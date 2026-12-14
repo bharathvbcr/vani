@@ -1,32 +1,30 @@
-// Package personio lists postings from a Personio career site through its XML
-// feed (GET https://{token}.jobs.personio.com/xml?language=en).
+// Package personio lists postings from a Personio career site through its
+// public JSON listing (GET https://{host}/search.json) and fetches each
+// uncached posting's full description and metadata from its canonical job page
+// (GET https://{host}/job/{id}), where {host} is {token}.jobs.personio.com or
+// {token}.jobs.personio.de (region "de").
 //
-// One request lists the whole board with each position's body, as a
-// <workzag-jobs> document of <position> elements, so there is no detail
-// request. The bare feed is locale-gated and leaves the body of a position
-// that is not published in the site's default language empty; language=en asks
-// for the English text, and a position with no English body is listed with its
-// role line only. The feed carries no URL, so the posting URL is the position's
-// own page, https://{token}.jobs.personio.com/job/{id}. A tenant can switch
-// its XML feed off, and it then answers 404 like a board that does not exist.
-// The feed has no remote flag: the offices' names ("Remote - Germany",
-// "Hybrid - London") are what says where the work is done.
-//
-// language=en changes the bodies, not the listing: on deskbird (3 positions)
-// and epa (1), /xml and /xml?language=en listed the same ids, and deskbird's
-// bare feed carried 2.4 KB against 20.8 KB with English bodies (GET 2026-10-27).
-// A site with positions in no English version was not checked.
+// /search.json works for both XML-enabled and XML-disabled tenants and lists
+// every open position without descriptions. Each uncached or refresh-due
+// posting's canonical page /job/{id} carries its native-language description
+// and metadata in a schema.org JobPosting JSON-LD block (with safe HTML section
+// extraction as fallback). Detail requests are bounded to MaxDetails per board
+// per run, paced with srcutil.Pacer, and coordinated through srcutil.DetailStep
+// and srcutil.HostThrottle so steady-state runs reuse stored postings and HTTP
+// 429 stops fan-out cleanly.
 //
 // robots.txt of deskbird.jobs.personio.com (GET 2026-10-27) is "User-agent: *"
-// and "Allow: /". The document is read with encoding/xml, which loads no
-// external entity or DTD.
+// and "Allow: /".
 package personio
 
 import (
+	"bytes"
 	"context"
-	"encoding/xml"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -38,49 +36,152 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
-// ErrBoardNotFound is returned when Personio has no such site, or the site has
-// its XML feed switched off.
+// ErrBoardNotFound is returned when Personio answers HTTP 404 for /search.json.
 var ErrBoardNotFound = srcutil.ErrBoardNotFound
 
-const feedAccept = "application/xml, text/xml"
+const (
+	// MaxDetails is the most detail requests one board spends in one run.
+	MaxDetails = srcutil.MaxPacedRequests
+	maxDetails = MaxDetails
 
-// maxFeedBody caps one feed. A feed of a few hundred positions with full
-// bodies is a few megabytes; 16 MiB still refuses a document that would take
-// the whole-board cap.
-var maxFeedBody int64 = 16 << 20
+	// paceEvery spaces a board's requests on top of the egress client's own
+	// per-host interval.
+	paceEvery = 500 * time.Millisecond
+
+	htmlAccept = "text/html,application/xhtml+xml"
+)
+
+// errDetailGone is a job page answering HTTP 404, HTTP 410, or redirecting back
+// to the board root after it was listed: the job closed since /search.json.
+var errDetailGone = errors.New("detail is gone")
+
+func isGoneStatus(err error) bool {
+	if errors.Is(err, srcutil.ErrBoardNotFound) {
+		return true
+	}
+	var se *egress.StatusError
+	return errors.As(err, &se) && se.Code == http.StatusGone
+}
+
+// maxListBody and maxDetailBody cap /search.json and one /job/{id} HTML page.
+var (
+	maxListBody   int64 = 8 << 20
+	maxDetailBody int64 = 2 << 20
+)
+
+// Options configures NewWith.
+type Options struct {
+	// Wait spaces a board's requests (srcutil.Pacer.Sleep); nil is
+	// srcutil.Sleep. A field only so tests need not wait in real time.
+	Wait func(ctx context.Context, d time.Duration) error
+	// Stored returns the postings an earlier run stored for b (every record
+	// under b.KeyPrefix()). With it, the bounded detail step reuses stored
+	// postings, re-reads each on its turn, and defers new jobs past MaxDetails.
+	// Nil fails boards needing more than MaxDetails detail requests.
+	Stored func(b sources.Board) []posting.Posting
+	// Unusable reports a stored posting whose text must not be reused (see
+	// srcutil.DetailRow.Unusable). Nil marks none.
+	Unusable func(k posting.Key) bool
+	// DropListed reports whether the engine drops a posting from what a
+	// /search.json row says of it (title, company, department, offices, and
+	// office-derived remote status). A new row it drops is neither fetched nor
+	// returned. Nil drops nothing.
+	DropListed func(p posting.Posting) bool
+	// Report, when set, receives each listed board's detail counts.
+	Report func(sources.Board, srcutil.DetailStats)
+}
 
 type source struct {
-	d   egress.Doer
-	now func() time.Time
+	d    egress.Doer
+	now  func() time.Time
+	wait func(ctx context.Context, d time.Duration) error
+	opt  *Options
 }
 
 // New returns the Personio source, sending requests through d.
-func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now} }
+func New(d egress.Doer) sources.Source {
+	return &source{d: d, now: time.Now, wait: srcutil.Sleep}
+}
+
+// NewWith is New with the options of opt.
+func NewWith(d egress.Doer, opt Options) sources.Source {
+	wait := opt.Wait
+	if wait == nil {
+		wait = srcutil.Sleep
+	}
+	return &source{d: d, now: time.Now, wait: wait, opt: &opt}
+}
 
 func (*source) ATS() posting.ATS { return posting.Personio }
 
-type feedDoc struct {
-	XMLName   xml.Name   `xml:"workzag-jobs"`
-	Positions []position `xml:"position"`
+// jobID unmarshals a Personio job id from either a JSON unsigned integer
+// (2759612) or a JSON string ("2759612"). Non-numeric values fail decoding so
+// srcutil.DecodedSlice records a per-row error.
+type jobID string
+
+func (id *jobID) UnmarshalJSON(raw []byte) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return errors.New("missing id")
+	}
+	var s string
+	if trimmed[0] == '"' {
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return fmt.Errorf("invalid id: %w", err)
+		}
+		s = strings.TrimSpace(s)
+	} else {
+		s = string(trimmed)
+	}
+	if !isDigits(s) {
+		return fmt.Errorf("id %q is not a number", s)
+	}
+	if _, err := strconv.ParseUint(s, 10, 64); err != nil {
+		return fmt.Errorf("id %q is not a number", s)
+	}
+	*id = jobID(s)
+	return nil
 }
 
-type position struct {
-	ID                string        `xml:"id"`
-	Subcompany        string        `xml:"subcompany"`
-	Office            string        `xml:"office"`
-	AdditionalOffices []string      `xml:"additionalOffices>office"`
-	Department        string        `xml:"department"`
-	Name              string        `xml:"name"`
-	Descriptions      []description `xml:"jobDescriptions>jobDescription"`
-	EmploymentType    string        `xml:"employmentType"`
-	Seniority         string        `xml:"seniority"`
-	Schedule          string        `xml:"schedule"`
-	CreatedAt         string        `xml:"createdAt"`
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
-type description struct {
-	Name  string `xml:"name"`
-	Value string `xml:"value"`
+type searchJob struct {
+	ID                jobID    `json:"id"`
+	Subcompany        string   `json:"subcompany"`
+	Office            string   `json:"office"`
+	AdditionalOffices []string `json:"additional_offices"`
+	Department        string   `json:"department"`
+	Name              string   `json:"name"`
+	EmploymentType    string   `json:"employment_type"`
+	Seniority         string   `json:"seniority"`
+	Schedule          string   `json:"schedule"`
+	CreatedAt         string   `json:"created_at"`
+}
+
+type listedRow struct {
+	id         string
+	key        posting.Key
+	company    string
+	title      string
+	offices    []string
+	location   string
+	remote     bool
+	hybrid     bool
+	department string
+	schedule   string
+	empType    string
+	seniority  string
+	createdAt  time.Time
 }
 
 func boardHost(token, region string) (string, error) {
@@ -91,7 +192,9 @@ func boardHost(token, region string) (string, error) {
 	return token + suffix, nil
 }
 
-func feedURL(h string) string { return "https://" + h + "/xml?language=en" }
+func listURL(h string) string { return "https://" + h + "/search.json" }
+
+func detailURL(h, id string) string { return "https://" + h + "/job/" + url.PathEscape(id) }
 
 func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, error) {
 	if err := ctx.Err(); err != nil {
@@ -104,86 +207,187 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err != nil {
 		return nil, fmt.Errorf("personio %q: %w", b.Token, err)
 	}
-	raw, err := srcutil.GetBodyLimit(ctx, s.d, feedURL(h), feedAccept, maxFeedBody)
-	if err != nil {
-		if errors.Is(err, ErrBoardNotFound) {
-			err = fmt.Errorf("%w (no such site, or its XML feed is switched off)", err)
-		}
+	pace := &srcutil.Pacer{Every: paceEvery, Budget: maxDetails * paceEvery, Sleep: s.wait}
+	if err := pace.Wait(ctx); err != nil {
+		return nil, err
+	}
+	var raw srcutil.DecodedSlice[searchJob]
+	if err := srcutil.GetJSONLimit(ctx, s.d, listURL(h), maxListBody, &raw); err != nil {
 		return nil, fmt.Errorf("personio %q: %w", b.Token, err)
 	}
-	var doc feedDoc
-	if err := xml.Unmarshal(raw, &doc); err != nil {
+	if raw == nil {
+		return nil, fmt.Errorf("personio %q: payload is null", b.Token)
+	}
+	if err := srcutil.CheckCount(len(raw)); err != nil {
 		return nil, fmt.Errorf("personio %q: %w", b.Token, err)
 	}
-	if err := srcutil.CheckCount(len(doc.Positions)); err != nil {
-		return nil, fmt.Errorf("personio %q: %w", b.Token, err)
-	}
-	seen := s.now()
-	out := make([]posting.Posting, 0, len(doc.Positions))
-	keys := make(map[posting.Key]int, len(doc.Positions))
-	rows := srcutil.NewRows(ctx, b, len(doc.Positions))
-	for i, pos := range doc.Positions {
+
+	valid := make([]listedRow, 0, len(raw))
+	keys := make(map[posting.Key]int, len(raw))
+	rows := srcutil.NewRows(ctx, b, len(raw))
+	for i, elem := range raw {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		p, err := pos.posting(b, h, seen)
+		if elem.Err != nil {
+			if ferr := rows.Bad(elem.Err); ferr != nil {
+				return nil, fmt.Errorf("personio %q: position %d: %w", b.Token, i, ferr)
+			}
+			continue
+		}
+		lr, err := validateListedRow(b, elem.Value)
 		if err != nil {
 			if ferr := rows.Bad(err); ferr != nil {
 				return nil, fmt.Errorf("personio %q: position %d: %w", b.Token, i, ferr)
 			}
 			continue
 		}
-		if j, dup := keys[p.Key]; dup {
-			return nil, fmt.Errorf("personio %q: positions %d and %d share key %s", b.Token, j, i, p.Key)
+		if j, dup := keys[lr.key]; dup {
+			return nil, fmt.Errorf("personio %q: positions %d and %d share key %s", b.Token, j, i, lr.key)
 		}
-		keys[p.Key] = i
-		out = append(out, p)
+		keys[lr.key] = i
+		valid = append(valid, lr)
+	}
+
+	seen := s.now()
+	hasStored := s.opt != nil && s.opt.Stored != nil
+	stored := map[posting.Key]posting.Posting{}
+	if hasStored {
+		for _, p := range s.opt.Stored(b) {
+			stored[p.Key] = p
+		}
+	}
+	plan := make([]srcutil.DetailRow, len(valid))
+	for i, lr := range valid {
+		_, ok := stored[lr.key]
+		plan[i] = srcutil.DetailRow{
+			ID:       lr.id,
+			Stored:   ok,
+			Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, lr.key),
+		}
+		if !ok && s.opt != nil && s.opt.DropListed != nil {
+			plan[i].Drop = s.opt.DropListed(lr.listedPosting())
+		}
+	}
+	pl := srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
+	if !hasStored && pl.Deferred > 0 {
+		return nil, fmt.Errorf("personio %q: %w: %d postings need a detail request each, over %d",
+			b.Token, srcutil.ErrTooManyPostings, pl.New+pl.Deferred, MaxDetails)
+	}
+	st := srcutil.DetailStats{Listed: len(valid), Deferred: pl.Deferred, Prefiltered: pl.Prefiltered}
+	if s.opt != nil && s.opt.Report != nil {
+		defer func() { s.opt.Report(b, st) }()
+	}
+	res, err := srcutil.DetailStep{
+		Board: b, Rows: len(valid), Plan: pl, CanDefer: hasStored, Host: h,
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			if err := pace.Wait(ctx); err != nil {
+				return nil, err
+			}
+			lr := valid[i]
+			tr := srcutil.NewTracker(s.d)
+			body, err := srcutil.GetBodyLimit(ctx, tr, detailURL(h, lr.id), htmlAccept, maxDetailBody)
+			if err != nil {
+				if isGoneStatus(err) {
+					return nil, errDetailGone
+				}
+				return nil, err
+			}
+			if sentBackToRoot(tr.Final(), h) {
+				return nil, errDetailGone
+			}
+			p := buildPosting(b, h, lr, string(body), seen)
+			return &p, nil
+		},
+		Reuse: func(i int) posting.Posting {
+			p := stored[valid[i].key]
+			p.SeenAt = seen
+			return p
+		},
+		Gone: errDetailGone,
+		GoneErr: func(gone, fetch int) error {
+			return fmt.Errorf("personio %q: %d of %d job details are gone; the detail endpoint is not answering", b.Token, gone, fetch)
+		},
+		FetchErr: func(i int, err error) error {
+			return fmt.Errorf("personio %q: job %s: %w", b.Token, valid[i].id, err)
+		},
+		DoneErr: func(err error) error { return fmt.Errorf("personio %q: %w", b.Token, err) },
+	}.Run(ctx)
+	st = res.Stats(len(valid), pl.Deferred, pl.Prefiltered)
+	if err != nil {
+		return nil, err
 	}
 	if err := rows.Done(); err != nil {
 		return nil, fmt.Errorf("personio %q: %w", b.Token, err)
 	}
-	return out, nil
+	return srcutil.Postings(res.Slots), nil
 }
 
-func (pos position) posting(b sources.Board, h string, seen time.Time) (posting.Posting, error) {
-	id := strings.TrimSpace(pos.ID)
+func validateListedRow(b sources.Board, pos searchJob) (listedRow, error) {
+	id := string(pos.ID)
+	if !isDigits(id) {
+		return listedRow{}, fmt.Errorf("id %q is not a number", id)
+	}
 	if _, err := strconv.ParseUint(id, 10, 64); err != nil {
-		return posting.Posting{}, fmt.Errorf("id %q is not a number", id)
+		return listedRow{}, fmt.Errorf("id %q is not a number", id)
 	}
 	key, err := posting.PersonioKey(b.Token, id)
 	if err != nil {
-		return posting.Posting{}, err
+		return listedRow{}, err
 	}
 	if !strings.HasPrefix(string(key), b.KeyPrefix()) {
-		return posting.Posting{}, fmt.Errorf("key %q is outside %q", key, b.KeyPrefix())
+		return listedRow{}, fmt.Errorf("key %q is outside %q", key, b.KeyPrefix())
 	}
 	title := srcutil.Title(pos.Name)
 	if title == "" {
-		return posting.Posting{}, errors.New("empty name")
+		return listedRow{}, errors.New("empty name")
 	}
-	posted, err := srcutil.ParseTime("createdAt", strings.TrimSpace(pos.CreatedAt))
+	createdAt, err := srcutil.ParseTime("created_at", strings.TrimSpace(pos.CreatedAt))
 	if err != nil {
-		return posting.Posting{}, err
+		return listedRow{}, err
 	}
 	company := strings.TrimSpace(b.Company)
 	if company == "" {
 		company = srcutil.Title(pos.Subcompany)
 	}
-	offices := append([]string{pos.Office}, pos.AdditionalOffices...)
+	offices := make([]string, 0, 1+len(pos.AdditionalOffices))
+	offices = append(offices, pos.Office)
+	offices = append(offices, pos.AdditionalOffices...)
 	remote, hybrid := officeSite(offices)
-	return posting.Posting{
-		Key:         key,
-		ATS:         posting.Personio,
-		Company:     company,
-		Title:       title,
-		Location:    srcutil.JoinDistinct("; ", offices...),
-		Remote:      remote,
-		Department:  srcutil.Title(pos.Department),
-		URL:         "https://" + h + "/job/" + id,
-		PostedAt:    posted.UTC(),
-		Description: pos.description(remote, hybrid),
-		SeenAt:      seen,
+	return listedRow{
+		id:         id,
+		key:        key,
+		company:    company,
+		title:      title,
+		offices:    offices,
+		location:   srcutil.JoinDistinct("; ", offices...),
+		remote:     remote,
+		hybrid:     hybrid,
+		department: srcutil.Title(pos.Department),
+		schedule:   pos.Schedule,
+		empType:    pos.EmploymentType,
+		seniority:  pos.Seniority,
+		createdAt:  createdAt.UTC(),
 	}, nil
+}
+
+func (lr listedRow) listedPosting() posting.Posting {
+	return posting.Posting{
+		ATS:        posting.Personio,
+		Company:    lr.company,
+		Title:      lr.title,
+		Location:   lr.location,
+		Remote:     lr.remote,
+		Department: lr.department,
+	}
+}
+
+func sentBackToRoot(final *url.URL, host string) bool {
+	if final == nil || !strings.EqualFold(final.Hostname(), host) {
+		return false
+	}
+	p := strings.TrimRight(final.EscapedPath(), "/")
+	return p == "" || p == "/search.json"
 }
 
 // officeSite reads where the work is done from the offices' names: a word
@@ -201,23 +405,4 @@ func officeSite(offices []string) (remote, hybrid bool) {
 		}
 	}
 	return remote, hybrid && !remote
-}
-
-// description is the position's parts as text, each under the name the feed
-// gives it, led by a srcutil.RoleLine of its schedule, employment type,
-// seniority and work site (srcutil.Lead, so the description cap never cuts it).
-func (pos position) description(remote, hybrid bool) string {
-	site := ""
-	switch {
-	case remote:
-		site = "remote"
-	case hybrid:
-		site = "hybrid"
-	}
-	lead, room := srcutil.Lead(srcutil.RoleLine(srcutil.EmploymentType(pos.Schedule), srcutil.EmploymentType(pos.EmploymentType), pos.Seniority, site))
-	parts := make([]srcutil.Section, len(pos.Descriptions))
-	for i, d := range pos.Descriptions {
-		parts[i] = srcutil.Section{Heading: d.Name, HTML: d.Value}
-	}
-	return lead + srcutil.Sections(room, parts...)
 }

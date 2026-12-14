@@ -71,14 +71,17 @@ func tenants() []tenant {
 			},
 		},
 		{
-			name: "personio", ats: posting.Personio, listURL: "https://acme.jobs.personio.com/xml?language=en",
-			source: personio.New,
+			name: "personio", ats: posting.Personio, listURL: "https://acme.jobs.personio.com/search.json",
+			source: func(d egress.Doer) sources.Source { return personio.NewWith(d, personio.Options{Wait: noSleep}) },
 			list: func(ids []string) string {
 				var rows []string
 				for _, id := range ids {
-					rows = append(rows, fmt.Sprintf(`<position><id>%s</id><office>Berlin</office><name>Role %s</name><jobDescriptions><jobDescription><name>Task</name><value><![CDATA[<p>Body %s</p>]]></value></jobDescription></jobDescriptions></position>`, id, id, id))
+					rows = append(rows, fmt.Sprintf(`{"id":%s,"office":"Berlin","name":"Role %s"}`, id, id))
 				}
-				return `<?xml version="1.0" encoding="UTF-8"?><workzag-jobs>` + strings.Join(rows, "") + `</workzag-jobs>`
+				return `[` + strings.Join(rows, ",") + `]`
+			},
+			detail: func(id string) (string, string) {
+				return "/job/" + id, fmt.Sprintf(`<!doctype html><html><head><script type="application/ld+json">{"@context":"https://schema.org","@type":"JobPosting","title":"Role %s","url":"https://acme.jobs.personio.com/job/%s","description":"<p>Body %s</p>"}</script></head><body></body></html>`, id, id, id)
 			},
 		},
 		{
@@ -155,8 +158,13 @@ func ids(n int) []string {
 	return out
 }
 
-// serve answers the list with listReply and, for BambooHR, each detail of ids.
+// serve answers the list with listReply and, for bounded-detail tenants
+// (BambooHR, Personio), each detail of ids.
 func (tn tenant) serve(listReply srctest.Reply, ids []string) *srctest.Doer {
+	listHost := ""
+	if lu, err := url.Parse(tn.listURL); err == nil {
+		listHost = lu.Host
+	}
 	details := map[string]string{}
 	if tn.detail != nil {
 		for _, id := range ids {
@@ -172,7 +180,7 @@ func (tn tenant) serve(listReply srctest.Reply, ids []string) *srctest.Doer {
 		if err != nil {
 			return srctest.Reply{}, false
 		}
-		if body, found := details[u.EscapedPath()]; found && u.Host == "acme.bamboohr.com" {
+		if body, found := details[u.EscapedPath()]; found && u.Host == listHost {
 			return ok(body), true
 		}
 		return srctest.Reply{}, false

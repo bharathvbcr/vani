@@ -1,0 +1,40 @@
+[
+  {
+    "id": 2759612,
+    "subcompany": "deskbird AG",
+    "office": "Hybrid - London",
+    "additional_offices": [],
+    "department": "Sales",
+    "name": "Business Development Representative - UK/IR",
+    "employment_type": "permanent",
+    "seniority": "entry-level",
+    "schedule": "full-time",
+    "created_at": "2026-08-19T09:20:12+00:00"
+  },
+  {
+    "id": 2805951,
+    "subcompany": "deskbird AG",
+    "office": "Remote",
+    "additional_offices": [
+      "Remote - Germany (München)",
+      "Remote - Germany",
+      "Remote - Germany (Berlin)"
+    ],
+    "department": "Finance",
+    "name": "Chief Financial Officer (all genders)",
+    "employment_type": "permanent",
+    "seniority": "executive",
+    "schedule": "full-time"
+  },
+  {
+    "id": 2588364,
+    "subcompany": "deskbird AG",
+    "office": "Remote - Germany (München)",
+    "additional_offices": ["Remote"],
+    "department": "Partnerships",
+    "name": "Leiter Partnerschaften (m/w/d)",
+    "employment_type": "permanent",
+    "seniority": "executive",
+    "schedule": "full-time"
+  }
+]
