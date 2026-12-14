@@ -1318,3 +1318,178 @@ func TestListRejectsDenialTitleWithSiteSuffix(t *testing.T) {
 		}
 	}
 }
+
+func TestListRejectsShellAndEmptyFollowupPages(t *testing.T) {
+	paginatedBoard := func() sources.Board {
+		b := board()
+		b.LinkPattern = `^https://careers\.example\.com/jobs/`
+		b.NextPattern = `^https://careers\.example\.com/jobs/page/\d+$`
+		return b
+	}
+	const (
+		page2URL = "https://careers.example.com/jobs/page/2"
+		page3URL = "https://careers.example.com/jobs/page/3"
+		jobAURL  = "https://careers.example.com/jobs/a-1"
+		jobBURL  = "https://careers.example.com/jobs/b-2"
+	)
+	jobAPage := ldPage("A", `{"@type":"JobPosting","title":"A"}`)
+	jobBPage := ldPage("B", `{"@type":"JobPosting","title":"B"}`)
+
+	t.Run("unhydrated SPA shell on follow-up page fails with ErrBotChallenge", func(t *testing.T) {
+		spaShell := `<html><head><title>Careers</title></head><body><div id="root"></div></body></html>`
+		m := inspectShell(spaShell)
+		if !m.isShell() || m.isBotWall() || m.isPlaceholderShell() {
+			t.Fatalf("precondition: shell=%v botWall=%v placeholder=%v, want true false false", m.isShell(), m.isBotWall(), m.isPlaceholderShell())
+		}
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL:  {HTML: []byte(listing("/jobs/a-1", "/jobs/page/2"))},
+			page2URL: {HTML: []byte(spaShell)},
+			jobAURL:  {HTML: []byte(jobAPage)},
+		}}
+		got, err := newSrc(r).List(context.Background(), paginatedBoard())
+		if !errors.Is(err, ErrBotChallenge) || got != nil {
+			t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
+		}
+	})
+
+	t.Run("chrome-only shell on follow-up page fails with ErrBotChallenge", func(t *testing.T) {
+		chromeShell := `<html><body><header><a href="/home">Company Home</a> <a href="/products">Products</a> <a href="/pricing">Pricing</a></header><nav><a href="/about">About Us</a> <a href="/team">Team</a> <a href="/blog">Engineering Blog</a> <a href="/press">Press Kit</a></nav><footer>Copyright Acme Inc All Rights Reserved</footer><div id="root">Openings</div></body></html>`
+		m := inspectShell(chromeShell)
+		if !m.isShell() || m.isBotWall() || m.isPlaceholderShell() {
+			t.Fatalf("precondition: shell=%v botWall=%v placeholder=%v, want true false false", m.isShell(), m.isBotWall(), m.isPlaceholderShell())
+		}
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL:  {HTML: []byte(listing("/jobs/a-1", "/jobs/page/2"))},
+			page2URL: {HTML: []byte(chromeShell)},
+			jobAURL:  {HTML: []byte(jobAPage)},
+		}}
+		got, err := newSrc(r).List(context.Background(), paginatedBoard())
+		if !errors.Is(err, ErrBotChallenge) || got != nil {
+			t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
+		}
+	})
+
+	t.Run("empty soft-error follow-up page fails board", func(t *testing.T) {
+		softErr := `<html><head><title>Careers</title></head><body><main><h1>Openings</h1><p>` +
+			strings.Repeat("We could not fetch additional openings right now. Please try again later. ", 4) +
+			`</p><a href="/about">About Us</a></main></body></html>`
+		m := inspectShell(softErr)
+		if m.isShell() || m.isBotWall() || m.isPlaceholderShell() {
+			t.Fatalf("precondition: shell=%v botWall=%v placeholder=%v, want all false", m.isShell(), m.isBotWall(), m.isPlaceholderShell())
+		}
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL:  {HTML: []byte(listing("/jobs/a-1", "/jobs/page/2"))},
+			page2URL: {HTML: []byte(softErr)},
+			jobAURL:  {HTML: []byte(jobAPage)},
+		}}
+		got, err := newSrc(r).List(context.Background(), paginatedBoard())
+		if err == nil || got != nil {
+			t.Fatalf("got=%+v err=%v, want nil and error", got, err)
+		}
+		if errors.Is(err, ErrBotChallenge) {
+			t.Fatalf("soft-error page returned ErrBotChallenge: %v", err)
+		}
+		if !strings.Contains(err.Error(), "no link on the page matched link_pattern") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("duplicate-only final page succeeds", func(t *testing.T) {
+		dupChrome := `<html><body><header><a href="/home">Company Home</a> <a href="/products">Products</a> <a href="/pricing">Pricing</a></header><nav><a href="/about">About Us</a> <a href="/team">Team</a> <a href="/blog">Engineering Blog</a></nav><footer>Copyright Acme Inc All Rights Reserved</footer><div class="jobs"><a href="/jobs/a-1">A</a></div></body></html>`
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL:  {HTML: []byte(listing("/jobs/a-1", "/jobs/page/2"))},
+			page2URL: {HTML: []byte(dupChrome)},
+			jobAURL:  {HTML: []byte(jobAPage)},
+		}}
+		got, err := newSrc(r).List(context.Background(), paginatedBoard())
+		if err != nil {
+			t.Fatalf("duplicate-only final page failed: %v", err)
+		}
+		if len(got) != 1 || got[0].Title != "A" {
+			t.Fatalf("got=%+v, want 1 posting (A)", got)
+		}
+	})
+
+	t.Run("intermediate follow-up page with only unseen next link advances", func(t *testing.T) {
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL:  {HTML: []byte(listing("/jobs/a-1", "/jobs/page/2"))},
+			page2URL: {HTML: []byte(listing("/jobs/page/3"))},
+			page3URL: {HTML: []byte(listing("/jobs/b-2"))},
+			jobAURL:  {HTML: []byte(jobAPage)},
+			jobBURL:  {HTML: []byte(jobBPage)},
+		}}
+		got, err := newSrc(r).List(context.Background(), paginatedBoard())
+		if err != nil {
+			t.Fatalf("intermediate index page failed: %v", err)
+		}
+		if len(got) != 2 {
+			t.Fatalf("got %d postings, want 2: %+v", len(got), got)
+		}
+	})
+}
+
+func TestMCPLoadPageWaitSelectorShellHydrationFallback(t *testing.T) {
+	shell := `<html><head><title>Careers</title></head><body><div class="job-list"></div></body></html>`
+	hydrated := `<html><head><title>Careers</title></head><body><main><div class="job-list"><a href="/jobs/1">Job 1</a></div></main></body></html>`
+	if !looksLikeShell(shell) {
+		t.Fatalf("precondition failed: shell should trigger looksLikeShell")
+	}
+	if looksLikeShell(hydrated) {
+		t.Fatalf("precondition failed: hydrated should not trigger looksLikeShell")
+	}
+
+	// 1. WaitSelector succeeds on an empty container -> inspectShell triggers one networkidle wait.
+	b, log := fakeLP(t, map[string]fakePage{
+		pageA: {
+			HTML:                  shell,
+			HydrateHTML:           hydrated,
+			WaitSelectorNoHydrate: true,
+		},
+		pageB: {
+			HTML:        shell,
+			HydrateHTML: hydrated,
+		},
+		pageC: {
+			HTML:             shell,
+			WaitSelectorFail: true,
+		},
+	}, 10*time.Second)
+
+	pdA, err := b.LoadPage(context.Background(), pageA, LoadOptions{WaitSelector: ".job-list"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(pdA.HTML) != hydrated {
+		t.Fatalf("pageA HTML = %q, want %q", pdA.HTML, hydrated)
+	}
+	wantA := []string{"goto " + pageA, "waitForSelector", "html", "waitForState", "html"}
+	if got := toolCalls(t, log); !slices.Equal(got, wantA) {
+		t.Fatalf("pageA calls = %q, want %q", got, wantA)
+	}
+
+	// 2. WaitSelector already hydrated the page -> no extra waitForState call.
+	pdB, err := b.LoadPage(context.Background(), pageB, LoadOptions{WaitSelector: ".job-list"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(pdB.HTML) != hydrated {
+		t.Fatalf("pageB HTML = %q, want %q", pdB.HTML, hydrated)
+	}
+	wantAB := append(wantA, "goto "+pageB, "waitForSelector", "html")
+	if got := toolCalls(t, log); !slices.Equal(got, wantAB) {
+		t.Fatalf("pageB calls = %q, want %q", got, wantAB)
+	}
+
+	// 3. WaitSelector failed and already triggered waitForState -> do not run waitForState twice.
+	pdC, err := b.LoadPage(context.Background(), pageC, LoadOptions{WaitSelector: ".job-list"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(pdC.HTML) != shell {
+		t.Fatalf("pageC HTML = %q, want %q", pdC.HTML, shell)
+	}
+	wantABC := append(wantAB, "goto "+pageC, "waitForSelector", "waitForState", "html")
+	if got := toolCalls(t, log); !slices.Equal(got, wantABC) {
+		t.Fatalf("pageC calls = %q, want %q", got, wantABC)
+	}
+}

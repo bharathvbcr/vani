@@ -43,6 +43,7 @@ type fakePage struct {
 	HydrateHTML              string          `json:"hydrateHtml,omitempty"`
 	ScrollHTMLs              []string        `json:"scrollHtmls,omitempty"`
 	WaitSelectorFail         bool            `json:"waitSelectorFail,omitempty"`
+	WaitSelectorNoHydrate    bool            `json:"waitSelectorNoHydrate,omitempty"`
 	WaitSelectorRPC          int             `json:"waitSelectorRpc,omitempty"`
 	WaitStateFail            bool            `json:"waitStateFail,omitempty"`
 	WaitStateRPC             int             `json:"waitStateRpc,omitempty"`
@@ -219,7 +220,9 @@ func fakeMCP(args []string) int {
 			case current.WaitSelectorFail:
 				reply(req.ID, text("selector timed out", true))
 			default:
-				hydrated = true
+				if !current.WaitSelectorNoHydrate {
+					hydrated = true
+				}
 				reply(req.ID, text("ok", false))
 			}
 		case "waitForState":

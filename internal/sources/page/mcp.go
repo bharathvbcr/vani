@@ -319,6 +319,7 @@ func loadPage(ctx context.Context, p *mcpProc, rawURL string, opts LoadOptions) 
 	if err := gotoPage(ctx, p, rawURL); err != nil {
 		return PageDoc{}, err
 	}
+	waitedForState := false
 	if sel := strings.TrimSpace(opts.WaitSelector); sel != "" {
 		_, ok, err := callOptionalTool(ctx, p, "waitForSelector", map[string]any{
 			"selector": sel,
@@ -334,6 +335,7 @@ func loadPage(ctx context.Context, p *mcpProc, rawURL string, opts LoadOptions) 
 			}); err != nil {
 				return PageDoc{}, err
 			}
+			waitedForState = true
 		}
 	}
 
@@ -341,7 +343,7 @@ func loadPage(ctx context.Context, p *mcpProc, rawURL string, opts LoadOptions) 
 	if err != nil {
 		return PageDoc{}, err
 	}
-	if strings.TrimSpace(opts.WaitSelector) == "" {
+	if !waitedForState {
 		m := inspectShell(string(htmlBytes))
 		if m.isShell() || m.isBotWall() || m.isPlaceholderShell() {
 			if _, _, err := callOptionalTool(ctx, p, "waitForState", map[string]any{

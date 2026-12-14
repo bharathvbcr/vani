@@ -156,8 +156,7 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 		snapshots = append(snapshots, pd.HTML)
 		snapshots = append(snapshots, pd.ExtraHTML...)
 
-		beforePostings := len(urls)
-		var addedNext int
+		var matchedPostings, addedNext int
 		for _, raw := range snapshots {
 			sc := scanHTML(string(raw))
 			if sc.truncated != "" {
@@ -171,10 +170,11 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 			if err != nil {
 				return nil, err
 			}
-			nexts, err := collectLinks(sc.links, cur.canon, listURL, base, pattern, nextRE, seenPages, seenPostings, &urls)
+			nexts, matched, err := collectLinks(sc.links, cur.canon, listURL, base, pattern, nextRE, seenPages, seenPostings, &urls)
 			if err != nil {
 				return nil, err
 			}
+			matchedPostings += matched
 			for _, np := range nexts {
 				if seenPages[np.canon] {
 					continue
@@ -184,11 +184,12 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 				addedNext++
 			}
 		}
-		if len(urls) == beforePostings && addedNext == 0 {
+		if matchedPostings == 0 && addedNext == 0 {
 			m := inspectShell(string(pd.HTML))
-			if m.isBotWall() || m.isPlaceholderShell() {
+			if m.isShell() || m.isBotWall() || m.isPlaceholderShell() {
 				return nil, fmt.Errorf("page: listing %s: %w", cur.canon, ErrBotChallenge)
 			}
+			return nil, fmt.Errorf("page: listing %s: no link on the page matched link_pattern; refusing to report an empty or partial board", cur.canon)
 		}
 	}
 	if len(urls) == 0 {
@@ -634,7 +635,7 @@ func postingURLs(links []link, listing, base string, pattern *regexp.Regexp) ([]
 	var out []target
 	seenPages := map[string]bool{listing: true}
 	seenPostings := map[string]bool{}
-	if _, err := collectLinks(links, listing, listing, base, pattern, nil, seenPages, seenPostings, &out); err != nil {
+	if _, _, err := collectLinks(links, listing, listing, base, pattern, nil, seenPages, seenPostings, &out); err != nil {
 		return nil, err
 	}
 	if len(out) == 0 {
@@ -654,14 +655,15 @@ func collectLinks(
 	pattern, nextRE *regexp.Regexp,
 	seenPages, seenPostings map[string]bool,
 	out *[]target,
-) ([]nextCandidate, error) {
+) ([]nextCandidate, int, error) {
 	baseURL, err := url.Parse(base)
 	if err != nil {
-		return nil, fmt.Errorf("page: board url: %w", err)
+		return nil, 0, fmt.Errorf("page: board url: %w", err)
 	}
 	rootHost, rootPath := hostAndPath(rootListing)
 	curHost, curPath := hostAndPath(curListing)
 	var nexts []nextCandidate
+	var matchedPostings int
 
 	for _, l := range links {
 		ref, err := url.Parse(strings.TrimSpace(l.href))
@@ -679,15 +681,15 @@ func collectLinks(
 		}
 		if nextRE != nil && nextRE.MatchString(canon) {
 			if _, err := fetchableURL("next page link", canon); err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			if !sameHostPort(rootListing, canon) {
-				return nil, fmt.Errorf("page: next_pattern link %q leaves listing host %s", canon, rootHost)
+				return nil, 0, fmt.Errorf("page: next_pattern link %q leaves listing host %s", canon, rootHost)
 			}
 			nexts = append(nexts, nextCandidate{canon: canon, rawAbs: abs.String()})
 			continue
 		}
-		if !pattern.MatchString(canon) || seenPages[canon] || seenPostings[canon] {
+		if !pattern.MatchString(canon) || seenPages[canon] {
 			continue
 		}
 		// The listing's own path with another query is the listing again
@@ -695,18 +697,22 @@ func collectLinks(
 		if h, p := hostAndPath(canon); (h == rootHost && p == rootPath) || (h == curHost && p == curPath) {
 			continue
 		}
+		matchedPostings++
+		if seenPostings[canon] {
+			continue
+		}
 		seenPostings[canon] = true
 		// A posting the operator's pattern selected but that cannot be fetched
 		// is a failure, not something to skip: skipping it would mark it dead.
 		if _, err := fetchableURL("posting link", canon); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		*out = append(*out, target{canon: canon, text: l.text})
 		if len(*out) > MaxLinks {
-			return nil, fmt.Errorf("page: link_pattern matches more than %d posting links; narrow the pattern", MaxLinks)
+			return nil, 0, fmt.Errorf("page: link_pattern matches more than %d posting links; narrow the pattern", MaxLinks)
 		}
 	}
-	return nexts, nil
+	return nexts, matchedPostings, nil
 }
 
 // sameHostPort reports whether rawA and rawB target the exact same lower-case
