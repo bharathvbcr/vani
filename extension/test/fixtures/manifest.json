@@ -35,6 +35,13 @@
       "host": "career4.successfactors.com",
       "capturedAt": "2026-12-11",
       "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+    },
+    {
+      "portal": "workday",
+      "file": "workday-acme-2026-12.html",
+      "host": "wd5.myworkdayjobs.com",
+      "capturedAt": "2026-12-12",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
     }
   ]
 }

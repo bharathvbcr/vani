@@ -21,6 +21,8 @@ on:
       - "macos/README.md"
       - "macos/Support/Extension-Info.plist"
       - "macos/Sources/VaniApply/SettingsView.swift"
+      - "internal/autofill/**"
+      - "cmd/autofill-eval/**"
       - ".github/workflows/extension-ci.yml"
   pull_request:
     paths:
@@ -37,6 +39,8 @@ on:
       - "macos/README.md"
       - "macos/Support/Extension-Info.plist"
       - "macos/Sources/VaniApply/SettingsView.swift"
+      - "internal/autofill/**"
+      - "cmd/autofill-eval/**"
       - ".github/workflows/extension-ci.yml"
   workflow_dispatch:
 
@@ -103,5 +107,80 @@ jobs:
         with:
           name: extension-live-browser-log
           path: /tmp/vani-live.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  autofill-eval-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VANI_NO_KEYCHAIN: "1"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Locate or install Chromium
+        id: chrome
+        run: |
+          CHROME_BIN=""
+          for candidate in /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser; do
+            if [ -x "$candidate" ]; then
+              CHROME_BIN="$candidate"
+              break
+            fi
+          done
+          if [ -z "$CHROME_BIN" ]; then
+            sudo apt-get update
+            sudo apt-get install -y chromium-browser || sudo apt-get install -y chromium
+            CHROME_BIN="$(command -v chromium-browser || command -v chromium)"
+          fi
+          if [ -z "$CHROME_BIN" ] || [ ! -x "$CHROME_BIN" ]; then
+            echo "No Chromium/Chrome binary available" >&2
+            exit 1
+          fi
+          "$CHROME_BIN" --version
+          echo "path=$CHROME_BIN" >> "$GITHUB_OUTPUT"
+
+      - name: Bootstrap Go workspace siblings
+        run: scripts/bootstrap.sh --no-init --no-build
+
+      - name: Run deterministic + replay browser stage runner (all 6 ATS portals)
+        run: |
+          bun run extension/test/eval-runner.ts \
+            --chrome "${{ steps.chrome.outputs.path }}" \
+            --fixtures extension/test/fixtures \
+            --mode replay \
+            --out /tmp/autofill-eval-payloads
+
+      - name: Score all 3 stages and enforce accuracy + PII isolation gates
+        run: |
+          go run ./cmd/autofill-eval \
+            --payloads /tmp/autofill-eval-payloads \
+            --fixtures extension/test/fixtures \
+            --mode replay \
+            --out /tmp/autofill-eval-scorecard.json \
+            --summary-md /tmp/autofill-eval-summary.md
+
+      - name: Publish stage-attribution scorecard summary
+        if: always()
+        run: |
+          if [ -f /tmp/autofill-eval-summary.md ]; then
+            cat /tmp/autofill-eval-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload autofill evaluation scorecard artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: autofill-eval-scorecard
+          path: /tmp/autofill-eval-scorecard.json
           if-no-files-found: ignore
           retention-days: 14
