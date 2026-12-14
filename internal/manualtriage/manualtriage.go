@@ -121,29 +121,39 @@ type Reading struct {
 	TextSHA256 string `json:"text_sha256,omitempty"`
 	FixtureSHA string `json:"fixture_sha,omitempty"`
 	PromptHash string `json:"prompt_hash,omitempty"`
+	// CarriedFrom and SourceText record carryover provenance when a reading was
+	// carried over from a job-board duplicate whose rendered text differed from
+	// the survivor's: CarriedFrom is the source posting key, and SourceText is
+	// its TextSHA256 at carryover time. Both are empty on direct readings and on
+	// exact-text carryovers.
+	CarriedFrom posting.Key `json:"carried_from,omitempty"`
+	SourceText  string      `json:"source_text,omitempty"`
 }
 
 // event is one stored line. The provenance fields are stored under the teacher
 // store's names. A reader older than them refuses a line that carries them
 // (DisallowUnknownFields), as it refuses any line from a newer writer.
 type event struct {
-	V          int               `json:"v"`
-	At         time.Time         `json:"at"`
-	Key        posting.Key       `json:"key"`
-	Op         string            `json:"op"`
-	Slots      map[string]string `json:"slots,omitempty"`
-	Model      string            `json:"model,omitempty"`
-	Text       string            `json:"text,omitempty"`
-	Prompt     string            `json:"prompt,omitempty"`
-	TextSHA256 string            `json:"text_sha256,omitempty"`
-	FixtureSHA string            `json:"fixture_sha,omitempty"`
-	PromptHash string            `json:"prompt_hash,omitempty"`
+	V           int               `json:"v"`
+	At          time.Time         `json:"at"`
+	Key         posting.Key       `json:"key"`
+	Op          string            `json:"op"`
+	Slots       map[string]string `json:"slots,omitempty"`
+	Model       string            `json:"model,omitempty"`
+	Text        string            `json:"text,omitempty"`
+	Prompt      string            `json:"prompt,omitempty"`
+	TextSHA256  string            `json:"text_sha256,omitempty"`
+	FixtureSHA  string            `json:"fixture_sha,omitempty"`
+	PromptHash  string            `json:"prompt_hash,omitempty"`
+	CarriedFrom posting.Key       `json:"carried_from,omitempty"`
+	SourceText  string            `json:"source_text,omitempty"`
 }
 
 // setEvent is rd's set line.
 func setEvent(rd Reading) event {
 	return event{V: Version, At: rd.At.UTC(), Key: rd.Key, Op: opSet, Slots: rd.Slots, Model: rd.Model, Text: rd.Text, Prompt: rd.Prompt,
-		TextSHA256: rd.TextSHA256, FixtureSHA: rd.FixtureSHA, PromptHash: rd.PromptHash}
+		TextSHA256: rd.TextSHA256, FixtureSHA: rd.FixtureSHA, PromptHash: rd.PromptHash,
+		CarriedFrom: rd.CarriedFrom, SourceText: rd.SourceText}
 }
 
 // provenance lists e's optional provenance hashes.
@@ -303,7 +313,9 @@ func validate(e event) error {
 	}
 	switch e.Op {
 	case opClear:
-		if e.Slots != nil || e.Model != "" || e.Text != "" || e.Prompt != "" || slices.ContainsFunc(e.provenance(), func(h string) bool { return h != "" }) {
+		if e.Slots != nil || e.Model != "" || e.Text != "" || e.Prompt != "" ||
+			e.CarriedFrom != "" || e.SourceText != "" ||
+			slices.ContainsFunc(e.provenance(), func(h string) bool { return h != "" }) {
 			return fmt.Errorf("%w: a clear line carries a reading", ErrInvalid)
 		}
 		return nil
@@ -323,6 +335,14 @@ func validate(e event) error {
 				return fmt.Errorf("%w: a provenance hash is not a sha256", ErrInvalid)
 			}
 		}
+		if e.CarriedFrom != "" {
+			if err := marks.CheckKey(e.CarriedFrom); err != nil {
+				return fmt.Errorf("%w: carried_from: %v", ErrInvalid, err)
+			}
+		}
+		if e.SourceText != "" && !hexOK(e.SourceText) {
+			return fmt.Errorf("%w: source_text is not a sha256", ErrInvalid)
+		}
 		return nil
 	}
 	return fmt.Errorf("%w: op %q", ErrInvalid, e.Op)
@@ -334,7 +354,8 @@ func fold(m map[posting.Key]Reading, e event) {
 		return
 	}
 	m[e.Key] = Reading{Key: e.Key, Slots: maps.Clone(e.Slots), Model: e.Model, At: e.At, Text: e.Text, Prompt: e.Prompt,
-		TextSHA256: e.TextSHA256, FixtureSHA: e.FixtureSHA, PromptHash: e.PromptHash}
+		TextSHA256: e.TextSHA256, FixtureSHA: e.FixtureSHA, PromptHash: e.PromptHash,
+		CarriedFrom: e.CarriedFrom, SourceText: e.SourceText}
 }
 
 type replayed struct {

@@ -51,3 +51,39 @@ func TestSurvivorPolicyIdentityTierUsesSourceHost(t *testing.T) {
 		t.Fatal("a protected Indeed copy lost its survivor status")
 	}
 }
+
+func TestSurvivorPolicyCanDemoteUsesSourceHost(t *testing.T) {
+	const surv = posting.Key("gh:acme:1")
+
+	t.Run("pg copy with aggregator SourceHost invokes CarryOver", func(t *testing.T) {
+		called := false
+		pol := survivorPolicy{
+			WorkedOn: func(copyKey, survivorKey posting.Key) bool { return true },
+			CarryOver: func(copyKey, survivorKey posting.Key) bool {
+				called = true
+				return copyKey == "pg:my-search:1" && survivorKey == surv
+			},
+		}
+		demote, carriedOver := pol.canDemote("pg:my-search:1", posting.Digested, "dice.com", surv)
+		if !called || !demote || !carriedOver {
+			t.Fatalf("canDemote(pg:my-search:1, dice.com) = (demote=%v, carriedOver=%v, called=%v), want (true, true, true)",
+				demote, carriedOver, called)
+		}
+	})
+
+	t.Run("pg copy with employer SourceHost does not invoke CarryOver even with aggregator-like slug", func(t *testing.T) {
+		called := false
+		pol := survivorPolicy{
+			WorkedOn: func(copyKey, survivorKey posting.Key) bool { return true },
+			CarryOver: func(copyKey, survivorKey posting.Key) bool {
+				called = true
+				return true
+			},
+		}
+		demote, carriedOver := pol.canDemote("pg:my-dice-com-scrape:1", posting.Digested, "my-dice.com", surv)
+		if called || demote || carriedOver {
+			t.Fatalf("canDemote(pg:my-dice-com-scrape:1, my-dice.com) = (demote=%v, carriedOver=%v, called=%v), want (false, false, false)",
+				demote, carriedOver, called)
+		}
+	})
+}

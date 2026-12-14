@@ -1587,3 +1587,203 @@ func TestWorkedOnCarryOverGuardUsesSourceHost(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkedOnCarryOverWidenedAndSourceHostEndToEnd(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Hour)
+	provHash := strings.Repeat("a", 64)
+	fixHash := strings.Repeat("b", 64)
+	promptHash := strings.Repeat("c", 64)
+
+	t.Run("widened location carries over with provenance and clears teacher provenance", func(t *testing.T) {
+		state := t.TempDir()
+		led, err := ledger.Open(filepath.Join(state, "ledger"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer led.Close()
+
+		jd := neardupTestJD("austin widened")
+		surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Austin, TX", Description: jd}
+		copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Austin, TX, USA", Description: jd}
+		neardupSeedPosting(t, led, surv, posting.Digested, t0)
+		neardupSeedPosting(t, led, copyP, posting.Digested, t1)
+
+		copyHash := manualtriage.TextSHA256(copyP)
+		survHash := manualtriage.TextSHA256(surv)
+		if copyHash == survHash {
+			t.Fatal("test setup: copyHash and survHash must differ")
+		}
+
+		orig := manualtriage.Reading{
+			Key:        copyP.Key,
+			Slots:      map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "onsite"},
+			Model:      rtSonnet,
+			At:         t1,
+			Text:       copyHash,
+			Prompt:     manualtriage.PromptSHA256("test-prompt"),
+			TextSHA256: provHash,
+			FixtureSHA: fixHash,
+			PromptHash: promptHash,
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), orig); err != nil {
+			t.Fatal(err)
+		}
+
+		w := readWorkedOn(state, led.All(), nil)
+		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
+			WorkedOn:  w.protects,
+			CarryOver: w.carryOver,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.DigestedBoardDuplicates != 1 || rep.DigestedBoardCarriedOver != 1 || rep.DigestedBoardKept != 0 {
+			t.Fatalf("report = %+v, want DigestedBoardDuplicates=1 DigestedBoardCarriedOver=1 DigestedBoardKept=0", rep)
+		}
+		rec, ok := led.Get(copyP.Key)
+		if !ok || rec.Status != posting.Duplicate || rec.Annotations[pipeline.DuplicateOfKey] != string(surv.Key) {
+			t.Fatalf("copy record = %+v, want Duplicate of %s", rec, surv.Key)
+		}
+
+		got, ok := rtStored(t, state)[surv.Key]
+		if !ok {
+			t.Fatalf("survivor %s missing carried-over reading", surv.Key)
+		}
+		if got.Text != survHash {
+			t.Fatalf("got.Text = %s, want survHash %s", got.Text, survHash)
+		}
+		if got.CarriedFrom != copyP.Key || got.SourceText != copyHash {
+			t.Fatalf("carryover provenance = (%q, %q), want (%q, %q)", got.CarriedFrom, got.SourceText, copyP.Key, copyHash)
+		}
+		if got.TextSHA256 != "" || got.FixtureSHA != "" || got.PromptHash != "" {
+			t.Fatalf("teacher provenance not cleared on widened carryover: %+v", got)
+		}
+		if got.StateOf(surv, false) != manualtriage.Current {
+			t.Fatalf("StateOf(surv) = %s, want current", got.StateOf(surv, false))
+		}
+		editedSurv := surv
+		editedSurv.Description = jd + " Updated responsibilities."
+		if got.StateOf(editedSurv, false) != manualtriage.TextChanged {
+			t.Fatalf("StateOf(editedSurv) = %s, want text_changed", got.StateOf(editedSurv, false))
+		}
+
+		// Subsequent direct re-triage on survivor clears CarriedFrom and SourceText.
+		direct := manualtriage.Reading{
+			Key:    surv.Key,
+			Slots:  map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "onsite"},
+			Model:  rtSonnet,
+			At:     t1.Add(2 * time.Hour),
+			Text:   survHash,
+			Prompt: manualtriage.PromptSHA256("test-prompt"),
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), direct); err != nil {
+			t.Fatal(err)
+		}
+		after := rtStored(t, state)[surv.Key]
+		if after.CarriedFrom != "" || after.SourceText != "" {
+			t.Fatalf("direct Set did not clear carryover provenance: %+v", after)
+		}
+	})
+
+	t.Run("adapter pay-line wrapper carries over with provenance", func(t *testing.T) {
+		state := t.TempDir()
+		led, err := ledger.Open(filepath.Join(state, "ledger"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer led.Close()
+
+		jd := neardupTestJD("wrapper pay line")
+		surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+		copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: "Pay range: USD 150000 – 200000 per year\n\n" + jd}
+		neardupSeedPosting(t, led, surv, posting.Digested, t0)
+		neardupSeedPosting(t, led, copyP, posting.Digested, t1)
+
+		copyHash := manualtriage.TextSHA256(copyP)
+		survHash := manualtriage.TextSHA256(surv)
+		orig := manualtriage.Reading{
+			Key:        copyP.Key,
+			Slots:      map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+			Model:      rtSonnet,
+			At:         t1,
+			Text:       copyHash,
+			Prompt:     manualtriage.PromptSHA256("test-prompt"),
+			TextSHA256: provHash,
+			FixtureSHA: fixHash,
+			PromptHash: promptHash,
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), orig); err != nil {
+			t.Fatal(err)
+		}
+
+		w := readWorkedOn(state, led.All(), nil)
+		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
+			WorkedOn:  w.protects,
+			CarryOver: w.carryOver,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.DigestedBoardDuplicates != 1 || rep.DigestedBoardCarriedOver != 1 {
+			t.Fatalf("report = %+v, want DigestedBoardDuplicates=1 DigestedBoardCarriedOver=1", rep)
+		}
+		got := rtStored(t, state)[surv.Key]
+		if got.Text != survHash || got.CarriedFrom != copyP.Key || got.SourceText != copyHash {
+			t.Fatalf("carried reading = %+v, want text=%s carried_from=%s source_text=%s", got, survHash, copyP.Key, copyHash)
+		}
+		if got.TextSHA256 != "" || got.FixtureSHA != "" || got.PromptHash != "" {
+			t.Fatalf("teacher provenance not cleared: %+v", got)
+		}
+	})
+
+	t.Run("pg copy with aggregator SourceHost invokes CarryOver and folds onto employer survivor", func(t *testing.T) {
+		state := t.TempDir()
+		led, err := ledger.Open(filepath.Join(state, "ledger"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer led.Close()
+
+		jd := neardupTestJD("pg sourcehost carryover")
+		surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+		copyP := posting.Posting{Key: "pg:my-search:1", ATS: posting.Page, SourceHost: "dice.com", Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+		neardupSeedPosting(t, led, surv, posting.Digested, t0)
+		neardupSeedPosting(t, led, copyP, posting.Digested, t1)
+
+		orig := manualtriage.Reading{
+			Key:    copyP.Key,
+			Slots:  map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+			Model:  rtSonnet,
+			At:     t1,
+			Text:   manualtriage.TextSHA256(copyP),
+			Prompt: manualtriage.PromptSHA256("test-prompt"),
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), orig); err != nil {
+			t.Fatal(err)
+		}
+
+		w := readWorkedOn(state, led.All(), nil)
+		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
+			WorkedOn:  w.protects,
+			CarryOver: w.carryOver,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.DigestedBoardDuplicates != 1 || rep.DigestedBoardCarriedOver != 1 || rep.DigestedBoardKept != 0 {
+			t.Fatalf("report = %+v, want DigestedBoardDuplicates=1 DigestedBoardCarriedOver=1 DigestedBoardKept=0", rep)
+		}
+		rec, ok := led.Get(copyP.Key)
+		if !ok || rec.Status != posting.Duplicate || rec.Annotations[pipeline.DuplicateOfKey] != string(surv.Key) {
+			t.Fatalf("copy record = %+v, want Duplicate of %s", rec, surv.Key)
+		}
+		got, ok := rtStored(t, state)[surv.Key]
+		if !ok || got.StateOf(surv, false) != manualtriage.Current {
+			t.Fatalf("survivor reading = (%+v, ok=%v), want Current", got, ok)
+		}
+		if got.CarriedFrom != "" || got.SourceText != "" {
+			t.Fatalf("exact-text carryover unexpectedly set carryover provenance: %+v", got)
+		}
+	})
+}

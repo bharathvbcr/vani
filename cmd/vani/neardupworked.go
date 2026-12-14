@@ -17,8 +17,10 @@ import (
 	"github.com/bharathvbcr/Vani/internal/letterstore"
 	"github.com/bharathvbcr/Vani/internal/manualtriage"
 	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/resumestore"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 // workedOn says which postings the owner has done something with, for the
@@ -422,7 +424,10 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 	}
 	copyHash := w.textMemo.TextSHA256(copyRec.Posting)
 	survHash := w.textMemo.TextSHA256(survRec.Posting)
-	if copyHash != rd.Text || survHash != copyHash {
+	if copyHash != rd.Text {
+		return false
+	}
+	if survHash != copyHash && !carryoverEquivalent(copyRec.Posting, survRec.Posting) {
 		return false
 	}
 	transferred := manualtriage.Reading{
@@ -430,16 +435,20 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 		Slots:  maps.Clone(rd.Slots),
 		Model:  rd.Model,
 		At:     rd.At,
-		Text:   rd.Text,
+		Text:   survHash,
 		Prompt: rd.Prompt,
 	}
-	// The rendered hash covers only the first jdtriage.MaxContextBytes of the
-	// description, while TextSHA256 is the raw description's hash: teacher
-	// provenance names the survivor's text only when the raw descriptions match.
-	if copyRec.Posting.Description == survRec.Posting.Description {
+	// Teacher provenance names the survivor's text only when both the rendered
+	// text and raw description match; widened carryovers record CarriedFrom and
+	// SourceText instead.
+	if survHash == copyHash && copyRec.Posting.Description == survRec.Posting.Description {
 		transferred.TextSHA256 = rd.TextSHA256
 		transferred.FixtureSHA = rd.FixtureSHA
 		transferred.PromptHash = rd.PromptHash
+	}
+	if survHash != copyHash {
+		transferred.CarriedFrom = copy
+		transferred.SourceText = copyHash
 	}
 	setFn := w.setReading
 	if setFn == nil {
@@ -456,6 +465,34 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 	w.survTriage[survivor] = true
 	w.mu.Unlock()
 	return wrote
+}
+
+// carryoverEquivalent reports whether a job-board copy and its employer
+// survivor represent the same triaged posting after safe field normalization:
+//   - identical normalized role title (pipeline.RoleTitle, non-empty);
+//   - identical normalized location (pipeline.LooseLocation);
+//   - identical board description text after stripping adapter-synthesized
+//     header lines (srcutil.SourceText) and collapsing whitespace (non-empty).
+//
+// Any difference in actual description wording, role title, or location fails
+// closed.
+func carryoverEquivalent(copyP, survP posting.Posting) bool {
+	copyTitle := pipeline.RoleTitle(copyP.Title)
+	if copyTitle == "" || copyTitle != pipeline.RoleTitle(survP.Title) {
+		return false
+	}
+	if pipeline.LooseLocation(copyP) != pipeline.LooseLocation(survP) {
+		return false
+	}
+	copyDesc := normalizeCarryoverText(srcutil.SourceText(copyP.Description))
+	if copyDesc == "" {
+		return false
+	}
+	return copyDesc == normalizeCarryoverText(srcutil.SourceText(survP.Description))
+}
+
+func normalizeCarryoverText(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // probedWork reports whether a resume or letter was built for k, or whether
