@@ -337,7 +337,7 @@ final class AgentTests: XCTestCase {
         // Unconfigured Jarvis returns code "unsupported" without invoking the runner.
         let dir = try tempDir(self)
         var runnerCalled = false
-        let res = ContactsOp.agentReply(request: Data(#"{"op":"get","key":"email"}"#.utf8), storeDir: dir) {
+        let res = ContactsOp.agentReply(request: Data(#"{"op":"get","key":"email"}"#.utf8), storeDir: dir, environment: [:]) {
             runnerCalled = true
             return DraftRunner(vaniBinary: URL(fileURLWithPath: "/nonexistent/vani"))
         }
@@ -346,5 +346,19 @@ final class AgentTests: XCTestCase {
         let obj = try XCTUnwrap(try JSONSerialization.jsonObject(with: try XCTUnwrap(res.reply)) as? [String: Any])
         XCTAssertEqual(obj["code"] as? String, "unsupported")
         XCTAssertEqual(obj["status"] as? String, "not_run")
+
+        // Broken jarvis.json returns code "unavailable" and jarvis_owns_contacts: true without invoking the runner.
+        try Data(#"{"binary":"/nonexistent/jarvis","root":"/nonexistent"}"#.utf8)
+            .write(to: dir.appendingPathComponent(JarvisLocation.fileName))
+        let brokenRes = ContactsOp.agentReply(request: Data(#"{"op":"get","key":"email"}"#.utf8), storeDir: dir, environment: [:]) {
+            runnerCalled = true
+            return DraftRunner(vaniBinary: URL(fileURLWithPath: "/nonexistent/vani"))
+        }
+        XCTAssertFalse(runnerCalled)
+        XCTAssertNil(brokenRes.error)
+        let brokenObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: try XCTUnwrap(brokenRes.reply)) as? [String: Any])
+        XCTAssertEqual(brokenObj["code"] as? String, "unavailable")
+        XCTAssertEqual(brokenObj["status"] as? String, "not_run")
+        XCTAssertEqual(brokenObj[jarvisOwnsContactsKey] as? Bool, true)
     }
 }

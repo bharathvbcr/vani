@@ -347,11 +347,25 @@ func TestOwnerIdentityFailsClosedOnJarvisAndLetterheadErrors(t *testing.T) {
 	cfg := config.Default()
 	stateDir := t.TempDir()
 
-	// Missing Jarvis executable is not an error (Jarvis not installed).
+	// Unconfigured Jarvis (no VANI_JARVIS_* set) is not an error.
 	if _, err := loadOwnerIdentity(context.Background(), cfg, stateDir, &failingGetCatalog{
-		listErr: &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis executable is missing"},
+		listErr: &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis serve is not configured"},
 	}); err != nil {
-		t.Fatalf("missing jarvis executable should not fail: %v", err)
+		t.Fatalf("unconfigured jarvis should not fail: %v", err)
+	}
+	if _, err := loadOwnerIdentity(context.Background(), cfg, stateDir, jarvisio.Client{}); err != nil {
+		t.Fatalf("empty jarvis client should not fail: %v", err)
+	}
+
+	// Missing Jarvis executable, relative paths, and missing bank must fail closed.
+	for _, listErr := range []error{
+		&jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis executable is missing"},
+		&jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis binary and root must be absolute paths"},
+		&jarvisio.Error{Code: jarvisio.CodeJarvis, Message: "inputs read failed: bank executable is missing"},
+	} {
+		if _, err := loadOwnerIdentity(context.Background(), cfg, stateDir, &failingGetCatalog{listErr: listErr}); err == nil {
+			t.Fatalf("expected %v to fail closed", listErr)
+		}
 	}
 
 	// Jarvis serve timeout / did-not-answer must fail closed.

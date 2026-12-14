@@ -277,9 +277,7 @@ public enum NativeProtocol {
             // only then may the answer bank's copy be older, and the extension fills it for a look.
             if reply["status"] as? String == "not_run" {
                 // A jarvis.json whose binary moved is a Jarvis that is set up and broken, not one that is absent.
-                reply[jarvisOwnsContactsKey] = ContactsMarker.exists(in: store.directory)
-                    || FileManager.default.fileExists(atPath: store.directory.appendingPathComponent(JarvisLocation.fileName).path)
-                    || JarvisLocation.load(from: store.directory) != nil
+                reply[jarvisOwnsContactsKey] = JarvisLocation.load(from: store.directory).ownsContacts
             }
             return reply
         case "draft":
