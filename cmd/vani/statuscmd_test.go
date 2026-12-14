@@ -327,7 +327,7 @@ func TestStatusJSONWithABrokenConfigStillAnswersTheRest(t *testing.T) {
 	mustCode(t, 0, "init")
 	writeStateFile(t, stateDir, "runs/last.json",
 		`{"v":1,"pid":1,"started_at":"2026-10-18T15:00:00Z","finished_at":"2026-10-18T15:05:00Z","outcome":"failed","stage":"pipeline","error":"no decision backend is available"}`)
-	if err := os.WriteFile(cfgPath, []byte(`{"version":2}`), 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, []byte(`{"version":0}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s := statusOf(t)

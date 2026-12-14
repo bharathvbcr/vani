@@ -152,7 +152,7 @@ func TestResumeSummaryOtherSchemaIsUnsupported(t *testing.T) {
 	for _, e := range ents {
 		p := filepath.Join(root, e.Name(), "v1.json")
 		if b, err := os.ReadFile(p); err == nil {
-			if err := os.WriteFile(p, []byte(strings.Replace(string(b), `"schema":2`, `"schema":3`, 1)), 0o600); err != nil {
+			if err := os.WriteFile(p, []byte(strings.Replace(string(b), `"schema":2`, `"schema":0`, 1)), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}

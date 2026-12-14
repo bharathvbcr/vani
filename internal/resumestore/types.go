@@ -109,18 +109,6 @@ type Attempt struct {
 	extra   *jsoncompat.Extra `json:"-"`
 }
 
-// MarshalJSON encodes Meta while preserving any unknown fields read from disk.
-func (m Meta) MarshalJSON() ([]byte, error) {
-	type plain Meta
-	return jsoncompat.MarshalObject(plain(m), jsoncompat.Deref(m.extra))
-}
-
-// MarshalJSON encodes Attempt while preserving any unknown fields read from disk.
-func (a Attempt) MarshalJSON() ([]byte, error) {
-	type plain Attempt
-	return jsoncompat.MarshalObject(plain(a), jsoncompat.Deref(a.extra))
-}
-
 // Summary is what a job list needs about a job's resume: how many versions
 // there are and the current and used ones. Current and Used are nil when the
 // job has none. Their Selection is dropped (a list never needs the choice).

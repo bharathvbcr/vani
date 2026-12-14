@@ -151,11 +151,11 @@ func TestConfigCheck(t *testing.T) {
 	if !strings.HasPrefix(o, "ok:") {
 		t.Errorf("stdout %q", o)
 	}
-	if err := os.WriteFile(cfgPath, []byte(`{"version":2}`), 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, []byte(`{"version":0}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, e := mustCode(t, 1, "config", "check")
-	if !strings.Contains(e, "version is 2") {
+	if !strings.Contains(e, "version is 0") {
 		t.Errorf("stderr %q", e)
 	}
 }

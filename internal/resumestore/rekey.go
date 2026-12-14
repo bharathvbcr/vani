@@ -12,6 +12,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/filelock"
+	"github.com/bharathvbcr/Vani/internal/jsoncompat"
 )
 
 // Exists reports whether key's job folder is there, whatever it holds: a folder
@@ -258,7 +259,7 @@ func loadRecord(path string, n int, oldKey, newKey string) ([]byte, time.Time, e
 		return nil, st.ModTime(), nil
 	}
 	m.Key = newKey
-	body, err := json.Marshal(m)
+	body, err := jsoncompat.MarshalObject(m, jsoncompat.Deref(m.extra))
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("resumestore: marshal: %w", err)
 	}
