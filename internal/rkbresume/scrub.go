@@ -1,40 +1,45 @@
 package rkbresume
 
 import (
-	"encoding/json"
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/bharathvbcr/Vani/internal/kbsync"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 )
 
 // The owner's header (name, contact lines) is rkb's own: it goes from the bank
 // into the page and nowhere else. rkb's messages are forwarded, clipped, to the
 // model on a retry and to the caller in an error, so a message that quoted a
-// header value would carry it out. scrubber is the last gate on that path: it
-// replaces every header string in text that came from rkb.
+// header value would carry it out. ownerScrub is the last gate on that path.
+//
+// It is two passes. llmbackend's Scrubber redacts contact shapes and every owner
+// term (whole header lines and the name's own words) where it stands as a word.
+// Then every whole header line is masked again wherever it occurs, even glued to
+// other letters: rkb's messages quote text without spaces around it, and the
+// word-edge pass deliberately leaves an owner term glued to letters alone.
 const (
 	headerMask = "[header]"
 	// A value shorter than this is left alone: replacing "US" would mangle
 	// ordinary words and does not identify anyone.
 	minScrubRunes = 3
 	maxScrubRunes = 300
-	maxScrubItems = 256
+	// maxGluedLines bounds the glued pass. Past it the build fails closed
+	// instead of masking only the first lines.
+	maxGluedLines = 2000
 )
 
-// scrubber's zero value replaces nothing.
-type scrubber struct{ re *regexp.Regexp }
+// gluedScrubber's zero value replaces nothing.
+type gluedScrubber struct{ re *regexp.Regexp }
 
-// newScrubber matches any of strs, longest first, ignoring case.
-func newScrubber(strs []string) scrubber {
+// newGluedScrubber matches any of lines, longest first, ignoring case. It fails
+// when there are more than maxGluedLines usable lines.
+func newGluedScrubber(lines []string) (gluedScrubber, error) {
 	seen := map[string]bool{}
 	var keep []string
-	for _, s := range strs {
-		if len(keep) >= maxScrubItems {
-			break
-		}
+	for _, s := range lines {
 		s = strings.TrimSpace(s)
 		key := strings.ToLower(s)
 		if n := utf8.RuneCountInString(s); n < minScrubRunes || n > maxScrubRunes || seen[key] {
@@ -43,8 +48,11 @@ func newScrubber(strs []string) scrubber {
 		seen[key] = true
 		keep = append(keep, s)
 	}
+	if len(keep) > maxGluedLines {
+		return gluedScrubber{}, fmt.Errorf("%d owner strings to scrub, more than %d", len(keep), maxGluedLines)
+	}
 	if len(keep) == 0 {
-		return scrubber{}
+		return gluedScrubber{}, nil
 	}
 	sort.Slice(keep, func(i, j int) bool {
 		if len(keep[i]) != len(keep[j]) {
@@ -56,56 +64,25 @@ func newScrubber(strs []string) scrubber {
 	for i, s := range keep {
 		parts[i] = regexp.QuoteMeta(s)
 	}
-	return scrubber{re: regexp.MustCompile(`(?i)` + strings.Join(parts, "|"))}
+	return gluedScrubber{re: regexp.MustCompile(`(?i)` + strings.Join(parts, "|"))}, nil
 }
 
-// clean returns s with every header string replaced by headerMask.
-func (sc scrubber) clean(s string) string {
-	if sc.re == nil || s == "" {
+// clean returns s with every header line replaced by headerMask.
+func (g gluedScrubber) clean(s string) string {
+	if g.re == nil || s == "" {
 		return s
 	}
-	return sc.re.ReplaceAllLiteralString(s, headerMask)
+	return g.re.ReplaceAllLiteralString(s, headerMask)
 }
 
-// headerStrings lists every string of the header the base selection uses: its
-// inline header object, or the bank header it names. kbsync.Bank does not carry
-// headers, so a named one is read from the bank file here, only to be scrubbed
-// from output; it is never sent anywhere.
-func headerStrings(base *baseSel, bankPath string) []string {
-	var out []string
-	var walk func(v any)
-	walk = func(v any) {
-		switch x := v.(type) {
-		case string:
-			out = append(out, x)
-		case []any:
-			for _, e := range x {
-				walk(e)
-			}
-		case map[string]any:
-			for _, e := range x {
-				walk(e)
-			}
-		}
-	}
-	raw := base.top["header"]
-	var name string
-	if json.Unmarshal(raw, &name) == nil {
-		bank, err := readCapped(bankPath, kbsync.MaxBankBytes)
-		if err != nil {
-			return nil
-		}
-		var top struct {
-			Headers map[string]json.RawMessage `json:"headers"`
-		}
-		if json.Unmarshal(bank, &top) != nil {
-			return nil
-		}
-		raw = top.Headers[name]
-	}
-	var v any
-	if json.Unmarshal(raw, &v) == nil {
-		walk(v)
-	}
-	return out
+// ownerScrub cleans text that came from rkb or from the owner's instruction.
+// Its zero value replaces nothing.
+type ownerScrub struct {
+	words *llmbackend.Scrubber
+	glued gluedScrubber
+}
+
+// Scrub returns s with contact shapes, owner terms and glued header lines masked.
+func (o ownerScrub) Scrub(s string) string {
+	return o.glued.clean(o.words.Scrub(s))
 }

@@ -352,7 +352,7 @@ func (b *builder) prompt(p pool, req Request, baseBullets int) string {
 		fmt.Fprintf(&s, "(%d more bullets were left out to keep this short.)\n", p.omitted)
 	}
 	s.WriteString("\n" + llmbackend.BeginMarker + "\n")
-	s.WriteString(llmbackend.Unmark(scrubJobText(req, b.frameScrub)))
+	s.WriteString(llmbackend.Unmark(scrubJobText(req, b.scrub)))
 	s.WriteString("\n" + llmbackend.EndMarker + "\n")
 	return s.String()
 }

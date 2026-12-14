@@ -117,27 +117,30 @@ describe("rowOf", () => {
     const r = rowOf(ref({ kind: "select", label: "Source", name: "src", automationId: "srcDD", autocomplete: "off", options: ["a", "b", "c"], required: true }, "combobox"), "no_option", {}, []);
     expect(r).toMatchObject({ kind: "select", widget: "combobox", name: "src", automationId: "srcDD", autocomplete: "off", options: 3, required: true, label: "Source", cls: "standard" });
   });
-  test("withholds label, name, and automationId when a field matches personal wording, residence wording, personal shape, identifying values, or birthday", () => {
+  test("withholds label, name, automationId, and autocomplete when a field matches personal wording, residence wording, personal shape, identifying values, or birthday", () => {
     const cases: Array<[Partial<FieldInfo>, readonly string[], string]> = [
-      [{ label: "Hi Ada Lovelace, confirm ada@example.com", name: "confirm_q", automationId: "confirmId" }, PERSONAL, "identifying + personalShape in label"],
-      [{ label: "Street address", name: "line1", automationId: "addr1" }, [], "personalWording in label"],
-      [{ label: "Where do you currently live?", name: "q_loc", automationId: "locInput" }, [], "residenceWording in label"],
-      [{ label: "Hometown", name: "ht", automationId: "htInput" }, [], "residenceWording hometown"],
-      [{ label: "Line 1", name: "streetAddress", automationId: "line1Id" }, [], "personalWording camelCase in name"],
-      [{ label: "Line 1", name: "q1", automationId: "homeAddressInput" }, [], "personalWording camelCase in automationId"],
+      [{ label: "Hi Ada Lovelace, confirm ada@example.com", name: "confirm_q", automationId: "confirmId", autocomplete: "off" }, PERSONAL, "identifying + personalShape in label"],
+      [{ label: "Street address", name: "line1", automationId: "addr1", autocomplete: "street-address" }, [], "personalWording in label"],
+      [{ label: "Where do you currently live?", name: "q_loc", automationId: "locInput", autocomplete: "off" }, [], "residenceWording in label"],
+      [{ label: "Hometown", name: "ht", automationId: "htInput", autocomplete: "off" }, [], "residenceWording hometown"],
+      [{ label: "Line 1", name: "streetAddress", automationId: "line1Id", autocomplete: "off" }, [], "personalWording camelCase in name"],
+      [{ label: "Line 1", name: "q1", automationId: "homeAddressInput", autocomplete: "off" }, [], "personalWording camelCase in automationId"],
       [{ label: "Line 1", name: "q1", automationId: "line1Id", autocomplete: "street-address" }, [], "personalWording in autocomplete"],
-      [{ label: "Note", name: "ada_lovelace_note", automationId: "note1" }, PERSONAL, "holdsIdentifying in name"],
-      [{ label: "Note", name: "note1", automationId: "field_Lovelace" }, PERSONAL, "holdsIdentifying in automationId"],
-      [{ label: "Reach out at https://example.com/u", name: "q2", automationId: "a2" }, [], "personalShape URL in label"],
-      [{ label: "Birthday", name: "bday", automationId: "bdayInput" }, [], "birthday secret"],
-      [{ label: "Birth day", name: "bd", automationId: "bdInput" }, [], "birth day secret"],
+      [{ label: "Line 1", name: "q1", automationId: "line1Id", autocomplete: "streetAddress" }, [], "camelWords in autocomplete"],
+      [{ label: "Line 1", name: "q1", automationId: "line1Id", autocomplete: "section-a given-name" }, [], "autocompleteKey in autocomplete"],
+      [{ label: "Line 1", name: "q1", automationId: "line1Id", autocomplete: "address-level2" }, [], "autocompleteKey city in autocomplete"],
+      [{ label: "Note", name: "ada_lovelace_note", automationId: "note1", autocomplete: "off" }, PERSONAL, "holdsIdentifying in name"],
+      [{ label: "Note", name: "note1", automationId: "field_Lovelace", autocomplete: "off" }, PERSONAL, "holdsIdentifying in automationId"],
+      [{ label: "Reach out at https://example.com/u", name: "q2", automationId: "a2", autocomplete: "off" }, [], "personalShape URL in label"],
+      [{ label: "Birthday", name: "bday", automationId: "bdayInput", autocomplete: "bday" }, [], "birthday secret"],
+      [{ label: "Birth day", name: "bd", automationId: "bdInput", autocomplete: "bday" }, [], "birth day secret"],
     ];
     for (const [p, personal] of cases) {
       const r = rowOf(ref(p), "manual", {}, personal);
-      expect({ label: r.label, name: r.name, automationId: r.automationId }).toEqual({ label: "", name: "", automationId: "" });
+      expect({ label: r.label, name: r.name, automationId: r.automationId, autocomplete: r.autocomplete }).toEqual({ label: "", name: "", automationId: "", autocomplete: "" });
       expect(validateFillReport(buildFillReport(input([r])))).not.toBeNull();
     }
-    expect(rowOf(ref({ label: "Birthday", name: "bday" }), "manual", {}, []).cls).toBe("secret");
+    expect(rowOf(ref({ label: "Birthday", name: "bday", autocomplete: "bday" }), "manual", {}, []).cls).toBe("secret");
     expect(rowOf(ref({ label: "Birth day", name: "bd" }), "manual", {}, []).cls).toBe("secret");
   });
   test("a word that merely contains a name stays", () => {
@@ -324,26 +327,48 @@ describe("slowest", () => {
 });
 
 describe("personalValues", () => {
-  const bank = mergeCapture(emptyBank(), basicsFields({
+  const base = mergeCapture(emptyBank(), basicsFields({
     first: "Ada", last: "Byron Lovelace", email: "ada@example.com", phone: "+1 555 555 0100", city: "Testville", country: "United States",
   }), BASICS_HOST, new Date("2026-10-19T12:00:00Z")).bank;
-  test("the bank's contact answers, name parts, and fetched contact texts", () => {
+  const bank = {
+    ...base,
+    answers: {
+      ...base.answers,
+      "street address": { key: "street address", labels: ["Street address"], kind: "text" as const, value: ["742 Evergreen Terrace"], sensitivity: "standard" as const, signatures: [], uses: 1, fills: 0, updatedAt: "2026-10-19T12:00:00Z", review: false },
+      "legal name": { key: "legal name", labels: ["Legal name"], kind: "text" as const, value: ["Augusta King"], sensitivity: "standard" as const, signatures: [], uses: 1, fills: 0, updatedAt: "2026-10-19T12:00:00Z", review: false },
+    },
+  };
+  test("extracts identifying words from all bank answers (including non-basic ones) and fetched contact texts", () => {
     const v = personalValues({ bank, contacts: ["Grace Hopper", "grace@example.com"] });
-    for (const want of ["Ada", "Byron Lovelace", "Byron", "Lovelace", "ada@example.com", "Testville", "Grace Hopper", "Grace", "Hopper", "grace@example.com"]) expect(v).toContain(want);
-    expect(v).not.toContain("Yes");
+    for (const want of ["ada", "byron lovelace", "byron", "lovelace", "ada example com", "742 evergreen terrace", "augusta king", "augusta", "king", "grace hopper", "grace", "hopper", "grace example com"]) {
+      expect(v).toContain(want);
+    }
+    expect(v).not.toContain("yes");
   });
-  test("a label holding any of them is withheld fail-closed end to end", () => {
+  test("a label holding any bank or non-basic identifying word is withheld fail-closed end to end", () => {
     const v = personalValues({ bank, contacts: [] });
-    expect(rowOf(ref({ label: "Hello Byron, is ada@example.com right?", name: "q_byron", automationId: "id_byron" }), "manual", {}, v)).toMatchObject({ label: "", name: "", automationId: "" });
+    expect(rowOf(ref({ label: "Hello Byron, is ada@example.com right?", name: "q_byron", automationId: "id_byron", autocomplete: "off" }), "manual", {}, v)).toMatchObject({ label: "", name: "", automationId: "", autocomplete: "" });
+    expect(rowOf(ref({ label: "Confirm Augusta at 742 Evergreen Terrace", name: "q_addr", automationId: "id_addr" }), "manual", {}, v)).toMatchObject({ label: "", name: "", automationId: "", autocomplete: "" });
+  });
+  test("a contact the page fetched is scrubbed from an error message as it was fetched", () => {
+    // personalValues gives the identifying words; an error message is scrubbed with raw values, so the fetched
+    // contact text itself must stay among them (a phone or handle is not rebuilt from its words).
+    const contacts = ["+1 415-555-0199", "zq_handle-77", "Grace Hopper"];
+    const v = personalValues({ bank: null, contacts });
+    const msg = errorOf(new Error("could not reach +1 415-555-0199 or zq_handle-77 for Grace Hopper"), v).message;
+    for (const c of contacts) expect(msg).not.toContain(c);
+    expect(msg).not.toContain("415-555-0199");
   });
   test("null bank and no contacts is empty", () => {
     expect(personalValues({ bank: null, contacts: [] })).toEqual([]);
   });
-  test("bounded: at most 200 values, over-long and blank contacts dropped, no duplicates", () => {
-    const many = Array.from({ length: 500 }, (_, i) => `person-${i}`);
-    expect(personalValues({ bank: null, contacts: many }).length).toBeLessThanOrEqual(200);
-    const v = personalValues({ bank: null, contacts: ["x".repeat(201), "  ", "ab", "Ada", "ada"] });
-    expect(v).toEqual(["Ada"]);
+  test("over-long unbreakable contact triggers fail-closed overflow sentinel, short and blank contacts are dropped", () => {
+    const overflow = personalValues({ bank: null, contacts: ["x".repeat(201)] });
+    expect(overflow).toEqual(["\u0000overflow"]);
+    expect(rowOf(ref({ label: "Ordinary question", name: "q1" }), "manual", {}, overflow)).toMatchObject({ label: "", name: "", automationId: "", autocomplete: "" });
+    expect(errorOf(new Error("boom"), overflow).message).toBe("");
+    const v = personalValues({ bank: null, contacts: ["  ", "ab", "Ada", "ada"] });
+    expect(v).toEqual(["ada"]);
   });
 });
 

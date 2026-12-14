@@ -18,6 +18,7 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/childenv"
+	"github.com/bharathvbcr/Vani/internal/cover"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/filelock"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
@@ -44,8 +45,11 @@ type builder struct {
 	cont continuations
 	// homes: for each entry, the base sections it may be placed in (entryHomes).
 	homes map[string]map[int]bool
-	// scrub removes the owner's header strings from text that came from rkb.
-	scrub scrubber
+	// scrub removes contact shapes and owner header/identity strings from job
+	// text; out is scrub plus the glued header-line pass, for rkb output and the
+	// owner's redraft instruction (scrub.go).
+	scrub *llmbackend.Scrubber
+	out   ownerScrub
 	// fam groups entries that describe the same work (family.go).
 	fam families
 	// fp names the inputs this build read (record.go), filled by load.
@@ -59,9 +63,8 @@ type builder struct {
 	cost costMeter
 	// rd is the resolved redraft (nil for a build with no previous choice) and instr
 	// the owner's instruction as it enters the prompt and the record (redraft.go).
-	rd         *redraft
-	instr      string
-	frameScrub *llmbackend.Scrubber
+	rd    *redraft
+	instr string
 }
 
 // isCont reports whether a bank bullet's text refers back to an earlier bullet.
@@ -373,13 +376,30 @@ func (b *builder) load(ctx context.Context) *Error {
 	}
 	b.base = base
 	b.fp.BaseSelection = base.sha
-	hdrs := headerStrings(base, b.bankPath)
+	hdrs, err := cover.LetterheadScrubTermsStrict(b.cfg.BaseSelection, b.bankPath)
+	if err != nil {
+		return fail(CodeKB, "%v", err)
+	}
 	ownerStrings := make([]string, 0, len(b.cfg.ExtraOwnerStrings)+len(hdrs))
 	ownerStrings = append(ownerStrings, b.cfg.ExtraOwnerStrings...)
 	ownerStrings = append(ownerStrings, hdrs...)
-	b.scrub = newScrubber(ownerStrings)
-	b.frameScrub = llmbackend.NewScrubber(ownerStrings)
-	claims, err := kbsync.RKB{Binary: b.cfg.RKB, CodeRoot: b.cfg.CodeRoot, Timeout: exportTimeout, Runner: claimsRunner{b.cfg.Runner, b.env, b.scrub}}.Claims(ctx)
+	sc := llmbackend.NewScrubber(ownerStrings)
+	if sc.Overflow() {
+		return fail(CodeConfig, "%v", llmbackend.ErrScrubberOverflow)
+	}
+	// The glued pass masks whole header lines (not the name's words: "Ada" glued
+	// inside "Canada" is not the owner) and the extra owner strings.
+	lines, err := cover.LetterheadLinesStrict(b.cfg.BaseSelection, b.bankPath)
+	if err != nil {
+		return fail(CodeKB, "%v", err)
+	}
+	glued, err := newGluedScrubber(append(append([]string{}, b.cfg.ExtraOwnerStrings...), lines...))
+	if err != nil {
+		return fail(CodeConfig, "%v", err)
+	}
+	b.scrub = sc
+	b.out = ownerScrub{words: sc, glued: glued}
+	claims, err := kbsync.RKB{Binary: b.cfg.RKB, CodeRoot: b.cfg.CodeRoot, Timeout: exportTimeout, Runner: claimsRunner{b.cfg.Runner, b.env, b.out}}.Claims(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctxError(ctx)
@@ -421,7 +441,7 @@ func (b *builder) tailor(ctx context.Context, req Request, baseCh choice, keepBu
 	if b.rd.keeps() {
 		p = b.restrictPool(p)
 	}
-	kw := scrubKeywordText(req, b.frameScrub)
+	kw := scrubKeywordText(req, b.scrub)
 	msgs := []llm.Message{userMsg(b.prompt(p, req, baseCh.count()))}
 	// soft is the last tailored build whose only flaw was a soft layout one. It
 	// is returned instead of the base when no better tailored build lands.
@@ -588,7 +608,7 @@ func (b *builder) rkb(ctx context.Context, step string, timeout time.Duration, a
 	out, err := b.cfg.Runner.Run(ctx, Command{Path: b.cfg.RKB, Args: args, Env: b.env}, timeout)
 	// Everything rkb says is scrubbed here, at the one place it enters, before it
 	// is clipped, quoted in an error or put in front of the model.
-	out.Stdout, out.Stderr = b.scrub.clean(out.Stdout), b.scrub.clean(out.Stderr)
+	out.Stdout, out.Stderr = b.out.Scrub(out.Stdout), b.out.Scrub(out.Stderr)
 	switch {
 	case err == nil:
 		return out, nil
@@ -597,7 +617,7 @@ func (b *builder) rkb(ctx context.Context, step string, timeout time.Duration, a
 	case errors.Is(err, ErrStepTimeout):
 		return out, fail(CodeTimeout, "rkb %s did not finish in time", step)
 	default:
-		return out, fail(CodeRender, "rkb %s could not run: %s", step, clip(b.scrub.clean(err.Error()), 200))
+		return out, fail(CodeRender, "rkb %s could not run: %s", step, clip(b.out.Scrub(err.Error()), 200))
 	}
 }
 
@@ -861,11 +881,11 @@ func (b *builder) attempt(ctx context.Context, label string, ch choice, acceptLa
 		// owner accepts with a note, so it is "soft" with rkb's UNMEASURED note,
 		// never "passed". Asking the model again would not make Chrome measure.
 		out.checks.Fit = checkSoft
-		out.notes = append(out.notes, clip(b.scrub.clean(rep.Advice), 300))
+		out.notes = append(out.notes, clip(b.out.Scrub(rep.Advice), 300))
 	} else if rep.Status != 0 {
-		msg := clip(b.scrub.clean(rep.Advice), 300)
+		msg := clip(b.out.Scrub(rep.Advice), 300)
 		if ids := fitIDs(rep); ids != "" {
-			msg += " (" + b.scrub.clean(ids) + ")"
+			msg += " (" + b.out.Scrub(ids) + ")"
 		}
 		// Soft flaws leave every page in use and all content in place: GAP (4),
 		// STRICT (5), and SHORT (3) when the content still reaches the last page
