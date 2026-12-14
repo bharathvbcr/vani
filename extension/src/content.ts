@@ -2008,20 +2008,17 @@ function renderUnknown(c: Coverage): void {
     } else if (note?.status === "drafted" && note.answerKind !== "choice" && o.offer !== "regenerate" && note.draft.trim()) {
       const use = btn("f", "Insert draft");
       use.title = "Insert the draft Suggest wrote. Your text stays until you confirm a replace.";
+      let replace = false;
       use.addEventListener("click", () => {
-        let replace = false;
-        const go = (): void => {
-          const res = insertDraft(ref, note.draft, { overwrite: replace });
-          if (!res.filled && res.reason === "has_value" && !replace) {
-            replace = true;
-            use.textContent = "Replace the field's text";
-            toast(`"${preview(label)}" already has text. Click again to replace it.`);
-            return;
-          }
-          toast(res.filled ? `Draft inserted into "${preview(label)}" (yellow). Read it before you submit.` : `Couldn't insert: ${whyNot(res)}`);
-          if (res.filled) void scheduleScan();
-        };
-        go();
+        const res = insertDraft(ref, note.draft, { overwrite: replace });
+        if (!res.filled && res.reason === "has_value" && !replace) {
+          replace = true;
+          use.textContent = "Replace the field's text";
+          toast(`"${preview(label)}" already has text. Click again to replace it.`);
+          return;
+        }
+        toast(res.filled ? `Draft inserted into "${preview(label)}" (yellow). Read it before you submit.` : `Couldn't insert: ${whyNot(res)}`);
+        if (res.filled) void scheduleScan();
       });
       row.append(use);
     }
