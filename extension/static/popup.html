@@ -882,16 +882,21 @@
     display: flex;
     align-items: center;
   }
-  input[type=search] {
+  input[type=search],
+  .jobsite-row input {
     width: 100%;
-    padding: 6px 8px 6px 28px;
-    border-radius: 6px;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
     border: 1px solid var(--border);
     background: var(--surface);
     color: var(--text);
     font: inherit;
     font-size: 12px;
   }
+  .filter-input-wrap input[type=search] {
+    padding-left: 28px;
+  }
+  .jobsite-row input:focus,
   input[type=search]:focus {
     border-color: var(--accent-text);
     box-shadow: 0 0 0 2px var(--ok-bg);
@@ -988,14 +993,20 @@
   .empty-state .empty-hero-icon { margin: 0 auto 8px; }
   .empty-state .sm { margin-top: 10px; }
 
-  /* Jobs tab. The head sticks while the list scrolls inside the pane. */
+  /* Jobs tab. Top controls scroll naturally; only the compact filter bar sticks. */
+  #tab-scraper { padding-top: 0; }
   .scraper-head {
+    margin: 0 -16px 0;
+    padding: 14px 16px 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .scraper-sticky {
     position: sticky;
     top: 0;
     z-index: 2;
     background: var(--bg);
-    margin: -14px -16px 10px;
-    padding: 14px 16px 8px;
+    margin: 0 -16px 10px;
+    padding: 8px 16px;
     border-bottom: 1px solid var(--border);
   }
   .scraper-toolbar { display: flex; gap: 6px; align-items: center; }
@@ -1010,8 +1021,21 @@
   .scraper-tools { display: flex; gap: 4px; flex: none; }
   .scraper-note:empty { display: none; }
   .scraper-note:not(:empty) { margin: 8px 0 0; }
-  .scraper-search { margin-top: 8px; }
-  .jobsite-search { margin-top: 8px; }
+  .scraper-search { margin-top: 0; }
+  .jobsite-disclosure {
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .jobsite-disclosure summary {
+    cursor: pointer;
+    width: max-content;
+    padding: 2px 0;
+    user-select: none;
+  }
+  .jobsite-disclosure summary:hover { color: var(--text); }
+  .jobsite-search { margin-top: 4px; }
+  .jobsite-search .scraper-note:not(:empty) { margin-top: 0; }
   .jobsite-row { display: flex; gap: 6px; margin-top: 6px; }
   .jobsite-row input { flex: 1; min-width: 0; }
   .jobsite-row button { flex: 1; }
@@ -1564,20 +1588,25 @@
           <button type="button" id="export-json" class="sm" disabled title="Export listings to JSON">JSON</button>
         </div>
       </div>
-      <div class="jobsite-search" role="group" aria-labelledby="jobsite-head">
-        <div id="jobsite-head" class="muted scraper-note">Search a job site yourself. Vani opens its search in a new tab and reads nothing from it.</div>
-        <div class="jobsite-row">
-          <input type="search" id="jobsite-q" maxlength="200" placeholder="Job title or keywords" aria-label="Job title or keywords">
-          <input type="text" id="jobsite-loc" maxlength="100" placeholder="Location (optional)" aria-label="Location">
+      <details class="jobsite-disclosure">
+        <summary>Search job sites</summary>
+        <div class="jobsite-search" role="group" aria-labelledby="jobsite-head">
+          <div id="jobsite-head" class="muted scraper-note">Search a job site yourself. Vani opens its search in a new tab and reads nothing from it.</div>
+          <div class="jobsite-row">
+            <input type="search" id="jobsite-q" maxlength="200" placeholder="Job title or keywords" aria-label="Job title or keywords">
+            <input type="text" id="jobsite-loc" maxlength="100" placeholder="Location (optional)" aria-label="Location">
+          </div>
+          <div class="jobsite-row">
+            <button type="button" class="sm" data-jobsite="linkedin" title="Open LinkedIn's job search in a new tab">LinkedIn</button>
+            <button type="button" class="sm" data-jobsite="glassdoor" title="Open Glassdoor's job search in a new tab (set the location there)">Glassdoor</button>
+            <button type="button" class="sm" data-jobsite="naukri" title="Open Naukri's job search in a new tab">Naukri</button>
+          </div>
         </div>
-        <div class="jobsite-row">
-          <button type="button" class="sm" data-jobsite="linkedin" title="Open LinkedIn's job search in a new tab">LinkedIn</button>
-          <button type="button" class="sm" data-jobsite="glassdoor" title="Open Glassdoor's job search in a new tab (set the location there)">Glassdoor</button>
-          <button type="button" class="sm" data-jobsite="naukri" title="Open Naukri's job search in a new tab">Naukri</button>
-        </div>
-      </div>
+      </details>
       <div id="scraper-scope" class="muted scraper-note"></div>
       <div id="scraper-save-result" class="muted scraper-note" role="status"></div>
+    </div>
+    <div class="scraper-sticky">
       <div class="filter-input-wrap scraper-search">
         <span class="search-icon" aria-hidden="true"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-search"/></svg></span>
         <input type="search" id="scraper-filter" placeholder="Filter title, company, skills" aria-label="Filter scraped jobs">
