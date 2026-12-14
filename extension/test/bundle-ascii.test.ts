@@ -26,13 +26,18 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // ext-ui's popup cover-letter row), dist-chrome and dist-safari identical: content.js 432,041 B (421.9 KB),
   // popup.js 174,759 B (170.7 KB), background.js 154,517 B (150.9 KB), crawler.js 160,370 B (156.6 KB),
   // total of the four 921,687 B (900.1 KB).
+  // Measured on the combined integ9/all branch (integ9/dist-mac: #530 popup "not connected" banner, #533 popup data
+  // controls, #535 support links; integ9/dist-ext: #536 vault card, #542 attribution, #528 wording), dist-chrome
+  // and dist-safari identical: content.js 432,687 B (422.5 KB), popup.js 183,717 B (179.4 KB), background.js
+  // 162,463 B (158.7 KB), crawler.js 160,370 B (156.6 KB), total of the four 939,237 B (917.2 KB). Only the popup.js
+  // and total budgets were exceeded, so only those two moved.
   // Each ceiling is the measurement plus ~8 KB, rounded up to a whole KB; the total is the measured total plus ~10 KB.
   "content.js": 430 * KB,
-  "popup.js": 179 * KB,
+  "popup.js": 188 * KB,
   "background.js": 159 * KB,
   "crawler.js": 165 * KB,
 };
-const TOTAL_BUDGET_BYTES = 911 * KB;
+const TOTAL_BUDGET_BYTES = 928 * KB;
 
 /** Distinctive markers from src/store.ts and src/nativeport.ts (must stay in background.js only). */
 const STORE_NATIVE_MARKERS = [
