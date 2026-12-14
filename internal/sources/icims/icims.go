@@ -194,6 +194,9 @@ func (s *source) fetchSitemap(ctx context.Context, pace *srcutil.Pacer, host str
 		return nil, err
 	}
 	if len(childSitemaps) == 0 {
+		if len(rows) == 0 {
+			return nil, fmt.Errorf("%w: the sitemap lists no job page on %s", ErrShape, host)
+		}
 		return rows, nil
 	}
 	if len(childSitemaps) > maxSitemaps {
@@ -222,6 +225,9 @@ func (s *source) fetchSitemap(ctx context.Context, pace *srcutil.Pacer, host str
 				all = append(all, r)
 			}
 		}
+	}
+	if len(all) == 0 {
+		return nil, fmt.Errorf("%w: the sitemap lists no job page on %s", ErrShape, host)
 	}
 	return all, nil
 }
@@ -344,10 +350,7 @@ func parseJobLoc(loc, host string) (row, bool, error) {
 		return row{}, false, nil
 	}
 	m := jobPath.FindStringSubmatch(u.EscapedPath())
-	if m == nil {
-		return row{}, false, nil
-	}
-	if len(loc) > maxLocLen || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.Fragment != "" ||
+	if m == nil || len(loc) > maxLocLen || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.Fragment != "" ||
 		strings.Trim(m[2], ".") == "" {
 		return row{}, false, fmt.Errorf("%w: job page %q is not https://%s/jobs/{id}/{slug}/job", ErrShape, trunc(loc), host)
 	}
@@ -427,6 +430,9 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Boar
 	if sentToSearchOrHome(tr.Final(), host) {
 		return posting.Posting{}, errDetailGone
 	}
+	if final := tr.Final(); final != nil && !sameAddress(final, host, r.id) {
+		return posting.Posting{}, fmt.Errorf("%w: the page for job %s came from %s%s, not its own address", ErrShape, r.id, final.Hostname(), final.EscapedPath())
+	}
 	jp, ok := findJobPosting(string(body))
 	if !ok {
 		return posting.Posting{}, fmt.Errorf("%w: the page has no JobPosting for job %s", ErrShape, r.id)
@@ -448,6 +454,14 @@ func sentToSearchOrHome(final *url.URL, host string) bool {
 	}
 	p := final.EscapedPath()
 	return p == "" || p == "/" || p == "/jobs/search" || strings.HasPrefix(p, "/jobs/search/")
+}
+
+func sameAddress(final *url.URL, host, id string) bool {
+	if final == nil || !strings.EqualFold(final.Hostname(), host) || final.Scheme != "https" || final.Port() != "" {
+		return false
+	}
+	m := jobPath.FindStringSubmatch(final.EscapedPath())
+	return m != nil && m[1] == id
 }
 
 type jobPosting struct {

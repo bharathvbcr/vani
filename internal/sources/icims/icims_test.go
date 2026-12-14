@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -80,8 +81,13 @@ func TestListBasic(t *testing.T) {
 func TestSitemapIndex(t *testing.T) {
 	idx := `<?xml version="1.0" encoding="utf-8"?>
 <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <sitemap><loc>https://careers-simventions.icims.com/sitemap-pages.xml</loc></sitemap>
   <sitemap><loc>https://careers-simventions.icims.com/sitemap-1.xml</loc></sitemap>
 </sitemapindex>`
+	nonJobChild := `<?xml version="1.0" encoding="utf-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://careers-simventions.icims.com/jobs/search</loc></url>
+</urlset>`
 	child := `<?xml version="1.0" encoding="utf-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>https://careers-simventions.icims.com/jobs/100/ml-engineer/job</loc></url>
@@ -89,6 +95,7 @@ func TestSitemapIndex(t *testing.T) {
 	d := srctest.New(map[string]srctest.Reply{
 		"https://careers-simventions.icims.com/robots.txt":                           okText(robotsOK),
 		"https://careers-simventions.icims.com/sitemap.xml":                          okText(idx),
+		"https://careers-simventions.icims.com/sitemap-pages.xml":                    okText(nonJobChild),
 		"https://careers-simventions.icims.com/sitemap-1.xml":                        okText(child),
 		"https://careers-simventions.icims.com/jobs/100/ml-engineer/job?in_iframe=1": okText(detailHTML("ML Engineer", "<p>Train models.</p>", "2026-12-01", "", "Remote", "US")),
 	})
@@ -175,6 +182,60 @@ func TestRobotsEnforcement(t *testing.T) {
 	}
 }
 
+type followed struct {
+	d  *srctest.Doer
+	to map[string]string
+}
+
+func (f followed) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	resp, err := f.d.Do(ctx, req)
+	if dest, hit := f.to[req.URL.String()]; hit && resp != nil {
+		u, perr := url.Parse(dest)
+		if perr != nil {
+			return nil, perr
+		}
+		resp.Request = &http.Request{Method: req.Method, URL: u}
+	}
+	return resp, err
+}
+
+func TestDetailRedirectSameJobAndGone(t *testing.T) {
+	sm := `<?xml version="1.0" encoding="utf-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+		<url><loc>https://careers-simventions.icims.com/jobs/1/old-slug/job</loc></url>
+		<url><loc>https://careers-simventions.icims.com/jobs/2/closed-role/job</loc></url>
+	</urlset>`
+	job1URL := "https://careers-simventions.icims.com/jobs/1/old-slug/job?in_iframe=1"
+	job2URL := "https://careers-simventions.icims.com/jobs/2/closed-role/job?in_iframe=1"
+	d := followed{
+		d: srctest.New(map[string]srctest.Reply{
+			"https://careers-simventions.icims.com/robots.txt":  okText(robotsOK),
+			"https://careers-simventions.icims.com/sitemap.xml": okText(sm),
+			job1URL: okText(detailHTML("Renamed Role", "<p>Desc</p>", "2026-12-01", "", "Austin", "TX")),
+			job2URL: okText("<html><body>search page</body></html>"),
+		}),
+		to: map[string]string{
+			job1URL: "https://careers-simventions.icims.com/jobs/1/new-slug/job?in_iframe=1",
+			job2URL: "https://careers-simventions.icims.com/jobs/search",
+		},
+	}
+	var reported Stats
+	s, err := NewWith(d, Options{
+		Stored: func(sources.Board) []posting.Posting { return nil },
+		Report: func(_ sources.Board, st Stats) { reported = st },
+		Wait:   noWait,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.List(context.Background(), board)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != 1 || got[0].Key != "ic:careers-simventions:1" || reported.Gone != 1 || reported.Fetched != 1 {
+		t.Fatalf("got=%+v stats=%+v", got, reported)
+	}
+}
+
 func TestAdversarialPayloadsAndValidation(t *testing.T) {
 	if New(nil).ATS() != posting.ICIMS {
 		t.Fatal("wrong ATS")
@@ -201,18 +262,63 @@ func TestAdversarialPayloadsAndValidation(t *testing.T) {
 		t.Errorf("cancelled ctx: %v", err)
 	}
 
-	// Malformed XML, empty sitemap, missing JobPosting, cross-host child sitemap.
+	// Malformed XML, empty/search-only sitemaps, unmatched /jobs/ paths, cross-host child sitemap.
 	for name, sm := range map[string]string{
-		"empty":            "",
-		"malformed xml":    "<urlset><url>",
-		"wrong root":       "<html><body>nope</body></html>",
-		"cross host child": `<sitemapindex><sitemap><loc>https://evil.test/s.xml</loc></sitemap></sitemapindex>`,
+		"empty":                  "",
+		"malformed xml":          "<urlset><url>",
+		"wrong root":             "<html><body>nope</body></html>",
+		"empty urlset":           `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>`,
+		"search only urlset":     `<urlset><url><loc>https://careers-simventions.icims.com/jobs/search</loc></url></urlset>`,
+		"unmatched jobs path":    `<urlset><url><loc>https://careers-simventions.icims.com/jobs/1670/devsecops</loc></url></urlset>`,
+		"non numeric job id":     `<urlset><url><loc>https://careers-simventions.icims.com/jobs/abc/devsecops/job</loc></url></urlset>`,
+		"unexpected jobs suburl": `<urlset><url><loc>https://careers-simventions.icims.com/jobs/login</loc></url></urlset>`,
+		"cross host child":       `<sitemapindex><sitemap><loc>https://evil.test/s.xml</loc></sitemap></sitemapindex>`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := srctest.New(map[string]srctest.Reply{
 				"https://careers-simventions.icims.com/robots.txt":  {Status: 404},
 				"https://careers-simventions.icims.com/sitemap.xml": okText(sm),
 			})
+			s := &source{d: d, now: time.Now, wait: noWait}
+			if _, err := s.List(context.Background(), board); !errors.Is(err, ErrShape) {
+				t.Errorf("%s: err = %v, want ErrShape", name, err)
+			}
+		})
+	}
+
+	// Sitemapindex whose child sitemaps list zero jobs fails with ErrShape.
+	t.Run("empty sitemapindex results", func(t *testing.T) {
+		idx := `<sitemapindex><sitemap><loc>https://careers-simventions.icims.com/sitemap-1.xml</loc></sitemap></sitemapindex>`
+		child := `<urlset><url><loc>https://careers-simventions.icims.com/jobs/search</loc></url></urlset>`
+		d := srctest.New(map[string]srctest.Reply{
+			"https://careers-simventions.icims.com/robots.txt":    {Status: 404},
+			"https://careers-simventions.icims.com/sitemap.xml":   okText(idx),
+			"https://careers-simventions.icims.com/sitemap-1.xml": okText(child),
+		})
+		s := &source{d: d, now: time.Now, wait: noWait}
+		if _, err := s.List(context.Background(), board); !errors.Is(err, ErrShape) {
+			t.Errorf("empty sitemapindex results: err = %v, want ErrShape", err)
+		}
+	})
+
+	// Detail redirects to another job, another host, http, or non-job path fail with ErrShape.
+	for name, dest := range map[string]string{
+		"redirect another job":     "https://careers-simventions.icims.com/jobs/999/other/job?in_iframe=1",
+		"redirect another host":    "https://other.icims.com/jobs/1/a/job?in_iframe=1",
+		"redirect look-alike host": "https://careers-simventions.icims.com.evil.test/jobs/1/a/job?in_iframe=1",
+		"redirect http":            "http://careers-simventions.icims.com/jobs/1/a/job?in_iframe=1",
+		"redirect login":           "https://careers-simventions.icims.com/jobs/login",
+	} {
+		t.Run(name, func(t *testing.T) {
+			jobURL := "https://careers-simventions.icims.com/jobs/1/a/job?in_iframe=1"
+			d := followed{
+				d: srctest.New(map[string]srctest.Reply{
+					"https://careers-simventions.icims.com/robots.txt":  {Status: 404},
+					"https://careers-simventions.icims.com/sitemap.xml": okText(`<urlset><url><loc>https://careers-simventions.icims.com/jobs/1/a/job</loc></url></urlset>`),
+					jobURL: okText(detailHTML("Other Role", "<p>Desc</p>", "2026-12-01", "", "Austin", "TX")),
+				}),
+				to: map[string]string{jobURL: dest},
+			}
 			s := &source{d: d, now: time.Now, wait: noWait}
 			if _, err := s.List(context.Background(), board); !errors.Is(err, ErrShape) {
 				t.Errorf("%s: err = %v, want ErrShape", name, err)
