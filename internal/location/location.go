@@ -430,10 +430,58 @@ func parseSegment(seg string, remote bool) (Place, bool, string) {
 		return Place{Region: bounded(strings.Join(region, ", "))}, true, scope
 	}
 
-	// A US state: the last word of a lone part written as a code ("El Paso
-	// TX", "Washington DC"), or the last part ("El Paso, TX", "Austin, Texas").
+	// Leading US country scope: "United States - NY New York",
+	// "United States, Washington, Redmond", "US, CA, Santa Clara",
+	// "United States - New York, NY". Retained in leadRegion so non-state
+	// places ("United States - UnknownPlace") keep their country.
+	var leadRegion []string
+	for usOnly && len(parts) > 1 {
+		s, isScope := scopeOf(parts[0])
+		if !isScope || s != "US" {
+			break
+		}
+		scope = scopeOr(scope, s)
+		leadRegion = append(leadRegion, bounded(parts[0]))
+		parts = parts[1:]
+	}
+
+	// A US state: leading state when preceded by a US scope ("United States -
+	// NY New York", "United States, Washington, Redmond", "US, CA, Santa
+	// Clara"), hyphenated US-state-city ("US-NY-New York"), the last word of a
+	// lone part written as a code ("El Paso TX", "Washington DC"), or the last
+	// part ("El Paso, TX", "Austin, Texas").
 	if usOnly {
+		if len(leadRegion) > 0 {
+			if len(parts) == 1 {
+				if i := strings.IndexByte(parts[0], ' '); i == 2 && i+1 < len(parts[0]) {
+					if code, ok := stateOf(parts[0][:i]); ok {
+						if rest := strings.TrimSpace(parts[0][i+1:]); rest != "" {
+							if _, isSt := stateOf(rest); !isSt || NormArea(rest) == NormArea(stateNames[code]) {
+								return Place{Area: bounded(rest), State: code}, true, scopeOr(scope, "US")
+							}
+						}
+					}
+				}
+			} else if len(parts) == 2 {
+				if code, ok := stateOf(parts[0]); ok {
+					if _, isSt := stateOf(parts[1]); !isSt || NormArea(parts[1]) == NormArea(stateNames[code]) {
+						return Place{Area: bounded(parts[1]), State: code}, true, scopeOr(scope, "US")
+					}
+				}
+			}
+		}
 		if len(parts) == 1 {
+			if hp := strings.SplitN(parts[0], "-", 3); len(hp) == 3 {
+				if s, isScope := scopeOf(hp[0]); isScope && s == "US" {
+					if code, ok := stateOf(hp[1]); ok {
+						if city := strings.TrimSpace(hp[2]); city != "" && !strings.ContainsAny(city, "0123456789") {
+							if _, isSt := stateOf(city); !isSt || NormArea(city) == NormArea(stateNames[code]) {
+								return Place{Area: bounded(city), State: code}, true, scopeOr(scope, "US")
+							}
+						}
+					}
+				}
+			}
 			if i := strings.LastIndexByte(parts[0], ' '); i > 0 && (len(parts[0])-i-1 == 2 || strings.HasPrefix(parts[0][i+1:], "D.C")) {
 				if code, ok := stateOf(parts[0][i+1:]); ok {
 					if scope != "US" && isCountryCity(code, parts[0][i+1:], parts[0][:i]) {
@@ -463,6 +511,7 @@ func parseSegment(seg string, remote bool) (Place, bool, string) {
 
 	// Elsewhere: the first part is the area and the rest is the region.
 	rest := append(slices.Clone(parts[1:]), region...)
+	rest = append(rest, leadRegion...)
 	return Place{Area: bounded(parts[0]), Region: bounded(strings.Join(rest, ", "))}, true, scope
 }
 

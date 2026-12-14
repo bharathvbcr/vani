@@ -66,10 +66,9 @@ func TestBoardPlaceFit(t *testing.T) {
 		{"same city, onsite board vs remote-scoped employer", "Austin, TX", "Austin, TX; Remote - US", false, false, placeRemoteFlag},
 		{"different city", "Seattle, WA", "Austin, TX", false, false, placeConflict},
 		{"board names a city the employer does not", "Austin, TX; Seattle, WA", "Austin, TX", false, false, placeConflict},
-		// Stage 7: one place written two ways, which the parse does not
-		// equate, fits by the area written in the other side's text (these
-		// two were conflicts before).
-		{"parser gap: reversed order", "United States, Washington, Redmond", "Redmond, Washington, USA", false, false, placeArea},
+		// Reversed US country-state-city canonicalizes in location.Parse (placeEqual);
+		// unparsed tags ("(HQ)") still fit via area-text (placeArea).
+		{"reversed US country-state-city", "United States, Washington, Redmond", "Redmond, Washington, USA", false, false, placeEqual},
 		{"parser gap: HQ tag", "Mountain View, California (HQ)", "Mountain View, CA", false, false, placeArea},
 		{"a region that is not a country", "Ontario", "Toronto, ON, Canada", false, false, placeConflict},
 		{"only punctuation", "!!! ;;; ---", "Austin, TX", false, false, placeUnnamed},
@@ -127,7 +126,8 @@ func TestNearDupJobBoardCopyFoldsWhenPlacesDoNotConflict(t *testing.T) {
 		{"colliding ISO foreign city folds with same-country city", "Halifax, Nova Scotia, CA", "Halifax, Canada", true, DupMethodShingleBoard},
 		{"colliding ISO foreign city does not fold onto Remote - US", "Halifax, Nova Scotia, CA", "Remote - US", false, ""},
 		{"colliding ISO foreign city does not fold onto California, USA", "Halifax, Nova Scotia, CA", "California, USA", false, ""},
-		{"parser gap (an area-text fit since stage 7)", "United States, Washington, Redmond", "Redmond, Washington, USA", true, DupMethodShingleBoard},
+		{"reversed US country-state-city", "United States, Washington, Redmond", "Redmond, Washington, USA", true, DupMethodShingle},
+		{"parser gap: HQ tag (area-text fit)", "Mountain View, California (HQ)", "Mountain View, CA", true, DupMethodShingleBoard},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)
@@ -203,7 +203,8 @@ func TestNearDupCrossBoardPlaceFit(t *testing.T) {
 		{"country then city", "hm", "Remote - US", "dc", "Denver, CO", true, DupMethodShingleBoard},
 		{"city then state", "dc", "Seattle, WA", "hm", "Washington, USA", true, DupMethodShingleBoard},
 		{"state then city", "hm", "Washington, USA", "dc", "Seattle, WA", true, DupMethodShingleBoard},
-		{"area written another way", "hm", "United States, Washington, Redmond", "dc", "Redmond, Washington, USA", true, DupMethodShingleBoard},
+		{"reversed US country-state-city", "hm", "United States, Washington, Redmond", "dc", "Redmond, Washington, USA", true, DupMethodShingle},
+		{"area written another way", "hm", "Mountain View, California (HQ)", "dc", "Mountain View, CA", true, DupMethodShingleBoard},
 		{"different cities same state", "hm", "Seattle, WA", "dc", "Bellevue, WA", false, ""},
 		{"different states", "hm", "Washington, USA", "dc", "Oregon, USA", false, ""},
 		{"same city name different states", "hm", "Springfield, IL", "dc", "Springfield, MO", false, ""},

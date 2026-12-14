@@ -108,10 +108,10 @@ func TestNearDupWideningsRestrictions(t *testing.T) {
 		descA, descB       string
 	}{
 		{"employer onto employer, related company", "gh", "gh", "Acme", "Acme Systems", "Austin, TX", "Austin, TX", jd, jd},
-		{"employer onto employer, place written another way", "gh", "gh", "Acme", "Acme", "United States, Washington, Redmond", "Redmond, Washington, USA", jd, jd},
+		{"employer onto employer, place written another way", "gh", "gh", "Acme", "Acme", "Mountain View, California (HQ)", "Mountain View, CA", jd, jd},
 		{"employer onto employer, wrapped text", "gh", "gh", "Acme", "Acme", "Austin, TX", "Austin, TX", jd, wrapped},
 		{"same job board onto itself, related company", "dc", "dc", "Acme", "Acme Systems", "Austin, TX", "Austin, TX", jd, jd},
-		{"same job board onto itself, place written another way", "dc", "dc", "Acme", "Acme", "United States, Washington, Redmond", "Redmond, Washington, USA", jd, jd},
+		{"same job board onto itself, place written another way", "dc", "dc", "Acme", "Acme", "Mountain View, California (HQ)", "Mountain View, CA", jd, jd},
 		{"same job board onto itself, wrapped text", "dc", "dc", "Acme", "Acme", "Austin, TX", "Austin, TX", jd, wrapped},
 		{"cross-board, related company stays separate", "hm", "dc", "Acme", "Acme Systems", "Austin, TX", "Austin, TX", jd, jd},
 	} {
@@ -223,7 +223,7 @@ func TestNearDupPlaceWrittenAnotherWayFolds(t *testing.T) {
 	jd := words("duty", 100)
 	for _, tc := range []struct{ name, copyLoc, ownLoc string }{
 		{"state of a multi-city posting", "Washington, USA", "Bellevue, Washington; Sunnyvale, California"},
-		{"reversed order", "Redmond, Washington, USA", "United States, Washington, Redmond"},
+		{"site suffix", "Austin, Texas, USA", "USA-TX-Austin - River Place"},
 		{"HQ tag", "Mountain View, California, USA", "Mountain View, California (HQ)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -342,15 +342,35 @@ func looseTitleWords(s string) []string {
 }
 
 // roleTitle is a title reduced only by what never changes the job: case,
-// punctuation, a work-mode tag ("(Remote)", " - Hybrid") and requisition
-// numbers. Seniority words and other bracketed qualifiers stay, so two titles
-// are equal here only when they name the same role.
+// punctuation, a work-mode tag ("(Remote)", " - Hybrid"), requisition
+// numbers, and exact-synonym abbreviations ("sr" -> "senior", "jr" -> "junior",
+// "mgr" -> "manager", "eng" -> "engineer", "swe" -> "software engineer").
+// Seniority words and other bracketed qualifiers stay, so two titles are equal
+// here only when they name the same role.
 func roleTitle(s string) string {
 	s = strings.ToLower(truncateBytes(s, maxLooseTitleBytes))
 	s = modeBracket.ReplaceAllString(s, " ")
 	s = modeTail.ReplaceAllString(s+" ", " ")
 	s = reqID.ReplaceAllString(s, " ")
-	return strings.Join(textsim.Words(s, maxLooseTitleBytes), " ")
+	ws := textsim.Words(s, maxLooseTitleBytes)
+	out := make([]string, 0, len(ws))
+	for _, w := range ws {
+		switch w {
+		case "sr":
+			out = append(out, "senior")
+		case "jr":
+			out = append(out, "junior")
+		case "mgr":
+			out = append(out, "manager")
+		case "eng":
+			out = append(out, "engineer")
+		case "swe":
+			out = append(out, "software", "engineer")
+		default:
+			out = append(out, w)
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 // remoteScopeKey normalizes a Location.RemoteScope string into a canonical
