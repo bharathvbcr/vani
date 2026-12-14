@@ -16,16 +16,16 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // Ports #454: the crawler, scraper, LinkedIn and ingest modules moved out of content.js into the on-demand
   // crawler.js, and store.ts/nativeport.ts left content.js and popup.js (draft.ts reaches them through nativehost.ts).
   // Main at ebe6540c built (dist-chrome and dist-safari identical): content.js 533,809 B, popup.js 181,839 B,
-  // background.js 148,144 B, no crawler.js (863,792 B for the three). Measured after the split:
-  // content.js 420,003 B (410.2 KB), popup.js 166,084 B (162.2 KB), background.js 148,644 B (145.2 KB),
-  // crawler.js 155,369 B (151.7 KB), total of the four 890,100 B (869.3 KB). crawler.js loads only on a LinkedIn job page
+  // background.js 148,144 B, no crawler.js (863,792 B for the three). Measured after the split and the
+  // later ports in this bundle (#428, #439, #489): content.js 424,635 B (414.7 KB), popup.js 167,520 B (163.6 KB),
+  // background.js 148,687 B (145.2 KB), crawler.js 159,090 B (155.4 KB), total of the four 899,932 B (878.8 KB). crawler.js loads only on a LinkedIn job page
   // or a scrape, so it is budgeted but is not on every page. Each ceiling is the measurement plus ~8 KB, rounded up to a whole KB.
-  "content.js": 429 * KB,
-  "popup.js": 174 * KB,
+  "content.js": 423 * KB,
+  "popup.js": 172 * KB,
   "background.js": 154 * KB,
   "crawler.js": 164 * KB,
 };
-const TOTAL_BUDGET_BYTES = 880 * KB;
+const TOTAL_BUDGET_BYTES = 889 * KB;
 
 /** Distinctive markers from src/store.ts and src/nativeport.ts (must stay in background.js only). */
 const STORE_NATIVE_MARKERS = [
