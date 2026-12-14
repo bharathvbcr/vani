@@ -108,5 +108,27 @@
     {"a": "Are you willing to work onsite?", "b": "Pronouns", "same": false, "kind": "unrelated"},
     {"a": "Zip code", "b": "Cover letter", "same": false, "kind": "unrelated"},
     {"a": "Do you require visa sponsorship?", "b": "Portfolio website", "same": false, "kind": "unrelated"}
+  ],
+  "holdout_pairs": [
+    {"a": "Primary programming language", "b": "Which programming language do you primarily build systems in?", "same": true, "kind": "reword"},
+    {"a": "Academic credential", "b": "Highest degree", "same": true, "kind": "reword"},
+    {"a": "How soon could you join our team?", "b": "Earliest start date", "same": true, "kind": "reword"},
+    {"a": "Current role", "b": "Present job title", "same": true, "kind": "reword"},
+    {"a": "Total work experience", "b": "Total years of professional experience", "same": true, "kind": "reword"},
+    {"a": "Preferred work arrangement", "b": "Remote or hybrid preference", "same": true, "kind": "reword"},
+    {"a": "Personal blog URL", "b": "Personal website link", "same": true, "kind": "reword"},
+    {"a": "Source of application", "b": "How did you learn about this opportunity?", "same": true, "kind": "reword"},
+    {"a": "Are you open to hybrid work?", "b": "Are you willing to work in a hybrid schedule?", "same": true, "kind": "reword"},
+    {"a": "Desired base salary", "b": "Target annual base compensation", "same": true, "kind": "reword"},
+    {"a": "Primary programming language", "b": "Spoken languages", "same": false, "kind": "hard-negative"},
+    {"a": "Desired base salary", "b": "Current base salary", "same": false, "kind": "hard-negative"},
+    {"a": "Notice period", "b": "Probation period", "same": false, "kind": "hard-negative"},
+    {"a": "Total work experience", "b": "Management experience", "same": false, "kind": "hard-negative"},
+    {"a": "Preferred work location", "b": "Current home address", "same": false, "kind": "hard-negative"},
+    {"a": "Highest degree", "b": "Major or field of study", "same": false, "kind": "hard-negative"},
+    {"a": "Are you open to hybrid work?", "b": "Are you willing to relocate?", "same": false, "kind": "hard-negative"},
+    {"a": "Earliest start date", "b": "Last day at current job", "same": false, "kind": "hard-negative"},
+    {"a": "Academic credential", "b": "LinkedIn profile URL", "same": false, "kind": "unrelated"},
+    {"a": "Preferred work arrangement", "b": "Veteran status", "same": false, "kind": "unrelated"}
   ]
 }
