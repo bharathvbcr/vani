@@ -190,10 +190,50 @@ func TestExcludeOnlyLocations(t *testing.T) {
 	}
 	// "remote" keeps a role whose remote option stands on its own.
 	r := Exclude{OnlyLocations: []string{"TX", "remote"}}
-	for loc, keep := range map[string]bool{"Remote (Europe)": true, "Austin, TX": true, "Denver, CO": false, "Denver, CO; Remote (US)": true} {
-		if _, ok := r.Match(posting.Posting{Location: loc}); ok == keep {
-			t.Errorf("%q: dropped=%v, want keep=%v", loc, ok, keep)
+	for _, c := range []struct {
+		loc    string
+		remote bool
+		keep   bool
+	}{
+		{"Remote (Europe)", false, true},
+		{"Austin, TX", false, true},
+		{"Denver, CO", false, false},
+		{"Denver, CO; Remote (US)", false, true},
+		{"Denver, CO; Remote", false, true},
+		{"San Francisco, California; Remote; Seattle, Washington", false, true},
+		{"Bangalore, India", true, false},
+		{"Remote - India", false, false},
+	} {
+		if _, ok := r.Match(posting.Posting{Location: c.loc, Remote: c.remote}); ok == c.keep {
+			t.Errorf("%q remote=%v: dropped=%v, want keep=%v", c.loc, c.remote, ok, c.keep)
 		}
+	}
+	// Foreign offices paired with standalone unscoped Remote are still dropped
+	// when only_locations does not include "remote".
+	usOnly := Exclude{OnlyLocations: []string{"United States"}}
+	if _, ok := usOnly.Match(posting.Posting{Location: "Sydney, Australia; Melbourne, Australia; Brisbane, Australia; Remote", Remote: true}); !ok {
+		t.Error(`only_locations ["United States"] kept foreign offices with unscoped Remote`)
+	}
+	// Excluding a city or state keeps a posting that also offers standalone
+	// unscoped Remote unless "remote" is excluded too.
+	exclCO := Exclude{Locations: []string{"CO"}}
+	if _, ok := exclCO.Match(posting.Posting{Location: "Denver, CO; Remote"}); ok {
+		t.Error(`locations ["CO"] dropped "Denver, CO; Remote"`)
+	}
+	exclCORemote := Exclude{Locations: []string{"CO", "remote"}}
+	if _, ok := exclCORemote.Match(posting.Posting{Location: "Denver, CO; Remote"}); !ok {
+		t.Error(`locations ["CO", "remote"] kept "Denver, CO; Remote"`)
+	}
+	exclCA := Exclude{Locations: []string{"CA"}}
+	if _, ok := exclCA.Match(posting.Posting{Location: "Mountain View, California, United States; Remote"}); ok {
+		t.Error(`locations ["CA"] dropped "Mountain View, California, United States; Remote"`)
+	}
+	// MatchListed with zero caps preserves standalone unscoped remote parity.
+	if _, ok := r.MatchListed(posting.Posting{Location: "Denver, CO; Remote"}, ListedLocationCaps{}); ok {
+		t.Error(`MatchListed only_locations ["TX", "remote"] dropped "Denver, CO; Remote"`)
+	}
+	if _, ok := exclCO.MatchListed(posting.Posting{Location: "Denver, CO; Remote"}, ListedLocationCaps{}); ok {
+		t.Error(`MatchListed locations ["CO"] dropped "Denver, CO; Remote"`)
 	}
 	// With locations, it narrows further: the US, but not Texas.
 	both := Exclude{OnlyLocations: []string{"US"}, Locations: []string{"Texas"}}
@@ -514,5 +554,83 @@ func TestExcludeMatchListed(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Ports #496's cases that hold under #491's design (one remote option per
+// posting); "Denver, CO; Remote (US); Remote" under ["CO", "US"] is left out:
+// the scoped and unscoped remote segments fold into one option scoped "US".
+func TestExcludeMultiOptionRemote(t *testing.T) {
+	onlyTXRemote := Exclude{OnlyLocations: []string{"TX", "remote"}}
+	for _, c := range []struct {
+		loc    string
+		remote bool
+		keep   bool
+	}{
+		{"Denver, CO; Remote", false, true},
+		{"New York, NY / Remote", false, true},
+		{"Mountain View, California, United States; Remote", false, true},
+		{"San Francisco, California; Remote; Seattle, Washington", true, true},
+		{"Bangalore, India", true, false},
+		{"Remote - India", false, false},
+	} {
+		p := posting.Posting{Location: c.loc, Remote: c.remote}
+		why, dropped := onlyTXRemote.Match(p)
+		if dropped == c.keep {
+			t.Errorf("OnlyLocations[TX, remote].Match(%q, remote=%v) = (%q, %v), want keep=%v", c.loc, c.remote, why, dropped, c.keep)
+		}
+		if mw, md := onlyTXRemote.MatchListed(p, ListedLocationCaps{}); mw != why || md != dropped {
+			t.Errorf("MatchListed parity failed for %q: (%q, %v) vs (%q, %v)", c.loc, mw, md, why, dropped)
+		}
+	}
+
+	// only_locations without "remote" still drops foreign offices + unscoped Remote,
+	// while keeping pure unscoped Remote.
+	onlyUS := Exclude{OnlyLocations: []string{"United States"}}
+	if _, dropped := onlyUS.Match(posting.Posting{Location: "Sydney, Australia; Melbourne, Australia; Brisbane, Australia; Remote", Remote: true}); !dropped {
+		t.Error(`only_locations ["United States"] kept foreign offices with unscoped Remote`)
+	}
+	if _, dropped := onlyUS.Match(posting.Posting{Location: "", Remote: true}); dropped {
+		t.Error(`only_locations ["United States"] dropped empty text with boardRemote=true`)
+	}
+
+	// exclude.locations keeps mixed scoped+unscoped remote when only CO and US are excluded,
+	// and drops Denver + Remote when CO and remote are excluded.
+	exclCOUS := Exclude{Locations: []string{"CO", "US"}}
+	if _, dropped := exclCOUS.Match(posting.Posting{Location: "Denver, CO; Remote"}); dropped {
+		t.Error(`exclude.locations ["CO", "US"] dropped "Denver, CO; Remote"`)
+	}
+	if _, dropped := exclCOUS.Match(posting.Posting{Location: "Denver, CO; Remote (US)"}); !dropped {
+		t.Error(`exclude.locations ["CO", "US"] kept "Denver, CO; Remote (US)"`)
+	}
+
+	exclCORemote := Exclude{Locations: []string{"CO", "remote"}}
+	if _, dropped := exclCORemote.Match(posting.Posting{Location: "Denver, CO; Remote"}); !dropped {
+		t.Error(`exclude.locations ["CO", "remote"] kept "Denver, CO; Remote"`)
+	}
+	if _, dropped := exclCORemote.Match(posting.Posting{Location: "Denver, CO; Remote (US); Remote"}); !dropped {
+		t.Error(`exclude.locations ["CO", "remote"] kept "Denver, CO; Remote (US); Remote"`)
+	}
+
+	exclIndia := Exclude{Locations: []string{"India"}}
+	if _, dropped := exclIndia.Match(posting.Posting{Location: "Bangalore, India", Remote: true}); !dropped {
+		t.Error(`exclude.locations ["India"] kept "Bangalore, India" (boardRemote=true)`)
+	}
+	if _, dropped := exclIndia.Match(posting.Posting{Location: "Remote - India"}); !dropped {
+		t.Error(`exclude.locations ["India"] kept "Remote - India"`)
+	}
+
+	// LocationUnreadable checks for multi-option remote postings.
+	if onlyTXRemote.LocationUnreadable(posting.Posting{Location: "Denver, CO; Remote"}) {
+		t.Error(`"Denver, CO; Remote" should be readable`)
+	}
+	if !onlyUS.LocationUnreadable(posting.Posting{Location: "", Remote: true}) {
+		t.Error(`empty text with boardRemote=true should be unreadable under only_locations`)
+	}
+	if onlyTXRemote.LocationUnreadable(posting.Posting{Location: "Cambridge; Remote"}) {
+		t.Error(`"Cambridge; Remote" matched "remote" and should be readable`)
+	}
+	if !onlyUS.LocationUnreadable(posting.Posting{Location: "Cambridge; Remote"}) {
+		t.Error(`"Cambridge; Remote" under only_locations ["United States"] is kept only because Cambridge is ambiguous`)
 	}
 }

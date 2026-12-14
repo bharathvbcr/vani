@@ -57,6 +57,12 @@ type Location struct {
 	// RemoteScope is where remote work is allowed when the text says so ("US",
 	// "Canada", "Europe", "Anywhere", ...); empty when unstated or not remote.
 	RemoteScope string
+	// StandaloneRemote is true when the location text has a standalone remote
+	// segment naming neither a place nor a remote scope (such as "Remote" in
+	// "Denver, CO; Remote"). It is false when remote is only flagged by the
+	// board alongside a physical place or when the remote segment names a place
+	// or scope.
+	StandaloneRemote bool
 }
 
 // String renders the location for display: "El Paso, TX; Las Cruces, NM ·
@@ -135,6 +141,9 @@ func Parse(raw string, boardRemote bool) Location {
 			loc.Remote = loc.Remote || remote
 			p, ok, scope := parseSegment(seg, remote)
 			only = append(only, onlyScopes(seg)...)
+			if remote && !ok && scope == "" {
+				loc.StandaloneRemote = true
+			}
 			if remote || !ok || p.Area == "" && p.State == "" {
 				// A scope counts for remote work when the segment says remote, or
 				// when it names nothing but a country ("United States" on a role

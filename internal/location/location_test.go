@@ -145,6 +145,40 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestParseStandaloneRemote(t *testing.T) {
+	cases := []struct {
+		raw         string
+		boardRemote bool
+		want        bool
+		show        string
+	}{
+		{raw: "Denver, CO; Remote", want: true, show: "Denver, CO · Remote"},
+		{raw: "New York, NY / Remote", want: true, show: "New York, NY · Remote"},
+		{raw: "Remote or hybrid, Denver, CO", want: true, show: "Denver, CO · Remote"},
+		{raw: "San Francisco, California; Remote; Seattle, Washington", want: true, show: "San Francisco, CA; Seattle, WA · Remote"},
+		{raw: "San Francisco, California; Remote; Seattle, Washington", boardRemote: true, want: true, show: "San Francisco, CA; Seattle, WA · Remote"},
+		{raw: "Remote", want: true, show: "Remote"},
+		{raw: "Work from home", want: true, show: "Remote"},
+		{raw: "Bangalore, India", boardRemote: true, want: false, show: "Bangalore, India · Remote"},
+		{raw: "Austin, TX", boardRemote: true, want: false, show: "Austin, TX · Remote"},
+		{raw: "", boardRemote: true, want: false, show: "Remote"},
+		{raw: "Remote - India", want: false, show: "India · Remote"},
+		{raw: "Remote - Tbilisi, Georgia", want: false, show: "Tbilisi, Georgia · Remote"},
+		{raw: "Denver, CO; Remote (US)", want: false, show: "Denver, CO · Remote (US)"},
+		{raw: "Remote - US", want: false, show: "Remote (US)"},
+		{raw: "Mountain View, California, United States; Remote", want: true, show: "Mountain View, CA · Remote"},
+	}
+	for _, c := range cases {
+		got := Parse(c.raw, c.boardRemote)
+		if got.StandaloneRemote != c.want {
+			t.Errorf("Parse(%q, %v).StandaloneRemote = %v, want %v (full: %+v)", c.raw, c.boardRemote, got.StandaloneRemote, c.want, got)
+		}
+		if s := got.String(); s != c.show {
+			t.Errorf("Parse(%q, %v).String() = %q, want %q", c.raw, c.boardRemote, s, c.show)
+		}
+	}
+}
+
 func TestParseIsBounded(t *testing.T) {
 	huge := strings.Repeat("Austin, TX; ", 5000)
 	got := Parse(huge, false)
