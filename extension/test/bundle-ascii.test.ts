@@ -31,7 +31,9 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // Each ceiling below is the measurement plus ~10 KB, rounded up to a whole KB.
   // Submit attempt tokens, CAS transitions, and scoped confirmation checks add ~4.3 KB across the
   // three bundles (content.js 535,387 B, popup.js 182,047 B, background.js 151,294 B; total 868,728 B
-  // vs HEAD 864,367 B), staying within every per-bundle ceiling.
+  // vs HEAD 864,367 B), staying within every per-bundle ceiling. The integ7 ext-a lane (#429, #450 panel input,
+  // #500, #423, #425 draft flag, #460 dock geometry) measures content.js 537,783 B (525.2 KB, 1.8 KB under its
+  // ceiling), popup.js 181,894 B, background.js 151,122 B, total 870,799 B (850.4 KB). A size review is due.
   "content.js": 527 * KB,
   "popup.js": 186 * KB,
   "background.js": 154 * KB,
