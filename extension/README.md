@@ -711,6 +711,7 @@ flowchart LR
 ```bash
 bun test --cwd /Users/bharath/Code/apps/Vani/extension         # unit, store, and shared vector suites
 bun run /Users/bharath/Code/apps/Vani/extension/build.ts       # builds dist-chrome/, dist-safari/, dist-test/
+bun run /Users/bharath/Code/apps/Vani/extension/build.ts --store  # only dist-chrome-store/ + .zip: autofill-only Chrome Web Store package (no key, no unlimitedStorage, no scraper; browser-only banks capped at 10 MB)
 bun run /Users/bharath/Code/apps/Vani/extension/test/serve.ts  # local fixture harness at http://127.0.0.1:4789/test/dom.html
 bun run /Users/bharath/Code/apps/Vani/extension/test/live.ts   # headless Chrome integration suite (isolated profile)
 ```

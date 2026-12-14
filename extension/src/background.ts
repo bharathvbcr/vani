@@ -1595,6 +1595,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return { ok: true, injected: true };
     }
     case "bootCrawler": {
+      if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) return { error: "Job scraping is not part of this build.", code: "unavailable" };
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       await chrome.scripting.executeScript({ target: { tabId: ctx.tabId, frameIds: [ctx.frameId] }, files: ["crawler.js"] });
       return { ok: true, injected: true };

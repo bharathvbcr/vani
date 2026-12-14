@@ -315,4 +315,36 @@ describe("portal detection & adaptation", () => {
       expect(p.id).not.toBe("successfactors");
     }
   });
+
+  test("store build omits Scrape Jobs prompts and job-board flag on LinkedIn, Indeed, and generic boards", () => {
+    const liBoard = detectPortal(makeDoc(""), "https://www.linkedin.com/jobs/search/?keywords=golang", { storeBuild: true });
+    expect(liBoard.id).toBe("linkedin");
+    expect(liBoard.isJobBoard).toBe(false);
+    expect(liBoard.isATS).toBe(false);
+    expect(liBoard.tips.join(" ")).not.toContain("Scrape Jobs");
+
+    const liEasyApply = detectPortal(makeDoc('<div class="jobs-easy-apply-modal"></div>'), "https://www.linkedin.com/jobs/view/123/", { storeBuild: true });
+    expect(liEasyApply.id).toBe("linkedin");
+    expect(liEasyApply.isATS).toBe(true);
+    expect(liEasyApply.isJobBoard).toBe(false);
+    expect(liEasyApply.tips.join(" ")).not.toContain("Scrape Jobs");
+
+    const indeedBoard = detectPortal(makeDoc(""), "https://www.indeed.com/jobs?q=software+engineer", { storeBuild: true });
+    expect(indeedBoard.id).toBe("indeed");
+    expect(indeedBoard.isJobBoard).toBe(false);
+    expect(indeedBoard.tips.join(" ")).not.toContain("Scrape Jobs");
+
+    const genericBoard = detectPortal(
+      makeDoc('<div><a href="/careers/job-1">A</a><a href="/careers/job-2">B</a><a href="/careers/job-3">C</a></div>'),
+      "https://company.io/careers",
+      { storeBuild: true },
+    );
+    expect(genericBoard.id).toBe("job_board");
+    expect(genericBoard.isJobBoard).toBe(false);
+    expect(genericBoard.tips.join(" ")).not.toContain("Scrape Jobs");
+
+    // The direct-install build (no storeBuild) still treats them as boards.
+    expect(detectPortal(makeDoc(""), "https://www.linkedin.com/jobs/search/?keywords=golang").isJobBoard).toBe(true);
+    expect(detectPortal(makeDoc(""), "https://www.indeed.com/jobs?q=software+engineer").isJobBoard).toBe(true);
+  });
 });

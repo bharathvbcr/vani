@@ -41,7 +41,13 @@ struct BrowsersView: View {
                             .disabled(model.extensionID == ChromeConnector.defaultExtensionID)
                     }
                 }
-                Text("1. In chrome://extensions turn on Developer mode, choose Load unpacked and pick the extension folder. 2. Check that the ID Chrome shows matches the one above. 3. Click Connect. Connecting writes one file, \(ChromeConnector.hostName).json, in Chrome's NativeMessagingHosts folder; Disconnect removes it. Until then the extension keeps answers inside Chrome.")
+                if model.extensionID != ChromeConnector.defaultExtensionID {
+                    Toggle("Also allow the local unpacked build (\(ChromeConnector.defaultExtensionID))", isOn: Binding(
+                        get: { model.allowUnpackedChromeExtension },
+                        set: { model.allowUnpackedChromeExtension = $0 }
+                    ))
+                }
+                Text("1. In chrome://extensions turn on Developer mode, choose Load unpacked and pick the extension folder. 2. Check that the ID Chrome shows matches the one above. 3. Click Connect. Connecting writes one file, \(ChromeConnector.hostName).json, in Chrome's NativeMessagingHosts folder; Disconnect removes it. Until then the extension keeps answers inside Chrome. With a different ID above (a copy installed another way), the toggle also lets the unpacked build connect; reconnect after changing it.")
                     .font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Button("Show Extension Folder") { NSWorkspace.shared.activateFileViewerSelecting([model.chromeExtensionFolder]) }

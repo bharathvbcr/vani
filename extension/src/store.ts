@@ -5,7 +5,7 @@
 // is an error (BankUnreachableError), never a reason to use the browser's copy.
 import { createLock, isRecord } from "./guards";
 import { type Answer, type Bank, emptyBank } from "./types";
-import { MAX_BANK_BYTES, bankBytes, mergeBanks, parseBank } from "./bank";
+import { MAX_BANK_BYTES, MAX_LOCAL_BANK_BYTES, bankBytes, mergeBanks, parseBank } from "./bank";
 import { createBankMemo } from "./bankcache";
 import { createPortTransport } from "./nativeport";
 import type { FillReport, FillReportMeta } from "./fillreportwire";
@@ -200,8 +200,8 @@ function snapshot(r: Record<string, unknown>): Snapshot {
   return { rev: r.rev, bank: parseBank(JSON.stringify(r.bank)).bank };
 }
 
-function tooBig(bytes: number): Error {
-  return new Error(`answer bank is ${Math.round(bytes / 1000)} KB, over the ${MAX_BANK_BYTES / 1000} KB limit; delete some answers and try again`);
+function tooBig(bytes: number, limit = MAX_BANK_BYTES): Error {
+  return new Error(`answer bank is ${Math.round(bytes / 1000)} KB, over the ${limit / 1000} KB limit; delete some answers and try again`);
 }
 
 /** `op`, or a rejection with `what` after `ms`. The one deadline helper: native calls and session-area operations both use it. */
@@ -234,6 +234,8 @@ export interface StoreOptions {
   freshMs?: number;
   /** PBKDF2 iteration count for browser vault encryption (default VAULT_DEFAULT_ITERATIONS). */
   vaultIterations?: number;
+  /** Largest bank written to chrome.storage.local: MAX_LOCAL_BANK_BYTES in the store build (no unlimitedStorage), else MAX_BANK_BYTES. */
+  maxLocalBytes?: number;
   now?: () => number;
 }
 
@@ -245,6 +247,7 @@ export function createStore(opts: StoreOptions = {}) {
   const sessionTimeoutMs = opts.sessionTimeoutMs ?? SESSION_TIMEOUT_MS;
   const ttl = opts.modeTtlMs ?? MODE_TTL_MS;
   const vaultIterations = opts.vaultIterations ?? VAULT_DEFAULT_ITERATIONS;
+  const localLimit = opts.maxLocalBytes ?? ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) ? MAX_LOCAL_BANK_BYTES : MAX_BANK_BYTES);
   const now = opts.now ?? Date.now;
 
   // The Mac app's bank as last read, for loadSnapshot(). Every write below invalidates it (the write's
@@ -609,9 +612,21 @@ export function createStore(opts: StoreOptions = {}) {
     }
   }
 
-  async function localWrite(bank: Bank): Promise<void> {
+  /** One chrome.storage.local write of the bank; a quota refusal is reported as the bank being too big, with the browser's reason. */
+  async function setLocalBank(value: unknown, bytes: number): Promise<void> {
+    try {
+      await local.set({ [KEY]: value, [MERGED_KEY]: "" });
+    } catch (e) {
+      const m = msgOf(e);
+      if (/quota/i.test(m)) throw new Error(`${tooBig(bytes, localLimit).message} (${m})`);
+      throw e;
+    }
+  }
+
+  /** prevBytes: the size of the bank this write replaces. A write that shrinks an already-oversized bank is allowed, so answers can be deleted one at a time. */
+  async function localWrite(bank: Bank, prevBytes?: number): Promise<void> {
     const bytes = bankBytes(bank);
-    if (bytes > MAX_BANK_BYTES) throw tooBig(bytes);
+    if (bytes > localLimit && (prevBytes === undefined || bytes >= prevBytes)) throw tooBig(bytes, localLimit);
     const existing = (await local.get(KEY))[KEY];
     const pref = (await local.get(VAULT_PREF_KEY))[VAULT_PREF_KEY];
     if (isEncryptedBankEnvelope(existing) || pref === "encrypted" || vaultKeyMem !== null) {
@@ -620,10 +635,10 @@ export function createStore(opts: StoreOptions = {}) {
         throw new VaultLockedError("Browser vault is locked. Enter your passphrase in Settings before saving.");
       }
       const envelope = await encryptBank(bank, active.key, active.salt, active.iterations);
-      await local.set({ [KEY]: envelope, [MERGED_KEY]: "" });
+      await setLocalBank(envelope, bytes);
     } else {
       // New content, so no earlier merge covers it: the marker is cleared in the same write.
-      await local.set({ [KEY]: bank, [MERGED_KEY]: "" });
+      await setLocalBank(bank, bytes);
     }
     mergedHere = "";
     // Only a browser-only install writes here: if the Mac app is installed later, move it over at the first contact.
@@ -660,8 +675,9 @@ export function createStore(opts: StoreOptions = {}) {
     async updateBank(fn: (b: Bank) => Bank): Promise<Bank> {
       return serializeWrite(async () => {
         if (await useNative()) return commit(fn);
-        const next = fn(await localLoad());
-        await localWrite(next);
+        const prev = await localLoad();
+        const next = fn(prev);
+        await localWrite(next, bankBytes(prev));
         return next;
       });
     },

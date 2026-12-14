@@ -1513,6 +1513,7 @@ async function sendToTopFrame<T>(msg: ToContent, valid?: (x: T) => boolean): Pro
 }
 
 function syncCrawlButtons(active: boolean): void {
+  if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) return; // no scraper panel in the store build
   const crawlBtn = $("#scraper-crawl") as HTMLButtonElement | null;
   const stopBtn = $("#scraper-stop") as HTMLButtonElement | null;
   if (crawlBtn) crawlBtn.disabled = active;
@@ -1565,6 +1566,7 @@ function renderPortal(portal?: PortalInfo): void {
 /** "Track in Vani" for the posting on this page: only for an http(s) page with a title, sent as the scraper's Track button sends it. */
 function renderJobActions(job: JobInfo | undefined, pageUrl: string | undefined): void {
   const row = $("#job-actions");
+  if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) { row.hidden = true; return; } // tracking a posting sends it to the vani daemon: not in the store build
   const btn = $("#job-track") as HTMLButtonElement;
   const title = typeof job?.title === "string" ? job.title.trim() : "";
   row.hidden = !title || !pageUrl || !/^https?:\/\//i.test(pageUrl);
@@ -2278,8 +2280,9 @@ function initScraper(): void {
 
 async function init(): Promise<void> {
   initTabs();
-  initScraper();
-  const gotoScraper = $("#btn-goto-scraper");
+  // The store build strips the scraper tab from popup.html (build.ts) and ships none of its code.
+  if (!(typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) initScraper();
+  const gotoScraper = (typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) ? null : $("#btn-goto-scraper");
   if (gotoScraper) {
     // "Scrape this page": open the scraper and run its own Scrape button (the existing scrapeJobs message).
     gotoScraper.onclick = () => {
@@ -2355,7 +2358,7 @@ async function rescanTab(notify = false): Promise<void> {
     }
     if (tab?.id !== undefined) {
       void appliedRow(tab.id, tab.url, seq);
-      void chrome.tabs
+      if (!(typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) void chrome.tabs
         .sendMessage<{ running?: boolean; text?: string }>(tab.id, { type: "crawlToVani", saveSearch: false, mode: "status" }, { frameId: 0 })
         .then(r => {
           if (closed || seq !== rescanSeq) return;

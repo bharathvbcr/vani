@@ -881,15 +881,18 @@ function ensurePanel(reopen = false): void {
     onUndo: () => { void undoLastFill(); },
     onMinimize: m => { savedMin = m; syncExtras(); },
     onClose: () => dismissPanel(),
-    board: {
-      onScrape: () => {
-        void ensureCrawler().then(c => {
-          if (!c) { toast(CRAWLER_LOAD_FAILED); return; }
-          c.openScrapedDrawer(crawlerHost());
-        });
+    // The store build has no crawler.js: no board card (Scrape, Stop) at all.
+    ...((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) ? {} : {
+      board: {
+        onScrape: () => {
+          void ensureCrawler().then(c => {
+            if (!c) { toast(CRAWLER_LOAD_FAILED); return; }
+            c.openScrapedDrawer(crawlerHost());
+          });
+        },
+        onStop: () => { getCrawlerBridge()?.stopCrawl(); toast("Stopping..."); },
       },
-      onStop: () => { getCrawlerBridge()?.stopCrawl(); toast("Stopping..."); },
-    },
+    }),
   });
   panelH = h;
   h.review.title = reviewTitle("");
@@ -984,6 +987,7 @@ function crawlerHost(): CrawlerUiHost {
 
 /** Inject crawler.js on demand into this frame via the background's scripting permission. */
 async function ensureCrawler(opts?: { auto?: boolean }): Promise<CrawlerBridge | null> {
+  if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) return null; // no crawler.js ships in the store build; never ask the background to inject it
   const existing = getCrawlerBridge();
   if (existing) {
     existing.attachUi(crawlerHost());
