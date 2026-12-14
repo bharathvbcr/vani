@@ -448,6 +448,8 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
     zone.addEventListener("drop", e => {
       e.preventDefault();
       zone.classList.remove("drag-over");
+      // Busy (a send in flight): the commit's cleanup would hide this file's panel, losing the drop.
+      if (chooseBtn.disabled) return;
       const file = (e as DragEvent).dataTransfer?.files?.[0];
       if (file) void onFile(file);
     });

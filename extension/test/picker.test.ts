@@ -349,6 +349,38 @@ describe("picker.ts import mode", () => {
     expect(get("import-banner-text").textContent).toBe("Imported 14 answers; 1 sensitive entries dropped.");
   });
 
+  test("a file dropped while an import is being sent is ignored, not shown and then lost", async () => {
+    const { doc, get } = makeFakeDoc();
+    const sent: ExtensionToBackground[] = [];
+    const bankA = exportBank(bankWith([answer("city", "Austin")]));
+    const bankB = exportBank(bankWith([answer("city", "Boston")]));
+    let release: (() => void) | null = null;
+    const ctrl = await initPicker({
+      doc,
+      search: "?mode=import",
+      send: async msg => {
+        sent.push(msg);
+        if (msg.type === "replaceBank") {
+          await new Promise<void>(r => { release = r; });
+          return { ok: true, answers: 1, droppedSecret: 0 } as never;
+        }
+        return { found: false } as never;
+      },
+      closeTab: () => {},
+    });
+    await ctrl.handleImportFile({ name: "a.json", size: bankA.length, text: async () => bankA });
+    const commit = get("import-confirm-btn").onclick!();
+    expect(get("choose-json-btn").disabled).toBe(true);
+    get("import-dropzone").dispatch("drop", {
+      dataTransfer: { files: [{ name: "b.json", size: bankB.length, text: async () => bankB }] },
+    });
+    await new Promise(r => setTimeout(r, 0));
+    expect(get("import-confirm-text").textContent).not.toContain("b.json");
+    release!();
+    await commit;
+    expect(sent.filter(m => m.type === "replaceBank")).toEqual([{ type: "replaceBank", json: bankA }]);
+  });
+
   test("clears pending inline confirmation on mode switch or selecting another file", async () => {
     const { doc, get } = makeFakeDoc();
     const sent: ExtensionToBackground[] = [];
