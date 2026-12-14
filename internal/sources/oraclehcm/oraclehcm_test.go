@@ -386,9 +386,9 @@ func TestShortPageMidWalkDoesNotEndTheListing(t *testing.T) {
 	}
 }
 
-func TestTotalDriftAfterTheFirstPageIsIgnored(t *testing.T) {
-	for name, later := range map[string]int{"shrinks": 449, "grows": 460, "zero": 0} {
-		t.Run(name, func(t *testing.T) {
+func TestTotalMonotonicFloor(t *testing.T) {
+	for name, later := range map[string]int{"shrinks": 449, "zero": 0} {
+		t.Run(name+" never shrinks floor", func(t *testing.T) {
 			f := &fake{ids: ids(450)}
 			f.total = func(_ string, offset int) int {
 				if offset == 0 {
@@ -396,15 +396,89 @@ func TestTotalDriftAfterTheFirstPageIsIgnored(t *testing.T) {
 				}
 				return later
 			}
-			got, err := list(t, withStored(t, f.doer(), storedAll(f.ids), nil), jpmc())
+			var st Stats
+			got, err := list(t, withStored(t, f.doer(), storedAll(f.ids), func(_ sources.Board, x Stats) { st = x }), jpmc())
 			if err != nil || len(got) != 450 {
-				t.Fatalf("%d postings, err %v; want 450, nil (the first page's count rules)", len(got), err)
+				t.Fatalf("%d postings, err %v; want 450, nil", len(got), err)
 			}
 			if fmt.Sprint(f.offsets) != "[0 200 400]" {
-				t.Errorf("offsets %v: a later count must not stop or extend the walk", f.offsets)
+				t.Errorf("offsets %v; want [0 200 400]", f.offsets)
+			}
+			if st.Short != 0 {
+				t.Errorf("Short = %d, want 0", st.Short)
 			}
 		})
 	}
+
+	t.Run("grows extends walk", func(t *testing.T) {
+		f := &fake{ids: ids(450)}
+		f.total = func(_ string, offset int) int {
+			if offset == 0 {
+				return 400
+			}
+			return 450
+		}
+		var st Stats
+		got, err := list(t, withStored(t, f.doer(), storedAll(f.ids), func(_ sources.Board, x Stats) { st = x }), jpmc())
+		if err != nil || len(got) != 450 {
+			t.Fatalf("%d postings, err %v; want 450, nil", len(got), err)
+		}
+		if fmt.Sprint(f.offsets) != "[0 200 400]" {
+			t.Errorf("offsets %v; want [0 200 400]", f.offsets)
+		}
+		if st.Short != 0 {
+			t.Errorf("Short = %d, want 0", st.Short)
+		}
+	})
+
+	t.Run("grows reports shortfall against raised floor", func(t *testing.T) {
+		f := &fake{ids: ids(450)}
+		f.total = func(_ string, offset int) int {
+			if offset == 0 {
+				return 400
+			}
+			return 453
+		}
+		var st Stats
+		got, err := list(t, withStored(t, f.doer(), storedAll(f.ids), func(_ sources.Board, x Stats) { st = x }), jpmc())
+		if err != nil || len(got) != 450 {
+			t.Fatalf("%d postings, err %v; want 450, nil", len(got), err)
+		}
+		if st.Short != 3 {
+			t.Fatalf("Short = %d, want 3 against raised floor 453", st.Short)
+		}
+	})
+
+	t.Run("grows fails incomplete against raised floor", func(t *testing.T) {
+		f := &fake{ids: ids(450)}
+		f.total = func(_ string, offset int) int {
+			if offset == 0 {
+				return 450
+			}
+			return 460
+		}
+		_, err := list(t, withStored(t, f.doer(), storedAll(f.ids), nil), jpmc())
+		if !errors.Is(err, errIncomplete) {
+			t.Fatalf("err = %v, want errIncomplete against raised floor 460", err)
+		}
+	})
+
+	t.Run("grows over cap fails immediately", func(t *testing.T) {
+		f := &fake{ids: ids(450)}
+		f.total = func(_ string, offset int) int {
+			if offset == 0 {
+				return 400
+			}
+			return MaxPostings + 1
+		}
+		_, err := list(t, withStored(t, f.doer(), storedAll(f.ids), nil), jpmc())
+		if !errors.Is(err, srcutil.ErrTooManyPostings) {
+			t.Fatalf("err = %v, want ErrTooManyPostings", err)
+		}
+		if fmt.Sprint(f.offsets) != "[0 200]" {
+			t.Errorf("offsets %v; want [0 200]", f.offsets)
+		}
+	})
 }
 
 func TestShortfallBound(t *testing.T) {

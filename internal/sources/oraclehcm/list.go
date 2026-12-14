@@ -128,35 +128,42 @@ func (w *walker) firstPage(ctx context.Context, term string) (listPage, error) {
 	return first, nil
 }
 
-// walk lists every row of term's search ("" is the whole board). The total is
-// read from the first page only: it drifts by one while a board changes, and a
-// stop that waited on a moving count could not be told from a stuck cursor.
-// Paging goes by offset to that total, an empty page also ending it: a short
-// page does not (a counted requisition can be missing from a page far from the
-// end). A page with nothing new is a stuck cursor. The rows found are then
-// held to the total less shortfall, so a listing that lost rows fails the board
-// instead of aging its postings.
+// walk lists every row of term's search ("" is the whole board). The highest
+// total observed so far (page 1's at first) is a monotonic floor: a higher
+// count on a later page extends the walk and is checked against the board
+// limit, while a lower or zero count never shrinks the floor. Paging goes by
+// offset to that floor, an empty page also ending it: a short page does not (a
+// counted requisition can be missing from a page far from the end). A page with
+// nothing new is a stuck cursor. The rows found are then held to the floor less
+// shortfall, so a listing that lost rows fails the board instead of aging its
+// postings.
 func (w *walker) walk(ctx context.Context, term string) error {
 	first, err := w.firstPage(ctx, term)
 	if err != nil {
 		return err
 	}
-	if first.total > w.t.limit {
+	floor := first.total
+	if floor > w.t.limit {
 		return fmt.Errorf("%w: the search lists %d postings, over the %d limit; set the board's search to narrow it or raise max_postings",
-			srcutil.ErrTooManyPostings, first.total, w.t.limit)
+			srcutil.ErrTooManyPostings, floor, w.t.limit)
 	}
-	if first.total > 0 && len(first.rows) == 0 {
+	if floor > 0 && len(first.rows) == 0 {
 		// A page cannot list jobs a board counts none of the other way round.
-		return fmt.Errorf("%w: the search counts %d postings but its first page lists none", errIncomplete, first.total)
+		return fmt.Errorf("%w: the search counts %d postings but its first page lists none", errIncomplete, floor)
 	}
 	here := map[string]bool{}
 	if _, err := w.add(first.rows, here); err != nil {
 		return err
 	}
-	for offset := pageSize; offset < first.total; offset += pageSize {
+	for offset := pageSize; offset < floor; offset += pageSize {
 		p, err := w.page(ctx, term, offset)
 		if err != nil {
 			return err
+		}
+		floor = max(floor, p.total)
+		if floor > w.t.limit {
+			return fmt.Errorf("%w: the search lists %d postings, over the %d limit; set the board's search to narrow it or raise max_postings",
+				srcutil.ErrTooManyPostings, floor, w.t.limit)
 		}
 		if len(p.rows) == 0 {
 			break
@@ -169,11 +176,11 @@ func (w *walker) walk(ctx context.Context, term string) error {
 			return fmt.Errorf("%w: the board repeated a page at offset %d, after %d jobs", errIncomplete, offset, len(here))
 		}
 	}
-	if len(here) < first.total-shortfall(first.total) {
-		return fmt.Errorf("%w: the board listed %d of the %d jobs it counts", errIncomplete, len(here), first.total)
+	if len(here) < floor-shortfall(floor) {
+		return fmt.Errorf("%w: the board listed %d of the %d jobs it counts", errIncomplete, len(here), floor)
 	}
 	// Within the allowance the term is kept; its gap is counted, never below
 	// zero, so one term listing past its total cancels no other's gap.
-	w.short += max(0, first.total-len(here))
+	w.short += max(0, floor-len(here))
 	return nil
 }

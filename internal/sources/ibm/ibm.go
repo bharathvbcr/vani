@@ -267,7 +267,7 @@ func shortfall(total int) int { return max(1, total/100) }
 func (s *source) search(ctx context.Context, term string) (jobs []srcutil.DecodedRow[job], short int, err error) {
 	var out []srcutil.DecodedRow[job]
 	ids := map[string]bool{}
-	total, from := -1, 0
+	total, from := 0, 0
 	for page := 0; page < maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
@@ -280,11 +280,10 @@ func (s *source) search(ctx context.Context, term string) (jobs []srcutil.Decode
 		if err != nil {
 			return nil, 0, err
 		}
-		if total < 0 {
-			if total = t; total > MaxPostings {
-				return nil, 0, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term",
-					srcutil.ErrTooManyPostings, total, MaxPostings)
-			}
+		total = max(total, t)
+		if total > MaxPostings {
+			return nil, 0, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term",
+				srcutil.ErrTooManyPostings, total, MaxPostings)
 		}
 		rows := resp.Hits.Hits
 		added := 0

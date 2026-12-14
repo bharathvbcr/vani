@@ -616,3 +616,89 @@ func TestATS(t *testing.T) {
 		t.Fatal("nil doer must error, not panic")
 	}
 }
+
+func TestTotalMonotonicFloor(t *testing.T) {
+	tmpl := fixtureJobs(t)[1]
+	all := make([]map[string]any, 250)
+	for i := range all {
+		all[i] = synth(tmpl, fmt.Sprint(30000+i))
+	}
+	makeReply := func(total int, rows []map[string]any) srctest.Reply {
+		jobs := make([]map[string]any, len(rows))
+		for i, r := range rows {
+			jobs[i] = map[string]any{"data": r}
+		}
+		raw, _ := json.Marshal(map[string]any{"jobs": jobs, "totalCount": total, "count": total})
+		return srctest.Reply{Status: 200, Body: raw}
+	}
+	newSrc := func(fn func(page int) srctest.Reply) (*source, *int) {
+		reqs := 0
+		s := &source{
+			d: srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+				reqs++
+				u, _ := url.Parse(r.URL)
+				pg, _ := strconv.Atoi(u.Query().Get("page"))
+				return fn(pg), true
+			}),
+			now:  func() time.Time { return fixedNow },
+			wait: func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+		}
+		return s, &reqs
+	}
+
+	t.Run("grows extends walk", func(t *testing.T) {
+		s, reqs := newSrc(func(page int) srctest.Reply {
+			tot := 250
+			if page == 1 {
+				tot = 150
+			}
+			lo := min((page-1)*pageSize, len(all))
+			hi := min(page*pageSize, len(all))
+			return makeReply(tot, all[lo:hi])
+		})
+		got, err := s.List(context.Background(), board())
+		if err != nil || len(got) != 250 {
+			t.Fatalf("got %d postings, err %v; want 250, nil", len(got), err)
+		}
+		if *reqs != 3 {
+			t.Fatalf("%d requests, want 3", *reqs)
+		}
+	})
+
+	t.Run("grows over cap fails immediately", func(t *testing.T) {
+		s, reqs := newSrc(func(page int) srctest.Reply {
+			if page == 1 {
+				return makeReply(150, all[:100])
+			}
+			return makeReply(srcutil.MaxPostings+1, all[100:150])
+		})
+		_, err := s.List(context.Background(), board())
+		if !errors.Is(err, srcutil.ErrTooManyPostings) {
+			t.Fatalf("err = %v, want ErrTooManyPostings", err)
+		}
+		if *reqs != 2 {
+			t.Fatalf("%d requests, want 2", *reqs)
+		}
+	})
+
+	for name, later := range map[string]int{"shrinks": 100, "zero": 0} {
+		t.Run(name+" never shrinks floor", func(t *testing.T) {
+			s, reqs := newSrc(func(page int) srctest.Reply {
+				tot := later
+				if page == 1 {
+					tot = 250
+				}
+				lo := min((page-1)*pageSize, len(all))
+				hi := min(page*pageSize, len(all))
+				return makeReply(tot, all[lo:hi])
+			})
+			got, err := s.List(context.Background(), board())
+			if err != nil || len(got) != 250 {
+				t.Fatalf("got %d postings, err %v; want 250, nil", len(got), err)
+			}
+			if *reqs != 3 {
+				t.Fatalf("%d requests, want 3", *reqs)
+			}
+		})
+	}
+}

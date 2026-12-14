@@ -253,3 +253,91 @@ func TestClearanceFlag(t *testing.T) {
 		}
 	}
 }
+
+func TestTotalMonotonicFloor(t *testing.T) {
+	base := fixtureJobs(t)[0]
+	mk := func(i int) map[string]any {
+		j := map[string]any{}
+		for k, v := range base {
+			j[k] = v
+		}
+		id := fmt.Sprint(40000000 + i)
+		j["id_icims"], j["job_path"] = id, "/en/jobs/"+id+"/role"
+		return j
+	}
+	all := make([]map[string]any, 250)
+	for i := range all {
+		all[i] = mk(i)
+	}
+
+	t.Run("grows extends walk", func(t *testing.T) {
+		reqs := 0
+		s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			reqs++
+			u, _ := url.Parse(r.URL)
+			off := 0
+			fmt.Sscan(u.Query().Get("offset"), &off)
+			hits := 250
+			if off == 0 {
+				hits = 150
+			}
+			lo := min(off, len(all))
+			hi := min(off+100, len(all))
+			return srctest.Reply{Status: 200, Body: []byte(reply(hits, all[lo:hi]))}, true
+		})
+		got, err := s.List(context.Background(), board("a"))
+		if err != nil || len(got) != 250 {
+			t.Fatalf("got %d postings, err %v; want 250, nil", len(got), err)
+		}
+		if reqs != 3 {
+			t.Fatalf("%d requests, want 3", reqs)
+		}
+	})
+
+	t.Run("grows over cap fails immediately", func(t *testing.T) {
+		reqs := 0
+		s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			reqs++
+			u, _ := url.Parse(r.URL)
+			off := 0
+			fmt.Sscan(u.Query().Get("offset"), &off)
+			if off == 0 {
+				return srctest.Reply{Status: 200, Body: []byte(reply(150, all[:100]))}, true
+			}
+			return srctest.Reply{Status: 200, Body: []byte(reply(MaxPostings+1, all[100:150]))}, true
+		})
+		_, err := s.List(context.Background(), board("a"))
+		if !errors.Is(err, srcutil.ErrTooManyPostings) {
+			t.Fatalf("err = %v, want ErrTooManyPostings", err)
+		}
+		if reqs != 2 {
+			t.Fatalf("%d requests, want 2", reqs)
+		}
+	})
+
+	for name, later := range map[string]int{"shrinks": 100, "zero": 0} {
+		t.Run(name+" never shrinks floor", func(t *testing.T) {
+			reqs := 0
+			s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+				reqs++
+				u, _ := url.Parse(r.URL)
+				off := 0
+				fmt.Sscan(u.Query().Get("offset"), &off)
+				hits := later
+				if off == 0 {
+					hits = 250
+				}
+				lo := min(off, len(all))
+				hi := min(off+100, len(all))
+				return srctest.Reply{Status: 200, Body: []byte(reply(hits, all[lo:hi]))}, true
+			})
+			got, err := s.List(context.Background(), board("a"))
+			if err != nil || len(got) != 250 {
+				t.Fatalf("got %d postings, err %v; want 250, nil", len(got), err)
+			}
+			if reqs != 3 {
+				t.Fatalf("%d requests, want 3", reqs)
+			}
+		})
+	}
+}

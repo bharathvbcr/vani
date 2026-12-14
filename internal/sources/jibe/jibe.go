@@ -229,7 +229,7 @@ func (l *lister) get(ctx context.Context, q query, page int) (listing, error) {
 func (l *lister) run(ctx context.Context, q query) error {
 	read := map[string]bool{}
 	readCount := 0
-	total := -1
+	total := 0
 	for page := 1; page <= maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -241,11 +241,9 @@ func (l *lister) run(ctx context.Context, q query) error {
 		if ls.TotalCount == nil || *ls.TotalCount < 0 || ls.Jobs == nil {
 			return fmt.Errorf("%w: no total or jobs array", ErrShape)
 		}
-		if total < 0 {
-			total = *ls.TotalCount
-			if err := srcutil.CheckCount(total); err != nil {
-				return fmt.Errorf("%w; use a narrower search or the location filter", err)
-			}
+		total = max(total, *ls.TotalCount)
+		if err := srcutil.CheckCount(total); err != nil {
+			return fmt.Errorf("%w; use a narrower search or the location filter", err)
 		}
 		added := 0
 		for i, dr := range ls.Jobs {

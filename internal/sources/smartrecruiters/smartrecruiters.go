@@ -403,7 +403,7 @@ func listURL(company, country string, offset int) string {
 // page below the limit asked for is still walked to its end.
 func (s *source) list(ctx context.Context, pace *srcutil.Pacer, company, country string) (rows []listedRow, requests, short int, err error) {
 	have := map[string]bool{}
-	count, read := -1, 0
+	count, read := 0, 0
 	ended := false
 	for pg := 0; pg < maxPages && !ended; pg++ {
 		if err := ctx.Err(); err != nil {
@@ -423,11 +423,10 @@ func (s *source) list(ctx context.Context, pace *srcutil.Pacer, company, country
 		if lr.Content == nil {
 			return nil, requests, 0, fmt.Errorf("%w: no content array at offset %d", ErrShape, read)
 		}
-		if pg == 0 {
-			if count = *lr.TotalFound; count > MaxPostings {
-				return nil, requests, 0, fmt.Errorf("%w: %d postings, over the %d limit; narrow the board with the country filter",
-					srcutil.ErrTooManyPostings, count, MaxPostings)
-			}
+		count = max(count, *lr.TotalFound)
+		if count > MaxPostings {
+			return nil, requests, 0, fmt.Errorf("%w: %d postings, over the %d limit; narrow the board with the country filter",
+				srcutil.ErrTooManyPostings, count, MaxPostings)
 		}
 		if len(lr.Content) == 0 {
 			if pg == 0 && count > 0 {

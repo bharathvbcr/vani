@@ -368,22 +368,115 @@ func TestEndlessListingIsBounded(t *testing.T) {
 	}
 }
 
-func TestTotalIsReadFromTheFirstPageOnly(t *testing.T) {
-	// Later pages that claim a larger total must not extend the walk.
-	a := board(0)
-	ids := board(150).ids("")
-	a.list = func(_ string, offset int) (srctest.Reply, bool) {
-		if offset == 0 {
-			return okReply(page(150, ids[:100])), true
+func TestTotalMonotonicFloor(t *testing.T) {
+	t.Run("grows extends walk", func(t *testing.T) {
+		a := board(0)
+		ids := board(250).ids("")
+		a.list = func(_ string, offset int) (srctest.Reply, bool) {
+			switch offset {
+			case 0:
+				return okReply(page(150, ids[:100])), true
+			case 100:
+				return okReply(page(250, ids[100:200])), true
+			case 200:
+				return okReply(page(250, ids[200:250])), true
+			}
+			return okReply(page(250, nil)), true
 		}
-		return okReply(page(9999, ids[100:])), true
-	}
-	got, err := src(t, a.doer(), &Options{}).List(context.Background(), srBoard())
-	if err != nil || len(got) != 150 {
-		t.Fatalf("%d postings, %v", len(got), err)
-	}
-	if n := len(a.listQueries()); n != 2 {
-		t.Fatalf("%d listing requests, want 2", n)
+		var st Stats
+		got, err := src(t, a.doer(), &Options{Report: func(_ sources.Board, x Stats) { st = x }}).List(context.Background(), srBoard())
+		if err != nil || len(got) != 250 {
+			t.Fatalf("%d postings, %v; want 250, nil", len(got), err)
+		}
+		if n := len(a.listQueries()); n != 3 {
+			t.Fatalf("%d listing requests, want 3", n)
+		}
+		if st.Short != 0 {
+			t.Fatalf("Short = %d, want 0", st.Short)
+		}
+	})
+
+	t.Run("grows reports shortfall against raised floor", func(t *testing.T) {
+		a := board(0)
+		ids := board(200).ids("")
+		a.list = func(_ string, offset int) (srctest.Reply, bool) {
+			switch offset {
+			case 0:
+				return okReply(page(150, ids[:100])), true
+			case 100:
+				return okReply(page(201, ids[100:200])), true
+			default:
+				return okReply(page(201, nil)), true
+			}
+		}
+		var st Stats
+		got, err := src(t, a.doer(), &Options{Report: func(_ sources.Board, x Stats) { st = x }}).List(context.Background(), srBoard())
+		if err != nil || len(got) != 200 {
+			t.Fatalf("%d postings, %v; want 200, nil", len(got), err)
+		}
+		if st.Short != 1 {
+			t.Fatalf("Short = %d, want 1 against raised floor 201", st.Short)
+		}
+	})
+
+	t.Run("grows fails incomplete against raised floor", func(t *testing.T) {
+		a := board(0)
+		ids := board(200).ids("")
+		a.list = func(_ string, offset int) (srctest.Reply, bool) {
+			switch offset {
+			case 0:
+				return okReply(page(150, ids[:100])), true
+			case 100:
+				return okReply(page(210, ids[100:200])), true
+			default:
+				return okReply(page(210, nil)), true
+			}
+		}
+		_, err := src(t, a.doer(), &Options{}).List(context.Background(), srBoard())
+		if !errors.Is(err, errIncomplete) {
+			t.Fatalf("err = %v, want errIncomplete against raised floor 210", err)
+		}
+	})
+
+	t.Run("grows over cap fails immediately", func(t *testing.T) {
+		a := board(0)
+		ids := board(150).ids("")
+		a.list = func(_ string, offset int) (srctest.Reply, bool) {
+			if offset == 0 {
+				return okReply(page(150, ids[:100])), true
+			}
+			return okReply(page(MaxPostings+1, ids[100:])), true
+		}
+		_, err := src(t, a.doer(), &Options{}).List(context.Background(), srBoard())
+		if !errors.Is(err, srcutil.ErrTooManyPostings) {
+			t.Fatalf("err = %v, want ErrTooManyPostings", err)
+		}
+		if n := len(a.listQueries()); n != 2 {
+			t.Fatalf("%d listing requests, want 2", n)
+		}
+	})
+
+	for name, later := range map[string]int{"shrinks": 100, "zero": 0} {
+		t.Run(name+" never shrinks floor", func(t *testing.T) {
+			a := board(0)
+			ids := board(250).ids("")
+			a.list = func(_ string, offset int) (srctest.Reply, bool) {
+				tot := later
+				if offset == 0 {
+					tot = 250
+				}
+				lo := min(offset, len(ids))
+				hi := min(offset+100, len(ids))
+				return okReply(page(tot, ids[lo:hi])), true
+			}
+			got, err := src(t, a.doer(), &Options{}).List(context.Background(), srBoard())
+			if err != nil || len(got) != 250 {
+				t.Fatalf("%d postings, %v; want 250, nil", len(got), err)
+			}
+			if n := len(a.listQueries()); n != 3 {
+				t.Fatalf("%d listing requests, want 3", n)
+			}
+		})
 	}
 }
 

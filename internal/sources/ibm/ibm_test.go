@@ -648,3 +648,122 @@ func TestUnmangle(t *testing.T) {
 		}
 	}
 }
+
+func TestTotalMonotonicFloor(t *testing.T) {
+	all := make([]map[string]any, 250)
+	for i := range all {
+		all[i] = numbered(t, 5000+i, "Engineer")
+	}
+
+	t.Run("grows extends walk", func(t *testing.T) {
+		reqs := 0
+		s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			reqs++
+			var q searchReq
+			_ = json.Unmarshal(r.Body, &q)
+			tot := 250
+			if q.From == 0 {
+				tot = 150
+			}
+			lo := min(q.From, len(all))
+			hi := min(q.From+q.Size, len(all))
+			return srctest.Reply{Status: 200, Body: []byte(reply(tot, "eq", all[lo:hi]))}, true
+		})
+		var st Stats
+		s.opt = Options{Report: func(_ sources.Board, x Stats) { st = x }}
+		got, err := s.List(context.Background(), ibmBoard("x"))
+		if err != nil || len(got) != 250 {
+			t.Fatalf("got %d postings, err %v; want 250, nil", len(got), err)
+		}
+		if reqs != 3 {
+			t.Fatalf("%d requests, want 3", reqs)
+		}
+		if st.Short != 0 {
+			t.Fatalf("Short = %d, want 0", st.Short)
+		}
+	})
+
+	t.Run("grows reports shortfall against raised floor", func(t *testing.T) {
+		s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			var q searchReq
+			_ = json.Unmarshal(r.Body, &q)
+			if q.From == 0 {
+				return srctest.Reply{Status: 200, Body: []byte(reply(150, "eq", all[:100]))}, true
+			}
+			// 51 rows including one repeat of all[99]: from reaches 151 >= 151, distinct is 150.
+			page2 := append([]map[string]any{all[99]}, all[100:150]...)
+			return srctest.Reply{Status: 200, Body: []byte(reply(151, "eq", page2))}, true
+		})
+		var st Stats
+		s.opt = Options{Report: func(_ sources.Board, x Stats) { st = x }}
+		got, err := s.List(context.Background(), ibmBoard("x"))
+		if err != nil || len(got) != 150 {
+			t.Fatalf("got %d postings, err %v; want 150, nil", len(got), err)
+		}
+		if st.Short != 1 {
+			t.Fatalf("Short = %d, want 1 against raised floor 151", st.Short)
+		}
+	})
+
+	t.Run("grows fails incomplete against raised floor", func(t *testing.T) {
+		s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			var q searchReq
+			_ = json.Unmarshal(r.Body, &q)
+			if q.From == 0 {
+				return srctest.Reply{Status: 200, Body: []byte(reply(150, "eq", all[:100]))}, true
+			}
+			// 60 rows including 10 repeats: from reaches 160 >= 160, distinct is 150 < 160-shortfall(160).
+			page2 := append(append([]map[string]any{}, all[90:100]...), all[100:150]...)
+			return srctest.Reply{Status: 200, Body: []byte(reply(160, "eq", page2))}, true
+		})
+		_, err := s.List(context.Background(), ibmBoard("x"))
+		if !errors.Is(err, ErrShape) {
+			t.Fatalf("err = %v, want ErrShape against raised floor 160", err)
+		}
+	})
+
+	t.Run("grows over cap fails immediately", func(t *testing.T) {
+		reqs := 0
+		s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			reqs++
+			var q searchReq
+			_ = json.Unmarshal(r.Body, &q)
+			if q.From == 0 {
+				return srctest.Reply{Status: 200, Body: []byte(reply(150, "eq", all[:100]))}, true
+			}
+			return srctest.Reply{Status: 200, Body: []byte(reply(MaxPostings+1, "eq", all[100:150]))}, true
+		})
+		_, err := s.List(context.Background(), ibmBoard("x"))
+		if !errors.Is(err, srcutil.ErrTooManyPostings) {
+			t.Fatalf("err = %v, want ErrTooManyPostings", err)
+		}
+		if reqs != 2 {
+			t.Fatalf("%d requests, want 2", reqs)
+		}
+	})
+
+	for name, later := range map[string]int{"shrinks": 100, "zero": 0} {
+		t.Run(name+" never shrinks floor", func(t *testing.T) {
+			reqs := 0
+			s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+				reqs++
+				var q searchReq
+				_ = json.Unmarshal(r.Body, &q)
+				tot := later
+				if q.From == 0 {
+					tot = 250
+				}
+				lo := min(q.From, len(all))
+				hi := min(q.From+q.Size, len(all))
+				return srctest.Reply{Status: 200, Body: []byte(reply(tot, "eq", all[lo:hi]))}, true
+			})
+			got, err := s.List(context.Background(), ibmBoard("x"))
+			if err != nil || len(got) != 250 {
+				t.Fatalf("got %d postings, err %v; want 250, nil", len(got), err)
+			}
+			if reqs != 3 {
+				t.Fatalf("%d requests, want 3", reqs)
+			}
+		})
+	}
+}

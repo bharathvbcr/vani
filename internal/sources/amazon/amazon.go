@@ -158,7 +158,7 @@ func pageURL(term string, filters map[string][]string, offset int) string {
 func (s *source) search(ctx context.Context, term string, filters map[string][]string) ([]srcutil.DecodedRow[job], error) {
 	var out []srcutil.DecodedRow[job]
 	ids := map[string]bool{}
-	hits := -1
+	hits := 0
 	for page := 0; page < maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -173,12 +173,10 @@ func (s *source) search(ctx context.Context, term string, filters map[string][]s
 		if resp.Hits == nil || *resp.Hits < 0 || resp.Jobs == nil && *resp.Hits > 0 {
 			return nil, fmt.Errorf("%w: no hits count or jobs list", ErrShape)
 		}
-		if hits < 0 {
-			hits = *resp.Hits
-			if hits > MaxPostings {
-				return nil, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term or the normalized_country_code[]/category[] filters",
-					srcutil.ErrTooManyPostings, hits, MaxPostings)
-			}
+		hits = max(hits, *resp.Hits)
+		if hits > MaxPostings {
+			return nil, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term or the normalized_country_code[]/category[] filters",
+				srcutil.ErrTooManyPostings, hits, MaxPostings)
 		}
 		added := 0
 		for _, j := range resp.Jobs {
