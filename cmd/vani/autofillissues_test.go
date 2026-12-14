@@ -394,3 +394,21 @@ func TestAutofillIssuesTimingShowsTheBankReadSplit(t *testing.T) {
 		t.Errorf("an untimed log must say so, not print zeros:\n%s", none)
 	}
 }
+
+func TestAutofillIssuesBlanksSensitiveRowAttributes(t *testing.T) {
+	home := issuesHome(t)
+	writeIssuesLog(t, home, issuesLine(t, "2026-12-03T20:00:00.000Z", "b1", "jobs.example", func(_, rep map[string]any) {
+		rep["rows"] = []any{
+			map[string]any{"reason": "manual", "kind": "select", "widget": "combobox", "cls": "self_id", "label": "GenderIdentity", "name": "gender_attr", "automationId": "genderAutoId", "autocomplete": "sex", "required": false, "options": 3},
+			map[string]any{"reason": "untouchable", "kind": "password", "widget": "native", "cls": "secret", "label": "SecretPass", "name": "pw_attr", "automationId": "pwAutoId", "autocomplete": "current-password", "required": true, "options": 0},
+		}
+	}))
+	x := newIsoEnv(t)
+	out, _ := x.mustCode(t, exitOK, "autofill", "issues")
+	js, _ := x.mustCode(t, exitOK, "autofill", "issues", "--json")
+	for _, leaked := range []string{"GenderIdentity", "gender_attr", "genderAutoId", "SecretPass", "pw_attr", "pwAutoId", "current-password"} {
+		if strings.Contains(out, leaked) || strings.Contains(js, leaked) {
+			t.Errorf("sensitive row attribute %q leaked into output", leaked)
+		}
+	}
+}
