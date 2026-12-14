@@ -107,6 +107,71 @@ func BenchmarkNearDupStageGenericFirstWord(b *testing.B) {
 	benchNearDupStage(b, nearDupBenchLedger(b, "Company %d"))
 }
 
+// nearDupLargeEmployerLedger models a single large employer with 3,000 open
+// and digested postings sharing common title tokens across roles and cities
+// (2,400 digested employer, 300 live employer, 300 digested Dice postings).
+// Without the early rank cutoff and subjDigestedEmployer roleIndex fast path,
+// every digested employer posting scans the full token posting lists for the
+// company.
+func nearDupLargeEmployerLedger(tb testing.TB) *eventLedger {
+	tb.Helper()
+	r := rand.New(rand.NewPCG(7, 11))
+	vocab := make([]string, 800)
+	for i := range vocab {
+		vocab[i] = fmt.Sprintf("t%d", i)
+	}
+	text := func() string {
+		var sb strings.Builder
+		for range 80 {
+			sb.WriteString(vocab[r.IntN(len(vocab))])
+			sb.WriteByte(' ')
+		}
+		return sb.String()
+	}
+	roles := []string{
+		"Software Engineer", "Senior Software Engineer", "Staff Software Engineer",
+		"Principal Software Engineer", "Backend Software Engineer", "Frontend Software Engineer",
+		"Full Stack Software Engineer", "Platform Software Engineer", "Systems Software Engineer",
+		"Machine Learning Software Engineer",
+	}
+	cities := []string{"Austin, TX", "Seattle, WA", "New York, NY", "San Francisco, CA", "Boston, MA", "Denver, CO"}
+	base := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	var recs []ledger.Record
+	add := func(k posting.Key, st posting.Status, title, loc, desc string, at time.Time) {
+		recs = append(recs, ledger.Record{Key: k, Status: st, FirstSeen: at,
+			Posting: posting.Posting{Key: k, ATS: k.ATS(), Company: "MegaCorp", Title: title, Location: loc, Description: desc}})
+	}
+	for i := range 2700 {
+		k, err := posting.GreenhouseKey("megacorp", fmt.Sprint(i))
+		if err != nil {
+			tb.Fatal(err)
+		}
+		title := fmt.Sprintf("%s %d", roles[r.IntN(len(roles))], r.IntN(30))
+		loc := cities[r.IntN(len(cities))]
+		st := posting.Digested
+		if i >= 2400 {
+			st = posting.Live
+		}
+		add(k, st, title, loc, text(), base.Add(time.Duration(i)*time.Minute))
+	}
+	for i := range 300 {
+		k, err := posting.DiceKey("dice", fmt.Sprintf("mega-%d", i))
+		if err != nil {
+			tb.Fatal(err)
+		}
+		title := fmt.Sprintf("%s %d", roles[r.IntN(len(roles))], r.IntN(30))
+		loc := cities[r.IntN(len(cities))]
+		add(k, posting.Digested, title, loc, text(), base.Add(time.Duration(i)*time.Minute+30*time.Second))
+	}
+	return &eventLedger{recs: recs}
+}
+
+// BenchmarkNearDupStageLargeEmployer benchmarks a single large employer with
+// thousands of open and digested postings sharing common title tokens.
+func BenchmarkNearDupStageLargeEmployer(b *testing.B) {
+	benchNearDupStage(b, nearDupLargeEmployerLedger(b))
+}
+
 func benchNearDupStage(b *testing.B, l *eventLedger) {
 	b.ReportAllocs()
 	b.ResetTimer()

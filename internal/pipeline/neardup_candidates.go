@@ -39,14 +39,27 @@ type candidateCollector struct {
 }
 
 func newCandidateCollector(subject *dupRec, recs []*dupRec, limit int, stop func() bool, requireFit, trackRescue bool) *candidateCollector {
-	return &candidateCollector{
+	col := makeCandidateCollector(subject, recs, limit, stop, requireFit, trackRescue, nil)
+	return &col
+}
+
+// makeCandidateCollector initializes a candidateCollector reusing seen when
+// non-nil (clearing any prior entries) so callers can avoid per-call map
+// allocations.
+func makeCandidateCollector(subject *dupRec, recs []*dupRec, limit int, stop func() bool, requireFit, trackRescue bool, seen map[int]int) candidateCollector {
+	if seen == nil {
+		seen = map[int]int{}
+	} else if len(seen) > 0 {
+		clear(seen)
+	}
+	return candidateCollector{
 		subject:     subject,
 		recs:        recs,
 		limit:       limit,
 		stop:        stop,
 		requireFit:  requireFit,
 		trackRescue: trackRescue,
-		seen:        map[int]int{},
+		seen:        seen,
 	}
 }
 
