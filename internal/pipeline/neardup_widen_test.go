@@ -616,7 +616,7 @@ func TestBoardPlaceFitWrittenAnotherWay(t *testing.T) {
 		{"Dublin, CA", "Dublin, Ireland; Dublin, CA (HQ)", true},
 		// Cross-state region text on another state's place does not match.
 		{"Austin, MN", "Dallas, TX (Austin); Minneapolis, MN", false},
-		{"Austin, TX; Seattle, WA", "Austin, TX", false}, // a board city the employer does not name
+		{"Austin, TX; Seattle, WA", "Austin, TX", false},               // a board city the employer does not name
 		{"Washington, USA; Oregon, USA", "Seattle, Washington", false}, // one state of two accounted for
 		{"Washington, USA; Austin, TX", "Seattle, Washington; Austin, TX", true},
 		{"", "", true},
