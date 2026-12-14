@@ -207,6 +207,9 @@ export function createResumeOffer(d: OfferDeps) {
       const startUrl = d.currentUrl();
       const startKey = resumeKey(startUrl);
       try {
+        // Snapshot the starting page's job info before any async lookup so an SPA navigation
+        // while d.find(startUrl) is in flight never builds from the next job's DOM.
+        const startJob = d.job();
         d.ui.busy("Checking whether Vani tracks this job…");
         let found: TrackedJob;
         try { found = await d.find(startUrl); } catch (e) { found = { error: e instanceof Error ? e.message : String(e) }; }
@@ -221,7 +224,7 @@ export function createResumeOffer(d: OfferDeps) {
         if (key) {
           job = { kind: "resumeJob", request: buildResumeJobRequest(key) };
         } else {
-          try { job = { kind: "resume", request: buildResumeRequest(d.job()) }; } catch (e) {
+          try { job = { kind: "resume", request: buildResumeRequest(startJob) }; } catch (e) {
             ask(`Cannot build one here: ${e instanceof Error ? e.message : String(e)}.${notSaved}`, ["choose", "dismiss"]);
             return;
           }

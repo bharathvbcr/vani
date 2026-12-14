@@ -500,6 +500,31 @@ describe("job pinning and SPA route reset", () => {
     expect(h.attached).toEqual([]);
     expect(h.log.at(-1)).toContain("Saved Resume_JobA.pdf for the previous job without touching this page.");
   });
+
+  test("build() snapshots d.job() before await d.find(startUrl) so SPA navigation mid-lookup builds from Job A without altering Job B", async () => {
+    let current = JOB_A_URL;
+    let currentJob = { company: "Acme A", title: "Staff Engineer A", description: "Build distributed systems for Job A." };
+    const h = harness({
+      currentUrl: () => current,
+      job: () => currentJob,
+      find: async u => {
+        h.foundUrls.push(u);
+        // Simulate SPA navigation to Job B while d.find(startUrl) is in flight.
+        current = JOB_B_URL;
+        currentJob = { company: "Beta B", title: "Product Manager B", description: "Own roadmap for Job B." };
+        return { key: null };
+      },
+    });
+    await h.offer.build();
+    expect(h.foundUrls).toEqual([JOB_A_URL]);
+    expect(h.requests).toEqual([{
+      kind: "resume",
+      request: { job: { company: "Acme A", title: "Staff Engineer A", description: "Build distributed systems for Job A." } },
+    }]);
+    expect(h.saves).toEqual([{ url: JOB_A_URL, name: "Resume_Acme_AI.pdf", pdf: toBase64(PDF) }]);
+    expect(h.attached).toEqual([]);
+    expect(h.log.at(-1)).toContain("Saved Resume_Acme_AI.pdf for the previous job without touching this page.");
+  });
 });
 
 describe("explicit reuse of an ambiguous legacy Workday resume", () => {
