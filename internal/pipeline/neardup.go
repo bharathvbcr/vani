@@ -1445,10 +1445,13 @@ func (d *nearDup) decide(i int, newest bool) bool {
 						m.widen |= widenPlace
 					}
 				}
+				// An unrelated company's posting folds only where both sides name
+				// a place: a place that cannot be checked is no evidence, at any
+				// window score (#396).
+				if fit == placeUnnamed || a.place().side.nothing() || b.place().side.nothing() {
+					continue
+				}
 				if m.score < NearDupDuplicate {
-					if fit == placeUnnamed || a.place().side.nothing() || b.place().side.nothing() {
-						continue
-					}
 					if m.contain = containment(a, b); m.contain < NearDupDuplicate {
 						continue
 					}
