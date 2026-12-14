@@ -61,7 +61,7 @@ jobs:
       # The opt-in Mac App Store profile (macos/scripts/bundle.sh VANI_DISTRIBUTION=mas) compiles with
       # -DMAC_APP_STORE; build it here so that branch cannot rot. Compile only: it needs no signing identity.
       - name: Compile the Mac App Store profile (-DMAC_APP_STORE)
-        run: swift build --package-path macos --build-tests --build-path macos/.build-mas -Xswiftc -DMAC_APP_STORE
+        run: swift build --package-path macos --build-tests --build-path "$RUNNER_TEMP/swift-mas" -Xswiftc -DMAC_APP_STORE
 
       - name: Fail on unexpected Swift skips
         run: |
