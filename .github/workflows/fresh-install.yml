@@ -44,6 +44,9 @@ jobs:
           export VANI_CONFIG="$RUNNER_TEMP/vani/config.json" VANI_STATE_DIR="$RUNNER_TEMP/vani/state"
           scripts/bootstrap.sh
 
+      - name: Metadata and docs parity
+        run: python3 scripts/sync_metadata.py --check
+
       - name: Vet (root module, decide, rkb)
         run: |
           go vet ./...

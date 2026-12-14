@@ -58,6 +58,10 @@ PLIST_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' 
   || die "plist-unreadable: cannot read CFBundleShortVersionString from $PLIST"
 [ "v$PLIST_VERSION" = "$VERSION" ] \
   || die "version-mismatch: $VERSION given but CFBundleShortVersionString is $PLIST_VERSION (bump $PLIST first)"
+if [ -f "$ROOT/scripts/sync_metadata.py" ]; then
+  python3 "$ROOT/scripts/sync_metadata.py" --check >/dev/null 2>&1 \
+    || die "metadata-drift: docs/product-metadata.json, docs, or version manifests (App-Info.plist, Extension-Info.plist, extension/static/manifest.json, CHANGELOG.md) are out of sync (run python3 scripts/sync_metadata.py)"
+fi
 [ -z "${VANI_CLI_BINARY:-}" ] \
   || die "vani-cli-override: VANI_CLI_BINARY is set; a release embeds the stamped vani it builds itself"
 
@@ -121,6 +125,7 @@ else
     [ "$(cat "$LAST/swift.rc" 2>/dev/null || echo 1)" = 0 ] || die "swift-tests-failed: see $LAST/swift.log and swift-serial.log"
     [ "$(cat "$LAST/bun.rc" 2>/dev/null || echo 1)" = 0 ] || die "extension-tests-failed: see $LAST/bun.log"
     [ "$(cat "$LAST/types.rc" 2>/dev/null || echo 1)" = 0 ] || die "typecheck-failed: see $LAST/types.log"
+    [ "$(cat "$LAST/metadata.rc" 2>/dev/null || echo 0)" = 0 ] || die "metadata-check-failed: see $LAST/metadata.log"
     die "tests-failed: scripts/test.sh exited non-zero with every suite passing (see $LAST)"
   fi
   if [ -f "$RUNDIR/latest/bun.rerun" ]; then

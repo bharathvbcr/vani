@@ -1,0 +1,303 @@
+{
+  "schema_version": 1,
+  "name": "Vani",
+  "version": "0.2.0",
+  "versions": {
+    "app_info_plist": "0.2.0",
+    "extension_info_plist": "0.2.0",
+    "extension_manifest": "0.2.0",
+    "changelog": "0.2.0"
+  },
+  "go_binary": "cmd/vani",
+  "cmd_binaries": [
+    "cmd/vani"
+  ],
+  "runtimes": {
+    "cli": {
+      "language": "Go",
+      "binary": "cmd/vani",
+      "nested_modules": [
+        "decide",
+        "rkb"
+      ]
+    },
+    "desktop_app": {
+      "name": "Vani Apply",
+      "language": "Swift",
+      "platform": "macOS 14.0+",
+      "minimum_os": "14.0",
+      "bundle_id": "dev.vbcr.vani.apply"
+    },
+    "extension": {
+      "name": "Vani Apply",
+      "runtime": "TypeScript",
+      "manifest_version": 3,
+      "browsers": [
+        "Chrome",
+        "Safari"
+      ],
+      "bundle_id": "dev.vbcr.vani.apply.extension"
+    }
+  },
+  "adapter_count": 40,
+  "adapters": [
+    {
+      "const": "Greenhouse",
+      "name": "Greenhouse",
+      "code": "gh"
+    },
+    {
+      "const": "Lever",
+      "name": "Lever",
+      "code": "lv"
+    },
+    {
+      "const": "Ashby",
+      "name": "Ashby",
+      "code": "ab"
+    },
+    {
+      "const": "Workday",
+      "name": "Workday",
+      "code": "wd"
+    },
+    {
+      "const": "Amazon",
+      "name": "Amazon",
+      "code": "az"
+    },
+    {
+      "const": "Google",
+      "name": "Google",
+      "code": "gg"
+    },
+    {
+      "const": "Apple",
+      "name": "Apple",
+      "code": "ap"
+    },
+    {
+      "const": "Eightfold",
+      "name": "Eightfold",
+      "code": "ef"
+    },
+    {
+      "const": "Jibe",
+      "name": "Jibe",
+      "code": "jb"
+    },
+    {
+      "const": "Gem",
+      "name": "Gem",
+      "code": "gm"
+    },
+    {
+      "const": "SmartRecruiters",
+      "name": "SmartRecruiters",
+      "code": "sr"
+    },
+    {
+      "const": "IBM",
+      "name": "IBM",
+      "code": "ib"
+    },
+    {
+      "const": "Avature",
+      "name": "Avature",
+      "code": "av"
+    },
+    {
+      "const": "DEShaw",
+      "name": "D. E. Shaw",
+      "code": "ds"
+    },
+    {
+      "const": "Atlassian",
+      "name": "Atlassian",
+      "code": "at"
+    },
+    {
+      "const": "Meta",
+      "name": "Meta",
+      "code": "mt"
+    },
+    {
+      "const": "Jobvite",
+      "name": "Jobvite",
+      "code": "jv"
+    },
+    {
+      "const": "OracleHCM",
+      "name": "Oracle HCM",
+      "code": "oc"
+    },
+    {
+      "const": "Rippling",
+      "name": "Rippling",
+      "code": "rp"
+    },
+    {
+      "const": "Workable",
+      "name": "Workable",
+      "code": "wk"
+    },
+    {
+      "const": "Recruitee",
+      "name": "Recruitee",
+      "code": "rc"
+    },
+    {
+      "const": "Pinpoint",
+      "name": "Pinpoint",
+      "code": "pp"
+    },
+    {
+      "const": "BambooHR",
+      "name": "BambooHR",
+      "code": "bh"
+    },
+    {
+      "const": "Personio",
+      "name": "Personio",
+      "code": "ps"
+    },
+    {
+      "const": "Breezy",
+      "name": "Breezy",
+      "code": "bz"
+    },
+    {
+      "const": "Teamtailor",
+      "name": "Teamtailor",
+      "code": "tm"
+    },
+    {
+      "const": "HireHive",
+      "name": "HireHive",
+      "code": "hv"
+    },
+    {
+      "const": "HiBob",
+      "name": "HiBob",
+      "code": "hb"
+    },
+    {
+      "const": "Manatal",
+      "name": "Manatal",
+      "code": "mn"
+    },
+    {
+      "const": "JazzHR",
+      "name": "JazzHR",
+      "code": "jz"
+    },
+    {
+      "const": "ICIMS",
+      "name": "iCIMS",
+      "code": "ic"
+    },
+    {
+      "const": "TikTok",
+      "name": "TikTok",
+      "code": "tt"
+    },
+    {
+      "const": "TalentBrew",
+      "name": "TalentBrew",
+      "code": "tb"
+    },
+    {
+      "const": "Himalayas",
+      "name": "Himalayas",
+      "code": "hm"
+    },
+    {
+      "const": "RemoteOK",
+      "name": "Remote OK",
+      "code": "ro"
+    },
+    {
+      "const": "ZipRecruiter",
+      "name": "ZipRecruiter",
+      "code": "zr"
+    },
+    {
+      "const": "Dice",
+      "name": "Dice",
+      "code": "dc"
+    },
+    {
+      "const": "Adzuna",
+      "name": "Adzuna",
+      "code": "ad"
+    },
+    {
+      "const": "Feed",
+      "name": "XML feeds",
+      "code": "fd"
+    },
+    {
+      "const": "Page",
+      "name": "generic careers pages",
+      "code": "pg"
+    }
+  ],
+  "extension": {
+    "runtime": "TypeScript",
+    "manifest_version": 3,
+    "version": "0.2.0",
+    "browsers": [
+      "Chrome",
+      "Safari"
+    ],
+    "autorun_platform_count": 10,
+    "autorun_platforms": [
+      "Greenhouse",
+      "Lever",
+      "Ashby",
+      "Workday",
+      "SmartRecruiters",
+      "Workable",
+      "iCIMS",
+      "BambooHR",
+      "Jobvite",
+      "SAP SuccessFactors"
+    ],
+    "autorun_match_patterns": [
+      "https://boards.greenhouse.io/*",
+      "https://job-boards.greenhouse.io/*",
+      "https://boards.eu.greenhouse.io/*",
+      "https://job-boards.eu.greenhouse.io/*",
+      "https://jobs.lever.co/*",
+      "https://jobs.eu.lever.co/*",
+      "https://jobs.ashbyhq.com/*",
+      "https://*.myworkdayjobs.com/*",
+      "https://*.myworkdaysite.com/*",
+      "https://jobs.smartrecruiters.com/*",
+      "https://apply.workable.com/*",
+      "https://*.icims.com/*",
+      "https://*.bamboohr.com/*",
+      "https://jobs.jobvite.com/*",
+      "https://*.successfactors.com/*",
+      "https://*.successfactors.eu/*",
+      "https://*.sapsf.com/*",
+      "https://*.sapsf.eu/*"
+    ]
+  },
+  "screenshots": [
+    {
+      "id": "extension-popup",
+      "title": "Vani Apply browser extension popup",
+      "path": "assets/extension-popup.png",
+      "portfolio_path": "/assets/vani/extension-popup.png",
+      "alt": "Vani Apply browser extension popup showing form readiness meter, Fill form action, and detected questions on a synthetic Greenhouse application"
+    },
+    {
+      "id": "vani-apply",
+      "title": "Vani Apply job resume attachment",
+      "path": "assets/vani-apply.png",
+      "portfolio_path": "/assets/vani/vani-apply.png",
+      "alt": "Vani Apply interface binding a redacted PDF resume locally to a synthetic job posting"
+    }
+  ]
+}

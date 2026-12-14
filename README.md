@@ -4,17 +4,20 @@
 
 # Vani
 
-A personal job-search pipeline, resume studio, and application autofill suite. Vani polls 30 ATS and careers sources, filters and deduplicates postings deterministically, runs calibrated role triage and ranking against your skill knowledge base, and serves results to the **Vani Apply** macOS app and browser extension (Chrome and Safari).
+<!-- sync:metadata:intro-summary:start -->
+A personal job-search pipeline, resume studio, and application autofill suite. Vani polls 40 ATS and careers sources, filters and deduplicates postings deterministically, runs calibrated role triage and ranking against your skill knowledge base, and serves results to the **Vani Apply** macOS app and browser extension (Chrome and Safari).
+<!-- sync:metadata:intro-summary:end -->
 
 > [!IMPORTANT]
 > **License & Notice:** This repository is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE) — personal job-search use is permitted; commercial use is not. See [NOTICE](NOTICE) and [docs/LEGAL.md](docs/LEGAL.md) for source attribution and takedown rules. Credits: [docs/ACKNOWLEDGEMENTS.md](docs/ACKNOWLEDGEMENTS.md).
 
 ## How it works
 
+<!-- sync:metadata:mermaid-ingest:start -->
 ```mermaid
 flowchart LR
   subgraph Fetch["1. Ingest (Deterministic)"]
-    ATS["30 ATS APIs + Careers Pages"] --> Pipe["Fetch, Deduplicate & Liveness"]
+    ATS["40 ATS APIs + Careers Pages"] --> Pipe["Fetch, Deduplicate & Liveness"]
     Ext["Chrome / Safari Extension"] -->|"vani jobs ingest"| Pipe
     Pipe --> Filter["Hard Exclusions & Tracks"]
   end
@@ -31,12 +34,23 @@ flowchart LR
     App <-->|"Bank, Covers, Tailor & Log"| Ext2["Browser Extension Autofill"]
   end
 ```
+<!-- sync:metadata:mermaid-ingest:end -->
 
-- **Ingestion (`watchlist` + extension):** Polls Greenhouse (`gh`), Lever (`lv`), Ashby (`ab`), Workday (`wd`), Amazon (`az`), Google (`gg`), Apple (`ap`), Eightfold (`ef`), Jibe (`jb`), Gem (`gm`), SmartRecruiters (`sr`), IBM (`ib`), Avature (`av`), D. E. Shaw (`ds`), Atlassian (`at`), Oracle HCM (`oc`), Rippling (`rp`), Workable (`wk`), Recruitee (`rc`), Pinpoint (`pp`), BambooHR (`bh`), Personio (`ps`), TikTok (`tt`), TalentBrew (`tb`), XML feeds (`fd`), Breezy (`bz`), Teamtailor (`tm`), HireHive (`hv`), HiBob (`hb`), Manatal (`mn`), the Himalayas (`hm`) and Remote OK (`ro`) job boards through their public APIs, the ZipRecruiter (`zr`) and Dice (`dc`) job boards through their job-search MCP servers, Adzuna (`ad`) with your own API key, and generic careers pages (`pg`), plus pages crawled in your browser and Indeed jobs a Claude session fetches through Indeed's connector (`skills/indeed-to-vani`). Only hosts in `allowed_hosts` are contacted.
+<!-- sync:metadata:ingestion-adapters:start -->
+- **Ingestion (`watchlist` + extension):** Polls 40 built-in sources: Greenhouse (`gh`), Lever (`lv`), Ashby (`ab`), Workday (`wd`), Amazon (`az`), Google (`gg`), Apple (`ap`), Eightfold (`ef`), Jibe (`jb`), Gem (`gm`), SmartRecruiters (`sr`), IBM (`ib`), Avature (`av`), D. E. Shaw (`ds`), Atlassian (`at`), Meta (`mt`), Jobvite (`jv`), Oracle HCM (`oc`), Rippling (`rp`), Workable (`wk`), Recruitee (`rc`), Pinpoint (`pp`), BambooHR (`bh`), Personio (`ps`), Breezy (`bz`), Teamtailor (`tm`), HireHive (`hv`), HiBob (`hb`), Manatal (`mn`), JazzHR (`jz`), iCIMS (`ic`), TikTok (`tt`), TalentBrew (`tb`), Himalayas (`hm`), Remote OK (`ro`), ZipRecruiter (`zr`), Dice (`dc`), Adzuna (`ad`), XML feeds (`fd`), generic careers pages (`pg`), plus pages crawled in your browser and Indeed jobs a Claude session fetches through Indeed's connector (`skills/indeed-to-vani`). Only hosts in `allowed_hosts` are contacted.
+<!-- sync:metadata:ingestion-adapters:end -->
 - **Deterministic filtering & lifecycle:** Deduplicates cross-posted/reposted jobs, verifies liveness against each board (with mass-disappearance safety guards), applies hard config `exclude` rules and career `track` deciders, and closes removed boards' open postings on the next run via tombstones (`watchlist/removed/`).
 - **Calibrated triage (Rule 7):** Decision models read four slots (`role_fit`, `seniority`, `sponsorship`, `work_mode`) and may only annotate, narrow, or rank — never drop silently outside explicit calibrated policy or widen access. Ranked displays (`jobs list`, `--fit`, `stats`, `export`) prefer your manual `jobs retriage` and low-confidence escalation readings over raw primary triage (`SlotFor`).
 - **Ranking & enrichment:** Scores bullet alignment via [DevPrism](docs/RUNTIME.md), optional local Qwen3 embeddings on Apple Silicon Metal (`-tags tessl`) for semantic similarity (`semantic warm`), plus offline [DOL LCA sponsorship](docs/LCA.md) and [IRS/IPEDS nonprofit/cap-exempt](docs/EMPLOYER.md) badges.
 - **Human-in-the-loop applying:** Generates role-tailored resumes (`Resume Studio`), one-page cover letters (`jobs cover`), Excel exports (`jobs export`), and grounded form autofill/drafting in Chrome and Safari without ever submitting applications automatically.
+
+<!-- sync:metadata:screenshots:start -->
+## Screenshots
+
+| Vani Apply — Browser Extension Popup | Vani Apply — Local Resume Attachment |
+|---|---|
+| <img src="assets/extension-popup.png" alt="Vani Apply browser extension popup showing form readiness meter, Fill form action, and detected questions on a synthetic Greenhouse application" width="360" /> | <img src="assets/vani-apply.png" alt="Vani Apply interface binding a redacted PDF resume locally to a synthetic job posting" width="480" /> |
+<!-- sync:metadata:screenshots:end -->
 
 ## What it does not do
 
@@ -136,28 +150,33 @@ build/vani status                     # names the state dir and whether target_s
 build/vani run-once --advance 25      # a small first triage; spends from decide.daily_usd
 ```
 
+<!-- sync:metadata:setup-tip:start -->
 > [!TIP]
-> New to Vani? Start with **[docs/ONBOARDING.md](docs/ONBOARDING.md)** (minimal portable setup & optional layers). For the full setup (manual `go.work`, Keychain, `-tags tessl`, all 30 board flags, `exclude`, `launchd`), follow **[docs/SETUP.md](docs/SETUP.md)**.
+> New to Vani? Start with **[docs/ONBOARDING.md](docs/ONBOARDING.md)** (minimal portable setup & optional layers). For the full setup (manual `go.work`, Keychain, `-tags tessl`, all 40 board flags, `exclude`, `launchd`), follow **[docs/SETUP.md](docs/SETUP.md)**.
+<!-- sync:metadata:setup-tip:end -->
 
 ## Core CLI commands
 
 Run `vani --help` for full usage or `vani --json help` for the structured automation contract ([skills/cli-anything-vani/SKILL.md](skills/cli-anything-vani/SKILL.md)).
 
+<!-- sync:metadata:cli-commands-table:start -->
 | Group | Common Commands | Purpose |
 |---|---|---|
 | **Setup & Config** | `init`, `config check`, `config exclude`, `config motivation` | Initialize/validate config, exclusions, motivation notes |
-| **Watchlist** | `watchlist list \| add \| remove \| discover`, `logos refresh` | Manage 30 board types, discover boards via freehire.me, manage tombstones |
+| **Watchlist** | `watchlist list \| add \| remove \| discover`, `logos refresh` | Manage 40 board types, discover boards via freehire.me, manage tombstones |
 | **Pipeline** | `run-once`, `run-request`, `daemon`, `digest`, `status`, `runs list\|show\|failures` | Execute scheduled/scoped runs, write digests, inspect failures & spend |
 | **Jobs & Resumes** | `jobs list\|shortlist\|show\|stats\|folders\|gaps\|export\|mark\|note\|retriage\|resume\|cover` | Browse ranked roles, track interview stages, tailor resumes/letters, export `.xlsx` |
 | **Triage & Tuning** | `prefilter`, `retriage`, `rescore`, `kb sync`, `kbmatch`, `semantic warm\|status` | Dry-run exclusions, reopen policy drops, sync DevPrism bullets, warm Metal vectors |
 | **Learning & Audit** | `label`, `eval`, `audit`, `relevance`, `rankfit`, `doctor`, `teacher`, `auditor` | Weekly stratified audits, Platt/weight fitting, Opus pipeline diagnostics |
+<!-- sync:metadata:cli-commands-table:end -->
 
 ## Documentation
 
+<!-- sync:metadata:docs-table:start -->
 | Topic | Guide |
 |---|---|
 | **New-User Onboarding** | [docs/ONBOARDING.md](docs/ONBOARDING.md) — Portable `go.work`, minimal setup, optional layers, no-code board setup (`fd`/`pg`/extension) |
-| **Installation & Configuration** | [docs/SETUP.md](docs/SETUP.md) — Local checkout setup, keys, Metal (`-tags tessl`), all 30 ATS flags, `exclude`, `launchd` |
+| **Installation & Configuration** | [docs/SETUP.md](docs/SETUP.md) — Local checkout setup, keys, Metal (`-tags tessl`), all 40 ATS flags, `exclude`, `launchd` |
 | **Agent Developer Guides** | [docs/ADAPTER_GUIDE.md](docs/ADAPTER_GUIDE.md) (building ATS adapters) & [docs/KNOWLEDGE_BASE_GUIDE.md](docs/KNOWLEDGE_BASE_GUIDE.md) (`bank.json`, selections, `rkb`, `kbsync.Eligible`) |
 | **Runtime & Internals** | [docs/RUNTIME.md](docs/RUNTIME.md) — Config/state pair, Rule 7, KB eligibility, Resume Studio, `doctor`, locks, liveness, cloud shadow, idle warm |
 | **macOS App & Agent** | [macos/README.md](macos/README.md) — Vani Apply SwiftUI app, Resume Studio, schedule agent, Apple Foundation Models (`vani-fm`) |
@@ -166,6 +185,7 @@ Run `vani --help` for full usage or `vani --json help` for the structured automa
 | **Career Tracks & Similarity** | [docs/TRACKS.md](docs/TRACKS.md), [docs/SIMILARITY.md](docs/SIMILARITY.md), [docs/EXTENSION_INGEST.md](docs/EXTENSION_INGEST.md) |
 | **Enrichment Badges** | [docs/LCA.md](docs/LCA.md) (DOL H-1B history), [docs/EMPLOYER.md](docs/EMPLOYER.md) (IRS/IPEDS cap-exempt/nonprofit) |
 | **Ranking, Benchmarks & Legal** | [docs/RANKING_PLAN.md](docs/RANKING_PLAN.md), [docs/BENCHMARKS.md](docs/BENCHMARKS.md), [docs/FOLLOWUPS.md](docs/FOLLOWUPS.md), [docs/LEGAL.md](docs/LEGAL.md), [docs/RELEASE.md](docs/RELEASE.md) |
+<!-- sync:metadata:docs-table:end -->
 
 ## Build and test
 

@@ -451,9 +451,15 @@ right asks "Did your application go through? Mark … as Applied in Vani?" with 
   covers Enter in a field and keyboard activation (the browser clicks the button). A form submitted
   by script with no such button gives no offer.
 
-It runs automatically on Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Workable, iCIMS,
-BambooHR and Jobvite pages. On any other site, open the popup: it runs on that page for that click
-only (`activeTab`).
+<!-- sync:metadata:autorun-platforms:start -->
+It runs automatically on Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Workable, iCIMS, BambooHR, Jobvite and SAP SuccessFactors pages. On any other site, open the popup: it runs on that page for that click only (`activeTab`).
+<!-- sync:metadata:autorun-platforms:end -->
+
+<!-- sync:metadata:extension-screenshots:start -->
+<p align="center">
+  <img src="../assets/extension-popup.png" alt="Vani Apply browser extension popup showing form readiness meter, Fill form action, and detected questions on a synthetic Greenhouse application" width="360" />
+</p>
+<!-- sync:metadata:extension-screenshots:end -->
 
 ## How a second form gets faster
 

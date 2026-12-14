@@ -56,6 +56,9 @@ jobs:
           "$CHROME_BIN" --version
           echo "path=$CHROME_BIN" >> "$GITHUB_OUTPUT"
 
+      - name: Metadata and docs parity
+        run: python3 scripts/sync_metadata.py --check
+
       - name: Extension typecheck
         run: sh extension/scripts/typecheck.sh
 
