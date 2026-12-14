@@ -14,8 +14,10 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
+	"github.com/bharathvbcr/Vani/internal/fileid"
 )
 
 // VectorCacheVersion is the vector-cache file format. Any other version is an
@@ -56,15 +58,18 @@ type VectorCache struct {
 
 type vecEntry struct {
 	vec []float32
-	raw string // cached base64 wire string (populated on load or lazily on Save)
 	seq uint64 // write order; the smallest is evicted first
 }
 
-// fileIdentity names a file by what a Stat shows: absent, or present with an
-// inode, size and modification time. known is false when it could not be read.
+// fileIdentity names a file by what a Stat shows: absent, or present with a
+// file ID (internal/fileid, read at stat time on every platform), size and
+// modification time. known is false when it could not be read, or when the
+// platform gave no file ID, which says nothing about whether files differ.
 type fileIdentity struct {
 	known, exists bool
-	info          os.FileInfo
+	id            fileid.ID
+	size          int64
+	mod           time.Time
 }
 
 func statIdentity(path string) fileIdentity {
@@ -75,7 +80,11 @@ func statIdentity(path string) fileIdentity {
 	if err != nil {
 		return fileIdentity{}
 	}
-	return fileIdentity{known: true, exists: true, info: fi}
+	id, err := fileid.Stat(path, fi)
+	if err != nil || id == (fileid.ID{}) {
+		return fileIdentity{}
+	}
+	return fileIdentity{known: true, exists: true, id: id, size: fi.Size(), mod: fi.ModTime()}
 }
 
 // same reports whether both name the same, unchanged file (or both no file).
@@ -87,7 +96,7 @@ func (a fileIdentity) same(b fileIdentity) bool {
 	if !a.exists {
 		return true
 	}
-	return os.SameFile(a.info, b.info) && a.info.Size() == b.info.Size() && a.info.ModTime().Equal(b.info.ModTime())
+	return a.id == b.id && a.size == b.size && a.mod.Equal(b.mod)
 }
 
 // vectorCacheLoads counts loadVectorEntries calls so tests can prove that
@@ -158,7 +167,6 @@ func loadVectorEntries(path string) (map[string]*vecEntry, uint64, bool, error) 
 		e := &slab[idx]
 		idx++
 		e.vec = v
-		e.raw = w.V
 		e.seq = w.S
 		entries[k] = e
 		if w.S >= nextSeq {
@@ -358,7 +366,7 @@ func (c *VectorCache) ReloadIfChanged() error {
 	if len(c.mutated) > 0 {
 		for _, k := range c.sortedMutatedKeys() {
 			e := c.entries[k]
-			entries[k] = &vecEntry{vec: e.vec, raw: e.raw, seq: nextSeq}
+			entries[k] = &vecEntry{vec: e.vec, seq: nextSeq}
 			nextSeq++
 		}
 	}
@@ -424,7 +432,7 @@ func (c *VectorCache) SaveContext(ctx context.Context) error {
 		if len(c.mutated) > 0 {
 			for _, k := range c.sortedMutatedKeys() {
 				e := c.entries[k]
-				merged[k] = &vecEntry{vec: e.vec, raw: e.raw, seq: nextSeq}
+				merged[k] = &vecEntry{vec: e.vec, seq: nextSeq}
 				nextSeq++
 			}
 		}
@@ -433,10 +441,7 @@ func (c *VectorCache) SaveContext(ctx context.Context) error {
 	for {
 		vf := vectorFile{Version: VectorCacheVersion, NextSeq: nextSeq, Entries: make(map[string]vecWire, len(merged))}
 		for k, e := range merged {
-			if e.raw == "" {
-				e.raw = encodeVec(e.vec)
-			}
-			vf.Entries[k] = vecWire{V: e.raw, S: e.seq}
+			vf.Entries[k] = vecWire{V: encodeVec(e.vec), S: e.seq}
 		}
 		raw, err := json.Marshal(vf)
 		if err != nil {

@@ -667,8 +667,9 @@ func TestVectorCacheWireStringParity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Reopen (populates e.raw from w.V), mutate one new key, and save again so
-	// existing entries are serialized via cached e.raw strings.
+	// Reopen, mutate one new key, and save again through the fast path (the
+	// file is unchanged since this handle read it), so every stored entry is
+	// re-encoded from its decoded vector.
 	c2 := openVC(t, dir, 0)
 	orig := make(map[string][]float32, len(inputs))
 	for k := range inputs {
