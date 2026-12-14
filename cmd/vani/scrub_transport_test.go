@@ -704,7 +704,6 @@ func TestAutofillAskerRedactsIdentifyingWordsInCLIAndManvi(t *testing.T) {
 	}
 }
 
-
 func TestMotivationNotesRejectsOwnerIdentityAndDraftScrubsDefenseInDepth(t *testing.T) {
 	ctx := context.Background()
 	stateDir := t.TempDir()

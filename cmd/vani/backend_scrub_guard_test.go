@@ -538,6 +538,7 @@ func TestOwnerIdentityRedactsStandaloneLetterheadNamesWithoutJarvisAndFailsClose
 	if _, err := loadOwnerIdentity(context.Background(), cfgMissingBank, stateDir, nil); err == nil {
 		t.Fatal("expected loadOwnerIdentity to fail closed when configured bank header is unreadable")
 	}
+}
 
 // TestAllCloudDecisionPathsScrubUnifiedOwnerIdentity verifies that every cloud
 // jev.New path (daily triage runnerFor, kbmatchDecider, notes, fieldRouter,
