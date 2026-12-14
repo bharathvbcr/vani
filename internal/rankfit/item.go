@@ -134,7 +134,7 @@ func ItemFromScores(key string, s feedback.Scores, base jobinsight.Weights, t Ta
 			it.Value[i], it.Present[i], it.Conf[i] = v, true, c
 			it.Known[i] = i != PartEmployer || v == 1
 		case i == PartKBMatch:
-		case s.Factors[n+feedback.NeutralSuffix] > 0:
+		case i == PartFit && s.Factors[n+feedback.NeutralSuffix] > 0: // neutralized spared fit: no share
 		case i == PartEmployer: // always known to ScoreWith; recorded as 0 when absent
 			it.Present[i], it.Conf[i] = true, 1
 		default:

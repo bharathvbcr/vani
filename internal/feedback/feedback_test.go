@@ -317,6 +317,22 @@ func TestScoresOf(t *testing.T) {
 	if err := sn.check(); err != nil {
 		t.Fatalf("ScoresOf with neutral fit produced an invalid row: %v", err)
 	}
+
+	// Only the spare rule neutralizes a part for every share a fitter may try.
+	// An unknown part whose live share is 0 (a hand-edited weights file) still
+	// takes the prior's share under the hand shares a fit starts from, so it is
+	// not marked: marking it would leave it out of the next fit's blend.
+	rz := jobinsight.Result{Score: 50, Relevance: 50, Match: 0.5, Gate: 1, Fresh: 1, Company: 1,
+		Factors: []jobinsight.Factor{
+			{Name: "fit", Value: 0.9, Weight: 0.3, Known: true},
+			{Name: "keyword", Value: 0.5, Weight: 0, Known: false},
+			{Name: "title", Value: 0.5, Weight: 0, Known: false},
+		}}
+	for k := range ScoresOf(rz).Factors {
+		if strings.HasSuffix(k, NeutralSuffix) {
+			t.Errorf("zero-share unknown part recorded %s", k)
+		}
+	}
 }
 
 func TestAppendHonoursCancelledContextWhenBusy(t *testing.T) {

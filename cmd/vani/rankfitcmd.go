@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"maps"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -191,9 +192,16 @@ func (e *env) cmdRankfit(args []string) error {
 		return e.reply(*asJSON, jr, fmt.Errorf("rankfit %s; nothing written", strings.Join(notRun, "; ")), nil)
 	}
 
+	// decide.use_domain_fit overlays the weights file's modes, as live ranking
+	// (readRankWeights) reads it. No config is the hand default; a config that
+	// exists and cannot be read leaves the modes unknown, so the fit is refused
+	// rather than evaluated under modes live ranking may not use.
 	var useDomainFit bool
-	if cfg, cfgErr := e.loadConfig(); cfgErr == nil {
+	switch cfg, cfgErr := e.loadConfig(); {
+	case cfgErr == nil:
 		useDomainFit = cfg.Decide.UseDomainFit
+	case !errors.Is(cfgErr, os.ErrNotExist): // fs is the flag set here
+		return fmt.Errorf("rankfit: the config cannot be read, so the fit's modes (decide.use_domain_fit) are unknown; nothing written: %w", cfgErr)
 	}
 	base, calBefore, err := rankfitFitBase(path, doPlatt, useDomainFit)
 	if err != nil {
