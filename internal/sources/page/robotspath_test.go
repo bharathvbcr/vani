@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/sources/robots"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
@@ -46,7 +47,7 @@ func TestParseAllowed(t *testing.T) {
 		{"binary and html", "\x00\xff\xfe:::\n<html><body>Request blocked</body></html>", apiPath, true},
 		{"unbalanced wildcards compile", "User-agent: *\nDisallow: /a*b*c*d*e*f*g*h\n", apiPath, true},
 	} {
-		if got := parseAllowed([]byte(c.body), robotsAgent, c.path); got != c.want {
+		if got := robots.Parse([]byte(c.body), robotsAgent).Allowed(c.path); got != c.want {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}

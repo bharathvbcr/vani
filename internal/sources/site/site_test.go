@@ -185,6 +185,31 @@ func TestDiscoverRobotsFailureModes(t *testing.T) {
 		}
 	})
 
+	t.Run("crawl-delay over 10s fails closed", func(t *testing.T) {
+		t.Parallel()
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.com/robots.txt": {Status: http.StatusOK, Body: []byte("User-agent: *\nCrawl-delay: 15\nAllow: /\n")},
+		})
+		_, err := Discover(context.Background(), d, "acme.com", Options{})
+		if !errors.Is(err, ErrCrawlDelayTooLong) {
+			t.Fatalf("err = %v, want ErrCrawlDelayTooLong", err)
+		}
+	})
+
+	t.Run("crawl-delay over 32 bytes fails closed", func(t *testing.T) {
+		t.Parallel()
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.com/robots.txt": {Status: http.StatusOK, Body: []byte("User-agent: *\nCrawl-delay: " + strings.Repeat("0", 33) + "\nAllow: /\n")},
+		})
+		_, err := Discover(context.Background(), d, "acme.com", Options{})
+		if err == nil {
+			t.Fatal("over-32-byte Crawl-delay succeeded, want fail-closed error")
+		}
+		if got := d.URLs(); len(got) != 1 || got[0] != "https://acme.com/robots.txt" {
+			t.Fatalf("unexpected requests after over-32-byte Crawl-delay: %v", got)
+		}
+	})
+
 	t.Run("404 means no robots and allows crawling", func(t *testing.T) {
 		t.Parallel()
 		d := srctest.New(map[string]srctest.Reply{
@@ -260,6 +285,15 @@ func TestDiscoverRobotsRFC9309AndCrossHostSitemaps(t *testing.T) {
 	}
 	if res.SitemapsRead != 1 || res.PagesRead != 1 {
 		t.Fatalf("SitemapsRead=%d PagesRead=%d, want 1, 1", res.SitemapsRead, res.PagesRead)
+	}
+	var ignoredNotes int
+	for _, note := range res.Notes {
+		if strings.Contains(note, "ignored robots.txt sitemap directive") {
+			ignoredNotes++
+		}
+	}
+	if ignoredNotes != 2 {
+		t.Fatalf("ignored sitemap notes = %d (%v), want 2", ignoredNotes, res.Notes)
 	}
 }
 

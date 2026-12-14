@@ -1,19 +1,17 @@
 package site
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/url"
-	"regexp"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/sources/robots"
 )
 
 const (
@@ -26,17 +24,9 @@ const (
 // ErrCrawlDelayTooLong is returned when robots.txt specifies a Crawl-delay > 10s.
 var ErrCrawlDelayTooLong = errors.New("site: robots.txt Crawl-delay exceeds 10s")
 
-var robotsDelayRE = regexp.MustCompile(`^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$`)
-
-type compiledRule struct {
-	allow bool
-	raw   string
-	re    *regexp.Regexp
-}
-
 type robotsPolicy struct {
 	fetched    bool
-	rules      []compiledRule
+	policy     robots.Policy
 	sitemaps   []string
 	crawlDelay time.Duration
 }
@@ -80,159 +70,50 @@ func fetchRobots(
 	}
 }
 
-type rawRobotsRule struct {
-	key string
-	val string
-}
-
 // parseRobots implements RFC 9309 group selection ("vani" falling back to "*"),
 // enforces Crawl-delay <= 10s, and extracts clean same-domain https Sitemap directives.
 func parseRobots(body []byte, domain string) (robotsPolicy, []string, error) {
-	body = bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
+	pol := robots.Parse(body, robotsProductAgent)
+
+	secs, err := pol.CrawlDelay()
+	if err != nil {
+		return robotsPolicy{}, nil, err
+	}
+	if secs > MaxCrawlDelaySeconds {
+		return robotsPolicy{}, nil, fmt.Errorf("%w (%gs > %gs)", ErrCrawlDelayTooLong, secs, MaxCrawlDelaySeconds)
+	}
+
 	var (
-		named, star []rawRobotsRule
-		sawNamed    bool
-		inAgents    bool
-		curNamed    bool
-		curStar     bool
-		sitemaps    []string
-		seenSM      = map[string]bool{}
-		notes       []string
+		sitemaps []string
+		seenSM   = map[string]bool{}
+		notes    []string
 	)
-
-	for line := range bytes.SplitSeq(body, []byte("\n")) {
-		if i := bytes.IndexByte(line, '#'); i >= 0 {
-			line = line[:i]
+	for _, raw := range pol.Sitemaps() {
+		if clean, valid := cleanSameDomainSitemapURL(raw, domain); valid {
+			if !seenSM[clean] {
+				seenSM[clean] = true
+				sitemaps = append(sitemaps, clean)
+			}
+		} else if raw != "" {
+			notes = append(notes, fmt.Sprintf("ignored robots.txt sitemap directive %q", truncNote(raw)))
 		}
-		k, v, ok := strings.Cut(string(line), ":")
-		if !ok {
-			continue
-		}
-		key := strings.ToLower(strings.TrimSpace(k))
-		val := strings.TrimSpace(v)
-
-		switch key {
-		case "user-agent":
-			if !inAgents {
-				curNamed, curStar = false, false
-			}
-			inAgents = true
-			switch {
-			case productToken(val) == robotsProductAgent:
-				curNamed, sawNamed = true, true
-			case val == "*":
-				curStar = true
-			}
-		case "sitemap":
-			// RFC 9309 §2.2.3: Sitemap is outside groups and does not end or start one.
-			if clean, valid := cleanSameDomainSitemapURL(val, domain); valid {
-				if !seenSM[clean] {
-					seenSM[clean] = true
-					sitemaps = append(sitemaps, clean)
-				}
-			} else if val != "" {
-				notes = append(notes, fmt.Sprintf("ignored robots.txt sitemap directive %q", truncNote(val)))
-			}
-		case "allow", "disallow", "crawl-delay":
-			inAgents = false
-			r := rawRobotsRule{key: key, val: val}
-			if curNamed {
-				named = append(named, r)
-			}
-			if curStar {
-				star = append(star, r)
-			}
-		}
-	}
-
-	applicable := star
-	if sawNamed {
-		applicable = named
-	}
-	var maxDelay float64
-	rules := make([]compiledRule, 0, len(applicable))
-	for _, r := range applicable {
-		if r.key == "crawl-delay" {
-			if !robotsDelayRE.MatchString(r.val) {
-				return robotsPolicy{}, nil, fmt.Errorf("malformed Crawl-delay %q", truncNote(r.val))
-			}
-			secs, err := strconv.ParseFloat(r.val, 64)
-			if err != nil {
-				return robotsPolicy{}, nil, fmt.Errorf("malformed Crawl-delay %q: %w", truncNote(r.val), err)
-			}
-			if secs > MaxCrawlDelaySeconds {
-				return robotsPolicy{}, nil, fmt.Errorf("%w (%gs > %gs)", ErrCrawlDelayTooLong, secs, MaxCrawlDelaySeconds)
-			}
-			if secs > maxDelay {
-				maxDelay = secs
-			}
-			continue
-		}
-		if r.val == "" {
-			continue
-		}
-		re, err := compileRobotsPattern(r.val)
-		if err != nil {
-			continue
-		}
-		rules = append(rules, compiledRule{
-			allow: r.key == "allow",
-			raw:   r.val,
-			re:    re,
-		})
 	}
 
 	return robotsPolicy{
-		rules:      rules,
+		policy:     pol,
 		sitemaps:   sitemaps,
-		crawlDelay: time.Duration(maxDelay * float64(time.Second)),
+		crawlDelay: time.Duration(secs * float64(time.Second)),
 	}, notes, nil
 }
 
 func (p robotsPolicy) allowed(rawPath string) bool {
-	if !p.fetched || len(p.rules) == 0 {
+	if !p.fetched {
 		return true
 	}
 	if rawPath == "" {
 		rawPath = "/"
 	}
-	best := -1
-	allowed := true
-	for _, r := range p.rules {
-		if !r.re.MatchString(rawPath) {
-			continue
-		}
-		n := len(r.raw)
-		if n > best || (n == best && r.allow) {
-			best = n
-			allowed = r.allow
-		}
-	}
-	return allowed
-}
-
-func productToken(val string) string {
-	end := strings.IndexFunc(val, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '_' || r == '-')
-	})
-	if end >= 0 {
-		val = val[:end]
-	}
-	return strings.ToLower(val)
-}
-
-func compileRobotsPattern(pat string) (*regexp.Regexp, error) {
-	anchored := strings.HasSuffix(pat, "$")
-	pat = strings.TrimSuffix(pat, "$")
-	parts := strings.Split(pat, "*")
-	for i, part := range parts {
-		parts[i] = regexp.QuoteMeta(part)
-	}
-	expr := "^" + strings.Join(parts, ".*")
-	if anchored {
-		expr += "$"
-	}
-	return regexp.Compile(expr)
+	return p.policy.Allowed(rawPath)
 }
 
 // cleanSameDomainSitemapURL accepts only clean https://<domain>/... URLs with

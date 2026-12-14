@@ -1,4 +1,4 @@
-package page
+package robots
 
 import (
 	"bytes"
@@ -7,9 +7,9 @@ import (
 )
 
 // The two functions below are the robots.txt group state machines exactly as
-// they were before the shared group parser (parseRobotsGroups) replaced the
-// copy each held. They are the reference oracle: TestRobotsParsersMatchLegacy
-// runs old and new over the same inputs. Only the names differ.
+// they were before the shared group parser replaced the copy each held. They
+// are the reference oracle: TestRobotsParsersMatchLegacy runs old and new over
+// the same inputs. Only the names differ.
 
 func legacyParseCrawlDelay(body []byte, agent string) (float64, error) {
 	body = bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
@@ -37,7 +37,7 @@ func legacyParseCrawlDelay(body []byte, agent string) (float64, error) {
 			}
 			inAgents = true
 			switch {
-			case productToken(val) == agent:
+			case ProductToken(val) == agent:
 				curNamed, named.seen = true, true
 			case val == "*":
 				curStar, star.seen = true, true
@@ -106,7 +106,7 @@ func legacyParseAllowed(body []byte, agent, path string) bool {
 			}
 			inAgents = true
 			switch {
-			case productToken(val) == agent:
+			case ProductToken(val) == agent:
 				curNamed, sawNamed = true, true
 			case val == "*":
 				curStar = true
@@ -126,7 +126,7 @@ func legacyParseAllowed(body []byte, agent, path string) bool {
 		if val == "" {
 			continue // "Disallow:" with no path allows everything; an empty Allow adds nothing
 		}
-		re, err := ruleRegexp(val)
+		re, err := compilePattern(val)
 		if err != nil {
 			continue
 		}

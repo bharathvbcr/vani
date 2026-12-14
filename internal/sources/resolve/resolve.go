@@ -13,7 +13,6 @@
 package resolve
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -25,7 +24,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -36,6 +34,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/page"
+	"github.com/bharathvbcr/Vani/internal/sources/robots"
 	"github.com/bharathvbcr/Vani/internal/sources/site"
 )
 
@@ -65,12 +64,11 @@ var (
 )
 
 var (
-	hostRE        = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
-	robotsDelayRE = regexp.MustCompile(`^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$`)
-	tagRE         = regexp.MustCompile(`(?is)<(link|meta|iframe|title|base)\b([^>]{0,1000})>`)
-	titleRE       = regexp.MustCompile(`(?is)<title\b[^>]{0,256}>([^<]{0,512})</title>`)
-	attrRE        = regexp.MustCompile(`(?is)([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
-	linkHeaderRE  = regexp.MustCompile(`<([^>\s]{1,1000})>([^,]*)`)
+	hostRE       = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
+	tagRE        = regexp.MustCompile(`(?is)<(link|meta|iframe|title|base)\b([^>]{0,1000})>`)
+	titleRE      = regexp.MustCompile(`(?is)<title\b[^>]{0,256}>([^<]{0,512})</title>`)
+	attrRE       = regexp.MustCompile(`(?is)([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
+	linkHeaderRE = regexp.MustCompile(`<([^>\s]{1,1000})>([^,]*)`)
 )
 
 // Options tunes Resolve. Zero fields use the package's exported bounds;
@@ -422,15 +420,9 @@ func fetchURL(ctx context.Context, d egress.Doer, rawURL string, timeout time.Du
 
 // --- robots.txt (fail-closed, Crawl-delay <= 10s) ---
 
-type robotsRule struct {
-	allow bool
-	raw   string
-	re    *regexp.Regexp
-}
-
 type robotsPolicy struct {
 	fetched bool
-	rules   []robotsRule
+	policy  robots.Policy
 }
 
 func fetchRobots(ctx context.Context, d egress.Doer, host string, timeout time.Duration) (robotsPolicy, []string, error) {
@@ -484,120 +476,25 @@ func fetchRobots(ctx context.Context, d egress.Doer, host string, timeout time.D
 }
 
 func parseRobots(body []byte) (robotsPolicy, error) {
-	body = bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
-	type rawRule struct{ key, val string }
-	var named, star []rawRule
-	var sawNamed, inAgents, curNamed, curStar bool
-
-	for line := range bytes.SplitSeq(body, []byte("\n")) {
-		if i := bytes.IndexByte(line, '#'); i >= 0 {
-			line = line[:i]
-		}
-		k, v, ok := strings.Cut(string(line), ":")
-		if !ok {
-			continue
-		}
-		key := strings.ToLower(strings.TrimSpace(k))
-		val := strings.TrimSpace(v)
-		switch key {
-		case "user-agent":
-			if !inAgents {
-				curNamed, curStar = false, false
-			}
-			inAgents = true
-			switch {
-			case productToken(val) == robotsProductAgent:
-				curNamed, sawNamed = true, true
-			case val == "*":
-				curStar = true
-			}
-		case "allow", "disallow", "crawl-delay":
-			inAgents = false
-			r := rawRule{key: key, val: val}
-			if curNamed {
-				named = append(named, r)
-			}
-			if curStar {
-				star = append(star, r)
-			}
-		}
+	pol := robots.Parse(body, robotsProductAgent)
+	secs, err := pol.CrawlDelay()
+	if err != nil {
+		return robotsPolicy{}, fmt.Errorf("%w: %v", ErrRobotsUnavailable, err)
 	}
-
-	applicable := star
-	if sawNamed {
-		applicable = named
+	if secs > MaxCrawlDelaySeconds {
+		return robotsPolicy{}, fmt.Errorf("%w (%gs > %gs)", ErrCrawlDelayTooLong, secs, MaxCrawlDelaySeconds)
 	}
-	rules := make([]robotsRule, 0, len(applicable))
-	for _, r := range applicable {
-		if r.key == "crawl-delay" {
-			if !robotsDelayRE.MatchString(r.val) {
-				return robotsPolicy{}, fmt.Errorf("%w: malformed Crawl-delay", ErrRobotsUnavailable)
-			}
-			secs, err := strconv.ParseFloat(r.val, 64)
-			if err != nil {
-				return robotsPolicy{}, fmt.Errorf("%w: malformed Crawl-delay", ErrRobotsUnavailable)
-			}
-			if secs > MaxCrawlDelaySeconds {
-				return robotsPolicy{}, fmt.Errorf("%w (%gs > %gs)", ErrCrawlDelayTooLong, secs, MaxCrawlDelaySeconds)
-			}
-			continue
-		}
-		if r.val == "" {
-			continue
-		}
-		re, err := compileRobotsPattern(r.val)
-		if err != nil {
-			continue
-		}
-		rules = append(rules, robotsRule{allow: r.key == "allow", raw: r.val, re: re})
-	}
-	return robotsPolicy{rules: rules}, nil
+	return robotsPolicy{policy: pol}, nil
 }
 
 func (p robotsPolicy) allowed(rawPath string) bool {
-	if !p.fetched || len(p.rules) == 0 {
+	if !p.fetched {
 		return true
 	}
 	if rawPath == "" {
 		rawPath = "/"
 	}
-	best := -1
-	allowed := true
-	for _, r := range p.rules {
-		if !r.re.MatchString(rawPath) {
-			continue
-		}
-		n := len(r.raw)
-		if n > best || (n == best && r.allow) {
-			best = n
-			allowed = r.allow
-		}
-	}
-	return allowed
-}
-
-func productToken(val string) string {
-	end := strings.IndexFunc(val, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '_' || r == '-')
-	})
-	if end >= 0 {
-		val = val[:end]
-	}
-	return strings.ToLower(val)
-}
-
-func compileRobotsPattern(pat string) (*regexp.Regexp, error) {
-	anchored := strings.HasSuffix(pat, "$")
-	pat = strings.TrimSuffix(pat, "$")
-	parts := strings.Split(pat, "*")
-	for i, part := range parts {
-		parts[i] = regexp.QuoteMeta(part)
-	}
-	expr := "^" + strings.Join(parts, ".*")
-	if anchored {
-		expr += "$"
-	}
-	return regexp.Compile(expr)
+	return p.policy.Allowed(rawPath)
 }
 
 func requestPath(u *url.URL) string {
