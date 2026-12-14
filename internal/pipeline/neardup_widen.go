@@ -793,7 +793,7 @@ func normRoleTitle(s string) string {
 		s = modeTail.ReplaceAllString(s+" ", " ")
 	}
 	s = reqID.ReplaceAllString(s, " ")
-	ws := textsim.Words(s, maxLooseTitleBytes)
+	ws := strings.Fields(posting.NormTitle(s))
 	if len(ws) == 0 {
 		return ""
 	}
