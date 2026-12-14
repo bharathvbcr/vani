@@ -473,7 +473,7 @@ function render(): void {
   if (nativeBanner) nativeBanner.hidden = !browserOnly;
   const nativeNote = $("#native-host-note");
   if (nativeNote) {
-    const baseNote = "Answers are saved in this browser only. Open Vani Apply or follow the setup guide to sync your answer bank, tracked jobs, and AI review.";
+    const baseNote = "Answers are saved in this browser only. Open Vani Apply or follow the setup guide to sync your answer bank, tracked jobs, and tailored review.";
     nativeNote.textContent = note ? `${baseNote} ${note}` : baseNote;
   }
   const storageActions = $("#storage-connect-actions");
