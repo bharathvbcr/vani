@@ -54,6 +54,18 @@ func LegacyDropCell(r ledger.Record, rules []DropRule) string {
 	return was
 }
 
+// ResolveAuditCell maps a historical label's audit source to its posting's
+// canonical currentCell when the posting's drop class was renamed from
+// legacyCell. It returns (currentCell, true) when legacyCell is non-empty,
+// differs from currentCell, and equals source; otherwise it returns
+// (source, false).
+func ResolveAuditCell(source, currentCell, legacyCell string) (cell string, renamed bool) {
+	if legacyCell != "" && currentCell != "" && legacyCell != currentCell && source == legacyCell {
+		return currentCell, true
+	}
+	return source, false
+}
+
 func dropClass(r ledger.Record, rules []DropRule, exclusions bool) string {
 	if r.Status != posting.Dropped {
 		return ""
