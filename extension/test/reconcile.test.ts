@@ -139,7 +139,7 @@ describe("reconcileKeyedChildren and helpers", () => {
     expect(kept.removeCalls).toBe(1);
   });
 
-  test("deduplicates colliding keys cleanly and stableElementKey returns a persistent key per Element", () => {
+  test("deduplicates colliding keys cleanly across repeated renders and stableElementKey returns a persistent key per Element", () => {
     const a = new TestEl("input") as unknown as Element;
     const b = new TestEl("input") as unknown as Element;
     expect(stableElementKey(a, "x")).toBe(stableElementKey(a, "y"));
@@ -147,18 +147,63 @@ describe("reconcileKeyedChildren and helpers", () => {
     expect(stableElementKey(null, "fallback")).toBe("f:fallback");
 
     const list = new TestEl("ul");
-    reconcileKeyedChildren(list as unknown as HTMLElement, ["dup", "dup"], {
+    const render = (keys: string[]) => reconcileKeyedChildren(list as unknown as HTMLElement, keys, {
       keyOf: x => x,
       create: x => {
         const li = new TestEl("li");
         li.textContent = x;
         return li as unknown as HTMLElement;
       },
-      update: () => {},
+      update: (el, x) => patchText(el, x),
     });
-    expect(list.children.length).toBe(2);
-    expect(list.children[0]!.getAttribute("data-vani-key")).toBe("dup");
-    expect(list.children[1]!.getAttribute("data-vani-key")).toBe("dup#2");
+
+    render(["x", "x", "x#2"]);
+    expect(list.children.length).toBe(3);
+    const firstNodes = [...list.children];
+    expect(new Set(firstNodes.map(n => n.getAttribute("data-vani-key"))).size).toBe(3);
+
+    // Second identical render must preserve all three distinct nodes without collision.
+    render(["x", "x", "x#2"]);
+    expect(list.children.length).toBe(3);
+    expect(list.children[0]).toBe(firstNodes[0]);
+    expect(list.children[1]).toBe(firstNodes[1]);
+    expect(list.children[2]).toBe(firstNodes[2]);
+  });
+
+  test("reports lostFocus when an in-place update disables the focused button or a reorder blurs it", () => {
+    const root = new TestEl("#shadow-root");
+    const list = new TestEl("ul");
+    root.append(list);
+
+    const render = (items: Array<{ id: string; disabled: boolean }>) =>
+      reconcileKeyedChildren(list as unknown as HTMLElement, items, {
+        keyOf: x => x.id,
+        create: x => {
+          const b = new TestEl("button") as TestEl & { disabled?: boolean };
+          b.disabled = x.disabled;
+          return b as unknown as HTMLElement;
+        },
+        update: (el, x) => { (el as unknown as { disabled?: boolean }).disabled = x.disabled; },
+      });
+
+    render([{ id: "a", disabled: false }, { id: "b", disabled: false }]);
+    const btnB = list.children[1]!;
+    root.activeElement = btnB;
+
+    // Disabling the focused button in place reports lostFocus: true.
+    const rDisable = render([{ id: "a", disabled: false }, { id: "b", disabled: true }]);
+    expect(rDisable.lostFocus).toBe(true);
+
+    // Re-enable and focus btnB; simulate a browser blurring activeElement on insertBefore move without focus() restoring it.
+    (btnB as TestEl & { disabled?: boolean }).disabled = false;
+    root.activeElement = btnB;
+    const origInsert = list.insertBefore.bind(list);
+    list.insertBefore = (node: TestEl, ref: TestEl | null) => {
+      if (root.activeElement && node.contains(root.activeElement)) root.activeElement = null;
+      return origInsert(node, ref);
+    };
+    const rReorder = render([{ id: "b", disabled: false }, { id: "a", disabled: false }]);
+    expect(rReorder.lostFocus).toBe(true);
   });
 
   test("setButtonHandler attaches one listener and swaps the active callback in place", () => {

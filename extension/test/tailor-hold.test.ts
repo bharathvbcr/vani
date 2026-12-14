@@ -95,7 +95,10 @@ describe("invented open answers are not the applicant's words", () => {
     const popup = readFileSync(join(dir, "../src/popup.ts"), "utf8");
     const fill = readFileSync(join(dir, "../src/fill.ts"), "utf8");
     const tailorAt = content.indexOf("openAnswerFill(");
-    const tailor = content.slice(tailorAt, content.indexOf("row.append(tb)", tailorAt));
+    const tailorEnd = content.indexOf('if (classify(ref.info) !== "secret")', tailorAt);
+    expect(tailorAt).toBeGreaterThan(-1);
+    expect(tailorEnd).toBeGreaterThan(tailorAt);
+    const tailor = content.slice(tailorAt, tailorEnd);
     expect(tailor.indexOf("toast(")).toBeLessThan(tailor.indexOf("insertDraft"));
     expect(tailor).not.toContain("requestSubmit");
     expect(tailor).not.toContain(".submit(");

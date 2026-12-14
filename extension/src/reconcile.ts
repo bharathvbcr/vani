@@ -50,7 +50,8 @@ export function hasFocusWithin(el: Element | null | undefined): boolean {
   return !!active && el.contains(active);
 }
 
-function activeIn(el: Element): Element | null {
+/** Active element inside the element's shadow root or document. */
+export function activeIn(el: Element): Element | null {
   const root = typeof el.getRootNode === "function" ? el.getRootNode() : null;
   return (root as { activeElement?: Element | null } | null)?.activeElement ?? null;
 }
@@ -62,7 +63,7 @@ export interface ReconcileOptions<T, E extends HTMLElement = HTMLElement> {
 }
 
 export interface ReconcileResult {
-  /** True when a child that contained activeElement was removed during reconciliation. */
+  /** True when a child that contained activeElement was removed, disabled, or blurred during reconciliation. */
   lostFocus: boolean;
 }
 
@@ -77,6 +78,7 @@ export function reconcileKeyedChildren<T, E extends HTMLElement = HTMLElement>(
   opts: ReconcileOptions<T, E>,
 ): ReconcileResult {
   const active = activeIn(parent);
+  const hadFocus = !!active && parent.contains(active);
   const existing = new Map<string, E>();
   for (const child of parent.children) {
     const k = child.getAttribute(KEY_ATTR);
@@ -92,7 +94,7 @@ export function reconcileKeyedChildren<T, E extends HTMLElement = HTMLElement>(
     const base = opts.keyOf(item, i);
     const n = (seen.get(base) ?? 0) + 1;
     seen.set(base, n);
-    const key = n === 1 ? base : `${base}#${n}`;
+    const key = JSON.stringify([base, n]);
 
     let node = existing.get(key);
     if (node) {
@@ -116,7 +118,22 @@ export function reconcileKeyedChildren<T, E extends HTMLElement = HTMLElement>(
   for (let i = 0; i < desired.length; i++) {
     const node = desired[i]!;
     const current = parent.children[i] ?? null;
-    if (current !== node) parent.insertBefore(node, current);
+    if (current !== node) {
+      const movingFocus = !!active && node.contains(active);
+      parent.insertBefore(node, current);
+      if (movingFocus && activeIn(parent) !== active) {
+        if (typeof (active as HTMLElement).focus === "function" && (active as HTMLElement).isConnected !== false) {
+          (active as HTMLElement).focus({ preventScroll: true });
+        }
+        if (activeIn(parent) !== active) lostFocus = true;
+      }
+    }
+  }
+
+  if (hadFocus && !lostFocus) {
+    if ((active as HTMLButtonElement).disabled || !parent.contains(active) || activeIn(parent) !== active) {
+      lostFocus = true;
+    }
   }
 
   return { lostFocus };
