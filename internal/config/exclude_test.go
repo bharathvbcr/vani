@@ -334,11 +334,15 @@ func TestExcludeMatchListed(t *testing.T) {
 	exclLondon := Exclude{
 		Locations: []string{"London"},
 	}
+	exclGeorgia := Exclude{
+		Locations: []string{"Georgia"},
+	}
 	exclLondonAndRemote := Exclude{
 		Locations: []string{"London", " Remote "},
 	}
 
 	knownForeign := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "London"}
+	ambiguousState := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Georgia"}
 	unrecognised := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Smalltown"}
 	knownUS := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Austin, TX"}
 	internForeign := posting.Posting{Title: "Software Engineer Intern", Company: "Acme", Location: "London"}
@@ -366,18 +370,27 @@ func TestExcludeMatchListed(t *testing.T) {
 			"",
 		},
 
-		// MissingCountry alone (e.g. BambooHR with known on-site locationType).
+		// MissingCountry alone (e.g. BambooHR with known on-site locationType):
+		// all location rules abstain until detail supplies the country.
 		"MissingCountry abstains on unrecognised city-only": {
 			onlyUS, unrecognised, ListedLocationCaps{MissingCountry: true},
 			"",
 		},
-		"MissingCountry still drops known non-US city under only_locations": {
+		"MissingCountry abstains on London under only_locations": {
 			onlyUS, knownForeign, ListedLocationCaps{MissingCountry: true},
-			"location is outside only_locations",
+			"",
 		},
-		"MissingCountry still drops known excluded city under locations": {
+		"MissingCountry abstains on London under locations": {
 			exclLondon, knownForeign, ListedLocationCaps{MissingCountry: true},
-			`location matches "London"`,
+			"",
+		},
+		"MissingCountry abstains on Georgia under only_locations": {
+			onlyUS, ambiguousState, ListedLocationCaps{MissingCountry: true},
+			"",
+		},
+		"MissingCountry abstains on Georgia under locations": {
+			exclGeorgia, ambiguousState, ListedLocationCaps{MissingCountry: true},
+			"",
 		},
 
 		// MayHaveExtraLocations abstains on all location rules.
@@ -423,9 +436,13 @@ func TestExcludeMatchListed(t *testing.T) {
 			onlyUSNoRemote, unrecognised, ListedLocationCaps{MissingCountry: true, MayBeRemote: true},
 			"",
 		},
-		"MissingCountry+MayBeRemote drops known foreign when remote excluded": {
+		"MissingCountry+MayBeRemote abstains on London even when remote excluded": {
 			onlyUSNoRemote, knownForeign, ListedLocationCaps{MissingCountry: true, MayBeRemote: true},
-			"location is outside only_locations",
+			"",
+		},
+		"MissingCountry+MayBeRemote abstains on Georgia even when remote excluded": {
+			exclGeorgia, ambiguousState, ListedLocationCaps{MissingCountry: true, MayBeRemote: true},
+			"",
 		},
 		"MissingCountry+MayBeRemote abstains on known foreign when remote allowed": {
 			onlyUS, knownForeign, ListedLocationCaps{MissingCountry: true, MayBeRemote: true},

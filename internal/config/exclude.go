@@ -95,8 +95,8 @@ func (x Exclude) ReadsDescriptions() bool { return len(x.Descriptions) > 0 }
 // flip a location drop to a keep.
 type ListedLocationCaps struct {
 	// MissingCountry means the listing row omits country (for example, city
-	// and state only), so an unrecognised place name could turn out to be
-	// inside exclude.only_locations once the detail supplies its country.
+	// and state only), so all location rules abstain until the detail supplies
+	// the country.
 	MissingCountry bool
 	// MayHaveExtraLocations means the detail endpoint may add locations beyond
 	// what the listing row shows, so another location could keep the posting.
@@ -129,19 +129,16 @@ func (x Exclude) MatchListed(p posting.Posting, caps ListedLocationCaps) (why st
 			}
 		}
 	}
-	skipLocation := caps.MayHaveExtraLocations || (caps.MayBeRemote && x.remoteAllowed())
+	skipLocation := caps.MissingCountry || caps.MayHaveExtraLocations || (caps.MayBeRemote && x.remoteAllowed())
 	if !skipLocation {
 		if m := x.locationMatch(p); m != "" {
 			return fmt.Sprintf("location matches %q", m), true
 		}
 		if x.outsideOnly(p) {
 			if x.unrecognisedOutside(p) {
-				if !caps.MissingCountry {
-					return "location is outside only_locations (" + UnrecognisedLocationMark + ")", true
-				}
-			} else {
-				return "location is outside only_locations", true
+				return "location is outside only_locations (" + UnrecognisedLocationMark + ")", true
 			}
+			return "location is outside only_locations", true
 		}
 	}
 	if len(x.Descriptions) > 0 {

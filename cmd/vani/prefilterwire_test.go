@@ -173,10 +173,10 @@ func TestDropPolicyAndAdapterListedCapsWiring(t *testing.T) {
 		t.Error("empty policy listedDropsBambooHR must be nil")
 	}
 
-	// BambooHR: on-site London drops, unrecognised city abstains, missing locationType abstains, title/company drop.
+	// BambooHR: country is absent at listing time, so all location rules abstain; title/company still drop.
 	bamboo := w.listedDropsBambooHR(policy)
-	if !bamboo(posting.Posting{ATS: posting.BambooHR, Company: "Acme", Title: "Software Engineer", Location: "London"}, true) {
-		t.Error("BambooHR on-site London must drop under only_locations: [United States]")
+	if bamboo(posting.Posting{ATS: posting.BambooHR, Company: "Acme", Title: "Software Engineer", Location: "London"}, true) {
+		t.Error("BambooHR on-site London must abstain until detail supplies country")
 	}
 	if bamboo(posting.Posting{ATS: posting.BambooHR, Company: "Acme", Title: "Software Engineer", Location: "Smalltown"}, true) {
 		t.Error("BambooHR unrecognised city-only row must abstain")
@@ -204,7 +204,7 @@ func TestDropPolicyAndAdapterListedCapsWiring(t *testing.T) {
 	w.mu.Lock()
 	counts := w.prefilterRulesLocked()
 	w.mu.Unlock()
-	if counts["exclude_location"] != 1 || counts["exclude_title"] != 2 || counts["exclude_company"] != 1 {
+	if counts["exclude_location"] != 0 || counts["exclude_title"] != 2 || counts["exclude_company"] != 1 {
 		t.Errorf("unexpected prefilter rule counts: %v", counts)
 	}
 
