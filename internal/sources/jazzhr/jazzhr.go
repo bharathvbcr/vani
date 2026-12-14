@@ -27,7 +27,6 @@ package jazzhr
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -313,11 +312,11 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Boar
 	if sentBackToList(tr.Final(), host) {
 		return posting.Posting{}, errDetailGone
 	}
-	jp, ok := findJobPosting(string(body))
-	if !ok {
+	posts := jsonld.Extract(string(body))
+	if len(posts) == 0 {
 		return posting.Posting{}, fmt.Errorf("%w: the page has no JobPosting for job %s", ErrShape, r.id)
 	}
-	return jp.toPosting(b, r, key, seen)
+	return toPosting(posts[0], b, r, key, seen)
 }
 
 func isGoneStatus(err error) bool {
@@ -336,34 +335,7 @@ func sentBackToList(final *url.URL, host string) bool {
 	return p == "" || p == "/apply"
 }
 
-type jobPosting struct {
-	Type               jsonld.StringList `json:"@type"`
-	Title              string            `json:"title"`
-	Description        string            `json:"description"`
-	DatePosted         string            `json:"datePosted"`
-	EmploymentType     jsonld.StringList `json:"employmentType"`
-	JobLocationType    string            `json:"jobLocationType"`
-	HiringOrganization struct {
-		Name string `json:"name"`
-	} `json:"hiringOrganization"`
-	JobLocation jsonld.PlaceList `json:"jobLocation"`
-	BaseSalary  json.RawMessage  `json:"baseSalary"`
-}
-
-func findJobPosting(doc string) (jobPosting, bool) {
-	for _, block := range jsonld.Blocks(doc) {
-		var jp jobPosting
-		if err := jsonld.Decode(block, &jp); err != nil {
-			continue
-		}
-		if jsonld.IsJobPosting(jp.Type) {
-			return jp, true
-		}
-	}
-	return jobPosting{}, false
-}
-
-func (jp jobPosting) toPosting(b sources.Board, r row, key posting.Key, seen time.Time) (posting.Posting, error) {
+func toPosting(jp jsonld.JobPosting, b sources.Board, r row, key posting.Key, seen time.Time) (posting.Posting, error) {
 	title := line(jp.Title)
 	if title == "" {
 		title = r.title
@@ -378,8 +350,8 @@ func (jp jobPosting) toPosting(b sources.Board, r row, key posting.Key, seen tim
 	if err != nil {
 		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: job %s: %v", ErrShape, r.id, err))
 	}
-	loc := jsonld.Locations(jp.JobLocation, maxPlaces)
-	remote := strings.EqualFold(strings.TrimSpace(jp.JobLocationType), "TELECOMMUTE")
+	loc := jsonld.Locations(jp.Locations, maxPlaces)
+	remote := jp.IsRemote()
 	if remote && loc == "" {
 		loc = "Remote"
 	}
@@ -395,7 +367,7 @@ func (jp jobPosting) toPosting(b sources.Board, r row, key posting.Key, seen tim
 	return posting.Posting{
 		Key:         key,
 		ATS:         posting.JazzHR,
-		Company:     boardCompany(b, jp.HiringOrganization.Name),
+		Company:     boardCompany(b, jp.HiringOrganization),
 		Title:       title,
 		Location:    loc,
 		Remote:      remote,

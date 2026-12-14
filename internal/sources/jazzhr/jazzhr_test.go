@@ -344,3 +344,48 @@ func TestDetailBadRowIsolation(t *testing.T) {
 		}
 	})
 }
+
+func TestSchemaOrgEdgeCases(t *testing.T) {
+	graphHTML := `<!doctype html><html><head><script type="application/ld+json">{
+		"@context": "https://schema.org",
+		"@graph": [
+			{"@type": "Organization", "name": "Bright Vision Technologies"},
+			{
+				"@type": "https://schema.org/JobPosting",
+				"title": "Graph Analytics Engineer",
+				"description": "<p>Build` + "\t" + `graph` + "\n" + `pipelines.</p>",
+				"datePosted": "2026-12-11T09:45:00",
+				"jobLocation": {"@type": "Place", "address": {"addressLocality": "Dallas", "addressRegion": "TX", "addressCountry": {"@type": "Country", "name": "US"}}}
+			}
+		]
+	}</script></head><body></body></html>`
+	arrayHTML := `<!doctype html><html><head><script type="application/ld+json">[
+		{"@type": "schema:JobPosting",
+		 "title": "Array ML Engineer",
+		 "description": "<p>Train` + "\t" + `models.</p>",
+		 "datePosted": "2026-12-10T11:20:00",
+		 "jobLocation": {"@type": "Place", "address": {"addressLocality": "Austin", "addressRegion": "TX", "addressCountry": {"@type": "Country", "name": "US"}}}}
+	]</script></head><body></body></html>`
+
+	d := srctest.New(map[string]srctest.Reply{
+		"https://brightvisiontechnologies.applytojob.com/robots.txt":                           okText(robotsOK),
+		"https://brightvisiontechnologies.applytojob.com/apply":                                okText(listHTML),
+		"https://brightvisiontechnologies.applytojob.com/apply/OeXTxBNGsn/Analytics-Engineer":  okText(graphHTML),
+		"https://brightvisiontechnologies.applytojob.com/apply/aGh6pP1Lol/ML-Systems-Engineer": okText(arrayHTML),
+	})
+	s := &source{d: d, now: func() time.Time { return time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC) }, wait: noWait}
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	if got[0].Title != "Graph Analytics Engineer" || got[0].Location != "Dallas, TX, US" ||
+		!strings.Contains(got[0].Description, "Build graph pipelines.") ||
+		!got[0].PostedAt.Equal(time.Date(2026, 12, 11, 9, 45, 0, 0, time.UTC)) {
+		t.Errorf("p0 = %+v", got[0])
+	}
+	if got[1].Title != "Array ML Engineer" || got[1].Location != "Austin, TX, US" ||
+		!strings.Contains(got[1].Description, "Train models.") ||
+		!got[1].PostedAt.Equal(time.Date(2026, 12, 10, 11, 20, 0, 0, time.UTC)) {
+		t.Errorf("p1 = %+v", got[1])
+	}
+}

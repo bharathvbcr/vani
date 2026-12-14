@@ -496,3 +496,49 @@ func TestDetailRedirectToAnotherJobIsBadRow(t *testing.T) {
 		t.Fatalf("without sink: err = %v, want ErrShape", err)
 	}
 }
+
+func TestSchemaOrgEdgeCases(t *testing.T) {
+	graphHTML := `<!doctype html><html><head><script type="application/ld+json">{
+		"@context": "https://schema.org",
+		"@graph": [
+			{"@type": "Organization", "name": "SimVentions, Inc"},
+			{
+				"@type": "https://schema.org/JobPosting",
+				"title": "Graph Engineer",
+				"description": "<p>Build` + "\t" + `graph` + "\n" + `tools.</p>",
+				"datePosted": "2026-11-16T05:30:00",
+				"occupationalCategory": "Platform",
+				"jobLocation": {"@type": "Place", "address": {"addressLocality": "Dahlgren", "addressRegion": "VA", "addressCountry": {"@type": "Country", "name": "US"}}}
+			}
+		]
+	}</script></head><body></body></html>`
+	arrayHTML := `<!doctype html><html><head><script type="application/ld+json">[
+		{"@type": "schema:JobPosting",
+		 "title": "Array Engineer",
+		 "description": "<p>Ship` + "\t" + `arrays.</p>",
+		 "datePosted": "2026-12-07T08:15:00",
+		 "jobLocation": {"@type": "Place", "address": {"addressLocality": "Austin", "addressRegion": "TX", "addressCountry": {"@type": "Country", "name": "US"}}}}
+	]</script></head><body></body></html>`
+
+	d := srctest.New(map[string]srctest.Reply{
+		"https://careers-simventions.icims.com/robots.txt":                                             okText(robotsOK),
+		"https://careers-simventions.icims.com/sitemap.xml":                                            okText(sitemap),
+		"https://careers-simventions.icims.com/jobs/1670/mid-level-devsecops-engineer/job?in_iframe=1": okText(graphHTML),
+		"https://careers-simventions.icims.com/jobs/1767/.net-developer/job?in_iframe=1":               okText(arrayHTML),
+	})
+	s := &source{d: d, now: func() time.Time { return time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC) }, wait: noWait}
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	if got[0].Title != "Graph Engineer" || got[0].Department != "Platform" || got[0].Location != "Dahlgren, VA, US" ||
+		!strings.Contains(got[0].Description, "Build graph tools.") ||
+		!got[0].PostedAt.Equal(time.Date(2026, 11, 16, 5, 30, 0, 0, time.UTC)) {
+		t.Errorf("p0 = %+v", got[0])
+	}
+	if got[1].Title != "Array Engineer" || got[1].Location != "Austin, TX, US" ||
+		!strings.Contains(got[1].Description, "Ship arrays.") ||
+		!got[1].PostedAt.Equal(time.Date(2026, 12, 7, 8, 15, 0, 0, time.UTC)) {
+		t.Errorf("p1 = %+v", got[1])
+	}
+}
