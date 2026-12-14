@@ -1,0 +1,91 @@
+# Hosted CI gate for the macOS Swift package (macos/Package.swift).
+# Compiles all targets in macos/Package.swift and runs the unsigned Swift test suite
+# (scripts/test.sh --suite swift) on macos-latest against a locally built Go build/vani
+# without signing identities, secrets, or accessibility-dependent --ui tests.
+name: macos-swift-ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-swift-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-swift-ci:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      VANI_NO_KEYCHAIN: "1"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Detect Swift version
+        id: swift
+        run: |
+          swift --version
+          SWIFT_VER="$(swift --version | sed -nE 's/.*Swift version ([0-9]+\.[0-9]+(\.[0-9]+)?).*/\1/p' | head -n 1)"
+          SWIFT_HASH="$(swift --version | shasum -a 256 | awk '{print substr($1, 1, 12)}')"
+          echo "version=${SWIFT_VER:-unknown}-${SWIFT_HASH}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM build artifacts
+        uses: actions/cache@v4
+        with:
+          path: macos/.build
+          key: ${{ runner.os }}-swift-${{ steps.swift.outputs.version }}-${{ hashFiles('macos/Package.swift', 'macos/Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-swift-${{ steps.swift.outputs.version }}-
+
+      - name: Bootstrap Go siblings and build vani
+        run: |
+          export VANI_CONFIG="$RUNNER_TEMP/vani/config.json" VANI_STATE_DIR="$RUNNER_TEMP/vani/state"
+          scripts/bootstrap.sh
+
+      - name: Swift gate (macos package)
+        run: scripts/test.sh --suite swift
+
+      - name: Fail on unexpected Swift skips
+        run: |
+          if [ ! -f tmp/test-runs/latest/swift-skips.txt ]; then
+            echo "Missing tmp/test-runs/latest/swift-skips.txt" >&2
+            exit 1
+          fi
+          if [ -s tmp/test-runs/latest/swift-skips.txt ]; then
+            echo "Unexpected Swift test skips detected:" >&2
+            cat tmp/test-runs/latest/swift-skips.txt >&2
+            exit 1
+          fi
+
+      - name: Show failing Swift diagnostics
+        if: failure()
+        run: |
+          if [ -s tmp/test-runs/latest/swift-skips.txt ]; then
+            echo "=== swift-skips.txt ==="
+            cat tmp/test-runs/latest/swift-skips.txt
+          fi
+          grep -H -B 5 -A 5 -E 'error:|failed \(|XCTAssert|Fatal error:' tmp/test-runs/latest/swift*.log || true
+          tail -n 40 tmp/test-runs/latest/swift*.log || true
+
+      - name: Upload Swift failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-swift-ci-logs
+          path: |
+            tmp/test-runs/latest/swift*.log
+            tmp/test-runs/latest/swift-skips.txt
+          if-no-files-found: ignore
+          retention-days: 14
