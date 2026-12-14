@@ -1517,3 +1517,372 @@ describe("observeSubmitConfirmation polls every scoped document against its base
     expect(await observeSubmitConfirmation(opts(docWith(() => ""), 40)).wait()).toBe(false);
   });
 });
+
+describe("confirmation traversal pruning and coalescing", () => {
+  interface BenchNode {
+    nodeType: number;
+    tagName?: string;
+    textContent: string;
+    childNodes: BenchNode[];
+    parentElement: BenchNode | null;
+    parentNode: BenchNode | null;
+    ownerDocument: { defaultView: { getComputedStyle: (el: BenchNode) => Record<string, string> } };
+    hasAttribute: (k: string) => boolean;
+    getAttribute: (k: string) => string | null;
+    contains?: (other: BenchNode) => boolean;
+  }
+
+  function makeTreeHarness() {
+    const queried = new Map<BenchNode, number>();
+    let totalStyleCalls = 0;
+    const styles = new Map<BenchNode, Record<string, string>>();
+    const view = {
+      getComputedStyle(el: BenchNode) {
+        totalStyleCalls++;
+        queried.set(el, (queried.get(el) ?? 0) + 1);
+        return styles.get(el) ?? { display: "block", visibility: "visible" };
+      },
+    };
+    const ownerDocument = { defaultView: view };
+    const makeEl = (
+      tagName: string,
+      parent: BenchNode | null,
+      opts: { attrs?: Record<string, string>; style?: Record<string, string> } = {},
+    ): BenchNode => {
+      const attrs = opts.attrs ?? {};
+      const node: BenchNode = {
+        nodeType: 1,
+        tagName,
+        textContent: "",
+        childNodes: [],
+        parentElement: parent,
+        parentNode: parent,
+        ownerDocument,
+        hasAttribute: (k: string) => k in attrs,
+        getAttribute: (k: string) => attrs[k] ?? null,
+      };
+      if (opts.style) styles.set(node, opts.style);
+      if (parent) parent.childNodes.push(node);
+      return node;
+    };
+    const makeText = (text: string, parent: BenchNode): BenchNode => {
+      const node: BenchNode = {
+        nodeType: 3,
+        textContent: text,
+        childNodes: [],
+        parentElement: parent,
+        parentNode: parent,
+        ownerDocument,
+        hasAttribute: () => false,
+        getAttribute: () => null,
+      };
+      parent.childNodes.push(node);
+      return node;
+    };
+    const attachContains = (root: BenchNode): void => {
+      const set = new Set<BenchNode>();
+      const add = (n: BenchNode): void => {
+        set.add(n);
+        for (const c of n.childNodes) add(c);
+      };
+      add(root);
+      root.contains = (other: BenchNode) => set.has(other);
+    };
+    return {
+      view,
+      queried,
+      getTotalStyleCalls: () => totalStyleCalls,
+      resetCounts: () => { totalStyleCalls = 0; queried.clear(); },
+      makeEl,
+      makeText,
+      attachContains,
+    };
+  }
+
+  test("hasConfirmationInDom calls getComputedStyle at most once per visited element on nested trees", () => {
+    const h = makeTreeHarness();
+    const html = h.makeEl("HTML", null);
+    const body = h.makeEl("BODY", html);
+    const elements: BenchNode[] = [html, body];
+    let cur = body;
+    for (let depth = 0; depth < 20; depth++) {
+      const next = h.makeEl("DIV", cur);
+      elements.push(next);
+      h.makeText(`level ${depth}`, next);
+      cur = next;
+    }
+    h.attachContains(body);
+    const doc = { body, documentElement: html, defaultView: h.view, querySelectorAll: () => [] } as unknown as Document;
+
+    expect(hasConfirmationInDom(doc)).toBe(false);
+    expect(h.getTotalStyleCalls()).toBe(elements.length);
+    for (const el of elements) {
+      expect(h.queried.get(el)).toBe(1);
+    }
+  });
+
+  test("hasConfirmationInDom prunes hidden subtrees without querying descendants", () => {
+    const h = makeTreeHarness();
+    const html = h.makeEl("HTML", null);
+    const body = h.makeEl("BODY", html);
+
+    const hiddenByDisplay = h.makeEl("DIV", body, { style: { display: "none" } });
+    const deepA = h.makeEl("DIV", hiddenByDisplay);
+    const deepB = h.makeEl("SPAN", deepA);
+    h.makeText("Thank you for your application!", deepB);
+
+    const hiddenByAttr = h.makeEl("DIV", body, { attrs: { hidden: "" } });
+    const deepC = h.makeEl("P", hiddenByAttr);
+    h.makeText("Your application has been submitted.", deepC);
+
+    const visible = h.makeEl("P", body);
+    h.makeText("Still editing the form.", visible);
+
+    h.attachContains(body);
+    const doc = { body, documentElement: html, defaultView: h.view, querySelectorAll: () => [] } as unknown as Document;
+
+    expect(hasConfirmationInDom(doc)).toBe(false);
+    expect(h.queried.get(hiddenByDisplay)).toBe(1);
+    expect(h.queried.get(deepA)).toBeUndefined();
+    expect(h.queried.get(deepB)).toBeUndefined();
+    expect(h.queried.get(deepC)).toBeUndefined();
+    expect(h.queried.get(visible)).toBe(1);
+  });
+
+  test("hasConfirmationInDom skips redundant live-region walks inside doc.body when uncapped, but still checks outside or capped regions", () => {
+    const h = makeTreeHarness();
+    const html = h.makeEl("HTML", null);
+    const body = h.makeEl("BODY", html);
+    const inBodyLive = h.makeEl("DIV", body, { attrs: { role: "status" } });
+    const inBodyChild = h.makeEl("SPAN", inBodyLive);
+    h.makeText("Saving draft...", inBodyChild);
+    h.attachContains(body);
+
+    const doc = {
+      body,
+      documentElement: html,
+      defaultView: h.view,
+      querySelectorAll: (sel: string) => (sel.includes('role="status"') ? [inBodyLive] : []),
+    } as unknown as Document;
+
+    expect(hasConfirmationInDom(doc)).toBe(false);
+    // Live region inside doc.body was visited once during body walk and NOT re-walked.
+    expect(h.queried.get(inBodyLive)).toBe(1);
+    expect(h.queried.get(inBodyChild)).toBe(1);
+
+    // Live region outside doc.body (sibling under <html>) is still inspected and confirms.
+    const outsideLive = h.makeEl("DIV", html, { attrs: { role: "alert" } });
+    h.makeText("Thank you for your application!", outsideLive);
+    const docWithOutside = {
+      body,
+      documentElement: html,
+      defaultView: h.view,
+      querySelectorAll: (sel: string) => (sel.includes('role="alert"') ? [inBodyLive, outsideLive] : []),
+    } as unknown as Document;
+    expect(hasConfirmationInDom(docWithOutside)).toBe(true);
+
+    // When doc.body exceeds MAX_RENDERED_NODES (10,000), a live region past the cap is still checked.
+    const hCap = makeTreeHarness();
+    const capHtml = hCap.makeEl("HTML", null);
+    const capBody = hCap.makeEl("BODY", capHtml);
+    for (let i = 0; i < 10_005; i++) {
+      hCap.makeEl("SPAN", capBody);
+    }
+    const lateLive = hCap.makeEl("DIV", capBody, { attrs: { role: "status" } });
+    hCap.makeText("Your application has been submitted.", lateLive);
+    hCap.attachContains(capBody);
+    const cappedDoc = {
+      body: capBody,
+      documentElement: capHtml,
+      defaultView: hCap.view,
+      querySelectorAll: (sel: string) => (sel.includes('role="status"') ? [lateLive] : []),
+    } as unknown as Document;
+    expect(hasConfirmationInDom(cappedDoc)).toBe(true);
+  });
+
+  test("observeSubmitConfirmation scans doc.body once per poll tick when a baseline exists", async () => {
+    const h = makeTreeHarness();
+    const html = h.makeEl("HTML", null);
+    const body = h.makeEl("BODY", html);
+    const note = h.makeEl("P", body);
+    h.makeText("Once your application has been submitted we will email you.", note);
+    h.attachContains(body);
+    const doc = { body, documentElement: html, defaultView: h.view, querySelectorAll: () => [] } as unknown as Document;
+
+    class NoopMO {
+      observe(): void {}
+      disconnect(): void {}
+    }
+
+    const obs = observeSubmitConfirmation({
+      docs: [doc],
+      startHref: "https://jobs.example/acme/apply",
+      href: () => "https://jobs.example/acme/apply",
+      timeoutMs: 75,
+      pollMs: 30,
+      MutationObserver: NoopMO as unknown as typeof MutationObserver,
+    });
+    // Baseline scan touched html, body, note once each (3 calls).
+    expect(h.getTotalStyleCalls()).toBe(3);
+    h.resetCounts();
+
+    expect(await obs.wait()).toBe(false);
+    // Initial check + 2 poll ticks + final timeout check = 4 scans max (<= 4 * 3 = 12 calls),
+    // never doubled by a second body walk inside isNew().
+    expect(h.getTotalStyleCalls()).toBeLessThanOrEqual(15);
+    expect(h.getTotalStyleCalls() % 3).toBe(0);
+  });
+
+  test("waitForConfirmation and post-redirect waitForSubmitConfirmation coalesce burst MutationObserver deliveries", async () => {
+    // 1. waitForConfirmation coalescing + final timeout check
+    let wfcCb: (() => void) | undefined;
+    let wfcScans = 0;
+    let wfcText = "Submitting...";
+    const g = globalThis as Record<string, unknown>;
+    const savedMO = g.MutationObserver;
+    g.MutationObserver = class {
+      constructor(fn: () => void) { wfcCb = fn; }
+      observe() {}
+      disconnect() {}
+    };
+    try {
+      const body = {
+        get innerText() { return wfcText; },
+      };
+      const doc = {
+        body,
+        documentElement: body,
+        querySelectorAll: () => { wfcScans++; return []; },
+      } as unknown as Document;
+      const p = waitForConfirmation(doc, 250);
+      expect(wfcScans).toBe(1); // initial synchronous check
+
+      // Fire 20 synchronous mutation bursts; they must coalesce into a single scan.
+      for (let i = 0; i < 20; i++) wfcCb?.();
+      expect(wfcScans).toBe(1);
+
+      await new Promise(r => setTimeout(r, 55));
+      expect(wfcScans).toBe(2); // exactly one coalesced scan ran
+
+      // Confirm on next coalesced delivery (body confirms before live-region query).
+      wfcText = "Thank you for your application!";
+      for (let i = 0; i < 10; i++) wfcCb?.();
+      expect(await p).toBe(true);
+      expect(wfcScans).toBe(2);
+    } finally {
+      g.MutationObserver = savedMO;
+    }
+
+    // 2. Post-redirect waitForSubmitConfirmation coalescing + late mutation before timeout
+    let postCb: (() => void) | undefined;
+    let postScans = 0;
+    let postText = "Loading confirmation...";
+    class BurstMO {
+      constructor(fn: () => void) { postCb = fn; }
+      observe() {}
+      disconnect() {}
+    }
+    const postDoc = {
+      body: {
+        get innerText() { return postText; },
+      },
+      querySelectorAll: (sel: string) => {
+        if (sel.includes('role="status"')) postScans++;
+        return [];
+      },
+    } as unknown as Document;
+
+    const pending = waitForSubmitConfirmation({
+      doc: postDoc,
+      href: () => "https://jobs.example/acme/apply",
+      timeoutMs: 90,
+      pollMs: 0,
+      MutationObserver: BurstMO as unknown as typeof MutationObserver,
+    });
+    expect(postScans).toBe(1);
+
+    // Burst 15 callbacks synchronously -> 1 coalesced scan after ~32ms.
+    for (let i = 0; i < 15; i++) postCb?.();
+    expect(postScans).toBe(1);
+    await new Promise(r => setTimeout(r, 55));
+    expect(postScans).toBe(2);
+
+    // Late mutation arrives inside the remaining <35ms before timeout -> final synchronous check confirms.
+    postText = "Application received";
+    postCb?.();
+    expect(await pending).toBe(true);
+  });
+});
+
+describe("confirmation traversal parity with an ancestor-walk oracle", () => {
+  // Oracle: main's pre-#500 rule, written plainly. A text node counts when every element from its parent up to the
+  // root is rendered; body text is joined with spaces; a live region counts when it and its ancestors are rendered.
+  interface N { nodeType: number; tagName?: string; textContent: string; childNodes: N[]; parentElement: N | null; parentNode: N | null; ownerDocument: unknown; hasAttribute(k: string): boolean; getAttribute(k: string): string | null; contains?(o: N): boolean; hide?: "display" | "hidden" | "aria" | "template" }
+  function seeded(seed: number): () => number {
+    let s = seed >>> 0;
+    return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; };
+  }
+  function build(seed: number) {
+    const rnd = seeded(seed);
+    const style = (el: N) => ({ display: el.hide === "display" ? "none" : "block", visibility: el.hide === "hidden" ? "hidden" : "visible" });
+    const view = { getComputedStyle: (el: N) => style(el) };
+    const ownerDocument = { defaultView: view };
+    const mk = (tag: string, parent: N | null): N => {
+      const n: N = { nodeType: 1, tagName: tag, textContent: "", childNodes: [], parentElement: parent, parentNode: parent, ownerDocument,
+        hasAttribute: k => k === "hidden" && n.hide === "hidden-attr" as never, getAttribute: k => (k === "aria-hidden" && n.hide === "aria" ? "true" : k === "role" ? (n as { role?: string }).role ?? null : null) };
+      if (parent) parent.childNodes.push(n);
+      return n;
+    };
+    const html = mk("HTML", null);
+    const body = mk("BODY", html);
+    const all: N[] = [body];
+    const live: N[] = [];
+    const phrases = ["Thank you for your application", "Your application has been submitted", "Saving draft", "Next step"];
+    for (let i = 0; i < 120; i++) {
+      const parent = all[Math.floor(rnd() * all.length)]!;
+      const el = mk(rnd() < 0.05 ? "TEMPLATE" : "DIV", parent);
+      const r = rnd();
+      el.hide = r < 0.08 ? "display" : r < 0.14 ? "hidden" : r < 0.18 ? "aria" : undefined;
+      if (rnd() < 0.08) { (el as { role?: string }).role = "status"; live.push(el); }
+      all.push(el);
+      if (rnd() < 0.15) {
+        const t: N = { nodeType: 3, textContent: phrases[Math.floor(rnd() * phrases.length)]!, childNodes: [], parentElement: el, parentNode: el, ownerDocument, hasAttribute: () => false, getAttribute: () => null };
+        el.childNodes.push(t);
+      }
+    }
+    if (rnd() < 0.3) { const out = mk("DIV", html); (out as { role?: string }).role = "status"; live.push(out); out.childNodes.push({ nodeType: 3, textContent: "Thank you for your application", childNodes: [], parentElement: out, parentNode: out, ownerDocument, hasAttribute: () => false, getAttribute: () => null }); }
+    const inBody = new Set<N>();
+    const addAll = (n: N): void => { inBody.add(n); for (const c of n.childNodes) addAll(c); };
+    addAll(body);
+    body.contains = o => inBody.has(o);
+    const doc = { body, documentElement: html, defaultView: view, querySelectorAll: () => live } as unknown as Document;
+    const shown = (el: N | null): boolean => {
+      for (let n = el; n; n = n.parentElement) {
+        if (n.tagName === "TEMPLATE" || n.hide === "aria") return false;
+        const cs = style(n);
+        if (cs.display === "none" || cs.visibility === "hidden") return false;
+      }
+      return true;
+    };
+    const textOf = (root: N): string => {
+      const out: string[] = [];
+      const walk = (n: N): void => { if (n.nodeType === 3) { if (shown(n.parentElement)) out.push(n.textContent); return; } if (!shown(n)) return; for (const c of n.childNodes) walk(c); };
+      walk(root);
+      return out.join(" ").replace(/\s+/g, " ").trim();
+    };
+    const oracle = looksConfirmed(textOf(body)) || live.some(r => shown(r) && looksConfirmed(textOf(r)));
+    return { doc, oracle };
+  }
+
+  test("hasConfirmationInDom agrees with the oracle on 400 random trees with hidden subtrees and live regions", () => {
+    let positives = 0;
+    for (let seed = 1; seed <= 400; seed++) {
+      const { doc, oracle } = build(seed);
+      if (oracle) positives++;
+      expect([seed, hasConfirmationInDom(doc)]).toEqual([seed, oracle]);
+    }
+    // Both outcomes are exercised, so agreement is not a constant.
+    expect(positives).toBeGreaterThan(20);
+    expect(positives).toBeLessThan(380);
+  });
+});
