@@ -183,6 +183,26 @@ func TestResolveRefusesSecurityAndRobotsViolations(t *testing.T) {
 		}
 	})
 
+	t.Run("malformed crawl-delay fails closed", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.example/robots.txt": {Status: 200, Body: []byte("User-agent: *\nCrawl-delay: soon\nAllow: /\n")},
+		})
+		_, err := Resolve(context.Background(), d, "https://acme.example/careers", Options{Active: true})
+		if !errors.Is(err, ErrRobotsUnavailable) {
+			t.Fatalf("err = %v, want ErrRobotsUnavailable", err)
+		}
+	})
+
+	t.Run("crawl-delay over 32 bytes fails closed", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.example/robots.txt": {Status: 200, Body: []byte("User-agent: *\nCrawl-delay: " + strings.Repeat("0", 33) + "\nAllow: /\n")},
+		})
+		_, err := Resolve(context.Background(), d, "https://acme.example/careers", Options{Active: true})
+		if !errors.Is(err, ErrRobotsUnavailable) {
+			t.Fatalf("err = %v, want ErrRobotsUnavailable", err)
+		}
+	})
+
 	t.Run("oversized body", func(t *testing.T) {
 		d := srctest.New(map[string]srctest.Reply{
 			"https://acme.example/robots.txt": {Status: 404},
