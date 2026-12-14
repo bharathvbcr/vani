@@ -369,7 +369,11 @@ final class CoverLetterModelAttackTests: XCTestCase {
     func testABadKeyIsRefusedBeforeAnyChildRuns() async throws {
         let r = try rig()
         let m = model(r) { BankStore(directory: r.bank) }
-        m.use(Job(key: "--flag", company: "A", title: "B"))
+        // The job has a posting address, so the bind targets are there and the key check itself is what refuses (#512
+        // refuses a job with no http(s) address before the key is looked at).
+        var j = Job(key: "--flag", company: "A", title: "B")
+        j.url = Self.posting
+        m.use(j)
         try await eventually("use") { !m.busy }
         XCTAssertEqual(m.status, "this posting's key is not one Vani issued")
         XCTAssertEqual(callCount(r), 0)
