@@ -57,7 +57,8 @@ export interface PortTransportOptions {
  *  resumeOpen is excluded on purpose: the host then calls NSWorkspace.open, which can stall until the
  *  port's own timeout and would block every bank call queued behind it. similar is excluded for the
  *  same reason (it runs `vani answers similar`, seconds not milliseconds) and because the per-message spawn
- *  keeps the caller's 10 s. jobStart and jobResult are excluded so a cold host gets the caller's 10 s:
+ *  keeps the caller's 10 s. jobStart and jobResult are excluded so a cold host gets the caller's 15 s
+ *  (background.ts NATIVE_OP_BUDGET_MS):
  *  the agent returns as soon as the job is queued, and the slow part is the hop, not the model. */
 const PORT_OPS = new Set([
   "ping", "get", "getChunk", "put", "patch", "log", "fillReport",

@@ -54,8 +54,8 @@ public final class NativeLanes: @unchecked Sendable {
     /// waited past maxWaits is refused when its turn comes, so a cap only has to cover a burst.
     ///   lookup         4: a page and its frames each ask once (content.ts asks one at a time per frame), and
     ///                  a find is about 1 s; under load a hop takes up to 5 s and the 10 s wait refuses the rest.
-    ///   jobs           16: the hop is milliseconds once the agent is up (10 s cold), and a "busy" poll ends the
-    ///                  job for the page, so this lane refuses only a runaway.
+    ///   jobs           16: the hop is milliseconds once the agent is up (10 s cold); a "busy" poll is asked
+    ///                  again with backoff (suggestjob.ts TRANSIENT_POLL), and this lane refuses only a runaway.
     ///   similar        2: 10 s against up to 9 s, but 1 to 4 s is usual; a refusal reads as "did not run".
     ///   ingest         2: a crawl sends one batch at a time and waits for it.
     ///   contacts       16: a Fill asks several known keys; refuses only a runaway.
