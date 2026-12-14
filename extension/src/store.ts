@@ -530,7 +530,8 @@ export function createStore(opts: StoreOptions = {}) {
     try {
       await local.set({ [KEY]: bank, [MERGED_KEY]: "" });
     } catch (e) {
-      if (/quota/i.test(msgOf(e))) throw tooBig(bytes, localLimit);
+      const m = msgOf(e);
+      if (/quota/i.test(m)) throw new Error(`${tooBig(bytes, localLimit).message} (${m})`);
       throw e;
     }
     mergedHere = "";

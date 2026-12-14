@@ -467,14 +467,18 @@ describe("store: browser (local) mode", () => {
     expect(Object.keys(trimmed.answers)).toEqual(["city"]);
   });
 
-  test("a chrome.storage.local quota error surfaces a clear bank-size error", async () => {
+  test("a chrome.storage.local quota error surfaces a clear bank-size error while preserving the browser reason", async () => {
     const host = new FakeHost();
     host.down = true;
     const local = new FakeLocal();
     local.set = async () => { throw new Error("QUOTA_BYTES quota exceeded"); };
     const store = createStore({ transport: host.transport, local, maxLocalBytes: MAX_LOCAL_BANK_BYTES });
     await expect(store.updateBank(b => ({ ...b, answers: { a: answer("a", "hi", "2026-05-01T00:00:00Z") } })))
-      .rejects.toThrow(/10000 KB limit/);
+      .rejects.toThrow(/10000 KB limit.*QUOTA_BYTES quota exceeded/);
+
+    local.set = async () => { throw new Error("QuotaExceededError: storage is read-only"); };
+    await expect(store.updateBank(b => ({ ...b, answers: { a: answer("a", "hi", "2026-05-01T00:00:00Z") } })))
+      .rejects.toThrow(/storage is read-only/);
   });
 
   test("logActivity does nothing in browser mode", async () => {
