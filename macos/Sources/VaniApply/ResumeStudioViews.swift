@@ -304,6 +304,7 @@ struct ResumeStudioStatus: View {
 // MARK: - Outline
 
 struct ResumeOutline: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let editor: ResumeStudioEditor
     /// No scroll view (the view smoke test: `ImageRenderer` draws nothing inside one).
     var flat = false
@@ -316,7 +317,11 @@ struct ResumeOutline: View {
                 ScrollView { content }
                     // A coverage hit was clicked: bring that bullet's row into view.
                     .onChange(of: editor.selectionTick) { _, _ in
-                        if let id = editor.selectedBullet { withAnimation { proxy.scrollTo("bullet-\(id)", anchor: .center) } }
+                        if let id = editor.selectedBullet {
+                            withMotionSafeAnimation(reduceMotion: reduceMotion) {
+                                proxy.scrollTo("bullet-\(id)", anchor: .center)
+                            }
+                        }
                     }
             }
         }

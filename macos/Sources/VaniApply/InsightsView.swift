@@ -274,10 +274,19 @@ private struct FitBars: View {
 
     var body: some View {
         let codes = Job.roleFitOrder + ["none"]
-        LabeledBars(rows: codes.map { code in
-            let on = jobs.filter.fits.isEmpty || jobs.filter.fits.contains(code)
-            return BarRow(id: code, label: Job.label(for: code), segments: [(stats.fit[code] ?? 0, fitColor(code: code).opacity(on ? 1 : 0.3))])
-        }) { code in
+        LabeledBars(
+            rows: codes.map { code in
+                let selected = jobs.filter.fits.contains(code)
+                let on = jobs.filter.fits.isEmpty || selected
+                return BarRow(
+                    id: code,
+                    label: Job.label(for: code),
+                    segments: [(stats.fit[code] ?? 0, fitColor(code: code).opacity(on ? 1 : 0.3))],
+                    isSelected: selected
+                )
+            },
+            accessibilityHint: "Toggles fit filter"
+        ) { code in
             jobs.filter.fits.formSymmetricDifference([code])
         }
     }
@@ -288,6 +297,7 @@ struct BarRow: Identifiable {
     var id: String
     var label: String
     var segments: [(n: Int, color: Color)]
+    var isSelected: Bool = false
     var total: Int { segments.reduce(0) { $0 + $1.n } }
 }
 
@@ -296,7 +306,8 @@ struct BarRow: Identifiable {
 /// rows are buttons.
 struct LabeledBars: View {
     let rows: [BarRow]
-    var onTap: ((String) -> Void)?
+    var accessibilityHint: String? = nil
+    var onTap: ((String) -> Void)? = nil
 
     var body: some View {
         let top = max(rows.map(\.total).max() ?? 0, 1)
@@ -314,6 +325,8 @@ struct LabeledBars: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("\(row.label): \(row.total)")
+                    .accessibilityHint(accessibilityHint ?? "")
+                    .accessibilitySelectable(row.isSelected)
                 } else {
                     barRowContent(row, top: top)
                         .accessibilityElement(children: .ignore)
@@ -446,20 +459,26 @@ private struct WhereBars: View {
         if remote > 0 {
             rows.append(BarRow(id: Self.remoteID, label: "Remote",
                                segments: [(remote - unstated, tint(remoteIn)),
-                                          (unstated, tint(remoteIn).opacity(0.45))]))
+                                          (unstated, tint(remoteIn).opacity(0.45))],
+                               isSelected: jobs.filter.remoteOnly))
         }
         for s in stats.statesByCount.prefix(remote > 0 ? 5 : 6) {
-            rows.append(BarRow(id: s.code, label: s.code, segments: [(s.n, tint(jobs.filter.states.isEmpty || jobs.filter.states.contains(s.code)))]))
+            let selected = jobs.filter.states.contains(s.code)
+            rows.append(BarRow(id: s.code, label: s.code,
+                               segments: [(s.n, tint(jobs.filter.states.isEmpty || selected))],
+                               isSelected: selected))
         }
         if let none = stats.state?["none"], none > 0 {
+            let selected = jobs.filter.states.contains("none")
             rows.append(BarRow(id: "none", label: "No state listed",
-                               segments: [(none, tint(jobs.filter.states.isEmpty || jobs.filter.states.contains("none")).opacity(0.6))]))
+                               segments: [(none, tint(jobs.filter.states.isEmpty || selected).opacity(0.6))],
+                               isSelected: selected))
         }
         return Group {
             if rows.isEmpty {
                 ContentUnavailableView("No locations", systemImage: "mappin.slash")
             } else {
-                LabeledBars(rows: rows) { id in
+                LabeledBars(rows: rows, accessibilityHint: "Toggles location filter") { id in
                     if id == Self.remoteID {
                         jobs.filter.setRemoteOnly(!jobs.filter.remoteOnly)
                     } else {

@@ -299,7 +299,7 @@ struct PipelineBoardView: View {
                 .overlay(Capsule().strokeBorder(selected ? Color.accentColor : Color.secondary.opacity(0.45)))
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilitySelectable(selected)
     }
 
     private var updatedNote: String? {

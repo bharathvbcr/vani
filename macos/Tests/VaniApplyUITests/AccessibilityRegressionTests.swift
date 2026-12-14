@@ -1,4 +1,5 @@
 import ApplicationServices
+import Foundation
 import XCTest
 import VaniApplyKit
 
@@ -82,8 +83,41 @@ final class AccessibilityRegressionTests: XCTestCase {
         let removeChip = try s.element("Remove filter chip button") {
             $0.role == kAXButtonRole && $0.accessibleName == "Remove filter: \(label)"
         }
+        let chipFrame = try XCTUnwrap(removeChip.frame, "Remove filter chip button must expose an AX frame")
+        XCTAssertGreaterThanOrEqual(
+            chipFrame.width,
+            24,
+            "Remove filter chip hit target width must be at least 24pt, got \(chipFrame.width)"
+        )
+        XCTAssertGreaterThanOrEqual(
+            chipFrame.height,
+            24,
+            "Remove filter chip hit target height must be at least 24pt, got \(chipFrame.height)"
+        )
         try s.press(removeChip, "Remove filter: \(label)")
         try s.waitForState("fits cleared") { $0.fits.isEmpty }
+    }
+
+    func testViewSwitcherClearsSelectedTraitWhenSwitchingTabs() throws {
+        let s = try start()
+        let isNewTab: (AX) -> Bool = {
+            $0.role == kAXButtonRole && ($0.accessibleName == "New" || $0.accessibleName.hasPrefix("New ("))
+        }
+        let isAllTab: (AX) -> Bool = {
+            $0.role == kAXButtonRole && ($0.accessibleName == "All" || $0.accessibleName.hasPrefix("All ("))
+        }
+
+        let newTab = try s.element("New view tab", isNewTab)
+        let allTab = try s.element("All view tab", isAllTab)
+        XCTAssertTrue(newTab.isSelected, "initial New view tab must report .isSelected")
+        XCTAssertFalse(allTab.isSelected, "inactive All view tab must not report .isSelected")
+
+        try s.press(allTab, "All view tab")
+        let selectedAllTab = try s.element("selected All view tab") { isAllTab($0) && $0.isSelected }
+        XCTAssertTrue(selectedAllTab.isSelected, "active All view tab must report .isSelected")
+
+        let deselectedNewTab = try s.element("deselected New view tab") { isNewTab($0) && !$0.isSelected }
+        XCTAssertFalse(deselectedNewTab.isSelected, "deselected New view tab must clear .isSelected")
     }
 
     func testMarkButtonExposesSelectedTraitWhenActive() throws {
@@ -148,5 +182,54 @@ final class AccessibilityRegressionTests: XCTestCase {
         }
         try s.press(scatterPoint, "Platform Engineer scatter point")
         try s.waitForState("selection fx:alpha:1") { $0.selection == "fx:alpha:1" }
+    }
+
+    func testInsightsLabeledBarsExposeSelectionTraitsAndFilterHints() throws {
+        let s = try start()
+        try showInsights(s)
+
+        let isStrongFitBar: (AX) -> Bool = {
+            $0.role == kAXButtonRole && $0.accessibleName.hasPrefix(JobsFixture.strongFitLabel + ":")
+        }
+
+        let strongFitBar = try s.element("strong fit bar button", isStrongFitBar)
+        XCTAssertFalse(strongFitBar.isSelected, "unfiltered bar must not report .isSelected")
+        XCTAssertFalse(
+            strongFitBar.help.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            "interactive LabeledBars button must expose a filter accessibility hint"
+        )
+
+        try s.press(strongFitBar, "strong fit bar")
+        try s.waitForState("fits [strong_fit]") { $0.fits == ["strong_fit"] }
+
+        let selectedBar = try s.element("selected strong fit bar button") { isStrongFitBar($0) && $0.isSelected }
+        XCTAssertTrue(selectedBar.isSelected, "active fit bar must report .isSelected")
+
+        try s.press(selectedBar, "strong fit bar to clear filter")
+        try s.waitForState("fits cleared") { $0.fits.isEmpty }
+
+        let clearedBar = try s.element("cleared strong fit bar button") { isStrongFitBar($0) && !$0.isSelected }
+        XCTAssertFalse(clearedBar.isSelected, "deselected fit bar must clear .isSelected")
+    }
+
+    func testPrivateNoteEditorExposesAccessibleLabel() throws {
+        let s = try start()
+        try selectRole(s, key: "fx:alpha:1", title: "Platform Engineer")
+
+        let addNoteButton = try s.element("Add a private note button") {
+            $0.role == kAXButtonRole && $0.accessibleName == "Add a private note"
+        }
+        try s.press(addNoteButton, "Add a private note")
+
+        let noteEditor = try s.element("Private note text editor") {
+            $0.role == kAXTextAreaRole && $0.accessibleName == "Private note"
+        }
+        XCTAssertEqual(noteEditor.accessibleName, "Private note")
+
+        let unlabeledInputs = s.unlabeledTextInputs()
+        XCTAssertTrue(
+            unlabeledInputs.isEmpty,
+            "found unlabeled text inputs after opening note editor: \(unlabeledInputs.map { "\($0.role) id=\($0.identifier)" })"
+        )
     }
 }

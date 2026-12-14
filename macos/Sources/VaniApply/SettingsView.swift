@@ -114,7 +114,7 @@ struct SettingsView: View {
             ModelSettingsSection(client: model.draftSettings.modelSwitchClient(vaniBinary: model.vaniBinary))
 
             Section("What you care about (for \u{201C}Why this company?\u{201D} drafts)") {
-                TextEditor(text: $notes)
+                AccessibleTextEditor("Motivation notes", text: $notes)
                     .font(.body)
                     .frame(minHeight: 90)
                     .disabled(notesBusy || savedNotes == nil)
