@@ -163,6 +163,13 @@ final class HomeOverviewTests: XCTestCase {
         XCTAssertEqual(st, ["bank": .todo, "config": .done, "ledger": .todo, "run": .todo, "browsers": .todo, "agent": .todo])
     }
 
+    func testSetupZeroBoardsIsTodoAndOneBoardIsDone() throws {
+        let none = items(.init(storeError: nil, answerCount: 5, pipeline: .ready(try status(config: #"{"ok":true,"boards":0}"#)), browsers: .connected, agentEnabled: true))
+        XCTAssertEqual(none["config"], .todo)
+        let one = items(.init(storeError: nil, answerCount: 5, pipeline: .ready(try status(config: #"{"ok":true,"boards":1}"#)), browsers: .connected, agentEnabled: true))
+        XCTAssertEqual(one["config"], .done)
+    }
+
     func testSetupAnUnreadableSourceIsNeverDone() throws {
         for pipeline in [Reading<PipelineStatus>.pending, .failed("no vani")] {
             let st = items(.init(storeError: nil, answerCount: 3, pipeline: pipeline, browsers: .unknown, agentEnabled: true))

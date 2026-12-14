@@ -743,6 +743,55 @@
   #applied[hidden] { display: none; }
   #applied-text { font-weight: 600; font-size: 12px; flex: 1; color: var(--text); }
   .banner-actions { display: flex; gap: 6px; flex: none; }
+  .native-host-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 9px 14px;
+    margin: 0;
+    background: var(--rev-bg);
+    border-bottom: 1px solid var(--rev-border);
+    color: var(--text);
+    font-size: 12px;
+  }
+  .native-host-banner[hidden] { display: none; }
+  .native-host-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s2);
+  }
+  .native-host-title {
+    font-weight: 600;
+    color: var(--rev-text);
+  }
+  .native-host-body {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--muted);
+  }
+  .native-host-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .native-host-link {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent-text);
+    text-decoration: none;
+  }
+  .native-host-link:hover { text-decoration: underline; }
+  .storage-connect-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 8px;
+    flex-wrap: wrap;
+  }
+  .storage-connect-actions[hidden] { display: none; }
   .security-note {
     display: flex;
     align-items: center;
@@ -1310,6 +1359,60 @@
     transition: opacity 0.2s ease;
   }
   .toast.show { opacity: 1; }
+
+  /* Support & Feedback Card */
+  .support-desc {
+    margin: 0 0 var(--s3);
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+  .support-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--s2);
+    margin-bottom: var(--s2);
+  }
+  .support-actions button {
+    width: 100%;
+    padding: 7px 10px;
+  }
+  button.support-bug-btn {
+    background: var(--ok-bg);
+    border-color: var(--ok-border);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+  button.support-bug-btn:hover:not(:disabled) {
+    background: var(--ok-border);
+    border-color: var(--ok);
+  }
+  .support-note {
+    margin: 0 0 var(--s3);
+    font-size: 11px;
+    color: var(--muted);
+    line-height: 1.4;
+  }
+  .support-links {
+    border-top: 1px solid var(--border);
+    padding-top: var(--s2);
+    display: flex;
+    align-items: center;
+    gap: var(--s4);
+    flex-wrap: wrap;
+  }
+  .support-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--accent-text);
+    text-decoration: none;
+  }
+  .support-link:hover {
+    text-decoration: underline;
+  }
 </style>
 </head>
 <body>
@@ -1328,6 +1431,8 @@
     <symbol id="i-clip" viewBox="0 0 24 24"><path d="M21 11l-9 9a5 5 0 01-7-7l9-9a3.5 3.5 0 015 5l-9 9a2 2 0 01-3-3l8-8"/></symbol>
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 5h5v5"/><path d="M10 14L19 5"/><path d="M19 14v5H5V5h5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></symbol>
   </svg>
 
   <header class="header">
@@ -1363,6 +1468,17 @@
       <svg class="ico" aria-hidden="true"><use href="#i-sliders"/></svg><span>Settings</span>
     </button>
   </nav>
+
+  <div id="native-host-banner" class="native-host-banner" role="status" hidden>
+    <div class="native-host-head">
+      <span class="native-host-title">Not connected to Vani Apply Mac app</span>
+      <button type="button" id="native-host-retry" class="sm">Retry connection</button>
+    </div>
+    <p id="native-host-note" class="native-host-body">Answers are saved in this browser only. Open Vani Apply or follow the setup guide to sync your answer bank, tracked jobs, and tailored review.</p>
+    <div class="native-host-actions">
+      <a id="native-host-setup-link" class="native-host-link" href="https://github.com/bharathvbcr/vani/blob/main/docs/ONBOARDING.md" target="_blank" rel="noopener noreferrer">Set up Mac app connection</a>
+    </div>
+  </div>
 
   <main>
   <!-- Home tab. data-view (form | job | idle | disabled | error) is set by popup.ts from home.ts; sections follow canonical DOM order. -->
@@ -1807,6 +1923,10 @@
     <div class="section-card">
       <h2 class="section-card-title">Storage & Sync</h2>
       <div class="muted"><span id="storage"></span></div>
+      <div id="storage-connect-actions" class="storage-connect-actions" hidden>
+        <button type="button" id="storage-retry-connection" class="sm">Retry connection</button>
+        <a id="storage-setup-link" class="native-host-link" href="https://github.com/bharathvbcr/vani/blob/main/docs/ONBOARDING.md" target="_blank" rel="noopener noreferrer">Set up Mac app connection</a>
+      </div>
       <div class="quota-container">
         <div class="row-between" style="margin: 4px 0 2px;">
           <span class="muted">Storage Usage</span>
@@ -1820,9 +1940,45 @@
 
     <div class="section-card">
       <h2 class="section-card-title">Backup & Restore</h2>
+      <label class="toggle-label" style="margin-bottom: 8px;">
+        <input type="checkbox" id="export-include-contacts">
+        Include contact details (from Jarvis)
+      </label>
       <div class="row">
         <button type="button" id="export">Export answers (JSON)</button>
         <button type="button" id="import-btn">Import answers (JSON)</button>
+      </div>
+      <div id="export-warning" class="muted" style="margin-top: 6px;" hidden></div>
+      <div class="row" style="margin-top: 10px; flex-wrap: wrap;">
+        <button type="button" id="clear-bank-btn" class="danger">Clear bank</button>
+        <button type="button" id="clear-local-btn">Reset local storage</button>
+        <button type="button" id="reset-home-btn">Reset Mac app link</button>
+      </div>
+    </div>
+
+    <div class="section-card" id="support-card">
+      <h2 class="section-card-title">Support &amp; Feedback</h2>
+      <p class="support-desc">Report autofill or sync issues, or review privacy and security guidance.</p>
+      <div class="support-actions">
+        <button type="button" id="support-bug" class="support-bug-btn">
+          <span>Report a Bug</span>
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#i-external"/></svg>
+        </button>
+        <button type="button" id="support-copy-diag">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#i-copy"/></svg>
+          <span>Copy diagnostics</span>
+        </button>
+      </div>
+      <p class="support-note">Copies extension version, browser, and active host only.</p>
+      <div class="support-links">
+        <a id="support-guide-link" class="support-link" href="https://github.com/bharathvbcr/vani/blob/main/SUPPORT.md" target="_blank" rel="noopener noreferrer">
+          <span>Support Guide</span>
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#i-external"/></svg>
+        </a>
+        <a id="support-security-link" class="support-link" href="https://github.com/bharathvbcr/vani/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">
+          <span>Security Policy</span>
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#i-external"/></svg>
+        </a>
       </div>
     </div>
 

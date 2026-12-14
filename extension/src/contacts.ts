@@ -191,6 +191,40 @@ export function readGet(reply: unknown): ContactGet {
   return got.status === "not_run" && noJarvisBehindHost(reply) ? { ...got, absent: true } : got;
 }
 
+/**
+ * The bank's answers with the contacts Jarvis holds merged in, for an export that was asked to include them.
+ * `replies` is one readGet result per bank key. A value is merged; "missing" (that contact was never stored) is
+ * not a failure; every other status, "not_run" in any form, counts in `unreachable`, so the caller says the
+ * export is incomplete instead of presenting it as whole.
+ */
+export function mergeContactsForExport(
+  answers: Record<string, Answer>,
+  replies: ReadonlyArray<readonly [string, ContactGet]>,
+  nowISO: string,
+): { answers: Record<string, Answer>; unreachable: number } {
+  const merged: Record<string, Answer> = { ...answers };
+  let unreachable = 0;
+  for (const [bankKey, got] of replies) {
+    if (got.status === "value" && got.text) {
+      merged[bankKey] = {
+        key: bankKey,
+        labels: [bankKey],
+        kind: "text",
+        value: [got.text],
+        sensitivity: "standard",
+        signatures: [],
+        uses: 1,
+        fills: 0,
+        updatedAt: nowISO,
+        review: false,
+      };
+    } else if (got.status !== "missing") {
+      unreachable++;
+    }
+  }
+  return { answers: merged, unreachable };
+}
+
 function readGetReply(reply: unknown): ContactGet {
   const r = record(reply);
   if (!r) return notRun();

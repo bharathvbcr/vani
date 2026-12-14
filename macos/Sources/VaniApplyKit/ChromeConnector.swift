@@ -36,19 +36,35 @@ public struct ChromeConnector {
         case connected
         /// A manifest exists but names another binary or extension (the app moved, or the id changed).
         case stale(reason: String)
+        /// Mac App Store sandboxed build: writing to Chrome's NativeMessagingHosts folder is unsupported.
+        case unsupportedInSandbox
     }
+
+    /// True when this build can write Chrome's NativeMessagingHosts manifest.
+    /// Sandboxed Mac App Store builds cannot write outside their container without user grants.
+    public static func isSupported(channel: DistributionChannel = .current) -> Bool {
+        channel != .macAppStore
+    }
+
+    public static var isSupported: Bool { isSupported(channel: .current) }
 
     public let applicationSupport: URL
     public let hostBinary: URL
+    public let channel: DistributionChannel
 
-    public init(applicationSupport: URL, hostBinary: URL) {
+    public init(applicationSupport: URL, hostBinary: URL, channel: DistributionChannel = .direct) {
         self.applicationSupport = applicationSupport
         self.hostBinary = hostBinary
+        self.channel = channel
     }
 
-    public static func forCurrentUser(hostBinary: URL) -> ChromeConnector {
+    public static func forCurrentUser(hostBinary: URL, channel: DistributionChannel = .current) -> ChromeConnector {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        return ChromeConnector(applicationSupport: home.appendingPathComponent("Library/Application Support"), hostBinary: hostBinary)
+        return ChromeConnector(
+            applicationSupport: home.appendingPathComponent("Library/Application Support"),
+            hostBinary: hostBinary,
+            channel: channel
+        )
     }
 
     public func manifestURL(_ browser: Browser) -> URL {
@@ -72,6 +88,7 @@ public struct ChromeConnector {
     }
 
     public func status(_ browser: Browser, extensionID: String) -> Status {
+        guard Self.isSupported(channel: channel) else { return .unsupportedInSandbox }
         let fm = FileManager.default
         let url = manifestURL(browser)
         guard let data = fm.contents(atPath: url.path) else {
@@ -90,6 +107,9 @@ public struct ChromeConnector {
     }
 
     public func connect(_ browser: Browser, extensionID: String) throws {
+        guard Self.isSupported(channel: channel) else {
+            throw BankError("Chrome native messaging is not available in the Mac App Store version of Vani Apply. Download the notarized direct release from GitHub to connect Chrome.")
+        }
         let data = try manifest(extensionID: extensionID)
         let url = manifestURL(browser)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -98,6 +118,7 @@ public struct ChromeConnector {
 
     /// Remove our manifest only; never anything else in that directory.
     public func disconnect(_ browser: Browser) throws {
+        guard Self.isSupported(channel: channel) else { return }
         let url = manifestURL(browser)
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
     }

@@ -29,6 +29,8 @@ public struct PipelineStatus: Decodable, Equatable, Sendable {
     public var lastSkip: Skip?
     /// The last extension-spool poll. Nil when none has been recorded.
     public var inbox: Inbox?
+    /// Whether config.target_summary may enter a model prompt. Nil from a vani that predates the field.
+    public var targetSummary: TargetSummaryStatus?
 
     enum CodingKeys: String, CodingKey {
         case version, config, ledger, schedule, backends, decide, daemon, inbox
@@ -37,6 +39,35 @@ public struct PipelineStatus: Decodable, Equatable, Sendable {
         case lastRun = "last_run"
         case runRequest = "run_request"
         case lastSkip = "last_skip"
+        case targetSummary = "target_summary"
+    }
+
+    /// `target_summary`: whether config.target_summary may enter a model prompt.
+    public struct TargetSummaryStatus: Decodable, Equatable, Sendable {
+        public var ok: Bool
+        public var reason: String?
+        public var genericDefault: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case ok, reason
+            case genericDefault = "generic_default"
+        }
+
+        public init(ok: Bool = true, reason: String? = nil, genericDefault: Bool = false) {
+            self.ok = ok
+            self.reason = reason
+            self.genericDefault = genericDefault
+        }
+
+        public init(from decoder: Decoder) throws {
+            guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
+                self.init(ok: false, reason: "vani's target_summary section did not decode")
+                return
+            }
+            self.init(ok: (try? c.decode(Bool.self, forKey: .ok)) ?? false,
+                      reason: try? c.decodeIfPresent(String.self, forKey: .reason),
+                      genericDefault: (try? c.decodeIfPresent(Bool.self, forKey: .genericDefault)) ?? false)
+        }
     }
 
     /// The daemon as daemon.json and the process table show it. A facet that
@@ -2244,6 +2275,30 @@ extension PipelineClient {
         guard !report.text.isEmpty else { throw BankError("vani sent an empty failure report") }
         return report
     }
+
+    /// Writes a free, local, redacted diagnostic bundle (`vani support bundle --json --out <path>`).
+    public func supportBundle(outPath: String) throws -> SupportBundleReply {
+        try VaniProcess.call(vaniBinary, ["support", "bundle", "--json", "--out", outPath], configPath: configPath, stateDir: stateDir,
+                             timeout: timeout, maxOutputBytes: SupportBundleReply.maxReplyBytes, decoder: JobsClient.decoder,
+                             tooOld: "this vani cannot build a diagnostic bundle; rebuild the app")
+    }
+}
+
+/// Canonical support, bug-report, and security policy links for Vani Apply.
+public enum SupportLinks {
+    public static let supportGuide = URL(string: "https://github.com/bharathvbcr/vani/blob/main/SUPPORT.md")!
+    public static let reportBug = URL(string: "https://github.com/bharathvbcr/vani/issues/new?template=bug_report.yml")!
+    public static let securityPolicy = URL(string: "https://github.com/bharathvbcr/vani/blob/main/SECURITY.md")!
+}
+
+/// `vani support bundle --json`'s reply (cmd/vani/supportcmd.go supportBundleReply).
+public struct SupportBundleReply: Decodable, Equatable, Sendable {
+    static let maxReplyBytes = 512 << 10
+
+    public var version: Int
+    public var path: String?
+    public var bytes: Int
+    public var warnings: [String]?
 }
 
 /// `vani runs failures --json`'s reply (cmd/vani/runscmd.go runFailuresJSON).

@@ -1,4 +1,6 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import VaniApplyKit
 
 @main
@@ -23,6 +25,15 @@ struct VaniApplyApp: App {
         .defaultSize(width: 1180, height: 760)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .help) {
+                Button("Support Guide") { NSWorkspace.shared.open(SupportLinks.supportGuide) }
+                Button("Report a Bug…") { NSWorkspace.shared.open(SupportLinks.reportBug) }
+                Button("Security Policy") { NSWorkspace.shared.open(SupportLinks.securityPolicy) }
+                Divider()
+                Button("Save Diagnostic Bundle…") {
+                    saveDiagnosticBundle(model: delegate.model)
+                }
+            }
         }
 
         // Resume Studio: one window per job, keyed by the posting's key. Opening a job whose window is
@@ -43,6 +54,38 @@ struct VaniApplyApp: App {
 
     static let mainWindowID = "main"
     static let studioWindowID = "resume-studio"
+}
+
+/// Prompts for a save location and runs `vani support bundle --json --out <path>` off the main thread.
+@MainActor
+func saveDiagnosticBundle(
+    model: AppModel,
+    onStart: (@MainActor () -> Void)? = nil,
+    onFinish: (@MainActor () -> Void)? = nil
+) {
+    let panel = NSSavePanel()
+    panel.allowedContentTypes = [.json]
+    panel.nameFieldStringValue = "vani-support-bundle.json"
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    let client = model.pipelineClient
+    let outPath = url.path
+    onStart?()
+    Task {
+        let result = await BlockingWork.run { try client.supportBundle(outPath: outPath) }
+        onFinish?()
+        switch result {
+        case let .success(reply):
+            let warnings = reply.warnings ?? []
+            if warnings.isEmpty {
+                model.notice = "Saved redacted diagnostic bundle to \(url.lastPathComponent) (\(reply.bytes) bytes)."
+            } else {
+                model.notice = "Saved diagnostic bundle to \(url.lastPathComponent) (\(reply.bytes) bytes). \(warnings.joined(separator: " "))"
+            }
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        case let .failure(err):
+            model.actionError = "Could not save diagnostic bundle: \(err)"
+        }
+    }
 }
 
 /// Hands the delegate SwiftUI's window opener, which only a view can read, so a
@@ -121,6 +164,9 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .feedbackHost(feedback)
+        .sheet(isPresented: $model.showOnboardingWizard) {
+            OnboardingWizardSheet()
+        }
     }
 }
 

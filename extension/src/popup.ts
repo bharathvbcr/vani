@@ -1,7 +1,7 @@
 // Popup: act on the current page and manage saved answers.
 import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, TYPE_CITY_KEY, ownAnswer, parseTypeCity, parseTypeahead } from "./types";
 import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
-import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, noJarvisHere, omitContactAnswers, putStored, readImport } from "./contacts";
+import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, type ContactGet, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, mergeContactsForExport, noJarvisHere, omitContactAnswers, putStored, readGet, readImport } from "./contacts";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
 import { type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
 import { type Coverage, type FrameAnswer, type PageQuestion, type TabCoverage, coverageLine, noteLines, questionRows, tabCoverage } from "./coverage";
@@ -31,6 +31,7 @@ import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./auto
 import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
 import { type MutationResult, runMutation } from "./mutation";
 import { createModalController } from "./modal";
+import { SUPPORT_URLS, formatExtensionDiagnostics } from "./support";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
@@ -545,6 +546,16 @@ function render(): void {
 
   $("#count").textContent = `${Object.keys(current.answers).length} saved answers`;
   $("#storage").textContent = (mode === "mac-app" ? "Stored by the Vani Apply Mac app." : "Stored in this browser only.") + (note ? ` ${note}` : "");
+  const browserOnly = mode === "browser";
+  const nativeBanner = $("#native-host-banner");
+  if (nativeBanner) nativeBanner.hidden = !browserOnly;
+  const nativeNote = $("#native-host-note");
+  if (nativeNote) {
+    const baseNote = "Answers are saved in this browser only. Open Vani Apply or follow the setup guide to sync your answer bank, tracked jobs, and tailored review.";
+    nativeNote.textContent = note ? `${baseNote} ${note}` : baseNote;
+  }
+  const storageActions = $("#storage-connect-actions");
+  if (storageActions) storageActions.hidden = !browserOnly;
   const bytes = bankBytes(current);
   $("#size").textContent = `${Math.round(bytes / 1000)} KB`;
   const quotaFill = $("#quota-fill");
@@ -1050,13 +1061,15 @@ type ContactsLoadResult =
   | { ok: true; overlay: Record<string, string> }
   | { ok: false; errorMsg?: string };
 
-async function refresh(opts: { reloadContacts?: boolean } = {}): Promise<void> {
+async function refresh(opts: { reloadContacts?: boolean; fresh?: boolean } = {}): Promise<void> {
   const mine = ++refreshSeq;
   let aborted = false;
   // An older read that settles after a newer one started, or after the popup went away, draws nothing.
   const stale = (): boolean => closed || aborted || mine !== refreshSeq;
   const shouldLoadContacts = opts.reloadContacts !== false;
-  const bankPromise = bg<{ bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string }>({ type: "getBank" });
+  const bankPromise = bg<{ bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string }>(
+    opts.fresh ? { type: "getBank", fresh: true } : { type: "getBank" },
+  );
   const contactsPromise: Promise<ContactsLoadResult | null> = shouldLoadContacts ? loadContacts(stale) : Promise.resolve(null);
   let r: { bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string };
   try {
@@ -2690,21 +2703,184 @@ $("#export").onclick = async () => {
   if (!bankReady || !current) return;
   await copyContactsOnce();
   const flag = await bg<{ copied?: boolean }>({ type: "contactsCopied" }).catch(() => ({ copied: false }));
-  const body = flag?.copied ? exportBank(omitContactAnswers(current)) : exportBank(current);
-  if (!flag?.copied) {
+  const includeContacts = ($("#export-include-contacts") as HTMLInputElement | null)?.checked === true;
+  const warnEl = $("#export-warning");
+  if (warnEl) { warnEl.textContent = ""; warnEl.hidden = true; }
+
+  let body: string;
+  let warning = "";
+  if (flag?.copied) {
+    if (includeContacts) {
+      const replies: Array<[string, ContactGet]> = [];
+      for (const [jarvisKey, bankKey] of Object.entries(ANSWER_KEY_BY_JARVIS)) {
+        const reply = await bg<unknown>({ type: "contacts", op: "get", key: jarvisKey }).catch(() => null);
+        replies.push([bankKey, readGet(reply)]);
+      }
+      const merged = mergeContactsForExport(current.answers, replies, new Date().toISOString());
+      const mergedAnswers = merged.answers;
+      const unreachable = merged.unreachable;
+      body = exportBank({ ...current, answers: mergedAnswers });
+      if (unreachable > 0) {
+        warning = "Warning: Jarvis was unreachable, so migrated contact details could not be included in this export.";
+      }
+    } else {
+      body = exportBank(omitContactAnswers(current));
+    }
+  } else {
+    body = exportBank(current);
     const out = $("#basic-status");
     if (out) out.textContent = `${NOT_RUN_NOTE}. This export still has contact basics because they were not copied.`;
+  }
+
+  if (warning && warnEl) {
+    warnEl.textContent = warning;
+    warnEl.hidden = false;
   }
   const url = URL.createObjectURL(new Blob([body], { type: "application/json" }));
   const a = document.createElement("a");
   a.href = url; a.download = `vani-answers-${new Date().toISOString().slice(0, 10)}.json`; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  toast("Answers exported to JSON.");
+  toast(warning ? "Answers exported (Jarvis unreachable; contacts omitted)." : "Answers exported to JSON.");
 };
 $("#import-btn").onclick = () => {
   if (!bankReady) return;
   void chrome.tabs.create({ url: chrome.runtime.getURL(buildPickerPath({ mode: "import" })) });
 };
+$("#clear-bank-btn").onclick = async () => {
+  if (!bankReady || !current) return;
+  const count = Object.keys(current.answers).length;
+  const ok = await openConfirmModal({
+    title: "Clear Answer Bank?",
+    message: `Clear all ${count} saved answer${count === 1 ? "" : "s"} from the answer bank? This cannot be undone.`,
+    confirmLabel: "Clear Bank",
+    destructive: true,
+    trigger: $<HTMLButtonElement>("#clear-bank-btn"),
+  });
+  if (!ok) return;
+  const res = await bgMutate({ type: "clearBank" }, "Could not clear the answer bank.");
+  if (!res.ok) { toast(res.error.line); return; }
+  toast("Answer bank cleared.");
+  await refresh({ reloadContacts: false });
+};
+$("#clear-local-btn").onclick = async () => {
+  const ok = await openConfirmModal({
+    title: "Reset Local Storage?",
+    message: "Clear Vani browser storage (vaniBank, vaniBankMerged, and vaniBankHome) from chrome.storage.local and chrome.storage.session?",
+    confirmLabel: "Reset Local Storage",
+    destructive: true,
+    trigger: $<HTMLButtonElement>("#clear-local-btn"),
+  });
+  if (!ok) return;
+  const res = await bgMutate({ type: "clearLocal" }, "Could not reset local browser storage.");
+  if (!res.ok) { toast(res.error.line); return; }
+  toast("Local browser storage cleared.");
+  await refresh({ reloadContacts: false });
+};
+$("#reset-home-btn").onclick = async () => {
+  const ok = await openConfirmModal({
+    title: "Reset Mac App Link?",
+    message: "Reset the Mac app storage link (vaniBankHome)? The extension will re-detect whether to use the Mac app or browser storage.",
+    confirmLabel: "Reset Link",
+    destructive: true,
+    trigger: $<HTMLButtonElement>("#reset-home-btn"),
+  });
+  if (!ok) return;
+  const res = await bgMutate({ type: "resetHome" }, "Could not reset the Mac app link.");
+  if (!res.ok) { toast(res.error.line); return; }
+  toast("Mac app link reset.");
+  await refresh({ reloadContacts: false });
+};
+
+function openSupportUrl(url: string): void {
+  if (typeof chrome !== "undefined" && chrome.tabs?.create) {
+    void chrome.tabs.create({ url });
+  } else {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
+
+const supportBugBtn = $("#support-bug") as HTMLButtonElement | null;
+if (supportBugBtn) {
+  supportBugBtn.onclick = () => openSupportUrl(SUPPORT_URLS.bugReport);
+}
+
+const supportGuideLink = $("#support-guide-link") as HTMLAnchorElement | null;
+if (supportGuideLink) {
+  supportGuideLink.href = SUPPORT_URLS.supportGuide;
+  supportGuideLink.onclick = (e) => {
+    e.preventDefault();
+    openSupportUrl(SUPPORT_URLS.supportGuide);
+  };
+}
+
+const supportSecurityLink = $("#support-security-link") as HTMLAnchorElement | null;
+if (supportSecurityLink) {
+  supportSecurityLink.href = SUPPORT_URLS.securityPolicy;
+  supportSecurityLink.onclick = (e) => {
+    e.preventDefault();
+    openSupportUrl(SUPPORT_URLS.securityPolicy);
+  };
+}
+
+const supportCopyDiagBtn = $("#support-copy-diag") as HTMLButtonElement | null;
+if (supportCopyDiagBtn) {
+  supportCopyDiagBtn.onclick = async () => {
+    const version = (typeof chrome !== "undefined" && chrome.runtime?.getManifest?.()?.version) || "unknown";
+    const text = formatExtensionDiagnostics({
+      version,
+      userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "unknown",
+      host,
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      flashCopied(supportCopyDiagBtn, "✓ Copied");
+      toast("Diagnostics copied.");
+    } catch {
+      toast("Could not copy diagnostics.");
+    }
+  };
+}
+
+let retryingNativeHost = false;
+async function retryNativeHostConnection(triggerBtn?: HTMLButtonElement | null): Promise<void> {
+  if (retryingNativeHost) return;
+  retryingNativeHost = true;
+  const btns = [
+    $("#native-host-retry") as HTMLButtonElement | null,
+    $("#storage-retry-connection") as HTMLButtonElement | null,
+  ].filter((b): b is HTMLButtonElement => b !== null);
+  const orig = new Map<HTMLButtonElement, string>();
+  for (const b of btns) {
+    orig.set(b, b.textContent ?? "Retry connection");
+    b.disabled = true;
+  }
+  if (triggerBtn) triggerBtn.textContent = "Checking...";
+  try {
+    await refresh({ fresh: true });
+    if (mode === "mac-app") {
+      toast("Connected to Vani Apply Mac app.");
+    } else {
+      toast("Still in browser-only mode. Open Vani Apply or check the setup guide.");
+    }
+  } catch (e) {
+    statusError(e, "Connection check failed");
+  } finally {
+    retryingNativeHost = false;
+    for (const b of btns) {
+      b.disabled = false;
+      b.textContent = orig.get(b) ?? "Retry connection";
+    }
+  }
+}
+
+const nativeHostRetryBtn = $("#native-host-retry") as HTMLButtonElement | null;
+if (nativeHostRetryBtn) {
+  nativeHostRetryBtn.onclick = () => { void retryNativeHostConnection(nativeHostRetryBtn); };
+}
+const storageRetryBtn = $("#storage-retry-connection") as HTMLButtonElement | null;
+if (storageRetryBtn) {
+  storageRetryBtn.onclick = () => { void retryNativeHostConnection(storageRetryBtn); };
+}
 
 buildBasics();
 syncBankControls();
