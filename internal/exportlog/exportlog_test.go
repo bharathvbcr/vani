@@ -70,8 +70,7 @@ func TestRecordFoldsAndPriorNamesTheLastExport(t *testing.T) {
 func TestCorruptRecordIsRefused(t *testing.T) {
 	for name, body := range map[string]string{
 		"not json":       "{",
-		"wrong version":  `{"v":2,"jobs":{},"recent":[]}`,
-		"unknown field":  `{"v":1,"jobs":{},"recent":[],"x":1}`,
+		"wrong version":  `{"v":0,"jobs":{},"recent":[]}`,
 		"two values":     `{"v":1,"jobs":{},"recent":[]}{}`,
 		"bad key":        `{"v":1,"jobs":{"nocolon":{"first":"2026-10-27T09:00:00Z","last":"2026-10-27T09:00:00Z","count":1}},"recent":[]}`,
 		"zero count":     `{"v":1,"jobs":{"gh:a:1":{"first":"2026-10-27T09:00:00Z","last":"2026-10-27T09:00:00Z","count":0}},"recent":[]}`,

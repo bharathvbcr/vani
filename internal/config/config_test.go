@@ -61,7 +61,7 @@ func TestValidateRules(t *testing.T) {
 		mut  func(*Config)
 		want string
 	}{
-		{"version", func(c *Config) { c.Version = 2 }, "version is 2"},
+		{"version", func(c *Config) { c.Version = 0 }, "version is 0"},
 		{"bad ats", func(c *Config) { c.Watchlist[0].ATS = "zz" }, "not one of gh, lv, ab, wd"},
 		{"empty token", func(c *Config) { c.Watchlist[0].Token = "  " }, "empty token"},
 		{"slash token", func(c *Config) { c.Watchlist[0].Token = "a/b" }, "must not contain"},
@@ -323,12 +323,20 @@ func TestLoadRejectsUnknownFieldAndTrailing(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(p)
-	bad := strings.Replace(string(data), `"version": 1,`, `"version": 1, "surprise": true,`, 1)
-	if err := os.WriteFile(p, []byte(bad), 0o600); err != nil {
+	withExtra := strings.Replace(string(data), `"version": 1,`, `"version": 1, "surprise": true,`, 1)
+	if err := os.WriteFile(p, []byte(withExtra), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "surprise") {
-		t.Fatalf("unknown field accepted: %v", err)
+	got, err := Load(p)
+	if err != nil {
+		t.Fatalf("unknown field rejected: %v", err)
+	}
+	if err := Save(p, got); err != nil {
+		t.Fatalf("resave with unknown field: %v", err)
+	}
+	resaved, _ := os.ReadFile(p)
+	if !strings.Contains(string(resaved), `"surprise": true`) {
+		t.Fatalf("unknown field dropped on resave: %s", resaved)
 	}
 	if err := os.WriteFile(p, append(data, []byte(`{}`)...), 0o600); err != nil {
 		t.Fatal(err)
@@ -486,7 +494,7 @@ func TestSaveAtomicAndMode(t *testing.T) {
 
 	// An invalid save must leave the existing file intact and no temp files behind.
 	bad := valid()
-	bad.Version = 9
+	bad.Version = 0
 	if err := Save(p, bad); err == nil {
 		t.Fatal("invalid save accepted")
 	}

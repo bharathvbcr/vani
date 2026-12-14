@@ -26,6 +26,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/indexutil"
+	"github.com/bharathvbcr/Vani/internal/jsoncompat"
 	"github.com/bharathvbcr/Vani/internal/lca"
 )
 
@@ -106,6 +107,8 @@ type Partial struct {
 	// SkippedRows lists the first maxSkippedRows rows dropped for a name that
 	// normalises to nothing, with their line numbers. Not stored in the index.
 	SkippedRows []SkippedRow
+	// extra preserves unknown fields on a source object from newer releases.
+	extra *jsoncompat.Extra
 }
 
 // SkippedRow is one row dropped because its name normalises to nothing.

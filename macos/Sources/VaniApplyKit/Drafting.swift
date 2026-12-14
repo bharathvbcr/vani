@@ -285,79 +285,41 @@ public enum Keychain {
     }
 
     /// Saves a model key for (service, current user), replacing any earlier one. Only the
-    /// model-key services may be written. The value goes to the Keychain only: never to a file,
+    /// model-key services may be written. The value goes to the Data Protection Keychain
+    /// via KeychainBroker (shared access group HAUHVD8M37.dev.vbcr.vani): never to a file,
     /// an argument or a log.
     public static func setModelKey(_ raw: String, service: String, account: String = NSUserName()) throws {
         guard modelKeyServices.contains(service) else { throw BankError("\(service) is not a model-key item") }
         let key = try validatedModelKey(raw)
-        let match: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        let data = Data(key.utf8)
-        var status = SecItemUpdate(match as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if status == errSecItemNotFound {
-            var add = match
-            add[kSecValueData as String] = data
-            add[kSecAttrLabel as String] = service
-            status = SecItemAdd(add as CFDictionary, nil)
+        let resp = KeychainBroker.send(KeychainBrokerRequest(op: "set", service: service, account: account, value: key))
+        guard resp.ok else {
+            throw BankError(resp.error ?? "The Keychain refused to save \(service)")
         }
-        guard status == errSecSuccess else { throw BankError("The Keychain refused to save \(service) (status \(status))") }
     }
 
     /// Removes the model key for (service, current user); removing an absent one is not an error.
     public static func removeModelKey(service: String, account: String = NSUserName()) throws {
         guard modelKeyServices.contains(service) else { throw BankError("\(service) is not a model-key item") }
-        let match: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        let status = SecItemDelete(match as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw BankError("The Keychain refused to remove \(service) (status \(status))")
+        let resp = KeychainBroker.send(KeychainBrokerRequest(op: "delete", service: service, account: account))
+        guard resp.ok else {
+            throw BankError(resp.error ?? "The Keychain refused to remove \(service)")
         }
     }
 
     /// Whether an item for (service, current user) exists, without reading its value: an
     /// attributes-only query is never an access prompt. Nil when the Keychain cannot say.
     public static func itemExists(service: String, account: String = NSUserName()) -> Bool? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnAttributes as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var out: CFTypeRef?
-        switch SecItemCopyMatching(query as CFDictionary, &out) {
-        case errSecSuccess: return true
-        case errSecItemNotFound: return false
-        default: return nil
-        }
+        let resp = KeychainBroker.send(KeychainBrokerRequest(op: "exists", service: service, account: account))
+        guard resp.ok else { return nil }
+        return resp.exists
     }
 
     /// The generic password for (service, current user), or nil when there is none.
     public static func genericPassword(service: String, account: String = NSUserName()) throws -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var out: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &out)
-        switch status {
-        case errSecSuccess:
-            guard let data = out as? Data, let s = String(data: data, encoding: .utf8) else { return nil }
-            return s.trimmingCharacters(in: .whitespacesAndNewlines)
-        case errSecItemNotFound:
-            return nil
-        default:
-            throw BankError("Keychain refused access to \(service) (status \(status))")
-        }
+        let resp = KeychainBroker.send(KeychainBrokerRequest(op: "get", service: service, account: account))
+        if resp.ok { return resp.value }
+        if resp.code == "not_found" { return nil }
+        throw BankError(resp.error ?? "Keychain refused access to \(service)")
     }
 }
 

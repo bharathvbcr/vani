@@ -1,0 +1,38 @@
+{
+  "version": 2,
+  "future_top_flag": "enabled",
+  "future_nested": {"tier": "beta", "limit": 42},
+  "watchlist": [
+    {"ats": "gh", "token": "acme"}
+  ],
+  "allowed_hosts": [
+    "boards-api.greenhouse.io",
+    "openrouter.ai"
+  ],
+  "schedule": {
+    "daily_at": "08:00",
+    "timezone": "America/New_York"
+  },
+  "decide": {
+    "openrouter_model": "liquid/d1-ultra",
+    "openrouter_key_env": "OPENROUTER_API_KEY",
+    "daily_usd": {
+      "openrouter": 2.5,
+      "llm": 10.0,
+      "future_provider": 5.0
+    },
+    "future_router": "v2"
+  },
+  "kbmatch": {
+    "backend": "openrouter",
+    "future_threshold": 0.85
+  },
+  "drop_rules": [
+    {
+      "slot": "role_fit",
+      "values": ["mismatch_domain"],
+      "min_openrouter_prob": 0.9,
+      "future_reason_code": "auto_v2"
+    }
+  ]
+}

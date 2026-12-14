@@ -27,20 +27,22 @@ public enum BankValidator {
     /// Validate a bank given as Foundation JSON objects (as JSONSerialization or Safari deliver it).
     public static func validate(_ raw: Any) throws -> Result {
         guard let r = raw as? [String: Any] else { throw BankError("bank is not an object") }
-        guard let version = r["version"], isNumber(version), (version as? NSNumber)?.doubleValue == 1 else {
-            throw BankError("bank version \(String(describing: r["version"] ?? "undefined")), want 1")
+        guard let versionInt = strictInt(r["version"]), versionInt >= 1 else {
+            throw BankError("bank version \(String(describing: r["version"] ?? "undefined")), want >= 1")
         }
         guard let answers = r["answers"] as? [String: Any] else { throw BankError("bank.answers is not an object") }
         if answers.count > Limits.maxAnswers {
             throw BankError("bank has \(answers.count) answers, max \(Limits.maxAnswers)")
         }
 
-        var bank = Bank()
+        var bank = Bank(version: versionInt)
+        bank.extra = AnyJSONValue.extractUnknown(from: r, excluding: Bank.knownKeys)
         if let s = r["settings"] as? [String: Any] {
             bank.settings.captureSelfId = isTrue(s["captureSelfId"])
             if let hosts = stringArray(s["disabledHosts"], cap: Limits.maxDisabledHosts) {
                 bank.settings.disabledHosts = hosts
             }
+            bank.settings.extra = AnyJSONValue.extractUnknown(from: s, excluding: Settings.knownKeys)
         }
 
         var dropped = 0
@@ -78,7 +80,8 @@ public enum BankValidator {
                 postingKey: (a["postingKey"] as? String).flatMap { key in
                     let trimmed = String(key.prefix(2048))
                     return trimmed.isEmpty ? nil : trimmed
-                }
+                },
+                extra: AnyJSONValue.extractUnknown(from: a, excluding: Answer.knownKeys)
             )
         }
 

@@ -92,8 +92,7 @@ func TestStoreRefusesWhatItCannotTrust(t *testing.T) {
 	for name, raw := range map[string]string{
 		"not json":       `{`,
 		"trailing":       `{"version":1,"entries":{}} {}`,
-		"unknown field":  `{"version":1,"entries":{},"extra":1}`,
-		"wrong version":  `{"version":2,"entries":{}}`,
+		"wrong version":  `{"version":0,"entries":{}}`,
 		"bad option":     `{"version":1,"entries":{"k":{"value":"perfect","model":"m","kb":"` + h64a + `","text":"` + h64b + `","at":"2026-10-20T01:00:00Z"}}}`,
 		"short hash":     `{"version":1,"entries":{"k":{"value":"core","model":"m","kb":"x","text":"` + h64b + `","at":"2026-10-20T01:00:00Z"}}}`,
 		"empty key":      `{"version":1,"entries":{"":{` + good + `}}}`,

@@ -264,6 +264,8 @@ public enum AgentConstants {
     func contacts(request: Data, reply: @escaping (Data?, String?) -> Void)
     /// The app bundle this agent runs from (AgentIdentity.bundlePath), whose `vani` it starts.
     func identity(reply: @escaping (String) -> Void)
+    /// Signed Data Protection Keychain broker operation (KeychainBrokerRequest JSON -> KeychainBrokerResponse JSON).
+    func keychainOp(request: Data, reply: @escaping (Data?, String?) -> Void)
 }
 
 /// Which copy of Vani Apply the agent belongs to. The launchd job is one per user
@@ -555,6 +557,17 @@ public struct XPCAgentClient: AgentClient {
         }
         guard let path = r["bundle"] as? String, path.hasPrefix("/"), path.utf8.count <= 4096 else { return nil }
         return path
+    }
+
+    /// Executes a Keychain broker request over XPC. Returns nil if the agent is unreachable.
+    public func keychainOp(request: Data) -> Data? {
+        let r = call(timeout: Self.timeout(for: .short)) { agent, done, box in
+            agent.keychainOp(request: request) { data, _ in
+                if let data { box.set(["data": data]) }
+                done.signal()
+            }
+        }
+        return r["data"] as? Data
     }
 
     public func start(kind: String, request: Data) -> [String: Any] {

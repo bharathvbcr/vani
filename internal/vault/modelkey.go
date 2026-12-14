@@ -65,6 +65,30 @@ func (v *Vault) ModelKey(ctx context.Context, service, account string) (string, 
 	if v.err != nil {
 		return "", v.err
 	}
+	if bin := v.broker(); bin != "" {
+		resp, err := runBroker(ctx, bin, brokerRequest{Op: "get", Service: service, Account: account})
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+				return "", fmt.Errorf("%w: %s", ErrKeychainTimeout, service)
+			}
+			return "", fmt.Errorf("%w: %s", ErrKeychainDenied, service)
+		}
+		if !resp.OK {
+			switch resp.Code {
+			case "not_found":
+				return "", fmt.Errorf("%w: %s", ErrNotFound, service)
+			case "disabled":
+				return "", fmt.Errorf("%w: disabled by VANI_NO_KEYCHAIN=1", ErrNoKeychain)
+			default:
+				return "", fmt.Errorf("%w: %s", ErrKeychainDenied, service)
+			}
+		}
+		key := strings.TrimSuffix(resp.Value, "\n")
+		if strings.ContainsAny(key, "\r\n") {
+			return "", fmt.Errorf("vault: %s holds a value with a line break", service)
+		}
+		return strings.TrimSpace(key), nil
+	}
 	out, err := v.r.Run(ctx, securityBin, "find-generic-password", "-s", service, "-a", account, "-w")
 	if err != nil {
 		var ec exitCoder

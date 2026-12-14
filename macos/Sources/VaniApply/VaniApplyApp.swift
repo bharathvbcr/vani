@@ -17,12 +17,19 @@ struct VaniApplyApp: App {
                 .environment(delegate.doctor)
                 .environment(delegate.exclusions)
                 .environment(delegate.feedback)
+                .environment(delegate.updater)
                 .frame(minWidth: 820, minHeight: 520)
                 .modifier(CaptureMainWindowOpener(delegate: delegate))
         }
         .defaultSize(width: 1180, height: 760)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") {
+                    delegate.updater.checkForUpdates()
+                }
+                .disabled(!delegate.updater.canCheckForUpdates)
+            }
         }
 
         // Resume Studio: one window per job, keyed by the posting's key. Opening a job whose window is

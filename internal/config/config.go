@@ -2,8 +2,6 @@
 package config
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +23,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/employer"
+	"github.com/bharathvbcr/Vani/internal/jsoncompat"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/adzuna"
@@ -150,6 +149,9 @@ type Config struct {
 	Semantic Semantic `json:"semantic,omitzero"`
 	// Digest sizes the digest's Top open and Explore sections.
 	Digest Digest `json:"digest,omitzero"`
+	// extra preserves unknown top-level fields written by a newer release so
+	// N -> N-1 load/save cycles remain lossless.
+	extra *jsoncompat.Extra `json:"-"`
 }
 
 // Digest sizes the digest's extra sections. A nil field reads as its default;
@@ -434,7 +436,8 @@ type Decide struct {
 	// fit signal and gate only on mismatch_domain, leaving level gating to
 	// seniority penalties. Off by default until shadow evaluation on owner
 	// would_apply labels justifies promotion.
-	UseDomainFit bool `json:"use_domain_fit,omitempty"`
+	UseDomainFit bool              `json:"use_domain_fit,omitempty"`
+	extra        *jsoncompat.Extra `json:"-"`
 }
 
 // Escalate configures decide.escalate. BelowP and MaxPerRun are pointers so an
@@ -580,8 +583,9 @@ func (l *Lappi) PromotedSlots() []string {
 
 // DailyUSD holds the per-engine daily spend caps in US dollars.
 type DailyUSD struct {
-	OpenRouter float64 `json:"openrouter"`
-	LLM        float64 `json:"llm"`
+	OpenRouter float64           `json:"openrouter"`
+	LLM        float64           `json:"llm"`
+	extra      *jsoncompat.Extra `json:"-"`
 }
 
 // LLM selects the Manvi provider and model.
@@ -627,7 +631,8 @@ type KBMatch struct {
 	// the reading, no posting or knowledge-base text), the data Lappi's relevance
 	// family trains on. Off (absent) by default; it needs --no-retrieve, since a
 	// focused question is not the question a teacher row describes.
-	RecordReadings bool `json:"record_readings,omitempty"`
+	RecordReadings bool              `json:"record_readings,omitempty"`
+	extra          *jsoncompat.Extra `json:"-"`
 }
 
 // EffectiveBackend is Backend with empty read as KBMatchLLM and the old
@@ -725,8 +730,9 @@ type DropRule struct {
 	Values []string `json:"values"`
 	// MinOpenRouterProb is the OpenRouter model's probability of the chosen
 	// value at or above which the rule drops; zero never drops on it.
-	MinOpenRouterProb float64 `json:"min_openrouter_prob"`
-	MinLappiScore     float64 `json:"min_lappi_score"`
+	MinOpenRouterProb float64           `json:"min_openrouter_prob"`
+	MinLappiScore     float64           `json:"min_lappi_score"`
+	extra             *jsoncompat.Extra `json:"-"`
 }
 
 // Paths resolves the config file and state directory from the environment.
@@ -841,17 +847,15 @@ func LoadWithDeprecations(path string) (Config, []string, error) {
 }
 
 // Parse decodes and validates config bytes. Deprecated key names are read as
-// their replacements (legacy.go).
+// their replacements (legacy.go), and unknown fields from newer releases are
+// preserved across Save/Update.
 func Parse(data []byte) (Config, error) {
 	var c Config
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&c); err != nil {
+	extra, err := jsoncompat.DecodeObject(data, &c)
+	if err != nil {
 		return Config{}, fmt.Errorf("config: decode: %w", err)
 	}
-	if _, err := dec.Token(); err != io.EOF {
-		return Config{}, errors.New("config: trailing data after JSON document")
-	}
+	c.extra = jsoncompat.NonEmpty(extra)
 	if err := c.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -902,7 +906,7 @@ func writeLocked(path string, c Config) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(c, "", "  ")
+	data, err := jsoncompat.MarshalObjectIndent(c, jsoncompat.Deref(c.extra), "", "  ")
 	if err != nil {
 		return fmt.Errorf("config: encode: %w", err)
 	}
@@ -1456,8 +1460,8 @@ func (c Config) Validate() error {
 	var errs []error
 	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
 
-	if c.Version != Version {
-		add("version is %d, want %d", c.Version, Version)
+	if c.Version < Version {
+		add("version is %d, want >= %d", c.Version, Version)
 	}
 
 	seen := map[string]bool{}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/indexutil"
+	"github.com/bharathvbcr/Vani/internal/jsoncompat"
 	"github.com/bharathvbcr/Vani/internal/lca"
 )
 
@@ -30,8 +31,10 @@ const maxIndexFileBytes = 1 << 30
 // Merge, Load and Lookup are safe for concurrent use.
 type Index struct {
 	mu      sync.RWMutex
+	version int                // preserved schema version (0 -> SchemaVersion)
 	sources map[string]Partial // keyed by source sha256
 	view    *View              // derived from sources; nil until Merge or Load sets it, read as empty
+	extra   *jsoncompat.Extra  // unknown top-level index fields preserved across Save
 }
 
 // emptyView is the view of an index with no sources.
@@ -114,7 +117,26 @@ func sortedSources(m map[string]Partial) []Partial {
 
 type fileSource struct {
 	SourceMeta
-	Names map[string]attr `json:"names"`
+	Names map[string]attr   `json:"names"`
+	extra *jsoncompat.Extra `json:"-"`
+}
+
+func (s *fileSource) UnmarshalJSON(data []byte) error {
+	type plain fileSource
+	var p plain
+	extra, err := jsoncompat.DecodeObject(data, &p)
+	if err != nil {
+		return err
+	}
+	out := fileSource(p)
+	out.extra = jsoncompat.NonEmpty(extra)
+	*s = out
+	return nil
+}
+
+func (s fileSource) MarshalJSON() ([]byte, error) {
+	type plain fileSource
+	return jsoncompat.MarshalObject(plain(s), jsoncompat.Deref(s.extra))
 }
 
 // fileDoc is the index file. Sources is kept as the bytes json.Marshal gave
@@ -131,20 +153,25 @@ type fileDoc struct {
 func (x *Index) Save(path string) error {
 	x.mu.RLock()
 	view := x.currentView()
+	ver := x.version
+	if ver < SchemaVersion {
+		ver = SchemaVersion
+	}
+	extra := jsoncompat.Deref(x.extra)
 	srcs := make([]fileSource, 0, len(x.sources))
 	for _, p := range sortedSources(x.sources) {
 		names := p.Names
 		if names == nil {
 			names = map[string]attr{}
 		}
-		srcs = append(srcs, fileSource{SourceMeta: p.Source, Names: names})
+		srcs = append(srcs, fileSource{SourceMeta: p.Source, Names: names, extra: p.extra})
 	}
 	b, err := json.Marshal(srcs)
 	if err != nil {
 		x.mu.RUnlock()
 		return fmt.Errorf("employer: encode index: %w", err)
 	}
-	data, err := json.Marshal(fileDoc{Version: SchemaVersion, Checksum: indexutil.SumHex(b), Sources: b})
+	data, err := jsoncompat.MarshalObject(fileDoc{Version: ver, Checksum: indexutil.SumHex(b), Sources: b}, extra)
 	x.mu.RUnlock()
 	if err != nil {
 		return fmt.Errorf("employer: encode index: %w", err)
@@ -208,17 +235,19 @@ func UpdateContext(ctx context.Context, path string, p Partial, waiting func(ind
 	}
 	defer release()
 	sources := map[string]Partial{}
+	ver := SchemaVersion
+	var extra *jsoncompat.Extra
 	data, err := readIndexFile(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
 		return nil, err
 	default:
-		if sources, err = decodeSources(data); err != nil {
+		if sources, ver, extra, err = decodeSources(data); err != nil {
 			return nil, err
 		}
 	}
-	x := &Index{sources: sources} // its view is set by Merge
+	x := &Index{version: ver, sources: sources, extra: extra} // its view is set by Merge
 	if err := x.Merge(p); err != nil {
 		return nil, err
 	}
@@ -229,7 +258,7 @@ func UpdateContext(ctx context.Context, path string, p Partial, waiting func(ind
 }
 
 func decodeIndex(data []byte) (*Index, error) {
-	sources, err := decodeSources(data)
+	sources, ver, extra, err := decodeSources(data)
 	if err != nil {
 		return nil, err
 	}
@@ -237,45 +266,40 @@ func decodeIndex(data []byte) (*Index, error) {
 	if err != nil {
 		return nil, fmt.Errorf("employer: corrupt index: %w", err)
 	}
-	return &Index{sources: sources, view: v}, nil
+	return &Index{version: ver, sources: sources, view: v, extra: extra}, nil
 }
 
-func decodeSources(data []byte) (map[string]Partial, error) {
+func decodeSources(data []byte) (map[string]Partial, int, *jsoncompat.Extra, error) {
 	var doc fileDoc
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("employer: corrupt index: %w", err)
+	extra, err := jsoncompat.DecodeObject(data, &doc)
+	if err != nil {
+		return nil, 0, nil, fmt.Errorf("employer: corrupt index: %w", err)
 	}
-	if dec.More() {
-		return nil, errors.New("employer: corrupt index: trailing data")
-	}
-	if doc.Version != SchemaVersion {
-		return nil, fmt.Errorf("employer: unsupported index schema version %d (want %d)", doc.Version, SchemaVersion)
+	if doc.Version < SchemaVersion {
+		return nil, 0, nil, fmt.Errorf("employer: unsupported index schema version %d (want >= %d)", doc.Version, SchemaVersion)
 	}
 	// The bytes Save hashed are the bytes on disk, so they are hashed as
 	// read. A sources block re-spaced or re-ordered by hand no longer
 	// matches, where re-encoding it used to.
 	if indexutil.SumHex(doc.Sources) != doc.Checksum {
-		return nil, errors.New("employer: corrupt index: checksum mismatch")
+		return nil, 0, nil, errors.New("employer: corrupt index: checksum mismatch")
 	}
 	var srcs []fileSource
 	sdec := json.NewDecoder(bytes.NewReader(doc.Sources))
-	sdec.DisallowUnknownFields()
 	if err := sdec.Decode(&srcs); err != nil {
-		return nil, fmt.Errorf("employer: corrupt index: %w", err)
+		return nil, 0, nil, fmt.Errorf("employer: corrupt index: %w", err)
 	}
 	doc.Sources = nil // decoded; let the bytes go
 	sources := make(map[string]Partial, len(srcs))
 	for _, s := range srcs {
-		p := Partial{Source: s.SourceMeta, Names: s.Names}
+		p := Partial{Source: s.SourceMeta, Names: s.Names, extra: s.extra}
 		if err := validatePartial(p); err != nil {
-			return nil, fmt.Errorf("employer: corrupt index: %w", err)
+			return nil, 0, nil, fmt.Errorf("employer: corrupt index: %w", err)
 		}
 		if _, dup := sources[s.SHA256]; dup {
-			return nil, fmt.Errorf("employer: corrupt index: duplicate source %s", s.SHA256)
+			return nil, 0, nil, fmt.Errorf("employer: corrupt index: duplicate source %s", s.SHA256)
 		}
 		sources[s.SHA256] = p
 	}
-	return sources, nil
+	return sources, doc.Version, jsoncompat.NonEmpty(extra), nil
 }

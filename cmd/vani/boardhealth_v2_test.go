@@ -102,12 +102,12 @@ func TestBoardHealthCorruptedV2Files(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Unsupported version 99 is ignored with a warning.
-	if err := os.WriteFile(path, []byte(`{"version":99,"boards":{}}`), 0o600); err != nil {
+	// Unsupported version 0 is ignored with a warning.
+	if err := os.WriteFile(path, []byte(`{"version":0,"boards":{}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok, warn := loadBoardHealth(path); ok || !strings.Contains(warn, "ignored") {
-		t.Fatalf("version 99: ok=%v warn=%q", ok, warn)
+		t.Fatalf("version 0: ok=%v warn=%q", ok, warn)
 	}
 
 	// Corrupted v2 fields: oversized Recent (>5), invalid enum, negative LastListed,

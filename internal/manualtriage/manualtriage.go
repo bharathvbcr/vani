@@ -48,6 +48,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/filelock"
+	"github.com/bharathvbcr/Vani/internal/jsoncompat"
 	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -118,14 +119,14 @@ type Reading struct {
 	// location are already bound by Text. Readings stored before 2026-11-11
 	// have none of them, and none is ever made up for one. They are not what
 	// makes a reading current (Text is).
-	TextSHA256 string `json:"text_sha256,omitempty"`
-	FixtureSHA string `json:"fixture_sha,omitempty"`
-	PromptHash string `json:"prompt_hash,omitempty"`
+	TextSHA256 string            `json:"text_sha256,omitempty"`
+	FixtureSHA string            `json:"fixture_sha,omitempty"`
+	PromptHash string            `json:"prompt_hash,omitempty"`
+	extra      *jsoncompat.Extra `json:"-"`
 }
 
-// event is one stored line. The provenance fields are stored under the teacher
-// store's names. A reader older than them refuses a line that carries them
-// (DisallowUnknownFields), as it refuses any line from a newer writer.
+// event is one stored line. Unknown fields written by newer releases are
+// preserved across replay and compaction for N -> N-1 compatibility.
 type event struct {
 	V          int               `json:"v"`
 	At         time.Time         `json:"at"`
@@ -138,12 +139,13 @@ type event struct {
 	TextSHA256 string            `json:"text_sha256,omitempty"`
 	FixtureSHA string            `json:"fixture_sha,omitempty"`
 	PromptHash string            `json:"prompt_hash,omitempty"`
+	extra      *jsoncompat.Extra `json:"-"`
 }
 
 // setEvent is rd's set line.
 func setEvent(rd Reading) event {
 	return event{V: Version, At: rd.At.UTC(), Key: rd.Key, Op: opSet, Slots: rd.Slots, Model: rd.Model, Text: rd.Text, Prompt: rd.Prompt,
-		TextSHA256: rd.TextSHA256, FixtureSHA: rd.FixtureSHA, PromptHash: rd.PromptHash}
+		TextSHA256: rd.TextSHA256, FixtureSHA: rd.FixtureSHA, PromptHash: rd.PromptHash, extra: rd.extra}
 }
 
 // provenance lists e's optional provenance hashes.
@@ -292,7 +294,7 @@ func CheckSlots(slots map[string]string) error {
 }
 
 func validate(e event) error {
-	if e.V != Version {
+	if e.V < Version {
 		return fmt.Errorf("%w: version %d", ErrInvalid, e.V)
 	}
 	if e.At.IsZero() {
@@ -334,7 +336,7 @@ func fold(m map[posting.Key]Reading, e event) {
 		return
 	}
 	m[e.Key] = Reading{Key: e.Key, Slots: maps.Clone(e.Slots), Model: e.Model, At: e.At, Text: e.Text, Prompt: e.Prompt,
-		TextSHA256: e.TextSHA256, FixtureSHA: e.FixtureSHA, PromptHash: e.PromptHash}
+		TextSHA256: e.TextSHA256, FixtureSHA: e.FixtureSHA, PromptHash: e.PromptHash, extra: e.extra}
 }
 
 type replayed struct {
@@ -363,10 +365,9 @@ func replay(src io.Reader) (replayed, error) {
 			return replayed{}, fmt.Errorf("manualtriage: read: %w", err)
 		}
 		var e event
-		dec := json.NewDecoder(bytes.NewReader(line))
-		dec.DisallowUnknownFields()
-		perr := dec.Decode(&e)
+		extra, perr := jsoncompat.DecodeObject(line, &e)
 		if perr == nil {
+			e.extra = jsoncompat.NonEmpty(extra)
 			perr = validate(e)
 		}
 		if perr != nil {
@@ -509,7 +510,7 @@ func writeWith(dir string, e event, needed func(replayed) bool) error {
 	if err := validate(e); err != nil {
 		return err
 	}
-	line, err := json.Marshal(e)
+	line, err := jsoncompat.MarshalObject(e, jsoncompat.Deref(e.extra))
 	if err != nil {
 		return fmt.Errorf("manualtriage: marshal: %w", err)
 	}
@@ -625,7 +626,8 @@ func compact(path string, m map[posting.Key]Reading) (int64, error) {
 	for _, k := range keys {
 		rd := m[k]
 		rd.Key = k
-		line, err := json.Marshal(setEvent(rd))
+		ev := setEvent(rd)
+		line, err := jsoncompat.MarshalObject(ev, jsoncompat.Deref(ev.extra))
 		if err != nil {
 			return 0, fmt.Errorf("manualtriage: compact: %w", err)
 		}

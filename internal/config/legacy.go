@@ -1,13 +1,13 @@
 package config
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
+
+	"github.com/bharathvbcr/Vani/internal/jsoncompat"
 )
 
 // The OpenRouter decision model was configured under "jev" names until
@@ -86,19 +86,15 @@ func checkBackendName(n string) error {
 	return nil
 }
 
-// strictDecode decodes one JSON value refusing unknown fields. A custom
-// UnmarshalJSON does not inherit the outer decoder's DisallowUnknownFields,
-// so each one below uses this to stay as strict as Parse.
-func strictDecode(data []byte, v any) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return err
+// compatDecode decodes one JSON object, rejecting trailing data while
+// preserving unknown fields (excluding legacy alias ignoreKeys) for N -> N-1
+// compatibility.
+func compatDecode(data []byte, v any, ignoreKeys ...string) (*jsoncompat.Extra, error) {
+	extra, err := jsoncompat.DecodeObject(data, v, ignoreKeys...)
+	if err != nil {
+		return nil, err
 	}
-	if _, err := dec.Token(); err != io.EOF {
-		return errors.New("trailing data after JSON value")
-	}
-	return nil
+	return jsoncompat.NonEmpty(extra), nil
 }
 
 // pick returns the value set under the new key or, failing that, the old one.
@@ -119,8 +115,12 @@ func pick[T comparable](newKey, oldKey string, newV, oldV *T) (T, error) {
 	return zero, nil
 }
 
-// UnmarshalJSON reads Decide, accepting the old jev_* keys and shadow "jev".
+// UnmarshalJSON reads Decide, accepting the old jev_* keys and shadow "jev"
+// while preserving unknown fields from newer releases.
 func (d *Decide) UnmarshalJSON(data []byte) error {
+	if jsoncompat.IsNull(data) {
+		return nil
+	}
 	type plain Decide // no methods, so no recursion
 	var w struct {
 		plain
@@ -129,11 +129,12 @@ func (d *Decide) UnmarshalJSON(data []byte) error {
 		OldModel  *string `json:"jev_model"`
 		OldKeyEnv *string `json:"jev_key_env"`
 	}
-	if err := strictDecode(data, &w); err != nil {
+	extra, err := compatDecode(data, &w, legacyModelKey, legacyKeyEnvKey)
+	if err != nil {
 		return err
 	}
 	out := Decide(w.plain)
-	var err error
+	out.extra = extra
 	if out.OpenRouterModel, err = pick("decide.openrouter_model", "decide."+legacyModelKey, w.Model, w.OldModel); err != nil {
 		return err
 	}
@@ -147,56 +148,97 @@ func (d *Decide) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// UnmarshalJSON reads KBMatch, accepting the old backend "jev".
+// MarshalJSON encodes Decide while preserving any unknown fields read from disk.
+func (d Decide) MarshalJSON() ([]byte, error) {
+	type plain Decide
+	return jsoncompat.MarshalObject(plain(d), jsoncompat.Deref(d.extra))
+}
+
+// UnmarshalJSON reads KBMatch, accepting the old backend "jev" while preserving
+// unknown fields from newer releases.
 func (k *KBMatch) UnmarshalJSON(data []byte) error {
+	if jsoncompat.IsNull(data) {
+		return nil
+	}
 	type plain KBMatch
 	var w plain
-	if err := strictDecode(data, &w); err != nil {
+	extra, err := compatDecode(data, &w)
+	if err != nil {
 		return err
 	}
 	if w.Backend == legacyKBMatchBackend {
 		w.Backend = KBMatchOpenRouter
 	}
-	*k = KBMatch(w)
+	out := KBMatch(w)
+	out.extra = extra
+	*k = out
 	return nil
 }
 
-// UnmarshalJSON reads DailyUSD, accepting the old "jev" cap.
+// MarshalJSON encodes KBMatch while preserving any unknown fields read from disk.
+func (k KBMatch) MarshalJSON() ([]byte, error) {
+	type plain KBMatch
+	return jsoncompat.MarshalObject(plain(k), jsoncompat.Deref(k.extra))
+}
+
+// UnmarshalJSON reads DailyUSD, accepting the old "jev" cap while preserving
+// unknown fields from newer releases.
 func (u *DailyUSD) UnmarshalJSON(data []byte) error {
+	if jsoncompat.IsNull(data) {
+		return nil
+	}
 	var w struct {
 		OpenRouter    *float64 `json:"openrouter"`
 		OldOpenRouter *float64 `json:"jev"`
 		LLM           float64  `json:"llm"`
 	}
-	if err := strictDecode(data, &w); err != nil {
+	extra, err := compatDecode(data, &w, legacyDailyKey)
+	if err != nil {
 		return err
 	}
 	v, err := pick("decide.daily_usd.openrouter", "decide.daily_usd."+legacyDailyKey, w.OpenRouter, w.OldOpenRouter)
 	if err != nil {
 		return err
 	}
-	*u = DailyUSD{OpenRouter: v, LLM: w.LLM}
+	*u = DailyUSD{OpenRouter: v, LLM: w.LLM, extra: extra}
 	return nil
 }
 
-// UnmarshalJSON reads DropRule, accepting the old min_jev_prob.
+// MarshalJSON encodes DailyUSD while preserving any unknown fields read from disk.
+func (u DailyUSD) MarshalJSON() ([]byte, error) {
+	type plain DailyUSD
+	return jsoncompat.MarshalObject(plain(u), jsoncompat.Deref(u.extra))
+}
+
+// UnmarshalJSON reads DropRule, accepting the old min_jev_prob while preserving
+// unknown fields from newer releases.
 func (r *DropRule) UnmarshalJSON(data []byte) error {
+	if jsoncompat.IsNull(data) {
+		return nil
+	}
 	type plain DropRule
 	var w struct {
 		plain
 		MinProb    *float64 `json:"min_openrouter_prob"`
 		OldMinProb *float64 `json:"min_jev_prob"`
 	}
-	if err := strictDecode(data, &w); err != nil {
+	extra, err := compatDecode(data, &w, legacyMinProbKey)
+	if err != nil {
 		return err
 	}
 	out := DropRule(w.plain)
-	var err error
+	out.extra = extra
 	if out.MinOpenRouterProb, err = pick("drop_rules[].min_openrouter_prob", "drop_rules[]."+legacyMinProbKey, w.MinProb, w.OldMinProb); err != nil {
 		return fmt.Errorf("drop rule for slot %q: %w", out.Slot, err)
 	}
 	*r = out
 	return nil
+}
+
+// MarshalJSON encodes DropRule while preserving any unknown fields read from disk.
+func (r DropRule) MarshalJSON() ([]byte, error) {
+	type plain DropRule
+	return jsoncompat.MarshalObject(plain(r), jsoncompat.Deref(r.extra))
 }
 
 // Deprecations lists, in file order of sections, the old key names a config

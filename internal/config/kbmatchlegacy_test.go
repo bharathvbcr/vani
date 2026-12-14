@@ -21,8 +21,11 @@ func TestKBMatchBackendJevIsOpenRouter(t *testing.T) {
 			t.Fatalf("%q: %+v %v", b, k, err)
 		}
 	}
-	if err := json.Unmarshal([]byte(`{"backend": "jev", "extra": 1}`), &k); err == nil {
-		t.Fatal("an unknown kbmatch key was accepted")
+	if err := json.Unmarshal([]byte(`{"backend": "jev", "extra": 1}`), &k); err != nil {
+		t.Fatalf("unknown kbmatch key rejected: %v", err)
+	}
+	if re, err := json.Marshal(k); err != nil || !strings.Contains(string(re), `"extra":1`) {
+		t.Fatalf("unknown kbmatch key not preserved: %s %v", re, err)
 	}
 	if err := json.Unmarshal([]byte(`{"backend": "JEV"}`), &k); err != nil || k.Backend != "JEV" {
 		t.Fatalf("only the exact old name is renamed: %+v %v", k, err)

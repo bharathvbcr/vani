@@ -56,16 +56,32 @@ func (execRunner) Run(ctx context.Context, name string, args ...string) ([]byte,
 
 // Vault reads and writes allowlisted profile values.
 type Vault struct {
-	r   Runner
-	err error // set when the platform has no Keychain: every call returns it
+	r         Runner
+	err       error // set when the platform has no Keychain: every call returns it
+	useBroker bool  // true for New() so signed vani-apply-agent broker is preferred
+	brokerBin string
 }
 
-// New returns a Vault backed by /usr/bin/security. Off macOS every call fails
+// New returns a Vault backed by the signed vani-apply-agent Keychain broker
+// when available, falling back to /usr/bin/security. Off macOS every call fails
 // with ErrNoKeychain instead of running a security(1) that is not there.
-func New() *Vault { return &Vault{r: execRunner{}, err: platformErr()} }
+func New() *Vault { return &Vault{r: execRunner{}, err: platformErr(), useBroker: true} }
 
 // NewWithRunner returns a Vault using r (for tests).
 func NewWithRunner(r Runner) *Vault { return &Vault{r: r} }
+
+// NewWithBroker returns a Vault talking directly to the given broker binary (for tests).
+func NewWithBroker(bin string) *Vault { return &Vault{brokerBin: bin} }
+
+func (v *Vault) broker() string {
+	if v.brokerBin != "" {
+		return v.brokerBin
+	}
+	if v.useBroker {
+		return locateBroker()
+	}
+	return ""
+}
 
 // noKeychain is ErrNoKeychain naming the platform it was refused on.
 func noKeychain(goos string) error {
@@ -97,6 +113,23 @@ func (v *Vault) Get(ctx context.Context, key string) (string, error) {
 	if v.err != nil {
 		return "", v.err
 	}
+	if bin := v.broker(); bin != "" {
+		resp, err := runBroker(ctx, bin, brokerRequest{Op: "get", Service: service, Account: key})
+		if err != nil {
+			return "", failure("read", key, err)
+		}
+		if resp.OK {
+			return strings.TrimSuffix(resp.Value, "\n"), nil
+		}
+		switch resp.Code {
+		case "not_found":
+			return "", fmt.Errorf("%w: %s", ErrNotFound, key)
+		case "disabled":
+			return "", fmt.Errorf("%w: disabled by VANI_NO_KEYCHAIN=1", ErrNoKeychain)
+		default:
+			return "", fmt.Errorf("vault: read %s failed", key)
+		}
+	}
 	out, err := v.r.Run(ctx, securityBin, "find-generic-password", "-s", service, "-a", key, "-w")
 	if err != nil {
 		var ec exitCoder
@@ -125,6 +158,19 @@ func (v *Vault) Set(ctx context.Context, key, value string) error {
 	}
 	if v.err != nil {
 		return v.err
+	}
+	if bin := v.broker(); bin != "" {
+		resp, err := runBroker(ctx, bin, brokerRequest{Op: "set", Service: service, Account: key, Value: value})
+		if err != nil {
+			return failure("write", key, err)
+		}
+		if resp.OK {
+			return nil
+		}
+		if resp.Code == "disabled" {
+			return fmt.Errorf("%w: disabled by VANI_NO_KEYCHAIN=1", ErrNoKeychain)
+		}
+		return fmt.Errorf("vault: write %s failed", key)
 	}
 	if _, err := v.r.Run(ctx, securityBin, "add-generic-password", "-U", "-s", service, "-a", key, "-w", value); err != nil {
 		return failure("write", key, err)

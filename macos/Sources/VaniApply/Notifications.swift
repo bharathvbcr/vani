@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     let doctor: DoctorModel
     let exclusions: ExclusionsEditor
     let feedback: FeedbackCoordinator
+    let updater: SparkleUpdater
     private var pollTask: Task<Void, Never>?
 
     override init() {
@@ -26,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         let feedback = FeedbackCoordinator()
         self.feedback = feedback
+        self.updater = SparkleUpdater(enabled: launch.mode == .register && Bundle.main.bundleIdentifier != nil)
         let model = AppModel(autoRegisterAgent: launch.mode == .register)
         model.feedback = feedback
         self.model = model

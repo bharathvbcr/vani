@@ -137,18 +137,26 @@ func TestOldAndNewKeysMustAgree(t *testing.T) {
 	}
 }
 
-// The decoders that read old names must stay as strict as Parse: an unknown
-// key anywhere under them is still an error.
-func TestLegacyDecodersRejectUnknownFields(t *testing.T) {
+// The decoders that read old names preserve unknown fields from newer releases
+// across a Parse/Marshal round-trip while still enforcing validation rules.
+func TestLegacyDecodersPreserveUnknownFields(t *testing.T) {
 	for name, edit := range map[string][2]string{
-		"decide":    {`"shadow": "jev"`, `"shadow": "jev", "jev_modle": "x"`},
-		"daily_usd": {`{"jev": 0.5, "llm": 10}`, `{"jev": 0.5, "llm": 10, "lappi": 1}`},
-		"drop rule": {`"min_jev_prob": 0.9,`, `"min_jev_prob": 0.9, "min_jev_porb": 0.9,`},
-		"lappi":     {`"shadow": "jev"`, `"shadow": "jev", "lappi": {"socket": "/tmp/s", "primray": true}`},
+		"decide":    {`"shadow": "jev"`, `"shadow": "jev", "future_decide_flag": "x"`},
+		"daily_usd": {`{"jev": 0.5, "llm": 10}`, `{"jev": 0.5, "llm": 10, "future_cap": 1}`},
+		"drop rule": {`"min_jev_prob": 0.9,`, `"min_jev_prob": 0.9, "future_rule_opt": 0.9,`},
 	} {
-		_, err := Parse([]byte(strings.Replace(legacyConfig, edit[0], edit[1], 1)))
-		if err == nil || !strings.Contains(err.Error(), "unknown field") {
-			t.Errorf("%s: err %v, want unknown field", name, err)
+		c, err := Parse([]byte(strings.Replace(legacyConfig, edit[0], edit[1], 1)))
+		if err != nil {
+			t.Errorf("%s: Parse rejected unknown field: %v", name, err)
+			continue
+		}
+		out, err := json.Marshal(c)
+		if err != nil {
+			t.Errorf("%s: Marshal: %v", name, err)
+			continue
+		}
+		if !strings.Contains(string(out), `"future_`) {
+			t.Errorf("%s: unknown field dropped on re-encode: %s", name, out)
 		}
 	}
 }

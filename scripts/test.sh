@@ -4,7 +4,7 @@
 # scripts/bootstrap.sh, on Linux and macOS; the Swift suite needs the owner's signing identity, so swift,
 # bun and types run here, on this Mac.
 #
-#   scripts/test.sh [--suite go,swift,bun,types,specs] [--bg] [--ui] [--strict] [--fresh] [--race] [--keep N]
+#   scripts/test.sh [--suite go,swift,bun,types,specs,compat] [--bg] [--ui] [--strict] [--fresh] [--race] [--keep N]
 #   scripts/test.sh status          # summary of the newest run (works while it is still going)
 #
 # Suites run concurrently, each logging to <run>/<suite>.log; the summary prints one line per suite:
@@ -47,7 +47,7 @@ skip_capable_classes() {
   done | grep -Ev "^($WINDOW_TESTS)\$" | sort -u | paste -sd'|' -
 }
 
-SUITES="go,swift,bun,types,specs"
+SUITES="go,swift,bun,types,specs,compat"
 BG=0
 STRICT=0
 RACE=0
@@ -71,18 +71,18 @@ while [ $# -gt 0 ]; do
     --ui) UI=1 ;;
     --keep) shift; [ $# -gt 0 ] || die "--keep needs a number"; KEEP="$1" ;;
     --run-dir) shift; RUN_DIR="$1" ;;   # internal: the detached child of --bg
-    *) die "unknown argument $1 (usage: scripts/test.sh [status] [--suite go,swift,bun,types,specs] [--bg] [--ui] [--strict] [--fresh] [--race] [--keep N])" ;;
+    *) die "unknown argument $1 (usage: scripts/test.sh [status] [--suite go,swift,bun,types,specs,compat] [--bg] [--ui] [--strict] [--fresh] [--race] [--keep N])" ;;
   esac
   shift
 done
 case "$KEEP" in ''|*[!0-9]*) die "--keep needs a number" ;; esac
 for s in ${SUITES//,/ }; do
-  case "$s" in go|swift|bun|types|specs) ;; *) die "unknown suite '$s' (go, swift, bun, types, specs)" ;; esac
+  case "$s" in go|swift|bun|types|specs|compat) ;; *) die "unknown suite '$s' (go, swift, bun, types, specs, compat)" ;; esac
 done
 
 summary() { # print <run>/<suite>.result lines in a fixed order
   local d="$1" s
-  for s in go swift bun types specs; do
+  for s in go swift bun types specs compat; do
     [ -f "$d/$s.result" ] && printf '%-6s %s\n' "$s" "$(cat "$d/$s.result")"
   done
 }
@@ -289,6 +289,23 @@ run_go() {
     finish go "pass ($(grep -c '^ok' "$log") packages + cmd/vani: $total tests in $GO_SHARDS shards)" 0 "$t0"
   else
     finish go "FAIL (other packages rc=$rc_others, cmd/vani rc=$rc_cmd, nested modules rc=$rc_nested, windows vet rc=$rc_winvet; see go.log, go-cmd-*.log)" 1 "$t0"
+  fi
+}
+
+run_compat() {
+  local t0 log="$RUN_DIR/compat.log"; t0=$(now)
+  local flags=(-timeout 5m)
+  [ "$FRESH" = 1 ] && flags+=(-count=1)
+  local rc_go=0 rc_bh=0 rc_swift=0
+  go -C "$ROOT" test -v "${flags[@]}" ./internal/compat > "$log" 2>&1 || rc_go=1
+  go -C "$ROOT" test -v "${flags[@]}" -run '^TestBoardHealthSchemaCompat$' ./cmd/vani >> "$log" 2>&1 || rc_bh=1
+  if [ "$(uname -s)" = "Darwin" ] && command -v swift >/dev/null 2>&1; then
+    swift test --package-path "$ROOT/macos" --filter SchemaCompatTests >> "$log" 2>&1 || rc_swift=1
+  fi
+  if [ "$rc_go" -eq 0 ] && [ "$rc_bh" -eq 0 ] && [ "$rc_swift" -eq 0 ]; then
+    finish compat "pass (N/N-1 schema compatibility fixtures)" 0 "$t0"
+  else
+    finish compat "FAIL (internal/compat rc=$rc_go, boardhealth rc=$rc_bh, swift rc=$rc_swift; see compat.log)" 1 "$t0"
   fi
 }
 

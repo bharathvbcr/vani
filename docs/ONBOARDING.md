@@ -61,12 +61,13 @@ What `vani init` writes (`config.Default()`, mode `0600`):
 - `schedule`: `08:30` `America/Los_Angeles`
 - `watchlist`: empty; `llm` and `devprism`: present with empty values (off); `kb`, `semantic`: absent
 
-Provide your OpenRouter API key via login Keychain (recommended on macOS) or env var for a shell test:
+Provide your OpenRouter API key via Vani Apply's Settings (recommended on macOS — stored in the Data Protection Keychain under shared access group `HAUHVD8M37.dev.vbcr.vani` via `vani-apply-agent`, so credentials persist across Sparkle updates without per-binary `-T` ACL re-prompts) or an env var for a shell test:
 
 ```bash
-# Option A: macOS login Keychain (bound to your built binary)
-security add-generic-password -U -a "$USER" -s openrouter-api-key \
-  -T /abs/path/to/Vani/build/vani -w
+# Option A: Vani Apply.app Settings -> Model Keys (Data Protection Keychain broker)
+# Legacy login Keychain items are automatically migrated on first read.
+# For standalone development builds without the app bundle:
+security add-generic-password -U -a "$USER" -s openrouter-api-key -w
 
 # Option B: Agent or CI shell (never read Keychain)
 export VANI_NO_KEYCHAIN=1 OPENROUTER_API_KEY=...

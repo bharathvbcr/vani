@@ -85,6 +85,30 @@ import Foundation
 public enum NativeProtocol {
     public static let version = 1
 
+    /// Advertised host capabilities returned in `ping` replies so extensions
+    /// running a different version (e.g., Chrome Web Store vs Sparkle app) can
+    /// negotiate features cleanly without breaking.
+    public static let capabilities: [String] = [
+        "chunkedGet",
+        "patch",
+        "fillReport",
+        "jobStart",
+        "jobFind",
+        "jobMark",
+        "jobsIngest",
+        "resume",
+        "similar",
+        "contacts",
+        "keychainBroker",
+    ]
+
+    /// The running Mac app / host version (`CFBundleShortVersionString`), or "0.0.0" when unbundled.
+    public static func appVersion(bundle: Bundle = .main) -> String {
+        (bundle.infoDictionary?["CFBundleShortVersionString"] as? String)
+            ?? (bundle.infoDictionary?["CFBundleVersion"] as? String)
+            ?? "0.0.0"
+    }
+
     public static func handle(_ request: Any, store: BankStore, source: Source, drafter: DraftRunner? = nil,
                               agent: AgentClient? = nil, jobs: JobsBackend? = nil,
                               openResume: (@Sendable (URL) -> Bool)? = nil,
@@ -106,7 +130,13 @@ public enum NativeProtocol {
         }
         switch op {
         case "ping":
-            return ["ok": true, "protocol": version, "rev": try store.read().rev]
+            return [
+                "ok": true,
+                "protocol": version,
+                "rev": try store.read().rev,
+                "appVersion": appVersion(),
+                "capabilities": capabilities,
+            ]
         case "get":
             let snap = try store.read()
             let rawData = try snap.bank.encoded()

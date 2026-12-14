@@ -21,6 +21,7 @@ struct SettingsView: View {
     @State private var notesBusy = false
     @Environment(ExclusionsEditor.self) private var exclusions
     @Environment(FeedbackCoordinator.self) private var feedback: FeedbackCoordinator?
+    @Environment(SparkleUpdater.self) private var updater: SparkleUpdater?
 
     private var editedDraftSettings: DraftSettings {
         DraftSettings(vaniConfig: draftConfig, vaniStateDir: draftState, anthropicAccount: draftAccount,
@@ -199,6 +200,23 @@ struct SettingsView: View {
                     Button("Open Login Items") { model.openLoginItems() }
                 }
                 Text("Suggest in the browser panel sends the page's new free-text questions (labels only) to the decision model, then has Claude draft the ones it reads as essays, using the config above. Visa, consent and self-identification questions never reach a model. Safari can only reach Vani through this agent.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Updates & Rollback") {
+                LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev")
+                HStack {
+                    Button("Check for Updates…") {
+                        updater?.checkForUpdates()
+                    }
+                    .disabled(!(updater?.canCheckForUpdates ?? false))
+                    Spacer()
+                    Button("Prepare for Downgrade") {
+                        Task { await model.prepareForDowngrade() }
+                    }
+                    .disabled(model.downgradeBusy || model.agentLeftAlone)
+                }
+                Text("Updates install signed releases automatically and re-register background agents on relaunch. Before manually replacing Vani Apply.app with an older version, use Prepare for Downgrade to unregister both background agents cleanly.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 

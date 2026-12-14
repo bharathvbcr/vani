@@ -564,20 +564,20 @@ func TestDamageDetection(t *testing.T) {
 			t.Fatalf("Get = %v", err)
 		}
 	})
-	t.Run("unknown schema", func(t *testing.T) {
+	t.Run("invalid schema", func(t *testing.T) {
 		s, f := setup(t)
 		b, _ := os.ReadFile(filepath.Join(f, "v1.json"))
-		os.WriteFile(filepath.Join(f, "v1.json"), bytes.Replace(b, []byte(`"schema":2`), []byte(`"schema":3`), 1), 0o600)
+		os.WriteFile(filepath.Join(f, "v1.json"), bytes.Replace(b, []byte(`"schema":2`), []byte(`"schema":0`), 1), 0o600)
 		if _, _, err := s.Get("k", 1); !errors.Is(err, ErrSchema) || errors.Is(err, ErrDamaged) {
 			t.Fatalf("Get = %v, want ErrSchema", err)
 		}
 	})
-	t.Run("unknown field", func(t *testing.T) {
+	t.Run("unknown field accepted", func(t *testing.T) {
 		s, f := setup(t)
 		b, _ := os.ReadFile(filepath.Join(f, "v1.json"))
 		os.WriteFile(filepath.Join(f, "v1.json"), bytes.Replace(b, []byte(`{"schema":2,`), []byte(`{"schema":2,"header":"x",`), 1), 0o600)
-		if _, _, err := s.Get("k", 1); !errors.Is(err, ErrDamaged) {
-			t.Fatalf("Get = %v", err)
+		if _, _, err := s.Get("k", 1); err != nil {
+			t.Fatalf("Get with unknown field = %v", err)
 		}
 	})
 	t.Run("not json", func(t *testing.T) {

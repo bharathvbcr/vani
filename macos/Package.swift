@@ -16,9 +16,21 @@ let package = Package(
         .executable(name: "vani-fm", targets: ["vani-fm"]),
         .executable(name: "VaniApplyExtension", targets: ["VaniApplyExtension"]),
     ],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.4"),
+    ],
     targets: [
         .target(name: "VaniApplyKit"),
-        .executableTarget(name: "VaniApply", dependencies: ["VaniApplyKit"]),
+        .executableTarget(
+            name: "VaniApply",
+            dependencies: [
+                "VaniApplyKit",
+                .product(name: "Sparkle", package: "Sparkle"),
+            ],
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]),
+            ]
+        ),
         .executableTarget(name: "vani-apply-host", dependencies: ["VaniApplyKit"]),
         // The login-item agent both browsers reach over XPC for `vani` jobs.
         .executableTarget(name: "vani-apply-agent", dependencies: ["VaniApplyKit"]),

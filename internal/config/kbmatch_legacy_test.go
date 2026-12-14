@@ -86,14 +86,12 @@ func TestKBMatchLegacyValueInGo(t *testing.T) {
 
 func TestKBMatchSectionStaysStrict(t *testing.T) {
 	for name, section := range map[string]string{
-		"unknown key":     `{"backend": "jev", "extra": 1}`,
-		"upper case":      `{"backend": "JEV"}`,
-		"padded":          `{"backend": " jev"}`,
-		"other model":     `{"backend": "jev-1.13"}`,
-		"not an object":   `"jev"`,
-		"backend number":  `{"backend": 1}`,
-		"jev with model":  `{"backend": "jev", "model": "claude-haiku-5-5"}`,
-		"empty and extra": `{"": "jev"}`,
+		"upper case":     `{"backend": "JEV"}`,
+		"padded":         `{"backend": " jev"}`,
+		"other model":    `{"backend": "jev-1.13"}`,
+		"not an object":  `"jev"`,
+		"backend number": `{"backend": 1}`,
+		"jev with model": `{"backend": "jev", "model": "claude-haiku-5-5"}`,
 	} {
 		if _, err := Parse([]byte(withKBMatch(section))); err == nil {
 			t.Errorf("%s: kbmatch %s was accepted", name, section)

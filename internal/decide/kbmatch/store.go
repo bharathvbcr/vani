@@ -1,9 +1,7 @@
 package kbmatch
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +15,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/filelock"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
+	"github.com/bharathvbcr/Vani/internal/jsoncompat"
 )
 
 const (
@@ -59,8 +58,27 @@ type Entry struct {
 	// before 2026-10-20 say "jev" for openrouter) and Mode what the
 	// question carried: "full" digest or "focused" (compact digest plus lines an
 	// embedding model picked). Both are audit; neither invalidates the answer.
-	Backend string `json:"backend,omitempty"`
-	Mode    string `json:"mode,omitempty"`
+	Backend string            `json:"backend,omitempty"`
+	Mode    string            `json:"mode,omitempty"`
+	extra   *jsoncompat.Extra `json:"-"`
+}
+
+func (e *Entry) UnmarshalJSON(data []byte) error {
+	type plain Entry
+	var p plain
+	extra, err := jsoncompat.DecodeObject(data, &p)
+	if err != nil {
+		return err
+	}
+	out := Entry(p)
+	out.extra = jsoncompat.NonEmpty(extra)
+	*e = out
+	return nil
+}
+
+func (e Entry) MarshalJSON() ([]byte, error) {
+	type plain Entry
+	return jsoncompat.MarshalObject(plain(e), jsoncompat.Deref(e.extra))
 }
 
 // The modes an Entry may record.
@@ -70,8 +88,9 @@ const (
 )
 
 type storeFile struct {
-	Version int              `json:"version"`
-	Entries map[string]Entry `json:"entries"`
+	Version int               `json:"version"`
+	Entries map[string]Entry  `json:"entries"`
+	extra   *jsoncompat.Extra `json:"-"`
 }
 
 // Store holds the answers.
@@ -111,16 +130,13 @@ func OpenStore(path string) (*Store, error) {
 		return nil, fmt.Errorf("%w: larger than %d bytes", ErrCorrupt, maxFileBytes)
 	}
 	var sf storeFile
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&sf); err != nil {
+	extra, err := jsoncompat.DecodeObject(raw, &sf)
+	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCorrupt, err)
 	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%w: trailing data", ErrCorrupt)
-	}
-	if sf.Version != StoreVersion {
-		return nil, fmt.Errorf("%w: version %d, want %d", ErrCorrupt, sf.Version, StoreVersion)
+	sf.extra = jsoncompat.NonEmpty(extra)
+	if sf.Version < StoreVersion {
+		return nil, fmt.Errorf("%w: version %d, want >= %d", ErrCorrupt, sf.Version, StoreVersion)
 	}
 	if len(sf.Entries) > MaxEntries {
 		return nil, fmt.Errorf("%w: %d entries, max %d", ErrCorrupt, len(sf.Entries), MaxEntries)
@@ -230,7 +246,7 @@ func (s *Store) evictOldestExcept(n int, keep string) {
 // encode is the exact bytes of the saved file, trailing newline included: the
 // size Save checks and the size OpenStore reads back are this one length.
 func (s *Store) encode() ([]byte, error) {
-	raw, err := json.MarshalIndent(s.f, "", " ")
+	raw, err := jsoncompat.MarshalObjectIndent(s.f, jsoncompat.Deref(s.f.extra), "", " ")
 	if err != nil {
 		return nil, fmt.Errorf("kbmatch: %w", err)
 	}

@@ -36,9 +36,12 @@ STAGE="$(mktemp -d "$OUT/.stage.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 APP="$STAGE/Vani Apply.app"
 APPEX="$APP/Contents/PlugIns/Vani Apply Extension.appex"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources" "$APPEX/Contents/MacOS" "$APPEX/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Frameworks" "$APP/Contents/Resources" "$APPEX/Contents/MacOS" "$APPEX/Contents/Resources"
 
 cp "$MACOS/Support/App-Info.plist" "$APP/Contents/Info.plist"
+if [ -n "${VANI_SPARKLE_PUBLIC_ED_KEY:-}" ]; then
+  /usr/libexec/PlistBuddy -c "Set :SUPublicEDKey $VANI_SPARKLE_PUBLIC_ED_KEY" "$APP/Contents/Info.plist"
+fi
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 cp "$MACOS/Support/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$BIN/VaniApply" "$APP/Contents/MacOS/VaniApply"
@@ -93,7 +96,34 @@ cp -R "$VANI/extension/dist-safari/." "$APPEX/Contents/Resources/"
 # The unpacked Chrome extension, for "Load unpacked" (Browsers > Show Extension Folder).
 cp -R "$VANI/extension/dist-chrome" "$APP/Contents/Resources/chrome-extension"
 
-sign() { codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$@"; }
+# Embed Sparkle.framework (from SwiftPM build products or xcframework artifact).
+SPARKLE_SRC=""
+if [ -d "$BIN/Sparkle.framework" ]; then
+  SPARKLE_SRC="$BIN/Sparkle.framework"
+elif [ -d "$MACOS/.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework" ]; then
+  SPARKLE_SRC="$MACOS/.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
+fi
+if [ -n "$SPARKLE_SRC" ]; then
+  ditto "$SPARKLE_SRC" "$APP/Contents/Frameworks/Sparkle.framework"
+fi
+
+# Developer ID builds require secure timestamps for Apple notarization; local Apple Development builds stay offline.
+SIGN_TS="--timestamp=none"
+case "$IDENTITY" in
+  *"Developer ID"*) SIGN_TS="--timestamp" ;;
+esac
+[ "${VANI_SIGN_TIMESTAMP:-0}" = "1" ] && SIGN_TS="--timestamp"
+sign() { codesign --force --options runtime "$SIGN_TS" --sign "$IDENTITY" "$@"; }
+
+if [ -d "$APP/Contents/Frameworks/Sparkle.framework" ]; then
+  SPK="$APP/Contents/Frameworks/Sparkle.framework"
+  for xpc in "$SPK/Versions/B/XPCServices/"*.xpc; do
+    [ -d "$xpc" ] && sign "$xpc"
+  done
+  [ -f "$SPK/Versions/B/Autoupdate" ] && sign "$SPK/Versions/B/Autoupdate"
+  [ -d "$SPK/Versions/B/Updater.app" ] && sign "$SPK/Versions/B/Updater.app"
+  sign "$SPK"
+fi
 sign --entitlements "$MACOS/Support/Extension.entitlements" "$APPEX"
 sign --entitlements "$MACOS/Support/Group.entitlements" --identifier dev.vbcr.vani.apply.host "$APP/Contents/Helpers/vani-apply-host"
 sign --entitlements "$MACOS/Support/Group.entitlements" --identifier dev.vbcr.vani.apply.agent "$APP/Contents/Helpers/vani-apply-agent"

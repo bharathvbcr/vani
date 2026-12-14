@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/jsoncompat"
 )
 
 const (
@@ -59,8 +61,9 @@ type Meta struct {
 	Bullets   []BulletRef     `json:"bullets"`             // every bullet on the page, page order
 	FitLines  map[string]int  `json:"fit_lines,omitempty"` // bullet id -> rendered lines (from rkb fit report)
 	Prints    Fingerprints    `json:"fingerprints"`
-	PDFSHA256 string          `json:"pdf_sha256,omitempty"` // "" when there is no PDF (render without fit)
-	Created   time.Time       `json:"created"`
+	PDFSHA256 string            `json:"pdf_sha256,omitempty"` // "" when there is no PDF (render without fit)
+	Created   time.Time         `json:"created"`
+	extra     *jsoncompat.Extra `json:"-"`
 }
 
 // Cost is what a build's model turns cost.
@@ -100,9 +103,22 @@ type Fingerprints struct {
 // after a model turn): the money is spent and no version records it, so it is
 // appended to the job's attempts.jsonl.
 type Attempt struct {
-	Created time.Time `json:"created"`
-	Cost    Cost      `json:"cost"`
-	Code    string    `json:"code"` // the build's error code, e.g. "canceled"
+	Created time.Time         `json:"created"`
+	Cost    Cost              `json:"cost"`
+	Code    string            `json:"code"` // the build's error code, e.g. "canceled"
+	extra   *jsoncompat.Extra `json:"-"`
+}
+
+// MarshalJSON encodes Meta while preserving any unknown fields read from disk.
+func (m Meta) MarshalJSON() ([]byte, error) {
+	type plain Meta
+	return jsoncompat.MarshalObject(plain(m), jsoncompat.Deref(m.extra))
+}
+
+// MarshalJSON encodes Attempt while preserving any unknown fields read from disk.
+func (a Attempt) MarshalJSON() ([]byte, error) {
+	type plain Attempt
+	return jsoncompat.MarshalObject(plain(a), jsoncompat.Deref(a.extra))
 }
 
 // Summary is what a job list needs about a job's resume: how many versions

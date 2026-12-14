@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
+	"github.com/bharathvbcr/Vani/internal/jsoncompat"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -156,7 +157,26 @@ type boardHealthRec struct {
 	// skipped) and cleared only on a good read. It dates the gone reading;
 	// whether the board still reads as gone is isGone's call (the Recent ring,
 	// with GoneSince standing in for a record that has no ring). Additive.
-	GoneSince time.Time `json:"gone_since,omitzero"`
+	GoneSince time.Time         `json:"gone_since,omitzero"`
+	extra     *jsoncompat.Extra `json:"-"`
+}
+
+func (r *boardHealthRec) UnmarshalJSON(data []byte) error {
+	type plain boardHealthRec
+	var p plain
+	extra, err := jsoncompat.DecodeObject(data, &p)
+	if err != nil {
+		return err
+	}
+	out := boardHealthRec(p)
+	out.extra = jsoncompat.NonEmpty(extra)
+	*r = out
+	return nil
+}
+
+func (r boardHealthRec) MarshalJSON() ([]byte, error) {
+	type plain boardHealthRec
+	return jsoncompat.MarshalObject(plain(r), jsoncompat.Deref(r.extra))
 }
 
 type boardHealthDoc struct {
@@ -165,6 +185,7 @@ type boardHealthDoc struct {
 	// run has updated for boardStaleAfter.
 	Updated time.Time                 `json:"updated,omitzero"`
 	Boards  map[string]boardHealthRec `json:"boards"`
+	extra   *jsoncompat.Extra         `json:"-"`
 }
 
 // sane returns r with every time stored more than pipeline.MaxStampAhead past
@@ -503,9 +524,14 @@ func loadBoardHealthAt(path string, at time.Time) (doc boardHealthDoc, ok bool, 
 		return doc, false, fmt.Sprintf("board health ignored: %s is over %d bytes", path, maxBoardHealthFile)
 	}
 	var got boardHealthDoc
-	if err := json.Unmarshal(raw, &got); err != nil || (got.Version != 1 && got.Version != boardHealthVersion) {
+	extra, err := jsoncompat.DecodeObject(raw, &got)
+	if err != nil || got.Version < 1 {
 		return doc, false, fmt.Sprintf("board health ignored: %s is not a version %d board health file", path, boardHealthVersion)
 	}
+	if got.Version > boardHealthVersion {
+		doc.Version = got.Version
+	}
+	doc.extra = jsoncompat.NonEmpty(extra)
 	doc.Updated = got.Updated
 	keys := make([]string, 0, len(got.Boards))
 	for k := range got.Boards {
@@ -662,6 +688,7 @@ func mergeBoardHealthRec(a, b boardHealthRec) boardHealthRec {
 		}
 		out.Recent = combined
 	}
+	out.extra = jsoncompat.NonEmpty(jsoncompat.MergeExtra(jsoncompat.Deref(secondary.extra), jsoncompat.Deref(primary.extra)))
 	return out
 }
 
@@ -978,12 +1005,26 @@ func readStaleBoardPrefixes(stateDir string, watchlist []sources.Board, at time.
 // encodeBoardHealth is the file's bytes. HTML characters are written as they
 // are (not <), so an entry's size is bounded by its fields' bounds.
 func encodeBoardHealth(doc boardHealthDoc) ([]byte, error) {
-	doc.Version = boardHealthVersion
+	if doc.Version < boardHealthVersion {
+		doc.Version = boardHealthVersion
+	}
+	var payload any = doc
+	if extra := jsoncompat.Deref(doc.extra); len(extra) > 0 {
+		raw, err := jsoncompat.MarshalObject(doc, extra)
+		if err != nil {
+			return nil, err
+		}
+		var merged map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &merged); err != nil {
+			return nil, err
+		}
+		payload = merged
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
-	if err := enc.Encode(doc); err != nil {
+	if err := enc.Encode(payload); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil

@@ -302,9 +302,9 @@ func TestExcludeSaveAndParse(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc["exclude"] = map[string]any{"title": []string{"intern"}}
-	bad, _ := json.Marshal(doc)
-	if _, err := Parse(bad); err == nil || !strings.Contains(err.Error(), "unknown field") {
-		t.Errorf("unknown exclude key: %v", err)
+	withExtra, _ := json.Marshal(doc)
+	if _, err := Parse(withExtra); err != nil {
+		t.Errorf("unknown exclude key rejected: %v", err)
 	}
 }
 

@@ -279,23 +279,25 @@ func TestRekeyKeepsSchema2InstructionForGet(t *testing.T) {
 	}
 }
 
-func TestRekeyRefusesUnknownJSONField(t *testing.T) {
-	s, state := newStore(t)
+func TestRekeyPreservesUnknownJSONField(t *testing.T) {
+	s, _ := newStore(t)
 	mustSave(t, s, "x:old", goodMeta(), pdfBytes("one"))
 	editRecord(t, s.dir("x:old"), 1, func(raw []byte) []byte {
-		out := bytes.Replace(raw, []byte(`{"schema":2,`), []byte(`{"schema":2,"not_a_field":1,`), 1)
+		out := bytes.Replace(raw, []byte(`{"schema":2,`), []byte(`{"schema":2,"future_field":1,`), 1)
 		if bytes.Equal(out, raw) {
 			t.Fatal("schema prefix was not in the record")
 		}
 		return out
 	})
-	before := snapshotTree(t, filepath.Join(state, "resumes"))
-	if err := s.Rekey(context.Background(), "x:old", "x:new"); !errors.Is(err, ErrDamaged) {
-		t.Fatalf("err = %v, want ErrDamaged", err)
+	if err := s.Rekey(context.Background(), "x:old", "x:new"); err != nil {
+		t.Fatalf("Rekey with unknown field failed: %v", err)
 	}
-	assertNewKeyAbsent(t, s, "x:old", "x:new")
-	if after := snapshotTree(t, filepath.Join(state, "resumes")); after != before {
-		t.Fatalf("unknown field was moved:\n%s\n---\n%s", before, after)
+	raw, err := os.ReadFile(versionFile(s.dir("x:new"), 1, "json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(`"future_field":1`)) {
+		t.Fatalf("unknown field lost after Rekey: %s", raw)
 	}
 }
 

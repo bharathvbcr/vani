@@ -143,14 +143,14 @@ func TestConfigTitleReadRoundTripAndRefusal(t *testing.T) {
 	if !reflect.DeepEqual(back.TitleSignals.Read, approvedReads) {
 		t.Fatalf("round trip: %+v", back.TitleSignals.Read)
 	}
-	// Validate refuses a bad entry, and a misspelt field never loads.
+	// Validate refuses a bad entry, while unknown fields from newer releases are accepted.
 	c.TitleSignals.Read = []TitleRead{{Slot: "sponsorship", Value: "no_sponsorship", Match: []string{"x"}}}
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "never read from a title") {
 		t.Fatalf("validate: %v", err)
 	}
-	bad := strings.Replace(string(data), `"unless"`, `"unles"`, 1)
-	if _, err := Parse([]byte(bad)); err == nil {
-		t.Fatal("unknown field in a read entry loaded")
+	withExtra := strings.Replace(string(data), `"unless"`, `"future_unless"`, 1)
+	if _, err := Parse([]byte(withExtra)); err != nil {
+		t.Fatalf("unknown field in a read entry rejected: %v", err)
 	}
 }
 

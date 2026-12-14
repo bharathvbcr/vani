@@ -66,7 +66,22 @@ final class AppModel {
         refreshSafari()
         agentLeftAlone = !autoRegisterAgent
         if autoRegisterAgent {
-            registerAgent()
+            let defaults = UserDefaults.standard
+            let needsRepair = defaults.bool(forKey: SparkleUpdater.pendingReregisterAfterUpdateKey)
+            if needsRepair {
+                defaults.removeObject(forKey: SparkleUpdater.pendingReregisterAfterUpdateKey)
+            }
+            registerAgent(repair: needsRepair)
+
+            if defaults.bool(forKey: SparkleUpdater.restoreScheduleAfterUpdateKey) {
+                defaults.removeObject(forKey: SparkleUpdater.restoreScheduleAfterUpdateKey)
+                setScheduleEnabled(true, repair: true)
+            }
+
+            let ownBundle = Bundle.main.bundleURL
+            Task {
+                _ = await BlockingWork.value { CLISync.sync(appBundle: ownBundle) }
+            }
         }
         // Re-read when a browser writes: a stat of bank.json every tick, the read itself (off the
         // main actor) only when that stamp moved.
@@ -243,8 +258,47 @@ final class AppModel {
     private(set) var scheduleCopy: ScheduleAgent.BundleCopy = .absent
     private(set) var scheduleError: String?
     private(set) var scheduleBusy = false
+    private(set) var downgradeBusy = false
     /// Invalidates a status read that started before a register or unregister.
     private var scheduleEpoch = ScheduleToggle.Epoch()
+
+    /// Unregisters both LaunchAgents (`vani-apply-agent` and `vani-schedule-agent`)
+    /// so the user can safely quit and replace the app bundle with an older release
+    /// without leaving stale launchd registrations behind.
+    func prepareForDowngrade() async {
+        guard !agentLeftAlone, !downgradeBusy else { return }
+        downgradeBusy = true
+        defer { downgradeBusy = false }
+
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: SparkleUpdater.restoreScheduleAfterUpdateKey)
+        defaults.removeObject(forKey: SparkleUpdater.pendingReregisterAfterUpdateKey)
+
+        var errors: [String] = []
+        do {
+            try await agentService.unregister()
+        } catch {
+            if ScheduleToggle.Fault.classify(error as NSError) != .jobMissing {
+                errors.append("agent: \(BoundedText.sentence(error.localizedDescription))")
+            }
+        }
+        do {
+            try await Self.scheduleUnregister(missingOK: true)
+        } catch let fault as ScheduleToggle.Fault {
+            errors.append("schedule: \(fault.text)")
+        } catch {
+            errors.append("schedule: \(BoundedText.sentence(error.localizedDescription))")
+        }
+
+        agentStatus = agentService.status
+        refreshSchedule()
+
+        if errors.isEmpty {
+            notice = "Background agents unregistered. You can now quit Vani Apply and replace /Applications/Vani Apply.app with the previous release."
+        } else {
+            actionError = "Could not unregister all background agents: \(errors.joined(separator: " "))"
+        }
+    }
 
     static func registration(_ status: SMAppService.Status) -> ScheduleToggle.Registration {
         switch status {

@@ -12,10 +12,8 @@
 package exportlog
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +24,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/filelock"
+	"github.com/bharathvbcr/Vani/internal/jsoncompat"
 	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -57,16 +56,54 @@ var (
 
 // Job is what the record holds for one posting.
 type Job struct {
-	First time.Time `json:"first"`
-	Last  time.Time `json:"last"`
-	Count int       `json:"count"`
+	First time.Time         `json:"first"`
+	Last  time.Time         `json:"last"`
+	Count int               `json:"count"`
+	extra *jsoncompat.Extra `json:"-"`
+}
+
+func (j *Job) UnmarshalJSON(data []byte) error {
+	type plain Job
+	var p plain
+	extra, err := jsoncompat.DecodeObject(data, &p)
+	if err != nil {
+		return err
+	}
+	out := Job(p)
+	out.extra = jsoncompat.NonEmpty(extra)
+	*j = out
+	return nil
+}
+
+func (j Job) MarshalJSON() ([]byte, error) {
+	type plain Job
+	return jsoncompat.MarshalObject(plain(j), jsoncompat.Deref(j.extra))
 }
 
 // Export is one export: when, which workbook, how many rows.
 type Export struct {
-	At   time.Time `json:"at"`
-	File string    `json:"file"`
-	Rows int       `json:"rows"`
+	At    time.Time         `json:"at"`
+	File  string            `json:"file"`
+	Rows  int               `json:"rows"`
+	extra *jsoncompat.Extra `json:"-"`
+}
+
+func (e *Export) UnmarshalJSON(data []byte) error {
+	type plain Export
+	var p plain
+	extra, err := jsoncompat.DecodeObject(data, &p)
+	if err != nil {
+		return err
+	}
+	out := Export(p)
+	out.extra = jsoncompat.NonEmpty(extra)
+	*e = out
+	return nil
+}
+
+func (e Export) MarshalJSON() ([]byte, error) {
+	type plain Export
+	return jsoncompat.MarshalObject(plain(e), jsoncompat.Deref(e.extra))
 }
 
 // Log is the whole record.
@@ -74,7 +111,8 @@ type Log struct {
 	V    int                 `json:"v"`
 	Jobs map[posting.Key]Job `json:"jobs"`
 	// Recent is the last MaxRecent exports, oldest first.
-	Recent []Export `json:"recent"`
+	Recent []Export          `json:"recent"`
+	extra  *jsoncompat.Extra `json:"-"`
 }
 
 // Path is where the record lives for a state directory.
@@ -102,14 +140,11 @@ func Read(path string) (Log, error) {
 		return Log{}, fmt.Errorf("%w: %s is over %d bytes", ErrCorrupt, fileName, MaxFileBytes)
 	}
 	var l Log
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&l); err != nil {
+	extra, err := jsoncompat.DecodeObject(data, &l)
+	if err != nil {
 		return Log{}, fmt.Errorf("%w: %s: %v", ErrCorrupt, fileName, err)
 	}
-	if dec.More() {
-		return Log{}, fmt.Errorf("%w: %s holds more than one value", ErrCorrupt, fileName)
-	}
+	l.extra = jsoncompat.NonEmpty(extra)
 	if err := l.check(); err != nil {
 		return Log{}, fmt.Errorf("%w: %s: %v", ErrCorrupt, fileName, err)
 	}
@@ -124,7 +159,7 @@ func Read(path string) (Log, error) {
 
 func (l Log) check() error {
 	switch {
-	case l.V != Version:
+	case l.V < Version:
 		return fmt.Errorf("version %d", l.V)
 	case len(l.Jobs) > MaxJobs:
 		return fmt.Errorf("%d jobs, over %d", len(l.Jobs), MaxJobs)
@@ -247,7 +282,7 @@ func Record(ctx context.Context, path string, keys []posting.Key, file string, n
 	if n := len(l.Recent) - MaxRecent; n > 0 {
 		l.Recent = slices.Delete(l.Recent, 0, n)
 	}
-	data, err := json.Marshal(l)
+	data, err := jsoncompat.MarshalObject(l, jsoncompat.Deref(l.extra))
 	if err != nil {
 		return 0, fmt.Errorf("exportlog: marshal: %w", err)
 	}

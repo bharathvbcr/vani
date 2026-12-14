@@ -27,6 +27,13 @@ const MAX_SNAPSHOT_READS = 5;
 
 export type StorageMode = "mac-app" | "browser";
 
+/** Host metadata negotiated from the Mac app's `ping` reply. Older hosts omit `appVersion` and `capabilities`. */
+export interface HostInfo {
+  protocol: number;
+  appVersion: string | null;
+  capabilities: ReadonlySet<string>;
+}
+
 export interface PatchOutcome {
   rev: number;
   droppedSecret: number;
@@ -232,6 +239,7 @@ export function createStore(opts: StoreOptions = {}) {
   const memo = createBankMemo<Snapshot>({ fetch: () => getSnapshot(), now, freshMs: opts.freshMs });
 
   let nativeUntil = 0; // native confirmed reachable until this time
+  let negotiatedHost: HostInfo | null = null;
   let migrated = false;
   let mergedHere = ""; // digest of the browser bank this worker merged into the Mac app (see migrate)
   let note: string | null = null;
@@ -493,7 +501,20 @@ export function createStore(opts: StoreOptions = {}) {
           if (await homeIsMacApp()) throw new BankUnreachableError(`your saved answers are kept by the Vani Apply Mac app, which did not answer (${msgOf(e)})`);
           return false;
         }
-        if (r.ok !== true || r.protocol !== 1) throw new NativeError(`unsupported Mac app protocol ${String(r.protocol)}`);
+        if (r.ok !== true || typeof r.protocol !== "number" || !Number.isSafeInteger(r.protocol) || r.protocol < 1) {
+          throw new NativeError(`unsupported Mac app protocol ${String(r.protocol)}`);
+        }
+        const caps = new Set<string>();
+        if (Array.isArray(r.capabilities)) {
+          for (const item of r.capabilities) {
+            if (typeof item === "string" && item.length > 0 && item.length <= 64) caps.add(item);
+          }
+        }
+        negotiatedHost = {
+          protocol: r.protocol,
+          appVersion: typeof r.appVersion === "string" && r.appVersion.length > 0 ? r.appVersion.slice(0, 64) : null,
+          capabilities: caps,
+        };
         await recordHome();
         await migrate();
         nativeUntil = now() + ttl;
@@ -577,6 +598,12 @@ export function createStore(opts: StoreOptions = {}) {
 
     /** Set when browser-stored answers could not be moved to (or read for) the Mac app. */
     migrationNote(): string | null { return note; },
+
+    /** Negotiated Mac app host metadata from the most recent `ping`, or null if never connected. */
+    hostInfo(): HostInfo | null { return negotiatedHost; },
+
+    /** True when the connected host advertised `capability` in its `ping` reply. */
+    hasCapability(capability: string): boolean { return negotiatedHost?.capabilities.has(capability) ?? false; },
 
     /** Fire-and-forget activity log. Mac app only; never throws, never delays the caller. */
     logActivity(entry: LogEntry): Promise<void> {
@@ -665,3 +692,5 @@ export const migrationNote = store.migrationNote;
 export const logActivity = store.logActivity;
 export const logFillReport = store.logFillReport;
 export const patchAnswers = store.patchAnswers;
+export const hostInfo = store.hostInfo;
+export const hasCapability = store.hasCapability;

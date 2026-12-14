@@ -441,9 +441,8 @@ func TestLoadViewRefusesCorruptIndex(t *testing.T) {
 	for name, mut := range map[string][]byte{
 		"truncated": data[:len(data)/2],
 		"tampered":  bytes.Replace(data, []byte("QUILLWORT"), []byte("QUILLWORX"), 1),
-		"version":   bytes.Replace(data, []byte(`"version":1`), []byte(`"version":9`), 1),
+		"version":   bytes.Replace(data, []byte(`"version":1`), []byte(`"version":0`), 1),
 		"trailing":  append(append([]byte{}, data...), []byte("{}")...),
-		"unknown":   bytes.Replace(data, []byte(`"version":1`), []byte(`"version":1,"extra":true`), 1),
 		"empty":     {},
 	} {
 		t.Run(name, func(t *testing.T) {

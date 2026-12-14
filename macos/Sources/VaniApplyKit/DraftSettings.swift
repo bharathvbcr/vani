@@ -15,17 +15,28 @@ public struct DraftSettings: Codable, Equatable, Sendable {
     /// Days of age that halve a job's freshness bonus in the Jobs ranking
     /// (`vani jobs --half-life`). nil leaves it to Vani's default (10 days).
     public var jobsHalfLifeDays: Double?
+    /// Unknown JSON fields from newer releases, preserved across load/save cycles.
+    public var extra: [String: AnyJSONValue]
 
-    public init(vaniConfig: String = "", vaniStateDir: String = "", anthropicAccount: String = "", jobsHalfLifeDays: Double? = nil) {
+    public init(vaniConfig: String = "", vaniStateDir: String = "", anthropicAccount: String = "",
+                jobsHalfLifeDays: Double? = nil, extra: [String: AnyJSONValue] = [:]) {
         self.vaniConfig = vaniConfig
         self.vaniStateDir = vaniStateDir
         self.anthropicAccount = anthropicAccount
         self.jobsHalfLifeDays = jobsHalfLifeDays
+        self.extra = extra
     }
+
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case vaniConfig, vaniStateDir, anthropicAccount, jobsHalfLifeDays
+    }
+
+    private static let ignoredKeys: Set<String> = Set(CodingKeys.allCases.map(\.rawValue)).union(["anthropicWorkspace"])
 
     // Every field may be absent, so a file saved before a field existed still
     // loads. A file from before accounts carries "anthropicWorkspace"; it is
     // ignored, because a workspace now belongs to its account's registry line.
+    // Unknown keys written by newer releases are preserved across save cycles.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         vaniConfig = try c.decodeIfPresent(String.self, forKey: .vaniConfig) ?? ""
@@ -33,6 +44,26 @@ public struct DraftSettings: Codable, Equatable, Sendable {
         anthropicAccount = try c.decodeIfPresent(String.self, forKey: .anthropicAccount) ?? ""
         // A half-life that is not a usable number reads as unset rather than failing the whole file.
         jobsHalfLifeDays = (try? c.decodeIfPresent(Double.self, forKey: .jobsHalfLifeDays)).flatMap { $0 }.flatMap(Self.usableHalfLife)
+        let dyn = try decoder.container(keyedBy: DynamicCodingKey.self)
+        var unk: [String: AnyJSONValue] = [:]
+        for k in dyn.allKeys where !Self.ignoredKeys.contains(k.stringValue) {
+            if let v = try? dyn.decode(AnyJSONValue.self, forKey: k) { unk[k.stringValue] = v }
+        }
+        extra = unk
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(vaniConfig, forKey: .vaniConfig)
+        try c.encode(vaniStateDir, forKey: .vaniStateDir)
+        try c.encode(anthropicAccount, forKey: .anthropicAccount)
+        try c.encodeIfPresent(jobsHalfLifeDays, forKey: .jobsHalfLifeDays)
+        if !extra.isEmpty {
+            var dyn = encoder.container(keyedBy: DynamicCodingKey.self)
+            for (k, v) in extra where !Self.ignoredKeys.contains(k) {
+                try dyn.encode(v, forKey: DynamicCodingKey(k))
+            }
+        }
     }
 
     /// `days` when `vani jobs --half-life` accepts it (more than 0, at most a year).

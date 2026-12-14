@@ -62,8 +62,7 @@ func runRelease(t *testing.T, gh, git string, args ...string) (string, error) {
 
 func TestReleaseRefusals(t *testing.T) {
 	good := plistVersion(t)
-	privateGH := fakeTool(t, "gh", "true", 0)
-	publicGH := fakeTool(t, "gh", "false", 0)
+	privateGH := fakeTool(t, "gh", "bharathvbcr/vani", 0)
 	brokenGH := fakeTool(t, "gh", "boom", 1)
 	// A git that fails any call: the refusals below must come before git is used.
 	noGit := fakeTool(t, "git", "git must not be called", 1)
@@ -81,9 +80,7 @@ func TestReleaseRefusals(t *testing.T) {
 		{"two versions", privateGH, []string{good, good}, "more than one VERSION"},
 		{"unknown flag", privateGH, []string{good, "--force"}, "unknown flag"},
 		{"mismatch", privateGH, []string{"v9.9.9", "--dry-run"}, "version-mismatch"},
-		{"public repo", publicGH, []string{good, "--dry-run"}, "repo-not-private"},
-		{"public repo real", publicGH, []string{good}, "repo-not-private"},
-		{"gh fails", brokenGH, []string{good, "--dry-run"}, "repo-visibility-unknown"},
+		{"gh fails", brokenGH, []string{good, "--dry-run"}, "repo-unreachable"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -174,12 +171,15 @@ func newReleaseRepo(t *testing.T, version string) *releaseRepo {
 	write("README.md", "scratch\n", 0o644)
 	write("other.txt", "other\n", 0o644)
 	bin := filepath.Join(dir, "bin")
-	write("../bin/codesign", "#!/bin/sh\necho 'TeamIdentifier=SCRATCH' >&2\necho 'Authority=Scratch Identity: test' >&2\nexit 0\n", 0o755)
+	write("../bin/codesign", "#!/bin/sh\necho 'TeamIdentifier=SCRATCH' >&2\necho 'Authority=Developer ID Application: test' >&2\nexit 0\n", 0o755)
 	write("../bin/ditto", "#!/bin/sh\nfor a in \"$@\"; do d=\"$a\"; done\necho zip > \"$d\"\n", 0o755)
-	write("../gh", "#!/bin/sh\necho \"$@\" >> '"+r.ghLog+"'\ncase \"$1 $2\" in \"repo view\") echo true ;; esac\n", 0o755)
+	write("../bin/xcrun", "#!/bin/sh\nexit 0\n", 0o755)
+	write("../bin/sign_update", "#!/bin/sh\necho 'sparkle:edSignature=\"TESTSIG==\" length=\"4\"'\nexit 0\n", 0o755)
+	write("../gh", "#!/bin/sh\necho \"$@\" >> '"+r.ghLog+"'\ncase \"$1 $2\" in \"repo view\") echo bharathvbcr/vani ;; esac\n", 0o755)
 	r.env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid",
-		"VANI_RELEASE_GH=" + filepath.Join(dir, "gh"), "VANI_RELEASE_GIT=" + realGit(t)}
+		"VANI_RELEASE_GH=" + filepath.Join(dir, "gh"), "VANI_RELEASE_GIT=" + realGit(t),
+		"VANI_RELEASE_XCRUN=" + filepath.Join(bin, "xcrun"), "VANI_RELEASE_SIGN_UPDATE=" + filepath.Join(bin, "sign_update")}
 	r.git(t, r.root, "init", "-q", "-b", "main")
 	r.git(t, dir, "init", "-q", "--bare", "-b", "main", r.origin)
 	r.git(t, r.root, "add", ".")

@@ -89,7 +89,7 @@ func TestSchema1RecordsStillReadWithNoInstruction(t *testing.T) {
 }
 
 func TestSchemaOutsideTheReadRangeIsUnsupportedNotDamage(t *testing.T) {
-	for _, bad := range []string{"0", "3", "99", "-1"} {
+	for _, bad := range []string{"0", "-1"} {
 		s, state := newStore(t)
 		mustSave(t, s, "k", goodMeta(), pdfBytes("a"))
 		p := versionFile(filepath.Join(Dir(state), jobFolder("k")), 1, "json")
@@ -99,6 +99,18 @@ func TestSchemaOutsideTheReadRangeIsUnsupportedNotDamage(t *testing.T) {
 		}
 		if _, _, err := s.Get("k", 1); !errors.Is(err, ErrSchema) || errors.Is(err, ErrDamaged) {
 			t.Errorf("schema %s: Get = %v, want ErrSchema", bad, err)
+		}
+	}
+	for _, newer := range []string{"3", "99"} {
+		s, state := newStore(t)
+		mustSave(t, s, "k", goodMeta(), pdfBytes("a"))
+		p := versionFile(filepath.Join(Dir(state), jobFolder("k")), 1, "json")
+		raw, _ := os.ReadFile(p)
+		if err := os.WriteFile(p, bytes.Replace(raw, []byte(`"schema":2`), []byte(`"schema":`+newer), 1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.Get("k", 1); err != nil {
+			t.Errorf("forward-compatible schema %s: Get = %v", newer, err)
 		}
 	}
 }

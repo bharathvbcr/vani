@@ -1,15 +1,16 @@
 #!/bin/bash
-# Build, sign and (unless --dry-run) publish a private GitHub release of Vani.
-#   scripts/release.sh vMAJOR.MINOR.PATCH [--dry-run] [--skip-tests] [--allow-no-tessl]
-# Policy (docs/RELEASE.md): signed with the Apple Development identity exactly as
-# macos/scripts/bundle.sh signs, not notarized, published as a GitHub release in
-# the private repo, rolled back by reinstalling the previous release's zip.
+# Build, sign, notarize, generate a Sparkle appcast, and (unless --dry-run) publish a public GitHub release of Vani.
+#   scripts/release.sh vMAJOR.MINOR.PATCH [--dry-run] [--skip-tests] [--allow-no-tessl] [--skip-notarize]
+# Policy (docs/RELEASE.md): signed with Developer ID Application (hardened runtime + secure timestamp),
+# notarized with `xcrun notarytool` and stapled with `xcrun stapler`, and published to the public
+# GitHub repo bharathvbcr/vani with an EdDSA-signed Sparkle 2 appcast.xml.
 #
 # --dry-run builds, signs and verifies into dist/ and reports every precondition
 #   that would refuse a real release; it never tags, pushes or creates a release.
-# --skip-tests skips `go test` and `swift test`; the release notes say so loudly.
+# --skip-tests skips `scripts/test.sh`; the release notes say so loudly.
 # --allow-no-tessl lets a release embed a vani built without -tags tessl (no semantic matching); without the flag
 #   such a build is refused, and with it the release notes say so.
+# --skip-notarize skips Apple notarization and stapling (rehearsal only; release notes say so).
 #
 # The tag must name the tree that was built. The build reads the live working tree, so after it (immediately before
 # tagging) the script re-verifies that HEAD is still HEAD_SHA, that no tracked or untracked file appeared or changed
@@ -21,12 +22,16 @@
 # extension's dist folders, the Tessl archive - that a fresh worktree does not carry.)
 #
 # Test seams (tests only; never set them for a real release):
-#   VANI_RELEASE_GIT  git executable (default: git)
-#   VANI_RELEASE_GH   gh executable  (default: gh)
+#   VANI_RELEASE_GIT          git executable (default: git)
+#   VANI_RELEASE_GH           gh executable  (default: gh)
+#   VANI_RELEASE_XCRUN        xcrun executable (default: xcrun)
+#   VANI_RELEASE_SIGN_UPDATE  Sparkle sign_update executable (default: sign_update)
 set -euo pipefail
 
 GIT="${VANI_RELEASE_GIT:-git}"
 GH="${VANI_RELEASE_GH:-gh}"
+XCRUN="${VANI_RELEASE_XCRUN:-xcrun}"
+SIGN_UPDATE="${VANI_RELEASE_SIGN_UPDATE:-sign_update}"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="$ROOT/dist"
@@ -39,17 +44,19 @@ die() { echo "release.sh: refusing: $*" >&2; exit 1; }
 DRY=0
 SKIP_TESTS=0
 ALLOW_NO_TESSL=0
+SKIP_NOTARIZE=0
 VERSION=""
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY=1 ;;
     --skip-tests) SKIP_TESTS=1 ;;
     --allow-no-tessl) ALLOW_NO_TESSL=1 ;;
-    -*) die "unknown flag $arg (usage: scripts/release.sh vMAJOR.MINOR.PATCH [--dry-run] [--skip-tests] [--allow-no-tessl])" ;;
+    --skip-notarize) SKIP_NOTARIZE=1 ;;
+    -*) die "unknown flag $arg (usage: scripts/release.sh vMAJOR.MINOR.PATCH [--dry-run] [--skip-tests] [--allow-no-tessl] [--skip-notarize])" ;;
     *) [ -z "$VERSION" ] || die "more than one VERSION given"; VERSION="$arg" ;;
   esac
 done
-[ -n "$VERSION" ] || die "VERSION missing (usage: scripts/release.sh vMAJOR.MINOR.PATCH [--dry-run] [--skip-tests] [--allow-no-tessl])"
+[ -n "$VERSION" ] || die "VERSION missing (usage: scripts/release.sh vMAJOR.MINOR.PATCH [--dry-run] [--skip-tests] [--allow-no-tessl] [--skip-notarize])"
 
 # Preconditions that always refuse, dry run or not.
 [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
@@ -61,9 +68,8 @@ PLIST_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' 
 [ -z "${VANI_CLI_BINARY:-}" ] \
   || die "vani-cli-override: VANI_CLI_BINARY is set; a release embeds the stamped vani it builds itself"
 
-IS_PRIVATE="$("$GH" repo view "$REPO" --json isPrivate --jq .isPrivate 2>/dev/null)" \
-  || die "repo-visibility-unknown: could not ask gh whether $REPO is private"
-[ "$IS_PRIVATE" = "true" ] || die "repo-not-private: $REPO reports isPrivate=$IS_PRIVATE; this policy publishes to a private repo only"
+"$GH" repo view "$REPO" --json nameWithOwner --jq .nameWithOwner >/dev/null 2>&1 \
+  || die "repo-unreachable: could not reach $REPO through gh"
 
 # Preconditions on git state: refuse for a real release, report in a dry run.
 NOTES=()
@@ -121,6 +127,7 @@ else
     [ "$(cat "$LAST/swift.rc" 2>/dev/null || echo 1)" = 0 ] || die "swift-tests-failed: see $LAST/swift.log and swift-serial.log"
     [ "$(cat "$LAST/bun.rc" 2>/dev/null || echo 1)" = 0 ] || die "extension-tests-failed: see $LAST/bun.log"
     [ "$(cat "$LAST/types.rc" 2>/dev/null || echo 1)" = 0 ] || die "typecheck-failed: see $LAST/types.log"
+    [ "$(cat "$LAST/compat.rc" 2>/dev/null || echo 1)" = 0 ] || die "compat-tests-failed: see $LAST/compat.log"
     die "tests-failed: scripts/test.sh exited non-zero with every suite passing (see $LAST)"
   fi
   if [ -f "$RUNDIR/latest/bun.rerun" ]; then
@@ -133,11 +140,13 @@ else
   fi
 fi
 
-# Build: bundle.sh signs inside-out and stamps the embedded vani with VANI_VERSION.
+# Build: bundle.sh signs inside-out with Developer ID Application (by default) + secure timestamp,
+# and stamps the embedded vani with VANI_VERSION.
 rm -rf "$DIST"
 mkdir -p "$DIST"
 BUILD_INFO="$DIST/.build-info"
-VANI_BUILD_INFO_OUT="$BUILD_INFO" VANI_VERSION="$VERSION" "$ROOT/macos/scripts/bundle.sh"
+SIGN_ID="${VANI_SIGN_IDENTITY:-Developer ID Application}"
+VANI_SIGN_IDENTITY="$SIGN_ID" VANI_SIGN_TIMESTAMP=1 VANI_BUILD_INFO_OUT="$BUILD_INFO" VANI_VERSION="$VERSION" "$ROOT/macos/scripts/bundle.sh"
 # The embedding engine must be in the vani that ships: bundle.sh records whether it was (a build without it only warns).
 NO_TESSL=0
 TESSL_STATE="$(sed -n 's/^tessl=//p' "$BUILD_INFO" 2>/dev/null | head -n1 || true)"
@@ -159,12 +168,68 @@ GOT="$("$CLI" version)" || die "cli-version-failed: $CLI version"
 APP_ZIP="Vani-Apply-$VERSION.zip"
 CLI_ZIP="vani-$VERSION-darwin-arm64.zip"
 ditto -c -k --keepParent "$APP" "$DIST/$APP_ZIP"
+
+NOTARIZED=0
+if [ "$SKIP_NOTARIZE" = 1 ]; then
+  echo "release.sh: WARNING notarization skipped (--skip-notarize); the release notes will say so" >&2
+  NOTES+=("notarize-skipped")
+else
+  NOTARY_PROFILE="${VANI_NOTARY_PROFILE:-vani-notary}"
+  "$XCRUN" notarytool submit "$DIST/$APP_ZIP" --keychain-profile "$NOTARY_PROFILE" --wait \
+    || die "notarize-failed: xcrun notarytool submit failed (profile $NOTARY_PROFILE)"
+  "$XCRUN" stapler staple "$APP" \
+    || die "staple-failed: xcrun stapler staple failed on $APP"
+  rm -f "$DIST/$APP_ZIP"
+  ditto -c -k --keepParent "$APP" "$DIST/$APP_ZIP"
+  NOTARIZED=1
+fi
+
 CLI_STAGE="$DIST/.cli-stage"
 mkdir -p "$CLI_STAGE"
 cp "$CLI" "$CLI_STAGE/vani"
 ditto -c -k "$CLI_STAGE" "$DIST/$CLI_ZIP"
 rm -rf "$CLI_STAGE"
-(cd "$DIST" && shasum -a 256 "$APP_ZIP" "$CLI_ZIP" > SHA256SUMS)
+
+# Generate Sparkle 2 appcast.xml with EdDSA signature.
+BUILD_NUM="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST" 2>/dev/null || echo "1")"
+APP_BYTES="$(wc -c < "$DIST/$APP_ZIP" | tr -d ' ')"
+ED_SIG=""
+if command -v "$SIGN_UPDATE" >/dev/null 2>&1 || [ -x "$SIGN_UPDATE" ]; then
+  SIG_OUT="$("$SIGN_UPDATE" ${VANI_SPARKLE_ED_KEY_FILE:+-f "$VANI_SPARKLE_ED_KEY_FILE"} "$DIST/$APP_ZIP" 2>&1)" \
+    || die "sparkle-sign-failed: $SIGN_UPDATE failed: $SIG_OUT"
+  ED_SIG="$(printf '%s\n' "$SIG_OUT" | sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' | head -n1)"
+  [ -n "$ED_SIG" ] || ED_SIG="$(printf '%s\n' "$SIG_OUT" | head -n1 | tr -d '\r\n')"
+elif [ "$DRY" = 1 ]; then
+  echo "release.sh: dry-run would refuse: sparkle-sign-missing ($SIGN_UPDATE not found)" >&2
+  NOTES+=("sparkle-sign-missing")
+  ED_SIG="DRY_RUN_UNSIGNED"
+else
+  die "sparkle-sign-missing: $SIGN_UPDATE not found on PATH (set VANI_RELEASE_SIGN_UPDATE or install Sparkle tools)"
+fi
+
+PUB_DATE="$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')"
+DOWNLOAD_URL="https://github.com/$REPO/releases/download/$VERSION/$APP_ZIP"
+cat > "$DIST/appcast.xml" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Vani Apply</title>
+    <link>https://github.com/$REPO/releases</link>
+    <description>Updates for Vani Apply</description>
+    <language>en</language>
+    <item>
+      <title>Vani Apply $VERSION</title>
+      <pubDate>$PUB_DATE</pubDate>
+      <sparkle:version>$BUILD_NUM</sparkle:version>
+      <sparkle:shortVersionString>$PLIST_VERSION</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="$DOWNLOAD_URL" sparkle:edSignature="$ED_SIG" length="$APP_BYTES" type="application/octet-stream" />
+    </item>
+  </channel>
+</rss>
+EOF
+
+(cd "$DIST" && shasum -a 256 "$APP_ZIP" "$CLI_ZIP" appcast.xml > SHA256SUMS)
 
 # Signing summary: team id and identity kind only.
 SIGN_INFO="$(codesign -dv --verbose=2 "$APP" 2>&1)"
@@ -177,29 +242,29 @@ NOTES_FILE="$DIST/.release-notes.md"
   echo "# Vani $VERSION"
   echo
   echo "- Commit: $HEAD_SHA"
-  echo "- Signing: $SUMMARY. **Not notarized.**"
+  if [ "$NOTARIZED" = 1 ]; then
+    echo "- Signing: $SUMMARY. **Notarized and stapled.**"
+  else
+    echo "- Signing: $SUMMARY. **Not notarized (--skip-notarize).**"
+  fi
   case " ${NOTES[*]:-} " in
     *tests-skipped*) echo "- **TESTS WERE SKIPPED for this release (--skip-tests).**" ;;
   esac
   [ "$NO_TESSL" = 0 ] || echo "- **Built WITHOUT the Tessl embedding engine** (--allow-no-tessl): semantic knowledge-base matching reports \"not run\"."
   [ -z "$SWIFT_SKIPPED" ] || echo "- **$SWIFT_SKIPPED Swift tests skipped, not run** (no Go vani built, or the runner not trusted for accessibility)."
   echo
-  echo "## First open"
-  echo "Gatekeeper will not recognise the signature. Right-click the app, choose Open, then Open again."
-  echo
-  echo "## Install"
-  echo "1. Download $APP_ZIP and $CLI_ZIP, and verify with \`shasum -a 256 -c SHA256SUMS\`."
-  echo "2. Quit Vani Apply, unzip, and move \`$APP_NAME\` to /Applications (replace the old one)."
-  echo "3. Unzip the CLI and put \`vani\` on your PATH (for example /usr/local/bin/vani)."
+  echo "## Install or update"
+  echo "- Existing installs update automatically via **Vani Apply ▸ Check for Updates…** (Sparkle 2, EdDSA verified)."
+  echo "- Fresh install: download $APP_ZIP, verify with \`shasum -a 256 -c SHA256SUMS\`, unzip, and move \`$APP_NAME\` to /Applications."
+  echo "- On launch, Vani Apply keeps your \`vani\` CLI symlink pointed at \`Vani Apply.app/Contents/Helpers/vani\`."
   echo
   echo "## Roll back"
-  echo "Download the previous release's zips, quit Vani Apply, replace /Applications/$APP_NAME with the"
-  echo "previous app, replace the vani binary likewise, and reopen. See docs/RELEASE.md."
+  echo "Open Settings ▸ Updates ▸ **Prepare for Downgrade** (unregisters login agents), replace \`/Applications/$APP_NAME\` with the previous release, and reopen. See docs/RELEASE.md."
 } > "$NOTES_FILE"
 
 echo
 echo "built $VERSION at ${HEAD_SHA:0:7}: $SUMMARY"
-ls -l "$DIST/$APP_ZIP" "$DIST/$CLI_ZIP" "$DIST/SHA256SUMS"
+ls -l "$DIST/$APP_ZIP" "$DIST/$CLI_ZIP" "$DIST/appcast.xml" "$DIST/SHA256SUMS"
 
 # The tag below names HEAD_SHA, so the artifacts above must have been built from exactly that tree: HEAD must not have
 # moved, no tracked file may differ from it, no untracked file may have appeared (the build's own outputs are
@@ -220,6 +285,6 @@ fi
 
 "$GIT" -C "$ROOT" tag -a "$VERSION" -m "Vani $VERSION" "$HEAD_SHA"
 "$GIT" -C "$ROOT" push origin "refs/tags/$VERSION"
-"$GH" release create "$VERSION" "$DIST/$APP_ZIP" "$DIST/$CLI_ZIP" "$DIST/SHA256SUMS" \
+"$GH" release create "$VERSION" "$DIST/$APP_ZIP" "$DIST/$CLI_ZIP" "$DIST/appcast.xml" "$DIST/SHA256SUMS" \
   --repo "$REPO" --title "Vani $VERSION" --notes-file "$NOTES_FILE"
 echo "published $VERSION to $REPO"

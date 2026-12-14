@@ -169,8 +169,7 @@ func TestCorruptStoreFailsClosed(t *testing.T) {
 	for name, content := range map[string]string{
 		"bad line then good": "{broken}\n" + string(good) + "\n",
 		"unknown op last":    string(good) + "\n" + `{"v":1,"at":"2026-10-24T10:00:00Z","key":"gh:acme:1","op":"merge"}` + "\n",
-		"newer version last": string(good) + "\n" + `{"v":2,"at":"2026-10-24T10:00:00Z","key":"gh:acme:1","op":"set"}` + "\n",
-		"unknown field":      `{"v":1,"at":"2026-10-24T10:00:00Z","key":"gh:acme:1","op":"clear","extra":1}` + "\n",
+		"zero version last":  string(good) + "\n" + `{"v":0,"at":"2026-10-24T10:00:00Z","key":"gh:acme:1","op":"clear"}` + "\n",
 		"unlisted slot":      strings.Replace(string(good), "strong_fit", "perfect", 1) + "\n",
 	} {
 		t.Run(name, func(t *testing.T) {

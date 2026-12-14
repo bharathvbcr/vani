@@ -48,6 +48,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/filelock"
+	"github.com/bharathvbcr/Vani/internal/jsoncompat"
 )
 
 const (
@@ -426,14 +427,11 @@ func readMeta(dir, key string, n int) (Meta, error) {
 		return Meta{}, err
 	}
 	var m Meta
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&m); err != nil {
+	extra, err := jsoncompat.DecodeObject(b, &m)
+	if err != nil {
 		return Meta{}, fmt.Errorf("%w: v%d does not read: %v", ErrDamaged, n, err)
 	}
-	if dec.More() {
-		return Meta{}, fmt.Errorf("%w: v%d holds more than one value", ErrDamaged, n)
-	}
+	m.extra = jsoncompat.NonEmpty(extra)
 	switch {
 	case m.Key != key:
 		return Meta{}, fmt.Errorf("%w: v%d names a different posting", ErrDamaged, n)
@@ -468,8 +466,8 @@ func probeSchema(b []byte, n int) (int, error) {
 	if err := json.Unmarshal(b, &probe); err != nil {
 		return 0, fmt.Errorf("%w: v%d does not read: %v", ErrDamaged, n, err)
 	}
-	if probe.Schema < MinSchema || probe.Schema > Schema {
-		return 0, fmt.Errorf("%w: v%d has schema %d, this reads %d to %d", ErrSchema, n, probe.Schema, MinSchema, Schema)
+	if probe.Schema < MinSchema {
+		return 0, fmt.Errorf("%w: v%d has schema %d, this reads >= %d", ErrSchema, n, probe.Schema, MinSchema)
 	}
 	return probe.Schema, nil
 }
@@ -619,7 +617,7 @@ func (s *Store) Save(ctx context.Context, key string, m Meta, pdf []byte) (saved
 		return Meta{}, false, fmt.Errorf("%w: parent v%d is not older than v%d", ErrInvalid, m.Parent, n)
 	}
 	m.Version, m.Created = n, s.now()
-	body, err := json.Marshal(m)
+	body, err := jsoncompat.MarshalObject(m, jsoncompat.Deref(m.extra))
 	if err != nil {
 		return Meta{}, false, fmt.Errorf("resumestore: marshal: %w", err)
 	}
@@ -901,7 +899,7 @@ func (s *Store) AppendAttempt(ctx context.Context, key string, a Attempt) error 
 	if err := checkAttempt(a); err != nil {
 		return err
 	}
-	line, err := json.Marshal(a)
+	line, err := jsoncompat.MarshalObject(a, jsoncompat.Deref(a.extra))
 	if err != nil {
 		return fmt.Errorf("resumestore: marshal: %w", err)
 	}
@@ -972,12 +970,12 @@ func (s *Store) Attempts(key string) ([]Attempt, error) {
 			continue
 		}
 		var a Attempt
-		dec := json.NewDecoder(bytes.NewReader(ln))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&a); err != nil || checkAttempt(a) != nil {
+		extra, err := jsoncompat.DecodeObject(ln, &a)
+		if err != nil || checkAttempt(a) != nil {
 			bad = append(bad, fmt.Errorf("%w: attempts line %d", ErrDamaged, i+1))
 			continue
 		}
+		a.extra = jsoncompat.NonEmpty(extra)
 		out = append(out, a)
 	}
 	return out, errors.Join(bad...)

@@ -18,6 +18,22 @@ if CommandLine.arguments.dropFirst().first == "--version" {
     exit(0)
 }
 
+if CommandLine.arguments.dropFirst().first == "--keychain-broker" {
+    let input = FileHandle.standardInput.readData(ofLength: KeychainBroker.maxRequestBytes + 1)
+    guard input.count <= KeychainBroker.maxRequestBytes else {
+        let resp = KeychainBrokerResponse(ok: false, code: "invalid", error: "request exceeds limit")
+        if let out = try? JSONEncoder().encode(resp) {
+            FileHandle.standardOutput.write(out)
+        }
+        exit(0)
+    }
+    // Try routing through the running XPC agent first (validates team HAUHVD8M37),
+    // falling back to direct Data Protection Keychain access inside this signed binary.
+    let outputData = XPCAgentClient().keychainOp(request: input) ?? KeychainBroker.handle(requestData: input)
+    FileHandle.standardOutput.write(outputData)
+    exit(0)
+}
+
 let vaniBinary = VaniProcess.helpersDirectory().appendingPathComponent("vani")
 let storeDir: URL
 do { storeDir = try AppGroup.storeDirectory() } catch { fail("\(error)") }
@@ -130,6 +146,13 @@ final class Service: NSObject, AgentXPC, NSXPCListenerDelegate, @unchecked Senda
     func identity(reply: @escaping (String) -> Void) {
         touch()
         reply(AgentIdentity.bundlePath(helpers: vaniBinary.deletingLastPathComponent()))
+    }
+
+    // Signed Data Protection Keychain broker: caller team HAUHVD8M37 is enforced
+    // by `listener(_:shouldAcceptNewConnection:)`.
+    func keychainOp(request: Data, reply: @escaping (Data?, String?) -> Void) {
+        touch()
+        reply(KeychainBroker.handle(requestData: request), nil)
     }
 }
 

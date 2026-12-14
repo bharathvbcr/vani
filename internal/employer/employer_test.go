@@ -254,9 +254,8 @@ func TestSaveLoadRoundTripAndCorruption(t *testing.T) {
 	for name, mut := range map[string][]byte{
 		"truncated": data[:len(data)/2],
 		"tampered":  bytes.Replace(data, []byte("QUILLWORT"), []byte("QUILLWORX"), 1),
-		"version":   bytes.Replace(data, []byte(`"version":1`), []byte(`"version":9`), 1),
+		"version":   bytes.Replace(data, []byte(`"version":1`), []byte(`"version":0`), 1),
 		"trailing":  append(append([]byte{}, data...), []byte("{}")...),
-		"unknown":   bytes.Replace(data, []byte(`"version":1`), []byte(`"version":1,"extra":true`), 1),
 	} {
 		p := filepath.Join(t.TempDir(), name+".json")
 		if err := os.WriteFile(p, mut, 0o600); err != nil {
@@ -265,6 +264,23 @@ func TestSaveLoadRoundTripAndCorruption(t *testing.T) {
 		if _, err := Load(p); err == nil {
 			t.Errorf("%s index loaded", name)
 		}
+	}
+	// Unknown fields from a newer release load cleanly (when checksum matches)
+	// and are preserved on save.
+	withExtra := bytes.Replace(data, []byte(`"version":1`), []byte(`"version":1,"extra":true`), 1)
+	ep := filepath.Join(t.TempDir(), "extra.json")
+	if err := os.WriteFile(ep, withExtra, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ex, err := Load(ep)
+	if err != nil {
+		t.Fatalf("unknown field index refused: %v", err)
+	}
+	if err := ex.Save(ep); err != nil {
+		t.Fatalf("resave unknown field index: %v", err)
+	}
+	if resaved, _ := os.ReadFile(ep); !bytes.Contains(resaved, []byte(`"extra":true`)) {
+		t.Fatalf("unknown field dropped on resave: %s", resaved)
 	}
 	if _, err := Load(filepath.Join(t.TempDir(), "missing.json")); !os.IsNotExist(unwrapAll(err)) {
 		t.Errorf("missing index: %v", err)
