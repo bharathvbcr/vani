@@ -20,6 +20,15 @@ describe("the keyed panel cards keep what the rebuilt cards had", () => {
     expect(missed).not.toContain("text: m.description");
   });
 
+  test("the missed-field card stays bounded and says how many more there are, as pageui's section did", () => {
+    // section() (removed with #545's port: no production caller left) showed at most its limit of rows and a
+    // "+N more" row counted from the full total, so a short list was never taken for the whole one.
+    const missed = between(content, "function renderMissed(", "function clearMissed(");
+    expect(missed).toContain("audit.missed.slice(0, 10)");
+    expect(missed).toContain("if (audit.missedCount > 10)");
+    expect(missed).toContain("`+${audit.missedCount - 10} more`");
+  });
+
   test("the fit card keeps the board's attribution note, patched in place and dropped when the reading has none", () => {
     const rel = between(content, "function showRelevance(", "let scanRetries");
     expect(rel).toContain("sourceNoteOf(rel)");

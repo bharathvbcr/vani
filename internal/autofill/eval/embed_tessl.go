@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/semantic"
@@ -39,13 +38,10 @@ func resolveSnapshot() (string, error) {
 		return snap, nil
 	}
 	home, err := os.UserHomeDir()
-	if err == nil {
-		matches, _ := filepath.Glob(filepath.Join(home, ".cache", "huggingface", "hub", "models--google--embeddinggemma-2", "snapshots", "*"))
-		if len(matches) == 1 {
-			return matches[0], nil
-		}
+	if err != nil {
+		return "", fmt.Errorf("no embeddinggemma-2 snapshot: home directory: %w; set VANI_TESSL_SNAPSHOT", err)
 	}
-	return "", fmt.Errorf("no embeddinggemma-2 snapshot found; set VANI_TESSL_SNAPSHOT")
+	return findSnapshot(hubModelDir(home))
 }
 
 // StartLiveSimilarServer opens embeddinggemma-2 via internal/semantic.OpenTessl and starts a loopback

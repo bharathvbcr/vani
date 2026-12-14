@@ -30,6 +30,7 @@ import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
 import type { VaultStatus } from "./store";
+import { vaultView } from "./vaultview";
 import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
 import { type MutationResult, runMutation } from "./mutation";
 import { createModalController } from "./modal";
@@ -2737,11 +2738,12 @@ $("#export").onclick = async () => {
   let warning = "";
   if (flag?.copied) {
     if (includeContacts) {
-      const replies: Array<[string, ContactGet]> = [];
-      for (const [jarvisKey, bankKey] of Object.entries(ANSWER_KEY_BY_JARVIS)) {
+      // Each contacts get is its own host process (not on the serial bank port), so they run side by side,
+      // bounded like loadContacts; mapBounded keeps the order.
+      const replies = (await mapBounded(Object.entries(ANSWER_KEY_BY_JARVIS), CONTACTS_CONCURRENCY, async ([jarvisKey, bankKey]) => {
         const reply = await bg<unknown>({ type: "contacts", op: "get", key: jarvisKey }).catch(() => null);
-        replies.push([bankKey, readGet(reply)]);
-      }
+        return [bankKey, readGet(reply)] as [string, ContactGet];
+      })).filter((r): r is [string, ContactGet] => r !== undefined);
       const merged = mergeContactsForExport(current.answers, replies, new Date().toISOString());
       const mergedAnswers = merged.answers;
       const unreachable = merged.unreachable;
@@ -2909,7 +2911,8 @@ if (storageRetryBtn) {
 }
 
 // --- Browser vault encryption (browser-only installs) -------------------------------------
-// The card shows only when answers live in this browser: the Mac app's bank is its own file.
+// The card shows when answers live in this browser, and while an encrypted browser copy waits to move to the Mac
+// app (Unlock only): the Mac app's bank is its own file (vaultview.ts).
 
 function setVaultError(msg: string | FriendlyError | null): void {
   const box = $("#vault-error");
@@ -2923,18 +2926,17 @@ function setVaultError(msg: string | FriendlyError | null): void {
 function renderVault(vault: VaultStatus): void {
   const card = $("#vault-card");
   if (!card) return;
-  const browser = vault.mode === "browser";
-  card.hidden = !browser;
-  if (!browser) return;
-  $("#vault-status-badge").textContent = !vault.encrypted ? "Not encrypted" : vault.locked ? "Locked" : "Unlocked";
-  $("#vault-legacy-banner").hidden = !(vault.legacyPlaintext && !vault.encrypted && !vault.osDiskAcknowledged);
-  $("#vault-passphrase-row").hidden = vault.encrypted && !vault.locked;
-  $("#vault-enable").hidden = vault.encrypted;
-  $("#vault-unlock").hidden = !vault.encrypted || !vault.locked;
-  $("#vault-lock").hidden = !vault.encrypted || vault.locked;
-  // Turning encryption off needs the passphrase, so it is offered while locked too; reset only while locked.
-  $("#vault-disable").hidden = !vault.encrypted;
-  $("#vault-reset").hidden = !vault.encrypted || !vault.locked;
+  const v = vaultView(vault);
+  card.hidden = !v.card;
+  if (!v.card) return;
+  $("#vault-status-badge").textContent = v.badge;
+  $("#vault-legacy-banner").hidden = !v.legacyBanner;
+  $("#vault-passphrase-row").hidden = !v.passphraseRow;
+  $("#vault-enable").hidden = !v.enable;
+  $("#vault-unlock").hidden = !v.unlock;
+  $("#vault-lock").hidden = !v.lock;
+  $("#vault-disable").hidden = !v.disable;
+  $("#vault-reset").hidden = !v.reset;
 }
 
 async function refreshVault(): Promise<void> {

@@ -201,8 +201,34 @@ public final class BankStore: @unchecked Sendable {
         }
     }
 
+    /// The bank was written, but `bank.pre-import.json` could not be removed, so the answers from before
+    /// the last import are still on disk. `snapshot` is the bank as written; the caller must not report
+    /// the backup as gone.
+    public struct BackupNotRemoved: Error, CustomStringConvertible {
+        public let snapshot: Snapshot
+        public let reason: String
+        public var description: String {
+            "the pre-import backup could not be removed and still holds the earlier answers (\(reason))"
+        }
+    }
+
+    /// Remove the pre-import backup; one that is already gone counts as removed. Throws BackupNotRemoved
+    /// when anything is still at that path afterwards.
+    private func removePreImportBackupUnlocked(after snap: Snapshot) throws {
+        let fm = FileManager.default
+        do {
+            try fm.removeItem(at: preImportBackupURL)
+        } catch {
+            // attributesOfItem does not follow a symlink: nil means nothing is left at the path.
+            guard (try? fm.attributesOfItem(atPath: preImportBackupURL.path)) == nil else {
+                throw BackupNotRemoved(snapshot: snap, reason: String(describing: error))
+            }
+        }
+    }
+
     /// Clear all saved answers while preserving settings, bumping the revision so browser
-    /// extensions observe the empty bank, and removing any pre-import backup.
+    /// extensions observe the empty bank, and removing any pre-import backup. A backup that
+    /// cannot be removed throws BackupNotRemoved after the bank was cleared.
     @discardableResult
     public func clearBank() throws -> Snapshot {
         try withLock(exclusive: true) {
@@ -213,13 +239,16 @@ public final class BankStore: @unchecked Sendable {
             try writeUnlocked(next)
             let snap = Snapshot(rev: next.rev, bank: next.bank)
             mirror(snap)
-            try? FileManager.default.removeItem(at: preImportBackupURL)
+            try removePreImportBackupUnlocked(after: snap)
             return snap
         }
     }
 
     /// Remove the activity log files (`activity.jsonl` and rotated `activity.1.jsonl`) under lock.
-    public func clearActivity() throws {
+    /// Returns the log's stamp taken under that lock: the stamp of the empty log, so an entry
+    /// appended after the lock is released changes it and is read on the next refresh.
+    @discardableResult
+    public func clearActivity() throws -> ActivityStamp {
         try withLock(exclusive: true) {
             let fm = FileManager.default
             for url in [activityURL, directory.appendingPathComponent("activity.1.jsonl")] {
@@ -227,6 +256,7 @@ public final class BankStore: @unchecked Sendable {
                     try fm.removeItem(at: url)
                 }
             }
+            return activityStamp()
         }
     }
 
@@ -280,12 +310,13 @@ public final class BankStore: @unchecked Sendable {
             try writeUnlocked(next)
             let snap = Snapshot(rev: next.rev, bank: next.bank)
             mirror(snap)
-            try? FileManager.default.removeItem(at: preImportBackupURL)
+            let removal = Result { try removePreImportBackupUnlocked(after: snap) }
             let dirFd = open(directory.path, O_RDONLY | O_CLOEXEC)
             if dirFd >= 0 {
                 if fcntl(dirFd, F_FULLFSYNC) != 0 { _ = fsync(dirFd) }
                 close(dirFd)
             }
+            try removal.get()
             return snap
         }
     }

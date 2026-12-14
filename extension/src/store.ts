@@ -40,6 +40,11 @@ const HOME_MAC = "mac-app";
 const VAULT_SESSION_KEY = "vaniVaultSessionKey";
 /** Browser-only user preference: "encrypted" | "os-disk". */
 const VAULT_PREF_KEY = "vaniVaultPref";
+/**
+ * Set (true) in chrome.storage.local when a lock could not remove VAULT_SESSION_KEY from the session area: a worker
+ * that starts later must not restore the key from that leftover record. Cleared only by a new unlock. Holds no key.
+ */
+const VAULT_REVOKED_KEY = "vaniVaultKeyRevoked";
 const CALL_TIMEOUT_MS = 5_000;
 /** Deadline for one chrome.storage.session operation: a call that never settles must not hang the ping that records the marker. */
 const SESSION_TIMEOUT_MS = 2_000;
@@ -68,6 +73,8 @@ export interface LogEntry {
 
 export interface VaultStatus {
   mode: StorageMode;
+  /** The Mac app holds the bank, but an encrypted browser copy still waits to be moved to it (it needs an unlock). */
+  migrationPending: boolean;
   encrypted: boolean;
   locked: boolean;
   legacyPlaintext: boolean;
@@ -204,6 +211,17 @@ function tooBig(bytes: number, limit = MAX_BANK_BYTES): Error {
   return new Error(`answer bank is ${Math.round(bytes / 1000)} KB, over the ${limit / 1000} KB limit; delete some answers and try again`);
 }
 
+/**
+ * A browser quota refusal of a chrome.storage.local write, worded as what it is: the browser's storage is full. It is
+ * not the explicit size limit (tooBig): an encrypted bank under that limit can still exceed the quota, and so can a
+ * bank beside other stored data. The browser's own reason is kept. Any other error is returned unchanged.
+ */
+function quotaRefusal(e: unknown): unknown {
+  const m = msgOf(e);
+  if (!/quota/i.test(m)) return e;
+  return new Error(`the browser refused to store the answers because its storage quota is used up (${m}); delete some answers and try again`);
+}
+
 /** `op`, or a rejection with `what` after `ms`. The one deadline helper: native calls and session-area operations both use it. */
 function bounded<T>(op: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -264,13 +282,16 @@ export function createStore(opts: StoreOptions = {}) {
   let fillReportsUnsupported = false; // the Mac app answered "unknown op": stop for this worker's lifetime
   let migratePromise: Promise<void> | null = null;
   let vaultKeyMem: { key: CryptoKey; salt: Uint8Array<ArrayBuffer>; iterations: number } | null = null;
+  let keyRevoked = false; // a lock could not remove the session record: never restore the key from it (VAULT_REVOKED_KEY)
 
   const serializeWrite = createLock();
 
   async function loadSessionVaultKey(): Promise<{ key: CryptoKey; salt: Uint8Array<ArrayBuffer>; iterations: number } | null> {
     if (vaultKeyMem) return vaultKeyMem;
-    if (!session) return null;
+    if (!session || keyRevoked) return null;
     try {
+      // A failed lock leaves the record behind; the marker it wrote keeps that record from unlocking anything.
+      if ((await local.get(VAULT_REVOKED_KEY))[VAULT_REVOKED_KEY] === true) { keyRevoked = true; return null; }
       const raw = (await bounded(session.get(VAULT_SESSION_KEY), sessionTimeoutMs, "session storage timed out"))[VAULT_SESSION_KEY];
       if (!isSessionKeyRecord(raw)) return null;
       const key = await importSessionKey(raw.keyB64);
@@ -284,6 +305,13 @@ export function createStore(opts: StoreOptions = {}) {
 
   async function saveSessionVaultKey(key: CryptoKey, salt: Uint8Array<ArrayBuffer>, iterations: number): Promise<void> {
     vaultKeyMem = { key, salt, iterations };
+    keyRevoked = false;
+    try {
+      await local.remove(VAULT_REVOKED_KEY);
+    } catch (e) {
+      // Fail closed: a later worker still refuses the session record and asks for the passphrase again.
+      console.error(`Vani: could not clear the vault revocation marker: ${msgOf(e)}`);
+    }
     if (!session) return;
     try {
       const keyB64 = await exportSessionKey(key);
@@ -297,17 +325,43 @@ export function createStore(opts: StoreOptions = {}) {
     }
   }
 
+  /** Remove `key` from the session area (or overwrite it with null where the area has no remove). Throws on failure. */
+  async function sessionClear(key: string): Promise<void> {
+    if (!session) return;
+    if (typeof session.remove === "function") {
+      await bounded(session.remove(key), sessionTimeoutMs, "session storage timed out");
+    } else {
+      await bounded(session.set({ [key]: null }), sessionTimeoutMs, "session storage timed out");
+    }
+  }
+
+  /**
+   * Forget the unlocked vault key. A session record that cannot be removed is revoked instead (in this worker, and
+   * through VAULT_REVOKED_KEY for a later one), so it never unlocks a read again, and the failure is thrown: the
+   * caller decides whether it fails its request (lockVault does) or only reports it.
+   */
   async function clearSessionVaultKey(): Promise<void> {
     vaultKeyMem = null;
     if (!session) return;
     try {
-      if (typeof session.remove === "function") {
-        await bounded(session.remove(VAULT_SESSION_KEY), sessionTimeoutMs, "session storage timed out");
-      } else {
-        await bounded(session.set({ [VAULT_SESSION_KEY]: null }), sessionTimeoutMs, "session storage timed out");
+      await sessionClear(VAULT_SESSION_KEY);
+    } catch (e) {
+      keyRevoked = true;
+      try {
+        await local.set({ [VAULT_REVOKED_KEY]: true });
+      } catch (e2) {
+        console.error(`Vani: could not record that the vault key is revoked: ${msgOf(e2)}`);
       }
-    } catch {
-      /* ignore session cleanup errors */
+      throw new Error(`the vault key could not be removed from this browser session (${msgOf(e)}); it will not be used again. Lock again to retry`);
+    }
+  }
+
+  /** clearSessionVaultKey for a path whose own work is done (the encrypted copy is gone): the key is revoked either way, so a failure is reported, not thrown. */
+  async function clearSessionVaultKeyAfter(what: string): Promise<void> {
+    try {
+      await clearSessionVaultKey();
+    } catch (e) {
+      console.error(`Vani: ${what}, but ${msgOf(e)}`);
     }
   }
 
@@ -508,12 +562,12 @@ export function createStore(opts: StoreOptions = {}) {
         note = null;
         try {
           await local.remove(KEY); // only after the put succeeded; a failure leaves a copy that is never merged again
-          if (isEncryptedBankEnvelope(raw)) {
-            await local.remove(VAULT_PREF_KEY).catch(() => undefined);
-            await clearSessionVaultKey();
-          }
         } catch (e) {
           console.error(`Vani: answers saved in this browser were moved to the Mac app, but the browser copy could not be removed: ${msgOf(e)}`);
+        }
+        if (isEncryptedBankEnvelope(raw)) {
+          await local.remove(VAULT_PREF_KEY).catch(e => console.error(`Vani: could not clear the browser vault preference: ${msgOf(e)}`));
+          await clearSessionVaultKeyAfter("encrypted browser answers were moved to the Mac app");
         }
       } catch (e) {
         note = `Answers saved in this browser were not moved to the Mac app (left in place): ${msgOf(e)}`;
@@ -612,14 +666,12 @@ export function createStore(opts: StoreOptions = {}) {
     }
   }
 
-  /** One chrome.storage.local write of the bank; a quota refusal is reported as the bank being too big, with the browser's reason. */
-  async function setLocalBank(value: unknown, bytes: number): Promise<void> {
+  /** One chrome.storage.local write of the bank (or of it with other keys); a quota refusal is reported as one (quotaRefusal). */
+  async function setLocalBank(items: Record<string, unknown>): Promise<void> {
     try {
-      await local.set({ [KEY]: value, [MERGED_KEY]: "" });
+      await local.set(items);
     } catch (e) {
-      const m = msgOf(e);
-      if (/quota/i.test(m)) throw new Error(`${tooBig(bytes, localLimit).message} (${m})`);
-      throw e;
+      throw quotaRefusal(e);
     }
   }
 
@@ -635,10 +687,10 @@ export function createStore(opts: StoreOptions = {}) {
         throw new VaultLockedError("Browser vault is locked. Enter your passphrase in Settings before saving.");
       }
       const envelope = await encryptBank(bank, active.key, active.salt, active.iterations);
-      await setLocalBank(envelope, bytes);
+      await setLocalBank({ [KEY]: envelope, [MERGED_KEY]: "" });
     } else {
       // New content, so no earlier merge covers it: the marker is cleared in the same write.
-      await setLocalBank(bank, bytes);
+      await setLocalBank({ [KEY]: bank, [MERGED_KEY]: "" });
     }
     mergedHere = "";
     // Only a browser-only install writes here: if the Mac app is installed later, move it over at the first contact.
@@ -690,14 +742,16 @@ export function createStore(opts: StoreOptions = {}) {
       });
     },
 
-    /** Remove vaniBank, vaniBankMerged, and vaniBankHome from browser local and session storage and reset cached state. */
+    /**
+     * Remove vaniBank, vaniBankMerged, and vaniBankHome from browser local and session storage and reset cached state.
+     * A key that could not be removed from either area rejects (after the others were tried), so the caller can retry.
+     */
     async clearLocal(): Promise<void> {
       return serializeWrite(async () => {
+        const failed: string[] = [];
         for (const k of [KEY, MERGED_KEY, HOME_KEY]) {
-          await local.remove(k);
-          if (session?.remove) {
-            await bounded(session.remove(k), sessionTimeoutMs, "session remove timed out").catch(() => undefined);
-          }
+          await local.remove(k).catch(e => { failed.push(`${k} (browser storage: ${msgOf(e)})`); });
+          await sessionClear(k).catch(e => { failed.push(`${k} (session storage: ${msgOf(e)})`); });
         }
         nativeUntil = 0;
         migrated = false;
@@ -705,19 +759,23 @@ export function createStore(opts: StoreOptions = {}) {
         note = null;
         homeUnstored = false;
         memo.invalidate();
+        if (failed.length > 0) throw new Error(`could not remove ${failed.join(", ")}; try again`);
       });
     },
 
-    /** Clear the vaniBankHome Mac-app link marker from browser local and session storage so the extension can re-detect storage mode. */
+    /**
+     * Clear the vaniBankHome Mac-app link marker from browser local and session storage so the extension can re-detect
+     * storage mode. A marker left in either area still sends the next offline read to the Mac app, so that rejects.
+     */
     async resetHome(): Promise<void> {
       return serializeWrite(async () => {
-        await local.remove(HOME_KEY);
-        if (session?.remove) {
-          await bounded(session.remove(HOME_KEY), sessionTimeoutMs, "session remove timed out").catch(() => undefined);
-        }
+        const failed: string[] = [];
+        await local.remove(HOME_KEY).catch(e => { failed.push(`browser storage: ${msgOf(e)}`); });
+        await sessionClear(HOME_KEY).catch(e => { failed.push(`session storage: ${msgOf(e)}`); });
         nativeUntil = 0;
         homeUnstored = false;
         memo.invalidate();
+        if (failed.length > 0) throw new Error(`could not clear the Mac app link marker (${failed.join("; ")}); try again`);
       });
     },
 
@@ -740,6 +798,7 @@ export function createStore(opts: StoreOptions = {}) {
       const legacyPlaintext = raw !== undefined && !isEncryptedBankEnvelope(raw);
       return {
         mode,
+        migrationPending: mode === "mac-app" && isEncryptedBankEnvelope(raw),
         encrypted,
         locked: encrypted && active === null,
         legacyPlaintext,
@@ -756,11 +815,12 @@ export function createStore(opts: StoreOptions = {}) {
         if (await useNative()) throw new Error("Browser vault encryption applies only when answers are stored in this browser.");
         const bank = await localLoad();
         const bytes = bankBytes(bank);
-        if (bytes > MAX_BANK_BYTES) throw tooBig(bytes);
+        // The same limit as every other browser write (localWrite): the store build's is smaller than MAX_BANK_BYTES.
+        if (bytes > localLimit) throw tooBig(bytes, localLimit);
         const salt = generateSalt();
         const key = await deriveVaultKey(passphrase, salt, vaultIterations);
         const envelope = await encryptBank(bank, key, salt, vaultIterations);
-        await local.set({ [KEY]: envelope, [VAULT_PREF_KEY]: "encrypted", [MERGED_KEY]: "" });
+        await setLocalBank({ [KEY]: envelope, [VAULT_PREF_KEY]: "encrypted", [MERGED_KEY]: "" });
         await saveSessionVaultKey(key, salt, vaultIterations);
         mergedHere = "";
         migrated = false;
@@ -784,7 +844,7 @@ export function createStore(opts: StoreOptions = {}) {
       });
     },
 
-    /** Lock the encrypted browser vault by clearing the key from memory and chrome.storage.session. */
+    /** Lock the encrypted browser vault by clearing the key from memory and chrome.storage.session; rejects when the session record could not be removed (it is revoked, and a retry removes it). */
     async lockVault(): Promise<void> {
       await clearSessionVaultKey();
     },
@@ -798,14 +858,14 @@ export function createStore(opts: StoreOptions = {}) {
         const raw = (await local.get(KEY))[KEY];
         if (!isEncryptedBankEnvelope(raw)) {
           await local.set({ [VAULT_PREF_KEY]: "os-disk" });
-          await clearSessionVaultKey();
+          await clearSessionVaultKeyAfter("encryption is off");
           return;
         }
         const salt = base64ToBytes(raw.salt);
         const key = await deriveVaultKey(passphrase, salt, raw.iterations);
         const bank = await decryptBank(raw, key);
-        await local.set({ [KEY]: bank, [VAULT_PREF_KEY]: "os-disk", [MERGED_KEY]: "" });
-        await clearSessionVaultKey();
+        await setLocalBank({ [KEY]: bank, [VAULT_PREF_KEY]: "os-disk", [MERGED_KEY]: "" });
+        await clearSessionVaultKeyAfter("encryption is off");
         mergedHere = "";
         migrated = false;
       });
@@ -826,7 +886,7 @@ export function createStore(opts: StoreOptions = {}) {
         await local.remove(KEY);
         await local.remove(VAULT_PREF_KEY);
         await local.set({ [MERGED_KEY]: "" });
-        await clearSessionVaultKey();
+        await clearSessionVaultKeyAfter("the encrypted answers were deleted");
         mergedHere = "";
         migrated = false;
       });

@@ -252,4 +252,110 @@ describe("store browser-only encrypted vault lifecycle & migration", () => {
     expect(local.data.vaniBank).toBeUndefined();
     expect(session.data.vaniVaultSessionKey).toBeUndefined();
   });
+
+  test("vaultStatus says an encrypted browser copy awaits migration while the Mac app holds the bank, until it moves", async () => {
+    const local = new MemoryLocal();
+    const session = new MemorySession();
+    local.data.vaniBank = bankOf(answer("city", "Austin"));
+    const browserStore = createStore({ transport: downTransport, local, session, vaultIterations: 2_000 });
+    expect((await browserStore.vaultStatus()).migrationPending).toBe(false);
+    await browserStore.enableVault("pending-migrate-pass");
+    await browserStore.lockVault();
+
+    let hostBank = emptyBank();
+    let hostRev = 0;
+    const macTransport: Transport = async msg => {
+      const m = msg as Record<string, unknown>;
+      if (m.op === "ping") return { ok: true, protocol: 1, rev: hostRev };
+      if (m.op === "get") return { rev: hostRev, bank: hostBank };
+      if (m.op === "put") { hostRev++; hostBank = m.bank as Bank; return { rev: hostRev, droppedSecret: 0 }; }
+      return { ok: true };
+    };
+    const macStore = createStore({ transport: macTransport, local, session, vaultIterations: 2_000 });
+    expect(await macStore.vaultStatus()).toMatchObject({ mode: "mac-app", migrationPending: true, encrypted: true, locked: true });
+    await macStore.unlockVault("pending-migrate-pass");
+    await macStore.loadBank({ fresh: true });
+    expect(await macStore.vaultStatus()).toMatchObject({ mode: "mac-app", migrationPending: false });
+  });
+});
+
+/** A session area whose remove fails while `failRemove` is set (a browser that will not drop the record). */
+class StuckSession extends MemorySession {
+  failRemove = false;
+  override async remove(key: string): Promise<void> {
+    if (this.failRemove) throw new Error("session remove failed");
+    await super.remove(key);
+  }
+}
+
+describe("store: a lock that cannot remove the session key", () => {
+  test("rejects, and the leftover record unlocks nothing in this worker or a later one until a new unlock", async () => {
+    const local = new MemoryLocal();
+    const session = new StuckSession();
+    local.data.vaniBank = bankOf(answer("city", "Lyon"));
+    const store = createStore({ transport: downTransport, local, session, vaultIterations: 2_000 });
+    await store.enableVault("stuck-session-pass");
+    expect((await store.vaultStatus()).locked).toBe(false);
+
+    session.failRemove = true;
+    await expect(store.lockVault()).rejects.toThrow(/could not be removed.*session remove failed/);
+    expect(session.data.vaniVaultSessionKey).toBeDefined(); // the record is still there...
+    expect((await store.vaultStatus()).locked).toBe(true); // ...and is not used again
+    await expect(store.loadBank()).rejects.toBeInstanceOf(VaultLockedError);
+
+    // A restarted worker reads the same storage: the revocation marker keeps the record from unlocking.
+    const restarted = createStore({ transport: downTransport, local, session, vaultIterations: 2_000 });
+    expect((await restarted.vaultStatus()).locked).toBe(true);
+    await expect(restarted.loadBank()).rejects.toBeInstanceOf(VaultLockedError);
+
+    // Lock again once the browser cooperates: the record is removed.
+    session.failRemove = false;
+    await restarted.lockVault();
+    expect(session.data.vaniVaultSessionKey).toBeUndefined();
+
+    // A new unlock lifts the revocation, and a later worker restores that key again.
+    await restarted.unlockVault("stuck-session-pass");
+    expect(local.data.vaniVaultKeyRevoked).toBeUndefined();
+    const later = createStore({ transport: downTransport, local, session, vaultIterations: 2_000 });
+    expect((await later.vaultStatus()).locked).toBe(false);
+    expect((await later.loadBank()).answers.city?.value).toEqual(["Lyon"]);
+  });
+
+  test("disable still succeeds and revokes the key when the session record cannot be removed", async () => {
+    const local = new MemoryLocal();
+    const session = new StuckSession();
+    local.data.vaniBank = bankOf(answer("city", "Oslo"));
+    const store = createStore({ transport: downTransport, local, session, vaultIterations: 2_000 });
+    await store.enableVault("stuck-disable-pass");
+    session.failRemove = true;
+    await store.disableVault("stuck-disable-pass");
+    expect(isEncryptedBankEnvelope(local.data.vaniBank)).toBe(false);
+    expect(local.data.vaniVaultKeyRevoked).toBe(true);
+    const restarted = createStore({ transport: downTransport, local, session, vaultIterations: 2_000 });
+    expect((await restarted.loadBank()).answers.city?.value).toEqual(["Oslo"]);
+    expect(await restarted.vaultStatus()).toMatchObject({ encrypted: false, locked: false });
+  });
+});
+
+describe("store: browser vault size and quota", () => {
+  test("enable checks the build's effective local limit, not only MAX_BANK_BYTES", async () => {
+    const local = new MemoryLocal();
+    const session = new MemorySession();
+    local.data.vaniBank = bankOf(answer("big", "x".repeat(3_000)));
+    const store = createStore({ transport: downTransport, local, session, vaultIterations: 2_000, maxLocalBytes: 2_000 });
+    await expect(store.enableVault("size-limit-pass")).rejects.toThrow(/over the 2 KB limit/);
+    expect(isEncryptedBankEnvelope(local.data.vaniBank)).toBe(false);
+    expect(local.data.vaniVaultPref).toBeUndefined();
+  });
+
+  test("a quota refusal while encrypting is reported as the browser's quota, with its reason, not as a size over the limit", async () => {
+    const local = new MemoryLocal();
+    const session = new MemorySession();
+    local.data.vaniBank = bankOf(answer("city", "Rome"));
+    local.set = async () => { throw new Error("QUOTA_BYTES quota exceeded"); };
+    const store = createStore({ transport: downTransport, local, session, vaultIterations: 2_000, maxLocalBytes: 10_000_000 });
+    const err = await store.enableVault("quota-pass").then(() => null, (e: unknown) => e as Error);
+    expect(err?.message).toMatch(/storage quota is used up.*QUOTA_BYTES quota exceeded/);
+    expect(err?.message).not.toMatch(/KB limit/);
+  });
 });

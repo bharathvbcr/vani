@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 // The popup's header, tab bar and Home tab as markup: what must hold for them to fit,
@@ -239,4 +239,30 @@ describe("Home tab states", () => {
   test("popup markup has no inline onclick (MV3 CSP drops it)", () => {
     expect(html).not.toContain("onclick");
   });
+});
+
+// A line left over from a patch or a merge (a diff header, a hunk header, a conflict marker) is not markup: in a
+// <style> block it breaks the rule after it, and elsewhere it renders as text. Every static page is checked.
+describe("static pages carry no diff or merge-conflict lines", () => {
+  const staticDir = join(import.meta.dir, "../static");
+  const MARKER = /^(?:\+\+\+? [ab]\/|--- a\/|diff --git |index [0-9a-f]{7,}\.\.[0-9a-f]{7,}|@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@|<{7}(?: |$)|={7}$|>{7}(?: |$))/;
+  const pages = readdirSync(staticDir).filter(f => f.endsWith(".html"));
+
+  test("the check sees every page and catches the line that shipped in popup.html", () => {
+    expect(pages).toContain("popup.html");
+    for (const bad of ["++ b/extension/static/popup.html", "+++ b/x.html", "--- a/x.html", "diff --git a/x b/x", "@@ -623,6 +623,40 @@", "<<<<<<< HEAD", "=======", ">>>>>>> branch"]) {
+      expect({ bad, caught: MARKER.test(bad) }).toEqual({ bad, caught: true });
+    }
+    for (const ok of ["  .source-note {", "<!-- ======= -->", "  --muted: #666;", "<p>++ counts</p>"]) {
+      expect({ ok, caught: MARKER.test(ok) }).toEqual({ ok, caught: false });
+    }
+  });
+
+  for (const page of pages) {
+    test(`${page} has no diff or conflict marker lines`, () => {
+      const lines = readFileSync(join(staticDir, page), "utf-8").split("\n");
+      const found = lines.flatMap((l, i) => (MARKER.test(l) ? [`${i + 1}: ${l}`] : []));
+      expect(found).toEqual([]);
+    });
+  }
 });

@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   PAGE_CSS, PERSON_EVENT, PRIMARY_WEIGHT, CONTROL_WEIGHT, MAX_AVOID_CONTROLS, SCROLL_CHECK_MS, BUTTON_SELECTOR, FIELD_SELECTOR, PRIMARY_SELECTOR, WORDED_SELECTOR,
-  boundControls, clampDockPos, computeTipPosition, createNoticeStack, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, reconcileDraggedPos, scanBars, scanControls, section, tooltip, boardCard,
+  boundControls, clampDockPos, computeTipPosition, createNoticeStack, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, reconcileDraggedPos, scanBars, scanControls, tooltip, boardCard,
   type AvoidControl, type AvoidInput, type Box, type PanelOptions
 } from "../src/pageui";
 import { DARK_TOKENS, LIGHT_TOKENS, TOKEN_END, TOKEN_START, injectHtmlTokens } from "../src/tokens";
@@ -371,7 +371,6 @@ describe("builders", () => {
   const { doc } = fakeDoc();
   const all = (): FakeNode[] => [
     asNode(panel(doc, opts({ board: { onScrape: noop, onStop: noop } })).el),
-    asNode(section(doc, "Missed", 3, ["a", "b"], 10)),
     asNode(notice(doc, "hello", { label: "Go", onClick: noop }, { label: "Later", onClick: noop })),
     asNode(tooltip(doc, "Name", "Fills your name")),
     asNode(boardCard(doc, { onScrape: noop, onStop: noop }).el)
@@ -497,49 +496,12 @@ describe("builders", () => {
   });
 });
 
-describe("section", () => {
-  const { doc } = fakeDoc();
-  const items = Array.from({ length: 25 }, (_, i) => "Field " + i);
-  const rows = (el: HTMLElement): string[] => asNode(el).children[1]!.children.map(li => li.textContent);
-
-  test("25 items with max 10 shows 10 and '+15 more'", () => {
-    const r = rows(section(doc, "Missed", 25, items, 10));
-    expect(r.length).toBe(11);
-    expect(r.slice(0, 10)).toEqual(items.slice(0, 10));
-    expect(r[10]).toBe("+15 more");
-  });
-
-  test("a count above the items given is still reported, never silently dropped", () => {
-    const el = section(doc, "Missed", 40, items.slice(0, 5), 10);
-    expect(rows(el).at(-1)).toBe("+35 more");
-    expect(asNode(el).children[0]!.textContent).toContain("40");
-  });
-
-  test("nothing is hidden when the list fits; empty and hostile limits are bounded", () => {
-    expect(rows(section(doc, "Missed", 2, ["a", "b"], 10))).toEqual(["a", "b"]);
-    expect(rows(section(doc, "Missed", 0, [], 10))).toEqual([]);
-    expect(rows(section(doc, "Missed", 25, items, Number.NaN)).length).toBe(11);
-    expect(rows(section(doc, "Missed", 25, items, -3)).length).toBe(2);
-    expect(rows(section(doc, "Missed", 200, Array.from({ length: 200 }, () => "x"), 1e9)).length).toBe(51);
-  });
-
-  test("it is a details card and a selectable row is a real button", () => {
-    let hit = 0;
-    const el = section(doc, "Missed", 1, [{ text: "Email", onSelect: () => { hit++; } }]);
-    expect(asNode(el).tagName).toBe("details");
-    expect(asNode(el).children[0]!.tagName).toBe("summary");
-    asNode(el).walk().find(n => n.tagName === "button")!.click();
-    expect(hit).toBe(1);
-  });
-});
-
 describe("page text is text", () => {
   const { doc } = fakeDoc();
   const evil = '<script>alert(1)</script><img src=x onerror="x()">';
 
   test("markup in page text is rendered as text, in every builder", () => {
     const els = [
-      section(doc, evil, 1, [evil]),
       notice(doc, evil, { label: evil, onClick: noop }),
       tooltip(doc, evil, evil),
       panel(doc, opts({ name: evil, portal: { text: evil } })).el

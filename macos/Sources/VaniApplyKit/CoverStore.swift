@@ -99,8 +99,11 @@ public final class CoverStore: @unchecked Sendable {
             index.entries[key] = entry
             try writeIndex(index)
             if let old {
-                if old.file != file { removeIfUnused(old.file, index) }
-                if old.textFile != textFile { removeIfUnused(old.textFile, index) }
+                // The new letter is bound and committed, so this put has succeeded: throwing now would make a
+                // multi-job binding (CoverBinding) treat a stored letter as failed. An old file that cannot be
+                // removed stays unreferenced on disk; delete() is the path that must report a removal failure.
+                if old.file != file { try? removeIfUnused(old.file, index) }
+                if old.textFile != textFile { try? removeIfUnused(old.textFile, index) }
             }
             return entry
         }
@@ -120,15 +123,17 @@ public final class CoverStore: @unchecked Sendable {
         }
     }
 
-    /// Remove the stored cover letter for `key` and delete unreferenced PDF/text files.
+    /// Remove the stored cover letter for `key` and delete unreferenced PDF/text files. The files go
+    /// first: a file that cannot be removed throws and keeps the entry, so the letter (personal text)
+    /// is never left on disk with nothing pointing at it, and a second delete retries it.
     @discardableResult
     public func delete(key: String) throws -> Bool {
         try withLock {
             var index = try readIndex()
             guard let old = index.entries.removeValue(forKey: key) else { return false }
+            try removeIfUnused(old.file, index)
+            try removeIfUnused(old.textFile, index)
             try writeIndex(index)
-            removeIfUnused(old.file, index)
-            removeIfUnused(old.textFile, index)
             return true
         }
     }
@@ -191,12 +196,22 @@ public final class CoverStore: @unchecked Sendable {
         do { try atomicWrite(data, to: url, what: what) } catch { throw Failure("io", String(describing: error)) }
     }
 
-    private func removeIfUnused(_ file: String, _ index: Index) {
+    /// Remove `file` unless `index` still references it. A file already gone counts as removed; one
+    /// still there after a failed removal throws.
+    private func removeIfUnused(_ file: String, _ index: Index) throws {
         // Only a file this store named (<sha256>.pdf or .txt) is removed: a changed or damaged index must not
         // point the delete at a path outside the folder (ResumeStore.removeIfUnused has the same guard).
         guard Self.isHashFile(file, ext: "pdf") || Self.isHashFile(file, ext: "txt"),
               !index.entries.values.contains(where: { $0.file == file || $0.textFile == file }) else { return }
-        try? FileManager.default.removeItem(at: directory.appendingPathComponent(file))
+        let url = directory.appendingPathComponent(file)
+        let fm = FileManager.default
+        do {
+            try fm.removeItem(at: url)
+        } catch {
+            guard (try? fm.attributesOfItem(atPath: url.path)) == nil else {
+                throw Failure("io", "a stored cover letter file could not be deleted: \(error)")
+            }
+        }
     }
 
     private func withLock<T>(_ body: () throws -> T) throws -> T {

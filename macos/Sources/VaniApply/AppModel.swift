@@ -889,18 +889,27 @@ final class AppModel {
             return false
         }
         let previous = activityStamp
-        let result = await BlockingWork.run { () throws -> (Snapshot, BankStore.ActivityStamp, [ActivityEntry]?) in
-            let snap = try store.restorePreImportBackup()
+        let result = await BlockingWork.run { () throws -> (Snapshot, BankStore.ActivityStamp, [ActivityEntry]?, String?) in
+            // A restore whose backup could not be removed afterwards restored the bank: it is reported, and
+            // the backup is still offered (restoring it again is harmless).
+            var leftover: String?
+            let snap: Snapshot
+            do {
+                snap = try store.restorePreImportBackup()
+            } catch let kept as BankStore.BackupNotRemoved {
+                snap = kept.snapshot
+                leftover = kept.description
+            }
             try? store.log(ActivityEntry(source: .app, event: .import, counts: [
                 "answers": snap.bank.answers.count,
                 "restored": 1,
             ]))
             let stamp = store.activityStamp()
             let entries: [ActivityEntry]? = stamp == previous ? nil : (try? store.recentActivity())
-            return (snap, stamp, entries)
+            return (snap, stamp, entries, leftover)
         }
         switch result {
-        case let .success((snap, stamp, entries)):
+        case let .success((snap, stamp, entries, leftover)):
             bankGeneration += 1
             if snap.rev >= snapshot.rev {
                 snapshot = snap
@@ -909,8 +918,13 @@ final class AppModel {
                     activity = entries
                 }
             }
-            hasPreImportBackup = false
             let count = snap.bank.answers.count
+            if let leftover {
+                hasPreImportBackup = store.hasPreImportBackup()
+                actionError = "Restored \(count) answer\(count == 1 ? "" : "s"), but \(leftover)."
+                return true
+            }
+            hasPreImportBackup = false
             notice = "Restored \(count) answer\(count == 1 ? "" : "s") from the previous bank."
             return true
         case let .failure(error):
@@ -1018,19 +1032,28 @@ final class AppModel {
         guard let store else { return }
         bankGeneration += 1
         let previous = activityStamp
-        let result: Result<(Snapshot, BankStore.ActivityStamp, [ActivityEntry]?), Error> = await BlockingWork.value {
+        let result: Result<(Snapshot, BankStore.ActivityStamp, [ActivityEntry]?, String?), Error> = await BlockingWork.value {
             do {
-                let snap = try store.clearBank()
+                // The answers can be cleared while the pre-import backup (the answers before the last
+                // import) survives: that is reported, never shown as a full clear.
+                var leftover: String?
+                let snap: Snapshot
+                do {
+                    snap = try store.clearBank()
+                } catch let kept as BankStore.BackupNotRemoved {
+                    snap = kept.snapshot
+                    leftover = kept.description
+                }
                 try? store.log(ActivityEntry(source: .app, event: .delete, counts: ["cleared": 1]))
                 let stamp = store.activityStamp()
                 let entries: [ActivityEntry]? = stamp == previous ? nil : (try? store.recentActivity())
-                return .success((snap, stamp, entries))
+                return .success((snap, stamp, entries, leftover))
             } catch {
                 return .failure(error)
             }
         }
         switch result {
-        case let .success((snap, stamp, entries)):
+        case let .success((snap, stamp, entries, leftover)):
             bankGeneration += 1
             if snap.rev >= snapshot.rev {
                 snapshot = snap
@@ -1038,6 +1061,11 @@ final class AppModel {
                     activityStamp = stamp
                     activity = entries
                 }
+            }
+            if let leftover {
+                hasPreImportBackup = store.hasPreImportBackup()
+                actionError = "Cleared the saved answers, but \(leftover). Clear the bank again to retry."
+                return
             }
             hasPreImportBackup = false
             notice = "Cleared all saved answers from the bank."
@@ -1061,19 +1089,20 @@ final class AppModel {
     /// Clear `activity.jsonl` and rotated `activity.1.jsonl` under lock.
     func clearActivity() async {
         guard let store else { return }
-        let errorMsg: String? = await BlockingWork.value {
-            do {
-                try store.clearActivity()
-                return nil
-            } catch {
-                return String(describing: error)
-            }
+        // The stamp is taken under the deletion lock: an entry a native host appends after the lock is
+        // released changes the files' stamp, so the next refreshActivity reads it instead of skipping it.
+        let outcome: Result<BankStore.ActivityStamp, Error> = await BlockingWork.value {
+            Result { try store.clearActivity() }
         }
-        if let errorMsg {
-            actionError = "Could not clear activity log: \(errorMsg)"
+        let cleared: BankStore.ActivityStamp
+        switch outcome {
+        case let .success(stamp):
+            cleared = stamp
+        case let .failure(error):
+            actionError = "Could not clear activity log: \(String(describing: error))"
             return
         }
-        activityStamp = store.activityStamp()
+        activityStamp = cleared
         activity = []
         notice = "Cleared the activity log."
     }

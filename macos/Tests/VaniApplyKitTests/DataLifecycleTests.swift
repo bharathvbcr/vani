@@ -56,6 +56,91 @@ final class DataLifecycleTests: XCTestCase {
         XCTAssertEqual(try letters.delete(key: "https://a.example/1"), false)
     }
 
+    /// Mark `url` user-immutable (Finder's "Locked"), so removing it fails; undone when the test ends.
+    private func lock(_ url: URL) throws {
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: url.path)
+        addTeardownBlock { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: url.path) }
+    }
+
+    private func unlock(_ url: URL) throws {
+        try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: url.path)
+    }
+
+    func testClearBankReportsAPreImportBackupItCouldNotRemove() throws {
+        let store = BankStore(directory: try tempDir(self))
+        _ = try store.put(baseRev: 0, bank: bankJSON([answerJSON("aa")]))
+        try Data("{}".utf8).write(to: store.preImportBackupURL)
+        try lock(store.preImportBackupURL)
+
+        XCTAssertThrowsError(try store.clearBank()) { error in
+            guard let kept = error as? BankStore.BackupNotRemoved else { return XCTFail("\(error)") }
+            XCTAssertTrue(kept.snapshot.bank.answers.isEmpty, "the answers were still cleared")
+            XCTAssertTrue(kept.description.contains("still holds the earlier answers"))
+        }
+        XCTAssertTrue(store.hasPreImportBackup(), "the backup is still on disk and must still be tracked")
+        XCTAssertEqual(try store.read().bank.answers.count, 0)
+
+        try unlock(store.preImportBackupURL)
+        XCTAssertNoThrow(try store.clearBank())
+        XCTAssertFalse(store.hasPreImportBackup())
+    }
+
+    func testRestoreReportsAPreImportBackupItCouldNotRemove() throws {
+        let store = BankStore(directory: try tempDir(self))
+        _ = try store.put(baseRev: 0, bank: bankJSON([answerJSON("aa")]))
+        _ = try store.replaceWithBackup(bank: Bank.empty)
+        try lock(store.preImportBackupURL)
+
+        XCTAssertThrowsError(try store.restorePreImportBackup()) { error in
+            guard let kept = error as? BankStore.BackupNotRemoved else { return XCTFail("\(error)") }
+            XCTAssertEqual(kept.snapshot.bank.answers.count, 1, "the bank was still restored")
+        }
+        XCTAssertEqual(try store.read().bank.answers.count, 1)
+        XCTAssertTrue(store.hasPreImportBackup())
+    }
+
+    func testClearActivityReturnsTheClearedStampAndALaterAppendChangesIt() throws {
+        let store = BankStore(directory: try tempDir(self))
+        try store.log(ActivityEntry(source: .app, event: .edit))
+        let cleared = try store.clearActivity()
+        XCTAssertEqual(cleared, store.activityStamp(), "the stamp is the empty log's")
+        // An append after the lock is released (a native host's log) must not match the cleared stamp,
+        // or the app would treat the new entry as already loaded.
+        try store.log(ActivityEntry(source: .chrome, event: .fill))
+        XCTAssertNotEqual(cleared, store.activityStamp())
+    }
+
+    func testCoverDeleteKeepsTheEntryWhenAFileCannotBeRemovedAndRetries() throws {
+        let letters = CoverStore(directory: try tempDir(self).appendingPathComponent("letters", isDirectory: true))
+        let entry = try letters.put(key: "https://a.example/1", name: "Cover_Letter.pdf", pdf: Data("%PDF-1.4\ncover\n".utf8), body: "Body for the first job.")
+        let text = letters.directory.appendingPathComponent(entry.textFile)
+        try lock(text)
+
+        XCTAssertThrowsError(try letters.delete(key: "https://a.example/1"))
+        XCTAssertNotNil(try letters.info(key: "https://a.example/1"), "the entry stays so a retry can remove the file")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: text.path))
+
+        try unlock(text)
+        XCTAssertEqual(try letters.delete(key: "https://a.example/1"), true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: text.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: letters.directory.appendingPathComponent(entry.file).path))
+        XCTAssertNil(try letters.info(key: "https://a.example/1"))
+    }
+
+    func testResumeDeleteKeepsTheEntryWhenTheFileCannotBeRemovedAndRetries() throws {
+        let resumes = ResumeStore(directory: try tempDir(self).appendingPathComponent("resumes", isDirectory: true))
+        let entry = try resumes.put(key: "https://a.example/1", name: "Resume.pdf", data: Data("%PDF-1.4\nresume\n".utf8))
+        let file = resumes.directory.appendingPathComponent(entry.file)
+        try lock(file)
+
+        XCTAssertThrowsError(try resumes.delete(key: "https://a.example/1"))
+        XCTAssertNotNil(try resumes.info(key: "https://a.example/1"))
+
+        try unlock(file)
+        XCTAssertEqual(try resumes.delete(key: "https://a.example/1"), true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
     func testRunDataCommandChecksTheExitStatus() throws {
         func run(_ body: String) throws -> (ok: Bool, message: String) {
             DraftRunner(vaniBinary: try fakeVani(self, body: body)).runDataCommand(["wipe", "--scope", "keychain", "--yes", "--json"])

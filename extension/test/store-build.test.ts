@@ -2,6 +2,8 @@
 // - dist-chrome-store/manifest.json omits `key` and `unlimitedStorage`, and adds no extra permissions or hosts.
 // - dist-chrome-store/ JS bundles and popup.html contain zero scraping/crawling code or UI, and no crawler.js ships.
 // - dist-chrome-store.zip is produced alongside dist-chrome-store/.
+// It runs only `build.ts --store`, which writes nothing but dist-chrome-store/ and its zip, so it cannot overlap the
+// default build that bundle-ascii.test.ts owns.
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -83,13 +85,7 @@ describe("Chrome Web Store autofill-only build", () => {
     expect(html).toContain('id="tab-btn-answers"');
   });
 
-  test("the default build is untouched by --store: dist-chrome keeps crawler.js, the key and unlimitedStorage", () => {
-    const def = spawnSync(process.execPath, ["run", join(root, "build.ts")], { encoding: "utf8", timeout: 120_000 });
-    expect(def.status).toBe(0);
-    const manifest = JSON.parse(readFileSync(join(root, "dist-chrome", "manifest.json"), "utf8")) as { key?: string; permissions: string[] };
-    expect(typeof manifest.key).toBe("string");
-    expect(manifest.permissions).toContain("unlimitedStorage");
-    expect(existsSync(join(root, "dist-chrome", "crawler.js"))).toBe(true);
-    expect(readFileSync(join(root, "dist-chrome", "popup.html"), "utf8")).toContain('id="tab-scraper"');
-  });
+  // The default build's side of this (dist-chrome keeps crawler.js, the key and unlimitedStorage) is asserted in
+  // bundle-ascii.test.ts, the one owner of the default build: a second default build here could remove dist-chrome
+  // while that suite reads it under `bun test --parallel`. This file builds only dist-chrome-store.
 });
