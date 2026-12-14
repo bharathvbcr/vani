@@ -113,4 +113,52 @@ final class CoverStoreTests: XCTestCase {
         let entry = try letters.put(key: job, name: "Cover_\u{202E}fdp.pdf", pdf: pdf(), body: "I want this role at Acme.")
         XCTAssertEqual(entry.name, "Cover_Letter.pdf")
     }
+
+    /// From #417: an index written before cover letters were bound by posting URL (entries under a Vani job key)
+    /// still reads, and new URL-keyed letters are written beside the old entries.
+    func testLegacyNonURLEntriesInIndexDoNotBreakReadsOrNewWrites() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let dir = store.directory.appendingPathComponent("letters", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let legacyJSON = """
+        {"version":1,"entries":{"gh:acme:1":{"bytes":0,"file":"","name":"Cover_Letter.pdf","pickedAt":"2026-01-01T00:00:00Z","sha256":"","textBytes":5,"textFile":"0000000000000000000000000000000000000000000000000000000000000000.txt","textSHA256":"0000000000000000000000000000000000000000000000000000000000000000"}}}
+        """
+        try Data(legacyJSON.utf8).write(to: dir.appendingPathComponent("index.json"))
+
+        let letters = CoverStore(directory: dir)
+        XCTAssertNil(try letters.info(key: job))
+        XCTAssertNil(try letters.get(key: job))
+
+        let entry = try letters.put(key: job, name: "Cover_Letter.pdf", pdf: pdf(), body: "I want this role at Acme.")
+        XCTAssertEqual(entry.bytes, pdf().count)
+        XCTAssertEqual(try letters.get(key: job)?.body, "I want this role at Acme.")
+
+        let full = NativeProtocol.handle(["op": "coverGet", "key": job], store: store, source: .chrome)
+        XCTAssertEqual(full["found"] as? Bool, true)
+        XCTAssertEqual(full["body"] as? String, "I want this role at Acme.")
+    }
+
+    /// A rebind removes the replaced files, but only ones the store named. An index whose entry names a path
+    /// outside the folder (changed by hand, or damaged) must not turn the rebind into a delete of that path.
+    func testRebindNeverDeletesAFileTheIndexNamesOutsideTheStore() throws {
+        let root = try tempDir(self)
+        let dir = root.appendingPathComponent("letters", isDirectory: true)
+        let letters = CoverStore(directory: dir)
+        _ = try letters.put(key: job, name: "Cover_Letter.pdf", pdf: pdf(), body: "First letter.")
+        let victim = root.appendingPathComponent("victim.txt")
+        try Data("keep me".utf8).write(to: victim)
+        let indexURL = dir.appendingPathComponent("index.json")
+        var raw = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: indexURL)) as? [String: Any])
+        var entries = try XCTUnwrap(raw["entries"] as? [String: Any])
+        var entry = try XCTUnwrap(entries[job] as? [String: Any])
+        entry["file"] = "../victim.txt"
+        entry["textFile"] = "../victim.txt"
+        entries[job] = entry
+        raw["entries"] = entries
+        try JSONSerialization.data(withJSONObject: raw).write(to: indexURL)
+
+        _ = try letters.put(key: job, name: "Cover_Letter.pdf", pdf: pdf(), body: "Second letter.")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: victim.path), "a rebind deleted a file outside the store")
+        XCTAssertEqual(try letters.get(key: job)?.body, "Second letter.")
+    }
 }

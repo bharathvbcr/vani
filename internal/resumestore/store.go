@@ -30,6 +30,7 @@ package resumestore
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -41,7 +42,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -246,7 +246,7 @@ func versionState(dir string) (newest time.Time, names string) {
 			}
 		}
 	}
-	sort.Strings(all)
+	slices.Sort(all)
 	return newest, strings.Join(all, "\n")
 }
 
@@ -275,11 +275,8 @@ func (s *Store) makeRoom() error {
 		cands[i].newest, cands[i].names = versionState(dir)
 		cands[i].saved = lastSaved(dir)
 	}
-	sort.Slice(cands, func(i, j int) bool {
-		if !cands[i].saved.Equal(cands[j].saved) {
-			return cands[i].saved.Before(cands[j].saved)
-		}
-		return cands[i].name < cands[j].name
+	slices.SortFunc(cands, func(a, b folder) int {
+		return cmp.Or(a.saved.Compare(b.saved), cmp.Compare(a.name, b.name))
 	})
 	have := len(cands)
 	for _, c := range cands {

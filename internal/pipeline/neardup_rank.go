@@ -32,11 +32,6 @@ func tierOfPosting(k posting.Key, sourceHost string) int8 {
 	return tierEmployer
 }
 
-// tierOf is k's tier when no SourceHost metadata is available.
-func tierOf(k posting.Key) int8 {
-	return tierOfPosting(k, "")
-}
-
 // subjKind is what the stage may do to an indexed (open) posting.
 type subjKind int8
 

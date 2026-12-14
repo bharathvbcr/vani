@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -10,7 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -1052,11 +1053,11 @@ func splitWorksheet(ws Worksheet, n int) []Worksheet {
 		}
 		groups[g] = append(groups[g], it)
 	}
-	sort.SliceStable(order, func(i, j int) bool {
-		if len(groups[order[i]]) != len(groups[order[j]]) {
-			return len(groups[order[i]]) > len(groups[order[j]])
+	slices.SortStableFunc(order, func(a, b string) int {
+		if c := cmp.Compare(len(groups[b]), len(groups[a])); c != 0 {
+			return c
 		}
-		return order[i] < order[j]
+		return cmp.Compare(a, b)
 	})
 	if n > len(order) {
 		n = max(len(order), 1)

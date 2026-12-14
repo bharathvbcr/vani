@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -69,7 +69,7 @@ func checkOverrides(ov map[string]entryOverride) error {
 	for id := range ov {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	for _, id := range ids {
 		o := ov[id]
 		for _, f := range []struct {
@@ -192,7 +192,7 @@ func attachOverrides(ch *choice, ov map[string]entryOverride) error {
 		for id := range left {
 			ids = append(ids, clip(id, 60))
 		}
-		sort.Strings(ids)
+		slices.Sort(ids)
 		return fmt.Errorf("an override names %q, which is not on the page", ids[0])
 	}
 	return nil

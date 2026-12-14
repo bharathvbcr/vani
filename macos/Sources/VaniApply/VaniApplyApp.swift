@@ -108,8 +108,8 @@ struct ContentView: View {
             .navigationSplitViewColumnWidth(min: 160, ideal: 180)
         } detail: {
             VStack(spacing: 0) {
-                if let err = model.storeError {
-                    StoreErrorBanner(message: err)
+                if let failure = model.storeFailure {
+                    StoreErrorBanner(message: failure.message, detail: failure.technicalDetail)
                 }
                 switch model.pane ?? .home {
                 case .home: HomeView(section: $model.pane)
@@ -128,16 +128,6 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .feedbackHost(feedback)
-        .alert("Vani Apply", isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.actionError ?? "")
-        }
-        .alert("Vani Apply", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.notice ?? "")
-        }
     }
 }
 
@@ -156,13 +146,26 @@ struct StoreErrorBanner: View {
     @Environment(AppModel.self) private var model
     @Environment(FeedbackCoordinator.self) private var feedback: FeedbackCoordinator?
     let message: String
+    /// The raw failure, bounded (UserFacingError.maxTechnicalDetailLength), for diagnosis.
+    var detail: String? = nil
 
     var body: some View {
         HStack(alignment: .top) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
             VStack(alignment: .leading, spacing: 4) {
-                Text(message).textSelection(.enabled)
+                Text(verbatim: message).textSelection(.enabled)
                 Text("Editing is paused so nothing overwrites your answers.").foregroundStyle(.secondary)
+                if let detail, !detail.isEmpty {
+                    DisclosureGroup("Details") {
+                        Text(verbatim: detail)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .font(.caption)
+                    .accessibilityIdentifier("store.errorDetails")
+                }
             }
             Spacer()
             if model.store != nil {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -253,4 +254,80 @@ func TestRobotsReadStopsOnCancel(t *testing.T) {
 	if n := len(d.Requests()); n != 0 {
 		t.Errorf("%d requests on a cancelled context", n)
 	}
+}
+
+func TestRobotsCrawlDelayEnforcementAndPacing(t *testing.T) {
+	t.Run("crawl delay > 10s fails closed before any API request", func(t *testing.T) {
+		f := fixtureSite(t)
+		f.robots = robotsReply("User-agent: *\nCrawl-delay: 20\n")
+		s, d := newSource(f)
+		got, err := s.List(context.Background(), board("LLM inference"))
+		if !errors.Is(err, page.ErrCrawlDelayTooLong) || got != nil {
+			t.Fatalf("got %d postings, err %v; want ErrCrawlDelayTooLong", len(got), err)
+		}
+		if paths := pathsOf(d); len(paths) != 1 || paths[0] != "/robots.txt" {
+			t.Errorf("requests %v, want only [/robots.txt]", paths)
+		}
+	})
+
+	t.Run("malformed crawl delay fails closed before any API request", func(t *testing.T) {
+		f := fixtureSite(t)
+		f.robots = robotsReply("User-agent: *\nCrawl-delay: soon\n")
+		s, d := newSource(f)
+		got, err := s.List(context.Background(), board("LLM inference"))
+		if err == nil || got != nil {
+			t.Fatalf("got %d postings, err %v; want error", len(got), err)
+		}
+		if paths := pathsOf(d); len(paths) != 1 || paths[0] != "/robots.txt" {
+			t.Errorf("requests %v, want only [/robots.txt]", paths)
+		}
+	})
+
+	t.Run("valid crawl delay paces pcsx requests", func(t *testing.T) {
+		f := fixtureSite(t)
+		f.robots = robotsReply("User-agent: *\nCrawl-delay: 5\n")
+		s, d := newSource(f)
+		var waits []time.Duration
+		s.wait = func(_ context.Context, dur time.Duration) error {
+			waits = append(waits, dur)
+			return nil
+		}
+		got, err := s.List(context.Background(), board("LLM inference"))
+		if err != nil || len(got) != 2 {
+			t.Fatalf("got %d postings, err %v", len(got), err)
+		}
+		wantWaits := len(d.Requests()) - 1
+		if len(waits) != wantWaits || wantWaits == 0 {
+			t.Fatalf("got %d waits (%v), want %d", len(waits), waits, wantWaits)
+		}
+		for i, w := range waits {
+			if w != 5*time.Second {
+				t.Errorf("wait[%d] = %s, want 5s", i, w)
+			}
+		}
+	})
+
+	t.Run("valid crawl delay paces v2 fallback requests", func(t *testing.T) {
+		f := fixtureV2(t)
+		f.replies = map[string]srctest.Reply{"/robots.txt": *robotsReply(robotsNoPCSX + "Crawl-delay: 5\n")}
+		s := f.source()
+		var waits []time.Duration
+		s.wait = func(_ context.Context, dur time.Duration) error {
+			waits = append(waits, dur)
+			return nil
+		}
+		got, err := s.List(context.Background(), nfBoard("machine learning"))
+		if err != nil || len(got) != 2 {
+			t.Fatalf("got %d postings, err %v", len(got), err)
+		}
+		wantWaits := len(f.reqs) - 1
+		if len(waits) != wantWaits || wantWaits == 0 {
+			t.Fatalf("got %d waits (%v), want %d", len(waits), waits, wantWaits)
+		}
+		for i, w := range waits {
+			if w != 5*time.Second {
+				t.Errorf("wait[%d] = %s, want 5s", i, w)
+			}
+		}
+	})
 }

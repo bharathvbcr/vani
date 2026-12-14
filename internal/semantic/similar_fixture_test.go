@@ -2,13 +2,14 @@ package semantic
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -165,7 +166,7 @@ func calibrate(pairs []labelPair, cos []float64, step float64) calibration {
 	for cut := lo; cut <= 1+step; cut += step {
 		c.Points = append(c.Points, at(math.Round(cut/step)*step))
 	}
-	sort.Slice(c.Points, func(i, j int) bool { return c.Points[i].Cut < c.Points[j].Cut })
+	slices.SortFunc(c.Points, func(a, b curvePoint) int { return cmp.Compare(a.Cut, b.Cut) })
 	return c
 }
 

@@ -46,4 +46,14 @@ describe("fill report validation", () => {
     expect(cleanText("abc 123 4567", 50)).toBe("abc [number]");
     expect(cleanText("ab  cd", 3)).toBe("ab");
   });
+  test("self_id and secret rows reject any non-empty label, name, automationId, or autocomplete", () => {
+    const base = { v: 1, trigger: "fill", exit: "done", portal: "other", scan: { fields: 1, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0 };
+    const cleanRow = { reason: "manual", kind: "text", widget: "native", label: "", name: "", automationId: "", autocomplete: "", required: false, options: 0 };
+    for (const cls of ["self_id", "secret"] as const) {
+      expect(validateFillReport({ ...base, rows: [{ ...cleanRow, cls }] })).not.toBeNull();
+      for (const [k, val] of [["label", "Gender"], ["name", "gender"], ["automationId", "genderDD"], ["autocomplete", "bday"]] as const) {
+        expect(validateFillReport({ ...base, rows: [{ ...cleanRow, cls, [k]: val }] })).toBeNull();
+      }
+    }
+  });
 });

@@ -400,6 +400,21 @@ describe("terminal failures are never marked retryable", () => {
     expect(fillErrOut.retryable).toBeUndefined();
   });
 
+  test("native <select> resolves punctuation-differentiated options (C++ vs C) without collision", async () => {
+    const doc = new FakeDoc();
+    const skill = doc.body.append(new FakeSelect(doc)) as FakeSelect;
+    addOpt(skill, "Select skill...", "");
+    addOpt(skill, "C", "c");
+    addOpt(skill, "C++", "cpp");
+    addOpt(skill, "C#", "csharp");
+
+    const bank = makeBank([makeAnswer("primary language", ["C++"], ["Primary Language"])]);
+    const out = await fillAll([scanSelect(skill, "Primary Language")], bank, "jobs.example");
+    expect(out[0]).toMatchObject({ filled: true, review: false });
+    expect(skill.value).toBe("cpp");
+    expect(skill.options[skill.selectedIndex]?.text).toBe("C++");
+  });
+
   test("Workday prompt returns retryable: true only on no_option_matched and not on prompt_slow", async () => {
     const doc = new FakeDoc();
     const box = doc.body.append(new FakeEl(doc, "div"));

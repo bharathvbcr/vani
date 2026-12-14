@@ -173,10 +173,10 @@ func TestDropPolicyAndAdapterListedCapsWiring(t *testing.T) {
 		t.Error("empty policy listedDropsBambooHR must be nil")
 	}
 
-	// BambooHR: on-site London drops, unrecognised city abstains, missing locationType abstains, title/company drop.
+	// BambooHR: all location rules abstain (on-site London, unrecognised city, missing locationType), title/company still drop.
 	bamboo := w.listedDropsBambooHR(policy)
-	if !bamboo(posting.Posting{ATS: posting.BambooHR, Company: "Acme", Title: "Software Engineer", Location: "London"}, true) {
-		t.Error("BambooHR on-site London must drop under only_locations: [United States]")
+	if bamboo(posting.Posting{ATS: posting.BambooHR, Company: "Acme", Title: "Software Engineer", Location: "London"}, true) {
+		t.Error("BambooHR on-site London must abstain under only_locations: [United States] when country is missing")
 	}
 	if bamboo(posting.Posting{ATS: posting.BambooHR, Company: "Acme", Title: "Software Engineer", Location: "Smalltown"}, true) {
 		t.Error("BambooHR unrecognised city-only row must abstain")
@@ -191,6 +191,19 @@ func TestDropPolicyAndAdapterListedCapsWiring(t *testing.T) {
 		t.Error("BambooHR row matching excluded company must still drop")
 	}
 
+	// BambooHR blocklist rules (locations) also abstain on colliding codes and bare homonymous cities.
+	blockCfg := config.Default()
+	blockCfg.Exclude = config.Exclude{
+		Locations: []string{"United States", "United Kingdom", "IN"},
+	}
+	bambooBlock := w.listedDropsBambooHR(dropPolicy(blockCfg, ""))
+	if bambooBlock(posting.Posting{ATS: posting.BambooHR, Company: "Acme", Title: "Software Engineer", Location: "Mysore, IN"}, true) {
+		t.Error("BambooHR Mysore, IN must abstain under locations: [United States, United Kingdom, IN]")
+	}
+	if bambooBlock(posting.Posting{ATS: posting.BambooHR, Company: "Acme", Title: "Software Engineer", Location: "London"}, true) {
+		t.Error("BambooHR bare London must abstain under locations: [United States, United Kingdom, IN]")
+	}
+
 	// Multi-location adapters (Workday, Workable, TalentBrew): abstain on location, drop title.
 	multi := w.listedDropsFor(policy, pipeline.ListedLocationCaps{MayHaveExtraLocations: true, MayBeRemote: true})
 	if multi(posting.Posting{ATS: posting.Workday, Company: "Acme", Title: "Software Engineer", Location: "London"}) {
@@ -200,11 +213,11 @@ func TestDropPolicyAndAdapterListedCapsWiring(t *testing.T) {
 		t.Error("multi-location adapter must still drop excluded title")
 	}
 
-	// Audit sample counts preserve exact rule classification.
+	// Audit sample counts preserve exact rule classification without false exclude_location drops.
 	w.mu.Lock()
 	counts := w.prefilterRulesLocked()
 	w.mu.Unlock()
-	if counts["exclude_location"] != 1 || counts["exclude_title"] != 2 || counts["exclude_company"] != 1 {
+	if counts["exclude_location"] != 0 || counts["exclude_title"] != 2 || counts["exclude_company"] != 1 {
 		t.Errorf("unexpected prefilter rule counts: %v", counts)
 	}
 

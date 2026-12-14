@@ -33,11 +33,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         self.model = model
         let jobs = JobsModel(client: { model.jobsClient }, retriage: { model.retriageClient },
                              resume: { model.resumeStudioClient }, cover: { model.coverClient }, bankStore: { model.store })
+        jobs.feedback = feedback
         self.jobs = jobs
         // A saved exclusion re-lists Jobs, which hides the roles it matches.
         exclusions = ExclusionsEditor(client: { model.draftSettings.exclusionsClient(vaniBinary: model.vaniBinary) },
                                       onSaved: { jobs.reload() })
-        audit = AuditModel { model.auditClient }
+        let audit = AuditModel { model.auditClient }
+        audit.feedback = feedback
+        self.audit = audit
         // Without a bundle (a bare `swift run`) there is no notification center,
         // so the app announces nothing and leaves the notifier lock, and with it
         // the run notices, to the daemon. A launch by the daemon to announce a

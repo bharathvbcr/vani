@@ -139,3 +139,385 @@ struct AdaptiveSheetContainer<Header: View, Content: View, Footer: View>: View {
         .frame(minWidth: minWidth, idealWidth: idealWidth, minHeight: minHeight, idealHeight: idealHeight)
     }
 }
+
+/// Pure column-stepping layout backing `AdaptiveMetricGrid`. Equalizes row heights and
+/// steps 4-column grids cleanly down `4 -> 2 -> 1` so tiles never compress or leave
+/// an orphan tile on a second row.
+struct AdaptiveGridLayout: Layout {
+    var minItemWidth: CGFloat = 140
+    var maxColumns: Int = 4
+    var spacing: CGFloat = 12
+    var rowSpacing: CGFloat = 12
+    var isAccessibilitySize: Bool = false
+
+    static func columnCount(
+        for availableWidth: CGFloat,
+        minItemWidth: CGFloat,
+        maxColumns: Int,
+        spacing: CGFloat,
+        isAccessibilitySize: Bool
+    ) -> Int {
+        let cap = max(1, isAccessibilitySize ? min(maxColumns, 2) : maxColumns)
+        guard availableWidth.isFinite else { return cap }
+        guard availableWidth > 0 else { return 1 }
+        let itemWidth = max(minItemWidth, 1)
+        let gap = max(spacing, 0)
+        let fit = max(1, Int(floor((availableWidth + gap) / (itemWidth + gap))))
+        let bounded = min(fit, cap)
+        if cap == 4, bounded == 3 { return 2 }
+        return bounded
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let gap = max(spacing, 0)
+        let vGap = max(rowSpacing, 0)
+        let proposedWidth = proposal.width
+        let cols: Int
+        let cellWidth: CGFloat
+        let totalWidth: CGFloat
+
+        if let proposedWidth, proposedWidth.isFinite, proposedWidth > 0 {
+            cols = Self.columnCount(
+                for: proposedWidth,
+                minItemWidth: minItemWidth,
+                maxColumns: maxColumns,
+                spacing: gap,
+                isAccessibilitySize: isAccessibilitySize
+            )
+            cellWidth = max((proposedWidth - gap * CGFloat(cols - 1)) / CGFloat(cols), 0)
+            totalWidth = proposedWidth
+        } else {
+            let cap = max(1, isAccessibilitySize ? min(maxColumns, 2) : maxColumns)
+            cols = min(cap, subviews.count)
+            cellWidth = max(minItemWidth, 1)
+            totalWidth = cellWidth * CGFloat(cols) + gap * CGFloat(max(cols - 1, 0))
+        }
+
+        let heights = rowHeights(subviews: subviews, columns: cols, cellWidth: cellWidth)
+        let totalHeight = heights.reduce(0, +) + vGap * CGFloat(max(heights.count - 1, 0))
+        return CGSize(width: totalWidth, height: totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let gap = max(spacing, 0)
+        let vGap = max(rowSpacing, 0)
+        let cols = Self.columnCount(
+            for: bounds.width,
+            minItemWidth: minItemWidth,
+            maxColumns: maxColumns,
+            spacing: gap,
+            isAccessibilitySize: isAccessibilitySize
+        )
+        let cellWidth = max((bounds.width - gap * CGFloat(cols - 1)) / CGFloat(cols), 0)
+        let heights = rowHeights(subviews: subviews, columns: cols, cellWidth: cellWidth)
+
+        var y = bounds.minY
+        for (rowIndex, rowHeight) in heights.enumerated() {
+            let start = rowIndex * cols
+            let end = min(start + cols, subviews.count)
+            for idx in start ..< end {
+                let col = idx - start
+                let x = bounds.minX + CGFloat(col) * (cellWidth + gap)
+                subviews[idx].place(
+                    at: CGPoint(x: x, y: y),
+                    proposal: ProposedViewSize(width: cellWidth, height: rowHeight)
+                )
+            }
+            y += rowHeight + vGap
+        }
+    }
+
+    private func rowHeights(subviews: Subviews, columns: Int, cellWidth: CGFloat) -> [CGFloat] {
+        var heights: [CGFloat] = []
+        var start = 0
+        while start < subviews.count {
+            let end = min(start + columns, subviews.count)
+            var rowHeight: CGFloat = 0
+            for idx in start ..< end {
+                let size = subviews[idx].sizeThatFits(ProposedViewSize(width: cellWidth, height: nil))
+                rowHeight = max(rowHeight, size.height)
+            }
+            heights.append(rowHeight)
+            start = end
+        }
+        return heights
+    }
+}
+
+/// Shared responsive grid for metric tiles and chart cards. Scales `minItemWidth` with
+/// Dynamic Type and steps down column count on narrow windows or accessibility text sizes.
+struct AdaptiveMetricGrid<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric private var minItemWidth: CGFloat
+    let maxColumns: Int
+    let spacing: CGFloat
+    let rowSpacing: CGFloat
+    let content: Content
+
+    init(
+        minItemWidth: CGFloat = 140,
+        maxColumns: Int = 4,
+        spacing: CGFloat = 12,
+        rowSpacing: CGFloat? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
+        _minItemWidth = ScaledMetric(wrappedValue: minItemWidth, relativeTo: .body)
+        self.maxColumns = maxColumns
+        self.spacing = spacing
+        self.rowSpacing = rowSpacing ?? spacing
+        self.content = content()
+    }
+
+    var body: some View {
+        AdaptiveGridLayout(
+            minItemWidth: minItemWidth,
+            maxColumns: maxColumns,
+            spacing: spacing,
+            rowSpacing: rowSpacing,
+            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+        ) {
+            content
+        }
+    }
+}
+
+/// Enforced modal sheet wrapper that composes `AdaptiveSheetContainer` and a pinned footer with an
+/// Escape-bound dismiss button. Passing `error:` opts the sheet into an inline error slot and a
+/// `.sheetErrorScope` on that binding, so AppModel errors raised while the sheet is up land in it; a
+/// sheet given no binding installs no scope and leaves those errors to the main window's alert.
+struct AdaptiveModalSheet<Header: View, Content: View, FooterLeading: View, PrimaryAction: View>: View {
+    @Environment(\.dismiss) private var dismiss
+    let minWidth: CGFloat
+    let idealWidth: CGFloat
+    let minHeight: CGFloat
+    let idealHeight: CGFloat
+    let contentPadding: EdgeInsets
+    let scrollsBody: Bool
+    let dismissLabel: String
+    let dismissRole: ButtonRole?
+    let dismissAccessibilityIdentifier: String?
+    let onDismiss: (() -> Void)?
+    let error: Binding<String?>?
+    let header: Header
+    let content: Content
+    let footerLeading: FooterLeading
+    let primaryAction: PrimaryAction
+
+    init(
+        minWidth: CGFloat = 420,
+        idealWidth: CGFloat = 560,
+        minHeight: CGFloat = 300,
+        idealHeight: CGFloat = 460,
+        contentPadding: EdgeInsets = EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20),
+        scrollsBody: Bool = true,
+        dismissLabel: String = "Cancel",
+        dismissRole: ButtonRole? = .cancel,
+        dismissAccessibilityIdentifier: String? = nil,
+        onDismiss: (() -> Void)? = nil,
+        error: Binding<String?>? = nil,
+        @ViewBuilder header: () -> Header,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder footerLeading: () -> FooterLeading,
+        @ViewBuilder primaryAction: () -> PrimaryAction
+    ) {
+        self.minWidth = minWidth
+        self.idealWidth = idealWidth
+        self.minHeight = minHeight
+        self.idealHeight = idealHeight
+        self.contentPadding = contentPadding
+        self.scrollsBody = scrollsBody
+        self.dismissLabel = dismissLabel
+        self.dismissRole = dismissRole
+        self.dismissAccessibilityIdentifier = dismissAccessibilityIdentifier
+        self.onDismiss = onDismiss
+        self.error = error
+        self.header = header()
+        self.content = content()
+        self.footerLeading = footerLeading()
+        self.primaryAction = primaryAction()
+    }
+
+    var body: some View {
+        AdaptiveSheetContainer(
+            minWidth: minWidth,
+            idealWidth: idealWidth,
+            minHeight: minHeight,
+            idealHeight: idealHeight,
+            contentPadding: contentPadding,
+            scrollsBody: scrollsBody
+        ) {
+            header
+        } content: {
+            if scrollsBody {
+                content
+                if let error, let message = error.wrappedValue {
+                    InlineErrorBanner(message: message) {
+                        error.wrappedValue = nil
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    content
+                    if let error, let message = error.wrappedValue {
+                        InlineErrorBanner(message: message) {
+                            error.wrappedValue = nil
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                    }
+                }
+            }
+        } footer: {
+            HStack(alignment: .center, spacing: 8) {
+                footerLeading
+                Spacer(minLength: 8)
+                dismissButton
+                primaryAction
+            }
+        }
+        .modifier(OptionalSheetErrorScope(error: error))
+    }
+
+    @ViewBuilder
+    private var dismissButton: some View {
+        let button = Button(dismissLabel, role: dismissRole) {
+            if let onDismiss {
+                onDismiss()
+            } else {
+                dismiss()
+            }
+        }
+        .keyboardShortcut(.cancelAction)
+
+        if let dismissAccessibilityIdentifier {
+            button.accessibilityIdentifier(dismissAccessibilityIdentifier)
+        } else {
+            button
+        }
+    }
+}
+
+/// Installs `SheetErrorScope` only when the sheet passed an error binding.
+private struct OptionalSheetErrorScope: ViewModifier {
+    let error: Binding<String?>?
+
+    func body(content: Content) -> some View {
+        if let error {
+            content.sheetErrorScope(error)
+        } else {
+            content
+        }
+    }
+}
+
+extension AdaptiveModalSheet where FooterLeading == EmptyView {
+    init(
+        minWidth: CGFloat = 420,
+        idealWidth: CGFloat = 560,
+        minHeight: CGFloat = 300,
+        idealHeight: CGFloat = 460,
+        contentPadding: EdgeInsets = EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20),
+        scrollsBody: Bool = true,
+        dismissLabel: String = "Cancel",
+        dismissRole: ButtonRole? = .cancel,
+        dismissAccessibilityIdentifier: String? = nil,
+        onDismiss: (() -> Void)? = nil,
+        error: Binding<String?>? = nil,
+        @ViewBuilder header: () -> Header,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder primaryAction: () -> PrimaryAction
+    ) {
+        self.init(
+            minWidth: minWidth,
+            idealWidth: idealWidth,
+            minHeight: minHeight,
+            idealHeight: idealHeight,
+            contentPadding: contentPadding,
+            scrollsBody: scrollsBody,
+            dismissLabel: dismissLabel,
+            dismissRole: dismissRole,
+            dismissAccessibilityIdentifier: dismissAccessibilityIdentifier,
+            onDismiss: onDismiss,
+            error: error,
+            header: header,
+            content: content,
+            footerLeading: { EmptyView() },
+            primaryAction: primaryAction
+        )
+    }
+}
+
+extension AdaptiveModalSheet where PrimaryAction == EmptyView {
+    init(
+        minWidth: CGFloat = 420,
+        idealWidth: CGFloat = 560,
+        minHeight: CGFloat = 300,
+        idealHeight: CGFloat = 460,
+        contentPadding: EdgeInsets = EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20),
+        scrollsBody: Bool = true,
+        dismissLabel: String = "Done",
+        dismissRole: ButtonRole? = .cancel,
+        dismissAccessibilityIdentifier: String? = nil,
+        onDismiss: (() -> Void)? = nil,
+        error: Binding<String?>? = nil,
+        @ViewBuilder header: () -> Header,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder footerLeading: () -> FooterLeading
+    ) {
+        self.init(
+            minWidth: minWidth,
+            idealWidth: idealWidth,
+            minHeight: minHeight,
+            idealHeight: idealHeight,
+            contentPadding: contentPadding,
+            scrollsBody: scrollsBody,
+            dismissLabel: dismissLabel,
+            dismissRole: dismissRole,
+            dismissAccessibilityIdentifier: dismissAccessibilityIdentifier,
+            onDismiss: onDismiss,
+            error: error,
+            header: header,
+            content: content,
+            footerLeading: footerLeading,
+            primaryAction: { EmptyView() }
+        )
+    }
+}
+
+extension AdaptiveModalSheet where FooterLeading == EmptyView, PrimaryAction == EmptyView {
+    init(
+        minWidth: CGFloat = 420,
+        idealWidth: CGFloat = 560,
+        minHeight: CGFloat = 300,
+        idealHeight: CGFloat = 460,
+        contentPadding: EdgeInsets = EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20),
+        scrollsBody: Bool = true,
+        dismissLabel: String = "Done",
+        dismissRole: ButtonRole? = .cancel,
+        dismissAccessibilityIdentifier: String? = nil,
+        onDismiss: (() -> Void)? = nil,
+        error: Binding<String?>? = nil,
+        @ViewBuilder header: () -> Header,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.init(
+            minWidth: minWidth,
+            idealWidth: idealWidth,
+            minHeight: minHeight,
+            idealHeight: idealHeight,
+            contentPadding: contentPadding,
+            scrollsBody: scrollsBody,
+            dismissLabel: dismissLabel,
+            dismissRole: dismissRole,
+            dismissAccessibilityIdentifier: dismissAccessibilityIdentifier,
+            onDismiss: onDismiss,
+            error: error,
+            header: header,
+            content: content,
+            footerLeading: { EmptyView() },
+            primaryAction: { EmptyView() }
+        )
+    }
+}

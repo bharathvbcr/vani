@@ -39,7 +39,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 	"unicode"
@@ -626,7 +625,7 @@ func compact(path string, m map[posting.Key]Reading) (int64, error) {
 	for k := range m {
 		keys = append(keys, k)
 	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+	slices.Sort(keys)
 	var buf bytes.Buffer
 	for _, k := range keys {
 		rd := m[k]

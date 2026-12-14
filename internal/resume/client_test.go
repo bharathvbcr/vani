@@ -10,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -501,7 +501,7 @@ func TestChildEnvironmentIsMinimal(t *testing.T) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatal(err)
 	}
-	sort.Strings(out.Env)
+	slices.Sort(out.Env)
 	// The child gets childenv.Minimal's variables (on Windows also SystemRoot,
 	// TEMP, TMP and USERPROFILE) and "VANI_FAKE_SERVER"; anything else is a leak.
 	passed := map[string]bool{"VANI_FAKE_SERVER": true}

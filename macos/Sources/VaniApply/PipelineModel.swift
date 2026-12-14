@@ -167,8 +167,9 @@ final class PipelineModel {
             return .applied
         case let .failure(err):
             // Keep the last good status on screen, marked stale by the error banner.
-            error = String(describing: err)
-            announcer?.unreadable(String(describing: err))
+            let mapped = UserFacingErrorMapper.map(err)
+            error = mapped.message
+            announcer?.unreadable(mapped.message)
             return .failed
         }
     }
@@ -191,7 +192,7 @@ final class PipelineModel {
             write(report.text)
             failureCopy = .copied
         case let .failure(err):
-            failureCopy = .failed("Could not copy the failures: \(err)")
+            failureCopy = .failed("Could not copy the failures: \(UserFacingErrorMapper.map(err).message)")
         }
     }
 
@@ -291,7 +292,7 @@ final class PipelineModel {
                 follow()
             }
         case let .failure(err):
-            runError = String(describing: err)
+            runError = UserFacingErrorMapper.map(err).message
         }
     }
 
@@ -321,7 +322,7 @@ final class PipelineModel {
             requestedAt = reply.requestedAt
             follow()
         case let .failure(err):
-            runError = String(describing: err)
+            runError = UserFacingErrorMapper.map(err).message
         }
     }
 

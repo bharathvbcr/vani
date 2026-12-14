@@ -157,8 +157,16 @@ struct DoctorConfirmSheet: View {
     var body: some View {
         @Bindable var doctor = doctor
         let blocker = doctor.runBlocker(plan)
-        VStack(alignment: .leading, spacing: 14) {
+        AdaptiveModalSheet(
+            minWidth: 460,
+            idealWidth: 520,
+            minHeight: 320,
+            idealHeight: 440,
+            dismissLabel: "Cancel",
+            onDismiss: { doctor.cancel() }
+        ) {
             Text("Review the pipeline with \(plan.model)?").font(.title3).fontWeight(.semibold)
+        } content: {
             ForEach(DoctorPresentation.warnings(plan), id: \.self) { w in
                 Label { Text(w).fixedSize(horizontal: false, vertical: true) } icon: {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -198,45 +206,39 @@ struct DoctorConfirmSheet: View {
             if let blocker {
                 Text(blocker).foregroundStyle(plan.nothingToAsk ? Color.secondary : Color.red).fixedSize(horizontal: false, vertical: true)
             }
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { doctor.cancel() }.keyboardShortcut(.cancelAction)
-                Button("Run Review") { doctor.confirm() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(blocker != nil)
-                    .accessibilityIdentifier("pipeline.doctor.run")
-            }
+        } primaryAction: {
+            Button("Run Review") { doctor.confirm() }
+                .keyboardShortcut(.defaultAction)
+                .disabled(blocker != nil)
+                .accessibilityIdentifier("pipeline.doctor.run")
         }
-        .padding(20)
-        .frame(width: 520)
     }
 }
 
 /// The whole report: boards, drops, patterns, and what the logs held back.
 struct DoctorReportSheet: View {
-    @Environment(\.dismiss) private var dismiss
     let report: DoctorReport
     let path: String?
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Pipeline doctor").font(.title3).fontWeight(.semibold)
-                    Text("\(report.at.formatted(date: .abbreviated, time: .shortened)) · \(report.model)" + (report.seed.map { " · seed \($0)" } ?? ""))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if let path {
-                    Button("Open as Markdown") { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
-                }
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+        AdaptiveModalSheet(
+            minWidth: 720,
+            idealWidth: 860,
+            minHeight: 520,
+            idealHeight: 720,
+            contentPadding: EdgeInsets(),
+            dismissLabel: "Done"
+        ) {
+            Text("Pipeline doctor").font(.title3).fontWeight(.semibold)
+            Text("\(report.at.formatted(date: .abbreviated, time: .shortened)) · \(report.model)" + (report.seed.map { " · seed \($0)" } ?? ""))
+                .font(.caption).foregroundStyle(.secondary)
+        } content: {
+            DoctorReportBody(report: report)
+        } footerLeading: {
+            if let path {
+                Button("Open as Markdown") { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
             }
-            .padding(16)
-            Divider()
-            ScrollView { DoctorReportBody(report: report) }
         }
-        .frame(minWidth: 720, idealWidth: 860, minHeight: 520, idealHeight: 720)
     }
 }
 

@@ -47,8 +47,9 @@ func Label(in io.Reader, out io.Writer, recs []ledger.Record, s *Store, names Na
 		if err := showPosting(out, i+1, len(recs), r, names, false); err != nil {
 			return written, err
 		}
-		labels := make(map[string]string, len(jdtriage.Slots))
-		for _, sl := range jdtriage.Slots {
+		slots := labelSlotsFor(r, names)
+		labels := make(map[string]string, len(slots))
+		for _, sl := range slots {
 			choice, quit, err := askSlot(sc, out, sl)
 			if err != nil {
 				return written, err
@@ -170,7 +171,7 @@ func showPosting(out io.Writer, i, n int, r ledger.Record, names Names, blind bo
 	if !blind { // a blind card hides the readings: they would anchor the owner
 		b.WriteString("Current triage:\n")
 		any := false
-		for _, sl := range jdtriage.Slots {
+		for _, sl := range jdtriage.AllSlots() {
 			if line := triageLine(r, sl.Name, names); line != "" {
 				fmt.Fprintf(&b, "  %s\n", line)
 				any = true
@@ -195,6 +196,23 @@ func showPosting(out io.Writer, i, n int, r ledger.Record, names Names, blind bo
 	}
 	_, err := io.WriteString(out, b.String())
 	return err
+}
+
+// labelSlotsFor returns the slots Label asks for r: always the four fixture
+// slots, plus domain_fit when names.UseDomainFit is enabled or r already
+// carries a domain_fit triage annotation.
+func labelSlotsFor(r ledger.Record, names Names) []jdtriage.SlotSpec {
+	if !names.UseDomainFit && !hasSlotAnnotation(r, jdtriage.SlotDomainFit) {
+		return jdtriage.Slots
+	}
+	return jdtriage.AllSlots()
+}
+
+func hasSlotAnnotation(r ledger.Record, slot string) bool {
+	pre := ledger.AnnTriagePrefix + slot
+	return r.Annotations[pre] != "" ||
+		r.Annotations[pre+ledger.AnnTriageSuffixReading] != "" ||
+		r.Annotations[pre+ledger.AnnTriageSuffixShadowReading] != ""
 }
 
 func triageLine(r ledger.Record, slot string, names Names) string {

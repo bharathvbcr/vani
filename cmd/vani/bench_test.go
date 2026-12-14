@@ -9,7 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,7 +26,7 @@ func firstOption(slot string) string {
 	for o := range jdtriage.Descriptions()[slot] {
 		opts = append(opts, o)
 	}
-	sort.Strings(opts)
+	slices.Sort(opts)
 	return opts[0]
 }
 
@@ -35,7 +35,7 @@ func secondOption(slot string) string {
 	for o := range jdtriage.Descriptions()[slot] {
 		opts = append(opts, o)
 	}
-	sort.Strings(opts)
+	slices.Sort(opts)
 	return opts[1]
 }
 

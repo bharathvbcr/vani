@@ -300,7 +300,16 @@ final class ResumeStudioEditor {
 
     func removeEntry(_ id: String) { mutate { d, _ in d.removeEntry(id); return nil } }
 
+    func canMoveEntry(_ id: String, by delta: Int) -> Bool {
+        draft?.canMoveEntry(id, by: delta) ?? false
+    }
+
     func moveEntry(_ id: String, by delta: Int) { mutate { d, _ in d.moveEntry(id, by: delta); return nil } }
+
+    func canMoveSection(_ title: String, by delta: Int) -> Bool {
+        guard let draft, let pool else { return false }
+        return draft.canMoveSection(title, by: delta, among: pool.reorderableSections)
+    }
 
     func moveSection(_ title: String, by delta: Int) {
         mutate { d, p in d.moveSection(title, by: delta, among: p.reorderableSections); return nil }
@@ -389,7 +398,7 @@ final class ResumeStudioEditor {
         guard gen == generation else { return }
         switch result {
         case let .success(data): pdf = PDFPreview(version: v.version, data: data)
-        case let .failure(e): previewError = "v\(v.version)'s PDF cannot be shown: " + ((e as? ResumeStore.Failure)?.message ?? String(describing: e))
+        case let .failure(e): previewError = "v\(v.version)'s PDF cannot be shown: " + UserFacingErrorMapper.map(e).message
         }
     }
 
@@ -474,7 +483,7 @@ final class ResumeStudioEditor {
     private func editData() -> Data? {
         guard let draft else { return nil }
         do { return try draft.editJSON() } catch {
-            failure = ResumeFailure(code: "bad_edit", message: "the edit could not be written: \(error.localizedDescription)")
+            failure = ResumeFailure(code: "bad_edit", message: "the edit could not be written: \(UserFacingErrorMapper.map(error).message)")
             return nil
         }
     }
@@ -520,7 +529,7 @@ final class ResumeStudioEditor {
                 htmlCount += 1
                 html = HTMLPreview(id: htmlCount, page: text, checks: rendered.checks, notes: rendered.notes)
             case let .failure(e):
-                failure = ResumeFailure(code: "render", message: (e as? ResumePreviewFile.Failure)?.message ?? String(describing: e))
+                failure = ResumeFailure(code: "render", message: UserFacingErrorMapper.map(e).message)
             }
         case let .failure(f):
             guard gen == generation else { return }
@@ -698,7 +707,7 @@ final class ResumeStudioEditor {
         let result = await BlockingWork.run { try ResumeBinding.loadPDF(path: path, sha256: sha) }
         switch result {
         case let .success(d): return .success(d)
-        case let .failure(e): return .failure(.message((e as? ResumeStore.Failure)?.message ?? String(describing: e)))
+        case let .failure(e): return .failure(.message(UserFacingErrorMapper.map(e).message))
         }
     }
 
@@ -710,7 +719,7 @@ final class ResumeStudioEditor {
             let name = suggestedFileName
             switch await BlockingWork.run({ try ResumeStore.previewCopy(name: name, data: data) }) {
             case let .success(url): return .success(url)
-            case let .failure(e): return .failure(.message((e as? ResumeStore.Failure)?.message ?? String(describing: e)))
+            case let .failure(e): return .failure(.message(UserFacingErrorMapper.map(e).message))
             }
         }
     }

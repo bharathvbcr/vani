@@ -11,7 +11,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -192,7 +192,7 @@ func withExtra(obj []byte, extra map[string]jsontext.Value) ([]byte, error) {
 	for k := range extra {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	var b bytes.Buffer
 	b.Write(obj[:len(obj)-1])
 	first := bytes.Equal(bytes.TrimSpace(obj[:len(obj)-1]), []byte("{"))

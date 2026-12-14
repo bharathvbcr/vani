@@ -1,11 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -173,7 +174,7 @@ func checkBank(bp, dir string, claims map[string]*Claim, root string) *bankRepor
 	}
 	used := map[string]int{}
 	files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
-	sort.Strings(files)
+	slices.Sort(files)
 	for _, f := range files {
 		if strings.HasSuffix(f, ".composed.json") {
 			continue
@@ -286,7 +287,7 @@ func (x *basenameIndex) find(rel string) []string {
 		return k
 	}
 	out := append([]string(nil), cands...)
-	sort.SliceStable(out, func(i, j int) bool { return score(out[i]) > score(out[j]) })
+	slices.SortStableFunc(out, func(a, b string) int { return cmp.Compare(score(b), score(a)) })
 	if len(out) > 3 {
 		out = out[:3]
 	}

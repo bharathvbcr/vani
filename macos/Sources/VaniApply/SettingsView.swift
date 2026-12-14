@@ -17,7 +17,7 @@ struct SettingsView: View {
     @State private var accountsProblem: String?
     @State private var notes = ""
     @State private var savedNotes: MotivationNotes?
-    @State private var notesProblem: String?
+    @State private var notesProblem: UserFacingError?
     @State private var notesBusy = false
     @Environment(ExclusionsEditor.self) private var exclusions
     @Environment(FeedbackCoordinator.self) private var feedback: FeedbackCoordinator?
@@ -116,7 +116,7 @@ struct SettingsView: View {
             ModelSettingsSection(client: model.draftSettings.modelSwitchClient(vaniBinary: model.vaniBinary))
 
             Section("What you care about (for \u{201C}Why this company?\u{201D} drafts)") {
-                TextEditor(text: $notes)
+                AccessibleTextEditor("Motivation notes", text: $notes)
                     .font(.body)
                     .frame(minHeight: 90)
                     .disabled(notesBusy || savedNotes == nil)
@@ -131,7 +131,11 @@ struct SettingsView: View {
                         .disabled(notesBusy || savedNotes == nil || notes.trimmingCharacters(in: .whitespacesAndNewlines) == savedNotes?.text)
                 }
                 if let notesProblem {
-                    Text(notesProblem).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                    InlineErrorBanner(
+                        error: notesProblem,
+                        onRetry: notesProblem.canRetry ? { loadNotes() } : nil,
+                        onDismiss: { self.notesProblem = nil }
+                    )
                 }
                 Text("Your own words on what you care about in your work and why. Drafts use them only for questions like \u{201C}Why <company>?\u{201D}, tying your reasons to what the posting says; the model is told not to add reasons you did not give. This text is sent to the model: do not put your name, contact details, location, work authorization, or names of people, employers or schools in it. Saved as motivation_notes in the Vani config above (saved settings), which Vani checks before it writes.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -415,7 +419,7 @@ struct SettingsView: View {
                 notes = n.text
                 notesProblem = nil
             case let .failure(err):
-                notesProblem = String(describing: err)
+                notesProblem = UserFacingErrorMapper.map(err)
             }
         }
     }
@@ -473,6 +477,14 @@ struct SettingsView: View {
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "vani-answers.json"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try data.write(to: url, options: .atomic) } catch { model.actionError = "Export failed: \(error)" }
+        do { try data.write(to: url, options: .atomic) } catch {
+            let mapped = UserFacingErrorMapper.map(error)
+            model.presentActionError(UserFacingError(
+                message: "Export failed: \(mapped.message)",
+                technicalDetail: mapped.technicalDetail,
+                canRetry: mapped.canRetry,
+                recoveryHint: mapped.recoveryHint
+            ))
+        }
     }
 }

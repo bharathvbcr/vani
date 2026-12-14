@@ -96,3 +96,86 @@ func TestLegacyDropCellNamesTheCellBeforeTheRename(t *testing.T) {
 		t.Errorf("a kept record: %q", got)
 	}
 }
+
+func TestResolveAuditCell(t *testing.T) {
+	cases := []struct {
+		name        string
+		source      string
+		currentCell string
+		legacyCell  string
+		wantCell    string
+		wantRenamed bool
+	}{
+		{
+			name:        "renamed exclusion drop at triage",
+			source:      "dropped:model:other",
+			currentCell: "dropped:exclude:company",
+			legacyCell:  "dropped:model:other",
+			wantCell:    "dropped:exclude:company",
+			wantRenamed: true,
+		},
+		{
+			name:        "renamed exclusion drop over model reading",
+			source:      "dropped:model:role_fit",
+			currentCell: "dropped:exclude:title",
+			legacyCell:  "dropped:model:role_fit",
+			wantCell:    "dropped:exclude:title",
+			wantRenamed: true,
+		},
+		{
+			name:        "already canonical exclusion drop",
+			source:      "dropped:exclude:title",
+			currentCell: "dropped:exclude:title",
+			legacyCell:  "dropped:model:role_fit",
+			wantCell:    "dropped:exclude:title",
+			wantRenamed: false,
+		},
+		{
+			name:        "non-exclusion drop has empty legacyCell",
+			source:      "dropped:model:other",
+			currentCell: "dropped:model:other",
+			legacyCell:  "",
+			wantCell:    "dropped:model:other",
+			wantRenamed: false,
+		},
+		{
+			name:        "moved posting drawn from decile now excluded",
+			source:      "decile:5",
+			currentCell: "dropped:exclude:company",
+			legacyCell:  "dropped:model:other",
+			wantCell:    "decile:5",
+			wantRenamed: false,
+		},
+		{
+			name:        "reopened posting now kept",
+			source:      "dropped:model:other",
+			currentCell: CellKept,
+			legacyCell:  "",
+			wantCell:    "dropped:model:other",
+			wantRenamed: false,
+		},
+		{
+			name:        "empty currentCell never renames",
+			source:      "dropped:model:other",
+			currentCell: "",
+			legacyCell:  "dropped:model:other",
+			wantCell:    "dropped:model:other",
+			wantRenamed: false,
+		},
+		{
+			name:        "equal currentCell and legacyCell never renames",
+			source:      "dropped:model:other",
+			currentCell: "dropped:model:other",
+			legacyCell:  "dropped:model:other",
+			wantCell:    "dropped:model:other",
+			wantRenamed: false,
+		},
+	}
+	for _, c := range cases {
+		gotCell, gotRenamed := ResolveAuditCell(c.source, c.currentCell, c.legacyCell)
+		if gotCell != c.wantCell || gotRenamed != c.wantRenamed {
+			t.Errorf("%s: ResolveAuditCell(%q, %q, %q) = (%q, %v), want (%q, %v)",
+				c.name, c.source, c.currentCell, c.legacyCell, gotCell, gotRenamed, c.wantCell, c.wantRenamed)
+		}
+	}
+}

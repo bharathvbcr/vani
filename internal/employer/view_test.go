@@ -52,7 +52,7 @@ func newRef(sources map[string]Partial) *refIndex {
 	for k := range merged {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return &refIndex{merged, keys}
 }
 

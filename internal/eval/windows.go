@@ -2,6 +2,7 @@ package eval
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,7 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -100,7 +101,7 @@ func labelIdentity(key posting.Key, at time.Time, labels map[string]string) stri
 			slots = append(slots, slot)
 		}
 	}
-	sort.Strings(slots)
+	slices.Sort(slots)
 	h := sha256.New()
 	fmt.Fprintf(h, "%s\n%s\n", string(key), at.UTC().Format(time.RFC3339Nano))
 	for _, slot := range slots {
@@ -296,11 +297,8 @@ func fileWindows(wf windowFile, labels map[posting.Key]Entry, recs []ledger.Reco
 		}
 		cand = append(cand, e)
 	}
-	sort.Slice(cand, func(i, j int) bool {
-		if !cand[i].LabeledAt.Equal(cand[j].LabeledAt) {
-			return cand[i].LabeledAt.Before(cand[j].LabeledAt)
-		}
-		return cand[i].Key < cand[j].Key
+	slices.SortFunc(cand, func(a, b Entry) int {
+		return cmp.Or(a.LabeledAt.Compare(b.LabeledAt), cmp.Compare(a.Key, b.Key))
 	})
 	for _, e := range cand {
 		w, ok := openWindow(memberWindows(wf.Members))
@@ -461,15 +459,8 @@ func BuildWindows(recs []ledger.Record, s *Store, names Names) (WindowReport, er
 	for k := range rows {
 		keys = append(keys, k)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		a, b := keys[i], keys[j]
-		if a.slot != b.slot {
-			return a.slot < b.slot
-		}
-		if a.shadow != b.shadow {
-			return a.shadow < b.shadow
-		}
-		return a.primary < b.primary
+	slices.SortFunc(keys, func(a, b rowKey) int {
+		return cmp.Or(cmp.Compare(a.slot, b.slot), cmp.Compare(a.shadow, b.shadow), cmp.Compare(a.primary, b.primary))
 	})
 	for _, k := range keys {
 		sv := SlotVerdict{Slot: k.slot, Shadow: k.shadow, Primary: k.primary, Promotable: true}

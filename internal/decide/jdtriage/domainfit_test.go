@@ -93,3 +93,41 @@ func TestTriagerDomainFitWithEmptyTargetSummary(t *testing.T) {
 		t.Errorf("expected domain_fit slot even with empty TargetSummary, got %+v", c.q.Slots)
 	}
 }
+
+func TestAllSlotsAndIsTriageSlot(t *testing.T) {
+	if len(Slots) != 4 {
+		t.Fatalf("len(Slots) = %d, want 4 fixture slots", len(Slots))
+	}
+	all := AllSlots()
+	if len(all) != len(Slots)+1 {
+		t.Fatalf("len(AllSlots()) = %d, want %d", len(all), len(Slots)+1)
+	}
+	for i, sl := range Slots {
+		if all[i].Name != sl.Name {
+			t.Errorf("AllSlots()[%d].Name = %q, want %q", i, all[i].Name, sl.Name)
+		}
+		if !IsTriageSlot(sl.Name) {
+			t.Errorf("IsTriageSlot(%q) = false, want true", sl.Name)
+		}
+	}
+	last := all[len(all)-1]
+	if last.Name != SlotDomainFit {
+		t.Fatalf("last AllSlots entry = %q, want %q", last.Name, SlotDomainFit)
+	}
+	if len(last.Options) != len(DomainFitOptions) {
+		t.Fatalf("domain_fit options = %d, want %d", len(last.Options), len(DomainFitOptions))
+	}
+	if !IsTriageSlot(SlotDomainFit) {
+		t.Errorf("IsTriageSlot(%q) = false, want true", SlotDomainFit)
+	}
+	for _, nonTriage := range []string{"", "kb_match", "category", "would_apply", "unknown"} {
+		if IsTriageSlot(nonTriage) {
+			t.Errorf("IsTriageSlot(%q) = true, want false", nonTriage)
+		}
+	}
+	// Mutating the returned slice must not affect subsequent AllSlots calls.
+	all[len(all)-1].Options[0].Value = "mutated"
+	if got := AllSlots()[len(Slots)].Options[0].Value; got != DomainFitOptions[0].Value {
+		t.Errorf("AllSlots shared backing options slice: got %q, want %q", got, DomainFitOptions[0].Value)
+	}
+}

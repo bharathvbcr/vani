@@ -3,7 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -91,7 +91,7 @@ func (f *jobsFilter) check(cmd string) error {
 	for w := range words {
 		f.ExcludeTerms = append(f.ExcludeTerms, w)
 	}
-	sort.Strings(f.ExcludeTerms)
+	slices.Sort(f.ExcludeTerms)
 	return nil
 }
 
