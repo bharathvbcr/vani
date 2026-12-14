@@ -1177,6 +1177,8 @@
     box-shadow: var(--shadow);
     width: 410px;
     max-width: 90%;
+    max-height: calc(100vh - 24px);
+    overflow-y: auto;
     padding: 16px;
   }
   .modal-title {
@@ -1210,6 +1212,7 @@
   }
   .modal-field textarea {
     min-height: 80px;
+    max-height: 240px;
     resize: vertical;
   }
   .modal-actions {
