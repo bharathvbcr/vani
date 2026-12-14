@@ -167,13 +167,10 @@ func (k kbFailedDrafter) Answer(context.Context, draft.AnswerRequest) (draft.Ans
 // when configured, then the LLM. Lappi is not trained on this
 // task and the local model is only ever a shadow, so neither is asked.
 func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
-	ident := w.ownerIdent
-	if ident == nil {
-		var err error
-		ident, err = loadOwnerIdentity(context.Background(), w.cfg, w.stateDir, openCatalog())
-		if err != nil {
-			return nil, fmt.Errorf("suggest: %w", err)
-		}
+	ctx := context.Background()
+	ident, err := w.ownerIdentity(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("suggest: %w", err)
 	}
 	sc := ident.Scrubber()
 	var backends []decide.Backend
@@ -187,19 +184,15 @@ func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
 		if err != nil {
 			return nil, err
 		}
-		jc, err := w.decisionJev(jev.Config{
+		jb, err := w.decisionBackend(ctx, jev.Config{
 			Descriptions: fieldtriage.Descriptions(),
 			Spend:        spend,
 			SpendKey:     openRouterSpendKey,
-		}, suggestDecisionEndpoint)
-		var jb *jev.Backend
-		if err == nil {
-			jb, err = jev.New(jc, d)
-		}
+		}, suggestDecisionEndpoint, d)
 		if err != nil {
 			w.warnf("%s (%s) disabled: %v", w.cfg.Decide.ProviderID(), w.cfg.Decide.DecisionModel(), err)
 		} else {
-			backends = append(backends, logErrors(llmbackend.WrapBackendWithScrubber(jb, sc, llmbackend.ScrubModeAuto), w.warnf, nil))
+			backends = append(backends, logErrors(jb, w.warnf, nil))
 		}
 	}
 	lb, err := llmbackend.New(p, llmbackend.Config{Model: w.cfg.LLM.EffectiveTriageModel()})
