@@ -107,8 +107,10 @@ func TestFixture(t *testing.T) {
 	}
 }
 
+// A board whose positions all have an English body is one request; a
+// body-less one also asks the default-locale feed (locale_test.go).
 func TestOneRequestToTheTenantHostInEnglish(t *testing.T) {
-	s, d := newSource(feed(positionXML("1", "")))
+	s, d := newSource(feed(positionXML("1", "<jobDescriptions>"+jd("A", "<p>x</p>")+"</jobDescriptions>")))
 	if _, err := s.List(context.Background(), board); err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +125,7 @@ func TestOneRequestToTheTenantHostInEnglish(t *testing.T) {
 
 func TestRegionDEUsesPersonioDEHost(t *testing.T) {
 	deEndpoint := "https://deskbird.jobs.personio.de/xml?language=en"
-	d := srctest.New(map[string]srctest.Reply{deEndpoint: {Status: 200, Body: []byte(feed(positionXML("42", "")))}})
+	d := srctest.New(map[string]srctest.Reply{deEndpoint: {Status: 200, Body: []byte(feed(positionXML("42", "<jobDescriptions>"+jd("A", "<p>x</p>")+"</jobDescriptions>")))}})
 	s := &source{d: d, now: func() time.Time { return fixedNow }}
 	b := sources.Board{ATS: posting.Personio, Token: "deskbird", Company: "deskbird", Region: "de"}
 	got, err := s.List(context.Background(), b)
