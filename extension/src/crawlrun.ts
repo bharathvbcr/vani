@@ -6,6 +6,7 @@ import { type CrawlProgress, type CrawlReport, type Http, type PageDeps, type Pa
 import type { IngestSource } from "./ingest";
 import type { UserTargetProfile } from "./relevance";
 import { unreadSite, unreadSiteText } from "./jobsites";
+import { MAX_CRAWL_URLS } from "./messages";
 import { scrapePageJobs, scrubPageUrl, workdayCompany } from "./scraper";
 
 const MAX_PAGE_TITLE_BYTES = 300;
@@ -39,8 +40,8 @@ export interface CrawlRunOutcome {
   report: CrawlReport;
 }
 
-/** Maximum URLs accepted by a single TO_CONTENT.crawlToVani IPC message (messages.ts). */
-export const MAX_CRAWL_URLS = 200;
+// One constant with messages.ts' validator: a chunk the sender builds is exactly what the receiver accepts.
+export { MAX_CRAWL_URLS };
 
 export interface CrawlChunkReply {
   ok?: boolean;

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { type Http, type PageJob, crawlPages } from "../src/crawler";
 import { MAX_CRAWL_URLS, crawlStatus, isCrawlRunning, isCrawlSendOk, onCrawlState, progressText, runCrawlToVani, runLockedCrawl, sendCrawlUrlChunks, stopCrawl } from "../src/crawlrun";
 import { mergeScrapedDescriptions } from "../src/linkedin";
+import { MAX_CRAWL_URLS as MESSAGE_MAX_CRAWL_URLS, checkToContent } from "../src/messages";
 import { MAX_PAGE_JOB_LINKS, type ScrapedJob } from "../src/scraper";
 
 const ORIGIN = "https://acme.wd1.myworkdayjobs.com";
@@ -772,5 +773,14 @@ describe("sendCrawlUrlChunks (popup LinkedIn 200-URL chunking)", () => {
     expect(reply.sendStatus).toBe("partial");
     expect(reply.sentCount).toBe(200);
     expect(reply.text).toContain("Sent 200 jobs before batch 2/3 failed: tab closed");
+  });
+});
+
+describe("the chunk size is the message validator's bound", () => {
+  test("crawlrun and messages share one constant; a full chunk passes checkToContent and one more url does not", () => {
+    expect(MAX_CRAWL_URLS).toBe(MESSAGE_MAX_CRAWL_URLS);
+    const urls = (n: number): string[] => Array.from({ length: n }, (_, i) => `https://example.com/jobs/${i}`);
+    expect(checkToContent({ type: "crawlToVani", saveSearch: false, mode: "page", urls: urls(MAX_CRAWL_URLS) })).toHaveProperty("msg");
+    expect(checkToContent({ type: "crawlToVani", saveSearch: false, mode: "page", urls: urls(MAX_CRAWL_URLS + 1) })).toHaveProperty("error");
   });
 });

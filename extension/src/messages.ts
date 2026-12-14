@@ -485,7 +485,7 @@ export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>
   scrapeJobs: () => true,
   crawlToVani: m => typeof m.saveSearch === "boolean" &&
     (m.mode === "page" || m.mode === "all" || m.mode === "stop" || m.mode === "status") &&
-    (m.urls === undefined || (Array.isArray(m.urls) && m.urls.length <= 200 && m.urls.every(u => typeof u === "string" && u.length <= 2048))),
+    (m.urls === undefined || (Array.isArray(m.urls) && m.urls.length <= MAX_CRAWL_URLS && m.urls.every(u => typeof u === "string" && u.length <= 2048))),
   getRelevance: () => true,
   jumpToMissed: m => typeof m.index === "number",
   insertTailored: m => typeof m.label === "string" && m.label.length > 0 && m.label.length <= 1000 && typeof m.text === "string" && optOrdinal(m.ordinal) && optBool(m.overwrite),
@@ -533,6 +533,9 @@ export type FillExit = (typeof FILL_EXITS)[number];
 /** `fields`: how many form fields the frame found (never less than its outcomes). */
 export interface FillReply { outcomes: FillOutcome[]; exit?: FillExit; fields?: number }
 /** `unchanged` counts answers the bank already held, which a repeat save skips. */
+/** Most URLs one crawlToVani message may carry; the popup's chunked LinkedIn save (crawlrun.ts) sends exactly this many a message. */
+export const MAX_CRAWL_URLS = 200;
+
 /** `refused`: why a save was turned away (capture off for the site, bank unreadable), shown instead of a count of 0. */
 export type CaptureReply = Omit<CaptureResult, "bank"> & { unchanged?: number; refused?: string };
 /** `rev` is the Mac app's revision of `bank`; absent when the bank is kept in the browser (which has none). */
