@@ -57,12 +57,18 @@ jobs:
         run: |
           # These skip, saying so, when a dependency is absent; a skip reads as "ok" in the gate. Here every
           # dependency is present (sqlite3 on the runner, DevCouncil in .deps), so a skip is a failure.
+          # TestDropRecallReplayGate is also pinned here so CI fails if the offline replay gate skips or does not run.
           set -o pipefail
           out=$( { go test -count=1 -v -run 'TestBackupIncludesUncheckpointedWAL' ./internal/kbsync/ &&
+                   go test -count=1 -v -run 'TestDropRecallReplayGate' ./internal/eval/ &&
                    GOWORK=off go -C decide test -count=1 -v -run 'TestClientMatchesDevCouncilCopy' ./lappi/; } 2>&1 )
           echo "$out"
           if echo "$out" | grep -q -- '--- SKIP'; then
             echo "a check that must run here was skipped" >&2
+            exit 1
+          fi
+          if ! echo "$out" | grep -q -- '--- PASS: TestDropRecallReplayGate'; then
+            echo "TestDropRecallReplayGate did not run" >&2
             exit 1
           fi
 
