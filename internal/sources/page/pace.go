@@ -152,15 +152,25 @@ func (p *Paced) withHost(ctx context.Context, rawURL string, run func() error) e
 	if err := p.rest(ctx, slot); err != nil {
 		return err
 	}
-	if err := srcutil.AdmitHost(ctx, host, http.MethodGet, rawURL); err != nil {
+	finish, err := srcutil.AdmitHostAttempt(ctx, host, http.MethodGet, rawURL)
+	if err != nil {
 		return err
 	}
+	attemptErr := errNavigationIncomplete
+	defer func() {
+		finish(attemptErr)
+	}()
 
-	err = run()
+	attemptErr = run()
 	// Ended, successfully or not: the host gets its rest either way.
 	p.visited(slot, interval)
-	return err
+	return attemptErr
 }
+
+// errNavigationIncomplete is the default error passed to HostThrottle if run()
+// panics before returning, so an active probe settles as inconclusive rather
+// than answered.
+var errNavigationIncomplete = errors.New("page: navigation did not complete")
 
 // Reset resets next. The per-host schedule and Crawl-delays are kept: they
 // belong to the run, not to a browser process.

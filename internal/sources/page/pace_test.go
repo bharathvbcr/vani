@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
@@ -644,4 +645,214 @@ func TestPacedCachedIntervalHonorsHostThrottleBlock(t *testing.T) {
 	if !freeAfter.Equal(freeBefore) {
 		t.Fatalf("slot.free changed from %v to %v; blocked load must not call visited", freeBefore, freeAfter)
 	}
+}
+
+type funcBrowser struct {
+	load func(ctx context.Context, u string) ([]byte, error)
+}
+
+func (f *funcBrowser) Load(ctx context.Context, u string) ([]byte, error) { return f.load(ctx, u) }
+func (f *funcBrowser) Reset() error                                       { return nil }
+
+func live429Err(host, path string) error {
+	return &srcutil.RateLimitedError{
+		Host:     host,
+		Method:   http.MethodGet,
+		Path:     path,
+		Attempts: 1,
+		Why:      "lightpanda reported HTTP 429",
+		Status:   &egress.StatusError{Code: http.StatusTooManyRequests, Method: http.MethodGet, Host: host},
+	}
+}
+
+func TestPacedReportsOutcomesToHostThrottle(t *testing.T) {
+	t.Run("browser 429 persists cooldown and triggers in-run cooling", func(t *testing.T) {
+		t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, _ time.Duration) error { return ctx.Err() }))
+
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(nil, func() time.Time { return now })
+		ctx := srcutil.WithHostThrottle(context.Background(), th)
+
+		var calls int
+		inner := &funcBrowser{load: func(_ context.Context, _ string) ([]byte, error) {
+			calls++
+			return nil, live429Err("careers.example.com", "/jobs/1")
+		}}
+		p := mustPaced(t, inner, 0)
+
+		if _, err := p.Load(srcutil.WithRetryBudget(ctx, srcutil.BoardRetryBudget), "https://careers.example.com/jobs/1"); !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("first Load = %v, want ErrRateLimited", err)
+		}
+		cds := th.Cooldowns()
+		cd, ok := cds["careers.example.com"]
+		if !ok || cd.Runs != 1 || !cd.Last.Equal(now) {
+			t.Fatalf("Cooldowns = %+v, want careers.example.com Runs=1 Last=%v", cds, now)
+		}
+
+		// A tight budget cannot wait out the in-run cooldown and must refuse without navigating.
+		if _, err := p.Load(srcutil.WithRetryBudget(ctx, time.Second), "https://careers.example.com/jobs/2"); !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("cooling Load with tight budget = %v, want ErrRateLimited", err)
+		}
+		if calls != 1 {
+			t.Fatalf("browser navigated %d times, want 1", calls)
+		}
+	})
+
+	t.Run("loaded cooldown browser 429 probe blocks host and persists incremented runs", func(t *testing.T) {
+		t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, _ time.Duration) error { return ctx.Err() }))
+
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(map[string]srcutil.HostCooldown{
+			"careers.example.com": {Runs: 1, Last: now.Add(-time.Hour)},
+		}, func() time.Time { return now })
+		ctx := srcutil.WithHostThrottle(context.Background(), th)
+
+		probeEntered := make(chan struct{})
+		releaseProbe := make(chan struct{})
+		var calls int
+		inner := &funcBrowser{load: func(_ context.Context, _ string) ([]byte, error) {
+			calls++
+			close(probeEntered)
+			<-releaseProbe
+			return nil, live429Err("careers.example.com", "/jobs/1")
+		}}
+		// Use a 200 robots.txt to verify fetchX's inconclusive /robots.txt leaves the probe for the navigation.
+		p := mustRobotsPaced(t, inner, robotsReply(http.StatusOK, "User-agent: *\n"), 0)
+
+		probeDone := make(chan error, 1)
+		go func() {
+			_, err := p.Load(ctx, "https://careers.example.com/jobs/1")
+			probeDone <- err
+		}()
+		<-probeEntered
+
+		// A concurrent caller waiting via AdmitHost must block while the browser probe is in flight.
+		waiterDone := make(chan error, 1)
+		go func() {
+			waiterDone <- srcutil.AdmitHost(ctx, "careers.example.com", http.MethodGet, "https://careers.example.com/jobs/2")
+		}()
+		select {
+		case err := <-waiterDone:
+			t.Fatalf("AdmitHost returned %v while browser probe was active", err)
+		case <-time.After(30 * time.Millisecond):
+		}
+
+		close(releaseProbe)
+		if err := <-probeDone; !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("probe Load = %v, want ErrRateLimited", err)
+		}
+		select {
+		case err := <-waiterDone:
+			if !errors.Is(err, srcutil.ErrRateLimited) {
+				t.Fatalf("waiter after 429 probe = %v, want ErrRateLimited", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("waiter did not wake after 429 probe settled")
+		}
+
+		// Subsequent browser loads are refused immediately without navigating.
+		if _, err := p.LoadPage(ctx, "https://careers.example.com/jobs/3", LoadOptions{}); !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("LoadPage after blocked probe = %v, want ErrRateLimited", err)
+		}
+		if calls != 1 {
+			t.Fatalf("browser navigated %d times, want 1", calls)
+		}
+		cds := th.Cooldowns()
+		if cd := cds["careers.example.com"]; cd.Runs != 2 || !cd.Last.Equal(now) {
+			t.Fatalf("Cooldowns = %+v, want careers.example.com Runs=2 Last=%v", cds, now)
+		}
+	})
+
+	t.Run("loaded cooldown browser 200 probe recovers and clears cooldown", func(t *testing.T) {
+		t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, _ time.Duration) error { return ctx.Err() }))
+
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(map[string]srcutil.HostCooldown{
+			"careers.example.com": {Runs: 2, Last: now.Add(-time.Hour)},
+		}, func() time.Time { return now })
+		ctx := srcutil.WithHostThrottle(context.Background(), th)
+
+		inner := &timingBrowser{}
+		p := mustRobotsPaced(t, inner, robotsReply(http.StatusOK, "User-agent: *\n"), 0)
+
+		if _, err := p.Load(ctx, "https://careers.example.com/jobs/1"); err != nil {
+			t.Fatalf("probe Load = %v, want nil", err)
+		}
+		if cds := th.Cooldowns(); len(cds) != 0 {
+			t.Fatalf("Cooldowns after 200 probe = %+v, want empty", cds)
+		}
+		if _, err := p.Load(ctx, "https://careers.example.com/jobs/2"); err != nil {
+			t.Fatalf("second Load after recovery = %v, want nil", err)
+		}
+		if spans, _ := inner.recorded(); len(spans) != 2 {
+			t.Fatalf("browser navigated %d times, want 2", len(spans))
+		}
+	})
+
+	t.Run("non-429 error and panic settle active probe as inconclusive without deadlocking", func(t *testing.T) {
+		t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, _ time.Duration) error { return ctx.Err() }))
+
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(map[string]srcutil.HostCooldown{
+			"careers.example.com": {Runs: 1, Last: now.Add(-time.Hour)},
+		}, func() time.Time { return now })
+		ctx := srcutil.WithHostThrottle(context.Background(), th)
+
+		var calls int
+		inner := &funcBrowser{load: func(_ context.Context, _ string) ([]byte, error) {
+			calls++
+			switch calls {
+			case 1:
+				return nil, ErrEmptyDocument
+			case 2:
+				panic("simulated browser panic")
+			default:
+				return []byte("<html>ok</html>"), nil
+			}
+		}}
+		p := mustPaced(t, inner, 0)
+
+		// First attempt returns non-429 error: probe settles inconclusive, cooldown stays at Runs=1.
+		if _, err := p.Load(ctx, "https://careers.example.com/jobs/1"); !errors.Is(err, ErrEmptyDocument) {
+			t.Fatalf("first Load = %v, want ErrEmptyDocument", err)
+		}
+		if cd := th.Cooldowns()["careers.example.com"]; cd.Runs != 1 {
+			t.Fatalf("Cooldowns after non-429 error = %+v, want Runs=1", th.Cooldowns())
+		}
+
+		// Second attempt panics: deferred finish settles probe inconclusive (not answered!), no deadlock.
+		var panicked bool
+		func() {
+			defer func() {
+				if recover() != nil {
+					panicked = true
+				}
+			}()
+			_, _ = p.Load(ctx, "https://careers.example.com/jobs/2")
+		}()
+		if !panicked {
+			t.Fatal("expected panic from browser")
+		}
+		if cd := th.Cooldowns()["careers.example.com"]; cd.Runs != 1 {
+			t.Fatalf("Cooldowns after panic = %+v, want Runs=1 (panic must not clear cooldown)", th.Cooldowns())
+		}
+
+		// Waiting caller must not deadlock and third attempt (200) clears the cooldown.
+		done := make(chan error, 1)
+		go func() {
+			_, err := p.Load(ctx, "https://careers.example.com/jobs/3")
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("third Load = %v, want nil", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("third Load deadlocked after inconclusive/panic probes")
+		}
+		if cds := th.Cooldowns(); len(cds) != 0 {
+			t.Fatalf("Cooldowns after 200 recovery = %+v, want empty", cds)
+		}
+	})
 }

@@ -2,6 +2,7 @@ package srcutil
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -441,6 +442,42 @@ func HostBlocked(ctx context.Context, host, method, rawURL string) error {
 // such as cached robots.txt reads and paced browser navigations.
 func AdmitHost(ctx context.Context, host, method, rawURL string) error {
 	return admitHost(ctx, host, method, rawURL, true)
+}
+
+// AdmitHostAttempt is AdmitHost for a caller that will make one live attempt
+// to host outside DoJSON (such as a paced browser navigation). It reserves any
+// due probe and returns a finish callback that reports the attempt's outcome
+// to HostThrottle: nil marks the host answered (200), a live *RateLimitedError
+// records a 429 (cooling or blocking the host), and any other error settles
+// an active probe as inconclusive so waiting callers never deadlock.
+func AdmitHostAttempt(ctx context.Context, host, method, rawURL string) (finish func(error), err error) {
+	t, _ := ctx.Value(throttleKey{}).(*HostThrottle)
+	host = strings.ToLower(host)
+	if t == nil || host == "" {
+		return func(error) {}, nil
+	}
+	probeWhy, err := t.admit(ctx, host, method, rawURL)
+	if err != nil {
+		return nil, err
+	}
+	probe := probeWhy != ""
+	var once sync.Once
+	return func(attemptErr error) {
+		once.Do(func() {
+			if attemptErr != nil && answeredHTTP(attemptErr) {
+				t.heard(host)
+			}
+			var rl *RateLimitedError
+			switch {
+			case attemptErr == nil:
+				t.answered(host)
+			case errors.As(attemptErr, &rl) && !rl.noRequest:
+				t.limitedBy(host, probe, rl)
+			default:
+				t.inconclusive(host, probe)
+			}
+		})
+	}, nil
 }
 
 func admitHost(ctx context.Context, host, method, rawURL string, waitProbe bool) error {

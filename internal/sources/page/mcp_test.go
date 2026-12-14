@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 )
 
@@ -648,5 +651,67 @@ func TestMCPQueuedLoadHonoursContext(t *testing.T) {
 	defer cancel()
 	if _, err := b.Load(ctx, pageB); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("queued load: %v", err)
+	}
+}
+
+// HTTP 429 maps to *srcutil.RateLimitedError (with *egress.StatusError 429),
+// does not call html, and keeps the Lightpanda process alive for later loads.
+func TestMCPHTTP429ReturnsRateLimitedErrorAndReusesProcess(t *testing.T) {
+	rateLimitedURL := "https://CAREERS.example.com/jobs/limited?ref=1"
+	b, log := fakeLP(t, map[string]fakePage{
+		rateLimitedURL: {Status: http.StatusTooManyRequests},
+		pageB:          {HTML: "<p>recovered</p>"},
+	}, 10*time.Second)
+
+	for _, tc := range []struct {
+		name string
+		call func() error
+	}{
+		{name: "Load", call: func() error {
+			doc, err := b.Load(context.Background(), rateLimitedURL)
+			if doc != nil {
+				t.Errorf("Load returned %d bytes on 429", len(doc))
+			}
+			return err
+		}},
+		{name: "LoadPage", call: func() error {
+			doc, err := b.LoadPage(context.Background(), rateLimitedURL, LoadOptions{})
+			if len(doc.HTML) != 0 {
+				t.Errorf("LoadPage returned %d bytes on 429", len(doc.HTML))
+			}
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call()
+			if !errors.Is(err, srcutil.ErrRateLimited) {
+				t.Fatalf("got %v, want errors.Is(srcutil.ErrRateLimited)", err)
+			}
+			if errors.Is(err, ErrHTTPStatus) {
+				t.Fatalf("429 should not wrap ErrHTTPStatus: %v", err)
+			}
+			var rl *srcutil.RateLimitedError
+			if !errors.As(err, &rl) {
+				t.Fatalf("got %v, want *srcutil.RateLimitedError", err)
+			}
+			if rl.Host != "careers.example.com" || rl.Method != http.MethodGet || rl.Path != "/jobs/limited" || rl.Attempts != 1 {
+				t.Errorf("RateLimitedError = %+v, want host=careers.example.com method=GET path=/jobs/limited attempts=1", rl)
+			}
+			var se *egress.StatusError
+			if !errors.As(err, &se) || se.Code != http.StatusTooManyRequests || se.Host != "careers.example.com" || se.Method != http.MethodGet {
+				t.Errorf("StatusError = %+v, want 429 GET careers.example.com", se)
+			}
+			calls := toolCalls(t, log)
+			if last := calls[len(calls)-1]; last == "html" {
+				t.Errorf("html called after 429 goto: calls=%v", calls)
+			}
+		})
+	}
+
+	if got := mustLoad(t, b, pageB); got != "<p>recovered</p>" {
+		t.Fatalf("Load after 429 = %q, want <p>recovered</p>", got)
+	}
+	if n := starts(t, log); n != 1 {
+		t.Fatalf("%d processes started, want 1 (429 must keep the process alive)", n)
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,8 +21,10 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/childenv"
+	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 const (
@@ -450,6 +454,20 @@ func gotoPage(ctx context.Context, p *mcpProc, rawURL string) error {
 		_ = json.Unmarshal(nav.Structured, &navStatus)
 	}
 	switch {
+	case navStatus.HTTPStatus == http.StatusTooManyRequests:
+		var host, path string
+		if u, perr := url.Parse(rawURL); perr == nil {
+			host = strings.ToLower(u.Hostname())
+			path = u.Path
+		}
+		return pageError{&srcutil.RateLimitedError{
+			Host:     host,
+			Method:   http.MethodGet,
+			Path:     path,
+			Attempts: 1,
+			Why:      "lightpanda reported HTTP 429",
+			Status:   &egress.StatusError{Code: http.StatusTooManyRequests, Method: http.MethodGet, Host: host},
+		}}
 	case navStatus.HTTPStatus >= 400:
 		return pageError{fmt.Errorf("%w %d", ErrHTTPStatus, navStatus.HTTPStatus)}
 	case navStatus.HTTPStatus <= 0:

@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 )
 
@@ -974,5 +976,73 @@ func TestWatchHostWakesOnFamilyBlock(t *testing.T) {
 	case <-WatchHost(ctx, "d.wd3.myworkdayjobs.com"):
 	default:
 		t.Fatal("WatchHost on a tenant of a blocked family did not return a closed channel")
+	}
+}
+
+func TestAdmitHostAttempt(t *testing.T) {
+	noWait(t)
+
+	// Nil throttle and empty host return a safe no-op callback.
+	finish, err := AdmitHostAttempt(context.Background(), "example.test", http.MethodGet, "https://example.test/a")
+	if err != nil {
+		t.Fatalf("nil throttle AdmitHostAttempt = %v", err)
+	}
+	finish(nil)
+	finish(errors.New("ignored"))
+
+	clk := &fakeClock{t: t0}
+	th := NewHostThrottle(map[string]HostCooldown{
+		"probe.test": {Runs: 1, Last: t0.Add(-time.Hour)},
+	}, clk.now)
+	ctx := WithHostThrottle(context.Background(), th)
+
+	finish, err = AdmitHostAttempt(ctx, "", http.MethodGet, "https://probe.test/a")
+	if err != nil {
+		t.Fatalf("empty host AdmitHostAttempt = %v", err)
+	}
+	finish(nil)
+
+	// Refusal (*RateLimitedError with noRequest=true) settles probe as inconclusive, not limitedBy.
+	finish, err = AdmitHostAttempt(ctx, "PROBE.test", http.MethodGet, "https://probe.test/a")
+	if err != nil {
+		t.Fatalf("first probe AdmitHostAttempt = %v", err)
+	}
+	finish(refusal("probe.test", http.MethodGet, "/a", "already refused"))
+	// Second finish call is a no-op (idempotent) and must not clear the cooldown.
+	finish(nil)
+	if cd := th.Cooldowns()["probe.test"]; cd.Runs != 1 {
+		t.Fatalf("after refusal finish: Cooldowns = %+v, want Runs=1", th.Cooldowns())
+	}
+
+	// Live 429 on a prior>0 probe blocks the host and increments Runs.
+	finish, err = AdmitHostAttempt(ctx, "probe.test", http.MethodGet, "https://probe.test/b")
+	if err != nil {
+		t.Fatalf("second probe AdmitHostAttempt = %v", err)
+	}
+	finish(&RateLimitedError{
+		Host:   "probe.test",
+		Method: http.MethodGet,
+		Path:   "/b",
+		Status: &egress.StatusError{Code: http.StatusTooManyRequests, Method: http.MethodGet, Host: "probe.test"},
+	})
+	if cd := th.Cooldowns()["probe.test"]; cd.Runs != 2 {
+		t.Fatalf("after live 429 probe: Cooldowns = %+v, want Runs=2", th.Cooldowns())
+	}
+	if _, err := AdmitHostAttempt(ctx, "probe.test", http.MethodGet, "https://probe.test/c"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("AdmitHostAttempt on blocked host = %v, want ErrRateLimited", err)
+	}
+
+	// 200 clears a loaded cooldown.
+	th2 := NewHostThrottle(map[string]HostCooldown{
+		"recover.test": {Runs: 2, Last: t0.Add(-time.Hour)},
+	}, clk.now)
+	ctx2 := WithHostThrottle(context.Background(), th2)
+	finish, err = AdmitHostAttempt(ctx2, "recover.test", http.MethodGet, "https://recover.test/a")
+	if err != nil {
+		t.Fatalf("recover AdmitHostAttempt = %v", err)
+	}
+	finish(nil)
+	if cds := th2.Cooldowns(); len(cds) != 0 {
+		t.Fatalf("after 200 probe: Cooldowns = %+v, want empty", cds)
 	}
 }
