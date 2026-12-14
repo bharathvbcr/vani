@@ -444,6 +444,10 @@ commands:
   launchd plist [--binary P] [--label L]
                              print a launchd agent plist (never installs it); it pins the
                              config and state dir this command resolved
+  support bundle [--out PATH] [--json] [--runs N]
+                             write a free, local, redacted diagnostic bundle (CLI version, OS/arch,
+                             config validation status, recent runs, latest failure summary, and
+                             bounded fill-issue counts; zero network or model calls)
 
 environment: VANI_CONFIG, VANI_STATE_DIR
 `
@@ -772,6 +776,8 @@ func (e *env) dispatch(args []string) error {
 		cmdErr = e.cmdMCP(args[1:])
 	case "doctor":
 		cmdErr = e.cmdDoctor(args[1:])
+	case "support":
+		cmdErr = e.cmdSupport(args[1:])
 	default:
 		cmdErr = usagef("unknown command %q", args[0])
 	}

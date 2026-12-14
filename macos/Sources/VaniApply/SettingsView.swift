@@ -19,6 +19,7 @@ struct SettingsView: View {
     @State private var savedNotes: MotivationNotes?
     @State private var notesProblem: String?
     @State private var notesBusy = false
+    @State private var savingBundle = false
     @Environment(ExclusionsEditor.self) private var exclusions
     @Environment(FeedbackCoordinator.self) private var feedback: FeedbackCoordinator?
 
@@ -225,6 +226,25 @@ struct SettingsView: View {
                     }
                 }
                 Text("Import replaces every answer with the file's, after the same checks capture applies (secret-looking answers are dropped). The bank is a private file in Vani Apply's App Group folder on this Mac; nothing is sent anywhere.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Support & Diagnostics") {
+                HStack {
+                    Button("Support Guide") { NSWorkspace.shared.open(SupportLinks.supportGuide) }
+                    Button("Report a Bug…") { NSWorkspace.shared.open(SupportLinks.reportBug) }
+                    Button("Security Policy") { NSWorkspace.shared.open(SupportLinks.securityPolicy) }
+                    Spacer()
+                    Button(savingBundle ? "Saving…" : "Save Diagnostic Bundle…") {
+                        saveDiagnosticBundle(
+                            model: model,
+                            onStart: { savingBundle = true },
+                            onFinish: { savingBundle = false }
+                        )
+                    }
+                    .disabled(savingBundle)
+                }
+                Text("Save Diagnostic Bundle runs `vani support bundle` locally with zero network or model calls. Secrets, home paths, and identifying words are redacted; answer banks, resumes, cover letters, vault secrets, private notes, and sponsorship readings are excluded.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

@@ -1273,6 +1273,60 @@
     transition: opacity 0.2s ease;
   }
   .toast.show { opacity: 1; }
+
+  /* Support & Feedback Card */
+  .support-desc {
+    margin: 0 0 var(--s3);
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+  .support-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--s2);
+    margin-bottom: var(--s2);
+  }
+  .support-actions button {
+    width: 100%;
+    padding: 7px 10px;
+  }
+  button.support-bug-btn {
+    background: var(--ok-bg);
+    border-color: var(--ok-border);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+  button.support-bug-btn:hover:not(:disabled) {
+    background: var(--ok-border);
+    border-color: var(--ok);
+  }
+  .support-note {
+    margin: 0 0 var(--s3);
+    font-size: 11px;
+    color: var(--muted);
+    line-height: 1.4;
+  }
+  .support-links {
+    border-top: 1px solid var(--border);
+    padding-top: var(--s2);
+    display: flex;
+    align-items: center;
+    gap: var(--s4);
+    flex-wrap: wrap;
+  }
+  .support-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--accent-text);
+    text-decoration: none;
+  }
+  .support-link:hover {
+    text-decoration: underline;
+  }
 </style>
 </head>
 <body>
@@ -1291,6 +1345,8 @@
     <symbol id="i-clip" viewBox="0 0 24 24"><path d="M21 11l-9 9a5 5 0 01-7-7l9-9a3.5 3.5 0 015 5l-9 9a2 2 0 01-3-3l8-8"/></symbol>
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 5h5v5"/><path d="M10 14L19 5"/><path d="M19 14v5H5V5h5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></symbol>
   </svg>
 
   <header class="header">
@@ -1765,6 +1821,32 @@
       <div class="row">
         <button type="button" id="export">Export answers (JSON)</button>
         <button type="button" id="import-btn">Import answers (JSON)</button>
+      </div>
+    </div>
+
+    <div class="section-card" id="support-card">
+      <h2 class="section-card-title">Support &amp; Feedback</h2>
+      <p class="support-desc">Report autofill or sync issues, or review privacy and security guidance.</p>
+      <div class="support-actions">
+        <button type="button" id="support-bug" class="support-bug-btn">
+          <span>Report a Bug</span>
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#i-external"/></svg>
+        </button>
+        <button type="button" id="support-copy-diag">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#i-copy"/></svg>
+          <span>Copy diagnostics</span>
+        </button>
+      </div>
+      <p class="support-note">Copies extension version, browser, and active host only.</p>
+      <div class="support-links">
+        <a id="support-guide-link" class="support-link" href="https://github.com/bharathvbcr/vani/blob/main/SUPPORT.md" target="_blank" rel="noopener noreferrer">
+          <span>Support Guide</span>
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#i-external"/></svg>
+        </a>
+        <a id="support-security-link" class="support-link" href="https://github.com/bharathvbcr/vani/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">
+          <span>Security Policy</span>
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#i-external"/></svg>
+        </a>
       </div>
     </div>
 
