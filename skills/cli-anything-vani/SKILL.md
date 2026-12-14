@@ -114,6 +114,10 @@ and work while a run holds the ledger.
   yet is skipped with an `overlay not drawn:` line (`skipped` in `--json`); the same flag given
   explicitly fails instead. `=0` turns one off. Do not answer for the owner.
 - `vani version` prints the build and `vani config check` validates the config.
+- `vani support bundle [--out PATH] [--runs N]` builds a local, redacted diagnostic bundle
+  (environment, config validation status, recent runs, latest failure summary, and bounded
+  fill-issue counts) with zero network, LLM, or Keychain calls. It fails closed: with no personal
+  `identifying-words.txt` all free text is withheld. Host and company names are included. Review the file before sharing.
 - `vani track list|show`, `vani lca lookup`, `vani employer lookup`, `vani kbmatch status`
   and `vani semantic status` print smaller reports.
 
@@ -279,6 +283,7 @@ can do it without the app:
 | Re-triage N with Sonnet | `vani --json jobs retriage --batch --dry-run`, then without `--dry-run` (spends) |
 | Resume Studio | `vani --json jobs resume show`, `build`, `render`, `use`, `diff`, `coverage` |
 | Watchlist | `vani watchlist list`, `add`, `remove`, `domain`, `icon` |
+| Help / Settings ▸ Save Diagnostic Bundle | `vani --json support bundle --out PATH` (local, no model or network) |
 | Bring the app to the front | `open -b dev.vbcr.vani.apply` |
 
 Pipeline ▸ Run on schedule is the one action with no CLI form. It registers a login item that

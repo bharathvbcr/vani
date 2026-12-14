@@ -2244,6 +2244,30 @@ extension PipelineClient {
         guard !report.text.isEmpty else { throw BankError("vani sent an empty failure report") }
         return report
     }
+
+    /// Writes a free, local, redacted diagnostic bundle (`vani support bundle --json --out <path>`).
+    public func supportBundle(outPath: String) throws -> SupportBundleReply {
+        try VaniProcess.call(vaniBinary, ["support", "bundle", "--json", "--out", outPath], configPath: configPath, stateDir: stateDir,
+                             timeout: timeout, maxOutputBytes: SupportBundleReply.maxReplyBytes, decoder: JobsClient.decoder,
+                             tooOld: "this vani cannot build a diagnostic bundle; rebuild the app")
+    }
+}
+
+/// Canonical support, bug-report, and security policy links for Vani Apply.
+public enum SupportLinks {
+    public static let supportGuide = URL(string: "https://github.com/bharathvbcr/vani/blob/main/SUPPORT.md")!
+    public static let reportBug = URL(string: "https://github.com/bharathvbcr/vani/issues/new?template=bug_report.yml")!
+    public static let securityPolicy = URL(string: "https://github.com/bharathvbcr/vani/blob/main/SECURITY.md")!
+}
+
+/// `vani support bundle --json`'s reply (cmd/vani/supportcmd.go supportBundleReply).
+public struct SupportBundleReply: Decodable, Equatable, Sendable {
+    static let maxReplyBytes = 512 << 10
+
+    public var version: Int
+    public var path: String?
+    public var bytes: Int
+    public var warnings: [String]?
 }
 
 /// `vani runs failures --json`'s reply (cmd/vani/runscmd.go runFailuresJSON).

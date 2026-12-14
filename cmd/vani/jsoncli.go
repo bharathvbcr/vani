@@ -157,6 +157,7 @@ var jsonLeaves = []jsonLeaf{
 	{"mcp tools", jsonAlways, ""},
 	{"mcp call", jsonAlways, ""},
 	{"launchd plist", jsonNone, "its output is a launchd plist (XML) to install"},
+	{"support bundle", jsonFlag, ""},
 }
 
 // commandAliases are the old or second names a dispatcher accepts for one
