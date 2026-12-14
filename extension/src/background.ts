@@ -18,11 +18,11 @@ import {
 import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
 import { bankIdentifyingWords } from "./privacy";
-import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
+import { ACCEPT, type CheckConfirmReply, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
-import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey } from "./applied";
+import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey, postingKey } from "./applied";
 import { type FindRow, parseFindRow } from "./jobrow";
 import { createFindCache, isFindFailure } from "./jobfind";
 import { checkResumeFile, checkResumeName, resumeKey, runResume } from "./resume";
@@ -515,8 +515,20 @@ const tabLoading = new Set<number>();
 const pendingSubmitWaiters = new Map<number, SubmitWaiter>();
 /** Active popup submitPage requests notified when submitConfirm confirms the tab during toFrames. */
 const pendingSubmitConfirmed = new Map<number, () => void>();
-/** Deduplicates concurrent post-redirect confirmation checks per tab (e.g. tabs.onUpdated + frameReady). */
-const inFlightConfirmChecks = new Map<number, Promise<{ sent: boolean; code?: string; detail?: string } | null>>();
+/** Deduplicates concurrent post-redirect confirmation checks per (tabId, attemptId) so a stale check never hijacks a newer attempt. */
+const inFlightConfirmChecks = new Map<string, Promise<{ sent: boolean; code?: string; detail?: string } | null>>();
+
+const sameAppKey = (url: string | undefined, expected: string | undefined): boolean =>
+  Boolean(url && expected && postingKey(url) === expected);
+
+const buildCheckConfirmMsg = (rec: SubmitRecord, expectedOrigin?: string): ToContent => ({
+  type: "checkConfirm",
+  ...(rec.attemptId ? { attemptId: rec.attemptId } : {}),
+  ...(expectedOrigin ? { expectedOrigin } : {}),
+});
+
+const replyConfirmsAttempt = (r: CheckConfirmReply, id: string | undefined): boolean =>
+  r.confirmed === true && (r.attemptId === undefined || id === undefined || r.attemptId === id);
 
 /**
  * Create the passive Mark Applied offer for a confirmed submission and ask the top frame
@@ -542,9 +554,11 @@ async function notifyAppliedAfterConfirm(tabId: number | undefined, urls: Array<
 }
 
 /** Check the loaded post-redirect frames for visible confirmation text and resolve pending submit state. */
-async function runPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
-  const rec = await submitTracker.get(tabId);
-  if (!rec || rec.status !== "pending") return null;
+async function runPostRedirectConfirm(tabId: number, rec: SubmitRecord): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
+  const isStillActive = async (): Promise<boolean> => {
+    const live = await submitTracker.get(tabId);
+    return live !== null && live.status === "pending" && live.attemptId === rec.attemptId;
+  };
   const deadline = Date.now() + POST_REDIRECT_CONFIRM_WAIT_MS + 1_500;
   let confirmed = false;
   const tried = new Set<number>();
@@ -554,11 +568,11 @@ async function runPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; c
     tried.add(rec.frameId);
     const remaining = Math.max(1, deadline - Date.now());
     try {
-      const primary = await toFrames<{ confirmed: boolean }>(
-        { type: "checkConfirm" },
+      const primary = await toFrames<CheckConfirmReply>(
+        buildCheckConfirmMsg(rec),
         { registered: async () => [rec.frameId!], tabId, frameId: rec.frameId, timeoutMs: remaining },
       );
-      confirmed = primary.answered.some(a => a.reply.confirmed === true);
+      confirmed = primary.answered.some(a => replyConfirmsAttempt(a.reply, rec.attemptId));
     } catch {
       confirmed = false;
     }
@@ -567,6 +581,7 @@ async function runPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; c
   // 2. Query any other frames matching the submitting frame's origin (captures cross-origin ATS iframe reloads
   // with a new frameId without fanning out to unrelated frames on the page).
   if (!confirmed && rec.origin) {
+    if (!(await isStillActive())) return null;
     const remaining = deadline - Date.now();
     if (remaining > 0) {
       try {
@@ -574,11 +589,11 @@ async function runPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; c
           .filter(id => !tried.has(id));
         if (sameOrigin.length > 0) {
           for (const id of sameOrigin) tried.add(id);
-          const pinned = await toFrames<{ confirmed: boolean }>(
-            { type: "checkConfirm" },
+          const pinned = await toFrames<CheckConfirmReply>(
+            buildCheckConfirmMsg(rec, rec.origin),
             { registered: async () => sameOrigin, tabId, origin: rec.origin, timeoutMs: remaining },
           );
-          confirmed = pinned.answered.some(a => a.reply.confirmed === true);
+          confirmed = pinned.answered.some(a => replyConfirmsAttempt(a.reply, rec.attemptId));
         }
       } catch {
         confirmed = false;
@@ -586,20 +601,34 @@ async function runPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; c
     }
   }
 
-  // 3. Fall back to remaining registered frames (plus top frame 0 in case frameReady hasn't arrived yet)
-  // when a cross-origin redirect occurred or no submitting/origin-pinned frame confirmed.
-  if (!confirmed) {
+  // 3. Scoped fallback when a cross-origin redirect occurred or no submitting/origin-pinned frame confirmed:
+  // only query frames matching the recorded origin, application identity, or a top-level redirect from rec.tabURL.
+  if (!confirmed && (await isStillActive())) {
     const remaining = deadline - Date.now();
     if (remaining > 0) {
       try {
-        const registered = await frameRegistry.list(tabId).catch((): number[] => []);
-        const others = [...new Set([...registered, 0])].filter(id => !tried.has(id));
+        const [entries, tab] = await Promise.all([frameRegistry.entries(tabId).catch(() => []), namedTab(tabId)]);
+        const topOrigin = originOfURL(rec.tabURL);
+        const curTabOrigin = originOfURL(tab?.url);
+        const topEligible = Boolean((tab?.url && rec.tabURL && tab.url !== rec.tabURL) || rec.frameId === 0 || !rec.tabURL || (topOrigin && curTabOrigin === topOrigin));
+        const others: number[] = [];
+        let sawTop = false;
+        for (const e of entries) {
+          if (e.frameId === 0) sawTop = true;
+          if (tried.has(e.frameId)) continue;
+          if (
+            (rec.origin && e.origin === rec.origin)
+            || sameAppKey(e.url, rec.appKey)
+            || (e.frameId === 0 && (topEligible || Boolean(topOrigin && e.origin === topOrigin)))
+          ) others.push(e.frameId);
+        }
+        if (!sawTop && !tried.has(0) && topEligible) others.push(0);
         if (others.length > 0) {
-          const fallback = await toFrames<{ confirmed: boolean }>(
-            { type: "checkConfirm" },
+          const fallback = await toFrames<CheckConfirmReply>(
+            buildCheckConfirmMsg(rec),
             { registered: async () => others, tabId, timeoutMs: remaining },
           );
-          confirmed = fallback.answered.some(a => a.reply.confirmed === true);
+          confirmed = fallback.answered.some(a => replyConfirmsAttempt(a.reply, rec.attemptId));
         }
       } catch {
         confirmed = false;
@@ -608,14 +637,24 @@ async function runPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; c
   }
 
   if (confirmed) {
-    const done = await submitTracker.confirm(tabId);
-    if (done) {
-      const tab = await namedTab(tabId);
-      await notifyAppliedAfterConfirm(tabId, [done.url, done.tabURL, tab?.url]);
+    const done = await submitTracker.confirm(tabId, { attemptId: rec.attemptId });
+    if (!done) {
+      // This attempt's record is gone (expired, or confirmed by its own frame). The page shows confirmation for it,
+      // so report it sent rather than inviting a second submit; only a newer attempt's live record is left alone.
+      const live = await submitTracker.get(tabId);
+      return live !== null && live.attemptId !== rec.attemptId ? null : { sent: true };
     }
+    const tab = await namedTab(tabId);
+    await notifyAppliedAfterConfirm(tabId, [done.url, done.tabURL, tab?.url]);
     return { sent: true };
   }
-  await submitTracker.markUnconfirmed(tabId, rec.url, rec.tabURL, rec.frameId);
+  const marked = await submitTracker.markUnconfirmed(tabId, {
+    attemptId: rec.attemptId,
+    url: rec.url,
+    tabURL: rec.tabURL,
+    frameId: rec.frameId,
+  });
+  if (!marked) return null;
   return {
     sent: false,
     code: "unconfirmed",
@@ -623,13 +662,17 @@ async function runPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; c
   };
 }
 
-function checkPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
-  const existing = inFlightConfirmChecks.get(tabId);
+async function checkPostRedirectConfirm(tabId: number, expectedAttemptId?: string): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
+  const rec = await submitTracker.get(tabId);
+  if (!rec || rec.status !== "pending") return null;
+  if (expectedAttemptId !== undefined && rec.attemptId !== expectedAttemptId) return null;
+  const key = `${tabId}:${rec.attemptId ?? ""}`;
+  const existing = inFlightConfirmChecks.get(key);
   if (existing) return existing;
-  const p = runPostRedirectConfirm(tabId).finally(() => {
-    if (inFlightConfirmChecks.get(tabId) === p) inFlightConfirmChecks.delete(tabId);
+  const p = runPostRedirectConfirm(tabId, rec).finally(() => {
+    if (inFlightConfirmChecks.get(key) === p) inFlightConfirmChecks.delete(key);
   });
-  inFlightConfirmChecks.set(tabId, p);
+  inFlightConfirmChecks.set(key, p);
   return p;
 }
 
@@ -697,7 +740,7 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
         });
       }
       if (confirmedBySignal) return { sent: true };
-      const post = await checkPostRedirectConfirm(tabId);
+      const post = await checkPostRedirectConfirm(tabId, pending.attemptId);
       if (post) return post;
     }
 
@@ -1097,10 +1140,11 @@ async function askTopToShow(tabId: number): Promise<boolean> {
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   // Clear an unconfirmed submit lock when the applicant navigates to a different posting.
   if (typeof info.url === "string" && info.url !== "") {
-    const nextKey = pageKey(info.url);
+    const nextKey = postingKey(info.url);
     void submitTracker.get(tabId).then(rec => {
-      if (rec && rec.status === "unconfirmed" && nextKey !== pageKey(rec.tabURL ?? rec.url)) {
-        return submitTracker.clear(tabId);
+      const recKey = rec?.appKey ?? (rec ? postingKey(rec.tabURL ?? rec.url) : null);
+      if (rec && rec.status === "unconfirmed" && nextKey !== recKey) {
+        return submitTracker.clear(tabId, { onlyUnconfirmed: true, ...(rec.attemptId ? { attemptId: rec.attemptId } : {}) });
       }
       return undefined;
     }, () => undefined);
@@ -1124,7 +1168,7 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
     } else {
       // If the popup closed or the MV3 service worker restarted during a redirect, still check the landed page.
       void submitTracker.get(tabId).then(rec => {
-        if (rec?.status === "pending") return checkPostRedirectConfirm(tabId);
+        if (rec?.status === "pending") return checkPostRedirectConfirm(tabId, rec.attemptId);
         return undefined;
       }, () => undefined);
     }
@@ -1491,7 +1535,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         if (waiter) {
           waiter.onFrameReady();
         } else {
-          void checkPostRedirectConfirm(ctx.tabId).catch(() => undefined);
+          void checkPostRedirectConfirm(ctx.tabId, pending.attemptId).catch(() => undefined);
         }
       }
       return { ok: true };
@@ -1645,19 +1689,33 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     }
     case "submitConfirm": {
       const url = pageURL(ctx, msg);
-      const rec = await submitTracker.confirm(ctx.tabId);
+      const rec = await submitTracker.confirm(ctx.tabId, {
+        attemptId: msg.attemptId,
+        frameId: ctx.frameId,
+      });
+      if (!rec) return { ok: false };
       if (ctx.tabId !== undefined) pendingSubmitConfirmed.get(ctx.tabId)?.();
-      void notifyAppliedAfterConfirm(ctx.tabId, [url, ctx.tabURL, rec?.url, rec?.tabURL]).catch(() => undefined);
+      void notifyAppliedAfterConfirm(ctx.tabId, [url, ctx.tabURL, rec.url, rec.tabURL]).catch(() => undefined);
       return { ok: true };
     }
     case "submitUnconfirmed": {
-      await submitTracker.markUnconfirmed(ctx.tabId, ctx.url, ctx.tabURL, ctx.frameId);
-      return { ok: true };
+      const ok = await submitTracker.markUnconfirmed(ctx.tabId, {
+        attemptId: msg.attemptId,
+        frameId: ctx.frameId,
+        url: ctx.url,
+        tabURL: ctx.tabURL,
+      });
+      return { ok };
     }
     case "submitClear": {
       // A field edit lifts an unconfirmed lock only; a pre-click abort from the submitting frame lifts its pending lock.
-      await submitTracker.clear(ctx.tabId, msg.abort === true ? undefined : { onlyUnconfirmed: true });
-      return { ok: true };
+      const ok = await submitTracker.clear(
+        ctx.tabId,
+        msg.abort === true
+          ? { abort: true, attemptId: msg.attemptId, frameId: ctx.frameId }
+          : { onlyUnconfirmed: true, ...(msg.attemptId ? { attemptId: msg.attemptId } : {}) },
+      );
+      return { ok };
     }
     case "attachResume": {
       // Only a content script sends this (sender policy), and it acts for its own tab: never the active one,

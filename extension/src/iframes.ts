@@ -117,11 +117,27 @@ export function visibleText(node: { innerText?: unknown; textContent?: unknown }
   return typeof node.textContent === "string" ? node.textContent : "";
 }
 
-/** Collect the top document and any accessible same-origin child iframe documents without duplicates. */
+import { isHiddenLive } from "./visibility";
+
+function isFrameHidden(frame: Element, fallbackView?: Window | null): boolean {
+  const view = (frame as { ownerDocument?: Document | null }).ownerDocument?.defaultView ?? fallbackView ?? null;
+  let cur: Element | null | undefined = frame;
+  let depth = 0;
+  while (cur && depth < 32) {
+    if (isHiddenLive(cur, view)) return true;
+    cur = cur.parentElement;
+    depth++;
+  }
+  return false;
+}
+
+/** Collect the top document and any accessible visible same-origin child iframe documents without duplicates. */
 export function collectSameOriginDocuments(
   topDoc: Document,
   roots: readonly ParentNode[] = [],
+  view?: Window | null,
 ): Document[] {
+  const fallbackView = view ?? topDoc.defaultView ?? null;
   const docs: Document[] = [];
   const seen = new Set<Document>();
   const add = (doc: Document | null | undefined): void => {
@@ -130,10 +146,17 @@ export function collectSameOriginDocuments(
     docs.push(doc);
   };
   add(topDoc);
+  const queue: ParentNode[] = [topDoc];
   for (const r of roots) {
-    if (r && r.nodeType === 9) add(r as Document);
+    if (!r) continue;
+    if (r.nodeType === 9 && r !== topDoc) {
+      let fe: Element | null = null;
+      try { fe = (r as Document).defaultView?.frameElement ?? null; } catch { /* ignore */ }
+      if (fe && fe.nodeType === 1 && isFrameHidden(fe, fallbackView)) continue;
+      add(r as Document);
+    }
+    queue.push(r);
   }
-  const queue: ParentNode[] = [topDoc, ...roots];
   const visitedRoots = new Set<ParentNode>();
   let steps = 0;
   while (queue.length > 0 && steps < 64) {
@@ -148,6 +171,7 @@ export function collectSameOriginDocuments(
       continue;
     }
     for (const frame of frames) {
+      if (isFrameHidden(frame, fallbackView)) continue;
       let childDoc: Document | null = null;
       try {
         childDoc = (frame as HTMLIFrameElement).contentDocument;

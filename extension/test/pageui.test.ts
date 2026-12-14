@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   PAGE_CSS, PERSON_EVENT, PRIMARY_WEIGHT, CONTROL_WEIGHT, MAX_AVOID_CONTROLS, SCROLL_CHECK_MS, BUTTON_SELECTOR, FIELD_SELECTOR, PRIMARY_SELECTOR, WORDED_SELECTOR,
-  boundControls, computeTipPosition, createNoticeStack, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanBars, scanControls, section, tooltip, boardCard,
+  boundControls, clampDockPos, computeTipPosition, createNoticeStack, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, reconcileDraggedPos, scanBars, scanControls, section, tooltip, boardCard,
   type AvoidControl, type AvoidInput, type Box, type PanelOptions
 } from "../src/pageui";
 import { DARK_TOKENS, LIGHT_TOKENS, TOKEN_END, TOKEN_START, injectHtmlTokens } from "../src/tokens";
@@ -1716,6 +1716,138 @@ describe("stack vertical scrolling and symmetric margins", () => {
       pg.advance(100);
       const rules = asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
       expect(rules).toContain("right: 884px; bottom: 16px;");
+    } finally { pg.end(); }
+  });
+
+  test("mountUi attaches bubbling input and change listeners on the closed shadow root that stop propagation", () => {
+    const { doc } = fakeDoc();
+    const ui = mountUi(doc);
+    const rootNode = asNode(ui.root);
+    for (const evType of ["input", "change"] as const) {
+      const listeners = rootNode.listeners.get(evType) ?? [];
+      expect(listeners.length).toBeGreaterThanOrEqual(1);
+      let stopped = false;
+      for (const fn of listeners) {
+        fn({ type: evType, stopPropagation() { stopped = true; } });
+      }
+      expect(stopped).toBe(true);
+    }
+    ui.destroy();
+  });
+});
+
+describe("clampDockPos, reconcileDraggedPos, and pointer drag lifecycle", () => {
+  test("clampDockPos clamps coordinates to viewport minus dock dimensions and handles edge cases", () => {
+    // In-bounds position stays unchanged
+    expect(clampDockPos({ right: 120, bottom: 80 }, { width: 1280, height: 800 }, { width: 380, height: 200 })).toEqual({ right: 120, bottom: 80 });
+    // Out-of-bounds position clamps to viewport - dims
+    expect(clampDockPos({ right: 1200, bottom: 750 }, { width: 1280, height: 800 }, { width: 380, height: 200 })).toEqual({ right: 900, bottom: 600 });
+    // Negative or non-finite values sanitize cleanly
+    expect(clampDockPos({ right: -40, bottom: Number.NaN }, { width: 1280, height: 800 }, { width: 380, height: 200 })).toEqual({ right: 0, bottom: 16 });
+    // Viewport smaller than dock clamps to 0
+    expect(clampDockPos({ right: 200, bottom: 200 }, { width: 300, height: 150 }, { width: 380, height: 200 })).toEqual({ right: 0, bottom: 0 });
+    // Null viewport sanitizes without upper viewport clipping
+    expect(clampDockPos({ right: 40, bottom: Number.NaN }, null, null)).toEqual({ right: 40, bottom: 16 });
+  });
+
+  test("reconcileDraggedPos clamps off-screen position, flags changed, and computes side", () => {
+    const r1 = reconcileDraggedPos({ right: 1100, bottom: 700 }, { width: 1280, height: 800 }, { width: 380, height: 200 });
+    expect(r1).toEqual({ pos: { right: 900, bottom: 600 }, side: "left", changed: true });
+
+    const r2 = reconcileDraggedPos({ right: 16, bottom: 16 }, { width: 1280, height: 800 }, { width: 380, height: 200 });
+    expect(r2).toEqual({ pos: { right: 16, bottom: 16 }, side: "right", changed: false });
+  });
+
+  test("mountUi clamps savedPos on reopen and check() reconciles on viewport shrink or card expand", () => {
+    const pg = livePage(800, 600);
+    try {
+      // Saved position from a larger 1440x900 screen is clamped on mount and reconciled to real panel dims in check()
+      const ui = mountUi(pg.doc, { getPos: () => ({ right: 1000, bottom: 700 }) });
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+      stack.rect = rectAt(0, 0, 380, 220);
+      asNode(p.el).rect = rectAt(0, 0, 380, 220);
+
+      const rulesText = (): string => asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
+      // Immediately clamped inside 800x600 on mount (<= 752, <= 552)
+      expect(rulesText()).toContain("right: 752px; bottom: 552px;");
+
+      // After check() measures actual 380x220 dock, clamps to 800-380=420 and 600-220=380
+      pg.advance(100);
+      expect(rulesText()).toContain("right: 420px; bottom: 380px;");
+      expect(stack.getAttribute("data-side")).toBe("left");
+
+      // Expanding a card grows dock height to 450px -> check() pulls bottom down to 600-450=150
+      stack.rect = rectAt(0, 0, 380, 450);
+      asNode(p.el).rect = rectAt(0, 0, 380, 450);
+      for (const fn of [...(pg.listeners.get("resize") ?? [])]) fn();
+      pg.advance(300);
+      expect(rulesText()).toContain("right: 420px; bottom: 150px;");
+    } finally { pg.end(); }
+  });
+
+  test("pointer drag clamps to measured dock size, uses pointer capture, and cleans up on lostpointercapture, pointercancel, and window blur", () => {
+    const pg = livePage(1000, 700);
+    const docListeners = new Map<string, Set<(e: unknown) => void>>();
+    const d = pg.doc as unknown as Record<string, unknown>;
+    d["addEventListener"] = (t: string, fn: (e: unknown) => void) => { (docListeners.get(t) ?? docListeners.set(t, new Set()).get(t)!).add(fn); };
+    d["removeEventListener"] = (t: string, fn: (e: unknown) => void) => { docListeners.get(t)?.delete(fn); };
+    const fireDoc = (t: string, ev: Record<string, unknown>) => {
+      for (const fn of [...(docListeners.get(t) ?? [])]) fn(ev);
+    };
+    const fireWin = (t: string) => {
+      for (const fn of [...(pg.listeners.get(t) ?? [])]) fn();
+    };
+    try {
+      const saved: Array<{ right: number; bottom: number }> = [];
+      const ui = mountUi(pg.doc, { setPos: p => { saved.push(p); } });
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+      stack.rect = rectAt(604, 484, 380, 200);
+      asNode(p.el).rect = rectAt(604, 484, 380, 200);
+
+      const handleNode = asNode(p.dragHandle) as unknown as Record<string, unknown>;
+      const captured: number[] = [];
+      const released: number[] = [];
+      handleNode["setPointerCapture"] = (id: number) => { captured.push(id); };
+      handleNode["hasPointerCapture"] = (id: number) => captured.includes(id) && !released.includes(id);
+      handleNode["releasePointerCapture"] = (id: number) => { released.push(id); };
+
+      ui.drag(p.dragHandle, p.move);
+      const fire = (target: FakeNode, type: string, ev: Record<string, unknown>) => {
+        for (const fn of [...(target.listeners.get(type) ?? [])]) fn(ev);
+      };
+
+      // 1. Drag far past left/top edge -> clamped to 1000-380=620 and 700-200=500, ends on lostpointercapture
+      fire(asNode(p.dragHandle), "pointerdown", { button: 0, pointerId: 7, clientX: 900, clientY: 600 });
+      expect(captured).toEqual([7]);
+      expect(stack.attrs.has("data-drag")).toBe(true);
+
+      fireDoc("pointermove", { pointerId: 7, clientX: -500, clientY: -500 });
+      fire(asNode(p.dragHandle), "lostpointercapture", { pointerId: 7 });
+
+      expect(stack.attrs.has("data-drag")).toBe(false);
+      expect(released).toEqual([7]);
+      expect(saved[0]).toEqual({ right: 620, bottom: 500 });
+
+      // 2. Drag interrupted by window blur (e.g. pointer released over cross-origin iframe) still cleans up
+      fire(asNode(p.dragHandle), "pointerdown", { button: 0, pointerId: 8, clientX: 500, clientY: 500 });
+      expect(stack.attrs.has("data-drag")).toBe(true);
+      fireDoc("pointermove", { pointerId: 8, clientX: 600, clientY: 550 });
+      fireWin("blur");
+
+      expect(stack.attrs.has("data-drag")).toBe(false);
+      expect(released).toEqual([7, 8]);
+      expect(saved.length).toBe(2);
+
+      // 3. Drag interrupted by pointercancel cleans up cleanly
+      fire(asNode(p.dragHandle), "pointerdown", { button: 0, pointerId: 9, clientX: 500, clientY: 500 });
+      expect(stack.attrs.has("data-drag")).toBe(true);
+      fireDoc("pointercancel", { pointerId: 9 });
+      expect(stack.attrs.has("data-drag")).toBe(false);
+      expect(released).toEqual([7, 8, 9]);
     } finally { pg.end(); }
   });
 });

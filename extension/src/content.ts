@@ -681,7 +681,9 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
       pastDeadline: () => { const past = Date.now() >= deadline.soft; if (past) roundsCut = true; return past; },
       onRound: s => {
         tel.onRound(s);
-        if (s.round === 1 && s.stop === undefined) toast(`Filled ${s.filled}, checking for new fields...`);
+        if (s.round === 1 && s.stop === undefined) {
+          toast(s.filled > 0 ? `Filled ${s.filled}, checking for new fields...` : "Checking for new fields...");
+        }
       },
     });
     await emptyLists.flush();
@@ -2006,20 +2008,17 @@ function renderUnknown(c: Coverage): void {
     } else if (note?.status === "drafted" && note.answerKind !== "choice" && o.offer !== "regenerate" && note.draft.trim()) {
       const use = btn("f", "Insert draft");
       use.title = "Insert the draft Suggest wrote. Your text stays until you confirm a replace.";
+      let replace = false;
       use.addEventListener("click", () => {
-        let replace = false;
-        const go = (): void => {
-          const res = insertDraft(ref, note.draft, { overwrite: replace });
-          if (!res.filled && res.reason === "has_value" && !replace) {
-            replace = true;
-            use.textContent = "Replace the field's text";
-            toast(`"${preview(label)}" already has text. Click again to replace it.`);
-            return;
-          }
-          toast(res.filled ? `Draft inserted into "${preview(label)}" (yellow). Read it before you submit.` : `Couldn't insert: ${whyNot(res)}`);
-          if (res.filled) void scheduleScan();
-        };
-        go();
+        const res = insertDraft(ref, note.draft, { overwrite: replace });
+        if (!res.filled && res.reason === "has_value" && !replace) {
+          replace = true;
+          use.textContent = "Replace the field's text";
+          toast(`"${preview(label)}" already has text. Click again to replace it.`);
+          return;
+        }
+        toast(res.filled ? `Draft inserted into "${preview(label)}" (yellow). Read it before you submit.` : `Couldn't insert: ${whyNot(res)}`);
+        if (res.filled) void scheduleScan();
       });
       row.append(use);
     }
@@ -2422,10 +2421,17 @@ let liveInputTimer: ReturnType<typeof setTimeout> | undefined;
 function onLiveInput(ev?: Event): void {
   // Only a trusted user edit outside an active fill lifts this frame's unconfirmed lock and asks the background to clear its record (#195).
   // Typing in Vani's own panel is not an edit of the application (#159).
+  // A document capture listener sees an event from inside the closed shadow root retargeted to its host.
   const target = ev?.target;
+  if (ui && target === ui.host) return;
   const isNode = typeof Node !== "undefined" ? target instanceof Node : !!(target && typeof target === "object" && "nodeType" in target);
-  const fromPanel = isNode && !!panelH?.el?.contains?.(target as Node);
-  const userEdit = !fromPanel && ev?.isTrusted === true && !fillClaimHeld() && !fillWriting() && !fillActing();
+  const fromPanel = isNode && (
+    !!panelH?.el?.contains?.(target as Node)
+    || !!extraEl?.contains?.(target as Node)
+    || !!ui?.host?.contains?.(target as Node)
+  );
+  if (fromPanel) return;
+  const userEdit = ev?.isTrusted === true && !fillClaimHeld() && !fillWriting() && !fillActing();
   if (userEdit) {
     noteDraftUserEdit(target);
     if (submitUnconfirmed) {
@@ -2752,9 +2758,9 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     if (!decision.click) return { sent: false, code: decision.code, detail: decision.detail };
     const target = findSubmitTarget(scan.roots, decision.label, appliedFinal, controlText);
     if (!target) return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
-    let began: { ok?: boolean; code?: string; detail?: string; expires?: number } | undefined;
+    let began: { ok?: boolean; attemptId?: string; code?: string; detail?: string; expires?: number } | undefined;
     try {
-      began = await send<{ ok?: boolean; code?: string; detail?: string; expires?: number }>({ type: "submitBegin", url: location.href });
+      began = await send<{ ok?: boolean; attemptId?: string; code?: string; detail?: string; expires?: number }>({ type: "submitBegin", url: location.href });
     } catch { /* background unavailable; fall back to local guard */ }
     if (began && began.ok === false) {
       if (began.code === "unconfirmed") {
@@ -2762,10 +2768,11 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       }
       return { sent: false, code: began.code ?? "unconfirmed", detail: began.detail ?? "The last submit was not confirmed, so it will not be submitted again." };
     }
+    const attemptId = typeof began?.attemptId === "string" && began.attemptId.length > 0 ? began.attemptId : undefined;
 
     const releasePending = async (): Promise<void> => {
       if (began?.ok === true) {
-        try { await send({ type: "submitClear", abort: true }); } catch { /* ignore */ }
+        try { await send({ type: "submitClear", abort: true, ...(attemptId ? { attemptId } : {}) }); } catch { /* ignore */ }
       }
     };
 
@@ -2817,12 +2824,21 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     if (confirmed) {
       clearSubmitUnconfirmed();
       // The background turns the confirmation into the Applied offer (notifyAppliedAfterConfirm); the top frame shows it.
-      try { await send({ type: "submitConfirm", url: location.href }); } catch { /* ignore */ }
+      try {
+        await send({
+          type: "submitConfirm",
+          url: location.href,
+          ...(attemptId ? { attemptId } : {}),
+        });
+      } catch { /* ignore */ }
       if (window.top === window) void applied?.resume();
       return { sent: true };
     }
     setSubmitUnconfirmed(location.href);
-    void send({ type: "submitUnconfirmed" }).catch(() => undefined);
+    void send({
+      type: "submitUnconfirmed",
+      ...(attemptId ? { attemptId } : {}),
+    }).catch(() => undefined);
     return { sent: false, code: "unconfirmed", detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again." };
   } finally {
     observer?.stop();
@@ -2870,9 +2886,16 @@ if (!window.__vaniApply && !coveredByParent()) {
     scan,
     fill,
     submitPage: () => submitThisPage(),
-    checkConfirm: async () => ({
-      confirmed: await waitForSubmitConfirmation({ doc: document, win: window, href: () => location.href, timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS }),
-    }),
+    checkConfirm: async meta => {
+      if (meta?.expectedOrigin && location.origin !== meta.expectedOrigin) {
+        return { confirmed: false, ...(meta.attemptId ? { attemptId: meta.attemptId } : {}) };
+      }
+      const confirmed = await waitForSubmitConfirmation({ doc: document, win: window, href: () => location.href, timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS });
+      return {
+        confirmed,
+        ...(meta?.attemptId ? { attemptId: meta.attemptId } : {}),
+      };
+    },
     fillSettled: () => { void send({ type: "fillSettled" }).catch(() => undefined); },
     fillBusy: () => { sendReport(busyReport); toast(stillFillingNow()); },
     noFields: () => { sendReport(noFieldsReport); toast(NO_FIELDS_TEXT); },
