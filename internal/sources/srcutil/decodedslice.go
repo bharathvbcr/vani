@@ -8,9 +8,12 @@ import (
 
 // DecodedRow is one element of a DecodedSlice: Value when the element decoded
 // into T, or Err when it was not a JSON object or failed to unmarshal into T.
+// Raw holds a copy of the trimmed element JSON only when Err is non-nil (and
+// nil for synthetic errors such as ErrTooManyPostings).
 type DecodedRow[T any] struct {
 	Value T
 	Err   error
+	Raw   json.RawMessage
 }
 
 // DecodedSlice is a JSON array whose elements are decoded one at a time so a
@@ -49,10 +52,12 @@ func (s *DecodedSlice[T]) UnmarshalJSON(data []byte) error {
 		elem := bytes.TrimSpace(raws[i])
 		if len(elem) == 0 || elem[0] != '{' {
 			out[i].Err = errRowNotObject
+			out[i].Raw = append(json.RawMessage(nil), elem...)
 			continue
 		}
 		if err := json.Unmarshal(elem, &out[i].Value); err != nil {
 			out[i].Err = err
+			out[i].Raw = append(json.RawMessage(nil), elem...)
 		}
 	}
 	if capped {

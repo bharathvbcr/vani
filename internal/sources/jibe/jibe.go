@@ -17,6 +17,7 @@ package jibe
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -228,6 +229,7 @@ func (l *lister) get(ctx context.Context, q query, page int) (listing, error) {
 // run pages one query to its total; a total over the cap fails first.
 func (l *lister) run(ctx context.Context, q query) error {
 	read := map[string]bool{}
+	var prevBad map[[sha256.Size]byte]int
 	readCount := 0
 	total := -1
 	for page := 1; page <= maxPages; page++ {
@@ -247,12 +249,21 @@ func (l *lister) run(ctx context.Context, q query) error {
 				return fmt.Errorf("%w; use a narrower search or the location filter", err)
 			}
 		}
+		l.bad.Add(len(ls.Jobs))
 		added := 0
+		var pageBad map[[sha256.Size]byte]int
 		for i, dr := range ls.Jobs {
 			if dr.Err != nil {
+				if pageBad == nil {
+					pageBad = map[[sha256.Size]byte]int{}
+				}
+				key := badRowDigest(dr)
+				pageBad[key]++
+				if pageBad[key] <= prevBad[key] {
+					continue
+				}
 				readCount++
 				added++
-				l.bad.Add(1)
 				if ferr := l.bad.Bad(dr.Err); ferr != nil {
 					return fmt.Errorf("page %d row %d: %w", page, i, ferr)
 				}
@@ -275,7 +286,6 @@ func (l *lister) run(ctx context.Context, q query) error {
 			read[lid] = true
 			readCount++
 			added++
-			l.bad.Add(1)
 			if l.have[lid] {
 				continue // already listed by an earlier query
 			}
@@ -292,6 +302,7 @@ func (l *lister) run(ctx context.Context, q query) error {
 				return fmt.Errorf("%w: the board's queries together list more; narrow them", err)
 			}
 		}
+		prevBad = pageBad
 		if page == 1 {
 			// A page cannot list more jobs than the search counts: a total
 			// under the rows served ended the walk after page 1 and aged every
@@ -309,6 +320,13 @@ func (l *lister) run(ctx context.Context, q query) error {
 		}
 	}
 	return fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)
+}
+
+func badRowDigest(dr srcutil.DecodedRow[row]) [sha256.Size]byte {
+	if len(dr.Raw) > 0 {
+		return sha256.Sum256(dr.Raw)
+	}
+	return sha256.Sum256([]byte(dr.Err.Error()))
 }
 
 func (l *lister) posting(j job, id string) (posting.Posting, error) {
