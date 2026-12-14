@@ -495,13 +495,13 @@ describe("extract scanForm ancestor memoization (Req 8)", () => {
 });
 
 describe("pageui dock-avoidance bounds (Req 9)", () => {
-  test("MAX_PRIMARY_RECT_READS and MAX_RECT_READS are tightened and enforced by scanControls", () => {
-    expect(MAX_PRIMARY_RECT_READS).toBe(120);
-    expect(MAX_RECT_READS).toBe(400);
+  test("MAX_PRIMARY_RECT_READS and MAX_RECT_READS stay at main's bounds and are enforced by scanControls", () => {
+    expect(MAX_PRIMARY_RECT_READS).toBe(400);
+    expect(MAX_RECT_READS).toBe(2000);
 
     const host = new FakeEl("div");
     const buttons: FakeEl[] = [];
-    for (let i = 0; i < 600; i++) {
+    for (let i = 0; i < 2500; i++) {
       const b = new FakeEl("button", {}, `Button ${i}`);
       b.rect = { left: 10, top: 5000 + i, right: 90, bottom: 5020 + i, width: 80, height: 20 };
       buttons.push(b);

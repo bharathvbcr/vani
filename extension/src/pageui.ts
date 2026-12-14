@@ -405,10 +405,10 @@ export const WORDED_SELECTOR = 'button, input[type="button" i], input[type="imag
 export const BUTTON_SELECTOR = 'button, input[type="button" i], input[type="reset" i], input[type="image" i], [role="button"], a[href]';
 export const FIELD_SELECTOR = 'input:not([type="hidden"]), select, textarea';
 /** On-screen elements weighed per pass (the bound); the most elements one pass walks (a wording read each); and the rectangle reads one check makes in all, on screen or not. */
-const MAX_EXAMINED = 200;
+const MAX_EXAMINED = 1500;
 const MAX_LOOKED_AT = 6000;
-export const MAX_PRIMARY_RECT_READS = 120;
-export const MAX_RECT_READS = 400;
+export const MAX_PRIMARY_RECT_READS = 400;
+export const MAX_RECT_READS = 2000;
 /** Sent up from the panel when a person folds or expands it, so the kit lets go of a fold it made itself. */
 export const PERSON_EVENT = "vani-person";
 const MIN_MOVE_MS = 400;
