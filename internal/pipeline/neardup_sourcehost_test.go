@@ -183,3 +183,32 @@ func TestSurvivorPolicyCanDemoteUsesSourceHost(t *testing.T) {
 		wantStatus(t, l, survivor, posting.Digested)
 	})
 }
+
+// A digested, worked-on posting scraped from an employer host whose key slug
+// looks like an aggregator (my-dice.com) stays protected end to end instead of
+// being carried over as a job-board copy (ported from #483).
+func TestNearDupLookalikeEmployerHostIsNotCarriedOver(t *testing.T) {
+	const lookalikeKey = posting.Key("pg:my-dice-com-scrape:abc")
+	const survivor = posting.Key("gh:acme:1")
+	l := openLedger(t)
+	jd := words("duty", 120)
+	ndPut(t, l, survivor, "Acme", "Software Engineer", "Austin, TX", jd, t0, posting.Digested)
+	p := posting.Posting{Key: lookalikeKey, ATS: lookalikeKey.ATS(), Company: "Acme", Title: "Software Engineer",
+		Location: "Austin, TX", Description: jd, SourceHost: "my-dice.com"}
+	ctx := context.Background()
+	if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t1, Key: lookalikeKey, Status: posting.Live, Posting: &p}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t1, Key: lookalikeKey, Status: posting.Digested, Reason: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	carried := 0
+	rep := annotate(t, l, t1, NearDupOptions{
+		WorkedOn:  func(copyK, _ posting.Key) bool { return copyK == lookalikeKey },
+		CarryOver: func(posting.Key, posting.Key) bool { carried++; return true },
+	})
+	if rep.Duplicates != 0 || rep.DigestedEmployerKept != 1 || rep.DigestedBoardCarriedOver != 0 || carried != 0 {
+		t.Fatalf("report %+v, carried=%d; want Duplicates=0 DigestedEmployerKept=1 DigestedBoardCarriedOver=0 carried=0", rep, carried)
+	}
+	wantStatus(t, l, lookalikeKey, posting.Digested)
+}
