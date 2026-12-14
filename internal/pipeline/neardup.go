@@ -2279,12 +2279,12 @@ func titleMatchesBoundedWithScratch(a *dupRec, i int, recs []*dupRec, index map[
 	// rules (same role and location, employer tier), so roleIndex already holds
 	// every possible match in strictly ascending rank order without scanning
 	// token posting lists.
-	if a.subj == subjDigestedEmployer {
+	//
+	// A digested employer posting with no roleTitle keeps the token path
+	// below: there, postings that also lack one can still match it.
+	if a.subj == subjDigestedEmployer && a.role != "" {
 		if stop != nil && stop() {
 			return nil, false, false
-		}
-		if a.role == "" {
-			return nil, false, true
 		}
 		roleList := roleIndex[roleKey{a.company, a.role}]
 		if len(roleList) == 0 || roleList[0] >= i {
@@ -2375,6 +2375,12 @@ func titleMatchesBoundedWithScratch(a *dupRec, i int, recs []*dupRec, index map[
 		if j >= i || recs[j].rec.Key == a.rec.Key {
 			continue
 		}
+		// Digested employer postings are fold-only under strict rules, so only
+		// postings with the same role and place can match them (the fast path
+		// above takes those with a roleTitle).
+		if a.subj == subjDigestedEmployer && (a.role != recs[j].role || a.loc != recs[j].loc) {
+			continue
+		}
 		sim := 0.0
 		if n > 0 {
 			sim = float64(n) / float64(len(a.title)+len(recs[j].title)-n)
@@ -2402,6 +2408,9 @@ func titleMatchesBoundedWithScratch(a *dupRec, i int, recs []*dupRec, index map[
 			}
 			if _, exists := col.seen[j]; exists || recs[j].rec.Key == a.rec.Key {
 				continue
+			}
+			if a.subj == subjDigestedEmployer && a.loc != recs[j].loc {
+				continue // fold-only, strict: the same place as well as the same role
 			}
 			if !col.add(dupMatch{j: j, score: 0, exactRescue: true}) {
 				return nil, false, false
