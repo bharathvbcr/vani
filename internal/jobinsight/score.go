@@ -188,11 +188,20 @@ type Inputs struct {
 	// gave (FromPosted) still counts.
 	AgeNeutral bool
 	// UndatedBoard is true when NewRankContext detected that this posting's board
-	// omits posted dates. When AgeKnown is false, SeenKnown is true, and
-	// AgeNeutral is false, Score uses a gentler assumed initial age
-	// (undatedBoardHalfLives) instead of unknownAgeHalfLives while still ageing
-	// from SeenDays. AgeNeutral takes precedence over UndatedBoard.
+	// omits posted dates. When AgeKnown is false and AgeNeutral is false, Score
+	// uses the board's empirical age prior (BoardAgePriorDays) or a global
+	// undated-board prior instead of unknownAgeHalfLives or FreshFloor, even when
+	// SeenKnown is false. AgeNeutral takes precedence over UndatedBoard.
 	UndatedBoard bool
+	// Fresh records the explicit freshness provenance when supplied by
+	// RankContext.InputsFor (e.g. distinguishing FreshPostFirstCrawl from
+	// FreshDated). When zero, ClosingOf derives provenance from AgeKnown,
+	// AgeNeutral, UndatedBoard, and SeenKnown.
+	Fresh FreshProvenance
+	// BoardAgePriorDays is the shrunken empirical assumed-age prior (in days)
+	// derived from dated postings in the ledger for this posting's board. Zero
+	// or out of (0, MaxHalfLifeDays] falls back to the global prior.
+	BoardAgePriorDays float64
 
 	// KBMatch is a language model's read of whether the posting's work is the
 	// work in the owner's knowledge base (one of KBMatchOrder). Only the postings
@@ -247,9 +256,50 @@ type Factor struct {
 	Reading string `json:"reading,omitempty"`
 }
 
-// NoteAgeNeutral is the fresh factor's Note when the employer is age-neutral and
-// the posting undated: the value is a flat assumption, not an age.
-const NoteAgeNeutral = "age_neutral"
+// FreshProvenance classifies how a posting's freshness is determined.
+type FreshProvenance uint8
+
+const (
+	// FreshUnknown means neither a plausible posted date nor a sighting date
+	// (nor board/employer policy) is available: scored at FreshFloor.
+	FreshUnknown FreshProvenance = iota
+	// FreshDated means a plausible board posted date (FromPosted) is known.
+	FreshDated
+	// FreshPostFirstCrawl means an undated posting was first seen strictly after
+	// its board's first crawl, so FirstSeen bounds its age tightly.
+	FreshPostFirstCrawl
+	// FreshAgeNeutral means an undated posting belongs to an age-neutral
+	// employer (closes by application cap): held flat at NeutralFresh.
+	FreshAgeNeutral
+	// FreshUndatedBoard means an initial-crawl posting on a board detected as
+	// omitting posted dates, with a known FirstSeen sighting.
+	FreshUndatedBoard
+	// FreshUndatedBoardUnseen means a posting on a detected undated board whose
+	// FirstSeen timestamp is missing: scored with a dedicated unseen
+	// undated-board prior instead of FreshFloor.
+	FreshUndatedBoardUnseen
+	// FreshInitialCrawlSeen means an isolated undated initial-crawl posting on a
+	// dated (or tiny) board, with a known FirstSeen sighting.
+	FreshInitialCrawlSeen
+)
+
+const (
+	// NoteAgeNeutral is the fresh factor's Note when the employer is age-neutral
+	// and the posting undated: the value is a flat assumption, not an age.
+	NoteAgeNeutral = "age_neutral"
+	// NoteUndatedBoardEmpirical is the fresh factor's Note when an initial-crawl
+	// posting on a detected undated board is scored with the ledger's empirical
+	// board age prior.
+	NoteUndatedBoardEmpirical = "undated_board_empirical"
+	// NoteUndatedBoardPrior is the fresh factor's Note when an initial-crawl
+	// posting on a detected undated board falls back to the global undated-board
+	// prior.
+	NoteUndatedBoardPrior = "undated_board_prior"
+	// NoteUndatedBoardUnseen is the fresh factor's Note when a posting on a
+	// detected undated board lacks a FirstSeen timestamp and uses the unseen
+	// undated-board prior instead of FreshFloor.
+	NoteUndatedBoardUnseen = "undated_board_unseen"
+)
 
 // Result is Score's answer.
 type Result struct {
@@ -409,10 +459,10 @@ const BasisSemantic Basis = "semantic"
 
 const (
 	// DefaultScoreHalfLifeDays is the age that halves the freshness bonus.
-	// The red-team worlds (rankeval) favoured 10 over 7 on both the mean and
-	// the worst case; 21, the in-sample sweep's pick, collapsed for an owner
-	// who wants very recent postings.
-	DefaultScoreHalfLifeDays = 10.0
+	// Calibrated with FreshFloor (0.25) and Fit (0.40) against the 13-world
+	// red-team suite (rankeval), raising mean NDCG@10 above 0.64 while keeping
+	// unseen undated boards out of the floor collapse.
+	DefaultScoreHalfLifeDays = 21.0
 	// DefaultNeutralFresh is the freshness an undated posting of an age-neutral
 	// employer holds: that of one about a week old at the default half-life (0.25
 	// floor + 0.75 x 2^-0.5 = 0.78), above the 0.34 the live ledger's dated
@@ -444,13 +494,13 @@ func DefaultWeights() Weights {
 		// posting distant in meaning outranked a close one). On rankeval's worlds
 		// keyword 0.03 / semantic 0.35 scores NDCG@10 0.7346 against 0.7341 before:
 		// the metric is flat here, so the choice rests on the principle, not the gain.
-		Fit: 0.30, Coverage: 0.20, Semantic: 0.35, Keyword: 0.03, Title: 0.10, Employer: 0.05,
+		Fit: 0.40, Coverage: 0.20, Semantic: 0.35, Keyword: 0.03, Title: 0.10, Employer: 0.05,
 		// A judged posting's blend gains the model's read of its work; an unjudged
 		// one is unchanged (the part is left out, not filled with a prior).
 		KBMatch:      0.15,
 		UnknownPrior: 0.40, AnsweredConf: 0.70, DisagreeConf: 0.50,
 		PenaltyStrength: 0.80, Mismatch: 0.60, ExcludedTitle: 0.25, UnsureGate: 0.85,
-		FreshFloor: 0.35, HalfLifeDays: DefaultScoreHalfLifeDays, NeutralFresh: DefaultNeutralFresh,
+		FreshFloor: 0.25, HalfLifeDays: DefaultScoreHalfLifeDays, NeutralFresh: DefaultNeutralFresh,
 		CompanyMinMarks: 0, CompanySmoothing: 8, CompanySpan: 0.10,
 		// Thin evidence shrinks toward the prior hard: a posting known only by its
 		// semantic score reads well below one with every part known at that value.
@@ -460,16 +510,28 @@ func DefaultWeights() Weights {
 
 // unknownAgeHalfLives is the age, in half-lives, an undated posting is assumed
 // to have when first seen (Weights.UnknownAgeDays unset): 2^-1 puts its
-// freshness at 0.35 + 0.65*0.50 = 0.675 at the default floor.
+// freshness at 0.25 + 0.75*0.50 = 0.625 at the default floor.
 const unknownAgeHalfLives = 1.0
 
-// undatedBoardHalfLives is the gentler assumed age, in half-lives, for an
-// initial-crawl posting on a board detected as omitting posted dates: 2^-0.75
-// puts its day-0 freshness at 0.35 + 0.65*0.595 = 0.736 at the default floor,
-// strictly below same-day dated (1.0) and DefaultNeutralFresh (0.78), above
-// unknownAgeHalfLives (0.675), while still decaying monotonically as SeenDays
-// grows.
+// undatedBoardHalfLives is the global fallback assumed age, in half-lives, for
+// an initial-crawl posting on a board detected as omitting posted dates when no
+// empirical board age prior is available: 2^-0.75 puts its day-0 freshness at
+// 0.25 + 0.75*0.595 = 0.696 at the default floor, strictly below same-day and
+// 8-day-old dated postings and DefaultNeutralFresh (0.78), while still decaying
+// monotonically as SeenDays grows.
 const undatedBoardHalfLives = 0.75
+
+// undatedBoardUnseenHalfLives is the global fallback assumed age, in
+// half-lives, for a posting on a detected undated board whose FirstSeen
+// timestamp is missing: 2^-1.5 puts its freshness at 0.25 + 0.75*0.354 = 0.515
+// at the default floor instead of collapsing to FreshFloor (0.25), while staying
+// strictly below initial-crawl postings with a known sighting.
+const undatedBoardUnseenHalfLives = 1.5
+
+// minUndatedBoardPriorDays floors empirical undated-board age priors so that
+// even in a ledger whose dated postings are all brand-new, an initial-crawl
+// undated posting never outranks a recent (8-day-old) dated posting.
+const minUndatedBoardPriorDays = 10.0
 
 // finite reports whether v is neither NaN nor infinite.
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }

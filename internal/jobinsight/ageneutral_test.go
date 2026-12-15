@@ -73,14 +73,17 @@ func TestAgeNeutralStillUsesAGivenDate(t *testing.T) {
 	}
 }
 
-func TestAgeNeutralWithNothingSeenKeepsTheFloorRule(t *testing.T) {
-	// No first sighting at all: nothing to be neutral about; Score keeps the
-	// floor it gave any posting whose age it cannot bound (the unknown-age
-	// invariant), so the policy never turns missing input into a bonus.
+func TestAgeNeutralWithoutSeenKnownKeepsNeutralFresh(t *testing.T) {
+	// Even without a FirstSeen timestamp, an age-neutral employer's undated
+	// posting must not drop to FreshFloor solely because SeenKnown is false.
 	in := neutralInputs(0)
 	in.SeenKnown = false
-	if got, want := Score(in).Fresh, DefaultWeights().FreshFloor; got != want {
-		t.Errorf("fresh %.3f, want the floor %.3f", got, want)
+	r := Score(in)
+	if got, want := r.Fresh, DefaultWeights().NeutralFresh; math.Abs(got-want) > 1e-9 {
+		t.Errorf("unseen age-neutral fresh %.3f, want NeutralFresh %.3f", got, want)
+	}
+	if f := factorOf(t, r, "fresh"); f.Known || f.Note != NoteAgeNeutral {
+		t.Errorf("unseen age-neutral fresh factor %+v, want Known=false Note=%q", f, NoteAgeNeutral)
 	}
 }
 
@@ -171,8 +174,8 @@ func TestClosingForAgeNeutralMultiDay(t *testing.T) {
 
 	// Day-1 undated neutral posting receives NeutralFresh and NoteAgeNeutral.
 	clDay1 := c.ClosingFor(day1Neutral)
-	if clDay1.AgeKnown || !clDay1.SeenKnown || clDay1.SeenDays != 60 {
-		t.Fatalf("day-1 neutral closing = %+v, want AgeKnown=false SeenKnown=true SeenDays=60", clDay1)
+	if clDay1.Fresh != FreshAgeNeutral || clDay1.Days != 60 {
+		t.Fatalf("day-1 neutral closing = %+v, want Fresh=FreshAgeNeutral Days=60", clDay1)
 	}
 	resDay1 := c.ScoreOf(day1Neutral)
 	if math.Abs(resDay1.Fresh-w.NeutralFresh) > 1e-9 {
@@ -187,8 +190,8 @@ func TestClosingForAgeNeutralMultiDay(t *testing.T) {
 	for i, d := range ages {
 		r := day2Neutral[i]
 		cl := c.ClosingFor(r)
-		if cl.AgeKnown || !cl.SeenKnown || cl.SeenDays != d {
-			t.Errorf("day-2+ neutral (%dd): closing = %+v, want AgeKnown=false SeenKnown=true SeenDays=%d", d, cl, d)
+		if cl.Fresh != FreshAgeNeutral || cl.Days != d {
+			t.Errorf("day-2+ neutral (%dd): closing = %+v, want Fresh=FreshAgeNeutral Days=%d", d, cl, d)
 		}
 		res := c.ScoreOf(r)
 		if math.Abs(res.Fresh-w.NeutralFresh) > 1e-9 {
@@ -202,12 +205,12 @@ func TestClosingForAgeNeutralMultiDay(t *testing.T) {
 		}
 	}
 
-	// Day-2+ undated standard employer postings still set AgeKnown=true and decay from FirstSeen.
+	// Day-2+ undated standard employer postings still set FreshPostFirstCrawl and decay from FirstSeen.
 	for i, d := range ages {
 		r := day2Standard[i]
 		cl := c.ClosingFor(r)
-		if !cl.AgeKnown || cl.AgeDays != d || cl.SeenKnown {
-			t.Errorf("day-2+ standard (%dd): closing = %+v, want AgeKnown=true AgeDays=%d SeenKnown=false", d, cl, d)
+		if cl.Fresh != FreshPostFirstCrawl || cl.Days != d {
+			t.Errorf("day-2+ standard (%dd): closing = %+v, want Fresh=FreshPostFirstCrawl Days=%d", d, cl, d)
 		}
 	}
 	if fresh0, fresh40 := c.ScoreOf(day2Standard[0]).Fresh, c.ScoreOf(day2Standard[3]).Fresh; !(fresh40 < fresh0) {
@@ -217,8 +220,8 @@ func TestClosingForAgeNeutralMultiDay(t *testing.T) {
 	// Board-dated (FromPosted) posting at an age-neutral employer decays identically
 	// to a non-neutral employer.
 	clDatedNeutral := c.ClosingFor(datedNeutral)
-	if !clDatedNeutral.AgeKnown || clDatedNeutral.AgeDays != 20 || clDatedNeutral.SeenKnown {
-		t.Fatalf("dated neutral closing = %+v, want AgeKnown=true AgeDays=20 SeenKnown=false", clDatedNeutral)
+	if clDatedNeutral.Fresh != FreshDated || clDatedNeutral.Days != 20 {
+		t.Fatalf("dated neutral closing = %+v, want Fresh=FreshDated Days=20", clDatedNeutral)
 	}
 	resDatedNeutral := c.ScoreOf(datedNeutral)
 	resDatedStandard := c.ScoreOf(datedStandard)
@@ -229,15 +232,18 @@ func TestClosingForAgeNeutralMultiDay(t *testing.T) {
 		t.Errorf("dated neutral fresh factor %+v, want Known=true Note=\"\"", f)
 	}
 
-	// Zero-date posting (zero PostedAt and zero FirstSeen) leaves both AgeKnown
-	// and SeenKnown false and receives FreshFloor.
+	// Zero-date posting (zero PostedAt and zero FirstSeen) for an age-neutral
+	// employer keeps FreshAgeNeutral and NeutralFresh instead of dropping to FreshFloor.
 	clZero := c.ClosingFor(zeroNeutral)
-	if clZero.AgeKnown || clZero.SeenKnown {
-		t.Fatalf("zero-date neutral closing = %+v, want AgeKnown=false SeenKnown=false", clZero)
+	if clZero.Fresh != FreshAgeNeutral || clZero.Days != 0 {
+		t.Fatalf("zero-date neutral closing = %+v, want Fresh=FreshAgeNeutral Days=0", clZero)
 	}
 	resZero := c.ScoreOf(zeroNeutral)
-	if got, want := resZero.Fresh, w.FreshFloor; got != want {
-		t.Errorf("zero-date neutral fresh %.4f, want FreshFloor %.4f", got, want)
+	if got, want := resZero.Fresh, w.NeutralFresh; math.Abs(got-want) > 1e-9 {
+		t.Errorf("zero-date neutral fresh %.4f, want NeutralFresh %.4f", got, want)
+	}
+	if f := factorOf(t, resZero, "fresh"); f.Known || f.Note != NoteAgeNeutral {
+		t.Errorf("zero-date neutral fresh factor %+v, want Known=false Note=%q", f, NoteAgeNeutral)
 	}
 }
 

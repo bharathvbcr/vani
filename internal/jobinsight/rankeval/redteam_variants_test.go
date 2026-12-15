@@ -353,9 +353,9 @@ const (
 
 	// Floor constants for TestRedTeamDefaultWeightsGate (calibrated against
 	// jobinsight.DefaultWeights() across all 13 rtVariants worlds at rtSeeds=16:
-	// baseline mean=0.5540, worst=0.3967 on e2-undated-no-seen).
-	rtDefaultMinMeanNDCG10  = 0.535
-	rtDefaultMinWorstNDCG10 = 0.380
+	// measured mean=0.6590, worst=0.4225 on e2-undated-no-seen).
+	rtDefaultMinMeanNDCG10  = 0.640
+	rtDefaultMinWorstNDCG10 = 0.410
 
 	// Regret bounds for DefaultWeights against the robust grid pick (best
 	// worst-case min NDCG@10, ties broken by mean) across the 13 rtVariants

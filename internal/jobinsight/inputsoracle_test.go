@@ -22,14 +22,16 @@ import (
 // and routing FromSeen sightings of age-neutral employers to SeenKnown.
 func inputsForOracle(r ledger.Record, c RankContext) Inputs {
 	ann := r.Annotations
+	b := BoardOf(string(r.Key))
 	in := Inputs{
-		RoleFit:      c.SlotFor(r, "role_fit"),
-		Seniority:    c.SlotFor(r, "seniority"),
-		Unsure:       c.IsUnsure(r),
-		HalfLifeDays: c.HalfLifeDays,
-		AgeDays:      -1,
-		AgeNeutral:   c.AgeNeutral[companyKey(r.Posting.Company)],
-		UndatedBoard: c.UndatedBoard[BoardOf(string(r.Key))],
+		RoleFit:           c.SlotFor(r, "role_fit"),
+		Seniority:         c.SlotFor(r, "seniority"),
+		Unsure:            c.IsUnsure(r),
+		HalfLifeDays:      c.HalfLifeDays,
+		AgeDays:           -1,
+		AgeNeutral:        c.AgeNeutral[companyKey(r.Posting.Company)],
+		UndatedBoard:      c.UndatedBoard[b],
+		BoardAgePriorDays: c.BoardAgePriorDays[b],
 	}
 
 	rank, hasRank := parseFloat(ann[ledger.AnnRank])
@@ -59,12 +61,29 @@ func inputsForOracle(r ledger.Record, c RankContext) Inputs {
 		}
 	}
 
-	if at, src, known := FreshAge(r.Posting.PostedAt, r.FirstSeen, c.FirstCrawl[BoardOf(string(r.Key))], c.Now); known && !(in.AgeNeutral && src == FromSeen) {
+	at, src, known := FreshAge(r.Posting.PostedAt, r.FirstSeen, c.FirstCrawl[b], c.Now)
+	switch {
+	case known && src == FromPosted:
+		in.Fresh = FreshDated
 		in.AgeDays, in.AgeKnown = AgeDays(at, c.Now), true
-	} else if !at.IsZero() {
-		// Age unknown (or an undated sighting of an age-neutral employer), but
-		// the first sighting bounds it from below (Score).
+	case known && !in.AgeNeutral:
+		in.Fresh = FreshPostFirstCrawl
+		in.AgeDays, in.AgeKnown = AgeDays(at, c.Now), true
+	case in.AgeNeutral:
+		in.Fresh = FreshAgeNeutral
+		if !at.IsZero() {
+			in.SeenDays, in.SeenKnown = AgeDays(at, c.Now), true
+		}
+	case in.UndatedBoard && !at.IsZero():
+		in.Fresh = FreshUndatedBoard
 		in.SeenDays, in.SeenKnown = AgeDays(at, c.Now), true
+	case in.UndatedBoard:
+		in.Fresh = FreshUndatedBoardUnseen
+	case !at.IsZero():
+		in.Fresh = FreshInitialCrawlSeen
+		in.SeenDays, in.SeenKnown = AgeDays(at, c.Now), true
+	default:
+		in.Fresh = FreshUnknown
 	}
 
 	seen := map[string]bool{}
@@ -137,8 +156,12 @@ func randomRankCase(rng *rand.Rand) ([]ledger.Record, RankContext) {
 		if board != "undated" && rng.IntN(2) == 0 {
 			p.PostedAt = now.Add(-time.Duration(rng.IntN(90*24)) * time.Hour)
 		}
+		var firstSeen time.Time
+		if rng.IntN(6) != 0 {
+			firstSeen = now.Add(-time.Duration(rng.IntN(60*24)) * time.Hour)
+		}
 		recs = append(recs, ledger.Record{Key: k, Status: statuses[rng.IntN(len(statuses))], Annotations: ann, Posting: p,
-			FirstSeen: now.Add(-time.Duration(rng.IntN(60*24)) * time.Hour)})
+			FirstSeen: firstSeen})
 	}
 	m := map[posting.Key]marks.Mark{}
 	for _, r := range recs {

@@ -156,8 +156,8 @@ func TestInputsForUnknownAgeCarriesSeenDays(t *testing.T) {
 // postings and at or below DefaultNeutralFresh.
 func TestUndatedFreshnessBounds(t *testing.T) {
 	w := DefaultWeights()
-	if w.FreshFloor < 0.30 || w.FreshFloor >= 0.50 {
-		t.Errorf("FreshFloor %.2f outside calibrated range [0.30, 0.50)", w.FreshFloor)
+	if w.FreshFloor < 0.20 || w.FreshFloor >= 0.50 {
+		t.Errorf("FreshFloor %.2f outside calibrated range [0.20, 0.50)", w.FreshFloor)
 	}
 	day0Seen := ScoreWith(googleShaped(0), w)
 	day0DatedIn := googleShaped(0)
@@ -165,8 +165,8 @@ func TestUndatedFreshnessBounds(t *testing.T) {
 	day0Dated := ScoreWith(day0DatedIn, w)
 	noDates := ScoreWith(Inputs{AgeDays: -1}, w)
 
-	if day0Seen.Fresh < 0.65 || day0Seen.Fresh > DefaultNeutralFresh {
-		t.Errorf("Day-0 SeenKnown undated fresh %.4f outside [0.65, %.2f]", day0Seen.Fresh, DefaultNeutralFresh)
+	if day0Seen.Fresh < 0.60 || day0Seen.Fresh > DefaultNeutralFresh {
+		t.Errorf("Day-0 SeenKnown undated fresh %.4f outside [0.60, %.2f]", day0Seen.Fresh, DefaultNeutralFresh)
 	}
 	if !(day0Dated.Fresh > day0Seen.Fresh) {
 		t.Errorf("Day-0 dated fresh %.4f must exceed Day-0 SeenKnown undated fresh %.4f", day0Dated.Fresh, day0Seen.Fresh)

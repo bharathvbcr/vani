@@ -40,6 +40,11 @@ type RankContext struct {
 	// omitting posted dates (at least undatedBoardMinRecords records and strictly
 	// fewer than 10% with a plausible FromPosted date).
 	UndatedBoard map[string]bool
+	// BoardAgePriorDays holds the shrunken empirical assumed-age prior (in days)
+	// for each detected undated board, derived from dated records in the ledger
+	// by NewRankContext. Absent or non-positive means fall back to the global
+	// undated-board prior.
+	BoardAgePriorDays map[string]float64
 	// Company counts marks per company, keyed by lower-cased trimmed name.
 	Company map[string]CompanyMarks
 	// Marks are the marks Company was counted from; InputsFor takes a
@@ -146,18 +151,35 @@ func (c RankContext) CloseOrder(b *Blend, r ledger.Record) Result {
 // its board omits posted dates, and its company's marks less its own.
 func (c RankContext) ClosingFor(r ledger.Record) Closing {
 	b := BoardOf(string(r.Key))
+	ageNeutral := c.AgeNeutral[companyKey(r.Posting.Company)]
+	undatedBoard := c.UndatedBoard[b]
 	cl := Closing{
-		HalfLifeDays: c.HalfLifeDays,
-		AgeDays:      -1,
-		AgeNeutral:   c.AgeNeutral[companyKey(r.Posting.Company)],
-		UndatedBoard: c.UndatedBoard[b],
+		HalfLifeDays:      c.HalfLifeDays,
+		BoardAgePriorDays: c.BoardAgePriorDays[b],
 	}
-	if at, src, known := FreshAge(r.Posting.PostedAt, r.FirstSeen, c.FirstCrawl[b], c.Now); known && !(cl.AgeNeutral && src == FromSeen) {
-		cl.AgeDays, cl.AgeKnown = AgeDays(at, c.Now), true
-	} else if !at.IsZero() {
-		// Age unknown (or an undated sighting of an age-neutral employer), but
-		// the first sighting bounds it from below (Score).
-		cl.SeenDays, cl.SeenKnown = AgeDays(at, c.Now), true
+	at, src, known := FreshAge(r.Posting.PostedAt, r.FirstSeen, c.FirstCrawl[b], c.Now)
+	switch {
+	case known && src == FromPosted:
+		cl.Fresh = FreshDated
+		cl.Days = AgeDays(at, c.Now)
+	case known && !ageNeutral:
+		cl.Fresh = FreshPostFirstCrawl
+		cl.Days = AgeDays(at, c.Now)
+	case ageNeutral:
+		cl.Fresh = FreshAgeNeutral
+		if !at.IsZero() {
+			cl.Days = AgeDays(at, c.Now)
+		}
+	case undatedBoard && !at.IsZero():
+		cl.Fresh = FreshUndatedBoard
+		cl.Days = AgeDays(at, c.Now)
+	case undatedBoard:
+		cl.Fresh = FreshUndatedBoardUnseen
+	case !at.IsZero():
+		cl.Fresh = FreshInitialCrawlSeen
+		cl.Days = AgeDays(at, c.Now)
+	default:
+		cl.Fresh = FreshUnknown
 	}
 	cl.Company = c.Company[companyKey(r.Posting.Company)]
 	switch c.Marks[r.Key] {
@@ -201,13 +223,17 @@ func NewRankContext(recs []ledger.Record, m map[posting.Key]marks.Mark, now time
 		Marks:      m,
 	}
 	type boardDating struct {
-		total int
-		dated int
+		total       int
+		dated       int
+		datedAgeSum int64
 	}
 	var boards map[string]boardDating
 	if len(recs) > 0 {
 		boards = map[string]boardDating{}
 	}
+	var ledgerDated int
+	var ledgerDatedAgeSum int64
+	maxAgeCap := int(MaxHalfLifeDays)
 	for _, r := range recs {
 		b := BoardOf(string(r.Key))
 		if !r.FirstSeen.IsZero() {
@@ -218,8 +244,15 @@ func NewRankContext(recs []ledger.Record, m map[posting.Key]marks.Mark, now time
 		if b != "" {
 			st := boards[b]
 			st.total++
-			if _, src := Fresh(r.Posting.PostedAt, r.FirstSeen, now); src == FromPosted {
+			if at, src := Fresh(r.Posting.PostedAt, r.FirstSeen, now); src == FromPosted {
 				st.dated++
+				if !r.FirstSeen.IsZero() && at.After(r.FirstSeen) {
+					at = r.FirstSeen
+				}
+				age := int64(min(AgeDays(at, now), maxAgeCap))
+				st.datedAgeSum += age
+				ledgerDated++
+				ledgerDatedAgeSum += age
 			}
 			boards[b] = st
 		}
@@ -234,12 +267,32 @@ func NewRankContext(recs []ledger.Record, m map[posting.Key]marks.Mark, now time
 		}
 		c.Company[companyKey(r.Posting.Company)] = cm
 	}
+	globalDefault := undatedBoardHalfLives * DefaultScoreHalfLifeDays
+	ledgerPrior := globalDefault
+	if ledgerDated > 0 {
+		ledgerMean := float64(ledgerDatedAgeSum) / float64(ledgerDated)
+		shrink := float64(undatedBoardMinRecords)
+		ledgerPrior = (float64(ledgerDated)*ledgerMean + shrink*globalDefault) / (float64(ledgerDated) + shrink)
+	}
 	for b, st := range boards {
 		if st.total >= undatedBoardMinRecords && st.dated*10 < st.total {
 			if c.UndatedBoard == nil {
 				c.UndatedBoard = map[string]bool{}
 			}
 			c.UndatedBoard[b] = true
+			if ledgerDated > 0 {
+				prior := ledgerPrior
+				if st.dated > 0 {
+					boardMean := float64(st.datedAgeSum) / float64(st.dated)
+					shrink := float64(undatedBoardMinRecords)
+					prior = (float64(st.dated)*boardMean + shrink*ledgerPrior) / (float64(st.dated) + shrink)
+				}
+				prior = clamp(prior, minUndatedBoardPriorDays, MaxHalfLifeDays)
+				if c.BoardAgePriorDays == nil {
+					c.BoardAgePriorDays = map[string]float64{}
+				}
+				c.BoardAgePriorDays[b] = prior
+			}
 		}
 	}
 	return c
@@ -440,8 +493,22 @@ const employerBoostSlack = 1e-6
 func InputsFor(r ledger.Record, c RankContext) Inputs {
 	in := blendInputsFor(r, c)
 	cl := c.ClosingFor(r)
-	in.HalfLifeDays, in.AgeNeutral, in.UndatedBoard, in.Company = cl.HalfLifeDays, cl.AgeNeutral, cl.UndatedBoard, cl.Company
-	in.AgeKnown, in.AgeDays, in.SeenKnown, in.SeenDays = cl.AgeKnown, cl.AgeDays, cl.SeenKnown, cl.SeenDays
+	in.HalfLifeDays = cl.HalfLifeDays
+	in.Company = cl.Company
+	in.Fresh = cl.Fresh
+	in.BoardAgePriorDays = cl.BoardAgePriorDays
+	in.AgeNeutral = c.AgeNeutral[companyKey(r.Posting.Company)]
+	in.UndatedBoard = c.UndatedBoard[BoardOf(string(r.Key))]
+	switch cl.Fresh {
+	case FreshDated, FreshPostFirstCrawl:
+		in.AgeKnown, in.AgeDays = true, cl.Days
+	case FreshUndatedBoard, FreshInitialCrawlSeen:
+		in.SeenKnown, in.SeenDays = true, cl.Days
+	case FreshAgeNeutral:
+		if !r.FirstSeen.IsZero() {
+			in.SeenKnown, in.SeenDays = true, cl.Days
+		}
+	}
 	return in
 }
 

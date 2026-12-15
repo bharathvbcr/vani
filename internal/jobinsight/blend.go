@@ -52,24 +52,49 @@ type Blend struct {
 // its backend and value, both "" when b rests on the primary's.
 func (b *Blend) FitReading() (backend, value string) { return b.fitBackend, b.fitReading }
 
-// Closing is what Blend.Close reads: the posting's age against the clock, the
-// half-life, whether its employer is age-neutral or its board undated, and its
-// company's marks.
+// Closing is what Blend.Close reads: the posting's freshness provenance and
+// age/sighting days against the clock, any empirical board age prior, the
+// half-life, and its company's marks.
 type Closing struct {
-	AgeKnown     bool
-	AgeDays      int
-	SeenKnown    bool
-	SeenDays     int
-	AgeNeutral   bool
-	UndatedBoard bool
-	HalfLifeDays float64
-	Company      CompanyMarks
+	Fresh             FreshProvenance
+	Days              int
+	BoardAgePriorDays float64
+	HalfLifeDays      float64
+	Company           CompanyMarks
 }
 
 // ClosingOf is the part of in that Blend.Close reads.
 func ClosingOf(in Inputs) Closing {
-	return Closing{AgeKnown: in.AgeKnown, AgeDays: in.AgeDays, SeenKnown: in.SeenKnown, SeenDays: in.SeenDays,
-		AgeNeutral: in.AgeNeutral, UndatedBoard: in.UndatedBoard, HalfLifeDays: in.HalfLifeDays, Company: in.Company}
+	cl := Closing{
+		BoardAgePriorDays: in.BoardAgePriorDays,
+		HalfLifeDays:      in.HalfLifeDays,
+		Company:           in.Company,
+	}
+	switch {
+	case in.AgeKnown:
+		if in.Fresh == FreshPostFirstCrawl {
+			cl.Fresh = FreshPostFirstCrawl
+		} else {
+			cl.Fresh = FreshDated
+		}
+		cl.Days = in.AgeDays
+	case in.AgeNeutral:
+		cl.Fresh = FreshAgeNeutral
+		if in.SeenKnown {
+			cl.Days = in.SeenDays
+		}
+	case in.UndatedBoard && in.SeenKnown:
+		cl.Fresh = FreshUndatedBoard
+		cl.Days = in.SeenDays
+	case in.UndatedBoard:
+		cl.Fresh = FreshUndatedBoardUnseen
+	case in.SeenKnown:
+		cl.Fresh = FreshInitialCrawlSeen
+		cl.Days = in.SeenDays
+	default:
+		cl.Fresh = FreshUnknown
+	}
+	return cl
 }
 
 // ScoreWith ranks in by w. It is pure: the same inputs give the same Result,
@@ -331,9 +356,10 @@ func (b *Blend) Close(c Closing, w Weights) Result {
 		}
 		r.Factors = append(r.Factors, f)
 	}
+	freshKnown := c.Fresh == FreshDated || c.Fresh == FreshPostFirstCrawl
 	r.Factors = append(r.Factors,
 		Factor{Name: "gate", Value: b.gate, Known: true},
-		Factor{Name: "fresh", Value: fresh, Known: c.AgeKnown, Note: freshNote},
+		Factor{Name: "fresh", Value: fresh, Known: freshKnown, Note: freshNote},
 		Factor{Name: "company", Value: company, Known: true})
 	return r
 }
@@ -365,34 +391,55 @@ func (b *Blend) fresh(c Closing, w Weights) (float64, string) {
 		}
 	}
 	freshNote := ""
-	switch {
-	case c.AgeKnown:
-		fresh = floor + (1-floor)*math.Exp2(-float64(max(c.AgeDays, 0))/half)
-	case c.SeenKnown && c.AgeNeutral:
+	switch c.Fresh {
+	case FreshDated, FreshPostFirstCrawl:
+		fresh = floor + (1-floor)*math.Exp2(-float64(max(c.Days, 0))/half)
+	case FreshAgeNeutral:
 		freshNote = NoteAgeNeutral
 		// The employer closes by application cap, so how long ago Vani first saw an
-		// undated posting is not a sign it has gone stale: no ageing, and still
-		// short of a posting dated today.
+		// undated posting (or a missing FirstSeen) is not a sign it has gone stale:
+		// no ageing, and still short of a posting dated today.
 		fresh = w.NeutralFresh
 		if !(fresh > 0 && fresh <= 1) {
 			fresh = DefaultNeutralFresh
 		}
 		fresh = max(fresh, floor)
-	case c.SeenKnown && c.UndatedBoard:
-		// The board omits posted dates, so an initial-crawl posting is not
-		// suspicious: give it a gentler assumed age than an isolated undated
-		// posting on a dated board, and still age it from when Vani first saw it.
-		assumed := undatedBoardHalfLives * half
-		fresh = floor + (1-floor)*math.Exp2(-(float64(max(c.SeenDays, 0))+assumed)/half)
-	case c.SeenKnown:
-		// An undated posting is no older than when Vani first saw it plus what a
-		// listed posting typically already is: a lower bound and a prior, so it
-		// ages from there instead of sitting at the very-old floor.
+	case FreshUndatedBoard:
+		// The board omits posted dates, so an initial-crawl posting uses the
+		// ledger's empirical board age prior when available, falling back to the
+		// global undated-board prior, and still decays monotonically from SeenDays.
+		var assumed float64
+		if finite(c.BoardAgePriorDays) && c.BoardAgePriorDays > 0 && c.BoardAgePriorDays <= MaxHalfLifeDays {
+			assumed = c.BoardAgePriorDays
+			freshNote = NoteUndatedBoardEmpirical
+		} else {
+			assumed = undatedBoardHalfLives * half
+			freshNote = NoteUndatedBoardPrior
+		}
+		fresh = floor + (1-floor)*math.Exp2(-(float64(max(c.Days, 0))+assumed)/half)
+	case FreshUndatedBoardUnseen:
+		// The board omits posted dates and FirstSeen is missing: use a dedicated
+		// unseen undated-board prior instead of dropping to FreshFloor.
+		freshNote = NoteUndatedBoardUnseen
+		var assumed float64
+		if finite(c.BoardAgePriorDays) && c.BoardAgePriorDays > 0 && c.BoardAgePriorDays <= MaxHalfLifeDays {
+			assumed = c.BoardAgePriorDays
+		} else {
+			assumed = undatedBoardUnseenHalfLives * half
+		}
+		fresh = floor + (1-floor)*math.Exp2(-assumed/half)
+	case FreshInitialCrawlSeen:
+		// An undated posting on a dated (or tiny) board is no older than when Vani
+		// first saw it plus what a listed posting typically already is: a lower
+		// bound and a prior, so it ages from there instead of sitting at the
+		// very-old floor.
 		assumed := w.UnknownAgeDays
 		if !(assumed > 0 && assumed <= MaxHalfLifeDays) {
 			assumed = unknownAgeHalfLives * half
 		}
-		fresh = floor + (1-floor)*math.Exp2(-(float64(max(c.SeenDays, 0))+assumed)/half)
+		fresh = floor + (1-floor)*math.Exp2(-(float64(max(c.Days, 0))+assumed)/half)
+	case FreshUnknown:
+		// Nothing known at all: keep FreshFloor so known ages never score below unknown.
 	}
 	return clamp01(fresh), freshNote
 }

@@ -188,10 +188,36 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 		}
 	}
 	freshNote := ""
+	var freshProv FreshProvenance
+	var freshDays int
 	switch {
 	case in.AgeKnown:
-		fresh = floor + (1-floor)*math.Exp2(-float64(max(in.AgeDays, 0))/half)
-	case in.SeenKnown && in.AgeNeutral:
+		if in.Fresh == FreshPostFirstCrawl {
+			freshProv = FreshPostFirstCrawl
+		} else {
+			freshProv = FreshDated
+		}
+		freshDays = in.AgeDays
+	case in.AgeNeutral:
+		freshProv = FreshAgeNeutral
+		if in.SeenKnown {
+			freshDays = in.SeenDays
+		}
+	case in.UndatedBoard && in.SeenKnown:
+		freshProv = FreshUndatedBoard
+		freshDays = in.SeenDays
+	case in.UndatedBoard:
+		freshProv = FreshUndatedBoardUnseen
+	case in.SeenKnown:
+		freshProv = FreshInitialCrawlSeen
+		freshDays = in.SeenDays
+	default:
+		freshProv = FreshUnknown
+	}
+	switch freshProv {
+	case FreshDated, FreshPostFirstCrawl:
+		fresh = floor + (1-floor)*math.Exp2(-float64(max(freshDays, 0))/half)
+	case FreshAgeNeutral:
 		freshNote = NoteAgeNeutral
 		// The employer closes by application cap, so how long ago Vani first saw an
 		// undated posting is not a sign it has gone stale: no ageing, and still
@@ -201,10 +227,26 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 			fresh = DefaultNeutralFresh
 		}
 		fresh = max(fresh, floor)
-	case in.SeenKnown && in.UndatedBoard:
-		assumed := undatedBoardHalfLives * half
-		fresh = floor + (1-floor)*math.Exp2(-(float64(max(in.SeenDays, 0))+assumed)/half)
-	case in.SeenKnown:
+	case FreshUndatedBoard:
+		var assumed float64
+		if finite(in.BoardAgePriorDays) && in.BoardAgePriorDays > 0 && in.BoardAgePriorDays <= MaxHalfLifeDays {
+			assumed = in.BoardAgePriorDays
+			freshNote = NoteUndatedBoardEmpirical
+		} else {
+			assumed = undatedBoardHalfLives * half
+			freshNote = NoteUndatedBoardPrior
+		}
+		fresh = floor + (1-floor)*math.Exp2(-(float64(max(freshDays, 0))+assumed)/half)
+	case FreshUndatedBoardUnseen:
+		freshNote = NoteUndatedBoardUnseen
+		var assumed float64
+		if finite(in.BoardAgePriorDays) && in.BoardAgePriorDays > 0 && in.BoardAgePriorDays <= MaxHalfLifeDays {
+			assumed = in.BoardAgePriorDays
+		} else {
+			assumed = undatedBoardUnseenHalfLives * half
+		}
+		fresh = floor + (1-floor)*math.Exp2(-assumed/half)
+	case FreshInitialCrawlSeen:
 		// An undated posting is no older than when Vani first saw it plus what a
 		// listed posting typically already is: a lower bound and a prior, so it
 		// ages from there instead of sitting at the very-old floor.
@@ -212,7 +254,8 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 		if !(assumed > 0 && assumed <= MaxHalfLifeDays) {
 			assumed = unknownAgeHalfLives * half
 		}
-		fresh = floor + (1-floor)*math.Exp2(-(float64(max(in.SeenDays, 0))+assumed)/half)
+		fresh = floor + (1-floor)*math.Exp2(-(float64(max(freshDays, 0))+assumed)/half)
+	case FreshUnknown:
 	}
 	fresh = clamp01(fresh)
 
@@ -253,7 +296,7 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 	}
 	r.Factors = append(r.Factors,
 		Factor{Name: "gate", Value: gate, Known: true},
-		Factor{Name: "fresh", Value: fresh, Known: in.AgeKnown, Note: freshNote},
+		Factor{Name: "fresh", Value: fresh, Known: freshProv == FreshDated || freshProv == FreshPostFirstCrawl, Note: freshNote},
 		Factor{Name: "company", Value: company, Known: true})
 	return r
 }
