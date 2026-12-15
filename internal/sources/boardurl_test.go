@@ -52,6 +52,8 @@ func TestBoardFromURL(t *testing.T) {
 		"dice":                   {raw: "https://www.dice.com/job-detail/abc", known: true, ats: posting.Dice, token: "dice"},
 		"adzuna us":              {raw: "https://www.adzuna.com/details/123", known: true, ats: posting.Adzuna, token: "us"},
 		"adzuna gb":              {raw: "https://www.adzuna.co.uk/details/123", known: true, ats: posting.Adzuna, token: "gb"},
+		"adzuna mx":              {raw: "https://www.adzuna.com.mx/details/123", known: true, ats: posting.Adzuna, token: "mx"},
+		"adzuna invalid mx host": {raw: "https://www.adzuna.mx/details/123", known: false},
 		// Oracle HCM vanity host
 		"oracle vanity host": {raw: "https://enterpriseplatform.dell.com/hcmUI/CandidateExperience/en/sites/CX/jobs?keyword=ml", known: true, ats: posting.OracleHCM, token: "dell/CX", host: "enterpriseplatform.dell.com", search: "ml"},
 		// JazzHR and classic iCIMS

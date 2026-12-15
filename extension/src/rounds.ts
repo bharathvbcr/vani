@@ -15,7 +15,7 @@ export const QUIET_CAP_MS = 1500;
 /** The slice of a scanned field the rounds look at. */
 export interface RoundRef {
   els: Element[];
-  info: { value: string[] };
+  info: { value: string[]; kind?: string; options?: string[]; multi?: boolean };
 }
 
 /** The slice of a fill outcome the rounds look at. */
@@ -39,13 +39,27 @@ export function recordAttempts<R extends RoundRef>(attempted: WeakSet<Element>, 
   }
 }
 
+/** True when a scanned field holds nothing: blank value, or an unchecked single checkbox/switch/toggle ("no"). */
+function isEmptyRef(r: RoundRef): boolean {
+  const { value, kind, options, multi } = r.info;
+  if (value.every(v => v.trim() === "")) return true;
+  return (
+    kind === "checkbox" &&
+    multi !== true &&
+    (options?.length ?? 0) <= 1 &&
+    r.els.length === 1 &&
+    value.length === 1 &&
+    value[0] === "no"
+  );
+}
+
 /** From a fresh scan: the fields never attempted that are attached to the page and currently empty. */
 export function untriedRefs<R extends RoundRef>(attempted: WeakSet<Element>, refs: R[]): R[] {
   return refs.filter(r =>
     r.els.length > 0 &&
     r.els.every(e => e.isConnected) &&
     !r.els.some(e => attempted.has(e)) &&
-    r.info.value.every(v => v.trim() === ""));
+    isEmptyRef(r));
 }
 
 export interface RoundsDeps<R extends RoundRef, O extends RoundOutcome> {

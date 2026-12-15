@@ -170,3 +170,114 @@ func TestCollidingCodeKeepsMultiPartUSPlaces(t *testing.T) {
 		}
 	}
 }
+
+func TestPlaceOptionsHyphenatedUSStates(t *testing.T) {
+	for _, tc := range []struct {
+		raw       string
+		wantState string
+	}{
+		{"US-OR-Portland (HQ)", "OR"},
+		{"US-OH-Columbus-1", "OH"},
+		{"US-IL-Springfield (HQ)", "IL"},
+		{"US-NC-Winston-Salem (HQ)", "NC"},
+		{"USA-Colorado-Fort Collins", "CO"},
+		{"USA-Colorado-Fort Collins-4380 Ziegler Road", "CO"},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			loc := Parse(tc.raw, false)
+			if len(loc.Places) != 1 {
+				t.Fatalf("Parse(%q) = %+v, want 1 place", tc.raw, loc.Places)
+			}
+			for _, p := range []Place{loc.Places[0], {Area: tc.raw}} {
+				opts := PlaceOptions(p)
+				if len(opts) != 1 {
+					t.Fatalf("PlaceOptions(%+v) = %+v, want 1 option", p, opts)
+				}
+				if opts[0].Verdict != VerdictUS || opts[0].Country != "United States" || opts[0].State != tc.wantState {
+					t.Errorf("PlaceOptions(%+v) = %+v, want VerdictUS / United States / %q", p, opts[0], tc.wantState)
+				}
+			}
+		})
+	}
+
+	// Non-state suffixes after US- fall through to namesUS as kindUS with empty State.
+	for _, raw := range []string{"US-Remote", "US-San Francisco", "US-REM"} {
+		t.Run("non-state/"+raw, func(t *testing.T) {
+			opts := PlaceOptions(Place{Area: raw})
+			if len(opts) != 1 || opts[0].Verdict != VerdictUS || opts[0].Country != "United States" || opts[0].State != "" {
+				t.Errorf("PlaceOptions(%q) = %+v, want VerdictUS / United States / empty state", raw, opts)
+			}
+		})
+	}
+
+	// US-GA- beside a foreign place keeps US backing and is not downgraded to VerdictAmbiguous.
+	for _, raw := range []string{
+		"London, US-GA-Atlanta (HQ)",
+		"London, UK, US-GA-Columbus-1",
+		"Tbilisi, US-GA-Atlanta (HQ)",
+	} {
+		t.Run("ga-backed/"+raw, func(t *testing.T) {
+			opts := PlaceOptions(Place{Area: raw})
+			if len(opts) != 2 {
+				t.Fatalf("PlaceOptions(%q) = %+v, want 2 options", raw, opts)
+			}
+			if opts[0].Verdict != VerdictNotUS {
+				t.Errorf("PlaceOptions(%q)[0] = %+v, want VerdictNotUS", raw, opts[0])
+			}
+			if opts[1].Verdict != VerdictUS || opts[1].Country != "United States" || opts[1].State != "GA" {
+				t.Errorf("PlaceOptions(%q)[1] = %+v, want VerdictUS / United States / GA", raw, opts[1])
+			}
+		})
+	}
+}
+
+// A hyphenated state that names its own city is that city's place, not a
+// qualifier of the city before it; one that names no city still qualifies it.
+func TestPlaceOptionsHyphenatedStateNamingAnotherCity(t *testing.T) {
+	for _, tc := range []struct {
+		raw    string
+		states []string // each option's State, in order
+	}{
+		{"Seattle, US-OR-Portland", []string{"", "OR"}},
+		{"Seattle, Chicago-IL-W Adams Street", []string{"", "IL"}},
+		{"Portland, US-OR-Portland", []string{"OR"}},
+		{"Seattle, US-OR", []string{"OR"}},
+		// A hyphenated city name is the whole city, not its first word (PR
+		// #636 round 3): Winston-Salem's own form attaches NC to it.
+		{"Winston-Salem, US-NC-Winston-Salem", []string{"NC"}},
+		{"Winston-Salem, US-NC-Winston-Salem (HQ)", []string{"NC"}},
+		{"Winston-Salem, Winston-Salem-NC", []string{"NC"}},
+		{"Seattle, US-NC-Winston-Salem", []string{"", "NC"}},
+		{"Seattle, Winston-Salem-NC", []string{"", "NC"}},
+		{"Columbus, US-OH-Columbus-1", []string{"OH"}},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			opts := PlaceOptions(Place{Area: tc.raw})
+			var got []string
+			for _, o := range opts {
+				got = append(got, o.State)
+				if o.Verdict != VerdictUS {
+					t.Errorf("option %+v: verdict %v, want US", o, o.Verdict)
+				}
+			}
+			if !slices.Equal(got, tc.states) {
+				t.Fatalf("PlaceOptions(%q) = %+v, want states %q", tc.raw, opts, tc.states)
+			}
+		})
+	}
+}
+
+// "Atlanta-GA-USA" after a foreign city is still Atlanta in the US: the USA
+// token backs the state, so the foreign city does not make GA the country.
+func TestPlaceOptionsHyphenatedStateWithTrailingUSA(t *testing.T) {
+	opts := PlaceOptions(Place{Area: "Tbilisi, Atlanta-GA-USA"})
+	var us bool
+	for _, o := range opts {
+		if o.Verdict == VerdictUS && o.State == "GA" && o.Country == "United States" {
+			us = true
+		}
+	}
+	if !us {
+		t.Fatalf("PlaceOptions = %+v, want an Atlanta, GA, US option", opts)
+	}
+}

@@ -375,12 +375,29 @@ func writtenAnotherWay(b, e *placeParse) placeFit {
 func areaWrittenIn(from []location.Place, fromStates []string, fromCountries [][]string, y *placeParse) (found, conflict bool) {
 	hay := y.hay
 	var areas, names []string
-	for _, p := range y.loc.Places {
-		if a := location.NormArea(p.Area); a != "" {
+	// regionOf maps a part of a city's region ("quebec" of "Montreal, Quebec")
+	// to the places that wrote it as their region: those places do not account
+	// for an area of that name, while another place of y still may.
+	var regionOf map[string][]int
+	for j, p := range y.loc.Places {
+		a := location.NormArea(p.Area)
+		if a != "" {
 			areas = append(areas, a)
 		}
 		if r := location.NormArea(p.Region); r != "" {
 			names = append(names, r)
+			if p.Area != "" {
+				if _, ok := location.CanonicalCountry(p.Area); !ok {
+					for _, part := range strings.Split(p.Region, ",") {
+						if pr := location.NormArea(part); pr != "" && pr != a {
+							if regionOf == nil {
+								regionOf = map[string][]int{}
+							}
+							regionOf[pr] = append(regionOf[pr], j)
+						}
+					}
+				}
+			}
 		}
 	}
 	var cityStates map[string]string // a state name taken as a city: its state
@@ -413,7 +430,7 @@ func areaWrittenIn(from []location.Place, fromStates []string, fromCountries [][
 		}
 		matched := false
 		for j, q := range y.loc.Places {
-			if !placeCountriesCompatible(fromCountries[i], y.placeCountries[j]) {
+			if !placeCountriesCompatible(fromCountries[i], y.placeCountries[j]) || slices.Contains(regionOf[ar], j) {
 				continue
 			}
 			qs, ps := y.states[j], fromStates[i]
@@ -435,22 +452,23 @@ func areaWrittenIn(from []location.Place, fromStates []string, fromCountries [][
 }
 
 // placeNamesDistinctCity reports whether p already names a city in p.Area
-// distinct from stateName (a normalized US state name), rather than an empty
-// area, a country name, an unparsed hyphenated code, or stateName itself.
-func placeNamesDistinctCity(p location.Place, pState, stateName string) bool {
+// distinct from target (a normalized US state name or non-US region/city
+// name), rather than an empty area, a country name, an unparsed hyphenated
+// code, or target itself. Applies to both US and non-US places.
+func placeNamesDistinctCity(p location.Place, pState, target string) bool {
 	if p.Area == "" {
 		return false
 	}
 	if _, ok := location.CanonicalCountry(p.Area); ok {
 		return false
 	}
-	if p.State == "" && isHyphenCodeArea(p.Area, pState) {
+	if p.State == "" && isHyphenCodeArea(p.Area) {
 		// "US-NY-New York" names no city past its country, state code and
 		// state name; "NY-Buffalo-New York" names Buffalo.
 		code := strings.ToLower(pState)
 		for _, tok := range strings.Split(p.Area, "-") {
 			norm := location.NormArea(tok)
-			if norm == "" || norm == stateName || norm == code {
+			if norm == "" || norm == target || norm == code {
 				continue
 			}
 			if _, ok := location.CanonicalCountry(tok); ok {
@@ -463,7 +481,7 @@ func placeNamesDistinctCity(p location.Place, pState, stateName string) bool {
 	if strings.Contains(p.Area, ",") {
 		for _, part := range strings.Split(p.Area, ",") {
 			norm := location.NormArea(part)
-			if norm == "" || norm == stateName {
+			if norm == "" || norm == target {
 				continue
 			}
 			if _, ok := location.CanonicalCountry(part); ok {
@@ -473,7 +491,7 @@ func placeNamesDistinctCity(p location.Place, pState, stateName string) bool {
 		}
 		return false
 	}
-	return location.NormArea(p.Area) != stateName
+	return location.NormArea(p.Area) != target
 }
 
 // stateNamedWithCode reports whether y writes both the USPS code and the full
@@ -495,7 +513,7 @@ func stateNamedWithCode(y *placeParse, state, code, stateName string) bool {
 				return true
 			}
 		}
-		if p.State == "" && isHyphenCodeArea(p.Area, state) {
+		if p.State == "" && isHyphenCodeArea(p.Area) {
 			area := " " + location.NormArea(p.Area) + " "
 			if strings.Contains(area, codeWord) && strings.Contains(area, nameWord) {
 				return true
@@ -510,7 +528,7 @@ func stateNamedWithCode(y *placeParse, state, code, stateName string) bool {
 // placeAccountsForArea reports whether parsed place q (with US state qState
 // from placeStateOf) legitimately accounts for normalized area ar, without
 // matching ar as a proper substring inside a longer parsed city name or
-// matching a repeated state name when q already names a distinct city.
+// matching a state or region name when q already names a distinct city.
 func placeAccountsForArea(q location.Place, qState, ar string) bool {
 	if location.NormArea(q.Area) == ar {
 		return true
@@ -525,10 +543,10 @@ func placeAccountsForArea(q location.Place, qState, ar string) bool {
 			}
 		}
 	}
-	if q.Region != "" && strings.Contains(" "+location.NormArea(q.Region)+" ", " "+ar+" ") {
+	if q.Region != "" && !placeNamesDistinctCity(q, qState, ar) && strings.Contains(" "+location.NormArea(q.Region)+" ", " "+ar+" ") {
 		return true
 	}
-	if q.State == "" && isHyphenCodeArea(q.Area, qState) && strings.Contains(" "+location.NormArea(q.Area)+" ", " "+ar+" ") {
+	if q.State == "" && isHyphenCodeArea(q.Area) && strings.Contains(" "+location.NormArea(q.Area)+" ", " "+ar+" ") {
 		return true
 	}
 	return false
@@ -536,15 +554,11 @@ func placeAccountsForArea(q location.Place, qState, ar string) bool {
 
 // isHyphenCodeArea reports whether a hyphenated area with an empty Place.State
 // looks like an unparsed location code (such as "US-WA-Bellevue" or
-// "USA-TX-Austin") rather than a hyphenated city name followed by a tag (such
-// as "Winston-Salem, NC (HQ)", where qState is "NC" and no hyphen piece names
-// a country or state).
-func isHyphenCodeArea(area, qState string) bool {
+// "USA-TX-Austin") rather than a hyphenated city name (such as "Winston-Salem"
+// or "Winston-Salem, NC (HQ)", where no hyphen piece names a country or state).
+func isHyphenCodeArea(area string) bool {
 	if !strings.Contains(area, "-") {
 		return false
-	}
-	if qState == "" {
-		return true
 	}
 	for _, tok := range strings.Split(area, "-") {
 		tok = strings.TrimSpace(tok)

@@ -1,7 +1,7 @@
 // Package himalayas implements a board-discovery provider backed by Himalayas'
 // approved public search API (GET https://himalayas.app/jobs/api/search,
 // docs/LEGAL.md). It extracts employer ATS boards from each job's
-// applicationLink via sources.BoardFromURL so the owner can add those boards
+// applicationLink via discover.ExtractBoard so the owner can add those boards
 // to their watchlist; it never creates postings directly.
 package himalayas
 
@@ -19,11 +19,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/discover"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	shimalayas "github.com/bharathvbcr/Vani/internal/sources/himalayas"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
@@ -45,23 +45,27 @@ const (
 	MaxBody      = 4 << 20
 	MaxSearch    = 200
 	maxName      = 120
-	maxURL       = 2048
+	maxTitle     = 200
+	maxLocation  = 200
 	retryBudget  = 15 * time.Second
 )
 
-const (
-	reasonBadURL   = "the application link is not a usable https URL"
-	reasonNoBoard  = "the application link names no supported ATS board"
-	reasonRefused  = "board refused: "
-	reasonBadToken = "the board token holds non-printable characters"
+// ErrBadCredentials and ErrAuth are the source adapter's: one key path
+// (shimalayas.AuthDoer) serves both readers of Himalayas.
+var (
+	ErrBadCredentials = shimalayas.ErrBadCredentials
+	ErrAuth           = shimalayas.ErrAuth
 )
 
 // Provider queries Himalayas' public search API through Doer.
 type Provider struct {
-	Doer  egress.Doer
-	Pages int
-	Gap   time.Duration
-	Sleep func(ctx context.Context, d time.Duration) error
+	Doer egress.Doer
+	// Credentials optionally returns the owner's Himalayas API bearer token.
+	// Returning ("", nil) runs keyless (shared quota).
+	Credentials func(ctx context.Context) (apiKey string, err error)
+	Pages       int
+	Gap         time.Duration
+	Sleep       func(ctx context.Context, d time.Duration) error
 }
 
 func (Provider) Name() string        { return ProviderName }
@@ -74,14 +78,17 @@ type searchResponse struct {
 }
 
 type wireJob struct {
-	CompanyName     string `json:"companyName"`
-	CompanySlug     string `json:"companySlug"`
-	ApplicationLink string `json:"applicationLink"`
-	GUID            string `json:"guid"`
+	Title                string   `json:"title"`
+	CompanyName          string   `json:"companyName"`
+	CompanySlug          string   `json:"companySlug"`
+	LocationRestrictions []string `json:"locationRestrictions"`
+	ApplicationLink      string   `json:"applicationLink"`
+	GUID                 string   `json:"guid"`
 }
 
 // Search reads up to MaxPages pages from Himalayas' search API and extracts
-// employer ATS candidate boards from applicationLink.
+// employer ATS candidate boards from applicationLink, plus normalized postings
+// for profile mode.
 func (p Provider) Search(ctx context.Context, q discover.Query) (discover.ProviderResult, error) {
 	if p.Doer == nil {
 		return discover.ProviderResult{}, errors.New("himalayas discover: no http doer configured")
@@ -105,6 +112,10 @@ func (p Provider) Search(ctx context.Context, q discover.Query) (discover.Provid
 	if pages < 1 || pages > MaxPages {
 		return discover.ProviderResult{}, fmt.Errorf("himalayas discover: pages %d must be within 1..%d", pages, MaxPages)
 	}
+	doer, sec, authed, err := p.requestDoer(ctx)
+	if err != nil {
+		return discover.ProviderResult{}, err
+	}
 	gap := p.Gap
 	if gap <= 0 {
 		gap = PageGap
@@ -122,6 +133,7 @@ func (p Provider) Search(ctx context.Context, q discover.Query) (discover.Provid
 	var boardKeys []string
 	unreadable := map[string]int{}
 	seen := map[string]bool{}
+	var outPostings []discover.Posting
 
 	meta := discover.ProviderMeta{
 		Name:        ProviderName,
@@ -137,8 +149,9 @@ func (p Provider) Search(ctx context.Context, q discover.Query) (discover.Provid
 			meta.Stopped = fmt.Sprintf("page %d was not read: %v", page, err)
 			break
 		}
-		raw, total, err := p.fetchPage(ctx, search, page)
+		raw, total, err := fetchPage(ctx, doer, search, page)
 		if err != nil {
+			err = sec.Scrub(shimalayas.ExplainErr(err, authed))
 			if page == 1 || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return discover.ProviderResult{}, err
 			}
@@ -166,6 +179,20 @@ func (p Provider) Search(ctx context.Context, q discover.Query) (discover.Provid
 				}
 				seen[dedupKey] = true
 			}
+			company := cleanText(w.CompanyName, maxName)
+			if company == "" {
+				company = cleanText(w.CompanySlug, maxName)
+			}
+			outPostings = append(outPostings, discover.Posting{
+				Provider:   ProviderName,
+				Source:     ProviderName,
+				ExternalID: dedupKey,
+				URL:        strings.TrimSpace(w.ApplicationLink),
+				Company:    company,
+				Title:      cleanText(w.Title, maxTitle),
+				Location:   joinLocations(w.LocationRestrictions),
+				ExcludeATS: posting.Himalayas,
+			})
 			b, reason := boardFromLink(w.ApplicationLink, search)
 			if reason != "" {
 				unreadable[reason]++
@@ -179,10 +206,6 @@ func (p Provider) Search(ctx context.Context, q discover.Query) (discover.Provid
 				boardKeys = append(boardKeys, key)
 			}
 			a.postings++
-			company := cleanName(w.CompanyName)
-			if company == "" {
-				company = cleanName(w.CompanySlug)
-			}
 			if company != "" {
 				if a.names[company] == 0 {
 					a.order = append(a.order, company)
@@ -239,14 +262,24 @@ func (p Provider) Search(ctx context.Context, q discover.Query) (discover.Provid
 		Meta:       meta,
 		Boards:     outBoards,
 		Unreadable: outUnreadable,
+		Postings:   outPostings,
 	}, nil
 }
 
-func (p Provider) fetchPage(ctx context.Context, search string, page int) ([]json.RawMessage, int, error) {
+// requestDoer is shimalayas.AuthDoer over p.Doer and p.Credentials.
+func (p Provider) requestDoer(ctx context.Context) (egress.Doer, srcutil.Secrets, bool, error) {
+	d, sec, authed, err := shimalayas.AuthDoer(ctx, p.Doer, p.Credentials)
+	if err != nil {
+		return nil, srcutil.Secrets{}, false, fmt.Errorf("himalayas discover: %w", err)
+	}
+	return d, sec, authed, nil
+}
+
+func fetchPage(ctx context.Context, doer egress.Doer, search string, page int) ([]json.RawMessage, int, error) {
 	v := url.Values{}
 	v.Set("q", search)
 	v.Set("page", strconv.Itoa(page))
-	body, err := srcutil.GetBodyLimit(ctx, p.Doer, SearchURL+"?"+v.Encode(), "application/json", MaxBody)
+	body, err := srcutil.GetBodyLimit(ctx, doer, SearchURL+"?"+v.Encode(), "application/json", MaxBody)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -261,31 +294,27 @@ func (p Provider) fetchPage(ctx context.Context, search string, page int) ([]jso
 }
 
 func boardFromLink(rawLink, search string) (sources.Board, string) {
-	rawLink = strings.TrimSpace(rawLink)
-	if rawLink == "" || len(rawLink) > maxURL {
-		return sources.Board{}, reasonBadURL
-	}
-	u, err := url.Parse(rawLink)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || srcutil.CheckURL("applicationLink", rawLink) != nil {
-		return sources.Board{}, reasonBadURL
-	}
-	b, known, err := sources.BoardFromURL(u)
-	if !known || err != nil || b.ATS == posting.Himalayas {
-		return sources.Board{}, reasonNoBoard
-	}
-	if b.ATS == posting.Workday || b.ATS == posting.OracleHCM {
-		b.Search = search
-	}
-	if err := config.ValidBoard(b); err != nil {
-		return sources.Board{}, reasonRefused + err.Error()
-	}
-	if !printable(b.Token) || !printable(b.BoardName) || !printable(b.Host) {
-		return sources.Board{}, reasonBadToken
-	}
-	return b, ""
+	return discover.ExtractBoard(rawLink, discover.ExtractOptions{
+		ExcludeATS: posting.Himalayas,
+		Searches:   []string{search},
+		URLField:   "applicationLink",
+	})
 }
 
-func cleanName(s string) string {
+func joinLocations(locs []string) string {
+	var parts []string
+	for _, loc := range locs {
+		if s := cleanText(loc, maxLocation); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return cleanText(strings.Join(parts, ", "), maxLocation)
+}
+
+func cleanText(s string, maxRunes int) string {
 	s = strings.Join(strings.FieldsFunc(s, unicode.IsSpace), " ")
 	s = strings.Map(func(r rune) rune {
 		if r == ' ' || unicode.IsPrint(r) {
@@ -294,12 +323,8 @@ func cleanName(s string) string {
 		return -1
 	}, s)
 	s = strings.TrimSpace(s)
-	if utf8.RuneCountInString(s) > maxName {
-		s = string([]rune(s)[:maxName])
+	if utf8.RuneCountInString(s) > maxRunes {
+		s = string([]rune(s)[:maxRunes])
 	}
 	return strings.TrimSpace(s)
-}
-
-func printable(s string) bool {
-	return !strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) })
 }

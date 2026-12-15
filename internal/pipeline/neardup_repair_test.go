@@ -339,7 +339,7 @@ func TestRepairWrongWayFoldsExportedAndSkipRepair(t *testing.T) {
 		}
 
 		t2 := t1.Add(time.Hour)
-		n, err := RepairWrongWayFolds(ctx, l, t2, nil, nil)
+		n, err := RepairWrongWayFolds(ctx, l, t2, nil, nil, nil)
 		if err != nil || n != 1 {
 			t.Fatalf("RepairWrongWayFolds = %d, %v; want 1, nil", n, err)
 		}
@@ -350,7 +350,7 @@ func TestRepairWrongWayFoldsExportedAndSkipRepair(t *testing.T) {
 		}
 
 		// Calling RepairWrongWayFolds again is a zero-write no-op.
-		n2, err := RepairWrongWayFolds(ctx, l, t2.Add(time.Minute), nil, nil)
+		n2, err := RepairWrongWayFolds(ctx, l, t2.Add(time.Minute), nil, nil, nil)
 		if err != nil || n2 != 0 {
 			t.Fatalf("second RepairWrongWayFolds = %d, %v; want 0, nil", n2, err)
 		}
@@ -387,7 +387,7 @@ func TestRepairWrongWayFoldsExportedAndSkipRepair(t *testing.T) {
 		}
 
 		t2 := t1.Add(time.Hour)
-		n, err := RepairWrongWayFolds(ctx, l, t2, nil, nil)
+		n, err := RepairWrongWayFolds(ctx, l, t2, nil, nil, nil)
 		if err != nil || n != 1 {
 			t.Fatalf("RepairWrongWayFolds = %d, %v; want 1, nil", n, err)
 		}
@@ -449,7 +449,7 @@ func TestRepairWrongWayFoldsExportedAndSkipRepair(t *testing.T) {
 		}
 		cctx, cancel := context.WithCancel(ctx)
 		cancel()
-		n, err := RepairWrongWayFolds(cctx, l, t1.Add(time.Hour), nil, nil)
+		n, err := RepairWrongWayFolds(cctx, l, t1.Add(time.Hour), nil, nil, nil)
 		if !errors.Is(err, context.Canceled) || n != 0 {
 			t.Fatalf("RepairWrongWayFolds(canceled) = %d, %v; want 0, context.Canceled", n, err)
 		}
@@ -607,5 +607,92 @@ func TestNearDupRepairGuardrails(t *testing.T) {
 			t.Fatalf("cancelled: rep=%+v err=%v", rep, err)
 		}
 		wantStatus(t, l, empKey, posting.Duplicate)
+	})
+}
+
+// Wrong-way fold repair consults CanCarryOver for WorkedOn Digested job-board
+// survivors: carryover-only copies reopen the folded employer posting (both
+// standalone and inside AnnotateNearDuplicates when SkipRepair is false), while
+// non-carryover WorkedOn and Protected copies stay fail-closed.
+func TestRepairWrongWayFoldsCarryOverEligible(t *testing.T) {
+	jd := words("carryover repair", 100)
+	const (
+		liKey  posting.Key = "pg:www-linkedin-com-scrape:1"
+		empKey posting.Key = "gh:acme:8"
+	)
+	seedFold := func(t *testing.T, l ledger.Ledger, fromStatus posting.Status) {
+		t.Helper()
+		ndPut(t, l, liKey, "Acme", "Staff Engineer", "Remote", jd, t0, posting.Digested)
+		ndPut(t, l, empKey, "Acme", "Staff Engineer", "Remote", jd, t1, posting.Live)
+		ann := map[string]string{DuplicateOfKey: string(liKey)}
+		if fromStatus != "" {
+			ann[DuplicateFromKey] = string(fromStatus)
+		}
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t1, Key: empKey, Status: posting.Duplicate,
+			Annotations: ann, Reason: "historical wrong-way fold",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	worked := func(copyKey, _ posting.Key) bool { return copyKey == liKey }
+	canCarry := func(copyKey, _ posting.Key) bool { return copyKey == liKey }
+	noCarry := func(_, _ posting.Key) bool { return false }
+	protectJB := func(k posting.Key) bool { return k == liKey }
+
+	t.Run("standalone RepairWrongWayFolds reopens carryover-only fold", func(t *testing.T) {
+		l := openLedger(t)
+		seedFold(t, l, "")
+		n, err := RepairWrongWayFolds(ctx, l, t1.Add(time.Hour), nil, worked, canCarry)
+		if err != nil || n != 1 {
+			t.Fatalf("RepairWrongWayFolds = %d, %v; want 1, nil", n, err)
+		}
+		wantStatus(t, l, empKey, posting.Live)
+		wantStatus(t, l, liKey, posting.Digested)
+	})
+
+	t.Run("standalone RepairWrongWayFolds stays closed when CanCarryOver is nil, false, or Protected", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			protect func(posting.Key) bool
+			carry   func(copy, survivor posting.Key) bool
+		}{
+			{"nil_canCarryOver", nil, nil},
+			{"false_canCarryOver", nil, noCarry},
+			{"protected_overrides_canCarryOver", protectJB, canCarry},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				seedFold(t, l, "")
+				n, err := RepairWrongWayFolds(ctx, l, t1.Add(time.Hour), tc.protect, worked, tc.carry)
+				if err != nil || n != 0 {
+					t.Fatalf("RepairWrongWayFolds = %d, %v; want 0, nil", n, err)
+				}
+				wantDuplicate(t, l, empKey, liKey)
+			})
+		}
+	})
+
+	t.Run("AnnotateNearDuplicates with SkipRepair false reopens and completes carryover", func(t *testing.T) {
+		l := openLedger(t)
+		seedFold(t, l, posting.Digested)
+		carried := 0
+		rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{
+			WorkedOn:     worked,
+			CanCarryOver: canCarry,
+			CarryOver: func(copyKey, survKey posting.Key) bool {
+				if copyKey == liKey && survKey == empKey {
+					carried++
+					return true
+				}
+				return false
+			},
+		})
+		if rep.WrongWayRepaired != 1 || rep.DigestedBoardCarriedOver != 1 || rep.DigestedBoardDuplicates != 1 || carried != 1 {
+			t.Fatalf("report %+v carried=%d, want WrongWayRepaired=1 CarriedOver=1 Duplicates=1 carried=1", rep, carried)
+		}
+		wantStatus(t, l, empKey, posting.Digested)
+		wantDuplicate(t, l, liKey, empKey)
 	})
 }

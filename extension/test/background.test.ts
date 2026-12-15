@@ -315,13 +315,13 @@ describe("attachResume routing", () => {
     expect(sentToTabs()).toEqual([]);
   });
 
-  test("a frame that replies with an error yields no outcomes from it and never reaches another tab", async () => {
+  test("a frame that replies with an error yields no outcomes from it, reports replyFailed/failed, and never reaches another tab", async () => {
     reset();
     activeTabs = [{ id: 9 }];
     await ask({ type: "frameReady" }, { tab: { id: 12 }, frameId: 0, url: "https://a.example/" });
     tabReply = () => ({ error: "boom" });
     const r = await sendAttach({}, { tab: { id: 12 }, frameId: 0, url: "https://a.example/" });
-    expect(r.replies).toEqual([{ outcomes: [] }]);
+    expect(r.replies).toEqual([{ outcomes: [], replyFailed: [0], failed: [{ frameId: 0, error: "boom" }] }]);
     expect(sentToTabs().every(s => s.tabId === 12)).toBe(true);
   });
 });
@@ -921,9 +921,10 @@ describe("ingestJobs", () => {
 
 describe("message checks", () => {
   test("every content message type is accepted with its own fields, and bad options are refused", () => {
-    for (const m of [{ type: "scan" }, { type: "fill" }, { type: "fill", overwrite: true, typeahead: false }, { type: "capture" }, { type: "clearMarks" }, { type: "appliedShow" }, { type: "stillFilling" }, { type: "resumeNoted", name: "Resume_Acme.pdf" }]) {
+    for (const m of [{ type: "scan" }, { type: "fill" }, { type: "fill", overwrite: true, typeahead: false }, { type: "capture" }, { type: "clearMarks" }, { type: "appliedShow" }, { type: "stillFilling" }, { type: "fillProbe" }, { type: "fillProbe", fillId: "f-1" }, { type: "resumeNoted", name: "Resume_Acme.pdf" }]) {
       expect(checkToContent(m)).toEqual({ msg: m as never });
     }
+    expect(checkToContent({ type: "fillProbe", fillId: "bad id!" })).toEqual({ error: "malformed fillProbe message" });
     expect(checkToContent({ type: "resumeNoted", name: "" })).toEqual({ error: "malformed resumeNoted message" });
     expect(checkToContent({ type: "fill", overwrite: "yes" })).toEqual({ error: "malformed fill message" });
     const urls200 = Array.from({ length: 200 }, (_, i) => `https://www.linkedin.com/jobs/view/${i + 10000}/`);

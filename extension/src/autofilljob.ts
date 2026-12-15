@@ -617,7 +617,9 @@ function withheldPick(p: Record<string, unknown>, field: WireField, from: string
     if (field.options_unknown === true && values.length !== 1) return "the field's options are unknown and the saved answer holds several values";
     const text = values.length === 1 ? values[0]!.trim() : values.join(", ");
     if (text === "" || text.length > MAX_VALUE_CHARS) return "the saved answer cannot be written as it is";
-    if (field.max_chars !== undefined && text.length > field.max_chars) return `the saved answer is ${text.length} characters and the field takes ${field.max_chars}`;
+    // A choice's max_chars is its search box's maxlength (extract.ts reads it from a promoted combobox's input): it bounds
+    // what is typed to search, not the option the saved answer selects, so only a text field is held to it.
+    if (!choice && field.max_chars !== undefined && text.length > field.max_chars) return `the saved answer is ${text.length} characters and the field takes ${field.max_chars}`;
     return { ...base, text };
   }
   // Every option the page lists, so a saved country past the 200 sent is still found; Fill maps it onto the page again.

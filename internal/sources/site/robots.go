@@ -12,6 +12,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/sources/robots"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 const (
@@ -41,8 +42,11 @@ func fetchRobots(
 	timeout time.Duration,
 ) (robotsPolicy, []string, error) {
 	robotsURL := (&url.URL{Scheme: "https", Host: domain, Path: "/robots.txt"}).String()
+	// Every hop of the robots.txt read keeps the host's throttle probe for the
+	// board's own request: srcutil spots a robots read by its path, which a
+	// redirect to /static/robots.txt no longer has.
 	resp, err := fetchSameHost(
-		ctx,
+		srcutil.WithKeepHostProbe(ctx),
 		d,
 		nil,
 		robotsURL,
@@ -50,6 +54,7 @@ func fetchRobots(
 		"text/plain; charset=utf-8, */*;q=0.1",
 		timeout,
 		MaxRobotsBytes,
+		nil,
 	)
 	if err != nil {
 		return robotsPolicy{}, nil, fmt.Errorf("site: robots.txt for %s: %w", domain, err)
@@ -115,6 +120,20 @@ func (p robotsPolicy) allowed(rawPath string) bool {
 		rawPath = "/"
 	}
 	return p.policy.Allowed(rawPath)
+}
+
+// policyCheck is p.allowed as fetchSameHost's redirect check: a refused
+// target is recorded through recordDisallowed like any disallowed path.
+func policyCheck(p robotsPolicy, recordDisallowed func(string)) func(string) bool {
+	return func(path string) bool {
+		if p.allowed(path) {
+			return true
+		}
+		if recordDisallowed != nil {
+			recordDisallowed(path)
+		}
+		return false
+	}
 }
 
 // cleanSameDomainSitemapURL accepts only clean https://<domain>/... URLs with

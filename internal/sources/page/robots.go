@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/sources/robots"
@@ -31,6 +34,8 @@ const (
 	maxRobotsBytes = 512 << 10
 	// robotsTimeout bounds one robots.txt request, connection through body.
 	robotsTimeout = 10 * time.Second
+	// maxRobotsRedirects bounds manual 3xx hops when d has NoRedirects enabled.
+	maxRobotsRedirects = 5
 )
 
 var (
@@ -89,8 +94,61 @@ func readRobots(ctx context.Context, d egress.Doer, host string, timeout time.Du
 	return readRobotsUncached(ctx, d, host, timeout, unknown)
 }
 
+// IsRedirectStatus reports whether code is a redirect that names its target in
+// Location (301, 302, 303, 307, 308): the hops a reader on a NoRedirects
+// egress client follows itself.
+func IsRedirectStatus(code int) bool {
+	switch code {
+	case http.StatusMovedPermanently,
+		http.StatusFound,
+		http.StatusSeeOther,
+		http.StatusTemporaryRedirect,
+		http.StatusPermanentRedirect:
+		return true
+	default:
+		return false
+	}
+}
+
+// RedirectTarget resolves a redirect's Location against base and holds it to
+// the rules every manual hop follows: valid UTF-8 without control characters,
+// https only, no userinfo, no port but 443, a host name rather than an IP
+// literal. The fragment is dropped and the host lower-cased. It is the one
+// redirect check of the page and site readers.
+func RedirectTarget(base *url.URL, rawLoc string) (*url.URL, error) {
+	if !utf8.ValidString(rawLoc) || strings.ContainsFunc(rawLoc, unicode.IsControl) {
+		return nil, errors.New("redirect Location contains invalid UTF-8 or control characters")
+	}
+	parsedLoc, err := url.Parse(rawLoc)
+	if err != nil {
+		return nil, fmt.Errorf("invalid redirect Location: %w", err)
+	}
+	next := base.ResolveReference(parsedLoc)
+	if !strings.EqualFold(next.Scheme, "https") || next.Opaque != "" {
+		return nil, fmt.Errorf("refused non-https redirect target %q", next.Redacted())
+	}
+	if next.User != nil {
+		return nil, errors.New("refused redirect target with userinfo")
+	}
+	if p := next.Port(); p != "" && p != "443" {
+		return nil, fmt.Errorf("refused redirect target with port %s", p)
+	}
+	nextHost := strings.ToLower(next.Hostname())
+	if nextHost == "" {
+		return nil, errors.New("refused redirect target without host")
+	}
+	if _, err := netip.ParseAddr(nextHost); err == nil {
+		return nil, fmt.Errorf("refused redirect target to IP literal %q", nextHost)
+	}
+	next.Scheme = "https"
+	next.Host = nextHost
+	next.Fragment = ""
+	next.RawFragment = ""
+	return next, nil
+}
+
 func readRobotsUncached(ctx context.Context, d egress.Doer, host string, timeout time.Duration, unknown string) (body []byte, found bool, err error) {
-	u := (&url.URL{Scheme: "https", Host: host, Path: "/robots.txt"}).String()
+	current := &url.URL{Scheme: "https", Host: strings.ToLower(host), Path: "/robots.txt"}
 	fail := func(err error) ([]byte, bool, error) {
 		return nil, false, fmt.Errorf("page: robots.txt for %s: %w", host, err)
 	}
@@ -99,30 +157,57 @@ func readRobotsUncached(ctx context.Context, d egress.Doer, host string, timeout
 	}
 	fetchCtx, cancelFetch := context.WithCancel(ctx)
 	defer cancelFetch()
+	probeCtx := srcutil.WithKeepHostProbe(fetchCtx)
 	td := &attemptTimeoutDoer{next: d, timeout: timeout, onTimeout: cancelFetch}
 	hdr := http.Header{"User-Agent": {UserAgent}}
-	x, err := srcutil.GetExchange(fetchCtx, td, u, hdr, "", maxRobotsBytes, func(code int) bool {
-		return code >= 200 && code < 300
-	})
-	if err != nil {
-		if errors.Is(err, srcutil.ErrBoardNotFound) {
-			return nil, false, nil
+	okStatus := func(code int) bool {
+		return (code >= 200 && code < 300) || IsRedirectStatus(code)
+	}
+
+	for hops := 0; ; hops++ {
+		if err := fetchCtx.Err(); err != nil {
+			return fail(err)
 		}
-		if errors.Is(err, srcutil.ErrBodyTooLarge) {
-			return fail(ErrRobotsTooLarge)
-		}
-		var se *egress.StatusError
-		if errors.As(err, &se) {
-			if se.Code >= 400 && se.Code < 500 && se.Code != http.StatusTooManyRequests {
+		x, err := srcutil.GetExchange(probeCtx, td, current.String(), hdr, "", maxRobotsBytes, okStatus)
+		if err != nil {
+			if errors.Is(err, srcutil.ErrBoardNotFound) {
 				return nil, false, nil
 			}
-			if !errors.Is(err, srcutil.ErrRateLimited) {
-				return fail(fmt.Errorf("status %d, so %s: %w", se.Code, unknown, err))
+			if errors.Is(err, srcutil.ErrBodyTooLarge) {
+				return fail(ErrRobotsTooLarge)
 			}
+			var se *egress.StatusError
+			if errors.As(err, &se) {
+				if se.Code >= 400 && se.Code < 500 && se.Code != http.StatusTooManyRequests {
+					return nil, false, nil
+				}
+				if !errors.Is(err, srcutil.ErrRateLimited) {
+					return fail(fmt.Errorf("status %d, so %s: %w", se.Code, unknown, err))
+				}
+			}
+			return fail(err)
 		}
-		return fail(err)
+		if IsRedirectStatus(x.Status) {
+			if hops >= maxRobotsRedirects {
+				return fail(fmt.Errorf("%w (more than %d), so %s", egress.ErrTooManyRedirects, maxRobotsRedirects, unknown))
+			}
+			loc := strings.Trim(x.Header.Get("Location"), " \t")
+			if loc == "" {
+				return fail(fmt.Errorf("status %d without Location header, so %s", x.Status, unknown))
+			}
+			base := current
+			if x.FinalURL != nil {
+				base = x.FinalURL
+			}
+			next, err := RedirectTarget(base, loc)
+			if err != nil {
+				return fail(fmt.Errorf("%s, so %s", err, unknown))
+			}
+			current = next
+			continue
+		}
+		return x.Body, true, nil
 	}
-	return x.Body, true, nil
 }
 
 // attemptTimeoutDoer bounds each HTTP attempt (connection through body read)

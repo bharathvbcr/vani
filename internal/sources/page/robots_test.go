@@ -2,9 +2,13 @@ package page
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -529,6 +533,252 @@ func TestCachedReadRobotsHonorsHostThrottleCooling(t *testing.T) {
 		}
 		if n := len(d.requests()); n != 1 {
 			t.Fatalf("requests = %d, want 1", n)
+		}
+	})
+}
+
+type httpClientDoer struct {
+	client *http.Client
+}
+
+func (h *httpClientDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	return h.client.Do(req.WithContext(ctx))
+}
+
+func newTLSTestDoer(t *testing.T, srv *httptest.Server, noRedirects bool) egress.Doer {
+	t.Helper()
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+	}
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{}
+	}
+	tr.TLSClientConfig.ServerName = "127.0.0.1"
+	t.Cleanup(tr.CloseIdleConnections)
+
+	hc := &http.Client{Transport: tr}
+	if noRedirects {
+		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	return &httpClientDoer{client: hc}
+}
+
+func TestReadRobotsPolicyRedirects(t *testing.T) {
+	for _, status := range []int{
+		http.StatusMovedPermanently,
+		http.StatusFound,
+		http.StatusTemporaryRedirect,
+		http.StatusPermanentRedirect,
+	} {
+		for _, noRedirects := range []bool{true, false} {
+			mode := "follow"
+			if noRedirects {
+				mode = "no-redirects"
+			}
+			t.Run(fmt.Sprintf("%d/%s", status, mode), func(t *testing.T) {
+				srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/robots.txt":
+						w.Header().Set("Location", "/static/robots.txt")
+						w.WriteHeader(status)
+					case "/static/robots.txt":
+						w.WriteHeader(http.StatusOK)
+						_, _ = io.WriteString(w, "User-agent: *\nDisallow: /private/\nCrawl-delay: 1\n")
+					default:
+						http.NotFound(w, r)
+					}
+				}))
+				defer srv.Close()
+
+				d := newTLSTestDoer(t, srv, noRedirects)
+				pol, err := ReadRobotsPolicy(context.Background(), d, "company.example")
+				if err != nil {
+					t.Fatalf("ReadRobotsPolicy(%d, %s): %v", status, mode, err)
+				}
+				if pol.Allows("/private/jobs") {
+					t.Error("expected /private/jobs to be disallowed")
+				}
+				if !pol.Allows("/careers") {
+					t.Error("expected /careers to be allowed")
+				}
+				if pol.CrawlDelay() != time.Second {
+					t.Errorf("CrawlDelay = %s, want 1s", pol.CrawlDelay())
+				}
+			})
+		}
+	}
+
+	t.Run("cross-host and explicit 443 redirect succeeds", func(t *testing.T) {
+		d := &robotsDoer{handle: func(_ context.Context, req *http.Request) (*http.Response, error) {
+			switch req.URL.String() {
+			case "https://company.example/robots.txt":
+				return &http.Response{
+					StatusCode: http.StatusMovedPermanently,
+					Header:     http.Header{"Location": {"https://www.company.example:443/robots.txt"}},
+					Body:       http.NoBody,
+					Request:    req,
+				}, nil
+			case "https://www.company.example/robots.txt":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{},
+					Body:       io.NopCloser(strings.NewReader("User-agent: *\nDisallow: /secret\n")),
+					Request:    req,
+				}, nil
+			default:
+				return nil, fmt.Errorf("unexpected request %s", req.URL.String())
+			}
+		}}
+		pol, err := ReadRobotsPolicy(context.Background(), d, "company.example")
+		if err != nil {
+			t.Fatalf("ReadRobotsPolicy: %v", err)
+		}
+		if pol.Allows("/secret") || !pol.Allows("/careers") {
+			t.Fatalf("unexpected policy behavior: secret=%v careers=%v", pol.Allows("/secret"), pol.Allows("/careers"))
+		}
+	})
+
+	t.Run("exactly 5 hops succeeds and 6th hop fails closed", func(t *testing.T) {
+		makeChain := func(hops int) *robotsDoer {
+			return &robotsDoer{handle: func(_ context.Context, req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/robots.txt" {
+					return &http.Response{
+						StatusCode: http.StatusFound,
+						Header:     http.Header{"Location": {"/hop/1"}},
+						Body:       http.NoBody,
+						Request:    req,
+					}, nil
+				}
+				for i := 1; i <= hops; i++ {
+					if req.URL.Path == fmt.Sprintf("/hop/%d", i) {
+						if i == hops {
+							return &http.Response{
+								StatusCode: http.StatusOK,
+								Header:     http.Header{},
+								Body:       io.NopCloser(strings.NewReader("User-agent: *\nDisallow: /blocked\n")),
+								Request:    req,
+							}, nil
+						}
+						return &http.Response{
+							StatusCode: http.StatusFound,
+							Header:     http.Header{"Location": {fmt.Sprintf("/hop/%d", i+1)}},
+							Body:       http.NoBody,
+							Request:    req,
+						}, nil
+					}
+				}
+				return nil, fmt.Errorf("unexpected %s", req.URL.String())
+			}}
+		}
+
+		pol, err := ReadRobotsPolicy(context.Background(), makeChain(5), "company.example")
+		if err != nil {
+			t.Fatalf("5-hop chain failed: %v", err)
+		}
+		if pol.Allows("/blocked") {
+			t.Error("expected /blocked to be disallowed")
+		}
+
+		_, err = ReadRobotsPolicy(context.Background(), makeChain(6), "company.example")
+		if !errors.Is(err, egress.ErrTooManyRedirects) {
+			t.Fatalf("6-hop chain err = %v, want egress.ErrTooManyRedirects", err)
+		}
+	})
+
+	t.Run("missing Location fails closed", func(t *testing.T) {
+		for _, status := range []int{301, 302, 307, 308} {
+			_, err := ReadRobotsPolicy(context.Background(), robotsReply(status, ""), "company.example")
+			if err == nil || !strings.Contains(err.Error(), "Location") {
+				t.Errorf("status %d without Location: err = %v", status, err)
+			}
+		}
+	})
+
+	t.Run("unsafe redirect targets refused before second request", func(t *testing.T) {
+		for name, loc := range map[string]string{
+			"http scheme":  "http://company.example/robots.txt",
+			"userinfo":     "https://user:pass@company.example/robots.txt",
+			"non-443 port": "https://company.example:8443/robots.txt",
+			"ip literal":   "https://127.0.0.1/robots.txt",
+			"control char": "https://company.example/robots.txt\r\nX-Injected: 1",
+		} {
+			t.Run(name, func(t *testing.T) {
+				d := &robotsDoer{handle: func(_ context.Context, req *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusFound,
+						Header:     http.Header{"Location": {loc}},
+						Body:       http.NoBody,
+						Request:    req,
+					}, nil
+				}}
+				if _, err := ReadRobotsPolicy(context.Background(), d, "company.example"); err == nil {
+					t.Fatalf("Location %q succeeded, want error", loc)
+				}
+				if got := len(d.requests()); got != 1 {
+					t.Fatalf("requests = %d, want 1 (refused before second request)", got)
+				}
+			})
+		}
+	})
+
+	t.Run("per-hop timeout enforced on redirected hop", func(t *testing.T) {
+		d := &robotsDoer{handle: func(ctx context.Context, req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/robots.txt" {
+				return &http.Response{
+					StatusCode: http.StatusFound,
+					Header:     http.Header{"Location": {"/slow-robots.txt"}},
+					Body:       http.NoBody,
+					Request:    req,
+				}, nil
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}
+		_, err := readRobotsPolicy(context.Background(), d, "company.example", 40*time.Millisecond)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+		}
+	})
+
+	t.Run("HostThrottle blocks redirected target host before request", func(t *testing.T) {
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(map[string]srcutil.HostCooldown{
+			"cdn.example": {Runs: 1, Last: now, Until: now.Add(time.Hour)},
+		}, func() time.Time { return now })
+		ctx := srcutil.WithHostThrottle(srcutil.WithRetryBudget(context.Background(), 0), th)
+		d := &robotsDoer{handle: func(_ context.Context, req *http.Request) (*http.Response, error) {
+			if req.URL.String() == "https://company.example/robots.txt" {
+				return &http.Response{
+					StatusCode: http.StatusMovedPermanently,
+					Header:     http.Header{"Location": {"https://cdn.example/robots.txt"}},
+					Body:       http.NoBody,
+					Request:    req,
+				}, nil
+			}
+			t.Errorf("unexpected request to throttled host: %s", req.URL.String())
+			return nil, errors.New("unexpected request")
+		}}
+		_, err := ReadRobotsPolicy(ctx, d, "company.example")
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("err = %v, want srcutil.ErrRateLimited", err)
+		}
+		if got := len(d.requests()); got != 1 {
+			t.Fatalf("requests = %d, want 1", got)
+		}
+	})
+
+	t.Run("real NoRedirects egress.Client enforces allowlist", func(t *testing.T) {
+		c, err := egress.New(egress.Config{
+			AllowedHosts: []string{"allowed.example"},
+			NoRedirects:  true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = ReadRobotsPolicy(context.Background(), c, "company.example")
+		if !errors.Is(err, egress.ErrNotAllowed) {
+			t.Fatalf("err = %v, want egress.ErrNotAllowed", err)
 		}
 	})
 }

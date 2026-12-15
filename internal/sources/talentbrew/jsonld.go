@@ -22,10 +22,7 @@ type (
 	ldPlace    = jsonld.Place
 )
 
-const (
-	maxLDBlocks = jsonld.MaxBlocks
-	maxTagLen   = jsonld.MaxTagLen
-)
+const maxLDBlocks = jsonld.MaxBlocks
 
 func ldBlocks(doc string) []string          { return jsonld.Blocks(doc) }
 func controlToSpace(s string) string        { return jsonld.ControlToSpace(s) }

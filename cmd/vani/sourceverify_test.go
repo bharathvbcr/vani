@@ -266,13 +266,20 @@ func TestVerifyZipRecruiterQuarantineAndPromotion(t *testing.T) {
 	}
 
 	// 2. Passing MCP probe promotes zr to verified.
+	var searchCalls int
 	okDoer := funcDoer(func(req *http.Request) (*http.Response, error) {
 		body, _ := io.ReadAll(req.Body)
 		var rpc struct {
 			ID     any    `json:"id"`
 			Method string `json:"method"`
+			Params struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+			} `json:"params"`
 		}
-		_ = json.Unmarshal(body, &rpc)
+		if err := json.Unmarshal(body, &rpc); err != nil {
+			t.Fatalf("unmarshal rpc body: %v", err)
+		}
 		switch rpc.Method {
 		case "initialize":
 			return &http.Response{
@@ -285,14 +292,49 @@ func TestVerifyZipRecruiterQuarantineAndPromotion(t *testing.T) {
 			}, nil
 		case "notifications/initialized":
 			return jsonResp(202, ``), nil
-		default:
+		case "tools/call":
+			searchCalls++
+			if rpc.Params.Name != "search_jobs" {
+				t.Fatalf("call %d tool name = %q, want search_jobs", searchCalls, rpc.Params.Name)
+			}
+			args := rpc.Params.Arguments
+			if got, ok := args["job_role"].(string); !ok || got != defaultVerifyQuery {
+				t.Fatalf("call %d job_role = %#v, want %q", searchCalls, args["job_role"], defaultVerifyQuery)
+			}
+			if got, ok := args["country_admin_code"].(string); !ok || got != "US" {
+				t.Fatalf("call %d country_admin_code = %#v, want %q", searchCalls, args["country_admin_code"], "US")
+			}
+			if _, hasQuery := args["query"]; hasQuery {
+				t.Fatalf("call %d unexpectedly sent query argument: %#v", searchCalls, args)
+			}
+			if _, hasCountry := args["country"]; hasCountry {
+				t.Fatalf("call %d unexpectedly sent country argument: %#v", searchCalls, args)
+			}
+			switch searchCalls {
+			case 1:
+				if _, hasOffset := args["offset"]; hasOffset {
+					t.Fatalf("call 1 unexpectedly sent offset argument: %#v", args["offset"])
+				}
+			case 2:
+				if got, ok := args["offset"].(float64); !ok || got != 5 {
+					t.Fatalf("call 2 offset = %#v, want 5", args["offset"])
+				}
+			default:
+				t.Fatalf("unexpected tools/call #%d", searchCalls)
+			}
 			idJSON, _ := json.Marshal(rpc.ID)
 			return jsonResp(200, `{"jsonrpc":"2.0","id":`+string(idJSON)+`,"result":{"structuredContent":{"status":"OK","meta":{"count":1,"total":1},"results":[{"listing_key":"zr-key-1","title":"Systems Engineer"}]}}}`), nil
+		default:
+			t.Fatalf("unexpected MCP method %q", rpc.Method)
+			return nil, nil
 		}
 	})
 	res = verifySourceWith(context.Background(), posting.ZipRecruiter, okDoer, verifyOptions{StateDir: stateDir})
 	if !res.OK {
 		t.Fatalf("verify ziprecruiter failed: err=%q checks=%+v", res.Error, res.Checks)
+	}
+	if searchCalls != 2 {
+		t.Fatalf("search_jobs calls = %d, want 2", searchCalls)
 	}
 	if res.Tier != sources.ReadinessVerified {
 		t.Fatalf("tier = %q, want verified", res.Tier)

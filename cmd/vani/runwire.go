@@ -584,16 +584,17 @@ func (w *wired) expireScrapes(ctx context.Context, protect func(posting.Key) boo
 // and is named on the summary (WorkedOnUnread).
 func (w *wired) annotateNearDups(ctx context.Context, protect func(posting.Key) bool, now time.Time) (pipeline.NearDupReport, error) {
 	sim, cachedVec, finish := w.nearDupSemantic(ctx)
-	worked := readWorkedOn(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs)
-	repairedN, err := pipeline.RepairWrongWayFolds(ctx, w.led, now, protect, worked.protects)
+	worked := readWorkedOn(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs).withBodies(w.led.Get)
+	repairedN, err := pipeline.RepairWrongWayFolds(ctx, w.led, now, protect, worked.protects, worked.canCarryOver)
 	var nd pipeline.NearDupReport
 	if err == nil {
 		if repairedN > 0 {
-			worked = readWorkedOn(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs)
+			worked = readWorkedOn(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs).withBodies(w.led.Get)
 		}
 		nd, err = pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{
 			Protected:    protect,
 			WorkedOn:     worked.protects,
+			CanCarryOver: worked.canCarryOver,
 			CarryOver:    worked.carryOver,
 			Similarity:   sim,
 			CachedVector: cachedVec,
