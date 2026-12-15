@@ -58,6 +58,10 @@ Vani shows these jobs only to the person running it and passes them on to no one
 
 People who run Vani are responsible for the sources they choose and for the law that applies to them.
 
+## Privacy
+
+What Vani stores, where, and what leaves the device is in [PRIVACY.md](../PRIVACY.md), generated from [`docs/privacy-data-flows.json`](./privacy-data-flows.json) by `node scripts/sync-privacy-manifest.mjs` (`--check` fails on drift; `extension/test/privacy-drift.test.ts` runs the same check).
+
 ## No warranty
 
 As far as the law allows, the software comes as is, without any warranty, and the author is not liable for damages from these terms or from using the software. The license text controls.

@@ -17,7 +17,9 @@ tested with `GOWORK=off`). rkb layers one user config over its embedded generic 
 skill's `rkb/assets/config.json` (the owner's, in the career repo), else `~/.config/rkb/config.json`.
 Root `./...` does not reach a nested module; `scripts/test.sh` tests both separately. A fresh clone
 is set up with `scripts/bootstrap.sh` (siblings pinned in `scripts/deps.lock`), and
-`.github/workflows/fresh-install.yml` checks that on Linux and macOS (Go suite only). All three
+`.github/workflows/fresh-install.yml` checks that on Linux and macOS (Go suite only);
+`.github/workflows/macos-swift-ci.yml` runs the unsigned macOS Swift package tests on `macos-latest`
+(run locally via `scripts/test.sh --suite swift`). All three
 modules target the same Go release as `go.mod`. No personal data in `rkb/`: fixtures and the
 `rkb/examples` sample stay synthetic, and owner vocabulary lives in config, never compiled in.
 

@@ -458,3 +458,103 @@ private final class HeldRead: @unchecked Sendable {
     func waitEntered() async { await withCheckedContinuation { c in DispatchQueue.global().async { self.entered.wait(); c.resume() } } }
     func release() { go.signal() }
 }
+
+
+// MARK: - Setup writes, contact export, activity clear (PR #550 review round 2)
+
+extension AppModelAdversarialTests {
+    /// The wizard's target-summary and identifying-word writes used the displayed settings, which are defaults when the
+    /// saved file is unreadable: they would have written to the default Vani config. They refuse instead, as
+    /// `draftRunner` does; settings that load (empty ones included) still give the configured paths.
+    func testSetupWritesRefuseWhenDraftSettingsCannotLoad() throws {
+        let dir = try folder()
+        let m = AppModel(store: BankStore(directory: dir), autoRegisterAgent: false, autoStartTimer: false)
+        XCTAssertNil(m.targetSummaryClient.refusal, "a missing settings file is the defaults, not a failure")
+        XCTAssertNoThrow(try m.boardWriteClient())
+
+        try DraftSettings(vaniConfig: "/tmp/custom-vani.json", vaniStateDir: "/tmp/custom-state").save(to: dir)
+        XCTAssertEqual(m.targetSummaryClient.configPath, "/tmp/custom-vani.json", "read from disk, not the last refresh")
+        XCTAssertEqual(m.targetSummaryClient.stateDir, "/tmp/custom-state")
+        XCTAssertEqual(try m.boardWriteClient().configPath, "/tmp/custom-vani.json")
+
+        try Data("{bad".utf8).write(to: dir.appendingPathComponent("draft-settings.json"))
+        m.refreshDraftSettings()
+        XCTAssertNotNil(m.draftSettingsProblem)
+        let client = m.targetSummaryClient
+        XCTAssertNotNil(client.refusal)
+        for write in [{ try client.save("A synthetic summary.") }, { try client.saveIdentifyingWords("synthetic-term") }, { try client.load() }] {
+            XCTAssertThrowsError(try write()) { error in
+                XCTAssertEqual((error as? BankError)?.code, "settings", String(describing: error))
+            }
+        }
+        XCTAssertThrowsError(try m.boardWriteClient())
+    }
+
+    /// With contacts moved to Jarvis, an export that could not get them from Jarvis must not fall back to the contact
+    /// answers an older import left in the bank.
+    func testContactExportDropsStaleBankContactsWhenJarvisGivesNone() async throws {
+        let dir = try folder()
+        let store = BankStore(directory: dir)
+        func answer(_ key: String, _ value: String) -> Answer {
+            Answer(key: key, labels: [key], kind: .text, value: [value], sensitivity: .standard,
+                   signatures: [], uses: 1, fills: 0, updatedAt: "2026-12-14T00:00:00.000Z", review: false)
+        }
+        _ = try store.update {
+            $0.answers["email"] = answer("email", "stale-contact@example.invalid")
+            $0.answers["why this team"] = answer("why this team", "A synthetic answer.")
+        }
+        ContactsMarker.write(in: dir)
+        let m = AppModel(store: store, autoRegisterAgent: false, autoStartTimer: false)
+        let result = await m.exportData(includeContacts: true)
+        let out = try XCTUnwrap(result)
+        XCTAssertNotNil(out.warning, "Jarvis is not configured: the export says so")
+        let exported = try JSONDecoder().decode(Bank.self, from: out.data)
+        XCTAssertNil(exported.answers["email"], "a stale bank contact was exported in place of Jarvis's")
+        XCTAssertNotNil(exported.answers["why this team"])
+    }
+
+    /// A refresh whose read started before Clear must not put the cleared entries back when it lands after it.
+    func testActivityReadFromBeforeAClearDoesNotRestoreIt() async throws {
+        let dir = try folder()
+        let store = BankStore(directory: dir)
+        try store.log(ActivityEntry(source: .app, event: .edit))
+        try store.log(ActivityEntry(source: .app, event: .settings))
+        let held = HeldActivity()
+        let m = AppModel(store: store, autoRegisterAgent: false, autoStartTimer: false, readActivity: { try held.read($0) })
+        for _ in 0..<50 where m.activity.count != 2 { await m.reloadIfChanged(); await Task.yield() }
+        XCTAssertEqual(m.activity.count, 2)
+
+        try store.log(ActivityEntry(source: .app, event: .export)) // moves the stamp: the next refresh reads
+        held.arm()
+        let refresh = Task { await m.reloadIfChanged() }
+        await held.waitEntered() // the refresh has read three entries and is parked
+        await m.clearActivity()
+        XCTAssertEqual(m.activity.count, 0)
+        held.release()
+        await refresh.value
+        XCTAssertEqual(m.activity.count, 0, "the read from before the clear restored the cleared entries")
+
+        // A later entry still shows.
+        held.disarm()
+        try store.log(ActivityEntry(source: .app, event: .edit))
+        await m.reloadIfChanged()
+        XCTAssertEqual(m.activity.count, 1)
+    }
+}
+
+/// An activity read seam that can be armed to park once, after it has read.
+private final class HeldActivity: @unchecked Sendable {
+    private let entered = DispatchSemaphore(value: 0), go = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var armed = false
+    func arm() { lock.lock(); armed = true; lock.unlock() }
+    func disarm() { lock.lock(); armed = false; lock.unlock() }
+    func read(_ store: BankStore) throws -> [ActivityEntry] {
+        lock.lock(); let park = armed; armed = false; lock.unlock()
+        let entries = try store.recentActivity()
+        if park { entered.signal(); go.wait() }
+        return entries
+    }
+    func waitEntered() async { await withCheckedContinuation { c in DispatchQueue.global().async { self.entered.wait(); c.resume() } } }
+    func release() { go.signal() }
+}

@@ -5,8 +5,9 @@
 # Vani Apply (browser extension)
 
 Remembers your job-application answers and fills the next form. Apply once by hand. Each later
-form on any common ATS fills the questions it recognises and marks what to check. **It never
-submits.** You review and press Submit yourself (Vani plan §9).
+form on any common ATS fills the questions it recognises and marks what to check. **Fill does not
+submit.** You review and press Submit yourself, or opt in per page by turning on "Allow submit on
+this page" and clicking "Submit this page" in the popup.
 
 ## Install (Chrome or another Chromium browser)
 
@@ -490,7 +491,7 @@ flowchart TD
         DRAFT_YELLOW --> FILL_YELLOW["Fill Draft + Yellow Outline\n(Review required)"]
         UNKNOWN --> NO_FILL["Unfilled Input\n(User types by hand)"]
 
-        FILL_GREEN & FILL_YELLOW & NO_FILL --> MANUAL_SUBMIT["User Reviews Form\n(Extension NEVER submits automatically)"]
+        FILL_GREEN & FILL_YELLOW & NO_FILL --> MANUAL_SUBMIT["User Reviews Form\n(Fill does not submit; opt-in via popup)"]
     end
 ```
 
@@ -598,8 +599,8 @@ flowchart LR
         PAGE["Job Board Web Page\n(Greenhouse, Lever, etc.)"]
         CS["Content Script\n(Read-only form extraction)"]
         POPUP["Extension Popup / Panel\n(User View/Edit/Export)"]
-        BG["Background Service Worker\n(Encryption & Sync Engine)"]
-        LOCAL_STORE[("chrome.storage.local\n(Browser-only installs)")]
+        BG["Background Service Worker\n(Storage & Native Sync Worker)"]
+        LOCAL_STORE[("chrome.storage.local\n(Browser-only installs; optional passphrase vault)")]
     end
 
     subgraph NativeMac["Native macOS Layer"]
@@ -635,10 +636,15 @@ flowchart LR
   with "Vani could not read your saved answers", and captures and fill reports for the page are
   skipped, since the per-site off switch lives in the bank that could not be read. Large banks are streamed
   in 500 KB chunks so Chrome's 1 MB native-messaging reply limit is never exceeded.
-  Nothing is sent over the network: the extension has no host permission for any server
-  and makes no network requests. The only new channel is the local native-messaging pipe to the
-  Mac app, whose activity log receives event names, the page hostname and counts, never answers
-  or labels. Disk protection is the OS's (FileVault). Other extensions cannot read this storage.
+  Saved answers are never sent over the network: the extension has no host permission for any
+  server of its own. Its only requests are the same-origin ones a listing crawl you start makes
+  to the job board you are on (see [PRIVACY.md](../PRIVACY.md)). The other channel is the local
+  native-messaging pipe to the Mac app, whose activity log receives event names, the page
+  hostname and counts, never answers or labels. Disk protection is the OS's (FileVault), plus an
+  optional passphrase vault for browser-only installs: Settings ▸ Browser vault encryption stores
+  `vaniBank` as AES-256-GCM ciphertext under a PBKDF2-SHA256 key, keeps the unlocked key only in
+  `chrome.storage.session` (cleared when the browser quits), and cannot recover a forgotten
+  passphrase. Other extensions cannot read this storage.
 - **Fill reports (since 2026-12-03):** after a Fill, a page step, Submit, Review, Apply, a correction,
   an undo or a save that stored answers, the page sends a report of the fields it could not finish to the Mac app, which appends
   it to `fill-reports.jsonl` (mode 0600, 2 MiB, one older generation kept as `fill-reports.1.jsonl`)
@@ -682,7 +688,7 @@ flowchart LR
 - **Opt-in:** voluntary self-identification (gender, race/ethnicity, veteran, disability,
   orientation) is saved and filled only if you turn it on in the popup. It's shown masked in the
   list.
-- **Never touched:** file uploads other than the job's resume and cover letter (the Workday Resume/CV box is covered above), and the Submit button.
+- **Untouched uploads and opt-in submission:** file uploads other than the job's resume and cover letter (the Workday Resume/CV box is covered above) are never touched. Fill never clicks the Submit button; Vani submits a page only when you turn on "Allow submit on this page" (`#submit-arm`) and click "Submit this page" (`#submit-page`) in the popup.
 - **Permissions:** `storage`, `activeTab`, `scripting` (to run on a non-ATS page when you ask) and
   `nativeMessaging` (to talk to the Vani Apply Mac app only), plus content-script access to the ATS
   hosts above. Only the background script and popup call the native host, never page content
@@ -705,6 +711,7 @@ flowchart LR
 ```bash
 bun test --cwd /Users/bharath/Code/apps/Vani/extension         # unit, store, and shared vector suites
 bun run /Users/bharath/Code/apps/Vani/extension/build.ts       # builds dist-chrome/, dist-safari/, dist-test/
+bun run /Users/bharath/Code/apps/Vani/extension/build.ts --store  # only dist-chrome-store/ + .zip: autofill-only Chrome Web Store package (no key, no unlimitedStorage, no scraper; browser-only banks capped at 10 MB)
 bun run /Users/bharath/Code/apps/Vani/extension/test/serve.ts  # local fixture harness at http://127.0.0.1:4789/test/dom.html
 bun run /Users/bharath/Code/apps/Vani/extension/test/live.ts   # headless Chrome integration suite (isolated profile)
 ```

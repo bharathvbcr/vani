@@ -96,6 +96,11 @@ export const REVIEW_CHARS = 280;
  * Chunked native-messaging streaming removes the 1 MB message limit.
  */
 export const MAX_BANK_BYTES = 50_000_000;
+/**
+ * Largest bank kept in chrome.storage.local without unlimitedStorage (the Chrome Web Store build, build.ts --store):
+ * Chrome's default local quota is 10 MiB (10,485,760 bytes), and 10 MB leaves room for the other keys.
+ */
+export const MAX_LOCAL_BANK_BYTES = 10_000_000;
 
 /**
  * Whether `s` is at most `max` UTF-8 bytes. A string's length is in UTF-16 units, and a unit is 1 to 3 bytes (a

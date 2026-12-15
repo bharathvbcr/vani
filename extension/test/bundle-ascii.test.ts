@@ -4,14 +4,16 @@
 // The bundles must therefore be pure ASCII and must parse the same under either decoding.
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 const root = join(import.meta.dir, "..");
 const KB = 1024;
 
 // Bundle budgets and CSS decoupling (#149) share this file's one build: two test files that each rebuilt
-// dist-* could remove each other's output under `bun test --parallel`.
+// dist-* could remove each other's output under `bun test --parallel`. This file is the only owner of the default
+// build (store-build.test.ts runs only `--store`, which writes dist-chrome-store/ alone); store-build-owner below
+// checks that no other test file starts one.
 const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // Ports #454: the crawler, scraper, LinkedIn and ingest modules moved out of content.js into the on-demand
   // crawler.js, and store.ts/nativeport.ts left content.js and popup.js (draft.ts reaches them through nativehost.ts).
@@ -26,13 +28,23 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // ext-ui's popup cover-letter row), dist-chrome and dist-safari identical: content.js 432,041 B (421.9 KB),
   // popup.js 174,759 B (170.7 KB), background.js 154,517 B (150.9 KB), crawler.js 160,370 B (156.6 KB),
   // total of the four 921,687 B (900.1 KB).
+  // Measured on the combined integ9/all branch (integ9/dist-mac: #530 popup "not connected" banner, #533 popup data
+  // controls, #535 support links; integ9/dist-ext: #536 vault card, #542 attribution, #528 wording), dist-chrome
+  // and dist-safari identical: content.js 432,687 B (422.5 KB), popup.js 183,717 B (179.4 KB), background.js
+  // 162,463 B (158.7 KB), crawler.js 160,370 B (156.6 KB), total of the four 939,237 B (917.2 KB). Only the popup.js
+  // and total budgets were exceeded, so only those two moved.
+  // Measured on integ9/all after merging integ10/b10 (#545 keyed panel cards, #547 neardup) and the PR #550 review
+  // fixes (vault revocation, session cleanup that reports failure, quota wording, vaultview.ts), dist-chrome and
+  // dist-safari identical: content.js 436,511 B (426.3 KB), popup.js 184,111 B (179.8 KB), background.js 163,692 B
+  // (159.9 KB), crawler.js 160,370 B (156.6 KB), total of the four 944,684 B (922.5 KB). Only background.js was over
+  // its budget, so only it moved.
   // Each ceiling is the measurement plus ~8 KB, rounded up to a whole KB; the total is the measured total plus ~10 KB.
   "content.js": 430 * KB,
-  "popup.js": 179 * KB,
-  "background.js": 159 * KB,
+  "popup.js": 188 * KB,
+  "background.js": 168 * KB,
   "crawler.js": 165 * KB,
 };
-const TOTAL_BUDGET_BYTES = 911 * KB;
+const TOTAL_BUDGET_BYTES = 928 * KB;
 
 /** Distinctive markers from src/store.ts and src/nativeport.ts (must stay in background.js only). */
 const STORE_NATIVE_MARKERS = [
@@ -89,13 +101,9 @@ describe("built bundles", () => {
     });
 
     test(`${dist} minified bundles stay under size ceilings`, () => {
-      const limits: Record<string, number> = {
-        "content.js": 440 * 1024,
-        "popup.js": 180 * 1024,
-        "background.js": 160 * 1024,
-        "crawler.js": 170 * 1024,
-        "content-boot.js": 2 * 1024,
-      };
+      // One owner for the per-bundle ceilings: BUDGET_BYTES above. A second table here drifted (background.js
+      // stayed at 160 KB after BUDGET_BYTES moved to 168 KB) and failed CI on #550. Only the boot stub is extra.
+      const limits: Record<string, number> = { ...BUDGET_BYTES, "content-boot.js": 2 * KB };
       for (const [file, maxBytes] of Object.entries(limits)) {
         const size = readFileSync(join(root, dist, file)).byteLength;
         expect({ dist, file, size, maxBytes, within: size <= maxBytes }).toEqual({ dist, file, size, maxBytes, within: true });
@@ -154,6 +162,27 @@ describe("built bundles", () => {
       }
     });
   }
+
+  test("the default build is untouched by --store: dist-chrome keeps crawler.js, the key and unlimitedStorage", () => {
+    const manifest = JSON.parse(readFileSync(join(root, "dist-chrome", "manifest.json"), "utf8")) as { key?: string; permissions: string[] };
+    expect(typeof manifest.key).toBe("string");
+    expect(manifest.permissions).toContain("unlimitedStorage");
+    expect(existsSync(join(root, "dist-chrome", "crawler.js"))).toBe(true);
+    expect(readFileSync(join(root, "dist-chrome", "popup.html"), "utf8")).toContain('id="tab-scraper"');
+  });
+
+  test("store-build-owner: no other test file runs the default build", () => {
+    // A default build is build.ts run without --store; it deletes and rewrites dist-chrome, dist-safari and dist-test.
+    const testDir = import.meta.dir;
+    const owners = readdirSync(testDir)
+      .filter(f => f.endsWith(".test.ts") && f !== "bundle-ascii.test.ts") // live.ts is a manual harness, never run by `bun test`
+      .filter(f => {
+        const src = readFileSync(join(testDir, f), "utf8");
+        const runs = [...src.matchAll(/\["run",\s*join\(root,\s*"build\.ts"\)([^\]]*)\]/g)];
+        return runs.some(m => !m[1]!.includes('"--store"'));
+      });
+    expect(owners).toEqual([]);
+  });
 
   test("the probe catches the original failure", () => {
     // The pre-fix line from background.js: U+0300 and U+036F written as literal UTF-8.

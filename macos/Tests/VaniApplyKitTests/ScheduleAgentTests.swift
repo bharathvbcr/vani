@@ -56,7 +56,11 @@ final class ScheduleAgentTests: XCTestCase {
         let (l, log, _) = try launch(attempt(try settingsDir()) { nil })
         XCTAssertEqual(l.environment["VANI_CONFIG"], VaniProcess.defaultConfigPath)
         XCTAssertEqual(l.environment["VANI_STATE_DIR"], VaniProcess.defaultStateDir)
+        #if MAC_APP_STORE
+        XCTAssertEqual(VaniProcess.defaultStateDir, AppGroup.vaniDirectory().appendingPathComponent("state", isDirectory: true).path, "App Group state dir in MAS build")
+        #else
         XCTAssertEqual(VaniProcess.defaultStateDir, NSHomeDirectory() + "/Library/Application Support/Vani/state", "config.Paths on macOS")
+        #endif
         XCTAssertEqual(log.path, VaniProcess.defaultStateDir + "/logs/vani.err.log")
     }
 

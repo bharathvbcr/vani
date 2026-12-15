@@ -738,6 +738,24 @@ public struct DraftRunner: Sendable {
         guard ok(id), ok(key) else { return nil }
         return (id, key)
     }
+    /// Runs `vani data <subargs>` with no model keys, returning whether it succeeded and a message.
+    public func runDataCommand(_ subargs: [String], timeout: TimeInterval = 60) -> (ok: Bool, message: String) {
+        switch invoke(arguments: ["data"] + subargs, input: nil, timeout: timeout, withDecisionKey: false, usesModel: false) {
+        case let .failure(f):
+            return (false, f.error ?? "vani data failed")
+        case let .output(out):
+            if let obj = try? JSONSerialization.jsonObject(with: out.stdout) as? [String: Any],
+               let err = obj["error"] as? String, !err.isEmpty {
+                return (false, err)
+            }
+            // A non-zero exit is a failure even when stdout carries no error text (a partial wipe or export).
+            guard out.status == 0 else {
+                return (false, "vani data exited with status \(out.status.map(String.init) ?? "unknown")")
+            }
+            guard !out.truncated else { return (false, "vani data output was cut short") }
+            return (true, "")
+        }
+    }
 }
 
 /// One Keychain result crossing threads.

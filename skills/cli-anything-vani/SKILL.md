@@ -115,8 +115,23 @@ and work while a run holds the ledger.
   yet is skipped with an `overlay not drawn:` line (`skipped` in `--json`); the same flag given
   explicitly fails instead. `=0` turns one off. Do not answer for the owner.
 - `vani version` prints the build and `vani config check` validates the config.
+- `vani support bundle [--out PATH] [--runs N]` builds a local, redacted diagnostic bundle
+  (environment, config validation status, recent runs, latest failure summary, and bounded
+  fill-issue counts) with zero network, LLM, or Keychain calls. It fails closed: with no personal
+  `identifying-words.txt` all free text is withheld. Host and company names are included. Review the file before sharing.
 - `vani track list|show`, `vani lca lookup`, `vani employer lookup`, `vani kbmatch status`
   and `vani semantic status` print smaller reports.
+- `vani data export --out PATH [--include-secrets] [--extension-export PATH] [--rkb-root DIR]`
+  exports the personal stores into a `0600` `.tar.gz` with `manifest.json` and SHA-256 checksums
+  (API keys stay excluded unless `--include-secrets` is passed). A file or archive over its size limit
+  fails the export; an rkb failure is a manifest warning. Ask the owner before running it, and never
+  open the archive into a prompt: it holds personal data.
+- `vani data wipe --scope all|bank|activity|jobs|letters|resumes|keychain [--dry-run] [--yes]`
+  previews or deletes those stores under their locks, only in directories that carry Vani's own files
+  (it refuses the home directory or any unmarked one). Run `--dry-run` first and have the owner confirm
+  before `--yes`. It exits non-zero when a Keychain item could not be removed, and
+  `VANI_NO_KEYCHAIN` makes the Keychain items "skipped", not removed. There is no rkb scope: career-repo
+  data is exported and wiped only by `rkb data export` and `rkb data wipe`.
 
 **Record what the owner did.** These write the state dir, never the ledger:
 
@@ -128,11 +143,12 @@ and work while a run holds the ledger.
 **Change setup:**
 
 - `vani init` writes a config and refuses to overwrite one.
+- `vani onboard` walks through first-run setup (init with the host timezone, a starter board with `--allow-host`, `target_summary` checked against `identifying-words.txt` before it is saved, `config check`, and a zero-spend `run-once --list-only`). Identifying terms are asked for on a terminal only, never taken from argv; non-TTY callers pass `--ats`, `--token`, `--company`, `--target-summary`, `--skip-board`, `--skip-fetch`.
 - `vani watchlist add|remove|domain|icon` edits the boards (job boards too: `hm`, `ro`, `zr`, `dc`, and `ad` with the owner's Adzuna key; Indeed has no board, see `skills/indeed-to-vani`) (`watchlist remove` writes a tombstone so the next run closes open postings unless `--keep-postings` is passed; `--close-postings` closes postings for an already-removed board).
 - `vani source verify <hm|dc|ad|zr>` runs a bounded, read-only live probe through `egress.Doer` against a multi-employer job board adapter (checking payload shape, paging, link stability, and Adzuna's four live assumptions) and updates its persisted readiness tier (`verified`, `unverified`, `quarantined`) in `<state dir>/sources/readiness.json`.
 - `vani watchlist discover` reads a third-party site and never edits the watchlist, except
   `--profile --add N`, which adds the top N corroborated new boards (ask the owner first).
-- `vani config motivation|exclude [--set]` reads or replaces those config fields. For `exclude`, prefer
+- `vani config target-summary [--set | --set-words [--replace]]` prints `target_summary` and the identifying-words status as JSON (never the terms); `--set` replaces the summary from stdin if it passes the identifying-words check; `--set-words` merges stdin terms into `identifying-words.txt` (mode 0600, deduplicated, case-insensitive), `--replace` overwrites it. `vani config motivation|exclude [--set]` reads or replaces those config fields. For `exclude`, prefer
   `--patch` (stdin `{"add":{...},"remove":{...}}`, applied to what is saved now) or
   `--set --revision R` (R from a read; a changed config is refused with code `stale`); `--set` alone
   is last writer wins.
@@ -280,6 +296,7 @@ can do it without the app:
 | Re-triage N with Sonnet | `vani --json jobs retriage --batch --dry-run`, then without `--dry-run` (spends) |
 | Resume Studio | `vani --json jobs resume show`, `build`, `render`, `use`, `diff`, `coverage` |
 | Watchlist | `vani watchlist list`, `add`, `remove`, `domain`, `icon` |
+| Help / Settings ▸ Save Diagnostic Bundle | `vani --json support bundle --out PATH` (local, no model or network) |
 | Bring the app to the front | `open -b dev.vbcr.vani.apply` |
 
 Pipeline ▸ Run on schedule is the one action with no CLI form. It registers a login item that
