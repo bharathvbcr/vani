@@ -51,8 +51,12 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // +1,265 B, the frame-focus fix +26 B), dist-chrome and dist-safari identical: content.js 451,290 B (440.7 KB), popup.js 185,092 B (180.8 KB),
   // background.js 172,199 B (168.2 KB), crawler.js 160,890 B (157.1 KB), total of the four 969,471 B (946.7 KB). Only
   // the total was over (by 767 B), so only it moved.
+  // Measured after cross-world attachShadow bridge and shadow-piercing combobox/submit/extract traversal
+  // (dist-chrome and dist-safari identical): content.js 455,639 B (445.0 KB, +4,103 B), popup.js 185,194 B (180.9 KB),
+  // background.js 172,876 B (168.8 KB), crawler.js 160,991 B (157.2 KB), total of the four 974,700 B (951.9 KB),
+  // plus shadow-bridge.js 2,146 B (2.1 KB). Only content.js was over (it had 48 B of headroom), so only it moved.
   // Each ceiling is the measurement plus ~8 KB, rounded up to a whole KB; the total is the measured total plus ~10 KB.
-  "content.js": 441 * KB,
+  "content.js": 446 * KB,
   "popup.js": 188 * KB,
   "background.js": 177 * KB,
   "crawler.js": 165 * KB,
@@ -104,7 +108,7 @@ describe("built bundles", () => {
   for (const dist of ["dist-chrome", "dist-safari"]) {
     test(`${dist} scripts are ASCII and parse under windows-1252`, () => {
       const files = readdirSync(join(root, dist)).filter(f => f.endsWith(".js"));
-      expect(files).toEqual(expect.arrayContaining(["background.js", "content-boot.js", "content.js", "crawler.js", "popup.js", "picker.js"]));
+      expect(files).toEqual(expect.arrayContaining(["background.js", "content-boot.js", "shadow-bridge.js", "content.js", "crawler.js", "popup.js", "picker.js"]));
       for (const f of files) {
         const bytes = readFileSync(join(root, dist, f));
         const high = bytes.findIndex(b => b > 0x7f);
@@ -116,7 +120,7 @@ describe("built bundles", () => {
     test(`${dist} minified bundles stay under size ceilings`, () => {
       // One owner for the per-bundle ceilings: BUDGET_BYTES above. A second table here drifted (background.js
       // stayed at 160 KB after BUDGET_BYTES moved to 168 KB) and failed CI on #550. Only the boot stub is extra.
-      const limits: Record<string, number> = { ...BUDGET_BYTES, "content-boot.js": 2 * KB };
+      const limits: Record<string, number> = { ...BUDGET_BYTES, "content-boot.js": 2 * KB, "shadow-bridge.js": 3 * KB };
       for (const [file, maxBytes] of Object.entries(limits)) {
         const size = readFileSync(join(root, dist, file)).byteLength;
         expect({ dist, file, size, maxBytes, within: size <= maxBytes }).toEqual({ dist, file, size, maxBytes, within: true });

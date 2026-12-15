@@ -75,9 +75,14 @@ declare namespace chrome {
   namespace commands {
     const onCommand: { addListener(cb: (command: string) => void): void };
   }
+  /** Chrome 88+ and Safari 26+ extension DOM API for accessing closed shadow roots. */
+  const dom: {
+    openOrClosedShadowRoot?(element: HTMLElement): ShadowRoot | null;
+  } | undefined;
 }
 
 /** Present in Safari (and Firefox); absent in Chrome. Promise-based. */
 declare var browser: {
   runtime?: { sendNativeMessage?(application: string, message: object): Promise<unknown> };
+  dom?: { openOrClosedShadowRoot?(element: HTMLElement): ShadowRoot | null };
 } | undefined;

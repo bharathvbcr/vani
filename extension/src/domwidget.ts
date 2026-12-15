@@ -1,8 +1,207 @@
-// Shared composed-tree traversal and custom ARIA listbox trigger descriptor.
+// Shared composed-tree traversal, shadow-root resolution, and custom ARIA listbox trigger descriptor.
 // Realm-safe (nodeType / localName checks, never instanceof) so iframe elements
 // and minimal test DOMs work identically.
 
-/** An element's parent in the composed tree, stepping out of an open shadow root to its host. */
+/** Attribute marking Vani's own in-page UI host (excluded from all shadow traversal and bridge queries). */
+export const VANI_UI_HOST_ATTR = "data-vani-ui";
+
+const BRIDGE_INIT_EVENT = "vani:sr:init";
+const BRIDGE_QUERY_PREFIX = "vani:sr:q:";
+const BRIDGE_REPLY_PREFIX = "vani:sr:r:";
+const BRIDGE_ACK_PREFIX = "vani:sr:ack:";
+const SHADOW_HOST_RE = /^(?:article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/;
+
+interface BridgeState {
+  active: boolean;
+  token: string;
+}
+
+let bridgeByDoc: WeakMap<Document, BridgeState> | undefined;
+let closedRootCache: WeakMap<Element, ShadowRoot> | undefined;
+
+/** Whether `el` is Vani's own in-page UI host element (`data-vani-ui`). */
+export function isVaniUiHost(el: Element | null | undefined): boolean {
+  if (!el || typeof el.hasAttribute !== "function") return false;
+  return el.hasAttribute(VANI_UI_HOST_ATTR);
+}
+
+function nativeOpenOrClosedShadowRoot(): ((el: HTMLElement) => ShadowRoot | null) | null {
+  try {
+    const c = (globalThis as { chrome?: { dom?: { openOrClosedShadowRoot?: (el: HTMLElement) => ShadowRoot | null } } }).chrome?.dom?.openOrClosedShadowRoot;
+    if (typeof c === "function") return c;
+  } catch { /* ignore */ }
+  try {
+    const b = (globalThis as { browser?: { dom?: { openOrClosedShadowRoot?: (el: HTMLElement) => ShadowRoot | null } } }).browser?.dom?.openOrClosedShadowRoot;
+    if (typeof b === "function") return b;
+  } catch { /* ignore */ }
+  return null;
+}
+
+function randomHexToken(): string {
+  const bytes = new Uint8Array(16);
+  const c = (globalThis as { crypto?: { getRandomValues?: (a: Uint8Array) => Uint8Array } }).crypto;
+  if (c && typeof c.getRandomValues === "function") {
+    c.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) out += bytes[i]!.toString(16).padStart(2, "0");
+  return out;
+}
+
+function customEventCtor(doc: Document): typeof CustomEvent | null {
+  const ctor = (doc.defaultView as { CustomEvent?: typeof CustomEvent } | null | undefined)?.CustomEvent
+    ?? (typeof CustomEvent !== "undefined" ? CustomEvent : undefined);
+  return typeof ctor === "function" ? ctor : null;
+}
+
+function ensureBridge(doc: Document): BridgeState {
+  bridgeByDoc ??= new WeakMap<Document, BridgeState>();
+  const existing = bridgeByDoc.get(doc);
+  if (existing) return existing;
+  const inactive: BridgeState = { active: false, token: "" };
+  const CE = customEventCtor(doc);
+  if (!CE || typeof doc.addEventListener !== "function" || typeof doc.dispatchEvent !== "function") {
+    bridgeByDoc.set(doc, inactive);
+    return inactive;
+  }
+  const token = randomHexToken();
+  const ackEvent = BRIDGE_ACK_PREFIX + token;
+  let acked = false;
+  const onAck = (ev: Event): void => {
+    if ((ev as CustomEvent).detail === token) acked = true;
+  };
+  try {
+    doc.addEventListener(ackEvent, onAck, true);
+    doc.dispatchEvent(new CE(BRIDGE_INIT_EVENT, { detail: token, bubbles: false, composed: false }));
+  } catch {
+    acked = false;
+  } finally {
+    try { doc.removeEventListener(ackEvent, onAck, true); } catch { /* ignore */ }
+  }
+  const state: BridgeState = acked ? { active: true, token } : inactive;
+  bridgeByDoc.set(doc, state);
+  return state;
+}
+
+function canHostShadow(el: Element): boolean {
+  const tag = typeof el.localName === "string" ? el.localName : (typeof el.tagName === "string" ? el.tagName.toLowerCase() : "");
+  return tag.includes("-") || SHADOW_HOST_RE.test(tag);
+}
+
+/**
+ * Resolve an element's open or closed ShadowRoot, excluding Vani's `data-vani-ui` host.
+ * Prefers open `el.shadowRoot`, then `chrome.dom.openOrClosedShadowRoot` / `browser.dom.openOrClosedShadowRoot`,
+ * and falls back to the per-document randomized MAIN-world attachShadow bridge when the native API is absent.
+ */
+export function shadowRootOf(el: Element | null | undefined): ShadowRoot | null {
+  if (!el || isVaniUiHost(el)) return null;
+  const open = (el as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot;
+  if (open) return open;
+  const nativeApi = nativeOpenOrClosedShadowRoot();
+  if (nativeApi) {
+    try {
+      return nativeApi(el as HTMLElement) ?? null;
+    } catch {
+      return null;
+    }
+  }
+  const cached = closedRootCache?.get(el);
+  if (cached) return cached;
+  if (!canHostShadow(el)) return null;
+  const doc = el.ownerDocument;
+  if (!doc || typeof el.addEventListener !== "function" || typeof el.dispatchEvent !== "function") return null;
+  const bridge = ensureBridge(doc);
+  if (!bridge.active) return null;
+  const CE = customEventCtor(doc);
+  if (!CE) return null;
+  let found: ShadowRoot | null = null;
+  const replyEvent = BRIDGE_REPLY_PREFIX + bridge.token;
+  const onReply = (ev: Event): void => {
+    const d = (ev as CustomEvent).detail as { token?: unknown; root?: unknown } | null | undefined;
+    if (d && d.token === bridge.token && d.root && typeof d.root === "object") {
+      found = d.root as ShadowRoot;
+    }
+  };
+  try {
+    el.addEventListener(replyEvent, onReply, false);
+    el.dispatchEvent(new CE(BRIDGE_QUERY_PREFIX + bridge.token, {
+      detail: bridge.token,
+      bubbles: false,
+      composed: false,
+    }));
+  } catch {
+    return null;
+  } finally {
+    try { el.removeEventListener(replyEvent, onReply, false); } catch { /* ignore */ }
+  }
+  if (found) {
+    closedRootCache ??= new WeakMap<Element, ShadowRoot>();
+    closedRootCache.set(el, found);
+  }
+  return found;
+}
+
+/** Collect all open and closed shadow roots reachable under `root`, excluding Vani's `data-vani-ui` host. */
+export function collectShadowRoots(root: ParentNode, maxDepth = 12, maxNodes = 10_000): ShadowRoot[] {
+  const out: ShadowRoot[] = [];
+  const seen = new Set<Node>();
+  let visited = 0;
+  const walk = (node: Node, depth: number): void => {
+    if (!node || seen.has(node) || depth > maxDepth || visited >= maxNodes) return;
+    seen.add(node);
+    visited++;
+    if (node.nodeType === 1 || (node.nodeType === undefined && typeof (node as Element).tagName === "string")) {
+      const el = node as Element;
+      if (isVaniUiHost(el)) return;
+      const sr = shadowRootOf(el);
+      if (sr && !seen.has(sr)) {
+        out.push(sr);
+        walk(sr, depth + 1);
+      }
+    }
+    const n = node as { children?: ArrayLike<Node>; childNodes?: ArrayLike<Node>; documentElement?: Node | null; body?: Node | null };
+    const kids = n.children ?? n.childNodes;
+    if (kids && kids.length > 0) {
+      for (let i = 0; i < kids.length; i++) {
+        const k = kids[i];
+        if (k) walk(k, depth);
+      }
+      return;
+    }
+    if (n.documentElement) walk(n.documentElement, depth);
+    if (n.body) walk(n.body, depth);
+  };
+  walk(root as unknown as Node, 0);
+  return out;
+}
+
+/** Query `selector` across `root` and all reachable open/closed shadow roots without duplicates, skipping `data-vani-ui`. */
+export function querySelectorAllDeep<T extends Element = HTMLElement>(
+  root: ParentNode,
+  selector: string,
+  maxDepth = 12,
+): T[] {
+  const out: T[] = [];
+  const seen = new Set<Element>();
+  const scan = (r: ParentNode): void => {
+    if (typeof r.querySelectorAll !== "function") return;
+    let list: ArrayLike<Element>;
+    try { list = r.querySelectorAll(selector); } catch { return; }
+    for (let i = 0; i < list.length; i++) {
+      const el = list[i];
+      if (!el || seen.has(el) || isVaniUiHost(el)) continue;
+      seen.add(el);
+      out.push(el as T);
+    }
+  };
+  scan(root);
+  for (const sr of collectShadowRoots(root, maxDepth)) scan(sr);
+  return out;
+}
+
+/** An element's parent in the composed tree, stepping out of a shadow root to its host. */
 export function parentOf(n: Element): HTMLElement | null {
   if (n.parentElement) return n.parentElement;
   const root = n.getRootNode?.() as { nodeType?: number; host?: Element } | null | undefined;

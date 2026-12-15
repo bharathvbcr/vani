@@ -347,15 +347,24 @@ describe("background bootContent handler", () => {
 });
 
 describe("manifest bootstrap invariants", () => {
-  test("content_scripts uses content-boot.js and host_permissions matches the exact ATS hosts", () => {
+  test("content_scripts registers shadow-bridge.js (MAIN, document_start) and content-boot.js (document_idle) on the exact ATS hosts", () => {
     const manifest = JSON.parse(readFileSync(join(import.meta.dir, "../static/manifest.json"), "utf8")) as {
       host_permissions: string[];
-      content_scripts: Array<{ matches: string[]; js: string[]; run_at: string; all_frames: boolean }>;
+      content_scripts: Array<{ matches: string[]; js: string[]; run_at: string; all_frames: boolean; world?: string }>;
     };
-    expect(manifest.content_scripts.length).toBe(1);
-    const cs = manifest.content_scripts[0]!;
+    expect(manifest.content_scripts.length).toBe(2);
+    const bridge = manifest.content_scripts[0]!;
+    expect(bridge.js).toEqual(["shadow-bridge.js"]);
+    expect(bridge.run_at).toBe("document_start");
+    expect(bridge.world).toBe("MAIN");
+    expect(bridge.all_frames).toBe(true);
+    expect(bridge.matches.length).toBe(18);
+    expect(manifest.host_permissions).toEqual(bridge.matches);
+
+    const cs = manifest.content_scripts[1]!;
     expect(cs.js).toEqual(["content-boot.js"]);
     expect(cs.run_at).toBe("document_idle");
+    expect(cs.world).toBeUndefined();
     expect(cs.all_frames).toBe(true);
     expect(cs.matches.length).toBe(18); // the 12 original ATS hosts plus EU Greenhouse and SuccessFactors (#147)
     expect(manifest.host_permissions).toEqual(cs.matches);

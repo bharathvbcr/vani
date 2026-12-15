@@ -26,6 +26,7 @@ import { fillAlreadyRecording, noteFillRecording } from "./frames";
 import { type SearchMemo, createSearchMemo, searchKey } from "./searchmemo";
 import { PROMPT_BOX, chipLabel, isPromptInput, knownPromptMode, notePromptMode, promptBox, promptChips, promptOptions, promptPopup, promptValue } from "./workdayprompt";
 import { DRAFT_VALUE_ATTR, clearDraftUserEdit, draftHeld, pinDraftValue } from "./readback";
+import { collectShadowRoots, parentOf } from "./domwidget";
 
 /** The detail text of the outcomes the cover and file paths report; the fill report maps them to its enum. */
 export const NO_COVER_CHOSEN = "no cover letter chosen for this job";
@@ -496,24 +497,52 @@ function shown(trigger: HTMLElement, before: ReadonlySet<HTMLElement>, strangers
   return [];
 }
 
+/** Deduplicated search roots for combobox isolation: trigger's own root, ownerDocument, and reachable shadow roots. */
+function comboSearchRoots(trigger: HTMLElement): ParentNode[] {
+  const out: ParentNode[] = [];
+  const seen = new Set<ParentNode>();
+  const add = (r: ParentNode | null | undefined): void => {
+    if (!r || seen.has(r)) return;
+    seen.add(r);
+    out.push(r);
+  };
+  const own = trigger.getRootNode?.() as ParentNode | undefined;
+  add(own);
+  const doc = trigger.ownerDocument;
+  add(doc);
+  if (doc) for (const sr of collectShadowRoots(doc)) add(sr);
+  return out;
+}
+
 /** Whether a list that appeared beside `trigger` belongs to some other widget: one that says it is open, or one that names it. */
 function foreignList(trigger: HTMLElement, opts: readonly HTMLElement[]): boolean {
-  const doc = trigger.ownerDocument;
-  for (const el of Array.from(doc.querySelectorAll('[aria-expanded="true"][role=combobox], [aria-expanded="true"][aria-haspopup]'))) if (el !== trigger) return true;
+  const roots = comboSearchRoots(trigger);
+  const seenRoots = new Set<ParentNode>(roots);
+  for (const r of roots) {
+    if (typeof r.querySelectorAll !== "function") continue;
+    for (const el of Array.from(r.querySelectorAll('[aria-expanded="true"][role=combobox], [aria-expanded="true"][aria-haspopup]'))) {
+      if (el !== trigger) return true;
+    }
+  }
   const ids = new Set<string>();
   for (const o of opts) {
-    let n: HTMLElement | null = o.parentElement;
-    for (let d = 0; n && d < 12; d++, n = n.parentElement) {
+    let n: HTMLElement | null = parentOf(o);
+    for (let d = 0; n && d < 12; d++, n = parentOf(n)) {
       if (n.getAttribute("role") !== "listbox") continue;
       const id = n.getAttribute("id");
       if (id) ids.add(id);
+      const lbRoot = n.getRootNode?.() as ParentNode | undefined;
+      if (lbRoot && !seenRoots.has(lbRoot)) { seenRoots.add(lbRoot); roots.push(lbRoot); }
       break;
     }
   }
   if (ids.size === 0) return false;
-  for (const el of Array.from(doc.querySelectorAll("[aria-controls],[aria-owns]"))) {
-    if (el === trigger) continue;
-    for (const a of ["aria-controls", "aria-owns"]) for (const id of (el.getAttribute(a) ?? "").split(/\s+/)) if (id && ids.has(id)) return true;
+  for (const r of roots) {
+    if (typeof r.querySelectorAll !== "function") continue;
+    for (const el of Array.from(r.querySelectorAll("[aria-controls],[aria-owns]"))) {
+      if (el === trigger) continue;
+      for (const a of ["aria-controls", "aria-owns"]) for (const id of (el.getAttribute(a) ?? "").split(/\s+/)) if (id && ids.has(id)) return true;
+    }
   }
   return false;
 }
@@ -525,7 +554,8 @@ function foreignList(trigger: HTMLElement, opts: readonly HTMLElement[]): boolea
  * no other trigger names the list they sit in. Checked every read, so a later foreign list is never adopted.
  */
 function watchList(trigger: HTMLElement) {
-  const before = new Set(visibleOptions(trigger.ownerDocument)); // options on screen before this widget is opened are not its own
+  const before = new Set<HTMLElement>(); // options on screen before this widget is opened are not its own
+  for (const r of comboSearchRoots(trigger)) for (const o of visibleOptions(r)) before.add(o);
   const strangers = new Map<HTMLElement, number>();
   let allowed = false;
   return {

@@ -5,6 +5,7 @@ import { isFinalSubmit, pageKey, postingKey } from "./applied";
 import { MAX_JOB_URL } from "./messages";
 import { createSessionMapStore } from "./sessionstore";
 import { collectSameOriginDocuments, visibleText } from "./iframes";
+import { collectShadowRoots, composedContains, isVaniUiHost, parentOf, querySelectorAllDeep, shadowRootOf } from "./domwidget";
 
 /** How long runTabSubmit waits for a post-redirect load before checking confirmation. Strictly shorter than SUBMIT_PENDING_TTL_MS. */
 export const SUBMIT_REDIRECT_WAIT_MS = 10_000;
@@ -415,8 +416,9 @@ export function looksConfirmedUrl(href: string): boolean {
   }
 }
 
-/** Whether a single element is rendered: not a non-rendered tag, no hidden/aria-hidden, no display:none or visibility:hidden. */
+/** Whether a single element is rendered: not Vani UI, not a non-rendered tag, no hidden/aria-hidden, no display:none or visibility:hidden. */
 function elementRendered(n: Element, view: Window | null | undefined): boolean {
+  if (isVaniUiHost(n)) return false;
   const tag = typeof n.tagName === "string" ? n.tagName.toUpperCase() : "";
   if (tag === "TEMPLATE" || tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") return false;
   if (typeof n.hasAttribute === "function" && n.hasAttribute("hidden")) return false;
@@ -438,16 +440,26 @@ function elementRendered(n: Element, view: Window | null | undefined): boolean {
   return true;
 }
 
-/** Whether an element and its ancestors are rendered. */
+/** Whether an element and its composed-tree ancestors (across shadow boundaries) are rendered. */
 function rendered(el: Element): boolean {
   const rootView = el.ownerDocument?.defaultView;
-  for (let n: Element | null = el; n; n = n.parentElement ?? null) {
+  for (let n: Element | null = el; n; n = parentOf(n)) {
     if (!elementRendered(n, n.ownerDocument?.defaultView ?? rootView)) return false;
   }
   return true;
 }
 
-/** Collect visible text from rendered descendants of `root`, pruning hidden subtrees top-down and reporting node-cap hits. */
+function parentElementOrHost(node: Node | null | undefined): Element | null {
+  if (!node) return null;
+  if (node.parentElement) return node.parentElement;
+  const p = node.parentNode as { nodeType?: number; host?: Element } | null | undefined;
+  if (!p) return null;
+  if (p.nodeType === 1) return p as unknown as Element;
+  if (p.nodeType === 11 && p.host) return p.host;
+  return null;
+}
+
+/** Collect visible text from rendered descendants of `root` (piercing open/closed shadow roots), pruning hidden subtrees top-down and reporting node-cap hits. */
 function collectRenderedText(root: Node): { text: string; capped: boolean } {
   const out: string[] = [];
   let visited = 0;
@@ -461,25 +473,52 @@ function collectRenderedText(root: Node): { text: string; capped: boolean } {
     visited++;
     if (node.nodeType === 3) {
       if (isRoot) {
-        const parent = node.parentElement ?? (node.parentNode?.nodeType === 1 ? node.parentNode as Element : null);
+        const parent = parentElementOrHost(node);
         if (parent && !rendered(parent)) return;
       }
       const text = node.textContent;
       if (text) out.push(text);
       return;
     }
-    if (node.nodeType === 1 || node.nodeType === undefined) {
-      const el = node as Element;
-      if (isRoot ? !rendered(el) : !elementRendered(el, el.ownerDocument?.defaultView ?? rootView)) return;
+    if (node.nodeType === 11) {
+      const host = (node as { host?: Element }).host;
+      if (isRoot && host && !rendered(host)) return;
       const withChildren = node as { childNodes?: ArrayLike<Node>; children?: ArrayLike<Node> };
       const children = withChildren.childNodes ?? withChildren.children;
-      if (children && children.length > 0) {
+      if (children) {
         for (let i = 0; i < children.length; i++) {
           const child = children[i];
           if (child) walk(child, false);
         }
-        return;
       }
+      return;
+    }
+    if (node.nodeType === 1 || node.nodeType === undefined) {
+      const el = node as Element;
+      if (isRoot ? !rendered(el) : !elementRendered(el, el.ownerDocument?.defaultView ?? rootView)) return;
+      const sr = shadowRootOf(el);
+      let walkedKids = false;
+      if (sr) {
+        const srWithKids = sr as unknown as { childNodes?: ArrayLike<Node>; children?: ArrayLike<Node> };
+        const srKids = srWithKids.childNodes ?? srWithKids.children;
+        if (srKids && srKids.length > 0) {
+          walkedKids = true;
+          for (let i = 0; i < srKids.length; i++) {
+            const child = srKids[i];
+            if (child) walk(child, false);
+          }
+        }
+      }
+      const withChildren = node as { childNodes?: ArrayLike<Node>; children?: ArrayLike<Node> };
+      const children = withChildren.childNodes ?? withChildren.children;
+      if (children && children.length > 0) {
+        walkedKids = true;
+        for (let i = 0; i < children.length; i++) {
+          const child = children[i];
+          if (child) walk(child, false);
+        }
+      }
+      if (walkedKids) return;
       const text = visibleText(node as HTMLElement);
       if (text) out.push(text);
     }
@@ -508,7 +547,9 @@ export function confirmationFromMutations(records: readonly MutationRecord[]): b
         const node = added[i];
         if (!node) continue;
         if (node.nodeType === 3) {
-          const parent = node.parentElement ?? (rec.target?.nodeType === 1 ? rec.target as Element : null);
+          const recTarget = rec.target as { nodeType?: number; host?: Element } | null | undefined;
+          const parent = parentElementOrHost(node)
+            ?? (recTarget?.nodeType === 1 ? recTarget as unknown as Element : recTarget?.nodeType === 11 ? recTarget.host ?? null : null);
           if (parent && !rendered(parent)) continue;
           if (looksConfirmed(node.textContent ?? "")) return true;
         } else if (node.nodeType === 1 || node.nodeType === undefined) {
@@ -518,7 +559,7 @@ export function confirmationFromMutations(records: readonly MutationRecord[]): b
     } else if (rec.type === "characterData") {
       const target = rec.target;
       if (!target) continue;
-      const parent = target.parentElement ?? (target.parentNode?.nodeType === 1 ? target.parentNode as Element : null);
+      const parent = parentElementOrHost(target);
       if (parent && !rendered(parent)) continue;
       if (looksConfirmed(target.textContent ?? "")) return true;
     } else if (rec.type === "attributes") {
@@ -554,11 +595,11 @@ function renderedConfirmationPhrases(doc: Document): Map<string, number> {
 }
 
 function hasConfirmationInLiveRegions(doc: Document, bodyCapped: boolean): boolean {
-  const live = doc.querySelectorAll?.('[role="status"], [role="alert"]');
-  if (!live) return false;
-  const skipInBody = !bodyCapped && typeof doc.body?.contains === "function";
+  const live = querySelectorAllDeep(doc, '[role="status"], [role="alert"]');
+  if (live.length === 0) return false;
+  const skipInBody = !bodyCapped && Boolean(doc.body);
   for (const el of live) {
-    if (skipInBody && doc.body!.contains(el)) continue;
+    if (skipInBody && doc.body && composedContains(doc.body, el)) continue;
     // A hidden success template ("<div role=status hidden>Thank you...") is not a confirmation: innerText of an
     // unrendered element still returns its text, so the region's rendered state is checked first.
     if (!rendered(el)) continue;
@@ -716,6 +757,8 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
     return null;
   };
 
+  const observedRoots = new Set<Node>();
+  const MAX_SHADOW_OBSERVERS = 64;
   for (const doc of opts.docs) {
     if (!doc) continue;
     polledDocs.push(doc);
@@ -724,12 +767,24 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
       ?? docWin?.MutationObserver
       ?? (win as unknown as { MutationObserver?: typeof MutationObserver } | undefined)?.MutationObserver
       ?? (typeof MutationObserver !== "undefined" ? MutationObserver : undefined);
-    const root = doc.body ?? doc.documentElement ?? doc;
-    if (MO && root) {
+    if (!MO) continue;
+    const attachObserver = (target: Node): void => {
+      if (observedRoots.has(target) || observers.length >= MAX_SHADOW_OBSERVERS) return;
+      observedRoots.add(target);
       try {
         const obs = new MO((records?: MutationRecord[]) => {
           if (stopped) return;
           if (Array.isArray(records) && records.length > 0) {
+            for (const rec of records) {
+              if (rec?.type === "childList" && rec.addedNodes) {
+                for (let i = 0; i < rec.addedNodes.length; i++) {
+                  const added = rec.addedNodes[i];
+                  if (added && (added.nodeType === 1 || added.nodeType === undefined)) {
+                    for (const sr of collectShadowRoots(added as ParentNode)) attachObserver(sr);
+                  }
+                }
+              }
+            }
             if (confirmationFromMutations(records) && isNew(doc)) resolveConfirmed("mutation");
           } else if (hasNewConfirmationInDom(doc)) {
             // Compatibility fallback for fake MutationObserver harnesses that omit MutationRecord arrays.
@@ -738,7 +793,7 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
             resolveConfirmed("url");
           }
         });
-        obs.observe(root, {
+        obs.observe(target, {
           childList: true,
           subtree: true,
           characterData: true,
@@ -750,7 +805,10 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
       } catch {
         /* the poll (domConfirmed) still reads this document */
       }
-    }
+    };
+    const root = doc.body ?? doc.documentElement ?? doc;
+    if (root) attachObserver(root);
+    for (const sr of collectShadowRoots(doc)) attachObserver(sr);
   }
 
   if (win?.addEventListener) {
@@ -895,12 +953,13 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
       ?? (win as unknown as { MutationObserver?: typeof MutationObserver } | undefined)?.MutationObserver
       ?? (typeof MutationObserver !== "undefined" ? MutationObserver : undefined);
     if (MO) {
-      for (const d of collectSameOriginDocuments(opts.doc, opts.roots, win)) {
-        const root = d.body ?? d.documentElement ?? d;
-        if (!root) continue;
+      const observed = new Set<Node>();
+      const observeOne = (target: Node): void => {
+        if (observed.has(target) || observers.length >= 64) return;
+        observed.add(target);
         try {
           const observer = new MO(scheduleUpdate);
-          observer.observe(root, {
+          observer.observe(target, {
             childList: true,
             subtree: true,
             characterData: true,
@@ -911,6 +970,11 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
         } catch {
           // Fall back to route listeners and polling if the root cannot be observed.
         }
+      };
+      for (const d of collectSameOriginDocuments(opts.doc, opts.roots, win)) {
+        const root = d.body ?? d.documentElement ?? d;
+        if (root) observeOne(root);
+        for (const sr of collectShadowRoots(d)) observeOne(sr);
       }
     }
 
