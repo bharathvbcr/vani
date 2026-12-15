@@ -7,7 +7,7 @@
 // that cannot be driven is reported "manual", never "filled".
 import { type Answer, type Bank, CHOICE_KINDS, type FieldInfo, type Match } from "./types";
 import {
-  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, committedWidgetValue, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, hasValueDisplay, iconSignature, isComboPart, isEditableDialogInput, isMultiWidget, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
+  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, committedWidgetValue, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, hasValueDisplay, iconSignature, isComboPart, isEditableDialogInput, isMultiWidget, ownedListbox, partDisplay, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, shownDigits, widgetValueIcon,
 } from "./extract";
 import { comboWrapperOf } from "./domwidget";
 import { type ChoiceMap, mapChoiceFor, matchField, refusalOf, valueChoice } from "./match";
@@ -1409,30 +1409,6 @@ function dialogOpened(el: HTMLElement, before: ReadonlySet<HTMLElement>): boolea
   const owned = ownedListbox(el);
   if (owned && owned.getClientRects().length > 0) return true;
   return visibleDialogs(el).some(d => !before.has(d));
-}
-
-/**
- * A Workday date part's display box ("dateSection<Part>-display", in the part's own segment inside its date's wrapper): what the
- * person sees, and the widget's own state. Third-party notes (claimed, not read live) say the input under it can read back a value
- * the native setter wrote while the widget never takes it, so the box, not input.value, says whether a write landed. null when the
- * part is not Workday's or the page shows no such box: then the write and its check are the ones every other date gets.
- */
-function partDisplay(el: HTMLElement): HTMLElement | null {
-  const m = /^dateSection(Month|Day|Year)-input$/.exec(el.getAttribute("data-automation-id") ?? "");
-  const wrapper = m ? el.closest(WD_DATE_WRAPPER) : null;
-  if (!m || !wrapper) return null;
-  for (let n = el.parentElement; n; n = n.parentElement) {
-    const d = n.querySelector<HTMLElement>(`[data-automation-id=dateSection${m[1]}-display]`);
-    if (d) return d;
-    if (n === wrapper) break;
-  }
-  return null;
-}
-
-/** The digits a part's display box shows: "" while it shows its mask ("MM", "YYYY") or anything that is not a number. */
-function shownDigits(display: HTMLElement): string {
-  const t = (display.textContent ?? "").trim();
-  return /^\d{1,4}$/.test(t) ? t : "";
 }
 
 /** Whether a Workday date part's display box shows digits (false for any other control, or one with no box). */

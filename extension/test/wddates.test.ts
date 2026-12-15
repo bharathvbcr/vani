@@ -650,3 +650,47 @@ describe("PR review: each claim reproduced, then fixed", () => {
     expect(n[5]).toBe("");
   });
 });
+
+describe("display-only Workday dates: extract reads dateSection<Part>-display when input.value stays empty", () => {
+  type DisplayOnly = {
+    scan: { emptyScan: string[]; emptyRead: string[]; filledScan: string[]; filledRead: string[]; filledValues: string[]; filledDisplays: string[]; staleClearedRead: string[] };
+    capture: Capture;
+    readback: { filled: boolean; valuesAfterFill: string[]; afterFill: Array<{ label: string; held: boolean }>; afterClear: Array<{ label: string; held: boolean }> };
+    undo: { filled: boolean; beforeUndo: { values: string[]; displays: string[]; read: string[] }; rep: Record<string, number>; afterUndo: { values: string[]; displays: string[]; read: string[] } };
+  };
+  const d = (): DisplayOnly => got.displayOnly as DisplayOnly;
+
+  test("scanForm and readRefValue read display digits while input.value is empty, and return [] when masked or cleared over stale input.value", () => {
+    expect(d().scan).toEqual({
+      emptyScan: [],
+      emptyRead: [],
+      filledScan: ["2019-05"],
+      filledRead: ["2019-05"],
+      filledValues: ["", ""],
+      filledDisplays: ["05", "2019"],
+      staleClearedRead: [],
+    });
+  });
+
+  test("capture on a display-only keys widget sends all entered dates", () => {
+    expect(d().capture.sent).toEqual(ALL);
+  });
+
+  test("evaluateWrites reports held: true after fill and held: false after the display boxes are cleared", () => {
+    expect(d().readback).toEqual({
+      filled: true,
+      valuesAfterFill: ["", ""],
+      afterFill: [{ label: "Work Experience From", held: true }],
+      afterClear: [{ label: "Work Experience From", held: false }],
+    });
+  });
+
+  test("undoFill after a manual display edit leaves the person's edit untouched and reports edited: 1", () => {
+    expect(d().undo).toEqual({
+      filled: true,
+      beforeUndo: { values: ["", ""], displays: ["07", "2018"], read: ["2018-07"] },
+      rep: { restored: 0, edited: 1, manual: 0, gone: 0 },
+      afterUndo: { values: ["", ""], displays: ["07", "2018"], read: ["2018-07"] },
+    });
+  });
+});
