@@ -387,8 +387,18 @@ func TestDropRecallReplayGate(t *testing.T) {
 				t.Errorf("%s: AuditCell = %q (status=%s, class=%q, ann=%v), want %q",
 					g.Key, cell, rec.Status, class, rec.Annotations, g.ExpectedCell)
 			}
-			if g.ExpectedStatus == posting.Unsure && rec.Annotations[ledger.AnnTriageUnsure] == "" {
-				t.Errorf("%s: expected unsure annotation on %s, got annotations=%v", g.Key, rec.Key, rec.Annotations)
+			if g.ExpectedStatus == posting.Unsure {
+				// Rule 7: an uncertain posting is kept (AuditCell above). Since #607 the empty-description skip records
+				// triage.skipped=empty_description and must not also claim a semantic triage.unsure reading;
+				// every other unsure posting carries triage.unsure.
+				skipped := rec.Annotations[pipeline.AnnTriageSkipped] == pipeline.CauseEmptyDescription
+				unsure := rec.Annotations[ledger.AnnTriageUnsure] != ""
+				switch {
+				case skipped && unsure:
+					t.Errorf("%s: empty-description skip also wrote triage.unsure (annotations=%v)", g.Key, rec.Annotations)
+				case !skipped && !unsure:
+					t.Errorf("%s: expected unsure annotation on %s, got annotations=%v", g.Key, rec.Key, rec.Annotations)
+				}
 			}
 			if (g.ExpectedExcludeMatch || g.ExpectedTitleDrop) && stub.calls[g.Key] != 0 {
 				t.Errorf("%s: Tier 0 dropped posting unexpectedly called Triager (%d times)", g.Key, stub.calls[g.Key])
