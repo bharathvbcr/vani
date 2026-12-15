@@ -2,6 +2,7 @@
 // cross-origin iframe jobRow lookup, and async XHR confirmation via MutationObserver.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { byFill } from "../src/extract";
+import { validateFillReport, type FillReport } from "../src/fillreportwire";
 import { noteVaniAttach, resetUploadedFields } from "../src/formaudit";
 import { DRAFT_VALUE_ATTR, clearDraftUserEdit } from "../src/readback";
 import { toBase64 } from "../src/resume";
@@ -18,7 +19,7 @@ const saved = { chrome: g.chrome, top: (globalThis as { window?: { top?: unknown
 
 // No JSON-LD JobPosting and no job description: simulates a multi-step /apply page without a JD.
 const page = createFakePage(APPLY_STEP, ["First Name", "Last Name", "Email Address"]);
-const sent: Array<{ type?: string; url?: string; attemptId?: string; abort?: boolean }> = [];
+const sent: Array<{ type?: string; url?: string; attemptId?: string; abort?: boolean; report?: FillReport }> = [];
 let listener: Listener | undefined;
 let submitBeginReply: () => Record<string, unknown> = () => ({ ok: true, attemptId: "attempt-default" });
 
@@ -438,6 +439,127 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
       page.posting.current = prevPosting;
       g.HTMLAnchorElement = prevAnchor;
       page.doc.createElement = prevCreate;
+    }
+  });
+
+  test("submitThisPage emits validated FillReport with submit block on confirmed, blocked (audit/controls/pending), and aborted paths without PII or duplicate manual reports", async () => {
+    const prevBegin = submitBeginReply;
+    const fillReports = () => sent.filter(m => m.type === "fillReport" && m.report?.trigger === "submit");
+    try {
+      // 1. Confirmed submit emits one FillReport with submit.outcome="confirmed" and suppresses duplicate manual onSubmit.
+      submitBeginReply = () => ({ ok: true, attemptId: "att-confirm-1" });
+      sent.length = 0;
+      let suppressedDuringClick = false;
+      const doc = page.doc as {
+        body: { innerText: string; textContent: string } | null;
+        querySelectorAll: (sel: string) => unknown[];
+      };
+      await withDom([], async submit => {
+        const origQsa = doc.querySelectorAll;
+        const submitBtn = new FakeButton("Submit application", () => {
+          suppressedDuringClick = submitBtn.getAttribute("data-vani-suppress-applied") === "1";
+          // Triggering body text change confirms synchronously.
+          if (doc.body) {
+            Object.defineProperty(doc.body, "innerText", { value: "Thank you for your application!", configurable: true });
+            Object.defineProperty(doc.body, "textContent", { value: "Thank you for your application!", configurable: true });
+          }
+          // Dispatching a manual submit event during the programmatic click must not double-report.
+          for (const fn of page.docListeners.submit ?? []) fn({ target: page.doc.body });
+        });
+        doc.querySelectorAll = (sel: string) => (sel.includes("button") ? [submitBtn] : origQsa(sel));
+        const res = await submit();
+        expect(res).toEqual({ sent: true });
+        expect(submitBtn.getAttribute("data-vani-suppress-applied")).toBeNull();
+      });
+      await settle();
+      expect(suppressedDuringClick).toBe(true);
+      expect(fillReports()).toHaveLength(1);
+      const confirmedRep = fillReports()[0]!.report!;
+      expect(validateFillReport(confirmedRep)).toEqual(confirmedRep);
+      expect(confirmedRep.submit?.outcome).toBe("confirmed");
+      expect(confirmedRep.submit?.controls).toBe(1);
+      expect(["mutation", "poll", "url"]).toContain(confirmedRep.submit?.confirmVia);
+      expect(confirmedRep.submit?.confirmMs).toBeGreaterThanOrEqual(0);
+      expect(JSON.stringify(confirmedRep)).not.toContain(APPLY_STEP);
+
+      // 2. Blocked by audit: missing required field with sensitive value & email in label -> scrubbed rows, no PII.
+      sent.length = 0;
+      const secretInput = makeControl(
+        "input",
+        { type: "password", "aria-label": "SSN for alice@example.com" },
+        { type: "password", required: true, value: "" },
+      );
+      const emailInput = makeControl(
+        "input",
+        { type: "text", "aria-label": "Contact email alice@example.com" },
+        { type: "text", required: true, value: "" },
+      );
+      await withDom([secretInput, emailInput], async submit => {
+        const res = await submit();
+        expect(res.sent).toBe(false);
+        expect(res.code).toBe("audit");
+      });
+      await settle();
+      expect(fillReports()).toHaveLength(1);
+      const auditRep = fillReports()[0]!.report!;
+      expect(validateFillReport(auditRep)).toEqual(auditRep);
+      expect(auditRep.submit).toEqual({ outcome: "blocked", gate: "audit", controls: 1 });
+      expect(auditRep.rows.length).toBeGreaterThan(0);
+      const serializedAudit = JSON.stringify(auditRep);
+      expect(serializedAudit).not.toContain("alice@example.com");
+      expect(serializedAudit).not.toContain("SSN");
+
+      // 3. Blocked by controls (0 submit buttons).
+      sent.length = 0;
+      await withDom([], async submit => {
+        const origQsa = doc.querySelectorAll;
+        doc.querySelectorAll = (sel: string) => (sel.includes("button") ? [] : origQsa(sel));
+        const res = await submit();
+        expect(res.sent).toBe(false);
+        expect(res.code).toBe("controls");
+      });
+      await settle();
+      expect(fillReports()).toHaveLength(1);
+      const controlsRep = fillReports()[0]!.report!;
+      expect(validateFillReport(controlsRep)).toEqual(controlsRep);
+      expect(controlsRep.submit).toEqual({ outcome: "blocked", gate: "controls", controls: 0 });
+
+      // 4. Blocked by submitBegin returning pending.
+      sent.length = 0;
+      submitBeginReply = () => ({ ok: false, code: "pending", detail: "A submit is already in progress." });
+      await withDom([], async submit => {
+        const res = await submit();
+        expect(res.sent).toBe(false);
+        expect(res.code).toBe("pending");
+      });
+      await settle();
+      expect(fillReports()).toHaveLength(1);
+      const pendingRep = fillReports()[0]!.report!;
+      expect(validateFillReport(pendingRep)).toEqual(pendingRep);
+      expect(pendingRep.submit).toEqual({ outcome: "blocked", gate: "pending", controls: 1 });
+
+      // 5. Aborted before click when submit button detaches during submitBegin.
+      sent.length = 0;
+      let detachBtn: FakeButton | undefined;
+      submitBeginReply = () => {
+        if (detachBtn) detachBtn.isConnected = false;
+        return { ok: true, attemptId: "att-abort-1" };
+      };
+      await withDom([], async submit => {
+        const origQsa = doc.querySelectorAll;
+        detachBtn = new FakeButton("Submit application", () => {});
+        doc.querySelectorAll = (sel: string) => (sel.includes("button") ? [detachBtn!] : origQsa(sel));
+        const res = await submit();
+        expect(res.sent).toBe(false);
+        expect(res.code).toBe("controls");
+      });
+      await settle();
+      expect(fillReports()).toHaveLength(1);
+      const abortRep = fillReports()[0]!.report!;
+      expect(validateFillReport(abortRep)).toEqual(abortRep);
+      expect(abortRep.submit).toEqual({ outcome: "aborted", gate: "controls", controls: 0 });
+    } finally {
+      submitBeginReply = prevBegin;
     }
   });
 });
