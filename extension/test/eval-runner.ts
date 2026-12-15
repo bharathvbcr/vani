@@ -1,41 +1,41 @@
 #!/usr/bin/env bun
-// Headless Chromium cross-runtime autofill stage runner.
+// Unified unpacked-extension CDP evaluation harness.
 //
-// Runs Stage 1 (deterministic fill) and Stage 2 (embedding similarity: replay or live) across all
-// six ATS portal fixtures in extension/test/fixtures/manifest.json and exports structured
-// per-portal JSON payloads containing observed DOM field states and AutofillRequest objects
-// matching extension/src/autofilljob.ts and internal/autofill/autofill.go.
+// Loads the real built dist-chrome extension (with live-bg.ts loopback test hooks and
+// key + nativeMessaging stripped) into headless Chromium over --remote-debugging-pipe
+// with --enable-unsafe-extension-debugging, --site-per-process, and --host-resolver-rules.
 //
-// Usage:
-//   bun run extension/test/eval-runner.ts \
-//     [--chrome /usr/bin/google-chrome] \
-//     [--fixtures extension/test/fixtures] \
-//     [--persona extension/test/fixtures/eval-persona-bank.json] \
-//     [--similar-replay extension/test/fixtures/eval-similar-replay.json] \
-//     [--similar-url http://127.0.0.1:PORT/similar] \
-//     [--mode replay|live] \
-//     --out /tmp/autofill-eval-payloads
+// Executes all three production stages across every portal in extension/test/fixtures/manifest.json
+// (serving Greenhouse, iCIMS, and SuccessFactors inside cross-origin HTTPS iframes):
+//   Stage 1: real extension Fill (deterministic, embeddings disabled)
+//   Stage 2: real extension Fill (embeddings enabled via loopback /similar)
+//   Stage 3: real extension Review + applyProposal (via loopback /autofill -> Go autofill.Run)
+//
+// Optionally runs the full live.ts functional browser check suite (--with-live true)
+// inside the same Chromium instance so CI validates both functional extension checks and
+// 3-stage accuracy scorecards in one browser run.
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, normalize, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
+import type { AutofillRequest } from "../src/autofilljob";
+import { BASICS_HOST, mergeCapture } from "../src/bank";
+import { basicsFields } from "../src/basics";
+import { type Bank, type FieldInfo, emptyBank } from "../src/types";
 import type { FixtureManifest } from "../scripts/sanitize-fixture";
-import type { EvalStageOutput, PersonaBankFixture } from "./eval-page";
+import type { FrameProbeResult, ObservedField } from "./eval-probe";
+import { Cdp, EXT_NAME, FORM, type Json, bounded, runLiveSuite, sh, until } from "./live";
 
-type Json = Record<string, unknown>;
-
-interface SimilarReplayEntry {
-  a: string;
-  b: string;
-  cos: number;
-  tier: "likely" | "possible";
-}
-
-interface SimilarReplayFile {
-  version: number;
-  pairs: SimilarReplayEntry[];
+interface PersonaBankFixture {
+  basics: Record<string, string>;
+  extra_answers: Array<{
+    key: string;
+    labels: string[];
+    kind: FieldInfo["kind"];
+    value: string[];
+  }>;
 }
 
 interface PortalStepSummary {
@@ -45,9 +45,25 @@ interface PortalStepSummary {
   fields: number;
   deterministic_filled: number;
   embedding_filled: number;
-  // Why this step built no review request. Another step's request still carries the portal into the rework stage, so the Go
-  // scorer (eval.stepReviewDiagnostics) fails a step whose reviewable labelled fields never entered a request.
+  rework_filled: number;
   request_error?: string;
+}
+
+interface AuditSummary {
+  total_fields: number;
+  missed_count: number;
+  file_missing: boolean;
+  is_ready_to_submit: boolean;
+}
+
+interface EvalStageOutput {
+  stage: "deterministic" | "embedding" | "rework";
+  submit_attempted: boolean;
+  observed: ObservedField[];
+  request: AutofillRequest | null;
+  request_error?: string;
+  audit?: AuditSummary;
+  local_bank: Record<string, string[]>;
 }
 
 interface PortalEvalPayload {
@@ -57,13 +73,133 @@ interface PortalEvalPayload {
   host: string;
   url: string;
   mode: "replay" | "live";
+  cross_origin_iframe?: boolean;
+  frame_count?: number;
   steps?: PortalStepSummary[];
   deterministic: EvalStageOutput;
   embedding: EvalStageOutput;
+  rework: EvalStageOutput;
 }
 
-const STEP_MS = 20_000;
+const STEP_MS = 25_000;
+const FIXED_NOW = new Date("2026-12-12T12:00:00.000Z");
 const root = normalize(join(import.meta.dir, ".."));
+
+/** Portals served inside cross-origin HTTPS iframes to exercise frames.ts and site isolation. */
+const CROSS_ORIGIN_IFRAME_PORTALS = new Set(["greenhouse", "icims", "successfactors"]);
+
+/**
+ * Runtime-only interactive widget shim injected exclusively into HTTP responses served by this
+ * harness (committed HTML fixtures remain 100% script-free). Activates ARIA radiogroups and
+ * comboboxes (Ashby #ashby-country, Greenhouse React-Select #country) using safe DOM APIs only.
+ */
+const WIDGET_SHIM_JS = `(() => {
+  const COUNTRIES = ["United States", "Canada", "United Kingdom", "Germany", "India", "Australia"];
+
+  // 1. Interactive ARIA radiogroups (e.g. Ashby visa sponsorship).
+  for (const group of document.querySelectorAll('[role="radiogroup"]')) {
+    const radios = [...group.querySelectorAll('[role="radio"]')];
+    for (const r of radios) {
+      r.addEventListener("click", () => {
+        for (const other of radios) other.setAttribute("aria-checked", other === r ? "true" : "false");
+      });
+    }
+  }
+
+  // 2. Interactive Ashby country combobox (#ashby-country + #ashby-country-list).
+  const ashbyInput = document.getElementById("ashby-country");
+  const ashbyList = document.getElementById("ashby-country-list");
+  const ashbyVal = document.getElementById("ashby-country-value");
+  if (ashbyInput && ashbyList) {
+    const renderAshby = (query) => {
+      const q = (query || "").trim().toLowerCase();
+      ashbyList.textContent = "";
+      for (const c of COUNTRIES) {
+        if (q && !c.toLowerCase().includes(q)) continue;
+        const opt = document.createElement("div");
+        opt.setAttribute("role", "option");
+        opt.textContent = c;
+        const pick = (e) => {
+          e.preventDefault();
+          ashbyInput.value = c;
+          if (ashbyVal) ashbyVal.textContent = c;
+          ashbyList.hidden = true;
+          ashbyInput.setAttribute("aria-expanded", "false");
+          ashbyInput.dispatchEvent(new Event("input", { bubbles: true }));
+          ashbyInput.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+        opt.addEventListener("mousedown", pick);
+        opt.addEventListener("click", pick);
+        ashbyList.appendChild(opt);
+      }
+      ashbyList.hidden = false;
+      ashbyInput.setAttribute("aria-expanded", "true");
+    };
+    ashbyInput.addEventListener("focus", () => renderAshby(ashbyInput.value));
+    ashbyInput.addEventListener("click", () => renderAshby(ashbyInput.value));
+    ashbyInput.addEventListener("input", () => renderAshby(ashbyInput.value));
+  }
+
+  // 3. Interactive Greenhouse React-Select country combobox (#country inside .select-shell).
+  const ghCountry = document.getElementById("country");
+  if (ghCountry && ghCountry.getAttribute("role") === "combobox") {
+    const shell = ghCountry.closest(".select-shell") || ghCountry.parentElement;
+    const valContainer = shell ? shell.querySelector(".select__value-container") : null;
+    const listId = "react-select-country-listbox";
+    let listEl = document.getElementById(listId);
+    if (!listEl && shell) {
+      listEl = document.createElement("div");
+      listEl.id = listId;
+      listEl.setAttribute("role", "listbox");
+      listEl.hidden = true;
+      shell.appendChild(listEl);
+    }
+    const renderGh = (query) => {
+      if (!listEl) return;
+      const q = (query || "").trim().toLowerCase();
+      listEl.textContent = "";
+      for (const c of COUNTRIES) {
+        if (q && !c.toLowerCase().includes(q)) continue;
+        const opt = document.createElement("div");
+        opt.setAttribute("role", "option");
+        opt.className = "select__option";
+        opt.textContent = c;
+        const pick = (e) => {
+          e.preventDefault();
+          if (valContainer) {
+            const ph = valContainer.querySelector(".select__placeholder");
+            if (ph) ph.hidden = true;
+            let sv = valContainer.querySelector(".select__single-value");
+            if (!sv) {
+              sv = document.createElement("div");
+              sv.className = "select__single-value";
+              valContainer.insertBefore(sv, valContainer.firstChild);
+            }
+            sv.textContent = c;
+          }
+          ghCountry.value = "";
+          listEl.hidden = true;
+          ghCountry.setAttribute("aria-expanded", "false");
+          ghCountry.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+        opt.addEventListener("mousedown", pick);
+        opt.addEventListener("click", pick);
+        listEl.appendChild(opt);
+      }
+      listEl.hidden = false;
+      ghCountry.setAttribute("aria-controls", listId);
+      ghCountry.setAttribute("aria-expanded", "true");
+    };
+    ghCountry.addEventListener("focus", () => renderGh(ghCountry.value));
+    ghCountry.addEventListener("click", () => renderGh(ghCountry.value));
+    ghCountry.addEventListener("input", () => renderGh(ghCountry.value));
+    ghCountry.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "Enter") renderGh(ghCountry.value);
+    });
+    const toggle = shell ? shell.querySelector('button[aria-label="Toggle flyout"]') : null;
+    if (toggle) toggle.addEventListener("click", () => renderGh(""));
+  }
+})();`;
 
 function resolveChromePath(explicit?: string): string {
   if (explicit) return explicit;
@@ -94,85 +230,116 @@ function parseArgs(argv: string[]): Record<string, string> {
   return out;
 }
 
-async function bounded<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      p,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${what}: timed out after ${ms} ms`)), ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
+function buildBankFromPersona(persona: PersonaBankFixture): Bank {
+  const baseFields = basicsFields(persona.basics);
+  const bank = mergeCapture(emptyBank(), baseFields, BASICS_HOST, FIXED_NOW).bank;
+  for (const extra of persona.extra_answers ?? []) {
+    bank.answers[extra.key] = {
+      key: extra.key,
+      labels: extra.labels,
+      kind: extra.kind,
+      value: extra.value,
+      sensitivity: "standard",
+      signatures: [],
+      uses: 2,
+      fills: 1,
+      updatedAt: FIXED_NOW.toISOString(),
+      review: false,
+    };
   }
+  return bank;
 }
 
-async function until<T>(fn: () => Promise<T | undefined | null | false>, ms: number, what: string): Promise<T> {
-  const end = Date.now() + ms;
-  for (;;) {
-    const v = await fn().catch(() => undefined);
-    if (v) return v;
-    if (Date.now() > end) throw new Error(`${what}: not reached in ${ms} ms`);
-    await Bun.sleep(50);
+function bankToLocalMap(bank: Bank): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const [k, a] of Object.entries(bank.answers ?? {})) {
+    out[k] = [...(a.value ?? [])];
   }
+  return out;
 }
 
-class Cdp {
-  private next = 0;
-  private readonly pending = new Map<number, { resolve: (v: Json) => void; reject: (e: Error) => void }>();
-  private buf = "";
-  constructor(private readonly w: Writable, r: Readable) {
-    r.setEncoding("utf8");
-    r.on("data", (chunk: string) => {
-      this.buf += chunk;
-      for (let i = this.buf.indexOf("\0"); i >= 0; i = this.buf.indexOf("\0")) {
-        const msg = JSON.parse(this.buf.slice(0, i)) as Json;
-        this.buf = this.buf.slice(i + 1);
-        if (typeof msg.id === "number") {
-          const p = this.pending.get(msg.id);
-          this.pending.delete(msg.id);
-          if (msg.error) p?.reject(new Error(JSON.stringify(msg.error)));
-          else p?.resolve((msg.result ?? {}) as Json);
-        }
-      }
-    });
-  }
-  send(method: string, params: Json = {}, sessionId?: string): Promise<Json> {
-    const id = ++this.next;
-    const p = new Promise<Json>((resolve, reject) => this.pending.set(id, { resolve, reject }));
-    this.w.write(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }) + "\0");
-    return bounded(p, STEP_MS, method);
-  }
-  async eval<T>(session: string, expression: string): Promise<T> {
-    const r = await this.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, session);
-    if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 600));
-    return (r.result as { value: T }).value;
-  }
+function normLabel(s: string): string {
+  return s.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
-function answerSimilarReplay(
-  replay: SimilarReplayFile,
-  req: { texts?: unknown; split?: unknown; private?: unknown; minCos?: unknown },
-): Json {
-  const texts = Array.isArray(req.texts) ? req.texts.filter((t): t is string => typeof t === "string") : [];
-  const split = typeof req.split === "number" ? req.split : 0;
-  const minCos = typeof req.minCos === "number" ? req.minCos : 0;
-  const lookup = new Map<string, { cos: number; tier: "likely" | "possible" }>();
-  for (const p of replay.pairs) {
-    lookup.set(`${p.a.toLowerCase()}\0${p.b.toLowerCase()}`, { cos: p.cos, tier: p.tier });
-    lookup.set(`${p.b.toLowerCase()}\0${p.a.toLowerCase()}`, { cos: p.cos, tier: p.tier });
-  }
-  const pairs: Array<{ a: number; b: number; cos: number; tier: "likely" | "possible" }> = [];
-  for (let a = 0; a < split && a < texts.length; a++) {
-    for (let b = split; b < texts.length; b++) {
-      const hit = lookup.get(`${texts[a]!.toLowerCase()}\0${texts[b]!.toLowerCase()}`);
-      if (hit && hit.cos >= minCos) {
-        pairs.push({ a, b, cos: hit.cos, tier: hit.tier });
-      }
+/** Attach wire_ids from content.ts's real AutofillRequest onto observed DOM fields. */
+function attachWireIds(observed: ObservedField[], req: AutofillRequest | null, prefix: string): void {
+  if (!req) return;
+  const used = new Set<number>();
+  for (const wf of req.fields) {
+    const wid = prefix ? `${prefix}${wf.id}` : wf.id;
+    let matchIdx = -1;
+    if (wf.name) {
+      matchIdx = observed.findIndex((o, i) => !used.has(i) && o.name === wf.name);
+    }
+    if (matchIdx < 0 && wf.label) {
+      const want = normLabel(wf.label);
+      matchIdx = observed.findIndex((o, i) => !used.has(i) && normLabel(o.label) === want);
+    }
+    if (matchIdx >= 0) {
+      used.add(matchIdx);
+      observed[matchIdx]!.wire_id = wid;
     }
   }
-  return { available: true, split, private: req.private === true, pairs };
+}
+
+interface FlatNode {
+  nodeType: number;
+  nodeName: string;
+  nodeValue: string;
+  parentId?: number;
+  nodeId: number;
+  backendNodeId: number;
+  attributes?: string[];
+}
+
+function hasAttr(node: FlatNode, attr: string): boolean {
+  const attrs = node.attributes ?? [];
+  for (let i = 0; i < attrs.length; i += 2) {
+    if (attrs[i] === attr) return true;
+  }
+  return false;
+}
+
+async function findPanelButton(cdp: Cdp, session: string, label: string): Promise<FlatNode | null> {
+  const { nodes } = await cdp.send("DOM.getFlattenedDocument", { depth: -1, pierce: true }, session) as { nodes: FlatNode[] };
+  const byId = new Map(nodes.map(n => [n.nodeId, n]));
+  for (const n of nodes) {
+    if (n.nodeType !== 3 || n.nodeValue.trim() !== label) continue;
+    const btn = n.parentId !== undefined ? byId.get(n.parentId) : undefined;
+    if (!btn || btn.nodeName !== "BUTTON") continue;
+    if (hasAttr(btn, "hidden")) continue;
+    return btn;
+  }
+  return null;
+}
+
+async function panelHasText(cdp: Cdp, session: string, needle: string): Promise<boolean> {
+  const { nodes } = await cdp.send("DOM.getFlattenedDocument", { depth: -1, pierce: true }, session) as { nodes: FlatNode[] };
+  return nodes.some(n => n.nodeType === 3 && n.nodeValue.includes(needle));
+}
+
+async function clickBackendNode(cdp: Cdp, session: string, backendNodeId: number): Promise<void> {
+  await cdp.send("DOM.scrollIntoViewIfNeeded", { backendNodeId }, session).catch(() => undefined);
+  try {
+    const { model } = await cdp.send("DOM.getBoxModel", { backendNodeId }, session) as { model: { content: number[] } };
+    const q = model.content;
+    const x = (q[0]! + q[2]! + q[4]! + q[6]!) / 4;
+    const y = (q[1]! + q[3]! + q[5]! + q[7]!) / 4;
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 }, session);
+    }
+    return;
+  } catch {
+    // When the dock yields to its pill on a short fixture page, .panel .body is display:none;
+    // invoke the real button's click handler directly on its DOM node.
+    const { object } = await cdp.send("DOM.resolveNode", { backendNodeId }, session) as { object: { objectId: string } };
+    await cdp.send("Runtime.callFunctionOn", {
+      objectId: object.objectId,
+      functionDeclaration: "function() { this.click(); }",
+      returnByValue: true,
+    }, session);
+  }
 }
 
 async function main(): Promise<void> {
@@ -180,37 +347,85 @@ async function main(): Promise<void> {
   const outDir = resolve(args.out ?? "/tmp/autofill-eval-payloads");
   const fixturesDir = resolve(args.fixtures ?? join(root, "test/fixtures"));
   const personaPath = resolve(args.persona ?? join(fixturesDir, "eval-persona-bank.json"));
-  const similarReplayPath = resolve(args["similar-replay"] ?? join(fixturesDir, "eval-similar-replay.json"));
   const mode = (args.mode === "live" ? "live" : "replay") as "replay" | "live";
-  const externalSimilarUrl = args["similar-url"];
+  const similarUrl = args["similar-url"];
+  const autofillUrl = args["autofill-url"];
+  const withLive = args["with-live"] === "true" || args["with-live"] === "1";
   const chromePath = resolveChromePath(args.chrome);
+
+  if (!similarUrl || !autofillUrl) {
+    throw new Error("eval-runner.ts requires --similar-url and --autofill-url (run via: go run ./cmd/autofill-eval --run-browser --mode replay)");
+  }
 
   const manifest = JSON.parse(await readFile(join(fixturesDir, "manifest.json"), "utf8")) as FixtureManifest;
   const persona = JSON.parse(await readFile(personaPath, "utf8")) as PersonaBankFixture;
-  const similarReplay = JSON.parse(await readFile(similarReplayPath, "utf8")) as SimilarReplayFile;
 
-  // Build browser-side harness bundle into a temp directory.
-  const tmp = await mkdtemp(join(tmpdir(), "vani-eval-"));
+  const tmp = await mkdtemp(join(tmpdir(), "vani-eval-cdp-"));
   let chrome: ChildProcess | undefined;
-  let server: { port: number; stop(force?: boolean): void } | undefined;
+  const servers: Array<{ stop(force?: boolean): void }> = [];
 
   try {
-    const build = await Bun.build({
-      entrypoints: [join(root, "test/eval-page.ts")],
-      outdir: tmp,
-      naming: "eval-page.js",
+    // 1. Build real dist-chrome extension + live-bg.ts test background bridge (key & nativeMessaging stripped).
+    sh(process.execPath, ["run", join(root, "build.ts")]);
+    const ext = join(tmp, "ext");
+    await cp(join(root, "dist-chrome"), ext, { recursive: true });
+    const bg = await Bun.build({
+      entrypoints: [join(root, "test/live-bg.ts")],
+      outdir: ext,
+      naming: "background.js",
       target: "browser",
       format: "iife",
     });
-    if (!build.success) {
-      throw new Error(`eval-page.ts build failed: ${build.logs.map(String).join("\n")}`);
-    }
-    const harnessJs = await readFile(join(tmp, "eval-page.js"), "utf8");
+    if (!bg.success) throw new Error(`live-bg build failed: ${bg.logs.map(String).join("\n")}`);
+
+    const probeBuild = await Bun.build({
+      entrypoints: [join(root, "test/eval-probe.ts")],
+      outdir: tmp,
+      naming: "eval-probe.js",
+      target: "browser",
+      format: "iife",
+    });
+    if (!probeBuild.success) throw new Error(`eval-probe build failed: ${probeBuild.logs.map(String).join("\n")}`);
+    const probeJs = await readFile(join(tmp, "eval-probe.js"), "utf8");
+
+    const allHosts = new Set<string>([
+      "boards.greenhouse.io",
+      "jobs.lever.co",
+      "jobs.ashbyhq.com",
+      "careers-acme.icims.com",
+      "career4.successfactors.com",
+      "wd5.myworkdayjobs.com",
+    ]);
+    for (const entry of manifest.fixtures) allHosts.add(entry.host);
+
+    const extManifest = JSON.parse(await readFile(join(ext, "manifest.json"), "utf8")) as Json & {
+      permissions: string[];
+      host_permissions?: string[];
+      content_scripts?: Array<{ matches: string[] }>;
+    };
+    const manifestContentPatterns = extManifest.content_scripts?.[0]?.matches ?? [];
+    delete extManifest.key;
+    extManifest.name = EXT_NAME;
+    extManifest.permissions = extManifest.permissions.filter(p => p !== "nativeMessaging");
+    const extraHostPerms = [
+      "http://127.0.0.1/*",
+      "http://wd5.myworkdayjobs.com/*",
+      ...[...allHosts].map(h => `https://${h}/*`),
+    ];
+    extManifest.host_permissions = [...new Set([...(extManifest.host_permissions ?? []), ...extraHostPerms])];
+    await writeFile(join(ext, "manifest.json"), JSON.stringify(extManifest, null, 2));
+
+    // 2. Self-signed TLS cert for all ATS hosts + local HTTPS & HTTP servers.
+    const hostList = [...allHosts];
+    sh("openssl", [
+      "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+      "-subj", "/CN=boards.greenhouse.io",
+      "-addext", `subjectAltName=${hostList.map(h => `DNS:${h}`).join(",")}`,
+      "-keyout", join(tmp, "key.pem"), "-out", join(tmp, "cert.pem"),
+    ]);
 
     const fixturesByRoute = new Map<string, { html: string; host: string; file: string }>();
-    const hosts = new Set<string>();
     for (const entry of manifest.fixtures) {
-      hosts.add(entry.host);
       const stepEntries = entry.steps && entry.steps.length > 0
         ? entry.steps
         : [{ step: 1, name: "Application", file: entry.file }];
@@ -223,176 +438,484 @@ async function main(): Promise<void> {
       }
     }
 
-    const served = Bun.serve({
+    const livePortalFixtures: Record<string, string> = {
+      "jobs.lever.co": await readFile(join(root, "test/fixtures/lever-acme-2026-12.html"), "utf8"),
+      "jobs.ashbyhq.com": await readFile(join(root, "test/fixtures/ashby-acme-2026-12.html"), "utf8"),
+      "careers-acme.icims.com": await readFile(join(root, "test/fixtures/icims-acme-2026-12.html"), "utf8"),
+      "career4.successfactors.com": await readFile(join(root, "test/fixtures/successfactors-acme-2026-12.html"), "utf8"),
+    };
+
+    const injectEvalScripts = (html: string): string => {
+      const tags = `<script src="/__eval-widgets.js"></script><script src="/__eval-probe.js"></script>`;
+      return html.includes("</body>") ? html.replace("</body>", `${tags}</body>`) : `${html}\n${tags}`;
+    };
+
+    const gh = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      async fetch(req) {
+      tls: { cert: Bun.file(join(tmp, "cert.pem")), key: Bun.file(join(tmp, "key.pem")) },
+      fetch(req) {
         const url = new URL(req.url);
-        if (url.pathname === "/__eval-page.js") {
-          return new Response(harnessJs, { headers: { "content-type": "application/javascript; charset=utf-8" } });
+        if (url.pathname === "/__eval-probe.js") {
+          return new Response(probeJs, { headers: { "content-type": "application/javascript; charset=utf-8" } });
         }
-        if (url.pathname === "/__similar" && req.method === "POST") {
-          const body = await req.json() as Record<string, unknown>;
-          if (mode === "live" && externalSimilarUrl) {
-            const upstream = await fetch(externalSimilarUrl, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify(body),
-            });
-            return new Response(await upstream.text(), {
-              status: upstream.status,
-              headers: { "content-type": "application/json" },
-            });
-          }
-          return Response.json(answerSimilarReplay(similarReplay, body));
+        if (url.pathname === "/__eval-widgets.js") {
+          return new Response(WIDGET_SHIM_JS, { headers: { "content-type": "application/javascript; charset=utf-8" } });
         }
-        const mStep = /^\/portal\/([a-z0-9_-]+)\/step\/(\d+)$/.exec(url.pathname);
-        const mSingle = /^\/portal\/([a-z0-9_-]+)$/.exec(url.pathname);
+        const mStep = /^\/eval\/([a-z0-9_-]+)\/step\/(\d+)$/.exec(url.pathname);
+        const mSingle = /^\/eval\/([a-z0-9_-]+)$/.exec(url.pathname);
         const routeKey = mStep ? `${mStep[1]!}/step/${mStep[2]!}` : mSingle ? mSingle[1]! : null;
         if (routeKey) {
           const item = fixturesByRoute.get(routeKey);
           if (!item) return new Response("not found", { status: 404 });
-          // Inject harness script into the served response only; committed fixtures stay script-free.
-          const injected = item.html.includes("</body>")
-            ? item.html.replace("</body>", `<script src="/__eval-page.js"></script></body>`)
-            : `${item.html}\n<script src="/__eval-page.js"></script>`;
-          return new Response(injected, { headers: { "content-type": "text/html; charset=utf-8" } });
+          return new Response(injectEvalScripts(item.html), { headers: { "content-type": "text/html; charset=utf-8" } });
         }
-        return new Response("not found", { status: 404 });
+        const host = (req.headers.get("host") ?? "").split(":")[0]!.toLowerCase();
+        const body = livePortalFixtures[host] ?? FORM;
+        return new Response(body, { headers: { "content-type": "text/html; charset=utf-8" } });
       },
     });
-    server = { port: served.port ?? 0, stop: served.stop.bind(served) };
+    servers.push(gh);
 
+    const frameUrl = `https://boards.greenhouse.io:${gh.port}/embed/job_app?for=acme&token=1`;
+    const icimsFrameUrl = `https://careers-acme.icims.com:${gh.port}/jobs/1234/candidate`;
+    const sfFrameUrl = `https://career4.successfactors.com:${gh.port}/career?career_ns=job_application&career_job_req_id=9001`;
+    const site = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        const path = decodeURIComponent(url.pathname);
+        if (path === "/__eval-probe.js") {
+          return new Response(probeJs, { headers: { "content-type": "application/javascript; charset=utf-8" } });
+        }
+        if (path === "/company.html") {
+          return new Response(`<!doctype html><title>Acme careers</title><h1>Acme careers</h1><iframe src="${frameUrl}" width="800" height="600"></iframe>`, { headers: { "content-type": "text/html" } });
+        }
+        if (path === "/icims-host.html") {
+          return new Response(`<!doctype html><title>Acme careers (iCIMS)</title><h1>Acme careers</h1><iframe id="icims_content_iframe" src="${icimsFrameUrl}" width="900" height="700"></iframe>`, { headers: { "content-type": "text/html" } });
+        }
+        if (path === "/sf-host.html") {
+          return new Response(`<!doctype html><title>Acme careers (SuccessFactors)</title><h1>Acme careers</h1><iframe id="sf_content_iframe" src="${sfFrameUrl}" width="900" height="700"></iframe>`, { headers: { "content-type": "text/html" } });
+        }
+        const mEmbedStep = /^\/embed\/([a-z0-9_-]+)\/step\/(\d+)$/.exec(path);
+        const mEmbedSingle = /^\/embed\/([a-z0-9_-]+)$/.exec(path);
+        const embedKey = mEmbedStep ? `${mEmbedStep[1]!}/step/${mEmbedStep[2]!}` : mEmbedSingle ? mEmbedSingle[1]! : null;
+        if (embedKey) {
+          const item = fixturesByRoute.get(embedKey);
+          if (!item) return new Response("not found", { status: 404 });
+          const iframeSrc = mEmbedStep
+            ? `https://${item.host}:${gh.port}/eval/${mEmbedStep[1]!}/step/${mEmbedStep[2]!}`
+            : `https://${item.host}:${gh.port}/eval/${mEmbedSingle![1]!}`;
+          return new Response(
+            `<!doctype html><title>Acme Careers (${embedKey})</title><h1>Acme Careers</h1><iframe id="ats-embed-frame" src="${iframeSrc}" width="1100" height="900"></iframe><script src="/__eval-probe.js"></script>`,
+            { headers: { "content-type": "text/html; charset=utf-8" } },
+          );
+        }
+        const file = normalize(join(root, path));
+        if (!file.startsWith(root + "/")) return new Response("forbidden", { status: 403 });
+        const f = Bun.file(file);
+        return (await f.exists()) ? new Response(f) : new Response("not found", { status: 404 });
+      },
+    });
+    servers.push(site);
+
+    // 3. Launch Chromium once with --remote-debugging-pipe, --enable-unsafe-extension-debugging,
+    //    --site-per-process, and --host-resolver-rules strictly on 127.0.0.1.
+    const hostResolverRules = hostList.map(h => `MAP ${h} 127.0.0.1`).join(", ");
+    const linuxFlags = process.platform === "linux"
+      ? ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+      : [];
     chrome = spawn(chromePath, [
       "--headless=new",
-      "--no-sandbox",
-      "--disable-gpu",
-      "--disable-dev-shm-usage",
-      `--user-data-dir=${join(tmp, "profile")}`,
       "--remote-debugging-pipe",
+      "--enable-unsafe-extension-debugging",
+      ...linuxFlags,
+      `--user-data-dir=${join(tmp, "profile")}`,
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-sync",
+      "--site-per-process",
+      "--ignore-certificate-errors",
+      `--host-resolver-rules=${hostResolverRules}`,
       "about:blank",
     ], { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
-
+    let stderr = "";
+    chrome.stderr!.on("data", (d: Buffer) => { stderr = (stderr + d.toString()).slice(-4000); });
     const cdp = new Cdp(chrome.stdio[3] as Writable, chrome.stdio[4] as Readable);
-    const { targetInfos } = await cdp.send("Target.getTargets") as { targetInfos: Array<{ targetId: string; type: string }> };
-    let pageTarget = targetInfos.find(t => t.type === "page");
-    if (!pageTarget) {
-      const created = await cdp.send("Target.createTarget", { url: "about:blank" }) as { targetId: string };
-      pageTarget = { targetId: created.targetId, type: "page" };
-    }
-    const { sessionId: pg } = await cdp.send("Target.attachToTarget", { targetId: pageTarget.targetId, flatten: true }) as { sessionId: string };
-    await cdp.send("Page.enable", {}, pg);
-    await cdp.send("Runtime.enable", {}, pg);
+    const version = await cdp.send("Browser.getVersion").catch(e => {
+      throw new Error(`Chrome did not answer on the pipe: ${e}\n${stderr}`);
+    });
+    console.log(`Chrome ${String(version.product)}, pid ${chrome.pid}`);
+    await cdp.send("Target.setDiscoverTargets", { discover: true });
 
+    const { id: extId } = await cdp.send("Extensions.loadUnpacked", { path: ext }) as { id: string };
+    const attachWorker = async (): Promise<{ targetId: string; session: string }> => {
+      const t = await until(async () => {
+        const { targetInfos } = await cdp.send("Target.getTargets") as { targetInfos: Array<{ targetId: string; type: string; url: string }> };
+        return targetInfos.find(i => i.type === "service_worker" && i.url.startsWith(`chrome-extension://${extId}/`));
+      }, STEP_MS, "extension service worker");
+      const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: t.targetId, flatten: true }) as { sessionId: string };
+      await until(() => cdp.eval<boolean>(sessionId, "typeof vaniLive === 'object'"), STEP_MS, "vaniLive on the worker");
+      return { targetId: t.targetId, session: sessionId };
+    };
+    let worker = await attachWorker();
+    let sw = worker.session;
+
+    const { targetInfos } = await cdp.send("Target.getTargets") as { targetInfos: Array<{ targetId: string; type: string }> };
+    const pageTarget = targetInfos.find(t => t.type === "page")!;
+    const { sessionId: pg } = await cdp.send("Target.attachToTarget", { targetId: pageTarget.targetId, flatten: true }) as { sessionId: string };
+    await cdp.send("Runtime.enable", {}, pg);
+    await cdp.send("DOM.enable", {}, pg);
+    await cdp.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, pg);
+    await cdp.send("Page.enable", {}, pg);
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 1000, deviceScaleFactor: 1, mobile: false }, pg);
+
+    // 4. Optionally run the full live.ts functional check suite in the same Chromium session.
+    if (withLive) {
+      await cdp.send("Emulation.clearDeviceMetricsOverride", {}, pg);
+      const liveRes = await runLiveSuite({
+        cdp,
+        extId,
+        worker,
+        attachWorker,
+        pg,
+        ghPort: gh.port ?? 0,
+        sitePort: site.port ?? 0,
+        tmp,
+      });
+      worker = liveRes.worker;
+      sw = liveRes.sw;
+      if (liveRes.failed > 0) {
+        throw new Error(`live.ts functional browser gate failed (${liveRes.failed} failure(s))`);
+      }
+      await cdp.eval(sw, `(async () => {
+        await chrome.storage.local.clear();
+        Object.assign(vaniLive.similar, { enabled: false, delayMs: 0, pair: null, url: null, calls: [], refused: [] });
+        vaniLive.autofill.enabled = false;
+        vaniLive.autofill.reset();
+        await vaniLive.clearSimilarCache();
+        return true;
+      })()`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 1000, deviceScaleFactor: 1, mobile: false }, pg);
+    }
+
+    // Helper: check if manifest content_scripts automatically injects into https://<host>/*.
+    const hostHasManifestScript = (host: string): boolean => {
+      return manifestContentPatterns.some(pat => {
+        const m = /^https:\/\/([^/]+)\/\*$/.exec(pat);
+        if (!m) return false;
+        const pHost = m[1]!;
+        if (pHost.startsWith("*.")) return host.endsWith(pHost.slice(1)) || host === pHost.slice(2);
+        return host === pHost;
+      });
+    };
+
+    const navigateAndBoot = async (
+      portal: string,
+      host: string,
+      step: number,
+      isMultiStep: boolean,
+    ): Promise<{ targetSession: string; frameSessions: string[]; isIframe: boolean; expectedUrl: string }> => {
+      const isIframe = CROSS_ORIGIN_IFRAME_PORTALS.has(portal);
+      const seenIframesBefore = cdp.seen(m => m.method === "Target.attachedToTarget" && m.sessionId === pg &&
+        ((m.params as Json).targetInfo as Json).type === "iframe").length;
+
+      const navUrl = isIframe
+        ? (isMultiStep
+          ? `http://127.0.0.1:${site.port}/embed/${portal}/step/${step}`
+          : `http://127.0.0.1:${site.port}/embed/${portal}`)
+        : (isMultiStep
+          ? `https://${host}:${gh.port}/eval/${portal}/step/${step}`
+          : `https://${host}:${gh.port}/eval/${portal}`);
+
+      await cdp.send("Page.navigate", { url: navUrl }, pg);
+
+      if (isIframe) {
+        const attached = await until(async () => {
+          const evs = cdp.seen(m => m.method === "Target.attachedToTarget" && m.sessionId === pg &&
+            ((m.params as Json).targetInfo as Json).type === "iframe");
+          return evs.length > seenIframesBefore ? evs[evs.length - 1] : null;
+        }, STEP_MS, `${portal} step ${step} cross-origin iframe attached`);
+        const fr = (attached.params as Json).sessionId as string;
+        await cdp.send("Runtime.enable", {}, fr);
+        await cdp.send("DOM.enable", {}, fr);
+        await until(() => cdp.eval<boolean>(pg, `document.readyState === "complete" && typeof window.__vaniEvalProbe === "function"`), STEP_MS, `${portal} host page ready`);
+        await until(() => cdp.eval<boolean>(fr, `document.readyState === "complete" && typeof window.__vaniEvalProbe === "function"`), STEP_MS, `${portal} iframe ready`);
+        await until(async () => {
+          const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
+          const answered = (scan.answered as Array<{ frameId: number; reply?: { fields?: number } }>) ?? [];
+          return answered.some(a => a.frameId !== 0 && (a.reply?.fields ?? 0) > 0) && scan;
+        }, STEP_MS, `${portal} cross-origin iframe content script registered`);
+        return { targetSession: fr, frameSessions: [pg, fr], isIframe: true, expectedUrl: navUrl };
+      }
+
+      await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(navUrl)} && document.readyState === "complete" && typeof window.__vaniEvalProbe === "function"`), STEP_MS, `${portal} step ${step} page ready`);
+      if (!hostHasManifestScript(host)) {
+        await cdp.eval(sw, `(async () => {
+          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js"] });
+          return true;
+        })()`);
+      }
+      await until(async () => {
+        const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
+        const answered = (scan.answered as Array<{ reply?: { fields?: number } }>) ?? [];
+        return answered.some(a => (a.reply?.fields ?? 0) > 0) && scan;
+      }, STEP_MS, `${portal} step ${step} content script scan`);
+      return { targetSession: pg, frameSessions: [pg], isIframe: false, expectedUrl: navUrl };
+    };
+
+    const probeAllFrames = async (
+      frameSessions: string[],
+      step?: number,
+      stepName?: string,
+    ): Promise<{ observed: ObservedField[]; submitAttempted: boolean; audit: AuditSummary }> => {
+      const observed: ObservedField[] = [];
+      let submitAttempted = false;
+      const audit: AuditSummary = { total_fields: 0, missed_count: 0, file_missing: false, is_ready_to_submit: true };
+      for (const s of frameSessions) {
+        const res = await cdp.eval<FrameProbeResult>(s, `window.__vaniEvalProbe()`);
+        submitAttempted = submitAttempted || res.submit_attempted;
+        audit.total_fields += res.audit.total_fields;
+        audit.missed_count += res.audit.missed_count;
+        audit.file_missing = audit.file_missing || res.audit.file_missing;
+        audit.is_ready_to_submit = audit.is_ready_to_submit && res.audit.is_ready_to_submit;
+        for (const f of res.fields) {
+          observed.push({
+            ...f,
+            index: observed.length,
+            ...(step !== undefined ? { step } : {}),
+            ...(stepName ? { step_name: stepName } : {}),
+          });
+        }
+      }
+      return { observed, submitAttempted, audit };
+    };
+
+    const runReviewAndApply = async (
+      targetSession: string,
+      portal: string,
+      step: number,
+      isMultiStep: boolean,
+      fieldCount: number,
+      stepBank: Bank,
+    ): Promise<{ request: AutofillRequest | null; requestError?: string }> => {
+      // Production content.ts intentionally omits the floating panel when a frame has fewer
+      // than MIN_FORM_FIELDS (3) fields and is not a job posting. For such 1-2 field steps,
+      // build the read-only wire request directly via production buildAutofillRequest.
+      if (fieldCount < 3) {
+        const panelBtn = await findPanelButton(cdp, targetSession, "Review");
+        if (!panelBtn) {
+          const built = await cdp.eval<{ ok: boolean; request?: AutofillRequest; error?: string }>(
+            targetSession,
+            `globalThis.__vaniEvalBuildRequest(${JSON.stringify(stepBank)})`,
+          );
+          return built.ok && built.request
+            ? { request: built.request }
+            : { request: null, requestError: built.error ?? "Review built no request for this page" };
+        }
+      }
+
+      const stepAutofillUrl = `${autofillUrl}?portal=${encodeURIComponent(portal)}${isMultiStep ? `&step=${step}` : ""}`;
+      await cdp.eval(sw, `(() => {
+        vaniLive.autofill.reset();
+        vaniLive.autofill.enabled = true;
+        vaniLive.autofill.url = ${JSON.stringify(stepAutofillUrl)};
+        return true;
+      })()`);
+
+      // Click the real "Review" button in the panel's closed shadow root via CDP trusted mouse event.
+      const reviewBtn = await until(async () => {
+        const btn = await findPanelButton(cdp, targetSession, "Review");
+        if (btn && !hasAttr(btn, "disabled")) return btn;
+        // If panel is minimized to its pill, click the pill to expand it.
+        const pill = await findPanelButton(cdp, targetSession, "Vani");
+        if (pill) await clickBackendNode(cdp, targetSession, pill.backendNodeId).catch(() => undefined);
+        return null;
+      }, STEP_MS, `${portal} step ${step} Review button`);
+      await clickBackendNode(cdp, targetSession, reviewBtn.backendNodeId);
+
+      // Wait for Review's jobStart/jobPoll to complete and showReview() to render the preview.
+      await until(async () => {
+        const calls = await cdp.eval<number>(sw, `vaniLive.autofill.calls`);
+        if (calls >= 1 && await panelHasText(cdp, targetSession, "reviewed ")) return true;
+        if (await panelHasText(cdp, targetSession, "Review:")) return true;
+        return false;
+      }, STEP_MS, `${portal} step ${step} Review preview`);
+
+      const capturedReq = await cdp.eval<AutofillRequest | null>(sw, `vaniLive.autofill.lastRequest ?? null`);
+
+      // If "Apply all changes" is visible, click it via trusted mouse event so content.ts runs applyProposal().
+      const applyAllBtn = await findPanelButton(cdp, targetSession, "Apply all changes");
+      if (applyAllBtn && !hasAttr(applyAllBtn, "disabled")) {
+        await clickBackendNode(cdp, targetSession, applyAllBtn.backendNodeId);
+        await until(
+          () => panelHasText(cdp, targetSession, "Applied "),
+          STEP_MS,
+          `${portal} step ${step} Apply all changes finished`,
+        );
+        await Bun.sleep(150);
+      }
+
+      await cdp.eval(sw, `(() => { vaniLive.autofill.enabled = false; return true; })()`);
+      if (!capturedReq) {
+        return { request: null, requestError: "Review built no request for this page" };
+      }
+      return { request: capturedReq };
+    };
+
+    // 5. Evaluate every portal in manifest.json across Stage 1, Stage 2, and Stage 3.
     await mkdir(outDir, { recursive: true });
     const exportedFiles: Array<{ portal: string; payload_file: string; labels_file: string }> = [];
+    const basePersonaBank = buildBankFromPersona(persona);
 
     for (const entry of manifest.fixtures) {
-      const job = {
-        company: entry.portal === "greenhouse" ? "Anthropic" : "Acme",
-        title: "Software Engineer",
-        description: "Build reliable systems.",
-      };
       const isMultiStep = Array.isArray(entry.steps) && entry.steps.length > 1;
       const stepDefs = isMultiStep
         ? entry.steps!
         : [{ step: 1, name: "Application", file: entry.file }];
 
-      const runStage = async (
-        stage: "deterministic" | "embedding",
-      ): Promise<{ combined: EvalStageOutput; perStep: EvalStageOutput[] }> => {
-        let carriedBank: EvalStageOutput["bank_state"] | undefined;
-        const perStep: EvalStageOutput[] = [];
-        const allObserved: EvalStageOutput["observed"] = [];
-        const mergedLocalBank: Record<string, string[]> = {};
-        let submitAttempted = false;
-        let mergedRequest: EvalStageOutput["request"] = null;
-        let requestError: string | undefined;
-        const seenBankKeys = new Set<string>();
+      // Stage 1: Deterministic fill (similar disabled).
+      let detBank: Bank = structuredClone(basePersonaBank);
+      const detAllObserved: ObservedField[] = [];
+      const detPerStepCounts: number[] = [];
+      let detSubmit = false;
+      const detAudit: AuditSummary = { total_fields: 0, missed_count: 0, file_missing: false, is_ready_to_submit: true };
+      let portalFrameCount = 1;
+      let portalIsIframe = false;
 
-        for (const st of stepDefs) {
-          const stepUrl = isMultiStep
-            ? `http://127.0.0.1:${server!.port}/portal/${entry.portal}/step/${st.step}`
-            : `http://127.0.0.1:${server!.port}/portal/${entry.portal}`;
-          await cdp.send("Page.navigate", { url: stepUrl }, pg);
-          await until(
-            () => cdp.eval<boolean>(pg, `document.readyState === "complete" && typeof window.__vaniEvalRun === "function"`),
-            STEP_MS,
-            `${entry.portal} step ${st.step} (${stage}) page ready`,
-          );
-          const evalOpts = {
-            host: entry.host,
-            href: isMultiStep ? `https://${entry.host}/apply/step-${st.step}` : `https://${entry.host}/apply`,
-            job,
-            stage,
-            ...(stage === "embedding" ? { similarUrl: "/__similar" } : {}),
-            ...(isMultiStep ? { step: st.step, stepName: st.name, wirePrefix: `s${st.step}_` } : {}),
-            ...(carriedBank ? { initialBank: carriedBank } : {}),
-          };
-          const out = await cdp.eval<EvalStageOutput>(
-            pg,
-            `window.__vaniEvalRun(${JSON.stringify(persona)}, ${JSON.stringify(evalOpts)})`,
-          );
-          perStep.push(out);
-          carriedBank = out.bank_state;
-          submitAttempted = submitAttempted || out.submit_attempted;
+      for (const st of stepDefs) {
+        await cdp.eval(sw, `(async () => {
+          await chrome.storage.local.set({ vaniBank: ${JSON.stringify(detBank)}, vaniBankMerged: "" });
+          Object.assign(vaniLive.similar, { enabled: false, delayMs: 0, pair: null, url: null, calls: [], refused: [] });
+          vaniLive.autofill.enabled = false;
+          await vaniLive.clearSimilarCache();
+          return true;
+        })()`);
+        const nav = await navigateAndBoot(entry.portal, entry.host, st.step, isMultiStep);
+        portalFrameCount = nav.frameSessions.length;
+        portalIsIframe = nav.isIframe;
+        await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`);
+        await Bun.sleep(150);
+        const probed = await probeAllFrames(nav.frameSessions, isMultiStep ? st.step : undefined, isMultiStep ? st.name : undefined);
+        detSubmit = detSubmit || probed.submitAttempted;
+        detPerStepCounts.push(probed.observed.filter(f => f.filled).length);
+        detAudit.total_fields += probed.audit.total_fields;
+        detAudit.missed_count += probed.audit.missed_count;
+        detAudit.file_missing = detAudit.file_missing || probed.audit.file_missing;
+        detAudit.is_ready_to_submit = detAudit.is_ready_to_submit && probed.audit.is_ready_to_submit;
+        for (const obs of probed.observed) {
+          detAllObserved.push({ ...obs, index: detAllObserved.length });
+        }
+        if (isMultiStep) {
+          await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "capture" })`);
+          const stored = await cdp.eval<{ vaniBank?: Bank }>(sw, `chrome.storage.local.get("vaniBank")`);
+          if (stored.vaniBank) detBank = stored.vaniBank;
+        }
+      }
 
-          for (const obs of out.observed) {
-            allObserved.push({ ...obs, index: allObserved.length });
+      // Stage 2 (Embedding fill) + Stage 3 (Real Review + applyProposal) per step.
+      let embBank: Bank = structuredClone(basePersonaBank);
+      const embAllObserved: ObservedField[] = [];
+      const rewAllObserved: ObservedField[] = [];
+      const embPerStepCounts: number[] = [];
+      const rewPerStepCounts: number[] = [];
+      const stepFieldCounts: number[] = [];
+      const stepReqErrors: Array<string | undefined> = [];
+      let embSubmit = false;
+      let rewSubmit = false;
+      const embAudit: AuditSummary = { total_fields: 0, missed_count: 0, file_missing: false, is_ready_to_submit: true };
+      const rewAudit: AuditSummary = { total_fields: 0, missed_count: 0, file_missing: false, is_ready_to_submit: true };
+      let mergedRequest: AutofillRequest | null = null;
+      let requestError: string | undefined;
+      const seenBankKeys = new Set<string>();
+
+      for (const st of stepDefs) {
+        const prefix = isMultiStep ? `s${st.step}_` : "";
+        await cdp.eval(sw, `(async () => {
+          await chrome.storage.local.set({ vaniBank: ${JSON.stringify(embBank)}, vaniBankMerged: "" });
+          Object.assign(vaniLive.similar, { enabled: true, delayMs: 0, pair: null, url: ${JSON.stringify(similarUrl)}, calls: [], refused: [] });
+          vaniLive.autofill.enabled = false;
+          await vaniLive.clearSimilarCache();
+          return true;
+        })()`);
+        const nav = await navigateAndBoot(entry.portal, entry.host, st.step, isMultiStep);
+        await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`);
+        await Bun.sleep(150);
+
+        const embProbed = await probeAllFrames(nav.frameSessions, isMultiStep ? st.step : undefined, isMultiStep ? st.name : undefined);
+        embSubmit = embSubmit || embProbed.submitAttempted;
+        stepFieldCounts.push(embProbed.observed.length);
+        embPerStepCounts.push(embProbed.observed.filter(f => f.filled).length);
+        embAudit.total_fields += embProbed.audit.total_fields;
+        embAudit.missed_count += embProbed.audit.missed_count;
+        embAudit.file_missing = embAudit.file_missing || embProbed.audit.file_missing;
+        embAudit.is_ready_to_submit = embAudit.is_ready_to_submit && embProbed.audit.is_ready_to_submit;
+
+        // Stage 3: Trigger real Review + applyProposal() on the SAME loaded page!
+        const rev = await runReviewAndApply(nav.targetSession, entry.portal, st.step, isMultiStep, embProbed.observed.length, embBank);
+        stepReqErrors.push(rev.requestError);
+        const rewProbed = await probeAllFrames(nav.frameSessions, isMultiStep ? st.step : undefined, isMultiStep ? st.name : undefined);
+        rewSubmit = rewSubmit || rewProbed.submitAttempted;
+        rewPerStepCounts.push(rewProbed.observed.filter(f => f.filled).length);
+        rewAudit.total_fields += rewProbed.audit.total_fields;
+        rewAudit.missed_count += rewProbed.audit.missed_count;
+        rewAudit.file_missing = rewAudit.file_missing || rewProbed.audit.file_missing;
+        rewAudit.is_ready_to_submit = rewAudit.is_ready_to_submit && rewProbed.audit.is_ready_to_submit;
+
+        attachWireIds(embProbed.observed, rev.request, prefix);
+        attachWireIds(rewProbed.observed, rev.request, prefix);
+
+        for (const obs of embProbed.observed) embAllObserved.push({ ...obs, index: embAllObserved.length });
+        for (const obs of rewProbed.observed) rewAllObserved.push({ ...obs, index: rewAllObserved.length });
+
+        if (rev.request) {
+          const prefixedFields = rev.request.fields.map(f => ({
+            ...f,
+            id: prefix ? `${prefix}${f.id}` : f.id,
+          }));
+          if (!mergedRequest) {
+            mergedRequest = {
+              ...rev.request,
+              fields: prefixedFields,
+              bank: [],
+            };
+          } else {
+            mergedRequest.fields.push(...prefixedFields);
           }
-          for (const [k, v] of Object.entries(out.local_bank ?? {})) {
-            mergedLocalBank[k] = v;
-          }
-          if (out.request) {
-            if (!mergedRequest) {
-              mergedRequest = {
-                ...out.request,
-                fields: [...out.request.fields],
-                bank: [],
-              };
-            } else {
-              mergedRequest.fields.push(...out.request.fields);
+          for (const b of rev.request.bank) {
+            if (!seenBankKeys.has(b.key)) {
+              seenBankKeys.add(b.key);
+              mergedRequest.bank.push(b);
             }
-            for (const b of out.request.bank) {
-              if (!seenBankKeys.has(b.key)) {
-                seenBankKeys.add(b.key);
-                mergedRequest.bank.push(b);
-              }
-            }
-          } else if (out.request_error && !requestError) {
-            requestError = out.request_error;
           }
+        } else if (rev.requestError && !requestError) {
+          requestError = rev.requestError;
         }
 
-        const combined: EvalStageOutput = {
-          stage,
-          submit_attempted: submitAttempted,
-          observed: allObserved,
-          request: mergedRequest,
-          ...(requestError && !mergedRequest ? { request_error: requestError } : {}),
-          local_bank: mergedLocalBank,
-        };
-        return { combined, perStep };
-      };
+        if (isMultiStep) {
+          await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "capture" })`);
+          const stored = await cdp.eval<{ vaniBank?: Bank }>(sw, `chrome.storage.local.get("vaniBank")`);
+          if (stored.vaniBank) embBank = stored.vaniBank;
+        }
+      }
 
-      const detRun = await runStage("deterministic");
-      const embRun = await runStage("embedding");
-      const deterministic = detRun.combined;
-      const embedding = embRun.combined;
-
-      if (deterministic.submit_attempted || embedding.submit_attempted) {
+      if (detSubmit || embSubmit || rewSubmit) {
         throw new Error(`${entry.portal}: no-auto-submit invariant violated`);
       }
 
+      const localBankMap = bankToLocalMap(embBank);
       const stepSummaries: PortalStepSummary[] | undefined = isMultiStep
         ? stepDefs.map((st, idx) => ({
             step: st.step,
             name: st.name,
             fixture: st.file,
-            fields: detRun.perStep[idx]!.observed.length,
-            deterministic_filled: detRun.perStep[idx]!.observed.filter(f => f.filled).length,
-            embedding_filled: embRun.perStep[idx]!.observed.filter(f => f.filled).length,
-            ...(embRun.perStep[idx]!.request_error ? { request_error: embRun.perStep[idx]!.request_error } : {}),
+            fields: stepFieldCounts[idx] ?? 0,
+            deterministic_filled: detPerStepCounts[idx] ?? 0,
+            embedding_filled: embPerStepCounts[idx] ?? 0,
+            rework_filled: rewPerStepCounts[idx] ?? 0,
+            ...(stepReqErrors[idx] ? { request_error: stepReqErrors[idx] } : {}),
           }))
         : undefined;
 
@@ -403,16 +926,42 @@ async function main(): Promise<void> {
         host: entry.host,
         url: `https://${entry.host}/apply`,
         mode,
+        cross_origin_iframe: portalIsIframe,
+        frame_count: portalFrameCount,
         ...(stepSummaries ? { steps: stepSummaries } : {}),
-        deterministic,
-        embedding,
+        deterministic: {
+          stage: "deterministic",
+          submit_attempted: detSubmit,
+          observed: detAllObserved,
+          request: null,
+          audit: detAudit,
+          local_bank: bankToLocalMap(detBank),
+        },
+        embedding: {
+          stage: "embedding",
+          submit_attempted: embSubmit,
+          observed: embAllObserved,
+          request: mergedRequest,
+          ...(requestError && !mergedRequest ? { request_error: requestError } : {}),
+          audit: embAudit,
+          local_bank: localBankMap,
+        },
+        rework: {
+          stage: "rework",
+          submit_attempted: rewSubmit,
+          observed: rewAllObserved,
+          request: null,
+          audit: rewAudit,
+          local_bank: localBankMap,
+        },
       };
+
       const payloadFile = `${entry.portal}.payload.json`;
       await writeFile(join(outDir, payloadFile), JSON.stringify(payload, null, 2) + "\n", "utf8");
       const labelsFile = entry.file.replace(/\.html$/i, ".labels.json");
       exportedFiles.push({ portal: entry.portal, payload_file: payloadFile, labels_file: labelsFile });
       console.log(
-        `exported ${entry.portal.padEnd(15)} steps=${stepDefs.length} fields=${deterministic.observed.length} det_filled=${deterministic.observed.filter(f => f.filled).length} emb_filled=${embedding.observed.filter(f => f.filled).length} wire_fields=${embedding.request?.fields.length ?? 0}`,
+        `exported ${entry.portal.padEnd(15)} iframe=${String(portalIsIframe).padEnd(5)} steps=${stepDefs.length} fields=${detAllObserved.length} det=${detAllObserved.filter(f => f.filled).length} emb=${embAllObserved.filter(f => f.filled).length} rew=${rewAllObserved.filter(f => f.filled).length} wire=${mergedRequest?.fields.length ?? 0}`,
       );
     }
 
@@ -423,8 +972,11 @@ async function main(): Promise<void> {
     );
     console.log(`wrote ${exportedFiles.length} portal payloads to ${outDir}`);
   } finally {
-    server?.stop(true);
-    chrome?.kill("SIGKILL");
+    if (chrome?.pid !== undefined && chrome.exitCode === null) {
+      chrome.kill("SIGTERM");
+      await bounded(new Promise(r => chrome!.once("exit", r)), 5000, "Chrome exit").catch(() => chrome!.kill("SIGKILL"));
+    }
+    for (const s of servers) s.stop(true);
     await rm(tmp, { recursive: true, force: true }).catch(() => {});
   }
 }

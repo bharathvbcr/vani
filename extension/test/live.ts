@@ -51,21 +51,14 @@ function resolveChromePath(argv: string[]): string {
 }
 
 const root = normalize(join(import.meta.dir, ".."));
-const argv = process.argv.slice(2);
-const chromePath = resolveChromePath(argv);
 const STEP_MS = 15_000;
-const EXT_NAME = "Vani Apply (live check)";
+export const EXT_NAME = "Vani Apply (live check)";
 const VALUES = { fn: "Test", ln: "Applicant", em: "applicant@example.invalid", ph: "555-0100" };
 
-type Json = Record<string, unknown>;
+export type Json = Record<string, unknown>;
 interface Check { name: string; ok: boolean; detail: string }
-const checks: Check[] = [];
-function check(name: string, ok: boolean, detail: unknown): void {
-  checks.push({ name, ok, detail: typeof detail === "string" ? detail : JSON.stringify(detail) });
-  console.log(`${ok ? "ok  " : "FAIL"} ${name}: ${ok ? checks.at(-1)!.detail.slice(0, 600) : checks.at(-1)!.detail}`);
-}
 
-async function bounded<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+export async function bounded<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([p, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what}: timed out after ${ms} ms`)), ms); })]);
@@ -74,7 +67,7 @@ async function bounded<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   }
 }
 
-async function until<T>(fn: () => Promise<T | undefined | null | false>, ms: number, what: string): Promise<T> {
+export async function until<T>(fn: () => Promise<T | undefined | null | false>, ms: number, what: string): Promise<T> {
   const end = Date.now() + ms;
   for (;;) {
     const v = await fn().catch(() => undefined);
@@ -85,7 +78,7 @@ async function until<T>(fn: () => Promise<T | undefined | null | false>, ms: num
 }
 
 /** The DevTools protocol over --remote-debugging-pipe: NUL-separated JSON, fd 3 in, fd 4 out. */
-class Cdp {
+export class Cdp {
   private next = 0;
   private readonly pending = new Map<number, { resolve: (v: Json) => void; reject: (e: Error) => void }>();
   private readonly events: Json[] = [];
@@ -128,12 +121,12 @@ class Cdp {
   }
 }
 
-function sh(cmd: string, args: string[]): void {
+export function sh(cmd: string, args: string[]): void {
   const r = spawnSync(cmd, args, { stdio: ["ignore", "ignore", "pipe"] });
   if (r.status !== 0) throw new Error(`${cmd} failed: ${r.stderr?.toString().slice(0, 500)}`);
 }
 
-const FORM = `<!doctype html><title>Apply</title><form id="app" action="#">
+export const FORM = `<!doctype html><title>Apply</title><form id="app" action="#">
 <label for="fn">First Name</label><input id="fn" name="first_name">
 <label for="ln">Last Name</label><input id="ln" name="last_name">
 <label for="em">Email</label><input id="em" name="email" type="email">
@@ -154,122 +147,37 @@ const setValues = (v: Record<string, string>) => `(() => {
 const readValues = `({ fn: fn.value, ln: ln.value, em: em.value, ph: ph.value, why: why.value })`;
 const EMPTY = { fn: "", ln: "", em: "", ph: "" };
 
-async function main(): Promise<void> {
-  const tmp = await mkdtemp(join(tmpdir(), "vani-live-"));
-  let chrome: ChildProcess | undefined;
-  const servers: Array<{ stop(force?: boolean): void }> = [];
+export interface LiveSuiteContext {
+  cdp: Cdp;
+  extId: string;
+  worker: { targetId: string; session: string };
+  attachWorker: () => Promise<{ targetId: string; session: string }>;
+  pg: string;
+  ghPort: number;
+  sitePort: number;
+  tmp: string;
+}
+
+export async function runLiveSuite(ctx: LiveSuiteContext): Promise<{
+  checks: Check[];
+  failed: number;
+  worker: { targetId: string; session: string };
+  sw: string;
+}> {
+  const checks: Check[] = [];
+  const check = (name: string, ok: boolean, detail: unknown): void => {
+    checks.push({ name, ok, detail: typeof detail === "string" ? detail : JSON.stringify(detail) });
+    console.log(`${ok ? "ok  " : "FAIL"} ${name}: ${ok ? checks.at(-1)!.detail.slice(0, 600) : checks.at(-1)!.detail}`);
+  };
+  const { cdp, extId, attachWorker, pg, ghPort, sitePort, tmp } = ctx;
+  const gh = { port: ghPort };
+  const site = { port: sitePort };
+  const frameUrl = `https://boards.greenhouse.io:${gh.port}/embed/job_app?for=acme&token=1`;
+  const companyUrl = `http://127.0.0.1:${site.port}/company.html`;
+  let worker = ctx.worker;
+  let sw = worker.session;
+
   try {
-    // --- the extension under test ---
-    sh(process.execPath, ["run", join(root, "build.ts")]);
-    const ext = join(tmp, "ext");
-    await cp(join(root, "dist-chrome"), ext, { recursive: true });
-    const bg = await Bun.build({ entrypoints: [join(root, "test/live-bg.ts")], outdir: ext, naming: "background.js", target: "browser", format: "iife" });
-    if (!bg.success) throw new Error(`live-bg build failed: ${bg.logs.join("\n")}`);
-    const manifest = JSON.parse(await readFile(join(ext, "manifest.json"), "utf8")) as Json & { permissions: string[]; host_permissions?: string[] };
-    delete manifest.key;
-    manifest.name = EXT_NAME;
-    manifest.permissions = manifest.permissions.filter(p => p !== "nativeMessaging");
-    manifest.host_permissions = [...(manifest.host_permissions ?? []), "http://127.0.0.1/*", "http://wd5.myworkdayjobs.com/*"];
-    await writeFile(join(ext, "manifest.json"), JSON.stringify(manifest, null, 2));
-
-    // --- pages: local HTTPS server for ATS portal hosts + HTTP server for company/test pages ---
-    const atsHosts = [
-      "boards.greenhouse.io",
-      "jobs.lever.co",
-      "jobs.ashbyhq.com",
-      "careers-acme.icims.com",
-      "career4.successfactors.com",
-    ];
-    sh("openssl", [
-      "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-      "-subj", "/CN=boards.greenhouse.io",
-      "-addext", `subjectAltName=${atsHosts.map(h => `DNS:${h}`).join(",")}`,
-      "-keyout", join(tmp, "key.pem"), "-out", join(tmp, "cert.pem"),
-    ]);
-    const portalFixtures: Record<string, string> = {
-      "jobs.lever.co": await readFile(join(root, "test/fixtures/lever-acme-2026-12.html"), "utf8"),
-      "jobs.ashbyhq.com": await readFile(join(root, "test/fixtures/ashby-acme-2026-12.html"), "utf8"),
-      "careers-acme.icims.com": await readFile(join(root, "test/fixtures/icims-acme-2026-12.html"), "utf8"),
-      "career4.successfactors.com": await readFile(join(root, "test/fixtures/successfactors-acme-2026-12.html"), "utf8"),
-    };
-    const gh = Bun.serve({
-      hostname: "127.0.0.1", port: 0,
-      tls: { cert: Bun.file(join(tmp, "cert.pem")), key: Bun.file(join(tmp, "key.pem")) },
-      fetch(req) {
-        const host = (req.headers.get("host") ?? "").split(":")[0]!.toLowerCase();
-        const body = portalFixtures[host] ?? FORM;
-        return new Response(body, { headers: { "content-type": "text/html; charset=utf-8" } });
-      },
-    });
-    servers.push(gh);
-    const frameUrl = `https://boards.greenhouse.io:${gh.port}/embed/job_app?for=acme&token=1`;
-    const icimsFrameUrl = `https://careers-acme.icims.com:${gh.port}/jobs/1234/candidate`;
-    const sfFrameUrl = `https://career4.successfactors.com:${gh.port}/career?career_ns=job_application&career_job_req_id=9001`;
-    const site = Bun.serve({
-      hostname: "127.0.0.1", port: 0,
-      async fetch(req) {
-        const path = decodeURIComponent(new URL(req.url).pathname);
-        if (path === "/company.html") {
-          return new Response(`<!doctype html><title>Acme careers</title><h1>Acme careers</h1><iframe src="${frameUrl}" width="800" height="600"></iframe>`, { headers: { "content-type": "text/html" } });
-        }
-        if (path === "/icims-host.html") {
-          return new Response(`<!doctype html><title>Acme careers (iCIMS)</title><h1>Acme careers</h1><iframe id="icims_content_iframe" src="${icimsFrameUrl}" width="900" height="700"></iframe>`, { headers: { "content-type": "text/html" } });
-        }
-        if (path === "/sf-host.html") {
-          return new Response(`<!doctype html><title>Acme careers (SuccessFactors)</title><h1>Acme careers</h1><iframe id="sf_content_iframe" src="${sfFrameUrl}" width="900" height="700"></iframe>`, { headers: { "content-type": "text/html" } });
-        }
-        const file = normalize(join(root, path)); // test/dom.html and dist-test/, as test/serve.ts serves them
-        if (!file.startsWith(root + "/")) return new Response("forbidden", { status: 403 });
-        const f = Bun.file(file);
-        return (await f.exists()) ? new Response(f) : new Response("not found", { status: 404 });
-      },
-    });
-    servers.push(site);
-    const companyUrl = `http://127.0.0.1:${site.port}/company.html`;
-
-    // --- Chrome ---
-    const hostResolverRules = [
-      ...atsHosts.map(h => `MAP ${h} 127.0.0.1`),
-      "MAP wd5.myworkdayjobs.com 127.0.0.1",
-    ].join(", ");
-    const linuxFlags = process.platform === "linux"
-      ? ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
-      : [];
-    chrome = spawn(chromePath, [
-      "--headless=new", "--remote-debugging-pipe", "--enable-unsafe-extension-debugging",
-      ...linuxFlags,
-      `--user-data-dir=${join(tmp, "profile")}`, "--no-first-run", "--no-default-browser-check", "--disable-sync",
-      "--site-per-process", "--ignore-certificate-errors", `--host-resolver-rules=${hostResolverRules}`,
-      "about:blank",
-    ], { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
-    let stderr = "";
-    chrome.stderr!.on("data", (d: Buffer) => { stderr = (stderr + d.toString()).slice(-4000); });
-    const cdp = new Cdp(chrome.stdio[3] as Writable, chrome.stdio[4] as Readable);
-    const version = await cdp.send("Browser.getVersion").catch(e => { throw new Error(`Chrome did not answer on the pipe: ${e}\n${stderr}`); });
-    console.log(`Chrome ${String(version.product)}, pid ${chrome.pid}`);
-    await cdp.send("Target.setDiscoverTargets", { discover: true });
-
-    const { id: extId } = await cdp.send("Extensions.loadUnpacked", { path: ext }) as { id: string };
-    /** Attach to the extension's running service worker (a new one after a stop). */
-    const attachWorker = async (): Promise<{ targetId: string; session: string }> => {
-      const t = await until(async () => {
-        const { targetInfos } = await cdp.send("Target.getTargets") as { targetInfos: Array<{ targetId: string; type: string; url: string }> };
-        return targetInfos.find(i => i.type === "service_worker" && i.url.startsWith(`chrome-extension://${extId}/`));
-      }, STEP_MS, "extension service worker");
-      const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: t.targetId, flatten: true }) as { sessionId: string };
-      await until(() => cdp.eval<boolean>(sessionId, "typeof vaniLive === 'object'"), STEP_MS, "vaniLive on the worker");
-      return { targetId: t.targetId, session: sessionId };
-    };
-    let worker = await attachWorker();
-    let sw = worker.session;
-
-    // The company page, with every frame auto-attached.
-    const { targetInfos } = await cdp.send("Target.getTargets") as { targetInfos: Array<{ targetId: string; type: string }> };
-    const pageTarget = targetInfos.find(t => t.type === "page")!;
-    const { sessionId: pg } = await cdp.send("Target.attachToTarget", { targetId: pageTarget.targetId, flatten: true }) as { sessionId: string };
-    await cdp.send("Runtime.enable", {}, pg);
-    await cdp.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, pg);
-    await cdp.send("Page.enable", {}, pg);
     await cdp.send("Page.navigate", { url: companyUrl }, pg);
     // An out-of-process iframe attaches before its navigation commits, so its URL is empty here: match the
     // child of this page, then wait for the document it loads.
@@ -811,6 +719,129 @@ async function main(): Promise<void> {
       sfVals.fn === VALUES.fn && sfVals.ln === VALUES.ln && sfVals.em === VALUES.em &&
       sfVals.country === "United States" && sfVals.sponsNo === true && sfVals.reloc === "Yes" && sfVals.why === "",
       sfVals);
+  } catch (e) {
+    check("live run", false, e instanceof Error ? e.message : String(e));
+  }
+  const failed = checks.filter(c => !c.ok).length;
+  console.log(failed ? `FAIL ${failed} of ${checks.length}` : `PASS ${checks.length}/${checks.length}`);
+  return { checks, failed, worker, sw };
+}
+
+async function main(): Promise<number> {
+  const argv = process.argv.slice(2);
+  const chromePath = resolveChromePath(argv);
+  const tmp = await mkdtemp(join(tmpdir(), "vani-live-"));
+  let chrome: ChildProcess | undefined;
+  const servers: Array<{ stop(force?: boolean): void }> = [];
+  try {
+    // --- the extension under test ---
+    sh(process.execPath, ["run", join(root, "build.ts")]);
+    const ext = join(tmp, "ext");
+    await cp(join(root, "dist-chrome"), ext, { recursive: true });
+    const bg = await Bun.build({ entrypoints: [join(root, "test/live-bg.ts")], outdir: ext, naming: "background.js", target: "browser", format: "iife" });
+    if (!bg.success) throw new Error(`live-bg build failed: ${bg.logs.join("\n")}`);
+    const manifest = JSON.parse(await readFile(join(ext, "manifest.json"), "utf8")) as Json & { permissions: string[]; host_permissions?: string[] };
+    delete manifest.key;
+    manifest.name = EXT_NAME;
+    manifest.permissions = manifest.permissions.filter(p => p !== "nativeMessaging");
+    manifest.host_permissions = [...(manifest.host_permissions ?? []), "http://127.0.0.1/*", "http://wd5.myworkdayjobs.com/*"];
+    await writeFile(join(ext, "manifest.json"), JSON.stringify(manifest, null, 2));
+
+    // --- pages: local HTTPS server for ATS portal hosts + HTTP server for company/test pages ---
+    const atsHosts = [
+      "boards.greenhouse.io",
+      "jobs.lever.co",
+      "jobs.ashbyhq.com",
+      "careers-acme.icims.com",
+      "career4.successfactors.com",
+    ];
+    sh("openssl", [
+      "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+      "-subj", "/CN=boards.greenhouse.io",
+      "-addext", `subjectAltName=${atsHosts.map(h => `DNS:${h}`).join(",")}`,
+      "-keyout", join(tmp, "key.pem"), "-out", join(tmp, "cert.pem"),
+    ]);
+    const portalFixtures: Record<string, string> = {
+      "jobs.lever.co": await readFile(join(root, "test/fixtures/lever-acme-2026-12.html"), "utf8"),
+      "jobs.ashbyhq.com": await readFile(join(root, "test/fixtures/ashby-acme-2026-12.html"), "utf8"),
+      "careers-acme.icims.com": await readFile(join(root, "test/fixtures/icims-acme-2026-12.html"), "utf8"),
+      "career4.successfactors.com": await readFile(join(root, "test/fixtures/successfactors-acme-2026-12.html"), "utf8"),
+    };
+    const gh = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      tls: { cert: Bun.file(join(tmp, "cert.pem")), key: Bun.file(join(tmp, "key.pem")) },
+      fetch(req) {
+        const host = (req.headers.get("host") ?? "").split(":")[0]!.toLowerCase();
+        const body = portalFixtures[host] ?? FORM;
+        return new Response(body, { headers: { "content-type": "text/html; charset=utf-8" } });
+      },
+    });
+    servers.push(gh);
+    const frameUrl = `https://boards.greenhouse.io:${gh.port}/embed/job_app?for=acme&token=1`;
+    const icimsFrameUrl = `https://careers-acme.icims.com:${gh.port}/jobs/1234/candidate`;
+    const sfFrameUrl = `https://career4.successfactors.com:${gh.port}/career?career_ns=job_application&career_job_req_id=9001`;
+    const site = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(req) {
+        const path = decodeURIComponent(new URL(req.url).pathname);
+        if (path === "/company.html") {
+          return new Response(`<!doctype html><title>Acme careers</title><h1>Acme careers</h1><iframe src="${frameUrl}" width="800" height="600"></iframe>`, { headers: { "content-type": "text/html" } });
+        }
+        if (path === "/icims-host.html") {
+          return new Response(`<!doctype html><title>Acme careers (iCIMS)</title><h1>Acme careers</h1><iframe id="icims_content_iframe" src="${icimsFrameUrl}" width="900" height="700"></iframe>`, { headers: { "content-type": "text/html" } });
+        }
+        if (path === "/sf-host.html") {
+          return new Response(`<!doctype html><title>Acme careers (SuccessFactors)</title><h1>Acme careers</h1><iframe id="sf_content_iframe" src="${sfFrameUrl}" width="900" height="700"></iframe>`, { headers: { "content-type": "text/html" } });
+        }
+        const file = normalize(join(root, path));
+        if (!file.startsWith(root + "/")) return new Response("forbidden", { status: 403 });
+        const f = Bun.file(file);
+        return (await f.exists()) ? new Response(f) : new Response("not found", { status: 404 });
+      },
+    });
+    servers.push(site);
+
+    const hostResolverRules = [
+      ...atsHosts.map(h => `MAP ${h} 127.0.0.1`),
+      "MAP wd5.myworkdayjobs.com 127.0.0.1",
+    ].join(", ");
+    const linuxFlags = process.platform === "linux"
+      ? ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+      : [];
+    chrome = spawn(chromePath, [
+      "--headless=new", "--remote-debugging-pipe", "--enable-unsafe-extension-debugging",
+      ...linuxFlags,
+      `--user-data-dir=${join(tmp, "profile")}`, "--no-first-run", "--no-default-browser-check", "--disable-sync",
+      "--site-per-process", "--ignore-certificate-errors", `--host-resolver-rules=${hostResolverRules}`,
+      "about:blank",
+    ], { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
+    let stderr = "";
+    chrome.stderr!.on("data", (d: Buffer) => { stderr = (stderr + d.toString()).slice(-4000); });
+    const cdp = new Cdp(chrome.stdio[3] as Writable, chrome.stdio[4] as Readable);
+    const version = await cdp.send("Browser.getVersion").catch(e => { throw new Error(`Chrome did not answer on the pipe: ${e}\n${stderr}`); });
+    console.log(`Chrome ${String(version.product)}, pid ${chrome.pid}`);
+    await cdp.send("Target.setDiscoverTargets", { discover: true });
+
+    const { id: extId } = await cdp.send("Extensions.loadUnpacked", { path: ext }) as { id: string };
+    const attachWorker = async (): Promise<{ targetId: string; session: string }> => {
+      const t = await until(async () => {
+        const { targetInfos } = await cdp.send("Target.getTargets") as { targetInfos: Array<{ targetId: string; type: string; url: string }> };
+        return targetInfos.find(i => i.type === "service_worker" && i.url.startsWith(`chrome-extension://${extId}/`));
+      }, STEP_MS, "extension service worker");
+      const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: t.targetId, flatten: true }) as { sessionId: string };
+      await until(() => cdp.eval<boolean>(sessionId, "typeof vaniLive === 'object'"), STEP_MS, "vaniLive on the worker");
+      return { targetId: t.targetId, session: sessionId };
+    };
+    const worker = await attachWorker();
+    const { targetInfos } = await cdp.send("Target.getTargets") as { targetInfos: Array<{ targetId: string; type: string }> };
+    const pageTarget = targetInfos.find(t => t.type === "page")!;
+    const { sessionId: pg } = await cdp.send("Target.attachToTarget", { targetId: pageTarget.targetId, flatten: true }) as { sessionId: string };
+    await cdp.send("Runtime.enable", {}, pg);
+    await cdp.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, pg);
+    await cdp.send("Page.enable", {}, pg);
+
+    const res = await runLiveSuite({ cdp, extId, worker, attachWorker, pg, ghPort: gh.port ?? 0, sitePort: site.port ?? 0, tmp });
+    return res.failed;
   } finally {
     if (chrome?.pid !== undefined && chrome.exitCode === null) {
       chrome.kill("SIGTERM");
@@ -821,11 +852,12 @@ async function main(): Promise<void> {
   }
 }
 
-try {
-  await main();
-} catch (e) {
-  check("live run", false, e instanceof Error ? e.message : String(e));
+if (import.meta.main) {
+  main().then(
+    failed => process.exit(failed ? 1 : 0),
+    err => {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    },
+  );
 }
-const failed = checks.filter(c => !c.ok).length;
-console.log(failed ? `FAIL ${failed} of ${checks.length}` : `PASS ${checks.length}/${checks.length}`);
-process.exit(failed ? 1 : 0);

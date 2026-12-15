@@ -43,57 +43,6 @@ func valuesMatch(actual, expected []string) bool {
 	return slices.Equal(na, ne)
 }
 
-// ApplyProposals applies validated internal/autofill.Run proposals onto a copy of observed fields.
-// Proposals with ValueWithheld=true are resolved from localBank (mirroring extension/src/autofilljob.ts).
-func ApplyProposals(observed []ObservedField, res autofill.Result, localBank map[string][]string) ([]ObservedField, int, int) {
-	out := make([]ObservedField, len(observed))
-	wireToIdx := make(map[string]int, len(observed))
-	for i, f := range observed {
-		cp := f
-		cp.Value = slices.Clone(f.Value)
-		cp.Options = slices.Clone(f.Options)
-		out[i] = cp
-		if f.WireID != "" {
-			wireToIdx[f.WireID] = i
-		}
-	}
-	applied := 0
-	flagged := 0
-	for _, prop := range res.Fields {
-		switch prop.Action {
-		case autofill.ActionFlag:
-			flagged++
-		case autofill.ActionSet:
-			idx, ok := wireToIdx[prop.ID]
-			if !ok {
-				continue
-			}
-			var vals []string
-			switch {
-			case prop.ValueWithheld && len(prop.From) == 1:
-				vals = slices.Clone(localBank[prop.From[0]])
-			case len(prop.Values) > 0:
-				vals = slices.Clone(prop.Values)
-			case strings.TrimSpace(prop.Text) != "":
-				vals = []string{strings.TrimSpace(prop.Text)}
-			}
-			vals = nonEmptyValues(vals)
-			if len(vals) == 0 {
-				continue
-			}
-			out[idx].Value = vals
-			out[idx].Filled = true
-			out[idx].FillState = "rework"
-			out[idx].Via = "rework"
-			if len(prop.From) > 0 {
-				out[idx].Key = prop.From[0]
-			}
-			applied++
-		}
-	}
-	return out, applied, flagged
-}
-
 // CheckPersonalIsolation verifies that:
 //  1. Every personal answer in the synthetic bank is recognized by autofill.PersonalAnswer and counted in autofill.Withheld.
 //  2. No personal value from persona.PersonalValues appears verbatim in autofill.UserPrompt — both for the

@@ -1,7 +1,9 @@
-# Hosted CI browser gate for the Vani Apply browser extension.
+# Hosted CI browser gate and accuracy scorecard for the Vani Apply browser extension.
 # Runs on ubuntu-latest without macOS signing identities, native messaging, or live network calls
-# to external ATS domains: typecheck, Bun unit/guardrail tests, and headless Chromium fixture tests
-# (extension/test/live.ts) across all six target ATS portals.
+# to external ATS domains: typecheck, Bun unit/guardrail tests, compliance verification, and a
+# single unpacked-extension headless Chromium run validating both functional browser checks
+# (extension/test/live.ts) and 3-stage autofill accuracy + PII isolation scorecards across all
+# target ATS portals and cross-origin iframes.
 name: extension-ci
 
 on:
@@ -52,65 +54,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  extension-browser-gate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-
-      - name: Locate or install Chromium
-        id: chrome
-        run: |
-          CHROME_BIN=""
-          for candidate in /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser; do
-            if [ -x "$candidate" ]; then
-              CHROME_BIN="$candidate"
-              break
-            fi
-          done
-          if [ -z "$CHROME_BIN" ]; then
-            sudo apt-get update
-            sudo apt-get install -y chromium-browser || sudo apt-get install -y chromium
-            CHROME_BIN="$(command -v chromium-browser || command -v chromium)"
-          fi
-          if [ -z "$CHROME_BIN" ] || [ ! -x "$CHROME_BIN" ]; then
-            echo "No Chromium/Chrome binary available" >&2
-            exit 1
-          fi
-          "$CHROME_BIN" --version
-          echo "path=$CHROME_BIN" >> "$GITHUB_OUTPUT"
-
-      - name: Extension typecheck
-        run: sh extension/scripts/typecheck.sh
-
-      - name: Extension Bun unit and fixture guardrail tests
-        working-directory: extension
-        run: bun test --parallel
-
-      - name: Notice files ship in both extension builds
-        run: |
-          bun run extension/build.ts
-          bash scripts/compliance.sh verify-extension
-
-      - name: Headless Chromium browser fixture gate (all 6 ATS portals)
-        run: |
-          set -o pipefail
-          bun run extension/test/live.ts --chrome "${{ steps.chrome.outputs.path }}" 2>&1 | tee /tmp/vani-live.log
-
-      - name: Upload live.ts failure log
-        if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: extension-live-browser-log
-          path: /tmp/vani-live.log
-          if-no-files-found: ignore
-          retention-days: 14
-
-  autofill-eval-gate:
+  extension-browser-and-eval-gate:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -149,25 +93,33 @@ jobs:
           "$CHROME_BIN" --version
           echo "path=$CHROME_BIN" >> "$GITHUB_OUTPUT"
 
+      - name: Extension typecheck
+        run: sh extension/scripts/typecheck.sh
+
+      - name: Extension Bun unit and fixture guardrail tests
+        working-directory: extension
+        run: bun test --parallel
+
+      - name: Notice files ship in both extension builds
+        run: |
+          bun run extension/build.ts
+          bash scripts/compliance.sh verify-extension
+
       - name: Bootstrap Go workspace siblings
         run: scripts/bootstrap.sh --no-init --no-build
 
-      - name: Run deterministic + replay browser stage runner (all 6 ATS portals)
+      - name: Unified unpacked-extension CDP functional checks and 3-stage accuracy gate
         run: |
-          bun run extension/test/eval-runner.ts \
+          set -o pipefail
+          go run ./cmd/autofill-eval \
+            --run-browser \
+            --with-live \
             --chrome "${{ steps.chrome.outputs.path }}" \
             --fixtures extension/test/fixtures \
             --mode replay \
-            --out /tmp/autofill-eval-payloads
-
-      - name: Score all 3 stages and enforce accuracy + PII isolation gates
-        run: |
-          go run ./cmd/autofill-eval \
             --payloads /tmp/autofill-eval-payloads \
-            --fixtures extension/test/fixtures \
-            --mode replay \
             --out /tmp/autofill-eval-scorecard.json \
-            --summary-md /tmp/autofill-eval-summary.md
+            --summary-md /tmp/autofill-eval-summary.md 2>&1 | tee /tmp/vani-live.log
 
       - name: Publish stage-attribution scorecard summary
         if: always()
@@ -175,6 +127,15 @@ jobs:
           if [ -f /tmp/autofill-eval-summary.md ]; then
             cat /tmp/autofill-eval-summary.md >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Upload live failure log
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: extension-live-browser-log
+          path: /tmp/vani-live.log
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload autofill evaluation scorecard artifact
         if: always()
