@@ -9,6 +9,7 @@ import { type Answer, type Bank, CHOICE_KINDS, type FieldInfo, type Match } from
 import {
   AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, committedWidgetValue, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, hasValueDisplay, iconSignature, isComboPart, isEditableDialogInput, isMultiWidget, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
+import { comboWrapperOf } from "./domwidget";
 import { type ChoiceMap, mapChoiceFor, matchField, refusalOf, valueChoice } from "./match";
 import { searchWordsFor } from "./optionfamilies";
 import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey, savedCountry } from "./contacts";
@@ -480,7 +481,7 @@ function shown(trigger: HTMLElement, before: ReadonlySet<HTMLElement>, strangers
   // still not its own; but an option first seen within STRANGER_GRACE_MS of the flip to "true" was rendered a mutation
   // batch before the attribute changed, which is this widget's own. `trust` (asked on every read, never remembered) takes them
   // all, for a widget that never keeps aria-expanded current: see watchList.
-  const expanded = trigger.getAttribute("aria-expanded");
+  const expanded = trigger.getAttribute("aria-expanded") ?? comboWrapperOf(trigger)?.getAttribute("aria-expanded") ?? null;
   const now = Date.now();
   if (expanded === "true" && strangers) for (const [o, at] of strangers) if (now - at <= STRANGER_GRACE_MS) strangers.delete(o);
   for (const s of [trigger.getRootNode() as ParentNode, trigger.ownerDocument]) {
@@ -499,7 +500,8 @@ function shown(trigger: HTMLElement, before: ReadonlySet<HTMLElement>, strangers
 /** Whether a list that appeared beside `trigger` belongs to some other widget: one that says it is open, or one that names it. */
 function foreignList(trigger: HTMLElement, opts: readonly HTMLElement[]): boolean {
   const doc = trigger.ownerDocument;
-  for (const el of Array.from(doc.querySelectorAll('[aria-expanded="true"][role=combobox], [aria-expanded="true"][aria-haspopup]'))) if (el !== trigger) return true;
+  const wrap = comboWrapperOf(trigger);
+  for (const el of Array.from(doc.querySelectorAll('[aria-expanded="true"][role=combobox], [aria-expanded="true"][aria-haspopup]'))) if (el !== trigger && el !== wrap) return true;
   const ids = new Set<string>();
   for (const o of opts) {
     let n: HTMLElement | null = o.parentElement;
@@ -512,7 +514,7 @@ function foreignList(trigger: HTMLElement, opts: readonly HTMLElement[]): boolea
   }
   if (ids.size === 0) return false;
   for (const el of Array.from(doc.querySelectorAll("[aria-controls],[aria-owns]"))) {
-    if (el === trigger) continue;
+    if (el === trigger || el === wrap) continue;
     for (const a of ["aria-controls", "aria-owns"]) for (const id of (el.getAttribute(a) ?? "").split(/\s+/)) if (id && ids.has(id)) return true;
   }
   return false;
@@ -619,7 +621,8 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
     if (showing().length === 0 && strangers.size > 0) allowTrust();
     // One more open, for a widget that ignored the first (it was not ready for a click) and says so: it still reports itself
     // closed and nothing at all has appeared since. Within the budget; a list that is showing is never clicked again.
-    if (showing().length === 0 && strangers.size === 0 && trigger.getAttribute("aria-expanded") === "false") {
+    if (showing().length === 0 && strangers.size === 0
+      && (trigger.getAttribute("aria-expanded") === "false" || comboWrapperOf(trigger)?.getAttribute("aria-expanded") === "false")) {
       if (roomFor(1) <= 0) stop();
       else {
         trigger.focus();
@@ -1680,6 +1683,7 @@ async function fillSplitDate(
   ref: FieldRef,
   saved: string,
   typing?: Pick<Typing, "edited" | "budget" | "excluding">,
+  typeahead = false,
 ): Promise<Result> {
   const edited = typing?.edited;
   const p = parseDate(saved);
@@ -1714,8 +1718,8 @@ async function fillSplitDate(
       const r = await driveCombo(
         el,
         opts => opts.find(o => matchDatePartOption(o, role, want)) ?? null,
-        "",
-        false,
+        want,
+        typeahead,
         seen,
         undefined,
         { ...(typing?.budget ? { budget: typing.budget } : {}), ...(typing?.excluding ? { excluding: typing.excluding } : {}) },
@@ -1797,6 +1801,7 @@ async function fillSplitPhone(
   ref: FieldRef,
   saved: string,
   typing?: Pick<Typing, "country" | "edited" | "budget" | "excluding">,
+  typeahead = false,
 ): Promise<Result> {
   const [codeEl, numEl] = ref.els as [HTMLElement, HTMLElement];
   const country = typing?.country ?? "";
@@ -1836,8 +1841,8 @@ async function fillSplitPhone(
         const r = await driveCombo(
           el,
           opts => pickPhoneCode(opts, p.cc, country),
-          "",
-          false,
+          `+${p.cc}`,
+          typeahead,
           seen,
           undefined,
           { ...(typing?.budget ? { budget: typing.budget } : {}), ...(typing?.excluding ? { excluding: typing.excluding } : {}) },
@@ -2073,8 +2078,8 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
     }
     case "aria-checkbox": return (await fillAriaCheckbox(el, m.value)) ? { ok: true } : { ok: false, reason: "manual" };
     case "contenteditable": return setEditable(el, m.value[0] ?? "") ? { ok: true } : { ok: false, reason: "manual" };
-    case "split-date": return fillSplitDate(ref, m.value[0] ?? "", typing);
-    case "split-phone": return fillSplitPhone(ref, m.value[0] ?? "", typing);
+    case "split-date": return fillSplitDate(ref, m.value[0] ?? "", typing, typeahead);
+    case "split-phone": return fillSplitPhone(ref, m.value[0] ?? "", typing, typeahead);
     default: break;
   }
   if (el.localName === "select") {
