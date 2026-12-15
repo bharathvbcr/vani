@@ -12,7 +12,7 @@ import type { FormAuditReport } from "./formaudit";
 import {
   BANDS, MAX_BANK_CHUNKS, MAX_FRAMES, MAX_LABEL, MAX_MESSAGE, MAX_COUNT, MAX_MS, MAX_REPORT_BYTES, MAX_ROUNDS, MAX_ROWS, MAX_SLOW, WIDGETS,
   cleanIdent, cleanText, validateFillReport,
-  type Detail, type Exit, type FillReport, type FillReportRow, type RowReason, type Trigger, type WidgetName,
+  type Detail, type Exit, type FillReport, type FillReportRow, type RowReason, type SubmitReport, type Trigger, type WidgetName,
 } from "./fillreportwire";
 import type { RoundStats } from "./rounds";
 import type { Bank, FieldInfo, MatchVia } from "./types";
@@ -267,6 +267,7 @@ export interface BuildInput {
   calls?: FillReport["calls"];
   slow?: FillReport["slow"];
   error?: FillReport["error"];
+  submit?: SubmitReport;
 }
 
 const PORTAL = /^[a-z0-9_-]{1,32}$/;
@@ -320,6 +321,17 @@ export function buildFillReport(input: BuildInput): FillReport | null {
       if (input.calls) report.calls = { contacts: count(input.calls.contacts), choose: count(input.calls.choose), similar: count(input.calls.similar) };
       if (input.slow) report.slow = input.slow.slice(0, MAX_SLOW).map(s => ({ widget: s.widget, kind: s.kind, ms: dur(s.ms), reason: s.reason }));
       if (input.error) report.error = { name: input.error.name, message: input.error.message, at: input.error.at.slice(0, MAX_FRAMES) };
+      if (input.submit) {
+        const s = input.submit;
+        report.submit = {
+          outcome: s.outcome,
+          ...(s.gate !== undefined ? { gate: s.gate } : {}),
+          ...(s.controls !== undefined ? { controls: count(s.controls) } : {}),
+          ...(s.confirmVia !== undefined ? { confirmVia: s.confirmVia } : {}),
+          ...(s.confirmMs !== undefined ? { confirmMs: dur(s.confirmMs) } : {}),
+          ...(s.postClickMissed !== undefined ? { postClickMissed: count(s.postClickMissed) } : {}),
+        };
+      }
       return report;
     };
     let report = make(keep);

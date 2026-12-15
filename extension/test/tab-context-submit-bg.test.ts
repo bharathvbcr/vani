@@ -2,6 +2,7 @@
 // and redirect-aware submit tracking (in-page confirmation, full-page POST redirect, unconfirmed lock,
 // passive Mark Applied resumption without auto-marking, and TTL auto-expiry across worker restarts).
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { validateFillReport } from "../src/fillreportwire";
 import { SUBMIT_PENDING_TTL_MS, SUBMIT_REDIRECT_WAIT_MS } from "../src/submit";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
@@ -61,6 +62,8 @@ beforeAll(async () => {
       },
       connectNative() { throw new Error("no host"); },
       getURL: (p: string) => EXT + p,
+      // Real chrome always has it; sendFillReport stamps the extension version on every report's meta.
+      getManifest: () => ({ version: "9.8.7" }),
       lastError: undefined,
     },
     storage: {
@@ -1024,5 +1027,202 @@ describe("redirect-aware submit tracking", () => {
     const reply = await ask({ type: "appliedSignal", url: CAREER_PAGE, tabId: 8 }, {}) as { offer?: { key: string; company: string; title: string } | null };
     expect(reply.offer).toEqual({ key: "gh:company:12345", company: "Company", title: "Staff Engineer" });
     expect((await ask({ type: "appliedPending", tabId: 8 }, {}) as { offer?: { key: string } | null }).offer?.key).toBe("gh:company:12345");
+  });
+});
+
+describe("submit telemetry in background", () => {
+  const APPLY_URL = "https://careers.acme.com/jobs/42/apply";
+  const CONFIRM_URL = "https://careers.acme.com/confirmation";
+  let disabledHosts: string[] = [];
+
+  const fillReports = () => nativeSent.filter(m => m.op === "fillReport");
+  // Date.now is pinned to `clock` in this file, so the deadline reads the real clock (saved.now).
+  const until = async (cond: () => boolean, ms = 1000): Promise<void> => {
+    const end = saved.now() + ms;
+    while (!cond() && saved.now() < end) await new Promise(r => setTimeout(r, 5));
+  };
+
+  function enableMacHost(): void {
+    nativeReply = m => {
+      if (m.op === "ping") return { ok: true, protocol: 1, rev: 1 };
+      if (m.op === "get") return { rev: 1, bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts } } };
+      if (m.op === "fillReport" || m.op === "log") return { ok: true };
+      return { found: false };
+    };
+  }
+
+  beforeEach(async () => {
+    disabledHosts = [];
+    enableMacHost();
+    await ask({ type: "getBank", fresh: true }, {});
+    nativeSent = [];
+  });
+
+  afterAll(async () => {
+    nativeReply = () => ({ found: false });
+    await ask({ type: "getBank", fresh: true }, {});
+  });
+
+  test("submitPage with armed: false emits blocked(off) FillReport", async () => {
+    tabsById = [{ id: 7, url: APPLY_URL }];
+    const res = await ask({ type: "submitPage", armed: false, tabId: 7 }, {});
+    expect(res).toMatchObject({ sent: false, code: "off" });
+    await until(() => fillReports().length === 1);
+    const rep = fillReports()[0]!.report as Record<string, unknown>;
+    expect(validateFillReport(rep)).toEqual(rep);
+    expect(rep).toMatchObject({ trigger: "submit", exit: "done", submit: { outcome: "blocked", gate: "off" } });
+  });
+
+  test("runTabSubmit tab lock emits blocked(unconfirmed) FillReport", async () => {
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "frameReady" }, frameSender);
+    const b1 = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; attemptId?: string };
+    await ask({ type: "submitUnconfirmed", attemptId: b1.attemptId }, frameSender);
+    nativeSent = [];
+
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toMatchObject({ sent: false, code: "unconfirmed" });
+    await until(() => fillReports().length === 1);
+    const rep = fillReports()[0]!.report as Record<string, unknown>;
+    expect(validateFillReport(rep)).toEqual(rep);
+    expect(rep).toMatchObject({ trigger: "submit", submit: { outcome: "blocked", gate: "unconfirmed" } });
+  });
+
+  test("runTabSubmit frame failure emits error FillReport with frame_no_answer row", async () => {
+    tabsById = [{ id: 7, url: APPLY_URL }];
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "frameReady" }, frameSender);
+    tabReply = () => undefined;
+
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toMatchObject({ sent: false });
+    expect((res as { error?: string }).error).toBeTruthy();
+    await until(() => fillReports().length === 1);
+    const rep = fillReports()[0]!.report as Record<string, unknown>;
+    expect(validateFillReport(rep)).toEqual(rep);
+    expect(rep).toMatchObject({
+      trigger: "submit",
+      exit: "done",
+      submit: { outcome: "error" },
+      rows: [{ reason: "frame_no_answer" }],
+    });
+  });
+
+  test("post-redirect confirmation emits confirmed(redirect) FillReport once", async () => {
+    tabsById = [{ id: 7, url: CONFIRM_URL }];
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "frameReady" }, frameSender);
+
+    tabReply = (_tabId, msg) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        return ask({ type: "submitBegin", url: APPLY_URL }, frameSender).then(() => {
+          throw new Error("The message port closed before a response was received.");
+        });
+      }
+      if (m.type === "checkConfirm") {
+        clock += 450;
+        return { confirmed: true };
+      }
+      return undefined;
+    };
+
+    const submitPromise = ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    await new Promise(r => setTimeout(r, 20));
+    for (const cb of updatedCbs) cb(7, { status: "loading", url: CONFIRM_URL });
+    for (const cb of updatedCbs) cb(7, { status: "complete" });
+    expect(await submitPromise).toEqual({ sent: true });
+
+    await until(() => fillReports().length === 1);
+    await new Promise(r => setTimeout(r, 30));
+    expect(fillReports()).toHaveLength(1);
+    const rep = fillReports()[0]!.report as Record<string, unknown>;
+    expect(validateFillReport(rep)).toEqual(rep);
+    expect(rep).toMatchObject({
+      trigger: "submit",
+      exit: "done",
+      submit: { outcome: "confirmed", confirmVia: "redirect", confirmMs: 450 },
+    });
+  });
+
+  test("post-redirect timeout emits unconfirmed(none) FillReport once", async () => {
+    tabsById = [{ id: 7, url: APPLY_URL }];
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "frameReady" }, frameSender);
+
+    tabReply = (_tabId, msg) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        return ask({ type: "submitBegin", url: APPLY_URL }, frameSender).then(() => {
+          throw new Error("The message port closed before a response was received.");
+        });
+      }
+      if (m.type === "checkConfirm") {
+        clock += SUBMIT_REDIRECT_WAIT_MS + 10;
+        return { confirmed: false };
+      }
+      return undefined;
+    };
+
+    const submitPromise = ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    await new Promise(r => setTimeout(r, 20));
+    for (const cb of updatedCbs) cb(7, { status: "loading", url: CONFIRM_URL });
+    for (const cb of updatedCbs) cb(7, { status: "complete" });
+    expect(await submitPromise).toMatchObject({ sent: false, code: "unconfirmed" });
+
+    await until(() => fillReports().length === 1);
+    expect(fillReports()).toHaveLength(1);
+    const rep = fillReports()[0]!.report as Record<string, unknown>;
+    expect(validateFillReport(rep)).toEqual(rep);
+    expect(rep).toMatchObject({
+      trigger: "submit",
+      exit: "timeout",
+      submit: { outcome: "unconfirmed", confirmVia: "none" },
+    });
+  });
+
+  test("same-document confirmation emits exactly one FillReport without duplicates", async () => {
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    const begin = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; attemptId?: string };
+    await ask({
+      type: "fillReport",
+      report: {
+        v: 1,
+        trigger: "submit",
+        exit: "done",
+        portal: "other",
+        scan: { fields: 4, capped: false, nodesCapped: false, unread: 0 },
+        filled: 0,
+        rowsDropped: 0,
+        rows: [],
+        submit: { outcome: "confirmed", controls: 1, confirmVia: "mutation", confirmMs: 120 },
+      },
+    }, frameSender);
+    await ask({ type: "submitConfirm", attemptId: begin.attemptId }, frameSender);
+    await until(() => fillReports().length === 1);
+    await new Promise(r => setTimeout(r, 30));
+    expect(fillReports()).toHaveLength(1);
+  });
+
+  test("disabled host emits zero fillReports", async () => {
+    disabledHosts = ["careers.acme.com"];
+    await ask({ type: "getBank", fresh: true }, {});
+    nativeSent = [];
+    tabsById = [{ id: 7, url: APPLY_URL }];
+
+    const res = await ask({ type: "submitPage", armed: false, tabId: 7 }, {});
+    expect(res).toMatchObject({ sent: false, code: "off" });
+    await new Promise(r => setTimeout(r, 40));
+    expect(fillReports()).toHaveLength(0);
+  });
+
+  test("slow native host write does not block submitPage resolution", async () => {
+    tabsById = [{ id: 7, url: APPLY_URL }];
+    nativeDelayMs = 300;
+    const t0 = performance.now();
+    const res = await ask({ type: "submitPage", armed: false, tabId: 7 }, {});
+    const elapsed = performance.now() - t0;
+    expect(res).toMatchObject({ sent: false, code: "off" });
+    expect(elapsed).toBeLessThan(150);
   });
 });

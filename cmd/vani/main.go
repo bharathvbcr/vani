@@ -171,6 +171,12 @@ commands:
                              replay Targets -> Fit -> File.Apply -> BuildRelevance against a local
                              scrubbed owner snapshot, report Precision@5/10/20 and per-backend Brier
                              diffs against the pinned local baseline, and exit non-zero on regression
+  eval dedup draw [--json] [--labels DIR] [-n N] [--seed S]
+                             deterministically draw stratified near-duplicate pairs into local eval text dir
+  eval dedup label [--labels DIR] [-n N]
+                             interactively label drawn near-duplicate pairs (writes hash-only verdicts)
+  eval dedup score [--json] [--labels DIR] [--resamples N] [--seed S]
+                             replay labeled dedup pairs against the near-duplicate matcher with bootstrap CIs
   audit [--list | --json] [--blind] [--seed S] [--scored N] [--dropped N] [--closed N]
                              weekly stratified would-I-apply sample (deciles + drop classes,
                              and --closed postings the engine closed: dead, or duplicate by fold method);

@@ -80,10 +80,10 @@ func oracleLedger(seed uint64, n int) []ledger.Record {
 func oracleRecs(lrs []ledger.Record) []*dupRec {
 	recs := make([]*dupRec, len(lrs))
 	for i, lr := range lrs {
-		tier := tierOfPosting(lr.Key, lr.Posting.SourceHost)
+		tier, board := boardOfPosting(lr.Key, lr.Posting.SourceHost)
 		pl := parsePlace(lr.Posting)
 		recs[i] = &dupRec{rec: lr, company: looseCompany(lr.Posting.Company), title: textsim.TokenSet(looseTitleWords(lr.Posting.Title)),
-			role: roleTitle(lr.Posting.Title), normRole: normRoleTitle(lr.Posting.Title), loc: pl.loose, pl: pl, tier: tier, subj: subjectOf(lr.Status, tier)}
+			role: roleTitle(lr.Posting.Title), normRole: normRoleTitle(lr.Posting.Title), loc: pl.loose, pl: pl, tier: tier, board: board, subj: subjectOf(lr.Status, tier)}
 		if lk := cutTitleLookup(lr.Key, lr.Posting.Title); lk != lr.Posting.Title {
 			recs[i].cutTitle = textsim.TokenSet(looseTitleWords(lk))
 		}

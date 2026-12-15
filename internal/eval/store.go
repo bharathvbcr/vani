@@ -132,6 +132,16 @@ func NewStore(labelDir, textDir string) (*Store, error) {
 	return &Store{labelDir: labelDir, textDir: textDir}, nil
 }
 
+// OpenStore returns a Store over labelDir and textDir without creating either,
+// for a caller that only reads (eval dedup score): a missing label log reads
+// as no labels, and a missing text directory as missing snapshots.
+func OpenStore(labelDir, textDir string) (*Store, error) {
+	if labelDir == "" || textDir == "" {
+		return nil, errors.New("eval: label and text directories are required")
+	}
+	return &Store{labelDir: labelDir, textDir: textDir}, nil
+}
+
 func (s *Store) labelsPath() string { return filepath.Join(s.labelDir, LabelsFile) }
 
 // slotOptions maps each triage slot to its legal option values.
@@ -394,26 +404,40 @@ func (s *Store) update(key posting.Key, fn func(prev Entry, exists bool) (Entry,
 	if err != nil {
 		return err
 	}
-	f, err := atomicfile.OpenFile(s.labelsPath(), os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o644)
+	return s.appendJSONLLine(s.labelsPath(), line)
+}
+
+// appendJSONLLine appends one JSONL line to path under the caller's lock,
+// repairing a torn tail with a leading newline before syncing. A file this
+// call creates has its directory entry synced too (atomicfile.SyncNew), so a
+// crash cannot lose a log whose first line was reported written.
+func (s *Store) appendJSONLLine(path string, line []byte) error {
+	f, created, err := atomicfile.OpenAppend(path, os.O_APPEND)
 	if err != nil {
-		return fmt.Errorf("eval: open labels: %w", err)
+		return fmt.Errorf("eval: open %s: %w", filepath.Base(path), err)
+	}
+	if created {
+		if err := atomicfile.SyncNew(path); err != nil {
+			_ = f.Close()
+			return fmt.Errorf("eval: %w", err)
+		}
 	}
 	torn, err := atomicfile.TornTail(f)
 	if err != nil {
-		f.Close()
-		return fmt.Errorf("eval: labels: %w", err)
+		_ = f.Close()
+		return fmt.Errorf("eval: %s: %w", filepath.Base(path), err)
 	}
 	if torn {
 		line = append([]byte{'\n'}, line...)
 	}
 	line = append(line, '\n')
 	if _, err := f.Write(line); err != nil {
-		f.Close()
-		return fmt.Errorf("eval: write label: %w", err)
+		_ = f.Close()
+		return fmt.Errorf("eval: write %s: %w", filepath.Base(path), err)
 	}
 	if err := atomicfile.Sync(f); err != nil {
-		f.Close()
-		return fmt.Errorf("eval: sync labels: %w", err)
+		_ = f.Close()
+		return fmt.Errorf("eval: sync %s: %w", filepath.Base(path), err)
 	}
 	return f.Close()
 }
@@ -488,15 +512,19 @@ func readLine(br *bufio.Reader, max int) (line string, tooLong bool, err error) 
 func HashText(text string) string { return posting.RawSHA256(text) }
 
 // PutText caches text under its sha256 (mode 0600) and returns the hash. An
-// existing entry is left alone; the write is atomic (temp file, then rename).
+// existing entry is left alone only when it holds exactly text; a damaged one
+// (truncated, overwritten) is replaced. The write is atomic (temp file, then
+// rename).
 func (s *Store) PutText(text string) (string, error) {
 	if len(text) > MaxTextBytes {
 		return "", fmt.Errorf("eval: text is %d bytes, max %d", len(text), MaxTextBytes)
 	}
 	h := HashText(text)
 	dst := filepath.Join(s.textDir, h)
-	if _, err := os.Stat(dst); err == nil {
-		return h, nil
+	if st, err := os.Stat(dst); err == nil && st.Mode().IsRegular() && st.Size() == int64(len(text)) {
+		if b, err := atomicfile.ReadFile(dst); err == nil && string(b) == text {
+			return h, nil
+		}
 	}
 	if err := atomicfile.Write(dst, []byte(text)); err != nil {
 		return "", fmt.Errorf("eval: cache text: %w", err)

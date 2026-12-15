@@ -69,7 +69,7 @@ func makeCandidateCollector(subject *dupRec, recs []*dupRec, limit int, stop fun
 func candidatePriority(a, b *dupRec, requireFit bool) (priority int, exactRole bool, ok bool) {
 	exactRole = a.role != "" && a.role == b.role
 	onto := a.tier == tierJobBoard && b.tier == tierEmployer
-	crossBoard := a.tier == tierJobBoard && b.tier == tierJobBoard && a.rec.Key.ATS() != b.rec.Key.ATS()
+	crossBoard := isCrossBoard(a, b)
 	normRole := onto && !exactRole && a.normRole != "" && a.normRole == b.normRole
 
 	placePri := 0

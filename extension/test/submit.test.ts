@@ -569,7 +569,7 @@ describe("async submit confirmation observer", () => {
     expect(hasConfirmationInDom(hiddenDoc)).toBe(false);
     expect(confirmedInDocuments(hiddenDoc, [hiddenDoc], looksConfirmed)).toBe(false);
     expect(await waitForConfirmation(hiddenDoc, 0)).toBe(false);
-    expect(await waitForSubmitConfirmation({ doc: hiddenDoc, startHref: "https://jobs.example/apply", href: () => "https://jobs.example/apply", timeoutMs: 0 })).toBe(false);
+    expect(await waitForSubmitConfirmation({ doc: hiddenDoc, startHref: "https://jobs.example/apply", href: () => "https://jobs.example/apply", timeoutMs: 0 })).toEqual({ confirmed: false, via: "none" });
 
     // Minimal fake DOMs that omit innerText remain supported via explicit property detection.
     const minimalDoc = { body: { textContent: "Thank you for your application!" }, querySelectorAll: () => [] } as unknown as Document;
@@ -590,7 +590,7 @@ describe("async submit confirmation observer", () => {
       querySelectorAll: (sel: string) => (sel.includes("iframe") ? [{ contentDocument: childDoc }] : []),
     } as unknown as Document;
 
-    expect(await waitForSubmitConfirmation({ doc: topDoc, href: () => "https://company.example/careers", timeoutMs: 0 })).toBe(true);
+    expect(await waitForSubmitConfirmation({ doc: topDoc, href: () => "https://company.example/careers", timeoutMs: 0 })).toEqual({ confirmed: true, via: "poll" });
 
     // Post-redirect confirmation URL (startHref omitted) confirms even when body text is minimal.
     const blankDoc = { body: { innerText: "" }, querySelectorAll: () => [] } as unknown as Document;
@@ -598,7 +598,7 @@ describe("async submit confirmation observer", () => {
       doc: blankDoc,
       href: () => "https://boards.greenhouse.io/acme/jobs/123/confirmation",
       timeoutMs: 0,
-    })).toBe(true);
+    })).toEqual({ confirmed: true, via: "url" });
   });
 
   test("waitForSubmitConfirmation ignores hidden same-origin child iframes with confirmation URLs or text", async () => {
@@ -641,7 +641,7 @@ describe("async submit confirmation observer", () => {
         doc: topDoc,
         href: () => "https://company.example/careers/apply",
         timeoutMs: 0,
-      })).toBe(false);
+      })).toEqual({ confirmed: false, via: "none" });
     }
 
     // A visible same-origin child iframe with confirmation URL/text still confirms.
@@ -655,7 +655,7 @@ describe("async submit confirmation observer", () => {
       doc: visibleTopDoc,
       href: () => "https://company.example/careers/apply",
       timeoutMs: 0,
-    })).toBe(true);
+    })).toEqual({ confirmed: true, via: "poll" });
   });
 
   test("waitForSubmitConfirmation resolves immediately on async DOM mutation and cleans up", async () => {
@@ -687,7 +687,7 @@ describe("async submit confirmation observer", () => {
     }, 30);
 
     const t0 = Date.now();
-    expect(await pending).toBe(true);
+    expect(await pending).toEqual({ confirmed: true, via: "mutation" });
     expect(Date.now() - t0).toBeLessThan(500);
     expect(disconnected).toBe(true);
   });
@@ -719,7 +719,7 @@ describe("async submit confirmation observer", () => {
       for (const cb of callbacks) cb();
     }, 25);
 
-    expect(await pending).toBe(true);
+    expect(await pending).toEqual({ confirmed: true, via: "mutation" });
   });
 
   test("waitForSubmitConfirmation detects SPA confirmation route change and ignores non-confirmation routes", async () => {
@@ -754,7 +754,7 @@ describe("async submit confirmation observer", () => {
       for (const fn of listeners.get("popstate") ?? []) fn();
     }, 60);
 
-    expect(await pending).toBe(true);
+    expect(await pending).toEqual({ confirmed: true, via: "url" });
     expect(listeners.get("popstate")?.size ?? 0).toBe(0);
   });
 
@@ -773,7 +773,7 @@ describe("async submit confirmation observer", () => {
       pollMs: 20,
       MutationObserver: FakeMO as unknown as typeof MutationObserver,
     });
-    expect(ok).toBe(false);
+    expect(ok).toEqual({ confirmed: false, via: "none" });
     expect(disconnected).toBe(true);
   });
 
@@ -862,7 +862,7 @@ describe("async submit confirmation observer", () => {
     };
     href = "https://jobs.example/acme/apply#email-confirmation";
     for (const cb of callbacks) cb([{ type: "childList", addedNodes: [errorNode] } as unknown as MutationRecord]);
-    expect(await obs1.wait()).toBe(false);
+    expect(await obs1.wait()).toEqual({ confirmed: false, via: "none" });
 
     // 2. Starting on an existing /confirmation review route and changing query/hash must NOT confirm.
     callbacks.length = 0;
@@ -876,7 +876,7 @@ describe("async submit confirmation observer", () => {
       MutationObserver: RecordMO as unknown as typeof MutationObserver,
     });
     reviewHref = "https://jobs.example/acme/apply/confirmation?error=missing_phone";
-    expect(await obs2.wait()).toBe(false);
+    expect(await obs2.wait()).toEqual({ confirmed: false, via: "none" });
   });
 
   test("observeSubmitConfirmation detects false-to-true rendered DOM transitions across click even without MutationObserver records", async () => {
@@ -901,7 +901,7 @@ describe("async submit confirmation observer", () => {
       MutationObserver: NoopMO as unknown as typeof MutationObserver,
     });
     bodyText = "Thank you for your application! We have received your application.";
-    expect(await obs.wait()).toBe(true);
+    expect(await obs.wait()).toEqual({ confirmed: true, via: "poll" });
 
     // Pre-existing confirmation text before click must still NOT confirm with a no-op observer.
     const preExistingObs = observeSubmitConfirmation({
@@ -912,7 +912,7 @@ describe("async submit confirmation observer", () => {
       pollMs: 15,
       MutationObserver: NoopMO as unknown as typeof MutationObserver,
     });
-    expect(await preExistingObs.wait()).toBe(false);
+    expect(await preExistingObs.wait()).toEqual({ confirmed: false, via: "none" });
   });
 });
 
@@ -1247,7 +1247,7 @@ describe("observeSubmitConfirmation baseline (integ2/ext-submit)", () => {
     const { callbacks, doc, MO } = setup(() => [form]);
     const obs = observeSubmitConfirmation({ docs: [doc], startHref: "https://jobs.example/a", href: () => "https://jobs.example/a", timeoutMs: 80, pollMs: 0, MutationObserver: MO });
     for (const cb of callbacks) cb([{ type: "attributes", attributeName: "class", target: form } as unknown as MutationRecord]);
-    expect(await obs.wait()).toBe(false);
+    expect(await obs.wait()).toEqual({ confirmed: false, via: "none" });
   });
 
   test("a re-render that adds the same pre-existing phrase does not confirm", async () => {
@@ -1259,7 +1259,7 @@ describe("observeSubmitConfirmation baseline (integ2/ext-submit)", () => {
     fresh.childNodes = [textNode(NOTE, fresh)];
     form = fresh;
     for (const cb of callbacks) cb([{ type: "childList", addedNodes: [fresh], target: doc.body } as unknown as MutationRecord]);
-    expect(await obs.wait()).toBe(false);
+    expect(await obs.wait()).toEqual({ confirmed: false, via: "none" });
   });
 
   test("a new confirmation beside the pre-existing phrase still confirms", async () => {
@@ -1272,7 +1272,7 @@ describe("observeSubmitConfirmation baseline (integ2/ext-submit)", () => {
     banner.childNodes = [textNode("Thank you for your application!", banner)];
     kids = [form, banner];
     for (const cb of callbacks) cb([{ type: "childList", addedNodes: [banner], target: doc.body } as unknown as MutationRecord]);
-    expect(await obs.wait()).toBe(true);
+    expect(await obs.wait()).toEqual({ confirmed: true, via: "mutation" });
   });
 
   test("a confirmation that replaces the pre-existing phrase confirms (same phrase count, different phrase)", async () => {
@@ -1285,7 +1285,7 @@ describe("observeSubmitConfirmation baseline (integ2/ext-submit)", () => {
     banner.childNodes = [textNode("Thank you for your application!", banner)];
     kids = [banner];
     for (const cb of callbacks) cb([{ type: "childList", addedNodes: [banner], target: doc.body } as unknown as MutationRecord]);
-    expect(await obs.wait()).toBe(true);
+    expect(await obs.wait()).toEqual({ confirmed: true, via: "mutation" });
   });
 
   test("with no pre-existing phrase a revealed confirmation confirms", async () => {
@@ -1295,7 +1295,7 @@ describe("observeSubmitConfirmation baseline (integ2/ext-submit)", () => {
     const obs = observeSubmitConfirmation({ docs: [doc], startHref: "https://jobs.example/a", href: () => "https://jobs.example/a", timeoutMs: 500, pollMs: 0, MutationObserver: MO });
     form.childNodes = [textNode("Your application has been submitted", form)];
     for (const cb of callbacks) cb([{ type: "characterData", target: form.childNodes[0] } as unknown as MutationRecord]);
-    expect(await obs.wait()).toBe(true);
+    expect(await obs.wait()).toEqual({ confirmed: true, via: "mutation" });
   });
 });
 
@@ -1605,27 +1605,27 @@ describe("observeSubmitConfirmation polls every scoped document against its base
     let text = "Once your application has been submitted we will email you.";
     const obs = observeSubmitConfirmation(opts(docWith(() => text), 200));
     text += " Thank you for your application!";
-    expect(await obs.wait()).toBe(true);
+    expect(await obs.wait()).toEqual({ confirmed: true, via: "poll" });
   });
 
   test("a confirmation that replaces the pre-existing phrase confirms with no mutation record", async () => {
     let text = "Once your application has been submitted we will email you.";
     const obs = observeSubmitConfirmation(opts(docWith(() => text), 200));
     text = "Thank you for your application!";
-    expect(await obs.wait()).toBe(true);
+    expect(await obs.wait()).toEqual({ confirmed: true, via: "poll" });
   });
 
   test("the same pre-existing phrase re-rendered never confirms", async () => {
     let text = "Once your application has been submitted we will email you.";
     const obs = observeSubmitConfirmation(opts(docWith(() => text), 60));
     text = "Once your application has been submitted we will email you. Please check the phone field.";
-    expect(await obs.wait()).toBe(false);
+    expect(await obs.wait()).toEqual({ confirmed: false, via: "none" });
   });
 
   test("an empty or bodiless document never confirms", async () => {
     const bare = { body: null, querySelectorAll: () => [] } as unknown as Document;
-    expect(await observeSubmitConfirmation(opts(bare, 40)).wait()).toBe(false);
-    expect(await observeSubmitConfirmation(opts(docWith(() => ""), 40)).wait()).toBe(false);
+    expect(await observeSubmitConfirmation(opts(bare, 40)).wait()).toEqual({ confirmed: false, via: "none" });
+    expect(await observeSubmitConfirmation(opts(docWith(() => ""), 40)).wait()).toEqual({ confirmed: false, via: "none" });
   });
 });
 
@@ -1837,7 +1837,7 @@ describe("confirmation traversal pruning and coalescing", () => {
     expect(h.getTotalStyleCalls()).toBe(3);
     h.resetCounts();
 
-    expect(await obs.wait()).toBe(false);
+    expect(await obs.wait()).toEqual({ confirmed: false, via: "none" });
     // Initial check + 2 poll ticks + final timeout check = 4 scans max (<= 4 * 3 = 12 calls),
     // never doubled by a second body walk inside isNew().
     expect(h.getTotalStyleCalls()).toBeLessThanOrEqual(15);
@@ -1921,7 +1921,7 @@ describe("confirmation traversal pruning and coalescing", () => {
     // Late mutation arrives inside the remaining <35ms before timeout -> final synchronous check confirms.
     postText = "Application received";
     postCb?.();
-    expect(await pending).toBe(true);
+    expect(await pending).toEqual({ confirmed: true, via: "mutation" });
   });
 });
 

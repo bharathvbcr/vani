@@ -181,13 +181,37 @@ describe("popup.html home page UI and UX structure", () => {
   test("renders #modal-edit and #modal-add as native <dialog> elements with accessible titles and close buttons", () => {
     expect(html).toContain('<dialog id="modal-edit" class="modal-overlay" aria-modal="true" aria-labelledby="modal-edit-title">');
     expect(html).toContain('<span id="modal-edit-title">Edit Answer</span>');
-    expect(html).toContain('id="modal-edit-close" type="button" class="sm" aria-label="Close Edit Answer dialog"');
+    expect(html).toContain('id="modal-edit-close" type="button" class="modal-close" aria-label="Close Edit Answer dialog"');
 
     expect(html).toContain('<dialog id="modal-add" class="modal-overlay" aria-modal="true" aria-labelledby="modal-add-title">');
     expect(html).toContain('<span id="modal-add-title">Add Saved Answer</span>');
-    expect(html).toContain('id="modal-add-close" type="button" class="sm" aria-label="Close Add Saved Answer dialog"');
+    expect(html).toContain('id="modal-add-close" type="button" class="modal-close" aria-label="Close Add Saved Answer dialog"');
 
+    expect(html).toContain('id="modal-confirm-close" class="modal-close" aria-label="Close"');
     expect(html).toContain("dialog.modal-overlay::backdrop");
+  });
+
+  test("enforces 24px --target-min token, styles vault passphrase and privacy link, and drops dead quota bar", () => {
+    expect(html).toContain("--target-min: 24px;");
+    for (const sel of [
+      /\.check-row\s*\{[^}]*min-height:\s*var\(--target-min\)/,
+      /\.fill-options summary\s*\{[^}]*min-height:\s*var\(--target-min\)/,
+      /\.jobsite-disclosure summary\s*\{[^}]*min-height:\s*var\(--target-min\)/,
+      /\.link-btn\s*\{[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/,
+      /\.native-host-link\s*\{[^}]*min-height:\s*var\(--target-min\)/,
+      /\.support-link\s*\{[^}]*min-height:\s*var\(--target-min\)/,
+      /\.inline-error-dismiss\s*\{[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/,
+      /\.modal-close\s*\{[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/,
+      /\.answer-actions\s*\{[^}]*gap:\s*var\(--s1\)/,
+      /#vault-passphrase\s*\{[^}]*background:\s*var\(--bg\)[^}]*border:\s*1px solid var\(--border\)/,
+      /\.policy-link\s*\{[^}]*min-height:\s*var\(--target-min\)[^}]*color:\s*var\(--accent-text\)[^}]*text-decoration:\s*underline/,
+    ]) {
+      expect(html).toMatch(sel);
+    }
+    expect(html).toContain('<input type="password" id="vault-passphrase" autocomplete="off" placeholder="At least 8 characters">');
+    expect(html).toContain('<a id="privacy-policy-link" class="policy-link"');
+    expect(html).not.toContain("quota-bar-track");
+    expect(html).not.toContain('id="quota-fill"');
   });
 });
 

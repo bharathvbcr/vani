@@ -9,6 +9,13 @@
       "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
     },
     {
+      "portal": "bamboohr",
+      "file": "bamboohr-acme-2026-12.html",
+      "host": "acme.bamboohr.com",
+      "capturedAt": "2026-12-14",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+    },
+    {
       "portal": "greenhouse",
       "file": "greenhouse-anthropic-2026-10.html",
       "host": "job-boards.greenhouse.io",
@@ -30,10 +37,31 @@
       "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
     },
     {
+      "portal": "rippling",
+      "file": "rippling-acme-2026-12.html",
+      "host": "ats.rippling.com",
+      "capturedAt": "2026-12-14",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+    },
+    {
+      "portal": "smartrecruiters",
+      "file": "smartrecruiters-acme-2026-12.html",
+      "host": "jobs.smartrecruiters.com",
+      "capturedAt": "2026-12-14",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+    },
+    {
       "portal": "successfactors",
       "file": "successfactors-acme-2026-12.html",
       "host": "career4.successfactors.com",
       "capturedAt": "2026-12-11",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+    },
+    {
+      "portal": "taleo",
+      "file": "taleo-acme-2026-12.html",
+      "host": "acme.taleo.net",
+      "capturedAt": "2026-12-14",
       "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
     },
     {

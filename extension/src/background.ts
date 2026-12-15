@@ -38,7 +38,7 @@ import { createFindCache } from "./jobfind";
 import { checkResumeFile, checkResumeName, legacyResumeInfo, resumeKey, reuseLegacyResume, runResume } from "./resume";
 import { coverKey, runCover } from "./cover";
 import { askWithin, budgeted } from "./nativewait";
-import { type FillReport, type FillReportMeta, validateFillReport, validateFillReportMeta } from "./fillreportwire";
+import { type Exit, type FillReport, type FillReportMeta, type FillReportRow, MAX_MS, type SubmitOutcome, type SubmitReport, validateFillReport, validateFillReportMeta } from "./fillreportwire";
 import {
   CONFIRM_WAIT_MS,
   POST_REDIRECT_CONFIRM_WAIT_MS,
@@ -80,22 +80,59 @@ function hostOfURL(u: string | undefined): string | null {
   try { return new URL(u ?? "").hostname || null; } catch { return null; }
 }
 
+const FRAME_NO_ANSWER_ROW: FillReportRow = {
+  reason: "frame_no_answer", kind: "", widget: "", cls: "standard", label: "", name: "", automationId: "", autocomplete: "", required: false, options: 0,
+};
+
+function bgReport(trigger: "frames" | "submit", exit: Exit, rows: FillReportRow[], submit?: SubmitReport): FillReport | null {
+  const raw: Record<string, unknown> = {
+    v: 1, trigger, exit, portal: "other",
+    scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 },
+    filled: 0, rowsDropped: 0, rows,
+  };
+  if (submit) raw.submit = submit;
+  return validateFillReport(raw);
+}
+
 /**
  * Report a validated fill report for hosts the browser named (never the page). Dropped silently, nothing sent, when the
  * owner turned Vani off for any of those hosts or the bank that says so cannot be read. The Mac app call is not awaited.
+ * `held` is a bank the caller already read fresh for this same burst (reportSilentFrames); otherwise it is read fresh here.
  */
-async function sendFillReport(report: FillReport, host: string, topHost: string): Promise<void> {
-  let held: Bank;
-  try {
-    held = await loadBank({ fresh: true }); // the owner's disabled list as it is now, as capture reads it
-  } catch {
-    return;
+async function sendFillReport(report: FillReport, host: string, topHost: string, held?: Bank): Promise<void> {
+  if (held === undefined) {
+    try {
+      held = await loadBank({ fresh: true }); // the owner's disabled list as it is now, as capture reads it
+    } catch {
+      return;
+    }
   }
   if ([host, topHost].some(h => hostDisabled(held, h))) return;
   const meta = validateFillReportMeta({ host, topHost, version: chrome.runtime.getManifest().version, build: BUILD, dropped: 0 });
   if (meta === null) return;
   const { dropped: _dropped, ...rest } = meta;
   void logFillReport(report, rest);
+}
+
+/** Build and dispatch a background-originated submit FillReport without blocking the submission result. */
+async function emitBackgroundSubmitReport(
+  tabId: number | undefined,
+  submit: SubmitReport,
+  exit: Exit = "done",
+  url?: string,
+  tabURL?: string,
+  rows: FillReportRow[] = [],
+): Promise<void> {
+  try {
+    const tu = tabURL ?? (tabId !== undefined
+      ? await namedTab(tabId)
+      : (await chrome.tabs.query({ active: true, currentWindow: true }))[0])?.url;
+    const th = hostOfURL(tu), h = hostOfURL(url) ?? th;
+    if (!h) return;
+    if (submit.confirmMs !== undefined) submit.confirmMs = Math.min(MAX_MS, Math.max(0, submit.confirmMs | 0));
+    const report = bgReport("submit", exit, rows, submit);
+    if (report) await sendFillReport(report, h, th ?? h);
+  } catch { /* a report is never worth failing a submit */ }
 }
 
 function str(x: unknown): string {
@@ -542,6 +579,7 @@ async function notifyAppliedAfterConfirm(
 
 /** Check the loaded post-redirect frames for visible confirmation text and resolve pending submit state. */
 async function runPostRedirectConfirm(tabId: number, rec: SubmitRecord): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
+  const startedAt = Date.now();
   const isStillActive = async (): Promise<boolean> => {
     const live = await submitTracker.get(tabId);
     return live !== null && live.status === "pending" && live.attemptId === rec.attemptId;
@@ -632,6 +670,7 @@ async function runPostRedirectConfirm(tabId: number, rec: SubmitRecord): Promise
       return live !== null && live.attemptId !== rec.attemptId ? null : { sent: true };
     }
     const tab = await namedTab(tabId);
+    void emitBackgroundSubmitReport(tabId, { outcome: "confirmed", confirmVia: "redirect", confirmMs: Date.now() - startedAt }, "done", done.url ?? rec.url, tab?.url ?? done.tabURL ?? rec.tabURL);
     await notifyAppliedAfterConfirm(tabId, [done.resolvedJobUrl, done.url, done.tabURL, tab?.url], tab?.url);
     return { sent: true };
   }
@@ -642,6 +681,7 @@ async function runPostRedirectConfirm(tabId: number, rec: SubmitRecord): Promise
     frameId: rec.frameId,
   });
   if (!marked) return null;
+  void emitBackgroundSubmitReport(tabId, { outcome: "unconfirmed", confirmVia: "none", confirmMs: Date.now() - startedAt }, "timeout", rec.url, rec.tabURL);
   return {
     sent: false,
     code: "unconfirmed",
@@ -666,6 +706,7 @@ async function checkPostRedirectConfirm(tabId: number, expectedAttemptId?: strin
 async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string; error?: string }> {
   const existing = await submitTracker.get(tabId);
   if (existing) {
+    void emitBackgroundSubmitReport(tabId, { outcome: "blocked", gate: existing.status }, existing.status === "pending" ? "busy" : "done", existing.url, existing.tabURL);
     return {
       sent: false,
       code: existing.status,
@@ -734,9 +775,12 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
     if (confirmedBySignal) return { sent: true };
     const reply = r.answered.map(a => a.reply).find(x => x && (typeof x.code === "string" || typeof x.error === "string"));
     if (reply) return { sent: false, ...(reply.code ? { code: reply.code } : {}), ...(reply.detail ? { detail: reply.detail } : {}), ...(reply.error ? { error: reply.error } : {}) };
+    const timedOut = r.timedOut.length > 0 || r.failed.some(f => /no answer in/.test(f.error));
+    void emitBackgroundSubmitReport(tabId, { outcome: "error" }, timedOut ? "timeout" : "done", undefined, undefined, r.failed.length > 0 ? [FRAME_NO_ANSWER_ROW] : []);
     return { sent: false, error: r.failed[0]?.error ?? "Submit did not get an answer from the page" };
   } catch (e) {
     if (confirmedBySignal) return { sent: true };
+    void emitBackgroundSubmitReport(tabId, { outcome: "error" }, "threw");
     return { sent: false, error: e instanceof Error ? e.message : String(e) };
   } finally {
     if (pendingSubmitWaiters.get(tabId) === waiter) pendingSubmitWaiters.delete(tabId);
@@ -938,18 +982,22 @@ async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["fail
       if (ids.length === pages.length) frameHosts = new Map(ids.map((id, i) => [id, hostOfURL(pages[i]) ?? ""]));
     } catch { /* fall back to the tab's URL */ }
     let tabHost: string | null | undefined;
+    // One fresh read of the disabled list for the whole burst (up to MAX_FRAME_REPORTS reports), not one per frame.
+    // Unreadable: send nothing, as sendFillReport does.
+    let held: Bank;
+    try {
+      held = await loadBank({ fresh: true });
+    } catch {
+      return;
+    }
     for (const f of failed.slice(0, MAX_FRAME_REPORTS)) {
       if (tabHost === undefined) {
         try { tabHost = hostOfURL((await chrome.tabs.get(tabId)).url); } catch { tabHost = null; }
       }
       const host = frameHosts.get(f.frameId) || tabHost;
       if (!host) continue;
-      const report = validateFillReport({
-        v: 1, trigger: "frames", exit: timedOutSet.has(f.frameId) || /no answer in/.test(f.error) ? "timeout" : "done", portal: "other",
-        scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0,
-        rows: [{ reason: "frame_no_answer", kind: "", widget: "", cls: "standard", label: "", name: "", automationId: "", autocomplete: "", required: false, options: 0 }],
-      });
-      if (report !== null) await sendFillReport(report, host, tabHost || host);
+      const report = bgReport("frames", timedOutSet.has(f.frameId) || /no answer in/.test(f.error) ? "timeout" : "done", [FRAME_NO_ANSWER_ROW]);
+      if (report !== null) await sendFillReport(report, host, tabHost || host, held);
     }
   } catch { /* a report is never worth failing a fill */ }
 }
@@ -1693,7 +1741,10 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return fromPage && "answered" in r ? { counts: countsOf(r) } : r;
     }
     case "submitPage": {
-      if (msg.armed !== true) return { sent: false, code: "off", detail: "Submit this page is off." };
+      if (msg.armed !== true) {
+        void emitBackgroundSubmitReport(ctx.tabId, { outcome: "blocked", gate: "off" });
+        return { sent: false, code: "off", detail: "Submit this page is off." };
+      }
       let tabId = ctx.tabId;
       if (tabId === undefined) {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });

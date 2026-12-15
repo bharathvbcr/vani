@@ -202,6 +202,13 @@ extension View {
     func motionSafeTransition(_ standard: AnyTransition, reduced: AnyTransition = .identity) -> some View {
         modifier(MotionSafeTransitionModifier(standard: standard, reduced: reduced))
     }
+
+    /// Marks a banner or status container that holds interactive controls (such as
+    /// buttons) as an accessibility container (`.contain`) so VoiceOver exposes each
+    /// child control independently instead of collapsing them via `.combine`.
+    func accessibleInteractiveBanner() -> some View {
+        accessibilityElement(children: .contain)
+    }
 }
 
 /// A text field paired with a visible label that always attaches `.accessibilityLabel(label)`
