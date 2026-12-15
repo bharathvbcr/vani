@@ -712,3 +712,29 @@ func TestNearDupLanguageTitlesStayDistinct(t *testing.T) {
 		})
 	}
 }
+
+func TestNearDupSharedLongPreambleDistinctBodies(t *testing.T) {
+	// Build a ~6,050-byte shared company preamble (> textsim.DefaultMaxBytes)
+	// followed by disjoint 250-word Payments and Infrastructure role bodies.
+	var preambleBuf strings.Builder
+	for i := 0; preambleBuf.Len() < 6050; i++ {
+		fmt.Fprintf(&preambleBuf, "acmeintro%03d ", i)
+	}
+	preamble := preambleBuf.String()
+	if len(preamble) < 6050 {
+		t.Fatalf("preamble len = %d, want >= 6050", len(preamble))
+	}
+	paymentsBody := words("payments", 250)
+	infraBody := words("infrastructure", 250)
+
+	l := openLedger(t)
+	first := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Senior Software Engineer", "San Francisco, CA", preamble+paymentsBody, t0, posting.Live)
+	second := ndPut(t, l, boardKey(t, "gh", "2"), "Acme", "Senior Software Engineer", "San Francisco, CA", preamble+infraBody, t1, posting.Live)
+
+	rep := annotate(t, l, t1, NearDupOptions{})
+	if rep.Duplicates != 0 {
+		t.Fatalf("report %+v, want 0 duplicates for distinct bodies past 4 KiB preamble", rep)
+	}
+	wantLive(t, l, first, second)
+	rerunWritesNothing(t, l, NearDupOptions{})
+}

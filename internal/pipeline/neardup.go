@@ -545,10 +545,12 @@ func (d *dupRec) text() {
 	d.once.Do(func() {
 		d.read = true
 		d.desc = srcutil.SourceText(d.rec.Posting.Description)
-		ws := textsim.Words(d.desc, textsim.DefaultMaxBytes)
-		d.words = len(ws)
+		wins := textsim.WindowWords(d.desc, textsim.DefaultMaxBytes, NearDupFullTextMaxBytes)
+		for _, ws := range wins {
+			d.words += len(ws)
+		}
 		if d.words >= NearDupMinWords {
-			if s := textsim.Shingles(ws, NearDupShingleWords); len(s) >= NearDupMinWords-NearDupShingleWords+1 {
+			if s := textsim.WindowShingles(wins, NearDupShingleWords); len(s) >= NearDupMinWords-NearDupShingleWords+1 {
 				d.shingle = s
 			}
 		}

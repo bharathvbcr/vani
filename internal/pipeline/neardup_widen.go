@@ -27,9 +27,10 @@ import (
 //   - company: the names are related (relatedCompany), not equal;
 //   - place: the places fit by a state or by an area written into the other
 //     side's text (boardPlaceFit's placeState and placeArea);
-//   - text: the first textsim.DefaultMaxBytes of the two texts overlap by less
-//     than NearDupDuplicate, but one side's window is contained in the
-//     other's whole text by NearDupDuplicate or more (AnnDupContainment), for
+//   - text: the sampled window(s) (up to textsim.DefaultMaxBytes, or head and
+//     tail windows when longer) of the two texts overlap by less than
+//     NearDupDuplicate, but one side's window shingles are contained in the
+//     other's whole text by NearDupDuplicate or more (AnnDupContainment),
 //     guarded per direction (NearDupContainMinWords, NearDupContainMinRatio);
 //   - title: a title cut where its source cuts titles (titleCutRunes) is the
 //     employer's title cut there and trimmed, and no employer posting of the
@@ -585,9 +586,8 @@ const NearDupRelatedReqMinOverlap = NearDupCandidate
 // excerpt is usually a posting's opening, the part employers reuse across
 // postings. The other direction, the employer's window inside the board's
 // text, has no ratio: the board copy holds the employer's posting plus a
-// wrapper however long, and a different job passes only if its own first
-// textsim.DefaultMaxBytes are 90 percent this posting's, the bar the window
-// rule already sets.
+// wrapper however long, and a different job passes only if its own sampled
+// window(s) are 90 percent this posting's, the bar the window rule already sets.
 const NearDupContainMinRatio = 0.4
 
 // fullText is the record's whole text shingled (sorted hashes), computed

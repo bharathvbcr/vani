@@ -688,6 +688,9 @@ func TestContainment(t *testing.T) {
 		{"wrapper after", jd + words("skill", 80), jd, 1, 0},
 		{"employer-side prefix", jd, words("level", 60) + jd, 1, 0},
 		{"long texts: the board's wrapper shifts its window", words("wrapper", 400) + long, long, 0.99, 0}, // the window's last word may be cut
+		{"long texts: board trailing footer wrapper keeps employer containment", long + words("boardfooter", 400), long, 0.99, 0},
+		{"long texts: board stripped trailing footer keeps board containment", long, long + words("empfooter", 400), 0.99, 0},
+		{"long texts: shared >4 KiB preamble with disjoint bodies stays under duplicate bar", words("preamble", 600) + words("payments", 250), words("preamble", 600) + words("infra", 250), 0, NearDupDuplicate},
 		{"long texts: both sides prefixed, neither window inside the other", words("wrapper", 400) + long, words("level", 400) + long, 0, NearDupDuplicate},
 		{"different posting sharing 60 percent boilerplate", words("boiler", 120) + words("mine", 80), words("boiler", 120) + words("theirs", 80), 0, NearDupDuplicate},
 		// The employer's window inside the board's text has no size ratio.
