@@ -553,3 +553,31 @@ func TestFailedApplyProposalDOMWriteReducesStage3Recall(t *testing.T) {
 		t.Fatalf("expected gate to fail when failed applyProposal DOM writes drop Stage 3 recall to 0.60")
 	}
 }
+
+// Apply can refuse a proposal (canApply keeps a value Fill did not write). The field then reads
+// back its old, non-empty value, which is not a write: ProposalApplied counts a set proposal only
+// when its field changed from the pre-Apply read-back (the embedding stage, same page) to a
+// non-empty value.
+func TestProposalAppliedIgnoresFieldApplyLeftUnchanged(t *testing.T) {
+	payload, truth := samplePayloadAndTruth()
+	ps, err := eval.EvaluatePortal(context.Background(), payload, truth, samplePersona(), sampleReworkAsk)
+	if err != nil {
+		t.Fatalf("EvaluatePortal: %v", err)
+	}
+	if ps.Rework.ProposalApplied != 2 {
+		t.Fatalf("baseline: ProposalApplied=%d, want 2 (a3 and a4 written)", ps.Rework.ProposalApplied)
+	}
+
+	payload, truth = samplePayloadAndTruth()
+	// a3 already held a value before Review; Apply refused the proposal and the old value stayed.
+	payload.Embedding.Observed[3].Value = []string{"Next month"}
+	payload.Embedding.Observed[3].Filled = true
+	payload.Rework.Observed[3].Value = []string{"Next month"}
+	ps, err = eval.EvaluatePortal(context.Background(), payload, truth, samplePersona(), sampleReworkAsk)
+	if err != nil {
+		t.Fatalf("EvaluatePortal: %v", err)
+	}
+	if ps.Rework.ProposalApplied != 1 {
+		t.Fatalf("ProposalApplied=%d, want 1: a3 kept its pre-Apply value and must not count as written", ps.Rework.ProposalApplied)
+	}
+}

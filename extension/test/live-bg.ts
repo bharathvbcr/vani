@@ -7,6 +7,7 @@
 // Never shipped.
 import { similarCache, toTabFrames } from "../src/background";
 import { mergeFill, sumCaptures } from "../src/frames";
+import { postLoopbackJson } from "./loopback-post";
 
 interface SimilarCall { startedAt: number; resolvedAt: number; texts: number; split: number }
 interface SimilarStub {
@@ -82,17 +83,13 @@ const stubBrowserObj = {
         const call: SimilarCall = { startedAt: Date.now(), resolvedAt: 0, texts: m.texts.length, split: m.split };
         similar.calls.push(call);
         if (isLoopbackUrl(similar.url)) {
-          const res = await fetch(similar.url, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              texts: m.texts,
-              split: m.split,
-              private: m.private === true,
-              minCos: typeof m.min_cos === "number" ? m.min_cos : 0,
-            }),
+          const res = await postLoopbackJson(similar.url, {
+            texts: m.texts,
+            split: m.split,
+            private: m.private === true,
+            minCos: typeof m.min_cos === "number" ? m.min_cos : 0,
           });
-          const reply = res.ok ? await res.json() : { available: false, reason: `HTTP ${res.status}` };
+          const reply = res.ok ? res.json : { available: false, reason: `HTTP ${res.status}` };
           call.resolvedAt = Date.now();
           return reply;
         }
@@ -111,12 +108,9 @@ const stubBrowserObj = {
         if (m.op === "jobStart" && m.kind === "autofill") {
           autofill.calls++;
           autofill.lastRequest = m.request;
-          const res = await fetch(autofill.url, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(m.request),
-          });
-          const reply = await res.json();
+          // A non-2xx bridge reply carries {error, code} as JSON; parse it like a 2xx one so the job reports it.
+          const res = await postLoopbackJson(autofill.url, m.request, undefined, { parseErrorBody: true });
+          const reply = res.json;
           autofill.lastReply = reply;
           const id = `eval-job-${++nextJobId}`;
           autofillJobs.set(id, reply);

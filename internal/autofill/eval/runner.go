@@ -84,19 +84,17 @@ func EvaluatePortal(
 		return sc, fmt.Errorf("eval: portal %q autofill.Run: %w", payload.Portal, err)
 	}
 
-	reworkByWire := make(map[string]ObservedField, len(payload.Rework.Observed))
-	for _, f := range payload.Rework.Observed {
-		if f.WireID != "" {
-			reworkByWire[f.WireID] = f
-		}
-	}
+	reworkByWire := observedByWire(payload.Rework.Observed)
+	// The embedding stage read the same loaded page just before Review, so it is the
+	// pre-Apply state of every field the request carried.
+	beforeByWire := observedByWire(payload.Embedding.Observed)
 	applied, flagged := 0, 0
 	for _, prop := range res.Fields {
 		switch prop.Action {
 		case autofill.ActionFlag:
 			flagged++
 		case autofill.ActionSet:
-			if obs, ok := reworkByWire[prop.ID]; ok && len(nonEmptyValues(obs.Value)) > 0 {
+			if obs, ok := reworkByWire[prop.ID]; ok && wroteField(beforeByWire[prop.ID], obs) {
 				applied++
 			}
 		}
@@ -132,6 +130,24 @@ func EvaluatePortal(
 	sc.Diagnostics = append(sc.Diagnostics, rewDiags...)
 	sc.Attribution = computeAttribution(sc.Deterministic, sc.Embedding, sc.Rework)
 	return sc, nil
+}
+
+func observedByWire(observed []ObservedField) map[string]ObservedField {
+	out := make(map[string]ObservedField, len(observed))
+	for _, f := range observed {
+		if f.WireID != "" {
+			out[f.WireID] = f
+		}
+	}
+	return out
+}
+
+// wroteField reports whether Apply wrote the field: it reads back non-empty after Apply and
+// differs from its pre-Apply read-back. A field Apply refused keeps its old value, which a
+// non-empty check alone would count as a write.
+func wroteField(before, after ObservedField) bool {
+	now := nonEmptyValues(after.Value)
+	return len(now) > 0 && !slices.Equal(nonEmptyValues(before.Value), now)
 }
 
 // stepReviewDiagnostics checks, for a multi-step portal, that every step's page

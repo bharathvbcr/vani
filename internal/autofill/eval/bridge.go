@@ -24,8 +24,14 @@ const (
 	maxSimilarBodyBytes  = 512 << 10
 	maxSimilarTexts      = 4096
 	maxSimilarReplyBytes = 1 << 20
-	bridgeProxyTimeout   = 30 * time.Second
+	// maxSimilarPairs bounds the replay reply the way maxSimilarReplyBytes bounds a live one: an
+	// encoded pair takes under 64 bytes, so a reply inside this count stays inside the byte cap.
+	maxSimilarPairs    = maxSimilarReplyBytes / 64
+	bridgeProxyTimeout = 30 * time.Second
 )
+
+// errTooManyPairs reports a replay /similar request whose matches exceed maxSimilarPairs.
+var errTooManyPairs = fmt.Errorf("replay reply exceeds %d pairs", maxSimilarPairs)
 
 // SimilarReplayEntry is one recorded cosine similarity pair in eval-similar-replay.json.
 type SimilarReplayEntry struct {
@@ -103,12 +109,18 @@ func validSimilarReq(req similarReq) error {
 	return nil
 }
 
-func answerSimilarReplay(lookup map[string]SimilarReplayEntry, req similarReq) similarResp {
+// answerSimilarReplay answers from the recorded pairs. Texts inside the request bounds can still
+// match one recorded pair quadratically often, so it stops with errTooManyPairs as soon as the
+// matches pass maxSimilarPairs, before the whole reply is allocated.
+func answerSimilarReplay(lookup map[string]SimilarReplayEntry, req similarReq) (similarResp, error) {
 	pairs := make([]similarPair, 0)
 	for a := 0; a < req.Split && a < len(req.Texts); a++ {
 		for b := req.Split; b < len(req.Texts); b++ {
 			key := strings.ToLower(req.Texts[a]) + "\x00" + strings.ToLower(req.Texts[b])
 			if hit, ok := lookup[key]; ok && hit.Cos >= req.MinCos {
+				if len(pairs) >= maxSimilarPairs {
+					return similarResp{}, errTooManyPairs
+				}
 				pairs = append(pairs, similarPair{A: a, B: b, Cos: hit.Cos, Tier: hit.Tier})
 			}
 		}
@@ -118,7 +130,7 @@ func answerSimilarReplay(lookup map[string]SimilarReplayEntry, req similarReq) s
 		Split:     req.Split,
 		Private:   req.Private,
 		Pairs:     pairs,
-	}
+	}, nil
 }
 
 type replayFieldsEnvelope struct {
@@ -321,8 +333,13 @@ func newBridgeHandler(similarLookup map[string]SimilarReplayEntry, reworkReplay 
 			_, _ = w.Write(reply)
 			return
 		}
+		resp, err := answerSimilarReplay(similarLookup, req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(answerSimilarReplay(similarLookup, req))
+		_ = json.NewEncoder(w).Encode(resp)
 	})
 
 	mux.HandleFunc("/autofill", func(w http.ResponseWriter, r *http.Request) {

@@ -342,6 +342,26 @@ async function clickBackendNode(cdp: Cdp, session: string, backendNodeId: number
   }
 }
 
+/**
+ * Refuse a Fill or Save fan-out (frames.ts FanOut) that a frame failed: an error reply, a
+ * timeout or a broken channel. The runner scores the DOM after Fill, so a frame that never
+ * filled would otherwise read as a Fill that found nothing to write: an accuracy miss instead
+ * of the harness failure it is. A frame that answered and filled nothing passes.
+ */
+export function requireFrameReplies(r: unknown, what: string): void {
+  if (typeof r !== "object" || r === null) throw new Error(`${what}: not a frame fan-out`);
+  const { answered, failed } = r as { answered?: unknown; failed?: unknown };
+  if (!Array.isArray(answered) || !Array.isArray(failed)) throw new Error(`${what}: not a frame fan-out`);
+  if (failed.length > 0) {
+    const shown = failed.slice(0, 3).map(f => {
+      const { frameId, error } = (f ?? {}) as { frameId?: unknown; error?: unknown };
+      return `frame ${String(frameId)} failed: ${String(error).slice(0, 200)}`;
+    });
+    throw new Error(`${what}: ${failed.length} frame(s) failed (frame failure, not an accuracy miss): ${shown.join("; ")}`);
+  }
+  if (answered.length === 0) throw new Error(`${what}: no frame answered`);
+}
+
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const outDir = resolve(args.out ?? "/tmp/autofill-eval-payloads");
@@ -796,7 +816,7 @@ async function main(): Promise<void> {
         const nav = await navigateAndBoot(entry.portal, entry.host, st.step, isMultiStep);
         portalFrameCount = nav.frameSessions.length;
         portalIsIframe = nav.isIframe;
-        await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`);
+        requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`), `${entry.portal} step ${st.step} Stage 1 Fill`);
         await Bun.sleep(150);
         const probed = await probeAllFrames(nav.frameSessions, isMultiStep ? st.step : undefined, isMultiStep ? st.name : undefined);
         detSubmit = detSubmit || probed.submitAttempted;
@@ -809,7 +829,7 @@ async function main(): Promise<void> {
           detAllObserved.push({ ...obs, index: detAllObserved.length });
         }
         if (isMultiStep) {
-          await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "capture" })`);
+          requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "capture" })`), `${entry.portal} step ${st.step} Stage 1 Save`);
           const stored = await cdp.eval<{ vaniBank?: Bank }>(sw, `chrome.storage.local.get("vaniBank")`);
           if (stored.vaniBank) detBank = stored.vaniBank;
         }
@@ -841,7 +861,7 @@ async function main(): Promise<void> {
           return true;
         })()`);
         const nav = await navigateAndBoot(entry.portal, entry.host, st.step, isMultiStep);
-        await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`);
+        requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`), `${entry.portal} step ${st.step} Stage 2 Fill`);
         await Bun.sleep(150);
 
         const embProbed = await probeAllFrames(nav.frameSessions, isMultiStep ? st.step : undefined, isMultiStep ? st.name : undefined);
@@ -895,7 +915,7 @@ async function main(): Promise<void> {
         }
 
         if (isMultiStep) {
-          await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "capture" })`);
+          requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "capture" })`), `${entry.portal} step ${st.step} Stage 2 Save`);
           const stored = await cdp.eval<{ vaniBank?: Bank }>(sw, `chrome.storage.local.get("vaniBank")`);
           if (stored.vaniBank) embBank = stored.vaniBank;
         }
@@ -981,7 +1001,9 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch(err => {
-  console.error(err instanceof Error ? err.stack ?? err.message : String(err));
-  process.exit(1);
-});
+if (import.meta.main) {
+  main().catch(err => {
+    console.error(err instanceof Error ? err.stack ?? err.message : String(err));
+    process.exit(1);
+  });
+}
