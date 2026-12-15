@@ -268,8 +268,9 @@ func IsUnsure(r ledger.Record) bool {
 
 // IsUnsure reports whether r is still unsure under c's effective triage
 // readings: false when the ledger does not mark r unsure, or when every active
-// triage slot (jdtriage.Slots, plus domain_fit when UseDomainFit is true) is
-// answered with a listed value by c.SlotFor via current Manual or
+// triage slot (jdtriage.Slots, plus domain_fit when UseDomainFit is true and
+// the posting was asked it) is answered with a listed value by c.SlotFor via
+// current Manual or
 // EscalateBelowP readings (leaving no primary reading under EscalateBelowP
 // unresolved).
 func (c RankContext) IsUnsure(r ledger.Record) bool {
@@ -283,6 +284,13 @@ func (c RankContext) IsUnsure(r ledger.Record) bool {
 	resolved := false
 	for _, spec := range specs {
 		s := c.SlotFor(r, spec.Name)
+		if spec.Name == jdtriage.SlotDomainFit && !s.Answered && s.Value == "" && !hasReading(r, spec.Name) {
+			// Never asked (triaged before domain_fit was attached, or with
+			// decide.domain_fit off): BlendOf ranks it on role_fit, and nothing
+			// short of a new triage could ever answer it, so it does not hold
+			// the posting unsure.
+			continue
+		}
 		if !s.Answered || !slices.Contains(listedValues[spec.Name], s.Value) {
 			return true
 		}
@@ -293,6 +301,18 @@ func (c RankContext) IsUnsure(r ledger.Record) bool {
 		}
 	}
 	return !resolved
+}
+
+// hasReading reports whether r carries any primary or escalated reading of
+// slot, answered or not.
+func hasReading(r ledger.Record, slot string) bool {
+	pre := ledger.AnnTriagePrefix + slot
+	for _, k := range []string{pre, pre + ledger.AnnTriageSuffixReading, pre + ledger.AnnTriageSuffixShadowReading} {
+		if strings.TrimSpace(r.Annotations[k]) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // parseFloat reads a float annotation strictly: surrounding space is allowed,
