@@ -778,16 +778,29 @@ func TestReviveCarryOverOnDigestedEmployerTwin(t *testing.T) {
 			wantStatus:     posting.Duplicate,
 			wantDupOf:      empKey,
 		},
+		// The owner's work protects every browsable status (#659), not
+		// Digested alone, so a worked-on copy revived as Triaged is carried
+		// over before it folds, and kept when the carryover fails.
 		{
-			name:           "non_digested_remembered_status_skips_carryover",
+			name:           "non_digested_remembered_status_carries_over",
 			dupFrom:        posting.Triaged,
 			twinStatus:     posting.Digested,
 			listedDesc:     origDesc,
 			carryOverSet:   true,
 			carryOverRet:   true,
-			wantCarryCalls: 0,
+			wantCarryCalls: 1,
 			wantStatus:     posting.Duplicate,
 			wantDupOf:      empKey,
+		},
+		{
+			name:           "non_digested_remembered_status_carryover_false_keeps_open",
+			dupFrom:        posting.Triaged,
+			twinStatus:     posting.Digested,
+			listedDesc:     origDesc,
+			carryOverSet:   true,
+			carryOverRet:   false,
+			wantCarryCalls: 1,
+			wantStatus:     posting.Triaged,
 		},
 	}
 
