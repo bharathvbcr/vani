@@ -177,6 +177,9 @@ type StageMetrics struct {
 	HeldOutFillable       int     `json:"held_out_fillable,omitempty"`
 	HeldOutCorrect        int     `json:"held_out_correct,omitempty"`
 	HeldOutRecall         float64 `json:"held_out_recall,omitempty"`
+	StageFillable         int     `json:"stage_fillable,omitempty"`
+	StageCorrect          int     `json:"stage_correct,omitempty"`
+	StageRecall           float64 `json:"stage_recall,omitempty"`
 	MissingFields         int     `json:"missing_fields,omitempty"`
 	StageRegressions      int     `json:"stage_regressions,omitempty"`
 }
@@ -224,6 +227,8 @@ type GateConfig struct {
 	MinPrecision                  float64
 	MinRecall                     float64
 	MinPortalRecall               float64
+	MinPortalEmbeddingRecall      float64
+	MinPortalHeldOutRecall        float64
 	MinHeldOutRecall              float64
 	MinDeterministicRecall        float64
 	MinEmbeddingRecall            float64
@@ -242,6 +247,8 @@ func DefaultGateConfig() GateConfig {
 		MinPrecision:                  1.0,
 		MinRecall:                     0.85,
 		MinPortalRecall:               0.85,
+		MinPortalEmbeddingRecall:      0.60,
+		MinPortalHeldOutRecall:        0.85,
 		MinHeldOutRecall:              0.85,
 		MinDeterministicRecall:        0.40,
 		MinEmbeddingRecall:            0.60,
