@@ -315,3 +315,33 @@ func TestStarvationGuardAppliesUnderUSFirst(t *testing.T) {
 		t.Errorf("order %v: the starved non-US posting should lead the run", starveKeys(todo)[:3])
 	}
 }
+
+// A note deferred because paid notes were paused waited on one run's explainer
+// outage: once aged it competes for a starved slot like any posting, while
+// notes waiting on the budget or on an unknown relevance (no call this run)
+// stay out. Adapted from #657, which also promoted unknown relevance.
+func TestOrderAdvanceStarvationPromotesAgedPausedNotes(t *testing.T) {
+	pinStarveClock(t)
+	var todo []ledger.Record
+	for i := 0; i < 8; i++ {
+		todo = append(todo, freshRec(i))
+	}
+	deferred := func(i int, age time.Duration, reason string) ledger.Record {
+		r := starvedRec(i, age)
+		r.Status = posting.Scored
+		r.Annotations = map[string]string{pipeline.AnnNotesDeferred: reason}
+		return r
+	}
+	paused := deferred(1, 5*24*time.Hour, pipeline.DeferPaused)
+	unknown := deferred(2, 9*24*time.Hour, pipeline.DeferUnknownRelevance)
+	budget := deferred(3, 10*24*time.Hour, pipeline.DeferBudget)
+	todo = append(todo, paused, unknown, budget)
+	orderAdvance(todo, slices.Clone(todo), nil, withSlots(8))
+	front := starveKeys(todo)[:8]
+	if !slices.Contains(front, paused.Key) {
+		t.Errorf("aged notes-paused posting not promoted: %v", front)
+	}
+	if slices.Contains(front, unknown.Key) || slices.Contains(front, budget.Key) {
+		t.Errorf("a note waiting on the budget or an unknown relevance took a starved slot: %v", front)
+	}
+}
