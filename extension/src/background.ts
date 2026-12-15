@@ -18,6 +18,7 @@ import {
 import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
 import { bankIdentifyingWords } from "./privacy";
+import { scrubIngestPayload } from "./ingest";
 import { ACCEPT, type CheckConfirmReply, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
@@ -1588,17 +1589,30 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       const tabId = ctx.tabId;
       return { frames: tabId === undefined ? [] : await frameRegistry.list(tabId) };
     }
-    case "ingestJobs":
+    case "ingestJobs": {
+      let held: Bank;
+      try {
+        held = await loadBank();
+      } catch {
+        return { error: "Ingest cancelled: could not read your saved answers.", code: "unavailable" };
+      }
+      const loadedContacts = await loadBackgroundContacts();
+      if (!loadedContacts.ok) {
+        return { error: `Ingest cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`, code: "unavailable" };
+      }
+      const idents = bankIdentifyingWords(held, loadedContacts.contacts);
+      const scrubbed = scrubIngestPayload(msg.page, msg.jobs, idents);
       // Only the contract's fields go to the host, whatever else the message carried.
       return ingested(await native({
         op: "jobsIngest",
-        page: { url: msg.page.url, title: msg.page.title },
+        page: { url: scrubbed.page.url, title: scrubbed.page.title },
         save_search: msg.saveSearch,
-        jobs: msg.jobs.map(j => ({
+        jobs: scrubbed.jobs.map(j => ({
           title: j.title, company: j.company, location: j.location, url: j.url, snippet: j.snippet,
           ...(j.posted === undefined ? {} : { posted: j.posted }),
         })),
       }, NATIVE_OP_BUDGET_MS.jobsIngest));
+    }
     case "coverGet":
     case "coverInfo":
     case "coverOpen": {

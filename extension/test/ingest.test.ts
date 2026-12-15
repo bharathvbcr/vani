@@ -1,7 +1,8 @@
 // Scraped jobs to Vani (docs/EXTENSION_INGEST.md): the message bounds, the page URL scrub, the batch, the words.
 import { describe, expect, test } from "bun:test";
 import { checkToBackground } from "../src/messages";
-import { MAX_INGEST_JOBS, buildIngestBatch, describeIngest, ingestJobsProblem, prepareIngest } from "../src/ingest";
+import { MAX_INGEST_JOBS, buildIngestBatch, describeIngest, ingestJobsProblem, prepareIngest, scrubIngestPayload } from "../src/ingest";
+import { bankIdentifyingWords } from "../src/privacy";
 import { scrapePageJobs, scrubPageUrl } from "../src/scraper";
 
 const job = (over: Record<string, unknown> = {}) => ({
@@ -137,5 +138,59 @@ describe("batch and reply", () => {
     expect(describeIngest({ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }).text).toContain("not reachable");
     expect(describeIngest({ error: "too many", code: "bad_request" })).toEqual({ ok: false, text: "Vani refused the jobs: too many" });
     for (const r of [undefined, null, "ok", {}, { queued: "3" }]) expect(describeIngest(r).ok).toBe(false);
+  });
+});
+
+describe("scrubIngestPayload", () => {
+  test("scrubs owner words and contact tokens across all text fields while preserving URLs, bounds, and clean snippet lines", () => {
+    const idents = bankIdentifyingWords(
+      {
+        answers: {
+          "first name": { key: "first name", labels: ["First name"], kind: "text", value: ["Ada"], sensitivity: "standard", signatures: [], uses: 0, fills: 0, updatedAt: "", review: false },
+        },
+      },
+      { last_name: "Lovelace", email: "ada@example.test", phone: "555-234-5678" },
+    );
+    const out = scrubIngestPayload(
+      { url: "https://careers.acme.com/search?q=engineer", title: "Jobs for Ada Lovelace" },
+      [
+        {
+          title: "Staff Engineer - Ada Lovelace",
+          company: "Acme (ada@example.test)",
+          location: "Remote - 555-234-5678",
+          url: "https://careers.acme.com/jobs/1",
+          snippet: "Build distributed systems at https://acme.com/eng\nSigned in as Ada Lovelace\nCall 555-234-5678 for details\nCompetitive compensation",
+          posted: "Posted for Ada",
+        },
+        {
+          title: "Principal Engineer",
+          company: "Acme",
+          location: "Remote",
+          url: "https://careers.acme.com/jobs/2",
+          snippet: "Clean description\nWith multiple lines",
+          posted: "2026-10-01T00:00:00Z",
+        },
+      ],
+      idents,
+    );
+
+    expect(out.page).toEqual({ url: "https://careers.acme.com/search?q=engineer", title: "" });
+    expect(out.jobs[0]).toEqual({
+      title: "[redacted]",
+      company: "",
+      location: "",
+      url: "https://careers.acme.com/jobs/1",
+      snippet: "Build distributed systems at https://acme.com/eng\nCompetitive compensation",
+      posted: "",
+    });
+    expect(out.jobs[1]).toEqual({
+      title: "Principal Engineer",
+      company: "Acme",
+      location: "Remote",
+      url: "https://careers.acme.com/jobs/2",
+      snippet: "Clean description\nWith multiple lines",
+      posted: "2026-10-01T00:00:00Z",
+    });
+    expect(ingestJobsProblem({ type: "ingestJobs", page: out.page, saveSearch: true, jobs: out.jobs })).toBeNull();
   });
 });

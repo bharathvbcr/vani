@@ -310,7 +310,7 @@ public enum NativeProtocol {
                 }
                 return reply
             } catch {
-                return ["error": String(describing: error), "code": "jobs"]
+                return ["error": String(describing: error), "code": (error as? BankError)?.code ?? "jobs"]
             }
         case "similar":
             guard let request = SimilarOp.request(req) else {

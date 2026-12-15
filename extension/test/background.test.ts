@@ -10,6 +10,7 @@ type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => vo
 const g = globalThis as Record<string, unknown>;
 const saved = { chrome: g.chrome, browser: g.browser };
 let listener: Listener | undefined;
+let forgetFind: () => void = () => undefined;
 /** This extension's own URL root in the fake chrome: a sender on it is an extension page. */
 const EXT = "chrome-extension://testextensionidxxxxxxxxxxxxxxxx/";
 let local: Record<string, unknown> = {};
@@ -83,7 +84,7 @@ beforeAll(async () => {
     scripting: { executeScript: async () => [] },
     commands: { onCommand: on },
   };
-  await import("../src/background");
+  forgetFind = (await import("../src/background")).findCache.clear;
 });
 afterAll(() => { g.chrome = saved.chrome; g.browser = saved.browser; });
 
@@ -896,17 +897,123 @@ describe("resume messages", () => {
 describe("ingestJobs", () => {
   const page = { url: "https://careers.acme.com/search?q=engineer", title: "Jobs at Acme" };
   const job = { title: "Staff Engineer", company: "Acme", location: "Remote", url: "https://careers.acme.com/jobs/1", snippet: "Build things" };
+  const absentContacts = { code: "unsupported", error: "contacts are not available here", jarvis_owns_contacts: false };
 
   test("is forwarded to the host as jobsIngest, with only the contract's fields", async () => {
-    const r = await ask({ type: "ingestJobs", page: { ...page, extra: 1 }, saveSearch: true, jobs: [{ ...job, relevance: { score: 9 }, posted: "2026-10-01T00:00:00Z" }, job] });
-    expect(nativeSent.at(-1)).toEqual({
-      op: "jobsIngest",
-      page,
-      save_search: true,
-      jobs: [{ ...job, posted: "2026-10-01T00:00:00Z" }, job],
+    nativeReply = m => {
+      const op = (m as { op?: string }).op;
+      if (op === "ping") return undefined;
+      if (op === "contacts") return absentContacts;
+      return { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" };
+    };
+    try {
+      const r = await ask({ type: "ingestJobs", page: { ...page, extra: 1 }, saveSearch: true, jobs: [{ ...job, relevance: { score: 9 }, posted: "2026-10-01T00:00:00Z" }, job] });
+      expect(nativeSent.at(-1)).toEqual({
+        op: "jobsIngest",
+        page,
+        save_search: true,
+        jobs: [{ ...job, posted: "2026-10-01T00:00:00Z" }, job],
+      });
+      // The unreachable host is a coded reply, shown to the user rather than swallowed.
+      expect(r.replies).toEqual([{ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }]);
+    } finally {
+      nativeReply = undefined;
+    }
+  });
+
+  test("scrubs bank and Jarvis identifying words and contact tokens before forwarding to the host", async () => {
+    await ask({
+      type: "replaceBank",
+      json: JSON.stringify({
+        version: 1,
+        answers: {
+          "first name": { key: "first name", labels: ["First Name"], kind: "text", value: ["Ada"], sensitivity: "standard", uses: 1, fills: 0, updatedAt: "2026-01-01T00:00:00.000Z", signatures: [] },
+        },
+        settings: { captureSelfId: false, disabledHosts: [] },
+      }),
     });
-    // No Mac app here: the unreachable host is a coded reply, shown to the user rather than swallowed.
-    expect(r.replies).toEqual([{ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }]);
+    const jarvisValues: Record<string, string> = {
+      family_name: "Lovelace",
+      email: "ada@example.test",
+      phone: "555-234-5678",
+    };
+    nativeReply = m => {
+      const msg = m as { op?: string; request?: { op?: string; key?: string } };
+      if (msg.op === "ping") return undefined;
+      if (msg.op === "contacts" && msg.request?.op === "get") {
+        const v = msg.request.key ? jarvisValues[msg.request.key] : undefined;
+        return v ? { text: v } : { status: "missing" };
+      }
+      if (msg.op === "jobsIngest") return { queued: 1 };
+      return { ok: true };
+    };
+    try {
+      const r = await ask({
+        type: "ingestJobs",
+        page: { url: page.url, title: "Jobs for Ada Lovelace" },
+        saveSearch: false,
+        jobs: [{
+          title: "Staff Engineer - Ada",
+          company: "Acme ada@example.test",
+          location: "Remote 555-234-5678",
+          url: job.url,
+          snippet: "Build distributed systems\nSigned in as Lovelace\nEmail recruit@other.test\nGreat team",
+          posted: "For Ada",
+        }],
+      });
+      expect(r.replies).toEqual([{ queued: 1 }]);
+      expect(nativeSent.at(-1)).toEqual({
+        op: "jobsIngest",
+        page: { url: page.url, title: "" },
+        save_search: false,
+        jobs: [{
+          title: "[redacted]",
+          company: "",
+          location: "",
+          url: job.url,
+          snippet: "Build distributed systems\nGreat team",
+          posted: "",
+        }],
+      });
+    } finally {
+      nativeReply = undefined;
+    }
+  });
+
+  test("fails closed with code unavailable when Jarvis contacts or bank cannot be read", async () => {
+    // Unreachable / broken Jarvis contacts must refuse without sending jobsIngest.
+    const before1 = nativeSent.length;
+    nativeReply = m => {
+      const op = (m as { op?: string }).op;
+      if (op === "ping") return undefined;
+      return op === "contacts"
+        ? { status: "not_run", note: "jarvis unavailable", jarvis_owns_contacts: true }
+        : { queued: 1 };
+    };
+    try {
+      const r1 = await ask({ type: "ingestJobs", page, saveSearch: false, jobs: [job] });
+      expect(r1.replies[0]).toMatchObject({ code: "unavailable" });
+      expect(nativeSent.slice(before1).some(m => (m as { op?: string }).op === "jobsIngest")).toBe(false);
+    } finally {
+      nativeReply = undefined;
+    }
+
+    // Unreadable answer bank must refuse without sending jobsIngest.
+    const before2 = nativeSent.length;
+    localGetFails = "storage read error";
+    nativeReply = m => {
+      const op = (m as { op?: string }).op;
+      if (op === "ping") return undefined;
+      return op === "contacts" ? absentContacts : { queued: 1 };
+    };
+    try {
+      const r2 = await ask({ type: "ingestJobs", page, saveSearch: false, jobs: [job] });
+      expect(r2.replies[0]).toMatchObject({ code: "unavailable" });
+      expect(nativeSent.slice(before2).some(m => (m as { op?: string }).op === "jobsIngest")).toBe(false);
+    } finally {
+      localGetFails = null;
+      nativeReply = undefined;
+    }
   });
 
   test("a batch over a bound never reaches the host", async () => {
@@ -1389,6 +1496,7 @@ describe("sender context: no page message steers a native call", () => {
   });
 
   test("a page's clean messages reach the host under the browser's sender URL, never one a message names", async () => {
+    forgetFind();
     nativeReply = () => ({ row: null });
     const natives0 = nativeSent.length;
     try {
@@ -1429,7 +1537,13 @@ describe("sender context: no page message steers a native call", () => {
   });
 
   test("[101] ingestJobs from a page must name a page on the sender's origin; saveSearch for another site is refused and reaches no host", async () => {
-    nativeReply = () => ({ ok: true });
+    nativeReply = m => {
+      const op = (m as { op?: string }).op;
+      if (op === "ping") return { ok: true, protocol: 1 };
+      if (op === "get") return { bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } }, rev: 1 };
+      if (op === "contacts") return { code: "unsupported", error: "contacts are not available here", jarvis_owns_contacts: false };
+      return { ok: true };
+    };
     try {
       for (const kind of ["topFrame", "subframe"] as const) {
         for (const saveSearch of [true, false]) {
@@ -1449,7 +1563,7 @@ describe("sender context: no page message steers a native call", () => {
       expect((await ask({ type: "ingestJobs", page: { url: A, title: "Jobs" }, saveSearch: true, jobs: [job] }, noOrigin)).replies[0]).toMatchObject({ code: "bad_request" });
       const natives = nativeSent.length;
       await ask({ type: "ingestJobs", page: { url: "https://a.example/search?q=eng", title: "Jobs" }, saveSearch: true, jobs: [job] }, senders.topFrame);
-      expect(nativeSent.slice(natives).map(m => (m as { op?: string; save_search?: boolean }))).toMatchObject([{ op: "jobsIngest", save_search: true }]);
+      expect(nativeSent.slice(natives).filter(m => (m as { op?: string }).op === "jobsIngest")).toMatchObject([{ op: "jobsIngest", save_search: true }]);
       // The popup is in no page: it names the page it means.
       await ask({ type: "ingestJobs", page: { url: B, title: "Jobs" }, saveSearch: true, jobs: [job] }, senders.popup);
       expect(nativeSent.at(-1)).toMatchObject({ op: "jobsIngest" });

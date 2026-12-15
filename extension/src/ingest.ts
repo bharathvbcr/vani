@@ -3,6 +3,7 @@
 // side refuses a batch over a bound and never cuts a field to fit.
 
 import { isRecord } from "./guards";
+import { leaks, scrubPostingLines } from "./privacy";
 
 export interface IngestJob {
   title: string;
@@ -24,6 +25,7 @@ export const MAX_URL = 2048;
 export const MAX_SNIPPET = 4000;
 export const MAX_POSTED = 64;
 export const MAX_PAGE_TITLE = 300;
+const REDACTED_TITLE = "[redacted]";
 
 const bytes = (s: string): number => new TextEncoder().encode(s).length;
 
@@ -156,6 +158,33 @@ export function prepareIngest(
   };
   const problem = ingestJobsProblem(req as unknown as Record<string, unknown>);
   return problem === null ? { req, leftOut } : { error: `Cannot send: ${problem}.` };
+}
+
+/**
+ * Scrub captured job text fields against saved identifying words and email/phone contact tokens
+ * before forwarding to the native host. Preserves valid job URLs and byte bounds; drops only
+ * leaking lines from multi-line snippets so ordinary job descriptions remain intact.
+ */
+export function scrubIngestPayload(
+  page: IngestPage,
+  jobs: readonly IngestJob[],
+  idents: readonly string[],
+): { page: IngestPage; jobs: IngestJob[] } {
+  const cleanText = (s: string): string => (leaks(s, idents) ? "" : s);
+  return {
+    page: { url: page.url, title: cleanText(page.title) },
+    jobs: jobs.map(j => {
+      const out: IngestJob = {
+        title: leaks(j.title, idents) ? REDACTED_TITLE : j.title,
+        company: cleanText(j.company),
+        location: cleanText(j.location),
+        url: j.url,
+        snippet: scrubPostingLines(j.snippet, idents, MAX_SNIPPET),
+      };
+      if (j.posted !== undefined) out.posted = cleanText(j.posted);
+      return out;
+    }),
+  };
 }
 
 export interface IngestReply {

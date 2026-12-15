@@ -205,6 +205,13 @@ describe("attack: page messages carry no url or tabId", () => {
 
 describe("attack: ingestJobs origin", () => {
   const from = (url: string, origin?: string) => ({ tab: { id: 3, url }, frameId: 0, url, ...(origin === undefined ? {} : { origin }) });
+  beforeEach(() => {
+    nativeReply = m => {
+      if (m.op === "ping") return undefined;
+      if (m.op === "contacts") return { code: "unsupported", error: "contacts are not available here", jarvis_owns_contacts: false };
+      return { ok: true };
+    };
+  });
   test("lookalike and mismatching page.url hosts are refused; equivalent spellings of the same origin are accepted", async () => {
     const s = from("https://a.com/x", "https://a.com");
     const refusedUrls = [

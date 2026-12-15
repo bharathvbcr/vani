@@ -176,21 +176,23 @@ public struct DraftSettings: Codable, Equatable, Sendable {
     /// `exportTimeout` bounds an export (`JobsClient.exportTimeout`, longer than a view's).
     public func jobsClient(vaniBinary: URL, timeout: TimeInterval = JobsClient.timeout,
                            exportTimeout: TimeInterval = JobsClient.exportTimeout, resident: Bool = false,
-                           findOnly: Bool = false) -> JobsClient {
+                           findOnly: Bool = false, jarvis: JarvisLocation.State = .absent) -> JobsClient {
         let (config, state) = jobsPaths
         return JobsClient(vaniBinary: vaniBinary, configPath: config, stateDir: state,
                           halfLifeDays: jobsHalfLifeDays, timeout: timeout, exportTimeout: exportTimeout,
-                          serve: resident ? JobsServeClient.shared(binary: vaniBinary, configPath: config, stateDir: state, findOnly: findOnly) : nil)
+                          serve: resident ? JobsServeClient.shared(binary: vaniBinary, configPath: config, stateDir: state, findOnly: findOnly) : nil,
+                          jarvis: jarvis)
     }
 
     /// A runner for `vaniBinary` with these paths and this account. By default
     /// it launches through the installed anthropic-account when the config names
-    /// the anthropic provider.
+    /// the anthropic provider. Callers must pass an explicit `jarvis` state so
+    /// model-backed launches never silently drop Jarvis PII containment.
     public func runner(vaniBinary: URL,
                        keys: DraftRunner.KeySource = .anthropicAccount(AnthropicAccount.locate()),
                        keychainTimeout: TimeInterval = DraftRunner.keychainTimeout,
                        decisionKey: KeyLookup? = nil,
-                       jarvis: JarvisLocation.State = .absent) -> DraftRunner {
+                       jarvis: JarvisLocation.State) -> DraftRunner {
         DraftRunner(vaniBinary: vaniBinary,
                     configPath: vaniConfig.isEmpty ? nil : vaniConfig,
                     stateDir: vaniStateDir.isEmpty ? nil : vaniStateDir,
@@ -246,8 +248,9 @@ public struct DraftSettings: Codable, Equatable, Sendable {
     /// `resident` and `findOnly` as for `jobsClient`.
     public static func jobsBackend(loadingFrom directory: URL, vaniBinary: URL, timeout: TimeInterval = JobsClient.timeout,
                                    resident: Bool = false, findOnly: Bool = false) -> JobsBackend {
+        let jarvis = JarvisLocation.load(from: directory)
         do {
-            return try load(from: directory).jobsClient(vaniBinary: vaniBinary, timeout: timeout, resident: resident, findOnly: findOnly)
+            return try load(from: directory).jobsClient(vaniBinary: vaniBinary, timeout: timeout, resident: resident, findOnly: findOnly, jarvis: jarvis)
         } catch {
             return RefusingJobsBackend(error: BankError(String(describing: error)))
         }

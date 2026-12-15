@@ -47,7 +47,7 @@ final class ScheduleAgentTests: XCTestCase {
         XCTAssertEqual(log.path, "/Users/o/cfg/state/logs/vani.err.log", "the log `vani launchd plist` also uses")
         // The same environment ManualRunLauncher builds, key included.
         let manual = DraftSettings(vaniConfig: "/Users/o/cfg/config.json", vaniStateDir: "/Users/o/cfg/state")
-            .runner(vaniBinary: vani, keys: .noKey, decisionKey: { sentinel })
+            .runner(vaniBinary: vani, keys: .noKey, decisionKey: { sentinel }, jarvis: .absent)
         guard case let .launch(m) = manual.prepare(["run-once"], withDecisionKey: true) else { return XCTFail("manual run refused") }
         XCTAssertEqual(m.environment, l.environment)
     }
@@ -153,6 +153,98 @@ final class ScheduleAgentTests: XCTestCase {
         XCTAssertNotEqual(fa, ScheduleAgent.currentFingerprint(settingsDir: b))
         XCTAssertNotEqual(fa, ScheduleAgent.currentFingerprint(settingsDir: c))
         XCTAssertEqual(fa, ScheduleAgent.currentFingerprint(settingsDir: try settingsDir(config: "/a/config.json", state: "/a/state")))
+    }
+
+    private func makeFakeJarvisFixture(name: String = "jarvis") throws -> (binary: URL, root: URL, bank: URL) {
+        let dir = try tempDir(self)
+        let bin = dir.appendingPathComponent(name)
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: bin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bin.path)
+        let root = dir.appendingPathComponent("root")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let bank = dir.appendingPathComponent("bank.json")
+        try Data("{}".utf8).write(to: bank)
+        return (bin, root, bank)
+    }
+
+    private func writeJarvisJSON(in dir: URL, binary: String, root: String, bank: String = "") throws {
+        var obj: [String: String] = ["binary": binary, "root": root]
+        if !bank.isEmpty { obj["bank"] = bank }
+        let data = try JSONSerialization.data(withJSONObject: obj)
+        try data.write(to: dir.appendingPathComponent(JarvisLocation.fileName))
+    }
+
+    func testAttemptPropagatesJarvisEnvWhenConfigured() throws {
+        let dir = try settingsDir(config: "/Users/o/cfg/config.json", state: "/Users/o/cfg/state")
+        let fx = try makeFakeJarvisFixture()
+        try writeJarvisJSON(in: dir, binary: fx.binary.path, root: fx.root.path, bank: fx.bank.path)
+
+        let (l, _, _) = try launch(attempt(dir) { sentinel })
+        XCTAssertEqual(l.environment["VANI_JARVIS_BINARY"], fx.binary.path)
+        XCTAssertEqual(l.environment["VANI_JARVIS_ROOT"], fx.root.path)
+        XCTAssertEqual(l.environment["VANI_JARVIS_BANK"], fx.bank.path)
+    }
+
+    func testAttemptRefusesBrokenJarvisWithoutLeakingContents() throws {
+        let dir = try settingsDir(config: "/Users/o/cfg/config.json", state: "/Users/o/cfg/state")
+        let secret = "SECRET-JARVIS-BODY-TOKEN"
+        try Data("{not valid json \(secret)".utf8).write(to: dir.appendingPathComponent(JarvisLocation.fileName))
+        guard case let .cannotStart(why, log) = attempt(dir, key: { sentinel }) else {
+            return XCTFail("expected cannotStart for malformed jarvis.json")
+        }
+        XCTAssertNotNil(log)
+        XCTAssertTrue(why.contains("Jarvis"), why)
+        XCTAssertFalse(why.contains(secret), "refusal must never include raw jarvis.json contents")
+
+        // contacts-copied without jarvis.json is also broken and must fail closed.
+        let markerOnly = try settingsDir(config: "/Users/o/cfg/config.json", state: "/Users/o/cfg/state")
+        ContactsMarker.write(in: markerOnly)
+        guard case let .cannotStart(why2, log2) = attempt(markerOnly, key: { sentinel }) else {
+            return XCTFail("expected cannotStart when contacts-copied exists without jarvis.json")
+        }
+        XCTAssertNotNil(log2)
+        XCTAssertTrue(why2.contains("Jarvis"), why2)
+    }
+
+    func testFingerprintTracksJarvisJSONAndContactsCopiedMarker() throws {
+        let dir = try settingsDir(config: "/Users/o/cfg/config.json", state: "/Users/o/cfg/state")
+        let fx1 = try makeFakeJarvisFixture(name: "jarvis1")
+        let fx2 = try makeFakeJarvisFixture(name: "jarvis2")
+        let jarvisFile = dir.appendingPathComponent(JarvisLocation.fileName)
+        let markerFile = dir.appendingPathComponent(ContactsMarker.name)
+
+        let fpAbsent = try XCTUnwrap(ScheduleAgent.currentFingerprint(settingsDir: dir))
+
+        // Adding jarvis.json changes the fingerprint.
+        try writeJarvisJSON(in: dir, binary: fx1.binary.path, root: fx1.root.path, bank: fx1.bank.path)
+        let fpConfigured1 = try XCTUnwrap(ScheduleAgent.currentFingerprint(settingsDir: dir))
+        XCTAssertNotEqual(fpAbsent, fpConfigured1)
+
+        // Adding contacts-copied beside valid jarvis.json changes the fingerprint.
+        ContactsMarker.write(in: dir)
+        let fpConfiguredWithMarker = try XCTUnwrap(ScheduleAgent.currentFingerprint(settingsDir: dir))
+        XCTAssertNotEqual(fpConfigured1, fpConfiguredWithMarker)
+
+        // Editing jarvis.json changes the fingerprint.
+        try writeJarvisJSON(in: dir, binary: fx2.binary.path, root: fx2.root.path, bank: fx2.bank.path)
+        let fpConfigured2 = try XCTUnwrap(ScheduleAgent.currentFingerprint(settingsDir: dir))
+        XCTAssertNotEqual(fpConfiguredWithMarker, fpConfigured2)
+
+        // Breaking jarvis.json changes the fingerprint.
+        try Data("{broken".utf8).write(to: jarvisFile)
+        let fpBroken = try XCTUnwrap(ScheduleAgent.currentFingerprint(settingsDir: dir))
+        XCTAssertNotEqual(fpConfigured2, fpBroken)
+
+        // Removing jarvis.json while contacts-copied remains still changes the fingerprint (different broken reason).
+        try FileManager.default.removeItem(at: jarvisFile)
+        let fpMarkerOnly = try XCTUnwrap(ScheduleAgent.currentFingerprint(settingsDir: dir))
+        XCTAssertNotEqual(fpBroken, fpMarkerOnly)
+        XCTAssertNotEqual(fpAbsent, fpMarkerOnly)
+
+        // Removing contacts-copied returns to the absent fingerprint.
+        try FileManager.default.removeItem(at: markerFile)
+        let fpRemovedAll = try XCTUnwrap(ScheduleAgent.currentFingerprint(settingsDir: dir))
+        XCTAssertEqual(fpRemovedAll, fpAbsent)
     }
 
     // MARK: relaunch policy
