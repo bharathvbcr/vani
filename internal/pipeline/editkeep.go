@@ -64,7 +64,7 @@ func KeepAcrossEdit(old, cur posting.Posting) (score string, keep bool) {
 	if roleTitle(old.Title) != roleTitle(cur.Title) || looseLocation(old) != looseLocation(cur) {
 		return "", false
 	}
-	oldText, curText := srcutil.SourceText(old.Description), srcutil.SourceText(cur.Description)
+	oldText, curText := srcutil.SourceTextFor(postingATS(old), old.Description), srcutil.SourceTextFor(postingATS(cur), cur.Description)
 	if len(oldText) > EditKeepMaxBytes || len(curText) > EditKeepMaxBytes {
 		return "", false
 	}
