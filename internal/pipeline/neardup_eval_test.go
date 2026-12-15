@@ -312,6 +312,7 @@ func TestNearDupLedgerReplayEval(t *testing.T) {
 	}
 
 	diff := CompareDedupBaseline(baseline, res.Metrics)
+	diff.SurvivorMismatches = res.SurvivorMismatches
 	md := FormatDedupDiffMarkdown(diff)
 	t.Logf("\n%s", md)
 
@@ -324,9 +325,23 @@ func TestNearDupLedgerReplayEval(t *testing.T) {
 		}
 	}
 
+	if res.Metrics.DupMethods[DupMethodExactIdentity] == 0 {
+		t.Errorf("expected non-zero dup_methods[%q], got 0 (dup_methods=%v)", DupMethodExactIdentity, res.Metrics.DupMethods)
+	}
+	if !res.Metrics.Semantic.SimilarityConfigured {
+		t.Errorf("expected deterministic semantic similarity to be configured during replay")
+	}
+	if res.Metrics.Semantic.FalseDemotions != 0 || !res.Metrics.Semantic.NonDemotionCompliant {
+		t.Errorf("Rule 7 violation: semantic false_demotions=%d", res.Metrics.Semantic.FalseDemotions)
+	}
+
 	if !diff.Passed {
 		for _, mm := range res.Mismatches {
 			t.Logf("mismatch (%s): %s vs %s [category=%s]", mm.Kind, mm.KeyA, mm.KeyB, mm.Category)
+		}
+		for _, sm := range res.SurvivorMismatches {
+			t.Logf("survivor mismatch: key=%s expected_survivor=%s actual_root=%s [category=%s]",
+				sm.Key, sm.ExpectedSurvivor, sm.ActualRoot, sm.Category)
 		}
 		t.Fatalf("dedup replay metrics regressed against %s:\n%v", baselinePath, diff.Regressions)
 	}

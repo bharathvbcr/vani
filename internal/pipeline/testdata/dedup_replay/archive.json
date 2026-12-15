@@ -1,6 +1,6 @@
 {
   "version": "dedup-replay.v1",
-  "description": "Synthetic 5-day multi-ATS deduplication replay corpus covering strict, roleTitle, boardPlaceFit, company/text/cut-title/agency widening, and lifecycle policies.",
+  "description": "Synthetic 5-day multi-ATS deduplication replay corpus covering strict, roleTitle, boardPlaceFit, company/text/cut-title/agency widening, exact-identity, lifecycle policies, and deterministic semantic annotations.",
   "days": [
     {
       "day": 1,
@@ -957,6 +957,86 @@
           "key": "gh:b037:p0074",
           "status": "duplicate",
           "duplicate_of": "dc:dice:p0073"
+        },
+        {
+          "at": "2026-01-04T20:00:00Z",
+          "key": "pg:careers-solaris-example:p0075",
+          "status": "live",
+          "posting": {
+            "ats": "pg",
+            "company": "SolarisGrid",
+            "title": "Platform Reliability Engineer",
+            "location": "Austin, TX",
+            "url": "https://careers.solaris.example/jobs/eng-75?req_id=R-7701",
+            "description": "exactreqa000 exactreqa001 exactreqa002 exactreqa003 exactreqa004 exactreqa005 exactreqa006 exactreqa007 exactreqa008 exactreqa009 exactreqa010 exactreqa011 exactreqa012 exactreqa013 exactreqa014 exactreqa015 exactreqa016 exactreqa017 exactreqa018 exactreqa019 exactreqa020 exactreqa021 exactreqa022 exactreqa023 exactreqa024 exactreqa025 exactreqa026 exactreqa027 exactreqa028 exactreqa029 exactreqa030 exactreqa031 exactreqa032 exactreqa033 exactreqa034 exactreqa035 exactreqa036 exactreqa037 exactreqa038 exactreqa039 exactreqa040 exactreqa041 exactreqa042 exactreqa043 exactreqa044 exactreqa045 exactreqa046 exactreqa047 exactreqa048 exactreqa049 exactreqa050 exactreqa051 exactreqa052 exactreqa053 exactreqa054 exactreqa055 exactreqa056 exactreqa057 exactreqa058 exactreqa059 exactreqa060 exactreqa061 exactreqa062 exactreqa063 exactreqa064 exactreqa065 exactreqa066 exactreqa067 exactreqa068 exactreqa069 exactreqa070 exactreqa071 exactreqa072 exactreqa073 exactreqa074 exactreqa075 exactreqa076 exactreqa077 exactreqa078 exactreqa079 exactreqa080 exactreqa081 exactreqa082 exactreqa083 exactreqa084 exactreqa085 exactreqa086 exactreqa087 exactreqa088 exactreqa089 exactreqa090 exactreqa091 exactreqa092 exactreqa093 exactreqa094 exactreqa095 exactreqa096 exactreqa097 exactreqa098 exactreqa099"
+          }
+        },
+        {
+          "at": "2026-01-04T20:05:00Z",
+          "key": "pg:www-linkedin-com-scrape:p0076",
+          "status": "live",
+          "posting": {
+            "ats": "pg",
+            "source_host": "www.linkedin.com",
+            "company": "SolarisGrid",
+            "title": "Platform Reliability Engineer",
+            "location": "Austin, TX",
+            "url": "https://www.linkedin.com/jobs/view/7701001?req_id=R-7701",
+            "description": "exactreqboard000 exactreqboard001 exactreqboard002 exactreqboard003 exactreqboard004 exactreqboard005 exactreqboard006 exactreqboard007 exactreqboard008 exactreqboard009 exactreqboard010 exactreqboard011"
+          }
+        },
+        {
+          "at": "2026-01-04T20:10:00Z",
+          "key": "gh:b038:p0077",
+          "status": "live",
+          "posting": {
+            "ats": "gh",
+            "company": "Vanguardia",
+            "title": "Distributed Systems Engineer",
+            "location": "Seattle, WA",
+            "url": "https://boards.greenhouse.io/b038/jobs/7702",
+            "description": "exacturla000 exacturla001 exacturla002 exacturla003 exacturla004 exacturla005 exacturla006 exacturla007 exacturla008 exacturla009 exacturla010 exacturla011 exacturla012 exacturla013 exacturla014 exacturla015 exacturla016 exacturla017 exacturla018 exacturla019 exacturla020 exacturla021 exacturla022 exacturla023 exacturla024 exacturla025 exacturla026 exacturla027 exacturla028 exacturla029 exacturla030 exacturla031 exacturla032 exacturla033 exacturla034 exacturla035 exacturla036 exacturla037 exacturla038 exacturla039 exacturla040 exacturla041 exacturla042 exacturla043 exacturla044 exacturla045 exacturla046 exacturla047 exacturla048 exacturla049 exacturla050 exacturla051 exacturla052 exacturla053 exacturla054 exacturla055 exacturla056 exacturla057 exacturla058 exacturla059 exacturla060 exacturla061 exacturla062 exacturla063 exacturla064 exacturla065 exacturla066 exacturla067 exacturla068 exacturla069 exacturla070 exacturla071 exacturla072 exacturla073 exacturla074 exacturla075 exacturla076 exacturla077 exacturla078 exacturla079 exacturla080 exacturla081 exacturla082 exacturla083 exacturla084 exacturla085 exacturla086 exacturla087 exacturla088 exacturla089 exacturla090 exacturla091 exacturla092 exacturla093 exacturla094 exacturla095 exacturla096 exacturla097 exacturla098 exacturla099"
+          }
+        },
+        {
+          "at": "2026-01-04T20:15:00Z",
+          "key": "dc:dice:p0078",
+          "status": "live",
+          "posting": {
+            "ats": "dc",
+            "company": "Vanguardia",
+            "title": "Distributed Systems Engineer",
+            "location": "Seattle, WA",
+            "apply_url": "https://boards.greenhouse.io/b038/jobs/7702?utm_source=dice",
+            "description": "exacturlboard000 exacturlboard001 exacturlboard002 exacturlboard003 exacturlboard004 exacturlboard005 exacturlboard006 exacturlboard007 exacturlboard008 exacturlboard009 exacturlboard010 exacturlboard011"
+          }
+        },
+        {
+          "at": "2026-01-04T20:20:00Z",
+          "key": "pg:careers-solaris-example:p0079",
+          "status": "live",
+          "posting": {
+            "ats": "pg",
+            "company": "SolarisGrid",
+            "title": "Cloud Network Engineer - Onsite",
+            "location": "Austin, TX",
+            "url": "https://careers.solaris.example/jobs/eng-79?req_id=R-7703",
+            "description": "exactmodea000 exactmodea001 exactmodea002 exactmodea003 exactmodea004 exactmodea005 exactmodea006 exactmodea007 exactmodea008 exactmodea009 exactmodea010 exactmodea011 exactmodea012 exactmodea013 exactmodea014 exactmodea015 exactmodea016 exactmodea017 exactmodea018 exactmodea019 exactmodea020 exactmodea021 exactmodea022 exactmodea023 exactmodea024 exactmodea025 exactmodea026 exactmodea027 exactmodea028 exactmodea029 exactmodea030 exactmodea031 exactmodea032 exactmodea033 exactmodea034 exactmodea035 exactmodea036 exactmodea037 exactmodea038 exactmodea039 exactmodea040 exactmodea041 exactmodea042 exactmodea043 exactmodea044 exactmodea045 exactmodea046 exactmodea047 exactmodea048 exactmodea049 exactmodea050 exactmodea051 exactmodea052 exactmodea053 exactmodea054 exactmodea055 exactmodea056 exactmodea057 exactmodea058 exactmodea059 exactmodea060 exactmodea061 exactmodea062 exactmodea063 exactmodea064 exactmodea065 exactmodea066 exactmodea067 exactmodea068 exactmodea069 exactmodea070 exactmodea071 exactmodea072 exactmodea073 exactmodea074 exactmodea075 exactmodea076 exactmodea077 exactmodea078 exactmodea079 exactmodea080 exactmodea081 exactmodea082 exactmodea083 exactmodea084 exactmodea085 exactmodea086 exactmodea087 exactmodea088 exactmodea089 exactmodea090 exactmodea091 exactmodea092 exactmodea093 exactmodea094 exactmodea095 exactmodea096 exactmodea097 exactmodea098 exactmodea099"
+          }
+        },
+        {
+          "at": "2026-01-04T20:25:00Z",
+          "key": "pg:www-linkedin-com-scrape:p0080",
+          "status": "live",
+          "posting": {
+            "ats": "pg",
+            "source_host": "www.linkedin.com",
+            "company": "SolarisGrid",
+            "title": "Cloud Network Engineer - Remote",
+            "location": "Austin, TX",
+            "url": "https://www.linkedin.com/jobs/view/7703001?req_id=R-7703",
+            "description": "exactmodeboard000 exactmodeboard001 exactmodeboard002 exactmodeboard003 exactmodeboard004 exactmodeboard005 exactmodeboard006 exactmodeboard007 exactmodeboard008 exactmodeboard009 exactmodeboard010 exactmodeboard011"
+          }
         }
       ]
     },
@@ -968,6 +1048,130 @@
           "at": "2026-01-05T10:00:00Z",
           "key": "gh:b037:p0074",
           "status": "digested"
+        },
+        {
+          "at": "2026-01-05T11:00:00Z",
+          "key": "gh:b039:p0081",
+          "status": "digested",
+          "posting": {
+            "ats": "gh",
+            "company": "Aurelia Cloud",
+            "title": "Software Engineer, Ledger Core",
+            "location": "Seattle, WA, USA",
+            "description": "sempay000 sempay001 sempay002 sempay003 sempay004 sempay005 sempay006 sempay007 sempay008 sempay009 sempay010 sempay011 sempay012 sempay013 sempay014 sempay015 sempay016 sempay017 sempay018 sempay019 sempay020 sempay021 sempay022 sempay023 sempay024 sempay025 sempay026 sempay027 sempay028 sempay029 sempay030 sempay031 sempay032 sempay033 sempay034 sempay035 sempay036 sempay037 sempay038 sempay039 sempay040 sempay041 sempay042 sempay043 sempay044 sempay045 sempay046 sempay047 sempay048 sempay049 sempay050 sempay051 sempay052 sempay053 sempay054 sempay055 sempay056 sempay057 sempay058 sempay059"
+          }
+        },
+        {
+          "at": "2026-01-05T11:05:00Z",
+          "key": "dc:dice:p0082",
+          "status": "digested",
+          "posting": {
+            "ats": "dc",
+            "company": "Beacon Talent",
+            "title": "Ledger Core Software Developer",
+            "location": "United States",
+            "description": "sempay059 sempay058 sempay057 sempay056 sempay055 sempay054 sempay053 sempay052 sempay051 sempay050 sempay049 sempay048 sempay047 sempay046 sempay045 sempay044 sempay043 sempay042 sempay041 sempay040 sempay039 sempay038 sempay037 sempay036 sempay035 sempay034 sempay033 sempay032 sempay031 sempay030 sempay029 sempay028 sempay027 sempay026 sempay025 sempay024 sempay023 sempay022 sempay021 sempay020 sempay019 sempay018 sempay017 sempay016 sempay015 sempay014 sempay013 sempay012 sempay011 sempay010 sempay009 sempay008 sempay007 sempay006 sempay005 sempay004 sempay003 sempay002 sempay001 sempay000"
+          }
+        },
+        {
+          "at": "2026-01-05T11:10:00Z",
+          "key": "gh:b040:p0083",
+          "status": "digested",
+          "posting": {
+            "ats": "gh",
+            "company": "Solstice AI",
+            "title": "Staff Backend Engineer (Summer 2027)",
+            "location": "Remote",
+            "remote": true,
+            "description": "semveto000 semveto001 semveto002 semveto003 semveto004 semveto005 semveto006 semveto007 semveto008 semveto009 semveto010 semveto011 semveto012 semveto013 semveto014 semveto015 semveto016 semveto017 semveto018 semveto019 semveto020 semveto021 semveto022 semveto023 semveto024 semveto025 semveto026 semveto027 semveto028 semveto029 semveto030 semveto031 semveto032 semveto033 semveto034 semveto035 semveto036 semveto037 semveto038 semveto039 semveto040 semveto041 semveto042 semveto043 semveto044 semveto045 semveto046 semveto047 semveto048 semveto049 semveto050 semveto051 semveto052 semveto053 semveto054 semveto055 semveto056 semveto057 semveto058 semveto059"
+          }
+        },
+        {
+          "at": "2026-01-05T11:15:00Z",
+          "key": "dc:dice:p0084",
+          "status": "digested",
+          "posting": {
+            "ats": "dc",
+            "company": "Crestline Recruiting",
+            "title": "Senior Frontend Engineer (Winter 2027)",
+            "location": "Remote",
+            "remote": true,
+            "description": "semveto059 semveto058 semveto057 semveto056 semveto055 semveto054 semveto053 semveto052 semveto051 semveto050 semveto049 semveto048 semveto047 semveto046 semveto045 semveto044 semveto043 semveto042 semveto041 semveto040 semveto039 semveto038 semveto037 semveto036 semveto035 semveto034 semveto033 semveto032 semveto031 semveto030 semveto029 semveto028 semveto027 semveto026 semveto025 semveto024 semveto023 semveto022 semveto021 semveto020 semveto019 semveto018 semveto017 semveto016 semveto015 semveto014 semveto013 semveto012 semveto011 semveto010 semveto009 semveto008 semveto007 semveto006 semveto005 semveto004 semveto003 semveto002 semveto001 semveto000"
+          }
+        },
+        {
+          "at": "2026-01-05T11:20:00Z",
+          "key": "gh:b041:p0085",
+          "status": "digested",
+          "posting": {
+            "ats": "gh",
+            "company": "Helios Data",
+            "title": "Distributed Storage Engineer",
+            "location": "Remote",
+            "remote": true,
+            "description": "semlex000 semlex001 semlex002 semlex003 semlex004 semlex005 semlex006 semlex007 semlex008 semlex009 semlex010 semlex011 semlex012 semlex013 semlex014 semlex015 semlex016 semlex017 semlex018 semlex019 semlex020 semlex021 semlex022 semlex023 semlex024 semlex025 semlex026 semlex027 semlex028 semlex029 semlex030 semlex031 semlex032 semlex033 semlex034 semlex035 semlex036 semlex037 semlex038 semlex039 semlex040 semlex041 semlex042 semlex043 semlex044 semlex045 semlex046 semlex047 semlex048 semlex049 semlex050 semlex051 semlex052 semlex053 semlex054 semlex055 semlex056 semlex057 semlex058 semlex059 semlex060 semlex061 semlex062 semlex063 semlex064 semlex065 semlex066 semlex067 semlex068 semlex069 semlex070 semlex071 semlex072 semlex073 semlex074 semlex075 semlex076 semlex077 semlex078 semlex079 semlex080 semlex081 semlex082 semlex083 semlex084 semlex085 semlex086 semlex087 semlex088 semlex089 semlex090 semlex091 semlex092 semlex093 semlex094 semlex095 semlex096 semlex097 semlex098 semlex099"
+          }
+        },
+        {
+          "at": "2026-01-05T11:25:00Z",
+          "key": "dc:dice:p0086",
+          "status": "live",
+          "posting": {
+            "ats": "dc",
+            "company": "Helios Data",
+            "title": "Distributed Storage Engineer",
+            "location": "Remote",
+            "remote": true,
+            "description": "semlex000 semlex001 semlex002 semlex003 semlex004 semlex005 semlex006 semlex007 semlex008 semlex009 semlex010 semlex011 semlex012 semlex013 semlex014 semlex015 semlex016 semlex017 semlex018 semlex019 semlex020 semlex021 semlex022 semlex023 semlex024 semlex025 semlex026 semlex027 semlex028 semlex029 semlex030 semlex031 semlex032 semlex033 semlex034 semlex035 semlex036 semlex037 semlex038 semlex039 semlex040 semlex041 semlex042 semlex043 semlex044 semlex045 semlex046 semlex047 semlex048 semlex049 semlex050 semlex051 semlex052 semlex053 semlex054 semlex055 semlex056 semlex057 semlex058 semlex059 semlex060 semlex061 semlex062 semlex063 semlex064 semlex065 semlex066 semlex067 semlex068 semlex069 semlex070 semlex071 semlex072 semlex073 semlex074 semlex075 semlex076 semlex077 semlex078 semlex079 semlex080 semlex081 semlexdiff000 semlexdiff001 semlexdiff002 semlexdiff003 semlexdiff004 semlexdiff005 semlexdiff006 semlexdiff007 semlexdiff008 semlexdiff009 semlexdiff010 semlexdiff011 semlexdiff012 semlexdiff013 semlexdiff014 semlexdiff015 semlexdiff016 semlexdiff017"
+          }
+        },
+        {
+          "at": "2026-01-05T11:30:00Z",
+          "key": "gh:b042:p0087",
+          "status": "digested",
+          "posting": {
+            "ats": "gh",
+            "company": "Thames Robotics",
+            "title": "Robotics Control Engineer",
+            "location": "London, United Kingdom",
+            "description": "semuk000 semuk001 semuk002 semuk003 semuk004 semuk005 semuk006 semuk007 semuk008 semuk009 semuk010 semuk011 semuk012 semuk013 semuk014 semuk015 semuk016 semuk017 semuk018 semuk019 semuk020 semuk021 semuk022 semuk023 semuk024 semuk025 semuk026 semuk027 semuk028 semuk029 semuk030 semuk031 semuk032 semuk033 semuk034 semuk035 semuk036 semuk037 semuk038 semuk039 semuk040 semuk041 semuk042 semuk043 semuk044 semuk045 semuk046 semuk047 semuk048 semuk049 semuk050 semuk051 semuk052 semuk053 semuk054 semuk055 semuk056 semuk057 semuk058 semuk059"
+          }
+        },
+        {
+          "at": "2026-01-05T11:35:00Z",
+          "key": "dc:dice:p0088",
+          "status": "digested",
+          "posting": {
+            "ats": "dc",
+            "company": "Summit Staffing",
+            "title": "Robotics Control Developer",
+            "location": "Austin, TX, USA",
+            "description": "semuk059 semuk058 semuk057 semuk056 semuk055 semuk054 semuk053 semuk052 semuk051 semuk050 semuk049 semuk048 semuk047 semuk046 semuk045 semuk044 semuk043 semuk042 semuk041 semuk040 semuk039 semuk038 semuk037 semuk036 semuk035 semuk034 semuk033 semuk032 semuk031 semuk030 semuk029 semuk028 semuk027 semuk026 semuk025 semuk024 semuk023 semuk022 semuk021 semuk020 semuk019 semuk018 semuk017 semuk016 semuk015 semuk014 semuk013 semuk012 semuk011 semuk010 semuk009 semuk008 semuk007 semuk006 semuk005 semuk004 semuk003 semuk002 semuk001 semuk000"
+          }
+        },
+        {
+          "at": "2026-01-05T11:40:00Z",
+          "key": "gh:b043:p0089",
+          "status": "digested",
+          "posting": {
+            "ats": "gh",
+            "company": "Cedar Bio",
+            "title": "Computational Biology Scientist",
+            "location": "Boston, MA, USA",
+            "description": "sembio000 sembio001 sembio002 sembio003 sembio004 sembio005 sembio006 sembio007 sembio008 sembio009 sembio010 sembio011 sembio012 sembio013 sembio014 sembio015 sembio016 sembio017 sembio018 sembio019 sembio020 sembio021 sembio022 sembio023 sembio024 sembio025 sembio026 sembio027 sembio028 sembio029 sembio030 sembio031 sembio032 sembio033 sembio034 sembio035 sembio036 sembio037 sembio038 sembio039 sembio040 sembio041 sembio042 sembio043 sembio044 sembio045 sembio046 sembio047 sembio048 sembio049 sembio050 sembio051 sembio052 sembio053 sembio054 sembio055 sembio056 sembio057 sembio058 sembio059"
+          }
+        },
+        {
+          "at": "2026-01-05T11:45:00Z",
+          "key": "dc:dice:p0090",
+          "status": "digested",
+          "posting": {
+            "ats": "dc",
+            "company": "Harbor Recruiting",
+            "title": "Enterprise Sales Director",
+            "location": "Boston, MA, USA",
+            "description": "semsales000 semsales001 semsales002 semsales003 semsales004 semsales005 semsales006 semsales007 semsales008 semsales009 semsales010 semsales011 semsales012 semsales013 semsales014 semsales015 semsales016 semsales017 semsales018 semsales019 semsales020 semsales021 semsales022 semsales023 semsales024 semsales025 semsales026 semsales027 semsales028 semsales029 semsales030 semsales031 semsales032 semsales033 semsales034 semsales035 semsales036 semsales037 semsales038 semsales039 semsales040 semsales041 semsales042 semsales043 semsales044 semsales045 semsales046 semsales047 semsales048 semsales049 semsales050 semsales051 semsales052 semsales053 semsales054 semsales055 semsales056 semsales057 semsales058 semsales059"
+          }
         }
       ]
     }
@@ -1335,7 +1539,7 @@
       "cluster_id": "c-cut-himalayas",
       "survivor_key": "gh:b027:p0052",
       "category": "cut_title",
-      "note": "full employer title (\u003e80 runes)"
+      "note": "full employer title (>80 runes)"
     },
     {
       "key": "hm:himalayas:p0053",
@@ -1483,6 +1687,155 @@
       "survivor_key": "gh:b037:p0074",
       "category": "lifecycle_policy",
       "note": "dice folded onto repaired employer"
+    },
+    {
+      "key": "pg:careers-solaris-example:p0075",
+      "cluster_id": "c-exact-reqid",
+      "survivor_key": "pg:careers-solaris-example:p0075",
+      "category": "exact_identity",
+      "note": "employer careers page with req_id R-7701"
+    },
+    {
+      "key": "pg:www-linkedin-com-scrape:p0076",
+      "cluster_id": "c-exact-reqid",
+      "survivor_key": "pg:careers-solaris-example:p0075",
+      "category": "exact_identity",
+      "note": "scraped copy folded by exact-identity req_id"
+    },
+    {
+      "key": "gh:b038:p0077",
+      "cluster_id": "c-exact-applyurl",
+      "survivor_key": "gh:b038:p0077",
+      "category": "exact_identity",
+      "note": "greenhouse employer canonical URL"
+    },
+    {
+      "key": "dc:dice:p0078",
+      "cluster_id": "c-exact-applyurl",
+      "survivor_key": "gh:b038:p0077",
+      "category": "exact_identity",
+      "note": "dice copy folded by exact-identity apply_url"
+    },
+    {
+      "key": "pg:careers-solaris-example:p0079",
+      "cluster_id": "c-exact-neg-mode-onsite",
+      "survivor_key": "pg:careers-solaris-example:p0079",
+      "category": "exact_identity",
+      "note": "onsite employer page with req_id R-7703"
+    },
+    {
+      "key": "pg:www-linkedin-com-scrape:p0080",
+      "cluster_id": "c-exact-neg-mode-remote",
+      "survivor_key": "pg:www-linkedin-com-scrape:p0080",
+      "category": "exact_identity",
+      "note": "remote scraped copy must not fold onto onsite"
+    },
+    {
+      "key": "gh:b039:p0081",
+      "cluster_id": "c-sem-cand-emp",
+      "survivor_key": "gh:b039:p0081",
+      "category": "semantic_annotation",
+      "note": "employer target for paraphrased agency semantic candidate"
+    },
+    {
+      "key": "dc:dice:p0082",
+      "cluster_id": "c-sem-cand-board",
+      "survivor_key": "dc:dice:p0082",
+      "category": "semantic_annotation",
+      "note": "paraphrased digested board annotated only (Rule 7)"
+    },
+    {
+      "key": "gh:b040:p0083",
+      "cluster_id": "c-sem-veto-emp",
+      "survivor_key": "gh:b040:p0083",
+      "category": "semantic_annotation",
+      "note": "employer target for contrast-veto semantic candidate"
+    },
+    {
+      "key": "dc:dice:p0084",
+      "cluster_id": "c-sem-veto-board",
+      "survivor_key": "dc:dice:p0084",
+      "category": "semantic_annotation",
+      "note": "digested board annotated with seniority,season,track veto (Rule 7)"
+    },
+    {
+      "key": "gh:b041:p0085",
+      "cluster_id": "c-sem-lex-emp",
+      "survivor_key": "gh:b041:p0085",
+      "category": "semantic_annotation",
+      "note": "employer target for lexical candidate NewTitledSimilarity reading"
+    },
+    {
+      "key": "dc:dice:p0086",
+      "cluster_id": "c-sem-lex-board",
+      "survivor_key": "dc:dice:p0086",
+      "category": "semantic_annotation",
+      "note": "lexical candidate annotated with NewTitledSimilarity cosine (Rule 7)"
+    },
+    {
+      "key": "gh:b042:p0087",
+      "cluster_id": "c-sem-neg-country-uk",
+      "survivor_key": "gh:b042:p0087",
+      "category": "semantic_annotation",
+      "note": "UK employer excluded from US board semantic search"
+    },
+    {
+      "key": "dc:dice:p0088",
+      "cluster_id": "c-sem-neg-country-us",
+      "survivor_key": "dc:dice:p0088",
+      "category": "semantic_annotation",
+      "note": "US board must not match UK employer semantically"
+    },
+    {
+      "key": "gh:b043:p0089",
+      "cluster_id": "c-sem-neg-unrelated-emp",
+      "survivor_key": "gh:b043:p0089",
+      "category": "semantic_annotation",
+      "note": "unrelated US employer"
+    },
+    {
+      "key": "dc:dice:p0090",
+      "cluster_id": "c-sem-neg-unrelated-board",
+      "survivor_key": "dc:dice:p0090",
+      "category": "semantic_annotation",
+      "note": "unrelated US board must not receive semantic candidate annotation"
+    }
+  ],
+  "semantic_ground_truth": [
+    {
+      "key": "dc:dice:p0082",
+      "expect_candidate_of": "gh:b039:p0081",
+      "expect_veto": "",
+      "category": "semantic_candidate",
+      "note": "same-country paraphrased agency repost annotated via CachedDupVectorLookup"
+    },
+    {
+      "key": "dc:dice:p0084",
+      "expect_candidate_of": "gh:b040:p0083",
+      "expect_veto": "seniority,season,track",
+      "category": "semantic_veto",
+      "note": "high-cosine contrast mismatch flagged with dup.veto"
+    },
+    {
+      "key": "dc:dice:p0086",
+      "expect_candidate_of": "gh:b041:p0085",
+      "expect_veto": "",
+      "category": "semantic_lexical_candidate",
+      "note": "lexical candidate pair scored by NewTitledSimilarity"
+    },
+    {
+      "key": "dc:dice:p0088",
+      "expect_candidate_of": "",
+      "expect_veto": "",
+      "category": "semantic_neg_country",
+      "note": "cross-country pair excluded by boardPlaceFit"
+    },
+    {
+      "key": "dc:dice:p0090",
+      "expect_candidate_of": "",
+      "expect_veto": "",
+      "category": "semantic_neg_unrelated",
+      "note": "unrelated same-country role below semantic threshold"
     }
   ]
 }

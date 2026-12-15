@@ -16,6 +16,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/semantic"
 )
 
 // DedupReplayArchiveVersion is the schema version of a synthetic multi-day
@@ -34,10 +35,21 @@ const (
 // DedupReplayArchive is a synthetic, deterministic multi-day ledger stream
 // paired with ground-truth cluster labels for offline deduplication evaluation.
 type DedupReplayArchive struct {
-	Version     string               `json:"version"`
-	Description string               `json:"description,omitempty"`
-	Days        []ReplayDay          `json:"days"`
-	GroundTruth []ReplayClusterLabel `json:"ground_truth"`
+	Version             string                `json:"version"`
+	Description         string                `json:"description,omitempty"`
+	Days                []ReplayDay           `json:"days"`
+	GroundTruth         []ReplayClusterLabel  `json:"ground_truth"`
+	SemanticGroundTruth []ReplaySemanticLabel `json:"semantic_ground_truth,omitempty"`
+}
+
+// ReplaySemanticLabel is the ground-truth semantic candidate and contrast-veto
+// expectation for one posting key in the replay archive.
+type ReplaySemanticLabel struct {
+	Key               posting.Key `json:"key"`
+	ExpectCandidateOf posting.Key `json:"expect_candidate_of,omitempty"`
+	ExpectVeto        string      `json:"expect_veto,omitempty"`
+	Category          string      `json:"category,omitempty"`
+	Note              string      `json:"note,omitempty"`
 }
 
 // ReplayDay is one chronological batch of ledger events followed by a
@@ -166,6 +178,22 @@ func (a *DedupReplayArchive) Validate() error {
 		}
 		seenLabel[lbl.Key] = true
 	}
+	seenSem := map[posting.Key]bool{}
+	for _, sl := range a.SemanticGroundTruth {
+		if sl.Key == "" {
+			return fmt.Errorf("dedup replay: incomplete semantic ground truth label %+v", sl)
+		}
+		if seenSem[sl.Key] {
+			return fmt.Errorf("dedup replay: duplicate semantic ground truth label for %s", sl.Key)
+		}
+		if !seenEventKey[sl.Key] {
+			return fmt.Errorf("dedup replay: semantic ground truth key %s never appears in events", sl.Key)
+		}
+		if sl.ExpectCandidateOf != "" && !seenEventKey[sl.ExpectCandidateOf] {
+			return fmt.Errorf("dedup replay: semantic expected candidate %s never appears in events", sl.ExpectCandidateOf)
+		}
+		seenSem[sl.Key] = true
+	}
 	return nil
 }
 
@@ -178,21 +206,37 @@ type DedupPairMismatch struct {
 	Category string      `json:"category"`
 }
 
+// DedupSurvivorMismatch records a posting whose predicted cluster root did not
+// match its expected survivor key.
+type DedupSurvivorMismatch struct {
+	Key              posting.Key `json:"key"`
+	ExpectedSurvivor posting.Key `json:"expected_survivor"`
+	ActualRoot       posting.Key `json:"actual_root"`
+	Category         string      `json:"category"`
+}
+
 // DedupReplayResult holds the full metrics, per-day reports, and mismatch
 // details from running ReplayDedupArchive.
 type DedupReplayResult struct {
-	Metrics    DedupEvalMetrics    `json:"metrics"`
-	DayReports []NearDupReport     `json:"day_reports"`
-	Mismatches []DedupPairMismatch `json:"mismatches,omitempty"`
+	Metrics            DedupEvalMetrics        `json:"metrics"`
+	DayReports         []NearDupReport         `json:"day_reports"`
+	Mismatches         []DedupPairMismatch     `json:"mismatches,omitempty"`
+	SurvivorMismatches []DedupSurvivorMismatch `json:"survivor_mismatches,omitempty"`
 }
 
 // ReplayDedupArchive ingests archive in chronological day order into a real
 // ledger.File and runs RepairWrongWayFolds + AnnotateNearDuplicates each day
 // using production-equivalent NearDupOptions callbacks (Protected, WorkedOn,
-// CarryOver, SkipRepair: true) with no external API calls. deadline is the
-// stage's NearDupOptions.Deadline; a day the deadline cuts (Partial) is an
+// CarryOver, SkipRepair: true) plus a deterministic offline semantic embedder
+// and vector cache lookup (semantic.NewTitledSimilarity, semantic.TitleIndex,
+// semantic.NewCachedDupVectorLookup) with no external API calls. deadline is
+// the stage's NearDupOptions.Deadline; a day the deadline cuts (Partial) is an
 // error, never a set of metrics.
 func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadline time.Duration) (*DedupReplayResult, error) {
+	return replayDedupArchive(ctx, archive, deadline, true)
+}
+
+func replayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadline time.Duration, withSemantic bool) (*DedupReplayResult, error) {
 	if err := archive.Validate(); err != nil {
 		return nil, err
 	}
@@ -241,8 +285,26 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 	}
 
 	var (
-		dayReports   []NearDupReport
-		policyCounts DedupPolicyCounts
+		emb      semantic.Embedder
+		vecCache *semantic.VectorCache
+	)
+	if withSemantic {
+		emb = semantic.NewFakeEmbedder(256, nil)
+		semDir, err := os.MkdirTemp("", "vani-dedup-replay-sem-*")
+		if err != nil {
+			return nil, fmt.Errorf("dedup replay: semantic temp dir: %w", err)
+		}
+		defer os.RemoveAll(semDir)
+		vecCache, err = semantic.OpenVectorCache(semDir, 0)
+		if err != nil {
+			return nil, fmt.Errorf("dedup replay: open vector cache: %w", err)
+		}
+	}
+
+	var (
+		dayReports      []NearDupReport
+		policyCounts    DedupPolicyCounts
+		semanticMetrics DedupSemanticMetrics
 	)
 	for _, day := range archive.Days {
 		if err := ctx.Err(); err != nil {
@@ -299,14 +361,40 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 		if err != nil {
 			return nil, fmt.Errorf("dedup replay: day %d repair: %w", day.Day, err)
 		}
-		rep, err := AnnotateNearDuplicates(ctx, led, day.Now, NearDupOptions{
+
+		opts := NearDupOptions{
 			Protected:    protectFn,
 			WorkedOn:     workedOnFn,
 			CanCarryOver: canCarryOverFn,
 			CarryOver:    carryOverFn,
 			SkipRepair:   true,
 			Deadline:     deadline,
-		})
+		}
+		if withSemantic {
+			allDayRecs := led.All()
+			titles := semantic.NewTitleIndex()
+			docs := make([]semantic.Doc, 0, len(allDayRecs))
+			for _, r := range allDayRecs {
+				if r.Posting.Title == "" || r.Posting.Description == "" {
+					continue
+				}
+				titles.Add(r.Posting.Title, r.Posting.Description)
+				docs = append(docs, semantic.Doc{
+					Key:         string(r.Key),
+					Title:       r.Posting.Title,
+					Description: r.Posting.Description,
+				})
+			}
+			if len(docs) > 0 {
+				if _, wErr := semantic.WarmDupVectorsWith(ctx, emb, vecCache, docs, len(docs), semantic.WarmOptions{DeferSave: true}); wErr != nil {
+					return nil, fmt.Errorf("dedup replay: day %d warm dup vectors: %w", day.Day, wErr)
+				}
+			}
+			opts.Similarity = semantic.NewTitledSimilarity(emb, vecCache, titles)
+			opts.CachedVector = semantic.NewCachedDupVectorLookup(emb, vecCache)
+		}
+
+		rep, err := AnnotateNearDuplicates(ctx, led, day.Now, opts)
 		if err != nil {
 			return nil, fmt.Errorf("dedup replay: day %d annotate: %w", day.Day, err)
 		}
@@ -325,6 +413,13 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 		policyCounts.DigestedBoardWaiting += rep.DigestedBoardWaiting
 		policyCounts.ExactRoleRescued += rep.ExactRoleRescued
 		policyCounts.ExcerptFolds += rep.ExcerptFolds
+
+		if rep.SimilarityConfigured {
+			semanticMetrics.SimilarityConfigured = true
+		}
+		semanticMetrics.SimilarityErrors += rep.SimilarityErrors
+		semanticMetrics.DigestedSemanticCandidates += rep.DigestedSemanticCandidates
+		semanticMetrics.DigestedVetoed += rep.DigestedVetoed
 	}
 
 	// Build predicted cluster roots and collect gate/method counts from final ledger.
@@ -383,16 +478,29 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 		return m
 	}
 
-	// Count survivor accuracy for labeled postings specifying an expected survivor.
+	// Count overall and per-category survivor accuracy for labeled postings
+	// specifying an expected survivor, recording each mismatch for diagnostics.
 	survivorChecked, survivorCorrect := 0, 0
+	catSurvChecked := map[string]int{}
+	catSurvCorrect := map[string]int{}
+	var survivorMismatches []DedupSurvivorMismatch
 	for _, lbl := range labels {
 		ensureCat(lbl.Category)
 		root := predRoot(lbl.Key)
 		predClusters[lbl.Key] = root
 		if lbl.SurvivorKey != "" {
 			survivorChecked++
+			catSurvChecked[lbl.Category]++
 			if root == lbl.SurvivorKey {
 				survivorCorrect++
+				catSurvCorrect[lbl.Category]++
+			} else {
+				survivorMismatches = append(survivorMismatches, DedupSurvivorMismatch{
+					Key:              lbl.Key,
+					ExpectedSurvivor: lbl.SurvivorKey,
+					ActualRoot:       root,
+					Category:         lbl.Category,
+				})
 			}
 		}
 	}
@@ -447,17 +555,56 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 		}
 	}
 
-	overall.finalize()
-	categories := make(map[string]DedupCategoryMetrics, len(catCounts))
-	for name, cm := range catCounts {
-		cm.finalize()
-		categories[name] = *cm
-	}
-
 	survivorAcc := 1.0
 	if survivorChecked > 0 {
 		survivorAcc = roundMetric(float64(survivorCorrect) / float64(survivorChecked))
 	}
+	overall.finalize()
+	overall.SurvivorAccuracy = survivorAcc
+	categories := make(map[string]DedupCategoryMetrics, len(catCounts))
+	for name, cm := range catCounts {
+		cm.finalize()
+		catAcc := 1.0
+		if n := catSurvChecked[name]; n > 0 {
+			catAcc = roundMetric(float64(catSurvCorrect[name]) / float64(n))
+		}
+		cm.SurvivorAccuracy = catAcc
+		categories[name] = *cm
+	}
+
+	// Score semantic candidate annotations, contrast vetoes, and Rule 7
+	// non-demotion compliance across labeled semantic postings.
+	for _, sl := range archive.SemanticGroundTruth {
+		r := recByKey[sl.Key]
+		semanticMetrics.Pairs++
+		if r.Status == posting.Duplicate {
+			semanticMetrics.FalseDemotions++
+		}
+		gotCand := posting.Key(r.Annotations[AnnDupCandidateOf])
+		gotCos := r.Annotations[AnnDupCosine]
+		expectPos := sl.ExpectCandidateOf != ""
+		predPos := gotCand != "" && gotCos != ""
+		switch {
+		case expectPos && predPos && gotCand == sl.ExpectCandidateOf:
+			semanticMetrics.TP++
+		case expectPos && predPos && gotCand != sl.ExpectCandidateOf:
+			semanticMetrics.FN++
+			semanticMetrics.FP++
+		case expectPos && !predPos:
+			semanticMetrics.FN++
+		case !expectPos && predPos:
+			semanticMetrics.FP++
+		default:
+			semanticMetrics.TN++
+		}
+		if expectPos {
+			semanticMetrics.VetoChecked++
+			if predPos && gotCand == sl.ExpectCandidateOf && r.Annotations[AnnDupVeto] == sl.ExpectVeto {
+				semanticMetrics.VetoCorrect++
+			}
+		}
+	}
+	semanticMetrics.finalize()
 
 	metrics := DedupEvalMetrics{
 		Schema:           DedupEvalMetricsSchema,
@@ -470,11 +617,13 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 		DupMethods:       dupMethods,
 		WidenedGates:     widenedGates,
 		PolicyCounts:     policyCounts,
+		Semantic:         semanticMetrics,
 	}
 
 	return &DedupReplayResult{
-		Metrics:    metrics,
-		DayReports: dayReports,
-		Mismatches: mismatches,
+		Metrics:            metrics,
+		DayReports:         dayReports,
+		Mismatches:         mismatches,
+		SurvivorMismatches: survivorMismatches,
 	}, nil
 }

@@ -130,10 +130,26 @@ trusted for accessibility, so they skip, and `release.sh` now runs them (`--ui`)
 `TestNearDupLedgerReplayEval` (`internal/pipeline/neardup_eval_test.go`) replays a hand-written,
 synthetic multi-day ledger (`internal/pipeline/testdata/dedup_replay/archive.json`: made-up companies,
 keys and token text, no real posting) day by day through `RepairWrongWayFolds` and
-`AnnotateNearDuplicates` with the production `NearDupOptions` callbacks, scores the folds against
-the archive's ground-truth clusters, and fails when precision, recall, F1 or the false-merge rate moves
-past the tolerances in `baseline.json`. A day the stage's deadline cuts (`Partial`) fails the
-replay instead of reporting metrics. The harness lives in `_test.go` files only.
+`AnnotateNearDuplicates` with the production `NearDupOptions` callbacks plus a deterministic offline
+semantic embedder (`semantic.NewFakeEmbedder`, `semantic.TitleIndex`, `semantic.NewTitledSimilarity`,
+and `semantic.NewCachedDupVectorLookup`). It scores the folds against the archive's ground-truth
+clusters (including `exact-identity` positive pairs and negative work-mode conflicts) and semantic
+annotation labels, and fails when any gated metric moves past the tolerances in `baseline.json`:
+
+- Undirected cluster precision, recall, F1, and false-merge rate (overall and per category).
+- Overall and per-category `survivor_accuracy` (`survivor_accuracy_drop`), printing every wrong-way
+  posting key, expected survivor, actual root, and category in both the test log and the Markdown
+  summary (`$GITHUB_STEP_SUMMARY`) on failure.
+- All seven `policy_counts` counters (`policy_counts_drift`: `wrong_way_repaired`,
+  `digested_board_duplicates`, `digested_board_carried_over`, `digested_board_kept`,
+  `digested_board_waiting`, `exact_role_rescued`, and `excerpt_folds`).
+- Deterministic semantic candidate annotation precision, recall, contrast veto accuracy
+  (`semantic_precision_drop`, `semantic_recall_drop`, `semantic_veto_accuracy_drop`), and strict
+  Rule 7 non-demotion compliance (`false_demotions == 0`: semantic similarity may only annotate
+  candidates and vetoes, never demote a posting to `Duplicate`).
+
+A day the stage's deadline cuts (`Partial`) fails the replay instead of reporting metrics. The
+harness, deterministic embedder wiring, and baseline comparison live in `_test.go` files only.
 
 Never build or refresh the archive from the owner's ledger, sanitized or not: add synthetic events by
 hand. After an intended change to the metrics, rewrite the baseline and review its diff:

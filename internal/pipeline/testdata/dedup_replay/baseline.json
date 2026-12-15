@@ -4,23 +4,37 @@
     "precision_drop": 0,
     "recall_drop": 0,
     "f1_drop": 0,
-    "false_merge_rate_increase": 0
+    "false_merge_rate_increase": 0,
+    "survivor_accuracy_drop": 0,
+    "policy_counts_drift": {
+      "wrong_way_repaired": 0,
+      "digested_board_duplicates": 0,
+      "digested_board_carried_over": 0,
+      "digested_board_kept": 0,
+      "digested_board_waiting": 0,
+      "exact_role_rescued": 0,
+      "excerpt_folds": 0
+    },
+    "semantic_precision_drop": 0,
+    "semantic_recall_drop": 0,
+    "semantic_veto_accuracy_drop": 0
   },
   "metrics": {
     "schema": "dedup-eval-metrics.v1",
     "archive_version": "dedup-replay.v1",
     "days": 5,
-    "postings": 73,
+    "postings": 89,
     "overall": {
-      "pairs": 2628,
-      "tp": 23,
+      "pairs": 3916,
+      "tp": 25,
       "fp": 0,
-      "tn": 2605,
+      "tn": 3891,
       "fn": 0,
       "precision": 1,
       "recall": 1,
       "f1": 1,
-      "false_merge_rate": 0
+      "false_merge_rate": 0,
+      "survivor_accuracy": 1
     },
     "categories": {
       "agency_repost": {
@@ -32,7 +46,8 @@
         "precision": 1,
         "recall": 1,
         "f1": 1,
-        "false_merge_rate": 0
+        "false_merge_rate": 0,
+        "survivor_accuracy": 1
       },
       "board_place_fit": {
         "pairs": 120,
@@ -43,7 +58,8 @@
         "precision": 1,
         "recall": 1,
         "f1": 1,
-        "false_merge_rate": 0
+        "false_merge_rate": 0,
+        "survivor_accuracy": 1
       },
       "company_widen": {
         "pairs": 15,
@@ -54,7 +70,8 @@
         "precision": 1,
         "recall": 1,
         "f1": 1,
-        "false_merge_rate": 0
+        "false_merge_rate": 0,
+        "survivor_accuracy": 1
       },
       "cut_title": {
         "pairs": 6,
@@ -65,7 +82,20 @@
         "precision": 1,
         "recall": 1,
         "f1": 1,
-        "false_merge_rate": 0
+        "false_merge_rate": 0,
+        "survivor_accuracy": 1
+      },
+      "exact_identity": {
+        "pairs": 15,
+        "tp": 2,
+        "fp": 0,
+        "tn": 13,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0,
+        "survivor_accuracy": 1
       },
       "lifecycle_policy": {
         "pairs": 45,
@@ -76,7 +106,8 @@
         "precision": 1,
         "recall": 1,
         "f1": 1,
-        "false_merge_rate": 0
+        "false_merge_rate": 0,
+        "survivor_accuracy": 1
       },
       "role_title": {
         "pairs": 78,
@@ -87,7 +118,20 @@
         "precision": 1,
         "recall": 1,
         "f1": 1,
-        "false_merge_rate": 0
+        "false_merge_rate": 0,
+        "survivor_accuracy": 1
+      },
+      "semantic_annotation": {
+        "pairs": 45,
+        "tp": 0,
+        "fp": 0,
+        "tn": 45,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0,
+        "survivor_accuracy": 1
       },
       "strict_same_board": {
         "pairs": 45,
@@ -98,7 +142,8 @@
         "precision": 1,
         "recall": 1,
         "f1": 1,
-        "false_merge_rate": 0
+        "false_merge_rate": 0,
+        "survivor_accuracy": 1
       },
       "text_widen": {
         "pairs": 15,
@@ -109,18 +154,20 @@
         "precision": 1,
         "recall": 1,
         "f1": 1,
-        "false_merge_rate": 0
+        "false_merge_rate": 0,
+        "survivor_accuracy": 1
       }
     },
     "survivor_accuracy": 1,
     "dup_methods": {
       "board-fit": 5,
-      "board-text-fit": 3,
+      "board-text-fit": 2,
+      "exact-identity": 3,
       "shingle": 9,
       "shingle-board": 5
     },
     "widened_gates": {
-      "agency": 3,
+      "agency": 2,
       "company": 2,
       "place": 1,
       "text": 2,
@@ -134,6 +181,24 @@
       "digested_board_waiting": 2,
       "exact_role_rescued": 1,
       "excerpt_folds": 1
+    },
+    "semantic": {
+      "similarity_configured": true,
+      "similarity_errors": 0,
+      "digested_semantic_candidates": 2,
+      "digested_vetoed": 1,
+      "pairs": 5,
+      "tp": 3,
+      "fp": 0,
+      "tn": 2,
+      "fn": 0,
+      "candidate_precision": 1,
+      "candidate_recall": 1,
+      "veto_checked": 3,
+      "veto_correct": 3,
+      "veto_accuracy": 1,
+      "false_demotions": 0,
+      "non_demotion_compliant": true
     }
   }
 }
