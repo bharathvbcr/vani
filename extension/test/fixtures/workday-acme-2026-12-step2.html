@@ -1,0 +1,43 @@
+<!-- Sanitized workday application form fixture (wd5.myworkdayjobs.com), captured 2026-12-12 via extension/scripts/sanitize-fixture.ts. Scripts, remote URLs, CSRF tokens, and personal data removed. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Corp - Staff Software Engineer - Workday (Step 2)</title>
+</head>
+<body>
+  <div data-automation-id="jobApplicationPage">
+    <h1 data-automation-id="jobPostingHeader">Staff Software Engineer</h1>
+    <ol>
+      <li data-automation-id="progressStep-1">My Information &amp; Experience</li>
+      <li data-automation-id="progressStep-2" aria-current="step" class="active">Legal Disclosures &amp; Availability</li>
+    </ol>
+    <form id="workday-step2-form" data-automation-id="applyFlowForm" action="#" method="post">
+      <section data-automation-id="legalDisclosuresSection">
+        <h2>Legal Disclosures &amp; Availability</h2>
+        <div class="field" data-automation-id="formField-noticePeriod">
+          <label for="wd-notice">Required transition notice window</label>
+          <input id="wd-notice" data-automation-id="noticePeriod" name="noticeWindow" type="text" value="">
+        </div>
+        <div class="field" data-automation-id="formField-arbitration">
+          <label for="wd-arbitration">Arbitration Agreement<span aria-hidden="true">*</span></label>
+          <select id="wd-arbitration" data-automation-id="arbitrationAgreement" name="arbitrationAgreement" required>
+            <option value="">Select...</option>
+            <option value="I agree">I agree</option>
+            <option value="I do not agree">I do not agree</option>
+          </select>
+        </div>
+        <div class="field" data-automation-id="formField-aiPolicy">
+          <label for="wd-ai-policy">AI policy for applications<span aria-hidden="true">*</span></label>
+          <select id="wd-ai-policy" data-automation-id="aiPolicy" name="aiPolicyConsent" required>
+            <option value="">Select...</option>
+            <option value="Yes">Yes</option>
+            <option value="No">No</option>
+          </select>
+        </div>
+      </section>
+      <button type="submit" data-automation-id="bottom-navigation-next-button" id="wd-submit-step2">Submit</button>
+    </form>
+  </div>
+</body>
+</html>

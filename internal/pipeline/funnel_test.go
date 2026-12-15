@@ -130,20 +130,31 @@ func TestEmptyDescriptionSkipsPaidCallAndKeeps(t *testing.T) {
 			p := dupPost(t, "1", "Remote", desc)
 			reconcileFunnel(t, l, p)
 			tr := &seqTriager{answers: []decide.Answer{okAns("onsite", 0.99)}}
+			ex := &countExplainer{}
 			fo := &FailOpen{}
 			r := newRunner(l, tr, Funnel{FailOpen: fo, MinDescriptionRunes: 5})
+			r.Explainer = ex
 			if err := r.Advance(ctx, p.Key); err != nil {
 				t.Fatal(err)
 			}
 			if tr.calls != 0 {
 				t.Fatalf("paid triage called %d times for an empty description", tr.calls)
 			}
-			got := rec(t, l, p.Key)
-			if got.Status == posting.Dropped {
-				t.Fatal("empty description was dropped")
+			if ex.calls != 0 {
+				t.Fatalf("paid explainer called %d times for an empty description", ex.calls)
 			}
-			if got.Annotations[AnnTriageSkipped] != CauseEmptyDescription || got.Annotations["triage.unsure"] == "" {
+			got := rec(t, l, p.Key)
+			if got.Status != posting.Explained {
+				t.Fatalf("status = %s, want %s", got.Status, posting.Explained)
+			}
+			if got.Annotations[AnnTriageSkipped] != CauseEmptyDescription {
 				t.Fatalf("skip not annotated: %v", got.Annotations)
+			}
+			if got.Annotations[ledger.AnnTriageUnsure] != "" {
+				t.Fatalf("skipped posting must not set triage.unsure: %v", got.Annotations)
+			}
+			if got.Annotations[AnnNotesSkipped] == "" || got.Annotations[AnnNotesDeferred] != "" {
+				t.Fatalf("notes skip annotations wrong: %v", got.Annotations)
 			}
 			if _, has := got.Annotations["triage.backend"]; has {
 				t.Fatal("skipped posting carries a backend reading")

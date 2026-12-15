@@ -251,8 +251,16 @@ func (g *NotesGate) check(ctx context.Context, r ledger.Record) (notesVerdict, s
 
 // gateNotes runs the gate for a scored record. handled is true when the
 // posting needs no notes call this time: it was explained without a note
-// (below the floor) or its note was deferred.
+// (below the floor or skipped for an empty description) or its note was deferred.
 func (r *Runner) gateNotes(ctx context.Context, rec ledger.Record) (handled bool, err error) {
+	// A posting whose triage was skipped for an empty or too-short
+	// description has nothing for a note to read: it is explained without
+	// one, with or without a gate, before the gate's relevance, budget or
+	// counters are consulted.
+	if rec.Annotations[AnnTriageSkipped] == CauseEmptyDescription {
+		return true, r.emit(ctx, rec.Key, posting.Explained, "notes skipped: "+CauseEmptyDescription,
+			map[string]string{AnnNotesSkipped: CauseEmptyDescription, AnnNotesDeferred: ""})
+	}
 	if r.Notes == nil {
 		return false, nil
 	}

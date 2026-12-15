@@ -732,7 +732,7 @@ func (in *insight) Finish(j *jobview.Job, r ledger.Record, kwLimit int, paid boo
 	in.semanticInto(j, r)
 	j.ManualTriage = in.manual.view(r)
 	j.RankedFit, _ = in.RankedFit(-1, r)
-	if !in.IsUnsure(r) {
+	if !in.IsUnsure(r) && strings.TrimSpace(r.Annotations[pipeline.AnnTriageSkipped]) == "" {
 		j.Unsure = ""
 	}
 	if !paid {

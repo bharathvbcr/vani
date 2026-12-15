@@ -27,7 +27,19 @@
       "file": "icims-acme-2026-12.html",
       "host": "careers-acme.icims.com",
       "capturedAt": "2026-12-11",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Candidate Profile",
+          "file": "icims-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Additional Questions & Legal",
+          "file": "icims-acme-2026-12-step2.html"
+        }
+      ]
     },
     {
       "portal": "lever",
@@ -55,7 +67,19 @@
       "file": "successfactors-acme-2026-12.html",
       "host": "career4.successfactors.com",
       "capturedAt": "2026-12-11",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Profile & Job-Specific Information",
+          "file": "successfactors-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Qualifications & Compliance",
+          "file": "successfactors-acme-2026-12-step2.html"
+        }
+      ]
     },
     {
       "portal": "taleo",
@@ -69,7 +93,19 @@
       "file": "workday-acme-2026-12.html",
       "host": "wd5.myworkdayjobs.com",
       "capturedAt": "2026-12-12",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "steps": [
+        {
+          "step": 1,
+          "name": "My Information & Experience",
+          "file": "workday-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Legal Disclosures & Availability",
+          "file": "workday-acme-2026-12-step2.html"
+        }
+      ]
     }
   ]
 }

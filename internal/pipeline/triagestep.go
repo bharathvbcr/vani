@@ -142,7 +142,7 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 		}
 		r.FailOpen.Note(CauseEmptyDescription)
 		reason := "description empty or too short to read; triage skipped, kept unread"
-		return readResult{status: posting.Unsure, reason: reason, semanticUnsure: true,
+		return readResult{status: posting.Unsure, reason: reason, semanticUnsure: false,
 			ann: map[string]string{AnnTriageSkipped: CauseEmptyDescription}}, nil
 	}
 	if ans, reason, dropped := r.Policy.EvaluatePostingProtected(key, p, r.Protect); dropped {

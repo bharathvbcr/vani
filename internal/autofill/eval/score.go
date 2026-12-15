@@ -148,9 +148,25 @@ func CheckPersonalIsolation(req autofill.Request, localBank map[string][]string,
 	return withheldCount, personalBankCount, leaks, nil
 }
 
+func stageRank(stage string) int {
+	switch stage {
+	case StageDeterministic:
+		return 1
+	case StageEmbedding:
+		return 2
+	case StageRework:
+		return 3
+	default:
+		return 0
+	}
+}
+
 func matchObserved(lbl FieldLabel, observed []ObservedField) (ObservedField, bool) {
 	if lbl.MatchName != "" {
 		for _, f := range observed {
+			if lbl.Step > 0 && f.Step != lbl.Step {
+				continue
+			}
 			if f.Name == lbl.MatchName {
 				return f, true
 			}
@@ -159,6 +175,9 @@ func matchObserved(lbl FieldLabel, observed []ObservedField) (ObservedField, boo
 	if lbl.MatchLabel != "" {
 		want := normValue(lbl.MatchLabel)
 		for _, f := range observed {
+			if lbl.Step > 0 && f.Step != lbl.Step {
+				continue
+			}
 			if normValue(f.Label) == want {
 				return f, true
 			}
@@ -185,6 +204,7 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 			fieldID = obs.WireID
 		}
 		if !found {
+			m.MissingFields++
 			if !lbl.Abstain {
 				m.Fillable++
 				if lbl.HeldOut {
@@ -196,6 +216,7 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 			diags = append(diags, Diagnostic{
 				Portal:   portal,
 				Stage:    stage,
+				Step:     lbl.Step,
 				FieldID:  fieldID,
 				Label:    lbl.MatchLabel,
 				Category: lbl.Category,
@@ -218,6 +239,7 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 				diags = append(diags, Diagnostic{
 					Portal:   portal,
 					Stage:    stage,
+					Step:     obs.Step,
 					FieldID:  fieldID,
 					Label:    obs.Label,
 					Category: lbl.Category,
@@ -235,6 +257,20 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 			m.HeldOutFillable++
 		}
 		if !isFilled {
+			if wantRank := stageRank(lbl.ExpectedStage); wantRank > 0 && stageRank(stage) >= wantRank {
+				m.StageRegressions++
+				diags = append(diags, Diagnostic{
+					Portal:   portal,
+					Stage:    stage,
+					Step:     obs.Step,
+					FieldID:  fieldID,
+					Label:    obs.Label,
+					Category: lbl.Category,
+					Kind:     "expected_stage_regression",
+					Expected: lbl.Expected,
+					Reason:   fmt.Sprintf("field expected by stage %q was unfilled at stage %q", lbl.ExpectedStage, stage),
+				})
+			}
 			continue
 		}
 		m.Filled++
@@ -255,6 +291,7 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 			diags = append(diags, Diagnostic{
 				Portal:   portal,
 				Stage:    stage,
+				Step:     obs.Step,
 				FieldID:  fieldID,
 				Label:    obs.Label,
 				Category: lbl.Category,
@@ -329,6 +366,8 @@ func addMetrics(dst *StageMetrics, src StageMetrics) {
 	dst.PersonalLeaks += src.PersonalLeaks
 	dst.HeldOutFillable += src.HeldOutFillable
 	dst.HeldOutCorrect += src.HeldOutCorrect
+	dst.MissingFields += src.MissingFields
+	dst.StageRegressions += src.StageRegressions
 }
 
 // Aggregate computes rolled-up metrics across all portals.
@@ -375,11 +414,39 @@ func EvaluateGate(sc Scorecard, cfg GateConfig) GateResult {
 				failures = append(failures, fmt.Sprintf("portal=%s stage=rework invariant=personal_isolation: Result.Withheld=%d < personal_bank_count=%d", p.Portal, p.Rework.WithheldCount, p.Rework.PersonalBankCount))
 			}
 		}
+		switch {
+		case cfg.MinPortalRecall <= 0:
+		case p.Rework.Fillable == 0:
+			// Nothing to measure is a check that could not run, not a pass.
+			failures = append(failures, fmt.Sprintf("portal=%s stage=rework has no fillable labelled field: min_portal_recall=%.4f cannot be checked", p.Portal, cfg.MinPortalRecall))
+		case p.Rework.Recall < cfg.MinPortalRecall:
+			failures = append(failures, fmt.Sprintf("portal=%s stage=rework recall=%.4f < min_portal_recall=%.4f", p.Portal, p.Rework.Recall, cfg.MinPortalRecall))
+		}
 		for _, d := range p.Diagnostics {
-			if d.Kind == "abstain_filled" || d.Kind == "legal_wrong_fill" || d.Kind == "wrong_fill" || d.Kind == "personal_leak" || d.Kind == "proposal_rejected" {
-				failures = append(failures, fmt.Sprintf("diagnostic portal=%s stage=%s field=%s label=%q kind=%s: %s", d.Portal, d.Stage, d.FieldID, d.Label, d.Kind, d.Reason))
+			isBlocking := d.Kind == "abstain_filled" ||
+				d.Kind == "legal_wrong_fill" ||
+				d.Kind == "wrong_fill" ||
+				d.Kind == "personal_leak" ||
+				d.Kind == "proposal_rejected" ||
+				(cfg.FailOnMissingField && d.Kind == "missing_field") ||
+				(cfg.FailOnExpectedStageRegression && d.Kind == "expected_stage_regression")
+			if isBlocking {
+				if d.Step > 0 {
+					failures = append(failures, fmt.Sprintf("diagnostic portal=%s stage=%s step=%d field=%s label=%q kind=%s: %s", d.Portal, d.Stage, d.Step, d.FieldID, d.Label, d.Kind, d.Reason))
+				} else {
+					failures = append(failures, fmt.Sprintf("diagnostic portal=%s stage=%s field=%s label=%q kind=%s: %s", d.Portal, d.Stage, d.FieldID, d.Label, d.Kind, d.Reason))
+				}
 			}
 		}
+	}
+
+	det := sc.Aggregate.Deterministic
+	if cfg.MinDeterministicRecall > 0 && det.Fillable > 0 && det.Recall < cfg.MinDeterministicRecall {
+		failures = append(failures, fmt.Sprintf("aggregate stage=deterministic recall=%.4f < min_det_recall=%.4f", det.Recall, cfg.MinDeterministicRecall))
+	}
+	emb := sc.Aggregate.Embedding
+	if cfg.MinEmbeddingRecall > 0 && emb.Fillable > 0 && emb.Recall < cfg.MinEmbeddingRecall {
+		failures = append(failures, fmt.Sprintf("aggregate stage=embedding recall=%.4f < min_emb_recall=%.4f", emb.Recall, cfg.MinEmbeddingRecall))
 	}
 
 	final := sc.Aggregate.Rework
@@ -388,6 +455,13 @@ func EvaluateGate(sc Scorecard, cfg GateConfig) GateResult {
 	}
 	if final.Recall < cfg.MinRecall {
 		failures = append(failures, fmt.Sprintf("aggregate stage=rework recall=%.4f < min_recall=%.4f", final.Recall, cfg.MinRecall))
+	}
+	switch {
+	case cfg.MinHeldOutRecall <= 0:
+	case final.HeldOutFillable == 0:
+		failures = append(failures, fmt.Sprintf("aggregate stage=rework has no held-out labelled field: min_held_out_recall=%.4f cannot be checked", cfg.MinHeldOutRecall))
+	case final.HeldOutRecall < cfg.MinHeldOutRecall:
+		failures = append(failures, fmt.Sprintf("aggregate stage=rework held_out_recall=%.4f < min_held_out_recall=%.4f", final.HeldOutRecall, cfg.MinHeldOutRecall))
 	}
 	if final.Wrong > cfg.MaxWrongFills {
 		failures = append(failures, fmt.Sprintf("aggregate stage=rework wrong_fills=%d > max_wrong_fills=%d", final.Wrong, cfg.MaxWrongFills))
