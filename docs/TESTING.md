@@ -124,3 +124,20 @@ trusted for accessibility, so they skip, and `release.sh` now runs them (`--ui`)
 - **Manvi's locked-memory credential store panics when many tests hold secrets at once** (seen once, at `-p 18`).
   That is in the Manvi repo; the cap above avoids it, it does not fix it.
 - **The UI host takes focus** (above).
+
+## Deduplication replay evaluation
+
+`TestNearDupLedgerReplayEval` (`internal/pipeline/neardup_eval_test.go`) replays a hand-written,
+synthetic multi-day ledger (`internal/pipeline/testdata/dedup_replay/archive.json`: made-up companies,
+keys and token text, no real posting) day by day through `RepairWrongWayFolds` and
+`AnnotateNearDuplicates` with the production `NearDupOptions` callbacks, scores the folds against
+the archive's ground-truth clusters, and fails when precision, recall, F1 or the false-merge rate moves
+past the tolerances in `baseline.json`. A day the stage's deadline cuts (`Partial`) fails the
+replay instead of reporting metrics. The harness lives in `_test.go` files only.
+
+Never build or refresh the archive from the owner's ledger, sanitized or not: add synthetic events by
+hand. After an intended change to the metrics, rewrite the baseline and review its diff:
+
+```sh
+VANI_UPDATE_DEDUP_BASELINE=1 go -C <repo> test -count=1 -run '^TestNearDupLedgerReplayEval$' ./internal/pipeline/
+```

@@ -8,9 +8,11 @@
 // No DOM and no chrome.* here: content.ts draws the bar and supplies the pieces.
 import type { JobInfo } from "./draft";
 import type { FillOutcome } from "./fill";
+import type { AttachResumeReply } from "./messages";
 import { MAX_RESUME_BYTES, type RecentResume, type ResumeFetch, buildResumeJobRequest, buildResumeRequest, checkResumeName, isPdf, parseBuiltResume, resumeKey, toBase64 } from "./resume";
 
-export type OfferAction = "legacy" | "recent" | "build" | "choose" | "view" | "dismiss";
+export type OfferAction = "legacy" | "recent" | "build" | "choose" | "retry" | "view" | "dismiss";
+export type AttachResult = FillOutcome[] | AttachResumeReply;
 
 /** A picked file: bytes is null when it was over the cap and so never read. */
 export interface PickedFile { name: string; size: number; bytes: Uint8Array | null }
@@ -53,7 +55,7 @@ export interface OfferDeps {
   /** Copy that legacy resume onto this job's current posting key (leaving the legacy key untouched) and fetch it. Optional. */
   useLegacy?(url: string): Promise<ResumeFetch>;
   /** Attach it to the page's resume box now. */
-  attach(r: Extract<ResumeFetch, { ok: true }>): Promise<FillOutcome[]>;
+  attach(r: Extract<ResumeFetch, { ok: true }>): Promise<AttachResult>;
   /**
    * Open this PDF in Preview. The bytes are the ones just built or chosen, so this works
    * even when saving them for the job failed. `error` means Preview did not open and the
@@ -97,9 +99,59 @@ export function createResumeOffer(d: OfferDeps) {
   let dismissed = false;
   let working = false;
   let ready: Extract<ResumeFetch, { ok: true }> | null = null;
+  let pendingRetry: { r: Extract<ResumeFetch, { ok: true }>; startKey: string | null; kept: string; saved: string } | null = null;
   /** Counts what the bar has been told, so a late lookup never replaces a bar that has moved on. */
   let shown = 0;
   const ask = (text: string, actions: OfferAction[], label?: string): void => { shown++; d.ui.ask(text, actions, label); };
+
+  function normalizeAttach(res: AttachResult): { outcomes: FillOutcome[]; transportError: boolean } {
+    if (Array.isArray(res)) return { outcomes: res, transportError: false };
+    const outcomes = Array.isArray(res.outcomes) ? res.outcomes : [];
+    const transportError = (Array.isArray(res.transportFailed) && res.transportFailed.length > 0) || Boolean(res.error);
+    return { outcomes, transportError };
+  }
+
+  async function runAttach(
+    r: Extract<ResumeFetch, { ok: true }>,
+    startKey: string | null,
+    kept: string,
+    saved: string,
+  ): Promise<void> {
+    if (resumeKey(d.currentUrl()) !== startKey) {
+      pendingRetry = null;
+      ready = r;
+      if (saved) {
+        ask(`${r.name} was not attached because this page changed to a different job.${kept}${saved}`, ["view", "dismiss"]);
+      } else {
+        ask(`Saved ${r.name} for the previous job without touching this page.${kept}`, ["view", "dismiss"]);
+      }
+      return;
+    }
+    let raw: AttachResult;
+    try {
+      raw = await d.attach(r);
+    } catch {
+      raw = { outcomes: [], transportFailed: [-1] };
+    }
+    ready = r;
+    const { outcomes: out, transportError } = normalizeAttach(raw);
+    const filled = out.find(o => o.filled);
+    if (filled) {
+      pendingRetry = null;
+      ask(`Attached ${r.name} (yellow).${kept} Open it and check it before you submit.${saved}`, ["view", "dismiss"]);
+      return;
+    }
+    if (transportError) {
+      pendingRetry = { r, startKey, kept, saved };
+      ask(`${r.name} was not attached: the form frame did not respond.${kept}${saved}`, ["retry", "view", "choose", "dismiss"]);
+      return;
+    }
+    pendingRetry = null;
+    const miss = out.find(o => !o.filled);
+    const why = miss?.detail ?? (miss?.reason === "has_value" ? "the resume box already holds a file"
+      : miss?.reason === "detached" || !miss ? "the resume box is gone from the page" : `the resume box was left as it was (${miss.reason})`);
+    ask(`${r.name} was not attached: ${why}.${kept}${saved}`, ["view", "choose", "dismiss"]);
+  }
 
   /** `kept` closes the bar's line with where the build went: a saved version, or the reason none was saved. */
   async function finish(
@@ -110,6 +162,7 @@ export function createResumeOffer(d: OfferDeps) {
     kept = "",
     alreadyBound = false,
   ): Promise<void> {
+    pendingRetry = null;
     if (!r.ok) { ask(`${what} failed: ${r.detail}`, ["build", "choose", "dismiss"]); return; }
     d.ui.busy(`Attaching ${r.name}…`);
     let saved = "";
@@ -122,26 +175,7 @@ export function createResumeOffer(d: OfferDeps) {
         saved = ` It was not saved for this job (${e instanceof Error ? e.message : String(e)}).`;
       }
     }
-    if (resumeKey(d.currentUrl()) !== startKey) {
-      ready = r;
-      if (saved) {
-        ask(`${r.name} was not attached because this page changed to a different job.${kept}${saved}`, ["view", "dismiss"]);
-      } else {
-        ask(`Saved ${r.name} for the previous job without touching this page.${kept}`, ["view", "dismiss"]);
-      }
-      return;
-    }
-    const out = await d.attach(r);
-    ready = r;
-    const filled = out.find(o => o.filled);
-    if (filled) {
-      ask(`Attached ${r.name} (yellow).${kept} Open it and check it before you submit.${saved}`, ["view", "dismiss"]);
-      return;
-    }
-    const miss = out.find(o => !o.filled);
-    const why = miss?.detail ?? (miss?.reason === "has_value" ? "the resume box already holds a file"
-      : miss?.reason === "detached" || !miss ? "the resume box is gone from the page" : `the resume box was left as it was (${miss.reason})`);
-    ask(`${r.name} was not attached: ${why}.${kept}${saved}`, ["view", "choose", "dismiss"]);
+    await runAttach(r, startKey, kept, saved);
   }
 
   async function runReuse(
@@ -274,14 +308,28 @@ export function createResumeOffer(d: OfferDeps) {
       }
     },
 
+    async retry(): Promise<void> {
+      if (working || !pendingRetry) return;
+      working = true;
+      const ctx = pendingRetry;
+      try {
+        d.ui.busy(`Retrying ${ctx.r.name}...`);
+        await runAttach(ctx.r, ctx.startKey, ctx.kept, ctx.saved);
+      } finally {
+        working = false;
+      }
+    },
+
     dismiss(): void {
       dismissed = true;
+      pendingRetry = null;
       d.ui.hide();
     },
 
     resetForRoute(_nextUrl?: string): void {
       dismissed = false;
       ready = null;
+      pendingRetry = null;
       shown++;
       if (!working) d.ui.hide();
     },

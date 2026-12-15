@@ -608,3 +608,37 @@ func TestSchemaOrgEdgeCases(t *testing.T) {
 		t.Errorf("p1 = %+v", got[1])
 	}
 }
+
+func TestLocationFallbacks(t *testing.T) {
+	plainPage := `<!doctype html><html><head><script type="application/ld+json">{
+		"@type": "JobPosting",
+		"title": "Plain Location Engineer",
+		"description": "Build systems.",
+		"datePosted": "2026-10-01T17:10:09",
+		"jobLocation": ["Seattle, WA", {"@type": "Place", "name": "Bellevue Campus", "address": {"@type": "PostalAddress"}}]
+	}</script></head><body></body></html>`
+	namedPage := `<!doctype html><html><head><script type="application/ld+json">{
+		"@type": "JobPosting",
+		"title": "Named Location Engineer",
+		"description": "Build infra.",
+		"datePosted": "2026-10-02T08:00:00",
+		"jobLocation": {"@type": "Place", "address": "London, United Kingdom"}
+	}</script></head><body></body></html>`
+
+	ids := idsN(2)
+	d := site(t, ids, map[string]srctest.Reply{
+		ids[0]: ok(plainPage),
+		ids[1]: ok(namedPage),
+	})
+	s, _ := newBounded(t, d, nil)
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	if got[0].Location != "Seattle, WA; Bellevue Campus" {
+		t.Errorf("p0.Location = %q, want %q", got[0].Location, "Seattle, WA; Bellevue Campus")
+	}
+	if got[1].Location != "London, United Kingdom" {
+		t.Errorf("p1.Location = %q, want %q", got[1].Location, "London, United Kingdom")
+	}
+}

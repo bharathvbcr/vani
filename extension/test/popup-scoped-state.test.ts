@@ -79,6 +79,7 @@ function makeChip(attrs: Record<string, string>, active = false) {
 
 async function bootPopup(opts?: {
   onAppliedPending?: (tabId: number) => Promise<unknown>;
+  onAppliedMark?: (m: Any) => Promise<unknown>;
   onResumeInfo?: (url: string) => Promise<unknown>;
   onScan?: () => Promise<unknown>;
   tabs?: Array<{ id: number; url: string }>;
@@ -189,6 +190,7 @@ async function bootPopup(opts?: {
         if (m.type === "frames") return Promise.resolve({ frames: [0] });
         if (m.type === "appliedPending") return opts?.onAppliedPending ? opts.onAppliedPending(m.tabId) : Promise.resolve({ offer: null });
         if (m.type === "appliedSignal") return Promise.resolve({ offer: null });
+        if (m.type === "appliedMark" && opts?.onAppliedMark) return opts.onAppliedMark(m);
         if (m.type === "resumeInfo") return opts?.onResumeInfo ? opts.onResumeInfo(m.url) : Promise.resolve({ found: false });
         if (m.type === "fillRun" && holdingFill) return new Promise(r => { holdFill = r; });
         return Promise.resolve({ ok: true, answered: [], failed: [] });
@@ -280,6 +282,36 @@ describe("rescan sequence guards for appliedRow and resumeRow", () => {
     pendingResolvers.get(1)?.({ offer: { key: "k1", company: "Acme", title: "Old Job" } });
     await settle();
     expect(env.el("#applied").hidden).toBe(true);
+  });
+});
+
+describe("Mark Applied when the tab's job changed", () => {
+  test("an offer_changed refusal shows the tab's current job and asks again before marking it", async () => {
+    const jobA = { key: "gh:acme:1", company: "Acme", title: "Job A" };
+    const jobB = { key: "gh:acme:2", company: "Acme", title: "Job B" };
+    let current = jobA;
+    const marks: string[] = [];
+    const env = await bootPopup({
+      onAppliedPending: async () => ({ offer: current }),
+      onAppliedMark: async m => {
+        marks.push(m.key);
+        return m.key === current.key ? { ok: true, offer: current } : { error: "the job on this page changed; ask again", code: "offer_changed" };
+      },
+    });
+    expect(env.el("#applied").hidden).toBe(false);
+    expect(env.el("#applied-text").textContent).toContain("Job A");
+
+    current = jobB; // the tab's offer is replaced while the popup shows job A
+    await env.el("#applied-yes").onclick();
+    await settle();
+    expect(marks).toEqual(["gh:acme:1"]); // job B is not marked without its own click
+    expect(env.el("#applied-text").textContent).toContain("Job B");
+    expect(env.el("#applied-yes").disabled).toBe(false);
+
+    await env.el("#applied-yes").onclick();
+    await settle();
+    expect(marks).toEqual(["gh:acme:1", "gh:acme:2"]);
+    expect(env.el("#applied-text").textContent).toContain("Marked");
   });
 });
 

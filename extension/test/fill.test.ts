@@ -439,3 +439,196 @@ describe("terminal failures are never marked retryable", () => {
     expect(slowOut.retryable).toBeUndefined();
   });
 });
+
+describe("punctuation-aware choice matching and readback across choice drivers", () => {
+  class FakeGroupInput extends FakeEl {
+    checked = false;
+    labels: FakeEl[] = [];
+    value = "";
+    type: "checkbox" | "radio";
+    group: FakeGroupInput[] = [];
+    constructor(doc: FakeDoc, type: "checkbox" | "radio", labelText: string) {
+      super(doc, "input");
+      this.type = type;
+      const lab = doc.body.append(new FakeEl(doc, "label", labelText));
+      this.labels = [lab];
+    }
+    override click(): void {
+      if (this.type === "radio") {
+        for (const m of this.group) m.checked = false;
+        this.checked = true;
+      } else {
+        this.checked = !this.checked;
+      }
+      this.dispatchEvent({ type: "click" } as Event);
+    }
+  }
+
+  function makeGroup(doc: FakeDoc, type: "checkbox" | "radio", labels: string[]): FakeGroupInput[] {
+    const els = labels.map(l => doc.body.append(new FakeGroupInput(doc, type, l)) as FakeGroupInput);
+    for (const el of els) el.group = els;
+    return els;
+  }
+
+  test("native checkbox group with C, C++, C# checks only C++ and returns green, and flags partial matches for review", async () => {
+    const doc = new FakeDoc();
+    const boxes = makeGroup(doc, "checkbox", ["C", "C++", "C#"]);
+    const ref: FieldRef = {
+      info: baseInfo("Languages", "checkbox", ["C", "C++", "C#"]),
+      els: boxes as unknown as HTMLElement[],
+      widget: "native",
+      manual: "",
+    };
+
+    const singleOut = await fillRef(ref, makeMatch("languages", ["C++"]));
+    expect(singleOut).toMatchObject({ filled: true, review: false });
+    expect(boxes.map(b => b.checked)).toEqual([false, true, false]);
+
+    const allOut = await fillRef(ref, makeMatch("languages", ["C", "C++", "C#"]), { overwrite: true });
+    expect(allOut).toMatchObject({ filled: true, review: false });
+    expect(boxes.map(b => b.checked)).toEqual([true, true, true]);
+
+    const partialOut = await fillRef(ref, makeMatch("languages", ["C++", "Haskell"]), { overwrite: true });
+    expect(partialOut).toMatchObject({ filled: true, review: true });
+    expect(boxes.map(b => b.checked)).toEqual([false, true, false]);
+  });
+
+  test("native radio group resolves C++, c++, F#, and .NET without collision", async () => {
+    const doc = new FakeDoc();
+    const radios = makeGroup(doc, "radio", ["C", "C++", "C#", "F#", ".NET"]);
+    const ref: FieldRef = {
+      info: baseInfo("Primary Language", "radio", ["C", "C++", "C#", "F#", ".NET"]),
+      els: radios as unknown as HTMLElement[],
+      widget: "native",
+      manual: "",
+    };
+
+    const cppOut = await fillRef(ref, makeMatch("primary_language", ["C++"]));
+    expect(cppOut).toMatchObject({ filled: true, review: false });
+    expect(radios.map(r => r.checked)).toEqual([false, true, false, false, false]);
+
+    const lowerOut = await fillRef(ref, makeMatch("primary_language", ["c#"]), { overwrite: true });
+    expect(lowerOut).toMatchObject({ filled: true, review: false });
+    expect(radios.map(r => r.checked)).toEqual([false, false, true, false, false]);
+
+    const netOut = await fillRef(ref, makeMatch("primary_language", [".net"]), { overwrite: true });
+    expect(netOut).toMatchObject({ filled: true, review: false });
+    expect(radios.map(r => r.checked)).toEqual([false, false, false, false, true]);
+  });
+
+  test("ARIA radio group clicks only C++ (never C) and propagates inferred review flags", async () => {
+    const doc = new FakeDoc();
+    const clicked: string[] = [];
+    const mkAria = (text: string): FakeEl => {
+      const el = doc.body.append(new FakeEl(doc, "div", text));
+      el.attrs["role"] = "radio";
+      el.attrs["aria-checked"] = "false";
+      el.on("click", () => {
+        clicked.push(text);
+        el.setAttribute("aria-checked", "true");
+        mutate();
+      });
+      return el;
+    };
+    const cEl = mkAria("C");
+    const cppEl = mkAria("C++");
+    const ref: FieldRef = {
+      info: baseInfo("Preferred Language", "radio", ["C", "C++"]),
+      els: [cEl as unknown as HTMLElement, cppEl as unknown as HTMLElement],
+      widget: "aria-radio",
+      manual: "",
+    };
+
+    const out = await fillRef(ref, makeMatch("preferred_language", ["C++"]));
+    expect(out).toMatchObject({ filled: true, review: false });
+    expect(clicked).toEqual(["C++"]);
+    expect(cEl.getAttribute("aria-checked")).toBe("false");
+    expect(cppEl.getAttribute("aria-checked")).toBe("true");
+
+    // Inferred match on ARIA radio propagates review: true.
+    const vetDoc = new FakeDoc();
+    const vetOpts = ["I am not a protected veteran", "I identify as a protected veteran"];
+    const vetEls = vetOpts.map(t => {
+      const el = vetDoc.body.append(new FakeEl(vetDoc, "div", t));
+      el.attrs["role"] = "radio";
+      el.attrs["aria-checked"] = "false";
+      el.on("click", () => { el.setAttribute("aria-checked", "true"); mutate(); });
+      return el;
+    });
+    const vetRef: FieldRef = {
+      info: baseInfo("Veteran Status", "radio", vetOpts),
+      els: vetEls as unknown as HTMLElement[],
+      widget: "aria-radio",
+      manual: "",
+    };
+    const vetOut = await fillRef(vetRef, makeMatch("veteran", ["I am not a veteran"]));
+    expect(vetOut).toMatchObject({ filled: true, review: true });
+    expect(vetEls[0]!.getAttribute("aria-checked")).toBe("true");
+  });
+
+  test("multi-select combobox selects C, C++, and C# without filtering siblings or stalling, and rejects C chip as confirmation for C++", async () => {
+    const mkChipCombo = (doc: FakeDoc, id: string, options: string[], ignoreLabels: ReadonlySet<string> = new Set(), initialChips: string[] = []) => {
+      const control = doc.body.append(new FakeEl(doc, "div"));
+      control.attrs["class"] = "select__control";
+      const vc = control.append(new FakeEl(doc, "div"));
+      vc.attrs["class"] = "select__value-container select__value-container--is-multi";
+      const addChip = (label: string) => {
+        const chip = vc.append(new FakeEl(doc, "div"));
+        chip.attrs["class"] = "select__multi-value";
+        const lbl = chip.append(new FakeEl(doc, "div", label));
+        lbl.attrs["class"] = "select__multi-value__label";
+      };
+      for (const c of initialChips) addChip(c);
+      const trigger = vc.append(new FakeInput(doc, () => {})) as FakeInput;
+      trigger.attrs["role"] = "combobox";
+      trigger.attrs["aria-controls"] = id;
+      const list = doc.body.append(new FakeEl(doc, "div"));
+      list.attrs["role"] = "listbox";
+      list.attrs["aria-multiselectable"] = "true";
+      doc.ids.set(id, list);
+      const chosen = [...initialChips];
+      const render = () => {
+        list.children = [];
+        for (const t of options) {
+          const opt = list.append(new FakeEl(doc, "div", t));
+          opt.attrs["role"] = "option";
+          opt.on("click", () => {
+            if (!ignoreLabels.has(t) && !chosen.includes(t)) {
+              chosen.push(t);
+              addChip(t);
+            }
+            list.children = [];
+            mutate();
+          });
+        }
+        mutate();
+      };
+      trigger.on("click", render);
+      return {
+        trigger,
+        values: () => chosen.slice(),
+        ref: (label: string): FieldRef => ({
+          info: baseInfo(label, "select", [], { multi: true, value: chosen.slice() }),
+          els: [trigger as unknown as HTMLElement],
+          widget: "combobox",
+          manual: "",
+        }),
+      };
+    };
+
+    const t0 = performance.now();
+    const okCombo = mkChipCombo(new FakeDoc(), "skills-ok", ["C", "C++", "C#"]);
+    const okOut = await fillRef(okCombo.ref("Skills"), makeMatch("skills", ["C", "C++", "C#"]));
+    expect(okOut).toMatchObject({ filled: true, review: false });
+    expect(okCombo.values()).toEqual(["C", "C++", "C#"]);
+    // Must not stall for TYPED_SETTLE_MS (900ms+) per sibling.
+    expect(performance.now() - t0).toBeLessThan(800);
+
+    // Existing C chip must never confirm an ignored click on C++ (returns kept_not).
+    const failCombo = mkChipCombo(new FakeDoc(), "skills-fail", ["C", "C++"], new Set(["C++"]), ["C"]);
+    const failOut = await fillRef(failCombo.ref("Skills"), makeMatch("skills", ["C++"]), { overwrite: true });
+    expect(failOut).toMatchObject({ filled: false, reason: "manual", code: "kept_not" });
+    expect(failCombo.values()).toEqual(["C"]);
+  });
+});
+

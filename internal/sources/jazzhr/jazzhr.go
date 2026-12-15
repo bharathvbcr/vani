@@ -312,6 +312,15 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Boar
 	if sentBackToList(tr.Final(), host) {
 		return posting.Posting{}, errDetailGone
 	}
+	if final := tr.Final(); final != nil && !sameAddress(final, host, r.id) {
+		err := fmt.Errorf("%w: the page for job %s came from %s%s, not its own address", ErrShape, r.id, final.Hostname(), final.EscapedPath())
+		if sameAddress(final, host, "") {
+			// Sent to another job on this board (a merged or reposted
+			// requisition): this row's fault, skipped within the bound.
+			return posting.Posting{}, srcutil.MarkBadRow(err)
+		}
+		return posting.Posting{}, err
+	}
 	posts := jsonld.Extract(string(body))
 	if len(posts) == 0 {
 		return posting.Posting{}, fmt.Errorf("%w: the page has no JobPosting for job %s", ErrShape, r.id)
@@ -333,6 +342,19 @@ func sentBackToList(final *url.URL, host string) bool {
 	}
 	p := strings.TrimRight(final.EscapedPath(), "/")
 	return p == "" || p == "/apply"
+}
+
+// sameAddress reports whether final is job id's page on host; an empty id
+// matches any job page on host.
+func sameAddress(final *url.URL, host, id string) bool {
+	if final == nil || !strings.EqualFold(final.Hostname(), host) || final.Scheme != "https" || final.Port() != "" {
+		return false
+	}
+	m := jobPathRE.FindStringSubmatch(final.EscapedPath())
+	if m == nil || strings.Trim(m[2], ".") == "" {
+		return false
+	}
+	return id == "" || m[1] == id
 }
 
 func toPosting(jp jsonld.JobPosting, b sources.Board, r row, key posting.Key, seen time.Time) (posting.Posting, error) {

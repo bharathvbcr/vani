@@ -61,7 +61,7 @@ export type PageToBackground =
   // is on the sender's own origin (pageSentURL: a single-page board pushes new URLs the browser's sender.url never shows), else the sender URL; keeps the offer for the sender's tab, and marks only on appliedMark.
   | { type: "appliedSignal"; url?: string }
   | { type: "appliedPending" }
-  | { type: "appliedMark" }
+  | { type: "appliedMark"; key?: string }
   | { type: "appliedDismiss" }
   /** Vani's own jobs row for the sender's page (jobrow.ts), asked of the Mac app; `{ row: null }` when there is none. */
   | { type: "jobRow"; url?: string }
@@ -97,8 +97,10 @@ export type PageToBackground =
    * The reply carries counts only (FillCounts), never another frame's outcomes or labels. A fill already in flight in the tab refuses it.
    */
   | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean }
+  /** Renew this frame's active fill lease while a long fill is still running. */
+  | { type: "fillHeartbeat"; fillId?: string }
   /** The content fill() returned or threw. The sender's frame only. */
-  | { type: "fillSettled" }
+  | { type: "fillSettled"; fillId?: string }
   /** Record a pending submit for the sender's tab before clicking Submit. */
   | { type: "submitBegin"; url?: string }
   /** Confirmation text appeared on the sender's page after an explicit submit. */
@@ -129,7 +131,7 @@ export type ExtensionToBackground =
   // tracked page offers the same question, on any host).
   | { type: "appliedSignal"; url: string; tabId?: number }
   | { type: "appliedPending"; tabId?: number }
-  | { type: "appliedMark"; tabId?: number }
+  | { type: "appliedMark"; tabId?: number; key?: string }
   | { type: "appliedDismiss"; tabId?: number }
   /** The registered frames of a tab; the popup names the active tab. */
   | { type: "frames"; tabId?: number }
@@ -168,7 +170,7 @@ export type DraftResponse = DraftReply;
 export type ToContent =
   | { type: "scan" }
   /** `reopen`: bring back this frame's panel if the owner closed it (the background sets it, from who asked: see background.ts reopenFor). */
-  | { type: "fill"; overwrite?: boolean; typeahead?: boolean; reopen?: boolean }
+  | { type: "fill"; overwrite?: boolean; typeahead?: boolean; reopen?: boolean; fillId?: string }
   /** A tab-wide fill found no form field in any frame: to the top frame only, which logs one report and says so in its panel (`shown`). */
   | { type: "noFields" }
   /** A Fill was pressed while this tab's fill is running: a frame that is filling says so in its panel; the others stay silent (`shown`). */
@@ -271,7 +273,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   appliedPending: optTabId,
   jobRow: () => true,
   jobKey: () => true,
-  appliedMark: optTabId,
+  appliedMark: m => optTabId(m) && (m.key === undefined || (typeof m.key === "string" && m.key.length > 0 && m.key.length <= 512)),
   appliedDismiss: optTabId,
   bootContent: () => true,
   bootCrawler: () => true,
@@ -292,7 +294,8 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   resumePreview: m => (m.key === undefined || (typeof m.key === "string" && m.key.length <= 2048)) && optTabId(m),
   resumeShow: m => typeof m.name === "string" && typeof m.pdf === "string",
   attachResume: m => typeof m.name === "string" && typeof m.pdf === "string" && typeof m.pickedAt === "string",
-  fillSettled: () => true,
+  fillHeartbeat: m => optAttemptId(m.fillId),
+  fillSettled: m => optAttemptId(m.fillId),
   fillRun: m => optBool(m.overwrite) && optBool(m.typeahead) && optTabId(m),
   submitPage: m => optBool(m.armed) && optTabId(m),
   submitBegin: () => true,
@@ -460,6 +463,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   resumePreview: ANY,
   resumeShow: PAGE,
   attachResume: PAGE,
+  fillHeartbeat: PAGE,
   fillSettled: PAGE,
   // The popup and the shortcut ask for the active tab; a page asks for its own tab, which the browser names (checkSender refuses a tabId from it).
   fillRun: ANY,
@@ -518,7 +522,7 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
 
 export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>) => boolean } = {
   scan: () => true,
-  fill: m => optBool(m.overwrite) && optBool(m.typeahead) && optBool(m.reopen),
+  fill: m => optBool(m.overwrite) && optBool(m.typeahead) && optBool(m.reopen) && optAttemptId(m.fillId),
   noFields: () => true,
   stillFilling: () => true,
   submitPage: m => m.armed === true,
@@ -576,6 +580,13 @@ export const FILL_EXITS = ["done", "no_fields", "no_bank", "disabled"] as const;
 export type FillExit = (typeof FILL_EXITS)[number];
 /** `fields`: how many form fields the frame found (never less than its outcomes). */
 export interface FillReply { outcomes: FillOutcome[]; exit?: FillExit; fields?: number }
+/** Cross-frame attachResume reply from background to content script. */
+export interface AttachResumeReply {
+  outcomes?: FillOutcome[];
+  transportFailed?: number[];
+  failed?: Array<{ frameId: number; error: string }>;
+  error?: string;
+}
 /** `unchanged` counts answers the bank already held, which a repeat save skips. */
 /** Most URLs one crawlToVani message may carry; the popup's chunked LinkedIn save (crawlrun.ts) sends exactly this many a message. */
 export const MAX_CRAWL_URLS = 200;

@@ -493,7 +493,7 @@ final class AppModel {
 
     /// The runner for the saved settings; it refuses every launch when the file is unreadable.
     var draftRunner: DraftRunner {
-        guard let dir = store?.directory else { return DraftSettings().runner(vaniBinary: vaniBinary) }
+        guard let dir = store?.directory else { return DraftSettings().runner(vaniBinary: vaniBinary, jarvis: .absent) }
         return DraftSettings.runner(loadingFrom: dir, vaniBinary: vaniBinary)
     }
 

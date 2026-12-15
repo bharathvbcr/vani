@@ -135,51 +135,9 @@ func unescapeOnce(s string) string {
 const maxPlaces = 10
 
 // locations renders jobLocation places as "Locality, Region, Country" per
-// place, joined with "; ".
+// place, joined with "; ", capped at 400 bytes.
 func locations(places []jsonld.Place) string {
-	var out []string
-	seen := map[string]bool{}
-	for i, p := range places {
-		if i >= maxPlaces {
-			break
-		}
-		s := place(p)
-		if s == "" || seen[strings.ToLower(s)] {
-			continue
-		}
-		seen[strings.ToLower(s)] = true
-		out = append(out, s)
-	}
-	return htmltext.Plain(strings.Join(out, "; "), 400)
-}
-
-func place(pl jsonld.Place) string {
-	if s := address(pl); s != "" {
-		return s
-	}
-	if pl.AddressText != "" {
-		return pl.AddressText
-	}
-	return pl.Name
-}
-
-// address renders a PostalAddress as "Locality, Region, Country".
-func address(pl jsonld.Place) string {
-	var parts []string
-	have := map[string]bool{}
-	for _, part := range []string{pl.Address.Locality, pl.Address.Region, pl.Address.Country} {
-		// Many sites already put the country inside the locality ("London,
-		// United Kingdom"); do not repeat a whole comma-separated segment.
-		if part == "" || have[strings.ToLower(part)] {
-			continue
-		}
-		parts = append(parts, part)
-		for _, seg := range strings.Split(part, ",") {
-			have[strings.ToLower(strings.TrimSpace(seg))] = true
-		}
-		have[strings.ToLower(part)] = true
-	}
-	return strings.Join(parts, ", ")
+	return htmltext.Plain(jsonld.Locations(places, maxPlaces), 400)
 }
 
 // parseDate delegates to jsonld.ParseDateKind, returning the zero time when

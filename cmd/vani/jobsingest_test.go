@@ -21,6 +21,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
+	"github.com/bharathvbcr/Vani/internal/track"
 )
 
 type ij = map[string]any
@@ -808,6 +809,213 @@ func TestDeriveBoardRefusesMalformedPageURL(t *testing.T) {
 		b, res := deriveBoard(u, nil, "Co", nil)
 		if res.Status != searchInvalid || b.ATS != "" {
 			t.Errorf("%.60s: board %+v, status %q; want invalid and no board", u, b, res.Status)
+		}
+	}
+}
+
+func TestIngestScrubsOwnerIdentityAndContactsBeforeSpoolAndLedger(t *testing.T) {
+	cfgPath, stateDir := setup(t)
+	mustCode(t, 0, "init")
+
+	// 1. Configure letterhead in config.json.
+	kbDir := t.TempDir()
+	bankPath := filepath.Join(kbDir, "bank.json")
+	if err := os.WriteFile(bankPath, []byte(`{"header":{"name":"ZqLetterheadOwner"},"sections":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	basePath := filepath.Join(kbDir, "base.json")
+	if err := os.WriteFile(basePath, []byte(`{"header":{"name":"ZqLetterheadOwner"},"sections":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.KB.Bank = bankPath
+	cfg.KB.BaseSelection = basePath
+	cfg.KB.Selections = []string{basePath}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Configure tracking owner words in track.Dir(cfg, stateDir)/track.WordsFile.
+	tracksDir := track.Dir(cfg, stateDir)
+	if err := os.MkdirAll(tracksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tracksDir, track.WordsFile), []byte("ZqTrackOwner\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Stub Jarvis catalog with owner contact values.
+	oldCat := openCatalog
+	t.Cleanup(func() { openCatalog = oldCat })
+	openCatalog = func() catalog {
+		return ingestStubCatalog{values: map[string]string{
+			"last_name": "Lovelace",
+			"email":     "ada.lovelace@example.test",
+			"phone":     "555-234-5678",
+		}}
+	}
+
+	rawPayload, err := json.Marshal(ij{
+		"page":        ij{"url": "https://careers.acme.com/search?q=eng", "title": "Jobs for ZqTrackOwner"},
+		"save_search": false,
+		"jobs": []ij{
+			{
+				"title":    "Staff Engineer - ZqLetterheadOwner",
+				"company":  "Acme ada.lovelace@example.test",
+				"location": "Remote 555-234-5678",
+				"url":      "https://careers.acme.com/careers/jobs/1",
+				"snippet":  "Build distributed systems at https://acme.com/eng\nSigned in as Lovelace\nCall 555-234-5678\nEmail someone@other.test\nGreat engineering culture",
+				"posted":   "Posted for ZqTrackOwner",
+			},
+			{
+				"title":    "Principal Engineer",
+				"company":  "Acme",
+				"location": "Remote",
+				"url":      "https://careers.acme.com/careers/jobs/2",
+				"snippet":  "Clean job description\nNo personal data here",
+				"posted":   "2026-10-01T00:00:00Z",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// First test while ledger is locked so the spooled inbox file remains on disk to inspect.
+	led, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _, _ := ingestCLI(t, 0, string(rawPayload))
+	if out.Queued != 2 || out.Analysis != analysisDaemon {
+		t.Fatalf("locked ingest: %+v", out)
+	}
+	entries, err := os.ReadDir(filepath.Join(stateDir, inbox.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundSpooled := false
+	for _, ent := range entries {
+		if !strings.HasSuffix(ent.Name(), ".json") {
+			continue
+		}
+		foundSpooled = true
+		body, err := os.ReadFile(filepath.Join(stateDir, inbox.Dir, ent.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(body)
+		for _, secret := range []string{"ZqTrackOwner", "ZqLetterheadOwner", "Lovelace", "ada.lovelace@example.test", "555-234-5678", "someone@other.test"} {
+			if strings.Contains(text, secret) {
+				t.Errorf("spooled inbox file leaked %q:\n%s", secret, text)
+			}
+		}
+		if !strings.Contains(text, "Build distributed systems at https://acme.com/eng") || !strings.Contains(text, "Great engineering culture") {
+			t.Errorf("spooled inbox file dropped clean snippet lines:\n%s", text)
+		}
+		if !strings.Contains(text, "[redacted]") {
+			t.Errorf("expected redacted title in spooled inbox file:\n%s", text)
+		}
+	}
+	if !foundSpooled {
+		t.Fatal("expected a spooled batch file in inbox/")
+	}
+	led.Close()
+
+	// Now ingest again with the ledger free so the batch folds into the ledger.
+	out, _, _ = ingestCLI(t, 0, string(rawPayload))
+	if out.Queued != 2 || out.Analysis != analysisNextRun {
+		t.Fatalf("unlocked ingest: %+v", out)
+	}
+	recs := ledgerRecords(t, stateDir)
+	if len(recs) != 2 {
+		t.Fatalf("got %d ledger records, want 2", len(recs))
+	}
+	for _, r := range recs {
+		blob, _ := json.Marshal(r.Posting)
+		text := string(blob)
+		for _, secret := range []string{"ZqTrackOwner", "ZqLetterheadOwner", "Lovelace", "ada.lovelace@example.test", "555-234-5678", "someone@other.test"} {
+			if strings.Contains(text, secret) {
+				t.Errorf("ledger record %s leaked %q:\n%s", r.Key, secret, text)
+			}
+		}
+	}
+}
+
+func TestIngestFailsClosedWhenOwnerIdentityFails(t *testing.T) {
+	_, stateDir := setup(t)
+	mustCode(t, 0, "init")
+
+	// Broken Jarvis catalog must fail closed without spooling to inbox/ or writing the ledger.
+	oldCat := openCatalog
+	t.Cleanup(func() { openCatalog = oldCat })
+	openCatalog = func() catalog {
+		return ingestStubCatalog{listErr: errors.New("jarvis binary crashed")}
+	}
+
+	payload := ingestPayload(t, "https://careers.acme.com/search?q=eng", false, ingestJobs("careers.acme.com", 1))
+	_, stdout, _ := ingestCLI(t, 1, payload)
+	if !strings.Contains(stdout, "load owner identity") {
+		t.Errorf("expected owner identity error in stdout, got: %s", stdout)
+	}
+	if n := spooled(t, stateDir); n != 0 {
+		t.Errorf("spooled %d files despite owner identity failure", n)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "ledger", "events.jsonl")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expected no ledger events file after owner identity failure, got err=%v", err)
+	}
+}
+
+type ingestStubCatalog struct {
+	values  map[string]string
+	listErr error
+}
+
+func (s ingestStubCatalog) List(context.Context) ([]string, error) {
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	keys := make([]string, 0, len(s.values))
+	for k := range s.values {
+		keys = append(keys, k)
+	}
+	return keys, nil
+}
+
+func (s ingestStubCatalog) Get(_ context.Context, key string) (string, error) {
+	return s.values[key], nil
+}
+
+func (s ingestStubCatalog) Put(context.Context, string, string) error { return nil }
+
+// A clean snippet is the posting's description: the scrub must hand it back
+// byte for byte, or every re-ingest of a page reads as a changed posting. A
+// leaking line goes, and the lines around it keep their own endings.
+func TestScrubIngestBatchKeepsCleanTextByteIdentical(t *testing.T) {
+	ident, err := loadOwnerIdentityWithJarvisStrings(config.Config{}, t.TempDir(), []string{"ZqOwnerName"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean := "  Build systems\r\nRemote-first team  \n\nApply by Friday\n"
+	leaky := "Build systems\r\nSigned in as ZqOwnerName\r\nGreat team\r\n"
+	page, jobs := scrubIngestBatch(inbox.Page{URL: "https://careers.acme.com/s", Title: "Jobs at Acme"},
+		[]inbox.Job{{Title: "Engineer", Company: "Acme", Location: "Remote", Snippet: clean}, {Title: "Engineer", Snippet: leaky}}, ident)
+	if page.Title != "Jobs at Acme" {
+		t.Errorf("page title = %q", page.Title)
+	}
+	if jobs[0].Snippet != clean {
+		t.Errorf("clean snippet changed:\n got %q\nwant %q", jobs[0].Snippet, clean)
+	}
+	if want := "Build systems\r\nGreat team"; jobs[1].Snippet != want {
+		t.Errorf("leaky snippet = %q, want %q", jobs[1].Snippet, want)
+	}
+	for _, s := range []string{"", "\n", "ZqOwnerName", "\r\nZqOwnerName\r\n"} {
+		_, got := scrubIngestBatch(inbox.Page{}, []inbox.Job{{Title: "x", Snippet: s}}, ident)
+		if strings.Contains(got[0].Snippet, "ZqOwnerName") {
+			t.Errorf("snippet %q leaked: %q", s, got[0].Snippet)
 		}
 	}
 }

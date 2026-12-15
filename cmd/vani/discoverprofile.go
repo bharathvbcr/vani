@@ -261,6 +261,8 @@ func (e *env) discoverProfile(o profileDiscoverOptions) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), profileDiscoverTimeout)
 	defer cancel()
+	ctx, saveThrottle := e.withHostThrottle(ctx)
+	defer saveThrottle()
 	client := freehire.Client{Doer: doer, Pages: o.pages, Gap: freehire.PageGap, Sleep: discoverSleep}
 	sleep := discoverSleep
 	if sleep == nil {

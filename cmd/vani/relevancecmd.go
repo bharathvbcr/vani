@@ -139,7 +139,7 @@ func (e *env) cmdRelevance(args []string) error {
 		rules = append(rules, eval.DropRule{Slot: s.Slot, Values: s.Values})
 	}
 	recall := eval.BuildDropRecall(done, b.recallMembers(rules))
-	proxy := eval.BuildTeacherDropProxy(b.snap.Records, rules, e.openTeacherReadings())
+	proxy := eval.BuildTeacherDropProxy(b.snap.Records, rules, e.openTeacherReadings(), names.UseDomainFit)
 	store, status, detail := e.openTeacherLog()
 	readers := eval.BuildReaderAgreement(done, b.snap.Records, store, status, names)
 	readers.TeacherDetail = detail

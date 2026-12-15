@@ -304,9 +304,19 @@ export interface OfferStore {
   save(offers: Record<string, StoredOffer>): Promise<void>;
 }
 
+export interface BrokerSignalOptions {
+  fresh?: boolean;
+  /** Top-level tab URL (when known) for tab-aware cross-origin iframe / tabJobStore resolution. */
+  tabURL?: string;
+  /** Additional candidate URLs (e.g., snapshotted posting URL from submitBegin) to probe before falling back. */
+  candidates?: Array<string | undefined>;
+}
+
 export interface BrokerDeps {
   /** One bounded native call; an unreachable host is a coded reply, never a throw. */
   native(msg: object, opts?: { fresh?: boolean }): Promise<unknown>;
+  /** Optional tab-aware job resolver. When provided, signal() delegates to it and updates offerStore once. */
+  resolveJob?(tabId: number, url: string, opts?: BrokerSignalOptions): Promise<unknown>;
   now?(): number;
   store?: OfferStore;
 }
@@ -316,11 +326,14 @@ export type MarkReply = { ok: true; offer: Offer } | { error: string; code: stri
 
 export interface Broker {
   /** A page pressed Submit (`fresh`, the default: a current answer) or the popup was opened on it (`fresh: false`: an answer kept a minute will do): find its job and keep the offer for this tab. */
-  signal(tabId: number | undefined, url: unknown, opts?: { fresh?: boolean }): Promise<SignalReply>;
+  signal(tabId: number | undefined, url: unknown, opts?: BrokerSignalOptions): Promise<SignalReply>;
   /** The offer waiting for this tab, if it has not expired. */
   pending(tabId: number | undefined): Promise<Offer | null>;
-  /** The user said yes: mark the job this tab was offered, and no other. */
-  mark(tabId: number | undefined): Promise<MarkReply>;
+  /**
+   * The user said yes: mark the job this tab was offered, and no other. `key` is the job the prompt showed: when the tab's
+   * offer has since been replaced by another job, nothing is marked (code "offer_changed").
+   */
+  mark(tabId: number | undefined, key?: string): Promise<MarkReply>;
   dismiss(tabId: number | undefined): Promise<void>;
 }
 
@@ -348,8 +361,18 @@ export function createBroker(d: BrokerDeps): Broker {
       if (k === null) return { error: "not from a tab", code: "bad_request" };
       const page = pageKey(url);
       if (page === null) return { offer: null };
+      const fresh = opts?.fresh !== false;
       let outcome: FindOutcome;
-      try { outcome = parseFind(await d.native({ op: "jobFind", url: page }, { fresh: opts?.fresh !== false })); } catch {
+      try {
+        const raw = d.resolveJob
+          ? await d.resolveJob(tabId!, page, {
+            fresh,
+            ...(opts?.tabURL !== undefined ? { tabURL: opts.tabURL } : {}),
+            ...(opts?.candidates !== undefined ? { candidates: opts.candidates } : {}),
+          })
+          : await d.native({ op: "jobFind", url: page }, { fresh });
+        outcome = parseFind(raw);
+      } catch {
         return { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" };
       }
       if (!outcome.ok) return { error: outcome.error, code: outcome.code };
@@ -366,10 +389,11 @@ export function createBroker(d: BrokerDeps): Broker {
       if (k === null) return null;
       return (await table.get(k))?.offer ?? null;
     },
-    async mark(tabId) {
+    async mark(tabId, key) {
       const k = slot(tabId);
       const offer = k === null ? null : (await table.get(k))?.offer ?? null;
       if (k === null || !offer) return { error: "there is nothing to mark", code: "no_offer" };
+      if (key !== undefined && offer.key !== key) return { error: "the job on this page changed; ask again", code: "offer_changed" };
       let r: unknown;
       try { r = await d.native({ op: "jobMark", key: offer.key }); } catch {
         return { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" };
@@ -473,9 +497,21 @@ export function createAppliedFlow(d: FlowDeps): AppliedFlow {
       d.ui.working(offer);
       try {
         let r: unknown;
-        try { r = await d.send({ type: "appliedMark" }); } catch { r = { error: "the Vani Apply Mac app isn't reachable" }; }
+        // The mark names the job this prompt shows: the tab's offer may have been replaced since it was presented.
+        try { r = await d.send({ type: "appliedMark", key: offer.key }); } catch { r = { error: "the Vani Apply Mac app isn't reachable" }; }
         const o = typeof r === "object" && r !== null ? r as Record<string, unknown> : {};
-        if (o.ok === true) {
+        if (o.code === "offer_changed") {
+          // The tab now holds another job: asking again for this one would be refused
+          // forever. Show the job the tab holds now, which needs its own confirmation.
+          shown = null;
+          let p: unknown;
+          try { p = await d.send({ type: "appliedPending" }); } catch { p = null; }
+          const cur = typeof p === "object" && p !== null ? (p as { offer?: unknown }).offer : null;
+          if (isOffer(cur)) present(cur);
+          else d.ui.hide();
+        } else if (o.ok === true && isOffer(o.offer) && o.offer.key !== offer.key) {
+          d.ui.failed(offer, "the job on this page changed; ask again");
+        } else if (o.ok === true) {
           shown = null;
           d.ui.done(offer);
         } else {

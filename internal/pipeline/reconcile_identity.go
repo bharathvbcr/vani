@@ -330,22 +330,57 @@ func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorP
 }
 
 // urlClaim finds the unique live ATS-keyed record claiming p's identity links.
-// Two of p's links naming different records name none, and two records carrying
+// When multiple open ATS-keyed records share a link, it resolves to the unique
+// open tierEmployer claimant if every other open claimant on that link is an
+// unworked Digested tierJobBoard record waiting for handoff under policy. Two
+// of p's links naming different records name none, and two records carrying
 // non-empty, disjoint requisition id sets never claim each other by URL.
-func urlClaim(p posting.Posting, idx *ledgerIndex) (posting.Key, bool) {
+func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
 	var found posting.Key
 	for _, u := range urlKeys(p) {
-		var claim posting.Key
-		n := 0
+		var open []posting.Key
 		for _, k := range idx.byURL[u] {
 			if k == p.Key || weakKey(k) || closed(idx.info[k].status) {
 				continue
 			}
-			claim, n = k, n+1
+			open = append(open, k)
+		}
+		var claim posting.Key
+		switch len(open) {
+		case 0:
+			continue
+		case 1:
+			claim = open[0]
+		default:
+			var emp posting.Key
+			empCount := 0
+			for _, k := range open {
+				if tierOfPosting(k, idx.info[k].sourceHost) == tierEmployer {
+					emp, empCount = k, empCount+1
+				}
+			}
+			if empCount != 1 {
+				continue // no unique employer claimant: link is ambiguous
+			}
+			allUnworkedDigestedBoard := true
+			for _, k := range open {
+				if k == emp {
+					continue
+				}
+				in := idx.info[k]
+				if tierOfPosting(k, in.sourceHost) != tierJobBoard ||
+					in.status != posting.Digested ||
+					policy.jobBoardRetainsSurvivor(k, in.status, in.sourceHost, emp) {
+					allUnworkedDigestedBoard = false
+					break
+				}
+			}
+			if !allUnworkedDigestedBoard {
+				continue
+			}
+			claim = emp
 		}
 		switch {
-		case n != 1:
-			continue // nobody claims it, or several do
 		case found == "":
 			found = claim
 		case found != claim:
@@ -369,7 +404,7 @@ func urlClaim(p posting.Posting, idx *ledgerIndex) (posting.Key, bool) {
 // a weakly keyed employer careers page too: it stays live beside such a record
 // rather than folding onto it, as wrong-way repair would reopen it (PR #379).
 func urlTwin(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
-	found, ok := urlClaim(p, idx)
+	found, ok := urlClaim(p, idx, policy)
 	if !ok {
 		return "", false
 	}

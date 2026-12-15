@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { PAGE_REFUSED_COVER, PAGE_REFUSED_FILE, fillAll } from "../src/fill";
 import { isTrackedUpload, resetUploadedFields } from "../src/formaudit";
+import { getUploadState } from "../src/wdupload";
 import type { FieldRef } from "../src/extract";
 import type { ResumeFetch } from "../src/resume";
 import type { CoverFetch } from "../src/cover";
@@ -164,7 +165,7 @@ describe("putFile non-Workday post-dispatch settle check", () => {
     const { el } = makeNonWorkdayFileInput({
       onChange: target => { target.files = []; },
     });
-    const [out] = await fillAll([fileRef(el, "Resume")], emptyBank(), "boards.greenhouse.io", { resume: resumeOk });
+    const [out] = await fillAll([fileRef(el, "Resume")], emptyBank(), "boards.greenhouse.io", { resume: resumeOk, uploadMs: 60 });
     expect(out?.filled).toBe(false);
     expect(out?.reason).toBe("refused");
     expect(out?.detail).toBe(PAGE_REFUSED_FILE);
@@ -176,7 +177,7 @@ describe("putFile non-Workday post-dispatch settle check", () => {
     const { el } = makeNonWorkdayFileInput({
       onChange: target => { queueMicrotask(() => { target.files = []; }); },
     });
-    const [out] = await fillAll([fileRef(el, "Resume")], emptyBank(), "boards.greenhouse.io", { resume: resumeOk });
+    const [out] = await fillAll([fileRef(el, "Resume")], emptyBank(), "boards.greenhouse.io", { resume: resumeOk, uploadMs: 60 });
     expect(out?.filled).toBe(false);
     expect(out?.reason).toBe("refused");
     expect(out?.detail).toBe(PAGE_REFUSED_FILE);
@@ -211,7 +212,7 @@ describe("putFile non-Workday post-dispatch settle check", () => {
       name: "cover_letter",
       onChange: target => { target.files = []; },
     });
-    const [out] = await fillAll([fileRef(el, "Cover Letter", "cover_letter")], emptyBank(), "boards.greenhouse.io", { cover: coverOk });
+    const [out] = await fillAll([fileRef(el, "Cover Letter", "cover_letter")], emptyBank(), "boards.greenhouse.io", { cover: coverOk, uploadMs: 60 });
     expect(out?.filled).toBe(false);
     expect(out?.reason).toBe("refused");
     expect(out?.detail).toBe(PAGE_REFUSED_COVER);
@@ -247,7 +248,7 @@ describe("putFile non-Workday post-dispatch settle check", () => {
       [fileRef(el, "Resume")],
       emptyBank(),
       "boards.greenhouse.io",
-      { resume: resumeOk, overwrite: true },
+      { resume: resumeOk, overwrite: true, uploadMs: 60 },
     );
     expect(out?.filled).toBe(false);
     expect(out?.reason).toBe("refused");
@@ -288,11 +289,86 @@ describe("putFile non-Workday post-dispatch settle check", () => {
       [fileRef(el, "Resume")],
       emptyBank(),
       "boards.greenhouse.io",
-      { resume: resumeOk, overwrite: true },
+      { resume: resumeOk, overwrite: true, uploadMs: 60 },
     );
     expect(out?.filled).toBe(false);
     expect(out?.reason).toBe("refused");
     expect(el.getAttribute("data-vani-file")).toBeNull();
     expect(isTrackedUpload(el)).toBe(false);
+  });
+
+  test("slow non-Workday upload enters pending, blocks concurrent duplicate upload, and confirms when preview renders within uploadWaitMs", async () => {
+    resetUploadedFields();
+    let changes = 0;
+    const { el, container } = makeNonWorkdayFileInput({
+      onChange: (target) => {
+        changes++;
+        target.files = [];
+        setTimeout(() => { container.setPreview(true, "Resume_Test.pdf"); }, 80);
+      },
+    });
+    const ref = fileRef(el, "Resume");
+    const firstPromise = fillAll([ref], emptyBank(), "boards.greenhouse.io", { resume: resumeOk, uploadMs: 500 });
+    await new Promise(r => setTimeout(r, 25));
+    expect(getUploadState(el)).toBe("pending");
+    const [dup] = await fillAll([ref], emptyBank(), "boards.greenhouse.io", { resume: resumeOk, overwrite: true, uploadMs: 500 });
+    expect(dup?.filled).toBe(false);
+    expect(dup?.reason).toBe("has_value");
+    const [first] = await firstPromise;
+    expect(first?.filled).toBe(true);
+    expect(first?.review).toBe(true);
+    expect(getUploadState(el)).toBe("confirmed");
+    expect(el.getAttribute("data-vani-file")).toBe(`Resume_Test.pdf\t${PDF.length}`);
+    expect(isTrackedUpload(el)).toBe(true);
+    expect(changes).toBe(1);
+  });
+
+  test("refused non-Workday upload clears its pending lock so a later attach can proceed", async () => {
+    resetUploadedFields();
+    let allow = false;
+    const { el, container } = makeNonWorkdayFileInput({
+      onChange: (target) => {
+        target.files = [];
+        if (allow) container.setPreview(true, "Resume_Test.pdf");
+      },
+    });
+    const ref = fileRef(el, "Resume");
+    const [first] = await fillAll([ref], emptyBank(), "boards.greenhouse.io", { resume: resumeOk, uploadMs: 60 });
+    expect(first?.filled).toBe(false);
+    expect(first?.reason).toBe("refused");
+    expect(getUploadState(el)).toBe("refused");
+    expect(el.getAttribute("data-vani-file")).toBeNull();
+
+    allow = true;
+    const [second] = await fillAll([ref], emptyBank(), "boards.greenhouse.io", { resume: resumeOk, uploadMs: 200 });
+    expect(second?.filled).toBe(true);
+    expect(getUploadState(el)).toBe("confirmed");
+  });
+
+  test("confirmed non-Workday upload blocks duplicate overwrite until user clears the input", async () => {
+    resetUploadedFields();
+    let changes = 0;
+    const { el, container } = makeNonWorkdayFileInput({
+      onChange: (target) => {
+        changes++;
+        target.files = [];
+        container.setPreview(true, "Resume_Test.pdf");
+      },
+    });
+    const ref = fileRef(el, "Resume");
+    const [first] = await fillAll([ref], emptyBank(), "boards.greenhouse.io", { resume: resumeOk, uploadMs: 200 });
+    expect(first?.filled).toBe(true);
+    expect(changes).toBe(1);
+
+    const [dup] = await fillAll([ref], emptyBank(), "boards.greenhouse.io", { resume: resumeOk, overwrite: true, uploadMs: 200 });
+    expect(dup?.filled).toBe(false);
+    expect(dup?.reason).toBe("has_value");
+    expect(changes).toBe(1);
+
+    // User removes the uploaded file preview
+    container.setPreview(false);
+    const [afterClear] = await fillAll([ref], emptyBank(), "boards.greenhouse.io", { resume: resumeOk, overwrite: true, uploadMs: 200 });
+    expect(afterClear?.filled).toBe(true);
+    expect(changes).toBe(2);
   });
 });

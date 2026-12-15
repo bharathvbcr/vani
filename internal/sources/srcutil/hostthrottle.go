@@ -160,6 +160,10 @@ const (
 
 type hostEntry struct {
 	phase hostPhase
+	// epoch increments each time the entry returns to hostOpen, so a stale
+	// non-probe 429 from an earlier open epoch cannot re-throttle a reopened
+	// host.
+	epoch uint64
 	// prior and last are the cooldown loaded for the host (prior 0: none).
 	prior int
 	last  time.Time
@@ -176,9 +180,12 @@ type hostEntry struct {
 	cooling bool
 	// coolingWait is non-nil while one caller is waiting out the in-run
 	// cooldown; other concurrent callers wait on it without spending their
-	// retry budgets. It is closed when the wait ends, is abandoned, or the
-	// host answers 200.
+	// retry budgets. It is closed when the wait ends, is abandoned, the host
+	// blocks, or the host answers 200.
 	coolingWait chan struct{}
+	// coolingCancel cancels the derived sleep context of the active coolWait
+	// leader when the host transitions to hostBlocked.
+	coolingCancel context.CancelFunc
 	// fails counts the in-run probes answered 429.
 	fails int
 	// probing is non-nil while the probe is out; it is closed when it is
@@ -189,6 +196,14 @@ type hostEntry struct {
 	// seen is the latest evidence of this run: 429 (limited) or a 200 (answered).
 	seen      evidence
 	limitedAt time.Time // when the latest 429 was seen
+}
+
+// admitTicket is returned by HostThrottle.admit and threaded back to
+// limitedBy/inconclusive so HostThrottle can distinguish probes from non-probes
+// and ignore stale non-probe 429s from an earlier open epoch.
+type admitTicket struct {
+	probeWhy string
+	epoch    uint64
 }
 
 type evidence int
@@ -493,9 +508,11 @@ func admitHost(ctx context.Context, host, method, rawURL string, waitProbe bool)
 			// for every board after it. The next request through is the probe.
 			wait, deadline := e.until.Sub(t.clock()), e.until
 			ch := make(chan struct{})
+			sleepCtx, cancelSleep := context.WithCancel(ctx)
 			e.coolingWait = ch
+			e.coolingCancel = cancelSleep
 			t.mu.Unlock()
-			if err := t.coolWait(ctx, host, method, path, e, wait, deadline, ch); err != nil {
+			if err := t.coolWait(ctx, sleepCtx, cancelSleep, host, method, path, e, wait, deadline, ch); err != nil {
 				return err
 			}
 			continue
@@ -577,16 +594,34 @@ func (t *HostThrottle) notifyBlockedLocked(host string) {
 	}
 }
 
+// blockLocked wakes all waiters (probing, coolWait leader and followers, and
+// WatchHost watchers) when e transitions to hostBlocked. Caller holds t.mu.
+func (t *HostThrottle) blockLocked(host string, e *hostEntry) {
+	e.settle()
+	if e.coolingCancel != nil {
+		e.coolingCancel()
+		e.coolingCancel = nil
+	}
+	if e.coolingWait != nil {
+		close(e.coolingWait)
+		e.coolingWait = nil
+	}
+	t.notifyBlockedLocked(host)
+}
+
 // coolWait waits out the in-run cooldown e had (until deadline, wait from now
 // when the caller looked, with t.mu released), charged to ctx's retry budgets,
 // and then opens the host to a probe: the next request through admit is it. A
 // wait the budgets or ctx's deadline cannot cover is refused as rate limited
 // without spending budget, and the host stays cooling; ctx ending ends the
-// wait with its error. ch is the e.coolingWait channel the caller claimed;
-// closing it wakes any concurrent callers waiting on the same cooldown.
-func (t *HostThrottle) coolWait(ctx context.Context, host, method, path string, e *hostEntry, wait time.Duration, deadline time.Time, ch chan struct{}) error {
+// wait with its error. If a concurrent 429 blocks the host while sleeping,
+// sleepCtx is canceled immediately and coolWait returns a rate-limit refusal.
+// ch is the e.coolingWait channel the caller claimed; closing it wakes any
+// concurrent callers waiting on the same cooldown.
+func (t *HostThrottle) coolWait(ctx, sleepCtx context.Context, cancelSleep context.CancelFunc, host, method, path string, e *hostEntry, wait time.Duration, deadline time.Time, ch chan struct{}) error {
 	waited := false
 	defer func() {
+		cancelSleep()
 		t.mu.Lock()
 		if waited {
 			if cur := t.entryLocked(host); cur == e && e.until.Equal(deadline) {
@@ -596,9 +631,19 @@ func (t *HostThrottle) coolWait(ctx context.Context, host, method, path string, 
 		if e.coolingWait == ch {
 			close(ch)
 			e.coolingWait = nil
+			e.coolingCancel = nil
 		}
 		t.mu.Unlock()
 	}()
+	if sleepCtx.Err() != nil && ctx.Err() == nil {
+		t.mu.Lock()
+		blocked, why := e.phase == hostBlocked, e.why
+		t.mu.Unlock()
+		if blocked {
+			return refusal(host, method, path, why)
+		}
+		return nil
+	}
 	if dl, ok := ctx.Deadline(); ok {
 		if rem := dl.Sub(now()); rem < wait {
 			return refusal(host, method, path, fmt.Sprintf("host rate limited earlier this run; cooling for %s more, over the request's %s deadline", wait.Round(time.Second), max(rem, 0).Round(time.Second)))
@@ -607,17 +652,27 @@ func (t *HostThrottle) coolWait(ctx context.Context, host, method, path string, 
 	if ok, spent := spend(ctx, wait); !ok {
 		return refusal(host, method, path, fmt.Sprintf("host rate limited earlier this run; cooling for %s more, and the %s's retry budget is spent", wait.Round(time.Second), spent))
 	}
-	if err := sleep(ctx, wait); err != nil {
+	if err := sleep(sleepCtx, wait); err != nil {
+		if ctx.Err() == nil && sleepCtx.Err() != nil {
+			t.mu.Lock()
+			blocked, why := e.phase == hostBlocked, e.why
+			t.mu.Unlock()
+			if blocked {
+				return refusal(host, method, path, why)
+			}
+			return nil
+		}
 		return fmt.Errorf("sources: %s %s: waiting for %s to cool: %w", method, path, host, err)
 	}
 	waited = true
 	return nil
 }
 
-// admit decides whether a request to host may go out. A non-empty probeWhy
-// says it is the host's probe; an error is a *RateLimitedError for a request
-// that must not be sent. It waits for a probe already out, ending with ctx.
-func (t *HostThrottle) admit(ctx context.Context, host, method, rawURL string) (probeWhy string, err error) {
+// admit decides whether a request to host may go out. A non-empty
+// ticket.probeWhy says it is the host's probe; ticket.epoch records the entry's
+// open epoch when admitted. An error is a *RateLimitedError for a request that
+// must not be sent. It waits for a probe already out, ending with ctx.
+func (t *HostThrottle) admit(ctx context.Context, host, method, rawURL string) (ticket admitTicket, err error) {
 	path := rawURL
 	if u, perr := url.Parse(rawURL); perr == nil {
 		path = u.Path
@@ -627,14 +682,18 @@ func (t *HostThrottle) admit(ctx context.Context, host, method, rawURL string) (
 		t.mu.Lock()
 		e := t.entryLocked(host)
 		if e == nil || e.phase == hostOpen {
+			var epoch uint64
+			if e != nil {
+				epoch = e.epoch
+			}
 			t.mu.Unlock()
-			return "", nil
+			return admitTicket{epoch: epoch}, nil
 		}
 		switch {
 		case e.phase == hostBlocked:
 			why := e.why
 			t.mu.Unlock()
-			return "", refuse(why)
+			return admitTicket{}, refuse(why)
 		case e.probing != nil:
 			wait := e.probing
 			t.mu.Unlock()
@@ -642,7 +701,7 @@ func (t *HostThrottle) admit(ctx context.Context, host, method, rawURL string) (
 			case <-wait:
 				continue
 			case <-ctx.Done():
-				return "", fmt.Errorf("sources: %s %s: waiting for the probe of %s: %w", method, path, host, ctx.Err())
+				return admitTicket{}, fmt.Errorf("sources: %s %s: waiting for the probe of %s: %w", method, path, host, ctx.Err())
 			}
 		case e.cooling && t.clock().Before(e.until):
 			if e.coolingWait != nil {
@@ -652,7 +711,7 @@ func (t *HostThrottle) admit(ctx context.Context, host, method, rawURL string) (
 				case <-wait:
 					continue
 				case <-ctx.Done():
-					return "", fmt.Errorf("sources: %s %s: waiting for %s to cool: %w", method, path, host, ctx.Err())
+					return admitTicket{}, fmt.Errorf("sources: %s %s: waiting for %s to cool: %w", method, path, host, ctx.Err())
 				}
 			}
 			// An in-run cooldown is short: wait it out, charged to the
@@ -660,24 +719,27 @@ func (t *HostThrottle) admit(ctx context.Context, host, method, rawURL string) (
 			// budgets cannot cover is refused and the host stays cooling.
 			wait, deadline := e.until.Sub(t.clock()), e.until
 			ch := make(chan struct{})
+			sleepCtx, cancelSleep := context.WithCancel(ctx)
 			e.coolingWait = ch
+			e.coolingCancel = cancelSleep
 			t.mu.Unlock()
-			if err := t.coolWait(ctx, host, method, path, e, wait, deadline, ch); err != nil {
-				return "", err
+			if err := t.coolWait(ctx, sleepCtx, cancelSleep, host, method, path, e, wait, deadline, ch); err != nil {
+				return admitTicket{}, err
 			}
 			continue
 		case t.clock().Before(e.until):
 			e.phase = hostBlocked
 			e.why = e.coolingWhy()
-			t.notifyBlockedLocked(host)
+			t.blockLocked(host, e)
 			why := e.why
 			t.mu.Unlock()
-			return "", refuse(why)
+			return admitTicket{}, refuse(why)
 		}
 		e.probing = make(chan struct{})
 		why := e.blockedWhy()
+		epoch := e.epoch
 		t.mu.Unlock()
-		return why, nil
+		return admitTicket{probeWhy: why, epoch: epoch}, nil
 	}
 }
 
@@ -696,10 +758,14 @@ func (t *HostThrottle) answered(host string) {
 	defer t.mu.Unlock()
 	delete(t.silent, host)
 	if e := t.entryLocked(host); e != nil {
+		if e.phase != hostOpen {
+			e.epoch++
+		}
 		e.settle()
 		if e.coolingWait != nil {
 			close(e.coolingWait)
 			e.coolingWait = nil
+			e.coolingCancel = nil
 		}
 		e.phase, e.seen, e.prior = hostOpen, sawAnswer, 0
 		e.cooling, e.fails, e.until, e.stated = false, 0, time.Time{}, time.Time{}
@@ -751,18 +817,28 @@ func noteSilent(ctx context.Context, host string) {
 // limited records a request to host that ended in a 429 after the retries the
 // bounds allow. A host with no memory is now in the probe state; a probe that
 // was answered 429 blocks the host for the rest of the run.
-func (t *HostThrottle) limited(host string, probe bool) { t.limitedBy(host, probe, nil) }
+func (t *HostThrottle) limited(host string, probe bool) {
+	var ticket admitTicket
+	if probe {
+		ticket.probeWhy = "probe"
+	}
+	t.limitedBy(host, ticket, nil)
+}
 
 // limitedBy is limited with the 429 that ended the request, whose Retry-After
 // sets the host's in-run cooldown (coolFor). A host that was already in
 // cooldown when this run began is not given one: it has been rate limited run
 // after run, so a probe answered 429 blocks it for the run.
-func (t *HostThrottle) limitedBy(host string, probe bool, rl *RateLimitedError) {
+func (t *HostThrottle) limitedBy(host string, ticket admitTicket, rl *RateLimitedError) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	e := t.getOrCreateLocked(host)
 	if e == nil {
 		return // too many hosts to track: the rest keep the usual retries
+	}
+	probe := ticket.probeWhy != ""
+	if !probe && ticket.epoch < e.epoch {
+		return
 	}
 	at := t.clock()
 	e.seen, e.limitedAt = sawLimit, at
@@ -783,16 +859,33 @@ func (t *HostThrottle) limitedBy(host string, probe bool, rl *RateLimitedError) 
 		e.settle()
 		e.cool(at, rl)
 		if e.phase == hostBlocked {
-			t.notifyBlockedLocked(host)
+			t.blockLocked(host, e)
 		}
 		return
 	}
-	if e.phase == hostOpen {
+	switch e.phase {
+	case hostOpen:
 		e.phase = hostProbe
 		e.until, e.cooling, e.fails = time.Time{}, false, 0
 		e.cool(at, rl)
 		if e.phase == hostBlocked {
-			t.notifyBlockedLocked(host)
+			t.blockLocked(host, e)
+		}
+	case hostProbe:
+		if rl != nil && rl.hasRA {
+			d, ok := coolFor(rl, 0)
+			if !ok {
+				e.phase, e.cooling = hostBlocked, false
+				e.why = e.blockedWhy()
+				if e.prior == 0 {
+					e.why = fmt.Sprintf("host asked to retry after %s, over the %s a run waits; probed once", rl.ra.Round(time.Second), maxInRunCool)
+				}
+				t.blockLocked(host, e)
+			} else if e.cooling {
+				if until := at.Add(d); until.After(e.until) {
+					e.until = until
+				}
+			}
 		}
 	}
 }

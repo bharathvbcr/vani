@@ -486,3 +486,602 @@ func parsePlaceTokenSet(ws []string) map[uint64]struct{} {
 	}
 	return out
 }
+
+// Exact-identity handoff in AnnotateNearDuplicates completes deferred folds
+// for unworked Digested job-board copies even when descriptions are short
+// (< NearDupMinWords) or completely different and titles differ, with zero
+// oscillation on consecutive runs.
+func TestExactIdentityHandoffShortDescAndDifferentTitle(t *testing.T) {
+	dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+	shortBoardDesc := words("boardsummary", 25) // < NearDupMinWords (30)
+	empDesc := words("employerdescription", 100)
+	const sharedURL = "https://boards.greenhouse.io/acme/jobs/7012345"
+
+	t.Run("exact_url_25_word_summary_different_title", func(t *testing.T) {
+		l := openLedger(t)
+		jbKey, err := posting.DiceKey("dice", "d-short-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		empKey, err := posting.GreenhouseKey("acme", "7012345")
+		if err != nil {
+			t.Fatal(err)
+		}
+		jbPost := posting.Posting{
+			Key: jbKey, ATS: posting.Dice, Company: "Acme",
+			Title: "Senior Backend Developer", Location: "Austin, TX",
+			URL: "https://www.dice.com/job-detail/d-short-1", ApplyURL: sharedURL,
+			Description: shortBoardDesc,
+		}
+		empPost := posting.Posting{
+			Key: empKey, ATS: posting.Greenhouse, Company: "Acme",
+			Title: "Staff Distributed Systems Engineer", Location: "Austin, TX",
+			URL: sharedURL, Description: empDesc,
+		}
+
+		// Run 1: job-board copy is digested.
+		reconcileOne(t, l, dcBoard, t0, jbPost)
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: jbKey, Status: posting.Digested, Reason: "digested"}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Run 2: employer arrives -> stays Live; NearDup marks board copy as waiting.
+		t2 := t0.Add(time.Hour)
+		s2 := reconcileOne(t, l, board, t2, empPost)
+		if s2.New != 1 || s2.Duplicate != 0 {
+			t.Fatalf("run 2 reconcile = %+v, want New=1 Duplicate=0", s2)
+		}
+		nd2 := annotate(t, l, t2.Add(time.Minute), NearDupOptions{})
+		if nd2.DigestedBoardWaiting != 1 || nd2.Duplicates != 0 {
+			t.Fatalf("run 2 neardup = %+v, want DigestedBoardWaiting=1 Duplicates=0", nd2)
+		}
+		wantLive(t, l, empKey)
+		wantStatus(t, l, jbKey, posting.Digested)
+
+		// Employer reaches Digested.
+		t3 := t2.Add(time.Hour)
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t3, Key: empKey, Status: posting.Digested, Reason: "digested"}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Run 3: exact-identity handoff folds board copy onto employer posting.
+		reconcileOne(t, l, dcBoard, t3.Add(time.Minute), jbPost)
+		reconcileOne(t, l, board, t3.Add(time.Minute), empPost)
+		nd3 := annotate(t, l, t3.Add(2*time.Minute), NearDupOptions{})
+		if nd3.Duplicates != 1 || nd3.DigestedBoardDuplicates != 1 {
+			t.Fatalf("run 3 neardup = %+v, want Duplicates=1 DigestedBoardDuplicates=1", nd3)
+		}
+		wantStatus(t, l, empKey, posting.Digested)
+		wantDuplicate(t, l, jbKey, empKey)
+		dupRec := rec(t, l, jbKey)
+		if got := dupRec.Annotations[AnnDupMethod]; got != DupMethodExactIdentity {
+			t.Fatalf("dup.method = %q, want %q", got, DupMethodExactIdentity)
+		}
+		if got := dupRec.Annotations[DuplicateFromKey]; got != string(posting.Digested) {
+			t.Fatalf("duplicate_from = %q, want %q", got, posting.Digested)
+		}
+
+		// Two consecutive full pipeline runs after handoff write zero events and trigger zero revives/repairs.
+		for run := 4; run <= 5; run++ {
+			now := t3.Add(time.Duration(run) * time.Hour)
+			sr1 := reconcileOne(t, l, dcBoard, now, jbPost)
+			sr2 := reconcileOne(t, l, board, now, empPost)
+			nd := annotate(t, l, now.Add(time.Minute), NearDupOptions{})
+			if sr1.Revived != 0 || sr2.Revived != 0 || nd.WrongWayRepaired != 0 || nd.Written != 0 {
+				t.Fatalf("run %d oscillated: sr1=%+v sr2=%+v nd=%+v", run, sr1, sr2, nd)
+			}
+		}
+	})
+
+	t.Run("shared_requisition_different_desc_and_compatible_location", func(t *testing.T) {
+		wdBoard := sources.Board{ATS: posting.Workday, Token: "acme/careers", Host: "acme.wd1.myworkdayjobs.com", Company: "Acme"}
+		l := openLedger(t)
+		jbKey, err := posting.DiceKey("dice", "d-req-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		empKey, err := posting.WorkdayKey("acme", "careers", "JR-98765")
+		if err != nil {
+			t.Fatal(err)
+		}
+		jbPost := posting.Posting{
+			Key: jbKey, ATS: posting.Dice, Company: "Acme Corp",
+			Title: "Backend Developer", Location: "Austin, TX",
+			URL:         "https://www.dice.com/job-detail/d-req-1?req_id=JR-98765",
+			Description: shortBoardDesc,
+		}
+		empPost := posting.Posting{
+			Key: empKey, ATS: posting.Workday, Company: "Acme",
+			Title: "Staff Platform Engineer", Location: "Austin, TX; Seattle, WA",
+			URL:         "https://acme.wd1.myworkdayjobs.com/careers/job/Austin-TX/Staff-Platform-Engineer_JR-98765",
+			Description: empDesc,
+		}
+
+		reconcileOne(t, l, dcBoard, t0, jbPost)
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: jbKey, Status: posting.Digested, Reason: "digested"}); err != nil {
+			t.Fatal(err)
+		}
+
+		t2 := t0.Add(time.Hour)
+		reconcileOne(t, l, wdBoard, t2, empPost)
+		nd2 := annotate(t, l, t2.Add(time.Minute), NearDupOptions{})
+		if nd2.DigestedBoardWaiting != 1 || nd2.Duplicates != 0 {
+			t.Fatalf("run 2 neardup = %+v, want DigestedBoardWaiting=1 Duplicates=0", nd2)
+		}
+
+		t3 := t2.Add(time.Hour)
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t3, Key: empKey, Status: posting.Digested, Reason: "digested"}); err != nil {
+			t.Fatal(err)
+		}
+		nd3 := annotate(t, l, t3.Add(time.Minute), NearDupOptions{})
+		if nd3.Duplicates != 1 || nd3.DigestedBoardDuplicates != 1 {
+			t.Fatalf("run 3 neardup = %+v, want Duplicates=1 DigestedBoardDuplicates=1", nd3)
+		}
+		wantDuplicate(t, l, jbKey, empKey)
+		dupRec := rec(t, l, jbKey)
+		if got := dupRec.Annotations[AnnDupMethod]; got != DupMethodExactIdentity {
+			t.Fatalf("dup.method = %q, want %q", got, DupMethodExactIdentity)
+		}
+		if got := dupRec.Annotations[DuplicateFromKey]; got != string(posting.Digested) {
+			t.Fatalf("duplicate_from = %q, want %q", got, posting.Digested)
+		}
+
+		// Two consecutive full pipeline runs after handoff write zero events.
+		for run := 4; run <= 5; run++ {
+			now := t3.Add(time.Duration(run) * time.Hour)
+			sr1 := reconcileOne(t, l, dcBoard, now, jbPost)
+			sr2 := reconcileOne(t, l, wdBoard, now, empPost)
+			nd := annotate(t, l, now.Add(time.Minute), NearDupOptions{})
+			if sr1.Revived != 0 || sr2.Revived != 0 || nd.WrongWayRepaired != 0 || nd.Written != 0 {
+				t.Fatalf("run %d oscillated: sr1=%+v sr2=%+v nd=%+v", run, sr1, sr2, nd)
+			}
+		}
+	})
+}
+
+// During the waiting window (one open employer posting + one unworked Digested
+// job-board copy sharing a link), urlClaim resolves the link to the unique open
+// employer posting so a third job-board copy folds onto it during Reconcile.
+// Ambiguous links (two employers, or a Protected/WorkedOn board copy) do not fold.
+func TestURLClaimDisambiguatesWaitingWindow(t *testing.T) {
+	dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+	hmBoard := sources.Board{ATS: posting.Himalayas, Token: "himalayas", Company: "Himalayas"}
+	const sharedURL = "https://boards.greenhouse.io/acme/jobs/8012345"
+
+	t.Run("third_board_copy_folds_onto_live_employer_during_waiting_window", func(t *testing.T) {
+		l := openLedger(t)
+		jb1Key, _ := posting.DiceKey("dice", "d1")
+		empKey, _ := posting.GreenhouseKey("acme", "8012345")
+		jb2Key, _ := posting.HimalayasKey("himalayas", "acme", "h1")
+
+		jb1 := posting.Posting{
+			Key: jb1Key, ATS: posting.Dice, Company: "Acme",
+			Title: "Backend Engineer", Location: "Remote",
+			URL: "https://www.dice.com/job-detail/d1", ApplyURL: sharedURL,
+			Description: words("shortjb1", 25),
+		}
+		emp := posting.Posting{
+			Key: empKey, ATS: posting.Greenhouse, Company: "Acme",
+			Title: "Staff Platform Engineer", Location: "Remote",
+			URL: sharedURL, Description: words("empdesc", 100),
+		}
+		jb2 := posting.Posting{
+			Key: jb2Key, ATS: posting.Himalayas, Company: "Acme",
+			Title: "Systems Engineer", Location: "Remote",
+			URL: "https://himalayas.app/jobs/h1", ApplyURL: sharedURL,
+			Description: words("shortjb2", 25),
+		}
+
+		// jb1 digested, then emp arrives Live.
+		reconcileOne(t, l, dcBoard, t0, jb1)
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: jb1Key, Status: posting.Digested, Reason: "digested"}); err != nil {
+			t.Fatal(err)
+		}
+		t2 := t0.Add(time.Hour)
+		sEmp := reconcileOne(t, l, board, t2, emp)
+		if sEmp.New != 1 || sEmp.Duplicate != 0 {
+			t.Fatalf("employer reconcile = %+v, want New=1 Duplicate=0", sEmp)
+		}
+		nd := annotate(t, l, t2.Add(time.Minute), NearDupOptions{})
+		if nd.DigestedBoardWaiting != 1 || nd.Duplicates != 0 {
+			t.Fatalf("waiting neardup = %+v, want DigestedBoardWaiting=1 Duplicates=0", nd)
+		}
+
+		// Third job-board copy arrives during waiting window -> folds immediately onto empKey.
+		sJB2 := reconcileOne(t, l, hmBoard, t2.Add(2*time.Minute), jb2)
+		if sJB2.New != 0 || sJB2.Duplicate != 1 {
+			t.Fatalf("third board copy reconcile = %+v, want New=0 Duplicate=1", sJB2)
+		}
+		wantDuplicate(t, l, jb2Key, empKey)
+		wantLive(t, l, empKey)
+		wantStatus(t, l, jb1Key, posting.Digested)
+	})
+
+	t.Run("worked_on_digested_board_keeps_shared_link_ambiguous", func(t *testing.T) {
+		l := openLedger(t)
+		jb1Key, _ := posting.DiceKey("dice", "d1")
+		empKey, _ := posting.GreenhouseKey("acme", "8012345")
+		jb2Key, _ := posting.HimalayasKey("himalayas", "acme", "h1")
+
+		jb1 := posting.Posting{
+			Key: jb1Key, ATS: posting.Dice, Company: "Acme",
+			Title: "Backend Engineer", Location: "Remote", URL: sharedURL,
+		}
+		emp := posting.Posting{
+			Key: empKey, ATS: posting.Greenhouse, Company: "Acme",
+			Title: "Backend Engineer", Location: "Remote", URL: sharedURL,
+		}
+		jb2 := posting.Posting{
+			Key: jb2Key, ATS: posting.Himalayas, Company: "Acme",
+			Title: "Backend Engineer", Location: "Remote",
+			URL: "https://himalayas.app/jobs/h1", ApplyURL: sharedURL,
+		}
+
+		// Seed both jb1 (Digested) and emp (Live) open on sharedURL.
+		reconcileOne(t, l, dcBoard, t0, jb1)
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: jb1Key, Status: posting.Digested}); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0.Add(2 * time.Minute), Key: empKey, Status: posting.Live, Posting: &emp}); err != nil {
+			t.Fatal(err)
+		}
+
+		// With jb1 WorkedOn, urlClaim must not bypass jb1 to fold jb2 onto emp.
+		rc := NewReconciler(l)
+		rc.WorkedOn(func(copyKey, _ posting.Key) bool { return copyKey == jb1Key })
+		s, err := rc.Reconcile(ctx, hmBoard, []posting.Posting{jb2}, t0.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("worked-on ambiguous reconcile = %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, jb2Key)
+	})
+}
+
+// Wrong-way fold repair reopens a same-URL employer duplicate whose board
+// survivor has a short summary and different title; once the employer reaches
+// Digested, AnnotateNearDuplicates completes the handoff via exact-identity.
+func TestWrongWayFoldRepairCompletesExactIdentityHandoff(t *testing.T) {
+	dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+	const sharedURL = "https://boards.greenhouse.io/acme/jobs/9012345"
+
+	l := openLedger(t)
+	jbKey, _ := posting.DiceKey("dice", "d-ww-1")
+	empKey, _ := posting.GreenhouseKey("acme", "9012345")
+
+	jbPost := posting.Posting{
+		Key: jbKey, ATS: posting.Dice, Company: "Acme",
+		Title: "Cloud Developer", Location: "Seattle, WA",
+		URL: "https://www.dice.com/job-detail/d-ww-1", ApplyURL: sharedURL,
+		Description: words("shortww", 25),
+	}
+	empPost := posting.Posting{
+		Key: empKey, ATS: posting.Greenhouse, Company: "Acme",
+		Title: "Principal Infrastructure Engineer", Location: "Seattle, WA",
+		URL: sharedURL, Description: words("empww", 100),
+	}
+
+	// Seed legacy wrong-way fold: unworked Digested jb, employer Duplicate of jb via same url.
+	reconcileOne(t, l, dcBoard, t0, jbPost)
+	if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: jbKey, Status: posting.Digested, Reason: "digested"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(ctx, ledger.Event{
+		V: ledger.SchemaVersion, At: t0.Add(2 * time.Minute), Key: empKey, Status: posting.Live, Posting: &empPost,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(ctx, ledger.Event{
+		V: ledger.SchemaVersion, At: t0.Add(3 * time.Minute), Key: empKey, Status: posting.Duplicate,
+		Annotations: map[string]string{DuplicateOfKey: string(jbKey)},
+		Reason:      "duplicate of " + string(jbKey) + " (same url)",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run 1: repairWrongWayFolds reopens emp as Live; jb waits for emp to reach Digested.
+	t1Run := t0.Add(time.Hour)
+	nd1 := annotate(t, l, t1Run, NearDupOptions{})
+	if nd1.WrongWayRepaired != 1 || nd1.DigestedBoardWaiting != 1 || nd1.Duplicates != 0 {
+		t.Fatalf("run 1 neardup = %+v, want WrongWayRepaired=1 DigestedBoardWaiting=1 Duplicates=0", nd1)
+	}
+	wantLive(t, l, empKey)
+	wantStatus(t, l, jbKey, posting.Digested)
+
+	// Employer reaches Digested.
+	t2Run := t1Run.Add(time.Hour)
+	if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t2Run, Key: empKey, Status: posting.Digested, Reason: "digested"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run 2: jb folds onto emp via exact-identity.
+	nd2 := annotate(t, l, t2Run.Add(time.Minute), NearDupOptions{})
+	if nd2.WrongWayRepaired != 0 || nd2.Duplicates != 1 || nd2.DigestedBoardDuplicates != 1 {
+		t.Fatalf("run 2 neardup = %+v, want Duplicates=1 DigestedBoardDuplicates=1", nd2)
+	}
+	wantStatus(t, l, empKey, posting.Digested)
+	wantDuplicate(t, l, jbKey, empKey)
+	dupRec := rec(t, l, jbKey)
+	if got := dupRec.Annotations[AnnDupMethod]; got != DupMethodExactIdentity {
+		t.Fatalf("dup.method = %q, want %q", got, DupMethodExactIdentity)
+	}
+
+	// Two consecutive full pipeline runs write zero events and trigger zero revives/repairs.
+	for run := 3; run <= 4; run++ {
+		now := t2Run.Add(time.Duration(run) * time.Hour)
+		sr1 := reconcileOne(t, l, dcBoard, now, jbPost)
+		sr2 := reconcileOne(t, l, board, now, empPost)
+		nd := annotate(t, l, now.Add(time.Minute), NearDupOptions{})
+		if sr1.Revived != 0 || sr2.Revived != 0 || nd.WrongWayRepaired != 0 || nd.Written != 0 {
+			t.Fatalf("run %d oscillated: sr1=%+v sr2=%+v nd=%+v", run, sr1, sr2, nd)
+		}
+	}
+}
+
+// Guardrails for exact-identity handoff:
+//   - Protected and non-carryover WorkedOn copies stay kept; CarryOver=true folds.
+//   - Cross-country pairs, conflicting-requisition pairs, ambiguous multi-employer
+//     links, and unrelated companies sharing a requisition ID never fold.
+//   - decideLeaf treats records with exact-identity candidates as non-leaves.
+func TestExactIdentityHandoffGuardrailsAndDecideLeaf(t *testing.T) {
+	shortDesc := words("guardrail", 25)
+	empDesc := words("empguardrail", 100)
+	putPost := func(t *testing.T, l ledger.Ledger, p posting.Posting, at time.Time, st posting.Status) {
+		t.Helper()
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: at, Key: p.Key, Status: posting.Live, Posting: &p}); err != nil {
+			t.Fatal(err)
+		}
+		if st != posting.Live {
+			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: at.Add(time.Second), Key: p.Key, Status: st, Reason: "test"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	t.Run("protected_and_worked_on_carryover_policy", func(t *testing.T) {
+		const u = "https://boards.greenhouse.io/acme/jobs/5551111"
+		for _, tc := range []struct {
+			name        string
+			opt         func(jb posting.Key) NearDupOptions
+			wantDup     int
+			wantKept    int
+			wantCarried int
+		}{
+			{
+				name: "protected_stays_open",
+				opt: func(jb posting.Key) NearDupOptions {
+					return NearDupOptions{Protected: func(k posting.Key) bool { return k == jb }}
+				},
+				wantKept: 1,
+			},
+			{
+				name: "worked_on_without_carryover_stays_open",
+				opt: func(jb posting.Key) NearDupOptions {
+					return NearDupOptions{WorkedOn: func(c, _ posting.Key) bool { return c == jb }}
+				},
+				wantKept: 1,
+			},
+			{
+				name: "worked_on_with_failing_carryover_stays_open",
+				opt: func(jb posting.Key) NearDupOptions {
+					return NearDupOptions{
+						WorkedOn:  func(c, _ posting.Key) bool { return c == jb },
+						CarryOver: func(_, _ posting.Key) bool { return false },
+					}
+				},
+				wantKept: 1,
+			},
+			{
+				name: "worked_on_with_succeeding_carryover_folds",
+				opt: func(jb posting.Key) NearDupOptions {
+					return NearDupOptions{
+						WorkedOn:  func(c, _ posting.Key) bool { return c == jb },
+						CarryOver: func(_, _ posting.Key) bool { return true },
+					}
+				},
+				wantDup:     1,
+				wantCarried: 1,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				jbKey, _ := posting.DiceKey("dice", "d1")
+				empKey, _ := posting.GreenhouseKey("acme", "5551111")
+				putPost(t, l, posting.Posting{
+					Key: jbKey, ATS: posting.Dice, Company: "Acme", Title: "Dev", Location: "Austin, TX",
+					URL: "https://www.dice.com/job-detail/d1", ApplyURL: u, Description: shortDesc,
+				}, t0, posting.Digested)
+				putPost(t, l, posting.Posting{
+					Key: empKey, ATS: posting.Greenhouse, Company: "Acme", Title: "Staff Engineer", Location: "Austin, TX",
+					URL: u, Description: empDesc,
+				}, t1, posting.Digested)
+
+				nd := annotate(t, l, t1.Add(time.Minute), tc.opt(jbKey))
+				if nd.Duplicates != tc.wantDup || nd.DigestedBoardKept != tc.wantKept || nd.DigestedBoardCarriedOver != tc.wantCarried {
+					t.Fatalf("neardup = %+v, want Duplicates=%d Kept=%d CarriedOver=%d", nd, tc.wantDup, tc.wantKept, tc.wantCarried)
+				}
+				if tc.wantDup == 1 {
+					wantDuplicate(t, l, jbKey, empKey)
+				} else {
+					wantStatus(t, l, jbKey, posting.Digested)
+				}
+			})
+		}
+	})
+
+	t.Run("cross_country_exact_url_blocked", func(t *testing.T) {
+		l := openLedger(t)
+		const u = "https://boards.greenhouse.io/acme/jobs/5552222"
+		jbKey, _ := posting.DiceKey("dice", "d-cc")
+		empKey, _ := posting.GreenhouseKey("acme", "5552222")
+		putPost(t, l, posting.Posting{
+			Key: jbKey, ATS: posting.Dice, Company: "Acme", Title: "Engineer", Location: "Austin, TX",
+			ApplyURL: u, Description: shortDesc,
+		}, t0, posting.Digested)
+		putPost(t, l, posting.Posting{
+			Key: empKey, ATS: posting.Greenhouse, Company: "Acme", Title: "Engineer", Location: "Toronto, ON",
+			URL: u, Description: empDesc,
+		}, t1, posting.Digested)
+
+		nd := annotate(t, l, t1.Add(time.Minute), NearDupOptions{})
+		if nd.Duplicates != 0 {
+			t.Fatalf("cross-country exact URL folded: %+v", nd)
+		}
+		wantStatus(t, l, jbKey, posting.Digested)
+		wantStatus(t, l, empKey, posting.Digested)
+	})
+
+	t.Run("conflicting_requisitions_on_exact_url_blocked", func(t *testing.T) {
+		l := openLedger(t)
+		const u = "https://boards.greenhouse.io/acme/jobs/5553333"
+		jbKey, _ := posting.DiceKey("dice", "d-cr")
+		empKey, _ := posting.GreenhouseKey("acme", "5553333")
+		putPost(t, l, posting.Posting{
+			Key: jbKey, ATS: posting.Dice, Company: "Acme", Title: "Engineer", Location: "Austin, TX",
+			URL: "https://www.dice.com/job-detail/d-cr?req_id=JR-1001", ApplyURL: u, Description: shortDesc,
+		}, t0, posting.Digested)
+		putPost(t, l, posting.Posting{
+			Key: empKey, ATS: posting.Greenhouse, Company: "Acme", Title: "Engineer", Location: "Austin, TX",
+			URL: u, ApplyURL: "https://acme.com/apply?req_id=JR-2002", Description: empDesc,
+		}, t1, posting.Digested)
+
+		nd := annotate(t, l, t1.Add(time.Minute), NearDupOptions{})
+		if nd.Duplicates != 0 {
+			t.Fatalf("conflicting requisitions folded: %+v", nd)
+		}
+		wantStatus(t, l, jbKey, posting.Digested)
+		wantStatus(t, l, empKey, posting.Digested)
+	})
+
+	t.Run("ambiguous_two_employers_on_same_url_blocked", func(t *testing.T) {
+		l := openLedger(t)
+		const u = "https://boards.greenhouse.io/acme/jobs/5554444"
+		jbKey, _ := posting.DiceKey("dice", "d-amb")
+		emp1Key, _ := posting.GreenhouseKey("acme", "5554444")
+		emp2Key, _ := posting.LeverKey("acme", "5554444")
+		putPost(t, l, posting.Posting{
+			Key: jbKey, ATS: posting.Dice, Company: "Acme", Title: "Engineer", Location: "Austin, TX",
+			ApplyURL: u, Description: shortDesc,
+		}, t0, posting.Digested)
+		putPost(t, l, posting.Posting{
+			Key: emp1Key, ATS: posting.Greenhouse, Company: "Acme", Title: "Role A", Location: "Austin, TX",
+			URL: u, Description: empDesc,
+		}, t1, posting.Digested)
+		putPost(t, l, posting.Posting{
+			Key: emp2Key, ATS: posting.Lever, Company: "Acme", Title: "Role B", Location: "Austin, TX",
+			URL: u, Description: words("otheremp", 100),
+		}, t1.Add(time.Second), posting.Digested)
+
+		nd := annotate(t, l, t1.Add(time.Minute), NearDupOptions{})
+		if nd.Duplicates != 0 {
+			t.Fatalf("ambiguous multi-employer link folded: %+v", nd)
+		}
+		wantStatus(t, l, jbKey, posting.Digested)
+	})
+
+	t.Run("shared_requisition_cross_country_and_unrelated_company_blocked", func(t *testing.T) {
+		l := openLedger(t)
+		jbKey, _ := posting.DiceKey("dice", "d-req-cc")
+		empCrossCountry, _ := posting.WorkdayKey("acme", "careers", "JR-77777")
+		empOtherCo, _ := posting.WorkdayKey("globex", "careers", "JR-77777")
+		putPost(t, l, posting.Posting{
+			Key: jbKey, ATS: posting.Dice, Company: "Acme", Title: "Engineer", Location: "Austin, TX",
+			URL: "https://www.dice.com/job-detail/d-req-cc?req_id=JR-77777", Description: shortDesc,
+		}, t0, posting.Digested)
+		putPost(t, l, posting.Posting{
+			Key: empCrossCountry, ATS: posting.Workday, Company: "Acme", Title: "Engineer", Location: "Toronto, ON",
+			URL: "https://acme.wd1.myworkdayjobs.com/careers/job/Toronto/Engineer_JR-77777", Description: empDesc,
+		}, t1, posting.Digested)
+		putPost(t, l, posting.Posting{
+			Key: empOtherCo, ATS: posting.Workday, Company: "Globex", Title: "Engineer", Location: "Austin, TX",
+			URL: "https://globex.wd1.myworkdayjobs.com/careers/job/Austin/Engineer_JR-77777", Description: words("globexdesc", 100),
+		}, t1.Add(time.Second), posting.Digested)
+
+		nd := annotate(t, l, t1.Add(time.Minute), NearDupOptions{})
+		if nd.Duplicates != 0 {
+			t.Fatalf("cross-country or unrelated-company req folded: %+v", nd)
+		}
+		wantStatus(t, l, jbKey, posting.Digested)
+	})
+
+	// A requisition id alone is issued per employer: two employers whose names
+	// only relate (here, by their first word) can each have JR-77777. Such a pair
+	// folds by requisition only when the titles also agree; the same employer
+	// name needs no more (PR #587 review).
+	t.Run("shared_requisition_related_company_needs_title_agreement", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, boardCo, boardTitle, empCo, empTitle string
+			wantDup                                    int
+		}{
+			{name: "first_word_only_different_title", boardCo: "Acme Health", boardTitle: "Data Engineer", empCo: "Acme Energy", empTitle: "Field Service Technician", wantDup: 0},
+			{name: "first_word_only_same_title", boardCo: "Acme Health", boardTitle: "Data Engineer", empCo: "Acme Health Partners", empTitle: "Data Engineer", wantDup: 1},
+			{name: "same_company_different_title", boardCo: "Acme Corp", boardTitle: "Backend Developer", empCo: "Acme", empTitle: "Staff Platform Engineer", wantDup: 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				jbKey, _ := posting.DiceKey("dice", "d-req-rel")
+				empKey, _ := posting.WorkdayKey("acmeco", "careers", "JR-77777")
+				putPost(t, l, posting.Posting{
+					Key: jbKey, ATS: posting.Dice, Company: tc.boardCo, Title: tc.boardTitle, Location: "Austin, TX",
+					URL: "https://www.dice.com/job-detail/d-req-rel?req_id=JR-77777", Description: shortDesc,
+				}, t0, posting.Digested)
+				putPost(t, l, posting.Posting{
+					Key: empKey, ATS: posting.Workday, Company: tc.empCo, Title: tc.empTitle, Location: "Austin, TX",
+					URL: "https://acmeco.wd1.myworkdayjobs.com/careers/job/Austin/Role_JR-77777", Description: empDesc,
+				}, t1, posting.Digested)
+
+				nd := annotate(t, l, t1.Add(time.Minute), NearDupOptions{})
+				if nd.Duplicates != tc.wantDup {
+					t.Fatalf("neardup = %+v, want Duplicates=%d", nd, tc.wantDup)
+				}
+				if tc.wantDup == 1 {
+					wantDuplicate(t, l, jbKey, empKey)
+				} else {
+					wantStatus(t, l, jbKey, posting.Digested)
+				}
+			})
+		}
+	})
+
+	t.Run("decideLeaf_treats_exact_identity_candidate_as_non_leaf", func(t *testing.T) {
+		l := openLedger(t)
+		const u = "https://boards.greenhouse.io/acme/jobs/5556666"
+		empKey, _ := posting.GreenhouseKey("acme", "5556666")
+		jb1Key, _ := posting.DiceKey("dice", "d-leaf-1")
+		jb2Key, _ := posting.HimalayasKey("himalayas", "acme", "h-leaf-2")
+
+		// emp and jb1 share ONLY exact URL (different title, 25-word desc -> no lexical/related/agency candidates).
+		// jb2 (newest) shares title & 100-word desc with jb1, so under an expired deadline
+		// deciding jb2 checks decideLeaf(jb1). Because jb1 has an exact-identity employer
+		// candidate (emp), decideLeaf(jb1) must return false instead of treating jb1 as a survivor.
+		sharedBoardDesc := words("boardchain", 100)
+		putPost(t, l, posting.Posting{
+			Key: empKey, ATS: posting.Greenhouse, Company: "Acme",
+			Title: "Principal Systems Architect", Location: "Austin, TX",
+			URL: u, Description: shortDesc,
+		}, t0, posting.Live)
+		putPost(t, l, posting.Posting{
+			Key: jb1Key, ATS: posting.Dice, Company: "Acme",
+			Title: "Backend Developer", Location: "Austin, TX",
+			URL: "https://www.dice.com/job-detail/d-leaf-1", ApplyURL: u,
+			Description: sharedBoardDesc,
+		}, t0.Add(time.Minute), posting.Live)
+		putPost(t, l, posting.Posting{
+			Key: jb2Key, ATS: posting.Himalayas, Company: "Acme",
+			Title: "Backend Developer", Location: "Austin, TX",
+			Description: sharedBoardDesc,
+		}, t0.Add(2*time.Minute), posting.Live)
+
+		rep, err := AnnotateNearDuplicates(ctx, l, t0.Add(time.Hour), NearDupOptions{Deadline: -time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !rep.Partial || rep.Written != 0 {
+			t.Fatalf("expired deadline should leave jb2 undecided when jb1 has exact-identity candidate: rep=%+v", rep)
+		}
+		wantLive(t, l, jb1Key)
+		wantLive(t, l, jb2Key)
+	})
+}

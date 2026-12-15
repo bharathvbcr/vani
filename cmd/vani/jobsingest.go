@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/inbox"
 	"github.com/bharathvbcr/Vani/internal/ledger"
@@ -129,6 +130,22 @@ func (e *env) ingest() (*ingestJSON, error) {
 	if out.Rejected == nil {
 		out.Rejected = []inbox.Rejection{}
 	}
+	ctx, stop := signalContext()
+	defer stop()
+	cfg, _, cfgErr := readConfig(e.configPath)
+	if cfgErr != nil && !errors.Is(cfgErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("jobs ingest: read config for owner identity: %w", cfgErr)
+	}
+	identCtx, identCancel, identStore := resolveOwnerIdentityStore(ctx)
+	ident, err := loadOwnerIdentity(identCtx, cfg, e.stateDir, identStore)
+	identCancel()
+	if err != nil {
+		return nil, fmt.Errorf("jobs ingest: load owner identity: %w", err)
+	}
+	if ident.Scrubber().Overflow() {
+		return nil, fmt.Errorf("jobs ingest: %w", llmbackend.ErrScrubberOverflow)
+	}
+	req.Page, jobs = scrubIngestBatch(req.Page, jobs, ident)
 	company := ingestCompany(req.Page, jobs)
 	// A batch folds under a token no board can have, unless its own page is the
 	// saved pg board: a board's full listing ages every record under its token
@@ -178,8 +195,6 @@ func (e *env) ingest() (*ingestJSON, error) {
 		return nil, fmt.Errorf("jobs ingest: the jobs are queued in the inbox, but the ledger could not be opened to fold them: %w", err)
 	}
 	defer led.Close()
-	ctx, stop := signalContext()
-	defer stop()
 	labelDirs, err := ingestLabelDirs(e.configPath)
 	if err != nil {
 		return nil, fmt.Errorf("jobs ingest: the jobs are queued in the inbox, but the config could not be read to fold them: %w", err)
@@ -195,6 +210,63 @@ func (e *env) ingest() (*ingestJSON, error) {
 		return nil, fmt.Errorf("jobs ingest: the jobs are queued in the inbox, but folding them failed: %w", err)
 	}
 	return out, nil
+}
+
+func ingestTextLeaks(s string, ident *ownerIdentity, sc *llmbackend.Scrubber) bool {
+	if s == "" {
+		return false
+	}
+	return ident.HasIdentifying(s) || sc.Scrub(s) != s
+}
+
+// scrubIngestSnippet drops each line of snippet that names the owner. A snippet
+// with no such line is returned byte for byte: it becomes the posting's
+// description, and a re-ingest that only trimmed or re-joined it would read as
+// a changed posting. Lines keep their own endings; a lone "\r" is not a line
+// break here, so such a snippet is one line and is dropped whole if it leaks.
+func scrubIngestSnippet(snippet string, ident *ownerIdentity, sc *llmbackend.Scrubber) string {
+	if snippet == "" {
+		return ""
+	}
+	lines := strings.SplitAfter(snippet, "\n")
+	var b strings.Builder
+	dropped := false
+	for _, line := range lines {
+		if ingestTextLeaks(strings.TrimRight(line, "\r\n"), ident, sc) {
+			dropped = true
+			continue
+		}
+		b.WriteString(line)
+	}
+	if !dropped {
+		return snippet
+	}
+	return strings.TrimRight(b.String(), "\r\n")
+}
+
+func scrubIngestBatch(p inbox.Page, jobs []inbox.Job, ident *ownerIdentity) (inbox.Page, []inbox.Job) {
+	sc := ident.Scrubber()
+	if ingestTextLeaks(p.Title, ident, sc) {
+		p.Title = ""
+	}
+	out := make([]inbox.Job, len(jobs))
+	for i, j := range jobs {
+		if ingestTextLeaks(j.Title, ident, sc) {
+			j.Title = llmbackend.RedactedMask
+		}
+		if ingestTextLeaks(j.Company, ident, sc) {
+			j.Company = ""
+		}
+		if ingestTextLeaks(j.Location, ident, sc) {
+			j.Location = ""
+		}
+		j.Snippet = scrubIngestSnippet(j.Snippet, ident, sc)
+		if ingestTextLeaks(j.Posted, ident, sc) {
+			j.Posted = ""
+		}
+		out[i] = j
+	}
+	return p, out
 }
 
 // saveSearch turns the listing page into a watchlist board and saves it. A

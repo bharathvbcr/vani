@@ -59,9 +59,9 @@ final class Service: NSObject, AgentXPC, NSXPCListenerDelegate, @unchecked Senda
         return true
     }
 
-    // Every call but `identity` comes from a browser (Safari's appex, or the Chrome host for a
-    // draft); the app's own launch-time `identity` call (AppModel.registerAgent) must not make this
-    // agent hold serve's gigabyte for its 300 idle seconds, so serve is warmed only by the others.
+    // Every call but `identity` and `contacts` warms `vani jobs serve`; the app's own launch-time
+    // `identity` call (AppModel.registerAgent) and contacts probes must not make this agent hold
+    // serve's gigabyte for its 300 idle seconds, so serve is warmed only by the others.
     func start(kind: String, request: Data, reply: @escaping (String?, String?) -> Void) {
         touch()
         jobsBackends.warm()
@@ -117,9 +117,9 @@ final class Service: NSObject, AgentXPC, NSXPCListenerDelegate, @unchecked Senda
 
     // Safari's route to Jarvis contacts (`vani contacts`). The payload is validated here (the agent trusts no caller),
     // JarvisLocation is loaded from the store dir per call, and contact values are never logged.
+    // Contacts do not depend on `vani jobs serve`, so this call does not warm `jobsBackends`.
     func contacts(request: Data, reply: @escaping (Data?, String?) -> Void) {
         touch()
-        jobsBackends.warm()
         let r = ContactsOp.agentReply(request: request, storeDir: storeDir) {
             DraftSettings.runner(loadingFrom: storeDir, vaniBinary: vaniBinary)
         }

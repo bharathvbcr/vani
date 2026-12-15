@@ -34,7 +34,7 @@ import {
   DRAFT_JOB_TIMEOUT_MS, type FieldSuggestion, OLDER_VANI, SUGGEST_TIMEOUT_MS, type SuggestField, type SuggestRequest,
   buildSuggestRequest, runJob, runSuggest,
 } from "./suggestjob";
-import type { CaptureReply, DraftResponse, FillReply, ScanReply, PageToBackground } from "./messages";
+import type { AttachResumeReply, CaptureReply, DraftResponse, FillReply, ScanReply, PageToBackground } from "./messages";
 import { FILL_BUSY, contentListener, fillClaimHeld, fillInvokedByHolder } from "./frames";
 import { FILLING, NO_FIELDS_TEXT, type OwnFill, createFillPhase, createPanelFill, ownOf, replyOf, stillFilling, totalsOf, totalsText } from "./fillpanel";
 import { unreadSite } from "./jobsites";
@@ -52,7 +52,7 @@ import {
   type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, badgeClass, clip, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, setHidden, tooltip,
 } from "./pageui";
 import { activeIn, hasFocusWithin, patchAttr, patchText, reconcileKeyedChildren, setButtonHandler, stableElementKey } from "./reconcile";
-import { auditForm, jumpToField, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
+import { auditForm, jumpToField, pruneUploadedFields, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
 import { parseCoverGet, type CoverFetch } from "./cover";
@@ -589,7 +589,8 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     toast(`Filling… ${answered} of ${first.refs.length} fields have a saved answer` + (toRead > 0 ? `, checking up to ${toRead} questions by meaning` : ""));
     const similar = (req: SimilarRequest): Promise<unknown> => { tel.countSimilar(); return askSimilar(req); };
     // Jarvis contact values: each key is asked once per fill, the answers are kept for every round, and once one get or choose
-    // did not run the rest are not asked (they would not run either). The keys the first scan will need are probed and fetched
+    // did not run the rest are not asked (they would not run either), except that a choose whose model could not run
+    // (failure_scope "model") stops only later chooses: gets still go to Jarvis. The keys the first scan will need are probed and fetched
     // now, together with the meaning phase below, instead of one after another inside round 1.
     const fillContacts = createFillContacts(
       key => askWithin(deadline.hard, budgetMs => send({ type: "contacts", op: "get", key, ...budgetField(budgetMs) })),
@@ -2665,6 +2666,7 @@ const RESUME_BUTTONS: Record<OfferAction, { label: string; primary: boolean; run
   recent: { label: "Attach my recent resume", primary: true, run: () => { void resumeOffer.useRecent(); } },
   build: { label: "Build and attach", primary: false, run: () => { void resumeOffer.build(); } },
   choose: { label: "Choose PDF...", primary: false, run: () => { void resumeOffer.choose(); } },
+  retry: { label: "Retry", primary: true, run: () => { void resumeOffer.retry(); } },
   view: { label: "View resume", primary: true, run: () => { void resumeOffer.view(); } },
   dismiss: { label: "Not now", primary: false, run: () => resumeOffer.dismiss() },
 };
@@ -2865,22 +2867,31 @@ const resumeOffer = createResumeOffer({
     msg => send(msg),
     { close: closeResumeOverlay, show: showResumeOverlay },
   ),
-  attach: async r => {
+  attach: async (r): Promise<AttachResumeReply> => {
     const localRefs = scanForm(document).refs.filter(x => x.info.kind === "file" && isResumeField(x.info));
     if (localRefs.length > 0) {
-      return fillAll(localRefs, emptyBank(), location.hostname, { resume: async () => r, overwrite: true });
+      return { outcomes: await fillAll(localRefs, emptyBank(), location.hostname, { resume: async () => r, overwrite: true }) };
     }
     // If not found in current frame, route across frames via background
     try {
-      const res = await send<{ outcomes?: FillOutcome[] }>({
+      const res = await send<AttachResumeReply | undefined>({
         type: "attachResume",
         name: r.name,
         pdf: toBase64(r.bytes),
         pickedAt: r.pickedAt,
       });
-      if (res?.outcomes && res.outcomes.length > 0) return res.outcomes;
-    } catch {}
-    return [];
+      if (res && typeof res === "object") {
+        return {
+          outcomes: Array.isArray(res.outcomes) ? res.outcomes : [],
+          ...(Array.isArray(res.transportFailed) && res.transportFailed.length > 0 ? { transportFailed: res.transportFailed } : {}),
+          ...(Array.isArray(res.failed) && res.failed.length > 0 ? { failed: res.failed } : {}),
+          ...(typeof res.error === "string" && res.error ? { error: res.error } : {}),
+        };
+      }
+      return { outcomes: [], error: "no reply" };
+    } catch {
+      return { outcomes: [], transportFailed: [-1] };
+    }
   },
 });
 
@@ -3070,10 +3081,12 @@ if (!window.__vaniApply && !coveredByParent()) {
     onStep: reason => {
       if (reason === "route change") {
         panelDismissed = false; // a new page: a panel the owner closed may come back
-        resumeOffer.resetForRoute(location.href);
         if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
         clearSubmitUnconfirmed();
         resetUploadedFields();
+        resumeOffer.resetForRoute(location.href);
+      } else if (reason === "hash change") {
+        pruneUploadedFields();
       }
       reportStep("step", reason === "route change");
     },
@@ -3099,7 +3112,8 @@ if (!window.__vaniApply && !coveredByParent()) {
         ...(meta?.attemptId ? { attemptId: meta.attemptId } : {}),
       };
     },
-    fillSettled: () => { void send({ type: "fillSettled" }).catch(() => undefined); },
+    fillSettled: fillId => { void send({ type: "fillSettled", ...(fillId ? { fillId } : {}) }).catch(() => undefined); },
+    fillHeartbeat: fillId => { void send({ type: "fillHeartbeat", ...(fillId ? { fillId } : {}) }).catch(() => undefined); },
     fillBusy: () => { sendReport(busyReport); toast(stillFillingNow()); },
     noFields: () => { sendReport(noFieldsReport); toast(NO_FIELDS_TEXT); },
     stillFilling: () => {

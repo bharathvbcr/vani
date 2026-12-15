@@ -1754,6 +1754,88 @@ describe("undo the last fill", () => {
     expect(await undoFill()).toMatchObject({ restored: 0, manual: 1 });
   });
 
+  test("aria-radio undo restores previously selected role=radio, toggles off blank aria-pressed, and reports manual when stuck or blank role=radio", async () => {
+    fresh();
+    const doc = new FakeDoc();
+    const mkRadioGroup = (attr: "aria-checked" | "aria-pressed", prior: string | null, opts: { stuckOff?: boolean } = {}) => {
+      const group = doc.body.append(new FakeEl(doc, "div"));
+      const yes = group.append(new FakeEl(doc, attr === "aria-pressed" ? "button" : "div", "Yes"));
+      const no = group.append(new FakeEl(doc, attr === "aria-pressed" ? "button" : "div", "No"));
+      if (attr === "aria-checked") {
+        group.attrs["role"] = "radiogroup";
+        yes.attrs["role"] = "radio";
+        no.attrs["role"] = "radio";
+      }
+      yes.attrs[attr] = prior === "Yes" ? "true" : "false";
+      no.attrs[attr] = prior === "No" ? "true" : "false";
+      let clicks = 0;
+      const wire = (el: FakeEl, other: FakeEl) => {
+        el.on("click", () => {
+          clicks++;
+          if (attr === "aria-pressed") {
+            if (el.attrs[attr] === "true") {
+              if (!opts.stuckOff) el.attrs[attr] = "false";
+            } else {
+              el.attrs[attr] = "true";
+              other.attrs[attr] = "false";
+            }
+          } else {
+            el.attrs[attr] = "true";
+            other.attrs[attr] = "false";
+          }
+          mutate();
+        });
+      };
+      wire(yes, no);
+      wire(no, yes);
+      const r: FieldRef = {
+        info: { ...info("Relocate", "radio"), options: ["Yes", "No"], value: prior ? [prior] : [] },
+        els: [yes as unknown as HTMLElement, no as unknown as HTMLElement],
+        widget: "aria-radio",
+        manual: "",
+      };
+      return { yes, no, r, clicks: () => clicks };
+    };
+
+    // 1. Previously selected [role=radio]: overwrite Yes over No, then undo restores No.
+    const priorRadio = mkRadioGroup("aria-checked", "No");
+    beginFill();
+    await fillRef(priorRadio.r, match("relocate", ["Yes"]), { overwrite: true });
+    expect(priorRadio.yes.attrs["aria-checked"]).toBe("true");
+    expect(priorRadio.no.attrs["aria-checked"]).toBe("false");
+    expect(await undoFill()).toEqual({ restored: 1, edited: 0, manual: 0, gone: 0 });
+    expect(priorRadio.yes.attrs["aria-checked"]).toBe("false");
+    expect(priorRadio.no.attrs["aria-checked"]).toBe("true");
+
+    // 2. Initially blank [aria-pressed] group: Fill selects Yes, undo toggles it back off.
+    const blankPressed = mkRadioGroup("aria-pressed", null);
+    beginFill();
+    await fillRef(blankPressed.r, match("relocate", ["Yes"]));
+    expect(blankPressed.yes.attrs["aria-pressed"]).toBe("true");
+    expect(await undoFill()).toEqual({ restored: 1, edited: 0, manual: 0, gone: 0 });
+    expect(blankPressed.yes.attrs["aria-pressed"]).toBe("false");
+    expect(blankPressed.no.attrs["aria-pressed"]).toBe("false");
+
+    // 3. Stuck [aria-pressed] group (ignores toggle-off click): undo falls back to manual.
+    const stuckPressed = mkRadioGroup("aria-pressed", null, { stuckOff: true });
+    beginFill();
+    await fillRef(stuckPressed.r, match("relocate", ["Yes"]));
+    expect(stuckPressed.yes.attrs["aria-pressed"]).toBe("true");
+    expect(await undoFill()).toEqual({ restored: 0, edited: 0, manual: 1, gone: 0 });
+    expect(stuckPressed.yes.attrs["aria-pressed"]).toBe("true");
+
+    // 4. Initially blank [role=radio] group: cannot toggle off, reports manual without extra clicks.
+    const blankRadio = mkRadioGroup("aria-checked", null);
+    beginFill();
+    await fillRef(blankRadio.r, match("relocate", ["Yes"]));
+    expect(blankRadio.yes.attrs["aria-checked"]).toBe("true");
+    const clicksBeforeUndo = blankRadio.clicks();
+    expect(await undoFill()).toEqual({ restored: 0, edited: 0, manual: 1, gone: 0 });
+    expect(blankRadio.clicks()).toBe(clicksBeforeUndo);
+    expect(blankRadio.yes.attrs["aria-checked"]).toBe("true");
+    nothingLeft();
+  });
+
   test("a field filled one at a time (a 'Use' button) joins the last fill, and a field Fill refused is not in it", async () => {
     fresh();
     const a = mk("A"), tight = mk("B");
