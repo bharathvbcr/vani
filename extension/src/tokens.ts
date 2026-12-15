@@ -131,8 +131,8 @@ const FORCED_COLORS_RULES: readonly string[] = [
   ".badge, .chip, .q-chip, .chip-btn, .host-pill, .context-pill, .kbd { border: 1px solid CanvasText; }",
   ".dot { border: 2px solid CanvasText; }",
   ".dot-ok { border-color: Highlight; }",
-  ".bar, .meter-bar-track, .quota-bar-track, .rel-score-bar-track { border: 1px solid CanvasText; }",
-  ".bar-fill, .meter-bar-track > div, .quota-bar-fill, .rel-bar-fill { background: Highlight; forced-color-adjust: none; }",
+  ".bar, .meter-bar-track, .rel-score-bar-track { border: 1px solid CanvasText; }",
+  ".bar-fill, .meter-bar-track > div, .rel-bar-fill { background: Highlight; forced-color-adjust: none; }",
   ".tab-btn.active { border-bottom-color: Highlight; }",
 ];
 
