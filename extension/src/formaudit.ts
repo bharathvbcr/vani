@@ -440,8 +440,8 @@ export function jumpToField(ref: FieldRef): void {
   }
 
   target.style.transition = reducedMotion ? "none" : "all 0.2s ease";
-  target.style.outline = `3px solid ${LIGHT_TOKENS["--rev"]}`;
-  target.style.boxShadow = `0 0 16px ${LIGHT_TOKENS["--rev-glow"]}`;
+  target.style.outline = `3px solid ${LIGHT_TOKENS["--rev-dark"]}`;
+  target.style.boxShadow = `0 0 0 2px ${LIGHT_TOKENS["--on-accent"]}, 0 0 16px ${LIGHT_TOKENS["--rev-glow"]}`;
 
   const timer = setTimeout(() => {
     target.style.outline = origOutline;

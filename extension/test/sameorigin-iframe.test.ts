@@ -100,6 +100,21 @@ describe("tooltip coordinate translation across same-origin iframes", () => {
 
     expect(frameRectInWindow(target, topWin)).toEqual({ left: 10, top: 20, bottom: 40 });
   });
+
+  test("translates rect.right alongside left across nested same-origin iframes", () => {
+    const topWin = {} as Window;
+    const frameEl = {
+      ownerDocument: { defaultView: topWin },
+      getBoundingClientRect: () => ({ left: 150, top: 60 }),
+    };
+    const childWin = { frameElement: frameEl } as unknown as Window;
+    const target = {
+      ownerDocument: { defaultView: childWin },
+      getBoundingClientRect: () => ({ left: 20, right: 320, top: 10, bottom: 500 }),
+    } as unknown as Element;
+
+    expect(frameRectInWindow(target, topWin)).toEqual({ left: 170, right: 470, top: 70, bottom: 560 });
+  });
 });
 
 describe("same-origin iframe submission and confirmation", () => {

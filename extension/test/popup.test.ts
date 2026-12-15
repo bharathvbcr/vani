@@ -217,7 +217,21 @@ describe("popup.html home page UI and UX structure", () => {
 
 describe("a scraped job's link in the popup", () => {
   /** Just enough of a document to build the elements: plain objects that record what was set. */
-  const doc = { createElement: (tag: string) => ({ tagName: tag.toUpperCase(), textContent: "", className: "", href: undefined, target: undefined, onclick: null }) } as unknown as Pick<Document, "createElement">;
+  const doc = {
+    createElement: (tag: string) => {
+      const attrs = new Map<string, string>();
+      return {
+        tagName: tag.toUpperCase(),
+        textContent: "",
+        className: "",
+        href: undefined,
+        target: undefined,
+        onclick: null,
+        setAttribute: (k: string, v: string) => { attrs.set(k, v); },
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+      };
+    },
+  } as unknown as Pick<Document, "createElement">;
 
   test("an http(s) link gets an anchor and an Open button that opens it", () => {
     const a = titleElement(doc, "Backend Engineer", "https://acme.com/jobs/1");
@@ -225,8 +239,9 @@ describe("a scraped job's link in the popup", () => {
     expect((a as HTMLAnchorElement).href).toBe("https://acme.com/jobs/1");
     expect((a as HTMLAnchorElement).rel).toBe("noopener noreferrer");
     const opened: unknown[][] = [];
-    const b = openButton(doc, "https://acme.com/jobs/1", (...args) => opened.push(args))!;
+    const b = openButton(doc, "https://acme.com/jobs/1", (...args) => opened.push(args), "Backend Engineer at Acme")!;
     expect(b.textContent).toBe("Open role");
+    expect(b.getAttribute("aria-label")).toBe("Open role: Backend Engineer at Acme");
     b.onclick!(new Event("click") as MouseEvent);
     expect(opened).toEqual([["https://acme.com/jobs/1", "_blank", "noopener,noreferrer"]]);
   });
@@ -382,5 +397,24 @@ describe("popup ARIA and keyboard accessibility", () => {
     expect(script).toContain('storageActions.hidden = !browserOnly');
     expect(script).toContain('await refresh({ fresh: true })');
     expect(script).toContain('type: "getBank", fresh: true');
+  });
+
+  test("repeated row buttons in #answers, #missed-list, and #scraper-list expose row-specific aria-labels and flashCopied announces via toast", () => {
+    const flashSrc = script.slice(script.indexOf("function flashCopied("), script.indexOf("type Tone ="));
+    expect(flashSrc).toContain("if (spoken) toast(spoken);");
+
+    const updateRowSrc = script.slice(script.indexOf("function updateAnswerRow("), script.indexOf("function createAnswerRow("));
+    expect(updateRowSrc).toContain('parts.copyBtn.setAttribute("aria-label", `Copy answer for ${a.key}`)');
+    expect(updateRowSrc).toContain('parts.editBtn.setAttribute("aria-label", `Edit answer for ${a.key}`)');
+    expect(updateRowSrc).toContain('parts.delBtn.setAttribute("aria-label", `Delete answer for ${a.key}`)');
+
+    const missedSrc = script.slice(script.indexOf("function renderMissedChecklist("), script.indexOf("function readJobFilter("));
+    expect(missedSrc).toContain('jump.setAttribute("aria-label", `Jump to ${m.label || m.description}`)');
+
+    const cardSrc = script.slice(script.indexOf("function jobCard("), script.indexOf("function renderScraper("));
+    expect(cardSrc).toContain('copyBtn.setAttribute("aria-label", `Copy details for ${jobContext}`)');
+    expect(cardSrc).toContain('flashCopied(copyBtn, "Copied", `Copied details for ${jobContext}`)');
+    expect(cardSrc).toContain('trackBtn.setAttribute("aria-label", `Track ${jobContext}`)');
+    expect(cardSrc).toContain("openButton(document, j.url, (u, t, f) => window.open(u, t, f), jobContext)");
   });
 });

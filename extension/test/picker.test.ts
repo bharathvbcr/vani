@@ -727,7 +727,7 @@ describe("picker.html static checks", () => {
   test("separates dropzone hover from drag-over, disables transitions under reduced motion, and avoids window.confirm", () => {
     const pickerTs = readFileSync(join(import.meta.dir, "../src/picker.ts"), "utf8");
     expect(html).not.toMatch(/\.dropzone:hover,\s*\.dropzone\.drag-over/);
-    expect(html).toMatch(/\.dropzone:hover:not\(\.is-disabled\)\s*\{[^}]*border-color:\s*var\(--border-hover\)/);
+    expect(html).toMatch(/\.dropzone:hover:not\(\.is-disabled\)\s*\{[^}]*border-color:\s*var\(--border-control-hover\)/);
     expect(html).toMatch(/\.dropzone\.drag-over\s*\{[^}]*border-color:\s*var\(--accent\)[^}]*background:\s*var\(--ok-bg\)/);
     expect(html).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*\.dropzone,\s*button\s*\{[^}]*transition:\s*none;/);
     expect(pickerTs).not.toContain("window.confirm");
