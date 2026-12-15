@@ -458,12 +458,10 @@ async function main(): Promise<void> {
       }
     }
 
-    const livePortalFixtures: Record<string, string> = {
-      "jobs.lever.co": await readFile(join(root, "test/fixtures/lever-acme-2026-12.html"), "utf8"),
-      "jobs.ashbyhq.com": await readFile(join(root, "test/fixtures/ashby-acme-2026-12.html"), "utf8"),
-      "careers-acme.icims.com": await readFile(join(root, "test/fixtures/icims-acme-2026-12.html"), "utf8"),
-      "career4.successfactors.com": await readFile(join(root, "test/fixtures/successfactors-acme-2026-12.html"), "utf8"),
-    };
+    const livePortalFixtures: Record<string, string> = {};
+    for (const entry of manifest.fixtures) {
+      livePortalFixtures[entry.host.toLowerCase()] = await readFile(join(fixturesDir, entry.file), "utf8");
+    }
 
     const injectEvalScripts = (html: string): string => {
       const tags = `<script src="/__eval-widgets.js"></script><script src="/__eval-probe.js"></script>`;

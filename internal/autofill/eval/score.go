@@ -159,6 +159,9 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 				if lbl.HeldOut {
 					m.HeldOutFillable++
 				}
+				if lbl.ExpectedStage == stage {
+					m.StageFillable++
+				}
 			} else {
 				m.AbstainTotal++
 			}
@@ -205,6 +208,9 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 		if lbl.HeldOut {
 			m.HeldOutFillable++
 		}
+		if lbl.ExpectedStage == stage {
+			m.StageFillable++
+		}
 		if !isFilled {
 			if wantRank := stageRank(lbl.ExpectedStage); wantRank > 0 && stageRank(stage) >= wantRank {
 				m.StageRegressions++
@@ -227,6 +233,9 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 			m.Correct++
 			if lbl.HeldOut {
 				m.HeldOutCorrect++
+			}
+			if lbl.ExpectedStage == stage {
+				m.StageCorrect++
 			}
 		} else {
 			m.Wrong++
@@ -283,6 +292,9 @@ func finalizeRates(m *StageMetrics) {
 	if m.HeldOutFillable > 0 {
 		m.HeldOutRecall = round4(float64(m.HeldOutCorrect) / float64(m.HeldOutFillable))
 	}
+	if m.StageFillable > 0 {
+		m.StageRecall = round4(float64(m.StageCorrect) / float64(m.StageFillable))
+	}
 }
 
 func computeAttribution(det, emb, rew StageMetrics) StageAttribution {
@@ -315,6 +327,8 @@ func addMetrics(dst *StageMetrics, src StageMetrics) {
 	dst.PersonalLeaks += src.PersonalLeaks
 	dst.HeldOutFillable += src.HeldOutFillable
 	dst.HeldOutCorrect += src.HeldOutCorrect
+	dst.StageFillable += src.StageFillable
+	dst.StageCorrect += src.StageCorrect
 	dst.MissingFields += src.MissingFields
 	dst.StageRegressions += src.StageRegressions
 }
@@ -378,12 +392,40 @@ func EvaluateGate(sc Scorecard, cfg GateConfig) GateResult {
 			}
 		}
 		switch {
+		case cfg.MinPortalEmbeddingRecall <= 0:
+		case p.Embedding.Fillable == 0:
+			failures = append(failures, fmt.Sprintf("portal=%s stage=embedding has no fillable labelled field: min_portal_emb_recall=%.4f cannot be checked", p.Portal, cfg.MinPortalEmbeddingRecall))
+		case p.Embedding.Recall < cfg.MinPortalEmbeddingRecall:
+			failures = append(failures, fmt.Sprintf("portal=%s stage=embedding recall=%.4f < min_portal_emb_recall=%.4f", p.Portal, p.Embedding.Recall, cfg.MinPortalEmbeddingRecall))
+		}
+		switch {
+		case cfg.MinPortalEmbeddingRecall <= 0:
+		case p.Embedding.StageFillable == 0:
+			failures = append(failures, fmt.Sprintf("portal=%s stage=embedding has no stage-specific labelled field: min_portal_emb_recall=%.4f cannot be checked", p.Portal, cfg.MinPortalEmbeddingRecall))
+		case p.Embedding.StageRecall < cfg.MinPortalEmbeddingRecall:
+			failures = append(failures, fmt.Sprintf("portal=%s stage=embedding stage_recall=%.4f < min_portal_emb_recall=%.4f", p.Portal, p.Embedding.StageRecall, cfg.MinPortalEmbeddingRecall))
+		}
+		switch {
 		case cfg.MinPortalRecall <= 0:
 		case p.Rework.Fillable == 0:
 			// Nothing to measure is a check that could not run, not a pass.
 			failures = append(failures, fmt.Sprintf("portal=%s stage=rework has no fillable labelled field: min_portal_recall=%.4f cannot be checked", p.Portal, cfg.MinPortalRecall))
 		case p.Rework.Recall < cfg.MinPortalRecall:
 			failures = append(failures, fmt.Sprintf("portal=%s stage=rework recall=%.4f < min_portal_recall=%.4f", p.Portal, p.Rework.Recall, cfg.MinPortalRecall))
+		}
+		switch {
+		case cfg.MinPortalRecall <= 0:
+		case p.Rework.StageFillable == 0:
+			failures = append(failures, fmt.Sprintf("portal=%s stage=rework has no stage-specific labelled field: min_portal_recall=%.4f cannot be checked", p.Portal, cfg.MinPortalRecall))
+		case p.Rework.StageRecall < cfg.MinPortalRecall:
+			failures = append(failures, fmt.Sprintf("portal=%s stage=rework stage_recall=%.4f < min_portal_recall=%.4f", p.Portal, p.Rework.StageRecall, cfg.MinPortalRecall))
+		}
+		switch {
+		case cfg.MinPortalHeldOutRecall <= 0:
+		case p.Rework.HeldOutFillable == 0:
+			failures = append(failures, fmt.Sprintf("portal=%s stage=rework has no held-out labelled field: min_portal_held_out_recall=%.4f cannot be checked", p.Portal, cfg.MinPortalHeldOutRecall))
+		case p.Rework.HeldOutRecall < cfg.MinPortalHeldOutRecall:
+			failures = append(failures, fmt.Sprintf("portal=%s stage=rework held_out_recall=%.4f < min_portal_held_out_recall=%.4f", p.Portal, p.Rework.HeldOutRecall, cfg.MinPortalHeldOutRecall))
 		}
 		for _, d := range p.Diagnostics {
 			isBlocking := d.Kind == "abstain_filled" ||
