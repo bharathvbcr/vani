@@ -339,8 +339,9 @@ var (
 	modeCommaTail = regexp.MustCompile(`,\s*(remote|hybrid|on-?site)\s*$`)
 	// A requisition id has a letter prefix ("R-20431") or five or more digits; a
 	// bare four-digit number is usually a year ("Intern (Summer 2027)") and stays.
-	reqID   = regexp.MustCompile(`\b` + reqIDToken + `\b`)
-	reqTail = regexp.MustCompile(`(?:(?:\s*[-–—|,]\s*|\s+)` + reqIDToken + `\b|\s*(?:[-–—|,]\s*)?(?:\(\s*` + reqIDToken + `\s*\)|\[\s*` + reqIDToken + `\s*\]|\{\s*` + reqIDToken + `\s*\}))\s*$`)
+	reqID    = regexp.MustCompile(`\b` + reqIDToken + `\b`)
+	reqWhole = regexp.MustCompile(`^` + reqIDToken + `$`)
+	reqTail  = regexp.MustCompile(`(?:(?:\s*[-–—|,]\s*|\s+)` + reqIDToken + `\b|\s*(?:[-–—|,]\s*)?(?:\(\s*` + reqIDToken + `\s*\)|\[\s*` + reqIDToken + `\s*\]|\{\s*` + reqIDToken + `\s*\}))\s*$`)
 )
 
 func hasDigit(s string) bool {
@@ -354,16 +355,34 @@ func hasDigit(s string) bool {
 
 // stripTrailingReqID removes trailing requisition ids along with their leading
 // separator or enclosing brackets so end-anchored work-mode regexes still match.
+//
+// The separator form can take an id's own hyphen for a separator ("r-20431"
+// read as "r" + "-20431"), leaving the id's letter prefix behind as a title
+// word, so two titles that are only different ids would share the role title
+// "r". When the letters glued to the match's start complete a whole id (and
+// are not the end of a longer word), the cut widens to the whole id.
 func stripTrailingReqID(s string) string {
 	for hasDigit(s) {
-		next := reqTail.ReplaceAllString(s, "")
-		if next == s {
+		loc := reqTail.FindStringIndex(s)
+		if loc == nil {
 			return s
 		}
-		s = next
+		start := loc[0]
+		j := start
+		for j > 0 && start-j < 3 && isASCIILetter(s[j-1]) {
+			j--
+		}
+		if j < start && (j == 0 || !isASCIIAlnum(s[j-1])) && reqWhole.MatchString(strings.TrimSpace(s[j:loc[1]])) {
+			start = j
+		}
+		s = s[:start] + s[loc[1]:]
 	}
 	return s
 }
+
+func isASCIILetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+
+func isASCIIAlnum(c byte) bool { return isASCIILetter(c) || c >= '0' && c <= '9' }
 
 // looseCompany is a company name without punctuation and legal suffixes.
 func looseCompany(s string) string {
