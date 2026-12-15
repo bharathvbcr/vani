@@ -120,25 +120,25 @@ type NearDupOptions struct {
 	// Protected names postings that must never be demoted (the user's marks).
 	// A protected posting that would be a duplicate is annotated as a candidate.
 	Protected func(posting.Key) bool
-	// WorkedOn says whether a digested posting (copy) the owner has done
+	// WorkedOn says whether a browsable posting (copy) the owner has done
 	// something with beyond a mark (a resume or letter built for it, a
 	// would_apply label, a re-triage reading, ...) must stay rather than fold
 	// onto survivor, the posting it would be a Duplicate of: the owner's work
 	// on the copy may or may not already live on the survivor, and the caller
 	// decides. It is asked only about a would-be duplicate, and protects
-	// digested postings only (job-board and employer): one already shown may
-	// have been worked on, and is never demoted then. A posting not yet digested
-	// is protected by Protected alone. Nil protects nothing more; a caller that
-	// could not read what the owner worked on passes one that protects every
-	// posting.
+	// browsable postings (job-board and employer): one already shown may
+	// have been worked on, and is never demoted then. A posting not yet
+	// browsable is protected by Protected alone. Nil protects nothing more; a
+	// caller that could not read what the owner worked on passes one that
+	// protects every posting.
 	WorkedOn func(copy, survivor posting.Key) bool
 	// CanCarryOver, when set, is a read-only check reporting whether a
-	// WorkedOn Digested job-board copy holds only carryover-eligible work so
+	// WorkedOn browsable job-board copy holds only carryover-eligible work so
 	// wrong-way fold repair can reopen an employer posting folded under it.
 	// Unlike CarryOver, it never writes to disk; AnnotateNearDuplicates still
 	// calls WorkedOn and CarryOver fail-closed before demoting the copy.
 	CanCarryOver func(copy, survivor posting.Key) bool
-	// CarryOver, when set, is called for a digested job-board duplicate that
+	// CarryOver, when set, is called for a browsable job-board duplicate that
 	// WorkedOn protected (and Protected did not) to try carrying its work (such
 	// as a current re-triage reading) over to survivor so the copy can fold.
 	// Returning true folds the copy and counts it under
@@ -188,8 +188,8 @@ type NearDupReport struct {
 	// company and a title that the stage indexed: every one can be a survivor.
 	Records int
 	// Subjects are the Records the stage may demote or annotate: every
-	// posting not yet digested, every digested job-board posting
-	// (DigestedBoardSubjects of them), and every digested employer posting
+	// posting not yet browsable, every browsable job-board posting
+	// (DigestedBoardSubjects of them), and every browsable employer posting
 	// (DigestedEmployerSubjects of them, fold-only under strict rules).
 	Subjects, DigestedBoardSubjects, DigestedEmployerSubjects int
 	// Examined is how many Subjects were decided before the stage stopped.
@@ -199,15 +199,15 @@ type NearDupReport struct {
 	// Duplicates were marked Duplicate; Siblings and Candidates carry the
 	// annotation after the run (new or not).
 	Duplicates, Siblings, Candidates int
-	// DigestedBoardDuplicates is the part of Duplicates that were digested
+	// DigestedBoardDuplicates is the part of Duplicates that were browsable
 	// job-board postings; DigestedBoardCarriedOver is the part of those whose
 	// work (such as a current re-triage reading) was carried over to the
-	// survivor before folding; DigestedBoardKept counts the digested job-board
+	// survivor before folding; DigestedBoardKept counts the browsable job-board
 	// postings that would have been Duplicates but were kept because the owner
 	// had worked on them (Protected or WorkedOn); a same-company match is
 	// annotated as a candidate, a related-company one with nothing.
 	DigestedBoardDuplicates, DigestedBoardCarriedOver, DigestedBoardKept int
-	// DigestedBoardWaiting counts the digested job-board postings that match
+	// DigestedBoardWaiting counts the browsable job-board postings that match
 	// a posting not yet digested (a Duplicate's text, role and place) and no
 	// digested one: they are not demoted this run, because a survivor not yet
 	// shown could still be dropped by triage or an exclusion, which would hide
@@ -216,11 +216,11 @@ type NearDupReport struct {
 	// run, once the survivor is digested. A copy whose strict survivor is not
 	// yet digested waits for it even when a widened survivor is digested.
 	DigestedBoardWaiting int
-	// DigestedEmployerDuplicates is the part of Duplicates that were digested
+	// DigestedEmployerDuplicates is the part of Duplicates that were browsable
 	// employer postings (folded under strict rules only); DigestedEmployerKept
-	// counts digested employer postings kept because of Protected or WorkedOn;
-	// DigestedEmployerWaiting counts digested employer postings whose only
-	// strict match is not yet digested. Digested employer postings are
+	// counts browsable employer postings kept because of Protected or WorkedOn;
+	// DigestedEmployerWaiting counts browsable employer postings whose only
+	// strict match is not yet digested. Browsable employer postings are
 	// fold-only and carry no candidate or sibling annotations.
 	DigestedEmployerDuplicates, DigestedEmployerKept, DigestedEmployerWaiting int
 	// PlaceWidened is the part of Duplicates that a job board's copy of an

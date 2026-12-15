@@ -596,7 +596,7 @@ func (w *workedOn) probeFailed(store string) {
 }
 
 // note is one line naming the checks that could not run: a store not read
-// (every digested job-board posting was protected) or a posting whose stores
+// (every browsable posting was protected) or a posting whose stores
 // could not be asked (that posting was protected). Empty when every check
 // ran. Read it after the stage.
 func (w *workedOn) note() string {
@@ -604,7 +604,7 @@ func (w *workedOn) note() string {
 	defer w.mu.Unlock()
 	var parts []string
 	if len(w.unread) > 0 {
-		parts = append(parts, "owner's work unreadable, no digested job-board posting demoted: "+strings.Join(w.unread, "; "))
+		parts = append(parts, "owner's work unreadable, no browsable posting demoted: "+strings.Join(w.unread, "; "))
 	}
 	if len(w.probeFails) > 0 {
 		var fails []string

@@ -332,7 +332,7 @@ func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorP
 // urlClaim finds the unique live ATS-keyed record claiming p's identity links.
 // When multiple open ATS-keyed records share a link, it resolves to the unique
 // open tierEmployer claimant if every other open claimant on that link is an
-// unworked Digested tierJobBoard record waiting for handoff under policy. Two
+// unworked Browsable tierJobBoard record waiting for handoff under policy. Two
 // of p's links naming different records name none, and two records carrying
 // non-empty, disjoint requisition id sets never claim each other by URL.
 func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
@@ -362,20 +362,20 @@ func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posti
 			if empCount != 1 {
 				continue // no unique employer claimant: link is ambiguous
 			}
-			allUnworkedDigestedBoard := true
+			allUnworkedBrowsableBoard := true
 			for _, k := range open {
 				if k == emp {
 					continue
 				}
 				in := idx.info[k]
 				if tierOfPosting(k, in.sourceHost) != tierJobBoard ||
-					in.status != posting.Digested ||
+					!in.status.Browsable() ||
 					policy.jobBoardRetainsSurvivor(k, in.status, in.sourceHost, emp) {
-					allUnworkedDigestedBoard = false
+					allUnworkedBrowsableBoard = false
 					break
 				}
 			}
-			if !allUnworkedDigestedBoard {
+			if !allUnworkedBrowsableBoard {
 				continue
 			}
 			claim = emp

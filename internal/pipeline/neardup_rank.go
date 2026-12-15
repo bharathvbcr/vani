@@ -58,27 +58,29 @@ type subjKind int8
 const (
 	// notSubject is only ever a survivor: never demoted or annotated here.
 	notSubject subjKind = iota
-	// subjOpen is a posting not yet digested (not terminal).
+	// subjOpen is a posting not yet browsable (Discovered or Live).
 	subjOpen
-	// subjDigestedBoard is a digested job-board posting: shown already, but a
-	// copy of an employer's posting that arrived later (or was digested before
-	// its twin arrived) is folded so the stock already shown is cleaned.
+	// subjDigestedBoard is a browsable job-board posting (Triaged, Unsure,
+	// Scored, Explained, or Digested): shown already, so it waits for a Digested
+	// survivor, enforces owner-work protections, and records duplicate_from when
+	// folded.
 	subjDigestedBoard
-	// subjDigestedEmployer is a digested employer posting: shown already, judged
-	// last and fold-only under strict rules so duplicate employer reposts fold
-	// without annotating non-duplicates or starving open or job-board subjects.
+	// subjDigestedEmployer is a browsable employer posting (Triaged, Unsure,
+	// Scored, Explained, or Digested): shown already, judged last and fold-only
+	// under strict rules so duplicate employer reposts fold without annotating
+	// non-duplicates or starving open or job-board subjects.
 	subjDigestedEmployer
 )
 
 // subjectOf is the subject kind of an open posting with status st and tier.
 func subjectOf(st posting.Status, tier int8) subjKind {
 	switch {
+	case st.Browsable() && tier == tierJobBoard:
+		return subjDigestedBoard
+	case st.Browsable() && tier == tierEmployer:
+		return subjDigestedEmployer
 	case !st.Terminal():
 		return subjOpen
-	case st == posting.Digested && tier == tierJobBoard:
-		return subjDigestedBoard
-	case st == posting.Digested && tier == tierEmployer:
-		return subjDigestedEmployer
 	}
 	return notSubject
 }

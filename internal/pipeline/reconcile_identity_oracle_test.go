@@ -212,7 +212,7 @@ func oracleMarkURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting,
 	var demoted []posting.Key
 	for _, k := range cands {
 		r, ok := l.Get(k)
-		if !ok || r.Status.Terminal() {
+		if !ok || r.Status.Terminal() || r.Status.Browsable() {
 			continue
 		}
 		e := ledger.Event{
@@ -257,7 +257,7 @@ func oracleMarkCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Postin
 	var demoted []posting.Key
 	for _, c := range bruteCrossCandidates(p, fk, existing) {
 		r, ok := l.Get(c.Key)
-		if !ok || r.Status.Terminal() {
+		if !ok || r.Status.Terminal() || r.Status.Browsable() {
 			continue
 		}
 		e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: c.Key, Status: posting.Duplicate,

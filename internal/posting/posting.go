@@ -234,6 +234,16 @@ func (s Status) Terminal() bool {
 	return false
 }
 
+// Browsable reports whether a posting passed triage and is shown to the owner
+// (Jobs, daily digest, and shown-subject dedupe protections).
+func (s Status) Browsable() bool {
+	switch s {
+	case Triaged, Unsure, Scored, Explained, Digested:
+		return true
+	}
+	return false
+}
+
 // Valid reports whether s is one of the declared statuses.
 func (s Status) Valid() bool {
 	switch s {
