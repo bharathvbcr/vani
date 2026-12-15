@@ -12,6 +12,7 @@ import {
   clearLocal,
   logActivity,
   logFillReport,
+  noteFillReportDropped,
   loadBank,
   loadSnapshot,
   migrationNote,
@@ -82,14 +83,20 @@ function hostOfURL(u: string | undefined): string | null {
 
 /**
  * Report a validated fill report for hosts the browser named (never the page). Dropped silently, nothing sent, when the
- * owner turned Vani off for any of those hosts or the bank that says so cannot be read. The Mac app call is not awaited.
+ * owner turned Vani off for any of those hosts or the bank that says so cannot be read (which increments the persisted
+ * drop counter while still failing closed). The Mac app call is not awaited.
  */
-async function sendFillReport(report: FillReport, host: string, topHost: string): Promise<void> {
+async function sendFillReport(report: FillReport, host: string, topHost: string, bank?: Bank): Promise<void> {
   let held: Bank;
-  try {
-    held = await loadBank({ fresh: true }); // the owner's disabled list as it is now, as capture reads it
-  } catch {
-    return;
+  if (bank !== undefined) {
+    held = bank;
+  } else {
+    try {
+      held = await loadBank();
+    } catch {
+      await noteFillReportDropped(1);
+      return;
+    }
   }
   if ([host, topHost].some(h => hostDisabled(held, h))) return;
   const meta = validateFillReportMeta({ host, topHost, version: chrome.runtime.getManifest().version, build: BUILD, dropped: 0 });
@@ -938,6 +945,7 @@ async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["fail
       if (ids.length === pages.length) frameHosts = new Map(ids.map((id, i) => [id, hostOfURL(pages[i]) ?? ""]));
     } catch { /* fall back to the tab's URL */ }
     let tabHost: string | null | undefined;
+    const pending: Array<{ report: FillReport; host: string; topHost: string }> = [];
     for (const f of failed.slice(0, MAX_FRAME_REPORTS)) {
       if (tabHost === undefined) {
         try { tabHost = hostOfURL((await chrome.tabs.get(tabId)).url); } catch { tabHost = null; }
@@ -949,8 +957,17 @@ async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["fail
         scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0,
         rows: [{ reason: "frame_no_answer", kind: "", widget: "", cls: "standard", label: "", name: "", automationId: "", autocomplete: "", required: false, options: 0 }],
       });
-      if (report !== null) await sendFillReport(report, host, tabHost || host);
+      if (report !== null) pending.push({ report, host, topHost: tabHost || host });
     }
+    if (pending.length === 0) return;
+    let held: Bank;
+    try {
+      held = await loadBank();
+    } catch {
+      await noteFillReportDropped(pending.length);
+      return;
+    }
+    for (const p of pending) await sendFillReport(p.report, p.host, p.topHost, held);
   } catch { /* a report is never worth failing a fill */ }
 }
 

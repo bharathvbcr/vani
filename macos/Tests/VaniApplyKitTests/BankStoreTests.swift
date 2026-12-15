@@ -463,4 +463,39 @@ final class BankStoreTests: XCTestCase {
         let store = BankStore(directory: try tempDir(self))
         XCTAssertThrowsError(try store.restorePreImportBackup())
     }
+
+    func testActivityLogUsesActivityLockNotBankLockAndPreservesPermissionsAndRotation() throws {
+        let dir = try tempDir(self)
+        let cap = 1024
+        let store = BankStore(directory: dir, maxActivityBytes: cap, lockWait: 0.3)
+        _ = try store.read() // creates bank.lock
+
+        // Hold an exclusive flock on bank.lock: BankStore.log(_:) must not contend on it.
+        let bankLockFd = open(dir.appendingPathComponent("bank.lock").path, O_RDWR | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(bankLockFd, 0)
+        defer { close(bankLockFd) }
+        XCTAssertEqual(flock(bankLockFd, LOCK_EX), 0)
+        defer { flock(bankLockFd, LOCK_UN) }
+
+        let fm = FileManager.default
+        let rotated = dir.appendingPathComponent("activity.1.jsonl")
+        var writes = 0
+        while !fm.fileExists(atPath: rotated.path) && writes < 4 * cap / 40 {
+            try store.log(ActivityEntry(source: .chrome, event: .fill, host: "jobs.example", counts: ["filled": 3]))
+            writes += 1
+        }
+        XCTAssertTrue(fm.fileExists(atPath: rotated.path), "activity log rotated while bank.lock was held exclusively")
+        XCTAssertTrue(fm.fileExists(atPath: dir.appendingPathComponent("activity.lock").path), "dedicated activity.lock file created")
+
+        let actMode = try (fm.attributesOfItem(atPath: dir.appendingPathComponent("activity.jsonl").path)[.posixPermissions] as! NSNumber).intValue
+        let rotMode = try (fm.attributesOfItem(atPath: rotated.path)[.posixPermissions] as! NSNumber).intValue
+        let lockMode = try (fm.attributesOfItem(atPath: dir.appendingPathComponent("activity.lock").path)[.posixPermissions] as! NSNumber).intValue
+        XCTAssertEqual(actMode, 0o600)
+        XCTAssertEqual(rotMode, 0o600)
+        XCTAssertEqual(lockMode, 0o600)
+
+        // recentActivity and exportActivityData also read under activity.lock without waiting on bank.lock.
+        XCTAssertFalse(try store.recentActivity(limit: 10).isEmpty)
+        XCTAssertFalse(try store.exportActivityData().isEmpty)
+    }
 }

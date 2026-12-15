@@ -537,9 +537,10 @@ final class NativeLanesTests: XCTestCase {
 
     func testEachOpHasTheLaneItWaitsIn() {
         let table: [NativeLanes.Lane: [String]] = [
-            .store: ["ping", "get", "getChunk", "put", "patch", "log", "fillReport", "resumePut", "resumeGet", "resumeInfo",
+            .store: ["ping", "get", "getChunk", "put", "patch", "resumePut", "resumeGet", "resumeInfo",
                      "resumeDelete", "resumeRecent", "resumeUseRecent", "coverGet", "coverInfo", "resumeOpen", "resumeOpenData",
                      "coverOpen", "draft", "unknownOp", ""],
+            .telemetry: ["log", "fillReport"],
             .lookup: ["jobFind", "jobMark"],
             .jobs: ["jobStart", "jobResult"],
             .similar: ["similar"],
@@ -677,5 +678,68 @@ final class NativeLanesTests: XCTestCase {
             XCTAssertFalse((replies.first(id)?["error"] as? String ?? "").isEmpty)
         }
         XCTAssertEqual(onMain.most, 3, "every failed async open completed on replyQueue (.main)")
+    }
+
+    // MARK: async telemetry lane
+
+    func testTelemetryLaneRunsAsynchronouslyAndNeverBlocksStore() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let gate = DispatchSemaphore(value: 0)
+        let entered = DispatchSemaphore(value: 0)
+        let key = DispatchSpecificKey<Bool>()
+        let main = DispatchQueue(label: "test.telemetry.reply")
+        main.setSpecific(key: key, value: true)
+        let onMain = Overlap()
+
+        let l = NativeLanes(replyQueue: main) { request in
+            if let op = (request as? [String: Any])?["op"] as? String, op == "fillReport" || op == "log" {
+                entered.signal()
+                _ = gate.wait(timeout: .now() + 5)
+            }
+            return NativeProtocol.handle(request, store: store, source: .safari)
+        }
+
+        let replies = Replies()
+        let logReq = try wire(["op": "log", "entry": ["event": "fill", "host": "jobs.example"]])
+        let fillReportReq = try wire([
+            "op": "fillReport",
+            "report": [
+                "v": 1, "trigger": "fill", "exit": "done", "portal": "other",
+                "scan": ["fields": 1, "capped": false, "nodesCapped": false, "unread": 0] as [String: Any],
+                "filled": 1, "rowsDropped": 0, "rows": [] as [Any],
+            ] as [String: Any],
+            "meta": ["host": "jobs.example", "topHost": "jobs.example", "version": "1.0.0", "build": "", "dropped": 0] as [String: Any],
+        ])
+
+        // Submit telemetry ops, wait until the first is actively running on .telemetry, then verify .store answers inline.
+        l.submit(logReq) { r in
+            if DispatchQueue.getSpecific(key: key) == true { onMain.enter() }
+            replies.add(0, r)
+        }
+        l.submit(fillReportReq) { r in
+            if DispatchQueue.getSpecific(key: key) == true { onMain.enter() }
+            replies.add(1, r)
+        }
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(replies.count(0), 0, "telemetry op runs asynchronously on its own lane")
+
+        l.submit(["op": "get"]) { replies.add(2, $0) }
+        l.submit(try wire(["op": "put", "baseRev": 0, "bank": bankJSON([answerJSON("aa")])])) { replies.add(3, $0) }
+        l.submit(["op": "ping"]) { replies.add(4, $0) }
+
+        XCTAssertEqual(replies.count(2), 1, "get is answered inline while .telemetry is blocked")
+        XCTAssertEqual(replies.first(2)?["rev"] as? Int, 0)
+        XCTAssertEqual(replies.count(3), 1, "put is answered inline while .telemetry is blocked")
+        XCTAssertEqual(replies.first(3)?["rev"] as? Int, 1)
+        XCTAssertEqual(replies.first(4)?["ok"] as? Bool, true)
+        XCTAssertEqual(replies.count(0), 0)
+        XCTAssertEqual(replies.count(1), 0)
+
+        gate.signal()
+        gate.signal()
+        XCTAssertTrue(eventually { replies.count(0) == 1 && replies.count(1) == 1 })
+        XCTAssertEqual(replies.first(0)?["ok"] as? Bool, true)
+        XCTAssertEqual(replies.first(1)?["ok"] as? Bool, true)
+        XCTAssertEqual(onMain.most, 2, "telemetry replies are delivered on replyQueue")
     }
 }

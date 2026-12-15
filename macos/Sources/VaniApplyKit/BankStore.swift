@@ -98,6 +98,7 @@ public final class BankStore: @unchecked Sendable {
     var bankURL: URL { directory.appendingPathComponent("bank.json") }
     public var preImportBackupURL: URL { directory.appendingPathComponent("bank.pre-import.json") }
     var lockURL: URL { directory.appendingPathComponent("bank.lock") }
+    var activityLockURL: URL { directory.appendingPathComponent("activity.lock") }
     var activityURL: URL { directory.appendingPathComponent("activity.jsonl") }
 
     /// Activity log size at which it is rotated to activity.1.jsonl.
@@ -249,7 +250,7 @@ public final class BankStore: @unchecked Sendable {
     /// appended after the lock is released changes it and is read on the next refresh.
     @discardableResult
     public func clearActivity() throws -> ActivityStamp {
-        try withLock(exclusive: true) {
+        try withActivityLock(exclusive: true) {
             let fm = FileManager.default
             for url in [activityURL, directory.appendingPathComponent("activity.1.jsonl")] {
                 if fm.fileExists(atPath: url.path) {
@@ -262,7 +263,7 @@ public final class BankStore: @unchecked Sendable {
 
     /// Read the raw activity log (`activity.1.jsonl` followed by `activity.jsonl`) under shared lock.
     public func exportActivityData() throws -> Data {
-        try withLock(exclusive: false) {
+        try withActivityLock(exclusive: false) {
             // A log that exists but cannot be read is an error, never a shorter export presented as the whole log.
             var out = Data()
             let fm = FileManager.default
@@ -380,17 +381,17 @@ public final class BankStore: @unchecked Sendable {
         enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         var line = try enc.encode(entry)
         line.append(0x0A)
-        try withLock(exclusive: true) {
-            try ensureDirectory()
+        try withActivityLock(exclusive: true) {
             try appendRotating(line, to: activityURL, rotatedTo: directory.appendingPathComponent("activity.1.jsonl"),
                                maxBytes: maxActivityBytes)
         }
     }
 
     /// Append one line to url, first moving a file that the line would push past maxBytes to `old` (one
-    /// previous generation, replaced). The file is created and kept mode 0600 and fsynced. The caller holds
-    /// the lock for url and has made the directory.
-    private func appendRotating(_ line: Data, to url: URL, rotatedTo old: URL, maxBytes: Int) throws {
+    /// previous generation, replaced). The file is created and kept mode 0600. Rotation fsyncs the directory
+    /// with F_FULLFSYNC; normal telemetry appends skip per-line synchronize() so bursts do not stall on disk
+    /// flushes. The caller holds the lock for url and has made the directory.
+    private func appendRotating(_ line: Data, to url: URL, rotatedTo old: URL, maxBytes: Int, sync: Bool = false) throws {
         let fm = FileManager.default
         if let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue,
            size + line.count > maxBytes {
@@ -413,7 +414,9 @@ public final class BankStore: @unchecked Sendable {
         defer { try? h.close() }
         try h.seekToEnd()
         try h.write(contentsOf: line)
-        try? h.synchronize()
+        if sync {
+            try? h.synchronize()
+        }
     }
 
     /// Fill reports (FillReports.swift) are kept in fill-reports.jsonl beside the bank, one line each, rotated
@@ -445,7 +448,7 @@ public final class BankStore: @unchecked Sendable {
     /// A regular file over this store's cap is refused before it is read; a missing, dangling, or
     /// other non-regular file is skipped. An oversized file is never a partial log.
     public func recentActivity(limit: Int = 500) throws -> [ActivityEntry] {
-        try withLock(exclusive: false) {
+        try withActivityLock(exclusive: false) {
             let urls = [activityURL, directory.appendingPathComponent("activity.1.jsonl")]
             for url in urls {
                 if case .regular(let bytes) = PathProbe.leaf(url), bytes > Int64(maxActivityBytes) {
@@ -533,6 +536,11 @@ public final class BankStore: @unchecked Sendable {
     private func withLock<T>(exclusive: Bool, _ body: () throws -> T) throws -> T {
         try ensureDirectory()
         return try withFileLock(lockURL, exclusive: exclusive, wait: lockWait, what: "the answer bank", body)
+    }
+
+    private func withActivityLock<T>(exclusive: Bool, _ body: () throws -> T) throws -> T {
+        try ensureDirectory()
+        return try withFileLock(activityLockURL, exclusive: exclusive, wait: lockWait, what: "the activity log", body)
     }
 }
 

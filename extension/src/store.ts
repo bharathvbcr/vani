@@ -47,6 +47,8 @@ const VAULT_PREF_KEY = "vaniVaultPref";
  * that starts later must not restore the key from that leftover record. Cleared only by a new unlock. Holds no key.
  */
 const VAULT_REVOKED_KEY = "vaniVaultKeyRevoked";
+/** Count of undelivered fill reports (non-negative integer only, never report payloads or PII) kept in chrome.storage.session across worker restarts. */
+const FILL_REPORTS_DROPPED_KEY = "vaniFillReportsDropped";
 const CALL_TIMEOUT_MS = 5_000;
 /** Deadline for one chrome.storage.session operation: a call that never settles must not hang the ping that records the marker. */
 const SESSION_TIMEOUT_MS = 2_000;
@@ -175,6 +177,10 @@ function isRev(x: unknown): x is number {
   return typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
 }
 
+function parseDroppedCount(x: unknown): number {
+  return typeof x === "number" && Number.isSafeInteger(x) && x >= 0 ? Math.min(x, MAX_DROPPED) : 0;
+}
+
 /**
  * Mirrors Swift's NativeMessaging.chunkRanges: a chunk's JSON-string form must fit Chrome's 1 MiB
  * reply minus 4096 bytes of envelope, and a raw byte costs at most 6 once escaped, so every chunk
@@ -262,7 +268,7 @@ export interface StoreOptions {
 export function createStore(opts: StoreOptions = {}) {
   const transport = opts.transport ?? nativeTransport;
   const local = opts.local ?? chromeLocal;
-  const session = opts.session === undefined ? chromeSession() : opts.session ?? undefined;
+  const getSession = (): SessionArea | undefined => (opts.session === undefined ? chromeSession() : opts.session ?? undefined);
   const timeoutMs = opts.timeoutMs ?? CALL_TIMEOUT_MS;
   const sessionTimeoutMs = opts.sessionTimeoutMs ?? SESSION_TIMEOUT_MS;
   const ttl = opts.modeTtlMs ?? MODE_TTL_MS;
@@ -281,6 +287,8 @@ export function createStore(opts: StoreOptions = {}) {
   let pingPromise: Promise<boolean> | null = null;
   let homeUnstored = false; // the Mac app answered but HOME_KEY could not be written to either area: this worker still knows
   let fillReportsDropped = 0; // fill reports not delivered since the last one that was (a count, never a report)
+  let fillReportsDroppedHydrated = false;
+  let fillReportsDroppedHydratePromise: Promise<void> | null = null;
   let fillReportsUnsupported = false; // the Mac app answered "unknown op": stop for this worker's lifetime
   let migratePromise: Promise<void> | null = null;
   let vaultKeyMem: { key: CryptoKey; salt: Uint8Array<ArrayBuffer>; iterations: number } | null = null;
@@ -289,8 +297,47 @@ export function createStore(opts: StoreOptions = {}) {
 
   const serializeWrite = createLock();
 
+  async function hydrateDropped(): Promise<void> {
+    const session = getSession();
+    if (fillReportsDroppedHydrated || !session) {
+      fillReportsDroppedHydrated = true;
+      return;
+    }
+    if (fillReportsDroppedHydratePromise) return fillReportsDroppedHydratePromise;
+    fillReportsDroppedHydratePromise = (async () => {
+      try {
+        const raw = (await bounded(session.get(FILL_REPORTS_DROPPED_KEY), sessionTimeoutMs, "session storage timed out"))[FILL_REPORTS_DROPPED_KEY];
+        const stored = parseDroppedCount(raw);
+        fillReportsDropped = Math.min(fillReportsDropped + stored, MAX_DROPPED);
+      } catch {
+        // Session storage unavailable or timed out: continue with the in-memory count.
+      } finally {
+        fillReportsDroppedHydrated = true;
+        fillReportsDroppedHydratePromise = null;
+      }
+    })();
+    return fillReportsDroppedHydratePromise;
+  }
+
+  async function persistDropped(): Promise<void> {
+    const session = getSession();
+    if (!session) return;
+    try {
+      await bounded(session.set({ [FILL_REPORTS_DROPPED_KEY]: fillReportsDropped }), sessionTimeoutMs, "session storage timed out");
+    } catch {
+      // Best-effort: never throw or block callers when session storage is unavailable or times out.
+    }
+  }
+
+  async function dropFillReport(count = 1): Promise<void> {
+    await hydrateDropped();
+    fillReportsDropped = Math.min(fillReportsDropped + count, MAX_DROPPED);
+    await persistDropped();
+  }
+
   async function loadSessionVaultKey(): Promise<{ key: CryptoKey; salt: Uint8Array<ArrayBuffer>; iterations: number } | null> {
     if (vaultKeyMem) return vaultKeyMem;
+    const session = getSession();
     if (!session || keyRevoked) return null;
     const generation = lockGeneration;
     try {
@@ -318,6 +365,7 @@ export function createStore(opts: StoreOptions = {}) {
       // Fail closed: a later worker still refuses the session record and asks for the passphrase again.
       console.error(`Vani: could not clear the vault revocation marker: ${msgOf(e)}`);
     }
+    const session = getSession();
     if (!session) return;
     try {
       const keyB64 = await exportSessionKey(key);
@@ -333,6 +381,7 @@ export function createStore(opts: StoreOptions = {}) {
 
   /** Remove `key` from the session area (or overwrite it with null where the area has no remove). Throws on failure. */
   async function sessionClear(key: string): Promise<void> {
+    const session = getSession();
     if (!session) return;
     if (typeof session.remove === "function") {
       await bounded(session.remove(key), sessionTimeoutMs, "session storage timed out");
@@ -349,7 +398,7 @@ export function createStore(opts: StoreOptions = {}) {
   async function clearSessionVaultKey(): Promise<void> {
     lockGeneration++;
     vaultKeyMem = null;
-    if (!session) return;
+    if (!getSession()) return;
     try {
       await sessionClear(VAULT_SESSION_KEY);
     } catch (e) {
@@ -601,6 +650,7 @@ export function createStore(opts: StoreOptions = {}) {
     const put = async (area: Pick<LocalArea, "get" | "set">): Promise<void> => {
       if ((await area.get(HOME_KEY))[HOME_KEY] !== HOME_MAC) await area.set({ [HOME_KEY]: HOME_MAC });
     };
+    const session = getSession();
     const writes = [put(local), ...(session ? [bounded(put(session), sessionTimeoutMs, "session storage timed out")] : [])];
     let stored = false;
     for (const r of await Promise.allSettled(writes)) {
@@ -619,6 +669,7 @@ export function createStore(opts: StoreOptions = {}) {
   async function homeIsMacApp(): Promise<boolean> {
     if (homeUnstored) return true;
     if ((await local.get(HOME_KEY))[HOME_KEY] === HOME_MAC) return true;
+    const session = getSession();
     if (session && (await bounded(session.get(HOME_KEY), sessionTimeoutMs, "session storage timed out"))[HOME_KEY] === HOME_MAC) return true;
     if ((await local.get(HOME_RESET_KEY))[HOME_RESET_KEY] === true) return false;
     const merged = (await local.get(MERGED_KEY))[MERGED_KEY];
@@ -915,21 +966,41 @@ export function createStore(opts: StoreOptions = {}) {
     },
 
     /**
+     * Record fill reports that could not be sent (for example when the bank could not be read to check hostDisabled).
+     * Persists only the integer count in chrome.storage.session; never throws, never stores report payloads.
+     */
+    async noteFillReportDropped(count = 1): Promise<void> {
+      if (count <= 0) return;
+      await dropFillReport(count);
+    },
+
+    /**
      * Fire-and-forget fill report (fillreportwire.ts). Mac app only; never throws, never rejects. A report that cannot
      * be delivered (the Mac app is not reachable, it refused, or it is too old to know the op) is counted, never kept:
-     * page labels must not rest in a second place. The count rides on the next delivered report's meta.dropped and
-     * is taken off only after the Mac app accepted that report. After "unknown op" this worker stops trying.
+     * page labels must not rest in a second place. The count is persisted in chrome.storage.session across MV3 worker
+     * restarts, rides on the next delivered report's meta.dropped, and is decremented only after the Mac app returns
+     * { ok: true }. After "unknown op" this worker stops trying.
      */
     async logFillReport(report: FillReport, meta: Omit<FillReportMeta, "dropped">): Promise<void> {
-      const drop = (): void => { fillReportsDropped = Math.min(fillReportsDropped + 1, MAX_DROPPED); };
-      if (fillReportsUnsupported || now() >= nativeUntil) return drop();
+      await hydrateDropped();
+      if (fillReportsUnsupported || now() >= nativeUntil) {
+        await dropFillReport(1);
+        return;
+      }
       const dropped = fillReportsDropped;
       try {
-        await call({ op: "fillReport", report, meta: { ...meta, dropped } });
-        fillReportsDropped = Math.max(0, fillReportsDropped - dropped);
+        const r = await call({ op: "fillReport", report, meta: { ...meta, dropped } });
+        if (r.ok === true) {
+          if (dropped > 0) {
+            fillReportsDropped = Math.max(0, fillReportsDropped - dropped);
+            await persistDropped();
+          }
+        } else {
+          await dropFillReport(1);
+        }
       } catch (e) {
         if (e instanceof NativeError && /^unknown op\b/.test(e.message)) fillReportsUnsupported = true;
-        drop();
+        await dropFillReport(1);
       }
     },
 
@@ -1001,6 +1072,7 @@ export const resetEncryptedVault = store.resetEncryptedVault;
 export const migrationNote = store.migrationNote;
 export const logActivity = store.logActivity;
 export const logFillReport = store.logFillReport;
+export const noteFillReportDropped = store.noteFillReportDropped;
 export const patchAnswers = store.patchAnswers;
 export const clearLocal = store.clearLocal;
 export const resetHome = store.resetHome;

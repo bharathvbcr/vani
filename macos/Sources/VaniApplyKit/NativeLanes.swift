@@ -11,6 +11,9 @@ import Foundation
 //            on one serial queue, so they keep the order they arrived in (put, patch, get, an open
 //            beside a delete) and are answered before submit returns, on submit's thread, exactly as
 //            when the handler ran them inline.
+//   telemetry fire-and-forget activity logs (`log`) and fill reports (`fillReport`). Runs asynchronously
+//            on its own serial queue so telemetry appends and log rotations never stall interactive `.store`
+//            requests (`get`, `put`, `patch`).
 //   lookup   jobFind and jobMark. One lane, one at a time: each runs `vani jobs` (about 1.5 GB) in the
 //            agent, and this lane is what keeps page scans from starting several at once.
 //   jobs     jobStart and jobResult: a hop to the agent's job table, which answers at once.
@@ -31,7 +34,7 @@ import Foundation
 // Every request gets exactly one reply.
 public final class NativeLanes: @unchecked Sendable {
     public enum Lane: String, CaseIterable, Sendable {
-        case store, lookup, jobs, similar, ingest, contacts, contactsChoose
+        case store, telemetry, lookup, jobs, similar, ingest, contacts, contactsChoose
     }
 
     /// The lane of a request. Anything that is not an object with a known op (malformed, unknown, an op
@@ -39,6 +42,7 @@ public final class NativeLanes: @unchecked Sendable {
     public static func lane(for request: Any) -> Lane {
         guard let obj = request as? [String: Any], let op = obj["op"] as? String else { return .store }
         switch op {
+        case "log", "fillReport": return .telemetry
         case "jobFind", "jobMark": return .lookup
         case "jobStart", "jobResult": return .jobs
         case "similar": return .similar
@@ -52,6 +56,8 @@ public final class NativeLanes: @unchecked Sendable {
 
     /// Requests a lane holds, running plus waiting. A request past these is refused at once; one that
     /// waited past maxWaits is refused when its turn comes, so a cap only has to cover a burst.
+    ///   telemetry      64: matches the port queue bound (nativeport.ts maxQueued) so a 10-report burst and
+    ///                  concurrent activity logs queue without stalling `.store`.
     ///   lookup         4: a page and its frames each ask once (content.ts asks one at a time per frame), and
     ///                  a find is about 1 s; under load a hop takes up to 5 s and the 10 s wait refuses the rest.
     ///   jobs           16: the hop is milliseconds once the agent is up (10 s cold); a "busy" poll is asked
@@ -62,15 +68,15 @@ public final class NativeLanes: @unchecked Sendable {
     ///   contactsChoose 16: a Fill asks up to 8 choose calls; refuses only a runaway.
     ///   store          64: the extension's own bound on calls pending on one port (nativeport.ts maxQueued).
     public static let defaultLimits: [Lane: Int] = [
-        .store: 64, .lookup: 4, .jobs: 16, .similar: 2, .ingest: 2, .contacts: 16, .contactsChoose: 16,
+        .store: 64, .telemetry: 64, .lookup: 4, .jobs: 16, .similar: 2, .ingest: 2, .contacts: 16, .contactsChoose: 16,
     ]
 
     /// How long a request may wait in its lane before it starts: bounded by the extension's deadline
-    /// for each op (background.ts NATIVE_OP_BUDGET_MS: lookup 10 s, jobs 4 s queue wait + 10 s XPC < 15 s,
-    /// similar 10 s, ingest 40 s, contacts short 15 s, contacts choose 45 s). The store lane runs inline
-    /// and never waits in a queue of its own.
+    /// for each op (store.ts CALL_TIMEOUT_MS: telemetry 5 s; background.ts NATIVE_OP_BUDGET_MS: lookup 10 s,
+    /// jobs 4 s queue wait + 10 s XPC < 15 s, similar 10 s, ingest 40 s, contacts short 15 s, contacts choose 45 s).
+    /// The store lane runs inline and never waits in a queue of its own.
     public static let defaultMaxWaits: [Lane: TimeInterval] = [
-        .lookup: 10, .jobs: 4, .similar: 10, .ingest: 40, .contacts: 15, .contactsChoose: 45,
+        .telemetry: 5, .lookup: 10, .jobs: 4, .similar: 10, .ingest: 40, .contacts: 15, .contactsChoose: 45,
     ]
 
     private final class Queue: @unchecked Sendable {
