@@ -42,13 +42,21 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // above, content.js grew 6,113 B and background.js 6,112 B), dist-chrome and dist-safari identical: content.js 442,624 B
   // (432.3 KB), popup.js 184,389 B (180.1 KB), background.js 169,804 B (165.8 KB), crawler.js 160,873 B (157.1 KB),
   // total of the four 957,690 B (935.2 KB). Only content.js and the total were over, so only those two moved.
+  // Measured on integ13/d-ext (#591 submit outcome reports, #590 drop count kept across worker restarts), dist-chrome
+  // and dist-safari identical: content.js 446,217 B (435.8 KB), popup.js 184,486 B (180.2 KB), background.js 172,149 B
+  // (168.1 KB), crawler.js 160,873 B (157.1 KB), total of the four 963,725 B (941.1 KB). Only background.js was over
+  // (by 117 B), so only it moved.
+  // Measured on PR #610 (on-demand diagnostic capture, IndexedDB ring buffer, local bundle export) merged with main,
+  // dist-chrome and dist-safari identical: content.js 450,139 B (439.6 KB), popup.js 188,519 B (184.1 KB),
+  // background.js 174,057 B (170.0 KB), crawler.js 160,873 B (157.1 KB), total of the four 973,588 B (950.8 KB).
+  // Every per-bundle ceiling stayed within budget; only the combined total moved.
   // Each ceiling is the measurement plus ~8 KB, rounded up to a whole KB; the total is the measured total plus ~10 KB.
   "content.js": 441 * KB,
   "popup.js": 188 * KB,
-  "background.js": 168 * KB,
+  "background.js": 177 * KB,
   "crawler.js": 165 * KB,
 };
-const TOTAL_BUDGET_BYTES = 946 * KB;
+const TOTAL_BUDGET_BYTES = 961 * KB;
 
 /** Distinctive markers from src/store.ts and src/nativeport.ts (must stay in background.js only). */
 const STORE_NATIVE_MARKERS = [

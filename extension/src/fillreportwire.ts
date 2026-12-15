@@ -88,6 +88,9 @@ export const CLASSES = ["standard", "self_id", "secret"] as const;
 export const BANDS = ["high", "mid", "low"] as const;
 export const MEANING_STATES = ["none", "ran", "down", "timeout"] as const;
 export const VIAS: readonly MatchVia[] = ["signature", "autocomplete", "label", "intent", "fuzzy"];
+export const SUBMIT_OUTCOMES = ["confirmed", "blocked", "unconfirmed", "aborted", "error"] as const;
+export const SUBMIT_GATES = ["off", "audit", "controls", "readback", "cover", "unconfirmed", "pending"] as const;
+export const CONFIRM_VIAS = ["mutation", "poll", "url", "redirect", "none"] as const;
 
 export type Trigger = typeof TRIGGERS[number];
 export type Exit = typeof EXITS[number];
@@ -95,6 +98,18 @@ export type RowReason = typeof ROW_REASONS[number];
 export type Detail = typeof DETAILS[number];
 export type WidgetName = typeof WIDGETS[number];
 export type FieldClass = typeof CLASSES[number];
+export type SubmitOutcome = typeof SUBMIT_OUTCOMES[number];
+export type SubmitGateCode = typeof SUBMIT_GATES[number];
+export type ConfirmVia = typeof CONFIRM_VIAS[number];
+
+export interface SubmitReport {
+  outcome: SubmitOutcome;
+  gate?: SubmitGateCode;
+  controls?: number;
+  confirmVia?: ConfirmVia;
+  confirmMs?: number;
+  postClickMissed?: number;
+}
 
 export interface FillReportRow {
   reason: RowReason;
@@ -144,6 +159,7 @@ export interface FillReport {
   calls?: { contacts: number; choose: number; similar: number };
   slow?: { widget: WidgetName; kind: string; ms: number; reason: RowReason | "filled" }[];
   error?: { name: string; message: string; at: string[] };
+  submit?: SubmitReport;
 }
 
 /** What the background adds from the browser's sender and its own manifest; the page never names it. */
@@ -200,7 +216,7 @@ const onlyKeys = (o: Record<string, unknown>, allowed: readonly string[]): boole
 const rawString = (x: unknown): string | null => typeof x === "string" && x.length <= MAX_RAW_CHARS ? x : null;
 
 const ROW_KEYS = ["reason", "kind", "widget", "cls", "label", "name", "automationId", "autocomplete", "required", "options", "via", "band", "detail", "round", "ms"] as const;
-const REPORT_KEYS = ["v", "trigger", "exit", "portal", "scan", "filled", "rowsDropped", "rows", "meaning", "ms", "calls", "slow", "error"] as const;
+const REPORT_KEYS = ["v", "trigger", "exit", "portal", "scan", "filled", "rowsDropped", "rows", "meaning", "ms", "calls", "slow", "error", "submit"] as const;
 const KIND = /^[a-z-]{0,32}$/;
 const PORTAL = /^[a-z0-9_-]{1,32}$/;
 const FRAME = /^[A-Za-z0-9_.-]{1,80}:[0-9]{1,7}:[0-9]{1,7}$/;
@@ -286,6 +302,20 @@ function similarCall(x: unknown): SimilarCall | null {
   return typeof x.warm === "boolean" ? { via, wall, native, warm: x.warm } : null;
 }
 
+function submitBlock(x: unknown): SubmitReport | null {
+  if (!isRecord(x) || !onlyKeys(x, ["outcome", "gate", "controls", "confirmVia", "confirmMs", "postClickMissed"])) return null;
+  const outcome = oneOf(SUBMIT_OUTCOMES, x.outcome);
+  if (outcome === null) return null;
+  const out: Record<string, unknown> = { outcome };
+  for (const [k, s] of [["gate", SUBMIT_GATES], ["confirmVia", CONFIRM_VIAS]] as const) {
+    if (x[k] !== undefined) { const v = oneOf(s, x[k]); if (v === null) return null; out[k] = v; }
+  }
+  for (const [k, m] of [["controls", MAX_COUNT], ["confirmMs", MAX_MS], ["postClickMissed", MAX_COUNT]] as const) {
+    if (x[k] !== undefined) { const v = strictInt(x[k], m); if (v === null) return null; out[k] = v; }
+  }
+  return out as unknown as SubmitReport;
+}
+
 /**
  * The report as kept, or null when anything in it is not what a builder sends: an unknown key at any level, a value
  * outside its set or bounds, a string over MAX_RAW_CHARS, more than MAX_ROWS rows, a withheld label that is not
@@ -346,6 +376,7 @@ export function validateFillReport(raw: unknown): FillReport | null {
     const name = typeof e.name === "string" && ERROR_NAME.test(e.name) ? e.name : "Error";
     out.error = { name, message: cleanText(message, MAX_MESSAGE), at: (e.at as string[]).filter(a => FRAME.test(a)).slice(0, MAX_FRAMES) };
   }
+  if (raw.submit !== undefined) { const s = submitBlock(raw.submit); if (s === null) return null; out.submit = s; }
   return out;
 }
 

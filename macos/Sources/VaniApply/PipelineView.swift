@@ -270,6 +270,7 @@ private struct RunNowSheet: View {
                     }
                     .pickerStyle(.radioGroup)
                     .labelsHidden()
+                    .accessibilityLabel("Boards")
                     RunNote(text: allBoards ? RunSheetCopy.everyBoardDetail : RunSheetCopy.chosenBoardDetail)
                     if !allBoards { boardPicker }
                 }
@@ -442,6 +443,7 @@ private struct RunCount: View {
                 Stepper(label, value: $value, in: range, step: step)
                     .labelsHidden()
                     .fixedSize()
+                    .accessibilityLabel(label)
             }
             .fixedSize(horizontal: true, vertical: false)
         } label: {

@@ -9,19 +9,30 @@ import WebKit
 
 /// A fitted version's PDF, exactly what Chrome printed.
 struct ResumePDFView: NSViewRepresentable {
+    static let accessibilityLabelText = "Fitted resume PDF preview"
+    static let accessibilityRoleDescriptionText = "PDF document"
+
     let data: Data
     /// Changes when the document does, so the view is not rebuilt on every redraw.
     let token: String
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> PDFView {
+    @MainActor
+    static func makePDFView(data: Data) -> PDFView {
         let view = PDFView()
         view.autoScales = true
         view.displayMode = .singlePageContinuous
         view.displaysPageBreaks = true
         view.backgroundColor = .underPageBackgroundColor
+        view.setAccessibilityLabel(accessibilityLabelText)
+        view.setAccessibilityRoleDescription(accessibilityRoleDescriptionText)
         view.document = PDFDocument(data: data)
+        return view
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> PDFView {
+        let view = Self.makePDFView(data: data)
         context.coordinator.token = token
         return view
     }
@@ -41,21 +52,31 @@ struct ResumePDFView: NSViewRepresentable {
 /// file), no popups, and no navigation of its own: a link in the page goes nowhere. The page is text the
 /// editor already read and deleted from disk (ResumePreviewFile), so nothing here touches a file.
 struct ResumeHTMLView: NSViewRepresentable {
+    static let accessibilityLabelText = "Unfitted resume HTML preview"
+    static let accessibilityRoleDescriptionText = "HTML preview"
+
     let page: String
     /// Changes with each render, so the same page is not loaded twice and a new one always is.
     let id: Int
+    /// Called on the main actor when WebKit content-rule compilation fails (with a user-facing message)
+    /// or succeeds (with `nil`).
+    var onRuleCompilationFailure: (@MainActor (String?) -> Void)?
 
-    func makeCoordinator() -> ResumeHTMLGuard { ResumeHTMLGuard() }
+    func makeCoordinator() -> ResumeHTMLGuard {
+        ResumeHTMLGuard(onRuleCompilationFailure: onRuleCompilationFailure)
+    }
 
     func makeNSView(context: Context) -> WKWebView {
         let web = ResumeHTMLGuard.makeWebView()
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
+        context.coordinator.onRuleCompilationFailure = onRuleCompilationFailure
         context.coordinator.load(page, id: id, into: web)
         return web
     }
 
     func updateNSView(_ web: WKWebView, context: Context) {
+        context.coordinator.onRuleCompilationFailure = onRuleCompilationFailure
         context.coordinator.load(page, id: id, into: web)
     }
 }
@@ -64,6 +85,11 @@ struct ResumeHTMLView: NSViewRepresentable {
 /// the same view and check that it does nothing it was not asked to.
 @MainActor
 final class ResumeHTMLGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
+    typealias RuleCompiler = @MainActor (_ web: WKWebView) async -> Bool
+    typealias AccessibilityAnnouncer = @MainActor (_ message: String, _ element: Any?) -> Void
+
+    static let ruleCompilationFailureMessage = "Unfitted HTML preview is unavailable because WebKit could not compile its network-blocking rules."
+
     /// Every load that leaves the machine, as a WebKit content rule list.
     /// (WebKit's url-filter takes no alternation, so one rule per scheme family.)
     static let blockRules = """
@@ -81,11 +107,61 @@ final class ResumeHTMLGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
         let web = WKWebView(frame: .zero, configuration: config)
         web.allowsLinkPreview = false
         web.allowsBackForwardNavigationGestures = false
+        web.setAccessibilityLabel(ResumeHTMLView.accessibilityLabelText)
+        web.setAccessibilityRoleDescription(ResumeHTMLView.accessibilityRoleDescriptionText)
         return web
     }
 
+    static func defaultCompileRules(for web: WKWebView) async -> Bool {
+        do {
+            let list = try await WKContentRuleListStore.default().compileContentRuleList(
+                forIdentifier: "dev.vbcr.vani.resume-preview.no-network",
+                encodedContentRuleList: Self.blockRules
+            )
+            if let list { web.configuration.userContentController.add(list) }
+            return list != nil
+        } catch {
+            return false
+        }
+    }
+
+    static func defaultAnnounce(_ message: String, element: Any?) {
+        let target: Any
+        if let element {
+            target = element
+        } else if let app = NSApp {
+            target = app
+        } else {
+            return
+        }
+        NSAccessibility.post(
+            element: target,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: message,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ]
+        )
+    }
+
+    private let compileRules: RuleCompiler
+    private let announce: AccessibilityAnnouncer
+    var onRuleCompilationFailure: (@MainActor (String?) -> Void)?
+    private(set) var ruleCompilationError: String?
+
     private var loadedID: Int?
     private var rules: Task<Bool, Never>?
+
+    init(
+        compileRules: @escaping RuleCompiler = ResumeHTMLGuard.defaultCompileRules,
+        announce: @escaping AccessibilityAnnouncer = ResumeHTMLGuard.defaultAnnounce,
+        onRuleCompilationFailure: (@MainActor (String?) -> Void)? = nil
+    ) {
+        self.compileRules = compileRules
+        self.announce = announce
+        self.onRuleCompilationFailure = onRuleCompilationFailure
+        super.init()
+    }
 
     /// Install the block rule once, then load the page. With no rule there is no page: the view is left empty
     /// rather than load something that could reach the network.
@@ -94,22 +170,29 @@ final class ResumeHTMLGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
         loadedID = id
         let installed: Task<Bool, Never>
         if let rules { installed = rules } else {
+            let compiler = compileRules
             installed = Task { @MainActor in
-                do {
-                    let list = try await WKContentRuleListStore.default().compileContentRuleList(
-                        forIdentifier: "dev.vbcr.vani.resume-preview.no-network", encodedContentRuleList: Self.blockRules)
-                    if let list { web.configuration.userContentController.add(list) }
-                    return list != nil
-                } catch {
-                    return false
-                }
+                await compiler(web)
             }
             rules = installed
         }
         Task { @MainActor in
             let ok = await installed.value
+            if !ok, rules == installed {
+                rules = nil
+            }
             guard loadedID == id else { return }
-            if ok { web.loadHTMLString(page, baseURL: nil) } else { web.loadHTMLString("", baseURL: nil) }
+            if ok {
+                ruleCompilationError = nil
+                onRuleCompilationFailure?(nil)
+                web.loadHTMLString(page, baseURL: nil)
+            } else {
+                let message = Self.ruleCompilationFailureMessage
+                ruleCompilationError = message
+                web.loadHTMLString("", baseURL: nil)
+                onRuleCompilationFailure?(message)
+                announce(message, web.window ?? web)
+            }
         }
     }
 

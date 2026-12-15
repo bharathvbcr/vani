@@ -791,3 +791,115 @@ func TestSensitiveRowAttributesDefensivelyBlanked(t *testing.T) {
 		}
 	}
 }
+
+func TestSubmitStatsAggregationAndBackwardCompat(t *testing.T) {
+	// Older report without submit block must decode cleanly and leave h.Submit nil when alone.
+	legacy := variant(t, "2026-12-03T19:00:00Z", "b0", "legacy.example", func(_, rep map[string]any) {
+		rep["trigger"] = "submit"
+		rep["rows"] = []any{}
+	})
+	l0, err := Read([]string{writeLog(t, "legacy.jsonl", legacy)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h0 := onlyHost(t, Aggregate(l0, Options{Limit: 50}))
+	if h0.Submit != nil {
+		t.Fatalf("legacy host without submit blocks should have nil Submit, got %+v", h0.Submit)
+	}
+
+	// Host with mixed submit outcomes, gates, confirmVias, confirmMs, and postClickMissed.
+	mk := func(at string, sub map[string]any) string {
+		return variant(t, at, "b1", "sub.example", func(_, rep map[string]any) {
+			rep["trigger"] = "submit"
+			rep["rows"] = []any{}
+			rep["submit"] = sub
+		})
+	}
+	lines := []string{
+		mk("2026-12-03T20:00:01Z", map[string]any{"outcome": "confirmed", "controls": 1, "confirmVia": "mutation", "confirmMs": 200}),
+		mk("2026-12-03T20:00:02Z", map[string]any{"outcome": "confirmed", "controls": 1, "confirmVia": "redirect", "confirmMs": 1400}),
+		mk("2026-12-03T20:00:03Z", map[string]any{"outcome": "confirmed", "controls": 1, "confirmVia": "mutation", "confirmMs": 400}),
+		mk("2026-12-03T20:00:04Z", map[string]any{"outcome": "blocked", "gate": "audit"}),
+		mk("2026-12-03T20:00:05Z", map[string]any{"outcome": "blocked", "gate": "audit"}),
+		mk("2026-12-03T20:00:06Z", map[string]any{"outcome": "blocked", "gate": "controls", "controls": 2}),
+		mk("2026-12-03T20:00:07Z", map[string]any{"outcome": "unconfirmed", "controls": 1, "confirmVia": "none", "confirmMs": 10000, "postClickMissed": 3}),
+		mk("2026-12-03T20:00:08Z", map[string]any{"outcome": "aborted", "gate": "controls", "controls": 0}),
+	}
+	l, err := Read([]string{writeLog(t, "submit.jsonl", lines...)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := onlyHost(t, Aggregate(l, Options{Limit: 50}))
+	if h.Submit == nil {
+		t.Fatal("want non-nil Submit stats")
+	}
+	s := h.Submit
+	if s.Reports != 8 {
+		t.Errorf("Reports = %d, want 8", s.Reports)
+	}
+	if s.Outcomes["confirmed"] != 3 || s.Outcomes["blocked"] != 3 || s.Outcomes["unconfirmed"] != 1 || s.Outcomes["aborted"] != 1 {
+		t.Errorf("Outcomes = %+v", s.Outcomes)
+	}
+	if s.Gates["audit"] != 2 || s.Gates["controls"] != 2 {
+		t.Errorf("Gates = %+v", s.Gates)
+	}
+	if s.ConfirmVias["mutation"] != 2 || s.ConfirmVias["redirect"] != 1 || s.ConfirmVias["none"] != 1 {
+		t.Errorf("ConfirmVias = %+v", s.ConfirmVias)
+	}
+	// confirmMs sorted: [200, 400, 1400, 10000] -> percentile(0.5) index = int(0.5*(4-1)) = 1 -> 400; max = 10000.
+	if s.ConfirmMedianMs == nil || *s.ConfirmMedianMs != 400 || s.ConfirmMaxMs == nil || *s.ConfirmMaxMs != 10000 {
+		t.Errorf("ConfirmMs: median=%v max=%v", s.ConfirmMedianMs, s.ConfirmMaxMs)
+	}
+	if s.PostClickMissed != 3 {
+		t.Errorf("PostClickMissed = %d, want 3", s.PostClickMissed)
+	}
+}
+
+// TestSubmitReportThatDidNotExamineTheFormIsNotEvidenceOfAFix: a later build's
+// submit report with no rows says an earlier submit row is gone only when that
+// report looked at the form. A refusal before the audit (Submit off, a submit
+// already pending, no control) or a background report (no form read, scan
+// fields 0) leaves no rows by design; a submit that passed the audit and
+// clicked did look, and its silence still counts.
+func TestSubmitReportThatDidNotExamineTheFormIsNotEvidenceOfAFix(t *testing.T) {
+	asSubmit := func(_, rep map[string]any) { rep["trigger"] = "submit" }
+	old := variant(t, "2026-12-01T10:00:00Z", "20261201-aaaaaaaa", "h.example", asSubmit)
+	later := func(submit map[string]any, fields int) string {
+		return variant(t, "2026-12-03T10:00:00Z", "20261203-bbbbbbbb", "h.example", func(_, rep map[string]any) {
+			rep["trigger"], rep["rows"], rep["submit"] = "submit", []any{}, submit
+			rep["scan"].(map[string]any)["fields"] = fields
+		})
+	}
+	cases := []struct {
+		name  string
+		line  string
+		fixed bool
+	}{
+		{"submit off", later(map[string]any{"outcome": "blocked", "gate": "off"}, 0), false},
+		{"submit already pending, earlier scan", later(map[string]any{"outcome": "blocked", "gate": "pending"}, 7), false},
+		{"no submit control", later(map[string]any{"outcome": "aborted", "gate": "controls", "controls": 0}, 7), false},
+		{"background error", later(map[string]any{"outcome": "error"}, 0), false},
+		{"background redirect confirm", later(map[string]any{"outcome": "confirmed", "confirmVia": "redirect", "confirmMs": 40}, 0), false},
+		{"audited and confirmed", later(map[string]any{"outcome": "confirmed", "controls": 1, "confirmVia": "mutation", "confirmMs": 40}, 7), true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			l, err := Read([]string{writeLog(t, "a.jsonl", old, c.line)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if l.Skipped != 0 || len(l.Lines) != 2 {
+				t.Fatalf("fixture lines: read %d skipped %d", len(l.Lines), l.Skipped)
+			}
+			h := onlyHost(t, Aggregate(l, Options{Limit: 50}))
+			if len(h.Issues) == 0 {
+				t.Fatal("fixture has no submit rows")
+			}
+			for _, is := range h.Issues {
+				if is.PossiblyFixed != c.fixed {
+					t.Errorf("possibly fixed = %v, want %v: %+v", is.PossiblyFixed, c.fixed, is)
+				}
+			}
+		})
+	}
+}

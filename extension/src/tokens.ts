@@ -53,6 +53,7 @@ export const LIGHT_TOKENS: Readonly<Record<string, string>> = {
   "--s2": "8px",
   "--s3": "12px",
   "--s4": "16px",
+  "--target-min": "24px",
 };
 
 export const DARK_TOKENS: Readonly<Record<string, string>> = {

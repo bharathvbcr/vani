@@ -467,7 +467,10 @@ function createAnswerRow(a: Answer): AnswerRowElements {
   delBtn.className = "sm danger";
   delBtn.textContent = "Del";
 
-  act.append(copyBtn, editBtn, delBtn);
+  const actions = document.createElement("div");
+  actions.className = "answer-actions";
+  actions.append(copyBtn, editBtn, delBtn);
+  act.append(actions);
   tr.append(keyCell, valCell, countCell, act);
 
   const parts: AnswerRowElements = { tr, keyCell, valCell, countCell, copyBtn, editBtn, delBtn };
@@ -565,10 +568,6 @@ function render(): void {
   if (storageActions) storageActions.hidden = !browserOnly;
   const bytes = bankBytes(current);
   $("#size").textContent = `${Math.round(bytes / 1000)} KB`;
-  const quotaFill = $("#quota-fill");
-  if (quotaFill) {
-    quotaFill.style.display = "none";
-  }
 
   renderBasics();
   ($("#selfid") as HTMLInputElement).checked = current.settings.captureSelfId;
@@ -2889,10 +2888,14 @@ if (supportExportBundleBtn) {
       const latest = await latestDiagRecord();
       if (!latest?.trace) return setStatus("No diagnostic fill trace recorded yet. Run Fill on a form first.");
       let snapshot: RedactedDomSnapshot | undefined = latest.snapshot;
-      if (!snapshot && tabId !== undefined) {
+      if (!snapshot) {
         try {
-          await chrome.scripting?.executeScript?.({ target: { tabId, frameIds: [0] }, files: ["diag-capture.js"] });
-          snapshot = ((await chrome.tabs?.sendMessage?.(tabId, { type: "diagSnapshot" }, { frameId: 0 })) as { snapshot?: RedactedDomSnapshot } | undefined)?.snapshot;
+          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          const tabId = tab?.id;
+          if (tabId !== undefined) {
+            await chrome.scripting?.executeScript?.({ target: { tabId, frameIds: [0] }, files: ["diag-capture.js"] });
+            snapshot = ((await chrome.tabs?.sendMessage?.(tabId, { type: "diagSnapshot" }, { frameId: 0 })) as { snapshot?: RedactedDomSnapshot } | undefined)?.snapshot;
+          }
         } catch {}
       }
       const bank = current ?? (await bg<{ bank?: Bank }>({ type: "getBank" }).then(r => r?.bank ?? null, () => null));

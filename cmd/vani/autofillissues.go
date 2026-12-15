@@ -114,6 +114,21 @@ func printFillHost(w io.Writer, h fillissues.Host, timing bool) {
 	if h.ScanProblems > len(h.ScanSamples) {
 		p("      (%d more scan problems not listed)", h.ScanProblems-len(h.ScanSamples))
 	}
+	if s := h.Submit; s != nil {
+		p("    submit over %d reports: outcomes %s", s.Reports, issueCountsLine(s.Outcomes))
+		if len(s.Gates) > 0 {
+			p("      gates: %s", issueCountsLine(s.Gates))
+		}
+		if len(s.ConfirmVias) > 0 {
+			p("      confirm via: %s", issueCountsLine(s.ConfirmVias))
+		}
+		if s.ConfirmMedianMs != nil && s.ConfirmMaxMs != nil {
+			p("      confirm ms: median %d ms, max %d ms (n=%d)", *s.ConfirmMedianMs, *s.ConfirmMaxMs, s.ConfirmTimed)
+		}
+		if s.PostClickMissed > 0 {
+			p("      post-click missed: %d", s.PostClickMissed)
+		}
+	}
 	if timing {
 		if t := h.Timing; t != nil {
 			p("    fill timing over %d reports: median %d ms, p90 %d ms, max %d ms; median meaning %d ms, contacts %d ms, first write %d ms",

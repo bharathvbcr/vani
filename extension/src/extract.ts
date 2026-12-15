@@ -646,7 +646,6 @@ function base(el: HTMLElement, kind: FieldKind, label: string): FieldInfo {
   const i = el as HTMLInputElement;
   const max = maxLengthOf(el); // the live limit, read where fill reads it (guards.maxLengthOf)
   const tagName = el.localName || "";
-  const lbl0 = i.labels?.[0] ? withoutAnnouncement(ownText(i.labels[0])) : "";
   const lb = el.getAttribute("aria-labelledby");
   const db = el.getAttribute("aria-describedby");
   const out: FieldInfo = {
@@ -667,12 +666,14 @@ function base(el: HTMLElement, kind: FieldKind, label: string): FieldInfo {
   if (tagName === "input") out.inputType = (i.type || el.getAttribute("type") || "text").toLowerCase();
   const ariaRole = el.getAttribute("role");
   if (ariaRole) out.ariaRole = ariaRole;
-  const accessibleName = (lb ? labelByIds(lb, el, withoutAnnouncement) : "") || withoutAnnouncement(el.getAttribute("aria-label") ?? "") || lbl0;
-  if (accessibleName) out.accessibleName = accessibleName;
-  const visibleLabel = lbl0 || containerQuestion(el);
-  if (visibleLabel) out.visibleLabel = visibleLabel;
   const placeholder = clean(el.getAttribute("placeholder"));
   if (placeholder) out.placeholder = placeholder;
+  const ariaLabel = withoutAnnouncement(el.getAttribute("aria-label") ?? "");
+  const nonPlaceholderLabel = label && label !== placeholder ? label : "";
+  const accessibleName = (lb ? labelByIds(lb, el, withoutAnnouncement) : "") || ariaLabel || nonPlaceholderLabel;
+  if (accessibleName) out.accessibleName = accessibleName;
+  const visibleLabel = !ariaLabel && !lb ? nonPlaceholderLabel : "";
+  if (visibleLabel) out.visibleLabel = visibleLabel;
   const helpText = db ? byIds(db, el) : "";
   if (helpText) out.helpText = helpText;
   if (i.disabled === true || el.getAttribute("aria-disabled") === "true") out.disabled = true;

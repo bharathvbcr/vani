@@ -588,8 +588,15 @@ export interface ObserveSubmitConfirmationOptions {
   MutationObserver?: typeof MutationObserver;
 }
 
+export type ConfirmMethod = "mutation" | "poll" | "url" | "none";
+
+export interface SubmitConfirmationResult {
+  confirmed: boolean;
+  via: ConfirmMethod;
+}
+
 export interface SubmitConfirmationObserver {
-  wait(): Promise<boolean>;
+  wait(): Promise<SubmitConfirmationResult>;
   stop(): void;
 }
 
@@ -611,8 +618,9 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
   };
 
   let confirmed = false;
+  let resolvedVia: ConfirmMethod = "none";
   let stopped = false;
-  let settleWait: ((ok: boolean) => void) | undefined;
+  let settleWait: ((res: SubmitConfirmationResult) => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   const observers: MutationObserver[] = [];
@@ -669,20 +677,22 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
     cleanups.length = 0;
   };
 
-  const resolveConfirmed = (): void => {
+  const resolveConfirmed = (via: ConfirmMethod): void => {
     confirmed = true;
+    resolvedVia = via;
     stop();
-    settleWait?.(true);
+    settleWait?.({ confirmed: true, via });
   };
 
   const onRouteUpdate = (): void => {
     if (stopped) return;
-    if (checkUrl()) resolveConfirmed();
+    if (checkUrl()) resolveConfirmed("url");
   };
 
   const onPoll = (): void => {
     if (stopped) return;
-    if (checkUrl() || domConfirmed()) resolveConfirmed();
+    if (checkUrl()) { resolveConfirmed("url"); return; }
+    if (domConfirmed()) resolveConfirmed("poll");
   };
 
   const drainObservers = (): boolean => {
@@ -696,6 +706,14 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
       }
     }
     return false;
+  };
+
+  const immediateResult = (): SubmitConfirmationResult | null => {
+    if (confirmed) return { confirmed: true, via: resolvedVia };
+    if (checkUrl()) return { confirmed: true, via: "url" };
+    if (drainObservers()) return { confirmed: true, via: "mutation" };
+    if (domConfirmed()) return { confirmed: true, via: "poll" };
+    return null;
   };
 
   for (const doc of opts.docs) {
@@ -712,10 +730,12 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
         const obs = new MO((records?: MutationRecord[]) => {
           if (stopped) return;
           if (Array.isArray(records) && records.length > 0) {
-            if (confirmationFromMutations(records) && isNew(doc)) resolveConfirmed();
-          } else if (hasNewConfirmationInDom(doc) || checkUrl()) {
+            if (confirmationFromMutations(records) && isNew(doc)) resolveConfirmed("mutation");
+          } else if (hasNewConfirmationInDom(doc)) {
             // Compatibility fallback for fake MutationObserver harnesses that omit MutationRecord arrays.
-            resolveConfirmed();
+            resolveConfirmed("mutation");
+          } else if (checkUrl()) {
+            resolveConfirmed("url");
           }
         });
         obs.observe(root, {
@@ -747,22 +767,23 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
 
   return {
     stop,
-    wait(): Promise<boolean> {
-      if (confirmed || checkUrl() || drainObservers() || domConfirmed()) {
+    wait(): Promise<SubmitConfirmationResult> {
+      const hit = immediateResult();
+      if (hit) {
         stop();
-        return Promise.resolve(true);
+        return Promise.resolve(hit);
       }
       if (stopped || timeoutMs <= 0) {
         stop();
-        return Promise.resolve(false);
+        return Promise.resolve({ confirmed: false, via: "none" });
       }
-      return new Promise<boolean>(resolve => {
+      return new Promise<SubmitConfirmationResult>(resolve => {
         let settled = false;
-        const finish = (ok: boolean): void => {
+        const finish = (res: SubmitConfirmationResult): void => {
           if (settled) return;
           settled = true;
           stop();
-          resolve(ok);
+          resolve(res);
         };
         settleWait = finish;
 
@@ -771,8 +792,7 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
         }
 
         timer = setTimeout(() => {
-          const ok = confirmed || checkUrl() || drainObservers() || domConfirmed();
-          finish(ok);
+          finish(immediateResult() ?? { confirmed: false, via: "none" });
         }, timeoutMs);
       });
     },
@@ -800,7 +820,7 @@ export interface WaitConfirmationOptions {
  * or inspects rendered DOM text, same-origin child iframes, and confirmation URLs for a bounded
  * window on post-redirect checks when `startHref` is omitted.
  */
-export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promise<boolean> {
+export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promise<SubmitConfirmationResult> {
   if (opts.startHref !== undefined) {
     return observeSubmitConfirmation({
       docs: opts.roots ? collectSameOriginDocuments(opts.doc, opts.roots, opts.win) : [opts.doc],
@@ -817,25 +837,26 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
   const pollMs = opts.pollMs ?? SUBMIT_CONFIRM_POLL_MS;
   const getHref = opts.href ?? (() => opts.win?.location?.href ?? (typeof location !== "undefined" ? location.href : ""));
 
-  const check = (): boolean => {
+  const check = (domVia: "mutation" | "poll"): SubmitConfirmationResult | null => {
     const docs = collectSameOriginDocuments(opts.doc, opts.roots, opts.win);
     for (const d of docs) {
-      if (hasConfirmationInDom(d)) return true;
+      if (hasConfirmationInDom(d)) return { confirmed: true, via: domVia };
       if (d !== opts.doc) {
         try {
           const childHref = d.location?.href;
-          if (typeof childHref === "string" && looksConfirmedUrl(childHref)) return true;
+          if (typeof childHref === "string" && looksConfirmedUrl(childHref)) return { confirmed: true, via: "url" };
         } catch { /* ignore */ }
       }
     }
     const curHref = getHref();
-    return Boolean(curHref && looksConfirmedUrl(curHref));
+    return curHref && looksConfirmedUrl(curHref) ? { confirmed: true, via: "url" } : null;
   };
 
-  if (check()) return Promise.resolve(true);
-  if (timeoutMs <= 0) return Promise.resolve(false);
+  const initial = check("poll");
+  if (initial) return Promise.resolve(initial);
+  if (timeoutMs <= 0) return Promise.resolve({ confirmed: false, via: "none" });
 
-  return new Promise<boolean>(resolve => {
+  return new Promise<SubmitConfirmationResult>(resolve => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let pollTimer: ReturnType<typeof setInterval> | undefined;
@@ -843,7 +864,7 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
     const observers: MutationObserver[] = [];
     const cleanups: Array<() => void> = [];
 
-    const finish = (confirmed: boolean): void => {
+    const finish = (res: SubmitConfirmationResult): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -853,18 +874,19 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
         try { observer.disconnect(); } catch { /* ignore */ }
       }
       for (const fn of cleanups) fn();
-      resolve(confirmed);
+      resolve(res);
     };
 
-    const onUpdate = (): void => {
-      if (check()) finish(true);
+    const onUpdate = (domVia: "mutation" | "poll"): void => {
+      const hit = check(domVia);
+      if (hit) finish(hit);
     };
 
     const scheduleUpdate = (): void => {
       if (settled || coalesceTimer !== undefined) return;
       coalesceTimer = setTimeout(() => {
         coalesceTimer = undefined;
-        if (!settled) onUpdate();
+        if (!settled) onUpdate("mutation");
       }, MUTATION_COALESCE_MS);
     };
 
@@ -892,24 +914,25 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
       }
     }
 
+    const onRoute = (): void => onUpdate("poll");
     if (win?.addEventListener) {
       for (const ev of ["popstate", "hashchange"]) {
-        win.addEventListener(ev, onUpdate);
-        cleanups.push(() => win.removeEventListener?.(ev, onUpdate));
+        win.addEventListener(ev, onRoute);
+        cleanups.push(() => win.removeEventListener?.(ev, onRoute));
       }
       const nav = (win as unknown as { navigation?: EventTarget }).navigation;
       if (nav?.addEventListener) {
-        nav.addEventListener("navigate", onUpdate);
-        cleanups.push(() => nav.removeEventListener?.("navigate", onUpdate));
+        nav.addEventListener("navigate", onRoute);
+        cleanups.push(() => nav.removeEventListener?.("navigate", onRoute));
       }
     }
 
     if (pollMs > 0 && pollMs < timeoutMs) {
-      pollTimer = setInterval(onUpdate, pollMs);
+      pollTimer = setInterval(() => onUpdate("poll"), pollMs);
     }
 
     timer = setTimeout(() => {
-      finish(check());
+      finish(check("poll") ?? { confirmed: false, via: "none" });
     }, timeoutMs);
   });
 }

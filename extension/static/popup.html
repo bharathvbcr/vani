@@ -58,6 +58,7 @@
     --s2: 8px;
     --s3: 12px;
     --s4: 16px;
+    --target-min: 24px;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -416,7 +417,7 @@
   .q-chip { display: inline-block; margin-top: 3px; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: var(--surface-hover); color: var(--muted); }
   .q-chip.on { background: var(--ai-bg); color: var(--ai-text); }
   .q-chip.warn { background: var(--rev-bg); color: var(--rev-text); }
-  .link-btn { padding: 0; border: none; background: none; color: var(--accent-text); font-size: 11px; }
+  .link-btn { min-width: var(--target-min); min-height: var(--target-min); padding: 2px 4px; border: none; background: none; color: var(--accent-text); font-size: 11px; }
   .link-btn:hover:not(:disabled) { background: none; text-decoration: underline; }
 
   /* Fill action: one prominent button, two quiet tools beside it */
@@ -448,12 +449,13 @@
   .fill-options summary {
     cursor: pointer;
     width: max-content;
-    padding: 2px 0;
+    min-height: var(--target-min);
+    padding: 3px 0;
     user-select: none;
   }
   .fill-options summary:hover { color: var(--text); }
   .fill-options-body { display: flex; flex-direction: column; gap: var(--s1); padding: var(--s2) 0 var(--s1); }
-  .check-row { display: flex; align-items: center; gap: var(--s2); color: var(--text); cursor: pointer; }
+  .check-row { display: flex; align-items: center; gap: var(--s2); min-height: var(--target-min); color: var(--text); cursor: pointer; }
   .check-row input { margin: 0; }
 
   /* Status line: tone is set by popup.ts (info, ok, warn, error); the raw detail lives in the title */
@@ -811,6 +813,9 @@
     flex-wrap: wrap;
   }
   .native-host-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--target-min);
     font-size: 11px;
     font-weight: 600;
     color: var(--accent-text);
@@ -1066,15 +1071,21 @@
   tr:hover td {
     background: var(--surface-hover);
   }
-  td:nth-child(1) { font-weight: 600; width: 32%; }
+  td:nth-child(1) { font-weight: 600; width: 28%; }
   td:nth-child(2) { color: var(--text); }
-  td:nth-child(3) { white-space: nowrap; font-size: 11px; color: var(--muted); width: 14%; text-align: center; }
-  td:nth-child(4) { white-space: nowrap; width: 18%; text-align: right; }
+  td:nth-child(3) { white-space: nowrap; font-size: 11px; color: var(--muted); width: 12%; text-align: center; }
+  td:nth-child(4) { white-space: nowrap; width: 32%; text-align: right; }
   td.review { border-left: 3px solid var(--rev); }
   .answer-val {
     display: flex;
     align-items: center;
     gap: 6px;
+  }
+  .answer-actions {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--s1);
   }
 
   /* Empty State */
@@ -1129,7 +1140,8 @@
   .jobsite-disclosure summary {
     cursor: pointer;
     width: max-content;
-    padding: 2px 0;
+    min-height: var(--target-min);
+    padding: 3px 0;
     user-select: none;
   }
   .jobsite-disclosure summary:hover { color: var(--text); }
@@ -1230,22 +1242,36 @@
     color: var(--muted);
   }
 
-  /* Quota Bar */
+  /* Storage Usage */
   .quota-container {
     margin-top: 10px;
   }
-  .quota-bar-track {
-    height: 6px;
-    background: var(--surface-active);
-    border-radius: 3px;
-    overflow: hidden;
-    margin: 4px 0 6px;
+  #vault-passphrase {
+    width: 100%;
+    padding: 6px 8px;
+    font: inherit;
+    font-size: 12px;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    transition: border-color 0.15s ease;
   }
-  .quota-bar-fill {
-    height: 100%;
-    background: var(--ok);
-    width: 0%;
-    transition: width 0.3s ease;
+  #vault-passphrase:focus {
+    border-color: var(--accent-text);
+    box-shadow: 0 0 0 2px var(--ok-bg);
+  }
+  .policy-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: var(--target-min);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--accent-text);
+    text-decoration: underline;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   /* Interactive Modal Dialogs */
@@ -1291,6 +1317,18 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+  }
+  .modal-close {
+    min-width: var(--target-min);
+    min-height: var(--target-min);
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+  }
+  .modal-close:hover:not(:disabled) {
+    color: var(--text);
+    background: var(--surface-hover);
   }
   .modal-field {
     margin-bottom: 12px;
@@ -1363,6 +1401,8 @@
     flex: none;
   }
   .inline-error-dismiss {
+    min-width: var(--target-min);
+    min-height: var(--target-min);
     border: none;
     background: transparent;
     color: var(--danger-text);
@@ -1438,6 +1478,7 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
+    min-height: var(--target-min);
     font-size: 12px;
     font-weight: 500;
     color: var(--accent-text);
@@ -1967,9 +2008,6 @@
           <span class="muted">Storage Usage</span>
           <span id="size" class="muted"></span>
         </div>
-        <div class="quota-bar-track">
-          <div id="quota-fill" class="quota-bar-fill"></div>
-        </div>
       </div>
     </div>
 
@@ -1991,7 +2029,7 @@
       </div>
       <div id="vault-passphrase-row" hidden style="margin-bottom: 8px;">
         <label for="vault-passphrase" class="setting-title" style="display: block; margin-bottom: 4px;">Vault passphrase</label>
-        <input type="password" id="vault-passphrase" autocomplete="off" placeholder="At least 8 characters" style="width: 100%; box-sizing: border-box;">
+        <input type="password" id="vault-passphrase" autocomplete="off" placeholder="At least 8 characters">
       </div>
       <div id="vault-actions" class="row" style="flex-wrap: wrap; gap: 6px;">
         <button type="button" id="vault-enable" class="sm" hidden>Encrypt answers</button>
@@ -2012,7 +2050,7 @@
           <div class="setting-title">Privacy Policy</div>
           <div class="setting-desc">Answers stay on your device (browser storage, optionally encrypted, or the Vani Apply app's <code>bank.json</code>). Optional AI features run only when you ask. Disclosure version <code>2026-12-14.1</code>.</div>
         </div>
-        <a id="privacy-policy-link" href="https://github.com/bharathvbcr/vani/blob/main/PRIVACY.md" target="_blank" rel="noopener noreferrer" class="sm" style="white-space: nowrap; text-decoration: none;">Privacy Policy <span aria-hidden="true">↗</span></a>
+        <a id="privacy-policy-link" class="policy-link" href="https://github.com/bharathvbcr/vani/blob/main/PRIVACY.md" target="_blank" rel="noopener noreferrer">Privacy Policy <span aria-hidden="true">↗</span></a>
       </div>
     </div>
 
@@ -2074,7 +2112,7 @@
     <div class="modal-card">
       <div class="modal-title">
         <span id="modal-edit-title">Edit Answer</span>
-        <button id="modal-edit-close" type="button" class="sm" aria-label="Close Edit Answer dialog" style="border:none; background:transparent;">✕</button>
+        <button id="modal-edit-close" type="button" class="modal-close" aria-label="Close Edit Answer dialog">✕</button>
       </div>
       <div id="modal-edit-error" class="inline-error" role="alert" hidden></div>
       <div class="modal-field">
@@ -2103,7 +2141,7 @@
     <div class="modal-card">
       <div class="modal-title">
         <span id="modal-add-title">Add Saved Answer</span>
-        <button id="modal-add-close" type="button" class="sm" aria-label="Close Add Saved Answer dialog" style="border:none; background:transparent;">✕</button>
+        <button id="modal-add-close" type="button" class="modal-close" aria-label="Close Add Saved Answer dialog">✕</button>
       </div>
       <div id="modal-add-error" class="inline-error" role="alert" hidden></div>
       <div class="modal-field">
@@ -2132,7 +2170,7 @@
     <div class="modal-card">
       <div class="modal-title">
         <span id="modal-confirm-title">Confirm Action</span>
-        <button type="button" id="modal-confirm-close" class="sm" aria-label="Close" style="border:none; background:transparent;">✕</button>
+        <button type="button" id="modal-confirm-close" class="modal-close" aria-label="Close">✕</button>
       </div>
       <div id="modal-confirm-body" class="modal-confirm-body"></div>
       <div class="modal-actions">

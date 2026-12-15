@@ -226,7 +226,9 @@ describe("in-popup confirmation modal (#modal-confirm)", () => {
     const row = tbody.kids[0];
     expect(row).toBeDefined();
     const actionsTd = row.kids[3];
-    const delBtn = actionsTd.kids[2];
+    const actionsWrap = actionsTd.kids[0];
+    expect(actionsWrap.className).toBe("answer-actions");
+    const delBtn = actionsWrap.kids[2];
     expect(delBtn.textContent).toBe("Del");
 
     // Clicking Del opens #modal-confirm without calling window.confirm().
@@ -263,8 +265,8 @@ describe("in-popup confirmation modal (#modal-confirm)", () => {
     const a2: Answer = { ...makeAnswer("country", "USA"), updatedAt: "2026-05-01T00:00:00Z" };
     const env = await bootPopup(bankWith([a1, a2]));
     const tbody = env.el("#answers");
-    const firstDel = tbody.kids[0].kids[3].kids[2];
-    const secondDel = tbody.kids[1].kids[3].kids[2];
+    const firstDel = tbody.kids[0].kids[3].kids[0].kids[2];
+    const secondDel = tbody.kids[1].kids[3].kids[0].kids[2];
 
     // Escape cancel returns focus to the triggering Del button.
     firstDel.focus();

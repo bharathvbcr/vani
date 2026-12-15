@@ -165,9 +165,7 @@ export type ExtensionToBackground =
   | { type: "vaultLock" }
   | { type: "vaultDisable"; passphrase: string }
   | { type: "vaultKeepOsDisk" }
-  | { type: "vaultReset" }
-  /** Export the latest local diagnostic trace + redacted snapshot for privacy-verified download (popup only). */
-  | { type: "diagExport"; tabId?: number };
+  | { type: "vaultReset" };
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
