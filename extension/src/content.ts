@@ -21,7 +21,7 @@ import type { FillReport, FillReportRow, Trigger } from "./fillreportwire";
 import { type Coverage, type PageQuestion, bucketOf, coverageLine, coverageOf, noteLines } from "./coverage";
 import { type FlushResult, MIN_FORM_FIELDS, type Tracker, createTracker, flushNotice } from "./tracker";
 import {
-  UNDRAFTED_NOTE, type DraftOffer, askableChoice, choiceMatch, currentText, draftEnabled, draftOffer, newTally, pickOrdinal, postingTooShort, splitUnknown, suggest,
+  UNDRAFTED_NOTE, type DraftOffer, askableChoice, choiceMatch, currentText, draftEnabled, rawText, draftOffer, newTally, pickOrdinal, postingTooShort, splitUnknown, suggest,
   suggestMessage, tallyChoice, tallyInsert,
 } from "./suggest";
 import { isReadableJob, navigationHref, postingHeaderKey, postingKey, readJobInfo } from "./jobinfo";
@@ -43,13 +43,15 @@ import { CRAWLER_LOAD_FAILED, type CrawlerBridge, type CrawlerUiHost, crawlerBoo
 import { detectPortal, type PortalInfo } from "./portal";
 import { evaluateRelevance, targetProfileFromBank, type RelevanceResult } from "./relevance";
 import { type FindRow, applyVaniRow, scorePillText, scoreTone, withRowError } from "./jobrow";
+import { renderSourceAttributionElement, sourceNoteOf } from "./attribution";
 import { noticeOf } from "./formnote";
 import { createRepeatNote } from "./repeatapply";
 import { type ModalController, createModalController } from "./modal";
 import {
   computeTipPosition, fillShortcutLabel,
-  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
+  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, badgeClass, clip, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, setHidden, tooltip,
 } from "./pageui";
+import { activeIn, hasFocusWithin, patchAttr, patchText, reconcileKeyedChildren, setButtonHandler, stableElementKey } from "./reconcile";
 import { auditForm, jumpToField, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
@@ -881,15 +883,18 @@ function ensurePanel(reopen = false): void {
     onUndo: () => { void undoLastFill(); },
     onMinimize: m => { savedMin = m; syncExtras(); },
     onClose: () => dismissPanel(),
-    board: {
-      onScrape: () => {
-        void ensureCrawler().then(c => {
-          if (!c) { toast(CRAWLER_LOAD_FAILED); return; }
-          c.openScrapedDrawer(crawlerHost());
-        });
+    // The store build has no crawler.js: no board card (Scrape, Stop) at all.
+    ...((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) ? {} : {
+      board: {
+        onScrape: () => {
+          void ensureCrawler().then(c => {
+            if (!c) { toast(CRAWLER_LOAD_FAILED); return; }
+            c.openScrapedDrawer(crawlerHost());
+          });
+        },
+        onStop: () => { getCrawlerBridge()?.stopCrawl(); toast("Stopping..."); },
       },
-      onStop: () => { getCrawlerBridge()?.stopCrawl(); toast("Stopping..."); },
-    },
+    }),
   });
   panelH = h;
   h.review.title = reviewTitle("");
@@ -942,20 +947,113 @@ function noticeCard(text: string, buttons: readonly NoticeButton[] = []): HTMLEl
   return pageNoticeCard(document, text, buttons);
 }
 
+/** Move focus to the first visible, enabled control in the panel when a focused row or card disappears. */
+function restorePanelFocus(...preferred: Array<HTMLElement | null | undefined>): void {
+  const collapsed = !!panelH?.el?.hasAttribute("data-min")
+    || !!panelH?.el?.closest?.(".stack")?.hasAttribute("data-yield");
+  const candidates = [...preferred, panelH?.fill, panelH?.minimize, panelH?.close];
+  for (const el of candidates) {
+    if (!el || !el.isConnected || (el as HTMLButtonElement).disabled) continue;
+    if (typeof el.closest === "function" && el.closest("[hidden]")) continue;
+    if (collapsed && (extraEl?.contains(el) || (typeof el.closest === "function" && !!el.closest(".body")))) continue;
+    if (typeof el.focus === "function") {
+      el.focus({ preventScroll: true });
+      const active = activeIn(el);
+      if (active === el || active === null) return;
+    }
+  }
+}
+
+function ensureChild<E extends HTMLElement>(
+  parent: HTMLElement,
+  selector: string,
+  create: () => E,
+): E {
+  const existing = parent.querySelector<E>(selector);
+  if (existing) return existing;
+  const created = create();
+  parent.append(created);
+  return created;
+}
+
+function patchCardSummary(card: HTMLDetailsElement, title: string, pillText: string, tone: BadgeTone): HTMLElement {
+  const sum = ensureChild(card, ":scope > summary", () => {
+    const s = titleRow(title);
+    s.append(badge(document, pillText, tone));
+    return s;
+  });
+  const t = sum.firstElementChild as HTMLElement | null;
+  if (t) patchText(t, title);
+  const b = sum.lastElementChild as HTMLElement | null;
+  if (b && b !== t) {
+    patchAttr(b, "class", badgeClass(tone));
+    patchText(b, pillText);
+  }
+  return sum;
+}
+
 /** The missed required fields: a collapsible list whose rows jump to the field, and a line saying how many more there are. */
 function renderMissed(audit: FormAuditReport): void {
   if (!missedBox) return;
-  const wasOpen = missedBox.firstElementChild?.hasAttribute("open") === true;
-  const items = audit.missed.map(m => ({
-    text: m.description,
+  const card = ensureChild(missedBox, ":scope > details.card", () => details());
+  const sum = patchCardSummary(card, "Missed required fields", String(audit.missedCount), "rev");
+  const ul = ensureChild(card, ":scope > ul", () => document.createElement("ul"));
+
+  type MissedRow = { key: string; text: string; more?: boolean; onSelect?: () => void };
+  const rows: MissedRow[] = audit.missed.slice(0, 10).map(m => ({
+    key: stableElementKey(lastRefs[m.refIndex]?.els[0], m.label || m.description),
+    // Page text, unbounded: clipped to MAX_TEXT as pageui's builders (the section this replaced) clip it.
+    text: clip(m.description),
     onSelect: () => {
       const ref = lastRefs[m.refIndex];
       if (ref) { jumpToField(ref); toast("Jumped to \"" + preview(m.label) + "\""); }
     },
   }));
-  const el = section(document, "Missed required fields", audit.missedCount, items, 10);
-  if (wasOpen) el.setAttribute("open", "");
-  missedBox.replaceChildren(el);
+  if (audit.missedCount > 10) rows.push({ key: "__more__", text: `+${audit.missedCount - 10} more`, more: true });
+
+  const res = reconcileKeyedChildren(ul, rows, {
+    keyOf: r => r.key,
+    create: r => {
+      const li = document.createElement("li");
+      if (r.more) {
+        li.className = "more";
+        li.textContent = r.text;
+      } else {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "link-btn";
+        b.textContent = r.text;
+        if (r.onSelect) setButtonHandler(b, r.onSelect);
+        li.append(b);
+      }
+      return li;
+    },
+    update: (li, r) => {
+      if (r.more) {
+        patchAttr(li, "class", "more");
+        patchText(li, r.text);
+        return;
+      }
+      patchAttr(li, "class", null);
+      let b = li.firstElementChild as HTMLButtonElement | null;
+      if (!b || b.localName !== "button") {
+        b = document.createElement("button");
+        b.type = "button";
+        b.className = "link-btn";
+        li.replaceChildren(b);
+      }
+      patchText(b, r.text);
+      if (r.onSelect) setButtonHandler(b, r.onSelect);
+    },
+  });
+  if (res.lostFocus) restorePanelFocus(ul.querySelector<HTMLElement>("button:not(:disabled)"), sum);
+}
+
+function clearMissed(): void {
+  if (!missedBox || missedBox.childElementCount === 0) return;
+  const hadFocus = hasFocusWithin(missedBox);
+  missedBox.replaceChildren();
+  if (hadFocus) restorePanelFocus(panelH?.fill, panelH?.minimize);
 }
 
 let crawlerBoot: Promise<CrawlerBridge | null> | null = null;
@@ -984,6 +1082,7 @@ function crawlerHost(): CrawlerUiHost {
 
 /** Inject crawler.js on demand into this frame via the background's scripting permission. */
 async function ensureCrawler(opts?: { auto?: boolean }): Promise<CrawlerBridge | null> {
+  if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) return null; // no crawler.js ships in the store build; never ask the background to inject it
   const existing = getCrawlerBridge();
   if (existing) {
     existing.attachUi(crawlerHost());
@@ -1822,269 +1921,444 @@ function beginDraft(label: string, ordinal?: number): { ok: true } | { ok: false
   return { ok: true };
 }
 
+/** Bind two-step replace confirmation on a reused button to the exact field element, live value, and replacement text. */
+interface PendingReplace { el: Element | null; fieldVal: string; replacement: string }
+const pendingReplace = new WeakMap<HTMLButtonElement, PendingReplace>();
+
+function sameReplace(btnEl: HTMLButtonElement, el: Element | null, fieldVal: string, replacement: string): boolean {
+  const cur = pendingReplace.get(btnEl);
+  if (!cur) return false;
+  if (cur.el === el && cur.fieldVal === fieldVal && cur.replacement === replacement) return true;
+  pendingReplace.delete(btnEl);
+  return false;
+}
+
 /** The list's one line when the bank could not be read, in place of every field listed as a new question; Fill stays enabled and a press reads the bank again. */
 function renderBankUnreadable(): void {
   if (!listEl || helpBusy || reviewOpen) return;
-  const li = document.createElement("li");
-  li.className = "more";
-  li.textContent = BANK_UNREADABLE + " Press Fill to try again.";
-  listEl.replaceChildren(li);
+  const msg = BANK_UNREADABLE + " Press Fill to try again.";
+  const res = reconcileKeyedChildren(listEl, [{ key: "__bank_unreadable__", text: msg }], {
+    keyOf: r => r.key,
+    create: r => {
+      const li = document.createElement("li");
+      li.className = "more";
+      li.textContent = r.text;
+      return li;
+    },
+    update: (li, r) => {
+      patchAttr(li, "class", "more");
+      patchText(li, r.text);
+    },
+  });
+  if (res.lostFocus) restorePanelFocus(listWrap?.querySelector<HTMLElement>("summary"), panelH?.minimize);
+}
+
+type RowPartSpec = [key: string, tag: "div" | "span", cls: string, text: string];
+interface RowActionSpec {
+  key: string;
+  cls: string;
+  text: string;
+  title: string;
+  disabled?: boolean;
+  confirm?: PendingReplace;
+  onClick?: (btnEl: HTMLButtonElement) => void;
+}
+
+function reconcileRowContent(
+  li: HTMLElement,
+  parts: readonly RowPartSpec[],
+  actions: readonly RowActionSpec[],
+): boolean {
+  type Block = { kind: "p"; s: RowPartSpec } | { kind: "a" };
+  const blocks: Block[] = parts.map(s => ({ kind: "p", s }));
+  if (actions.length > 0) blocks.push({ kind: "a" });
+
+  let lostActionFocus = false;
+  const patchActions = (row: HTMLElement): void => {
+    const res = reconcileKeyedChildren(row, actions, {
+      keyOf: a => a.key,
+      create: a => {
+        const b = btn(a.cls, a.text);
+        b.title = a.title;
+        b.disabled = !!a.disabled;
+        setButtonHandler(b, () => { a.onClick?.(b); });
+        return b;
+      },
+      update: (b, a) => {
+        const el = b as HTMLButtonElement;
+        patchAttr(el, "class", BTN_CLASS[a.cls] ?? "sm");
+        const keepConfirm = !!a.confirm && sameReplace(el, a.confirm.el, a.confirm.fieldVal, a.confirm.replacement);
+        patchText(el, keepConfirm ? "Replace the field's text" : a.text);
+        if (el.title !== a.title) el.title = a.title;
+        el.disabled = !!a.disabled;
+        setButtonHandler(el, () => { a.onClick?.(el); });
+      },
+    });
+    if (res.lostFocus) lostActionFocus = true;
+  };
+
+  const outer = reconcileKeyedChildren(li, blocks, {
+    keyOf: b => (b.kind === "p" ? b.s[0] : "actions"),
+    create: b => {
+      if (b.kind === "p") {
+        const el = document.createElement(b.s[1]);
+        el.className = b.s[2];
+        el.textContent = b.s[3];
+        return el;
+      }
+      const row = document.createElement("div");
+      row.className = "h";
+      patchActions(row);
+      return row;
+    },
+    update: (el, b) => {
+      if (b.kind === "p") {
+        patchAttr(el, "class", b.s[2]);
+        patchText(el, b.s[3]);
+      } else {
+        patchAttr(el, "class", "h");
+        patchActions(el);
+      }
+    },
+  });
+  return outer.lostFocus || lostActionFocus;
+}
+
+function setRowData(li: HTMLElement, q: string | null, i: string | null): void {
+  if (q === null) delete li.dataset.q; else li.dataset.q = q;
+  if (i === null) delete li.dataset.i; else li.dataset.i = i;
 }
 
 /** The questions with no saved answer, with a draft or regenerate action for each free-text field. */
 function renderUnknown(c: Coverage): void {
   if (!listEl || helpBusy || reviewOpen) return;
-  listEl.textContent = "";
   const job = jobInfo();
   const posting = job.description.trim().length;
   const heldRows = Array.isArray(c.held) ? c.held : [];
+
+  type ListRow =
+    | { kind: "more"; key: string; text: string }
+    | { kind: "unknown"; key: string; ref: FieldRef; ordinal: number; label: string }
+    | { kind: "manual"; key: string; q: PageQuestion }
+    | { kind: "held"; key: string; label: string };
+
+  const rows: ListRow[] = [];
   if (lastUnknown.length === 0 && c.manual === 0 && heldRows.length === 0) {
-    const li = document.createElement("li");
-    li.className = "more";
-    li.textContent = c.found > 0 ? "Every detected field has a saved answer." : "No fields detected on this page yet.";
-    listEl.append(li);
-    return;
-  }
-  const idents = bankIdentifyingWords(lastBank);
-  for (const ref of lastUnknown.slice(0, PANEL_LIST)) {
-    const label = labelOf(ref);
-    const o = draftOffer(ref.info, ref.manual, posting, idents);
-    const li = document.createElement("li");
-    li.dataset.q = label;
-    li.dataset.i = String(lastRefs.indexOf(ref));
-    const q = document.createElement("div");
-    q.className = "q";
-    q.textContent = label;
-    const chip = document.createElement("span");
-    chip.className = chipClass(o.offer);
-    chip.textContent = o.chip;
-    li.append(q, chip);
-    const held = currentText(ref);
-    if (o.offer === "regenerate" && held) {
-      const snip = document.createElement("div");
-      snip.className = "snip";
-      snip.textContent = held;
-      li.append(snip);
-    }
-    // Why a saved answer was not used, when there is one (match.whyNoMatch), leads in place of a bare "new question".
-    const why = c.questions?.find(q => q.ordinal === lastRefs.indexOf(ref))?.why;
-    const lines = noteLines({ offer: o.offer, note: o.note, why });
-    if (why) {
-      const w = document.createElement("div");
-      w.className = "why";
-      w.textContent = lines[0]!;
-      li.append(w);
-    }
-    const rest = lines[why ? 1 : 0];
-    const note = suggestNotes.get(label);
-    if (note && note.status !== "drafted") {
-      const m = document.createElement("div");
-      m.className = "why";
-      m.textContent = note.reason || "Left for you to answer.";
-      li.append(m);
-    } else if (note?.status === "drafted" && note.answerKind === "choice") {
-      const snip = document.createElement("div");
-      snip.className = "snip";
-      snip.textContent = note.choice ?? "";
-      const m = document.createElement("div");
-      m.className = "why";
-      m.textContent = ref.info.value.some(v => v.trim() === note.choice)
-        ? "Suggest picked this option (yellow). Check it before you submit."
-        : "Suggest picked this option from the question alone; it is not in the field yet.";
-      li.append(snip, m);
-    } else if (note?.status === "drafted" && o.offer !== "regenerate") {
-      const snip = document.createElement("div");
-      snip.className = "snip";
-      snip.textContent = note.draft;
-      const m = document.createElement("div");
-      m.className = "why";
-      m.textContent = "Suggest wrote a draft that is not in the field yet.";
-      li.append(snip, m);
-    } else if (rest) {
-      const m = document.createElement("div");
-      m.className = "why";
-      m.textContent = rest;
-      li.append(m);
-    }
-    const row = document.createElement("div");
-    row.className = "h";
-    if (o.button) {
-      const d = btn(o.offer === "regenerate" ? "regen" : "d", o.button);
-      d.title = o.note;
-      d.disabled = !draftEnabled(o.offer);
-      if (draftEnabled(o.offer)) d.addEventListener("click", () => { void startDraft(ref, job, li, o.offer); });
-      row.append(d);
-    }
-    if (note?.status === "drafted" && note.answerKind === "choice" && note.choice !== undefined && !ref.info.value.some(v => v.trim() === note.choice)) {
-      const pick = btn("f", `Use: ${preview(note.choice)}`);
-      pick.title = "Fill the option Suggest picked, yellow. An answer already in the field stays.";
-      pick.addEventListener("click", () => {
-        void fillChoice(ref, note.choice!).then(out => {
-          toast(out.filled ? `Filled "${preview(label)}" with the option Suggest picked (yellow). Check it.` : `Couldn't fill: ${whyNot(out)}`);
-          if (out.filled) void scheduleScan();
-        });
-      });
-      row.append(pick);
-    } else if (note?.status === "drafted" && note.answerKind !== "choice" && o.offer !== "regenerate" && note.draft.trim()) {
-      const use = btn("f", "Insert draft");
-      use.title = "Insert the draft Suggest wrote. Your text stays until you confirm a replace.";
-      let replace = false;
-      use.addEventListener("click", () => {
-        const res = insertDraft(ref, note.draft, { overwrite: replace });
-        if (!res.filled && res.reason === "has_value" && !replace) {
-          replace = true;
-          use.textContent = "Replace the field's text";
-          toast(`"${preview(label)}" already has text. Click again to replace it.`);
-          return;
-        }
-        toast(res.filled ? `Draft inserted into "${preview(label)}" (yellow). Read it before you submit.` : `Couldn't insert: ${whyNot(res)}`);
-        if (res.filled) void scheduleScan();
-      });
-      row.append(use);
-    }
-    if (lastBank && !ref.manual) {
-      for (const s of suggest(ref.info, lastBank, location.hostname)) {
-        const b = btn("c", `Use: ${preview(s.match.value.join(", "))}`);
-        b.title = `Your answer to: ${s.question}`;
-        b.addEventListener("click", () => {
-          void fillRef(ref, s.match).then(out => {
-            toast(out.filled ? `Filled "${preview(label)}" from a similar saved answer (yellow: check it).` : `Couldn't fill: ${whyNot(out)}`);
-          });
-        });
-        row.append(b);
-      }
-      const held = heldReview(ref.info, lastBank, location.hostname, applicationKey(location.href));
-      if (held) {
-        const b = btn("c", `Use: ${preview(held.value.join(", "))}`);
-        b.title = "Saved for a different posting. It is not filled on its own.";
-        b.addEventListener("click", () => {
-          void fillRef(ref, { ...held, review: true }).then(out => {
-            toast(out.filled ? `Filled "${preview(label)}" from a saved answer for another posting (yellow: check it).` : `Couldn't fill: ${whyNot(out)}`);
-          });
-        });
-        row.append(b);
-      }
-    }
-    const tailorable = templateTailoring(label, job.company);
-    if (tailorable && (o.offer === "draft" || o.offer === "regenerate" || o.offer === "replace" || o.offer === "needs-posting")) {
-      const openAnswer = () => openAnswerFill({
+    rows.push({
+      kind: "more",
+      key: "__empty__",
+      text: c.found > 0 ? "Every detected field has a saved answer." : "No fields detected on this page yet.",
+    });
+  } else {
+    for (const ref of lastUnknown.slice(0, PANEL_LIST)) {
+      const label = labelOf(ref);
+      rows.push({
+        kind: "unknown",
+        key: "u:" + stableElementKey(ref.els[0], label),
+        ref,
+        ordinal: lastRefs.indexOf(ref),
         label,
-        companyName: job.company,
-        stored: lastBank ? (matchField(ref.info, lastBank, location.hostname)?.value.join(", ") ?? "") : "",
-        groundedDraft: note?.status === "drafted" && note.answerKind !== "choice" ? note.draft.trim() : "",
       });
-      const initial = openAnswer();
-      const tb = btn("d", initial.filled ? (initial.source === "stored" ? "Use saved answer" : "Use grounded draft") : "Why blank");
-      tb.title = initial.reason ?? (initial.source === "stored" ? "Fill with the saved answer" : "Fill with the grounded draft");
-      let overwrite = false;
-      tb.addEventListener("click", () => {
-        void (async () => {
-          const offer = openAnswer();
-          if (!offer.filled || (offer.source !== "stored" && offer.source !== "grounded_draft")) {
-            toast(offer.reason || OPEN_ANSWER_HOLD);
-            return;
-          }
-          const text = offer.text;
-          const res = insertDraft(ref, text, { overwrite });
-          if (!res.filled && res.reason === "has_value" && !overwrite) {
-            overwrite = true;
-            tb.textContent = "Replace the field's text";
-            toast(`"${preview(label)}" already has text. Click again to replace it.`);
-            return;
-          }
-          if (!res.filled) {
-            toast(`Couldn't insert: ${whyNot(res)}`);
-            return;
-          }
-          const from = offer.source === "stored" ? "a saved answer" : "a grounded draft";
-          try {
-            await navigator.clipboard.writeText(text);
-            toast(`Filled "${preview(label)}" from ${from} (yellow: review before submit). Copied.`);
-          } catch {
-            toast(`Filled "${preview(label)}" from ${from} (yellow: review before submit). Copy failed.`);
-          }
-          void scheduleScan();
-        })();
-      });
-      row.append(tb);
     }
-    if (classify(ref.info) !== "secret") {
-      const sb = btn("s", "Save");
-      sb.title = `Save the answer in "${preview(label)}". This does not save the rest of the page.`;
-      sb.addEventListener("click", () => { void saveOne(ref); });
-      row.append(sb);
+    if (c.unknown > PANEL_LIST) {
+      rows.push({ kind: "more", key: "__more__", text: `+${c.unknown - PANEL_LIST} more in the Vani Apply popup.` });
     }
-    if (row.childElementCount) li.append(row);
-    listEl.append(li);
-  }
-  if (c.unknown > PANEL_LIST) {
-    const li = document.createElement("li");
-    li.className = "more";
-    li.textContent = `+${c.unknown - PANEL_LIST} more in the Vani Apply popup.`;
-    listEl.append(li);
-  }
-  const manuals = Array.isArray(c.manualQuestions) ? c.manualQuestions : [];
-  for (const q of manuals) {
-    const li = document.createElement("li");
-    li.dataset.q = q.label;
-    if (typeof q.ordinal === "number") li.dataset.i = String(q.ordinal);
-    const title = document.createElement("div");
-    title.className = "q";
-    title.textContent = q.label;
-    const chip = document.createElement("span");
-    chip.className = "chip";
-    chip.textContent = "By hand";
-    li.append(title, chip);
-    const why = document.createElement("div");
-    why.className = "why";
-    why.textContent = q.note;
-    li.append(why);
-    const ref = refForQuestion(q);
-    if (ref && classify(ref.info) !== "secret") {
-      const row = document.createElement("div");
-      row.className = "h";
-      const sb = btn("s", "Save");
-      sb.title = `Save the answer in "${preview(q.label)}". This does not save the rest of the page.`;
-      sb.addEventListener("click", () => { void saveOne(ref); });
-      row.append(sb);
-      li.append(row);
+    const manuals = Array.isArray(c.manualQuestions) ? c.manualQuestions : [];
+    for (const q of manuals) {
+      const ref = refForQuestion(q);
+      rows.push({ kind: "manual", key: "m:" + stableElementKey(ref?.els[0], q.label), q });
     }
-    listEl.append(li);
+    for (const q of heldRows) {
+      rows.push({ kind: "held", key: "h:" + q.label, label: q.label });
+    }
   }
-  for (const q of heldRows) {
-    const li = document.createElement("li");
-    const title = document.createElement("div");
-    title.className = "q";
-    title.textContent = q.label;
-    const chip = document.createElement("span");
-    chip.className = "chip";
-    chip.textContent = "On the page";
-    const why = document.createElement("div");
-    why.className = "why";
-    why.textContent = UNDRAFTED_NOTE;
-    li.append(title, chip, why);
-    listEl.append(li);
+
+  const idents = bankIdentifyingWords(lastBank);
+  let lostInnerFocus = false;
+  let focusedRow: HTMLElement | null = null;
+
+  const patchRow = (li: HTMLElement, r: ListRow): void => {
+    if (r.kind === "more") {
+      patchAttr(li, "class", "more");
+      setRowData(li, null, null);
+      patchText(li, r.text);
+      return;
+    }
+    patchAttr(li, "class", null);
+    if (r.kind === "unknown") {
+      const { ref, label, ordinal } = r;
+      const o = draftOffer(ref.info, ref.manual, posting, idents);
+      setRowData(li, label, String(ordinal));
+      const parts: RowPartSpec[] = [
+        ["q", "div", "q", label],
+        ["chip", "span", chipClass(o.offer), o.chip],
+      ];
+      const held = currentText(ref);
+      // A replace confirmation is bound to the raw text: an edit that only changes whitespace still asks again.
+      const heldRaw = rawText(ref);
+      if (o.offer === "regenerate" && held) parts.push(["held-snip", "div", "snip", held]);
+      const why = c.questions?.find(q => q.ordinal === ordinal)?.why;
+      const lines = noteLines({ offer: o.offer, note: o.note, why });
+      if (why) parts.push(["why", "div", "why", lines[0]!]);
+      const rest = lines[why ? 1 : 0];
+      const note = suggestNotes.get(label);
+      if (note && note.status !== "drafted") {
+        parts.push(["note", "div", "why", note.reason || "Left for you to answer."]);
+      } else if (note?.status === "drafted" && note.answerKind === "choice") {
+        parts.push(
+          ["note-snip", "div", "snip", note.choice ?? ""],
+          ["note", "div", "why", ref.info.value.some(v => v.trim() === note.choice)
+            ? "Suggest picked this option (yellow). Check it before you submit."
+            : "Suggest picked this option from the question alone; it is not in the field yet."],
+        );
+      } else if (note?.status === "drafted" && o.offer !== "regenerate") {
+        parts.push(
+          ["note-snip", "div", "snip", note.draft],
+          ["note", "div", "why", "Suggest wrote a draft that is not in the field yet."],
+        );
+      } else if (rest) {
+        parts.push(["note", "div", "why", rest]);
+      }
+
+      const actions: RowActionSpec[] = [];
+      if (o.button) {
+        actions.push({
+          key: "draft",
+          cls: o.offer === "regenerate" ? "regen" : "d",
+          text: o.button,
+          title: o.note,
+          disabled: !draftEnabled(o.offer),
+          onClick: draftEnabled(o.offer) ? () => { void startDraft(ref, job, li, o.offer); } : undefined,
+        });
+      }
+      if (note?.status === "drafted" && note.answerKind === "choice" && note.choice !== undefined && !ref.info.value.some(v => v.trim() === note.choice)) {
+        actions.push({
+          key: "suggest-choice",
+          cls: "f",
+          text: `Use: ${preview(note.choice)}`,
+          title: "Fill the option Suggest picked, yellow. An answer already in the field stays.",
+          onClick: () => {
+            void fillChoice(ref, note.choice!).then(out => {
+              toast(out.filled ? `Filled "${preview(label)}" with the option Suggest picked (yellow). Check it.` : `Couldn't fill: ${whyNot(out)}`);
+              if (out.filled) void scheduleScan();
+            });
+          },
+        });
+      } else if (note?.status === "drafted" && note.answerKind !== "choice" && o.offer !== "regenerate" && note.draft.trim()) {
+        const el0 = ref.els[0] ?? null;
+        actions.push({
+          key: "suggest-draft",
+          cls: "f",
+          text: "Insert draft",
+          title: "Insert the draft Suggest wrote. Your text stays until you confirm a replace.",
+          confirm: { el: el0, fieldVal: heldRaw, replacement: note.draft },
+          onClick: useBtn => {
+            const liveVal = rawText(ref);
+            const replace = sameReplace(useBtn, el0, liveVal, note.draft);
+            pendingReplace.delete(useBtn);
+            const res = insertDraft(ref, note.draft, { overwrite: replace });
+            if (!res.filled && res.reason === "has_value" && !replace) {
+              pendingReplace.set(useBtn, { el: el0, fieldVal: liveVal, replacement: note.draft });
+              patchText(useBtn, "Replace the field's text");
+              toast(`"${preview(label)}" already has text. Click again to replace it.`);
+              return;
+            }
+            patchText(useBtn, "Insert draft");
+            toast(res.filled ? `Draft inserted into "${preview(label)}" (yellow). Read it before you submit.` : `Couldn't insert: ${whyNot(res)}`);
+            if (res.filled) void scheduleScan();
+          },
+        });
+      }
+      if (lastBank && !ref.manual) {
+        for (const s of suggest(ref.info, lastBank, location.hostname)) {
+          actions.push({
+            key: "similar:" + s.question,
+            cls: "c",
+            text: `Use: ${preview(s.match.value.join(", "))}`,
+            title: `Your answer to: ${s.question}`,
+            onClick: () => {
+              void fillRef(ref, s.match).then(out => {
+                toast(out.filled ? `Filled "${preview(label)}" from a similar saved answer (yellow: check it).` : `Couldn't fill: ${whyNot(out)}`);
+              });
+            },
+          });
+        }
+        const heldAns = heldReview(ref.info, lastBank, location.hostname, applicationKey(location.href));
+        if (heldAns) {
+          actions.push({
+            key: "held",
+            cls: "c",
+            text: `Use: ${preview(heldAns.value.join(", "))}`,
+            title: "Saved for a different posting. It is not filled on its own.",
+            onClick: () => {
+              void fillRef(ref, { ...heldAns, review: true }).then(out => {
+                toast(out.filled ? `Filled "${preview(label)}" from a saved answer for another posting (yellow: check it).` : `Couldn't fill: ${whyNot(out)}`);
+              });
+            },
+          });
+        }
+      }
+      const tailorable = templateTailoring(label, job.company);
+      if (tailorable && (o.offer === "draft" || o.offer === "regenerate" || o.offer === "replace" || o.offer === "needs-posting")) {
+        const openAnswer = () => openAnswerFill({
+          label,
+          companyName: job.company,
+          stored: lastBank ? (matchField(ref.info, lastBank, location.hostname)?.value.join(", ") ?? "") : "",
+          groundedDraft: note?.status === "drafted" && note.answerKind !== "choice" ? note.draft.trim() : "",
+        });
+        const initial = openAnswer();
+        const el0 = ref.els[0] ?? null;
+        const baseText = initial.filled ? (initial.source === "stored" ? "Use saved answer" : "Use grounded draft") : "Why blank";
+        actions.push({
+          key: "tailor",
+          cls: "d",
+          text: baseText,
+          title: initial.reason ?? (initial.source === "stored" ? "Fill with the saved answer" : "Fill with the grounded draft"),
+          confirm: initial.filled ? { el: el0, fieldVal: heldRaw, replacement: initial.text } : undefined,
+          onClick: tb => {
+            void (async () => {
+              const offer = openAnswer();
+              if (!offer.filled || (offer.source !== "stored" && offer.source !== "grounded_draft")) {
+                pendingReplace.delete(tb);
+                toast(offer.reason || OPEN_ANSWER_HOLD);
+                return;
+              }
+              const text = offer.text;
+              const liveVal = rawText(ref);
+              const overwrite = sameReplace(tb, el0, liveVal, text);
+              pendingReplace.delete(tb);
+              const res = insertDraft(ref, text, { overwrite });
+              if (!res.filled && res.reason === "has_value" && !overwrite) {
+                pendingReplace.set(tb, { el: el0, fieldVal: liveVal, replacement: text });
+                patchText(tb, "Replace the field's text");
+                toast(`"${preview(label)}" already has text. Click again to replace it.`);
+                return;
+              }
+              patchText(tb, baseText);
+              if (!res.filled) {
+                toast(`Couldn't insert: ${whyNot(res)}`);
+                return;
+              }
+              const from = offer.source === "stored" ? "a saved answer" : "a grounded draft";
+              try {
+                await navigator.clipboard.writeText(text);
+                toast(`Filled "${preview(label)}" from ${from} (yellow: review before submit). Copied.`);
+              } catch {
+                toast(`Filled "${preview(label)}" from ${from} (yellow: review before submit). Copy failed.`);
+              }
+              void scheduleScan();
+            })();
+          },
+        });
+      }
+      if (classify(ref.info) !== "secret") {
+        actions.push({
+          key: "save",
+          cls: "s",
+          text: "Save",
+          title: `Save the answer in "${preview(label)}". This does not save the rest of the page.`,
+          onClick: () => { void saveOne(ref); },
+        });
+      }
+      if (reconcileRowContent(li, parts, actions)) {
+        lostInnerFocus = true;
+        focusedRow = li;
+      }
+      return;
+    }
+    if (r.kind === "manual") {
+      const { q } = r;
+      setRowData(li, q.label, typeof q.ordinal === "number" ? String(q.ordinal) : null);
+      const ref = refForQuestion(q);
+      const actions: RowActionSpec[] = ref && classify(ref.info) !== "secret"
+        ? [{
+          key: "save",
+          cls: "s",
+          text: "Save",
+          title: `Save the answer in "${preview(q.label)}". This does not save the rest of the page.`,
+          onClick: () => { void saveOne(ref); },
+        }]
+        : [];
+      if (reconcileRowContent(li, [
+        ["q", "div", "q", q.label],
+        ["chip", "span", "chip", "By hand"],
+        ["why", "div", "why", q.note],
+      ], actions)) {
+        lostInnerFocus = true;
+        focusedRow = li;
+      }
+      return;
+    }
+    setRowData(li, null, null);
+    if (reconcileRowContent(li, [
+      ["q", "div", "q", r.label],
+      ["chip", "span", "chip", "On the page"],
+      ["why", "div", "why", UNDRAFTED_NOTE],
+    ], [])) {
+      lostInnerFocus = true;
+      focusedRow = li;
+    }
+  };
+
+  const res = reconcileKeyedChildren(listEl, rows, {
+    keyOf: r => r.key,
+    create: r => {
+      const li = document.createElement("li");
+      patchRow(li, r);
+      return li;
+    },
+    update: patchRow,
+  });
+
+  if (res.lostFocus || lostInnerFocus) {
+    const row = focusedRow as HTMLElement | null;
+    restorePanelFocus(
+      row?.querySelector<HTMLElement>("button:not(:disabled)"),
+      listEl.querySelector<HTMLElement>("button:not(:disabled)"),
+      listWrap?.querySelector<HTMLElement>("summary"),
+      panelH?.minimize,
+    );
   }
 }
 
 /** The relevance card: its summary shows the score, and opens to the skills the posting asks for and the ones it names that are not saved. */
 function showRelevance(rel: RelevanceResult | undefined): void {
   if (!relEl) return;
-  if (!rel) { setHidden(relEl, true); return; }
-  const sum = titleRow("Fit: " + rel.fitLabel);
-  sum.append(badge(document, scorePillText(rel), scoreTone(rel.score)));
-  const list = document.createElement("ul");
-  list.className = "u";
-  const line = (text: string, cls = ""): void => {
-    const li = document.createElement("li");
-    if (cls) li.className = cls;
-    li.textContent = text;
-    list.append(li);
-  };
-  if (rel.matchedSkills.length > 0) line("Skills: " + rel.matchedSkills.slice(0, 5).join(", "));
-  if (rel.missingSkills.length > 0) line("JD mentions: " + rel.missingSkills.slice(0, 4).join(", "));
-  if (rel.dealbreakers.length > 0) line("Dealbreakers: " + rel.dealbreakers.join("; "), "bad");
-  relEl.replaceChildren(sum, list);
+  if (!rel) {
+    const hadFocus = hasFocusWithin(relEl);
+    setHidden(relEl, true);
+    if (hadFocus) restorePanelFocus(panelH?.fill, panelH?.minimize);
+    return;
+  }
+  patchCardSummary(relEl, "Fit: " + rel.fitLabel, scorePillText(rel), scoreTone(rel.score));
+  const list = ensureChild(relEl, ":scope > ul.u", () => {
+    const u = document.createElement("ul");
+    u.className = "u";
+    return u;
+  });
+  const lines: Array<{ key: string; text: string; cls: string }> = [];
+  if (rel.matchedSkills.length > 0) lines.push({ key: "matched", text: "Skills: " + rel.matchedSkills.slice(0, 5).join(", "), cls: "" });
+  if (rel.missingSkills.length > 0) lines.push({ key: "missing", text: "JD mentions: " + rel.missingSkills.slice(0, 4).join(", "), cls: "" });
+  if (rel.dealbreakers.length > 0) lines.push({ key: "dealbreakers", text: "Dealbreakers: " + rel.dealbreakers.join("; "), cls: "bad" });
+  reconcileKeyedChildren(list, lines, {
+    keyOf: l => l.key,
+    create: l => {
+      const li = document.createElement("li");
+      if (l.cls) li.className = l.cls;
+      li.textContent = l.text;
+      return li;
+    },
+    update: (li, l) => {
+      patchAttr(li, "class", l.cls || null);
+      patchText(li, l.text);
+    },
+  });
+  // The board's attribution note (posting.SourceOf) closes the card when the reading has one.
+  const sourceNote = sourceNoteOf(rel);
+  const noteEl = relEl.querySelector<HTMLElement>(":scope > p.why[role=note]");
+  if (!sourceNote) noteEl?.remove();
+  else if (noteEl) patchText(noteEl, sourceNote);
+  else relEl.append(renderSourceAttributionElement(document, sourceNote, "why"));
   setHidden(relEl, false);
 }
 
@@ -2136,7 +2410,7 @@ async function scheduleScan(opts?: { liveInput?: boolean }): Promise<void> {
   showRepeat(note, location.href);
 
   if (s.audit && s.audit.missedCount > 0) renderMissed(s.audit);
-  else missedBox?.replaceChildren();
+  else clearMissed();
 
   // The board card (Scrape, and Stop while a crawl runs) is there on a job board or a page with job listings.
   if (h.board) {

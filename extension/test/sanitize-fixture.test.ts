@@ -2,7 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runCli, sanitizeHtml, scanFixtureViolations, updateFixtureManifest } from "../scripts/sanitize-fixture";
+import {
+  ALL_ATS_PORTALS,
+  computeDomFingerprint,
+  runCli,
+  sanitizeHtml,
+  scanFixtureViolations,
+  updateFixtureManifest,
+} from "../scripts/sanitize-fixture";
 
 describe("sanitize-fixture", () => {
   test("strips <script>, <noscript>, inline event handlers, and javascript: URIs", () => {
@@ -318,5 +325,87 @@ describe("sanitize-fixture entity-encoded personal data", () => {
   test("allowlisted encoded email passes and escaped markup stays inert text", () => {
     expect(scanFixtureViolations("<p>legal&#64;acme.example</p>", { allowedEmails: ["legal@acme.example"] })).toEqual([]);
     expect(scanFixtureViolations("<p>Use &lt;script&gt; tags carefully</p>")).toEqual([]);
+  });
+});
+
+describe("sanitize-fixture SPA state, cookies, and structural fingerprint", () => {
+  test("ALL_ATS_PORTALS covers all 14 supported portals", () => {
+    expect(ALL_ATS_PORTALS).toHaveLength(14);
+    for (const portal of [
+      "greenhouse", "workday", "lever", "ashby", "smartrecruiters", "bamboohr",
+      "workable", "jobvite", "icims", "successfactors", "taleo", "rippling",
+      "linkedin", "indeed",
+    ]) {
+      expect((ALL_ATS_PORTALS as readonly string[]).includes(portal)).toBe(true);
+    }
+  });
+
+  test("strips vendor JSON state blocks, serialized profile attributes, viewstate inputs, and session cookies", () => {
+    const raw = `<!doctype html>
+      <html>
+        <head>
+          <meta name="session-id" content="abc123session">
+          <meta property="og:url" content="https://jobs.example.com/123">
+        </head>
+        <body>
+          <div id="__INITIAL_STATE__">{"user":{"email":"jane@private.org"}}</div>
+          <template data-apollo-state="1">{"Candidate:1":{"phone":"415-555-9999"}}</template>
+          <div data-react-props='{"candidate":"Jane"}' data-user='{"id":42}' data-session="sess_abc123456">
+            <form action="#">
+              <input type="hidden" name="__VIEWSTATE" value="dGVzdA==">
+              <input type="hidden" name="payload" value='{"user":"Jane"}'>
+              <a href="mailto:recruiting@example.com">Email us</a>
+              <a href="tel:+14155551234">Call us</a>
+              <p>Cookie: JSESSIONID=ABC123DEF456GHI789</p>
+              <label for="fn">First Name</label>
+              <input id="fn" name="first_name" type="text" required>
+            </form>
+          </div>
+        </body>
+      </html>`;
+    const res = sanitizeHtml(raw, { portal: "workable", host: "apply.workable.com", capturedAt: "2026-12-13" });
+    expect(res.violations).toEqual([]);
+    expect(res.stats.stateBlocksRemoved).toBeGreaterThanOrEqual(4);
+    expect(res.html).not.toContain("__INITIAL_STATE__");
+    expect(res.html).not.toContain("data-react-props");
+    expect(res.html).not.toContain("data-user");
+    expect(res.html).not.toContain("__VIEWSTATE");
+    expect(res.html).not.toContain("JSESSIONID=");
+    expect(res.html).not.toContain("mailto:");
+    expect(res.html).not.toContain("tel:");
+  });
+
+  test("scanFixtureViolations flags residual session cookies and serialized user state attributes", () => {
+    const dirtyCookie = `<form><p>li_at=AQEDAR1234567890abcdef</p></form>`;
+    expect(scanFixtureViolations(dirtyCookie).some(v => v.kind === "secret")).toBe(true);
+
+    const dirtyState = `<div data-candidate='{"name":"Jane"}'><form><input id="a"></form></div>`;
+    expect(scanFixtureViolations(dirtyState).some(v => v.kind === "embedded_state")).toBe(true);
+  });
+
+  test("computeDomFingerprint is stable across prose/whitespace changes and sensitive to control changes", () => {
+    const htmlA = `<!-- comment A --><form><label for="fn">First Name</label><input id="fn" name="first_name" type="text" required></form>`;
+    const htmlB = `<!-- comment B -->  <form>  <p>Updated marketing copy</p> <label for="fn">Given Name</label><input id="fn" name="first_name" type="text" required>  </form>`;
+    const htmlC = `<form><label for="fn">First Name</label><input id="fn" name="givenName" type="text" required></form>`;
+    expect(computeDomFingerprint(htmlA)).toHaveLength(16);
+    expect(computeDomFingerprint(htmlA)).toBe(computeDomFingerprint(htmlB));
+    expect(computeDomFingerprint(htmlA)).not.toBe(computeDomFingerprint(htmlC));
+  });
+});
+
+describe("sanitize-fixture prefilled user values", () => {
+  test("clears input values, textarea content and selected options", () => {
+    const raw = '<form><input name="x" value="Jane Doe"><input type="email" value="jane@corp.io"><input type="tel" value="415-555-0199"><select name="s"><option value="1" selected>Remote</option><option value="2" SELECTED="selected">c</option><option>b</option></select><textarea name="t">My phone 415-555-0199 jane@corp.io</textarea><input type="text" value=\'Jane\' name=y><input value=Jane name=z></form>';
+    const res = sanitizeHtml(raw, { portal: "lever", host: "jobs.lever.co", capturedAt: "2026-12-13" });
+    expect(res.violations).toEqual([]);
+    expect(res.html).not.toMatch(/Jane|jane@|415-555/);
+    expect(res.html).not.toMatch(/\bselected\b/i);
+    expect(res.html).toContain("<option>b</option>");
+    expect(res.stats.valuesCleared).toBeGreaterThanOrEqual(7);
+  });
+
+  test("a prefilled text value cannot survive a mixed-case or unquoted attribute form", () => {
+    const res = sanitizeHtml('<input VALUE="Jane Doe" name=a><textarea>Jane Doe</textarea>', { portal: "lever", host: "jobs.lever.co", capturedAt: "2026-12-13" });
+    expect(res.html).not.toContain("Jane");
   });
 });

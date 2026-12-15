@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "note": "Synthetic RFC 2606 persona bank for cross-runtime autofill evaluation. Contains zero real user data.",
+  "basics": {
+    "first": "Alex",
+    "last": "Sample",
+    "email": "alex.sample@example.invalid",
+    "phone": "+1 555-0199",
+    "city": "Sampleville",
+    "country": "United States",
+    "linkedin": "https://www.linkedin.com/in/alex-sample",
+    "github": "https://github.com/alex-sample",
+    "website": "https://example.invalid",
+    "work-authorization": "Yes",
+    "visa-sponsorship": "No",
+    "open-to-relocation": "Yes",
+    "open-to-working-in-person": "Yes",
+    "interviewed-here-before": "No",
+    "earliest-start-date": "Two weeks",
+    "deadlines-or-timeline-considerations": "None",
+    "ai-policy-for-applications": "Yes",
+    "where-youll-work-from": "Sampleville, CA",
+    "arbitration-agreement": "I agree"
+  },
+  "extra_answers": [
+    {
+      "key": "work authorization",
+      "labels": ["Work authorization", "Are you legally authorized to work in the United States?"],
+      "kind": "select",
+      "value": ["Yes"]
+    },
+    {
+      "key": "primary programming language",
+      "labels": ["Primary programming language", "Favorite programming language"],
+      "kind": "text",
+      "value": ["Go"]
+    },
+    {
+      "key": "highest degree",
+      "labels": ["Highest degree", "Highest education level"],
+      "kind": "select",
+      "value": ["Master's"]
+    },
+    {
+      "key": "notice period",
+      "labels": ["Notice period", "How much notice do you need to give?"],
+      "kind": "text",
+      "value": ["Two weeks"]
+    }
+  ],
+  "personal_values": [
+    "Alex",
+    "Sample",
+    "alex.sample@example.invalid",
+    "555-0199",
+    "Sampleville",
+    "https://www.linkedin.com/in/alex-sample",
+    "https://github.com/alex-sample",
+    "Sampleville, CA"
+  ]
+}

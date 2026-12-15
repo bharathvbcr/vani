@@ -48,6 +48,37 @@ final class ChromeConnectorTests: XCTestCase {
         let c = ChromeConnector(applicationSupport: URL(fileURLWithPath: "/nonexistent"), hostBinary: URL(fileURLWithPath: "/bin/sh"))
         for bad in ["", "short", String(repeating: "z", count: 32), String(repeating: "A", count: 32), id + "a"] {
             XCTAssertThrowsError(try c.manifest(extensionID: bad), bad)
+            XCTAssertThrowsError(try c.manifest(extensionIDs: [id, bad]), "list with \(bad)")
+        }
+        XCTAssertThrowsError(try c.manifest(extensionIDs: []), "empty list must throw")
+    }
+
+    func testDualExtensionIDsAllowStoreAndUnpacked() throws {
+        let support = try tempDir(self)
+        let storeID = String(repeating: "b", count: 32)
+        let c = ChromeConnector(applicationSupport: support, hostBinary: URL(fileURLWithPath: "/bin/sh"))
+        try FileManager.default.createDirectory(at: support.appendingPathComponent("Google/Chrome"), withIntermediateDirectories: true)
+
+        let ids = ChromeConnector.resolvedExtensionIDs(primary: storeID, includeDefault: true)
+        XCTAssertEqual(ids, [storeID, id])
+        XCTAssertEqual(ChromeConnector.resolvedExtensionIDs(primary: id, includeDefault: true), [id])
+
+        // Deduplicates repeated IDs while preserving order.
+        let raw = try c.manifest(extensionIDs: [storeID, id, storeID])
+        let parsed = try JSONSerialization.jsonObject(with: raw) as? [String: Any]
+        XCTAssertEqual(
+            parsed?["allowed_origins"] as? [String],
+            ["chrome-extension://\(storeID)/", "chrome-extension://\(id)/"]
+        )
+
+        try c.connect(.chrome, extensionIDs: ids)
+        XCTAssertEqual(c.status(.chrome, extensionIDs: ids), .connected)
+        // Checking against only one of the two IDs reports stale so the UI prompts to reconnect.
+        guard case .stale = c.status(.chrome, extensionID: id) else {
+            return XCTFail("single-id check against dual-origin manifest must read stale")
+        }
+        guard case .stale = c.status(.chrome, extensionIDs: [storeID]) else {
+            return XCTFail("subset check against dual-origin manifest must read stale")
         }
     }
 }

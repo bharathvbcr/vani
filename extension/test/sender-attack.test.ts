@@ -337,12 +337,19 @@ describe("attack: rights", () => {
   const bank = JSON.stringify({ version: 1, answers: {}, settings: { captureSelfId: true, disabledHosts: [] } });
   const popupBodies: Record<string, Record<string, unknown>> = {
     setSettings: { type: "setSettings", settings: { captureSelfId: true } }, deleteAnswer: { type: "deleteAnswer", key: "zz" }, editAnswer: { type: "editAnswer", key: "zz", value: ["v"] },
-    replaceBank: { type: "replaceBank", json: bank }, "contacts.put": { type: "contacts", op: "put", key: "email", text: "x" }, "contacts.list": { type: "contacts", op: "list" },
+    replaceBank: { type: "replaceBank", json: bank }, clearBank: { type: "clearBank" }, clearLocal: { type: "clearLocal" }, resetHome: { type: "resetHome" }, "contacts.put": { type: "contacts", op: "put", key: "email", text: "x" }, "contacts.list": { type: "contacts", op: "list" },
     "contacts.import": { type: "contacts", op: "import", items: [{ key: "email", text: "x" }] }, contactsCopied: { type: "contactsCopied", set: true },
     coverInfo: { type: "coverInfo", url: "https://a.example/" }, coverOpen: { type: "coverOpen", url: "https://a.example/" }, resumeInfo: { type: "resumeInfo", url: "https://a.example/" },
     resumeDelete: { type: "resumeDelete", url: "https://a.example/" },
     submitPage: { type: "submitPage", armed: true },
     submitStatus: { type: "submitStatus" },
+    vaultStatus: { type: "vaultStatus" },
+    vaultEnable: { type: "vaultEnable", passphrase: "correct horse battery staple" },
+    vaultUnlock: { type: "vaultUnlock", passphrase: "correct horse battery staple" },
+    vaultLock: { type: "vaultLock" },
+    vaultDisable: { type: "vaultDisable", passphrase: "correct horse battery staple" },
+    vaultKeepOsDisk: { type: "vaultKeepOsDisk" },
+    vaultReset: { type: "vaultReset" },
   };
   test("every popup-only policy key is refused from top and sub frames, runs nothing, and the table covers them all", async () => {
     const popupOnly = (Object.keys(SENDER_POLICY) as PolicyKey[]).filter(k => SENDER_POLICY[k].every(s => !isPageKind(s)));
@@ -431,7 +438,7 @@ describe("attack round 2: a sender in no tab is the popup only when it is this e
     const keys = (Object.keys(SENDER_POLICY) as PolicyKey[]).filter(k => SENDER_POLICY[k].includes("popup") && !SENDER_POLICY[k].includes("topFrame"));
     expect(keys.length).toBeGreaterThan(3);
     for (const k of keys) {
-      const r = await ask({ type: k.split(".")[0], op: k.split(".")[1], key: "k", settings: {}, json: "{}", value: [], url: "https://a.example/", set: true, overwrite: true, items: [], text: "t" }, { url: "https://evil.example/" });
+      const r = await ask({ type: k.split(".")[0], op: k.split(".")[1], key: "k", settings: {}, json: "{}", value: [], url: "https://a.example/", set: true, overwrite: true, items: [], text: "t", passphrase: "correct horse battery staple" }, { url: "https://evil.example/" });
       expect([k, (r.replies[0] as { code?: string })?.code]).toEqual([k, "bad_request"]);
       expect(nativeSent.length).toBe(0);
     }

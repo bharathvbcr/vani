@@ -434,3 +434,34 @@ describe("bank-only popup mutations make 0 contacts calls during refresh()", () 
     expect(e.el("#basic-email").value).toBe("ada@example.test");
   });
 });
+
+describe("export with contacts", () => {
+  test("fetches the contacts side by side, bounded at 4, and keeps every reply", async () => {
+    let exporting = false;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const e = await boot({
+      onContacts: async m => {
+        if (m.op === "list") return { keys: ALL_CONTACT_KEYS };
+        if (m.op === "get") {
+          if (!exporting) return { text: `synthetic-${m.key}` };
+          inFlight++;
+          if (inFlight > maxInFlight) maxInFlight = inFlight;
+          await delay(15);
+          inFlight--;
+          return { text: `synthetic-${m.key}` };
+        }
+        return {};
+      },
+    });
+    await waitUntil(() => e.el("#export").disabled === false);
+    const before = e.contactMsgs().length;
+    exporting = true;
+    e.el("#export-include-contacts").checked = true;
+    // The download step needs a real document; the contacts are fetched before it.
+    await Promise.resolve(e.el("#export").onclick()).catch(() => undefined);
+    const gets = e.contactMsgs().slice(before).filter(m => m.op === "get");
+    expect(gets.map(m => m.key).sort()).toEqual(Object.keys((await import("../src/contacts")).ANSWER_KEY_BY_JARVIS).sort());
+    expect(maxInFlight).toBe(4);
+  });
+});

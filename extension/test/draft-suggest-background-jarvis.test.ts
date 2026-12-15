@@ -13,6 +13,8 @@ const nativeSent: object[] = [];
 const draftSent: object[] = [];
 let nativeReply: ((m: Record<string, unknown>) => unknown) | undefined;
 let draftReply: ((m: Record<string, unknown>) => unknown) | undefined;
+/** The onDisconnect listeners of every port connectNative handed out, so afterAll can close them. */
+const openPorts: Array<Array<() => void>> = [];
 
 beforeAll(async () => {
   const on = { addListener() {} };
@@ -43,6 +45,7 @@ beforeAll(async () => {
       connectNative(_app: string) {
         const msgListeners: Array<(r: unknown) => void> = [];
         const discListeners: Array<() => void> = [];
+        openPorts.push(discListeners);
         return {
           onMessage: { addListener(cb: (r: unknown) => void) { msgListeners.push(cb); } },
           onDisconnect: { addListener(cb: () => void) { discListeners.push(cb); } },
@@ -98,6 +101,11 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  // store.ts keeps one port transport for the process (its nativeTransport is bound when the module first loads),
+  // and bun runs every test file in one process: a port left open here would carry this file's nativeReply into
+  // a later file's bank calls (datalife-bg's clearBank got "unexpected op"). Disconnect it, as Chrome does when
+  // the host goes away, so the next call connects through that file's own chrome mock.
+  for (const listeners of openPorts.splice(0)) for (const cb of listeners) cb();
   g.chrome = saved.chrome;
   g.browser = saved.browser;
 });
