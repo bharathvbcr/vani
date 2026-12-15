@@ -54,24 +54,6 @@ jobs:
       - name: Go gate (root module, decide, rkb)
         run: scripts/test.sh --suite go --fresh
 
-      - name: Publish deterministic triage evaluation report
-        run: |
-          report_dir="$RUNNER_TEMP/eval-report"
-          mkdir -p "$report_dir"
-          VANI_EVAL_REPORT_DIR="$report_dir" go test -count=1 -run '^TestDropRecallReplayGate$' ./internal/eval/
-          if [ -f "$report_dir/deterministic-triage-report.md" ]; then
-            cat "$report_dir/deterministic-triage-report.md" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Upload deterministic triage evaluation artifact
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: triage-eval-report-${{ matrix.os }}
-          path: ${{ runner.temp }}/eval-report/
-          if-no-files-found: ignore
-          retention-days: 14
-
       - name: Checks that may skip must run here
         run: |
           # These skip, saying so, when a dependency is absent; a skip reads as "ok" in the gate. Here every
