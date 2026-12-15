@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"math/rand"
 	"net/url"
 	"os"
@@ -66,6 +65,7 @@ const (
 	StratumDupShingleBoard   = "dup:shingle-board"
 	StratumDupBoardFit       = "dup:board-fit"
 	StratumDupBoardTextFit   = "dup:board-text-fit"
+	StratumDupExactIdentity  = "dup:exact-identity"
 	StratumDupCandidate      = "candidate"
 	StratumDupSibling        = "sibling"
 	StratumNearMissCrossComp = "near_miss:cross_company"
@@ -77,6 +77,7 @@ var DedupStrata = []string{
 	StratumDupShingleBoard,
 	StratumDupBoardFit,
 	StratumDupBoardTextFit,
+	StratumDupExactIdentity,
 	StratumDupCandidate,
 	StratumDupSibling,
 	StratumNearMissCrossComp,
@@ -271,9 +272,19 @@ func replayStatus(st posting.Status) posting.Status {
 	}
 }
 
+// snapshotStatus is the status r is replayed with: a folded copy replays with
+// the status it had when the stage folded it (dup.from, written for a digested
+// copy), and with Live when the fold recorded none.
+func snapshotStatus(r ledger.Record) posting.Status {
+	if r.Status == posting.Duplicate {
+		return replayStatus(posting.Status(r.Annotations[pipeline.DuplicateFromKey]))
+	}
+	return replayStatus(r.Status)
+}
+
 // DedupSnapshotFromRecord builds a sanitized, bounded DedupSnapshot from a
-// ledger record, preserving its replay status (normalizing post-fold Duplicate
-// back to Live) and FirstSeen timestamp.
+// ledger record, preserving its replay status (a fold replays with its
+// pre-fold status, see snapshotStatus) and FirstSeen timestamp.
 func DedupSnapshotFromRecord(r ledger.Record) DedupSnapshot {
 	p := r.Posting
 	if p.Key == "" {
@@ -289,7 +300,7 @@ func DedupSnapshotFromRecord(r ledger.Record) DedupSnapshot {
 		V:           DedupSchemaVersion,
 		Key:         p.Key,
 		ATS:         p.ATS,
-		Status:      replayStatus(r.Status),
+		Status:      snapshotStatus(r),
 		FirstSeen:   firstSeen,
 		Company:     fieldtriage.ScrubContacts(strings.TrimSpace(p.Company), "[redacted]"),
 		Title:       fieldtriage.ScrubContacts(strings.TrimSpace(p.Title), "[redacted]"),
@@ -937,6 +948,8 @@ func dupMethodToStratum(method string) string {
 		return StratumDupBoardFit
 	case pipeline.DupMethodBoardTextFit:
 		return StratumDupBoardTextFit
+	case pipeline.DupMethodExactIdentity:
+		return StratumDupExactIdentity
 	default:
 		return ""
 	}
@@ -1124,11 +1137,22 @@ type DedupScoreOptions struct {
 	Seed      int64
 }
 
-// MetricCI is a point estimate with a 95% percentile bootstrap confidence interval.
+// MetricCI is a point estimate with a 95% percentile bootstrap confidence
+// interval. Undefined marks a rate with no denominator (precision with no
+// predicted duplicate, recall with no labelled duplicate): its numbers are 0
+// and mean nothing. The interval is taken over the resamples where the rate is
+// defined.
 type MetricCI struct {
-	Value float64 `json:"value"`
-	Low   float64 `json:"low"`
-	High  float64 `json:"high"`
+	Value     float64 `json:"value"`
+	Low       float64 `json:"low"`
+	High      float64 `json:"high"`
+	Undefined bool    `json:"undefined,omitempty"`
+}
+
+// dedupRateSet is one sample's five rates and whether each has a denominator.
+type dedupRateSet struct {
+	vals [5]float64
+	ok   [5]bool
 }
 
 // DedupMetrics summarizes binary duplicate classification metrics.
@@ -1160,6 +1184,11 @@ type DedupScoreReport struct {
 // FirstSeen timestamp so production status rules (such as a digested copy
 // waiting for an undigested survivor) and nearDupRank ordering are faithfully
 // reproduced. It fails closed if AnnotateNearDuplicates returns Partial=true.
+//
+// It scores the matcher with owner protection off: production's Protected
+// (the owner's marks) and WorkedOn callbacks are not replayed, so a copy the
+// owner protected, which production keeps as a candidate, replays as a
+// duplicate. That is the matcher's decision; keeping the copy is the owner's.
 func ReplayDedupPair(ctx context.Context, a, b DedupSnapshot) (predictedDup bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -1275,23 +1304,21 @@ func ScoreDedupPairs(ctx context.Context, s *Store, opts DedupScoreOptions) (Ded
 				tn++
 			}
 		}
-		prec, rec, f1, fmr, fsr := dedupRates(tp, fp, fn, tn)
-		m := DedupMetrics{
-			N: len(items), TP: tp, FP: fp, FN: fn, TN: tn,
-			Precision:      MetricCI{Value: prec, Low: prec, High: prec},
-			Recall:         MetricCI{Value: rec, Low: rec, High: rec},
-			F1:             MetricCI{Value: f1, Low: f1, High: f1},
-			FalseMergeRate: MetricCI{Value: fmr, Low: fmr, High: fmr},
-			FalseSplitRate: MetricCI{Value: fsr, Low: fsr, High: fsr},
+		point := dedupRates(tp, fp, fn, tn)
+		var cis [5]MetricCI
+		for k := range cis {
+			v := point.vals[k]
+			cis[k] = MetricCI{Value: v, Low: v, High: v, Undefined: !point.ok[k]}
+		}
+		m := DedupMetrics{N: len(items), TP: tp, FP: fp, FN: fn, TN: tn}
+		set := func() {
+			m.Precision, m.Recall, m.F1, m.FalseMergeRate, m.FalseSplitRate = cis[0], cis[1], cis[2], cis[3], cis[4]
 		}
 		if len(items) == 0 || resamples < 2 {
+			set()
 			return m
 		}
-		bPrec := make([]float64, resamples)
-		bRec := make([]float64, resamples)
-		bF1 := make([]float64, resamples)
-		bFMR := make([]float64, resamples)
-		bFSR := make([]float64, resamples)
+		var boot [5][]float64
 		for b := 0; b < resamples; b++ {
 			btp, bfp, bfn, btn := 0, 0, 0, 0
 			for range items {
@@ -1307,13 +1334,22 @@ func ScoreDedupPairs(ctx context.Context, s *Store, opts DedupScoreOptions) (Ded
 					btn++
 				}
 			}
-			bPrec[b], bRec[b], bF1[b], bFMR[b], bFSR[b] = dedupRates(btp, bfp, bfn, btn)
+			rs := dedupRates(btp, bfp, bfn, btn)
+			for k := range boot {
+				if rs.ok[k] {
+					boot[k] = append(boot[k], rs.vals[k])
+				}
+			}
 		}
-		m.Precision.Low, m.Precision.High = percentile95(bPrec)
-		m.Recall.Low, m.Recall.High = percentile95(bRec)
-		m.F1.Low, m.F1.High = percentile95(bF1)
-		m.FalseMergeRate.Low, m.FalseMergeRate.High = percentile95(bFMR)
-		m.FalseSplitRate.Low, m.FalseSplitRate.High = percentile95(bFSR)
+		for k := range cis {
+			if cis[k].Undefined {
+				continue
+			}
+			if lo, hi, ok := percentileInterval(boot[k]); ok {
+				cis[k].Low, cis[k].High = lo, hi
+			}
+		}
+		set()
 		return m
 	}
 
@@ -1340,34 +1376,28 @@ func ScoreDedupPairs(ctx context.Context, s *Store, opts DedupScoreOptions) (Ded
 	}, nil
 }
 
-func dedupRates(tp, fp, fn, tn int) (prec, rec, f1, fmr, fsr float64) {
+// dedupRates is precision, recall, F1, false-merge rate and false-split rate,
+// in that order, each with whether it has a denominator. F1 is defined when
+// precision and recall both are.
+func dedupRates(tp, fp, fn, tn int) dedupRateSet {
+	var r dedupRateSet
 	if tp+fp > 0 {
-		prec = float64(tp) / float64(tp+fp)
+		r.vals[0], r.ok[0] = float64(tp)/float64(tp+fp), true
 	}
 	if tp+fn > 0 {
-		rec = float64(tp) / float64(tp+fn)
+		r.vals[1], r.ok[1] = float64(tp)/float64(tp+fn), true
+		r.vals[4], r.ok[4] = float64(fn)/float64(tp+fn), true
 	}
-	if prec+rec > 0 {
-		f1 = 2 * prec * rec / (prec + rec)
+	if r.ok[0] && r.ok[1] {
+		if p, q := r.vals[0], r.vals[1]; p+q > 0 {
+			r.vals[2] = 2 * p * q / (p + q)
+		}
+		r.ok[2] = true
 	}
 	if fp+tn > 0 {
-		fmr = float64(fp) / float64(fp+tn)
+		r.vals[3], r.ok[3] = float64(fp)/float64(fp+tn), true
 	}
-	if tp+fn > 0 {
-		fsr = float64(fn) / float64(tp+fn)
-	}
-	return prec, rec, f1, fmr, fsr
-}
-
-func percentile95(vals []float64) (low, high float64) {
-	slices.Sort(vals)
-	n := len(vals)
-	if n == 0 {
-		return 0, 0
-	}
-	loIdx := int(math.Floor(0.025 * float64(n-1)))
-	hiIdx := int(math.Ceil(0.975 * float64(n-1)))
-	return vals[loIdx], vals[hiIdx]
+	return r
 }
 
 // FormatDedupScoreReport formats r as a concise plain-text table.
@@ -1378,6 +1408,9 @@ func FormatDedupScoreReport(r DedupScoreReport) string {
 	fmt.Fprintf(&b, "  %-24s %4s %4s %4s %4s %4s  %-19s  %-19s  %-19s  %-19s  %-19s\n",
 		"STRATUM", "N", "TP", "FP", "FN", "TN", "PRECISION (95%CI)", "RECALL (95%CI)", "F1 (95%CI)", "FALSE_MERGE", "FALSE_SPLIT")
 	fmtCI := func(c MetricCI) string {
+		if c.Undefined {
+			return "n/a"
+		}
 		return fmt.Sprintf("%.3f [%.2f,%.2f]", c.Value, c.Low, c.High)
 	}
 	writeRow := func(name string, m DedupMetrics) {

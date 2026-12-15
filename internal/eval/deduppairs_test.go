@@ -3,6 +3,7 @@ package eval
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -99,6 +100,12 @@ func makeDedupFixtureRecords() []ledger.Record {
 			"https://boards.greenhouse.io/eta/jobs/1", dCrossA, posting.Live, nil),
 		rec("gh:theta:1", "gh", "Theta Cloud", "Staff Distributed Engineer", "Denver, CO",
 			"https://boards.greenhouse.io/theta/jobs/1", dCrossB, posting.Live, nil),
+		// 8. dup:exact-identity (a job-board copy naming the employer's URL)
+		rec("gh:iota:1", "gh", "Iota", "Staff Distributed Systems Engineer", "Austin, TX",
+			"https://boards.greenhouse.io/iota/jobs/1", dedupDesc("iota", 80), posting.Live, nil),
+		rec("dc:dice:iota-1", "dc", "Iota", "Senior Backend Developer", "Austin, TX",
+			"https://www.dice.com/job-detail/iota-1", dedupDesc("iotashort", 25), posting.Duplicate,
+			map[string]string{pipeline.DuplicateOfKey: "gh:iota:1", pipeline.AnnDupMethod: pipeline.DupMethodExactIdentity}),
 	}
 }
 
@@ -535,5 +542,186 @@ func TestDedupReplayStatusFaithful(t *testing.T) {
 	}
 	if rep.Overall.FP != 0 || rep.Overall.TN != 1 {
 		t.Fatalf("expected live-survivor/digested-copy candidate not to be scored as FP, got %+v", rep.Overall)
+	}
+}
+
+// productionDedupLedger is a synthetic ledger after one production
+// near-duplicate pass: shingle folds (live and digested), a digested job-board
+// copy waiting for an undigested survivor, and #584's exact-identity cases (a
+// live copy folded, a digested copy folded onto a digested survivor, and a
+// digested copy waiting for a live survivor).
+func productionDedupLedger(t *testing.T) []ledger.Record {
+	t.Helper()
+	ctx := context.Background()
+	t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Hour)
+	mem := newDedupMemLedger()
+	add := func(key posting.Key, ats posting.ATS, company, title, url, apply, desc string, st posting.Status, at time.Time) {
+		t.Helper()
+		p := posting.Posting{Key: key, ATS: ats, Company: company, Title: title, Location: "Austin, TX", URL: url, ApplyURL: apply, Description: desc, SeenAt: at}
+		if err := mem.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: at, Key: key, Status: st, Posting: &p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gk := func(tok, id string) posting.Key {
+		k, err := posting.GreenhouseKey(tok, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	dk := func(id string) posting.Key {
+		k, err := posting.DiceKey("dice", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	short := dedupDesc("shortsummary", 25)
+	ghURL := func(tok, id string) string { return "https://boards.greenhouse.io/" + tok + "/jobs/" + id }
+	// Shingle: live copy folds onto a live survivor.
+	add(gk("c1", "1000001"), posting.Greenhouse, "C1", "Backend Engineer", ghURL("c1", "1000001"), "", dedupDesc("c1", 90), posting.Live, t0)
+	add("hm:himalayas:c1-1", "hm", "C1", "Backend Engineer", "https://himalayas.app/companies/c1/jobs/1", "", dedupDesc("c1", 90), posting.Live, t1)
+	// Shingle: a digested job-board copy waits for an undigested survivor.
+	add(gk("c2", "2000001"), posting.Greenhouse, "C2", "Data Engineer", ghURL("c2", "2000001"), "", dedupDesc("c2", 90), posting.Live, t1)
+	add("hm:himalayas:c2-1", "hm", "C2", "Data Engineer", "https://himalayas.app/companies/c2/jobs/1", "", dedupDesc("c2", 90), posting.Digested, t0)
+	// Shingle: a digested job-board copy folds onto a digested survivor.
+	add(gk("c3", "3000001"), posting.Greenhouse, "C3", "ML Engineer", ghURL("c3", "3000001"), "", dedupDesc("c3", 90), posting.Digested, t1)
+	add("hm:himalayas:c3-1", "hm", "C3", "ML Engineer", "https://himalayas.app/companies/c3/jobs/1", "", dedupDesc("c3", 90), posting.Digested, t0)
+	// Exact identity: a live Dice copy naming the employer's URL folds.
+	add(gk("c4", "4000001"), posting.Greenhouse, "C4", "Staff Distributed Systems Engineer", ghURL("c4", "4000001"), "", dedupDesc("c4", 90), posting.Live, t0)
+	add(dk("c4-1"), posting.Dice, "C4", "Senior Backend Developer", "https://www.dice.com/job-detail/c4-1", ghURL("c4", "4000001"), short, posting.Live, t1)
+	// Exact identity: a digested copy folds onto a digested survivor (#584 handoff).
+	add(gk("c5", "5000001"), posting.Greenhouse, "C5", "Staff Distributed Systems Engineer", ghURL("c5", "5000001"), "", dedupDesc("c5", 90), posting.Digested, t1)
+	add(dk("c5-1"), posting.Dice, "C5", "Senior Backend Developer", "https://www.dice.com/job-detail/c5-1", ghURL("c5", "5000001"), short, posting.Digested, t0)
+	// Exact identity: a digested copy waits for a live survivor.
+	add(gk("c6", "6000001"), posting.Greenhouse, "C6", "Staff Distributed Systems Engineer", ghURL("c6", "6000001"), "", dedupDesc("c6", 90), posting.Live, t1)
+	add(dk("c6-1"), posting.Dice, "C6", "Senior Backend Developer", "https://www.dice.com/job-detail/c6-1", ghURL("c6", "6000001"), short, posting.Digested, t0)
+
+	rep, err := pipeline.AnnotateNearDuplicates(ctx, mem, t0.Add(3*time.Hour), pipeline.NearDupOptions{})
+	if err != nil || rep.Partial {
+		t.Fatalf("production pass: err=%v partial=%v", err, rep.Partial)
+	}
+	return mem.All()
+}
+
+// The replay must make the decision the production pass made on every pair
+// the draw can take, and the draw must reach every production fold, including
+// exact-identity folds.
+func TestDedupReplayAgreesWithProductionPass(t *testing.T) {
+	recs := productionDedupLedger(t)
+	byKey := make(map[posting.Key]ledger.Record, len(recs))
+	folds := 0
+	for _, r := range recs {
+		byKey[r.Key] = r
+		if r.Status == posting.Duplicate {
+			folds++
+		}
+	}
+	if folds != 4 {
+		t.Fatalf("fixture: production folded %d postings, want 4 (two shingle, two exact-identity)", folds)
+	}
+	pools := buildDedupPools(recs, byKey)
+	drawn := map[posting.Key]bool{}
+	pairs := 0
+	for _, st := range DedupStrata {
+		for _, c := range pools[st] {
+			drawn[c.b.Key] = true
+			if st == StratumNearMissCrossComp {
+				continue
+			}
+			pairs++
+			prodDup := c.b.Status == posting.Duplicate && c.b.Annotations[pipeline.DuplicateOfKey] == string(c.a.Key)
+			got, err := ReplayDedupPair(context.Background(), DedupSnapshotFromRecord(c.a), DedupSnapshotFromRecord(c.b))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != prodDup {
+				t.Errorf("%s pair %s <- %s: replay duplicate=%v, production duplicate=%v", st, c.a.Key, c.b.Key, got, prodDup)
+			}
+		}
+	}
+	for _, r := range recs {
+		if r.Status == posting.Duplicate && !drawn[r.Key] {
+			t.Errorf("production fold %s -> %s (%s) is in no draw stratum", r.Key, r.Annotations[pipeline.DuplicateOfKey], r.Annotations[pipeline.AnnDupMethod])
+		}
+	}
+	if pairs != 6 {
+		t.Errorf("drew %d survivor/copy pairs, want 6 (4 folds + 2 waiting candidates)", pairs)
+	}
+	if n := len(pools[StratumDupExactIdentity]); n != 2 {
+		t.Errorf("exact-identity stratum holds %d pairs, want 2", n)
+	}
+}
+
+// A digested copy the pass folded keeps its pre-fold status (dup.from) in the
+// snapshot; only a fold with no recorded origin replays as Live.
+func TestDedupSnapshotKeepsPreFoldStatus(t *testing.T) {
+	r := ledger.Record{
+		Key: "dc:dice:x-1", Status: posting.Duplicate,
+		Posting: posting.Posting{Key: "dc:dice:x-1", Company: "X", Title: "Eng", Description: "d"},
+		Annotations: map[string]string{
+			pipeline.DuplicateOfKey:   "gh:x:1",
+			pipeline.DuplicateFromKey: string(posting.Digested),
+		},
+	}
+	if got := DedupSnapshotFromRecord(r).Status; got != posting.Digested {
+		t.Fatalf("folded digested copy snapshot status = %q, want %q", got, posting.Digested)
+	}
+	delete(r.Annotations, pipeline.DuplicateFromKey)
+	if got := DedupSnapshotFromRecord(r).Status; got != posting.Live {
+		t.Fatalf("folded copy with no dup.from: status = %q, want %q", got, posting.Live)
+	}
+	for _, bad := range []string{"duplicate", "dead", "not-a-status", strings.Repeat("x", 300)} {
+		r.Annotations[pipeline.DuplicateFromKey] = bad
+		if got := DedupSnapshotFromRecord(r).Status; got != posting.Live {
+			t.Fatalf("dup.from %q: status = %q, want %q", bad, got, posting.Live)
+		}
+	}
+}
+
+// A rate with no denominator (precision with no predicted duplicate, recall
+// with no labelled duplicate) is reported as undefined, not as 0.
+func TestDedupScoreUndefinedRates(t *testing.T) {
+	base := t.TempDir()
+	s, err := NewStore(filepath.Join(base, "labels"), filepath.Join(base, "text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hA, err := s.PutDedupSnapshot(DedupSnapshotFromPosting(posting.Posting{Key: "gh:a:1", Company: "A", Title: "Eng", Description: dedupDesc("a", 80)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hB, err := s.PutDedupSnapshot(DedupSnapshotFromPosting(posting.Posting{Key: "gh:b:1", Company: "B", Title: "Eng", Description: dedupDesc("b", 80)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendDedupLabel(DedupPairLabel{HashA: hA, HashB: hB, Stratum: StratumNearMissCrossComp, Verdict: DedupVerdictDistinct}); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := ScoreDedupPairs(context.Background(), s, DedupScoreOptions{Resamples: 20, Seed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Overall.TN != 1 {
+		t.Fatalf("want one true negative, got %+v", rep.Overall)
+	}
+	raw, err := json.Marshal(rep.Overall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]map[string]any
+	_ = json.Unmarshal(raw, &m)
+	for _, k := range []string{"precision", "recall", "f1", "false_split_rate"} {
+		if m[k]["undefined"] != true {
+			t.Errorf("%s = %v, want undefined", k, m[k])
+		}
+	}
+	if m["false_merge_rate"]["undefined"] == true {
+		t.Errorf("false_merge_rate has a denominator (one negative) but is undefined: %v", m["false_merge_rate"])
+	}
+	txt := FormatDedupScoreReport(rep)
+	if !strings.Contains(txt, "n/a") {
+		t.Fatalf("formatted report shows an undefined rate as a number:\n%s", txt)
 	}
 }
