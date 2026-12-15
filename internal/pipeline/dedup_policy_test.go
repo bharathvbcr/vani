@@ -374,21 +374,56 @@ func TestCrossStageCarryOverEligibleDigestedHandoff(t *testing.T) {
 
 // Unified directional place matching:
 //   - Never folds a multi-city subject onto a single-city survivor on cross-board pairs.
-//   - Rejects conflicting remoteScopeKey values across every non-equal fit path.
+//   - Allows directional canonical-country remote scope subsets while rejecting
+//     broader-onto-narrower, disjoint, partially overlapping, and unequal
+//     regional remote scopes across every non-equal fit path.
 //   - Fails closed on cross-country, unknown-country, empty/malformed inputs.
 func TestDirectionalPlaceFitAndRemoteScopeEnforcement(t *testing.T) {
+	t.Run("remote_scope_directional_country_subsets_accepted_across_all_fit_paths", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			subject  string
+			survivor string
+			want     placeFit
+		}{
+			{"placeCountry_single_country_subset", "Remote - US", "Remote (US, Canada)", placeCountry},
+			{"placeCountry_multi_country_subset", "Remote (US, Canada)", "Remote (US, Canada, UK)", placeCountry},
+			{"placeRemoteFlag_same_city_subset_scope", "Austin, TX; Remote - US", "Austin, TX; Remote (US, Canada)", placeRemoteFlag},
+			{"placeSubset_with_subset_remote_scopes", "Austin, TX; Remote - US", "Austin, TX; Toronto, ON; Remote (US, Canada)", placeSubset},
+			{"placeState_with_subset_remote_scopes", "Washington, USA; Remote - US", "Bellevue, WA; Remote (US, Canada)", placeState},
+			{"placeArea_with_subset_remote_scopes", "Mountain View, California (HQ); Remote - US", "Mountain View, CA; Remote (US, Canada)", placeArea},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sub := parsePlace(posting.Posting{Location: tc.subject})
+				surv := parsePlace(posting.Posting{Location: tc.survivor})
+				if got := directionalPlaceFit(sub, surv, false); got != tc.want {
+					t.Fatalf("directionalPlaceFit(onto) = %d, want %d", got, tc.want)
+				}
+				if got := directionalPlaceFit(sub, surv, true); got != tc.want {
+					t.Fatalf("directionalPlaceFit(crossBoard) = %d, want %d", got, tc.want)
+				}
+			})
+		}
+	})
+
 	t.Run("remote_scope_conflicts_rejected_across_all_partial_fit_paths", func(t *testing.T) {
 		for _, tc := range []struct {
 			name     string
 			subject  string
 			survivor string
 		}{
-			{"placeCountry_two_scopes", "Remote - US", "Remote (US, Canada)"},
+			{"placeCountry_broader_onto_narrower", "Remote (US, Canada)", "Remote - US"},
+			{"placeCountry_partial_overlap", "Remote (US, UK)", "Remote (US, Canada)"},
+			{"placeCountry_disjoint", "Remote - US", "Remote - Canada"},
+			{"placeCountry_subset_onto_mixed_regional", "Remote - US", "Remote (US, Europe)"},
+			{"placeCountry_subset_onto_global", "Remote - US", "Remote (Anywhere)"},
+			{"placeCountry_unequal_regional", "Remote - Europe", "Remote - APAC"},
 			{"placeCountry_scope_vs_city_with_different_scope", "Remote (US, Canada)", "Austin, TX; Remote - US"},
-			{"placeSubset_with_conflicting_remote_scopes", "Austin, TX; Remote - US", "Austin, TX; Toronto, ON; Remote (US, Canada)"},
+			{"placeSubset_with_broader_remote_scopes", "Austin, TX; Remote (US, Canada)", "Austin, TX; Toronto, ON; Remote - US"},
 			{"placeRemoteFlag_with_conflicting_remote_scopes", "Austin, TX; Remote - US", "Austin, TX; Remote - Canada"},
-			{"placeState_with_conflicting_remote_scopes", "Washington, USA; Remote - US", "Bellevue, WA; Remote (US, Canada)"},
-			{"placeArea_with_conflicting_remote_scopes", "Mountain View, California (HQ); Remote - US", "Mountain View, CA; Remote (US, Canada)"},
+			{"placeState_with_broader_remote_scopes", "Washington, USA; Remote (US, Canada)", "Bellevue, WA; Remote - US"},
+			{"placeArea_with_broader_remote_scopes", "Mountain View, California (HQ); Remote (US, Canada)", "Mountain View, CA; Remote - US"},
+			{"placeArea_reverse_fallback_guard_broader_remote_scope", "Mountain View, California (HQ); Remote (US, Canada)", "Mountain View, CA; Toronto, ON; Remote - US"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				sub := parsePlace(posting.Posting{Location: tc.subject})

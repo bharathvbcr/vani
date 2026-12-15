@@ -388,11 +388,11 @@ func roleTitle(s string) string {
 	return strings.Join(out, " ")
 }
 
-// remoteScopeKey normalizes a Location.RemoteScope string into a canonical
-// comma-joined key so equivalent scopes in different orders compare equal.
-func remoteScopeKey(scope string) string {
+// remoteScopeTokens normalizes a Location.RemoteScope string into sorted,
+// distinct canonical tokens.
+func remoteScopeTokens(scope string) []string {
 	if scope == "" {
-		return ""
+		return nil
 	}
 	var parts []string
 	for _, s := range strings.Split(scope, ",") {
@@ -401,10 +401,16 @@ func remoteScopeKey(scope string) string {
 		}
 	}
 	if len(parts) == 0 {
-		return ""
+		return nil
 	}
 	slices.Sort(parts)
-	return strings.Join(slices.Compact(parts), ",")
+	return slices.Compact(parts)
+}
+
+// remoteScopeKey normalizes a Location.RemoteScope string into a canonical
+// comma-joined key so equivalent scopes in different orders compare equal.
+func remoteScopeKey(scope string) string {
+	return strings.Join(remoteScopeTokens(scope), ",")
 }
 
 // looseLocation is a posting's places folded the way internal/location
