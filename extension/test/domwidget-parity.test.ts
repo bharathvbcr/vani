@@ -4,7 +4,7 @@
 // 3. Capture (strict: true) vs Fill (strict: false) visibility agreement on visibility:hidden choices.
 // 4. Cross-shadow split date and split phone merging (mergeSplits / phonePair).
 // 5. Wrapped file inputs inside visually hidden wrappers vs hard-inactive / hidden containers.
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   CANDIDATE_SELECTOR,
   LISTBOX_TRIGGER_DESCRIPTOR,
@@ -16,9 +16,10 @@ import {
 } from "../src/domwidget";
 import { scanForm } from "../src/extract";
 import { hasHardInactiveAncestor, hasHiddenOrDisabledAncestor, uploadSeen, uploadWidget } from "../src/wdupload";
-import { FDocument, FElement, type FNode, installGlobals } from "./wddom";
+import { FDocument, FElement, type FNode, installGlobals, restoreGlobals } from "./wddom";
 
 beforeAll(() => { installGlobals(); });
+afterAll(() => { restoreGlobals(); });
 
 /** Minimal open ShadowRoot for wddom.ts tests (nodeType 11, host, querySelectorAll, getElementById). */
 class FShadowRoot {
