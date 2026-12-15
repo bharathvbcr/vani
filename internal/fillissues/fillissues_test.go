@@ -854,3 +854,52 @@ func TestSubmitStatsAggregationAndBackwardCompat(t *testing.T) {
 		t.Errorf("PostClickMissed = %d, want 3", s.PostClickMissed)
 	}
 }
+
+// TestSubmitReportThatDidNotExamineTheFormIsNotEvidenceOfAFix: a later build's
+// submit report with no rows says an earlier submit row is gone only when that
+// report looked at the form. A refusal before the audit (Submit off, a submit
+// already pending, no control) or a background report (no form read, scan
+// fields 0) leaves no rows by design; a submit that passed the audit and
+// clicked did look, and its silence still counts.
+func TestSubmitReportThatDidNotExamineTheFormIsNotEvidenceOfAFix(t *testing.T) {
+	asSubmit := func(_, rep map[string]any) { rep["trigger"] = "submit" }
+	old := variant(t, "2026-12-01T10:00:00Z", "20261201-aaaaaaaa", "h.example", asSubmit)
+	later := func(submit map[string]any, fields int) string {
+		return variant(t, "2026-12-03T10:00:00Z", "20261203-bbbbbbbb", "h.example", func(_, rep map[string]any) {
+			rep["trigger"], rep["rows"], rep["submit"] = "submit", []any{}, submit
+			rep["scan"].(map[string]any)["fields"] = fields
+		})
+	}
+	cases := []struct {
+		name  string
+		line  string
+		fixed bool
+	}{
+		{"submit off", later(map[string]any{"outcome": "blocked", "gate": "off"}, 0), false},
+		{"submit already pending, earlier scan", later(map[string]any{"outcome": "blocked", "gate": "pending"}, 7), false},
+		{"no submit control", later(map[string]any{"outcome": "aborted", "gate": "controls", "controls": 0}, 7), false},
+		{"background error", later(map[string]any{"outcome": "error"}, 0), false},
+		{"background redirect confirm", later(map[string]any{"outcome": "confirmed", "confirmVia": "redirect", "confirmMs": 40}, 0), false},
+		{"audited and confirmed", later(map[string]any{"outcome": "confirmed", "controls": 1, "confirmVia": "mutation", "confirmMs": 40}, 7), true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			l, err := Read([]string{writeLog(t, "a.jsonl", old, c.line)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if l.Skipped != 0 || len(l.Lines) != 2 {
+				t.Fatalf("fixture lines: read %d skipped %d", len(l.Lines), l.Skipped)
+			}
+			h := onlyHost(t, Aggregate(l, Options{Limit: 50}))
+			if len(h.Issues) == 0 {
+				t.Fatal("fixture has no submit rows")
+			}
+			for _, is := range h.Issues {
+				if is.PossiblyFixed != c.fixed {
+					t.Errorf("possibly fixed = %v, want %v: %+v", is.PossiblyFixed, c.fixed, is)
+				}
+			}
+		})
+	}
+}

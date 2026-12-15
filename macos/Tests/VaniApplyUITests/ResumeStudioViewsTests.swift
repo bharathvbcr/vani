@@ -299,8 +299,22 @@ final class ResumeStudioViewsTests: StudioFakeCase {
         XCTAssertEqual(announcedMessage, ResumeHTMLGuard.ruleCompilationFailureMessage)
         XCTAssertNotNil(announcedElement)
 
-        let text = try? await web.evaluateJavaScript("document.body ? document.body.innerText : ''") as? String
-        XCTAssertTrue((text ?? "").isEmpty, "untrusted HTML must not render when content rules fail to compile")
+        // The blank page is a navigation of its own: wait until the guard allowed it and WebKit finished it, then read
+        // its DOM. A read that fails is a failure here, never an empty page.
+        try await eventually("the blank page to be allowed") { guardObject.decisions.contains { $0.hasPrefix("allow ") } }
+        var state: String?
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline {
+            if !web.isLoading, let s = try? await web.evaluateJavaScript("document.readyState") as? String, s == "complete" {
+                state = s
+                break
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTAssertEqual(state, "complete", "the blank page must finish loading before its body is read")
+        let read = try await web.evaluateJavaScript("document.body ? document.body.innerText : ''")
+        let text = try XCTUnwrap(read as? String, "the DOM read must return the body's text")
+        XCTAssertTrue(text.isEmpty, "untrusted HTML must not render when content rules fail to compile")
     }
 
     // MARK: The close guard

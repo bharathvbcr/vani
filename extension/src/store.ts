@@ -294,6 +294,9 @@ export function createStore(opts: StoreOptions = {}) {
   let lockGeneration = 0; // bumped by every clear: a session-key restore that started before it must not make the key active
 
   const serializeWrite = createLock();
+  // logFillReport: the count a report carries is taken off only once the Mac app accepted it, so a second report must
+  // not read the count before the first one settled, or both carry it (two overlapping reports after a restart: [1, 1]).
+  const serializeFillReport = createLock();
 
   /** Add the count a previous worker left in the session area, once. A missing, malformed or slow area adds nothing. */
   function hydrateDropped(): Promise<void> {
@@ -945,27 +948,30 @@ export function createStore(opts: StoreOptions = {}) {
      * be delivered (the Mac app is not reachable, it refused, or it is too old to know the op) is counted, never kept:
      * page labels must not rest in a second place. The count (an integer only) is kept in chrome.storage.session
      * across MV3 worker restarts, rides on the next delivered report's meta.dropped, and is taken off only after the
-     * Mac app answered that report { ok: true }. After "unknown op" this worker stops trying.
+     * Mac app answered that report { ok: true }. After "unknown op" this worker stops trying. Reports go one at a time
+     * (serializeFillReport), so the count rides on one report, not on every report that overlapped it.
      */
-    async logFillReport(report: FillReport, meta: Omit<FillReportMeta, "dropped">): Promise<void> {
-      await hydrateDropped();
-      const drop = (): Promise<void> => {
-        fillReportsDropped = Math.min(fillReportsDropped + 1, MAX_DROPPED);
-        return persistDropped();
-      };
-      if (fillReportsUnsupported || now() >= nativeUntil) return drop();
-      const dropped = fillReportsDropped;
-      try {
-        const r = await call({ op: "fillReport", report, meta: { ...meta, dropped } });
-        if (r.ok !== true) return drop();
-        if (dropped > 0) {
-          fillReportsDropped = Math.max(0, fillReportsDropped - dropped);
-          await persistDropped();
+    logFillReport(report: FillReport, meta: Omit<FillReportMeta, "dropped">): Promise<void> {
+      return serializeFillReport(async () => {
+        await hydrateDropped();
+        const drop = (): Promise<void> => {
+          fillReportsDropped = Math.min(fillReportsDropped + 1, MAX_DROPPED);
+          return persistDropped();
+        };
+        if (fillReportsUnsupported || now() >= nativeUntil) return drop();
+        const dropped = fillReportsDropped;
+        try {
+          const r = await call({ op: "fillReport", report, meta: { ...meta, dropped } });
+          if (r.ok !== true) return drop();
+          if (dropped > 0) {
+            fillReportsDropped = Math.max(0, fillReportsDropped - dropped);
+            await persistDropped();
+          }
+        } catch (e) {
+          if (e instanceof NativeError && /^unknown op\b/.test(e.message)) fillReportsUnsupported = true;
+          await drop();
         }
-      } catch (e) {
-        if (e instanceof NativeError && /^unknown op\b/.test(e.message)) fillReportsUnsupported = true;
-        await drop();
-      }
+      });
     },
 
     /**

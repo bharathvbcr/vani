@@ -1894,7 +1894,10 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]int, bool)
 				if j >= i || b.rec.Key == a.rec.Key || seen[j] {
 					continue
 				}
-				if !sharesRequisition(a.reqs, b.reqs) {
+				// An explicit Onsite against an explicit Remote is a different
+				// job on every path (conflictingModes), a shared requisition
+				// id included: an employer can reuse one id across the modes.
+				if !sharesRequisition(a.reqs, b.reqs) || conflictingModes(a, b) {
 					continue
 				}
 				if a.fallback != "" && a.fallback == b.fallback {

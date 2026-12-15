@@ -567,6 +567,22 @@ type errKey struct{ name, message, at string }
 type repInfo struct {
 	trigger, build, version string
 	keys                    map[issueKey]struct{}
+	examined                bool // examinedForm: its missing rows can mean a row is gone
+}
+
+// examinedForm says whether a report's silence about a row can mean the row is gone. A report without a Submit block, or
+// one with rows, did look. A submit report with no rows did only when it passed the audit and clicked (confirmed or
+// unconfirmed) in a page whose form it scanned. A refusal or abort apart from the audit (Submit off, a submit already
+// pending, no control) leaves no rows by design, and a background report reads no form (scan.fields 0).
+func examinedForm(r *Report) bool {
+	if r.Submit == nil || len(r.Rows) > 0 {
+		return true
+	}
+	switch r.Submit.Outcome {
+	case "confirmed", "unconfirmed":
+		return r.Scan.Fields > 0
+	}
+	return false
 }
 
 // fieldKey is what ties a learned row to the issue it answers: the field's kind, label and name (as issueKey builds them).
@@ -611,7 +627,8 @@ type hostAcc struct {
 }
 
 // Aggregate groups the log. Issues sort by count, then most recent, and a row is marked PossiblyFixed when its host
-// has a later release (build, or version when a build is missing) with the same trigger whose report lacks it.
+// has a later release (build, or version when a build is missing) with the same trigger whose report lacks it and
+// looked at the form (examinedForm).
 func Aggregate(l *Log, opt Options) Result {
 	res := Result{Lines: l.Total, Skipped: l.Skipped, Reports: len(l.Lines), Portals: []Portal{}}
 	accs := map[[2]string]*hostAcc{}
@@ -762,7 +779,7 @@ func (a *hostAcc) add(ln *Line) {
 			g.last, g.LastAt = ln.when, ln.At
 		}
 	}
-	rep := repInfo{trigger: r.Trigger, build: ln.Build, version: ln.Version, keys: map[issueKey]struct{}{}}
+	rep := repInfo{trigger: r.Trigger, build: ln.Build, version: ln.Version, keys: map[issueKey]struct{}{}, examined: examinedForm(r)}
 	for _, row := range r.Rows {
 		sanitizeRow(&row)
 		if row.Reason == "learned" {
@@ -925,7 +942,7 @@ func (a *hostAcc) finish(limit int, all bool) Host {
 			is.MedianMs = &m
 		}
 		for _, rep := range a.reps {
-			if rep.trigger != k.trigger || compareRelease(rep.build, rep.version, is.LastBuild, is.LastVersion) <= 0 {
+			if !rep.examined || rep.trigger != k.trigger || compareRelease(rep.build, rep.version, is.LastBuild, is.LastVersion) <= 0 {
 				continue
 			}
 			if _, has := rep.keys[k]; !has {

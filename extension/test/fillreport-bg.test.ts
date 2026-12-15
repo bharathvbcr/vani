@@ -436,6 +436,16 @@ describe("logFillReport", () => {
     expect(sess.data.vaniFillReportsDropped).toBe(0);
   });
 
+  test("overlapping reports after a worker restart carry the restored count once: [1, 0], not [1, 1]", async () => {
+    const sess = memorySession({ vaniFillReportsDropped: 1 });
+    const m = mac(ok, sess.area);
+    await m.up();
+    await Promise.all([wire(m.store), wire(m.store)]);
+    const sent = m.seen.filter(x => x.op === "fillReport").map(x => (x.meta as { dropped: number }).dropped);
+    expect(sent).toEqual([1, 0]);
+    expect(sess.data.vaniFillReportsDropped).toBe(0);
+  });
+
   test("corrupt or timed-out session storage never throws or hangs logFillReport", async () => {
     const corrupt = memorySession({ vaniFillReportsDropped: "not-a-number" });
     const m1 = mac(ok, corrupt.area);
