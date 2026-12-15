@@ -353,7 +353,7 @@ describe("sender policy", () => {
     resumeGet: { url: own }, resumeRecent: {}, resumeUseRecent: {}, resumeLegacyInfo: { url: own }, resumeUseLegacy: { url: own }, resumeInfo: { url: own }, resumePut: { url: own, name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
     resumeDelete: { url: own }, resumePreview: {}, resumeShow: { name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
     attachResume: { name: "Resume_Synthetic.pdf", pdf: pdfOf(32), pickedAt: "" },
-    fillSettled: {}, fillRun: {},
+    fillHeartbeat: {}, fillSettled: {}, fillRun: {},
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
   };
 
@@ -1348,7 +1348,7 @@ describe("sender context: no page message steers a native call", () => {
     ingestJobs: { page: { url: A, title: "Jobs" }, saveSearch: false, jobs: [job] },
     coverGet: {}, coverInfo: { url: A }, coverOpen: { url: A }, resumeGet: {}, resumeRecent: {}, resumeUseRecent: {}, resumeLegacyInfo: {}, resumeUseLegacy: {}, resumeInfo: { url: A }, resumePut: { name: "R.pdf", pdf },
     resumeDelete: { url: A }, resumePreview: {}, resumeShow: { name: "R.pdf", pdf }, attachResume: { name: "R.pdf", pdf, pickedAt: "" },
-    fillSettled: {}, fillRun: {},
+    fillHeartbeat: {}, fillSettled: {}, fillRun: {},
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
   };
   const WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };

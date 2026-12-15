@@ -97,8 +97,10 @@ export type PageToBackground =
    * The reply carries counts only (FillCounts), never another frame's outcomes or labels. A fill already in flight in the tab refuses it.
    */
   | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean }
+  /** Renew this frame's active fill lease while a long fill is still running. */
+  | { type: "fillHeartbeat"; fillId?: string }
   /** The content fill() returned or threw. The sender's frame only. */
-  | { type: "fillSettled" }
+  | { type: "fillSettled"; fillId?: string }
   /** Record a pending submit for the sender's tab before clicking Submit. */
   | { type: "submitBegin"; url?: string }
   /** Confirmation text appeared on the sender's page after an explicit submit. */
@@ -157,7 +159,7 @@ export type DraftResponse = DraftReply;
 export type ToContent =
   | { type: "scan" }
   /** `reopen`: bring back this frame's panel if the owner closed it (the background sets it, from who asked: see background.ts reopenFor). */
-  | { type: "fill"; overwrite?: boolean; typeahead?: boolean; reopen?: boolean }
+  | { type: "fill"; overwrite?: boolean; typeahead?: boolean; reopen?: boolean; fillId?: string }
   /** A tab-wide fill found no form field in any frame: to the top frame only, which logs one report and says so in its panel (`shown`). */
   | { type: "noFields" }
   /** A Fill was pressed while this tab's fill is running: a frame that is filling says so in its panel; the others stay silent (`shown`). */
@@ -278,7 +280,8 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   resumePreview: m => (m.key === undefined || (typeof m.key === "string" && m.key.length <= 2048)) && optTabId(m),
   resumeShow: m => typeof m.name === "string" && typeof m.pdf === "string",
   attachResume: m => typeof m.name === "string" && typeof m.pdf === "string" && typeof m.pickedAt === "string",
-  fillSettled: () => true,
+  fillHeartbeat: m => optAttemptId(m.fillId),
+  fillSettled: m => optAttemptId(m.fillId),
   fillRun: m => optBool(m.overwrite) && optBool(m.typeahead) && optTabId(m),
   submitPage: m => optBool(m.armed) && optTabId(m),
   submitBegin: () => true,
@@ -436,6 +439,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   resumePreview: ANY,
   resumeShow: PAGE,
   attachResume: PAGE,
+  fillHeartbeat: PAGE,
   fillSettled: PAGE,
   // The popup and the shortcut ask for the active tab; a page asks for its own tab, which the browser names (checkSender refuses a tabId from it).
   fillRun: ANY,
@@ -487,7 +491,7 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
 
 export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>) => boolean } = {
   scan: () => true,
-  fill: m => optBool(m.overwrite) && optBool(m.typeahead) && optBool(m.reopen),
+  fill: m => optBool(m.overwrite) && optBool(m.typeahead) && optBool(m.reopen) && optAttemptId(m.fillId),
   noFields: () => true,
   stillFilling: () => true,
   submitPage: m => m.armed === true,

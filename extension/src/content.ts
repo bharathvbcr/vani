@@ -2825,7 +2825,8 @@ if (!window.__vaniApply && !coveredByParent()) {
         ...(meta?.attemptId ? { attemptId: meta.attemptId } : {}),
       };
     },
-    fillSettled: () => { void send({ type: "fillSettled" }).catch(() => undefined); },
+    fillSettled: fillId => { void send({ type: "fillSettled", ...(fillId ? { fillId } : {}) }).catch(() => undefined); },
+    fillHeartbeat: fillId => { void send({ type: "fillHeartbeat", ...(fillId ? { fillId } : {}) }).catch(() => undefined); },
     fillBusy: () => { sendReport(busyReport); toast(stillFillingNow()); },
     noFields: () => { sendReport(noFieldsReport); toast(NO_FIELDS_TEXT); },
     stillFilling: () => {

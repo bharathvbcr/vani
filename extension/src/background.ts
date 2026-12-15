@@ -38,6 +38,12 @@ import {
 } from "./submit";
 import { type SessionMapBacking, createSessionMapStore } from "./sessionstore";
 import {
+  FILL_GATE_TTL_MS,
+  FILL_LEASE_KEY,
+  type FillLeaseRecord,
+  createFillLeaseStore,
+} from "./filllease";
+import {
   type TabJobEntry,
   createTabJobEntry,
   matchesTabJobContext,
@@ -929,92 +935,55 @@ export function toTabFrames<T>(msg: ToContent, timeoutMs?: number): Promise<FanO
 }
 
 /**
- * One fill per tab, shared by the shortcut and the popup. Check-and-set is synchronous.
- * A frame reply, including the reply budget elapsing, does not clear it. A frame whose message
- * port has closed is not writing, so that frame is settled the same way a gone frame is.
- * fillSettled clears a frame that did write, and top-level navigation or closing the tab clears the gate.
+ * One fill per tab, shared by the shortcut, panel, and popup. Persisted in chrome.storage.session
+ * (falling back to memory when unavailable) with a unique `fillId` per attempt, periodic content-script
+ * heartbeats, and serialized transitions via createSessionMapStore.
  */
+export { FILL_GATE_TTL_MS };
 
-/** Hard upper bound on a fill gate (well above FRAME_REPLY_MS) so an unreachable frame can never hold a tab gate indefinitely. */
-export const FILL_GATE_TTL_MS = 120_000;
-
-type FillGate = { pending: Set<number>; sealed: boolean; createdAt: number; probing?: Promise<void> };
-const fillGates = new Map<number, FillGate>();
-
-function isFillGateExpired(gate: FillGate, now = Date.now()): boolean {
-  return now - gate.createdAt >= FILL_GATE_TTL_MS;
-}
-
-function claimFillGate(tabId: number): FillGate | null {
-  if (!Number.isInteger(tabId) || tabId < 0) return null;
-  const existing = fillGates.get(tabId);
-  if (existing) {
-    if (!isFillGateExpired(existing)) return null;
-    fillGates.delete(tabId);
-  }
-  const gate: FillGate = { pending: new Set(), sealed: false, createdAt: Date.now() };
-  fillGates.set(tabId, gate);
-  return gate;
-}
+const fillLeases = createFillLeaseStore({
+  store: chromeSessionBacking<FillLeaseRecord>(FILL_LEASE_KEY),
+});
+const inFlightFillProbes = new Map<string, Promise<void>>();
 
 /**
- * On-demand liveness probe against pending frames of a sealed gate before refusing a new fill with FILL_BUSY.
- * Settles any frame that is gone, transport-failed, or reports `shown: false`. Frames that are still actively
- * filling (`shown: true`), time out, or return an unrecognized reply remain protected.
+ * On-demand liveness probe against pending frames of a fill lease before refusing a new fill with FILL_BUSY
+ * or expiring a stale lease. Settles frames that are gone, transport-failed, idle (`shown: false`), or
+ * unresponsive past their lease expiry. Live frames (`shown: true`) renew their lease.
  */
-async function probeSealedGate(tabId: number, gate: FillGate): Promise<void> {
-  if (gate.probing) return gate.probing;
-  const ids = [...gate.pending];
-  if (ids.length === 0) {
-    clearFillGate(tabId, gate);
-    return;
-  }
+async function probeFillLease(tabId: number, lease: FillLeaseRecord): Promise<void> {
+  const key = `${tabId}:${lease.fillId}`;
+  const existing = inFlightFillProbes.get(key);
+  if (existing) return existing;
+  const ids = Object.keys(lease.frames).map(Number).filter(id => Number.isInteger(id) && id >= 0);
   const probe = (async () => {
     try {
+      if (ids.length === 0) {
+        await fillLeases.applyProbe(tabId, lease.fillId, { settleIds: [], renewIds: [], unresponsiveIds: [] });
+        return;
+      }
       const r = await fanOut(
         ids,
         frameId => chrome.tabs.sendMessage(tabId, { type: "stillFilling" } satisfies ToContent, { frameId }),
         (x: unknown): x is { shown: boolean } => ACCEPT.stillFilling(x),
         STILL_FILLING_MS,
       );
-      for (const id of r.gone) settleFillFrame(tabId, id, gate);
-      for (const id of r.transportFailed) settleFillFrame(tabId, id, gate);
+      const settleIds = [...r.gone, ...r.transportFailed];
+      const renewIds: number[] = [];
       for (const a of r.answered) {
-        if (a.reply.shown === false) settleFillFrame(tabId, a.frameId, gate);
+        if (a.reply.shown === true) renewIds.push(a.frameId);
+        else settleIds.push(a.frameId);
       }
-    } catch { /* a probe error never clears a live gate */ }
+      const unresponsiveIds = [...r.timedOut, ...r.replyFailed, ...r.busy];
+      await fillLeases.applyProbe(tabId, lease.fillId, { settleIds, renewIds, unresponsiveIds });
+    } catch { /* a probe error never clears a live lease */ }
   })();
-  gate.probing = probe;
+  inFlightFillProbes.set(key, probe);
   try {
     await probe;
   } finally {
-    if (gate.probing === probe) gate.probing = undefined;
+    if (inFlightFillProbes.get(key) === probe) inFlightFillProbes.delete(key);
   }
-}
-
-function armFillFrames(tabId: number, gate: FillGate, frameIds: readonly number[]): void {
-  if (fillGates.get(tabId) !== gate) return;
-  const next = new Set<number>();
-  for (const id of frameIds) if (Number.isInteger(id) && id >= 0) next.add(id);
-  gate.pending = next;
-}
-
-function settleFillFrame(tabId: number, frameId: number, gate?: FillGate): void {
-  const g = fillGates.get(tabId);
-  if (!g || (gate !== undefined && g !== gate) || !Number.isInteger(frameId)) return;
-  g.pending.delete(frameId);
-  if (g.sealed && g.pending.size === 0) fillGates.delete(tabId);
-}
-
-function sealFillGate(tabId: number, gate: FillGate): void {
-  if (fillGates.get(tabId) !== gate) return;
-  gate.sealed = true;
-  if (gate.pending.size === 0) fillGates.delete(tabId);
-}
-
-function clearFillGate(tabId: number, gate?: FillGate): void {
-  if (gate !== undefined && fillGates.get(tabId) !== gate) return;
-  fillGates.delete(tabId);
 }
 
 /**
@@ -1084,45 +1053,45 @@ async function markNoFields(tabId: number, on: boolean): Promise<void> {
 }
 
 /** `reopenFrame`: the one frame whose closed panel this fill brings back (a panel's own press); the popup and the shortcut set `msg.reopen` for all. */
-async function dispatchFill(tabId: number, gate: FillGate, msg: FillMessage, timeoutMs?: number, reopenFrame?: number): Promise<FanOut<FillReply>> {
+async function dispatchFill(tabId: number, fillId: string, msg: FillMessage, timeoutMs?: number, reopenFrame?: number): Promise<FanOut<FillReply>> {
+  const fillMsg: FillMessage = { ...msg, fillId };
   try {
-    const r = await toFrames<FillReply>(msg, {
+    const r = await toFrames<FillReply>(fillMsg, {
       registered: id => frameRegistry.list(id),
       tabId,
       timeoutMs,
       idempotent: false,
-      beforeAsk: ids => armFillFrames(tabId, gate, ids),
-      ...(reopenFrame === undefined ? {} : { forFrame: (id: number): ToContent => ({ ...msg, reopen: id === reopenFrame }) }),
+      beforeAsk: ids => { void fillLeases.arm(tabId, fillId, ids); },
+      ...(reopenFrame === undefined ? {} : { forFrame: (id: number): ToContent => ({ ...fillMsg, reopen: id === reopenFrame }) }),
     });
-    for (const id of r.gone) settleFillFrame(tabId, id, gate);
-    for (const id of r.transportFailed) settleFillFrame(tabId, id, gate);
-    for (const id of r.replyFailed) settleFillFrame(tabId, id, gate);
+    // Settle terminal outcomes only; `r.busy` (FILL_BUSY) and `r.timedOut` stay leased until fillSettled, frameReady, navigation, or a failed probe.
+    await fillLeases.settleMany(tabId, [...r.gone, ...r.transportFailed, ...r.replyFailed], fillId);
     void reportSilentFrames(tabId, r.failed, r.timedOut);
     await noticeNoFields(tabId, r);
     return r;
   } catch (e) {
     // Nothing was left filling: a throw here is "could not start" or no tab, not a frame that timed out.
-    clearFillGate(tabId, gate);
+    await fillLeases.clear(tabId, fillId);
     throw e;
   } finally {
-    sealFillGate(tabId, gate);
+    await fillLeases.seal(tabId, fillId);
   }
 }
 
 async function runTabFill(tabId: number, msg: FillMessage, timeoutMs?: number, reopenFrame?: number): Promise<FanOut<FillReply> | { error: string }> {
-  let gate = claimFillGate(tabId);
-  if (!gate) {
-    const existing = fillGates.get(tabId);
-    if (existing?.sealed) {
-      await probeSealedGate(tabId, existing);
-      gate = claimFillGate(tabId);
+  let claimed = await fillLeases.claim(tabId);
+  if (!claimed.ok) {
+    if (!claimed.inProcessActive) {
+      await probeFillLease(tabId, claimed.lease);
+      claimed = await fillLeases.claim(tabId);
     }
-    if (!gate) return { error: FILL_BUSY };
+    if (!claimed.ok) return { error: FILL_BUSY };
   }
+  const { fillId } = claimed;
   try {
-    return await dispatchFill(tabId, gate, msg, timeoutMs, reopenFrame);
+    return await dispatchFill(tabId, fillId, msg, timeoutMs, reopenFrame);
   } catch (e) {
-    clearFillGate(tabId, gate);
+    await fillLeases.clear(tabId, fillId);
     return { error: e instanceof Error ? e.message : String(e) };
   }
 }
@@ -1191,7 +1160,7 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
   }
   // A top-level navigation ends every document the tab's frames were registered for; the new page registers its own.
   if (info.status === "loading") {
-    clearFillGate(tabId);
+    void fillLeases.clear(tabId);
     tabLoading.add(tabId);
     void frameRegistry.forget(tabId);
     void deferredBoot.forget(tabId);
@@ -1214,7 +1183,7 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
   }
 });
 chrome.tabs.onRemoved.addListener(tabId => {
-  clearFillGate(tabId);
+  void fillLeases.clear(tabId);
   tabLoading.delete(tabId);
   const waiter = pendingSubmitWaiters.get(tabId);
   if (waiter) { pendingSubmitWaiters.delete(tabId); waiter.onRemoved(); }
@@ -1569,7 +1538,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // Only a content script is in a frame; the popup has no tab and no frameId.
       // The page URL is the browser's sender.url; a message carries none (checkSender refuses one that does).
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
-      settleFillFrame(ctx.tabId, ctx.frameId);
+      await fillLeases.settle(ctx.tabId, ctx.frameId);
       await frameRegistry.add(ctx.tabId, ctx.frameId, ctx.origin ?? undefined, ctx.url);
       // If a submit is pending on this tab (e.g. an embedded ATS iframe reloaded inside a static host page),
       // wake an active waiter or check confirmation directly (e.g. after popup close or MV3 worker restart).
@@ -1700,11 +1669,18 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       await sendFillReport(report, own, tabHost ?? own);
       return { ok: true };
     }
+    case "fillHeartbeat": {
+      const tabId = ctx.tabId;
+      const frameId = ctx.frameId;
+      if (tabId === undefined || frameId === undefined) return { error: "not from a frame", code: "bad_request" };
+      const ok = await fillLeases.heartbeat(tabId, frameId, msg.fillId);
+      return { ok };
+    }
     case "fillSettled": {
       const tabId = ctx.tabId;
       const frameId = ctx.frameId;
       if (tabId === undefined || frameId === undefined) return { error: "not from a frame", code: "bad_request" };
-      settleFillFrame(tabId, frameId);
+      await fillLeases.settle(tabId, frameId, msg.fillId);
       return { ok: true };
     }
     case "fillRun": {
