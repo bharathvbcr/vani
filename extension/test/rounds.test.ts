@@ -3,7 +3,7 @@ import { MAX_OBSERVED_ROOTS, carryMatches, observeRoots, recordAttempts, runRoun
 
 // A fake page: fields appear when another is filled, as a state list does after the country.
 interface FakeEl { id: string; isConnected: boolean }
-interface FakeRef { id: string; els: FakeEl[]; info: { value: string[]; kind: string; label: string; name: string; options: string[] }; widget: string; manual: string }
+interface FakeRef { id: string; els: FakeEl[]; info: { value: string[]; kind: string; label: string; name: string; options: string[]; multi?: boolean }; widget: string; manual: string }
 interface FakeOutcome { filled: boolean; reason?: string; retryable?: boolean; mutated?: boolean }
 
 const el = (id: string, isConnected = true): FakeEl => ({ id, isConnected });
@@ -258,6 +258,33 @@ describe("runRounds", () => {
     expect(p.settles).toEqual([]);
     expect(stops).toEqual(["max_rounds"]);
   });
+
+  test("conditional unchecked single checkboxes and ARIA switches revealed after round 1 are filled in round 2, while pre-checked and already-attempted toggles stay untouched", async () => {
+    const mkToggle = (id: string, value: string[], widget = "native"): FakeRef => ({
+      id,
+      els: [el(id)],
+      info: { value, kind: "checkbox", label: id, name: id, options: [] },
+      widget,
+      manual: "",
+    });
+    const round1Toggle = mkToggle("r1_unchecked", ["no"]);
+    const { p, deps } = page([field("country"), round1Toggle]);
+    p.never.add("r1_unchecked");
+    p.reveals.country = [
+      mkToggle("cond_checkbox", ["no"]),
+      mkToggle("cond_switch", ["no"], "aria-checkbox"),
+      mkToggle("cond_prechecked", ["yes"]),
+      { id: "cond_multi_select", els: [el("cond_multi_select")], info: { value: ["no"], kind: "checkbox", label: "cond_multi_select", name: "cond_multi_select", options: ["no"], multi: true }, widget: "native", manual: "" },
+      { id: "cond_group", els: [el("cg1"), el("cg2")], info: { value: ["no"], kind: "checkbox", label: "cond_group", name: "cond_group", options: ["yes", "no"] }, widget: "native", manual: "" },
+      field("cond_text_no", el("cond_text_no"), ["no"]),
+    ];
+    const out = await runRounds<FakeRef, FakeOutcome>(deps as never);
+    expect(p.rounds).toEqual([
+      ["country", "r1_unchecked"],
+      ["cond_checkbox", "cond_switch"],
+    ]);
+    expect(out.filter(o => o.filled).length).toBe(3);
+  });
 });
 
 describe("untriedRefs / recordAttempts", () => {
@@ -306,6 +333,91 @@ describe("untriedRefs / recordAttempts", () => {
     for (const f of [hasVal, tooLong, detached, refused, untouchable, manual]) {
       expect(seen.has(asEl(f.els[0]!))).toBe(true);
     }
+  });
+
+  test("treats unchecked single checkboxes and ARIA switches (['no']) as empty, while excluding checked, attempted, multi-select, multi-checkbox groups, and text fields", () => {
+    const uncheckedBox: FakeRef = {
+      id: "unchecked_box",
+      els: [el("unchecked_box")],
+      info: { value: ["no"], kind: "checkbox", label: "Consent", name: "consent", options: [] },
+      widget: "native",
+      manual: "",
+    };
+    const checkedBox: FakeRef = {
+      id: "checked_box",
+      els: [el("checked_box")],
+      info: { value: ["yes"], kind: "checkbox", label: "Prechecked", name: "prechecked", options: [] },
+      widget: "native",
+      manual: "",
+    };
+    const uncheckedSwitch: FakeRef = {
+      id: "unchecked_switch",
+      els: [el("unchecked_switch")],
+      info: { value: ["no"], kind: "checkbox", label: "Alerts", name: "", options: [] },
+      widget: "aria-checkbox",
+      manual: "",
+    };
+    const checkedSwitch: FakeRef = {
+      id: "checked_switch",
+      els: [el("checked_switch")],
+      info: { value: ["yes"], kind: "checkbox", label: "Alerts On", name: "", options: [] },
+      widget: "aria-checkbox",
+      manual: "",
+    };
+    const attemptedToggle: FakeRef = {
+      id: "attempted_toggle",
+      els: [el("attempted_toggle")],
+      info: { value: ["no"], kind: "checkbox", label: "Already Tried", name: "", options: [] },
+      widget: "native",
+      manual: "",
+    };
+    const selectMultiple: FakeRef = {
+      id: "select_multiple",
+      els: [el("select_multiple")],
+      info: { value: ["no"], kind: "checkbox", label: "Options", name: "opts", options: ["no"], multi: true },
+      widget: "native",
+      manual: "",
+    };
+    const multiGroupTwoEls: FakeRef = {
+      id: "multi_group_els",
+      els: [el("mg1"), el("mg2")],
+      info: { value: ["no"], kind: "checkbox", label: "Choices", name: "choices", options: ["yes", "no"] },
+      widget: "native",
+      manual: "",
+    };
+    const multiGroupTwoOpts: FakeRef = {
+      id: "multi_group_opts",
+      els: [el("mgo1")],
+      info: { value: ["no"], kind: "checkbox", label: "Choices", name: "choices2", options: ["yes", "no"] },
+      widget: "native",
+      manual: "",
+    };
+    const textWithNo = field("text_no", el("text_no"), ["no"]);
+    const selectWithNo: FakeRef = {
+      id: "select_no",
+      els: [el("select_no")],
+      info: { value: ["no"], kind: "select", label: "Answer", name: "ans", options: ["yes", "no"] },
+      widget: "native",
+      manual: "",
+    };
+
+    const seen = new WeakSet<Element>();
+    recordAttempts(seen, [attemptedToggle] as never, [{ filled: false, reason: "no_match" }]);
+
+    const result = untriedRefs(seen, [
+      uncheckedBox,
+      checkedBox,
+      uncheckedSwitch,
+      checkedSwitch,
+      attemptedToggle,
+      selectMultiple,
+      multiGroupTwoEls,
+      multiGroupTwoOpts,
+      textWithNo,
+      selectWithNo,
+    ] as never);
+
+    expect(result.map(r => (r as unknown as FakeRef).id)).toEqual(["unchecked_box", "unchecked_switch"]);
   });
 });
 

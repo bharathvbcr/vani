@@ -2,7 +2,7 @@
 // single-select combobox, multi-select combobox, and Workday prompt widgets.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { type Answer, type Bank, type FieldInfo, type Match, emptyBank } from "../src/types";
-import type { FieldRef } from "../src/extract";
+import { type FieldRef, scanForm } from "../src/extract";
 import {
   COMBO_FILL_CAP_MS,
   PROMPT_TIMING,
@@ -16,6 +16,7 @@ import {
 import { runRounds } from "../src/rounds";
 import { createSearchMemo } from "../src/searchmemo";
 import { FakeDoc, FakeEl, FakeInput, mutate } from "./fakedom";
+import { FDocument, FInput, installGlobals, restoreGlobals } from "./wddom";
 
 class FakeOption {
   selected = false;
@@ -629,6 +630,153 @@ describe("punctuation-aware choice matching and readback across choice drivers",
     const failOut = await fillRef(failCombo.ref("Skills"), makeMatch("skills", ["C++"]), { overwrite: true });
     expect(failOut).toMatchObject({ filled: false, reason: "manual", code: "kept_not" });
     expect(failCombo.values()).toEqual(["C"]);
+  });
+});
+
+describe("conditional single-control checkboxes across rounds", () => {
+  test("runRounds + scanForm + fillAll fills all five conditional single-control variants revealed after round 1", async () => {
+    installGlobals();
+    try {
+      const doc = new FDocument();
+      const form = doc.el("form");
+      doc.body.append(form);
+
+      // Round 1 trigger text field: filling it reveals the conditional section.
+      const triggerLbl = doc.el("label", { for: "country" }, "Country");
+      const triggerInput = doc.el("input", { id: "country", name: "country", type: "text" }) as FInput;
+      form.append(triggerLbl, triggerInput);
+
+      // Round 1 unchecked single checkbox (unmatched): must not be re-attempted in Round 2.
+      const r1Box = doc.el("input", { id: "r1-newsletter", name: "newsletter", type: "checkbox" }) as FInput;
+      r1Box.addEventListener("click", () => { r1Box.checked = !r1Box.checked; });
+      const r1Lbl = doc.el("label", { for: "r1-newsletter" }, "Subscribe to newsletter");
+      form.append(r1Box, r1Lbl);
+
+      // Conditional controls revealed only after Country is filled in Round 1.
+      let revealed = false;
+      let namedBox!: FInput;
+      let unnamedBox!: FInput;
+      let ariaCheckbox!: ReturnType<FDocument["el"]>;
+      let ariaSwitch!: ReturnType<FDocument["el"]>;
+      let pressedButton!: ReturnType<FDocument["el"]>;
+      let precheckedBox!: FInput;
+
+      const revealConditional = (): void => {
+        if (revealed || triggerInput.value.trim() === "") return;
+        revealed = true;
+        const section = doc.el("div", { id: "conditional-section" });
+
+        // 1. Named single native checkbox
+        namedBox = doc.el("input", { id: "cond-named", name: "work_auth_ack", type: "checkbox" }) as FInput;
+        namedBox.addEventListener("click", () => { namedBox.checked = !namedBox.checked; });
+        section.append(namedBox, doc.el("label", { for: "cond-named" }, "Confirm work authorization"));
+
+        // 2. Unnamed single native checkbox
+        unnamedBox = doc.el("input", { id: "cond-unnamed", type: "checkbox" }) as FInput;
+        unnamedBox.addEventListener("click", () => { unnamedBox.checked = !unnamedBox.checked; });
+        section.append(unnamedBox, doc.el("label", { for: "cond-unnamed" }, "Accept privacy terms"));
+
+        // 3. ARIA checkbox
+        ariaCheckbox = doc.el("div", {
+          id: "cond-aria-checkbox",
+          role: "checkbox",
+          "aria-checked": "false",
+          "aria-label": "Agree to background check",
+        });
+        ariaCheckbox.addEventListener("click", () => {
+          ariaCheckbox.setAttribute("aria-checked", ariaCheckbox.getAttribute("aria-checked") === "true" ? "false" : "true");
+        });
+        section.append(ariaCheckbox);
+
+        // 4. ARIA switch
+        ariaSwitch = doc.el("button", {
+          id: "cond-aria-switch",
+          type: "button",
+          role: "switch",
+          "aria-checked": "false",
+          "aria-label": "Enable interview reminders",
+        });
+        ariaSwitch.addEventListener("click", () => {
+          ariaSwitch.setAttribute("aria-checked", ariaSwitch.getAttribute("aria-checked") === "true" ? "false" : "true");
+        });
+        section.append(ariaSwitch);
+
+        // 5. Single aria-pressed toggle button
+        pressedButton = doc.el("button", {
+          id: "cond-aria-pressed",
+          type: "button",
+          "aria-pressed": "false",
+          "aria-label": "Open to relocation",
+        }, "Open to relocation");
+        pressedButton.addEventListener("click", () => {
+          pressedButton.setAttribute("aria-pressed", pressedButton.getAttribute("aria-pressed") === "true" ? "false" : "true");
+        });
+        section.append(pressedButton);
+
+        // Pre-checked conditional single checkbox: must be excluded from Round 2.
+        precheckedBox = doc.el("input", { id: "cond-prechecked", name: "already_checked", type: "checkbox" }) as FInput;
+        precheckedBox.checked = true;
+        precheckedBox.addEventListener("click", () => { precheckedBox.checked = !precheckedBox.checked; });
+        section.append(precheckedBox, doc.el("label", { for: "cond-prechecked" }, "Already confirmed consent"));
+
+        form.append(section);
+      };
+      triggerInput.addEventListener("input", revealConditional);
+      triggerInput.addEventListener("change", revealConditional);
+
+      const bank = makeBank([
+        { ...makeAnswer("country", ["United States"], ["Country"]), kind: "text" },
+        { ...makeAnswer("confirm work authorization", ["Yes"], ["Confirm work authorization"]), kind: "checkbox" },
+        { ...makeAnswer("accept privacy terms", ["Yes"], ["Accept privacy terms"]), kind: "checkbox" },
+        { ...makeAnswer("agree to background check", ["Yes"], ["Agree to background check"]), kind: "checkbox" },
+        { ...makeAnswer("enable interview reminders", ["Yes"], ["Enable interview reminders"]), kind: "checkbox" },
+        { ...makeAnswer("open to relocation", ["Yes"], ["Open to relocation"]), kind: "checkbox" },
+        { ...makeAnswer("already confirmed consent", ["No"], ["Already confirmed consent"]), kind: "checkbox" },
+      ]);
+
+      const roundLabels: string[][] = [];
+      let clock = 0;
+      const outcomes = await runRounds<FieldRef, FillOutcome>({
+        scan: () => scanForm(doc as unknown as Document).refs,
+        fill: async (refs, round) => {
+          roundLabels.push(refs.map(r => r.info.label));
+          return fillAll(refs, bank, "acme.example.com", { overwrite: round === 1 });
+        },
+        settle: async () => { clock += 250; },
+        now: () => clock,
+      });
+
+      expect(roundLabels).toEqual([
+        ["Country", "Subscribe to newsletter"],
+        [
+          "Confirm work authorization",
+          "Accept privacy terms",
+          "Agree to background check",
+          "Enable interview reminders",
+          "Open to relocation",
+        ],
+      ]);
+
+      expect(namedBox.checked).toBe(true);
+      expect(unnamedBox.checked).toBe(true);
+      expect(ariaCheckbox.getAttribute("aria-checked")).toBe("true");
+      expect(ariaSwitch.getAttribute("aria-checked")).toBe("true");
+      expect(pressedButton.getAttribute("aria-pressed")).toBe("true");
+      expect(precheckedBox.checked).toBe(true);
+      expect(r1Box.checked).toBe(false);
+
+      const filledLabels = outcomes.filter(o => o.filled).map(o => o.label);
+      expect(filledLabels).toEqual([
+        "Country",
+        "Confirm work authorization",
+        "Accept privacy terms",
+        "Agree to background check",
+        "Enable interview reminders",
+        "Open to relocation",
+      ]);
+    } finally {
+      restoreGlobals();
+    }
   });
 });
 
