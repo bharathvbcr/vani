@@ -156,7 +156,7 @@ func TestWorkedOnUnreadableStoreProtectsEverything(t *testing.T) {
 				t.Fatal("an unreadable store let a posting through")
 			}
 			n := w.note()
-			if !strings.Contains(n, "no digested job-board posting demoted") || !strings.Contains(n, tc.want) {
+			if !strings.Contains(n, "no browsable posting demoted") || !strings.Contains(n, tc.want) {
 				t.Fatalf("note %q, want it to name %q", n, tc.want)
 			}
 			if strings.Contains(n, "acme:1") {
@@ -229,7 +229,7 @@ func TestNearDupSummaryCarriesDigestedBoardCounts(t *testing.T) {
 	if text := (&env{stateDir: t.TempDir(), stderr: &bytes.Buffer{}}).runReportOf(runRef{ID: runID(rec), Source: "last", Path: "last.json", Rec: rec}, histT0, true); text.HasFailures {
 		t.Fatalf("a tolerated line needs attention:\n%s", text.Text)
 	}
-	s.WorkedOnUnread = "owner's work unreadable, no digested job-board posting demoted: marks"
+	s.WorkedOnUnread = "owner's work unreadable, no browsable posting demoted: marks"
 	text = (&env{stateDir: t.TempDir(), stderr: &bytes.Buffer{}}).runReportOf(runRef{ID: runID(rec), Source: "last", Path: "last.json", Rec: rec}, histT0, true)
 	if !text.HasFailures || !strings.Contains(text.Text, "owner's work unreadable") {
 		t.Fatalf("an unread check passed:\n%s", text.Text)
@@ -327,7 +327,7 @@ func TestWorkedOnWeighsTheCopyAgainstItsSurvivor(t *testing.T) {
 		if !w.protects(copyK, surv) || !w.protects("dc:dice:other", surv) {
 			t.Fatal("an unreadable store let a copy through")
 		}
-		if n := w.note(); !strings.Contains(n, "no digested job-board posting demoted: manual triage") {
+		if n := w.note(); !strings.Contains(n, "no browsable posting demoted: manual triage") {
 			t.Fatalf("note %q", n)
 		}
 	})
