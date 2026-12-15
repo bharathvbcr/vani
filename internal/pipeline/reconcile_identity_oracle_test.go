@@ -44,7 +44,13 @@ func bruteURLClaim(p posting.Posting, existing []ledger.Record) (ledger.Record, 
 		}
 		found, has = claim[0], true
 	}
-	return found, has
+	if !has {
+		return ledger.Record{}, false
+	}
+	if conflictingRequisitions(requisitionIDs(p.Key, p), requisitionIDs(found.Key, found.Posting)) {
+		return ledger.Record{}, false
+	}
+	return found, true
 }
 
 func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (posting.Key, string, bool) {
@@ -113,15 +119,21 @@ func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (po
 }
 
 // bruteShares: p and the record (other, under otherKey) share a link or a
-// requisition id, by plain scans of both lists.
+// requisition id, by plain scans of both lists. Disjoint non-empty requisition
+// ids prevent a shared link match.
 func bruteShares(p, other posting.Posting, otherKey posting.Key) bool {
+	pReqs := requisitionIDs(p.Key, p)
+	otherReqs := requisitionIDs(otherKey, other)
+	if conflictingRequisitions(pReqs, otherReqs) {
+		return false
+	}
 	for _, a := range urlKeys(p) {
 		if slices.Contains(urlKeys(other), a) {
 			return true
 		}
 	}
-	for _, a := range requisitionIDs(p.Key, p) {
-		if slices.Contains(requisitionIDs(otherKey, other), a) {
+	for _, a := range pReqs {
+		if slices.Contains(otherReqs, a) {
 			return true
 		}
 	}
