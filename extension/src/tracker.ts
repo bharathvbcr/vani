@@ -12,7 +12,7 @@ import type { Bank, FieldInfo } from "./types";
 import { emptyBank } from "./types";
 import { BANK_FULL, answerKey, hostDisabled, mergeCapture, providerWrote } from "./bank";
 import { classify } from "./classify";
-import { type FieldRef, type FormScan, WD_DATE_WRAPPER, fillActing, fillTouched, fillWriting, filledBy, inWorkdayDate, onFillPassEnd, onPutBack, readRefValue, scanForm, withReviewTags, workdayDate, writeStatus } from "./extract";
+import { type FieldRef, type FormScan, WD_DATE_WRAPPER, fillActing, fillTouched, fillWriting, filledBy, inWorkdayDate, onFillPassEnd, onPutBack, partDisplay, readRefValue, scanForm, shownDigits, withReviewTags, workdayDate, writeStatus } from "./extract";
 import { fieldDigest, pendingDiff } from "./capture";
 import type { CaptureReply } from "./messages";
 import { isFinalSubmit } from "./applied";
@@ -401,7 +401,12 @@ export function createTracker(d: TrackerDeps): Tracker {
    * answer only once it differs from that: tabbing through, or clicking, a date the resume parser filled is not entering it.
    */
   const before = new WeakMap<object, string>();
-  const partsOf = (r: FieldRef): string => r.els.map(e => { const v: unknown = Reflect.get(e, "value"); return typeof v === "string" ? v : ""; }).join("\u0000");
+  const partsOf = (r: FieldRef): string => r.els.map(e => {
+    const d = e.localName === "input" ? partDisplay(e) : null;
+    if (d) return shownDigits(d);
+    const v: unknown = Reflect.get(e, "value");
+    return typeof v === "string" ? v : "";
+  }).join("\u0000");
   /** Set once the person operated a Workday date on this page: only then is a click in a dialog or grid read as a calendar pick. */
   let wdTouched = false;
   /**

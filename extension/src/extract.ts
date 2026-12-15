@@ -1390,6 +1390,10 @@ function together(a: HTMLElement, b: HTMLElement): boolean {
 function partValue(el: HTMLElement): string {
   if (el.localName === "select") { const s = el as HTMLSelectElement; return s.selectedIndex >= 0 && s.value !== "" ? clean(s.options[s.selectedIndex]!.text) : ""; }
   if (isComboPart(el)) return readWidgetValue(el)[0] ?? "";
+  if (el.localName === "input") {
+    const display = partDisplay(el);
+    if (display) return shownDigits(display);
+  }
   return clean((el as HTMLInputElement).value);
 }
 
@@ -1418,6 +1422,30 @@ function yearAlone(r: FieldRef): boolean {
 
 /** The element around one Workday date's parts (and, as read by third parties, its display boxes and calendar icon). */
 export const WD_DATE_WRAPPER = "[data-automation-id=dateInputWrapper]";
+
+/**
+ * A Workday date part's display box ("dateSection<Part>-display", in the part's own segment inside its date's wrapper): what the
+ * person sees, and the widget's own state. Third-party notes (claimed, not read live) say the input under it can read back a value
+ * the native setter wrote while the widget never takes it, so the box, not input.value, says whether a write landed. null when the
+ * part is not Workday's or the page shows no such box: then the write and its check are the ones every other date gets.
+ */
+export function partDisplay(el: HTMLElement): HTMLElement | null {
+  const m = /^dateSection(Month|Day|Year)-input$/.exec(el.getAttribute("data-automation-id") ?? "");
+  const wrapper = m ? el.closest(WD_DATE_WRAPPER) : null;
+  if (!m || !wrapper) return null;
+  for (let n = el.parentElement; n; n = n.parentElement) {
+    const d = n.querySelector<HTMLElement>(`[data-automation-id=dateSection${m[1]}-display]`);
+    if (d) return d;
+    if (n === wrapper) break;
+  }
+  return null;
+}
+
+/** The digits a part's display box shows: "" while it shows its mask ("MM", "YYYY") or anything that is not a number. */
+export function shownDigits(display: HTMLElement): string {
+  const t = (display.textContent ?? "").trim();
+  return /^\d{1,4}$/.test(t) ? t : "";
+}
 
 /** Workday's date controls: every month, day and year box is "dateSection<Part>-input", whatever date it belongs to. */
 function workdayDatePart(el: Element): boolean {

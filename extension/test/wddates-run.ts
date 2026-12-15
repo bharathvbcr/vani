@@ -22,6 +22,7 @@ const { createTracker, flushNotice } = await import("../src/tracker");
 const { mergeCapture } = await import("../src/bank");
 const { matchField } = await import("../src/match");
 const { fillRef, fillAll, beginFill, undoFill } = await import("../src/fill");
+const { evaluateWrites } = await import("../src/readback");
 const { withoutAnnouncement, dateGroupText } = await import("../src/extract");
 const { nonWorkdayLabels, nonWorkdayCapture } = await import("./wdparity");
 const { emptyBank } = await import("../src/types");
@@ -1425,6 +1426,64 @@ out.duringPass = duringPass;
       flushNotice(base),
       flushNotice({ ...base, incompleteDates: 0, reason: "route change" }),
     ];
+  }
+  { // Display-only Workday dates: keys update displays[i].textContent while input.value stays "".
+    // 1) scanForm and readRefValue read displayed digits (and [] for masked/half-filled or stale input.value over cleared display).
+    const pScan = page(mk({ displayOnly: true, counters: [3], eduCounters: [] }));
+    const wScan = pScan.we[0]!.from;
+    const refEmpty = scanForm(pScan.doc as unknown as ParentNode).refs.find(r => r.widget === "split-date" && r.info.automationId === "formField-startDate")!;
+    const emptyScan = refEmpty.info.value;
+    const emptyRead = readRefValue(refEmpty);
+    enter(pScan.doc, wScan, "2019-05", "type", "offscreen");
+    const refFilled = scanForm(pScan.doc as unknown as ParentNode).refs.find(r => r.widget === "split-date" && r.info.automationId === "formField-startDate")!;
+    const filledScan = refFilled.info.value;
+    const filledRead = readRefValue(refFilled);
+    const filledValues = wScan.parts.map(x => x.value);
+    const filledDisplays = wScan.displays.map(d => d.textContent);
+    // Stale input.value under a cleared display box must not hide the clear.
+    wScan.parts[0]!.value = "5";
+    wScan.parts[1]!.value = "2019";
+    wScan.displays[0]!.textContent = "MM";
+    wScan.displays[1]!.textContent = "YYYY";
+    const staleClearedRead = readRefValue(refFilled);
+
+    // 2) Capture on a display-only keys widget sends all entered dates.
+    const capDisplayOnly = view(await capture(base({ behaviour: "keys", layout: "offscreen", displayOnly: true }), enterAll("type", "offscreen")));
+
+    // 3) evaluateWrites: after fill on display-only widget -> held: true; after clearing display boxes -> held: false.
+    const pEval = page(mk({ displayOnly: true, counters: [3], eduCounters: [] }));
+    const wEval = pEval.we[0]!.from;
+    const evalRefs = scanForm(pEval.doc as unknown as ParentNode).refs.filter(r => r.widget === "split-date");
+    const evalFrom = evalRefs.find(r => r.info.automationId === "formField-startDate")!;
+    const evalMatch = matchField(evalFrom.info, bankWith(), B_HOST, Date.parse("2026-12-05T00:00:00Z"), null)!;
+    beginFill();
+    const evalFillRes = await fillRef(evalFrom, evalMatch, { host: B_HOST });
+    const writesAfterFill = evaluateWrites(evalRefs);
+    const evalValuesAfterFill = wEval.parts.map(x => x.value);
+    // Clear display boxes back to mask while input.value remains "".
+    wEval.displays[0]!.textContent = "MM";
+    wEval.displays[1]!.textContent = "YYYY";
+    const writesAfterClear = evaluateWrites(evalRefs);
+
+    // 4) undoFill after a manual display edit on a display-only widget preserves the manual edit.
+    const pUndo = page(mk({ displayOnly: true, counters: [3], eduCounters: [] }));
+    const wUndo = pUndo.we[0]!.from;
+    const undoFrom = scanForm(pUndo.doc as unknown as ParentNode).refs.find(r => r.widget === "split-date" && r.info.automationId === "formField-startDate")!;
+    const undoMatch = matchField(undoFrom.info, bankWith(), B_HOST, Date.parse("2026-12-05T00:00:00Z"), null)!;
+    beginFill();
+    const undoFillRes = await fillRef(undoFrom, undoMatch, { host: B_HOST });
+    // User manually edits the date via keys (displayOnly keeps input.value empty).
+    enter(pUndo.doc, wUndo, "2018-07", "type", "offscreen");
+    const beforeUndo = { values: wUndo.parts.map(x => x.value), displays: wUndo.displays.map(d => d.textContent), read: readRefValue(undoFrom) };
+    const undoRep = await undoFill();
+    const afterUndo = { values: wUndo.parts.map(x => x.value), displays: wUndo.displays.map(d => d.textContent), read: readRefValue(undoFrom) };
+
+    out.displayOnly = {
+      scan: { emptyScan, emptyRead, filledScan, filledRead, filledValues, filledDisplays, staleClearedRead },
+      capture: capDisplayOnly,
+      readback: { filled: evalFillRes.filled, valuesAfterFill: evalValuesAfterFill, afterFill: writesAfterFill, afterClear: writesAfterClear },
+      undo: { filled: undoFillRes.filled, beforeUndo, rep: undoRep, afterUndo },
+    };
   }
   out.review = review;
 }
