@@ -48,9 +48,9 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // (by 117 B), so only it moved.
   // Measured on integ15/e-ui (#603 contrast tokens and forced-colors rules, #602 focus restoration and labels, #605
   // focus-aware dock and tooltip placement; against main 601e9c10 at 963,993 B: #603 +2,246 B, #602 +2,187 B, #605
-  // +1,265 B), dist-chrome and dist-safari identical: content.js 451,264 B (440.7 KB), popup.js 185,092 B (180.8 KB),
-  // background.js 172,199 B (168.2 KB), crawler.js 160,890 B (157.1 KB), total of the four 969,445 B (946.7 KB). Only
-  // the total was over (by 741 B), so only it moved.
+  // +1,265 B, the frame-focus fix +26 B), dist-chrome and dist-safari identical: content.js 451,290 B (440.7 KB), popup.js 185,092 B (180.8 KB),
+  // background.js 172,199 B (168.2 KB), crawler.js 160,890 B (157.1 KB), total of the four 969,471 B (946.7 KB). Only
+  // the total was over (by 767 B), so only it moved.
   // Each ceiling is the measurement plus ~8 KB, rounded up to a whole KB; the total is the measured total plus ~10 KB.
   "content.js": 441 * KB,
   "popup.js": 188 * KB,
