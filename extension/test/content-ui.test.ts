@@ -235,7 +235,7 @@ describe("what a report or a learn may carry", () => {
 
   test("every error a report carries is scrubbed against the saved values", () => {
     const sends = content.split("\n").filter(l => l.includes("errorOf("));
-    expect(sends.length).toBe(2);
+    expect(sends.length).toBe(3);
     for (const l of sends) expect(l).toContain("bankAnswerValues(");
     expect(content).toContain("values: bankAnswerValues(b)");
   });

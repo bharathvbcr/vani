@@ -25,15 +25,22 @@ const maxLabelBatch = 200
 // --labels at the repo's eval/jd_triage to keep them in git. JD text always
 // stays in the state dir, so git only ever holds hashes.
 func (e *env) openEvalStore(labels string) (*eval.Store, error) {
-	if labels == "" {
-		labels = filepath.Join(e.stateDir, "eval", "labels")
-	}
-	s, err := eval.NewStore(labels, filepath.Join(e.stateDir, "eval", "text"))
+	labels, text := e.evalStoreDirs(labels)
+	s, err := eval.NewStore(labels, text)
 	if err != nil {
 		return nil, err
 	}
 	s.AfterWrite = func() { e.reexportHeldout(s) }
 	return s, nil
+}
+
+// evalStoreDirs is the label directory (labels, or the state dir's default)
+// and the state dir's text directory.
+func (e *env) evalStoreDirs(labels string) (labelDir, textDir string) {
+	if labels == "" {
+		labels = filepath.Join(e.stateDir, "eval", "labels")
+	}
+	return labels, filepath.Join(e.stateDir, "eval", "text")
 }
 
 // ledgerRecords reads the ledger for commands that only read it. It takes no
@@ -217,6 +224,9 @@ func (e *env) openTeacherReadings() eval.TeacherSource {
 }
 
 func (e *env) cmdEval(args []string) error {
+	if len(args) > 0 && args[0] == "dedup" {
+		return e.cmdEvalDedup(args[1:])
+	}
 	fs := e.newFlags("eval")
 	labels := fs.String("labels", "", "label directory (default: state dir)")
 	heldOut := fs.String("held-out", "", "also report Promotion over a registered held-out split ("+strings.Join(eval.SplitNames(), ", ")+")")
@@ -302,4 +312,113 @@ func (e *env) evalNames() (eval.Names, error) {
 		n.UseDomainFit = live.UseDomainFit
 	}
 	return n, nil
+}
+
+func (e *env) cmdEvalDedup(args []string) error {
+	if len(args) == 0 {
+		return usagef("eval dedup: expected subcommand (draw, label, score)")
+	}
+	switch args[0] {
+	case "draw":
+		return e.cmdEvalDedupDraw(args[1:])
+	case "label":
+		return e.cmdEvalDedupLabel(args[1:])
+	case "score":
+		return e.cmdEvalDedupScore(args[1:])
+	default:
+		return usagef("eval dedup: unknown subcommand %q (expected draw, label, score)", args[0])
+	}
+}
+
+func (e *env) cmdEvalDedupDraw(args []string) error {
+	fs := e.newFlags("eval dedup draw")
+	labels := fs.String("labels", "", "label directory (default: state dir)")
+	n := fs.Int("n", 30, "number of unlabeled pairs to draw (1..200)")
+	seed := fs.Int64("seed", 0, "deterministic RNG seed (0: time-based)")
+	asJSON := e.jsonFlag(fs, "draw summary as JSON on stdout (no posting text)")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if *n < 1 || *n > eval.DedupMaxBatch {
+		return usagef("eval dedup draw: -n must be within 1..%d", eval.DedupMaxBatch)
+	}
+	s, err := e.openEvalStore(*labels)
+	if err != nil {
+		return err
+	}
+	recs, err := e.ledgerRecords()
+	if err != nil {
+		return err
+	}
+	sd := *seed
+	if sd == 0 {
+		sd = now().UnixNano()
+	}
+	res, err := eval.DrawDedupPairs(recs, s, eval.DedupDrawOptions{
+		N:    *n,
+		Seed: sd,
+		Now:  now().UTC(),
+	})
+	if err != nil {
+		return err
+	}
+	return e.reply(*asJSON, res, nil, func() {
+		fmt.Fprintf(e.stdout, "Drew %d dedup pair(s) (requested %d, seed %d):\n", res.DrawnCount, res.Requested, res.Seed)
+		for _, st := range eval.DedupStrata {
+			fmt.Fprintf(e.stdout, "  %-24s drawn=%-3d pool=%d\n", st, res.ByStratum[st], res.PoolByStratum[st])
+		}
+	})
+}
+
+func (e *env) cmdEvalDedupLabel(args []string) error {
+	fs := e.newFlags("eval dedup label")
+	labels := fs.String("labels", "", "label directory (default: state dir)")
+	n := fs.Int("n", 20, "maximum pairs to label this session (1..200)")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if *n < 1 || *n > eval.DedupMaxBatch {
+		return usagef("eval dedup label: -n must be within 1..%d", eval.DedupMaxBatch)
+	}
+	s, err := e.openEvalStore(*labels)
+	if err != nil {
+		return err
+	}
+	done, err := eval.LabelDedupPairs(stdin, e.stdout, s, *n)
+	fmt.Fprintf(e.stdout, "labeled %d dedup pair(s)\n", done)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
+}
+
+func (e *env) cmdEvalDedupScore(args []string) error {
+	fs := e.newFlags("eval dedup score")
+	labels := fs.String("labels", "", "label directory (default: state dir)")
+	resamples := fs.Int("resamples", 500, "bootstrap resamples for 95% CIs")
+	seed := fs.Int64("seed", 1, "deterministic bootstrap seed")
+	asJSON := e.jsonFlag(fs, "dedup score report as JSON on stdout")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if *resamples < 0 || *resamples == 1 || *resamples > 5000 {
+		return usagef("eval dedup score: --resamples must be 0 (default) or within 2..5000")
+	}
+	// Score only reads: open the store without creating its directories.
+	s, err := eval.OpenStore(e.evalStoreDirs(*labels))
+	if err != nil {
+		return err
+	}
+	ctx, stop := signalContext()
+	defer stop()
+	rep, err := eval.ScoreDedupPairs(ctx, s, eval.DedupScoreOptions{
+		Resamples: *resamples,
+		Seed:      *seed,
+	})
+	if err != nil {
+		return err
+	}
+	return e.reply(*asJSON, rep, nil, func() {
+		fmt.Fprint(e.stdout, eval.FormatDedupScoreReport(rep))
+	})
 }

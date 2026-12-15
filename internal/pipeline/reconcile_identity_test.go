@@ -609,6 +609,170 @@ func TestEmployerATSBeatsNonTerminalUnprotectedJobBoard(t *testing.T) {
 		wantLive(t, l, emp.Key)
 		wantDuplicate(t, l, pg.Key, emp.Key)
 	})
+
+	t.Run("weak_scrape_first_folds_onto_arriving_employer_ats_despite_metadata_diff", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			board  sources.Board
+			key    posting.Key
+			source string
+		}{
+			{
+				name:   "job_board_scrape",
+				board:  sources.Board{ATS: posting.Page, Token: "www-linkedin-com-scrape", Company: "LinkedIn"},
+				key:    posting.Key("pg:www-linkedin-com-scrape:12345"),
+				source: "www.linkedin.com",
+			},
+			{
+				name:   "employer_careers_page",
+				board:  sources.Board{ATS: posting.Page, Token: "careers-acme-com", Company: "Acme Corp"},
+				key:    posting.Key("pg:careers-acme-com:12345"),
+				source: "careers.acme.com",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				pg := posting.Posting{
+					Key: tc.key, ATS: posting.Page, SourceHost: tc.source,
+					Company: "Acme Inc.", Title: "Platform Lead", Location: "Berlin",
+					URL: sharedURL, Description: "d",
+				}
+				emp := ghJob(t, "999999", "Staff Engineer", "Remote", sharedURL)
+
+				reconcileOne(t, l, tc.board, t0, pg)
+				s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
+				if s.New != 1 || s.Duplicate != 1 {
+					t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
+				}
+				wantLive(t, l, emp.Key)
+				wantDuplicate(t, l, pg.Key, emp.Key)
+			})
+		}
+	})
+
+	t.Run("weak_scrape_first_respects_protected_worked_on_and_digested_guards", func(t *testing.T) {
+		liBoard := sources.Board{ATS: posting.Page, Token: "www-linkedin-com-scrape", Company: "LinkedIn"}
+		makeWeak := func() posting.Posting {
+			return posting.Posting{
+				Key: posting.Key("pg:www-linkedin-com-scrape:12345"), ATS: posting.Page, SourceHost: "www.linkedin.com",
+				Company: "Acme Inc.", Title: "Platform Lead", Location: "Berlin",
+				URL: sharedURL, Description: "d",
+			}
+		}
+
+		t.Run("protected_weak_record_stays_live", func(t *testing.T) {
+			l := openLedger(t)
+			pg := makeWeak()
+			emp := ghJob(t, "999999", "Staff Engineer", "Remote", sharedURL)
+			reconcileOne(t, l, liBoard, t0, pg)
+
+			rc := NewReconciler(l)
+			rc.Protect(func(k posting.Key) bool { return k == pg.Key })
+			s, err := rc.Reconcile(ctx, board, []posting.Posting{emp}, t0.Add(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.New != 1 || s.Duplicate != 0 {
+				t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+			}
+			wantLive(t, l, pg.Key, emp.Key)
+		})
+
+		t.Run("worked_on_digested_weak_record_stays_digested", func(t *testing.T) {
+			l := openLedger(t)
+			pg := makeWeak()
+			emp := ghJob(t, "999999", "Staff Engineer", "Remote", sharedURL)
+			reconcileOne(t, l, liBoard, t0, pg)
+			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: pg.Key, Status: posting.Digested}); err != nil {
+				t.Fatal(err)
+			}
+
+			rc := NewReconciler(l)
+			rc.WorkedOn(func(copyKey, _ posting.Key) bool { return copyKey == pg.Key })
+			s, err := rc.Reconcile(ctx, board, []posting.Posting{emp}, t0.Add(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.New != 1 || s.Duplicate != 0 {
+				t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+			}
+			if r := rec(t, l, pg.Key); r.Status != posting.Digested {
+				t.Fatalf("worked-on digested weak record changed to %s", r.Status)
+			}
+			wantLive(t, l, emp.Key)
+		})
+
+		t.Run("unworked_digested_weak_record_stays_digested", func(t *testing.T) {
+			l := openLedger(t)
+			pg := makeWeak()
+			emp := ghJob(t, "999999", "Staff Engineer", "Remote", sharedURL)
+			reconcileOne(t, l, liBoard, t0, pg)
+			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: pg.Key, Status: posting.Digested}); err != nil {
+				t.Fatal(err)
+			}
+
+			s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
+			if s.New != 1 || s.Duplicate != 0 {
+				t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+			}
+			if r := rec(t, l, pg.Key); r.Status != posting.Digested {
+				t.Fatalf("unworked digested weak record changed to %s", r.Status)
+			}
+			wantLive(t, l, emp.Key)
+		})
+	})
+
+	t.Run("weak_scrape_first_blocked_by_disjoint_requisitions_or_rival_employer_ats", func(t *testing.T) {
+		t.Run("disjoint_requisitions", func(t *testing.T) {
+			l := openLedger(t)
+			wdBoard := sources.Board{ATS: posting.Workday, Token: "acme/external", Company: "Acme", Host: "acme.wd5.myworkdayjobs.com"}
+			wdShared := "https://acme.wd5.myworkdayjobs.com/careers/job/Austin-TX/Senior-Engineer_JR-1001"
+			pgBoard := sources.Board{ATS: posting.Page, Token: "careers-acme-com", Company: "Acme Corp"}
+			pg := posting.Posting{
+				Key: posting.Key("pg:careers-acme-com:12345"), ATS: posting.Page, SourceHost: "careers.acme.com",
+				Company: "Acme Inc.", Title: "Platform Lead", Location: "London, UK",
+				URL: "https://careers.acme.com/jobs/12345?req_id=JR-UK-202", ApplyURL: wdShared, Description: "d",
+			}
+			emp := posting.Posting{
+				Key: posting.Key("wd:acme:external:JR-US-101"), ATS: posting.Workday,
+				Company: "Acme", Title: "Senior Engineer", Location: "Austin, TX",
+				URL: wdShared, Description: "d",
+			}
+
+			reconcileOne(t, l, pgBoard, t0, pg)
+			s := reconcileOne(t, l, wdBoard, t0.Add(time.Hour), emp)
+			if s.New != 1 || s.Duplicate != 0 {
+				t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+			}
+			wantLive(t, l, pg.Key, emp.Key)
+		})
+
+		t.Run("rival_live_employer_ats_blocks_demotion", func(t *testing.T) {
+			l := openLedger(t)
+			pgBoard := sources.Board{ATS: posting.Page, Token: "www-linkedin-com-scrape", Company: "LinkedIn"}
+			pg := posting.Posting{
+				Key: posting.Key("pg:www-linkedin-com-scrape:12345"), ATS: posting.Page, SourceHost: "www.linkedin.com",
+				Company: "Acme Inc.", Title: "Platform Lead", Location: "Berlin",
+				URL: sharedURL, Description: "d",
+			}
+			rival1 := ghJob(t, "111", "Staff Engineer", "Remote", sharedURL)
+			rival2 := ghJob(t, "222", "Senior Engineer", "Austin", sharedURL)
+			reconcileOne(t, l, pgBoard, t0, pg)
+			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: rival1.Key, Status: posting.Live, Posting: &rival1}); err != nil {
+				t.Fatal(err)
+			}
+			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: rival2.Key, Status: posting.Live, Posting: &rival2}); err != nil {
+				t.Fatal(err)
+			}
+
+			lv := lvJob(t, "333", "Principal Engineer", "NYC", sharedURL)
+			s := reconcileOne(t, l, lvBoard, t0.Add(time.Hour), lv)
+			if s.New != 1 || s.Duplicate != 0 {
+				t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+			}
+			wantLive(t, l, pg.Key, rival1.Key, rival2.Key, lv.Key)
+		})
+	})
 }
 
 func TestCrossBoardURLFoldingFoldsExactTwins(t *testing.T) {

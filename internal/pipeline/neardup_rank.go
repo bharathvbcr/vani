@@ -21,15 +21,35 @@ const (
 	tierJobBoard int8 = 1 // a job board that lists many employers
 )
 
+// boardOfPosting returns the tier and canonical job-board name for a posting
+// with key k and optional sourceHost (Posting.SourceHost). Both values are
+// derived from a single posting.SourceOfPosting call so tier and board
+// identity never diverge.
+func boardOfPosting(k posting.Key, sourceHost string) (int8, string) {
+	if name := posting.SourceOfPosting(k, sourceHost).Name; name != "" {
+		return tierJobBoard, name
+	}
+	return tierEmployer, ""
+}
+
 // tierOfPosting is the tier of a posting with key k and optional sourceHost
 // (Posting.SourceHost). When sourceHost is set on a Page posting, it checks
 // IsAggregatorHost via posting.SourceOfPosting instead of the flattened scrape
 // slug; legacy records with empty sourceHost fall back to posting.SourceOf(k).
 func tierOfPosting(k posting.Key, sourceHost string) int8 {
-	if posting.SourceOfPosting(k, sourceHost).Name != "" {
-		return tierJobBoard
+	tier, _ := boardOfPosting(k, sourceHost)
+	return tier
+}
+
+// isCrossBoard reports whether a and b are postings from two distinct job
+// boards. Both records must be tierJobBoard with non-empty resolved board names
+// that differ.
+func isCrossBoard(a, b *dupRec) bool {
+	if a.tier != tierJobBoard || b.tier != tierJobBoard {
+		return false
 	}
-	return tierEmployer
+	ba, bb := a.boardName(), b.boardName()
+	return ba != "" && bb != "" && ba != bb
 }
 
 // subjKind is what the stage may do to an indexed (open) posting.

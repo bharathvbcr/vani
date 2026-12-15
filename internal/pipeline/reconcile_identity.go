@@ -415,18 +415,19 @@ func urlTwin(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (postin
 }
 
 // markURLTwins is rule 1 from the other side: an employer-tier ATS posting p
-// written live beats every non-terminal, unprotected job-board record that
-// shares one of its identity links, demoting those records to p's duplicates
-// with their children reparented in the same batch. A link that another open
-// employer-tier record (or a job-board record that retains survivor status
-// under policy) also claims identifies no one and demotes nothing, as in
-// urlClaim. Unlike urlClaim, several job-board records claiming one link do
-// not make it ambiguous here: p is the employer's own posting at that link,
-// so each of them is a copy of it, unless its requisition ids and p's are
-// both non-empty and disjoint (conflictingRequisitions), which names another job (two job-board copies left split by earlier
-// runs are the common case: one listing never sees its own writes). Digested
-// job-board records are left untouched (blocksExactDemotion) so handoff waits
-// until p is Digested.
+// written live beats every non-terminal, unprotected job-board record and
+// weakly keyed copy that shares one of its identity links, demoting those
+// records to p's duplicates with their children reparented in the same batch.
+// A link that another open non-weak employer-tier record (or a non-weak
+// job-board record that retains survivor status under policy) also claims
+// identifies no one and demotes nothing, as in urlClaim. Unlike urlClaim,
+// several job-board or weak copies claiming one link do not make it ambiguous
+// here: p is the employer's own posting at that link, so each of them is a
+// copy of it, unless its requisition ids and p's are both non-empty and
+// disjoint (conflictingRequisitions), which names another job (two job-board
+// copies left split by earlier runs are the common case: one listing never
+// sees its own writes). Digested records are left untouched
+// (blocksExactDemotion) so handoff waits until p is Digested.
 func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) || tierOfPosting(p.Key, p.SourceHost) != tierEmployer {
 		return 0, nil
@@ -439,14 +440,14 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 		blocked := false
 		for _, k := range idx.byURL[u] {
 			in := idx.info[k]
-			if k == p.Key || weakKey(k) || closed(in.status) {
+			if k == p.Key || closed(in.status) {
 				continue
 			}
-			if identityTier(k, in.status, in.sourceHost, p.Key, policy) <= tierEmployer {
+			if !weakKey(k) && identityTier(k, in.status, in.sourceHost, p.Key, policy) <= tierEmployer {
 				blocked = true // another employer-tier claim: the link identifies no one
 				break
 			}
-			// A job-board record naming a different requisition is another job at
+			// A record naming a different requisition is another job at
 			// the same link, as in urlClaim: it is never p's copy.
 			if conflictingRequisitions(pReqs, in.reqs) {
 				continue

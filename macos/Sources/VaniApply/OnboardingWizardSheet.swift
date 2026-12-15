@@ -122,7 +122,7 @@ struct OnboardingWizardSheet: View {
     // MARK: - Chrome
 
     private var stepBar: some View {
-        HStack(spacing: 8) {
+        WrapLayout(spacing: 8) {
             ForEach(Step.allCases) { step in
                 let active = step == currentStep
                 Button { go(to: step.rawValue) } label: {
@@ -137,6 +137,7 @@ struct OnboardingWizardSheet: View {
                 .accessibilitySelectable(active)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
@@ -155,10 +156,11 @@ struct OnboardingWizardSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Add at least one company board. Vani adds each board's API host to allowed_hosts.")
                 .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Starter boards").font(.subheadline.weight(.semibold))
-                HStack(spacing: 8) {
+                WrapLayout(spacing: 8) {
                     ForEach(Self.starterBoards) { starter in
                         let exists = boards.contains { $0.ats == starter.ats && $0.token == starter.token }
                         Button {
@@ -170,11 +172,12 @@ struct OnboardingWizardSheet: View {
                         .controlSize(.small)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("A custom board").font(.subheadline.weight(.semibold))
-                HStack(spacing: 8) {
+                AdaptiveMetricGrid(minItemWidth: 180, maxColumns: 2, spacing: 8, rowSpacing: 8) {
                     Picker("ATS", selection: $customATS) {
                         Text("Greenhouse (gh)").tag("gh")
                         Text("Lever (lv)").tag("lv")
@@ -184,11 +187,17 @@ struct OnboardingWizardSheet: View {
                         Text("Workable (wk)").tag("wk")
                     }
                     .labelsHidden()
-                    .frame(width: 150)
+                    .accessibilityLabel("ATS platform")
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     TextField("Board token", text: $customToken, prompt: Text("Board token (e.g. stripe)"))
                         .textFieldStyle(.roundedBorder)
-                    TextField("Company name", text: $customCompany)
+                        .accessibilityLabel("Board token")
+                    TextField("Company name", text: $customCompany, prompt: Text("Company name (optional)"))
                         .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("Company name")
+                }
+                HStack {
+                    Spacer()
                     Button("Add") {
                         let tok = customToken.trimmingCharacters(in: .whitespacesAndNewlines)
                         let co = customCompany.trimmingCharacters(in: .whitespacesAndNewlines)
