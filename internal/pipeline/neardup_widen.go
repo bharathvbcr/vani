@@ -130,12 +130,20 @@ func squashPrefix(s string) string {
 	return q
 }
 
+type relKeyKind uint8
+
+const (
+	relKeyWord relKeyKind = iota
+	relKeyPrefix
+	relKeySquashed
+)
+
 // relKey is a related-company index key: a role title (or, when cut is true,
-// a folded cut-title head) and either one word of the company ("w" kind) or
-// its squashPrefix ("p" kind).
+// a folded cut-title head) and one word of the company (relKeyWord), its
+// squashPrefix (relKeyPrefix), or its full squashed name (relKeySquashed).
 type relKey struct {
 	role, part string
-	prefix     bool
+	kind       relKeyKind
 	cut        bool
 }
 
@@ -143,11 +151,15 @@ type relKey struct {
 // folded cut-title head when cut is true).
 func relKeys(role, company string, cut bool) []relKey {
 	ws := strings.Fields(company)
-	ks := make([]relKey, 0, len(ws)+1)
+	ks := make([]relKey, 0, len(ws)+2)
 	for _, w := range ws {
-		ks = append(ks, relKey{role: role, part: w, cut: cut})
+		ks = append(ks, relKey{role: role, part: w, kind: relKeyWord, cut: cut})
 	}
-	return append(ks, relKey{role: role, part: squashPrefix(company), prefix: true, cut: cut})
+	ks = append(ks, relKey{role: role, part: squashPrefix(company), kind: relKeyPrefix, cut: cut})
+	if q := squash(company); q != "" {
+		ks = append(ks, relKey{role: role, part: q, kind: relKeySquashed, cut: cut})
+	}
+	return ks
 }
 
 // NearDupRelatedMaxNames is the most distinct employer names a related-company
@@ -263,19 +275,22 @@ func relatedMatchesBounded(a *dupRec, i int, recs []*dupRec, ix relIndex, stop f
 	col := newCandidateCollector(a, recs, NearDupMaxCandidates, stop, true, false)
 	var relNames, nonRelNames []string
 	// scan returns (tooManyNames, stopped).
-	scan := func(keys []relKey) (bool, bool) {
+	scan := func(role string, cut bool) (bool, bool) {
 		var passNames []string
-		for _, k := range keys {
+		scanKey := func(k relKey, strictGuard bool) (added, tooMany, stopped bool) {
 			if stop != nil && stop() {
-				return false, true
+				return false, false, true
 			}
 			if ix.wide[k] {
-				skipped = true
-				continue
+				if strictGuard {
+					skipped = true
+				}
+				return false, false, false
 			}
+			before := len(col.items)
 			for _, g := range ix.groups[k] {
 				if stop != nil && stop() {
-					return false, true
+					return false, false, true
 				}
 				if slices.Contains(passNames, g.name) {
 					continue
@@ -290,7 +305,10 @@ func relatedMatchesBounded(a *dupRec, i int, recs []*dupRec, ix relIndex, stop f
 						continue
 					}
 					if len(relNames) >= NearDupRelatedMaxNames {
-						return true, false
+						if strictGuard {
+							return false, true, false
+						}
+						continue
 					}
 					relNames = append(relNames, g.name)
 				}
@@ -302,14 +320,32 @@ func relatedMatchesBounded(a *dupRec, i int, recs []*dupRec, ix relIndex, stop f
 						continue // never its own survivor (a key listed twice)
 					}
 					if !col.add(dupMatch{j: j}) {
-						return false, true
+						return false, false, true
 					}
 				}
+			}
+			return len(col.items) > before, false, false
+		}
+		sqMatched := false
+		if q := squash(a.company); q != "" {
+			added, tooMany, stopped := scanKey(relKey{role: role, part: q, kind: relKeySquashed, cut: cut}, true)
+			if stopped || tooMany {
+				return tooMany, stopped
+			}
+			sqMatched = added
+		}
+		for _, k := range relKeys(role, a.company, cut) {
+			if k.kind == relKeySquashed {
+				continue
+			}
+			_, tooMany, stopped := scanKey(k, !sqMatched)
+			if stopped || tooMany {
+				return tooMany, stopped
 			}
 		}
 		return false, false
 	}
-	tooMany, stopped := scan(relKeys(a.role, a.company, false))
+	tooMany, stopped := scan(a.role, false)
 	if stopped {
 		return nil, false, false, false
 	}
@@ -318,7 +354,7 @@ func relatedMatchesBounded(a *dupRec, i int, recs []*dupRec, ix relIndex, stop f
 	}
 	if a.cutOK {
 		if key := foldTitleText(a.rec.Posting.Title); key != "" {
-			tooMany, stopped = scan(relKeys(key, a.company, true))
+			tooMany, stopped = scan(key, true)
 			if stopped {
 				return nil, false, false, false
 			}
@@ -1201,8 +1237,27 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 // it asks stop (nil: never) before each call; ok is false when stop ended it,
 // and the caller cuts the comparison as at its own deadline.
 func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, prefer func(*dupRec, bool) bool, stop func() bool) (out []dupMatch, ok bool) {
+	return agencyIndexMatches(a, i, recs, ix, maxBytes, skip, prefer, stop, false)
+}
+
+// relatedAgencyMatches recovers bounded related-company employer candidates
+// from agencyIndex when a job-board posting's related-company lookup was cut
+// by NearDupRelatedMaxNames. It keeps only employer postings ranked before a
+// where relatedCompany(a.company, b.company) is true, excluding candidates in
+// skip and placeConflict pairs before applying nearDupAgencyMaxCandidates.
+func relatedAgencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, stop func() bool) (out []dupMatch, ok bool) {
+	if a.company == "" {
+		return nil, true
+	}
+	return agencyIndexMatches(a, i, recs, ix, maxBytes, skip, nil, stop, true)
+}
+
+func agencyIndexMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, prefer func(*dupRec, bool) bool, stop func() bool, relatedOnly bool) (out []dupMatch, ok bool) {
 	if a.tier != tierJobBoard || a.role == "" {
 		return nil, true
+	}
+	if relatedOnly && stop != nil && stop() {
+		return nil, false
 	}
 	pl := a.place()
 	if pl.side.unknownCountry {
@@ -1234,6 +1289,9 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 	}
 	var hits map[int]hitInfo
 	for _, h := range fps {
+		if relatedOnly && stop != nil && stop() {
+			return nil, false
+		}
 		for _, part := range parts {
 			for _, j := range part.buckets[h] {
 				if j >= i || recs[j].rec.Key == a.rec.Key || skip[j] {
@@ -1269,10 +1327,19 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 	}
 	list := make([]candHit, 0, len(hits))
 	for j, hi := range hits {
+		if relatedOnly && stop != nil && stop() {
+			return nil, false
+		}
 		// Once per candidate, not per shared shingle.
 		b := recs[j]
-		if a.company != "" && (b.company == a.company || relatedCompany(a.company, b.company)) {
-			continue
+		if relatedOnly {
+			if !relatedCompany(a.company, b.company) {
+				continue
+			}
+		} else {
+			if a.company != "" && (b.company == a.company || relatedCompany(a.company, b.company)) {
+				continue
+			}
 		}
 		if placeFitOf(pl, b.place()) == placeConflict {
 			continue

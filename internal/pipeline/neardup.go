@@ -1301,6 +1301,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			addDup(dupMatch{j: j, score: 1, exact: true})
 		}
 	}
+	var rels []dupMatch    // related-company candidates scored in the main pass
 	var cutPass []dupMatch // pairs that pass by the cut-title rule, judged together below
 	rolePass := false      // a pair onto an employer posting passed with a's own role
 	if !haveDup && a.company != "" && (len(a.title) > 0 || a.role != "") {
@@ -1309,7 +1310,8 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			d.cut = true
 			return false
 		}
-		rels, rc, rs, ok := d.related(i, stop)
+		var rc, rs bool
+		rels, rc, rs, ok = d.related(i, stop)
 		if !ok {
 			d.cut = true
 			return false
@@ -1478,104 +1480,192 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			addDup(m)
 		}
 	}
-	// Text-first staffing-agency lookup: when a job-board subject has no same-
-	// or related-company duplicate yet, search the bounded (role, country)
-	// rare-shingle index over employer postings under unrelated company names.
+	// Text-first recovery and staffing-agency lookups: when a job-board subject
+	// has no duplicate yet, build the bounded (role, country) rare-shingle index
+	// once. If the related-company lookup was cut by NearDupRelatedMaxNames,
+	// first recover related-company employer postings under standard widenCompany
+	// rules; if still unmatched, search unrelated employer postings for staffing
+	// agency reposts.
 	if !haveDup && a.tier == tierJobBoard && a.role != "" && len(d.agencyIndex.empByRole[a.role]) > 0 {
 		if !d.agencyIndex.ensureRole(a.role, d.recs, stop) {
 			d.cut = true
 			return false
 		}
-		var tried map[int]bool
-		ev := newAgencyEvidenceCheck(a)
-		scoreAgency := func(cands []dupMatch, recordTried bool) bool {
-			for _, tm := range cands {
-				if tried[tm.j] {
-					continue
-				}
-				if recordTried {
-					if tried == nil {
-						tried = map[int]bool{}
-					}
-					tried[tm.j] = true
-				}
-				if !d.decide(tm.j, false) {
-					if !newest || d.pctx.Err() != nil || !d.decideLeaf(tm.j) {
-						d.cut = true
-						return false
-					}
-				}
-				if d.out[tm.j].demoted {
-					continue
-				}
-				b := d.recs[tm.j]
-				if a.role != b.role || conflictingModes(a, b) {
-					continue
-				}
-				fit := placeFitOf(a.place(), b.place())
-				if fit == placeConflict {
-					continue
-				}
-				a.text()
-				b.text()
-				if a.shingle == nil || b.shingle == nil {
-					skipped++
-					continue
-				}
-				compared++
-				m := dupMatch{j: tm.j, score: textsim.Jaccard(a.shingle, b.shingle), widen: widenAgency}
-				if a.loc != b.loc {
-					m.widened = true
-					if placeFitWidens(fit) {
-						m.widen |= widenPlace
-					}
-				}
-				// An unrelated company's posting folds only where both sides name
-				// a place: a place that cannot be checked is no evidence, at any
-				// window score (#396).
-				if fit == placeUnnamed || a.place().side.nothing() || b.place().side.nothing() {
-					continue
-				}
-				if m.score < NearDupDuplicate {
-					if m.contain = containment(a, b); m.contain < NearDupDuplicate {
-						continue
-					}
-					m.widen |= widenText
-				}
-				if !agencyBodyShareOK(a, b) {
-					continue
-				}
-				if ev.matches(b, tm.ambiguous) {
-					addDup(m)
-				} else if better(m, cand, haveCand) {
-					cand, haveCand = m, true
+		canRetry := len(a.rec.Posting.Description) > textsim.DefaultMaxBytes
+		if relSkipped && a.company != "" {
+			var relSkip map[int]bool
+			if len(rels) > 0 {
+				relSkip = make(map[int]bool, len(rels))
+				for _, m := range rels {
+					relSkip[m.j] = true
 				}
 			}
-			return true
-		}
-		canRetry := len(a.rec.Posting.Description) > textsim.DefaultMaxBytes
-		// The evidence pass stops at the comparing deadline (or the caller's
-		// context for the newest posting), as ensureRole does.
-		cands, ok := agencyMatches(a, i, d.recs, d.agencyIndex, textsim.DefaultMaxBytes, nil, ev.matches, stop)
-		if !ok {
-			d.cut = true
-			return false
-		}
-		if !scoreAgency(cands, canRetry) {
-			return false
-		}
-		// If the board posting wraps an employer posting past the 4 KiB window
-		// and the first-window pass yielded no duplicate, retry once over the
-		// bounded full text. Candidates the first pass already scored are left
-		// out before the candidate cap, so they cannot crowd out new ones.
-		if !haveDup && canRetry {
-			cands, ok := agencyMatches(a, i, d.recs, d.agencyIndex, NearDupFullTextMaxBytes, tried, ev.matches, stop)
+			scoreRelatedRecovery := func(cands []dupMatch, recordTried bool) bool {
+				for _, tm := range cands {
+					if relSkip[tm.j] {
+						continue
+					}
+					if recordTried {
+						if relSkip == nil {
+							relSkip = map[int]bool{}
+						}
+						relSkip[tm.j] = true
+					}
+					if !d.decide(tm.j, false) {
+						if !newest || d.pctx.Err() != nil || !d.decideLeaf(tm.j) {
+							d.cut = true
+							return false
+						}
+					}
+					if d.out[tm.j].demoted {
+						continue
+					}
+					b := d.recs[tm.j]
+					if a.role != b.role || conflictingModes(a, b) {
+						continue
+					}
+					samePlace := a.loc == b.loc
+					fit := placeEqual
+					if !samePlace {
+						fit = directionalPlaceFit(a.place(), b.place(), false)
+						if fit == placeConflict {
+							continue
+						}
+					}
+					a.text()
+					b.text()
+					if a.shingle == nil || b.shingle == nil {
+						skipped++
+						continue
+					}
+					compared++
+					m := dupMatch{j: tm.j, score: textsim.Jaccard(a.shingle, b.shingle), widen: widenCompany}
+					if !samePlace {
+						m.widened = true
+						if placeFitWidens(fit) {
+							m.widen |= widenPlace
+						}
+					}
+					if m.score < NearDupDuplicate {
+						if m.contain = containment(a, b); m.contain < NearDupDuplicate {
+							continue
+						}
+						m.widen |= widenText
+					}
+					addDup(m)
+				}
+				return true
+			}
+			recCands, ok := relatedAgencyMatches(a, i, d.recs, d.agencyIndex, textsim.DefaultMaxBytes, relSkip, stop)
 			if !ok {
 				d.cut = true
 				return false
 			}
-			if !scoreAgency(cands, false) {
+			if !scoreRelatedRecovery(recCands, canRetry) {
 				return false
+			}
+			if !haveDup && canRetry {
+				recCands, ok := relatedAgencyMatches(a, i, d.recs, d.agencyIndex, NearDupFullTextMaxBytes, relSkip, stop)
+				if !ok {
+					d.cut = true
+					return false
+				}
+				if !scoreRelatedRecovery(recCands, false) {
+					return false
+				}
+			}
+		}
+		if !haveDup {
+			var tried map[int]bool
+			ev := newAgencyEvidenceCheck(a)
+			scoreAgency := func(cands []dupMatch, recordTried bool) bool {
+				for _, tm := range cands {
+					if tried[tm.j] {
+						continue
+					}
+					if recordTried {
+						if tried == nil {
+							tried = map[int]bool{}
+						}
+						tried[tm.j] = true
+					}
+					if !d.decide(tm.j, false) {
+						if !newest || d.pctx.Err() != nil || !d.decideLeaf(tm.j) {
+							d.cut = true
+							return false
+						}
+					}
+					if d.out[tm.j].demoted {
+						continue
+					}
+					b := d.recs[tm.j]
+					if a.role != b.role || conflictingModes(a, b) {
+						continue
+					}
+					fit := placeFitOf(a.place(), b.place())
+					if fit == placeConflict {
+						continue
+					}
+					a.text()
+					b.text()
+					if a.shingle == nil || b.shingle == nil {
+						skipped++
+						continue
+					}
+					compared++
+					m := dupMatch{j: tm.j, score: textsim.Jaccard(a.shingle, b.shingle), widen: widenAgency}
+					if a.loc != b.loc {
+						m.widened = true
+						if placeFitWidens(fit) {
+							m.widen |= widenPlace
+						}
+					}
+					// An unrelated company's posting folds only where both sides name
+					// a place: a place that cannot be checked is no evidence, at any
+					// window score (#396).
+					if fit == placeUnnamed || a.place().side.nothing() || b.place().side.nothing() {
+						continue
+					}
+					if m.score < NearDupDuplicate {
+						if m.contain = containment(a, b); m.contain < NearDupDuplicate {
+							continue
+						}
+						m.widen |= widenText
+					}
+					if !agencyBodyShareOK(a, b) {
+						continue
+					}
+					if ev.matches(b, tm.ambiguous) {
+						addDup(m)
+					} else if better(m, cand, haveCand) {
+						cand, haveCand = m, true
+					}
+				}
+				return true
+			}
+			// The evidence pass stops at the comparing deadline (or the caller's
+			// context for the newest posting), as ensureRole does.
+			cands, ok := agencyMatches(a, i, d.recs, d.agencyIndex, textsim.DefaultMaxBytes, nil, ev.matches, stop)
+			if !ok {
+				d.cut = true
+				return false
+			}
+			if !scoreAgency(cands, canRetry) {
+				return false
+			}
+			// If the board posting wraps an employer posting past the 4 KiB window
+			// and the first-window pass yielded no duplicate, retry once over the
+			// bounded full text. Candidates the first pass already scored are left
+			// out before the candidate cap, so they cannot crowd out new ones.
+			if !haveDup && canRetry {
+				cands, ok := agencyMatches(a, i, d.recs, d.agencyIndex, NearDupFullTextMaxBytes, tried, ev.matches, stop)
+				if !ok {
+					d.cut = true
+					return false
+				}
+				if !scoreAgency(cands, false) {
+					return false
+				}
 			}
 		}
 	}
