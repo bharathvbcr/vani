@@ -86,3 +86,16 @@ export function isComboTrigger(el: Element): boolean {
   return LISTBOX_TRIGGER_DESCRIPTOR.haspopupTags.includes(el.localName)
     || LISTBOX_TRIGGER_DESCRIPTOR.haspopupRoles.includes(role);
 }
+
+/**
+ * Enclosing `[role=combobox]` ancestor of an `<input>` element in the composed tree, if any.
+ * Bounded so distant containers are never mistaken for a wrapper combobox.
+ */
+export function comboWrapperOf(el: Element): HTMLElement | null {
+  if (el.localName !== "input") return null;
+  let cur: Element | null = parentOf(el);
+  for (let d = 0; cur && d < 6; d++, cur = parentOf(cur)) {
+    if (cur.getAttribute("role") === "combobox") return cur as HTMLElement;
+  }
+  return null;
+}
