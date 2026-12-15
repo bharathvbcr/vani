@@ -96,4 +96,17 @@ describe("w3b: provenance of captured fields", () => {
     expect(s.explicitAdded).toBe(3);
     expect(s.explicitStrict, "every capture scan asks for the strict visibility test").toBe(1);
   }, 20_000);
+
+  test("delayed aria-pressed updates on operated widgets are captured without rescan storms, while untrusted mutations stay ignored", async () => {
+    const s = await scenarios();
+    expect(s.ariaDelayedCaptured, "aria-pressed update after >150 ms is absorbed and flushed on route change").toBe(1);
+    expect(s.ariaUntrustedIgnored, "attribute mutation on a non-operated widget is ignored").toBe(1);
+    expect(s.ariaAttrNoDomStorm, "attribute-only mutation records do not trigger onDom").toBe(1);
+  }, 20_000);
+
+  test("keyboard-only role=radio selections via Arrow or Space are captured before route change or pagehide", async () => {
+    const s = await scenarios();
+    expect(s.ariaKeyArrowCaptured, "ArrowRight update on role=radio is absorbed in bubble-phase keydown").toBe(1);
+    expect(s.ariaKeySpacePagehide, "Space update on role=radio schedules commitSoon pickDue for pagehide").toBe(1);
+  }, 20_000);
 });
