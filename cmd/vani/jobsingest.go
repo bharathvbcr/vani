@@ -219,20 +219,29 @@ func ingestTextLeaks(s string, ident *ownerIdentity, sc *llmbackend.Scrubber) bo
 	return ident.HasIdentifying(s) || sc.Scrub(s) != s
 }
 
+// scrubIngestSnippet drops each line of snippet that names the owner. A snippet
+// with no such line is returned byte for byte: it becomes the posting's
+// description, and a re-ingest that only trimmed or re-joined it would read as
+// a changed posting. Lines keep their own endings; a lone "\r" is not a line
+// break here, so such a snippet is one line and is dropped whole if it leaks.
 func scrubIngestSnippet(snippet string, ident *ownerIdentity, sc *llmbackend.Scrubber) string {
-	trimmed := strings.TrimSpace(snippet)
-	if trimmed == "" {
+	if snippet == "" {
 		return ""
 	}
-	normalized := strings.ReplaceAll(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\r", "\n")
-	lines := strings.Split(normalized, "\n")
-	kept := make([]string, 0, len(lines))
+	lines := strings.SplitAfter(snippet, "\n")
+	var b strings.Builder
+	dropped := false
 	for _, line := range lines {
-		if !ingestTextLeaks(line, ident, sc) {
-			kept = append(kept, line)
+		if ingestTextLeaks(strings.TrimRight(line, "\r\n"), ident, sc) {
+			dropped = true
+			continue
 		}
+		b.WriteString(line)
 	}
-	return strings.Join(kept, "\n")
+	if !dropped {
+		return snippet
+	}
+	return strings.TrimRight(b.String(), "\r\n")
 }
 
 func scrubIngestBatch(p inbox.Page, jobs []inbox.Job, ident *ownerIdentity) (inbox.Page, []inbox.Job) {

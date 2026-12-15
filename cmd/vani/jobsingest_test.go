@@ -990,3 +990,32 @@ func (s ingestStubCatalog) Get(_ context.Context, key string) (string, error) {
 }
 
 func (s ingestStubCatalog) Put(context.Context, string, string) error { return nil }
+
+// A clean snippet is the posting's description: the scrub must hand it back
+// byte for byte, or every re-ingest of a page reads as a changed posting. A
+// leaking line goes, and the lines around it keep their own endings.
+func TestScrubIngestBatchKeepsCleanTextByteIdentical(t *testing.T) {
+	ident, err := loadOwnerIdentityWithJarvisStrings(config.Config{}, t.TempDir(), []string{"ZqOwnerName"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean := "  Build systems\r\nRemote-first team  \n\nApply by Friday\n"
+	leaky := "Build systems\r\nSigned in as ZqOwnerName\r\nGreat team\r\n"
+	page, jobs := scrubIngestBatch(inbox.Page{URL: "https://careers.acme.com/s", Title: "Jobs at Acme"},
+		[]inbox.Job{{Title: "Engineer", Company: "Acme", Location: "Remote", Snippet: clean}, {Title: "Engineer", Snippet: leaky}}, ident)
+	if page.Title != "Jobs at Acme" {
+		t.Errorf("page title = %q", page.Title)
+	}
+	if jobs[0].Snippet != clean {
+		t.Errorf("clean snippet changed:\n got %q\nwant %q", jobs[0].Snippet, clean)
+	}
+	if want := "Build systems\r\nGreat team"; jobs[1].Snippet != want {
+		t.Errorf("leaky snippet = %q, want %q", jobs[1].Snippet, want)
+	}
+	for _, s := range []string{"", "\n", "ZqOwnerName", "\r\nZqOwnerName\r\n"} {
+		_, got := scrubIngestBatch(inbox.Page{}, []inbox.Job{{Title: "x", Snippet: s}}, ident)
+		if strings.Contains(got[0].Snippet, "ZqOwnerName") {
+			t.Errorf("snippet %q leaked: %q", s, got[0].Snippet)
+		}
+	}
+}
