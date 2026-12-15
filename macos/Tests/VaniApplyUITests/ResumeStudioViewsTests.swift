@@ -259,6 +259,50 @@ final class ResumeStudioViewsTests: StudioFakeCase {
         XCTAssertFalse(web.configuration.defaultWebpagePreferences.allowsContentJavaScript)
     }
 
+    func testPreviewViewsExposeAppKitAccessibilityMetadata() {
+        let pdfView = ResumePDFView.makePDFView(data: pdf(0x41))
+        XCTAssertEqual(pdfView.accessibilityLabel(), ResumePDFView.accessibilityLabelText)
+        XCTAssertEqual(pdfView.accessibilityRoleDescription(), ResumePDFView.accessibilityRoleDescriptionText)
+
+        let webView = ResumeHTMLGuard.makeWebView()
+        XCTAssertEqual(webView.accessibilityLabel(), ResumeHTMLView.accessibilityLabelText)
+        XCTAssertEqual(webView.accessibilityRoleDescription(), ResumeHTMLView.accessibilityRoleDescriptionText)
+    }
+
+    func testRuleCompilationFailureFailsClosedPropagatesErrorAndAnnounces() async throws {
+        var reportedError: String?
+        var announcedMessage: String?
+        var announcedElement: Any?
+
+        let guardObject = ResumeHTMLGuard(
+            compileRules: { _ in false },
+            announce: { message, element in
+                announcedMessage = message
+                announcedElement = element
+            },
+            onRuleCompilationFailure: { message in
+                reportedError = message
+            }
+        )
+        let web = ResumeHTMLGuard.makeWebView()
+        web.frame = NSRect(x: 0, y: 0, width: 600, height: 800)
+        web.navigationDelegate = guardObject
+        web.uiDelegate = guardObject
+
+        guardObject.load("<!doctype html><html><body><p id='secret'>untrusted</p></body></html>", id: 1, into: web)
+        try await eventually("rule compilation failure to propagate") {
+            reportedError != nil && announcedMessage != nil
+        }
+
+        XCTAssertEqual(reportedError, ResumeHTMLGuard.ruleCompilationFailureMessage)
+        XCTAssertEqual(guardObject.ruleCompilationError, ResumeHTMLGuard.ruleCompilationFailureMessage)
+        XCTAssertEqual(announcedMessage, ResumeHTMLGuard.ruleCompilationFailureMessage)
+        XCTAssertNotNil(announcedElement)
+
+        let text = try? await web.evaluateJavaScript("document.body ? document.body.innerText : ''") as? String
+        XCTAssertTrue((text ?? "").isEmpty, "untrusted HTML must not render when content rules fail to compile")
+    }
+
     // MARK: The close guard
 
     private final class OriginalDelegate: NSObject, NSWindowDelegate {

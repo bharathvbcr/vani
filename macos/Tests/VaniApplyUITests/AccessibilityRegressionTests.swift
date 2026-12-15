@@ -392,4 +392,66 @@ final class AccessibilityRegressionTests: XCTestCase {
         XCTAssertTrue(lastEntryUp.isEnabled, "last entry in two-entry section must enable Move up")
         XCTAssertFalse(lastEntryDown.isEnabled, "last entry in section must disable Move down")
     }
+
+    func testStaleRowsBannerExposesTryAgainButtonAndRecovers() throws {
+        let s = try start()
+        try s.fixture.breakListReply()
+
+        let refreshButton = try s.element("Refresh toolbar button") {
+            $0.role == kAXButtonRole && $0.accessibleName == "Refresh"
+        }
+        try s.press(refreshButton, "Refresh")
+        try s.waitForState("stale rows banner shown") { $0.error != nil && !$0.jobs.isEmpty }
+
+        let tryAgain = try s.element("StaleRowsBanner Try Again button") {
+            $0.role == kAXButtonRole && $0.accessibleName == "Try Again"
+        }
+        XCTAssertEqual(tryAgain.role, kAXButtonRole)
+        XCTAssertEqual(tryAgain.accessibleName, "Try Again")
+
+        try s.fixture.setListReply(JobsFixture.standardOrder, counts: ["new": 4, "all": 4])
+        try s.press(tryAgain, "Try Again")
+        try s.waitForState("stale rows recovered") { $0.error == nil && $0.jobs == JobsFixture.standardOrder }
+    }
+
+    func testResumeStudioPreviewsAndHiddenLabelControlsExposeAccessibleNames() throws {
+        let s = try startStudio()
+
+        let versionPicker = try s.element("Resume version picker") {
+            $0.identifier == "studio.versions"
+        }
+        XCTAssertFalse(
+            versionPicker.accessibleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            "hidden-label version picker must expose a non-empty accessibility label"
+        )
+
+        let rightPanePicker = try s.element("Right pane picker") {
+            $0.identifier == "studio.rightPane"
+        }
+        XCTAssertFalse(
+            rightPanePicker.accessibleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            "hidden-label right pane picker must expose a non-empty accessibility label"
+        )
+
+        let pdfPreview = try s.element("Fitted PDF preview") {
+            $0.identifier == "studio.pdf"
+        }
+        XCTAssertFalse(
+            pdfPreview.accessibleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            "ResumePDFView must expose a non-empty accessibility label"
+        )
+
+        try s.openRedraft()
+        try s.waitForState("Redraft sheet open") { $0.isRedraftOpen }
+
+        let scopePicker = try s.element("Redraft scope picker") {
+            $0.identifier == "redraft.scope"
+        }
+        XCTAssertFalse(
+            scopePicker.accessibleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            "hidden-label redraft scope picker must expose a non-empty accessibility label"
+        )
+
+        try s.closeRedraft()
+    }
 }
