@@ -1,0 +1,85 @@
+# Dependency advisories: govulncheck over the root, decide and rkb modules (with the pinned siblings
+# scripts/bootstrap.sh fetches), and bun audit over the extension's lockfile. Weekly, on demand, and on a
+# change to a module or lock file, so a newly published advisory cannot turn an unrelated pull request red.
+# No secret, no model call; ubuntu-latest only.
+name: security
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "go.mod"
+      - "go.sum"
+      - "decide/go.mod"
+      - "decide/go.sum"
+      - "rkb/go.mod"
+      - "rkb/go.sum"
+      - "scripts/deps.lock"
+      - "extension/package.json"
+      - "extension/bun.lock"
+      - ".github/workflows/security.yml"
+  pull_request:
+    paths:
+      - "go.mod"
+      - "go.sum"
+      - "decide/go.mod"
+      - "decide/go.sum"
+      - "rkb/go.mod"
+      - "rkb/go.sum"
+      - "scripts/deps.lock"
+      - "extension/package.json"
+      - "extension/bun.lock"
+      - ".github/workflows/security.yml"
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VANI_NO_KEYCHAIN: "1"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Bootstrap the pinned siblings (no build, no config)
+        run: scripts/bootstrap.sh --no-build --no-init
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
+      - name: Scan the root, decide and rkb modules
+        run: |
+          govulncheck ./...
+          GOWORK=off govulncheck -C decide ./...
+          GOWORK=off govulncheck -C rkb ./...
+
+  bun-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - name: Audit the extension's dependencies
+        working-directory: extension
+        run: bun audit

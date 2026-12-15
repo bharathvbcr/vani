@@ -1,0 +1,17 @@
+# Keeps the SHA-pinned GitHub Actions current: one grouped pull request a week at most for minor and
+# patch releases. Go modules and the extension's packages are not here: go.mod pins the owner's sibling
+# checkouts (Manvi, DevCouncil, gusset) through scripts/deps.lock, and a dependency change is the owner's call.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 1
+    groups:
+      github-actions-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
