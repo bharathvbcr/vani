@@ -30,6 +30,16 @@ const REQUIRED_PORTALS = [
   "rippling",
 ] as const;
 
+// Portals whose fixture is an ordered multi-step flow (manifest "steps"); the eval runner carries the bank across steps and
+// namespaces wire IDs per step (s1_*, s2_*).
+const MULTI_STEP_PORTALS = ["workday", "icims", "successfactors"] as const;
+
+interface LabelEntry {
+  step?: number;
+  category?: string;
+  abstain?: boolean;
+}
+
 describe("extension/test/fixtures/ guardrail", () => {
   const htmlFiles = readdirSync(FIXTURES_DIR)
     .filter(f => f.endsWith(".html"))
@@ -48,11 +58,38 @@ describe("extension/test/fixtures/ guardrail", () => {
     for (const required of REQUIRED_PORTALS) {
       expect(portals.has(required)).toBe(true);
     }
+    const byPortal = new Map(manifest.fixtures.map(f => [f.portal, f]));
+    for (const portal of MULTI_STEP_PORTALS) {
+      const steps = byPortal.get(portal)?.steps ?? [];
+      expect(steps.length).toBeGreaterThanOrEqual(2);
+    }
+    let legalLabels = 0;
     for (const entry of manifest.fixtures) {
       expect(existsSync(join(FIXTURES_DIR, entry.file))).toBe(true);
       const labelsFile = entry.file.replace(/\.html$/i, ".labels.json");
       expect(existsSync(join(FIXTURES_DIR, labelsFile))).toBe(true);
+      const labels = JSON.parse(readFileSync(join(FIXTURES_DIR, labelsFile), "utf8")) as { portal: string; fields: LabelEntry[] };
+      expect(labels.portal).toBe(entry.portal);
+      legalLabels += labels.fields.filter(f => f.category === "legal").length;
+      const steps = entry.steps ?? [];
+      if (steps.length <= 1) {
+        // A single-page fixture: a step-tagged label could never match an observed field (the runner tags none).
+        expect(labels.fields.filter(f => f.step !== undefined)).toEqual([]);
+        continue;
+      }
+      // Steps are numbered 1..n in order, step 1 is the entry's own file, and each step's HTML exists.
+      steps.forEach((s, i) => {
+        expect(s.step).toBe(i + 1);
+        expect(s.name.trim().length).toBeGreaterThan(0);
+        expect(existsSync(join(FIXTURES_DIR, s.file))).toBe(true);
+      });
+      expect(steps[0]!.file).toBe(entry.file);
+      // Every label of a multi-step fixture names its step, so a name repeated across steps cannot match the wrong page.
+      for (const f of labels.fields) {
+        expect(Number.isInteger(f.step) && f.step! >= 1 && f.step! <= steps.length).toBe(true);
+      }
     }
+    expect(legalLabels).toBeGreaterThan(0);
     expect(existsSync(join(FIXTURES_DIR, "eval-persona-bank.json"))).toBe(true);
     expect(existsSync(join(FIXTURES_DIR, "eval-similar-replay.json"))).toBe(true);
     expect(existsSync(join(FIXTURES_DIR, "eval-rework-replay.json"))).toBe(true);

@@ -36,6 +36,10 @@ func run(args []string) error {
 	chromePath := fs.String("chrome", "", "path to Chromium/Chrome binary (used with --run-browser)")
 	minPrecision := fs.Float64("min-precision", 1.0, "minimum aggregate precision for the final stage")
 	minRecall := fs.Float64("min-recall", 0.85, "minimum aggregate recall for the final stage")
+	minPortalRecall := fs.Float64("min-portal-recall", 0.85, "minimum per-portal recall for the final stage")
+	minHeldOutRecall := fs.Float64("min-held-out-recall", 0.85, "minimum aggregate held-out recall for the final stage")
+	minDetRecall := fs.Float64("min-det-recall", 0.40, "minimum aggregate recall for Stage 1 deterministic fill")
+	minEmbRecall := fs.Float64("min-emb-recall", 0.60, "minimum aggregate recall for Stage 2 embedding fill")
 	maxWrongFills := fs.Int("max-wrong-fills", 0, "maximum wrong fills allowed in the final stage")
 	failOnGate := fs.Bool("fail-on-gate", true, "exit non-zero when accuracy or invariant gates fail")
 	timeout := fs.Duration("timeout", 10*time.Minute, "overall evaluation timeout")
@@ -84,6 +88,10 @@ func run(args []string) error {
 	gate := eval.DefaultGateConfig()
 	gate.MinPrecision = *minPrecision
 	gate.MinRecall = *minRecall
+	gate.MinPortalRecall = *minPortalRecall
+	gate.MinHeldOutRecall = *minHeldOutRecall
+	gate.MinDeterministicRecall = *minDetRecall
+	gate.MinEmbeddingRecall = *minEmbRecall
 	gate.MaxWrongFills = *maxWrongFills
 
 	sc, err := eval.EvaluateAll(ctx, eval.Options{
@@ -132,14 +140,15 @@ func run(args []string) error {
 func renderMarkdown(sc eval.Scorecard) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Vani Autofill Evaluation Scorecard (mode: `%s`)\n\n", sc.Mode)
-	b.WriteString("| Portal | Stage 1 Det (P / R / F1 / Wrong) | Stage 2 Emb (P / R / F1 / Wrong) | Stage 3 Rework (P / R / F1 / Wrong) | Lift (R) | Withheld | Rejected | Leaks |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("| Portal | Stage 1 Det (P / R / F1 / Wrong) | Stage 2 Emb (P / R / F1 / Wrong) | Stage 3 Rework (P / R / F1 / Wrong) | Held-Out R | Lift (R) | Withheld | Rejected | Leaks |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, p := range sc.Portals {
-		fmt.Fprintf(&b, "| %s | %.2f / %.2f / %.2f / %d | %.2f / %.2f / %.2f / %d | %.2f / %.2f / %.2f / %d | %+.2f | %d | %d | %d |\n",
+		fmt.Fprintf(&b, "| %s | %.2f / %.2f / %.2f / %d | %.2f / %.2f / %.2f / %d | %.2f / %.2f / %.2f / %d | %.2f | %+.2f | %d | %d | %d |\n",
 			p.Portal,
 			p.Deterministic.Precision, p.Deterministic.Recall, p.Deterministic.F1, p.Deterministic.Wrong,
 			p.Embedding.Precision, p.Embedding.Recall, p.Embedding.F1, p.Embedding.Wrong,
 			p.Rework.Precision, p.Rework.Recall, p.Rework.F1, p.Rework.Wrong,
+			p.Rework.HeldOutRecall,
 			p.Attribution.TotalRecallLift,
 			p.Rework.WithheldCount,
 			p.Rework.ProposalRejected,
@@ -147,10 +156,11 @@ func renderMarkdown(sc eval.Scorecard) string {
 		)
 	}
 	a := sc.Aggregate
-	fmt.Fprintf(&b, "| **Aggregate** | **%.2f / %.2f / %.2f / %d** | **%.2f / %.2f / %.2f / %d** | **%.2f / %.2f / %.2f / %d** | **%+.2f** | **%d** | **%d** | **%d** |\n\n",
+	fmt.Fprintf(&b, "| **Aggregate** | **%.2f / %.2f / %.2f / %d** | **%.2f / %.2f / %.2f / %d** | **%.2f / %.2f / %.2f / %d** | **%.2f** | **%+.2f** | **%d** | **%d** | **%d** |\n\n",
 		a.Deterministic.Precision, a.Deterministic.Recall, a.Deterministic.F1, a.Deterministic.Wrong,
 		a.Embedding.Precision, a.Embedding.Recall, a.Embedding.F1, a.Embedding.Wrong,
 		a.Rework.Precision, a.Rework.Recall, a.Rework.F1, a.Rework.Wrong,
+		a.Rework.HeldOutRecall,
 		a.Attribution.TotalRecallLift,
 		a.Rework.WithheldCount,
 		a.Rework.ProposalRejected,

@@ -258,3 +258,149 @@ func TestEvaluateAllModes(t *testing.T) {
 		t.Fatalf("live mode rejected: %v", err)
 	}
 }
+
+func TestGateFailsOnMissingField(t *testing.T) {
+	payload, truth := samplePayloadAndTruth()
+	// Drop a required ground-truth field from observed DOM scan to simulate a DOM scan regression.
+	payload.Deterministic.Observed = payload.Deterministic.Observed[1:]
+	payload.Embedding.Observed = payload.Embedding.Observed[1:]
+
+	ask := func(_ context.Context, _, _ string, _ json.RawMessage) (string, error) {
+		return `{"fields":[
+			{"id":"a1","action":"keep","reason":"ok"},
+			{"id":"a2","action":"keep","reason":"ok"},
+			{"id":"a3","action":"set","text":"Two weeks","from":["earliest start date"],"basis":"bank","confidence":"high","reason":"ok"},
+			{"id":"a4","action":"set","from":["work authorization"],"basis":"bank","confidence":"high","reason":"ok"}
+		]}`, nil
+	}
+	ps, err := eval.EvaluatePortal(context.Background(), payload, truth, samplePersona(), ask)
+	if err != nil {
+		t.Fatalf("EvaluatePortal failed: %v", err)
+	}
+	if ps.Deterministic.MissingFields != 1 || ps.Rework.MissingFields != 1 {
+		t.Fatalf("expected missing_fields=1, got det=%d rew=%d", ps.Deterministic.MissingFields, ps.Rework.MissingFields)
+	}
+	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: []eval.PortalScorecard{ps}, Aggregate: eval.Aggregate([]eval.PortalScorecard{ps})}
+	gate := eval.EvaluateGate(sc, eval.DefaultGateConfig())
+	if gate.Passed {
+		t.Fatalf("expected gate to fail on missing_field diagnostic")
+	}
+	joined := strings.Join(gate.Failures, "\n")
+	if !strings.Contains(joined, "kind=missing_field") || !strings.Contains(joined, "field=firstName") {
+		t.Fatalf("expected missing_field diagnostic for firstName, got:\n%s", joined)
+	}
+}
+
+func TestGateFailsOnExpectedStageRegression(t *testing.T) {
+	payload, truth := samplePayloadAndTruth()
+	// Simulate Stage 1 missing "First Name" (expected_stage="deterministic") even though Stage 2/3 recover it.
+	payload.Deterministic.Observed[0].Value = nil
+	payload.Deterministic.Observed[0].Filled = false
+	payload.Deterministic.Observed[0].FillState = "none"
+
+	ask := func(_ context.Context, _, _ string, _ json.RawMessage) (string, error) {
+		return `{"fields":[
+			{"id":"a0","action":"keep","reason":"ok"},
+			{"id":"a1","action":"keep","reason":"ok"},
+			{"id":"a2","action":"keep","reason":"ok"},
+			{"id":"a3","action":"set","text":"Two weeks","from":["earliest start date"],"basis":"bank","confidence":"high","reason":"ok"},
+			{"id":"a4","action":"set","from":["work authorization"],"basis":"bank","confidence":"high","reason":"ok"}
+		]}`, nil
+	}
+	ps, err := eval.EvaluatePortal(context.Background(), payload, truth, samplePersona(), ask)
+	if err != nil {
+		t.Fatalf("EvaluatePortal failed: %v", err)
+	}
+	if ps.Deterministic.StageRegressions != 1 {
+		t.Fatalf("expected deterministic stage_regressions=1, got %d", ps.Deterministic.StageRegressions)
+	}
+	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: []eval.PortalScorecard{ps}, Aggregate: eval.Aggregate([]eval.PortalScorecard{ps})}
+	cfg := eval.DefaultGateConfig()
+	cfg.MinDeterministicRecall = 0 // isolate ExpectedStage check
+	gate := eval.EvaluateGate(sc, cfg)
+	if gate.Passed {
+		t.Fatalf("expected gate to fail on expected_stage_regression")
+	}
+	joined := strings.Join(gate.Failures, "\n")
+	if !strings.Contains(joined, "kind=expected_stage_regression") || !strings.Contains(joined, "stage=deterministic") {
+		t.Fatalf("expected expected_stage_regression diagnostic, got:\n%s", joined)
+	}
+}
+
+func TestGateFailsOnPerPortalHeldOutAndStageRecallDrops(t *testing.T) {
+	healthy := eval.PortalScorecard{
+		Portal: "greenhouse",
+		Deterministic: eval.StageMetrics{
+			Stage: eval.StageDeterministic, Fillable: 10, Filled: 9, Correct: 9, Precision: 1, Recall: 0.9,
+		},
+		Embedding: eval.StageMetrics{
+			Stage: eval.StageEmbedding, Fillable: 10, Filled: 9, Correct: 9, Precision: 1, Recall: 0.9,
+		},
+		Rework: eval.StageMetrics{
+			Stage: eval.StageRework, Fillable: 10, Filled: 10, Correct: 10, Precision: 1, Recall: 1.0,
+			HeldOutFillable: 2, HeldOutCorrect: 2, HeldOutRecall: 1.0,
+		},
+	}
+	degraded := eval.PortalScorecard{
+		Portal: "taleo",
+		Deterministic: eval.StageMetrics{
+			Stage: eval.StageDeterministic, Fillable: 10, Filled: 2, Correct: 2, Precision: 1, Recall: 0.2,
+		},
+		Embedding: eval.StageMetrics{
+			Stage: eval.StageEmbedding, Fillable: 10, Filled: 4, Correct: 4, Precision: 1, Recall: 0.4,
+		},
+		Rework: eval.StageMetrics{
+			Stage: eval.StageRework, Fillable: 10, Filled: 7, Correct: 7, Precision: 1, Recall: 0.7,
+			HeldOutFillable: 4, HeldOutCorrect: 1, HeldOutRecall: 0.25,
+		},
+	}
+	portals := []eval.PortalScorecard{healthy, degraded}
+	sc := eval.Scorecard{
+		Version:   1,
+		Mode:      eval.ModeReplay,
+		Portals:   portals,
+		Aggregate: eval.Aggregate(portals),
+	}
+
+	cfg := eval.DefaultGateConfig()
+	cfg.MinPortalRecall = 0.85
+	cfg.MinHeldOutRecall = 0.85
+	cfg.MinDeterministicRecall = 0.70
+	cfg.MinEmbeddingRecall = 0.75
+	cfg.MinRecall = 0.80 // aggregate rework recall is 17/20 = 0.85, so aggregate rework passes while other floors fail
+
+	gate := eval.EvaluateGate(sc, cfg)
+	if gate.Passed {
+		t.Fatalf("expected gate to fail on per-portal, held-out, Stage 1, and Stage 2 recall drops")
+	}
+	joined := strings.Join(gate.Failures, "\n")
+	for _, want := range []string{
+		"portal=taleo stage=rework recall=0.7000 < min_portal_recall=0.8500",
+		"aggregate stage=deterministic recall=0.5500 < min_det_recall=0.7000",
+		"aggregate stage=embedding recall=0.6500 < min_emb_recall=0.7500",
+		"aggregate stage=rework held_out_recall=0.5000 < min_held_out_recall=0.8500",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("expected failure containing %q, got:\n%s", want, joined)
+		}
+	}
+}
+
+func TestScoreStageStepAwareMatching(t *testing.T) {
+	observed := []eval.ObservedField{
+		{Index: 0, Step: 1, StepName: "Step 1", Name: "consent", Label: "Consent", Value: []string{"Yes"}, Filled: true},
+		{Index: 1, Step: 2, StepName: "Step 2", Name: "consent", Label: "Consent", Value: []string{"I agree"}, Filled: true},
+	}
+	truth := eval.GroundTruthFile{
+		Version: 1,
+		Portal:  "workday",
+		Fields: []eval.FieldLabel{
+			{Step: 1, MatchName: "consent", MatchLabel: "Consent", Category: eval.CategoryStandard, Expected: []string{"Yes"}, ExpectedStage: eval.StageDeterministic},
+			{Step: 2, MatchName: "consent", MatchLabel: "Consent", Category: eval.CategoryLegal, Expected: []string{"I agree"}, ExpectedStage: eval.StageDeterministic},
+		},
+	}
+	m, diags := eval.ScoreStage("workday", eval.StageDeterministic, observed, truth)
+	if m.Correct != 2 || m.Wrong != 0 || len(diags) != 0 {
+		t.Fatalf("expected both step-scoped fields correct with 0 diagnostics, got correct=%d wrong=%d diags=%+v", m.Correct, m.Wrong, diags)
+	}
+}

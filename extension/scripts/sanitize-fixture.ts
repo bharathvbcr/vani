@@ -72,6 +72,12 @@ export interface ScanViolationOptions {
   allowedEmails?: string[];
 }
 
+export interface FixtureStepEntry {
+  step: number;
+  name: string;
+  file: string;
+}
+
 export interface FixtureManifestEntry {
   portal: string;
   file: string;
@@ -81,6 +87,7 @@ export interface FixtureManifestEntry {
   sourceKind?: FixtureSourceKind;
   domFingerprint?: string;
   sourceUrl?: string;
+  steps?: FixtureStepEntry[];
 }
 
 export interface FixtureManifest {

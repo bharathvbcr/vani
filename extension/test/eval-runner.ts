@@ -38,6 +38,17 @@ interface SimilarReplayFile {
   pairs: SimilarReplayEntry[];
 }
 
+interface PortalStepSummary {
+  step: number;
+  name: string;
+  fixture: string;
+  fields: number;
+  deterministic_filled: number;
+  embedding_filled: number;
+  // Why this step built no review request (another step's request still carries the portal into the rework stage).
+  request_error?: string;
+}
+
 interface PortalEvalPayload {
   version: 1;
   portal: string;
@@ -45,6 +56,7 @@ interface PortalEvalPayload {
   host: string;
   url: string;
   mode: "replay" | "live";
+  steps?: PortalStepSummary[];
   deterministic: EvalStageOutput;
   embedding: EvalStageOutput;
 }
@@ -194,12 +206,20 @@ async function main(): Promise<void> {
     }
     const harnessJs = await readFile(join(tmp, "eval-page.js"), "utf8");
 
-    const fixturesByPortal = new Map<string, { html: string; host: string; file: string }>();
+    const fixturesByRoute = new Map<string, { html: string; host: string; file: string }>();
     const hosts = new Set<string>();
     for (const entry of manifest.fixtures) {
-      const html = await readFile(join(fixturesDir, entry.file), "utf8");
-      fixturesByPortal.set(entry.portal, { html, host: entry.host, file: entry.file });
       hosts.add(entry.host);
+      const stepEntries = entry.steps && entry.steps.length > 0
+        ? entry.steps
+        : [{ step: 1, name: "Application", file: entry.file }];
+      for (const st of stepEntries) {
+        const html = await readFile(join(fixturesDir, st.file), "utf8");
+        fixturesByRoute.set(`${entry.portal}/step/${st.step}`, { html, host: entry.host, file: st.file });
+        if (st.step === 1) {
+          fixturesByRoute.set(entry.portal, { html, host: entry.host, file: st.file });
+        }
+      }
     }
 
     const served = Bun.serve({
@@ -225,9 +245,11 @@ async function main(): Promise<void> {
           }
           return Response.json(answerSimilarReplay(similarReplay, body));
         }
-        const m = /^\/portal\/([a-z0-9_-]+)$/.exec(url.pathname);
-        if (m) {
-          const item = fixturesByPortal.get(m[1]!);
+        const mStep = /^\/portal\/([a-z0-9_-]+)\/step\/(\d+)$/.exec(url.pathname);
+        const mSingle = /^\/portal\/([a-z0-9_-]+)$/.exec(url.pathname);
+        const routeKey = mStep ? `${mStep[1]!}/step/${mStep[2]!}` : mSingle ? mSingle[1]! : null;
+        if (routeKey) {
+          const item = fixturesByRoute.get(routeKey);
           if (!item) return new Response("not found", { status: 404 });
           // Inject harness script into the served response only; committed fixtures stay script-free.
           const injected = item.html.includes("</body>")
@@ -265,39 +287,113 @@ async function main(): Promise<void> {
     const exportedFiles: Array<{ portal: string; payload_file: string; labels_file: string }> = [];
 
     for (const entry of manifest.fixtures) {
-      const url = `http://127.0.0.1:${server.port}/portal/${entry.portal}`;
       const job = {
         company: entry.portal === "greenhouse" ? "Anthropic" : "Acme",
         title: "Software Engineer",
         description: "Build reliable systems.",
       };
+      const isMultiStep = Array.isArray(entry.steps) && entry.steps.length > 1;
+      const stepDefs = isMultiStep
+        ? entry.steps!
+        : [{ step: 1, name: "Application", file: entry.file }];
 
-      const runStage = async (stage: "deterministic" | "embedding"): Promise<EvalStageOutput> => {
-        await cdp.send("Page.navigate", { url }, pg);
-        await until(
-          () => cdp.eval<boolean>(pg, `document.readyState === "complete" && typeof window.__vaniEvalRun === "function"`),
-          STEP_MS,
-          `${entry.portal} (${stage}) page ready`,
-        );
-        const evalOpts = {
-          host: entry.host,
-          href: `https://${entry.host}/apply`,
-          job,
+      const runStage = async (
+        stage: "deterministic" | "embedding",
+      ): Promise<{ combined: EvalStageOutput; perStep: EvalStageOutput[] }> => {
+        let carriedBank: EvalStageOutput["bank_state"] | undefined;
+        const perStep: EvalStageOutput[] = [];
+        const allObserved: EvalStageOutput["observed"] = [];
+        const mergedLocalBank: Record<string, string[]> = {};
+        let submitAttempted = false;
+        let mergedRequest: EvalStageOutput["request"] = null;
+        let requestError: string | undefined;
+        const seenBankKeys = new Set<string>();
+
+        for (const st of stepDefs) {
+          const stepUrl = isMultiStep
+            ? `http://127.0.0.1:${server!.port}/portal/${entry.portal}/step/${st.step}`
+            : `http://127.0.0.1:${server!.port}/portal/${entry.portal}`;
+          await cdp.send("Page.navigate", { url: stepUrl }, pg);
+          await until(
+            () => cdp.eval<boolean>(pg, `document.readyState === "complete" && typeof window.__vaniEvalRun === "function"`),
+            STEP_MS,
+            `${entry.portal} step ${st.step} (${stage}) page ready`,
+          );
+          const evalOpts = {
+            host: entry.host,
+            href: isMultiStep ? `https://${entry.host}/apply/step-${st.step}` : `https://${entry.host}/apply`,
+            job,
+            stage,
+            ...(stage === "embedding" ? { similarUrl: "/__similar" } : {}),
+            ...(isMultiStep ? { step: st.step, stepName: st.name, wirePrefix: `s${st.step}_` } : {}),
+            ...(carriedBank ? { initialBank: carriedBank } : {}),
+          };
+          const out = await cdp.eval<EvalStageOutput>(
+            pg,
+            `window.__vaniEvalRun(${JSON.stringify(persona)}, ${JSON.stringify(evalOpts)})`,
+          );
+          perStep.push(out);
+          carriedBank = out.bank_state;
+          submitAttempted = submitAttempted || out.submit_attempted;
+
+          for (const obs of out.observed) {
+            allObserved.push({ ...obs, index: allObserved.length });
+          }
+          for (const [k, v] of Object.entries(out.local_bank ?? {})) {
+            mergedLocalBank[k] = v;
+          }
+          if (out.request) {
+            if (!mergedRequest) {
+              mergedRequest = {
+                ...out.request,
+                fields: [...out.request.fields],
+                bank: [],
+              };
+            } else {
+              mergedRequest.fields.push(...out.request.fields);
+            }
+            for (const b of out.request.bank) {
+              if (!seenBankKeys.has(b.key)) {
+                seenBankKeys.add(b.key);
+                mergedRequest.bank.push(b);
+              }
+            }
+          } else if (out.request_error && !requestError) {
+            requestError = out.request_error;
+          }
+        }
+
+        const combined: EvalStageOutput = {
           stage,
-          ...(stage === "embedding" ? { similarUrl: "/__similar" } : {}),
+          submit_attempted: submitAttempted,
+          observed: allObserved,
+          request: mergedRequest,
+          ...(requestError && !mergedRequest ? { request_error: requestError } : {}),
+          local_bank: mergedLocalBank,
         };
-        return cdp.eval<EvalStageOutput>(
-          pg,
-          `window.__vaniEvalRun(${JSON.stringify(persona)}, ${JSON.stringify(evalOpts)})`,
-        );
+        return { combined, perStep };
       };
 
-      const deterministic = await runStage("deterministic");
-      const embedding = await runStage("embedding");
+      const detRun = await runStage("deterministic");
+      const embRun = await runStage("embedding");
+      const deterministic = detRun.combined;
+      const embedding = embRun.combined;
 
       if (deterministic.submit_attempted || embedding.submit_attempted) {
         throw new Error(`${entry.portal}: no-auto-submit invariant violated`);
       }
+
+      const stepSummaries: PortalStepSummary[] | undefined = isMultiStep
+        ? stepDefs.map((st, idx) => ({
+            step: st.step,
+            name: st.name,
+            fixture: st.file,
+            fields: detRun.perStep[idx]!.observed.length,
+            deterministic_filled: detRun.perStep[idx]!.observed.filter(f => f.filled).length,
+            embedding_filled: embRun.perStep[idx]!.observed.filter(f => f.filled).length,
+            ...(embRun.perStep[idx]!.request_error ? { request_error: embRun.perStep[idx]!.request_error } : {}),
+          }))
+        : undefined;
 
       const payload: PortalEvalPayload = {
         version: 1,
@@ -306,6 +402,7 @@ async function main(): Promise<void> {
         host: entry.host,
         url: `https://${entry.host}/apply`,
         mode,
+        ...(stepSummaries ? { steps: stepSummaries } : {}),
         deterministic,
         embedding,
       };
@@ -314,7 +411,7 @@ async function main(): Promise<void> {
       const labelsFile = entry.file.replace(/\.html$/i, ".labels.json");
       exportedFiles.push({ portal: entry.portal, payload_file: payloadFile, labels_file: labelsFile });
       console.log(
-        `exported ${entry.portal.padEnd(15)} fields=${deterministic.observed.length} det_filled=${deterministic.observed.filter(f => f.filled).length} emb_filled=${embedding.observed.filter(f => f.filled).length} wire_fields=${embedding.request?.fields.length ?? 0}`,
+        `exported ${entry.portal.padEnd(15)} steps=${stepDefs.length} fields=${deterministic.observed.length} det_filled=${deterministic.observed.filter(f => f.filled).length} emb_filled=${embedding.observed.filter(f => f.filled).length} wire_fields=${embedding.request?.fields.length ?? 0}`,
       );
     }
 
