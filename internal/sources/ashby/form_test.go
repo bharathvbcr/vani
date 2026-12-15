@@ -836,8 +836,9 @@ func TestFormsSourceFallbackPathReadsFormsInTheDetail(t *testing.T) {
 }
 
 // When jobs.ashbyhq.com is in a 30s HostThrottle in-run cooldown (longer than
-// formRequestTimeout), formReader.read stops cleanly without failing the board
-// listing, spends zero retry budget, and leaves the host's cooldown intact.
+// the caller's deadline), formReader.read stops cleanly without failing the
+// board listing, spends zero retry budget, and leaves the host's cooldown
+// intact.
 func TestFormReadStopsOnHostThrottleCooldownWithoutSpendingBudget(t *testing.T) {
 	th := srcutil.NewHostThrottle(nil, time.Now)
 	// Seed a 30s in-run cooldown on jobs.ashbyhq.com without sleeping: Retry-After 30
@@ -860,7 +861,8 @@ func TestFormReadStopsOnHostThrottleCooldownWithoutSpendingBudget(t *testing.T) 
 	s := newFormSource(t, fd, FormOptions{Report: func(_ sources.Board, st FormStats) { stats = st }})
 
 	runCtx := srcutil.WithHostThrottle(srcutil.WithRunRetryBudget(context.Background(), srcutil.RunRetryBudget), th)
-	boardCtx := srcutil.WithRetryBudget(runCtx, srcutil.BoardRetryBudget)
+	boardCtx, cancel := context.WithTimeout(srcutil.WithRetryBudget(runCtx, srcutil.BoardRetryBudget), 15*time.Second)
+	defer cancel()
 
 	start := time.Now()
 	got, err := s.List(boardCtx, board)
@@ -895,5 +897,113 @@ func TestFormReadStopsOnHostThrottleCooldownWithoutSpendingBudget(t *testing.T) 
 	err = srcutil.HostBlocked(checkCtx, "jobs.ashbyhq.com", http.MethodPost, graphQLURL(jobPostingOp))
 	if !errors.Is(err, srcutil.ErrRateLimited) || !strings.Contains(err.Error(), "cooling for") {
 		t.Fatalf("expected cooldown to remain intact on jobs.ashbyhq.com, got %v", err)
+	}
+}
+
+func TestForm429RetryLongerThanAttemptTimeoutSucceeds(t *testing.T) {
+	oldTimeout := formRequestTimeout
+	formRequestTimeout = 25 * time.Millisecond
+	t.Cleanup(func() { formRequestTimeout = oldTimeout })
+
+	var waits []time.Duration
+	t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		timer := time.NewTimer(60 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}))
+
+	var postAttempts int
+	d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		if r.URL == boardURL {
+			return srctest.Reply{Status: 200, Body: []byte(apiBody("a"))}, true
+		}
+		if r.URL == graphQLURL(jobPostingOp) {
+			postAttempts++
+			if postAttempts == 1 {
+				return srctest.Reply{Status: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"20"}}}, true
+			}
+			return formReply("a", sponsorForm), true
+		}
+		return srctest.Reply{}, false
+	})
+	var stats FormStats
+	s := newFormSource(t, d, FormOptions{Report: func(_ sources.Board, st FormStats) { stats = st }})
+	ctx := srcutil.WithRetryBudget(context.Background(), srcutil.BoardRetryBudget)
+	got, err := s.List(ctx, board)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != 1 || got[0].Form == nil {
+		t.Fatalf("got %+v, want form populated", got)
+	}
+	if postAttempts != 2 {
+		t.Fatalf("postAttempts = %d, want 2", postAttempts)
+	}
+	if len(waits) != 1 || waits[0] != 20*time.Second {
+		t.Fatalf("waits = %v, want [20s]", waits)
+	}
+	if stats.Fetched != 1 || stats.Failed != 0 || stats.Skipped != 0 {
+		t.Fatalf("stats = %+v", stats)
+	}
+}
+
+func TestFormPersistent429LongerThanAttemptTimeoutRecordsCooldownAndStops(t *testing.T) {
+	oldTimeout := formRequestTimeout
+	oldFanOut := formFanOut
+	formRequestTimeout = 25 * time.Millisecond
+	formFanOut = 1
+	t.Cleanup(func() {
+		formRequestTimeout = oldTimeout
+		formFanOut = oldFanOut
+	})
+
+	var waits []time.Duration
+	t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		timer := time.NewTimer(50 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}))
+
+	fixedNow := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	th := srcutil.NewHostThrottle(nil, func() time.Time { return fixedNow })
+	d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		if r.URL == boardURL {
+			return srctest.Reply{Status: 200, Body: []byte(apiBody("a", "b", "c"))}, true
+		}
+		if r.URL == graphQLURL(jobPostingOp) {
+			return srctest.Reply{Status: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"20"}}}, true
+		}
+		return srctest.Reply{}, false
+	})
+	var stats FormStats
+	s := newFormSource(t, d, FormOptions{Report: func(_ sources.Board, st FormStats) { stats = st }})
+	ctx := srcutil.WithHostThrottle(srcutil.WithRetryBudget(context.Background(), 25*time.Second), th)
+	got, err := s.List(ctx, board)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("listed %d postings, want 3", len(got))
+	}
+	if stats.Fetched != 0 || stats.Failed != 0 || stats.Skipped != 3 || !strings.Contains(stats.FirstError, "rate limited") {
+		t.Fatalf("stats = %+v", stats)
+	}
+	if len(waits) != 1 || waits[0] != 20*time.Second {
+		t.Fatalf("waits = %v, want [20s]", waits)
+	}
+	if _, ok := th.Cooldowns()["jobs.ashbyhq.com"]; !ok {
+		t.Fatalf("HostThrottle missing jobs.ashbyhq.com cooldown: %+v", th.Cooldowns())
 	}
 }

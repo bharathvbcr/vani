@@ -1258,3 +1258,132 @@ func TestPayIDIsEscaped(t *testing.T) {
 		t.Fatalf("requested %v", u)
 	}
 }
+
+func TestPay429RetryLongerThanAttemptTimeoutSucceeds(t *testing.T) {
+	oldTimeout := payRequestTimeout
+	payRequestTimeout = 25 * time.Millisecond
+	t.Cleanup(func() { payRequestTimeout = oldTimeout })
+
+	var waits []time.Duration
+	t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		// Sleep longer than payRequestTimeout to verify the retry sleep is not
+		// aborted by the per-attempt timeout.
+		timer := time.NewTimer(60 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}))
+
+	payAttempts := 0
+	d := listThen(listOf("7"), func(_ context.Context, _ *http.Request) (*http.Response, error) {
+		payAttempts++
+		if payAttempts == 1 {
+			r := reply(http.StatusTooManyRequests, `{}`)
+			r.Header.Set("Retry-After", "20")
+			return r, nil
+		}
+		return reply(http.StatusOK, `{"pay_input_ranges":[{"min_cents":10000000,"max_cents":12000000,"currency_type":"USD","title":"Annual"}]}`), nil
+	})
+	ps := newPaySource(t, d)
+	ctx := srcutil.WithRetryBudget(context.Background(), srcutil.BoardRetryBudget)
+	got, err := ps.List(ctx, sources.Board{ATS: posting.Greenhouse, Token: "acme"})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != 1 || !strings.HasPrefix(got[0].Description, "Pay range: USD 100000 – 120000 per year\n\n") {
+		t.Fatalf("got %+v", got)
+	}
+	if payAttempts != 2 {
+		t.Fatalf("pay attempts = %d, want 2", payAttempts)
+	}
+	if len(waits) != 1 || waits[0] != 20*time.Second {
+		t.Fatalf("waits = %v, want [20s]", waits)
+	}
+	if st := ps.lastReport(t); st.Fetched != 1 || st.WithPay != 1 || st.Failed != 0 || st.Skipped != 0 {
+		t.Fatalf("stats %+v", st)
+	}
+}
+
+func TestPayRateLimitedHaltsWorkersAndRecordsCooldown(t *testing.T) {
+	oldTimeout := payRequestTimeout
+	oldFanOut := payFanOut
+	payRequestTimeout = 25 * time.Millisecond
+	payFanOut = 1
+	t.Cleanup(func() {
+		payRequestTimeout = oldTimeout
+		payFanOut = oldFanOut
+	})
+
+	var waits []time.Duration
+	t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		timer := time.NewTimer(50 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}))
+
+	th := srcutil.NewHostThrottle(nil, func() time.Time { return fixedNow })
+	var mu sync.Mutex
+	var asked []string
+	return429 := true
+	d := listThen(listOf("1", "2", "3", "4"), func(_ context.Context, req *http.Request) (*http.Response, error) {
+		mu.Lock()
+		asked = append(asked, payID(req.URL.String()))
+		limited := return429
+		mu.Unlock()
+		if limited {
+			r := reply(http.StatusTooManyRequests, `{}`)
+			r.Header.Set("Retry-After", "20")
+			return r, nil
+		}
+		return reply(http.StatusOK, `{"pay_input_ranges":[{"min_cents":10000000,"max_cents":12000000,"currency_type":"USD","title":"Annual"}]}`), nil
+	})
+	ps := newPaySource(t, d)
+	b := sources.Board{ATS: posting.Greenhouse, Token: "acme"}
+
+	// 25s budget covers one 20s retry sleep, then exhausts retries cleanly and
+	// returns *RateLimitedError, recording the cooldown on boards-api.greenhouse.io.
+	ctx := srcutil.WithHostThrottle(srcutil.WithRetryBudget(context.Background(), 25*time.Second), th)
+	got, err := ps.List(ctx, b)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("listed %d postings, want 4", len(got))
+	}
+	if st := ps.lastReport(t); st.Skipped != 4 || st.Failed != 0 || st.Fetched != 0 || !strings.Contains(st.FirstError, "rate limited") {
+		t.Fatalf("stats = %+v, want Skipped=4 Failed=0 Fetched=0 FirstError containing rate limited", st)
+	}
+	if len(waits) != 1 || waits[0] != 20*time.Second {
+		t.Fatalf("waits = %v, want [20s]", waits)
+	}
+	if _, ok := th.Cooldowns()["boards-api.greenhouse.io"]; !ok {
+		t.Fatalf("HostThrottle missing boards-api.greenhouse.io cooldown: %+v", th.Cooldowns())
+	}
+	mu.Lock()
+	askedFirstRun := append([]string(nil), asked...)
+	mu.Unlock()
+	// With payFanOut=1, only job 1 should have been attempted (twice: initial + 1 retry)
+	// before ErrRateLimited halted the worker for jobs 2, 3, 4.
+	for _, id := range askedFirstRun {
+		if id != "1" {
+			t.Fatalf("asked job %q after rate limit on job 1; all asks = %v", id, askedFirstRun)
+		}
+	}
+	// None of the postings should be remembered as failed checks (payMissed).
+	for _, p := range got {
+		if ps.pay.checks.failed(p.Key, p.Description) {
+			t.Errorf("posting %s marked as failed check after rate limit", p.Key)
+		}
+	}
+}

@@ -39,12 +39,15 @@ import (
 
 // Exported bounds on active URL resolution.
 const (
-	MaxBodyBytes         int64 = 2 << 20
-	MaxRobotsBytes       int64 = 512 << 10
-	RequestTimeout             = 15 * time.Second
-	MaxCrawlDelaySeconds       = 10.0
-	MaxURLLen                  = 2048
-	MaxCandidates              = 50
+	MaxBodyBytes   int64 = 2 << 20
+	MaxRobotsBytes int64 = 512 << 10
+	// RequestTimeout bounds each HTTP attempt (connection through body read)
+	// during active URL resolution, not total request wall-clock time including
+	// retries.
+	RequestTimeout       = 15 * time.Second
+	MaxCrawlDelaySeconds = 10.0
+	MaxURLLen            = 2048
+	MaxCandidates        = 50
 )
 
 const (
@@ -77,7 +80,9 @@ var (
 type Options struct {
 	// Active opts in to network-backed resolution when deterministic URL
 	// parsing does not name a board. When false, Resolve never touches Doer.
-	Active         bool
+	Active bool
+	// RequestTimeout bounds each HTTP attempt (connection through body read),
+	// not total request wall-clock time including retries.
 	RequestTimeout time.Duration
 	MaxBodyBytes   int64
 }
@@ -367,7 +372,7 @@ func fetchURL(ctx context.Context, d egress.Doer, initial *url.URL, timeout time
 		// Every hop is checked against its own host's robots.txt before it is
 		// requested. That host was just asked for robots.txt (or was earlier in
 		// the run), so its Crawl-delay, capped at page.MaxInterval, comes first.
-		delay, err := checkRobotsForURL(ctx, d, current, timeout)
+		delay, err := checkRobotsForURL(ctx, d, current)
 		if err != nil {
 			return fetchedResponse{}, err
 		}
@@ -377,10 +382,10 @@ func fetchURL(ctx context.Context, d egress.Doer, initial *url.URL, timeout time
 			}
 		}
 
-		rctx, cancel := context.WithTimeout(ctx, timeout)
-		x, err := srcutil.GetExchange(rctx, d, current.String(), hdr, accept, maxBytes, okStatus)
-		rctxErr := rctx.Err()
-		cancel()
+		fetchCtx, cancelFetch := context.WithCancel(ctx)
+		td := srcutil.NewAttemptTimeoutDoer(d, timeout, cancelFetch)
+		x, err := srcutil.GetExchange(fetchCtx, td, current.String(), hdr, accept, maxBytes, okStatus)
+		cancelFetch()
 		if err != nil {
 			if ctx.Err() != nil {
 				return fetchedResponse{}, ctx.Err()
@@ -391,7 +396,7 @@ func fetchURL(ctx context.Context, d egress.Doer, initial *url.URL, timeout time
 			if errors.Is(err, srcutil.ErrRateLimited) {
 				return fetchedResponse{}, err
 			}
-			if errors.Is(rctxErr, context.DeadlineExceeded) {
+			if errors.Is(err, context.DeadlineExceeded) {
 				return fetchedResponse{}, fmt.Errorf("resolve: %s timed out after %s: %w", current.String(), timeout, context.DeadlineExceeded)
 			}
 			return fetchedResponse{}, fmt.Errorf("resolve: get %s: %w", current.String(), err)
@@ -425,7 +430,7 @@ func fetchURL(ctx context.Context, d egress.Doer, initial *url.URL, timeout time
 				return fetchedResponse{}, err
 			}
 			if validatedFinal.String() != current.String() {
-				if _, err := checkRobotsForURL(ctx, d, validatedFinal, timeout); err != nil {
+				if _, err := checkRobotsForURL(ctx, d, validatedFinal); err != nil {
 					return fetchedResponse{}, err
 				}
 				finalURL = validatedFinal
@@ -445,13 +450,11 @@ func fetchURL(ctx context.Context, d egress.Doer, initial *url.URL, timeout time
 // RobotsCache and HostThrottle) and refuses a path it disallows. It returns
 // the host's Crawl-delay, at most page.MaxInterval: a longer one is
 // ErrCrawlDelayTooLong, an unreadable file ErrRobotsUnavailable.
-func checkRobotsForURL(ctx context.Context, d egress.Doer, u *url.URL, timeout time.Duration) (time.Duration, error) {
+func checkRobotsForURL(ctx context.Context, d egress.Doer, u *url.URL) (time.Duration, error) {
 	host := strings.ToLower(u.Hostname())
 	reqPath := requestPath(u)
-	rctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 
-	pol, err := page.ReadRobotsPolicy(rctx, d, host)
+	pol, err := page.ReadRobotsPolicy(ctx, d, host)
 	if err != nil {
 		if ctx.Err() != nil {
 			return 0, ctx.Err()

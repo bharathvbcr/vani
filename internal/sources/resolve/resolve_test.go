@@ -602,3 +602,134 @@ func TestResolveHostThrottleAndRobotsCache(t *testing.T) {
 		}
 	})
 }
+
+func TestResolvePerAttemptTimeoutAnd429Retries(t *testing.T) {
+	t.Run("transient 429 retry longer than RequestTimeout succeeds", func(t *testing.T) {
+		var waits []time.Duration
+		t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, d time.Duration) error {
+			waits = append(waits, d)
+			timer := time.NewTimer(60 * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}))
+
+		pageHits := 0
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			if r.URL == "https://apply.workable.com/robots.txt" {
+				return srctest.Reply{Status: http.StatusNotFound}, true
+			}
+			if r.URL == "https://apply.workable.com/j/ABC123" {
+				pageHits++
+				if pageHits == 1 {
+					return srctest.Reply{
+						Status: http.StatusTooManyRequests,
+						Header: http.Header{"Retry-After": {"20"}},
+					}, true
+				}
+				return srctest.Reply{
+					Status: http.StatusOK,
+					Header: http.Header{"Content-Type": {"text/html"}},
+					Body:   []byte(`<html><head><link rel="canonical" href="https://apply.workable.com/acme-retry/j/ABC123/"></head></html>`),
+				}, true
+			}
+			return srctest.Reply{}, false
+		})
+
+		ctx := srcutil.WithRetryBudget(context.Background(), srcutil.BoardRetryBudget)
+		res, err := Resolve(ctx, d, "https://apply.workable.com/j/ABC123", Options{
+			Active:         true,
+			RequestTimeout: 25 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if len(res.Boards) != 1 || res.Boards[0].Board.Token != "acme-retry" {
+			t.Fatalf("got %+v", res)
+		}
+		if pageHits != 2 {
+			t.Fatalf("pageHits = %d, want 2", pageHits)
+		}
+		if len(waits) != 1 || waits[0] != 20*time.Second {
+			t.Fatalf("waits = %v, want [20s]", waits)
+		}
+	})
+
+	t.Run("persistent 429 longer than RequestTimeout returns ErrRateLimited and records cooldown", func(t *testing.T) {
+		var waits []time.Duration
+		t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, d time.Duration) error {
+			waits = append(waits, d)
+			timer := time.NewTimer(50 * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}))
+
+		now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(nil, func() time.Time { return now })
+		d := srctest.New(map[string]srctest.Reply{
+			"https://apply.workable.com/robots.txt": {Status: http.StatusNotFound},
+			"https://apply.workable.com/j/ABC123": {
+				Status: http.StatusTooManyRequests,
+				Header: http.Header{"Retry-After": {"20"}},
+			},
+		})
+
+		ctx := srcutil.WithHostThrottle(srcutil.WithRetryBudget(context.Background(), 25*time.Second), th)
+		_, err := Resolve(ctx, d, "https://apply.workable.com/j/ABC123", Options{
+			Active:         true,
+			RequestTimeout: 25 * time.Millisecond,
+		})
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("err = %v, want srcutil.ErrRateLimited", err)
+		}
+		if len(waits) != 1 || waits[0] != 20*time.Second {
+			t.Fatalf("waits = %v, want [20s]", waits)
+		}
+		if _, ok := th.Cooldowns()["apply.workable.com"]; !ok {
+			t.Fatalf("HostThrottle missing apply.workable.com cooldown: %+v", th.Cooldowns())
+		}
+	})
+
+	t.Run("hung page fetch aborts at RequestTimeout without retrying", func(t *testing.T) {
+		pageHits := 0
+		d := &hungPageDoer{onPage: func() { pageHits++ }}
+		start := time.Now()
+		_, err := Resolve(srcutil.WithRetryBudget(context.Background(), srcutil.BoardRetryBudget), d, "https://acme.example/careers", Options{
+			Active:         true,
+			RequestTimeout: 30 * time.Millisecond,
+		})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+		}
+		if time.Since(start) > 2*time.Second {
+			t.Fatalf("took %s, expected fast timeout", time.Since(start))
+		}
+		if pageHits != 1 {
+			t.Fatalf("pageHits = %d, want 1", pageHits)
+		}
+	})
+}
+
+type hungPageDoer struct {
+	onPage func()
+}
+
+func (h *hungPageDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	if req.URL.Path == "/robots.txt" {
+		return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: http.NoBody, Request: req}, nil
+	}
+	if h.onPage != nil {
+		h.onPage()
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}

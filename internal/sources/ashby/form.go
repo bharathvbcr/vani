@@ -50,7 +50,8 @@ const (
 var (
 	// maxFormBody caps one form response.
 	maxFormBody int64 = 1 << 20
-	// formRequestTimeout bounds one form request, retries included.
+	// formRequestTimeout bounds each HTTP attempt (connection through body read)
+	// of a form request, not total request wall-clock time including retries.
 	formRequestTimeout = 15 * time.Second
 	// formFanOut is how many form requests are in flight at once. A variable
 	// only so tests and benchmarks can compare sequential vs fan-out.
@@ -291,8 +292,9 @@ feed:
 // fetchForm asks the job page for one posting's form. A nil form with a nil
 // error is a posting answered without a usable form.
 func (s *source) fetchForm(ctx context.Context, b sources.Board, id string) (*posting.ApplyForm, error) {
-	ctx, cancel := context.WithTimeout(ctx, formRequestTimeout)
-	defer cancel()
+	fetchCtx, cancelFetch := context.WithCancel(ctx)
+	defer cancelFetch()
+	td := srcutil.NewAttemptTimeoutDoer(s.d, formRequestTimeout, cancelFetch)
 	req := gqlRequest{
 		OperationName: jobPostingOp,
 		Query: `query ApiJobPosting($organizationHostedJobsPageName: String!, $jobPostingId: String!) {
@@ -306,7 +308,7 @@ func (s *source) fetchForm(ctx context.Context, b sources.Board, id string) (*po
 		},
 	}
 	var resp formPayload
-	if err := srcutil.PostJSONLimit(ctx, s.d, graphQLURL(jobPostingOp), req, nil, maxFormBody, &resp); err != nil {
+	if err := srcutil.PostJSONLimit(fetchCtx, td, graphQLURL(jobPostingOp), req, nil, maxFormBody, &resp); err != nil {
 		return nil, fmt.Errorf("form read: %w", err)
 	}
 	if resp.Data.JobPosting == nil {

@@ -35,7 +35,8 @@ const (
 var (
 	// maxPayBody caps one single-job response.
 	maxPayBody int64 = 2 << 20
-	// payRequestTimeout bounds one pay request, retries included.
+	// payRequestTimeout bounds each HTTP attempt (connection through body read)
+	// of a pay request, not total request wall-clock time including retries.
 	payRequestTimeout = 15 * time.Second
 	// payRunBudget is the most time one run's pay fetches may take. It is one
 	// budget for the source, not one per board, and it runs only while a
@@ -95,8 +96,8 @@ type PayStats struct {
 	Failed   int `json:"failed,omitempty"`
 	NotFound int `json:"not_found,omitempty"`
 	// Skipped postings needed a request but did not get one: the board's cap
-	// was reached, the run's pay budget ran out, or the board's failure limit
-	// was hit. They carry no pay line.
+	// was reached, the run's pay budget ran out, the host rate-limited the
+	// board, or the board's failure limit was hit. They carry no pay line.
 	Skipped int `json:"skipped,omitempty"`
 	// SkipReason is why a skip happened for the cap or the budget. A
 	// failure-limit skip is explained by FirstError instead. Empty when
@@ -297,9 +298,10 @@ func (s *source) fetchPay(ctx context.Context, b sources.Board, jobs []job, need
 
 	results := make([]payResult, len(need))
 	var (
-		mu     sync.Mutex
-		st     PayStats
-		failed int
+		mu          sync.Mutex
+		st          PayStats
+		failed      int
+		rateLimited bool
 	)
 	fail := func(err error) {
 		mu.Lock()
@@ -318,10 +320,8 @@ func (s *source) fetchPay(ctx context.Context, b sources.Board, jobs []job, need
 			defer wg.Done()
 			for k := range work {
 				mu.Lock()
-				stop := failed >= maxPayFailuresPerBoard
-				mu.Unlock()
+				stop := rateLimited || failed >= maxPayFailuresPerBoard
 				if stop || runCtx.Err() != nil {
-					mu.Lock()
 					st.Skipped++
 					if !stop {
 						st.SkipReason = payBudgetSpent
@@ -329,6 +329,7 @@ func (s *source) fetchPay(ctx context.Context, b sources.Board, jobs []job, need
 					mu.Unlock()
 					continue
 				}
+				mu.Unlock()
 				got, bad, err := s.fetchOne(runCtx, b, jobs[need[k]].ID.String())
 				switch {
 				case err == nil:
@@ -342,6 +343,14 @@ func (s *source) fetchPay(ctx context.Context, b sources.Board, jobs []job, need
 					results[k] = payChecked
 					mu.Lock()
 					st.NotFound++
+					mu.Unlock()
+				case errors.Is(err, srcutil.ErrRateLimited):
+					mu.Lock()
+					rateLimited = true
+					st.Skipped++
+					if st.FirstError == "" {
+						st.FirstError = err.Error()
+					}
 					mu.Unlock()
 				case runCtx.Err() != nil && ctx.Err() == nil:
 					// The run's pay budget ended under this request.
@@ -382,11 +391,12 @@ type payRange struct {
 // PayLine. bad counts ranges left out. A posting that publishes no pay is
 // no lines and no error.
 func (s *source) fetchOne(ctx context.Context, b sources.Board, id string) (lines []string, bad int, err error) {
-	ctx, cancel := context.WithTimeout(ctx, payRequestTimeout)
-	defer cancel()
+	fetchCtx, cancelFetch := context.WithCancel(ctx)
+	defer cancelFetch()
+	td := srcutil.NewAttemptTimeoutDoer(s.d, payRequestTimeout, cancelFetch)
 	endpoint := baseURL + url.PathEscape(b.Token) + "/jobs/" + url.PathEscape(id) + "?pay_transparency=true"
 	var r payReply
-	if err := srcutil.GetJSONLimit(ctx, s.d, endpoint, maxPayBody, &r); err != nil {
+	if err := srcutil.GetJSONLimit(fetchCtx, td, endpoint, maxPayBody, &r); err != nil {
 		return nil, 0, fmt.Errorf("job %s pay: %w", id, err)
 	}
 	seen := map[string]bool{}
