@@ -60,7 +60,9 @@ jobs:
           # dependency is present (sqlite3 on the runner, DevCouncil in .deps), so a skip is a failure.
           set -o pipefail
           out=$( { go test -count=1 -v -run 'TestBackupIncludesUncheckpointedWAL' ./internal/kbsync/ &&
-                   GOWORK=off go -C decide test -count=1 -v -run 'TestClientMatchesDevCouncilCopy' ./lappi/; } 2>&1 )
+                   GOWORK=off go -C decide test -count=1 -v -run 'TestClientMatchesDevCouncilCopy' ./lappi/ &&
+                   VANI_REDTEAM_REPORT_DIR="$RUNNER_TEMP/redteam-report" go test -count=1 -v -run '^TestRedTeamGate$' ./internal/jobinsight/rankeval/ &&
+                   go test -count=1 -v -run '^TestSyntheticReplaySmoke$' ./internal/rankfit/; } 2>&1 )
           echo "$out"
           if echo "$out" | grep -q -- '--- SKIP'; then
             echo "a check that must run here was skipped" >&2

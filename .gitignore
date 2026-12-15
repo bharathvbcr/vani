@@ -45,6 +45,14 @@ coverage/
 .state/
 /drafts/
 drafts/
+eval-gate-snapshot*.json
+eval-gate-baseline*.json
+*owner_snapshot*.json
+*owner-snapshot*.json
+*gate_baseline*.json
+*gate-baseline*.json
+**/testdata/*owner*snapshot*
+**/testdata/*gate*baseline*
 
 # GitPulse local state and task board
 .gitpulse/

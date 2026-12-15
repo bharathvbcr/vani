@@ -217,6 +217,9 @@ func (e *env) openTeacherReadings() eval.TeacherSource {
 }
 
 func (e *env) cmdEval(args []string) error {
+	if len(args) > 0 && args[0] == "gate" {
+		return e.cmdEvalGate(args[1:])
+	}
 	fs := e.newFlags("eval")
 	labels := fs.String("labels", "", "label directory (default: state dir)")
 	heldOut := fs.String("held-out", "", "also report Promotion over a registered held-out split ("+strings.Join(eval.SplitNames(), ", ")+")")

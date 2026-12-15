@@ -2,10 +2,12 @@ package rankeval
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"math"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -410,6 +412,179 @@ func TestRedTeamDefaultWeightsGate(t *testing.T) {
 	if dc.min < rtDefaultMinWorstNDCG10 {
 		t.Errorf("red-team worst-case NDCG@10 = %.4f (%s), below floor %.4f (delta %.4f)",
 			dc.min, worstName, rtDefaultMinWorstNDCG10, dc.min-rtDefaultMinWorstNDCG10)
+	}
+}
+
+// rtRobustReferenceWeights returns the pinned robust grid pick from
+// TestRedTeamVariants (best worst-case min NDCG@10, ties broken by mean).
+// Evaluating DefaultWeights against it in TestRedTeamGate gives a fast (<1s)
+// per-variant regret check on every CI run without running the 360-candidate
+// grid sweep.
+func rtRobustReferenceWeights() jobinsight.Weights {
+	w := jobinsight.DefaultWeights()
+	w.HalfLifeDays = 10
+	w.FreshFloor = 0.25
+	w.Fit = 0.4
+	w.Semantic = 0.25
+	w.AnsweredConf = 0.7
+	w.UnknownPrior = 0.3
+	return w
+}
+
+type redTeamVariantRow struct {
+	World     string  `json:"world"`
+	Default   float64 `json:"default_ndcg10"`
+	Reference float64 `json:"reference_ndcg10"`
+	Regret    float64 `json:"regret"`
+}
+
+type redTeamGateReport struct {
+	Seeds                 int                 `json:"seeds"`
+	Worlds                int                 `json:"worlds"`
+	DefaultLabel          string              `json:"default_label"`
+	ReferenceLabel        string              `json:"reference_label"`
+	MeanNDCG10            float64             `json:"mean_ndcg10"`
+	MeanNDCG10Floor       float64             `json:"mean_ndcg10_floor"`
+	WorstNDCG10           float64             `json:"worst_ndcg10"`
+	WorstWorld            string              `json:"worst_world"`
+	WorstNDCG10Floor      float64             `json:"worst_ndcg10_floor"`
+	MeanRegret            float64             `json:"mean_regret"`
+	MaxMeanRegret         float64             `json:"max_mean_regret"`
+	WorstCaseRegret       float64             `json:"worst_case_regret"`
+	MaxWorstCaseRegret    float64             `json:"max_worst_case_regret"`
+	MaxPerVariantRegret   float64             `json:"max_per_variant_regret"`
+	MaxPerVariantWorld    string              `json:"max_per_variant_world"`
+	PerVariantRegretFloor float64             `json:"per_variant_regret_floor"`
+	Passed                bool                `json:"passed"`
+	Variants              []redTeamVariantRow `json:"variants"`
+}
+
+func (r redTeamGateReport) markdown() string {
+	var b strings.Builder
+	status := "PASS"
+	if !r.Passed {
+		status = "FAIL"
+	}
+	fmt.Fprintf(&b, "# Red-Team Shift Gate (%s)\n\n", status)
+	fmt.Fprintf(&b, "- Default: `%s`\n", r.DefaultLabel)
+	fmt.Fprintf(&b, "- Reference: `%s`\n", r.ReferenceLabel)
+	fmt.Fprintf(&b, "- Worlds: %d, Seeds: %d\n", r.Worlds, r.Seeds)
+	fmt.Fprintf(&b, "- Mean NDCG@10: %.4f (floor %.4f)\n", r.MeanNDCG10, r.MeanNDCG10Floor)
+	fmt.Fprintf(&b, "- Worst-world NDCG@10: %.4f on `%s` (floor %.4f)\n", r.WorstNDCG10, r.WorstWorld, r.WorstNDCG10Floor)
+	fmt.Fprintf(&b, "- Mean regret vs reference: %.4f (max %.4f)\n", r.MeanRegret, r.MaxMeanRegret)
+	fmt.Fprintf(&b, "- Worst-case regret vs reference: %.4f (max %.4f)\n", r.WorstCaseRegret, r.MaxWorstCaseRegret)
+	fmt.Fprintf(&b, "- Max per-variant regret: %.4f on `%s` (max %.4f)\n\n", r.MaxPerVariantRegret, r.MaxPerVariantWorld, r.PerVariantRegretFloor)
+	b.WriteString("| world | default NDCG@10 | reference NDCG@10 | regret |\n|---|---|---|---|\n")
+	for _, v := range r.Variants {
+		fmt.Fprintf(&b, "| %s | %.4f | %.4f | %.4f |\n", v.World, v.Default, v.Reference, v.Regret)
+	}
+	return b.String()
+}
+
+// TestRedTeamGate is the default CI shift gate (no VANI_RANK_REDTEAM=1 needed).
+// It evaluates jobinsight.DefaultWeights() across all 13 rtVariants worlds,
+// enforces mean NDCG@10, worst-world NDCG@10, and maximum per-variant regret
+// floors against the pinned robust reference, and emits Markdown and JSON
+// reports (logged always, and written to VANI_REDTEAM_REPORT_DIR when set).
+func TestRedTeamGate(t *testing.T) {
+	p := prepareRT(rtSeeds)
+
+	def := jobinsight.DefaultWeights()
+	ref := rtRobustReferenceWeights()
+	dc := &rtCand{label: wlabel(def), w: def}
+	rc := &rtCand{label: wlabel(ref), w: ref}
+	dc.fill(p)
+	rc.fill(p)
+
+	if len(rtVariants) != 13 {
+		t.Fatalf("rtVariants has %d worlds, want 13", len(rtVariants))
+	}
+
+	rep := redTeamGateReport{
+		Seeds:                 rtSeeds,
+		Worlds:                len(rtVariants),
+		DefaultLabel:          dc.label,
+		ReferenceLabel:        rc.label,
+		MeanNDCG10:            dc.mean,
+		MeanNDCG10Floor:       rtDefaultMinMeanNDCG10,
+		WorstNDCG10:           dc.min,
+		WorstNDCG10Floor:      rtDefaultMinWorstNDCG10,
+		MeanRegret:            rc.mean - dc.mean,
+		MaxMeanRegret:         rtMaxMeanRegret,
+		WorstCaseRegret:       rc.min - dc.min,
+		MaxWorstCaseRegret:    rtMaxWorstCaseRegret,
+		PerVariantRegretFloor: rtMaxPerVariantRegret,
+		Variants:              make([]redTeamVariantRow, 0, len(rtVariants)),
+	}
+
+	worstVal := math.Inf(1)
+	maxReg := math.Inf(-1)
+	for vi, v := range rtVariants {
+		sc := dc.per[vi]
+		rf := rc.per[vi]
+		if math.IsNaN(sc) || math.IsInf(sc, 0) {
+			t.Errorf("variant %s produced non-finite NDCG@10: %v", v.name, sc)
+		}
+		reg := rf - sc
+		if sc < worstVal {
+			worstVal = sc
+			rep.WorstWorld = v.name
+		}
+		if reg > maxReg {
+			maxReg = reg
+			rep.MaxPerVariantRegret = reg
+			rep.MaxPerVariantWorld = v.name
+		}
+		rep.Variants = append(rep.Variants, redTeamVariantRow{
+			World:     v.name,
+			Default:   sc,
+			Reference: rf,
+			Regret:    reg,
+		})
+	}
+
+	rep.Passed = dc.mean >= rtDefaultMinMeanNDCG10 &&
+		dc.min >= rtDefaultMinWorstNDCG10 &&
+		rep.MeanRegret <= rtMaxMeanRegret &&
+		rep.WorstCaseRegret <= rtMaxWorstCaseRegret &&
+		rep.MaxPerVariantRegret <= rtMaxPerVariantRegret
+
+	md := rep.markdown()
+	rawJSON, err := json.MarshalIndent(rep, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal red-team gate report: %v", err)
+	}
+	rawJSON = append(rawJSON, '\n')
+
+	t.Logf("\n%s", md)
+	t.Logf("redteam-gate.json:\n%s", string(rawJSON))
+
+	if dir := strings.TrimSpace(os.Getenv("VANI_REDTEAM_REPORT_DIR")); dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir VANI_REDTEAM_REPORT_DIR: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "redteam-gate.md"), []byte(md), 0o644); err != nil {
+			t.Fatalf("write redteam-gate.md: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "redteam-gate.json"), rawJSON, 0o644); err != nil {
+			t.Fatalf("write redteam-gate.json: %v", err)
+		}
+	}
+
+	if dc.mean < rtDefaultMinMeanNDCG10 {
+		t.Errorf("red-team mean NDCG@10 = %.4f, below floor %.4f", dc.mean, rtDefaultMinMeanNDCG10)
+	}
+	if dc.min < rtDefaultMinWorstNDCG10 {
+		t.Errorf("red-team worst-world NDCG@10 = %.4f (%s), below floor %.4f", dc.min, rep.WorstWorld, rtDefaultMinWorstNDCG10)
+	}
+	if rep.MeanRegret > rtMaxMeanRegret {
+		t.Errorf("red-team mean regret = %.4f, above max %.4f", rep.MeanRegret, rtMaxMeanRegret)
+	}
+	if rep.WorstCaseRegret > rtMaxWorstCaseRegret {
+		t.Errorf("red-team worst-case regret = %.4f, above max %.4f", rep.WorstCaseRegret, rtMaxWorstCaseRegret)
+	}
+	if rep.MaxPerVariantRegret > rtMaxPerVariantRegret {
+		t.Errorf("red-team max per-variant regret = %.4f (%s), above max %.4f", rep.MaxPerVariantRegret, rep.MaxPerVariantWorld, rtMaxPerVariantRegret)
 	}
 }
 

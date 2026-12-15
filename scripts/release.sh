@@ -39,13 +39,15 @@ die() { echo "release.sh: refusing: $*" >&2; exit 1; }
 DRY=0
 SKIP_TESTS=0
 ALLOW_NO_TESSL=0
+EVAL_GATE=0
 VERSION=""
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY=1 ;;
     --skip-tests) SKIP_TESTS=1 ;;
     --allow-no-tessl) ALLOW_NO_TESSL=1 ;;
-    -*) die "unknown flag $arg (usage: scripts/release.sh vMAJOR.MINOR.PATCH [--dry-run] [--skip-tests] [--allow-no-tessl])" ;;
+    --eval-gate) EVAL_GATE=1 ;;
+    -*) die "unknown flag $arg (usage: scripts/release.sh vMAJOR.MINOR.PATCH [--dry-run] [--skip-tests] [--allow-no-tessl] [--eval-gate])" ;;
     *) [ -z "$VERSION" ] || die "more than one VERSION given"; VERSION="$arg" ;;
   esac
 done
@@ -115,12 +117,15 @@ else
   # run directory.
   RUNDIR="$ROOT/tmp/test-runs"
   # --ui: a release is run in the foreground at the owner's terminal, where the window tests may take focus.
-  if ! "$ROOT/scripts/test.sh" --fresh --ui; then
+  TEST_FLAGS=(--fresh --ui)
+  [ "$EVAL_GATE" = 1 ] && TEST_FLAGS+=(--eval-gate)
+  if ! "$ROOT/scripts/test.sh" "${TEST_FLAGS[@]}"; then
     LAST="$RUNDIR/latest"
     [ "$(cat "$LAST/go.rc" 2>/dev/null || echo 1)" = 0 ] || die "go-tests-failed: see $LAST/go.log"
     [ "$(cat "$LAST/swift.rc" 2>/dev/null || echo 1)" = 0 ] || die "swift-tests-failed: see $LAST/swift.log and swift-serial.log"
     [ "$(cat "$LAST/bun.rc" 2>/dev/null || echo 1)" = 0 ] || die "extension-tests-failed: see $LAST/bun.log"
     [ "$(cat "$LAST/types.rc" 2>/dev/null || echo 1)" = 0 ] || die "typecheck-failed: see $LAST/types.log"
+    [ "$EVAL_GATE" = 0 ] || [ "$(cat "$LAST/evalgate.rc" 2>/dev/null || echo 1)" = 0 ] || die "eval-gate-failed: see $LAST/evalgate.log"
     die "tests-failed: scripts/test.sh exited non-zero with every suite passing (see $LAST)"
   fi
   if [ -f "$RUNDIR/latest/bun.rerun" ]; then

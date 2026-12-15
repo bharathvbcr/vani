@@ -54,6 +54,7 @@ STRICT=0
 RACE=0
 UI=0
 FRESH=0
+EVAL_GATE=0
 KEEP=5
 ACTION=run
 RUN_DIR=""
@@ -69,6 +70,7 @@ while [ $# -gt 0 ]; do
     --strict) STRICT=1 ;;
     --race) RACE=1 ;;
     --fresh) FRESH=1 ;;
+    --eval-gate) EVAL_GATE=1 ;;
     --ui) UI=1 ;;
     --keep) shift; [ $# -gt 0 ] || die "--keep needs a number"; KEEP="$1" ;;
     --run-dir) shift; RUN_DIR="$1" ;;   # internal: the detached child of --bg
@@ -83,7 +85,7 @@ done
 
 summary() { # print <run>/<suite>.result lines in a fixed order
   local d="$1" s
-  for s in go swift bun types specs; do
+  for s in go swift bun types specs evalgate; do
     [ -f "$d/$s.result" ] && printf '%-6s %s\n' "$s" "$(cat "$d/$s.result")"
   done
 }
@@ -110,6 +112,7 @@ if [ -z "$RUN_DIR" ]; then
     [ "$STRICT" = 1 ] && args+=(--strict)
     [ "$RACE" = 1 ] && args+=(--race)
     [ "$FRESH" = 1 ] && args+=(--fresh)
+    [ "$EVAL_GATE" = 1 ] && args+=(--eval-gate)
     [ "$UI" = 1 ] && args+=(--ui)
     nohup "$0" "${args[@]}" > "$RUN_DIR/driver.log" 2>&1 < /dev/null &
     echo "running in the background (pid $!), logs in $RUN_DIR"
@@ -293,6 +296,25 @@ run_go() {
     finish go "FAIL (other packages rc=$rc_others, cmd/vani rc=$rc_cmd, nested modules rc=$rc_nested, windows vet rc=$rc_winvet; see go.log, go-cmd-*.log)" 1 "$t0"
   fi
 }
+
+run_evalgate() {
+  local t0 log="$RUN_DIR/evalgate.log"; t0=$(now)
+  local rc_gate=0
+  if [ -n "${VANI_EVAL_GATE_BIN:-}" ]; then
+    "$VANI_EVAL_GATE_BIN" eval gate > "$log" 2>&1 || rc_gate=$?
+  else
+    go -C "$ROOT" run ./cmd/vani eval gate > "$log" 2>&1 || rc_gate=$?
+  fi
+  if [ "$rc_gate" -eq 0 ]; then
+    finish evalgate "pass (local owner replay gate passed)" 0 "$t0"
+  else
+    finish evalgate "FAIL (rc=$rc_gate; see evalgate.log)" 1 "$t0"
+  fi
+}
+
+if [ "$EVAL_GATE" = 1 ]; then
+  SUITES="${SUITES},evalgate"
+fi
 
 pids=()
 for s in ${SUITES//,/ }; do

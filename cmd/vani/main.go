@@ -154,6 +154,10 @@ commands:
                              for an offline clustering experiment (docs/CLUSTER_STUDY.md); reads
                              the ledger and the log without writing the state dir, and refuses an
                              --out inside it
+  export eval-snapshot [--json] [--out PATH] [--labels DIR]
+                             privacy-scrubbed feature snapshot (SHA-256 keys, numeric jobinsight.Inputs,
+                             backend p values, stratum tags, and would_apply grades) for local
+                             vani eval gate replay; refuses any path inside a Git repository
   strata compare [--json] --keys FILE [--summary FILE] [--model M] [--resamples N] [--seed N]
                              offline: does clustering those vectors give audit strata with less
                              within-stratum variance of Sonnet's role_fit reading than the
@@ -162,6 +166,11 @@ commands:
                              summary it measures each fit. Draws and labels nothing
   eval [--json] [--labels DIR] [--held-out SPLIT] [--window]
                              per-backend precision and coverage on the labelled set
+  eval gate [--json] [--snapshot PATH] [--baseline PATH] [--weights PATH] [--write-baseline]
+            [--fit] [--max-p-drop X] [--max-brier-rise X] [--seed N] [--out-md PATH] [--out-json PATH]
+                             replay Targets -> Fit -> File.Apply -> BuildRelevance against a local
+                             scrubbed owner snapshot, report Precision@5/10/20 and per-backend Brier
+                             diffs against the pinned local baseline, and exit non-zero on regression
   audit [--list | --json] [--blind] [--seed S] [--scored N] [--dropped N] [--closed N]
                              weekly stratified would-I-apply sample (deciles + drop classes,
                              and --closed postings the engine closed: dead, or duplicate by fold method);

@@ -16,9 +16,9 @@ func (e *env) heldoutExportPath() string {
 	return filepath.Join(e.stateDir, "export", "heldout", "owner_labels.jsonl")
 }
 
-// cmdExport is `vani export heldout` or `vani export posting-fingerprints`.
+// cmdExport is `vani export heldout`, `vani export posting-fingerprints`, `vani export pooled-vectors`, or `vani export eval-snapshot`.
 func (e *env) cmdExport(args []string) error {
-	const want = "export: want `export heldout`, `export posting-fingerprints` or `export pooled-vectors`"
+	const want = "export: want `export heldout`, `export posting-fingerprints`, `export pooled-vectors` or `export eval-snapshot`"
 	if len(args) == 0 {
 		return usagef(want)
 	}
@@ -29,6 +29,8 @@ func (e *env) cmdExport(args []string) error {
 		return e.cmdExportPostingFingerprints(args)
 	case "pooled-vectors":
 		return e.cmdExportPooledVectors(args[1:])
+	case "eval-snapshot":
+		return e.cmdExportEvalSnapshot(args[1:])
 	default:
 		return usagef(want)
 	}
