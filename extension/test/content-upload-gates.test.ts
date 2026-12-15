@@ -401,6 +401,61 @@ describe("content.ts upload submit gates and route-change audit reset", () => {
     expect(second.code).toBe("audit");
   });
 
+  test("hash-only navigation preserves connected uploads and prunes disconnected DOM references on hash-routed step replacement", async () => {
+    resetUploadedFields();
+    bodyText = "Application form";
+    currentHref = "https://boards.greenhouse.io/acme/jobs/303";
+    // Sync tracker's lastUrl to jobs/303
+    for (const fn of winListeners.get("popstate") ?? []) fn();
+    await settle();
+
+    const resume1 = new FakeFileInput(doc, "Resume", "resume", true);
+    noteVaniAttach(resume1);
+    currentElements = [resume1];
+
+    // Same-page anchor jump: resume1 stays connected and remembered
+    currentHref = "https://boards.greenhouse.io/acme/jobs/303#section-2";
+    for (const fn of winListeners.get("hashchange") ?? []) fn();
+    await settle();
+
+    const afterAnchor = await submitPage();
+    expect(afterAnchor).toEqual({ sent: true });
+
+    // Hash-routed SPA replaces DOM form: resume1 is disconnected, new empty resume2 mounts
+    bodyText = "Application form";
+    resume1.isConnected = false;
+    currentHref = "https://boards.greenhouse.io/acme/jobs/303#step-2";
+    for (const fn of winListeners.get("hashchange") ?? []) fn();
+    await settle();
+
+    const resume2 = new FakeFileInput(doc, "Resume", "resume", true);
+    currentElements = [resume2];
+    const afterStep = await submitPage();
+    expect(afterStep.sent).toBe(false);
+    expect(afterStep.code).toBe("audit");
+  });
+
+  test("query-string navigation emits route change and clears remembered uploads", async () => {
+    resetUploadedFields();
+    bodyText = "Application form";
+    currentHref = "https://boards.greenhouse.io/acme/jobs/404?step=1";
+    for (const fn of winListeners.get("popstate") ?? []) fn();
+    await settle();
+
+    const resume1 = new FakeFileInput(doc, "Resume", "resume", true);
+    noteVaniAttach(resume1);
+    currentElements = [resume1];
+
+    // Query changes while resume1 stays connected: still treated as a route change
+    currentHref = "https://boards.greenhouse.io/acme/jobs/404?step=2";
+    for (const fn of winListeners.get("popstate") ?? []) fn();
+    await settle();
+
+    const afterQuery = await submitPage();
+    expect(afterQuery.sent).toBe(false);
+    expect(afterQuery.code).toBe("audit");
+  });
+
   test("submitThisPage blocks via auditForm, evaluateWrites, and evaluateCoverGate when only a hidden or empty preview exists", async () => {
     // 1. Audit gate: empty required resume with hidden preview
     resetUploadedFields();

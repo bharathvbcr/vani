@@ -545,6 +545,13 @@ export const FILL_EXITS = ["done", "no_fields", "no_bank", "disabled"] as const;
 export type FillExit = (typeof FILL_EXITS)[number];
 /** `fields`: how many form fields the frame found (never less than its outcomes). */
 export interface FillReply { outcomes: FillOutcome[]; exit?: FillExit; fields?: number }
+/** Cross-frame attachResume reply from background to content script. */
+export interface AttachResumeReply {
+  outcomes?: FillOutcome[];
+  transportFailed?: number[];
+  failed?: Array<{ frameId: number; error: string }>;
+  error?: string;
+}
 /** `unchanged` counts answers the bank already held, which a repeat save skips. */
 /** Most URLs one crawlToVani message may carry; the popup's chunked LinkedIn save (crawlrun.ts) sends exactly this many a message. */
 export const MAX_CRAWL_URLS = 200;

@@ -15,7 +15,7 @@ import {
   storageMode,
   updateBank,
 } from "./store";
-import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
+import { type AttachResumeReply, type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
 import { bankIdentifyingWords } from "./privacy";
 import { ACCEPT, type CheckConfirmReply, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
@@ -1793,9 +1793,10 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         pdf: msg.pdf,
         pickedAt: msg.pickedAt.slice(0, 40),
       }, { registered: (tid, o) => frameRegistry.list(tid, o), tabId, origin });
-      return r.transportFailed.length > 0
+      const reply: AttachResumeReply = r.transportFailed.length > 0
         ? { outcomes: mergeFill(r), transportFailed: r.transportFailed, failed: r.failed }
         : { outcomes: mergeFill(r) };
+      return reply;
     }
     default:
       // Unreachable for a message that passed checkToBackground; kept so a missed case answers, never `undefined`.

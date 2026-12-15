@@ -6,6 +6,7 @@ import { LIGHT_TOKENS } from "./tokens";
 import { overLimit } from "./guards";
 import { visibleText } from "./iframes";
 import { isHiddenLive, isHiddenStatic } from "./visibility";
+import { clearUploadState, pruneDisconnectedUploads, resetUploadsSent } from "./wdupload";
 
 export type MissedReason = "empty_required" | "invalid" | "unattached_file" | "manual_action" | "too_long";
 
@@ -34,7 +35,7 @@ export interface FormAuditReport {
 // re-renders its input. A change with no file forgets the field, as the owner removing it does.
 const MAX_UPLOAD_FIELDS = 128;
 let uploadedEls = new WeakSet<Element>();
-const uploadedFields = new Set<string>();
+const uploadedFields = new Map<string, Element>();
 const watchedDocs = new WeakSet<Document>();
 
 const UPLOAD_CONTAINER_SEL = ".file-upload, [data-automation-id*='file'], [class*='upload'], [class*='dropzone'], fieldset, [role='group']";
@@ -75,14 +76,26 @@ function remember(el: Element): void {
   if (id === null) return;
   const key = pageFieldKey(el, id);
   uploadedFields.delete(key);
-  uploadedFields.add(key);
-  if (uploadedFields.size > MAX_UPLOAD_FIELDS) uploadedFields.delete(uploadedFields.values().next().value as string);
+  uploadedFields.set(key, el);
+  if (uploadedFields.size > MAX_UPLOAD_FIELDS) uploadedFields.delete(uploadedFields.keys().next().value as string);
 }
 
 /** Clear remembered file uploads (e.g. on SPA route change or between tests). */
 export function resetUploadedFields(): void {
   uploadedFields.clear();
   uploadedEls = new WeakSet<Element>();
+  resetUploadsSent();
+}
+
+/** Prune only disconnected DOM references on hash-only navigation while retaining connected upload state. */
+export function pruneUploadedFields(): void {
+  for (const [key, el] of uploadedFields) {
+    if (!el.isConnected) {
+      uploadedFields.delete(key);
+      uploadedEls.delete(el);
+    }
+  }
+  pruneDisconnectedUploads();
 }
 
 /** Whether `el` (or its field identity on the current page) has a tracked upload that has not been cleared or reset. */
@@ -176,6 +189,7 @@ export function noteFileChange(e: Event): void {
   uploadedEls.delete(el);
   const id = inputIdentity(el);
   if (id !== null) uploadedFields.delete(pageFieldKey(el, id));
+  clearUploadState(el);
 }
 
 /** Vani put a file in this input and read it back (fill.ts attachResume / attachCover). */

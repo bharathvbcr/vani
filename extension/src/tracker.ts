@@ -189,7 +189,16 @@ export function createTracker(d: TrackerDeps): Tracker {
   const cleanups: Array<() => void> = [];
   const seen = new WeakSet<Event>();
   let lastBank: Bank | null = null;
-  let lastHref = win.location.href;
+  const splitUrl = (href: string): { route: string; hash: string } => {
+    try {
+      const u = new URL(href);
+      return { route: `${u.origin}${u.pathname}${u.search}`, hash: u.hash };
+    } catch {
+      const i = href.indexOf("#");
+      return i === -1 ? { route: href, hash: "" } : { route: href.slice(0, i), hash: href.slice(i) };
+    }
+  };
+  let lastUrl = splitUrl(win.location.href);
   let chain: Promise<unknown> = Promise.resolve();
   const clock = d.clock ?? REAL_CLOCK;
   let commitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -755,8 +764,11 @@ export function createTracker(d: TrackerDeps): Tracker {
   let lastGesture = Number.NEGATIVE_INFINITY;
   const GESTURE_MS = 1000;
   const gestured = (): boolean => clock.now() - lastGesture <= GESTURE_MS;
-  /** A route change: saved as before, and reported as a step. */
-  const routeChanged = (): void => { void flush("route change"); try { d.onStep?.("route change"); } catch { /* a reporting failure must not stop the capture */ } };
+  /** A route or hash change: saved as before, and reported as a step with its classified transition reason. */
+  const routeChanged = (reason: "route change" | "hash change" = "route change"): void => {
+    void flush(reason);
+    try { d.onStep?.(reason); } catch { /* a reporting failure must not stop the capture */ }
+  };
 
   /** A person's pick (onClick) is waiting for commitSoon's read: pagehide reads it at once (flushNow). */
   let pickDue = false;
@@ -771,9 +783,15 @@ export function createTracker(d: TrackerDeps): Tracker {
     }, ms);
   }
 
-  function checkRoute(): void {
-    const href = win.location.href;
-    if (href !== lastHref) { lastHref = href; routeChanged(); }
+  function checkRoute(href = win.location.href): void {
+    const next = splitUrl(href);
+    if (next.route !== lastUrl.route) {
+      lastUrl = next;
+      routeChanged("route change");
+    } else if (next.hash !== lastUrl.hash) {
+      lastUrl = next;
+      routeChanged("hash change");
+    }
   }
 
   function fireDom(): void {
@@ -894,7 +912,7 @@ export function createTracker(d: TrackerDeps): Tracker {
   wireRoot(d.doc);
   const onHide = (ev: Event) => flushNow(isTrusted(ev));
   const onVis = (ev: Event) => { if (d.doc.visibilityState === "hidden") flushNow(isTrusted(ev)); };
-  const onRoute = () => { lastHref = win.location.href; routeChanged(); };
+  const onRoute = () => { checkRoute(); };
   win.addEventListener("pagehide", onHide);
   d.doc.addEventListener("visibilitychange", onVis);
   win.addEventListener("popstate", onRoute);
@@ -902,7 +920,10 @@ export function createTracker(d: TrackerDeps): Tracker {
   // The Navigation API sees history.pushState, which a content script's isolated
   // world cannot patch; where it is missing, markDom's href check covers it.
   const nav = (win as unknown as { navigation?: EventTarget }).navigation;
-  const onNavigate = () => routeChanged();
+  const onNavigate = (ev?: Event) => {
+    const dest = (ev as { destination?: { url?: unknown } } | undefined)?.destination?.url;
+    checkRoute(typeof dest === "string" && dest ? dest : win.location.href);
+  };
   nav?.addEventListener("navigate", onNavigate);
   cleanups.push(() => {
     win.removeEventListener("pagehide", onHide);
