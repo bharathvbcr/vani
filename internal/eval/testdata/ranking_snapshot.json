@@ -1,0 +1,2096 @@
+{
+  "schema_version": 1,
+  "quantized_date": "2026-12-14",
+  "entries": [
+    {
+      "key_hash": "sha256:0011ed7cd9ce51ce40cf35c777c7e9762ad1c02957dac30899f7042a5894b0cf",
+      "would_apply": "yes",
+      "source": "decile:9",
+      "inputs": {
+        "role_fit": {
+          "value": "strong_fit",
+          "answered": true,
+          "p": 0.96,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.88,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 90,
+        "has_coverage": true,
+        "preferred_employer": true,
+        "title_signals": true,
+        "title_rank": 1,
+        "target": true,
+        "title_hits": 2,
+        "body_hits": 4,
+        "semantic": 0.83,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 2,
+        "kb_match": {
+          "value": "core",
+          "answered": true,
+          "backend": "primary"
+        },
+        "company": {
+          "liked": 0
+        }
+      }
+    },
+    {
+      "key_hash": "sha256:00ed0119ab0fc92aeba2aea8096823b42b0e71d2f43525478f69808e4b1d4c43",
+      "would_apply": "yes",
+      "source": "decile:10",
+      "inputs": {
+        "role_fit": {
+          "value": "strong_fit",
+          "answered": true,
+          "p": 0.9,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "intern_or_new_grad",
+          "answered": true,
+          "p": 0.88,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 76,
+        "has_coverage": true,
+        "preferred_employer": false,
+        "title_signals": true,
+        "title_rank": 3,
+        "target": true,
+        "title_hits": 2,
+        "body_hits": 6,
+        "semantic": 0.8,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 2,
+        "kb_match": {
+          "value": "core",
+          "answered": true,
+          "backend": "primary"
+        },
+        "company": {
+          "liked": 0
+        }
+      }
+    },
+    {
+      "key_hash": "sha256:020bdf35da3566a669cb8d65ad945cef6713f40ab3f4361d459ca59530e915ae",
+      "would_apply": "maybe",
+      "source": "decile:7",
+      "inputs": {
+        "role_fit": {
+          "value": "partial_fit",
+          "answered": true,
+          "p": 0.73,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.8,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 55,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 1,
+        "target": true,
+        "title_hits": 1,
+        "body_hits": 2,
+        "semantic": 0.6,
+        "has_semantic": true,
+        "age_known": false,
+        "age_days": 0,
+        "seen_known": true,
+        "seen_days": 3,
+        "undated_board": true
+      }
+    },
+    {
+      "key_hash": "sha256:05e9c291b9603daff95993215fde44dfbe473fadf63ba44128f92d873290634c",
+      "would_apply": "no",
+      "source": "dropped:other",
+      "inputs": {
+        "role_fit": {
+          "value": "adjacent",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "senior",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 32,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": -1,
+        "semantic": 0.35,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 25,
+        "unsure": false
+      }
+    },
+    {
+      "key_hash": "sha256:06901bb6c896496583daa3948e376e39e907ab93ff23b47f7b04df8f2cd39d66",
+      "would_apply": "yes",
+      "source": "decile:10",
+      "inputs": {
+        "role_fit": {
+          "value": "strong_fit",
+          "answered": true,
+          "p": 0.84,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.88,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 82,
+        "has_coverage": true,
+        "preferred_employer": false,
+        "title_signals": true,
+        "title_rank": 3,
+        "target": true,
+        "title_hits": 2,
+        "body_hits": 6,
+        "semantic": 0.89,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 5,
+        "kb_match": {
+          "value": "core",
+          "answered": true,
+          "backend": "primary"
+        },
+        "company": {
+          "liked": 0
+        }
+      }
+    },
+    {
+      "key_hash": "sha256:0eaae7e1d5465dd2283434ee040d45ba81288cacd28e21a647f73a1365c6bb83",
+      "would_apply": "no",
+      "source": "dropped:other",
+      "inputs": {
+        "role_fit": {
+          "value": "mismatch_domain",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 18,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 0,
+        "semantic": 0.22,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 12,
+        "unsure": false
+      }
+    },
+    {
+      "key_hash": "sha256:1207a125fdb640d75d19bca7bc21ef1c2f1eb6cd959142e6ce87d96b30825c79",
+      "would_apply": "yes",
+      "source": "decile:10",
+      "inputs": {
+        "role_fit": {
+          "value": "strong_fit",
+          "answered": true,
+          "p": 0.87,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.88,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 74,
+        "has_coverage": true,
+        "preferred_employer": false,
+        "title_signals": true,
+        "title_rank": 2,
+        "target": true,
+        "title_hits": 2,
+        "body_hits": 5,
+        "semantic": 0.77,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 1,
+        "kb_match": {
+          "value": "core",
+          "answered": true,
+          "backend": "primary"
+        },
+        "company": {
+          "liked": 0
+        }
+      }
+    },
+    {
+      "key_hash": "sha256:1873c21ba8d6b2461ae68c4256c155b742b9c51622d73c5a8e82a1799011531b",
+      "would_apply": "no",
+      "source": "decile:1",
+      "inputs": {
+        "role_fit": {
+          "value": "mismatch_seniority",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "staff_plus",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 62,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 0,
+        "semantic": 0.58,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 5,
+        "unsure": false,
+        "penalties": [
+          {
+            "name": "seniority",
+            "slot": {
+              "value": "staff_plus",
+              "answered": true,
+              "p": 0.9,
+              "has_p": true,
+              "backend": "primary"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "key_hash": "sha256:1d9887e6676e26b446dbbae02e9bb8da796577f906bff940c436d0f95191ae61",
+      "would_apply": "maybe",
+      "source": "decile:7",
+      "inputs": {
+        "role_fit": {
+          "value": "partial_fit",
+          "answered": true,
+          "p": 0.83,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.8,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 61,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 1,
+        "target": true,
+        "title_hits": 1,
+        "body_hits": 2,
+        "semantic": 0.68,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 7,
+        "seen_known": false,
+        "seen_days": 0,
+        "undated_board": false
+      }
+    },
+    {
+      "key_hash": "sha256:25831e996bec789b0a3898d552350a739c9d0c1937a70462911d36db66d9073a",
+      "would_apply": "no",
+      "source": "dropped:other",
+      "inputs": {
+        "role_fit": {
+          "value": "mismatch_domain",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 18,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 0,
+        "semantic": 0.22,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 12,
+        "unsure": false
+      }
+    },
+    {
+      "key_hash": "sha256:2cb55f4e333acb8231c1ea103cad76276325a28009f41a4f10c9ab4731bab065",
+      "would_apply": "maybe",
+      "source": "decile:5",
+      "inputs": {
+        "role_fit": {
+          "value": "adjacent",
+          "answered": true,
+          "p": 0.74,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.75,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 48,
+        "has_coverage": true,
+        "semantic": 0.52,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 6
+      }
+    },
+    {
+      "key_hash": "sha256:2d95562d22d9012ca32c37cc8c684cd3c96d44474603939ea20ffd3e9fb793d3",
+      "would_apply": "maybe",
+      "source": "decile:8",
+      "inputs": {
+        "role_fit": {
+          "value": "partial_fit",
+          "answered": true,
+          "p": 0.83,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.8,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 57,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 1,
+        "target": true,
+        "title_hits": 1,
+        "body_hits": 2,
+        "semantic": 0.56,
+        "has_semantic": true,
+        "age_known": false,
+        "age_days": 0,
+        "seen_known": true,
+        "seen_days": 2,
+        "undated_board": true
+      }
+    },
+    {
+      "key_hash": "sha256:2e52852de89ec3dd0e4154441559bbe5172417a4d44b01727824d22914261f38",
+      "would_apply": "yes",
+      "source": "decile:10",
+      "inputs": {
+        "role_fit": {
+          "value": "strong_fit",
+          "answered": true,
+          "p": 0.87,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "intern_or_new_grad",
+          "answered": true,
+          "p": 0.88,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 84,
+        "has_coverage": true,
+        "preferred_employer": true,
+        "title_signals": true,
+        "title_rank": 1,
+        "target": true,
+        "title_hits": 2,
+        "body_hits": 4,
+        "semantic": 0.74,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 6,
+        "kb_match": {
+          "value": "core",
+          "answered": true,
+          "backend": "primary"
+        },
+        "company": {
+          "liked": 0
+        }
+      }
+    },
+    {
+      "key_hash": "sha256:30cde49e94f07f981f451e9f242cd441622d69909a6eeb31979f8bb1a1f34f36",
+      "would_apply": "maybe",
+      "source": "decile:7",
+      "inputs": {
+        "role_fit": {
+          "value": "partial_fit",
+          "answered": true,
+          "p": 0.78,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.8,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 58,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 1,
+        "target": true,
+        "title_hits": 1,
+        "body_hits": 2,
+        "semantic": 0.64,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 6,
+        "seen_known": false,
+        "seen_days": 0,
+        "undated_board": false
+      }
+    },
+    {
+      "key_hash": "sha256:330ecab61ec1e10222417b58bbaf0487f9a913d2c8ba054429a01ef2f09cc400",
+      "would_apply": "yes",
+      "source": "decile:9",
+      "inputs": {
+        "role_fit": {
+          "value": "strong_fit",
+          "answered": true,
+          "p": 0.87,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.88,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 94,
+        "has_coverage": true,
+        "preferred_employer": false,
+        "title_signals": true,
+        "title_rank": 3,
+        "target": true,
+        "title_hits": 2,
+        "body_hits": 6,
+        "semantic": 0.89,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 4,
+        "kb_match": {
+          "value": "partial",
+          "answered": true,
+          "backend": "primary"
+        },
+        "company": {
+          "liked": 0
+        }
+      }
+    },
+    {
+      "key_hash": "sha256:35cc1a5cacfef0cb8b6bf7a55701e2963ccad143358bad74beb50820d0889cae",
+      "would_apply": "yes",
+      "source": "decile:9",
+      "inputs": {
+        "role_fit": {
+          "value": "strong_fit",
+          "answered": true,
+          "p": 0.93,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.88,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 74,
+        "has_coverage": true,
+        "preferred_employer": false,
+        "title_signals": true,
+        "title_rank": 2,
+        "target": true,
+        "title_hits": 2,
+        "body_hits": 5,
+        "semantic": 0.77,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 6,
+        "kb_match": {
+          "value": "partial",
+          "answered": true,
+          "backend": "primary"
+        },
+        "company": {
+          "liked": 0
+        }
+      }
+    },
+    {
+      "key_hash": "sha256:38e3a4d86cd0701899ed9db66b38506ba2501303d1526fd40ff204dceb83bf84",
+      "would_apply": "no",
+      "source": "decile:3",
+      "inputs": {
+        "role_fit": {
+          "value": "mismatch_domain",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "manager",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 12,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": -1,
+        "semantic": 0.18,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 30,
+        "unsure": false
+      }
+    },
+    {
+      "key_hash": "sha256:3b6616dc7533854ccf2a20cb2d920d43afcc43d3ab970c75169e0c11843b0289",
+      "would_apply": "maybe",
+      "source": "decile:7",
+      "inputs": {
+        "role_fit": {
+          "value": "partial_fit",
+          "answered": true,
+          "p": 0.68,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.8,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 64,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 1,
+        "target": true,
+        "title_hits": 1,
+        "body_hits": 2,
+        "semantic": 0.72,
+        "has_semantic": true,
+        "age_known": false,
+        "age_days": 0,
+        "seen_known": true,
+        "seen_days": 6,
+        "undated_board": true
+      }
+    },
+    {
+      "key_hash": "sha256:3cffafee629d8d7e18a3daf64827ccfaa5543fc89cb84910959b4907476c418b",
+      "would_apply": "maybe",
+      "source": "decile:8",
+      "inputs": {
+        "role_fit": {
+          "value": "partial_fit",
+          "answered": true,
+          "p": 0.73,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.8,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 63,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 1,
+        "target": true,
+        "title_hits": 1,
+        "body_hits": 2,
+        "semantic": 0.64,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 11,
+        "seen_known": false,
+        "seen_days": 0,
+        "undated_board": false
+      }
+    },
+    {
+      "key_hash": "sha256:3e44683955afe335eac235c9f55f80ab019e1c2b90b7c7e0175b256e338ba050",
+      "would_apply": "no",
+      "source": "decile:4",
+      "inputs": {
+        "role_fit": {
+          "value": "adjacent",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "senior",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 32,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": -1,
+        "semantic": 0.35,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 25,
+        "unsure": false
+      }
+    },
+    {
+      "key_hash": "sha256:42768ca0f54456d9d54cfbafffd7adee78b2bae460c733e76c173581fe632681",
+      "would_apply": "no",
+      "source": "decile:3",
+      "inputs": {
+        "role_fit": {
+          "value": "adjacent",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "senior",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 32,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": -1,
+        "semantic": 0.35,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 25,
+        "unsure": false
+      }
+    },
+    {
+      "key_hash": "sha256:429ecfbab2e855bbce9c2f6af10c3736e5e9ce0f347d7934db9c2395c56d762d",
+      "would_apply": "no",
+      "source": "decile:2",
+      "inputs": {
+        "role_fit": {
+          "value": "mismatch_seniority",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "staff_plus",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 62,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 0,
+        "semantic": 0.58,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 5,
+        "unsure": false,
+        "penalties": [
+          {
+            "name": "seniority",
+            "slot": {
+              "value": "staff_plus",
+              "answered": true,
+              "p": 0.9,
+              "has_p": true,
+              "backend": "primary"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "key_hash": "sha256:46e9e0ea58ef778c0abfb5eeed115275370820fa856a68741c73ebe4bcfee942",
+      "would_apply": "maybe",
+      "source": "decile:5",
+      "inputs": {
+        "role_fit": {
+          "value": "adjacent",
+          "answered": true,
+          "p": 0.74,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.75,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 48,
+        "has_coverage": true,
+        "semantic": 0.52,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 6
+      }
+    },
+    {
+      "key_hash": "sha256:584e15f327b60dd6e2f0e61242beb9134838345fa0cf2b7735b70922033a6b99",
+      "would_apply": "no",
+      "source": "decile:2",
+      "inputs": {
+        "role_fit": {
+          "value": "mismatch_domain",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 18,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 0,
+        "semantic": 0.22,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 12,
+        "unsure": false
+      }
+    },
+    {
+      "key_hash": "sha256:5c68b6e7644bde0faf5224b53319cbdd16fecd85950266a770c480499a614e45",
+      "would_apply": "no",
+      "source": "decile:8",
+      "inputs": {
+        "role_fit": {
+          "value": "partial_fit",
+          "answered": true,
+          "p": 0.72,
+          "has_p": true,
+          "disagree": true,
+          "shadow_backend": "shadow",
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "senior",
+          "answered": true,
+          "p": 0.78,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 58,
+        "has_coverage": true,
+        "semantic": 0.6,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 8,
+        "penalties": [
+          {
+            "name": "seniority",
+            "slot": {
+              "value": "senior",
+              "answered": true,
+              "p": 0.78,
+              "has_p": true,
+              "backend": "primary"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "key_hash": "sha256:5d100de7142557a7dbece62f7a1fea55e746fc9ad0d61581daee1ad0c70ba94a",
+      "would_apply": "yes",
+      "source": "decile:10",
+      "inputs": {
+        "role_fit": {
+          "value": "strong_fit",
+          "answered": true,
+          "p": 0.9,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.88,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 86,
+        "has_coverage": true,
+        "preferred_employer": false,
+        "title_signals": true,
+        "title_rank": 2,
+        "target": true,
+        "title_hits": 2,
+        "body_hits": 5,
+        "semantic": 0.77,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 0,
+        "kb_match": {
+          "value": "core",
+          "answered": true,
+          "backend": "primary"
+        },
+        "company": {
+          "liked": 0
+        }
+      }
+    },
+    {
+      "key_hash": "sha256:5eaafb96755c19f44e7cd03769fd704071e955d5348098a044477baaace39962",
+      "would_apply": "yes",
+      "source": "decile:6",
+      "inputs": {
+        "role_fit": {
+          "value": "strong_fit",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.82,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 70,
+        "has_coverage": true,
+        "semantic": 0.72,
+        "has_semantic": true,
+        "age_known": false,
+        "seen_known": true,
+        "seen_days": 14,
+        "age_neutral": true
+      }
+    },
+    {
+      "key_hash": "sha256:5ebe69dab890353596efe19a2f96b008aebc2de4a0c6b4fefe9a199563facc22",
+      "would_apply": "yes",
+      "source": "decile:10",
+      "inputs": {
+        "role_fit": {
+          "value": "strong_fit",
+          "answered": true,
+          "p": 0.93,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "intern_or_new_grad",
+          "answered": true,
+          "p": 0.88,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 88,
+        "has_coverage": true,
+        "preferred_employer": false,
+        "title_signals": true,
+        "title_rank": 3,
+        "target": true,
+        "title_hits": 2,
+        "body_hits": 6,
+        "semantic": 0.8,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 1,
+        "kb_match": {
+          "value": "core",
+          "answered": true,
+          "backend": "primary"
+        },
+        "company": {
+          "liked": 1
+        }
+      }
+    },
+    {
+      "key_hash": "sha256:66ed0d25f8d2e5dff1d33aae789909d15a156499975daedda9f3ba75d0e110dc",
+      "would_apply": "maybe",
+      "source": "decile:8",
+      "inputs": {
+        "role_fit": {
+          "value": "partial_fit",
+          "answered": true,
+          "p": 0.83,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.8,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 69,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 1,
+        "target": true,
+        "title_hits": 1,
+        "body_hits": 2,
+        "semantic": 0.72,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 13,
+        "seen_known": false,
+        "seen_days": 0,
+        "undated_board": false
+      }
+    },
+    {
+      "key_hash": "sha256:6780060dbcfa69b22411c55a4c8ffb3aa702ada64a9fd597c965949ba3d0902a",
+      "would_apply": "no",
+      "source": "decile:4",
+      "inputs": {
+        "role_fit": {
+          "value": "mismatch_seniority",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "staff_plus",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 62,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 0,
+        "semantic": 0.58,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 5,
+        "unsure": false,
+        "penalties": [
+          {
+            "name": "seniority",
+            "slot": {
+              "value": "staff_plus",
+              "answered": true,
+              "p": 0.9,
+              "has_p": true,
+              "backend": "primary"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "key_hash": "sha256:6c4dbd23832358e6e6896276cb373859830f2e014a9a711899162890c66e1a44",
+      "would_apply": "yes",
+      "source": "decile:9",
+      "inputs": {
+        "role_fit": {
+          "value": "strong_fit",
+          "answered": true,
+          "p": 0.9,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "intern_or_new_grad",
+          "answered": true,
+          "p": 0.88,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 72,
+        "has_coverage": true,
+        "preferred_employer": true,
+        "title_signals": true,
+        "title_rank": 1,
+        "target": true,
+        "title_hits": 2,
+        "body_hits": 4,
+        "semantic": 0.74,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 5,
+        "kb_match": {
+          "value": "partial",
+          "answered": true,
+          "backend": "primary"
+        },
+        "company": {
+          "liked": 1
+        }
+      }
+    },
+    {
+      "key_hash": "sha256:7d494950a46615c0615c073edc610c3f2af7fa37311b202d040f742e80ab2f8d",
+      "would_apply": "no",
+      "source": "decile:1",
+      "inputs": {
+        "role_fit": {
+          "value": "adjacent",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 28,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 0,
+        "semantic": 0.3,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 19,
+        "unsure": true
+      }
+    },
+    {
+      "key_hash": "sha256:833b55b008eee3e5e61277584489df6118989627cab81e7f297505d1f0fc5592",
+      "would_apply": "maybe",
+      "source": "decile:8",
+      "inputs": {
+        "role_fit": {
+          "value": "partial_fit",
+          "answered": true,
+          "p": 0.68,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.8,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 60,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 1,
+        "target": true,
+        "title_hits": 1,
+        "body_hits": 2,
+        "semantic": 0.6,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 10,
+        "seen_known": false,
+        "seen_days": 0,
+        "undated_board": false
+      }
+    },
+    {
+      "key_hash": "sha256:8c1e791e46093c5b87d04c993f3d251b78862d92a1fe8712fd21c24b5724a448",
+      "would_apply": "no",
+      "source": "dropped:other",
+      "inputs": {
+        "role_fit": {
+          "value": "adjacent",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 28,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 0,
+        "semantic": 0.3,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 19,
+        "unsure": true
+      }
+    },
+    {
+      "key_hash": "sha256:8c3ed8e0b0a46f00a7f52cc387252df326f34cc48ad3024c54cd55f353c52c12",
+      "would_apply": "no",
+      "source": "dropped:other",
+      "inputs": {
+        "role_fit": {
+          "value": "mismatch_domain",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "manager",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 12,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": -1,
+        "semantic": 0.18,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 30,
+        "unsure": false
+      }
+    },
+    {
+      "key_hash": "sha256:97f509ad30e9c1a8f0e6edba07b56f64d9fac5b69fc672ea67db1e684b001314",
+      "would_apply": "no",
+      "source": "decile:4",
+      "inputs": {
+        "role_fit": {
+          "value": "mismatch_domain",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 18,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 0,
+        "semantic": 0.22,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 12,
+        "unsure": false
+      }
+    },
+    {
+      "key_hash": "sha256:9dfde1925c9062730b679e65cc157a48c93bdeac041729bbf7742e223edc0bfa",
+      "would_apply": "no",
+      "source": "decile:4",
+      "inputs": {
+        "role_fit": {
+          "value": "adjacent",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 28,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 0,
+        "semantic": 0.3,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 19,
+        "unsure": true
+      }
+    },
+    {
+      "key_hash": "sha256:a5bb532a9a9e32fc1cc5642a9ca7fbdf6291e4d5ee57627066917f341682733e",
+      "would_apply": "yes",
+      "source": "decile:10",
+      "inputs": {
+        "role_fit": {
+          "value": "strong_fit",
+          "answered": true,
+          "p": 0.96,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "intern_or_new_grad",
+          "answered": true,
+          "p": 0.88,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 80,
+        "has_coverage": true,
+        "preferred_employer": false,
+        "title_signals": true,
+        "title_rank": 2,
+        "target": true,
+        "title_hits": 2,
+        "body_hits": 5,
+        "semantic": 0.86,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 4,
+        "kb_match": {
+          "value": "core",
+          "answered": true,
+          "backend": "primary"
+        },
+        "company": {
+          "liked": 1
+        }
+      }
+    },
+    {
+      "key_hash": "sha256:a731871cec21bc30057c9d3d2fb2c0b42754e59b00b6c3a03525f895de11ee8d",
+      "would_apply": "yes",
+      "source": "decile:9",
+      "inputs": {
+        "role_fit": {
+          "value": "strong_fit",
+          "answered": true,
+          "p": 0.84,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "intern_or_new_grad",
+          "answered": true,
+          "p": 0.88,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 92,
+        "has_coverage": true,
+        "preferred_employer": false,
+        "title_signals": true,
+        "title_rank": 2,
+        "target": true,
+        "title_hits": 2,
+        "body_hits": 5,
+        "semantic": 0.86,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 3,
+        "kb_match": {
+          "value": "core",
+          "answered": true,
+          "backend": "primary"
+        },
+        "company": {
+          "liked": 0
+        }
+      }
+    },
+    {
+      "key_hash": "sha256:a74548d7b5784a483196da5766a7d844b9fb732a0f9a4d684edf69fb32bca749",
+      "would_apply": "no",
+      "source": "dropped:other",
+      "inputs": {
+        "role_fit": {
+          "value": "adjacent",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 28,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 0,
+        "semantic": 0.3,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 19,
+        "unsure": true
+      }
+    },
+    {
+      "key_hash": "sha256:abc25ff1eee8b166f96c2910a5606ead4ced8d2876dca789ef8bc7c911786560",
+      "would_apply": "no",
+      "source": "dropped:other",
+      "inputs": {
+        "role_fit": {
+          "value": "mismatch_domain",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "manager",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 12,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": -1,
+        "semantic": 0.18,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 30,
+        "unsure": false
+      }
+    },
+    {
+      "key_hash": "sha256:af3bdfbbf0a95738d931b1506e6e7b969a0f12f221fdd5a0e34b1c4f6a00bfe3",
+      "would_apply": "no",
+      "source": "decile:2",
+      "inputs": {
+        "role_fit": {
+          "value": "adjacent",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "senior",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 32,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": -1,
+        "semantic": 0.35,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 25,
+        "unsure": false
+      }
+    },
+    {
+      "key_hash": "sha256:b0e80f37dda7acbc4f5ff49b4b53c67880b3d7df71f5139076116f8263a0438f",
+      "would_apply": "no",
+      "source": "decile:8",
+      "inputs": {
+        "role_fit": {
+          "value": "partial_fit",
+          "answered": true,
+          "p": 0.72,
+          "has_p": true,
+          "disagree": true,
+          "shadow_backend": "shadow",
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "senior",
+          "answered": true,
+          "p": 0.78,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 58,
+        "has_coverage": true,
+        "semantic": 0.6,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 8,
+        "penalties": [
+          {
+            "name": "seniority",
+            "slot": {
+              "value": "senior",
+              "answered": true,
+              "p": 0.78,
+              "has_p": true,
+              "backend": "primary"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "key_hash": "sha256:b1497e2d9209b9358a319fa8726537dd8038cbb9c3bac07ee619da7e5025ef3b",
+      "would_apply": "no",
+      "source": "decile:1",
+      "inputs": {
+        "role_fit": {
+          "value": "adjacent",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "senior",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 32,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": -1,
+        "semantic": 0.35,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 25,
+        "unsure": false
+      }
+    },
+    {
+      "key_hash": "sha256:b1db5c4989b8756998e1f9b76df12aa4d1ceeee1e6a4c5450bff6bfbff1b8a3d",
+      "would_apply": "no",
+      "source": "decile:2",
+      "inputs": {
+        "role_fit": {
+          "value": "adjacent",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 28,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 0,
+        "semantic": 0.3,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 19,
+        "unsure": true
+      }
+    },
+    {
+      "key_hash": "sha256:b1e65ad44df267fcb671ddd28b878fe161fed70cb986ae467d13af88280d485c",
+      "would_apply": "no",
+      "source": "decile:2",
+      "inputs": {
+        "role_fit": {
+          "value": "mismatch_domain",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "manager",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 12,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": -1,
+        "semantic": 0.18,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 30,
+        "unsure": false
+      }
+    },
+    {
+      "key_hash": "sha256:b2a6ee0dd6f9f5fdb78d4d8681b6e4f1fca737e24ebe149cd1426c6cefdcb5e7",
+      "would_apply": "no",
+      "source": "dropped:other",
+      "inputs": {
+        "role_fit": {
+          "value": "adjacent",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "senior",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 32,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": -1,
+        "semantic": 0.35,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 25,
+        "unsure": false
+      }
+    },
+    {
+      "key_hash": "sha256:b5538fe23fd0f96da6cf4907686ea1e38e3d64f0d513b8a540ebb893fc52b7fa",
+      "would_apply": "no",
+      "source": "decile:4",
+      "inputs": {
+        "role_fit": {
+          "value": "mismatch_domain",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "manager",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 12,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": -1,
+        "semantic": 0.18,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 30,
+        "unsure": false
+      }
+    },
+    {
+      "key_hash": "sha256:bba457b9e14ca1db2f1fda311aabca982e533a259133af9e99e63dbcc832426f",
+      "would_apply": "maybe",
+      "source": "decile:7",
+      "inputs": {
+        "role_fit": {
+          "value": "partial_fit",
+          "answered": true,
+          "p": 0.68,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.8,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 52,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 1,
+        "target": true,
+        "title_hits": 1,
+        "body_hits": 2,
+        "semantic": 0.56,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 4,
+        "seen_known": false,
+        "seen_days": 0,
+        "undated_board": false
+      }
+    },
+    {
+      "key_hash": "sha256:bc0014e377ba830e7c20876a15e9dc5af680f38d78ed41f3c393701a078a3c38",
+      "would_apply": "yes",
+      "source": "decile:9",
+      "inputs": {
+        "role_fit": {
+          "value": "strong_fit",
+          "answered": true,
+          "p": 0.96,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "intern_or_new_grad",
+          "answered": true,
+          "p": 0.88,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 76,
+        "has_coverage": true,
+        "preferred_employer": false,
+        "title_signals": true,
+        "title_rank": 3,
+        "target": true,
+        "title_hits": 2,
+        "body_hits": 6,
+        "semantic": 0.8,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 0,
+        "kb_match": {
+          "value": "partial",
+          "answered": true,
+          "backend": "primary"
+        },
+        "company": {
+          "liked": 0
+        }
+      }
+    },
+    {
+      "key_hash": "sha256:c3bc3807b9139b267053005ccf7c8acd06f226e16dec14a671317a9b6452bb41",
+      "would_apply": "no",
+      "source": "dropped:other",
+      "inputs": {
+        "role_fit": {
+          "value": "mismatch_seniority",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "staff_plus",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 62,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 0,
+        "semantic": 0.58,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 5,
+        "unsure": false,
+        "penalties": [
+          {
+            "name": "seniority",
+            "slot": {
+              "value": "staff_plus",
+              "answered": true,
+              "p": 0.9,
+              "has_p": true,
+              "backend": "primary"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "key_hash": "sha256:c53b6e3a255db7f3cd878764180399b67118d67b45f94c6a2c3e767dba9c3902",
+      "would_apply": "no",
+      "source": "decile:1",
+      "inputs": {
+        "role_fit": {
+          "value": "mismatch_domain",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "manager",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 12,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": -1,
+        "semantic": 0.18,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 30,
+        "unsure": false
+      }
+    },
+    {
+      "key_hash": "sha256:c5e08dac107d9ab4ccbe822420c123578d052efdc1b6609f4690f5739711bc5a",
+      "would_apply": "yes",
+      "source": "decile:10",
+      "inputs": {
+        "role_fit": {
+          "value": "strong_fit",
+          "answered": true,
+          "p": 0.93,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.88,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 78,
+        "has_coverage": true,
+        "preferred_employer": true,
+        "title_signals": true,
+        "title_rank": 1,
+        "target": true,
+        "title_hits": 2,
+        "body_hits": 4,
+        "semantic": 0.83,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 3,
+        "kb_match": {
+          "value": "core",
+          "answered": true,
+          "backend": "primary"
+        },
+        "company": {
+          "liked": 0
+        }
+      }
+    },
+    {
+      "key_hash": "sha256:ce62beee38b99939cd6c64e14722adf4dec725c3fcfbf6d1c0ad3a53e23b01b4",
+      "would_apply": "no",
+      "source": "dropped:other",
+      "inputs": {
+        "role_fit": {
+          "value": "mismatch_domain",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 18,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 0,
+        "semantic": 0.22,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 12,
+        "unsure": false
+      }
+    },
+    {
+      "key_hash": "sha256:d52273deb239b9210ec3cbcdf6929df9af94127f3cdb0e786bff5a4b7da2ab1e",
+      "would_apply": "no",
+      "source": "decile:1",
+      "inputs": {
+        "role_fit": {
+          "value": "mismatch_domain",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 18,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 0,
+        "semantic": 0.22,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 12,
+        "unsure": false
+      }
+    },
+    {
+      "key_hash": "sha256:e524ca70dec1f4dcda0773f519cd4b668ffb5a0568e447a3d69841b81cbfc556",
+      "would_apply": "no",
+      "source": "dropped:other",
+      "inputs": {
+        "role_fit": {
+          "value": "mismatch_seniority",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "staff_plus",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 62,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 0,
+        "semantic": 0.58,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 5,
+        "unsure": false,
+        "penalties": [
+          {
+            "name": "seniority",
+            "slot": {
+              "value": "staff_plus",
+              "answered": true,
+              "p": 0.9,
+              "has_p": true,
+              "backend": "primary"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "key_hash": "sha256:e8992ab7c4d70d1d563d506d76877171adf07d1c91f379e0493294a2263bfa81",
+      "would_apply": "no",
+      "source": "decile:3",
+      "inputs": {
+        "role_fit": {
+          "value": "adjacent",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 28,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 0,
+        "semantic": 0.3,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 19,
+        "unsure": true
+      }
+    },
+    {
+      "key_hash": "sha256:f1550d29bdc95d33aa65079fec9a82f937b9fbe75281731389488428b8f05d36",
+      "would_apply": "no",
+      "source": "decile:3",
+      "inputs": {
+        "role_fit": {
+          "value": "mismatch_seniority",
+          "answered": true,
+          "p": 0.86,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "staff_plus",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 62,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 0,
+        "semantic": 0.58,
+        "has_semantic": true,
+        "age_known": true,
+        "age_days": 5,
+        "unsure": false,
+        "penalties": [
+          {
+            "name": "seniority",
+            "slot": {
+              "value": "staff_plus",
+              "answered": true,
+              "p": 0.9,
+              "has_p": true,
+              "backend": "primary"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "key_hash": "sha256:f4af64115d3d20cc12dbe68a3434ccce7618851da5cf71d1e0f9aa847d4abb65",
+      "would_apply": "yes",
+      "source": "decile:6",
+      "inputs": {
+        "role_fit": {
+          "value": "strong_fit",
+          "answered": true,
+          "p": 0.85,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.82,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 70,
+        "has_coverage": true,
+        "semantic": 0.72,
+        "has_semantic": true,
+        "age_known": false,
+        "seen_known": true,
+        "seen_days": 14,
+        "age_neutral": true
+      }
+    },
+    {
+      "key_hash": "sha256:f7e8fcdf9ff91aa56187bed031a759da818cb4dec017ad6d3eca859977c1d1e3",
+      "would_apply": "maybe",
+      "source": "decile:8",
+      "inputs": {
+        "role_fit": {
+          "value": "partial_fit",
+          "answered": true,
+          "p": 0.78,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "seniority": {
+          "value": "mid",
+          "answered": true,
+          "p": 0.8,
+          "has_p": true,
+          "backend": "primary"
+        },
+        "coverage": 66,
+        "has_coverage": true,
+        "title_signals": true,
+        "title_rank": 1,
+        "target": true,
+        "title_hits": 1,
+        "body_hits": 2,
+        "semantic": 0.68,
+        "has_semantic": true,
+        "age_known": false,
+        "age_days": 0,
+        "seen_known": true,
+        "seen_days": 5,
+        "undated_board": true
+      }
+    }
+  ]
+}

@@ -157,6 +157,9 @@ commands:
                              summary it measures each fit. Draws and labels nothing
   eval [--json] [--labels DIR] [--held-out SPLIT] [--window]
                              per-backend precision and coverage on the labelled set
+  eval export-ranking-snapshot [--json] [--state-dir DIR] [--labels DIR] [--out PATH]
+                             export a PII-free, allowlist-validated ranking feature snapshot from
+                             ledger records and would_apply labels (hashed keys, quantized date)
   audit [--list | --json] [--blind] [--seed S] [--scored N] [--dropped N] [--closed N]
                              weekly stratified would-I-apply sample (deciles + drop classes,
                              and --closed postings the engine closed: dead, or duplicate by fold method);

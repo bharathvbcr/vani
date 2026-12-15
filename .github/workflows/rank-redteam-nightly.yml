@@ -1,0 +1,56 @@
+# Nightly red-team ranking stress sweep: runs the full 13-world adversarial
+# grid in internal/jobinsight/rankeval with VANI_RANK_REDTEAM=1 and fails if
+# TestRedTeamVariants skips or DefaultWeights exceeds its NDCG@10 regret bounds.
+name: rank-redteam-nightly
+
+on:
+  schedule:
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rank-redteam-nightly
+  cancel-in-progress: true
+
+jobs:
+  rank-redteam:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VANI_NO_KEYCHAIN: "1"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Bootstrap sibling dependencies
+        run: scripts/bootstrap.sh --no-init --no-build
+
+      - name: Run nightly red-team ranking sweep
+        run: |
+          set -o pipefail
+          set +e
+          out=$(VANI_RANK_REDTEAM=1 go test -count=1 -v ./internal/jobinsight/rankeval/ 2>&1)
+          rc=$?
+          set -e
+          echo "$out"
+          if [ "$rc" -ne 0 ]; then
+            echo "red-team ranking sweep failed (exit $rc)" >&2
+            exit "$rc"
+          fi
+          if echo "$out" | grep -Eq -- '--- SKIP: TestRedTeamVariants\b'; then
+            echo "TestRedTeamVariants was skipped; nightly red-team check must run it" >&2
+            exit 1
+          fi
+          if ! echo "$out" | grep -Eq -- '--- PASS: TestRedTeamVariants\b'; then
+            echo "TestRedTeamVariants did not report PASS" >&2
+            exit 1
+          fi

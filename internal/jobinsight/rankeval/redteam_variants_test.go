@@ -348,7 +348,17 @@ func wlabel(w jobinsight.Weights) string {
 	return fmt.Sprintf("hl=%g ff=%.2f fit=%.1f sem=%.2f ac=%.1f up=%.1f", w.HalfLifeDays, w.FreshFloor, w.Fit, w.Semantic, w.AnsweredConf, w.UnknownPrior)
 }
 
-const rtSeeds = 16
+const (
+	rtSeeds = 16
+
+	// Regret bounds for DefaultWeights against the robust grid pick (best
+	// worst-case min NDCG@10, ties broken by mean) across the 13 rtVariants
+	// worlds. Measured baseline: mean regret 0.0254, worst-case regret 0.0223,
+	// largest per-variant regret 0.0752 (g3-giant-company).
+	rtMaxMeanRegret       = 0.04
+	rtMaxWorstCaseRegret  = 0.04
+	rtMaxPerVariantRegret = 0.10
+)
 
 // TestRedTeamVariants evaluates DefaultWeights, the in-sample sweep winner and a
 // grid across the adversarial variants. Gated so the normal suite stays fast.
@@ -421,7 +431,9 @@ func TestRedTeamVariants(t *testing.T) {
 	// Robust pick: best worst-case, ties broken by mean.
 	best := byMin[0]
 	t.Logf("ROBUST PICK: %s", row(best))
-	t.Logf("regret of DefaultWeights vs robust pick: mean %.4f, worst-case %.4f", best.mean-dc.mean, best.min-dc.min)
+	meanRegret := best.mean - dc.mean
+	worstCaseRegret := best.min - dc.min
+	t.Logf("regret of DefaultWeights vs robust pick: mean %.4f, worst-case %.4f", meanRegret, worstCaseRegret)
 	var worstReg float64
 	worstName := ""
 	for vi, v := range rtVariants {
@@ -430,6 +442,18 @@ func TestRedTeamVariants(t *testing.T) {
 		}
 	}
 	t.Logf("largest per-variant regret of DefaultWeights: %.4f on %s", worstReg, worstName)
+	if meanRegret > rtMaxMeanRegret {
+		t.Errorf("mean NDCG@10 regret of DefaultWeights vs robust pick = %.4f, want <= %.4f (default %.4f, robust %.4f)",
+			meanRegret, rtMaxMeanRegret, dc.mean, best.mean)
+	}
+	if worstCaseRegret > rtMaxWorstCaseRegret {
+		t.Errorf("worst-case NDCG@10 regret of DefaultWeights vs robust pick = %.4f, want <= %.4f (default %.4f, robust %.4f)",
+			worstCaseRegret, rtMaxWorstCaseRegret, dc.min, best.min)
+	}
+	if worstReg > rtMaxPerVariantRegret {
+		t.Errorf("largest per-variant NDCG@10 regret of DefaultWeights vs robust pick = %.4f on %s, want <= %.4f",
+			worstReg, worstName, rtMaxPerVariantRegret)
+	}
 	if el := time.Since(start); el > 3*time.Minute {
 		t.Errorf("red-team run took %s, want under 3m", el)
 	}

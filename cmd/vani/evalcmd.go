@@ -12,6 +12,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/eval"
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 )
 
@@ -217,6 +218,9 @@ func (e *env) openTeacherReadings() eval.TeacherSource {
 }
 
 func (e *env) cmdEval(args []string) error {
+	if len(args) > 0 && args[0] == "export-ranking-snapshot" {
+		return e.cmdEvalExportRankingSnapshot(args[1:])
+	}
 	fs := e.newFlags("eval")
 	labels := fs.String("labels", "", "label directory (default: state dir)")
 	heldOut := fs.String("held-out", "", "also report Promotion over a registered held-out split ("+strings.Join(eval.SplitNames(), ", ")+")")
@@ -284,6 +288,102 @@ type evalReply struct {
 	Report  eval.Report        `json:"report"`
 	HeldOut *eval.HeldOut      `json:"held_out,omitempty"`
 	Windows *eval.WindowReport `json:"windows,omitempty"`
+}
+
+// rankingSnapshotReply is `vani eval export-ranking-snapshot --json`.
+type rankingSnapshotReply struct {
+	Path             string `json:"path"`
+	QuantizedDate    string `json:"quantized_date"`
+	Exported         int    `json:"exported"`
+	SkippedUnjudged  int    `json:"skipped_unjudged"`
+	SkippedUnmatched int    `json:"skipped_unmatched"`
+}
+
+func (e *env) cmdEvalExportRankingSnapshot(args []string) error {
+	flags := e.newFlags("eval export-ranking-snapshot")
+	stateDirFlag := flags.String("state-dir", "", "state directory holding ledger and labels (default: VANI_STATE_DIR or VANI_REAL_STATE)")
+	labelsFlag := flags.String("labels", "", "label directory (default: <state-dir>/eval/labels)")
+	outFlag := flags.String("out", "", "output snapshot JSON path (default: <state-dir>/export/ranking_snapshot.json)")
+	asJSON := e.jsonFlag(flags, `{"path","quantized_date","exported","skipped_unjudged","skipped_unmatched"} on stdout`)
+	if err := parse(flags, args); err != nil {
+		return err
+	}
+
+	stateDir := strings.TrimSpace(*stateDirFlag)
+	if stateDir == "" {
+		if os.Getenv("VANI_STATE_DIR") == "" && strings.TrimSpace(os.Getenv("VANI_REAL_STATE")) != "" {
+			stateDir = strings.TrimSpace(os.Getenv("VANI_REAL_STATE"))
+		} else {
+			stateDir = e.stateDir
+		}
+	}
+	labelDir := strings.TrimSpace(*labelsFlag)
+	if labelDir == "" {
+		labelDir = filepath.Join(stateDir, "eval", "labels")
+	}
+	outPath := strings.TrimSpace(*outFlag)
+	if outPath == "" {
+		outPath = filepath.Join(stateDir, "export", "ranking_snapshot.json")
+	}
+
+	store, err := eval.NewStore(labelDir, filepath.Join(stateDir, "eval", "text"))
+	if err != nil {
+		return err
+	}
+	labels, bad, err := store.Labels()
+	if err != nil {
+		return fmt.Errorf("eval export-ranking-snapshot: labels unreadable: %w", err)
+	}
+	if bad > 0 {
+		return fmt.Errorf("eval export-ranking-snapshot: %d malformed label line(s); refusing to export partial snapshot", bad)
+	}
+
+	var recs []ledger.Record
+	snapLedger, err := ledger.ReadSnapshot(filepath.Join(stateDir, "ledger"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("eval export-ranking-snapshot: ledger: %w", err)
+	}
+	if err == nil {
+		if snapLedger.Torn {
+			fmt.Fprintln(e.stderr, "vani: the ledger's last line is still being written; it is left out")
+		}
+		recs = snapLedger.Records
+	}
+
+	qNow := eval.QuantizeSnapshotDate(now())
+	mk := readMarksForRanking(stateDir, func(format string, a ...any) {
+		fmt.Fprintf(e.stderr, "vani: "+format+"\n", a...)
+	})
+	var rc jobinsight.RankContext
+	if cfg, cfgErr := e.loadConfig(); cfgErr == nil {
+		built := newRankContext(cfg, stateDir, recs, mk, rankContextOpts{
+			Now:             qNow,
+			IncludeSemantic: true,
+		})
+		rc = built.rc
+	} else {
+		rc = jobinsight.NewRankContext(recs, mk, qNow)
+	}
+
+	snap, stats, err := eval.BuildRankingSnapshot(recs, labels, rc, qNow)
+	if err != nil {
+		return fmt.Errorf("eval export-ranking-snapshot: %w", err)
+	}
+	if _, err := eval.WriteRankingSnapshot(outPath, snap); err != nil {
+		return fmt.Errorf("eval export-ranking-snapshot: %w", err)
+	}
+
+	reply := rankingSnapshotReply{
+		Path:             outPath,
+		QuantizedDate:    snap.QuantizedDate,
+		Exported:         stats.Exported,
+		SkippedUnjudged:  stats.SkippedUnjudged,
+		SkippedUnmatched: stats.SkippedUnmatched,
+	}
+	return e.reply(*asJSON, reply, nil, func() {
+		fmt.Fprintf(e.stdout, "exported %d anonymized ranking snapshot row(s) (%s) to %s\n",
+			reply.Exported, reply.QuantizedDate, reply.Path)
+	})
 }
 
 // evalNames reads the configured OpenRouter backend's name, which the eval
