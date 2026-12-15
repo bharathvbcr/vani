@@ -34,6 +34,11 @@
     --surface-active: #e2e8f0;
     --border: #e2e8f0;
     --border-hover: #cbd5e1;
+    --border-control: #64748b;
+    --border-control-hover: #475569;
+    --on-accent: #ffffff;
+    --scrim: rgba(0, 0, 0, 0.5);
+    --pdf-bg: #ffffff;
     --text: #0f172a;
     --muted: #475569;
     --toast-bg: #0f172a;
@@ -78,6 +83,8 @@
       --surface-active: #243555;
       --border: #212e47;
       --border-hover: #314468;
+      --border-control: #6b7f9e;
+      --border-control-hover: #8fa3c0;
       --text: #f8fafc;
       --muted: #94a3b8;
       --toast-bg: #f8fafc;
@@ -87,6 +94,50 @@
       --shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
       --shadow-lg: 0 8px 30px rgba(0, 0, 0, 0.6);
     }
+  }
+  @media (forced-colors: active) {
+    :root {
+      --bg: Canvas;
+      --surface: Canvas;
+      --surface-card: Canvas;
+      --surface-hover: Canvas;
+      --surface-active: Canvas;
+      --text: CanvasText;
+      --muted: CanvasText;
+      --border: CanvasText;
+      --border-hover: Highlight;
+      --border-control: ButtonBorder;
+      --border-control-hover: Highlight;
+      --accent: Highlight;
+      --accent-hover: Highlight;
+      --accent-active: Highlight;
+      --accent-text: Highlight;
+      --on-accent: HighlightText;
+      --ok: Highlight;
+      --rev: Highlight;
+      --rev-dark: Highlight;
+      --rev-text: CanvasText;
+      --ai: Highlight;
+      --ai-text: Highlight;
+      --danger: Highlight;
+      --danger-fill: Highlight;
+      --danger-text: CanvasText;
+      --toast-bg: Canvas;
+      --toast-text: CanvasText;
+      --toast-border: CanvasText;
+      --kbd-border: ButtonBorder;
+    }
+    button, input, select, textarea, .dropzone, .btn-file-upload { border-color: ButtonBorder; }
+    button:hover:not(:disabled), .dropzone:hover:not(.is-disabled), .btn-file-upload:hover { border-color: Highlight; }
+    button.primary, button.accent, button.danger-solid, .hero-cta { background: Highlight; color: HighlightText; border-color: Highlight; forced-color-adjust: none; }
+    .chip-btn.active { border-color: Highlight; }
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid Highlight; }
+    .badge, .chip, .q-chip, .chip-btn, .host-pill, .context-pill, .kbd { border: 1px solid CanvasText; }
+    .dot { border: 2px solid CanvasText; }
+    .dot-ok { border-color: Highlight; }
+    .bar, .meter-bar-track, .quota-bar-track, .rel-score-bar-track { border: 1px solid CanvasText; }
+    .bar-fill, .meter-bar-track > div, .quota-bar-fill, .rel-bar-fill { background: Highlight; forced-color-adjust: none; }
+    .tab-btn.active { border-bottom-color: Highlight; }
   }
   /* @vani-tokens:end */
 
@@ -183,7 +234,7 @@
     height: 28px;
     padding: 0;
     border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     background: var(--bg);
     color: var(--muted);
     cursor: pointer;
@@ -191,6 +242,7 @@
   .icon-btn:hover:not(:disabled) {
     color: var(--text);
     background: var(--surface-hover);
+    border-color: var(--border-control-hover);
   }
   .icon-btn .rescan-icon { display: inline-flex; }
   .icon-btn.spinning .rescan-icon { animation: spin-rescan 0.7s linear infinite; }
@@ -284,7 +336,7 @@
     font-weight: 500;
     padding: 6px 12px;
     border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     background: var(--surface);
     color: var(--text);
     cursor: pointer;
@@ -296,7 +348,7 @@
   }
   :where(button:hover:not(:disabled)) {
     background: var(--surface-hover);
-    border-color: var(--border-hover);
+    border-color: var(--border-control-hover);
   }
   :where(button:active:not(:disabled)) {
     background: var(--surface-active);
@@ -318,7 +370,7 @@
   }
   button.primary {
     background: var(--accent);
-    color: #fff;
+    color: var(--on-accent);
     border-color: var(--accent);
     font-weight: 600;
   }
@@ -332,7 +384,7 @@
   }
   button.accent {
     background: var(--ai);
-    color: #fff;
+    color: var(--on-accent);
     border-color: var(--ai);
   }
   button.accent:hover:not(:disabled) {
@@ -350,12 +402,12 @@
   }
   button.danger:hover:not(:disabled) {
     background: var(--danger-fill);
-    color: #fff;
+    color: var(--on-accent);
     border-color: var(--danger-fill);
   }
   button.danger:active:not(:disabled) {
     background: var(--danger-active);
-    color: #fff;
+    color: var(--on-accent);
     border-color: var(--danger-active);
   }
   button.sm {
@@ -370,7 +422,7 @@
     padding: 1px 5px;
     border-radius: 4px;
     background: var(--kbd-bg);
-    border: 1px solid rgba(255, 255, 255, 0.35);
+    border: 1px solid var(--kbd-border);
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-weight: 600;
   }
@@ -434,11 +486,11 @@
     border-radius: var(--radius);
     border: 1px solid var(--accent);
     background: var(--accent);
-    color: #fff;
+    color: var(--on-accent);
   }
   .hero-cta:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
   .hero-cta:active:not(:disabled) { background: var(--accent-active); border-color: var(--accent-active); }
-  .hero-cta .kbd { background: var(--kbd-bg); border-color: rgba(255, 255, 255, 0.4); color: #fff; }
+  .hero-cta .kbd { background: var(--kbd-bg); border-color: var(--kbd-border); color: var(--on-accent); }
   .hero-cta:disabled { cursor: progress; }
   .tool-btn { padding: 0 var(--s3); font-weight: 600; }
   .fill-options {
@@ -559,7 +611,7 @@
     margin-top: 6px;
     padding: 3px 8px;
     font-size: 11px;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     background: var(--surface);
     color: var(--text);
     border-radius: var(--radius-sm);
@@ -568,7 +620,7 @@
   }
   #toggle-job-desc:hover {
     background: var(--surface-hover);
-    border-color: var(--border-hover);
+    border-color: var(--border-control-hover);
   }
   #job-desc-full {
     font-size: 11.5px;
@@ -744,11 +796,11 @@
     font-weight: 600;
     border-radius: 5px;
     background: var(--surface);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     color: var(--text);
     cursor: pointer;
   }
-  .btn-file-upload:hover { background: var(--surface-hover); border-color: var(--border-hover); }
+  .btn-file-upload:hover { background: var(--surface-hover); border-color: var(--border-control-hover); }
   .btn-file-upload input[type=file] {
     position: absolute;
     width: 1px;
@@ -876,7 +928,7 @@
     background: var(--surface-card);
     font-weight: 600;
   }
-  .quick-btn:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--border-hover); }
+  .quick-btn:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--border-control-hover); }
   .quick-btn:active:not(:disabled) { background: var(--surface-active); }
   .quick-btn .ico { width: 18px; height: 18px; color: var(--accent-text); }
   .shortcuts { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s1) var(--s4); font-size: 11px; color: var(--muted); }
@@ -900,8 +952,13 @@
     user-select: none;
   }
   input[type=checkbox] {
-    accent-color: var(--ok);
+    accent-color: var(--accent);
     cursor: pointer;
+  }
+  @media (prefers-color-scheme: dark) {
+    input[type=checkbox] {
+      accent-color: var(--accent-text);
+    }
   }
 
   /* Basics Tab */
@@ -948,7 +1005,7 @@
     font-size: 12px;
     padding: 5px 8px;
     border-radius: 6px;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     background: var(--bg);
     color: var(--text);
     transition: border-color 0.15s ease;
@@ -963,7 +1020,7 @@
     font-size: 12px;
     background: var(--bg);
     color: var(--text);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: 6px;
     width: 100%;
     transition: border-color 0.15s ease;
@@ -991,7 +1048,7 @@
     width: 100%;
     padding: 6px 8px;
     border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     background: var(--surface);
     color: var(--text);
     font: inherit;
@@ -1023,14 +1080,14 @@
     font-size: 11px;
     border-radius: 9999px;
     background: var(--surface);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     color: var(--muted);
     cursor: pointer;
     white-space: nowrap;
   }
   .chip-btn.active {
     background: var(--ok-bg);
-    border-color: var(--ok);
+    border-color: var(--accent-text);
     color: var(--accent-text);
     font-weight: 600;
   }
@@ -1161,7 +1218,7 @@
   .scraper-meta .chips-row { flex: 1; margin: 0; min-width: 0; }
   #tab-scraper .chip-btn.active {
     color: var(--accent-text);
-    border-color: var(--ok-border);
+    border-color: var(--accent-text);
     background: var(--ok-bg);
   }
   #scraper-count { flex: none; white-space: nowrap; }
@@ -1296,7 +1353,7 @@
     justify-content: center;
   }
   dialog.modal-overlay::backdrop {
-    background: rgba(0, 0, 0, 0.5);
+    background: var(--scrim);
     backdrop-filter: blur(2px);
   }
   .modal-card {
@@ -1347,7 +1404,7 @@
     font: inherit;
     font-size: 12px;
     border-radius: 6px;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     background: var(--surface);
     color: var(--text);
   }
@@ -1425,7 +1482,7 @@
     border-radius: 9999px;
     font-size: 11px;
     font-weight: 500;
-    box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+    box-shadow: var(--shadow-lg);
     z-index: 200;
     pointer-events: none;
     opacity: 0;
@@ -1452,13 +1509,14 @@
   }
   button.support-bug-btn {
     background: var(--ok-bg);
-    border-color: var(--ok-border);
+    border-color: var(--accent-text);
     color: var(--accent-text);
     font-weight: 600;
   }
   button.support-bug-btn:hover:not(:disabled) {
-    background: var(--ok-border);
-    border-color: var(--ok);
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
   }
   .support-note {
     margin: 0 0 var(--s3);
