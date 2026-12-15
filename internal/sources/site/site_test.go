@@ -1607,7 +1607,7 @@ func TestFetchSameHostRedirectGuardrails(t *testing.T) {
 					Header: http.Header{"Location": {loc}},
 				},
 			})
-			_, err := fetchSameHost(context.Background(), d, nil, "https://acme.example/careers", "acme.example", "", time.Second, MaxHTMLBytes)
+			_, err := fetchSameHost(context.Background(), d, nil, "https://acme.example/careers", "acme.example", "", time.Second, MaxHTMLBytes, nil)
 			if err == nil || !strings.Contains(err.Error(), "redirected off acme.example") {
 				t.Fatalf("Location %q: err = %v, want off-host redirect error", loc, err)
 			}
@@ -1633,7 +1633,7 @@ func TestFetchSameHostRedirectGuardrails(t *testing.T) {
 						Header: http.Header{"Location": {loc}},
 					},
 				})
-				if _, err := fetchSameHost(context.Background(), d, nil, "https://acme.example/careers", "acme.example", "", time.Second, MaxHTMLBytes); err == nil {
+				if _, err := fetchSameHost(context.Background(), d, nil, "https://acme.example/careers", "acme.example", "", time.Second, MaxHTMLBytes, nil); err == nil {
 					t.Fatalf("Location %q succeeded, want error", loc)
 				}
 				if got := len(d.URLs()); got != 1 {
@@ -1666,12 +1666,12 @@ func TestFetchSameHostRedirectGuardrails(t *testing.T) {
 			return srctest.New(replies)
 		}
 
-		resp, err := fetchSameHost(context.Background(), makeChain(5), nil, "https://acme.example/start", "acme.example", "", time.Second, MaxHTMLBytes)
+		resp, err := fetchSameHost(context.Background(), makeChain(5), nil, "https://acme.example/start", "acme.example", "", time.Second, MaxHTMLBytes, nil)
 		if err != nil || resp.status != http.StatusOK {
 			t.Fatalf("5-hop chain: resp=%d err=%v", resp.status, err)
 		}
 
-		_, err = fetchSameHost(context.Background(), makeChain(6), nil, "https://acme.example/start", "acme.example", "", time.Second, MaxHTMLBytes)
+		_, err = fetchSameHost(context.Background(), makeChain(6), nil, "https://acme.example/start", "acme.example", "", time.Second, MaxHTMLBytes, nil)
 		if !errors.Is(err, egress.ErrTooManyRedirects) {
 			t.Fatalf("6-hop chain: err = %v, want egress.ErrTooManyRedirects", err)
 		}
@@ -1682,7 +1682,7 @@ func TestFetchSameHostRedirectGuardrails(t *testing.T) {
 		d := srctest.New(map[string]srctest.Reply{
 			"https://acme.example/careers": {Status: http.StatusMovedPermanently},
 		})
-		_, err := fetchSameHost(context.Background(), d, nil, "https://acme.example/careers", "acme.example", "", time.Second, MaxHTMLBytes)
+		_, err := fetchSameHost(context.Background(), d, nil, "https://acme.example/careers", "acme.example", "", time.Second, MaxHTMLBytes, nil)
 		if err == nil || !strings.Contains(err.Error(), "Location") {
 			t.Fatalf("err = %v, want missing Location error", err)
 		}

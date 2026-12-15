@@ -132,17 +132,21 @@ func TestNearDupSubsidiaryRecoveryViaAgencyIndex(t *testing.T) {
 	})
 
 	t.Run("unrelated company does not fold through related recovery", func(t *testing.T) {
+		// The copy's crowded "amazon" lookup is cut (RelatedSkipped), so
+		// related recovery runs. The only employer sharing its text, "Globex
+		// Corp", is unrelated to Amazon and has no agency evidence: recovery's
+		// related-company filter is all that keeps it from folding.
 		jd := words("amazonunrelated", 150)
 		l := openLedger(t)
-		ndPut(t, l, boardKey(t, "gh", "1"), "Amazon", "Software Engineer", "Seattle, WA", jd, t0, posting.Digested)
+		ndPut(t, l, boardKey(t, "gh", "1"), "Amazon", "Software Engineer", "Seattle, WA", words("amazoncore", 150), t0, posting.Digested)
 		ndPut(t, l, boardKey(t, "gh", "2"), "Amazon Robotics", "Software Engineer", "Seattle, WA", words("amazonrobotics", 150), t0.Add(time.Minute), posting.Digested)
 		ndPut(t, l, boardKey(t, "gh", "3"), "Amazon Kuiper", "Software Engineer", "Seattle, WA", words("amazonkuiper", 150), t0.Add(2*time.Minute), posting.Digested)
-		// "Globex Corp" is unrelated to Amazon and has no agency evidence.
-		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Globex Corp", "Software Engineer", "Seattle, WA", jd, t1, posting.Digested)
+		ndPut(t, l, boardKey(t, "gh", "4"), "Globex Corp", "Software Engineer", "Seattle, WA", jd, t0.Add(3*time.Minute), posting.Digested)
+		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Amazon Web Services", "Software Engineer", "Seattle, WA", jd, t1, posting.Digested)
 
 		rep := annotate(t, l, t1, NearDupOptions{})
-		if rep.Duplicates != 0 || rep.CompanyWidened != 0 || rep.AgencyFolds != 0 {
-			t.Fatalf("report %+v", rep)
+		if rep.RelatedSkipped != 1 || rep.Duplicates != 0 || rep.CompanyWidened != 0 || rep.AgencyFolds != 0 {
+			t.Fatalf("report %+v, want the related lookup skipped and no fold", rep)
 		}
 		wantStatus(t, l, copyK, posting.Digested)
 	})
