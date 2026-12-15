@@ -441,6 +441,38 @@ describe("setGroup guards, workdayprompt alignment, and scan-to-fill parity", ()
     expect(rYes.checked).toBe(true);
   });
 
+  test("setGroup reads the options as they are at fill time, not as the scan saw them", async () => {
+    // The page re-rendered the group between scan and Fill with the same number of options in another order. A fill keyed on
+    // the scanned labels would click the input now labelled "No" and, as that label does not change on the click, report it filled.
+    const doc = makeDoc();
+    const fs = doc.el("fieldset", {}, doc.el("legend", {}, "Relocation"));
+    const r1 = doc.el("input", { type: "radio", name: "reloc", value: "1", "aria-labelledby": "reloc-1" }) as FInput;
+    const r2 = doc.el("input", { type: "radio", name: "reloc", value: "2", "aria-labelledby": "reloc-2" }) as FInput;
+    wireNativeChoice(r1, [r1, r2]);
+    wireNativeChoice(r2, [r1, r2]);
+    const s1 = doc.el("span", { id: "reloc-1" }, "Yes");
+    const s2 = doc.el("span", { id: "reloc-2" }, "No");
+    fs.append(r1, s1, r2, s2);
+    doc.body.append(fs);
+
+    const { refs } = scanForm(doc as unknown as Document);
+    const ref = refs[0]!;
+    expect(ref.info.options).toEqual(["Yes", "No"]);
+    s1.textContent = "No";
+    s2.textContent = "Yes";
+    const m = {
+      answer: makeBank([{ key: "reloc", labels: ["Relocation"], kind: "radio", value: ["Yes"] }]).answers["reloc"]!,
+      via: "label" as const,
+      score: 0.95,
+      value: ["Yes"],
+      review: false,
+    };
+    const res = await fillRef(ref, m, { overwrite: true });
+    expect(res.filled).toBe(true);
+    expect(r2.checked).toBe(true);
+    expect(r1.checked).toBe(false);
+  });
+
   test("workdayprompt promptLabel uses ownText fallback when data-automation-label is absent and preserves truncation sentinel", () => {
     const doc = makeDoc();
     const optNoAttr = doc.el(

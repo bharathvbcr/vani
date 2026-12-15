@@ -427,13 +427,7 @@ function setSelect(el: HTMLSelectElement, values: string[], question: string): {
  * Success is the checked state afterwards. A click that does not stick, or an empty wanted
  * value, is not a fill.
  */
-function setGroup(
-  els: HTMLInputElement[],
-  values: string[],
-  single: boolean,
-  question: string,
-  scannedOptions?: readonly string[],
-): { ok: boolean; partial: boolean } {
+function setGroup(els: HTMLInputElement[], values: string[], single: boolean, question: string): { ok: boolean; partial: boolean } {
   if (values.every(v => normalizeLabel(v) === "")) return { ok: false, partial: false };
   if (single) {
     const box = els[0];
@@ -442,9 +436,8 @@ function setGroup(
     if (box.checked !== want) byFill(() => box.click());
     return { ok: box.checked === want, partial: false };
   }
-  const labels = scannedOptions && scannedOptions.length === els.length
-    ? Array.from(scannedOptions)
-    : els.map(optionLabel);
+  // Read at fill time with the scan's own reader (optionLabel): the scan's copy can be stale when the page re-rendered the group.
+  const labels = els.map(optionLabel);
   const multiple = els.some(el => el.type !== "radio");
   const { indices, missing, inferred } = resolveChoiceIndices(labels, values, question, multiple);
   if (indices.length === 0) return { ok: false, partial: false };
@@ -2078,7 +2071,7 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
     return r.ok ? { ok: true, review: r.partial } : { ok: false, reason: "no_option" };
   }
   if (ref.info.kind === "radio" || ref.info.kind === "checkbox") {
-    const r = setGroup(ref.els as HTMLInputElement[], m.value, ref.info.kind === "checkbox" && ref.info.options.length <= 1, ref.info.label, ref.info.options);
+    const r = setGroup(ref.els as HTMLInputElement[], m.value, ref.info.kind === "checkbox" && ref.info.options.length <= 1, ref.info.label);
     return r.ok ? { ok: true, review: r.partial } : { ok: false, reason: "no_option" };
   }
   const v = m.value[0] ?? "";
