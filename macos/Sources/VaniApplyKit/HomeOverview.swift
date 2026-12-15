@@ -318,6 +318,7 @@ public enum HomeOverview {
             let verb: String = switch e.event {
             case .capture: "Saved answers"
             case .fill: "Filled a form"
+            case .submit: "Submitted a form"
             case .edit: "Edited answers"
             case .delete: "Deleted answers"
             case .import: "Imported a bank"

@@ -142,6 +142,20 @@ final class BankStoreTests: XCTestCase {
         XCTAssertLessThanOrEqual(try store.recentActivity(limit: 10_000).count, 2 * cap / 40)
     }
 
+    func testSubmitActivityEventRoundTrip() throws {
+        let store = BankStore(directory: try tempDir(self))
+        try store.log(ActivityEntry(source: .chrome, event: .submit, host: "boards.greenhouse.io", counts: ["confirmed": 1]))
+        try store.log(ActivityEntry(source: .safari, event: .submit, host: "jobs.lever.co", counts: ["blocked": 1]))
+        try store.log(ActivityEntry(source: .chrome, event: .submit, host: "jobs.ashbyhq.com", counts: ["unconfirmed": 1]))
+        let recent = try store.recentActivity(limit: 10)
+        XCTAssertEqual(recent.count, 3)
+        XCTAssertEqual(recent.map(\.event), [.submit, .submit, .submit])
+        XCTAssertEqual(recent[0].counts, ["unconfirmed": 1])
+        XCTAssertEqual(recent[1].counts, ["blocked": 1])
+        XCTAssertEqual(recent[2].counts, ["confirmed": 1])
+        XCTAssertEqual(ActivityEntry.Event(rawValue: "submit"), .submit)
+    }
+
     /// The app re-reads the activity log only when this stamp changes, so it
     /// must change with every append and rotation, and with nothing else.
     func testActivityStampChangesOnlyWithTheLog() throws {

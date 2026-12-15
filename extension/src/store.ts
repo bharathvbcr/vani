@@ -68,7 +68,7 @@ export interface PatchOutcome {
 const MAX_DROPPED = 1_000_000;
 
 export interface LogEntry {
-  event: "capture" | "fill" | "edit" | "delete" | "import" | "settings";
+  event: "capture" | "fill" | "submit" | "edit" | "delete" | "import" | "settings";
   host?: string;
   counts?: Record<string, number>;
 }

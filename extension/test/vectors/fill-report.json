@@ -6023,6 +6023,608 @@
           }
         ]
       }
+    },
+    {
+      "name": "submit confirmed via mutation",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "greenhouse",
+        "scan": {
+          "fields": 8,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "confirmed",
+          "controls": 1,
+          "confirmVia": "mutation",
+          "confirmMs": 420
+        }
+      },
+      "out": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "greenhouse",
+        "scan": {
+          "fields": 8,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "confirmed",
+          "controls": 1,
+          "confirmVia": "mutation",
+          "confirmMs": 420
+        }
+      }
+    },
+    {
+      "name": "submit confirmed via redirect",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "other",
+        "scan": {
+          "fields": 0,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "confirmed",
+          "confirmVia": "redirect",
+          "confirmMs": 1200
+        }
+      },
+      "out": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "other",
+        "scan": {
+          "fields": 0,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "confirmed",
+          "confirmVia": "redirect",
+          "confirmMs": 1200
+        }
+      }
+    },
+    {
+      "name": "submit blocked by audit gate with missed row",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "lever",
+        "scan": {
+          "fields": 6,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "empty_required",
+            "kind": "text",
+            "widget": "native",
+            "cls": "standard",
+            "label": "Portfolio URL",
+            "name": "portfolio",
+            "automationId": "",
+            "autocomplete": "",
+            "required": true,
+            "options": 0
+          }
+        ],
+        "submit": {
+          "outcome": "blocked",
+          "gate": "audit",
+          "controls": 1
+        }
+      },
+      "out": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "lever",
+        "scan": {
+          "fields": 6,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "empty_required",
+            "kind": "text",
+            "widget": "native",
+            "cls": "standard",
+            "label": "Portfolio URL",
+            "name": "portfolio",
+            "automationId": "",
+            "autocomplete": "",
+            "required": true,
+            "options": 0
+          }
+        ],
+        "submit": {
+          "outcome": "blocked",
+          "gate": "audit",
+          "controls": 1
+        }
+      }
+    },
+    {
+      "name": "submit blocked by pending tab lock",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "busy",
+        "portal": "other",
+        "scan": {
+          "fields": 0,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "blocked",
+          "gate": "pending"
+        }
+      },
+      "out": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "busy",
+        "portal": "other",
+        "scan": {
+          "fields": 0,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "blocked",
+          "gate": "pending"
+        }
+      }
+    },
+    {
+      "name": "submit unconfirmed with postClickMissed",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "timeout",
+        "portal": "workday",
+        "scan": {
+          "fields": 10,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "unconfirmed",
+          "controls": 1,
+          "confirmVia": "none",
+          "confirmMs": 4000,
+          "postClickMissed": 2
+        }
+      },
+      "out": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "timeout",
+        "portal": "workday",
+        "scan": {
+          "fields": 10,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "unconfirmed",
+          "controls": 1,
+          "confirmVia": "none",
+          "confirmMs": 4000,
+          "postClickMissed": 2
+        }
+      }
+    },
+    {
+      "name": "submit aborted before click",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "ashby",
+        "scan": {
+          "fields": 4,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "aborted",
+          "gate": "controls",
+          "controls": 0
+        }
+      },
+      "out": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "ashby",
+        "scan": {
+          "fields": 4,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "aborted",
+          "gate": "controls",
+          "controls": 0
+        }
+      }
+    },
+    {
+      "name": "submit error when frame did not answer",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "timeout",
+        "portal": "other",
+        "scan": {
+          "fields": 0,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "error"
+        }
+      },
+      "out": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "timeout",
+        "portal": "other",
+        "scan": {
+          "fields": 0,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "error"
+        }
+      }
+    },
+    {
+      "name": "submit missing outcome refused",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "other",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "gate": "audit"
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "submit unknown outcome refused",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "other",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "sent"
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "submit unknown gate refused",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "other",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "blocked",
+          "gate": "captcha"
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "submit unknown confirmVia refused",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "other",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "confirmed",
+          "confirmVia": "xhr"
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "submit unknown key refused",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "other",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "confirmed",
+          "buttonText": "Submit Application"
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "submit negative controls refused",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "other",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "blocked",
+          "gate": "controls",
+          "controls": -1
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "submit controls over maxCount refused",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "other",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "blocked",
+          "gate": "controls",
+          "controls": 100001
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "submit confirmMs over maxMs refused",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "other",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "confirmed",
+          "confirmVia": "poll",
+          "confirmMs": 600001
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "submit fractional confirmMs refused",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "other",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "confirmed",
+          "confirmVia": "poll",
+          "confirmMs": 12.5
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "submit boolean postClickMissed refused",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "other",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "unconfirmed",
+          "postClickMissed": true
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "submit null gate refused",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "other",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "blocked",
+          "gate": null
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "submit not an object refused",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "other",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": "confirmed"
+      },
+      "out": null
     }
   ],
   "meta": [
