@@ -306,6 +306,11 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 		if err != nil {
 			return nil, fmt.Errorf("dedup replay: day %d annotate: %w", day.Day, err)
 		}
+		if rep.Partial {
+			// A cut stage leaves postings undecided: its metrics would measure
+			// the host's load, not the matcher, and read as a regression.
+			return nil, fmt.Errorf("dedup replay: day %d: the near-duplicate stage was cut by its %s deadline (Partial), so the replay measured nothing", day.Day, deadline)
+		}
 		rep.WrongWayRepaired += repairedN
 		dayReports = append(dayReports, rep)
 
