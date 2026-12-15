@@ -1451,6 +1451,14 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				}
 				m.widen |= widenCompany
 				markPlace(&m)
+				if m.score >= NearDupDuplicate {
+					score, ok := confirmFullText(a, b, m.score, NearDupDuplicate, stop)
+					if !ok {
+						d.cut = true
+						return false
+					}
+					m.score = score
+				}
 				if m.score < NearDupDuplicate {
 					if m.contain = containment(a, b); m.contain < NearDupDuplicate {
 						continue
@@ -1467,6 +1475,14 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					cutPass = append(cutPass, m)
 				}
 				continue
+			}
+			if m.score >= NearDupDuplicate {
+				score, ok := confirmFullText(a, b, m.score, NearDupDuplicate, stop)
+				if !ok {
+					d.cut = true
+					return false
+				}
+				m.score = score
 			}
 			switch {
 			case m.score >= NearDupDuplicate && sameRole && placeFits():
@@ -1604,6 +1620,14 @@ func (d *nearDup) decide(i int, newest bool) bool {
 						if placeFitWidens(fit) {
 							m.widen |= widenPlace
 						}
+					}
+					if m.score >= NearDupDuplicate {
+						score, ok := confirmFullText(a, b, m.score, NearDupDuplicate, stop)
+						if !ok {
+							d.cut = true
+							return false
+						}
+						m.score = score
 					}
 					if m.score < NearDupDuplicate {
 						if m.contain = containment(a, b); m.contain < NearDupDuplicate {
@@ -2128,6 +2152,13 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]dupMatch, 
 					continue
 				}
 				score := textsim.Jaccard(a.shingle, b.shingle)
+				if score >= NearDupRelatedReqMinOverlap {
+					var ok bool
+					score, ok = confirmFullText(a, b, score, NearDupRelatedReqMinOverlap, stop)
+					if !ok {
+						return false
+					}
+				}
 				m := dupMatch{j: j, score: score, widen: widenCompany}
 				if a.loc != b.loc {
 					m.widened = true
