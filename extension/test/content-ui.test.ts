@@ -464,3 +464,36 @@ describe("structured crawl outcomes in content script", () => {
   });
 });
 
+describe("focus restoration and PDF preview labels", () => {
+  test("Escape never discards work: only the panel's own Escape minimises; a draft, Review's list, scraped jobs and notices close by their own buttons", () => {
+    // #602 bound Escape anywhere in the stack to close the open draft (losing an edited or in-flight model draft), Review's
+    // list, the scraped jobs and the newest notice (removing the applied offer without telling AppliedFlow). Not ported.
+    expect(between("function getUi(", "/**\n * True while")).not.toContain("onEscape");
+    expect(content).not.toContain("handleStackEscape");
+    expect(content).not.toContain("activeDraftClose");
+  });
+
+  test("startDraft guards focus calls behind ui?.root.activeElement and announces via ui?.announce when focus is elsewhere", () => {
+    const draft = between("async function startDraft(", "/** One draft through the agent");
+    expect(draft).toContain("if (ui?.root.activeElement)");
+    expect(draft).toContain('(kept ? regen : retry).focus({ preventScroll: true })');
+    expect(draft).toContain("ta.focus({ preventScroll: true })");
+    expect(draft).toContain("ui?.announce(");
+    expect(draft).toContain("const hadFocus = hasFocusWithin(box);");
+    expect(draft).toContain("restorePanelFocus(");
+  });
+
+  test("dismissPanel restores previously focused host element and Scraped Jobs drawer restores panel focus via CrawlerUiHost.restoreFocus", () => {
+    const dismiss = between("function dismissPanel(", "/** The panel's badge slot");
+    expect(dismiss).toContain("restoreHostFocus()");
+    expect(between("function crawlerHost(", "/** Inject crawler.js")).toContain("restoreFocus:");
+    expect(between("const close = host.makeBtn", "card.append(", crawlerEntry)).toContain("host.restoreFocus()");
+  });
+
+  test("showResumeOverlay sets descriptive title and aria-label with filename on embed.rv-pdf", () => {
+    const overlay = between("function showResumeOverlay(", "/** A file input");
+    expect(overlay).toContain("const pdfLabel = `Resume preview: ${name}`;");
+    expect(overlay).toContain('pdf.setAttribute("title", pdfLabel);');
+    expect(overlay).toContain('pdf.setAttribute("aria-label", pdfLabel);');
+  });
+});

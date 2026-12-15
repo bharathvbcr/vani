@@ -187,4 +187,20 @@ describe("popup.html semantic form labeling", () => {
 
     expect(auditFormLabels(goodMarkup)).toEqual([]);
   });
+
+  test("#answers table headers have scope=\"col\" and dynamic status regions expose polite live attributes", () => {
+    expect(html).toContain('<th scope="col">Question</th>');
+    expect(html).toContain('<th scope="col">Answer</th>');
+    expect(html).toContain('<th scope="col">Fills</th>');
+    expect(html).toContain('<th scope="col">Actions</th>');
+
+    for (const id of ["resume-status", "cover-status", "scraper-scope", "count", "export-warning"]) {
+      const m = html.match(new RegExp(`<[^>]+\\bid="${id}"[^>]*>`));
+      expect(m, `missing element #${id}`).not.toBeNull();
+      const tag = m![0];
+      expect(getAttr(tag, "role"), `#${id} role`).toBe("status");
+      expect(getAttr(tag, "aria-live"), `#${id} aria-live`).toBe("polite");
+      expect(getAttr(tag, "aria-atomic"), `#${id} aria-atomic`).toBe("true");
+    }
+  });
 });

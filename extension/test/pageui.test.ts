@@ -736,6 +736,16 @@ describe("the compact pill and the person's keys", () => {
     expect(asNode(p.minimize).focused).toBe(1);
   });
 
+  test("the kit adds no Escape handler of its own: a key in a notice or the dock never closes a draft, a list or a notice", () => {
+    const { doc } = fakeDoc();
+    const ui = mountUi(doc);
+    const p = panel(doc, opts());
+    ui.dock.append(p.el);
+    const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+    expect(stack.listeners.get("keydown") ?? []).toEqual([]);
+    expect((asNode(p.el).listeners.get("keydown") ?? []).length).toBe(1);
+  });
+
   test("while the kit has folded the panel, its button expands it without touching the remembered minimised state", () => {
     const { doc } = fakeDoc();
     const ui = mountUi(doc);
@@ -1023,19 +1033,23 @@ describe("the kit, running", () => {
       ui.drag(p.dragHandle, p.move);
       const rulesText = (): string => asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
 
-      // Single-pointer clicks cycle br -> bl -> tr -> tl -> br
+      // Single-pointer clicks cycle br -> bl -> tr -> tl -> br and announce each corner
       asNode(p.move).click();
       expect(rulesText()).toContain("right: 884px; bottom: 16px;");
       expect(stack.getAttribute("data-side")).toBe("left");
+      expect(ui.live.textContent).toBe("Panel moved to bottom left");
       asNode(p.move).click();
       expect(rulesText()).toContain("right: 16px; bottom: 584px;");
       expect(stack.getAttribute("data-side")).toBeNull();
+      expect(ui.live.textContent).toBe("Panel moved to top right");
       asNode(p.move).click();
       expect(rulesText()).toContain("right: 884px; bottom: 584px;");
       expect(stack.getAttribute("data-side")).toBe("left");
+      expect(ui.live.textContent).toBe("Panel moved to top left");
       asNode(p.move).click();
       expect(rulesText()).toContain("right: 16px; bottom: 16px;");
       expect(stack.getAttribute("data-side")).toBeNull();
+      expect(ui.live.textContent).toBe("Panel moved to bottom right");
       expect(saved).toEqual([
         { right: 884, bottom: 16 },
         { right: 16, bottom: 584 },
@@ -1043,7 +1057,7 @@ describe("the kit, running", () => {
         { right: 16, bottom: 16 }
       ]);
 
-      // Arrow keys move to matching corners and prevent default page scrolling
+      // Arrow keys move to matching corners, announce the new corner, and prevent default page scrolling
       let prevented = 0;
       const key = (k: string): void => {
         for (const f of asNode(p.move).listeners.get("keydown") ?? []) f({ key: k, preventDefault: () => { prevented++; } });
@@ -1053,15 +1067,19 @@ describe("the kit, running", () => {
       key("ArrowUp");
       expect(rulesText()).toContain("right: 16px; bottom: 584px;");
       expect(stack.getAttribute("data-side")).toBeNull();
+      expect(ui.live.textContent).toBe("Panel moved to top right");
       key("ArrowLeft");
       expect(rulesText()).toContain("right: 884px; bottom: 584px;");
       expect(stack.getAttribute("data-side")).toBe("left");
+      expect(ui.live.textContent).toBe("Panel moved to top left");
       key("ArrowDown");
       expect(rulesText()).toContain("right: 884px; bottom: 16px;");
       expect(stack.getAttribute("data-side")).toBe("left");
+      expect(ui.live.textContent).toBe("Panel moved to bottom left");
       key("ArrowRight");
       expect(rulesText()).toContain("right: 16px; bottom: 16px;");
       expect(stack.getAttribute("data-side")).toBeNull();
+      expect(ui.live.textContent).toBe("Panel moved to bottom right");
       expect(prevented).toBe(4);
       expect(saved.length).toBe(8);
 

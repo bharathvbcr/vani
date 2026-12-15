@@ -253,6 +253,12 @@ const OVERLAP_SLOP_PX = 1;
 /** An element covering more of the viewport than this is a page backdrop or container, not a control, whatever its label. */
 const MAX_CONTROL_SHARE = 0.4;
 const CORNERS: readonly Corner[] = ["br", "bl", "tr", "tl"];
+const CORNER_LABEL: Record<Corner, string> = {
+  br: "bottom right",
+  bl: "bottom left",
+  tr: "top right",
+  tl: "top left",
+};
 const BAR_MAX_SHARE = 0.4;
 
 function validBox(b: Box | undefined | null): b is Box {
@@ -979,6 +985,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     });
     dragged = true;
     opts.setPos?.({ ...pos });
+    ui.announce("Panel moved to " + CORNER_LABEL[target]);
     if (view && live) schedule();
   };
 
