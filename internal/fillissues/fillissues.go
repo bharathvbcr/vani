@@ -503,7 +503,9 @@ type SubmitStats struct {
 	ConfirmVias     map[string]int `json:"confirm_vias,omitempty"`
 	ConfirmMedianMs *int           `json:"confirm_median_ms,omitempty"`
 	ConfirmMaxMs    *int           `json:"confirm_max_ms,omitempty"`
-	PostClickMissed int            `json:"post_click_missed,omitempty"`
+	// ConfirmTimed is how many submit reports carried a confirmMs (the n behind the median and max).
+	ConfirmTimed    int `json:"confirm_timed,omitempty"`
+	PostClickMissed int `json:"post_click_missed,omitempty"`
 }
 
 // Host is one portal's host.
@@ -897,6 +899,7 @@ func (a *hostAcc) finish(limit int, all bool) Host {
 			mx := slices.Max(a.submitConfirmMs)
 			st.ConfirmMedianMs = &med
 			st.ConfirmMaxMs = &mx
+			st.ConfirmTimed = len(a.submitConfirmMs)
 		}
 		h.Submit = st
 	}

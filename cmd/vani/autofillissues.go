@@ -115,22 +115,18 @@ func printFillHost(w io.Writer, h fillissues.Host, timing bool) {
 		p("      (%d more scan problems not listed)", h.ScanProblems-len(h.ScanSamples))
 	}
 	if s := h.Submit; s != nil {
-		p("    submits over %d reports: outcomes %s", s.Reports, issueCountsLine(s.Outcomes))
+		p("    submit over %d reports: outcomes %s", s.Reports, issueCountsLine(s.Outcomes))
 		if len(s.Gates) > 0 {
 			p("      gates: %s", issueCountsLine(s.Gates))
 		}
-		if len(s.ConfirmVias) > 0 || s.ConfirmMedianMs != nil || s.PostClickMissed > 0 {
-			var parts []string
-			if len(s.ConfirmVias) > 0 {
-				parts = append(parts, "via "+issueCountsLine(s.ConfirmVias))
-			}
-			if s.ConfirmMedianMs != nil {
-				parts = append(parts, fmt.Sprintf("confirm median %d ms (max %d ms)", *s.ConfirmMedianMs, *s.ConfirmMaxMs))
-			}
-			if s.PostClickMissed > 0 {
-				parts = append(parts, fmt.Sprintf("post-click missed %d", s.PostClickMissed))
-			}
-			p("      confirm: %s", strings.Join(parts, "; "))
+		if len(s.ConfirmVias) > 0 {
+			p("      confirm via: %s", issueCountsLine(s.ConfirmVias))
+		}
+		if s.ConfirmMedianMs != nil && s.ConfirmMaxMs != nil {
+			p("      confirm ms: median %d ms, max %d ms (n=%d)", *s.ConfirmMedianMs, *s.ConfirmMaxMs, s.ConfirmTimed)
+		}
+		if s.PostClickMissed > 0 {
+			p("      post-click missed: %d", s.PostClickMissed)
 		}
 	}
 	if timing {
