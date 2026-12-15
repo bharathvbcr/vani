@@ -92,7 +92,10 @@ describe("pickOption: the cutoffs", () => {
 
 describe("the option fixture (real cosines, synthetic values): the rule picks no wrong option", async () => {
   const fx = await Bun.file(new URL("./vectors/option-picks.json", import.meta.url)).json() as {
-    min_cos: number; margin: number; cases: Array<{ value: string; options: string[]; want: string | null; cos: number[] }>;
+    min_cos: number;
+    margin: number;
+    cases: Array<{ value: string; options: string[]; want: string | null; cos: number[] }>;
+    holdout_cases: Array<{ value: string; options: string[]; want: string | null; cos: number[] }>;
   };
   test("the fixture's cutoffs are the code's", () => {
     expect([fx.min_cos, fx.margin]).toEqual([OPTION_MIN_COS, OPTION_MARGIN]);
@@ -106,6 +109,20 @@ describe("the option fixture (real cosines, synthetic values): the rule picks no
     }
     expect(wrong).toBe(0);
     expect(right).toBe(21);
+  });
+  test("holdout_cases split has unseen cases and 0 wrong picks through pickOption", () => {
+    expect(fx.holdout_cases.length).toBeGreaterThanOrEqual(10);
+    const calKeys = new Set(fx.cases.map(c => `${c.value}\0${c.options.join("|")}`));
+    let right = 0, wrong = 0;
+    for (const c of fx.holdout_cases) {
+      expect(calKeys.has(`${c.value}\0${c.options.join("|")}`)).toBe(false);
+      expect(c.cos.length).toBe(c.options.length);
+      const i = pickOption(c.cos.map((cos, j) => ({ a: 0, b: j + 1, cos, tier: "possible" as const })), c.options.length);
+      if (i === null) continue;
+      if (c.options[i] === c.want) right++; else wrong++;
+    }
+    expect(wrong).toBe(0);
+    expect(right).toBeGreaterThanOrEqual(8);
   });
 });
 

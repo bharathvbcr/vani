@@ -65,7 +65,11 @@ function isWorkdayBoard(host: string, path: string, qa: (sel: string) => unknown
 export function detectPortal(
   doc?: QueryableDoc | null,
   href?: string,
+  /** storeBuild: answer as the Chrome Web Store build does (no scraping): set by tests; the build itself sets VANI_STORE_BUILD. */
+  opts?: { storeBuild?: boolean },
 ): PortalInfo {
+  // The store build ships no scraper: no page is a job board to it, and no tip offers Scrape Jobs.
+  const store = (typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) || opts?.storeBuild === true;
   const currentHref = href ?? (typeof location !== "undefined" ? location.href : "https://example.com");
   const currentDoc = doc !== undefined ? doc : (typeof document !== "undefined" ? document : null);
   const url = new URL(currentHref, "https://example.com");
@@ -133,7 +137,7 @@ export function detectPortal(
   // 2. Greenhouse
   if (
     hostKind === "greenhouse" ||
-    q("form#application_form, form#application-form, .application--form, div#app_body, [data-qa='greenhouse-job-board']") !== null ||
+    (hostKind !== "lever" && q("form#application_form, form#application-form, .application--form, div#app_body, [data-qa='greenhouse-job-board']") !== null) ||
     (qa("script") as Array<{ src?: string }>).some(s => s.src?.includes("greenhouse.io"))
   ) {
     return {
@@ -312,12 +316,14 @@ export function detectPortal(
       badge: "LinkedIn",
       icon: "🔗",
       isATS: q(".jobs-easy-apply-modal, .jobs-apply-form") !== null,
-      isJobBoard: true,
+      isJobBoard: !store,
       isMultiStep: q(".jobs-easy-apply-modal") !== null,
-      tips: [
-        "Click 'Scrape Jobs' to extract all visible job listings and check real-time relevance.",
-        "LinkedIn Easy Apply forms are supported across all multi-step review dialogs.",
-      ],
+      tips: store
+        ? ["LinkedIn Easy Apply forms are supported across all multi-step review dialogs."]
+        : [
+          "Click 'Scrape Jobs' to extract all visible job listings and check real-time relevance.",
+          "LinkedIn Easy Apply forms are supported across all multi-step review dialogs.",
+        ],
     };
   }
 
@@ -328,11 +334,11 @@ export function detectPortal(
       badge: "Indeed",
       icon: "🔍",
       isATS: q(".ia-BasePage, [data-testid='ia-container']") !== null,
-      isJobBoard: true,
+      isJobBoard: !store,
       isMultiStep: false,
-      tips: [
-        "Use 'Scrape Jobs' on Indeed search pages to rank and filter postings by relevance score.",
-      ],
+      tips: store
+        ? ["Open an Indeed application form and click Fill to use your saved answers."]
+        : ["Use 'Scrape Jobs' on Indeed search pages to rank and filter postings by relevance score."],
     };
   }
 
@@ -348,11 +354,11 @@ export function detectPortal(
       badge: "Job Board",
       icon: "📋",
       isATS: false,
-      isJobBoard: true,
+      isJobBoard: !store,
       isMultiStep: false,
-      tips: [
-        "Job board detected: Click 'Scrape Jobs' to extract all listings and compute relevance in real-time.",
-      ],
+      tips: store
+        ? ["Open a posting's application form and click Fill to use your saved answers."]
+        : ["Job board detected: Click 'Scrape Jobs' to extract all listings and compute relevance in real-time."],
     };
   }
 
@@ -382,6 +388,8 @@ export function detectPortal(
     isATS: false,
     isJobBoard: false,
     isMultiStep: false,
-    tips: ["Vani is ready: open an application form to auto-fill or a careers page to scrape listings."],
+    tips: [store
+      ? "Vani is ready: open an application form to auto-fill it."
+      : "Vani is ready: open an application form to auto-fill or a careers page to scrape listings."],
   };
 }

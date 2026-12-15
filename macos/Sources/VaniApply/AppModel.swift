@@ -79,6 +79,16 @@ final class AppModel {
     /// The sidebar's selection: Home at launch; a notification click sets it to
     /// Jobs.
     var pane: Pane? = .home
+    /// Guided first-run setup sheet (OnboardingWizardSheet): dismissible and resumable.
+    var showOnboardingWizard = false
+    var onboardingStep: Int = UserDefaults.standard.integer(forKey: "onboarding.wizardStep") {
+        didSet { UserDefaults.standard.set(onboardingStep, forKey: "onboarding.wizardStep") }
+    }
+
+    func openOnboardingWizard(step: Int? = nil) {
+        if let step { onboardingStep = step }
+        showOnboardingWizard = true
+    }
 
     private(set) var safariEnabled: Bool?
     private(set) var safariStateError: String?
@@ -88,23 +98,31 @@ final class AppModel {
         didSet { UserDefaults.standard.set(extensionID, forKey: "chromeExtensionID"); refreshChrome() }
     }
 
+    var allowUnpackedChromeExtension: Bool {
+        didSet { UserDefaults.standard.set(allowUnpackedChromeExtension, forKey: "allowUnpackedChromeExtension"); refreshChrome() }
+    }
+
     private var timer: Timer?
     private var activationObserver: NSObjectProtocol?
 
     /// The three things a tick or a body evaluation would otherwise do again and again, as
     /// seams a test can count.
     private let readBank: @Sendable (BankStore) throws -> Snapshot
+    private let readActivity: @Sendable (BankStore) throws -> [ActivityEntry]
     private let loadDraftSettings: @Sendable (URL) throws -> DraftSettings
     private let measureBank: @Sendable (Bank) -> Int
 
     init(store: BankStore? = nil, autoRegisterAgent: Bool = true, autoStartTimer: Bool = true,
          readBank: @escaping @Sendable (BankStore) throws -> Snapshot = { try $0.read() },
+         readActivity: @escaping @Sendable (BankStore) throws -> [ActivityEntry] = { try $0.recentActivity() },
          loadDraftSettings: @escaping @Sendable (URL) throws -> DraftSettings = { try DraftSettings.load(from: $0) },
          measureBank: @escaping @Sendable (Bank) -> Int = { (try? $0.encoded().count) ?? 0 }) {
         self.readBank = readBank
+        self.readActivity = readActivity
         self.loadDraftSettings = loadDraftSettings
         self.measureBank = measureBank
         extensionID = UserDefaults.standard.string(forKey: "chromeExtensionID") ?? ChromeConnector.defaultExtensionID
+        allowUnpackedChromeExtension = UserDefaults.standard.bool(forKey: "allowUnpackedChromeExtension")
         if let store {
             self.store = store
         } else {
@@ -152,6 +170,29 @@ final class AppModel {
     /// It reads no key: listing and marking spend nothing. Its views go to the app's one
     /// resident `vani jobs serve` (JobsServeClient), which falls back to the command.
     var jobsClient: JobsClient { draftSettings.jobsClient(vaniBinary: vaniBinary, resident: true) }
+
+    /// `vani config target-summary`, used by OnboardingWizardSheet. It writes the configured config, so it reads the
+    /// saved settings now and refuses every call when they cannot be read, as `draftRunner` does: the displayed
+    /// `draftSettings` are defaults then, and a write through them would land in the default config.
+    var targetSummaryClient: TargetSummaryClient {
+        switch settingsForWrite() {
+        case let .success(s): return s.targetSummaryClient(vaniBinary: vaniBinary)
+        case let .failure(error): return TargetSummaryClient(vaniBinary: vaniBinary, refusal: String(describing: error))
+        }
+    }
+
+    /// The Jobs client for the wizard's board add and remove, which write the configured config: throws, with the
+    /// reason, when the saved settings cannot be read, so no board lands in the default config.
+    func boardWriteClient() throws -> JobsClient {
+        try settingsForWrite().get().jobsClient(vaniBinary: vaniBinary, resident: true)
+    }
+
+    /// The saved draft settings read from disk now (a missing file is the defaults), for a client that writes.
+    private func settingsForWrite() -> Result<DraftSettings, Error> {
+        guard let dir = store?.directory else { return .success(DraftSettings()) }
+        let load = loadDraftSettings
+        return Result { try load(dir) }
+    }
 
     /// `vani audit` for the Audit tab: the weekly blind draw and its answers. It reads no key.
     var auditClient: AuditClient { AuditClient(jobs: jobsClient) }
@@ -266,7 +307,9 @@ final class AppModel {
             if let agentError, !agentError.isEmpty {
                 return "Registered, but \(BoundedText.sentence(agentError))"
             }
-            return "Running on demand: Safari and Chrome can ask for drafts and suggestions."
+            return ChromeConnector.isSupported
+                ? "Running on demand: Safari and Chrome can ask for drafts and suggestions."
+                : "Running on demand: Safari can ask for drafts and suggestions."
         case .requiresApproval: return "Waiting for approval in System Settings > General > Login Items."
         case .notFound:
             let relative = "Contents/Library/LaunchAgents/\(AgentConstants.plistName)"
@@ -427,19 +470,24 @@ final class AppModel {
     /// on a save, when the app comes forward, when Settings appears), not on every access: the
     /// views ask for it on every body evaluation.
     private(set) var draftSettings = DraftSettings()
+    @ObservationIgnored private let activeBookmarkScopes = SecurityScopedBookmarks.ActiveScopes()
 
     func refreshDraftSettings() {
         guard let dir = store?.directory else {
             draftSettings = DraftSettings()
             draftSettingsProblem = nil
+            activeBookmarkScopes.stopAll()
             return
         }
         do {
-            draftSettings = try loadDraftSettings(dir)
+            let loaded = try loadDraftSettings(dir)
+            draftSettings = loaded
             draftSettingsProblem = nil
+            activeBookmarkScopes.replace(with: loaded.securityScopedBookmarks)
         } catch {
             draftSettings = DraftSettings()
             draftSettingsProblem = UserFacingErrorMapper.map(error).message
+            activeBookmarkScopes.stopAll()
         }
     }
 
@@ -563,6 +611,8 @@ final class AppModel {
     /// re-read and re-decode up to 500 lines from both files and republish
     /// them, redrawing the Activity list, though nothing had been appended.
     private var activityStamp: BankStore.ActivityStamp?
+    /// Bumped by Clear: an activity read that started before it is from before the clear and is not applied.
+    private var activityEpoch = 0
 
     /// Re-read the log only when its files changed. The stamp is taken before
     /// the read, so an append landing in between is read again next tick
@@ -570,13 +620,15 @@ final class AppModel {
     /// read that throws leaves the previous activity in place.
     private func refreshActivity(_ store: BankStore) async {
         let generation = bankGeneration
+        let epoch = activityEpoch
         let previous = activityStamp
+        let readActivity = readActivity
         let read = await BlockingWork.value { () -> (stamp: BankStore.ActivityStamp, entries: [ActivityEntry]?) in
             let stamp = store.activityStamp()
             guard stamp != previous else { return (stamp, nil) }
-            return (stamp, try? store.recentActivity())
+            return (stamp, try? readActivity(store))
         }
-        guard generation == bankGeneration else { return }
+        guard generation == bankGeneration, epoch == activityEpoch else { return }
         guard read.stamp != activityStamp, let entries = read.entries else { return }
         activityStamp = read.stamp
         activity = entries
@@ -644,6 +696,7 @@ final class AppModel {
             return false
         }
         let previous = activityStamp
+        let epoch = activityEpoch
         let result = await BlockingWork.run { () throws -> (Snapshot, BankStore.ActivityStamp, [ActivityEntry]?) in
             let snap = try store.update(body)
             try? store.log(ActivityEntry(source: .app, event: event, counts: counts))
@@ -656,7 +709,7 @@ final class AppModel {
             bankGeneration += 1
             if snap.rev >= snapshot.rev {
                 snapshot = snap
-                if stamp != activityStamp, let entries {
+                if stamp != activityStamp, epoch == activityEpoch, let entries {
                     activityStamp = stamp
                     activity = entries
                 }
@@ -814,6 +867,7 @@ final class AppModel {
             return false
         }
         let previous = activityStamp
+        let epoch = activityEpoch
         let result = await BlockingWork.run { () throws -> (ReplaceResult, BankStore.ActivityStamp, [ActivityEntry]?) in
             let replaced = try store.replaceWithBackup(bank: pending.bank, baseRev: pending.baseRev)
             if case .stored = replaced {
@@ -831,7 +885,7 @@ final class AppModel {
             bankGeneration += 1
             if snap.rev >= snapshot.rev {
                 snapshot = snap
-                if stamp != activityStamp, let entries {
+                if stamp != activityStamp, epoch == activityEpoch, let entries {
                     activityStamp = stamp
                     activity = entries
                 }
@@ -864,28 +918,43 @@ final class AppModel {
             return false
         }
         let previous = activityStamp
-        let result = await BlockingWork.run { () throws -> (Snapshot, BankStore.ActivityStamp, [ActivityEntry]?) in
-            let snap = try store.restorePreImportBackup()
+        let epoch = activityEpoch
+        let result = await BlockingWork.run { () throws -> (Snapshot, BankStore.ActivityStamp, [ActivityEntry]?, String?) in
+            // A restore whose backup could not be removed afterwards restored the bank: it is reported, and
+            // the backup is still offered (restoring it again is harmless).
+            var leftover: String?
+            let snap: Snapshot
+            do {
+                snap = try store.restorePreImportBackup()
+            } catch let kept as BankStore.BackupNotRemoved {
+                snap = kept.snapshot
+                leftover = kept.description
+            }
             try? store.log(ActivityEntry(source: .app, event: .import, counts: [
                 "answers": snap.bank.answers.count,
                 "restored": 1,
             ]))
             let stamp = store.activityStamp()
             let entries: [ActivityEntry]? = stamp == previous ? nil : (try? store.recentActivity())
-            return (snap, stamp, entries)
+            return (snap, stamp, entries, leftover)
         }
         switch result {
-        case let .success((snap, stamp, entries)):
+        case let .success((snap, stamp, entries, leftover)):
             bankGeneration += 1
             if snap.rev >= snapshot.rev {
                 snapshot = snap
-                if stamp != activityStamp, let entries {
+                if stamp != activityStamp, epoch == activityEpoch, let entries {
                     activityStamp = stamp
                     activity = entries
                 }
             }
-            hasPreImportBackup = false
             let count = snap.bank.answers.count
+            if let leftover {
+                hasPreImportBackup = store.hasPreImportBackup()
+                actionError = "Restored \(count) answer\(count == 1 ? "" : "s"), but \(leftover)."
+                return true
+            }
+            hasPreImportBackup = false
             notice = "Restored \(count) answer\(count == 1 ? "" : "s") from the previous bank."
             return true
         case let .failure(error):
@@ -932,6 +1001,146 @@ final class AppModel {
         }
     }
 
+    /// Export the answer bank to JSON. When `includeContacts` is true and contacts were migrated
+    /// to Jarvis (`ContactsMarker`), fetches migrated contacts via the `contacts` op and merges
+    /// them into the exported bank, returning a warning if Jarvis is unreachable.
+    func exportData(includeContacts: Bool) async -> (data: Data, warning: String?)? {
+        guard includeContacts, let store, ContactsMarker.exists(in: store.directory) else {
+            guard let data = exportData() else { return nil }
+            return (data, nil)
+        }
+        let dir = store.directory
+        let runner = draftRunner
+        // The contacts are Jarvis's now: a contact answer still in the bank (an older import) is stale, so only what
+        // Jarvis returns is exported, and an unavailable contact is left out rather than filled from the bank.
+        let baseBank = snapshot.bank.omittingContactAnswers()
+        let fetched = await BlockingWork.value { () -> (contacts: [String: String], warning: String?) in
+            guard case let .configured(jarvis) = JarvisLocation.load(from: dir) else {
+                return ([:], "Jarvis is not configured or is unusable; migrated contact details could not be included in this export.")
+            }
+            let client = ContactsClient(runner: runner, jarvis: jarvis)
+            var found: [String: String] = [:]
+            var unreachable = 0
+            for (answerKey, jarvisKey) in Bank.jarvisKeyByAnswerKey {
+                let reply = client.run(["op": "get", "key": jarvisKey])
+                if let text = reply["text"] as? String, !text.isEmpty {
+                    found[answerKey] = text
+                } else if !Bank.contactNeverStored(reply) {
+                    // Anything but a value or "that contact was never stored" is a reply that did not deliver.
+                    unreachable += 1
+                }
+            }
+            let warn = unreachable > 0
+                ? "Jarvis was unreachable; some or all migrated contact details could not be included in this export."
+                : nil
+            return (found, warn)
+        }
+        do {
+            let merged = baseBank.mergingContacts(fetched.contacts)
+            let data = try Editing.exportData(merged)
+            let entry = ActivityEntry(source: .app, event: .export, counts: ["answers": merged.answers.count])
+            Task { await self.appendActivity(store, entry) }
+            return (data, fetched.warning)
+        } catch {
+            actionError = "Export failed: \(error)"
+            return nil
+        }
+    }
+
+    /// Run `vani data export --out <url> --json` to package the personal stores.
+    func exportAllData(to url: URL) async {
+        let runner = draftRunner
+        let outPath = url.path
+        let outcome = await BlockingWork.value { runner.runDataCommand(["export", "--out", outPath, "--json"]) }
+        if outcome.ok {
+            notice = "Exported all Vani data to \(url.lastPathComponent)."
+        } else {
+            actionError = "Export all data failed: \(outcome.message)"
+        }
+    }
+
+    /// Clear all saved answers in the App Group bank under lock.
+    func clearBank() async {
+        guard let store else { return }
+        bankGeneration += 1
+        let previous = activityStamp
+        let epoch = activityEpoch
+        let result: Result<(Snapshot, BankStore.ActivityStamp, [ActivityEntry]?, String?), Error> = await BlockingWork.value {
+            do {
+                // The answers can be cleared while the pre-import backup (the answers before the last
+                // import) survives: that is reported, never shown as a full clear.
+                var leftover: String?
+                let snap: Snapshot
+                do {
+                    snap = try store.clearBank()
+                } catch let kept as BankStore.BackupNotRemoved {
+                    snap = kept.snapshot
+                    leftover = kept.description
+                }
+                try? store.log(ActivityEntry(source: .app, event: .delete, counts: ["cleared": 1]))
+                let stamp = store.activityStamp()
+                let entries: [ActivityEntry]? = stamp == previous ? nil : (try? store.recentActivity())
+                return .success((snap, stamp, entries, leftover))
+            } catch {
+                return .failure(error)
+            }
+        }
+        switch result {
+        case let .success((snap, stamp, entries, leftover)):
+            bankGeneration += 1
+            if snap.rev >= snapshot.rev {
+                snapshot = snap
+                if stamp != activityStamp, epoch == activityEpoch, let entries {
+                    activityStamp = stamp
+                    activity = entries
+                }
+            }
+            if let leftover {
+                hasPreImportBackup = store.hasPreImportBackup()
+                actionError = "Cleared the saved answers, but \(leftover). Clear the bank again to retry."
+                return
+            }
+            hasPreImportBackup = false
+            notice = "Cleared all saved answers from the bank."
+        case let .failure(error):
+            bankGeneration += 1
+            actionError = "Could not clear bank: \(error)"
+        }
+    }
+
+    /// Export raw `activity.jsonl` bytes for saving from the Activity toolbar.
+    func exportActivityData() -> Data? {
+        guard let store else { return nil }
+        do {
+            return try store.exportActivityData()
+        } catch {
+            actionError = "Could not export activity log: \(error)"
+            return nil
+        }
+    }
+
+    /// Clear `activity.jsonl` and rotated `activity.1.jsonl` under lock.
+    func clearActivity() async {
+        guard let store else { return }
+        // The stamp is taken under the deletion lock: an entry a native host appends after the lock is
+        // released changes the files' stamp, so the next refreshActivity reads it instead of skipping it.
+        let outcome: Result<BankStore.ActivityStamp, Error> = await BlockingWork.value {
+            Result { try store.clearActivity() }
+        }
+        let cleared: BankStore.ActivityStamp
+        switch outcome {
+        case let .success(stamp):
+            cleared = stamp
+        case let .failure(error):
+            actionError = "Could not clear activity log: \(String(describing: error))"
+            return
+        }
+        activityEpoch += 1
+        activityStamp = cleared
+        activity = []
+        notice = "Cleared the activity log."
+    }
+
     func quarantineCorruptBank() {
         guard let store else { return }
         do {
@@ -946,15 +1155,20 @@ final class AppModel {
 
     // MARK: - Browsers
 
+    var allowedChromeExtensionIDs: [String] {
+        ChromeConnector.resolvedExtensionIDs(primary: extensionID, includeDefault: allowUnpackedChromeExtension)
+    }
+
     func refreshChrome() {
+        let ids = allowedChromeExtensionIDs
         var out: [ChromeConnector.Browser: ChromeConnector.Status] = [:]
-        for b in ChromeConnector.Browser.allCases { out[b] = connector.status(b, extensionID: extensionID) }
+        for b in ChromeConnector.Browser.allCases { out[b] = connector.status(b, extensionIDs: ids) }
         chromeStatus = out
     }
 
     func connect(_ browser: ChromeConnector.Browser) {
         do {
-            try connector.connect(browser, extensionID: extensionID)
+            try connector.connect(browser, extensionIDs: allowedChromeExtensionIDs)
             notice = "\(browser.rawValue) can now reach Vani Apply. Reload the extension in chrome://extensions."
         } catch {
             let mapped = UserFacingErrorMapper.map(error)

@@ -343,7 +343,7 @@ describe("sender policy", () => {
   const valid: { [K in keyof typeof TO_BACKGROUND]: Record<string, unknown> } = {
     getBank: {}, capture: { host: "vani-basics", fields: [] }, filled: { keys: [] }, fillReport: { report: { v: 1, trigger: "fill", exit: "done", portal: "other", scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0, rows: [] } }, 
     setSettings: { settings: { captureSelfId: true } }, deleteAnswer: { key: "k" }, editAnswer: { key: "k", value: ["v"] },
-    replaceBank: { json: bankJson }, draft: { question: "Why?" },
+    replaceBank: { json: bankJson }, clearBank: {}, clearLocal: {}, resetHome: {}, draft: { question: "Why?" },
     contacts: { op: "list" }, contactsCopied: {},
     jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" },
     similar: { texts: ["Notice period", "when can you start"], split: 1, private: false, minCos: 0.95 },
@@ -355,6 +355,8 @@ describe("sender policy", () => {
     attachResume: { name: "Resume_Synthetic.pdf", pdf: pdfOf(32), pickedAt: "" },
     fillSettled: {}, fillRun: {},
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
+    vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
+    vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
   };
 
   test("the policy table and the shape table name exactly the same message types, each with a valid policy", () => {
@@ -1350,6 +1352,8 @@ describe("sender context: no page message steers a native call", () => {
     resumeDelete: { url: A }, resumePreview: {}, resumeShow: { name: "R.pdf", pdf }, attachResume: { name: "R.pdf", pdf, pickedAt: "" },
     fillSettled: {}, fillRun: {},
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
+    vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
+    vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
   };
   const WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
 

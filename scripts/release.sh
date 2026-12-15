@@ -158,10 +158,12 @@ GOT="$("$CLI" version)" || die "cli-version-failed: $CLI version"
 
 APP_ZIP="Vani-Apply-$VERSION.zip"
 CLI_ZIP="vani-$VERSION-darwin-arm64.zip"
+"$ROOT/scripts/compliance.sh" verify macos_app "$APP" || die "compliance-app-failed: $APP is missing required notice files"
 ditto -c -k --keepParent "$APP" "$DIST/$APP_ZIP"
 CLI_STAGE="$DIST/.cli-stage"
 mkdir -p "$CLI_STAGE"
 cp "$CLI" "$CLI_STAGE/vani"
+"$ROOT/scripts/compliance.sh" stage cli_stage "$CLI_STAGE" || die "compliance-cli-failed: could not stage notice files for $CLI_ZIP"
 ditto -c -k "$CLI_STAGE" "$DIST/$CLI_ZIP"
 rm -rf "$CLI_STAGE"
 (cd "$DIST" && shasum -a 256 "$APP_ZIP" "$CLI_ZIP" > SHA256SUMS)
@@ -195,7 +197,14 @@ NOTES_FILE="$DIST/.release-notes.md"
   echo "## Roll back"
   echo "Download the previous release's zips, quit Vani Apply, replace /Applications/$APP_NAME with the"
   echo "previous app, replace the vani binary likewise, and reopen. See docs/RELEASE.md."
+  echo
+  echo "## License and notices"
+  LICENSE_URL="$("$ROOT/scripts/compliance.sh" license-url)"
+  [ -z "$LICENSE_URL" ] || echo "License: PolyForm Noncommercial License 1.0.0 (<$LICENSE_URL>)"
+  echo
+  "$ROOT/scripts/compliance.sh" required-notices
 } > "$NOTES_FILE"
+"$ROOT/scripts/compliance.sh" verify-notes "$NOTES_FILE" || die "compliance-notes-failed: release notes missing Required Notice lines"
 
 echo
 echo "built $VERSION at ${HEAD_SHA:0:7}: $SUMMARY"

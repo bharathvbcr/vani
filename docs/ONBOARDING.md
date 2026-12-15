@@ -44,7 +44,14 @@ VANI_NO_KEYCHAIN=1 go -C /abs/path/to/Vani vet ./...
 
 ## 3. Minimal working configuration
 
-Initialize an isolated config/state directory (or omit `VANI_CONFIG`/`VANI_STATE_DIR` to use the OS default under `~/Library/Application Support/Vani/` on macOS):
+Initialize an isolated config/state directory (or omit `VANI_CONFIG`/`VANI_STATE_DIR` to use the OS default under `~/Library/Application Support/Vani/` on macOS). For a guided walkthrough covering init, a watchlist board, `target_summary`, `identifying-words.txt` (asked for on a terminal; off a terminal add terms with `vani config target-summary --set-words`, stdin), `config check`, and a zero-spend `--list-only` verification run, use `vani onboard`:
+
+```bash
+VANI_CONFIG=/abs/path/config.json VANI_STATE_DIR=/abs/path/state \
+  /abs/path/to/Vani/build/vani onboard
+```
+
+Or run the underlying steps directly:
 
 ```bash
 VANI_CONFIG=/abs/path/config.json VANI_STATE_DIR=/abs/path/state \
@@ -58,7 +65,7 @@ What `vani init` writes (`config.Default()`, mode `0600`):
 - `decide.openrouter_key_env`: `OPENROUTER_API_KEY`
 - `decide.daily_usd.openrouter`: `0.25` (must be in `(0, 100]` while model is set)
 - `allowed_hosts`: `["openrouter.ai"]`
-- `schedule`: `08:30` `America/Los_Angeles`
+- `schedule`: `08:30` `America/Los_Angeles` (`vani onboard` writes your host's IANA timezone instead, when it can read it)
 - `watchlist`: empty; `llm` and `devprism`: present with empty values (off); `kb`, `semantic`: absent
 
 Provide your OpenRouter API key via login Keychain (recommended on macOS) or env var for a shell test:
@@ -117,7 +124,7 @@ Test fetching without spending model budget:
 ## 5. Set your target profile, exclusions, and track
 
 1. **Target summary (non-PII ceiling):** Edit `target_summary` in `config.json` to describe what roles/systems you target (under 1,024 collapsed-whitespace bytes; **no** name, contact info, employers, schools, locations, or visa status).
-2. **Identifying-words guard:** Create `<state dir>/tracks/identifying-words.txt` (one forbidden term per line, `#` comments) before you set `target_summary`. While `target_summary` is non-empty and this file is missing, empty, or matches it, every run refuses (`vani run-once`, `--list-only` included, and `vani daemon`), and so does every command that sends a model prompt. `vani config check` does not test this; `vani status` does, and prints the path it expects.
+2. **Identifying-words guard:** Create `<state dir>/tracks/identifying-words.txt` (one forbidden term per line, `#` comments) before you set `target_summary`. While `target_summary` is non-empty and this file is missing, empty, or matches it, every run that sends a model prompt refuses (`vani daemon` and `vani run-once`; a `--list-only` run makes no model call and is not refused), and so does every other command that sends one. `vani config check` and `vani status` test this, and print the path they expect.
 3. **Hard exclusions (zero spend):** Set `titles`, `title_unless`, `companies`, `locations`, `only_locations`, and `descriptions` via `vani config exclude --set` ([SETUP.md#exclusions](SETUP.md#exclusions)), then verify with `vani prefilter`.
 4. **Role tracks:** Organize different target focuses (drop rules, title signals, employer preferences) with `vani track` ([TRACKS.md](TRACKS.md)).
 

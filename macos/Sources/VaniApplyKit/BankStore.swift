@@ -201,6 +201,78 @@ public final class BankStore: @unchecked Sendable {
         }
     }
 
+    /// The bank was written, but `bank.pre-import.json` could not be removed, so the answers from before
+    /// the last import are still on disk. `snapshot` is the bank as written; the caller must not report
+    /// the backup as gone.
+    public struct BackupNotRemoved: Error, CustomStringConvertible {
+        public let snapshot: Snapshot
+        public let reason: String
+        public var description: String {
+            "the pre-import backup could not be removed and still holds the earlier answers (\(reason))"
+        }
+    }
+
+    /// Remove the pre-import backup; one that is already gone counts as removed. Throws BackupNotRemoved
+    /// when anything is still at that path afterwards.
+    private func removePreImportBackupUnlocked(after snap: Snapshot) throws {
+        let fm = FileManager.default
+        do {
+            try fm.removeItem(at: preImportBackupURL)
+        } catch {
+            // attributesOfItem does not follow a symlink: nil means nothing is left at the path.
+            guard (try? fm.attributesOfItem(atPath: preImportBackupURL.path)) == nil else {
+                throw BackupNotRemoved(snapshot: snap, reason: String(describing: error))
+            }
+        }
+    }
+
+    /// Clear all saved answers while preserving settings, bumping the revision so browser
+    /// extensions observe the empty bank, and removing any pre-import backup. A backup that
+    /// cannot be removed throws BackupNotRemoved after the bank was cleared.
+    @discardableResult
+    public func clearBank() throws -> Snapshot {
+        try withLock(exclusive: true) {
+            let current = try readUnlocked()
+            var empty = Bank.empty
+            empty.settings = current.bank.settings
+            let next = StoredFile(rev: current.rev + 1, bank: empty)
+            try writeUnlocked(next)
+            let snap = Snapshot(rev: next.rev, bank: next.bank)
+            mirror(snap)
+            try removePreImportBackupUnlocked(after: snap)
+            return snap
+        }
+    }
+
+    /// Remove the activity log files (`activity.jsonl` and rotated `activity.1.jsonl`) under lock.
+    /// Returns the log's stamp taken under that lock: the stamp of the empty log, so an entry
+    /// appended after the lock is released changes it and is read on the next refresh.
+    @discardableResult
+    public func clearActivity() throws -> ActivityStamp {
+        try withLock(exclusive: true) {
+            let fm = FileManager.default
+            for url in [activityURL, directory.appendingPathComponent("activity.1.jsonl")] {
+                if fm.fileExists(atPath: url.path) {
+                    try fm.removeItem(at: url)
+                }
+            }
+            return activityStamp()
+        }
+    }
+
+    /// Read the raw activity log (`activity.1.jsonl` followed by `activity.jsonl`) under shared lock.
+    public func exportActivityData() throws -> Data {
+        try withLock(exclusive: false) {
+            // A log that exists but cannot be read is an error, never a shorter export presented as the whole log.
+            var out = Data()
+            let fm = FileManager.default
+            for url in [directory.appendingPathComponent("activity.1.jsonl"), activityURL] where fm.fileExists(atPath: url.path) {
+                out.append(try Data(contentsOf: url))
+            }
+            return out
+        }
+    }
+
     /// True when a pre-import backup file is present in the store directory.
     public func hasPreImportBackup() -> Bool {
         if case .regular = PathProbe.leaf(preImportBackupURL) { return true }
@@ -238,12 +310,13 @@ public final class BankStore: @unchecked Sendable {
             try writeUnlocked(next)
             let snap = Snapshot(rev: next.rev, bank: next.bank)
             mirror(snap)
-            try? FileManager.default.removeItem(at: preImportBackupURL)
+            let removal = Result { try removePreImportBackupUnlocked(after: snap) }
             let dirFd = open(directory.path, O_RDONLY | O_CLOEXEC)
             if dirFd >= 0 {
                 if fcntl(dirFd, F_FULLFSYNC) != 0 { _ = fsync(dirFd) }
                 close(dirFd)
             }
+            try removal.get()
             return snap
         }
     }
