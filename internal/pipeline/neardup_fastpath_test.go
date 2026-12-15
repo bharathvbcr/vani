@@ -51,7 +51,7 @@ func referenceTitleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToke
 		if n > 0 {
 			sim = float64(n) / float64(len(a.title)+len(recs[j].title)-n)
 		}
-		if cut != nil && (recs[j].tier == tierEmployer || a.tier == tierJobBoard && recs[j].tier == tierJobBoard && a.rec.Key.ATS() != recs[j].rec.Key.ATS()) {
+		if cut != nil && (recs[j].tier == tierEmployer || isCrossBoard(a, recs[j])) {
 			if cn := cut[j]; cn > 0 {
 				sim = max(sim, float64(cn)/float64(len(a.cutTitle)+len(recs[j].title)-cn))
 			}
