@@ -168,6 +168,7 @@ export interface ContactChoice {
   key?: string;
   text?: string;
   review?: boolean;
+  detail?: string;
   note?: string;
   /** On not_run: which layer failed ("model", "store", or "host"). Defaults to "store" when omitted or unrecognized. */
   failure_scope?: FailureScope;
@@ -257,6 +258,13 @@ function readFailureScope(value: unknown): FailureScope {
   return value === "model" || value === "store" || value === "host" ? value : "store";
 }
 
+/** Host details that name a model-only failure, for a not_run from a host that sends detail but no failure_scope. */
+const MODEL_ONLY_DETAILS = new Set(["decision", "claude"]);
+
+function scopeOfDetail(detail: unknown): FailureScope {
+  return typeof detail === "string" && MODEL_ONLY_DETAILS.has(detail) ? "model" : "store";
+}
+
 function readChoiceReply(reply: unknown): ContactChoice {
   const r = record(reply);
   if (!r) return { ...notRun(), failure_scope: "store" };
@@ -273,7 +281,9 @@ function readChoiceReply(reply: unknown): ContactChoice {
     return { status: "filled", key: r.key, text: r.text, review: true };
   }
   if (status === "not_run") {
-    return { ...notRun(typeof r.note === "string" && r.note.includes(NOT_RUN_NOTE) ? r.note : NOT_RUN_NOTE), failure_scope: scope };
+    const note = typeof r.note === "string" && r.note.includes(NOT_RUN_NOTE) ? r.note : NOT_RUN_NOTE;
+    const detail = typeof r.detail === "string" && r.detail !== "" ? { detail: r.detail } : {};
+    return { ...notRun(note), ...detail, failure_scope: r.failure_scope === undefined ? scopeOfDetail(r.detail) : scope };
   }
   return { status: status as ContactChoice["status"], note: typeof r.note === "string" ? r.note : undefined };
 }
@@ -394,10 +404,16 @@ function downFromChoice(c: ContactChoice): ContactGet {
   };
 }
 
+/** A model-scoped choose not_run stops only later chooses; one from a host with no Jarvis behind it is never model-scoped. */
+function isModelOnlyNotRun(choice: ContactChoice): boolean {
+  return choice.absent !== true && choice.failure_scope === "model";
+}
+
 /**
  * Per-Fill Jarvis contacts client: each key is asked once per Fill, answers are kept for every round,
  * `prefetch` probes the first key before fetching the rest in parallel, a model-scoped `choose` `not_run`
- * latches only `chooseDown`, and any store/host `not_run` latches `storeDown` for all remaining calls.
+ * (`failure_scope` "model", or, from a host that names no scope, `detail` "decision" or "claude") latches only
+ * `chooseDown`, and any store/host `not_run` latches `storeDown` for all remaining `get` and `choose` calls.
  */
 export function createFillContacts(
   sendGet: (key: string) => Promise<unknown>,
@@ -436,14 +452,15 @@ export function createFillContacts(
 
   const choose = async (label: string, kind: FieldInfo["kind"]): Promise<ContactChoice> => {
     if (probe) await probe;
-    if (chooseDown) return chooseDown;
     if (storeDown) return downChoice(storeDown);
+    if (chooseDown) return chooseDown;
     const choice = readChoice(await sendChoose(label, kind));
     if (choice.status === "not_run") {
       chooseDown ??= choice;
-      if (choice.failure_scope !== "model") storeDown ??= downFromChoice(choice);
+      if (!isModelOnlyNotRun(choice)) storeDown ??= downFromChoice(choice);
+    } else if (choice.status === "filled" && choice.text) {
+      opts.onValue?.(choice.text);
     }
-    if (choice.status === "filled" && choice.text) opts.onValue?.(choice.text);
     return choice;
   };
 

@@ -860,6 +860,14 @@ describe("per-Fill contacts short-circuiting (createFillContacts)", () => {
     expect(readChoice(null).failure_scope).toBe("store");
   });
 
+  test("readChoice: an explicit failure_scope wins over detail; a host that names no scope is read from its model-only detail", () => {
+    expect(readChoice({ status: "not_run", note: NOT_RUN_NOTE, detail: "decision", failure_scope: "store" }).failure_scope).toBe("store");
+    expect(readChoice({ status: "not_run", note: NOT_RUN_NOTE, detail: "jarvis", failure_scope: "model" }).failure_scope).toBe("model");
+    expect(readChoice({ status: "not_run", note: NOT_RUN_NOTE, detail: "claude" }).failure_scope).toBe("model");
+    expect(readChoice({ status: "not_run", note: NOT_RUN_NOTE, detail: "jarvis" }).failure_scope).toBe("store");
+    expect(readChoice({ status: "not_run", note: NOT_RUN_NOTE, detail: "decision", failure_scope: "bogus" }).failure_scope).toBe("store");
+  });
+
   test("failure_scope: model latches only chooseDown so later contacts.get lookups still hit Jarvis", async () => {
     const calls: string[] = [];
     const values: string[] = [];
@@ -879,8 +887,8 @@ describe("per-Fill contacts short-circuiting (createFillContacts)", () => {
     const c2 = await client.choose("Favorite color", "text");
     const g1 = await client.get("country");
 
-    expect(c1).toEqual({ status: "not_run", note: NOT_RUN_NOTE, failure_scope: "model" });
-    expect(c2).toEqual({ status: "not_run", note: NOT_RUN_NOTE, failure_scope: "model" });
+    expect(c1).toEqual({ status: "not_run", note: NOT_RUN_NOTE, detail: "decision", failure_scope: "model" });
+    expect(c2).toEqual({ status: "not_run", note: NOT_RUN_NOTE, detail: "decision", failure_scope: "model" });
     expect(g1).toEqual({ status: "value", text: "United States" });
     expect(calls).toEqual(["choose:Hobby", "get:country"]);
     expect(values).toEqual(["United States"]);
@@ -943,5 +951,85 @@ describe("per-Fill contacts short-circuiting (createFillContacts)", () => {
     expect(calls).toEqual(["get:given_name", "get:email", "get:phone", "choose:Hobby"]);
     expect(client.stats().sends).toBe(3);
     expect(values).toEqual(["zqfill@example.invalid"]);
+  });
+
+  test("when choose returns model-only not_run (decision or claude), later choose short-circuits while later get still queries Jarvis", async () => {
+    for (const detail of ["decision", "claude"] as const) {
+      const calls: string[] = [];
+      const values: string[] = [];
+      const client = createFillContacts(
+        async key => {
+          calls.push(`get:${key}`);
+          return key === "country" ? { text: "United States" } : { status: "missing" };
+        },
+        async label => {
+          calls.push(`choose:${label}`);
+          return { status: "not_run", detail, note: NOT_RUN_NOTE };
+        },
+        { onValue: v => values.push(v) },
+      );
+
+      await client.prefetch(["email"]);
+      const c1 = await client.choose("Hobby", "text");
+      const c2 = await client.choose("Favorite color", "text");
+      const gCountry = await client.get("country");
+
+      expect(c1).toEqual({ status: "not_run", note: NOT_RUN_NOTE, detail, failure_scope: "model" });
+      expect(c2).toEqual({ status: "not_run", note: NOT_RUN_NOTE, detail, failure_scope: "model" });
+      expect(gCountry).toEqual({ status: "value", text: "United States" });
+      expect(calls).toEqual(["get:email", "choose:Hobby", "get:country"]);
+      expect(client.stats().sends).toBe(2);
+      expect(values).toEqual(["United States"]);
+    }
+  });
+
+  test("when choose returns store or host not_run (jarvis, bank_missing, unreachable, unsupported), both later choose and get short-circuit", async () => {
+    const replies: Array<{ name: string; reply: Record<string, unknown>; absent?: true; owned?: false }> = [
+      { name: "jarvis", reply: { status: "not_run", detail: "jarvis", note: NOT_RUN_NOTE } },
+      { name: "bank_missing", reply: { status: "not_run", detail: "bank_missing", note: `${NOT_RUN_NOTE}: bank executable is missing` } },
+      { name: "unreachable", reply: { status: "not_run", code: "unreachable", error: "host down" } },
+      { name: "unsupported(false)", reply: unsupported(false), absent: true, owned: false },
+      { name: "decision+unsupported(false)", reply: { ...unsupported(false), detail: "decision" }, absent: true, owned: false },
+    ];
+
+    for (const tc of replies) {
+      const calls: string[] = [];
+      const client = createFillContacts(
+        async key => { calls.push(`get:${key}`); return { text: "should-not-run" }; },
+        async label => { calls.push(`choose:${label}`); return tc.reply; },
+      );
+
+      const c1 = await client.choose("Hobby", "text");
+      const c2 = await client.choose("Favorite color", "text");
+      const g1 = await client.get("country");
+
+      expect(calls, tc.name).toEqual(["choose:Hobby"]);
+      expect(client.stats().sends, tc.name).toBe(0);
+      expect(c1.status, tc.name).toBe("not_run");
+      expect(c2.status, tc.name).toBe("not_run");
+      expect(g1.status, tc.name).toBe("not_run");
+      expect(c1.absent, tc.name).toBe(tc.absent);
+      expect(c2.absent, tc.name).toBe(tc.absent);
+      expect(g1.absent, tc.name).toBe(tc.absent);
+      expect(g1.owned, tc.name).toBe(tc.owned);
+    }
+  });
+
+  test("when choose returns filled with review: true, opts.onValue receives choice.text exactly once", async () => {
+    const values: string[] = [];
+    const client = createFillContacts(
+      async () => ({ status: "missing" }),
+      async () => ({ status: "filled", key: "linkedin", text: "https://linkedin.example/in/ada", review: true }),
+      { onValue: v => values.push(v) },
+    );
+
+    const choice = await client.choose("Social profile", "url");
+    expect(choice).toEqual({
+      status: "filled",
+      key: "linkedin",
+      text: "https://linkedin.example/in/ada",
+      review: true,
+    });
+    expect(values).toEqual(["https://linkedin.example/in/ada"]);
   });
 });

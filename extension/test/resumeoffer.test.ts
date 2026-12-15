@@ -577,3 +577,72 @@ describe("explicit reuse of an ambiguous legacy Workday resume", () => {
     expect(quiet.log.at(-1)).not.toContain(LEGACY_UNCHECKED_TEXT);
   });
 });
+
+describe("retryable cross-frame attach on transport failure", () => {
+  test("transport failure shows frame-unreachable notice with retry action and never leaks raw error or URLs", async () => {
+    let attempts = 0;
+    const h = harness({
+      attach: async () => {
+        attempts++;
+        if (attempts === 1) {
+          return {
+            outcomes: [],
+            transportFailed: [4],
+            failed: [{ frameId: 4, error: "Could not reach https://secret.example/applicant?email=user@example.com" }],
+            error: "Raw internal error with https://secret.example/token",
+          };
+        }
+        return { outcomes: [{ label: "Resume/CV", filled: true, review: true }] };
+      },
+    });
+
+    await h.offer.build();
+    expect(attempts).toBe(1);
+    expect(h.saves.length).toBe(1);
+    expect(h.asked.at(-1)).toEqual(["retry", "view", "choose", "dismiss"]);
+    expect(h.log.at(-1)).toContain("the form frame did not respond");
+    expect(h.log.at(-1)).not.toContain("secret.example");
+    expect(h.log.at(-1)).not.toContain("user@example.com");
+    expect(h.log.at(-1)).not.toContain("Raw internal error");
+
+    await h.offer.retry();
+    expect(attempts).toBe(2);
+    expect(h.saves.length).toBe(1); // retry does not re-save
+    expect(h.asked.at(-1)).toEqual(["view", "dismiss"]);
+    expect(h.log.at(-1)).toMatch(/^ask: Attached Resume_Acme_AI\.pdf \(yellow\)\./);
+  });
+
+  test("confirmed outcome alongside a transport failure in another frame counts as attached without retry", async () => {
+    const h = harness({
+      attach: async () => ({
+        outcomes: [{ label: "Resume/CV", filled: true, review: true }],
+        transportFailed: [9],
+        failed: [{ frameId: 9, error: "channel closed" }],
+      }),
+    });
+
+    await h.offer.build();
+    expect(h.asked.at(-1)).toEqual(["view", "dismiss"]);
+    expect(h.log.at(-1)).toMatch(/^ask: Attached Resume_Acme_AI\.pdf \(yellow\)\./);
+  });
+
+  test("retry skips attach safely if the page navigated to another job before clicking Retry", async () => {
+    let attempts = 0;
+    const h = harness({
+      attach: async () => {
+        attempts++;
+        return { outcomes: [], transportFailed: [4] };
+      },
+    });
+
+    await h.offer.build();
+    expect(attempts).toBe(1);
+    expect(h.asked.at(-1)).toEqual(["retry", "view", "choose", "dismiss"]);
+
+    h.setUrl(JOB_B_URL);
+    await h.offer.retry();
+    expect(attempts).toBe(1); // did not re-attempt on Job B
+    expect(h.asked.at(-1)).toEqual(["view", "dismiss"]);
+    expect(h.log.at(-1)).toContain("Saved Resume_Acme_AI.pdf for the previous job without touching this page.");
+  });
+});

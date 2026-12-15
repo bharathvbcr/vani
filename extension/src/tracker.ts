@@ -42,6 +42,8 @@ export const TRUST_WINDOW_MS = 1000;
 const FIELDISH = "input, select, textarea, [contenteditable], [role=combobox], [role=listbox], [role=radiogroup], [role=radio], [role=checkbox], [role=switch], [role=textbox], [role=spinbutton], [role=slider], [role=option], [aria-pressed]";
 const ADVANCE = /\b(submit|apply|send application|next|continue|save|review)\b/i;
 const ADVANCE_ID = /(next|continue|submit|save)/i;
+const ARIA_CHOICE_KEYS = new Set([" ", "Spacebar", "Enter", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
+const ARIA_CHOICE_SELECTOR = "[role=radio], [role=checkbox], [role=switch], [aria-pressed], [role=radiogroup]";
 
 export interface TrackerDeps {
   doc: Document;
@@ -189,7 +191,16 @@ export function createTracker(d: TrackerDeps): Tracker {
   const cleanups: Array<() => void> = [];
   const seen = new WeakSet<Event>();
   let lastBank: Bank | null = null;
-  let lastHref = win.location.href;
+  const splitUrl = (href: string): { route: string; hash: string } => {
+    try {
+      const u = new URL(href);
+      return { route: `${u.origin}${u.pathname}${u.search}`, hash: u.hash };
+    } catch {
+      const i = href.indexOf("#");
+      return i === -1 ? { route: href, hash: "" } : { route: href.slice(0, i), hash: href.slice(i) };
+    }
+  };
+  let lastUrl = splitUrl(win.location.href);
   let chain: Promise<unknown> = Promise.resolve();
   const clock = d.clock ?? REAL_CLOCK;
   let commitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -548,6 +559,15 @@ export function createTracker(d: TrackerDeps): Tracker {
     for (const o of originsOf(ev)) { const r = fieldOf(o); if (r && live(r) && !skipFocusout(ev, r) && !notTheirs(ev, r)) absorb(r); }
   }
 
+  /** Bubble-phase keydown for ARIA choices: page handlers update aria-checked/aria-pressed synchronously on Arrow/Space/Enter. */
+  function settleAriaKey(ev: Event): void {
+    if (!isTrusted(ev) || fillActing()) return;
+    for (const o of originsOf(ev)) {
+      const r = fieldOf(o);
+      if (r && live(r) && (r.widget === "aria-radio" || r.widget === "aria-checkbox")) absorb(r);
+    }
+  }
+
   /**
    * Scan the page (wiring every root it finds) and fold in what may be read: a sensitive field always (so its
    * count is honest), a combobox/ARIA widget the user operated (`operated`), or every field (`all`). With
@@ -755,8 +775,11 @@ export function createTracker(d: TrackerDeps): Tracker {
   let lastGesture = Number.NEGATIVE_INFINITY;
   const GESTURE_MS = 1000;
   const gestured = (): boolean => clock.now() - lastGesture <= GESTURE_MS;
-  /** A route change: saved as before, and reported as a step. */
-  const routeChanged = (): void => { void flush("route change"); try { d.onStep?.("route change"); } catch { /* a reporting failure must not stop the capture */ } };
+  /** A route or hash change: saved as before, and reported as a step with its classified transition reason. */
+  const routeChanged = (reason: "route change" | "hash change" = "route change"): void => {
+    void flush(reason);
+    try { d.onStep?.(reason); } catch { /* a reporting failure must not stop the capture */ }
+  };
 
   /** A person's pick (onClick) is waiting for commitSoon's read: pagehide reads it at once (flushNow). */
   let pickDue = false;
@@ -771,9 +794,15 @@ export function createTracker(d: TrackerDeps): Tracker {
     }, ms);
   }
 
-  function checkRoute(): void {
-    const href = win.location.href;
-    if (href !== lastHref) { lastHref = href; routeChanged(); }
+  function checkRoute(href = win.location.href): void {
+    const next = splitUrl(href);
+    if (next.route !== lastUrl.route) {
+      lastUrl = next;
+      routeChanged("route change");
+    } else if (next.hash !== lastUrl.hash) {
+      lastUrl = next;
+      routeChanged("hash change");
+    }
   }
 
   function fireDom(): void {
@@ -818,9 +847,13 @@ export function createTracker(d: TrackerDeps): Tracker {
 
   function onKey(ev: Event): void {
     const k = ev as KeyboardEvent;
-    if (!isTrusted(ev) || !once(ev) || k.key !== "Enter" || k.isComposing) return;
+    if (!isTrusted(ev) || !once(ev) || k.isComposing) return;
     const t = ev.composedPath()[0] as Element | undefined;
-    if (t?.localName === "input") setTimeout(() => { if (disposed) return; void flushByUser("enter"); try { d.onStep?.("enter"); } catch { /* see above */ } }, 150);
+    if (k.key === "Enter" && t?.localName === "input") {
+      setTimeout(() => { if (disposed) return; void flushByUser("enter"); try { d.onStep?.("enter"); } catch { /* see above */ } }, 150);
+      return;
+    }
+    if (ARIA_CHOICE_KEYS.has(k.key) && t?.closest?.(ARIA_CHOICE_SELECTOR)) commitSoon(150, true);
   }
 
   function isStaleRoot(root: Document | ShadowRoot): boolean {
@@ -857,6 +890,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     for (const type of ["input", "pointerdown", "mousedown", "keyup"]) on(type, touch);
     for (const type of ["pointerdown", "keydown"]) on(type, ev => { if (isTrusted(ev)) lastGesture = clock.now(); });
     for (const type of ["input", "change", "click", "focusout"]) on(type, settle, false);
+    on("keydown", settleAriaKey, false);
     on("submit", ev => { if (isTrusted(ev) && once(ev)) { void flushByUser("submitted", false, gestured()); try { d.onStep?.("submitted"); } catch { /* see above */ } } });
     on("click", ev => { touch(ev); onClick(ev); });
     on("keydown", ev => { touch(ev); onKey(ev); });
@@ -873,12 +907,35 @@ export function createTracker(d: TrackerDeps): Tracker {
     }); // a frame finished loading: invalidate index, rescan, wire it
     pruneObservers();
     if (!observers.has(root) && observers.size < MAX_OBSERVED_ROOTS) {
-      const mo = new MutationObserver(() => {
-        indexStale = true;
-        missed = new WeakSet();
-        markDom();
+      const mo = new MutationObserver((records?: MutationRecord[]) => {
+        let domChanged = !records || records.length === 0;
+        let seenFields: Set<FieldRef> | undefined;
+        if (records) {
+          for (const rec of records) {
+            if (rec.type === "childList") {
+              domChanged = true;
+            } else if (rec.type === "attributes" && !fillActing() && !fillWriting()) {
+              const target = rec.target as Element | null;
+              if (target && target.nodeType === 1 && operated.has(target)) {
+                const r = fieldOf(target);
+                if (r && (r.widget === "aria-radio" || r.widget === "aria-checkbox")) {
+                  if (!seenFields) seenFields = new Set();
+                  if (!seenFields.has(r)) {
+                    seenFields.add(r);
+                    absorb(r);
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (domChanged) {
+          indexStale = true;
+          missed = new WeakSet();
+          markDom();
+        }
       });
-      mo.observe(root, { childList: true, subtree: true });
+      mo.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-pressed", "aria-checked"] });
       observers.set(root, mo);
     }
     try {
@@ -894,7 +951,7 @@ export function createTracker(d: TrackerDeps): Tracker {
   wireRoot(d.doc);
   const onHide = (ev: Event) => flushNow(isTrusted(ev));
   const onVis = (ev: Event) => { if (d.doc.visibilityState === "hidden") flushNow(isTrusted(ev)); };
-  const onRoute = () => { lastHref = win.location.href; routeChanged(); };
+  const onRoute = () => { checkRoute(); };
   win.addEventListener("pagehide", onHide);
   d.doc.addEventListener("visibilitychange", onVis);
   win.addEventListener("popstate", onRoute);
@@ -902,7 +959,10 @@ export function createTracker(d: TrackerDeps): Tracker {
   // The Navigation API sees history.pushState, which a content script's isolated
   // world cannot patch; where it is missing, markDom's href check covers it.
   const nav = (win as unknown as { navigation?: EventTarget }).navigation;
-  const onNavigate = () => routeChanged();
+  const onNavigate = (ev?: Event) => {
+    const dest = (ev as { destination?: { url?: unknown } } | undefined)?.destination?.url;
+    checkRoute(typeof dest === "string" && dest ? dest : win.location.href);
+  };
   nav?.addEventListener("navigate", onNavigate);
   cleanups.push(() => {
     win.removeEventListener("pagehide", onHide);

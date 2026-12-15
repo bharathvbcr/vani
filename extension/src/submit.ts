@@ -1,7 +1,8 @@
 // Submit this page is a separate action from Fill. It is off until the owner
 // turns it on, and it clicks at most one final-submit control. It does not
 // type a password, a captcha, or an agreement.
-import { isFinalSubmit, postingKey } from "./applied";
+import { isFinalSubmit, pageKey, postingKey } from "./applied";
+import { MAX_JOB_URL } from "./messages";
 import { createSessionMapStore } from "./sessionstore";
 import { collectSameOriginDocuments, visibleText } from "./iframes";
 
@@ -32,6 +33,8 @@ export interface SubmitRecord {
   origin?: string;
   /** Normalized application identity (postingKey or pageKey) for scoping confirmation checks. */
   appKey?: string;
+  /** Snapshotted canonical posting URL from tabJobStore at submitBegin time (undefined on legacy records or cache misses). */
+  resolvedJobUrl?: string;
   /** Epoch ms when the redirect wait window ends (strictly before `expires` so slow redirects still transition to `unconfirmed`). */
   waitUntil?: number;
   /** Epoch ms when this record expires so a restarted MV3 worker never leaves a tab locked. */
@@ -59,6 +62,7 @@ export interface SubmitBeginMeta {
   frameId?: number;
   origin?: string;
   appKey?: string;
+  resolvedJobUrl?: string;
 }
 
 export interface SubmitCasOpts {
@@ -98,8 +102,14 @@ function generateAttemptId(t: number): string {
 }
 
 function normalizedAppKey(url?: string, tabURL?: string, explicit?: string): string | undefined {
-  if (typeof explicit === "string" && explicit.length > 0 && explicit.length <= 2048) return explicit;
+  if (typeof explicit === "string" && explicit.length > 0 && explicit.length <= MAX_JOB_URL) return explicit;
   return (url && postingKey(url)) || (tabURL && postingKey(tabURL)) || undefined;
+}
+
+function normalizedResolvedJobUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_JOB_URL) return undefined;
+  const k = pageKey(raw);
+  return k !== null && k.length <= MAX_JOB_URL ? k : undefined;
 }
 
 /**
@@ -125,8 +135,13 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
         typeof e.expires === "number" &&
         e.expires > now() &&
         (e.attemptId === undefined || (typeof e.attemptId === "string" && e.attemptId.length > 0 && e.attemptId.length <= 64)) &&
-        (e.appKey === undefined || (typeof e.appKey === "string" && e.appKey.length > 0 && e.appKey.length <= 2048))
+        (e.appKey === undefined || (typeof e.appKey === "string" && e.appKey.length > 0 && e.appKey.length <= MAX_JOB_URL))
       ) {
+        if (e.resolvedJobUrl !== undefined) {
+          const cleanUrl = normalizedResolvedJobUrl(e.resolvedJobUrl);
+          if (cleanUrl === undefined) return null;
+          return { ...e, resolvedJobUrl: cleanUrl } as SubmitRecord;
+        }
         return e as SubmitRecord;
       }
       return null;
@@ -160,6 +175,7 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
         ? meta.origin
         : undefined;
       const appKey = normalizedAppKey(url, tabURL, typeof meta === "object" && meta !== null ? meta.appKey : undefined);
+      const resolvedJobUrl = typeof meta === "object" && meta !== null ? normalizedResolvedJobUrl(meta.resolvedJobUrl) : undefined;
       return table.withLock(async ({ read, write }) => {
         const m = await read();
         const existing = m[k];
@@ -183,6 +199,7 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
           ...(fid !== undefined ? { frameId: fid } : {}),
           ...(origin ? { origin } : {}),
           ...(appKey ? { appKey } : {}),
+          ...(resolvedJobUrl ? { resolvedJobUrl } : {}),
           waitUntil: t + waitMs,
           expires: t + ttlMs,
         };
@@ -216,6 +233,7 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
           ...(fid !== undefined ? { frameId: fid } : {}),
           ...(prev.origin ? { origin: prev.origin } : {}),
           ...(appKey ? { appKey } : {}),
+          ...(prev.resolvedJobUrl ? { resolvedJobUrl: prev.resolvedJobUrl } : {}),
           expires: now() + ttlMs,
         };
         await write(m);

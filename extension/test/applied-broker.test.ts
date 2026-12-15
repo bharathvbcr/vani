@@ -244,3 +244,58 @@ describe("broker with persistent storage", () => {
     expect((await broker.pending(8))?.key).toBe("gh:acme:1");
   });
 });
+
+describe("broker with injected tab-aware resolveJob", () => {
+  test("delegates signal to resolveJob once, forwards fresh/tabURL/candidates, and writes offerStore once", async () => {
+    let persisted: Record<string, StoredOffer> = {};
+    let saves = 0;
+    const store: OfferStore = {
+      load: async () => structuredClone(persisted),
+      save: async v => { saves++; persisted = structuredClone(v); },
+    };
+    const nativeCalls: object[] = [];
+    const resolveCalls: Array<{ tabId: number; url: string; opts?: unknown }> = [];
+    const broker = createBroker({
+      native: async m => { nativeCalls.push(m); return { ok: true, key: "gh:acme:1", mark: "applied" }; },
+      resolveJob: async (tabId, url, opts) => {
+        resolveCalls.push({ tabId, url, opts });
+        return job;
+      },
+      store,
+    });
+
+    const reply = await broker.signal(7, "https://confirm.acme.com/thanks?session=SECRET", {
+      fresh: true,
+      tabURL: "https://confirm.acme.com/thanks",
+      candidates: ["https://careers.acme.com/jobs/42"],
+    });
+    expect(reply).toEqual({ offer: OFFER });
+    expect(nativeCalls).toEqual([]);
+    expect(resolveCalls).toEqual([{
+      tabId: 7,
+      url: "https://confirm.acme.com/thanks",
+      opts: {
+        fresh: true,
+        tabURL: "https://confirm.acme.com/thanks",
+        candidates: ["https://careers.acme.com/jobs/42"],
+      },
+    }]);
+    expect(saves).toBe(1);
+    expect((await broker.pending(7))?.key).toBe("gh:acme:1");
+
+    // mark() still goes through native() directly.
+    expect(await broker.mark(7)).toEqual({ ok: true, offer: OFFER });
+    expect(nativeCalls).toEqual([{ op: "jobMark", key: "gh:acme:1" }]);
+  });
+
+  test("preserves offer across multi-step URL when resolveJob resolves via tab context instead of clearing on single-URL miss", async () => {
+    const broker = createBroker({
+      native: async () => ({ found: false }),
+      resolveJob: async (_tabId, url) => (url.includes("/apply/review") ? job : { found: false }),
+    });
+
+    expect(await broker.signal(7, "https://careers.acme.com/apply/review", { fresh: false })).toEqual({ offer: OFFER });
+    expect((await broker.pending(7))?.key).toBe("gh:acme:1");
+  });
+});
+

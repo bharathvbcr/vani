@@ -1283,6 +1283,41 @@ describe("multi-office location bounds (PR #384)", () => {
     const hydRes = scrapePageJobs(docHydrated, "job-boards.greenhouse.io", undefined, "https://job-boards.greenhouse.io/acme");
     expect(hydRes.boardTotal).toBe(120);
     expect(hydRes.jobs.map(j => j.title)).toContain("Stale SSR Role");
+
+    // Client-side pagination or filter query changes drop stale Remix jobs and boardTotal, falling back to live DOM rows.
+    for (const query of ["?page=2", "?departments[]=123", "?keyword=go"]) {
+      const filteredRes = scrapePageJobs(
+        docHydrated,
+        "job-boards.greenhouse.io",
+        undefined,
+        `https://job-boards.greenhouse.io/acme${query}`,
+        "https://job-boards.greenhouse.io/acme",
+      );
+      expect(filteredRes.boardTotal).toBeUndefined();
+      expect(filteredRes.jobs.map(j => j.title)).toEqual(["Filtered Live Role"]);
+    }
+
+    // Direct server-loaded paginated URL (href === loadedHref) keeps Remix jobs and boardTotal.
+    const directPagedRes = scrapePageJobs(
+      docHydrated,
+      "job-boards.greenhouse.io",
+      undefined,
+      "https://job-boards.greenhouse.io/acme?page=2",
+      "https://job-boards.greenhouse.io/acme?page=2",
+    );
+    expect(directPagedRes.boardTotal).toBe(120);
+    expect(directPagedRes.jobs.map(j => j.title)).toContain("Stale SSR Role");
+
+    // Tracking-only query changes still allow Remix state and boardTotal.
+    const trackedRes = scrapePageJobs(
+      docHydrated,
+      "job-boards.greenhouse.io",
+      undefined,
+      "https://job-boards.greenhouse.io/acme?utm_source=linkedin&gh_src=abc#jobs",
+      "https://job-boards.greenhouse.io/acme",
+    );
+    expect(trackedRes.boardTotal).toBe(120);
+    expect(trackedRes.jobs.map(j => j.title)).toContain("Stale SSR Role");
   });
 
   test("single-posting readers resolve URL against base rather than globalThis.location.href", () => {

@@ -23,6 +23,39 @@ export function routeChanged(href: string, loadedHref: string | undefined): bool
   return (pageKey(href) ?? href) !== (pageKey(loadedHref) ?? loadedHref);
 }
 
+const TRACKING_QUERY_PARAM = /^(utm_.*|gclid|fbclid|msclkid|ref|refid|trk|trackingid|gh_src|source)$/i;
+
+function normalizedQuery(raw: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+  const pairs: string[] = [];
+  for (const [k, v] of u.searchParams.entries()) {
+    if (TRACKING_QUERY_PARAM.test(k)) continue;
+    pairs.push(`${encodeURIComponent(k)}=${encodeURIComponent(v)}`);
+  }
+  pairs.sort();
+  return pairs.join("&");
+}
+
+/**
+ * Whether non-tracking query parameters changed since the document loaded.
+ * Fragments, parameter order, and tracking parameters are ignored; repeated keys
+ * (e.g. `departments[]`) preserve multiplicity. Malformed or non-http(s) URLs fall
+ * back to string equality without throwing.
+ */
+export function queryChanged(href: string, loadedHref: string | undefined): boolean {
+  if (!loadedHref || href === loadedHref) return false;
+  const current = normalizedQuery(href);
+  const loaded = normalizedQuery(loadedHref);
+  if (current === null || loaded === null) return href !== loadedHref;
+  return current !== loaded;
+}
+
 /**
  * Extract a JSON object assigned after `marker` (e.g. `window.__appData = {...}` or
  * `window.__remixContext = {...}`) in one bounded linear pass, ignoring braces inside strings.
@@ -73,8 +106,9 @@ export function extractAssignedJson(raw: string, marker: string): Record<string,
 
 /**
  * Whether SSR embedded state (`__remixContext`, `__appData`) is safe to read for `doc`.
- * Returns false once the SPA has navigated away from its initial load route or when
- * hydrated DOM matching `hydratedSelector` is already rendered on screen.
+ * Returns false once the SPA has navigated away from its initial load route, changed
+ * non-tracking query parameters (such as pagination or filters), or when hydrated DOM
+ * matching `hydratedSelector` is already rendered on screen.
  */
 export function canUseEmbeddedState(
   doc: Pick<Document, "querySelector">,
@@ -82,7 +116,9 @@ export function canUseEmbeddedState(
   hydratedSelector?: string,
 ): boolean {
   if (hydratedSelector && doc.querySelector(hydratedSelector)) return false;
-  if (routeChanged(ctx.href ?? "", ctx.loadedHref)) return false;
+  const href = ctx.href ?? "";
+  if (routeChanged(href, ctx.loadedHref)) return false;
+  if (queryChanged(href, ctx.loadedHref)) return false;
   return true;
 }
 
