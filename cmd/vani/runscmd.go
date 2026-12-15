@@ -96,6 +96,9 @@ type runRef struct {
 	Rec    runRecord
 }
 
+// errNoRunRecorded is findRun's answer when last.json does not exist.
+var errNoRunRecorded = errors.New("no run has been recorded yet")
+
 // findRun resolves id to a record. "" is the latest run, last.json. A named
 // run is the history's file for it, or last.json when that is the run (a run
 // whose history write failed, or one still going). A file that exists but
@@ -107,7 +110,7 @@ func (e *env) findRun(id string) (runRef, error) {
 		case err != nil:
 			return runRef{}, fmt.Errorf("the latest run's record: %w", err)
 		case r == nil:
-			return runRef{}, errors.New("no run has been recorded yet")
+			return runRef{}, errNoRunRecorded
 		}
 		return runRef{ID: runID(*r), Source: "last", Path: runRecordPath(e.stateDir), Rec: *r}, nil
 	}

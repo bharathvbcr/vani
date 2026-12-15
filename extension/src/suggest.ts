@@ -62,12 +62,16 @@ export function suggest(field: FieldInfo, bank: Bank, host: string, limit = MAX_
   return out;
 }
 
-/** What the user has in a free-text field right now, whitespace folded. */
-export function currentText(ref: FieldRef): string {
+/** What the user has in a free-text field right now, exactly as typed: what a replace confirmation is bound to. */
+export function rawText(ref: FieldRef): string {
   const el = ref.els[0];
   if (!el) return "";
-  const v = ref.widget === "contenteditable" ? el.textContent ?? "" : (el as HTMLInputElement).value ?? "";
-  return v.replace(/\s+/g, " ").trim();
+  return ref.widget === "contenteditable" ? el.textContent ?? "" : (el as HTMLInputElement).value ?? "";
+}
+
+/** What the user has in a free-text field right now, whitespace folded (for previews and emptiness). */
+export function currentText(ref: FieldRef): string {
+  return rawText(ref).replace(/\s+/g, " ").trim();
 }
 
 /**

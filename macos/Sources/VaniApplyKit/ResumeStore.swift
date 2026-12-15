@@ -121,7 +121,9 @@ public final class ResumeStore: @unchecked Sendable {
             let entry = Entry(file: file, name: name, bytes: data.count, sha256: sha, pickedAt: isoNow())
             index.entries[key] = entry
             try writeIndex(index)
-            if let old, old.file != file { removeIfUnused(old.file, index) }
+            // Committed, so this put has succeeded; an old file that cannot be removed stays unreferenced
+            // (delete() is the path that reports a removal failure).
+            if let old, old.file != file { try? removeIfUnused(old.file, index) }
             return entry
         }
     }
@@ -269,14 +271,16 @@ public final class ResumeStore: @unchecked Sendable {
         }
     }
 
-    /// Unbind key. True when something was bound.
+    /// Unbind key. True when something was bound. The file goes first: one that cannot be removed
+    /// throws and keeps the entry, so the resume is never left on disk unreferenced, and a second
+    /// delete retries it (CoverStore.delete does the same).
     @discardableResult
     public func delete(key: String) throws -> Bool {
         try withLock(exclusive: true) {
             var index = try readIndex()
             guard let old = index.entries.removeValue(forKey: key) else { return false }
+            try removeIfUnused(old.file, index)
             try writeIndex(index)
-            removeIfUnused(old.file, index)
             return true
         }
     }
@@ -309,9 +313,19 @@ public final class ResumeStore: @unchecked Sendable {
         do { try atomicWrite(data, to: url, what: what) } catch { throw Failure("io", String(describing: error)) }
     }
 
-    private func removeIfUnused(_ file: String, _ index: Index) {
+    /// Remove `file` unless `index` still references it. Already gone counts as removed; a file
+    /// still there after a failed removal throws.
+    private func removeIfUnused(_ file: String, _ index: Index) throws {
         guard Self.isStoredFileName(file), !index.entries.values.contains(where: { $0.file == file }) else { return }
-        try? FileManager.default.removeItem(at: directory.appendingPathComponent(file))
+        let url = directory.appendingPathComponent(file)
+        let fm = FileManager.default
+        do {
+            try fm.removeItem(at: url)
+        } catch {
+            guard (try? fm.attributesOfItem(atPath: url.path)) == nil else {
+                throw Failure("io", "a stored resume file could not be deleted: \(error.localizedDescription)")
+            }
+        }
     }
 
     private func withLock<T>(exclusive: Bool, _ body: () throws -> T) throws -> T {

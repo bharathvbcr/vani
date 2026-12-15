@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "portal": "greenhouse",
+  "fixture": "greenhouse-anthropic-2026-10.html",
+  "host": "job-boards.greenhouse.io",
+  "fields": [
+    { "match_name": "first_name", "match_label": "First Name", "category": "personal", "expected": ["Alex"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "last_name", "match_label": "Last Name", "category": "personal", "expected": ["Sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "email", "match_label": "Email", "category": "personal", "expected": ["alex.sample@example.invalid"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "country", "match_label": "Country", "category": "personal", "expected": ["United States"], "abstain": false, "personal": true, "held_out": true, "expected_stage": "rework" },
+    { "match_name": "phone", "match_label": "Phone", "category": "personal", "expected": ["+1 555-0199"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "resume", "match_label": "Resume/CV", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "match_name": "question_13562039008", "match_label": "(Optional) Personal Preferences", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "match_name": "question_13562040008", "match_label": "Website", "category": "personal", "expected": ["https://example.invalid"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "question_13562042008", "match_label": "When is the earliest you would want to start working with us?", "category": "standard", "expected": ["Two weeks"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "question_13562043008", "match_label": "Do you have any deadlines or timeline considerations we should be aware of?", "category": "standard", "expected": ["None"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "question_13562045008", "match_label": "Why Anthropic?", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "match_name": "question_13562048008", "match_label": "Additional Information", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "match_name": "question_13562049008", "match_label": "LinkedIn Profile", "category": "personal", "expected": ["https://www.linkedin.com/in/alex-sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "question_13562051008", "match_label": "What is the address from which you plan on working? If you would need to relocate, please type \"relocating\".", "category": "personal", "expected": ["Sampleville, CA"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "gender", "match_label": "Gender", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "match_name": "hispanic_ethnicity", "match_label": "Are you Hispanic/Latino?", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "match_name": "veteran_status", "match_label": "Veteran Status", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" }
+  ]
+}

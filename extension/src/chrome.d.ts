@@ -2,6 +2,8 @@
 // instead of adding @types/chrome as a dependency.
 /** Replaced by build.ts (Bun.build define) with YYYYMMDD-<sha7>, or "". Absent when unbundled (tests): read it only through typeof. */
 declare const VANI_BUILD_ID: string;
+/** Replaced by build.ts (Bun.build define): true only in the --store (Chrome Web Store, autofill-only) build. Absent when unbundled, so read it as `(typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)`, written inline at each use: Bun folds that to a constant and drops the dead branch only within one module (an imported const is not folded). */
+declare const VANI_STORE_BUILD: boolean;
 
 declare namespace chrome {
   namespace runtime {

@@ -215,11 +215,11 @@ Keep the folder name: the id (and so every stored vector) is keyed to it, not to
   `target_summary` under 1,024 collapsed-whitespace bytes with no names, contact details,
   employers, schools, or work-authorization terms. While `target_summary` is set and
   `<state dir>/tracks/identifying-words.txt` (or `tracks_dir` when set) is missing, empty, or
-  matches the summary, `vani run-once` (`--list-only` included), `vani daemon`, `vani digest`,
+  matches the summary, `vani run-once` (a `--list-only` run makes no model call and is not refused), `vani daemon`, `vani digest`,
   a real `retriage` or `rescore` (not their `--dry-run`), and every command that builds a model
   prompt from the config (`reasons draft`, `draft`, `suggest` and others) refuse (`vani teacher` /
-  `vani kbmatch run` take `--allow-missing-identifying-words`). `config check` does not test it;
-  `vani status` does, and names the file it expects.
+  `vani kbmatch run` take `--allow-missing-identifying-words`). `config check` and
+  `vani status` test it, and name the file they expect (`vani config target-summary --set-words` adds terms from stdin; `--replace` overwrites the list).
   `motivation_notes` (`vani config motivation --set`) refuses `@`/handles, `linkedin`, `github`, and
   visa/citizenship wording. Drop floors: `min_openrouter_prob` is `0` or `>= 0.9`; `min_lappi_score`
   is `0` or `>= 0.8`. See

@@ -4,13 +4,19 @@ import UniformTypeIdentifiers
 import VaniApplyKit
 
 struct SettingsView: View {
+    /// The policy generated from docs/privacy-data-flows.json (extension/test/privacy-drift.test.ts keeps them in step).
+    static let privacyPolicyURL = URL(string: "https://github.com/bharathvbcr/vani/blob/main/PRIVACY.md")!
     @Environment(AppModel.self) private var model
     @Environment(JobsModel.self) private var jobs
     @State private var newHost = ""
     @State private var importing = false
     @State private var pendingImport: AppModel.PendingImport?
+    @State private var includeContactsOnExport = false
+    @State private var confirmClearBank = false
     @State private var draftConfig = ""
     @State private var draftState = ""
+    @State private var draftConfigBookmark: Data?
+    @State private var draftStateBookmark: Data?
     @State private var draftAccount = ""
     @State private var draftHalfLife = JobsClient.defaultHalfLifeDays
     @State private var accounts: [String] = []
@@ -19,12 +25,15 @@ struct SettingsView: View {
     @State private var savedNotes: MotivationNotes?
     @State private var notesProblem: UserFacingError?
     @State private var notesBusy = false
+    @State private var savingBundle = false
     @Environment(ExclusionsEditor.self) private var exclusions
     @Environment(FeedbackCoordinator.self) private var feedback: FeedbackCoordinator?
 
     private var editedDraftSettings: DraftSettings {
         DraftSettings(vaniConfig: draftConfig, vaniStateDir: draftState, anthropicAccount: draftAccount,
-                      jobsHalfLifeDays: draftHalfLife == JobsClient.defaultHalfLifeDays ? nil : draftHalfLife)
+                      jobsHalfLifeDays: draftHalfLife == JobsClient.defaultHalfLifeDays ? nil : draftHalfLife,
+                      vaniConfigBookmark: draftConfig.isEmpty ? nil : draftConfigBookmark,
+                      vaniStateDirBookmark: draftState.isEmpty ? nil : draftStateBookmark)
     }
 
     /// The listed accounts, plus a saved one the registry no longer lists, so
@@ -69,8 +78,8 @@ struct SettingsView: View {
             }
 
             Section("Vani (Jobs and Claude drafting)") {
-                PathRow(label: "Vani config", path: $draftConfig, directory: false)
-                PathRow(label: "Vani state folder", path: $draftState, directory: true)
+                PathRow(label: "Vani config", path: $draftConfig, bookmark: $draftConfigBookmark, directory: false)
+                PathRow(label: "Vani state folder", path: $draftState, bookmark: $draftStateBookmark, directory: true)
                 Picker("Anthropic account", selection: $draftAccount) {
                     Text(accounts.first.map { "Default (\($0))" } ?? "Default").tag("")
                     ForEach(accountChoices, id: \.self) { Text($0).tag($0) }
@@ -109,6 +118,12 @@ struct SettingsView: View {
                 }
                 Text("Jobs lists the roles in that state folder's ledger and keeps your saved, applied and hidden marks and notes beside it (marks/); it spends nothing. Drafts run Vani's `vani draft` with the model and daily spending cap in that config (llm.model, decide.daily_usd.llm), shared with the daily listings run. Empty means Vani's default in ~/Library/Application Support/Vani. When that config's llm.provider is anthropic, Vani starts through anthropic-account, which reads the chosen account's key (and its workspace id, if listed) from your login Keychain and ~/.anthropic-accounts; this app never sees the key. Default is the first account listed.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Guided setup") {
+                Text("Boards, your target summary and the identifying terms it is checked against, and a zero-spend test fetch.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Open guided setup") { model.openOnboardingWizard() }
             }
 
             ModelSettingsSection(client: model.draftSettings.modelSwitchClient(vaniBinary: model.vaniBinary))
@@ -209,12 +224,18 @@ struct SettingsView: View {
             Section("Bank") {
                 LabeledContent("Answers", value: "\(model.answers.count) · \(model.bankBytes / 1000) KB")
                 LabeledContent("Revision", value: "\(model.snapshot.rev)")
+                Toggle("Include contact details in JSON export (from Jarvis)", isOn: $includeContactsOnExport)
                 HStack {
                     Button("Export…", action: export)
+                    Button("Export All Data…", action: exportAllData)
                     Button("Import…") { importing = true }.disabled(model.storeError != nil)
                     if let dir = model.store?.directory {
                         Button("Show Store in Finder") { NSWorkspace.shared.activateFileViewerSelecting([dir]) }
                     }
+                }
+                HStack {
+                    Button("Clear Bank…", role: .destructive) { confirmClearBank = true }
+                        .disabled(model.storeError != nil || model.answers.isEmpty)
                 }
                 if model.hasPreImportBackup {
                     HStack {
@@ -230,6 +251,35 @@ struct SettingsView: View {
                 }
                 Text("Import replaces every answer with the file's, after the same checks capture applies (secret-looking answers are dropped). The bank is a private file in Vani Apply's App Group folder on this Mac; nothing is sent anywhere.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Support & Diagnostics") {
+                HStack {
+                    Button("Support Guide") { NSWorkspace.shared.open(SupportLinks.supportGuide) }
+                    Button("Report a Bug…") { NSWorkspace.shared.open(SupportLinks.reportBug) }
+                    Button("Security Policy") { NSWorkspace.shared.open(SupportLinks.securityPolicy) }
+                    Spacer()
+                    Button(savingBundle ? "Saving…" : "Save Diagnostic Bundle…") {
+                        saveDiagnosticBundle(
+                            model: model,
+                            onStart: { savingBundle = true },
+                            onFinish: { savingBundle = false }
+                        )
+                    }
+                    .disabled(savingBundle)
+                }
+                Text("Save Diagnostic Bundle runs `vani support bundle` locally with zero network or model calls. Secrets, home paths, and identifying words are redacted, and if the identifying-words list is missing or has no terms, all free text is withheld. Job-site host and company names are included; answer banks, resumes, cover letters, vault secrets, private notes, and sponsorship readings are excluded.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Privacy & Legal") {
+                LabeledContent("Privacy Policy") {
+                    Link("PRIVACY.md on GitHub", destination: Self.privacyPolicyURL)
+                }
+                LabeledContent("Disclosure version", value: "2026-12-14.1")
+                Text("Saved answers (bank.json), diagnostic fill reports (fill-reports.jsonl) and the activity log (activity.jsonl) stay in this Mac's App Group folder (mode 0600, protected at rest by FileVault). Network traffic comes from the job-listing fetches you configure, from a listing crawl you start in the browser extension, and from AI features you invoke (drafting with your configured LLM provider, OpenRouter decision triage, and Claude Code, Antigravity or Manvi form review). Fill does not submit a form; a page is submitted only when you turn on \u{201C}Allow submit on this page\u{201D} and press Submit this page.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .formStyle(.grouped)
@@ -256,6 +306,17 @@ struct SettingsView: View {
         } message: { pending in
             Text(importConfirmationMessage(pending))
         }
+        .confirmationDialog(
+            "Clear all \(model.answers.count) saved answer\(model.answers.count == 1 ? "" : "s")?",
+            isPresented: $confirmClearBank
+        ) {
+            Button("Clear Bank", role: .destructive) {
+                Task { await model.clearBank() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This deletes every saved answer from bank.json and bank.sqlite in Vani Apply's App Group folder. Settings are kept.")
+        }
         .navigationTitle("Settings")
         .onAppear {
             model.refreshDraftSettings()
@@ -263,6 +324,8 @@ struct SettingsView: View {
             let s = model.draftSettings
             draftConfig = s.vaniConfig
             draftState = s.vaniStateDir
+            draftConfigBookmark = s.vaniConfigBookmark
+            draftStateBookmark = s.vaniStateDirBookmark
             draftAccount = s.anthropicAccount
             draftHalfLife = s.jobsHalfLifeDays ?? JobsClient.defaultHalfLifeDays
         }
@@ -278,6 +341,7 @@ struct SettingsView: View {
     private struct PathRow: View {
         let label: String
         @Binding var path: String
+        @Binding var bookmark: Data?
         let directory: Bool
 
         var body: some View {
@@ -287,13 +351,19 @@ struct SettingsView: View {
                         .labelsHidden()
                         .font(.body.monospaced())
                         .accessibilityLabel(label)
+                        .onChange(of: path) { _, newValue in
+                            if newValue.isEmpty { bookmark = nil }
+                        }
                     Button("Choose…") {
                         let panel = NSOpenPanel()
                         panel.canChooseFiles = !directory
                         panel.canChooseDirectories = directory
                         panel.allowsMultipleSelection = false
                         if !directory { panel.allowedContentTypes = [.json] }
-                        if panel.runModal() == .OK, let url = panel.url { path = url.path }
+                        if panel.runModal() == .OK, let url = panel.url {
+                            path = url.path
+                            bookmark = try? SecurityScopedBookmarks.create(for: url)
+                        }
                     }
                 }
             }
@@ -453,19 +523,32 @@ struct SettingsView: View {
     }
 
     private func export() {
-        guard let data = model.exportData() else { return }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = "vani-answers.json"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try data.write(to: url, options: .atomic) } catch {
-            let mapped = UserFacingErrorMapper.map(error)
-            model.presentActionError(UserFacingError(
-                message: "Export failed: \(mapped.message)",
-                technicalDetail: mapped.technicalDetail,
-                canRetry: mapped.canRetry,
-                recoveryHint: mapped.recoveryHint
-            ))
+        let includeContacts = includeContactsOnExport
+        Task {
+            guard let outcome = await model.exportData(includeContacts: includeContacts) else { return }
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.json]
+            panel.nameFieldStringValue = "vani-answers.json"
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            do {
+                try outcome.data.write(to: url, options: .atomic)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+                if let warning = outcome.warning {
+                    model.notice = "Exported \(url.lastPathComponent). \(warning)"
+                } else {
+                    model.notice = "Exported \(url.lastPathComponent)."
+                }
+            } catch {
+                model.actionError = "Export failed: \(error)"
+            }
         }
+    }
+
+    private func exportAllData() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.gzip]
+        panel.nameFieldStringValue = "vani-backup.tar.gz"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await model.exportAllData(to: url) }
     }
 }

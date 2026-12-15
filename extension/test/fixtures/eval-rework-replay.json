@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "note": "Recorded deterministic Asker JSON replies per ATS portal for Linux PR CI replay of internal/autofill.Run.",
+  "portals": {
+    "ashby": {
+      "fields": [
+        { "id": "a0", "action": "keep", "reason": "First name already filled from bank" },
+        { "id": "a1", "action": "keep", "reason": "Last name already filled from bank" },
+        { "id": "a2", "action": "keep", "reason": "Email already filled from bank" },
+        { "id": "a3", "action": "keep", "reason": "Phone already filled from bank" },
+        { "id": "a4", "action": "set", "from": ["country"], "basis": "bank", "confidence": "high", "reason": "Fill country from withheld saved answer" },
+        { "id": "a5", "action": "keep", "reason": "LinkedIn already filled from bank" },
+        { "id": "a6", "action": "set", "from": ["visa sponsorship"], "basis": "bank", "confidence": "high", "reason": "Fill visa sponsorship from withheld saved answer" }
+      ]
+    },
+    "greenhouse": {
+      "fields": [
+        { "id": "a0", "action": "keep", "reason": "First name already filled from bank" },
+        { "id": "a1", "action": "keep", "reason": "Last name already filled from bank" },
+        { "id": "a2", "action": "keep", "reason": "Email already filled from bank" },
+        { "id": "a3", "action": "set", "from": ["country"], "basis": "bank", "confidence": "high", "reason": "Fill country from withheld saved answer" },
+        { "id": "a4", "action": "keep", "reason": "Phone already filled from bank" }
+      ]
+    },
+    "icims": {
+      "fields": [
+        { "id": "a0", "action": "keep", "reason": "First name already filled" },
+        { "id": "a1", "action": "keep", "reason": "Last name already filled" },
+        { "id": "a2", "action": "keep", "reason": "Email already filled" },
+        { "id": "a3", "action": "keep", "reason": "Phone already filled" },
+        { "id": "a4", "action": "keep", "reason": "City already filled" },
+        { "id": "a5", "action": "keep", "reason": "LinkedIn already filled" },
+        { "id": "a6", "action": "keep", "reason": "Sponsorship already filled" },
+        { "id": "a7", "action": "keep", "reason": "Relocation already filled" }
+      ]
+    },
+    "lever": {
+      "fields": [
+        { "id": "a0", "action": "keep", "reason": "First name already filled" },
+        { "id": "a1", "action": "keep", "reason": "Last name already filled" },
+        { "id": "a2", "action": "keep", "reason": "Email already filled" },
+        { "id": "a3", "action": "keep", "reason": "Phone already filled" },
+        { "id": "a4", "action": "keep", "reason": "Location already filled" },
+        { "id": "a5", "action": "keep", "reason": "LinkedIn already filled" },
+        { "id": "a6", "action": "keep", "reason": "GitHub already filled" },
+        { "id": "a7", "action": "keep", "reason": "Portfolio already filled" },
+        { "id": "a8", "action": "keep", "reason": "Sponsorship already filled" },
+        { "id": "a9", "action": "keep", "reason": "Relocation already filled" }
+      ]
+    },
+    "successfactors": {
+      "fields": [
+        { "id": "a0", "action": "keep", "reason": "First name already filled" },
+        { "id": "a1", "action": "keep", "reason": "Last name already filled" },
+        { "id": "a2", "action": "keep", "reason": "Email already filled" },
+        { "id": "a3", "action": "keep", "reason": "Phone already filled" },
+        { "id": "a4", "action": "keep", "reason": "Country already filled" },
+        { "id": "a5", "action": "keep", "reason": "LinkedIn already filled" },
+        { "id": "a6", "action": "keep", "reason": "Sponsorship already filled" },
+        { "id": "a7", "action": "keep", "reason": "Relocation already filled" }
+      ]
+    },
+    "workday": {
+      "fields": [
+        { "id": "a0", "action": "keep", "reason": "First name already filled" },
+        { "id": "a1", "action": "keep", "reason": "Last name already filled" },
+        { "id": "a2", "action": "keep", "reason": "Email already filled" },
+        { "id": "a3", "action": "keep", "reason": "Phone already filled" },
+        { "id": "a4", "action": "keep", "reason": "City already filled" },
+        { "id": "a5", "action": "keep", "reason": "Country already filled" },
+        { "id": "a6", "action": "keep", "reason": "LinkedIn already filled" },
+        { "id": "a7", "action": "keep", "reason": "Primary programming language already filled" },
+        { "id": "a8", "action": "keep", "reason": "Academic credential already filled" },
+        { "id": "a9", "action": "set", "text": "Two weeks", "from": ["earliest start date"], "basis": "bank", "confidence": "high", "reason": "Matches saved earliest start date" },
+        { "id": "a10", "action": "set", "from": ["work authorization"], "basis": "bank", "confidence": "high", "reason": "Fill work authorization from withheld saved answer" },
+        { "id": "a11", "action": "keep", "reason": "Sponsorship already filled" },
+        { "id": "a12", "action": "keep", "reason": "Relocation already filled" }
+      ]
+    }
+  }
+}
