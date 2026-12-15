@@ -4,8 +4,9 @@ import type { VaultStatus } from "./store";
 
 export interface VaultView {
   card: boolean;
-  badge: "Not encrypted" | "Locked" | "Unlocked";
+  badge: "Not encrypted" | "Locked" | "Unlocked" | "Reset needed";
   legacyBanner: boolean;
+  orphanedBanner: boolean;
   passphraseRow: boolean;
   enable: boolean;
   unlock: boolean;
@@ -23,12 +24,27 @@ export function vaultView(v: VaultStatus): VaultView {
   const badge = !v.encrypted ? "Not encrypted" : v.locked ? "Locked" : "Unlocked";
   if (v.mode !== "browser") {
     const unlock = v.migrationPending && v.locked;
-    return { card: v.migrationPending, badge, legacyBanner: false, passphraseRow: unlock, enable: false, unlock, lock: false, disable: false, reset: false };
+    return { card: v.migrationPending, badge, legacyBanner: false, orphanedBanner: false, passphraseRow: unlock, enable: false, unlock, lock: false, disable: false, reset: false };
+  }
+  if (v.orphanedPref) {
+    return {
+      card: true,
+      badge: "Reset needed",
+      legacyBanner: false,
+      orphanedBanner: true,
+      passphraseRow: false,
+      enable: false,
+      unlock: false,
+      lock: false,
+      disable: false,
+      reset: true,
+    };
   }
   return {
     card: true,
     badge,
     legacyBanner: v.legacyPlaintext && !v.encrypted && !v.osDiskAcknowledged,
+    orphanedBanner: false,
     // Enable, Unlock and Disable each read the passphrase, and Disable is offered unlocked too.
     passphraseRow: true,
     enable: !v.encrypted,

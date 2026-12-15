@@ -104,11 +104,23 @@ export function createResumeOffer(d: OfferDeps) {
   let shown = 0;
   const ask = (text: string, actions: OfferAction[], label?: string): void => { shown++; d.ui.ask(text, actions, label); };
 
-  function normalizeAttach(res: AttachResult): { outcomes: FillOutcome[]; transportError: boolean } {
-    if (Array.isArray(res)) return { outcomes: res, transportError: false };
+  type AttachFailureKind = "none" | "transport" | "timeout" | "busy" | "reply";
+
+  function normalizeAttach(res: AttachResult): { outcomes: FillOutcome[]; failureKind: AttachFailureKind } {
+    if (Array.isArray(res)) return { outcomes: res, failureKind: "none" };
     const outcomes = Array.isArray(res.outcomes) ? res.outcomes : [];
-    const transportError = (Array.isArray(res.transportFailed) && res.transportFailed.length > 0) || Boolean(res.error);
-    return { outcomes, transportError };
+    const hasTransport = Array.isArray(res.transportFailed) && res.transportFailed.length > 0;
+    const hasTimedOut = Array.isArray(res.timedOut) && res.timedOut.length > 0;
+    const hasBusy = Array.isArray(res.busy) && res.busy.length > 0;
+    const hasReplyFailed = Array.isArray(res.replyFailed) && res.replyFailed.length > 0;
+    const hasFailed = Array.isArray(res.failed) && res.failed.length > 0;
+    const hasError = Boolean(res.error);
+    let failureKind: AttachFailureKind = "none";
+    if (hasTransport) failureKind = "transport";
+    else if (hasTimedOut) failureKind = "timeout";
+    else if (hasBusy) failureKind = "busy";
+    else if (hasReplyFailed || hasFailed || hasError) failureKind = "reply";
+    return { outcomes, failureKind };
   }
 
   async function runAttach(
@@ -134,16 +146,21 @@ export function createResumeOffer(d: OfferDeps) {
       raw = { outcomes: [], transportFailed: [-1] };
     }
     ready = r;
-    const { outcomes: out, transportError } = normalizeAttach(raw);
+    const { outcomes: out, failureKind } = normalizeAttach(raw);
     const filled = out.find(o => o.filled);
     if (filled) {
       pendingRetry = null;
       ask(`Attached ${r.name} (yellow).${kept} Open it and check it before you submit.${saved}`, ["view", "dismiss"]);
       return;
     }
-    if (transportError) {
+    if (failureKind !== "none") {
       pendingRetry = { r, startKey, kept, saved };
-      ask(`${r.name} was not attached: the form frame did not respond.${kept}${saved}`, ["retry", "view", "choose", "dismiss"]);
+      const reason = failureKind === "timeout"
+        ? "the form frame timed out"
+        : failureKind === "busy"
+          ? "the form frame is busy with another fill"
+          : "the form frame did not respond";
+      ask(`${r.name} was not attached: ${reason}.${kept}${saved}`, ["retry", "view", "choose", "dismiss"]);
       return;
     }
     pendingRetry = null;

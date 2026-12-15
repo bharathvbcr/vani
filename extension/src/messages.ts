@@ -122,7 +122,7 @@ export type ExtensionToBackground =
   | { type: "editAnswer"; key: string; value: string[]; review?: boolean }
   | { type: "replaceBank"; json: string }
   | { type: "clearBank" }
-  | { type: "clearLocal" }
+  | { type: "clearLocal"; includeVault?: boolean }
   | { type: "resetHome" }
   | ContactsMessage
   /** Whether the one-time copy of bank basics into Jarvis has finished. */
@@ -175,6 +175,8 @@ export type ToContent =
   | { type: "noFields" }
   /** A Fill was pressed while this tab's fill is running: a frame that is filling says so in its panel; the others stay silent (`shown`). */
   | { type: "stillFilling" }
+  /** Read-only liveness probe for a fill lease: returns `{ active: boolean }` without toasting or mutating UI state. */
+  | { type: "fillProbe"; fillId?: string }
   /** The owner turned Submit this page on. Fill, Draft and scan do not send it. */
   | { type: "submitPage"; armed: true }
   /** Check whether the loaded post-redirect document shows visible confirmation text. */
@@ -257,7 +259,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   editAnswer: m => typeof m.key === "string" && Array.isArray(m.value) && (m.review === undefined || typeof m.review === "boolean"),
   replaceBank: m => typeof m.json === "string" && utf8Within(m.json, MAX_BANK_BYTES),
   clearBank: () => true,
-  clearLocal: () => true,
+  clearLocal: m => optBool(m.includeVault),
   resetHome: () => true,
   draft: m => typeof m.question === "string" && optAttempt(m.attempt),
   contacts: m => (m.op === "list")
@@ -525,6 +527,7 @@ export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>
   fill: m => optBool(m.overwrite) && optBool(m.typeahead) && optBool(m.reopen) && optAttemptId(m.fillId),
   noFields: () => true,
   stillFilling: () => true,
+  fillProbe: m => optAttemptId(m.fillId),
   submitPage: m => m.armed === true,
   checkConfirm: m => optAttemptId(m.attemptId) && optOrigin(m.expectedOrigin),
   capture: () => true,
@@ -584,6 +587,9 @@ export interface FillReply { outcomes: FillOutcome[]; exit?: FillExit; fields?: 
 export interface AttachResumeReply {
   outcomes?: FillOutcome[];
   transportFailed?: number[];
+  timedOut?: number[];
+  replyFailed?: number[];
+  busy?: number[];
   failed?: Array<{ frameId: number; error: string }>;
   error?: string;
 }

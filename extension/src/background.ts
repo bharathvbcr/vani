@@ -929,8 +929,8 @@ const inFlightFillProbes = new Map<string, Promise<void>>();
 
 /**
  * On-demand liveness probe against pending frames of a fill lease before refusing a new fill with FILL_BUSY
- * or expiring a stale lease. Settles frames that are gone, transport-failed, idle (`shown: false`), or
- * unresponsive past their lease expiry. Live frames (`shown: true`) renew their lease.
+ * or expiring a stale lease. Settles frames that are gone, transport-failed, idle (`active: false`), or
+ * unresponsive past their lease expiry. Live frames (`active: true`) renew their lease.
  */
 async function probeFillLease(tabId: number, lease: FillLeaseRecord): Promise<void> {
   const key = `${tabId}:${lease.fillId}`;
@@ -945,14 +945,14 @@ async function probeFillLease(tabId: number, lease: FillLeaseRecord): Promise<vo
       }
       const r = await fanOut(
         ids,
-        frameId => chrome.tabs.sendMessage(tabId, { type: "stillFilling" } satisfies ToContent, { frameId }),
-        (x: unknown): x is { shown: boolean } => ACCEPT.stillFilling(x),
+        frameId => chrome.tabs.sendMessage(tabId, { type: "fillProbe", fillId: lease.fillId } satisfies ToContent, { frameId }),
+        (x: unknown): x is { active: boolean } => ACCEPT.fillProbe(x),
         STILL_FILLING_MS,
       );
       const settleIds = [...r.gone, ...r.transportFailed];
       const renewIds: number[] = [];
       for (const a of r.answered) {
-        if (a.reply.shown === true) renewIds.push(a.frameId);
+        if (a.reply.active === true) renewIds.push(a.frameId);
         else settleIds.push(a.frameId);
       }
       const unresponsiveIds = [...r.timedOut, ...r.replyFailed, ...r.busy];
@@ -1050,8 +1050,9 @@ async function dispatchFill(tabId: number, fillId: string, msg: FillMessage, tim
       beforeAsk: ids => fillLeases.arm(tabId, fillId, ids),
       ...(reopenFrame === undefined ? {} : { forFrame: (id: number): ToContent => ({ ...fillMsg, reopen: id === reopenFrame }) }),
     });
-    // Settle terminal outcomes only; `r.busy` (FILL_BUSY) and `r.timedOut` stay leased until fillSettled, frameReady, navigation, or a failed probe.
-    await fillLeases.settleMany(tabId, [...r.gone, ...r.transportFailed, ...r.replyFailed], fillId);
+    // Settle terminal outcomes (including frames that answered with a valid FillReply);
+    // `r.busy` (FILL_BUSY) and `r.timedOut` stay leased until fillSettled, frameReady, navigation, or a liveness probe clears them.
+    await fillLeases.settleMany(tabId, [...r.answered.map(a => a.frameId), ...r.gone, ...r.transportFailed, ...r.replyFailed], fillId);
     void reportSilentFrames(tabId, r.failed, r.timedOut);
     await noticeNoFields(tabId, r);
     return r;
@@ -1372,7 +1373,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return { ok: true };
     }
     case "clearLocal": {
-      await clearLocal();
+      await clearLocal(msg.includeVault === true ? { includeVault: true } : undefined);
       await Promise.resolve(chrome.storage?.local?.remove("vaniContactsCopied")).catch(() => undefined);
       return { ok: true };
     }
@@ -1816,9 +1817,14 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         pdf: msg.pdf,
         pickedAt: msg.pickedAt.slice(0, 40),
       }, { registered: (tid, o) => frameRegistry.list(tid, o), tabId, origin });
-      const reply: AttachResumeReply = r.transportFailed.length > 0
-        ? { outcomes: mergeFill(r), transportFailed: r.transportFailed, failed: r.failed }
-        : { outcomes: mergeFill(r) };
+      const reply: AttachResumeReply = {
+        outcomes: mergeFill(r),
+        ...(r.transportFailed.length > 0 ? { transportFailed: r.transportFailed } : {}),
+        ...(r.timedOut.length > 0 ? { timedOut: r.timedOut } : {}),
+        ...(r.replyFailed.length > 0 ? { replyFailed: r.replyFailed } : {}),
+        ...(r.busy.length > 0 ? { busy: r.busy } : {}),
+        ...(r.failed.length > 0 ? { failed: r.failed } : {}),
+      };
       return reply;
     }
     default:

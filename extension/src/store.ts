@@ -86,6 +86,8 @@ export interface VaultStatus {
   locked: boolean;
   legacyPlaintext: boolean;
   osDiskAcknowledged: boolean;
+  /** True when vaniVaultPref is "encrypted" but no vaniBank exists (e.g. an earlier reset left an orphaned preference). */
+  orphanedPref?: boolean;
 }
 
 /** The slice of chrome.storage.local the store uses. */
@@ -780,16 +782,35 @@ export function createStore(opts: StoreOptions = {}) {
     },
 
     /**
-     * Remove vaniBank, vaniBankMerged, and vaniBankHome from browser local and session storage and reset cached state.
+     * Remove browser storage keys from local and session storage and reset cached state.
+     * When an encrypted browser vault (or encrypted vault preference) is active, requires `{ includeVault: true }`
+     * so a generic reset cannot accidentally wipe encryption. Clears the session vault key with fail-closed revocation.
      * A key that could not be removed from either area rejects (after the others were tried), so the caller can retry.
      */
-    async clearLocal(): Promise<void> {
+    async clearLocal(opts: { includeVault?: boolean } = {}): Promise<void> {
       return serializeWrite(async () => {
+        const existing = (await local.get(KEY))[KEY];
+        const pref = (await local.get(VAULT_PREF_KEY))[VAULT_PREF_KEY];
+        if ((isEncryptedBankEnvelope(existing) || pref === "encrypted") && opts.includeVault !== true) {
+          throw new Error("Browser vault encryption is active. Confirm resetting the encrypted vault to clear local storage, or use Clear bank to empty answers while keeping encryption.");
+        }
         const failed: string[] = [];
-        for (const k of [KEY, MERGED_KEY, HOME_KEY]) {
+        let sessionKeyCleared = true;
+        try {
+          await clearSessionVaultKey();
+        } catch (e) {
+          sessionKeyCleared = false;
+          failed.push(`${VAULT_SESSION_KEY} (${msgOf(e)})`);
+        }
+        const localKeys = [KEY, MERGED_KEY, HOME_KEY, HOME_RESET_KEY, VAULT_PREF_KEY];
+        if (sessionKeyCleared) localKeys.push(VAULT_REVOKED_KEY);
+        for (const k of localKeys) {
           await local.remove(k).catch(e => { failed.push(`${k} (browser storage: ${msgOf(e)})`); });
+        }
+        for (const k of [KEY, MERGED_KEY, HOME_KEY]) {
           await sessionClear(k).catch(e => { failed.push(`${k} (session storage: ${msgOf(e)})`); });
         }
+        if (sessionKeyCleared) keyRevoked = false;
         nativeUntil = 0;
         migrated = false;
         mergedHere = "";
@@ -833,6 +854,7 @@ export function createStore(opts: StoreOptions = {}) {
       const raw = (await local.get(KEY))[KEY];
       const pref = (await local.get(VAULT_PREF_KEY))[VAULT_PREF_KEY];
       const encrypted = isEncryptedBankEnvelope(raw) || pref === "encrypted";
+      const orphanedPref = raw === undefined && pref === "encrypted";
       const active = encrypted ? await loadSessionVaultKey() : null;
       const legacyPlaintext = raw !== undefined && !isEncryptedBankEnvelope(raw);
       return {
@@ -842,6 +864,7 @@ export function createStore(opts: StoreOptions = {}) {
         locked: encrypted && active === null,
         legacyPlaintext,
         osDiskAcknowledged: pref === "os-disk",
+        orphanedPref,
       };
     },
 

@@ -429,11 +429,17 @@ describe("store: forgot-passphrase reset that stopped halfway", () => {
     await expect(store.resetEncryptedVault()).rejects.toThrow(/storage remove failed/);
     expect(local.data.vaniBank).toBeUndefined(); // the ciphertext is gone...
     expect(local.data.vaniVaultPref).toBe("encrypted"); // ...and the preference still says encrypted
+    const orphaned = await store.vaultStatus();
+    expect(orphaned.encrypted).toBe(true);
+    expect(orphaned.locked).toBe(true);
+    expect(orphaned.orphanedPref).toBe(true);
 
     failPref = false;
     await store.resetEncryptedVault();
     expect(local.data.vaniVaultPref).toBeUndefined();
-    expect((await store.vaultStatus()).encrypted).toBe(false);
+    const after = await store.vaultStatus();
+    expect(after.encrypted).toBe(false);
+    expect(after.orphanedPref).toBe(false);
     await store.replaceBank(bankOf(answer("city", "Bergen")));
     expect((await store.loadBank()).answers.city?.value).toEqual(["Bergen"]);
   });

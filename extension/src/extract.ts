@@ -13,7 +13,7 @@ import {
   type DatePart, type PanelCtx, assignSections, composeDate, composePhone, datePartRole, isPhoneCode, isPhoneNumber, stripEntryMark,
 } from "./sections";
 import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
-import { CANDIDATE_SELECTOR, composedContains, isComboTrigger, isListboxValueButton, parentOf, sharedContainer } from "./domwidget";
+import { CANDIDATE_SELECTOR, comboWrapperOf, composedContains, isComboTrigger, isListboxValueButton, parentOf, sharedContainer } from "./domwidget";
 import { hasHardInactiveAncestor, hasHiddenOrDisabledAncestor, readsAsApplicationDoc, submitsForm, uploadRoot, uploadWidget } from "./wdupload";
 
 export type Widget = "native" | "combobox" | "aria-radio" | "aria-checkbox" | "contenteditable" | "split-date" | "split-phone";
@@ -523,13 +523,20 @@ function widgetLabel(el: HTMLElement): string {
     const t = withoutAnnouncement(ownText(labels[0]!));
     if (t && !(valueOnly && PLACEHOLDER_TEXT.test(t))) return t;
   }
+  const wrap = comboWrapperOf(el);
+  if (wrap) {
+    const wlb = wrap.getAttribute("aria-labelledby");
+    if (wlb) { const t = labelByIds(wlb, wrap, withoutAnnouncement); if (t) return t; }
+    const wal = withoutAnnouncement(wrap.getAttribute("aria-label") ?? "");
+    if (wal) return wal;
+  }
   if (valueOnly) {
     const q = containerQuestion(el);
     if (q && !PLACEHOLDER_TEXT.test(q)) return q;
     return idLabel(el);
   }
   const text = el.getAttribute("role") === "checkbox" || el.getAttribute("role") === "switch" || el.getAttribute("aria-pressed") !== null ? ownText(el) : "";
-  return text || labelOf(el);
+  return text || labelOf(el) || (wrap ? labelOf(wrap) : "");
 }
 
 const PRESSED = "button[aria-pressed], [role=button][aria-pressed]";
@@ -636,15 +643,18 @@ const stableId = (id: string): string => id.replace(WD_COUNTER_ID, "$1--$2");
 
 function base(el: HTMLElement, kind: FieldKind, label: string): FieldInfo {
   const i = el as HTMLInputElement;
+  const wrap = comboWrapperOf(el);
   const max = maxLengthOf(el); // the live limit, read where fill reads it (guards.maxLengthOf)
   return {
     kind,
     label,
-    name: i.name || stableId(el.id || ""),
+    name: i.name || stableId(el.id || "") || (wrap ? (wrap.getAttribute("name") ?? "") || stableId(wrap.id || "") : ""),
     autocomplete: (el.getAttribute("autocomplete") ?? "").toLowerCase(),
-    automationId: el.getAttribute("data-automation-id") ?? el.getAttribute("data-qa") ?? el.getAttribute("data-testid") ?? "",
+    automationId: el.getAttribute("data-automation-id") ?? el.getAttribute("data-qa") ?? el.getAttribute("data-testid")
+      ?? (wrap ? wrap.getAttribute("data-automation-id") ?? wrap.getAttribute("data-qa") ?? wrap.getAttribute("data-testid") : null)
+      ?? "",
     options: [],
-    required: i.required === true || el.getAttribute("aria-required") === "true",
+    required: i.required === true || el.getAttribute("aria-required") === "true" || wrap?.getAttribute("aria-required") === "true",
     value: [],
     drafted: el.getAttribute("data-vani-draft") === "1",
     ...draftTextOf(el),
@@ -712,12 +722,15 @@ function isCombo(el: HTMLElement): boolean {
 }
 
 export function ownedListbox(el: HTMLElement): HTMLElement | null {
-  const root = el.getRootNode() as DocumentFragment;
-  for (const a of ["aria-controls", "aria-owns"]) {
-    for (const id of (el.getAttribute(a) ?? "").split(/\s+/)) {
-      if (!id) continue;
-      const n = root.getElementById?.(id) ?? el.ownerDocument.getElementById(id);
-      if (n) return n as HTMLElement;
+  const wrap = comboWrapperOf(el);
+  for (const node of wrap ? [el, wrap] : [el]) {
+    const root = node.getRootNode() as DocumentFragment;
+    for (const a of ["aria-controls", "aria-owns"]) {
+      for (const id of (node.getAttribute(a) ?? "").split(/\s+/)) {
+        if (!id) continue;
+        const n = root.getElementById?.(id) ?? node.ownerDocument.getElementById(id);
+        if (n) return n as HTMLElement;
+      }
     }
   }
   return null;
@@ -752,7 +765,8 @@ function isWidgetButton(c: Element): boolean {
 function valueScope(el: HTMLElement): HTMLElement | null {
   const has = (n: HTMLElement) => n.querySelector(`${SINGLE}, ${MULTI}`) !== null;
   if (el.localName !== "input") return has(el) ? el : null;
-  const other = (c: Element) => c !== el && !isWidgetButton(c);
+  const wrap = comboWrapperOf(el);
+  const other = (c: Element) => c !== el && c !== wrap && !isWidgetButton(c);
   let n: HTMLElement | null = el;
   for (let d = 0; n && d < 4; d++, n = parentOf(n)) {
     if (Array.from(n.querySelectorAll("input:not([type=hidden]), select, textarea, button, [role=combobox]")).filter(other).length > 0) return null;
@@ -854,7 +868,42 @@ export function isEditableDialogInput(el: HTMLElement): boolean {
 /** A combobox or listbox control inside a split field (never a native <select> or an editable dialog input). */
 export function isComboPart(el: HTMLElement): boolean {
   if (el.localName === "select" || isEditableDialogInput(el)) return false;
-  return isCombo(el) || el.getAttribute("role") === "listbox";
+  return isCombo(el) || el.getAttribute("role") === "listbox" || comboWrapperOf(el) !== null;
+}
+
+/**
+ * A promoted combobox input (unwrappedComboInput) is still the wrapper's field: the label and the bank signature
+ * (normalize.signature reads automationId, else name) stay what a scan of the wrapper gave before promotion, so answers
+ * saved against it are still found. Only where the wrapper has none does the input's own label or identity stand.
+ */
+function keepWrapperIdentity(info: FieldInfo, wrap: FieldInfo): void {
+  if (wrap.label) info.label = wrap.label;
+  if (wrap.automationId || wrap.name) {
+    info.name = wrap.name;
+    info.automationId = wrap.automationId;
+  }
+  if (wrap.required) info.required = true;
+}
+
+/**
+ * The single visible, enabled, non-readonly editable `<input>` inside a non-input `role="combobox"`
+ * container, or null when the container should remain the trigger (button-style, multi-input, etc.).
+ */
+function unwrappedComboInput(el: HTMLElement, visible: (e: HTMLElement) => boolean): HTMLElement | null {
+  if (el.localName === "input" || el.getAttribute("role") !== "combobox") return null;
+  let found: HTMLElement | null = null;
+  for (const cand of Array.from(el.querySelectorAll<HTMLElement>("input"))) {
+    const i = cand as HTMLInputElement;
+    if (NON_EDITABLE_INPUT_TYPES.has((i.type || "").toLowerCase())) continue;
+    if (i.disabled === true || cand.getAttribute("aria-disabled") === "true") continue;
+    if (i.readOnly === true || cand.getAttribute("aria-readonly") === "true") continue;
+    if (cand.getAttribute("aria-hidden") === "true" && cand.tabIndex < 0) continue;
+    if (isPromptInput(cand) || !visible(cand)) continue;
+    if (comboWrapperOf(cand) !== el) continue;
+    if (found) return null;
+    found = cand;
+  }
+  return found;
 }
 
 function comboManual(el: HTMLElement): string {
@@ -1003,13 +1052,17 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
       if (combo) {
         if (!visible(el)) continue;
         if (searchCombo(el)) continue;
+        const target = unwrappedComboInput(el, visible) ?? el;
+        if (target !== el && searchCombo(target)) continue;
         if (full()) continue;
+        claimed.add(el);
         el.querySelectorAll("input, textarea, [role=textbox]").forEach(n => claimed.add(n));
-        const info = base(el, "select", widgetLabel(el));
-        info.options = comboOptions(el);
-        info.value = readWidgetValue(el);
-        if (isMultiWidget(el)) info.multi = true;
-        out.push({ info, els: [el], widget: "combobox", manual: comboManual(el) });
+        const info = base(target, "select", widgetLabel(target));
+        if (target !== el) keepWrapperIdentity(info, base(el, "select", widgetLabel(el)));
+        info.options = comboOptions(target);
+        info.value = readWidgetValue(target);
+        if (isMultiWidget(target)) info.multi = true;
+        out.push({ info, els: [target], widget: "combobox", manual: comboManual(target) });
         continue;
       }
 
@@ -1505,7 +1558,7 @@ export function readRefValue(ref: FieldRef): string[] {
     case "split-date": return splitDateValue(els, ref.parts ?? []);
     case "split-phone": {
       const [ce, ne] = els as [HTMLElement, HTMLElement];
-      const code = isCombo(ce) && ce.localName !== "select" ? (readWidgetValue(ce)[0] ?? "") : partValue(ce);
+      const code = isComboPart(ce) ? (readWidgetValue(ce)[0] ?? "") : partValue(ce);
       const joined = composePhone(code, partValue(ne));
       return joined ? [joined] : [];
     }
