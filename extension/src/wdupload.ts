@@ -63,43 +63,134 @@ export function uploadChanged(root: Element, before: ReadonlySet<Element>, input
   return false;
 }
 
-// What Vani has sent to a widget on this page. A send the page did not visibly confirm (the item's markup is not read, only
-// inferred) must never be repeated by a later Fill or the offer's overwrite: that would upload the file twice. Keyed by the
-// page (origin and path) and the section, as entries.ts keys what Fill made; a record from another page is dropped.
-const sent = new Map<string, { page: string; saw: boolean }>();
+export type UploadState = "pending" | "confirmed" | "unconfirmed" | "refused";
 
-function sentKey(el: Element): { page: string; key: string } | null {
+interface UploadRecord {
+  page: string;
+  state: UploadState;
+  saw: boolean;
+  el: Element;
+}
+
+// Unified upload lifecycle tracker for both Workday widgets and non-Workday file inputs.
+// Keyed by origin + pathname plus widget or input identity (matching formaudit.ts), with a
+// WeakMap fallback for anonymous inputs that lack name/id/automation attributes.
+const MAX_UPLOAD_RECORDS = 128;
+const uploads = new Map<string, UploadRecord>();
+let anonUploads = new WeakMap<Element, UploadRecord>();
+
+function uploadPage(el: Element): string {
+  const loc = el.ownerDocument?.location;
+  return `${loc?.origin ?? ""}${loc?.pathname ?? ""}`;
+}
+
+function uploadInputId(el: Element): string | null {
+  const name = (el as HTMLInputElement).name || el.id || "";
+  const auto = el.getAttribute("data-automation-id") ?? el.getAttribute("data-qa") ?? el.getAttribute("data-testid") ?? "";
+  return name || auto ? `${name}\t${auto}` : null;
+}
+
+function uploadEntryKey(el: Element): { page: string; key: string | null } {
+  const page = uploadPage(el);
   const root = uploadRoot(el);
-  if (!root) return null;
-  const loc = el.ownerDocument.location;
-  const page = `${loc?.origin ?? ""}${loc?.pathname ?? ""}`;
-  return { page, key: `${page}|${root.getAttribute("aria-labelledby") ?? root.getAttribute("data-automation-id") ?? ""}` };
+  if (root) {
+    const id = root.getAttribute("aria-labelledby") ?? root.getAttribute("data-automation-id") ?? "";
+    return { page, key: `${page}|wd|${id}` };
+  }
+  const id = uploadInputId(el);
+  return { page, key: id !== null ? `${page}|in|${id}` : null };
+}
+
+function readUploadRecord(el: Element): { key: string | null; rec: UploadRecord } | null {
+  const { page, key } = uploadEntryKey(el);
+  const rec = key !== null ? uploads.get(key) : anonUploads.get(el);
+  if (!rec || rec.page !== page) return null;
+  return { key, rec };
+}
+
+function writeUploadRecord(el: Element, state: UploadState, saw: boolean): void {
+  const { page, key } = uploadEntryKey(el);
+  const rec: UploadRecord = { page, state, saw, el };
+  if (key !== null) {
+    for (const [k, v] of uploads) if (v.page !== page) uploads.delete(k);
+    uploads.delete(key);
+    uploads.set(key, rec);
+    if (uploads.size > MAX_UPLOAD_RECORDS) uploads.delete(uploads.keys().next().value as string);
+  } else {
+    anonUploads.set(el, rec);
+  }
+}
+
+export function noteUploadPending(el: Element): void {
+  writeUploadRecord(el, "pending", false);
+}
+
+export function setUploadState(el: Element, state: UploadState): void {
+  const existing = readUploadRecord(el);
+  const isWd = uploadRoot(el) !== null;
+  const saw = state === "confirmed"
+    ? (isWd ? uploadItems(el) > 0 : true)
+    : state === "refused" ? false : (existing?.rec.saw ?? false);
+  writeUploadRecord(el, state, saw);
+}
+
+export function getUploadState(el: Element): UploadState | null {
+  return readUploadRecord(el)?.rec.state ?? null;
+}
+
+export function clearUploadState(el: Element): void {
+  const { key } = uploadEntryKey(el);
+  if (key !== null) uploads.delete(key);
+  anonUploads.delete(el);
+}
+
+export function pruneDisconnectedUploads(): void {
+  for (const [k, v] of uploads) {
+    if (!v.el.isConnected) uploads.delete(k);
+  }
 }
 
 export function noteUploadSent(el: Element): void {
-  const k = sentKey(el);
-  if (!k) return;
-  for (const [key, v] of sent) if (v.page !== k.page) sent.delete(key);
-  sent.set(k.key, { page: k.page, saw: false });
+  noteUploadPending(el);
 }
 
-/** Forget every record (a test starting a new page). */
+/** Forget every record (a route change or a test starting a new page). */
 export function resetUploadsSent(): void {
-  sent.clear();
+  uploads.clear();
+  anonUploads = new WeakMap<Element, UploadRecord>();
 }
 
 export function forgetUploadSent(el: Element): void {
-  const k = sentKey(el);
-  if (k) sent.delete(k.key);
+  clearUploadState(el);
 }
 
-/** Whether a file Vani sent to this widget on this page is still taken to be there: one the widget showed and then lost (the person deleted it) is not. */
-export function uploadWasSent(el: Element): boolean {
-  const k = sentKey(el);
-  const rec = k ? sent.get(k.key) : undefined;
-  if (!k || !rec) return false;
-  if (uploadItems(el) > 0) { rec.saw = true; return true; }
-  if (rec.saw) { sent.delete(k.key); return false; }
+/**
+ * Whether an upload Vani started or confirmed on this widget/input is still active and should block a duplicate upload.
+ * Pending uploads always block; refused uploads never block; confirmed/unconfirmed uploads clear if a previously shown file/preview disappears.
+ */
+export function uploadWasSent(el: Element, stillShown?: () => boolean): boolean {
+  const found = readUploadRecord(el);
+  if (!found) return false;
+  const { key, rec } = found;
+  if (rec.state === "refused") return false;
+  if (rec.state === "pending") return true;
+  if (uploadRoot(el) !== null) {
+    if (uploadItems(el) > 0) { rec.saw = true; rec.state = "confirmed"; return true; }
+    if (rec.saw) {
+      if (key !== null) uploads.delete(key);
+      else anonUploads.delete(el);
+      return false;
+    }
+    return true;
+  }
+  if (stillShown) {
+    if (stillShown()) { rec.saw = true; return true; }
+    if (rec.saw) {
+      if (key !== null) uploads.delete(key);
+      else anonUploads.delete(el);
+      return false;
+    }
+  }
   return true;
 }
 
