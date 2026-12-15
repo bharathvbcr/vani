@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { canUseEmbeddedState, extractAssignedJson, MAX_STATE_CHARS, resolveDocumentUrl } from "../src/state";
+import { canUseEmbeddedState, extractAssignedJson, MAX_STATE_CHARS, queryChanged, resolveDocumentUrl } from "../src/state";
 
 function stubDoc(matches: Record<string, boolean> = {}): Pick<Document, "querySelector"> {
   return {
@@ -74,6 +74,58 @@ describe("canUseEmbeddedState", () => {
       href: "https://jobs.ashbyhq.com/acme",
       loadedHref: "https://jobs.ashbyhq.com/acme",
     }, ".ashby-job-posting-brief")).toBe(false);
+  });
+
+  test("blocks non-tracking query changes while allowing fragments, parameter reordering, and tracking params", () => {
+    const doc = stubDoc({});
+    const base = "https://job-boards.greenhouse.io/acme";
+
+    // Blocks client-side pagination and filter query changes
+    expect(canUseEmbeddedState(doc, { href: `${base}?page=2`, loadedHref: base })).toBe(false);
+    expect(canUseEmbeddedState(doc, { href: `${base}?departments[]=123`, loadedHref: base })).toBe(false);
+    expect(canUseEmbeddedState(doc, { href: `${base}?keyword=go`, loadedHref: base })).toBe(false);
+
+    // Direct load of a paginated or filtered URL matches its SSR state
+    expect(canUseEmbeddedState(doc, { href: `${base}?page=2`, loadedHref: `${base}?page=2` })).toBe(true);
+
+    // Allows fragment-only changes
+    expect(canUseEmbeddedState(doc, { href: `${base}#jobs`, loadedHref: base })).toBe(true);
+    expect(canUseEmbeddedState(doc, { href: `${base}?page=2#top`, loadedHref: `${base}?page=2` })).toBe(true);
+
+    // Allows parameter reordering
+    expect(canUseEmbeddedState(doc, {
+      href: `${base}?keyword=go&page=2`,
+      loadedHref: `${base}?page=2&keyword=go`,
+    })).toBe(true);
+
+    // Allows tracking parameter additions/changes (case-insensitive)
+    expect(canUseEmbeddedState(doc, {
+      href: `${base}?utm_source=linkedin&utm_medium=social&gclid=1&fbclid=2&msclkid=3&ref=abc&refid=def&trk=xyz&trackingid=9&gh_src=gh1&source=careers&UTM_CAMPAIGN=fall`,
+      loadedHref: base,
+    })).toBe(true);
+
+    // Preserves repeated array parameter multiplicity while ignoring order
+    expect(canUseEmbeddedState(doc, {
+      href: `${base}?departments[]=1&departments[]=2`,
+      loadedHref: `${base}?departments[]=1`,
+    })).toBe(false);
+    expect(canUseEmbeddedState(doc, {
+      href: `${base}?departments[]=1&departments[]=1`,
+      loadedHref: `${base}?departments[]=1`,
+    })).toBe(false);
+    expect(canUseEmbeddedState(doc, {
+      href: `${base}?departments[]=2&departments[]=1`,
+      loadedHref: `${base}?departments[]=1&departments[]=2`,
+    })).toBe(true);
+
+    // Malformed or non-HTTP URLs fall back to string equality without throwing
+    expect(queryChanged("about:srcdoc", "about:srcdoc")).toBe(false);
+    expect(queryChanged("about:srcdoc", "about:blank")).toBe(true);
+    expect(queryChanged("not a url", base)).toBe(true);
+    expect(queryChanged(base, "not a url")).toBe(true);
+    expect(queryChanged(base, undefined)).toBe(false);
+    expect(canUseEmbeddedState(doc, { href: "about:srcdoc", loadedHref: "about:srcdoc" })).toBe(true);
+    expect(canUseEmbeddedState(doc, { href: "about:srcdoc", loadedHref: "about:blank" })).toBe(false);
   });
 });
 
