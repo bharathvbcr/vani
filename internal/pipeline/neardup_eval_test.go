@@ -289,6 +289,8 @@ func TestNearDupLedgerReplayEval(t *testing.T) {
 				RecallDrop:             0.0,
 				F1Drop:                 0.0,
 				FalseMergeRateIncrease: 0.0,
+				SurvivorAccuracyDrop:   0.0,
+				LifecycleAccuracyDrop:  0.0,
 			},
 			Metrics: res.Metrics,
 		}
@@ -327,6 +329,13 @@ func TestNearDupLedgerReplayEval(t *testing.T) {
 	if !diff.Passed {
 		for _, mm := range res.Mismatches {
 			t.Logf("mismatch (%s): %s vs %s [category=%s]", mm.Kind, mm.KeyA, mm.KeyB, mm.Category)
+		}
+		for _, sm := range res.SurvivorMismatches {
+			t.Logf("survivor mismatch: key=%s expected=%s actual=%s [category=%s]", sm.Key, sm.Expected, sm.Actual, sm.Category)
+		}
+		for _, lm := range res.LifecycleMismatches {
+			t.Logf("lifecycle mismatch: key=%s expected_lifecycle=%q actual_lifecycle=%q expected_status=%q actual_status=%q [category=%s]",
+				lm.Key, lm.ExpectedLifecycle, lm.ActualLifecycle, lm.ExpectedStatus, lm.ActualStatus, lm.Category)
 		}
 		t.Fatalf("dedup replay metrics regressed against %s:\n%v", baselinePath, diff.Regressions)
 	}

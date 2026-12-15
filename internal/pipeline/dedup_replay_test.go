@@ -114,3 +114,162 @@ func TestCompareDedupBaselineDetectsRegressionsAndFormatsMarkdown(t *testing.T) 
 		t.Fatal("expected missing category to fail diff")
 	}
 }
+
+func TestCompareDedupBaselineFailsOnWrongWayFoldWithPerfectPairwiseMetrics(t *testing.T) {
+	base := DedupEvalBaseline{
+		Schema: DedupEvalBaselineSchema,
+		Tolerances: DedupEvalTolerances{
+			PrecisionDrop:          0.0,
+			RecallDrop:             0.0,
+			F1Drop:                 0.0,
+			FalseMergeRateIncrease: 0.0,
+			SurvivorAccuracyDrop:   0.0,
+			LifecycleAccuracyDrop:  0.0,
+		},
+		Metrics: DedupEvalMetrics{
+			Schema:            DedupEvalMetricsSchema,
+			ArchiveVersion:    DedupReplayArchiveVersion,
+			Days:              2,
+			Postings:          4,
+			SurvivorAccuracy:  1.0,
+			LifecycleAccuracy: 1.0,
+			Overall: DedupCategoryMetrics{
+				Pairs: 6, TP: 2, FP: 0, TN: 4, FN: 0,
+				Precision: 1.0, Recall: 1.0, F1: 1.0, FalseMergeRate: 0.0,
+				SurvivorAccuracy: 1.0, LifecycleAccuracy: 1.0,
+			},
+			Categories: map[string]DedupCategoryMetrics{
+				"exact_identity": {
+					Pairs: 6, TP: 2, FP: 0, TN: 4, FN: 0,
+					Precision: 1.0, Recall: 1.0, F1: 1.0, FalseMergeRate: 0.0,
+					SurvivorAccuracy: 1.0, LifecycleAccuracy: 1.0,
+				},
+			},
+		},
+	}
+
+	// Simulate a wrong-way fold: undirected pairs are identical (P=1, R=1, F1=1, FMR=0),
+	// but the job-board posting survived instead of the employer posting, dropping SurvivorAccuracy.
+	wrongWay := base.Metrics
+	wrongWay.SurvivorAccuracy = 0.5
+	wrongWay.Overall.SurvivorAccuracy = 0.5
+	wrongWay.Categories = map[string]DedupCategoryMetrics{
+		"exact_identity": {
+			Pairs: 6, TP: 2, FP: 0, TN: 4, FN: 0,
+			Precision: 1.0, Recall: 1.0, F1: 1.0, FalseMergeRate: 0.0,
+			SurvivorAccuracy: 0.5, LifecycleAccuracy: 1.0,
+		},
+	}
+
+	diff := CompareDedupBaseline(base, wrongWay)
+	if diff.Passed {
+		t.Fatalf("wrong-way fold must fail CompareDedupBaseline even when pairwise P/R/F1 are 1.0: %+v", diff)
+	}
+	if len(diff.Regressions) < 2 {
+		t.Fatalf("expected both overall and category survivor_accuracy regressions, got %v", diff.Regressions)
+	}
+	md := FormatDedupDiffMarkdown(diff)
+	if !strings.Contains(md, "survivor_accuracy") || !strings.Contains(md, "REGRESSED") {
+		t.Errorf("markdown diff should report survivor_accuracy regression:\n%s", md)
+	}
+}
+
+func TestReplayDedupArchiveFailsWhenSwappedLifecycleOutcomesKeepPolicyTotalsEqual(t *testing.T) {
+	t1 := time.Date(2026, 2, 1, 9, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 2, 2, 9, 0, 0, 0, time.UTC)
+	descA := words("swaplifecyclea", 90)
+	descB := words("swaplifecycleb", 90)
+
+	makeArchive := func(expectA, expectB string) *DedupReplayArchive {
+		return &DedupReplayArchive{
+			Version: DedupReplayArchiveVersion,
+			Days: []ReplayDay{
+				{
+					Day: 1,
+					Now: t1.Add(time.Hour),
+					Events: []ReplayEvent{
+						{
+							At: t1, Key: "dc:dice:swap-a", Status: "digested",
+							WorkedOn: true, CarryOver: true,
+							Posting: &ReplayPosting{
+								ATS: "dc", Company: "SwapCoA", Title: "Data Engineer",
+								Location: "Austin, TX", Description: descA,
+							},
+						},
+						{
+							At: t1.Add(time.Minute), Key: "dc:dice:swap-b", Status: "digested",
+							WorkedOn: true, CarryOver: false,
+							Posting: &ReplayPosting{
+								ATS: "dc", Company: "SwapCoB", Title: "Security Engineer",
+								Location: "Austin, TX", Description: descB,
+							},
+						},
+					},
+				},
+				{
+					Day: 2,
+					Now: t2.Add(time.Hour),
+					Events: []ReplayEvent{
+						{
+							At: t2, Key: "gh:swapcoa:emp-a", Status: "digested",
+							Posting: &ReplayPosting{
+								ATS: "gh", Company: "SwapCoA", Title: "Data Engineer",
+								Location: "Austin, TX", Description: descA,
+							},
+						},
+						{
+							At: t2.Add(time.Minute), Key: "gh:swapcob:emp-b", Status: "digested",
+							Posting: &ReplayPosting{
+								ATS: "gh", Company: "SwapCoB", Title: "Security Engineer",
+								Location: "Austin, TX", Description: descB,
+							},
+						},
+					},
+				},
+			},
+			GroundTruth: []ReplayClusterLabel{
+				{Key: "gh:swapcoa:emp-a", ClusterID: "ca", SurvivorKey: "gh:swapcoa:emp-a", Category: "lifecycle_policy"},
+				{Key: "dc:dice:swap-a", ClusterID: "ca", SurvivorKey: "gh:swapcoa:emp-a", Category: "lifecycle_policy", ExpectedLifecycle: expectA},
+				{Key: "gh:swapcob:emp-b", ClusterID: "cb-emp", SurvivorKey: "gh:swapcob:emp-b", Category: "lifecycle_policy"},
+				{Key: "dc:dice:swap-b", ClusterID: "cb-board", SurvivorKey: "dc:dice:swap-b", Category: "lifecycle_policy", ExpectedLifecycle: expectB},
+			},
+		}
+	}
+
+	okRes, err := ReplayDedupArchive(context.Background(), makeArchive("carried_over", "kept"), 10*time.Second)
+	if err != nil {
+		t.Fatalf("replay ok archive: %v", err)
+	}
+	if okRes.Metrics.LifecycleAccuracy != 1.0 || len(okRes.LifecycleMismatches) != 0 {
+		t.Fatalf("expected clean lifecycle match, got acc=%.4f mismatches=%+v", okRes.Metrics.LifecycleAccuracy, okRes.LifecycleMismatches)
+	}
+
+	// Swap expected lifecycle outcomes between the two postings while aggregate
+	// PolicyCounts (carried_over=1, kept=1) remain completely unchanged.
+	swappedRes, err := ReplayDedupArchive(context.Background(), makeArchive("kept", "carried_over"), 10*time.Second)
+	if err != nil {
+		t.Fatalf("replay swapped archive: %v", err)
+	}
+	if swappedRes.Metrics.PolicyCounts != okRes.Metrics.PolicyCounts {
+		t.Fatalf("aggregate PolicyCounts changed unexpectedly: got %+v, want %+v", swappedRes.Metrics.PolicyCounts, okRes.Metrics.PolicyCounts)
+	}
+	if swappedRes.Metrics.LifecycleAccuracy != 0.0 {
+		t.Fatalf("expected LifecycleAccuracy=0.0 on swapped outcomes, got %.4f", swappedRes.Metrics.LifecycleAccuracy)
+	}
+	if len(swappedRes.LifecycleMismatches) != 2 {
+		t.Fatalf("expected 2 lifecycle mismatches, got %+v", swappedRes.LifecycleMismatches)
+	}
+
+	base := DedupEvalBaseline{
+		Schema: DedupEvalBaselineSchema,
+		Tolerances: DedupEvalTolerances{
+			SurvivorAccuracyDrop:  0.0,
+			LifecycleAccuracyDrop: 0.0,
+		},
+		Metrics: okRes.Metrics,
+	}
+	diff := CompareDedupBaseline(base, swappedRes.Metrics)
+	if diff.Passed {
+		t.Fatalf("swapped lifecycle outcomes must fail CompareDedupBaseline even when aggregate PolicyCounts match: %+v", diff)
+	}
+}

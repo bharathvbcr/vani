@@ -19,15 +19,22 @@ const (
 // DedupCategoryMetrics holds pairwise cluster-level confusion counts and rates
 // for either the overall replay or a single evaluation category.
 type DedupCategoryMetrics struct {
-	Pairs          int     `json:"pairs"`
-	TP             int     `json:"tp"`
-	FP             int     `json:"fp"`
-	TN             int     `json:"tn"`
-	FN             int     `json:"fn"`
-	Precision      float64 `json:"precision"`
-	Recall         float64 `json:"recall"`
-	F1             float64 `json:"f1"`
-	FalseMergeRate float64 `json:"false_merge_rate"`
+	Pairs             int     `json:"pairs"`
+	TP                int     `json:"tp"`
+	FP                int     `json:"fp"`
+	TN                int     `json:"tn"`
+	FN                int     `json:"fn"`
+	Precision         float64 `json:"precision"`
+	Recall            float64 `json:"recall"`
+	F1                float64 `json:"f1"`
+	FalseMergeRate    float64 `json:"false_merge_rate"`
+	SurvivorAccuracy  float64 `json:"survivor_accuracy"`
+	LifecycleAccuracy float64 `json:"lifecycle_accuracy"`
+
+	survivorChecked  int
+	survivorCorrect  int
+	lifecycleChecked int
+	lifecycleCorrect int
 }
 
 func (m *DedupCategoryMetrics) finalize() {
@@ -46,6 +53,14 @@ func (m *DedupCategoryMetrics) finalize() {
 	}
 	if m.FP+m.TN > 0 {
 		m.FalseMergeRate = roundMetric(float64(m.FP) / float64(m.FP+m.TN))
+	}
+	m.SurvivorAccuracy = 1.0
+	if m.survivorChecked > 0 {
+		m.SurvivorAccuracy = roundMetric(float64(m.survivorCorrect) / float64(m.survivorChecked))
+	}
+	m.LifecycleAccuracy = 1.0
+	if m.lifecycleChecked > 0 {
+		m.LifecycleAccuracy = roundMetric(float64(m.lifecycleCorrect) / float64(m.lifecycleChecked))
 	}
 }
 
@@ -68,16 +83,17 @@ type DedupPolicyCounts struct {
 // DedupEvalMetrics is the structured metrics payload emitted as
 // `DEDUP_EVAL_METRICS <json>` by the replay harness.
 type DedupEvalMetrics struct {
-	Schema           string                          `json:"schema"`
-	ArchiveVersion   string                          `json:"archive_version"`
-	Days             int                             `json:"days"`
-	Postings         int                             `json:"postings"`
-	Overall          DedupCategoryMetrics            `json:"overall"`
-	Categories       map[string]DedupCategoryMetrics `json:"categories"`
-	SurvivorAccuracy float64                         `json:"survivor_accuracy"`
-	DupMethods       map[string]int                  `json:"dup_methods"`
-	WidenedGates     map[string]int                  `json:"widened_gates"`
-	PolicyCounts     DedupPolicyCounts               `json:"policy_counts"`
+	Schema            string                          `json:"schema"`
+	ArchiveVersion    string                          `json:"archive_version"`
+	Days              int                             `json:"days"`
+	Postings          int                             `json:"postings"`
+	Overall           DedupCategoryMetrics            `json:"overall"`
+	Categories        map[string]DedupCategoryMetrics `json:"categories"`
+	SurvivorAccuracy  float64                         `json:"survivor_accuracy"`
+	LifecycleAccuracy float64                         `json:"lifecycle_accuracy"`
+	DupMethods        map[string]int                  `json:"dup_methods"`
+	WidenedGates      map[string]int                  `json:"widened_gates"`
+	PolicyCounts      DedupPolicyCounts               `json:"policy_counts"`
 }
 
 // DedupEvalTolerances bounds allowed metric regressions against baseline.
@@ -86,6 +102,8 @@ type DedupEvalTolerances struct {
 	RecallDrop             float64 `json:"recall_drop"`
 	F1Drop                 float64 `json:"f1_drop"`
 	FalseMergeRateIncrease float64 `json:"false_merge_rate_increase"`
+	SurvivorAccuracyDrop   float64 `json:"survivor_accuracy_drop"`
+	LifecycleAccuracyDrop  float64 `json:"lifecycle_accuracy_drop"`
 }
 
 // DedupEvalBaseline is the committed versioned baseline file.
@@ -97,21 +115,27 @@ type DedupEvalBaseline struct {
 
 // DedupMetricRow is one row in the baseline diff table.
 type DedupMetricRow struct {
-	Scope             string   `json:"scope"`
-	BasePrecision     float64  `json:"base_precision"`
-	CurrPrecision     float64  `json:"curr_precision"`
-	DeltaPrecision    float64  `json:"delta_precision"`
-	BaseRecall        float64  `json:"base_recall"`
-	CurrRecall        float64  `json:"curr_recall"`
-	DeltaRecall       float64  `json:"delta_recall"`
-	BaseF1            float64  `json:"base_f1"`
-	CurrF1            float64  `json:"curr_f1"`
-	DeltaF1           float64  `json:"delta_f1"`
-	BaseFalseMerge    float64  `json:"base_false_merge_rate"`
-	CurrFalseMerge    float64  `json:"curr_false_merge_rate"`
-	DeltaFalseMerge   float64  `json:"delta_false_merge_rate"`
-	Regressed         bool     `json:"regressed"`
-	RegressionReasons []string `json:"regression_reasons,omitempty"`
+	Scope                 string   `json:"scope"`
+	BasePrecision         float64  `json:"base_precision"`
+	CurrPrecision         float64  `json:"curr_precision"`
+	DeltaPrecision        float64  `json:"delta_precision"`
+	BaseRecall            float64  `json:"base_recall"`
+	CurrRecall            float64  `json:"curr_recall"`
+	DeltaRecall           float64  `json:"delta_recall"`
+	BaseF1                float64  `json:"base_f1"`
+	CurrF1                float64  `json:"curr_f1"`
+	DeltaF1               float64  `json:"delta_f1"`
+	BaseFalseMerge        float64  `json:"base_false_merge_rate"`
+	CurrFalseMerge        float64  `json:"curr_false_merge_rate"`
+	DeltaFalseMerge       float64  `json:"delta_false_merge_rate"`
+	BaseSurvivorAccuracy  float64  `json:"base_survivor_accuracy"`
+	CurrSurvivorAccuracy  float64  `json:"curr_survivor_accuracy"`
+	DeltaSurvivorAccuracy float64  `json:"delta_survivor_accuracy"`
+	BaseLifecycleAccuracy float64  `json:"base_lifecycle_accuracy"`
+	CurrLifecycleAccuracy float64  `json:"curr_lifecycle_accuracy"`
+	DeltaLifecycleAcc     float64  `json:"delta_lifecycle_accuracy"`
+	Regressed             bool     `json:"regressed"`
+	RegressionReasons     []string `json:"regression_reasons,omitempty"`
 }
 
 // DedupBaselineDiff summarizes all metric deltas and any regressions.
@@ -152,19 +176,25 @@ func CompareDedupBaseline(baseline DedupEvalBaseline, current DedupEvalMetrics) 
 
 	checkRow := func(scope string, base, curr DedupCategoryMetrics) DedupMetricRow {
 		row := DedupMetricRow{
-			Scope:           scope,
-			BasePrecision:   base.Precision,
-			CurrPrecision:   curr.Precision,
-			DeltaPrecision:  roundMetric(curr.Precision - base.Precision),
-			BaseRecall:      base.Recall,
-			CurrRecall:      curr.Recall,
-			DeltaRecall:     roundMetric(curr.Recall - base.Recall),
-			BaseF1:          base.F1,
-			CurrF1:          curr.F1,
-			DeltaF1:         roundMetric(curr.F1 - base.F1),
-			BaseFalseMerge:  base.FalseMergeRate,
-			CurrFalseMerge:  curr.FalseMergeRate,
-			DeltaFalseMerge: roundMetric(curr.FalseMergeRate - base.FalseMergeRate),
+			Scope:                 scope,
+			BasePrecision:         base.Precision,
+			CurrPrecision:         curr.Precision,
+			DeltaPrecision:        roundMetric(curr.Precision - base.Precision),
+			BaseRecall:            base.Recall,
+			CurrRecall:            curr.Recall,
+			DeltaRecall:           roundMetric(curr.Recall - base.Recall),
+			BaseF1:                base.F1,
+			CurrF1:                curr.F1,
+			DeltaF1:               roundMetric(curr.F1 - base.F1),
+			BaseFalseMerge:        base.FalseMergeRate,
+			CurrFalseMerge:        curr.FalseMergeRate,
+			DeltaFalseMerge:       roundMetric(curr.FalseMergeRate - base.FalseMergeRate),
+			BaseSurvivorAccuracy:  base.SurvivorAccuracy,
+			CurrSurvivorAccuracy:  curr.SurvivorAccuracy,
+			DeltaSurvivorAccuracy: roundMetric(curr.SurvivorAccuracy - base.SurvivorAccuracy),
+			BaseLifecycleAccuracy: base.LifecycleAccuracy,
+			CurrLifecycleAccuracy: curr.LifecycleAccuracy,
+			DeltaLifecycleAcc:     roundMetric(curr.LifecycleAccuracy - base.LifecycleAccuracy),
 		}
 		if base.Precision-curr.Precision > tol.PrecisionDrop+eps {
 			msg := fmt.Sprintf("%s precision dropped %.4f (%.4f -> %.4f, tol %.4f)", scope, base.Precision-curr.Precision, base.Precision, curr.Precision, tol.PrecisionDrop)
@@ -190,13 +220,39 @@ func CompareDedupBaseline(baseline DedupEvalBaseline, current DedupEvalMetrics) 
 			row.RegressionReasons = append(row.RegressionReasons, msg)
 			diff.Regressions = append(diff.Regressions, msg)
 		}
+		if base.SurvivorAccuracy-curr.SurvivorAccuracy > tol.SurvivorAccuracyDrop+eps {
+			msg := fmt.Sprintf("%s survivor_accuracy dropped %.4f (%.4f -> %.4f, tol %.4f)", scope, base.SurvivorAccuracy-curr.SurvivorAccuracy, base.SurvivorAccuracy, curr.SurvivorAccuracy, tol.SurvivorAccuracyDrop)
+			row.Regressed = true
+			row.RegressionReasons = append(row.RegressionReasons, msg)
+			diff.Regressions = append(diff.Regressions, msg)
+		}
+		if base.LifecycleAccuracy-curr.LifecycleAccuracy > tol.LifecycleAccuracyDrop+eps {
+			msg := fmt.Sprintf("%s lifecycle_accuracy dropped %.4f (%.4f -> %.4f, tol %.4f)", scope, base.LifecycleAccuracy-curr.LifecycleAccuracy, base.LifecycleAccuracy, curr.LifecycleAccuracy, tol.LifecycleAccuracyDrop)
+			row.Regressed = true
+			row.RegressionReasons = append(row.RegressionReasons, msg)
+			diff.Regressions = append(diff.Regressions, msg)
+		}
 		if row.Regressed {
 			diff.Passed = false
 		}
 		return row
 	}
 
-	diff.Rows = append(diff.Rows, checkRow("overall", baseline.Metrics.Overall, current.Overall))
+	baseOverall := baseline.Metrics.Overall
+	if baseOverall.SurvivorAccuracy == 0 && baseline.Metrics.SurvivorAccuracy > 0 {
+		baseOverall.SurvivorAccuracy = baseline.Metrics.SurvivorAccuracy
+	}
+	if baseOverall.LifecycleAccuracy == 0 && baseline.Metrics.LifecycleAccuracy > 0 {
+		baseOverall.LifecycleAccuracy = baseline.Metrics.LifecycleAccuracy
+	}
+	currOverall := current.Overall
+	if currOverall.SurvivorAccuracy == 0 && current.SurvivorAccuracy > 0 {
+		currOverall.SurvivorAccuracy = current.SurvivorAccuracy
+	}
+	if currOverall.LifecycleAccuracy == 0 && current.LifecycleAccuracy > 0 {
+		currOverall.LifecycleAccuracy = current.LifecycleAccuracy
+	}
+	diff.Rows = append(diff.Rows, checkRow("overall", baseOverall, currOverall))
 
 	catSet := map[string]bool{}
 	for c := range baseline.Metrics.Categories {
@@ -219,32 +275,40 @@ func CompareDedupBaseline(baseline DedupEvalBaseline, current DedupEvalMetrics) 
 			diff.Passed = false
 			diff.Regressions = append(diff.Regressions, msg)
 			diff.Rows = append(diff.Rows, DedupMetricRow{
-				Scope:             c,
-				BasePrecision:     baseCM.Precision,
-				BaseRecall:        baseCM.Recall,
-				BaseF1:            baseCM.F1,
-				BaseFalseMerge:    baseCM.FalseMergeRate,
-				DeltaPrecision:    -baseCM.Precision,
-				DeltaRecall:       -baseCM.Recall,
-				DeltaF1:           -baseCM.F1,
-				DeltaFalseMerge:   -baseCM.FalseMergeRate,
-				Regressed:         true,
-				RegressionReasons: []string{msg},
+				Scope:                 c,
+				BasePrecision:         baseCM.Precision,
+				BaseRecall:            baseCM.Recall,
+				BaseF1:                baseCM.F1,
+				BaseFalseMerge:        baseCM.FalseMergeRate,
+				BaseSurvivorAccuracy:  baseCM.SurvivorAccuracy,
+				BaseLifecycleAccuracy: baseCM.LifecycleAccuracy,
+				DeltaPrecision:        -baseCM.Precision,
+				DeltaRecall:           -baseCM.Recall,
+				DeltaF1:               -baseCM.F1,
+				DeltaFalseMerge:       -baseCM.FalseMergeRate,
+				DeltaSurvivorAccuracy: -baseCM.SurvivorAccuracy,
+				DeltaLifecycleAcc:     -baseCM.LifecycleAccuracy,
+				Regressed:             true,
+				RegressionReasons:     []string{msg},
 			})
 			continue
 		}
 		if !inBase {
 			// New category added: report its metrics with 0 baseline, never a regression.
 			diff.Rows = append(diff.Rows, DedupMetricRow{
-				Scope:           c + " (new)",
-				CurrPrecision:   currCM.Precision,
-				DeltaPrecision:  currCM.Precision,
-				CurrRecall:      currCM.Recall,
-				DeltaRecall:     currCM.Recall,
-				CurrF1:          currCM.F1,
-				DeltaF1:         currCM.F1,
-				CurrFalseMerge:  currCM.FalseMergeRate,
-				DeltaFalseMerge: currCM.FalseMergeRate,
+				Scope:                 c + " (new)",
+				CurrPrecision:         currCM.Precision,
+				DeltaPrecision:        currCM.Precision,
+				CurrRecall:            currCM.Recall,
+				DeltaRecall:           currCM.Recall,
+				CurrF1:                currCM.F1,
+				DeltaF1:               currCM.F1,
+				CurrFalseMerge:        currCM.FalseMergeRate,
+				DeltaFalseMerge:       currCM.FalseMergeRate,
+				CurrSurvivorAccuracy:  currCM.SurvivorAccuracy,
+				DeltaSurvivorAccuracy: currCM.SurvivorAccuracy,
+				CurrLifecycleAccuracy: currCM.LifecycleAccuracy,
+				DeltaLifecycleAcc:     currCM.LifecycleAccuracy,
 			})
 			continue
 		}
@@ -270,28 +334,32 @@ func FormatDedupDiffMarkdown(diff DedupBaselineDiff) string {
 		status = "FAIL (regression detected)"
 	}
 	fmt.Fprintf(&b, "## Deduplication Ledger Replay Evaluation — %s\n\n", status)
-	fmt.Fprintf(&b, "- **Archive**: `%s` (%d days, %d postings, survivor accuracy `%.4f`)\n",
-		diff.Current.ArchiveVersion, diff.Current.Days, diff.Current.Postings, diff.Current.SurvivorAccuracy)
-	fmt.Fprintf(&b, "- **Overall**: Precision `%.4f` (%s), Recall `%.4f` (%s), F1 `%.4f` (%s), False-Merge Rate `%.4f` (%s)\n\n",
+	fmt.Fprintf(&b, "- **Archive**: `%s` (%d days, %d postings)\n",
+		diff.Current.ArchiveVersion, diff.Current.Days, diff.Current.Postings)
+	fmt.Fprintf(&b, "- **Overall**: Precision `%.4f` (%s), Recall `%.4f` (%s), F1 `%.4f` (%s), False-Merge Rate `%.4f` (%s), Survivor Accuracy `%.4f` (%s), Lifecycle Accuracy `%.4f` (%s)\n\n",
 		diff.Current.Overall.Precision, fmtDelta(diff.Current.Overall.Precision-diff.Baseline.Overall.Precision),
 		diff.Current.Overall.Recall, fmtDelta(diff.Current.Overall.Recall-diff.Baseline.Overall.Recall),
 		diff.Current.Overall.F1, fmtDelta(diff.Current.Overall.F1-diff.Baseline.Overall.F1),
 		diff.Current.Overall.FalseMergeRate, fmtDelta(diff.Current.Overall.FalseMergeRate-diff.Baseline.Overall.FalseMergeRate),
+		diff.Current.SurvivorAccuracy, fmtDelta(diff.Current.SurvivorAccuracy-diff.Baseline.SurvivorAccuracy),
+		diff.Current.LifecycleAccuracy, fmtDelta(diff.Current.LifecycleAccuracy-diff.Baseline.LifecycleAccuracy),
 	)
 
-	b.WriteString("| Scope | Precision (Δ) | Recall (Δ) | F1 (Δ) | False-Merge Rate (Δ) | Status |\n")
-	b.WriteString("|---|---:|---:|---:|---:|---|\n")
+	b.WriteString("| Scope | Precision (Δ) | Recall (Δ) | F1 (Δ) | False-Merge Rate (Δ) | Survivor Acc (Δ) | Lifecycle Acc (Δ) | Status |\n")
+	b.WriteString("|---|---:|---:|---:|---:|---:|---:|---|\n")
 	for _, r := range diff.Rows {
 		rowStatus := "OK"
 		if r.Regressed {
 			rowStatus = "REGRESSED"
 		}
-		fmt.Fprintf(&b, "| `%s` | %.4f (%s) | %.4f (%s) | %.4f (%s) | %.4f (%s) | %s |\n",
+		fmt.Fprintf(&b, "| `%s` | %.4f (%s) | %.4f (%s) | %.4f (%s) | %.4f (%s) | %.4f (%s) | %.4f (%s) | %s |\n",
 			r.Scope,
 			r.CurrPrecision, fmtDelta(r.DeltaPrecision),
 			r.CurrRecall, fmtDelta(r.DeltaRecall),
 			r.CurrF1, fmtDelta(r.DeltaF1),
 			r.CurrFalseMerge, fmtDelta(r.DeltaFalseMerge),
+			r.CurrSurvivorAccuracy, fmtDelta(r.DeltaSurvivorAccuracy),
+			r.CurrLifecycleAccuracy, fmtDelta(r.DeltaLifecycleAcc),
 			rowStatus,
 		)
 	}
