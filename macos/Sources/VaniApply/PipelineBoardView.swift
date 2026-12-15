@@ -91,13 +91,14 @@ struct PipelineBoardView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
             if showsRunControls { controls }
         }
         .padding(compact ? 8 : 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(wash, in: RoundedRectangle(cornerRadius: 12))
-        .accessibilityElement(children: .combine)
+        .accessibleInteractiveBanner()
     }
 
     @ViewBuilder private var controls: some View {

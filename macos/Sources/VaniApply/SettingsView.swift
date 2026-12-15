@@ -100,6 +100,7 @@ struct SettingsView: View {
                         Stepper("Freshness half-life", value: $draftHalfLife, in: 1...JobsClient.maxHalfLifeDays, step: 1)
                             .labelsHidden()
                             .fixedSize()
+                            .accessibilityLabel("Freshness half-life")
                     }
                     .fixedSize(horizontal: true, vertical: false)
                 }

@@ -185,6 +185,7 @@ struct OnboardingWizardSheet: View {
                     }
                     .labelsHidden()
                     .frame(width: 150)
+                    .accessibilityLabel("ATS platform")
                     TextField("Board token", text: $customToken, prompt: Text("Board token (e.g. stripe)"))
                         .textFieldStyle(.roundedBorder)
                     TextField("Company name", text: $customCompany)

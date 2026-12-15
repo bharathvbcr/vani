@@ -1194,19 +1194,22 @@ private struct StaleRowsBanner: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Couldn't refresh. These roles are from \(readAt.formatted(date: .omitted, time: .shortened)) and may be out of date.")
                     .font(.callout.weight(.semibold))
                 Text(verbatim: String(error.prefix(240)))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled)
             }
+            .accessibilityElement(children: .combine)
             Spacer()
             Button("Try Again") { jobs.reload() }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(.orange.opacity(0.12))
-        .accessibilityElement(children: .combine)
+        .accessibleInteractiveBanner()
     }
 }
 

@@ -170,6 +170,7 @@ struct ResumeStudioTopBar: View {
             .frame(maxWidth: 360)
             .disabled(editor.step != nil)
             .help("Switch to another saved version. Unsaved edits ask first.")
+            .accessibilityLabel("Resume version")
             .accessibilityIdentifier("studio.versions")
         }
     }
@@ -705,19 +706,28 @@ struct ResumePreviewPane: View {
     let editor: ResumeStudioEditor
     /// No PDFKit or WebKit view (the view smoke test: `ImageRenderer` draws only a placeholder for them).
     var flat = false
+    @State private var htmlRuleError: String?
 
     var body: some View {
         VStack(spacing: 0) {
             banner
+            if let htmlRuleError, editor.html != nil {
+                InlineErrorBanner(message: htmlRuleError)
+                    .padding(8)
+            }
             if flat {
                 Text(verbatim: editor.html != nil ? "(the unfitted page is drawn here)" : editor.pdf != nil ? "(the fitted PDF is drawn here)" : placeholder)
                     .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity, maxHeight: .infinity).padding(24)
             } else if let html = editor.html {
-                ResumeHTMLView(page: html.page, id: html.id)
-                    .accessibilityIdentifier("studio.html")
+                ResumeHTMLView(page: html.page, id: html.id) { message in
+                    htmlRuleError = message
+                }
+                .accessibilityLabel(ResumeHTMLView.accessibilityLabelText)
+                .accessibilityIdentifier("studio.html")
             } else if let pdf = editor.pdf {
                 ResumePDFView(data: pdf.data, token: "v\(pdf.version)-\(pdf.data.count)")
+                    .accessibilityLabel(ResumePDFView.accessibilityLabelText)
                     .accessibilityIdentifier("studio.pdf")
             } else {
                 Text(verbatim: placeholder).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -725,6 +735,9 @@ struct ResumePreviewPane: View {
             }
         }
         .background(.background.secondary)
+        .onChange(of: editor.html?.id) { _, _ in
+            htmlRuleError = nil
+        }
     }
 
     private var placeholder: String {
