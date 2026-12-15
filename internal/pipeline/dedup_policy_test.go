@@ -1396,18 +1396,20 @@ func TestExactIdentityHandoffGuardrailsAndDecideLeaf(t *testing.T) {
 			}
 		})
 
-		t.Run("decideLeaf_consistent_with_related_req_corroboration", func(t *testing.T) {
-			// When jb1 shares a req ID with a related employer with overlapping
-			// descriptions (< NearDupDuplicate so only exactIdentityCandidates
-			// admits it), decideLeaf(jb1) must return false under an expired deadline.
+		// leafLedger writes the employer (titled empTitle, a different role
+		// from the copies' "Data Engineer", so the agency index and the
+		// related lookup do not hold the copies back on their own) and two
+		// related-company copies; the employer carries requisition empReq.
+		leafLedger := func(t *testing.T, empReq string) (*ledger.File, posting.Key, posting.Key) {
+			t.Helper()
 			l := openLedger(t)
-			empKey, _ := posting.WorkdayKey("acme", "careers", "R-40001")
+			empKey, _ := posting.WorkdayKey("acme", "careers", empReq)
 			jb1Key, _ := posting.DiceKey("dice", "d-rel-leaf-1")
 			jb2Key, _ := posting.HimalayasKey("himalayas", "acme", "h-rel-leaf-2")
 			putPost(t, l, posting.Posting{
 				Key: empKey, ATS: posting.Workday, Company: "Acme Health Partners",
-				Title: "Data Engineer", Location: "Austin, TX",
-				URL: "https://acme.wd1.myworkdayjobs.com/careers/job/Austin/DE_R-40001", Description: empOverlap,
+				Title: "Data Engineer (Platform)", Location: "Austin, TX",
+				URL: "https://acme.wd1.myworkdayjobs.com/careers/job/Austin/DE_" + empReq, Description: empOverlap,
 			}, t0, posting.Live)
 			putPost(t, l, posting.Posting{
 				Key: jb1Key, ATS: posting.Dice, Company: "Acme Health",
@@ -1419,6 +1421,33 @@ func TestExactIdentityHandoffGuardrailsAndDecideLeaf(t *testing.T) {
 				Title: "Data Engineer", Location: "Austin, TX",
 				Description: boardOverlap,
 			}, t0.Add(2*time.Minute), posting.Live)
+			return l, jb1Key, jb2Key
+		}
+
+		t.Run("decideLeaf_consistent_with_related_req_corroboration_control", func(t *testing.T) {
+			// Control: without the shared requisition nothing else holds jb1
+			// back, so decideLeaf accepts it as a leaf and the expired
+			// deadline still decides jb2 (onto jb1).
+			l, jb1Key, jb2Key := leafLedger(t, "R-49999")
+			rep, err := AnnotateNearDuplicates(ctx, l, t0.Add(time.Hour), NearDupOptions{Deadline: -time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.Written == 0 {
+				t.Fatalf("control: want jb1 accepted as a leaf and jb2 decided: rep=%+v", rep)
+			}
+			wantDuplicate(t, l, jb2Key, jb1Key)
+		})
+
+		t.Run("decideLeaf_consistent_with_related_req_corroboration", func(t *testing.T) {
+			// When jb1 shares a req ID with a related employer with overlapping
+			// descriptions (< NearDupDuplicate so only exactIdentityCandidates
+			// admits it), decideLeaf(jb1) must return false under an expired
+			// deadline. The employer's distinct role isolates that check.
+			l, jb1Key, jb2Key := leafLedger(t, "R-40001")
+			if ra, rb := roleTitle("Data Engineer (Platform)"), roleTitle("Data Engineer"); ra == rb {
+				t.Fatalf("setup: employer role %q must differ from the copies' %q", ra, rb)
+			}
 
 			rep, err := AnnotateNearDuplicates(ctx, l, t0.Add(time.Hour), NearDupOptions{Deadline: -time.Second})
 			if err != nil {

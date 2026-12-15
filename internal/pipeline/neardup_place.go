@@ -375,8 +375,13 @@ func writtenAnotherWay(b, e *placeParse) placeFit {
 func areaWrittenIn(from []location.Place, fromStates []string, fromCountries [][]string, y *placeParse) (found, conflict bool) {
 	hay := y.hay
 	var areas, names []string
-	for _, p := range y.loc.Places {
-		if a := location.NormArea(p.Area); a != "" {
+	// regionOf maps a part of a city's region ("quebec" of "Montreal, Quebec")
+	// to the places that wrote it as their region: those places do not account
+	// for an area of that name, while another place of y still may.
+	var regionOf map[string][]int
+	for j, p := range y.loc.Places {
+		a := location.NormArea(p.Area)
+		if a != "" {
 			areas = append(areas, a)
 		}
 		if r := location.NormArea(p.Region); r != "" {
@@ -384,8 +389,11 @@ func areaWrittenIn(from []location.Place, fromStates []string, fromCountries [][
 			if p.Area != "" {
 				if _, ok := location.CanonicalCountry(p.Area); !ok {
 					for _, part := range strings.Split(p.Region, ",") {
-						if pr := location.NormArea(part); pr != "" {
-							names = append(names, pr)
+						if pr := location.NormArea(part); pr != "" && pr != a {
+							if regionOf == nil {
+								regionOf = map[string][]int{}
+							}
+							regionOf[pr] = append(regionOf[pr], j)
 						}
 					}
 				}
@@ -422,7 +430,7 @@ func areaWrittenIn(from []location.Place, fromStates []string, fromCountries [][
 		}
 		matched := false
 		for j, q := range y.loc.Places {
-			if !placeCountriesCompatible(fromCountries[i], y.placeCountries[j]) {
+			if !placeCountriesCompatible(fromCountries[i], y.placeCountries[j]) || slices.Contains(regionOf[ar], j) {
 				continue
 			}
 			qs, ps := y.states[j], fromStates[i]

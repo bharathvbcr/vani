@@ -348,6 +348,10 @@ func relatedMatchesBounded(a *dupRec, i int, recs []*dupRec, ix relIndex, stop f
 						if strictGuard {
 							return false, true, false
 						}
+						// After a squash hit, keep its candidates and go on,
+						// but say a name was left out, so related recovery
+						// still runs (relSkipped).
+						skipped = true
 						continue
 					}
 					relNames = append(relNames, g.name)
@@ -1292,7 +1296,8 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 // from agencyIndex when a job-board posting's related-company lookup was cut
 // by NearDupRelatedMaxNames. It keeps only employer postings ranked before a
 // where relatedCompany(a.company, b.company) is true, excluding candidates in
-// skip and placeConflict pairs before applying nearDupAgencyMaxCandidates.
+// skip, conflicting work modes and placeConflict pairs before applying
+// nearDupAgencyMaxCandidates.
 func relatedAgencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, stop func() bool) (out []dupMatch, ok bool) {
 	if a.company == "" {
 		return nil, true
@@ -1381,7 +1386,10 @@ func agencyIndexMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBy
 		// Once per candidate, not per shared shingle.
 		b := recs[j]
 		if relatedOnly {
-			if !relatedCompany(a.company, b.company) {
+			// Related recovery scores only pairs whose stated work modes agree:
+			// one that conflicts can never fold, so it must not take one of
+			// the nearDupAgencyMaxCandidates slots below.
+			if !relatedCompany(a.company, b.company) || conflictingModes(a, b) {
 				continue
 			}
 		} else {
