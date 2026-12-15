@@ -1,9 +1,9 @@
-// Owner-run hardware check (build/ is ignored; not shipped). It drives the REAL
+// Owner-run hardware check (not shipped). It drives the REAL
 // daemon.Run with daemon.SystemClock{} against a schedule a few minutes ahead
 // and reports whether the run fired promptly after the Mac slept across that
 // minute. It touches no config, state directory, ledger or network.
 //
-//	go -C /Users/bharath/Code/apps/Vani run ./build/sleep-check -in 3m
+//	go -C /Users/bharath/Code/apps/Vani run ./scripts/sleep-check -in 3m
 //
 // Exit status: 0 PASS, 1 FAIL, 3 INCONCLUSIVE, 2 usage error or interrupted.
 package main

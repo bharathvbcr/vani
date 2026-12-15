@@ -12,7 +12,7 @@ touches the live config, state directory, ledger or network.
 1. Plug in or not, either is fine. Start it from a terminal:
 
    ```
-   go -C /Users/bharath/Code/apps/Vani run ./build/sleep-check -in 3m
+   go -C /Users/bharath/Code/apps/Vani run ./scripts/sleep-check -in 3m
    ```
 
    It prints the scheduled wall time (HH:MM, local zone) and waits.

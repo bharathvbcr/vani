@@ -1,0 +1,46 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Allow synthetic canary/test key literals in existing Go unit tests"
+condition = "AND"
+regexTarget = "match"
+paths = [
+  '''^internal/decide/fielddecide/noleak_test\.go$''',
+  '''^cmd/vani/runscmd_test\.go$''',
+  '''^cmd/vani/wire_test\.go$''',
+]
+regexes = [
+  '''ZQXV-canary-bank-key-0005''',
+  '''ZQXV-bank-key-2285''',
+  '''X-Api-Key: abcdef123456''',
+  '''0123456789abcdef0123456789abcdef''',
+]
+
+[[allowlists]]
+description = "Allow synthetic testdata fixtures in ATS source tests"
+condition = "AND"
+regexTarget = "match"
+paths = [
+  '''^internal/sources/adzuna/testdata/search\.json$''',
+  '''^internal/sources/ziprecruiter/testdata/search_s(0|25|30)\.json$''',
+]
+regexes = [
+  '''eyJhbGciOiJIUzI1NiJ9\.eyJpIjoiNDEyMzQ1Njc4OSJ9\.c3ludGhldGlj''',
+  '''listing_key": "[A-Za-z0-9_-]{22}"''',
+]
+
+[[allowlists]]
+description = "Allow non-secret identifiers and public Chrome extension key"
+condition = "AND"
+regexTarget = "match"
+paths = [
+  '''^extension/src/content\.ts$''',
+  '''^macos/Sources/VaniApplyKit/Audit\.swift$''',
+  '''^extension/static/chrome-key\.json$''',
+]
+regexes = [
+  '''getLinkedInDetailReader, isLinkedInJobDom''',
+  '''pick\.key\.isEmpty, pick\.key\.utf8\.count''',
+  '''MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA''',
+]

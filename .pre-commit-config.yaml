@@ -1,0 +1,34 @@
+# Managed pre-commit hooks for Vani.
+# Install locally with: pre-commit install
+# Run across the entire repo with: pre-commit run --all-files
+# Every remote hook repository is pinned to an immutable 40-character Git commit SHA.
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e # v8.30.1
+    hooks:
+      - id: gitleaks
+
+  - repo: https://github.com/rhysd/actionlint
+    rev: 914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
+    hooks:
+      - id: actionlint
+
+  - repo: https://github.com/dnephin/pre-commit-golang
+    rev: fb24a639f7c938759fe56eeebbb7713b69d60494 # v0.5.1
+    hooks:
+      - id: go-fmt
+
+  - repo: local
+    hooks:
+      - id: tracked-ignored-files
+        name: Check for tracked gitignored files
+        language: system
+        pass_filenames: false
+        entry: bash -c 'tracked="$(git ls-files -i --exclude-standard -c)"; if [ -n "$tracked" ]; then echo "Tracked files match .gitignore rules:" >&2; echo "$tracked" >&2; exit 1; fi'
+
+      - id: extension-typecheck
+        name: Extension TypeScript typecheck
+        language: system
+        pass_filenames: false
+        files: ^extension/
+        entry: sh extension/scripts/typecheck.sh
