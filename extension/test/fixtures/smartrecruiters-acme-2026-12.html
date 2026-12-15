@@ -1,0 +1,94 @@
+<!-- Sanitized smartrecruiters application form fixture (jobs.smartrecruiters.com), captured 2026-12-14 via extension/scripts/sanitize-fixture.ts. Scripts, remote URLs, CSRF tokens, and personal data removed. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Corp - Staff Platform Engineer | SmartRecruiters</title>
+</head>
+<body>
+  <div class="sr-application-shell" data-smartrecruiters="true">
+    <h1>Staff Platform Engineer</h1>
+    <form id="sr-application-form" class="sr-form" action="#" method="post">
+      <input type="hidden" id="sr-posting-id" name="postingId" value="sr-743999">
+      <section class="sr-section">
+        <h2>Personal Information</h2>
+        <div class="sr-field">
+          <label for="sr-resume">Resume / CV<span aria-hidden="true">*</span></label>
+          <div class="sr-upload-widget" id="sr-resume-box">
+            <button type="button">Upload Resume</button>
+            <input id="sr-resume" name="resume" type="file" required style="display:none" aria-hidden="true" tabindex="-1">
+          </div>
+        </div>
+        <div class="sr-field">
+          <label for="sr-cover-letter">Cover Letter (Optional)</label>
+          <div class="sr-upload-widget" id="sr-cover-box">
+            <button type="button">Upload Cover Letter</button>
+            <input id="sr-cover-letter" name="coverLetter" type="file" style="display:none" aria-hidden="true" tabindex="-1">
+          </div>
+        </div>
+        <div class="sr-field">
+          <label for="sr-first-name">First Name<span aria-hidden="true">*</span></label>
+          <input id="sr-first-name" name="firstName" type="text" autocomplete="given-name" required value="">
+        </div>
+        <div class="sr-field">
+          <label for="sr-last-name">Last Name<span aria-hidden="true">*</span></label>
+          <input id="sr-last-name" name="lastName" type="text" autocomplete="family-name" required value="">
+        </div>
+        <div class="sr-field">
+          <label for="sr-email">Email<span aria-hidden="true">*</span></label>
+          <input id="sr-email" name="email" type="email" autocomplete="email" required value="">
+        </div>
+        <div class="sr-field">
+          <label for="sr-phone">Phone Number</label>
+          <input id="sr-phone" name="phoneNumber" type="tel" autocomplete="tel" value="">
+        </div>
+        <div class="sr-field">
+          <label for="sr-city">City</label>
+          <input id="sr-city" name="locationCity" type="text" autocomplete="address-level2" value="">
+        </div>
+        <div class="sr-field">
+          <label for="sr-country">Country</label>
+          <select id="sr-country" name="locationCountry" autocomplete="country-name">
+            <option value="">Select...</option>
+            <option value="United States">United States</option>
+            <option value="Canada">Canada</option>
+            <option value="United Kingdom">United Kingdom</option>
+          </select>
+        </div>
+      </section>
+      <section class="sr-section">
+        <h2>On the Web</h2>
+        <div class="sr-field">
+          <label for="sr-linkedin">LinkedIn Profile</label>
+          <input id="sr-linkedin" name="linkedinUrl" type="url" value="">
+        </div>
+        <div class="sr-field">
+          <label for="sr-website">Website</label>
+          <input id="sr-website" name="websiteUrl" type="url" autocomplete="url" value="">
+        </div>
+      </section>
+      <section class="sr-section">
+        <h2>Screening Questions</h2>
+        <fieldset>
+          <legend>Will you now or in the future require visa sponsorship?</legend>
+          <label><input type="radio" name="sr_sponsorship" value="Yes"> Yes</label>
+          <label><input type="radio" name="sr_sponsorship" value="No"> No</label>
+        </fieldset>
+        <div class="sr-field">
+          <label for="sr-relocate">Are you open to relocation?</label>
+          <select id="sr-relocate" name="sr_relocation">
+            <option value="">Select...</option>
+            <option value="Yes">Yes</option>
+            <option value="No">No</option>
+          </select>
+        </div>
+        <div class="sr-field">
+          <label for="sr-message">Message to Hiring Manager</label>
+          <textarea id="sr-message" name="hiringManagerMessage"></textarea>
+        </div>
+      </section>
+      <button type="submit" id="sr-submit">Submit Application</button>
+    </form>
+  </div>
+</body>
+</html>

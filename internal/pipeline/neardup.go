@@ -321,6 +321,10 @@ var (
 	bracketed   = regexp.MustCompile(`\([^)]*\)|\[[^\]]*\]|\{[^}]*\}`)
 	modeTail    = regexp.MustCompile(`\s[-–—|]\s*(remote|hybrid|on-?site)\s*$`)
 	modeBracket = regexp.MustCompile(`[(\[{]\s*(remote|hybrid|on-?site)\s*[)\]}]`)
+	// modeCommaTail is a work mode written after a comma at the title's end
+	// ("Platform Engineer, Onsite"): read by titleWorkModes only, so it can
+	// keep two jobs apart but never makes two titles match.
+	modeCommaTail = regexp.MustCompile(`,\s*(remote|hybrid|on-?site)\s*$`)
 	// A requisition id has a letter prefix ("R-20431") or five or more digits; a
 	// bare four-digit number is usually a year ("Intern (Summer 2027)") and stays.
 	reqID = regexp.MustCompile(`\b(?:[a-z]{1,3}-?\d{4,}|\d{5,})\b`)
@@ -466,7 +470,8 @@ type dupRec struct {
 	cutOK       bool // markCutTitles: a cut title the cut-title rule may read as one
 	plOnce      sync.Once
 	pl          *placeParse // place: the location parsed once, for boardPlaceFit
-	tier        int8        // tierEmployer or tierJobBoard (tierOfPosting)
+	tier        int8        // tierEmployer or tierJobBoard (boardOfPosting)
+	board       string      // canonical job-board name (boardOfPosting); "" for tierEmployer
 	subj        subjKind    // what the stage may do to it (subjectOf)
 	urls        []string    // urlKeys: normalized identity links
 	reqs        []string    // requisitionIDs: folded, sorted requisition IDs
@@ -475,6 +480,19 @@ type dupRec struct {
 	srcDescDone bool
 	modes       uint8 // workModes: the title's explicit work-mode bits
 	modesDone   bool
+}
+
+// boardName returns the canonical job-board name for d, using the cached field
+// populated by buildRec and falling back to posting.SourceOfPosting if a
+// tierJobBoard struct literal (such as in unit tests) left board empty.
+func (d *dupRec) boardName() string {
+	if d.board != "" {
+		return d.board
+	}
+	if d.tier != tierJobBoard {
+		return ""
+	}
+	return posting.SourceOfPosting(d.rec.Key, d.rec.Posting.SourceHost).Name
 }
 
 // workModes returns titleWorkModes of the posting's title, read once. Only
@@ -661,7 +679,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	recs := make([]*dupRec, len(raw))
 	buildRec := func(i int) {
 		r := raw[i]
-		tier := tierOfPosting(r.Key, r.Posting.SourceHost)
+		tier, board := boardOfPosting(r.Key, r.Posting.SourceHost)
 		pl := parsePlace(r.Posting)
 		fk, _ := posting.FallbackKey(r.Posting.Company, r.Posting.Title, r.Posting.Location)
 		recs[i] = &dupRec{
@@ -669,7 +687,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 			title: textsim.TokenSet(looseTitleWords(r.Posting.Title)),
 			role:  roleTitle(r.Posting.Title), normRole: normRoleTitle(r.Posting.Title),
 			loc: pl.loose, pl: pl,
-			tier: tier, subj: subjectOf(r.Status, tier),
+			tier: tier, board: board, subj: subjectOf(r.Status, tier),
 			urls: urlKeys(r.Posting), reqs: requisitionIDs(r.Key, r.Posting), fallback: fk,
 		}
 		if lk := cutTitleLookup(r.Key, r.Posting.Title); lk != r.Posting.Title {
@@ -1342,7 +1360,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			// conflict will do (placeFitOf, read once per pair and only when
 			// needed). Same-board pairs stay strict.
 			onto := a.tier == tierJobBoard && b.tier == tierEmployer
-			crossBoard := a.tier == tierJobBoard && b.tier == tierJobBoard && a.rec.Key.ATS() != b.rec.Key.ATS()
+			crossBoard := isCrossBoard(a, b)
 			widenPair := onto || crossBoard
 			normRole := onto && !sameRole && a.normRole != "" && a.normRole == b.normRole && !modesConflict
 			samePlace := a.loc == b.loc
@@ -1858,12 +1876,17 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]int, bool)
 			add(urlMatch)
 		}
 	}
-	// Shared-requisition lookup: cross-ATS employer postings sharing at least
+	// Shared-requisition lookup: employer postings sharing at least
 	// one requisition ID and matching by FallbackKey, or by the same company
-	// with non-conflicting directionalPlaceFit. A requisition id is issued per
+	// with non-conflicting directionalPlaceFit (and, when the id is shared only
+	// through links rather than the employer's key, agreeing titles:
+	// sharesKeyRequisition, reqTitleAgrees). A requisition id is issued per
 	// employer, so a company that is only related (relatedCompany, which can be
 	// a shared first word) is not identity: it folds here only when the titles
-	// also agree (reqTitleAgrees).
+	// also agree (reqTitleAgrees). a is a job board and b an employer record,
+	// so the two are never one source; their Key.ATS() can still agree, for a
+	// browser-scraped aggregator copy (pg:*-scrape:*) of an employer careers
+	// page (pg:<site>:*), so it is not compared.
 	if len(a.reqs) > 0 {
 		checkReqList := func(list []int) bool {
 			for idx, j := range list {
@@ -1877,7 +1900,10 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]int, bool)
 				if j >= i || b.rec.Key == a.rec.Key || seen[j] {
 					continue
 				}
-				if a.rec.Key.ATS() == b.rec.Key.ATS() || !sharesRequisition(a.reqs, b.reqs) {
+				// An explicit Onsite against an explicit Remote is a different
+				// job on every path (conflictingModes), a shared requisition
+				// id included: an employer can reuse one id across the modes.
+				if !sharesRequisition(a.reqs, b.reqs) || conflictingModes(a, b) {
 					continue
 				}
 				if a.fallback != "" && a.fallback == b.fallback {
@@ -1887,7 +1913,12 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]int, bool)
 				if a.company == "" || b.company == "" || directionalPlaceFit(a.place(), b.place(), false) == placeConflict {
 					continue
 				}
-				if a.company == b.company || (relatedCompany(a.company, b.company) && reqTitleAgrees(a, b)) {
+				// An id shared only through links can be each source's own
+				// job number (?job_id=12345 on a board and on a careers
+				// site), so the same company needs the titles to agree too;
+				// the requisition the employer's key carries needs no more.
+				if a.company == b.company && (sharesKeyRequisition(a.reqs, b) || reqTitleAgrees(a, b)) ||
+					relatedCompany(a.company, b.company) && reqTitleAgrees(a, b) {
 					add(j)
 				}
 			}
@@ -1903,6 +1934,17 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]int, bool)
 		}
 	}
 	return out, true
+}
+
+// sharesKeyRequisition reports whether reqs holds the requisition id b's key
+// carries (keyRequisition): the employer's own id, not a link's job number.
+func sharesKeyRequisition(reqs []string, b *dupRec) bool {
+	id := keyRequisition(b.rec.Key)
+	if id == "" {
+		return false
+	}
+	_, ok := slices.BinarySearch(reqs, id)
+	return ok
 }
 
 // reqTitleAgrees is the corroboration a shared requisition id needs between
@@ -2583,7 +2625,7 @@ func titleMatchesBoundedWithScratch(a *dupRec, i int, recs []*dupRec, index map[
 		// A cut title scores an employer posting, or a same-company posting on
 		// another job board (crossBoard), on the better of its served title and
 		// its cut lookup.
-		if cut != nil && (recs[j].tier == tierEmployer || a.tier == tierJobBoard && recs[j].tier == tierJobBoard && a.rec.Key.ATS() != recs[j].rec.Key.ATS()) {
+		if cut != nil && (recs[j].tier == tierEmployer || isCrossBoard(a, recs[j])) {
 			if cn := cut[j]; cn > 0 {
 				sim = max(sim, float64(cn)/float64(len(a.cutTitle)+len(recs[j].title)-cn))
 			}

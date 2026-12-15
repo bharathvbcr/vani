@@ -207,6 +207,16 @@ type ErrInfo struct {
 	At      []string `json:"at"`
 }
 
+// Submit is the optional programmatic submit outcome block (fillreportwire.ts SubmitReport).
+type Submit struct {
+	Outcome         string `json:"outcome"`
+	Gate            string `json:"gate,omitempty"`
+	Controls        *int   `json:"controls,omitempty"`
+	ConfirmVia      string `json:"confirmVia,omitempty"`
+	ConfirmMs       *int   `json:"confirmMs,omitempty"`
+	PostClickMissed *int   `json:"postClickMissed,omitempty"`
+}
+
 // Report is the report as stored (fillreportwire.ts FillReport).
 type Report struct {
 	V           int      `json:"v"`
@@ -222,6 +232,7 @@ type Report struct {
 	Calls       *Calls   `json:"calls"`
 	Slow        []Slow   `json:"slow"`
 	Error       *ErrInfo `json:"error"`
+	Submit      *Submit  `json:"submit,omitempty"`
 }
 
 // Line is one line of the log: the report and what the background stamped on it.
@@ -484,6 +495,19 @@ type ScanProblem struct {
 	Exit    string `json:"exit"`
 }
 
+// SubmitStats summarises programmatic submit reports for a host.
+type SubmitStats struct {
+	Reports         int            `json:"reports"`
+	Outcomes        map[string]int `json:"outcomes"`
+	Gates           map[string]int `json:"gates,omitempty"`
+	ConfirmVias     map[string]int `json:"confirm_vias,omitempty"`
+	ConfirmMedianMs *int           `json:"confirm_median_ms,omitempty"`
+	ConfirmMaxMs    *int           `json:"confirm_max_ms,omitempty"`
+	// ConfirmTimed is how many submit reports carried a confirmMs (the n behind the median and max).
+	ConfirmTimed    int `json:"confirm_timed,omitempty"`
+	PostClickMissed int `json:"post_click_missed,omitempty"`
+}
+
 // Host is one portal's host.
 type Host struct {
 	Host        string         `json:"host"`
@@ -495,6 +519,7 @@ type Host struct {
 	LastBuild   string         `json:"last_build"`
 	Timing      *Timing        `json:"timing,omitempty"`
 	Calls       *CallStats     `json:"calls,omitempty"`
+	Submit      *SubmitStats   `json:"submit,omitempty"`
 	// MeaningStates counts the meaning state of the fill reports that have one.
 	MeaningStates map[string]int `json:"meaning_states,omitempty"`
 	// Slowest is the top maxSlowGroups of the fill reports' slow fields by median, then max.
@@ -542,6 +567,22 @@ type errKey struct{ name, message, at string }
 type repInfo struct {
 	trigger, build, version string
 	keys                    map[issueKey]struct{}
+	examined                bool // examinedForm: its missing rows can mean a row is gone
+}
+
+// examinedForm says whether a report's silence about a row can mean the row is gone. A report without a Submit block, or
+// one with rows, did look. A submit report with no rows did only when it passed the audit and clicked (confirmed or
+// unconfirmed) in a page whose form it scanned. A refusal or abort apart from the audit (Submit off, a submit already
+// pending, no control) leaves no rows by design, and a background report reads no form (scan.fields 0).
+func examinedForm(r *Report) bool {
+	if r.Submit == nil || len(r.Rows) > 0 {
+		return true
+	}
+	switch r.Submit.Outcome {
+	case "confirmed", "unconfirmed":
+		return r.Scan.Fields > 0
+	}
+	return false
 }
 
 // fieldKey is what ties a learned row to the issue it answers: the field's kind, label and name (as issueKey builds them).
@@ -574,13 +615,20 @@ type hostAcc struct {
 	states  map[string]int
 	slow    map[[2]string][]int
 	// sim counts the meaning check's timed calls; simNative and simOver are the native times and the waits around them.
-	sim       SimilarNative
-	simNative []int
-	simOver   []int
+	sim              SimilarNative
+	simNative        []int
+	simOver          []int
+	submitReports    int
+	submitOutcomes   map[string]int
+	submitGates      map[string]int
+	submitConfirmVia map[string]int
+	submitConfirmMs  []int
+	submitPostMissed int
 }
 
 // Aggregate groups the log. Issues sort by count, then most recent, and a row is marked PossiblyFixed when its host
-// has a later release (build, or version when a build is missing) with the same trigger whose report lacks it.
+// has a later release (build, or version when a build is missing) with the same trigger whose report lacks it and
+// looked at the form (examinedForm).
 func Aggregate(l *Log, opt Options) Result {
 	res := Result{Lines: l.Total, Skipped: l.Skipped, Reports: len(l.Lines), Portals: []Portal{}}
 	accs := map[[2]string]*hostAcc{}
@@ -689,6 +737,33 @@ func (a *hostAcc) add(ln *Line) {
 			}
 		}
 	}
+	if sub := r.Submit; sub != nil {
+		a.submitReports++
+		if a.submitOutcomes == nil {
+			a.submitOutcomes = map[string]int{}
+		}
+		if sub.Outcome != "" {
+			a.submitOutcomes[sub.Outcome]++
+		}
+		if sub.Gate != "" {
+			if a.submitGates == nil {
+				a.submitGates = map[string]int{}
+			}
+			a.submitGates[sub.Gate]++
+		}
+		if sub.ConfirmVia != "" {
+			if a.submitConfirmVia == nil {
+				a.submitConfirmVia = map[string]int{}
+			}
+			a.submitConfirmVia[sub.ConfirmVia]++
+		}
+		if sub.ConfirmMs != nil && *sub.ConfirmMs >= 0 {
+			a.submitConfirmMs = append(a.submitConfirmMs, *sub.ConfirmMs)
+		}
+		if sub.PostClickMissed != nil && *sub.PostClickMissed > 0 {
+			a.submitPostMissed += *sub.PostClickMissed
+		}
+	}
 	if e := r.Error; e != nil {
 		ek := errKey{name: e.Name, message: e.Message}
 		if len(e.At) > 0 {
@@ -704,7 +779,7 @@ func (a *hostAcc) add(ln *Line) {
 			g.last, g.LastAt = ln.when, ln.At
 		}
 	}
-	rep := repInfo{trigger: r.Trigger, build: ln.Build, version: ln.Version, keys: map[issueKey]struct{}{}}
+	rep := repInfo{trigger: r.Trigger, build: ln.Build, version: ln.Version, keys: map[issueKey]struct{}{}, examined: examinedForm(r)}
 	for _, row := range r.Rows {
 		sanitizeRow(&row)
 		if row.Reason == "learned" {
@@ -828,6 +903,23 @@ func (a *hostAcc) finish(limit int, all bool) Host {
 	if len(a.calls[0]) > 0 {
 		h.Calls = &CallStats{N: len(a.calls[0]), ContactsMedian: median(a.calls[0]), ChooseMedian: median(a.calls[1]), SimilarMedian: median(a.calls[2])}
 	}
+	if a.submitReports > 0 {
+		st := &SubmitStats{
+			Reports:         a.submitReports,
+			Outcomes:        a.submitOutcomes,
+			Gates:           a.submitGates,
+			ConfirmVias:     a.submitConfirmVia,
+			PostClickMissed: a.submitPostMissed,
+		}
+		if len(a.submitConfirmMs) > 0 {
+			med := median(a.submitConfirmMs)
+			mx := slices.Max(a.submitConfirmMs)
+			st.ConfirmMedianMs = &med
+			st.ConfirmMaxMs = &mx
+			st.ConfirmTimed = len(a.submitConfirmMs)
+		}
+		h.Submit = st
+	}
 	h.MeaningStates = a.states
 	for k, v := range a.slow {
 		h.Slowest = append(h.Slowest, SlowGroup{Widget: k[0], Kind: k[1], N: len(v), MedianMs: median(v), MaxMs: slices.Max(v)})
@@ -850,7 +942,7 @@ func (a *hostAcc) finish(limit int, all bool) Host {
 			is.MedianMs = &m
 		}
 		for _, rep := range a.reps {
-			if rep.trigger != k.trigger || compareRelease(rep.build, rep.version, is.LastBuild, is.LastVersion) <= 0 {
+			if !rep.examined || rep.trigger != k.trigger || compareRelease(rep.build, rep.version, is.LastBuild, is.LastVersion) <= 0 {
 				continue
 			}
 			if _, has := rep.keys[k]; !has {

@@ -412,3 +412,49 @@ func TestAutofillIssuesBlanksSensitiveRowAttributes(t *testing.T) {
 		}
 	}
 }
+
+func TestAutofillIssuesShowsSubmitSummary(t *testing.T) {
+	home := issuesHome(t)
+	mk := func(at string, sub map[string]any) string {
+		return issuesLine(t, at, "b1", "jobs.example", func(_, rep map[string]any) {
+			rep["trigger"] = "submit"
+			rep["rows"] = []any{}
+			rep["submit"] = sub
+		})
+	}
+	writeIssuesLog(t, home,
+		mk("2026-12-03T20:00:01Z", map[string]any{"outcome": "confirmed", "controls": 1, "confirmVia": "mutation", "confirmMs": 250}),
+		mk("2026-12-03T20:00:02Z", map[string]any{"outcome": "blocked", "gate": "audit"}),
+		mk("2026-12-03T20:00:03Z", map[string]any{"outcome": "unconfirmed", "controls": 1, "confirmVia": "none", "confirmMs": 10000, "postClickMissed": 2}),
+	)
+	x := newIsoEnv(t)
+	out, _ := x.mustCode(t, exitOK, "autofill", "issues")
+	for _, want := range []string{
+		"submit over 3 reports:",
+		`"confirmed"=1`,
+		`"blocked"=1`,
+		`"unconfirmed"=1`,
+		`gates: "audit"=1`,
+		`confirm via: "mutation"=1`,
+		"confirm ms: median 250 ms, max 10000 ms (n=2)",
+		"post-click missed: 2",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("text output lacks %q:\n%s", want, out)
+		}
+	}
+	js, _ := x.mustCode(t, exitOK, "autofill", "issues", "--json")
+	for _, want := range []string{
+		`"submit":{`,
+		`"reports":3`,
+		`"confirmed":1`,
+		`"audit":1`,
+		`"confirm_median_ms":250`,
+		`"confirm_max_ms":10000`,
+		`"post_click_missed":2`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("JSON output lacks %q:\n%s", want, js)
+		}
+	}
+}

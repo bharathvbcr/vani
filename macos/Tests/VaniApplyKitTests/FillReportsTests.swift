@@ -556,6 +556,27 @@ final class FillReportsTests: XCTestCase {
             XCTAssertFalse(raw.contains(sentinel), "fill-reports.jsonl must not contain \(sentinel)")
         }
     }
+
+    func testSubmitBlockValidation() throws {
+        let cases = try XCTUnwrap(try vectors()["cases"] as? [[String: Any]])
+        let base = try XCTUnwrap(cases.first { $0["name"] as? String == "minimal fill report" }?["in"] as? [String: Any])
+        func withSubmit(_ s: Any) -> [String: Any] {
+            var r = base
+            r["trigger"] = "submit"
+            r["rows"] = [Any]()
+            r["submit"] = s
+            return r
+        }
+        XCTAssertNotNil(FillReports.validate(withSubmit(["outcome": "confirmed", "controls": 1, "confirmVia": "url", "confirmMs": 350])))
+        XCTAssertNotNil(FillReports.validate(withSubmit(["outcome": "blocked", "gate": "readback", "controls": 1])))
+        XCTAssertNotNil(FillReports.validate(withSubmit(["outcome": "unconfirmed", "confirmVia": "none", "confirmMs": 4000, "postClickMissed": 3])))
+        XCTAssertNil(FillReports.validate(withSubmit(["outcome": "confirmed", "url": "https://jobs.example/secret"])))
+        XCTAssertNil(FillReports.validate(withSubmit(["outcome": "blocked", "gate": "unknown"])))
+        XCTAssertNil(FillReports.validate(withSubmit(["outcome": "confirmed", "confirmVia": "unknown"])))
+        XCTAssertNil(FillReports.validate(withSubmit(["outcome": "confirmed", "controls": true])))
+        XCTAssertNil(FillReports.validate(withSubmit(["outcome": "confirmed", "confirmMs": NSNull()])))
+        XCTAssertNil(FillReports.validate(withSubmit(NSNull())))
+    }
 }
 
 private extension ISO8601DateFormatter {

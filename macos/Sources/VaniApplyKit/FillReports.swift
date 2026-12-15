@@ -43,6 +43,9 @@ public enum FillReports {
     static let bands: Set<String> = ["high", "mid", "low"]
     static let meaningStates: Set<String> = ["none", "ran", "down", "timeout"]
     static let vias: Set<String> = ["signature", "autocomplete", "label", "intent", "fuzzy"]
+    static let submitOutcomes: Set<String> = ["confirmed", "blocked", "unconfirmed", "aborted", "error"]
+    static let submitGates: Set<String> = ["off", "audit", "controls", "readback", "cover", "unconfirmed", "pending"]
+    static let confirmVias: Set<String> = ["mutation", "poll", "url", "redirect", "none"]
 
     // MARK: cleaning
 
@@ -137,7 +140,8 @@ public enum FillReports {
     }
 
     private static let rowKeys = ["reason", "kind", "widget", "cls", "label", "name", "automationId", "autocomplete", "required", "options", "via", "band", "detail", "round", "ms"]
-    private static let reportKeys = ["v", "trigger", "exit", "portal", "scan", "filled", "rowsDropped", "rows", "meaning", "ms", "calls", "slow", "error"]
+    private static let reportKeys = ["v", "trigger", "exit", "portal", "scan", "filled", "rowsDropped", "rows", "meaning", "ms", "calls", "slow", "error", "submit"]
+    private static let submitKeys = ["outcome", "gate", "controls", "confirmVia", "confirmMs", "postClickMissed"]
 
     private static func row(_ x: Any) -> [String: Any]? {
         guard let r = record(x), onlyKeys(r, rowKeys),
@@ -209,6 +213,18 @@ public enum FillReports {
         return ["via": via, "wall": wall, "native": native, "warm": BankValidator.isTrue(c["warm"])]
     }
 
+    private static func submitBlock(_ x: Any) -> [String: Any]? {
+        guard let s = record(x), onlyKeys(s, submitKeys),
+              let outcome = oneOf(submitOutcomes, s["outcome"]) else { return nil }
+        var out: [String: Any] = ["outcome": outcome]
+        if s["gate"] != nil { guard let v = oneOf(submitGates, s["gate"]) else { return nil }; out["gate"] = v }
+        if s["controls"] != nil { guard let v = int(s["controls"], maxCount) else { return nil }; out["controls"] = v }
+        if s["confirmVia"] != nil { guard let v = oneOf(confirmVias, s["confirmVia"]) else { return nil }; out["confirmVia"] = v }
+        if s["confirmMs"] != nil { guard let v = int(s["confirmMs"], maxMs) else { return nil }; out["confirmMs"] = v }
+        if s["postClickMissed"] != nil { guard let v = int(s["postClickMissed"], maxCount) else { return nil }; out["postClickMissed"] = v }
+        return out
+    }
+
     /// The report as kept (the JSON object the TypeScript validateFillReport returns), or nil.
     public static func validate(_ rawReport: Any?) -> [String: Any]? {
         guard let r = record(rawReport), onlyKeys(r, reportKeys), int(r["v"], 1) == 1, !BankValidator.isBool(r["v"]),
@@ -265,6 +281,10 @@ public enum FillReports {
             }
             out["error"] = ["name": shaped(errorNameRE, e["name"]) ?? "Error", "message": clean(message, max: maxMessage),
                             "at": Array(frames.prefix(maxFrames))] as [String: Any]
+        }
+        if let subRaw = r["submit"] {
+            guard let s = submitBlock(subRaw) else { return nil }
+            out["submit"] = s
         }
         return out
     }
