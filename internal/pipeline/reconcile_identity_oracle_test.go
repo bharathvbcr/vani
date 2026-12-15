@@ -175,26 +175,63 @@ func oracleMarkURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting,
 	if weakKey(p.Key) || tierOfPosting(p.Key, p.SourceHost) != tierEmployer {
 		return 0, nil
 	}
-	found, ok := bruteURLClaim(p, existing)
-	if !ok || tierOfPosting(p.Key, p.SourceHost) >= identityTier(found.Key, found.Status, found.Posting.SourceHost, p.Key, survivorPolicy{}) {
-		return 0, nil
+	var cands []posting.Key
+	added := map[posting.Key]bool{}
+	pReqs := requisitionIDs(p.Key, p)
+	for _, u := range urlKeys(p) {
+		var urlCands []posting.Key
+		blocked := false
+		for _, r := range existing {
+			if r.Key == p.Key || closed(r.Status) {
+				continue
+			}
+			if !slices.Contains(urlKeys(r.Posting), u) {
+				continue
+			}
+			if !weakKey(r.Key) && identityTier(r.Key, r.Status, r.Posting.SourceHost, p.Key, survivorPolicy{}) <= tierEmployer {
+				blocked = true
+				break
+			}
+			if conflictingRequisitions(pReqs, requisitionIDs(r.Key, r.Posting)) {
+				continue
+			}
+			urlCands = append(urlCands, r.Key)
+		}
+		if blocked {
+			continue
+		}
+		for _, k := range urlCands {
+			if !added[k] {
+				added[k] = true
+				cands = append(cands, k)
+			}
+		}
 	}
-	r, ok := l.Get(found.Key)
-	if !ok || r.Status.Terminal() {
-		return 0, nil
+	n := 0
+	var demoted []posting.Key
+	for _, k := range cands {
+		r, ok := l.Get(k)
+		if !ok || r.Status.Terminal() {
+			continue
+		}
+		e := ledger.Event{
+			V: ledger.SchemaVersion, At: now, Key: k, Status: posting.Duplicate,
+			Annotations: map[string]string{DuplicateOfKey: string(p.Key)},
+			Reason:      "duplicate of " + string(p.Key) + " (same url)",
+		}
+		if err := l.Append(ctx, e); err != nil {
+			return n, err
+		}
+		demoted = append(demoted, k)
+		n++
 	}
-	e := ledger.Event{
-		V: ledger.SchemaVersion, At: now, Key: found.Key, Status: posting.Duplicate,
-		Annotations: map[string]string{DuplicateOfKey: string(p.Key)},
-		Reason:      "duplicate of " + string(p.Key) + " (same url)",
+	seen := map[posting.Key]bool{}
+	for _, k := range demoted {
+		if err := oracleReparent(ctx, l, existing, k, p.Key, now, seen); err != nil {
+			return n, err
+		}
 	}
-	if err := l.Append(ctx, e); err != nil {
-		return 0, err
-	}
-	if err := oracleReparent(ctx, l, existing, found.Key, p.Key, now, nil); err != nil {
-		return 1, err
-	}
-	return 1, nil
+	return n, nil
 }
 
 func compareKeys(a, b posting.Key) int {
