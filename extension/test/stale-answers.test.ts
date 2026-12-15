@@ -550,7 +550,9 @@ describe("a choice is never written as a different option that only reads alike"
     expect(mapChoice("C#", opts)).toBe("C#");
     expect(mapChoice("C++", opts)).toBe("C++");
     expect(mapChoice(" C ", opts)).toBe("C");
-    expect(mapChoice("c#", opts)).toBeNull(); // reads as "c", which three different options also read as
+    // Case alone does not make a different option: since #575 an exact match ignoring case and spacing (punctuation kept) is the
+    // option, so "c#" is "C#" and never "C" or "C++" (choicemap.test.ts "punctuation-preserving exactLabel matching").
+    expect(mapChoice("c#", opts)).toBe("C#");
     expect(mapChoice("Go", opts)).toBe("Go");
   });
   test("the same option shown twice in different case is still one option", () => {
