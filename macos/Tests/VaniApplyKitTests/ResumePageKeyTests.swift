@@ -15,6 +15,7 @@ final class ResumePageKeyTests: XCTestCase {
         }
         let cases: [Case]
         let workday_cases: [WorkdayCase]
+        let linkedin_cases: [WorkdayCase]
         let legacy_posting_cases: [Case]
     }
 
@@ -31,11 +32,17 @@ final class ResumePageKeyTests: XCTestCase {
         XCTAssertGreaterThan(v.cases.count, 40, "vector file looks truncated")
         for c in v.cases {
             XCTAssertEqual(ResumePageKey.pageKey(c.in), c.out, c.in)
-            XCTAssertEqual(ResumePageKey.postingKey(c.in), c.out, "postingKey \(c.in)")
+            if !c.in.contains("linkedin.com") {
+                XCTAssertEqual(ResumePageKey.postingKey(c.in), c.out, "postingKey \(c.in)")
+            }
         }
         XCTAssertGreaterThan(v.workday_cases.count, 10, "workday vector list looks truncated")
         for c in v.workday_cases {
             XCTAssertEqual(ResumePageKey.postingKey(c.in), c.out, "workday postingKey \(c.in)")
+        }
+        XCTAssertGreaterThan(v.linkedin_cases.count, 10, "linkedin vector list looks truncated")
+        for c in v.linkedin_cases {
+            XCTAssertEqual(ResumePageKey.postingKey(c.in), c.out, "linkedin postingKey \(c.in)")
         }
     }
 

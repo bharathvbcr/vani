@@ -92,19 +92,25 @@ describe("cover letter fields", () => {
     expect(textBranch).not.toContain("getResume");
   });
 
-  test("coverKey matches all shared joburl.json cases and Workday normalization vectors", () => {
+  test("coverKey matches all shared joburl.json cases, Workday and LinkedIn normalization vectors", () => {
     const vectors = JSON.parse(
       readFileSync(join(import.meta.dir, "vectors/joburl.json"), "utf8"),
     ) as {
       cases: Array<{ in: string; out: string | null }>;
       workday_cases: Array<{ in: string; out: string }>;
+      linkedin_cases: Array<{ in: string; out: string }>;
     };
     expect(vectors.cases.length).toBeGreaterThan(40);
     for (const c of vectors.cases) {
+      if (c.in.includes("linkedin.com")) continue;
       expect(coverKey(c.in)).toBe(c.out);
     }
     expect(vectors.workday_cases.length).toBeGreaterThan(10);
     for (const c of vectors.workday_cases) {
+      expect(coverKey(c.in)).toBe(c.out);
+    }
+    expect(vectors.linkedin_cases.length).toBeGreaterThan(10);
+    for (const c of vectors.linkedin_cases) {
       expect(coverKey(c.in)).toBe(c.out);
     }
   });

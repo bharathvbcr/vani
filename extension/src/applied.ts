@@ -36,7 +36,7 @@ const HTTP_WITH_HOST = /^https?:\/\/[^/?#\s]/i;
  * The query parameters that name a job on boards serving every posting from one path
  * (internal/joburl.IDParams, in the same order). Every other parameter stays in the browser.
  */
-export const ID_PARAMS = ["gh_jid", "jid", "job_id", "jobid", "req_id", "career_job_req_id", "jobId"];
+export const ID_PARAMS = ["gh_jid", "jid", "job_id", "jobid", "req_id", "career_job_req_id", "jobId", "currentJobId"];
 const ID_VALUE = /^[A-Za-z0-9_-]{1,64}$/;
 const GH_BOARD = /^[A-Za-z0-9_-]{1,100}$/;
 const GH_TOKEN = /^[0-9]{1,20}$/;
@@ -132,12 +132,12 @@ function canonicalSegment(seg: string): string {
 }
 
 /**
- * One key per posting. Same as pageKey except on Workday, where one posting has several routes
- * (/site/job/Location/Title_ID, /en-US/site/job/..., /en-US/site/details/Title_ID from a search,
- * and its /apply/... pages, whose location may be encoded differently): they fold to
- * scheme://host/site/job/[idSegs/]Title_ID[?id=...], preserving any ID-bearing intermediate path
- * segment and job-naming query parameters so distinct requisitions stay separate while route
- * variants of one posting share a per-job resume key.
+ * One key per posting. Same as pageKey except on Workday and LinkedIn, where one posting has
+ * several routes:
+ * - Workday (/site/job/Location/Title_ID, /en-US/site/job/..., /en-US/site/details/Title_ID,
+ *   and /apply/...) folds to scheme://host/site/job/[idSegs/]Title_ID[?id=...].
+ * - LinkedIn (/jobs/view/[slug-]<id>, /jobs/search?currentJobId=<id>, /jobs/collections/...?currentJobId=<id>,
+ *   m.linkedin.com, etc.) folds to scheme://www.linkedin.com[:port]/jobs/view/<id>.
  *
  * pageKey itself stays route-specific: it is what jobFind sends to internal/joburl, which compares
  * it with the ledger's own URLs, so changing it is a change to that shared contract.
@@ -146,8 +146,43 @@ export function postingKey(raw: unknown): string | null {
   const page = pageKey(raw);
   if (page === null) return null;
   const p = workdayPostingParts(page, true);
-  if (p === null) return page;
-  return `${p.base}/${[...p.posting.slice(0, -1).filter(workdaySegmentIsID), p.slug].join("/")}${p.search}`;
+  if (p !== null) return `${p.base}/${[...p.posting.slice(0, -1).filter(workdaySegmentIsID), p.slug].join("/")}${p.search}`;
+  const li = linkedInPosting(page);
+  if (li !== null) return li;
+  return page;
+}
+
+const LINKEDIN_JOB_ID = /^[0-9]{5,20}$/;
+
+function isLinkedInHost(host: string): boolean {
+  return host === "linkedin.com" || (host.length > ".linkedin.com".length && !host.startsWith(".") && host.endsWith(".linkedin.com"));
+}
+
+function extractLinkedInViewID(seg: string): string | null {
+  const dash = seg.lastIndexOf("-");
+  const cand = dash >= 0 ? seg.slice(dash + 1) : seg;
+  return LINKEDIN_JOB_ID.test(cand) ? cand : null;
+}
+
+/**
+ * Fold a normalised LinkedIn posting URL to scheme://www.linkedin.com[:port]/jobs/view/<id>.
+ * Mirrors internal/joburl.LinkedInPosting and ResumePageKey.linkedInPosting.
+ */
+function linkedInPosting(page: string): string | null {
+  const u = new URL(page);
+  if (!isLinkedInHost(u.hostname)) return null;
+  const segs = u.pathname.split("/").filter(Boolean);
+  let id: string | null = null;
+  if (segs.length >= 3 && segs[0]!.toLowerCase() === "jobs" && segs[1]!.toLowerCase() === "view") {
+    id = extractLinkedInViewID(segs[2]!);
+  }
+  if (id === null) {
+    const cur = u.searchParams.get("currentJobId");
+    if (cur !== null && LINKEDIN_JOB_ID.test(cur)) id = cur;
+  }
+  if (id === null) return null;
+  const hostPort = u.port ? `www.linkedin.com:${u.port}` : "www.linkedin.com";
+  return `${u.protocol}//${hostPort}/jobs/view/${id}`;
 }
 
 /**

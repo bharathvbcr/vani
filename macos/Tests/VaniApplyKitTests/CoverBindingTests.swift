@@ -156,6 +156,33 @@ final class CoverBindingTests: XCTestCase {
         XCTAssertEqual(full["body"] as? String, "Workday cover letter body.")
     }
 
+    func testLinkedInVectorsMatchCanonicalPostingKeyAndCollapseSplitPaneURLs() throws {
+        struct VectorFile: Decodable {
+            struct LinkedInCase: Decodable {
+                let `in`: String
+                let out: String
+            }
+            let linkedin_cases: [LinkedInCase]
+        }
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("extension/test/vectors/joburl.json")
+        let vectors = try JSONDecoder().decode(VectorFile.self, from: Data(contentsOf: url))
+        XCTAssertGreaterThan(vectors.linkedin_cases.count, 10)
+        for c in vectors.linkedin_cases {
+            let t = CoverBinding.targets(url: c.in, applyURL: nil)
+            XCTAssertEqual(t.keys, [c.out], c.in)
+            XCTAssertEqual(t.skipped, [], c.in)
+        }
+
+        let viewURL = "https://www.linkedin.com/jobs/view/4489148114/"
+        let splitPaneURL = "https://www.linkedin.com/jobs/search/?currentJobId=4489148114&keywords=engineer"
+        let targets = CoverBinding.targets(url: viewURL, applyURL: splitPaneURL)
+        XCTAssertTrue(targets.sameKey)
+        XCTAssertEqual(targets.keys, ["https://www.linkedin.com/jobs/view/4489148114"])
+    }
+
     func testSkippedNonHTTPAddressAndPartialStoreFullFailureAreReported() throws {
         let r = try rig()
         let skippedTargets = CoverBinding.targets(url: posting, applyURL: "mailto:jobs@example.invalid")
