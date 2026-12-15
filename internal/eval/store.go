@@ -394,26 +394,32 @@ func (s *Store) update(key posting.Key, fn func(prev Entry, exists bool) (Entry,
 	if err != nil {
 		return err
 	}
-	f, err := atomicfile.OpenFile(s.labelsPath(), os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o644)
+	return s.appendJSONLLine(s.labelsPath(), line)
+}
+
+// appendJSONLLine appends one JSONL line to path under the caller's lock,
+// repairing a torn tail with a leading newline before syncing.
+func (s *Store) appendJSONLLine(path string, line []byte) error {
+	f, err := atomicfile.OpenFile(path, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o644)
 	if err != nil {
-		return fmt.Errorf("eval: open labels: %w", err)
+		return fmt.Errorf("eval: open %s: %w", filepath.Base(path), err)
 	}
 	torn, err := atomicfile.TornTail(f)
 	if err != nil {
-		f.Close()
-		return fmt.Errorf("eval: labels: %w", err)
+		_ = f.Close()
+		return fmt.Errorf("eval: %s: %w", filepath.Base(path), err)
 	}
 	if torn {
 		line = append([]byte{'\n'}, line...)
 	}
 	line = append(line, '\n')
 	if _, err := f.Write(line); err != nil {
-		f.Close()
-		return fmt.Errorf("eval: write label: %w", err)
+		_ = f.Close()
+		return fmt.Errorf("eval: write %s: %w", filepath.Base(path), err)
 	}
 	if err := atomicfile.Sync(f); err != nil {
-		f.Close()
-		return fmt.Errorf("eval: sync labels: %w", err)
+		_ = f.Close()
+		return fmt.Errorf("eval: sync %s: %w", filepath.Base(path), err)
 	}
 	return f.Close()
 }

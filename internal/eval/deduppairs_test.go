@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -255,24 +256,92 @@ func TestDedupScopedQueuesAndConcurrentLabeling(t *testing.T) {
 		t.Fatalf("expected independent scoped queues, got q1=%+v q2=%+v", q1, q2)
 	}
 
-	// Concurrent label conflict detection: second AppendDedupLabelIfUnlabeled returns false.
-	lbl := DedupPairLabel{
-		V:         SchemaVersion,
-		PairID:    q1[0].PairID,
-		HashA:     q1[0].HashA,
-		HashB:     q1[0].HashB,
-		Stratum:   q1[0].Stratum,
-		Verdict:   DedupVerdictDuplicate,
-		LabeledAt: time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC),
+	// Concurrent label conflict detection: two goroutines contending for the same
+	// pair with conflicting verdicts must result in exactly one write and one row.
+	start := make(chan struct{})
+	verdicts := []string{DedupVerdictDuplicate, DedupVerdictDistinct}
+	type res struct {
+		wrote bool
+		err   error
 	}
-	wrote, err := s1.AppendDedupLabelIfUnlabeled(lbl)
-	if err != nil || !wrote {
-		t.Fatalf("first append: wrote=%v err=%v", wrote, err)
+	results := make([]res, len(verdicts))
+	var wg sync.WaitGroup
+	for i, v := range verdicts {
+		wg.Add(1)
+		go func(idx int, verdict string) {
+			defer wg.Done()
+			<-start
+			w, err := s1.AppendDedupLabelIfUnlabeled(DedupPairLabel{
+				V:         DedupSchemaVersion,
+				PairID:    q1[0].PairID,
+				HashA:     q1[0].HashA,
+				HashB:     q1[0].HashB,
+				Stratum:   q1[0].Stratum,
+				Verdict:   verdict,
+				LabeledAt: time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC),
+			})
+			results[idx] = res{wrote: w, err: err}
+		}(i, v)
 	}
-	lbl.Verdict = DedupVerdictDistinct
-	wrote, err = s1.AppendDedupLabelIfUnlabeled(lbl)
-	if err != nil || wrote {
-		t.Fatalf("second append should not overwrite: wrote=%v err=%v", wrote, err)
+	close(start)
+	wg.Wait()
+
+	writes := 0
+	for _, r := range results {
+		if r.err != nil {
+			t.Fatalf("concurrent AppendDedupLabelIfUnlabeled error: %v", r.err)
+		}
+		if r.wrote {
+			writes++
+		}
+	}
+	if writes != 1 {
+		t.Fatalf("expected exactly 1 writer to succeed under contention, got %d (%+v)", writes, results)
+	}
+	rawLog, err := os.ReadFile(filepath.Join(base, "labels1", DedupLabelsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Split(strings.TrimSpace(string(rawLog)), "\n"); len(lines) != 1 {
+		t.Fatalf("expected 1 row in %s, got %d:\n%s", DedupLabelsFile, len(lines), string(rawLog))
+	}
+	// Verify lock reused Store's labels.lock (no separate dedup_pairs.lock).
+	if _, err := os.Stat(filepath.Join(base, "labels1", "dedup_pairs.lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no separate dedup_pairs.lock, stat err=%v", err)
+	}
+}
+
+func TestDedupWriteDrawnRejectsOversizeRow(t *testing.T) {
+	base := t.TempDir()
+	s, err := NewStore(filepath.Join(base, "labels"), filepath.Join(base, "text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hA := strings.Repeat("a", 64)
+	hB := strings.Repeat("b", 64)
+	good := []DrawnDedupPair{{
+		V: DedupSchemaVersion, PairID: DedupPairID(hA, hB),
+		HashA: hA, HashB: hB, Stratum: StratumDupShingle, Method: pipeline.DupMethodShingle,
+		Seed: 1, DrawnAt: time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC),
+	}}
+	if err := s.WriteDrawnDedupPairs(good); err != nil {
+		t.Fatal(err)
+	}
+	oversize := []DrawnDedupPair{{
+		V: DedupSchemaVersion, PairID: DedupPairID(hA, hB),
+		HashA: hA, HashB: hB, Stratum: StratumDupShingle, Method: strings.Repeat("x", dedupMaxLabelLine+100),
+		Seed: 1, DrawnAt: time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC),
+	}}
+	if err := s.WriteDrawnDedupPairs(oversize); err == nil {
+		t.Fatal("expected WriteDrawnDedupPairs to reject oversize row")
+	}
+	// Existing queue must remain intact.
+	got, err := s.LoadDrawnDedupPairs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Method != pipeline.DupMethodShingle {
+		t.Fatalf("existing queue was clobbered: %+v", got)
 	}
 }
 
@@ -296,8 +365,8 @@ func TestDedupMissingTextAndHashMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Corrupt snapshot A -> ErrDedupHashMismatch.
-	snapPath := s.dedupSnapshotPath(hA)
+	// Corrupt snapshot A in Store.textDir/<hash> -> ErrDedupHashMismatch.
+	snapPath := filepath.Join(s.textDir, hA)
 	if err := os.WriteFile(snapPath, []byte(`{"tampered":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -364,5 +433,107 @@ func TestDedupLabelAndScoreReplay(t *testing.T) {
 	cancel()
 	if _, err := ScoreDedupPairs(ctx, s, DedupScoreOptions{Resamples: 10}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled ctx: got %v, want context.Canceled", err)
+	}
+}
+
+func TestDedupReplayStatusFaithful(t *testing.T) {
+	t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(2 * time.Hour)
+	desc := dedupDesc("status_faithful", 80)
+
+	mkRec := func(key, ats, company, title, loc string, status posting.Status, firstSeen time.Time, ann map[string]string) ledger.Record {
+		return ledger.Record{
+			Key:    posting.Key(key),
+			Status: status,
+			Posting: posting.Posting{
+				Key:         posting.Key(key),
+				ATS:         posting.ATS(ats),
+				Company:     company,
+				Title:       title,
+				Location:    loc,
+				Description: desc,
+				SeenAt:      firstSeen,
+			},
+			Annotations: ann,
+			FirstSeen:   firstSeen,
+			LastEvent:   firstSeen,
+		}
+	}
+
+	// 1. Live employer survivor + Digested job-board copy:
+	//    production defers folding (copy waits for undigested survivor).
+	liveEmployer := mkRec("gh:acme:1", "gh", "Acme Corp", "Senior Backend Engineer", "San Francisco, CA", posting.Live, t1, nil)
+	digestedBoard := mkRec("hm:himalayas:acme-1", "hm", "Acme Corp", "Senior Backend Engineer", "San Francisco, CA", posting.Digested, t0,
+		map[string]string{pipeline.AnnDupCandidateOf: "gh:acme:1", pipeline.AnnDupScore: "1.00"})
+	got, err := ReplayDedupPair(context.Background(), DedupSnapshotFromRecord(liveEmployer), DedupSnapshotFromRecord(digestedBoard))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got {
+		t.Fatalf("live-survivor/digested-board-copy: got predictedDup=true, want false (digested copy must wait)")
+	}
+
+	// 2. Live employer survivor (earlier FirstSeen) + Digested employer copy (later FirstSeen):
+	//    production also defers folding (DigestedEmployerWaiting).
+	liveEmpEarly := mkRec("gh:acme:10", "gh", "Acme Corp", "Senior Backend Engineer", "San Francisco, CA", posting.Live, t0, nil)
+	digestedEmpLate := mkRec("gh:acme:11", "gh", "Acme Corp", "Senior Backend Engineer", "San Francisco, CA", posting.Digested, t1, nil)
+	got, err = ReplayDedupPair(context.Background(), DedupSnapshotFromRecord(liveEmpEarly), DedupSnapshotFromRecord(digestedEmpLate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got {
+		t.Fatalf("live-survivor/digested-employer-copy: got predictedDup=true, want false (digested copy must wait)")
+	}
+
+	// 3. Digested employer survivor + Digested job-board copy:
+	//    survivor is digested, so the digested copy folds.
+	digestedEmployer := mkRec("gh:acme:2", "gh", "Acme Corp", "Senior Backend Engineer", "San Francisco, CA", posting.Digested, t1, nil)
+	got, err = ReplayDedupPair(context.Background(), DedupSnapshotFromRecord(digestedEmployer), DedupSnapshotFromRecord(digestedBoard))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got {
+		t.Fatalf("digested-survivor/digested-board-copy: got predictedDup=false, want true")
+	}
+
+	// 4. Live employer survivor + pre-fold Duplicate job-board copy:
+	//    normalizing Duplicate -> Live reproduces the fold.
+	dupBoard := mkRec("hm:himalayas:acme-2", "hm", "Acme Corp", "Senior Backend Engineer", "San Francisco, CA", posting.Duplicate, t0,
+		map[string]string{pipeline.DuplicateOfKey: "gh:acme:1", pipeline.AnnDupMethod: pipeline.DupMethodShingle})
+	got, err = ReplayDedupPair(context.Background(), DedupSnapshotFromRecord(liveEmployer), DedupSnapshotFromRecord(dupBoard))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got {
+		t.Fatalf("live-survivor/duplicate-board-copy: got predictedDup=false, want true")
+	}
+
+	// 5. End-to-end DrawDedupPairs -> ScoreDedupPairs preserves status for candidate pairs.
+	base := t.TempDir()
+	s, err := NewStore(filepath.Join(base, "labels"), filepath.Join(base, "text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	drawRes, err := DrawDedupPairs([]ledger.Record{liveEmployer, digestedBoard}, s, DedupDrawOptions{N: 5, Seed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if drawRes.DrawnCount != 1 || drawRes.Drawn[0].Stratum != StratumDupCandidate {
+		t.Fatalf("expected 1 candidate pair, got %+v", drawRes)
+	}
+	if err := s.AppendDedupLabel(DedupPairLabel{
+		HashA:   drawRes.Drawn[0].HashA,
+		HashB:   drawRes.Drawn[0].HashB,
+		Stratum: drawRes.Drawn[0].Stratum,
+		Verdict: DedupVerdictDistinct,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := ScoreDedupPairs(context.Background(), s, DedupScoreOptions{Resamples: 10, Seed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Overall.FP != 0 || rep.Overall.TN != 1 {
+		t.Fatalf("expected live-survivor/digested-copy candidate not to be scored as FP, got %+v", rep.Overall)
 	}
 }

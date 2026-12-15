@@ -100,8 +100,8 @@ and work while a run holds the ledger.
 - `vani jobs serve` is the Mac app's long-lived Jobs reader (NDJSON on stdin/stdout). It is not
   for agents: run `vani --json jobs list|stats|gaps|show` instead, which reply identically.
 - `vani labels` prints the label vocabularies (fit, status, category, triage).
-- `vani watchlist list` lists the boards. `vani prefilter`, `vani eval` (`eval dedup draw|label|score`
-  for near-duplicate pair evaluation on the same eval store) and `vani relevance`
+- `vani watchlist list` lists the boards. `vani prefilter`, `vani eval` (`eval dedup score`
+  for read-only near-duplicate pair scoring on the same eval store) and `vani relevance`
   report on the filter and the label set. `vani relevance --what-if-summary FILE` measures a
   draft target summary locally and writes nothing. Its yes-yield table is raw counts per audit
   stratum and disagreement cell, never a population estimate.
@@ -138,6 +138,8 @@ and work while a run holds the ledger.
 - `vani jobs mark KEY saved|applied|hidden|clear|<stage>|unstage`
 - `vani jobs note KEY TEXT`
 - `vani audit answer`
+- `vani eval dedup draw` and `vani eval dedup label` (write sanitized pair snapshots and the
+  drawn queue to the eval text dir, and hash-only verdicts to the label dir)
 - `vani impressions log`
 
 **Change setup:**

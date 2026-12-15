@@ -24,16 +24,19 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
-	"github.com/bharathvbcr/Vani/internal/filelock"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
 const (
+	// DedupSchemaVersion is the schema version for dedup pair labels, queues,
+	// and snapshots, decoupled from eval.SchemaVersion so labels.jsonl schema
+	// bumps never invalidate dedup_pairs.jsonl.
+	DedupSchemaVersion = 1
+
 	// DedupLabelsFile is the append-only hash-keyed dedup verdict log inside Store.labelDir.
 	DedupLabelsFile = "dedup_pairs.jsonl"
-	dedupLockFile   = "dedup_pairs.lock"
 
 	// DedupMaxBatch bounds one dedup draw or label session.
 	DedupMaxBatch = 200
@@ -156,7 +159,7 @@ type DedupPairLabel struct {
 
 // Validate checks that e is well-formed.
 func (e DedupPairLabel) Validate() error {
-	if e.V != SchemaVersion {
+	if e.V != DedupSchemaVersion {
 		return fmt.Errorf("eval: unsupported dedup label schema version %d", e.V)
 	}
 	if !validHash(e.HashA) || !validHash(e.HashB) {
@@ -195,7 +198,7 @@ type DrawnDedupPair struct {
 
 // Validate checks that d is well-formed.
 func (d DrawnDedupPair) Validate() error {
-	if d.V != SchemaVersion {
+	if d.V != DedupSchemaVersion {
 		return fmt.Errorf("eval: unsupported drawn dedup schema version %d", d.V)
 	}
 	if !validHash(d.HashA) || !validHash(d.HashB) || d.HashA == d.HashB {
@@ -210,25 +213,30 @@ func (d DrawnDedupPair) Validate() error {
 	return nil
 }
 
-// DedupSnapshot is a sanitized local-only posting snapshot stored under
-// textDir/dedup_<sha256>.json. Owner marks and ledger annotations are omitted;
-// URLs drop query/fragment/userinfo tokens; contact shapes are scrubbed.
+// DedupSnapshot is a sanitized local-only posting snapshot stored via
+// Store.PutText under textDir/<sha256>. Owner marks and ledger annotations are
+// omitted; URLs drop query/fragment/userinfo tokens; contact shapes are
+// scrubbed. Status and FirstSeen are preserved so offline replay reproduces
+// production near-duplicate status rules (e.g. a digested copy waiting on an
+// undigested survivor) and nearDupRank tie-breaking.
 type DedupSnapshot struct {
-	V           int         `json:"v"`
-	Key         posting.Key `json:"key"`
-	ATS         posting.ATS `json:"ats"`
-	Company     string      `json:"company"`
-	Title       string      `json:"title"`
-	Location    string      `json:"location,omitempty"`
-	Remote      bool        `json:"remote,omitempty"`
-	Department  string      `json:"department,omitempty"`
-	URL         string      `json:"url,omitempty"`
-	ApplyURL    string      `json:"apply_url,omitempty"`
-	PostedAt    time.Time   `json:"posted_at,omitzero"`
-	UpdatedAt   time.Time   `json:"updated_at,omitzero"`
-	SeenAt      time.Time   `json:"seen_at,omitzero"`
-	SourceHost  string      `json:"source_host,omitempty"`
-	Description string      `json:"description"`
+	V           int            `json:"v"`
+	Key         posting.Key    `json:"key"`
+	ATS         posting.ATS    `json:"ats"`
+	Status      posting.Status `json:"status,omitempty"`
+	FirstSeen   time.Time      `json:"first_seen,omitzero"`
+	Company     string         `json:"company"`
+	Title       string         `json:"title"`
+	Location    string         `json:"location,omitempty"`
+	Remote      bool           `json:"remote,omitempty"`
+	Department  string         `json:"department,omitempty"`
+	URL         string         `json:"url,omitempty"`
+	ApplyURL    string         `json:"apply_url,omitempty"`
+	PostedAt    time.Time      `json:"posted_at,omitzero"`
+	UpdatedAt   time.Time      `json:"updated_at,omitzero"`
+	SeenAt      time.Time      `json:"seen_at,omitzero"`
+	SourceHost  string         `json:"source_host,omitempty"`
+	Description string         `json:"description"`
 }
 
 // ToPosting converts s back to a posting.Posting for offline replay.
@@ -251,14 +259,38 @@ func (s DedupSnapshot) ToPosting() posting.Posting {
 	}
 }
 
-// DedupSnapshotFromPosting builds a sanitized, bounded DedupSnapshot from p.
-func DedupSnapshotFromPosting(p posting.Posting) DedupSnapshot {
+func replayStatus(st posting.Status) posting.Status {
+	switch st {
+	case "", posting.Duplicate, posting.Dead, posting.Dropped:
+		return posting.Live
+	default:
+		if st.Valid() {
+			return st
+		}
+		return posting.Live
+	}
+}
+
+// DedupSnapshotFromRecord builds a sanitized, bounded DedupSnapshot from a
+// ledger record, preserving its replay status (normalizing post-fold Duplicate
+// back to Live) and FirstSeen timestamp.
+func DedupSnapshotFromRecord(r ledger.Record) DedupSnapshot {
+	p := r.Posting
+	if p.Key == "" {
+		p.Key = r.Key
+	}
+	firstSeen := r.FirstSeen.UTC()
+	if firstSeen.IsZero() {
+		firstSeen = p.SeenAt.UTC()
+	}
 	desc := truncateUTF8Bytes(p.Description, dedupMaxDescBytes)
 	desc = fieldtriage.ScrubContacts(desc, "[redacted]")
 	return DedupSnapshot{
-		V:           SchemaVersion,
+		V:           DedupSchemaVersion,
 		Key:         p.Key,
 		ATS:         p.ATS,
+		Status:      replayStatus(r.Status),
+		FirstSeen:   firstSeen,
 		Company:     fieldtriage.ScrubContacts(strings.TrimSpace(p.Company), "[redacted]"),
 		Title:       fieldtriage.ScrubContacts(strings.TrimSpace(p.Title), "[redacted]"),
 		Location:    fieldtriage.ScrubContacts(strings.TrimSpace(p.Location), "[redacted]"),
@@ -272,6 +304,17 @@ func DedupSnapshotFromPosting(p posting.Posting) DedupSnapshot {
 		SourceHost:  strings.ToLower(strings.TrimSpace(p.SourceHost)),
 		Description: desc,
 	}
+}
+
+// DedupSnapshotFromPosting builds a sanitized, bounded DedupSnapshot from p
+// with Status Live.
+func DedupSnapshotFromPosting(p posting.Posting) DedupSnapshot {
+	return DedupSnapshotFromRecord(ledger.Record{
+		Key:       p.Key,
+		Status:    posting.Live,
+		Posting:   p,
+		FirstSeen: p.SeenAt,
+	})
 }
 
 func sanitizeDedupURL(raw string) string {
@@ -374,12 +417,9 @@ func (s *Store) dedupDrawnPath() string {
 	return filepath.Join(s.textDir, "dedup_drawn_"+hex.EncodeToString(sum[:8])+".jsonl")
 }
 
-func (s *Store) dedupSnapshotPath(hash string) string {
-	return filepath.Join(s.textDir, "dedup_"+hash+".json")
-}
-
 // PutDedupSnapshot atomically writes a sanitized DedupSnapshot into s.textDir
-// (mode 0600) after verifying s.textDir resolves outside any git repository.
+// via Store.PutText (mode 0600) after verifying s.textDir resolves outside any
+// git repository.
 func (s *Store) PutDedupSnapshot(snap DedupSnapshot) (string, error) {
 	if s == nil {
 		return "", errors.New("eval: no label store")
@@ -388,7 +428,7 @@ func (s *Store) PutDedupSnapshot(snap DedupSnapshot) (string, error) {
 		return "", err
 	}
 	if snap.V == 0 {
-		snap.V = SchemaVersion
+		snap.V = DedupSchemaVersion
 	}
 	raw, err := json.Marshal(snap)
 	if err != nil {
@@ -397,22 +437,10 @@ func (s *Store) PutDedupSnapshot(snap DedupSnapshot) (string, error) {
 	if len(raw) > dedupMaxSnapshotBytes {
 		return "", fmt.Errorf("eval: dedup snapshot is %d bytes, max %d", len(raw), dedupMaxSnapshotBytes)
 	}
-	sum := sha256.Sum256(raw)
-	hash := hex.EncodeToString(sum[:])
-	dst := s.dedupSnapshotPath(hash)
-	if existing, err := atomicfile.ReadFile(dst); err == nil {
-		esum := sha256.Sum256(existing)
-		if hex.EncodeToString(esum[:]) == hash {
-			return hash, nil
-		}
-	}
-	if err := atomicfile.Write(dst, raw); err != nil {
-		return "", fmt.Errorf("eval: write dedup snapshot: %w", err)
-	}
-	return hash, nil
+	return s.PutText(string(raw))
 }
 
-// LoadDedupSnapshot reads s.textDir/dedup_<hash>.json and verifies its SHA-256.
+// LoadDedupSnapshot reads a DedupSnapshot via Store.Text and verifies its SHA-256.
 func (s *Store) LoadDedupSnapshot(hash string) (DedupSnapshot, error) {
 	if s == nil {
 		return DedupSnapshot{}, errors.New("eval: no label store")
@@ -420,27 +448,21 @@ func (s *Store) LoadDedupSnapshot(hash string) (DedupSnapshot, error) {
 	if !validHash(hash) {
 		return DedupSnapshot{}, fmt.Errorf("eval: malformed dedup snapshot hash %q", hash)
 	}
-	path := s.dedupSnapshotPath(hash)
-	info, err := os.Stat(path)
+	raw, err := s.Text(hash)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return DedupSnapshot{}, fmt.Errorf("%w: %s", ErrMissingDedupText, hash)
 		}
-		return DedupSnapshot{}, fmt.Errorf("eval: stat dedup snapshot %s: %w", hash, err)
-	}
-	if info.Size() > dedupMaxSnapshotBytes {
-		return DedupSnapshot{}, fmt.Errorf("eval: dedup snapshot %s is %d bytes, max %d", hash, info.Size(), dedupMaxSnapshotBytes)
-	}
-	raw, err := atomicfile.ReadFile(path)
-	if err != nil {
 		return DedupSnapshot{}, fmt.Errorf("eval: read dedup snapshot %s: %w", hash, err)
 	}
-	sum := sha256.Sum256(raw)
-	if got := hex.EncodeToString(sum[:]); got != hash {
+	if len(raw) > dedupMaxSnapshotBytes {
+		return DedupSnapshot{}, fmt.Errorf("eval: dedup snapshot %s is %d bytes, max %d", hash, len(raw), dedupMaxSnapshotBytes)
+	}
+	if got := HashText(raw); got != hash {
 		return DedupSnapshot{}, fmt.Errorf("%w: expected %s, got %s", ErrDedupHashMismatch, hash, got)
 	}
 	var snap DedupSnapshot
-	if err := json.Unmarshal(raw, &snap); err != nil {
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
 		return DedupSnapshot{}, fmt.Errorf("eval: decode dedup snapshot %s: %w", hash, err)
 	}
 	return snap, nil
@@ -455,13 +477,16 @@ func (s *Store) WriteDrawnDedupPairs(pairs []DrawnDedupPair) error {
 		return err
 	}
 	var buf bytes.Buffer
-	for _, p := range pairs {
+	for i, p := range pairs {
 		if err := p.Validate(); err != nil {
 			return err
 		}
 		line, err := json.Marshal(p)
 		if err != nil {
 			return fmt.Errorf("eval: marshal drawn dedup pair: %w", err)
+		}
+		if len(line) > dedupMaxLabelLine {
+			return fmt.Errorf("eval: drawn dedup pair %d exceeds %d bytes", i+1, dedupMaxLabelLine)
 		}
 		buf.Write(line)
 		buf.WriteByte('\n')
@@ -612,29 +637,6 @@ func (s *Store) LoadDedupLabels() ([]DedupPairLabel, map[string]DedupPairLabel, 
 	}
 }
 
-func (s *Store) lockDedupLabels() (unlock func(), err error) {
-	f, err := atomicfile.OpenFile(filepath.Join(s.labelDir, dedupLockFile), os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("eval: open dedup labels lock: %w", err)
-	}
-	deadline := time.Now().Add(lockWait)
-	for {
-		err := filelock.TryLock(f, true)
-		if err == nil {
-			return func() { _ = filelock.Unlock(f); _ = f.Close() }, nil
-		}
-		if !errors.Is(err, filelock.ErrWouldBlock) {
-			_ = f.Close()
-			return nil, fmt.Errorf("eval: lock dedup labels: %w", err)
-		}
-		if !time.Now().Before(deadline) {
-			_ = f.Close()
-			return nil, ErrBusy
-		}
-		time.Sleep(lockRetry)
-	}
-}
-
 // AppendDedupLabel validates e and durably appends it to s.labelDir/dedup_pairs.jsonl.
 func (s *Store) AppendDedupLabel(e DedupPairLabel) error {
 	_, err := s.appendDedupLabel(e, false)
@@ -653,7 +655,7 @@ func (s *Store) appendDedupLabel(e DedupPairLabel, onlyIfUnlabeled bool) (bool, 
 	}
 	e.HashA, e.HashB = CanonicalDedupHashes(e.HashA, e.HashB)
 	if e.V == 0 {
-		e.V = SchemaVersion
+		e.V = DedupSchemaVersion
 	}
 	if e.PairID == "" && validHash(e.HashA) && validHash(e.HashB) {
 		e.PairID = DedupPairID(e.HashA, e.HashB)
@@ -672,7 +674,7 @@ func (s *Store) appendDedupLabel(e DedupPairLabel, onlyIfUnlabeled bool) (bool, 
 		return false, err
 	}
 
-	unlock, err := s.lockDedupLabels()
+	unlock, err := s.lockLabels()
 	if err != nil {
 		return false, err
 	}
@@ -687,29 +689,10 @@ func (s *Store) appendDedupLabel(e DedupPairLabel, onlyIfUnlabeled bool) (bool, 
 			return false, nil
 		}
 	}
-
-	f, err := atomicfile.OpenFile(s.dedupLabelsPath(), os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o644)
-	if err != nil {
-		return false, fmt.Errorf("eval: open %s: %w", DedupLabelsFile, err)
+	if err := s.appendJSONLLine(s.dedupLabelsPath(), line); err != nil {
+		return false, err
 	}
-	torn, err := atomicfile.TornTail(f)
-	if err != nil {
-		_ = f.Close()
-		return false, fmt.Errorf("eval: %s: %w", DedupLabelsFile, err)
-	}
-	if torn {
-		line = append([]byte{'\n'}, line...)
-	}
-	line = append(line, '\n')
-	if _, err := f.Write(line); err != nil {
-		_ = f.Close()
-		return false, fmt.Errorf("eval: write %s: %w", DedupLabelsFile, err)
-	}
-	if err := atomicfile.Sync(f); err != nil {
-		_ = f.Close()
-		return false, fmt.Errorf("eval: sync %s: %w", DedupLabelsFile, err)
-	}
-	return true, f.Close()
+	return true, nil
 }
 
 // --- Stratified Draw ---
@@ -732,7 +715,7 @@ type DedupDrawResult struct {
 }
 
 type dedupCandidate struct {
-	a, b    posting.Posting
+	a, b    ledger.Record
 	stratum string
 	method  string
 	sortKey string
@@ -796,8 +779,8 @@ func DrawDedupPairs(recs []ledger.Record, s *Store, opts DedupDrawOptions) (Dedu
 			for cursors[st] < len(cands) {
 				c := cands[cursors[st]]
 				cursors[st]++
-				snapA := DedupSnapshotFromPosting(c.a)
-				snapB := DedupSnapshotFromPosting(c.b)
+				snapA := DedupSnapshotFromRecord(c.a)
+				snapB := DedupSnapshotFromRecord(c.b)
 				hashA, err := dedupSnapshotHash(snapA)
 				if err != nil {
 					continue
@@ -819,7 +802,7 @@ func DrawDedupPairs(recs []ledger.Record, s *Store, opts DedupDrawOptions) (Dedu
 				}
 				seenPairs[pairID] = true
 				drawn = append(drawn, DrawnDedupPair{
-					V:       SchemaVersion,
+					V:       DedupSchemaVersion,
 					PairID:  pairID,
 					HashA:   hashA,
 					HashB:   hashB,
@@ -853,7 +836,7 @@ func DrawDedupPairs(recs []ledger.Record, s *Store, opts DedupDrawOptions) (Dedu
 
 func dedupSnapshotHash(snap DedupSnapshot) (string, error) {
 	if snap.V == 0 {
-		snap.V = SchemaVersion
+		snap.V = DedupSchemaVersion
 	}
 	raw, err := json.Marshal(snap)
 	if err != nil {
@@ -862,8 +845,7 @@ func dedupSnapshotHash(snap DedupSnapshot) (string, error) {
 	if len(raw) > dedupMaxSnapshotBytes {
 		return "", fmt.Errorf("eval: snapshot exceeds %d bytes", dedupMaxSnapshotBytes)
 	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:]), nil
+	return HashText(string(raw)), nil
 }
 
 func buildDedupPools(recs []ledger.Record, byKey map[posting.Key]ledger.Record) map[string][]dedupCandidate {
@@ -883,7 +865,7 @@ func buildDedupPools(recs []ledger.Record, byKey map[posting.Key]ledger.Record) 
 		}
 		seen[sk] = true
 		pools[st] = append(pools[st], dedupCandidate{
-			a: a.Posting, b: b.Posting, stratum: st, method: method, sortKey: sk,
+			a: a, b: b, stratum: st, method: method, sortKey: sk,
 		})
 	}
 
@@ -1021,7 +1003,7 @@ func LabelDedupPairs(in io.Reader, out io.Writer, s *Store, maxN int) (int, erro
 			return written, nil
 		}
 		ok, err := s.AppendDedupLabelIfUnlabeled(DedupPairLabel{
-			V:         SchemaVersion,
+			V:         DedupSchemaVersion,
 			PairID:    dp.PairID,
 			HashA:     dp.HashA,
 			HashB:     dp.HashB,
@@ -1174,14 +1156,16 @@ type DedupScoreReport struct {
 }
 
 // ReplayDedupPair replays two snapshots in an isolated in-memory ledger through
-// pipeline.AnnotateNearDuplicates. It fails closed if AnnotateNearDuplicates
-// returns Partial=true.
+// pipeline.AnnotateNearDuplicates, preserving each snapshot's ledger Status and
+// FirstSeen timestamp so production status rules (such as a digested copy
+// waiting for an undigested survivor) and nearDupRank ordering are faithfully
+// reproduced. It fails closed if AnnotateNearDuplicates returns Partial=true.
 func ReplayDedupPair(ctx context.Context, a, b DedupSnapshot) (predictedDup bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	mem := newDedupMemLedger()
-	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	pa, pb := a.ToPosting(), b.ToPosting()
 	if pa.Key == "" {
 		pa.Key = "eval:a:1"
@@ -1189,17 +1173,32 @@ func ReplayDedupPair(ctx context.Context, a, b DedupSnapshot) (predictedDup bool
 	if pb.Key == "" || pb.Key == pa.Key {
 		pb.Key = "eval:b:2"
 	}
+	atA := a.FirstSeen.UTC()
+	if atA.IsZero() {
+		atA = baseNow
+	}
+	atB := b.FirstSeen.UTC()
+	if atB.IsZero() {
+		atB = baseNow.Add(time.Minute)
+	}
+	runAt := baseNow.Add(2 * time.Minute)
+	if atA.After(runAt) {
+		runAt = atA.Add(time.Minute)
+	}
+	if atB.After(runAt) {
+		runAt = atB.Add(time.Minute)
+	}
 	if err := mem.Append(ctx, ledger.Event{
-		V: ledger.SchemaVersion, At: now, Key: pa.Key, Status: posting.Live, Posting: &pa,
+		V: ledger.SchemaVersion, At: atA, Key: pa.Key, Status: replayStatus(a.Status), Posting: &pa,
 	}); err != nil {
 		return false, fmt.Errorf("eval: replay append a: %w", err)
 	}
 	if err := mem.Append(ctx, ledger.Event{
-		V: ledger.SchemaVersion, At: now.Add(time.Minute), Key: pb.Key, Status: posting.Live, Posting: &pb,
+		V: ledger.SchemaVersion, At: atB, Key: pb.Key, Status: replayStatus(b.Status), Posting: &pb,
 	}); err != nil {
 		return false, fmt.Errorf("eval: replay append b: %w", err)
 	}
-	rep, err := pipeline.AnnotateNearDuplicates(ctx, mem, now.Add(2*time.Minute), pipeline.NearDupOptions{})
+	rep, err := pipeline.AnnotateNearDuplicates(ctx, mem, runAt, pipeline.NearDupOptions{})
 	if err != nil {
 		return false, fmt.Errorf("eval: replay neardup: %w", err)
 	}
