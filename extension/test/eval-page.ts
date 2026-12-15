@@ -112,7 +112,7 @@ async function runEvalStage(persona: PersonaBankFixture, opts: EvalPageOptions):
   const pageKey = opts.step ? `${opts.host}/eval/step-${opts.step}` : `${opts.host}/eval`;
 
   let similarReport: SimilarReport | undefined;
-  let matchesMap = matchAll(refs, bank, opts.host, undefined, FIXED_NOW.getTime(), pageKey);
+  let matchesMap = matchAll(refs, bank, opts.host, undefined, pageKey);
   let pickOpt: ((value: string, options: readonly string[], field: FieldInfo) => Promise<string | null>) | undefined;
 
   if (opts.stage === "embedding" && opts.similarUrl) {
