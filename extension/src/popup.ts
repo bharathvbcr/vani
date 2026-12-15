@@ -463,7 +463,10 @@ function createAnswerRow(a: Answer): AnswerRowElements {
   delBtn.className = "sm danger";
   delBtn.textContent = "Del";
 
-  act.append(copyBtn, editBtn, delBtn);
+  const actions = document.createElement("div");
+  actions.className = "answer-actions";
+  actions.append(copyBtn, editBtn, delBtn);
+  act.append(actions);
   tr.append(keyCell, valCell, countCell, act);
 
   const parts: AnswerRowElements = { tr, keyCell, valCell, countCell, copyBtn, editBtn, delBtn };
@@ -561,10 +564,6 @@ function render(): void {
   if (storageActions) storageActions.hidden = !browserOnly;
   const bytes = bankBytes(current);
   $("#size").textContent = `${Math.round(bytes / 1000)} KB`;
-  const quotaFill = $("#quota-fill");
-  if (quotaFill) {
-    quotaFill.style.display = "none";
-  }
 
   renderBasics();
   ($("#selfid") as HTMLInputElement).checked = current.settings.captureSelfId;

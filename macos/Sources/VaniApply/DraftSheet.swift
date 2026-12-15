@@ -44,6 +44,7 @@ struct DraftSheet: View {
                         Stepper("Length", value: $words, in: 40...400, step: 20)
                             .labelsHidden()
                             .fixedSize()
+                            .accessibilityLabel("Maximum words")
                     }
                     .fixedSize(horizontal: true, vertical: false)
                 }
