@@ -4,7 +4,9 @@
 import { FDocument, FElement, FInput, userEvent } from "./wddom";
 
 /** How the widget takes a value. events: typing inserts and fires input (today's model). keys: the widget handles keydown itself
- * (preventDefault, sets .value from script, no input event: H2). inert: neither keys nor input events change its state. */
+ * (preventDefault, sets .value from script, no input event: H2). inert: no key and no script's input event changes its state; a
+ * person's (trusted) input event is taken and shown in the display box, as a person typing on the real page is (added with #648, whose
+ * reads trust the display box over input.value). */
 export type Behaviour = "events" | "keys" | "inert";
 /** How the real input is laid out. visible; overlay: transparent (opacity 0) under/over the display box; offscreen: 0 px wide,
  * parked outside the viewport. The display box and the wrapper stay visible in all three (H1). */
