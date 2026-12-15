@@ -764,15 +764,15 @@ func TestCutTitle(t *testing.T) {
 	}
 	bracket := "Gadget Modeling Engineer, Synthetic Inference Fabric and Layout (Senior / Principal)"
 	cut := cutTitle(t, bracket, 80)
-	if got := cutTitleLookup(boardKey(t, "hm", "1"), cut); got != "Gadget Modeling Engineer, Synthetic Inference Fabric and Layout " {
+	if got := cutTitleLookup(posting.BoardHimalayas, cut); got != "Gadget Modeling Engineer, Synthetic Inference Fabric and Layout " {
 		t.Fatalf("cutTitleLookup(%q) = %q", cut, got)
 	}
-	for _, k := range []posting.Key{boardKey(t, "dc", "1"), boardKey(t, "gh", "1")} {
-		if got := cutTitleLookup(k, cut); got != cut {
-			t.Fatalf("cutTitleLookup(%s) changed a title its source does not cut: %q", k, got)
+	for _, bid := range []posting.BoardID{posting.BoardDice, ""} {
+		if got := cutTitleLookup(bid, cut); got != cut {
+			t.Fatalf("cutTitleLookup(%q) changed a title its source does not cut: %q", bid, got)
 		}
 	}
-	if got := cutTitleLookup(boardKey(t, "hm", "1"), bracket); got != bracket {
+	if got := cutTitleLookup(posting.BoardHimalayas, bracket); got != bracket {
 		t.Fatalf("a closed bracket is kept: %q", got)
 	}
 	if widenString(widenTitle|widenCompany|widenText|widenPlace) != "company,place,text,title" || widenString(0) != "" {

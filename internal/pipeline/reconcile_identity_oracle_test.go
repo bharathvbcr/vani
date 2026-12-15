@@ -102,6 +102,11 @@ func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (po
 				return r.Key, "", true
 			}
 		}
+		if posting.BoardIdentity(p.Key, p.SourceHost) != "" {
+			if s, ok := bruteSurvivor(p, now, fk, existing); ok && s != p.Key {
+				return s, "same role on another ats", true
+			}
+		}
 		return "", "", false
 	}
 	// Rule 2.
@@ -130,9 +135,10 @@ func bruteShares(p, other posting.Posting, otherKey posting.Key) bool {
 func bruteCrossCandidates(p posting.Posting, fk posting.Key, existing []ledger.Record) []ledger.Record {
 	var out []ledger.Record
 	mine := requisitionIDs(p.Key, p)
+	pSrc := sourceIdentity(p.Key, p.SourceHost)
 	for _, r := range existing {
 		t, ok := tupleOf(r.Posting)
-		if ok && t == fk && !weakKey(r.Key) && r.Key != p.Key && r.Key.ATS() != p.Key.ATS() && !closed(r.Status) {
+		if ok && t == fk && isCrossEligible(r.Key, r.Posting.SourceHost) && r.Key != p.Key && sourceIdentity(r.Key, r.Posting.SourceHost) != pSrc && !closed(r.Status) {
 			// The tuple is not proof: a shared requisition id is. A brute scan
 			// of both lists, with none of the index's binary search.
 			shared := false
@@ -209,7 +215,7 @@ func compareKeys(a, b posting.Key) int {
 
 func oracleMarkCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, existing []ledger.Record) (int, error) {
 	fk, ok := tupleOf(p)
-	if !ok || weakKey(p.Key) {
+	if !ok || !isCrossEligible(p.Key, p.SourceHost) {
 		return 0, nil
 	}
 	if s, found := bruteSurvivor(p, rank, fk, existing); !found || s != p.Key {

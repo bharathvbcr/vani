@@ -43,6 +43,8 @@ type ledgerIndex struct {
 	info map[posting.Key]recInfo
 	ats  map[posting.Key][]posting.Key // tuple -> ATS-keyed records, any status, sorted
 	weak map[posting.Key][]posting.Key // tuple -> weakly keyed records not yet terminal, sorted
+	// scraped: tuple -> scraped aggregator Page records (posting.BoardIdentity != ""), any status, sorted.
+	scraped map[posting.Key][]posting.Key
 	// byURL: identity link (identityURL) -> records of any status carrying it, sorted.
 	byURL map[string][]posting.Key
 	// dupChildren: survivor key -> Duplicate records whose duplicate_of names it, sorted.
@@ -73,8 +75,8 @@ func buildIndex(l ledger.Ledger) *ledgerIndex {
 	all := l.All()
 	x := &ledgerIndex{
 		keys: make([]posting.Key, 0, len(all)), info: make(map[posting.Key]recInfo, len(all)),
-		ats: map[posting.Key][]posting.Key{}, weak: map[posting.Key][]posting.Key{}, byURL: map[string][]posting.Key{},
-		dupChildren: map[posting.Key][]posting.Key{}, touched: map[posting.Key]bool{},
+		ats: map[posting.Key][]posting.Key{}, weak: map[posting.Key][]posting.Key{}, scraped: map[posting.Key][]posting.Key{},
+		byURL: map[string][]posting.Key{}, dupChildren: map[posting.Key][]posting.Key{}, touched: map[posting.Key]bool{},
 	}
 	for _, r := range all { // sorted by key, so each tuple list is built sorted
 		x.keys = append(x.keys, r.Key)
@@ -104,6 +106,9 @@ func (x *ledgerIndex) add(k posting.Key, in recInfo) {
 	case !in.status.Terminal():
 		x.weak[in.tuple] = insertSorted(x.weak[in.tuple], k)
 	}
+	if in.weak && posting.BoardIdentity(k, in.sourceHost) != "" {
+		x.scraped[in.tuple] = insertSorted(x.scraped[in.tuple], k)
+	}
 }
 
 func (x *ledgerIndex) remove(k posting.Key) {
@@ -122,6 +127,7 @@ func (x *ledgerIndex) remove(k posting.Key) {
 	}
 	dropKey(x.ats, in.tuple, k)
 	dropKey(x.weak, in.tuple, k)
+	dropKey(x.scraped, in.tuple, k)
 }
 
 // dropKey removes k from m[id], deleting the entry when it empties.

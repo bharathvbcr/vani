@@ -134,6 +134,12 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 						return s, err
 					}
 					s.Duplicate += n
+				} else if posting.BoardIdentity(p.Key, p.SourceHost) != "" {
+					n, err := oracleMarkCrossTwins(ctx, l, p, now, now, existing)
+					if err != nil {
+						return s, err
+					}
+					s.Duplicate += n
 				}
 			}
 		case rec.Status == posting.Duplicate:
@@ -173,6 +179,12 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 				}
 				s.Duplicate += n
 				n, err = oracleMarkCrossTwins(ctx, l, p, rec.FirstSeen, now, existing)
+				if err != nil {
+					return s, err
+				}
+				s.Duplicate += n
+			} else if twin == "" && posting.BoardIdentity(p.Key, p.SourceHost) != "" {
+				n, err := oracleMarkCrossTwins(ctx, l, p, rec.FirstSeen, now, existing)
 				if err != nil {
 					return s, err
 				}

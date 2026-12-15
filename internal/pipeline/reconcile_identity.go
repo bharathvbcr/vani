@@ -274,6 +274,26 @@ func urlKeys(p posting.Posting) []string {
 	return out
 }
 
+// sourceIdentity returns a comparable key identifying the source system of a
+// posting for cross-source comparisons. Multi-employer job boards (both API
+// boards and browser-scraped aggregators) resolve to their canonical
+// posting.BoardIdentity so distinct scraped Page aggregators (e.g. Indeed vs
+// Wellfound) are recognized as different sources while regional hosts of the
+// same aggregator compare equal. Employer boards resolve to their ATS prefix.
+func sourceIdentity(k posting.Key, sourceHost string) string {
+	if bid := posting.BoardIdentity(k, sourceHost); bid != "" {
+		return "board:" + string(bid)
+	}
+	return "ats:" + string(k.ATS())
+}
+
+// isCrossEligible reports whether a posting participates in cross-source
+// requisition matching: all ATS-keyed postings and all browser-scraped
+// aggregator postings (posting.BoardIdentity != "").
+func isCrossEligible(k posting.Key, sourceHost string) bool {
+	return !weakKey(k) || posting.BoardIdentity(k, sourceHost) != ""
+}
+
 // identityTier is the exact-identity survivor tier of an existing open record:
 // tierJobBoard for a job-board record that does not retain immutable survivor
 // status (unprotected non-terminal, or unworked Digested), and tierEmployer for
@@ -319,6 +339,11 @@ func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorP
 		if fk, err := posting.FallbackKey(p.Company, p.Title, p.Location); err == nil {
 			if k, found := idx.atsTwinSharing(p, fk, policy); found {
 				return k, "", true
+			}
+		}
+		if posting.BoardIdentity(p.Key, p.SourceHost) != "" {
+			if survivor, found := crossSurvivor(p, now, idx, policy); found && survivor != p.Key {
+				return survivor, "same role on another ats", true
 			}
 		}
 		return "", "", false
@@ -486,10 +511,11 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 	return min(n, demoted), err
 }
 
-// crossCandidates are the live records under a different ATS with p's tuple
-// that also share a requisition id with p (requisitionIDs). The tuple alone is
-// not proof: a company reuses a title across requisitions, and one role opened
-// twice is two jobs. A posting with no requisition id has no candidate.
+// crossCandidates are the live records under a different source identity with
+// p's tuple that also share a requisition id with p (requisitionIDs). The
+// tuple alone is not proof: a company reuses a title across requisitions, and
+// one role opened twice is two jobs. A posting with no requisition id has no
+// candidate.
 func crossCandidates(p posting.Posting, idx *ledgerIndex) []posting.Key {
 	fk, err := posting.FallbackKey(p.Company, p.Title, p.Location)
 	if err != nil {
@@ -499,12 +525,18 @@ func crossCandidates(p posting.Posting, idx *ledgerIndex) []posting.Key {
 	if len(reqs) == 0 {
 		return nil
 	}
+	pSrc := sourceIdentity(p.Key, p.SourceHost)
 	var out []posting.Key
-	for _, k := range idx.ats[fk] {
-		if k != p.Key && k.ATS() != p.Key.ATS() && !closed(idx.info[k].status) && sharesRequisition(reqs, idx.info[k].reqs) {
-			out = append(out, k)
+	check := func(ks []posting.Key) {
+		for _, k := range ks {
+			in := idx.info[k]
+			if k != p.Key && sourceIdentity(k, in.sourceHost) != pSrc && !closed(in.status) && sharesRequisition(reqs, in.reqs) {
+				out = append(out, k)
+			}
 		}
 	}
+	check(idx.ats[fk])
+	check(idx.scraped[fk])
 	return out
 }
 
@@ -535,7 +567,7 @@ func crossSurvivor(p posting.Posting, now time.Time, idx *ledgerIndex, policy su
 // was first seen, which orders it against the candidates: now for a record
 // written this run, its own first sighting for a revived one.
 func markCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, idx *ledgerIndex, policy survivorPolicy) (int, error) {
-	if weakKey(p.Key) {
+	if !isCrossEligible(p.Key, p.SourceHost) {
 		return 0, nil
 	}
 	if survivor, ok := crossSurvivor(p, rank, idx, policy); !ok || survivor != p.Key {

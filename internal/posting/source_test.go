@@ -135,39 +135,51 @@ func TestSourceOfAllAggregatorsMatchesSharedVector(t *testing.T) {
 	if err := json.Unmarshal(raw, &vec); err != nil {
 		t.Fatalf("parse shared vector: %v", err)
 	}
-	want := map[string]string{}
+	want := map[string]struct {
+		id   BoardID
+		name string
+	}{}
 	for _, site := range vec.Sites {
 		for _, domain := range site.Domains {
 			if _, dup := want[domain]; dup {
 				t.Fatalf("duplicate domain %q in shared vector", domain)
 			}
-			want[domain] = site.Name
+			want[domain] = struct {
+				id   BoardID
+				name string
+			}{id: BoardID(site.ID), name: site.Name}
 		}
 	}
-	gotTable := map[string]string{}
+	gotTable := map[string]struct {
+		id   BoardID
+		name string
+	}{}
 	for _, a := range aggregatorHosts {
 		if _, dup := gotTable[a.domain]; dup {
 			t.Fatalf("duplicate domain %q in aggregatorHosts", a.domain)
 		}
-		gotTable[a.domain] = a.name
+		gotTable[a.domain] = struct {
+			id   BoardID
+			name string
+		}{id: a.id, name: a.name}
 	}
 	if !reflect.DeepEqual(gotTable, want) {
 		t.Fatalf("Go aggregatorHosts drifted from extension/test/vectors/aggregator-hosts.json: got %d domains, want %d", len(gotTable), len(want))
 	}
-	for domain, name := range want {
+	for domain, entry := range want {
 		for _, host := range []string{domain, "www." + domain, "WWW." + domain + "."} {
 			if !IsAggregatorHost(host) {
 				t.Errorf("IsAggregatorHost(%q) = false, want true", host)
 			}
-			if got := AggregatorSourceOfHost(host); got.Name != name || got.Note != "" {
-				t.Errorf("AggregatorSourceOfHost(%q) = %+v, want Name=%q", host, got, name)
+			if got := AggregatorSourceOfHost(host); got.ID != entry.id || got.Name != entry.name || got.Note != "" {
+				t.Errorf("AggregatorSourceOfHost(%q) = %+v, want ID=%q Name=%q", host, got, entry.id, entry.name)
 			}
 		}
 		slug := strings.ReplaceAll(domain, ".", "-")
 		for _, token := range []string{slug + "-scrape", "www-" + slug + "-scrape"} {
 			k := Key("pg:" + token + ":1")
-			if got := SourceOf(k); got.Name != name || got.Note != "" {
-				t.Errorf("SourceOf(%q) = %+v, want Name=%q Note=%q", k, got, name, "")
+			if got := SourceOf(k); got.ID != entry.id || got.Name != entry.name || got.Note != "" {
+				t.Errorf("SourceOf(%q) = %+v, want ID=%q Name=%q Note=%q", k, got, entry.id, entry.name, "")
 			}
 		}
 	}
@@ -222,5 +234,87 @@ func TestSourceNotesAreDistinctAndOrdered(t *testing.T) {
 	}
 	if SourceNotes(nil) != nil || SourceNotes([]Key{"gh:a:1"}) != nil {
 		t.Fatal("notes for no job-board rows")
+	}
+}
+
+func TestBoardIdentity(t *testing.T) {
+	// All 5 API job boards return distinct non-empty BoardIDs.
+	apiBoards := []struct {
+		key  Key
+		want BoardID
+	}{
+		{"hm:himalayas:acme:engineer", BoardHimalayas},
+		{"ro:remoteok:1", BoardRemoteOK},
+		{"zr:ziprecruiter:30182699", BoardZipRecruiter},
+		{"dc:dice:46f0d513-ff59-4049-b4ab-9b45d8002fbe", BoardDice},
+		{"ad:us:5012345678", BoardAdzuna},
+	}
+	seenAPI := map[BoardID]bool{}
+	for _, tc := range apiBoards {
+		got := BoardIdentity(tc.key, "")
+		if got != tc.want || got == "" {
+			t.Errorf("BoardIdentity(%q, '') = %q, want %q", tc.key, got, tc.want)
+		}
+		if seenAPI[got] {
+			t.Errorf("duplicate API BoardID %q", got)
+		}
+		seenAPI[got] = true
+	}
+
+	// All 9 scraped aggregator groups return distinct non-empty BoardIDs
+	// via both SourceHost and legacy key-only fallback.
+	scrapedBoards := []struct {
+		key  Key
+		host string
+		want BoardID
+	}{
+		{"pg:www-linkedin-com-scrape:1", "www.linkedin.com", BoardLinkedIn},
+		{"pg:www-glassdoor-com-scrape:1", "www.glassdoor.com", BoardGlassdoor},
+		{"pg:www-naukri-com-scrape:1", "www.naukri.com", BoardNaukri},
+		{"pg:www-indeed-com-scrape:1", "www.indeed.com", BoardIndeed},
+		{"pg:www-monster-com-scrape:1", "www.monster.com", BoardMonster},
+		{"pg:www-ziprecruiter-com-scrape:1", "www.ziprecruiter.com", BoardZipRecruiter},
+		{"pg:www-wellfound-com-scrape:1", "wellfound.com", BoardWellfound},
+		{"pg:www-dice-com-scrape:1", "www.dice.com", BoardDice},
+		{"pg:www-simplyhired-com-scrape:1", "www.simplyhired.com", BoardSimplyHired},
+	}
+	seenScraped := map[BoardID]bool{}
+	for _, tc := range scrapedBoards {
+		if got := BoardIdentity(tc.key, tc.host); got != tc.want || got == "" {
+			t.Errorf("BoardIdentity(%q, %q) = %q, want %q", tc.key, tc.host, got, tc.want)
+		}
+		if got := BoardIdentity(tc.key, ""); got != tc.want {
+			t.Errorf("legacy BoardIdentity(%q, '') = %q, want %q", tc.key, got, tc.want)
+		}
+		if seenScraped[tc.want] {
+			t.Errorf("duplicate scraped BoardID %q", tc.want)
+		}
+		seenScraped[tc.want] = true
+	}
+
+	// Regional hosts of the same aggregator resolve to the same BoardID.
+	if BoardIdentity("pg:www-indeed-com-scrape:1", "www.indeed.com") != BoardIdentity("pg:uk-indeed-co-uk-scrape:2", "uk.indeed.co.uk") {
+		t.Fatal("regional Indeed hosts did not resolve to the same BoardID")
+	}
+
+	// SourceHost precedence prevents lookalike scrape tokens from misclassifying,
+	// and employer pages / ATS boards return "".
+	for _, tc := range []struct {
+		key  Key
+		host string
+	}{
+		{"pg:my-dice-com-scrape:1", "my-dice.com"},
+		{"pg:indeed-co-uk-evil-test-scrape:1", "indeed.co.uk.evil.test"},
+		{"pg:careers-acme-com-scrape:1", "careers.acme.com"},
+		{"pg:careers-acme-com-scrape:1", ""},
+		{"pg:acme:1", ""},
+		{"gh:acme:1", "www.indeed.com"},
+		{"lv:acme:1", ""},
+		{"x:abc", ""},
+		{"", ""},
+	} {
+		if got := BoardIdentity(tc.key, tc.host); got != "" {
+			t.Errorf("BoardIdentity(%q, %q) = %q, want empty", tc.key, tc.host, got)
+		}
 	}
 }

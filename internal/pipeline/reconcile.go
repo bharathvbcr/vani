@@ -730,6 +730,9 @@ func weakKey(k posting.Key) bool {
 // markCrossTwins).
 func markTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, idx *ledgerIndex, twinned map[posting.Key]bool, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) {
+		if posting.BoardIdentity(p.Key, p.SourceHost) != "" {
+			return markCrossTwins(ctx, l, p, rank, now, idx, policy)
+		}
 		return 0, nil
 	}
 	n, err := markWeakTwins(ctx, l, p, idx, twinned, now, policy)

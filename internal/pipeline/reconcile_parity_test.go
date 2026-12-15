@@ -91,8 +91,8 @@ func indexEqual(t *testing.T, got, want *ledgerIndex) {
 	if !reflect.DeepEqual(got.info, want.info) {
 		t.Fatalf("index info\ngot  %v\nwant %v", got.info, want.info)
 	}
-	if !reflect.DeepEqual(got.ats, want.ats) || !reflect.DeepEqual(got.weak, want.weak) {
-		t.Fatalf("index tuples\ngot  ats %v weak %v\nwant ats %v weak %v", got.ats, got.weak, want.ats, want.weak)
+	if !reflect.DeepEqual(got.ats, want.ats) || !reflect.DeepEqual(got.weak, want.weak) || !reflect.DeepEqual(got.scraped, want.scraped) {
+		t.Fatalf("index tuples\ngot  ats %v weak %v scraped %v\nwant ats %v weak %v scraped %v", got.ats, got.weak, got.scraped, want.ats, want.weak, want.scraped)
 	}
 	if !reflect.DeepEqual(got.byURL, want.byURL) {
 		t.Fatalf("index links\ngot  %v\nwant %v", got.byURL, want.byURL)

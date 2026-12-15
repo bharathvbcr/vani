@@ -23,10 +23,10 @@ const (
 
 // tierOfPosting is the tier of a posting with key k and optional sourceHost
 // (Posting.SourceHost). When sourceHost is set on a Page posting, it checks
-// IsAggregatorHost via posting.SourceOfPosting instead of the flattened scrape
-// slug; legacy records with empty sourceHost fall back to posting.SourceOf(k).
+// IsAggregatorHost via posting.BoardIdentity instead of the flattened scrape
+// slug; legacy records with empty sourceHost fall back to key parsing.
 func tierOfPosting(k posting.Key, sourceHost string) int8 {
-	if posting.SourceOfPosting(k, sourceHost).Name != "" {
+	if posting.BoardIdentity(k, sourceHost) != "" {
 		return tierJobBoard
 	}
 	return tierEmployer

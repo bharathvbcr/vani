@@ -51,7 +51,7 @@ func referenceTitleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToke
 		if n > 0 {
 			sim = float64(n) / float64(len(a.title)+len(recs[j].title)-n)
 		}
-		if cut != nil && (recs[j].tier == tierEmployer || a.tier == tierJobBoard && recs[j].tier == tierJobBoard && a.rec.Key.ATS() != recs[j].rec.Key.ATS()) {
+		if cut != nil && (recs[j].tier == tierEmployer || isCrossBoard(a, recs[j])) {
 			if cn := cut[j]; cn > 0 {
 				sim = max(sim, float64(cn)/float64(len(a.cutTitle)+len(recs[j].title)-cn))
 			}
@@ -304,7 +304,11 @@ func TestNearDupRandomizedParity(t *testing.T) {
 	// 1. Check bit-identical titleMatches parity across every record.
 	dupRecs := make([]*dupRec, len(ledgerRecs))
 	for i, lr := range ledgerRecs {
-		tier := tierOfPosting(lr.Key, lr.Posting.SourceHost)
+		board := posting.BoardIdentity(lr.Key, lr.Posting.SourceHost)
+		tier := tierEmployer
+		if board != "" {
+			tier = tierJobBoard
+		}
 		pl := parsePlace(lr.Posting)
 		dupRecs[i] = &dupRec{
 			rec:      lr,
@@ -314,10 +318,11 @@ func TestNearDupRandomizedParity(t *testing.T) {
 			normRole: normRoleTitle(lr.Posting.Title),
 			loc:      pl.loose,
 			pl:       pl,
+			board:    board,
 			tier:     tier,
 			subj:     subjectOf(lr.Status, tier),
 		}
-		if lk := cutTitleLookup(lr.Key, lr.Posting.Title); lk != lr.Posting.Title {
+		if lk := cutTitleLookup(board, lr.Posting.Title); lk != lr.Posting.Title {
 			dupRecs[i].cutTitle = textsim.TokenSet(looseTitleWords(lk))
 		}
 	}
