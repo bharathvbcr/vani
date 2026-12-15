@@ -65,6 +65,10 @@ type workedOn struct {
 	// folded are the Duplicate records, so canCarryOver can check a survivor
 	// that wrong-way repair is about to reopen against the copy's text.
 	folded   map[posting.Key]ledger.Record
+	// bodyOf reads a folded survivor's evicted body back (ledger.Get): the
+	// snapshot readWorkedOn is given (ledger.All) never carries a Duplicate
+	// record's description. Nil, or a body it cannot read, fails closed.
+	bodyOf   func(posting.Key) (ledger.Record, bool)
 	textMemo manualtriage.TextMemo
 
 	keys     map[posting.Key]bool                 // marks and labels: protect the copy whatever the survivor
@@ -86,6 +90,7 @@ type workedOn struct {
 	mu         sync.Mutex
 	probed     map[posting.Key]bool
 	probeFails map[string]int // store -> postings it could not be asked about
+	hydrated   map[posting.Key]ledger.Record
 	carryFails int            // copies whose reading carryover write failed
 }
 
@@ -433,11 +438,47 @@ func (w *workedOn) canCarryOver(copy, survivor posting.Key) bool {
 	survRec, known := w.openRecs[survivor]
 	if !known {
 		survRec, known = w.folded[survivor]
+		if known && survRec.BodyEvicted {
+			survRec = w.foldedBody(survRec)
+		}
 	}
 	if !known {
 		return true
 	}
 	return !survRec.BodyEvicted && w.textMemo.TextSHA256(survRec.Posting) == w.textMemo.TextSHA256(copyRec.Posting)
+}
+
+// withBodies lets canCarryOver read a folded survivor's evicted body back
+// through get (the ledger's Get). It returns w.
+func (w *workedOn) withBodies(get func(posting.Key) (ledger.Record, bool)) *workedOn {
+	w.bodyOf = get
+	return w
+}
+
+// foldedBody returns r with its body read back through bodyOf, remembered per
+// key; r unchanged (still BodyEvicted) when there is no reader or the body
+// cannot be read.
+func (w *workedOn) foldedBody(r ledger.Record) ledger.Record {
+	if w.bodyOf == nil {
+		return r
+	}
+	w.mu.Lock()
+	got, ok := w.hydrated[r.Key]
+	w.mu.Unlock()
+	if ok {
+		return got
+	}
+	got, ok = w.bodyOf(r.Key)
+	if !ok || got.Status != posting.Duplicate {
+		got = r
+	}
+	w.mu.Lock()
+	if w.hydrated == nil {
+		w.hydrated = map[posting.Key]ledger.Record{}
+	}
+	w.hydrated[r.Key] = got
+	w.mu.Unlock()
+	return got
 }
 
 // carryOver transfers a current re-triage reading from a digested job-board

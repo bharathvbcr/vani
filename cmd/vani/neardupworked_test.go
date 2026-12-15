@@ -1857,6 +1857,70 @@ func TestWorkedOnCanCarryOverChecksRecordedSurvivor(t *testing.T) {
 	}
 }
 
+// A folded survivor read from a real ledger snapshot (ledger.All) has no
+// description: canCarryOver must read its body back (withBodies) before
+// comparing text, and refuse when it cannot.
+func TestWorkedOnCanCarryOverReadsFoldedSurvivorBody(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Hour)
+	jd := neardupTestJD("canCarryOver folded body")
+	cp := posting.Posting{Key: "dc:dice:9", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+	const survKey posting.Key = "gh:acme:9"
+	for _, tc := range []struct {
+		name   string
+		desc   string
+		bodies bool
+		want   bool
+	}{
+		{name: "same text, body read back", desc: jd, bodies: true, want: true},
+		{name: "same text, no body reader", desc: jd, bodies: false, want: false},
+		{name: "other text, body read back", desc: jd + " Extra employer paragraph.", bodies: true, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := t.TempDir()
+			led, err := ledger.Open(filepath.Join(state, "ledger.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = led.Close() })
+			sp := posting.Posting{Key: survKey, ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: tc.desc}
+			for _, ev := range []ledger.Event{
+				{V: ledger.SchemaVersion, At: t0, Key: cp.Key, Status: posting.Digested, Posting: &cp},
+				{V: ledger.SchemaVersion, At: t1, Key: survKey, Status: posting.Live, Posting: &sp},
+				{V: ledger.SchemaVersion, At: t1, Key: survKey, Status: posting.Duplicate, Annotations: map[string]string{
+					pipeline.DuplicateOfKey: string(cp.Key), pipeline.DuplicateFromKey: string(posting.Digested),
+				}},
+			} {
+				if err := led.Append(context.Background(), ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rd := manualtriage.Reading{
+				Key: cp.Key, Model: rtSonnet, At: t1,
+				Slots:  map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+				Text:   manualtriage.TextSHA256(cp),
+				Prompt: manualtriage.PromptSHA256("p"),
+			}
+			if err := manualtriage.Set(manualtriage.Dir(state), rd); err != nil {
+				t.Fatal(err)
+			}
+			recs := led.All()
+			for _, r := range recs {
+				if r.Key == survKey && (!r.BodyEvicted || r.Posting.Description != "") {
+					t.Fatalf("fixture: ledger.All returned the folded survivor with its body (evicted=%v)", r.BodyEvicted)
+				}
+			}
+			w := readWorkedOn(state, recs, nil)
+			if tc.bodies {
+				w = w.withBodies(led.Get)
+			}
+			if got := w.canCarryOver(cp.Key, survKey); got != tc.want {
+				t.Fatalf("canCarryOver = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // End-to-end production wiring: protectReconciler admits an arriving employer
 // posting as Live beside a carryover-only Digested job-board copy; once the
 // employer posting reaches Digested, annotateNearDups carries over an

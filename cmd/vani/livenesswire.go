@@ -47,7 +47,7 @@ func protectReconciler(rec *pipeline.Reconciler, led ledger.Ledger, stateDir str
 	if stateDir == "" {
 		return ""
 	}
-	worked := readWorkedOn(stateDir, led.All(), labelDirs)
+	worked := readWorkedOn(stateDir, led.All(), labelDirs).withBodies(led.Get)
 	rec.WorkedOn(worked.protects)
 	rec.CanCarryOver(worked.canCarryOver)
 	return worked.note()
