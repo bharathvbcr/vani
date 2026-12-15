@@ -168,6 +168,8 @@ commands:
                              interactively label drawn near-duplicate pairs (writes hash-only verdicts)
   eval dedup score [--json] [--labels DIR] [--resamples N] [--seed S]
                              replay labeled dedup pairs against the near-duplicate matcher with bootstrap CIs
+  eval gate [--suite PATH] [--json] [--json-out PATH] [--markdown-out PATH] [--sensitivity]
+                             run offline triage replay, Brier calibration, and rankfit gates over a loopback mock HTTP transport
   audit [--list | --json] [--blind] [--seed S] [--scored N] [--dropped N] [--closed N]
                              weekly stratified would-I-apply sample (deciles + drop classes,
                              and --closed postings the engine closed: dead, or duplicate by fold method);
