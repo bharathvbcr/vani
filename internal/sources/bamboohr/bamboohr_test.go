@@ -458,13 +458,14 @@ func TestADetailThatCannotBeReadFailsTheBoard(t *testing.T) {
 }
 
 func TestDetailURLEscapesTheID(t *testing.T) {
+	const rawID = "1/../x?a=1#f"
 	var asked []string
 	d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
 		if r.URL == listEndpoint {
-			return ok(listJSON(1, "1/../x?a=1#f")), true
+			return ok(listJSON(1, rawID)), true
 		}
 		asked = append(asked, r.URL)
-		return ok(detailJSON("1", "")), true
+		return ok(detailJSON(url.PathEscape(rawID), "")), true
 	})
 	s, _ := newSource(d)
 	if _, err := s.List(context.Background(), board); err != nil {
@@ -1044,5 +1045,236 @@ func TestDropListedDefersRemoteExclusionForPlaceScopedPosting(t *testing.T) {
 	// its place, not dropped by exclude.locations=["remote"].
 	if why, drop := ex.Match(got[0]); drop {
 		t.Errorf("place-scoped remote posting dropped post-fetch: %s", why)
+	}
+}
+
+func TestDetailListRedirectIsGone(t *testing.T) {
+	ids := []string{"1", "2", "3", "4"}
+	for name, tc := range map[string]struct {
+		at   string
+		body string
+	}{
+		"careers html":              {"https://sortitt.bamboohr.com/careers", `<html><body>Careers</body></html>`},
+		"careers trailing slash":    {"https://sortitt.bamboohr.com/careers/", `<html><body>Careers</body></html>`},
+		"careers list json":         {"https://sortitt.bamboohr.com/careers/list", listJSON(4, ids...)},
+		"careers list slash html":   {"https://sortitt.bamboohr.com/careers/list/", `<html><body>List</body></html>`},
+		"uppercase host to careers": {"https://SORTITT.bamboohr.com/careers", `<html><body>Careers</body></html>`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			makeDoer := func(goneIDs map[string]bool) egress.Doer {
+				return answerDoer{func(r *http.Request) (*http.Response, error) {
+					if r.URL.String() == listEndpoint {
+						return responseAt(r, listEndpoint, 200, listJSON(len(ids), ids...), nil), nil
+					}
+					rest, _ := strings.CutPrefix(r.URL.String(), detailBase)
+					id, _ := strings.CutSuffix(rest, "/detail")
+					if goneIDs[id] {
+						return responseAt(r, tc.at, 200, tc.body, nil), nil
+					}
+					return responseAt(r, r.URL.String(), 200, detailJSON(id, ""), nil), nil
+				}}
+			}
+
+			// 1 of 4 redirected to list is tolerated within MaxGone(4)=1.
+			var stats srcutil.DetailStats
+			s := NewWith(makeDoer(map[string]bool{"2": true}), Options{
+				Wait:   (&waits{}).wait,
+				Report: func(_ sources.Board, st srcutil.DetailStats) { stats = st },
+			}).(*source)
+			s.now = func() time.Time { return fixedNow }
+			got, err := s.List(context.Background(), board)
+			if err != nil || len(got) != 3 || stats.Gone != 1 || stats.Fetched != 3 {
+				t.Fatalf("1 of 4 redirected to list: got %d, err=%v, stats=%+v", len(got), err, stats)
+			}
+
+			// 2 of 4 redirected to list exceeds MaxGone(4)=1: fails board, not ErrBoardNotFound.
+			s2, _ := newSource(makeDoer(map[string]bool{"2": true, "3": true}))
+			got, err = s2.List(context.Background(), board)
+			if err == nil || got != nil || errors.Is(err, ErrBoardNotFound) {
+				t.Fatalf("2 of 4 redirected to list: got %v, err=%v", got, err)
+			}
+		})
+	}
+}
+
+func TestDetailCrossJobRedirectIsBadRow(t *testing.T) {
+	ids := make([]string, 20)
+	for i := range ids {
+		ids[i] = fmt.Sprint(i + 1)
+	}
+	for name, tc := range map[string]struct {
+		at   string
+		body string
+	}{
+		"another job json":           {"https://sortitt.bamboohr.com/careers/99/detail", detailJSON("99", "")},
+		"another job trailing slash": {"https://sortitt.bamboohr.com/careers/99/detail/", detailJSON("99", "")},
+		"another job html":           {"https://sortitt.bamboohr.com/careers/99/detail", `<html><body>Other job</body></html>`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := answerDoer{func(r *http.Request) (*http.Response, error) {
+				if r.URL.String() == listEndpoint {
+					return responseAt(r, listEndpoint, 200, listJSON(len(ids), ids...), nil), nil
+				}
+				rest, _ := strings.CutPrefix(r.URL.String(), detailBase)
+				id, _ := strings.CutSuffix(rest, "/detail")
+				if id == "2" {
+					return responseAt(r, tc.at, 200, tc.body, nil), nil
+				}
+				return responseAt(r, r.URL.String(), 200, detailJSON(id, ""), nil), nil
+			}}
+
+			// Without BadRowSink: fails the board, not ErrBoardNotFound.
+			sFail, _ := newSource(d)
+			got, err := sFail.List(context.Background(), board)
+			if err == nil || got != nil || errors.Is(err, ErrBoardNotFound) {
+				t.Fatalf("without sink: got %v, err=%v", got, err)
+			}
+
+			// With BadRowSink: skipped as a bad row within bound.
+			var sinkCalls []int
+			ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+				sinkCalls = append(sinkCalls, skipped)
+			})
+			var stats srcutil.DetailStats
+			s := NewWith(d, Options{
+				Wait:   (&waits{}).wait,
+				Report: func(_ sources.Board, st srcutil.DetailStats) { stats = st },
+			}).(*source)
+			s.now = func() time.Time { return fixedNow }
+			got, err = s.List(ctx, board)
+			if err != nil || len(got) != 19 || stats.Bad != 1 || stats.Fetched != 19 {
+				t.Fatalf("with sink: len=%d, err=%v, stats=%+v", len(got), err, stats)
+			}
+			if len(sinkCalls) != 1 || sinkCalls[0] != 1 {
+				t.Fatalf("sinkCalls=%v, want [1]", sinkCalls)
+			}
+		})
+	}
+}
+
+func TestDetailOffHostOrNonCareersRedirectFailsBoard(t *testing.T) {
+	ids := make([]string, 20)
+	for i := range ids {
+		ids[i] = fmt.Sprint(i + 1)
+	}
+	for name, tc := range map[string]struct {
+		at   string
+		body string
+	}{
+		"marketing site":      {"https://www.bamboohr.com/?token=secret", `<html><body>BambooHR</body></html>`},
+		"another tenant json": {"https://other.bamboohr.com/careers/2/detail", detailJSON("2", "")},
+		"look-alike host":     {"https://sortitt.bamboohr.com.evil.test/careers/2/detail", detailJSON("2", "")},
+		"http downgrade":      {"http://sortitt.bamboohr.com/careers/2/detail", detailJSON("2", "")},
+		"non-empty port":      {"https://sortitt.bamboohr.com:8443/careers/2/detail", detailJSON("2", "")},
+		"login page":          {"https://sortitt.bamboohr.com/login.php?next=secret", `<html><body>Log in</body></html>`},
+		"careers prefix trap": {"https://sortitt.bamboohr.com/careersx/2/detail", detailJSON("2", "")},
+		"non-detail careers":  {"https://sortitt.bamboohr.com/careers/2", `<html><body>Job 2</body></html>`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := answerDoer{func(r *http.Request) (*http.Response, error) {
+				if r.URL.String() == listEndpoint {
+					return responseAt(r, listEndpoint, 200, listJSON(len(ids), ids...), nil), nil
+				}
+				rest, _ := strings.CutPrefix(r.URL.String(), detailBase)
+				id, _ := strings.CutSuffix(rest, "/detail")
+				if id == "2" {
+					return responseAt(r, tc.at, 200, tc.body, nil), nil
+				}
+				return responseAt(r, r.URL.String(), 200, detailJSON(id, ""), nil), nil
+			}}
+
+			// Even with BadRowSink, off-host / non-careers redirects fail the board
+			// with a standard error (never ErrBoardNotFound, never skipped as bad row).
+			ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, _ int, _ string) {})
+			s, _ := newSource(d)
+			got, err := s.List(ctx, board)
+			if err == nil || got != nil {
+				t.Fatalf("got %d postings, err=%v; want board failure", len(got), err)
+			}
+			if errors.Is(err, ErrBoardNotFound) {
+				t.Errorf("read as ErrBoardNotFound: %v", err)
+			}
+			if strings.Contains(err.Error(), "secret") {
+				t.Errorf("error leaks query string: %v", err)
+			}
+		})
+	}
+}
+
+func TestDetailSameJobRedirectVariationsSucceed(t *testing.T) {
+	for _, at := range []string{
+		"https://SORTITT.bamboohr.com/careers/1/detail",
+		"https://sortitt.bamboohr.com/careers/1/detail/",
+	} {
+		d := answerDoer{func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() == listEndpoint {
+				return responseAt(r, listEndpoint, 200, listJSON(1, "1"), nil), nil
+			}
+			return responseAt(r, at, 200, detailJSON("1", ""), nil), nil
+		}}
+		s, _ := newSource(d)
+		got, err := s.List(context.Background(), board)
+		if err != nil || len(got) != 1 {
+			t.Errorf("%s: got %v, err=%v", at, got, err)
+		}
+	}
+}
+
+func TestShareURLOwnershipCheck(t *testing.T) {
+	for _, validURL := range []string{
+		"https://sortitt.bamboohr.com/careers/1",
+		"https://sortitt.bamboohr.com/careers/1/",
+		"https://SORTITT.bamboohr.com/careers/1",
+		"https://sortitt.bamboohr.com/careers/1?source=bamboohr",
+	} {
+		detail := strings.Replace(detailJSON("1", ""), "https://sortitt.bamboohr.com/careers/1", validURL, 1)
+		s, _ := newSource(site(listJSON(1, "1"), map[string]string{"1": detail}, nil))
+		got, err := s.List(context.Background(), board)
+		if err != nil || len(got) != 1 || got[0].URL != validURL {
+			t.Errorf("valid share url %q: got %+v, err=%v", validURL, got, err)
+		}
+	}
+
+	ids := make([]string, 20)
+	details := map[string]string{}
+	for i := range ids {
+		id := fmt.Sprint(i + 1)
+		ids[i] = id
+		details[id] = detailJSON(id, "")
+	}
+	for name, badURL := range map[string]string{
+		"wrong job id":    "https://sortitt.bamboohr.com/careers/99",
+		"another tenant":  "https://other.bamboohr.com/careers/2",
+		"look-alike host": "https://sortitt.bamboohr.com.evil.test/careers/2",
+		"http scheme":     "http://sortitt.bamboohr.com/careers/2",
+		"non-empty port":  "https://sortitt.bamboohr.com:8443/careers/2",
+		"careers root":    "https://sortitt.bamboohr.com/careers",
+		"careers list":    "https://sortitt.bamboohr.com/careers/list",
+		"extra segment":   "https://sortitt.bamboohr.com/careers/2/detail",
+		"path traversal":  "https://sortitt.bamboohr.com/careers/../careers/2",
+	} {
+		t.Run(name, func(t *testing.T) {
+			badDetail := strings.Replace(detailJSON("2", ""), "https://sortitt.bamboohr.com/careers/2", badURL, 1)
+			d := site(listJSON(20, ids...), details, map[string]srctest.Reply{"2": ok(badDetail)})
+
+			// Without sink: fails board, not ErrBoardNotFound.
+			sFail, _ := newSource(d)
+			if got, err := sFail.List(context.Background(), board); err == nil || got != nil || errors.Is(err, ErrBoardNotFound) {
+				t.Fatalf("without sink: got %v, err=%v", got, err)
+			}
+
+			// With BadRowSink: marked as bad row and skipped within bound.
+			ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, _ int, _ string) {})
+			var stats srcutil.DetailStats
+			s := NewWith(d, Options{
+				Wait:   (&waits{}).wait,
+				Report: func(_ sources.Board, st srcutil.DetailStats) { stats = st },
+			}).(*source)
+			s.now = func() time.Time { return fixedNow }
+			got, err := s.List(ctx, board)
+			if err != nil || len(got) != 19 || stats.Bad != 1 || stats.Fetched != 19 {
+				t.Fatalf("with sink: len=%d, err=%v, stats=%+v", len(got), err, stats)
+			}
+		})
 	}
 }
