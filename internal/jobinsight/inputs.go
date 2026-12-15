@@ -419,10 +419,19 @@ func InputsFor(r ledger.Record, c RankContext) Inputs {
 // left zero, the age unknown).
 func blendInputsFor(r ledger.Record, c RankContext) Inputs {
 	ann := r.Annotations
+	seniority := c.SlotFor(r, seniorityName)
+	// A staff reading the posting's own year figures contradict is
+	// ranked at the level those years imply (expyears.BelowStaff).
+	// Only the ranking reads it so; the stored reading is untouched.
+	if seniority.Answered && seniority.Value == expyears.ValueStaff {
+		if level, ok := c.belowStaff(r); ok {
+			seniority.Value = level
+		}
+	}
 	in := Inputs{
 		RoleFit:       c.SlotFor(r, "role_fit"),
 		DomainFit:     c.SlotFor(r, jdtriage.SlotDomainFit),
-		Seniority:     c.SlotFor(r, seniorityName),
+		Seniority:     seniority,
 		Unsure:        c.IsUnsure(r),
 		PartialOutage: IsPartialOutage(r),
 		AgeDays:       -1,
@@ -460,17 +469,14 @@ func blendInputsFor(r ledger.Record, c RankContext) Inputs {
 		if seen[rule.Slot] {
 			continue
 		}
-		s := c.SlotFor(r, rule.Slot)
+		var s Slot
+		if rule.Slot == seniorityName {
+			s = seniority
+		} else {
+			s = c.SlotFor(r, rule.Slot)
+		}
 		if !s.Answered {
 			continue
-		}
-		// A staff reading the posting's own year figures contradict is
-		// penalised at the level those years imply (expyears.BelowStaff).
-		// Only the ranking reads it so; the stored reading is untouched.
-		if rule.Slot == seniorityName && s.Value == expyears.ValueStaff {
-			if level, ok := c.belowStaff(r); ok {
-				s.Value = level
-			}
 		}
 		for _, v := range rule.Values {
 			if strings.TrimSpace(v) == s.Value && s.Value != "" {
