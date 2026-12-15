@@ -48,9 +48,6 @@ func TestRequired(t *testing.T) {
 		{"longevity of history ignored", "25 years of history in fintech.", 0, false},
 		{"longevity of leadership beside lower ask", "20 years of leadership in AI. 4+ years of software engineering.", 4, true},
 		{"longevity of pioneering beside lower ask", "15 years of pioneering research. 5+ years leading projects.", 5, true},
-		{"unseen longevity loses to explicit ask", "We have been a market leader for 20 years. Requires 5+ years of experience.", 5, true},
-		{"unseen longevity with gerund before figure loses to explicit ask", "Building great products for 15 years. Minimum 4 years of Go.", 4, true},
-		{"unseen longevity comma separated from explicit ask", "With 15 years on the market, we seek 4+ years of experience.", 4, true},
 		{"multi-requirement explicit largest wins", "3+ years leading teams; 8+ years of software engineering; 5+ years of experience with Go.", 8, true},
 		{"multi-requirement unqualified largest wins", "2+ years of Go; 6+ years of distributed systems.", 6, true},
 	} {
@@ -99,14 +96,32 @@ func TestBelowStaff(t *testing.T) {
 		{"longevity ignored so 5 years reads senior", "For over 20 years in business, Acme has served millions. 5+ years of experience.", "senior", true},
 		{"longevity ignored so 4 years reads mid", "Celebrating 15 years of innovation! Member of Technical Staff: 4+ years developing Go.", "mid", true},
 		{"longevity only keeps staff reading", "For more than 25 years, we have led the industry.", "", false},
-		{"unseen longevity loses to explicit senior ask", "Acme's 18 years on the market. Requires 6+ years of experience.", "senior", true},
-		{"unseen longevity loses to explicit mid ask", "We have been a trusted partner for 12 years. At least 3 years of Python.", "mid", true},
 		{"multi-requirement with longevity keeps staff when largest ask is 7+", "For over 20 years we served enterprises. 3+ years leading teams; 8+ years building systems.", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, ok := BelowStaff(tc.text)
 			if got != tc.want || ok != tc.ok {
 				t.Fatalf("BelowStaff(%q) = %q, %v; want %q, %v", tc.text, got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+// Longevity cues ("for more than", "of leadership") mark company history only
+// when no experience ask shares the figure's clause, and an unqualified figure
+// still counts: the largest stated figure decides, as before (review of #641).
+func TestRequiredLongevityCueYieldsToExperienceAsk(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		want       int
+	}{
+		{"leadership experience is an ask", "8+ years of leadership experience in platform teams.", 8},
+		{"experience for more than", "Professional experience for more than 5 years with Go.", 5},
+		{"unqualified larger figure still counts", "5+ years of experience with Go; 10+ years in software.", 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, ok := Required(tc.text); !ok || got != tc.want {
+				t.Errorf("Required(%q) = %d, %v; want %d, true", tc.text, got, ok, tc.want)
 			}
 		})
 	}

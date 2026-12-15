@@ -47,17 +47,19 @@ const (
 // digits are no figure. Group 1 is N, the lower bound.
 var figure = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(\d{1,2})\s*(?:\+|plus\b)?\s*(?:(?:-|–|—|\bto\b)\s*\d{1,2}\s*\+?\s*)?(?:years?|yrs?)\b`)
 
-// before and after mark a figure that is a date, an age, or company longevity
-// boilerplate, not an experience ask. Bare "over" is intentionally omitted from
-// before because "over 5 years of experience" is a real requirement.
-// explicitBefore and explicitAfter recognize explicit experience cues in the
-// same clause around a figure so explicit asks win over unqualified figures
-// (such as unseen company longevity phrasing).
+// before and after mark a figure that is a date or an age, not an ask.
+// longevityBefore and longevityAfter mark company-history boilerplate ("for
+// over 15 years, Acme has...", "25 years of innovation"), which is not an ask
+// either, unless an experience ask shares the figure's clause ("8+ years of
+// leadership experience", "experience for more than 5 years"): askBefore and
+// askAfter. Bare "over" is no longevity cue: "over 5 years of experience" asks.
 var (
-	before         = regexp.MustCompile(`(?i)\b(?:within|past|last|next|over\s+the|in\s+the|for\s+the|for\s+over|for\s+more\s+than|for\s+nearly|for\s+almost|celebrating(?:\s+(?:over|more\s+than|nearly|almost))?)\s*$`)
-	after          = regexp.MustCompile(`(?i)^\s+(?:ago|old|in\s+business|serving|helping|strong|of\s+(?:history|innovation|excellence|leadership|pioneering))\b`)
-	explicitBefore = regexp.MustCompile(`(?i)\b(?:experience|exp|requires?|minimum|at\s+least)\b`)
-	explicitAfter  = regexp.MustCompile(`(?i)\b(?:experience|exp|building|developing|engineering|leading|working|required|minimum)\b`)
+	before          = regexp.MustCompile(`(?i)\b(?:within|past|last|next|over\s+the|in\s+the|for\s+the)\s*$`)
+	after           = regexp.MustCompile(`(?i)^\s+(?:ago|old)\b`)
+	longevityBefore = regexp.MustCompile(`(?i)\b(?:for\s+over|for\s+more\s+than|for\s+nearly|for\s+almost|celebrating(?:\s+(?:over|more\s+than|nearly|almost))?)\s*$`)
+	longevityAfter  = regexp.MustCompile(`(?i)^\s+(?:in\s+business|serving|helping|strong|of\s+(?:history|innovation|excellence|leadership|pioneering))\b`)
+	askBefore       = regexp.MustCompile(`(?i)\b(?:experience|exp|requires?|minimum|at\s+least)\b`)
+	askAfter        = regexp.MustCompile(`(?i)\b(?:experience|exp|required|minimum)\b`)
 )
 
 func clauseBefore(s string) string {
@@ -75,43 +77,31 @@ func clauseAfter(s string) string {
 }
 
 // Required returns the most years of experience text asks for: the largest
-// lower bound among its year figures ("2 to 10+ years" asks for 2). Figures
-// accompanied by an explicit experience cue take precedence over unqualified
-// figures; if none are explicit, the largest unqualified figure is returned.
-// ok is false when it states none.
+// lower bound among its year figures ("2 to 10+ years" asks for 2). ok is
+// false when it states none.
 func Required(text string) (years int, ok bool) {
 	if len(text) > MaxScanBytes {
 		text = text[:MaxScanBytes]
 	}
-	var explicitYears, unqualifiedYears int
-	var hasExplicit, hasUnqualified bool
 	for _, m := range figure.FindAllStringSubmatchIndex(text, -1) {
 		n, err := strconv.Atoi(text[m[2]:m[3]])
 		if err != nil || n <= 0 || n > maxYears {
 			continue
 		}
 		prev := text[max(0, m[2]-beforeWindow):m[2]]
-		if before.MatchString(prev) {
-			continue
-		}
 		next := text[m[1]:min(len(text), m[1]+afterWindow)]
-		if after.MatchString(next) {
+		if before.MatchString(prev) || after.MatchString(next) {
 			continue
 		}
-		if explicitBefore.MatchString(clauseBefore(prev)) || explicitAfter.MatchString(clauseAfter(next)) {
-			if !hasExplicit || n > explicitYears {
-				explicitYears, hasExplicit = n, true
-			}
+		if (longevityBefore.MatchString(prev) || longevityAfter.MatchString(next)) &&
+			!askBefore.MatchString(clauseBefore(prev)) && !askAfter.MatchString(clauseAfter(next)) {
 			continue
 		}
-		if !hasUnqualified || n > unqualifiedYears {
-			unqualifiedYears, hasUnqualified = n, true
+		if !ok || n > years {
+			years, ok = n, true
 		}
 	}
-	if hasExplicit {
-		return explicitYears, true
-	}
-	return unqualifiedYears, hasUnqualified
+	return years, ok
 }
 
 // BelowStaff reports the seniority text's stated years imply when they are
