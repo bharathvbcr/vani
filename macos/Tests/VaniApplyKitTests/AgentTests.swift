@@ -299,8 +299,10 @@ final class AgentTests: XCTestCase {
         let chooseReply = client.run(["op": "choose", "label": "Hobby", "kind": "text"])
         XCTAssertEqual(getReply["status"] as? String, "not_run")
         XCTAssertEqual(getReply["code"] as? String, "agent")
+        XCTAssertEqual(getReply["failure_scope"] as? String, "host")
         XCTAssertEqual(chooseReply["status"] as? String, "not_run")
         XCTAssertEqual(chooseReply["code"] as? String, "agent")
+        XCTAssertEqual(chooseReply["failure_scope"] as? String, "host")
         XCTAssertEqual(seen, [ContactsOp.shortXPCSeconds, ContactsOp.chooseXPCSeconds])
     }
 
@@ -346,6 +348,7 @@ final class AgentTests: XCTestCase {
         let obj = try XCTUnwrap(try JSONSerialization.jsonObject(with: try XCTUnwrap(res.reply)) as? [String: Any])
         XCTAssertEqual(obj["code"] as? String, "unsupported")
         XCTAssertEqual(obj["status"] as? String, "not_run")
+        XCTAssertEqual(obj["failure_scope"] as? String, "host")
 
         // Broken jarvis.json returns code "unavailable" and jarvis_owns_contacts: true without invoking the runner.
         try Data(#"{"binary":"/nonexistent/jarvis","root":"/nonexistent"}"#.utf8)
@@ -359,6 +362,60 @@ final class AgentTests: XCTestCase {
         let brokenObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: try XCTUnwrap(brokenRes.reply)) as? [String: Any])
         XCTAssertEqual(brokenObj["code"] as? String, "unavailable")
         XCTAssertEqual(brokenObj["status"] as? String, "not_run")
+        XCTAssertEqual(brokenObj["failure_scope"] as? String, "host")
         XCTAssertEqual(brokenObj[jarvisOwnsContactsKey] as? Bool, true)
+    }
+
+    func testDraftRunnerContactsFailureScopeAndStdoutPreservation() throws {
+        let dir = try tempDir(self)
+        let jarvisBin = dir.appendingPathComponent("jarvis")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: jarvisBin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: jarvisBin.path)
+        let jarvisRoot = dir.appendingPathComponent("jarvis-root")
+        try FileManager.default.createDirectory(at: jarvisRoot, withIntermediateDirectories: true)
+        let validJarvis = JarvisLocation(binary: jarvisBin.path, root: jarvisRoot.path)
+
+        // 1. Unconfigured Jarvis returns failure_scope "host".
+        let badJarvis = JarvisLocation(binary: "/nonexistent/jarvis", root: "/nonexistent/root")
+        let dummyRunner = DraftRunner(vaniBinary: URL(fileURLWithPath: "/nonexistent/vani"), keys: .noKey, decisionKey: { nil })
+        let unconfigured = dummyRunner.contacts(["op": "choose", "label": "Hobby", "kind": "text"], jarvis: badJarvis)
+        XCTAssertEqual(unconfigured["status"] as? String, "not_run")
+        XCTAssertEqual(unconfigured["failure_scope"] as? String, "host")
+
+        // 2. Timeout on choose with valid Jarvis returns failure_scope "model"; timeout on get returns "host".
+        let slowVani = dir.appendingPathComponent("vani-slow")
+        try Data("#!/bin/sh\nsleep 5\n".utf8).write(to: slowVani)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: slowVani.path)
+        let slowRunner = DraftRunner(vaniBinary: slowVani, keys: .noKey, decisionKey: { nil })
+
+        let chooseTimeout = slowRunner.contacts(["op": "choose", "label": "Hobby", "kind": "text"], jarvis: validJarvis, timeout: 0.2)
+        XCTAssertEqual(chooseTimeout["status"] as? String, "not_run")
+        XCTAssertEqual(chooseTimeout["code"] as? String, "timeout")
+        XCTAssertEqual(chooseTimeout["failure_scope"] as? String, "model")
+
+        let getTimeout = slowRunner.contacts(["op": "get", "key": "email"], jarvis: validJarvis, timeout: 0.2)
+        XCTAssertEqual(getTimeout["status"] as? String, "not_run")
+        XCTAssertEqual(getTimeout["code"] as? String, "timeout")
+        XCTAssertEqual(getTimeout["failure_scope"] as? String, "host")
+
+        // 3. Stdout JSON from Go preserves its failure_scope untouched.
+        let modelVani = dir.appendingPathComponent("vani-model-notrun")
+        try Data("#!/bin/sh\nprintf '%s' '{\"status\":\"not_run\",\"detail\":\"decision\",\"note\":\"the check did not run\",\"failure_scope\":\"model\"}'\n".utf8)
+            .write(to: modelVani)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: modelVani.path)
+        let modelRunner = DraftRunner(vaniBinary: modelVani, keys: .noKey, decisionKey: { nil })
+        let preserved = modelRunner.contacts(["op": "choose", "label": "Hobby", "kind": "text"], jarvis: validJarvis, timeout: 2)
+        XCTAssertEqual(preserved["status"] as? String, "not_run")
+        XCTAssertEqual(preserved["detail"] as? String, "decision")
+        XCTAssertEqual(preserved["failure_scope"] as? String, "model")
+
+        // 4. Non-JSON stdout falls back to failure_scope "host".
+        let garbledVani = dir.appendingPathComponent("vani-garbled")
+        try Data("#!/bin/sh\nprintf 'not-json'\n".utf8).write(to: garbledVani)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: garbledVani.path)
+        let garbledRunner = DraftRunner(vaniBinary: garbledVani, keys: .noKey, decisionKey: { nil })
+        let garbled = garbledRunner.contacts(["op": "choose", "label": "Hobby", "kind": "text"], jarvis: validJarvis, timeout: 2)
+        XCTAssertEqual(garbled["status"] as? String, "not_run")
+        XCTAssertEqual(garbled["failure_scope"] as? String, "host")
     }
 }

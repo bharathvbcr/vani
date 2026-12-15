@@ -281,14 +281,14 @@ final class DraftingTests: XCTestCase {
     func testAccountComesFromDraftSettings() throws {
         let vani = try fakeVani(self), cfg = try vaniConfig(self, provider: "anthropic")
         let launcher = try fakeLauncher(self)
-        let set = DraftSettings(vaniConfig: cfg, anthropicAccount: "org200").runner(vaniBinary: vani, keys: .anthropicAccount(launcher.url))
+        let set = DraftSettings(vaniConfig: cfg, anthropicAccount: "org200").runner(vaniBinary: vani, keys: .anthropicAccount(launcher.url), jarvis: .absent)
         XCTAssertEqual(set.run(DraftRequest(question: "q")).draft, "key=match cfg=\(cfg) state=none ws=none inherited=none")
         XCTAssertEqual(launcher.recordedArguments, ["exec", "--account", "org200", "--", vani.path, "draft"])
 
         let unset = try fakeLauncher(self)
-        _ = DraftSettings(vaniConfig: cfg).runner(vaniBinary: vani, keys: .anthropicAccount(unset.url)).run(DraftRequest(question: "q"))
+        _ = DraftSettings(vaniConfig: cfg).runner(vaniBinary: vani, keys: .anthropicAccount(unset.url), jarvis: .absent).run(DraftRequest(question: "q"))
         XCTAssertEqual(unset.recordedArguments, ["exec", "--", vani.path, "draft"])
-        XCTAssertEqual(DraftSettings(vaniConfig: cfg).runner(vaniBinary: vani).keys, .anthropicAccount(AnthropicAccount.locate()),
+        XCTAssertEqual(DraftSettings(vaniConfig: cfg).runner(vaniBinary: vani, jarvis: .absent).keys, .anthropicAccount(AnthropicAccount.locate()),
                        "the default runner uses the installed launcher")
     }
 

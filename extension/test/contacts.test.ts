@@ -808,8 +808,8 @@ describe("per-Fill contacts short-circuiting (createFillContacts)", () => {
     expect(client.stats().sends).toBe(1);
     expect(g1).toMatchObject({ status: "not_run", absent: true, owned: false });
     expect(g2).toMatchObject({ status: "not_run", absent: true, owned: false });
-    expect(c1).toEqual({ status: "not_run", note: NOT_RUN_NOTE, absent: true });
-    expect(c2).toEqual({ status: "not_run", note: NOT_RUN_NOTE, absent: true });
+    expect(c1).toEqual({ status: "not_run", note: NOT_RUN_NOTE, absent: true, failure_scope: "store" });
+    expect(c2).toEqual({ status: "not_run", note: NOT_RUN_NOTE, absent: true, failure_scope: "store" });
   });
 
   test("when choose receives not_run first (no catalog keys), subsequent choose and get short-circuit with 0 extra calls", async () => {
@@ -826,8 +826,8 @@ describe("per-Fill contacts short-circuiting (createFillContacts)", () => {
 
     expect(calls).toEqual(["choose:Hobby"]);
     expect(client.stats().sends).toBe(0);
-    expect(c1).toEqual({ status: "not_run", note: NOT_RUN_NOTE, absent: true });
-    expect(c2).toEqual({ status: "not_run", note: NOT_RUN_NOTE, absent: true });
+    expect(c1).toEqual({ status: "not_run", note: NOT_RUN_NOTE, absent: true, failure_scope: "store" });
+    expect(c2).toEqual({ status: "not_run", note: NOT_RUN_NOTE, absent: true, failure_scope: "store" });
     expect(g1).toEqual({ status: "not_run", note: NOT_RUN_NOTE, absent: true, owned: false });
   });
 
@@ -842,10 +842,84 @@ describe("per-Fill contacts short-circuiting (createFillContacts)", () => {
     const g1 = await client.get("email");
     expect(calls).toEqual(["choose:Hobby"]);
     expect(c1.status).toBe("not_run");
+    expect(c1.failure_scope).toBe("store");
     expect(c1.absent).toBeUndefined();
     expect(g1.status).toBe("not_run");
     expect(g1.absent).toBeUndefined();
     expect(g1.owned).toBeUndefined();
+  });
+
+  test("readChoice parses failure_scope and defaults missing or unrecognized values to store", () => {
+    expect(readChoice({ status: "not_run", note: NOT_RUN_NOTE, failure_scope: "model" }).failure_scope).toBe("model");
+    expect(readChoice({ status: "not_run", note: NOT_RUN_NOTE, failure_scope: "store" }).failure_scope).toBe("store");
+    expect(readChoice({ status: "not_run", note: NOT_RUN_NOTE, failure_scope: "host" }).failure_scope).toBe("host");
+    expect(readChoice({ status: "not_run", note: NOT_RUN_NOTE }).failure_scope).toBe("store");
+    expect(readChoice({ status: "not_run", note: NOT_RUN_NOTE, failure_scope: "unknown" }).failure_scope).toBe("store");
+    expect(readChoice({ error: "host unreachable", failure_scope: "host" }).failure_scope).toBe("host");
+    expect(readChoice({ error: "legacy error" }).failure_scope).toBe("store");
+    expect(readChoice(null).failure_scope).toBe("store");
+  });
+
+  test("failure_scope: model latches only chooseDown so later contacts.get lookups still hit Jarvis", async () => {
+    const calls: string[] = [];
+    const values: string[] = [];
+    const client = createFillContacts(
+      async key => {
+        calls.push(`get:${key}`);
+        return key === "country" ? { text: "United States" } : { status: "missing" };
+      },
+      async label => {
+        calls.push(`choose:${label}`);
+        return { status: "not_run", detail: "decision", note: NOT_RUN_NOTE, failure_scope: "model" };
+      },
+      { onValue: v => values.push(v) },
+    );
+
+    const c1 = await client.choose("Hobby", "text");
+    const c2 = await client.choose("Favorite color", "text");
+    const g1 = await client.get("country");
+
+    expect(c1).toEqual({ status: "not_run", note: NOT_RUN_NOTE, failure_scope: "model" });
+    expect(c2).toEqual({ status: "not_run", note: NOT_RUN_NOTE, failure_scope: "model" });
+    expect(g1).toEqual({ status: "value", text: "United States" });
+    expect(calls).toEqual(["choose:Hobby", "get:country"]);
+    expect(values).toEqual(["United States"]);
+  });
+
+  test("failure_scope: store, host, or omitted on choose latches storeDown for both get and choose", async () => {
+    for (const reply of [
+      { status: "not_run", note: NOT_RUN_NOTE, failure_scope: "store" },
+      { status: "not_run", note: NOT_RUN_NOTE, failure_scope: "host" },
+      { status: "not_run", note: NOT_RUN_NOTE },
+    ]) {
+      const calls: string[] = [];
+      const client = createFillContacts(
+        async key => { calls.push(`get:${key}`); return { text: "United States" }; },
+        async label => { calls.push(`choose:${label}`); return reply; },
+      );
+
+      const c1 = await client.choose("Hobby", "text");
+      const c2 = await client.choose("Favorite color", "text");
+      const g1 = await client.get("country");
+
+      expect(c1.status).toBe("not_run");
+      expect(c2.status).toBe("not_run");
+      expect(g1.status).toBe("not_run");
+      expect(calls).toEqual(["choose:Hobby"]);
+    }
+  });
+
+  test("filled choose reply invokes opts.onValue for telemetry scrubbing", async () => {
+    const values: string[] = [];
+    const client = createFillContacts(
+      async () => ({ status: "missing" }),
+      async () => ({ status: "filled", key: "website", text: secret, review: true }),
+      { onValue: v => values.push(v) },
+    );
+
+    const choice = await client.choose("Portfolio URL", "url");
+    expect(choice).toEqual({ status: "filled", key: "website", text: secret, review: true });
+    expect(values).toEqual([secret]);
   });
 
   test("when Jarvis is present, prefetch fetches remaining keys in parallel and deduplicates repeated gets", async () => {

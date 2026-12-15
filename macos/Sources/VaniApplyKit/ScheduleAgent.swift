@@ -176,24 +176,41 @@ public enum ScheduleAgent {
         log.write(ScheduleAgentConstants.storeFailureLine, to: url)
     }
 
+    private static func jarvisFingerprint(_ jarvis: JarvisLocation.State, contactsCopied: Bool) -> String {
+        let marker = contactsCopied ? "1" : "0"
+        switch jarvis {
+        case .absent:
+            return "absent\t\(marker)"
+        case let .configured(loc):
+            return "configured\t\(marker)\t\(loc.binary)\t\(loc.root)\t\(loc.bank)"
+        case let .broken(reason):
+            return "broken\t\(marker)\t\(reason)"
+        }
+    }
+
     /// Also the keys the config's providers need (the decision key's item and variable, whether
-    /// the llm is gemini, and whether the watchlist has an Adzuna board): a daemon holds the keys it was started with, with
-    /// VANI_NO_KEYCHAIN set, so switching a provider in Settings must restart it, or it would
-    /// keep the old provider's key and the new model would be off until a manual restart.
-    static func fingerprint(_ settings: DraftSettings, _ paths: Paths) -> String {
+    /// the llm is gemini, and whether the watchlist has an Adzuna board) and the canonical Jarvis
+    /// state: a daemon holds the keys and `VANI_JARVIS_*` variables it was started with, with
+    /// VANI_NO_KEYCHAIN set, so switching a provider or changing `jarvis.json` / `contacts-copied`
+    /// must restart it.
+    static func fingerprint(_ settings: DraftSettings, _ paths: Paths,
+                            jarvis: JarvisLocation.State = .absent, contactsCopied: Bool = false) -> String {
         let route = VaniConfig.decisionKeyRoute(configPath: paths.configPath)
         let llm = VaniConfig.llmProvider(configPath: paths.configPath) ?? ""
         // Adding the first Adzuna board must restart the daemon too: it is started holding the
         // Adzuna variables only when the watchlist had such a board then.
         let adzuna = VaniConfig.hasAdzunaBoard(configPath: paths.configPath) ? "adzuna" : ""
-        return "\(paths.configPath)\n\(paths.stateDir)\n\(settings.anthropicAccount)\n\(route.service) \(route.envVar)\n\(llm)\n\(adzuna)"
+        let jarvisState = jarvisFingerprint(jarvis, contactsCopied: contactsCopied)
+        return "\(paths.configPath)\n\(paths.stateDir)\n\(settings.anthropicAccount)\n\(route.service) \(route.envVar)\n\(llm)\n\(adzuna)\n\(jarvisState)"
     }
 
     /// The fingerprint of the settings saved now; nil when they cannot be read, so an edit in
     /// progress never stops a daemon that is running.
     public static func currentFingerprint(settingsDir: URL) -> String? {
         guard let s = try? DraftSettings.load(from: settingsDir).validated() else { return nil }
-        return fingerprint(s, resolve(s))
+        let jarvis = JarvisLocation.load(from: settingsDir)
+        let contactsCopied = ContactsMarker.exists(in: settingsDir)
+        return fingerprint(s, resolve(s), jarvis: jarvis, contactsCopied: contactsCopied)
     }
 
     /// The start of the daemon for the settings saved in `settingsDir`: `vani daemon` with the
@@ -211,13 +228,16 @@ public enum ScheduleAgent {
         var pinned = settings
         pinned.vaniConfig = paths.configPath
         pinned.vaniStateDir = paths.stateDir
-        let runner = pinned.runner(vaniBinary: vaniBinary, keys: keys, keychainTimeout: keychainTimeout, decisionKey: decisionKey)
+        let jarvis = JarvisLocation.load(from: settingsDir)
+        let contactsCopied = ContactsMarker.exists(in: settingsDir)
+        let runner = pinned.runner(vaniBinary: vaniBinary, keys: keys, keychainTimeout: keychainTimeout,
+                                   decisionKey: decisionKey, jarvis: jarvis)
         let log = logURL(stateDir: paths.stateDir)
         switch runner.prepare(["daemon"], withDecisionKey: true) {
         case let .refused(reply):
             return .cannotStart(reply.error ?? "vani could not be started", log: log)
         case let .launch(launch):
-            return .start(launch, log: log, fingerprint: fingerprint(settings, paths))
+            return .start(launch, log: log, fingerprint: fingerprint(settings, paths, jarvis: jarvis, contactsCopied: contactsCopied))
         }
     }
 
