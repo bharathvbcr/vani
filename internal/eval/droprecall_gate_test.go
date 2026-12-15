@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
@@ -28,14 +29,36 @@ const (
 )
 
 type dropRecallFixture struct {
-	SchemaVersion  int                  `json:"schema_version"`
-	Description    string               `json:"description"`
-	PrimaryBackend string               `json:"primary_backend"`
-	ShadowBackend  string               `json:"shadow_backend"`
-	Exclude        config.Exclude       `json:"exclude"`
-	TitleSignals   config.TitleSignals  `json:"title_signals"`
-	DropRules      []dropRuleFixture    `json:"drop_rules"`
-	Postings       []goldenPostingEntry `json:"postings"`
+	SchemaVersion  int                    `json:"schema_version"`
+	Description    string                 `json:"description"`
+	TargetSummary  string                 `json:"target_summary"`
+	PrimaryBackend string                 `json:"primary_backend"`
+	ShadowBackend  string                 `json:"shadow_backend"`
+	Exclude        config.Exclude         `json:"exclude"`
+	TitleSignals   config.TitleSignals    `json:"title_signals"`
+	DropRules      []dropRuleFixture      `json:"drop_rules"`
+	Postings       []goldenPostingEntry   `json:"postings"`
+	PrefilterDrops []prefilterDropFixture `json:"prefilter_drops"`
+	ClosedPostings []closedPostingFixture `json:"closed_postings"`
+}
+
+type prefilterDropFixture struct {
+	Company      string `json:"company"`
+	Title        string `json:"title"`
+	Location     string `json:"location"`
+	Remote       bool   `json:"remote,omitempty"`
+	WouldApply   string `json:"would_apply"`
+	ExpectedRule string `json:"expected_rule"`
+}
+
+type closedPostingFixture struct {
+	Key          posting.Key `json:"key"`
+	Company      string      `json:"company"`
+	Title        string      `json:"title"`
+	Location     string      `json:"location"`
+	ClosedClass  string      `json:"closed_class"`
+	WouldApply   string      `json:"would_apply"`
+	ExpectedCell string      `json:"expected_cell"`
 }
 
 type dropRuleFixture struct {
@@ -58,6 +81,7 @@ type goldenPostingEntry struct {
 	ExpectedExcludeMatch            bool                          `json:"expected_exclude_match,omitempty"`
 	ExpectedTitleDrop               bool                          `json:"expected_title_drop,omitempty"`
 	ExpectedLocationUnreadable      bool                          `json:"expected_location_unreadable,omitempty"`
+	ExpectedFalseDrop               bool                          `json:"expected_false_drop,omitempty"`
 	CheckTitleUnless                bool                          `json:"check_title_unless,omitempty"`
 	CheckStaffTitleDescGuard        bool                          `json:"check_staff_title_desc_guard,omitempty"`
 	CheckStaffEmptyDescGuard        bool                          `json:"check_staff_empty_desc_guard,omitempty"`
@@ -367,10 +391,15 @@ func TestDropRecallReplayGate(t *testing.T) {
 	}
 
 	var members []eval.RecallMember
-	auditLabels := make(map[posting.Key]eval.Entry, len(fx.Postings))
+	auditLabels := make(map[posting.Key]eval.Entry, len(fx.Postings)+len(fx.PrefilterDrops)+len(fx.ClosedPostings))
+	var finalDropRecall eval.DropRecall
+	var finalClosed []eval.StratumRow
+	var finalSlots []eval.GateSlotVerdict
 
 	t.Run("RunnerReplayAndDropRecall", func(t *testing.T) {
 		checkedStaffModelGuard := 0
+		falseDropYes := 0
+		falseDropMaybe := 0
 		for _, g := range fx.Postings {
 			rec, ok := recByKey[g.Key]
 			if !ok {
@@ -403,7 +432,15 @@ func TestDropRecallReplayGate(t *testing.T) {
 				}
 			}
 			if (g.WouldApply == "yes" || g.WouldApply == "maybe") && isDropped {
-				t.Errorf("%s: false drop on wanted baseline posting (would_apply=%q, cell=%q)", g.Key, g.WouldApply, cell)
+				if !g.ExpectedFalseDrop {
+					t.Errorf("%s: unexpected false drop on wanted baseline posting (would_apply=%q, cell=%q)", g.Key, g.WouldApply, cell)
+				} else if g.WouldApply == "yes" {
+					falseDropYes++
+				} else {
+					falseDropMaybe++
+				}
+			} else if g.ExpectedFalseDrop {
+				t.Errorf("%s: expected_false_drop posting was not dropped (status=%s, would_apply=%q)", g.Key, rec.Status, g.WouldApply)
 			}
 
 			members = append(members, eval.RecallMember{Key: g.Key, Cell: cell})
@@ -422,23 +459,117 @@ func TestDropRecallReplayGate(t *testing.T) {
 		if checkedStaffModelGuard == 0 {
 			t.Fatal("fixture missing check_staff_model_desc_guard case")
 		}
+		if falseDropYes == 0 || falseDropMaybe == 0 {
+			t.Fatalf("fixture must cover both yes and maybe false-drop boundaries (got yes=%d maybe=%d)", falseDropYes, falseDropMaybe)
+		}
+
+		// Exercise pre-ledger Prefilter drops via pipeline.DropPolicy.ListedDropsRecorded
+		// and pipeline.PrefilterSample. Pre-ledger drops live outside the ledger and
+		// must be counted in DropRecall.Prefilter rather than OutOfPool or any cell.
+		if len(fx.PrefilterDrops) == 0 {
+			t.Fatal("fixture missing prefilter_drops cases")
+		}
+		pfSample := pipeline.NewPrefilterSample(50)
+		pfWeek := "2026-W44"
+		var recordedRules []string
+		dropListed := policy.ListedDropsRecorded(func(post posting.Posting, rule string) {
+			recordedRules = append(recordedRules, rule)
+			pfSample.Note(post, rule, pfWeek, fixedNow)
+		})
+		if dropListed == nil {
+			t.Fatal("policy.ListedDropsRecorded returned nil")
+		}
+		pfWouldApply := make(map[posting.Key]string, len(fx.PrefilterDrops))
+		for i, pf := range fx.PrefilterDrops {
+			p := posting.Posting{
+				ATS:      posting.Greenhouse,
+				Company:  pf.Company,
+				Title:    pf.Title,
+				Location: pf.Location,
+				Remote:   pf.Remote,
+			}
+			if !dropListed(p) {
+				t.Errorf("prefilter_drops[%d] (%q / %q) was not dropped at listing time", i, pf.Title, pf.Location)
+				continue
+			}
+			if gotRule := recordedRules[len(recordedRules)-1]; gotRule != pf.ExpectedRule {
+				t.Errorf("prefilter_drops[%d] rule = %q, want %q", i, gotRule, pf.ExpectedRule)
+			}
+			pfWouldApply[pipeline.PrefilterKey(p)] = pf.WouldApply
+		}
+		pfRows, pfSeen := pfSample.Week(pfWeek)
+		if pfSeen != len(fx.PrefilterDrops) || len(pfRows) != len(fx.PrefilterDrops) {
+			t.Fatalf("PrefilterSample week rows=%d seen=%d, want %d", len(pfRows), pfSeen, len(fx.PrefilterDrops))
+		}
+		for _, row := range pfRows {
+			cell := eval.AuditCell(eval.AuditCandidate{Key: row.Key, Dropped: true, Class: row.Class()})
+			if !strings.HasPrefix(cell, eval.PrefilterStratumPrefix) {
+				t.Errorf("prefilter row %s cell = %q, want prefix %q", row.Key, cell, eval.PrefilterStratumPrefix)
+			}
+			auditLabels[row.Key] = eval.Entry{
+				V:       eval.SchemaVersion,
+				Key:     row.Key,
+				Labels:  map[string]string{eval.WouldApply: pfWouldApply[row.Key]},
+				Source:  cell,
+				PSelect: 0.5,
+			}
+		}
+
+		// Exercise Closed strata (closed:dead, closed:duplicate:shingle) through
+		// AuditCell, BuildDropRecall (OutOfPool), and eval.BuildRelevance (Closed).
+		if len(fx.ClosedPostings) == 0 {
+			t.Fatal("fixture missing closed_postings cases")
+		}
+		wantClosed := map[string]eval.Count{}
+		for _, cp := range fx.ClosedPostings {
+			cell := eval.AuditCell(eval.AuditCandidate{Key: cp.Key, Closed: true, Class: cp.ClosedClass})
+			if cell != cp.ExpectedCell {
+				t.Errorf("closed posting %s AuditCell = %q, want %q", cp.Key, cell, cp.ExpectedCell)
+			}
+			members = append(members, eval.RecallMember{Key: cp.Key, Cell: cell})
+			auditLabels[cp.Key] = eval.Entry{
+				V:       eval.SchemaVersion,
+				Key:     cp.Key,
+				Labels:  map[string]string{eval.WouldApply: cp.WouldApply},
+				Source:  cell,
+				PSelect: 0.5,
+			}
+			c := wantClosed[cell]
+			c.N++
+			if cp.WouldApply == "yes" || cp.WouldApply == "maybe" {
+				c.Wanted++
+			}
+			wantClosed[cell] = c
+		}
 
 		dr := eval.BuildDropRecall(auditLabels, members)
+		finalDropRecall = dr
 		if dr.Status != eval.RecallEstimated {
 			t.Fatalf("BuildDropRecall status = %q (%s), want %q", dr.Status, dr.Reason, eval.RecallEstimated)
 		}
 		if dr.Missed == nil || dr.MissedYes == nil {
 			t.Fatalf("BuildDropRecall missed shares nil: missed=%v missedYes=%v", dr.Missed, dr.MissedYes)
 		}
-		if dr.Missed.Observed != 0 || dr.MissedYes.Observed != 0 {
-			t.Errorf("observed false-drop share = (wanted=%v, yes=%v), want (0, 0)", dr.Missed.Observed, dr.MissedYes.Observed)
+		if dr.Missed.Observed <= 0 || dr.MissedYes.Observed <= 0 {
+			t.Errorf("expected non-zero false-drop share from boundary cases, got wanted=%v yes=%v", dr.Missed.Observed, dr.MissedYes.Observed)
 		}
-		if dr.Moved != 0 || dr.OutOfPool != 0 || dr.Manual != 0 || dr.NotAudit != 0 {
-			t.Errorf("unexpected excluded labels: moved=%d outOfPool=%d manual=%d notAudit=%d",
-				dr.Moved, dr.OutOfPool, dr.Manual, dr.NotAudit)
+		if dr.Missed.Observed < dr.MissedYes.Observed {
+			t.Errorf("wanted false-drop share (%v) < yes-only share (%v)", dr.Missed.Observed, dr.MissedYes.Observed)
+		}
+		if dr.Prefilter != len(fx.PrefilterDrops) {
+			t.Errorf("BuildDropRecall Prefilter = %d, want %d", dr.Prefilter, len(fx.PrefilterDrops))
+		}
+		if dr.OutOfPool != len(fx.ClosedPostings) {
+			t.Errorf("BuildDropRecall OutOfPool = %d, want %d (closed postings)", dr.OutOfPool, len(fx.ClosedPostings))
+		}
+		if dr.Moved != 0 || dr.Manual != 0 || dr.NotAudit != 0 {
+			t.Errorf("unexpected excluded labels: moved=%d manual=%d notAudit=%d",
+				dr.Moved, dr.Manual, dr.NotAudit)
 		}
 
 		dropClassCount := 0
+		totalFalseDropsWanted := 0
+		totalFalseDropsYes := 0
 		for _, c := range dr.Cells {
 			if !strings.HasPrefix(c.Cell, eval.DroppedPrefix) {
 				continue
@@ -447,16 +578,42 @@ func TestDropRecallReplayGate(t *testing.T) {
 			if c.Judged < eval.MinRecallCellJudged {
 				t.Errorf("drop class %s has %d judged, want >= %d", c.Cell, c.Judged, eval.MinRecallCellJudged)
 			}
-			if c.Wanted.K != 0 || c.Yes.K != 0 {
-				t.Errorf("drop class %s has false drops: wanted=%d yes=%d", c.Cell, c.Wanted.K, c.Yes.K)
-			}
-			wantUB := 1 - math.Pow(0.05, 1/float64(c.Judged))
-			if math.Abs(c.UpperBound-wantUB) > 1e-12 {
-				t.Errorf("drop class %s UpperBound = %.15f, want %.15f (n=%d)", c.Cell, c.UpperBound, wantUB, c.Judged)
+			zeroMissUB := 1 - math.Pow(0.05, 1/float64(c.Judged))
+			if c.Wanted.K == 0 {
+				if math.Abs(c.UpperBound-zeroMissUB) > 1e-12 {
+					t.Errorf("drop class %s UpperBound = %.15f, want %.15f (n=%d)", c.Cell, c.UpperBound, zeroMissUB, c.Judged)
+				}
+			} else {
+				totalFalseDropsWanted += c.Wanted.K
+				totalFalseDropsYes += c.Yes.K
+				if c.UpperBound <= zeroMissUB || c.UpperBound > 1.0 {
+					t.Errorf("drop class %s with k=%d misses has UpperBound=%.6f, want in (%.6f, 1.0]",
+						c.Cell, c.Wanted.K, c.UpperBound, zeroMissUB)
+				}
 			}
 		}
 		if dropClassCount < 10 {
 			t.Errorf("covered %d drop classes, want at least 10", dropClassCount)
+		}
+		if totalFalseDropsWanted != falseDropYes+falseDropMaybe || totalFalseDropsYes != falseDropYes {
+			t.Errorf("false drops in drop cells = (wanted=%d, yes=%d), want (%d, %d)",
+				totalFalseDropsWanted, totalFalseDropsYes, falseDropYes+falseDropMaybe, falseDropYes)
+		}
+
+		rel := eval.BuildRelevance(auditLabels, recs, nil, eval.DefaultPrecisionKs, eval.Names{OpenRouter: fx.PrimaryBackend, UseDomainFit: true})
+		finalClosed = rel.Closed
+		gotClosed := map[string]eval.Count{}
+		for _, row := range rel.Closed {
+			gotClosed[row.Source] = row.Count
+		}
+		for _, stratum := range []string{"closed:dead", "closed:duplicate:shingle"} {
+			want, ok := wantClosed[stratum]
+			if !ok {
+				t.Fatalf("fixture missing expected closed stratum %q", stratum)
+			}
+			if gotClosed[stratum] != want {
+				t.Errorf("BuildRelevance Closed[%q] = %+v, want %+v", stratum, gotClosed[stratum], want)
+			}
 		}
 
 		if again := eval.BuildDropRecall(auditLabels, members); !reflect.DeepEqual(dr, again) {
@@ -514,7 +671,7 @@ func TestDropRecallReplayGate(t *testing.T) {
 			}
 		}
 
-		names := eval.Names{OpenRouter: fx.PrimaryBackend}
+		names := eval.Names{OpenRouter: fx.PrimaryBackend, UseDomainFit: true}
 		_, heldOut, err := eval.BuildHeldOut(recs, store, names, sp)
 		if err != nil {
 			t.Fatalf("BuildHeldOut baseline: %v", err)
@@ -526,64 +683,127 @@ func TestDropRecallReplayGate(t *testing.T) {
 			t.Fatalf("len(heldOut.HeldOut) = %d, want %d", len(heldOut.HeldOut), sp.Size)
 		}
 
-		findRoleFitPromo := func(ps []eval.Promotion) (eval.Promotion, bool) {
+		findSlotPromo := func(ps []eval.Promotion, slot string) (eval.Promotion, bool) {
 			for _, p := range ps {
-				if p.Slot == "role_fit" && p.Shadow == fx.ShadowBackend && p.Primary == fx.PrimaryBackend {
+				if p.Slot == slot && p.Shadow == fx.ShadowBackend && p.Primary == fx.PrimaryBackend {
 					return p, true
 				}
 			}
 			return eval.Promotion{}, false
 		}
 
-		basePromo, ok := findRoleFitPromo(heldOut.Promotions)
-		if !ok {
-			t.Fatalf("baseline held-out promotions missing role_fit (%s vs %s): %+v",
-				fx.ShadowBackend, fx.PrimaryBackend, heldOut.Promotions)
-		}
-		if verdict := heldOut.Verdict(basePromo); verdict != "promotable" {
-			t.Fatalf("baseline held-out role_fit verdict = %q (asked=%d paired=%d primaryOnly=%d shadowOnly=%d), want promotable",
-				verdict, basePromo.Asked, basePromo.Paired, basePromo.PrimaryOnly, basePromo.ShadowOnly)
-		}
-
-		// Plant a shadow regression: make the shadow predict the wrong role_fit
-		// option on every held-out posting while keeping the primary intact.
-		regressedRecs := make([]ledger.Record, len(recs))
 		heldSet := make(map[posting.Key]bool, len(heldOut.HeldOut))
 		for _, k := range heldOut.HeldOut {
 			heldSet[k] = true
 		}
-		pre := ledger.AnnTriagePrefix + "role_fit"
-		for i, r := range recs {
-			cp := r
-			cp.Annotations = make(map[string]string, len(r.Annotations))
-			for k, v := range r.Annotations {
-				cp.Annotations[k] = v
-			}
-			if heldSet[r.Key] {
-				if labels, has := triageByKey[r.Key]; has {
-					wrong := "mismatch_domain"
-					if labels["role_fit"] == "mismatch_domain" {
-						wrong = "strong_fit"
-					}
-					cp.Annotations[pre+ledger.AnnTriageSuffixShadow] = wrong
-					cp.Annotations[pre+ledger.AnnTriageSuffixShadowReading] = string(decide.Answered)
-					cp.Annotations[pre+ledger.AnnTriageSuffixShadowBackend] = fx.ShadowBackend
-				}
-			}
-			regressedRecs[i] = cp
+
+		allSlots := jdtriage.AllSlots()
+		if len(allSlots) != 5 {
+			t.Fatalf("expected 5 triage slots (4 fixture + domain_fit), got %d", len(allSlots))
 		}
 
-		_, regHeldOut, err := eval.BuildHeldOut(regressedRecs, store, names, sp)
-		if err != nil {
-			t.Fatalf("BuildHeldOut regressed: %v", err)
+		for _, sl := range allSlots {
+			basePromo, ok := findSlotPromo(heldOut.Promotions, sl.Name)
+			if !ok {
+				t.Fatalf("baseline held-out promotions missing %s (%s vs %s): %+v",
+					sl.Name, fx.ShadowBackend, fx.PrimaryBackend, heldOut.Promotions)
+			}
+			baseVerdict := heldOut.Verdict(basePromo)
+			if baseVerdict != "promotable" {
+				t.Fatalf("baseline held-out %s verdict = %q (asked=%d paired=%d primaryOnly=%d shadowOnly=%d), want promotable",
+					sl.Name, baseVerdict, basePromo.Asked, basePromo.Paired, basePromo.PrimaryOnly, basePromo.ShadowOnly)
+			}
+
+			// Plant a shadow regression for this slot: make the shadow predict a
+			// wrong legal option on every held-out posting while keeping primary intact.
+			regressedRecs := make([]ledger.Record, len(recs))
+			pre := ledger.AnnTriagePrefix + sl.Name
+			for i, r := range recs {
+				cp := r
+				cp.Annotations = make(map[string]string, len(r.Annotations))
+				for k, v := range r.Annotations {
+					cp.Annotations[k] = v
+				}
+				if heldSet[r.Key] {
+					if labels, has := triageByKey[r.Key]; has {
+						wrong := sl.Options[0].Value
+						if labels[sl.Name] == wrong {
+							wrong = sl.Options[1].Value
+						}
+						cp.Annotations[pre+ledger.AnnTriageSuffixShadow] = wrong
+						cp.Annotations[pre+ledger.AnnTriageSuffixShadowReading] = string(decide.Answered)
+						cp.Annotations[pre+ledger.AnnTriageSuffixShadowBackend] = fx.ShadowBackend
+					}
+				}
+				regressedRecs[i] = cp
+			}
+
+			_, regHeldOut, err := eval.BuildHeldOut(regressedRecs, store, names, sp)
+			if err != nil {
+				t.Fatalf("BuildHeldOut regressed (%s): %v", sl.Name, err)
+			}
+			regPromo, ok := findSlotPromo(regHeldOut.Promotions, sl.Name)
+			if !ok {
+				t.Fatalf("regressed held-out promotions missing %s: %+v", sl.Name, regHeldOut.Promotions)
+			}
+			regVerdict := regHeldOut.Verdict(regPromo)
+			blocked := strings.HasPrefix(regVerdict, "not promotable")
+			if !blocked {
+				t.Fatalf("planted shadow regression for %s verdict = %q (primaryOnly=%d shadowOnly=%d), want not promotable",
+					sl.Name, regVerdict, regPromo.PrimaryOnly, regPromo.ShadowOnly)
+			}
+
+			var acc, cov float64
+			if basePromo.Asked > 0 {
+				cov = float64(basePromo.ShadowAnswered) / float64(basePromo.Asked)
+			}
+			if basePromo.ShadowAnswered > 0 {
+				acc = float64(basePromo.ShadowCorrect) / float64(basePromo.ShadowAnswered)
+			}
+			lo, hi, _ := eval.Wilson(basePromo.ShadowCorrect, basePromo.ShadowAnswered)
+			finalSlots = append(finalSlots, eval.GateSlotVerdict{
+				Slot:              sl.Name,
+				Labeled:           basePromo.Asked,
+				Answered:          basePromo.ShadowAnswered,
+				Correct:           basePromo.ShadowCorrect,
+				Coverage:          cov,
+				Accuracy:          acc,
+				AccuracyLo:        lo,
+				AccuracyHi:        hi,
+				Verdict:           baseVerdict,
+				RegressionBlocked: &blocked,
+			})
 		}
-		regPromo, ok := findRoleFitPromo(regHeldOut.Promotions)
-		if !ok {
-			t.Fatalf("regressed held-out promotions missing role_fit: %+v", regHeldOut.Promotions)
+	})
+
+	t.Run("StructuredReportEmission", func(t *testing.T) {
+		rep := eval.GateReport{
+			Mode:          eval.GateModeDeterministic,
+			GeneratedAt:   fixedNow,
+			Backend:       fx.PrimaryBackend,
+			ShadowBackend: fx.ShadowBackend,
+			Overall:       eval.BuildGateRecallSummary(finalDropRecall),
+			Classes:       eval.BuildGateClasses(finalDropRecall),
+			Closed:        finalClosed,
+			Slots:         finalSlots,
+			DropRecall:    finalDropRecall,
+			Passed:        !t.Failed(),
 		}
-		if verdict := regHeldOut.Verdict(regPromo); !strings.HasPrefix(verdict, "not promotable") {
-			t.Fatalf("planted shadow regression verdict = %q (primaryOnly=%d shadowOnly=%d), want not promotable",
-				verdict, regPromo.PrimaryOnly, regPromo.ShadowOnly)
+		if _, err := rep.JSON(); err != nil {
+			t.Fatalf("GateReport.JSON: %v", err)
+		}
+		md := rep.Markdown()
+		for _, want := range []string{"role_fit", "seniority", "sponsorship", "work_mode", "domain_fit", "closed:dead", "closed:duplicate:shingle"} {
+			if !strings.Contains(md, want) {
+				t.Errorf("GateReport.Markdown missing %q", want)
+			}
+		}
+		if dir := os.Getenv("VANI_EVAL_REPORT_DIR"); dir != "" {
+			jsonPath := filepath.Join(dir, "deterministic-triage-report.json")
+			mdPath := filepath.Join(dir, "deterministic-triage-report.md")
+			if err := rep.WriteFiles(jsonPath, mdPath); err != nil {
+				t.Fatalf("GateReport.WriteFiles: %v", err)
+			}
 		}
 	})
 }
