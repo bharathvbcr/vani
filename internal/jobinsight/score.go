@@ -133,7 +133,9 @@ type Inputs struct {
 	// BlendOf reads it only when Weights.UseDomainFit is true, falling back to
 	// RoleFit when absent, unanswered, or malformed.
 	DomainFit Slot
-	// Seniority is the seniority slot's reading. Only
+	// Seniority is the seniority slot's reading, with a staff reading the
+	// posting's own year figures contradict lowered to the level they imply
+	// (RankContext.belowStaff), as the seniority drop rule reads it. Only
 	// Weights.SpareSeniorityMismatch reads it: a mismatch_seniority role_fit at
 	// a spared level is not a mismatch.
 	Seniority Slot
