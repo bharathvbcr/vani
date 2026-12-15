@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  hasFocusWithin, patchAttr, patchText, reconcileKeyedChildren, setButtonHandler, stableElementKey,
+  focusLanded, hasFocusWithin, patchAttr, patchText, reconcileKeyedChildren, setButtonHandler, stableElementKey,
 } from "../src/reconcile";
 
 class TestEl {
@@ -222,5 +222,34 @@ describe("reconcileKeyedChildren and helpers", () => {
     expect(el.getAttribute("class")).toBe("a");
     patchAttr(el, "class", null);
     expect(el.hasAttribute("class")).toBe(false);
+  });
+});
+
+describe("focusLanded", () => {
+  // A minimal focus model: focus() moves the document's activeElement to the element only when it can take focus.
+  class Doc { activeElement: unknown = null; }
+  function el(doc: Doc, focusable: boolean) {
+    const node = {
+      calls: [] as unknown[],
+      getRootNode: () => doc,
+      focus(opts?: unknown) { node.calls.push(opts); if (focusable) doc.activeElement = node; },
+    };
+    return node;
+  }
+
+  test("true when focus moved to the element", () => {
+    const doc = new Doc();
+    const target = el(doc, true);
+    expect(focusLanded(target as unknown as HTMLElement, { preventScroll: true })).toBe(true);
+    expect(target.calls).toEqual([{ preventScroll: true }]);
+  });
+
+  test("false when focus() did nothing (a custom element host that cannot take focus), so a caller's fallback runs", () => {
+    const doc = new Doc();
+    const other = el(doc, true);
+    other.focus();
+    const host = el(doc, false);
+    expect(focusLanded(host as unknown as HTMLElement, { preventScroll: true })).toBe(false);
+    expect(doc.activeElement).toBe(other);
   });
 });

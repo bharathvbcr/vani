@@ -668,7 +668,9 @@ export async function updateFixtureManifest(manifestPath: string, entry: Fixture
 
     const idx = manifest.fixtures.findIndex(f => f.file === entry.file);
     if (idx >= 0) {
-      manifest.fixtures[idx] = entry;
+      // A recapture that names no steps (the CLI's) keeps the fixture's step definitions; steps given replace them.
+      const prevSteps = manifest.fixtures[idx]!.steps;
+      manifest.fixtures[idx] = entry.steps === undefined && prevSteps !== undefined ? { ...entry, steps: prevSteps } : entry;
     } else {
       manifest.fixtures.push(entry);
     }

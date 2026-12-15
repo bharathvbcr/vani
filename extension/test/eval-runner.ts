@@ -45,7 +45,8 @@ interface PortalStepSummary {
   fields: number;
   deterministic_filled: number;
   embedding_filled: number;
-  // Why this step built no review request (another step's request still carries the portal into the rework stage).
+  // Why this step built no review request. Another step's request still carries the portal into the rework stage, so the Go
+  // scorer (eval.stepReviewDiagnostics) fails a step whose reviewable labelled fields never entered a request.
   request_error?: string;
 }
 

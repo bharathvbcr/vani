@@ -404,3 +404,104 @@ func TestScoreStageStepAwareMatching(t *testing.T) {
 		t.Fatalf("expected both step-scoped fields correct with 0 diagnostics, got correct=%d wrong=%d diags=%+v", m.Correct, m.Wrong, diags)
 	}
 }
+
+// multiStepPayload turns the sample into two steps: step 1 is the sample page, whose
+// request the rework stage reviews, and step 2 is one more page whose fields never
+// entered any request (no observed field carries a wire id).
+func multiStepPayload(step2 []eval.ObservedField, step2Labels []eval.FieldLabel, step2Err string) (eval.PortalPayload, eval.GroundTruthFile) {
+	payload, truth := samplePayloadAndTruth()
+	for _, st := range []*eval.StageOutput{&payload.Deterministic, &payload.Embedding} {
+		obs := make([]eval.ObservedField, 0, len(st.Observed)+len(step2))
+		for _, o := range st.Observed {
+			o.Step = 1
+			obs = append(obs, o)
+		}
+		for _, o := range step2 {
+			o.Index = len(obs)
+			o.Step = 2
+			obs = append(obs, o)
+		}
+		st.Observed = obs
+	}
+	for i := range truth.Fields {
+		truth.Fields[i].Step = 1
+	}
+	for _, l := range step2Labels {
+		l.Step = 2
+		truth.Fields = append(truth.Fields, l)
+	}
+	payload.Steps = []eval.StepSummary{{Step: 1, Name: "Profile"}, {Step: 2, Name: "Questions", RequestError: step2Err}}
+	return payload, truth
+}
+
+func sampleReworkAsk(_ context.Context, _, _ string, _ json.RawMessage) (string, error) {
+	return `{"fields":[
+		{"id":"a0","action":"keep","reason":"ok"},
+		{"id":"a1","action":"keep","reason":"ok"},
+		{"id":"a2","action":"keep","reason":"ok"},
+		{"id":"a3","action":"set","text":"Two weeks","from":["earliest start date"],"basis":"bank","confidence":"high","reason":"ok"},
+		{"id":"a4","action":"set","from":["work authorization"],"basis":"bank","confidence":"high","reason":"ok"}
+	]}`, nil
+}
+
+// One step's request must not stand in for another's. A step whose reviewable
+// fields (labelled neither personal nor abstain) never entered a review request
+// fails the gate with the step's reason, even when those fields were already filled
+// correctly and so satisfy recall and stage expectations on their own.
+func TestGateFailsWhenAStepWithReviewableFieldsSentNoRequest(t *testing.T) {
+	step2 := []eval.ObservedField{
+		{Label: "Years of experience", Name: "years", Kind: "text", Value: []string{"5"}, Filled: true, FillState: "confident"},
+	}
+	labels := []eval.FieldLabel{
+		{MatchName: "years", MatchLabel: "Years of experience", Category: eval.CategoryStandard, Expected: []string{"5"}, ExpectedStage: eval.StageDeterministic},
+	}
+	payload, truth := multiStepPayload(step2, labels, "this page's questions are too large to send for review")
+	ps, err := eval.EvaluatePortal(context.Background(), payload, truth, samplePersona(), sampleReworkAsk)
+	if err != nil {
+		t.Fatalf("EvaluatePortal: %v", err)
+	}
+	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: []eval.PortalScorecard{ps}, Aggregate: eval.Aggregate([]eval.PortalScorecard{ps})}
+	gate := eval.EvaluateGate(sc, eval.DefaultGateConfig())
+	if gate.Passed {
+		t.Fatalf("gate passed although step 2's reviewable field never entered a review request")
+	}
+	joined := strings.Join(gate.Failures, "\n")
+	for _, want := range []string{"step=2", "kind=step_request_missing", "too large"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("failures do not mention %q:\n%s", want, joined)
+		}
+	}
+}
+
+// A step with nothing Review may send (only personal or abstain fields) is an
+// intentional exclusion: it is recorded as unreviewed, never forced into a request,
+// and does not fail the gate.
+func TestStepWithOnlyPersonalFieldsIsRecordedUnreviewedNotFailed(t *testing.T) {
+	step2 := []eval.ObservedField{
+		{Label: "Phone", Name: "phone", Kind: "tel", Value: []string{"555-0199"}, Filled: true, FillState: "confident"},
+	}
+	labels := []eval.FieldLabel{
+		{MatchName: "phone", MatchLabel: "Phone", Category: eval.CategoryPersonal, Expected: []string{"555-0199"}, Personal: true, ExpectedStage: eval.StageDeterministic},
+	}
+	payload, truth := multiStepPayload(step2, labels, "there are no fields on this page that Review may send")
+	ps, err := eval.EvaluatePortal(context.Background(), payload, truth, samplePersona(), sampleReworkAsk)
+	if err != nil {
+		t.Fatalf("EvaluatePortal: %v", err)
+	}
+	var unreviewed int
+	for _, d := range ps.Diagnostics {
+		if d.Kind == "step_not_reviewed" && d.Step == 2 {
+			unreviewed++
+		}
+		if d.Kind == "step_request_missing" {
+			t.Errorf("personal-only step reported as a missing request: %+v", d)
+		}
+	}
+	if unreviewed != 1 {
+		t.Fatalf("want one step_not_reviewed diagnostic for step 2, got %d: %+v", unreviewed, ps.Diagnostics)
+	}
+	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: []eval.PortalScorecard{ps}, Aggregate: eval.Aggregate([]eval.PortalScorecard{ps})}
+	if g := eval.EvaluateGate(sc, eval.DefaultGateConfig()); !g.Passed {
+		t.Fatalf("intentional exclusion failed the gate: %v", g.Failures)
+	}
+}

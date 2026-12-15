@@ -495,8 +495,14 @@ describe("focus restoration and PDF preview labels", () => {
   test("startDraft guards focus calls behind ui?.root.activeElement and announces via ui?.announce when focus is elsewhere", () => {
     const draft = between("async function startDraft(", "/** One draft through the agent");
     expect(draft).toContain("if (ui?.root.activeElement)");
-    expect(draft).toContain('(kept ? regen : retry).focus({ preventScroll: true })');
-    expect(draft).toContain("ta.focus({ preventScroll: true })");
+    // Focus moves inside the Questions list's own scrollport, so the control is revealed there (focusInList scrolls it into view
+    // with block "nearest"); a bare preventScroll focus left a new draft box below the list's 240px fold.
+    expect(draft).toContain("focusInList(kept ? regen : retry)");
+    expect(draft).toContain("focusInList(ta)");
+    expect(draft).not.toContain("focus({ preventScroll: true })");
+    const reveal = between("function focusInList(", "\n}\n");
+    expect(reveal).toContain("focus({ preventScroll: true })");
+    expect(reveal).toContain('scrollIntoView({ block: "nearest" })');
     expect(draft).toContain("ui?.announce(");
     expect(draft).toContain("const hadFocus = hasFocusWithin(box);");
     expect(draft).toContain("restorePanelFocus(");
@@ -505,6 +511,11 @@ describe("focus restoration and PDF preview labels", () => {
   test("dismissPanel restores previously focused host element and Scraped Jobs drawer restores panel focus via CrawlerUiHost.restoreFocus", () => {
     const dismiss = between("function dismissPanel(", "/** The panel's badge slot");
     expect(dismiss).toContain("restoreHostFocus()");
+    // Success only when focus landed: a custom element's host takes focus() and does nothing, and a true there would skip the
+    // notice-button fallback.
+    const restore = between("function restoreHostFocus(", "\n}\n");
+    expect(restore).toContain("return focusLanded(target, { preventScroll: true });");
+    expect(restore).not.toContain("return true;");
     expect(between("function crawlerHost(", "/** Inject crawler.js")).toContain("restoreFocus:");
     expect(between("const close = host.makeBtn", "card.append(", crawlerEntry)).toContain("host.restoreFocus()");
   });

@@ -389,6 +389,20 @@ func Aggregate(portals []PortalScorecard) AggregateScorecard {
 	return agg
 }
 
+// stageFloorFailures checks one aggregate stage recall floor: 0 turns it off, and a
+// positive floor over a zero denominator fails as unchecked.
+func stageFloorFailures(m StageMetrics, flag string, floor float64) []string {
+	switch {
+	case floor <= 0:
+		return nil
+	case m.Fillable == 0:
+		return []string{fmt.Sprintf("aggregate stage=%s has no fillable labelled field: %s=%.4f cannot be checked", m.Stage, flag, floor)}
+	case m.Recall < floor:
+		return []string{fmt.Sprintf("aggregate stage=%s recall=%.4f < %s=%.4f", m.Stage, m.Recall, flag, floor)}
+	}
+	return nil
+}
+
 // EvaluateGate checks Vani's invariants and accuracy thresholds across all portals and stages.
 func EvaluateGate(sc Scorecard, cfg GateConfig) GateResult {
 	var failures []string
@@ -428,6 +442,7 @@ func EvaluateGate(sc Scorecard, cfg GateConfig) GateResult {
 				d.Kind == "wrong_fill" ||
 				d.Kind == "personal_leak" ||
 				d.Kind == "proposal_rejected" ||
+				d.Kind == "step_request_missing" ||
 				(cfg.FailOnMissingField && d.Kind == "missing_field") ||
 				(cfg.FailOnExpectedStageRegression && d.Kind == "expected_stage_regression")
 			if isBlocking {
@@ -440,14 +455,9 @@ func EvaluateGate(sc Scorecard, cfg GateConfig) GateResult {
 		}
 	}
 
-	det := sc.Aggregate.Deterministic
-	if cfg.MinDeterministicRecall > 0 && det.Fillable > 0 && det.Recall < cfg.MinDeterministicRecall {
-		failures = append(failures, fmt.Sprintf("aggregate stage=deterministic recall=%.4f < min_det_recall=%.4f", det.Recall, cfg.MinDeterministicRecall))
-	}
-	emb := sc.Aggregate.Embedding
-	if cfg.MinEmbeddingRecall > 0 && emb.Fillable > 0 && emb.Recall < cfg.MinEmbeddingRecall {
-		failures = append(failures, fmt.Sprintf("aggregate stage=embedding recall=%.4f < min_emb_recall=%.4f", emb.Recall, cfg.MinEmbeddingRecall))
-	}
+	// A positive stage floor with no fillable field to measure is a check that could not run, not a pass.
+	failures = append(failures, stageFloorFailures(sc.Aggregate.Deterministic, "min_det_recall", cfg.MinDeterministicRecall)...)
+	failures = append(failures, stageFloorFailures(sc.Aggregate.Embedding, "min_emb_recall", cfg.MinEmbeddingRecall)...)
 
 	final := sc.Aggregate.Rework
 	if final.Precision < cfg.MinPrecision {

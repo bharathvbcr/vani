@@ -175,6 +175,32 @@ describe("zero raw color literals outside token declarations", () => {
 });
 
 describe("forced-colors coverage and ASCII guardrails", () => {
+  test("hover and active states of the buttons that opt out of forced colors use only tokens mapped to system colors", () => {
+    // FORCED_COLORS_RULES sets forced-color-adjust: none on these, so the browser no longer replaces their colors: any
+    // token their :hover or :active rules read must be one FORCED_COLORS_TOKENS maps to a system color.
+    const optedOut = ["button.primary", "button.accent", "button.danger-solid", ".hero-cta"];
+    const sheets: Array<[string, string]> = [
+      ["PAGE_CSS", PAGE_CSS],
+      ["popup.html", readFileSync(join(root, "static/popup.html"), "utf8")],
+      ["picker.html", readFileSync(join(root, "static/picker.html"), "utf8")],
+    ];
+    const unmapped: string[] = [];
+    let checked = 0;
+    for (const [name, css] of sheets) {
+      for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        const selectors = m[1]!.split(",").map(s => s.trim());
+        const hit = selectors.some(s => /:(hover|active)\b/.test(s) && optedOut.some(o => s.startsWith(o)));
+        if (!hit) continue;
+        checked++;
+        for (const v of m[2]!.matchAll(/var\((--[a-z0-9-]+)\)/g)) {
+          if (!Object.hasOwn(FORCED_COLORS_TOKENS, v[1]!)) unmapped.push(`${name}: ${m[1]!.trim()} uses ${v[1]}`);
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+    expect(unmapped).toEqual([]);
+  });
+
   test("renderTokenCss emits @media (forced-colors: active) with system color keywords", () => {
     for (const sel of [":root", ":host"] as const) {
       const css = renderTokenCss(sel);

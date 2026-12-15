@@ -236,6 +236,30 @@ describe("sanitize-fixture", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  test("recapturing a multi-step fixture keeps its step definitions unless new ones are given", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vani-manifest-steps-"));
+    try {
+      const manifestFile = join(dir, "manifest.json");
+      const steps = [
+        { step: 1, name: "Profile", file: "icims-1.html" },
+        { step: 2, name: "Questions", file: "icims-1-step2.html" },
+      ];
+      const base = { portal: "icims", file: "icims-1.html", host: "careers.icims.com", sanitizedBy: "cli" };
+      await updateFixtureManifest(manifestFile, { ...base, capturedAt: "2026-12-11", steps });
+      // The CLI's recapture carries no steps: the existing ones stay.
+      const kept = await updateFixtureManifest(manifestFile, { ...base, capturedAt: "2026-12-14", domFingerprint: "abc" });
+      expect(kept.fixtures).toHaveLength(1);
+      expect(kept.fixtures[0]!.capturedAt).toBe("2026-12-14");
+      expect(kept.fixtures[0]!.domFingerprint).toBe("abc");
+      expect(kept.fixtures[0]!.steps).toEqual(steps);
+      // Steps given explicitly replace them.
+      const replaced = await updateFixtureManifest(manifestFile, { ...base, capturedAt: "2026-12-15", steps: [steps[0]!] });
+      expect(replaced.fixtures[0]!.steps).toEqual([steps[0]!]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("sanitize-fixture attribute-name boundaries", () => {

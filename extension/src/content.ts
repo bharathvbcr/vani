@@ -51,7 +51,7 @@ import {
   computeTipPosition, fillShortcutLabel,
   type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, badgeClass, clip, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, setHidden, tooltip,
 } from "./pageui";
-import { activeIn, hasFocusWithin, patchAttr, patchText, reconcileKeyedChildren, setButtonHandler, stableElementKey } from "./reconcile";
+import { activeIn, focusLanded, hasFocusWithin, patchAttr, patchText, reconcileKeyedChildren, setButtonHandler, stableElementKey } from "./reconcile";
 import { auditForm, jumpToField, pruneUploadedFields, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
@@ -828,10 +828,7 @@ function restoreHostFocus(): boolean {
   if (!target || !target.isConnected) return false;
   if ((target as HTMLButtonElement).disabled) return false;
   if (typeof target.closest === "function" && target.closest("[hidden]")) return false;
-  if (typeof target.focus === "function") {
-    target.focus({ preventScroll: true });
-    return true;
-  }
+  if (typeof target.focus === "function") return focusLanded(target, { preventScroll: true });
   return false;
 }
 
@@ -1288,6 +1285,12 @@ async function askDraft(question: string, job: JobInfo, attempt = 0, maxWords?: 
   return r;
 }
 
+/** Focus a control inside the Questions list and reveal it in the list's own scrollport (block "nearest" leaves the page where it is). */
+function focusInList(el: HTMLElement): void {
+  el.focus({ preventScroll: true });
+  el.scrollIntoView({ block: "nearest" });
+}
+
 async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: DraftOffer): Promise<void> {
   if (helpBusy) return;
   // Review's reply replaces the list: a draft opened under it would lose its editor and leave the panel busy.
@@ -1413,7 +1416,7 @@ async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: D
         : `${r.error} The field is unchanged.`;
       showActions(kept ? "text" : "failed");
       if (ui?.root.activeElement) {
-        (kept ? regen : retry).focus({ preventScroll: true });
+        focusInList(kept ? regen : retry);
       } else {
         ui?.announce(meta.textContent ?? "Draft failed.");
       }
@@ -1426,7 +1429,7 @@ async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: D
       (again ? " Regenerating replaced the text in this box only." : "");
     showActions("text");
     if (ui?.root.activeElement) {
-      ta.focus({ preventScroll: true });
+      focusInList(ta);
     } else {
       ui?.announce(`Draft ready for "${preview(labelOf(ref))}".`);
     }

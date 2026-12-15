@@ -43,3 +43,36 @@ func TestGateFloorsFailWhenTheyHaveNothingToMeasure(t *testing.T) {
 		t.Fatalf("floors set to 0 still failed: %v", g.Failures)
 	}
 }
+
+// The Stage 1 and Stage 2 floors are checks like the others: with every final-stage
+// floor turned off and no fillable field anywhere, a positive deterministic or
+// embedding floor has nothing to measure and must fail, not pass.
+func TestStageFloorsFailWhenTheyHaveNothingToMeasure(t *testing.T) {
+	empty := eval.PortalScorecard{
+		Portal:        "taleo",
+		Deterministic: eval.StageMetrics{Stage: eval.StageDeterministic, Precision: 1, AbstainTotal: 1},
+		Embedding:     eval.StageMetrics{Stage: eval.StageEmbedding, Precision: 1, AbstainTotal: 1},
+		Rework:        eval.StageMetrics{Stage: eval.StageRework, Precision: 1, AbstainTotal: 1},
+	}
+	portals := []eval.PortalScorecard{empty}
+	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: portals, Aggregate: eval.Aggregate(portals)}
+	cfg := eval.DefaultGateConfig()
+	cfg.MinRecall, cfg.MinPortalRecall, cfg.MinHeldOutRecall = 0, 0, 0
+	cfg.MinDeterministicRecall, cfg.MinEmbeddingRecall = 0.4, 0.6
+	gate := eval.EvaluateGate(sc, cfg)
+	if gate.Passed {
+		t.Fatalf("gate passed with positive stage floors and no fillable field to measure them on")
+	}
+	joined := strings.Join(gate.Failures, "\n")
+	for _, want := range []string{"stage=deterministic", "min_det_recall=0.4000 cannot be checked", "stage=embedding", "min_emb_recall=0.6000 cannot be checked"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("failures do not mention %q:\n%s", want, joined)
+		}
+	}
+
+	// Zero still disables each stage floor.
+	cfg.MinDeterministicRecall, cfg.MinEmbeddingRecall = 0, 0
+	if g := eval.EvaluateGate(sc, cfg); !g.Passed {
+		t.Fatalf("stage floors set to 0 still failed: %v", g.Failures)
+	}
+}

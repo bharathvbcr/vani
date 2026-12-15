@@ -7,6 +7,7 @@ import { BASICS_HOST, mergeCapture } from "../src/bank";
 import { basicsFields } from "../src/basics";
 import { filledBy, forgetFills, readRefValue, scanForm } from "../src/extract";
 import { fillAll } from "../src/fill";
+import { capturedFields } from "./eval-capture";
 import { matchField } from "../src/match";
 import {
   type AskSimilar, type SimilarReport, type SimilarRequest, emptyReport, matchAll, optionPicker, settleBySimilarity,
@@ -193,11 +194,9 @@ async function runEvalStage(persona: PersonaBankFixture, opts: EvalPageOptions):
   });
 
   // Preserve bank state across multi-step transitions by capturing filled values from this step.
-  const capturedFields: FieldInfo[] = sources
-    .filter(src => src.value.some(v => v.trim() !== ""))
-    .map(src => ({ ...src.info, value: [...src.value] }));
-  if (capturedFields.length > 0) {
-    bank = mergeCapture(bank, capturedFields, opts.host, FIXED_NOW).bank;
+  const captured = capturedFields(sources);
+  if (captured.length > 0) {
+    bank = mergeCapture(bank, captured, opts.host, FIXED_NOW).bank;
   }
 
   const localBank: Record<string, string[]> = {};

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,6 +47,24 @@ func run(args []string) error {
 
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+
+	// Each floor is a rate. NaN makes every comparison false (a NaN floor passes zero recall), so
+	// a non-finite or out-of-range value is refused before anything runs; 0 stays the off switch.
+	for _, th := range []struct {
+		name string
+		v    float64
+	}{
+		{"min-precision", *minPrecision},
+		{"min-recall", *minRecall},
+		{"min-portal-recall", *minPortalRecall},
+		{"min-held-out-recall", *minHeldOutRecall},
+		{"min-det-recall", *minDetRecall},
+		{"min-emb-recall", *minEmbRecall},
+	} {
+		if math.IsNaN(th.v) || math.IsInf(th.v, 0) || th.v < 0 || th.v > 1 {
+			return fmt.Errorf("--%s=%v: want a finite rate in [0, 1] (0 turns the floor off)", th.name, th.v)
+		}
 	}
 
 	if *mode != eval.ModeReplay && *mode != eval.ModeLive {

@@ -50,6 +50,15 @@ export function hasFocusWithin(el: Element | null | undefined): boolean {
   return !!active && el.contains(active);
 }
 
+/**
+ * Focuses el and reports whether focus landed on it. A node that cannot take focus (a custom element's host with no
+ * tabindex, say) takes the focus() call and does nothing, so a caller that assumed success would skip its fallback.
+ */
+export function focusLanded(el: HTMLElement, opts?: FocusOptions): boolean {
+  el.focus(opts);
+  return activeIn(el) === el;
+}
+
 /** Active element inside the element's shadow root or document. */
 export function activeIn(el: Element): Element | null {
   const root = typeof el.getRootNode === "function" ? el.getRootNode() : null;

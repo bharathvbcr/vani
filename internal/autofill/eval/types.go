@@ -50,14 +50,25 @@ type PayloadIndexEntry struct {
 
 // PortalPayload is the per-portal JSON exported by extension/test/eval-runner.ts.
 type PortalPayload struct {
-	Version       int         `json:"version"`
-	Portal        string      `json:"portal"`
-	Fixture       string      `json:"fixture"`
-	Host          string      `json:"host"`
-	URL           string      `json:"url"`
-	Mode          string      `json:"mode"`
-	Deterministic StageOutput `json:"deterministic"`
-	Embedding     StageOutput `json:"embedding"`
+	Version       int           `json:"version"`
+	Portal        string        `json:"portal"`
+	Fixture       string        `json:"fixture"`
+	Host          string        `json:"host"`
+	URL           string        `json:"url"`
+	Mode          string        `json:"mode"`
+	Steps         []StepSummary `json:"steps,omitempty"`
+	Deterministic StageOutput   `json:"deterministic"`
+	Embedding     StageOutput   `json:"embedding"`
+}
+
+// StepSummary is the runner's per-step record for a multi-step portal. RequestError
+// says why that step built no review request; the step's own fields then never entered
+// the rework prompt, whatever another step's request carried.
+type StepSummary struct {
+	Step         int    `json:"step"`
+	Name         string `json:"name"`
+	Fixture      string `json:"fixture,omitempty"`
+	RequestError string `json:"request_error,omitempty"`
 }
 
 // StageOutput captures one browser-side stage (deterministic or embedding).
