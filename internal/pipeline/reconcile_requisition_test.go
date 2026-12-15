@@ -259,3 +259,122 @@ func TestRequisitionIDsReadKeysAndLinksAndFoldThem(t *testing.T) {
 		t.Error("sharesRequisition")
 	}
 }
+
+// A weak-keyed posting only folds onto an open ATS survivor in atsTwinSharing:
+// Dropped ATS records and Duplicate ATS records whose resolved root is closed
+// (Dropped or Dead) are skipped, while Duplicate ATS records whose resolved
+// root is open still fold onto that root.
+func TestWeakKeyedPostingSkipsDroppedATSAndClosedDuplicateRoots(t *testing.T) {
+	fk, err := posting.FallbackKey("Acme", "Staff Engineer", "Remote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	xBoard := sources.Board{ATS: posting.Other, Token: "x"}
+	weak := posting.Posting{
+		Key: fk, ATS: posting.Other, Company: "Acme", Title: "Staff Engineer",
+		Location: "Remote", URL: "https://x.example/a?req_id=R-10234", Description: "d",
+	}
+
+	t.Run("new weak copy stays live beside dropped ATS record", func(t *testing.T) {
+		l := openLedger(t)
+		gh := ghBare(t, "1", "Staff Engineer", "Remote")
+		gh.URL = "https://boards.greenhouse.io/acme/jobs/1?req_id=R-10234"
+		reconcileOne(t, l, board, t0, gh)
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: gh.Key, Status: posting.Dropped, Reason: "dropped",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, _, ok := bruteTwinOf(weak, t0.Add(time.Hour), l.All()); ok {
+			t.Fatalf("bruteTwinOf returned %s, want no twin", got)
+		}
+		s := reconcileOne(t, l, xBoard, t0.Add(time.Hour), weak)
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, weak.Key)
+	})
+
+	t.Run("new weak copy skips duplicate ATS record with dropped root and stays live", func(t *testing.T) {
+		l := openLedger(t)
+		root := ghBare(t, "1", "Staff Engineer", "Remote")
+		root.URL = "https://boards.greenhouse.io/acme/jobs/1?req_id=R-10234"
+		dup := lvBare(t, "a1", "Staff Engineer", "Remote")
+		dup.URL = "https://jobs.lever.co/acmelv/a1?req_id=R-10234"
+		reconcileOne(t, l, board, t0, root)
+		reconcileOne(t, l, lvBoard, t0.Add(time.Minute), dup)
+		wantDuplicate(t, l, dup.Key, root.Key)
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t0.Add(2 * time.Minute), Key: root.Key, Status: posting.Dropped, Reason: "dropped",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, _, ok := bruteTwinOf(weak, t0.Add(time.Hour), l.All()); ok {
+			t.Fatalf("bruteTwinOf returned %s, want no twin", got)
+		}
+		s := reconcileOne(t, l, xBoard, t0.Add(time.Hour), weak)
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, weak.Key)
+	})
+
+	t.Run("new weak copy skips duplicate ATS record with dropped root and folds onto later open ATS record", func(t *testing.T) {
+		l := openLedger(t)
+		// root (gh:acme:1) is Dropped; dup (gh:acme:2) points to root; open (gh:acme:3) is Live.
+		root := ghBare(t, "1", "Staff Engineer", "Remote")
+		root.URL = "https://boards.greenhouse.io/acme/jobs/1?req_id=R-99999"
+		dup := ghBare(t, "2", "Staff Engineer", "Remote")
+		dup.URL = "https://boards.greenhouse.io/acme/jobs/2?req_id=R-10234"
+		open := ghBare(t, "3", "Staff Engineer", "Remote")
+		open.URL = "https://boards.greenhouse.io/acme/jobs/3?req_id=R-10234"
+		reconcileOne(t, l, board, t0, root, dup, open)
+		for _, ev := range []ledger.Event{
+			{V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: root.Key, Status: posting.Dropped, Reason: "dropped"},
+			{V: ledger.SchemaVersion, At: t0.Add(2 * time.Minute), Key: dup.Key, Status: posting.Duplicate,
+				Annotations: map[string]string{DuplicateOfKey: string(root.Key)}, Reason: "dup of dropped"},
+		} {
+			if err := l.Append(ctx, ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if got, _, ok := bruteTwinOf(weak, t0.Add(time.Hour), l.All()); !ok || got != open.Key {
+			t.Fatalf("bruteTwinOf returned (%s, %v), want (%s, true)", got, ok, open.Key)
+		}
+		s := reconcileOne(t, l, xBoard, t0.Add(time.Hour), weak)
+		if s.New != 0 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		}
+		wantDuplicate(t, l, weak.Key, open.Key)
+	})
+
+	t.Run("new weak copy resolves duplicate ATS record whose root is open", func(t *testing.T) {
+		l := openLedger(t)
+		// root (lv:acmelv:z1) is Live and sorts after dup (gh:acme:1).
+		// dup shares the requisition ID with weak and points to root.
+		root := lvBare(t, "z1", "Staff Engineer", "Remote")
+		root.URL = "https://jobs.lever.co/acmelv/z1"
+		dup := ghBare(t, "1", "Staff Engineer", "Remote")
+		dup.URL = "https://boards.greenhouse.io/acme/jobs/1?req_id=R-10234"
+		reconcileOne(t, l, lvBoard, t0, root)
+		reconcileOne(t, l, board, t0.Add(time.Minute), dup)
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t0.Add(2 * time.Minute), Key: dup.Key, Status: posting.Duplicate,
+			Annotations: map[string]string{DuplicateOfKey: string(root.Key)}, Reason: "dup of open root",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, _, ok := bruteTwinOf(weak, t0.Add(time.Hour), l.All()); !ok || got != root.Key {
+			t.Fatalf("bruteTwinOf returned (%s, %v), want (%s, true)", got, ok, root.Key)
+		}
+		s := reconcileOne(t, l, xBoard, t0.Add(time.Hour), weak)
+		if s.New != 0 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		}
+		wantDuplicate(t, l, weak.Key, root.Key)
+	})
+}

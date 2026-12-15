@@ -61,14 +61,15 @@ func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (po
 		return "", "", false
 	}
 	if weakKey(p.Key) {
-		// Rule 3: the first ATS-keyed record, in key order, with p's tuple, that is not Dead.
-		// If it is a Duplicate, follow duplicate_of to its non-Duplicate root.
+		// Rule 3: the first open ATS-keyed record, in key order, with p's tuple (or
+		// a Duplicate whose resolved root is open). If it is a Duplicate, follow
+		// duplicate_of to its non-Duplicate root.
 		byKey := map[posting.Key]ledger.Record{}
 		for _, r := range existing {
 			byKey[r.Key] = r
 		}
 		for _, r := range existing {
-			if t, ok := tupleOf(r.Posting); ok && !weakKey(r.Key) && t == fk && r.Status != posting.Dead && bruteShares(p, r.Posting, r.Key) {
+			if t, ok := tupleOf(r.Posting); ok && !weakKey(r.Key) && t == fk && r.Status != posting.Dead && r.Status != posting.Dropped && bruteShares(p, r.Posting, r.Key) {
 				if r.Status == posting.Duplicate {
 					visited := map[posting.Key]bool{}
 					cur := r.Key
@@ -88,7 +89,7 @@ func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (po
 						continue
 					}
 					rootRec, exists := byKey[cur]
-					if !exists || rootRec.Status == posting.Dead {
+					if !exists || closed(rootRec.Status) {
 						continue
 					}
 					if tierOfPosting(p.Key, p.SourceHost) < identityTier(cur, rootRec.Status, rootRec.Posting.SourceHost, p.Key, survivorPolicy{}) {
