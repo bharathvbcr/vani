@@ -967,6 +967,12 @@ func WhyUnsure(ann map[string]string) string {
 		parts = append(parts, Escape(s, 40)+" read as "+Escape(reading, 80))
 	}
 	if len(parts) == 0 {
+		// Every recorded slot answered (a ruled slot missing from the answer
+		// leaves no reading): the triage's own reason, when it kept one, says
+		// what could not decide.
+		if why := strings.TrimSpace(ann[ledger.AnnTriageUnsure]); why != "" {
+			return Escape(why, 120)
+		}
 		return "no triage reading recorded"
 	}
 	return strings.Join(parts, "; ")
