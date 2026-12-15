@@ -489,6 +489,21 @@ func pagedTotal(first listPage) (stop int, ok bool) {
 	return *first.total, true
 }
 
+// sameFirstPage reports whether page is Workday's wrap back to the first page.
+// It compares ExternalPath at the first aligned index where both pages carry a
+// non-empty path so a stub at index 0 does not disable wrap detection, and
+// returns false when no aligned index has two non-empty paths.
+func sameFirstPage(first, page []listedJob) bool {
+	n := min(len(first), len(page))
+	for i := range n {
+		if first[i].ExternalPath == "" || page[i].ExternalPath == "" {
+			continue
+		}
+		return first[i].ExternalPath == page[i].ExternalPath
+	}
+	return false
+}
+
 // walk lists every row of the query applied (with w.term) and returns the
 // externalPaths it found, its buckets' included. Over the window the query is
 // split by a facet.
@@ -575,10 +590,6 @@ func (w *walker) walk(ctx context.Context, applied map[string][]string, depth in
 	// rows alone, as before.
 	stop, known := pagedTotal(first)
 	ended := len(first.rows) < pageSize
-	firstPath := ""
-	if len(first.rows) > 0 {
-		firstPath = first.rows[0].ExternalPath
-	}
 	for offset := pageSize; !ended && offset < window; offset += pageSize {
 		p, err := w.page(ctx, applied, offset)
 		if err != nil {
@@ -588,9 +599,9 @@ func (w *walker) walk(ctx context.Context, applied map[string][]string, depth in
 			ended = true
 			break
 		}
-		if firstPath != "" && p.rows[0].ExternalPath == firstPath {
-			if known && offset >= stop && len(here) >= stop {
-				ended = true // the wrap past the total: every counted job was read
+		if sameFirstPage(first.rows, p.rows) {
+			if known && offset >= stop && len(here) >= stop-shortfall(stop) {
+				ended = true // the wrap past the total: every counted job (within shortfall) was read
 				break
 			}
 			if known {
