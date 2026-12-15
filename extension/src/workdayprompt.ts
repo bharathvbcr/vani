@@ -7,8 +7,7 @@
 // aria-required="false" when not required, and a leaf carries data-automation-checked, data-uxi-multiselectlistitem-isselected
 // and -hassidecharm. A click on the page's job heading (data-automation-id=jobTitleHeading) closes an open popup. This file only
 // reads the DOM: fill.ts drives it.
-const CLEAN = (s: string | null | undefined, max: number): string => (s ?? "").replace(/\s+/g, " ").trim().slice(0, max);
-
+import { clean, ownText } from "./optiontext";
 export { exactLabel } from "./normalize";
 
 export const PROMPT_BOX = "[data-uxi-widget-type=multiselect]";
@@ -28,7 +27,8 @@ export const isPromptInput = (el: Element): boolean => promptBox(el) !== null;
 /** A promptOption's own label attribute, else its text; one character past MAX_PROMPT_LABEL says it was cut. */
 export function promptLabel(node: Element | null): string {
   if (!node) return "";
-  return CLEAN(node.getAttribute("data-automation-label") ?? node.textContent, MAX_PROMPT_LABEL + 1);
+  const attr = node.getAttribute("data-automation-label");
+  return attr !== null ? clean(attr, MAX_PROMPT_LABEL + 1) : ownText(node, MAX_PROMPT_LABEL + 1);
 }
 
 /** A chip's label, cut to MAX_PROMPT_LABEL. */
