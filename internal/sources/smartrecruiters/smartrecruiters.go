@@ -255,7 +255,7 @@ type listResponse struct {
 	TotalFound *int `json:"totalFound"`
 	// Content is nil when the answer has none (missing or null): an error page
 	// or a new shape, never an empty board, which answers "content":[].
-	Content []listedRow `json:"content"`
+	Content srcutil.DecodedSlice[listedRow] `json:"content"`
 }
 
 type section struct {
@@ -310,40 +310,63 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	pace := &srcutil.Pacer{Every: paceEvery, Budget: paceBudget, Sleep: s.wait}
 	company := base + url.PathEscape(b.Token) + "/postings"
 
-	var rows []listedRow
-	have := map[string]bool{}
-	st := Stats{}
-	listedShort := 0
-	for _, cc := range countries {
-		got, requests, short, err := s.list(ctx, pace, company, cc)
-		st.Requests += requests
-		listedShort += short
-		if err != nil {
-			return nil, fmt.Errorf("smartrecruiters %q: %s: %w", b.Token, queryName(cc), err)
-		}
-		for _, r := range got {
-			if !have[r.ID] {
-				have[r.ID] = true
-				rows = append(rows, r)
-			}
-		}
-		if len(rows) > MaxPostings {
-			return nil, fmt.Errorf("smartrecruiters %q: %w: the board's countries together list more than %d postings; narrow the country filter",
-				b.Token, srcutil.ErrTooManyPostings, MaxPostings)
-		}
-	}
-	st.Listed = len(rows)
+	var st Stats
+	reportReady := false
 	if s.opt != nil && s.opt.Report != nil {
-		defer func() { s.opt.Report(b, st) }()
+		defer func() {
+			if reportReady {
+				s.opt.Report(b, st)
+			}
+		}()
 	}
-	out, err := s.details(ctx, pace, b, company, rows, &st)
+	listedShort := 0
+	inDetail := false
+	res, err := srcutil.RunTwoStage(ctx, srcutil.TwoStage{
+		Board: b,
+		List: func(ctx context.Context, bad *srcutil.Rows) (srcutil.DetailStep, error) {
+			var rows []listedRow
+			have := map[string]bool{}
+			for _, cc := range countries {
+				got, requests, short, err := s.list(ctx, pace, company, cc, bad)
+				st.Requests += requests
+				listedShort += short
+				if err != nil {
+					return srcutil.DetailStep{}, fmt.Errorf("smartrecruiters %q: %s: %w", b.Token, queryName(cc), err)
+				}
+				for _, r := range got {
+					if !have[r.ID] {
+						have[r.ID] = true
+						rows = append(rows, r)
+					}
+				}
+				if len(rows) > MaxPostings {
+					return srcutil.DetailStep{}, fmt.Errorf("smartrecruiters %q: %w: the board's countries together list more than %d postings; narrow the country filter",
+						b.Token, srcutil.ErrTooManyPostings, MaxPostings)
+				}
+			}
+			st.Listed = len(rows)
+			reportReady = true
+			step, err := s.detailStep(pace, b, company, rows, &st)
+			if err != nil {
+				return srcutil.DetailStep{}, fmt.Errorf("smartrecruiters %q: %w", b.Token, err)
+			}
+			inDetail = true
+			return step, nil
+		},
+	})
+	if inDetail {
+		st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
+	}
 	if err != nil {
-		return nil, fmt.Errorf("smartrecruiters %q: %w", b.Token, err)
+		if inDetail {
+			return nil, fmt.Errorf("smartrecruiters %q: %w", b.Token, err)
+		}
+		return nil, err
 	}
 	// Set only for a board that lists: a failed one is not reconciled, so
 	// its unlisted rows age nothing.
 	st.Short = listedShort
-	return out, nil
+	return srcutil.UniquePostings(res.Slots), nil
 }
 
 func queryName(cc string) string {
@@ -401,9 +424,10 @@ func listURL(company, country string, offset int) string {
 // ends short of its count each fail the query rather than truncate it. The
 // next offset is the rows read, not the page size, so a server that clamps a
 // page below the limit asked for is still walked to its end.
-func (s *source) list(ctx context.Context, pace *srcutil.Pacer, company, country string) (rows []listedRow, requests, short int, err error) {
+func (s *source) list(ctx context.Context, pace *srcutil.Pacer, company, country string, bad *srcutil.Rows) (rows []listedRow, requests, short int, err error) {
 	have := map[string]bool{}
-	count, read := -1, 0
+	startTotal := bad.Total()
+	count, read, skipped := -1, 0, 0
 	ended := false
 	for pg := 0; pg < maxPages && !ended; pg++ {
 		if err := ctx.Err(); err != nil {
@@ -428,6 +452,7 @@ func (s *source) list(ctx context.Context, pace *srcutil.Pacer, company, country
 				return nil, requests, 0, fmt.Errorf("%w: %d postings, over the %d limit; narrow the board with the country filter",
 					srcutil.ErrTooManyPostings, count, MaxPostings)
 			}
+			bad.Expect(startTotal + count)
 		}
 		if len(lr.Content) == 0 {
 			if pg == 0 && count > 0 {
@@ -437,26 +462,31 @@ func (s *source) list(ctx context.Context, pace *srcutil.Pacer, company, country
 			break
 		}
 		added := 0
-		for _, r := range lr.Content {
+		badOnPage, err := srcutil.EachDecoded(lr.Content, bad, func(_ int, r listedRow) error {
 			if !idRE.MatchString(r.ID) {
 				// A row that cannot be fetched or keyed cannot be accounted for.
-				return nil, requests, 0, fmt.Errorf("%w: posting id %q", ErrShape, r.ID)
+				return srcutil.MarkBadRow(fmt.Errorf("%w: posting id %q", ErrShape, r.ID))
 			}
 			if _, err := parseStamp(r.ReleasedDate); err != nil {
-				return nil, requests, 0, fmt.Errorf("%w: posting %s: %v", ErrShape, r.ID, err)
+				return srcutil.MarkBadRow(fmt.Errorf("%w: posting %s: %v", ErrShape, r.ID, err))
 			}
 			if !have[r.ID] {
 				have[r.ID] = true
 				rows = append(rows, r)
 				added++
 			}
+			return nil
+		})
+		if err != nil {
+			return nil, requests, 0, err
 		}
-		if added == 0 {
+		skipped += badOnPage
+		if added+badOnPage == 0 {
 			return nil, requests, 0, fmt.Errorf("%w: the board served a page with nothing new at offset %d, after %d postings (a wrap to the first page or a stuck offset)", errIncomplete, read, len(rows))
 		}
 		if pg == 0 {
 			// A page cannot list more postings than the board counts.
-			if err := srcutil.TotalCoversRows(count, len(rows)); err != nil {
+			if err := srcutil.TotalCoversRows(count, len(rows)+skipped); err != nil {
 				return nil, requests, 0, fmt.Errorf("%w: %w", ErrShape, err)
 			}
 		}
@@ -466,12 +496,13 @@ func (s *source) list(ctx context.Context, pace *srcutil.Pacer, company, country
 	if !ended {
 		return nil, requests, 0, fmt.Errorf("%w: the listing did not end within %d pages", errIncomplete, maxPages)
 	}
-	if len(rows) < count-shortfall(count) {
+	accounted := len(rows) + skipped
+	if accounted < count-shortfall(count) {
 		return nil, requests, 0, fmt.Errorf("%w: the board counts %d postings and listed %d", errIncomplete, count, len(rows))
 	}
 	// Within the allowance the query is kept; the rows it counted and did
 	// not list are returned (Stats.Short), never below zero.
-	return rows, requests, max(0, count-len(rows)), nil
+	return rows, requests, max(0, count-accounted), nil
 }
 
 // line is untrusted board text as one display line: srcutil.Title, then any
@@ -521,14 +552,15 @@ func listedPosting(b sources.Board, r listedRow) posting.Posting {
 	}
 }
 
-// details turns listed rows into postings. Without Options every row is
-// fetched, and a board needing more than MaxDetails fails. With Options, the
-// rows are planned by srcutil.PlanDetails: a stored row is reused unless its
-// turn has come or its releasedDate changed; new rows DropListed rejects are
-// skipped; new rows are fetched first, then the changed ones, then the
-// scheduled ones, up to MaxDetails, and the new rows past it are deferred.
-// Results keep listing order.
-func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Board, company string, rows []listedRow, st *Stats) ([]posting.Posting, error) {
+// detailStep plans the bounded detail step for listed rows and builds the
+// DetailStep run by srcutil.RunTwoStage. Without Options every row is fetched,
+// and a board needing more than MaxDetails fails. With Options, the rows are
+// planned by srcutil.PlanDetails: a stored row is reused unless its turn has
+// come or its releasedDate changed; new rows DropListed rejects are skipped;
+// new rows are fetched first, then the changed ones, then the scheduled ones,
+// up to MaxDetails, and the new rows past it are deferred. Results keep listing
+// order.
+func (s *source) detailStep(pace *srcutil.Pacer, b sources.Board, company string, rows []listedRow, st *Stats) (srcutil.DetailStep, error) {
 	seen := s.now()
 	stored := map[posting.Key]posting.Posting{}
 	if s.opt != nil {
@@ -543,7 +575,7 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 	for i, r := range rows {
 		key, err := posting.SmartRecruitersKey(b.Token, r.ID)
 		if err != nil {
-			return nil, err
+			return srcutil.DetailStep{}, err
 		}
 		keys[i] = key
 		p, ok := stored[key]
@@ -559,11 +591,11 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 	if s.opt == nil && pl.Deferred > 0 {
 		// Without stored postings a deferred row cannot be told from a stored
 		// one, and leaving out a stored one would age it as absent.
-		return nil, fmt.Errorf("%w: the board lists %d postings and each costs a detail request, over the %d limit; narrow it with the country filter",
+		return srcutil.DetailStep{}, fmt.Errorf("%w: the board lists %d postings and each costs a detail request, over the %d limit; narrow it with the country filter",
 			srcutil.ErrTooManyPostings, pl.New+pl.Deferred, MaxDetails)
 	}
 	st.Deferred, st.Prefiltered = pl.Deferred, pl.Prefiltered
-	res, err := srcutil.DetailStep{
+	return srcutil.DetailStep{
 		Board: b, Rows: len(rows), Plan: pl, CanDefer: s.opt != nil,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
 			p, err := s.detail(ctx, pace, company, b, rows[i], seen)
@@ -586,12 +618,7 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 			return fmt.Errorf("%d of %d posting details are gone (HTTP 404); the detail endpoint is not answering", gone, fetch)
 		},
 		FetchErr: func(i int, err error) error { return fmt.Errorf("posting %s: %w", rows[i].ID, err) },
-	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
-	if err != nil {
-		return nil, err
-	}
-	return srcutil.UniquePostings(res.Slots), nil
+	}, nil
 }
 
 // postingPage checks a posting URL taken from the (untrusted) detail: https on

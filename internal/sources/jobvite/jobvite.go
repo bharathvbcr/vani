@@ -186,44 +186,92 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		}
 		return nil, fmt.Errorf("jobvite %q: %w", b.Token, err)
 	}
-	rows, err := parseList(string(body), b.Token)
-	if err != nil {
-		return nil, fmt.Errorf("jobvite %q: %w", b.Token, err)
-	}
-	if err := srcutil.CheckCount(len(rows)); err != nil {
-		return nil, fmt.Errorf("jobvite %q: %w", b.Token, err)
-	}
-	st := Stats{Listed: len(rows)}
+	var st Stats
+	reportReady := false
 	if s.opt != nil && s.opt.Report != nil {
-		defer func() { s.opt.Report(b, st) }()
+		defer func() {
+			if reportReady {
+				s.opt.Report(b, st)
+			}
+		}()
 	}
-	out, err := s.details(ctx, pace, b, rows, &st)
+	inDetail := false
+	res, err := srcutil.RunTwoStage(ctx, srcutil.TwoStage{
+		Board: b,
+		List: func(_ context.Context, bad *srcutil.Rows) (srcutil.DetailStep, error) {
+			rows, err := parseListRows(string(body), b.Token, bad)
+			if err != nil {
+				return srcutil.DetailStep{}, fmt.Errorf("jobvite %q: %w", b.Token, err)
+			}
+			if err := srcutil.CheckCount(len(rows)); err != nil {
+				return srcutil.DetailStep{}, fmt.Errorf("jobvite %q: %w", b.Token, err)
+			}
+			st = Stats{Listed: len(rows)}
+			reportReady = true
+			step, err := s.detailStep(pace, b, rows, &st)
+			if err != nil {
+				return srcutil.DetailStep{}, fmt.Errorf("jobvite %q: %w", b.Token, err)
+			}
+			inDetail = true
+			return step, nil
+		},
+	})
+	if inDetail {
+		st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
+	}
 	if err != nil {
-		return nil, fmt.Errorf("jobvite %q: %w", b.Token, err)
+		if inDetail {
+			return nil, fmt.Errorf("jobvite %q: %w", b.Token, err)
+		}
+		return nil, err
 	}
-	return out, nil
+	return srcutil.Postings(res.Slots), nil
 }
 
-// parseList reads the list page's rows, each job once, in page order. A page
-// with pagination, a job-list cell this source cannot read, a row of another
-// company, more than maxRows rows, or no job at all is an error.
+// parseList reads the list page's rows, failing on any malformed row.
 func parseList(doc, token string) ([]row, error) {
+	return parseListRows(doc, token, &srcutil.Rows{})
+}
+
+// parseListRows reads the list page's rows, each job once, in page order.
+// Structural errors (pagination, more than maxRows rows, or no job cells at
+// all) fail the board; per-row defects (an unreadable cell, a foreign company
+// link, or an empty title) are routed through bad.Bad.
+func parseListRows(doc, token string, bad *srcutil.Rows) ([]row, error) {
 	if strings.Contains(doc, "jv-pagination") {
 		return nil, fmt.Errorf("%w: the list is paginated, which this source does not follow", ErrShape)
 	}
 	cells := strings.Count(doc, `<td class="jv-job-list-name">`)
+	if cells > maxRows {
+		return nil, fmt.Errorf("%w: the list has more than %d rows", ErrShape, maxRows)
+	}
 	matches := rowRE.FindAllStringSubmatch(doc, maxRows+1)
 	if len(matches) > maxRows {
 		return nil, fmt.Errorf("%w: the list has more than %d rows", ErrShape, maxRows)
 	}
-	if len(matches) != cells {
+	if len(matches) > cells {
 		return nil, fmt.Errorf("%w: %d job rows, of which %d could be read", ErrShape, cells, len(matches))
+	}
+	if cells == 0 {
+		return nil, fmt.Errorf("%w: the list names no job", ErrShape)
+	}
+	bad.Add(cells)
+	if unreadable := cells - len(matches); unreadable > 0 {
+		cellErr := fmt.Errorf("%w: %d job rows, of which %d could be read", ErrShape, cells, len(matches))
+		for range unreadable {
+			if ferr := bad.Bad(cellErr); ferr != nil {
+				return nil, ferr
+			}
+		}
 	}
 	var rows []row
 	seen := map[string]bool{}
 	for _, m := range matches {
 		if m[1] != token {
-			return nil, fmt.Errorf("%w: a row links to company %q, not %q", ErrShape, m[1], token)
+			if ferr := bad.Bad(fmt.Errorf("%w: a row links to company %q, not %q", ErrShape, m[1], token)); ferr != nil {
+				return nil, ferr
+			}
+			continue
 		}
 		if seen[m[2]] {
 			continue
@@ -231,11 +279,14 @@ func parseList(doc, token string) ([]row, error) {
 		seen[m[2]] = true
 		title := line(m[3])
 		if title == "" {
-			return nil, fmt.Errorf("%w: job %s has an empty title", ErrShape, m[2])
+			if ferr := bad.Bad(fmt.Errorf("%w: job %s has an empty title", ErrShape, m[2])); ferr != nil {
+				return nil, ferr
+			}
+			continue
 		}
 		rows = append(rows, row{id: m[2], title: title, place: place(m[4])})
 	}
-	if len(rows) == 0 {
+	if len(rows) == 0 && bad.Skipped() == 0 {
 		return nil, fmt.Errorf("%w: the list names no job", ErrShape)
 	}
 	return rows, nil
@@ -269,7 +320,7 @@ func company(b sources.Board) string {
 	return b.Token
 }
 
-func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Board, rows []row, st *Stats) ([]posting.Posting, error) {
+func (s *source) detailStep(pace *srcutil.Pacer, b sources.Board, rows []row, st *Stats) (srcutil.DetailStep, error) {
 	seen := s.now()
 	stored := map[posting.Key]posting.Posting{}
 	if s.opt != nil {
@@ -282,7 +333,7 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 	for i, r := range rows {
 		key, err := posting.JobviteKey(b.Token, r.id)
 		if err != nil {
-			return nil, err
+			return srcutil.DetailStep{}, err
 		}
 		keys[i] = key
 		_, ok := stored[key]
@@ -293,11 +344,11 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 	}
 	pl := srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
 	if s.opt == nil && pl.Deferred > 0 {
-		return nil, fmt.Errorf("%w: the site lists %d jobs and each costs a detail request, over the %d limit",
+		return srcutil.DetailStep{}, fmt.Errorf("%w: the site lists %d jobs and each costs a detail request, over the %d limit",
 			srcutil.ErrTooManyPostings, pl.New+pl.Deferred, MaxDetails)
 	}
 	st.Deferred, st.Prefiltered = pl.Deferred, pl.Prefiltered
-	res, err := srcutil.DetailStep{
+	return srcutil.DetailStep{
 		Board: b, Rows: len(rows), Plan: pl, CanDefer: s.opt != nil,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
 			p, err := s.detail(ctx, pace, b, rows[i], keys[i], seen)
@@ -313,12 +364,7 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 			return fmt.Errorf("%d of %d job pages are gone (HTTP 404, or sent back to the list); the site is not answering", gone, fetch)
 		},
 		FetchErr: func(i int, err error) error { return fmt.Errorf("job %s: %w", rows[i].id, err) },
-	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
-	if err != nil {
-		return nil, err
-	}
-	return srcutil.Postings(res.Slots), nil
+	}, nil
 }
 
 func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Board, r row, key posting.Key, seen time.Time) (posting.Posting, error) {

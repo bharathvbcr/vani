@@ -126,8 +126,8 @@ func NewWith(d egress.Doer, o Options) (sources.Source, error) {
 func (*source) ATS() posting.ATS { return posting.Workable }
 
 type response struct {
-	Name string    `json:"name"`
-	Jobs []listJob `json:"jobs"`
+	Name string                      `json:"name"`
+	Jobs srcutil.DecodedSlice[listJob] `json:"jobs"`
 }
 
 type listJob struct {
@@ -192,82 +192,97 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := srcutil.CheckCount(len(resp.Jobs)); err != nil {
 		return nil, fmt.Errorf("workable %q: %w", b.Token, err)
 	}
-	jobs, alsoAt, err := collapseLocations(b.Token, resp.Jobs)
-	if err != nil {
-		return nil, err
-	}
-	company := b.Company
-	if strings.TrimSpace(company) == "" {
-		company = strings.TrimSpace(resp.Name)
-	}
-	seen := s.now()
-	stored := map[posting.Key]posting.Posting{}
-	if s.opt != nil {
-		// Looked up by the key a row builds, so another board's posting can
-		// never match one of this board's rows.
-		for _, p := range s.opt.Stored(b) {
-			stored[p.Key] = p
-		}
-	}
-	keys := make([]posting.Key, len(jobs))
-	plan := make([]srcutil.DetailRow, len(jobs))
-	for i, j := range jobs {
-		key, _ := posting.WorkableKey(b.Token, strings.TrimSpace(j.Shortcode)) // checked above
-		keys[i] = key
-		_, ok := stored[key]
-		plan[i] = srcutil.DetailRow{ID: strings.ToLower(strings.TrimSpace(j.Shortcode)), Stored: ok, Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, key)}
-		if !ok && s.opt != nil && s.opt.DropListed != nil {
-			// A job listed at several places is dropped only when every
-			// place is: one wanted location keeps it.
-			plan[i].Drop = s.opt.DropListed(listedPosting(company, j))
-			for _, other := range alsoAt[i] {
-				plan[i].Drop = plan[i].Drop && s.opt.DropListed(listedPosting(company, other))
-			}
-		}
-	}
-	pl := srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
-	if s.opt == nil && pl.Deferred > 0 {
-		// Without stored postings a deferred job cannot be told from a stored one,
-		// and leaving out a stored one would age it as absent.
-		return nil, fmt.Errorf("workable %q: %w: the board lists %d jobs and each costs a detail request, over the %d limit",
-			b.Token, srcutil.ErrTooManyPostings, pl.New+pl.Deferred, MaxDetails)
-	}
-	st := Stats{Listed: len(jobs), Deferred: pl.Deferred, Prefiltered: pl.Prefiltered}
+	var st Stats
+	reportReady := false
 	if s.opt != nil && s.opt.Report != nil {
-		defer func() { s.opt.Report(b, st) }()
+		defer func() {
+			if reportReady {
+				s.opt.Report(b, st)
+			}
+		}()
 	}
-	res, err := srcutil.DetailStep{
-		Board: b, Rows: len(jobs), Plan: pl, CanDefer: s.opt != nil, Concurrency: 4,
-		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
-			j := jobs[i]
-			var d detail
-			if err := srcutil.GetJSONLimit(ctx, s.d, jobURL(b.Token, strings.TrimSpace(j.Shortcode)), maxDetailBody, &d); err != nil {
-				if errors.Is(err, srcutil.ErrBoardNotFound) {
-					return nil, errDetailGone
+	res, err := srcutil.RunTwoStage(ctx, srcutil.TwoStage{
+		Board: b,
+		List: func(ctx context.Context, bad *srcutil.Rows) (srcutil.DetailStep, error) {
+			jobs, alsoAt, err := collapseLocations(b.Token, resp.Jobs, bad)
+			if err != nil {
+				return srcutil.DetailStep{}, err
+			}
+			company := b.Company
+			if strings.TrimSpace(company) == "" {
+				company = strings.TrimSpace(resp.Name)
+			}
+			seen := s.now()
+			stored := map[posting.Key]posting.Posting{}
+			if s.opt != nil {
+				// Looked up by the key a row builds, so another board's posting can
+				// never match one of this board's rows.
+				for _, p := range s.opt.Stored(b) {
+					stored[p.Key] = p
 				}
-				return nil, err
 			}
-			p, keep, err := d.posting(b, j, alsoAt[i], company, seen)
-			if err != nil || !keep {
-				return nil, err
+			keys := make([]posting.Key, len(jobs))
+			plan := make([]srcutil.DetailRow, len(jobs))
+			for i, j := range jobs {
+				key, _ := posting.WorkableKey(b.Token, strings.TrimSpace(j.Shortcode)) // checked above
+				keys[i] = key
+				_, ok := stored[key]
+				plan[i] = srcutil.DetailRow{ID: strings.ToLower(strings.TrimSpace(j.Shortcode)), Stored: ok, Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, key)}
+				if !ok && s.opt != nil && s.opt.DropListed != nil {
+					// A job listed at several places is dropped only when every
+					// place is: one wanted location keeps it.
+					plan[i].Drop = s.opt.DropListed(listedPosting(company, j))
+					for _, other := range alsoAt[i] {
+						plan[i].Drop = plan[i].Drop && s.opt.DropListed(listedPosting(company, other))
+					}
+				}
 			}
-			return &p, nil
-		},
-		Reuse: func(i int) posting.Posting {
-			p := stored[keys[i]]
-			p.SeenAt = seen
-			return p
-		},
-		Gone: errDetailGone,
-		GoneErr: func(gone, fetch int) error {
-			return fmt.Errorf("workable %q: %d of %d job details are gone (HTTP 404); the detail endpoint is not answering", b.Token, gone, fetch)
-		},
-		FetchErr: func(i int, err error) error {
-			return fmt.Errorf("workable %q: job %d: %w", b.Token, i, err)
+			pl := srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
+			if s.opt == nil && pl.Deferred > 0 {
+				// Without stored postings a deferred job cannot be told from a stored one,
+				// and leaving out a stored one would age it as absent.
+				return srcutil.DetailStep{}, fmt.Errorf("workable %q: %w: the board lists %d jobs and each costs a detail request, over the %d limit",
+					b.Token, srcutil.ErrTooManyPostings, pl.New+pl.Deferred, MaxDetails)
+			}
+			st = Stats{Listed: len(jobs), Deferred: pl.Deferred, Prefiltered: pl.Prefiltered}
+			reportReady = true
+			return srcutil.DetailStep{
+				Board: b, Rows: len(jobs), Plan: pl, CanDefer: s.opt != nil, Concurrency: 4,
+				Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+					j := jobs[i]
+					var d detail
+					if err := srcutil.GetJSONLimit(ctx, s.d, jobURL(b.Token, strings.TrimSpace(j.Shortcode)), maxDetailBody, &d); err != nil {
+						if errors.Is(err, srcutil.ErrBoardNotFound) {
+							return nil, errDetailGone
+						}
+						return nil, err
+					}
+					p, keep, err := d.posting(b, j, alsoAt[i], company, seen)
+					if err != nil || !keep {
+						return nil, err
+					}
+					return &p, nil
+				},
+				Reuse: func(i int) posting.Posting {
+					p := stored[keys[i]]
+					p.SeenAt = seen
+					return p
+				},
+				Gone: errDetailGone,
+				GoneErr: func(gone, fetch int) error {
+					return fmt.Errorf("workable %q: %d of %d job details are gone (HTTP 404); the detail endpoint is not answering", b.Token, gone, fetch)
+				},
+				FetchErr: func(i int, err error) error {
+					return fmt.Errorf("workable %q: job %d: %w", b.Token, i, err)
+				},
+				DoneErr: func(err error) error { return fmt.Errorf("workable %q: %w", b.Token, err) },
+			}, nil
 		},
 		DoneErr: func(err error) error { return fmt.Errorf("workable %q: %w", b.Token, err) },
-	}.Run(ctx)
-	st.Reused, st.Fetched, st.Refreshed, st.Skipped, st.Gone, st.Unanswered, st.Bad = res.Reused, res.Fetched, res.Refreshed, res.Skipped, res.Gone, res.Unanswered, res.Bad
+	})
+	if reportReady {
+		st.Reused, st.Fetched, st.Refreshed, st.Skipped, st.Gone, st.Unanswered, st.Bad = res.Reused, res.Fetched, res.Refreshed, res.Skipped, res.Gone, res.Unanswered, res.Bad
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -280,28 +295,32 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 // 1244 for 829, runware 40 for 25), which failed those boards for eight days as
 // "duplicate shortcode". It returns each job's first row, in listing order, and
 // for each the rows that repeat it at other places. A repeated shortcode whose
-// rows differ in anything but the place names two different jobs and fails the
-// board, as does a shortcode that makes no key.
-func collapseLocations(token string, rows []listJob) ([]listJob, [][]listJob, error) {
+// rows differ in anything but the place names two different jobs and is recorded
+// as a bad row (failing the board without a sink or past MaxGone), as is a
+// shortcode that makes no key.
+func collapseLocations(token string, rows srcutil.DecodedSlice[listJob], bad *srcutil.Rows) ([]listJob, [][]listJob, error) {
 	out := make([]listJob, 0, len(rows))
 	also := make([][]listJob, 0, len(rows))
 	at := make(map[string]int, len(rows))
-	for i, j := range rows {
+	if _, err := srcutil.EachDecoded(rows, bad, func(i int, j listJob) error {
 		id := strings.TrimSpace(j.Shortcode)
 		if _, err := posting.WorkableKey(token, id); err != nil {
-			return nil, nil, fmt.Errorf("workable %q: job %d: %w", token, i, err)
+			return srcutil.MarkBadRow(fmt.Errorf("workable %q: job %d: %w", token, i, err))
 		}
 		first, dup := at[strings.ToLower(id)]
 		if !dup {
 			at[strings.ToLower(id)] = len(out)
 			out = append(out, j)
 			also = append(also, nil)
-			continue
+			return nil
 		}
 		if !samePlacedJob(out[first], j) {
-			return nil, nil, fmt.Errorf("workable %q: job %d: duplicate shortcode %q names a different job", token, i, id)
+			return srcutil.MarkBadRow(fmt.Errorf("workable %q: job %d: duplicate shortcode %q names a different job", token, i, id))
 		}
 		also[first] = append(also[first], j)
+		return nil
+	}); err != nil {
+		return nil, nil, err
 	}
 	return out, also, nil
 }

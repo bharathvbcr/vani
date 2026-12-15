@@ -164,7 +164,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := srcutil.CheckBoard(b, posting.Rippling); err != nil {
 		return nil, err
 	}
-	var jobs []listJob
+	var jobs srcutil.DecodedSlice[listJob]
 	if err := srcutil.GetJSON(ctx, s.d, jobsURL(b.Token), &jobs); err != nil {
 		return nil, fmt.Errorf("rippling %q: %w", b.Token, err)
 	}
@@ -174,94 +174,112 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := srcutil.CheckCount(len(jobs)); err != nil {
 		return nil, fmt.Errorf("rippling %q: %w", b.Token, err)
 	}
-	// Rippling lists a job once per work location, each row with the same
-	// uuid (its own board, 2026-10-27: 134 of 654 rows). Rows sharing a uuid
-	// are one job only when they agree on all but the location; the labels
-	// are kept as the location's fallback.
-	var uniq []listJob
-	at := map[string]int{}
-	places := map[string][]string{}
-	for i, j := range jobs {
-		id := strings.TrimSpace(j.UUID)
-		if _, err := posting.RipplingKey(b.Token, id); err != nil {
-			return nil, fmt.Errorf("rippling %q: job %d: %w", b.Token, i, err)
-		}
-		k := strings.ToLower(id)
-		if n, ok := at[k]; ok {
-			if !sameJob(uniq[n], j) {
-				return nil, fmt.Errorf("rippling %q: job %d: uuid %q repeats with a different title, link or department", b.Token, i, id)
-			}
-		} else {
-			at[k] = len(uniq)
-			uniq = append(uniq, j)
-		}
-		places[k] = append(places[k], j.WorkLocation.Label)
-	}
-	seen := s.now()
-	stored := map[posting.Key]posting.Posting{}
-	if s.opt != nil {
-		// Looked up by the key a row builds, so another board's posting can
-		// never match one of this board's rows.
-		for _, p := range s.opt.Stored(b) {
-			stored[p.Key] = p
-		}
-	}
-	keys := make([]posting.Key, len(uniq))
-	plan := make([]srcutil.DetailRow, len(uniq))
-	for i, j := range uniq {
-		id := strings.TrimSpace(j.UUID)
-		key, _ := posting.RipplingKey(b.Token, id) // checked above
-		keys[i] = key
-		_, ok := stored[key]
-		plan[i] = srcutil.DetailRow{ID: strings.ToLower(id), Stored: ok, Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, key)}
-		if !ok && s.opt != nil && s.opt.DropListed != nil {
-			plan[i].Drop = s.opt.DropListed(listedPosting(b, j, places[strings.ToLower(id)]))
-		}
-	}
-	pl := srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
-	if s.opt == nil && pl.Deferred > 0 {
-		// Without stored postings a deferred job cannot be told from a stored
-		// one, and leaving out a stored one would age it as absent.
-		return nil, fmt.Errorf("rippling %q: %w: the board lists %d jobs and each costs a detail request, over the %d limit",
-			b.Token, srcutil.ErrTooManyPostings, pl.New+pl.Deferred, MaxDetails)
-	}
-	st := Stats{Listed: len(uniq), Deferred: pl.Deferred, Prefiltered: pl.Prefiltered}
+	var st Stats
+	reportReady := false
 	if s.opt != nil && s.opt.Report != nil {
-		defer func() { s.opt.Report(b, st) }()
+		defer func() {
+			if reportReady {
+				s.opt.Report(b, st)
+			}
+		}()
 	}
-	res, err := srcutil.DetailStep{
-		Board: b, Rows: len(uniq), Plan: pl, CanDefer: s.opt != nil, Concurrency: 4,
-		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
-			j := uniq[i]
-			var d detail
-			endpoint := jobsURL(b.Token) + "/" + url.PathEscape(strings.TrimSpace(j.UUID))
-			if err := srcutil.GetJSONLimit(ctx, s.d, endpoint, maxDetailBody, &d); err != nil {
-				if errors.Is(err, srcutil.ErrBoardNotFound) {
-					return nil, errDetailGone
+	res, err := srcutil.RunTwoStage(ctx, srcutil.TwoStage{
+		Board: b,
+		List: func(ctx context.Context, bad *srcutil.Rows) (srcutil.DetailStep, error) {
+			// Rippling lists a job once per work location, each row with the same
+			// uuid (its own board, 2026-10-27: 134 of 654 rows). Rows sharing a uuid
+			// are one job only when they agree on all but the location; the labels
+			// are kept as the location's fallback.
+			var uniq []listJob
+			at := map[string]int{}
+			places := map[string][]string{}
+			if _, err := srcutil.EachDecoded(jobs, bad, func(i int, j listJob) error {
+				id := strings.TrimSpace(j.UUID)
+				if _, err := posting.RipplingKey(b.Token, id); err != nil {
+					return srcutil.MarkBadRow(fmt.Errorf("rippling %q: job %d: %w", b.Token, i, err))
 				}
-				return nil, err
+				k := strings.ToLower(id)
+				if n, ok := at[k]; ok {
+					if !sameJob(uniq[n], j) {
+						return srcutil.MarkBadRow(fmt.Errorf("rippling %q: job %d: uuid %q repeats with a different title, link or department", b.Token, i, id))
+					}
+				} else {
+					at[k] = len(uniq)
+					uniq = append(uniq, j)
+				}
+				places[k] = append(places[k], j.WorkLocation.Label)
+				return nil
+			}); err != nil {
+				return srcutil.DetailStep{}, err
 			}
-			p, keep, err := d.posting(b, j, places[strings.ToLower(strings.TrimSpace(j.UUID))], seen)
-			if err != nil || !keep {
-				return nil, err
+			seen := s.now()
+			stored := map[posting.Key]posting.Posting{}
+			if s.opt != nil {
+				// Looked up by the key a row builds, so another board's posting can
+				// never match one of this board's rows.
+				for _, p := range s.opt.Stored(b) {
+					stored[p.Key] = p
+				}
 			}
-			return &p, nil
-		},
-		Reuse: func(i int) posting.Posting {
-			p := stored[keys[i]]
-			p.SeenAt = seen
-			return p
-		},
-		Gone: errDetailGone,
-		GoneErr: func(gone, fetch int) error {
-			return fmt.Errorf("rippling %q: %d of %d job details are gone (HTTP 404); the detail endpoint is not answering", b.Token, gone, fetch)
-		},
-		FetchErr: func(i int, err error) error {
-			return fmt.Errorf("rippling %q: job %d: %w", b.Token, i, err)
+			keys := make([]posting.Key, len(uniq))
+			plan := make([]srcutil.DetailRow, len(uniq))
+			for i, j := range uniq {
+				id := strings.TrimSpace(j.UUID)
+				key, _ := posting.RipplingKey(b.Token, id) // checked above
+				keys[i] = key
+				_, ok := stored[key]
+				plan[i] = srcutil.DetailRow{ID: strings.ToLower(id), Stored: ok, Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, key)}
+				if !ok && s.opt != nil && s.opt.DropListed != nil {
+					plan[i].Drop = s.opt.DropListed(listedPosting(b, j, places[strings.ToLower(id)]))
+				}
+			}
+			pl := srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
+			if s.opt == nil && pl.Deferred > 0 {
+				// Without stored postings a deferred job cannot be told from a stored
+				// one, and leaving out a stored one would age it as absent.
+				return srcutil.DetailStep{}, fmt.Errorf("rippling %q: %w: the board lists %d jobs and each costs a detail request, over the %d limit",
+					b.Token, srcutil.ErrTooManyPostings, pl.New+pl.Deferred, MaxDetails)
+			}
+			st = Stats{Listed: len(uniq), Deferred: pl.Deferred, Prefiltered: pl.Prefiltered}
+			reportReady = true
+			return srcutil.DetailStep{
+				Board: b, Rows: len(uniq), Plan: pl, CanDefer: s.opt != nil, Concurrency: 4,
+				Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+					j := uniq[i]
+					var d detail
+					endpoint := jobsURL(b.Token) + "/" + url.PathEscape(strings.TrimSpace(j.UUID))
+					if err := srcutil.GetJSONLimit(ctx, s.d, endpoint, maxDetailBody, &d); err != nil {
+						if errors.Is(err, srcutil.ErrBoardNotFound) {
+							return nil, errDetailGone
+						}
+						return nil, err
+					}
+					p, keep, err := d.posting(b, j, places[strings.ToLower(strings.TrimSpace(j.UUID))], seen)
+					if err != nil || !keep {
+						return nil, err
+					}
+					return &p, nil
+				},
+				Reuse: func(i int) posting.Posting {
+					p := stored[keys[i]]
+					p.SeenAt = seen
+					return p
+				},
+				Gone: errDetailGone,
+				GoneErr: func(gone, fetch int) error {
+					return fmt.Errorf("rippling %q: %d of %d job details are gone (HTTP 404); the detail endpoint is not answering", b.Token, gone, fetch)
+				},
+				FetchErr: func(i int, err error) error {
+					return fmt.Errorf("rippling %q: job %d: %w", b.Token, i, err)
+				},
+				DoneErr: func(err error) error { return fmt.Errorf("rippling %q: %w", b.Token, err) },
+			}, nil
 		},
 		DoneErr: func(err error) error { return fmt.Errorf("rippling %q: %w", b.Token, err) },
-	}.Run(ctx)
-	st.Reused, st.Fetched, st.Refreshed, st.Unlisted, st.Gone, st.Unanswered, st.Bad = res.Reused, res.Fetched, res.Refreshed, res.Skipped, res.Gone, res.Unanswered, res.Bad
+	})
+	if reportReady {
+		st.Reused, st.Fetched, st.Refreshed, st.Unlisted, st.Gone, st.Unanswered, st.Bad = res.Reused, res.Fetched, res.Refreshed, res.Skipped, res.Gone, res.Unanswered, res.Bad
+	}
 	if err != nil {
 		return nil, err
 	}

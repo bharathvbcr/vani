@@ -304,70 +304,85 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := s.checkRobots(ctx, st); err != nil {
 		return nil, fmt.Errorf("avature %q: %w", b.Token, err)
 	}
-	rows, err := s.listing(ctx, st)
-	if err != nil {
-		return nil, fmt.Errorf("avature %q: %w", b.Token, err)
-	}
-	seen := s.now()
-	stats := Stats{Listed: len(rows)}
+	var stats Stats
+	reportReady := false
 	if s.opt != nil && s.opt.Report != nil {
-		defer func() { s.opt.Report(b, stats) }()
-	}
-	stored := map[posting.Key]posting.Posting{}
-	limit := len(rows) // without stored postings every row is fetched
-	bounded := s.opt != nil && s.opt.Stored != nil
-	if bounded {
-		limit = MaxDetails
-		// Looked up by the key a row builds, so another board's posting can
-		// never match one of this board's rows.
-		for _, p := range s.opt.Stored(b) {
-			stored[p.Key] = p
-		}
-	}
-	keys := make([]posting.Key, len(rows))
-	plan := make([]srcutil.DetailRow, len(rows))
-	for i, r := range rows {
-		key, err := posting.AvatureKey(token, r.id)
-		if err != nil {
-			return nil, fmt.Errorf("avature %q: posting %s: %w", b.Token, r.id, err)
-		}
-		keys[i] = key
-		_, ok := stored[key]
-		plan[i] = srcutil.DetailRow{ID: r.id, Stored: ok, Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, key)}
-		if !ok && bounded && s.opt.DropListed != nil {
-			plan[i].Drop = s.opt.DropListed(posting.Posting{ATS: posting.Avature, Company: b.Company, Title: r.title, Location: r.location})
-		}
-	}
-	pl := srcutil.PlanDetails(plan, srcutil.Day(seen), limit)
-	stats.Deferred, stats.Prefiltered = pl.Deferred, pl.Prefiltered
-	res, err := srcutil.DetailStep{
-		Board: b, Rows: len(rows), Plan: pl, CanDefer: bounded,
-		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
-			p, err := s.detail(ctx, st, b, token, rows[i], seen)
-			return &p, err
-		},
-		Reuse: func(i int) posting.Posting {
-			p := stored[keys[i]]
-			p.SeenAt = seen
-			// The card's place leads the posting's (firstNonEmpty in posting), so a
-			// place that moved shows without a request (srcutil.Relocate).
-			if loc, moved := srcutil.Relocate(p.Location, rows[i].location); moved {
-				p.Location = loc
-				stats.Relocated++
+		defer func() {
+			if reportReady {
+				s.opt.Report(b, stats)
 			}
-			return p
-		},
-		// The error is deliberately not ErrBoardNotFound: the listing answered.
-		Gone: errDetailGone,
-		GoneErr: func(gone, fetch int) error {
-			return fmt.Errorf("avature %q: %d of %d posting details are gone (HTTP 404); the detail pages are not answering", b.Token, gone, fetch)
-		},
-		FetchErr: func(i int, err error) error {
-			return fmt.Errorf("avature %q: posting %s: %w", b.Token, rows[i].id, err)
+		}()
+	}
+	res, err := srcutil.RunTwoStage(ctx, srcutil.TwoStage{
+		Board: b,
+		List: func(ctx context.Context, bad *srcutil.Rows) (srcutil.DetailStep, error) {
+			rows, err := s.listingRows(ctx, st, bad)
+			if err != nil {
+				return srcutil.DetailStep{}, fmt.Errorf("avature %q: %w", b.Token, err)
+			}
+			seen := s.now()
+			stats = Stats{Listed: len(rows)}
+			reportReady = true
+			stored := map[posting.Key]posting.Posting{}
+			limit := len(rows) // without stored postings every row is fetched
+			bounded := s.opt != nil && s.opt.Stored != nil
+			if bounded {
+				limit = MaxDetails
+				// Looked up by the key a row builds, so another board's posting can
+				// never match one of this board's rows.
+				for _, p := range s.opt.Stored(b) {
+					stored[p.Key] = p
+				}
+			}
+			keys := make([]posting.Key, len(rows))
+			plan := make([]srcutil.DetailRow, len(rows))
+			for i, r := range rows {
+				key, err := posting.AvatureKey(token, r.id)
+				if err != nil {
+					return srcutil.DetailStep{}, fmt.Errorf("avature %q: posting %s: %w", b.Token, r.id, err)
+				}
+				keys[i] = key
+				_, ok := stored[key]
+				plan[i] = srcutil.DetailRow{ID: r.id, Stored: ok, Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, key)}
+				if !ok && bounded && s.opt.DropListed != nil {
+					plan[i].Drop = s.opt.DropListed(posting.Posting{ATS: posting.Avature, Company: b.Company, Title: r.title, Location: r.location})
+				}
+			}
+			pl := srcutil.PlanDetails(plan, srcutil.Day(seen), limit)
+			stats.Deferred, stats.Prefiltered = pl.Deferred, pl.Prefiltered
+			return srcutil.DetailStep{
+				Board: b, Rows: len(rows), Plan: pl, CanDefer: bounded,
+				Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+					p, err := s.detail(ctx, st, b, token, rows[i], seen)
+					return &p, err
+				},
+				Reuse: func(i int) posting.Posting {
+					p := stored[keys[i]]
+					p.SeenAt = seen
+					// The card's place leads the posting's (firstNonEmpty in posting), so a
+					// place that moved shows without a request (srcutil.Relocate).
+					if loc, moved := srcutil.Relocate(p.Location, rows[i].location); moved {
+						p.Location = loc
+						stats.Relocated++
+					}
+					return p
+				},
+				// The error is deliberately not ErrBoardNotFound: the listing answered.
+				Gone: errDetailGone,
+				GoneErr: func(gone, fetch int) error {
+					return fmt.Errorf("avature %q: %d of %d posting details are gone (HTTP 404); the detail pages are not answering", b.Token, gone, fetch)
+				},
+				FetchErr: func(i int, err error) error {
+					return fmt.Errorf("avature %q: posting %s: %w", b.Token, rows[i].id, err)
+				},
+				DoneErr: func(err error) error { return fmt.Errorf("avature %q: %w", b.Token, err) },
+			}, nil
 		},
 		DoneErr: func(err error) error { return fmt.Errorf("avature %q: %w", b.Token, err) },
-	}.Run(ctx)
-	stats.Gone, stats.Reused, stats.Fetched, stats.Refreshed, stats.Unanswered, stats.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
+	})
+	if reportReady {
+		stats.Gone, stats.Reused, stats.Fetched, stats.Refreshed, stats.Unanswered, stats.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -402,10 +417,15 @@ func (st *site) pageURL(offset int) string {
 	return "https://" + st.host + st.list.Path + "/?" + q.Encode()
 }
 
-// listing reads every page up to the end marker. The offset advances by the
-// cards a page held, so a site that serves fewer than it was asked for leaves
-// no gap; a card read twice is dropped by id.
+// listing reads every page up to the end marker, failing on any malformed card.
 func (s *source) listing(ctx context.Context, st *site) ([]row, error) {
+	return s.listingRows(ctx, st, &srcutil.Rows{})
+}
+
+// listingRows reads every page up to the end marker. The offset advances by
+// the cards a page held, so a site that serves fewer than it was asked for
+// leaves no gap; a card read twice is dropped by id.
+func (s *source) listingRows(ctx context.Context, st *site, bad *srcutil.Rows) ([]row, error) {
 	var rows []row
 	have := map[string]bool{}
 	offset := 0
@@ -420,7 +440,7 @@ func (s *source) listing(ctx context.Context, st *site) ([]row, error) {
 		if err != nil {
 			return nil, fmt.Errorf("listing at offset %d: %w", offset, err)
 		}
-		got, end, err := st.parseListing(string(body))
+		got, rawCards, badOnPage, end, err := st.parseListingRows(string(body), bad)
 		if err != nil {
 			return nil, fmt.Errorf("listing at offset %d: %w", offset, err)
 		}
@@ -436,52 +456,79 @@ func (s *source) listing(ctx context.Context, st *site) ([]row, error) {
 			rows = append(rows, r)
 			added++
 		}
-		if added == 0 {
+		if added+badOnPage == 0 {
 			return nil, fmt.Errorf("%w: the page at offset %d held only postings already read; the site is not paging, or wrapped round without the %q marker",
 				ErrShape, offset, noJobs)
 		}
 		if len(rows) > MaxPostings {
 			return nil, fmt.Errorf("%w: the board lists more than %d postings; each costs a detail request", srcutil.ErrTooManyPostings, MaxPostings)
 		}
-		offset += len(got)
+		offset += rawCards
 	}
 	return nil, fmt.Errorf("%w: the listing did not end within %d pages", ErrShape, maxPages)
 }
 
-// parseListing reads one listing page: its cards, or end when it is the empty
-// page (one article reading noJobs and no cards). A card with no job link, a
-// card whose links name two jobs, or no results panel at all is ErrShape.
+type cardOutcome struct {
+	row row
+	err error
+}
+
+// parseListing reads one listing page, failing on any malformed card.
 func (st *site) parseListing(body string) (rows []row, end bool, err error) {
+	rows, _, _, end, err = st.parseListingRows(body, &srcutil.Rows{})
+	return rows, end, err
+}
+
+// parseListingRows reads one listing page: its cards, or end when it is the
+// empty page (one article reading noJobs and no cards). Structural defects (no
+// results panel, noJobs beside cards, or neither cards nor noJobs) fail the
+// board; per-card defects (no job link, two job IDs, missing title link) are
+// routed through bad.Bad.
+func (st *site) parseListingRows(body string, bad *srcutil.Rows) (rows []row, rawCards, badOnPage int, end bool, err error) {
 	if !strings.Contains(body, "results__panel") {
-		return nil, false, fmt.Errorf("%w: no results panel", ErrShape)
+		return nil, 0, 0, false, fmt.Errorf("%w: no results panel", ErrShape)
 	}
 	marker := false
+	var cards []cardOutcome
 	for _, m := range articleRE.FindAllStringSubmatch(body, -1) {
 		if !hasClass(m[1], "article--result") {
 			continue
 		}
-		r, ok, err := st.card(m[2])
-		if err != nil {
-			return nil, false, err
+		r, ok, cerr := st.card(m[2])
+		if cerr != nil {
+			cards = append(cards, cardOutcome{err: cerr})
+			continue
 		}
 		if ok {
-			rows = append(rows, r)
+			cards = append(cards, cardOutcome{row: r})
 			continue
 		}
 		if !strings.Contains(htmltext.Text(m[2], 200), noJobs) {
-			return nil, false, fmt.Errorf("%w: a result card has no job link", ErrShape)
+			cards = append(cards, cardOutcome{err: fmt.Errorf("%w: a result card has no job link", ErrShape)})
+			continue
 		}
 		marker = true
 	}
 	switch {
-	case marker && len(rows) > 0:
-		return nil, false, fmt.Errorf("%w: %q beside %d postings", ErrShape, noJobs, len(rows))
+	case marker && len(cards) > 0:
+		return nil, 0, 0, false, fmt.Errorf("%w: %q beside %d postings", ErrShape, noJobs, len(cards))
 	case marker:
-		return nil, true, nil
-	case len(rows) == 0:
-		return nil, false, fmt.Errorf("%w: neither postings nor %q", ErrShape, noJobs)
+		return nil, 0, 0, true, nil
+	case len(cards) == 0:
+		return nil, 0, 0, false, fmt.Errorf("%w: neither postings nor %q", ErrShape, noJobs)
 	}
-	return rows, false, nil
+	bad.Add(len(cards))
+	for _, c := range cards {
+		if c.err != nil {
+			badOnPage++
+			if ferr := bad.Bad(c.err); ferr != nil {
+				return nil, 0, 0, false, ferr
+			}
+			continue
+		}
+		rows = append(rows, c.row)
+	}
+	return rows, len(cards), badOnPage, false, nil
 }
 
 func hasClass(attrs, want string) bool {

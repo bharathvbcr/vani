@@ -127,7 +127,7 @@ type listResponse struct {
 	Meta struct {
 		TotalCount *int `json:"totalCount"`
 	} `json:"meta"`
-	Result []listJob `json:"result"`
+	Result srcutil.DecodedSlice[listJob] `json:"result"`
 }
 
 type listJob struct {
@@ -256,95 +256,118 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := srcutil.CheckCount(len(resp.Result)); err != nil {
 		return nil, fmt.Errorf("bamboohr %q: %w", b.Token, err)
 	}
-	keys := make(map[posting.Key]int, len(resp.Result))
-	rowKeys := make([]posting.Key, len(resp.Result))
-	for i, j := range resp.Result {
-		key, err := posting.BambooHRKey(b.Token, j.ID)
-		if err != nil {
-			return nil, fmt.Errorf("bamboohr %q: job %d: %w", b.Token, i, err)
-		}
-		if k, dup := keys[key]; dup {
-			return nil, fmt.Errorf("bamboohr %q: jobs %d and %d share key %s", b.Token, k, i, key)
-		}
-		keys[key] = i
-		rowKeys[i] = key
-	}
-	seen := s.now()
-	hasStored := s.opt != nil && s.opt.Stored != nil
-	stored := map[posting.Key]posting.Posting{}
-	if hasStored {
-		for _, p := range s.opt.Stored(b) {
-			stored[p.Key] = p
-		}
-	}
-	plan := make([]srcutil.DetailRow, len(resp.Result))
-	for i, j := range resp.Result {
-		key := rowKeys[i]
-		_, ok := stored[key]
-		plan[i] = srcutil.DetailRow{
-			ID:       strings.TrimSpace(j.ID),
-			Stored:   ok,
-			Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, key),
-		}
-		if !ok && s.opt != nil {
-			if s.opt.DropListedRemoteKnown != nil {
-				plan[i].Drop = s.opt.DropListedRemoteKnown(listedPostingWithLocation(b, j), workSite(string(j.LocationType)) != "")
-			} else if s.opt.DropListed != nil {
-				plan[i].Drop = s.opt.DropListed(listedPosting(b, j))
-			}
-		}
-	}
-	pl := srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
-	if !hasStored && pl.Deferred > 0 {
-		return nil, fmt.Errorf("bamboohr %q: %w: %d postings need a detail request each, over %d",
-			b.Token, srcutil.ErrTooManyPostings, pl.New+pl.Deferred, MaxDetails)
-	}
-	st := srcutil.DetailStats{Listed: len(resp.Result), Deferred: pl.Deferred, Prefiltered: pl.Prefiltered}
+	var st srcutil.DetailStats
+	reportReady := false
 	if s.opt != nil && s.opt.Report != nil {
-		defer func() { s.opt.Report(b, st) }()
+		defer func() {
+			if reportReady {
+				s.opt.Report(b, st)
+			}
+		}()
 	}
-	res, err := srcutil.DetailStep{
-		Board: b, Rows: len(resp.Result), Plan: pl, CanDefer: hasStored,
-		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
-			if err := pace.Wait(ctx); err != nil {
-				return nil, err
-			}
-			j := resp.Result[i]
-			id := strings.TrimSpace(j.ID)
-			var d detailResponse
-			if err := srcutil.GetJSONLimit(ctx, s.d, detailURL(b.Token, id), maxDetailBody, &d); err != nil {
-				if isGoneStatus(err) {
-					return nil, errDetailGone
+	var listedCount int
+	var pl srcutil.DetailPlan
+	res, err := srcutil.RunTwoStage(ctx, srcutil.TwoStage{
+		Board: b,
+		List: func(ctx context.Context, bad *srcutil.Rows) (srcutil.DetailStep, error) {
+			keys := make(map[posting.Key]int, len(resp.Result))
+			jobs := make([]listJob, 0, len(resp.Result))
+			rowKeys := make([]posting.Key, 0, len(resp.Result))
+			if _, err := srcutil.EachDecoded(resp.Result, bad, func(i int, j listJob) error {
+				key, err := posting.BambooHRKey(b.Token, j.ID)
+				if err != nil {
+					return srcutil.MarkBadRow(fmt.Errorf("bamboohr %q: job %d: %w", b.Token, i, err))
 				}
-				return nil, err
+				if k, dup := keys[key]; dup {
+					return srcutil.MarkBadRow(fmt.Errorf("bamboohr %q: jobs %d and %d share key %s", b.Token, k, i, key))
+				}
+				keys[key] = i
+				jobs = append(jobs, j)
+				rowKeys = append(rowKeys, key)
+				return nil
+			}); err != nil {
+				return srcutil.DetailStep{}, err
 			}
-			if d.Result == nil {
-				return nil, errors.New("detail payload has no result object")
+			seen := s.now()
+			hasStored := s.opt != nil && s.opt.Stored != nil
+			stored := map[posting.Key]posting.Posting{}
+			if hasStored {
+				for _, p := range s.opt.Stored(b) {
+					stored[p.Key] = p
+				}
 			}
-			if d.Result.JobOpening == nil {
-				return nil, errDetailGone
+			plan := make([]srcutil.DetailRow, len(jobs))
+			for i, j := range jobs {
+				key := rowKeys[i]
+				_, ok := stored[key]
+				plan[i] = srcutil.DetailRow{
+					ID:       strings.TrimSpace(j.ID),
+					Stored:   ok,
+					Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, key),
+				}
+				if !ok && s.opt != nil {
+					if s.opt.DropListedRemoteKnown != nil {
+						plan[i].Drop = s.opt.DropListedRemoteKnown(listedPostingWithLocation(b, j), workSite(string(j.LocationType)) != "")
+					} else if s.opt.DropListed != nil {
+						plan[i].Drop = s.opt.DropListed(listedPosting(b, j))
+					}
+				}
 			}
-			p, keep, err := d.Result.JobOpening.posting(b, j, seen)
-			if err != nil || !keep {
-				return nil, err
+			pl = srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
+			if !hasStored && pl.Deferred > 0 {
+				return srcutil.DetailStep{}, fmt.Errorf("bamboohr %q: %w: %d postings need a detail request each, over %d",
+					b.Token, srcutil.ErrTooManyPostings, pl.New+pl.Deferred, MaxDetails)
 			}
-			return &p, nil
-		},
-		Reuse: func(i int) posting.Posting {
-			p := stored[rowKeys[i]]
-			p.SeenAt = seen
-			return p
-		},
-		Gone: errDetailGone,
-		GoneErr: func(gone, fetch int) error {
-			return fmt.Errorf("bamboohr %q: %d of %d job details are gone; the detail endpoint is not answering", b.Token, gone, fetch)
-		},
-		FetchErr: func(i int, err error) error {
-			return fmt.Errorf("bamboohr %q: job %d: %w", b.Token, i, err)
+			listedCount = len(jobs)
+			st = srcutil.DetailStats{Listed: listedCount, Deferred: pl.Deferred, Prefiltered: pl.Prefiltered}
+			reportReady = true
+			return srcutil.DetailStep{
+				Board: b, Rows: len(jobs), Plan: pl, CanDefer: hasStored,
+				Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+					if err := pace.Wait(ctx); err != nil {
+						return nil, err
+					}
+					j := jobs[i]
+					id := strings.TrimSpace(j.ID)
+					var d detailResponse
+					if err := srcutil.GetJSONLimit(ctx, s.d, detailURL(b.Token, id), maxDetailBody, &d); err != nil {
+						if isGoneStatus(err) {
+							return nil, errDetailGone
+						}
+						return nil, err
+					}
+					if d.Result == nil {
+						return nil, errors.New("detail payload has no result object")
+					}
+					if d.Result.JobOpening == nil {
+						return nil, errDetailGone
+					}
+					p, keep, err := d.Result.JobOpening.posting(b, j, seen)
+					if err != nil || !keep {
+						return nil, err
+					}
+					return &p, nil
+				},
+				Reuse: func(i int) posting.Posting {
+					p := stored[rowKeys[i]]
+					p.SeenAt = seen
+					return p
+				},
+				Gone: errDetailGone,
+				GoneErr: func(gone, fetch int) error {
+					return fmt.Errorf("bamboohr %q: %d of %d job details are gone; the detail endpoint is not answering", b.Token, gone, fetch)
+				},
+				FetchErr: func(i int, err error) error {
+					return fmt.Errorf("bamboohr %q: job %d: %w", b.Token, i, err)
+				},
+				DoneErr: func(err error) error { return fmt.Errorf("bamboohr %q: %w", b.Token, err) },
+			}, nil
 		},
 		DoneErr: func(err error) error { return fmt.Errorf("bamboohr %q: %w", b.Token, err) },
-	}.Run(ctx)
-	st = res.Stats(len(resp.Result), pl.Deferred, pl.Prefiltered)
+	})
+	if reportReady {
+		st = res.Stats(listedCount, pl.Deferred, pl.Prefiltered)
+	}
 	if err != nil {
 		return nil, err
 	}

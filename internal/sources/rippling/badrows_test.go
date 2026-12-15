@@ -2,95 +2,105 @@ package rippling
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/rowstest"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
-func TestDetailBadRowIsolation(t *testing.T) {
-	allIDs := make([]string, 10)
-	for i := range allIDs {
-		allIDs[i] = fmt.Sprintf("job%02d", i)
+func TestBadRows(t *testing.T) {
+	goodRow := func(i int) string {
+		id := fmt.Sprintf("job-%d", i)
+		return fmt.Sprintf(`{"uuid":%q,"name":"List %s","url":"https://jobs.example/%s","department":{"label":"Eng"},"workLocation":{"label":"Austin, TX"}}`, id, id, id)
 	}
-
-	makeBounded := func(badCount int, transportErrID string) (*source, *[]Stats) {
-		r := replies(allIDs...)
-		for i := range badCount {
-			id := allIDs[i]
-			r[detailURL(id)] = srctest.Reply{
-				Status: 200,
-				Body:   []byte(fmt.Sprintf(`{"uuid":%q,"name":"Engineer","url":"https://jobs.example/%s","createdOn":"not-a-date"}`, id, id)),
+	rowstest.CheckJSON(t, rowstest.Case{
+		List: func(ctx context.Context, payload string) ([]posting.Posting, error) {
+			d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+				if r.URL == listURL {
+					return srctest.Reply{Status: 200, Body: []byte(payload)}, true
+				}
+				if id, ok := strings.CutPrefix(r.URL, listURL+"/"); ok {
+					return srctest.Reply{Status: 200, Body: []byte(detailBody(id, ""))}, true
+				}
+				return srctest.Reply{}, false
+			})
+			s := &source{d: d, now: func() time.Time { return fixedNow }}
+			return s.List(ctx, board)
+		},
+		Payload: func(n int, bad map[int]string) string {
+			parts := make([]string, n)
+			for i := range n {
+				if raw, ok := bad[i]; ok {
+					parts[i] = raw
+				} else {
+					parts[i] = goodRow(i)
+				}
 			}
+			return "[" + strings.Join(parts, ",") + "]"
+		},
+		BadRows: map[string]string{
+			"empty uuid":      `{"uuid":"","name":"Bad ` + rowstest.Index + `"}`,
+			"wrong type uuid": `{"uuid":123,"name":"Bad ` + rowstest.Index + `"}`,
+		},
+	})
+}
+
+func TestBadRowsConflictingDuplicateAndCombinedCap(t *testing.T) {
+	// 20 rows: row 1 repeats row 0's uuid with a different title; detail for row 2 has mismatched uuid -> 2/20 combined.
+	parts := make([]string, 20)
+	for i := range 20 {
+		id := fmt.Sprintf("job-%d", i)
+		if i == 1 {
+			parts[i] = `{"uuid":"job-0","name":"Different Title","url":"https://jobs.example/job-0","department":{"label":"Eng"},"workLocation":{"label":"NYC"}}`
+		} else {
+			parts[i] = fmt.Sprintf(`{"uuid":%q,"name":"List %s","url":"https://jobs.example/%s","department":{"label":"Eng"},"workLocation":{"label":"Austin, TX"}}`, id, id, id)
 		}
-		if transportErrID != "" {
-			r[detailURL(transportErrID)] = srctest.Reply{Err: errors.New("transport boom")}
-		}
-		var reps []Stats
-		s, err := NewWith(srctest.New(r), Options{
-			Stored: func(sources.Board) []posting.Posting { return nil },
-			Report: func(_ sources.Board, st Stats) { reps = append(reps, st) },
+	}
+	listPayload := "[" + strings.Join(parts, ",") + "]"
+	badDetails := map[string]bool{"job-2": true}
+	makeSource := func() *source {
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			if r.URL == listURL {
+				return srctest.Reply{Status: 200, Body: []byte(listPayload)}, true
+			}
+			if id, ok := strings.CutPrefix(r.URL, listURL+"/"); ok {
+				if badDetails[id] {
+					return srctest.Reply{Status: 200, Body: []byte(detailBody("wrong-uuid", ""))}, true
+				}
+				return srctest.Reply{Status: 200, Body: []byte(detailBody(id, ""))}, true
+			}
+			return srctest.Reply{}, false
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		src := s.(*source)
-		src.now = func() time.Time { return fixedNow }
-		return src, &reps
+		return &source{d: d, now: func() time.Time { return fixedNow }}
 	}
 
-	t.Run("one bad row skipped with sink and reported in Stats.Bad", func(t *testing.T) {
-		src, reps := makeBounded(1, "")
-		var reported int
-		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { reported += n })
-		got, err := src.List(ctx, board)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(got) != 9 {
-			t.Fatalf("got %d postings, want 9", len(got))
-		}
-		if reported != 1 {
-			t.Fatalf("sink reported %d bad rows, want 1", reported)
-		}
-		if len(*reps) != 1 || (*reps)[0].Bad != 1 {
-			t.Fatalf("Stats = %+v, want Bad=1", *reps)
-		}
-	})
+	var skipped int
+	ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { skipped += n })
+	ctx, counted := srcutil.CountBadRows(ctx)
+	got, err := makeSource().List(ctx, board)
+	if err != nil {
+		t.Fatalf("2/20 combined bad rows failed: %v", err)
+	}
+	if len(got) != 18 || skipped != 2 {
+		t.Fatalf("got %d postings, skipped %d; want 18 and 2", len(got), skipped)
+	}
+	if c := counted(); c != (srcutil.ListingCount{Total: 20, Skipped: 2, Used: true}) {
+		t.Fatalf("CountBadRows = %+v, want Total:20 Skipped:2 Used:true", c)
+	}
 
-	t.Run("without sink bad row fails the board", func(t *testing.T) {
-		src, _ := makeBounded(1, "")
-		if _, err := src.List(context.Background(), board); err == nil {
-			t.Fatal("expected error without BadRowSink")
-		}
-	})
-
-	t.Run("exceeding MaxGone fails the board even with sink", func(t *testing.T) {
-		src, _ := makeBounded(2, "")
-		var reported int
-		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { reported += n })
-		if _, err := src.List(ctx, board); err == nil {
-			t.Fatal("expected error when bad rows exceed MaxGone(10)=1")
-		}
-		if reported != 0 {
-			t.Fatalf("sink should not fire on abort, got %d", reported)
-		}
-	})
-
-	t.Run("transport error fails the board even with sink", func(t *testing.T) {
-		src, _ := makeBounded(0, allIDs[0])
-		var reported int
-		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { reported += n })
-		if _, err := src.List(ctx, board); err == nil {
-			t.Fatal("expected transport error to fail the board")
-		}
-		if reported != 0 {
-			t.Fatalf("sink should not fire on transport error, got %d", reported)
-		}
-	})
+	badDetails["job-3"] = true
+	var calls2 int
+	ctx2 := srcutil.WithBadRowSink(context.Background(), func(sources.Board, int, string) { calls2++ })
+	if _, err := makeSource().List(ctx2, board); err == nil {
+		t.Fatal("3/20 combined bad rows succeeded, want failure")
+	}
+	if calls2 != 0 {
+		t.Fatalf("failed board reported %d times to sink, want 0", calls2)
+	}
 }

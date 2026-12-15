@@ -256,8 +256,8 @@ type row struct {
 
 type listResponse struct {
 	Items []struct {
-		TotalJobsCount  *int  `json:"TotalJobsCount"`
-		RequisitionList []row `json:"requisitionList"`
+		TotalJobsCount  *int                    `json:"TotalJobsCount"`
+		RequisitionList srcutil.DecodedSlice[row] `json:"requisitionList"`
 	} `json:"items"`
 }
 
@@ -326,24 +326,42 @@ func (s *source) List(ctx context.Context, b sources.Board) (out []posting.Posti
 	if s.opt != nil && s.opt.Report != nil {
 		defer func() { s.opt.Report(b, st) }()
 	}
-	// Each search term is listed in full; the board is their union, each
-	// posting once. A listing that cannot account for every job it counts fails
-	// the board: a partial one would age healthy postings as absent.
-	w := newWalker(s, t)
-	for _, term := range t.terms {
-		if err := w.walk(ctx, term); err != nil {
-			return nil, fmt.Errorf("oraclehcm %q: search %q: %w", b.Token, term, err)
-		}
+	var w *walker
+	inDetail := false
+	res, err := srcutil.RunTwoStage(ctx, srcutil.TwoStage{
+		Board: b,
+		List: func(ctx context.Context, bad *srcutil.Rows) (srcutil.DetailStep, error) {
+			// Each search term is listed in full; the board is their union, each
+			// posting once. A listing that cannot account for every job it counts fails
+			// the board: a partial one would age healthy postings as absent.
+			w = newWalker(s, t, bad)
+			for _, term := range t.terms {
+				if err := w.walk(ctx, term); err != nil {
+					return srcutil.DetailStep{}, fmt.Errorf("oraclehcm %q: search %q: %w", b.Token, term, err)
+				}
+			}
+			st.Listed, st.Requests, st.Deleted = len(w.rows), w.requests, w.deleted
+			step, err := s.detailStep(b, t, w.rows, &st)
+			if err != nil {
+				return srcutil.DetailStep{}, fmt.Errorf("oraclehcm %q: %w", b.Token, err)
+			}
+			inDetail = true
+			return step, nil
+		},
+	})
+	if inDetail {
+		st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	}
-	st.Listed, st.Requests, st.Deleted = len(w.rows), w.requests, w.deleted
-	out, err = s.details(ctx, b, t, w.rows, &st)
 	if err != nil {
-		return nil, fmt.Errorf("oraclehcm %q: %w", b.Token, err)
+		if inDetail {
+			return nil, fmt.Errorf("oraclehcm %q: %w", b.Token, err)
+		}
+		return nil, err
 	}
 	// Set only for a board that lists: a failed one is not reconciled, so
 	// its unlisted rows age nothing.
 	st.Short = w.short
-	return out, nil
+	return srcutil.Postings(res.Slots), nil
 }
 
 // listURL is the request for one page of a term's listing; an empty term lists
@@ -385,13 +403,14 @@ func boardCompany(b sources.Board, tenant string) string {
 	return tenant
 }
 
-// details turns listed rows into postings. Without Options every row is
-// fetched, and a board needing more than MaxDetails fails. With Options, the
-// rows are planned by srcutil.PlanDetails: a row whose posting is stored is
-// reused except on its turn to be re-read; new rows are fetched first, then the
+// detailStep plans the bounded detail step for listed rows and builds the
+// DetailStep run by srcutil.RunTwoStage. Without Options every row is fetched,
+// and a board needing more than MaxDetails fails. With Options, the rows are
+// planned by srcutil.PlanDetails: a row whose posting is stored is reused
+// except on its turn to be re-read; new rows are fetched first, then the
 // re-reads, up to MaxDetails, and the new rows past it are deferred. Results
 // keep listing order.
-func (s *source) details(ctx context.Context, b sources.Board, t target, rows []row, st *Stats) ([]posting.Posting, error) {
+func (s *source) detailStep(b sources.Board, t target, rows []row, st *Stats) (srcutil.DetailStep, error) {
 	seen := s.now()
 	stored := map[posting.Key]posting.Posting{}
 	if s.opt != nil {
@@ -404,7 +423,7 @@ func (s *source) details(ctx context.Context, b sources.Board, t target, rows []
 	for i, r := range rows {
 		key, err := posting.OracleHCMKey(t.tenant, t.site, r.ID.String())
 		if err != nil {
-			return nil, err
+			return srcutil.DetailStep{}, err
 		}
 		keys[i] = key
 		_, ok := stored[key]
@@ -414,11 +433,11 @@ func (s *source) details(ctx context.Context, b sources.Board, t target, rows []
 	if s.opt == nil && pl.Deferred > 0 {
 		// Without stored postings a deferred row cannot be told from a stored
 		// one, and leaving out a stored one would age it as absent.
-		return nil, fmt.Errorf("%w: the board lists %d postings and each costs a detail request, over the %d limit; set the board's search to narrow it",
+		return srcutil.DetailStep{}, fmt.Errorf("%w: the board lists %d postings and each costs a detail request, over the %d limit; set the board's search to narrow it",
 			srcutil.ErrTooManyPostings, pl.New+pl.Deferred, MaxDetails)
 	}
 	st.Deferred = pl.Deferred
-	res, err := srcutil.DetailStep{
+	return srcutil.DetailStep{
 		Board: b, Rows: len(rows), Plan: pl, CanDefer: s.opt != nil, Concurrency: 4,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
 			p, err := s.detail(ctx, b, t, rows[i], seen)
@@ -440,12 +459,7 @@ func (s *source) details(ctx context.Context, b sources.Board, t target, rows []
 			return fmt.Errorf("%d of %d posting details are gone; the detail endpoint is not answering", gone, fetch)
 		},
 		FetchErr: func(i int, err error) error { return fmt.Errorf("posting %s: %w", rows[i].ID, err) },
-	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
-	if err != nil {
-		return nil, err
-	}
-	return srcutil.Postings(res.Slots), nil
+	}, nil
 }
 
 // detail reads one requisition's text and builds its posting.

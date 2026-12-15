@@ -72,6 +72,7 @@ type Rows struct {
 	count   *listingCounter // the listing's counter (CountBadRows), or nil
 	b       sources.Board
 	total   int
+	expect  int // lower bound on expected total for mid-walk Bad checks; Done still enforces total
 	prior   int // rows an earlier stage of this listing skipped; counted against the bound, not reported
 	skipped int
 	held    int
@@ -159,6 +160,20 @@ func (r *Rows) Add(n int) {
 	}
 }
 
+// Total is how many rows have been counted so far via NewRows and Add.
+func (r *Rows) Total() int { return r.total }
+
+// Expect records that the listing expects at least n total rows (for example a
+// paged search whose first page reports a total larger than one page). Mid-walk
+// Bad calls bound against max(total, expect) so early bad rows on page 1 do not
+// abort before later pages land, while Done and CountBadRows still use only the
+// actual rows counted by NewRows and Add.
+func (r *Rows) Expect(n int) {
+	if n > r.expect {
+		r.expect = n
+	}
+}
+
 // Skipped is how many rows Bad has skipped so far. An adapter whose board
 // counts its own rows adds it to the postings it kept, so a skipped row still
 // counts as a row the board sent.
@@ -180,7 +195,7 @@ func (r *Rows) Bad(err error) error {
 	if r.first == "" || r.skipped == 1 {
 		r.first = err.Error() // a bad row's error outranks a hold's constant reason
 	}
-	if r.skipped+r.prior > MaxGone(r.total) {
+	if r.skipped+r.prior > MaxGone(max(r.total, r.expect)) {
 		return r.over(err)
 	}
 	return nil

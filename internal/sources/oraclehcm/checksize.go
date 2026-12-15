@@ -21,7 +21,7 @@ func CheckSize(ctx context.Context, d egress.Doer, b sources.Board) error {
 	if err != nil {
 		return err
 	}
-	w := newWalker(&source{d: d}, t)
+	w := newWalker(&source{d: d}, t, nil)
 	for _, term := range t.terms {
 		first, err := w.firstPage(ctx, term)
 		if err != nil {
