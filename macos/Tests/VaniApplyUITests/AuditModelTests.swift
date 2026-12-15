@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import VaniApply
 import VaniApplyKit
@@ -246,5 +247,27 @@ final class AuditModelTests: XCTestCase {
         let m = model(f)
         await m.answer(.yes)
         XCTAssertTrue(f.calls.isEmpty, "\(f.calls)")
+    }
+
+    func testShortcutModeDefaultsToCommandAndSupportsSingleKeyOptIn() {
+        XCTAssertEqual(AuditView.singleKeyShortcutsKey, "audit.singleKeyShortcuts")
+        XCTAssertEqual(AuditView.shortcutModifiers(singleKey: false), .command)
+        XCTAssertEqual(AuditView.shortcutModifiers(singleKey: true), [])
+
+        for verdict in AuditVerdict.allCases {
+            let key = String(verdict.shortcut).uppercased()
+            XCTAssertEqual(AuditView.verdictShortcutLabel(for: verdict, singleKey: false), "\(verdict.title)  ⌘\(key)")
+            XCTAssertEqual(AuditView.verdictShortcutHint(for: verdict, singleKey: false), "Keyboard shortcut Command+\(key)")
+            XCTAssertEqual(AuditView.verdictShortcutLabel(for: verdict, singleKey: true), "\(verdict.title)  \(key)")
+            XCTAssertEqual(AuditView.verdictShortcutHint(for: verdict, singleKey: true), "Keyboard shortcut \(key)")
+        }
+
+        for reason in AuditReason.allCases {
+            let key = String(reason.shortcut)
+            XCTAssertEqual(AuditView.reasonShortcutLabel(for: reason, singleKey: false), "\(reason.title)  ⌘\(key)")
+            XCTAssertEqual(AuditView.reasonShortcutHint(for: reason, singleKey: false), "Keyboard shortcut Command+\(key)")
+            XCTAssertEqual(AuditView.reasonShortcutLabel(for: reason, singleKey: true), "\(reason.title)  \(key)")
+            XCTAssertEqual(AuditView.reasonShortcutHint(for: reason, singleKey: true), "Keyboard shortcut \(key)")
+        }
     }
 }

@@ -519,21 +519,43 @@ private struct BulletGroups: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(groups.enumerated()), id: \.offset) { index, range in
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(rows[range].enumerated()), id: \.element.id) { offset, row in
-                        BulletRowView(editor: editor, place: place, row: row, attached: offset > 0)
+                let canUp = index > 0
+                let canDown = index < groups.count - 1
+                HStack(alignment: .top, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(rows[range].enumerated()), id: \.element.id) { offset, row in
+                            BulletRowView(editor: editor, place: place, row: row, attached: offset > 0)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 4) {
+                        ReorderControlPair(
+                            itemName: "bullet group \(index + 1)",
+                            canMoveUp: canUp,
+                            canMoveDown: canDown,
+                            isEnabled: editor.canEdit,
+                            moveUpHelp: canUp ? "Move this bullet group up." : "This bullet group is already first.",
+                            moveDownHelp: canDown ? "Move this bullet group down." : "This bullet group is already last.",
+                            onMoveUp: { editor.moveGroup(in: place, from: index, toOffset: index - 1) },
+                            onMoveDown: { editor.moveGroup(in: place, from: index, toOffset: index + 2) }
+                        )
                     }
                 }
                 .padding(.vertical, 2)
+                .accessibilityElement(children: .contain)
                 .draggable(DragTag.encode(place: place, index: index))
                 .dropDestination(for: String.self) { items, _ in
-                    guard let from = items.compactMap({ DragTag.decode($0, place: place) }).first, from != index else { return false }
+                    guard editor.canEdit,
+                          let from = items.compactMap({ DragTag.decode($0, place: place) }).first,
+                          from != index else { return false }
                     editor.moveGroup(in: place, from: from, toOffset: from < index ? index + 1 : index)
                     return true
                 }
                 .contextMenu {
-                    Button("Move up") { editor.moveGroup(in: place, from: index, toOffset: index - 1) }.disabled(index == 0)
-                    Button("Move down") { editor.moveGroup(in: place, from: index, toOffset: index + 2) }.disabled(index >= groups.count - 1)
+                    Button("Move up") { editor.moveGroup(in: place, from: index, toOffset: index - 1) }
+                        .disabled(!editor.canEdit || index == 0)
+                    Button("Move down") { editor.moveGroup(in: place, from: index, toOffset: index + 2) }
+                        .disabled(!editor.canEdit || index >= groups.count - 1)
                 }
                 .accessibilityAction(named: "Move up") {
                     guard editor.canEdit, index > 0 else { return }
@@ -543,7 +565,7 @@ private struct BulletGroups: View {
                     guard editor.canEdit, index < groups.count - 1 else { return }
                     editor.moveGroup(in: place, from: index, toOffset: index + 2)
                 }
-                .help(range.count > 1 ? "Drag to reorder. The bullets that continue this one move with it." : "Drag to reorder within this entry.")
+                .help(range.count > 1 ? "Drag or use the move buttons to reorder. The bullets that continue this one move with it." : "Drag or use the move buttons to reorder within this entry.")
             }
         }
     }

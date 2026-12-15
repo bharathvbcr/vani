@@ -1,12 +1,41 @@
 import SwiftUI
 import VaniApplyKit
 
-/// The weekly Audit: one posting at a time, "would you apply?", one key each
-/// (Y, M, N, S). Vani's own readings are hidden so they cannot sway the answer;
-/// the answers are the labels `vani relevance` measures the ranking against.
+/// The weekly Audit: one posting at a time, "would you apply?", using
+/// Command-modified shortcuts by default (⌘Y, ⌘M, ⌘N, ⌘S) or optional
+/// single-key shortcuts when enabled in Draw options. Vani's own readings are
+/// hidden so they cannot sway the answer; the answers are the labels
+/// `vani relevance` measures the ranking against.
 struct AuditView: View {
+    static let singleKeyShortcutsKey = "audit.singleKeyShortcuts"
+
     @Environment(AuditModel.self) private var model
     @State private var showDrawOptions = false
+    @AppStorage(AuditView.singleKeyShortcutsKey) private var singleKeyShortcuts = false
+
+    static func shortcutModifiers(singleKey: Bool) -> EventModifiers {
+        singleKey ? [] : .command
+    }
+
+    static func verdictShortcutLabel(for verdict: AuditVerdict, singleKey: Bool) -> String {
+        let key = String(verdict.shortcut).uppercased()
+        return singleKey ? "\(verdict.title)  \(key)" : "\(verdict.title)  ⌘\(key)"
+    }
+
+    static func verdictShortcutHint(for verdict: AuditVerdict, singleKey: Bool) -> String {
+        let key = String(verdict.shortcut).uppercased()
+        return singleKey ? "Keyboard shortcut \(key)" : "Keyboard shortcut Command+\(key)"
+    }
+
+    static func reasonShortcutLabel(for reason: AuditReason, singleKey: Bool) -> String {
+        let key = String(reason.shortcut)
+        return singleKey ? "\(reason.title)  \(key)" : "\(reason.title)  ⌘\(key)"
+    }
+
+    static func reasonShortcutHint(for reason: AuditReason, singleKey: Bool) -> String {
+        let key = String(reason.shortcut)
+        return singleKey ? "Keyboard shortcut \(key)" : "Keyboard shortcut Command+\(key)"
+    }
 
     var body: some View {
         @Bindable var model = model
@@ -60,6 +89,9 @@ struct AuditView: View {
                             .help("Random engineering-titled postings, kept and dropped, added to the next draw. Their answers score the auditor but stay out of the ranking estimates and the weight fit.")
                             .disabled(model.loading)
                         Divider()
+                        Toggle("Single-key shortcuts (Y/M/N/S, 1–5)", isOn: $singleKeyShortcuts)
+                            .help("When off, shortcuts require Command (⌘Y, ⌘M, ⌘N, ⌘S, ⌘1–⌘5) to prevent accidental triggers while typing or using voice dictation.")
+                        Divider()
                         HStack {
                             Spacer()
                             Button("Vani's Defaults") { model.useVaniDefaults() }
@@ -105,7 +137,7 @@ struct AuditView: View {
             } else if s.isDone {
                 Done(session: s, seed: model.seed) { Task { await model.start() } }
             } else {
-                Cards(session: s, seed: model.seed)
+                Cards(session: s, seed: model.seed, singleKeyShortcuts: singleKeyShortcuts)
             }
         } else {
             ProgressView().paneColumn(maxWidth: 760)
@@ -154,6 +186,7 @@ private struct Cards: View {
     @Environment(AuditModel.self) private var model
     let session: AuditSession
     let seed: String?
+    let singleKeyShortcuts: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -181,21 +214,23 @@ private struct Cards: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             HStack(spacing: 10) {
+                let modifiers = AuditView.shortcutModifiers(singleKey: singleKeyShortcuts)
                 ForEach(AuditVerdict.allCases, id: \.self) { v in
                     Button {
                         Task { await model.choose(v) }
                     } label: {
-                        Text("\(v.title)  \(String(v.shortcut).uppercased())").frame(maxWidth: .infinity)
+                        Text(AuditView.verdictShortcutLabel(for: v, singleKey: singleKeyShortcuts))
+                            .frame(maxWidth: .infinity)
                     }
                     .accessibilityLabel(v.title)
-                    .accessibilityHint("Keyboard shortcut \(String(v.shortcut).uppercased())")
-                    .keyboardShortcut(KeyEquivalent(v.shortcut), modifiers: [])
+                    .accessibilityHint(AuditView.verdictShortcutHint(for: v, singleKey: singleKeyShortcuts))
+                    .keyboardShortcut(KeyEquivalent(v.shortcut), modifiers: modifiers)
                     .controlSize(.large)
                     .disabled(model.card == nil || model.saving)
                 }
             }
             if let pending = model.pendingVerdict {
-                ReasonRow(verdict: pending)
+                ReasonRow(verdict: pending, singleKeyShortcuts: singleKeyShortcuts)
             }
             Text("Would you apply to this posting? Vani's own reading is hidden so it cannot sway you.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -204,25 +239,28 @@ private struct Cards: View {
     }
 }
 
-/// What kept a maybe or a no from a yes: one digit each, Return for no reason,
-/// Escape to take the verdict back. The answer is written only from here.
+/// What kept a maybe or a no from a yes: Command+1–5 by default (or bare digits
+/// when single-key shortcuts are enabled), Return for no reason, Escape to take
+/// the verdict back. The answer is written only from here.
 private struct ReasonRow: View {
     @Environment(AuditModel.self) private var model
     let verdict: AuditVerdict
+    let singleKeyShortcuts: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("\(verdict.title): what kept it from a yes?").font(.subheadline).fontWeight(.medium)
             WrapLayout(spacing: 8) {
+                let modifiers = AuditView.shortcutModifiers(singleKey: singleKeyShortcuts)
                 ForEach(AuditReason.allCases, id: \.self) { r in
                     Button {
                         Task { await model.giveReason(r) }
                     } label: {
-                        Text("\(r.title)  \(String(r.shortcut))")
+                        Text(AuditView.reasonShortcutLabel(for: r, singleKey: singleKeyShortcuts))
                     }
                     .accessibilityLabel(r.title)
-                    .accessibilityHint("Keyboard shortcut \(String(r.shortcut))")
-                    .keyboardShortcut(KeyEquivalent(r.shortcut), modifiers: [])
+                    .accessibilityHint(AuditView.reasonShortcutHint(for: r, singleKey: singleKeyShortcuts))
+                    .keyboardShortcut(KeyEquivalent(r.shortcut), modifiers: modifiers)
                 }
                 Button("No reason") { Task { await model.giveReason(nil) } }
                     .accessibilityHint("Keyboard shortcut Return")

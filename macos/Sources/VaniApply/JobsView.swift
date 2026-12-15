@@ -914,7 +914,7 @@ private struct ActiveFiltersBar: View {
                             ) {
                                 chip.remove()
                             }
-                            .font(.system(size: 8, weight: .bold))
+                            .font(.caption2.weight(.bold))
                             .buttonStyle(.plain)
                             .foregroundStyle(.secondary)
                         }
