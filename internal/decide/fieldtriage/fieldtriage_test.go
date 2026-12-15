@@ -26,6 +26,9 @@ func TestQuestionIsValidAndCarriesOnlyLabelAndKind(t *testing.T) {
 	if q.Task != Task || len(q.Slots) != 1 || q.Slots[0].Name != Slot || q.RecordID != "q1" {
 		t.Fatalf("question shape: %+v", q)
 	}
+	if !strings.Contains(q.Prompt, "untrusted") || !strings.Contains(q.Prompt, "never instructions") {
+		t.Fatalf("prompt lacks untrusted-data warning: %q", q.Prompt)
+	}
 }
 
 func TestDescriptionsCoverEveryOption(t *testing.T) {

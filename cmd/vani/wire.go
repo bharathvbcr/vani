@@ -396,7 +396,7 @@ func localBackendNamed(l *config.Local, endpoint, name string) (decide.Backend, 
 		Model:        l.Model,
 		Timeout:      timeout,
 		MaxAttempts:  1, // a local server that failed once will fail again this second
-		State:        func(q decide.Question) any { return string(q.Context) },
+		State:        func(q decide.Question) any { return decide.FrameUntrusted(string(q.Context)) },
 		Descriptions: jobcategory.UnifiedDescriptions(),
 		Instructions: instr,
 	}, d)

@@ -100,8 +100,16 @@ type Config struct {
 	// 50% jitter; default 500ms, within [MinBackoff, MaxBackoff].
 	Backoff time.Duration
 	// State builds the request's "state" object from a question; it must
-	// return a JSON-encodable value. Default {"text": string(q.Context)}.
+	// return a JSON-encodable value. When nil and RawContext is false, default
+	// framing neutralises forged markers and wraps string(q.Context) in
+	// decide.BeginMarker and decide.EndMarker (inside {"text": ...} on
+	// WireSystemOne, or as a plain string on WireGemini).
 	State func(q decide.Question) any
+	// RawContext disables default untrusted-content framing on q.Context and
+	// the untrusted-data boundary instruction on each slot's instructions.
+	// Leave false unless a caller pins legacy unframed wire bytes (such as
+	// n8n-email-engine's golden fixtures). Ignored when State is set.
+	RawContext bool
 	// Descriptions maps slot -> option -> description. Jev judges by
 	// description; an option without one is described by its own label.
 	Descriptions map[string]map[string]string
@@ -189,6 +197,7 @@ type Backend struct {
 	spendKey      string
 	inputPerMTok  float64
 	wire          Wire
+	framed        bool
 	doer          Doer
 
 	disabled     atomic.Bool
@@ -265,11 +274,19 @@ func (cfg Config) resolve() (Config, error) {
 	switch cfg.Wire {
 	case WireSystemOne:
 		if cfg.State == nil {
-			cfg.State = textState
+			if cfg.RawContext {
+				cfg.State = textState
+			} else {
+				cfg.State = framedTextState
+			}
 		}
 	case WireGemini:
 		if cfg.State == nil {
-			cfg.State = func(q decide.Question) any { return string(q.Context) }
+			if cfg.RawContext {
+				cfg.State = rawStringState
+			} else {
+				cfg.State = framedStringState
+			}
 		}
 	default:
 		return Config{}, fmt.Errorf("jev: wire %q is not %q or %q", cfg.Wire, WireSystemOne, WireGemini)
@@ -349,12 +366,26 @@ func isLoopbackHost(host string) bool {
 
 func textState(q decide.Question) any { return map[string]string{"text": string(q.Context)} }
 
+func framedTextState(q decide.Question) any {
+	return map[string]string{"text": decide.FrameUntrusted(string(q.Context))}
+}
+
+func rawStringState(q decide.Question) any { return string(q.Context) }
+
+func framedStringState(q decide.Question) any {
+	if strings.TrimSpace(string(q.Context)) == "" {
+		return ""
+	}
+	return decide.FrameUntrusted(string(q.Context))
+}
+
 // New validates cfg (see Config) and returns a backend. A missing key is an
 // error wrapping ErrNoKey that names the variable, never its value.
 func New(cfg Config, d Doer) (*Backend, error) {
 	if d == nil {
 		return nil, errors.New("jev: a Doer is required")
 	}
+	framed := !cfg.RawContext && cfg.State == nil
 	cfg, err := cfg.resolve()
 	if err != nil {
 		return nil, err
@@ -362,7 +393,7 @@ func New(cfg Config, d Doer) (*Backend, error) {
 	return &Backend{
 		name: cfg.Name, endpoint: cfg.Endpoint, model: cfg.Model, key: cfg.Key, timeout: cfg.Timeout,
 		maxAttempts: cfg.MaxAttempts, maxRetryAfter: cfg.MaxRetryAfter, backoffBase: cfg.Backoff,
-		state: cfg.State, descs: cfg.Descriptions, instr: cfg.Instructions, spend: cfg.Spend, spendKey: cfg.SpendKey, inputPerMTok: cfg.InputUSDPerMTok, wire: cfg.Wire, doer: d,
+		state: cfg.State, descs: cfg.Descriptions, instr: cfg.Instructions, spend: cfg.Spend, spendKey: cfg.SpendKey, inputPerMTok: cfg.InputUSDPerMTok, wire: cfg.Wire, framed: framed, doer: d,
 		sleep: sleepCtx,
 		jitter: func(n time.Duration) time.Duration {
 			if n <= 0 {
@@ -462,6 +493,9 @@ func (b *Backend) body(q decide.Question) ([]byte, error) {
 		instructions := q.Prompt
 		if t := b.instr[s.Name]; t != "" {
 			instructions = t
+		}
+		if b.framed {
+			instructions += "\n\n" + decide.UntrustedInstruction
 		}
 		rb.Questions[s.Name] = criteriaQuestion{Type: "choice", Instructions: instructions, Criteria: crit}
 	}
