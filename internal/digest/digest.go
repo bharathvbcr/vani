@@ -914,6 +914,8 @@ func writeRole(b *strings.Builder, r ledger.Record, sc *scorer) {
 	}
 	if sc.c.IsUnsure(r) {
 		fmt.Fprintf(b, "- Why unsure: %s\n", WhyUnsure(r.Annotations))
+	} else if strings.TrimSpace(r.Annotations[ledger.AnnTriagePrefix+"skipped"]) != "" {
+		fmt.Fprintf(b, "- Triage: %s\n", WhyUnsure(r.Annotations))
 	}
 	if v := strings.TrimSpace(r.Annotations[ledger.AnnTriagePartialOutage]); v != "" {
 		slots := strings.ReplaceAll(v, ",", ", ")
@@ -938,9 +940,15 @@ func payLine(p posting.Posting) string {
 	return Escape(strings.Join(parts, "; "), maxFieldRunes)
 }
 
-// WhyUnsure names the triage slots that could not decide, from a record's
-// annotations.
+// WhyUnsure names the triage slots that could not decide (or why triage was
+// skipped), from a record's annotations.
 func WhyUnsure(ann map[string]string) string {
+	if skipped := strings.TrimSpace(ann[ledger.AnnTriagePrefix+"skipped"]); skipped != "" {
+		if skipped == "empty_description" {
+			return "triage skipped: description empty or too short"
+		}
+		return "triage skipped: " + Escape(skipped, 80)
+	}
 	var parts []string
 	var slots []string
 	for k := range ann {
@@ -952,7 +960,11 @@ func WhyUnsure(ann map[string]string) string {
 	}
 	slices.Sort(slots)
 	for _, s := range slots {
-		parts = append(parts, Escape(s, 40)+" read as "+Escape(ann["triage."+s+".reading"], 80))
+		reading := strings.TrimSpace(ann["triage."+s+".reading"])
+		if reading == "" || reading == "answered" {
+			continue
+		}
+		parts = append(parts, Escape(s, 40)+" read as "+Escape(reading, 80))
 	}
 	if len(parts) == 0 {
 		return "no triage reading recorded"

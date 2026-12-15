@@ -258,8 +258,13 @@ func IsPartialOutage(r ledger.Record) bool {
 // The pipeline keeps scoring unsure postings, so after scoring their status is
 // Scored or Explained and the flag lives on as the "triage.unsure" annotation.
 // An outage-only partial triage (status Unsure with triage.partial_outage and
-// no triage.unsure) is not semantically unsure.
+// no triage.unsure) is not semantically unsure, nor is a fail-open skip for an
+// empty or too-short description (triage.skipped == "empty_description",
+// including historical records that also carry legacy triage.unsure).
 func IsUnsure(r ledger.Record) bool {
+	if strings.TrimSpace(r.Annotations[ledger.AnnTriagePrefix+"skipped"]) == "empty_description" {
+		return false
+	}
 	if strings.TrimSpace(r.Annotations[ledger.AnnTriageUnsure]) != "" {
 		return true
 	}

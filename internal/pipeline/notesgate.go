@@ -220,6 +220,9 @@ func (g *NotesGate) relevance(r ledger.Record) (float64, bool) {
 func (g *NotesGate) check(ctx context.Context, r ledger.Record) (notesVerdict, string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if r.Annotations[AnnTriageSkipped] == CauseEmptyDescription {
+		return notesBelow, CauseEmptyDescription, nil
+	}
 	rel, known := g.relevance(r)
 	switch {
 	case !known:
@@ -251,9 +254,13 @@ func (g *NotesGate) check(ctx context.Context, r ledger.Record) (notesVerdict, s
 
 // gateNotes runs the gate for a scored record. handled is true when the
 // posting needs no notes call this time: it was explained without a note
-// (below the floor) or its note was deferred.
+// (below the floor or skipped for an empty description) or its note was deferred.
 func (r *Runner) gateNotes(ctx context.Context, rec ledger.Record) (handled bool, err error) {
 	if r.Notes == nil {
+		if rec.Annotations[AnnTriageSkipped] == CauseEmptyDescription {
+			return true, r.emit(ctx, rec.Key, posting.Explained, "notes skipped: "+CauseEmptyDescription,
+				map[string]string{AnnNotesSkipped: CauseEmptyDescription, AnnNotesDeferred: ""})
+		}
 		return false, nil
 	}
 	v, reason, err := r.Notes.check(ctx, rec)
