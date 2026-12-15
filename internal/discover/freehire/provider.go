@@ -60,6 +60,10 @@ func (p Provider) Search(ctx context.Context, q discover.Query) (discover.Provid
 			Count:    u.Count,
 		})
 	}
+	postings := make([]discover.Posting, 0, len(res.Jobs))
+	for _, j := range res.Jobs {
+		postings = append(postings, j.toPosting())
+	}
 	return discover.ProviderResult{
 		Meta: discover.ProviderMeta{
 			Name:        ProviderName,
@@ -75,5 +79,6 @@ func (p Provider) Search(ctx context.Context, q discover.Query) (discover.Provid
 		},
 		Boards:     boards,
 		Unreadable: unreadable,
+		Postings:   postings,
 	}, nil
 }

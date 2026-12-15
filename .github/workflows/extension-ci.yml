@@ -15,6 +15,7 @@ on:
       - "NOTICE"
       - "PRIVACY.md"
       - "scripts/sync-privacy-manifest.mjs"
+      - "scripts/sync-aggregator-hosts.mjs"
       - "cmd/vani/autofillcmd.go"
       - "internal/config/autofill.go"
       - "internal/posting/posting.go"
@@ -33,6 +34,7 @@ on:
       - "NOTICE"
       - "PRIVACY.md"
       - "scripts/sync-privacy-manifest.mjs"
+      - "scripts/sync-aggregator-hosts.mjs"
       - "cmd/vani/autofillcmd.go"
       - "internal/config/autofill.go"
       - "internal/posting/posting.go"
@@ -83,6 +85,9 @@ jobs:
           fi
           "$CHROME_BIN" --version
           echo "path=$CHROME_BIN" >> "$GITHUB_OUTPUT"
+
+      - name: Check aggregator host tables are in sync
+        run: node scripts/sync-aggregator-hosts.mjs --check
 
       - name: Extension typecheck
         run: sh extension/scripts/typecheck.sh

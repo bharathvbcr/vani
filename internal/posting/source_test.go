@@ -53,7 +53,16 @@ func TestSourceOf(t *testing.T) {
 		"pg:www-simplyhired-com-scrape:abc":  "SimplyHired",
 		"pg:naukri-com-scrape:abc":           "Naukri",
 		"pg:www-naukri-com-scrape:abc":       "Naukri",
+		"pg:himalayas-app-scrape:abc":        "Himalayas",
+		"pg:www-himalayas-app-scrape:abc":    "Himalayas",
+		"pg:remoteok-com-scrape:abc":         "Remote OK",
+		"pg:www-remoteok-com-scrape:abc":     "Remote OK",
+		"pg:adzuna-com-scrape:abc":           "Adzuna",
+		"pg:www-adzuna-com-mx-scrape:abc":    "Adzuna",
 		// Non-aggregator scrapes and employer boards stay empty.
+		"pg:nothimalayas-app-scrape:abc": "",
+		"pg:notremoteok-com-scrape:abc":  "",
+		"pg:adzuna-mx-scrape:abc":        "",
 		"pg:notindeed-com-scrape:abc":    "",
 		"pg:notnaukri-com-scrape:abc":    "",
 		"pg:naukrigulf-com-scrape:abc":   "",
@@ -196,6 +205,15 @@ func TestSourceOfPostingUsesSourceHost(t *testing.T) {
 	if got := SourceOfPosting("pg:www-indeed-co-uk-scrape:1", "www.indeed.co.uk"); got.Name != "Indeed" {
 		t.Errorf("SourceOfPosting(www.indeed.co.uk) = %+v, want Indeed", got)
 	}
+	if got := SourceOfPosting("pg:himalayas-app-scrape:1", "himalayas.app"); got.Name != "Himalayas" {
+		t.Errorf("SourceOfPosting(himalayas.app) = %+v, want Himalayas", got)
+	}
+	if got := SourceOfPosting("pg:remoteok-com-scrape:1", "www.remoteok.com"); got.Name != "Remote OK" {
+		t.Errorf("SourceOfPosting(www.remoteok.com) = %+v, want Remote OK", got)
+	}
+	if got := SourceOfPosting("pg:www-adzuna-com-mx-scrape:1", "www.adzuna.com.mx"); got.Name != "Adzuna" {
+		t.Errorf("SourceOfPosting(www.adzuna.com.mx) = %+v, want Adzuna", got)
+	}
 	// Spoofed aggregator suffix in SourceHost is rejected.
 	if got := SourceOfPosting("pg:indeed-co-uk-evil-test-scrape:1", "indeed.co.uk.evil.test"); got.Name != "" {
 		t.Errorf("SourceOfPosting(indeed.co.uk.evil.test) = %+v, want empty", got)
@@ -222,5 +240,30 @@ func TestSourceNotesAreDistinctAndOrdered(t *testing.T) {
 	}
 	if SourceNotes(nil) != nil || SourceNotes([]Key{"gh:a:1"}) != nil {
 		t.Fatal("notes for no job-board rows")
+	}
+}
+
+func TestAggregatorGuidanceOfHost(t *testing.T) {
+	for host, want := range map[string]string{
+		"himalayas.app":        "vani watchlist add --ats hm --token himalayas",
+		"www.himalayas.app":    "vani watchlist add --ats hm --token himalayas",
+		"remoteok.com":         "vani watchlist add --ats ro --token remoteok",
+		"www.remoteok.com":     "vani watchlist add --ats ro --token remoteok",
+		"www.adzuna.com":       "vani watchlist add --ats ad --token us",
+		"www.adzuna.com.mx":    "vani watchlist add --ats ad --token mx",
+		"www.adzuna.co.uk":     "vani watchlist add --ats ad --token gb",
+		"www.dice.co.uk":       "vani watchlist add --ats dc --token dice",
+		"www.ziprecruiter.com": "vani watchlist add --ats zr --token ziprecruiter",
+		"www.indeed.co.uk":     "skills/indeed-to-vani",
+	} {
+		got := AggregatorGuidanceOfHost(host)
+		if !strings.HasPrefix(got, host) || !strings.Contains(got, want) {
+			t.Errorf("AggregatorGuidanceOfHost(%q) = %q, want prefix %q and substring %q", host, got, host, want)
+		}
+	}
+	for _, host := range []string{"", "www.linkedin.com", "www.glassdoor.com", "adzuna.mx", "nothimalayas.app", "careers.acme.com"} {
+		if got := AggregatorGuidanceOfHost(host); got != "" {
+			t.Errorf("AggregatorGuidanceOfHost(%q) = %q, want empty", host, got)
+		}
 	}
 }

@@ -2,10 +2,13 @@ package site
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"slices"
@@ -1481,4 +1484,223 @@ func (f *funcDoer) Do(ctx context.Context, req *http.Request) (*http.Response, e
 	f.urls = append(f.urls, req.URL.String())
 	f.mu.Unlock()
 	return f.fn(ctx, req)
+}
+
+type tlsClientDoer struct {
+	client *http.Client
+}
+
+func (c *tlsClientDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	return c.client.Do(req.WithContext(ctx))
+}
+
+func newSiteTLSTestDoer(t *testing.T, srv *httptest.Server, noRedirects bool) egress.Doer {
+	t.Helper()
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+	}
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{}
+	}
+	tr.TLSClientConfig.ServerName = "127.0.0.1"
+	t.Cleanup(tr.CloseIdleConnections)
+
+	hc := &http.Client{Transport: tr}
+	if noRedirects {
+		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	return &tlsClientDoer{client: hc}
+}
+
+func TestDiscoverSameHostRedirectsAndLargeSitemap(t *testing.T) {
+	t.Parallel()
+
+	// Build a ~3 MiB valid XML sitemap (> 2 MiB, < 8 MiB).
+	padding := strings.Repeat("x", 3<<20)
+	largeSitemap := fmt.Sprintf(
+		`<?xml version="1.0" encoding="UTF-8"?><urlset><!-- %s --><url><loc>https://jobs.ashbyhq.com/acme-large/123</loc></url></urlset>`,
+		padding,
+	)
+
+	for _, noRedirects := range []bool{true, false} {
+		mode := "follow"
+		if noRedirects {
+			mode = "no-redirects"
+		}
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/robots.txt":
+					w.Header().Set("Location", "/static/robots.txt")
+					w.WriteHeader(http.StatusMovedPermanently)
+				case "/static/robots.txt":
+					w.WriteHeader(http.StatusOK)
+					_, _ = io.WriteString(w, "User-agent: *\nAllow: /\n")
+				case "/sitemap.xml":
+					w.Header().Set("Location", "https://ACME.EXAMPLE:443/sitemaps/jobs.xml")
+					w.WriteHeader(http.StatusFound)
+				case "/sitemaps/jobs.xml":
+					w.Header().Set("Content-Type", "application/xml")
+					w.WriteHeader(http.StatusOK)
+					_, _ = io.WriteString(w, largeSitemap)
+				case "/":
+					w.Header().Set("Location", "/home")
+					w.WriteHeader(http.StatusTemporaryRedirect)
+				case "/home":
+					w.Header().Set("Content-Type", "text/html; charset=utf-8")
+					w.WriteHeader(http.StatusOK)
+					_, _ = io.WriteString(w, `<html><head><title>Acme</title></head><body><a href="/careers">Careers</a></body></html>`)
+				case "/careers":
+					w.Header().Set("Location", "/careers/")
+					w.WriteHeader(http.StatusPermanentRedirect)
+				case "/careers/":
+					w.Header().Set("Content-Type", "text/html; charset=utf-8")
+					w.WriteHeader(http.StatusOK)
+					_, _ = io.WriteString(w, `<html><body><a href="https://boards.greenhouse.io/acme-careers">Jobs</a></body></html>`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			d := newSiteTLSTestDoer(t, srv, noRedirects)
+			res, err := Discover(context.Background(), d, "acme.example", Options{})
+			if err != nil {
+				t.Fatalf("Discover(%s): %v", mode, err)
+			}
+			if !res.RobotsFetched {
+				t.Errorf("RobotsFetched = false, want true")
+			}
+			if res.SitemapsRead != 1 {
+				t.Errorf("SitemapsRead = %d, want 1", res.SitemapsRead)
+			}
+			if res.PagesRead != 2 {
+				t.Errorf("PagesRead = %d, want 2", res.PagesRead)
+			}
+			foundAshby, foundGH := false, false
+			for _, c := range res.Candidates {
+				if c.Board.ATS == posting.Ashby && c.Board.Token == "acme-large" {
+					foundAshby = true
+				}
+				if c.Board.ATS == posting.Greenhouse && c.Board.Token == "acme-careers" {
+					foundGH = true
+				}
+			}
+			if !foundAshby || !foundGH {
+				t.Fatalf("candidates = %+v, want both ab/acme-large and gh/acme-careers", res.Candidates)
+			}
+		})
+	}
+}
+
+func TestFetchSameHostRedirectGuardrails(t *testing.T) {
+	t.Parallel()
+
+	t.Run("off-host 3xx redirect refused before second request", func(t *testing.T) {
+		t.Parallel()
+		for _, loc := range []string{"https://evil.example/careers", "//evil.example/careers"} {
+			d := srctest.New(map[string]srctest.Reply{
+				"https://acme.example/careers": {
+					Status: http.StatusFound,
+					Header: http.Header{"Location": {loc}},
+				},
+			})
+			_, err := fetchSameHost(context.Background(), d, nil, "https://acme.example/careers", "acme.example", "", time.Second, MaxHTMLBytes)
+			if err == nil || !strings.Contains(err.Error(), "redirected off acme.example") {
+				t.Fatalf("Location %q: err = %v, want off-host redirect error", loc, err)
+			}
+			if got := d.URLs(); len(got) != 1 {
+				t.Fatalf("Location %q: issued %d requests (%v), want 1", loc, len(got), got)
+			}
+		}
+	})
+
+	t.Run("unsafe redirect targets refused before second request", func(t *testing.T) {
+		t.Parallel()
+		for name, loc := range map[string]string{
+			"http scheme":  "http://acme.example/careers",
+			"userinfo":     "https://user:pass@acme.example/careers",
+			"non-443 port": "https://acme.example:8443/careers",
+			"control char": "https://acme.example/careers\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				d := srctest.New(map[string]srctest.Reply{
+					"https://acme.example/careers": {
+						Status: http.StatusMovedPermanently,
+						Header: http.Header{"Location": {loc}},
+					},
+				})
+				if _, err := fetchSameHost(context.Background(), d, nil, "https://acme.example/careers", "acme.example", "", time.Second, MaxHTMLBytes); err == nil {
+					t.Fatalf("Location %q succeeded, want error", loc)
+				}
+				if got := len(d.URLs()); got != 1 {
+					t.Fatalf("Location %q: requests = %d, want 1", loc, got)
+				}
+			})
+		}
+	})
+
+	t.Run("hop limit 5 succeeds and 6 fails with ErrTooManyRedirects", func(t *testing.T) {
+		t.Parallel()
+		makeChain := func(hops int) *srctest.Doer {
+			replies := map[string]srctest.Reply{
+				"https://acme.example/start": {
+					Status: http.StatusFound,
+					Header: http.Header{"Location": {"/hop/1"}},
+				},
+			}
+			for i := 1; i <= hops; i++ {
+				u := fmt.Sprintf("https://acme.example/hop/%d", i)
+				if i == hops {
+					replies[u] = htmlReply("<html>ok</html>")
+				} else {
+					replies[u] = srctest.Reply{
+						Status: http.StatusFound,
+						Header: http.Header{"Location": {fmt.Sprintf("/hop/%d", i+1)}},
+					}
+				}
+			}
+			return srctest.New(replies)
+		}
+
+		resp, err := fetchSameHost(context.Background(), makeChain(5), nil, "https://acme.example/start", "acme.example", "", time.Second, MaxHTMLBytes)
+		if err != nil || resp.status != http.StatusOK {
+			t.Fatalf("5-hop chain: resp=%d err=%v", resp.status, err)
+		}
+
+		_, err = fetchSameHost(context.Background(), makeChain(6), nil, "https://acme.example/start", "acme.example", "", time.Second, MaxHTMLBytes)
+		if !errors.Is(err, egress.ErrTooManyRedirects) {
+			t.Fatalf("6-hop chain: err = %v, want egress.ErrTooManyRedirects", err)
+		}
+	})
+
+	t.Run("missing Location header fails closed", func(t *testing.T) {
+		t.Parallel()
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.example/careers": {Status: http.StatusMovedPermanently},
+		})
+		_, err := fetchSameHost(context.Background(), d, nil, "https://acme.example/careers", "acme.example", "", time.Second, MaxHTMLBytes)
+		if err == nil || !strings.Contains(err.Error(), "Location") {
+			t.Fatalf("err = %v, want missing Location error", err)
+		}
+	})
+
+	t.Run("real NoRedirects egress.Client enforces allowlist", func(t *testing.T) {
+		t.Parallel()
+		c, err := egress.New(egress.Config{
+			AllowedHosts: []string{"other.example"},
+			MaxBodyBytes: MaxSitemapBytes + 1,
+			NoRedirects:  true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Discover(context.Background(), c, "acme.example", Options{})
+		if !errors.Is(err, egress.ErrNotAllowed) {
+			t.Fatalf("err = %v, want egress.ErrNotAllowed", err)
+		}
+	})
 }

@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,6 +24,8 @@ import (
 	"github.com/bharathvbcr/Vani/internal/inbox"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/resolve"
+	"github.com/bharathvbcr/Vani/internal/sources/site"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -852,5 +857,198 @@ func TestDiscoverSitePersistedHostThrottleCooldown(t *testing.T) {
 	}
 	if len(doer.URLs()) != 0 {
 		t.Errorf("persisted cooldown still made requests: %v", doer.URLs())
+	}
+}
+
+func TestResolveEgressConfigAndClient(t *testing.T) {
+	allowed := []string{"vanity.example"}
+	cfg := resolveEgressConfig(allowed)
+	if !cfg.NoRedirects {
+		t.Fatal("resolveEgressConfig.NoRedirects = false, want true")
+	}
+	if cfg.MaxBodyBytes != site.MaxSitemapBytes+1 {
+		t.Fatalf("resolveEgressConfig.MaxBodyBytes = %d, want %d", cfg.MaxBodyBytes, site.MaxSitemapBytes+1)
+	}
+	if !slices.Equal(cfg.AllowedHosts, allowed) {
+		t.Fatalf("resolveEgressConfig.AllowedHosts = %v, want %v", cfg.AllowedHosts, allowed)
+	}
+	// Verify newResolveDoer builds a real egress.Client enforcing AllowedHosts.
+	d, err := newResolveDoer(allowed)
+	if err != nil {
+		t.Fatalf("newResolveDoer: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodGet, "https://other.example/robots.txt", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Do(context.Background(), req); !errors.Is(err, egress.ErrNotAllowed) {
+		t.Fatalf("real newResolveDoer disallowed host err = %v, want egress.ErrNotAllowed", err)
+	}
+}
+
+type cappedBodyDoer struct {
+	base     egress.Doer
+	maxBytes int64
+}
+
+func (c *cappedBodyDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	resp, err := c.base.Do(ctx, req)
+	if err != nil || resp == nil || resp.Body == nil {
+		return resp, err
+	}
+	resp.Body = &testLimitedReadCloser{rc: resp.Body, remaining: c.maxBytes}
+	return resp, nil
+}
+
+type testLimitedReadCloser struct {
+	rc        io.ReadCloser
+	remaining int64
+	over      bool
+}
+
+func (b *testLimitedReadCloser) Read(p []byte) (int, error) {
+	if b.over {
+		return 0, egress.ErrBodyTooLarge
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if b.remaining <= 0 {
+		var one [1]byte
+		n, err := b.rc.Read(one[:])
+		if n > 0 {
+			b.over = true
+			return 0, egress.ErrBodyTooLarge
+		}
+		return 0, err
+	}
+	if int64(len(p)) > b.remaining {
+		p = p[:b.remaining]
+	}
+	n, err := b.rc.Read(p)
+	b.remaining -= int64(n)
+	return n, err
+}
+
+func (b *testLimitedReadCloser) Close() error { return b.rc.Close() }
+
+func TestDiscoverURLResolveRedirectsLargeSitemapAndHTMLCap(t *testing.T) {
+	setup(t)
+	mustCode(t, 0, "init")
+
+	largeSitemap := fmt.Sprintf(
+		`<?xml version="1.0" encoding="UTF-8"?><urlset><!-- %s --><url><loc>https://jobs.ashbyhq.com/vanity-co/99</loc></url></urlset>`,
+		strings.Repeat("x", 3<<20),
+	)
+	oversizedHTML := []byte("<html><body>" + strings.Repeat("a", int(resolve.MaxBodyBytes)+1024) + "</body></html>")
+
+	oldResolve := newResolveDoer
+	newResolveDoer = func(allowed []string) (egress.Doer, error) {
+		cfg := resolveEgressConfig(allowed)
+		base := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			switch r.URL {
+			case "https://vanity.example/robots.txt":
+				return srctest.Reply{Status: http.StatusMovedPermanently, Header: http.Header{"Location": {"/static/robots.txt"}}}, true
+			case "https://vanity.example/static/robots.txt":
+				return srctest.Reply{Status: http.StatusOK, Body: []byte("User-agent: *\nAllow: /\n")}, true
+			case "https://vanity.example/careers":
+				return srctest.Reply{Status: http.StatusPermanentRedirect, Header: http.Header{"Location": {"/careers/"}}}, true
+			case "https://vanity.example/careers/":
+				return srctest.Reply{
+					Status: http.StatusOK,
+					Header: http.Header{"Content-Type": {"text/html"}},
+					Body:   []byte(`<html><head><title>Vanity Co</title></head><body>See roles</body></html>`),
+				}, true
+			case "https://vanity.example/sitemap.xml":
+				return srctest.Reply{Status: http.StatusFound, Header: http.Header{"Location": {"/sitemaps/jobs.xml"}}}, true
+			case "https://vanity.example/sitemaps/jobs.xml":
+				return srctest.Reply{
+					Status: http.StatusOK,
+					Header: http.Header{"Content-Type": {"application/xml"}},
+					Body:   []byte(largeSitemap),
+				}, true
+			case "https://vanity.example/":
+				return srctest.Reply{Status: http.StatusTemporaryRedirect, Header: http.Header{"Location": {"/home"}}}, true
+			case "https://vanity.example/home":
+				return srctest.Reply{
+					Status: http.StatusOK,
+					Header: http.Header{"Content-Type": {"text/html"}},
+					Body:   []byte(`<html><head><title>Vanity Co</title></head><body>Home</body></html>`),
+				}, true
+			case "https://vanity.example/huge":
+				return srctest.Reply{
+					Status: http.StatusOK,
+					Header: http.Header{"Content-Type": {"text/html"}},
+					Body:   oversizedHTML,
+				}, true
+			default:
+				return srctest.Reply{}, false
+			}
+		})
+		return &cappedBodyDoer{base: base, maxBytes: cfg.MaxBodyBytes}, nil
+	}
+	t.Cleanup(func() { newResolveDoer = oldResolve })
+
+	// 1. Redirected robots + redirected vanity page + fallback 3 MiB sitemap succeeds.
+	out, _ := mustCode(t, 0, "watchlist", "discover", "--url", "https://vanity.example/careers", "--resolve", "--allow-host", "--json")
+	var doc urlDiscoverJSON
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("decode json: %v\n%s", err, out)
+	}
+	if doc.Method != "site" || len(doc.Boards) != 1 || doc.Boards[0].ATS != "ab" || doc.Boards[0].Token != "vanity-co" {
+		t.Fatalf("unexpected resolve result: %+v", doc)
+	}
+
+	// 2. HTML page over 2 MiB is still rejected by resolve.fetchURL despite 8 MiB + 1 client cap.
+	_, stderr := mustCode(t, 1, "watchlist", "discover", "--url", "https://vanity.example/huge", "--resolve")
+	if !strings.Contains(stderr, "exceeds size limit") {
+		t.Fatalf("expected body size limit error, got %q", stderr)
+	}
+}
+
+func TestDiscoverSearchSendsHimalayasBearerTokenAndWarnsOnUnsupportedFilters(t *testing.T) {
+	setup(t)
+	mustCode(t, 0, "init")
+
+	var authHeaders []string
+	hmDoer := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		authHeaders = append(authHeaders, r.Header.Get("Authorization"))
+		return srctest.Reply{Status: 200, Body: []byte(`{
+			"totalCount": 1,
+			"jobs": [
+				{"guid": "g1", "title": "ML Engineer", "companyName": "Amazon", "applicationLink": "https://www.amazon.jobs/en/jobs/101/ml"}
+			]
+		}`)}, true
+	})
+	oldProv, oldSleep := newProviderDoer, discoverSleep
+	newProviderDoer = func(host string, _ int64) (egress.Doer, error) {
+		if host != dhimalayas.Host {
+			t.Fatalf("unexpected host %q", host)
+		}
+		return hmDoer, nil
+	}
+	discoverSleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { newProviderDoer, discoverSleep = oldProv, oldSleep })
+
+	// 1. With VANI_HIMALAYAS_API_KEY set, sends Bearer token and warns on --country.
+	t.Setenv(himalayasAPIKeyEnv, "hml_cli_test_token")
+	out, stderr := mustCode(t, 0, "watchlist", "discover", "--search", "ml engineer", "--providers", "himalayas", "--country", "US", "--allow-host", "--json")
+	if len(authHeaders) != 1 || authHeaders[0] != "Bearer hml_cli_test_token" {
+		t.Fatalf("authHeaders = %v, want [Bearer hml_cli_test_token]", authHeaders)
+	}
+	if !strings.Contains(stderr, "--country") || !strings.Contains(stderr, "himalayas") {
+		t.Errorf("expected unsupported filter warning on stderr, got %q", stderr)
+	}
+	doc := discoverJSONOf(t, out)
+	if az, ok := boardIn(doc, "az", "amazon"); !ok || az.Search != "ml engineer" {
+		t.Errorf("expected amazon board with search, got %+v", doc.Boards)
+	}
+
+	// 2. Without VANI_HIMALAYAS_API_KEY, falls back to keyless (no Authorization header).
+	t.Setenv(himalayasAPIKeyEnv, "")
+	authHeaders = nil
+	mustCode(t, 0, "watchlist", "discover", "--search", "ml engineer", "--providers", "himalayas", "--json")
+	if len(authHeaders) != 1 || authHeaders[0] != "" {
+		t.Errorf("keyless authHeaders = %v, want empty", authHeaders)
 	}
 }

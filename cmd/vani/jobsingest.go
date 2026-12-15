@@ -422,17 +422,12 @@ func pageRefusal(b sources.Board) string {
 }
 
 // aggregatorReason is why a job site's page cannot be a saved search, and
-// what to use instead where Vani has a way: a board for the job boards it
-// reads through their own search servers (Dice, ZipRecruiter), the Indeed
-// skill for Indeed.
+// what to use instead where Vani has a way: a native board for the job boards
+// it reads through their own APIs or search servers (Himalayas, Remote OK,
+// Adzuna, Dice, ZipRecruiter), or the Indeed skill for Indeed.
 func aggregatorReason(host string) string {
-	switch posting.AggregatorSourceOfHost(host).Name {
-	case "Dice":
-		return host + "'s pages are not read on a schedule; Vani searches Dice through its job-search server instead: vani watchlist add --ats dc --token dice --company Dice --search TERM --allow-host"
-	case "ZipRecruiter":
-		return host + "'s pages are not read on a schedule; Vani searches ZipRecruiter through its job-search server instead: vani watchlist add --ats zr --token ziprecruiter --company ZipRecruiter --search TERM --allow-host"
-	case "Indeed":
-		return host + " needs a signed-in browser; Vani cannot search it on its own. Indeed's Claude connector can, through skills/indeed-to-vani"
+	if msg := posting.AggregatorGuidanceOfHost(host); msg != "" {
+		return msg
 	}
 	return host + " needs a signed-in browser; Vani cannot search it on its own"
 }
