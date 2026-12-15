@@ -331,6 +331,10 @@ func TestPagesThatAreNotGoneFailTheBoard(t *testing.T) {
 		"500":              {Status: 500, Body: []byte("x")},
 		"410":              {Status: 410, Body: []byte("x")},
 		"oversized":        {Status: 200, Body: []byte(strings.Repeat("x", maxDetailBody+1))},
+		// Ported from #618: a page cut inside an open <script> is a shape
+		// failure, not a gone job.
+		"unterminated ld+json script": ok(head + `<script type="application/ld+json">{"@type":"JobPosting","title":"Cut"`),
+		"unterminated script":         ok(head + `<script>requireLazy(["TimeSliceImpl"],function(){`),
 	}
 	for name, rp := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -342,6 +346,9 @@ func TestPagesThatAreNotGoneFailTheBoard(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), "are gone") || errors.Is(err, srcutil.ErrBoardNotFound) {
 				t.Errorf("read as gone: %v", err)
+			}
+			if strings.HasPrefix(name, "unterminated") && !errors.Is(err, ErrShape) {
+				t.Errorf("err = %v, want ErrShape", err)
 			}
 			if len(*reps) != 1 || (*reps)[0].Gone != 0 {
 				t.Errorf("reports %+v", *reps)
@@ -640,5 +647,49 @@ func TestLocationFallbacks(t *testing.T) {
 	}
 	if got[1].Location != "London, United Kingdom" {
 		t.Errorf("p1.Location = %q, want %q", got[1].Location, "London, United Kingdom")
+	}
+}
+
+func TestDetailHandlesLongScriptsCommentsAndQuotedAngles(t *testing.T) {
+	longTag := `<script data-track="` + strings.Repeat("a", 2048) + `" data-expr="1>0">window.x=1;</script>`
+	commented := `<!-- <script type="application/ld+json">{"@type":"JobPosting","title":"Commented"}</script> -->`
+	page := `<!doctype html><html><head>` + longTag + commented +
+		`<script data-expr="a>b" type="application/ld+json">{
+			"@type": "JobPosting",
+			"title": "Active Meta Role",
+			"description": "Build systems.",
+			"datePosted": "2026-10-01T17:10:09"
+		}</script></head><body></body></html>`
+
+	id := idOf(1)
+	d := site(t, []string{id}, map[string]srctest.Reply{id: ok(page)})
+	s, reps := newBounded(t, d, nil)
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	if got[0].Title != "Active Meta Role" {
+		t.Fatalf("title = %q, want %q", got[0].Title, "Active Meta Role")
+	}
+	if len(*reps) != 1 || (*reps)[0].Gone != 0 || (*reps)[0].Fetched != 1 {
+		t.Fatalf("stats = %+v, want Gone=0 Fetched=1", *reps)
+	}
+}
+
+func TestDetailTruncatedHTMLReturnsErrShape(t *testing.T) {
+	for name, body := range map[string]string{
+		"unterminated tag":     `<!doctype html><html><head><script data-x="cut`,
+		"unterminated comment": `<!doctype html><html><head><!-- cut`,
+		"unterminated script":  `<!doctype html><html><head><script>var x = 1;`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			id := idOf(1)
+			d := site(t, []string{id}, map[string]srctest.Reply{id: ok(body)})
+			s, _ := newBounded(t, d, nil)
+			_, err := s.List(context.Background(), board)
+			if !errors.Is(err, ErrShape) {
+				t.Fatalf("err = %v, want ErrShape (not errDetailGone)", err)
+			}
+		})
 	}
 }

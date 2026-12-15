@@ -661,3 +661,30 @@ func TestLocationFallbacks(t *testing.T) {
 		t.Errorf("p1.Location = %q, want %q", got[1].Location, "Herndon, Virginia")
 	}
 }
+
+func TestDetailHandlesLongScriptsCommentsAndQuotedAngles(t *testing.T) {
+	page := `<!doctype html><html><head>` +
+		`<script data-track="` + strings.Repeat("z", 2048) + `">var x=1;</script>` +
+		`<!-- <script type="application/ld+json">{"@type":"JobPosting","title":"Commented"}</script> -->` +
+		`<script data-expr="a>b" type="application/ld+json">{
+			"@type": "JobPosting",
+			"title": "Resilient iCIMS Role",
+			"description": "<p>Build services.</p>",
+			"datePosted": "2026-12-01",
+			"jobLocation": [{"@type": "Place", "address": {"addressLocality": "Reston", "addressRegion": "VA", "addressCountry": "US"}}]
+		}</script></head><body></body></html>`
+
+	sm := `<?xml version="1.0" encoding="utf-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+		<url><loc>https://careers-simventions.icims.com/jobs/1670/mid-level-devsecops-engineer/job</loc></url>
+	</urlset>`
+	d := srctest.New(map[string]srctest.Reply{
+		"https://careers-simventions.icims.com/robots.txt":                                             okText(robotsOK),
+		"https://careers-simventions.icims.com/sitemap.xml":                                            okText(sm),
+		"https://careers-simventions.icims.com/jobs/1670/mid-level-devsecops-engineer/job?in_iframe=1": okText(page),
+	})
+	s := &source{d: d, now: func() time.Time { return time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC) }, wait: noWait}
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 1 || got[0].Title != "Resilient iCIMS Role" {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+}

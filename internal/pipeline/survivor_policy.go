@@ -12,17 +12,20 @@ import (
 // It separates owner-work protection (Protected marks and non-carryover
 // WorkedOn digested postings) from Digested status alone:
 //   - Protected job-board records (any open status) and Digested job-board
-//     records that WorkedOn protects without CarryOver retain survivor status
+//     records that WorkedOn protects without CanCarryOver retain survivor status
 //     across every stage fail-closed.
-//   - Unworked Digested job-board records do not retain survivor status over an
-//     employer posting: Reconcile lets the arriving employer posting stay Live
-//     and repairWrongWayFolds reopens employer duplicates folded under them, so
-//     AnnotateNearDuplicates completes the handoff once the employer posting
+//   - Unworked Digested job-board records, and Digested job-board records whose
+//     only owner work is carryover-eligible (CanCarryOver returns true), do not
+//     retain survivor status over an employer posting: Reconcile lets the
+//     arriving employer posting stay Live and repairWrongWayFolds reopens
+//     employer duplicates folded under them, so AnnotateNearDuplicates completes
+//     the handoff (running CarryOver fail-closed) once the employer posting
 //     reaches Digested.
 type survivorPolicy struct {
-	Protected func(posting.Key) bool
-	WorkedOn  func(copy, survivor posting.Key) bool
-	CarryOver func(copy, survivor posting.Key) bool
+	Protected    func(posting.Key) bool
+	WorkedOn     func(copy, survivor posting.Key) bool
+	CanCarryOver func(copy, survivor posting.Key) bool
+	CarryOver    func(copy, survivor posting.Key) bool
 }
 
 // isProtected reports whether k is explicitly protected by the owner's marks.
@@ -35,9 +38,11 @@ func (p survivorPolicy) isProtected(k posting.Key) bool {
 // empKey across reconciliation and wrong-way fold repair.
 //
 // Owner-work protections fail closed: Protected records of any status and
-// Digested records where WorkedOn reports owner work retain survivor status.
-// Unworked Digested job-board records return false so employer postings stay
-// live (or reopen) for the digested handoff in AnnotateNearDuplicates.
+// Digested records where WorkedOn reports non-carryover owner work retain
+// survivor status. Unworked Digested job-board records, and Digested job-board
+// records where CanCarryOver reports that the owner work is carryover-eligible,
+// return false so employer postings stay live (or reopen) for the digested
+// handoff in AnnotateNearDuplicates.
 func (p survivorPolicy) jobBoardRetainsSurvivor(jbKey posting.Key, jbStatus posting.Status, jbSourceHost string, empKey posting.Key) bool {
 	if tierOfPosting(jbKey, jbSourceHost) != tierJobBoard {
 		return false
@@ -46,6 +51,9 @@ func (p survivorPolicy) jobBoardRetainsSurvivor(jbKey posting.Key, jbStatus post
 		return true
 	}
 	if jbStatus == posting.Digested && p.WorkedOn != nil && p.WorkedOn(jbKey, empKey) {
+		if p.CanCarryOver != nil && p.CanCarryOver(jbKey, empKey) {
+			return false
+		}
 		return true
 	}
 	return false

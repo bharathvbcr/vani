@@ -53,8 +53,9 @@ const (
 	paceEvery = 500 * time.Millisecond
 )
 
-// errDetailGone is a job detail answering 404, 410, or null jobOpening under a
-// list that answered: the job closed after it was listed.
+// errDetailGone is a job detail answering 404, 410, null jobOpening, or
+// redirecting back to /careers or /careers/list under a list that answered:
+// the job closed after it was listed.
 var errDetailGone = errors.New("detail is gone")
 
 func isGoneStatus(err error) bool {
@@ -193,6 +194,58 @@ func detailURL(token, id string) string {
 	return "https://" + host(token) + "/careers/" + url.PathEscape(id) + "/detail"
 }
 
+// checkDetailRedirect checks where a followed detail request landed. Returning
+// to /careers or /careers/list means the job closed (errDetailGone); landing on
+// another job's detail path on this board is a bad row; leaving the board host
+// or hitting a non-careers path fails the board with a standard error (never
+// ErrBoardNotFound).
+func checkDetailRedirect(final *url.URL, token, id string) error {
+	if final == nil {
+		return nil
+	}
+	if final.Scheme != "https" || final.Port() != "" || !strings.EqualFold(final.Hostname(), host(token)) {
+		return fmt.Errorf("detail for job %s redirected to %s%s", id, final.Hostname(), final.EscapedPath())
+	}
+	p := strings.TrimRight(final.EscapedPath(), "/")
+	if p == "/careers" || p == "/careers/list" {
+		return errDetailGone
+	}
+	if rest, ok := strings.CutPrefix(p, "/careers/"); ok {
+		if seg, isDetail := strings.CutSuffix(rest, "/detail"); isDetail && seg != "" && !strings.Contains(seg, "/") {
+			if gotID, err := url.PathUnescape(seg); err == nil && gotID == id {
+				return nil
+			}
+			return srcutil.MarkBadRow(fmt.Errorf("detail for job %s redirected to %s%s", id, final.Hostname(), final.EscapedPath()))
+		}
+	}
+	return fmt.Errorf("detail for job %s redirected to %s%s", id, final.Hostname(), final.EscapedPath())
+}
+
+// checkShareURL verifies that jobOpeningShareUrl belongs to this board and job:
+// https://{token}.bamboohr.com/careers/{id} (with no port and optional trailing slash).
+func checkShareURL(token, id, raw string) error {
+	if err := srcutil.CheckURL("jobOpeningShareUrl", raw); err != nil {
+		return err
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("jobOpeningShareUrl %q: %w", raw, err)
+	}
+	if u.Scheme != "https" || u.Port() != "" || !strings.EqualFold(u.Hostname(), host(token)) {
+		return fmt.Errorf("jobOpeningShareUrl %q is not a %s careers page for job %s", raw, host(token), id)
+	}
+	p := strings.TrimRight(u.EscapedPath(), "/")
+	seg, ok := strings.CutPrefix(p, "/careers/")
+	if !ok || seg == "" || strings.Contains(seg, "/") {
+		return fmt.Errorf("jobOpeningShareUrl %q is not a %s careers page for job %s", raw, host(token), id)
+	}
+	gotID, err := url.PathUnescape(seg)
+	if err != nil || gotID != id {
+		return fmt.Errorf("jobOpeningShareUrl %q is not a %s careers page for job %s", raw, host(token), id)
+	}
+	return nil
+}
+
 // movedAway reports whether the list request, read through t, was sent away
 // from the careers page, and the host and path it went to ("" when only the
 // fact is known). It is the redirect itself that says so, whichever way the
@@ -312,11 +365,31 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 			j := resp.Result[i]
 			id := strings.TrimSpace(j.ID)
 			var d detailResponse
-			if err := srcutil.GetJSONLimit(ctx, s.d, detailURL(b.Token, id), maxDetailBody, &d); err != nil {
+			tr := srcutil.NewTracker(s.d)
+			x, err := srcutil.GetExchange(ctx, tr, detailURL(b.Token, id), nil, "application/json", maxDetailBody, nil)
+			if err != nil {
+				if ctx.Err() != nil || errors.Is(err, srcutil.ErrRateLimited) {
+					return nil, err
+				}
+				// A failed exchange stays a failure: only an answered request
+				// can show the job closed (/careers) or a bad row (another
+				// job). Leaving the board host still fails the board.
+				if rerr := checkDetailRedirect(tr.Final(), b.Token, id); rerr != nil && !errors.Is(rerr, errDetailGone) && !srcutil.IsBadRow(rerr) {
+					return nil, rerr
+				}
 				if isGoneStatus(err) {
 					return nil, errDetailGone
 				}
 				return nil, err
+			}
+			// Check followed redirects before decoding: a redirect to
+			// /careers usually serves HTML, and a redirect to another job or
+			// host may serve valid JSON for the wrong posting.
+			if rerr := checkDetailRedirect(tr.Final(), b.Token, id); rerr != nil {
+				return nil, rerr
+			}
+			if err := json.Unmarshal(x.Body, &d); err != nil {
+				return nil, fmt.Errorf("sources: decode job %s detail: %w", id, err)
 			}
 			if d.Result == nil {
 				return nil, errors.New("detail payload has no result object")
@@ -401,7 +474,7 @@ func (jo *jobOpening) posting(b sources.Board, l listJob, seen time.Time) (posti
 		return posting.Posting{}, false, srcutil.MarkBadRow(errors.New("empty title"))
 	}
 	rawURL := strings.TrimSpace(jo.ShareURL)
-	if err := srcutil.CheckURL("jobOpeningShareUrl", rawURL); err != nil {
+	if err := checkShareURL(b.Token, strings.TrimSpace(l.ID), rawURL); err != nil {
 		return posting.Posting{}, false, srcutil.MarkBadRow(err)
 	}
 	posted, err := parseDate("datePosted", jo.DatePosted)

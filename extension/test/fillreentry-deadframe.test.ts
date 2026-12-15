@@ -2,11 +2,12 @@
 // again while the tab is still open. A sender timeout must not be what opens the gate.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { FILL_BUSY, FRAME_REPLY_MS } from "../src/frames";
+import { createFillPhase, createPanelFill, FILLING, stillFilling } from "../src/fillpanel";
 import { isFillReply } from "../src/messages";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
 type FillMode = "hang" | "closed" | "ch102" | "webkit-gone" | "busy-reply" | "malformed" | "ok";
-type ProbeMode = "shown-true" | "shown-false" | "gone" | "ch102" | "default";
+type ProbeMode = "active-true" | "active-false" | "gone" | "ch102" | "unknown-msg" | "default";
 
 const CH102_CLOSED = "A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received";
 
@@ -65,12 +66,13 @@ beforeAll(async () => {
       sendMessage: async (tabId: number, msg: unknown, opts?: { frameId?: number }) => {
         sent.push({ tabId, frameId: opts?.frameId, msg });
         const type = (msg as { type?: string }).type;
-        if (type === "stillFilling") {
+        if (type === "fillProbe") {
           const pm = (opts?.frameId !== undefined ? probeMode[opts.frameId] : undefined) ?? "default";
-          if (pm === "shown-true") return { shown: true };
-          if (pm === "shown-false") return { shown: false };
+          if (pm === "active-true") return { active: true };
+          if (pm === "active-false") return { active: false };
           if (pm === "gone") throw new Error("Could not establish connection. Receiving end does not exist.");
           if (pm === "ch102") throw new Error(CH102_CLOSED);
+          if (pm === "unknown-msg") return { error: "unknown message type" };
           return {};
         }
         if (type !== "fill") return {};
@@ -168,8 +170,8 @@ describe("dead content script, tab still open", () => {
     const first = await ask({ type: "fillRun", tabId: 14 }, {});
     expect(first[0]).toMatchObject({ asked: 2, busy: [0], replyFailed: [5], timedOut: [] });
 
-    // Frame 5 (malformed) was settled, but frame 0 (FILL_BUSY) remains leased while stillFilling reports shown: true.
-    probeMode = { 0: "shown-true" };
+    // Frame 5 (malformed) was settled, but frame 0 (FILL_BUSY) remains leased while fillProbe reports active: true.
+    probeMode = { 0: "active-true" };
     frameMode = { 0: "ok", 5: "ok" };
     expect(await ask({ type: "fillRun", tabId: 14 }, {})).toEqual([{ error: FILL_BUSY }]);
 
@@ -190,10 +192,9 @@ describe("dead content script, tab still open", () => {
     sent.length = 0;
     const first = await ask({ type: "fillRun", tabId: 15 }, {});
     expect(first[0]).toMatchObject({ asked: 2, timedOut: [5] });
-    expect(await ask({ type: "fillSettled" }, { tab: { id: 15 }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
 
-    // Frame 5 is still actively filling -> probe returns shown: true, so gate stays locked.
-    probeMode = { 5: "shown-true" };
+    // Frame 0 was settled directly when it answered; only frame 5 remains leased and answers active: true.
+    probeMode = { 5: "active-true" };
     expect(await ask({ type: "fillRun", tabId: 15 }, {})).toEqual([{ error: FILL_BUSY }]);
 
     // Subframe reloads and sends frameReady -> settles frame 5 and opens the gate.
@@ -204,8 +205,8 @@ describe("dead content script, tab still open", () => {
     for (const cb of removed) cb(15);
   });
 
-  test("on-demand stillFilling liveness probe recovers a tab whose timed-out subframe unloaded, disconnected, or is idle", async () => {
-    for (const [tabId, pm] of [[16, "gone"], [17, "ch102"], [18, "shown-false"]] as Array<[number, ProbeMode]>) {
+  test("on-demand fillProbe liveness probe recovers a tab whose timed-out subframe unloaded, disconnected, or is idle", async () => {
+    for (const [tabId, pm] of [[16, "gone"], [17, "ch102"], [18, "active-false"]] as Array<[number, ProbeMode]>) {
       installFastBudget();
       frameMode = { 0: "ok", 5: "hang" };
       expect(await ask({ type: "frameReady" }, { tab: { id: tabId }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
@@ -213,14 +214,16 @@ describe("dead content script, tab still open", () => {
       sent.length = 0;
       const first = await ask({ type: "fillRun", tabId }, {});
       expect(first[0]).toMatchObject({ asked: 2, timedOut: [5] });
-      expect(await ask({ type: "fillSettled" }, { tab: { id: tabId }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
+      const firstFillId = (fills(tabId)[0]?.msg as { fillId?: string } | undefined)?.fillId;
+      expect(typeof firstFillId).toBe("string");
 
-      // Next fillRun probes frame 5 with stillFilling; frame 5 is dead/idle so the gate self-heals and runs.
+      // Next fillRun probes frame 5 with fillProbe carrying fillId; frame 5 is dead/idle so the gate self-heals and runs.
       probeMode = { 5: pm };
       frameMode = { 0: "ok", 5: "ok" };
       const recovered = await ask({ type: "fillRun", tabId }, {});
       expect(recovered[0]).toMatchObject({ asked: 2 });
-      expect(sent.some(s => s.tabId === tabId && s.frameId === 5 && (s.msg as { type?: string }).type === "stillFilling")).toBe(true);
+      expect(sent.some(s => s.tabId === tabId && s.frameId === 5 && (s.msg as { type?: string; fillId?: string }).type === "fillProbe" && (s.msg as { fillId?: string }).fillId === firstFillId)).toBe(true);
+      expect(sent.some(s => s.tabId === tabId && (s.msg as { type?: string }).type === "stillFilling")).toBe(false);
       for (const cb of removed) cb(tabId);
     }
 
@@ -241,7 +244,7 @@ describe("dead content script, tab still open", () => {
     active = [{ id: 6, url: "https://a.example/" }];
   });
 
-  test("stale lease probes stillFilling past TTL: live frame renews and stays locked, unresponsive wedged frame recovers", async () => {
+  test("stale lease probes fillProbe past TTL: live frame renews and stays locked, unresponsive wedged frame recovers", async () => {
     installFastBudget();
     frameMode = { 0: "hang" };
     expect(await ask({ type: "frameReady" }, { tab: { id: 20 }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
@@ -249,18 +252,38 @@ describe("dead content script, tab still open", () => {
     const first = await ask({ type: "fillRun", tabId: 20 }, {});
     expect(first[0]).toMatchObject({ asked: 1, timedOut: [0] });
 
-    // Past TTL: frame 0 still answers shown: true, so the probe renews the lease and blocks overlap.
+    // Past TTL: frame 0 still answers active: true, so the probe renews the lease and blocks overlap.
     clockOffset += fillGateTtlMs + 1;
-    probeMode = { 0: "shown-true" };
+    probeMode = { 0: "active-true" };
     expect(await ask({ type: "fillRun", tabId: 20 }, {})).toEqual([{ error: FILL_BUSY }]);
 
-    // After the renewed TTL elapses and frame 0 stops answering shown: true (wedged/unresponsive), the probe settles it.
+    // After the renewed TTL elapses and frame 0 stops answering active: true (wedged/unresponsive), the probe settles it.
     clockOffset += fillGateTtlMs + 1;
     probeMode = { 0: "default" };
     frameMode = { 0: "ok" };
     const recovered = await ask({ type: "fillRun", tabId: 20 }, {});
     expect(recovered[0]).toMatchObject({ asked: 1 });
     for (const cb of removed) cb(20);
+  });
+
+  test("older content script returning unknown message type to fillProbe fails closed until lease expiry", async () => {
+    installFastBudget();
+    frameMode = { 0: "hang" };
+    expect(await ask({ type: "frameReady" }, { tab: { id: 23 }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
+    sent.length = 0;
+    const first = await ask({ type: "fillRun", tabId: 23 }, {});
+    expect(first[0]).toMatchObject({ asked: 1, timedOut: [0] });
+
+    // Before TTL expiry: unknown message type falls into unresponsiveIds and must NOT clear the active lease.
+    probeMode = { 0: "unknown-msg" };
+    frameMode = { 0: "ok" };
+    expect(await ask({ type: "fillRun", tabId: 23 }, {})).toEqual([{ error: FILL_BUSY }]);
+
+    // After TTL expiry: unresponsiveIds settles and a new fill proceeds.
+    clockOffset += fillGateTtlMs + 1;
+    const recovered = await ask({ type: "fillRun", tabId: 23 }, {});
+    expect(recovered[0]).toMatchObject({ asked: 1 });
+    for (const cb of removed) cb(23);
   });
 
   test("long fill past 120 s renews via fillHeartbeat and blocks overlapping fillRun across all frames", async () => {
@@ -273,13 +296,12 @@ describe("dead content script, tab still open", () => {
     expect(first[0]).toMatchObject({ asked: 2, timedOut: [5] });
     const fillId = (fills(21)[0]?.msg as { fillId?: string } | undefined)?.fillId;
     expect(typeof fillId).toBe("string");
-    expect(await ask({ type: "fillSettled", fillId }, { tab: { id: 21 }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
 
     // Advance 90 s and send fillHeartbeat from frame 5, then advance another 60 s (150 s > 120 s TTL).
     clockOffset += 90_000;
     expect(await ask({ type: "fillHeartbeat", fillId }, { tab: { id: 21 }, frameId: 5, url: "https://embed.example/" })).toEqual([{ ok: true }]);
     clockOffset += 60_000;
-    // Even if stillFilling is unresponsive ("default"), frame 5's renewed lease has not expired so overlap is refused.
+    // Even if fillProbe is unresponsive ("default"), frame 5's renewed lease has not expired so overlap is refused.
     probeMode = { 5: "default" };
     expect(await ask({ type: "fillRun", tabId: 21 }, {})).toEqual([{ error: FILL_BUSY }]);
     expect(fills(21).length).toBe(2);
@@ -306,7 +328,7 @@ describe("dead content script, tab still open", () => {
 
     // Delayed fillSettled from the old attempt must be ignored.
     expect(await ask({ type: "fillSettled", fillId: oldFillId }, { tab: { id: 22 }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
-    probeMode = { 0: "shown-true" };
+    probeMode = { 0: "active-true" };
     expect(await ask({ type: "fillRun", tabId: 22 }, {})).toEqual([{ error: FILL_BUSY }]);
 
     // Matching fillSettled from the new attempt clears the lease.
@@ -325,8 +347,7 @@ describe("dead content script, tab still open", () => {
     sent.length = 0;
     const first = await ask({ type: "fillRun", tabId: 10 }, {});
     expect(first[0]).toMatchObject({ asked: 2, transportFailed: [5], gone: [] });
-    // Frame 5 was settled by the transport rejection; settling frame 0 releases the gate.
-    expect(await ask({ type: "fillSettled" }, { tab: { id: 10 }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
+    // Frame 5 was settled by transport rejection and frame 0 was settled directly when it answered; no synthetic fillSettled needed.
     const second = await ask({ type: "fillRun", tabId: 10 }, {});
     expect(second[0]).toMatchObject({ asked: 2, transportFailed: [5], gone: [] });
     for (const cb of removed) cb(10);
@@ -394,12 +415,13 @@ describe("dead content script, tab still open", () => {
       expect(first[0]).toMatchObject({ asked: 2, timedOut: [5] });
       const fillId = (fills(30)[0]?.msg as { fillId?: string } | undefined)?.fillId;
       expect(typeof fillId).toBe("string");
-      expect(await askWorker({ type: "fillSettled", fillId }, { tab: { id: 30 }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
 
       // Privacy guardrail: only tabId, frameId, fillId, sealed, and timestamps are stored in chrome.storage.session.
+      // Frame 0 answered and settled directly without fillSettled; only timed-out frame 5 remains in lease.frames.
       const leaseTable = sessionData["vani.fillLeases"] as Record<string, Record<string, unknown>>;
       expect(leaseTable).toBeDefined();
       expect(Object.keys(leaseTable["30"]!).sort()).toEqual(["createdAt", "fillId", "frames", "sealed", "updatedAt"]);
+      expect(Object.keys((leaseTable["30"]!.frames as Record<string, number>))).toEqual(["5"]);
       expect(JSON.stringify(leaseTable)).not.toContain("https://");
 
       // Simulate MV3 service worker restart: fresh background module with empty in-memory maps, same chrome.storage.session.
@@ -409,7 +431,7 @@ describe("dead content script, tab still open", () => {
       clockOffset += 60_000;
 
       // Second fillRun after restart reloads the lease from session storage and refuses overlapping fills.
-      probeMode = { 5: "shown-true" };
+      probeMode = { 5: "active-true" };
       frameMode = { 0: "ok", 5: "ok" };
       expect(await askWorker({ type: "fillRun", tabId: 30 }, {})).toEqual([{ error: FILL_BUSY }]);
       expect(fills(30).length).toBe(2);
@@ -421,6 +443,287 @@ describe("dead content script, tab still open", () => {
     } finally {
       chromeObj.storage.session = prevSession;
       chromeObj.runtime.onMessage.addListener = prevAddListener;
+    }
+  });
+});
+
+describe("wired background + contentListener + createPanelFill integration", () => {
+  async function setupWired(tag: string) {
+    const sessionData: Record<string, unknown> = {};
+    const chromeObj = g.chrome as {
+      runtime: { onMessage: { addListener(cb: Listener): void } };
+      storage: { session?: { get(k: string): Promise<Record<string, unknown>>; set(v: Record<string, unknown>): Promise<void> } };
+      tabs: { sendMessage: (tabId: number, msg: unknown, opts?: { frameId?: number }) => Promise<unknown> };
+      commands: { onCommand: { addListener(cb: (command: string) => void): void } };
+    };
+    const prevSession = chromeObj.storage.session;
+    const prevAddListener = chromeObj.runtime.onMessage.addListener;
+    const prevSendMessage = chromeObj.tabs.sendMessage;
+    const prevOnCommand = chromeObj.commands.onCommand.addListener;
+
+    let bgListener: Listener | undefined;
+    const bgCommands: Array<(cmd: string) => void> = [];
+    const wiredSent: Array<{ tabId: number; frameId: number | undefined; msg: unknown }> = [];
+    const frameListeners = new Map<string, Listener>();
+
+    chromeObj.storage.session = {
+      get: async (k: string) => ({ [k]: sessionData[k] !== undefined ? structuredClone(sessionData[k]) : undefined }),
+      set: async (v: Record<string, unknown>) => {
+        for (const [k, val] of Object.entries(v)) sessionData[k] = structuredClone(val);
+      },
+    };
+    chromeObj.runtime.onMessage.addListener = (cb: Listener) => { bgListener = cb; };
+    chromeObj.commands.onCommand.addListener = (cb: (cmd: string) => void) => { bgCommands.push(cb); };
+    chromeObj.tabs.sendMessage = (tabId: number, msg: unknown, opts?: { frameId?: number }) => {
+      wiredSent.push({ tabId, frameId: opts?.frameId, msg });
+      const l = frameListeners.get(`${tabId}:${opts?.frameId ?? 0}`);
+      if (!l) return Promise.reject(new Error("Could not establish connection. Receiving end does not exist."));
+      return new Promise(resolve => {
+        l(msg, {}, r => resolve(r));
+      });
+    };
+
+    await import(`../src/background.ts?wired-${tag}`);
+
+    const askBg = async (msg: unknown, sender: object = {}): Promise<unknown> => {
+      let reply: unknown;
+      let done = (): void => undefined;
+      const answered = new Promise<void>(r => { done = r; });
+      bgListener!(msg, sender, r => { reply = r; done(); });
+      await Promise.race([answered, new Promise(r => savedGlobals.setTimeout(r, 2000))]);
+      return reply;
+    };
+
+    const cleanup = () => {
+      chromeObj.storage.session = prevSession;
+      chromeObj.runtime.onMessage.addListener = prevAddListener;
+      chromeObj.tabs.sendMessage = prevSendMessage;
+      chromeObj.commands.onCommand.addListener = prevOnCommand;
+    };
+
+    return { sessionData, wiredSent, frameListeners, bgCommands, askBg, cleanup };
+  }
+
+  test("answered frame leaves no active lease in vani.fillLeases even when fillSettled is dropped", async () => {
+    const w = await setupWired("answered-drop");
+    const frame0Mod = await import("../src/frames.ts?wired-f0-drop");
+    try {
+      const tabId = 41;
+      let fillCalls = 0;
+      const l0 = frame0Mod.contentListener({
+        scan: async () => ({ fields: 0, matched: 0, host: "a.example", disabled: false }),
+        fill: async () => { fillCalls++; return { outcomes: [{ label: "Email", filled: true }], exit: "done", fields: 1 }; },
+        capture: async () => ({ added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, unchanged: 0 }),
+        appliedShow: null,
+        // Drop fillSettled intentionally (no background notification sent).
+        fillSettled: () => undefined,
+      });
+      w.frameListeners.set(`${tabId}:0`, l0);
+      expect(await w.askBg({ type: "frameReady" }, { tab: { id: tabId }, frameId: 0, url: "https://a.example/" })).toEqual({ ok: true });
+
+      const first = await w.askBg({ type: "fillRun", tabId }, {});
+      expect(first).toMatchObject({ asked: 1 });
+      expect(fillCalls).toBe(1);
+
+      // Lease must be completely cleared in chrome.storage.session without fillSettled.
+      const leaseTable = w.sessionData["vani.fillLeases"] as Record<string, unknown> | undefined;
+      expect(leaseTable?.[String(tabId)]).toBeUndefined();
+
+      // Immediate second fillRun succeeds with no probe and no FILL_BUSY.
+      const second = await w.askBg({ type: "fillRun", tabId }, {});
+      expect(second).toMatchObject({ asked: 1 });
+      expect(fillCalls).toBe(2);
+      expect(w.wiredSent.filter(s => (s.msg as { type?: string }).type === "fillProbe")).toEqual([]);
+    } finally {
+      frame0Mod.releaseFillClaim();
+      w.cleanup();
+    }
+  });
+
+  test("clicking in-page Fill with a stale lease settles it via fillProbe, runs the fill, and emits zero busy toasts", async () => {
+    const w = await setupWired("stale-panel-fill");
+    const frame0Mod = await import("../src/frames.ts?wired-f0-stale");
+    try {
+      const tabId = 42;
+      const toasts: string[] = [];
+      let busyReports = 0;
+      let fillCalls = 0;
+      const phase = createFillPhase();
+      let own: { filled: number; review: number; left: number; manual: number; tooLong: number; fields: number; stopped: number; text: string } | undefined;
+
+      const panelFill = createPanelFill({
+        send: msg => w.askBg(msg, { tab: { id: tabId }, frameId: 0, url: "https://a.example/" }),
+        toast: t => { toasts.push(t); },
+        append: t => { toasts.push(t); },
+        own: () => own,
+        clearOwn: () => { own = undefined; },
+        phase,
+        claimHeld: frame0Mod.fillClaimHeld,
+        busy: () => { busyReports++; },
+        threw: () => { throw new Error("unexpected send throw"); },
+      });
+
+      const l0 = frame0Mod.contentListener({
+        scan: async () => ({ fields: 0, matched: 0, host: "a.example", disabled: false }),
+        fill: async () => {
+          fillCalls++;
+          own = { filled: 1, review: 0, left: 0, manual: 0, tooLong: 0, fields: 1, stopped: 0, text: "Filled 1 field." };
+          return { outcomes: [{ label: "Email", filled: true }], exit: "done", fields: 1 };
+        },
+        capture: async () => ({ added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, unchanged: 0 }),
+        appliedShow: null,
+        // Mirrors content.ts: stillFilling returns true and toasts whenever panelFill.pending() is true.
+        stillFilling: () => {
+          if (!frame0Mod.fillClaimHeld() && !panelFill.pending()) return false;
+          toasts.push(stillFilling(phase.get()));
+          return true;
+        },
+      });
+      w.frameListeners.set(`${tabId}:0`, l0);
+      expect(await w.askBg({ type: "frameReady" }, { tab: { id: tabId }, frameId: 0, url: "https://a.example/" })).toEqual({ ok: true });
+
+      // Seed a stale lease in vani.fillLeases (as after a worker restart or dropped settlement), while frame 0 is idle.
+      const now = Date.now();
+      w.sessionData["vani.fillLeases"] = {
+        [String(tabId)]: {
+          fillId: "stale-fill-99",
+          sealed: true,
+          createdAt: now - 5_000,
+          updatedAt: now - 5_000,
+          frames: { "0": now + 60_000 },
+        },
+      };
+
+      await panelFill.run(false, false);
+
+      expect(fillCalls).toBe(1);
+      expect(busyReports).toBe(0);
+      expect(toasts).toEqual([FILLING, "Filled 1 fields. Check, then submit yourself."]);
+      expect(toasts.some(t => t.startsWith("Still filling"))).toBe(false);
+      // Background probed with fillProbe (carrying stale fillId), never stillFilling.
+      expect(w.wiredSent.filter(s => (s.msg as { type?: string }).type === "fillProbe")).toEqual([
+        { tabId, frameId: 0, msg: { type: "fillProbe", fillId: "stale-fill-99" } },
+      ]);
+      expect(w.wiredSent.filter(s => (s.msg as { type?: string }).type === "stillFilling")).toEqual([]);
+      // Lease is gone after the new fill answered and settled.
+      const leaseTable = w.sessionData["vani.fillLeases"] as Record<string, unknown> | undefined;
+      expect(leaseTable?.[String(tabId)]).toBeUndefined();
+    } finally {
+      frame0Mod.releaseFillClaim();
+      w.cleanup();
+    }
+  });
+
+  test("clicking Fill while another frame holds fillClaimHeld for the leased fillId returns FILL_BUSY, renews only that active frame, and shows one busy toast", async () => {
+    installFastBudget();
+    const w = await setupWired("live-child-busy");
+    const frame0Mod = await import("../src/frames.ts?wired-f0-busy");
+    const frame5Mod = await import("../src/frames.ts?wired-f5-busy");
+    try {
+      const tabId = 43;
+      const toasts0: string[] = [];
+      const toasts5: string[] = [];
+      let busyReports0 = 0;
+      const phase0 = createFillPhase();
+      let releaseFrame5!: (r: { outcomes: Array<{ label: string; filled: boolean }>; exit: "done"; fields: number }) => void;
+      let frame5Calls = 0;
+
+      const panelFill0 = createPanelFill({
+        send: msg => w.askBg(msg, { tab: { id: tabId }, frameId: 0, url: "https://a.example/" }),
+        toast: t => { toasts0.push(t); },
+        append: t => { toasts0.push(t); },
+        own: () => undefined,
+        clearOwn: () => undefined,
+        phase: phase0,
+        claimHeld: frame0Mod.fillClaimHeld,
+        busy: () => { busyReports0++; },
+        threw: () => { throw new Error("unexpected send throw"); },
+      });
+
+      const l0 = frame0Mod.contentListener({
+        scan: async () => ({ fields: 0, matched: 0, host: "a.example", disabled: false }),
+        fill: async () => ({ outcomes: [], exit: "no_fields", fields: 0 }),
+        capture: async () => ({ added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, unchanged: 0 }),
+        appliedShow: null,
+        stillFilling: () => {
+          if (!frame0Mod.fillClaimHeld() && !panelFill0.pending()) return false;
+          toasts0.push(stillFilling(phase0.get()));
+          return true;
+        },
+      });
+      const l5 = frame5Mod.contentListener({
+        scan: async () => ({ fields: 1, matched: 1, host: "embed.example", disabled: false }),
+        fill: () => {
+          frame5Calls++;
+          if (frame5Calls === 1) return new Promise(r => { releaseFrame5 = r; });
+          return Promise.resolve({ outcomes: [{ label: "Email", filled: true }], exit: "done", fields: 1 });
+        },
+        capture: async () => ({ added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, unchanged: 0 }),
+        appliedShow: null,
+        fillSettled: fillId => {
+          void w.askBg({ type: "fillSettled", ...(fillId ? { fillId } : {}) }, { tab: { id: tabId }, frameId: 5, url: "https://embed.example/" });
+        },
+        stillFilling: () => {
+          if (!frame5Mod.fillClaimHeld()) return false;
+          toasts5.push("Still filling: writing. One press is enough.");
+          return true;
+        },
+      });
+
+      w.frameListeners.set(`${tabId}:0`, l0);
+      w.frameListeners.set(`${tabId}:5`, l5);
+      expect(await w.askBg({ type: "frameReady" }, { tab: { id: tabId }, frameId: 0, url: "https://a.example/" })).toEqual({ ok: true });
+      expect(await w.askBg({ type: "frameReady" }, { tab: { id: tabId }, frameId: 5, url: "https://embed.example/" })).toEqual({ ok: true });
+
+      // First fill: frame 0 answers and settles; frame 5 times out while genuinely holding fillClaimHeld().
+      const first = await w.askBg({ type: "fillRun", tabId }, {});
+      expect(first).toMatchObject({ asked: 2, timedOut: [5] });
+      expect(frame0Mod.fillClaimHeld()).toBe(false);
+      expect(frame5Mod.fillClaimHeld()).toBe(true);
+
+      const leaseBefore = (w.sessionData["vani.fillLeases"] as Record<string, { fillId: string; frames: Record<string, number> }>)[String(tabId)]!;
+      expect(Object.keys(leaseBefore.frames)).toEqual(["5"]);
+      const expBefore = leaseBefore.frames["5"]!;
+
+      // Advance clock so renewal is observable, and also verify an idle frame 0 entry would be settled if present.
+      clockOffset += 10_000;
+      (w.sessionData["vani.fillLeases"] as Record<string, { frames: Record<string, number> }>)[String(tabId)]!.frames["0"] = Date.now() + 30_000;
+
+      // User clicks Fill in top frame's panel while frame 5 is still actively filling.
+      w.wiredSent.length = 0;
+      await panelFill0.run(false, false);
+
+      expect(busyReports0).toBe(1);
+      // Exactly one busy toast in the panel (after the initial "Filling..." toast), and zero toasts in frame 5 from the probe.
+      expect(toasts0).toEqual([FILLING, stillFilling("")]);
+      expect(toasts5).toEqual([]);
+      expect(w.wiredSent.filter(s => (s.msg as { type?: string }).type === "stillFilling")).toEqual([]);
+
+      // Only active frame 5 was renewed; idle frame 0 was settled out of the lease.
+      const leaseAfter = (w.sessionData["vani.fillLeases"] as Record<string, { fillId: string; frames: Record<string, number> }>)[String(tabId)]!;
+      expect(Object.keys(leaseAfter.frames)).toEqual(["5"]);
+      expect(leaseAfter.frames["5"]!).toBeGreaterThan(expBefore);
+
+      // Keyboard shortcut during the same live child-frame fill triggers noticeStillFilling -> stillFilling busy toast in frame 5.
+      active = [{ id: tabId, url: "https://a.example/" }];
+      for (const cb of w.bgCommands) cb("fill-form");
+      for (let i = 0; i < 30 && toasts5.length < 1; i++) await new Promise(r => savedGlobals.setTimeout(r, 5));
+      expect(toasts5).toEqual(["Still filling: writing. One press is enough."]);
+
+      // Releasing frame 5 sends fillSettled and clears the lease so the next Fill succeeds.
+      releaseFrame5({ outcomes: [{ label: "Email", filled: true }], exit: "done", fields: 1 });
+      await new Promise(r => savedGlobals.setTimeout(r, 10));
+      expect(frame5Mod.fillClaimHeld()).toBe(false);
+      toasts0.length = 0;
+      busyReports0 = 0;
+      await panelFill0.run(false, false);
+      expect(busyReports0).toBe(0);
+      expect(frame5Calls).toBe(2);
+    } finally {
+      frame0Mod.releaseFillClaim();
+      frame5Mod.releaseFillClaim();
+      active = [{ id: 6, url: "https://a.example/" }];
+      w.cleanup();
     }
   });
 });

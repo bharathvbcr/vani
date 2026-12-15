@@ -15,6 +15,8 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/discover/freehire"
+	dhimalayas "github.com/bharathvbcr/Vani/internal/discover/himalayas"
+	dremoteok "github.com/bharathvbcr/Vani/internal/discover/remoteok"
 	"github.com/bharathvbcr/Vani/internal/discover/searchplan"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
@@ -616,6 +618,8 @@ func TestDiscoverProfileUsageErrors(t *testing.T) {
 		{"--profile", "--pages", "4"},
 		{"--profile", "--country", "USA"},
 		{"--profile", "--work-mode", "anywhere"},
+		{"--profile", "--providers", "bogus"},
+		{"--profile", "--dry-run", "--providers", "bogus"},
 	} {
 		full := append([]string{"watchlist", "discover"}, args...)
 		if code, _, e := do(t, append(full, "--allow-host")...); code != 2 {
@@ -624,5 +628,306 @@ func TestDiscoverProfileUsageErrors(t *testing.T) {
 	}
 	if n := len(f.asked()); n != 0 {
 		t.Errorf("%d requests for refused flags", n)
+	}
+}
+
+func TestDiscoverProfileMultiProviderQueriesHimalayasAndRemoteOK(t *testing.T) {
+	cfgPath := profileSetup(t, func(c *config.Config) {
+		c.TitleSignals = config.TitleSignals{
+			Include: []string{"Inference", "LLM Engineer"},
+			Exclude: []string{"Intern"},
+		}
+	})
+	fakeStacks(t, []string{"Rust", "Rust", "Rust"}, nil)
+	t.Setenv(himalayasAPIKeyEnv, "hml_profile_secret")
+
+	var mu sync.Mutex
+	var hmAuths []string
+	var hmQueries []string
+	roCalls := 0
+
+	hmDoer := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		u, _ := url.Parse(r.URL)
+		q := u.Query().Get("q")
+		mu.Lock()
+		hmAuths = append(hmAuths, r.Header.Get("Authorization"))
+		hmQueries = append(hmQueries, q)
+		mu.Unlock()
+		switch q {
+		case "Inference":
+			return srctest.Reply{Status: 200, Body: []byte(`{
+				"totalCount": 3,
+				"jobs": [
+					{"guid": "h1", "title": "Inference Engineer", "companyName": "Acme", "applicationLink": "https://boards.greenhouse.io/acme/jobs/1"},
+					{"guid": "h2", "title": "Sales Manager", "companyName": "SalesCo", "applicationLink": "https://boards.greenhouse.io/salesco/jobs/1"},
+					{"guid": "h3", "title": "LLM Inference Engineer", "companyName": "Amazon", "applicationLink": "https://www.amazon.jobs/en/jobs/101/llm-inference"}
+				]
+			}`)}, true
+		case "Rust":
+			return srctest.Reply{Status: 200, Body: []byte(`{
+				"totalCount": 2,
+				"jobs": [
+					{"guid": "h4", "title": "Rust Inference Engineer", "companyName": "Acme", "applicationLink": "https://boards.greenhouse.io/acme/jobs/2"},
+					{"guid": "h5", "title": "Inference Intern", "companyName": "InternCo", "applicationLink": "https://boards.greenhouse.io/internco/jobs/1"}
+				]
+			}`)}, true
+		default:
+			return srctest.Reply{Status: 200, Body: []byte(`{"totalCount": 0, "jobs": []}`)}, true
+		}
+	})
+
+	roDoer := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		mu.Lock()
+		roCalls++
+		mu.Unlock()
+		return srctest.Reply{Status: 200, Body: []byte(`[
+			{"legal": "Remote OK"},
+			{"id": "1", "company": "Acme", "position": "Inference Engineer", "tags": ["rust", "inference"], "apply_url": "https://boards.greenhouse.io/acme/jobs/3"},
+			{"id": "2", "company": "Beta", "position": "LLM Engineer", "tags": ["llm"], "apply_url": "https://jobs.lever.co/beta/1"},
+			{"id": "3", "company": "OffCo", "position": "Account Executive", "tags": ["rust"], "apply_url": "https://jobs.lever.co/offco/1"}
+		]`)}, true
+	})
+
+	oldProv, oldSleep := newProviderDoer, discoverSleep
+	newProviderDoer = func(host string, _ int64) (egress.Doer, error) {
+		switch host {
+		case dhimalayas.Host:
+			return hmDoer, nil
+		case dremoteok.Host:
+			return roDoer, nil
+		default:
+			t.Fatalf("unexpected host %q", host)
+			return nil, nil
+		}
+	}
+	discoverSleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { newProviderDoer, discoverSleep = oldProv, oldSleep })
+
+	// Without --allow-host, missing provider hosts are refused.
+	_, stderr := mustCode(t, 1, "watchlist", "discover", "--profile", "--providers", "himalayas,remoteok")
+	if !strings.Contains(stderr, "allowed_hosts") || !strings.Contains(stderr, "--allow-host") {
+		t.Fatalf("expected allow-host refusal, got %q", stderr)
+	}
+
+	// With --allow-host, both providers run, Remote OK fetches once, and Bearer auth is sent to Himalayas.
+	out, stderr := mustCode(t, 0, "watchlist", "discover", "--profile", "--providers", "himalayas,remoteok", "--country", "US", "--work-mode", "remote", "--allow-host", "--json")
+	if !strings.Contains(stderr, "--country, --work-mode") || !strings.Contains(stderr, "himalayas, remoteok") {
+		t.Errorf("expected unsupported filter warning on stderr, got %q", stderr)
+	}
+	if roCalls != 1 {
+		t.Fatalf("Remote OK feed fetched %d times across 3 searches, want 1", roCalls)
+	}
+	if len(hmQueries) != 3 {
+		t.Fatalf("Himalayas queried %d times (%v), want 3", len(hmQueries), hmQueries)
+	}
+	for _, h := range hmAuths {
+		if h != "Bearer hml_profile_secret" {
+			t.Errorf("Himalayas Authorization = %q, want Bearer hml_profile_secret", h)
+		}
+	}
+
+	doc := profileDocOf(t, out)
+	if len(doc.Providers) != 2 {
+		t.Fatalf("providers = %+v, want 2", doc.Providers)
+	}
+	acme, ok := profileBoardIn(doc, "gh", "acme")
+	if !ok || !acme.Corroborated || !slices.Equal(acme.Providers, []string{"himalayas", "remoteok"}) {
+		t.Errorf("acme = %+v, want corroborated with [himalayas remoteok]", acme)
+	}
+	amz, ok := profileBoardIn(doc, "az", "amazon")
+	if !ok || amz.Search != "Inference" || !slices.Equal(amz.Providers, []string{"himalayas"}) {
+		t.Errorf("amazon = %+v, want az/amazon with Search=Inference via himalayas", amz)
+	}
+	beta, ok := profileBoardIn(doc, "lv", "beta")
+	if !ok || !slices.Equal(beta.Providers, []string{"remoteok"}) {
+		t.Errorf("beta = %+v, want lv/beta via remoteok", beta)
+	}
+	for _, b := range doc.Boards {
+		if b.Token == "salesco" || b.Token == "internco" || b.Token == "offco" {
+			t.Errorf("off-profile board leaked: %+v", b)
+		}
+	}
+	cfg := watchlistOf(t, cfgPath)
+	for _, h := range []string{dhimalayas.Host, dremoteok.Host} {
+		if !slices.Contains(cfg.AllowedHosts, h) {
+			t.Errorf("allowed_hosts missing %s: %v", h, cfg.AllowedHosts)
+		}
+	}
+
+	// Text output reports provider summaries and attribution.
+	roCalls = 0
+	textOut, _ := mustCode(t, 0, "watchlist", "discover", "--profile", "--providers", "himalayas,remoteok")
+	if roCalls != 1 {
+		t.Errorf("text run fetched Remote OK %d times, want 1", roCalls)
+	}
+	for _, want := range []string{
+		"across 2 provider(s) (himalayas, remoteok)",
+		"himalayas (himalayas.app)",
+		"remoteok (remoteok.com)",
+		"Himalayas (https://himalayas.app)",
+		"Remote OK (https://remoteok.com)",
+		"(via himalayas, remoteok)",
+	} {
+		if !strings.Contains(textOut, want) {
+			t.Errorf("text output missing %q:\n%s", want, textOut)
+		}
+	}
+}
+
+func TestDiscoverProfileMultiProviderPartialRateLimitContinuesHealthyProviders(t *testing.T) {
+	profileSetup(t, func(c *config.Config) {
+		c.TitleSignals = config.TitleSignals{Include: []string{"Inference", "LLM Engineer"}}
+	})
+	fakeStacks(t, []string{"Rust", "Rust", "Rust"}, nil)
+
+	var mu sync.Mutex
+	var fhAsked, hmAsked []string
+
+	fhDoer := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		u, _ := url.Parse(r.URL)
+		q := u.Query().Get("q")
+		mu.Lock()
+		fhAsked = append(fhAsked, q)
+		mu.Unlock()
+		if q == "LLM Engineer" {
+			return srctest.Reply{Status: 429, Header: http.Header{"Retry-After": {"3600"}}}, true
+		}
+		return srctest.Reply{Status: 200, Body: fhBody(1,
+			fhJob{"greenhouse", "acme:1", "https://boards.greenhouse.io/acme/jobs/1", "Acme", "Inference Engineer"},
+		)}, true
+	})
+
+	hmDoer := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		u, _ := url.Parse(r.URL)
+		q := u.Query().Get("q")
+		mu.Lock()
+		hmAsked = append(hmAsked, q)
+		mu.Unlock()
+		return srctest.Reply{Status: 200, Body: []byte(`{
+			"totalCount": 1,
+			"jobs": [
+				{"guid": "` + q + `", "title": "LLM Inference Engineer", "companyName": "Beta", "applicationLink": "https://jobs.ashbyhq.com/beta/` + q + `"}
+			]
+		}`)}, true
+	})
+
+	oldProv, oldSleep := newProviderDoer, discoverSleep
+	newProviderDoer = func(host string, _ int64) (egress.Doer, error) {
+		switch host {
+		case freehire.Host:
+			return fhDoer, nil
+		case dhimalayas.Host:
+			return hmDoer, nil
+		default:
+			t.Fatalf("unexpected host %q", host)
+			return nil, nil
+		}
+	}
+	discoverSleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { newProviderDoer, discoverSleep = oldProv, oldSleep })
+
+	out, _ := mustCode(t, 0, "watchlist", "discover", "--profile", "--providers", "freehire,himalayas", "--allow-host", "--json")
+	if !slices.Equal(fhAsked, []string{"Inference", "LLM Engineer"}) {
+		t.Errorf("freehire asked %v, want stop after 429 on LLM Engineer", fhAsked)
+	}
+	if !slices.Equal(hmAsked, []string{"Inference", "LLM Engineer", "Rust"}) {
+		t.Errorf("himalayas asked %v, want all 3 searches completed", hmAsked)
+	}
+	doc := profileDocOf(t, out)
+	if !strings.Contains(doc.Stopped, "freehire") || !strings.Contains(doc.Stopped, "rate limited") {
+		t.Errorf("stopped = %q, want freehire rate limit notice", doc.Stopped)
+	}
+	if len(doc.Providers) != 2 || doc.Providers[0].Stopped == "" || doc.Providers[1].Stopped != "" {
+		t.Errorf("providers = %+v", doc.Providers)
+	}
+	if beta, ok := profileBoardIn(doc, "ab", "beta"); !ok || len(beta.FoundBy) != 3 {
+		t.Errorf("beta = %+v, want all 3 searches from healthy himalayas", beta)
+	}
+}
+
+// With no --providers, profile discovery asks the providers whose hosts the
+// owner already approved: approving only himalayas.app runs Himalayas alone
+// rather than refusing for freehire.me, which was never approved.
+func TestDiscoverProfileImplicitProvidersAreTheApprovedOnes(t *testing.T) {
+	profileSetup(t, func(c *config.Config) {
+		c.AllowedHosts = slices.DeleteFunc(c.AllowedHosts, func(h string) bool { return h == freehire.Host })
+		c.AllowedHosts = append(c.AllowedHosts, dhimalayas.Host)
+	})
+	fakeStacks(t, nil, nil)
+	hmDoer := srctest.NewFunc(func(srctest.Request) (srctest.Reply, bool) {
+		return srctest.Reply{Status: 200, Body: []byte(`{"totalCount": 1, "jobs": [
+			{"guid": "h1", "title": "Inference Engineer", "companyName": "Acme", "applicationLink": "https://boards.greenhouse.io/acme/jobs/1"}
+		]}`)}, true
+	})
+	oldProv, oldSleep := newProviderDoer, discoverSleep
+	newProviderDoer = func(host string, _ int64) (egress.Doer, error) {
+		if host != dhimalayas.Host {
+			t.Errorf("asked %q; only himalayas.app is approved", host)
+			return nil, errors.New("unexpected host")
+		}
+		return hmDoer, nil
+	}
+	discoverSleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { newProviderDoer, discoverSleep = oldProv, oldSleep })
+
+	out, stderr := mustCode(t, 0, "watchlist", "discover", "--profile", "--json")
+	doc := profileDocOf(t, out)
+	if len(doc.Providers) != 1 || doc.Providers[0].Name != "himalayas" {
+		t.Fatalf("providers = %+v, want himalayas alone (stderr %q)", doc.Providers, stderr)
+	}
+	if _, ok := profileBoardIn(doc, "gh", "acme"); !ok {
+		t.Errorf("gh/acme not found: %+v", doc.Boards)
+	}
+}
+
+// With no provider host approved, the default stays freehire, which asks to
+// be allowed as before.
+func TestDiscoverProfileImplicitProvidersNoneApprovedAsksForFreehire(t *testing.T) {
+	profileSetup(t, func(c *config.Config) {
+		c.AllowedHosts = slices.DeleteFunc(c.AllowedHosts, func(h string) bool { return h == freehire.Host })
+	})
+	fakeStacks(t, nil, nil)
+	_, stderr := mustCode(t, 1, "watchlist", "discover", "--profile")
+	if !strings.Contains(stderr, freehire.Host) || !strings.Contains(stderr, "--allow-host") {
+		t.Errorf("want a freehire.me allow-host refusal, got %q", stderr)
+	}
+}
+
+// A dry run names the providers it would ask, and a single non-Freehire
+// provider's run prints the source credit the provider contract requires.
+func TestDiscoverProfileSingleProviderHeadingAndCredit(t *testing.T) {
+	profileSetup(t, func(c *config.Config) {
+		c.AllowedHosts = append(c.AllowedHosts, dremoteok.Host)
+	})
+	fakeStacks(t, nil, nil)
+	roDoer := srctest.NewFunc(func(srctest.Request) (srctest.Reply, bool) {
+		return srctest.Reply{Status: 200, Body: []byte(`[
+			{"legal": "Remote OK"},
+			{"id": "1", "company": "Acme", "position": "Inference Engineer", "tags": ["inference"], "apply_url": "https://boards.greenhouse.io/acme/jobs/3"}
+		]`)}, true
+	})
+	oldProv, oldSleep := newProviderDoer, discoverSleep
+	newProviderDoer = func(host string, _ int64) (egress.Doer, error) {
+		if host != dremoteok.Host {
+			t.Errorf("asked %q", host)
+			return nil, errors.New("unexpected host")
+		}
+		return roDoer, nil
+	}
+	discoverSleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { newProviderDoer, discoverSleep = oldProv, oldSleep })
+
+	dry, _ := mustCode(t, 0, "watchlist", "discover", "--profile", "--providers", "remoteok", "--dry-run")
+	if strings.Contains(dry, freehire.Host) || !strings.Contains(dry, dremoteok.Host) {
+		t.Errorf("dry-run heading should name remoteok.com, not freehire.me:\n%s", dry)
+	}
+	dryAll, _ := mustCode(t, 0, "watchlist", "discover", "--profile", "--providers", "remoteok,himalayas", "--dry-run")
+	if !strings.Contains(dryAll, "across 2 provider(s) (remoteok, himalayas)") {
+		t.Errorf("multi-provider dry-run heading:\n%s", dryAll)
+	}
+
+	out, _ := mustCode(t, 0, "watchlist", "discover", "--profile", "--providers", "remoteok")
+	if !strings.Contains(out, "Remote OK (https://remoteok.com)") {
+		t.Errorf("single-provider text output missing the Remote OK source credit:\n%s", out)
 	}
 }

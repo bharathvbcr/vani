@@ -11,7 +11,7 @@
 import { isRecord } from "./guards";
 import type { FieldInfo } from "./types";
 import type { JobInfo } from "./draft";
-import { canonicalKeyPath, legacyPostingKey, pageKey, postingKey } from "./applied";
+import { canonicalKeyPath, legacyPostingKey, linkedInLegacyKey, pageKey, postingKey } from "./applied";
 import { JOB_HELP } from "./suggestjob";
 
 /**
@@ -99,13 +99,16 @@ export function mainEraResumeKey(url: unknown): string | null {
 
 /**
  * mainEraResumeKey when it is verifiably the same posting as resumeKey: it differs only in the percent-escapes a
- * segment kept (Engineer%2DII_JR1001 against Engineer-II_JR1001), so no requisition segment or query was stripped.
- * Those bindings are read and removed with the posting like its own route key; the others stay opt-in.
+ * segment kept (Engineer%2DII_JR1001 against Engineer-II_JR1001), so no requisition segment or query was stripped,
+ * or it is a LinkedIn key from before the routes folded that names this posting's ID itself (linkedInLegacyKey:
+ * /jobs/view/<slug>-<id>, never a shared search key). Those bindings are read and removed with the posting like its
+ * own route key; the others stay opt-in.
  */
 export function sameIdentityMainEraKey(url: unknown): string | null {
   const old = mainEraResumeKey(url);
   const key = resumeKey(url);
-  return old !== null && key !== null && canonicalKeyPath(old) === key ? old : null;
+  if (old === null || key === null) return null;
+  return canonicalKeyPath(old) === key || linkedInLegacyKey(url) === old ? old : null;
 }
 
 export function isPdf(b: Uint8Array): boolean {
@@ -230,7 +233,7 @@ const isError = (r: unknown): boolean => isRecord(r) && typeof r.error === "stri
  * One resume message end to end: the native call under the posting's key (`resumeKey`) and, for a page
  * whose route-specific key differs (Workday), this page's own exact-route key (`legacyResumeKey`), which
  * keeps the full requisition path and query parameters, and a `mainEraResumeKey` only when it is verifiably the
- * same posting (`sameIdentityMainEraKey`: percent-escapes differ, nothing else). Other `mainEraResumeKey`
+ * same posting (`sameIdentityMainEraKey`: percent-escapes differ, or a LinkedIn slug key naming this posting's ID). Other `mainEraResumeKey`
  * bindings are never read or deleted here; they are offered only via explicit reuse (`legacyResumeInfo` / `reuseLegacyResume`).
  *  - get / info / open: not found under `resumeKey` falls back to `legacyResumeKey`; a failed lookup is
  *    returned as the failure, never as "not found".

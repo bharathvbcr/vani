@@ -28,100 +28,48 @@ const (
 const ScrapeSuffix = "-scrape"
 
 type aggregatorHost struct {
-	domain string // lowercase registrable host, e.g. "linkedin.com"
-	slug   string // host with '.' replaced by '-', matching scrapeToken
-	name   string // display Source.Name, e.g. "LinkedIn"
+	domain   string // lowercase registrable host, e.g. "linkedin.com"
+	slug     string // host with '.' replaced by '-', matching scrapeToken
+	name     string // display Source.Name, e.g. "LinkedIn"
+	country  string // optional country code for region-scoped boards (e.g. Adzuna "mx")
+	guidance string // optional saved-search guidance template using {host} and {country}
 }
 
-// aggregatorHosts is the single registry of multi-employer job sites whose
-// browser-scraped pages are attributed to the job board rather than an
-// employer, and whose pages Vani does not fetch on a schedule. Subdomains of
-// each domain match too. Held in lockstep with extension/src/jobsites.ts via
-// extension/test/vectors/aggregator-hosts.json.
-var aggregatorHosts = buildAggregatorHosts([]struct {
-	name    string
-	domains []string
-}{
-	{name: "LinkedIn", domains: []string{
-		"linkedin.com", "linkedin.cn",
-	}},
-	{name: "Glassdoor", domains: []string{
-		"glassdoor.com", "glassdoor.co.in", "glassdoor.co.uk", "glassdoor.ca",
-		"glassdoor.com.au", "glassdoor.sg", "glassdoor.de", "glassdoor.fr",
-		"glassdoor.ie", "glassdoor.nl", "glassdoor.ch", "glassdoor.at",
-		"glassdoor.be", "glassdoor.es", "glassdoor.it", "glassdoor.com.br",
-		"glassdoor.com.mx", "glassdoor.com.ar", "glassdoor.com.hk", "glassdoor.co.nz",
-	}},
-	{name: "Naukri", domains: []string{
-		"naukri.com",
-	}},
-	{name: "Indeed", domains: []string{
-		"indeed.com", "indeed.co.uk", "indeed.ca", "indeed.co.in",
-		"indeed.com.au", "indeed.de", "indeed.fr", "indeed.nl",
-		"indeed.es", "indeed.it", "indeed.ch", "indeed.at",
-		"indeed.be", "indeed.ie", "indeed.co.jp", "indeed.com.sg",
-		"indeed.com.br", "indeed.com.mx", "indeed.com.hk", "indeed.com.my",
-		"indeed.com.ph", "indeed.com.pk", "indeed.co.za", "indeed.co.nz",
-		"indeed.pl", "indeed.pt", "indeed.se", "indeed.dk",
-		"indeed.no", "indeed.fi", "indeed.ae", "indeed.co.kr",
-	}},
-	{name: "Monster", domains: []string{
-		"monster.com", "monster.co.uk", "monster.ca", "monster.de",
-		"monster.fr", "monster.nl", "monster.es", "monster.it",
-		"monster.ch", "monster.at", "monster.be", "monster.ie",
-		"monster.se", "monster.fi", "monster.lu", "monster.com.sg",
-		"monster.com.my", "monster.com.hk", "monster.com.ph", "monster.co.in",
-		"monster.com.au",
-	}},
-	{name: "ZipRecruiter", domains: []string{
-		"ziprecruiter.com", "ziprecruiter.co.uk", "ziprecruiter.ca",
-		"ziprecruiter.com.au", "ziprecruiter.co.nz",
-	}},
-	{name: "Wellfound", domains: []string{
-		"wellfound.com",
-	}},
-	{name: "Dice", domains: []string{
-		"dice.com", "dice.co.uk",
-	}},
-	{name: "SimplyHired", domains: []string{
-		"simplyhired.com", "simplyhired.co.uk", "simplyhired.ca", "simplyhired.co.in",
-		"simplyhired.com.au", "simplyhired.de", "simplyhired.fr", "simplyhired.es",
-		"simplyhired.it", "simplyhired.nl", "simplyhired.be", "simplyhired.ch",
-		"simplyhired.at", "simplyhired.ie", "simplyhired.se", "simplyhired.pt",
-		"simplyhired.com.br", "simplyhired.com.mx", "simplyhired.co.jp", "simplyhired.co.za",
-	}},
-})
-
-func buildAggregatorHosts(groups []struct {
-	name    string
-	domains []string
-}) []aggregatorHost {
-	var out []aggregatorHost
-	for _, g := range groups {
-		for _, d := range g.domains {
-			out = append(out, aggregatorHost{
-				domain: d,
-				slug:   strings.ReplaceAll(d, ".", "-"),
-				name:   g.name,
-			})
+func lookupAggregatorHost(host string) (aggregatorHost, bool) {
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if host == "" {
+		return aggregatorHost{}, false
+	}
+	for _, a := range aggregatorHosts {
+		if host == a.domain || strings.HasSuffix(host, "."+a.domain) {
+			return a, true
 		}
 	}
-	return out
+	return aggregatorHost{}, false
 }
 
 // AggregatorSourceOfHost returns the board Source for host if it is one of the
 // known multi-employer job sites or a subdomain of one, else the zero Source.
 func AggregatorSourceOfHost(host string) Source {
-	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-	if host == "" {
-		return Source{}
-	}
-	for _, a := range aggregatorHosts {
-		if host == a.domain || strings.HasSuffix(host, "."+a.domain) {
-			return Source{Name: a.name}
-		}
+	if a, ok := lookupAggregatorHost(host); ok {
+		return Source{Name: a.name}
 	}
 	return Source{}
+}
+
+// AggregatorGuidanceOfHost returns the saved-search guidance message for host
+// if it is a known multi-employer job site with custom guidance, or "" if it
+// has no custom guidance or is not a known aggregator.
+func AggregatorGuidanceOfHost(host string) string {
+	a, ok := lookupAggregatorHost(host)
+	if !ok || a.guidance == "" {
+		return ""
+	}
+	msg := strings.ReplaceAll(a.guidance, "{host}", host)
+	if a.country != "" {
+		msg = strings.ReplaceAll(msg, "{country}", a.country)
+	}
+	return msg
 }
 
 // IsAggregatorHost reports whether host is one of the known multi-employer job

@@ -2804,7 +2804,22 @@ $("#clear-bank-btn").onclick = async () => {
   await refresh({ reloadContacts: false });
 };
 $("#clear-local-btn").onclick = async () => {
-  const ok = await openConfirmModal({
+  let vault = currentVaultStatus;
+  try {
+    const r = await bg<{ vault?: VaultStatus }>({ type: "vaultStatus" });
+    if (r?.vault) {
+      vault = r.vault;
+      renderVault(r.vault);
+    }
+  } catch { /* fall back to last known vault status; store still guards clearLocal */ }
+  const includeVault = vault?.encrypted === true;
+  const ok = await openConfirmModal(includeVault ? {
+    title: "Reset Local Storage & Vault Encryption?",
+    message: "Browser vault encryption is active. Use Clear bank to empty answers while keeping encryption. Resetting local storage will permanently wipe both local browser storage and vault encryption (including your encrypted answers and session key). Continue?",
+    confirmLabel: "Reset Storage & Vault",
+    destructive: true,
+    trigger: $<HTMLButtonElement>("#clear-local-btn"),
+  } : {
     title: "Reset Local Storage?",
     message: "Clear Vani browser storage (vaniBank, vaniBankMerged, and vaniBankHome) from chrome.storage.local and chrome.storage.session?",
     confirmLabel: "Reset Local Storage",
@@ -2812,10 +2827,12 @@ $("#clear-local-btn").onclick = async () => {
     trigger: $<HTMLButtonElement>("#clear-local-btn"),
   });
   if (!ok) return;
-  const res = await bgMutate({ type: "clearLocal" }, "Could not reset local browser storage.");
+  const msg: ExtensionToBackground = includeVault ? { type: "clearLocal", includeVault: true } : { type: "clearLocal" };
+  const res = await bgMutate(msg, "Could not reset local browser storage.");
   if (!res.ok) { toast(res.error.line); return; }
-  toast("Local browser storage cleared.");
+  toast(includeVault ? "Local browser storage and vault encryption cleared." : "Local browser storage cleared.");
   await refresh({ reloadContacts: false });
+  await refreshVault();
 };
 $("#reset-home-btn").onclick = async () => {
   const ok = await openConfirmModal({
@@ -2936,7 +2953,10 @@ function setVaultError(msg: string | FriendlyError | null): void {
   box.title = msg && typeof msg !== "string" ? msg.detail : "";
 }
 
+let currentVaultStatus: VaultStatus | null = null;
+
 function renderVault(vault: VaultStatus): void {
+  currentVaultStatus = vault;
   const card = $("#vault-card");
   if (!card) return;
   const v = vaultView(vault);
@@ -2944,12 +2964,16 @@ function renderVault(vault: VaultStatus): void {
   if (!v.card) return;
   $("#vault-status-badge").textContent = v.badge;
   $("#vault-legacy-banner").hidden = !v.legacyBanner;
+  const orphan = $("#vault-orphaned-banner");
+  if (orphan) orphan.hidden = !v.orphanedBanner;
   $("#vault-passphrase-row").hidden = !v.passphraseRow;
   $("#vault-enable").hidden = !v.enable;
   $("#vault-unlock").hidden = !v.unlock;
   $("#vault-lock").hidden = !v.lock;
   $("#vault-disable").hidden = !v.disable;
-  $("#vault-reset").hidden = !v.reset;
+  const reset = $("#vault-reset");
+  reset.hidden = !v.reset;
+  reset.textContent = v.orphanedBanner ? "Reset vault to recover" : "Forgot passphrase: reset";
 }
 
 async function refreshVault(): Promise<void> {
@@ -2992,14 +3016,23 @@ function wireVaultControls(): void {
   $("#vault-keep-os-disk").onclick = () => { void run({ type: "vaultKeepOsDisk" }, "Could not save the choice.", "Keeping disk protection."); };
   const reset = $("#vault-reset") as HTMLButtonElement;
   reset.onclick = async () => {
-    const ok = await openConfirmModal({
+    const orphaned = currentVaultStatus?.orphanedPref === true;
+    const ok = await openConfirmModal(orphaned ? {
+      title: "Reset browser vault?",
+      message: "Browser vault encryption is marked active, but no encrypted answers were found in this browser. Resetting clears the leftover encryption setting so you can save or import answers again.",
+      confirmLabel: "Reset vault",
+      destructive: true,
+      trigger: reset,
+    } : {
       title: "Reset the encrypted vault?",
       message: "There is no way to recover a forgotten passphrase. Reset deletes the encrypted answers in this browser; you can then import a JSON backup or save answers again.",
       confirmLabel: "Delete encrypted answers",
       destructive: true,
       trigger: reset,
     });
-    if (ok) await run({ type: "vaultReset" }, "Could not reset the vault.", "Encrypted answers deleted.");
+    // The setting-only prompt promised no answers would be deleted: the store holds the reset to that (orphanOnly) and refuses it if
+    // encrypted answers were saved since; run() then shows why and redraws the card, whose reset asks for the deleting confirmation.
+    if (ok) await run({ type: "vaultReset", ...(orphaned ? { orphanOnly: true } : {}) }, "Could not reset the vault.", orphaned ? "Browser vault reset." : "Encrypted answers deleted.");
   };
 }
 

@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  MANIFEST_PATH,
+  TARGETS,
+  loadAggregatorManifest,
+} from "../../scripts/sync-aggregator-hosts.mjs";
 import { runCrawlToVani } from "../src/crawlrun";
 import { INDEED_DOMAINS, JOB_SITES, MAX_SEARCH_CHARS, classifyHost, isUnsupportedSaveHost, jobSiteOf, searchDefaults, searchUrl, unreadSite } from "../src/jobsites";
 import { detectPortal } from "../src/portal";
@@ -168,6 +173,27 @@ describe("shared aggregator host vector parity", () => {
     for (const host of vec.reject) {
       expect(isUnsupportedSaveHost(host)).toBe(false);
       expect(jobSiteOf(host)).toBeNull();
+    }
+  });
+
+  test("generated Go and TypeScript host tables stay in sync with aggregator-hosts.json", () => {
+    const manifest = loadAggregatorManifest(MANIFEST_PATH);
+    for (const target of TARGETS) {
+      const actual = readFileSync(target.path, "utf8");
+      const expected = target.render(manifest);
+      expect(actual).toBe(expected);
+    }
+  });
+
+  test("Himalayas, Remote OK, and all 19 Adzuna domains (including adzuna.com.mx) disable save-search", () => {
+    const adzunaSite = vec.sites.find(s => s.id === "adzuna");
+    expect(adzunaSite?.domains).toHaveLength(19);
+    expect(adzunaSite?.domains).toContain("adzuna.com.mx");
+    for (const host of ["himalayas.app", "www.himalayas.app", "remoteok.com", "www.remoteok.com", "www.adzuna.com.mx"]) {
+      expect(isUnsupportedSaveHost(host)).toBe(true);
+    }
+    for (const host of ["nothimalayas.app", "notremoteok.com", "adzuna.mx", "adzuna.com.mx.evil.test"]) {
+      expect(isUnsupportedSaveHost(host)).toBe(false);
     }
   });
 });

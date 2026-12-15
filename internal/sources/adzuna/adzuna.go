@@ -730,11 +730,6 @@ func (j job) description(currency string) string {
 	return lead + srcutil.Sections(room, srcutil.Section{HTML: j.Description})
 }
 
-// adzunaDomains are the sites redirect_url links through, one per country.
-var adzunaDomains = []string{"adzuna.com", "adzuna.co.uk", "adzuna.at", "adzuna.com.au", "adzuna.be",
-	"adzuna.com.br", "adzuna.ca", "adzuna.ch", "adzuna.de", "adzuna.es", "adzuna.fr", "adzuna.in",
-	"adzuna.it", "adzuna.com.mx", "adzuna.nl", "adzuna.co.nz", "adzuna.pl", "adzuna.sg", "adzuna.co.za"}
-
 func adzunaHost(h string) bool {
 	h = strings.TrimSuffix(strings.ToLower(h), ".")
 	for _, d := range adzunaDomains {

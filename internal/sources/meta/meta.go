@@ -434,9 +434,12 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Boar
 	if final := tr.Final(); final != nil && !sameAddress(final, r.id) {
 		return posting.Posting{}, fmt.Errorf("%w: the page for job %s came from %s%s, not its own address", ErrShape, r.id, final.Hostname(), final.EscapedPath())
 	}
-	blocks := jsonld.Blocks(string(body))
+	blocks, truncated := jsonld.BlocksStatus(string(body))
 	posts := jsonld.ExtractBlocks(blocks)
 	if len(posts) == 0 {
+		if truncated != "" {
+			return posting.Posting{}, fmt.Errorf("%w: truncated HTML for job %s: %s", ErrShape, r.id, truncated)
+		}
 		if len(blocks) == 0 {
 			return posting.Posting{}, errDetailGone
 		}

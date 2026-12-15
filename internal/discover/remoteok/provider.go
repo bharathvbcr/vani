@@ -1,7 +1,7 @@
 // Package remoteok implements a board-discovery provider backed by Remote OK's
 // approved public API (GET https://remoteok.com/api, docs/LEGAL.md). It filters
 // the recent feed against the owner's search terms and extracts employer ATS
-// boards from each matching job's apply_url via sources.BoardFromURL.
+// boards from each matching job's apply_url via discover.ExtractBoard.
 package remoteok
 
 import (
@@ -10,14 +10,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/discover"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -39,25 +38,30 @@ const (
 	MaxBody     = 4 << 20
 	MaxSearch   = 200
 	maxName     = 120
-	maxURL      = 2048
+	maxTitle    = 200
+	maxLocation = 200
 	retryBudget = 15 * time.Second
 )
 
-const (
-	reasonBadURL   = "the apply URL is not a usable https URL"
-	reasonNoBoard  = "the apply URL names no supported employer ATS board"
-	reasonRefused  = "board refused: "
-	reasonBadToken = "the board token holds non-printable characters"
-)
-
-// Provider queries Remote OK's public API through Doer.
+// Provider queries Remote OK's public API through Doer and caches the feed per
+// Provider instance so multi-search runs (such as --profile) fetch APIURL at
+// most once.
 type Provider struct {
 	Doer egress.Doer
+
+	mu     sync.Mutex
+	cached bool
+	raw    []json.RawMessage
 }
 
-func (Provider) Name() string        { return ProviderName }
-func (Provider) Host() string        { return Host }
-func (Provider) Attribution() string { return Attribution }
+// NewProvider returns a *Provider backed by doer with per-run feed caching.
+func NewProvider(doer egress.Doer) *Provider {
+	return &Provider{Doer: doer}
+}
+
+func (*Provider) Name() string        { return ProviderName }
+func (*Provider) Host() string        { return Host }
+func (*Provider) Attribution() string { return Attribution }
 
 type wireJob struct {
 	ID       json.RawMessage `json:"id"`
@@ -69,9 +73,10 @@ type wireJob struct {
 	Legal    *string         `json:"legal"`
 }
 
-// Search reads Remote OK's recent feed, filters rows matching q.Search, and
-// extracts employer ATS candidate boards from apply_url.
-func (p Provider) Search(ctx context.Context, q discover.Query) (discover.ProviderResult, error) {
+// Search reads Remote OK's recent feed (cached per Provider instance), filters
+// rows matching q.Search, and extracts employer ATS candidate boards from
+// apply_url plus normalized postings for profile mode.
+func (p *Provider) Search(ctx context.Context, q discover.Query) (discover.ProviderResult, error) {
 	if p.Doer == nil {
 		return discover.ProviderResult{}, errors.New("remoteok discover: no http doer configured")
 	}
@@ -86,16 +91,9 @@ func (p Provider) Search(ctx context.Context, q discover.Query) (discover.Provid
 	}
 	ctx = srcutil.WithRetryBudget(ctx, retryBudget)
 
-	body, err := srcutil.GetBodyLimit(ctx, p.Doer, APIURL, "application/json", MaxBody)
+	raw, fromCache, err := p.loadFeed(ctx)
 	if err != nil {
 		return discover.ProviderResult{}, err
-	}
-	var raw []json.RawMessage
-	if err := json.Unmarshal(body, &raw); err != nil {
-		return discover.ProviderResult{}, fmt.Errorf("remoteok discover: unexpected api response: %w", err)
-	}
-	if raw == nil {
-		return discover.ProviderResult{}, errors.New("remoteok discover: response is not an array")
 	}
 
 	terms := strings.Fields(strings.ToLower(search))
@@ -110,12 +108,17 @@ func (p Provider) Search(ctx context.Context, q discover.Query) (discover.Provid
 	var boardKeys []string
 	unreadable := map[string]int{}
 	seen := map[string]bool{}
+	var outPostings []discover.Posting
 
+	pages := 1
+	if fromCache {
+		pages = 0
+	}
 	meta := discover.ProviderMeta{
 		Name:        ProviderName,
 		Host:        Host,
 		Attribution: Attribution,
-		Pages:       1,
+		Pages:       pages,
 	}
 
 	for i, item := range raw {
@@ -140,6 +143,17 @@ func (p Provider) Search(ctx context.Context, q discover.Query) (discover.Provid
 			}
 			seen[idKey] = true
 		}
+		company := cleanText(w.Company, maxName)
+		outPostings = append(outPostings, discover.Posting{
+			Provider:   ProviderName,
+			Source:     ProviderName,
+			ExternalID: idKey,
+			URL:        strings.TrimSpace(w.ApplyURL),
+			Company:    company,
+			Title:      cleanText(w.Position, maxTitle),
+			Location:   cleanText(w.Location, maxLocation),
+			ExcludeATS: posting.RemoteOK,
+		})
 		b, reason := boardFromApplyURL(w.ApplyURL, search)
 		if reason != "" {
 			unreadable[reason]++
@@ -153,7 +167,7 @@ func (p Provider) Search(ctx context.Context, q discover.Query) (discover.Provid
 			boardKeys = append(boardKeys, key)
 		}
 		a.postings++
-		if company := cleanName(w.Company); company != "" {
+		if company != "" {
 			if a.names[company] == 0 {
 				a.order = append(a.order, company)
 			}
@@ -203,7 +217,30 @@ func (p Provider) Search(ctx context.Context, q discover.Query) (discover.Provid
 		Meta:       meta,
 		Boards:     outBoards,
 		Unreadable: outUnreadable,
+		Postings:   outPostings,
 	}, nil
+}
+
+func (p *Provider) loadFeed(ctx context.Context) ([]json.RawMessage, bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cached {
+		return p.raw, true, nil
+	}
+	body, err := srcutil.GetBodyLimit(ctx, p.Doer, APIURL, "application/json", MaxBody)
+	if err != nil {
+		return nil, false, err
+	}
+	var raw []json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, false, fmt.Errorf("remoteok discover: unexpected api response: %w", err)
+	}
+	if raw == nil {
+		return nil, false, errors.New("remoteok discover: response is not an array")
+	}
+	p.raw = raw
+	p.cached = true
+	return raw, false, nil
 }
 
 func matchesTerms(w wireJob, terms []string) bool {
@@ -217,31 +254,14 @@ func matchesTerms(w wireJob, terms []string) bool {
 }
 
 func boardFromApplyURL(rawLink, search string) (sources.Board, string) {
-	rawLink = strings.TrimSpace(rawLink)
-	if rawLink == "" || len(rawLink) > maxURL {
-		return sources.Board{}, reasonBadURL
-	}
-	u, err := url.Parse(rawLink)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || srcutil.CheckURL("apply_url", rawLink) != nil {
-		return sources.Board{}, reasonBadURL
-	}
-	b, known, err := sources.BoardFromURL(u)
-	if !known || err != nil || b.ATS == posting.RemoteOK {
-		return sources.Board{}, reasonNoBoard
-	}
-	if b.ATS == posting.Workday || b.ATS == posting.OracleHCM || b.ATS == posting.Himalayas {
-		b.Search = search
-	}
-	if err := config.ValidBoard(b); err != nil {
-		return sources.Board{}, reasonRefused + err.Error()
-	}
-	if !printable(b.Token) || !printable(b.BoardName) || !printable(b.Host) {
-		return sources.Board{}, reasonBadToken
-	}
-	return b, ""
+	return discover.ExtractBoard(rawLink, discover.ExtractOptions{
+		ExcludeATS: posting.RemoteOK,
+		Searches:   []string{search},
+		URLField:   "apply_url",
+	})
 }
 
-func cleanName(s string) string {
+func cleanText(s string, maxRunes int) string {
 	s = strings.Join(strings.FieldsFunc(s, unicode.IsSpace), " ")
 	s = strings.Map(func(r rune) rune {
 		if r == ' ' || unicode.IsPrint(r) {
@@ -250,12 +270,8 @@ func cleanName(s string) string {
 		return -1
 	}, s)
 	s = strings.TrimSpace(s)
-	if utf8.RuneCountInString(s) > maxName {
-		s = string([]rune(s)[:maxName])
+	if utf8.RuneCountInString(s) > maxRunes {
+		s = string([]rune(s)[:maxRunes])
 	}
 	return strings.TrimSpace(s)
-}
-
-func printable(s string) bool {
-	return !strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) })
 }

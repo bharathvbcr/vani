@@ -887,7 +887,6 @@ export function isAllowedPostingUrl(rawUrl: string): boolean {
 
   const hasPostingId =
     ID_PARAMS.some(p => (u.searchParams.get(p) ?? "").trim() !== "") ||
-    /^\d+$/.test((u.searchParams.get("currentJobId") ?? "").trim()) ||
     rawPath.split("/").some(seg => /^\d+$/.test(seg) || /\d{4,}/.test(seg) || POSTING_UUID.test(seg)) ||
     isWorkableShortcodePath(rawPath);
   return hasPostingId || POSTING_PATH_WORD.test(rawPath);

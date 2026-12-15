@@ -62,30 +62,6 @@ var icimsHostReserved = map[string]bool{
 // /job/{city}/{title}/{company_id}/{job_id}.
 var talentBrewDiscoverPath = regexp.MustCompile(`^/job/([A-Za-z0-9%._~-]{1,1000})/([A-Za-z0-9%._~-]{1,1000})/([0-9]{1,10})/([0-9]{1,20})/?$`)
 
-// adzunaHostCountry maps Adzuna's public website domains to the country code
-// token accepted by api.adzuna.com.
-var adzunaHostCountry = map[string]string{
-	"adzuna.com":    "us",
-	"adzuna.co.uk":  "gb",
-	"adzuna.ca":     "ca",
-	"adzuna.com.au": "au",
-	"adzuna.de":     "de",
-	"adzuna.fr":     "fr",
-	"adzuna.nl":     "nl",
-	"adzuna.in":     "in",
-	"adzuna.sg":     "sg",
-	"adzuna.co.nz":  "nz",
-	"adzuna.co.za":  "za",
-	"adzuna.com.br": "br",
-	"adzuna.pl":     "pl",
-	"adzuna.at":     "at",
-	"adzuna.ch":     "ch",
-	"adzuna.it":     "it",
-	"adzuna.es":     "es",
-	"adzuna.be":     "be",
-	"adzuna.mx":     "mx",
-}
-
 func fixedHost(h string) func(Board) (string, bool) {
 	return func(Board) (string, bool) { return h, true }
 }

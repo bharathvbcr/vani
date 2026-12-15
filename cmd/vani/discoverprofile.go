@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/discover"
 	"github.com/bharathvbcr/Vani/internal/discover/freehire"
+	dhimalayas "github.com/bharathvbcr/Vani/internal/discover/himalayas"
 	"github.com/bharathvbcr/Vani/internal/discover/searchplan"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -22,8 +25,7 @@ const (
 	maxDiscoverAdd = 50
 	// profileDiscoverTimeout bounds one `watchlist discover --profile`: at most
 	// searchplan.MaxSearches searches of freehire.MaxPages pages, each spaced
-	// freehire.PageGap apart and bounded by the client's timeout and retry
-	// budget.
+	// per provider and bounded by the client's timeout and retry budget.
 	profileDiscoverTimeout = 12 * time.Minute
 	// profileTextBoards is the most boards the text form lists; --json lists all.
 	profileTextBoards = 40
@@ -57,6 +59,7 @@ var profileStacks = func(cfg config.Config) ([]string, error) {
 type profileDiscoverOptions struct {
 	filters     freehire.Query // Country, WorkMode, Seniority; Search unused
 	pages       int
+	providers   string
 	asJSON      bool
 	allowHost   bool
 	maxSearches int
@@ -85,17 +88,22 @@ type profileDiscoverJSON struct {
 	KBError string `json:"kb_error,omitempty"`
 	DryRun  bool   `json:"dry_run"`
 	// Stopped is why later searches were not asked, when one ended the run.
-	Stopped    string              `json:"stopped,omitempty"`
-	Meta       profileMetaJSON     `json:"meta"`
-	Boards     []profileBoardJSON  `json:"boards"`
-	Unreadable []unreadableJSON    `json:"unreadable"`
-	Added      []watchlistJSON     `json:"added"`
-	NotAdded   []profileNotAddedJS `json:"not_added"`
+	Stopped    string                  `json:"stopped,omitempty"`
+	Providers  []discover.ProviderMeta `json:"providers,omitempty"`
+	Meta       profileMetaJSON         `json:"meta"`
+	Boards     []profileBoardJSON      `json:"boards"`
+	Unreadable []unreadableJSON        `json:"unreadable"`
+	Added      []watchlistJSON         `json:"added"`
+	NotAdded   []profileNotAddedJS     `json:"not_added"`
+
+	// planned is the providers selected to ask, for the text heading of a
+	// dry run, which asks none and so has no Providers.
+	planned []string
 }
 
 type profileSearchJSON struct {
 	searchplan.Search
-	// Read is true when freehire answered the search.
+	// Read is true when at least one discovery provider answered the search.
 	Read    bool `json:"read"`
 	Total   int  `json:"total"`
 	Fetched int  `json:"fetched"`
@@ -133,6 +141,8 @@ type profileBoardJSON struct {
 	Search    string   `json:"search,omitempty"`
 	Searches  []string `json:"searches,omitempty"`
 	Postings  int      `json:"postings"`
+	// Providers lists the discovery providers that found an on-profile posting here.
+	Providers []string `json:"providers,omitempty"`
 	// FoundBy is the profile searches that found an on-profile posting here.
 	FoundBy []string `json:"found_by"`
 	Titles  []string `json:"sample_titles"`
@@ -152,7 +162,7 @@ type profileBoardJSON struct {
 	// one watched.
 	AddCommand string `json:"add_command,omitempty"`
 	// Mirrors is the boards that list only postings this board lists too
-	// (freehire.MergedBoard.Mirrors): one employer's other career sites.
+	// (discover.MergedBoard.Mirrors): one employer's other career sites.
 	// --add never adds one.
 	Mirrors []profileMirrorJSON `json:"mirrors"`
 }
@@ -180,11 +190,25 @@ type profileNotAddedJS struct {
 // errNothingAdded aborts the config save when --add found nothing to add.
 var errNothingAdded = errors.New("nothing to add")
 
+// providerSearchGap is the wait between consecutive profile searches for one
+// provider. Remote OK caches its feed per run, so subsequent searches are
+// in-memory and need no delay.
+func providerSearchGap(name string) time.Duration {
+	switch name {
+	case freehire.ProviderName:
+		return freehire.PageGap
+	case dhimalayas.ProviderName:
+		return dhimalayas.PageGap
+	default:
+		return 0
+	}
+}
+
 // discoverProfile is `watchlist discover --profile`: it plans searches from
 // the owner's role words and knowledge-base skills (internal/discover/searchplan),
-// asks freehire.me each, keeps the results whose titles pass the owner's own
-// title rules, and ranks the boards they are on by how many searches reached
-// them. It edits the watchlist only with --add.
+// asks each selected discovery provider, keeps the results whose titles pass
+// the owner's own title rules, and ranks the boards they are on by how many
+// searches reached them. It edits the watchlist only with --add.
 func (e *env) discoverProfile(o profileDiscoverOptions) error {
 	if !o.maxSkillsSet && o.maxSearches >= 1 {
 		o.maxSkills = min(o.maxSkills, o.maxSearches)
@@ -208,9 +232,16 @@ func (e *env) discoverProfile(o profileDiscoverOptions) error {
 	if err := probe.Check(); err != nil {
 		return usagef("watchlist discover: %v", err)
 	}
+	selectedNames, err := parseProviderNames(o.providers)
+	if err != nil {
+		return usagef("watchlist discover: %v", err)
+	}
 	cfg, err := e.loadConfig()
 	if err != nil {
 		return err
+	}
+	if len(selectedNames) == 0 {
+		selectedNames = defaultProviderNames(cfg.AllowedHosts)
 	}
 
 	doc := profileDiscoverJSON{
@@ -249,85 +280,235 @@ func (e *env) discoverProfile(o profileDiscoverOptions) error {
 		return fmt.Errorf("watchlist discover --profile: no searches to make: %s", why)
 	}
 	if o.dryRun {
+		doc.planned = selectedNames
 		return e.writeProfileDiscover(o.asJSON, doc)
 	}
 
-	if err := e.ensureFreehireHost(&cfg, o.allowHost); err != nil {
+	if err := e.ensureProviderHosts(&cfg, selectedNames, o.allowHost); err != nil {
 		return err
 	}
-	doer, err := newDiscoverDoer()
+	warnUnsupportedFilters(e.stderr, selectedNames, o.filters.Country, o.filters.WorkMode, o.filters.Seniority)
+	providers, err := e.buildDiscoverProviders(selectedNames, o.pages)
 	if err != nil {
 		return err
 	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), profileDiscoverTimeout)
 	defer cancel()
 	ctx, saveThrottle := e.withHostThrottle(ctx)
 	defer saveThrottle()
-	client := freehire.Client{Doer: doer, Pages: o.pages, Gap: freehire.PageGap, Sleep: discoverSleep}
 	sleep := discoverSleep
 	if sleep == nil {
 		sleep = srcutil.Sleep
 	}
+
+	type searchOutcome struct {
+		read    bool
+		res     discover.ProviderResult
+		errText string
+	}
+	type providerRun struct {
+		perSearch []searchOutcome
+		stopped   string
+		firstErr  string
+		fatalErr  error
+		succeeded int
+	}
+
+	runs := make([]providerRun, len(providers))
+	conc := min(len(providers), discover.MaxConcurrency)
+	sem := make(chan struct{}, conc)
+	var wg sync.WaitGroup
+	for pi, prov := range providers {
+		runs[pi].perSearch = make([]searchOutcome, len(doc.Searches))
+		wg.Add(1)
+		go func(idx int, p discover.Provider) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				runs[idx].stopped = "the run's time limit ended before " + p.Name() + " started"
+				runs[idx].firstErr = oneLine(ctx.Err().Error(), maxSearchErrorRunes)
+				return
+			}
+			gap := providerSearchGap(p.Name())
+			run := &runs[idx]
+			for si, s := range doc.Searches {
+				if si > 0 && gap > 0 {
+					if err := sleep(ctx, gap); err != nil {
+						run.stopped = "the run's time limit ended before search " + quoteSearch(s.Text) + " was asked"
+						if run.firstErr == "" {
+							run.firstErr = quoteSearch(s.Text) + ": " + oneLine(err.Error(), maxSearchErrorRunes)
+						}
+						break
+					}
+				}
+				res, err := p.Search(ctx, discover.Query{
+					Search:    s.Text,
+					Country:   o.filters.Country,
+					WorkMode:  o.filters.WorkMode,
+					Seniority: o.filters.Seniority,
+					Pages:     o.pages,
+				})
+				if err != nil {
+					var errText string
+					stopNow := false
+					switch {
+					case errors.Is(err, freehire.ErrNotFound):
+						errText = oneLine(err.Error(), maxSearchErrorRunes)
+						run.fatalErr = err
+						run.stopped = errText
+						stopNow = true
+					case errors.Is(err, srcutil.ErrRateLimited):
+						if p.Name() == freehire.ProviderName {
+							errText = "rate limited (HTTP 429)"
+						} else {
+							errText = oneLine(err.Error(), maxSearchErrorRunes)
+						}
+						run.stopped = fmt.Sprintf("%s rate limited search %s; later searches were not asked", p.Host(), quoteSearch(s.Text))
+						stopNow = true
+					case ctx.Err() != nil:
+						errText = oneLine(err.Error(), maxSearchErrorRunes)
+						run.stopped = "the run's time limit ended during search " + quoteSearch(s.Text)
+						stopNow = true
+					default:
+						errText = oneLine(err.Error(), maxSearchErrorRunes)
+					}
+					run.perSearch[si].errText = errText
+					if run.firstErr == "" {
+						run.firstErr = quoteSearch(s.Text) + ": " + errText
+					}
+					if stopNow {
+						break
+					}
+					continue
+				}
+				run.succeeded++
+				out := &run.perSearch[si]
+				out.read = true
+				out.res = res
+				if res.Meta.Stopped != "" {
+					out.errText = oneLine(res.Meta.Stopped, maxSearchErrorRunes)
+				}
+			}
+		}(pi, prov)
+	}
+	wg.Wait()
+
+	if len(providers) == 1 && runs[0].fatalErr != nil {
+		return runs[0].fatalErr
+	}
+
+	multiProvider := len(providers) > 1
 	keep := profileKeep(cfg)
-	var hits []freehire.Hit
+	var hits []discover.SearchHit
 	firstErr := ""
-	for i := range doc.Searches {
-		row := &doc.Searches[i]
-		if doc.Stopped != "" {
-			continue
+	doc.Providers = make([]discover.ProviderMeta, len(providers))
+	var stoppedParts []string
+	for pi, p := range providers {
+		run := &runs[pi]
+		pm := discover.ProviderMeta{
+			Name:        p.Name(),
+			Host:        p.Host(),
+			Attribution: p.Attribution(),
+			Stopped:     run.stopped,
 		}
-		if i > 0 {
-			if err := sleep(ctx, freehire.PageGap); err != nil {
-				doc.Stopped = "the run's time limit ended before search " + quoteSearch(row.Text) + " was asked"
+		if run.succeeded == 0 && run.firstErr != "" {
+			pm.Error = run.firstErr
+		}
+		if run.firstErr != "" && firstErr == "" {
+			if multiProvider {
+				firstErr = p.Name() + ": " + run.firstErr
+			} else {
+				firstErr = run.firstErr
+			}
+		}
+		if run.stopped != "" {
+			if multiProvider {
+				stoppedParts = append(stoppedParts, p.Name()+": "+run.stopped)
+			} else {
+				stoppedParts = append(stoppedParts, run.stopped)
+			}
+		}
+		doc.Providers[pi] = pm
+	}
+	doc.Stopped = strings.Join(stoppedParts, "; ")
+
+	for si := range doc.Searches {
+		row := &doc.Searches[si]
+		hit := discover.SearchHit{Search: row.Text}
+		var rowErrs []string
+		for pi, p := range providers {
+			out := runs[pi].perSearch[si]
+			if out.errText != "" {
+				if multiProvider {
+					rowErrs = append(rowErrs, p.Name()+": "+out.errText)
+				} else {
+					rowErrs = append(rowErrs, out.errText)
+				}
+			}
+			if !out.read {
 				continue
 			}
-		}
-		q := o.filters
-		q.Search = row.Text
-		res, err := client.Search(ctx, q)
-		switch {
-		case errors.Is(err, freehire.ErrNotFound):
-			return err
-		case errors.Is(err, srcutil.ErrRateLimited):
-			row.Error = "rate limited (HTTP 429)"
-			doc.Stopped = fmt.Sprintf("%s rate limited search %s; later searches were not asked", freehire.Host, quoteSearch(row.Text))
-		case err != nil && ctx.Err() != nil:
-			row.Error = oneLine(err.Error(), maxSearchErrorRunes)
-			doc.Stopped = "the run's time limit ended during search " + quoteSearch(row.Text)
-		case err != nil:
-			row.Error = oneLine(err.Error(), maxSearchErrorRunes)
-		}
-		if err != nil {
-			if firstErr == "" {
-				firstErr = quoteSearch(row.Text) + ": " + row.Error
+			row.Read = true
+			row.Total += out.res.Meta.Total
+			row.Fetched += out.res.Meta.Fetched
+			if out.res.Meta.Capped {
+				row.Capped = true
 			}
-			continue
-		}
-		row.Read, row.Total, row.Fetched, row.Capped = true, res.Total, res.Fetched, res.Capped
-		if res.Stopped != "" {
-			row.Error = oneLine(res.Stopped, maxSearchErrorRunes)
-		}
-		hit := freehire.Hit{Search: row.Text}
-		for _, j := range res.Jobs {
-			if keep(j) {
-				hit.Jobs = append(hit.Jobs, j)
-			} else {
-				doc.Meta.OffProfile++
+			pm := &doc.Providers[pi]
+			pm.Total += out.res.Meta.Total
+			pm.Fetched += out.res.Meta.Fetched
+			pm.Pages += out.res.Meta.Pages
+			pm.Skipped += out.res.Meta.Skipped
+			pm.Repeated += out.res.Meta.Repeated
+			if out.res.Meta.Capped {
+				pm.Capped = true
+			}
+			for _, jp := range out.res.Postings {
+				if keep(jp) {
+					hit.Postings = append(hit.Postings, jp)
+				} else {
+					doc.Meta.OffProfile++
+				}
 			}
 		}
-		row.Kept = len(hit.Jobs)
-		doc.Meta.Kept += row.Kept
-		hits = append(hits, hit)
+		if len(rowErrs) > 0 {
+			row.Error = strings.Join(rowErrs, "; ")
+		}
+		if row.Read {
+			row.Kept = len(hit.Postings)
+			doc.Meta.Kept += row.Kept
+			hits = append(hits, hit)
+		}
 	}
 	if len(hits) == 0 {
 		return fmt.Errorf("watchlist discover --profile: no search could be read (%s)", firstErr)
 	}
 
-	merged := freehire.Merge(hits, titleEvidence(cfg.TitleSignals))
+	merged := discover.Merge(hits, titleEvidence(cfg.TitleSignals))
 	doc.Meta.Distinct, doc.Meta.Repeated = merged.Distinct, merged.Repeated
 	for _, u := range merged.Unreadable {
-		doc.Unreadable = append(doc.Unreadable, unreadableJSON{Source: u.Source, Reason: u.Reason, Count: u.Count})
+		item := unreadableJSON{Source: u.Source, Reason: u.Reason, Count: u.Count}
+		if multiProvider {
+			item.Provider = u.Provider
+		}
+		doc.Unreadable = append(doc.Unreadable, item)
+		for pi := range doc.Providers {
+			if doc.Providers[pi].Name == u.Provider {
+				doc.Providers[pi].Unreadable += u.Count
+			}
+		}
 	}
+	for _, mb := range merged.Boards {
+		for pi := range doc.Providers {
+			if slices.Contains(mb.Providers, doc.Providers[pi].Name) {
+				doc.Providers[pi].Boards++
+			}
+		}
+	}
+
 	added := map[string]bool{}
 	if o.add > 0 {
 		var addedBoards []sources.Board
@@ -380,8 +561,8 @@ func (e *env) discoverProfile(o profileDiscoverOptions) error {
 	for _, mb := range merged.Boards {
 		b := mb.Board
 		out := profileBoardJSON{ATS: string(b.ATS), Token: b.Token, Company: b.Company, Host: b.Host, BoardName: b.BoardName,
-			Region: b.Region, Search: b.Search, Searches: b.Searches, Postings: mb.Postings, FoundBy: mb.Searches, Titles: mb.Titles,
-			Evidence: mb.Evidence, Corroborated: corroborated(mb)}
+			Region: b.Region, Search: b.Search, Searches: b.Searches, Postings: mb.Postings, Providers: mb.Providers,
+			FoundBy: mb.Searches, Titles: mb.Titles, Evidence: mb.Evidence, Corroborated: corroborated(mb)}
 		if !out.Corroborated {
 			doc.Meta.Weak++
 		}
@@ -414,7 +595,7 @@ func (e *env) discoverProfile(o profileDiscoverOptions) error {
 // watchedIn is whether the owner watches mb: the board itself, or one of its
 // mirrors (then as names it, "ats/token"), since a mirror reads the same
 // postings.
-func watchedIn(watchlist []sources.Board, mb freehire.MergedBoard) (as string, watched bool) {
+func watchedIn(watchlist []sources.Board, mb discover.MergedBoard) (as string, watched bool) {
 	if slices.ContainsFunc(watchlist, func(x sources.Board) bool { return sameBoard(x, mb.Board) }) {
 		return "", true
 	}
@@ -432,15 +613,15 @@ func watchedIn(watchlist []sources.Board, mb freehire.MergedBoard) (as string, w
 // company, location as the run applies it to a listing) or a drop rule read
 // from the title drops it. A result with no title passes only when include is
 // empty; one with no location is kept by the location rules, as in a run.
-func profileKeep(cfg config.Config) func(freehire.Job) bool {
+func profileKeep(cfg config.Config) func(discover.Posting) bool {
 	drops := dropPolicy(cfg, cfg.Decide.DecisionName()).ListedDrops()
 	sig := cfg.TitleSignals
-	return func(j freehire.Job) bool {
-		r := sig.Rank(j.Title)
+	return func(p discover.Posting) bool {
+		r := sig.Rank(p.Title)
 		if r < 0 || (len(sig.Include) > 0 && r == 0) {
 			return false
 		}
-		return drops == nil || !drops(posting.Posting{Title: j.Title, Company: j.Company, Location: j.Location})
+		return drops == nil || !drops(posting.Posting{Title: p.Title, Company: p.Company, Location: p.Location})
 	}
 }
 
@@ -450,16 +631,16 @@ func profileKeep(cfg config.Config) func(freehire.Job) bool {
 // every title it finds, so that match says nothing; "Agent d'accueil" found by
 // "Agent" scores 0, "LLM Inference Engineer" found by "Inference" scores 1. A
 // skill search ("Rust") supplies no title word, so every include word counts.
-func titleEvidence(sig config.TitleSignals) func(search string, j freehire.Job) int {
-	return func(search string, j freehire.Job) int {
-		n := sig.Rank(j.Title)
+func titleEvidence(sig config.TitleSignals) func(search string, p discover.Posting) int {
+	return func(search string, p discover.Posting) int {
+		n := sig.Rank(p.Title)
 		if n <= 0 {
 			return 0
 		}
 		key := strings.ToLower(strings.Join(strings.Fields(search), " "))
 		for _, w := range sig.Include {
 			if strings.ToLower(strings.Join(strings.Fields(w), " ")) == key {
-				if (config.TitleSignals{Include: []string{w}}).Rank(j.Title) == 1 {
+				if (config.TitleSignals{Include: []string{w}}).Rank(p.Title) == 1 {
 					return n - 1
 				}
 				break
@@ -472,7 +653,7 @@ func titleEvidence(sig config.TitleSignals) func(search string, j freehire.Job) 
 // corroborated is whether a board has evidence its search words did not
 // supply: two or more searches found it, or a title matched a role word
 // beyond its own search's.
-func corroborated(mb freehire.MergedBoard) bool { return len(mb.Searches) >= 2 || mb.Evidence >= 1 }
+func corroborated(mb discover.MergedBoard) bool { return len(mb.Searches) >= 2 || mb.Evidence >= 1 }
 
 // ensureFreehireHost makes sure freehire.me is in allowed_hosts, adding it
 // only with allow; cfg is updated to match what was saved.
@@ -518,10 +699,31 @@ func (e *env) writeProfileDiscover(asJSON bool, doc profileDiscoverJSON) error {
 }
 
 // printProfileDiscover is the text form: the searches first (what was sent),
-// then what they found.
+// then per-provider status when multiple providers ran, then what they found.
 func (e *env) printProfileDiscover(doc profileDiscoverJSON) {
 	w := e.stdout
-	fmt.Fprintf(w, "profile searches (%d), sent to %s one at a time:\n", len(doc.Searches), freehire.Host)
+	multiProvider := len(doc.Providers) > 1
+	names, hosts := doc.planned, []string(nil)
+	if len(doc.Providers) > 0 {
+		names = nil
+		for _, p := range doc.Providers {
+			names, hosts = append(names, p.Name), append(hosts, p.Host)
+		}
+	} else {
+		for _, n := range names {
+			spec, _ := providerSpecByName(n)
+			hosts = append(hosts, spec.host)
+		}
+	}
+	if len(names) > 1 {
+		fmt.Fprintf(w, "profile searches (%d), across %d provider(s) (%s):\n", len(doc.Searches), len(names), strings.Join(names, ", "))
+	} else {
+		host := freehire.Host
+		if len(hosts) == 1 && hosts[0] != "" {
+			host = hosts[0]
+		}
+		fmt.Fprintf(w, "profile searches (%d), sent to %s one at a time:\n", len(doc.Searches), host)
+	}
 	for _, s := range doc.Searches {
 		line := fmt.Sprintf("  %-8s %s", s.From, s.Text)
 		if s.Entries > 0 {
@@ -550,6 +752,30 @@ func (e *env) printProfileDiscover(doc profileDiscoverJSON) {
 	if doc.DryRun {
 		fmt.Fprintln(w, "\n--dry-run: nothing was asked")
 		return
+	}
+	if multiProvider {
+		fmt.Fprintln(w, "\nproviders:")
+		for _, p := range doc.Providers {
+			if p.Error != "" {
+				fmt.Fprintf(w, "  %s (%s): failed: %s\n", p.Name, p.Host, oneLine(p.Error, 200))
+				continue
+			}
+			line := fmt.Sprintf("  %s (%s): read %d of %d matches (%d page(s), %d board(s), %d unreadable)",
+				p.Name, p.Host, p.Fetched, p.Total, p.Pages, p.Boards, p.Unreadable)
+			if p.Capped {
+				line += " [capped]"
+			}
+			fmt.Fprintln(w, line)
+			if p.Attribution != "" {
+				fmt.Fprintf(w, "    source: %s\n", p.Attribution)
+			}
+			if p.Stopped != "" {
+				fmt.Fprintf(w, "    stopped early: %s\n", p.Stopped)
+			}
+		}
+	}
+	if !multiProvider && len(doc.Providers) == 1 && doc.Providers[0].Error == "" && doc.Providers[0].Attribution != "" {
+		fmt.Fprintf(w, "\nsource: %s\n", doc.Providers[0].Attribution)
 	}
 	m := doc.Meta
 	fmt.Fprintf(w, "\n%d on-profile result(s), %d distinct across searches; %d off-profile title(s) left out by your title rules\n",
@@ -581,7 +807,11 @@ func (e *env) printProfileDiscover(doc profileDiscoverJSON) {
 		if !b.Corroborated {
 			state += ", weak"
 		}
-		fmt.Fprintf(w, "%3d search(es) %4d  %s  %s  %s  [%s]\n", len(b.FoundBy), b.Postings, b.ATS, b.Token, b.Company, state)
+		provSuffix := ""
+		if multiProvider && len(b.Providers) > 0 {
+			provSuffix = "  (via " + strings.Join(b.Providers, ", ") + ")"
+		}
+		fmt.Fprintf(w, "%3d search(es) %4d  %s  %s  %s%s  [%s]\n", len(b.FoundBy), b.Postings, b.ATS, b.Token, b.Company, provSuffix, state)
 		if len(b.Titles) > 0 {
 			fmt.Fprintf(w, "      e.g. %s\n", strings.Join(b.Titles, "; "))
 		}

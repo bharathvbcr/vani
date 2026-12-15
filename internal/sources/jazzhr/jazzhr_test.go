@@ -628,3 +628,30 @@ func TestLocationFallbacks(t *testing.T) {
 		t.Errorf("p1.Location = %q, want %q", got[1].Location, "Austin Office")
 	}
 }
+
+func TestDetailHandlesLongScriptsCommentsAndQuotedAngles(t *testing.T) {
+	page := `<!doctype html><html><head>` +
+		`<script data-track="` + strings.Repeat("z", 2048) + `">var x=1;</script>` +
+		`<!-- <script type="application/ld+json">{"@type":"JobPosting","title":"Commented"}</script> -->` +
+		`<script data-expr="a>b" type="application/ld+json">{
+			"@type": "JobPosting",
+			"title": "Resilient JazzHR Role",
+			"description": "<p>Build pipelines.</p>",
+			"datePosted": "2026-12-11",
+			"jobLocation": "Dallas, TX"
+		}</script></head><body></body></html>`
+
+	oneList := `<!doctype html><html><body class="job-board-list"><ul class="jobs-list">
+		<li><a href="/apply/OeXTxBNGsn/Analytics-Engineer">Analytics Engineer</a></li>
+	</ul></body></html>`
+	d := srctest.New(map[string]srctest.Reply{
+		"https://brightvisiontechnologies.applytojob.com/robots.txt":                          okText(robotsOK),
+		"https://brightvisiontechnologies.applytojob.com/apply":                               okText(oneList),
+		"https://brightvisiontechnologies.applytojob.com/apply/OeXTxBNGsn/Analytics-Engineer": okText(page),
+	})
+	s := &source{d: d, now: func() time.Time { return time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC) }, wait: noWait}
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 1 || got[0].Title != "Resilient JazzHR Role" {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+}

@@ -13,7 +13,11 @@ import Foundation
 public enum ResumePageKey {
     public static let maxBytes = 2048
 
-    private static let idParams = ["gh_jid", "jid", "job_id", "jobid", "req_id", "career_job_req_id", "jobId"]
+    private static let idParams = ["gh_jid", "jid", "job_id", "jobid", "req_id", "career_job_req_id", "jobId", "currentJobId"]
+    /// idParams before LinkedIn's currentJobId joined them (#621). The historical builders (legacyPostingKey,
+    /// oldSwiftPostingKey) use it, so a resume bound under a LinkedIn search page's bare key is still read as the
+    /// shared legacy key it is (ambiguousLegacyMatches), never mistaken for this page's own key.
+    private static let historicalIdParams = idParams.filter { $0 != "currentJobId" }
     private static let idValue = #"^[A-Za-z0-9_-]{1,64}$"#
     private static let boardValue = #"^[A-Za-z0-9_-]{1,100}$"#
     private static let tokenValue = #"^[0-9]{1,20}$"#
@@ -23,11 +27,12 @@ public enum ResumePageKey {
     /// Scheme, host, path and the job-naming parameters, or nil. A Greenhouse embedded
     /// form is the posting it embeds.
     public static func pageKey(_ raw: String) -> String? {
-        pageKey(raw, decoding: false)
+        pageKey(raw, decoding: false, params: idParams)
     }
 
-    /// pageKey, with `decoding` reproducing the normalizer the Mac app had before 44a2e9fb (normalizePath).
-    private static func pageKey(_ raw: String, decoding: Bool) -> String? {
+    /// pageKey, with `decoding` reproducing the normalizer the Mac app had before 44a2e9fb (normalizePath) and
+    /// `params` the job-naming parameters kept (historicalIdParams for the historical keys).
+    private static func pageKey(_ raw: String, decoding: Bool, params: [String]) -> String? {
         guard raw.utf16.count <= maxBytes, raw.utf8.count <= maxBytes else { return nil }
         let s = trim(raw)
         guard !s.isEmpty, !refused(s), hasHTTPHost(s), let parts = split(s) else { return nil }
@@ -49,7 +54,7 @@ public enum ResumePageKey {
         }
         let q = formMap(parts.query)
         var kept: [String] = []
-        for name in idParams {
+        for name in params {
             if let v = q[name], matches(v, idValue) { kept.append("\(name)=\(v)") }
         }
         let query = kept.isEmpty ? "" : "?" + kept.joined(separator: "&")
@@ -174,13 +179,18 @@ public enum ResumePageKey {
     }
 
     /// One key per posting. The pageKey string itself when the page is not a Workday
-    /// posting, so a caller can compare it without a second serialisation.
+    /// or LinkedIn posting, so a caller can compare it without a second serialisation.
     public static func postingKey(_ raw: String) -> String? {
         guard let page = pageKey(raw) else { return nil }
-        guard let p = workdayPosting(page, canonical: true) else { return page }
-        var kept = p.posting.dropLast().filter { workdaySegmentIsID($0) }
-        kept.append(p.slug)
-        return "\(p.base)/\(kept.joined(separator: "/"))\(p.query)"
+        if let p = workdayPosting(page, canonical: true) {
+            var kept = p.posting.dropLast().filter { workdaySegmentIsID($0) }
+            kept.append(p.slug)
+            return "\(p.base)/\(kept.joined(separator: "/"))\(p.query)"
+        }
+        if let li = linkedInPosting(page) {
+            return li
+        }
+        return page
     }
 
     /// The postingKey main computed before Workday ID segments and job-naming queries were kept
@@ -188,7 +198,7 @@ public enum ResumePageKey {
     /// vectors: legacy_posting_cases in extension/test/vectors/joburl.json. Resumes saved before then
     /// are bound under it, so it is read as a fallback and never written: same-title requisitions shared it.
     public static func legacyPostingKey(_ raw: String) -> String? {
-        guard let page = pageKey(raw) else { return nil }
+        guard let page = pageKey(raw, decoding: false, params: historicalIdParams) else { return nil }
         guard let p = workdayPosting(page, canonical: false) else { return page }
         return "\(p.base)/\(p.slug)"
     }
@@ -199,7 +209,7 @@ public enum ResumePageKey {
     /// ResumeStore.match tries this only when unambiguous, and ambiguousLegacyMatches surfaces it separately.
     /// Read only, never written: the extension never computes it.
     public static func oldSwiftPostingKey(_ raw: String) -> String? {
-        guard let page = pageKey(raw, decoding: true) else { return nil }
+        guard let page = pageKey(raw, decoding: true, params: historicalIdParams) else { return nil }
         guard let p = workdayPosting(page, canonical: false, decoding: true) else { return page }
         return "\(p.base)/\(p.slug)"
     }
@@ -216,10 +226,12 @@ public enum ResumePageKey {
         return "\(parts.scheme)://\(hostPort)\(path)\(query)"
     }
 
-    /// Whether `legacy` is an unambiguous spelling of `current` (no Workday requisition ID segments or
-    /// job-naming query parameters were stripped; only percent-encoding differs).
+    /// Whether `legacy` is an unambiguous spelling of `current`: no Workday requisition ID segments or
+    /// job-naming query parameters were stripped and only percent-encoding differs, or it is a LinkedIn key from
+    /// before the routes folded that names this posting's ID itself (`/jobs/view/<slug>-<id>` folds to `current`;
+    /// a shared search key names none). Mirrors `resume.ts sameIdentityMainEraKey`.
     public static func isUnambiguousLegacyKey(_ legacy: String, for current: String) -> Bool {
-        legacy == current || canonicalKeyPath(legacy) == canonicalKeyPath(current)
+        legacy == current || canonicalKeyPath(legacy) == canonicalKeyPath(current) || linkedInPosting(legacy) == current
     }
 
     /// A Workday posting page's parts (`base` is scheme://host/site/job), or nil for any other page.
@@ -251,6 +263,46 @@ public enum ResumePageKey {
         let hostPort = parts.port.map { "\(parts.host):\($0)" } ?? parts.host
         let query = parts.query.isEmpty ? "" : "?\(parts.query)"
         return ("\(parts.scheme)://\(hostPort)/\(site)/job", posting, slug, query)
+    }
+
+    /// Fold a normalised LinkedIn posting URL to `scheme://www.linkedin.com[:port]/jobs/view/<id>`.
+    /// Mirrors `internal/joburl.LinkedInPosting` and `applied.ts linkedInPosting`.
+    private static func linkedInPosting(_ page: String) -> String? {
+        guard let parts = split(page), isLinkedInHost(parts.host) else { return nil }
+        let segs = parts.path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        var id: String?
+        if segs.count >= 3, segs[0].lowercased() == "jobs", segs[1].lowercased() == "view" {
+            id = extractLinkedInViewID(segs[2])
+        }
+        if id == nil, !parts.query.isEmpty {
+            let q = formMap(parts.query)
+            if let cur = q["currentJobId"], isLinkedInJobID(cur) {
+                id = cur
+            }
+        }
+        guard let jobID = id else { return nil }
+        let hostPort = parts.port.map { "www.linkedin.com:\($0)" } ?? "www.linkedin.com"
+        return "\(parts.scheme)://\(hostPort)/jobs/view/\(jobID)"
+    }
+
+    private static func isLinkedInHost(_ host: String) -> Bool {
+        host == "linkedin.com" || (host.count > 13 && !host.hasPrefix(".") && host.hasSuffix(".linkedin.com"))
+    }
+
+    private static func extractLinkedInViewID(_ seg: String) -> String? {
+        let cand: String
+        if let dash = seg.lastIndex(of: "-") {
+            cand = String(seg[seg.index(after: dash)...])
+        } else {
+            cand = seg
+        }
+        return isLinkedInJobID(cand) ? cand : nil
+    }
+
+    private static func isLinkedInJobID(_ s: String) -> Bool {
+        let bytes = Array(s.utf8)
+        guard bytes.count >= 5, bytes.count <= 20 else { return false }
+        return bytes.allSatisfy { $0 >= 48 && $0 <= 57 }
     }
 
     // MARK: - Parsing

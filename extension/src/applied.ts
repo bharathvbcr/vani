@@ -36,7 +36,12 @@ const HTTP_WITH_HOST = /^https?:\/\/[^/?#\s]/i;
  * The query parameters that name a job on boards serving every posting from one path
  * (internal/joburl.IDParams, in the same order). Every other parameter stays in the browser.
  */
-export const ID_PARAMS = ["gh_jid", "jid", "job_id", "jobid", "req_id", "career_job_req_id", "jobId"];
+export const ID_PARAMS = ["gh_jid", "jid", "job_id", "jobid", "req_id", "career_job_req_id", "jobId", "currentJobId"];
+/**
+ * ID_PARAMS as they were before LinkedIn's currentJobId joined them (#621): the historical keys (legacyPostingKey, and the
+ * cover key a LinkedIn letter was bound under before the fold) were built with this list, so reading them uses it too.
+ */
+const HISTORICAL_ID_PARAMS = ID_PARAMS.filter(p => p !== "currentJobId");
 const ID_VALUE = /^[A-Za-z0-9_-]{1,64}$/;
 const GH_BOARD = /^[A-Za-z0-9_-]{1,100}$/;
 const GH_TOKEN = /^[0-9]{1,20}$/;
@@ -46,6 +51,10 @@ const GH_TOKEN = /^[0-9]{1,20}$/;
  * embedded form is the posting it embeds. Mirrors internal/joburl.Normalize.
  */
 export function pageKey(raw: unknown): string | null {
+  return pageKeyWith(raw, ID_PARAMS);
+}
+
+function pageKeyWith(raw: unknown, idParams: readonly string[]): string | null {
   if (typeof raw !== "string" || raw.length > MAX_URL_BYTES || new TextEncoder().encode(raw).length > MAX_URL_BYTES) return null;
   const s = raw.trim();
   if (s === "" || REFUSED.test(s) || !HTTP_WITH_HOST.test(s)) return null;
@@ -65,7 +74,7 @@ export function pageKey(raw: unknown): string | null {
     if (GH_BOARD.test(board) && GH_TOKEN.test(token)) return `${u.protocol}//${hostPort}/${board}/jobs/${token}`;
   }
   const kept: string[] = [];
-  for (const name of ID_PARAMS) {
+  for (const name of idParams) {
     const v = u.searchParams.get(name);
     if (v !== null && ID_VALUE.test(v)) kept.push(`${name}=${v}`);
   }
@@ -132,12 +141,12 @@ function canonicalSegment(seg: string): string {
 }
 
 /**
- * One key per posting. Same as pageKey except on Workday, where one posting has several routes
- * (/site/job/Location/Title_ID, /en-US/site/job/..., /en-US/site/details/Title_ID from a search,
- * and its /apply/... pages, whose location may be encoded differently): they fold to
- * scheme://host/site/job/[idSegs/]Title_ID[?id=...], preserving any ID-bearing intermediate path
- * segment and job-naming query parameters so distinct requisitions stay separate while route
- * variants of one posting share a per-job resume key.
+ * One key per posting. Same as pageKey except on Workday and LinkedIn, where one posting has
+ * several routes:
+ * - Workday (/site/job/Location/Title_ID, /en-US/site/job/..., /en-US/site/details/Title_ID,
+ *   and /apply/...) folds to scheme://host/site/job/[idSegs/]Title_ID[?id=...].
+ * - LinkedIn (/jobs/view/[slug-]<id>, /jobs/search?currentJobId=<id>, /jobs/collections/...?currentJobId=<id>,
+ *   m.linkedin.com, etc.) folds to scheme://www.linkedin.com[:port]/jobs/view/<id>.
  *
  * pageKey itself stays route-specific: it is what jobFind sends to internal/joburl, which compares
  * it with the ledger's own URLs, so changing it is a change to that shared contract.
@@ -146,18 +155,67 @@ export function postingKey(raw: unknown): string | null {
   const page = pageKey(raw);
   if (page === null) return null;
   const p = workdayPostingParts(page, true);
-  if (p === null) return page;
-  return `${p.base}/${[...p.posting.slice(0, -1).filter(workdaySegmentIsID), p.slug].join("/")}${p.search}`;
+  if (p !== null) return `${p.base}/${[...p.posting.slice(0, -1).filter(workdaySegmentIsID), p.slug].join("/")}${p.search}`;
+  const li = linkedInPosting(page);
+  if (li !== null) return li;
+  return page;
+}
+
+/**
+ * The key a LinkedIn posting's cover letter was bound under before LinkedIn routes folded to one key (#621): the page's
+ * historical key, when it differs from postingKey and is verifiably the same posting (it folds to postingKey itself, so it
+ * names the job's ID: /jobs/view/<slug>-<id>). A shared search key (/jobs/search, every job on that page) is never one.
+ * Null off LinkedIn and when there is no such key. Read only, never written. Vectors: linkedin_legacy_cases.
+ */
+export function linkedInLegacyKey(raw: unknown): string | null {
+  const key = postingKey(raw);
+  const old = pageKeyWith(raw, HISTORICAL_ID_PARAMS);
+  if (key === null || old === null || old === key) return null;
+  return linkedInPosting(old) === key ? old : null;
+}
+
+const LINKEDIN_JOB_ID = /^[0-9]{5,20}$/;
+
+function isLinkedInHost(host: string): boolean {
+  return host === "linkedin.com" || (host.length > ".linkedin.com".length && !host.startsWith(".") && host.endsWith(".linkedin.com"));
+}
+
+function extractLinkedInViewID(seg: string): string | null {
+  const dash = seg.lastIndexOf("-");
+  const cand = dash >= 0 ? seg.slice(dash + 1) : seg;
+  return LINKEDIN_JOB_ID.test(cand) ? cand : null;
+}
+
+/**
+ * Fold a normalised LinkedIn posting URL to scheme://www.linkedin.com[:port]/jobs/view/<id>.
+ * Mirrors internal/joburl.LinkedInPosting and ResumePageKey.linkedInPosting.
+ */
+function linkedInPosting(page: string): string | null {
+  const u = new URL(page);
+  if (!isLinkedInHost(u.hostname)) return null;
+  const segs = u.pathname.split("/").filter(Boolean);
+  let id: string | null = null;
+  if (segs.length >= 3 && segs[0]!.toLowerCase() === "jobs" && segs[1]!.toLowerCase() === "view") {
+    id = extractLinkedInViewID(segs[2]!);
+  }
+  if (id === null) {
+    const cur = u.searchParams.get("currentJobId");
+    if (cur !== null && LINKEDIN_JOB_ID.test(cur)) id = cur;
+  }
+  if (id === null) return null;
+  const hostPort = u.port ? `www.linkedin.com:${u.port}` : "www.linkedin.com";
+  return `${u.protocol}//${hostPort}/jobs/view/${id}`;
 }
 
 /**
  * The postingKey main computed before Workday ID segments and job-naming queries were kept (5e6e8e0e):
  * scheme://host/site/job/Title_ID, nothing else. Resumes the Mac app saved before then are bound under it,
  * so resume.ts reads it as a fallback. It is never written: it folds same-title requisitions into one key.
- * Off Workday it is pageKey, as main's was. Vectors: legacy_posting_cases in test/vectors/joburl.json.
+ * Off Workday it is pageKey, as main's was, with main's parameter list (no currentJobId: a LinkedIn search page's
+ * historical key is the bare search path, which every job on it shared). Vectors: legacy_posting_cases in test/vectors/joburl.json.
  */
 export function legacyPostingKey(raw: unknown): string | null {
-  const page = pageKey(raw);
+  const page = pageKeyWith(raw, HISTORICAL_ID_PARAMS);
   if (page === null) return null;
   const p = workdayPostingParts(page, false);
   return p === null ? page : `${p.base}/${p.slug}`;

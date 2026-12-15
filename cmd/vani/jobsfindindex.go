@@ -10,8 +10,8 @@ import (
 
 // linkIndex is every record's stored links, normalised once, keyed for the
 // three tiers matchPageURL matches a page on: exactly (url, else apply_url),
-// as the posting an application sub-page belongs to, and as one Workday
-// posting across its routes. It is built from the records' links and company
+// as the posting an application sub-page belongs to, and as one Workday or
+// LinkedIn posting across its routes. It is built from the records' links and company
 // names alone (nothing from the marks, the config or the descriptions), so one
 // generation's index answers every find of that generation, whatever was
 // marked since. A record is listed at most once per key, in record order.
@@ -20,7 +20,7 @@ type linkIndex struct {
 	// sub is the base of every link that was an application sub-page; plain
 	// every link that was not (its own base).
 	sub, plain map[string][]int32
-	fold       map[string][]int32 // joburl.WorkdayPosting of every Workday link
+	fold       map[string][]int32 // postingFold (WorkdayPosting / LinkedInPosting) of folded links
 	// company is each companyKey's records, for the row's company read.
 	company map[string][]int32
 }
@@ -67,7 +67,7 @@ func newLinkIndex(recs []ledger.Record) *linkIndex {
 			} else {
 				ix.plain[n.link] = appendOnce(ix.plain[n.link], rec)
 			}
-			if f, ok := joburl.WorkdayPosting(n.link); ok {
+			if f, ok := postingFold(n.link); ok {
 				ix.fold[f] = appendOnce(ix.fold[f], rec)
 			}
 		}
@@ -114,10 +114,17 @@ func (ix *linkIndex) hits(page string) []pageHit {
 	if len(base) > 0 {
 		return hitsOn(base, matchedBase)
 	}
-	if f, ok := joburl.WorkdayPosting(page); ok {
+	if f, ok := postingFold(page); ok {
 		return hitsOn(ix.fold[f], matchedPosting)
 	}
 	return nil
+}
+
+func postingFold(link string) (string, bool) {
+	if f, ok := joburl.WorkdayPosting(link); ok {
+		return f, true
+	}
+	return joburl.LinkedInPosting(link)
 }
 
 func hitsOn(recs []int32, on string) []pageHit {
