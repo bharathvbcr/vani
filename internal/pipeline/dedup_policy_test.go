@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -1007,16 +1008,17 @@ func TestExactIdentityHandoffGuardrailsAndDecideLeaf(t *testing.T) {
 	})
 
 	// A requisition id alone is issued per employer: two employers whose names
-	// only relate (here, by their first word) can each have JR-77777. Such a pair
-	// folds by requisition only when the titles also agree; the same employer
-	// name needs no more (PR #587 review).
+	// only relate (here, by their first word or subset) can each have JR-77777.
+	// A non-exact related company match requires both descriptions to meet
+	// NearDupMinWords and corroborate with lexical overlap; a 25-word stub stays
+	// open, while the exact same employer name folds without reading descriptions.
 	t.Run("shared_requisition_related_company_needs_title_agreement", func(t *testing.T) {
 		for _, tc := range []struct {
 			name, boardCo, boardTitle, empCo, empTitle string
 			wantDup                                    int
 		}{
 			{name: "first_word_only_different_title", boardCo: "Acme Health", boardTitle: "Data Engineer", empCo: "Acme Energy", empTitle: "Field Service Technician", wantDup: 0},
-			{name: "first_word_only_same_title", boardCo: "Acme Health", boardTitle: "Data Engineer", empCo: "Acme Health Partners", empTitle: "Data Engineer", wantDup: 1},
+			{name: "first_word_only_same_title_short_stub", boardCo: "Acme Health", boardTitle: "Data Engineer", empCo: "Acme Health Partners", empTitle: "Data Engineer", wantDup: 0},
 			{name: "same_company_different_title", boardCo: "Acme Corp", boardTitle: "Backend Developer", empCo: "Acme", empTitle: "Staff Platform Engineer", wantDup: 1},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1038,11 +1040,253 @@ func TestExactIdentityHandoffGuardrailsAndDecideLeaf(t *testing.T) {
 				}
 				if tc.wantDup == 1 {
 					wantDuplicate(t, l, jbKey, empKey)
+					if got := rec(t, l, jbKey).Annotations[AnnDupMethod]; got != DupMethodExactIdentity {
+						t.Fatalf("dup.method = %q, want %q", got, DupMethodExactIdentity)
+					}
 				} else {
 					wantStatus(t, l, jbKey, posting.Digested)
 				}
 			})
 		}
+	})
+
+	t.Run("shared_requisition_related_company_text_corroboration", func(t *testing.T) {
+		// 80 shared words + 20 distinct words on one side gives Jaccard ~0.78:
+		// >= NearDupRelatedReqMinOverlap (0.60) and < NearDupDuplicate (0.90),
+		// isolating the requisition corroboration path from plain lexical related.
+		shared80 := words("corroborated", 80)
+		boardOverlap := shared80 + " " + words("boardextra", 20)
+		empOverlap := shared80
+
+		t.Run("unrelated_first_word_employers_zero_overlap_kept_open", func(t *testing.T) {
+			l := openLedger(t)
+			jbKey, _ := posting.DiceKey("dice", "d-amex-aa")
+			empKey, _ := posting.WorkdayKey("aa", "careers", "R-10001")
+			putPost(t, l, posting.Posting{
+				Key: jbKey, ATS: posting.Dice, Company: "American Express", Title: "Senior Software Engineer", Location: "Austin, TX",
+				URL: "https://www.dice.com/job-detail/d-amex-aa?req_id=R-10001", Description: words("amexrole", 80),
+			}, t0, posting.Live)
+			putPost(t, l, posting.Posting{
+				Key: empKey, ATS: posting.Workday, Company: "American Airlines", Title: "Senior Software Engineer", Location: "Austin, TX",
+				URL: "https://aa.wd1.myworkdayjobs.com/careers/job/Austin/SWE_R-10001", Description: words("airlinesrole", 80),
+			}, t1, posting.Live)
+
+			nd := annotate(t, l, t1.Add(time.Minute), NearDupOptions{})
+			if nd.Duplicates != 0 {
+				t.Fatalf("unrelated first-word employers folded: %+v", nd)
+			}
+			wantLive(t, l, jbKey)
+			wantLive(t, l, empKey)
+		})
+
+		t.Run("non_generic_subset_company_unrelated_descriptions_kept_open", func(t *testing.T) {
+			l := openLedger(t)
+			jbKey, _ := posting.DiceKey("dice", "d-apex")
+			empKey, _ := posting.WorkdayKey("apexbio", "careers", "R-10001")
+			putPost(t, l, posting.Posting{
+				Key: jbKey, ATS: posting.Dice, Company: "Apex", Title: "Data Engineer", Location: "Austin, TX",
+				URL: "https://www.dice.com/job-detail/d-apex?req_id=R-10001", Description: words("apexlogistics", 80),
+			}, t0, posting.Live)
+			putPost(t, l, posting.Posting{
+				Key: empKey, ATS: posting.Workday, Company: "Apex Bio", Title: "Data Engineer", Location: "Austin, TX",
+				URL: "https://apexbio.wd1.myworkdayjobs.com/careers/job/Austin/DE_R-10001", Description: words("apexbiotech", 80),
+			}, t1, posting.Live)
+
+			nd := annotate(t, l, t1.Add(time.Minute), NearDupOptions{})
+			if nd.Duplicates != 0 {
+				t.Fatalf("subset company with unrelated descriptions folded: %+v", nd)
+			}
+			wantLive(t, l, jbKey)
+			wantLive(t, l, empKey)
+		})
+
+		t.Run("related_company_overlapping_descriptions_folds_as_board_fit", func(t *testing.T) {
+			l := openLedger(t)
+			jbKey, _ := posting.DiceKey("dice", "d-acme-overlap")
+			empKey, _ := posting.WorkdayKey("acme", "careers", "R-20002")
+			putPost(t, l, posting.Posting{
+				Key: jbKey, ATS: posting.Dice, Company: "Acme Health", Title: "Data Engineer", Location: "Austin, TX",
+				URL: "https://www.dice.com/job-detail/d-acme-overlap?req_id=R-20002", Description: boardOverlap,
+			}, t0, posting.Digested)
+			putPost(t, l, posting.Posting{
+				Key: empKey, ATS: posting.Workday, Company: "Acme Health Partners", Title: "Data Engineer", Location: "Austin, TX",
+				URL: "https://acme.wd1.myworkdayjobs.com/careers/job/Austin/DE_R-20002", Description: empOverlap,
+			}, t1, posting.Digested)
+
+			nd := annotate(t, l, t1.Add(time.Minute), NearDupOptions{})
+			if nd.Duplicates != 1 || nd.CompanyWidened != 1 {
+				t.Fatalf("neardup = %+v, want Duplicates=1 CompanyWidened=1", nd)
+			}
+			wantDuplicate(t, l, jbKey, empKey)
+			got := rec(t, l, jbKey)
+			if got.Annotations[AnnDupMethod] != DupMethodBoardFit {
+				t.Fatalf("dup.method = %q, want %q", got.Annotations[AnnDupMethod], DupMethodBoardFit)
+			}
+			if !strings.Contains(got.Annotations[AnnDupWidened], "company") {
+				t.Fatalf("dup.widened = %q, want to contain %q", got.Annotations[AnnDupWidened], "company")
+			}
+		})
+
+		t.Run("related_company_wrapped_containment_folds_as_board_fit", func(t *testing.T) {
+			l := openLedger(t)
+			jbKey, _ := posting.DiceKey("dice", "d-acme-wrap")
+			empKey, _ := posting.WorkdayKey("acme", "careers", "R-20003")
+			// Board wraps the employer's 110-word description after a 130-word
+			// preamble so window Jaccard < 0.60, while guarded containment >= 0.60.
+			empFull := words("acmeempbody", 110)
+			boardWrap := words("boardpreamble", 130) + " " + words("acmeempbody", 90)
+			putPost(t, l, posting.Posting{
+				Key: jbKey, ATS: posting.Dice, Company: "Acme Health", Title: "Data Engineer", Location: "Austin, TX",
+				URL: "https://www.dice.com/job-detail/d-acme-wrap?req_id=R-20003", Description: boardWrap,
+			}, t0, posting.Digested)
+			putPost(t, l, posting.Posting{
+				Key: empKey, ATS: posting.Workday, Company: "Acme Health Partners", Title: "Data Engineer", Location: "Austin, TX",
+				URL: "https://acme.wd1.myworkdayjobs.com/careers/job/Austin/DE_R-20003", Description: empFull,
+			}, t1, posting.Digested)
+
+			nd := annotate(t, l, t1.Add(time.Minute), NearDupOptions{})
+			if nd.Duplicates != 1 || nd.CompanyWidened != 1 || nd.TextWidened != 1 {
+				t.Fatalf("neardup = %+v, want Duplicates=1 CompanyWidened=1 TextWidened=1", nd)
+			}
+			wantDuplicate(t, l, jbKey, empKey)
+			got := rec(t, l, jbKey)
+			if got.Annotations[AnnDupMethod] != DupMethodBoardFit {
+				t.Fatalf("dup.method = %q, want %q", got.Annotations[AnnDupMethod], DupMethodBoardFit)
+			}
+			if got.Annotations[AnnDupWidened] != "company,text" {
+				t.Fatalf("dup.widened = %q, want %q", got.Annotations[AnnDupWidened], "company,text")
+			}
+			if got.Annotations[AnnDupContainment] == "" {
+				t.Fatalf("expected AnnDupContainment to be set on text-widened fold")
+			}
+		})
+
+		t.Run("related_company_conflicting_modes_rejected", func(t *testing.T) {
+			l := openLedger(t)
+			jbKey, _ := posting.DiceKey("dice", "d-acme-mode")
+			empKey, _ := posting.WorkdayKey("acme", "careers", "R-20004")
+			putPost(t, l, posting.Posting{
+				Key: jbKey, ATS: posting.Dice, Company: "Acme Health", Title: "Data Engineer (Remote)", Location: "Austin, TX",
+				URL: "https://www.dice.com/job-detail/d-acme-mode?req_id=R-20004", Description: boardOverlap,
+			}, t0, posting.Digested)
+			putPost(t, l, posting.Posting{
+				Key: empKey, ATS: posting.Workday, Company: "Acme Health Partners", Title: "Data Engineer (Onsite)", Location: "Austin, TX",
+				URL: "https://acme.wd1.myworkdayjobs.com/careers/job/Austin/DE_R-20004", Description: empOverlap,
+			}, t1, posting.Digested)
+
+			nd := annotate(t, l, t1.Add(time.Minute), NearDupOptions{})
+			if nd.Duplicates != 0 {
+				t.Fatalf("conflicting work modes folded: %+v", nd)
+			}
+			wantStatus(t, l, jbKey, posting.Digested)
+		})
+
+		t.Run("generic_employer_word_only_rejected_even_with_overlap", func(t *testing.T) {
+			for _, tc := range []struct {
+				name, boardCo, empCo string
+			}{
+				{name: "american_first_word", boardCo: "American Express", empCo: "American Airlines"},
+				{name: "global_tech_subset", boardCo: "Global Tech", empCo: "Global Tech Partners"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					l := openLedger(t)
+					jbKey, _ := posting.DiceKey("dice", "d-gen-"+tc.name)
+					empKey, _ := posting.WorkdayKey("gen", "careers", "R-20005")
+					putPost(t, l, posting.Posting{
+						Key: jbKey, ATS: posting.Dice, Company: tc.boardCo, Title: "Data Engineer", Location: "Austin, TX",
+						URL: "https://www.dice.com/job-detail/d-gen?req_id=R-20005", Description: boardOverlap,
+					}, t0, posting.Digested)
+					putPost(t, l, posting.Posting{
+						Key: empKey, ATS: posting.Workday, Company: tc.empCo, Title: "Data Engineer", Location: "Austin, TX",
+						URL: "https://gen.wd1.myworkdayjobs.com/careers/job/Austin/DE_R-20005", Description: empOverlap,
+					}, t1, posting.Digested)
+
+					nd := annotate(t, l, t1.Add(time.Minute), NearDupOptions{})
+					if nd.Duplicates != 0 {
+						t.Fatalf("generic-word-only company match folded: %+v", nd)
+					}
+					wantStatus(t, l, jbKey, posting.Digested)
+				})
+			}
+		})
+
+		t.Run("related_max_names_blocks_related_req_but_keeps_exact_company", func(t *testing.T) {
+			l := openLedger(t)
+			// 3 distinct employer names (> NearDupRelatedMaxNames = 2) share R-30001.
+			emp1, _ := posting.WorkdayKey("acme1", "careers", "R-30001")
+			emp2, _ := posting.WorkdayKey("acme2", "careers", "R-30001")
+			emp3, _ := posting.WorkdayKey("acme3", "careers", "R-30001")
+			jbRel, _ := posting.DiceKey("dice", "d-max-rel")
+			jbExact, _ := posting.DiceKey("dice", "d-max-exact")
+
+			putPost(t, l, posting.Posting{
+				Key: emp1, ATS: posting.Workday, Company: "Acme Alpha", Title: "Data Engineer", Location: "Austin, TX",
+				URL: "https://acme1.wd1.myworkdayjobs.com/careers/job/Austin/DE_R-30001", Description: empOverlap,
+			}, t0, posting.Digested)
+			putPost(t, l, posting.Posting{
+				Key: emp2, ATS: posting.Workday, Company: "Acme Beta", Title: "Data Engineer", Location: "Austin, TX",
+				URL: "https://acme2.wd1.myworkdayjobs.com/careers/job/Austin/DE_R-30001", Description: words("betadesc", 80),
+			}, t0.Add(time.Second), posting.Digested)
+			putPost(t, l, posting.Posting{
+				Key: emp3, ATS: posting.Workday, Company: "Acme Gamma", Title: "Data Engineer", Location: "Austin, TX",
+				URL: "https://acme3.wd1.myworkdayjobs.com/careers/job/Austin/DE_R-30001", Description: words("gammadesc", 80),
+			}, t0.Add(2*time.Second), posting.Digested)
+			// Related company board copy: must NOT fold because R-30001 has > NearDupRelatedMaxNames employers.
+			putPost(t, l, posting.Posting{
+				Key: jbRel, ATS: posting.Dice, Company: "Acme Alpha Partners", Title: "Data Engineer", Location: "Austin, TX",
+				URL: "https://www.dice.com/job-detail/d-max-rel?req_id=R-30001", Description: boardOverlap,
+			}, t1, posting.Digested)
+			// Exact company board copy with short stub: MUST still fold via exact-identity.
+			putPost(t, l, posting.Posting{
+				Key: jbExact, ATS: posting.Dice, Company: "Acme Alpha", Title: "Data Engineer", Location: "Austin, TX",
+				URL: "https://www.dice.com/job-detail/d-max-exact?req_id=R-30001", Description: shortDesc,
+			}, t1.Add(time.Second), posting.Digested)
+
+			nd := annotate(t, l, t1.Add(time.Minute), NearDupOptions{})
+			if nd.Duplicates != 1 {
+				t.Fatalf("neardup = %+v, want Duplicates=1 (exact only)", nd)
+			}
+			wantStatus(t, l, jbRel, posting.Digested)
+			wantDuplicate(t, l, jbExact, emp1)
+			if got := rec(t, l, jbExact).Annotations[AnnDupMethod]; got != DupMethodExactIdentity {
+				t.Fatalf("exact company dup.method = %q, want %q", got, DupMethodExactIdentity)
+			}
+		})
+
+		t.Run("decideLeaf_consistent_with_related_req_corroboration", func(t *testing.T) {
+			// When jb1 shares a req ID with a related employer with overlapping
+			// descriptions (< NearDupDuplicate so only exactIdentityCandidates
+			// admits it), decideLeaf(jb1) must return false under an expired deadline.
+			l := openLedger(t)
+			empKey, _ := posting.WorkdayKey("acme", "careers", "R-40001")
+			jb1Key, _ := posting.DiceKey("dice", "d-rel-leaf-1")
+			jb2Key, _ := posting.HimalayasKey("himalayas", "acme", "h-rel-leaf-2")
+			putPost(t, l, posting.Posting{
+				Key: empKey, ATS: posting.Workday, Company: "Acme Health Partners",
+				Title: "Data Engineer", Location: "Austin, TX",
+				URL: "https://acme.wd1.myworkdayjobs.com/careers/job/Austin/DE_R-40001", Description: empOverlap,
+			}, t0, posting.Live)
+			putPost(t, l, posting.Posting{
+				Key: jb1Key, ATS: posting.Dice, Company: "Acme Health",
+				Title: "Data Engineer", Location: "Austin, TX",
+				URL: "https://www.dice.com/job-detail/d-rel-leaf-1?req_id=R-40001", Description: boardOverlap,
+			}, t0.Add(time.Minute), posting.Live)
+			putPost(t, l, posting.Posting{
+				Key: jb2Key, ATS: posting.Himalayas, Company: "Acme Health",
+				Title: "Data Engineer", Location: "Austin, TX",
+				Description: boardOverlap,
+			}, t0.Add(2*time.Minute), posting.Live)
+
+			rep, err := AnnotateNearDuplicates(ctx, l, t0.Add(time.Hour), NearDupOptions{Deadline: -time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !rep.Partial || rep.Written != 0 {
+				t.Fatalf("expired deadline should leave jb2 undecided when jb1 has corroborated related-company req candidate: rep=%+v", rep)
+			}
+			wantLive(t, l, jb1Key)
+			wantLive(t, l, jb2Key)
+		})
 	})
 
 	t.Run("decideLeaf_treats_exact_identity_candidate_as_non_leaf", func(t *testing.T) {
@@ -1084,4 +1328,73 @@ func TestExactIdentityHandoffGuardrailsAndDecideLeaf(t *testing.T) {
 		wantLive(t, l, jb1Key)
 		wantLive(t, l, jb2Key)
 	})
+}
+
+func TestRelatedCompanyNotGeneric(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"American Airlines", "American Express", false},
+		{"American", "American Airlines", false},
+		{"Global Tech", "Global Tech Partners", false},
+		{"Global Tech", "Global Technology", false},
+		{"American", "AmericanAirlines", false},
+		{"Acme Health", "Acme Health Partners", true},
+		{"Apex", "Apex Bio", true},
+		{"Snap", "Snapchat", true},
+		{"PaloAlto Networks", "Palo Alto Networks", true},
+		{"Acme", "Acme", false},
+		{"Acme", "Globex", false},
+	} {
+		a, b := looseCompany(tc.a), looseCompany(tc.b)
+		if got := relatedCompanyNotGeneric(a, b); got != tc.want {
+			t.Errorf("relatedCompanyNotGeneric(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+		if got := relatedCompanyNotGeneric(b, a); got != tc.want {
+			t.Errorf("relatedCompanyNotGeneric(%q, %q) = %v, want %v (symmetric)", tc.b, tc.a, got, tc.want)
+		}
+	}
+}
+
+func TestExactIdentityCandidatesHonorsStopDuringDescriptionRead(t *testing.T) {
+	empKey, _ := posting.WorkdayKey("acme", "careers", "R-50001")
+	jbKey, _ := posting.DiceKey("dice", "d-stop")
+	emp := &dupRec{
+		rec: ledger.Record{Key: empKey, Status: posting.Live, Posting: posting.Posting{
+			Key: empKey, ATS: posting.Workday, Company: "Acme Health Partners",
+			Title: "Data Engineer", Location: "Austin, TX", Description: words("stoptest", 80),
+		}},
+		company: looseCompany("Acme Health Partners"),
+		role:    roleTitle("Data Engineer"),
+		tier:    tierEmployer,
+		reqs:    []string{"r50001"},
+	}
+	jb := &dupRec{
+		rec: ledger.Record{Key: jbKey, Status: posting.Live, Posting: posting.Posting{
+			Key: jbKey, ATS: posting.Dice, Company: "Acme Health",
+			Title: "Data Engineer", Location: "Austin, TX", Description: words("stoptest", 80),
+		}},
+		company: looseCompany("Acme Health"),
+		role:    roleTitle("Data Engineer"),
+		tier:    tierJobBoard,
+		reqs:    []string{"r50001"},
+	}
+	d := &nearDup{
+		recs:     []*dupRec{emp, jb},
+		reqIndex: map[string][]int{"r50001": {0, 1}},
+	}
+	calls := 0
+	stop := func() bool {
+		calls++
+		// Let the outer req loop pass (call 1), then trigger right before reading descriptions (call 2).
+		return calls >= 2
+	}
+	cands, ok := d.exactIdentityCandidates(1, stop)
+	if ok || len(cands) != 0 {
+		t.Fatalf("expected stop() to abort exactIdentityCandidates before description read: cands=%v ok=%v", cands, ok)
+	}
+	if jb.read || emp.read {
+		t.Fatalf("descriptions were read after stop() triggered: jb.read=%v emp.read=%v", jb.read, emp.read)
+	}
 }
