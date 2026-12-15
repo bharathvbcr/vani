@@ -1088,7 +1088,7 @@ func TestDetailStepConcurrentHostBlockedCancelsEarlierRowImmediately(t *testing.
 	run := WithHostThrottle(context.Background(), th)
 
 	// Host starts in cooling (not blocked).
-	th.limitedBy("acme.wd5.myworkdayjobs.com", false, nil)
+	th.limitedBy("acme.wd5.myworkdayjobs.com", admitTicket{}, nil)
 
 	pl := DetailPlan{New: 3, Fetch: []int{0, 1, 2, 3, 4}, Reuse: []int{5}}
 	row1Started := make(chan struct{})
@@ -1142,7 +1142,7 @@ func TestDetailStepConcurrentHostBlockedCancelsEarlierRowImmediately(t *testing.
 
 	// Transition host to hostBlocked via long Retry-After probe failure.
 	start := time.Now()
-	th.limitedBy("acme.wd5.myworkdayjobs.com", true, &RateLimitedError{ra: 2 * time.Hour, hasRA: true})
+	th.limitedBy("acme.wd5.myworkdayjobs.com", testTicket(true), &RateLimitedError{ra: 2 * time.Hour, hasRA: true})
 
 	select {
 	case out := <-done:
@@ -1212,7 +1212,7 @@ func TestDetailStepConcurrentExternalHostBlockStopsDispatch(t *testing.T) {
 
 	<-row0Done
 	<-row1Started
-	th.limitedBy("ext.test", false, &RateLimitedError{ra: 2 * time.Hour, hasRA: true})
+	th.limitedBy("ext.test", admitTicket{}, &RateLimitedError{ra: 2 * time.Hour, hasRA: true})
 
 	select {
 	case out := <-done:

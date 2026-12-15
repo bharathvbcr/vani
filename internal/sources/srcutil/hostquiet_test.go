@@ -414,7 +414,7 @@ func TestStatedUntilIsPerHost(t *testing.T) {
 // A 200 clears a stated time with the rest of the cooldown.
 func TestStatedUntilClearedByAnswer(t *testing.T) {
 	th := NewHostThrottle(map[string]HostCooldown{"hq.test": {Runs: 3, Last: t0.Add(-time.Hour), Until: t0.Add(time.Hour)}}, (&fakeClock{t: t0}).now)
-	th.limitedBy("hq.test", true, &RateLimitedError{ra: 6 * time.Hour, hasRA: true})
+	th.limitedBy("hq.test", testTicket(true), &RateLimitedError{ra: 6 * time.Hour, hasRA: true})
 	if c := th.Cooldowns()["hq.test"]; !c.Until.Equal(t0.Add(6 * time.Hour)) {
 		t.Fatalf("after a long 429: %+v", c)
 	}
@@ -437,8 +437,8 @@ func TestStatedUntilSurvivesA429ThatNamesNoTime(t *testing.T) {
 	} {
 		for _, probe := range []bool{false, true} {
 			th := NewHostThrottle(nil, (&fakeClock{t: t0}).now)
-			th.limitedBy("hq.test", false, long)
-			th.limitedBy("hq.test", probe, later)
+			th.limitedBy("hq.test", admitTicket{}, long)
+			th.limitedBy("hq.test", testTicket(probe), later)
 			if c := th.Cooldowns()["hq.test"]; !c.Until.Equal(t0.Add(5 * time.Hour)) {
 				t.Errorf("%s (probe %v): until %v, want the stated %v", name, probe, c.Until, t0.Add(5*time.Hour))
 			}
@@ -446,17 +446,17 @@ func TestStatedUntilSurvivesA429ThatNamesNoTime(t *testing.T) {
 	}
 
 	th := NewHostThrottle(nil, (&fakeClock{t: t0}).now)
-	th.limitedBy("hq.test", false, long)
-	th.limitedBy("hq.test", true, &RateLimitedError{ra: 3 * time.Hour, hasRA: true})
+	th.limitedBy("hq.test", admitTicket{}, long)
+	th.limitedBy("hq.test", testTicket(true), &RateLimitedError{ra: 3 * time.Hour, hasRA: true})
 	if c := th.Cooldowns()["hq.test"]; !c.Until.Equal(t0.Add(3 * time.Hour)) {
 		t.Errorf("a shorter stated time did not replace the longer: %+v", c)
 	}
 
 	clk := &fakeClock{t: t0}
 	th = NewHostThrottle(nil, clk.now)
-	th.limitedBy("hq.test", false, long)
+	th.limitedBy("hq.test", admitTicket{}, long)
 	clk.t = t0.Add(5*time.Hour + time.Minute)
-	th.limitedBy("hq.test", true, nil)
+	th.limitedBy("hq.test", testTicket(true), nil)
 	if c := th.Cooldowns()["hq.test"]; !c.Until.IsZero() {
 		t.Errorf("a stated time already past was kept: %+v", c)
 	}
@@ -464,9 +464,9 @@ func TestStatedUntilSurvivesA429ThatNamesNoTime(t *testing.T) {
 	// Kept or not, the bound holds: never later than 6 h after the last 429.
 	clk = &fakeClock{t: t0}
 	th = NewHostThrottle(nil, clk.now)
-	th.limitedBy("hq.test", false, &RateLimitedError{ra: 24 * time.Hour, hasRA: true})
+	th.limitedBy("hq.test", admitTicket{}, &RateLimitedError{ra: 24 * time.Hour, hasRA: true})
 	clk.t = t0.Add(time.Hour)
-	th.limitedBy("hq.test", true, nil)
+	th.limitedBy("hq.test", testTicket(true), nil)
 	c := th.Cooldowns()["hq.test"]
 	if c.Until.After(c.Last.Add(maxProbeGap)) || !c.Until.Equal(t0.Add(maxProbeGap)) {
 		t.Errorf("until %v with last %v, want %v", c.Until, c.Last, t0.Add(maxProbeGap))
@@ -567,5 +567,81 @@ func TestLegacyFamilyMergeKeepsStatedUntil(t *testing.T) {
 	}, clk.now)
 	if c := th.Cooldowns()["Workday"]; !c.Until.IsZero() {
 		t.Errorf("Workday cooldown %+v, want an expired stated time dropped", c)
+	}
+}
+
+// A non-probe 429 with Retry-After: 30 followed by a same-epoch non-probe 429
+// with Retry-After: 18000 (5h) escalates the host to hostBlocked, closes
+// WatchHost channels, and refuses subsequent requests immediately.
+func TestConcurrentNonProbeShortThenLongRetryAfterEscalatesToBlocked(t *testing.T) {
+	clk := &fakeClock{t: t0}
+	th := NewHostThrottle(nil, clk.now)
+	ctx := WithHostThrottle(t.Context(), th)
+	watch := WatchHost(ctx, "hq.test")
+
+	th.limitedBy("hq.test", admitTicket{}, &RateLimitedError{ra: 30 * time.Second, hasRA: true})
+	select {
+	case <-watch:
+		t.Fatal("WatchHost closed after short in-run Retry-After")
+	default:
+	}
+
+	th.limitedBy("hq.test", admitTicket{}, &RateLimitedError{ra: 18000 * time.Second, hasRA: true})
+
+	select {
+	case <-watch:
+	default:
+		t.Fatal("WatchHost did not close when same-epoch 429 escalated to hostBlocked")
+	}
+
+	e := th.hosts["hq.test"]
+	if e.phase != hostBlocked {
+		t.Fatalf("phase = %v, want hostBlocked", e.phase)
+	}
+	if e.fails != 1 {
+		t.Errorf("fails = %d, want 1 (same-epoch non-probe must not increment fails)", e.fails)
+	}
+	if c := th.Cooldowns()["hq.test"]; !c.Until.Equal(t0.Add(5 * time.Hour)) {
+		t.Errorf("cooldown Until = %v, want %v", c.Until, t0.Add(5*time.Hour))
+	}
+
+	f := newFakeHosts(func(string, int) srctest.Reply { return ok200 })
+	rl := wantWhy(t, getFrom(ctx, f, "hq.test"), "asked to retry after 5h0m0s, over the 2m0s a run waits")
+	if !rl.noRequest || f.count("hq.test") != 0 {
+		t.Errorf("after escalation: noRequest=%v, sent=%d; want immediate refusal with 0 requests", rl.noRequest, f.count("hq.test"))
+	}
+}
+
+// A non-probe 429 with Retry-After: 20 followed by a same-epoch non-probe 429
+// with Retry-After: 90 extends e.until to t0+90s without incrementing e.fails;
+// a later shorter or headerless 429 does not shrink e.until.
+func TestConcurrentNonProbeLongerInRunRetryAfterExtendsUntilWithoutCountingFail(t *testing.T) {
+	clk := &fakeClock{t: t0}
+	th := NewHostThrottle(nil, clk.now)
+	ctx := WithHostThrottle(t.Context(), th)
+	watch := WatchHost(ctx, "hq.test")
+
+	th.limitedBy("hq.test", admitTicket{}, &RateLimitedError{ra: 20 * time.Second, hasRA: true})
+	e := th.hosts["hq.test"]
+	if e.phase != hostProbe || !e.until.Equal(t0.Add(20*time.Second)) || e.fails != 1 {
+		t.Fatalf("after 20s 429: phase=%v until=%v fails=%d", e.phase, e.until, e.fails)
+	}
+
+	th.limitedBy("hq.test", admitTicket{}, &RateLimitedError{ra: 90 * time.Second, hasRA: true})
+	if e.phase != hostProbe || !e.until.Equal(t0.Add(90*time.Second)) || e.fails != 1 {
+		t.Fatalf("after 90s 429: phase=%v until=%v fails=%d; want hostProbe, t0+90s, fails=1", e.phase, e.until, e.fails)
+	}
+
+	// Shorter or headerless same-epoch 429 must not shrink e.until or bump fails.
+	th.limitedBy("hq.test", admitTicket{}, &RateLimitedError{ra: 10 * time.Second, hasRA: true})
+	th.limitedBy("hq.test", admitTicket{}, nil)
+	if e.phase != hostProbe || !e.until.Equal(t0.Add(90*time.Second)) || e.fails != 1 {
+		t.Fatalf("after shorter/nil 429s: phase=%v until=%v fails=%d; want hostProbe, t0+90s, fails=1", e.phase, e.until, e.fails)
+	}
+
+	select {
+	case <-watch:
+		t.Fatal("WatchHost closed while still in hostProbe")
+	default:
 	}
 }
