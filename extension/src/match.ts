@@ -1,5 +1,5 @@
 import { type Answer, type Bank, type FieldInfo, type Match, CHOICE_KINDS, ownAnswer } from "./types";
-import { autocompleteKey, contactOf, jaccard, normalizeLabel, signature, tokens, withoutDialCode } from "./normalize";
+import { autocompleteKey, contactOf, exactLabel, jaccard, normalizeLabel, signature, tokens, withoutDialCode } from "./normalize";
 import { classify, untouchable } from "./classify";
 import { entryReadings, legacyEntryKey, parseDate as parseSavedDate, sectionLabel, sectionOf } from "./sections";
 import { type BankIndex, bankIndexFor, fuzzyCandidates } from "./bankindex";
@@ -24,7 +24,7 @@ const ACK = /\b(agree|accept|acknowledge|understand|consent|confirm|will read|ha
 const DECLINE = /\b(decline[ds]?|prefer not|rather not|choose not|do not wish|dont wish|not wish|(do not|dont) want to (answer|say|disclose|identify|self identify)|not to (answer|say|disclose|identify|self identify))\b/;
 
 /** Options that differ only in case and spacing are one option shown twice. */
-const sameText = (a: string, b: string): boolean => a.trim().replace(/\s+/g, " ").toLowerCase() === b.trim().replace(/\s+/g, " ").toLowerCase();
+const sameText = (a: string, b: string): boolean => exactLabel(a) === exactLabel(b);
 
 /** The one option among `hits`, or null when they are different options ("C", "C++" and "C#" all normalize to "c"). */
 function onlyOne(options: string[], hits: number[]): string | null {
@@ -73,6 +73,11 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
   const sure = (option: string | null): ChoiceMap | null => (option === null ? null : { option, inferred: false });
   const literal = options.findIndex(o => o.trim() === value.trim());
   if (literal >= 0) return sure(options[literal]!);
+  const exact = exactLabel(value);
+  if (exact !== "") {
+    const exactHit = options.findIndex(o => exactLabel(o) === exact);
+    if (exactHit >= 0) return sure(options[exactHit]!);
+  }
   value = unglue(value);
   const v = normalizeLabel(value);
   const norm = options.map(o => normalizeLabel(o));

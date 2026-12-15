@@ -31,6 +31,11 @@ export function normalizeLabel(s: string): string {
     .slice(0, 200);
 }
 
+/** A label as compared for presence: case and spacing only. Punctuation counts ("C#" is not "C++"). */
+export function exactLabel(s: string): string {
+  return s.normalize("NFKC").replace(/[\s\0]+/g, " ").trim().toLowerCase().slice(0, 300);
+}
+
 /**
  * A trailing international dialling code. Phone-country pickers append it to
  * the country ("United States +1", "Antigua & Barbuda (+1 268)"), and some
