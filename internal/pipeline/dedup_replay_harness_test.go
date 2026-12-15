@@ -83,11 +83,13 @@ type ReplayPosting struct {
 // ReplayClusterLabel is the ground-truth cluster assignment for one posting
 // key.
 type ReplayClusterLabel struct {
-	Key         posting.Key `json:"key"`
-	ClusterID   string      `json:"cluster_id"`
-	SurvivorKey posting.Key `json:"survivor_key,omitempty"`
-	Category    string      `json:"category"`
-	Note        string      `json:"note,omitempty"`
+	Key               posting.Key    `json:"key"`
+	ClusterID         string         `json:"cluster_id"`
+	SurvivorKey       posting.Key    `json:"survivor_key,omitempty"`
+	Category          string         `json:"category"`
+	ExpectedStatus    posting.Status `json:"expected_status,omitempty"`
+	ExpectedLifecycle string         `json:"expected_lifecycle,omitempty"` // "kept", "carried_over", "waiting", "repaired"
+	Note              string         `json:"note,omitempty"`
 }
 
 // LoadDedupReplayArchive reads and validates a DedupReplayArchive JSON file.
@@ -164,6 +166,14 @@ func (a *DedupReplayArchive) Validate() error {
 		if !seenEventKey[lbl.Key] {
 			return fmt.Errorf("dedup replay: ground truth key %s never appears in events", lbl.Key)
 		}
+		if lbl.ExpectedStatus != "" && !lbl.ExpectedStatus.Valid() {
+			return fmt.Errorf("dedup replay: ground truth key %s has invalid expected_status %q", lbl.Key, lbl.ExpectedStatus)
+		}
+		switch lbl.ExpectedLifecycle {
+		case "", "kept", "carried_over", "waiting", "repaired":
+		default:
+			return fmt.Errorf("dedup replay: ground truth key %s has unsupported expected_lifecycle %q", lbl.Key, lbl.ExpectedLifecycle)
+		}
 		seenLabel[lbl.Key] = true
 	}
 	return nil
@@ -178,12 +188,34 @@ type DedupPairMismatch struct {
 	Category string      `json:"category"`
 }
 
+// DedupSurvivorMismatch records a directional fold mismatch where a posting
+// ended up with a different cluster survivor than expected.
+type DedupSurvivorMismatch struct {
+	Key      posting.Key `json:"key"`
+	Expected posting.Key `json:"expected"`
+	Actual   posting.Key `json:"actual"`
+	Category string      `json:"category"`
+}
+
+// DedupLifecycleMismatch records a per-posting lifecycle or final status
+// mismatch against ground truth.
+type DedupLifecycleMismatch struct {
+	Key               posting.Key    `json:"key"`
+	Category          string         `json:"category"`
+	ExpectedLifecycle string         `json:"expected_lifecycle,omitempty"`
+	ActualLifecycle   string         `json:"actual_lifecycle,omitempty"`
+	ExpectedStatus    posting.Status `json:"expected_status,omitempty"`
+	ActualStatus      posting.Status `json:"actual_status,omitempty"`
+}
+
 // DedupReplayResult holds the full metrics, per-day reports, and mismatch
 // details from running ReplayDedupArchive.
 type DedupReplayResult struct {
-	Metrics    DedupEvalMetrics    `json:"metrics"`
-	DayReports []NearDupReport     `json:"day_reports"`
-	Mismatches []DedupPairMismatch `json:"mismatches,omitempty"`
+	Metrics             DedupEvalMetrics         `json:"metrics"`
+	DayReports          []NearDupReport          `json:"day_reports"`
+	Mismatches          []DedupPairMismatch      `json:"mismatches,omitempty"`
+	SurvivorMismatches  []DedupSurvivorMismatch  `json:"survivor_mismatches,omitempty"`
+	LifecycleMismatches []DedupLifecycleMismatch `json:"lifecycle_mismatches,omitempty"`
 }
 
 // ReplayDedupArchive ingests archive in chronological day order into a real
@@ -215,6 +247,9 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 	workedOnSet := map[posting.Key]bool{}
 	carryOverEligible := map[posting.Key]bool{}
 	carriedOver := map[posting.Key]bool{}
+	repairedKeys := map[posting.Key]bool{}
+	waitingKeys := map[posting.Key]bool{}
+	keptKeys := map[posting.Key]bool{}
 
 	protectFn := func(k posting.Key) bool { return protectedSet[k] }
 	workedOnFn := func(copyKey, survivorKey posting.Key) bool {
@@ -295,9 +330,22 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 
 		// Mirror production cmd/vani/runwire.go: RepairWrongWayFolds followed by
 		// AnnotateNearDuplicates with SkipRepair: true.
+		dupBeforeRepair := map[posting.Key]bool{}
+		for _, r := range led.All() {
+			if r.Status == posting.Duplicate {
+				dupBeforeRepair[r.Key] = true
+			}
+		}
 		repairedN, err := RepairWrongWayFolds(ctx, led, day.Now, protectFn, workedOnFn, canCarryOverFn)
 		if err != nil {
 			return nil, fmt.Errorf("dedup replay: day %d repair: %w", day.Day, err)
+		}
+		if repairedN > 0 {
+			for _, r := range led.All() {
+				if dupBeforeRepair[r.Key] && r.Status != posting.Duplicate {
+					repairedKeys[r.Key] = true
+				}
+			}
 		}
 		rep, err := AnnotateNearDuplicates(ctx, led, day.Now, NearDupOptions{
 			Protected:    protectFn,
@@ -314,6 +362,30 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 			// A cut stage leaves postings undecided: its metrics would measure
 			// the host's load, not the matcher, and read as a regression.
 			return nil, fmt.Errorf("dedup replay: day %d: the near-duplicate stage was cut by its %s deadline (Partial), so the replay measured nothing", day.Day, deadline)
+		}
+		dayRecs := led.All()
+		dayByKey := make(map[posting.Key]ledger.Record, len(dayRecs))
+		for _, r := range dayRecs {
+			dayByKey[r.Key] = r
+		}
+		for _, r := range dayRecs {
+			if r.Status == posting.Duplicate {
+				continue
+			}
+			candKey := posting.Key(r.Annotations[AnnDupCandidateOf])
+			if candKey == "" {
+				continue
+			}
+			candRec, ok := dayByKey[candKey]
+			if !ok {
+				continue
+			}
+			if r.Status == posting.Digested && candRec.Status != posting.Digested {
+				waitingKeys[r.Key] = true
+			}
+			if protectedSet[r.Key] || (r.Status == posting.Digested && workedOnSet[r.Key] && !carriedOver[r.Key] && candRec.Status == posting.Digested) {
+				keptKeys[r.Key] = true
+			}
 		}
 		rep.WrongWayRepaired += repairedN
 		dayReports = append(dayReports, rep)
@@ -373,6 +445,8 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 	catCounts := map[string]*DedupCategoryMetrics{}
 	var overall DedupCategoryMetrics
 	var mismatches []DedupPairMismatch
+	var survivorMismatches []DedupSurvivorMismatch
+	var lifecycleMismatches []DedupLifecycleMismatch
 
 	ensureCat := func(name string) *DedupCategoryMetrics {
 		m, ok := catCounts[name]
@@ -383,16 +457,84 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 		return m
 	}
 
-	// Count survivor accuracy for labeled postings specifying an expected survivor.
-	survivorChecked, survivorCorrect := 0, 0
+	describeLifecycle := func(k posting.Key, finalStatus posting.Status) string {
+		var tags []string
+		if repairedKeys[k] {
+			tags = append(tags, "repaired")
+		}
+		if carriedOver[k] && finalStatus == posting.Duplicate {
+			tags = append(tags, "carried_over")
+		}
+		if keptKeys[k] && finalStatus != posting.Duplicate {
+			tags = append(tags, "kept")
+		}
+		if waitingKeys[k] {
+			tags = append(tags, "waiting")
+		}
+		if len(tags) == 0 {
+			if finalStatus == posting.Duplicate {
+				return "folded"
+			}
+			return "none"
+		}
+		return strings.Join(tags, ",")
+	}
+
+	matchesLifecycle := func(k posting.Key, want string, finalStatus posting.Status) bool {
+		switch want {
+		case "":
+			return true
+		case "repaired":
+			return repairedKeys[k]
+		case "carried_over":
+			return carriedOver[k] && finalStatus == posting.Duplicate
+		case "kept":
+			return keptKeys[k] && finalStatus != posting.Duplicate
+		case "waiting":
+			return waitingKeys[k]
+		default:
+			return false
+		}
+	}
+
+	// Count survivor accuracy and per-posting lifecycle expectations overall and per category.
 	for _, lbl := range labels {
-		ensureCat(lbl.Category)
+		cm := ensureCat(lbl.Category)
 		root := predRoot(lbl.Key)
 		predClusters[lbl.Key] = root
 		if lbl.SurvivorKey != "" {
-			survivorChecked++
+			overall.survivorChecked++
+			cm.survivorChecked++
 			if root == lbl.SurvivorKey {
-				survivorCorrect++
+				overall.survivorCorrect++
+				cm.survivorCorrect++
+			} else {
+				survivorMismatches = append(survivorMismatches, DedupSurvivorMismatch{
+					Key:      lbl.Key,
+					Expected: lbl.SurvivorKey,
+					Actual:   root,
+					Category: lbl.Category,
+				})
+			}
+		}
+		if lbl.ExpectedLifecycle != "" || lbl.ExpectedStatus != "" {
+			overall.lifecycleChecked++
+			cm.lifecycleChecked++
+			finalStatus := recByKey[lbl.Key].Status
+			lifecycleOK := matchesLifecycle(lbl.Key, lbl.ExpectedLifecycle, finalStatus)
+			statusOK := lbl.ExpectedStatus == "" || finalStatus == lbl.ExpectedStatus
+			if lifecycleOK && statusOK {
+				overall.lifecycleCorrect++
+				cm.lifecycleCorrect++
+			} else {
+				lifecycleMismatches = append(lifecycleMismatches, DedupLifecycleMismatch{
+					Key:               lbl.Key,
+					Category:          lbl.Category,
+					ExpectedLifecycle: lbl.ExpectedLifecycle,
+					ActualLifecycle:   describeLifecycle(lbl.Key, finalStatus),
+					ExpectedStatus:    lbl.ExpectedStatus,
+					ActualStatus:      finalStatus,
+				})
 			}
 		}
 	}
@@ -454,27 +596,25 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 		categories[name] = *cm
 	}
 
-	survivorAcc := 1.0
-	if survivorChecked > 0 {
-		survivorAcc = roundMetric(float64(survivorCorrect) / float64(survivorChecked))
-	}
-
 	metrics := DedupEvalMetrics{
-		Schema:           DedupEvalMetricsSchema,
-		ArchiveVersion:   archive.Version,
-		Days:             len(archive.Days),
-		Postings:         len(labels),
-		Overall:          overall,
-		Categories:       categories,
-		SurvivorAccuracy: survivorAcc,
-		DupMethods:       dupMethods,
-		WidenedGates:     widenedGates,
-		PolicyCounts:     policyCounts,
+		Schema:            DedupEvalMetricsSchema,
+		ArchiveVersion:    archive.Version,
+		Days:              len(archive.Days),
+		Postings:          len(labels),
+		Overall:           overall,
+		Categories:        categories,
+		SurvivorAccuracy:  overall.SurvivorAccuracy,
+		LifecycleAccuracy: overall.LifecycleAccuracy,
+		DupMethods:        dupMethods,
+		WidenedGates:      widenedGates,
+		PolicyCounts:      policyCounts,
 	}
 
 	return &DedupReplayResult{
-		Metrics:    metrics,
-		DayReports: dayReports,
-		Mismatches: mismatches,
+		Metrics:             metrics,
+		DayReports:          dayReports,
+		Mismatches:          mismatches,
+		SurvivorMismatches:  survivorMismatches,
+		LifecycleMismatches: lifecycleMismatches,
 	}, nil
 }
