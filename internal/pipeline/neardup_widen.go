@@ -683,6 +683,53 @@ func sortedShareIn(needles, haystack []uint64) float64 {
 	return float64(hits) / float64(len(needles))
 }
 
+// sortedJaccard returns |a ∩ b| / |a ∪ b| for two sorted unique hash slices in
+// linear time. If either slice is empty it returns 0 (fail closed).
+func sortedJaccard(a, b []uint64) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	inter := 0
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		switch {
+		case a[i] == b[j]:
+			inter++
+			i++
+			j++
+		case a[i] < b[j]:
+			i++
+		default:
+			j++
+		}
+	}
+	return float64(inter) / float64(len(a)+len(b)-inter)
+}
+
+// confirmFullText re-scores a high-overlap pair against bounded full-text
+// shingles (NearDupFullTextMaxBytes) when at least one description exceeds
+// textsim.DefaultMaxBytes. Pairs below threshold or with both descriptions at
+// or below DefaultMaxBytes return winScore without calling fullText. It fails
+// closed when stop expires (ok=false) or either full-text shingle set is empty
+// (score=0, ok=true).
+func confirmFullText(a, b *dupRec, winScore, threshold float64, stop func() bool) (float64, bool) {
+	if winScore < threshold || (len(a.desc) <= textsim.DefaultMaxBytes && len(b.desc) <= textsim.DefaultMaxBytes) {
+		return winScore, true
+	}
+	if stop != nil && stop() {
+		return 0, false
+	}
+	fa := a.fullText()
+	if stop != nil && stop() {
+		return 0, false
+	}
+	fb := b.fullText()
+	if stop != nil && stop() {
+		return 0, false
+	}
+	return sortedJaccard(fa, fb), true
+}
+
 // containment is the larger share of one side's window shingles found in the
 // other side's whole text, for a job board's copy (board) of an employer's
 // posting (emp): 1 when the employer's text sits whole inside a board's
