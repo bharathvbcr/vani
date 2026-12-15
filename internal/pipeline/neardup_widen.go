@@ -741,6 +741,11 @@ func titleWorkModes(s string) uint8 {
 			modes |= workModeBit(m[1])
 		}
 	}
+	if strings.IndexByte(s, ',') >= 0 {
+		if m := modeCommaTail.FindStringSubmatch(s); m != nil {
+			modes |= workModeBit(m[1])
+		}
+	}
 	return modes
 }
 

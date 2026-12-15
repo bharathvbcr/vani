@@ -342,13 +342,14 @@ describe("logFillReport", () => {
     return { data, area };
   }
 
-  function mac(handle: (m: Record<string, unknown>) => unknown, sess?: SessionArea | null, sessionTimeoutMs?: number) {
+  function mac(handle: (m: Record<string, unknown>) => unknown, sess?: SessionArea | null, sessionTimeoutMs?: number, clock?: { now: () => number; modeTtlMs: number }) {
     const seen: Array<Record<string, unknown>> = [];
     const store = createStore({
       transport: async m => { const msg = m as Record<string, unknown>; seen.push(msg); return handle(msg); },
       local: { get: async () => ({}), set: async () => undefined, remove: async () => undefined },
       session: sess === undefined ? memorySession().area : sess,
       ...(sessionTimeoutMs === undefined ? {} : { sessionTimeoutMs }),
+      ...(clock ?? {}),
       timeoutMs: 50,
     });
     return { seen, store, up: () => store.storageMode() };
@@ -444,6 +445,25 @@ describe("logFillReport", () => {
     const sent = m.seen.filter(x => x.op === "fillReport").map(x => (x.meta as { dropped: number }).dropped);
     expect(sent).toEqual([1, 0]);
     expect(sess.data.vaniFillReportsDropped).toBe(0);
+  });
+
+  test("a report queued behind an accepted one is sent even when the ping's window lapsed meanwhile; a transport failure still stops the next", async () => {
+    let t = 0;
+    let fail = false;
+    const m = mac(x => {
+      if (x.op !== "fillReport") return ok(x);
+      if (fail) throw new Error("host gone");
+      t += 100; // the delivery takes 100 ms: the first one ends past the ping's 30 s window
+      return { ok: true };
+    }, memorySession().area, undefined, { now: () => t, modeTtlMs: 30_000 });
+    await m.up(); // nativeUntil = 30 000
+    t = 29_950;
+    await Promise.all([wire(m.store), wire(m.store)]);
+    expect(m.seen.filter(x => x.op === "fillReport").map(x => (x.meta as { dropped: number }).dropped)).toEqual([0, 0]);
+    fail = true;
+    await wire(m.store); // transport failure: counted, and the window is closed
+    await wire(m.store); // not sent: no ping has said the host is back
+    expect(m.seen.filter(x => x.op === "fillReport")).toHaveLength(3);
   });
 
   test("corrupt or timed-out session storage never throws or hangs logFillReport", async () => {

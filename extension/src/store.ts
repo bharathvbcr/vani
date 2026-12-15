@@ -949,7 +949,8 @@ export function createStore(opts: StoreOptions = {}) {
      * page labels must not rest in a second place. The count (an integer only) is kept in chrome.storage.session
      * across MV3 worker restarts, rides on the next delivered report's meta.dropped, and is taken off only after the
      * Mac app answered that report { ok: true }. After "unknown op" this worker stops trying. Reports go one at a time
-     * (serializeFillReport), so the count rides on one report, not on every report that overlapped it.
+     * (serializeFillReport), so the count rides on one report, not on every report that overlapped it; an accepted
+     * report renews the reachability window, so a report queued behind it is not dropped while the host answers.
      */
     logFillReport(report: FillReport, meta: Omit<FillReportMeta, "dropped">): Promise<void> {
       return serializeFillReport(async () => {
@@ -963,6 +964,10 @@ export function createStore(opts: StoreOptions = {}) {
         try {
           const r = await call({ op: "fillReport", report, meta: { ...meta, dropped } });
           if (r.ok !== true) return drop();
+          // An accepted report is as good a sign of the Mac app as a ping: renew the window, so a report queued behind
+          // this one is not dropped because the ping's window lapsed while it waited. A transport failure still closes
+          // it (call sets nativeUntil = 0).
+          nativeUntil = Math.max(nativeUntil, now() + ttl);
           if (dropped > 0) {
             fillReportsDropped = Math.max(0, fillReportsDropped - dropped);
             await persistDropped();

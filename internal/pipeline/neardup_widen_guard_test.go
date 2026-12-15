@@ -184,7 +184,9 @@ func TestNearDupCutTitleNotFoldedWhenRelatedLookupCut(t *testing.T) {
 // to every employer, so each compared NearDupMaxCandidates texts, the stage
 // ran out of time on them every run, and the older strict copies behind them
 // were never reached. The guard leaves the generic word out, so the run ends
-// in time and the strict copies fold as before.
+// in time and the strict copies fold as before. The stall is asserted on the
+// pairs scored, which the host's speed cannot change; the deadline only bounds
+// a run that regresses.
 func TestNearDupGenericNamesDoNotStallTheStage(t *testing.T) {
 	var recs []ledger.Record
 	put := func(k posting.Key, co, desc string, at time.Time) {
@@ -205,7 +207,7 @@ func TestNearDupGenericNamesDoNotStallTheStage(t *testing.T) {
 		put(boardKey(t, "dc", fmt.Sprintf("new%d", i)), fmt.Sprintf("The Agency%d", i), text("a", i), t1.Add(time.Hour+time.Duration(i)*time.Second))
 	}
 	l := &eventLedger{recs: recs}
-	rep, err := AnnotateNearDuplicates(context.Background(), l, t1.Add(2*time.Hour), NearDupOptions{Deadline: 500 * time.Millisecond})
+	rep, err := AnnotateNearDuplicates(context.Background(), l, t1.Add(2*time.Hour), NearDupOptions{Deadline: 30 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +224,16 @@ func TestNearDupGenericNamesDoNotStallTheStage(t *testing.T) {
 	}
 	if rep.Partial || rep.Duplicates != len(strict) {
 		t.Fatalf("report %+v", rep)
+	}
+	// The fan-out is counted, not timed: without the guard every agency
+	// scores NearDupMaxCandidates employer texts (150,510 pairs here), with it
+	// only the strict copies score one each, and every agency's related
+	// lookup is cut. A wall-clock bound alone could not tell the two apart on
+	// a saturated host, where the guarded run (about 0.05 s idle) has taken
+	// 1-1.6 s and run out of a 500 ms deadline.
+	if rep.Compared != len(strict) || rep.RelatedSkipped < 3000 {
+		t.Fatalf("compared %d pairs (want %d), related lookups cut %d (want >= 3000): report %+v",
+			rep.Compared, len(strict), rep.RelatedSkipped, rep)
 	}
 }
 

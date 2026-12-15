@@ -321,6 +321,10 @@ var (
 	bracketed   = regexp.MustCompile(`\([^)]*\)|\[[^\]]*\]|\{[^}]*\}`)
 	modeTail    = regexp.MustCompile(`\s[-–—|]\s*(remote|hybrid|on-?site)\s*$`)
 	modeBracket = regexp.MustCompile(`[(\[{]\s*(remote|hybrid|on-?site)\s*[)\]}]`)
+	// modeCommaTail is a work mode written after a comma at the title's end
+	// ("Platform Engineer, Onsite"): read by titleWorkModes only, so it can
+	// keep two jobs apart but never makes two titles match.
+	modeCommaTail = regexp.MustCompile(`,\s*(remote|hybrid|on-?site)\s*$`)
 	// A requisition id has a letter prefix ("R-20431") or five or more digits; a
 	// bare four-digit number is usually a year ("Intern (Summer 2027)") and stays.
 	reqID = regexp.MustCompile(`\b(?:[a-z]{1,3}-?\d{4,}|\d{5,})\b`)
@@ -1874,7 +1878,9 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]int, bool)
 	}
 	// Shared-requisition lookup: employer postings sharing at least
 	// one requisition ID and matching by FallbackKey, or by the same company
-	// with non-conflicting directionalPlaceFit. A requisition id is issued per
+	// with non-conflicting directionalPlaceFit (and, when the id is shared only
+	// through links rather than the employer's key, agreeing titles:
+	// sharesKeyRequisition, reqTitleAgrees). A requisition id is issued per
 	// employer, so a company that is only related (relatedCompany, which can be
 	// a shared first word) is not identity: it folds here only when the titles
 	// also agree (reqTitleAgrees). a is a job board and b an employer record,
@@ -1907,7 +1913,12 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]int, bool)
 				if a.company == "" || b.company == "" || directionalPlaceFit(a.place(), b.place(), false) == placeConflict {
 					continue
 				}
-				if a.company == b.company || (relatedCompany(a.company, b.company) && reqTitleAgrees(a, b)) {
+				// An id shared only through links can be each source's own
+				// job number (?job_id=12345 on a board and on a careers
+				// site), so the same company needs the titles to agree too;
+				// the requisition the employer's key carries needs no more.
+				if a.company == b.company && (sharesKeyRequisition(a.reqs, b) || reqTitleAgrees(a, b)) ||
+					relatedCompany(a.company, b.company) && reqTitleAgrees(a, b) {
 					add(j)
 				}
 			}
@@ -1923,6 +1934,17 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]int, bool)
 		}
 	}
 	return out, true
+}
+
+// sharesKeyRequisition reports whether reqs holds the requisition id b's key
+// carries (keyRequisition): the employer's own id, not a link's job number.
+func sharesKeyRequisition(reqs []string, b *dupRec) bool {
+	id := keyRequisition(b.rec.Key)
+	if id == "" {
+		return false
+	}
+	_, ok := slices.BinarySearch(reqs, id)
+	return ok
 }
 
 // reqTitleAgrees is the corroboration a shared requisition id needs between
