@@ -2951,3 +2951,15 @@ Recorded instead of a fourth fix round (bot-loop stop rule). Each is a real, sma
 - **#610 diagnostics, if wanted, need a redesign:** opt-in per capture, a structure-only snapshot scrubbed at capture time, and the turned-off-sites list read fresh.
 - **Jarvis city/country as identifying** in the extension: still an owner call (#609 would have flipped the pinned test from 14c58eac).
 - **#607's effect on the live ledger** (empty-description postings leave the Unsure section and lose the 0.85 penalty) is unmeasured; check the next digest.
+
+## PR #636 review (batch 17, Stitch #612-#634)
+
+Open after two fix rounds; each needs a design call or a contract change:
+- `watchlist discover --profile` folds mirror boards without employer evidence (`internal/discover` merge, moved from `freehire.foldMirrors`). Main already did this, and Stone's two boards rely on it. Owner: require employer evidence or keep it?
+- Himalayas: later searches still run after a partial 429. Stopping them needs a typed stop cause in `discover.ProviderResult` (contract change).
+- `discoverprofile`: direct vs mirror provider attribution is per board group, and the same posting is counted once per provider (needs a cross-provider posting identity).
+- `neardup_widen`: a crowded ("wide") key still hides skipped related names; marking it skipped broke #623's cut-title folds. Needs its own lane with fixtures.
+- Opt-in resume reuse text still says "shared Workday key/resume" and can now appear for a LinkedIn search binding (TS and Swift strings plus pinned tests).
+- `CoverLetterModel` export/delete looks up `job.key` rather than the URL keys letters are saved under. This predates the PR.
+- A Swift CoverStore fallback for LinkedIn legacy keys would need a native-protocol field; the extension's second lookup covers it for now.
+- #627 (untrusted framing in `decide/jev`): if wanted, return it as an opt-in flag with `llmbackend`'s `Unmark` moved into `decide` as the single copy. Owner decision.
