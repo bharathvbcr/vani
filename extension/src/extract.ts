@@ -872,6 +872,20 @@ export function isComboPart(el: HTMLElement): boolean {
 }
 
 /**
+ * A promoted combobox input (unwrappedComboInput) is still the wrapper's field: the label and the bank signature
+ * (normalize.signature reads automationId, else name) stay what a scan of the wrapper gave before promotion, so answers
+ * saved against it are still found. Only where the wrapper has none does the input's own label or identity stand.
+ */
+function keepWrapperIdentity(info: FieldInfo, wrap: FieldInfo): void {
+  if (wrap.label) info.label = wrap.label;
+  if (wrap.automationId || wrap.name) {
+    info.name = wrap.name;
+    info.automationId = wrap.automationId;
+  }
+  if (wrap.required) info.required = true;
+}
+
+/**
  * The single visible, enabled, non-readonly editable `<input>` inside a non-input `role="combobox"`
  * container, or null when the container should remain the trigger (button-style, multi-input, etc.).
  */
@@ -1044,6 +1058,7 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         claimed.add(el);
         el.querySelectorAll("input, textarea, [role=textbox]").forEach(n => claimed.add(n));
         const info = base(target, "select", widgetLabel(target));
+        if (target !== el) keepWrapperIdentity(info, base(el, "select", widgetLabel(el)));
         info.options = comboOptions(target);
         info.value = readWidgetValue(target);
         if (isMultiWidget(target)) info.multi = true;

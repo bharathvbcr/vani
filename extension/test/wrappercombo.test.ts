@@ -408,3 +408,40 @@ describe("searchable split phone and split date wrapper comboboxes", () => {
     expect(off.year.typed).toEqual([]);
   });
 });
+
+describe("wrapper combobox identity stays the wrapper's", () => {
+  // A promoted input that has an id or name of its own (react-select style "x-input") must not change the field's bank
+  // signature or label: answers saved against the wrapper before promotion must still be found.
+  test("an inner input with its own id, name and label keeps the wrapper's name, automation id and label", () => {
+    const doc = makeDoc();
+    doc.body.append(doc.el("span", { id: "lbl-team" }, "Preferred team"));
+    const wrapper = doc.el("div", { role: "combobox", id: "team_combo", "aria-labelledby": "lbl-team", "aria-controls": "lb-team" });
+    const input = doc.el("input", { type: "text", id: "team-select-input-7", name: "teamSearch", "aria-label": "Search" }) as FInput;
+    wrapper.append(input);
+    doc.body.append(wrapper);
+    doc.body.append(doc.el("div", { role: "listbox", id: "lb-team" }));
+
+    const refs = scanForm(doc as unknown as Document).refs;
+    expect(refs.length).toBe(1);
+    const ref = refs[0]!;
+    expect(ref.els).toEqual([input as unknown as HTMLElement]);
+    expect(ref.info.label).toBe("Preferred team");
+    expect(ref.info.name).toBe("team_combo");
+    expect(signature("boards.example.test", ref.info)).toBe(
+      signature("boards.example.test", { name: "team_combo", automationId: "" }),
+    );
+  });
+
+  test("a wrapper with no identity of its own takes the inner input's", () => {
+    const doc = makeDoc();
+    const wrapper = doc.el("div", { role: "combobox", "aria-label": "Office location", "aria-controls": "lb-office" });
+    const input = doc.el("input", { type: "text", name: "officeLocation" }) as FInput;
+    wrapper.append(input);
+    doc.body.append(wrapper);
+    doc.body.append(doc.el("div", { role: "listbox", id: "lb-office" }));
+
+    const ref = scanForm(doc as unknown as Document).refs[0]!;
+    expect(ref.info.label).toBe("Office location");
+    expect(ref.info.name).toBe("officeLocation");
+  });
+});
