@@ -324,6 +324,34 @@ describe("flow", () => {
     expect(ui).not.toContain("done:gh:acme:1");
   });
 
+  test("a mark refused because the tab's job changed shows the current job and asks again", async () => {
+    const other: Offer = { key: "gh:acme:2", company: "Acme", title: "Other" };
+    let current: Offer = offer;
+    const { flow, sent, ui } = setup({
+      reply: m => {
+        if (m.type === "appliedMark") return m.key === current.key ? { ok: true, offer: current } : { error: "the job on this page changed; ask again", code: "offer_changed" };
+        return { offer: current };
+      },
+    });
+    await flow.submitted();
+    current = other; // the tab's offer is replaced after the prompt showed job 1
+    await flow.accept();
+    expect(sent.filter(m => m.type === "appliedMark")).toEqual([{ type: "appliedMark", key: "gh:acme:1" }]); // nothing marked for job 2 yet
+    expect(ui).toEqual(["offer:gh:acme:1", "working", "offer:gh:acme:2"]); // job 2 is asked about, not marked
+    await flow.accept(); // the person confirms job 2
+    expect(sent.filter(m => m.type === "appliedMark").at(-1)).toEqual({ type: "appliedMark", key: "gh:acme:2" });
+    expect(ui.at(-1)).toBe("done:gh:acme:2");
+  });
+
+  test("a mark refused because the job changed, with nothing pending now, hides the stale ask", async () => {
+    const { flow, sent, ui } = setup({ reply: m => (m.type === "appliedMark" ? { error: "changed", code: "offer_changed" } : m.type === "appliedPending" ? { offer: null } : { offer }) });
+    await flow.submitted();
+    await flow.accept();
+    expect(ui).toEqual(["offer:gh:acme:1", "working", "hide"]);
+    await flow.accept(); // nothing shown: no second mark
+    expect(sent.filter(m => m.type === "appliedMark").length).toBe(1);
+  });
+
   test("a failed mark shows why and can be retried", async () => {
     let ok = false;
     const { flow, sent, ui } = setup({ reply: m => (m.type === "appliedMark" ? (ok ? { ok: true } : { error: "jobs: no posting", code: "jobs" }) : { offer }) });

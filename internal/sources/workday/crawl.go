@@ -493,11 +493,12 @@ func pagedTotal(first listPage) (stop int, ok bool) {
 // It compares ExternalPath at the first aligned index where both pages carry a
 // non-empty path so a stub at index 0 does not disable wrap detection, and
 // returns false when no aligned index has two non-empty paths. A match there is
-// not enough: every non-empty path on page must also be one of the first
-// page's (or sit where page 1 had a stub, which may have filled in), so one
-// repeated row cannot hide a page of new jobs. Page 1 served
-// again after a posting on it closed (its rows moved up) is still the wrap.
-func sameFirstPage(first, page []listedJob) bool {
+// not enough: every non-empty path on page must also be on page 1, already
+// collected by this query (in here), or sit where page 1 had a stub (which may
+// have filled in), so one repeated row cannot hide a page of new jobs. Page 1
+// served again after a posting on it closed is still the wrap: its rows moved
+// up, and the last slots hold rows the walk already read on later pages.
+func sameFirstPage(first, page []listedJob, here map[string]bool) bool {
 	n := min(len(first), len(page))
 	aligned := false
 	for i := range n {
@@ -520,7 +521,7 @@ func sameFirstPage(first, page []listedJob) bool {
 		}
 	}
 	for i, r := range page {
-		if r.ExternalPath == "" || onFirst[r.ExternalPath] {
+		if r.ExternalPath == "" || onFirst[r.ExternalPath] || here[r.ExternalPath] {
 			continue
 		}
 		if i < len(first) && first[i].ExternalPath == "" {
@@ -626,7 +627,7 @@ func (w *walker) walk(ctx context.Context, applied map[string][]string, depth in
 			ended = true
 			break
 		}
-		if sameFirstPage(first.rows, p.rows) {
+		if sameFirstPage(first.rows, p.rows, here) {
 			if known && offset >= stop && len(here) >= stop-shortfall(stop) {
 				ended = true // the wrap past the total: every counted job (within shortfall) was read
 				break

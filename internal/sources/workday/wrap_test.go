@@ -384,6 +384,7 @@ func TestSameFirstPage(t *testing.T) {
 	for name, tc := range map[string]struct {
 		first []listedJob
 		page  []listedJob
+		here  map[string]bool // paths the query already collected
 		want  bool
 	}{
 		"matching index 0": {
@@ -414,6 +415,21 @@ func TestSameFirstPage(t *testing.T) {
 			first: []listedJob{row("/job/A"), row("/job/B"), row("/job/C"), row("/job/D")},
 			page:  []listedJob{row("/job/A"), row("/job/C"), row("/job/D")},
 			want:  true,
+		},
+		// Page 1 again with a closed posting's slot filled by a row the walk
+		// already read on a later page: the wrap (PR #587 review, round 2).
+		"wrap with a collected later row moved onto page 1": {
+			first: []listedJob{row("/job/A"), row("/job/B"), row("/job/C")},
+			page:  []listedJob{row("/job/A"), row("/job/C"), row("/job/D")},
+			here:  map[string]bool{"/job/A": true, "/job/B": true, "/job/C": true, "/job/D": true},
+			want:  true,
+		},
+		// A path neither on page 1 nor collected is a new job: not a wrap.
+		"new path neither on page 1 nor collected": {
+			first: []listedJob{row("/job/A"), row("/job/B"), row("/job/C")},
+			page:  []listedJob{row("/job/A"), row("/job/C"), row("/job/X")},
+			here:  map[string]bool{"/job/A": true, "/job/B": true, "/job/C": true, "/job/D": true},
+			want:  false,
 		},
 		"stub at index 0 on first page only": {
 			first: []listedJob{stub, row("/job/B")},
@@ -457,10 +473,67 @@ func TestSameFirstPage(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := sameFirstPage(tc.first, tc.page); got != tc.want {
+			if got := sameFirstPage(tc.first, tc.page, tc.here); got != tc.want {
 				t.Fatalf("sameFirstPage = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A posting on page 1 closes before the walk reaches the end: the board serves
+// page 1 again at the offset past the total with its rows moved up, so the
+// last slot holds a path the walk already read on a later page. That is the
+// wrap of a complete listing and ends it; it must not fail the board
+// (PR #587 review, round 2).
+func TestWrapAfterAClosedPostingEndsTheListing(t *testing.T) {
+	var offsets []int
+	s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+		if r.Method == "POST" && r.URL == jobsURL {
+			var req struct{ Offset int }
+			if err := json.Unmarshal(r.Body, &req); err != nil {
+				return srctest.Reply{Status: 400}, true
+			}
+			offsets = append(offsets, req.Offset)
+			var ids []int
+			total := 0
+			switch {
+			case req.Offset == 0:
+				total = 40
+				for i := 0; i < 20; i++ {
+					ids = append(ids, i)
+				}
+			case req.Offset == 20:
+				for i := 20; i < 40; i++ {
+					ids = append(ids, i)
+				}
+			default: // page 1 again, T1 closed: T0, T2..T19, then T20 moved up
+				total = 39
+				ids = append(ids, 0)
+				for i := 2; i <= 20; i++ {
+					ids = append(ids, i)
+				}
+			}
+			var rows []string
+			for _, i := range ids {
+				rows = append(rows, fmt.Sprintf(`{"title":"T%d","externalPath":"/job/X/T%d_JR%d","locationsText":"L","postedOn":"Posted Today"}`, i, i, i))
+			}
+			return ok(fmt.Sprintf(`{"total":%d,"jobPostings":[%s]}`, total, strings.Join(rows, ","))), true
+		}
+		if r.Method == "GET" && strings.HasPrefix(r.URL, siteURL+"/job/X/T") {
+			id := r.URL[strings.LastIndex(r.URL, "_JR")+3:]
+			return ok(fmt.Sprintf(detailTmpl, id, id)), true
+		}
+		return srctest.Reply{}, false
+	})
+	got, err := s.List(context.Background(), board)
+	if err != nil {
+		t.Fatalf("the wrap after a closed posting failed the board: %v", err)
+	}
+	if len(got) != 40 {
+		t.Fatalf("got %d postings, want the 40 read", len(got))
+	}
+	if fmt.Sprint(offsets) != "[0 20 40]" {
+		t.Errorf("offsets %v, want [0 20 40]", offsets)
 	}
 }
 

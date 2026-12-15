@@ -1419,9 +1419,14 @@ async function appliedRow(tabId: number, url: string | undefined, seq: number): 
   yes.onclick = async () => {
     if (closed || seq !== rescanSeq) return;
     yes.disabled = no.disabled = true;
-    const r: { ok?: boolean; error?: string } | undefined = await bg<{ ok?: boolean; error?: string }>({ type: "appliedMark", tabId, key: offer.key })
+    const r: { ok?: boolean; error?: string; code?: string } | undefined = await bg<{ ok?: boolean; error?: string; code?: string }>({ type: "appliedMark", tabId, key: offer.key })
       .catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
     if (closed || seq !== rescanSeq) return;
+    if (r?.code === "offer_changed") {
+      // The tab now holds another job: show that one (or nothing), which needs its own click.
+      await appliedRow(tabId, undefined, seq);
+      return;
+    }
     if (r?.ok) {
       text.textContent = `Marked ${subject} as Applied.`;
       yes.hidden = no.hidden = true;

@@ -500,7 +500,16 @@ export function createAppliedFlow(d: FlowDeps): AppliedFlow {
         // The mark names the job this prompt shows: the tab's offer may have been replaced since it was presented.
         try { r = await d.send({ type: "appliedMark", key: offer.key }); } catch { r = { error: "the Vani Apply Mac app isn't reachable" }; }
         const o = typeof r === "object" && r !== null ? r as Record<string, unknown> : {};
-        if (o.ok === true && isOffer(o.offer) && o.offer.key !== offer.key) {
+        if (o.code === "offer_changed") {
+          // The tab now holds another job: asking again for this one would be refused
+          // forever. Show the job the tab holds now, which needs its own confirmation.
+          shown = null;
+          let p: unknown;
+          try { p = await d.send({ type: "appliedPending" }); } catch { p = null; }
+          const cur = typeof p === "object" && p !== null ? (p as { offer?: unknown }).offer : null;
+          if (isOffer(cur)) present(cur);
+          else d.ui.hide();
+        } else if (o.ok === true && isOffer(o.offer) && o.offer.key !== offer.key) {
           d.ui.failed(offer, "the job on this page changed; ask again");
         } else if (o.ok === true) {
           shown = null;
