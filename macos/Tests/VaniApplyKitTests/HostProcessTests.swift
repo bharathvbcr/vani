@@ -14,10 +14,11 @@ final class HostProcessTests: XCTestCase {
         return url
     }
 
-    func run(_ args: [String], input: Data, timeout: TimeInterval = 20) throws -> (status: Int32, out: Data, err: Data) {
+    func run(_ args: [String], input: Data, timeout: TimeInterval = 20, environment: [String: String]? = nil) throws -> (status: Int32, out: Data, err: Data) {
         let p = Process()
         p.executableURL = try hostBinary()
         p.arguments = args
+        if let environment { p.environment = environment }
         let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
         p.standardInput = inPipe
         p.standardOutput = outPipe
@@ -186,5 +187,27 @@ final class HostProcessTests: XCTestCase {
         let r = try run(["chrome-extension://\(ChromeConnector.defaultExtensionID)/", "--store-dir", store.path], input: Data([9, 0, 0, 0, 0x7B]))
         XCTAssertNotEqual(r.status, 0)
         XCTAssertTrue(r.out.isEmpty)
+    }
+
+    func testUnconfiguredContactsFrameReturnsUnsupportedWithoutTouchingAgent() throws {
+        let store = try tempDir(self)
+        var env = ProcessInfo.processInfo.environment
+        env.removeValue(forKey: "VANI_JARVIS_BINARY")
+        env.removeValue(forKey: "VANI_JARVIS_ROOT")
+        env.removeValue(forKey: "VANI_JARVIS_BANK")
+        let input = try frames([
+            ["op": "contacts", "request": ["op": "get", "key": "email"]],
+            ["op": "contacts", "request": ["op": "list"]],
+        ])
+        let r = try run(["chrome-extension://\(ChromeConnector.defaultExtensionID)/", "--store-dir", store.path],
+                        input: input, environment: env)
+        XCTAssertEqual(r.status, 0, String(decoding: r.err, as: UTF8.self))
+        let got = try replies(r.out)
+        XCTAssertEqual(got.count, 2)
+        for reply in got {
+            XCTAssertEqual(reply["status"] as? String, "not_run", "\(reply)")
+            XCTAssertEqual(reply["code"] as? String, "unsupported", "\(reply)")
+            XCTAssertEqual(reply[jarvisOwnsContactsKey] as? Bool, false, "\(reply)")
+        }
     }
 }

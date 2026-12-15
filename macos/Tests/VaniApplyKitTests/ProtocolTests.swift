@@ -295,18 +295,50 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(reply[jarvisOwnsContactsKey] as? Bool, true)
     }
 
-    func testContactsDispatchesThroughAgentWhenContactsBackendIsNil() throws {
-        struct ContactsAgent: AgentClient, ContactsRunning {
+    func testContactsRequiresExplicitBackendAndNeverFallsBackToAgent() throws {
+        final class RecordingAgent: AgentClient, JobsBackend, SimilarBackend, ContactsRunning, @unchecked Sendable {
+            private let lock = NSLock()
+            private var _contactsCalls = 0
+            private var _jobsCalls = 0
+            private var _similarCalls = 0
             let replyFor: @Sendable ([String: Any]) -> [String: Any]
+
+            init(replyFor: @escaping @Sendable ([String: Any]) -> [String: Any] = { _ in ContactsOp.unsupportedReply }) {
+                self.replyFor = replyFor
+            }
+
+            var contactsCalls: Int { lock.withLock { _contactsCalls } }
+            var jobsCalls: Int { lock.withLock { _jobsCalls } }
+            var similarCalls: Int { lock.withLock { _similarCalls } }
+
             func start(kind: String, request: Data) -> [String: Any] { ["error": "unused"] }
             func result(job: String) -> [String: Any] { ["error": "unused"] }
-            func run(_ request: [String: Any]) -> [String: Any] { replyFor(request) }
+            func find(url: String) throws -> JobMatch {
+                lock.withLock { _jobsCalls += 1 }
+                throw BankError("unexpected find")
+            }
+            func markApplied(key: String) throws {
+                lock.withLock { _jobsCalls += 1 }
+                throw BankError("unexpected markApplied")
+            }
+            func ingest(payload: Data) throws -> Data {
+                lock.withLock { _jobsCalls += 1 }
+                throw BankError("unexpected ingest")
+            }
+            func similar(_ request: SimilarOp.Request) -> [String: Any] {
+                lock.withLock { _similarCalls += 1 }
+                return SimilarOp.unavailable("unexpected")
+            }
+            func run(_ request: [String: Any]) -> [String: Any] {
+                lock.withLock { _contactsCalls += 1 }
+                return replyFor(request)
+            }
         }
 
-        // 1. When contacts is nil and agent conforms to ContactsRunning, NativeProtocol routes through agent.
+        // 1. Safari routes contacts through XPCAgentClient by passing it explicitly as `contacts`.
         let dir = try tempDir(self)
         let store = BankStore(directory: dir)
-        let agent = ContactsAgent { req in
+        let agent = RecordingAgent { req in
             switch req["op"] as? String {
             case "get":
                 return ["key": req["key"] as? String ?? "", "text": "synthetic@example.test"]
@@ -317,25 +349,27 @@ final class ProtocolTests: XCTestCase {
             }
         }
         let got = NativeProtocol.handle(["op": "contacts", "request": ["op": "get", "key": "email"]],
-                                        store: store, source: .safari, agent: agent)
+                                        store: store, source: .safari, agent: agent, contacts: agent)
         XCTAssertEqual(got["text"] as? String, "synthetic@example.test")
         XCTAssertNil(got[jarvisOwnsContactsKey])
+        XCTAssertEqual(agent.contactsCalls, 1)
         XCTAssertFalse(ContactsMarker.exists(in: dir))
 
-        // 2. Successful import through agent writes ContactsMarker.
+        // 2. Successful import through explicit agent backend writes ContactsMarker.
         let imp = NativeProtocol.handle([
             "op": "contacts",
             "request": ["op": "import", "items": [["key": "email", "text": "synthetic@example.test"]]],
-        ], store: store, source: .safari, agent: agent)
+        ], store: store, source: .safari, agent: agent, contacts: agent)
         XCTAssertEqual(imp["stored"] as? [String], ["email"])
+        XCTAssertEqual(agent.contactsCalls, 2)
         XCTAssertTrue(ContactsMarker.exists(in: dir))
 
-        // 3. When Jarvis is unconfigured, agentReply returns code "unsupported" and jarvis_owns_contacts: false.
+        // 3. Safari with unconfigured Jarvis: explicit agent returns code "unsupported" and jarvis_owns_contacts: false.
         let unconfiguredDir = try tempDir(self)
         let unconfiguredStore = BankStore(directory: unconfiguredDir)
-        let unconfiguredAgent = ContactsAgent { req in
+        let unconfiguredAgent = RecordingAgent { req in
             guard let data = try? JSONSerialization.data(withJSONObject: req) else { return ["error": "bad"] }
-            let r = ContactsOp.agentReply(request: data, storeDir: unconfiguredDir) {
+            let r = ContactsOp.agentReply(request: data, storeDir: unconfiguredDir, environment: [:]) {
                 DraftRunner(vaniBinary: URL(fileURLWithPath: "/nonexistent/vani"))
             }
             guard let out = r.reply, let obj = try? JSONSerialization.jsonObject(with: out) as? [String: Any] else {
@@ -344,12 +378,49 @@ final class ProtocolTests: XCTestCase {
             return obj
         }
         let unsupported = NativeProtocol.handle(["op": "contacts", "request": ["op": "get", "key": "email"]],
-                                                store: unconfiguredStore, source: .safari, agent: unconfiguredAgent)
+                                                store: unconfiguredStore, source: .safari,
+                                                agent: unconfiguredAgent, contacts: unconfiguredAgent)
         XCTAssertEqual(unsupported["code"] as? String, "unsupported")
         XCTAssertEqual(unsupported["status"] as? String, "not_run")
         XCTAssertEqual(unsupported[jarvisOwnsContactsKey] as? Bool, false)
+        XCTAssertEqual(unconfiguredAgent.contactsCalls, 1)
 
-        // 4. When jarvis.json is present but broken, ContactsOp.client (used by vani-apply-host)
+        // 4. Chrome with contacts: nil and an agent must NOT fall back to XPC for contacts, jobs, or similar.
+        let spy = RecordingAgent()
+        let chromeContacts = NativeProtocol.handle(["op": "contacts", "request": ["op": "get", "key": "email"]],
+                                                   store: unconfiguredStore, source: .chrome,
+                                                   agent: spy, contacts: nil)
+        XCTAssertEqual(chromeContacts["status"] as? String, "not_run")
+        XCTAssertEqual(chromeContacts["code"] as? String, "unsupported")
+        XCTAssertEqual(chromeContacts[jarvisOwnsContactsKey] as? Bool, false)
+        XCTAssertEqual(spy.contactsCalls, 0, "contacts: nil must never fall back to agent")
+
+        let findReply = NativeProtocol.handle(["op": "jobFind", "url": "https://boards.greenhouse.io/acme/jobs/1"],
+                                              store: unconfiguredStore, source: .chrome, agent: spy, jobs: nil)
+        XCTAssertEqual(findReply["code"] as? String, "unsupported")
+        let markReply = NativeProtocol.handle(["op": "jobMark", "key": "gh:acme:1"],
+                                              store: unconfiguredStore, source: .chrome, agent: spy, jobs: nil)
+        XCTAssertEqual(markReply["code"] as? String, "unsupported")
+        let ingestReply = NativeProtocol.handle([
+            "op": "jobsIngest",
+            "page": ["url": "https://careers.acme.com/search"],
+            "jobs": [["title": "Engineer", "url": "https://careers.acme.com/jobs/1"]],
+        ], store: unconfiguredStore, source: .chrome, agent: spy, jobs: nil)
+        XCTAssertEqual(ingestReply["code"] as? String, "unsupported")
+        XCTAssertEqual(spy.jobsCalls, 0, "jobs: nil must never fall back to agent")
+
+        let similarReply = NativeProtocol.handle([
+            "op": "similar",
+            "texts": ["Why us?", "Why this company?"],
+            "split": 1,
+            "private": false,
+            "min_cos": 0.9,
+        ], store: unconfiguredStore, source: .chrome, agent: spy, similar: nil)
+        XCTAssertEqual(similarReply["available"] as? Bool, false)
+        XCTAssertEqual(similarReply["reason"] as? String, "unsupported")
+        XCTAssertEqual(spy.similarCalls, 0, "similar: nil must never fall back to agent")
+
+        // 5. When jarvis.json is present but broken, ContactsOp.client (used by vani-apply-host)
         // returns code "unavailable" and jarvis_owns_contacts: true instead of "unsupported".
         let brokenDir = try tempDir(self)
         let brokenStore = BankStore(directory: brokenDir)
@@ -362,9 +433,11 @@ final class ProtocolTests: XCTestCase {
         )
         XCTAssertNotNil(brokenContacts)
         let unavailable = NativeProtocol.handle(["op": "contacts", "request": ["op": "get", "key": "email"]],
-                                                store: brokenStore, source: .chrome, contacts: brokenContacts)
+                                                store: brokenStore, source: .chrome,
+                                                agent: spy, contacts: brokenContacts)
         XCTAssertEqual(unavailable["code"] as? String, "unavailable")
         XCTAssertEqual(unavailable["status"] as? String, "not_run")
         XCTAssertEqual(unavailable[jarvisOwnsContactsKey] as? Bool, true)
+        XCTAssertEqual(spy.contactsCalls, 0)
     }
 }

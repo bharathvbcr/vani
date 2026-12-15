@@ -258,7 +258,7 @@ public enum ContactsOp {
     }
 
     /// Direct `ContactsRunning` backend for `storeDir`:
-    /// - `.absent` returns `nil` so the caller can fall back or report `code: "unsupported"`.
+    /// - `.absent` returns `nil` so the caller reports `code: "unsupported"`.
     /// - `.configured` runs `ContactsClient`.
     /// - `.broken` refuses with `code: "unavailable"` and `jarvis_owns_contacts: true`.
     public static func client(for storeDir: URL, runner: DraftRunner,

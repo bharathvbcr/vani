@@ -266,9 +266,9 @@ final class JobAppliedTests: XCTestCase {
         let store = BankStore(directory: try tempDir(self))
         let fake = try fakeJobsVani(self, find: foundReply, mark: markedReply)
         let agent = AgentWithJobs(ops: AgentJobsOps(jobs: JobsClient(vaniBinary: fake.vani)))
-        let found = try call(["op": "jobFind", "url": "https://boards.greenhouse.io/acme/jobs/1"], store: store, jobs: nil, source: .safari, agent: agent)
+        let found = try call(["op": "jobFind", "url": "https://boards.greenhouse.io/acme/jobs/1"], store: store, jobs: agent, source: .safari, agent: agent)
         XCTAssertEqual((found["job"] as? [String: Any])?["key"] as? String, "gh:acme:1", "\(found)")
-        let marked = try call(["op": "jobMark", "key": "gh:acme:1"], store: store, jobs: nil, source: .safari, agent: agent)
+        let marked = try call(["op": "jobMark", "key": "gh:acme:1"], store: store, jobs: agent, source: .safari, agent: agent)
         XCTAssertEqual(marked["ok"] as? Bool, true, "\(marked)")
         XCTAssertEqual(argv(fake.argv), ["jobs", "mark", "--json", "gh:acme:1", "applied"])
     }
@@ -278,12 +278,16 @@ final class JobAppliedTests: XCTestCase {
         // The job-table agent of AgentTests is not a JobsBackend.
         let plain = LocalAgent(jobs: AgentJobs { _, _ in Data("{}".utf8) })
         XCTAssertEqual(try call(["op": "jobFind", "url": "https://x.example/a"], store: store, jobs: nil, source: .safari, agent: plain)["code"] as? String, "unsupported")
+        // Even an agent conforming to JobsBackend is not used when jobs is nil (no implicit fallback).
+        let viaAgent = try fakeJobsVani(self, find: foundReply)
+        let agentWithJobs = AgentWithJobs(ops: AgentJobsOps(jobs: JobsClient(vaniBinary: viaAgent.vani)))
+        XCTAssertEqual(try call(["op": "jobFind", "url": "https://x.example/a"], store: store, jobs: nil, source: .safari, agent: agentWithJobs)["code"] as? String, "unsupported")
+        XCTAssertNil(argv(viaAgent.argv))
         // With both, the host's own client is used and the agent is not asked.
         let direct = try fakeJobsVani(self, find: foundReply)
-        let viaAgent = try fakeJobsVani(self, find: foundReply)
         let reply = try call(["op": "jobFind", "url": "https://x.example/a"], store: store,
                              jobs: JobsClient(vaniBinary: direct.vani),
-                             agent: AgentWithJobs(ops: AgentJobsOps(jobs: JobsClient(vaniBinary: viaAgent.vani))))
+                             agent: agentWithJobs)
         XCTAssertEqual(reply["found"] as? Bool, true)
         XCTAssertNotNil(argv(direct.argv))
         XCTAssertNil(argv(viaAgent.argv))
