@@ -38,7 +38,9 @@ func run(args []string) error {
 	chromePath := fs.String("chrome", "", "path to Chromium/Chrome binary (used with --run-browser)")
 	minPrecision := fs.Float64("min-precision", 1.0, "minimum aggregate precision for the final stage")
 	minRecall := fs.Float64("min-recall", 0.85, "minimum aggregate recall for the final stage")
-	minPortalRecall := fs.Float64("min-portal-recall", 0.85, "minimum per-portal recall for the final stage")
+	minPortalRecall := fs.Float64("min-portal-recall", 0.85, "minimum per-portal recall for the final stage (cumulative and stage-isolated)")
+	minPortalEmbRecall := fs.Float64("min-portal-emb-recall", 0.60, "minimum per-portal recall for Stage 2 embedding fill (cumulative and stage-isolated)")
+	minPortalHeldOutRecall := fs.Float64("min-portal-held-out-recall", 0.85, "minimum per-portal held-out recall for the final stage")
 	minHeldOutRecall := fs.Float64("min-held-out-recall", 0.85, "minimum aggregate held-out recall for the final stage")
 	minDetRecall := fs.Float64("min-det-recall", 0.40, "minimum aggregate recall for Stage 1 deterministic fill")
 	minEmbRecall := fs.Float64("min-emb-recall", 0.60, "minimum aggregate recall for Stage 2 embedding fill")
@@ -59,6 +61,8 @@ func run(args []string) error {
 		{"min-precision", *minPrecision},
 		{"min-recall", *minRecall},
 		{"min-portal-recall", *minPortalRecall},
+		{"min-portal-emb-recall", *minPortalEmbRecall},
+		{"min-portal-held-out-recall", *minPortalHeldOutRecall},
 		{"min-held-out-recall", *minHeldOutRecall},
 		{"min-det-recall", *minDetRecall},
 		{"min-emb-recall", *minEmbRecall},
@@ -126,6 +130,8 @@ func run(args []string) error {
 	gate.MinPrecision = *minPrecision
 	gate.MinRecall = *minRecall
 	gate.MinPortalRecall = *minPortalRecall
+	gate.MinPortalEmbeddingRecall = *minPortalEmbRecall
+	gate.MinPortalHeldOutRecall = *minPortalHeldOutRecall
 	gate.MinHeldOutRecall = *minHeldOutRecall
 	gate.MinDeterministicRecall = *minDetRecall
 	gate.MinEmbeddingRecall = *minEmbRecall

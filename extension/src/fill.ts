@@ -7,7 +7,7 @@
 // that cannot be driven is reported "manual", never "filled".
 import { type Answer, type Bank, CHOICE_KINDS, type FieldInfo, type Match } from "./types";
 import {
-  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, committedWidgetValue, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, hasValueDisplay, iconSignature, isComboPart, isEditableDialogInput, isMultiWidget, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
+  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, committedWidgetValue, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, hasValueDisplay, iconSignature, isComboPart, isEditableDialogInput, isMultiWidget, ownedListbox, partDisplay, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, shownDigits, widgetValueIcon,
 } from "./extract";
 import { comboWrapperOf } from "./domwidget";
 import { type ChoiceMap, mapChoiceFor, matchField, refusalOf, valueChoice } from "./match";
@@ -27,6 +27,7 @@ import { fillAlreadyRecording, noteFillRecording } from "./frames";
 import { type SearchMemo, createSearchMemo, searchKey } from "./searchmemo";
 import { PROMPT_BOX, chipLabel, isPromptInput, knownPromptMode, notePromptMode, promptBox, promptChips, promptOptions, promptPopup, promptValue } from "./workdayprompt";
 import { DRAFT_VALUE_ATTR, clearDraftUserEdit, draftHeld, pinDraftValue } from "./readback";
+import { comboOptionText, optionLabel } from "./optiontext";
 
 /** The detail text of the outcomes the cover and file paths report; the fill report maps them to its enum. */
 export const NO_COVER_CHOSEN = "no cover letter chosen for this job";
@@ -71,7 +72,6 @@ const marked = new Set<HTMLElement>();
 
 type Win = Window & typeof globalThis;
 const winOf = (el: Element): Win => (el.ownerDocument.defaultView ?? window) as Win;
-const txt = (el: Element): string => (el.textContent ?? "").replace(/\s+/g, " ").trim();
 /** How often a wait re-checks on its own, for changes a MutationObserver cannot see (shadow roots, properties). */
 const FALLBACK_TICK_MS = 100;
 
@@ -422,12 +422,6 @@ function setSelect(el: HTMLSelectElement, values: string[], question: string): {
   return { ok: shownAll, partial: missing > 0 || inferred };
 }
 
-function optionText(el: HTMLInputElement): string {
-  const lab = el.labels?.[0];
-  const t = lab ? (lab.textContent ?? "") : (el.getAttribute("aria-label") ?? el.value);
-  return t.replace(/\s+/g, " ").trim();
-}
-
 /**
  * Click radio/checkbox members to reach the wanted state; a click is how sites listen.
  * Success is the checked state afterwards. A click that does not stick, or an empty wanted
@@ -442,11 +436,13 @@ function setGroup(els: HTMLInputElement[], values: string[], single: boolean, qu
     if (box.checked !== want) byFill(() => box.click());
     return { ok: box.checked === want, partial: false };
   }
-  const labels = els.map(optionText);
+  // Read at fill time with the scan's own reader (optionLabel): the scan's copy can be stale when the page re-rendered the group.
+  const labels = els.map(optionLabel);
   const multiple = els.some(el => el.type !== "radio");
   const { indices, missing, inferred } = resolveChoiceIndices(labels, values, question, multiple);
   if (indices.length === 0) return { ok: false, partial: false };
   const want = new Set(indices);
+  const before = els.map((el, i) => (want.has(i) ? optionLabel(el) : ""));
   for (let i = 0; i < els.length; i++) {
     const el = els[i]!;
     const on = want.has(i);
@@ -456,7 +452,7 @@ function setGroup(els: HTMLInputElement[], values: string[], single: boolean, qu
   for (let i = 0; i < els.length; i++) {
     const el = els[i]!;
     const on = want.has(i);
-    if (el.checked !== on || (on && optionText(el) !== labels[i])) return { ok: false, partial: false };
+    if (el.checked !== on || (on && optionLabel(el) !== before[i])) return { ok: false, partial: false };
   }
   return { ok: true, partial: (multiple && missing > 0) || inferred };
 }
@@ -599,7 +595,7 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
   const choose = (): HTMLElement | null => {
     const opts = showing();
     seen.options = Math.max(seen.options ?? 0, opts.length);
-    const texts = opts.map(txt);
+    const texts = opts.map(comboOptionText);
     const p = pick(texts);
     return p === null ? null : opts[texts.indexOf(p)] ?? null;
   };
@@ -665,7 +661,7 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
         if (t === null) { stableKey = ""; return false; }
         target = t;
         if (!ctl?.exact || ctl.exact()) return true;
-        const k = showing().map(txt).join("\u0001");
+        const k = showing().map(comboOptionText).join("\u0001");
         if (k !== stableKey) { stableKey = k; stableSince = Date.now(); }
         return Date.now() - stableSince >= TYPED_STABLE_MS;
       };
@@ -679,10 +675,10 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
       if (roomFor(1) <= 0) stop();
       else {
         // Cleared, then waited for (within the budget) until the option set is no longer the filtered one it was.
-        const filtered = showing().map(txt).join("\u0001");
+        const filtered = showing().map(comboOptionText).join("\u0001");
         typeText("");
         typedHere = false;
-        await timed(600, () => showing().map(txt).join("\u0001") !== filtered);
+        await timed(600, () => showing().map(comboOptionText).join("\u0001") !== filtered);
         if (showing().length === 0 && roomFor(1) > 0) {
           typeText(typed);
           typedHere = true;
@@ -696,9 +692,9 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
   // was shown, which is looked up again in the list as it is now.
   if (!target && late && showing().length > 0) {
     let p: string | null = null;
-    try { p = await late(showing().map(txt)); } catch { p = null; }
+    try { p = await late(showing().map(comboOptionText)); } catch { p = null; }
     if (p !== null) {
-      target = showing().find(o => txt(o) === p) ?? null;
+      target = showing().find(o => comboOptionText(o) === p) ?? null;
       // The named option left the list while it was being read: choose nothing else in its name (no typing either).
       if (!target) return giveUp("no_option_matched");
     }
@@ -708,7 +704,7 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
     if (isInput && !typeahead) seen.emptyList = showing().length === 0;
     return giveUp(seen.stopped ? "search_slow" : (seen.options ?? 0) > 0 ? "no_option_matched" : "list_empty");
   }
-  const chosenText = txt(target);
+  const chosenText = comboOptionText(target);
   const want = exactLabel(chosenText);
   const wantDigits = codeDigits(chosenText);
   const icon = iconSignature(target);
@@ -760,7 +756,7 @@ const MAX_PEEKED_OPTIONS = 200;
  * size is not known: the list may well go on.
  */
 function completeOptionTexts(els: HTMLElement[]): string[] {
-  const all = [...new Set(els.map(txt).filter(t => t !== ""))];
+  const all = [...new Set(els.map(comboOptionText).filter(t => t !== ""))];
   const sizes = els.map(e => Number(e.getAttribute("aria-setsize")) || 0);
   const declared = Math.max(0, ...sizes);
   return all.length > MAX_PEEKED_OPTIONS || declared > all.length || sizes.some(s => s < 0) ? [] : all;
@@ -1406,30 +1402,6 @@ function dialogOpened(el: HTMLElement, before: ReadonlySet<HTMLElement>): boolea
   const owned = ownedListbox(el);
   if (owned && owned.getClientRects().length > 0) return true;
   return visibleDialogs(el).some(d => !before.has(d));
-}
-
-/**
- * A Workday date part's display box ("dateSection<Part>-display", in the part's own segment inside its date's wrapper): what the
- * person sees, and the widget's own state. Third-party notes (claimed, not read live) say the input under it can read back a value
- * the native setter wrote while the widget never takes it, so the box, not input.value, says whether a write landed. null when the
- * part is not Workday's or the page shows no such box: then the write and its check are the ones every other date gets.
- */
-function partDisplay(el: HTMLElement): HTMLElement | null {
-  const m = /^dateSection(Month|Day|Year)-input$/.exec(el.getAttribute("data-automation-id") ?? "");
-  const wrapper = m ? el.closest(WD_DATE_WRAPPER) : null;
-  if (!m || !wrapper) return null;
-  for (let n = el.parentElement; n; n = n.parentElement) {
-    const d = n.querySelector<HTMLElement>(`[data-automation-id=dateSection${m[1]}-display]`);
-    if (d) return d;
-    if (n === wrapper) break;
-  }
-  return null;
-}
-
-/** The digits a part's display box shows: "" while it shows its mask ("MM", "YYYY") or anything that is not a number. */
-function shownDigits(display: HTMLElement): string {
-  const t = (display.textContent ?? "").trim();
-  return /^\d{1,4}$/.test(t) ? t : "";
 }
 
 /** Whether a Workday date part's display box shows digits (false for any other control, or one with no box). */

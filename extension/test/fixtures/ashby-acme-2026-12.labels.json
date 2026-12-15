@@ -4,16 +4,19 @@
   "fixture": "ashby-acme-2026-12.html",
   "host": "jobs.ashbyhq.com",
   "fields": [
-    { "match_name": "ashby-autofill", "match_label": "Autofill from resume", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
-    { "match_name": "_systemfield_resume", "match_label": "Resume", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
-    { "match_name": "_systemfield_first_name", "match_label": "First Name", "category": "personal", "expected": ["Alex"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
-    { "match_name": "_systemfield_last_name", "match_label": "Last Name", "category": "personal", "expected": ["Sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
-    { "match_name": "_systemfield_email", "match_label": "Email", "category": "personal", "expected": ["alex.sample@example.invalid"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
-    { "match_name": "_systemfield_phone", "match_label": "Phone", "category": "personal", "expected": ["+1 555-0199"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
-    { "match_name": "ashby-country", "match_label": "Country", "category": "personal", "expected": ["United States"], "abstain": false, "personal": true, "held_out": true, "expected_stage": "rework" },
-    { "match_name": "linkedin", "match_label": "LinkedIn Profile", "category": "personal", "expected": ["https://www.linkedin.com/in/alex-sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
-    { "match_name": "", "match_label": "Do you require visa sponsorship?", "category": "work_authorization", "expected": ["No"], "abstain": false, "personal": true, "held_out": true, "expected_stage": "rework" },
-    { "match_name": "why_acme", "match_label": "Why Acme?", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
-    { "match_name": "eeo_gender", "match_label": "Gender", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" }
+    { "step": 1, "match_name": "ashby-autofill", "match_label": "Autofill from resume", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "step": 1, "match_name": "_systemfield_resume", "match_label": "Resume", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "step": 1, "match_name": "_systemfield_first_name", "match_label": "First Name", "category": "personal", "expected": ["Alex"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 1, "match_name": "_systemfield_last_name", "match_label": "Last Name", "category": "personal", "expected": ["Sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 1, "match_name": "_systemfield_email", "match_label": "Email", "category": "personal", "expected": ["alex.sample@example.invalid"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 1, "match_name": "_systemfield_phone", "match_label": "Phone", "category": "personal", "expected": ["+1 555-0199"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 1, "match_name": "ashby-country", "match_label": "Country", "category": "personal", "expected": ["United States"], "abstain": false, "personal": true, "held_out": true, "expected_stage": "rework" },
+    { "step": 1, "match_name": "linkedin", "match_label": "LinkedIn Profile", "category": "personal", "expected": ["https://www.linkedin.com/in/alex-sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 1, "match_name": "", "match_label": "Do you require visa sponsorship?", "category": "work_authorization", "expected": ["No"], "abstain": false, "personal": true, "held_out": true, "expected_stage": "rework" },
+    { "step": 1, "match_name": "why_acme", "match_label": "Why Acme?", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "step": 1, "match_name": "eeo_gender", "match_label": "Gender", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "step": 2, "match_name": "primaryLanguage", "match_label": "Which programming language do you primarily build systems in?", "category": "standard", "expected": ["Go"], "abstain": false, "personal": false, "held_out": true, "expected_stage": "embedding" },
+    { "step": 2, "match_name": "arbitrationAgreement", "match_label": "Arbitration Agreement", "category": "legal", "expected": ["I agree"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "aiPolicyConsent", "match_label": "AI policy for applications", "category": "legal", "expected": ["Yes"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" }
   ]
 }

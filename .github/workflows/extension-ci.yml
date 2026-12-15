@@ -3,7 +3,7 @@
 # to external ATS domains: typecheck, Bun unit/guardrail tests, compliance verification, and a
 # single unpacked-extension headless Chromium run validating both functional browser checks
 # (extension/test/live.ts) and 3-stage autofill accuracy + PII isolation scorecards across all
-# target ATS portals and cross-origin iframes.
+# 10 target ATS portals and cross-origin iframes.
 name: extension-ci
 
 on:
@@ -101,7 +101,7 @@ jobs:
       - name: Extension typecheck
         run: sh extension/scripts/typecheck.sh
 
-      - name: Extension Bun unit and fixture guardrail tests
+      - name: Extension Bun unit and 10-portal fixture guardrail tests
         working-directory: extension
         run: bun test --parallel
 
@@ -113,7 +113,7 @@ jobs:
       - name: Bootstrap Go workspace siblings
         run: scripts/bootstrap.sh --no-init --no-build
 
-      - name: Unified unpacked-extension CDP functional checks and 3-stage accuracy gate
+      - name: Unified 10-portal unpacked-extension CDP functional checks and 3-stage accuracy gate
         run: |
           set -o pipefail
           go run ./cmd/autofill-eval \

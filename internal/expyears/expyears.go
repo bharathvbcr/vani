@@ -12,6 +12,7 @@ package expyears
 import (
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 const (
@@ -22,6 +23,11 @@ const (
 	// maxYears is the largest figure read as a requirement; past it a figure
 	// is history ("50 years of research"), not an ask.
 	maxYears = 40
+
+	// beforeWindow and afterWindow bound the local context checked around each
+	// figure so RE2 stays strictly linear on hostile MaxScanBytes inputs.
+	beforeWindow = 32
+	afterWindow  = 32
 
 	// StaffMinYears is the fewest stated years a staff-level role asks for.
 	// A staff reading on a posting whose largest figure is below it is read at
@@ -42,10 +48,33 @@ const (
 var figure = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(\d{1,2})\s*(?:\+|plus\b)?\s*(?:(?:-|–|—|\bto\b)\s*\d{1,2}\s*\+?\s*)?(?:years?|yrs?)\b`)
 
 // before and after mark a figure that is a date or an age, not an ask.
+// longevityBefore and longevityAfter mark company-history boilerplate ("for
+// over 15 years, Acme has...", "25 years of innovation"), which is not an ask
+// either, unless an experience ask shares the figure's clause ("8+ years of
+// leadership experience", "experience for more than 5 years"): askBefore and
+// askAfter. Bare "over" is no longevity cue: "over 5 years of experience" asks.
 var (
-	before = regexp.MustCompile(`(?i)\b(?:within|past|last|next|over the|in the|for the)\s*$`)
-	after  = regexp.MustCompile(`(?i)^\s+(?:ago|old)\b`)
+	before          = regexp.MustCompile(`(?i)\b(?:within|past|last|next|over\s+the|in\s+the|for\s+the)\s*$`)
+	after           = regexp.MustCompile(`(?i)^\s+(?:ago|old)\b`)
+	longevityBefore = regexp.MustCompile(`(?i)\b(?:for\s+over|for\s+more\s+than|for\s+nearly|for\s+almost|celebrating(?:\s+(?:over|more\s+than|nearly|almost))?)\s*$`)
+	longevityAfter  = regexp.MustCompile(`(?i)^\s+(?:in\s+business|serving|helping|strong|of\s+(?:history|innovation|excellence|leadership|pioneering))\b`)
+	askBefore       = regexp.MustCompile(`(?i)\b(?:experience|exp|requires?|minimum|at\s+least)\b`)
+	askAfter        = regexp.MustCompile(`(?i)\b(?:experience|exp|required|minimum)\b`)
 )
+
+func clauseBefore(s string) string {
+	if i := strings.LastIndexAny(s, ".,!?;\n"); i >= 0 {
+		return s[i+1:]
+	}
+	return s
+}
+
+func clauseAfter(s string) string {
+	if i := strings.IndexAny(s, ".,!?;\n"); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
 
 // Required returns the most years of experience text asks for: the largest
 // lower bound among its year figures ("2 to 10+ years" asks for 2). ok is
@@ -59,10 +88,13 @@ func Required(text string) (years int, ok bool) {
 		if err != nil || n <= 0 || n > maxYears {
 			continue
 		}
-		if before.MatchString(text[max(0, m[2]-16):m[2]]) {
+		prev := text[max(0, m[2]-beforeWindow):m[2]]
+		next := text[m[1]:min(len(text), m[1]+afterWindow)]
+		if before.MatchString(prev) || after.MatchString(next) {
 			continue
 		}
-		if after.MatchString(text[m[1]:]) {
+		if (longevityBefore.MatchString(prev) || longevityAfter.MatchString(next)) &&
+			!askBefore.MatchString(clauseBefore(prev)) && !askAfter.MatchString(clauseAfter(next)) {
 			continue
 		}
 		if !ok || n > years {
