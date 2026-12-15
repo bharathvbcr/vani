@@ -127,12 +127,18 @@ func TestTopOpenMaxAgeRotation(t *testing.T) {
 		}
 	}
 
+	epoch := time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC)
 	recs := []ledger.Record{
 		mkDigested("gh:a:fresh", now.Add(-10*24*time.Hour), now.Add(-10*24*time.Hour)),
 		mkDigested("gh:a:old-posted", now.Add(-35*24*time.Hour), now.Add(-5*24*time.Hour)),
 		mkDigested("gh:a:old-firstseen", time.Time{}, now.Add(-35*24*time.Hour)),
 		mkDigested("gh:a:zero-ts", time.Time{}, time.Time{}),
 		mkDigested("gh:a:future-ts", now.Add(48*time.Hour), now.Add(24*time.Hour)),
+		mkDigested("gh:a:epoch-fresh-seen", epoch, now.Add(-5*24*time.Hour)),
+		mkDigested("gh:a:epoch-zero-seen", epoch, time.Time{}),
+		mkDigested("gh:a:epoch-old-seen", epoch, now.Add(-35*24*time.Hour)),
+		mkDigested("gh:a:repost-refreshed", now.Add(-2*24*time.Hour), now.Add(-35*24*time.Hour)),
+		mkDigested("gh:a:repost-clock-skew", now.Add(-30*24*time.Hour+11*time.Hour), now.Add(-30*24*time.Hour-time.Hour)),
 	}
 
 	_, _, shown := RenderShown(recs, nil, now, Counts{}, Options{TopOpen: 10, TopOpenMaxAge: 30 * 24 * time.Hour})
@@ -142,11 +148,15 @@ func TestTopOpenMaxAgeRotation(t *testing.T) {
 			got[s.Key] = true
 		}
 	}
-	if !got["gh:a:fresh"] || !got["gh:a:zero-ts"] || !got["gh:a:future-ts"] {
-		t.Fatalf("expected fresh, zero-ts, and future-ts in Top open, got %v", got)
+	for _, want := range []posting.Key{"gh:a:fresh", "gh:a:zero-ts", "gh:a:future-ts", "gh:a:epoch-fresh-seen", "gh:a:epoch-zero-seen"} {
+		if !got[want] {
+			t.Fatalf("expected %s in Top open, got %v", want, got)
+		}
 	}
-	if got["gh:a:old-posted"] || got["gh:a:old-firstseen"] {
-		t.Fatalf("ancient roles should be rotated out of Top open, got %v", got)
+	for _, unwanted := range []posting.Key{"gh:a:old-posted", "gh:a:old-firstseen", "gh:a:epoch-old-seen", "gh:a:repost-refreshed", "gh:a:repost-clock-skew"} {
+		if got[unwanted] {
+			t.Fatalf("expected %s to be rotated out of Top open, got %v", unwanted, got)
+		}
 	}
 }
 
