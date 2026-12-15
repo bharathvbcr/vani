@@ -8,12 +8,23 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/autofill"
+	"github.com/bharathvbcr/Vani/internal/egress"
+)
+
+// Bounds on the loopback bridge. The browser harness is the only intended caller; these keep a
+// stray or hostile local caller from tying the eval run up or exhausting memory.
+const (
+	maxSimilarBodyBytes  = 512 << 10
+	maxSimilarTexts      = 4096
+	maxSimilarReplyBytes = 1 << 20
+	bridgeProxyTimeout   = 30 * time.Second
 )
 
 // SimilarReplayEntry is one recorded cosine similarity pair in eval-similar-replay.json.
@@ -77,6 +88,19 @@ type similarResp struct {
 	Split     int           `json:"split"`
 	Private   bool          `json:"private"`
 	Pairs     []similarPair `json:"pairs"`
+}
+
+// validSimilarReq refuses a malformed request with 400 instead of answering it: a split outside
+// [0, len(texts)] (answered before as an empty 200, which hid a harness bug) or more texts than
+// the bridge bounds (the pair loop is quadratic in them).
+func validSimilarReq(req similarReq) error {
+	if len(req.Texts) > maxSimilarTexts {
+		return fmt.Errorf("too many texts (%d > %d)", len(req.Texts), maxSimilarTexts)
+	}
+	if req.Split < 0 || req.Split > len(req.Texts) {
+		return fmt.Errorf("split %d outside [0, %d]", req.Split, len(req.Texts))
+	}
+	return nil
 }
 
 func answerSimilarReplay(lookup map[string]SimilarReplayEntry, req similarReq) similarResp {
@@ -163,7 +187,90 @@ func StartEvalBridgeServer(ctx context.Context, opts BridgeOptions) (*EvalBridge
 		similarLookup[strings.ToLower(p.B)+"\x00"+strings.ToLower(p.A)] = p
 	}
 
-	proxyClient := &http.Client{Timeout: 30 * time.Second}
+	var proxy *egress.Loopback
+	if opts.Mode == ModeLive && opts.LiveSimilarURL != "" {
+		u, err := url.Parse(opts.LiveSimilarURL)
+		if err != nil || u.Scheme != "http" || !egress.IsLoopbackHost(u.Hostname()) || u.User != nil {
+			return nil, fmt.Errorf("eval bridge: live similar URL %q is not a loopback http URL", opts.LiveSimilarURL)
+		}
+		proxy, err = egress.NewLoopback(bridgeProxyTimeout, maxSimilarReplyBytes)
+		if err != nil {
+			return nil, fmt.Errorf("eval bridge: %w", err)
+		}
+	}
+
+	handler := newBridgeHandler(similarLookup, reworkReplay, opts.LiveSimilarURL, proxy)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("eval bridge: listen: %w", err)
+	}
+	srv := newBridgeHTTPServer(handler)
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+	go func() {
+		<-ctx.Done()
+		_ = srv.Close()
+	}()
+	base := "http://" + ln.Addr().String()
+	return &EvalBridgeServer{
+		SimilarURL:  base + "/similar",
+		AutofillURL: base + "/autofill",
+		srv:         srv,
+		ln:          ln,
+	}, nil
+}
+
+// newBridgeHTTPServer bounds every phase of a request: header and body reads, the reply write
+// (an /autofill reply runs autofill.Run on a recorded reply, a live /similar waits on the
+// loopback Tessl server), and idle keep-alives.
+func newBridgeHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      bridgeProxyTimeout + 30*time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
+}
+
+// loopbackOnly refuses a caller that is not on this machine, and a request whose Host is not a
+// loopback name or literal (a page that rebinds its own name to 127.0.0.1 still sends its own
+// name as Host). The listener binds 127.0.0.1 already; this is the second, request-level check.
+func loopbackOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		remote, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil || !egress.IsLoopbackHost(remote) {
+			http.Error(w, "eval bridge answers loopback callers only", http.StatusForbidden)
+			return
+		}
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		if !egress.IsLoopbackHost(host) {
+			http.Error(w, "eval bridge answers loopback hosts only", http.StatusMisdirectedRequest)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// readBounded reads at most limit bytes of body and reports whether the body was larger.
+func readBounded(body io.Reader, limit int64) ([]byte, bool, error) {
+	raw, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, true, nil
+	}
+	return raw, false, nil
+}
+
+func newBridgeHandler(similarLookup map[string]SimilarReplayEntry, reworkReplay ReplayReworkFile, liveSimilarURL string, proxy *egress.Loopback) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/similar", func(w http.ResponseWriter, r *http.Request) {
@@ -171,32 +278,47 @@ func StartEvalBridgeServer(ctx context.Context, opts BridgeOptions) (*EvalBridge
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, 512<<10))
+		body, tooLarge, err := readBounded(r.Body, maxSimilarBodyBytes)
 		if err != nil {
 			http.Error(w, "read body failed", http.StatusBadRequest)
 			return
 		}
-		if opts.Mode == ModeLive && opts.LiveSimilarURL != "" {
-			upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, opts.LiveSimilarURL, bytes.NewReader(body))
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			upReq.Header.Set("Content-Type", "application/json")
-			upResp, err := proxyClient.Do(upReq)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusBadGateway)
-				return
-			}
-			defer upResp.Body.Close()
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(upResp.StatusCode)
-			_, _ = io.Copy(w, io.LimitReader(upResp.Body, 1<<20))
+		if tooLarge {
+			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
 			return
 		}
 		var req similarReq
 		if err := json.Unmarshal(body, &req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		if err := validSimilarReq(req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if proxy != nil {
+			upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, liveSimilarURL, bytes.NewReader(body))
+			if err != nil {
+				http.Error(w, "build live similar request failed", http.StatusInternalServerError)
+				return
+			}
+			upReq.Header.Set("Content-Type", "application/json")
+			upResp, err := proxy.Do(r.Context(), upReq)
+			if err != nil {
+				http.Error(w, "live similar server unreachable", http.StatusBadGateway)
+				return
+			}
+			defer upResp.Body.Close()
+			// Read the whole reply before answering: a capped or failed read is a 502, never a
+			// truncated 200 the extension would try to parse.
+			reply, err := io.ReadAll(upResp.Body)
+			if err != nil {
+				http.Error(w, "live similar reply unreadable or too large", http.StatusBadGateway)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(upResp.StatusCode)
+			_, _ = w.Write(reply)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -264,26 +386,5 @@ func StartEvalBridgeServer(ctx context.Context, opts BridgeOptions) (*EvalBridge
 		_ = json.NewEncoder(w).Encode(res)
 	})
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, fmt.Errorf("eval bridge: listen: %w", err)
-	}
-	srv := &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-	go func() {
-		_ = srv.Serve(ln)
-	}()
-	go func() {
-		<-ctx.Done()
-		_ = srv.Close()
-	}()
-	base := "http://" + ln.Addr().String()
-	return &EvalBridgeServer{
-		SimilarURL:  base + "/similar",
-		AutofillURL: base + "/autofill",
-		srv:         srv,
-		ln:          ln,
-	}, nil
+	return loopbackOnly(mux)
 }
