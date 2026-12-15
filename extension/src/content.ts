@@ -589,7 +589,8 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     toast(`Filling… ${answered} of ${first.refs.length} fields have a saved answer` + (toRead > 0 ? `, checking up to ${toRead} questions by meaning` : ""));
     const similar = (req: SimilarRequest): Promise<unknown> => { tel.countSimilar(); return askSimilar(req); };
     // Jarvis contact values: each key is asked once per fill, the answers are kept for every round, and once one get or choose
-    // did not run the rest are not asked (they would not run either). The keys the first scan will need are probed and fetched
+    // did not run the rest are not asked (they would not run either), except that a choose whose model could not run
+    // (failure_scope "model") stops only later chooses: gets still go to Jarvis. The keys the first scan will need are probed and fetched
     // now, together with the meaning phase below, instead of one after another inside round 1.
     const fillContacts = createFillContacts(
       key => askWithin(deadline.hard, budgetMs => send({ type: "contacts", op: "get", key, ...budgetField(budgetMs) })),
