@@ -346,6 +346,9 @@ func fetchSameHost(
 		if ctx.Err() != nil {
 			return fetchResponse{}, ctx.Err()
 		}
+		if errors.Is(err, srcutil.ErrRateLimited) {
+			return fetchResponse{}, fmt.Errorf("site: get %s: %w", rawURL, err)
+		}
 		if errors.Is(rctx.Err(), context.DeadlineExceeded) {
 			return fetchResponse{}, fmt.Errorf("site: %s timed out after %s: %w", rawURL, timeout, context.DeadlineExceeded)
 		}

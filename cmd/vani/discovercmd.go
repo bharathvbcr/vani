@@ -309,7 +309,9 @@ func (e *env) watchlistDiscover(args []string) error {
 	if err := e.ensureProviderHosts(&cfg, selectedNames, *allow); err != nil {
 		return err
 	}
-	providers, err := buildDiscoverProviders(selectedNames, *pages)
+	throttle, saveThrottle := e.openDiscoverThrottle()
+	defer saveThrottle()
+	providers, err := buildDiscoverProviders(selectedNames, *pages, throttle)
 	if err != nil {
 		return err
 	}
@@ -484,7 +486,18 @@ func (e *env) ensureProviderHosts(cfg *config.Config, names []string, allow bool
 	return nil
 }
 
-func buildDiscoverProviders(names []string, pages int) ([]discover.Provider, error) {
+func (e *env) openDiscoverThrottle() (*srcutil.HostThrottle, func()) {
+	warnf := func(format string, args ...any) {
+		fmt.Fprintf(e.stderr, "warning: "+format+"\n", args...)
+	}
+	cooldownFile := ""
+	if e.stateDir != "" {
+		cooldownFile = filepath.Join(e.stateDir, "hosts", "cooldown.json")
+	}
+	return openHostThrottle(cooldownFile, warnf)
+}
+
+func buildDiscoverProviders(names []string, pages int, throttle *srcutil.HostThrottle) ([]discover.Provider, error) {
 	out := make([]discover.Provider, 0, len(names))
 	for _, name := range names {
 		spec, ok := providerSpecByName(name)
@@ -495,6 +508,7 @@ func buildDiscoverProviders(names []string, pages int) ([]discover.Provider, err
 		if err != nil {
 			return nil, err
 		}
+		doer = srcutil.NewThrottledDoer(doer, throttle)
 		switch name {
 		case freehire.ProviderName:
 			out = append(out, freehire.NewProvider(freehire.Client{
@@ -619,15 +633,9 @@ func (e *env) discoverURL(rawURL string, active, allow, asJSON bool) error {
 		if err != nil {
 			return err
 		}
-		warnf := func(format string, args ...any) {
-			fmt.Fprintf(e.stderr, "warning: "+format+"\n", args...)
-		}
-		cooldownFile := ""
-		if e.stateDir != "" {
-			cooldownFile = filepath.Join(e.stateDir, "hosts", "cooldown.json")
-		}
-		throttle, saveThrottle := openHostThrottle(cooldownFile, warnf)
+		throttle, saveThrottle := e.openDiscoverThrottle()
 		defer saveThrottle()
+		doer = srcutil.NewThrottledDoer(doer, throttle)
 		resolveCtx := srcutil.WithHostThrottle(ctx, throttle)
 		resolveCtx = page.WithRobotsCache(resolveCtx, page.NewRobotsCache(page.DefaultMaxRobotsCacheHosts, page.DefaultMaxRobotsCacheBytes))
 		res, err = resolve.Resolve(resolveCtx, doer, rawURL, resolve.Options{
@@ -755,6 +763,9 @@ func (e *env) discoverSite(domain string, allow, asJSON bool) error {
 	if err != nil {
 		return err
 	}
+	throttle, saveThrottle := e.openDiscoverThrottle()
+	defer saveThrottle()
+	doer = srcutil.NewThrottledDoer(doer, throttle)
 	ctx, cancel := context.WithTimeout(context.Background(), discoverTimeout)
 	defer cancel()
 	res, err := site.Discover(ctx, doer, domain, site.Options{})

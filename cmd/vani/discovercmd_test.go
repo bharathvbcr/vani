@@ -684,3 +684,85 @@ func TestDiscoverURLPersistedHostThrottleCooldown(t *testing.T) {
 		t.Errorf("persisted cooldown still made requests: %v", doer.URLs())
 	}
 }
+
+func TestDiscoverSearchPersistedHostThrottleCooldown(t *testing.T) {
+	_, stateDir := setup(t)
+	mustCode(t, 0, "init")
+
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	oldClock := boardsClock
+	boardsClock = func() time.Time { return now }
+	t.Cleanup(func() { boardsClock = oldClock })
+
+	// 1. A 429 on --search persists hosts/cooldown.json with Runs=1 (no double increment).
+	fakeFreehire(t, http.StatusTooManyRequests, nil, http.Header{"Retry-After": {"3600"}})
+	_, stderr := mustCode(t, 1, "watchlist", "discover", "--search", "ml engineer", "--allow-host")
+	if !strings.Contains(stderr, "rate limited") {
+		t.Fatalf("expected rate limited error, got %q", stderr)
+	}
+
+	cooldownPath := filepath.Join(stateDir, "hosts", "cooldown.json")
+	loaded, warn := srcutil.LoadCooldowns(cooldownPath, now)
+	if warn != "" {
+		t.Fatalf("LoadCooldowns warning: %s", warn)
+	}
+	c, ok := loaded[freehire.Host]
+	if !ok || c.Runs != 1 {
+		t.Fatalf("cooldown.json for %s = %+v (ok=%v), want Runs=1", freehire.Host, c, ok)
+	}
+
+	// 2. A subsequent --search while in cooldown makes zero network calls.
+	d2 := fakeFreehire(t, http.StatusOK, discoverFixture(t), nil)
+	_, stderr = mustCode(t, 1, "watchlist", "discover", "--search", "ml engineer")
+	if !strings.Contains(stderr, "rate limited") {
+		t.Fatalf("expected persisted cooldown refusal, got %q", stderr)
+	}
+	if len(d2.URLs()) != 0 {
+		t.Errorf("persisted cooldown still made requests: %v", d2.URLs())
+	}
+}
+
+func TestDiscoverSearchHimalayasPersistedCooldown(t *testing.T) {
+	_, stateDir := setup(t)
+	mustCode(t, 0, "init")
+
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	oldClock := boardsClock
+	boardsClock = func() time.Time { return now }
+	t.Cleanup(func() { boardsClock = oldClock })
+
+	var hmDoer *srctest.Doer
+	oldProv, oldSleep := newProviderDoer, discoverSleep
+	newProviderDoer = func(host string, _ int64) (egress.Doer, error) {
+		return hmDoer, nil
+	}
+	discoverSleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { newProviderDoer, discoverSleep = oldProv, oldSleep })
+
+	hmDoer = srctest.NewFunc(func(srctest.Request) (srctest.Reply, bool) {
+		return srctest.Reply{Status: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"3600"}}}, true
+	})
+	_, stderr := mustCode(t, 1, "watchlist", "discover", "--search", "ml engineer", "--providers", "himalayas", "--allow-host")
+	if !strings.Contains(stderr, "rate limited") {
+		t.Fatalf("expected rate limited error, got %q", stderr)
+	}
+	cooldownPath := filepath.Join(stateDir, "hosts", "cooldown.json")
+	loaded, warn := srcutil.LoadCooldowns(cooldownPath, now)
+	if warn != "" {
+		t.Fatalf("LoadCooldowns warning: %s", warn)
+	}
+	if c, ok := loaded[dhimalayas.Host]; !ok || c.Runs != 1 {
+		t.Fatalf("cooldown.json for %s = %+v (ok=%v), want Runs=1", dhimalayas.Host, c, ok)
+	}
+
+	hmDoer = srctest.NewFunc(func(srctest.Request) (srctest.Reply, bool) {
+		return srctest.Reply{Status: http.StatusOK, Body: []byte(`{"totalCount":0,"jobs":[]}`)}, true
+	})
+	_, stderr = mustCode(t, 1, "watchlist", "discover", "--search", "ml engineer", "--providers", "himalayas")
+	if !strings.Contains(stderr, "rate limited") {
+		t.Fatalf("expected persisted cooldown refusal, got %q", stderr)
+	}
+	if len(hmDoer.URLs()) != 0 {
+		t.Errorf("persisted cooldown still made requests: %v", hmDoer.URLs())
+	}
+}

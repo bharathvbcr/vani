@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/discover/searchplan"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 // fhJob is one result in a fake freehire page.
@@ -624,5 +626,48 @@ func TestDiscoverProfileUsageErrors(t *testing.T) {
 	}
 	if n := len(f.asked()); n != 0 {
 		t.Errorf("%d requests for refused flags", n)
+	}
+}
+
+func TestDiscoverProfilePersistedHostThrottleCooldown(t *testing.T) {
+	cfgPath, stateDir := setup(t)
+	mustCode(t, 0, "init")
+	cfg := watchlistOf(t, cfgPath)
+	cfg.TitleSignals = config.TitleSignals{Include: []string{"Inference", "LLM Engineer"}}
+	writeConfig(t, cfgPath, cfg)
+
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	oldClock := boardsClock
+	boardsClock = func() time.Time { return now }
+	t.Cleanup(func() { boardsClock = oldClock })
+
+	// 1. A 429 on --profile persists hosts/cooldown.json with Runs=1.
+	fakeProfileFreehire(t, func(string) srctest.Reply {
+		return srctest.Reply{Status: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"3600"}}}
+	})
+	_, stderr := mustCode(t, 1, "watchlist", "discover", "--profile", "--no-kb", "--allow-host")
+	if !strings.Contains(stderr, "rate limited") {
+		t.Fatalf("expected rate limited error, got %q", stderr)
+	}
+
+	cooldownPath := filepath.Join(stateDir, "hosts", "cooldown.json")
+	loaded, warn := srcutil.LoadCooldowns(cooldownPath, now)
+	if warn != "" {
+		t.Fatalf("LoadCooldowns warning: %s", warn)
+	}
+	if c, ok := loaded[freehire.Host]; !ok || c.Runs != 1 {
+		t.Fatalf("cooldown.json for %s = %+v (ok=%v), want Runs=1", freehire.Host, c, ok)
+	}
+
+	// 2. A subsequent --profile run while in cooldown makes zero network calls.
+	f2 := fakeProfileFreehire(t, func(string) srctest.Reply {
+		return srctest.Reply{Status: http.StatusOK, Body: fhBody(0)}
+	})
+	_, stderr = mustCode(t, 1, "watchlist", "discover", "--profile", "--no-kb")
+	if !strings.Contains(stderr, "rate limited") {
+		t.Fatalf("expected persisted cooldown refusal, got %q", stderr)
+	}
+	if len(f2.asked()) != 0 {
+		t.Errorf("persisted cooldown still made requests: %v", f2.asked())
 	}
 }

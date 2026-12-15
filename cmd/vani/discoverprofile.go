@@ -259,6 +259,9 @@ func (e *env) discoverProfile(o profileDiscoverOptions) error {
 	if err != nil {
 		return err
 	}
+	throttle, saveThrottle := e.openDiscoverThrottle()
+	defer saveThrottle()
+	doer = srcutil.NewThrottledDoer(doer, throttle)
 	ctx, cancel := context.WithTimeout(context.Background(), profileDiscoverTimeout)
 	defer cancel()
 	client := freehire.Client{Doer: doer, Pages: o.pages, Gap: freehire.PageGap, Sleep: discoverSleep}

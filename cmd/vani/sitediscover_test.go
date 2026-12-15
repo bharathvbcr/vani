@@ -9,15 +9,18 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/site"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 func fakeSiteDoer(t *testing.T, fn func(srctest.Request) (srctest.Reply, bool)) *srctest.Doer {
@@ -645,4 +648,51 @@ type siteFuncDoer func(context.Context, *http.Request) (*http.Response, error)
 
 func (f siteFuncDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
 	return f(ctx, req)
+}
+
+func TestSiteDiscoverPersistedHostThrottleCooldown(t *testing.T) {
+	_, stateDir := setup(t)
+	mustCode(t, 0, "init")
+
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	oldClock := boardsClock
+	boardsClock = func() time.Time { return now }
+	t.Cleanup(func() { boardsClock = oldClock })
+
+	// 1. A 429 on --site persists hosts/cooldown.json with Runs=1.
+	fakeSiteDoer(t, func(r srctest.Request) (srctest.Reply, bool) {
+		switch r.URL {
+		case "https://acme.com/robots.txt":
+			return srctest.Reply{Status: http.StatusOK, Body: []byte("User-agent: *\nAllow: /\n")}, true
+		case "https://acme.com/sitemap.xml":
+			return srctest.Reply{Status: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"3600"}}}, true
+		default:
+			return srctest.Reply{Status: http.StatusNotFound}, true
+		}
+	})
+	_, stderr := mustCode(t, 1, "watchlist", "discover", "--site", "acme.com", "--allow-host")
+	if !strings.Contains(stderr, "rate limited") {
+		t.Fatalf("expected rate limited error, got %q", stderr)
+	}
+
+	cooldownPath := filepath.Join(stateDir, "hosts", "cooldown.json")
+	loaded, warn := srcutil.LoadCooldowns(cooldownPath, now)
+	if warn != "" {
+		t.Fatalf("LoadCooldowns warning: %s", warn)
+	}
+	if c, ok := loaded["acme.com"]; !ok || c.Runs != 1 {
+		t.Fatalf("cooldown.json for acme.com = %+v (ok=%v), want Runs=1", c, ok)
+	}
+
+	// 2. A subsequent --site run while in cooldown makes zero network calls.
+	d2 := fakeSiteDoer(t, func(r srctest.Request) (srctest.Reply, bool) {
+		return srctest.Reply{Status: http.StatusOK, Body: []byte("User-agent: *\nAllow: /\n")}, true
+	})
+	_, stderr = mustCode(t, 1, "watchlist", "discover", "--site", "acme.com")
+	if !strings.Contains(stderr, "rate limited") {
+		t.Fatalf("expected persisted cooldown refusal, got %q", stderr)
+	}
+	if len(d2.URLs()) != 0 {
+		t.Errorf("persisted cooldown still made requests: %v", d2.URLs())
+	}
 }

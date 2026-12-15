@@ -550,6 +550,12 @@ func fetchX(ctx context.Context, d egress.Doer, method, rawURL string, body []by
 		return Exchange{}, errors.New("sources: no http doer configured")
 	}
 	th, _ := ctx.Value(throttleKey{}).(*HostThrottle)
+	if th == nil {
+		if dth := doerHostThrottle(d); dth != nil {
+			th = dth
+			ctx = WithHostThrottle(ctx, th)
+		}
+	}
 	var host, path string
 	if u, err := url.Parse(rawURL); err == nil {
 		host = strings.ToLower(u.Hostname())
@@ -562,7 +568,8 @@ func fetchX(ctx context.Context, d egress.Doer, method, rawURL string, body []by
 	if err != nil {
 		return Exchange{}, err
 	}
-	out, err := fetchLoop(ctx, d, method, rawURL, body, header, accept, limit, probeWhy, ok, rateLimited)
+	loopCtx := withFetchThrottleOwned(ctx, th)
+	out, err := fetchLoop(loopCtx, d, method, rawURL, body, header, accept, limit, probeWhy, ok, rateLimited)
 	var rl *RateLimitedError
 	if err != nil && answeredHTTP(err) {
 		th.heard(host)

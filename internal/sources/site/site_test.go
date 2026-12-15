@@ -1388,3 +1388,54 @@ func (f *funcDoer) Do(ctx context.Context, req *http.Request) (*http.Response, e
 	f.mu.Unlock()
 	return f.fn(ctx, req)
 }
+
+func TestSiteDiscoverWithThrottledDoer(t *testing.T) {
+	t.Parallel()
+
+	t.Run("active cooldown blocks with zero network calls and preserves ErrRateLimited", func(t *testing.T) {
+		t.Parallel()
+		t0 := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(map[string]srcutil.HostCooldown{
+			"acme.com": {Runs: 1, Last: t0.Add(-5 * time.Minute), Until: t0.Add(time.Hour)},
+		}, func() time.Time { return t0 })
+		base := srctest.New(map[string]srctest.Reply{
+			"https://acme.com/robots.txt": {Status: http.StatusOK, Body: []byte("User-agent: *\nAllow: /\n")},
+		})
+		d := srcutil.NewThrottledDoer(base, th)
+
+		_, err := Discover(context.Background(), d, "acme.com", Options{})
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("err = %v, want srcutil.ErrRateLimited", err)
+		}
+		var rl *srcutil.RateLimitedError
+		if !errors.As(err, &rl) {
+			t.Fatalf("err = %v, want *srcutil.RateLimitedError in chain", err)
+		}
+		if len(base.URLs()) != 0 {
+			t.Fatalf("expected 0 network calls during active cooldown, got %v", base.URLs())
+		}
+	})
+
+	t.Run("HTTP 429 records cooldown in single-attempt fetch flow", func(t *testing.T) {
+		t.Parallel()
+		t0 := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(nil, func() time.Time { return t0 })
+		base := srctest.New(map[string]srctest.Reply{
+			"https://acme.com/robots.txt":  {Status: http.StatusOK, Body: []byte("User-agent: *\nAllow: /\n")},
+			"https://acme.com/sitemap.xml": {Status: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"3600"}}},
+		})
+		d := srcutil.NewThrottledDoer(base, th)
+
+		_, err := Discover(context.Background(), d, "acme.com", Options{})
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("err = %v, want srcutil.ErrRateLimited", err)
+		}
+		if got := len(base.URLs()); got != 2 {
+			t.Fatalf("requests = %v (count %d), want 2 (/robots.txt and single /sitemap.xml attempt)", base.URLs(), got)
+		}
+		c, ok := th.Cooldowns()["acme.com"]
+		if !ok || c.Runs != 1 || !c.Until.Equal(t0.Add(time.Hour)) {
+			t.Fatalf("cooldown = %+v (ok=%v), want Runs=1 Until=%v", c, ok, t0.Add(time.Hour))
+		}
+	})
+}

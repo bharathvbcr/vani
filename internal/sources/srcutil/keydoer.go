@@ -89,6 +89,10 @@ func NewKeyDoer(cfg KeyDoerConfig) *KeyDoer {
 	return &KeyDoer{cfg: cfg}
 }
 
+// Unwrap returns the underlying egress.Doer so decorators such as fetchX can
+// inspect wrapped throttling state.
+func (k *KeyDoer) Unwrap() egress.Doer { return k.cfg.Inner }
+
 // Do executes req through Inner after enforcing host/path pinning and applying
 // credentials to a clone of req.
 func (k *KeyDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
