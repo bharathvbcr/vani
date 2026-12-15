@@ -171,7 +171,7 @@ describe("fillReport message", () => {
     expect(session["vaniFillReportsDropped"]).toBeUndefined();
   });
 
-  test("sendFillReport increments the drop counter when loadBank throws, sends nothing, and reports the drop once recovered", async () => {
+  test("sendFillReport fails closed when loadBank throws: sends nothing and does not increment the drop counter", async () => {
     // Establish Mac-app home first so an outage rejects loadBank() instead of falling back to browser storage.
     await ask({ type: "getBank", fresh: true }, {});
     // Trigger an outage and invalidate the 2-second bank memo.
@@ -182,10 +182,28 @@ describe("fillReport message", () => {
     expect(await ask({ type: "fillReport", report }, top)).toEqual({ ok: true });
     await settle();
     expect(reports()).toHaveLength(0);
+    expect(session["vaniFillReportsDropped"]).toBeUndefined();
+
+    // Once the Mac app recovers, the next accepted fillReport does not count the unreadable-bank report as dropped.
+    hostGone = false;
+    expect(await ask({ type: "fillReport", report }, top)).toEqual({ ok: true });
+    await until(() => reports().length === 1);
+    await settle();
+    expect(reports()[0]!.meta).toMatchObject({ dropped: 0 });
+  });
+
+  test("sendFillReport persists the drop counter when an allowed report fails delivery and reports it once recovered", async () => {
+    await ask({ type: "getBank", fresh: true }, {});
+    reportReply = () => ({ error: "disk full" });
+    nativeSent = [];
+
+    expect(await ask({ type: "fillReport", report }, top)).toEqual({ ok: true });
+    await until(() => session["vaniFillReportsDropped"] === 1);
     expect(session["vaniFillReportsDropped"]).toBe(1);
 
-    // Once the Mac app recovers, the next accepted fillReport carries dropped: 1 and resets it.
-    hostGone = false;
+    // Once the Mac app accepts fillReport again, the next report carries dropped: 1 and resets it.
+    reportReply = () => ({ ok: true });
+    nativeSent = [];
     expect(await ask({ type: "fillReport", report }, top)).toEqual({ ok: true });
     await until(() => reports().length === 1);
     await settle();

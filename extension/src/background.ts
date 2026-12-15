@@ -12,7 +12,6 @@ import {
   clearLocal,
   logActivity,
   logFillReport,
-  noteFillReportDropped,
   loadBank,
   loadSnapshot,
   migrationNote,
@@ -83,8 +82,8 @@ function hostOfURL(u: string | undefined): string | null {
 
 /**
  * Report a validated fill report for hosts the browser named (never the page). Dropped silently, nothing sent, when the
- * owner turned Vani off for any of those hosts or the bank that says so cannot be read (which increments the persisted
- * drop counter while still failing closed). The Mac app call is not awaited.
+ * owner turned Vani off for any of those hosts or the bank that says so cannot be read (failing closed without counting
+ * it as an allowed report that was lost). The Mac app call is not awaited.
  */
 async function sendFillReport(report: FillReport, host: string, topHost: string, bank?: Bank): Promise<void> {
   let held: Bank;
@@ -94,7 +93,6 @@ async function sendFillReport(report: FillReport, host: string, topHost: string,
     try {
       held = await loadBank();
     } catch {
-      await noteFillReportDropped(1);
       return;
     }
   }
@@ -964,7 +962,6 @@ async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["fail
     try {
       held = await loadBank();
     } catch {
-      await noteFillReportDropped(pending.length);
       return;
     }
     for (const p of pending) await sendFillReport(p.report, p.host, p.topHost, held);

@@ -966,15 +966,6 @@ export function createStore(opts: StoreOptions = {}) {
     },
 
     /**
-     * Record fill reports that could not be sent (for example when the bank could not be read to check hostDisabled).
-     * Persists only the integer count in chrome.storage.session; never throws, never stores report payloads.
-     */
-    async noteFillReportDropped(count = 1): Promise<void> {
-      if (count <= 0) return;
-      await dropFillReport(count);
-    },
-
-    /**
      * Fire-and-forget fill report (fillreportwire.ts). Mac app only; never throws, never rejects. A report that cannot
      * be delivered (the Mac app is not reachable, it refused, or it is too old to know the op) is counted, never kept:
      * page labels must not rest in a second place. The count is persisted in chrome.storage.session across MV3 worker
@@ -1072,7 +1063,6 @@ export const resetEncryptedVault = store.resetEncryptedVault;
 export const migrationNote = store.migrationNote;
 export const logActivity = store.logActivity;
 export const logFillReport = store.logFillReport;
-export const noteFillReportDropped = store.noteFillReportDropped;
 export const patchAnswers = store.patchAnswers;
 export const clearLocal = store.clearLocal;
 export const resetHome = store.resetHome;
