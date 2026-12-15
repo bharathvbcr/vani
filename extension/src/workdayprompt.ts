@@ -9,8 +9,7 @@
 // reads the DOM: fill.ts drives it.
 const CLEAN = (s: string | null | undefined, max: number): string => (s ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 
-/** A label as compared for presence: case and spacing only. Punctuation counts ("C#" is not "C++"). */
-export const exactLabel = (s: string): string => s.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
+export { exactLabel } from "./normalize";
 
 export const PROMPT_BOX = "[data-uxi-widget-type=multiselect]";
 export const PROMPT_POPUP = "[data-automation-id=responsiveMonikerPrompt]";
