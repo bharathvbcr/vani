@@ -685,9 +685,11 @@ func verifyZipRecruiter(ctx context.Context, d egress.Doer, opts verifyOptions, 
 	callOffset := func(offset int) (zrResp, error) {
 		var r zrResp
 		args := map[string]any{
-			"query":   opts.Query,
-			"country": "US",
-			"offset":  offset,
+			"job_role":           opts.Query,
+			"country_admin_code": "US",
+		}
+		if offset > 0 {
+			args["offset"] = offset
 		}
 		if err := c.Call(ctx, "search_jobs", args, &r); err != nil {
 			return zrResp{}, err
