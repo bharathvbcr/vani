@@ -1,8 +1,9 @@
 #!/bin/bash
-# One local entry point for every Vani test gate, and what scripts/release.sh calls. Hosted CI
-# (.github/workflows/fresh-install.yml) runs only the go suite, from a fresh clone set up by
-# scripts/bootstrap.sh, on Linux and macOS; the Swift suite needs the owner's signing identity, so swift,
-# bun and types run here, on this Mac.
+# One local entry point for every Vani test gate, and what scripts/release.sh calls. Hosted CI runs the
+# Go suite from a fresh clone (.github/workflows/fresh-install.yml), Go gofmt + -race checks
+# (.github/workflows/go-quality.yml), non-window SwiftPM tests on macos-latest without a signing identity
+# (.github/workflows/swift-ci.yml), and extension browser tests (.github/workflows/extension-ci.yml);
+# Accessibility-gated --ui tests, specs, and signed .app releases run locally on this Mac.
 #
 #   scripts/test.sh [--suite go,swift,bun,types,specs] [--bg] [--ui] [--strict] [--fresh] [--race] [--keep N]
 #   scripts/test.sh status          # summary of the newest run (works while it is still going)

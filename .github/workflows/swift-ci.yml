@@ -1,0 +1,100 @@
+# Hosted CI gate for Vani Apply macOS SwiftPM tests (VaniApplyKitTests and VaniApplyUITests).
+# Runs on macos-latest without a signing identity: bootstraps build/vani for Swift <-> Go contract tests,
+# executes the non-window Swift suite via scripts/test.sh --suite swift (WINDOW_TESTS remain excluded
+# because they require macOS Accessibility trust), and verifies that contract tests did not silently skip.
+name: swift-ci
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "macos/**"
+      - "cmd/vani/**"
+      - "internal/**"
+      - "extension/test/vectors/**"
+      - "scripts/bootstrap.sh"
+      - "scripts/test.sh"
+      - ".github/workflows/swift-ci.yml"
+  pull_request:
+    paths:
+      - "macos/**"
+      - "cmd/vani/**"
+      - "internal/**"
+      - "extension/test/vectors/**"
+      - "scripts/bootstrap.sh"
+      - "scripts/test.sh"
+      - ".github/workflows/swift-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swift-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  swift-tests:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      VANI_NO_KEYCHAIN: "1"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Bootstrap Go binaries (build/vani and build/rkb)
+        run: |
+          export VANI_CONFIG="$RUNNER_TEMP/vani/config.json" VANI_STATE_DIR="$RUNNER_TEMP/vani/state"
+          scripts/bootstrap.sh
+
+      - name: Run SwiftPM test suite (non-window)
+        run: scripts/test.sh --suite swift
+
+      - name: Verify contract tests did not skip silently
+        run: |
+          if [ ! -x build/vani ]; then
+            echo "Expected build/vani to exist for Swift contract tests" >&2
+            exit 1
+          fi
+          skips_file="tmp/test-runs/latest/swift-skips.txt"
+          if [ ! -f "$skips_file" ]; then
+            echo "Expected $skips_file to exist after scripts/test.sh --suite swift" >&2
+            exit 1
+          fi
+          if [ -s "$skips_file" ]; then
+            echo "Recorded Swift skips:"
+            cat "$skips_file"
+          fi
+          # Allow only headless WebKit skips from ResumeStudioViewsTests; WINDOW_TESTS are excluded as NOT RUN.
+          # Any other skip (especially missing/stale build/vani contract skips) fails the job.
+          unexpected=$(grep -Ev '^[[:space:]]*$|WebKit could not load a page in this test process|the control page reached no server in this test process' "$skips_file" || true)
+          if [ -n "$unexpected" ]; then
+            echo "Unexpected Swift test skips detected:" >&2
+            echo "$unexpected" >&2
+            exit 1
+          fi
+
+      - name: Collect Swift failure logs
+        if: failure()
+        run: |
+          mkdir -p "$RUNNER_TEMP/swift-ci-logs"
+          cp tmp/test-runs/latest/swift*.log "$RUNNER_TEMP/swift-ci-logs/" 2>/dev/null || true
+          cp tmp/test-runs/latest/swift-skips.txt "$RUNNER_TEMP/swift-ci-logs/" 2>/dev/null || true
+          grep -h -B 10 -A 5 -E "failed \(|error:|fatalError|XCTAssert" tmp/test-runs/latest/swift*.log 2>/dev/null | head -n 200 || true
+
+      - name: Upload Swift failure logs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: swift-ci-logs
+          path: ${{ runner.temp }}/swift-ci-logs/
+          if-no-files-found: ignore
+          retention-days: 14

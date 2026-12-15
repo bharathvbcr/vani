@@ -1,8 +1,9 @@
 # What an outside user gets from a fresh clone: scripts/bootstrap.sh fetches the pinned public siblings
 # (scripts/deps.lock), builds vani and rkb and checks the default config; then vet and the Go gate
 # (root module, plus the nested decide and rkb modules, including the rkb sample knowledge base and the
-# Vani <-> rkb contract test). Go only: the Swift app and the browser extension need the owner's signing
-# identity and stay on scripts/test.sh locally. It calls no model and holds no secret.
+# Vani <-> rkb contract test). Go only: SwiftPM non-window tests run in .github/workflows/swift-ci.yml
+# (no signing identity needed) and the browser extension runs in .github/workflows/extension-ci.yml;
+# only Accessibility-gated --ui tests and signed .app bundling remain local. It calls no model and holds no secret.
 name: fresh-install
 
 on:
