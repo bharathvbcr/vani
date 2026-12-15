@@ -1337,6 +1337,100 @@ func TestDiscoverRateLimitAbort(t *testing.T) {
 	})
 }
 
+func TestDiscoverHostThrottle(t *testing.T) {
+	t.Parallel()
+
+	t.Run("active cooldown makes zero requests", func(t *testing.T) {
+		t.Parallel()
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(map[string]srcutil.HostCooldown{
+			"acme.com": {Runs: 3, Last: now.Add(-time.Minute), Until: now.Add(time.Hour)},
+		}, func() time.Time { return now })
+		ctx := srcutil.WithHostThrottle(context.Background(), th)
+
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.com/robots.txt": {Status: http.StatusOK, Body: []byte("User-agent: *\nAllow: /\n")},
+			"https://acme.com/":           htmlReply(`<title>Acme</title>`),
+		})
+		_, err := Discover(ctx, d, "acme.com", Options{})
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("err = %v, want srcutil.ErrRateLimited", err)
+		}
+		if len(d.URLs()) != 0 {
+			t.Fatalf("active cooldown still made requests: %v", d.URLs())
+		}
+	})
+
+	t.Run("HTTP 429 records cooldown and blocks follow-up Discover", func(t *testing.T) {
+		t.Parallel()
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(nil, func() time.Time { return now })
+		ctx := srcutil.WithHostThrottle(context.Background(), th)
+
+		d1 := srctest.New(map[string]srctest.Reply{
+			"https://acme.com/robots.txt":  {Status: http.StatusNotFound},
+			"https://acme.com/sitemap.xml": {Status: http.StatusNotFound},
+			"https://acme.com/": {
+				Status: http.StatusTooManyRequests,
+				Header: http.Header{"Retry-After": {"3600"}},
+			},
+		})
+		_, err := Discover(ctx, d1, "acme.com", Options{})
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("first Discover err = %v, want srcutil.ErrRateLimited", err)
+		}
+		cd, ok := th.Cooldowns()["acme.com"]
+		if !ok {
+			t.Fatalf("HostThrottle missing acme.com cooldown: %+v", th.Cooldowns())
+		}
+		if !cd.Until.Equal(now.Add(time.Hour)) {
+			t.Fatalf("cooldown Until = %v, want %v", cd.Until, now.Add(time.Hour))
+		}
+
+		// Follow-up Discover with a fresh throttle seeded from the recorded cooldown makes zero requests.
+		th2 := srcutil.NewHostThrottle(th.Cooldowns(), func() time.Time { return now.Add(time.Minute) })
+		ctx2 := srcutil.WithHostThrottle(context.Background(), th2)
+		d2 := srctest.New(map[string]srctest.Reply{
+			"https://acme.com/robots.txt": {Status: http.StatusOK, Body: []byte("User-agent: *\nAllow: /\n")},
+			"https://acme.com/":           htmlReply(`<title>Acme</title>`),
+		})
+		_, err = Discover(ctx2, d2, "acme.com", Options{})
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("second Discover err = %v, want srcutil.ErrRateLimited", err)
+		}
+		if len(d2.URLs()) != 0 {
+			t.Fatalf("cooldown follow-up still made requests: %v", d2.URLs())
+		}
+	})
+
+	t.Run("successful robots.txt does not clear probe cooldown state", func(t *testing.T) {
+		t.Parallel()
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		// Runs: 1 with no Until puts acme.com in probe state.
+		th := srcutil.NewHostThrottle(map[string]srcutil.HostCooldown{
+			"acme.com": {Runs: 1, Last: now.Add(-time.Hour)},
+		}, func() time.Time { return now })
+		ctx := srcutil.WithHostThrottle(context.Background(), th)
+
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.com/robots.txt": {Status: http.StatusOK, Body: []byte("User-agent: *\nAllow: /\n")},
+			"https://acme.com/sitemap.xml": {
+				Status: http.StatusTooManyRequests,
+				Header: http.Header{"Retry-After": {"3600"}},
+			},
+			"https://acme.com/": htmlReply(`<title>Acme</title>`),
+		})
+		_, err := Discover(ctx, d, "acme.com", Options{})
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("Discover err = %v, want srcutil.ErrRateLimited", err)
+		}
+		cd, ok := th.Cooldowns()["acme.com"]
+		if !ok || cd.Runs < 2 {
+			t.Fatalf("expected probe state preserved across robots.txt 200 (Runs >= 2), got %+v", th.Cooldowns())
+		}
+	})
+}
+
 type stopAfter struct {
 	allow int
 	n     int

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -829,6 +830,21 @@ func openHostThrottle(path string, warnf func(string, ...any)) (*srcutil.HostThr
 			warnf("host cooldowns not saved: %v", err)
 		}
 	}
+}
+
+// withHostThrottle loads persisted host cooldowns from e.stateDir (none when
+// e.stateDir is empty), attaches the resulting HostThrottle to ctx, and returns
+// the derived context along with a deferred save function.
+func (e *env) withHostThrottle(ctx context.Context) (context.Context, func()) {
+	warnf := func(format string, args ...any) {
+		fmt.Fprintf(e.stderr, "warning: "+format+"\n", args...)
+	}
+	cooldownFile := ""
+	if e.stateDir != "" {
+		cooldownFile = filepath.Join(e.stateDir, "hosts", "cooldown.json")
+	}
+	throttle, save := openHostThrottle(cooldownFile, warnf)
+	return srcutil.WithHostThrottle(ctx, throttle), save
 }
 
 func reconcileCountsOf(s pipeline.Summary) *reconcileCounts {

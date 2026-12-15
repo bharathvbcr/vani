@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -303,10 +302,24 @@ func resolveOptions(opts Options) (resolvedOptions, error) {
 	return ro, nil
 }
 
-// fetchSameHost fetches rawURL through d under per-request timeout and maxBytes
-// limit, pacing via pacer when non-nil, refusing any request or redirect off
-// domain, returning an error wrapping srcutil.ErrRateLimited on HTTP 429, and
-// refusing any body exceeding maxBytes.
+type retryAfterCaptureDoer struct {
+	base       egress.Doer
+	retryAfter string
+}
+
+func (c *retryAfterCaptureDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	resp, err := c.base.Do(ctx, req)
+	if resp != nil && resp.StatusCode == http.StatusTooManyRequests {
+		c.retryAfter = cleanLine(resp.Header.Get("Retry-After"), 80)
+	}
+	return resp, err
+}
+
+// fetchSameHost fetches rawURL through d via srcutil.GetExchange under
+// per-request timeout and maxBytes limit, pacing via pacer when non-nil,
+// refusing any request or redirect off domain, routing HTTP 429 through
+// srcutil's HostThrottle and rate-limit handling, and refusing any body
+// exceeding maxBytes.
 func fetchSameHost(
 	ctx context.Context,
 	d egress.Doer,
@@ -330,62 +343,51 @@ func fetchSameHost(
 	}
 
 	rctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(rctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return fetchResponse{}, fmt.Errorf("site: build request for %s: %w", rawURL, err)
-	}
-	req.Header.Set("User-Agent", page.UserAgent)
-	if accept != "" {
-		req.Header.Set("Accept", accept)
+	// Bound retries to a single attempt under site.RequestTimeout (including
+	// past-date or zero Retry-After values) while still consulting and updating
+	// any HostThrottle carried by ctx.
+	reqCtx := srcutil.WithRetryBudget(rctx, -1)
+	hdr := http.Header{"User-Agent": {page.UserAgent}}
+	okStatus := func(code int) bool {
+		return code != http.StatusTooManyRequests
 	}
 
-	resp, err := d.Do(rctx, req)
+	var capture retryAfterCaptureDoer
+	var exchangeDoer egress.Doer
+	if d != nil {
+		capture.base = d
+		exchangeDoer = &capture
+	}
+	x, err := srcutil.GetExchange(reqCtx, exchangeDoer, rawURL, hdr, accept, maxBytes, okStatus)
+	rctxErr := rctx.Err()
+	cancel()
 	if err != nil {
 		if ctx.Err() != nil {
 			return fetchResponse{}, ctx.Err()
 		}
-		if errors.Is(rctx.Err(), context.DeadlineExceeded) {
+		if errors.Is(err, srcutil.ErrBodyTooLarge) {
+			return fetchResponse{}, fmt.Errorf("%w (%d bytes limit) for %s", errBodyTooLarge, maxBytes, rawURL)
+		}
+		if errors.Is(err, srcutil.ErrRateLimited) {
+			if capture.retryAfter != "" {
+				return fetchResponse{}, fmt.Errorf("site: %s returned HTTP 429 (Retry-After: %s): %w", rawURL, capture.retryAfter, err)
+			}
+			return fetchResponse{}, fmt.Errorf("site: %s: %w", rawURL, err)
+		}
+		if errors.Is(rctxErr, context.DeadlineExceeded) {
 			return fetchResponse{}, fmt.Errorf("site: %s timed out after %s: %w", rawURL, timeout, context.DeadlineExceeded)
 		}
 		return fetchResponse{}, fmt.Errorf("site: get %s: %w", rawURL, err)
 	}
-	if resp == nil || resp.Body == nil {
-		return fetchResponse{}, fmt.Errorf("site: get %s: empty response", rawURL)
-	}
-	defer resp.Body.Close()
 
-	if resp.Request != nil && resp.Request.URL != nil && !strings.EqualFold(resp.Request.URL.Hostname(), domain) {
-		return fetchResponse{}, fmt.Errorf("site: %s redirected off %s to %s", rawURL, domain, resp.Request.URL.Hostname())
-	}
-
-	if resp.StatusCode == http.StatusTooManyRequests {
-		_, _ = io.CopyN(io.Discard, resp.Body, 64<<10)
-		if ra := cleanLine(resp.Header.Get("Retry-After"), 80); ra != "" {
-			return fetchResponse{}, fmt.Errorf("site: %s returned HTTP 429 (Retry-After: %s): %w", rawURL, ra, srcutil.ErrRateLimited)
-		}
-		return fetchResponse{}, fmt.Errorf("site: %s returned HTTP 429: %w", rawURL, srcutil.ErrRateLimited)
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil {
-		if ctx.Err() != nil {
-			return fetchResponse{}, ctx.Err()
-		}
-		if errors.Is(rctx.Err(), context.DeadlineExceeded) {
-			return fetchResponse{}, fmt.Errorf("site: reading %s timed out after %s: %w", rawURL, timeout, context.DeadlineExceeded)
-		}
-		return fetchResponse{}, fmt.Errorf("site: read %s: %w", rawURL, err)
-	}
-	if int64(len(body)) > maxBytes {
-		return fetchResponse{}, fmt.Errorf("%w (%d bytes limit) for %s", errBodyTooLarge, maxBytes, rawURL)
+	if x.FinalURL != nil && !strings.EqualFold(x.FinalURL.Hostname(), domain) {
+		return fetchResponse{}, fmt.Errorf("site: %s redirected off %s to %s", rawURL, domain, x.FinalURL.Hostname())
 	}
 
 	return fetchResponse{
-		status: resp.StatusCode,
-		header: resp.Header,
-		body:   body,
+		status: x.Status,
+		header: x.Header,
+		body:   x.Body,
 	}, nil
 }
 

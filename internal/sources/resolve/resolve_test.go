@@ -601,4 +601,57 @@ func TestResolveHostThrottleAndRobotsCache(t *testing.T) {
 			t.Errorf("sleeps = %v, want [1s 1s]", sleeps)
 		}
 	})
+
+	t.Run("vanity domain fallback to site.Discover obeys HostThrottle", func(t *testing.T) {
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(nil, func() time.Time { return now })
+		ctx := srcutil.WithHostThrottle(srcutil.WithRetryBudget(context.Background(), 0), th)
+
+		// Initial active fetch of https://acme.com/careers returns 200 HTML with no
+		// ATS link, triggering Check 4 fallback to site.Discover. site.Discover then
+		// receives HTTP 429 on /sitemap.xml and records the cooldown in th.
+		d1 := srctest.New(map[string]srctest.Reply{
+			"https://acme.com/robots.txt": {Status: http.StatusNotFound},
+			"https://acme.com/careers": {
+				Status: http.StatusOK,
+				Header: http.Header{"Content-Type": {"text/html"}},
+				Body:   []byte(`<html><head><title>Acme Careers</title></head><body>Join us</body></html>`),
+			},
+			"https://acme.com/sitemap.xml": {
+				Status: http.StatusTooManyRequests,
+				Header: http.Header{"Retry-After": {"3600"}},
+			},
+			"https://acme.com/": {
+				Status: http.StatusOK,
+				Header: http.Header{"Content-Type": {"text/html"}},
+				Body:   []byte(`<html><body>Home</body></html>`),
+			},
+		})
+		_, err := Resolve(ctx, d1, "https://acme.com/careers", Options{Active: true})
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("first Resolve err = %v, want srcutil.ErrRateLimited", err)
+		}
+		if _, ok := th.Cooldowns()["acme.com"]; !ok {
+			t.Fatalf("HostThrottle missing acme.com cooldown after site fallback 429: %+v", th.Cooldowns())
+		}
+
+		// A follow-up Resolve during the recorded cooldown makes zero requests.
+		th2 := srcutil.NewHostThrottle(th.Cooldowns(), func() time.Time { return now.Add(time.Minute) })
+		ctx2 := srcutil.WithHostThrottle(context.Background(), th2)
+		d2 := srctest.New(map[string]srctest.Reply{
+			"https://acme.com/robots.txt": {Status: http.StatusOK, Body: []byte("User-agent: *\nAllow: /\n")},
+			"https://acme.com/careers": {
+				Status: http.StatusOK,
+				Header: http.Header{"Content-Type": {"text/html"}},
+				Body:   []byte(`<html><body>Careers</body></html>`),
+			},
+		})
+		_, err = Resolve(ctx2, d2, "https://acme.com/careers", Options{Active: true})
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("second Resolve err = %v, want srcutil.ErrRateLimited", err)
+		}
+		if len(d2.URLs()) != 0 {
+			t.Fatalf("blocked vanity host received requests: %v", d2.URLs())
+		}
+	})
 }
