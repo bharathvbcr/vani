@@ -252,6 +252,14 @@ func sideOf(in *insight, r ledger.Record) *retriageSide {
 		}
 		side.Slots[spec.Name] = rs
 	}
+	if df := in.rc.SlotFor(r, jdtriage.SlotDomainFit); df.Answered || df.Value != "" {
+		rs := retriageSlot{Value: df.Value, Backend: df.Backend}
+		if df.HasP {
+			p := df.P
+			rs.P = &p
+		}
+		side.Slots[jdtriage.SlotDomainFit] = rs
+	}
 	res := in.rc.ScoreOf(r)
 	side.Relevance, side.Priority = res.Relevance, res.Score
 	return side
@@ -514,6 +522,15 @@ func (e *env) retriageSetup(ctx context.Context) (*retriageAsker, error) {
 		summary: summary, pin: pin, pout: pout, priceSource: source}, nil
 }
 
+// extraSlots returns the additive triage slots a manual retriage asks alongside
+// jdtriage.Slots: domain_fit when enabled, never jobcategory.
+func (a *retriageAsker) extraSlots() []decide.Slot {
+	if a.cfg.Decide.DomainFit || a.cfg.Decide.UseDomainFit {
+		return []decide.Slot{jdtriage.DomainFitSlot()}
+	}
+	return nil
+}
+
 // question is triage's own question for r, built by its own Triager, so the
 // manual reading is made from exactly what a run would send.
 func (a *retriageAsker) question(ctx context.Context, r ledger.Record) (retriagePrompt, error) {
@@ -522,7 +539,7 @@ func (a *retriageAsker) question(ctx context.Context, r ledger.Record) (retriage
 		q = got
 		return decide.Answer{}, nil
 	})
-	if _, err := (jdtriage.Triager{D: capture, TargetSummary: a.summary}).Triage(ctx, r.Posting); err != nil {
+	if _, err := (jdtriage.Triager{D: capture, TargetSummary: a.summary, ExtraSlots: a.extraSlots()}).Triage(ctx, r.Posting); err != nil {
 		return retriagePrompt{}, err
 	}
 	system, user := llmbackend.Messages(q)
@@ -594,7 +611,7 @@ func (a *retriageAsker) read(ctx context.Context, p llm.Provider, dir string, r 
 		// The reply arrived and was paid for; the stop discards it, not its cost.
 		return manualtriage.Reading{}, nil, withPaidCost(mapProviderErr(ctx, ctx.Err(), "asking "+a.model), cost)
 	}
-	slots, re := readingSlots(ans, stop, a.model)
+	slots, re := readingSlots(pr.q.Slots, ans, stop, a.model)
 	if re != nil {
 		re.cost = cost
 		return manualtriage.Reading{}, nil, re
@@ -605,7 +622,7 @@ func (a *retriageAsker) read(ctx context.Context, p llm.Provider, dir string, r 
 		// The teacher store's provenance, computed its way, so the reading binds
 		// to its text and question as a teacher reading does. pr.q is the
 		// jd_triage question for a.summary, the one PromptHash fingerprints.
-		TextSHA256: eval.HashText(r.Posting.Description), FixtureSHA: eval.FixtureSHA(), PromptHash: eval.PromptHash(a.summary),
+		TextSHA256: eval.HashText(r.Posting.Description), FixtureSHA: eval.FixtureSHA(), PromptHash: eval.PromptHashWithExtraSlots(a.summary, a.extraSlots()...),
 	}
 	if err := manualtriage.Set(dir, rd); err != nil {
 		return manualtriage.Reading{}, nil, storeErr(err, cost)
@@ -617,12 +634,12 @@ func (a *retriageAsker) read(ctx context.Context, p llm.Provider, dir string, r 
 }
 
 // readingSlots turns the model's answer into the slots to keep, or says why it
-// cannot be kept: all four triage slots must be answered with a listed option,
-// or nothing is stored.
-func readingSlots(ans decide.Answer, stop llm.StopReason, model string) (map[string]string, *retriageError) {
-	slots := make(map[string]string, len(jdtriage.Slots))
+// cannot be kept: every asked triage slot must be answered with a listed
+// option, or nothing is stored.
+func readingSlots(asked []decide.Slot, ans decide.Answer, stop llm.StopReason, model string) (map[string]string, *retriageError) {
+	slots := make(map[string]string, len(asked))
 	var refused, unsure, other bool
-	for _, spec := range jdtriage.Slots {
+	for _, spec := range asked {
 		sr, ok := ans.Slots[spec.Name]
 		switch {
 		case ok && sr.Reading == decide.Answered:
@@ -639,9 +656,9 @@ func readingSlots(ans decide.Answer, stop llm.StopReason, model string) (map[str
 	case stop == llm.StopRefusal || refused:
 		return nil, rtErr(rtRefused, "%s declined to read this posting, so nothing was kept", model)
 	case unsure:
-		return nil, rtErr(rtUnsure, "%s could not tell on at least one of the four readings, so nothing was kept (a partial reading would mix its view with the old one)", model)
+		return nil, rtErr(rtUnsure, "%s could not tell on at least one of the triage readings, so nothing was kept (a partial reading would mix its view with the old one)", model)
 	case other:
-		return nil, rtErr(rtUnreadable, "%s's reply could not be read as the four readings, so nothing was kept", model)
+		return nil, rtErr(rtUnreadable, "%s's reply could not be read as the triage readings, so nothing was kept", model)
 	}
 	if err := manualtriage.CheckSlots(slots); err != nil {
 		return nil, rtErr(rtUnreadable, "%s's reply was not a listed option for every reading, so nothing was kept", model)

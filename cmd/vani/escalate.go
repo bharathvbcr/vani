@@ -176,13 +176,14 @@ func (e *escalator) askSlots(ctx context.Context, q decide.Question, slots []dec
 
 // candidates are the triage slots of q whose primary reading is a calibrated
 // answer under belowP and has no shadow reading yet, in q's slot order. Only
-// jdtriage.Slots escalate: they are what `vani eval` measures for promotion, so
-// an appended slot (the job category) would spend max_per_run on readings no
-// report reads.
+// jdtriage.IsTriageSlot slots (the four fixture slots plus domain_fit when
+// attached) escalate: they are what `vani eval` measures for promotion, so an
+// appended non-triage slot (the job category) would spend max_per_run on
+// readings no report reads.
 func (e *escalator) candidates(q decide.Question, a decide.Answer) []decide.Slot {
 	var out []decide.Slot
 	for _, s := range q.Slots {
-		if !isTriageSlot(s.Name) {
+		if !jdtriage.IsTriageSlot(s.Name) {
 			continue
 		}
 		sr, ok := a.Slots[s.Name]
@@ -200,15 +201,6 @@ func (e *escalator) candidates(q decide.Question, a decide.Answer) []decide.Slot
 		out = append(out, s)
 	}
 	return out
-}
-
-func isTriageSlot(name string) bool {
-	for _, s := range jdtriage.Slots {
-		if s.Name == name {
-			return true
-		}
-	}
-	return false
 }
 
 // reserve takes up to len(slots) of the run's remaining max_per_run, atomically

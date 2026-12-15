@@ -880,3 +880,60 @@ func TestDigestOptionsCarryTheManualReadings(t *testing.T) {
 		t.Fatalf("a corrupt store: lookup %v, warning %q", opts.Manual != nil, warn)
 	}
 }
+
+func TestJobsRetriageDomainFit(t *testing.T) {
+	const rtAnswerDF = `{"role_fit":"strong_fit","domain_fit":"partial_fit","seniority":"mid","sponsorship":"not_stated","work_mode":"remote"}`
+	p := &retriageLLM{text: rtAnswerDF, usage: llm.Usage{InputTokens: 200, OutputTokens: 30}}
+	_, state := rtSetup(t, p, func(c *config.Config) { c.Decide.DomainFit = true })
+	rtSeed(t, state, rtJob{
+		key: "gh:acme:1", title: "Inference Engineer", fit: "adjacent", p: "0.4", rank: "70",
+		extra: map[string]string{
+			"triage.domain_fit":         "adjacent",
+			"triage.domain_fit.reading": "answered",
+			"triage.domain_fit.backend": "d1-ultra",
+		},
+	})
+
+	rep := rtDecode(t, rtRun(t, 0, "gh:acme:1"))
+	if p.calls() != 1 {
+		t.Fatalf("calls = %d, want 1", p.calls())
+	}
+	// The prompt sent to Claude includes domain_fit and never category.
+	var userText string
+	for _, msg := range p.reqs[0].Messages {
+		for _, blk := range msg.Content {
+			if tb, ok := blk.(llm.TextBlock); ok {
+				userText += tb.Text
+			}
+		}
+	}
+	if !strings.Contains(userText, `- "domain_fit":`) {
+		t.Fatalf("retriage prompt missing domain_fit:\n%s", userText)
+	}
+	if strings.Contains(userText, `- "category":`) {
+		t.Fatalf("retriage prompt must not include category:\n%s", userText)
+	}
+	if rep.Before.Slots[jdtriage.SlotDomainFit].Value != "adjacent" {
+		t.Fatalf("before domain_fit = %+v, want adjacent", rep.Before.Slots[jdtriage.SlotDomainFit])
+	}
+	if got := rep.After.Slots[jdtriage.SlotDomainFit]; got.Value != "partial_fit" || got.Backend != "manual" {
+		t.Fatalf("after domain_fit = %+v, want partial_fit/manual", got)
+	}
+	stored, err := manualtriage.Read(manualtriage.Dir(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stored["gh:acme:1"].Slots[jdtriage.SlotDomainFit]; got != "partial_fit" {
+		t.Fatalf("stored domain_fit = %q, want partial_fit", got)
+	}
+
+	// Missing domain_fit in model reply when DomainFit is enabled is rejected and leaves store untouched.
+	p2 := &retriageLLM{text: rtAnswer, usage: llm.Usage{InputTokens: 100, OutputTokens: 20}}
+	_, state2 := rtSetup(t, p2, func(c *config.Config) { c.Decide.UseDomainFit = true })
+	rtSeed(t, state2, rtJob{key: "gh:acme:2", title: "Inference Engineer", fit: "adjacent", p: "0.4", rank: "70"})
+	errRep := rtFail(t, "gh:acme:2")
+	if errRep.Code != rtUnreadable {
+		t.Fatalf("missing domain_fit code = %q, want %q (%+v)", errRep.Code, rtUnreadable, errRep)
+	}
+	rtNoStore(t, state2)
+}

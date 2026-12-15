@@ -60,7 +60,7 @@ Ranking / rankfit
 - #304 legacy audit-cell names: `rankfitPoolCounts` does not map them to current cells (inferred; check `zero_pool_skipped` on a state clone before trusting a live fit). #304 also pools the current ledger, not the draw-time pool. #323 refuses calibration on held-out Brier/log-loss against raw p, so a well-calibrated backend gets none (by design). #345's per-stratum bootstrap intervals for mixed/dropped are not carried.
 
 Triage / decide
-- #267 (resolved by the #478 port, integ7 rank-eval): `eval.TeacherViewFor`, `backendRows` and the reader agreement read domain_fit only when the live weights' `UseDomainFit` is on, and `SummarizeTeacherViewsFor` classifies from the same slot. Still on role_fit only: `BuildTeacherDropProxy` (the teacher drop proxy).
+- #267 (resolved by the #478 port, integ7 rank-eval): `eval.TeacherViewFor`, `backendRows`, `BuildTeacherDropProxy` and the reader agreement read domain_fit when the live weights' `UseDomainFit` is on (with `role_fit` fallback), and `SummarizeTeacherViewsFor` classifies from the same slot.
 - #268 `relevance --what-if-triage` spends real OpenRouter money when opted in; not exercised live.
 - Two opt-in knobs now address the seniority anchor (domain_fit and `neutralize_spared_fit`); once shadows pick a winner, remove the loser.
 
