@@ -166,6 +166,7 @@ export interface ContactChoice {
   key?: string;
   text?: string;
   review?: boolean;
+  detail?: string;
   note?: string;
   /** On not_run: no Jarvis is set up behind this host (see ContactGet.absent). */
   absent?: boolean;
@@ -229,7 +230,11 @@ function readChoiceReply(reply: unknown): ContactChoice {
     if (typeof r.key !== "string" || typeof r.text !== "string" || r.text === "" || r.review !== true) return notRun();
     return { status: "filled", key: r.key, text: r.text, review: true };
   }
-  if (status === "not_run") return notRun(typeof r.note === "string" && r.note.includes(NOT_RUN_NOTE) ? r.note : NOT_RUN_NOTE);
+  if (status === "not_run") {
+    const note = typeof r.note === "string" && r.note.includes(NOT_RUN_NOTE) ? r.note : NOT_RUN_NOTE;
+    const detail = typeof r.detail === "string" && r.detail !== "" ? { detail: r.detail } : {};
+    return { ...notRun(note), ...detail };
+  }
   return { status: status as ContactChoice["status"], note: typeof r.note === "string" ? r.note : undefined };
 }
 
@@ -348,10 +353,17 @@ function downFromChoice(c: ContactChoice): ContactGet {
   };
 }
 
+const MODEL_ONLY_NOT_RUN = new Set(["decision", "claude"]);
+
+function isModelOnlyNotRun(choice: ContactChoice): boolean {
+  return choice.absent !== true && typeof choice.detail === "string" && MODEL_ONLY_NOT_RUN.has(choice.detail);
+}
+
 /**
  * Per-Fill Jarvis contacts client: each key is asked once per Fill, answers are kept for every round,
- * `prefetch` probes the first key before fetching the rest in parallel, and once any `get` or `choose`
- * returns `not_run`, all remaining `get` and `choose` calls in this Fill short-circuit without hitting the host.
+ * `prefetch` probes the first key before fetching the rest in parallel, model-only `choose` failures
+ * (`detail` "decision" or "claude") short-circuit only further `choose` calls, and store/host failures
+ * short-circuit all remaining `get` and `choose` calls in this Fill without hitting the host.
  */
 export function createFillContacts(
   sendGet: (key: string) => Promise<unknown>,
@@ -360,24 +372,25 @@ export function createFillContacts(
 ): FillContactsClient {
   const now = opts.now ?? (() => performance.now());
   const asked = new Map<string, Promise<ContactGet>>();
-  let down: ContactGet | undefined;
+  let storeDown: ContactGet | undefined;
+  let chooseDown: ContactChoice | undefined;
   let probeKey: string | undefined;
   let probe: Promise<void> | undefined;
   let sends = 0;
   let sendMs = 0;
 
   const get = (key: string): Promise<ContactGet> => {
-    if (down) return Promise.resolve(down);
+    if (storeDown) return Promise.resolve(storeDown);
     let p = asked.get(key);
     if (!p) {
       p = (async () => {
         if (probe && key !== probeKey) await probe;
-        if (down) return down;
+        if (storeDown) return storeDown;
         const t0 = now();
         sends++;
         try {
           const got = readGet(await sendGet(key));
-          if (got.status === "not_run") down ??= got;
+          if (got.status === "not_run") storeDown ??= got;
           if (got.status === "value" && got.text) opts.onValue?.(got.text);
           return got;
         } finally { sendMs += Math.max(0, now() - t0); }
@@ -389,9 +402,15 @@ export function createFillContacts(
 
   const choose = async (label: string, kind: FieldInfo["kind"]): Promise<ContactChoice> => {
     if (probe) await probe;
-    if (down) return downChoice(down);
+    if (storeDown) return downChoice(storeDown);
+    if (chooseDown) return chooseDown;
     const choice = readChoice(await sendChoose(label, kind));
-    if (choice.status === "not_run") down ??= downFromChoice(choice);
+    if (choice.status === "not_run") {
+      chooseDown ??= choice;
+      if (!isModelOnlyNotRun(choice)) storeDown ??= downFromChoice(choice);
+    } else if (choice.status === "filled" && choice.text) {
+      opts.onValue?.(choice.text);
+    }
     return choice;
   };
 
@@ -401,7 +420,7 @@ export function createFillContacts(
     const first = get(keys[0]!);
     probe = first.then(() => undefined, () => undefined);
     const firstGot = await first.catch(() => undefined);
-    if (firstGot?.status === "not_run" || down) return;
+    if (firstGot?.status === "not_run" || storeDown) return;
     await Promise.all(keys.slice(1).map(k => get(k).catch(() => undefined)));
   };
 
