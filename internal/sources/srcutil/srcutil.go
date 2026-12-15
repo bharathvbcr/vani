@@ -558,30 +558,33 @@ func fetchX(ctx context.Context, d egress.Doer, method, rawURL string, body []by
 	if th == nil || host == "" {
 		return fetchLoop(ctx, d, method, rawURL, body, header, accept, limit, "", ok, rateLimited)
 	}
-	probeWhy, err := th.admit(ctx, host, method, rawURL)
+	ticket, err := th.admit(ctx, host, method, rawURL)
 	if err != nil {
 		return Exchange{}, err
 	}
-	out, err := fetchLoop(ctx, d, method, rawURL, body, header, accept, limit, probeWhy, ok, rateLimited)
+	out, err := fetchLoop(ctx, d, method, rawURL, body, header, accept, limit, ticket.probeWhy, ok, rateLimited)
 	var rl *RateLimitedError
 	if err != nil && answeredHTTP(err) {
 		th.heard(host)
 	}
 	switch {
 	case err == nil:
-		if path == "/robots.txt" || keepHostProbe(ctx) {
+		if path == "/robots.txt" || keepHostProbe(ctx) || out.Status >= 400 {
 			// A CDN-cached /robots.txt 200 or an MCP handshake reply does not
 			// prove a rate-limited API host has reopened; leave any probe state
-			// for the board's own request while still clearing silent.
+			// for the board's own request while still clearing silent. Nor does
+			// a 4xx or 5xx the caller's ok accepted (site discovery reads a 404
+			// or a 503 itself): it says what the same status says when ok
+			// refuses it, which is heard, not answered.
 			th.heard(host)
-			th.inconclusive(host, probeWhy != "")
+			th.inconclusive(host, ticket.probeWhy != "")
 		} else {
 			th.answered(host)
 		}
 	case errors.As(err, &rl) && !rl.noRequest:
-		th.limitedBy(host, probeWhy != "", rl)
+		th.limitedBy(host, ticket, rl)
 	default:
-		th.inconclusive(host, probeWhy != "")
+		th.inconclusive(host, ticket.probeWhy != "")
 	}
 	return out, err
 }

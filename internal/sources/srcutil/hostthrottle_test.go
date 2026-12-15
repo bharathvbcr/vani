@@ -916,6 +916,13 @@ func TestHostThrottleFamilyStormBlocksSharedEntryAndPreservesHostTable(t *testin
 	}
 }
 
+func testTicket(probe bool) admitTicket {
+	if probe {
+		return admitTicket{probeWhy: "probe"}
+	}
+	return admitTicket{}
+}
+
 // Only an ATS whose edge was seen rate limiting across tenants is a family
 // (Workday: family.go). Other multi-tenant ATS hosts keep their own throttle
 // entry, so one tenant's block does not refuse another tenant's board, and
@@ -933,7 +940,7 @@ func TestTenantsOutsideARecordedFamilyKeepTheirOwnThrottle(t *testing.T) {
 		}
 		th := NewHostThrottle(nil, (&fakeClock{t: t0}).now)
 		run := WithHostThrottle(context.Background(), th)
-		th.limitedBy(pair[0], true, &RateLimitedError{ra: 2 * time.Hour, hasRA: true})
+		th.limitedBy(pair[0], testTicket(true), &RateLimitedError{ra: 2 * time.Hour, hasRA: true})
 		if err := HostBlocked(run, pair[0], "GET", "https://"+pair[0]+"/x"); !errors.Is(err, ErrRateLimited) {
 			t.Fatalf("%s: not blocked after a probe 429 with a long Retry-After: %v", pair[0], err)
 		}
@@ -944,7 +951,7 @@ func TestTenantsOutsideARecordedFamilyKeepTheirOwnThrottle(t *testing.T) {
 	// Workday tenants do share one entry.
 	th := NewHostThrottle(nil, (&fakeClock{t: t0}).now)
 	run := WithHostThrottle(context.Background(), th)
-	th.limitedBy("a.wd5.myworkdayjobs.com", true, &RateLimitedError{ra: 2 * time.Hour, hasRA: true})
+	th.limitedBy("a.wd5.myworkdayjobs.com", testTicket(true), &RateLimitedError{ra: 2 * time.Hour, hasRA: true})
 	if err := HostBlocked(run, "b.wd1.myworkdayjobs.com", "GET", "https://b.wd1.myworkdayjobs.com/x"); !errors.Is(err, ErrRateLimited) {
 		t.Errorf("Workday tenant not refused after another tenant's block: %v", err)
 	}
@@ -958,7 +965,7 @@ func TestWatchHostWakesOnFamilyBlock(t *testing.T) {
 	defer cancel()
 	ch := WatchHost(ctx, "b.wd1.myworkdayjobs.com")
 	other := WatchHost(ctx, "c.greenhouse.test")
-	th.limitedBy("a.wd5.myworkdayjobs.com", true, &RateLimitedError{ra: 2 * time.Hour, hasRA: true})
+	th.limitedBy("a.wd5.myworkdayjobs.com", testTicket(true), &RateLimitedError{ra: 2 * time.Hour, hasRA: true})
 	select {
 	case <-ch:
 	case <-time.After(2 * time.Second):
@@ -974,5 +981,133 @@ func TestWatchHostWakesOnFamilyBlock(t *testing.T) {
 	case <-WatchHost(ctx, "d.wd3.myworkdayjobs.com"):
 	default:
 		t.Fatal("WatchHost on a tenant of a blocked family did not return a closed channel")
+	}
+}
+
+// A stale non-probe 429 carrying an older epoch ticket after answered reopened
+// the host must not move the host back to hostProbe or hostBlocked, nor record
+// a cooldown. A same-epoch 429 after a 200 on an already-open host is still
+// honored.
+func TestStaleEpochNonProbe429IgnoredAfterReopen(t *testing.T) {
+	clk := &fakeClock{t: t0}
+	th := NewHostThrottle(nil, clk.now)
+	ctx := WithHostThrottle(t.Context(), th)
+
+	staleTicket, err := th.admit(ctx, "reopen.test", "GET", hostURL("reopen.test"))
+	if err != nil || staleTicket.probeWhy != "" || staleTicket.epoch != 0 {
+		t.Fatalf("admit epoch 0 = (%+v, %v)", staleTicket, err)
+	}
+
+	// Another epoch-0 request gets 429 -> hostProbe, then a probe answers 200 -> hostOpen (epoch 1).
+	th.limitedBy("reopen.test", staleTicket, &RateLimitedError{ra: 30 * time.Second, hasRA: true})
+	th.answered("reopen.test")
+
+	e := th.hosts["reopen.test"]
+	if e.phase != hostOpen || e.epoch != 1 {
+		t.Fatalf("after reopen: phase=%v epoch=%d, want hostOpen epoch 1", e.phase, e.epoch)
+	}
+
+	// Late non-probe 429 from epoch 0 (even with a long Retry-After) is ignored.
+	watch := WatchHost(ctx, "reopen.test")
+	th.limitedBy("reopen.test", staleTicket, &RateLimitedError{ra: 5 * time.Hour, hasRA: true})
+	if e.phase != hostOpen || e.epoch != 1 {
+		t.Fatalf("after stale 429: phase=%v epoch=%d, want hostOpen epoch 1", e.phase, e.epoch)
+	}
+	if cds := th.Cooldowns(); len(cds) != 0 {
+		t.Fatalf("stale 429 recorded cooldowns: %+v", cds)
+	}
+	select {
+	case <-watch:
+		t.Fatal("stale 429 closed WatchHost")
+	default:
+	}
+
+	// Two concurrent requests in epoch 1: first answers 200 (host already open,
+	// so epoch stays 1), second gets 429 -> must still transition to hostProbe.
+	t1, err := th.admit(ctx, "reopen.test", "GET", hostURL("reopen.test"))
+	if err != nil || t1.epoch != 1 {
+		t.Fatalf("admit epoch 1 = (%+v, %v)", t1, err)
+	}
+	t2, err := th.admit(ctx, "reopen.test", "GET", hostURL("reopen.test"))
+	if err != nil || t2.epoch != 1 {
+		t.Fatalf("second admit epoch 1 = (%+v, %v)", t2, err)
+	}
+	th.answered("reopen.test")
+	if e.epoch != 1 {
+		t.Fatalf("answered on already-open host changed epoch to %d, want 1", e.epoch)
+	}
+	th.limitedBy("reopen.test", t2, &RateLimitedError{ra: 30 * time.Second, hasRA: true})
+	if e.phase != hostProbe {
+		t.Fatalf("same-epoch 429 after already-open 200: phase=%v, want hostProbe", e.phase)
+	}
+}
+
+// End-to-end through fetchX: a slow in-flight 429 admitted before a probe
+// reopened the host does not re-throttle the reopened host.
+func TestConcurrentStaleNonProbe429DoesNotReThrottleReopenedHost(t *testing.T) {
+	clk := &fakeClock{t: t0}
+	clockedWait(t, clk)
+	noJitter(t)
+
+	th := NewHostThrottle(nil, clk.now)
+	run := WithHostThrottle(WithRunRetryBudget(context.Background(), RunRetryBudget), th)
+
+	staleInFlight := make(chan struct{})
+	releaseStale := make(chan struct{})
+	var mu sync.Mutex
+	calls := 0
+	f := srctest.NewFunc(func(req srctest.Request) (srctest.Reply, bool) {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		switch req.URL {
+		case "https://reopen.test/stale":
+			if n == 1 {
+				close(staleInFlight)
+			}
+			<-releaseStale
+			// Retry-After > maxRetryWait so fetchLoop gives up on the first 429.
+			return retryAfterReply("7200"), true
+		case "https://reopen.test/first429":
+			return retryAfterReply("40"), true
+		default:
+			return ok200, true
+		}
+	})
+
+	// Worker 1 enters fetchLoop while host is open (epoch 0) and stalls.
+	staleDone := make(chan error, 1)
+	go func() {
+		_, err := GetBody(boardCtx(run), f, "https://reopen.test/stale")
+		staleDone <- err
+	}()
+	<-staleInFlight
+
+	// Worker 2 gets a 429 (Retry-After: 40s) -> host enters hostProbe (epoch 0).
+	if _, err := GetBody(boardCtx(run), f, "https://reopen.test/first429"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("first429 err = %v, want ErrRateLimited", err)
+	}
+
+	// Worker 3 waits out cooldown, probes, and gets 200 -> host reopens (epoch 1).
+	if _, err := GetBody(boardCtx(run), f, "https://reopen.test/probe"); err != nil {
+		t.Fatalf("probe err = %v, want nil", err)
+	}
+
+	// Release Worker 1 so its stale epoch-0 429 (with 2h Retry-After) completes.
+	close(releaseStale)
+	if err := <-staleDone; !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("stale worker err = %v, want ErrRateLimited", err)
+	}
+
+	// Host must remain hostOpen with no cooldowns, and subsequent requests succeed.
+	if e := th.hosts["reopen.test"]; e.phase != hostOpen {
+		t.Fatalf("phase after stale 429 = %v, want hostOpen", e.phase)
+	}
+	if cds := th.Cooldowns(); len(cds) != 0 {
+		t.Fatalf("cooldowns after stale 429 = %+v, want empty", cds)
+	}
+	if _, err := GetBody(boardCtx(run), f, "https://reopen.test/after"); err != nil {
+		t.Fatalf("request after stale 429 = %v, want nil", err)
 	}
 }

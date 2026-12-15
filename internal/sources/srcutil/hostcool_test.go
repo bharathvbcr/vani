@@ -743,3 +743,99 @@ func TestInRunCooldownLeaderWithoutBudgetHandsOffToFollower(t *testing.T) {
 		t.Errorf("funded follower budget left %v; want %v", left, BoardRetryBudget-35*time.Second)
 	}
 }
+
+// When a caller is sleeping inside coolWait (and a second caller is waiting on
+// e.coolingWait), a concurrent 429 that transitions the host to hostBlocked
+// cancels the sleep immediately so both callers return a rate-limit refusal
+// within milliseconds rather than waiting out the cooldown timer.
+func TestCoolWaitInterruptedImmediatelyOnHostBlocked(t *testing.T) {
+	clk := &fakeClock{t: t0}
+	noJitter(t)
+	f := newFakeHosts(func(string, int) srctest.Reply { return ok200 })
+	run, th := coolRun(clk)
+
+	// Worker A puts the host into a 30s in-run cooldown.
+	th.limitedBy("gh.test", admitTicket{}, &RateLimitedError{ra: 30 * time.Second, hasRA: true})
+
+	oldSleep := sleep
+	t.Cleanup(func() { sleep = oldSleep })
+	leaderInSleep := make(chan struct{})
+	sleep = func(ctx context.Context, d time.Duration) error {
+		close(leaderInSleep)
+		return Sleep(ctx, d)
+	}
+
+	watch := WatchHost(run, "gh.test")
+	leaderDone := make(chan error, 1)
+	followerDone := make(chan error, 1)
+	go func() { leaderDone <- getFrom(boardCtx(run), f, "gh.test") }()
+	<-leaderInSleep
+	go func() { followerDone <- getFrom(boardCtx(run), f, "gh.test") }()
+	time.Sleep(15 * time.Millisecond)
+
+	// Worker B finishes with a 2h Retry-After in the same epoch.
+	start := time.Now()
+	th.limitedBy("gh.test", admitTicket{}, &RateLimitedError{ra: 2 * time.Hour, hasRA: true})
+
+	select {
+	case <-watch:
+	case <-time.After(time.Second):
+		t.Fatal("WatchHost did not close on hostBlocked")
+	}
+
+	for name, ch := range map[string]chan error{"leader": leaderDone, "follower": followerDone} {
+		select {
+		case err := <-ch:
+			if elapsed := time.Since(start); elapsed > time.Second {
+				t.Errorf("%s took %v after hostBlocked; want immediate wakeup", name, elapsed)
+			}
+			rl := wantWhy(t, err, "asked to retry after 2h0m0s, over the 2m0s a run waits")
+			if !rl.noRequest {
+				t.Errorf("%s refusal had noRequest=false", name)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("%s did not return after hostBlocked", name)
+		}
+	}
+
+	if got := f.count("gh.test"); got != 0 {
+		t.Errorf("sent %d requests after block, want 0", got)
+	}
+}
+
+// AdmitHost sleeping in coolWait is also interrupted immediately when a
+// concurrent 429 blocks the host.
+func TestAdmitHostCoolWaitInterruptedImmediatelyOnHostBlocked(t *testing.T) {
+	clk := &fakeClock{t: t0}
+	noJitter(t)
+	run, th := coolRun(clk)
+	th.limitedBy("gh.test", admitTicket{}, &RateLimitedError{ra: 30 * time.Second, hasRA: true})
+
+	oldSleep := sleep
+	t.Cleanup(func() { sleep = oldSleep })
+	inSleep := make(chan struct{})
+	sleep = func(ctx context.Context, d time.Duration) error {
+		close(inSleep)
+		return Sleep(ctx, d)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- AdmitHost(boardCtx(run), "gh.test", "GET", hostURL("gh.test")) }()
+	<-inSleep
+
+	start := time.Now()
+	th.limitedBy("gh.test", admitTicket{}, &RateLimitedError{ra: 2 * time.Hour, hasRA: true})
+
+	select {
+	case err := <-done:
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Errorf("AdmitHost took %v after hostBlocked; want immediate wakeup", elapsed)
+		}
+		rl := wantWhy(t, err, "asked to retry after 2h0m0s, over the 2m0s a run waits")
+		if !rl.noRequest {
+			t.Errorf("AdmitHost refusal had noRequest=false")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("AdmitHost did not wake when host transitioned to hostBlocked")
+	}
+}

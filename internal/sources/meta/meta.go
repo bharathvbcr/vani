@@ -540,17 +540,7 @@ func bullets(s string) []string {
 // places is the job's locations as one line, each "locality, region,
 // country" without its empty parts, joined by "; ", at most maxPlaces.
 func places(in []jsonld.Place) string {
-	var parts []string
-	for _, p := range in {
-		if len(parts) == maxPlaces {
-			break
-		}
-		a := p.Address
-		if part := srcutil.JoinDistinct(", ", line(a.Locality), line(a.Region), line(a.Country)); part != "" {
-			parts = append(parts, part)
-		}
-	}
-	return srcutil.JoinDistinct("; ", parts...)
+	return jsonld.Locations(in, maxPlaces)
 }
 
 // line is untrusted site text as one display line.

@@ -63,6 +63,24 @@ func TestFindJobPostingSchemaOrgEdgeCases(t *testing.T) {
 			wantDesc:  "Ship pipelines.",
 			wantDate:  time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC),
 		},
+		{
+			name: "plain-string jobLocation and named Place with empty address object",
+			block: `{
+				"@type": "JobPosting",
+				"title": "Site Reliability Engineer",
+				"description": "<p>Keep services up.</p>",
+				"datePosted": "2026-10-17T08:00:00",
+				"jobLocation": [
+					"Seattle, WA",
+					{"@type": "Place", "name": "Dublin Hub", "address": {"@type": "PostalAddress"}}
+				],
+				"url": "` + pageURL + `"
+			}`,
+			wantTitle: "Site Reliability Engineer",
+			wantLoc:   "Seattle, WA; Dublin Hub",
+			wantDesc:  "Keep services up.",
+			wantDate:  time.Date(2026, 10, 17, 8, 0, 0, 0, time.UTC),
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -75,4 +93,19 @@ func TestFindJobPostingSchemaOrgEdgeCases(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("location output capped at 400 bytes", func(t *testing.T) {
+		var locs []string
+		for i := 0; i < 10; i++ {
+			locs = append(locs, `"`+strings.Repeat("x", 60)+string(rune('0'+i))+`"`)
+		}
+		block := `{"@type":"JobPosting","title":"Capped","jobLocation":[` + strings.Join(locs, ",") + `],"url":"` + pageURL + `"}`
+		jp, ok := findJobPosting(pageURL, []string{block}, fixedNow)
+		if !ok {
+			t.Fatalf("expected JobPosting to be found")
+		}
+		if len(jp.location) > 400 || jp.location == "" {
+			t.Fatalf("len(location) = %d, want 1..400", len(jp.location))
+		}
+	})
 }

@@ -35,6 +35,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -149,9 +150,6 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		out = append(out, p)
 		from = append(from, i)
 	}
-	if err := rows.Done(); err != nil {
-		return nil, fmt.Errorf("personio %q: %w", b.Token, err)
-	}
 	lent, err := s.lendDefaultLocaleBodies(ctx, h, doc.Positions, from)
 	if err != nil {
 		return nil, fmt.Errorf("personio %q: %w", b.Token, err)
@@ -159,6 +157,9 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	for _, j := range lent {
 		pos := doc.Positions[from[j]]
 		out[j].Description = pos.description(officeSite(append([]string{pos.Office}, pos.AdditionalOffices...)))
+	}
+	if err := rows.Done(); err != nil {
+		return nil, fmt.Errorf("personio %q: %w", b.Token, err)
 	}
 	return out, nil
 }
@@ -254,7 +255,7 @@ func (s *source) lendDefaultLocaleBodies(ctx context.Context, h string, position
 // markup is dropped.
 func (pos position) hasBody() bool {
 	for _, d := range pos.Descriptions {
-		if strings.TrimSpace(htmltext.Text(d.Value, 1)) != "" {
+		if strings.TrimSpace(htmltext.Text(d.Value, utf8.UTFMax)) != "" {
 			return true
 		}
 	}
