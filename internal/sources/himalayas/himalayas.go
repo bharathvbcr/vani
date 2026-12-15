@@ -199,7 +199,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	for _, term := range terms {
 		jobs, missed, err := s.search(ctx, doer, pace, term, b.Filters, limit)
 		if err != nil {
-			return nil, sec.Scrub(fmt.Errorf("himalayas %q: search %q: %w", b.Token, term, explainErr(err, authed)))
+			return nil, sec.Scrub(fmt.Errorf("himalayas %q: search %q: %w", b.Token, term, ExplainErr(err, authed)))
 		}
 		short += missed
 		rows.Add(len(jobs))
@@ -237,13 +237,22 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	return out, nil
 }
 
-// requestDoer returns the egress.Doer for this List: wrapped in srcutil.KeyDoer
-// with Authorization: Bearer <key> when a key is configured, else s.d directly.
+// requestDoer returns the egress.Doer for this List (AuthDoer over s.d).
 func (s *source) requestDoer(ctx context.Context) (egress.Doer, srcutil.Secrets, bool, error) {
-	if s.opt.Credentials == nil {
-		return s.d, srcutil.Secrets{}, false, nil
+	return AuthDoer(ctx, s.d, s.opt.Credentials)
+}
+
+// AuthDoer is the one Himalayas key path, shared by this adapter and the
+// discover provider: inner wrapped in srcutil.KeyDoer with Authorization:
+// Bearer <key> when creds returns a key, scoped to Host and the API path, else
+// inner itself (keyless; creds nil or returning ""). authed says which. A
+// malformed key is ErrBadCredentials and is never echoed; errors read through
+// the returned Doer are scrubbed of it by sec.
+func AuthDoer(ctx context.Context, inner egress.Doer, creds func(context.Context) (string, error)) (d egress.Doer, sec srcutil.Secrets, authed bool, err error) {
+	if creds == nil {
+		return inner, srcutil.Secrets{}, false, nil
 	}
-	raw, err := s.opt.Credentials(ctx)
+	raw, err := creds(ctx)
 	if err != nil {
 		return nil, srcutil.Secrets{}, false, fmt.Errorf("reading the API key: %w", err)
 	}
@@ -252,11 +261,11 @@ func (s *source) requestDoer(ctx context.Context) (egress.Doer, srcutil.Secrets,
 		return nil, srcutil.Secrets{}, false, fmt.Errorf("%w: %v", ErrBadCredentials, err)
 	}
 	if key == "" {
-		return s.d, srcutil.Secrets{}, false, nil
+		return inner, srcutil.Secrets{}, false, nil
 	}
-	sec := srcutil.NewSecrets(key)
+	sec = srcutil.NewSecrets(key)
 	kd := srcutil.NewKeyDoer(srcutil.KeyDoerConfig{
-		Inner:      s.d,
+		Inner:      inner,
 		Name:       "himalayas",
 		Host:       Host,
 		PathPrefix: apiPrefix,
@@ -272,9 +281,9 @@ func (s *source) requestDoer(ctx context.Context) (egress.Doer, srcutil.Secrets,
 	return kd, sec, true, nil
 }
 
-// explainErr enriches auth failures and keyless HTTP 429s with actionable
+// ExplainErr enriches auth failures and keyless HTTP 429s with actionable
 // guidance while preserving error chains (including *srcutil.RateLimitedError).
-func explainErr(err error, authed bool) error {
+func ExplainErr(err error, authed bool) error {
 	if err == nil {
 		return nil
 	}

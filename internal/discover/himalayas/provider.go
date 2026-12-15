@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -24,6 +23,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	shimalayas "github.com/bharathvbcr/Vani/internal/sources/himalayas"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
@@ -36,7 +36,6 @@ const (
 	Attribution = "Himalayas (https://himalayas.app)"
 	// SearchURL is the documented public search endpoint.
 	SearchURL = "https://" + Host + "/jobs/api/search"
-	apiPrefix = "/jobs/api"
 
 	// Bounds. All are ceilings.
 	PageSize     = 20
@@ -51,12 +50,11 @@ const (
 	retryBudget  = 15 * time.Second
 )
 
+// ErrBadCredentials and ErrAuth are the source adapter's: one key path
+// (shimalayas.AuthDoer) serves both readers of Himalayas.
 var (
-	// ErrBadCredentials is a malformed Himalayas API key (whitespace, control
-	// characters, invalid UTF-8, or over 128 bytes). The value is never echoed.
-	ErrBadCredentials = errors.New("himalayas discover: the API key is malformed")
-	// ErrAuth is Himalayas refusing the configured bearer token (HTTP 401/403).
-	ErrAuth = errors.New("himalayas discover: API key rejected")
+	ErrBadCredentials = shimalayas.ErrBadCredentials
+	ErrAuth           = shimalayas.ErrAuth
 )
 
 // Provider queries Himalayas' public search API through Doer.
@@ -153,7 +151,7 @@ func (p Provider) Search(ctx context.Context, q discover.Query) (discover.Provid
 		}
 		raw, total, err := fetchPage(ctx, doer, search, page)
 		if err != nil {
-			err = sec.Scrub(explainErr(err, authed))
+			err = sec.Scrub(shimalayas.ExplainErr(err, authed))
 			if page == 1 || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return discover.ProviderResult{}, err
 			}
@@ -268,55 +266,13 @@ func (p Provider) Search(ctx context.Context, q discover.Query) (discover.Provid
 	}, nil
 }
 
-// requestDoer returns the egress.Doer for this Search: wrapped in srcutil.KeyDoer
-// with Authorization: Bearer <key> when a key is configured, else p.Doer directly.
+// requestDoer is shimalayas.AuthDoer over p.Doer and p.Credentials.
 func (p Provider) requestDoer(ctx context.Context) (egress.Doer, srcutil.Secrets, bool, error) {
-	if p.Credentials == nil {
-		return p.Doer, srcutil.Secrets{}, false, nil
-	}
-	raw, err := p.Credentials(ctx)
+	d, sec, authed, err := shimalayas.AuthDoer(ctx, p.Doer, p.Credentials)
 	if err != nil {
-		return nil, srcutil.Secrets{}, false, fmt.Errorf("himalayas discover: reading the API key: %w", err)
+		return nil, srcutil.Secrets{}, false, fmt.Errorf("himalayas discover: %w", err)
 	}
-	key, err := srcutil.CheckCredential("API key", raw)
-	if err != nil {
-		return nil, srcutil.Secrets{}, false, fmt.Errorf("%w: %v", ErrBadCredentials, err)
-	}
-	if key == "" {
-		return p.Doer, srcutil.Secrets{}, false, nil
-	}
-	sec := srcutil.NewSecrets(key)
-	kd := srcutil.NewKeyDoer(srcutil.KeyDoerConfig{
-		Inner:      p.Doer,
-		Name:       ProviderName,
-		Host:       Host,
-		PathPrefix: apiPrefix,
-		Secrets:    sec,
-		Apply: func(r *http.Request) error {
-			if r.Header.Get("Authorization") != "" {
-				return errors.New("himalayas discover: request already carries an Authorization header")
-			}
-			r.Header.Set("Authorization", "Bearer "+key)
-			return nil
-		},
-	})
-	return kd, sec, true, nil
-}
-
-// explainErr enriches auth failures and keyless HTTP 429s with actionable
-// guidance while preserving error chains (including *srcutil.RateLimitedError).
-func explainErr(err error, authed bool) error {
-	if err == nil {
-		return nil
-	}
-	var se *egress.StatusError
-	if authed && errors.As(err, &se) && (se.Code == http.StatusUnauthorized || se.Code == http.StatusForbidden) {
-		return fmt.Errorf("%w (HTTP %d): check VANI_HIMALAYAS_API_KEY or login Keychain item \"himalayas-api-key\"", ErrAuth, se.Code)
-	}
-	if !authed && errors.Is(err, srcutil.ErrRateLimited) {
-		return fmt.Errorf("keyless quota exhausted (HTTP 429); configure VANI_HIMALAYAS_API_KEY or login Keychain item \"himalayas-api-key\" for 60 req/min (10,000/day): %w", err)
-	}
-	return err
+	return d, sec, authed, nil
 }
 
 func fetchPage(ctx context.Context, doer egress.Doer, search string, page int) ([]json.RawMessage, int, error) {
