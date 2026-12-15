@@ -183,13 +183,15 @@ function toast(msg: string): void {
   }, 2400);
 }
 
-function flashCopied(btn: HTMLButtonElement | null, text = "✓ Copied"): void {
+function flashCopied(btn: HTMLButtonElement | null, text = "✓ Copied", announcement?: string): void {
   if (!btn) return;
   if (!btn.dataset.origHtml) {
     btn.dataset.origHtml = btn.innerHTML;
   }
   btn.textContent = text;
   btn.classList.add("btn-copied");
+  const spoken = (announcement ?? text.replace(/^[✓✔]\s*/, "")).trim();
+  if (spoken) toast(spoken);
   setTimeout(() => {
     if (btn.dataset.origHtml) {
       btn.innerHTML = btn.dataset.origHtml;
@@ -414,6 +416,7 @@ function updateAnswerRow(parts: AnswerRowElements, a: Answer): void {
   parts.countCell.textContent = `${a.fills}`;
   parts.countCell.title = `${a.uses} times used on page, ${a.fills} times submitted`;
 
+  parts.copyBtn.setAttribute("aria-label", `Copy answer for ${a.key}`);
   parts.copyBtn.onclick = async () => {
     try {
       await navigator.clipboard.writeText(a.value.join(", "));
@@ -425,9 +428,11 @@ function updateAnswerRow(parts: AnswerRowElements, a: Answer): void {
   };
 
   parts.editBtn.dataset.editKey = a.key;
+  parts.editBtn.setAttribute("aria-label", `Edit answer for ${a.key}`);
   parts.editBtn.onclick = () => openEditModal(a);
 
   parts.delBtn.title = `Forget "${a.key}"`;
+  parts.delBtn.setAttribute("aria-label", `Delete answer for ${a.key}`);
   parts.delBtn.disabled = deletingKeys.has(a.key);
   parts.delBtn.onclick = async () => {
     if (!bankReady || parts.delBtn.disabled || deletingKeys.has(a.key)) return;
@@ -1836,6 +1841,7 @@ function renderMissedChecklist(audit?: FormAuditReport): void {
     jump.className = "sm";
     jump.textContent = "Jump";
     jump.title = `Scroll to "${m.label}" and highlight on page`;
+    jump.setAttribute("aria-label", `Jump to ${m.label || m.description}`);
     jump.onclick = async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (tab?.id !== undefined) {
@@ -1975,6 +1981,7 @@ function jobCard(j: ScrapedJob): HTMLElement {
     parts.push(row);
   }
 
+  const jobContext = j.company?.trim() ? `${j.title} at ${j.company.trim()}` : j.title;
   const act = document.createElement("div");
   act.className = "job-card-actions";
   const copyBtn = document.createElement("button");
@@ -1982,11 +1989,12 @@ function jobCard(j: ScrapedJob): HTMLElement {
   copyBtn.className = "sm";
   copyBtn.textContent = "Copy";
   copyBtn.title = copyActionTitle(isHttpUrl(j.url), j.snippet.trim() !== "");
+  copyBtn.setAttribute("aria-label", `Copy details for ${jobContext}`);
   copyBtn.onclick = async () => {
     const text = formatJobDetails({ title: j.title, company: j.company, description: j.snippet }, isHttpUrl(j.url) ? j.url : "");
     try {
       await navigator.clipboard.writeText(text);
-      flashCopied(copyBtn, "Copied");
+      flashCopied(copyBtn, "Copied", `Copied details for ${jobContext}`);
     } catch {
       toast("Could not copy job details.");
     }
@@ -1996,6 +2004,7 @@ function jobCard(j: ScrapedJob): HTMLElement {
   trackBtn.className = "sm";
   trackBtn.textContent = "Track";
   trackBtn.title = "Send this job to Vani";
+  trackBtn.setAttribute("aria-label", `Track ${jobContext}`);
   trackBtn.onclick = async () => {
     trackBtn.disabled = true;
     try {
@@ -2023,7 +2032,7 @@ function jobCard(j: ScrapedJob): HTMLElement {
       trackBtn.disabled = false;
     }
   };
-  const openBtn = openButton(document, j.url, (u, t, f) => window.open(u, t, f));
+  const openBtn = openButton(document, j.url, (u, t, f) => window.open(u, t, f), jobContext);
   act.append(copyBtn, trackBtn, ...(openBtn ? [openBtn] : []));
   parts.push(act);
   card.append(...parts);

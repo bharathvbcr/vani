@@ -252,6 +252,12 @@ const OVERLAP_SLOP_PX = 1;
 /** An element covering more of the viewport than this is a page backdrop or container, not a control, whatever its label. */
 const MAX_CONTROL_SHARE = 0.4;
 const CORNERS: readonly Corner[] = ["br", "bl", "tr", "tl"];
+const CORNER_LABEL: Record<Corner, string> = {
+  br: "bottom right",
+  bl: "bottom left",
+  tr: "top right",
+  tl: "top left",
+};
 const BAR_MAX_SHARE = 0.4;
 
 function validBox(b: Box | undefined | null): b is Box {
@@ -410,6 +416,10 @@ export interface MountOptions {
   getPos?: () => Pos | null;
   /** Called once when a drag ends. */
   setPos?: (p: Pos) => void;
+  /** Called on trusted Escape inside .stack before minimizing the panel; return true when a layer was dismissed. */
+  onEscape?: (ev: KeyboardEvent) => boolean;
+  /** Whether a keyboard event is a person's. Defaults to `ev.isTrusted === true`. */
+  isTrusted?: (ev: Event) => boolean;
 }
 export interface Ui {
   host: HTMLElement;
@@ -646,6 +656,21 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   liveRegion.setAttribute("aria-atomic", "true");
   stack.append(notices, dock);
   root.append(css, rules, stack, overlay, liveRegion);
+
+  // Trusted Escape anywhere inside the shared shadow stack dismisses active Vani layers top-down and stops at the shadow boundary.
+  const trustedEscape = opts.isTrusted ?? ((ev: Event) => ev.isTrusted === true);
+  stack.addEventListener("keydown", (ev: Event) => {
+    const ke = ev as KeyboardEvent;
+    if (!trustedEscape(ev) || ke.key !== "Escape") return;
+    if (opts.onEscape?.(ke)) {
+      ev.stopPropagation();
+      return;
+    }
+    const p = panelEl();
+    if (p && panelEscape.get(p)?.()) {
+      ev.stopPropagation();
+    }
+  });
 
   /** The insets the stack is at now: the remembered or dragged spot, or the corner the kit chose. */
   let pos: Pos = { right: 16, bottom: 16 };
@@ -978,6 +1003,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     });
     dragged = true;
     opts.setPos?.({ ...pos });
+    ui.announce("Panel moved to " + CORNER_LABEL[target]);
     if (view && live) schedule();
   };
 
@@ -1191,6 +1217,8 @@ export function boardCard(doc: Document, o: BoardOptions): BoardHandle {
   };
 }
 
+const panelEscape = new WeakMap<HTMLElement, () => boolean>();
+
 export function panel(doc: Document, o: PanelOptions): PanelHandle {
   const el = make(doc, "div", "card panel");
   el.setAttribute("role", "region");
@@ -1274,14 +1302,14 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
     setMinimized(!minimized);
     o.onMinimize?.(minimized);
   });
-  // Escape inside the panel puts it away, as a person's keypress only (a page script's dispatched event is not one).
-  el.addEventListener("keydown", (ev: Event) => {
-    if (!trusted(ev) || (ev as KeyboardEvent).key !== "Escape" || minimized) return;
-    ev.stopPropagation(); // handled here: a page's own Escape handler (closing its dialog) does not also get it
+  // Registered for the shared .stack Escape handler in mountUi(): collapses an expanded panel and focuses the expand button.
+  panelEscape.set(el, () => {
+    if (minimized) return false;
     person();
     setMinimized(true);
     o.onMinimize?.(true);
-    min.focus({ preventScroll: true }); // the body is hidden now: focus goes to the expand button, not to the page's body
+    min.focus({ preventScroll: true });
+    return true;
   });
 
   const handle: PanelHandle = {
@@ -1345,6 +1373,7 @@ export function noticeCard(doc: Document, text: string, buttons: readonly Notice
 export interface NoticeStack {
   put(key: string, card: HTMLElement | null): void;
   has(key: string): boolean;
+  topKey(): string | null;
 }
 
 function activeInRoot(node: Node): Element | null {
@@ -1390,7 +1419,12 @@ export function createNoticeStack(layer: () => HTMLElement): NoticeStack {
         }
       }
     },
-    has: key => slots.has(key)
+    has: key => slots.has(key),
+    topKey: () => {
+      let last: string | null = null;
+      for (const k of slots.keys()) last = k;
+      return last;
+    }
   };
 }
 

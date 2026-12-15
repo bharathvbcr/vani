@@ -14,6 +14,7 @@ export interface CrawlerUiHost {
   putNotice: (key: string, card: HTMLElement | null) => void;
   noticeCard: (text: string, buttons?: readonly NoticeButton[]) => HTMLElement;
   ensurePanelExpanded: () => void;
+  restoreFocus: () => void;
   getScrapeBox: () => HTMLElement | null;
   setBoardRunning: (active: boolean) => void;
   setBoardText: (text: string) => void;

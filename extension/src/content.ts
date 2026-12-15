@@ -807,10 +807,72 @@ let listBadge: HTMLElement | null = null;
 /** What the status line says, for the scan that must not replace a message the owner has not read yet. */
 let statusMain = "";
 let portalBadge: { text: string; tone: BadgeTone } | null = null;
+/** Last focused host-page control before focus moved into Vani's shadow root, restored when dismissPanel() runs. */
+let lastHostFocus: HTMLElement | null = null;
+/** Close callback for the currently open draft editor, invoked by the shared .stack Escape handler. */
+let activeDraftClose: (() => void) | null = null;
+
+function isValidHostFocusTarget(el: Element | null | undefined): el is HTMLElement {
+  if (!el || !(el instanceof HTMLElement)) return false;
+  if (el === document.body || el === document.documentElement) return false;
+  if (ui?.host && (el === ui.host || ui.host.contains(el))) return false;
+  return true;
+}
+
+function trackHostFocus(ev: Event): void {
+  const target = ev.target as Element | null;
+  if (isValidHostFocusTarget(target)) lastHostFocus = target;
+}
+
+function restoreHostFocus(): boolean {
+  const target = lastHostFocus;
+  if (!target || !target.isConnected) return false;
+  if ((target as HTMLButtonElement).disabled) return false;
+  if (typeof target.closest === "function" && target.closest("[hidden]")) return false;
+  if (typeof target.focus === "function") {
+    target.focus({ preventScroll: true });
+    return true;
+  }
+  return false;
+}
+
+function handleStackEscape(): boolean {
+  if (activeDraftClose) {
+    activeDraftClose();
+    return true;
+  }
+  if (reviewOpen) {
+    closeReview();
+    return true;
+  }
+  if (scrapeBox && scrapeBox.childElementCount > 0) {
+    const hadFocus = hasFocusWithin(scrapeBox);
+    scrapeBox.replaceChildren();
+    if (hadFocus) restorePanelFocus(panelH?.board?.scrape, panelH?.fill, panelH?.minimize);
+    return true;
+  }
+  const topNotice = notices.topKey();
+  if (topNotice !== null) {
+    const hadFocus = !!ui && hasFocusWithin(ui.notices);
+    putNotice(topNotice, null);
+    if (hadFocus) {
+      const nextBtn = ui?.notices.querySelector<HTMLElement>("button:not([disabled])");
+      if (nextBtn) {
+        nextBtn.focus({ preventScroll: true });
+      } else if (panelH?.el.isConnected) {
+        restorePanelFocus(panelH.fill, panelH.minimize);
+      } else {
+        restoreHostFocus();
+      }
+    }
+    return true;
+  }
+  return false;
+}
 
 /** The one host. A host the page removed is mounted again. */
 function getUi(): Ui {
-  const u = mountUi(document, { getPos: () => savedPos, setPos: p => { savedPos = p; } });
+  const u = mountUi(document, { getPos: () => savedPos, setPos: p => { savedPos = p; }, onEscape: handleStackEscape });
   ui = u;
   return u;
 }
@@ -871,6 +933,7 @@ function expandPanel(): void {
 function ensurePanel(reopen = false): void {
   if (reopen) panelDismissed = false;
   if (panelDismissed) return;
+  if (!lastHostFocus && isValidHostFocusTarget(document.activeElement)) lastHostFocus = document.activeElement;
   const u = getUi();
   if (panelH?.el.isConnected) return; // one panel in this frame; a same-origin child never gets here (coveredByParent)
   const h = buildPanel(document, {
@@ -1071,6 +1134,7 @@ function crawlerHost(): CrawlerUiHost {
     putNotice,
     noticeCard,
     ensurePanelExpanded: () => { ensurePanel(true); expandPanel(); },
+    restoreFocus: () => { restorePanelFocus(panelH?.board?.scrape, panelH?.fill, panelH?.minimize); },
     getScrapeBox: () => scrapeBox,
     setBoardRunning: active => { panelH?.board?.setRunning(active); },
     setBoardText: text => { panelH?.board?.setText(text); },
@@ -1131,7 +1195,11 @@ let listForced: boolean | null = null;
 let suggesting = false;
 
 function dismissPanel(): void {
+  const hadFocus = (!!panelH && hasFocusWithin(panelH.el))
+    || (!!extraEl && hasFocusWithin(extraEl))
+    || (!!ui?.host && document.activeElement === ui.host);
   draftEpoch++;
+  activeDraftClose = null;
   if (!suggesting) helpBusy = false;
   reviewOpen = false;
   panelH?.el.remove();
@@ -1146,6 +1214,10 @@ function dismissPanel(): void {
   listBadge = null;
   panelDismissed = true; // scans leave it closed until the route changes or Vani is asked for
   destroyIdleUi();
+  if (hadFocus && !restoreHostFocus()) {
+    const noticeBtn = ui?.notices.querySelector<HTMLElement>("button:not([disabled])");
+    noticeBtn?.focus({ preventScroll: true });
+  }
 }
 
 /** The panel's badge slot: the portal while nothing is open, "Draft open" while a draft or Suggest holds the list (a minimised panel still says so). */
@@ -1295,11 +1367,21 @@ async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: D
   let overwrite = offer === "regenerate";
   const close = (): void => {
     if (epoch !== draftEpoch) return;
+    const hadFocus = hasFocusWithin(box);
     closed = true;
+    if (activeDraftClose === close) activeDraftClose = null;
     box.remove();
     helpBusy = false;
+    syncBadge();
+    if (hadFocus) {
+      restorePanelFocus(
+        li.querySelector<HTMLElement>("button:not(:disabled)"),
+        listWrap?.querySelector<HTMLElement>("summary"),
+      );
+    }
     void scheduleScan();
   };
+  activeDraftClose = close;
   const showActions = (mode: "busy" | "text" | "failed"): void => {
     insert.hidden = regen.hidden = copy.hidden = mode !== "text";
     retry.hidden = mode !== "failed";
@@ -1368,7 +1450,11 @@ async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: D
         ? `${r.error} The previous draft is still in the box, and the field is unchanged.`
         : `${r.error} The field is unchanged.`;
       showActions(kept ? "text" : "failed");
-      (kept ? regen : retry).focus();
+      if (ui?.root.activeElement) {
+        (kept ? regen : retry).focus({ preventScroll: true });
+      } else {
+        ui?.announce(meta.textContent ?? "Draft failed.");
+      }
       return;
     }
     ta.hidden = false;
@@ -1377,7 +1463,11 @@ async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: D
       ". Edit it here, then insert. It stays yellow and is saved for review, never as a confident answer." +
       (again ? " Regenerating replaced the text in this box only." : "");
     showActions("text");
-    ta.focus();
+    if (ui?.root.activeElement) {
+      ta.focus({ preventScroll: true });
+    } else {
+      ui?.announce(`Draft ready for "${preview(labelOf(ref))}".`);
+    }
   };
   regen.addEventListener("click", () => { void write(true); });
   retry.addEventListener("click", () => { void write(false); });
@@ -1634,8 +1724,10 @@ async function reviewAll(): Promise<void> {
 }
 
 function closeReview(): void {
+  const hadFocus = (!!listEl && hasFocusWithin(listEl)) || (!!listWrap && hasFocusWithin(listWrap));
   reviewOpen = false;
   listForced = null;
+  if (hadFocus) restorePanelFocus(panelH?.review, panelH?.fill, panelH?.minimize);
   void scheduleScan();
 }
 
@@ -2647,6 +2739,7 @@ function wireDocument(doc: Document): void {
   wireTooltips(doc);
   doc.addEventListener("input", onLiveInput, true);
   doc.addEventListener("change", onLiveInput, true);
+  doc.addEventListener("focusin", trackHostFocus, true);
 }
 
 function wireDocuments(roots: readonly ParentNode[]): void {
@@ -2758,10 +2851,13 @@ function showResumeOverlay(name: string, bytes: Uint8Array): void {
   const note = document.createElement("p");
   note.className = "card-note";
   note.textContent = "If the preview is blank, this page blocked it. View resume in the Vani Apply popup opens it in Preview.";
+  const pdfLabel = `Resume preview: ${name}`;
   const pdf = document.createElement("embed");
   pdf.className = "rv-pdf";
   pdf.setAttribute("type", "application/pdf");
   pdf.setAttribute("src", url);
+  pdf.setAttribute("title", pdfLabel);
+  pdf.setAttribute("aria-label", pdfLabel);
   box.append(bar, note, pdf);
   back.append(box);
   u.overlay.append(back);

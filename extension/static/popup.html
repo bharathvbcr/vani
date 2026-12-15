@@ -1607,7 +1607,7 @@
       </div>
       <div class="resume-file-info">
         <span id="resume-name">none chosen; Fill leaves the resume box empty</span>
-        <p id="resume-status" class="resume-status" hidden></p>
+        <p id="resume-status" class="resume-status" role="status" aria-live="polite" aria-atomic="true" hidden></p>
       </div>
     </div>
 
@@ -1621,7 +1621,7 @@
       </div>
       <div class="resume-file-info">
         <span id="cover-name">none chosen; Fill leaves cover letter fields empty</span>
-        <p id="cover-status" class="resume-status" hidden></p>
+        <p id="cover-status" class="resume-status" role="status" aria-live="polite" aria-atomic="true" hidden></p>
       </div>
     </div>
 
@@ -1792,7 +1792,7 @@
           </div>
         </div>
       </details>
-      <div id="scraper-scope" class="muted scraper-note"></div>
+      <div id="scraper-scope" class="muted scraper-note" role="status" aria-live="polite" aria-atomic="true"></div>
       <div id="scraper-save-result" class="muted scraper-note" role="status"></div>
     </div>
     <div class="scraper-sticky">
@@ -1889,7 +1889,7 @@
     </div>
 
     <div class="row-between" style="margin: 4px 0 8px;">
-      <strong id="count" style="font-size: 12px;">0 saved answers</strong>
+      <strong id="count" style="font-size: 12px;" role="status" aria-live="polite" aria-atomic="true">0 saved answers</strong>
       <label class="sr-only" for="sort-answers">Sort saved answers</label>
       <select id="sort-answers">
         <option value="recent">Recently updated</option>
@@ -1902,10 +1902,10 @@
       <table>
         <thead>
           <tr>
-            <th>Question</th>
-            <th>Answer</th>
-            <th>Fills</th>
-            <th>Actions</th>
+            <th scope="col">Question</th>
+            <th scope="col">Answer</th>
+            <th scope="col">Fills</th>
+            <th scope="col">Actions</th>
           </tr>
         </thead>
         <tbody id="answers"></tbody>
@@ -2026,7 +2026,7 @@
         <button type="button" id="export">Export answers (JSON)</button>
         <button type="button" id="import-btn">Import answers (JSON)</button>
       </div>
-      <div id="export-warning" class="muted" style="margin-top: 6px;" hidden></div>
+      <div id="export-warning" class="muted" style="margin-top: 6px;" role="status" aria-live="polite" aria-atomic="true" hidden></div>
       <div class="row" style="margin-top: 10px; flex-wrap: wrap;">
         <button type="button" id="clear-bank-btn" class="danger">Clear bank</button>
         <button type="button" id="clear-local-btn">Reset local storage</button>

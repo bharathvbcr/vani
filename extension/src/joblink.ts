@@ -32,11 +32,18 @@ export function titleElement(doc: Doc, title: string, url: string): HTMLElement 
 }
 
 /** The "Open role" button, or null when the job has no usable link. `open` is window.open in the popup. */
-export function openButton(doc: Doc, url: string, open: (url: string, target: string, features?: string) => unknown): HTMLButtonElement | null {
+export function openButton(
+  doc: Doc,
+  url: string,
+  open: (url: string, target: string, features?: string) => unknown,
+  label?: string,
+): HTMLButtonElement | null {
   if (!isHttpUrl(url)) return null;
   const b = doc.createElement("button");
   b.className = "sm primary";
   b.textContent = "Open role";
+  const trimmed = label?.trim();
+  if (trimmed) b.setAttribute("aria-label", `Open role: ${trimmed}`);
   b.onclick = () => { open(url, "_blank", "noopener,noreferrer"); };
   return b;
 }

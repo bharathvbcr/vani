@@ -697,11 +697,15 @@ describe("the compact pill and the person's keys", () => {
     expect(/[^\x00-\x7f]/.test(PAGE_CSS)).toBe(false);
   });
 
-  test("Escape inside the panel minimises it, once, and only for a trusted keypress", () => {
+  test("Escape inside the shadow stack minimises the panel, once, and only for a trusted keypress", () => {
     const { doc } = fakeDoc();
+    const ui = mountUi(doc);
     const seen: boolean[] = [];
     const p = panel(doc, opts({ onMinimize: m => { seen.push(m); } }));
-    const key = (ev: object): void => { for (const f of asNode(p.el).listeners.get("keydown") ?? []) f(ev); };
+    ui.dock.append(p.el);
+    const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+    const key = (ev: object): void => { for (const f of stack.listeners.get("keydown") ?? []) f(ev); };
+    expect(asNode(p.el).listeners.get("keydown") ?? []).toEqual([]);
     key({ key: "Escape", isTrusted: false });
     key({ key: "a", isTrusted: true });
     expect(seen).toEqual([]);
@@ -713,20 +717,54 @@ describe("the compact pill and the person's keys", () => {
     expect(seen).toEqual([true]);
   });
 
-  test("Escape in the panel is the panel's: it does not reach the page, and focus goes to the expand button, not the page's body", () => {
+  test("Escape in the shadow stack stops propagation when handled, runs onEscape top-down before panel minimize, and focuses expand button", () => {
     const { doc } = fakeDoc();
+    let layerDismissed = 0;
+    let hasLayer = true;
+    const ui = mountUi(doc, {
+      onEscape: () => {
+        if (!hasLayer) return false;
+        hasLayer = false;
+        layerDismissed++;
+        return true;
+      },
+    });
     const p = panel(doc, opts());
-    const key = (ev: object): void => { for (const f of asNode(p.el).listeners.get("keydown") ?? []) f(ev); };
+    ui.dock.append(p.el);
+    const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+    const key = (ev: object): void => { for (const f of stack.listeners.get("keydown") ?? []) f(ev); };
     let stopped = 0;
+    // First Escape dismisses the top layer via onEscape, stops propagation, and leaves panel expanded
     key({ key: "Escape", isTrusted: true, stopPropagation: () => { stopped++; } });
+    expect(layerDismissed).toBe(1);
     expect(stopped).toBe(1);
+    expect(asNode(p.el).attrs.has("data-min")).toBe(false);
+    // Second Escape minimizes the expanded panel, stops propagation, and focuses expand button
+    key({ key: "Escape", isTrusted: true, stopPropagation: () => { stopped++; } });
+    expect(stopped).toBe(2);
+    expect(asNode(p.el).attrs.has("data-min")).toBe(true);
     expect(asNode(p.minimize).focused).toBe(1);
-    // a keypress the panel does not act on (not Escape, not trusted, already minimised) is left to the page
+    // A keypress the stack does not act on (not Escape, not trusted, already minimised) is left to the page
     key({ key: "a", isTrusted: true, stopPropagation: () => { stopped++; } });
     key({ key: "Escape", isTrusted: false, stopPropagation: () => { stopped++; } });
     key({ key: "Escape", isTrusted: true, stopPropagation: () => { stopped++; } });
-    expect(stopped).toBe(1);
+    expect(stopped).toBe(2);
     expect(asNode(p.minimize).focused).toBe(1);
+  });
+
+  test("createNoticeStack.topKey returns the most recently added active notice key or null when empty", () => {
+    const { doc } = fakeDoc();
+    const ui = mountUi(doc);
+    const stack = createNoticeStack(() => ui.notices);
+    expect(stack.topKey()).toBeNull();
+    stack.put("first", notice(doc, "One"));
+    expect(stack.topKey()).toBe("first");
+    stack.put("second", notice(doc, "Two"));
+    expect(stack.topKey()).toBe("second");
+    stack.put("second", null);
+    expect(stack.topKey()).toBe("first");
+    stack.put("first", null);
+    expect(stack.topKey()).toBeNull();
   });
 
   test("while the kit has folded the panel, its button expands it without touching the remembered minimised state", () => {
@@ -1016,19 +1054,23 @@ describe("the kit, running", () => {
       ui.drag(p.dragHandle, p.move);
       const rulesText = (): string => asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
 
-      // Single-pointer clicks cycle br -> bl -> tr -> tl -> br
+      // Single-pointer clicks cycle br -> bl -> tr -> tl -> br and announce each corner
       asNode(p.move).click();
       expect(rulesText()).toContain("right: 884px; bottom: 16px;");
       expect(stack.getAttribute("data-side")).toBe("left");
+      expect(ui.live.textContent).toBe("Panel moved to bottom left");
       asNode(p.move).click();
       expect(rulesText()).toContain("right: 16px; bottom: 584px;");
       expect(stack.getAttribute("data-side")).toBeNull();
+      expect(ui.live.textContent).toBe("Panel moved to top right");
       asNode(p.move).click();
       expect(rulesText()).toContain("right: 884px; bottom: 584px;");
       expect(stack.getAttribute("data-side")).toBe("left");
+      expect(ui.live.textContent).toBe("Panel moved to top left");
       asNode(p.move).click();
       expect(rulesText()).toContain("right: 16px; bottom: 16px;");
       expect(stack.getAttribute("data-side")).toBeNull();
+      expect(ui.live.textContent).toBe("Panel moved to bottom right");
       expect(saved).toEqual([
         { right: 884, bottom: 16 },
         { right: 16, bottom: 584 },
@@ -1036,7 +1078,7 @@ describe("the kit, running", () => {
         { right: 16, bottom: 16 }
       ]);
 
-      // Arrow keys move to matching corners and prevent default page scrolling
+      // Arrow keys move to matching corners, announce the new corner, and prevent default page scrolling
       let prevented = 0;
       const key = (k: string): void => {
         for (const f of asNode(p.move).listeners.get("keydown") ?? []) f({ key: k, preventDefault: () => { prevented++; } });
@@ -1046,15 +1088,19 @@ describe("the kit, running", () => {
       key("ArrowUp");
       expect(rulesText()).toContain("right: 16px; bottom: 584px;");
       expect(stack.getAttribute("data-side")).toBeNull();
+      expect(ui.live.textContent).toBe("Panel moved to top right");
       key("ArrowLeft");
       expect(rulesText()).toContain("right: 884px; bottom: 584px;");
       expect(stack.getAttribute("data-side")).toBe("left");
+      expect(ui.live.textContent).toBe("Panel moved to top left");
       key("ArrowDown");
       expect(rulesText()).toContain("right: 884px; bottom: 16px;");
       expect(stack.getAttribute("data-side")).toBe("left");
+      expect(ui.live.textContent).toBe("Panel moved to bottom left");
       key("ArrowRight");
       expect(rulesText()).toContain("right: 16px; bottom: 16px;");
       expect(stack.getAttribute("data-side")).toBeNull();
+      expect(ui.live.textContent).toBe("Panel moved to bottom right");
       expect(prevented).toBe(4);
       expect(saved.length).toBe(8);
 

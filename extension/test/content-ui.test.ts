@@ -464,3 +464,43 @@ describe("structured crawl outcomes in content script", () => {
   });
 });
 
+describe("unified shadow-stack Escape, focus restoration, and PDF preview labels", () => {
+  test("getUi wires handleStackEscape and handleStackEscape dismisses layers top-down (draft -> review -> scraped -> notice)", () => {
+    expect(between("function getUi(", "/**\n * True while")).toContain("onEscape: handleStackEscape");
+    const esc = between("function handleStackEscape(", "/** The one host.");
+    const draftIdx = esc.indexOf("if (activeDraftClose)");
+    const reviewIdx = esc.indexOf("if (reviewOpen)");
+    const scrapeIdx = esc.indexOf("if (scrapeBox && scrapeBox.childElementCount > 0)");
+    const noticeIdx = esc.indexOf("const topNotice = notices.topKey()");
+    expect(draftIdx).toBeGreaterThan(0);
+    expect(reviewIdx).toBeGreaterThan(draftIdx);
+    expect(scrapeIdx).toBeGreaterThan(reviewIdx);
+    expect(noticeIdx).toBeGreaterThan(scrapeIdx);
+  });
+
+  test("startDraft guards focus calls behind ui?.root.activeElement and announces via ui?.announce when focus is elsewhere", () => {
+    const draft = between("async function startDraft(", "/** One draft through the agent");
+    expect(draft).toContain("if (ui?.root.activeElement)");
+    expect(draft).toContain('(kept ? regen : retry).focus({ preventScroll: true })');
+    expect(draft).toContain("ta.focus({ preventScroll: true })");
+    expect(draft).toContain("ui?.announce(");
+    expect(draft).toContain("const hadFocus = hasFocusWithin(box);");
+    expect(draft).toContain("restorePanelFocus(");
+  });
+
+  test("dismissPanel restores previously focused host element and Scraped Jobs drawer restores panel focus via CrawlerUiHost.restoreFocus", () => {
+    const dismiss = between("function dismissPanel(", "/** The panel's badge slot");
+    expect(dismiss).toContain("restoreHostFocus()");
+    expect(between("function crawlerHost(", "/** Inject crawler.js")).toContain("restoreFocus:");
+    expect(between("const close = host.makeBtn", "card.append(", crawlerEntry)).toContain("host.restoreFocus()");
+  });
+
+  test("showResumeOverlay sets descriptive title and aria-label with filename on embed.rv-pdf", () => {
+    const overlay = between("function showResumeOverlay(", "/** A file input");
+    expect(overlay).toContain("const pdfLabel = `Resume preview: ${name}`;");
+    expect(overlay).toContain('pdf.setAttribute("title", pdfLabel);');
+    expect(overlay).toContain('pdf.setAttribute("aria-label", pdfLabel);');
+  });
+});
+
+
