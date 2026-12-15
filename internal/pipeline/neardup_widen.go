@@ -644,6 +644,11 @@ func (d *dupRec) bodyShingles() []uint64 {
 // the employer posting.
 const NearDupExcerptBodyShare = 0.50
 
+// NearDupTwoSidedMinFullShare is the minimum fraction of each side's
+// full-text distinct 5-word shingles that must appear in the other side's
+// full text for twoSidedExactBodyContainment to pass.
+const NearDupTwoSidedMinFullShare = 0.75
+
 // NearDupAgencyBodyShare is the minimum fraction of an employer's non-opening
 // body shingles that must appear in an unrelated-company board posting's full
 // text for an agency match to pass.
@@ -804,6 +809,41 @@ func excerptContainment(board, emp *dupRec) float64 {
 		return 0
 	}
 	return fullShare
+}
+
+// twoSidedExactBodyContainment checks whether an employer posting and a
+// job-board copy that each wrap the shared role body (for example, an employer
+// company intro plus an upstream board HTML footer) share the employer's
+// non-opening body. It requires at least NearDupContainMinShingles distinct
+// shingles in the employer's non-opening body, at least NearDupDuplicate of
+// those body shingles in the board's full text, both full texts within
+// NearDupContainMinRatio of each other in words, and both sides sharing at
+// least NearDupTwoSidedMinFullShare of their full-text shingles. Callers must
+// additionally enforce exact company, exact role, and exact place on onto pairs
+// only.
+func twoSidedExactBodyContainment(board, emp *dupRec) float64 {
+	empBody := emp.bodyShingles()
+	if len(empBody) < NearDupContainMinShingles {
+		return 0
+	}
+	boardFull := board.fullText()
+	empFull := emp.fullText()
+	if len(boardFull) < NearDupContainMinShingles || len(empFull) == 0 || board.fullWords == 0 || emp.fullWords == 0 {
+		return 0
+	}
+	if float64(board.fullWords) < NearDupContainMinRatio*float64(emp.fullWords) ||
+		float64(emp.fullWords) < NearDupContainMinRatio*float64(board.fullWords) {
+		return 0
+	}
+	bodyShare := sortedShareIn(empBody, boardFull)
+	if bodyShare < NearDupDuplicate {
+		return 0
+	}
+	if sortedShareIn(empFull, boardFull) < NearDupTwoSidedMinFullShare ||
+		sortedShareIn(boardFull, empFull) < NearDupTwoSidedMinFullShare {
+		return 0
+	}
+	return bodyShare
 }
 
 func shareIn(win textsim.Set, full []uint64) float64 {
@@ -1048,15 +1088,15 @@ const (
 // maxBytes/textsim.DefaultMaxBytes+1 windows, so at most that many times K
 // fingerprints). A global bottom-K over a long text would let a large varied
 // wrapper supply every fingerprint and hide a short embedded posting.
-func agencyQueryFingerprints(desc string, maxBytes int) []uint64 {
+func agencyQueryFingerprints(ats posting.ATS, desc string, maxBytes int) []uint64 {
 	if maxBytes <= textsim.DefaultMaxBytes {
 		var fpBuf [nearDupAgencyQueryFingerprints]uint64
-		return slices.Clone(streamBottomKShingles(desc, maxBytes, nearDupAgencyQueryFingerprints, fpBuf[:0]))
+		return slices.Clone(streamBottomKShingles(ats, desc, maxBytes, nearDupAgencyQueryFingerprints, fpBuf[:0]))
 	}
 	if maxBytes > textsim.HardMaxBytes {
 		maxBytes = textsim.HardMaxBytes
 	}
-	s := srcutil.SourceText(desc)
+	s := srcutil.SourceTextFor(ats, desc)
 	if len(s) > maxBytes {
 		for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
 			maxBytes--
@@ -1085,8 +1125,8 @@ func agencyQueryFingerprints(desc string, maxBytes int) []uint64 {
 	return out
 }
 
-func streamBottomKShingles(desc string, maxBytes, k int, buf []uint64) []uint64 {
-	s := srcutil.SourceText(desc)
+func streamBottomKShingles(ats posting.ATS, desc string, maxBytes, k int, buf []uint64) []uint64 {
+	s := srcutil.SourceTextFor(ats, desc)
 	if maxBytes <= 0 || s == "" || k <= 0 {
 		return nil
 	}
@@ -1277,7 +1317,7 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 		if pl.side.unknownCountry {
 			continue
 		}
-		fps := streamBottomKShingles(b.rec.Posting.Description, textsim.DefaultMaxBytes, nearDupAgencyFingerprints, fpBuf[:0])
+		fps := streamBottomKShingles(recordATS(b.rec), b.rec.Posting.Description, textsim.DefaultMaxBytes, nearDupAgencyFingerprints, fpBuf[:0])
 		if len(fps) == 0 {
 			continue
 		}
@@ -1398,7 +1438,7 @@ func agencyIndexMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBy
 	if len(parts) == 0 {
 		return nil, true
 	}
-	fps := agencyQueryFingerprints(a.rec.Posting.Description, maxBytes)
+	fps := agencyQueryFingerprints(recordATS(a.rec), a.rec.Posting.Description, maxBytes)
 	if len(fps) == 0 {
 		return nil, true
 	}

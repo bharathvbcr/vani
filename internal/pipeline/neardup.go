@@ -247,6 +247,9 @@ type NearDupReport struct {
 	// ExcerptFolds is the part of Duplicates folded via the below-ratio
 	// non-opening board-excerpt containment rule.
 	ExcerptFolds int
+	// TwoSidedBodyFolds is the part of Duplicates folded via the exact-match
+	// two-sided non-opening body containment fallback.
+	TwoSidedBodyFolds int
 	// ExactRoleRescued is the part of Duplicates whose survivor was rescued by
 	// exact roleTitle lookup (below NearDupTitleMin) or exact-role / place
 	// prioritization ahead of the NearDupMaxCandidates cap.
@@ -551,14 +554,14 @@ func conflictingModes(a, b *dupRec) bool {
 	return workModesConflict(a.workModes(), b.workModes())
 }
 
-// sourceDesc returns srcutil.SourceText(d.rec.Posting.Description) without
-// shingling or marking d.read. Only called from the decide phase.
+// sourceDesc returns srcutil.SourceTextFor(ats, d.rec.Posting.Description)
+// without shingling or marking d.read. Only called from the decide phase.
 func (d *dupRec) sourceDesc() string {
 	if d.read {
 		return d.desc
 	}
 	if !d.srcDescDone {
-		d.srcDesc = srcutil.SourceText(d.rec.Posting.Description)
+		d.srcDesc = srcutil.SourceTextFor(recordATS(d.rec), d.rec.Posting.Description)
 		d.srcDescDone = true
 	}
 	return d.srcDesc
@@ -577,7 +580,7 @@ func (d *dupRec) place() *placeParse {
 func (d *dupRec) text() {
 	d.once.Do(func() {
 		d.read = true
-		d.desc = srcutil.SourceText(d.rec.Posting.Description)
+		d.desc = srcutil.SourceTextFor(recordATS(d.rec), d.rec.Posting.Description)
 		ws := textsim.Words(d.desc, textsim.DefaultMaxBytes)
 		d.words = len(ws)
 		if d.words >= NearDupMinWords {
@@ -606,6 +609,7 @@ type dupMatch struct {
 	widen       uint8   // the gates a job-board fold widened (widenCompany, ...)
 	contain     float64 // the containment, when widen has widenText
 	excerpt     bool    // matched via below-ratio non-opening excerpt containment
+	twoSided    bool    // matched via exact-match two-sided non-opening body containment
 	exactRescue bool    // candidate rescued by exact roleTitle lookup or exact-role/place cap priority
 	ambiguous   bool    // agency candidate matched only cross-employer (ambiguous) shingles
 }
@@ -1519,6 +1523,10 @@ func (d *nearDup) decide(i int, newest bool) bool {
 								pass = true
 								w.widen |= widenText
 								w.excerpt = true
+							} else if w.contain = twoSidedExactBodyContainment(a, b); w.contain >= NearDupDuplicate {
+								pass = true
+								w.widen |= widenText
+								w.twoSided = true
 							}
 						}
 					}
@@ -1831,6 +1839,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		}
 		if dup.excerpt {
 			rep.ExcerptFolds++
+		}
+		if dup.twoSided {
+			rep.TwoSidedBodyFolds++
 		}
 		if dup.exactRescue {
 			rep.ExactRoleRescued++

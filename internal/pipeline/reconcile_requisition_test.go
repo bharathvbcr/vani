@@ -134,7 +134,7 @@ func TestTwinsFoldedByTheTupleOnlyStayFoldedAndReviveSafely(t *testing.T) {
 		// The record an older build wrote: stored as a duplicate of gh on the
 		// tuple alone.
 		e := ledger.Event{V: ledger.SchemaVersion, At: t0, Key: lv.Key, Status: posting.Duplicate, Posting: &lv,
-			Annotations: map[string]string{DuplicateOfKey: string(gh.Key), DescHashKey: sourceHash(lv.Description)},
+			Annotations: map[string]string{DuplicateOfKey: string(gh.Key), DescHashKey: sourceHash(postingATS(lv), lv.Description)},
 			Reason:      "duplicate of " + string(gh.Key) + " (same role on another ats)"}
 		if err := l.Append(ctx, e); err != nil {
 			t.Fatal(err)

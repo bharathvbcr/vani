@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
 // Adapters put lines of their own making ahead of a board's description text,
@@ -141,6 +143,30 @@ func SourceText(desc string) string {
 		rest = after
 	}
 	return rest
+}
+
+// SourceTextFor is SourceText(desc), additionally stripping adapter-synthesized
+// trailing sections known for ats. For posting.Dice, the adapter appends a
+// single-line "\n\nSkills\n<line>" section after the HTML body; SourceTextFor
+// strips that trailing section while failing closed on multi-line or empty
+// trailing Skills blocks. All other ATSs return SourceText(desc) unchanged.
+// Stored Posting.Description is never modified so triage and display consumers
+// keep the Skills section.
+func SourceTextFor(ats posting.ATS, desc string) string {
+	rest := SourceText(desc)
+	if ats != posting.Dice {
+		return rest
+	}
+	const marker = "\n\nSkills\n"
+	idx := strings.LastIndex(rest, marker)
+	if idx < 0 {
+		return rest
+	}
+	tail := rest[idx+len(marker):]
+	if strings.TrimSpace(tail) == "" || strings.ContainsAny(tail, "\r\n") {
+		return rest
+	}
+	return rest[:idx]
 }
 
 // PayLine renders a board's structured pay range (Lever's salaryRange,
