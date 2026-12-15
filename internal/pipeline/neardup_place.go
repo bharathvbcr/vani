@@ -444,7 +444,7 @@ func placeNamesDistinctCity(p location.Place, pState, stateName string) bool {
 	if _, ok := location.CanonicalCountry(p.Area); ok {
 		return false
 	}
-	if p.State == "" && isHyphenCodeArea(p.Area, pState) {
+	if p.State == "" && isHyphenCodeArea(p.Area) {
 		// "US-NY-New York" names no city past its country, state code and
 		// state name; "NY-Buffalo-New York" names Buffalo.
 		code := strings.ToLower(pState)
@@ -495,7 +495,7 @@ func stateNamedWithCode(y *placeParse, state, code, stateName string) bool {
 				return true
 			}
 		}
-		if p.State == "" && isHyphenCodeArea(p.Area, state) {
+		if p.State == "" && isHyphenCodeArea(p.Area) {
 			area := " " + location.NormArea(p.Area) + " "
 			if strings.Contains(area, codeWord) && strings.Contains(area, nameWord) {
 				return true
@@ -528,7 +528,7 @@ func placeAccountsForArea(q location.Place, qState, ar string) bool {
 	if q.Region != "" && strings.Contains(" "+location.NormArea(q.Region)+" ", " "+ar+" ") {
 		return true
 	}
-	if q.State == "" && isHyphenCodeArea(q.Area, qState) && strings.Contains(" "+location.NormArea(q.Area)+" ", " "+ar+" ") {
+	if q.State == "" && isHyphenCodeArea(q.Area) && strings.Contains(" "+location.NormArea(q.Area)+" ", " "+ar+" ") {
 		return true
 	}
 	return false
@@ -536,15 +536,11 @@ func placeAccountsForArea(q location.Place, qState, ar string) bool {
 
 // isHyphenCodeArea reports whether a hyphenated area with an empty Place.State
 // looks like an unparsed location code (such as "US-WA-Bellevue" or
-// "USA-TX-Austin") rather than a hyphenated city name followed by a tag (such
-// as "Winston-Salem, NC (HQ)", where qState is "NC" and no hyphen piece names
-// a country or state).
-func isHyphenCodeArea(area, qState string) bool {
+// "USA-TX-Austin") rather than a hyphenated city name (such as "Winston-Salem"
+// or "Winston-Salem, NC (HQ)", where no hyphen piece names a country or state).
+func isHyphenCodeArea(area string) bool {
 	if !strings.Contains(area, "-") {
 		return false
-	}
-	if qState == "" {
-		return true
 	}
 	for _, tok := range strings.Split(area, "-") {
 		tok = strings.TrimSpace(tok)

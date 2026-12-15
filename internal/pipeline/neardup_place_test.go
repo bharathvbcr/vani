@@ -86,6 +86,16 @@ func TestBoardPlaceFit(t *testing.T) {
 		{"cross-country namesake: Vancouver WA vs Vancouver Canada + Seattle", "Vancouver, WA", "Vancouver, BC, Canada; Seattle, WA", false, false, placeConflict},
 		{"cross-country namesake: London Ontario vs London UK + Toronto", "London, Ontario, Canada", "London, United Kingdom; Toronto, Ontario, Canada", false, false, placeConflict},
 		{"multi-location with foreign namesake and local HQ match", "Dublin, CA", "Dublin, Ireland; Dublin, CA (HQ)", false, false, placeArea},
+		{"hyphenated US cross-state conflict: Portland ME vs US-OR-Portland (HQ)", "Portland, ME", "US-OR-Portland (HQ)", false, false, placeConflict},
+		{"hyphenated US cross-state conflict: Columbus GA vs US-OH-Columbus-1", "Columbus, GA", "US-OH-Columbus-1", false, false, placeConflict},
+		{"hyphenated US cross-state conflict: Springfield MO vs US-IL-Springfield (HQ)", "Springfield, MO", "US-IL-Springfield (HQ)", false, false, placeConflict},
+		{"hyphenated US same-state placeState: Oregon USA vs US-OR-Portland (HQ)", "Oregon, USA", "US-OR-Portland (HQ)", false, false, placeState},
+		{"hyphenated US same-state placeState: Ohio USA vs US-OH-Columbus-1", "Ohio, USA", "US-OH-Columbus-1", false, false, placeState},
+		{"hyphenated US same-state placeState: North Carolina USA vs US-NC-Winston-Salem (HQ)", "North Carolina, USA", "US-NC-Winston-Salem (HQ)", false, false, placeState},
+		{"hyphenated US same-state placeArea: Portland OR vs US-OR-Portland (HQ)", "Portland, OR", "US-OR-Portland (HQ)", false, false, placeArea},
+		{"hyphenated US same-state placeArea: Columbus OH vs US-OH-Columbus-1", "Columbus, OH", "US-OH-Columbus-1", false, false, placeArea},
+		{"hyphenated US same-state placeArea: Springfield IL vs US-IL-Springfield (HQ)", "Springfield, IL", "US-IL-Springfield (HQ)", false, false, placeArea},
+		{"hyphenated US same-state placeArea: Winston-Salem NC vs US-NC-Winston-Salem (HQ)", "Winston-Salem, NC", "US-NC-Winston-Salem (HQ)", false, false, placeArea},
 		{"a region that is not a country", "Ontario", "Toronto, ON, Canada", false, false, placeConflict},
 		{"only punctuation", "!!! ;;; ---", "Austin, TX", false, false, placeUnnamed},
 		{"non-UTF-8", "Aus\xfftin, \xc3TX", "Austin, TX", false, false, placeConflict},
@@ -156,6 +166,13 @@ func TestNearDupJobBoardCopyFoldsWhenPlacesDoNotConflict(t *testing.T) {
 		{"cross-country namesake: Cambridge MA vs Cambridge UK + Boston", "Cambridge, MA", "Cambridge, United Kingdom; Boston, MA", false, ""},
 		{"cross-country namesake: Vancouver WA vs Vancouver Canada + Seattle", "Vancouver, WA", "Vancouver, BC, Canada; Seattle, WA", false, ""},
 		{"multi-location with foreign namesake and local HQ match", "Dublin, CA", "Dublin, Ireland; Dublin, CA (HQ)", true, DupMethodShingleBoard},
+		{"hyphenated US cross-state conflict: Portland ME vs US-OR-Portland (HQ)", "Portland, ME", "US-OR-Portland (HQ)", false, ""},
+		{"hyphenated US cross-state conflict: Columbus GA vs US-OH-Columbus-1", "Columbus, GA", "US-OH-Columbus-1", false, ""},
+		{"hyphenated US cross-state conflict: Springfield MO vs US-IL-Springfield (HQ)", "Springfield, MO", "US-IL-Springfield (HQ)", false, ""},
+		{"hyphenated US same-state state fold: Oregon USA vs US-OR-Portland (HQ)", "Oregon, USA", "US-OR-Portland (HQ)", true, DupMethodShingleBoard},
+		{"hyphenated US same-state area fold: Portland OR vs US-OR-Portland (HQ)", "Portland, OR", "US-OR-Portland (HQ)", true, DupMethodShingleBoard},
+		{"hyphenated US same-state area fold: Columbus OH vs US-OH-Columbus-1", "Columbus, OH", "US-OH-Columbus-1", true, DupMethodShingleBoard},
+		{"hyphenated US same-state area fold: Winston-Salem NC vs US-NC-Winston-Salem (HQ)", "Winston-Salem, NC", "US-NC-Winston-Salem (HQ)", true, DupMethodShingleBoard},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)
@@ -280,5 +297,24 @@ func TestNearDupCrossBoardPlaceFit(t *testing.T) {
 				t.Fatalf("method %q, want %q", got, tc.wantMethod)
 			}
 		})
+	}
+}
+
+func TestIsHyphenCodeArea(t *testing.T) {
+	for _, tc := range []struct {
+		area string
+		want bool
+	}{
+		{"Winston-Salem", false},
+		{"Non-Code-Place", false},
+		{"Portland", false},
+		{"US-OR-Portland", true},
+		{"US-OH-Columbus-1", true},
+		{"USA-Colorado-Fort Collins", true},
+		{"wa-Boston-MA", true},
+	} {
+		if got := isHyphenCodeArea(tc.area); got != tc.want {
+			t.Errorf("isHyphenCodeArea(%q) = %v, want %v", tc.area, got, tc.want)
+		}
 	}
 }
