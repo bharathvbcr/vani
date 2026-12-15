@@ -596,4 +596,179 @@ func TestDropRecallReplayGate(t *testing.T) {
 				verdict, regPromo.PrimaryOnly, regPromo.ShadowOnly)
 		}
 	})
+
+	t.Run("PrefilterDropsAndClosedStrata", func(t *testing.T) {
+		extMembers := make([]eval.RecallMember, 0, len(fx.Postings)+4)
+		extLabels := make(map[posting.Key]eval.Entry, len(fx.Postings)+7)
+		for _, g := range fx.Postings {
+			rec, ok := recByKey[g.Key]
+			if !ok {
+				t.Fatalf("missing ledger record for %s", g.Key)
+			}
+			cell := eval.AuditCell(eval.AuditCandidate{
+				Key:     rec.Key,
+				Dropped: rec.Status == posting.Dropped,
+				Class:   eval.DropClass(rec, evalRules),
+			})
+			extMembers = append(extMembers, eval.RecallMember{Key: g.Key, Cell: cell})
+			src := cell
+			if cell == eval.CellKept {
+				src = "decile:10"
+			}
+			extLabels[g.Key] = eval.Entry{
+				V:       eval.SchemaVersion,
+				Key:     g.Key,
+				Labels:  map[string]string{eval.WouldApply: g.WouldApply},
+				Source:  src,
+				PSelect: 0.25,
+			}
+		}
+
+		// Exercise listing-time pre-ledger prefilter drops via ListedDropsRecorded
+		// and PrefilterSample, verifying they land in DropRecall.Prefilter rather
+		// than OutOfPool or any drop cell.
+		prefilterCases := []struct {
+			company      string
+			title        string
+			location     string
+			wouldApply   string
+			expectedRule string
+		}{
+			{
+				company:      "Northwind Systems",
+				title:        "Summer Software Intern",
+				location:     "Seattle, WA",
+				wouldApply:   "no",
+				expectedRule: "exclude_title",
+			},
+			{
+				company:      "Silverpine Networks",
+				title:        "Backend Engineer",
+				location:     "Blarghtown",
+				wouldApply:   "no",
+				expectedRule: "exclude_location_unrecognised",
+			},
+			{
+				company:      "Bluepine Labs",
+				title:        "Enterprise Account Executive",
+				location:     "Austin, TX",
+				wouldApply:   "no",
+				expectedRule: "read_role_fit",
+			},
+		}
+		pfSample := pipeline.NewPrefilterSample(50)
+		pfWeek := "2026-W44"
+		var recordedRules []string
+		dropListed := policy.ListedDropsRecorded(func(post posting.Posting, rule string) {
+			recordedRules = append(recordedRules, rule)
+			pfSample.Note(post, rule, pfWeek, fixedNow)
+		})
+		if dropListed == nil {
+			t.Fatal("policy.ListedDropsRecorded returned nil")
+		}
+		pfWouldApply := make(map[posting.Key]string, len(prefilterCases))
+		for i, pf := range prefilterCases {
+			p := posting.Posting{
+				ATS:      posting.Greenhouse,
+				Company:  pf.company,
+				Title:    pf.title,
+				Location: pf.location,
+			}
+			if !dropListed(p) {
+				t.Errorf("prefilterCases[%d] (%q / %q) was not dropped at listing time", i, pf.title, pf.location)
+				continue
+			}
+			if gotRule := recordedRules[len(recordedRules)-1]; gotRule != pf.expectedRule {
+				t.Errorf("prefilterCases[%d] rule = %q, want %q", i, gotRule, pf.expectedRule)
+			}
+			pfWouldApply[pipeline.PrefilterKey(p)] = pf.wouldApply
+		}
+		pfRows, pfSeen := pfSample.Week(pfWeek)
+		if pfSeen != len(prefilterCases) || len(pfRows) != len(prefilterCases) {
+			t.Fatalf("PrefilterSample week rows=%d seen=%d, want %d", len(pfRows), pfSeen, len(prefilterCases))
+		}
+		for _, row := range pfRows {
+			cell := eval.AuditCell(eval.AuditCandidate{Key: row.Key, Dropped: true, Class: row.Class()})
+			if !strings.HasPrefix(cell, eval.PrefilterStratumPrefix) {
+				t.Errorf("prefilter row %s cell = %q, want prefix %q", row.Key, cell, eval.PrefilterStratumPrefix)
+			}
+			extLabels[row.Key] = eval.Entry{
+				V:       eval.SchemaVersion,
+				Key:     row.Key,
+				Labels:  map[string]string{eval.WouldApply: pfWouldApply[row.Key]},
+				Source:  cell,
+				PSelect: 0.5,
+			}
+		}
+
+		// Exercise Closed strata (closed:dead, closed:duplicate:shingle) through
+		// AuditCell, BuildDropRecall (OutOfPool), and BuildRelevance (Closed).
+		closedCases := []struct {
+			key          posting.Key
+			closedClass  string
+			wouldApply   string
+			expectedCell string
+		}{
+			{key: "gh:northwind:cld01", closedClass: "dead", wouldApply: "no", expectedCell: "closed:dead"},
+			{key: "gh:bluepine:cld02", closedClass: "dead", wouldApply: "yes", expectedCell: "closed:dead"},
+			{key: "gh:cedarridge:dup01", closedClass: "duplicate:shingle", wouldApply: "no", expectedCell: "closed:duplicate:shingle"},
+			{key: "gh:harborlight:dup02", closedClass: "duplicate:shingle", wouldApply: "maybe", expectedCell: "closed:duplicate:shingle"},
+		}
+		wantClosed := map[string]eval.Count{}
+		for _, cp := range closedCases {
+			cell := eval.AuditCell(eval.AuditCandidate{Key: cp.key, Closed: true, Class: cp.closedClass})
+			if cell != cp.expectedCell {
+				t.Errorf("closed posting %s AuditCell = %q, want %q", cp.key, cell, cp.expectedCell)
+			}
+			extMembers = append(extMembers, eval.RecallMember{Key: cp.key, Cell: cell})
+			extLabels[cp.key] = eval.Entry{
+				V:       eval.SchemaVersion,
+				Key:     cp.key,
+				Labels:  map[string]string{eval.WouldApply: cp.wouldApply},
+				Source:  cell,
+				PSelect: 0.5,
+			}
+			c := wantClosed[cell]
+			c.N++
+			if cp.wouldApply == "yes" || cp.wouldApply == "maybe" {
+				c.Wanted++
+			}
+			wantClosed[cell] = c
+		}
+
+		dr := eval.BuildDropRecall(extLabels, extMembers)
+		if dr.Status != eval.RecallEstimated {
+			t.Fatalf("BuildDropRecall status = %q (%s), want %q", dr.Status, dr.Reason, eval.RecallEstimated)
+		}
+		if dr.Missed == nil || dr.MissedYes == nil {
+			t.Fatalf("BuildDropRecall missed shares nil: missed=%v missedYes=%v", dr.Missed, dr.MissedYes)
+		}
+		if dr.Missed.Observed != 0 || dr.MissedYes.Observed != 0 {
+			t.Errorf("observed false-drop share = (wanted=%v, yes=%v), want (0, 0)", dr.Missed.Observed, dr.MissedYes.Observed)
+		}
+		if dr.Prefilter != len(prefilterCases) {
+			t.Errorf("BuildDropRecall Prefilter = %d, want %d", dr.Prefilter, len(prefilterCases))
+		}
+		if dr.OutOfPool != len(closedCases) {
+			t.Errorf("BuildDropRecall OutOfPool = %d, want %d", dr.OutOfPool, len(closedCases))
+		}
+		if dr.Moved != 0 || dr.Manual != 0 || dr.NotAudit != 0 {
+			t.Errorf("unexpected excluded labels: moved=%d manual=%d notAudit=%d",
+				dr.Moved, dr.Manual, dr.NotAudit)
+		}
+		if again := eval.BuildDropRecall(extLabels, extMembers); !reflect.DeepEqual(dr, again) {
+			t.Error("BuildDropRecall is not deterministic across repeated calls")
+		}
+
+		rel := eval.BuildRelevance(extLabels, recs, nil, eval.DefaultPrecisionKs, eval.Names{OpenRouter: fx.PrimaryBackend})
+		gotClosed := map[string]eval.Count{}
+		for _, row := range rel.Closed {
+			gotClosed[row.Source] = row.Count
+		}
+		for _, stratum := range []string{"closed:dead", "closed:duplicate:shingle"} {
+			if gotClosed[stratum] != wantClosed[stratum] {
+				t.Errorf("BuildRelevance Closed[%q] = %+v, want %+v", stratum, gotClosed[stratum], wantClosed[stratum])
+			}
+		}
+	})
 }
