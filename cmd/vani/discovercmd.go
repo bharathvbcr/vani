@@ -59,15 +59,22 @@ var newSiteDiscoverDoer = func(domain string) (egress.Doer, error) {
 	return egress.New(egress.Config{AllowedHosts: []string{domain}, MaxBodyBytes: site.MaxSitemapBytes + 1})
 }
 
+// resolveEgressConfig returns the egress.Config for `watchlist discover --url --resolve`.
+// MaxBodyBytes allows site.Discover to read sitemaps up to site.MaxSitemapBytes
+// while resolve.fetchURL still enforces resolve.MaxBodyBytes via srcutil.readBody.
+func resolveEgressConfig(allowed []string) egress.Config {
+	return egress.Config{
+		AllowedHosts: allowed,
+		MaxBodyBytes: site.MaxSitemapBytes + 1,
+		NoRedirects:  true,
+	}
+}
+
 // newResolveDoer is the egress client `watchlist discover --url --resolve` uses.
 // It is restricted to the owner's explicit allowed_hosts. Tests replace it so
 // none reaches the network.
 var newResolveDoer = func(allowed []string) (egress.Doer, error) {
-	return egress.New(egress.Config{
-		AllowedHosts: allowed,
-		MaxBodyBytes: resolve.MaxBodyBytes + 1,
-		NoRedirects:  true,
-	})
+	return egress.New(resolveEgressConfig(allowed))
 }
 
 // discoverSleep waits between pages; nil is the real wait. Tests replace it.

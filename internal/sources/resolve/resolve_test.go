@@ -2,8 +2,13 @@ package resolve
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -12,6 +17,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources/page"
+	"github.com/bharathvbcr/Vani/internal/sources/site"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -654,4 +660,142 @@ func TestResolveHostThrottleAndRobotsCache(t *testing.T) {
 			t.Fatalf("blocked vanity host received requests: %v", d2.URLs())
 		}
 	})
+}
+
+type cappedTLSDoer struct {
+	client   *http.Client
+	maxBytes int64
+}
+
+func (c *cappedTLSDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	resp, err := c.client.Do(req.WithContext(ctx))
+	if err != nil || resp == nil || resp.Body == nil {
+		return resp, err
+	}
+	resp.Body = &resolveLimitedBody{rc: resp.Body, remaining: c.maxBytes}
+	return resp, nil
+}
+
+type resolveLimitedBody struct {
+	rc        io.ReadCloser
+	remaining int64
+	over      bool
+}
+
+func (b *resolveLimitedBody) Read(p []byte) (int, error) {
+	if b.over {
+		return 0, egress.ErrBodyTooLarge
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if b.remaining <= 0 {
+		var one [1]byte
+		n, err := b.rc.Read(one[:])
+		if n > 0 {
+			b.over = true
+			return 0, egress.ErrBodyTooLarge
+		}
+		return 0, err
+	}
+	if int64(len(p)) > b.remaining {
+		p = p[:b.remaining]
+	}
+	n, err := b.rc.Read(p)
+	b.remaining -= int64(n)
+	return n, err
+}
+
+func (b *resolveLimitedBody) Close() error { return b.rc.Close() }
+
+func newResolveTLSTestDoer(t *testing.T, srv *httptest.Server, noRedirects bool, maxBytes int64) egress.Doer {
+	t.Helper()
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+	}
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{}
+	}
+	tr.TLSClientConfig.ServerName = "127.0.0.1"
+	t.Cleanup(tr.CloseIdleConnections)
+
+	hc := &http.Client{Transport: tr}
+	if noRedirects {
+		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	return &cappedTLSDoer{client: hc, maxBytes: maxBytes}
+}
+
+func TestResolveRedirectedRobotsSiteFallbackAndBodyCaps(t *testing.T) {
+	padding := strings.Repeat("x", 3<<20)
+	largeSitemap := fmt.Sprintf(
+		`<?xml version="1.0" encoding="UTF-8"?><urlset><!-- %s --><url><loc>https://jobs.ashbyhq.com/vanity-large/42</loc></url></urlset>`,
+		padding,
+	)
+	oversizedHTML := "<html><body>" + strings.Repeat("a", int(MaxBodyBytes)+1024) + "</body></html>"
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/robots.txt":
+			w.Header().Set("Location", "/static/robots.txt")
+			w.WriteHeader(http.StatusMovedPermanently)
+		case "/static/robots.txt":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "User-agent: *\nAllow: /\n")
+		case "/careers":
+			w.Header().Set("Location", "/careers/")
+			w.WriteHeader(http.StatusPermanentRedirect)
+		case "/careers/":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `<html><head><title>Vanity Co</title></head><body>Explore roles</body></html>`)
+		case "/sitemap.xml":
+			w.Header().Set("Location", "/sitemaps/main.xml")
+			w.WriteHeader(http.StatusFound)
+		case "/sitemaps/main.xml":
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, largeSitemap)
+		case "/":
+			w.Header().Set("Location", "/home")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		case "/home":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `<html><head><title>Vanity Co</title></head><body>Home</body></html>`)
+		case "/huge":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, oversizedHTML)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	for _, noRedirects := range []bool{true, false} {
+		mode := "follow"
+		if noRedirects {
+			mode = "no-redirects"
+		}
+		t.Run(mode+"/3MiB sitemap fallback succeeds", func(t *testing.T) {
+			d := newResolveTLSTestDoer(t, srv, noRedirects, site.MaxSitemapBytes+1)
+			res, err := Resolve(context.Background(), d, "https://vanity.example/careers", Options{Active: true})
+			if err != nil {
+				t.Fatalf("Resolve(%s): %v", mode, err)
+			}
+			if res.Method != "site" || len(res.Boards) != 1 || res.Boards[0].Board.ATS != posting.Ashby || res.Boards[0].Board.Token != "vanity-large" {
+				t.Fatalf("unexpected result: %+v", res)
+			}
+		})
+
+		t.Run(mode+"/HTML over 2MiB still rejected by resolve.fetchURL", func(t *testing.T) {
+			d := newResolveTLSTestDoer(t, srv, noRedirects, site.MaxSitemapBytes+1)
+			_, err := Resolve(context.Background(), d, "https://vanity.example/huge", Options{Active: true})
+			if !errors.Is(err, ErrBodyTooLarge) {
+				t.Fatalf("Resolve(/huge, %s) err = %v, want ErrBodyTooLarge", mode, err)
+			}
+		})
+	}
 }
