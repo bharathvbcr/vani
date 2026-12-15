@@ -234,6 +234,18 @@ func (s Status) Terminal() bool {
 	return false
 }
 
+// Browsable reports whether a posting passed triage and is listed for the
+// owner to browse (the Jobs views and the digest): Triaged, Unsure, Scored,
+// Explained or Digested. The owner can work on such a posting (a resume, a
+// letter, a re-triage reading) before it is digested.
+func (s Status) Browsable() bool {
+	switch s {
+	case Triaged, Unsure, Scored, Explained, Digested:
+		return true
+	}
+	return false
+}
+
 // Valid reports whether s is one of the declared statuses.
 func (s Status) Valid() bool {
 	switch s {

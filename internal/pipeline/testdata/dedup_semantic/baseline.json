@@ -1,0 +1,70 @@
+{
+  "schema": "dedup-semantic-eval-baseline.v1",
+  "tolerances": {
+    "candidate_precision_drop": 0,
+    "candidate_recall_drop": 0,
+    "veto_accuracy_drop": 0
+  },
+  "metrics": {
+    "schema": "dedup-semantic-eval-metrics.v1",
+    "corpus_version": "dedup-semantic-replay.v1",
+    "overall": {
+      "cases": 11,
+      "tp": 7,
+      "fp": 0,
+      "tn": 4,
+      "fn": 0,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "veto_checked": 7,
+      "veto_correct": 7,
+      "veto_accuracy": 1
+    },
+    "open_similarity": {
+      "cases": 2,
+      "tp": 1,
+      "fp": 0,
+      "tn": 1,
+      "fn": 0,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "veto_checked": 1,
+      "veto_correct": 1,
+      "veto_accuracy": 1
+    },
+    "open_titled_similarity": {
+      "cases": 2,
+      "tp": 1,
+      "fp": 0,
+      "tn": 1,
+      "fn": 0,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "veto_checked": 1,
+      "veto_correct": 1,
+      "veto_accuracy": 1
+    },
+    "digested_cached_lookup": {
+      "cases": 7,
+      "tp": 5,
+      "fp": 0,
+      "tn": 2,
+      "fn": 0,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "veto_checked": 5,
+      "veto_correct": 5,
+      "veto_accuracy": 1
+    },
+    "title_index_disambiguated": true,
+    "title_index_ambiguity_safe": true,
+    "circuit_breaker_tripped": true,
+    "circuit_breaker_errors": 3,
+    "circuit_breaker_skipped": 2,
+    "rule7_violations": 0
+  }
+}

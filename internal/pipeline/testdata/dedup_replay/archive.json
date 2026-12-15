@@ -957,6 +957,85 @@
           "key": "gh:b037:p0074",
           "status": "duplicate",
           "duplicate_of": "dc:dice:p0073"
+        },
+        {
+          "at": "2026-01-04T20:00:00Z",
+          "key": "gh:b038:p0075",
+          "status": "live",
+          "posting": {
+            "ats": "gh",
+            "company": "Solstice",
+            "title": "Distributed Cache Engineer",
+            "location": "Seattle, WA",
+            "url": "https://boards.greenhouse.io/b038/jobs/p0075?utm_source=careers",
+            "description": "exacturl000 exacturl001 exacturl002 exacturl003 exacturl004 exacturl005 exacturl006 exacturl007 exacturl008 exacturl009 exacturl010 exacturl011 exacturl012 exacturl013 exacturl014 exacturl015 exacturl016 exacturl017 exacturl018 exacturl019 exacturl020 exacturl021 exacturl022 exacturl023 exacturl024 exacturl025 exacturl026 exacturl027 exacturl028 exacturl029 exacturl030 exacturl031 exacturl032 exacturl033 exacturl034 exacturl035 exacturl036 exacturl037 exacturl038 exacturl039 exacturl040 exacturl041 exacturl042 exacturl043 exacturl044 exacturl045 exacturl046 exacturl047 exacturl048 exacturl049 exacturl050 exacturl051 exacturl052 exacturl053 exacturl054 exacturl055 exacturl056 exacturl057 exacturl058 exacturl059 exacturl060 exacturl061 exacturl062 exacturl063 exacturl064 exacturl065 exacturl066 exacturl067 exacturl068 exacturl069 exacturl070 exacturl071 exacturl072 exacturl073 exacturl074 exacturl075 exacturl076 exacturl077 exacturl078 exacturl079 exacturl080 exacturl081 exacturl082 exacturl083 exacturl084 exacturl085 exacturl086 exacturl087 exacturl088 exacturl089 exacturl090 exacturl091 exacturl092 exacturl093 exacturl094 exacturl095 exacturl096 exacturl097 exacturl098 exacturl099"
+          }
+        },
+        {
+          "at": "2026-01-04T20:10:00Z",
+          "key": "pg:linkedin-com-scrape:p0076",
+          "status": "live",
+          "posting": {
+            "ats": "pg",
+            "company": "Solstice",
+            "title": "Distributed Cache Engineer",
+            "location": "Seattle, WA",
+            "apply_url": "https://boards.greenhouse.io/b038/jobs/p0075?gh_src=linkedin",
+            "source_host": "www.linkedin.com",
+            "description": "boardcopyurl000 boardcopyurl001 boardcopyurl002 boardcopyurl003 boardcopyurl004 boardcopyurl005 boardcopyurl006 boardcopyurl007 boardcopyurl008 boardcopyurl009 boardcopyurl010 boardcopyurl011"
+          }
+        },
+        {
+          "at": "2026-01-04T20:20:00Z",
+          "key": "pg:careers-cobalt-example:p0077",
+          "status": "live",
+          "posting": {
+            "ats": "pg",
+            "company": "Cobalt Systems",
+            "title": "Storage Kernel Engineer",
+            "location": "Austin, TX",
+            "url": "https://careers.cobalt.example/jobs/p0077?req_id=R-90421",
+            "description": "exactreq000 exactreq001 exactreq002 exactreq003 exactreq004 exactreq005 exactreq006 exactreq007 exactreq008 exactreq009 exactreq010 exactreq011 exactreq012 exactreq013 exactreq014 exactreq015 exactreq016 exactreq017 exactreq018 exactreq019 exactreq020 exactreq021 exactreq022 exactreq023 exactreq024 exactreq025 exactreq026 exactreq027 exactreq028 exactreq029 exactreq030 exactreq031 exactreq032 exactreq033 exactreq034 exactreq035 exactreq036 exactreq037 exactreq038 exactreq039 exactreq040 exactreq041 exactreq042 exactreq043 exactreq044 exactreq045 exactreq046 exactreq047 exactreq048 exactreq049 exactreq050 exactreq051 exactreq052 exactreq053 exactreq054 exactreq055 exactreq056 exactreq057 exactreq058 exactreq059 exactreq060 exactreq061 exactreq062 exactreq063 exactreq064 exactreq065 exactreq066 exactreq067 exactreq068 exactreq069 exactreq070 exactreq071 exactreq072 exactreq073 exactreq074 exactreq075 exactreq076 exactreq077 exactreq078 exactreq079 exactreq080 exactreq081 exactreq082 exactreq083 exactreq084 exactreq085 exactreq086 exactreq087 exactreq088 exactreq089 exactreq090 exactreq091 exactreq092 exactreq093 exactreq094 exactreq095 exactreq096 exactreq097 exactreq098 exactreq099"
+          }
+        },
+        {
+          "at": "2026-01-04T20:30:00Z",
+          "key": "dc:dice:p0078",
+          "status": "live",
+          "posting": {
+            "ats": "dc",
+            "company": "Cobalt Systems",
+            "title": "Storage Kernel Engineer",
+            "location": "Austin, TX",
+            "url": "https://www.dice.com/job-detail/p0078?req_id=R-90421",
+            "description": "boardcopyreq000 boardcopyreq001 boardcopyreq002 boardcopyreq003 boardcopyreq004 boardcopyreq005 boardcopyreq006 boardcopyreq007 boardcopyreq008 boardcopyreq009 boardcopyreq010 boardcopyreq011"
+          }
+        },
+        {
+          "at": "2026-01-04T20:40:00Z",
+          "key": "pg:careers-cobalt-example:p0079",
+          "status": "live",
+          "posting": {
+            "ats": "pg",
+            "company": "Cobalt Systems",
+            "title": "Release Infrastructure Engineer - Onsite",
+            "location": "Austin, TX",
+            "url": "https://careers.cobalt.example/jobs/p0079?req_id=R-90422",
+            "description": "exactmode000 exactmode001 exactmode002 exactmode003 exactmode004 exactmode005 exactmode006 exactmode007 exactmode008 exactmode009 exactmode010 exactmode011 exactmode012 exactmode013 exactmode014 exactmode015 exactmode016 exactmode017 exactmode018 exactmode019 exactmode020 exactmode021 exactmode022 exactmode023 exactmode024 exactmode025 exactmode026 exactmode027 exactmode028 exactmode029 exactmode030 exactmode031 exactmode032 exactmode033 exactmode034 exactmode035 exactmode036 exactmode037 exactmode038 exactmode039 exactmode040 exactmode041 exactmode042 exactmode043 exactmode044 exactmode045 exactmode046 exactmode047 exactmode048 exactmode049 exactmode050 exactmode051 exactmode052 exactmode053 exactmode054 exactmode055 exactmode056 exactmode057 exactmode058 exactmode059 exactmode060 exactmode061 exactmode062 exactmode063 exactmode064 exactmode065 exactmode066 exactmode067 exactmode068 exactmode069 exactmode070 exactmode071 exactmode072 exactmode073 exactmode074 exactmode075 exactmode076 exactmode077 exactmode078 exactmode079 exactmode080 exactmode081 exactmode082 exactmode083 exactmode084 exactmode085 exactmode086 exactmode087 exactmode088 exactmode089 exactmode090 exactmode091 exactmode092 exactmode093 exactmode094 exactmode095 exactmode096 exactmode097 exactmode098 exactmode099"
+          }
+        },
+        {
+          "at": "2026-01-04T20:50:00Z",
+          "key": "dc:dice:p0080",
+          "status": "live",
+          "posting": {
+            "ats": "dc",
+            "company": "Cobalt Systems",
+            "title": "Release Infrastructure Engineer - Remote",
+            "location": "Austin, TX",
+            "url": "https://www.dice.com/job-detail/p0080?req_id=R-90422",
+            "description": "boardcopymode000 boardcopymode001 boardcopymode002 boardcopymode003 boardcopymode004 boardcopymode005 boardcopymode006 boardcopymode007 boardcopymode008 boardcopymode009 boardcopymode010 boardcopymode011"
+          }
         }
       ]
     },
@@ -1419,6 +1498,7 @@
       "cluster_id": "c-life-handoff",
       "survivor_key": "gh:b033:p0066",
       "category": "lifecycle_policy",
+      "expected_status": "digested",
       "note": "employer digested day 3 becomes survivor"
     },
     {
@@ -1426,13 +1506,16 @@
       "cluster_id": "c-life-handoff",
       "survivor_key": "gh:b033:p0066",
       "category": "lifecycle_policy",
-      "note": "digested board copy hands off day 3"
+      "expected_status": "duplicate",
+      "expected_lifecycle": "waiting",
+      "note": "digested board copy waited day 2 then handed off day 3"
     },
     {
       "key": "lv:b034:p0068",
       "cluster_id": "c-life-carryover",
       "survivor_key": "lv:b034:p0068",
       "category": "lifecycle_policy",
+      "expected_status": "digested",
       "note": "employer survivor for carryover"
     },
     {
@@ -1440,6 +1523,8 @@
       "cluster_id": "c-life-carryover",
       "survivor_key": "lv:b034:p0068",
       "category": "lifecycle_policy",
+      "expected_status": "duplicate",
+      "expected_lifecycle": "carried_over",
       "note": "worked-on board copy carried over and folded"
     },
     {
@@ -1447,6 +1532,7 @@
       "cluster_id": "c-life-prot-a",
       "survivor_key": "gh:b035:p0069",
       "category": "lifecycle_policy",
+      "expected_status": "live",
       "note": "unprotected employer posting"
     },
     {
@@ -1454,6 +1540,8 @@
       "cluster_id": "c-life-prot-b",
       "survivor_key": "gh:b035:p0070",
       "category": "lifecycle_policy",
+      "expected_status": "live",
+      "expected_lifecycle": "kept",
       "note": "protected mark prevents demotion"
     },
     {
@@ -1461,6 +1549,7 @@
       "cluster_id": "c-life-kept-emp",
       "survivor_key": "ab:b036:p0072",
       "category": "lifecycle_policy",
+      "expected_status": "digested",
       "note": "employer posting"
     },
     {
@@ -1468,6 +1557,8 @@
       "cluster_id": "c-life-kept-board",
       "survivor_key": "dc:dice:p0071",
       "category": "lifecycle_policy",
+      "expected_status": "digested",
+      "expected_lifecycle": "kept",
       "note": "worked-on digested board kept"
     },
     {
@@ -1475,6 +1566,8 @@
       "cluster_id": "c-life-wrongway",
       "survivor_key": "gh:b037:p0074",
       "category": "lifecycle_policy",
+      "expected_status": "digested",
+      "expected_lifecycle": "repaired",
       "note": "repaired employer survivor"
     },
     {
@@ -1482,7 +1575,51 @@
       "cluster_id": "c-life-wrongway",
       "survivor_key": "gh:b037:p0074",
       "category": "lifecycle_policy",
-      "note": "dice folded onto repaired employer"
+      "expected_status": "duplicate",
+      "expected_lifecycle": "waiting",
+      "note": "dice waited day 4 then folded onto repaired employer day 5"
+    },
+    {
+      "key": "gh:b038:p0075",
+      "cluster_id": "c-exact-url",
+      "survivor_key": "gh:b038:p0075",
+      "category": "exact_identity",
+      "note": "greenhouse employer canonical for normalized URL"
+    },
+    {
+      "key": "pg:linkedin-com-scrape:p0076",
+      "cluster_id": "c-exact-url",
+      "survivor_key": "gh:b038:p0075",
+      "category": "exact_identity",
+      "note": "linkedin scrape folded by normalized apply_url"
+    },
+    {
+      "key": "pg:careers-cobalt-example:p0077",
+      "cluster_id": "c-exact-req",
+      "survivor_key": "pg:careers-cobalt-example:p0077",
+      "category": "exact_identity",
+      "note": "employer careers page canonical for cross-ATS req_id"
+    },
+    {
+      "key": "dc:dice:p0078",
+      "cluster_id": "c-exact-req",
+      "survivor_key": "pg:careers-cobalt-example:p0077",
+      "category": "exact_identity",
+      "note": "dice copy folded by cross-ATS req_id"
+    },
+    {
+      "key": "pg:careers-cobalt-example:p0079",
+      "cluster_id": "c-exact-neg-mode-a",
+      "survivor_key": "pg:careers-cobalt-example:p0079",
+      "category": "exact_identity",
+      "note": "explicit onsite posting must not fold with remote copy sharing req_id"
+    },
+    {
+      "key": "dc:dice:p0080",
+      "cluster_id": "c-exact-neg-mode-b",
+      "survivor_key": "dc:dice:p0080",
+      "category": "exact_identity",
+      "note": "explicit remote posting conflicts with onsite employer posting"
     }
   ]
 }

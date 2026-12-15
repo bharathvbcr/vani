@@ -126,9 +126,10 @@ type NearDupOptions struct {
 	// onto survivor, the posting it would be a Duplicate of: the owner's work
 	// on the copy may or may not already live on the survivor, and the caller
 	// decides. It is asked only about a would-be duplicate, and protects
-	// digested postings only (job-board and employer): one already shown may
-	// have been worked on, and is never demoted then. A posting not yet digested
-	// is protected by Protected alone. Nil protects nothing more; a caller that
+	// browsable postings only (posting.Status.Browsable, job-board and
+	// employer): one the Jobs views already list may have been worked on, and
+	// is never demoted then. A posting not yet triaged is protected by
+	// Protected alone. Nil protects nothing more; a caller that
 	// could not read what the owner worked on passes one that protects every
 	// posting.
 	WorkedOn func(copy, survivor posting.Key) bool
