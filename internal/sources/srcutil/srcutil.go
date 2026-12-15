@@ -569,10 +569,13 @@ func fetchX(ctx context.Context, d egress.Doer, method, rawURL string, body []by
 	}
 	switch {
 	case err == nil:
-		if path == "/robots.txt" || keepHostProbe(ctx) {
+		if path == "/robots.txt" || keepHostProbe(ctx) || out.Status >= 400 {
 			// A CDN-cached /robots.txt 200 or an MCP handshake reply does not
 			// prove a rate-limited API host has reopened; leave any probe state
-			// for the board's own request while still clearing silent.
+			// for the board's own request while still clearing silent. Nor does
+			// a 4xx or 5xx the caller's ok accepted (site discovery reads a 404
+			// or a 503 itself): it says what the same status says when ok
+			// refuses it, which is heard, not answered.
 			th.heard(host)
 			th.inconclusive(host, ticket.probeWhy != "")
 		} else {
