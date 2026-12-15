@@ -122,7 +122,7 @@ export type ExtensionToBackground =
   | { type: "editAnswer"; key: string; value: string[]; review?: boolean }
   | { type: "replaceBank"; json: string }
   | { type: "clearBank" }
-  | { type: "clearLocal" }
+  | { type: "clearLocal"; includeVault?: boolean }
   | { type: "resetHome" }
   | ContactsMessage
   /** Whether the one-time copy of bank basics into Jarvis has finished. */
@@ -257,7 +257,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   editAnswer: m => typeof m.key === "string" && Array.isArray(m.value) && (m.review === undefined || typeof m.review === "boolean"),
   replaceBank: m => typeof m.json === "string" && utf8Within(m.json, MAX_BANK_BYTES),
   clearBank: () => true,
-  clearLocal: () => true,
+  clearLocal: m => optBool(m.includeVault),
   resetHome: () => true,
   draft: m => typeof m.question === "string" && optAttempt(m.attempt),
   contacts: m => (m.op === "list")

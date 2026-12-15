@@ -157,6 +157,34 @@ describe("clearLocal and resetHome", () => {
     expect(local).toEqual({ unrelated: "keep" });
   });
 
+  test("clearLocal rejects without includeVault when browser vault encryption is active and succeeds with includeVault: true", async () => {
+    const encryptedEnvelope = { v: 1, kdf: "PBKDF2-SHA256", iterations: 2000, salt: "AAAA", iv: "BBBB", ct: "CCCC" };
+    local = {
+      vaniBank: encryptedEnvelope,
+      vaniVaultPref: "encrypted",
+      vaniBankMerged: "x",
+      vaniBankHomeReset: true,
+      vaniContactsCopied: true,
+      unrelated: "keep",
+    };
+
+    const rejected = await ask({ type: "clearLocal" }, popup);
+    expect(rejected.ok).toBeUndefined();
+    expect(typeof rejected.error).toBe("string");
+    expect(rejected.error).toMatch(/vault encryption is active/i);
+    expect(local.vaniBank).toEqual(encryptedEnvelope);
+    expect(local.vaniVaultPref).toBe("encrypted");
+    expect(local.vaniContactsCopied).toBe(true);
+
+    const malformed = await ask({ type: "clearLocal", includeVault: "yes" }, popup);
+    expect(malformed.ok).toBeUndefined();
+    expect(malformed.error).toMatch(/malformed clearLocal/i);
+
+    const wiped = await ask({ type: "clearLocal", includeVault: true }, popup);
+    expect(wiped).toMatchObject({ ok: true });
+    expect(local).toEqual({ unrelated: "keep" });
+  });
+
   test("resetHome removes only the Mac app link marker", async () => {
     local = { vaniBank: { version: 1 }, vaniBankHome: "mac-app" };
     expect(await ask({ type: "resetHome" }, popup)).toMatchObject({ ok: true });

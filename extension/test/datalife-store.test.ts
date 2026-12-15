@@ -168,4 +168,112 @@ describe("store lifecycle cleanup", () => {
     await expect(store.clearLocal()).rejects.toThrow(/local remove failed/);
     expect(session.data.vaniBankHome).toBeUndefined();
   });
+
+  it("clearLocal without includeVault rejects on locked and unlocked encrypted vaults and leaves vaniBank intact", async () => {
+    const local = makeArea();
+    const session: SessionArea & { data: Record<string, unknown> } = makeArea();
+    const store = createStore({
+      local,
+      session,
+      transport: async () => { throw new Error("offline"); },
+      vaultIterations: 2_000,
+    });
+    await store.enableVault("guard-clear-local-pass");
+    const envelope = local.data.vaniBank;
+    expect(envelope).toBeDefined();
+    expect(local.data.vaniVaultPref).toBe("encrypted");
+    expect(session.data.vaniVaultSessionKey).toBeDefined();
+
+    // Unlocked encrypted vault: rejected without includeVault
+    await expect(store.clearLocal()).rejects.toThrow(/vault encryption is active/i);
+    await expect(store.clearLocal({ includeVault: false })).rejects.toThrow(/vault encryption is active/i);
+    expect(local.data.vaniBank).toEqual(envelope);
+    expect(local.data.vaniVaultPref).toBe("encrypted");
+    expect(session.data.vaniVaultSessionKey).toBeDefined();
+
+    // Locked encrypted vault: also rejected without includeVault
+    await store.lockVault();
+    await expect(store.clearLocal()).rejects.toThrow(/vault encryption is active/i);
+    expect(local.data.vaniBank).toEqual(envelope);
+    expect(local.data.vaniVaultPref).toBe("encrypted");
+  });
+
+  it("clearLocal without includeVault rejects when only orphaned vaniVaultPref is encrypted", async () => {
+    const local = makeArea();
+    const session: SessionArea & { data: Record<string, unknown> } = makeArea();
+    local.data.vaniVaultPref = "encrypted";
+    const store = createStore({ local, session, transport: async () => { throw new Error("offline"); } });
+
+    await expect(store.clearLocal()).rejects.toThrow(/vault encryption is active/i);
+    expect(local.data.vaniVaultPref).toBe("encrypted");
+  });
+
+  it("clearLocal({ includeVault: true }) wipes encrypted vault, preference, reset marker, session key, and memory key", async () => {
+    const local = makeArea();
+    const session: SessionArea & { data: Record<string, unknown> } = makeArea();
+    const store = createStore({
+      local,
+      session,
+      transport: async () => { throw new Error("offline"); },
+      vaultIterations: 2_000,
+    });
+    await store.enableVault("wipe-clear-local-pass");
+    local.data.vaniBankHomeReset = true;
+    local.data.vaniBankHome = "mac-app";
+    local.data.vaniBankMerged = "digest-1";
+    local.data.unrelatedKey = "keep";
+
+    await store.clearLocal({ includeVault: true });
+
+    expect(local.data.vaniBank).toBeUndefined();
+    expect(local.data.vaniVaultPref).toBeUndefined();
+    expect(local.data.vaniBankMerged).toBeUndefined();
+    expect(local.data.vaniBankHome).toBeUndefined();
+    expect(local.data.vaniBankHomeReset).toBeUndefined();
+    expect(local.data.vaniVaultKeyRevoked).toBeUndefined();
+    expect(local.data.unrelatedKey).toBe("keep");
+    expect(session.data.vaniVaultSessionKey).toBeUndefined();
+
+    // Store is unencrypted and ready for new plaintext writes (vaultKeyMem was cleared too).
+    const status = await store.vaultStatus();
+    expect(status.encrypted).toBe(false);
+    expect(status.locked).toBe(false);
+    await store.replaceBank(emptyBank());
+    expect(local.data.vaniBank).toEqual(emptyBank());
+  });
+
+  it("clearLocal({ includeVault: true }) keeps vaniVaultKeyRevoked true when session.remove fails and clears on retry", async () => {
+    const local = makeArea();
+    const base = makeArea();
+    let failSessionRemove = false;
+    const session: SessionArea & { data: Record<string, unknown> } = {
+      ...base,
+      async remove(key: string) {
+        if (failSessionRemove) throw new Error("session remove failed");
+        await base.remove(key);
+      },
+    };
+    const store = createStore({
+      local,
+      session,
+      transport: async () => { throw new Error("offline"); },
+      vaultIterations: 2_000,
+    });
+    await store.enableVault("revoke-clear-local-pass");
+    expect(session.data.vaniVaultSessionKey).toBeDefined();
+
+    failSessionRemove = true;
+    await expect(store.clearLocal({ includeVault: true })).rejects.toThrow(/session remove failed.*try again/);
+    expect(local.data.vaniBank).toBeUndefined();
+    expect(local.data.vaniVaultPref).toBeUndefined();
+    expect(session.data.vaniVaultSessionKey).toBeDefined();
+    expect(local.data.vaniVaultKeyRevoked).toBe(true);
+
+    // Retry succeeds and finishes removing both the session key and revocation marker.
+    failSessionRemove = false;
+    await store.clearLocal({ includeVault: true });
+    expect(session.data.vaniVaultSessionKey).toBeUndefined();
+    expect(local.data.vaniVaultKeyRevoked).toBeUndefined();
+    expect((await store.vaultStatus()).encrypted).toBe(false);
+  });
 });
