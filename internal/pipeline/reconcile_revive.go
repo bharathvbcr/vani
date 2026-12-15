@@ -139,8 +139,10 @@ func reparentEvents(l ledger.Ledger, idx *ledgerIndex, demoted, root posting.Key
 // is unchanged or the edit is kept (reviveEvent); if another live record is
 // provably the same job (twinOf, ranked at the record's own first sighting) it
 // instead becomes that record's duplicate in the same event, unless the user
-// marked it (protected) or rec carries a remembered status and the twin is not
-// yet Digested (so triage cannot later drop the twin and hide a shown copy).
+// marked it (protected), rec carries a remembered status and the twin is not
+// yet Digested (so triage cannot later drop the twin and hide a shown copy), or
+// rec is a job-board copy remembering Digested that the owner worked on
+// (survivorPolicy.jobBoardRetainsSurvivor, canDemote's rule without CarryOver).
 // A record that comes back open, Live or restored to the status it remembers,
 // then does what a newly written one does (markTwins): it stands for the role
 // again, so the open records it outranks become its duplicates in this run.
@@ -156,7 +158,12 @@ func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p 
 	var why string
 	if !policy.isProtected(rec.Key) {
 		if k, w, ok := twinOf(p, rec.FirstSeen, idx, policy); ok && k != of && !chain[k] {
-			if r, found := l.Get(k); found && !closed(r.Status) && (!shown || r.Status == posting.Digested) {
+			// A copy remembering Digested that the owner worked on keeps its
+			// survivor status as canDemote keeps it in AnnotateNearDuplicates:
+			// Reconcile has no CarryOver, so folding it would strand its work.
+			fs, _ := rememberedStatus(rec)
+			if r, found := l.Get(k); found && !closed(r.Status) && (!shown || r.Status == posting.Digested) &&
+				!policy.jobBoardRetainsSurvivor(rec.Key, fs, p.SourceHost, k) {
 				twin, why = k, w
 			}
 		}

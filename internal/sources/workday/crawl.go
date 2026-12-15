@@ -492,16 +492,43 @@ func pagedTotal(first listPage) (stop int, ok bool) {
 // sameFirstPage reports whether page is Workday's wrap back to the first page.
 // It compares ExternalPath at the first aligned index where both pages carry a
 // non-empty path so a stub at index 0 does not disable wrap detection, and
-// returns false when no aligned index has two non-empty paths.
+// returns false when no aligned index has two non-empty paths. A match there is
+// not enough: every non-empty path on page must also be one of the first
+// page's (or sit where page 1 had a stub, which may have filled in), so one
+// repeated row cannot hide a page of new jobs. Page 1 served
+// again after a posting on it closed (its rows moved up) is still the wrap.
 func sameFirstPage(first, page []listedJob) bool {
 	n := min(len(first), len(page))
+	aligned := false
 	for i := range n {
 		if first[i].ExternalPath == "" || page[i].ExternalPath == "" {
 			continue
 		}
-		return first[i].ExternalPath == page[i].ExternalPath
+		if first[i].ExternalPath != page[i].ExternalPath {
+			return false
+		}
+		aligned = true
+		break
 	}
-	return false
+	if !aligned {
+		return false
+	}
+	onFirst := make(map[string]bool, len(first))
+	for _, r := range first {
+		if r.ExternalPath != "" {
+			onFirst[r.ExternalPath] = true
+		}
+	}
+	for i, r := range page {
+		if r.ExternalPath == "" || onFirst[r.ExternalPath] {
+			continue
+		}
+		if i < len(first) && first[i].ExternalPath == "" {
+			continue // a stub on page 1 that filled in on the wrap
+		}
+		return false
+	}
+	return true
 }
 
 // walk lists every row of the query applied (with w.term) and returns the

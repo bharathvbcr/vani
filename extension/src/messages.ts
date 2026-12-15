@@ -61,7 +61,7 @@ export type PageToBackground =
   // is on the sender's own origin (pageSentURL: a single-page board pushes new URLs the browser's sender.url never shows), else the sender URL; keeps the offer for the sender's tab, and marks only on appliedMark.
   | { type: "appliedSignal"; url?: string }
   | { type: "appliedPending" }
-  | { type: "appliedMark" }
+  | { type: "appliedMark"; key?: string }
   | { type: "appliedDismiss" }
   /** Vani's own jobs row for the sender's page (jobrow.ts), asked of the Mac app; `{ row: null }` when there is none. */
   | { type: "jobRow"; url?: string }
@@ -131,7 +131,7 @@ export type ExtensionToBackground =
   // tracked page offers the same question, on any host).
   | { type: "appliedSignal"; url: string; tabId?: number }
   | { type: "appliedPending"; tabId?: number }
-  | { type: "appliedMark"; tabId?: number }
+  | { type: "appliedMark"; tabId?: number; key?: string }
   | { type: "appliedDismiss"; tabId?: number }
   /** The registered frames of a tab; the popup names the active tab. */
   | { type: "frames"; tabId?: number }
@@ -273,7 +273,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   appliedPending: optTabId,
   jobRow: () => true,
   jobKey: () => true,
-  appliedMark: optTabId,
+  appliedMark: m => optTabId(m) && (m.key === undefined || (typeof m.key === "string" && m.key.length > 0 && m.key.length <= 512)),
   appliedDismiss: optTabId,
   bootContent: () => true,
   bootCrawler: () => true,

@@ -1006,6 +1006,45 @@ func TestExactIdentityHandoffGuardrailsAndDecideLeaf(t *testing.T) {
 		wantStatus(t, l, jbKey, posting.Digested)
 	})
 
+	// A requisition id alone is issued per employer: two employers whose names
+	// only relate (here, by their first word) can each have JR-77777. Such a pair
+	// folds by requisition only when the titles also agree; the same employer
+	// name needs no more (PR #587 review).
+	t.Run("shared_requisition_related_company_needs_title_agreement", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, boardCo, boardTitle, empCo, empTitle string
+			wantDup                                    int
+		}{
+			{name: "first_word_only_different_title", boardCo: "Acme Health", boardTitle: "Data Engineer", empCo: "Acme Energy", empTitle: "Field Service Technician", wantDup: 0},
+			{name: "first_word_only_same_title", boardCo: "Acme Health", boardTitle: "Data Engineer", empCo: "Acme Health Partners", empTitle: "Data Engineer", wantDup: 1},
+			{name: "same_company_different_title", boardCo: "Acme Corp", boardTitle: "Backend Developer", empCo: "Acme", empTitle: "Staff Platform Engineer", wantDup: 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				jbKey, _ := posting.DiceKey("dice", "d-req-rel")
+				empKey, _ := posting.WorkdayKey("acmeco", "careers", "JR-77777")
+				putPost(t, l, posting.Posting{
+					Key: jbKey, ATS: posting.Dice, Company: tc.boardCo, Title: tc.boardTitle, Location: "Austin, TX",
+					URL: "https://www.dice.com/job-detail/d-req-rel?req_id=JR-77777", Description: shortDesc,
+				}, t0, posting.Digested)
+				putPost(t, l, posting.Posting{
+					Key: empKey, ATS: posting.Workday, Company: tc.empCo, Title: tc.empTitle, Location: "Austin, TX",
+					URL: "https://acmeco.wd1.myworkdayjobs.com/careers/job/Austin/Role_JR-77777", Description: empDesc,
+				}, t1, posting.Digested)
+
+				nd := annotate(t, l, t1.Add(time.Minute), NearDupOptions{})
+				if nd.Duplicates != tc.wantDup {
+					t.Fatalf("neardup = %+v, want Duplicates=%d", nd, tc.wantDup)
+				}
+				if tc.wantDup == 1 {
+					wantDuplicate(t, l, jbKey, empKey)
+				} else {
+					wantStatus(t, l, jbKey, posting.Digested)
+				}
+			})
+		}
+	})
+
 	t.Run("decideLeaf_treats_exact_identity_candidate_as_non_leaf", func(t *testing.T) {
 		l := openLedger(t)
 		const u = "https://boards.greenhouse.io/acme/jobs/5556666"

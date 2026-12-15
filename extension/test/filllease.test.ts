@@ -51,6 +51,23 @@ describe("createFillLeaseStore", () => {
     if (c2.ok) expect(c2.fillId).not.toBe(c1.fillId);
   });
 
+  // PR #587 review: arm is the restart-visible record of the frames a Fill is handed to. If the session store cannot save it,
+  // arm fails (and dispatchFill asks no frame) instead of leaving the frames only in this worker's memory.
+  test("arm fails closed when the session store cannot save the armed frames", async () => {
+    const { backing } = memoryBacking();
+    let failSave = false;
+    const flaky: FillLeaseStoreBacking = { load: backing.load, save: async e => { if (failSave) throw new Error("quota"); await backing.save(e); } };
+    const leases = createFillLeaseStore({ store: flaky, now: () => 1_000 });
+    const c = await leases.claim(5);
+    expect(c.ok).toBe(true);
+    if (!c.ok) return;
+    failSave = true;
+    await expect(leases.arm(5, c.fillId, [0, 2])).rejects.toThrow();
+    failSave = false;
+    await leases.arm(5, c.fillId, [0, 2]);
+    expect(Object.keys((await leases.get(5))?.frames ?? {}).sort()).toEqual(["0", "2"]);
+  });
+
   test("falls back cleanly to in-memory storage when no session store is provided", async () => {
     let t = 1_000;
     const leases = createFillLeaseStore({ now: () => t });

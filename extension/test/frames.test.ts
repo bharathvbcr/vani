@@ -227,6 +227,29 @@ describe("attachResume and tabId across frames", () => {
     expect(mergeFill(r).map(o => o.label)).toEqual(["tab 7 frame 0", "tab 7 frame 4"]);
   });
 
+  // PR #587 review: a fill lease must be written (restart-visible) before any frame is handed the Fill, so beforeAsk is
+  // awaited, and one that fails sends nothing.
+  test("beforeAsk is awaited before any frame is asked, and a failing one asks no frame", async () => {
+    const { asked } = twoTabs(() => ({ outcomes: [] }));
+    let armed = false;
+    const seenArmed: boolean[] = [];
+    const sendOrder = (g.chrome as { tabs: { sendMessage: (...a: unknown[]) => Promise<unknown> } }).tabs;
+    const inner = sendOrder.sendMessage;
+    sendOrder.sendMessage = async (...a: unknown[]) => { if ((a[1] as { type?: string }).type === attach.type) seenArmed.push(armed); return inner(...a); };
+    await toFrames<FillReply>(attach, {
+      registered: async () => [0, 4], tabId: 7,
+      beforeAsk: async () => { await new Promise(r => setTimeout(r, 20)); armed = true; },
+    });
+    expect(seenArmed.length).toBeGreaterThan(0);
+    expect(seenArmed.every(Boolean)).toBe(true);
+    asked.length = 0;
+    await expect(toFrames<FillReply>(attach, {
+      registered: async () => [0, 4], tabId: 7, frameId: 0,
+      beforeAsk: async () => { throw new Error("lease not saved"); },
+    })).rejects.toThrow("lease not saved");
+    expect(asked).toEqual([]);
+  });
+
   test("without tabId the active tab is asked, as before", async () => {
     const { asked, queried } = twoTabs(() => ({ outcomes: [] }));
     await toFrames<FillReply>(attach, { registered: async () => [0] });

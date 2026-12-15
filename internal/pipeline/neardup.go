@@ -1859,8 +1859,11 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]int, bool)
 		}
 	}
 	// Shared-requisition lookup: cross-ATS employer postings sharing at least
-	// one requisition ID and matching by FallbackKey or same/related company
-	// with non-conflicting directionalPlaceFit.
+	// one requisition ID and matching by FallbackKey, or by the same company
+	// with non-conflicting directionalPlaceFit. A requisition id is issued per
+	// employer, so a company that is only related (relatedCompany, which can be
+	// a shared first word) is not identity: it folds here only when the titles
+	// also agree (reqTitleAgrees).
 	if len(a.reqs) > 0 {
 		checkReqList := func(list []int) bool {
 			for idx, j := range list {
@@ -1881,7 +1884,10 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]int, bool)
 					add(j)
 					continue
 				}
-				if sameOrRelatedCompany(a.company, b.company) && directionalPlaceFit(a.place(), b.place(), false) != placeConflict {
+				if a.company == "" || b.company == "" || directionalPlaceFit(a.place(), b.place(), false) == placeConflict {
+					continue
+				}
+				if a.company == b.company || (relatedCompany(a.company, b.company) && reqTitleAgrees(a, b)) {
 					add(j)
 				}
 			}
@@ -1899,10 +1905,19 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]int, bool)
 	return out, true
 }
 
-// sameOrRelatedCompany reports whether two looseCompany names are non-empty and
-// either equal or related (relatedCompany).
-func sameOrRelatedCompany(a, b string) bool {
-	return a != "" && b != "" && (a == b || relatedCompany(a, b))
+// reqTitleAgrees is the corroboration a shared requisition id needs between
+// related but unequal companies: the loose titles overlap by NearDupTitleMin
+// (a's cut title counted, as in the lexical lookup), or the role titles are
+// equal.
+func reqTitleAgrees(a, b *dupRec) bool {
+	if a.role != "" && a.role == b.role {
+		return true
+	}
+	sim := textsim.Jaccard(a.title, b.title)
+	if a.cutTitle != nil {
+		sim = max(sim, textsim.Jaccard(a.cutTitle, b.title))
+	}
+	return sim >= NearDupTitleMin
 }
 
 // crossCountryConflict reports whether both parsed locations specify canonical

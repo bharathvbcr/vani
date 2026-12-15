@@ -6,6 +6,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
 )
 
 func reviveDay(n int) time.Time { return t0.Add(time.Duration(n) * 24 * time.Hour) }
@@ -580,4 +581,59 @@ func TestDuplicateChainExcludesDeadChainWhenRetargeting(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 	wantDuplicate(t, l, lv.Key, gh3.Key)
+}
+
+// A Digested job-board copy that was demoted to Duplicate and then worked on
+// (WorkedOn) is not folded onto an employer twin when its survivor goes: its
+// work is keyed to it and Reconcile cannot carry it over, so it comes back
+// open as Digested, as canDemote keeps such a copy in AnnotateNearDuplicates
+// (PR #587 review). An unworked copy still folds onto the twin.
+func TestReviveKeepsWorkedDigestedBoardCopyOpen(t *testing.T) {
+	dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+	const u = "https://boards.greenhouse.io/acme/jobs/5559999"
+	jbKey, err := posting.DiceKey("dice", "d-worked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empKey, err := posting.GreenhouseKey("acme", "5559999")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jb := posting.Posting{Key: jbKey, ATS: posting.Dice, Company: "Acme", Title: "Engineer", Location: "Austin, TX",
+		URL: "https://www.dice.com/job-detail/d-worked", ApplyURL: u, Description: "d"}
+	emp := posting.Posting{Key: empKey, ATS: posting.Greenhouse, Company: "Acme", Title: "Staff Engineer", Location: "Austin, TX",
+		URL: u, Description: "e"}
+	for _, worked := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unworked_folds", true: "worked_stays_open"}[worked], func(t *testing.T) {
+			l := openLedger(t)
+			reconcileOne(t, l, dcBoard, t0, jb)
+			for _, ev := range []ledger.Event{
+				{V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: jbKey, Status: posting.Digested, Reason: "digested"},
+				{V: ledger.SchemaVersion, At: t0.Add(2 * time.Minute), Key: jbKey, Status: posting.Duplicate,
+					Annotations: map[string]string{DuplicateOfKey: "greenhouse:acme:404", DuplicateFromKey: string(posting.Digested)}, Reason: "duplicate of greenhouse:acme:404"},
+				{V: ledger.SchemaVersion, At: t1, Key: empKey, Status: posting.Live, Posting: &emp},
+				{V: ledger.SchemaVersion, At: t1.Add(time.Second), Key: empKey, Status: posting.Digested, Reason: "digested"},
+			} {
+				if err := l.Append(ctx, ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rc := NewReconciler(l)
+			if worked {
+				rc.WorkedOn(func(copyKey, _ posting.Key) bool { return copyKey == jbKey })
+			}
+			s, err := rc.Reconcile(ctx, dcBoard, []posting.Posting{jb}, reviveDay(2))
+			if err != nil || s.Revived != 1 {
+				t.Fatalf("%+v %v", s, err)
+			}
+			if !worked {
+				wantDuplicate(t, l, jbKey, empKey)
+				return
+			}
+			r := rec(t, l, jbKey)
+			if r.Status != posting.Digested || r.Annotations[DuplicateOfKey] != "" {
+				t.Fatalf("worked copy: %s %v, want Digested and open", r.Status, r.Annotations)
+			}
+		})
+	}
 }

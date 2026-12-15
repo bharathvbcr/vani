@@ -54,6 +54,22 @@ describe("broker", () => {
     expect(calls.filter(c => c.op === "jobMark").length).toBe(1);
   });
 
+  // PR #587 review: the tab's slot can be replaced by a newer lookup while the older prompt is still on screen. A mark names
+  // the job the person accepted, and a slot holding another job is refused without a native call.
+  test("mark naming the shown job refuses when the tab's offer has since changed", async () => {
+    const other = { ...job, job: { ...job.job, key: "gh:acme:2", title: "Other Role" } };
+    let find: unknown = job;
+    const { broker, calls } = setup(m => (m.op === "jobMark" ? { ok: true, key: m.key, mark: "applied" } : find));
+    await broker.signal(7, "https://x.example/a");
+    find = other;
+    await broker.signal(7, "https://x.example/b"); // a newer lookup replaces the slot; the old prompt still shows gh:acme:1
+    expect(await broker.mark(7, "gh:acme:1")).toMatchObject({ code: "offer_changed" });
+    expect(calls.some(c => c.op === "jobMark")).toBe(false);
+    expect((await broker.pending(7))?.key).toBe("gh:acme:2"); // the newer offer stays
+    expect(await broker.mark(7, "gh:acme:2")).toMatchObject({ ok: true, offer: { key: "gh:acme:2" } });
+    expect(calls.filter(c => c.op === "jobMark")).toEqual([{ op: "jobMark", key: "gh:acme:2" }]);
+  });
+
   test("mark with no offer for the tab marks nothing", async () => {
     const { broker, calls } = setup();
     await broker.signal(7, "https://x.example/a");

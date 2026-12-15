@@ -104,6 +104,12 @@ describe("w3b: provenance of captured fields", () => {
     expect(s.ariaAttrNoDomStorm, "attribute-only mutation records do not trigger onDom").toBe(1);
   }, 20_000);
 
+  test("an ARIA widget the page rewrites after the trust window is not captured from the observer, and a page's pagehide sends nothing new", async () => {
+    const s = await scenarios();
+    expect(s.ariaLateOwnCaptured, "the person's own pick, set by the page within the trust window, is captured").toBe(1);
+    expect(s.ariaLateRewriteHeld, "a rewrite long after the person's last event is never sent by an untrusted pagehide").toBe(1);
+  }, 20_000);
+
   test("keyboard-only role=radio selections via Arrow or Space are captured before route change or pagehide", async () => {
     const s = await scenarios();
     expect(s.ariaKeyArrowCaptured, "ArrowRight update on role=radio is absorbed in bubble-phase keydown").toBe(1);

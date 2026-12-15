@@ -918,7 +918,9 @@ export function createTracker(d: TrackerDeps): Tracker {
               const target = rec.target as Element | null;
               if (target && target.nodeType === 1 && operated.has(target)) {
                 const r = fieldOf(target);
-                if (r && (r.widget === "aria-radio" || r.widget === "aria-checkbox")) {
+                // Only while the person's own interaction is live (TRUST_WINDOW_MS): a later rewrite is the page's, and waits for
+                // their next trusted flush, which re-reads operated widgets ("operated"), never for an untrusted pagehide.
+                if (r && (r.widget === "aria-radio" || r.widget === "aria-checkbox") && live(r)) {
                   if (!seenFields) seenFields = new Set();
                   if (!seenFields.has(r)) {
                     seenFields.add(r);

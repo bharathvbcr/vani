@@ -315,6 +315,15 @@ describe("flow", () => {
     expect(ui).toEqual(["offer:gh:acme:1", "working", "done:gh:acme:1"]);
   });
 
+  test("accept names the job it showed, and a reply for another job is not success", async () => {
+    const { flow, sent, ui } = setup({ reply: m => (m.type === "appliedMark" ? { ok: true, offer: { key: "gh:acme:2", company: "Acme", title: "Other" } } : { offer }) });
+    await flow.submitted();
+    await flow.accept();
+    expect(sent.filter(m => m.type === "appliedMark")).toEqual([{ type: "appliedMark", key: "gh:acme:1" }]);
+    expect(ui.at(-1)?.startsWith("failed:")).toBe(true);
+    expect(ui).not.toContain("done:gh:acme:1");
+  });
+
   test("a failed mark shows why and can be retried", async () => {
     let ok = false;
     const { flow, sent, ui } = setup({ reply: m => (m.type === "appliedMark" ? (ok ? { ok: true } : { error: "jobs: no posting", code: "jobs" }) : { offer }) });

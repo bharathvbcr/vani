@@ -329,8 +329,11 @@ export interface Broker {
   signal(tabId: number | undefined, url: unknown, opts?: BrokerSignalOptions): Promise<SignalReply>;
   /** The offer waiting for this tab, if it has not expired. */
   pending(tabId: number | undefined): Promise<Offer | null>;
-  /** The user said yes: mark the job this tab was offered, and no other. */
-  mark(tabId: number | undefined): Promise<MarkReply>;
+  /**
+   * The user said yes: mark the job this tab was offered, and no other. `key` is the job the prompt showed: when the tab's
+   * offer has since been replaced by another job, nothing is marked (code "offer_changed").
+   */
+  mark(tabId: number | undefined, key?: string): Promise<MarkReply>;
   dismiss(tabId: number | undefined): Promise<void>;
 }
 
@@ -386,10 +389,11 @@ export function createBroker(d: BrokerDeps): Broker {
       if (k === null) return null;
       return (await table.get(k))?.offer ?? null;
     },
-    async mark(tabId) {
+    async mark(tabId, key) {
       const k = slot(tabId);
       const offer = k === null ? null : (await table.get(k))?.offer ?? null;
       if (k === null || !offer) return { error: "there is nothing to mark", code: "no_offer" };
+      if (key !== undefined && offer.key !== key) return { error: "the job on this page changed; ask again", code: "offer_changed" };
       let r: unknown;
       try { r = await d.native({ op: "jobMark", key: offer.key }); } catch {
         return { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" };
@@ -493,9 +497,12 @@ export function createAppliedFlow(d: FlowDeps): AppliedFlow {
       d.ui.working(offer);
       try {
         let r: unknown;
-        try { r = await d.send({ type: "appliedMark" }); } catch { r = { error: "the Vani Apply Mac app isn't reachable" }; }
+        // The mark names the job this prompt shows: the tab's offer may have been replaced since it was presented.
+        try { r = await d.send({ type: "appliedMark", key: offer.key }); } catch { r = { error: "the Vani Apply Mac app isn't reachable" }; }
         const o = typeof r === "object" && r !== null ? r as Record<string, unknown> : {};
-        if (o.ok === true) {
+        if (o.ok === true && isOffer(o.offer) && o.offer.key !== offer.key) {
+          d.ui.failed(offer, "the job on this page changed; ask again");
+        } else if (o.ok === true) {
           shown = null;
           d.ui.done(offer);
         } else {

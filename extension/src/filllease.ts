@@ -54,6 +54,7 @@ export interface ProbeApplyInput {
 
 export interface FillLeaseStore {
   claim(tabId: number): Promise<ClaimFillLeaseResult>;
+  /** Record the frames a Fill is handed to. Rejects when session storage could not save them (fail closed: ask no frame). */
   arm(tabId: number, fillId: string, frameIds: readonly number[]): Promise<void>;
   heartbeat(tabId: number, frameId: number, fillId?: string): Promise<boolean>;
   settle(tabId: number, frameId: number, fillId?: string): Promise<boolean>;
@@ -211,7 +212,10 @@ export function createFillLeaseStore(d: FillLeaseStoreDeps = {}): FillLeaseStore
         }
         lease.frames = frames;
         lease.updatedAt = t;
-        await write(m);
+        // Strict: the frames a Fill is about to be handed to must be in session storage first, so a worker that restarts
+        // mid-Fill finds them (and probes them) instead of an empty lease it would discard. A failed save rejects, and the
+        // caller asks no frame.
+        await write(m, { strict: true });
       });
     },
 

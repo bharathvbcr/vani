@@ -396,6 +396,25 @@ func TestSameFirstPage(t *testing.T) {
 			page:  []listedJob{row("/job/C"), row("/job/B")},
 			want:  false,
 		},
+		// One repeated row does not make a wrap: the other rows are new jobs the
+		// walk must read (PR #587 review: [stub,B,C..] then [X,B,D..]).
+		"one aligned match among new paths after a stub": {
+			first: []listedJob{stub, row("/job/B"), row("/job/C2"), row("/job/C3")},
+			page:  []listedJob{row("/job/X"), row("/job/B"), row("/job/D2"), row("/job/D3")},
+			want:  false,
+		},
+		"match at index 0 with new paths after it": {
+			first: []listedJob{row("/job/A"), row("/job/B"), row("/job/C")},
+			page:  []listedJob{row("/job/A"), row("/job/X"), row("/job/Y")},
+			want:  false,
+		},
+		// Page 1 served again after a posting on it closed: its rows moved up,
+		// every one is still page 1's, so it is still the wrap.
+		"wrap with page 1 rows moved up by a closed posting": {
+			first: []listedJob{row("/job/A"), row("/job/B"), row("/job/C"), row("/job/D")},
+			page:  []listedJob{row("/job/A"), row("/job/C"), row("/job/D")},
+			want:  true,
+		},
 		"stub at index 0 on first page only": {
 			first: []listedJob{stub, row("/job/B")},
 			page:  []listedJob{row("/job/A"), row("/job/B")},

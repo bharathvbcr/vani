@@ -998,7 +998,8 @@ async function dispatchFill(tabId: number, fillId: string, msg: FillMessage, tim
       tabId,
       timeoutMs,
       idempotent: false,
-      beforeAsk: ids => { void fillLeases.arm(tabId, fillId, ids).catch(() => undefined); },
+      // Awaited, and strict: the lease names its frames in session storage before any of them is handed the Fill.
+      beforeAsk: ids => fillLeases.arm(tabId, fillId, ids),
       ...(reopenFrame === undefined ? {} : { forFrame: (id: number): ToContent => ({ ...fillMsg, reopen: id === reopenFrame }) }),
     });
     // Settle terminal outcomes only; `r.busy` (FILL_BUSY) and `r.timedOut` stay leased until fillSettled, frameReady, navigation, or a failed probe.
@@ -1464,7 +1465,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     }
     case "appliedMark": {
       const tabId = ctx.tabId;
-      const r = await applied.mark(tabId);
+      const r = await applied.mark(tabId, msg.key);
       if ("ok" in r) void badge(tabId, false);
       return r;
     }

@@ -399,4 +399,51 @@ out.comboPage = (await windowRun(600, 2600, "page", "combo")) === "typed" ? 1 : 
   out.ariaKeyArrowCaptured = remoteIdx >= 0 && r.values[remoteIdx] === "No" ? 1 : 0;
   out.ariaKeySpacePagehide = travelIdx >= 0 && r.values[travelIdx] === "Yes" ? 1 : 0;
 }
+// H12: an operated ARIA widget the page rewrites long after the person's last trusted event on it: the observer does not take
+// the rewrite (only a live interaction is theirs), and an untrusted pagehide sends nothing new. The person's own value stays sent.
+{
+  const mkBtn = (name: string): Fake => {
+    const b: Fake = {
+      nodeType: 1, localName: "button", name, parentElement: null, getRootNode: () => ({}),
+      getAttribute: (a: string) => (a === "aria-pressed" ? "false" : null),
+    };
+    b.closest = (s: string) => (s.includes("aria-pressed") ? b : null);
+    return b;
+  };
+  const remote = mkBtn("remote"), hybrid = mkBtn("hybrid");
+  const extra = el("Favourite shell"), extra2 = el("Favourite editor");
+  fields = [
+    { info: { ...info("Work mode", []), kind: "radio", options: ["Remote", "Hybrid"] }, els: [remote, hybrid], widget: "aria-radio", manual: "" },
+    { info: info("Favourite shell"), els: [extra], widget: "native", manual: "" },
+    { info: info("Favourite editor"), els: [extra2], widget: "native", manual: "" },
+  ];
+  let now = 0;
+  const win = Object.assign(target(), { location: { href: "https://jobs.example/apply" } });
+  const doc = Object.assign(target(), { nodeType: 9, defaultView: win, visibilityState: "visible" });
+  const sent: Array<{ label: string; value: string }> = [];
+  const t = createTracker({
+    doc: doc as unknown as Document, host: "jobs.example", getBank: async () => emptyBank(), commitMs: 10, domMs: 10,
+    isTrusted: (e: Event) => e.type !== "pagehide",
+    clock: { now: () => now, setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: h => clearTimeout(h as ReturnType<typeof setTimeout>) },
+    send: async all => { sent.push(...all.map(x => ({ label: x.label, value: x.value.join("|") }))); return { added: all.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0 }; },
+  });
+  // The person picks Remote; the page sets it 180 ms later (inside the trust window): captured.
+  doc.fire("pointerdown", [remote]);
+  doc.fire("click", [remote]);
+  await sleep(20);
+  now = 180;
+  fields[0]!.info.value = ["Remote"];
+  lastMoCb?.([{ type: "attributes", target: remote, attributeName: "aria-pressed" } as unknown as MutationRecord]);
+  await t.flush("route change");
+  // Long after (past TRUST_WINDOW_MS), the page rewrites the widget to Hybrid and fires its own pagehide.
+  now = 180 + 60_000;
+  fields[0]!.info.value = ["Hybrid"];
+  lastMoCb?.([{ type: "attributes", target: hybrid, attributeName: "aria-pressed" } as unknown as MutationRecord, { type: "attributes", target: remote, attributeName: "aria-pressed" } as unknown as MutationRecord]);
+  win.fire("pagehide");
+  await sleep(30);
+  t.dispose();
+  const modes = sent.filter(x => x.label === "Work mode").map(x => x.value);
+  out.ariaLateOwnCaptured = modes[0] === "Remote" ? 1 : 0;
+  out.ariaLateRewriteHeld = modes.includes("Hybrid") ? 0 : 1;
+}
 console.log(JSON.stringify(out));

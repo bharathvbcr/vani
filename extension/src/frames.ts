@@ -228,10 +228,11 @@ export interface ToFramesOptions {
   /** The tab to ask. Absent, the active tab (the popup's and the shortcut's own); a content script's request names its own tab, never the active one. */
   tabId?: number;
   /**
-   * Called synchronously with the frame ids about to be asked, before any frame is sent a message.
-   * A fill gate records those frames here. A reply timeout is not this callback and does not clear the gate.
+   * Called with the frame ids about to be asked, and awaited, before any frame is sent a message.
+   * A fill gate records those frames here (restart-visible before the work is handed out); a rejection asks no frame
+   * and rejects the call. A reply timeout is not this callback and does not clear the gate.
    */
-  beforeAsk?(frameIds: readonly number[]): void;
+  beforeAsk?(frameIds: readonly number[]): void | Promise<void>;
   /**
    * Ask only this frame. A field action must not run in every frame that
    * happens to show the same question: that would start two paid drafts.
@@ -267,18 +268,18 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
   const target = tabId;
   const accept = ACCEPT[msg.type] as (r: unknown) => r is T;
   const to = (frameId: number): ToContent => opts.forFrame?.(frameId) ?? msg;
-  const askIds = (ids: readonly number[]): number[] => {
+  const askIds = async (ids: readonly number[]): Promise<number[]> => {
     const uniq = [...new Set(ids)];
-    opts.beforeAsk?.(uniq);
+    await opts.beforeAsk?.(uniq);
     return uniq;
   };
   if (opts.frameId !== undefined) {
     const only = pinnedFrame(opts.frameId);
-    return fanOut(askIds([only]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
+    return fanOut(await askIds([only]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
   }
   if (opts.origin !== undefined) {
     const ids = await bounded(opts.registered(target, opts.origin), timeoutMs, "the background's frame list");
-    const pinned = await fanOut(askIds(ids), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
+    const pinned = await fanOut(await askIds(ids), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
     if (pinned.asked === 0) throw new Error("the page that offered this is no longer open in the tab");
     return pinned;
   }
@@ -287,7 +288,7 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
       probeFrames(target, timeoutMs).catch((): number[] => []),
       bounded(opts.registered(target), timeoutMs, "the background's frame list").catch((): number[] => []),
     ]);
-    const result = await fanOut(askIds([...probed, ...registered]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
+    const result = await fanOut(await askIds([...probed, ...registered]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
     return { result, probedCount: probed.length };
   };
   const first = await ask();
