@@ -19,6 +19,7 @@ on:
       - "scripts/test.sh"
       - "scripts/sync-aggregator-hosts.mjs"
       - "extension/test/vectors/aggregator-hosts.json"
+      - "internal/eval/testdata/**"
       - ".github/workflows/go-quality.yml"
   schedule:
     - cron: "0 7 * * *"
@@ -108,3 +109,46 @@ jobs:
         run: |
           grep -h -B 25 -A 5 -E '^\s*--- FAIL|^panic:|WARNING: DATA RACE' tmp/test-runs/latest/go*.log || true
           tail -n 20 tmp/test-runs/latest/go*.log || true
+
+  offline-eval-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VANI_NO_KEYCHAIN: "1"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Bootstrap workspace
+        run: |
+          export VANI_CONFIG="$RUNNER_TEMP/vani/config.json" VANI_STATE_DIR="$RUNNER_TEMP/vani/state"
+          scripts/bootstrap.sh
+
+      - name: Run offline eval gate and generate scorecard
+        run: |
+          ./build/vani eval gate \
+            --suite internal/eval/testdata/offline_suite.json \
+            --json-out tmp/eval-scorecard.json \
+            --markdown-out tmp/eval-scorecard.md \
+            --sensitivity
+
+      - name: Publish scorecard to job summary
+        if: always() && hashFiles('tmp/eval-scorecard.md') != ''
+        run: cat tmp/eval-scorecard.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload offline eval scorecard artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: offline-eval-scorecard
+          path: |
+            tmp/eval-scorecard.json
+            tmp/eval-scorecard.md
+          if-no-files-found: error
