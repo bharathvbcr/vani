@@ -101,13 +101,9 @@ describe("built bundles", () => {
     });
 
     test(`${dist} minified bundles stay under size ceilings`, () => {
-      const limits: Record<string, number> = {
-        "content.js": 440 * 1024,
-        "popup.js": 180 * 1024,
-        "background.js": 160 * 1024,
-        "crawler.js": 170 * 1024,
-        "content-boot.js": 2 * 1024,
-      };
+      // One owner for the per-bundle ceilings: BUDGET_BYTES above. A second table here drifted (background.js
+      // stayed at 160 KB after BUDGET_BYTES moved to 168 KB) and failed CI on #550. Only the boot stub is extra.
+      const limits: Record<string, number> = { ...BUDGET_BYTES, "content-boot.js": 2 * KB };
       for (const [file, maxBytes] of Object.entries(limits)) {
         const size = readFileSync(join(root, dist, file)).byteLength;
         expect({ dist, file, size, maxBytes, within: size <= maxBytes }).toEqual({ dist, file, size, maxBytes, within: true });
