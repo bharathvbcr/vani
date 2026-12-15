@@ -1505,7 +1505,7 @@ describe("shared readback verifier (readback.ts)", () => {
     expect(evaluateWrites([ariaRef], new WeakSet())).toEqual([{ label: "Work Mode", held: false }]);
   });
 
-  test("user-edited drafted text, textarea, and contenteditable return held: true while preserving draftOffer EDITED_NOTE and savedForReview", () => {
+  test("user-edited drafted text, textarea, and contenteditable return held: true while preserving draftOffer EDITED_NOTE and savedForReview", async () => {
     const ta = makeEl("textarea", { value: "Initial draft", maxLength: -1 });
     ta.setAttribute("data-vani-draft", "1");
     ta.setAttribute("data-vani-draft-text", "Initial draft");
@@ -1578,7 +1578,7 @@ describe("shared readback verifier (readback.ts)", () => {
       manual: "",
     };
     noteDraftUserEdit(textInput);
-    const out = insertDraft(textRef, "Fresh draft", { overwrite: true });
+    const out = await insertDraft(textRef, "Fresh draft", { overwrite: true });
     expect(out.filled).toBe(true);
     expect(evaluateWrites([textRef])).toEqual([{ label: "Short Answer", held: true }]);
     (textInput as unknown as { value: string }).value = "";

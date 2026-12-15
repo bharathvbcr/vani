@@ -1627,22 +1627,179 @@ export async function asFillPass<T>(pass: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * Snapshot of a filled or drafted control tracked for DOM unmount/remount detection until clearMarks or submission.
+ * Bounded to MAX_TRACKED_WRITES so long sessions never accumulate unbounded references.
+ */
+export interface TrackedWrite {
+  el: Element;
+  els: readonly Element[];
+  label: string;
+  kind: string;
+  name: string;
+  id: string;
+  value: string[];
+  draft: boolean;
+  fill?: FillRecord;
+}
+
+const MAX_TRACKED_WRITES = 500;
+const trackedWrites = new Map<Element, TrackedWrite>();
+const lostWrites = new Map<Element, TrackedWrite>();
+
+function elementIdOf(el: Element): string {
+  try { return el.getAttribute?.("id") ?? ""; } catch { return ""; }
+}
+
+/** Whether `ref` corresponds to the same logical form field as an unmounted `TrackedWrite`. */
+export function matchesTrackedWrite(lost: TrackedWrite, ref: FieldRef): boolean {
+  const el = ref.els[0];
+  if (!el) return false;
+  const id = elementIdOf(el);
+  if (lost.id !== "" && id !== "") return lost.id === id && lost.kind === ref.info.kind;
+  if (lost.name !== "" && ref.info.name !== "") return lost.name === ref.info.name && lost.kind === ref.info.kind;
+  return lost.label !== "" && lost.label === ref.info.label && lost.kind === ref.info.kind;
+}
+
+function addTracked(tw: TrackedWrite, ref: FieldRef): void {
+  trackedWrites.delete(tw.el);
+  trackedWrites.set(tw.el, tw);
+  if (trackedWrites.size > MAX_TRACKED_WRITES) {
+    const oldest = trackedWrites.keys().next().value;
+    if (oldest !== undefined) trackedWrites.delete(oldest);
+  }
+  lostWrites.delete(tw.el);
+  for (const [oldEl, lost] of lostWrites) {
+    if (matchesTrackedWrite(lost, ref)) lostWrites.delete(oldEl);
+  }
+}
+
+/**
  * Remember that Fill wrote `value` into `ref` for answer `key` (`meaning`: an embedding chose it); by default the field's current
  * value. Returns the value recorded.
  */
 export function recordFill(ref: FieldRef, key: string, review: boolean, meaning = false, value: string[] = readRefValue(ref)): string[] {
-  fills.set(ref.els[0]!, { key, review, meaning, value });
-  return value;
+  const el = ref.els[0]!;
+  const snap = [...value];
+  const rec: FillRecord = { key, review, meaning, value: snap };
+  fills.set(el, rec);
+  addTracked({
+    el,
+    els: [...ref.els],
+    label: ref.info.label,
+    kind: ref.info.kind,
+    name: ref.info.name,
+    id: elementIdOf(el),
+    value: snap,
+    draft: false,
+    fill: rec,
+  }, ref);
+  return snap;
+}
+
+/** Track a drafted control for DOM unmount/remount detection until cleared or overwritten. */
+export function trackDraftWrite(ref: FieldRef, value: string[]): void {
+  const el = ref.els[0];
+  if (!el) return;
+  addTracked({
+    el,
+    els: [...ref.els],
+    label: ref.info.label,
+    kind: ref.info.kind,
+    name: ref.info.name,
+    id: elementIdOf(el),
+    value: [...value],
+    draft: true,
+  }, ref);
+}
+
+/** Remove a control from unmount/remount tracking (e.g. a reverted draft). */
+export function untrackWrite(ref: FieldRef): void {
+  const el = ref.els[0];
+  if (!el) return;
+  trackedWrites.delete(el);
+  lostWrites.delete(el);
 }
 
 /** Forget what Fill wrote into `ref` (its fill was undone). */
 export function forgetFill(ref: FieldRef): void {
-  fills.delete(ref.els[0]!);
+  const el = ref.els[0];
+  if (!el) return;
+  fills.delete(el);
+  trackedWrites.delete(el);
+  lostWrites.delete(el);
 }
 
 /** Forget every record (the person cleared the marks). */
 export function forgetFills(): void {
   fills = new WeakMap();
+  trackedWrites.clear();
+  lostWrites.clear();
+}
+
+/** Check tracked controls for DOM removal (unmounting) and record any removed controls in `lostWrites`. */
+export function checkRemovedWrites(removedNodes?: Iterable<Node>): TrackedWrite[] {
+  const newlyLost: TrackedWrite[] = [];
+  if (trackedWrites.size === 0) return newlyLost;
+  const removedList = removedNodes ? Array.from(removedNodes) : null;
+  const wasRemoved = (el: Element): boolean => {
+    if (!el.isConnected) return true;
+    if (!removedList || removedList.length === 0) return false;
+    for (const node of removedList) {
+      if (node === el) return true;
+      if (typeof (node as Element).contains === "function" && (node as Element).contains(el)) return true;
+    }
+    return false;
+  };
+  for (const [el, tw] of [...trackedWrites]) {
+    if (tw.els.some(wasRemoved)) {
+      trackedWrites.delete(el);
+      lostWrites.set(el, tw);
+      if (lostWrites.size > MAX_TRACKED_WRITES) {
+        const oldest = lostWrites.keys().next().value;
+        if (oldest !== undefined) lostWrites.delete(oldest);
+      }
+      newlyLost.push(tw);
+    }
+  }
+  return newlyLost;
+}
+
+/** Unmounted filled/drafted controls not yet rebound or re-filled. */
+export function getLostWrites(): TrackedWrite[] {
+  return [...lostWrites.values()];
+}
+
+/** Rebind an unmounted write's expected value to a replacement control node. */
+export function rebindLostWrite(lost: TrackedWrite, replacement: FieldRef): void {
+  lostWrites.delete(lost.el);
+  fills.delete(lost.el);
+  const el = replacement.els[0];
+  if (!el) return;
+  if (!lost.draft && lost.fill) {
+    fills.set(el, lost.fill);
+    addTracked({
+      el,
+      els: [...replacement.els],
+      label: replacement.info.label,
+      kind: replacement.info.kind,
+      name: replacement.info.name,
+      id: elementIdOf(el),
+      value: lost.value,
+      draft: false,
+      fill: lost.fill,
+    }, replacement);
+  } else if (lost.draft) {
+    addTracked({
+      el,
+      els: [...replacement.els],
+      label: replacement.info.label,
+      kind: replacement.info.kind,
+      name: replacement.info.name,
+      id: elementIdOf(el),
+      value: lost.value,
+      draft: true,
+    }, replacement);
+  }
 }
 
 /** `{key, review, meaning?}` when `el` was filled by Fill and `value` is still exactly what Fill left in it. */

@@ -1,7 +1,9 @@
 // In-browser DOM tests for extract, fill and the capture tracker, run by opening
 // test/dom.html. Writes PASS/FAIL lines into #results and sets document.title.
-import { MAX_LABEL, OWN_TEXT_SKIP, collectFields, ownText, readRefValue, sameValues, scanForm } from "../src/extract";
+import { MAX_LABEL, OWN_TEXT_SKIP, collectFields, ownText, readRefValue, sameValues, scanForm, writeStatus } from "../src/extract";
 import { beginFill, clearMarks, fillAll, fillRef, insertDraft, undoFill } from "../src/fill";
+import { evaluateWrites, observeWriteRoots } from "../src/readback";
+import { decideSubmit } from "../src/submit";
 import { auditForm, noteFileChange, resetUploadedFields } from "../src/formaudit";
 import { askableChoice, currentText, draftOffer, draftable, suggest } from "../src/suggest";
 import { readJobInfo } from "../src/jobinfo";
@@ -725,14 +727,14 @@ async function liveHelp(): Promise<void> {
   const typedRef = scanForm(typed).refs[0]!;
   check("draft: never offered on a field the user typed into (nothing typed can reach the request)", !draftable(typedRef) && currentText(typedRef) === "jane@example.invalid", JSON.stringify(typedRef.info));
   typed.remove();
-  const d1 = insertDraft(why, "I want to build the inference stack for Acme's robots.");
+  const d1 = await insertDraft(why, "I want to build the inference stack for Acme's robots.");
   const ta = q<HTMLTextAreaElement>(box, "#lh-why");
   check("draft: inserted, marked yellow and tagged as a draft", d1.filled && ta.value.startsWith("I want") && ta.getAttribute("data-vani-fill") === "review" && ta.getAttribute("data-vani-draft") === "1", JSON.stringify(d1));
-  const d2 = insertDraft(why, "Replacement text.");
+  const d2 = await insertDraft(why, "Replacement text.");
   check("draft: never overwrites text without the user's say-so", !d2.filled && d2.reason === "has_value" && ta.value.startsWith("I want"));
-  const d3 = insertDraft(why, "Replacement text.", { overwrite: true });
+  const d3 = await insertDraft(why, "Replacement text.", { overwrite: true });
   check("draft: overwrites when the user confirms", d3.filled && ta.value === "Replacement text.");
-  check("draft: never into a choice field", !insertDraft(office, "Berlin").filled && q<HTMLSelectElement>(box, "#lh-off").value === "");
+  check("draft: never into a choice field", !(await insertDraft(office, "Berlin")).filled && q<HTMLSelectElement>(box, "#lh-off").value === "");
   const rescanned = scanForm(box).refs.find(r => r.info.label.startsWith("Why are you"))!;
   const saved = mergeCapture(emptyBank(), [rescanned.info], "x.example", NOW()).bank;
   const savedWhy = Object.values(saved.answers)[0];
@@ -1721,7 +1723,7 @@ async function fieldLimits(): Promise<void> {
   check("limits: no maxlength, no limit", free.filled && (none as HTMLInputElement).value.length === 3000);
   const editable = await fillRef(refs[3]!, m("d", ["a much longer answer"]));
   check("limits: a contenteditable has no maxlength concept", editable.filled && ce!.textContent === "a much longer answer", JSON.stringify(editable));
-  const draft = insertDraft(ref(inp, "fl in", "text"), "a draft past the limit", { overwrite: true });
+  const draft = await insertDraft(ref(inp, "fl in", "text"), "a draft past the limit", { overwrite: true });
   check("limits: a draft past the limit is not inserted", !draft.filled && draft.reason === "too_long" && (inp as HTMLInputElement).value === "abcde");
   clearMarks();
   box.remove();
@@ -2707,6 +2709,100 @@ async function successFactorsFixture(): Promise<void> {
   }
 }
 
+/** Real-browser verification of all four silent-overwrite paths: async reverts, write snapshots, Round 2 recovery, and shadow/document unmount tracking. */
+async function silentOverwrites(): Promise<void> {
+  const box = document.createElement("div");
+  box.innerHTML = `
+    <label for="so-sel">Department</label>
+    <select id="so-sel" name="dept"><option value="">Select</option><option value="eng">Engineering</option></select>
+    <fieldset><legend>Authorized</legend>
+      <label><input type="radio" name="so-auth" value="Yes">Yes</label>
+      <label><input type="radio" name="so-auth" value="No">No</label>
+    </fieldset>
+    <label for="so-ce">Summary</label>
+    <div id="so-ce" contenteditable="true" role="textbox" aria-label="Summary"></div>
+    <label for="so-draft">Cover Note</label>
+    <textarea id="so-draft"></textarea>
+    <label for="so-city">City</label>
+    <input id="so-city" name="so_city" type="text">
+    <label for="so-country">Country</label>
+    <input id="so-country" name="so_country" type="text">
+    <div id="so-shadow-host"></div>
+  `;
+  document.body.appendChild(box);
+  const shadow = q<HTMLElement>(box, "#so-shadow-host").attachShadow({ mode: "open" });
+  shadow.innerHTML = `<label for="so-sh-in">Shadow Field</label><input id="so-sh-in" name="sh_field" type="text">`;
+
+  const sel = q<HTMLSelectElement>(box, "#so-sel");
+  const radioYes = q<HTMLInputElement>(box, "input[name=so-auth][value=Yes]");
+  const ce = q<HTMLElement>(box, "#so-ce");
+  const draftTa = q<HTMLTextAreaElement>(box, "#so-draft");
+  const city = q<HTMLInputElement>(box, "#so-city");
+  const country = q<HTMLInputElement>(box, "#so-country");
+
+  // Path 1: microtask / next-frame reverts on select, radio group, contenteditable, and insertDraft.
+  sel.addEventListener("change", () => { queueMicrotask(() => { sel.value = ""; }); });
+  radioYes.addEventListener("click", () => { queueMicrotask(() => { radioYes.checked = false; }); });
+  ce.addEventListener("input", () => { queueMicrotask(() => { ce.textContent = ""; }); });
+  draftTa.addEventListener("input", () => { queueMicrotask(() => { draftTa.value = ""; }); });
+
+  const refs1 = scanForm(box).refs;
+  const selRef = refs1.find(r => r.els[0] === sel)!;
+  const radioRef = refs1.find(r => r.els.includes(radioYes))!;
+  const ceRef = refs1.find(r => r.els[0] === ce)!;
+  const draftRef = refs1.find(r => r.els[0] === draftTa)!;
+
+  const selOut = await fillRef(selRef, { answer: { key: "dept", labels: [], kind: "select", value: ["Engineering"], sensitivity: "standard", signatures: [], uses: 1, fills: 0, updatedAt: "", review: false }, via: "label", score: 1, value: ["Engineering"], review: false });
+  const radioOut = await fillRef(radioRef, { answer: { key: "auth", labels: [], kind: "radio", value: ["Yes"], sensitivity: "standard", signatures: [], uses: 1, fills: 0, updatedAt: "", review: false }, via: "label", score: 1, value: ["Yes"], review: false });
+  const ceOut = await fillRef(ceRef, { answer: { key: "summary", labels: [], kind: "textarea", value: ["Draft bio"], sensitivity: "standard", signatures: [], uses: 1, fills: 0, updatedAt: "", review: false }, via: "label", score: 1, value: ["Draft bio"], review: false });
+  const draftOut = await insertDraft(draftRef, "Cover letter text");
+  check("silent overwrites: async drivers detect microtask reverts and return filled: false",
+    !selOut.filled && !radioOut.filled && !ceOut.filled && !draftOut.filled && draftTa.getAttribute("data-vani-draft") === null,
+    JSON.stringify({ selOut, radioOut, ceOut, draftOut }));
+
+  // Path 2 & 3: cross-field reset during fillAll produces writeStatus === "changed" and Round 2 recovers it.
+  let countryResets = 0;
+  country.addEventListener("input", () => {
+    if (countryResets++ === 0) city.value = "";
+  });
+  const mkMatch = (key: string, val: string) => ({
+    answer: { key, labels: [], kind: "text" as const, value: [val], sensitivity: "standard" as const, signatures: [], uses: 1, fills: 0, updatedAt: "", review: false },
+    via: "label" as const, score: 1, value: [val], review: false,
+  });
+  clearMarks();
+  const scan0 = scanForm(box);
+  beginFill(scan0.roots);
+  observeWriteRoots(scan0.roots);
+  const roundLabels: string[][] = [];
+  await runRounds({
+    scan: () => scanForm(box).refs.filter(r => r.els[0] === city || r.els[0] === country),
+    fill: async refs => {
+      roundLabels.push(refs.map(r => r.info.label));
+      const matches = new Map(refs.map(r => [r, r.els[0] === city ? mkMatch("city", "Testville") : mkMatch("country", "Testland")]));
+      return fillAll(refs, emptyBank(), "portal.example", { matches });
+    },
+    settle: async () => { await new Promise(r => setTimeout(r, 10)); },
+    now: () => performance.now(),
+  });
+  check("silent overwrites: cross-field reset triggers Round 2 recovery and holds",
+    roundLabels.length === 2 && roundLabels[1]!.includes("City") && city.value === "Testville" && writeStatus(city, ["Testville"]) === "held",
+    JSON.stringify({ roundLabels, city: city.value, country: country.value }));
+
+  // Path 4: unmounting a filled control inside an open shadow root triggers observer and blocks decideSubmit.
+  const shRef = scanForm(box).refs.find(r => r.els[0]?.id === "so-sh-in")!;
+  await fillRef(shRef, mkMatch("shadow", "Kept"));
+  shRef.els[0]!.remove();
+  await new Promise<void>(r => queueMicrotask(r));
+  const writesAfterUnmount = evaluateWrites(scanForm(box).refs);
+  const dec = decideSubmit({ armed: true, missed: 0, finals: ["Submit"], writes: writesAfterUnmount, cover: "absent", unconfirmed: false });
+  check("silent overwrites: unmounted shadow-root filled control fails readback and blocks decideSubmit",
+    writesAfterUnmount.some(w => w.label === "Shadow Field" && !w.held) && !dec.click && dec.code === "readback",
+    JSON.stringify({ writesAfterUnmount, dec }));
+
+  clearMarks();
+  box.remove();
+}
+
 async function main(): Promise<void> {
   for (const [name, fn] of [
     ["resume attach", resumeAttach],
@@ -2753,6 +2849,7 @@ async function main(): Promise<void> {
     ["ashby fixture", ashbyFixture],
     ["icims fixture", icimsFixture],
     ["successfactors fixture", successFactorsFixture],
+    ["silent overwrites", silentOverwrites],
   ] as const) {
     try { await fn(); } catch (e) { check(`${name} crashed`, false, e instanceof Error ? `${e.message}\n${e.stack}` : String(e)); }
   }

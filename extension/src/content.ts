@@ -12,8 +12,8 @@
 // each frame that runs a copy on its own and adds the answers up (frames.ts).
 import type { Bank, FieldInfo } from "./types";
 import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, fillActing, fillWriting, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
-import { DRAFT_VALUE_ATTR, clearDraftUserEdit, evaluateCoverGate, evaluateWrites, noteDraftUserEdit, requiredCoverRefs } from "./readback";
-import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
+import { DRAFT_VALUE_ATTR, clearDraftUserEdit, evaluateCoverGate, evaluateWrites, noteDraftUserEdit, observeWriteRoots, requiredCoverRefs, stopWriteObserver } from "./readback";
+import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill, wasUserEditedSinceFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
 import { MAX_CONTACT_ASKS, NOT_RUN_NOTE, createFillContacts, jarvisKeyOf, loadReviewContacts, readGet } from "./contacts";
 import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
@@ -578,6 +578,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     const endScan = tel.span("scan");
     const first = scanForm(document);
     endScan();
+    observeWriteRoots(first.roots);
     scanned = first;
     lastStats = statsOf(first);
     const page = applicationKey(location.href);
@@ -631,6 +632,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
         const s = scanForm(document);
         end();
         roots = s.roots;
+        observeWriteRoots(s.roots);
         return s.refs;
       },
       fill: (refs, round) => {
@@ -680,6 +682,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
       },
       settle: ms => waitForQuiet(observeDom(roots), QUIET_MS, ms),
       now: clock.now,
+      userEdited: wasUserEditedSinceFill,
       pastDeadline: () => { const past = Date.now() >= deadline.soft; if (past) roundsCut = true; return past; },
       onRound: s => {
         tel.onRound(s);
@@ -1376,15 +1379,17 @@ async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: D
   insert.addEventListener("click", () => {
     const text = ta.value.trim();
     if (!text) { toast("The draft is empty. Regenerate, or discard it."); return; }
-    const o = insertDraft(ref, text, { overwrite });
-    if (!o.filled && o.reason === "has_value" && !overwrite) {
-      overwrite = true;
-      insert.textContent = "Replace the field's text";
-      toast(`"${preview(labelOf(ref))}" already has text. Click again to replace it.`);
-      return;
-    }
-    toast(o.filled ? `Draft inserted into "${preview(labelOf(ref))}" (yellow). Read it before you submit.` : `Couldn't insert: ${whyNot(o)}`);
-    if (o.filled) close();
+    void (async () => {
+      const o = await insertDraft(ref, text, { overwrite });
+      if (!o.filled && o.reason === "has_value" && !overwrite) {
+        overwrite = true;
+        insert.textContent = "Replace the field's text";
+        toast(`"${preview(labelOf(ref))}" already has text. Click again to replace it.`);
+        return;
+      }
+      toast(o.filled ? `Draft inserted into "${preview(labelOf(ref))}" (yellow). Read it before you submit.` : `Couldn't insert: ${whyNot(o)}`);
+      if (o.filled) close();
+    })();
   });
   discard.addEventListener("click", close);
 
@@ -1556,7 +1561,7 @@ async function suggestAll(): Promise<void> {
         tallyChoice(tally, o, whyNot(o));
       } else if (s.status === "drafted") {
         // Never over text typed while Suggest ran. A draft that did not go in says why, each reason as itself.
-        const o = insertDraft(ref, s.draft, { overwrite: false });
+        const o = await insertDraft(ref, s.draft, { overwrite: false });
         tallyInsert(tally, o, whyNot(o));
       } else if (s.status === "failed") {
         tally.failed++;
@@ -2211,19 +2216,21 @@ function renderUnknown(c: Coverage): void {
           title: "Insert the draft Suggest wrote. Your text stays until you confirm a replace.",
           confirm: { el: el0, fieldVal: heldRaw, replacement: note.draft },
           onClick: useBtn => {
-            const liveVal = rawText(ref);
-            const replace = sameReplace(useBtn, el0, liveVal, note.draft);
-            pendingReplace.delete(useBtn);
-            const res = insertDraft(ref, note.draft, { overwrite: replace });
-            if (!res.filled && res.reason === "has_value" && !replace) {
-              pendingReplace.set(useBtn, { el: el0, fieldVal: liveVal, replacement: note.draft });
-              patchText(useBtn, "Replace the field's text");
-              toast(`"${preview(label)}" already has text. Click again to replace it.`);
-              return;
-            }
-            patchText(useBtn, "Insert draft");
-            toast(res.filled ? `Draft inserted into "${preview(label)}" (yellow). Read it before you submit.` : `Couldn't insert: ${whyNot(res)}`);
-            if (res.filled) void scheduleScan();
+            void (async () => {
+              const liveVal = rawText(ref);
+              const replace = sameReplace(useBtn, el0, liveVal, note.draft);
+              pendingReplace.delete(useBtn);
+              const res = await insertDraft(ref, note.draft, { overwrite: replace });
+              if (!res.filled && res.reason === "has_value" && !replace) {
+                pendingReplace.set(useBtn, { el: el0, fieldVal: liveVal, replacement: note.draft });
+                patchText(useBtn, "Replace the field's text");
+                toast(`"${preview(label)}" already has text. Click again to replace it.`);
+                return;
+              }
+              patchText(useBtn, "Insert draft");
+              toast(res.filled ? `Draft inserted into "${preview(label)}" (yellow). Read it before you submit.` : `Couldn't insert: ${whyNot(res)}`);
+              if (res.filled) void scheduleScan();
+            })();
           },
         });
       }
@@ -2285,7 +2292,7 @@ function renderUnknown(c: Coverage): void {
               const liveVal = rawText(ref);
               const overwrite = sameReplace(tb, el0, liveVal, text);
               pendingReplace.delete(tb);
-              const res = insertDraft(ref, text, { overwrite });
+              const res = await insertDraft(ref, text, { overwrite });
               if (!res.filled && res.reason === "has_value" && !overwrite) {
                 pendingReplace.set(tb, { el: el0, fieldVal: liveVal, replacement: text });
                 patchText(tb, "Replace the field's text");
@@ -3150,6 +3157,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     const confirmResult = await observer.wait();
     const confirmMs = Math.max(0, Date.now() - clickAt);
     if (confirmResult.confirmed) {
+      stopWriteObserver();
       clearSubmitUnconfirmed();
       reportSubmit(
         { outcome: "confirmed", controls: freshFinals.length, confirmVia: confirmResult.via, confirmMs },
@@ -3293,13 +3301,13 @@ if (!window.__vaniApply && !coveredByParent()) {
       if (ref) jumpToField(ref);
     },
     draftField: (label, ordinal) => beginDraft(label, ordinal),
-    insertTailored: (label, text, ordinal, overwrite) => {
+    insertTailored: async (label, text, ordinal, overwrite) => {
       const picked = pickOrdinal(lastRefs.length, label, ordinal, i => labelOf(lastRefs[i]!));
       if (picked === "ambiguous") return { ok: false, error: DRAFT_FIELD_AMBIGUOUS };
       if (picked === "absent") return { ok: false, error: DRAFT_FIELD_ABSENT };
       const ref = lastRefs[picked];
       if (!ref) return { ok: false, error: DRAFT_FIELD_ABSENT };
-      const res = insertDraft(ref, text, { overwrite: overwrite === true });
+      const res = await insertDraft(ref, text, { overwrite: overwrite === true });
       if (!res.filled && res.reason === "has_value") return { ok: false, reason: "has_value" };
       if (!res.filled) return { ok: false, error: whyNot(res) };
       void scheduleScan();

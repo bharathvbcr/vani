@@ -1,6 +1,16 @@
-import { type FieldRef, readRefValue, sameValues, writeStatus } from "./extract";
+import {
+  type FieldRef,
+  checkRemovedWrites,
+  getLostWrites,
+  matchesTrackedWrite,
+  readRefValue,
+  rebindLostWrite,
+  sameValues,
+  writeStatus,
+} from "./extract";
 import { hasUploadedPreview } from "./formaudit";
 import { isCoverField } from "./cover";
+import { MAX_OBSERVED_ROOTS, observeRoots } from "./rounds";
 import { uploadItems, uploadRoot } from "./wdupload";
 
 /** Attribute storing the serialized readRefValue(ref) a draft is expected to hold: Suggest's fillChoice, and a text draft the page normalized (pinDraftValue). */
@@ -128,29 +138,129 @@ export function pinDraftValue(ref: FieldRef, text: string): void {
   if (parseDraftValue(raw) !== null) el.setAttribute(DRAFT_VALUE_ATTR, raw);
 }
 
-/** Pure pre-submit write readback check across scanned form refs. */
+let writeObserverActive = false;
+let stopWriteObservers: (() => void)[] = [];
+const observedWriteRoots = new Set<Node>();
+let unloadCleanup: (() => void) | null = null;
+
+function handleWriteMutations(records?: MutationRecord[]): void {
+  const removed: Node[] = [];
+  if (records) {
+    for (const r of records) {
+      if (r?.removedNodes && r.removedNodes.length > 0) {
+        for (const n of Array.from(r.removedNodes)) removed.push(n);
+      }
+    }
+  }
+  checkRemovedWrites(removed);
+}
+
+/**
+ * Start observing the document and any provided shadow roots for removed filled/drafted controls.
+ * Reuses `observeRoots` capped at `MAX_OBSERVED_ROOTS` and auto-disconnects on page unload.
+ */
+export function startWriteObserver(roots?: readonly Node[]): void {
+  stopWriteObserver();
+  writeObserverActive = true;
+  const initial: Node[] = roots && roots.length > 0
+    ? [...roots]
+    : (typeof document !== "undefined" ? [document] : []);
+  observeWriteRoots(initial);
+  const win = typeof window !== "undefined" ? window : null;
+  if (win && typeof win.addEventListener === "function") {
+    const onUnload = (): void => { stopWriteObserver(); };
+    win.addEventListener("pagehide", onUnload);
+    win.addEventListener("unload", onUnload);
+    unloadCleanup = () => {
+      win.removeEventListener("pagehide", onUnload);
+      win.removeEventListener("unload", onUnload);
+    };
+  }
+}
+
+/** Add newly discovered document/shadow roots to the active write observer, capped at `MAX_OBSERVED_ROOTS`. */
+export function observeWriteRoots(roots: readonly Node[]): void {
+  if (!writeObserverActive) return;
+  const remaining = MAX_OBSERVED_ROOTS - observedWriteRoots.size;
+  if (remaining <= 0) return;
+  const fresh: Node[] = [];
+  for (const root of roots) {
+    if (!root || observedWriteRoots.has(root)) continue;
+    observedWriteRoots.add(root);
+    fresh.push(root);
+    if (fresh.length >= remaining) break;
+  }
+  if (fresh.length === 0) return;
+  try {
+    const stop = observeRoots(fresh, handleWriteMutations, { childList: true, subtree: true });
+    stopWriteObservers.push(stop);
+  } catch {
+    for (const r of fresh) observedWriteRoots.delete(r);
+  }
+}
+
+/** Disconnect all active write-mutation observers and remove unload listeners. */
+export function stopWriteObserver(): void {
+  writeObserverActive = false;
+  for (const stop of stopWriteObservers.splice(0)) {
+    try { stop(); } catch { /* ignore disconnect failure */ }
+  }
+  observedWriteRoots.clear();
+  if (unloadCleanup) {
+    const cleanup = unloadCleanup;
+    unloadCleanup = null;
+    try { cleanup(); } catch { /* ignore */ }
+  }
+}
+
+/** Number of roots currently watched by the write-mutation observer (for tests). */
+export function writeObserverRootCount(): number {
+  return observedWriteRoots.size;
+}
+
+/** Pure pre-submit write readback check across scanned form refs, including unmounted/remounted filled controls. */
 export function evaluateWrites(
   refs: readonly FieldRef[],
   userEdited: ElementSetLike = userEditedDrafts,
 ): WriteCheck[] {
+  checkRemovedWrites();
   const out: WriteCheck[] = [];
+  const checkedEls = new Set<Element>();
   for (const ref of refs) {
     const el = ref.els[0];
     if (!el) continue;
     const drafted = draftHeld(ref, userEdited);
     if (drafted !== undefined) {
+      checkedEls.add(el);
       out.push({ label: ref.info.label, held: drafted });
       continue;
     }
     const mark = el.getAttribute("data-vani-file");
     if (mark !== null && ref.info.kind === "file") {
+      checkedEls.add(el);
       const expected = parseFileMark(mark);
       out.push({ label: ref.info.label, held: expected !== null && fileAttached(el, expected) });
       continue;
     }
     const status = writeStatus(el, readRefValue(ref));
     if (status === "none") continue;
+    checkedEls.add(el);
     out.push({ label: ref.info.label, held: status === "held" });
+  }
+  for (const lost of getLostWrites()) {
+    const replacement = refs.find(r => {
+      const el = r.els[0];
+      return el !== undefined && !checkedEls.has(el) && matchesTrackedWrite(lost, r);
+    });
+    if (replacement) {
+      checkedEls.add(replacement.els[0]!);
+      let held = false;
+      try { held = sameValues(readRefValue(replacement), lost.value); } catch { held = false; }
+      rebindLostWrite(lost, replacement);
+      out.push({ label: replacement.info.label, held });
+    } else {
+      out.push({ label: lost.label, held: false });
+    }
   }
   return out;
 }

@@ -4,6 +4,8 @@
 // yet tried are filled. Pure logic over injected scan / fill / clock, so the limits are testable
 // without a browser; content.ts wires it to the real page.
 
+import { type FieldRef, readRefValue, writeStatus } from "./extract";
+
 export const MAX_ROUNDS = 3;
 /** The whole fill, rounds and waits together; a round already running is not cut short, a new one is not started past this. */
 export const ROUNDS_BUDGET_MS = 6000;
@@ -39,13 +41,37 @@ export function recordAttempts<R extends RoundRef>(attempted: WeakSet<Element>, 
   }
 }
 
-/** From a fresh scan: the fields never attempted that are attached to the page and currently empty. */
-export function untriedRefs<R extends RoundRef>(attempted: WeakSet<Element>, refs: R[]): R[] {
-  return refs.filter(r =>
-    r.els.length > 0 &&
-    r.els.every(e => e.isConnected) &&
-    !r.els.some(e => attempted.has(e)) &&
-    r.info.value.every(v => v.trim() === ""));
+export interface UntriedOptions<R extends RoundRef = RoundRef> {
+  /** Elements that already consumed their one-retry cap after a post-fill revert. */
+  retried?: WeakSet<Element>;
+  /** Lookup for whether a prior write still holds. Defaults to `extract.writeStatus`. */
+  statusOf?: (el: Element | undefined, value: readonly string[]) => "none" | "held" | "changed";
+  /** True when a trusted user edit occurred on `ref`; user-cleared controls are never retried. */
+  userEdited?: (ref: R) => boolean;
+}
+
+/**
+ * From a fresh scan: fields attached to the page and currently empty that were either never attempted,
+ * or were filled and subsequently reverted (`writeStatus === "changed"`) with no trusted user edit,
+ * subject to a one-retry cap (`opts.retried`).
+ */
+export function untriedRefs<R extends RoundRef>(attempted: WeakSet<Element>, refs: R[], opts: UntriedOptions<R> = {}): R[] {
+  const statusOf = opts.statusOf ?? writeStatus;
+  return refs.filter(r => {
+    if (r.els.length === 0 || !r.els.every(e => e.isConnected)) return false;
+    if (!r.info.value.every(v => v.trim() === "")) return false;
+    if (!r.els.some(e => attempted.has(e))) return true;
+    if (opts.retried && r.els.some(e => opts.retried!.has(e))) return false;
+    if (opts.userEdited?.(r)) return false;
+    let current = r.info.value;
+    if (!opts.statusOf && "widget" in r) {
+      try {
+        current = readRefValue(r as unknown as FieldRef);
+      } catch { /* fall back to scanned info.value */ }
+    }
+    if (!current.every(v => v.trim() === "")) return false;
+    return statusOf(r.els[0], current) === "changed";
+  });
 }
 
 export interface RoundsDeps<R extends RoundRef, O extends RoundOutcome> {
@@ -62,6 +88,10 @@ export interface RoundsDeps<R extends RoundRef, O extends RoundOutcome> {
   initial?: R[];
   /** Called once per round, after its fill and the wait and rescan that follow it, with how the round went. */
   onRound?(stats: RoundStats): void;
+  /** Optional write-status lookup for changed-control recovery (defaults to `extract.writeStatus`). */
+  statusOf?: (el: Element | undefined, value: readonly string[]) => "none" | "held" | "changed";
+  /** Optional check for whether a trusted user edit touched `ref` (user-cleared controls are never retried). */
+  userEdited?: (ref: R) => boolean;
 }
 
 /**
@@ -110,6 +140,7 @@ export async function runRounds<R extends RoundRef, O extends RoundOutcome>(deps
   const quietCapMs = limits.quietCapMs ?? QUIET_CAP_MS;
   const started = deps.now();
   const attempted = new WeakSet<Element>();
+  const retried = new WeakSet<Element>();
   const all: O[] = [];
   let todo = deps.initial ?? deps.scan();
   for (let round = 1; ; round++) {
@@ -131,7 +162,16 @@ export async function runRounds<R extends RoundRef, O extends RoundOutcome>(deps
     await deps.settle(Math.min(quietCapMs, left));
     settleMs = Math.max(0, deps.now() - settleStart);
     if (deps.now() - started >= budgetMs || deps.pastDeadline?.()) return end("budget");
-    todo = untriedRefs(attempted, deps.scan());
+    todo = untriedRefs(attempted, deps.scan(), {
+      retried,
+      ...(deps.statusOf ? { statusOf: deps.statusOf } : {}),
+      ...(deps.userEdited ? { userEdited: deps.userEdited } : {}),
+    });
+    for (const r of todo) {
+      if (r.els.some(e => attempted.has(e))) {
+        for (const e of r.els) retried.add(e);
+      }
+    }
     if (todo.length === 0) return end("nothing_new");
     deps.onRound?.({ round, fillMs, settleMs, filled });
   }
@@ -152,7 +192,7 @@ export const MAX_OBSERVED_ROOTS = 64;
  */
 export function observeRoots(
   roots: readonly Node[],
-  onChange: () => void,
+  onChange: (records: MutationRecord[]) => void,
   init: MutationObserverInit = { childList: true, subtree: true },
 ): () => void {
   const started: MutationObserver[] = [];

@@ -89,7 +89,8 @@ afterAll(() => {
   globalThis.clearTimeout = realClear;
 });
 
-function fresh(): void { FakeMO.live.clear(); FakeMO.created = 0; timers.clear(); }
+const emptyRoot = { querySelectorAll: () => [] } as unknown as ParentNode;
+function fresh(): void { clearMarks(emptyRoot); FakeMO.live.clear(); FakeMO.created = 0; timers.clear(); }
 const nothingLeft = (): void => { expect(FakeMO.live.size).toBe(0); expect(timers.size).toBe(0); };
 const shownValue = (c: { opts: FakeEl[] }): string[] => c.opts.filter(o => o.attrs["aria-selected"] === "true").map(o => o.text);
 
@@ -768,17 +769,17 @@ describe("a field's character limit (maxlength)", () => {
     expect(tight.value).toBe("");
   });
 
-  test("a draft longer than the field allows is not inserted, and the field is not marked", () => {
+  test("a draft longer than the field allows is not inserted, and the field is not marked", async () => {
     fresh();
     const el = mkInput({ maxlength: "5" }, "textarea");
     const r = ref(el, "Why us", "native", "textarea");
-    const out = insertDraft(r, "a draft well past the limit");
+    const out = await insertDraft(r, "a draft well past the limit");
     expect(out).toMatchObject({ filled: false, reason: "too_long" });
     expect(out.detail).toMatch(/shorten/i);
     expect(el.value).toBe("");
     expect(el.attrs["data-vani-draft"]).toBeUndefined();
     expect(el.attrs["data-vani-fill"]).toBeUndefined();
-    expect(insertDraft(r, "fits")).toMatchObject({ filled: true, review: true });
+    expect(await insertDraft(r, "fits")).toMatchObject({ filled: true, review: true });
     expect(el.value).toBe("fits");
   });
 });
@@ -905,14 +906,14 @@ describe("a write the page does not keep", () => {
     expect(m.inputs).toBe(2); // the plain write, then once as typing
   });
 
-  test("a masked draft that formats into the previous text is kept too", () => {
+  test("a masked draft that formats into the previous text is kept too", async () => {
     fresh();
     const doc = new FakeDoc();
     const el = new FakeInput(doc, () => {}, "textarea");
     doc.body.append(el);
     el.value = "A  draft";
     el.on("input", () => { el.value = "A  draft"; }); // a normaliser that puts back its own spacing
-    expect(insertDraft(ref(el, "Why us", "native", "textarea"), "A draft.", { overwrite: true })).toMatchObject({ filled: true });
+    expect(await insertDraft(ref(el, "Why us", "native", "textarea"), "A draft.", { overwrite: true })).toMatchObject({ filled: true });
   });
 
   test("the retry as typing never scrolls, and gives focus back to the field that had it", async () => {
@@ -993,6 +994,7 @@ describe("a write the page does not keep", () => {
       expect(undoCount()).toBe(2); // the reverted field is not claimed as Vani's
       expect((refs[1]!.els[0] as unknown as FakeInput).attrs["data-vani-fill"]).toBeUndefined();
       expect((refs[0]!.els[0] as unknown as FakeInput).attrs["data-vani-fill"]).toBe("ok");
+      clearMarks(emptyRoot);
       nothingLeft();
     });
 
@@ -1045,13 +1047,13 @@ describe("a write the page does not keep", () => {
     expect(out).toMatchObject({ filled: false, reason: "manual", detail: KEPT_NOT });
   });
 
-  test("a draft the page reverts inside the write is not inserted, and not marked", () => {
+  test("a draft the page reverts inside the write is not inserted, and not marked", async () => {
     fresh();
     const doc = new FakeDoc();
     const el = new FakeInput(doc, () => {}, "textarea");
     doc.body.append(el);
     el.on("input", () => { el.value = ""; });
-    const out = insertDraft(ref(el, "Why us", "native", "textarea"), "A draft.");
+    const out = await insertDraft(ref(el, "Why us", "native", "textarea"), "A draft.");
     expect(out).toMatchObject({ filled: false, reason: "manual", detail: KEPT_NOT });
     expect(el.attrs["data-vani-draft"]).toBeUndefined();
     expect(el.attrs["data-vani-fill"]).toBeUndefined();
@@ -1144,7 +1146,7 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
   test("a Fill over a draft the person edited owns the field: the draft tags and edit mark go, so a replaced value is not held", async () => {
     fresh();
     const { el, r } = textRef("Why us");
-    expect(insertDraft(r, "A draft.")).toMatchObject({ filled: true });
+    expect(await insertDraft(r, "A draft.")).toMatchObject({ filled: true });
     noteDraftUserEdit(el as unknown as Element);
     expect(await fillRef(r, match("why us", ["Saved answer"]), { overwrite: true })).toMatchObject({ filled: true });
     for (const a of ["data-vani-draft", "data-vani-draft-text", "data-vani-draft-value"]) expect(el.attrs[a]).toBeUndefined();
@@ -1159,7 +1161,7 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
     const { el, r } = textRef("Why us");
     await fillRef(r, match("why us", ["Saved answer"]));
     expect(held(r)).toBeDefined();
-    expect(insertDraft(r, "A draft.", { overwrite: true })).toMatchObject({ filled: true });
+    expect(await insertDraft(r, "A draft.", { overwrite: true })).toMatchObject({ filled: true });
     expect(el.attrs["data-vani-draft"]).toBe("1");
     el.value = "Saved answer"; // the Fill's value back in the field: with the record gone it is not Fill's
     expect(held(r)).toBeUndefined();
@@ -1179,7 +1181,7 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
     const matches = new Map<FieldRef, Match | null>([[a.r, match("why us", ["Saved answer"])], [b.r, match("colour", ["Blue"])]]);
     await fillAll([a.r, b.r], emptyBank(), "x.example", {
       matches, early: r => r === a.r,
-      hold: async () => { expect(insertDraft(a.r, "A draft.", { overwrite: true })).toMatchObject({ filled: true }); },
+      hold: async () => { expect(await insertDraft(a.r, "A draft.", { overwrite: true })).toMatchObject({ filled: true }); },
     });
     expect(a.el.attrs["data-vani-draft"]).toBe("1");
     expect(a.el.attrs["data-vani-draft-text"]).toBe("A draft.");
@@ -1204,7 +1206,7 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
     el.on("input", () => {
       if (drafted) return;
       drafted = true;
-      setTimeout(() => { expect(insertDraft(r, "Original", { overwrite: true })).toMatchObject({ filled: true }); }, 5);
+      setTimeout(() => { void insertDraft(r, "Original", { overwrite: true }).then(o => expect(o).toMatchObject({ filled: true })); }, 5);
     });
     const out = await fillRef(r, match("why us", ["Saved"]), { overwrite: true });
     expect(out).toMatchObject({ filled: false, reason: "has_value" });
@@ -1229,7 +1231,7 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
     el.on("input", () => {
       if (drafted) { el.value = el.value.trim(); return; } // the page's own normalizing of what it is given
       drafted = true;
-      setTimeout(() => { expect(insertDraft(r, "  A draft.  ", { overwrite: true })).toMatchObject({ filled: true }); }, 3);
+      setTimeout(() => { void insertDraft(r, "  A draft.  ", { overwrite: true }).then(o => expect(o).toMatchObject({ filled: true })); }, 3);
     });
     await fillRef(r, match("why us", ["Saved"]), { overwrite: true }); // Fill's write reads as kept (the field left "Original")
     expect(el.value).toBe("A draft.");
@@ -1251,7 +1253,7 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
     el.on("input", () => {
       if (drafted) { el.value = el.value.trim(); return; }
       drafted = true;
-      setTimeout(() => { expect(insertDraft(r, " Original ", { overwrite: true })).toMatchObject({ filled: true }); }, 3);
+      setTimeout(() => { void insertDraft(r, " Original ", { overwrite: true }).then(o => expect(o).toMatchObject({ filled: true })); }, 3);
     });
     const out = await fillRef(r, match("why us", ["Saved"]), { overwrite: true });
     expect(out).toMatchObject({ filled: false, reason: "has_value" });
@@ -1262,14 +1264,14 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
     expect(undoCount()).toBe(0);
   });
 
-  test("a draft kept as written stores no expected value; one the page normalizes stores the accepted value", () => {
+  test("a draft kept as written stores no expected value; one the page normalizes stores the accepted value", async () => {
     fresh();
     const a = textRef("Why us");
-    expect(insertDraft(a.r, "A draft.", { overwrite: true })).toMatchObject({ filled: true });
+    expect(await insertDraft(a.r, "A draft.", { overwrite: true })).toMatchObject({ filled: true });
     expect(a.el.attrs[DRAFT_VALUE_ATTR]).toBeUndefined();
     const b = textRef("Why now");
     b.el.on("input", () => { b.el.value = b.el.value.trim(); });
-    expect(insertDraft(b.r, " Now. ", { overwrite: true })).toMatchObject({ filled: true });
+    expect(await insertDraft(b.r, " Now. ", { overwrite: true })).toMatchObject({ filled: true });
     expect(b.el.attrs[DRAFT_VALUE_ATTR]).toBe(JSON.stringify(["Now."]));
     expect(evaluateWrites([b.r])).toEqual([{ label: "Why now", held: true }]);
     b.el.value = "Now. Changed";
@@ -1289,7 +1291,7 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
       if (drafted) return;
       drafted = true;
       setTimeout(() => {
-        expect(insertDraft(r, "A draft.", { overwrite: true })).toMatchObject({ filled: true });
+        void insertDraft(r, "A draft.", { overwrite: true });
         setTimeout(() => { el.value = "Original"; }, 3); // the page puts its own state back over the draft
       }, 3);
     });
@@ -1311,7 +1313,7 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
     await fillAll([a.r, b.r], emptyBank(), "x.example", {
       matches, early: r => r === a.r,
       hold: async () => {
-        expect(insertDraft(a.r, "A draft.", { overwrite: true })).toMatchObject({ filled: true });
+        expect(await insertDraft(a.r, "A draft.", { overwrite: true })).toMatchObject({ filled: true });
         a.el.value = "Saved answer"; // the page puts Fill's value back: the draft is gone
       },
     });
@@ -1332,7 +1334,7 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
     await fillAll([a.r, b.r], emptyBank(), "x.example", {
       matches, early: r => r === a.r,
       hold: async () => {
-        expect(insertDraft(a.r, "A draft.", { overwrite: true })).toMatchObject({ filled: true });
+        expect(await insertDraft(a.r, "A draft.", { overwrite: true })).toMatchObject({ filled: true });
         a.el.value = "The page's own"; // the page reverts the draft, but not to Fill's value
       },
     });
@@ -1385,7 +1387,7 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
     el.on("input", () => {
       if (drafted) return;
       drafted = true;
-      setTimeout(() => { expect(insertDraft(r, "Draft answer", { overwrite: true })).toMatchObject({ filled: true }); }, 3);
+      setTimeout(() => { void insertDraft(r, "Draft answer", { overwrite: true }).then(o => expect(o).toMatchObject({ filled: true })); }, 3);
     });
     const out = await fillRef(r, match("why us", ["Saved answer"]));
     expect(out).toMatchObject({ filled: false, reason: "has_value", mutated: true });
@@ -1408,7 +1410,7 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
     el.on("input", () => {
       if (drafted) return;
       drafted = true;
-      setTimeout(() => { expect(insertDraft(r, "Draft Name", { overwrite: true })).toMatchObject({ filled: true }); }, 3);
+      setTimeout(() => { void insertDraft(r, "Draft Name", { overwrite: true }).then(o => expect(o).toMatchObject({ filled: true })); }, 3);
     });
     const out = await fillAll([r], emptyBank(), "x.example", {
       contacts: {
@@ -1438,7 +1440,7 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
         setTimeout(() => { el.value = "Original"; }, 3);
       } else if (inputs === 2) {
         // Draft takes over during the retry's settle wait.
-        setTimeout(() => { expect(insertDraft(r, "Retry draft", { overwrite: true })).toMatchObject({ filled: true }); }, 3);
+        setTimeout(() => { void insertDraft(r, "Retry draft", { overwrite: true }).then(o => expect(o).toMatchObject({ filled: true })); }, 3);
       }
     });
     const out = await fillRef(r, match("why us", ["Saved answer"]), { overwrite: true });
@@ -1461,7 +1463,7 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
       if (drafted) return;
       drafted = true;
       setTimeout(() => {
-        expect(insertDraft(a.r, "Draft answer", { overwrite: true })).toMatchObject({ filled: true });
+        void insertDraft(a.r, "Draft answer", { overwrite: true }).then(o => expect(o).toMatchObject({ filled: true }));
         fields.push(b.r);
       }, 3);
     });
@@ -1648,6 +1650,7 @@ describe("undo the last fill", () => {
     expect(holds(a.r)).toBeUndefined();
     expect(undoCount()).toBe(0);
     expect(await undoFill()).toEqual({ restored: 0, edited: 0, manual: 0, gone: 0 });
+    clearMarks(emptyRoot);
     nothingLeft();
   });
 
@@ -1833,6 +1836,7 @@ describe("undo the last fill", () => {
     expect(await undoFill()).toEqual({ restored: 0, edited: 0, manual: 1, gone: 0 });
     expect(blankRadio.clicks()).toBe(clicksBeforeUndo);
     expect(blankRadio.yes.attrs["aria-checked"]).toBe("true");
+    clearMarks(emptyRoot);
     nothingLeft();
   });
 
