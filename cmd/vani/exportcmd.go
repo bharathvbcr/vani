@@ -1,12 +1,19 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -16,9 +23,10 @@ func (e *env) heldoutExportPath() string {
 	return filepath.Join(e.stateDir, "export", "heldout", "owner_labels.jsonl")
 }
 
-// cmdExport is `vani export heldout` or `vani export posting-fingerprints`.
+// cmdExport is `vani export heldout`, `vani export posting-fingerprints`,
+// `vani export pooled-vectors`, or `vani export dedup-replay`.
 func (e *env) cmdExport(args []string) error {
-	const want = "export: want `export heldout`, `export posting-fingerprints` or `export pooled-vectors`"
+	const want = "export: want `export heldout`, `export posting-fingerprints`, `export pooled-vectors` or `export dedup-replay`"
 	if len(args) == 0 {
 		return usagef(want)
 	}
@@ -29,6 +37,8 @@ func (e *env) cmdExport(args []string) error {
 		return e.cmdExportPostingFingerprints(args)
 	case "pooled-vectors":
 		return e.cmdExportPooledVectors(args[1:])
+	case "dedup-replay":
+		return e.cmdExportDedupReplay(args[1:])
 	default:
 		return usagef(want)
 	}
@@ -176,4 +186,136 @@ func (e *env) reexportHeldout(s *eval.Store) {
 	for _, k := range missing {
 		fmt.Fprintf(e.stderr, "vani: no text for labelled posting %s; left out of the held-out export\n", k)
 	}
+}
+
+// dedupReplayExportReply is `vani export dedup-replay --json`.
+type dedupReplayExportReply struct {
+	Path     string `json:"path"`
+	Version  string `json:"version"`
+	Days     int    `json:"days"`
+	Postings int    `json:"postings"`
+	Events   int    `json:"events"`
+	failure
+}
+
+// cmdExportDedupReplay is `vani export dedup-replay --out PATH`: reads the
+// local ledger and marks read-only, strips personal notes, annotations and PII,
+// and writes a sanitized multi-day replay archive (dedup-replay.v1) for offline
+// deduplication evaluation. It never modifies or writes inside the state dir.
+func (e *env) cmdExportDedupReplay(args []string) error {
+	fsFlags := e.newFlags("export dedup-replay")
+	out := fsFlags.String("out", "", "output archive JSON file (required; must not be inside the state dir)")
+	maxDays := fsFlags.Int("max-days", 30, "maximum number of days to export (1..365)")
+	maxPostings := fsFlags.Int("max-postings", 500, "maximum number of distinct postings to export (1..10000)")
+	keepCompanies := fsFlags.Bool("keep-companies", false, "keep raw company names instead of deterministic synthetic names")
+	salt := fsFlags.String("salt", "", "deterministic anonymization salt (default: vani-dedup-replay-v1)")
+	asJSON := e.jsonFlag(fsFlags, `{"path","version","days","postings","events"} on stdout`)
+	if err := parse(fsFlags, args); err != nil {
+		return err
+	}
+	switch {
+	case *out == "":
+		return usagef("export dedup-replay: --out is required")
+	case *maxDays < 1 || *maxDays > pipeline.MaxReplayDays:
+		return usagef("export dedup-replay: --max-days must be within 1..%d", pipeline.MaxReplayDays)
+	case *maxPostings < 1 || *maxPostings > pipeline.MaxReplayPostings:
+		return usagef("export dedup-replay: --max-postings must be within 1..%d", pipeline.MaxReplayPostings)
+	case insideDir(*out, e.stateDir):
+		return usagef("export dedup-replay: --out must not be inside the state dir (%s)", e.stateDir)
+	}
+
+	eventsPath := filepath.Join(e.stateDir, "ledger", "events.jsonl")
+	events, torn, err := readLedgerEventsReadOnly(eventsPath)
+	if err != nil {
+		return fmt.Errorf("export dedup-replay: %w", err)
+	}
+	if torn {
+		fmt.Fprintln(e.stderr, "vani: the ledger's last line is still being written; it is left out")
+	}
+
+	protected := map[posting.Key]bool{}
+	if entries, mErr := marks.Read(filepath.Join(e.stateDir, "marks")); mErr == nil {
+		for k := range entries {
+			protected[k] = true
+		}
+	} else if !errors.Is(mErr, fs.ErrNotExist) {
+		fmt.Fprintf(e.stderr, "vani: could not read marks (exporting without protected flags): %v\n", mErr)
+	}
+
+	arch, err := pipeline.SanitizeLedgerForReplay(events, pipeline.SanitizeReplayOptions{
+		Salt:               *salt,
+		Description:        "Sanitized multi-day ledger replay archive exported locally by vani export dedup-replay.",
+		MaxDays:            *maxDays,
+		MaxPostings:        *maxPostings,
+		AnonymizeCompanies: !*keepCompanies,
+		Protected:          protected,
+	})
+	if err != nil {
+		return fmt.Errorf("export dedup-replay: %w", err)
+	}
+	raw, err := json.MarshalIndent(arch, "", "  ")
+	if err != nil {
+		return fmt.Errorf("export dedup-replay: encode: %w", err)
+	}
+	raw = append(raw, '\n')
+	if err := os.MkdirAll(filepath.Dir(*out), 0o755); err != nil {
+		return fmt.Errorf("export dedup-replay: mkdir: %w", err)
+	}
+	if err := atomicfile.Write(*out, raw); err != nil {
+		return fmt.Errorf("export dedup-replay: write %s: %w", *out, err)
+	}
+
+	totalEvents := 0
+	for _, d := range arch.Days {
+		totalEvents += len(d.Events)
+	}
+	if *asJSON {
+		return e.reply(true, &dedupReplayExportReply{
+			Path:     *out,
+			Version:  arch.Version,
+			Days:     len(arch.Days),
+			Postings: len(arch.GroundTruth),
+			Events:   totalEvents,
+		}, nil, nil)
+	}
+	fmt.Fprintf(e.stdout, "exported sanitized replay archive (%d days, %d postings, %d events) to %s\n",
+		len(arch.Days), len(arch.GroundTruth), totalEvents, *out)
+	return nil
+}
+
+// readLedgerEventsReadOnly scans dir/events.jsonl without taking a lock,
+// bounding each line to ledger.MaxLineBytes and tolerating a torn trailing line.
+func readLedgerEventsReadOnly(path string) ([]ledger.Event, bool, error) {
+	f, err := atomicfile.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64<<10), ledger.MaxLineBytes)
+	var (
+		events []ledger.Event
+		torn   bool
+	)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var ev ledger.Event
+		if err := json.Unmarshal(line, &ev); err != nil {
+			// If more lines follow, this is mid-file corruption; if EOF, a torn tail.
+			if sc.Scan() {
+				return nil, false, fmt.Errorf("corrupt ledger event line: %w", err)
+			}
+			torn = true
+			break
+		}
+		events = append(events, ev)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, false, err
+	}
+	return events, torn, nil
 }

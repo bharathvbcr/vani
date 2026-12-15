@@ -1,0 +1,1488 @@
+{
+  "version": "dedup-replay.v1",
+  "description": "Sanitized 5-day multi-ATS deduplication replay corpus covering strict, roleTitle, boardPlaceFit, company/text/cut-title/agency widening, and lifecycle policies.",
+  "days": [
+    {
+      "day": 1,
+      "now": "2026-01-01T23:59:00Z",
+      "events": [
+        {
+          "at": "2026-01-01T09:00:00Z",
+          "key": "gh:b001:p0001",
+          "status": "live",
+          "posting": {
+            "ats": "gh",
+            "company": "Acme Corp",
+            "title": "Backend Systems Engineer",
+            "location": "New York, NY",
+            "description": "strictrep000 strictrep001 strictrep002 strictrep003 strictrep004 strictrep005 strictrep006 strictrep007 strictrep008 strictrep009 strictrep010 strictrep011 strictrep012 strictrep013 strictrep014 strictrep015 strictrep016 strictrep017 strictrep018 strictrep019 strictrep020 strictrep021 strictrep022 strictrep023 strictrep024 strictrep025 strictrep026 strictrep027 strictrep028 strictrep029 strictrep030 strictrep031 strictrep032 strictrep033 strictrep034 strictrep035 strictrep036 strictrep037 strictrep038 strictrep039 strictrep040 strictrep041 strictrep042 strictrep043 strictrep044 strictrep045 strictrep046 strictrep047 strictrep048 strictrep049 strictrep050 strictrep051 strictrep052 strictrep053 strictrep054 strictrep055 strictrep056 strictrep057 strictrep058 strictrep059 strictrep060 strictrep061 strictrep062 strictrep063 strictrep064 strictrep065 strictrep066 strictrep067 strictrep068 strictrep069 strictrep070 strictrep071 strictrep072 strictrep073 strictrep074 strictrep075 strictrep076 strictrep077 strictrep078 strictrep079 strictrep080 strictrep081 strictrep082 strictrep083 strictrep084 strictrep085 strictrep086 strictrep087 strictrep088 strictrep089 strictrep090 strictrep091 strictrep092 strictrep093 strictrep094 strictrep095 strictrep096 strictrep097 strictrep098 strictrep099 strictrep100 strictrep101 strictrep102 strictrep103 strictrep104 strictrep105 strictrep106 strictrep107 strictrep108 strictrep109"
+          }
+        },
+        {
+          "at": "2026-01-01T09:15:00Z",
+          "key": "ab:b002:p0003",
+          "status": "live",
+          "posting": {
+            "ats": "ab",
+            "company": "Kestrel",
+            "title": "Senior   Infrastructure Engineer",
+            "location": "Remote",
+            "remote": true,
+            "description": "strictcase000 strictcase001 strictcase002 strictcase003 strictcase004 strictcase005 strictcase006 strictcase007 strictcase008 strictcase009 strictcase010 strictcase011 strictcase012 strictcase013 strictcase014 strictcase015 strictcase016 strictcase017 strictcase018 strictcase019 strictcase020 strictcase021 strictcase022 strictcase023 strictcase024 strictcase025 strictcase026 strictcase027 strictcase028 strictcase029 strictcase030 strictcase031 strictcase032 strictcase033 strictcase034 strictcase035 strictcase036 strictcase037 strictcase038 strictcase039 strictcase040 strictcase041 strictcase042 strictcase043 strictcase044 strictcase045 strictcase046 strictcase047 strictcase048 strictcase049 strictcase050 strictcase051 strictcase052 strictcase053 strictcase054 strictcase055 strictcase056 strictcase057 strictcase058 strictcase059 strictcase060 strictcase061 strictcase062 strictcase063 strictcase064 strictcase065 strictcase066 strictcase067 strictcase068 strictcase069 strictcase070 strictcase071 strictcase072 strictcase073 strictcase074 strictcase075 strictcase076 strictcase077 strictcase078 strictcase079 strictcase080 strictcase081 strictcase082 strictcase083 strictcase084 strictcase085 strictcase086 strictcase087 strictcase088 strictcase089 strictcase090 strictcase091 strictcase092 strictcase093 strictcase094 strictcase095 strictcase096 strictcase097 strictcase098 strictcase099 strictcase100 strictcase101 strictcase102 strictcase103 strictcase104"
+          }
+        },
+        {
+          "at": "2026-01-01T09:30:00Z",
+          "key": "lv:b003:p0005",
+          "status": "live",
+          "posting": {
+            "ats": "lv",
+            "company": "DeltaCloud",
+            "title": "Site Reliability Engineer",
+            "location": "Remote",
+            "remote": true,
+            "description": "strictnegco000 strictnegco001 strictnegco002 strictnegco003 strictnegco004 strictnegco005 strictnegco006 strictnegco007 strictnegco008 strictnegco009 strictnegco010 strictnegco011 strictnegco012 strictnegco013 strictnegco014 strictnegco015 strictnegco016 strictnegco017 strictnegco018 strictnegco019 strictnegco020 strictnegco021 strictnegco022 strictnegco023 strictnegco024 strictnegco025 strictnegco026 strictnegco027 strictnegco028 strictnegco029 strictnegco030 strictnegco031 strictnegco032 strictnegco033 strictnegco034 strictnegco035 strictnegco036 strictnegco037 strictnegco038 strictnegco039 strictnegco040 strictnegco041 strictnegco042 strictnegco043 strictnegco044 strictnegco045 strictnegco046 strictnegco047 strictnegco048 strictnegco049 strictnegco050 strictnegco051 strictnegco052 strictnegco053 strictnegco054 strictnegco055 strictnegco056 strictnegco057 strictnegco058 strictnegco059 strictnegco060 strictnegco061 strictnegco062 strictnegco063 strictnegco064 strictnegco065 strictnegco066 strictnegco067 strictnegco068 strictnegco069 strictnegco070 strictnegco071 strictnegco072 strictnegco073 strictnegco074 strictnegco075 strictnegco076 strictnegco077 strictnegco078 strictnegco079 strictnegco080 strictnegco081 strictnegco082 strictnegco083 strictnegco084 strictnegco085 strictnegco086 strictnegco087 strictnegco088 strictnegco089 strictnegco090 strictnegco091 strictnegco092 strictnegco093 strictnegco094 strictnegco095 strictnegco096 strictnegco097 strictnegco098 strictnegco099 strictnegco100 strictnegco101 strictnegco102 strictnegco103 strictnegco104"
+          }
+        },
+        {
+          "at": "2026-01-01T09:45:00Z",
+          "key": "wd:t005:s01:p0007",
+          "status": "live",
+          "posting": {
+            "ats": "wd",
+            "company": "Cobalt",
+            "title": "Core Storage Engineer",
+            "location": "New York, NY",
+            "description": "strictnegsib000 strictnegsib001 strictnegsib002 strictnegsib003 strictnegsib004 strictnegsib005 strictnegsib006 strictnegsib007 strictnegsib008 strictnegsib009 strictnegsib010 strictnegsib011 strictnegsib012 strictnegsib013 strictnegsib014 strictnegsib015 strictnegsib016 strictnegsib017 strictnegsib018 strictnegsib019 strictnegsib020 strictnegsib021 strictnegsib022 strictnegsib023 strictnegsib024 strictnegsib025 strictnegsib026 strictnegsib027 strictnegsib028 strictnegsib029 strictnegsib030 strictnegsib031 strictnegsib032 strictnegsib033 strictnegsib034 strictnegsib035 strictnegsib036 strictnegsib037 strictnegsib038 strictnegsib039 strictnegsib040 strictnegsib041 strictnegsib042 strictnegsib043 strictnegsib044 strictnegsib045 strictnegsib046 strictnegsib047 strictnegsib048 strictnegsib049 strictnegsib050 strictnegsib051 strictnegsib052 strictnegsib053 strictnegsib054 strictnegsib055 strictnegsib056 strictnegsib057 strictnegsib058 strictnegsib059 strictnegsib060 strictnegsib061 strictnegsib062 strictnegsib063 strictnegsib064 strictnegsib065 strictnegsib066 strictnegsib067 strictnegsib068 strictnegsib069 strictnegsib070 strictnegsib071 strictnegsib072 strictnegsib073 strictnegsib074 strictnegsib075 strictnegsib076 strictnegsib077 strictnegsib078 strictnegsib079 strictnegsib080 strictnegsib081 strictnegsib082 strictnegsib083 strictnegsib084 strictnegsib085 strictnegsib086 strictnegsib087 strictnegsib088 strictnegsib089 strictnegsib090 strictnegsib091 strictnegsib092 strictnegsib093 strictnegsib094 strictnegsib095 strictnegsib096 strictnegsib097 strictnegsib098 strictnegsib099 strictnegsib100 strictnegsib101 strictnegsib102 strictnegsib103 strictnegsib104"
+          }
+        },
+        {
+          "at": "2026-01-01T10:00:00Z",
+          "key": "rp:b006:p0009",
+          "status": "live",
+          "posting": {
+            "ats": "rp",
+            "company": "Prism",
+            "title": "Data Engineer",
+            "location": "Remote",
+            "remote": true,
+            "description": "sharedboil000 sharedboil001 sharedboil002 sharedboil003 sharedboil004 sharedboil005 sharedboil006 sharedboil007 sharedboil008 sharedboil009 sharedboil010 sharedboil011 sharedboil012 sharedboil013 sharedboil014 sharedboil015 sharedboil016 sharedboil017 sharedboil018 sharedboil019 sharedboil020 sharedboil021 sharedboil022 sharedboil023 sharedboil024 prisma000 prisma001 prisma002 prisma003 prisma004 prisma005 prisma006 prisma007 prisma008 prisma009 prisma010 prisma011 prisma012 prisma013 prisma014 prisma015 prisma016 prisma017 prisma018 prisma019 prisma020 prisma021 prisma022 prisma023 prisma024 prisma025 prisma026 prisma027 prisma028 prisma029 prisma030 prisma031 prisma032 prisma033 prisma034 prisma035 prisma036 prisma037 prisma038 prisma039 prisma040 prisma041 prisma042 prisma043 prisma044 prisma045 prisma046 prisma047 prisma048 prisma049 prisma050 prisma051 prisma052 prisma053 prisma054 prisma055 prisma056 prisma057 prisma058 prisma059 prisma060 prisma061 prisma062 prisma063 prisma064 prisma065 prisma066 prisma067 prisma068 prisma069 prisma070 prisma071 prisma072 prisma073 prisma074 prisma075 prisma076 prisma077 prisma078 prisma079 prisma080 prisma081 prisma082 prisma083 prisma084"
+          }
+        },
+        {
+          "at": "2026-01-01T10:30:00Z",
+          "key": "lv:b007:p0011",
+          "status": "live",
+          "posting": {
+            "ats": "lv",
+            "company": "Solstice",
+            "title": "Senior Software Engineer",
+            "location": "Remote",
+            "remote": true,
+            "description": "roleabbrev000 roleabbrev001 roleabbrev002 roleabbrev003 roleabbrev004 roleabbrev005 roleabbrev006 roleabbrev007 roleabbrev008 roleabbrev009 roleabbrev010 roleabbrev011 roleabbrev012 roleabbrev013 roleabbrev014 roleabbrev015 roleabbrev016 roleabbrev017 roleabbrev018 roleabbrev019 roleabbrev020 roleabbrev021 roleabbrev022 roleabbrev023 roleabbrev024 roleabbrev025 roleabbrev026 roleabbrev027 roleabbrev028 roleabbrev029 roleabbrev030 roleabbrev031 roleabbrev032 roleabbrev033 roleabbrev034 roleabbrev035 roleabbrev036 roleabbrev037 roleabbrev038 roleabbrev039 roleabbrev040 roleabbrev041 roleabbrev042 roleabbrev043 roleabbrev044 roleabbrev045 roleabbrev046 roleabbrev047 roleabbrev048 roleabbrev049 roleabbrev050 roleabbrev051 roleabbrev052 roleabbrev053 roleabbrev054 roleabbrev055 roleabbrev056 roleabbrev057 roleabbrev058 roleabbrev059 roleabbrev060 roleabbrev061 roleabbrev062 roleabbrev063 roleabbrev064 roleabbrev065 roleabbrev066 roleabbrev067 roleabbrev068 roleabbrev069 roleabbrev070 roleabbrev071 roleabbrev072 roleabbrev073 roleabbrev074 roleabbrev075 roleabbrev076 roleabbrev077 roleabbrev078 roleabbrev079 roleabbrev080 roleabbrev081 roleabbrev082 roleabbrev083 roleabbrev084 roleabbrev085 roleabbrev086 roleabbrev087 roleabbrev088 roleabbrev089 roleabbrev090 roleabbrev091 roleabbrev092 roleabbrev093 roleabbrev094 roleabbrev095 roleabbrev096 roleabbrev097 roleabbrev098 roleabbrev099 roleabbrev100 roleabbrev101 roleabbrev102 roleabbrev103 roleabbrev104 roleabbrev105 roleabbrev106 roleabbrev107 roleabbrev108 roleabbrev109"
+          }
+        },
+        {
+          "at": "2026-01-01T10:45:00Z",
+          "key": "sr:b008:p0014",
+          "status": "live",
+          "posting": {
+            "ats": "sr",
+            "company": "Veridian",
+            "title": "Engineering Manager",
+            "location": "San Francisco, CA",
+            "description": "roleengmgr000 roleengmgr001 roleengmgr002 roleengmgr003 roleengmgr004 roleengmgr005 roleengmgr006 roleengmgr007 roleengmgr008 roleengmgr009 roleengmgr010 roleengmgr011 roleengmgr012 roleengmgr013 roleengmgr014 roleengmgr015 roleengmgr016 roleengmgr017 roleengmgr018 roleengmgr019 roleengmgr020 roleengmgr021 roleengmgr022 roleengmgr023 roleengmgr024 roleengmgr025 roleengmgr026 roleengmgr027 roleengmgr028 roleengmgr029 roleengmgr030 roleengmgr031 roleengmgr032 roleengmgr033 roleengmgr034 roleengmgr035 roleengmgr036 roleengmgr037 roleengmgr038 roleengmgr039 roleengmgr040 roleengmgr041 roleengmgr042 roleengmgr043 roleengmgr044 roleengmgr045 roleengmgr046 roleengmgr047 roleengmgr048 roleengmgr049 roleengmgr050 roleengmgr051 roleengmgr052 roleengmgr053 roleengmgr054 roleengmgr055 roleengmgr056 roleengmgr057 roleengmgr058 roleengmgr059 roleengmgr060 roleengmgr061 roleengmgr062 roleengmgr063 roleengmgr064 roleengmgr065 roleengmgr066 roleengmgr067 roleengmgr068 roleengmgr069 roleengmgr070 roleengmgr071 roleengmgr072 roleengmgr073 roleengmgr074 roleengmgr075 roleengmgr076 roleengmgr077 roleengmgr078 roleengmgr079 roleengmgr080 roleengmgr081 roleengmgr082 roleengmgr083 roleengmgr084 roleengmgr085 roleengmgr086 roleengmgr087 roleengmgr088 roleengmgr089 roleengmgr090 roleengmgr091 roleengmgr092 roleengmgr093 roleengmgr094 roleengmgr095 roleengmgr096 roleengmgr097 roleengmgr098 roleengmgr099 roleengmgr100 roleengmgr101 roleengmgr102 roleengmgr103 roleengmgr104 roleengmgr105 roleengmgr106 roleengmgr107 roleengmgr108 roleengmgr109"
+          }
+        },
+        {
+          "at": "2026-01-01T11:00:00Z",
+          "key": "ef:b009:p0016",
+          "status": "live",
+          "posting": {
+            "ats": "ef",
+            "company": "Halcyon",
+            "title": "Staff Software Engineer - IAM",
+            "location": "San Francisco, CA",
+            "description": "rolenegsen000 rolenegsen001 rolenegsen002 rolenegsen003 rolenegsen004 rolenegsen005 rolenegsen006 rolenegsen007 rolenegsen008 rolenegsen009 rolenegsen010 rolenegsen011 rolenegsen012 rolenegsen013 rolenegsen014 rolenegsen015 rolenegsen016 rolenegsen017 rolenegsen018 rolenegsen019 rolenegsen020 rolenegsen021 rolenegsen022 rolenegsen023 rolenegsen024 rolenegsen025 rolenegsen026 rolenegsen027 rolenegsen028 rolenegsen029 rolenegsen030 rolenegsen031 rolenegsen032 rolenegsen033 rolenegsen034 rolenegsen035 rolenegsen036 rolenegsen037 rolenegsen038 rolenegsen039 rolenegsen040 rolenegsen041 rolenegsen042 rolenegsen043 rolenegsen044 rolenegsen045 rolenegsen046 rolenegsen047 rolenegsen048 rolenegsen049 rolenegsen050 rolenegsen051 rolenegsen052 rolenegsen053 rolenegsen054 rolenegsen055 rolenegsen056 rolenegsen057 rolenegsen058 rolenegsen059 rolenegsen060 rolenegsen061 rolenegsen062 rolenegsen063 rolenegsen064 rolenegsen065 rolenegsen066 rolenegsen067 rolenegsen068 rolenegsen069 rolenegsen070 rolenegsen071 rolenegsen072 rolenegsen073 rolenegsen074 rolenegsen075 rolenegsen076 rolenegsen077 rolenegsen078 rolenegsen079 rolenegsen080 rolenegsen081 rolenegsen082 rolenegsen083 rolenegsen084 rolenegsen085 rolenegsen086 rolenegsen087 rolenegsen088 rolenegsen089 rolenegsen090 rolenegsen091 rolenegsen092 rolenegsen093 rolenegsen094 rolenegsen095 rolenegsen096 rolenegsen097 rolenegsen098 rolenegsen099 rolenegsen100 rolenegsen101 rolenegsen102 rolenegsen103 rolenegsen104 rolenegsen105 rolenegsen106 rolenegsen107 rolenegsen108 rolenegsen109"
+          }
+        },
+        {
+          "at": "2026-01-01T11:15:00Z",
+          "key": "gm:b010:p0018",
+          "status": "live",
+          "posting": {
+            "ats": "gm",
+            "company": "LatticeWorks",
+            "title": "Solutions Architect (Healthtech)",
+            "location": "Remote",
+            "remote": true,
+            "description": "rolenegteam000 rolenegteam001 rolenegteam002 rolenegteam003 rolenegteam004 rolenegteam005 rolenegteam006 rolenegteam007 rolenegteam008 rolenegteam009 rolenegteam010 rolenegteam011 rolenegteam012 rolenegteam013 rolenegteam014 rolenegteam015 rolenegteam016 rolenegteam017 rolenegteam018 rolenegteam019 rolenegteam020 rolenegteam021 rolenegteam022 rolenegteam023 rolenegteam024 rolenegteam025 rolenegteam026 rolenegteam027 rolenegteam028 rolenegteam029 rolenegteam030 rolenegteam031 rolenegteam032 rolenegteam033 rolenegteam034 rolenegteam035 rolenegteam036 rolenegteam037 rolenegteam038 rolenegteam039 rolenegteam040 rolenegteam041 rolenegteam042 rolenegteam043 rolenegteam044 rolenegteam045 rolenegteam046 rolenegteam047 rolenegteam048 rolenegteam049 rolenegteam050 rolenegteam051 rolenegteam052 rolenegteam053 rolenegteam054 rolenegteam055 rolenegteam056 rolenegteam057 rolenegteam058 rolenegteam059 rolenegteam060 rolenegteam061 rolenegteam062 rolenegteam063 rolenegteam064 rolenegteam065 rolenegteam066 rolenegteam067 rolenegteam068 rolenegteam069 rolenegteam070 rolenegteam071 rolenegteam072 rolenegteam073 rolenegteam074 rolenegteam075 rolenegteam076 rolenegteam077 rolenegteam078 rolenegteam079 rolenegteam080 rolenegteam081 rolenegteam082 rolenegteam083 rolenegteam084 rolenegteam085 rolenegteam086 rolenegteam087 rolenegteam088 rolenegteam089 rolenegteam090 rolenegteam091 rolenegteam092 rolenegteam093 rolenegteam094 rolenegteam095 rolenegteam096 rolenegteam097 rolenegteam098 rolenegteam099 rolenegteam100 rolenegteam101 rolenegteam102 rolenegteam103 rolenegteam104 rolenegteam105 rolenegteam106 rolenegteam107 rolenegteam108 rolenegteam109"
+          }
+        },
+        {
+          "at": "2026-01-01T11:30:00Z",
+          "key": "ap:b011:p0020",
+          "status": "live",
+          "posting": {
+            "ats": "ap",
+            "company": "Orchard",
+            "title": "Research Intern, Inference (Winter 2027)",
+            "location": "Cupertino, CA",
+            "description": "rolenegseas000 rolenegseas001 rolenegseas002 rolenegseas003 rolenegseas004 rolenegseas005 rolenegseas006 rolenegseas007 rolenegseas008 rolenegseas009 rolenegseas010 rolenegseas011 rolenegseas012 rolenegseas013 rolenegseas014 rolenegseas015 rolenegseas016 rolenegseas017 rolenegseas018 rolenegseas019 rolenegseas020 rolenegseas021 rolenegseas022 rolenegseas023 rolenegseas024 rolenegseas025 rolenegseas026 rolenegseas027 rolenegseas028 rolenegseas029 rolenegseas030 rolenegseas031 rolenegseas032 rolenegseas033 rolenegseas034 rolenegseas035 rolenegseas036 rolenegseas037 rolenegseas038 rolenegseas039 rolenegseas040 rolenegseas041 rolenegseas042 rolenegseas043 rolenegseas044 rolenegseas045 rolenegseas046 rolenegseas047 rolenegseas048 rolenegseas049 rolenegseas050 rolenegseas051 rolenegseas052 rolenegseas053 rolenegseas054 rolenegseas055 rolenegseas056 rolenegseas057 rolenegseas058 rolenegseas059 rolenegseas060 rolenegseas061 rolenegseas062 rolenegseas063 rolenegseas064 rolenegseas065 rolenegseas066 rolenegseas067 rolenegseas068 rolenegseas069 rolenegseas070 rolenegseas071 rolenegseas072 rolenegseas073 rolenegseas074 rolenegseas075 rolenegseas076 rolenegseas077 rolenegseas078 rolenegseas079 rolenegseas080 rolenegseas081 rolenegseas082 rolenegseas083 rolenegseas084 rolenegseas085 rolenegseas086 rolenegseas087 rolenegseas088 rolenegseas089 rolenegseas090 rolenegseas091 rolenegseas092 rolenegseas093 rolenegseas094 rolenegseas095 rolenegseas096 rolenegseas097 rolenegseas098 rolenegseas099 rolenegseas100 rolenegseas101 rolenegseas102 rolenegseas103 rolenegseas104 rolenegseas105 rolenegseas106 rolenegseas107 rolenegseas108 rolenegseas109"
+          }
+        },
+        {
+          "at": "2026-01-01T11:45:00Z",
+          "key": "gh:b012:p0022",
+          "status": "live",
+          "posting": {
+            "ats": "gh",
+            "company": "Keystone",
+            "title": "Onsite: Platform Engineer",
+            "location": "Austin, TX",
+            "description": "rolenegmode000 rolenegmode001 rolenegmode002 rolenegmode003 rolenegmode004 rolenegmode005 rolenegmode006 rolenegmode007 rolenegmode008 rolenegmode009 rolenegmode010 rolenegmode011 rolenegmode012 rolenegmode013 rolenegmode014 rolenegmode015 rolenegmode016 rolenegmode017 rolenegmode018 rolenegmode019 rolenegmode020 rolenegmode021 rolenegmode022 rolenegmode023 rolenegmode024 rolenegmode025 rolenegmode026 rolenegmode027 rolenegmode028 rolenegmode029 rolenegmode030 rolenegmode031 rolenegmode032 rolenegmode033 rolenegmode034 rolenegmode035 rolenegmode036 rolenegmode037 rolenegmode038 rolenegmode039 rolenegmode040 rolenegmode041 rolenegmode042 rolenegmode043 rolenegmode044 rolenegmode045 rolenegmode046 rolenegmode047 rolenegmode048 rolenegmode049 rolenegmode050 rolenegmode051 rolenegmode052 rolenegmode053 rolenegmode054 rolenegmode055 rolenegmode056 rolenegmode057 rolenegmode058 rolenegmode059 rolenegmode060 rolenegmode061 rolenegmode062 rolenegmode063 rolenegmode064 rolenegmode065 rolenegmode066 rolenegmode067 rolenegmode068 rolenegmode069 rolenegmode070 rolenegmode071 rolenegmode072 rolenegmode073 rolenegmode074 rolenegmode075 rolenegmode076 rolenegmode077 rolenegmode078 rolenegmode079 rolenegmode080 rolenegmode081 rolenegmode082 rolenegmode083 rolenegmode084 rolenegmode085 rolenegmode086 rolenegmode087 rolenegmode088 rolenegmode089 rolenegmode090 rolenegmode091 rolenegmode092 rolenegmode093 rolenegmode094 rolenegmode095 rolenegmode096 rolenegmode097 rolenegmode098 rolenegmode099 rolenegmode100 rolenegmode101 rolenegmode102 rolenegmode103 rolenegmode104 rolenegmode105 rolenegmode106 rolenegmode107 rolenegmode108 rolenegmode109"
+          }
+        },
+        {
+          "at": "2026-01-01T12:00:00Z",
+          "key": "oc:t013:s01:p0024",
+          "status": "live",
+          "posting": {
+            "ats": "oc",
+            "company": "Stratos",
+            "title": "Cloud Security Engineer",
+            "location": "Seattle, WA, USA",
+            "description": "placeunn000 placeunn001 placeunn002 placeunn003 placeunn004 placeunn005 placeunn006 placeunn007 placeunn008 placeunn009 placeunn010 placeunn011 placeunn012 placeunn013 placeunn014 placeunn015 placeunn016 placeunn017 placeunn018 placeunn019 placeunn020 placeunn021 placeunn022 placeunn023 placeunn024 placeunn025 placeunn026 placeunn027 placeunn028 placeunn029 placeunn030 placeunn031 placeunn032 placeunn033 placeunn034 placeunn035 placeunn036 placeunn037 placeunn038 placeunn039 placeunn040 placeunn041 placeunn042 placeunn043 placeunn044 placeunn045 placeunn046 placeunn047 placeunn048 placeunn049 placeunn050 placeunn051 placeunn052 placeunn053 placeunn054 placeunn055 placeunn056 placeunn057 placeunn058 placeunn059 placeunn060 placeunn061 placeunn062 placeunn063 placeunn064 placeunn065 placeunn066 placeunn067 placeunn068 placeunn069 placeunn070 placeunn071 placeunn072 placeunn073 placeunn074 placeunn075 placeunn076 placeunn077 placeunn078 placeunn079 placeunn080 placeunn081 placeunn082 placeunn083 placeunn084 placeunn085 placeunn086 placeunn087 placeunn088 placeunn089 placeunn090 placeunn091 placeunn092 placeunn093 placeunn094 placeunn095 placeunn096 placeunn097 placeunn098 placeunn099 placeunn100 placeunn101 placeunn102 placeunn103 placeunn104 placeunn105 placeunn106 placeunn107 placeunn108 placeunn109"
+          }
+        },
+        {
+          "at": "2026-01-01T12:15:00Z",
+          "key": "az:b014:p0026",
+          "status": "live",
+          "posting": {
+            "ats": "az",
+            "company": "Riverstone",
+            "title": "Distributed Cache Engineer",
+            "location": "Austin, TX, USA",
+            "description": "placecntry000 placecntry001 placecntry002 placecntry003 placecntry004 placecntry005 placecntry006 placecntry007 placecntry008 placecntry009 placecntry010 placecntry011 placecntry012 placecntry013 placecntry014 placecntry015 placecntry016 placecntry017 placecntry018 placecntry019 placecntry020 placecntry021 placecntry022 placecntry023 placecntry024 placecntry025 placecntry026 placecntry027 placecntry028 placecntry029 placecntry030 placecntry031 placecntry032 placecntry033 placecntry034 placecntry035 placecntry036 placecntry037 placecntry038 placecntry039 placecntry040 placecntry041 placecntry042 placecntry043 placecntry044 placecntry045 placecntry046 placecntry047 placecntry048 placecntry049 placecntry050 placecntry051 placecntry052 placecntry053 placecntry054 placecntry055 placecntry056 placecntry057 placecntry058 placecntry059 placecntry060 placecntry061 placecntry062 placecntry063 placecntry064 placecntry065 placecntry066 placecntry067 placecntry068 placecntry069 placecntry070 placecntry071 placecntry072 placecntry073 placecntry074 placecntry075 placecntry076 placecntry077 placecntry078 placecntry079 placecntry080 placecntry081 placecntry082 placecntry083 placecntry084 placecntry085 placecntry086 placecntry087 placecntry088 placecntry089 placecntry090 placecntry091 placecntry092 placecntry093 placecntry094 placecntry095 placecntry096 placecntry097 placecntry098 placecntry099 placecntry100 placecntry101 placecntry102 placecntry103 placecntry104 placecntry105 placecntry106 placecntry107 placecntry108 placecntry109"
+          }
+        },
+        {
+          "at": "2026-01-01T12:30:00Z",
+          "key": "gg:b015:p0028",
+          "status": "live",
+          "posting": {
+            "ats": "gg",
+            "company": "BeaconTech",
+            "title": "Compiler Optimization Engineer",
+            "location": "New York, NY; Seattle, WA; Austin, TX",
+            "description": "placesub000 placesub001 placesub002 placesub003 placesub004 placesub005 placesub006 placesub007 placesub008 placesub009 placesub010 placesub011 placesub012 placesub013 placesub014 placesub015 placesub016 placesub017 placesub018 placesub019 placesub020 placesub021 placesub022 placesub023 placesub024 placesub025 placesub026 placesub027 placesub028 placesub029 placesub030 placesub031 placesub032 placesub033 placesub034 placesub035 placesub036 placesub037 placesub038 placesub039 placesub040 placesub041 placesub042 placesub043 placesub044 placesub045 placesub046 placesub047 placesub048 placesub049 placesub050 placesub051 placesub052 placesub053 placesub054 placesub055 placesub056 placesub057 placesub058 placesub059 placesub060 placesub061 placesub062 placesub063 placesub064 placesub065 placesub066 placesub067 placesub068 placesub069 placesub070 placesub071 placesub072 placesub073 placesub074 placesub075 placesub076 placesub077 placesub078 placesub079 placesub080 placesub081 placesub082 placesub083 placesub084 placesub085 placesub086 placesub087 placesub088 placesub089 placesub090 placesub091 placesub092 placesub093 placesub094 placesub095 placesub096 placesub097 placesub098 placesub099 placesub100 placesub101 placesub102 placesub103 placesub104 placesub105 placesub106 placesub107 placesub108 placesub109"
+          }
+        },
+        {
+          "at": "2026-01-01T12:45:00Z",
+          "key": "jb:b016:p0030",
+          "status": "live",
+          "posting": {
+            "ats": "jb",
+            "company": "RedwoodChip",
+            "title": "Verification Architect",
+            "location": "Bellevue, Washington; Sunnyvale, California",
+            "description": "placestate000 placestate001 placestate002 placestate003 placestate004 placestate005 placestate006 placestate007 placestate008 placestate009 placestate010 placestate011 placestate012 placestate013 placestate014 placestate015 placestate016 placestate017 placestate018 placestate019 placestate020 placestate021 placestate022 placestate023 placestate024 placestate025 placestate026 placestate027 placestate028 placestate029 placestate030 placestate031 placestate032 placestate033 placestate034 placestate035 placestate036 placestate037 placestate038 placestate039 placestate040 placestate041 placestate042 placestate043 placestate044 placestate045 placestate046 placestate047 placestate048 placestate049 placestate050 placestate051 placestate052 placestate053 placestate054 placestate055 placestate056 placestate057 placestate058 placestate059 placestate060 placestate061 placestate062 placestate063 placestate064 placestate065 placestate066 placestate067 placestate068 placestate069 placestate070 placestate071 placestate072 placestate073 placestate074 placestate075 placestate076 placestate077 placestate078 placestate079 placestate080 placestate081 placestate082 placestate083 placestate084 placestate085 placestate086 placestate087 placestate088 placestate089 placestate090 placestate091 placestate092 placestate093 placestate094 placestate095 placestate096 placestate097 placestate098 placestate099 placestate100 placestate101 placestate102 placestate103 placestate104 placestate105 placestate106 placestate107 placestate108 placestate109"
+          }
+        },
+        {
+          "at": "2026-01-01T13:00:00Z",
+          "key": "bh:b017:p0032",
+          "status": "live",
+          "posting": {
+            "ats": "bh",
+            "company": "Cascadia",
+            "title": "Telemetry Systems Engineer",
+            "location": "United States, Washington, Redmond",
+            "description": "placearea000 placearea001 placearea002 placearea003 placearea004 placearea005 placearea006 placearea007 placearea008 placearea009 placearea010 placearea011 placearea012 placearea013 placearea014 placearea015 placearea016 placearea017 placearea018 placearea019 placearea020 placearea021 placearea022 placearea023 placearea024 placearea025 placearea026 placearea027 placearea028 placearea029 placearea030 placearea031 placearea032 placearea033 placearea034 placearea035 placearea036 placearea037 placearea038 placearea039 placearea040 placearea041 placearea042 placearea043 placearea044 placearea045 placearea046 placearea047 placearea048 placearea049 placearea050 placearea051 placearea052 placearea053 placearea054 placearea055 placearea056 placearea057 placearea058 placearea059 placearea060 placearea061 placearea062 placearea063 placearea064 placearea065 placearea066 placearea067 placearea068 placearea069 placearea070 placearea071 placearea072 placearea073 placearea074 placearea075 placearea076 placearea077 placearea078 placearea079 placearea080 placearea081 placearea082 placearea083 placearea084 placearea085 placearea086 placearea087 placearea088 placearea089 placearea090 placearea091 placearea092 placearea093 placearea094 placearea095 placearea096 placearea097 placearea098 placearea099 placearea100 placearea101 placearea102 placearea103 placearea104 placearea105 placearea106 placearea107 placearea108 placearea109"
+          }
+        },
+        {
+          "at": "2026-01-01T13:15:00Z",
+          "key": "rc:b018:p0034",
+          "status": "live",
+          "posting": {
+            "ats": "rc",
+            "company": "FrontRange",
+            "title": "API Platform Engineer",
+            "location": "Denver, CO",
+            "description": "placerem000 placerem001 placerem002 placerem003 placerem004 placerem005 placerem006 placerem007 placerem008 placerem009 placerem010 placerem011 placerem012 placerem013 placerem014 placerem015 placerem016 placerem017 placerem018 placerem019 placerem020 placerem021 placerem022 placerem023 placerem024 placerem025 placerem026 placerem027 placerem028 placerem029 placerem030 placerem031 placerem032 placerem033 placerem034 placerem035 placerem036 placerem037 placerem038 placerem039 placerem040 placerem041 placerem042 placerem043 placerem044 placerem045 placerem046 placerem047 placerem048 placerem049 placerem050 placerem051 placerem052 placerem053 placerem054 placerem055 placerem056 placerem057 placerem058 placerem059 placerem060 placerem061 placerem062 placerem063 placerem064 placerem065 placerem066 placerem067 placerem068 placerem069 placerem070 placerem071 placerem072 placerem073 placerem074 placerem075 placerem076 placerem077 placerem078 placerem079 placerem080 placerem081 placerem082 placerem083 placerem084 placerem085 placerem086 placerem087 placerem088 placerem089 placerem090 placerem091 placerem092 placerem093 placerem094 placerem095 placerem096 placerem097 placerem098 placerem099 placerem100 placerem101 placerem102 placerem103 placerem104 placerem105 placerem106 placerem107 placerem108 placerem109"
+          }
+        },
+        {
+          "at": "2026-01-01T13:30:00Z",
+          "key": "pp:b019:p0036",
+          "status": "live",
+          "posting": {
+            "ats": "pp",
+            "company": "EuroGrid",
+            "title": "Applied AI Engineer",
+            "location": "Remote - US",
+            "remote": true,
+            "description": "placenegct000 placenegct001 placenegct002 placenegct003 placenegct004 placenegct005 placenegct006 placenegct007 placenegct008 placenegct009 placenegct010 placenegct011 placenegct012 placenegct013 placenegct014 placenegct015 placenegct016 placenegct017 placenegct018 placenegct019 placenegct020 placenegct021 placenegct022 placenegct023 placenegct024 placenegct025 placenegct026 placenegct027 placenegct028 placenegct029 placenegct030 placenegct031 placenegct032 placenegct033 placenegct034 placenegct035 placenegct036 placenegct037 placenegct038 placenegct039 placenegct040 placenegct041 placenegct042 placenegct043 placenegct044 placenegct045 placenegct046 placenegct047 placenegct048 placenegct049 placenegct050 placenegct051 placenegct052 placenegct053 placenegct054 placenegct055 placenegct056 placenegct057 placenegct058 placenegct059 placenegct060 placenegct061 placenegct062 placenegct063 placenegct064 placenegct065 placenegct066 placenegct067 placenegct068 placenegct069 placenegct070 placenegct071 placenegct072 placenegct073 placenegct074 placenegct075 placenegct076 placenegct077 placenegct078 placenegct079 placenegct080 placenegct081 placenegct082 placenegct083 placenegct084 placenegct085 placenegct086 placenegct087 placenegct088 placenegct089 placenegct090 placenegct091 placenegct092 placenegct093 placenegct094 placenegct095 placenegct096 placenegct097 placenegct098 placenegct099 placenegct100 placenegct101 placenegct102 placenegct103 placenegct104 placenegct105 placenegct106 placenegct107 placenegct108 placenegct109"
+          }
+        },
+        {
+          "at": "2026-01-01T13:45:00Z",
+          "key": "tm:b020:p0038",
+          "status": "live",
+          "posting": {
+            "ats": "tm",
+            "company": "MidwestData",
+            "title": "Analytics Engineer",
+            "location": "Springfield, MO; Chicago, IL",
+            "description": "placenegst000 placenegst001 placenegst002 placenegst003 placenegst004 placenegst005 placenegst006 placenegst007 placenegst008 placenegst009 placenegst010 placenegst011 placenegst012 placenegst013 placenegst014 placenegst015 placenegst016 placenegst017 placenegst018 placenegst019 placenegst020 placenegst021 placenegst022 placenegst023 placenegst024 placenegst025 placenegst026 placenegst027 placenegst028 placenegst029 placenegst030 placenegst031 placenegst032 placenegst033 placenegst034 placenegst035 placenegst036 placenegst037 placenegst038 placenegst039 placenegst040 placenegst041 placenegst042 placenegst043 placenegst044 placenegst045 placenegst046 placenegst047 placenegst048 placenegst049 placenegst050 placenegst051 placenegst052 placenegst053 placenegst054 placenegst055 placenegst056 placenegst057 placenegst058 placenegst059 placenegst060 placenegst061 placenegst062 placenegst063 placenegst064 placenegst065 placenegst066 placenegst067 placenegst068 placenegst069 placenegst070 placenegst071 placenegst072 placenegst073 placenegst074 placenegst075 placenegst076 placenegst077 placenegst078 placenegst079 placenegst080 placenegst081 placenegst082 placenegst083 placenegst084 placenegst085 placenegst086 placenegst087 placenegst088 placenegst089 placenegst090 placenegst091 placenegst092 placenegst093 placenegst094 placenegst095 placenegst096 placenegst097 placenegst098 placenegst099 placenegst100 placenegst101 placenegst102 placenegst103 placenegst104 placenegst105 placenegst106 placenegst107 placenegst108 placenegst109"
+          }
+        },
+        {
+          "at": "2026-01-01T14:00:00Z",
+          "key": "gh:b021:p0040",
+          "status": "live",
+          "posting": {
+            "ats": "gh",
+            "company": "Nimbus",
+            "title": "Kernel Performance Engineer",
+            "location": "San Jose, CA",
+            "description": "cosubset000 cosubset001 cosubset002 cosubset003 cosubset004 cosubset005 cosubset006 cosubset007 cosubset008 cosubset009 cosubset010 cosubset011 cosubset012 cosubset013 cosubset014 cosubset015 cosubset016 cosubset017 cosubset018 cosubset019 cosubset020 cosubset021 cosubset022 cosubset023 cosubset024 cosubset025 cosubset026 cosubset027 cosubset028 cosubset029 cosubset030 cosubset031 cosubset032 cosubset033 cosubset034 cosubset035 cosubset036 cosubset037 cosubset038 cosubset039 cosubset040 cosubset041 cosubset042 cosubset043 cosubset044 cosubset045 cosubset046 cosubset047 cosubset048 cosubset049 cosubset050 cosubset051 cosubset052 cosubset053 cosubset054 cosubset055 cosubset056 cosubset057 cosubset058 cosubset059 cosubset060 cosubset061 cosubset062 cosubset063 cosubset064 cosubset065 cosubset066 cosubset067 cosubset068 cosubset069 cosubset070 cosubset071 cosubset072 cosubset073 cosubset074 cosubset075 cosubset076 cosubset077 cosubset078 cosubset079 cosubset080 cosubset081 cosubset082 cosubset083 cosubset084 cosubset085 cosubset086 cosubset087 cosubset088 cosubset089 cosubset090 cosubset091 cosubset092 cosubset093 cosubset094 cosubset095 cosubset096 cosubset097 cosubset098 cosubset099 cosubset100 cosubset101 cosubset102 cosubset103 cosubset104 cosubset105 cosubset106 cosubset107 cosubset108 cosubset109"
+          }
+        },
+        {
+          "at": "2026-01-01T14:15:00Z",
+          "key": "lv:b022:p0042",
+          "status": "live",
+          "posting": {
+            "ats": "lv",
+            "company": "Vortex",
+            "title": "Realtime Messaging Engineer",
+            "location": "Los Angeles, CA",
+            "description": "coprefix000 coprefix001 coprefix002 coprefix003 coprefix004 coprefix005 coprefix006 coprefix007 coprefix008 coprefix009 coprefix010 coprefix011 coprefix012 coprefix013 coprefix014 coprefix015 coprefix016 coprefix017 coprefix018 coprefix019 coprefix020 coprefix021 coprefix022 coprefix023 coprefix024 coprefix025 coprefix026 coprefix027 coprefix028 coprefix029 coprefix030 coprefix031 coprefix032 coprefix033 coprefix034 coprefix035 coprefix036 coprefix037 coprefix038 coprefix039 coprefix040 coprefix041 coprefix042 coprefix043 coprefix044 coprefix045 coprefix046 coprefix047 coprefix048 coprefix049 coprefix050 coprefix051 coprefix052 coprefix053 coprefix054 coprefix055 coprefix056 coprefix057 coprefix058 coprefix059 coprefix060 coprefix061 coprefix062 coprefix063 coprefix064 coprefix065 coprefix066 coprefix067 coprefix068 coprefix069 coprefix070 coprefix071 coprefix072 coprefix073 coprefix074 coprefix075 coprefix076 coprefix077 coprefix078 coprefix079 coprefix080 coprefix081 coprefix082 coprefix083 coprefix084 coprefix085 coprefix086 coprefix087 coprefix088 coprefix089 coprefix090 coprefix091 coprefix092 coprefix093 coprefix094 coprefix095 coprefix096 coprefix097 coprefix098 coprefix099 coprefix100 coprefix101 coprefix102 coprefix103 coprefix104 coprefix105 coprefix106 coprefix107 coprefix108 coprefix109"
+          }
+        },
+        {
+          "at": "2026-01-01T14:30:00Z",
+          "key": "ic:b023:p0044",
+          "status": "live",
+          "posting": {
+            "ats": "ic",
+            "company": "Northstar",
+            "title": "Network Automation Engineer",
+            "location": "Boston, MA",
+            "description": "conegunrel000 conegunrel001 conegunrel002 conegunrel003 conegunrel004 conegunrel005 conegunrel006 conegunrel007 conegunrel008 conegunrel009 conegunrel010 conegunrel011 conegunrel012 conegunrel013 conegunrel014 conegunrel015 conegunrel016 conegunrel017 conegunrel018 conegunrel019 conegunrel020 conegunrel021 conegunrel022 conegunrel023 conegunrel024 conegunrel025 conegunrel026 conegunrel027 conegunrel028 conegunrel029 conegunrel030 conegunrel031 conegunrel032 conegunrel033 conegunrel034 conegunrel035 conegunrel036 conegunrel037 conegunrel038 conegunrel039 conegunrel040 conegunrel041 conegunrel042 conegunrel043 conegunrel044 conegunrel045 conegunrel046 conegunrel047 conegunrel048 conegunrel049 conegunrel050 conegunrel051 conegunrel052 conegunrel053 conegunrel054 conegunrel055 conegunrel056 conegunrel057 conegunrel058 conegunrel059 conegunrel060 conegunrel061 conegunrel062 conegunrel063 conegunrel064 conegunrel065 conegunrel066 conegunrel067 conegunrel068 conegunrel069 conegunrel070 conegunrel071 conegunrel072 conegunrel073 conegunrel074 conegunrel075 conegunrel076 conegunrel077 conegunrel078 conegunrel079 conegunrel080 conegunrel081 conegunrel082 conegunrel083 conegunrel084 conegunrel085 conegunrel086 conegunrel087 conegunrel088 conegunrel089 conegunrel090 conegunrel091 conegunrel092 conegunrel093 conegunrel094 conegunrel095 conegunrel096 conegunrel097 conegunrel098 conegunrel099 conegunrel100 conegunrel101 conegunrel102 conegunrel103 conegunrel104 conegunrel105 conegunrel106 conegunrel107 conegunrel108 conegunrel109"
+          }
+        },
+        {
+          "at": "2026-01-01T15:00:00Z",
+          "key": "tb:b024:p0046",
+          "status": "live",
+          "posting": {
+            "ats": "tb",
+            "company": "HarborBank",
+            "title": "Payments Ledger Engineer",
+            "location": "Charlotte, NC",
+            "description": "textwrap000 textwrap001 textwrap002 textwrap003 textwrap004 textwrap005 textwrap006 textwrap007 textwrap008 textwrap009 textwrap010 textwrap011 textwrap012 textwrap013 textwrap014 textwrap015 textwrap016 textwrap017 textwrap018 textwrap019 textwrap020 textwrap021 textwrap022 textwrap023 textwrap024 textwrap025 textwrap026 textwrap027 textwrap028 textwrap029 textwrap030 textwrap031 textwrap032 textwrap033 textwrap034 textwrap035 textwrap036 textwrap037 textwrap038 textwrap039 textwrap040 textwrap041 textwrap042 textwrap043 textwrap044 textwrap045 textwrap046 textwrap047 textwrap048 textwrap049 textwrap050 textwrap051 textwrap052 textwrap053 textwrap054 textwrap055 textwrap056 textwrap057 textwrap058 textwrap059 textwrap060 textwrap061 textwrap062 textwrap063 textwrap064 textwrap065 textwrap066 textwrap067 textwrap068 textwrap069 textwrap070 textwrap071 textwrap072 textwrap073 textwrap074 textwrap075 textwrap076 textwrap077 textwrap078 textwrap079 textwrap080 textwrap081 textwrap082 textwrap083 textwrap084 textwrap085 textwrap086 textwrap087 textwrap088 textwrap089 textwrap090 textwrap091 textwrap092 textwrap093 textwrap094 textwrap095 textwrap096 textwrap097 textwrap098 textwrap099 textwrap100 textwrap101 textwrap102 textwrap103 textwrap104 textwrap105 textwrap106 textwrap107 textwrap108 textwrap109 textwrap110 textwrap111 textwrap112 textwrap113 textwrap114 textwrap115 textwrap116 textwrap117 textwrap118 textwrap119 textwrap120 textwrap121 textwrap122 textwrap123 textwrap124 textwrap125 textwrap126 textwrap127 textwrap128 textwrap129"
+          }
+        },
+        {
+          "at": "2026-01-01T15:15:00Z",
+          "key": "gh:b025:p0048",
+          "status": "live",
+          "posting": {
+            "ats": "gh",
+            "company": "SequoiaDB",
+            "title": "Query Planner Engineer",
+            "location": "Seattle, WA",
+            "description": "exintro000 exintro001 exintro002 exintro003 exintro004 exintro005 exintro006 exintro007 exintro008 exintro009 exintro010 exintro011 exintro012 exintro013 exintro014 exintro015 exintro016 exintro017 exintro018 exintro019 exintro020 exintro021 exintro022 exintro023 exintro024 exintro025 exintro026 exintro027 exintro028 exintro029 exintro030 exintro031 exintro032 exintro033 exintro034 exintro035 exintro036 exintro037 exintro038 exintro039 exintro040 exintro041 exintro042 exintro043 exintro044 exintro045 exintro046 exintro047 exintro048 exintro049 exintro050 exintro051 exintro052 exintro053 exintro054 exintro055 exintro056 exintro057 exintro058 exintro059 exintro060 exintro061 exintro062 exintro063 exintro064 exintro065 exintro066 exintro067 exintro068 exintro069 exintro070 exintro071 exintro072 exintro073 exintro074 exintro075 exintro076 exintro077 exintro078 exintro079 exintro080 exintro081 exintro082 exintro083 exintro084 exintro085 exintro086 exintro087 exintro088 exintro089 exintro090 exintro091 exintro092 exintro093 exintro094 exintro095 exintro096 exintro097 exintro098 exintro099 exintro100 exintro101 exintro102 exintro103 exintro104 exintro105 exintro106 exintro107 exintro108 exintro109 exintro110 exintro111 exintro112 exintro113 exintro114 exintro115 exintro116 exintro117 exintro118 exintro119 exbody000 exbody001 exbody002 exbody003 exbody004 exbody005 exbody006 exbody007 exbody008 exbody009 exbody010 exbody011 exbody012 exbody013 exbody014 exbody015 exbody016 exbody017 exbody018 exbody019 exbody020 exbody021 exbody022 exbody023 exbody024 exbody025 exbody026 exbody027 exbody028 exbody029 exbody030 exbody031 exbody032 exbody033 exbody034 exbody035 exbody036 exbody037 exbody038 exbody039 exbody040 exbody041 exbody042 exbody043 exbody044 exbody045 exbody046 exbody047 exbody048 exbody049 exbody050 exbody051 exbody052 exbody053 exbody054 exbody055 exbody056 exbody057 exbody058 exbody059 exbody060 exbody061 exbody062 exbody063 exbody064 exbody065 exbody066 exbody067 exbody068 exbody069 exbody070 exbody071 exbody072 exbody073 exbody074 exbody075 exbody076 exbody077 exbody078 exbody079 exbody080 exbody081 exbody082 exbody083 exbody084 exbody085 exbody086 exbody087 exbody088 exbody089 exbody090 exbody091 exbody092 exbody093 exbody094 exbody095 exbody096 exbody097 exbody098 exbody099 exbody100 exbody101 exbody102 exbody103 exbody104 exbody105 exbody106 exbody107 exbody108 exbody109 exbody110 exbody111 exbody112 exbody113 exbody114 exbody115 exbody116 exbody117 exbody118 exbody119 exbody120 exbody121 exbody122 exbody123 exbody124 exbody125 exbody126 exbody127 exbody128 exbody129 exbody130 exbody131 exbody132 exbody133 exbody134 exbody135 exbody136 exbody137 exbody138 exbody139 exbody140 exbody141 exbody142 exbody143 exbody144 exbody145 exbody146 exbody147 exbody148 exbody149 exbody150 exbody151 exbody152 exbody153 exbody154 exbody155 exbody156 exbody157 exbody158 exbody159 exbody160 exbody161 exbody162 exbody163 exbody164 exbody165 exbody166 exbody167 exbody168 exbody169 exbody170 exbody171 exbody172 exbody173 exbody174 exbody175 exbody176 exbody177 exbody178 exbody179 exbody180 exbody181 exbody182 exbody183 exbody184 exbody185 exbody186 exbody187 exbody188 exbody189 exbody190 exbody191 exbody192 exbody193 exbody194 exbody195 exbody196 exbody197 exbody198 exbody199 exbody200 exbody201 exbody202 exbody203 exbody204 exbody205 exbody206 exbody207 exbody208 exbody209 exbody210 exbody211 exbody212 exbody213 exbody214 exbody215 exbody216 exbody217 exbody218 exbody219 exbody220 exbody221 exbody222 exbody223 exbody224 exbody225 exbody226 exbody227 exbody228 exbody229 exbody230 exbody231 exbody232 exbody233 exbody234 exbody235 exbody236 exbody237 exbody238 exbody239 exbody240 exbody241 exbody242 exbody243 exbody244 exbody245 exbody246 exbody247 exbody248 exbody249 exbody250 exbody251 exbody252 exbody253 exbody254 exbody255 exbody256 exbody257 exbody258 exbody259"
+          }
+        },
+        {
+          "at": "2026-01-01T15:30:00Z",
+          "key": "ab:b026:p0050",
+          "status": "live",
+          "posting": {
+            "ats": "ab",
+            "company": "CedarAI",
+            "title": "ML Systems Engineer",
+            "location": "San Francisco, CA",
+            "description": "negopen000 negopen001 negopen002 negopen003 negopen004 negopen005 negopen006 negopen007 negopen008 negopen009 negopen010 negopen011 negopen012 negopen013 negopen014 negopen015 negopen016 negopen017 negopen018 negopen019 negopen020 negopen021 negopen022 negopen023 negopen024 negopen025 negopen026 negopen027 negopen028 negopen029 negopen030 negopen031 negopen032 negopen033 negopen034 negopen035 negopen036 negopen037 negopen038 negopen039 negopen040 negopen041 negopen042 negopen043 negopen044 negopen045 negopen046 negopen047 negopen048 negopen049 negopen050 negopen051 negopen052 negopen053 negopen054 negopen055 negopen056 negopen057 negopen058 negopen059 negopen060 negopen061 negopen062 negopen063 negopen064 negopen065 negopen066 negopen067 negopen068 negopen069 negopen070 negopen071 negopen072 negopen073 negopen074 negopen075 negopen076 negopen077 negopen078 negopen079 negopen080 negopen081 negopen082 negopen083 negopen084 negopen085 negopen086 negopen087 negopen088 negopen089 negopen090 negopen091 negopen092 negopen093 negopen094 negopen095 negopen096 negopen097 negopen098 negopen099 negopen100 negopen101 negopen102 negopen103 negopen104 negopen105 negopen106 negopen107 negopen108 negopen109 negopen110 negopen111 negopen112 negopen113 negopen114 negopen115 negopen116 negopen117 negopen118 negopen119 negbody000 negbody001 negbody002 negbody003 negbody004 negbody005 negbody006 negbody007 negbody008 negbody009 negbody010 negbody011 negbody012 negbody013 negbody014 negbody015 negbody016 negbody017 negbody018 negbody019 negbody020 negbody021 negbody022 negbody023 negbody024 negbody025 negbody026 negbody027 negbody028 negbody029 negbody030 negbody031 negbody032 negbody033 negbody034 negbody035 negbody036 negbody037 negbody038 negbody039 negbody040 negbody041 negbody042 negbody043 negbody044 negbody045 negbody046 negbody047 negbody048 negbody049 negbody050 negbody051 negbody052 negbody053 negbody054 negbody055 negbody056 negbody057 negbody058 negbody059 negbody060 negbody061 negbody062 negbody063 negbody064 negbody065 negbody066 negbody067 negbody068 negbody069 negbody070 negbody071 negbody072 negbody073 negbody074 negbody075 negbody076 negbody077 negbody078 negbody079 negbody080 negbody081 negbody082 negbody083 negbody084 negbody085 negbody086 negbody087 negbody088 negbody089 negbody090 negbody091 negbody092 negbody093 negbody094 negbody095 negbody096 negbody097 negbody098 negbody099 negbody100 negbody101 negbody102 negbody103 negbody104 negbody105 negbody106 negbody107 negbody108 negbody109 negbody110 negbody111 negbody112 negbody113 negbody114 negbody115 negbody116 negbody117 negbody118 negbody119 negbody120 negbody121 negbody122 negbody123 negbody124 negbody125 negbody126 negbody127 negbody128 negbody129 negbody130 negbody131 negbody132 negbody133 negbody134 negbody135 negbody136 negbody137 negbody138 negbody139 negbody140 negbody141 negbody142 negbody143 negbody144 negbody145 negbody146 negbody147 negbody148 negbody149 negbody150 negbody151 negbody152 negbody153 negbody154 negbody155 negbody156 negbody157 negbody158 negbody159 negbody160 negbody161 negbody162 negbody163 negbody164 negbody165 negbody166 negbody167 negbody168 negbody169 negbody170 negbody171 negbody172 negbody173 negbody174 negbody175 negbody176 negbody177 negbody178 negbody179 negbody180 negbody181 negbody182 negbody183 negbody184 negbody185 negbody186 negbody187 negbody188 negbody189 negbody190 negbody191 negbody192 negbody193 negbody194 negbody195 negbody196 negbody197 negbody198 negbody199 negbody200 negbody201 negbody202 negbody203 negbody204 negbody205 negbody206 negbody207 negbody208 negbody209 negbody210 negbody211 negbody212 negbody213 negbody214 negbody215 negbody216 negbody217 negbody218 negbody219 negbody220 negbody221 negbody222 negbody223 negbody224 negbody225 negbody226 negbody227 negbody228 negbody229 negbody230 negbody231 negbody232 negbody233 negbody234 negbody235 negbody236 negbody237 negbody238 negbody239 negbody240 negbody241 negbody242 negbody243 negbody244 negbody245 negbody246 negbody247 negbody248 negbody249 negbody250 negbody251 negbody252 negbody253 negbody254 negbody255 negbody256 negbody257 negbody258 negbody259 negbody260 negbody261 negbody262 negbody263 negbody264 negbody265 negbody266 negbody267 negbody268 negbody269 negbody270 negbody271 negbody272 negbody273 negbody274 negbody275 negbody276 negbody277 negbody278 negbody279 negbody280 negbody281 negbody282 negbody283 negbody284 negbody285 negbody286 negbody287 negbody288 negbody289 negbody290 negbody291 negbody292 negbody293 negbody294 negbody295 negbody296 negbody297 negbody298 negbody299 negbody300 negbody301 negbody302 negbody303 negbody304 negbody305 negbody306 negbody307 negbody308 negbody309 negbody310 negbody311 negbody312 negbody313 negbody314 negbody315 negbody316 negbody317 negbody318 negbody319 negbody320 negbody321 negbody322 negbody323 negbody324 negbody325 negbody326 negbody327 negbody328 negbody329 negbody330 negbody331 negbody332 negbody333 negbody334 negbody335 negbody336 negbody337 negbody338 negbody339 negbody340 negbody341 negbody342 negbody343 negbody344 negbody345 negbody346 negbody347 negbody348 negbody349 negbody350 negbody351 negbody352 negbody353 negbody354 negbody355 negbody356 negbody357 negbody358 negbody359"
+          }
+        },
+        {
+          "at": "2026-01-01T16:00:00Z",
+          "key": "gh:b027:p0052",
+          "status": "live",
+          "posting": {
+            "ats": "gh",
+            "company": "AuroraNet",
+            "title": "Principal Distributed Storage Systems Software Engineer - Telemetry (High Throughput Platform)",
+            "location": "Remote",
+            "remote": true,
+            "description": "cuthimok000 cuthimok001 cuthimok002 cuthimok003 cuthimok004 cuthimok005 cuthimok006 cuthimok007 cuthimok008 cuthimok009 cuthimok010 cuthimok011 cuthimok012 cuthimok013 cuthimok014 cuthimok015 cuthimok016 cuthimok017 cuthimok018 cuthimok019 cuthimok020 cuthimok021 cuthimok022 cuthimok023 cuthimok024 cuthimok025 cuthimok026 cuthimok027 cuthimok028 cuthimok029 cuthimok030 cuthimok031 cuthimok032 cuthimok033 cuthimok034 cuthimok035 cuthimok036 cuthimok037 cuthimok038 cuthimok039 cuthimok040 cuthimok041 cuthimok042 cuthimok043 cuthimok044 cuthimok045 cuthimok046 cuthimok047 cuthimok048 cuthimok049 cuthimok050 cuthimok051 cuthimok052 cuthimok053 cuthimok054 cuthimok055 cuthimok056 cuthimok057 cuthimok058 cuthimok059 cuthimok060 cuthimok061 cuthimok062 cuthimok063 cuthimok064 cuthimok065 cuthimok066 cuthimok067 cuthimok068 cuthimok069 cuthimok070 cuthimok071 cuthimok072 cuthimok073 cuthimok074 cuthimok075 cuthimok076 cuthimok077 cuthimok078 cuthimok079 cuthimok080 cuthimok081 cuthimok082 cuthimok083 cuthimok084 cuthimok085 cuthimok086 cuthimok087 cuthimok088 cuthimok089 cuthimok090 cuthimok091 cuthimok092 cuthimok093 cuthimok094 cuthimok095 cuthimok096 cuthimok097 cuthimok098 cuthimok099 cuthimok100 cuthimok101 cuthimok102 cuthimok103 cuthimok104 cuthimok105 cuthimok106 cuthimok107 cuthimok108 cuthimok109"
+          }
+        },
+        {
+          "at": "2026-01-01T16:15:00Z",
+          "key": "gh:b028:p0054",
+          "status": "live",
+          "posting": {
+            "ats": "gh",
+            "company": "Wayfinder",
+            "title": "Senior Staff Autonomous Fleet Perception Infrastructure Engineer - Lidar (Realtime Pipeline)",
+            "location": "Remote",
+            "remote": true,
+            "description": "cutguard000 cutguard001 cutguard002 cutguard003 cutguard004 cutguard005 cutguard006 cutguard007 cutguard008 cutguard009 cutguard010 cutguard011 cutguard012 cutguard013 cutguard014 cutguard015 cutguard016 cutguard017 cutguard018 cutguard019 cutguard020 cutguard021 cutguard022 cutguard023 cutguard024 cutguard025 cutguard026 cutguard027 cutguard028 cutguard029 cutguard030 cutguard031 cutguard032 cutguard033 cutguard034 cutguard035 cutguard036 cutguard037 cutguard038 cutguard039 cutguard040 cutguard041 cutguard042 cutguard043 cutguard044 cutguard045 cutguard046 cutguard047 cutguard048 cutguard049 cutguard050 cutguard051 cutguard052 cutguard053 cutguard054 cutguard055 cutguard056 cutguard057 cutguard058 cutguard059 cutguard060 cutguard061 cutguard062 cutguard063 cutguard064 cutguard065 cutguard066 cutguard067 cutguard068 cutguard069 cutguard070 cutguard071 cutguard072 cutguard073 cutguard074 cutguard075 cutguard076 cutguard077 cutguard078 cutguard079 cutguard080 cutguard081 cutguard082 cutguard083 cutguard084 cutguard085 cutguard086 cutguard087 cutguard088 cutguard089 cutguard090 cutguard091 cutguard092 cutguard093 cutguard094 cutguard095 cutguard096 cutguard097 cutguard098 cutguard099 cutguard100 cutguard101 cutguard102 cutguard103 cutguard104 cutguard105 cutguard106 cutguard107 cutguard108 cutguard109"
+          }
+        },
+        {
+          "at": "2026-01-01T16:20:00Z",
+          "key": "gh:b028:p0055",
+          "status": "dead",
+          "posting": {
+            "ats": "gh",
+            "company": "Wayfinder",
+            "title": "Senior Staff Autonomous Fleet Perception Infrastructure Engineer - Lidar (Realti",
+            "location": "Remote",
+            "remote": true,
+            "description": "cutclosed000 cutclosed001 cutclosed002 cutclosed003 cutclosed004 cutclosed005 cutclosed006 cutclosed007 cutclosed008 cutclosed009 cutclosed010 cutclosed011 cutclosed012 cutclosed013 cutclosed014 cutclosed015 cutclosed016 cutclosed017 cutclosed018 cutclosed019 cutclosed020 cutclosed021 cutclosed022 cutclosed023 cutclosed024 cutclosed025 cutclosed026 cutclosed027 cutclosed028 cutclosed029 cutclosed030 cutclosed031 cutclosed032 cutclosed033 cutclosed034 cutclosed035 cutclosed036 cutclosed037 cutclosed038 cutclosed039 cutclosed040 cutclosed041 cutclosed042 cutclosed043 cutclosed044 cutclosed045 cutclosed046 cutclosed047 cutclosed048 cutclosed049 cutclosed050 cutclosed051 cutclosed052 cutclosed053 cutclosed054 cutclosed055 cutclosed056 cutclosed057 cutclosed058 cutclosed059 cutclosed060 cutclosed061 cutclosed062 cutclosed063 cutclosed064 cutclosed065 cutclosed066 cutclosed067 cutclosed068 cutclosed069 cutclosed070 cutclosed071 cutclosed072 cutclosed073 cutclosed074 cutclosed075 cutclosed076 cutclosed077 cutclosed078 cutclosed079 cutclosed080 cutclosed081 cutclosed082 cutclosed083 cutclosed084 cutclosed085 cutclosed086 cutclosed087 cutclosed088 cutclosed089 cutclosed090 cutclosed091 cutclosed092 cutclosed093 cutclosed094 cutclosed095 cutclosed096 cutclosed097 cutclosed098 cutclosed099 cutclosed100 cutclosed101 cutclosed102 cutclosed103 cutclosed104 cutclosed105 cutclosed106 cutclosed107 cutclosed108 cutclosed109"
+          }
+        },
+        {
+          "at": "2026-01-01T17:00:00Z",
+          "key": "gh:b029:p0057",
+          "status": "live",
+          "posting": {
+            "ats": "gh",
+            "company": "Helios Robotics",
+            "title": "Embedded Firmware Engineer",
+            "location": "Pittsburgh, PA",
+            "description": "agstaff000 agstaff001 agstaff002 agstaff003 agstaff004 agstaff005 agstaff006 agstaff007 agstaff008 agstaff009 agstaff010 agstaff011 agstaff012 agstaff013 agstaff014 agstaff015 agstaff016 agstaff017 agstaff018 agstaff019 agstaff020 agstaff021 agstaff022 agstaff023 agstaff024 agstaff025 agstaff026 agstaff027 agstaff028 agstaff029 agstaff030 agstaff031 agstaff032 agstaff033 agstaff034 agstaff035 agstaff036 agstaff037 agstaff038 agstaff039 agstaff040 agstaff041 agstaff042 agstaff043 agstaff044 agstaff045 agstaff046 agstaff047 agstaff048 agstaff049 agstaff050 agstaff051 agstaff052 agstaff053 agstaff054 agstaff055 agstaff056 agstaff057 agstaff058 agstaff059 agstaff060 agstaff061 agstaff062 agstaff063 agstaff064 agstaff065 agstaff066 agstaff067 agstaff068 agstaff069 agstaff070 agstaff071 agstaff072 agstaff073 agstaff074 agstaff075 agstaff076 agstaff077 agstaff078 agstaff079 agstaff080 agstaff081 agstaff082 agstaff083 agstaff084 agstaff085 agstaff086 agstaff087 agstaff088 agstaff089 agstaff090 agstaff091 agstaff092 agstaff093 agstaff094 agstaff095 agstaff096 agstaff097 agstaff098 agstaff099 agstaff100 agstaff101 agstaff102 agstaff103 agstaff104 agstaff105 agstaff106 agstaff107 agstaff108 agstaff109 agstaff110 agstaff111 agstaff112 agstaff113 agstaff114 agstaff115 agstaff116 agstaff117 agstaff118 agstaff119 agstaff120 agstaff121 agstaff122 agstaff123 agstaff124 agstaff125 agstaff126 agstaff127 agstaff128 agstaff129 agstaff130 agstaff131 agstaff132 agstaff133 agstaff134 agstaff135 agstaff136 agstaff137 agstaff138 agstaff139 agstaff140 agstaff141 agstaff142 agstaff143 agstaff144 agstaff145 agstaff146 agstaff147 agstaff148 agstaff149 agstaff150 agstaff151 agstaff152 agstaff153 agstaff154 agstaff155 agstaff156 agstaff157 agstaff158 agstaff159 agstaff160 agstaff161 agstaff162 agstaff163 agstaff164 agstaff165 agstaff166 agstaff167 agstaff168 agstaff169 agstaff170 agstaff171 agstaff172 agstaff173 agstaff174 agstaff175 agstaff176 agstaff177 agstaff178 agstaff179"
+          }
+        },
+        {
+          "at": "2026-01-01T17:15:00Z",
+          "key": "ab:b030:p0059",
+          "status": "live",
+          "posting": {
+            "ats": "ab",
+            "company": "Quasar Compute",
+            "title": "GPU Runtime Engineer",
+            "location": "Santa Clara, CA",
+            "url": "https://jobs.ashbyhq.com/b030/p0059",
+            "description": "agatsurl000 agatsurl001 agatsurl002 agatsurl003 agatsurl004 agatsurl005 agatsurl006 agatsurl007 agatsurl008 agatsurl009 agatsurl010 agatsurl011 agatsurl012 agatsurl013 agatsurl014 agatsurl015 agatsurl016 agatsurl017 agatsurl018 agatsurl019 agatsurl020 agatsurl021 agatsurl022 agatsurl023 agatsurl024 agatsurl025 agatsurl026 agatsurl027 agatsurl028 agatsurl029 agatsurl030 agatsurl031 agatsurl032 agatsurl033 agatsurl034 agatsurl035 agatsurl036 agatsurl037 agatsurl038 agatsurl039 agatsurl040 agatsurl041 agatsurl042 agatsurl043 agatsurl044 agatsurl045 agatsurl046 agatsurl047 agatsurl048 agatsurl049 agatsurl050 agatsurl051 agatsurl052 agatsurl053 agatsurl054 agatsurl055 agatsurl056 agatsurl057 agatsurl058 agatsurl059 agatsurl060 agatsurl061 agatsurl062 agatsurl063 agatsurl064 agatsurl065 agatsurl066 agatsurl067 agatsurl068 agatsurl069 agatsurl070 agatsurl071 agatsurl072 agatsurl073 agatsurl074 agatsurl075 agatsurl076 agatsurl077 agatsurl078 agatsurl079 agatsurl080 agatsurl081 agatsurl082 agatsurl083 agatsurl084 agatsurl085 agatsurl086 agatsurl087 agatsurl088 agatsurl089 agatsurl090 agatsurl091 agatsurl092 agatsurl093 agatsurl094 agatsurl095 agatsurl096 agatsurl097 agatsurl098 agatsurl099 agatsurl100 agatsurl101 agatsurl102 agatsurl103 agatsurl104 agatsurl105 agatsurl106 agatsurl107 agatsurl108 agatsurl109 agatsurl110 agatsurl111 agatsurl112 agatsurl113 agatsurl114 agatsurl115 agatsurl116 agatsurl117 agatsurl118 agatsurl119 agatsurl120 agatsurl121 agatsurl122 agatsurl123 agatsurl124 agatsurl125 agatsurl126 agatsurl127 agatsurl128 agatsurl129 agatsurl130 agatsurl131 agatsurl132 agatsurl133 agatsurl134 agatsurl135 agatsurl136 agatsurl137 agatsurl138 agatsurl139 agatsurl140 agatsurl141 agatsurl142 agatsurl143 agatsurl144 agatsurl145 agatsurl146 agatsurl147 agatsurl148 agatsurl149 agatsurl150 agatsurl151 agatsurl152 agatsurl153 agatsurl154 agatsurl155 agatsurl156 agatsurl157 agatsurl158 agatsurl159 agatsurl160 agatsurl161 agatsurl162 agatsurl163 agatsurl164 agatsurl165 agatsurl166 agatsurl167 agatsurl168 agatsurl169 agatsurl170 agatsurl171 agatsurl172 agatsurl173 agatsurl174 agatsurl175 agatsurl176 agatsurl177 agatsurl178 agatsurl179"
+          }
+        },
+        {
+          "at": "2026-01-01T17:30:00Z",
+          "key": "lv:b031:p0061",
+          "status": "live",
+          "posting": {
+            "ats": "lv",
+            "company": "Cinderwood Labs",
+            "title": "Cryptography Protocol Engineer",
+            "location": "Remote - US",
+            "remote": true,
+            "description": "agmention000 agmention001 agmention002 agmention003 agmention004 agmention005 agmention006 agmention007 agmention008 agmention009 agmention010 agmention011 agmention012 agmention013 agmention014 agmention015 agmention016 agmention017 agmention018 agmention019 agmention020 agmention021 agmention022 agmention023 agmention024 agmention025 agmention026 agmention027 agmention028 agmention029 agmention030 agmention031 agmention032 agmention033 agmention034 agmention035 agmention036 agmention037 agmention038 agmention039 agmention040 agmention041 agmention042 agmention043 agmention044 agmention045 agmention046 agmention047 agmention048 agmention049 agmention050 agmention051 agmention052 agmention053 agmention054 agmention055 agmention056 agmention057 agmention058 agmention059 agmention060 agmention061 agmention062 agmention063 agmention064 agmention065 agmention066 agmention067 agmention068 agmention069 agmention070 agmention071 agmention072 agmention073 agmention074 agmention075 agmention076 agmention077 agmention078 agmention079 agmention080 agmention081 agmention082 agmention083 agmention084 agmention085 agmention086 agmention087 agmention088 agmention089 agmention090 agmention091 agmention092 agmention093 agmention094 agmention095 agmention096 agmention097 agmention098 agmention099 agmention100 agmention101 agmention102 agmention103 agmention104 agmention105 agmention106 agmention107 agmention108 agmention109 agmention110 agmention111 agmention112 agmention113 agmention114 agmention115 agmention116 agmention117 agmention118 agmention119 agmention120 agmention121 agmention122 agmention123 agmention124 agmention125 agmention126 agmention127 agmention128 agmention129 agmention130 agmention131 agmention132 agmention133 agmention134 agmention135 agmention136 agmention137 agmention138 agmention139 agmention140 agmention141 agmention142 agmention143 agmention144 agmention145 agmention146 agmention147 agmention148 agmention149 agmention150 agmention151 agmention152 agmention153 agmention154 agmention155 agmention156 agmention157 agmention158 agmention159 agmention160 agmention161 agmention162 agmention163 agmention164 agmention165 agmention166 agmention167 agmention168 agmention169 agmention170 agmention171 agmention172 agmention173 agmention174 agmention175 agmention176 agmention177 agmention178 agmention179"
+          }
+        },
+        {
+          "at": "2026-01-01T17:45:00Z",
+          "key": "pg:b032:p0063",
+          "status": "live",
+          "posting": {
+            "ats": "pg",
+            "company": "Zephyr Dynamics",
+            "title": "Control Systems Engineer",
+            "location": "Boulder, CO",
+            "description": "agnoevid000 agnoevid001 agnoevid002 agnoevid003 agnoevid004 agnoevid005 agnoevid006 agnoevid007 agnoevid008 agnoevid009 agnoevid010 agnoevid011 agnoevid012 agnoevid013 agnoevid014 agnoevid015 agnoevid016 agnoevid017 agnoevid018 agnoevid019 agnoevid020 agnoevid021 agnoevid022 agnoevid023 agnoevid024 agnoevid025 agnoevid026 agnoevid027 agnoevid028 agnoevid029 agnoevid030 agnoevid031 agnoevid032 agnoevid033 agnoevid034 agnoevid035 agnoevid036 agnoevid037 agnoevid038 agnoevid039 agnoevid040 agnoevid041 agnoevid042 agnoevid043 agnoevid044 agnoevid045 agnoevid046 agnoevid047 agnoevid048 agnoevid049 agnoevid050 agnoevid051 agnoevid052 agnoevid053 agnoevid054 agnoevid055 agnoevid056 agnoevid057 agnoevid058 agnoevid059 agnoevid060 agnoevid061 agnoevid062 agnoevid063 agnoevid064 agnoevid065 agnoevid066 agnoevid067 agnoevid068 agnoevid069 agnoevid070 agnoevid071 agnoevid072 agnoevid073 agnoevid074 agnoevid075 agnoevid076 agnoevid077 agnoevid078 agnoevid079 agnoevid080 agnoevid081 agnoevid082 agnoevid083 agnoevid084 agnoevid085 agnoevid086 agnoevid087 agnoevid088 agnoevid089 agnoevid090 agnoevid091 agnoevid092 agnoevid093 agnoevid094 agnoevid095 agnoevid096 agnoevid097 agnoevid098 agnoevid099 agnoevid100 agnoevid101 agnoevid102 agnoevid103 agnoevid104 agnoevid105 agnoevid106 agnoevid107 agnoevid108 agnoevid109 agnoevid110 agnoevid111 agnoevid112 agnoevid113 agnoevid114 agnoevid115 agnoevid116 agnoevid117 agnoevid118 agnoevid119 agnoevid120 agnoevid121 agnoevid122 agnoevid123 agnoevid124 agnoevid125 agnoevid126 agnoevid127 agnoevid128 agnoevid129 agnoevid130 agnoevid131 agnoevid132 agnoevid133 agnoevid134 agnoevid135 agnoevid136 agnoevid137 agnoevid138 agnoevid139 agnoevid140 agnoevid141 agnoevid142 agnoevid143 agnoevid144 agnoevid145 agnoevid146 agnoevid147 agnoevid148 agnoevid149 agnoevid150 agnoevid151 agnoevid152 agnoevid153 agnoevid154 agnoevid155 agnoevid156 agnoevid157 agnoevid158 agnoevid159 agnoevid160 agnoevid161 agnoevid162 agnoevid163 agnoevid164 agnoevid165 agnoevid166 agnoevid167 agnoevid168 agnoevid169 agnoevid170 agnoevid171 agnoevid172 agnoevid173 agnoevid174 agnoevid175 agnoevid176 agnoevid177 agnoevid178 agnoevid179"
+          }
+        },
+        {
+          "at": "2026-01-01T18:00:00Z",
+          "key": "dc:dice:p0065",
+          "status": "digested",
+          "posting": {
+            "ats": "dc",
+            "company": "Boreal",
+            "title": "Storage Engine Engineer",
+            "location": "Seattle, WA",
+            "description": "lifehand000 lifehand001 lifehand002 lifehand003 lifehand004 lifehand005 lifehand006 lifehand007 lifehand008 lifehand009 lifehand010 lifehand011 lifehand012 lifehand013 lifehand014 lifehand015 lifehand016 lifehand017 lifehand018 lifehand019 lifehand020 lifehand021 lifehand022 lifehand023 lifehand024 lifehand025 lifehand026 lifehand027 lifehand028 lifehand029 lifehand030 lifehand031 lifehand032 lifehand033 lifehand034 lifehand035 lifehand036 lifehand037 lifehand038 lifehand039 lifehand040 lifehand041 lifehand042 lifehand043 lifehand044 lifehand045 lifehand046 lifehand047 lifehand048 lifehand049 lifehand050 lifehand051 lifehand052 lifehand053 lifehand054 lifehand055 lifehand056 lifehand057 lifehand058 lifehand059 lifehand060 lifehand061 lifehand062 lifehand063 lifehand064 lifehand065 lifehand066 lifehand067 lifehand068 lifehand069 lifehand070 lifehand071 lifehand072 lifehand073 lifehand074 lifehand075 lifehand076 lifehand077 lifehand078 lifehand079 lifehand080 lifehand081 lifehand082 lifehand083 lifehand084 lifehand085 lifehand086 lifehand087 lifehand088 lifehand089 lifehand090 lifehand091 lifehand092 lifehand093 lifehand094 lifehand095 lifehand096 lifehand097 lifehand098 lifehand099 lifehand100 lifehand101 lifehand102 lifehand103 lifehand104 lifehand105 lifehand106 lifehand107 lifehand108 lifehand109"
+          }
+        },
+        {
+          "at": "2026-01-01T18:15:00Z",
+          "key": "zr:ziprecruiter:p0067",
+          "status": "digested",
+          "posting": {
+            "ats": "zr",
+            "company": "Tundra",
+            "title": "Search Relevance Engineer",
+            "location": "New York, NY",
+            "description": "lifecarry000 lifecarry001 lifecarry002 lifecarry003 lifecarry004 lifecarry005 lifecarry006 lifecarry007 lifecarry008 lifecarry009 lifecarry010 lifecarry011 lifecarry012 lifecarry013 lifecarry014 lifecarry015 lifecarry016 lifecarry017 lifecarry018 lifecarry019 lifecarry020 lifecarry021 lifecarry022 lifecarry023 lifecarry024 lifecarry025 lifecarry026 lifecarry027 lifecarry028 lifecarry029 lifecarry030 lifecarry031 lifecarry032 lifecarry033 lifecarry034 lifecarry035 lifecarry036 lifecarry037 lifecarry038 lifecarry039 lifecarry040 lifecarry041 lifecarry042 lifecarry043 lifecarry044 lifecarry045 lifecarry046 lifecarry047 lifecarry048 lifecarry049 lifecarry050 lifecarry051 lifecarry052 lifecarry053 lifecarry054 lifecarry055 lifecarry056 lifecarry057 lifecarry058 lifecarry059 lifecarry060 lifecarry061 lifecarry062 lifecarry063 lifecarry064 lifecarry065 lifecarry066 lifecarry067 lifecarry068 lifecarry069 lifecarry070 lifecarry071 lifecarry072 lifecarry073 lifecarry074 lifecarry075 lifecarry076 lifecarry077 lifecarry078 lifecarry079 lifecarry080 lifecarry081 lifecarry082 lifecarry083 lifecarry084 lifecarry085 lifecarry086 lifecarry087 lifecarry088 lifecarry089 lifecarry090 lifecarry091 lifecarry092 lifecarry093 lifecarry094 lifecarry095 lifecarry096 lifecarry097 lifecarry098 lifecarry099 lifecarry100 lifecarry101 lifecarry102 lifecarry103 lifecarry104 lifecarry105 lifecarry106 lifecarry107 lifecarry108 lifecarry109"
+          },
+          "worked_on": true,
+          "carry_over": true
+        },
+        {
+          "at": "2026-01-01T18:30:00Z",
+          "key": "gh:b035:p0069",
+          "status": "live",
+          "posting": {
+            "ats": "gh",
+            "company": "Ironclad",
+            "title": "Identity Platform Engineer",
+            "location": "Remote",
+            "remote": true,
+            "description": "lifeprot000 lifeprot001 lifeprot002 lifeprot003 lifeprot004 lifeprot005 lifeprot006 lifeprot007 lifeprot008 lifeprot009 lifeprot010 lifeprot011 lifeprot012 lifeprot013 lifeprot014 lifeprot015 lifeprot016 lifeprot017 lifeprot018 lifeprot019 lifeprot020 lifeprot021 lifeprot022 lifeprot023 lifeprot024 lifeprot025 lifeprot026 lifeprot027 lifeprot028 lifeprot029 lifeprot030 lifeprot031 lifeprot032 lifeprot033 lifeprot034 lifeprot035 lifeprot036 lifeprot037 lifeprot038 lifeprot039 lifeprot040 lifeprot041 lifeprot042 lifeprot043 lifeprot044 lifeprot045 lifeprot046 lifeprot047 lifeprot048 lifeprot049 lifeprot050 lifeprot051 lifeprot052 lifeprot053 lifeprot054 lifeprot055 lifeprot056 lifeprot057 lifeprot058 lifeprot059 lifeprot060 lifeprot061 lifeprot062 lifeprot063 lifeprot064 lifeprot065 lifeprot066 lifeprot067 lifeprot068 lifeprot069 lifeprot070 lifeprot071 lifeprot072 lifeprot073 lifeprot074 lifeprot075 lifeprot076 lifeprot077 lifeprot078 lifeprot079 lifeprot080 lifeprot081 lifeprot082 lifeprot083 lifeprot084 lifeprot085 lifeprot086 lifeprot087 lifeprot088 lifeprot089 lifeprot090 lifeprot091 lifeprot092 lifeprot093 lifeprot094 lifeprot095 lifeprot096 lifeprot097 lifeprot098 lifeprot099 lifeprot100 lifeprot101 lifeprot102 lifeprot103 lifeprot104 lifeprot105 lifeprot106 lifeprot107 lifeprot108 lifeprot109"
+          }
+        },
+        {
+          "at": "2026-01-01T18:45:00Z",
+          "key": "dc:dice:p0071",
+          "status": "digested",
+          "posting": {
+            "ats": "dc",
+            "company": "Marble",
+            "title": "Billing Systems Engineer",
+            "location": "Chicago, IL",
+            "description": "lifekept000 lifekept001 lifekept002 lifekept003 lifekept004 lifekept005 lifekept006 lifekept007 lifekept008 lifekept009 lifekept010 lifekept011 lifekept012 lifekept013 lifekept014 lifekept015 lifekept016 lifekept017 lifekept018 lifekept019 lifekept020 lifekept021 lifekept022 lifekept023 lifekept024 lifekept025 lifekept026 lifekept027 lifekept028 lifekept029 lifekept030 lifekept031 lifekept032 lifekept033 lifekept034 lifekept035 lifekept036 lifekept037 lifekept038 lifekept039 lifekept040 lifekept041 lifekept042 lifekept043 lifekept044 lifekept045 lifekept046 lifekept047 lifekept048 lifekept049 lifekept050 lifekept051 lifekept052 lifekept053 lifekept054 lifekept055 lifekept056 lifekept057 lifekept058 lifekept059 lifekept060 lifekept061 lifekept062 lifekept063 lifekept064 lifekept065 lifekept066 lifekept067 lifekept068 lifekept069 lifekept070 lifekept071 lifekept072 lifekept073 lifekept074 lifekept075 lifekept076 lifekept077 lifekept078 lifekept079 lifekept080 lifekept081 lifekept082 lifekept083 lifekept084 lifekept085 lifekept086 lifekept087 lifekept088 lifekept089 lifekept090 lifekept091 lifekept092 lifekept093 lifekept094 lifekept095 lifekept096 lifekept097 lifekept098 lifekept099 lifekept100 lifekept101 lifekept102 lifekept103 lifekept104 lifekept105 lifekept106 lifekept107 lifekept108 lifekept109"
+          },
+          "worked_on": true
+        }
+      ]
+    },
+    {
+      "day": 2,
+      "now": "2026-01-02T23:59:00Z",
+      "events": [
+        {
+          "at": "2026-01-02T10:00:00Z",
+          "key": "gh:b001:p0002",
+          "status": "live",
+          "posting": {
+            "ats": "gh",
+            "company": "Acme, Inc.",
+            "title": "Backend Systems Engineer",
+            "location": "New York, NY",
+            "description": "strictrep000 strictrep001 strictrep002 strictrep003 strictrep004 strictrep005 strictrep006 strictrep007 strictrep008 strictrep009 strictrep010 strictrep011 strictrep012 strictrep013 strictrep014 strictrep015 strictrep016 strictrep017 strictrep018 strictrep019 strictrep020 strictrep021 strictrep022 strictrep023 strictrep024 strictrep025 strictrep026 strictrep027 strictrep028 strictrep029 strictrep030 strictrep031 strictrep032 strictrep033 strictrep034 strictrep035 strictrep036 strictrep037 strictrep038 strictrep039 strictrep040 strictrep041 strictrep042 strictrep043 strictrep044 strictrep045 strictrep046 strictrep047 strictrep048 strictrep049 strictrep050 strictrep051 strictrep052 strictrep053 strictrep054 strictrep055 strictrep056 strictrep057 strictrep058 strictrep059 strictrep060 strictrep061 strictrep062 strictrep063 strictrep064 strictrep065 strictrep066 strictrep067 strictrep068 strictrep069 strictrep070 strictrep071 strictrep072 strictrep073 strictrep074 strictrep075 strictrep076 strictrep077 strictrep078 strictrep079 strictrep080 strictrep081 strictrep082 strictrep083 strictrep084 strictrep085 strictrep086 strictrep087 strictrep088 strictrep089 strictrep090 strictrep091 strictrep092 strictrep093 strictrep094 strictrep095 strictrep096 strictrep097 strictrep098 strictrep099 strictrep100 strictrep101 strictrep102 strictrep103 strictrep104 strictrep105 strictrepalt106 strictrepalt107 strictrepalt108 strictrepalt109"
+          }
+        },
+        {
+          "at": "2026-01-02T10:15:00Z",
+          "key": "ab:b002:p0004",
+          "status": "live",
+          "posting": {
+            "ats": "ab",
+            "company": "kestrel",
+            "title": "senior infrastructure engineer",
+            "location": "Remote",
+            "remote": true,
+            "description": "strictcase000 strictcase001 strictcase002 strictcase003 strictcase004 strictcase005 strictcase006 strictcase007 strictcase008 strictcase009 strictcase010 strictcase011 strictcase012 strictcase013 strictcase014 strictcase015 strictcase016 strictcase017 strictcase018 strictcase019 strictcase020 strictcase021 strictcase022 strictcase023 strictcase024 strictcase025 strictcase026 strictcase027 strictcase028 strictcase029 strictcase030 strictcase031 strictcase032 strictcase033 strictcase034 strictcase035 strictcase036 strictcase037 strictcase038 strictcase039 strictcase040 strictcase041 strictcase042 strictcase043 strictcase044 strictcase045 strictcase046 strictcase047 strictcase048 strictcase049 strictcase050 strictcase051 strictcase052 strictcase053 strictcase054 strictcase055 strictcase056 strictcase057 strictcase058 strictcase059 strictcase060 strictcase061 strictcase062 strictcase063 strictcase064 strictcase065 strictcase066 strictcase067 strictcase068 strictcase069 strictcase070 strictcase071 strictcase072 strictcase073 strictcase074 strictcase075 strictcase076 strictcase077 strictcase078 strictcase079 strictcase080 strictcase081 strictcase082 strictcase083 strictcase084 strictcase085 strictcase086 strictcase087 strictcase088 strictcase089 strictcase090 strictcase091 strictcase092 strictcase093 strictcase094 strictcase095 strictcase096 strictcase097 strictcase098 strictcase099 strictcase100 strictcase101 strictcase102 strictcase103 strictcase104"
+          }
+        },
+        {
+          "at": "2026-01-02T09:30:00Z",
+          "key": "lv:b004:p0006",
+          "status": "live",
+          "posting": {
+            "ats": "lv",
+            "company": "GammaCloud",
+            "title": "Site Reliability Engineer",
+            "location": "Remote",
+            "remote": true,
+            "description": "strictnegco000 strictnegco001 strictnegco002 strictnegco003 strictnegco004 strictnegco005 strictnegco006 strictnegco007 strictnegco008 strictnegco009 strictnegco010 strictnegco011 strictnegco012 strictnegco013 strictnegco014 strictnegco015 strictnegco016 strictnegco017 strictnegco018 strictnegco019 strictnegco020 strictnegco021 strictnegco022 strictnegco023 strictnegco024 strictnegco025 strictnegco026 strictnegco027 strictnegco028 strictnegco029 strictnegco030 strictnegco031 strictnegco032 strictnegco033 strictnegco034 strictnegco035 strictnegco036 strictnegco037 strictnegco038 strictnegco039 strictnegco040 strictnegco041 strictnegco042 strictnegco043 strictnegco044 strictnegco045 strictnegco046 strictnegco047 strictnegco048 strictnegco049 strictnegco050 strictnegco051 strictnegco052 strictnegco053 strictnegco054 strictnegco055 strictnegco056 strictnegco057 strictnegco058 strictnegco059 strictnegco060 strictnegco061 strictnegco062 strictnegco063 strictnegco064 strictnegco065 strictnegco066 strictnegco067 strictnegco068 strictnegco069 strictnegco070 strictnegco071 strictnegco072 strictnegco073 strictnegco074 strictnegco075 strictnegco076 strictnegco077 strictnegco078 strictnegco079 strictnegco080 strictnegco081 strictnegco082 strictnegco083 strictnegco084 strictnegco085 strictnegco086 strictnegco087 strictnegco088 strictnegco089 strictnegco090 strictnegco091 strictnegco092 strictnegco093 strictnegco094 strictnegco095 strictnegco096 strictnegco097 strictnegco098 strictnegco099 strictnegco100 strictnegco101 strictnegco102 strictnegco103 strictnegco104"
+          }
+        },
+        {
+          "at": "2026-01-02T09:45:00Z",
+          "key": "wd:t005:s01:p0008",
+          "status": "live",
+          "posting": {
+            "ats": "wd",
+            "company": "Cobalt",
+            "title": "Core Storage Engineer",
+            "location": "San Francisco, CA",
+            "description": "strictnegsib000 strictnegsib001 strictnegsib002 strictnegsib003 strictnegsib004 strictnegsib005 strictnegsib006 strictnegsib007 strictnegsib008 strictnegsib009 strictnegsib010 strictnegsib011 strictnegsib012 strictnegsib013 strictnegsib014 strictnegsib015 strictnegsib016 strictnegsib017 strictnegsib018 strictnegsib019 strictnegsib020 strictnegsib021 strictnegsib022 strictnegsib023 strictnegsib024 strictnegsib025 strictnegsib026 strictnegsib027 strictnegsib028 strictnegsib029 strictnegsib030 strictnegsib031 strictnegsib032 strictnegsib033 strictnegsib034 strictnegsib035 strictnegsib036 strictnegsib037 strictnegsib038 strictnegsib039 strictnegsib040 strictnegsib041 strictnegsib042 strictnegsib043 strictnegsib044 strictnegsib045 strictnegsib046 strictnegsib047 strictnegsib048 strictnegsib049 strictnegsib050 strictnegsib051 strictnegsib052 strictnegsib053 strictnegsib054 strictnegsib055 strictnegsib056 strictnegsib057 strictnegsib058 strictnegsib059 strictnegsib060 strictnegsib061 strictnegsib062 strictnegsib063 strictnegsib064 strictnegsib065 strictnegsib066 strictnegsib067 strictnegsib068 strictnegsib069 strictnegsib070 strictnegsib071 strictnegsib072 strictnegsib073 strictnegsib074 strictnegsib075 strictnegsib076 strictnegsib077 strictnegsib078 strictnegsib079 strictnegsib080 strictnegsib081 strictnegsib082 strictnegsib083 strictnegsib084 strictnegsib085 strictnegsib086 strictnegsib087 strictnegsib088 strictnegsib089 strictnegsib090 strictnegsib091 strictnegsib092 strictnegsib093 strictnegsib094 strictnegsib095 strictnegsib096 strictnegsib097 strictnegsib098 strictnegsib099 strictnegsib100 strictnegsib101 strictnegsib102 strictnegsib103 strictnegsib104"
+          }
+        },
+        {
+          "at": "2026-01-02T10:00:00Z",
+          "key": "rp:b006:p0010",
+          "status": "live",
+          "posting": {
+            "ats": "rp",
+            "company": "Prism",
+            "title": "Data Engineer",
+            "location": "Remote",
+            "remote": true,
+            "description": "sharedboil000 sharedboil001 sharedboil002 sharedboil003 sharedboil004 sharedboil005 sharedboil006 sharedboil007 sharedboil008 sharedboil009 sharedboil010 sharedboil011 sharedboil012 sharedboil013 sharedboil014 sharedboil015 sharedboil016 sharedboil017 sharedboil018 sharedboil019 sharedboil020 sharedboil021 sharedboil022 sharedboil023 sharedboil024 prismb000 prismb001 prismb002 prismb003 prismb004 prismb005 prismb006 prismb007 prismb008 prismb009 prismb010 prismb011 prismb012 prismb013 prismb014 prismb015 prismb016 prismb017 prismb018 prismb019 prismb020 prismb021 prismb022 prismb023 prismb024 prismb025 prismb026 prismb027 prismb028 prismb029 prismb030 prismb031 prismb032 prismb033 prismb034 prismb035 prismb036 prismb037 prismb038 prismb039 prismb040 prismb041 prismb042 prismb043 prismb044 prismb045 prismb046 prismb047 prismb048 prismb049 prismb050 prismb051 prismb052 prismb053 prismb054 prismb055 prismb056 prismb057 prismb058 prismb059 prismb060 prismb061 prismb062 prismb063 prismb064 prismb065 prismb066 prismb067 prismb068 prismb069 prismb070 prismb071 prismb072 prismb073 prismb074 prismb075 prismb076 prismb077 prismb078 prismb079 prismb080 prismb081 prismb082 prismb083 prismb084"
+          }
+        },
+        {
+          "at": "2026-01-02T10:30:00Z",
+          "key": "lv:b007:p0012",
+          "status": "live",
+          "posting": {
+            "ats": "lv",
+            "company": "Solstice",
+            "title": "Sr. SWE",
+            "location": "Remote",
+            "remote": true,
+            "description": "roleabbrev000 roleabbrev001 roleabbrev002 roleabbrev003 roleabbrev004 roleabbrev005 roleabbrev006 roleabbrev007 roleabbrev008 roleabbrev009 roleabbrev010 roleabbrev011 roleabbrev012 roleabbrev013 roleabbrev014 roleabbrev015 roleabbrev016 roleabbrev017 roleabbrev018 roleabbrev019 roleabbrev020 roleabbrev021 roleabbrev022 roleabbrev023 roleabbrev024 roleabbrev025 roleabbrev026 roleabbrev027 roleabbrev028 roleabbrev029 roleabbrev030 roleabbrev031 roleabbrev032 roleabbrev033 roleabbrev034 roleabbrev035 roleabbrev036 roleabbrev037 roleabbrev038 roleabbrev039 roleabbrev040 roleabbrev041 roleabbrev042 roleabbrev043 roleabbrev044 roleabbrev045 roleabbrev046 roleabbrev047 roleabbrev048 roleabbrev049 roleabbrev050 roleabbrev051 roleabbrev052 roleabbrev053 roleabbrev054 roleabbrev055 roleabbrev056 roleabbrev057 roleabbrev058 roleabbrev059 roleabbrev060 roleabbrev061 roleabbrev062 roleabbrev063 roleabbrev064 roleabbrev065 roleabbrev066 roleabbrev067 roleabbrev068 roleabbrev069 roleabbrev070 roleabbrev071 roleabbrev072 roleabbrev073 roleabbrev074 roleabbrev075 roleabbrev076 roleabbrev077 roleabbrev078 roleabbrev079 roleabbrev080 roleabbrev081 roleabbrev082 roleabbrev083 roleabbrev084 roleabbrev085 roleabbrev086 roleabbrev087 roleabbrev088 roleabbrev089 roleabbrev090 roleabbrev091 roleabbrev092 roleabbrev093 roleabbrev094 roleabbrev095 roleabbrev096 roleabbrev097 roleabbrev098 roleabbrev099 roleabbrev100 roleabbrev101 roleabbrev102 roleabbrev103 roleabbrev104 roleabbrev105 roleabbrev106 roleabbrev107 roleabbrev108 roleabbrev109"
+          }
+        },
+        {
+          "at": "2026-01-02T10:45:00Z",
+          "key": "wk:b008:p0015",
+          "status": "live",
+          "posting": {
+            "ats": "wk",
+            "company": "Veridian",
+            "title": "Engineering Manager - Hybrid",
+            "location": "San Francisco, CA",
+            "description": "roleengmgr000 roleengmgr001 roleengmgr002 roleengmgr003 roleengmgr004 roleengmgr005 roleengmgr006 roleengmgr007 roleengmgr008 roleengmgr009 roleengmgr010 roleengmgr011 roleengmgr012 roleengmgr013 roleengmgr014 roleengmgr015 roleengmgr016 roleengmgr017 roleengmgr018 roleengmgr019 roleengmgr020 roleengmgr021 roleengmgr022 roleengmgr023 roleengmgr024 roleengmgr025 roleengmgr026 roleengmgr027 roleengmgr028 roleengmgr029 roleengmgr030 roleengmgr031 roleengmgr032 roleengmgr033 roleengmgr034 roleengmgr035 roleengmgr036 roleengmgr037 roleengmgr038 roleengmgr039 roleengmgr040 roleengmgr041 roleengmgr042 roleengmgr043 roleengmgr044 roleengmgr045 roleengmgr046 roleengmgr047 roleengmgr048 roleengmgr049 roleengmgr050 roleengmgr051 roleengmgr052 roleengmgr053 roleengmgr054 roleengmgr055 roleengmgr056 roleengmgr057 roleengmgr058 roleengmgr059 roleengmgr060 roleengmgr061 roleengmgr062 roleengmgr063 roleengmgr064 roleengmgr065 roleengmgr066 roleengmgr067 roleengmgr068 roleengmgr069 roleengmgr070 roleengmgr071 roleengmgr072 roleengmgr073 roleengmgr074 roleengmgr075 roleengmgr076 roleengmgr077 roleengmgr078 roleengmgr079 roleengmgr080 roleengmgr081 roleengmgr082 roleengmgr083 roleengmgr084 roleengmgr085 roleengmgr086 roleengmgr087 roleengmgr088 roleengmgr089 roleengmgr090 roleengmgr091 roleengmgr092 roleengmgr093 roleengmgr094 roleengmgr095 roleengmgr096 roleengmgr097 roleengmgr098 roleengmgr099 roleengmgr100 roleengmgr101 roleengmgr102 roleengmgr103 roleengmgr104 roleengmgr105 roleengmgr106 roleengmgr107 roleengmgr108 roleengmgr109"
+          }
+        },
+        {
+          "at": "2026-01-02T11:00:00Z",
+          "key": "ef:b009:p0017",
+          "status": "live",
+          "posting": {
+            "ats": "ef",
+            "company": "Halcyon",
+            "title": "Senior Staff Software Engineer - IAM",
+            "location": "San Francisco, CA",
+            "description": "rolenegsen000 rolenegsen001 rolenegsen002 rolenegsen003 rolenegsen004 rolenegsen005 rolenegsen006 rolenegsen007 rolenegsen008 rolenegsen009 rolenegsen010 rolenegsen011 rolenegsen012 rolenegsen013 rolenegsen014 rolenegsen015 rolenegsen016 rolenegsen017 rolenegsen018 rolenegsen019 rolenegsen020 rolenegsen021 rolenegsen022 rolenegsen023 rolenegsen024 rolenegsen025 rolenegsen026 rolenegsen027 rolenegsen028 rolenegsen029 rolenegsen030 rolenegsen031 rolenegsen032 rolenegsen033 rolenegsen034 rolenegsen035 rolenegsen036 rolenegsen037 rolenegsen038 rolenegsen039 rolenegsen040 rolenegsen041 rolenegsen042 rolenegsen043 rolenegsen044 rolenegsen045 rolenegsen046 rolenegsen047 rolenegsen048 rolenegsen049 rolenegsen050 rolenegsen051 rolenegsen052 rolenegsen053 rolenegsen054 rolenegsen055 rolenegsen056 rolenegsen057 rolenegsen058 rolenegsen059 rolenegsen060 rolenegsen061 rolenegsen062 rolenegsen063 rolenegsen064 rolenegsen065 rolenegsen066 rolenegsen067 rolenegsen068 rolenegsen069 rolenegsen070 rolenegsen071 rolenegsen072 rolenegsen073 rolenegsen074 rolenegsen075 rolenegsen076 rolenegsen077 rolenegsen078 rolenegsen079 rolenegsen080 rolenegsen081 rolenegsen082 rolenegsen083 rolenegsen084 rolenegsen085 rolenegsen086 rolenegsen087 rolenegsen088 rolenegsen089 rolenegsen090 rolenegsen091 rolenegsen092 rolenegsen093 rolenegsen094 rolenegsen095 rolenegsen096 rolenegsen097 rolenegsen098 rolenegsen099 rolenegsen100 rolenegsen101 rolenegsen102 rolenegsen103 rolenegsen104 rolenegsen105 rolenegsen106 rolenegsen107 rolenegsen108 rolenegsen109"
+          }
+        },
+        {
+          "at": "2026-01-02T11:15:00Z",
+          "key": "gm:b010:p0019",
+          "status": "live",
+          "posting": {
+            "ats": "gm",
+            "company": "LatticeWorks",
+            "title": "Solutions Architect (Fintech)",
+            "location": "Remote",
+            "remote": true,
+            "description": "rolenegteam000 rolenegteam001 rolenegteam002 rolenegteam003 rolenegteam004 rolenegteam005 rolenegteam006 rolenegteam007 rolenegteam008 rolenegteam009 rolenegteam010 rolenegteam011 rolenegteam012 rolenegteam013 rolenegteam014 rolenegteam015 rolenegteam016 rolenegteam017 rolenegteam018 rolenegteam019 rolenegteam020 rolenegteam021 rolenegteam022 rolenegteam023 rolenegteam024 rolenegteam025 rolenegteam026 rolenegteam027 rolenegteam028 rolenegteam029 rolenegteam030 rolenegteam031 rolenegteam032 rolenegteam033 rolenegteam034 rolenegteam035 rolenegteam036 rolenegteam037 rolenegteam038 rolenegteam039 rolenegteam040 rolenegteam041 rolenegteam042 rolenegteam043 rolenegteam044 rolenegteam045 rolenegteam046 rolenegteam047 rolenegteam048 rolenegteam049 rolenegteam050 rolenegteam051 rolenegteam052 rolenegteam053 rolenegteam054 rolenegteam055 rolenegteam056 rolenegteam057 rolenegteam058 rolenegteam059 rolenegteam060 rolenegteam061 rolenegteam062 rolenegteam063 rolenegteam064 rolenegteam065 rolenegteam066 rolenegteam067 rolenegteam068 rolenegteam069 rolenegteam070 rolenegteam071 rolenegteam072 rolenegteam073 rolenegteam074 rolenegteam075 rolenegteam076 rolenegteam077 rolenegteam078 rolenegteam079 rolenegteam080 rolenegteam081 rolenegteam082 rolenegteam083 rolenegteam084 rolenegteam085 rolenegteam086 rolenegteam087 rolenegteam088 rolenegteam089 rolenegteam090 rolenegteam091 rolenegteam092 rolenegteam093 rolenegteam094 rolenegteam095 rolenegteam096 rolenegteam097 rolenegteam098 rolenegteam099 rolenegteam100 rolenegteam101 rolenegteam102 rolenegteam103 rolenegteam104 rolenegteam105 rolenegteam106 rolenegteam107 rolenegteam108 rolenegteam109"
+          }
+        },
+        {
+          "at": "2026-01-02T11:30:00Z",
+          "key": "ap:b011:p0021",
+          "status": "live",
+          "posting": {
+            "ats": "ap",
+            "company": "Orchard",
+            "title": "Research Intern, Inference (Summer 2027)",
+            "location": "Cupertino, CA",
+            "description": "rolenegseas000 rolenegseas001 rolenegseas002 rolenegseas003 rolenegseas004 rolenegseas005 rolenegseas006 rolenegseas007 rolenegseas008 rolenegseas009 rolenegseas010 rolenegseas011 rolenegseas012 rolenegseas013 rolenegseas014 rolenegseas015 rolenegseas016 rolenegseas017 rolenegseas018 rolenegseas019 rolenegseas020 rolenegseas021 rolenegseas022 rolenegseas023 rolenegseas024 rolenegseas025 rolenegseas026 rolenegseas027 rolenegseas028 rolenegseas029 rolenegseas030 rolenegseas031 rolenegseas032 rolenegseas033 rolenegseas034 rolenegseas035 rolenegseas036 rolenegseas037 rolenegseas038 rolenegseas039 rolenegseas040 rolenegseas041 rolenegseas042 rolenegseas043 rolenegseas044 rolenegseas045 rolenegseas046 rolenegseas047 rolenegseas048 rolenegseas049 rolenegseas050 rolenegseas051 rolenegseas052 rolenegseas053 rolenegseas054 rolenegseas055 rolenegseas056 rolenegseas057 rolenegseas058 rolenegseas059 rolenegseas060 rolenegseas061 rolenegseas062 rolenegseas063 rolenegseas064 rolenegseas065 rolenegseas066 rolenegseas067 rolenegseas068 rolenegseas069 rolenegseas070 rolenegseas071 rolenegseas072 rolenegseas073 rolenegseas074 rolenegseas075 rolenegseas076 rolenegseas077 rolenegseas078 rolenegseas079 rolenegseas080 rolenegseas081 rolenegseas082 rolenegseas083 rolenegseas084 rolenegseas085 rolenegseas086 rolenegseas087 rolenegseas088 rolenegseas089 rolenegseas090 rolenegseas091 rolenegseas092 rolenegseas093 rolenegseas094 rolenegseas095 rolenegseas096 rolenegseas097 rolenegseas098 rolenegseas099 rolenegseas100 rolenegseas101 rolenegseas102 rolenegseas103 rolenegseas104 rolenegseas105 rolenegseas106 rolenegseas107 rolenegseas108 rolenegseas109"
+          }
+        },
+        {
+          "at": "2026-01-02T11:45:00Z",
+          "key": "dc:dice:p0023",
+          "status": "live",
+          "posting": {
+            "ats": "dc",
+            "company": "Keystone",
+            "title": "Remote: Platform Engineer",
+            "location": "Austin, TX",
+            "remote": true,
+            "description": "rolenegmode000 rolenegmode001 rolenegmode002 rolenegmode003 rolenegmode004 rolenegmode005 rolenegmode006 rolenegmode007 rolenegmode008 rolenegmode009 rolenegmode010 rolenegmode011 rolenegmode012 rolenegmode013 rolenegmode014 rolenegmode015 rolenegmode016 rolenegmode017 rolenegmode018 rolenegmode019 rolenegmode020 rolenegmode021 rolenegmode022 rolenegmode023 rolenegmode024 rolenegmode025 rolenegmode026 rolenegmode027 rolenegmode028 rolenegmode029 rolenegmode030 rolenegmode031 rolenegmode032 rolenegmode033 rolenegmode034 rolenegmode035 rolenegmode036 rolenegmode037 rolenegmode038 rolenegmode039 rolenegmode040 rolenegmode041 rolenegmode042 rolenegmode043 rolenegmode044 rolenegmode045 rolenegmode046 rolenegmode047 rolenegmode048 rolenegmode049 rolenegmode050 rolenegmode051 rolenegmode052 rolenegmode053 rolenegmode054 rolenegmode055 rolenegmode056 rolenegmode057 rolenegmode058 rolenegmode059 rolenegmode060 rolenegmode061 rolenegmode062 rolenegmode063 rolenegmode064 rolenegmode065 rolenegmode066 rolenegmode067 rolenegmode068 rolenegmode069 rolenegmode070 rolenegmode071 rolenegmode072 rolenegmode073 rolenegmode074 rolenegmode075 rolenegmode076 rolenegmode077 rolenegmode078 rolenegmode079 rolenegmode080 rolenegmode081 rolenegmode082 rolenegmode083 rolenegmode084 rolenegmode085 rolenegmode086 rolenegmode087 rolenegmode088 rolenegmode089 rolenegmode090 rolenegmode091 rolenegmode092 rolenegmode093 rolenegmode094 rolenegmode095 rolenegmode096 rolenegmode097 rolenegmode098 rolenegmode099 rolenegmode100 rolenegmode101 rolenegmode102 rolenegmode103 rolenegmode104 rolenegmode105 rolenegmode106 rolenegmode107 rolenegmode108 rolenegmode109"
+          }
+        },
+        {
+          "at": "2026-01-02T12:00:00Z",
+          "key": "zr:ziprecruiter:p0025",
+          "status": "live",
+          "posting": {
+            "ats": "zr",
+            "company": "Stratos",
+            "title": "Cloud Security Engineer",
+            "location": "Remote",
+            "remote": true,
+            "description": "placeunn000 placeunn001 placeunn002 placeunn003 placeunn004 placeunn005 placeunn006 placeunn007 placeunn008 placeunn009 placeunn010 placeunn011 placeunn012 placeunn013 placeunn014 placeunn015 placeunn016 placeunn017 placeunn018 placeunn019 placeunn020 placeunn021 placeunn022 placeunn023 placeunn024 placeunn025 placeunn026 placeunn027 placeunn028 placeunn029 placeunn030 placeunn031 placeunn032 placeunn033 placeunn034 placeunn035 placeunn036 placeunn037 placeunn038 placeunn039 placeunn040 placeunn041 placeunn042 placeunn043 placeunn044 placeunn045 placeunn046 placeunn047 placeunn048 placeunn049 placeunn050 placeunn051 placeunn052 placeunn053 placeunn054 placeunn055 placeunn056 placeunn057 placeunn058 placeunn059 placeunn060 placeunn061 placeunn062 placeunn063 placeunn064 placeunn065 placeunn066 placeunn067 placeunn068 placeunn069 placeunn070 placeunn071 placeunn072 placeunn073 placeunn074 placeunn075 placeunn076 placeunn077 placeunn078 placeunn079 placeunn080 placeunn081 placeunn082 placeunn083 placeunn084 placeunn085 placeunn086 placeunn087 placeunn088 placeunn089 placeunn090 placeunn091 placeunn092 placeunn093 placeunn094 placeunn095 placeunn096 placeunn097 placeunn098 placeunn099 placeunn100 placeunn101 placeunn102 placeunn103 placeunn104 placeunn105 placeunn106 placeunn107 placeunn108 placeunn109"
+          }
+        },
+        {
+          "at": "2026-01-02T12:15:00Z",
+          "key": "ad:us:p0027",
+          "status": "live",
+          "posting": {
+            "ats": "ad",
+            "company": "Riverstone",
+            "title": "Distributed Cache Engineer",
+            "location": "United States",
+            "description": "placecntry000 placecntry001 placecntry002 placecntry003 placecntry004 placecntry005 placecntry006 placecntry007 placecntry008 placecntry009 placecntry010 placecntry011 placecntry012 placecntry013 placecntry014 placecntry015 placecntry016 placecntry017 placecntry018 placecntry019 placecntry020 placecntry021 placecntry022 placecntry023 placecntry024 placecntry025 placecntry026 placecntry027 placecntry028 placecntry029 placecntry030 placecntry031 placecntry032 placecntry033 placecntry034 placecntry035 placecntry036 placecntry037 placecntry038 placecntry039 placecntry040 placecntry041 placecntry042 placecntry043 placecntry044 placecntry045 placecntry046 placecntry047 placecntry048 placecntry049 placecntry050 placecntry051 placecntry052 placecntry053 placecntry054 placecntry055 placecntry056 placecntry057 placecntry058 placecntry059 placecntry060 placecntry061 placecntry062 placecntry063 placecntry064 placecntry065 placecntry066 placecntry067 placecntry068 placecntry069 placecntry070 placecntry071 placecntry072 placecntry073 placecntry074 placecntry075 placecntry076 placecntry077 placecntry078 placecntry079 placecntry080 placecntry081 placecntry082 placecntry083 placecntry084 placecntry085 placecntry086 placecntry087 placecntry088 placecntry089 placecntry090 placecntry091 placecntry092 placecntry093 placecntry094 placecntry095 placecntry096 placecntry097 placecntry098 placecntry099 placecntry100 placecntry101 placecntry102 placecntry103 placecntry104 placecntry105 placecntry106 placecntry107 placecntry108 placecntry109"
+          }
+        },
+        {
+          "at": "2026-01-02T12:30:00Z",
+          "key": "pg:linkedin-com-scrape:p0029",
+          "status": "live",
+          "posting": {
+            "ats": "pg",
+            "company": "BeaconTech",
+            "title": "Compiler Optimization Engineer",
+            "location": "Seattle, WA",
+            "description": "placesub000 placesub001 placesub002 placesub003 placesub004 placesub005 placesub006 placesub007 placesub008 placesub009 placesub010 placesub011 placesub012 placesub013 placesub014 placesub015 placesub016 placesub017 placesub018 placesub019 placesub020 placesub021 placesub022 placesub023 placesub024 placesub025 placesub026 placesub027 placesub028 placesub029 placesub030 placesub031 placesub032 placesub033 placesub034 placesub035 placesub036 placesub037 placesub038 placesub039 placesub040 placesub041 placesub042 placesub043 placesub044 placesub045 placesub046 placesub047 placesub048 placesub049 placesub050 placesub051 placesub052 placesub053 placesub054 placesub055 placesub056 placesub057 placesub058 placesub059 placesub060 placesub061 placesub062 placesub063 placesub064 placesub065 placesub066 placesub067 placesub068 placesub069 placesub070 placesub071 placesub072 placesub073 placesub074 placesub075 placesub076 placesub077 placesub078 placesub079 placesub080 placesub081 placesub082 placesub083 placesub084 placesub085 placesub086 placesub087 placesub088 placesub089 placesub090 placesub091 placesub092 placesub093 placesub094 placesub095 placesub096 placesub097 placesub098 placesub099 placesub100 placesub101 placesub102 placesub103 placesub104 placesub105 placesub106 placesub107 placesub108 placesub109",
+            "source_host": "www.linkedin.com"
+          }
+        },
+        {
+          "at": "2026-01-02T12:45:00Z",
+          "key": "pg:indeed-com-scrape:p0031",
+          "status": "live",
+          "posting": {
+            "ats": "pg",
+            "company": "RedwoodChip",
+            "title": "Verification Architect",
+            "location": "Washington, USA",
+            "description": "placestate000 placestate001 placestate002 placestate003 placestate004 placestate005 placestate006 placestate007 placestate008 placestate009 placestate010 placestate011 placestate012 placestate013 placestate014 placestate015 placestate016 placestate017 placestate018 placestate019 placestate020 placestate021 placestate022 placestate023 placestate024 placestate025 placestate026 placestate027 placestate028 placestate029 placestate030 placestate031 placestate032 placestate033 placestate034 placestate035 placestate036 placestate037 placestate038 placestate039 placestate040 placestate041 placestate042 placestate043 placestate044 placestate045 placestate046 placestate047 placestate048 placestate049 placestate050 placestate051 placestate052 placestate053 placestate054 placestate055 placestate056 placestate057 placestate058 placestate059 placestate060 placestate061 placestate062 placestate063 placestate064 placestate065 placestate066 placestate067 placestate068 placestate069 placestate070 placestate071 placestate072 placestate073 placestate074 placestate075 placestate076 placestate077 placestate078 placestate079 placestate080 placestate081 placestate082 placestate083 placestate084 placestate085 placestate086 placestate087 placestate088 placestate089 placestate090 placestate091 placestate092 placestate093 placestate094 placestate095 placestate096 placestate097 placestate098 placestate099 placestate100 placestate101 placestate102 placestate103 placestate104 placestate105 placestate106 placestate107 placestate108 placestate109",
+            "source_host": "www.indeed.com"
+          }
+        },
+        {
+          "at": "2026-01-02T13:00:00Z",
+          "key": "pg:glassdoor-com-scrape:p0033",
+          "status": "live",
+          "posting": {
+            "ats": "pg",
+            "company": "Cascadia",
+            "title": "Telemetry Systems Engineer",
+            "location": "Redmond, Washington, USA",
+            "description": "placearea000 placearea001 placearea002 placearea003 placearea004 placearea005 placearea006 placearea007 placearea008 placearea009 placearea010 placearea011 placearea012 placearea013 placearea014 placearea015 placearea016 placearea017 placearea018 placearea019 placearea020 placearea021 placearea022 placearea023 placearea024 placearea025 placearea026 placearea027 placearea028 placearea029 placearea030 placearea031 placearea032 placearea033 placearea034 placearea035 placearea036 placearea037 placearea038 placearea039 placearea040 placearea041 placearea042 placearea043 placearea044 placearea045 placearea046 placearea047 placearea048 placearea049 placearea050 placearea051 placearea052 placearea053 placearea054 placearea055 placearea056 placearea057 placearea058 placearea059 placearea060 placearea061 placearea062 placearea063 placearea064 placearea065 placearea066 placearea067 placearea068 placearea069 placearea070 placearea071 placearea072 placearea073 placearea074 placearea075 placearea076 placearea077 placearea078 placearea079 placearea080 placearea081 placearea082 placearea083 placearea084 placearea085 placearea086 placearea087 placearea088 placearea089 placearea090 placearea091 placearea092 placearea093 placearea094 placearea095 placearea096 placearea097 placearea098 placearea099 placearea100 placearea101 placearea102 placearea103 placearea104 placearea105 placearea106 placearea107 placearea108 placearea109",
+            "source_host": "www.glassdoor.com"
+          }
+        },
+        {
+          "at": "2026-01-02T13:15:00Z",
+          "key": "ro:remoteok:p0035",
+          "status": "live",
+          "posting": {
+            "ats": "ro",
+            "company": "FrontRange",
+            "title": "API Platform Engineer",
+            "location": "Denver, CO",
+            "remote": true,
+            "description": "placerem000 placerem001 placerem002 placerem003 placerem004 placerem005 placerem006 placerem007 placerem008 placerem009 placerem010 placerem011 placerem012 placerem013 placerem014 placerem015 placerem016 placerem017 placerem018 placerem019 placerem020 placerem021 placerem022 placerem023 placerem024 placerem025 placerem026 placerem027 placerem028 placerem029 placerem030 placerem031 placerem032 placerem033 placerem034 placerem035 placerem036 placerem037 placerem038 placerem039 placerem040 placerem041 placerem042 placerem043 placerem044 placerem045 placerem046 placerem047 placerem048 placerem049 placerem050 placerem051 placerem052 placerem053 placerem054 placerem055 placerem056 placerem057 placerem058 placerem059 placerem060 placerem061 placerem062 placerem063 placerem064 placerem065 placerem066 placerem067 placerem068 placerem069 placerem070 placerem071 placerem072 placerem073 placerem074 placerem075 placerem076 placerem077 placerem078 placerem079 placerem080 placerem081 placerem082 placerem083 placerem084 placerem085 placerem086 placerem087 placerem088 placerem089 placerem090 placerem091 placerem092 placerem093 placerem094 placerem095 placerem096 placerem097 placerem098 placerem099 placerem100 placerem101 placerem102 placerem103 placerem104 placerem105 placerem106 placerem107 placerem108 placerem109"
+          }
+        },
+        {
+          "at": "2026-01-02T13:30:00Z",
+          "key": "ro:remoteok:p0037",
+          "status": "live",
+          "posting": {
+            "ats": "ro",
+            "company": "EuroGrid",
+            "title": "Applied AI Engineer",
+            "location": "Remote - Germany",
+            "remote": true,
+            "description": "placenegct000 placenegct001 placenegct002 placenegct003 placenegct004 placenegct005 placenegct006 placenegct007 placenegct008 placenegct009 placenegct010 placenegct011 placenegct012 placenegct013 placenegct014 placenegct015 placenegct016 placenegct017 placenegct018 placenegct019 placenegct020 placenegct021 placenegct022 placenegct023 placenegct024 placenegct025 placenegct026 placenegct027 placenegct028 placenegct029 placenegct030 placenegct031 placenegct032 placenegct033 placenegct034 placenegct035 placenegct036 placenegct037 placenegct038 placenegct039 placenegct040 placenegct041 placenegct042 placenegct043 placenegct044 placenegct045 placenegct046 placenegct047 placenegct048 placenegct049 placenegct050 placenegct051 placenegct052 placenegct053 placenegct054 placenegct055 placenegct056 placenegct057 placenegct058 placenegct059 placenegct060 placenegct061 placenegct062 placenegct063 placenegct064 placenegct065 placenegct066 placenegct067 placenegct068 placenegct069 placenegct070 placenegct071 placenegct072 placenegct073 placenegct074 placenegct075 placenegct076 placenegct077 placenegct078 placenegct079 placenegct080 placenegct081 placenegct082 placenegct083 placenegct084 placenegct085 placenegct086 placenegct087 placenegct088 placenegct089 placenegct090 placenegct091 placenegct092 placenegct093 placenegct094 placenegct095 placenegct096 placenegct097 placenegct098 placenegct099 placenegct100 placenegct101 placenegct102 placenegct103 placenegct104 placenegct105 placenegct106 placenegct107 placenegct108 placenegct109"
+          }
+        },
+        {
+          "at": "2026-01-02T13:45:00Z",
+          "key": "dc:dice:p0039",
+          "status": "live",
+          "posting": {
+            "ats": "dc",
+            "company": "MidwestData",
+            "title": "Analytics Engineer",
+            "location": "Springfield, Illinois",
+            "description": "placenegst000 placenegst001 placenegst002 placenegst003 placenegst004 placenegst005 placenegst006 placenegst007 placenegst008 placenegst009 placenegst010 placenegst011 placenegst012 placenegst013 placenegst014 placenegst015 placenegst016 placenegst017 placenegst018 placenegst019 placenegst020 placenegst021 placenegst022 placenegst023 placenegst024 placenegst025 placenegst026 placenegst027 placenegst028 placenegst029 placenegst030 placenegst031 placenegst032 placenegst033 placenegst034 placenegst035 placenegst036 placenegst037 placenegst038 placenegst039 placenegst040 placenegst041 placenegst042 placenegst043 placenegst044 placenegst045 placenegst046 placenegst047 placenegst048 placenegst049 placenegst050 placenegst051 placenegst052 placenegst053 placenegst054 placenegst055 placenegst056 placenegst057 placenegst058 placenegst059 placenegst060 placenegst061 placenegst062 placenegst063 placenegst064 placenegst065 placenegst066 placenegst067 placenegst068 placenegst069 placenegst070 placenegst071 placenegst072 placenegst073 placenegst074 placenegst075 placenegst076 placenegst077 placenegst078 placenegst079 placenegst080 placenegst081 placenegst082 placenegst083 placenegst084 placenegst085 placenegst086 placenegst087 placenegst088 placenegst089 placenegst090 placenegst091 placenegst092 placenegst093 placenegst094 placenegst095 placenegst096 placenegst097 placenegst098 placenegst099 placenegst100 placenegst101 placenegst102 placenegst103 placenegst104 placenegst105 placenegst106 placenegst107 placenegst108 placenegst109"
+          }
+        },
+        {
+          "at": "2026-01-02T18:00:00Z",
+          "key": "gh:b033:p0066",
+          "status": "live",
+          "posting": {
+            "ats": "gh",
+            "company": "Boreal",
+            "title": "Storage Engine Engineer",
+            "location": "Seattle, WA",
+            "description": "lifehand000 lifehand001 lifehand002 lifehand003 lifehand004 lifehand005 lifehand006 lifehand007 lifehand008 lifehand009 lifehand010 lifehand011 lifehand012 lifehand013 lifehand014 lifehand015 lifehand016 lifehand017 lifehand018 lifehand019 lifehand020 lifehand021 lifehand022 lifehand023 lifehand024 lifehand025 lifehand026 lifehand027 lifehand028 lifehand029 lifehand030 lifehand031 lifehand032 lifehand033 lifehand034 lifehand035 lifehand036 lifehand037 lifehand038 lifehand039 lifehand040 lifehand041 lifehand042 lifehand043 lifehand044 lifehand045 lifehand046 lifehand047 lifehand048 lifehand049 lifehand050 lifehand051 lifehand052 lifehand053 lifehand054 lifehand055 lifehand056 lifehand057 lifehand058 lifehand059 lifehand060 lifehand061 lifehand062 lifehand063 lifehand064 lifehand065 lifehand066 lifehand067 lifehand068 lifehand069 lifehand070 lifehand071 lifehand072 lifehand073 lifehand074 lifehand075 lifehand076 lifehand077 lifehand078 lifehand079 lifehand080 lifehand081 lifehand082 lifehand083 lifehand084 lifehand085 lifehand086 lifehand087 lifehand088 lifehand089 lifehand090 lifehand091 lifehand092 lifehand093 lifehand094 lifehand095 lifehand096 lifehand097 lifehand098 lifehand099 lifehand100 lifehand101 lifehand102 lifehand103 lifehand104 lifehand105 lifehand106 lifehand107 lifehand108 lifehand109"
+          }
+        }
+      ]
+    },
+    {
+      "day": 3,
+      "now": "2026-01-03T23:59:00Z",
+      "events": [
+        {
+          "at": "2026-01-03T10:30:00Z",
+          "key": "dc:dice:p0013",
+          "status": "live",
+          "posting": {
+            "ats": "dc",
+            "company": "Solstice",
+            "title": "Senior Software Engineer (Remote) R-20431",
+            "location": "Remote",
+            "remote": true,
+            "description": "roleabbrev000 roleabbrev001 roleabbrev002 roleabbrev003 roleabbrev004 roleabbrev005 roleabbrev006 roleabbrev007 roleabbrev008 roleabbrev009 roleabbrev010 roleabbrev011 roleabbrev012 roleabbrev013 roleabbrev014 roleabbrev015 roleabbrev016 roleabbrev017 roleabbrev018 roleabbrev019 roleabbrev020 roleabbrev021 roleabbrev022 roleabbrev023 roleabbrev024 roleabbrev025 roleabbrev026 roleabbrev027 roleabbrev028 roleabbrev029 roleabbrev030 roleabbrev031 roleabbrev032 roleabbrev033 roleabbrev034 roleabbrev035 roleabbrev036 roleabbrev037 roleabbrev038 roleabbrev039 roleabbrev040 roleabbrev041 roleabbrev042 roleabbrev043 roleabbrev044 roleabbrev045 roleabbrev046 roleabbrev047 roleabbrev048 roleabbrev049 roleabbrev050 roleabbrev051 roleabbrev052 roleabbrev053 roleabbrev054 roleabbrev055 roleabbrev056 roleabbrev057 roleabbrev058 roleabbrev059 roleabbrev060 roleabbrev061 roleabbrev062 roleabbrev063 roleabbrev064 roleabbrev065 roleabbrev066 roleabbrev067 roleabbrev068 roleabbrev069 roleabbrev070 roleabbrev071 roleabbrev072 roleabbrev073 roleabbrev074 roleabbrev075 roleabbrev076 roleabbrev077 roleabbrev078 roleabbrev079 roleabbrev080 roleabbrev081 roleabbrev082 roleabbrev083 roleabbrev084 roleabbrev085 roleabbrev086 roleabbrev087 roleabbrev088 roleabbrev089 roleabbrev090 roleabbrev091 roleabbrev092 roleabbrev093 roleabbrev094 roleabbrev095 roleabbrev096 roleabbrev097 roleabbrev098 roleabbrev099 roleabbrev100 roleabbrev101 roleabbrev102 roleabbrev103 roleabbrev104 roleabbrev105 roleabbrev106 roleabbrev107 roleabbrev108 roleabbrev109"
+          }
+        },
+        {
+          "at": "2026-01-03T14:00:00Z",
+          "key": "dc:dice:p0041",
+          "status": "live",
+          "posting": {
+            "ats": "dc",
+            "company": "Nimbus Systems",
+            "title": "Kernel Performance Engineer",
+            "location": "San Jose, CA",
+            "description": "cosubset000 cosubset001 cosubset002 cosubset003 cosubset004 cosubset005 cosubset006 cosubset007 cosubset008 cosubset009 cosubset010 cosubset011 cosubset012 cosubset013 cosubset014 cosubset015 cosubset016 cosubset017 cosubset018 cosubset019 cosubset020 cosubset021 cosubset022 cosubset023 cosubset024 cosubset025 cosubset026 cosubset027 cosubset028 cosubset029 cosubset030 cosubset031 cosubset032 cosubset033 cosubset034 cosubset035 cosubset036 cosubset037 cosubset038 cosubset039 cosubset040 cosubset041 cosubset042 cosubset043 cosubset044 cosubset045 cosubset046 cosubset047 cosubset048 cosubset049 cosubset050 cosubset051 cosubset052 cosubset053 cosubset054 cosubset055 cosubset056 cosubset057 cosubset058 cosubset059 cosubset060 cosubset061 cosubset062 cosubset063 cosubset064 cosubset065 cosubset066 cosubset067 cosubset068 cosubset069 cosubset070 cosubset071 cosubset072 cosubset073 cosubset074 cosubset075 cosubset076 cosubset077 cosubset078 cosubset079 cosubset080 cosubset081 cosubset082 cosubset083 cosubset084 cosubset085 cosubset086 cosubset087 cosubset088 cosubset089 cosubset090 cosubset091 cosubset092 cosubset093 cosubset094 cosubset095 cosubset096 cosubset097 cosubset098 cosubset099 cosubset100 cosubset101 cosubset102 cosubset103 cosubset104 cosubset105 cosubset106 cosubset107 cosubset108 cosubset109"
+          }
+        },
+        {
+          "at": "2026-01-03T14:15:00Z",
+          "key": "zr:ziprecruiter:p0043",
+          "status": "live",
+          "posting": {
+            "ats": "zr",
+            "company": "Vortexchat",
+            "title": "Realtime Messaging Engineer",
+            "location": "Los Angeles, CA",
+            "description": "coprefix000 coprefix001 coprefix002 coprefix003 coprefix004 coprefix005 coprefix006 coprefix007 coprefix008 coprefix009 coprefix010 coprefix011 coprefix012 coprefix013 coprefix014 coprefix015 coprefix016 coprefix017 coprefix018 coprefix019 coprefix020 coprefix021 coprefix022 coprefix023 coprefix024 coprefix025 coprefix026 coprefix027 coprefix028 coprefix029 coprefix030 coprefix031 coprefix032 coprefix033 coprefix034 coprefix035 coprefix036 coprefix037 coprefix038 coprefix039 coprefix040 coprefix041 coprefix042 coprefix043 coprefix044 coprefix045 coprefix046 coprefix047 coprefix048 coprefix049 coprefix050 coprefix051 coprefix052 coprefix053 coprefix054 coprefix055 coprefix056 coprefix057 coprefix058 coprefix059 coprefix060 coprefix061 coprefix062 coprefix063 coprefix064 coprefix065 coprefix066 coprefix067 coprefix068 coprefix069 coprefix070 coprefix071 coprefix072 coprefix073 coprefix074 coprefix075 coprefix076 coprefix077 coprefix078 coprefix079 coprefix080 coprefix081 coprefix082 coprefix083 coprefix084 coprefix085 coprefix086 coprefix087 coprefix088 coprefix089 coprefix090 coprefix091 coprefix092 coprefix093 coprefix094 coprefix095 coprefix096 coprefix097 coprefix098 coprefix099 coprefix100 coprefix101 coprefix102 coprefix103 coprefix104 coprefix105 coprefix106 coprefix107 coprefix108 coprefix109"
+          }
+        },
+        {
+          "at": "2026-01-03T14:30:00Z",
+          "key": "dc:dice:p0045",
+          "status": "live",
+          "posting": {
+            "ats": "dc",
+            "company": "Bluejay",
+            "title": "Network Automation Engineer",
+            "location": "Boston, MA",
+            "description": "conegunrel000 conegunrel001 conegunrel002 conegunrel003 conegunrel004 conegunrel005 conegunrel006 conegunrel007 conegunrel008 conegunrel009 conegunrel010 conegunrel011 conegunrel012 conegunrel013 conegunrel014 conegunrel015 conegunrel016 conegunrel017 conegunrel018 conegunrel019 conegunrel020 conegunrel021 conegunrel022 conegunrel023 conegunrel024 conegunrel025 conegunrel026 conegunrel027 conegunrel028 conegunrel029 conegunrel030 conegunrel031 conegunrel032 conegunrel033 conegunrel034 conegunrel035 conegunrel036 conegunrel037 conegunrel038 conegunrel039 conegunrel040 conegunrel041 conegunrel042 conegunrel043 conegunrel044 conegunrel045 conegunrel046 conegunrel047 conegunrel048 conegunrel049 conegunrel050 conegunrel051 conegunrel052 conegunrel053 conegunrel054 conegunrel055 conegunrel056 conegunrel057 conegunrel058 conegunrel059 conegunrel060 conegunrel061 conegunrel062 conegunrel063 conegunrel064 conegunrel065 conegunrel066 conegunrel067 conegunrel068 conegunrel069 conegunrel070 conegunrel071 conegunrel072 conegunrel073 conegunrel074 conegunrel075 conegunrel076 conegunrel077 conegunrel078 conegunrel079 conegunrel080 conegunrel081 conegunrel082 conegunrel083 conegunrel084 conegunrel085 conegunrel086 conegunrel087 conegunrel088 conegunrel089 conegunrel090 conegunrel091 conegunrel092 conegunrel093 conegunrel094 conegunrel095 conegunrel096 conegunrel097 conegunrel098 conegunrel099 conegunrel100 conegunrel101 conegunrel102 conegunrel103 conegunrel104 conegunrel105 conegunrel106 conegunrel107 conegunrel108 conegunrel109"
+          }
+        },
+        {
+          "at": "2026-01-03T15:00:00Z",
+          "key": "dc:dice:p0047",
+          "status": "live",
+          "posting": {
+            "ats": "dc",
+            "company": "HarborBank",
+            "title": "Payments Ledger Engineer",
+            "location": "Charlotte, NC",
+            "description": "wrappre000 wrappre001 wrappre002 wrappre003 wrappre004 wrappre005 wrappre006 wrappre007 wrappre008 wrappre009 wrappre010 wrappre011 wrappre012 wrappre013 wrappre014 wrappre015 wrappre016 wrappre017 wrappre018 wrappre019 wrappre020 wrappre021 wrappre022 wrappre023 wrappre024 wrappre025 wrappre026 wrappre027 wrappre028 wrappre029 wrappre030 wrappre031 wrappre032 wrappre033 wrappre034 wrappre035 wrappre036 wrappre037 wrappre038 wrappre039 wrappre040 wrappre041 wrappre042 wrappre043 wrappre044 textwrap000 textwrap001 textwrap002 textwrap003 textwrap004 textwrap005 textwrap006 textwrap007 textwrap008 textwrap009 textwrap010 textwrap011 textwrap012 textwrap013 textwrap014 textwrap015 textwrap016 textwrap017 textwrap018 textwrap019 textwrap020 textwrap021 textwrap022 textwrap023 textwrap024 textwrap025 textwrap026 textwrap027 textwrap028 textwrap029 textwrap030 textwrap031 textwrap032 textwrap033 textwrap034 textwrap035 textwrap036 textwrap037 textwrap038 textwrap039 textwrap040 textwrap041 textwrap042 textwrap043 textwrap044 textwrap045 textwrap046 textwrap047 textwrap048 textwrap049 textwrap050 textwrap051 textwrap052 textwrap053 textwrap054 textwrap055 textwrap056 textwrap057 textwrap058 textwrap059 textwrap060 textwrap061 textwrap062 textwrap063 textwrap064 textwrap065 textwrap066 textwrap067 textwrap068 textwrap069 textwrap070 textwrap071 textwrap072 textwrap073 textwrap074 textwrap075 textwrap076 textwrap077 textwrap078 textwrap079 textwrap080 textwrap081 textwrap082 textwrap083 textwrap084 textwrap085 textwrap086 textwrap087 textwrap088 textwrap089 textwrap090 textwrap091 textwrap092 textwrap093 textwrap094 textwrap095 textwrap096 textwrap097 textwrap098 textwrap099 textwrap100 textwrap101 textwrap102 textwrap103 textwrap104 textwrap105 textwrap106 textwrap107 textwrap108 textwrap109 textwrap110 textwrap111 textwrap112 textwrap113 textwrap114 textwrap115 textwrap116 textwrap117 textwrap118 textwrap119 textwrap120 textwrap121 textwrap122 textwrap123 textwrap124 textwrap125 textwrap126 textwrap127 textwrap128 textwrap129 wrappost000 wrappost001 wrappost002 wrappost003 wrappost004 wrappost005 wrappost006 wrappost007 wrappost008 wrappost009 wrappost010 wrappost011 wrappost012 wrappost013 wrappost014 wrappost015 wrappost016 wrappost017 wrappost018 wrappost019 wrappost020 wrappost021 wrappost022 wrappost023 wrappost024 wrappost025 wrappost026 wrappost027 wrappost028 wrappost029 wrappost030 wrappost031 wrappost032 wrappost033 wrappost034 wrappost035 wrappost036 wrappost037 wrappost038 wrappost039 wrappost040 wrappost041 wrappost042 wrappost043 wrappost044"
+          }
+        },
+        {
+          "at": "2026-01-03T15:15:00Z",
+          "key": "ad:us:p0049",
+          "status": "live",
+          "posting": {
+            "ats": "ad",
+            "company": "SequoiaDB",
+            "title": "Query Planner Engineer",
+            "location": "Seattle, WA",
+            "description": "exbody000 exbody001 exbody002 exbody003 exbody004 exbody005 exbody006 exbody007 exbody008 exbody009 exbody010 exbody011 exbody012 exbody013 exbody014 exbody015 exbody016 exbody017 exbody018 exbody019 exbody020 exbody021 exbody022 exbody023 exbody024 exbody025 exbody026 exbody027 exbody028 exbody029 exbody030 exbody031 exbody032 exbody033 exbody034 exbody035 exbody036 exbody037 exbody038 exbody039 exbody040 exbody041 exbody042 exbody043 exbody044 exbody045 exbody046 exbody047 exbody048 exbody049 exbody050 exbody051 exbody052 exbody053 exbody054 exbody055 exbody056 exbody057 exbody058 exbody059 exbody060 exbody061 exbody062 exbody063 exbody064 exbody065 exbody066 exbody067 exbody068 exbody069 exbody070 exbody071 exbody072 exbody073 exbody074 exbody075 exbody076 exbody077 exbody078 exbody079 exbody080 exbody081 exbody082 exbody083 exbody084 exbody085 exbody086 exbody087 exbody088 exbody089 exbody090 exbody091 exbody092 exbody093 exbody094 exbody095 exbody096 exbody097 exbody098 exbody099 exbody100 exbody101 exbody102 exbody103 exbody104 exbody105 exbody106 exbody107 exbody108 exbody109 exbody110 exbody111 exbody112 exbody113 exbody114"
+          }
+        },
+        {
+          "at": "2026-01-03T15:30:00Z",
+          "key": "dc:dice:p0051",
+          "status": "live",
+          "posting": {
+            "ats": "dc",
+            "company": "CedarAI",
+            "title": "ML Systems Engineer",
+            "location": "San Francisco, CA",
+            "description": "negopen000 negopen001 negopen002 negopen003 negopen004 negopen005 negopen006 negopen007 negopen008 negopen009 negopen010 negopen011 negopen012 negopen013 negopen014 negopen015 negopen016 negopen017 negopen018 negopen019 negopen020 negopen021 negopen022 negopen023 negopen024 negopen025 negopen026 negopen027 negopen028 negopen029 negopen030 negopen031 negopen032 negopen033 negopen034 negopen035 negopen036 negopen037 negopen038 negopen039 negopen040 negopen041 negopen042 negopen043 negopen044 negopen045 negopen046 negopen047 negopen048 negopen049 negopen050 negopen051 negopen052 negopen053 negopen054 negopen055 negopen056 negopen057 negopen058 negopen059 negopen060 negopen061 negopen062 negopen063 negopen064 negopen065 negopen066 negopen067 negopen068 negopen069 negopen070 negopen071 negopen072 negopen073 negopen074 negopen075 negopen076 negopen077 negopen078 negopen079 negopen080 negopen081 negopen082 negopen083 negopen084 negopen085 negopen086 negopen087 negopen088 negopen089 negopen090 negopen091 negopen092 negopen093 negopen094 negopen095 negopen096 negopen097 negopen098 negopen099 negopen100 negopen101 negopen102 negopen103 negopen104 negopen105 negopen106 negopen107 negopen108 negopen109"
+          }
+        },
+        {
+          "at": "2026-01-03T16:00:00Z",
+          "key": "hm:himalayas:p0053",
+          "status": "live",
+          "posting": {
+            "ats": "hm",
+            "company": "AuroraNet",
+            "title": "Principal Distributed Storage Systems Software Engineer - Telemetry (High Throug",
+            "location": "Remote",
+            "remote": true,
+            "description": "cuthimok000 cuthimok001 cuthimok002 cuthimok003 cuthimok004 cuthimok005 cuthimok006 cuthimok007 cuthimok008 cuthimok009 cuthimok010 cuthimok011 cuthimok012 cuthimok013 cuthimok014 cuthimok015 cuthimok016 cuthimok017 cuthimok018 cuthimok019 cuthimok020 cuthimok021 cuthimok022 cuthimok023 cuthimok024 cuthimok025 cuthimok026 cuthimok027 cuthimok028 cuthimok029 cuthimok030 cuthimok031 cuthimok032 cuthimok033 cuthimok034 cuthimok035 cuthimok036 cuthimok037 cuthimok038 cuthimok039 cuthimok040 cuthimok041 cuthimok042 cuthimok043 cuthimok044 cuthimok045 cuthimok046 cuthimok047 cuthimok048 cuthimok049 cuthimok050 cuthimok051 cuthimok052 cuthimok053 cuthimok054 cuthimok055 cuthimok056 cuthimok057 cuthimok058 cuthimok059 cuthimok060 cuthimok061 cuthimok062 cuthimok063 cuthimok064 cuthimok065 cuthimok066 cuthimok067 cuthimok068 cuthimok069 cuthimok070 cuthimok071 cuthimok072 cuthimok073 cuthimok074 cuthimok075 cuthimok076 cuthimok077 cuthimok078 cuthimok079 cuthimok080 cuthimok081 cuthimok082 cuthimok083 cuthimok084 cuthimok085 cuthimok086 cuthimok087 cuthimok088 cuthimok089 cuthimok090 cuthimok091 cuthimok092 cuthimok093 cuthimok094 cuthimok095 cuthimok096 cuthimok097 cuthimok098 cuthimok099 cuthimok100 cuthimok101 cuthimok102 cuthimok103 cuthimok104 cuthimok105 cuthimok106 cuthimok107 cuthimok108 cuthimok109"
+          }
+        },
+        {
+          "at": "2026-01-03T16:15:00Z",
+          "key": "hm:himalayas:p0056",
+          "status": "live",
+          "posting": {
+            "ats": "hm",
+            "company": "Wayfinder",
+            "title": "Senior Staff Autonomous Fleet Perception Infrastructure Engineer - Lidar (Realti",
+            "location": "Remote",
+            "remote": true,
+            "description": "cutguard000 cutguard001 cutguard002 cutguard003 cutguard004 cutguard005 cutguard006 cutguard007 cutguard008 cutguard009 cutguard010 cutguard011 cutguard012 cutguard013 cutguard014 cutguard015 cutguard016 cutguard017 cutguard018 cutguard019 cutguard020 cutguard021 cutguard022 cutguard023 cutguard024 cutguard025 cutguard026 cutguard027 cutguard028 cutguard029 cutguard030 cutguard031 cutguard032 cutguard033 cutguard034 cutguard035 cutguard036 cutguard037 cutguard038 cutguard039 cutguard040 cutguard041 cutguard042 cutguard043 cutguard044 cutguard045 cutguard046 cutguard047 cutguard048 cutguard049 cutguard050 cutguard051 cutguard052 cutguard053 cutguard054 cutguard055 cutguard056 cutguard057 cutguard058 cutguard059 cutguard060 cutguard061 cutguard062 cutguard063 cutguard064 cutguard065 cutguard066 cutguard067 cutguard068 cutguard069 cutguard070 cutguard071 cutguard072 cutguard073 cutguard074 cutguard075 cutguard076 cutguard077 cutguard078 cutguard079 cutguard080 cutguard081 cutguard082 cutguard083 cutguard084 cutguard085 cutguard086 cutguard087 cutguard088 cutguard089 cutguard090 cutguard091 cutguard092 cutguard093 cutguard094 cutguard095 cutguard096 cutguard097 cutguard098 cutguard099 cutguard100 cutguard101 cutguard102 cutguard103 cutguard104 cutguard105 cutguard106 cutguard107 cutguard108 cutguard109"
+          }
+        },
+        {
+          "at": "2026-01-03T18:00:00Z",
+          "key": "gh:b033:p0066",
+          "status": "digested"
+        }
+      ]
+    },
+    {
+      "day": 4,
+      "now": "2026-01-04T23:59:00Z",
+      "events": [
+        {
+          "at": "2026-01-04T10:00:00Z",
+          "key": "dc:dice:p0058",
+          "status": "live",
+          "posting": {
+            "ats": "dc",
+            "company": "Apex Staffing Solutions",
+            "title": "Embedded Firmware Engineer",
+            "location": "Pittsburgh, PA",
+            "description": "agstaff000 agstaff001 agstaff002 agstaff003 agstaff004 agstaff005 agstaff006 agstaff007 agstaff008 agstaff009 agstaff010 agstaff011 agstaff012 agstaff013 agstaff014 agstaff015 agstaff016 agstaff017 agstaff018 agstaff019 agstaff020 agstaff021 agstaff022 agstaff023 agstaff024 agstaff025 agstaff026 agstaff027 agstaff028 agstaff029 agstaff030 agstaff031 agstaff032 agstaff033 agstaff034 agstaff035 agstaff036 agstaff037 agstaff038 agstaff039 agstaff040 agstaff041 agstaff042 agstaff043 agstaff044 agstaff045 agstaff046 agstaff047 agstaff048 agstaff049 agstaff050 agstaff051 agstaff052 agstaff053 agstaff054 agstaff055 agstaff056 agstaff057 agstaff058 agstaff059 agstaff060 agstaff061 agstaff062 agstaff063 agstaff064 agstaff065 agstaff066 agstaff067 agstaff068 agstaff069 agstaff070 agstaff071 agstaff072 agstaff073 agstaff074 agstaff075 agstaff076 agstaff077 agstaff078 agstaff079 agstaff080 agstaff081 agstaff082 agstaff083 agstaff084 agstaff085 agstaff086 agstaff087 agstaff088 agstaff089 agstaff090 agstaff091 agstaff092 agstaff093 agstaff094 agstaff095 agstaff096 agstaff097 agstaff098 agstaff099 agstaff100 agstaff101 agstaff102 agstaff103 agstaff104 agstaff105 agstaff106 agstaff107 agstaff108 agstaff109 agstaff110 agstaff111 agstaff112 agstaff113 agstaff114 agstaff115 agstaff116 agstaff117 agstaff118 agstaff119 agstaff120 agstaff121 agstaff122 agstaff123 agstaff124 agstaff125 agstaff126 agstaff127 agstaff128 agstaff129 agstaff130 agstaff131 agstaff132 agstaff133 agstaff134 agstaff135 agstaff136 agstaff137 agstaff138 agstaff139 agstaff140 agstaff141 agstaff142 agstaff143 agstaff144 agstaff145 agstaff146 agstaff147 agstaff148 agstaff149 agstaff150 agstaff151 agstaff152 agstaff153 agstaff154 agstaff155 agstaff156 agstaff157 agstaff158 agstaff159 agstaff160 agstaff161 agstaff162 agstaff163 agstaff164 agstaff165 agstaff166 agstaff167 agstaff168 agstaff169 agstaff170 agstaff171 agstaff172 agstaff173 agstaff174 agstaff175 agstaff176 agstaff177 agstaff178 agstaff179"
+          }
+        },
+        {
+          "at": "2026-01-04T10:15:00Z",
+          "key": "pg:indeed-com-scrape:p0060",
+          "status": "live",
+          "posting": {
+            "ats": "pg",
+            "company": "Orion Partners",
+            "title": "GPU Runtime Engineer",
+            "location": "Santa Clara, CA",
+            "apply_url": "https://jobs.ashbyhq.com/b030/p0059",
+            "description": "agatsurl000 agatsurl001 agatsurl002 agatsurl003 agatsurl004 agatsurl005 agatsurl006 agatsurl007 agatsurl008 agatsurl009 agatsurl010 agatsurl011 agatsurl012 agatsurl013 agatsurl014 agatsurl015 agatsurl016 agatsurl017 agatsurl018 agatsurl019 agatsurl020 agatsurl021 agatsurl022 agatsurl023 agatsurl024 agatsurl025 agatsurl026 agatsurl027 agatsurl028 agatsurl029 agatsurl030 agatsurl031 agatsurl032 agatsurl033 agatsurl034 agatsurl035 agatsurl036 agatsurl037 agatsurl038 agatsurl039 agatsurl040 agatsurl041 agatsurl042 agatsurl043 agatsurl044 agatsurl045 agatsurl046 agatsurl047 agatsurl048 agatsurl049 agatsurl050 agatsurl051 agatsurl052 agatsurl053 agatsurl054 agatsurl055 agatsurl056 agatsurl057 agatsurl058 agatsurl059 agatsurl060 agatsurl061 agatsurl062 agatsurl063 agatsurl064 agatsurl065 agatsurl066 agatsurl067 agatsurl068 agatsurl069 agatsurl070 agatsurl071 agatsurl072 agatsurl073 agatsurl074 agatsurl075 agatsurl076 agatsurl077 agatsurl078 agatsurl079 agatsurl080 agatsurl081 agatsurl082 agatsurl083 agatsurl084 agatsurl085 agatsurl086 agatsurl087 agatsurl088 agatsurl089 agatsurl090 agatsurl091 agatsurl092 agatsurl093 agatsurl094 agatsurl095 agatsurl096 agatsurl097 agatsurl098 agatsurl099 agatsurl100 agatsurl101 agatsurl102 agatsurl103 agatsurl104 agatsurl105 agatsurl106 agatsurl107 agatsurl108 agatsurl109 agatsurl110 agatsurl111 agatsurl112 agatsurl113 agatsurl114 agatsurl115 agatsurl116 agatsurl117 agatsurl118 agatsurl119 agatsurl120 agatsurl121 agatsurl122 agatsurl123 agatsurl124 agatsurl125 agatsurl126 agatsurl127 agatsurl128 agatsurl129 agatsurl130 agatsurl131 agatsurl132 agatsurl133 agatsurl134 agatsurl135 agatsurl136 agatsurl137 agatsurl138 agatsurl139 agatsurl140 agatsurl141 agatsurl142 agatsurl143 agatsurl144 agatsurl145 agatsurl146 agatsurl147 agatsurl148 agatsurl149 agatsurl150 agatsurl151 agatsurl152 agatsurl153 agatsurl154 agatsurl155 agatsurl156 agatsurl157 agatsurl158 agatsurl159 agatsurl160 agatsurl161 agatsurl162 agatsurl163 agatsurl164 agatsurl165 agatsurl166 agatsurl167 agatsurl168 agatsurl169 agatsurl170 agatsurl171 agatsurl172 agatsurl173 agatsurl174 agatsurl175 agatsurl176 agatsurl177 agatsurl178 agatsurl179",
+            "source_host": "www.indeed.com"
+          }
+        },
+        {
+          "at": "2026-01-04T10:30:00Z",
+          "key": "zr:ziprecruiter:p0062",
+          "status": "live",
+          "posting": {
+            "ats": "zr",
+            "company": "Meridian Group",
+            "title": "Cryptography Protocol Engineer",
+            "location": "Remote - US",
+            "remote": true,
+            "description": "Hiring on behalf of Cinderwood Labs for this role. agmention000 agmention001 agmention002 agmention003 agmention004 agmention005 agmention006 agmention007 agmention008 agmention009 agmention010 agmention011 agmention012 agmention013 agmention014 agmention015 agmention016 agmention017 agmention018 agmention019 agmention020 agmention021 agmention022 agmention023 agmention024 agmention025 agmention026 agmention027 agmention028 agmention029 agmention030 agmention031 agmention032 agmention033 agmention034 agmention035 agmention036 agmention037 agmention038 agmention039 agmention040 agmention041 agmention042 agmention043 agmention044 agmention045 agmention046 agmention047 agmention048 agmention049 agmention050 agmention051 agmention052 agmention053 agmention054 agmention055 agmention056 agmention057 agmention058 agmention059 agmention060 agmention061 agmention062 agmention063 agmention064 agmention065 agmention066 agmention067 agmention068 agmention069 agmention070 agmention071 agmention072 agmention073 agmention074 agmention075 agmention076 agmention077 agmention078 agmention079 agmention080 agmention081 agmention082 agmention083 agmention084 agmention085 agmention086 agmention087 agmention088 agmention089 agmention090 agmention091 agmention092 agmention093 agmention094 agmention095 agmention096 agmention097 agmention098 agmention099 agmention100 agmention101 agmention102 agmention103 agmention104 agmention105 agmention106 agmention107 agmention108 agmention109 agmention110 agmention111 agmention112 agmention113 agmention114 agmention115 agmention116 agmention117 agmention118 agmention119 agmention120 agmention121 agmention122 agmention123 agmention124 agmention125 agmention126 agmention127 agmention128 agmention129 agmention130 agmention131 agmention132 agmention133 agmention134 agmention135 agmention136 agmention137 agmention138 agmention139 agmention140 agmention141 agmention142 agmention143 agmention144 agmention145 agmention146 agmention147 agmention148 agmention149 agmention150 agmention151 agmention152 agmention153 agmention154 agmention155 agmention156 agmention157 agmention158 agmention159 agmention160 agmention161 agmention162 agmention163 agmention164 agmention165 agmention166 agmention167 agmention168 agmention169 agmention170 agmention171 agmention172 agmention173 agmention174 agmention175 agmention176 agmention177 agmention178 agmention179"
+          }
+        },
+        {
+          "at": "2026-01-04T10:45:00Z",
+          "key": "dc:dice:p0064",
+          "status": "live",
+          "posting": {
+            "ats": "dc",
+            "company": "Summit Ventures",
+            "title": "Control Systems Engineer",
+            "location": "Boulder, CO",
+            "description": "agnoevid000 agnoevid001 agnoevid002 agnoevid003 agnoevid004 agnoevid005 agnoevid006 agnoevid007 agnoevid008 agnoevid009 agnoevid010 agnoevid011 agnoevid012 agnoevid013 agnoevid014 agnoevid015 agnoevid016 agnoevid017 agnoevid018 agnoevid019 agnoevid020 agnoevid021 agnoevid022 agnoevid023 agnoevid024 agnoevid025 agnoevid026 agnoevid027 agnoevid028 agnoevid029 agnoevid030 agnoevid031 agnoevid032 agnoevid033 agnoevid034 agnoevid035 agnoevid036 agnoevid037 agnoevid038 agnoevid039 agnoevid040 agnoevid041 agnoevid042 agnoevid043 agnoevid044 agnoevid045 agnoevid046 agnoevid047 agnoevid048 agnoevid049 agnoevid050 agnoevid051 agnoevid052 agnoevid053 agnoevid054 agnoevid055 agnoevid056 agnoevid057 agnoevid058 agnoevid059 agnoevid060 agnoevid061 agnoevid062 agnoevid063 agnoevid064 agnoevid065 agnoevid066 agnoevid067 agnoevid068 agnoevid069 agnoevid070 agnoevid071 agnoevid072 agnoevid073 agnoevid074 agnoevid075 agnoevid076 agnoevid077 agnoevid078 agnoevid079 agnoevid080 agnoevid081 agnoevid082 agnoevid083 agnoevid084 agnoevid085 agnoevid086 agnoevid087 agnoevid088 agnoevid089 agnoevid090 agnoevid091 agnoevid092 agnoevid093 agnoevid094 agnoevid095 agnoevid096 agnoevid097 agnoevid098 agnoevid099 agnoevid100 agnoevid101 agnoevid102 agnoevid103 agnoevid104 agnoevid105 agnoevid106 agnoevid107 agnoevid108 agnoevid109 agnoevid110 agnoevid111 agnoevid112 agnoevid113 agnoevid114 agnoevid115 agnoevid116 agnoevid117 agnoevid118 agnoevid119 agnoevid120 agnoevid121 agnoevid122 agnoevid123 agnoevid124 agnoevid125 agnoevid126 agnoevid127 agnoevid128 agnoevid129 agnoevid130 agnoevid131 agnoevid132 agnoevid133 agnoevid134 agnoevid135 agnoevid136 agnoevid137 agnoevid138 agnoevid139 agnoevid140 agnoevid141 agnoevid142 agnoevid143 agnoevid144 agnoevid145 agnoevid146 agnoevid147 agnoevid148 agnoevid149 agnoevid150 agnoevid151 agnoevid152 agnoevid153 agnoevid154 agnoevid155 agnoevid156 agnoevid157 agnoevid158 agnoevid159 agnoevid160 agnoevid161 agnoevid162 agnoevid163 agnoevid164 agnoevid165 agnoevid166 agnoevid167 agnoevid168 agnoevid169 agnoevid170 agnoevid171 agnoevid172 agnoevid173 agnoevid174 agnoevid175 agnoevid176 agnoevid177 agnoevid178 agnoevid179"
+          }
+        },
+        {
+          "at": "2026-01-04T18:15:00Z",
+          "key": "lv:b034:p0068",
+          "status": "digested",
+          "posting": {
+            "ats": "lv",
+            "company": "Tundra",
+            "title": "Search Relevance Engineer",
+            "location": "New York, NY",
+            "description": "lifecarry000 lifecarry001 lifecarry002 lifecarry003 lifecarry004 lifecarry005 lifecarry006 lifecarry007 lifecarry008 lifecarry009 lifecarry010 lifecarry011 lifecarry012 lifecarry013 lifecarry014 lifecarry015 lifecarry016 lifecarry017 lifecarry018 lifecarry019 lifecarry020 lifecarry021 lifecarry022 lifecarry023 lifecarry024 lifecarry025 lifecarry026 lifecarry027 lifecarry028 lifecarry029 lifecarry030 lifecarry031 lifecarry032 lifecarry033 lifecarry034 lifecarry035 lifecarry036 lifecarry037 lifecarry038 lifecarry039 lifecarry040 lifecarry041 lifecarry042 lifecarry043 lifecarry044 lifecarry045 lifecarry046 lifecarry047 lifecarry048 lifecarry049 lifecarry050 lifecarry051 lifecarry052 lifecarry053 lifecarry054 lifecarry055 lifecarry056 lifecarry057 lifecarry058 lifecarry059 lifecarry060 lifecarry061 lifecarry062 lifecarry063 lifecarry064 lifecarry065 lifecarry066 lifecarry067 lifecarry068 lifecarry069 lifecarry070 lifecarry071 lifecarry072 lifecarry073 lifecarry074 lifecarry075 lifecarry076 lifecarry077 lifecarry078 lifecarry079 lifecarry080 lifecarry081 lifecarry082 lifecarry083 lifecarry084 lifecarry085 lifecarry086 lifecarry087 lifecarry088 lifecarry089 lifecarry090 lifecarry091 lifecarry092 lifecarry093 lifecarry094 lifecarry095 lifecarry096 lifecarry097 lifecarry098 lifecarry099 lifecarry100 lifecarry101 lifecarry102 lifecarry103 lifecarry104 lifecarry105 lifecarry106 lifecarry107 lifecarry108 lifecarry109"
+          }
+        },
+        {
+          "at": "2026-01-04T18:30:00Z",
+          "key": "gh:b035:p0070",
+          "status": "live",
+          "posting": {
+            "ats": "gh",
+            "company": "Ironclad",
+            "title": "Identity Platform Engineer",
+            "location": "Remote",
+            "remote": true,
+            "description": "lifeprot000 lifeprot001 lifeprot002 lifeprot003 lifeprot004 lifeprot005 lifeprot006 lifeprot007 lifeprot008 lifeprot009 lifeprot010 lifeprot011 lifeprot012 lifeprot013 lifeprot014 lifeprot015 lifeprot016 lifeprot017 lifeprot018 lifeprot019 lifeprot020 lifeprot021 lifeprot022 lifeprot023 lifeprot024 lifeprot025 lifeprot026 lifeprot027 lifeprot028 lifeprot029 lifeprot030 lifeprot031 lifeprot032 lifeprot033 lifeprot034 lifeprot035 lifeprot036 lifeprot037 lifeprot038 lifeprot039 lifeprot040 lifeprot041 lifeprot042 lifeprot043 lifeprot044 lifeprot045 lifeprot046 lifeprot047 lifeprot048 lifeprot049 lifeprot050 lifeprot051 lifeprot052 lifeprot053 lifeprot054 lifeprot055 lifeprot056 lifeprot057 lifeprot058 lifeprot059 lifeprot060 lifeprot061 lifeprot062 lifeprot063 lifeprot064 lifeprot065 lifeprot066 lifeprot067 lifeprot068 lifeprot069 lifeprot070 lifeprot071 lifeprot072 lifeprot073 lifeprot074 lifeprot075 lifeprot076 lifeprot077 lifeprot078 lifeprot079 lifeprot080 lifeprot081 lifeprot082 lifeprot083 lifeprot084 lifeprot085 lifeprot086 lifeprot087 lifeprot088 lifeprot089 lifeprot090 lifeprot091 lifeprot092 lifeprot093 lifeprot094 lifeprot095 lifeprot096 lifeprot097 lifeprot098 lifeprot099 lifeprot100 lifeprot101 lifeprot102 lifeprot103 lifeprot104 lifeprot105 lifeprot106 lifeprot107 lifeprot108 lifeprot109"
+          },
+          "protected": true
+        },
+        {
+          "at": "2026-01-04T18:45:00Z",
+          "key": "ab:b036:p0072",
+          "status": "digested",
+          "posting": {
+            "ats": "ab",
+            "company": "Marble",
+            "title": "Billing Systems Engineer",
+            "location": "Chicago, IL",
+            "description": "lifekept000 lifekept001 lifekept002 lifekept003 lifekept004 lifekept005 lifekept006 lifekept007 lifekept008 lifekept009 lifekept010 lifekept011 lifekept012 lifekept013 lifekept014 lifekept015 lifekept016 lifekept017 lifekept018 lifekept019 lifekept020 lifekept021 lifekept022 lifekept023 lifekept024 lifekept025 lifekept026 lifekept027 lifekept028 lifekept029 lifekept030 lifekept031 lifekept032 lifekept033 lifekept034 lifekept035 lifekept036 lifekept037 lifekept038 lifekept039 lifekept040 lifekept041 lifekept042 lifekept043 lifekept044 lifekept045 lifekept046 lifekept047 lifekept048 lifekept049 lifekept050 lifekept051 lifekept052 lifekept053 lifekept054 lifekept055 lifekept056 lifekept057 lifekept058 lifekept059 lifekept060 lifekept061 lifekept062 lifekept063 lifekept064 lifekept065 lifekept066 lifekept067 lifekept068 lifekept069 lifekept070 lifekept071 lifekept072 lifekept073 lifekept074 lifekept075 lifekept076 lifekept077 lifekept078 lifekept079 lifekept080 lifekept081 lifekept082 lifekept083 lifekept084 lifekept085 lifekept086 lifekept087 lifekept088 lifekept089 lifekept090 lifekept091 lifekept092 lifekept093 lifekept094 lifekept095 lifekept096 lifekept097 lifekept098 lifekept099 lifekept100 lifekept101 lifekept102 lifekept103 lifekept104 lifekept105 lifekept106 lifekept107 lifekept108 lifekept109"
+          }
+        },
+        {
+          "at": "2026-01-04T19:00:00Z",
+          "key": "dc:dice:p0073",
+          "status": "digested",
+          "posting": {
+            "ats": "dc",
+            "company": "Granite",
+            "title": "Observability Pipeline Engineer",
+            "location": "Austin, TX",
+            "description": "lifewrong000 lifewrong001 lifewrong002 lifewrong003 lifewrong004 lifewrong005 lifewrong006 lifewrong007 lifewrong008 lifewrong009 lifewrong010 lifewrong011 lifewrong012 lifewrong013 lifewrong014 lifewrong015 lifewrong016 lifewrong017 lifewrong018 lifewrong019 lifewrong020 lifewrong021 lifewrong022 lifewrong023 lifewrong024 lifewrong025 lifewrong026 lifewrong027 lifewrong028 lifewrong029 lifewrong030 lifewrong031 lifewrong032 lifewrong033 lifewrong034 lifewrong035 lifewrong036 lifewrong037 lifewrong038 lifewrong039 lifewrong040 lifewrong041 lifewrong042 lifewrong043 lifewrong044 lifewrong045 lifewrong046 lifewrong047 lifewrong048 lifewrong049 lifewrong050 lifewrong051 lifewrong052 lifewrong053 lifewrong054 lifewrong055 lifewrong056 lifewrong057 lifewrong058 lifewrong059 lifewrong060 lifewrong061 lifewrong062 lifewrong063 lifewrong064 lifewrong065 lifewrong066 lifewrong067 lifewrong068 lifewrong069 lifewrong070 lifewrong071 lifewrong072 lifewrong073 lifewrong074 lifewrong075 lifewrong076 lifewrong077 lifewrong078 lifewrong079 lifewrong080 lifewrong081 lifewrong082 lifewrong083 lifewrong084 lifewrong085 lifewrong086 lifewrong087 lifewrong088 lifewrong089 lifewrong090 lifewrong091 lifewrong092 lifewrong093 lifewrong094 lifewrong095 lifewrong096 lifewrong097 lifewrong098 lifewrong099 lifewrong100 lifewrong101 lifewrong102 lifewrong103 lifewrong104 lifewrong105 lifewrong106 lifewrong107 lifewrong108 lifewrong109"
+          }
+        },
+        {
+          "at": "2026-01-04T19:05:00Z",
+          "key": "gh:b037:p0074",
+          "status": "live",
+          "posting": {
+            "ats": "gh",
+            "company": "Granite",
+            "title": "Observability Pipeline Engineer",
+            "location": "Austin, TX",
+            "description": "lifewrong000 lifewrong001 lifewrong002 lifewrong003 lifewrong004 lifewrong005 lifewrong006 lifewrong007 lifewrong008 lifewrong009 lifewrong010 lifewrong011 lifewrong012 lifewrong013 lifewrong014 lifewrong015 lifewrong016 lifewrong017 lifewrong018 lifewrong019 lifewrong020 lifewrong021 lifewrong022 lifewrong023 lifewrong024 lifewrong025 lifewrong026 lifewrong027 lifewrong028 lifewrong029 lifewrong030 lifewrong031 lifewrong032 lifewrong033 lifewrong034 lifewrong035 lifewrong036 lifewrong037 lifewrong038 lifewrong039 lifewrong040 lifewrong041 lifewrong042 lifewrong043 lifewrong044 lifewrong045 lifewrong046 lifewrong047 lifewrong048 lifewrong049 lifewrong050 lifewrong051 lifewrong052 lifewrong053 lifewrong054 lifewrong055 lifewrong056 lifewrong057 lifewrong058 lifewrong059 lifewrong060 lifewrong061 lifewrong062 lifewrong063 lifewrong064 lifewrong065 lifewrong066 lifewrong067 lifewrong068 lifewrong069 lifewrong070 lifewrong071 lifewrong072 lifewrong073 lifewrong074 lifewrong075 lifewrong076 lifewrong077 lifewrong078 lifewrong079 lifewrong080 lifewrong081 lifewrong082 lifewrong083 lifewrong084 lifewrong085 lifewrong086 lifewrong087 lifewrong088 lifewrong089 lifewrong090 lifewrong091 lifewrong092 lifewrong093 lifewrong094 lifewrong095 lifewrong096 lifewrong097 lifewrong098 lifewrong099 lifewrong100 lifewrong101 lifewrong102 lifewrong103 lifewrong104 lifewrong105 lifewrong106 lifewrong107 lifewrong108 lifewrong109"
+          }
+        },
+        {
+          "at": "2026-01-04T19:10:00Z",
+          "key": "gh:b037:p0074",
+          "status": "duplicate",
+          "duplicate_of": "dc:dice:p0073"
+        }
+      ]
+    },
+    {
+      "day": 5,
+      "now": "2026-01-05T23:59:00Z",
+      "events": [
+        {
+          "at": "2026-01-05T10:00:00Z",
+          "key": "gh:b037:p0074",
+          "status": "digested"
+        }
+      ]
+    }
+  ],
+  "ground_truth": [
+    {
+      "key": "gh:b001:p0001",
+      "cluster_id": "c-strict-repost",
+      "survivor_key": "gh:b001:p0001",
+      "category": "strict_same_board",
+      "note": "greenhouse employer canonical"
+    },
+    {
+      "key": "gh:b001:p0002",
+      "cluster_id": "c-strict-repost",
+      "survivor_key": "gh:b001:p0001",
+      "category": "strict_same_board",
+      "note": "legal suffix + minor JD edit repost"
+    },
+    {
+      "key": "ab:b002:p0003",
+      "cluster_id": "c-strict-case",
+      "survivor_key": "ab:b002:p0003",
+      "category": "strict_same_board",
+      "note": "ashby canonical"
+    },
+    {
+      "key": "ab:b002:p0004",
+      "cluster_id": "c-strict-case",
+      "survivor_key": "ab:b002:p0003",
+      "category": "strict_same_board",
+      "note": "case and whitespace title variant"
+    },
+    {
+      "key": "lv:b003:p0005",
+      "cluster_id": "c-strict-neg-co-a",
+      "survivor_key": "lv:b003:p0005",
+      "category": "strict_same_board",
+      "note": "distinct company A"
+    },
+    {
+      "key": "lv:b004:p0006",
+      "cluster_id": "c-strict-neg-co-b",
+      "survivor_key": "lv:b004:p0006",
+      "category": "strict_same_board",
+      "note": "distinct company B"
+    },
+    {
+      "key": "wd:t005:s01:p0007",
+      "cluster_id": "c-strict-neg-sib-ny",
+      "survivor_key": "wd:t005:s01:p0007",
+      "category": "strict_same_board",
+      "note": "city sibling NY"
+    },
+    {
+      "key": "wd:t005:s01:p0008",
+      "cluster_id": "c-strict-neg-sib-sf",
+      "survivor_key": "wd:t005:s01:p0008",
+      "category": "strict_same_board",
+      "note": "city sibling SF"
+    },
+    {
+      "key": "rp:b006:p0009",
+      "cluster_id": "c-strict-neg-boiler-a",
+      "survivor_key": "rp:b006:p0009",
+      "category": "strict_same_board",
+      "note": "boilerplate overlap only A"
+    },
+    {
+      "key": "rp:b006:p0010",
+      "cluster_id": "c-strict-neg-boiler-b",
+      "survivor_key": "rp:b006:p0010",
+      "category": "strict_same_board",
+      "note": "boilerplate overlap only B"
+    },
+    {
+      "key": "lv:b007:p0011",
+      "cluster_id": "c-role-abbrev",
+      "survivor_key": "lv:b007:p0011",
+      "category": "role_title",
+      "note": "canonical senior software engineer"
+    },
+    {
+      "key": "lv:b007:p0012",
+      "cluster_id": "c-role-abbrev",
+      "survivor_key": "lv:b007:p0011",
+      "category": "role_title",
+      "note": "sr swe abbreviation variant"
+    },
+    {
+      "key": "dc:dice:p0013",
+      "cluster_id": "c-role-abbrev",
+      "survivor_key": "lv:b007:p0011",
+      "category": "role_title",
+      "note": "remote bracket + req id on dice"
+    },
+    {
+      "key": "sr:b008:p0014",
+      "cluster_id": "c-role-mgr",
+      "survivor_key": "sr:b008:p0014",
+      "category": "role_title",
+      "note": "smartrecruiters canonical"
+    },
+    {
+      "key": "wk:b008:p0015",
+      "cluster_id": "c-role-mgr",
+      "survivor_key": "sr:b008:p0014",
+      "category": "role_title",
+      "note": "trailing hybrid work-mode tag"
+    },
+    {
+      "key": "ef:b009:p0016",
+      "cluster_id": "c-role-neg-sen-a",
+      "survivor_key": "ef:b009:p0016",
+      "category": "role_title",
+      "note": "staff seniority"
+    },
+    {
+      "key": "ef:b009:p0017",
+      "cluster_id": "c-role-neg-sen-b",
+      "survivor_key": "ef:b009:p0017",
+      "category": "role_title",
+      "note": "senior staff seniority"
+    },
+    {
+      "key": "gm:b010:p0018",
+      "cluster_id": "c-role-neg-team-a",
+      "survivor_key": "gm:b010:p0018",
+      "category": "role_title",
+      "note": "healthtech bracket"
+    },
+    {
+      "key": "gm:b010:p0019",
+      "cluster_id": "c-role-neg-team-b",
+      "survivor_key": "gm:b010:p0019",
+      "category": "role_title",
+      "note": "fintech bracket"
+    },
+    {
+      "key": "ap:b011:p0020",
+      "cluster_id": "c-role-neg-season-a",
+      "survivor_key": "ap:b011:p0020",
+      "category": "role_title",
+      "note": "winter intern term"
+    },
+    {
+      "key": "ap:b011:p0021",
+      "cluster_id": "c-role-neg-season-b",
+      "survivor_key": "ap:b011:p0021",
+      "category": "role_title",
+      "note": "summer intern term"
+    },
+    {
+      "key": "gh:b012:p0022",
+      "cluster_id": "c-role-neg-mode-a",
+      "survivor_key": "gh:b012:p0022",
+      "category": "role_title",
+      "note": "explicit onsite mode"
+    },
+    {
+      "key": "dc:dice:p0023",
+      "cluster_id": "c-role-neg-mode-b",
+      "survivor_key": "dc:dice:p0023",
+      "category": "role_title",
+      "note": "explicit remote mode conflict"
+    },
+    {
+      "key": "oc:t013:s01:p0024",
+      "cluster_id": "c-place-unnamed",
+      "survivor_key": "oc:t013:s01:p0024",
+      "category": "board_place_fit",
+      "note": "oraclehcm employer"
+    },
+    {
+      "key": "zr:ziprecruiter:p0025",
+      "cluster_id": "c-place-unnamed",
+      "survivor_key": "oc:t013:s01:p0024",
+      "category": "board_place_fit",
+      "note": "ziprecruiter placeUnnamed"
+    },
+    {
+      "key": "az:b014:p0026",
+      "cluster_id": "c-place-country",
+      "survivor_key": "az:b014:p0026",
+      "category": "board_place_fit",
+      "note": "amazon employer"
+    },
+    {
+      "key": "ad:us:p0027",
+      "cluster_id": "c-place-country",
+      "survivor_key": "az:b014:p0026",
+      "category": "board_place_fit",
+      "note": "adzuna placeCountry"
+    },
+    {
+      "key": "gg:b015:p0028",
+      "cluster_id": "c-place-subset",
+      "survivor_key": "gg:b015:p0028",
+      "category": "board_place_fit",
+      "note": "google multi-city employer"
+    },
+    {
+      "key": "pg:linkedin-com-scrape:p0029",
+      "cluster_id": "c-place-subset",
+      "survivor_key": "gg:b015:p0028",
+      "category": "board_place_fit",
+      "note": "linkedin scrape placeSubset"
+    },
+    {
+      "key": "jb:b016:p0030",
+      "cluster_id": "c-place-state",
+      "survivor_key": "jb:b016:p0030",
+      "category": "board_place_fit",
+      "note": "jibe employer"
+    },
+    {
+      "key": "pg:indeed-com-scrape:p0031",
+      "cluster_id": "c-place-state",
+      "survivor_key": "jb:b016:p0030",
+      "category": "board_place_fit",
+      "note": "indeed scrape placeState"
+    },
+    {
+      "key": "bh:b017:p0032",
+      "cluster_id": "c-place-area",
+      "survivor_key": "bh:b017:p0032",
+      "category": "board_place_fit",
+      "note": "bamboohr employer"
+    },
+    {
+      "key": "pg:glassdoor-com-scrape:p0033",
+      "cluster_id": "c-place-area",
+      "survivor_key": "bh:b017:p0032",
+      "category": "board_place_fit",
+      "note": "glassdoor scrape placeArea"
+    },
+    {
+      "key": "rc:b018:p0034",
+      "cluster_id": "c-place-remoteflag",
+      "survivor_key": "rc:b018:p0034",
+      "category": "board_place_fit",
+      "note": "recruitee employer"
+    },
+    {
+      "key": "ro:remoteok:p0035",
+      "cluster_id": "c-place-remoteflag",
+      "survivor_key": "rc:b018:p0034",
+      "category": "board_place_fit",
+      "note": "remoteok placeRemoteFlag"
+    },
+    {
+      "key": "pp:b019:p0036",
+      "cluster_id": "c-place-neg-country-us",
+      "survivor_key": "pp:b019:p0036",
+      "category": "board_place_fit",
+      "note": "remote US"
+    },
+    {
+      "key": "ro:remoteok:p0037",
+      "cluster_id": "c-place-neg-country-de",
+      "survivor_key": "ro:remoteok:p0037",
+      "category": "board_place_fit",
+      "note": "remote Germany conflict"
+    },
+    {
+      "key": "tm:b020:p0038",
+      "cluster_id": "c-place-neg-state-mo",
+      "survivor_key": "tm:b020:p0038",
+      "category": "board_place_fit",
+      "note": "Springfield MO + Chicago IL"
+    },
+    {
+      "key": "dc:dice:p0039",
+      "cluster_id": "c-place-neg-state-il",
+      "survivor_key": "dc:dice:p0039",
+      "category": "board_place_fit",
+      "note": "Springfield IL conflict"
+    },
+    {
+      "key": "gh:b021:p0040",
+      "cluster_id": "c-co-subset",
+      "survivor_key": "gh:b021:p0040",
+      "category": "company_widen",
+      "note": "employer Nimbus"
+    },
+    {
+      "key": "dc:dice:p0041",
+      "cluster_id": "c-co-subset",
+      "survivor_key": "gh:b021:p0040",
+      "category": "company_widen",
+      "note": "board Nimbus Systems"
+    },
+    {
+      "key": "lv:b022:p0042",
+      "cluster_id": "c-co-prefix",
+      "survivor_key": "lv:b022:p0042",
+      "category": "company_widen",
+      "note": "employer Vortex"
+    },
+    {
+      "key": "zr:ziprecruiter:p0043",
+      "cluster_id": "c-co-prefix",
+      "survivor_key": "lv:b022:p0042",
+      "category": "company_widen",
+      "note": "board Vortexchat prefix"
+    },
+    {
+      "key": "ic:b023:p0044",
+      "cluster_id": "c-co-neg-a",
+      "survivor_key": "ic:b023:p0044",
+      "category": "company_widen",
+      "note": "unrelated employer Northstar"
+    },
+    {
+      "key": "dc:dice:p0045",
+      "cluster_id": "c-co-neg-b",
+      "survivor_key": "dc:dice:p0045",
+      "category": "company_widen",
+      "note": "unrelated board Bluejay"
+    },
+    {
+      "key": "tb:b024:p0046",
+      "cluster_id": "c-text-wrapped",
+      "survivor_key": "tb:b024:p0046",
+      "category": "text_widen",
+      "note": "talentbrew employer"
+    },
+    {
+      "key": "dc:dice:p0047",
+      "cluster_id": "c-text-wrapped",
+      "survivor_key": "tb:b024:p0046",
+      "category": "text_widen",
+      "note": "wrapped board JD containment"
+    },
+    {
+      "key": "gh:b025:p0048",
+      "cluster_id": "c-text-excerpt",
+      "survivor_key": "gh:b025:p0048",
+      "category": "text_widen",
+      "note": "full employer JD"
+    },
+    {
+      "key": "ad:us:p0049",
+      "cluster_id": "c-text-excerpt",
+      "survivor_key": "gh:b025:p0048",
+      "category": "text_widen",
+      "note": "below-ratio non-opening body excerpt"
+    },
+    {
+      "key": "ab:b026:p0050",
+      "cluster_id": "c-text-neg-open-a",
+      "survivor_key": "ab:b026:p0050",
+      "category": "text_widen",
+      "note": "full employer JD"
+    },
+    {
+      "key": "dc:dice:p0051",
+      "cluster_id": "c-text-neg-open-b",
+      "survivor_key": "dc:dice:p0051",
+      "category": "text_widen",
+      "note": "opening-only excerpt must not fold"
+    },
+    {
+      "key": "gh:b027:p0052",
+      "cluster_id": "c-cut-himalayas",
+      "survivor_key": "gh:b027:p0052",
+      "category": "cut_title",
+      "note": "full employer title (\u003e80 runes)"
+    },
+    {
+      "key": "hm:himalayas:p0053",
+      "cluster_id": "c-cut-himalayas",
+      "survivor_key": "gh:b027:p0052",
+      "category": "cut_title",
+      "note": "himalayas 80-rune cut title"
+    },
+    {
+      "key": "gh:b028:p0054",
+      "cluster_id": "c-cut-neg-long",
+      "survivor_key": "gh:b028:p0054",
+      "category": "cut_title",
+      "note": "full title guarded by closed exact cut"
+    },
+    {
+      "key": "hm:himalayas:p0056",
+      "cluster_id": "c-cut-neg-hm",
+      "survivor_key": "hm:himalayas:p0056",
+      "category": "cut_title",
+      "note": "cutOK=false must not fold onto longer title"
+    },
+    {
+      "key": "gh:b029:p0057",
+      "cluster_id": "c-agency-staffing",
+      "survivor_key": "gh:b029:p0057",
+      "category": "agency_repost",
+      "note": "employer Helios Robotics"
+    },
+    {
+      "key": "dc:dice:p0058",
+      "cluster_id": "c-agency-staffing",
+      "survivor_key": "gh:b029:p0057",
+      "category": "agency_repost",
+      "note": "staffing agency name repost"
+    },
+    {
+      "key": "ab:b030:p0059",
+      "cluster_id": "c-agency-atsurl",
+      "survivor_key": "ab:b030:p0059",
+      "category": "agency_repost",
+      "note": "employer Quasar Compute"
+    },
+    {
+      "key": "pg:indeed-com-scrape:p0060",
+      "cluster_id": "c-agency-atsurl",
+      "survivor_key": "ab:b030:p0059",
+      "category": "agency_repost",
+      "note": "unrelated board with employer ATS ApplyURL"
+    },
+    {
+      "key": "lv:b031:p0061",
+      "cluster_id": "c-agency-mention",
+      "survivor_key": "lv:b031:p0061",
+      "category": "agency_repost",
+      "note": "employer Cinderwood Labs"
+    },
+    {
+      "key": "zr:ziprecruiter:p0062",
+      "cluster_id": "c-agency-mention",
+      "survivor_key": "lv:b031:p0061",
+      "category": "agency_repost",
+      "note": "unrelated board citing employer name"
+    },
+    {
+      "key": "pg:b032:p0063",
+      "cluster_id": "c-agency-neg-a",
+      "survivor_key": "pg:b032:p0063",
+      "category": "agency_repost",
+      "note": "employer Zephyr Dynamics"
+    },
+    {
+      "key": "dc:dice:p0064",
+      "cluster_id": "c-agency-neg-b",
+      "survivor_key": "dc:dice:p0064",
+      "category": "agency_repost",
+      "note": "no agency evidence must not fold"
+    },
+    {
+      "key": "gh:b033:p0066",
+      "cluster_id": "c-life-handoff",
+      "survivor_key": "gh:b033:p0066",
+      "category": "lifecycle_policy",
+      "note": "employer digested day 3 becomes survivor"
+    },
+    {
+      "key": "dc:dice:p0065",
+      "cluster_id": "c-life-handoff",
+      "survivor_key": "gh:b033:p0066",
+      "category": "lifecycle_policy",
+      "note": "digested board copy hands off day 3"
+    },
+    {
+      "key": "lv:b034:p0068",
+      "cluster_id": "c-life-carryover",
+      "survivor_key": "lv:b034:p0068",
+      "category": "lifecycle_policy",
+      "note": "employer survivor for carryover"
+    },
+    {
+      "key": "zr:ziprecruiter:p0067",
+      "cluster_id": "c-life-carryover",
+      "survivor_key": "lv:b034:p0068",
+      "category": "lifecycle_policy",
+      "note": "worked-on board copy carried over and folded"
+    },
+    {
+      "key": "gh:b035:p0069",
+      "cluster_id": "c-life-prot-a",
+      "survivor_key": "gh:b035:p0069",
+      "category": "lifecycle_policy",
+      "note": "unprotected employer posting"
+    },
+    {
+      "key": "gh:b035:p0070",
+      "cluster_id": "c-life-prot-b",
+      "survivor_key": "gh:b035:p0070",
+      "category": "lifecycle_policy",
+      "note": "protected mark prevents demotion"
+    },
+    {
+      "key": "ab:b036:p0072",
+      "cluster_id": "c-life-kept-emp",
+      "survivor_key": "ab:b036:p0072",
+      "category": "lifecycle_policy",
+      "note": "employer posting"
+    },
+    {
+      "key": "dc:dice:p0071",
+      "cluster_id": "c-life-kept-board",
+      "survivor_key": "dc:dice:p0071",
+      "category": "lifecycle_policy",
+      "note": "worked-on digested board kept"
+    },
+    {
+      "key": "gh:b037:p0074",
+      "cluster_id": "c-life-wrongway",
+      "survivor_key": "gh:b037:p0074",
+      "category": "lifecycle_policy",
+      "note": "repaired employer survivor"
+    },
+    {
+      "key": "dc:dice:p0073",
+      "cluster_id": "c-life-wrongway",
+      "survivor_key": "gh:b037:p0074",
+      "category": "lifecycle_policy",
+      "note": "dice folded onto repaired employer"
+    }
+  ]
+}

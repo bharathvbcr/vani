@@ -149,6 +149,11 @@ commands:
                              for an offline clustering experiment (docs/CLUSTER_STUDY.md); reads
                              the ledger and the log without writing the state dir, and refuses an
                              --out inside it
+  export dedup-replay [--json] --out PATH [--max-days N] [--max-postings N] [--keep-companies] [--salt S]
+                             read the local ledger read-only, strip personal notes, annotations and
+                             PII, and write a sanitized multi-day deduplication replay archive
+                             (dedup-replay.v1) with ground-truth cluster labels; refuses --out
+                             inside the state dir
   strata compare [--json] --keys FILE [--summary FILE] [--model M] [--resamples N] [--seed N]
                              offline: does clustering those vectors give audit strata with less
                              within-stratum variance of Sonnet's role_fit reading than the

@@ -286,10 +286,16 @@ run_go() {
     [ -f "$ROOT/$m/go.mod" ] || continue
     GOWORK=off GOOS=windows GOARCH=amd64 go -C "$ROOT/$m" vet ./... >> "$log" 2>&1 || rc_winvet=1
   done
-  if [ "$rc_cmd" -eq 0 ] && [ "$rc_others" -eq 0 ] && [ "$rc_nested" -eq 0 ] && [ "$rc_winvet" -eq 0 ]; then
+  local rc_dedup=0
+  local dedup_summary="$RUN_DIR/dedup-eval-summary.md"
+  VANI_DEDUP_EVAL_SUMMARY="$dedup_summary" go -C "$ROOT" test -v "${flags[@]}" -run '^TestNearDupLedgerReplayEval$' ./internal/pipeline > "$RUN_DIR/go-dedup-eval.log" 2>&1 || rc_dedup=1
+  if [ -f "$dedup_summary" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ "${VANI_SKIP_DEDUP_STEP_SUMMARY:-0}" != "1" ]; then
+    cat "$dedup_summary" >> "$GITHUB_STEP_SUMMARY"
+  fi
+  if [ "$rc_cmd" -eq 0 ] && [ "$rc_others" -eq 0 ] && [ "$rc_nested" -eq 0 ] && [ "$rc_winvet" -eq 0 ] && [ "$rc_dedup" -eq 0 ]; then
     finish go "pass ($(grep -c '^ok' "$log") packages + cmd/vani: $total tests in $GO_SHARDS shards)" 0 "$t0"
   else
-    finish go "FAIL (other packages rc=$rc_others, cmd/vani rc=$rc_cmd, nested modules rc=$rc_nested, windows vet rc=$rc_winvet; see go.log, go-cmd-*.log)" 1 "$t0"
+    finish go "FAIL (other packages rc=$rc_others, cmd/vani rc=$rc_cmd, nested modules rc=$rc_nested, windows vet rc=$rc_winvet, dedup eval rc=$rc_dedup; see go.log, go-cmd-*.log, go-dedup-eval.log)" 1 "$t0"
   fi
 }
 

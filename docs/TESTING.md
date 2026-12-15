@@ -124,3 +124,55 @@ trusted for accessibility, so they skip, and `release.sh` now runs them (`--ui`)
 - **Manvi's locked-memory credential store panics when many tests hold secrets at once** (seen once, at `-p 18`).
   That is in the Manvi repo; the cap above avoids it, it does not fix it.
 - **The UI host takes focus** (above).
+
+## Deduplication ledger replay evaluation and baseline diffing
+
+`internal/pipeline/neardup_eval_test.go` includes `TestNearDupLedgerReplayEval`, which replays the committed
+anonymized multi-day ledger archive (`internal/pipeline/testdata/dedup_replay/archive.json`) chronologically
+through `RepairWrongWayFolds` and `AnnotateNearDuplicates` with production-equivalent `NearDupOptions` callbacks
+(`Protected`, `WorkedOn`, `CarryOver`, `SkipRepair: true`, offline with no external API or embedding calls).
+
+It emits structured `DEDUP_EVAL_METRICS` covering overall and per-category (`strict_same_board`, `role_title`,
+`board_place_fit`, `company_widen`, `text_widen`, `cut_title`, `agency_repost`, `lifecycle_policy`) precision,
+recall, F1, false-merge rate, survivor accuracy, and gate/method breakdowns, then compares them against the
+committed baseline (`internal/pipeline/testdata/dedup_replay/baseline.json`).
+
+### Running locally
+
+```sh
+VANI_DEDUP_EVAL_SUMMARY=/tmp/dedup-summary.md \
+  go test -count=1 -v -run '^TestNearDupLedgerReplayEval$' ./internal/pipeline/
+```
+
+Both `scripts/test.sh --suite go` and `.github/workflows/fresh-install.yml` execute this check, publish the
+Markdown delta table to `$GITHUB_STEP_SUMMARY` in CI, and fail automatically if precision, recall, F1, or
+false-merge rate regresses beyond the tolerances in `baseline.json`.
+
+### Refreshing the anonymized archive from a local ledger
+
+Run the local sanitization exporter against your local Vani state directory (never upload raw ledgers or
+unredacted user data to CI):
+
+```sh
+build/vani export dedup-replay \
+  --out internal/pipeline/testdata/dedup_replay/archive.json \
+  --max-days 30 \
+  --max-postings 500
+```
+
+The exporter reads the ledger and marks read-only, refuses an `--out` inside the state directory, strips all
+personal notes, triage/gap annotations, `ApplyForm`, and `Department`, redacts emails, phone numbers, local
+paths, tokens, and inline URLs, rebases timestamps to a synthetic epoch, and anonymizes posting keys and
+company names deterministically while preserving ATS board/aggregator tiers and ground-truth cluster labels.
+
+### Updating the committed baseline after intentional improvements
+
+After verifying that a deduplication change intentionally improves metrics (and does not introduce unwanted
+false merges), refresh `internal/pipeline/testdata/dedup_replay/baseline.json` and review the git diff before
+committing:
+
+```sh
+VANI_UPDATE_DEDUP_BASELINE=1 \
+  go test -count=1 -v -run '^TestNearDupLedgerReplayEval$' ./internal/pipeline/
+git diff internal/pipeline/testdata/dedup_replay/baseline.json
+```

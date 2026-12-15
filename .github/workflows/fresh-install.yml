@@ -51,7 +51,18 @@ jobs:
           GOWORK=off go -C rkb vet ./...
 
       - name: Go gate (root module, decide, rkb)
+        env:
+          VANI_SKIP_DEDUP_STEP_SUMMARY: "1"
         run: scripts/test.sh --suite go --fresh
+
+      - name: Dedup replay eval & baseline diff
+        run: |
+          set -o pipefail
+          summary_file="$RUNNER_TEMP/dedup-eval-summary.md"
+          VANI_DEDUP_EVAL_SUMMARY="$summary_file" go test -count=1 -v -run '^TestNearDupLedgerReplayEval$' ./internal/pipeline/
+          if [ -f "$summary_file" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            cat "$summary_file" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Checks that may skip must run here
         run: |

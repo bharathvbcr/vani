@@ -1,0 +1,139 @@
+{
+  "schema": "dedup-eval-baseline.v1",
+  "tolerances": {
+    "precision_drop": 0,
+    "recall_drop": 0,
+    "f1_drop": 0,
+    "false_merge_rate_increase": 0
+  },
+  "metrics": {
+    "schema": "dedup-eval-metrics.v1",
+    "archive_version": "dedup-replay.v1",
+    "days": 5,
+    "postings": 73,
+    "overall": {
+      "pairs": 2628,
+      "tp": 23,
+      "fp": 0,
+      "tn": 2605,
+      "fn": 0,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "false_merge_rate": 0
+    },
+    "categories": {
+      "agency_repost": {
+        "pairs": 28,
+        "tp": 3,
+        "fp": 0,
+        "tn": 25,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0
+      },
+      "board_place_fit": {
+        "pairs": 120,
+        "tp": 6,
+        "fp": 0,
+        "tn": 114,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0
+      },
+      "company_widen": {
+        "pairs": 15,
+        "tp": 2,
+        "fp": 0,
+        "tn": 13,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0
+      },
+      "cut_title": {
+        "pairs": 6,
+        "tp": 1,
+        "fp": 0,
+        "tn": 5,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0
+      },
+      "lifecycle_policy": {
+        "pairs": 45,
+        "tp": 3,
+        "fp": 0,
+        "tn": 42,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0
+      },
+      "role_title": {
+        "pairs": 78,
+        "tp": 4,
+        "fp": 0,
+        "tn": 74,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0
+      },
+      "strict_same_board": {
+        "pairs": 45,
+        "tp": 2,
+        "fp": 0,
+        "tn": 43,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0
+      },
+      "text_widen": {
+        "pairs": 15,
+        "tp": 2,
+        "fp": 0,
+        "tn": 13,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0
+      }
+    },
+    "survivor_accuracy": 1,
+    "dup_methods": {
+      "board-fit": 5,
+      "board-text-fit": 3,
+      "shingle": 9,
+      "shingle-board": 5
+    },
+    "widened_gates": {
+      "agency": 3,
+      "company": 2,
+      "place": 1,
+      "text": 2,
+      "title": 1
+    },
+    "policy_counts": {
+      "wrong_way_repaired": 1,
+      "digested_board_duplicates": 3,
+      "digested_board_carried_over": 1,
+      "digested_board_kept": 2,
+      "digested_board_waiting": 2,
+      "exact_role_rescued": 1,
+      "excerpt_folds": 1
+    }
+  }
+}
