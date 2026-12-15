@@ -63,12 +63,13 @@ type contactItem struct {
 }
 
 type contactChoice struct {
-	Status string `json:"status"`
-	Key    string `json:"key,omitempty"`
-	Text   string `json:"text,omitempty"`
-	Review bool   `json:"review,omitempty"`
-	Detail string `json:"detail,omitempty"`
-	Note   string `json:"note,omitempty"`
+	Status       string `json:"status"`
+	Key          string `json:"key,omitempty"`
+	Text         string `json:"text,omitempty"`
+	Review       bool   `json:"review,omitempty"`
+	Detail       string `json:"detail,omitempty"`
+	Note         string `json:"note,omitempty"`
+	FailureScope string `json:"failure_scope,omitempty"`
 }
 
 func jarvisFromEnv() jarvisio.Client {
@@ -133,7 +134,15 @@ func (e *env) cmdContacts(args []string) error {
 		return e.writeReply(e.importContacts(ctx, req.Items), nil)
 	case "choose":
 		res := e.chooseContact(ctx, contacts.Field{Label: req.Label, Kind: req.Kind})
-		return e.writeReply(contactChoice{Status: string(res.Status), Key: res.Key, Text: res.Text, Review: res.Review, Detail: res.Detail, Note: res.Note}, nil)
+		return e.writeReply(contactChoice{
+			Status:       string(res.Status),
+			Key:          res.Key,
+			Text:         res.Text,
+			Review:       res.Review,
+			Detail:       res.Detail,
+			Note:         res.Note,
+			FailureScope: string(res.FailureScope),
+		}, nil)
 	default:
 		return e.writeReply(codeReply("unknown contacts op", jarvisio.CodeBadRequest), errAlreadyReported)
 	}
@@ -195,7 +204,12 @@ func (e *env) chooseContact(ctx context.Context, f contacts.Field) contacts.Resu
 		// check that could not run, not a policy block: report not_run (as a failed
 		// catalog read does) so Fill latches the route down instead of reading
 		// "skipped" and retrying every later field.
-		return contacts.Result{Status: contacts.NotRun, Detail: "owner identity unavailable", Note: contacts.NotRunNote}
+		return contacts.Result{
+			Status:       contacts.NotRun,
+			Detail:       "owner identity unavailable",
+			Note:         contacts.NotRunNote,
+			FailureScope: contacts.FailureModel,
+		}
 	}
 	var once sync.Once
 	var routeAsk, claudeAsk contacts.Asker

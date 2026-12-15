@@ -167,8 +167,8 @@ public protocol ContactsRunning: Sendable {
 extension DraftRunner {
     /// One `vani contacts` call. The reply may hold a contact value for the
     /// extension to write; this method does not log it.
-    public func contacts(_ request: [String: Any], jarvis: JarvisLocation) -> [String: Any] {
-        let notRun: [String: Any] = ["status": "not_run", "note": "the check did not run", "code": "unavailable"]
+    public func contacts(_ request: [String: Any], jarvis: JarvisLocation, timeout: TimeInterval? = nil) -> [String: Any] {
+        let notRun: [String: Any] = ["status": "not_run", "note": "the check did not run", "code": "unavailable", "failure_scope": "host"]
         guard jarvis.checked != nil else {
             var out = notRun
             out["error"] = "jarvis serve is not configured"
@@ -186,14 +186,16 @@ extension DraftRunner {
             "VANI_NO_KEYCHAIN": "1",
         ]
         if !jarvis.bank.isEmpty { extra["VANI_JARVIS_BANK"] = jarvis.bank }
-        switch invoke(arguments: ["contacts"], input: data, timeout: model ? ContactsOp.chooseTimeout : ContactsOp.shortTimeout,
+        switch invoke(arguments: ["contacts"], input: data, timeout: timeout ?? (model ? ContactsOp.chooseTimeout : ContactsOp.shortTimeout),
                       withDecisionKey: model, usesModel: model, extraEnvironment: extra) {
         case let .failure(f):
+            let scope = (model && f.code == "timeout") ? "model" : "host"
             return ["error": f.error ?? "jarvis serve did not answer", "code": f.code ?? "unavailable",
-                    "status": "not_run", "note": "the check did not run"]
+                    "status": "not_run", "note": "the check did not run", "failure_scope": scope]
         case let .output(out):
             if let obj = try? JSONSerialization.jsonObject(with: out.stdout) as? [String: Any] { return obj }
-            return ["error": "jarvis serve did not answer", "code": "unavailable", "status": "not_run", "note": "the check did not run"]
+            return ["error": "jarvis serve did not answer", "code": "unavailable", "status": "not_run",
+                    "note": "the check did not run", "failure_scope": "host"]
         }
     }
 }
@@ -245,6 +247,7 @@ public enum ContactsOp {
             "note": "the check did not run",
             "code": "unsupported",
             "error": "contacts are not available here",
+            "failure_scope": "host",
         ]
     }
 
@@ -254,6 +257,7 @@ public enum ContactsOp {
             "note": "the check did not run",
             "code": "unavailable",
             "error": "Jarvis is configured but unusable (\(reason))",
+            "failure_scope": "host",
         ]
     }
 
@@ -361,6 +365,7 @@ extension XPCAgentClient: ContactsRunning {
             "note": "the check did not run",
             "code": r["code"] as? String ?? "unavailable",
             "error": r["error"] as? String ?? "the Vani Apply agent did not answer",
+            "failure_scope": "host",
         ]
     }
 }

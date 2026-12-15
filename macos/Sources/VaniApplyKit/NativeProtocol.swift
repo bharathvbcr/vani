@@ -335,8 +335,7 @@ public enum NativeProtocol {
                     ContactsMarker.write(in: store.directory)
                 }
             } else {
-                reply = ["status": "not_run", "note": "the check did not run", "code": "unsupported",
-                         "error": "contacts are not available here"]
+                reply = ContactsOp.unsupportedReply
             }
             // When Jarvis could not be asked, say whether it holds the contacts (set up, or given them by an import):
             // only then may the answer bank's copy be older, and the extension fills it for a look.

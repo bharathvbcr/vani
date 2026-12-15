@@ -265,3 +265,102 @@ func TestContactsChooseBlocksJarvisNameHandleCityAndCountry(t *testing.T) {
 		}
 	}
 }
+
+type failOnSecondListCatalog struct {
+	fakeCatalog
+	listCalls int
+	secondErr error
+}
+
+func (f *failOnSecondListCatalog) List(ctx context.Context) ([]string, error) {
+	f.listCalls++
+	if f.listCalls >= 2 {
+		return nil, f.secondErr
+	}
+	return f.fakeCatalog.List(ctx)
+}
+
+func TestContactsChooseEmitsFailureScope(t *testing.T) {
+	decode := func(t *testing.T, out string) contactChoice {
+		t.Helper()
+		var got contactChoice
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("unmarshal %q: %v", out, err)
+		}
+		return got
+	}
+
+	t.Run("model_decision", func(t *testing.T) {
+		prevCat, prevModels := openCatalog, contactModels
+		openCatalog = func() catalog { return &fakeCatalog{keys: []string{"website"}} }
+		contactModels = func(context.Context, *env) (contacts.Asker, contacts.Asker, error) {
+			return &scriptAsk{rd: decide.SlotReading{Reading: decide.Unavailable}}, nil, nil
+		}
+		t.Cleanup(func() { openCatalog, contactModels = prevCat, prevModels })
+		code, out, _ := runContacts(t, `{"op":"choose","label":"Portfolio URL","kind":"text"}`)
+		got := decode(t, out)
+		if code != 0 || got.Status != string(contacts.NotRun) || got.Detail != "decision" || got.FailureScope != string(contacts.FailureModel) {
+			t.Fatalf("code=%d got=%+v", code, got)
+		}
+	})
+
+	t.Run("model_claude", func(t *testing.T) {
+		prevCat, prevModels := openCatalog, contactModels
+		openCatalog = func() catalog { return &fakeCatalog{keys: []string{"website"}} }
+		contactModels = func(context.Context, *env) (contacts.Asker, contacts.Asker, error) {
+			return &scriptAsk{rd: decide.SlotReading{Reading: decide.Abstained}}, nil, nil
+		}
+		t.Cleanup(func() { openCatalog, contactModels = prevCat, prevModels })
+		code, out, _ := runContacts(t, `{"op":"choose","label":"Portfolio URL","kind":"text"}`)
+		got := decode(t, out)
+		if code != 0 || got.Status != string(contacts.NotRun) || got.Detail != "claude" || got.FailureScope != string(contacts.FailureModel) {
+			t.Fatalf("code=%d got=%+v", code, got)
+		}
+	})
+
+	t.Run("model_owner_identity_unavailable", func(t *testing.T) {
+		prevCat, prevModels := openCatalog, contactModels
+		openCatalog = func() catalog {
+			return &fakeCatalog{err: &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis serve did not answer"}}
+		}
+		contactModels = func(context.Context, *env) (contacts.Asker, contacts.Asker, error) {
+			return &scriptAsk{rd: decide.SlotReading{Reading: decide.Answered, Value: "website"}}, nil, nil
+		}
+		t.Cleanup(func() { openCatalog, contactModels = prevCat, prevModels })
+		code, out, _ := runContacts(t, `{"op":"choose","label":"Portfolio URL","kind":"text"}`)
+		got := decode(t, out)
+		if code != 0 || got.Status != string(contacts.NotRun) || got.Detail != "owner identity unavailable" || got.FailureScope != string(contacts.FailureModel) {
+			t.Fatalf("code=%d got=%+v", code, got)
+		}
+	})
+
+	storeCases := []struct {
+		name   string
+		err    error
+		detail string
+	}{
+		{name: "store_jarvis", err: &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis down"}, detail: "jarvis"},
+		{name: "store_bank_missing", err: &jarvisio.Error{Code: jarvisio.CodeJarvis, Message: "inputs read failed: bank executable is missing"}, detail: "bank_missing"},
+		{name: "store_deadline", err: context.DeadlineExceeded, detail: "deadline"},
+	}
+	for _, tc := range storeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			prevCat, prevModels := openCatalog, contactModels
+			openCatalog = func() catalog {
+				return &failOnSecondListCatalog{
+					fakeCatalog: fakeCatalog{keys: []string{"website"}, text: map[string]string{"website": "https://example.invalid"}},
+					secondErr:   tc.err,
+				}
+			}
+			contactModels = func(context.Context, *env) (contacts.Asker, contacts.Asker, error) {
+				return &scriptAsk{rd: decide.SlotReading{Reading: decide.Answered, Value: "website"}}, nil, nil
+			}
+			t.Cleanup(func() { openCatalog, contactModels = prevCat, prevModels })
+			code, out, _ := runContacts(t, `{"op":"choose","label":"Portfolio URL","kind":"text"}`)
+			got := decode(t, out)
+			if code != 0 || got.Status != string(contacts.NotRun) || got.Detail != tc.detail || got.FailureScope != string(contacts.FailureStore) {
+				t.Fatalf("code=%d got=%+v want detail=%q scope=store", code, got, tc.detail)
+			}
+		})
+	}
+}
