@@ -389,6 +389,25 @@ func (w *workedOn) protects(copy, survivor posting.Key) bool {
 	return !hasSurv
 }
 
+// canCarryOver reports whether copy is a job-board record whose only owner work
+// is a current manual triage reading eligible for carryover. It performs no
+// disk writes and is safe for concurrent use; any unreadable store, key-only
+// manual triage fallback, non-carryover owner work, evicted body, or
+// non-job-board classification returns false fail-closed.
+func (w *workedOn) canCarryOver(copy, _ posting.Key) bool {
+	if len(w.unread) > 0 || w.keys[copy] || w.probedWork(copy) {
+		return false
+	}
+	if _, ok := w.readings[copy]; !ok {
+		return false
+	}
+	copyRec, ok := w.openRecs[copy]
+	if !ok || copyRec.BodyEvicted {
+		return false
+	}
+	return posting.SourceOfPosting(copy, copyRec.Posting.SourceHost).Name != ""
+}
+
 // carryOver transfers a current re-triage reading from a digested job-board
 // copy to its digested survivor when the copy has no mark, note, eval label,
 // resume, or cover letter, and the survivor has no current reading and no mark.

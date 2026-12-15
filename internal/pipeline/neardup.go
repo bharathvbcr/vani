@@ -132,6 +132,12 @@ type NearDupOptions struct {
 	// could not read what the owner worked on passes one that protects every
 	// posting.
 	WorkedOn func(copy, survivor posting.Key) bool
+	// CanCarryOver, when set, is a read-only check reporting whether a
+	// WorkedOn Digested job-board copy holds only carryover-eligible work so
+	// wrong-way fold repair can reopen an employer posting folded under it.
+	// Unlike CarryOver, it never writes to disk; AnnotateNearDuplicates still
+	// calls WorkedOn and CarryOver fail-closed before demoting the copy.
+	CanCarryOver func(copy, survivor posting.Key) bool
 	// CarryOver, when set, is called for a digested job-board duplicate that
 	// WorkedOn protected (and Protected did not) to try carrying its work (such
 	// as a current re-triage reading) over to survivor so the copy can fold.
@@ -624,7 +630,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// copying a large ledger alone took a second of the two.
 	setupStart := time.Now()
 
-	policy := survivorPolicy{Protected: opt.Protected, WorkedOn: opt.WorkedOn, CarryOver: opt.CarryOver}
+	policy := survivorPolicy{Protected: opt.Protected, WorkedOn: opt.WorkedOn, CanCarryOver: opt.CanCarryOver, CarryOver: opt.CarryOver}
 	all := led.All()
 	var repaired map[posting.Key]ledger.Record
 	if !opt.SkipRepair {
