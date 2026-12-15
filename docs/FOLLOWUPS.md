@@ -2999,3 +2999,10 @@ CodeRabbit reviewed #637 against the pre-#636 base, so it re-read #636's code. S
 - `discover.Merge`: folding a mirror appends its providers after the keeper's, breaking the documented encounter order of `MergedBoard.Providers` (`internal/discover/merge.go` ~213-216).
 - `neardupworked.carryOver` copies the copy's reading from the run's snapshot through `SetIfNoCurrent` (destination check only); a newer reading the owner saves on the copy mid-run is not carried before the copy folds (`cmd/vani/neardupworked.go` ~495-540).
 - Tests: `himalayas/provider_test.go` (~173-206) checks error text only, not `errors.Is` for `ErrRateLimited`/`ErrAuth`/`ErrBadCredentials`; `fillreentry-deadframe.test.ts` (~713-716) sleeps 10 ms instead of awaiting `fillSettled` and asserting the lease is gone; `wrappercombo.test.ts` (~201) names disabled inputs but has no disabled fixture.
+
+## PR #637 review (Stitch #635 eval harness), recorded after merge
+- Stage 2 can score a Fill whose `/similar` call failed: the extension falls back to deterministic matches and Fill still succeeds, so the scorecard can credit embeddings that were not used. The runner should read the similarity outcome and fail the stage (`extension/test/eval-runner.ts`).
+- `postLoopbackJson` with `parseErrorBody` loses the HTTP status when a bridge error body is not JSON (e.g. a plain-text replay failure), so the caller reports the Mac app as unreachable (`extension/test/loopback-post.ts`).
+- Multi-step harness: Review's applied answers are saved to the bank used by the next step's embedding-only Fill, so a later step can credit Stage 2 for a result that depended on Review. This is a measurement issue only.
+- The bridge trusts the local machine, not the harness process: any local process can call it while it runs. It is test-only and loopback-bound.
+- The stale manual reading taken over by a repaired employer survivor (PR #636 late review) is still open.
