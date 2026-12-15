@@ -51,8 +51,12 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // +1,265 B, the frame-focus fix +26 B), dist-chrome and dist-safari identical: content.js 451,290 B (440.7 KB), popup.js 185,092 B (180.8 KB),
   // background.js 172,199 B (168.2 KB), crawler.js 160,890 B (157.1 KB), total of the four 969,471 B (946.7 KB). Only
   // the total was over (by 767 B), so only it moved.
+  // Measured after keeping currentJobId in ID_PARAMS and adding the LinkedIn posting fold in applied.ts,
+  // dist-chrome and dist-safari identical: content.js 452,077 B (441.5 KB), popup.js 185,761 B (181.4 KB),
+  // background.js 172,868 B (168.8 KB), crawler.js 161,422 B (157.6 KB), total of the four 972,128 B (949.3 KB).
+  // Only content.js was over (by 493 B), so only it moved.
   // Each ceiling is the measurement plus ~8 KB, rounded up to a whole KB; the total is the measured total plus ~10 KB.
-  "content.js": 441 * KB,
+  "content.js": 450 * KB,
   "popup.js": 188 * KB,
   "background.js": 177 * KB,
   "crawler.js": 165 * KB,

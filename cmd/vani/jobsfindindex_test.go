@@ -31,14 +31,14 @@ func scanPageURL(snap ledger.Snapshot, m map[posting.Key]marks.Entry, page strin
 	if !pageIsSub {
 		pageBase = page
 	}
-	pageFold, pageIsWorkday := joburl.WorkdayPosting(page)
+	pageFold, pageHasFold := postingFold(page)
 	var exact, sub, fold []scanHit
 	for _, r := range snap.Records {
 		if on := scanExactLink(r.Posting, page); on != "" {
 			exact = append(exact, scanHit{r, on})
 		} else if scanBaseLink(r.Posting, pageBase, pageIsSub) {
 			sub = append(sub, scanHit{r, matchedBase})
-		} else if pageIsWorkday && scanWorkdayLink(r.Posting, pageFold) {
+		} else if pageHasFold && scanFoldLink(r.Posting, pageFold) {
 			fold = append(fold, scanHit{r, matchedPosting})
 		}
 	}
@@ -86,16 +86,15 @@ func scanExactLink(p posting.Posting, page string) string {
 	return ""
 }
 
-// workdayLink reports whether one of the posting's links is the same Workday
-// posting as the page once both are folded across routes (locale, location
-// encoding, /job vs /details, apply tail; joburl.WorkdayPosting).
-func scanWorkdayLink(p posting.Posting, pageFold string) bool {
+// scanFoldLink reports whether one of the posting's links is the same Workday
+// or LinkedIn posting as the page once both are folded across routes.
+func scanFoldLink(p posting.Posting, pageFold string) bool {
 	for _, link := range []string{p.URL, p.ApplyURL} {
 		n, err := joburl.Normalize(link)
 		if err != nil {
 			continue
 		}
-		if f, ok := joburl.WorkdayPosting(n); ok && f == pageFold {
+		if f, ok := postingFold(n); ok && f == pageFold {
 			return true
 		}
 	}
@@ -147,6 +146,7 @@ func indexOracleRecords() []ledger.Record {
 	add("gh:y:subplain", "Y", "https://x.example/jobs/5/application", "", posting.Duplicate)
 	add("wd:x:6", "X", "https://x.wd1.myworkdayjobs.com/careers/job/A/R_6", "https://x.wd1.myworkdayjobs.com/en-US/careers/details/R_6/apply", posting.Digested)
 	add("wd:y:6", "Y", "", "https://x.wd1.myworkdayjobs.com/fr-FR/careers/job/B/R_6", posting.Duplicate)
+	add("li:x:1", "Acme", "https://www.linkedin.com/jobs/view/4489148114/", "", posting.Digested)
 	add("gh:x:bad", "X", "javascript:alert(1)", strings.Repeat("h", joburl.MaxBytes+1), posting.Digested)
 	add("gh:x:empty", "X", "", "", posting.Digested)
 	sortRecs(recs)
@@ -167,7 +167,11 @@ func TestLinkIndexMatchesTheScan(t *testing.T) {
 		}
 	}
 	pages = append(pages, "https://x.example/jobs/4", "https://x.example/jobs/5/apply", "https://x.wd1.myworkdayjobs.com/de-DE/careers/details/R_6",
-		"https://x.wd1.myworkdayjobs.com/careers/details/R_7", "https://x.example/", "https://x.example/jobs")
+		"https://x.wd1.myworkdayjobs.com/careers/details/R_7", "https://x.example/", "https://x.example/jobs",
+		"https://www.linkedin.com/jobs/search/?currentJobId=4489148114&keywords=go",
+		"https://www.linkedin.com/jobs/collections/recommended/?currentJobId=4489148114",
+		"https://m.linkedin.com/jobs/view/senior-engineer-4489148114/",
+		"https://www.linkedin.com/jobs/search/?currentJobId=9999999999")
 	ix := newLinkIndex(recs)
 	tiers := map[string]int{}
 	checked := 0
@@ -225,5 +229,45 @@ func TestLinkIndexIgnoresTextMarksAndAnnotations(t *testing.T) {
 		if a, b := fmt.Sprint(bare.hits(page)), fmt.Sprint(full.hits(page)); a != b {
 			t.Errorf("%s: %s vs %s", page, a, b)
 		}
+	}
+}
+
+func TestLinkIndexMatchesLinkedInSplitPaneURLs(t *testing.T) {
+	recs := []ledger.Record{
+		{
+			Key:    "li:acme:4489148114",
+			Status: posting.Digested,
+			Posting: posting.Posting{
+				Key:     "li:acme:4489148114",
+				Company: "Acme",
+				Title:   "Senior Engineer",
+				URL:     "https://www.linkedin.com/jobs/view/4489148114/",
+			},
+		},
+	}
+	ix := newLinkIndex(recs)
+	for _, raw := range []string{
+		"https://www.linkedin.com/jobs/search/?currentJobId=4489148114&keywords=engineer&utm_source=x",
+		"https://www.linkedin.com/jobs/search-results/?currentJobId=4489148114",
+		"https://www.linkedin.com/jobs/collections/recommended/?currentJobId=4489148114",
+		"https://www.linkedin.com/jobs/view/senior-engineer-at-acme-4489148114/",
+		"https://m.linkedin.com/jobs/search/?currentJobId=4489148114",
+	} {
+		page, err := joburl.Normalize(raw)
+		if err != nil {
+			t.Fatalf("Normalize(%q): %v", raw, err)
+		}
+		got := ix.matchPage(recs, false, nil, page)
+		if got.Job == nil || got.Job.Key != "li:acme:4489148114" || got.Job.MatchedOn != matchedPosting {
+			t.Errorf("matchPage(%q) = %+v; want key li:acme:4489148114 on %q", raw, got.Job, matchedPosting)
+		}
+	}
+	// A different currentJobId must not match.
+	other, err := joburl.Normalize("https://www.linkedin.com/jobs/search/?currentJobId=4489148115")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ix.matchPage(recs, false, nil, other); got.Job != nil {
+		t.Errorf("different currentJobId unexpectedly matched: %+v", got.Job)
 	}
 }

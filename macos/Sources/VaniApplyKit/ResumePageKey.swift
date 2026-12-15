@@ -13,7 +13,7 @@ import Foundation
 public enum ResumePageKey {
     public static let maxBytes = 2048
 
-    private static let idParams = ["gh_jid", "jid", "job_id", "jobid", "req_id", "career_job_req_id", "jobId"]
+    private static let idParams = ["gh_jid", "jid", "job_id", "jobid", "req_id", "career_job_req_id", "jobId", "currentJobId"]
     private static let idValue = #"^[A-Za-z0-9_-]{1,64}$"#
     private static let boardValue = #"^[A-Za-z0-9_-]{1,100}$"#
     private static let tokenValue = #"^[0-9]{1,20}$"#
@@ -174,13 +174,18 @@ public enum ResumePageKey {
     }
 
     /// One key per posting. The pageKey string itself when the page is not a Workday
-    /// posting, so a caller can compare it without a second serialisation.
+    /// or LinkedIn posting, so a caller can compare it without a second serialisation.
     public static func postingKey(_ raw: String) -> String? {
         guard let page = pageKey(raw) else { return nil }
-        guard let p = workdayPosting(page, canonical: true) else { return page }
-        var kept = p.posting.dropLast().filter { workdaySegmentIsID($0) }
-        kept.append(p.slug)
-        return "\(p.base)/\(kept.joined(separator: "/"))\(p.query)"
+        if let p = workdayPosting(page, canonical: true) {
+            var kept = p.posting.dropLast().filter { workdaySegmentIsID($0) }
+            kept.append(p.slug)
+            return "\(p.base)/\(kept.joined(separator: "/"))\(p.query)"
+        }
+        if let li = linkedInPosting(page) {
+            return li
+        }
+        return page
     }
 
     /// The postingKey main computed before Workday ID segments and job-naming queries were kept
@@ -251,6 +256,46 @@ public enum ResumePageKey {
         let hostPort = parts.port.map { "\(parts.host):\($0)" } ?? parts.host
         let query = parts.query.isEmpty ? "" : "?\(parts.query)"
         return ("\(parts.scheme)://\(hostPort)/\(site)/job", posting, slug, query)
+    }
+
+    /// Fold a normalised LinkedIn posting URL to `scheme://www.linkedin.com[:port]/jobs/view/<id>`.
+    /// Mirrors `internal/joburl.LinkedInPosting` and `applied.ts linkedInPosting`.
+    private static func linkedInPosting(_ page: String) -> String? {
+        guard let parts = split(page), isLinkedInHost(parts.host) else { return nil }
+        let segs = parts.path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        var id: String?
+        if segs.count >= 3, segs[0].lowercased() == "jobs", segs[1].lowercased() == "view" {
+            id = extractLinkedInViewID(segs[2])
+        }
+        if id == nil, !parts.query.isEmpty {
+            let q = formMap(parts.query)
+            if let cur = q["currentJobId"], isLinkedInJobID(cur) {
+                id = cur
+            }
+        }
+        guard let jobID = id else { return nil }
+        let hostPort = parts.port.map { "www.linkedin.com:\($0)" } ?? "www.linkedin.com"
+        return "\(parts.scheme)://\(hostPort)/jobs/view/\(jobID)"
+    }
+
+    private static func isLinkedInHost(_ host: String) -> Bool {
+        host == "linkedin.com" || (host.count > 13 && !host.hasPrefix(".") && host.hasSuffix(".linkedin.com"))
+    }
+
+    private static func extractLinkedInViewID(_ seg: String) -> String? {
+        let cand: String
+        if let dash = seg.lastIndex(of: "-") {
+            cand = String(seg[seg.index(after: dash)...])
+        } else {
+            cand = seg
+        }
+        return isLinkedInJobID(cand) ? cand : nil
+    }
+
+    private static func isLinkedInJobID(_ s: String) -> Bool {
+        let bytes = Array(s.utf8)
+        guard bytes.count >= 5, bytes.count <= 20 else { return false }
+        return bytes.allSatisfy { $0 >= 48 && $0 <= 57 }
     }
 
     // MARK: - Parsing
