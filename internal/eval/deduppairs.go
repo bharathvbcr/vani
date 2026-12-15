@@ -23,6 +23,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
+	"github.com/bharathvbcr/Vani/internal/joburl"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -260,9 +261,14 @@ func (s DedupSnapshot) ToPosting() posting.Posting {
 	}
 }
 
+// replayStatus is the status a snapshot replays with. A Duplicate (a fold
+// with no recorded origin) and an unknown status replay as Live. Dead and
+// Dropped are kept: production leaves both out of its matching index
+// (pipeline closed), so replaying one as Live would make a match production
+// cannot make. The draw takes no pair holding one (closedForReplay).
 func replayStatus(st posting.Status) posting.Status {
 	switch st {
-	case "", posting.Duplicate, posting.Dead, posting.Dropped:
+	case "", posting.Duplicate:
 		return posting.Live
 	default:
 		if st.Valid() {
@@ -277,9 +283,20 @@ func replayStatus(st posting.Status) posting.Status {
 // copy), and with Live when the fold recorded none.
 func snapshotStatus(r ledger.Record) posting.Status {
 	if r.Status == posting.Duplicate {
-		return replayStatus(posting.Status(r.Annotations[pipeline.DuplicateFromKey]))
+		from := posting.Status(r.Annotations[pipeline.DuplicateFromKey])
+		if closedForReplay(from) {
+			return posting.Live // the stage writes dup.from only for an open status
+		}
+		return replayStatus(from)
 	}
 	return replayStatus(r.Status)
+}
+
+// closedForReplay reports a status whose posting production no longer
+// matches and whose status before it closed is not recorded, so a pair
+// holding it cannot be replayed as production decided it.
+func closedForReplay(st posting.Status) bool {
+	return st == posting.Dead || st == posting.Dropped
 }
 
 // DedupSnapshotFromRecord builds a sanitized, bounded DedupSnapshot from a
@@ -294,8 +311,10 @@ func DedupSnapshotFromRecord(r ledger.Record) DedupSnapshot {
 	if firstSeen.IsZero() {
 		firstSeen = p.SeenAt.UTC()
 	}
-	desc := truncateUTF8Bytes(p.Description, dedupMaxDescBytes)
-	desc = fieldtriage.ScrubContacts(desc, "[redacted]")
+	// Scrub before the cut: a cap that splits an email leaves a fragment the
+	// scrubber no longer recognises.
+	desc := fieldtriage.ScrubContacts(p.Description, "[redacted]")
+	desc = truncateUTF8Bytes(desc, dedupMaxDescBytes)
 	return DedupSnapshot{
 		V:           DedupSchemaVersion,
 		Key:         p.Key,
@@ -328,24 +347,20 @@ func DedupSnapshotFromPosting(p posting.Posting) DedupSnapshot {
 	})
 }
 
+// sanitizeDedupURL is raw in joburl's normal form: scheme, host and path,
+// with userinfo, fragment and every query parameter dropped except the
+// job-naming ones (joburl.IDParams, such as gh_jid) the matcher's exact
+// identity is keyed on. An unusable link is "".
 func sanitizeDedupURL(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return ""
 	}
-	u, err := url.Parse(raw)
+	n, err := joburl.Normalize(raw)
 	if err != nil {
 		return ""
 	}
-	scheme := strings.ToLower(u.Scheme)
-	if (scheme != "http" && scheme != "https") || u.Host == "" {
-		return ""
-	}
-	return (&url.URL{
-		Scheme: scheme,
-		Host:   strings.ToLower(u.Host),
-		Path:   u.Path,
-	}).String()
+	return n
 }
 
 func dedupURLHost(raw string) string {
@@ -595,19 +610,35 @@ func checkDedupLabelPrivacy(line string, lineNo int) error {
 
 // LoadDedupLabels reads and validates every line in s.labelDir/dedup_pairs.jsonl,
 // failing closed on unknown/raw-text fields, trailing tokens, or personal data.
-// Latest entry per PairID wins.
+// Latest entry per PairID wins. A final line with no newline that does not
+// validate is an append a crash cut short: it is left out (see
+// loadDedupLabels), and the next append removes it.
 func (s *Store) LoadDedupLabels() ([]DedupPairLabel, map[string]DedupPairLabel, error) {
+	out, byID, _, err := s.loadDedupLabels()
+	return out, byID, err
+}
+
+// loadDedupLabels is LoadDedupLabels that also reports torn: the file ended in
+// an unterminated line that is not a valid verdict, which was left out. Every
+// appended verdict ends in a newline written with it, so only an interrupted
+// append leaves such a tail; a malformed line that does end in a newline is a
+// committed row and still fails closed.
+func (s *Store) loadDedupLabels() (_ []DedupPairLabel, _ map[string]DedupPairLabel, torn bool, _ error) {
 	if s == nil {
-		return nil, nil, errors.New("eval: no label store")
+		return nil, nil, false, errors.New("eval: no label store")
 	}
 	f, err := atomicfile.Open(s.dedupLabelsPath())
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, map[string]DedupPairLabel{}, nil
+		return nil, map[string]DedupPairLabel{}, false, nil
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("eval: open %s: %w", DedupLabelsFile, err)
+		return nil, nil, false, fmt.Errorf("eval: open %s: %w", DedupLabelsFile, err)
 	}
 	defer f.Close()
+	unterminated, err := atomicfile.TornTail(f)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("eval: %s: %w", DedupLabelsFile, err)
+	}
 
 	byID := map[string]DedupPairLabel{}
 	var order []string
@@ -617,18 +648,15 @@ func (s *Store) LoadDedupLabels() ([]DedupPairLabel, map[string]DedupPairLabel, 
 		line, tooLong, err := readLine(br, dedupMaxLabelLine)
 		lineNo++
 		if trimmed := strings.TrimSpace(line); trimmed != "" {
-			if tooLong {
-				return nil, nil, fmt.Errorf("%w: %s:%d exceeds %d bytes", ErrUnsafeDedupLabels, DedupLabelsFile, lineNo, dedupMaxLabelLine)
-			}
-			if perr := checkDedupLabelPrivacy(trimmed, lineNo); perr != nil {
-				return nil, nil, perr
-			}
-			var e DedupPairLabel
-			if derr := decodeSingleJSON(trimmed, &e); derr != nil {
-				return nil, nil, fmt.Errorf("%w: %s:%d: %v", ErrUnsafeDedupLabels, DedupLabelsFile, lineNo, derr)
-			}
-			if verr := e.Validate(); verr != nil {
-				return nil, nil, fmt.Errorf("%w: %s:%d: %v", ErrUnsafeDedupLabels, DedupLabelsFile, lineNo, verr)
+			e, perr := parseDedupLabelLine(trimmed, lineNo, tooLong)
+			if perr != nil {
+				if unterminated && err == nil {
+					if _, peekErr := br.Peek(1); peekErr == io.EOF {
+						torn = true // the unterminated final line: an interrupted append
+						continue
+					}
+				}
+				return nil, nil, false, perr
 			}
 			if _, seen := byID[e.PairID]; !seen {
 				order = append(order, e.PairID)
@@ -640,12 +668,69 @@ func (s *Store) LoadDedupLabels() ([]DedupPairLabel, map[string]DedupPairLabel, 
 			for _, id := range order {
 				out = append(out, byID[id])
 			}
-			return out, byID, nil
+			return out, byID, torn, nil
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("eval: read %s: %w", DedupLabelsFile, err)
+			return nil, nil, false, fmt.Errorf("eval: read %s: %w", DedupLabelsFile, err)
 		}
 	}
+}
+
+// parseDedupLabelLine checks and decodes one non-empty verdict line.
+func parseDedupLabelLine(trimmed string, lineNo int, tooLong bool) (DedupPairLabel, error) {
+	if tooLong {
+		return DedupPairLabel{}, fmt.Errorf("%w: %s:%d exceeds %d bytes", ErrUnsafeDedupLabels, DedupLabelsFile, lineNo, dedupMaxLabelLine)
+	}
+	if perr := checkDedupLabelPrivacy(trimmed, lineNo); perr != nil {
+		return DedupPairLabel{}, perr
+	}
+	var e DedupPairLabel
+	if derr := decodeSingleJSON(trimmed, &e); derr != nil {
+		return DedupPairLabel{}, fmt.Errorf("%w: %s:%d: %v", ErrUnsafeDedupLabels, DedupLabelsFile, lineNo, derr)
+	}
+	if verr := e.Validate(); verr != nil {
+		return DedupPairLabel{}, fmt.Errorf("%w: %s:%d: %v", ErrUnsafeDedupLabels, DedupLabelsFile, lineNo, verr)
+	}
+	return e, nil
+}
+
+// cutTornDedupTail truncates the label log after its last newline, removing
+// an interrupted append's partial line. The caller holds the labels lock and
+// has just seen the tail fail to validate (loadDedupLabels' torn).
+func (s *Store) cutTornDedupTail() error {
+	path := s.dedupLabelsPath()
+	f, err := atomicfile.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return fmt.Errorf("eval: open %s: %w", DedupLabelsFile, err)
+	}
+	st, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return fmt.Errorf("eval: %s: %w", DedupLabelsFile, err)
+	}
+	cut, off := int64(0), st.Size()
+	buf := make([]byte, 4096)
+	for off > 0 {
+		n := min(int64(len(buf)), off)
+		off -= n
+		if _, err := f.ReadAt(buf[:n], off); err != nil {
+			_ = f.Close()
+			return fmt.Errorf("eval: read %s: %w", DedupLabelsFile, err)
+		}
+		if i := bytes.LastIndexByte(buf[:n], '\n'); i >= 0 {
+			cut = off + int64(i) + 1
+			break
+		}
+	}
+	if err := f.Truncate(cut); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("eval: cut the torn tail of %s: %w", DedupLabelsFile, err)
+	}
+	if err := atomicfile.Sync(f); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("eval: sync %s: %w", DedupLabelsFile, err)
+	}
+	return f.Close()
 }
 
 // AppendDedupLabel validates e and durably appends it to s.labelDir/dedup_pairs.jsonl.
@@ -691,9 +776,14 @@ func (s *Store) appendDedupLabel(e DedupPairLabel, onlyIfUnlabeled bool) (bool, 
 	}
 	defer unlock()
 
-	_, existing, err := s.LoadDedupLabels()
+	_, existing, torn, err := s.loadDedupLabels()
 	if err != nil {
 		return false, err
+	}
+	if torn {
+		if err := s.cutTornDedupTail(); err != nil {
+			return false, err
+		}
 	}
 	if onlyIfUnlabeled {
 		if _, ok := existing[e.PairID]; ok {
@@ -863,7 +953,7 @@ func buildDedupPools(recs []ledger.Record, byKey map[posting.Key]ledger.Record) 
 	pools := make(map[string][]dedupCandidate, len(DedupStrata))
 	seen := map[string]bool{}
 	add := func(st, method string, a, b ledger.Record) {
-		if a.Key == b.Key || a.BodyEvicted || b.BodyEvicted {
+		if a.Key == b.Key || a.BodyEvicted || b.BodyEvicted || closedForReplay(a.Status) || closedForReplay(b.Status) {
 			return
 		}
 		lo, hi := string(a.Key), string(b.Key)
@@ -905,7 +995,7 @@ func buildDedupPools(recs []ledger.Record, byKey map[posting.Key]ledger.Record) 
 	// Cross-company near-misses: same normalized title across distinct companies.
 	roleGroups := map[string][]ledger.Record{}
 	for _, r := range recs {
-		if r.Status == posting.Dead || r.Status == posting.Duplicate || r.BodyEvicted {
+		if closedForReplay(r.Status) || r.Status == posting.Duplicate || r.BodyEvicted {
 			continue
 		}
 		title := normSimple(r.Posting.Title)
@@ -1079,7 +1169,11 @@ func boundedDescDiff(descA, descB string) []string {
 		}
 	}
 	if len(out) == 1 {
-		out = append(out, "(descriptions identical)")
+		if slices.Equal(linesA, linesB) {
+			out = append(out, "(descriptions identical)")
+		} else {
+			out = append(out, "(same lines; their order or repeats differ)")
+		}
 	}
 	return out
 }
@@ -1171,12 +1265,15 @@ type DedupMetrics struct {
 
 // DedupScoreReport is the output of ScoreDedupPairs.
 type DedupScoreReport struct {
-	TotalLabels int                     `json:"total_labels"`
-	ScoredPairs int                     `json:"scored_pairs"`
-	Skipped     int                     `json:"skipped"`
-	Resamples   int                     `json:"resamples"`
-	Overall     DedupMetrics            `json:"overall"`
-	ByStratum   map[string]DedupMetrics `json:"by_stratum"`
+	TotalLabels int `json:"total_labels"`
+	ScoredPairs int `json:"scored_pairs"`
+	Skipped     int `json:"skipped"`
+	Resamples   int `json:"resamples"`
+	// TornTail says the label log ended in an incomplete verdict (an
+	// interrupted append) that was left out; the next label run removes it.
+	TornTail  bool                    `json:"torn_tail,omitempty"`
+	Overall   DedupMetrics            `json:"overall"`
+	ByStratum map[string]DedupMetrics `json:"by_stratum"`
 }
 
 // ReplayDedupPair replays two snapshots in an isolated in-memory ledger through
@@ -1184,6 +1281,13 @@ type DedupScoreReport struct {
 // FirstSeen timestamp so production status rules (such as a digested copy
 // waiting for an undigested survivor) and nearDupRank ordering are faithfully
 // reproduced. It fails closed if AnnotateNearDuplicates returns Partial=true.
+//
+// It scores the matcher on the pair alone: postings outside the pair are not
+// replayed. One consequence is exact identity: production declines to match a
+// job-board copy by a link two open employer postings both claim, but the
+// replay sees only the claimant in the pair, so it can fold a copy production
+// left alone (such a copy is drawn only as a cross-company near-miss, since
+// production writes no annotation for it).
 //
 // It scores the matcher with owner protection off: production's Protected
 // (the owner's marks) and WorkedOn callbacks are not replayed, so a copy the
@@ -1251,7 +1355,10 @@ func ScoreDedupPairs(ctx context.Context, s *Store, opts DedupScoreOptions) (Ded
 	if resamples > dedupMaxResamples {
 		return DedupScoreReport{}, fmt.Errorf("eval: resamples %d exceeds max %d", resamples, dedupMaxResamples)
 	}
-	labels, _, err := s.LoadDedupLabels()
+	if resamples == 1 {
+		return DedupScoreReport{}, errors.New("eval: resamples must be 0 (the default) or at least 2: one resample is no bootstrap interval")
+	}
+	labels, _, torn, err := s.loadDedupLabels()
 	if err != nil {
 		return DedupScoreReport{}, err
 	}
@@ -1371,14 +1478,17 @@ func ScoreDedupPairs(ctx context.Context, s *Store, opts DedupScoreOptions) (Ded
 		ScoredPairs: len(observations),
 		Skipped:     skipped,
 		Resamples:   resamples,
+		TornTail:    torn,
 		Overall:     compute(observations),
 		ByStratum:   byStratum,
 	}, nil
 }
 
 // dedupRates is precision, recall, F1, false-merge rate and false-split rate,
-// in that order, each with whether it has a denominator. F1 is defined when
-// precision and recall both are.
+// in that order, each with whether it has a denominator. F1 is
+// 2TP/(2TP+FP+FN), defined whenever that denominator is: a missed duplicate
+// with nothing predicted (TP=FP=0, FN=1) is F1 0, though precision is
+// undefined.
 func dedupRates(tp, fp, fn, tn int) dedupRateSet {
 	var r dedupRateSet
 	if tp+fp > 0 {
@@ -1388,11 +1498,8 @@ func dedupRates(tp, fp, fn, tn int) dedupRateSet {
 		r.vals[1], r.ok[1] = float64(tp)/float64(tp+fn), true
 		r.vals[4], r.ok[4] = float64(fn)/float64(tp+fn), true
 	}
-	if r.ok[0] && r.ok[1] {
-		if p, q := r.vals[0], r.vals[1]; p+q > 0 {
-			r.vals[2] = 2 * p * q / (p + q)
-		}
-		r.ok[2] = true
+	if d := 2*tp + fp + fn; d > 0 {
+		r.vals[2], r.ok[2] = float64(2*tp)/float64(d), true
 	}
 	if fp+tn > 0 {
 		r.vals[3], r.ok[3] = float64(fp)/float64(fp+tn), true
@@ -1417,6 +1524,9 @@ func FormatDedupScoreReport(r DedupScoreReport) string {
 		fmt.Fprintf(&b, "  %-24s %4d %4d %4d %4d %4d  %-19s  %-19s  %-19s  %-19s  %-19s\n",
 			name, m.N, m.TP, m.FP, m.FN, m.TN,
 			fmtCI(m.Precision), fmtCI(m.Recall), fmtCI(m.F1), fmtCI(m.FalseMergeRate), fmtCI(m.FalseSplitRate))
+	}
+	if r.TornTail {
+		fmt.Fprintf(&b, "  note: %s ended in an incomplete verdict (an interrupted write); it was left out, and the next label run removes it\n", DedupLabelsFile)
 	}
 	writeRow("OVERALL", r.Overall)
 	strata := make([]string, 0, len(r.ByStratum))

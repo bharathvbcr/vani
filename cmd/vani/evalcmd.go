@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -26,15 +25,22 @@ const maxLabelBatch = 200
 // --labels at the repo's eval/jd_triage to keep them in git. JD text always
 // stays in the state dir, so git only ever holds hashes.
 func (e *env) openEvalStore(labels string) (*eval.Store, error) {
-	if labels == "" {
-		labels = filepath.Join(e.stateDir, "eval", "labels")
-	}
-	s, err := eval.NewStore(labels, filepath.Join(e.stateDir, "eval", "text"))
+	labels, text := e.evalStoreDirs(labels)
+	s, err := eval.NewStore(labels, text)
 	if err != nil {
 		return nil, err
 	}
 	s.AfterWrite = func() { e.reexportHeldout(s) }
 	return s, nil
+}
+
+// evalStoreDirs is the label directory (labels, or the state dir's default)
+// and the state dir's text directory.
+func (e *env) evalStoreDirs(labels string) (labelDir, textDir string) {
+	if labels == "" {
+		labels = filepath.Join(e.stateDir, "eval", "labels")
+	}
+	return labels, filepath.Join(e.stateDir, "eval", "text")
 }
 
 // ledgerRecords reads the ledger for commands that only read it. It takes no
@@ -395,14 +401,17 @@ func (e *env) cmdEvalDedupScore(args []string) error {
 	if err := parse(fs, args); err != nil {
 		return err
 	}
-	if *resamples < 0 || *resamples > 5000 {
-		return usagef("eval dedup score: --resamples must be within 0..5000")
+	if *resamples < 0 || *resamples == 1 || *resamples > 5000 {
+		return usagef("eval dedup score: --resamples must be 0 (default) or within 2..5000")
 	}
-	s, err := e.openEvalStore(*labels)
+	// Score only reads: open the store without creating its directories.
+	s, err := eval.OpenStore(e.evalStoreDirs(*labels))
 	if err != nil {
 		return err
 	}
-	rep, err := eval.ScoreDedupPairs(context.Background(), s, eval.DedupScoreOptions{
+	ctx, stop := signalContext()
+	defer stop()
+	rep, err := eval.ScoreDedupPairs(ctx, s, eval.DedupScoreOptions{
 		Resamples: *resamples,
 		Seed:      *seed,
 	})

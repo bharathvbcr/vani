@@ -112,3 +112,47 @@ func TestEvalDedupCLIWorkflow(t *testing.T) {
 	x.mustCode(t, exitUsage, "eval", "dedup", "draw", "-n", "0")
 	x.mustCode(t, exitUsage, "eval", "dedup", "score", "--resamples", "99999")
 }
+
+// eval dedup score only reads: it makes neither the label directory it is
+// pointed at nor the state's text directory, and still reports an empty
+// score when there is no label log.
+func TestEvalDedupScoreCreatesNothing(t *testing.T) {
+	x := newIsoEnv(t)
+	labelsDir := filepath.Join(t.TempDir(), "no_such_labels")
+	out, _ := x.mustCode(t, exitOK, "eval", "dedup", "score", "--labels", labelsDir, "--json")
+	var rep eval.DedupScoreReport
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("decode score JSON: %v\n%s", err, out)
+	}
+	if rep.TotalLabels != 0 {
+		t.Fatalf("empty store scored %d labels", rep.TotalLabels)
+	}
+	for _, d := range []string{labelsDir, filepath.Join(x.stateDir, "eval", "text"), filepath.Join(x.stateDir, "eval", "labels")} {
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Fatalf("score created %s (%v)", d, err)
+		}
+	}
+	x.mustCode(t, exitUsage, "eval", "dedup", "score", "--resamples", "1")
+}
+
+// eval dedup score runs under the signal context, so Ctrl-C stops a long
+// bootstrap instead of being ignored.
+func TestEvalDedupScoreHonoursSignalContext(t *testing.T) {
+	x := newIsoEnv(t)
+	seedDedupLedger(t, x.stateDir)
+	labelsDir := filepath.Join(t.TempDir(), "dedup_labels")
+	x.mustCode(t, exitOK, "eval", "dedup", "draw", "--labels", labelsDir, "-n", "10", "--seed", "42", "--json")
+	oldIn := stdin
+	stdin = strings.NewReader("d\n")
+	t.Cleanup(func() { stdin = oldIn })
+	x.mustCode(t, exitOK, "eval", "dedup", "label", "--labels", labelsDir, "-n", "5")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	old := signalContext
+	signalContext = func() (context.Context, context.CancelFunc) { return ctx, cancel }
+	t.Cleanup(func() { signalContext = old })
+	if code, o, e := x.do("eval", "dedup", "score", "--labels", labelsDir, "--resamples", "20"); code == exitOK {
+		t.Fatalf("score ignored a cancelled signal context: exit 0\nstdout: %s\nstderr: %s", o, e)
+	}
+}
