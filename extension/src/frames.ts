@@ -27,6 +27,8 @@ import { createSessionMapStore } from "./sessionstore";
 
 /** Reply when a fill is already writing. Not an empty outcome list: that would look like a successful fill of nothing. */
 export const FILL_BUSY = "a fill is already running";
+/** Interval between content-script fill lease heartbeats while a fill is running. */
+export const FILL_HEARTBEAT_MS = 30_000;
 
 let fillClaimed = false;
 let fillRecording = false;
@@ -102,8 +104,10 @@ export interface FanOut<T> {
   gone: number[];
   /** Subset of `failed` whose `tabs.sendMessage` promise rejected (browser transport failure, not a reply timeout). */
   transportFailed: number[];
-  /** Subset of `failed` that returned an explicit `{ error }` or malformed reply (not still running). */
+  /** Subset of `failed` that returned an explicit terminal `{ error }` or malformed reply (not `FILL_BUSY`, not still running). */
   replyFailed: number[];
+  /** Subset of `failed` that returned `{ error: FILL_BUSY }` (still actively filling in that frame). */
+  busy: number[];
   /** Subset of `failed` that hit the `bounded` reply timeout. */
   timedOut: number[];
 }
@@ -137,9 +141,10 @@ async function bounded<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
 
 /** Ask each frame on its own and wait for all of them, each for at most `timeoutMs`. Never throws. */
 export async function fanOut<T>(frameIds: number[], send: (frameId: number) => Promise<unknown>, accept: (r: unknown) => r is T, timeoutMs: number): Promise<FanOut<T>> {
-  const out: FanOut<T> = { asked: 0, answered: [], failed: [], gone: [], transportFailed: [], replyFailed: [], timedOut: [] };
+  const out: FanOut<T> = { asked: 0, answered: [], failed: [], gone: [], transportFailed: [], replyFailed: [], busy: [], timedOut: [] };
   type Settled =
     | { kind: "answered"; frameId: number; reply: T }
+    | { kind: "busy"; frameId: number; error: string }
     | { kind: "reply"; frameId: number; error: string }
     | { kind: "timeout"; frameId: number; error: string }
     | { kind: "transport"; frameId: number; error: string };
@@ -147,7 +152,9 @@ export async function fanOut<T>(frameIds: number[], send: (frameId: number) => P
     try {
       const r = await bounded(send(frameId), timeoutMs, `frame ${frameId}`);
       if (accept(r)) return { kind: "answered", frameId, reply: r };
-      return { kind: "reply", frameId, error: errorText(r) ?? "malformed reply" };
+      const err = errorText(r);
+      if (err === FILL_BUSY) return { kind: "busy", frameId, error: err };
+      return { kind: "reply", frameId, error: err ?? "malformed reply" };
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e);
       if (e instanceof FrameTimeoutError) return { kind: "timeout", frameId, error };
@@ -160,6 +167,9 @@ export async function fanOut<T>(frameIds: number[], send: (frameId: number) => P
     } else if (s.kind === "timeout") {
       out.failed.push({ frameId: s.frameId, error: s.error });
       out.timedOut.push(s.frameId);
+    } else if (s.kind === "busy") {
+      out.failed.push({ frameId: s.frameId, error: s.error });
+      out.busy.push(s.frameId);
     } else if (s.kind === "reply") {
       out.failed.push({ frameId: s.frameId, error: s.error });
       out.replyFailed.push(s.frameId);
@@ -481,7 +491,11 @@ export interface ContentHandlers {
   /** The Mac app opened this file in Preview. The name is already checked. */
   resumeNoted?(name: string): void;
   /** The fill that held the lock has returned or thrown. Not called when a second fill is rejected. */
-  fillSettled?(): void;
+  fillSettled?(fillId?: string): void;
+  /** Periodic liveness heartbeat while this frame's fill holds `fillClaimed`. */
+  fillHeartbeat?(fillId?: string): void;
+  /** Optional heartbeat interval override in ms (defaults to FILL_HEARTBEAT_MS; for tests). */
+  fillHeartbeatMs?: number;
   /** A fill message was refused because a fill is already writing in this realm (the page reports it as a busy fill). */
   fillBusy?(): void;
   /** A press was refused elsewhere while a fill runs: true when this frame is filling and said so. */
@@ -592,9 +606,18 @@ export function contentListener(h: ContentHandlers): Listener {
         sendResponse({ error: FILL_BUSY });
         return false;
       }
+      const fillId = msg.fillId;
+      const hbMs = h.fillHeartbeatMs ?? FILL_HEARTBEAT_MS;
+      const hb = h.fillHeartbeat && hbMs > 0
+        ? setInterval(() => {
+          if (!fillClaimHeld()) return;
+          try { h.fillHeartbeat?.(fillId); } catch { /* a heartbeat error never aborts the fill */ }
+        }, hbMs)
+        : undefined;
       const finish = (send: () => void): void => {
+        if (hb !== undefined) clearInterval(hb);
         releaseFillClaim();
-        try { h.fillSettled?.(); } catch { /* the fill result is still delivered */ }
+        try { h.fillSettled?.(fillId); } catch { /* the fill result is still delivered */ }
         send();
       };
       void Promise.resolve()

@@ -160,16 +160,23 @@ describe("dead content script, tab still open", () => {
     for (const cb of removed) cb(13);
   });
 
-  test("dispatchFill releases fillGates immediately on FILL_BUSY or malformed reply without fillSettled", async () => {
+  test("dispatchFill retains FILL_BUSY frames in the lease while settling malformed replies", async () => {
     frameMode = { 0: "busy-reply", 5: "malformed" };
     expect(await ask({ type: "frameReady" }, { tab: { id: 14 }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
     expect(await ask({ type: "frameReady" }, { tab: { id: 14 }, frameId: 5, url: "https://embed.example/" })).toEqual([{ ok: true }]);
     sent.length = 0;
     const first = await ask({ type: "fillRun", tabId: 14 }, {});
-    expect(first[0]).toMatchObject({ asked: 2, replyFailed: [0, 5], timedOut: [] });
+    expect(first[0]).toMatchObject({ asked: 2, busy: [0], replyFailed: [5], timedOut: [] });
 
-    // No fillSettled was sent, yet fillGates is already clear so the next fillRun succeeds.
+    // Frame 5 (malformed) was settled, but frame 0 (FILL_BUSY) remains leased while stillFilling reports shown: true.
+    probeMode = { 0: "shown-true" };
     frameMode = { 0: "ok", 5: "ok" };
+    expect(await ask({ type: "fillRun", tabId: 14 }, {})).toEqual([{ error: FILL_BUSY }]);
+
+    // Once frame 0 settles (or reports idle / reloads), the next fillRun succeeds.
+    const fillId = (fills(14)[0]?.msg as { fillId?: string } | undefined)?.fillId;
+    expect(typeof fillId).toBe("string");
+    expect(await ask({ type: "fillSettled", fillId }, { tab: { id: 14 }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
     const second = await ask({ type: "fillRun", tabId: 14 }, {});
     expect(second[0]).toMatchObject({ asked: 2 });
     for (const cb of removed) cb(14);
@@ -234,7 +241,7 @@ describe("dead content script, tab still open", () => {
     active = [{ id: 6, url: "https://a.example/" }];
   });
 
-  test("hard FillGate TTL expires a wedged gate so an unreachable frame cannot lock a tab indefinitely", async () => {
+  test("stale lease probes stillFilling past TTL: live frame renews and stays locked, unresponsive wedged frame recovers", async () => {
     installFastBudget();
     frameMode = { 0: "hang" };
     expect(await ask({ type: "frameReady" }, { tab: { id: 20 }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
@@ -242,16 +249,72 @@ describe("dead content script, tab still open", () => {
     const first = await ask({ type: "fillRun", tabId: 20 }, {});
     expect(first[0]).toMatchObject({ asked: 1, timedOut: [0] });
 
-    // Before TTL: probe returns shown: true, so the gate stays locked.
+    // Past TTL: frame 0 still answers shown: true, so the probe renews the lease and blocks overlap.
+    clockOffset += fillGateTtlMs + 1;
     probeMode = { 0: "shown-true" };
     expect(await ask({ type: "fillRun", tabId: 20 }, {})).toEqual([{ error: FILL_BUSY }]);
 
-    // After TTL: claimFillGate expires the wedged gate and allows the new fill.
+    // After the renewed TTL elapses and frame 0 stops answering shown: true (wedged/unresponsive), the probe settles it.
     clockOffset += fillGateTtlMs + 1;
+    probeMode = { 0: "default" };
     frameMode = { 0: "ok" };
-    const afterTtl = await ask({ type: "fillRun", tabId: 20 }, {});
-    expect(afterTtl[0]).toMatchObject({ asked: 1 });
+    const recovered = await ask({ type: "fillRun", tabId: 20 }, {});
+    expect(recovered[0]).toMatchObject({ asked: 1 });
     for (const cb of removed) cb(20);
+  });
+
+  test("long fill past 120 s renews via fillHeartbeat and blocks overlapping fillRun across all frames", async () => {
+    installFastBudget();
+    frameMode = { 0: "ok", 5: "hang" };
+    expect(await ask({ type: "frameReady" }, { tab: { id: 21 }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
+    expect(await ask({ type: "frameReady" }, { tab: { id: 21 }, frameId: 5, url: "https://embed.example/" })).toEqual([{ ok: true }]);
+    sent.length = 0;
+    const first = await ask({ type: "fillRun", tabId: 21 }, {});
+    expect(first[0]).toMatchObject({ asked: 2, timedOut: [5] });
+    const fillId = (fills(21)[0]?.msg as { fillId?: string } | undefined)?.fillId;
+    expect(typeof fillId).toBe("string");
+    expect(await ask({ type: "fillSettled", fillId }, { tab: { id: 21 }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
+
+    // Advance 90 s and send fillHeartbeat from frame 5, then advance another 60 s (150 s > 120 s TTL).
+    clockOffset += 90_000;
+    expect(await ask({ type: "fillHeartbeat", fillId }, { tab: { id: 21 }, frameId: 5, url: "https://embed.example/" })).toEqual([{ ok: true }]);
+    clockOffset += 60_000;
+    // Even if stillFilling is unresponsive ("default"), frame 5's renewed lease has not expired so overlap is refused.
+    probeMode = { 5: "default" };
+    expect(await ask({ type: "fillRun", tabId: 21 }, {})).toEqual([{ error: FILL_BUSY }]);
+    expect(fills(21).length).toBe(2);
+    for (const cb of removed) cb(21);
+  });
+
+  test("stale fillSettled carrying an old fillId does not clear a newer fill lease on the same tab", async () => {
+    installFastBudget();
+    frameMode = { 0: "hang" };
+    expect(await ask({ type: "frameReady" }, { tab: { id: 22 }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
+    sent.length = 0;
+    const first = await ask({ type: "fillRun", tabId: 22 }, {});
+    expect(first[0]).toMatchObject({ asked: 1, timedOut: [0] });
+    const oldFillId = (fills(22)[0]?.msg as { fillId?: string } | undefined)?.fillId;
+    expect(typeof oldFillId).toBe("string");
+
+    // Frame reloads and a new fill starts with a fresh fillId.
+    expect(await ask({ type: "frameReady" }, { tab: { id: 22 }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
+    const second = await ask({ type: "fillRun", tabId: 22 }, {});
+    expect(second[0]).toMatchObject({ asked: 1, timedOut: [0] });
+    const newFillId = (fills(22)[1]?.msg as { fillId?: string } | undefined)?.fillId;
+    expect(typeof newFillId).toBe("string");
+    expect(newFillId).not.toBe(oldFillId);
+
+    // Delayed fillSettled from the old attempt must be ignored.
+    expect(await ask({ type: "fillSettled", fillId: oldFillId }, { tab: { id: 22 }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
+    probeMode = { 0: "shown-true" };
+    expect(await ask({ type: "fillRun", tabId: 22 }, {})).toEqual([{ error: FILL_BUSY }]);
+
+    // Matching fillSettled from the new attempt clears the lease.
+    expect(await ask({ type: "fillSettled", fillId: newFillId }, { tab: { id: 22 }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
+    frameMode = { 0: "ok" };
+    const third = await ask({ type: "fillRun", tabId: 22 }, {});
+    expect(third[0]).toMatchObject({ asked: 1 });
+    for (const cb of removed) cb(22);
   });
 
   test("a WebKit-style transport rejection in dispatchFill settles the dead frame and releases fillGates", async () => {
@@ -292,5 +355,72 @@ describe("dead content script, tab still open", () => {
 
     for (const cb of removed) cb(11);
     for (const cb of removed) cb(12);
+  });
+
+  test("simulated MV3 service worker restart reloads active lease from chrome.storage.session and blocks overlapping fills", async () => {
+    installFastBudget();
+    const sessionData: Record<string, unknown> = {};
+    const chromeObj = g.chrome as {
+      runtime: { onMessage: { addListener(cb: Listener): void } };
+      storage: { session?: { get(k: string): Promise<Record<string, unknown>>; set(v: Record<string, unknown>): Promise<void> } };
+    };
+    const prevSession = chromeObj.storage.session;
+    const prevAddListener = chromeObj.runtime.onMessage.addListener;
+    let workerListener: Listener | undefined;
+    chromeObj.storage.session = {
+      get: async (k: string) => ({ [k]: sessionData[k] !== undefined ? structuredClone(sessionData[k]) : undefined }),
+      set: async (v: Record<string, unknown>) => {
+        for (const [k, val] of Object.entries(v)) sessionData[k] = structuredClone(val);
+      },
+    };
+    chromeObj.runtime.onMessage.addListener = (cb: Listener) => { workerListener = cb; };
+    const askWorker = async (msg: unknown, sender: object = {}): Promise<unknown[]> => {
+      const replies: unknown[] = [];
+      let done = (): void => undefined;
+      const answered = new Promise<void>(r => { done = r; });
+      workerListener!(msg, sender, r => { replies.push(r); done(); });
+      await Promise.race([answered, new Promise(r => savedGlobals.setTimeout(r, 2000))]);
+      return replies;
+    };
+
+    try {
+      // Worker 1 starts a long fill across two frames; frame 5 hangs past FRAME_REPLY_MS.
+      await import("../src/background.ts?sw-restart-1");
+      frameMode = { 0: "ok", 5: "hang" };
+      expect(await askWorker({ type: "frameReady" }, { tab: { id: 30 }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
+      expect(await askWorker({ type: "frameReady" }, { tab: { id: 30 }, frameId: 5, url: "https://embed.example/" })).toEqual([{ ok: true }]);
+      sent.length = 0;
+      const first = await askWorker({ type: "fillRun", tabId: 30 }, {});
+      expect(first[0]).toMatchObject({ asked: 2, timedOut: [5] });
+      const fillId = (fills(30)[0]?.msg as { fillId?: string } | undefined)?.fillId;
+      expect(typeof fillId).toBe("string");
+      expect(await askWorker({ type: "fillSettled", fillId }, { tab: { id: 30 }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
+
+      // Privacy guardrail: only tabId, frameId, fillId, sealed, and timestamps are stored in chrome.storage.session.
+      const leaseTable = sessionData["vani.fillLeases"] as Record<string, Record<string, unknown>>;
+      expect(leaseTable).toBeDefined();
+      expect(Object.keys(leaseTable["30"]!).sort()).toEqual(["createdAt", "fillId", "frames", "sealed", "updatedAt"]);
+      expect(JSON.stringify(leaseTable)).not.toContain("https://");
+
+      // Simulate MV3 service worker restart: fresh background module with empty in-memory maps, same chrome.storage.session.
+      await import("../src/background.ts?sw-restart-2");
+      clockOffset += 90_000;
+      expect(await askWorker({ type: "fillHeartbeat", fillId }, { tab: { id: 30 }, frameId: 5, url: "https://embed.example/" })).toEqual([{ ok: true }]);
+      clockOffset += 60_000;
+
+      // Second fillRun after restart reloads the lease from session storage and refuses overlapping fills.
+      probeMode = { 5: "shown-true" };
+      frameMode = { 0: "ok", 5: "ok" };
+      expect(await askWorker({ type: "fillRun", tabId: 30 }, {})).toEqual([{ error: FILL_BUSY }]);
+      expect(fills(30).length).toBe(2);
+
+      // Once frame 5 finishes and sends fillSettled with matching fillId, the restarted worker unlocks the tab.
+      expect(await askWorker({ type: "fillSettled", fillId }, { tab: { id: 30 }, frameId: 5, url: "https://embed.example/" })).toEqual([{ ok: true }]);
+      const afterSettle = await askWorker({ type: "fillRun", tabId: 30 }, {});
+      expect(afterSettle[0]).toMatchObject({ asked: 2 });
+    } finally {
+      chromeObj.storage.session = prevSession;
+      chromeObj.runtime.onMessage.addListener = prevAddListener;
+    }
   });
 });

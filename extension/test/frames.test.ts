@@ -370,7 +370,8 @@ describe("attachResume and tabId across frames", () => {
     expect(r.answered).toEqual([]);
     expect(r.failed.map(f => f.frameId)).toEqual([0, 1, 2, 3]);
     expect(r.transportFailed).toEqual([0]);
-    expect(r.replyFailed).toEqual([1, 2]);
+    expect(r.busy).toEqual([1]);
+    expect(r.replyFailed).toEqual([2]);
     expect(r.timedOut).toEqual([3]);
     expect(r.gone).toEqual([4]);
   });
@@ -677,5 +678,58 @@ describe("content script replies", () => {
       expect(await ask(l, m)).toEqual({ async: false, replies: [{ error: "unknown message type" }] });
     }
     expect(ran).toBe(0);
+  });
+
+  test("contentListener sends periodic fillHeartbeat with fillId while fill runs and stops on settle", async () => {
+    const heartbeats: Array<string | undefined> = [];
+    const settled: Array<string | undefined> = [];
+    let release!: (r: FillReply) => void;
+    const l = subframe({
+      fill: () => new Promise<FillReply>(r => { release = r; }),
+      fillHeartbeat: id => { heartbeats.push(id); },
+      fillHeartbeatMs: 15,
+      fillSettled: id => { settled.push(id); },
+    });
+    const replies: unknown[] = [];
+    let done!: () => void;
+    const answered = new Promise<void>(r => { done = r; });
+    const isAsync = l({ type: "fill", fillId: "attempt-42" }, {} as chrome.runtime.MessageSender, r => { replies.push(r); done(); });
+    expect(isAsync).toBe(true);
+    await new Promise(r => setTimeout(r, 55));
+    expect(heartbeats.length).toBeGreaterThanOrEqual(2);
+    expect(heartbeats.every(id => id === "attempt-42")).toBe(true);
+    release(EMPTY_FILL);
+    await answered;
+    expect(replies).toEqual([EMPTY_FILL]);
+    expect(settled).toEqual(["attempt-42"]);
+    const countAfterSettle = heartbeats.length;
+    await new Promise(r => setTimeout(r, 40));
+    expect(heartbeats.length).toBe(countAfterSettle);
+  });
+
+  test("contentListener stops fillHeartbeat timer when fill throws", async () => {
+    const heartbeats: Array<string | undefined> = [];
+    const settled: Array<string | undefined> = [];
+    let fail!: (e: Error) => void;
+    const l = subframe({
+      fill: () => new Promise<FillReply>((_res, rej) => { fail = rej; }),
+      fillHeartbeat: id => { heartbeats.push(id); },
+      fillHeartbeatMs: 15,
+      fillSettled: id => { settled.push(id); },
+    });
+    const replies: unknown[] = [];
+    let done!: () => void;
+    const answered = new Promise<void>(r => { done = r; });
+    const isAsync = l({ type: "fill", fillId: "attempt-err" }, {} as chrome.runtime.MessageSender, r => { replies.push(r); done(); });
+    expect(isAsync).toBe(true);
+    await new Promise(r => setTimeout(r, 35));
+    expect(heartbeats.length).toBeGreaterThanOrEqual(1);
+    fail(new Error("boom"));
+    await answered;
+    expect(replies).toEqual([{ error: "boom" }]);
+    expect(settled).toEqual(["attempt-err"]);
+    const countAfterErr = heartbeats.length;
+    await new Promise(r => setTimeout(r, 40));
+    expect(heartbeats.length).toBe(countAfterErr);
   });
 });
