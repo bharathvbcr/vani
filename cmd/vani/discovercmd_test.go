@@ -1005,3 +1005,50 @@ func TestDiscoverURLResolveRedirectsLargeSitemapAndHTMLCap(t *testing.T) {
 		t.Fatalf("expected body size limit error, got %q", stderr)
 	}
 }
+
+func TestDiscoverSearchSendsHimalayasBearerTokenAndWarnsOnUnsupportedFilters(t *testing.T) {
+	setup(t)
+	mustCode(t, 0, "init")
+
+	var authHeaders []string
+	hmDoer := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		authHeaders = append(authHeaders, r.Header.Get("Authorization"))
+		return srctest.Reply{Status: 200, Body: []byte(`{
+			"totalCount": 1,
+			"jobs": [
+				{"guid": "g1", "title": "ML Engineer", "companyName": "Amazon", "applicationLink": "https://www.amazon.jobs/en/jobs/101/ml"}
+			]
+		}`)}, true
+	})
+	oldProv, oldSleep := newProviderDoer, discoverSleep
+	newProviderDoer = func(host string, _ int64) (egress.Doer, error) {
+		if host != dhimalayas.Host {
+			t.Fatalf("unexpected host %q", host)
+		}
+		return hmDoer, nil
+	}
+	discoverSleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { newProviderDoer, discoverSleep = oldProv, oldSleep })
+
+	// 1. With VANI_HIMALAYAS_API_KEY set, sends Bearer token and warns on --country.
+	t.Setenv(himalayasAPIKeyEnv, "hml_cli_test_token")
+	out, stderr := mustCode(t, 0, "watchlist", "discover", "--search", "ml engineer", "--providers", "himalayas", "--country", "US", "--allow-host", "--json")
+	if len(authHeaders) != 1 || authHeaders[0] != "Bearer hml_cli_test_token" {
+		t.Fatalf("authHeaders = %v, want [Bearer hml_cli_test_token]", authHeaders)
+	}
+	if !strings.Contains(stderr, "--country") || !strings.Contains(stderr, "himalayas") {
+		t.Errorf("expected unsupported filter warning on stderr, got %q", stderr)
+	}
+	doc := discoverJSONOf(t, out)
+	if az, ok := boardIn(doc, "az", "amazon"); !ok || az.Search != "ml engineer" {
+		t.Errorf("expected amazon board with search, got %+v", doc.Boards)
+	}
+
+	// 2. Without VANI_HIMALAYAS_API_KEY, falls back to keyless (no Authorization header).
+	t.Setenv(himalayasAPIKeyEnv, "")
+	authHeaders = nil
+	mustCode(t, 0, "watchlist", "discover", "--search", "ml engineer", "--providers", "himalayas", "--json")
+	if len(authHeaders) != 1 || authHeaders[0] != "" {
+		t.Errorf("keyless authHeaders = %v, want empty", authHeaders)
+	}
+}
