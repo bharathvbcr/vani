@@ -2225,7 +2225,20 @@ function restoreFor(ref: FieldRef): Restore | null {
       }
       return null;
     }
-    case "aria-radio": return null;
+    case "aria-radio": {
+      const was = els.map(isAriaOn);
+      // A [role=radio] group cannot be toggled back to blank by clicking: only restore when a prior option was active
+      // or the group uses aria-pressed toggle buttons (which can be clicked off).
+      if (!was.some(Boolean) && !els.some(e => e.getAttribute("aria-pressed") !== null)) return null;
+      return () => {
+        for (let i = 0; i < els.length; i++) {
+          if (was[i] && !isAriaOn(els[i]!)) realClick(els[i]!);
+        }
+        for (let i = 0; i < els.length; i++) {
+          if (!was[i] && isAriaOn(els[i]!) && els[i]!.getAttribute("aria-pressed") !== null) realClick(els[i]!);
+        }
+      };
+    }
     case "aria-checkbox": {
       const attr = ariaStateAttr(el);
       const was = el.getAttribute(attr) === "true";

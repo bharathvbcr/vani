@@ -42,6 +42,8 @@ export const TRUST_WINDOW_MS = 1000;
 const FIELDISH = "input, select, textarea, [contenteditable], [role=combobox], [role=listbox], [role=radiogroup], [role=radio], [role=checkbox], [role=switch], [role=textbox], [role=spinbutton], [role=slider], [role=option], [aria-pressed]";
 const ADVANCE = /\b(submit|apply|send application|next|continue|save|review)\b/i;
 const ADVANCE_ID = /(next|continue|submit|save)/i;
+const ARIA_CHOICE_KEYS = new Set([" ", "Spacebar", "Enter", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
+const ARIA_CHOICE_SELECTOR = "[role=radio], [role=checkbox], [role=switch], [aria-pressed], [role=radiogroup]";
 
 export interface TrackerDeps {
   doc: Document;
@@ -548,6 +550,15 @@ export function createTracker(d: TrackerDeps): Tracker {
     for (const o of originsOf(ev)) { const r = fieldOf(o); if (r && live(r) && !skipFocusout(ev, r) && !notTheirs(ev, r)) absorb(r); }
   }
 
+  /** Bubble-phase keydown for ARIA choices: page handlers update aria-checked/aria-pressed synchronously on Arrow/Space/Enter. */
+  function settleAriaKey(ev: Event): void {
+    if (!isTrusted(ev) || fillActing()) return;
+    for (const o of originsOf(ev)) {
+      const r = fieldOf(o);
+      if (r && live(r) && (r.widget === "aria-radio" || r.widget === "aria-checkbox")) absorb(r);
+    }
+  }
+
   /**
    * Scan the page (wiring every root it finds) and fold in what may be read: a sensitive field always (so its
    * count is honest), a combobox/ARIA widget the user operated (`operated`), or every field (`all`). With
@@ -818,9 +829,13 @@ export function createTracker(d: TrackerDeps): Tracker {
 
   function onKey(ev: Event): void {
     const k = ev as KeyboardEvent;
-    if (!isTrusted(ev) || !once(ev) || k.key !== "Enter" || k.isComposing) return;
+    if (!isTrusted(ev) || !once(ev) || k.isComposing) return;
     const t = ev.composedPath()[0] as Element | undefined;
-    if (t?.localName === "input") setTimeout(() => { if (disposed) return; void flushByUser("enter"); try { d.onStep?.("enter"); } catch { /* see above */ } }, 150);
+    if (k.key === "Enter" && t?.localName === "input") {
+      setTimeout(() => { if (disposed) return; void flushByUser("enter"); try { d.onStep?.("enter"); } catch { /* see above */ } }, 150);
+      return;
+    }
+    if (ARIA_CHOICE_KEYS.has(k.key) && t?.closest?.(ARIA_CHOICE_SELECTOR)) commitSoon(150, true);
   }
 
   function isStaleRoot(root: Document | ShadowRoot): boolean {
@@ -857,6 +872,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     for (const type of ["input", "pointerdown", "mousedown", "keyup"]) on(type, touch);
     for (const type of ["pointerdown", "keydown"]) on(type, ev => { if (isTrusted(ev)) lastGesture = clock.now(); });
     for (const type of ["input", "change", "click", "focusout"]) on(type, settle, false);
+    on("keydown", settleAriaKey, false);
     on("submit", ev => { if (isTrusted(ev) && once(ev)) { void flushByUser("submitted", false, gestured()); try { d.onStep?.("submitted"); } catch { /* see above */ } } });
     on("click", ev => { touch(ev); onClick(ev); });
     on("keydown", ev => { touch(ev); onKey(ev); });
@@ -873,12 +889,35 @@ export function createTracker(d: TrackerDeps): Tracker {
     }); // a frame finished loading: invalidate index, rescan, wire it
     pruneObservers();
     if (!observers.has(root) && observers.size < MAX_OBSERVED_ROOTS) {
-      const mo = new MutationObserver(() => {
-        indexStale = true;
-        missed = new WeakSet();
-        markDom();
+      const mo = new MutationObserver((records?: MutationRecord[]) => {
+        let domChanged = !records || records.length === 0;
+        let seenFields: Set<FieldRef> | undefined;
+        if (records) {
+          for (const rec of records) {
+            if (rec.type === "childList") {
+              domChanged = true;
+            } else if (rec.type === "attributes" && !fillActing() && !fillWriting()) {
+              const target = rec.target as Element | null;
+              if (target && target.nodeType === 1 && operated.has(target)) {
+                const r = fieldOf(target);
+                if (r && (r.widget === "aria-radio" || r.widget === "aria-checkbox")) {
+                  if (!seenFields) seenFields = new Set();
+                  if (!seenFields.has(r)) {
+                    seenFields.add(r);
+                    absorb(r);
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (domChanged) {
+          indexStale = true;
+          missed = new WeakSet();
+          markDom();
+        }
       });
-      mo.observe(root, { childList: true, subtree: true });
+      mo.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-pressed", "aria-checked"] });
       observers.set(root, mo);
     }
     try {
