@@ -149,7 +149,7 @@ func reparentEvents(l ledger.Ledger, idx *ledgerIndex, demoted, root posting.Key
 // marked counts those.
 func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p posting.Posting, hash string, now time.Time, full bool, idx *ledgerIndex, twinned map[posting.Key]bool, policy survivorPolicy) (revived bool, marked int, err error) {
 	of := posting.Key(rec.Annotations[DuplicateOfKey])
-	fs, shown := rememberedStatus(rec)
+	_, shown := rememberedStatus(rec)
 	gone, chain := survivorGone(l, rec.Key, of, shown)
 	if !gone {
 		return false, 0, nil
@@ -163,19 +163,8 @@ func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p 
 				// all other retarget preconditions pass, using the effective
 				// revived status so an unkept text edit never carries over a
 				// stale reading.
-				effectiveStatus := posting.Live
-				if shown {
-					_, changed, _ := textChange(rec, hash, p)
-					stands := !changed
-					if changed {
-						_, stands = keepAcrossEdit(rec, p)
-					}
-					if stands {
-						effectiveStatus = fs
-					}
-				}
 				copyRec := rec
-				copyRec.Status = effectiveStatus
+				copyRec.Status = revivedStatus(rec, hash, p)
 				copyRec.Posting = p
 				if demote, _ := policy.canDemote(copyRec, k); demote {
 					twin, why = k, w
@@ -204,6 +193,22 @@ func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p 
 	}
 	marked, err = markTwins(ctx, l, p, rec.FirstSeen, now, idx, twinned, policy)
 	return true, marked, err
+}
+
+// revivedStatus is the status a revive gives rec when listed as p: the status
+// it remembers (rememberedStatus) when its text is unchanged or the edit is
+// kept (keepAcrossEdit), else Live. reviveEvent writes the same status.
+func revivedStatus(rec ledger.Record, hash string, p posting.Posting) posting.Status {
+	fs, ok := rememberedStatus(rec)
+	if !ok {
+		return posting.Live
+	}
+	if _, changed, _ := textChange(rec, hash, p); changed {
+		if _, keep := keepAcrossEdit(rec, p); !keep {
+			return posting.Live
+		}
+	}
+	return fs
 }
 
 // reviveEvent is the event that takes rec back from its gone survivor: Live,
