@@ -304,9 +304,19 @@ export interface OfferStore {
   save(offers: Record<string, StoredOffer>): Promise<void>;
 }
 
+export interface BrokerSignalOptions {
+  fresh?: boolean;
+  /** Top-level tab URL (when known) for tab-aware cross-origin iframe / tabJobStore resolution. */
+  tabURL?: string;
+  /** Additional candidate URLs (e.g., snapshotted posting URL from submitBegin) to probe before falling back. */
+  candidates?: Array<string | undefined>;
+}
+
 export interface BrokerDeps {
   /** One bounded native call; an unreachable host is a coded reply, never a throw. */
   native(msg: object, opts?: { fresh?: boolean }): Promise<unknown>;
+  /** Optional tab-aware job resolver. When provided, signal() delegates to it and updates offerStore once. */
+  resolveJob?(tabId: number, url: string, opts?: BrokerSignalOptions): Promise<unknown>;
   now?(): number;
   store?: OfferStore;
 }
@@ -316,7 +326,7 @@ export type MarkReply = { ok: true; offer: Offer } | { error: string; code: stri
 
 export interface Broker {
   /** A page pressed Submit (`fresh`, the default: a current answer) or the popup was opened on it (`fresh: false`: an answer kept a minute will do): find its job and keep the offer for this tab. */
-  signal(tabId: number | undefined, url: unknown, opts?: { fresh?: boolean }): Promise<SignalReply>;
+  signal(tabId: number | undefined, url: unknown, opts?: BrokerSignalOptions): Promise<SignalReply>;
   /** The offer waiting for this tab, if it has not expired. */
   pending(tabId: number | undefined): Promise<Offer | null>;
   /** The user said yes: mark the job this tab was offered, and no other. */
@@ -348,8 +358,18 @@ export function createBroker(d: BrokerDeps): Broker {
       if (k === null) return { error: "not from a tab", code: "bad_request" };
       const page = pageKey(url);
       if (page === null) return { offer: null };
+      const fresh = opts?.fresh !== false;
       let outcome: FindOutcome;
-      try { outcome = parseFind(await d.native({ op: "jobFind", url: page }, { fresh: opts?.fresh !== false })); } catch {
+      try {
+        const raw = d.resolveJob
+          ? await d.resolveJob(tabId!, page, {
+            fresh,
+            ...(opts?.tabURL !== undefined ? { tabURL: opts.tabURL } : {}),
+            ...(opts?.candidates !== undefined ? { candidates: opts.candidates } : {}),
+          })
+          : await d.native({ op: "jobFind", url: page }, { fresh });
+        outcome = parseFind(raw);
+      } catch {
         return { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" };
       }
       if (!outcome.ok) return { error: outcome.error, code: outcome.code };

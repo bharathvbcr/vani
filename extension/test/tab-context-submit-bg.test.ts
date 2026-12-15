@@ -928,4 +928,101 @@ describe("redirect-aware submit tracking", () => {
     expect(res.failed).toEqual([{ frameId: 4, error: ch102 }]);
     expect(injectCalls).toBe(0);
   });
+
+  test("submitBegin snapshots cached resolvedJobUrl without native lookups and survives cross-subdomain confirmation redirect", async () => {
+    const POSTING_URL = "https://careers.acme.com/jobs/42";
+    const REVIEW_URL = "https://careers.acme.com/apply/review";
+    const CONFIRM_SUBDOMAIN = "https://confirm.acme.com/thanks";
+    const POSTING_TRACKED = { ...TRACKED, url: POSTING_URL };
+
+    nativeReply = m => (m.op === "jobFind" && m.url === POSTING_URL ? POSTING_TRACKED : { found: false });
+
+    // 1. User visits tracked posting -> seeds tabJobStore.
+    const postingSender = { tab: { id: 7, url: POSTING_URL }, frameId: 0, url: POSTING_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "jobRow", url: POSTING_URL }, postingSender);
+    expect(jobFinds().length).toBe(1);
+
+    // 2. User advances to posting-ID-less /apply/review step and clicks Submit.
+    const reviewSender = { tab: { id: 7, url: REVIEW_URL }, frameId: 0, url: REVIEW_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "frameReady" }, reviewSender);
+    tabsById = [{ id: 7, url: CONFIRM_SUBDOMAIN }];
+
+    const findsBeforeBegin = jobFinds().length;
+    tabReply = (_tabId, msg) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        return ask({ type: "submitBegin", url: REVIEW_URL }, reviewSender).then(() => {
+          // submitBegin must NOT spawn any native jobFind lookups.
+          expect(jobFinds().length).toBe(findsBeforeBegin);
+          throw new Error("The message port closed before a response was received.");
+        });
+      }
+      if (m.type === "checkConfirm") return { confirmed: true };
+      if (m.type === "appliedShow") return { shown: true };
+      return undefined;
+    };
+
+    const submitPromise = ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    await new Promise(r => setTimeout(r, 20));
+
+    // Verify SubmitRecord snapshotted resolvedJobUrl before redirect.
+    const storedSubmit = (sessionData["vani.submitPending"] as Record<string, { resolvedJobUrl?: string }> | undefined)?.["7"];
+    expect(storedSubmit?.resolvedJobUrl).toBe(POSTING_URL);
+
+    // 3. Redirect to a separate confirmation subdomain invalidates tabJobStore.
+    for (const cb of updatedCbs) cb(7, { status: "loading", url: CONFIRM_SUBDOMAIN });
+    await new Promise(r => setTimeout(r, 10));
+    expect((sessionData["vani.tabJobContext"] as Record<string, unknown> | undefined)?.["7"]).toBeUndefined();
+
+    // 4. Confirmation page finishes loading -> runPostRedirectConfirm creates passive Mark Applied offer using done.resolvedJobUrl.
+    for (const cb of updatedCbs) cb(7, { status: "complete" });
+    expect(await submitPromise).toEqual({ sent: true });
+    expect(tabSent.some(s => (s.msg as { type?: string }).type === "appliedShow")).toBe(true);
+    expect(jobMarks().length).toBe(0);
+    const pending = await ask({ type: "appliedPending", tabId: 7 }, {}) as { offer?: { key: string } | null };
+    expect(pending.offer?.key).toBe("gh:acme:42");
+  });
+
+  test("submitConfirm on a posting-ID-less step creates passive Mark Applied offer via rec.resolvedJobUrl", async () => {
+    const POSTING_URL = "https://careers.acme.com/jobs/42";
+    const REVIEW_URL = "https://careers.acme.com/apply/review";
+    const POSTING_TRACKED = { ...TRACKED, url: POSTING_URL };
+
+    nativeReply = m => (m.op === "jobFind" && m.url === POSTING_URL ? POSTING_TRACKED : { found: false });
+    const postingSender = { tab: { id: 7, url: POSTING_URL }, frameId: 0, url: POSTING_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "jobRow", url: POSTING_URL }, postingSender);
+
+    const reviewSender = { tab: { id: 7, url: REVIEW_URL }, frameId: 0, url: REVIEW_URL, origin: "https://careers.acme.com" };
+    const begin = await ask({ type: "submitBegin", url: REVIEW_URL }, reviewSender) as { ok: boolean; attemptId?: string };
+    expect(begin.ok).toBe(true);
+    expect(jobFinds().length).toBe(1);
+
+    tabReply = (_tabId, msg) => ((msg as { type?: string }).type === "appliedShow" ? { shown: true } : undefined);
+    const confirm = await ask({ type: "submitConfirm", attemptId: begin.attemptId }, reviewSender);
+    expect(confirm).toEqual({ ok: true });
+    await new Promise(r => setTimeout(r, 20));
+
+    const pending = await ask({ type: "appliedPending", tabId: 7 }, {}) as { offer?: { key: string } | null };
+    expect(pending.offer?.key).toBe("gh:acme:42");
+    expect(jobMarks().length).toBe(0);
+  });
+
+  test("popup appliedSignal resolves Mark Applied offer for a page hosting a tracked cross-origin ATS iframe", async () => {
+    const CAREER_PAGE = "https://careers.company.example/open-roles/staff-eng";
+    const EMBED_ATS = "https://boards.greenhouse.io/company/jobs/12345";
+    const EMBED_TRACKED = {
+      found: true,
+      url: EMBED_ATS,
+      matches: 1,
+      job: { key: "gh:company:12345", company: "Company", title: "Staff Engineer", status: "digested", matchedOn: "url", row: null },
+    };
+
+    await ask({ type: "frameReady" }, { tab: { id: 8, url: CAREER_PAGE }, frameId: 3, url: EMBED_ATS, origin: "https://boards.greenhouse.io" });
+    nativeReply = m => (m.op === "jobFind" && m.url === EMBED_ATS ? EMBED_TRACKED : { found: false });
+
+    // Popup sends appliedSignal with only top tab URL and tabId (same as popup.ts appliedRow).
+    const reply = await ask({ type: "appliedSignal", url: CAREER_PAGE, tabId: 8 }, {}) as { offer?: { key: string; company: string; title: string } | null };
+    expect(reply.offer).toEqual({ key: "gh:company:12345", company: "Company", title: "Staff Engineer" });
+    expect((await ask({ type: "appliedPending", tabId: 8 }, {}) as { offer?: { key: string } | null }).offer?.key).toBe("gh:company:12345");
+  });
 });
