@@ -509,6 +509,12 @@ describe("focus restoration and PDF preview labels", () => {
     expect(between("const close = host.makeBtn", "card.append(", crawlerEntry)).toContain("host.restoreFocus()");
   });
 
+  test("a control the person left inside a same-origin frame is restorable: no realm-bound instanceof check", () => {
+    const valid = between("function isValidHostFocusTarget(", "\n}\n");
+    expect(valid).not.toContain("instanceof HTMLElement");
+    expect(valid).toContain("el.nodeType !== 1");
+  });
+
   test("showResumeOverlay sets descriptive title and aria-label with filename on embed.rv-pdf", () => {
     const overlay = between("function showResumeOverlay(", "/** A file input");
     expect(overlay).toContain("const pdfLabel = `Resume preview: ${name}`;");

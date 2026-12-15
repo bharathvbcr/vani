@@ -810,8 +810,10 @@ let portalBadge: { text: string; tone: BadgeTone } | null = null;
 /** Last focused host-page control before focus moved into Vani's shadow root, restored when dismissPanel() runs. */
 let lastHostFocus: HTMLElement | null = null;
 function isValidHostFocusTarget(el: Element | null | undefined): el is HTMLElement {
-  if (!el || !(el instanceof HTMLElement)) return false;
-  if (el === document.body || el === document.documentElement) return false;
+  // nodeType, not instanceof: a control in a same-origin frame is another realm's HTMLElement.
+  if (!el || el.nodeType !== 1 || typeof (el as HTMLElement).focus !== "function") return false;
+  const owner = el.ownerDocument;
+  if (el === owner?.body || el === owner?.documentElement) return false;
   if (ui?.host && (el === ui.host || ui.host.contains(el))) return false;
   return true;
 }
