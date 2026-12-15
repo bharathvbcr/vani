@@ -50,15 +50,26 @@ type PayloadIndexEntry struct {
 
 // PortalPayload is the per-portal JSON exported by extension/test/eval-runner.ts.
 type PortalPayload struct {
-	Version       int           `json:"version"`
-	Portal        string        `json:"portal"`
-	Fixture       string        `json:"fixture"`
-	Host          string        `json:"host"`
-	URL           string        `json:"url"`
-	Mode          string        `json:"mode"`
-	Steps         []StepSummary `json:"steps,omitempty"`
-	Deterministic StageOutput   `json:"deterministic"`
-	Embedding     StageOutput   `json:"embedding"`
+	Version           int           `json:"version"`
+	Portal            string        `json:"portal"`
+	Fixture           string        `json:"fixture"`
+	Host              string        `json:"host"`
+	URL               string        `json:"url"`
+	Mode              string        `json:"mode"`
+	CrossOriginIframe bool          `json:"cross_origin_iframe,omitempty"`
+	FrameCount        int           `json:"frame_count,omitempty"`
+	Steps             []StepSummary `json:"steps,omitempty"`
+	Deterministic     StageOutput   `json:"deterministic"`
+	Embedding         StageOutput   `json:"embedding"`
+	Rework            StageOutput   `json:"rework"`
+}
+
+// AuditSummary captures the production auditForm() summary across all frames for a stage.
+type AuditSummary struct {
+	TotalFields     int  `json:"total_fields"`
+	MissedCount     int  `json:"missed_count"`
+	FileMissing     bool `json:"file_missing"`
+	IsReadyToSubmit bool `json:"is_ready_to_submit"`
 }
 
 // StepSummary is the runner's per-step record for a multi-step portal. RequestError
@@ -71,13 +82,14 @@ type StepSummary struct {
 	RequestError string `json:"request_error,omitempty"`
 }
 
-// StageOutput captures one browser-side stage (deterministic or embedding).
+// StageOutput captures one browser-side stage (deterministic, embedding, or rework).
 type StageOutput struct {
 	Stage           string              `json:"stage"`
 	SubmitAttempted bool                `json:"submit_attempted"`
 	Observed        []ObservedField     `json:"observed"`
 	Request         *autofill.Request   `json:"request"`
 	RequestError    string              `json:"request_error,omitempty"`
+	Audit           *AuditSummary       `json:"audit,omitempty"`
 	LocalBank       map[string][]string `json:"local_bank"`
 }
 

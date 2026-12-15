@@ -34,6 +34,7 @@ func run(args []string) error {
 	outFile := fs.String("out", "", "optional path to write unified JSON scorecard")
 	summaryMD := fs.String("summary-md", "", "optional path to write Markdown stage-attribution summary")
 	runBrowser := fs.Bool("run-browser", false, "run extension/test/eval-runner.ts before Go scoring (live mode serves real local Tessl embeddings; rework stays on the recorded replay, no model is called)")
+	withLive := fs.Bool("with-live", false, "also run the extension functional live.ts browser suite in the same Chromium session (used with --run-browser)")
 	chromePath := fs.String("chrome", "", "path to Chromium/Chrome binary (used with --run-browser)")
 	minPrecision := fs.Float64("min-precision", 1.0, "minimum aggregate precision for the final stage")
 	minRecall := fs.Float64("min-recall", 0.85, "minimum aggregate recall for the final stage")
@@ -70,31 +71,48 @@ func run(args []string) error {
 	if *mode != eval.ModeReplay && *mode != eval.ModeLive {
 		return fmt.Errorf("unknown --mode %q (want %q or %q)", *mode, eval.ModeReplay, eval.ModeLive)
 	}
+	if err := refuseLiveInCI(*mode, os.Getenv); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 
-	var similarURL string
 	if *runBrowser {
+		var liveSimilarURL string
 		if *mode == eval.ModeLive {
 			srv, err := eval.StartLiveSimilarServer(ctx)
 			if err != nil {
 				return err
 			}
 			defer srv.Close()
-			similarURL = srv.URL
-			fmt.Fprintf(os.Stderr, "live Tessl similar bridge listening at %s\n", similarURL)
+			liveSimilarURL = srv.URL
+			fmt.Fprintf(os.Stderr, "live Tessl similar bridge listening at %s\n", liveSimilarURL)
 		}
+		bridge, err := eval.StartEvalBridgeServer(ctx, eval.BridgeOptions{
+			FixturesDir:    *fixturesDir,
+			Mode:           *mode,
+			ReplayFile:     *replayFile,
+			LiveSimilarURL: liveSimilarURL,
+		})
+		if err != nil {
+			return err
+		}
+		defer bridge.Close()
+		fmt.Fprintf(os.Stderr, "eval loopback bridge listening (similar=%s autofill=%s)\n", bridge.SimilarURL, bridge.AutofillURL)
+
 		bunArgs := []string{
 			"run", "extension/test/eval-runner.ts",
 			"--fixtures", *fixturesDir,
 			"--mode", *mode,
 			"--out", *payloadsDir,
+			"--similar-url", bridge.SimilarURL,
+			"--autofill-url", bridge.AutofillURL,
 		}
 		if *chromePath != "" {
 			bunArgs = append(bunArgs, "--chrome", *chromePath)
 		}
-		if similarURL != "" {
-			bunArgs = append(bunArgs, "--similar-url", similarURL)
+		if *withLive {
+			bunArgs = append(bunArgs, "--with-live", "true")
 		}
 		cmd := exec.CommandContext(ctx, "bun", bunArgs...)
 		cmd.Stdout = os.Stderr
@@ -194,4 +212,18 @@ func renderMarkdown(sc eval.Scorecard) string {
 		}
 	}
 	return b.String()
+}
+
+// refuseLiveInCI keeps CI on the recorded replay: live mode opens the local Tessl model and is an
+// owner's opt-in on a Mac, never something a CI run may reach, whatever the build tags.
+func refuseLiveInCI(mode string, getenv func(string) string) error {
+	if mode != eval.ModeLive {
+		return nil
+	}
+	for _, name := range []string{"CI", "GITHUB_ACTIONS"} {
+		if v := strings.TrimSpace(getenv(name)); v != "" && !strings.EqualFold(v, "false") && v != "0" {
+			return fmt.Errorf("--mode live is refused in CI (%s=%s): CI runs --mode replay only", name, v)
+		}
+	}
+	return nil
 }

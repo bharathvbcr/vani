@@ -2976,3 +2976,26 @@ Left open (last fix round):
 - `Dallas-Fort Worth, US-TX-Dallas-Fort Worth HQ`: the hyphenated-state match returns "dallas" before the note-aware longer name, so TX is not attached (`internal/location/options.go`).
 - Mixed app versions sharing one native store: a pre-fold client's newer LinkedIn selection can be erased by cleanup or shadowed by the canonical key, and an interrupted two-key Remove can let an older PDF resurface. Needs a version-checked native delete or a multi-key removal (native protocol change, TS and Swift).
 - Cover letters the old Mac app saved only under a shared LinkedIn search/collections key are no longer found (the shared fallback is refused on purpose).
+
+### PR #636 late review (via #637)
+
+CodeRabbit reviewed #637 against the pre-#636 base, so it re-read #636's code. Still valid on main c9c0c136, not fixed (bot-loop stop):
+- `resumeoffer.ts` `runAttach`: a frame timeout (`timedOut` from `background.ts` ~1823) is reported as "was not attached", though the frame may have attached it after the 20 s budget; say it could not be confirmed and ask the person to check the form.
+- `resumeoffer` Retry re-attaches with `overwrite: true` (`content.ts` ~3318), so a file the person picked after the first attempt is replaced; retry without overwrite or check the input still holds the first attempt's state.
+- `extract.readWidgetValue`: on a promoted wrapper combobox the input's typed search text is read before the wrapper's shown selection (`extract.ts` ~841-849).
+- `extract.scanForm` combo branch: `searchCombo(target)` on the promoted child drops a field such as Country whose only input is `<input type=search aria-label=Search>` (`extract.ts` ~1062); classify by the wrapper first.
+- `extract.scanForm`: `info.multi` checks only the promoted input (`isMultiWidget` walks 3 ancestors), so a wrapper's `aria-multiselectable` further up is lost (`extract.ts` ~1070); also test the wrapper.
+- `extract.scanForm`: a promoted combobox registers `els: [target]` only, so the tracker cannot map trusted events on wrapper chrome or its popup to the field and capture misses the change (`extract.ts` ~1072, `tracker.ts` ~254, ~307-341); keep the wrapper as a capture alias.
+- `fill.driveCombo` `giveUp`: restoring the earlier search text compares strings only, so a person's paste equal to Fill's query is undone (`fill.ts` ~621); check the person-edit sequence instead.
+- `fill.runMultiPart`: when a later split-date or split-phone part fails after a typed combobox part was selected, that part is not restored and the result carries no `mutated`/Undo record (`fill.ts` ~1584-1653).
+- `fill.fillSplitDate`/`fillSplitPhone`: `driveCombo` gets no `edited` guard, so a person's edit during the open wait can be typed over and reported `has_value` (`fill.ts` ~548-556, ~1734, ~1857).
+- `fill.driveCombo`: the retry-open reads the wrapper's `aria-expanded` but clicks only the promoted input (`fill.ts` ~637-641); add one bounded wrapper click.
+- `frames.ts` `fillProbe` (~545): a frame holding another fill's claim answers `active:false`, and the background settles it out of the lease; report a held claim separately from the fill-ID match.
+- `store.loadSessionVaultKey` rechecks only the generation (~335), not `keyRevoked`, so a key revoked while session removal fails can be cached again.
+- `store.clearLocal` removes `HOME_RESET_KEY` in the same loop as `MERGED_KEY`/`HOME_KEY` (~805-809); if the digest removal fails the Mac app becomes owner again. Remove the reset marker last, only after the link evidence is gone.
+- `discover.ExtractBoard`: `ExcludeATS` is checked only on the plain-URL path, not the source-spec/DiscoverFromURL/ExternalID paths (`internal/discover/extract.go` ~104-128). Latent: no caller sets both today.
+- `discover.SetBoardSearches` clears the URL-derived search (Amazon `base_query`) even when no or invalid terms are given, so the board fails `ValidBoard`; `merge.board`'s nil fallback then keeps a zero Board (`extract.go` ~145, `merge.go` ~327-329).
+- `himalayasCredentials`/`modelKey`: the Keychain read uses `context.Background()` with the 60 s cap, ignoring the discovery deadline, and caches a failure for the run (`cmd/vani/keychain.go` ~124-126).
+- `discover.Merge`: folding a mirror appends its providers after the keeper's, breaking the documented encounter order of `MergedBoard.Providers` (`internal/discover/merge.go` ~213-216).
+- `neardupworked.carryOver` copies the copy's reading from the run's snapshot through `SetIfNoCurrent` (destination check only); a newer reading the owner saves on the copy mid-run is not carried before the copy folds (`cmd/vani/neardupworked.go` ~495-540).
+- Tests: `himalayas/provider_test.go` (~173-206) checks error text only, not `errors.Is` for `ErrRateLimited`/`ErrAuth`/`ErrBadCredentials`; `fillreentry-deadframe.test.ts` (~713-716) sleeps 10 ms instead of awaiting `fillSettled` and asserting the lease is gone; `wrappercombo.test.ts` (~201) names disabled inputs but has no disabled fixture.

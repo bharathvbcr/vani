@@ -73,6 +73,15 @@ func samplePayloadAndTruth() (eval.PortalPayload, eval.GroundTruthFile) {
 	embObs[2].Filled = true
 	embObs[2].FillState = "review"
 
+	rewObs := make([]eval.ObservedField, len(embObs))
+	copy(rewObs, embObs)
+	rewObs[3].Value = []string{"Two weeks"}
+	rewObs[3].Filled = true
+	rewObs[3].FillState = "review"
+	rewObs[4].Value = []string{"Yes"}
+	rewObs[4].Filled = true
+	rewObs[4].FillState = "review"
+
 	payload := eval.PortalPayload{
 		Version: 1,
 		Portal:  "workday",
@@ -90,6 +99,11 @@ func samplePayloadAndTruth() (eval.PortalPayload, eval.GroundTruthFile) {
 			Stage:     eval.StageEmbedding,
 			Observed:  embObs,
 			Request:   req,
+			LocalBank: localBank,
+		},
+		Rework: eval.StageOutput{
+			Stage:     eval.StageRework,
+			Observed:  rewObs,
 			LocalBank: localBank,
 		},
 	}
@@ -264,6 +278,7 @@ func TestGateFailsOnMissingField(t *testing.T) {
 	// Drop a required ground-truth field from observed DOM scan to simulate a DOM scan regression.
 	payload.Deterministic.Observed = payload.Deterministic.Observed[1:]
 	payload.Embedding.Observed = payload.Embedding.Observed[1:]
+	payload.Rework.Observed = payload.Rework.Observed[1:]
 
 	ask := func(_ context.Context, _, _ string, _ json.RawMessage) (string, error) {
 		return `{"fields":[
@@ -410,7 +425,7 @@ func TestScoreStageStepAwareMatching(t *testing.T) {
 // entered any request (no observed field carries a wire id).
 func multiStepPayload(step2 []eval.ObservedField, step2Labels []eval.FieldLabel, step2Err string) (eval.PortalPayload, eval.GroundTruthFile) {
 	payload, truth := samplePayloadAndTruth()
-	for _, st := range []*eval.StageOutput{&payload.Deterministic, &payload.Embedding} {
+	for _, st := range []*eval.StageOutput{&payload.Deterministic, &payload.Embedding, &payload.Rework} {
 		obs := make([]eval.ObservedField, 0, len(st.Observed)+len(step2))
 		for _, o := range st.Observed {
 			o.Step = 1
@@ -503,5 +518,66 @@ func TestStepWithOnlyPersonalFieldsIsRecordedUnreviewedNotFailed(t *testing.T) {
 	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: []eval.PortalScorecard{ps}, Aggregate: eval.Aggregate([]eval.PortalScorecard{ps})}
 	if g := eval.EvaluateGate(sc, eval.DefaultGateConfig()); !g.Passed {
 		t.Fatalf("intentional exclusion failed the gate: %v", g.Failures)
+	}
+}
+
+// A valid Stage 3 proposal that failed to write to the DOM in applyProposal must NOT be
+// credited in memory: Stage 3 recall must drop to reflect the actual DOM read-back.
+func TestFailedApplyProposalDOMWriteReducesStage3Recall(t *testing.T) {
+	payload, truth := samplePayloadAndTruth()
+	// Simulate applyProposal failing on a3 ("How soon could you join our team?") and
+	// a4 ("Are you legally authorized to work in the United States?"): the DOM read-back
+	// after Stage 3 still has empty values for both fields even though autofill.Run
+	// returned valid action="set" proposals for them.
+	payload.Rework.Observed[3].Value = nil
+	payload.Rework.Observed[3].Filled = false
+	payload.Rework.Observed[3].FillState = "none"
+	payload.Rework.Observed[4].Value = nil
+	payload.Rework.Observed[4].Filled = false
+	payload.Rework.Observed[4].FillState = "none"
+
+	ps, err := eval.EvaluatePortal(context.Background(), payload, truth, samplePersona(), sampleReworkAsk)
+	if err != nil {
+		t.Fatalf("EvaluatePortal failed: %v", err)
+	}
+	// Only 3 of 5 fillable fields are actually filled in DOM (recall = 0.60, not 1.00).
+	if ps.Rework.Correct != 3 || ps.Rework.Recall != 0.6 {
+		t.Fatalf("expected Stage 3 recall to reflect failed DOM writes (correct=3, recall=0.60), got correct=%d recall=%.4f", ps.Rework.Correct, ps.Rework.Recall)
+	}
+	if ps.Rework.ProposalApplied != 0 {
+		t.Fatalf("expected ProposalApplied=0 when both set proposals failed DOM write, got %d", ps.Rework.ProposalApplied)
+	}
+	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: []eval.PortalScorecard{ps}, Aggregate: eval.Aggregate([]eval.PortalScorecard{ps})}
+	gate := eval.EvaluateGate(sc, eval.DefaultGateConfig())
+	if gate.Passed {
+		t.Fatalf("expected gate to fail when failed applyProposal DOM writes drop Stage 3 recall to 0.60")
+	}
+}
+
+// Apply can refuse a proposal (canApply keeps a value Fill did not write). The field then reads
+// back its old, non-empty value, which is not a write: ProposalApplied counts a set proposal only
+// when its field changed from the pre-Apply read-back (the embedding stage, same page) to a
+// non-empty value.
+func TestProposalAppliedIgnoresFieldApplyLeftUnchanged(t *testing.T) {
+	payload, truth := samplePayloadAndTruth()
+	ps, err := eval.EvaluatePortal(context.Background(), payload, truth, samplePersona(), sampleReworkAsk)
+	if err != nil {
+		t.Fatalf("EvaluatePortal: %v", err)
+	}
+	if ps.Rework.ProposalApplied != 2 {
+		t.Fatalf("baseline: ProposalApplied=%d, want 2 (a3 and a4 written)", ps.Rework.ProposalApplied)
+	}
+
+	payload, truth = samplePayloadAndTruth()
+	// a3 already held a value before Review; Apply refused the proposal and the old value stayed.
+	payload.Embedding.Observed[3].Value = []string{"Next month"}
+	payload.Embedding.Observed[3].Filled = true
+	payload.Rework.Observed[3].Value = []string{"Next month"}
+	ps, err = eval.EvaluatePortal(context.Background(), payload, truth, samplePersona(), sampleReworkAsk)
+	if err != nil {
+		t.Fatalf("EvaluatePortal: %v", err)
+	}
+	if ps.Rework.ProposalApplied != 1 {
+		t.Fatalf("ProposalApplied=%d, want 1: a3 kept its pre-Apply value and must not count as written", ps.Rework.ProposalApplied)
 	}
 }
