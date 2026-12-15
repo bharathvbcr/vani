@@ -36,7 +36,10 @@ describe("the draft panel stays in step with the page", () => {
     // The tailor button used to insert an invented biography. It now holds an
     // empty field, and inserts only a saved answer or a grounded draft.
     const tailorAt = content.indexOf("openAnswerFill(");
-    const tailor = content.slice(tailorAt, content.indexOf("row.append(tb)", tailorAt));
+    const tailorEnd = content.indexOf('if (classify(ref.info) !== "secret")', tailorAt);
+    expect(tailorAt).toBeGreaterThan(-1);
+    expect(tailorEnd).toBeGreaterThan(tailorAt);
+    const tailor = content.slice(tailorAt, tailorEnd);
     const held = tailor.indexOf("toast(");
     const inserted = tailor.indexOf("insertDraft");
     const rescanned = tailor.indexOf("void scheduleScan()");
@@ -64,16 +67,28 @@ describe("the draft panel stays in step with the page", () => {
     expect(popup).not.toContain('type: "insertTailored"');
   });
 
-  test("Insert draft hoists its replace confirmation flag outside the click listener", () => {
-    // Declared inside the listener, the flag reset on every click, so the confirming second click asked again and never replaced.
-    const block = between(content, 'const use = btn("f", "Insert draft");', "row.append(use);");
-    const listenerAt = block.indexOf('use.addEventListener("click"');
-    const declAt = block.indexOf("let replace = false;");
-    expect(declAt).toBeGreaterThan(0);
-    expect(listenerAt).toBeGreaterThan(declAt);
-    const inside = block.slice(listenerAt);
-    expect(inside).not.toContain("let replace");
-    expect(inside).toContain("insertDraft(ref, note.draft, { overwrite: replace })");
-    expect(inside).toContain("replace = true;");
+  test("Insert draft hoists its replace confirmation state outside the click listener", () => {
+    // Confirmation state must outlive a single click (and bind to field, live value, and replacement across rescans).
+    const block = between(content, 'key: "suggest-draft",', "if (lastBank && !ref.manual)");
+    expect(content.indexOf("const pendingReplace = new WeakMap")).toBeGreaterThan(-1);
+    expect(content.indexOf("const pendingReplace = new WeakMap")).toBeLessThan(content.indexOf('key: "suggest-draft",'));
+    expect(block).toContain("sameReplace(useBtn, el0, liveVal, note.draft)");
+    expect(block).toContain("insertDraft(ref, note.draft, { overwrite: replace })");
+    expect(block).toContain("pendingReplace.set(useBtn,");
+  });
+
+  // currentText folds whitespace, so an edit that only changed a line break to a space compared equal and the next
+  // click overwrote the edited text without asking again. The confirmation compares the field's raw text.
+  test("replace confirmation binds to the field's raw text, at render and at click, in both insert actions", () => {
+    const row = between(content, 'if (r.kind === "unknown") {', 'key: "suggest-draft",');
+    expect(row).toContain("const heldRaw = rawText(ref)");
+    const draft = between(content, 'key: "suggest-draft",', "if (lastBank && !ref.manual)");
+    expect(draft).toContain("fieldVal: heldRaw");
+    expect(draft).toContain("const liveVal = rawText(ref)");
+    expect(draft).not.toContain("currentText(");
+    const tailor = between(content, 'key: "tailor",', "patchText(tb, baseText)");
+    expect(tailor).toContain("fieldVal: heldRaw");
+    expect(tailor).toContain("const liveVal = rawText(ref)");
+    expect(tailor).not.toContain("currentText(");
   });
 });

@@ -15,7 +15,7 @@ func TestFillReportsPathsBesideAppSettings(t *testing.T) {
 	if got[0] != filepath.Join(dir, "fill-reports.jsonl") || got[1] != filepath.Join(dir, "fill-reports.1.jsonl") {
 		t.Errorf("paths = %v, want fill-reports.jsonl then fill-reports.1.jsonl in %s", got, dir)
 	}
-	if filepath.Base(dir) != "apply" || filepath.Base(filepath.Dir(dir)) != appGroup {
-		t.Errorf("dir %s is not <group container>/%s/apply", dir, appGroup)
+	if filepath.Base(dir) != "apply" || filepath.Base(filepath.Dir(dir)) != AppGroup() {
+		t.Errorf("dir %s is not <group container>/%s/apply", dir, AppGroup())
 	}
 }

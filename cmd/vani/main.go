@@ -17,6 +17,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/daemon"
+	"github.com/bharathvbcr/Vani/internal/datalife"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/sources"
 )
@@ -53,7 +54,11 @@ const usageTemplate = `usage: vani <command> [flags]
 commands:
   version [--json]           print the product version ("dev" unless built by scripts/release.sh)
   init [--json]              write a default config (refuses to overwrite)
-  config check [--json]      validate the config
+  onboard [--json] [--ats CODE --token T --company C | --skip-board] [--target-summary TEXT] [--skip-fetch]
+                             guided first-run setup: init, starter board, target_summary, identifying-words.txt (asked for on a terminal), config check, and --list-only verification
+  config check [--json]      validate the config (including target_summary and identifying-words.txt)
+  config target-summary [--set | --set-words [--replace]]
+                             print target_summary and identifying-words status as JSON; --set replaces target_summary with stdin; --set-words merges stdin terms into identifying-words.txt (0600), --replace overwrites it
   config motivation [--set]  print motivation_notes as JSON; --set replaces them with stdin
   config models [--set [--decision P] [--llm P --model M [--triage-model M]]]
                              print the decision model and llm choices as JSON; --set switches
@@ -444,6 +449,19 @@ commands:
   launchd plist [--binary P] [--label L]
                              print a launchd agent plist (never installs it); it pins the
                              config and state dir this command resolved
+  support bundle [--out PATH] [--json] [--runs N]
+                             write a free, local, redacted diagnostic bundle (CLI version, OS/arch,
+                             config validation status, recent runs, latest failure summary, and
+                             bounded fill-issue counts; zero network or model calls)
+  data export [--json] --out PATH [--include-secrets] [--extension-export PATH] [--rkb-root DIR]
+                             write a versioned .tar.gz archive (0600) with manifest.json covering
+                             the personal stores (rkb through rkb data export); API keys stay excluded
+                             unless --include-secrets; a file or archive over its size limit fails
+  data wipe [--json] --scope all|bank|activity|jobs|letters|resumes|keychain [--dry-run] [--yes]
+                             delete selected stores under their locks, only in directories that carry
+                             Vani's own files; the career repo (rkb) is wiped only by rkb data wipe;
+                             requires --dry-run to preview or --yes to confirm; exits non-zero when a
+                             Keychain item could not be removed
 
 environment: VANI_CONFIG, VANI_STATE_DIR
 `
@@ -489,6 +507,11 @@ type env struct {
 	// dispatchFn replaces dispatch when set. A test sets it to run a command
 	// that panics; nil is the real dispatch.
 	dispatchFn func(args []string) error
+
+	// dataEnv replaces the datalife environment of `vani data` when set. A test
+	// sets it to temp directories and a fake Keychain: no test may reach the
+	// real App Group, security(1) or rkb. Nil resolves the real one.
+	dataEnv func() (datalife.Env, error)
 
 	// lastFacts is the text facts of the last Jobs view read (jobsListRead),
 	// for what reports how a read found them; nil before one.
@@ -684,6 +707,8 @@ func (e *env) dispatch(args []string) error {
 		cmdErr = e.cmdVersion(args[1:])
 	case "init":
 		cmdErr = e.cmdInit(args[1:])
+	case "onboard":
+		cmdErr = e.cmdOnboard(args[1:])
 	case "config":
 		cmdErr = e.cmdConfig(args[1:])
 	case "watchlist":
@@ -772,6 +797,10 @@ func (e *env) dispatch(args []string) error {
 		cmdErr = e.cmdMCP(args[1:])
 	case "doctor":
 		cmdErr = e.cmdDoctor(args[1:])
+	case "support":
+		cmdErr = e.cmdSupport(args[1:])
+	case "data":
+		cmdErr = e.cmdData(args[1:])
 	default:
 		cmdErr = usagef("unknown command %q", args[0])
 	}
@@ -921,6 +950,9 @@ func (e *env) cmdInit(args []string) error {
 }
 
 func (e *env) cmdConfig(args []string) error {
+	if len(args) > 0 && args[0] == "target-summary" {
+		return e.cmdConfigTargetSummary(args[1:])
+	}
 	if len(args) > 0 && args[0] == "motivation" {
 		return e.cmdConfigMotivation(args[1:])
 	}
@@ -931,7 +963,7 @@ func (e *env) cmdConfig(args []string) error {
 		return e.cmdConfigModels(args[1:])
 	}
 	if len(args) == 0 || args[0] != "check" {
-		return usagef("config: expected subcommand \"check\", \"motivation\", \"exclude\" or \"models\"")
+		return usagef("config: expected subcommand \"check\", \"target-summary\", \"motivation\", \"exclude\" or \"models\"")
 	}
 	fs := e.newFlags("config check")
 	asJSON := e.jsonFlag(fs, `{"config","boards","allowed_hosts"} on stdout`)
@@ -939,6 +971,9 @@ func (e *env) cmdConfig(args []string) error {
 		return err
 	}
 	cfg, err := e.loadConfig()
+	if err == nil {
+		err = checkPromptSummary(cfg, e.stateDir, false)
+	}
 	var readiness []sources.BoardReadiness
 	if err == nil {
 		if note := adzunaKeyNote(cfg.Watchlist, os.Getenv); note != "" {
@@ -1234,7 +1269,15 @@ func (e *env) cmdRunOnce(args []string) error {
 	}
 	e.installRunTee()
 	e.useRunLog()
-	app, err := buildApp(cfg, e.stateDir, e.stderr)
+	// A --list-only run makes no model call (runoptions.go), so it does not need
+	// the identifying-words list that wireApp checks target_summary against: the
+	// app is built without the summary, and dailySteps reloads the config file
+	// (reloadConfigWith skips the summary check for a list-only run).
+	buildCfg := cfg
+	if opts.ListOnly {
+		buildCfg.TargetSummary = ""
+	}
+	app, err := buildApp(buildCfg, e.stateDir, e.stderr)
 	if errors.Is(err, ledger.ErrLocked) {
 		hint := "the daemon, or a run-once, rescore or retriage still going; try again when it is done"
 		if _, derr := liveDaemon(e.stateDir); derr == nil {

@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "note": "Recorded synthetic cosine pairs for deterministic replay of the embedding similarity stage (Stage 2) in Linux CI.",
+  "pairs": [
+    {
+      "a": "Which programming language do you primarily build systems in?",
+      "b": "Primary programming language",
+      "cos": 0.968,
+      "tier": "likely"
+    },
+    {
+      "a": "Academic credential",
+      "b": "Highest degree",
+      "cos": 0.961,
+      "tier": "likely"
+    },
+    {
+      "a": "Master's",
+      "b": "Master's Degree",
+      "cos": 0.9676,
+      "tier": "likely"
+    },
+    {
+      "a": "Master's",
+      "b": "Bachelor's Degree",
+      "cos": 0.8939,
+      "tier": "possible"
+    },
+    {
+      "a": "Master's",
+      "b": "Doctorate",
+      "cos": 0.8863,
+      "tier": "possible"
+    },
+    {
+      "a": "Master's",
+      "b": "High School",
+      "cos": 0.8558,
+      "tier": "possible"
+    }
+  ]
+}

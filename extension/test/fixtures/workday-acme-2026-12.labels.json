@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "portal": "workday",
+  "fixture": "workday-acme-2026-12.html",
+  "host": "wd5.myworkdayjobs.com",
+  "fields": [
+    { "match_name": "legalNameSection_firstName", "match_label": "First Name", "category": "personal", "expected": ["Alex"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "legalNameSection_lastName", "match_label": "Last Name", "category": "personal", "expected": ["Sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "email", "match_label": "Email Address", "category": "personal", "expected": ["alex.sample@example.invalid"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "phoneNumber", "match_label": "Phone Number", "category": "personal", "expected": ["+1 555-0199"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "addressSection_city", "match_label": "City", "category": "personal", "expected": ["Sampleville"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "country", "match_label": "Country", "category": "personal", "expected": ["United States"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "resume", "match_label": "Resume / CV", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "match_name": "linkedinQuestion", "match_label": "LinkedIn URL", "category": "personal", "expected": ["https://www.linkedin.com/in/alex-sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "primaryLanguage", "match_label": "Which programming language do you primarily build systems in?", "category": "standard", "expected": ["Go"], "abstain": false, "personal": false, "held_out": true, "expected_stage": "embedding" },
+    { "match_name": "educationLevel", "match_label": "Academic credential", "category": "standard", "expected": ["Master's Degree"], "abstain": false, "personal": false, "held_out": true, "expected_stage": "embedding" },
+    { "match_name": "startAvailability", "match_label": "How soon could you join our team?", "category": "standard", "expected": ["Two weeks"], "abstain": false, "personal": false, "held_out": true, "expected_stage": "rework" },
+    { "match_name": "workAuth", "match_label": "Are you legally authorized to work in the United States?", "category": "work_authorization", "expected": ["Yes"], "abstain": false, "personal": true, "held_out": true, "expected_stage": "rework" },
+    { "match_name": "sponsorship", "match_label": "Will you now or in the future require visa sponsorship?", "category": "work_authorization", "expected": ["No"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "relocation", "match_label": "Are you open to relocation?", "category": "standard", "expected": ["Yes"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "whyAcme", "match_label": "Why do you want to work at Acme?", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "match_name": "gender", "match_label": "Gender", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" }
+  ]
+}

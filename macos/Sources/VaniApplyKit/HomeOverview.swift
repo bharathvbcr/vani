@@ -262,6 +262,8 @@ public enum HomeOverview {
         case let .ready(s):
             if !s.config.ok {
                 add("config", "Vani config", "Could not be read" + (s.config.reason.map { ": " + PipelineStatus.bounded($0, max: 120) } ?? ""), .problem, .settings)
+            } else if (s.config.boards ?? 0) == 0 {
+                add("config", "Vani config", "No boards configured yet. Add at least one board to start fetching roles.", .todo, .settings)
             } else {
                 add("config", "Vani config", s.config.boards.map { "\(count($0)) \($0 == 1 ? "board" : "boards") configured" } ?? "Readable", .done, .settings)
             }

@@ -18,6 +18,8 @@ DerivedData/
 *.so
 *.dylib
 /extension/dist-chrome/
+/extension/dist-chrome-store/
+/extension/dist-chrome-store.zip
 /extension/dist-safari/
 /extension/dist-test/
 /extension/node_modules/

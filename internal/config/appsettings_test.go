@@ -40,6 +40,37 @@ func TestAppSettingsPath(t *testing.T) {
 	}
 }
 
+func TestAppGroupTeamIDIsBuildTimeOnly(t *testing.T) {
+	// An environment variable must not move vani to another App Group's settings.
+	t.Setenv("VANI_TEAM_ID", "ABCDE12345")
+	if got := AppGroup(); got != "HAUHVD8M37.dev.vbcr.vani" {
+		t.Fatalf("AppGroup() = %q, want the compiled HAUHVD8M37.dev.vbcr.vani", got)
+	}
+	// The -ldflags -X seam: another compiled team ID names its own group and settings path.
+	old := teamID
+	teamID = "CUSTOMTEAM"
+	t.Cleanup(func() { teamID = old })
+	home := t.TempDir()
+	customPath := AppSettingsPath(home)
+	if want := filepath.Join(home, "Library", "Group Containers", "CUSTOMTEAM.dev.vbcr.vani", "apply", "draft-settings.json"); customPath != want {
+		t.Fatalf("AppSettingsPath = %q, want %q", customPath, want)
+	}
+	if err := os.MkdirAll(filepath.Dir(customPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	live := fakepath.Abs("/custom/config.json")
+	if err := os.WriteFile(customPath, []byte(`{"vaniConfig":"`+jsonPath(live)+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Resolve(envOf(map[string]string{}), home, "darwin")
+	if !errors.Is(err, ErrAppPairMismatch) {
+		t.Fatalf("expected ErrAppPairMismatch from the compiled team's settings, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "CUSTOMTEAM.dev.vbcr.vani") {
+		t.Fatalf("error %q lacks the compiled team's App Group", err)
+	}
+}
+
 func TestResolveAgainstAppSettings(t *testing.T) {
 	live, liveState := fakepath.Abs("/repo/.state/config.json"), fakepath.Abs("/repo/.state/state")
 	jl, jls := jsonPath(live), jsonPath(liveState)
