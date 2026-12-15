@@ -69,10 +69,10 @@ import Foundation
 //
 // "jobFind" and "jobMark" (JobApplied.swift) connect the extension to the Jobs
 // tab: find reads which tracked posting a page is, mark records Applied after
-// the user's click. They run `vani jobs`: in the Chrome host through the JobsBackend
-// it passes, and for Safari (whose appex cannot start `vani`) through the agent's
-// XPC calls, since XPCAgentClient is a JobsBackend. With neither they answer code
-// "unsupported".
+// the user's click. They run `vani jobs` through the explicit JobsBackend
+// passed by the caller: the Chrome host passes its direct client, and Safari
+// (whose appex cannot start `vani`) passes XPCAgentClient explicitly. When
+// `jobs` is nil they answer code "unsupported".
 //
 // The resume ops (ResumeStore.swift) bind one PDF to a job page (its posting key,
 // the same reduced URL the extension stores under) and hand it to the tab being
@@ -279,7 +279,7 @@ public enum NativeProtocol {
             }
             return agent.result(job: job)
         case "jobFind":
-            guard let jobs = jobs ?? (agent as? JobsBackend) else { return ["error": "jobs are not available here", "code": "unsupported"] }
+            guard let jobs else { return ["error": "jobs are not available here", "code": "unsupported"] }
             guard let url = JobLinks.checkedURL(req["url"]) else {
                 return ["error": "jobFind needs an http(s) url of at most \(JobLinks.maxURLBytes) bytes", "code": "bad_request"]
             }
@@ -288,7 +288,7 @@ public enum NativeProtocol {
                 return ["error": String(describing: error), "code": "jobs"]
             }
         case "jobMark":
-            guard let jobs = jobs ?? (agent as? JobsBackend) else { return ["error": "jobs are not available here", "code": "unsupported"] }
+            guard let jobs else { return ["error": "jobs are not available here", "code": "unsupported"] }
             guard let key = JobLinks.checkedKey(req["key"]) else {
                 return ["error": "jobMark needs a posting key", "code": "bad_request"]
             }
@@ -298,7 +298,7 @@ public enum NativeProtocol {
             }
             return ["ok": true, "key": key, "mark": JobMark.applied.rawValue]
         case "jobsIngest":
-            guard let jobs = jobs ?? (agent as? JobsBackend) else { return ["error": "jobs are not available here", "code": "unsupported"] }
+            guard let jobs else { return ["error": "jobs are not available here", "code": "unsupported"] }
             let payload: Data
             do { payload = try JobIngest.payload(from: req) } catch {
                 return ["error": String(describing: error), "code": "bad_request"]
@@ -318,7 +318,7 @@ public enum NativeProtocol {
             }
             // No backend is a reading, not an error: the extension keeps its own matching. Nothing is logged: not the
             // texts, and not a count per request, which would churn the activity log on every Fill.
-            guard let backend = similar ?? (agent as? SimilarBackend) else { return SimilarOp.unavailable("unsupported") }
+            guard let backend = similar else { return SimilarOp.unavailable("unsupported") }
             return backend.similar(request)
         case "coverGet", "coverInfo":
             return coverOp(op, req, store: store)
@@ -329,14 +329,13 @@ public enum NativeProtocol {
                 return ["error": "contacts needs a request", "code": "E_BAD_REQUEST"]
             }
             var reply: [String: Any]
-            if let contacts = contacts ?? (agent as? ContactsRunning) {
+            if let contacts {
                 reply = contacts.run(body)
                 if op == "import", (reply["failed"] as? [Any])?.isEmpty != false, reply["error"] == nil, reply["stored"] is [Any] {
                     ContactsMarker.write(in: store.directory)
                 }
             } else {
-                reply = ["status": "not_run", "note": "the check did not run", "code": "unsupported",
-                         "error": "contacts are not available here"]
+                reply = ContactsOp.unsupportedReply
             }
             // When Jarvis could not be asked, say whether it holds the contacts (set up, or given them by an import):
             // only then may the answer bank's copy be older, and the extension fills it for a look.

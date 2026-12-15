@@ -96,7 +96,9 @@ private var contactsChoose: [String: Any] { ["op": "contacts", "request": ["op":
 final class NativeLanesTests: XCTestCase {
     private func lanes(_ store: BankStore, _ agent: GatedAgent, limits: [NativeLanes.Lane: Int] = [:],
                        maxWaits: [NativeLanes.Lane: TimeInterval] = [:]) -> NativeLanes {
-        NativeLanes(limits: limits, maxWaits: maxWaits) { NativeProtocol.handle($0, store: store, source: .safari, agent: agent) }
+        NativeLanes(limits: limits, maxWaits: maxWaits) {
+            NativeProtocol.handle($0, store: store, source: .safari, agent: agent, jobs: agent, similar: agent, contacts: agent)
+        }
     }
 
     /// The request as the extension's JSON decodes, the way Safari hands it over.
@@ -193,7 +195,7 @@ final class NativeLanesTests: XCTestCase {
         let main = DispatchQueue(label: "test.main")
         main.setSpecific(key: key, value: true)
         let l = NativeLanes(maxWaits: [.lookup: 0.2], replyQueue: main) {
-            NativeProtocol.handle($0, store: store, source: .safari, agent: agent)
+            NativeProtocol.handle($0, store: store, source: .safari, agent: agent, jobs: agent, similar: agent, contacts: agent)
         }
         let replies = Replies()
         let onMain = Overlap()
@@ -353,7 +355,7 @@ final class NativeLanesTests: XCTestCase {
         let dir = try tempDir(self)
         let agent = GatedAgent()
         let l = NativeLanes(limits: [.jobs: 1000, .lookup: 1000]) { request in
-            NativeProtocol.handle(request, store: BankStore(directory: dir), source: .safari, agent: agent)
+            NativeProtocol.handle(request, store: BankStore(directory: dir), source: .safari, agent: agent, jobs: agent, similar: agent, contacts: agent)
         }
         let n = 90
         let replies = Replies()
@@ -520,7 +522,9 @@ final class NativeLanesTests: XCTestCase {
     func testAnUnreachableAgentHoldsNoBankOp() throws {
         let store = BankStore(directory: try tempDir(self))
         let agent = XPCAgentClient(serviceName: "\(AppGroup.identifier).no-such-service-\(UUID().uuidString)")
-        let l = NativeLanes { NativeProtocol.handle($0, store: store, source: .safari, agent: agent) }
+        let l = NativeLanes {
+            NativeProtocol.handle($0, store: store, source: .safari, agent: agent, jobs: agent, similar: agent, contacts: agent)
+        }
         let replies = Replies()
         l.submit(find) { replies.add(0, $0) }
         l.submit(["op": "get"]) { replies.add(1, $0) }

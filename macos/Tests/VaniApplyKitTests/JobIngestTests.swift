@@ -284,10 +284,10 @@ final class JobIngestTests: XCTestCase {
     func testSafariReachesIngestThroughTheAgent() throws {
         let fake = try fakeVani(self, out: ingestReply)
         let agent = JobAppliedTests.AgentWithJobs(ops: AgentJobsOps(jobs: JobsClient(vaniBinary: fake.vani)))
-        let reply = try call(request(), jobs: nil, source: .safari, agent: agent)
+        let reply = try call(request(), jobs: agent, source: .safari, agent: agent)
         XCTAssertEqual(reply["queued"] as? Int, 2, "\(reply)")
         let failing = JobAppliedTests.AgentWithJobs(ops: AgentJobsOps(jobs: RecordingBackend { _ in throw BankError("jobs: boom") }))
-        XCTAssertEqual(try call(request(), jobs: nil, source: .safari, agent: failing)["code"] as? String, "jobs")
+        XCTAssertEqual(try call(request(), jobs: failing, source: .safari, agent: failing)["code"] as? String, "jobs")
     }
 
     func testIngestCrossesAnXPCConnection() throws {
