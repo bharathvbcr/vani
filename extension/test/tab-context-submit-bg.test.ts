@@ -62,6 +62,8 @@ beforeAll(async () => {
       },
       connectNative() { throw new Error("no host"); },
       getURL: (p: string) => EXT + p,
+      // Real chrome always has it; sendFillReport stamps the extension version on every report's meta.
+      getManifest: () => ({ version: "9.8.7" }),
       lastError: undefined,
     },
     storage: {
@@ -1034,9 +1036,10 @@ describe("submit telemetry in background", () => {
   let disabledHosts: string[] = [];
 
   const fillReports = () => nativeSent.filter(m => m.op === "fillReport");
+  // Date.now is pinned to `clock` in this file, so the deadline reads the real clock (saved.now).
   const until = async (cond: () => boolean, ms = 1000): Promise<void> => {
-    const end = Date.now() + ms;
-    while (!cond() && Date.now() < end) await new Promise(r => setTimeout(r, 5));
+    const end = saved.now() + ms;
+    while (!cond() && saved.now() < end) await new Promise(r => setTimeout(r, 5));
   };
 
   function enableMacHost(): void {
