@@ -192,23 +192,32 @@ describe("fillReport message", () => {
     expect(reports()[0]!.meta).toMatchObject({ dropped: 0 });
   });
 
-  test("sendFillReport persists the drop counter when an allowed report fails delivery and reports it once recovered", async () => {
+  test("sendFillReport counts an allowed report the Mac app refused and reports the count once recovered", async () => {
+    // The store module is one instance per test process (store.ts's module-level createStore), created by the first
+    // file that imports it, before this harness mocks chrome, so the background's store has no session area here.
+    // Keeping the count in chrome.storage.session across a worker restart is tested on createStore with an injected
+    // session in "fillReportsDropped survives a simulated MV3 service worker restart" below.
     await ask({ type: "getBank", fresh: true }, {});
     reportReply = () => ({ error: "disk full" });
     nativeSent = [];
 
     expect(await ask({ type: "fillReport", report }, top)).toEqual({ ok: true });
-    await until(() => session["vaniFillReportsDropped"] === 1);
-    expect(session["vaniFillReportsDropped"]).toBe(1);
+    await until(() => reports().length === 1);
+    await settle();
+    expect(reports()[0]!.meta).toMatchObject({ dropped: 0 });
 
-    // Once the Mac app accepts fillReport again, the next report carries dropped: 1 and resets it.
+    // Once the Mac app accepts fillReport again, the next report carries dropped: 1, and the one after it 0.
     reportReply = () => ({ ok: true });
     nativeSent = [];
     expect(await ask({ type: "fillReport", report }, top)).toEqual({ ok: true });
     await until(() => reports().length === 1);
     await settle();
     expect(reports()[0]!.meta).toMatchObject({ dropped: 1 });
-    expect(session["vaniFillReportsDropped"]).toBe(0);
+    nativeSent = [];
+    expect(await ask({ type: "fillReport", report }, top)).toEqual({ ok: true });
+    await until(() => reports().length === 1);
+    await settle();
+    expect(reports()[0]!.meta).toMatchObject({ dropped: 0 });
   });
 });
 
