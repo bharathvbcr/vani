@@ -294,9 +294,9 @@ func selectWith(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, 
 	return out
 }
 
-// topOpenTooOld reports whether r is older than maxAge at now (measured from
-// PostedAt when valid and not in the future, else FirstSeen). Zero or future
-// timestamps fail safe and return false.
+// topOpenTooOld reports whether r is older than maxAge at now, resolving the
+// reference date via jobinsight.Fresh and clamping PostedAt to FirstSeen. Zero
+// or future timestamps fail safe and return false.
 func topOpenTooOld(r ledger.Record, now time.Time, maxAge time.Duration) bool {
 	if maxAge < 0 || now.IsZero() {
 		return false
@@ -304,14 +304,11 @@ func topOpenTooOld(r ledger.Record, now time.Time, maxAge time.Duration) bool {
 	if maxAge == 0 {
 		maxAge = DefaultTopOpenMaxAge
 	}
-	var ref time.Time
-	if p := r.Posting.PostedAt; !p.IsZero() && !p.After(now) {
-		ref = p
-	}
-	if ref.IsZero() && !r.FirstSeen.IsZero() && !r.FirstSeen.After(now) {
+	ref, _ := jobinsight.Fresh(r.Posting.PostedAt, r.FirstSeen, now)
+	if !r.FirstSeen.IsZero() && ref.After(r.FirstSeen) {
 		ref = r.FirstSeen
 	}
-	if ref.IsZero() {
+	if ref.IsZero() || ref.After(now) {
 		return false
 	}
 	return now.Sub(ref) > maxAge
