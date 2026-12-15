@@ -247,6 +247,9 @@ type NearDupReport struct {
 	// ExcerptFolds is the part of Duplicates folded via the below-ratio
 	// non-opening board-excerpt containment rule.
 	ExcerptFolds int
+	// TwoSidedBodyFolds is the part of Duplicates folded via the exact-match
+	// two-sided non-opening body containment fallback.
+	TwoSidedBodyFolds int
 	// ExactRoleRescued is the part of Duplicates whose survivor was rescued by
 	// exact roleTitle lookup (below NearDupTitleMin) or exact-role / place
 	// prioritization ahead of the NearDupMaxCandidates cap.
@@ -323,6 +326,8 @@ var legalSuffixes = map[string]bool{
 	"corporation": true, "incorporated": true,
 }
 
+const reqIDToken = `(?:[a-z]{1,3}-?\d{4,}|\d{5,})`
+
 var (
 	bracketed   = regexp.MustCompile(`\([^)]*\)|\[[^\]]*\]|\{[^}]*\}`)
 	modeTail    = regexp.MustCompile(`\s[-–—|]\s*(remote|hybrid|on-?site)\s*$`)
@@ -333,8 +338,31 @@ var (
 	modeCommaTail = regexp.MustCompile(`,\s*(remote|hybrid|on-?site)\s*$`)
 	// A requisition id has a letter prefix ("R-20431") or five or more digits; a
 	// bare four-digit number is usually a year ("Intern (Summer 2027)") and stays.
-	reqID = regexp.MustCompile(`\b(?:[a-z]{1,3}-?\d{4,}|\d{5,})\b`)
+	reqID   = regexp.MustCompile(`\b` + reqIDToken + `\b`)
+	reqTail = regexp.MustCompile(`(?:(?:\s*[-–—|,]\s*|\s+)` + reqIDToken + `\b|\s*(?:[-–—|,]\s*)?(?:\(\s*` + reqIDToken + `\s*\)|\[\s*` + reqIDToken + `\s*\]|\{\s*` + reqIDToken + `\s*\}))\s*$`)
 )
+
+func hasDigit(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			return true
+		}
+	}
+	return false
+}
+
+// stripTrailingReqID removes trailing requisition ids along with their leading
+// separator or enclosing brackets so end-anchored work-mode regexes still match.
+func stripTrailingReqID(s string) string {
+	for hasDigit(s) {
+		next := reqTail.ReplaceAllString(s, "")
+		if next == s {
+			return s
+		}
+		s = next
+	}
+	return s
+}
 
 // looseCompany is a company name without punctuation and legal suffixes.
 func looseCompany(s string) string {
@@ -350,6 +378,7 @@ func looseCompany(s string) string {
 func looseTitleWords(s string) []string {
 	s = strings.ToLower(truncateBytes(s, maxLooseTitleBytes))
 	s = bracketed.ReplaceAllString(s, " ")
+	s = stripTrailingReqID(s)
 	s = modeTail.ReplaceAllString(s+" ", " ")
 	s = reqID.ReplaceAllString(s, " ")
 	return strings.Fields(posting.NormTitle(s))
@@ -365,6 +394,7 @@ func looseTitleWords(s string) []string {
 func roleTitle(s string) string {
 	s = strings.ToLower(truncateBytes(s, maxLooseTitleBytes))
 	s = modeBracket.ReplaceAllString(s, " ")
+	s = stripTrailingReqID(s)
 	s = modeTail.ReplaceAllString(s+" ", " ")
 	s = reqID.ReplaceAllString(s, " ")
 	ws := strings.Fields(posting.NormTitle(s))
@@ -388,11 +418,11 @@ func roleTitle(s string) string {
 	return strings.Join(out, " ")
 }
 
-// remoteScopeKey normalizes a Location.RemoteScope string into a canonical
-// comma-joined key so equivalent scopes in different orders compare equal.
-func remoteScopeKey(scope string) string {
+// remoteScopeTokens normalizes a Location.RemoteScope string into sorted,
+// distinct canonical tokens.
+func remoteScopeTokens(scope string) []string {
 	if scope == "" {
-		return ""
+		return nil
 	}
 	var parts []string
 	for _, s := range strings.Split(scope, ",") {
@@ -401,10 +431,16 @@ func remoteScopeKey(scope string) string {
 		}
 	}
 	if len(parts) == 0 {
-		return ""
+		return nil
 	}
 	slices.Sort(parts)
-	return strings.Join(slices.Compact(parts), ",")
+	return slices.Compact(parts)
+}
+
+// remoteScopeKey normalizes a Location.RemoteScope string into a canonical
+// comma-joined key so equivalent scopes in different orders compare equal.
+func remoteScopeKey(scope string) string {
+	return strings.Join(remoteScopeTokens(scope), ",")
 }
 
 // looseLocation is a posting's places folded the way internal/location
@@ -518,14 +554,14 @@ func conflictingModes(a, b *dupRec) bool {
 	return workModesConflict(a.workModes(), b.workModes())
 }
 
-// sourceDesc returns srcutil.SourceText(d.rec.Posting.Description) without
-// shingling or marking d.read. Only called from the decide phase.
+// sourceDesc returns srcutil.SourceTextFor(ats, d.rec.Posting.Description)
+// without shingling or marking d.read. Only called from the decide phase.
 func (d *dupRec) sourceDesc() string {
 	if d.read {
 		return d.desc
 	}
 	if !d.srcDescDone {
-		d.srcDesc = srcutil.SourceText(d.rec.Posting.Description)
+		d.srcDesc = srcutil.SourceTextFor(recordATS(d.rec), d.rec.Posting.Description)
 		d.srcDescDone = true
 	}
 	return d.srcDesc
@@ -544,7 +580,7 @@ func (d *dupRec) place() *placeParse {
 func (d *dupRec) text() {
 	d.once.Do(func() {
 		d.read = true
-		d.desc = srcutil.SourceText(d.rec.Posting.Description)
+		d.desc = srcutil.SourceTextFor(recordATS(d.rec), d.rec.Posting.Description)
 		ws := textsim.Words(d.desc, textsim.DefaultMaxBytes)
 		d.words = len(ws)
 		if d.words >= NearDupMinWords {
@@ -573,6 +609,7 @@ type dupMatch struct {
 	widen       uint8   // the gates a job-board fold widened (widenCompany, ...)
 	contain     float64 // the containment, when widen has widenText
 	excerpt     bool    // matched via below-ratio non-opening excerpt containment
+	twoSided    bool    // matched via exact-match two-sided non-opening body containment
 	exactRescue bool    // candidate rescued by exact roleTitle lookup or exact-role/place cap priority
 	ambiguous   bool    // agency candidate matched only cross-employer (ambiguous) shingles
 }
@@ -1418,6 +1455,14 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				}
 				m.widen |= widenCompany
 				markPlace(&m)
+				if m.score >= NearDupDuplicate {
+					score, ok := confirmFullText(a, b, m.score, NearDupDuplicate, stop)
+					if !ok {
+						d.cut = true
+						return false
+					}
+					m.score = score
+				}
 				if m.score < NearDupDuplicate {
 					if m.contain = containment(a, b); m.contain < NearDupDuplicate {
 						continue
@@ -1434,6 +1479,14 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					cutPass = append(cutPass, m)
 				}
 				continue
+			}
+			if m.score >= NearDupDuplicate {
+				score, ok := confirmFullText(a, b, m.score, NearDupDuplicate, stop)
+				if !ok {
+					d.cut = true
+					return false
+				}
+				m.score = score
 			}
 			switch {
 			case m.score >= NearDupDuplicate && sameRole && placeFits():
@@ -1470,6 +1523,10 @@ func (d *nearDup) decide(i int, newest bool) bool {
 								pass = true
 								w.widen |= widenText
 								w.excerpt = true
+							} else if w.contain = twoSidedExactBodyContainment(a, b); w.contain >= NearDupDuplicate {
+								pass = true
+								w.widen |= widenText
+								w.twoSided = true
 							}
 						}
 					}
@@ -1571,6 +1628,14 @@ func (d *nearDup) decide(i int, newest bool) bool {
 						if placeFitWidens(fit) {
 							m.widen |= widenPlace
 						}
+					}
+					if m.score >= NearDupDuplicate {
+						score, ok := confirmFullText(a, b, m.score, NearDupDuplicate, stop)
+						if !ok {
+							d.cut = true
+							return false
+						}
+						m.score = score
 					}
 					if m.score < NearDupDuplicate {
 						if m.contain = containment(a, b); m.contain < NearDupDuplicate {
@@ -1774,6 +1839,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		}
 		if dup.excerpt {
 			rep.ExcerptFolds++
+		}
+		if dup.twoSided {
+			rep.TwoSidedBodyFolds++
 		}
 		if dup.exactRescue {
 			rep.ExactRoleRescued++
@@ -2095,6 +2163,13 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]dupMatch, 
 					continue
 				}
 				score := textsim.Jaccard(a.shingle, b.shingle)
+				if score >= NearDupRelatedReqMinOverlap {
+					var ok bool
+					score, ok = confirmFullText(a, b, score, NearDupRelatedReqMinOverlap, stop)
+					if !ok {
+						return false
+					}
+				}
 				m := dupMatch{j: j, score: score, widen: widenCompany}
 				if a.loc != b.loc {
 					m.widened = true

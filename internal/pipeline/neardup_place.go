@@ -91,12 +91,13 @@ func boardPlaceFit(board, employer posting.Posting) placeFit {
 // placeParse is one posting's location as boardPlaceFit reads it, parsed once
 // (the stage keeps it per record: dupRec.place).
 type placeParse struct {
-	loose       string            // looseLocation
-	loc         location.Location // internal/location's parse
-	side        placeSide
-	keys        []string // placeKeys
-	remoteScope string   // canonical remoteScopeKey(loc.RemoteScope)
-	hay         string   // the location text folded for the area-text fit, padded with spaces
+	loose             string            // looseLocation
+	loc               location.Location // internal/location's parse
+	side              placeSide
+	keys              []string // placeKeys
+	remoteScope       string   // canonical remoteScopeKey(loc.RemoteScope)
+	remoteScopeTokens []string // sorted distinct canonical remoteScopeTokens(loc.RemoteScope)
+	hay               string   // the location text folded for the area-text fit, padded with spaces
 	// states is each of loc.Places' US state (placeStateOf), aligned with
 	// loc.Places: "" where it names none.
 	states []string
@@ -114,15 +115,17 @@ func parsePlace(p posting.Posting) *placeParse {
 		states[i] = placeStateOf(pl)
 		placeCountries[i] = placeCountriesOf(pl)
 	}
+	scopeTokens := remoteScopeTokens(l.RemoteScope)
 	return &placeParse{
-		loose:          looseLocationOf(l, keys, p.Location),
-		loc:            l,
-		side:           readPlaceSide(l),
-		keys:           keys,
-		remoteScope:    remoteScopeKey(l.RemoteScope),
-		hay:            " " + location.NormArea(truncateBytes(p.Location, maxPlaceTextBytes)) + " ",
-		states:         states,
-		placeCountries: placeCountries,
+		loose:             looseLocationOf(l, keys, p.Location),
+		loc:               l,
+		side:              readPlaceSide(l),
+		keys:              keys,
+		remoteScope:       strings.Join(scopeTokens, ","),
+		remoteScopeTokens: scopeTokens,
+		hay:               " " + location.NormArea(truncateBytes(p.Location, maxPlaceTextBytes)) + " ",
+		states:            states,
+		placeCountries:    placeCountries,
 	}
 }
 
@@ -177,24 +180,51 @@ func distinctStates(states []string) []string {
 	return out
 }
 
-// remoteScopesConflict reports whether both sides specify non-empty canonical
-// remote scopes that disagree.
+// remoteScopesConflict reports whether b's remote scope conflicts with e's
+// remote scope. Equal scopes and pairs where either side omits a remote scope
+// do not conflict. Unequal non-empty scopes do not conflict only when every
+// token on both sides resolves to a canonical country and every country in b's
+// remote scope is also in e's (directional country subset). Regional or
+// unknown-country scopes must match exactly.
 func remoteScopesConflict(b, e *placeParse) bool {
-	return b.remoteScope != "" && e.remoteScope != "" && b.remoteScope != e.remoteScope
+	if b.remoteScope == "" || e.remoteScope == "" || b.remoteScope == e.remoteScope {
+		return false
+	}
+	if len(b.remoteScopeTokens) == 0 || len(e.remoteScopeTokens) == 0 {
+		return true
+	}
+	eCountries := make([]string, 0, len(e.remoteScopeTokens))
+	for _, tok := range e.remoteScopeTokens {
+		c, ok := location.CanonicalCountry(tok)
+		if !ok {
+			return true
+		}
+		eCountries = append(eCountries, c)
+	}
+	for _, tok := range b.remoteScopeTokens {
+		c, ok := location.CanonicalCountry(tok)
+		if !ok || !slices.Contains(eCountries, c) {
+			return true
+		}
+	}
+	return false
 }
 
 // directionalPlaceFit evaluates whether subject's location fits onto survivor's
 // location for a job-board-to-employer pair (crossBoard == false) or a
 // cross-board pair (crossBoard == true).
 //
-// It enforces remoteScopeKey compatibility on every non-equal fit path (via
-// placeFitOf) and never folds a multi-city subject onto a survivor that drops
-// any of its cities (specifically never inverting placeSubset onto a
-// single-city survivor). On cross-board pairs, reverse fallback is restricted
-// to:
+// It enforces directional remote scope compatibility on every non-equal fit
+// path (via placeFitOf, placeFitsStateSurvivor, and the reverse fallback guard:
+// equal scopes, either side empty, or subject's canonical country remote scope
+// is a subset of survivor's canonical country remote scope) and never folds a
+// multi-city subject onto a survivor that drops any of its cities (specifically
+// never inverting placeSubset onto a single-city survivor). On cross-board
+// pairs, reverse fallback is restricted to:
 //   - placeState when survivor names only states (no finer city) and every
 //     parsed place in subject belongs to a state named by survivor;
-//   - placeArea when subject names a single place.
+//   - placeArea when subject names a single place and its remote scope does not
+//     conflict with survivor's.
 func directionalPlaceFit(subject, survivor *placeParse, crossBoard bool) placeFit {
 	fit := placeFitOf(subject, survivor)
 	if fit != placeConflict || !crossBoard {
@@ -206,7 +236,7 @@ func directionalPlaceFit(subject, survivor *placeParse, crossBoard bool) placeFi
 	if placeFitsStateSurvivor(subject, survivor) {
 		return placeState
 	}
-	if len(subject.keys) == 1 && len(subject.loc.Places) == 1 && addsNoCountry(subject, survivor) {
+	if len(subject.keys) == 1 && len(subject.loc.Places) == 1 && addsNoCountry(subject, survivor) && !remoteScopesConflict(subject, survivor) {
 		if rev := placeFitOf(survivor, subject); rev == placeState || rev == placeArea {
 			return rev
 		}
@@ -217,8 +247,10 @@ func directionalPlaceFit(subject, survivor *placeParse, crossBoard bool) placeFi
 // placeFitsStateSurvivor is the cross-board "state then city" fit: every
 // place subj names lies in a US state that surv names as a state-only place
 // (no area), and subj adds no country surv does not name, no unknown country
-// and no remote scope that conflicts with surv's. surv may name other places
-// too; each of subj's states must still be covered by a state-only place.
+// and no remote scope that conflicts with surv's (equal, either side empty, or
+// subj's canonical country remote scope is a subset of surv's). surv may name
+// other places too; each of subj's states must still be covered by a state-only
+// place.
 func placeFitsStateSurvivor(subj, surv *placeParse) bool {
 	if !addsNoCountry(subj, surv) || remoteScopesConflict(subj, surv) {
 		return false
@@ -284,7 +316,7 @@ func placeFitOf(b, e *placeParse) placeFit {
 		return placeConflict
 	}
 	if slices.Equal(kb, ke) {
-		// looseLocation differs only by its remote mark (or one side omits a remote scope).
+		// looseLocation differs only by its remote mark or compatible remote scope.
 		return placeRemoteFlag
 	}
 	for _, k := range kb {
@@ -381,20 +413,19 @@ func areaWrittenIn(from []location.Place, fromStates []string, fromCountries [][
 	var regionOf map[string][]int
 	for j, p := range y.loc.Places {
 		a := location.NormArea(p.Area)
-		if a != "" {
+		prefix := isPrefixArea(p)
+		if a != "" && !prefix {
 			areas = append(areas, a)
 		}
 		if r := location.NormArea(p.Region); r != "" {
 			names = append(names, r)
-			if p.Area != "" {
-				if _, ok := location.CanonicalCountry(p.Area); !ok {
-					for _, part := range strings.Split(p.Region, ",") {
-						if pr := location.NormArea(part); pr != "" && pr != a {
-							if regionOf == nil {
-								regionOf = map[string][]int{}
-							}
-							regionOf[pr] = append(regionOf[pr], j)
+			if p.Area != "" && !prefix {
+				for _, part := range strings.Split(p.Region, ",") {
+					if pr := location.NormArea(part); pr != "" && pr != a {
+						if regionOf == nil {
+							regionOf = map[string][]int{}
 						}
+						regionOf[pr] = append(regionOf[pr], j)
 					}
 				}
 			}
@@ -416,6 +447,9 @@ func areaWrittenIn(from []location.Place, fromStates []string, fromCountries [][
 		}
 	}
 	for i, p := range from {
+		if isPrefixArea(p) {
+			continue
+		}
 		ar := location.NormArea(p.Area)
 		if utf8.RuneCountInString(ar) < minAreaRunes || !strings.Contains(hay, " "+ar+" ") {
 			continue
@@ -451,6 +485,24 @@ func areaWrittenIn(from []location.Place, fromStates []string, fromCountries [][
 	return found, false
 }
 
+// isPrefixArea reports whether p.Area is a canonical country or a bare US state
+// prefix paired with a non-empty Region (e.g. an unparsed "Canada - Toronto
+// (HQ)" or "California - San Francisco (HQ)"), rather than a city name.
+func isPrefixArea(p location.Place) bool {
+	if p.Area == "" || p.State != "" {
+		return false
+	}
+	if _, ok := location.CanonicalCountry(p.Area); ok {
+		return true
+	}
+	if p.Region != "" {
+		if _, ok := location.StateCode(p.Area); ok {
+			return true
+		}
+	}
+	return false
+}
+
 // placeNamesDistinctCity reports whether p already names a city in p.Area
 // distinct from target (a normalized US state name or non-US region/city
 // name), rather than an empty area, a country name, an unparsed hyphenated
@@ -461,6 +513,11 @@ func placeNamesDistinctCity(p location.Place, pState, target string) bool {
 	}
 	if _, ok := location.CanonicalCountry(p.Area); ok {
 		return false
+	}
+	if p.State == "" && p.Region != "" && pState != "" {
+		if code, ok := location.StateCode(p.Area); ok && code == pState {
+			return false
+		}
 	}
 	if p.State == "" && isHyphenCodeArea(p.Area) {
 		// "US-NY-New York" names no city past its country, state code and
