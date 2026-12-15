@@ -161,7 +161,7 @@ export type ExtensionToBackground =
   | { type: "vaultLock" }
   | { type: "vaultDisable"; passphrase: string }
   | { type: "vaultKeepOsDisk" }
-  | { type: "vaultReset" };
+  | { type: "vaultReset"; orphanOnly?: boolean };
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
@@ -310,7 +310,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   vaultLock: () => true,
   vaultDisable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
   vaultKeepOsDisk: () => true,
-  vaultReset: () => true,
+  vaultReset: m => optBool(m.orphanOnly),
 };
 
 /**

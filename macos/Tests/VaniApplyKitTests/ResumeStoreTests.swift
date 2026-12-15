@@ -351,6 +351,30 @@ final class ResumeStoreTests: XCTestCase {
         XCTAssertEqual(ResumeStore.ambiguousLegacyMatches(urls: [req2URL], listed: afterDelete).map(\.name), ["Resume_Old.pdf"])
     }
 
+    /// #621 kept LinkedIn's currentJobId in page keys. A resume bound before then on a search page sits under the
+    /// bare search key, which every job on that page shared: it is never auto-matched, and is offered only as an
+    /// explicit reuse candidate. A resume bound under a view page's slug URL is that page's own route key (match).
+    func testLinkedInSearchKeyBeforeCurrentJobIdIsOfferedOnlyForReuse() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let li = "https://www.linkedin.com/jobs"
+        _ = try put("\(li)/search", pdf(), name: "Resume_Search.pdf", store)
+        _ = try put("\(li)/view/staff-engineer-4489148114", pdf(fill: 0x42), name: "Resume_View.pdf", store)
+        let resumes = ResumeStore(directory: store.directory.appendingPathComponent("resumes"))
+        let listed = try resumes.catalog()
+        let search = "\(li)/search/?currentJobId=5550001111&keywords=engineer"
+
+        XCTAssertEqual(ResumePageKey.legacyPostingKey(search), "\(li)/search")
+        XCTAssertEqual(ResumePageKey.oldSwiftPostingKey(search), "\(li)/search")
+        XCTAssertEqual(ResumePageKey.pageKey(search), "\(li)/search?currentJobId=5550001111")
+        XCTAssertNil(ResumeStore.match(urls: [search], listed: listed))
+        XCTAssertEqual(ResumeStore.ambiguousLegacyMatches(urls: [search], listed: listed).map(\.name), ["Resume_Search.pdf"])
+
+        // The slug route's own key still matches, and is no shared candidate.
+        let view = "\(li)/view/staff-engineer-4489148114/?refId=x"
+        XCTAssertEqual(ResumeStore.match(urls: [view], listed: listed)?.name, "Resume_View.pdf")
+        XCTAssertEqual(ResumeStore.ambiguousLegacyMatches(urls: [view], listed: listed), [])
+    }
+
     /// PR #383 review: percent-escape-only differences (where no Workday requisition ID segment or query
     /// parameter was stripped) are unambiguous and continue to match automatically, whereas stripped-ID
     /// `oldSwiftPostingKey` bindings are ambiguous and surfaced only via `ambiguousLegacyMatches`.

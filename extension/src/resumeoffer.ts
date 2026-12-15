@@ -318,8 +318,10 @@ export function createResumeOffer(d: OfferDeps) {
       d.ui.busy(`Opening ${file.name} in Preview…`);
       try {
         const o = await d.open(file);
-        if (o.error) ask(`Preview did not open ${file.name} (${o.error}). It is shown on this page instead. If the preview is blank, this page blocked it. Check it before you submit.`, ["view", "dismiss"]);
-        else ask(`Opened ${file.name} in Preview. Check it before you submit.`, ["view", "dismiss"]);
+        // An attach that is still retryable keeps its Retry: the bar View redraws must not drop it.
+        const actions: OfferAction[] = pendingRetry ? ["retry", "view", "choose", "dismiss"] : ["view", "dismiss"];
+        if (o.error) ask(`Preview did not open ${file.name} (${o.error}). It is shown on this page instead. If the preview is blank, this page blocked it. Check it before you submit.`, actions);
+        else ask(`Opened ${file.name} in Preview. Check it before you submit.`, actions);
       } finally {
         working = false;
       }

@@ -1549,7 +1549,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       await acknowledgeOsDiskProtection();
       return { ok: true, vault: await vaultStatus() };
     case "vaultReset":
-      await locked(() => resetEncryptedVault());
+      await locked(() => resetEncryptedVault({ orphanOnly: msg.orphanOnly === true }));
       return { ok: true, vault: await vaultStatus() };
     case "bootContent": {
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };

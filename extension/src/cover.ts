@@ -3,7 +3,7 @@
 // box, and a missing letter is not replaced with the resume.
 import { isRecord } from "./guards";
 import type { FieldInfo } from "./types";
-import { postingKey } from "./applied";
+import { linkedInLegacyKey, postingKey } from "./applied";
 import { checkResumeName, fromBase64, isPdf, MAX_RESUME_BYTES } from "./resume";
 
 const MAX_READ = 300;
@@ -82,8 +82,16 @@ export function coverOp(m: CoverMessage): Record<string, unknown> | { error: str
   return { op: m.type, key };
 }
 
+/**
+ * Ask the Mac app for this page's cover letter. A letter not found under the posting's key is looked for once more under the key a
+ * LinkedIn letter was bound under before its routes folded to one (linkedInLegacyKey), so a letter chosen before that change is still
+ * this page's. Only a clean "not found" falls back: an error or a malformed reply is returned as it came.
+ */
 export async function runCover(m: CoverMessage, native: (op: object) => Promise<unknown>): Promise<unknown> {
   const op = coverOp(m);
   if ("error" in op) return op;
-  return native(op);
+  const got = await native(op);
+  const legacy = linkedInLegacyKey(m.url);
+  if (legacy === null || !isRecord(got) || got.found !== false) return got;
+  return native({ ...op, key: legacy });
 }

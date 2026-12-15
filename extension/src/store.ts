@@ -938,13 +938,20 @@ export function createStore(opts: StoreOptions = {}) {
       await local.set({ [VAULT_PREF_KEY]: "os-disk" });
     },
 
-    /** Safe recovery path when a browser-only passphrase is forgotten: wipes the unreadable ciphertext so the user can start fresh or re-import JSON. */
-    async resetEncryptedVault(): Promise<void> {
+    /**
+     * Safe recovery path when a browser-only passphrase is forgotten: wipes the unreadable ciphertext so the user can start fresh or re-import JSON.
+     * `orphanOnly` is the popup's setting-only reset (it showed an orphaned preference and promised to delete no answers): it is checked
+     * again here, under the write lock, and an encrypted bank saved since then is refused, never deleted.
+     */
+    async resetEncryptedVault(opts: { orphanOnly?: boolean } = {}): Promise<void> {
       return serializeWrite(async () => {
         // Only an encrypted bank may be wiped here: a plaintext bank is readable and is never thrown away by "forgot passphrase".
         // A reset that removed the ciphertext but not the preference left no bank and "encrypted": a retry finishes that one.
         const existing = (await local.get(KEY))[KEY];
         const unfinished = existing === undefined && (await local.get(VAULT_PREF_KEY))[VAULT_PREF_KEY] === "encrypted";
+        if (opts.orphanOnly === true && !unfinished) {
+          throw new VaultDecryptionError("Encrypted answers were saved in this browser since this reset was offered, so nothing was deleted. Check the vault again; resetting it now deletes those answers.");
+        }
         if (!isEncryptedBankEnvelope(existing) && !unfinished) {
           throw new VaultDecryptionError("Browser vault is not encrypted; there is nothing to reset.");
         }

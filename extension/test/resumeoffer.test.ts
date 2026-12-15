@@ -729,3 +729,29 @@ describe("retryable cross-frame attach on transport failure", () => {
     }
   });
 });
+
+describe("Retry survives View", () => {
+  test("after a timed-out attach, View (opened or not) keeps Retry on the bar, and Retry still attaches", async () => {
+    for (const openReply of [{}, { error: "the Vani Apply Mac app isn't reachable" }]) {
+      let attempts = 0;
+      const h = harness({
+        attach: async () => {
+          attempts++;
+          if (attempts === 1) return { outcomes: [], timedOut: [4], failed: [{ frameId: 4, error: "frame 4: no answer in 20 s" }] };
+          return { outcomes: [{ label: "Resume/CV", filled: true, review: true }] };
+        },
+        open: async () => openReply,
+      });
+      await h.offer.build();
+      expect(h.asked.at(-1)).toEqual(["retry", "view", "choose", "dismiss"]);
+      await h.offer.view();
+      expect(h.asked.at(-1)).toContain("retry");
+      await h.offer.retry();
+      expect(attempts).toBe(2);
+      expect(h.asked.at(-1)).toEqual(["view", "dismiss"]);
+      // Once attached, View offers no Retry.
+      await h.offer.view();
+      expect(h.asked.at(-1)).toEqual(["view", "dismiss"]);
+    }
+  });
+});

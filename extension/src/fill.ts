@@ -567,7 +567,7 @@ interface DriveSeen { emptyList?: boolean; typed?: boolean; why?: Detail; option
  * an option that is the saved text is taken as soon as it shows, one that only resembles it once the list has
  * stood unchanged for TYPED_STABLE_MS, and the wait ends at TYPED_SETTLE_MS, the fill's budget or its deadline.
  * If the typed text found nothing, and the list it started from was complete, the text is cleared so the
- * meaning picker (`late`) sees the whole list. The field is cleared again if nothing helped. Returns false, leaving the field as it was, when any step does not
+ * meaning picker (`late`) sees the whole list. If nothing helped, the field gets back the text it held before the typing. Returns false, leaving the field as it was, when any step does not
  * happen (`seen.why` says which); "check" when the choice was made but the widget cannot show which
  * (fill it for review); "ok" when it shows the chosen option.
  */
@@ -604,9 +604,21 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
     return p === null ? null : opts[texts.indexOf(p)] ?? null;
   };
   let typedHere = false;
+  // The text the input held before this drive first typed into it, and the last text the drive wrote: a search that finds nothing
+  // puts the earlier text back (a calling code or date part already shown is never left blank), unless the input no longer holds
+  // what the drive wrote (the person typed meanwhile: theirs stays).
+  let before: string | null = null;
+  let wrote = "";
+  const typeText = (t: string): void => {
+    const input = trigger as HTMLInputElement;
+    if (before === null) before = input.value;
+    setText(input, t);
+    wrote = input.value;
+  };
   const giveUp = (why: Detail): false => {
     seen.why = why;
-    if (typedHere) setText(trigger as HTMLInputElement, "");
+    const input = trigger as HTMLInputElement;
+    if (before !== null && input.value === wrote && input.value !== before) setText(input, before);
     if (showing().length > 0) key(trigger, "Escape");
     return false;
   };
@@ -643,7 +655,7 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
     if (roomFor(TYPED_SETTLE_MS) <= 0) {
       stop();
     } else {
-      setText(trigger as HTMLInputElement, typed);
+      typeText(typed);
       typedHere = true;
       seen.typed = true;
       let stableKey = "";
@@ -668,11 +680,11 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
       else {
         // Cleared, then waited for (within the budget) until the option set is no longer the filtered one it was.
         const filtered = showing().map(txt).join("\u0001");
-        setText(trigger as HTMLInputElement, "");
+        typeText("");
         typedHere = false;
         await timed(600, () => showing().map(txt).join("\u0001") !== filtered);
         if (showing().length === 0 && roomFor(1) > 0) {
-          setText(trigger as HTMLInputElement, typed);
+          typeText(typed);
           typedHere = true;
           await timed(600, () => showing().length > 0);
         }

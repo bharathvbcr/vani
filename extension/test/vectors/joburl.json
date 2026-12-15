@@ -145,6 +145,25 @@
     { "in": "https://acme.wd5.myworkdayjobs.com:8443/careers/job/123456/Engineer", "out": "https://acme.wd5.myworkdayjobs.com:8443/careers/job/Engineer" },
     { "in": "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/JR%2D1001/Senior%2dSoftware%2DEngineer/apply", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/Senior%2dSoftware%2DEngineer" },
     { "in": "https://acme.wd5.myworkdayjobs.com/careers/job/AUSTIN%2c-TX/Role%2fA_JR123", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/Role%2fA_JR123" },
+    { "in": "chrome://extensions", "out": null },
+    { "in": "https://www.linkedin.com/jobs/search/?currentJobId=4489148114&keywords=software", "out": "https://www.linkedin.com/jobs/search" },
+    { "in": "https://www.linkedin.com/jobs/view/staff-engineer-4489148114/?currentJobId=9999999999", "out": "https://www.linkedin.com/jobs/view/staff-engineer-4489148114" }
+  ],
+  "_linkedin_legacy_comment": "linkedInLegacyKey (applied.ts; the extension is the only reader that has the page URL, the Mac app gets the key): the key a LinkedIn cover letter was bound under before routes folded to /jobs/view/<id> (#621), read as a fallback only when it names the same posting; null otherwise (a shared search page, an already-canonical view URL, any other site).",
+  "linkedin_legacy_cases": [
+    { "in": "https://www.linkedin.com/jobs/view/staff-engineer-4489148114", "out": "https://www.linkedin.com/jobs/view/staff-engineer-4489148114" },
+    { "in": "https://www.linkedin.com/jobs/view/senior-software-engineer-at-acme-4489148114/?refId=x&trk=y", "out": "https://www.linkedin.com/jobs/view/senior-software-engineer-at-acme-4489148114" },
+    { "in": "https://uk.linkedin.com/jobs/view/staff-engineer-4489148114", "out": "https://uk.linkedin.com/jobs/view/staff-engineer-4489148114" },
+    { "in": "https://www.linkedin.com/jobs/view/staff-engineer-4489148114/?currentJobId=9999999999", "out": "https://www.linkedin.com/jobs/view/staff-engineer-4489148114" },
+    { "in": "https://linkedin.com/jobs/view/4489148114", "out": "https://linkedin.com/jobs/view/4489148114" },
+    { "in": "https://www.linkedin.com/jobs/view/4489148114", "out": null },
+    { "in": "https://www.linkedin.com/jobs/view/4489148114/?trk=public_jobs", "out": null },
+    { "in": "https://www.linkedin.com/jobs/search/?currentJobId=4489148114&keywords=software", "out": null },
+    { "in": "https://www.linkedin.com/jobs/collections/recommended/?currentJobId=4489148114", "out": null },
+    { "in": "https://www.linkedin.com/jobs/search/?keywords=engineer", "out": null },
+    { "in": "https://www.linkedin.com/jobs/view/staff-engineer", "out": null },
+    { "in": "https://boards.greenhouse.io/acme/jobs/1", "out": null },
+    { "in": "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001/Engineer", "out": null },
     { "in": "chrome://extensions", "out": null }
   ]
 }

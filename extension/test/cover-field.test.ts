@@ -133,6 +133,40 @@ describe("cover letter fields", () => {
     ]);
   });
 
+  test("a LinkedIn letter bound under the pre-fold view URL is still found on that page; the canonical key is asked first", async () => {
+    const slug = "https://www.linkedin.com/jobs/view/staff-engineer-4489148114";
+    const canonical = "https://www.linkedin.com/jobs/view/4489148114";
+    for (const type of ["coverGet", "coverInfo", "coverOpen"] as const) {
+      const seen: Array<Record<string, unknown>> = [];
+      const native = async (op: object) => {
+        const o = op as Record<string, unknown>;
+        seen.push(o);
+        return o.key === slug ? { found: true, body: "Dear team," } : { found: false };
+      };
+      const got = await runCover({ type, url: `${slug}/?refId=x` }, native);
+      expect(seen).toEqual([{ op: type, key: canonical }, { op: type, key: slug }]);
+      expect(got).toEqual({ found: true, body: "Dear team," });
+    }
+  });
+
+  test("the fallback never runs for a found letter, an error, a canonical URL or a shared search page", async () => {
+    const slug = "https://www.linkedin.com/jobs/view/staff-engineer-4489148114";
+    const cases: Array<[string, unknown, number]> = [
+      [slug, { found: true, body: "x" }, 1], // found under the canonical key: one call
+      [slug, { error: "down", code: "unreachable" }, 1], // a lookup that could not run is not "not found"
+      [slug, null, 1], // nor is a malformed reply
+      ["https://www.linkedin.com/jobs/view/4489148114", { found: false }, 1], // already canonical: no older key
+      ["https://www.linkedin.com/jobs/search/?currentJobId=4489148114", { found: false }, 1], // the bare search key was shared by every job
+      ["https://boards.greenhouse.io/acme/jobs/1", { found: false }, 1],
+    ];
+    for (const [url, reply, calls] of cases) {
+      let n = 0;
+      const got = await runCover({ type: "coverGet", url }, async () => { n++; return reply; });
+      expect([url, n]).toEqual([url, calls]);
+      expect(got).toEqual(reply);
+    }
+  });
+
   test("parseCoverInfo and parseCoverOpen validate replies without leaking PDF bytes", () => {
     expect(parseCoverInfo({ found: false })).toEqual({ found: false });
     expect(parseCoverInfo({ error: "down", code: "unreachable" })).toEqual({ error: "the Vani Apply Mac app isn't reachable" });

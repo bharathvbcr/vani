@@ -10,6 +10,7 @@ import {
   isEncryptedBankEnvelope,
 } from "../src/vault";
 import { type LocalArea, type SessionArea, type Transport, createStore } from "../src/store";
+import { checkToBackground } from "../src/messages";
 
 function answer(key: string, value: string): Answer {
   return {
@@ -455,5 +456,54 @@ describe("store: forgot-passphrase reset that stopped halfway", () => {
     const empty = new MemoryLocal();
     const bare = createStore({ transport: downTransport, local: empty, session: new MemorySession(), vaultIterations: 2_000 });
     await expect(bare.resetEncryptedVault()).rejects.toBeInstanceOf(VaultDecryptionError);
+  });
+});
+
+describe("store: an orphan-only reset re-checks the orphan state when it commits", () => {
+  test("a bank saved after the orphan prompt opened is never deleted by the setting-only reset", async () => {
+    const local = new MemoryLocal();
+    const session = new MemorySession();
+    local.data.vaniBank = bankOf(answer("city", "Oslo"));
+    const store = createStore({ transport: downTransport, local, session, vaultIterations: 2_000 });
+    await store.enableVault("orphan-race-passphrase");
+    const envelope = structuredClone(local.data.vaniBank);
+    // An earlier reset that left the preference: the popup reads the orphan state and opens the setting-only prompt.
+    delete local.data.vaniBank;
+    expect((await store.vaultStatus()).orphanedPref).toBe(true);
+    // Another view saves encrypted answers while the prompt is open.
+    local.data.vaniBank = envelope;
+    await expect(store.resetEncryptedVault({ orphanOnly: true })).rejects.toBeInstanceOf(VaultDecryptionError);
+    expect(isEncryptedBankEnvelope(local.data.vaniBank)).toBe(true);
+    expect(local.data.vaniVaultPref).toBe("encrypted");
+    expect((await store.vaultStatus()).orphanedPref).toBe(false);
+    // The answers are still readable with the key that saved them.
+    expect((await store.loadBank()).answers.city?.value).toEqual(["Oslo"]);
+  });
+
+  test("a still-orphaned preference is cleared by the orphan-only reset; the full reset still deletes ciphertext", async () => {
+    const local = new MemoryLocal();
+    local.data.vaniVaultPref = "encrypted";
+    const store = createStore({ transport: downTransport, local, session: new MemorySession(), vaultIterations: 2_000 });
+    await store.resetEncryptedVault({ orphanOnly: true });
+    expect(local.data.vaniVaultPref).toBeUndefined();
+    expect((await store.vaultStatus()).orphanedPref).toBe(false);
+
+    const local2 = new MemoryLocal();
+    local2.data.vaniBank = bankOf(answer("city", "Lima"));
+    const store2 = createStore({ transport: downTransport, local: local2, session: new MemorySession(), vaultIterations: 2_000 });
+    await store2.enableVault("full-reset-passphrase");
+    await store2.resetEncryptedVault();
+    expect(local2.data.vaniBank).toBeUndefined();
+  });
+});
+
+describe("vaultReset message: orphanOnly is a boolean or absent", () => {
+  test("accepted with orphanOnly true, false or absent; refused with any other value", () => {
+    for (const ok of [{ type: "vaultReset" }, { type: "vaultReset", orphanOnly: true }, { type: "vaultReset", orphanOnly: false }]) {
+      expect("msg" in checkToBackground(ok)).toBe(true);
+    }
+    for (const bad of [{ type: "vaultReset", orphanOnly: "true" }, { type: "vaultReset", orphanOnly: 1 }, { type: "vaultReset", orphanOnly: null }]) {
+      expect("error" in checkToBackground(bad)).toBe(true);
+    }
   });
 });
