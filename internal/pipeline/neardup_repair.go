@@ -100,11 +100,11 @@ func wrongWayRepairEvent(rec ledger.Record, of posting.Key, now time.Time) ledge
 // in NearDupOptions so reopened postings are visible as open records.
 //
 // When no wrong-way fold exists, it allocates nothing and writes zero events.
-func RepairWrongWayFolds(ctx context.Context, led ledger.Ledger, now time.Time, protected func(posting.Key) bool, workedOn func(copy, survivor posting.Key) bool) (int, error) {
+func RepairWrongWayFolds(ctx context.Context, led ledger.Ledger, now time.Time, protected func(posting.Key) bool, workedOn, canCarryOver func(copy, survivor posting.Key) bool) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	_, n, err := repairWrongWayFolds(ctx, led, led.All(), now, survivorPolicy{Protected: protected, WorkedOn: workedOn})
+	_, n, err := repairWrongWayFolds(ctx, led, led.All(), now, survivorPolicy{Protected: protected, WorkedOn: workedOn, CanCarryOver: canCarryOver})
 	return n, err
 }
 

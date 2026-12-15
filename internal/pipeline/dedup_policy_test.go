@@ -228,6 +228,149 @@ func TestCrossStageProtectedAndWorkedOnJobBoardStayImmutable(t *testing.T) {
 	}
 }
 
+// Cross-stage carryover eligibility: a Digested job-board copy whose only
+// owner work is carryover-eligible (WorkedOn=true, CanCarryOver=true) lets an
+// arriving employer ATS posting (matched by URL or cross-ATS requisition ID)
+// stay Live in Reconcile, resolves shared-URL claims to the unique open
+// employer claimant, keeps the Digested job-board copy open until the employer
+// reaches Digested, and hands off via CarryOver in AnnotateNearDuplicates
+// (failing closed if CarryOver returns false).
+func TestCrossStageCarryOverEligibleDigestedHandoff(t *testing.T) {
+	dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+	jd := words("carryover", 100)
+	const sharedURL = "https://boards.greenhouse.io/acme/jobs/7012345"
+
+	for _, tc := range []struct {
+		name      string
+		url       string
+		carryOK   bool
+		protectJB bool
+	}{
+		{"shared_url_carryover_succeeds", sharedURL, true, false},
+		{"shared_requisition_carryover_succeeds", "", true, false},
+		{"shared_url_carryover_fails_closed", sharedURL, false, false},
+		{"protected_overrides_can_carry_over", sharedURL, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			jbKey, err := posting.DiceKey("dice", "d1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			empKey, err := posting.GreenhouseKey("acme", "7012345")
+			if err != nil {
+				t.Fatal(err)
+			}
+			jbURL := tc.url
+			empURL := tc.url
+			if jbURL == "" {
+				jbURL = roleLink("www.dice.com", "d1", "Staff Engineer", "Remote")
+				empURL = roleLink("boards.greenhouse.io", "7012345", "Staff Engineer", "Remote")
+			}
+			jbPost := posting.Posting{
+				Key: jbKey, ATS: posting.Dice, Company: "Acme",
+				Title: "Staff Engineer", Location: "Remote", URL: jbURL, Description: jd,
+			}
+			empPost := posting.Posting{
+				Key: empKey, ATS: posting.Greenhouse, Company: "Acme",
+				Title: "Staff Engineer", Location: "Remote", URL: empURL, Description: jd,
+			}
+
+			reconcileOne(t, l, dcBoard, t0, jbPost)
+			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: jbKey, Status: posting.Digested, Reason: "digested"}); err != nil {
+				t.Fatal(err)
+			}
+
+			var protectFn func(posting.Key) bool
+			if tc.protectJB {
+				protectFn = func(k posting.Key) bool { return k == jbKey }
+			}
+			workedFn := func(copyKey, _ posting.Key) bool { return copyKey == jbKey }
+			canCarryFn := func(copyKey, _ posting.Key) bool { return copyKey == jbKey }
+			carryCalls := 0
+			carryFn := func(copyKey, _ posting.Key) bool {
+				carryCalls++
+				return copyKey == jbKey && tc.carryOK
+			}
+
+			rc := NewReconciler(l)
+			rc.Protect(protectFn)
+			rc.WorkedOn(workedFn)
+			rc.CanCarryOver(canCarryFn)
+
+			t2 := t0.Add(time.Hour)
+			s2, err := rc.Reconcile(ctx, board, []posting.Posting{empPost}, t2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.protectJB {
+				if s2.New != 0 || s2.Duplicate != 1 {
+					t.Fatalf("protected reconcile = %+v, want New=0 Duplicate=1", s2)
+				}
+				wantDuplicate(t, l, empKey, jbKey)
+				wantStatus(t, l, jbKey, posting.Digested)
+				return
+			}
+			if s2.New != 1 || s2.Duplicate != 0 {
+				t.Fatalf("run 2 reconcile = %+v, want New=1 Duplicate=0", s2)
+			}
+			wantLive(t, l, empKey)
+			wantStatus(t, l, jbKey, posting.Digested)
+
+			// When both jbKey (carryover-only Digested) and empKey (Live) share
+			// the URL, urlClaim resolves to the unique open employer claimant.
+			if tc.url != "" {
+				idx := buildIndex(l)
+				third := posting.Posting{
+					Key: posting.Key("pg:www-indeed-com-scrape:99"), ATS: posting.Page,
+					Company: "Acme", Title: "Staff Engineer", Location: "Remote", URL: sharedURL,
+				}
+				policy := survivorPolicy{Protected: protectFn, WorkedOn: workedFn, CanCarryOver: canCarryFn}
+				claim, ok := urlClaim(third, idx, policy)
+				if !ok || claim != empKey {
+					t.Fatalf("urlClaim = (%q, %v), want (%q, true)", claim, ok, empKey)
+				}
+			}
+
+			// NearDup while empKey is still Live: jbKey waits, CarryOver not invoked yet.
+			ndOpt := NearDupOptions{
+				Protected:    protectFn,
+				WorkedOn:     workedFn,
+				CanCarryOver: canCarryFn,
+				CarryOver:    carryFn,
+			}
+			nd2 := annotate(t, l, t2.Add(time.Minute), ndOpt)
+			if nd2.DigestedBoardWaiting != 1 || nd2.Duplicates != 0 || carryCalls != 0 {
+				t.Fatalf("run 2 neardup = %+v carryCalls=%d, want Waiting=1 Duplicates=0 carryCalls=0", nd2, carryCalls)
+			}
+
+			// Employer reaches Digested.
+			t3 := t2.Add(time.Hour)
+			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t3, Key: empKey, Status: posting.Digested, Reason: "digested"}); err != nil {
+				t.Fatal(err)
+			}
+
+			nd3 := annotate(t, l, t3.Add(time.Minute), ndOpt)
+			if carryCalls != 1 {
+				t.Fatalf("carryCalls = %d, want 1", carryCalls)
+			}
+			if tc.carryOK {
+				if nd3.DigestedBoardCarriedOver != 1 || nd3.DigestedBoardDuplicates != 1 || nd3.DigestedBoardKept != 0 {
+					t.Fatalf("run 3 neardup = %+v, want CarriedOver=1 Duplicates=1 Kept=0", nd3)
+				}
+				wantStatus(t, l, empKey, posting.Digested)
+				wantDuplicate(t, l, jbKey, empKey)
+			} else {
+				if nd3.DigestedBoardCarriedOver != 0 || nd3.DigestedBoardDuplicates != 0 || nd3.DigestedBoardKept != 1 {
+					t.Fatalf("run 3 neardup = %+v, want CarriedOver=0 Duplicates=0 Kept=1", nd3)
+				}
+				wantStatus(t, l, empKey, posting.Digested)
+				wantStatus(t, l, jbKey, posting.Digested)
+			}
+		})
+	}
+}
+
 // Unified directional place matching:
 //   - Never folds a multi-city subject onto a single-city survivor on cross-board pairs.
 //   - Rejects conflicting remoteScopeKey values across every non-equal fit path.
