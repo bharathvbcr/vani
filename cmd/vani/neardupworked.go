@@ -62,6 +62,9 @@ import (
 type workedOn struct {
 	stateDir string
 	openRecs map[posting.Key]ledger.Record
+	// folded are the Duplicate records, so canCarryOver can check a survivor
+	// that wrong-way repair is about to reopen against the copy's text.
+	folded   map[posting.Key]ledger.Record
 	textMemo manualtriage.TextMemo
 
 	keys     map[posting.Key]bool                 // marks and labels: protect the copy whatever the survivor
@@ -120,7 +123,11 @@ var errOverBound = errors.New("over its bound")
 // <stateDir>/eval/labels as well as any extra labelDirs configured.
 func readWorkedOn(stateDir string, recs []ledger.Record, labelDirs []string) *workedOn {
 	openRecs := make(map[posting.Key]ledger.Record, len(recs))
+	folded := map[posting.Key]ledger.Record{}
 	for _, r := range recs {
+		if r.Status == posting.Duplicate {
+			folded[r.Key] = r
+		}
 		if r.Status == posting.Dead || r.Status == posting.Duplicate || r.Status == posting.Dropped {
 			continue
 		}
@@ -129,6 +136,7 @@ func readWorkedOn(stateDir string, recs []ledger.Record, labelDirs []string) *wo
 	w := &workedOn{
 		stateDir:   stateDir,
 		openRecs:   openRecs,
+		folded:     folded,
 		keys:       map[posting.Key]bool{},
 		triage:     map[posting.Key]bool{},
 		readings:   map[posting.Key]manualtriage.Reading{},
@@ -394,18 +402,42 @@ func (w *workedOn) protects(copy, survivor posting.Key) bool {
 // disk writes and is safe for concurrent use; any unreadable store, key-only
 // manual triage fallback, non-carryover owner work, evicted body, or
 // non-job-board classification returns false fail-closed.
-func (w *workedOn) canCarryOver(copy, _ posting.Key) bool {
+//
+// When survivor is already in the ledger (open, or folded as a Duplicate that
+// wrong-way repair would reopen), it must also pass carryOver's survivor-side
+// checks: no mark, no current reading of its own, a body, and the copy's text.
+// Otherwise the stages would disagree: repair would reopen the survivor that
+// carryOver then refuses, leaving both postings shown (or refolded every run).
+// A survivor not yet recorded (one Reconcile is admitting) is judged on the
+// copy alone; AnnotateNearDuplicates checks it once it is recorded.
+func (w *workedOn) canCarryOver(copy, survivor posting.Key) bool {
 	if len(w.unread) > 0 || w.keys[copy] || w.probedWork(copy) {
 		return false
 	}
-	if _, ok := w.readings[copy]; !ok {
+	if _, ok := w.readings[copy]; !ok || w.survMarks[survivor] {
+		return false
+	}
+	w.mu.Lock()
+	hasSurv := w.survTriage[survivor]
+	w.mu.Unlock()
+	if hasSurv {
 		return false
 	}
 	copyRec, ok := w.openRecs[copy]
 	if !ok || copyRec.BodyEvicted {
 		return false
 	}
-	return posting.SourceOfPosting(copy, copyRec.Posting.SourceHost).Name != ""
+	if posting.SourceOfPosting(copy, copyRec.Posting.SourceHost).Name == "" {
+		return false
+	}
+	survRec, known := w.openRecs[survivor]
+	if !known {
+		survRec, known = w.folded[survivor]
+	}
+	if !known {
+		return true
+	}
+	return !survRec.BodyEvicted && w.textMemo.TextSHA256(survRec.Posting) == w.textMemo.TextSHA256(copyRec.Posting)
 }
 
 // carryOver transfers a current re-triage reading from a digested job-board

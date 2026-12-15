@@ -1805,6 +1805,58 @@ func TestWorkedOnCanCarryOver(t *testing.T) {
 	})
 }
 
+// A survivor already in the ledger must pass carryOver's survivor-side checks
+// too: canCarryOver saying yes where carryOver will say no lets wrong-way
+// repair reopen an employer posting that annotation then cannot fold the copy
+// onto, so both stay shown.
+func TestWorkedOnCanCarryOverChecksRecordedSurvivor(t *testing.T) {
+	t1 := time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)
+	jd := neardupTestJD("canCarryOverSurvivor")
+	cp := posting.Posting{Key: "dc:dice:7", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+	seed := func(t *testing.T, state string) {
+		t.Helper()
+		rd := manualtriage.Reading{
+			Key: cp.Key, Model: rtSonnet, At: t1,
+			Slots:  map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+			Text:   manualtriage.TextSHA256(cp),
+			Prompt: manualtriage.PromptSHA256("p"),
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), rd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		status  posting.Status
+		desc    string
+		evicted bool
+		absent  bool
+		want    bool
+	}{
+		{name: "not yet recorded", absent: true, want: true},
+		{name: "open with the same text", status: posting.Digested, desc: jd, want: true},
+		{name: "folded with the same text", status: posting.Duplicate, desc: jd, want: true},
+		{name: "open with other text", status: posting.Digested, desc: jd + " Extra employer paragraph.", want: false},
+		{name: "folded with other text", status: posting.Duplicate, desc: jd + " Extra employer paragraph.", want: false},
+		{name: "folded with an evicted body", status: posting.Duplicate, desc: jd, evicted: true, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := t.TempDir()
+			seed(t, state)
+			const survKey posting.Key = "gh:acme:7"
+			recs := []ledger.Record{{Key: cp.Key, Status: posting.Digested, Posting: cp}}
+			if !tc.absent {
+				sp := posting.Posting{Key: survKey, ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: tc.desc}
+				recs = append(recs, ledger.Record{Key: survKey, Status: tc.status, Posting: sp, BodyEvicted: tc.evicted})
+			}
+			w := readWorkedOn(state, recs, nil)
+			if got := w.canCarryOver(cp.Key, survKey); got != tc.want {
+				t.Fatalf("canCarryOver = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // End-to-end production wiring: protectReconciler admits an arriving employer
 // posting as Live beside a carryover-only Digested job-board copy; once the
 // employer posting reaches Digested, annotateNearDups carries over an
