@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -294,6 +295,47 @@ func TestAdversarialPayloadsAndValidation(t *testing.T) {
 		})
 	}
 
+	// Detail redirects to another job, another host, http, non-default port,
+	// or non-job path fail with ErrShape.
+	for name, tc := range map[string]struct {
+		dest       string
+		badRowOnly bool
+	}{
+		"redirect another job":      {dest: "https://brightvisiontechnologies.applytojob.com/apply/other999/Other-Role", badRowOnly: true},
+		"redirect another host":     {dest: "https://other.applytojob.com/apply/id1111/Role-A"},
+		"redirect look-alike host":  {dest: "https://brightvisiontechnologies.applytojob.com.evil.test/apply/id1111/Role-A"},
+		"redirect http":             {dest: "http://brightvisiontechnologies.applytojob.com/apply/id1111/Role-A"},
+		"redirect non-default port": {dest: "https://brightvisiontechnologies.applytojob.com:8443/apply/id1111/Role-A"},
+		"redirect non-job path":     {dest: "https://brightvisiontechnologies.applytojob.com/login"},
+		"redirect dot slug":         {dest: "https://brightvisiontechnologies.applytojob.com/apply/id1111/.."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			jobURL := "https://brightvisiontechnologies.applytojob.com/apply/id1111/Role-A"
+			d := followed{
+				d: srctest.New(map[string]srctest.Reply{
+					"https://brightvisiontechnologies.applytojob.com/robots.txt": {Status: 404},
+					"https://brightvisiontechnologies.applytojob.com/apply":      okText(`<html class="job-board-list"><a href="/apply/id1111/Role-A">Role A</a></html>`),
+					jobURL: okText(detailHTML("Other Role", "<p>Desc</p>", "2026-12-01", "", "Austin", "TX")),
+				}),
+				to: map[string]string{jobURL: tc.dest},
+			}
+			s := &source{d: d, now: time.Now, wait: noWait}
+			if _, err := s.List(context.Background(), board); !errors.Is(err, ErrShape) {
+				t.Errorf("%s: err = %v, want ErrShape", name, err)
+			}
+			if !tc.badRowOnly {
+				var reported int
+				ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, count int, _ string) { reported += count })
+				if _, err := s.List(ctx, board); !errors.Is(err, ErrShape) {
+					t.Errorf("%s with sink: err = %v, want ErrShape", name, err)
+				}
+				if reported != 0 {
+					t.Errorf("%s with sink: reported %d bad rows, want 0", name, reported)
+				}
+			}
+		})
+	}
+
 	// Missing JobPosting JSON-LD fails with ErrShape.
 	d := srctest.New(map[string]srctest.Reply{
 		"https://brightvisiontechnologies.applytojob.com/robots.txt":          {Status: 404},
@@ -303,6 +345,118 @@ func TestAdversarialPayloadsAndValidation(t *testing.T) {
 	s := &source{d: d, now: time.Now, wait: noWait}
 	if _, err := s.List(context.Background(), board); !errors.Is(err, ErrShape) {
 		t.Errorf("missing jsonld: err = %v, want ErrShape", err)
+	}
+}
+
+type followed struct {
+	d  *srctest.Doer
+	to map[string]string
+}
+
+func (f followed) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	resp, err := f.d.Do(ctx, req)
+	if dest, hit := f.to[req.URL.String()]; hit && resp != nil {
+		u, perr := url.Parse(dest)
+		if perr != nil {
+			return nil, perr
+		}
+		resp.Request = &http.Request{Method: req.Method, URL: u}
+	}
+	return resp, err
+}
+
+func TestDetailRedirectSameJobAndGone(t *testing.T) {
+	for name, goneDest := range map[string]string{
+		"sent back to /apply": "https://brightvisiontechnologies.applytojob.com/apply",
+		"sent back to /":      "https://brightvisiontechnologies.applytojob.com/",
+	} {
+		t.Run(name, func(t *testing.T) {
+			html := `<html class="job-board-list">
+				<a href="/apply/id1111/Old-Slug">Renamed Role</a>
+				<a href="/apply/id2222/Closed-Role">Closed Role</a>
+			</html>`
+			job1URL := "https://brightvisiontechnologies.applytojob.com/apply/id1111/Old-Slug"
+			job2URL := "https://brightvisiontechnologies.applytojob.com/apply/id2222/Closed-Role"
+			d := followed{
+				d: srctest.New(map[string]srctest.Reply{
+					"https://brightvisiontechnologies.applytojob.com/robots.txt": okText(robotsOK),
+					"https://brightvisiontechnologies.applytojob.com/apply":      okText(html),
+					job1URL: okText(detailHTML("Renamed Role", "<p>Desc</p>", "2026-12-01", "", "Austin", "TX")),
+					job2URL: okText(html),
+				}),
+				to: map[string]string{
+					job1URL: "https://brightvisiontechnologies.applytojob.com/apply/id1111/New-Slug",
+					job2URL: goneDest,
+				},
+			}
+			var reported Stats
+			s, err := NewWith(d, Options{
+				Stored: func(sources.Board) []posting.Posting { return nil },
+				Report: func(_ sources.Board, st Stats) { reported = st },
+				Wait:   noWait,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.List(context.Background(), board)
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if len(got) != 1 || got[0].Title != "Renamed Role" {
+				t.Fatalf("got = %+v, want 1 posting (Renamed Role)", got)
+			}
+			if reported.Listed != 2 || reported.Fetched != 1 || reported.Gone != 1 || reported.Bad != 0 {
+				t.Errorf("stats = %+v, want Listed=2 Fetched=1 Gone=1 Bad=0", reported)
+			}
+		})
+	}
+}
+
+// A detail page redirected to another job on the same board is that one row's
+// fault: with a sink it is skipped within the bound, not the board's failure.
+func TestDetailRedirectToAnotherJobIsBadRow(t *testing.T) {
+	const n = 10
+	var list strings.Builder
+	list.WriteString(`<html class="job-board-list"><ul>`)
+	replies := map[string]srctest.Reply{
+		"https://brightvisiontechnologies.applytojob.com/robots.txt": okText(robotsOK),
+	}
+	for i := 0; i < n; i++ {
+		path := fmt.Sprintf("/apply/job%04d/Role-%d", i, i)
+		loc := "https://brightvisiontechnologies.applytojob.com" + path
+		fmt.Fprintf(&list, `<li><a href="%s">Role %d</a></li>`, path, i)
+		replies[loc] = okText(detailHTML(fmt.Sprintf("Role %d", i), "<p>Desc</p>", "2026-12-01", "", "Austin", "TX"))
+	}
+	list.WriteString(`</ul></html>`)
+	replies["https://brightvisiontechnologies.applytojob.com/apply"] = okText(list.String())
+	d := followed{
+		d: srctest.New(replies),
+		to: map[string]string{
+			"https://brightvisiontechnologies.applytojob.com/apply/job0000/Role-0": "https://brightvisiontechnologies.applytojob.com/apply/job9999/Merged-Role",
+		},
+	}
+	var reported Stats
+	s, err := NewWith(d, Options{
+		Stored: func(sources.Board) []posting.Posting { return nil },
+		Report: func(_ sources.Board, st Stats) { reported = st },
+		Wait:   noWait,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var skipped int
+	ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, c int, _ string) { skipped += c })
+	got, err := s.List(ctx, board)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != n-1 || skipped != 1 || reported.Bad != 1 {
+		t.Fatalf("got %d postings, sink %d, stats %+v; want %d, 1, Bad=1", len(got), skipped, reported, n-1)
+	}
+	// Without a sink the same redirect still fails the board.
+	s2 := &source{d: d, now: time.Now, wait: noWait}
+	if _, err := s2.List(context.Background(), board); !errors.Is(err, ErrShape) {
+		t.Fatalf("without sink: err = %v, want ErrShape", err)
 	}
 }
 
