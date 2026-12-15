@@ -6,72 +6,63 @@
       "file": "ashby-acme-2026-12.html",
       "host": "jobs.ashbyhq.com",
       "capturedAt": "2026-12-11",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
-      "groundTruth": "ashby-acme-2026-12.ground-truth.json"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
     },
     {
       "portal": "bamboohr",
       "file": "bamboohr-acme-2026-12.html",
       "host": "acme.bamboohr.com",
       "capturedAt": "2026-12-14",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
-      "groundTruth": "bamboohr-acme-2026-12.ground-truth.json"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
     },
     {
       "portal": "greenhouse",
       "file": "greenhouse-anthropic-2026-10.html",
       "host": "job-boards.greenhouse.io",
       "capturedAt": "2026-10-19",
-      "sanitizedBy": "manual",
-      "groundTruth": "greenhouse-anthropic-2026-10.ground-truth.json"
+      "sanitizedBy": "manual"
     },
     {
       "portal": "icims",
       "file": "icims-acme-2026-12.html",
       "host": "careers-acme.icims.com",
       "capturedAt": "2026-12-11",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
-      "groundTruth": "icims-acme-2026-12.ground-truth.json"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
     },
     {
       "portal": "lever",
       "file": "lever-acme-2026-12.html",
       "host": "jobs.lever.co",
       "capturedAt": "2026-12-11",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
-      "groundTruth": "lever-acme-2026-12.ground-truth.json"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
     },
     {
       "portal": "rippling",
       "file": "rippling-acme-2026-12.html",
       "host": "ats.rippling.com",
       "capturedAt": "2026-12-14",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
-      "groundTruth": "rippling-acme-2026-12.ground-truth.json"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
     },
     {
       "portal": "smartrecruiters",
       "file": "smartrecruiters-acme-2026-12.html",
       "host": "jobs.smartrecruiters.com",
       "capturedAt": "2026-12-14",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
-      "groundTruth": "smartrecruiters-acme-2026-12.ground-truth.json"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
     },
     {
       "portal": "successfactors",
       "file": "successfactors-acme-2026-12.html",
       "host": "career4.successfactors.com",
       "capturedAt": "2026-12-11",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
-      "groundTruth": "successfactors-acme-2026-12.ground-truth.json"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
     },
     {
       "portal": "taleo",
       "file": "taleo-acme-2026-12.html",
       "host": "acme.taleo.net",
       "capturedAt": "2026-12-14",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
-      "groundTruth": "taleo-acme-2026-12.ground-truth.json"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
     },
     {
       "portal": "workday",

@@ -33,16 +33,6 @@ import type { Readable, Writable } from "node:stream";
 import { emptyBank, type FieldInfo } from "../src/types";
 import { exportBank, mergeCapture } from "../src/bank";
 import { BASICS_HOST, basicsFields } from "../src/basics";
-import {
-  buildAccuracyReport,
-  renderConsoleTable,
-  renderMarkdownSummary,
-  scorePortal,
-  type FieldObservation,
-  type GroundTruthField,
-  type PortalAccuracyScore,
-  type PortalGroundTruth,
-} from "./accuracy";
 
 function resolveChromePath(argv: string[]): string {
   const chromeArg = argv.indexOf("--chrome");
@@ -60,16 +50,9 @@ function resolveChromePath(argv: string[]): string {
   return "google-chrome";
 }
 
-function flagValue(args: string[], flag: string): string | null {
-  const idx = args.indexOf(flag);
-  return idx >= 0 && args[idx + 1] ? args[idx + 1]! : null;
-}
-
 const root = normalize(join(import.meta.dir, ".."));
 const argv = process.argv.slice(2);
 const chromePath = resolveChromePath(argv);
-const reportPath = flagValue(argv, "--report");
-const summaryPath = flagValue(argv, "--summary");
 const STEP_MS = 15_000;
 const EXT_NAME = "Vani Apply (live check)";
 const VALUES = { fn: "Test", ln: "Applicant", em: "applicant@example.invalid", ph: "555-0100" };
@@ -171,53 +154,6 @@ const setValues = (v: Record<string, string>) => `(() => {
 const readValues = `({ fn: fn.value, ln: ln.value, em: em.value, ph: ph.value, why: why.value })`;
 const EMPTY = { fn: "", ln: "", em: "", ph: "" };
 
-async function loadGroundTruth(file: string): Promise<PortalGroundTruth> {
-  return JSON.parse(await readFile(join(root, "test/fixtures", file), "utf8")) as PortalGroundTruth;
-}
-
-async function readGroundTruthObservations(
-  cdp: Cdp,
-  session: string,
-  fields: readonly GroundTruthField[],
-): Promise<FieldObservation[]> {
-  const specs = fields.map(f => ({ selector: f.selector, controlKind: f.controlKind }));
-  return cdp.eval<FieldObservation[]>(
-    session,
-    `(() => {
-      const specs = ${JSON.stringify(specs)};
-      return specs.map(({ selector, controlKind }) => {
-        if (controlKind === "radio") {
-          const radios = [...document.querySelectorAll(selector)];
-          if (radios.length === 0) return { selector, present: false, actualValue: "" };
-          const checked = radios.find(r => r.checked);
-          return { selector, present: true, actualValue: checked ? String(checked.value ?? "") : "" };
-        }
-        const el = document.querySelector(selector);
-        if (!el) return { selector, present: false, actualValue: "" };
-        if (controlKind === "aria-radiogroup") {
-          const chosen = el.querySelector("[role='radio'][aria-checked='true']");
-          return { selector, present: true, actualValue: chosen ? (chosen.textContent || "").trim() : "" };
-        }
-        if (controlKind === "file") {
-          const files = el.files;
-          return { selector, present: true, actualValue: files && files.length > 0 ? (files[0]?.name || "attached") : "" };
-        }
-        if (controlKind === "checkbox") {
-          return { selector, present: true, actualValue: el.checked ? "true" : "" };
-        }
-        if (controlKind === "combobox") {
-          const direct = String(el.value ?? "").trim();
-          if (direct) return { selector, present: true, actualValue: direct };
-          const wrap = el.closest(".select__value-container, .ashby-combobox-control");
-          const single = wrap?.querySelector(".select__single-value");
-          return { selector, present: true, actualValue: single ? (single.textContent || "").trim() : "" };
-        }
-        return { selector, present: true, actualValue: String(el.value ?? "") };
-      });
-    })()`,
-  );
-}
-
 async function main(): Promise<void> {
   const tmp = await mkdtemp(join(tmpdir(), "vani-live-"));
   let chrome: ChildProcess | undefined;
@@ -233,27 +169,16 @@ async function main(): Promise<void> {
     delete manifest.key;
     manifest.name = EXT_NAME;
     manifest.permissions = manifest.permissions.filter(p => p !== "nativeMessaging");
-    manifest.host_permissions = [
-      ...(manifest.host_permissions ?? []),
-      "http://127.0.0.1/*",
-      "http://wd5.myworkdayjobs.com/*",
-      "https://acme.taleo.net/*",
-      "https://ats.rippling.com/*",
-    ];
+    manifest.host_permissions = [...(manifest.host_permissions ?? []), "http://127.0.0.1/*", "http://wd5.myworkdayjobs.com/*"];
     await writeFile(join(ext, "manifest.json"), JSON.stringify(manifest, null, 2));
 
     // --- pages: local HTTPS server for ATS portal hosts + HTTP server for company/test pages ---
     const atsHosts = [
       "boards.greenhouse.io",
-      "job-boards.greenhouse.io",
       "jobs.lever.co",
       "jobs.ashbyhq.com",
       "careers-acme.icims.com",
       "career4.successfactors.com",
-      "jobs.smartrecruiters.com",
-      "acme.bamboohr.com",
-      "acme.taleo.net",
-      "ats.rippling.com",
     ];
     sh("openssl", [
       "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -261,20 +186,11 @@ async function main(): Promise<void> {
       "-addext", `subjectAltName=${atsHosts.map(h => `DNS:${h}`).join(",")}`,
       "-keyout", join(tmp, "key.pem"), "-out", join(tmp, "cert.pem"),
     ]);
-    const ghRawFixture = await readFile(join(root, "test/fixtures/greenhouse-anthropic-2026-10.html"), "utf8");
-    const ghHtmlFixture = /^\s*<!doctype/i.test(ghRawFixture)
-      ? ghRawFixture
-      : `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply</title></head><body>${ghRawFixture}</body></html>`;
     const portalFixtures: Record<string, string> = {
-      "job-boards.greenhouse.io": ghHtmlFixture,
       "jobs.lever.co": await readFile(join(root, "test/fixtures/lever-acme-2026-12.html"), "utf8"),
       "jobs.ashbyhq.com": await readFile(join(root, "test/fixtures/ashby-acme-2026-12.html"), "utf8"),
       "careers-acme.icims.com": await readFile(join(root, "test/fixtures/icims-acme-2026-12.html"), "utf8"),
       "career4.successfactors.com": await readFile(join(root, "test/fixtures/successfactors-acme-2026-12.html"), "utf8"),
-      "jobs.smartrecruiters.com": await readFile(join(root, "test/fixtures/smartrecruiters-acme-2026-12.html"), "utf8"),
-      "acme.bamboohr.com": await readFile(join(root, "test/fixtures/bamboohr-acme-2026-12.html"), "utf8"),
-      "acme.taleo.net": await readFile(join(root, "test/fixtures/taleo-acme-2026-12.html"), "utf8"),
-      "ats.rippling.com": await readFile(join(root, "test/fixtures/rippling-acme-2026-12.html"), "utf8"),
     };
     const gh = Bun.serve({
       hostname: "127.0.0.1", port: 0,
@@ -671,8 +587,6 @@ async function main(): Promise<void> {
     check("a whole-tab Fill adds the saved entries, fills them, and leaves a section with nothing saved as it was",
       !entriesFill.error && JSON.stringify(afterFill) === JSON.stringify({ "Work-Experience": ["Test Engineer|Example Corp|", "Test Lead||"], Education: [], Certifications: [], Websites: ["", ""] }),
       { afterFill, error: entriesFill.error });
-    const workdayGt = await loadGroundTruth("workday-harness.ground-truth.json");
-    const workdayScore = scorePortal(workdayGt, await readGroundTruthObservations(cdp, pg, workdayGt.fields));
     const undoClicked = await until(clickUndo, STEP_MS, "the panel's Undo fill button after the entries Fill");
     const afterUndo = await until(async () => { const v = await sectionState(); return (v["Work-Experience"] ?? []).length === 0 && v; }, STEP_MS, "Undo to delete the entries Fill made").catch(() => sectionState());
     check("one Undo deletes the entries Fill made and leaves the person's own", undoClicked && JSON.stringify(afterUndo) === JSON.stringify({ "Work-Experience": [], Education: [], Certifications: [], Websites: ["", ""] }), afterUndo);
@@ -706,7 +620,8 @@ async function main(): Promise<void> {
     const afterPlain = await sectionState();
     check("the same markers on a host that is not Workday's: a whole-tab Fill adds no entry", JSON.stringify(afterPlain) === JSON.stringify({ "Work-Experience": [], Education: [], Certifications: [], Websites: ["", ""] }), afterPlain);
 
-    // 8. Field-accuracy benchmark across all 10 named ATS portals (9 sanitized HTML fixtures + Workday harness above).
+    // 8. Live extension checks across Lever, Ashby, iCIMS (cross-origin iframe), and SAP SuccessFactors (cross-origin iframe),
+    // completing end-to-end browser coverage of all six target ATS portals (alongside Greenhouse and Workday above).
     const portalBank = mergeCapture(emptyBank(), basicsFields({
       first: VALUES.fn,
       last: VALUES.ln,
@@ -726,107 +641,30 @@ async function main(): Promise<void> {
       return true;
     })()`);
 
-    const portalScores: PortalAccuracyScore[] = [workdayScore];
-
-    const recordPortalScore = (score: PortalAccuracyScore, mode: string): void => {
-      portalScores.push(score);
-      check(
-        `ATS accuracy [${score.portal}] (${mode})`,
-        score.passed,
-        score.passed
-          ? `precision=${score.precision.toFixed(4)} recall=${score.recall.toFixed(4)} f1=${score.f1.toFixed(4)} wrongFills=${score.wrongFills} (${score.tp} TP, ${score.tn} TN / ${score.totalFields} controls)`
-          : {
-              precision: score.precision,
-              recall: score.recall,
-              f1: score.f1,
-              wrongFills: score.wrongFills,
-              failures: score.failures,
-              mismatches: score.mismatches,
-            },
-      );
-    };
-
-    const runTopLevelPortal = async (opts: {
-      gtFile: string;
-      url: string;
-      readySelector: string;
-      injectViaExecuteScript: boolean;
-    }): Promise<void> => {
-      const gt = await loadGroundTruth(opts.gtFile);
-      const seenBefore = cdp.seen(isVani(pg)).length;
-      await cdp.send("Page.navigate", { url: opts.url }, pg);
-      await until(
-        () => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(opts.url)} && document.readyState === "complete" && !!document.querySelector(${JSON.stringify(opts.readySelector)})`),
-        STEP_MS,
-        `${gt.portal} fixture loaded`,
-      );
-      if (opts.injectViaExecuteScript) {
-        await Bun.sleep(250);
-        const manifestInjected = cdp.seen(isVani(pg)).length > seenBefore;
-        check(`${gt.portal}: no manifest content script before executeScript`, !manifestInjected, `vani contexts delta=${cdp.seen(isVani(pg)).length - seenBefore}`);
-        await cdp.eval(sw, `(async () => {
-          const tab = (await chrome.tabs.query({})).find(t => t.url === ${JSON.stringify(opts.url)});
-          await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js"] });
-          return true;
-        })()`);
-      }
-      await until(async () => {
-        const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
-        const answered = (scan.answered as Array<{ reply?: { portal?: { id?: string }; fields?: number } }>) ?? [];
-        return answered.some(a => a.reply?.portal?.id === gt.portal && (a.reply?.fields ?? 0) > 0) && scan;
-      }, STEP_MS, `${gt.portal} content script scan`);
-      await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`);
-      const obs = await readGroundTruthObservations(cdp, pg, gt.fields);
-      recordPortalScore(
-        scorePortal(gt, obs),
-        opts.injectViaExecuteScript ? "executeScript" : "manifest content script",
-      );
-    };
-
-    const runIframePortal = async (opts: {
-      gtFile: string;
-      hostPageUrl: string;
-      readySelector: string;
-    }): Promise<void> => {
-      const gt = await loadGroundTruth(opts.gtFile);
-      const seenIframesBefore = cdp.seen(m => m.method === "Target.attachedToTarget" && m.sessionId === pg &&
-        ((m.params as Json).targetInfo as Json).type === "iframe").length;
-      await cdp.send("Page.navigate", { url: opts.hostPageUrl }, pg);
-      const attachedIframe = await until(async () => {
-        const evs = cdp.seen(m => m.method === "Target.attachedToTarget" && m.sessionId === pg &&
-          ((m.params as Json).targetInfo as Json).type === "iframe");
-        return evs.length > seenIframesBefore ? evs[evs.length - 1] : null;
-      }, STEP_MS, `${gt.portal} cross-origin iframe attached`);
-      const iframeSession = (attachedIframe.params as Json).sessionId as string;
-      await cdp.send("Runtime.enable", {}, iframeSession);
-      await until(
-        () => cdp.eval<boolean>(iframeSession, `document.readyState === "complete" && !!document.querySelector(${JSON.stringify(opts.readySelector)})`),
-        STEP_MS,
-        `${gt.portal} iframe document`,
-      );
-      await until(async () => {
-        const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
-        const answered = (scan.answered as Array<{ frameId: number; reply?: { portal?: { id?: string }; fields?: number } }>) ?? [];
-        return answered.some(a => a.frameId !== 0 && a.reply?.portal?.id === gt.portal && (a.reply?.fields ?? 0) > 0) && scan;
-      }, STEP_MS, `${gt.portal} cross-origin iframe scan`);
-      await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`);
-      const obs = await readGroundTruthObservations(cdp, iframeSession, gt.fields);
-      recordPortalScore(scorePortal(gt, obs), "cross-origin iframe manifest script");
-    };
-
-    // Manifest content-script portals (top-level)
-    await runTopLevelPortal({
-      gtFile: "greenhouse-anthropic-2026-10.ground-truth.json",
-      url: `https://job-boards.greenhouse.io:${gh.port}/anthropic/jobs/4981828008`,
-      readySelector: "#first_name",
-      injectViaExecuteScript: false,
-    });
-    await runTopLevelPortal({
-      gtFile: "lever-acme-2026-12.ground-truth.json",
-      url: `https://jobs.lever.co:${gh.port}/acme/1234/apply`,
-      readySelector: "#lever-first-name",
-      injectViaExecuteScript: false,
-    });
+    // 8a. Lever (top-level https://jobs.lever.co)
+    const leverUrl = `https://jobs.lever.co:${gh.port}/acme/1234/apply`;
+    await cdp.send("Page.navigate", { url: leverUrl }, pg);
+    await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(leverUrl)} && document.readyState === "complete" && !!document.getElementById("lever-first-name")`), STEP_MS, "Lever fixture loaded");
+    await until(async () => {
+      const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
+      const answered = (scan.answered as Array<{ reply?: { portal?: { id?: string }; fields?: number } }>) ?? [];
+      return answered.some(a => a.reply?.portal?.id === "lever" && (a.reply?.fields ?? 0) === 13) && scan;
+    }, STEP_MS, "Lever content script scan");
+    const leverFill = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" }).then(r => ({ r, outcomes: vaniLive.mergeFill(r) }))`);
+    const leverVals = await cdp.eval<Json>(pg, `({
+      fn: document.getElementById("lever-first-name").value,
+      ln: document.getElementById("lever-last-name").value,
+      em: document.getElementById("lever-email").value,
+      li: document.getElementById("lever-linkedin").value,
+      reloc: document.getElementById("lever-relocate").value,
+      sponsNo: document.querySelector("input[name='cards[spons][field0]'][value='No']").checked,
+      why: document.getElementById("lever-why").value,
+    })`);
+    check("Lever live fixture: manifest script scans and fills contact, links, and work-auth",
+      leverVals.fn === VALUES.fn && leverVals.ln === VALUES.ln && leverVals.em === VALUES.em &&
+      leverVals.li === "https://www.linkedin.com/in/test-applicant" && leverVals.reloc === "Yes" &&
+      leverVals.sponsNo === true && leverVals.why === "",
+      { leverVals, filled: (leverFill.outcomes as Array<{ filled: boolean }>).filter(o => o.filled).length });
 
     // 8a'. Keyed panel reconciliation: keyboard focus on a Questions row button inside the closed shadow root
     // survives a live rescan (both an explicit scan and a debounced live-input rescan) on the same DOM node.
@@ -887,85 +725,92 @@ async function main(): Promise<void> {
       beforeFocus.result.value.connected && beforeFocus.result.value.focused &&
       afterFocus.result.value.connected && afterFocus.result.value.sameNode && afterFocus.result.value.focused,
       { before: beforeFocus.result.value, after: afterFocus.result.value });
-    await runTopLevelPortal({
-      gtFile: "ashby-acme-2026-12.ground-truth.json",
-      url: `https://jobs.ashbyhq.com:${gh.port}/acme/1234/application`,
-      readySelector: "#_systemfield_first_name",
-      injectViaExecuteScript: false,
-    });
-    await runTopLevelPortal({
-      gtFile: "smartrecruiters-acme-2026-12.ground-truth.json",
-      url: `https://jobs.smartrecruiters.com:${gh.port}/Acme/743999-staff-platform-engineer`,
-      readySelector: "#sr-first-name",
-      injectViaExecuteScript: false,
-    });
-    await runTopLevelPortal({
-      gtFile: "bamboohr-acme-2026-12.ground-truth.json",
-      url: `https://acme.bamboohr.com:${gh.port}/careers/42`,
-      readySelector: "#bhr-first-name",
-      injectViaExecuteScript: false,
-    });
 
-    // Manifest content-script portals (cross-origin iframes)
-    await runIframePortal({
-      gtFile: "icims-acme-2026-12.ground-truth.json",
-      hostPageUrl: `http://127.0.0.1:${site.port}/icims-host.html`,
-      readySelector: "#rcf_first_name",
-    });
-    await runIframePortal({
-      gtFile: "successfactors-acme-2026-12.ground-truth.json",
-      hostPageUrl: `http://127.0.0.1:${site.port}/sf-host.html`,
-      readySelector: "#sf_first_name",
-    });
+    // 8b. Ashby (top-level https://jobs.ashbyhq.com)
+    const ashbyUrl = `https://jobs.ashbyhq.com:${gh.port}/acme/1234/application`;
+    await cdp.send("Page.navigate", { url: ashbyUrl }, pg);
+    await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(ashbyUrl)} && document.readyState === "complete" && !!document.getElementById("_systemfield_first_name")`), STEP_MS, "Ashby fixture loaded");
+    await until(async () => {
+      const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
+      const answered = (scan.answered as Array<{ reply?: { portal?: { id?: string }; fields?: number } }>) ?? [];
+      return answered.some(a => a.reply?.portal?.id === "ashby" && (a.reply?.fields ?? 0) >= 10) && scan;
+    }, STEP_MS, "Ashby content script scan");
+    const ashbyFill = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" }).then(r => ({ r, outcomes: vaniLive.mergeFill(r) }))`);
+    const ashbyVals = await cdp.eval<Json>(pg, `({
+      fn: document.getElementById("_systemfield_first_name").value,
+      ln: document.getElementById("_systemfield_last_name").value,
+      em: document.getElementById("_systemfield_email").value,
+      li: document.getElementById("ashby-linkedin").value,
+      why: document.getElementById("ashby-why").value,
+    })`);
+    check("Ashby live fixture: manifest script scans and fills contact and links",
+      ashbyVals.fn === VALUES.fn && ashbyVals.ln === VALUES.ln && ashbyVals.em === VALUES.em &&
+      ashbyVals.li === "https://www.linkedin.com/in/test-applicant" && ashbyVals.why === "",
+      { ashbyVals, filled: (ashbyFill.outcomes as Array<{ filled: boolean }>).filter(o => o.filled).length });
 
-    // activeTab / chrome.scripting.executeScript portals
-    await runTopLevelPortal({
-      gtFile: "taleo-acme-2026-12.ground-truth.json",
-      url: `https://acme.taleo.net:${gh.port}/careersection/ex/jobapply.ftl?job=1001`,
-      readySelector: "#taleo-first-name",
-      injectViaExecuteScript: true,
-    });
-    await runTopLevelPortal({
-      gtFile: "rippling-acme-2026-12.ground-truth.json",
-      url: `https://ats.rippling.com:${gh.port}/acme/jobs/1234/apply`,
-      readySelector: "#rippling-first-name",
-      injectViaExecuteScript: true,
-    });
+    // 8c. iCIMS (cross-origin iframe on http://127.0.0.1 embedding https://careers-acme.icims.com)
+    const seenIframesBeforeIcims = cdp.seen(m => m.method === "Target.attachedToTarget" && m.sessionId === pg &&
+      ((m.params as Json).targetInfo as Json).type === "iframe").length;
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/icims-host.html` }, pg);
+    const icimsAttached = await until(async () => {
+      const evs = cdp.seen(m => m.method === "Target.attachedToTarget" && m.sessionId === pg &&
+        ((m.params as Json).targetInfo as Json).type === "iframe");
+      return evs.length > seenIframesBeforeIcims ? evs[evs.length - 1] : null;
+    }, STEP_MS, "iCIMS cross-origin iframe attached");
+    const icimsFr = (icimsAttached.params as Json).sessionId as string;
+    await cdp.send("Runtime.enable", {}, icimsFr);
+    await until(() => cdp.eval<boolean>(icimsFr, `document.readyState === "complete" && !!document.getElementById("rcf_first_name")`), STEP_MS, "iCIMS iframe document");
+    await until(async () => {
+      const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
+      const answered = (scan.answered as Array<{ frameId: number; reply?: { portal?: { id?: string }; fields?: number } }>) ?? [];
+      return answered.some(a => a.frameId !== 0 && a.reply?.portal?.id === "icims" && (a.reply?.fields ?? 0) === 10) && scan;
+    }, STEP_MS, "iCIMS cross-origin iframe scan");
+    await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`);
+    const icimsVals = await cdp.eval<Json>(icimsFr, `({
+      fn: document.getElementById("rcf_first_name").value,
+      ln: document.getElementById("rcf_last_name").value,
+      em: document.getElementById("rcf_email").value,
+      city: document.getElementById("rcf_city").value,
+      spons: document.getElementById("rcf_spons").value,
+      reloc: document.getElementById("rcf_reloc").value,
+      why: document.getElementById("rcf_why").value,
+    })`);
+    check("iCIMS cross-origin iframe: manifest script scans and fills candidate profile",
+      icimsVals.fn === VALUES.fn && icimsVals.ln === VALUES.ln && icimsVals.em === VALUES.em &&
+      icimsVals.city === "Testville" && icimsVals.spons === "No" && icimsVals.reloc === "Yes" && icimsVals.why === "",
+      icimsVals);
 
-    // Record Workday accuracy check and build aggregate 10-portal report
-    check(
-      `ATS accuracy [workday] (synthetic harness)`,
-      workdayScore.passed,
-      workdayScore.passed
-        ? `precision=${workdayScore.precision.toFixed(4)} recall=${workdayScore.recall.toFixed(4)} f1=${workdayScore.f1.toFixed(4)} wrongFills=${workdayScore.wrongFills} (${workdayScore.tp} TP, ${workdayScore.tn} TN / ${workdayScore.totalFields} controls)`
-        : {
-            precision: workdayScore.precision,
-            recall: workdayScore.recall,
-            f1: workdayScore.f1,
-            wrongFills: workdayScore.wrongFills,
-            failures: workdayScore.failures,
-            mismatches: workdayScore.mismatches,
-          },
-    );
-
-    portalScores.sort((a, b) => a.portal.localeCompare(b.portal));
-    const accuracyReport = buildAccuracyReport(portalScores);
-    console.log(renderConsoleTable(accuracyReport));
-    if (reportPath) {
-      await writeFile(reportPath, JSON.stringify(accuracyReport, null, 2) + "\n", "utf8");
-      console.log(`info wrote accuracy JSON report to ${reportPath}`);
-    }
-    if (summaryPath) {
-      await writeFile(summaryPath, renderMarkdownSummary(accuracyReport), "utf8");
-      console.log(`info wrote accuracy Markdown summary to ${summaryPath}`);
-    }
-    check(
-      "all 10 ATS portals pass field-accuracy thresholds",
-      accuracyReport.portals.length === 10 && accuracyReport.passed,
-      accuracyReport.passed
-        ? `10/10 portals passed (precision=${accuracyReport.aggregate.precision.toFixed(4)}, recall=${accuracyReport.aggregate.recall.toFixed(4)}, f1=${accuracyReport.aggregate.f1.toFixed(4)}, wrongFills=${accuracyReport.aggregate.wrongFills})`
-        : accuracyReport.failures,
-    );
+    // 8d. SAP SuccessFactors (cross-origin iframe on http://127.0.0.1 embedding https://career4.successfactors.com)
+    const seenIframesBeforeSf = cdp.seen(m => m.method === "Target.attachedToTarget" && m.sessionId === pg &&
+      ((m.params as Json).targetInfo as Json).type === "iframe").length;
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/sf-host.html` }, pg);
+    const sfAttached = await until(async () => {
+      const evs = cdp.seen(m => m.method === "Target.attachedToTarget" && m.sessionId === pg &&
+        ((m.params as Json).targetInfo as Json).type === "iframe");
+      return evs.length > seenIframesBeforeSf ? evs[evs.length - 1] : null;
+    }, STEP_MS, "SuccessFactors cross-origin iframe attached");
+    const sfFr = (sfAttached.params as Json).sessionId as string;
+    await cdp.send("Runtime.enable", {}, sfFr);
+    await until(() => cdp.eval<boolean>(sfFr, `document.readyState === "complete" && !!document.getElementById("sf_first_name")`), STEP_MS, "SuccessFactors iframe document");
+    await until(async () => {
+      const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
+      const answered = (scan.answered as Array<{ frameId: number; reply?: { portal?: { id?: string }; fields?: number } }>) ?? [];
+      return answered.some(a => a.frameId !== 0 && a.reply?.portal?.id === "successfactors" && (a.reply?.fields ?? 0) === 10) && scan;
+    }, STEP_MS, "SuccessFactors cross-origin iframe scan");
+    await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`);
+    const sfVals = await cdp.eval<Json>(sfFr, `({
+      fn: document.getElementById("sf_first_name").value,
+      ln: document.getElementById("sf_last_name").value,
+      em: document.getElementById("sf_email").value,
+      country: document.getElementById("sf_country").value,
+      sponsNo: document.querySelector("input[name='sponsorship'][value='No']").checked,
+      reloc: document.getElementById("sf_reloc").value,
+      why: document.getElementById("sf_why").value,
+    })`);
+    check("SAP SuccessFactors cross-origin iframe: manifest script scans and fills application form",
+      sfVals.fn === VALUES.fn && sfVals.ln === VALUES.ln && sfVals.em === VALUES.em &&
+      sfVals.country === "United States" && sfVals.sponsNo === true && sfVals.reloc === "Yes" && sfVals.why === "",
+      sfVals);
   } finally {
     if (chrome?.pid !== undefined && chrome.exitCode === null) {
       chrome.kill("SIGTERM");

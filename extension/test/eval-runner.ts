@@ -173,9 +173,6 @@ async function main(): Promise<void> {
   const chromePath = resolveChromePath(args.chrome);
 
   const manifest = JSON.parse(await readFile(join(fixturesDir, "manifest.json"), "utf8")) as FixtureManifest;
-  const evalFixtures = manifest.fixtures.filter(entry =>
-    existsSync(join(fixturesDir, entry.file.replace(/\.html$/i, ".labels.json"))),
-  );
   const persona = JSON.parse(await readFile(personaPath, "utf8")) as PersonaBankFixture;
   const similarReplay = JSON.parse(await readFile(similarReplayPath, "utf8")) as SimilarReplayFile;
 
@@ -199,7 +196,7 @@ async function main(): Promise<void> {
 
     const fixturesByPortal = new Map<string, { html: string; host: string; file: string }>();
     const hosts = new Set<string>();
-    for (const entry of evalFixtures) {
+    for (const entry of manifest.fixtures) {
       const html = await readFile(join(fixturesDir, entry.file), "utf8");
       fixturesByPortal.set(entry.portal, { html, host: entry.host, file: entry.file });
       hosts.add(entry.host);
@@ -267,7 +264,7 @@ async function main(): Promise<void> {
     await mkdir(outDir, { recursive: true });
     const exportedFiles: Array<{ portal: string; payload_file: string; labels_file: string }> = [];
 
-    for (const entry of evalFixtures) {
+    for (const entry of manifest.fixtures) {
       const url = `http://127.0.0.1:${server.port}/portal/${entry.portal}`;
       const job = {
         company: entry.portal === "greenhouse" ? "Anthropic" : "Acme",

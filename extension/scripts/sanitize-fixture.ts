@@ -37,18 +37,6 @@ export const ALL_ATS_PORTALS = [
 
 export type AtsPortal = (typeof ALL_ATS_PORTALS)[number];
 
-export const NON_WORKDAY_ATS_PORTALS = [
-  "ashby",
-  "bamboohr",
-  "greenhouse",
-  "icims",
-  "lever",
-  "rippling",
-  "smartrecruiters",
-  "successfactors",
-  "taleo",
-] as const satisfies readonly Exclude<AtsPortal, "workday">[];
-
 export type FixtureSourceKind = "real_capture" | "synthetic";
 
 export interface FixtureViolation {
@@ -90,7 +78,6 @@ export interface FixtureManifestEntry {
   host: string;
   capturedAt: string;
   sanitizedBy: string;
-  groundTruth?: string;
   sourceKind?: FixtureSourceKind;
   domFingerprint?: string;
   sourceUrl?: string;
@@ -745,7 +732,7 @@ export async function runCli(argv: string[]): Promise<number> {
 
   const portal = String(args.portal ?? "").trim().toLowerCase();
   if (!portal) {
-    throw new Error(`--portal is required (e.g. ${ALL_ATS_PORTALS.join(", ")})`);
+    throw new Error("--portal is required (e.g. greenhouse, lever, ashby, workday, icims, successfactors)");
   }
   const defaultFixturesDir = resolve(import.meta.dir, "../test/fixtures");
   const capturedAt = String(args["captured-at"] ?? new Date().toISOString().slice(0, 10));
