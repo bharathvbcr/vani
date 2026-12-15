@@ -1872,12 +1872,15 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]int, bool)
 			add(urlMatch)
 		}
 	}
-	// Shared-requisition lookup: cross-ATS employer postings sharing at least
+	// Shared-requisition lookup: employer postings sharing at least
 	// one requisition ID and matching by FallbackKey, or by the same company
 	// with non-conflicting directionalPlaceFit. A requisition id is issued per
 	// employer, so a company that is only related (relatedCompany, which can be
 	// a shared first word) is not identity: it folds here only when the titles
-	// also agree (reqTitleAgrees).
+	// also agree (reqTitleAgrees). a is a job board and b an employer record,
+	// so the two are never one source; their Key.ATS() can still agree, for a
+	// browser-scraped aggregator copy (pg:*-scrape:*) of an employer careers
+	// page (pg:<site>:*), so it is not compared.
 	if len(a.reqs) > 0 {
 		checkReqList := func(list []int) bool {
 			for idx, j := range list {
@@ -1891,7 +1894,7 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]int, bool)
 				if j >= i || b.rec.Key == a.rec.Key || seen[j] {
 					continue
 				}
-				if a.rec.Key.ATS() == b.rec.Key.ATS() || !sharesRequisition(a.reqs, b.reqs) {
+				if !sharesRequisition(a.reqs, b.reqs) {
 					continue
 				}
 				if a.fallback != "" && a.fallback == b.fallback {
