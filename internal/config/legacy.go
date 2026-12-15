@@ -119,15 +119,19 @@ func pick[T comparable](newKey, oldKey string, newV, oldV *T) (T, error) {
 	return zero, nil
 }
 
-// UnmarshalJSON reads Decide, accepting the old jev_* keys and shadow "jev".
+// UnmarshalJSON reads Decide, accepting the old jev_* keys, shadow "jev", and
+// the retired no-op boolean flags (field_decisions, skill_pick, embed_rerank).
 func (d *Decide) UnmarshalJSON(data []byte) error {
 	type plain Decide // no methods, so no recursion
 	var w struct {
 		plain
-		Model     *string `json:"openrouter_model"`
-		KeyEnv    *string `json:"openrouter_key_env"`
-		OldModel  *string `json:"jev_model"`
-		OldKeyEnv *string `json:"jev_key_env"`
+		Model          *string `json:"openrouter_model"`
+		KeyEnv         *string `json:"openrouter_key_env"`
+		OldModel       *string `json:"jev_model"`
+		OldKeyEnv      *string `json:"jev_key_env"`
+		FieldDecisions *bool   `json:"field_decisions"`
+		SkillPick      *bool   `json:"skill_pick"`
+		EmbedRerank    *bool   `json:"embed_rerank"`
 	}
 	if err := strictDecode(data, &w); err != nil {
 		return err
@@ -199,16 +203,20 @@ func (r *DropRule) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Deprecations lists, in file order of sections, the old key names a config
-// document uses, each with its replacement. It reads only those keys and
-// reports nothing for a document it cannot read (Parse reports that).
+// Deprecations lists, in file order of sections, the old or retired key names
+// a config document uses, each with its replacement or retirement note. It
+// reads only those keys and reports nothing for a document it cannot read
+// (Parse reports that).
 func Deprecations(data []byte) []string {
 	var p struct {
 		Decide *struct {
-			Model    json.RawMessage `json:"jev_model"`
-			KeyEnv   json.RawMessage `json:"jev_key_env"`
-			Shadow   *string         `json:"shadow"`
-			DailyUSD *struct {
+			Model          json.RawMessage `json:"jev_model"`
+			KeyEnv         json.RawMessage `json:"jev_key_env"`
+			Shadow         *string         `json:"shadow"`
+			FieldDecisions json.RawMessage `json:"field_decisions"`
+			SkillPick      json.RawMessage `json:"skill_pick"`
+			EmbedRerank    json.RawMessage `json:"embed_rerank"`
+			DailyUSD       *struct {
 				OpenRouter json.RawMessage `json:"jev"`
 			} `json:"daily_usd"`
 		} `json:"decide"`
@@ -235,6 +243,15 @@ func Deprecations(data []byte) []string {
 		}
 		if d.Shadow != nil && *d.Shadow == legacyShadowValue {
 			out = append(out, `decide.shadow "jev" is now "openrouter"`)
+		}
+		if d.FieldDecisions != nil {
+			out = append(out, "decide.field_decisions is retired and has no effect; saving the config drops it")
+		}
+		if d.SkillPick != nil {
+			out = append(out, "decide.skill_pick is retired and has no effect; saving the config drops it")
+		}
+		if d.EmbedRerank != nil {
+			out = append(out, "decide.embed_rerank is retired and has no effect; saving the config drops it")
 		}
 	}
 	n := 0

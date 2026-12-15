@@ -35,7 +35,7 @@ GOWORK=off go -C /Users/bharath/Code/apps/Vani/decide test ./...
 - Shared contracts live in `internal/{posting,egress,sources,resume,ledger}` type files and in the
   `decide` module (question, readings, router, the OpenRouter Decisions API client (package `jev`) and Lappi clients). Vani's own
   `internal/decide/` holds the task and backend packages built on it (`jdtriage`, `jdreasons`, `kbmatch`, `wouldapply`,
-  `wouldapplypair`, `fieldtriage`, `fielddecide`, `skillpick`, `llmbackend`, `fmbackend`). Change a contract only by asking;
+  `wouldapplypair`, `fieldtriage`, `llmbackend`, `fmbackend`). Change a contract only by asking;
   implement against it. A `decide` change is tested in its own module too
   (`GOWORK=off go -C /Users/bharath/Code/apps/Vani/decide test ./...`).
 - `internal/decide/jdtriage/fixture.json` is the career.jd_triage contract Lappi trains on. Its

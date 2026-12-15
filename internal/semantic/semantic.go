@@ -462,8 +462,7 @@ func (t *TrackedEmbedder) Wait(d time.Duration) bool {
 // pinned and in-flight Embed calls next reaches zero: at once if it is zero
 // now. Nothing waits meanwhile; f is kept in a list until that drain. It does
 // not seal: a call that starts after the drain is not waited for and may run
-// beside f (the Ranker lets its gate go this way, rank.go release). A closer
-// uses SealAtDrain instead.
+// beside f. A closer uses SealAtDrain instead.
 func (t *TrackedEmbedder) AfterDrain(f func()) {
 	t.mu.Lock()
 	if t.holds == 0 {

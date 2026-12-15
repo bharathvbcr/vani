@@ -405,26 +405,6 @@ type Decide struct {
 	// is exclusive with a sampled shadow; with shadow_mode drop_candidates the
 	// two read disjoint slots and coexist. Absent means off.
 	Escalate *Escalate `json:"escalate,omitempty"`
-	// FieldDecisions turns on the form-field questions asked of Lappi
-	// (internal/decide/fielddecide): which of a field's own options fits, and
-	// which saved answer fits a text field. Off (the default), every such
-	// question reads not_asked and nothing is retrieved, asked or recorded.
-	// It does not lift fieldtriage's rule that options never reach a triage
-	// model, nor the cap of decide.MaxOptions options per question.
-	FieldDecisions bool `json:"field_decisions,omitempty"`
-	// SkillPick turns on the skills-picker question asked of Lappi
-	// (internal/decide/skillpick): which of the owner's eligible skills meets one
-	// job requirement. Off (the default), the question reads not_asked and nothing
-	// is asked or retrieved.
-	SkillPick bool `json:"skill_pick,omitempty"`
-	// EmbedRerank orders the candidates of the field-input question and the skills
-	// shortlist by EmbeddingGemma similarity of wordings (fielddecide.Rerank),
-	// instead of word overlap alone. It needs a vani built with -tags tessl and
-	// semantic.snapshot; without them the word-overlap order stands. Off (the
-	// default), nothing is read, embedded or written for it. Only answer-bank key
-	// and label wordings and eligible skill terms are embedded, on this Mac,
-	// never a saved value.
-	EmbedRerank bool `json:"embed_rerank,omitempty"`
 	// DomainFit attaches the additive, seniority-free domain_fit slot to triage
 	// requests (Triager.ExtraSlots) and teacher runs without altering fixture.json.
 	// Off by default so existing triage cache keys stay unchanged.
