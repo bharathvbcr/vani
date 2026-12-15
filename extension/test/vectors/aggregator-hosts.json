@@ -1,5 +1,5 @@
 {
-  "_comment": "Canonical registry of multi-employer job aggregator hosts shared by internal/posting/source.go (Go) and extension/src/jobsites.ts (TypeScript). Both runtimes match each domain and any subdomain of it (case-insensitive, optional trailing dot).",
+  "_comment": "Canonical manifest of multi-employer job boards shared by Go (internal/posting, internal/sources, internal/sources/adzuna) and the browser extension (extension/src/jobsites.ts). Run `node scripts/sync-aggregator-hosts.mjs` after editing (`--check` fails on drift). Both runtimes match each domain and any subdomain of it (case-insensitive, optional trailing dot).",
   "sites": [
     {
       "id": "linkedin",
@@ -78,7 +78,8 @@
         "indeed.fi",
         "indeed.ae",
         "indeed.co.kr"
-      ]
+      ],
+      "savedSearchGuidance": "{host} needs a signed-in browser; Vani cannot search it on its own. Indeed's Claude connector can, through skills/indeed-to-vani"
     },
     {
       "id": "monster",
@@ -116,7 +117,8 @@
         "ziprecruiter.ca",
         "ziprecruiter.com.au",
         "ziprecruiter.co.nz"
-      ]
+      ],
+      "savedSearchGuidance": "{host}'s pages are not read on a schedule; Vani searches ZipRecruiter through its job-search server instead: vani watchlist add --ats zr --token ziprecruiter --company ZipRecruiter --search TERM --allow-host"
     },
     {
       "id": "wellfound",
@@ -131,7 +133,8 @@
       "domains": [
         "dice.com",
         "dice.co.uk"
-      ]
+      ],
+      "savedSearchGuidance": "{host}'s pages are not read on a schedule; Vani searches Dice through its job-search server instead: vani watchlist add --ats dc --token dice --company Dice --search TERM --allow-host"
     },
     {
       "id": "simplyhired",
@@ -158,6 +161,69 @@
         "simplyhired.co.jp",
         "simplyhired.co.za"
       ]
+    },
+    {
+      "id": "himalayas",
+      "name": "Himalayas",
+      "domains": [
+        "himalayas.app"
+      ],
+      "savedSearchGuidance": "{host}'s pages are not read on a schedule; Vani searches Himalayas through its public API instead: vani watchlist add --ats hm --token himalayas --company Himalayas --search TERM --allow-host"
+    },
+    {
+      "id": "remoteok",
+      "name": "Remote OK",
+      "domains": [
+        "remoteok.com"
+      ],
+      "savedSearchGuidance": "{host}'s pages are not read on a schedule; Vani reads Remote OK through its public API instead: vani watchlist add --ats ro --token remoteok --company 'Remote OK' --allow-host"
+    },
+    {
+      "id": "adzuna",
+      "name": "Adzuna",
+      "domains": [
+        "adzuna.com",
+        "adzuna.co.uk",
+        "adzuna.at",
+        "adzuna.com.au",
+        "adzuna.be",
+        "adzuna.com.br",
+        "adzuna.ca",
+        "adzuna.ch",
+        "adzuna.de",
+        "adzuna.es",
+        "adzuna.fr",
+        "adzuna.in",
+        "adzuna.it",
+        "adzuna.com.mx",
+        "adzuna.nl",
+        "adzuna.co.nz",
+        "adzuna.pl",
+        "adzuna.sg",
+        "adzuna.co.za"
+      ],
+      "countryByDomain": {
+        "adzuna.com": "us",
+        "adzuna.co.uk": "gb",
+        "adzuna.at": "at",
+        "adzuna.com.au": "au",
+        "adzuna.be": "be",
+        "adzuna.com.br": "br",
+        "adzuna.ca": "ca",
+        "adzuna.ch": "ch",
+        "adzuna.de": "de",
+        "adzuna.es": "es",
+        "adzuna.fr": "fr",
+        "adzuna.in": "in",
+        "adzuna.it": "it",
+        "adzuna.com.mx": "mx",
+        "adzuna.nl": "nl",
+        "adzuna.co.nz": "nz",
+        "adzuna.pl": "pl",
+        "adzuna.sg": "sg",
+        "adzuna.co.za": "za"
+      },
+      "savedSearchGuidance": "{host}'s pages are not read on a schedule; Vani searches Adzuna through its search API instead (requires your Adzuna app id and key): vani watchlist add --ats ad --token {country} --company Adzuna --search TERM --allow-host"
     }
   ],
   "reject": [
@@ -183,6 +249,13 @@
     "monster.co.uk.evil.test",
     "ziprecruiter.co.uk.evil.test",
     "simplyhired.co.uk.evil.test",
+    "nothimalayas.app",
+    "himalayas.app.evil.test",
+    "notremoteok.com",
+    "remoteok.com.evil.test",
+    "notadzuna.com",
+    "adzuna.com.mx.evil.test",
+    "adzuna.mx",
     "boards.greenhouse.io",
     "jobs.lever.co",
     "careers.acme.com"

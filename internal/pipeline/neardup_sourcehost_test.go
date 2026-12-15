@@ -24,6 +24,18 @@ func TestTierOfPostingUsesSourceHost(t *testing.T) {
 	if got := tierOfPosting("pg:www-indeed-co-uk-scrape:abc", "www.indeed.co.uk"); got != tierJobBoard {
 		t.Fatalf("tierOfPosting(www.indeed.co.uk) = %d, want tierJobBoard (%d)", got, tierJobBoard)
 	}
+	for _, tc := range []struct {
+		key  posting.Key
+		host string
+	}{
+		{"pg:himalayas-app-scrape:abc", "himalayas.app"},
+		{"pg:remoteok-com-scrape:abc", "www.remoteok.com"},
+		{"pg:www-adzuna-com-mx-scrape:abc", "www.adzuna.com.mx"},
+	} {
+		if got := tierOfPosting(tc.key, tc.host); got != tierJobBoard {
+			t.Fatalf("tierOfPosting(%q, %q) = %d, want tierJobBoard (%d)", tc.key, tc.host, got, tierJobBoard)
+		}
+	}
 	// Spoofed suffix stays tierEmployer.
 	if got := tierOfPosting("pg:indeed-co-uk-evil-test-scrape:abc", "indeed.co.uk.evil.test"); got != tierEmployer {
 		t.Fatalf("tierOfPosting(indeed.co.uk.evil.test) = %d, want tierEmployer (%d)", got, tierEmployer)

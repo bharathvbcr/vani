@@ -17,8 +17,11 @@
 // so no location is sent and the user picks one on the site. Naukri reads keyword and city from the
 // path (`/data-engineer-jobs-in-hyderabad`), with `k` repeating the keyword.
 
+import { AGGREGATOR_JOB_SITE_DOMAINS, INDEED_DOMAINS, UNSUPPORTED_SAVE_DOMAINS } from "./aggregator_hosts_gen";
 import { isWorkdaySharedHost } from "./applied";
 import { DEFAULT_PROFILE, type UserTargetProfile } from "./relevance";
+
+export { INDEED_DOMAINS };
 
 export type JobSite = "linkedin" | "glassdoor" | "naukri";
 
@@ -42,65 +45,10 @@ export const MAX_SEARCH_CHARS = 200;
 export const MAX_LOCATION_CHARS = 100;
 const MAX_SLUG_CHARS = 100;
 
-// Canonical aggregator domains held in lockstep with internal/posting/source.go via
-// extension/test/vectors/aggregator-hosts.json. A site's own domain and its subdomains match,
+// Canonical aggregator domains generated from extension/test/vectors/aggregator-hosts.json
+// by scripts/sync-aggregator-hosts.mjs. A site's own domain and its subdomains match,
 // never a lookalike (`notlinkedin.com`, `linkedin.com.evil.io`, `indeed.co.uk.evil.test`).
-const SITE_DOMAINS: Record<JobSite, readonly string[]> = {
-  linkedin: ["linkedin.com", "linkedin.cn"],
-  glassdoor: [
-    "glassdoor.com", "glassdoor.co.in", "glassdoor.co.uk", "glassdoor.ca",
-    "glassdoor.com.au", "glassdoor.sg", "glassdoor.de", "glassdoor.fr",
-    "glassdoor.ie", "glassdoor.nl", "glassdoor.ch", "glassdoor.at",
-    "glassdoor.be", "glassdoor.es", "glassdoor.it", "glassdoor.com.br",
-    "glassdoor.com.mx", "glassdoor.com.ar", "glassdoor.com.hk", "glassdoor.co.nz",
-  ],
-  naukri: ["naukri.com"],
-};
-
-// All 32 regional Indeed domains (held in lockstep with aggregator-hosts.json via OTHER_AGGREGATOR_DOMAINS).
-export const INDEED_DOMAINS: readonly string[] = [
-  "indeed.com", "indeed.co.uk", "indeed.ca", "indeed.co.in",
-  "indeed.com.au", "indeed.de", "indeed.fr", "indeed.nl",
-  "indeed.es", "indeed.it", "indeed.ch", "indeed.at",
-  "indeed.be", "indeed.ie", "indeed.co.jp", "indeed.com.sg",
-  "indeed.com.br", "indeed.com.mx", "indeed.com.hk", "indeed.com.my",
-  "indeed.com.ph", "indeed.com.pk", "indeed.co.za", "indeed.co.nz",
-  "indeed.pl", "indeed.pt", "indeed.se", "indeed.dk",
-  "indeed.no", "indeed.fi", "indeed.ae", "indeed.co.kr",
-];
-
-// Other multi-employer aggregators Vani's daemon does not poll daily (matches internal/posting/source.go).
-const OTHER_AGGREGATOR_DOMAINS: readonly string[] = [
-  // Indeed
-  ...INDEED_DOMAINS,
-  // Monster
-  "monster.com", "monster.co.uk", "monster.ca", "monster.de",
-  "monster.fr", "monster.nl", "monster.es", "monster.it",
-  "monster.ch", "monster.at", "monster.be", "monster.ie",
-  "monster.se", "monster.fi", "monster.lu", "monster.com.sg",
-  "monster.com.my", "monster.com.hk", "monster.com.ph", "monster.co.in",
-  "monster.com.au",
-  // ZipRecruiter
-  "ziprecruiter.com", "ziprecruiter.co.uk", "ziprecruiter.ca",
-  "ziprecruiter.com.au", "ziprecruiter.co.nz",
-  // Wellfound
-  "wellfound.com",
-  // Dice
-  "dice.com", "dice.co.uk",
-  // SimplyHired
-  "simplyhired.com", "simplyhired.co.uk", "simplyhired.ca", "simplyhired.co.in",
-  "simplyhired.com.au", "simplyhired.de", "simplyhired.fr", "simplyhired.es",
-  "simplyhired.it", "simplyhired.nl", "simplyhired.be", "simplyhired.ch",
-  "simplyhired.at", "simplyhired.ie", "simplyhired.se", "simplyhired.pt",
-  "simplyhired.com.br", "simplyhired.com.mx", "simplyhired.co.jp", "simplyhired.co.za",
-];
-
-const UNSUPPORTED_SAVE_DOMAINS: readonly string[] = [
-  ...SITE_DOMAINS.linkedin,
-  ...SITE_DOMAINS.glassdoor,
-  ...SITE_DOMAINS.naukri,
-  ...OTHER_AGGREGATOR_DOMAINS,
-];
+const SITE_DOMAINS: Record<JobSite, readonly string[]> = AGGREGATOR_JOB_SITE_DOMAINS;
 
 export type ClassifiedHost =
   | "workday"
