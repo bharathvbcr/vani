@@ -439,3 +439,38 @@ func TestSchemaOrgEdgeCases(t *testing.T) {
 		t.Errorf("p1 = %+v", got[1])
 	}
 }
+
+func TestLocationFallbacks(t *testing.T) {
+	plainLocHTML := `<!doctype html><html><head><script type="application/ld+json">{
+		"@type": "JobPosting",
+		"title": "Plain Location Role",
+		"description": "<p>Desc.</p>",
+		"datePosted": "2026-12-11",
+		"jobLocation": "Dallas, TX"
+	}</script></head><body></body></html>`
+	namedLocHTML := `<!doctype html><html><head><script type="application/ld+json">{
+		"@type": "JobPosting",
+		"title": "Named Location Role",
+		"description": "<p>Desc.</p>",
+		"datePosted": "2026-12-10",
+		"jobLocation": {"@type": "Place", "name": "Austin Office", "address": {"@type": "PostalAddress"}}
+	}</script></head><body></body></html>`
+
+	d := srctest.New(map[string]srctest.Reply{
+		"https://brightvisiontechnologies.applytojob.com/robots.txt":                           okText(robotsOK),
+		"https://brightvisiontechnologies.applytojob.com/apply":                                okText(listHTML),
+		"https://brightvisiontechnologies.applytojob.com/apply/OeXTxBNGsn/Analytics-Engineer":  okText(plainLocHTML),
+		"https://brightvisiontechnologies.applytojob.com/apply/aGh6pP1Lol/ML-Systems-Engineer": okText(namedLocHTML),
+	})
+	s := &source{d: d, now: func() time.Time { return time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC) }, wait: noWait}
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	if got[0].Location != "Dallas, TX" {
+		t.Errorf("p0.Location = %q, want %q", got[0].Location, "Dallas, TX")
+	}
+	if got[1].Location != "Austin Office" {
+		t.Errorf("p1.Location = %q, want %q", got[1].Location, "Austin Office")
+	}
+}
