@@ -499,7 +499,7 @@ func toJob(r ledger.Record, entry marks.Entry, st rowStatic) Job {
 	if v, ok := digest.Coverage(r); ok {
 		j.Coverage = &v
 	}
-	if digest.IsUnsure(r) {
+	if digest.IsUnsure(r) || strings.TrimSpace(ann[pipeline.AnnTriageSkipped]) != "" {
 		j.Unsure = digest.WhyUnsure(ann)
 	}
 	j.Triage, j.Category = st.triage(), st.category

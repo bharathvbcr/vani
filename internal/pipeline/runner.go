@@ -290,7 +290,7 @@ func (r *Runner) Advance(ctx context.Context, key posting.Key) error {
 			if rs := []rune(text); len(rs) > maxExplanationRunes {
 				text = string(rs[:maxExplanationRunes])
 			}
-			if err := r.emit(ctx, key, posting.Explained, "explained", map[string]string{ledger.AnnExplanation: text, AnnNotesDeferred: ""}); err != nil {
+			if err := r.emit(ctx, key, posting.Explained, "explained", map[string]string{ledger.AnnExplanation: text, AnnNotesDeferred: "", AnnNotesSkipped: ""}); err != nil {
 				return err
 			}
 			return nil
