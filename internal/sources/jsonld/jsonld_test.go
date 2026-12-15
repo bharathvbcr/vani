@@ -140,6 +140,62 @@ func TestBlocksSharedTokenizerEdgeCases(t *testing.T) {
 	})
 }
 
+// Ported from #618 (its golang.org/x/net tokenizer was declined): HTML5 edge
+// cases the shared stdlib scanner must also read the same way.
+func TestBlocksStatusHTML5EdgeCases(t *testing.T) {
+	for name, tc := range map[string]struct {
+		doc  string
+		want []string
+	}{
+		"duplicate type attribute keeps first per HTML5": {
+			doc:  `<script type="text/javascript" type="application/ld+json">{"id":0}</script><script type="application/ld+json" type="text/javascript">{"id":7}</script>`,
+			want: []string{`{"id":7}`},
+		},
+		"raw entities inside script preserved": {
+			doc:  `<script type="application/ld+json">{"description":"a&nbsp;b &amp; c"}</script>`,
+			want: []string{`{"description":"a&nbsp;b &amp; c"}`},
+		},
+		"empty jsonld script": {
+			doc:  `<script type="application/ld+json"></script>`,
+			want: []string{``},
+		},
+		"blocks kept in document order past the cap": {
+			doc:  strings.Repeat(`<script type="application/ld+json">{"a":1}</script>`, 2) + strings.Repeat(`<script type="application/ld+json">{"b":2}</script>`, MaxBlocks),
+			want: append([]string{`{"a":1}`, `{"a":1}`}, slicesRepeat(`{"b":2}`, MaxBlocks-2)...),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, truncated := BlocksStatus(tc.doc)
+			if truncated != "" {
+				t.Fatalf("truncated = %q, want a complete scan", truncated)
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("got %d blocks (%q), want %d (%q)", len(got), got, len(tc.want), tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("block[%d] = %q, want %q", i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+
+	t.Run("complete block kept before an unterminated one", func(t *testing.T) {
+		got, truncated := BlocksStatus(`<script type="application/ld+json">{"id":1}</script><script type="application/ld+json">{"id":2`)
+		if truncated == "" || len(got) != 1 || got[0] != `{"id":1}` {
+			t.Fatalf("got (%q, %q), want one block and a truncation", got, truncated)
+		}
+	})
+}
+
+func slicesRepeat(s string, n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = s
+	}
+	return out
+}
+
 func TestStringListTakesOneOrMany(t *testing.T) {
 	var l StringList
 	if err := l.UnmarshalJSON([]byte(`"JobPosting"`)); err != nil || len(l) != 1 {

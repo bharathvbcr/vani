@@ -331,6 +331,10 @@ func TestPagesThatAreNotGoneFailTheBoard(t *testing.T) {
 		"500":              {Status: 500, Body: []byte("x")},
 		"410":              {Status: 410, Body: []byte("x")},
 		"oversized":        {Status: 200, Body: []byte(strings.Repeat("x", maxDetailBody+1))},
+		// Ported from #618: a page cut inside an open <script> is a shape
+		// failure, not a gone job.
+		"unterminated ld+json script": ok(head + `<script type="application/ld+json">{"@type":"JobPosting","title":"Cut"`),
+		"unterminated script":         ok(head + `<script>requireLazy(["TimeSliceImpl"],function(){`),
 	}
 	for name, rp := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -342,6 +346,9 @@ func TestPagesThatAreNotGoneFailTheBoard(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), "are gone") || errors.Is(err, srcutil.ErrBoardNotFound) {
 				t.Errorf("read as gone: %v", err)
+			}
+			if strings.HasPrefix(name, "unterminated") && !errors.Is(err, ErrShape) {
+				t.Errorf("err = %v, want ErrShape", err)
 			}
 			if len(*reps) != 1 || (*reps)[0].Gone != 0 {
 				t.Errorf("reports %+v", *reps)
