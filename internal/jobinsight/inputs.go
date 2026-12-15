@@ -267,16 +267,21 @@ func IsUnsure(r ledger.Record) bool {
 }
 
 // IsUnsure reports whether r is still unsure under c's effective triage
-// readings: false when the ledger does not mark r unsure, or when every triage
-// slot in jdtriage.Slots is answered with a listed value by c.SlotFor via
-// current Manual or EscalateBelowP readings (leaving no primary reading under
-// EscalateBelowP unresolved).
+// readings: false when the ledger does not mark r unsure, or when every active
+// triage slot (jdtriage.Slots, plus domain_fit when UseDomainFit is true) is
+// answered with a listed value by c.SlotFor via current Manual or
+// EscalateBelowP readings (leaving no primary reading under EscalateBelowP
+// unresolved).
 func (c RankContext) IsUnsure(r ledger.Record) bool {
 	if !IsUnsure(r) {
 		return false
 	}
+	specs := jdtriage.Slots
+	if c.weights().UseDomainFit {
+		specs = jdtriage.AllSlots()
+	}
 	resolved := false
-	for _, spec := range jdtriage.Slots {
+	for _, spec := range specs {
 		s := c.SlotFor(r, spec.Name)
 		if !s.Answered || !slices.Contains(listedValues[spec.Name], s.Value) {
 			return true

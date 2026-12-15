@@ -83,6 +83,9 @@ type backfillItem struct {
 // rules and rank penalties name (rankRules). Others are left to a triage.
 func backfillSlots(cfg config.Config) map[string]bool {
 	want := map[string]bool{"role_fit": true}
+	if cfg.Decide.DomainFit || cfg.Decide.UseDomainFit {
+		want[jdtriage.SlotDomainFit] = true
+	}
 	rules, _ := rankRules(cfg)
 	for _, r := range rules {
 		want[r.Slot] = true
@@ -97,7 +100,7 @@ func backfillItems(ordered []ledger.Record, belowP float64, want map[string]bool
 	var out []backfillItem
 	for _, r := range ordered {
 		it := backfillItem{key: r.Key, post: r.Posting, asked: map[string]string{}}
-		for _, spec := range jdtriage.Slots {
+		for _, spec := range jdtriage.AllSlots() {
 			if !want[spec.Name] {
 				continue
 			}

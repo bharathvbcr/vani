@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/manualtriage"
@@ -571,7 +572,8 @@ func (b *retriageBatch) tally(sum *retriageBatchSummary, ev retriageBatchEvent) 
 	if ev.Result.Cost != nil {
 		sum.USD += ev.Result.Cost.USD
 	}
-	if ev.Result.Before.Slots["role_fit"].Value != ev.Result.After.Slots["role_fit"].Value {
+	if ev.Result.Before.Slots["role_fit"].Value != ev.Result.After.Slots["role_fit"].Value ||
+		ev.Result.Before.Slots[jdtriage.SlotDomainFit].Value != ev.Result.After.Slots[jdtriage.SlotDomainFit].Value {
 		sum.Changed++
 	}
 }
@@ -659,8 +661,16 @@ func (o *batchOut) event(ev retriageBatchEvent) {
 		}
 	case "item":
 		if r := ev.Result; r != nil {
-			fmt.Fprintf(o.w, "  %s: role_fit %s -> %s; relevance %.1f -> %.1f (about $%.4f)\n", ev.Key,
-				orDash(r.Before.Slots["role_fit"].Value), r.After.Slots["role_fit"].Value, r.Before.Relevance, r.After.Relevance, r.Cost.USD)
+			dfBefore := r.Before.Slots[jdtriage.SlotDomainFit].Value
+			dfAfter := r.After.Slots[jdtriage.SlotDomainFit].Value
+			if dfBefore != "" || dfAfter != "" {
+				fmt.Fprintf(o.w, "  %s: role_fit %s -> %s, domain_fit %s -> %s; relevance %.1f -> %.1f (about $%.4f)\n", ev.Key,
+					orDash(r.Before.Slots["role_fit"].Value), r.After.Slots["role_fit"].Value,
+					orDash(dfBefore), orDash(dfAfter), r.Before.Relevance, r.After.Relevance, r.Cost.USD)
+			} else {
+				fmt.Fprintf(o.w, "  %s: role_fit %s -> %s; relevance %.1f -> %.1f (about $%.4f)\n", ev.Key,
+					orDash(r.Before.Slots["role_fit"].Value), r.After.Slots["role_fit"].Value, r.Before.Relevance, r.After.Relevance, r.Cost.USD)
+			}
 		} else {
 			fmt.Fprintf(o.w, "  %s: failed (%s): %s\n", ev.Key, ev.Code, ev.Error)
 		}
