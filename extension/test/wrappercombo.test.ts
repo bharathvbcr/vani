@@ -445,3 +445,51 @@ describe("wrapper combobox identity stays the wrapper's", () => {
     expect(ref.info.name).toBe("officeLocation");
   });
 });
+
+describe("a promoted wrapper combobox keeps the wrapper's readback and picker restriction", () => {
+  // <div role=combobox><span>chosen</span><input></div>: the chosen value is the wrapper's text, not the empty input's.
+  test("the wrapper's shown value is the field's value, and overwrite: false keeps it", async () => {
+    const doc = makeDoc();
+    const wrapper = doc.el("div", { role: "combobox", "aria-label": "Region", "aria-controls": "lb-region" });
+    const input = doc.el("input", { type: "text" }) as FInput;
+    wrapper.append(doc.el("span", {}, "Alpha Land"), input);
+    doc.body.append(wrapper);
+    const list = doc.el("div", { role: "listbox", id: "lb-region" });
+    list.append(doc.el("div", { role: "option" }, "Alpha Land"), doc.el("div", { role: "option" }, "Beta Republic"));
+    doc.body.append(list);
+
+    const ref = scanForm(doc as unknown as Document).refs[0]!;
+    expect(ref.els).toEqual([input as unknown as HTMLElement]);
+    expect(ref.info.value).toEqual(["Alpha Land"]);
+    expect(readWidgetValue(input as unknown as HTMLElement)).toEqual(["Alpha Land"]);
+
+    const out = await fillRef(ref, match("region", ["Beta Republic"]), { overwrite: false, typeahead: true });
+    expect(out.filled).toBe(false);
+    expect(out.reason).toBe("has_value");
+    expect(input.value).toBe("");
+  });
+
+  test("placeholder text on the wrapper is not a value", () => {
+    const doc = makeDoc();
+    const wrapper = doc.el("div", { role: "combobox", "aria-label": "Region" });
+    const input = doc.el("input", { type: "text" }) as FInput;
+    wrapper.append(doc.el("span", {}, "Select..."), input);
+    doc.body.append(wrapper);
+    const ref = scanForm(doc as unknown as Document).refs[0]!;
+    expect(ref.els).toEqual([input as unknown as HTMLElement]);
+    expect(ref.info.value).toEqual([]);
+  });
+
+  test("a wrapper that opens a dialog or grid picker stays manual after promotion", () => {
+    for (const hp of ["dialog", "grid"]) {
+      const doc = makeDoc();
+      const wrapper = doc.el("div", { role: "combobox", "aria-label": "Start date", "aria-haspopup": hp });
+      const input = doc.el("input", { type: "text" }) as FInput;
+      wrapper.append(input);
+      doc.body.append(wrapper);
+      const ref = scanForm(doc as unknown as Document).refs[0]!;
+      expect(ref.els).toEqual([input as unknown as HTMLElement]);
+      expect(ref.manual).toBe("date or dialog picker");
+    }
+  });
+});

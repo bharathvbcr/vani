@@ -82,6 +82,7 @@ type mergeAgg struct {
 	titles    []string
 	evidence  int
 	prints    map[string]bool // postingPrint of each titled distinct result
+	untitled  int             // distinct results with no title, so no print
 }
 
 func postingPrint(p Posting) string {
@@ -174,6 +175,8 @@ func Merge(hits []SearchHit, evidence func(search string, p Posting) int) Merged
 			a.postings++
 			if pr := postingPrint(p); pr != "" {
 				a.prints[pr] = true
+			} else {
+				a.untitled++
 			}
 			if p.Company != "" {
 				if a.names[p.Company] == 0 {
@@ -277,7 +280,9 @@ func foldMirrors(boards map[string]*mergeAgg, keys []string) map[string]string {
 	folded := map[string]string{}
 	for i, k := range order {
 		a := boards[k]
-		if len(a.prints) < MinMirrorShared {
+		// An untitled result matches nothing, so a board holding one cannot
+		// be shown to list only what the keeper lists.
+		if len(a.prints) < MinMirrorShared || a.untitled > 0 {
 			continue
 		}
 		for _, kk := range order[:i] {

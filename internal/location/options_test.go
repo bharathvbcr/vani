@@ -230,3 +230,46 @@ func TestPlaceOptionsHyphenatedUSStates(t *testing.T) {
 		})
 	}
 }
+
+// A hyphenated state that names its own city is that city's place, not a
+// qualifier of the city before it; one that names no city still qualifies it.
+func TestPlaceOptionsHyphenatedStateNamingAnotherCity(t *testing.T) {
+	for _, tc := range []struct {
+		raw    string
+		states []string // each option's State, in order
+	}{
+		{"Seattle, US-OR-Portland", []string{"", "OR"}},
+		{"Seattle, Chicago-IL-W Adams Street", []string{"", "IL"}},
+		{"Portland, US-OR-Portland", []string{"OR"}},
+		{"Seattle, US-OR", []string{"OR"}},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			opts := PlaceOptions(Place{Area: tc.raw})
+			var got []string
+			for _, o := range opts {
+				got = append(got, o.State)
+				if o.Verdict != VerdictUS {
+					t.Errorf("option %+v: verdict %v, want US", o, o.Verdict)
+				}
+			}
+			if !slices.Equal(got, tc.states) {
+				t.Fatalf("PlaceOptions(%q) = %+v, want states %q", tc.raw, opts, tc.states)
+			}
+		})
+	}
+}
+
+// "Atlanta-GA-USA" after a foreign city is still Atlanta in the US: the USA
+// token backs the state, so the foreign city does not make GA the country.
+func TestPlaceOptionsHyphenatedStateWithTrailingUSA(t *testing.T) {
+	opts := PlaceOptions(Place{Area: "Tbilisi, Atlanta-GA-USA"})
+	var us bool
+	for _, o := range opts {
+		if o.Verdict == VerdictUS && o.State == "GA" && o.Country == "United States" {
+			us = true
+		}
+	}
+	if !us {
+		t.Fatalf("PlaceOptions = %+v, want an Atlanta, GA, US option", opts)
+	}
+}

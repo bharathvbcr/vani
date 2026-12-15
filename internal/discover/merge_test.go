@@ -132,3 +132,29 @@ func TestMergeFoldsMirrorsAcrossProvidersAndMergesProviders(t *testing.T) {
 		t.Errorf("mirrors = %+v", keeper.Mirrors)
 	}
 }
+
+// A board with a posting that has no title cannot be shown to list only what
+// the other board lists, so it is not folded as a mirror; a fully titled
+// subset still is.
+func TestMergeDoesNotFoldABoardWithAnUntitledPosting(t *testing.T) {
+	stone := []Posting{
+		{Provider: "freehire", Source: "greenhouse", ExternalID: "stone:1", URL: "https://boards.greenhouse.io/stone/jobs/1", Company: "Stone", Title: "LLM Inference Engineer", Location: "Remote", UseSourceSpec: true},
+		{Provider: "freehire", Source: "greenhouse", ExternalID: "stone:2", URL: "https://boards.greenhouse.io/stone/jobs/2", Company: "Stone", Title: "Inference Platform Engineer", Location: "Remote", UseSourceSpec: true},
+		{Provider: "freehire", Source: "greenhouse", ExternalID: "stone:3", URL: "https://boards.greenhouse.io/stone/jobs/3", Company: "Stone", Title: "Inference SRE", Location: "Remote", UseSourceSpec: true},
+	}
+	other := []Posting{
+		{Provider: "remoteok", Source: "remoteok", ExternalID: "o1", URL: "https://boards.greenhouse.io/other/jobs/71", Company: "Other", Title: "LLM Inference Engineer", Location: "Remote"},
+		{Provider: "remoteok", Source: "remoteok", ExternalID: "o2", URL: "https://boards.greenhouse.io/other/jobs/72", Company: "Other", Title: "Inference Platform Engineer", Location: "Remote"},
+	}
+	untitled := Posting{Provider: "remoteok", Source: "remoteok", ExternalID: "o3", URL: "https://boards.greenhouse.io/other/jobs/73", Company: "Other", Title: "", Location: "Remote"}
+
+	m := Merge([]SearchHit{{Search: "Inference", Postings: append(append(slices.Clone(stone), other...), untitled)}}, nil)
+	if m.Mirrored != 0 || len(m.Boards) != 2 {
+		t.Fatalf("with an untitled posting: mirrored=%d boards=%+v, want both boards kept", m.Mirrored, m.Boards)
+	}
+
+	m = Merge([]SearchHit{{Search: "Inference", Postings: append(slices.Clone(stone), other...)}}, nil)
+	if m.Mirrored != 1 || len(m.Boards) != 1 {
+		t.Fatalf("fully titled subset: mirrored=%d boards=%+v, want one fold", m.Mirrored, m.Boards)
+	}
+}

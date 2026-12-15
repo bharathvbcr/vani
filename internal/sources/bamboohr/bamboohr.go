@@ -366,21 +366,30 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 			id := strings.TrimSpace(j.ID)
 			var d detailResponse
 			tr := srcutil.NewTracker(s.d)
-			err := srcutil.GetJSONLimit(ctx, tr, detailURL(b.Token, id), maxDetailBody, &d)
-			if err != nil && (ctx.Err() != nil || errors.Is(err, srcutil.ErrRateLimited)) {
+			x, err := srcutil.GetExchange(ctx, tr, detailURL(b.Token, id), nil, "application/json", maxDetailBody, nil)
+			if err != nil {
+				if ctx.Err() != nil || errors.Is(err, srcutil.ErrRateLimited) {
+					return nil, err
+				}
+				// A failed exchange stays a failure: only an answered request
+				// can show the job closed (/careers) or a bad row (another
+				// job). Leaving the board host still fails the board.
+				if rerr := checkDetailRedirect(tr.Final(), b.Token, id); rerr != nil && !errors.Is(rerr, errDetailGone) && !srcutil.IsBadRow(rerr) {
+					return nil, rerr
+				}
+				if isGoneStatus(err) {
+					return nil, errDetailGone
+				}
 				return nil, err
 			}
-			// Check followed redirects before decode errors: a redirect to
+			// Check followed redirects before decoding: a redirect to
 			// /careers usually serves HTML, and a redirect to another job or
 			// host may serve valid JSON for the wrong posting.
 			if rerr := checkDetailRedirect(tr.Final(), b.Token, id); rerr != nil {
 				return nil, rerr
 			}
-			if err != nil {
-				if isGoneStatus(err) {
-					return nil, errDetailGone
-				}
-				return nil, err
+			if err := json.Unmarshal(x.Body, &d); err != nil {
+				return nil, fmt.Errorf("sources: decode job %s detail: %w", id, err)
 			}
 			if d.Result == nil {
 				return nil, errors.New("detail payload has no result object")

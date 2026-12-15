@@ -95,6 +95,10 @@ type profileDiscoverJSON struct {
 	Unreadable []unreadableJSON        `json:"unreadable"`
 	Added      []watchlistJSON         `json:"added"`
 	NotAdded   []profileNotAddedJS     `json:"not_added"`
+
+	// planned is the providers selected to ask, for the text heading of a
+	// dry run, which asks none and so has no Providers.
+	planned []string
 }
 
 type profileSearchJSON struct {
@@ -276,6 +280,7 @@ func (e *env) discoverProfile(o profileDiscoverOptions) error {
 		return fmt.Errorf("watchlist discover --profile: no searches to make: %s", why)
 	}
 	if o.dryRun {
+		doc.planned = selectedNames
 		return e.writeProfileDiscover(o.asJSON, doc)
 	}
 
@@ -698,16 +703,24 @@ func (e *env) writeProfileDiscover(asJSON bool, doc profileDiscoverJSON) error {
 func (e *env) printProfileDiscover(doc profileDiscoverJSON) {
 	w := e.stdout
 	multiProvider := len(doc.Providers) > 1
-	if multiProvider {
-		var names []string
+	names, hosts := doc.planned, []string(nil)
+	if len(doc.Providers) > 0 {
+		names = nil
 		for _, p := range doc.Providers {
-			names = append(names, p.Name)
+			names, hosts = append(names, p.Name), append(hosts, p.Host)
 		}
-		fmt.Fprintf(w, "profile searches (%d), across %d provider(s) (%s):\n", len(doc.Searches), len(doc.Providers), strings.Join(names, ", "))
+	} else {
+		for _, n := range names {
+			spec, _ := providerSpecByName(n)
+			hosts = append(hosts, spec.host)
+		}
+	}
+	if len(names) > 1 {
+		fmt.Fprintf(w, "profile searches (%d), across %d provider(s) (%s):\n", len(doc.Searches), len(names), strings.Join(names, ", "))
 	} else {
 		host := freehire.Host
-		if len(doc.Providers) == 1 && doc.Providers[0].Host != "" {
-			host = doc.Providers[0].Host
+		if len(hosts) == 1 && hosts[0] != "" {
+			host = hosts[0]
 		}
 		fmt.Fprintf(w, "profile searches (%d), sent to %s one at a time:\n", len(doc.Searches), host)
 	}
@@ -760,6 +773,9 @@ func (e *env) printProfileDiscover(doc profileDiscoverJSON) {
 				fmt.Fprintf(w, "    stopped early: %s\n", p.Stopped)
 			}
 		}
+	}
+	if !multiProvider && len(doc.Providers) == 1 && doc.Providers[0].Error == "" && doc.Providers[0].Attribution != "" {
+		fmt.Fprintf(w, "\nsource: %s\n", doc.Providers[0].Attribution)
 	}
 	m := doc.Meta
 	fmt.Fprintf(w, "\n%d on-profile result(s), %d distinct across searches; %d off-profile title(s) left out by your title rules\n",

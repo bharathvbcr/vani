@@ -145,7 +145,10 @@ func PlaceOptions(p Place) []Option {
 				cur.setHead(q, name)
 			}
 		case kindState:
-			if cur != nil && len(cur.states) == 0 && !cur.hasCountry && !cur.negUS && !((q.strong || q.us) && cur.head == headForeign) {
+			// "Seattle, US-OR-Portland": a hyphenated state naming another
+			// city is that city's place, not Seattle's state.
+			ownCity := q.city != "" && cur != nil && cur.hasHead() && cur.headName != q.city
+			if cur != nil && len(cur.states) == 0 && !cur.hasCountry && !cur.negUS && !((q.strong || q.us) && cur.head == headForeign) && !ownCity {
 				cur.states = append(cur.states, q.state)
 				cur.strongState = cur.strongState || q.strong && cur.hasHead()
 				cur.us = cur.us || q.us
@@ -351,7 +354,8 @@ type part struct {
 	country string // kindCountry, or a headForeign city's country
 	state   string // kindState: the USPS code
 	strong  bool   // kindState written by name, or read by Parse as the place's state
-	us      bool   // kindState backed by an explicit US prefix ("US-GA-Atlanta", "USA-Colorado-...")
+	us      bool   // kindState backed by an explicit US prefix ("US-GA-Atlanta", "USA-Colorado-...") or token ("Atlanta-GA-USA")
+	city    string // kindState read from a hyphenated form that names its own city ("US-OR-Portland": "portland")
 	note    bool   // kindCountry read from a longer phrase: "Canada OK", "UK hours", "Mexico team"
 }
 
@@ -420,8 +424,10 @@ func classifyPart(raw string, first, stated bool) part {
 			return q
 		}
 	}
-	if code, usBacked, ok := hyphenState(t); ok {
-		q.kind, q.state, q.us = kindState, code, usBacked
+	if code, usBacked, city, ok := hyphenState(t); ok {
+		// "Atlanta-GA-USA": the US token after the city and state backs the
+		// state as much as a "US-" prefix does.
+		q.kind, q.state, q.us, q.city = kindState, code, usBacked || namesUS(t, ws), city
 		return q
 	}
 	if namesUS(t, ws) {
@@ -686,27 +692,34 @@ var streetWords = set("st", "street", "ave", "avenue", "rd", "road", "blvd", "bo
 // "USA-Colorado-Fort Collins"), or a US city and its state code in capitals
 // ("Chicago-IL-W Adams Street", "Scottsdale-AZ-N Scottsdale Rd",
 // "CA-San Francisco"): the city must be whole and the code a USPS code.
-func hyphenState(t string) (code string, usBacked bool, ok bool) {
+//
+// city is the normalised name of the city the form names ("portland" for
+// "US-OR-Portland (HQ)"), "" when it names none ("US-OR"): a form naming its
+// own city is a place of its own, not a qualifier of the city before it.
+func hyphenState(t string) (code string, usBacked bool, city string, ok bool) {
 	ps := strings.Split(t, "-")
 	if len(ps) < 2 {
-		return "", false, false
+		return "", false, "", false
 	}
 	if s, isScope := scopeOf(ps[0]); isScope && s == "US" {
 		usBacked = true
 		if c, isState := stateOf(ps[1]); isState {
-			return c, true, true
+			if len(ps) > 2 {
+				city = NormArea(ps[2])
+			}
+			return c, true, city, true
 		}
 	}
 	for i := 0; i+1 < len(ps); i++ {
 		a, b := strings.TrimSpace(ps[i]), strings.TrimSpace(ps[i+1])
 		switch {
 		case isStateCode(b) && usCityNames[NormArea(a)]:
-			return b, usBacked, true
+			return b, usBacked, NormArea(a), true
 		case isStateCode(a) && usCityNames[NormArea(b)]:
-			return a, usBacked, true
+			return a, usBacked, NormArea(b), true
 		}
 	}
-	return "", false, false
+	return "", false, "", false
 }
 
 // boundedRunes cuts s to at most n runes.

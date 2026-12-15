@@ -1,6 +1,10 @@
 package htmlscan
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestCommentEnd(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -78,6 +82,56 @@ func TestSelfClosed(t *testing.T) {
 		}
 		if got := SelfClosed(tc.doc, k, end); got != tc.want {
 			t.Errorf("SelfClosed(%q) = %v, want %v", tc.doc, got, tc.want)
+		}
+	}
+}
+
+// TestCommentEndLinearOverManyComments walks a 1 MiB run of short comments.
+// Each call must stop at its own closer rather than search the rest of the
+// document for the other closer form, or the walk is quadratic (seconds, not
+// milliseconds). It also checks the closer each walk lands on.
+func TestCommentEndLinearOverManyComments(t *testing.T) {
+	for name, unit := range map[string]string{
+		"standard closer":  "<!--a-->",
+		"bang closer":      "<!--a--!>",
+		"mixed, bang last": "<!--a-- --!>",
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := strings.Repeat(unit, (1<<20)/len(unit))
+			start := time.Now()
+			pos, n := 0, 0
+			for pos < len(doc) {
+				next, ok := CommentEnd(doc, pos+4)
+				if !ok || next != pos+len(unit) {
+					t.Fatalf("comment %d at %d: CommentEnd = (%d, %v), want (%d, true)", n, pos, next, ok, pos+len(unit))
+				}
+				pos, n = next, n+1
+			}
+			if took := time.Since(start); took > 2*time.Second {
+				t.Fatalf("walking %d comments took %v; want linear time", n, took)
+			}
+		})
+	}
+}
+
+func TestCommentEndEarliestCloser(t *testing.T) {
+	for doc, want := range map[string]int{
+		"<!-- a --!> b -->": 11,
+		"<!-- a --> b --!>": 10,
+		"<!-- a --->":       11,
+		"<!-- a --!-->":     13,
+		"<!-- a -- b -->":   15,
+		"<!-- a ---!>":      12,
+		"<!-- a -!> b -->":  16,
+	} {
+		got, ok := CommentEnd(doc, 4)
+		if !ok || got != want {
+			t.Errorf("CommentEnd(%q, 4) = (%d, %v), want (%d, true)", doc, got, ok, want)
+		}
+	}
+	for _, doc := range []string{"<!-- a --", "<!-- a -!>", "<!-- a --!"} {
+		if got, ok := CommentEnd(doc, 4); ok {
+			t.Errorf("CommentEnd(%q, 4) = (%d, true), want unterminated", doc, got)
 		}
 	}
 }

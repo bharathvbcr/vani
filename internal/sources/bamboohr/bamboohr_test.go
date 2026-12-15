@@ -1278,3 +1278,44 @@ func TestShareURLOwnershipCheck(t *testing.T) {
 		})
 	}
 }
+
+// A detail request that redirected and then failed (HTTP 500 at the landing
+// page) is a failed fetch, not a closed job or a bad row: the redirect check
+// classifies only an exchange that answered.
+func TestDetailRedirectThenFetchFailureFailsBoard(t *testing.T) {
+	ids := []string{"1", "2", "3", "4"}
+	for name, at := range map[string]string{
+		"careers landing":  "https://sortitt.bamboohr.com/careers",
+		"careers list":     "https://sortitt.bamboohr.com/careers/list",
+		"another job path": "https://sortitt.bamboohr.com/careers/99/detail",
+		"off host":         "https://other.bamboohr.com/careers/2/detail",
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := answerDoer{func(r *http.Request) (*http.Response, error) {
+				if r.URL.String() == listEndpoint {
+					return responseAt(r, listEndpoint, 200, listJSON(len(ids), ids...), nil), nil
+				}
+				rest, _ := strings.CutPrefix(r.URL.String(), detailBase)
+				id, _ := strings.CutSuffix(rest, "/detail")
+				if id == "2" {
+					return responseAt(r, at, http.StatusInternalServerError, "<html><body>Error</body></html>", nil), nil
+				}
+				return responseAt(r, r.URL.String(), 200, detailJSON(id, ""), nil), nil
+			}}
+			ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, _ int, _ string) {})
+			var stats srcutil.DetailStats
+			s := NewWith(d, Options{
+				Wait:   (&waits{}).wait,
+				Report: func(_ sources.Board, st srcutil.DetailStats) { stats = st },
+			}).(*source)
+			s.now = func() time.Time { return fixedNow }
+			got, err := s.List(ctx, board)
+			if err == nil || got != nil {
+				t.Fatalf("got %d postings, err=%v, stats=%+v; want the board to fail", len(got), err, stats)
+			}
+			if errors.Is(err, ErrBoardNotFound) {
+				t.Errorf("read as ErrBoardNotFound: %v", err)
+			}
+		})
+	}
+}

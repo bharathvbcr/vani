@@ -21,15 +21,22 @@ func CommentEnd(doc string, pos int) (next int, ok bool) {
 	if strings.HasPrefix(doc[pos:], "->") {
 		return pos + 2, true
 	}
-	rest := doc[pos:]
-	a, b := strings.Index(rest, "-->"), strings.Index(rest, "--!>")
-	switch {
-	case a < 0 && b < 0:
-		return 0, false
-	case b < 0 || (a >= 0 && a < b):
-		return pos + a + 3, true
-	default:
-		return pos + b + 4, true
+	// One forward scan for both closers, stopping at the first: searching
+	// the rest of the document for each form separately is quadratic over a
+	// page of many comments.
+	for i := pos; ; {
+		k := strings.Index(doc[i:], "--")
+		if k < 0 {
+			return 0, false
+		}
+		i += k
+		switch {
+		case strings.HasPrefix(doc[i+2:], ">"):
+			return i + 3, true
+		case strings.HasPrefix(doc[i+2:], "!>"):
+			return i + 4, true
+		}
+		i++
 	}
 }
 

@@ -840,7 +840,13 @@ export function readWidgetValue(el: HTMLElement): string[] {
   if (committed.length) return committed;
   if (t === "input" || t === "textarea") {
     const v = clean((el as HTMLInputElement).value);
-    return v ? [v] : [];
+    if (v) return [v];
+    // A promoted wrapper-combobox input ("<div role=combobox><span>Canada</span><input></div>") shows its chosen value
+    // in the wrapper's text, which a scan of the wrapper read before promotion.
+    const wrap = comboWrapperOf(el);
+    if (!wrap || wrap.localName === "input") return [];
+    const shown = ownText(wrap);
+    return shown && !PLACEHOLDER_TEXT.test(shown) ? [shown] : [];
   }
   const own = ownText(el);
   return own && !PLACEHOLDER_TEXT.test(own) ? [own] : [];
@@ -1062,7 +1068,8 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         info.options = comboOptions(target);
         info.value = readWidgetValue(target);
         if (isMultiWidget(target)) info.multi = true;
-        out.push({ info, els: [target], widget: "combobox", manual: comboManual(target) });
+        // A wrapper that opens a date or dialog picker stays manual after promotion, as it was before.
+        out.push({ info, els: [target], widget: "combobox", manual: comboManual(target) || (target !== el ? comboManual(el) : "") });
         continue;
       }
 

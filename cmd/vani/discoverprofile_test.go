@@ -844,3 +844,90 @@ func TestDiscoverProfileMultiProviderPartialRateLimitContinuesHealthyProviders(t
 		t.Errorf("beta = %+v, want all 3 searches from healthy himalayas", beta)
 	}
 }
+
+// With no --providers, profile discovery asks the providers whose hosts the
+// owner already approved: approving only himalayas.app runs Himalayas alone
+// rather than refusing for freehire.me, which was never approved.
+func TestDiscoverProfileImplicitProvidersAreTheApprovedOnes(t *testing.T) {
+	profileSetup(t, func(c *config.Config) {
+		c.AllowedHosts = slices.DeleteFunc(c.AllowedHosts, func(h string) bool { return h == freehire.Host })
+		c.AllowedHosts = append(c.AllowedHosts, dhimalayas.Host)
+	})
+	fakeStacks(t, nil, nil)
+	hmDoer := srctest.NewFunc(func(srctest.Request) (srctest.Reply, bool) {
+		return srctest.Reply{Status: 200, Body: []byte(`{"totalCount": 1, "jobs": [
+			{"guid": "h1", "title": "Inference Engineer", "companyName": "Acme", "applicationLink": "https://boards.greenhouse.io/acme/jobs/1"}
+		]}`)}, true
+	})
+	oldProv, oldSleep := newProviderDoer, discoverSleep
+	newProviderDoer = func(host string, _ int64) (egress.Doer, error) {
+		if host != dhimalayas.Host {
+			t.Errorf("asked %q; only himalayas.app is approved", host)
+			return nil, errors.New("unexpected host")
+		}
+		return hmDoer, nil
+	}
+	discoverSleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { newProviderDoer, discoverSleep = oldProv, oldSleep })
+
+	out, stderr := mustCode(t, 0, "watchlist", "discover", "--profile", "--json")
+	doc := profileDocOf(t, out)
+	if len(doc.Providers) != 1 || doc.Providers[0].Name != "himalayas" {
+		t.Fatalf("providers = %+v, want himalayas alone (stderr %q)", doc.Providers, stderr)
+	}
+	if _, ok := profileBoardIn(doc, "gh", "acme"); !ok {
+		t.Errorf("gh/acme not found: %+v", doc.Boards)
+	}
+}
+
+// With no provider host approved, the default stays freehire, which asks to
+// be allowed as before.
+func TestDiscoverProfileImplicitProvidersNoneApprovedAsksForFreehire(t *testing.T) {
+	profileSetup(t, func(c *config.Config) {
+		c.AllowedHosts = slices.DeleteFunc(c.AllowedHosts, func(h string) bool { return h == freehire.Host })
+	})
+	fakeStacks(t, nil, nil)
+	_, stderr := mustCode(t, 1, "watchlist", "discover", "--profile")
+	if !strings.Contains(stderr, freehire.Host) || !strings.Contains(stderr, "--allow-host") {
+		t.Errorf("want a freehire.me allow-host refusal, got %q", stderr)
+	}
+}
+
+// A dry run names the providers it would ask, and a single non-Freehire
+// provider's run prints the source credit the provider contract requires.
+func TestDiscoverProfileSingleProviderHeadingAndCredit(t *testing.T) {
+	profileSetup(t, func(c *config.Config) {
+		c.AllowedHosts = append(c.AllowedHosts, dremoteok.Host)
+	})
+	fakeStacks(t, nil, nil)
+	roDoer := srctest.NewFunc(func(srctest.Request) (srctest.Reply, bool) {
+		return srctest.Reply{Status: 200, Body: []byte(`[
+			{"legal": "Remote OK"},
+			{"id": "1", "company": "Acme", "position": "Inference Engineer", "tags": ["inference"], "apply_url": "https://boards.greenhouse.io/acme/jobs/3"}
+		]`)}, true
+	})
+	oldProv, oldSleep := newProviderDoer, discoverSleep
+	newProviderDoer = func(host string, _ int64) (egress.Doer, error) {
+		if host != dremoteok.Host {
+			t.Errorf("asked %q", host)
+			return nil, errors.New("unexpected host")
+		}
+		return roDoer, nil
+	}
+	discoverSleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { newProviderDoer, discoverSleep = oldProv, oldSleep })
+
+	dry, _ := mustCode(t, 0, "watchlist", "discover", "--profile", "--providers", "remoteok", "--dry-run")
+	if strings.Contains(dry, freehire.Host) || !strings.Contains(dry, dremoteok.Host) {
+		t.Errorf("dry-run heading should name remoteok.com, not freehire.me:\n%s", dry)
+	}
+	dryAll, _ := mustCode(t, 0, "watchlist", "discover", "--profile", "--providers", "remoteok,himalayas", "--dry-run")
+	if !strings.Contains(dryAll, "across 2 provider(s) (remoteok, himalayas)") {
+		t.Errorf("multi-provider dry-run heading:\n%s", dryAll)
+	}
+
+	out, _ := mustCode(t, 0, "watchlist", "discover", "--profile", "--providers", "remoteok")
+	if !strings.Contains(out, "Remote OK (https://remoteok.com)") {
+		t.Errorf("single-provider text output missing the Remote OK source credit:\n%s", out)
+	}
+}

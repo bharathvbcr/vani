@@ -447,17 +447,20 @@ func parseProviderNames(raw string) ([]string, error) {
 	return out, nil
 }
 
-// defaultProviderNames chooses freehire plus any additional approved providers
-// whose host is already in allowed_hosts.
+// defaultProviderNames chooses the providers whose host is already in
+// allowed_hosts, in knownDiscoverProviders order. With none approved it is
+// freehire alone, whose host check then asks to be allowed (--allow-host), as
+// before other providers existed. An explicit --providers list skips this and
+// keeps ensureProviderHosts' check for every host it names.
 func defaultProviderNames(allowed []string) []string {
-	names := []string{freehire.ProviderName}
+	var names []string
 	for _, s := range knownDiscoverProviders {
-		if s.name == freehire.ProviderName {
-			continue
-		}
 		if egress.AllowsHost(allowed, s.host) {
 			names = append(names, s.name)
 		}
+	}
+	if len(names) == 0 {
+		return []string{freehire.ProviderName}
 	}
 	return names
 }
