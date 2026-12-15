@@ -7,8 +7,8 @@
 // site's source.
 //
 // The page is untrusted: nothing in it is executed, the scan and traversal are
-// bounded (MaxBlocks, MaxTagLen, MaxDepth, MaxParseDepth), and blocks that are
-// not readable JobPostings are passed over.
+// bounded (MaxBlocks, MaxDepth, MaxParseDepth), and blocks that are not
+// readable JobPostings are passed over.
 package jsonld
 
 import (
@@ -21,15 +21,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/sources/htmlscan"
 	"github.com/bharathvbcr/Vani/internal/sources/htmltext"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 const (
-	// MaxBlocks bounds the JSON-LD blocks read from one page, MaxTagLen the
-	// opening tag of a script.
-	MaxBlocks = 8
-	MaxTagLen = 1024
+	// MaxBlocks bounds the JSON-LD blocks read from one page.
+	MaxBlocks = 20
 
 	// MaxDepth bounds the recursive walk looking for JobPosting nodes inside a
 	// parsed JSON-LD value (depth 0 is the root).
@@ -41,44 +40,76 @@ const (
 )
 
 // Blocks returns the bodies of the <script type="application/ld+json"> blocks
-// of a page, at most MaxBlocks of them, in document order. It is a small
-// tokenizer, not a parser (page.scanHTML is the same idea; that one is private
-// to the page board and gathers every anchor of the page too): it finds each
-// <script> opening tag, reads at most MaxTagLen bytes of it, takes the text up
-// to the next </script>, and resumes after it, so a "<script" inside another
-// script's text is never read as a tag. An opening tag or script that never
-// ends stops the scan rather than being guessed at.
+// of a page, at most MaxBlocks of them, in document order. Callers that need to
+// distinguish a complete scan with zero blocks from an early stop on truncated
+// markup should call BlocksStatus.
 func Blocks(doc string) []string {
-	var out []string
-	for i := 0; i < len(doc) && len(out) < MaxBlocks; {
-		j := htmltext.IndexFold(doc[i:], "<script")
+	blocks, _ := BlocksStatus(doc)
+	return blocks
+}
+
+// BlocksStatus scans doc in linear time using the shared HTML tokenizer and
+// returns up to MaxBlocks <script type="application/ld+json"> bodies in
+// document order. It skips HTML comments, respects single- and double-quoted
+// attribute values (including quoted '>'), and ignores rawtext/rcdata bodies
+// (<script>, <style>, <textarea>, <title>). When an unterminated comment, tag,
+// quote, or rawtext element stops the scan early, truncated describes where
+// scanning stopped; otherwise truncated is empty.
+func BlocksStatus(doc string) (blocks []string, truncated string) {
+	foreign := 0 // open <svg> and <math> elements around the scan point
+	for i := 0; i < len(doc); {
+		j := strings.IndexByte(doc[i:], '<')
 		if j < 0 {
 			break
 		}
-		k := i + j + len("<script")
-		if k >= len(doc) {
-			break
-		}
-		if c := doc[k]; c != '>' && c != '/' && c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\f' {
-			i = k // "<scripts", not a script tag
+		i += j
+		if strings.HasPrefix(doc[i:], "<!--") {
+			next, ok := htmlscan.CommentEnd(doc, i+4)
+			if !ok {
+				truncated = fmt.Sprintf("unterminated comment at byte %d", i)
+				break
+			}
+			i = next
 			continue
 		}
-		gt := strings.IndexByte(doc[k:min(len(doc), k+MaxTagLen)], '>')
-		if gt < 0 {
+		if i+1 >= len(doc) || !htmlscan.IsLetter(doc[i+1]) {
+			if foreign > 0 && strings.HasPrefix(doc[i:], "</") {
+				if n := htmlscan.EndTagName(doc, i+2); n == "svg" || n == "math" {
+					foreign--
+				}
+			}
+			i++
+			continue
+		}
+		name, k := htmlscan.TagName(doc, i+1)
+		attrs, end, ok := htmlscan.ParseAttrs(doc, k, name == "script")
+		if !ok {
+			truncated = fmt.Sprintf("unterminated <%s> tag at byte %d", name, i)
 			break
 		}
-		tag := htmltext.LowerASCII(doc[k : k+gt])
-		bodyAt := k + gt + 1
-		end := htmltext.IndexFold(doc[bodyAt:], "</script")
-		if end < 0 {
-			break
+		switch name {
+		case "svg", "math":
+			if !htmlscan.SelfClosed(doc, k, end) {
+				foreign++
+			}
+		case "script", "style", "textarea", "title":
+			if foreign > 0 && htmlscan.SelfClosed(doc, k, end) {
+				break
+			}
+			closeAt := htmltext.IndexFold(doc[end:], "</"+name)
+			if closeAt < 0 {
+				truncated = fmt.Sprintf("<%s> at byte %d has no closing tag", name, i)
+				return blocks, truncated
+			}
+			if name == "script" && len(blocks) < MaxBlocks &&
+				strings.EqualFold(strings.TrimSpace(attrs["type"]), "application/ld+json") {
+				blocks = append(blocks, doc[end:end+closeAt])
+			}
+			end += closeAt
 		}
-		if strings.Contains(tag, "application/ld+json") {
-			out = append(out, doc[bodyAt:bodyAt+end])
-		}
-		i = bodyAt + end
+		i = end
 	}
-	return out
+	return blocks, truncated
 }
 
 // StringList is a JSON string or an array of strings, as schema.org allows
