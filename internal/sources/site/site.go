@@ -316,19 +316,6 @@ func (c *retryAfterCaptureDoer) Do(ctx context.Context, req *http.Request) (*htt
 	return resp, err
 }
 
-func isRedirectStatus(code int) bool {
-	switch code {
-	case http.StatusMovedPermanently,
-		http.StatusFound,
-		http.StatusSeeOther,
-		http.StatusTemporaryRedirect,
-		http.StatusPermanentRedirect:
-		return true
-	default:
-		return false
-	}
-}
-
 func validateSameHostURL(rawURL, domain string) (*url.URL, error) {
 	if !utf8.ValidString(rawURL) || strings.ContainsFunc(rawURL, unicode.IsControl) {
 		return nil, fmt.Errorf("site: refused non-same-host https URL %q", rawURL)
@@ -350,32 +337,17 @@ func validateSameHostURL(rawURL, domain string) (*url.URL, error) {
 	return u, nil
 }
 
+// resolveSameHostRedirect is page.RedirectTarget held to domain: a hop that
+// leaves the discovered site is refused, not followed.
 func resolveSameHostRedirect(base *url.URL, rawLoc, domain string) (*url.URL, error) {
-	if !utf8.ValidString(rawLoc) || strings.ContainsFunc(rawLoc, unicode.IsControl) {
-		return nil, errors.New("redirect Location contains invalid UTF-8 or control characters")
-	}
-	parsedLoc, err := url.Parse(rawLoc)
+	next, err := page.RedirectTarget(base, rawLoc)
 	if err != nil {
-		return nil, fmt.Errorf("invalid redirect Location: %w", err)
+		return nil, err
 	}
-	resolved := base.ResolveReference(parsedLoc)
-	if !strings.EqualFold(resolved.Scheme, "https") || resolved.Opaque != "" {
-		return nil, fmt.Errorf("refused non-https redirect target %q", resolved.Redacted())
+	if !strings.EqualFold(next.Hostname(), domain) {
+		return nil, fmt.Errorf("redirected off %s to %s", domain, next.Hostname())
 	}
-	if resolved.User != nil {
-		return nil, errors.New("refused redirect target with userinfo")
-	}
-	if p := resolved.Port(); p != "" && p != "443" {
-		return nil, fmt.Errorf("refused redirect target with port %s", p)
-	}
-	if !strings.EqualFold(resolved.Hostname(), domain) {
-		return nil, fmt.Errorf("redirected off %s to %s", domain, resolved.Hostname())
-	}
-	resolved.Scheme = "https"
-	resolved.Host = strings.ToLower(resolved.Hostname())
-	resolved.Fragment = ""
-	resolved.RawFragment = ""
-	return resolved, nil
+	return next, nil
 }
 
 // fetchSameHost fetches rawURL through d via srcutil.GetExchange under
@@ -452,7 +424,7 @@ func fetchSameHost(
 			return fetchResponse{}, fmt.Errorf("site: %s redirected off %s to %s", currentURL, domain, x.FinalURL.Hostname())
 		}
 
-		if isRedirectStatus(x.Status) {
+		if page.IsRedirectStatus(x.Status) {
 			if hops >= maxRedirects {
 				return fetchResponse{}, fmt.Errorf("site: %s: %w (more than %d)", currentURL, egress.ErrTooManyRedirects, maxRedirects)
 			}

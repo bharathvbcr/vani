@@ -94,7 +94,10 @@ func readRobots(ctx context.Context, d egress.Doer, host string, timeout time.Du
 	return readRobotsUncached(ctx, d, host, timeout, unknown)
 }
 
-func isRedirectStatus(code int) bool {
+// IsRedirectStatus reports whether code is a redirect that names its target in
+// Location (301, 302, 303, 307, 308): the hops a reader on a NoRedirects
+// egress client follows itself.
+func IsRedirectStatus(code int) bool {
 	switch code {
 	case http.StatusMovedPermanently,
 		http.StatusFound,
@@ -107,7 +110,12 @@ func isRedirectStatus(code int) bool {
 	}
 }
 
-func resolveRobotsRedirect(base *url.URL, rawLoc string) (*url.URL, error) {
+// RedirectTarget resolves a redirect's Location against base and holds it to
+// the rules every manual hop follows: valid UTF-8 without control characters,
+// https only, no userinfo, no port but 443, a host name rather than an IP
+// literal. The fragment is dropped and the host lower-cased. It is the one
+// redirect check of the page and site readers.
+func RedirectTarget(base *url.URL, rawLoc string) (*url.URL, error) {
 	if !utf8.ValidString(rawLoc) || strings.ContainsFunc(rawLoc, unicode.IsControl) {
 		return nil, errors.New("redirect Location contains invalid UTF-8 or control characters")
 	}
@@ -153,7 +161,7 @@ func readRobotsUncached(ctx context.Context, d egress.Doer, host string, timeout
 	td := &attemptTimeoutDoer{next: d, timeout: timeout, onTimeout: cancelFetch}
 	hdr := http.Header{"User-Agent": {UserAgent}}
 	okStatus := func(code int) bool {
-		return (code >= 200 && code < 300) || isRedirectStatus(code)
+		return (code >= 200 && code < 300) || IsRedirectStatus(code)
 	}
 
 	for hops := 0; ; hops++ {
@@ -179,7 +187,7 @@ func readRobotsUncached(ctx context.Context, d egress.Doer, host string, timeout
 			}
 			return fail(err)
 		}
-		if isRedirectStatus(x.Status) {
+		if IsRedirectStatus(x.Status) {
 			if hops >= maxRobotsRedirects {
 				return fail(fmt.Errorf("%w (more than %d), so %s", egress.ErrTooManyRedirects, maxRobotsRedirects, unknown))
 			}
@@ -191,7 +199,7 @@ func readRobotsUncached(ctx context.Context, d egress.Doer, host string, timeout
 			if x.FinalURL != nil {
 				base = x.FinalURL
 			}
-			next, err := resolveRobotsRedirect(base, loc)
+			next, err := RedirectTarget(base, loc)
 			if err != nil {
 				return fail(fmt.Errorf("%s, so %s", err, unknown))
 			}
