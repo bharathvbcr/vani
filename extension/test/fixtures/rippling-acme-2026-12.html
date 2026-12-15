@@ -1,0 +1,78 @@
+<!-- Sanitized rippling application form fixture (acme.rippling-ats.com), captured 2026-12-12 via extension/scripts/sanitize-fixture.ts. Scripts, remote URLs, CSRF tokens, and personal data removed. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Corp - Infrastructure Engineer - Rippling</title>
+</head>
+<body>
+  <div data-rippling="true" class="rippling-ats-app">
+    <h1>Infrastructure Engineer</h1>
+    <form id="rippling-application-form" action="#" method="post">
+      <div class="field">
+        <label for="rip_resume">Resume / CV<span aria-hidden="true">*</span></label>
+        <input id="rip_resume" name="resume" type="file" required>
+      </div>
+      <div class="field">
+        <label for="rip_first_name">First Name<span aria-hidden="true">*</span></label>
+        <input id="rip_first_name" name="first_name" type="text" autocomplete="given-name" required value="">
+      </div>
+      <div class="field">
+        <label for="rip_last_name">Last Name<span aria-hidden="true">*</span></label>
+        <input id="rip_last_name" name="last_name" type="text" autocomplete="family-name" required value="">
+      </div>
+      <div class="field">
+        <label for="rip_email">Email Address<span aria-hidden="true">*</span></label>
+        <input id="rip_email" name="email" type="email" autocomplete="email" required value="">
+      </div>
+      <div class="field">
+        <label for="rip_phone">Phone Number</label>
+        <input id="rip_phone" name="phone" type="tel" autocomplete="tel" value="">
+      </div>
+      <div class="field">
+        <label for="rip_github">GitHub Profile</label>
+        <input id="rip_github" name="github_url" type="url" value="">
+      </div>
+      <div class="field">
+        <label for="rip_degree">Academic credential</label>
+        <select id="rip_degree" name="academic_credential">
+          <option value="">Select...</option>
+          <option value="High School">High School</option>
+          <option value="Bachelor's Degree">Bachelor's Degree</option>
+          <option value="Master's Degree">Master's Degree</option>
+          <option value="Doctorate">Doctorate</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="rip_work_auth">Are you legally authorized to work in the United States?<span aria-hidden="true">*</span></label>
+        <select id="rip_work_auth" name="work_authorization" required>
+          <option value="">Select...</option>
+          <option value="Yes">Yes</option>
+          <option value="No">No</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="rip_spons">Will you now or in the future require visa sponsorship?<span aria-hidden="true">*</span></label>
+        <select id="rip_spons" name="visa_sponsorship" required>
+          <option value="">Select...</option>
+          <option value="Yes">Yes</option>
+          <option value="No">No</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="rip_ai_policy">AI policy for applications<span aria-hidden="true">*</span></label>
+        <select id="rip_ai_policy" name="ai_policy_acknowledgement" required>
+          <option value="">Select...</option>
+          <option value="Yes">Yes</option>
+          <option value="No">No</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="rip_why">Why do you want to work at Acme?</label>
+        <textarea id="rip_why" name="why_acme"></textarea>
+      </div>
+      <button type="submit" id="rip_submit">Submit Application</button>
+    </form>
+  </div>
+</body>
+</html>

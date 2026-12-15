@@ -1,0 +1,58 @@
+<!-- Sanitized taleo application form fixture (acme.taleo.net), captured 2026-12-12 via extension/scripts/sanitize-fixture.ts. Scripts, remote URLs, CSRF tokens, and personal data removed. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Corp - Principal Software Engineer - Taleo (Step 2)</title>
+</head>
+<body>
+  <div id="taleoContent" data-taleo="true">
+    <h1>Principal Software Engineer</h1>
+    <div class="taleo-steps">
+      <span>Step 1: Contact Information</span>
+      <span aria-current="step">Step 2: Screening &amp; Legal</span>
+    </div>
+    <form id="taleo-step2-form" action="#" method="post">
+      <div class="field">
+        <label for="tl_degree">Academic credential</label>
+        <select id="tl_degree" name="educationCredential">
+          <option value="">Select...</option>
+          <option value="High School">High School</option>
+          <option value="Bachelor's Degree">Bachelor's Degree</option>
+          <option value="Master's Degree">Master's Degree</option>
+          <option value="Doctorate">Doctorate</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="tl_work_auth">Are you legally authorized to work in the United States?<span aria-hidden="true">*</span></label>
+        <select id="tl_work_auth" name="workAuthorization" required>
+          <option value="">Select...</option>
+          <option value="Yes">Yes</option>
+          <option value="No">No</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="tl_spons">Will you now or in the future require visa sponsorship?<span aria-hidden="true">*</span></label>
+        <select id="tl_spons" name="visaSponsorship" required>
+          <option value="">Select...</option>
+          <option value="Yes">Yes</option>
+          <option value="No">No</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="tl_arb">Arbitration Agreement<span aria-hidden="true">*</span></label>
+        <select id="tl_arb" name="arbitrationAgreement" required>
+          <option value="">Select...</option>
+          <option value="I agree">I agree</option>
+          <option value="I do not agree">I do not agree</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="tl_why">Why do you want to work at Acme?</label>
+        <textarea id="tl_why" name="motivationEssay"></textarea>
+      </div>
+      <button type="submit" id="tl_submit">Submit</button>
+    </form>
+  </div>
+</body>
+</html>

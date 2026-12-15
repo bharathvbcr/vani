@@ -1,0 +1,72 @@
+<!-- Sanitized bamboohr application form fixture (acme.bamboohr.com), captured 2026-12-12 via extension/scripts/sanitize-fixture.ts. Scripts, remote URLs, CSRF tokens, and personal data removed. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Corp - Backend Engineer - BambooHR</title>
+</head>
+<body>
+  <div class="BambooHR-ATS-board">
+    <h1>Backend Engineer</h1>
+    <form id="bamboohr-application-form" action="#" method="post">
+      <div class="field">
+        <label for="bhr_resume">Resume<span aria-hidden="true">*</span></label>
+        <input id="bhr_resume" name="resume" type="file" required>
+      </div>
+      <div class="field">
+        <label for="bhr_first_name">First Name<span aria-hidden="true">*</span></label>
+        <input id="bhr_first_name" name="firstName" type="text" autocomplete="given-name" required value="">
+      </div>
+      <div class="field">
+        <label for="bhr_last_name">Last Name<span aria-hidden="true">*</span></label>
+        <input id="bhr_last_name" name="lastName" type="text" autocomplete="family-name" required value="">
+      </div>
+      <div class="field">
+        <label for="bhr_email">Email<span aria-hidden="true">*</span></label>
+        <input id="bhr_email" name="email" type="email" autocomplete="email" required value="">
+      </div>
+      <div class="field">
+        <label for="bhr_phone">Phone</label>
+        <input id="bhr_phone" name="phone" type="tel" autocomplete="tel" value="">
+      </div>
+      <div class="field">
+        <label for="bhr_city">City</label>
+        <input id="bhr_city" name="city" type="text" autocomplete="address-level2" value="">
+      </div>
+      <div class="field">
+        <label for="bhr_linkedin">LinkedIn URL</label>
+        <input id="bhr_linkedin" name="linkedinUrl" type="url" value="">
+      </div>
+      <div class="field">
+        <label for="bhr_lang">Which programming language do you primarily build systems in?</label>
+        <input id="bhr_lang" name="coreLanguage" type="text" value="">
+      </div>
+      <div class="field">
+        <label for="bhr_start">When can you join our engineering group?</label>
+        <input id="bhr_start" name="joinTimeline" type="text" value="">
+      </div>
+      <div class="field">
+        <label for="bhr_spons">Will you now or in the future require visa sponsorship?<span aria-hidden="true">*</span></label>
+        <select id="bhr_spons" name="visaSponsorship" required>
+          <option value="">Select...</option>
+          <option value="Yes">Yes</option>
+          <option value="No">No</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="bhr_arb">Arbitration Agreement<span aria-hidden="true">*</span></label>
+        <select id="bhr_arb" name="arbitrationConsent" required>
+          <option value="">Select...</option>
+          <option value="I agree">I agree</option>
+          <option value="I do not agree">I do not agree</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="bhr_why">Why do you want to work at Acme?</label>
+        <textarea id="bhr_why" name="whyAcme"></textarea>
+      </div>
+      <button type="submit" id="bhr_submit">Submit Application</button>
+    </form>
+  </div>
+</body>
+</html>

@@ -9,6 +9,13 @@
       "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
     },
     {
+      "portal": "bamboohr",
+      "file": "bamboohr-acme-2026-12.html",
+      "host": "acme.bamboohr.com",
+      "capturedAt": "2026-12-12",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+    },
+    {
       "portal": "greenhouse",
       "file": "greenhouse-anthropic-2026-10.html",
       "host": "job-boards.greenhouse.io",
@@ -20,7 +27,19 @@
       "file": "icims-acme-2026-12.html",
       "host": "careers-acme.icims.com",
       "capturedAt": "2026-12-11",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Candidate Profile",
+          "file": "icims-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Additional Questions & Legal",
+          "file": "icims-acme-2026-12-step2.html"
+        }
+      ]
     },
     {
       "portal": "lever",
@@ -30,18 +49,87 @@
       "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
     },
     {
+      "portal": "rippling",
+      "file": "rippling-acme-2026-12.html",
+      "host": "acme.rippling-ats.com",
+      "capturedAt": "2026-12-12",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+    },
+    {
+      "portal": "smartrecruiters",
+      "file": "smartrecruiters-acme-2026-12.html",
+      "host": "jobs.smartrecruiters.com",
+      "capturedAt": "2026-12-12",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Personal Information",
+          "file": "smartrecruiters-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Experience & Disclosures",
+          "file": "smartrecruiters-acme-2026-12-step2.html"
+        }
+      ]
+    },
+    {
       "portal": "successfactors",
       "file": "successfactors-acme-2026-12.html",
       "host": "career4.successfactors.com",
       "capturedAt": "2026-12-11",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Profile & Job-Specific Information",
+          "file": "successfactors-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Qualifications & Compliance",
+          "file": "successfactors-acme-2026-12-step2.html"
+        }
+      ]
+    },
+    {
+      "portal": "taleo",
+      "file": "taleo-acme-2026-12.html",
+      "host": "acme.taleo.net",
+      "capturedAt": "2026-12-12",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Contact Information",
+          "file": "taleo-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Screening & Legal",
+          "file": "taleo-acme-2026-12-step2.html"
+        }
+      ]
     },
     {
       "portal": "workday",
       "file": "workday-acme-2026-12.html",
       "host": "wd5.myworkdayjobs.com",
       "capturedAt": "2026-12-12",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "steps": [
+        {
+          "step": 1,
+          "name": "My Information & Experience",
+          "file": "workday-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Legal Disclosures & Availability",
+          "file": "workday-acme-2026-12-step2.html"
+        }
+      ]
     }
   ]
 }

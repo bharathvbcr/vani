@@ -17,7 +17,38 @@ const PREEXISTING_LEGAL_EMAILS: Record<string, string[]> = {
 // RFC 2606 synthetic persona emails permitted in evaluation JSON corpus files.
 const SYNTHETIC_EVAL_EMAILS = ["alex.sample@example.invalid"];
 
-const REQUIRED_PORTALS = ["greenhouse", "workday", "lever", "ashby", "icims", "successfactors"] as const;
+const REQUIRED_PORTALS = [
+  "greenhouse",
+  "workday",
+  "lever",
+  "ashby",
+  "taleo",
+  "smartrecruiters",
+  "icims",
+  "bamboohr",
+  "rippling",
+  "successfactors",
+] as const;
+
+const MULTI_STEP_PORTALS = [
+  "workday",
+  "smartrecruiters",
+  "taleo",
+  "icims",
+  "successfactors",
+] as const;
+
+interface LabelEntry {
+  step?: number;
+  category?: string;
+  abstain?: boolean;
+  held_out?: boolean;
+}
+
+interface LabelsDoc {
+  portal: string;
+  fields: LabelEntry[];
+}
 
 describe("extension/test/fixtures/ guardrail", () => {
   const htmlFiles = readdirSync(FIXTURES_DIR)
@@ -27,21 +58,45 @@ describe("extension/test/fixtures/ guardrail", () => {
     .filter(f => f.endsWith(".labels.json") || f.startsWith("eval-") && f.endsWith(".json"))
     .sort();
 
-  test("fixtures directory contains sanitized HTML fixtures and .labels.json for all six target ATS portals", () => {
-    expect(htmlFiles.length).toBeGreaterThanOrEqual(6);
+  test("fixtures directory contains sanitized HTML fixtures, multi-step sequences, and .labels.json for all 10 target ATS portals", () => {
+    expect(htmlFiles.length).toBeGreaterThanOrEqual(15);
     const manifestPath = join(FIXTURES_DIR, "manifest.json");
     expect(existsSync(manifestPath)).toBe(true);
 
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as FixtureManifest;
-    const portals = new Set(manifest.fixtures.map(f => f.portal));
+    const byPortal = new Map(manifest.fixtures.map(f => [f.portal, f]));
     for (const required of REQUIRED_PORTALS) {
-      expect(portals.has(required)).toBe(true);
+      expect(byPortal.has(required)).toBe(true);
     }
+
+    for (const multiPortal of MULTI_STEP_PORTALS) {
+      const entry = byPortal.get(multiPortal);
+      expect(entry).toBeDefined();
+      expect(Array.isArray(entry?.steps)).toBe(true);
+      expect(entry!.steps!.length).toBeGreaterThanOrEqual(2);
+      entry!.steps!.forEach((s, idx) => {
+        expect(s.step).toBe(idx + 1);
+        expect(s.name.trim().length).toBeGreaterThan(0);
+        expect(existsSync(join(FIXTURES_DIR, s.file))).toBe(true);
+      });
+    }
+
+    let totalLegalLabels = 0;
     for (const entry of manifest.fixtures) {
       expect(existsSync(join(FIXTURES_DIR, entry.file))).toBe(true);
       const labelsFile = entry.file.replace(/\.html$/i, ".labels.json");
-      expect(existsSync(join(FIXTURES_DIR, labelsFile))).toBe(true);
+      const labelsPath = join(FIXTURES_DIR, labelsFile);
+      expect(existsSync(labelsPath)).toBe(true);
+
+      const labels = JSON.parse(readFileSync(labelsPath, "utf8")) as LabelsDoc;
+      expect(labels.portal).toBe(entry.portal);
+      expect(Array.isArray(labels.fields)).toBe(true);
+      const heldOutFillable = labels.fields.filter(f => f.held_out === true && !f.abstain);
+      expect(heldOutFillable.length).toBeGreaterThan(0);
+      totalLegalLabels += labels.fields.filter(f => f.category === "legal").length;
     }
+
+    expect(totalLegalLabels).toBeGreaterThan(0);
     expect(existsSync(join(FIXTURES_DIR, "eval-persona-bank.json"))).toBe(true);
     expect(existsSync(join(FIXTURES_DIR, "eval-similar-replay.json"))).toBe(true);
     expect(existsSync(join(FIXTURES_DIR, "eval-rework-replay.json"))).toBe(true);

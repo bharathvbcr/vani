@@ -152,7 +152,7 @@ jobs:
       - name: Bootstrap Go workspace siblings
         run: scripts/bootstrap.sh --no-init --no-build
 
-      - name: Run deterministic + replay browser stage runner (all 6 ATS portals)
+      - name: Run deterministic + replay browser stage runner (all 10 ATS portals, multi-step)
         run: |
           bun run extension/test/eval-runner.ts \
             --chrome "${{ steps.chrome.outputs.path }}" \
@@ -160,16 +160,17 @@ jobs:
             --mode replay \
             --out /tmp/autofill-eval-payloads
 
-      - name: Score all 3 stages and enforce accuracy + PII isolation gates
+      - name: Score all 3 stages, diff against baseline, and enforce accuracy + PII isolation gates
         run: |
           go run ./cmd/autofill-eval \
             --payloads /tmp/autofill-eval-payloads \
             --fixtures extension/test/fixtures \
             --mode replay \
+            --baseline extension/test/fixtures/eval-baseline-scorecard.json \
             --out /tmp/autofill-eval-scorecard.json \
             --summary-md /tmp/autofill-eval-summary.md
 
-      - name: Publish stage-attribution scorecard summary
+      - name: Publish stage-attribution scorecard and baseline delta summary
         if: always()
         run: |
           if [ -f /tmp/autofill-eval-summary.md ]; then

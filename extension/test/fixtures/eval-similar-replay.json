@@ -9,10 +9,46 @@
       "tier": "likely"
     },
     {
+      "a": "What is your primary coding language?",
+      "b": "Primary programming language",
+      "cos": 0.965,
+      "tier": "likely"
+    },
+    {
       "a": "Academic credential",
       "b": "Highest degree",
       "cos": 0.961,
       "tier": "likely"
+    },
+    {
+      "a": "Highest level of schooling completed",
+      "b": "Highest degree",
+      "cos": 0.954,
+      "tier": "likely"
+    },
+    {
+      "a": "Required transition notice window",
+      "b": "Notice period",
+      "cos": 0.958,
+      "tier": "likely"
+    },
+    {
+      "a": "Required transition notice window",
+      "b": "How much notice do you need to give?",
+      "cos": 0.962,
+      "tier": "likely"
+    },
+    {
+      "a": "How much advance notice do you require?",
+      "b": "Notice period",
+      "cos": 0.959,
+      "tier": "likely"
+    },
+    {
+      "a": "Preferred work city",
+      "b": "City",
+      "cos": 0.941,
+      "tier": "possible"
     },
     {
       "a": "Master's",

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "portal": "taleo",
+  "fixture": "taleo-acme-2026-12.html",
+  "host": "acme.taleo.net",
+  "fields": [
+    { "step": 1, "match_name": "resumeFile", "match_label": "Resume / CV", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "step": 1, "match_name": "et-ef-content-ftf-gp-j_id_id16pc9-page_0-cpi-cfrmsub-frm-dv_cs_candidate_personal_info_FirstName", "match_label": "First Name", "category": "personal", "expected": ["Alex"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 1, "match_name": "et-ef-content-ftf-gp-j_id_id16pc9-page_0-cpi-cfrmsub-frm-dv_cs_candidate_personal_info_LastName", "match_label": "Last Name", "category": "personal", "expected": ["Sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 1, "match_name": "candidateEmail", "match_label": "Email Address", "category": "personal", "expected": ["alex.sample@example.invalid"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 1, "match_name": "candidatePhone", "match_label": "Phone Number", "category": "personal", "expected": ["+1 555-0199"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 1, "match_name": "candidateCountry", "match_label": "Country", "category": "personal", "expected": ["United States"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "educationCredential", "match_label": "Academic credential", "category": "standard", "expected": ["Master's Degree"], "abstain": false, "personal": false, "held_out": true, "expected_stage": "embedding" },
+    { "step": 2, "match_name": "workAuthorization", "match_label": "Are you legally authorized to work in the United States?", "category": "work_authorization", "expected": ["Yes"], "abstain": false, "personal": true, "held_out": true, "expected_stage": "rework" },
+    { "step": 2, "match_name": "visaSponsorship", "match_label": "Will you now or in the future require visa sponsorship?", "category": "work_authorization", "expected": ["No"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "arbitrationAgreement", "match_label": "Arbitration Agreement", "category": "legal", "expected": ["I agree"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "motivationEssay", "match_label": "Why do you want to work at Acme?", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" }
+  ]
+}
