@@ -466,7 +466,8 @@ type dupRec struct {
 	cutOK       bool // markCutTitles: a cut title the cut-title rule may read as one
 	plOnce      sync.Once
 	pl          *placeParse // place: the location parsed once, for boardPlaceFit
-	tier        int8        // tierEmployer or tierJobBoard (tierOfPosting)
+	tier        int8        // tierEmployer or tierJobBoard (boardOfPosting)
+	board       string      // canonical job-board name (boardOfPosting); "" for tierEmployer
 	subj        subjKind    // what the stage may do to it (subjectOf)
 	urls        []string    // urlKeys: normalized identity links
 	reqs        []string    // requisitionIDs: folded, sorted requisition IDs
@@ -475,6 +476,19 @@ type dupRec struct {
 	srcDescDone bool
 	modes       uint8 // workModes: the title's explicit work-mode bits
 	modesDone   bool
+}
+
+// boardName returns the canonical job-board name for d, using the cached field
+// populated by buildRec and falling back to posting.SourceOfPosting if a
+// tierJobBoard struct literal (such as in unit tests) left board empty.
+func (d *dupRec) boardName() string {
+	if d.board != "" {
+		return d.board
+	}
+	if d.tier != tierJobBoard {
+		return ""
+	}
+	return posting.SourceOfPosting(d.rec.Key, d.rec.Posting.SourceHost).Name
 }
 
 // workModes returns titleWorkModes of the posting's title, read once. Only
@@ -661,7 +675,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	recs := make([]*dupRec, len(raw))
 	buildRec := func(i int) {
 		r := raw[i]
-		tier := tierOfPosting(r.Key, r.Posting.SourceHost)
+		tier, board := boardOfPosting(r.Key, r.Posting.SourceHost)
 		pl := parsePlace(r.Posting)
 		fk, _ := posting.FallbackKey(r.Posting.Company, r.Posting.Title, r.Posting.Location)
 		recs[i] = &dupRec{
@@ -669,7 +683,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 			title: textsim.TokenSet(looseTitleWords(r.Posting.Title)),
 			role:  roleTitle(r.Posting.Title), normRole: normRoleTitle(r.Posting.Title),
 			loc: pl.loose, pl: pl,
-			tier: tier, subj: subjectOf(r.Status, tier),
+			tier: tier, board: board, subj: subjectOf(r.Status, tier),
 			urls: urlKeys(r.Posting), reqs: requisitionIDs(r.Key, r.Posting), fallback: fk,
 		}
 		if lk := cutTitleLookup(r.Key, r.Posting.Title); lk != r.Posting.Title {
@@ -1342,7 +1356,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			// conflict will do (placeFitOf, read once per pair and only when
 			// needed). Same-board pairs stay strict.
 			onto := a.tier == tierJobBoard && b.tier == tierEmployer
-			crossBoard := a.tier == tierJobBoard && b.tier == tierJobBoard && a.rec.Key.ATS() != b.rec.Key.ATS()
+			crossBoard := isCrossBoard(a, b)
 			widenPair := onto || crossBoard
 			normRole := onto && !sameRole && a.normRole != "" && a.normRole == b.normRole && !modesConflict
 			samePlace := a.loc == b.loc
@@ -2583,7 +2597,7 @@ func titleMatchesBoundedWithScratch(a *dupRec, i int, recs []*dupRec, index map[
 		// A cut title scores an employer posting, or a same-company posting on
 		// another job board (crossBoard), on the better of its served title and
 		// its cut lookup.
-		if cut != nil && (recs[j].tier == tierEmployer || a.tier == tierJobBoard && recs[j].tier == tierJobBoard && a.rec.Key.ATS() != recs[j].rec.Key.ATS()) {
+		if cut != nil && (recs[j].tier == tierEmployer || isCrossBoard(a, recs[j])) {
 			if cn := cut[j]; cn > 0 {
 				sim = max(sim, float64(cn)/float64(len(a.cutTitle)+len(recs[j].title)-cn))
 			}
