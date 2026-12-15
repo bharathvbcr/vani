@@ -110,6 +110,9 @@ type fetchResponse struct {
 	status int
 	header http.Header
 	body   []byte
+	// final is the URL that answered after any redirects: the base for the
+	// document's relative references.
+	final *url.URL
 }
 
 // Discover inspects domain via d (fetching only URLs whose host equals domain),
@@ -350,11 +353,18 @@ func resolveSameHostRedirect(base *url.URL, rawLoc, domain string) (*url.URL, er
 	return next, nil
 }
 
+// errRedirectDisallowed is a redirect to a path the site's robots.txt
+// disallows: the target is not requested.
+var errRedirectDisallowed = errors.New("redirect target disallowed by robots.txt")
+
 // fetchSameHost fetches rawURL through d via srcutil.GetExchange under
 // per-request timeout and maxBytes limit, pacing via pacer when non-nil,
 // following up to maxRedirects same-host HTTPS 3xx hops, refusing any request
 // or redirect off domain, routing HTTP 429 through srcutil's HostThrottle and
-// rate-limit handling, and refusing any body exceeding maxBytes.
+// rate-limit handling, and refusing any body exceeding maxBytes. allow, when
+// non-nil, is the robots.txt check every redirect target must pass before it
+// is requested (rawURL itself is the caller's to check); a target it refuses
+// fails the fetch with errRedirectDisallowed. The robots.txt read passes nil.
 func fetchSameHost(
 	ctx context.Context,
 	d egress.Doer,
@@ -364,6 +374,7 @@ func fetchSameHost(
 	accept string,
 	timeout time.Duration,
 	maxBytes int64,
+	allow func(path string) bool,
 ) (fetchResponse, error) {
 	current, err := validateSameHostURL(rawURL, domain)
 	if err != nil {
@@ -440,14 +451,22 @@ func fetchSameHost(
 			if err != nil {
 				return fetchResponse{}, fmt.Errorf("site: %s: %w", currentURL, err)
 			}
+			if allow != nil && !allow(requestPath(next)) {
+				return fetchResponse{}, fmt.Errorf("site: %s: %w: %s", currentURL, errRedirectDisallowed, requestPath(next))
+			}
 			current = next
 			continue
 		}
 
+		final := current
+		if x.FinalURL != nil {
+			final = x.FinalURL
+		}
 		return fetchResponse{
 			status: x.Status,
 			header: x.Header,
 			body:   x.Body,
+			final:  final,
 		}, nil
 	}
 }
