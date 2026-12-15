@@ -51,7 +51,10 @@ func TestLDBlocks(t *testing.T) {
 		"empty":                               {``, nil},
 		"unterminated script":                 {`<script type="application/ld+json">{"a":10}`, nil},
 		"unterminated tag":                    {`<script type="application/ld+json"`, nil},
-		"tag over the cap":                    {`<script data-x="` + strings.Repeat("a", maxTagLen) + `" type="application/ld+json">{"a":11}</script>`, nil},
+		"long opening tag over 1024 bytes":    {`<script data-x="` + strings.Repeat("a", 2048) + `" type="application/ld+json">{"a":11}</script>`, []string{`{"a":11}`}},
+		"commented script skipped":            {`<!-- <script type="application/ld+json">{"a":0}</script> -->` + ld(`{"a":14}`), []string{`{"a":14}`}},
+		"quoted > in double-quoted attribute": {`<script data-expr="a > b" type="application/ld+json">{"a":15}</script>`, []string{`{"a":15}`}},
+		"quoted > in single-quoted attribute": {`<script data-expr='a > b' type='application/ld+json'>{"a":16}</script>`, []string{`{"a":16}`}},
 		"bare <script at end":                 {`<script`, nil},
 		"keeps the first before a broken one": {ld(`{"a":12}`) + `<script type="application/ld+json">{"a":13`, []string{`{"a":12}`}},
 	} {
@@ -62,10 +65,23 @@ func TestLDBlocks(t *testing.T) {
 			}
 		})
 	}
-	t.Run("capped", func(t *testing.T) {
-		got := ldBlocks(strings.Repeat(ld(`{}`), maxLDBlocks+5))
+	t.Run("capped at 20 in document order", func(t *testing.T) {
+		if maxLDBlocks != 20 {
+			t.Fatalf("maxLDBlocks = %d, want 20", maxLDBlocks)
+		}
+		var b strings.Builder
+		for i := 0; i < maxLDBlocks+5; i++ {
+			b.WriteString(ld(fmt.Sprintf(`{"i":%d}`, i)))
+		}
+		got := ldBlocks(b.String())
 		if len(got) != maxLDBlocks {
 			t.Fatalf("%d blocks, want the cap %d", len(got), maxLDBlocks)
+		}
+		for i, blk := range got {
+			want := fmt.Sprintf(`{"i":%d}`, i)
+			if blk != want {
+				t.Fatalf("block[%d] = %q, want %q", i, blk, want)
+			}
 		}
 	})
 }

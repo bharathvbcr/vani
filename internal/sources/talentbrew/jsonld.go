@@ -24,7 +24,6 @@ type (
 
 const (
 	maxLDBlocks = jsonld.MaxBlocks
-	maxTagLen   = jsonld.MaxTagLen
 )
 
 func ldBlocks(doc string) []string          { return jsonld.Blocks(doc) }

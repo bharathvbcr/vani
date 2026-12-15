@@ -1,6 +1,8 @@
 package jsonld
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -41,10 +43,128 @@ func TestDecodeReadsABlockWithARawTab(t *testing.T) {
 }
 
 func TestBlocksStopsAtMaxBlocks(t *testing.T) {
-	doc := strings.Repeat(`<script type="application/ld+json">{}</script>`, MaxBlocks+3)
-	if got := len(Blocks(doc)); got != MaxBlocks {
-		t.Fatalf("%d blocks, want %d", got, MaxBlocks)
+	if MaxBlocks != 20 {
+		t.Fatalf("MaxBlocks = %d, want 20", MaxBlocks)
 	}
+	var b strings.Builder
+	for i := 0; i < MaxBlocks+3; i++ {
+		fmt.Fprintf(&b, `<script type="application/ld+json">{"n":%d}</script>`, i)
+	}
+	got := Blocks(b.String())
+	if len(got) != MaxBlocks {
+		t.Fatalf("%d blocks, want %d", len(got), MaxBlocks)
+	}
+	for i, blk := range got {
+		want := fmt.Sprintf(`{"n":%d}`, i)
+		if blk != want {
+			t.Fatalf("block[%d] = %q, want %q", i, blk, want)
+		}
+	}
+}
+
+func TestBlocksHTML5EdgeCases(t *testing.T) {
+	longAttr := strings.Repeat("x", 2048)
+	for name, tc := range map[string]struct {
+		doc  string
+		want []string
+	}{
+		"long opening script tag over 1024 bytes": {
+			doc:  `<script data-pad="` + longAttr + `" type="application/ld+json">{"id":1}</script>`,
+			want: []string{`{"id":1}`},
+		},
+		"block after long non-ld script tag": {
+			doc:  `<script data-pad="` + longAttr + `">var x = 1;</script><script type="application/ld+json">{"id":2}</script>`,
+			want: []string{`{"id":2}`},
+		},
+		"commented jsonld script skipped": {
+			doc:  `<!-- <script type="application/ld+json">{"id":0}</script> --><script type="application/ld+json">{"id":3}</script>`,
+			want: []string{`{"id":3}`},
+		},
+		"quoted > inside double-quoted attribute": {
+			doc:  `<script data-expr="a > b" type="application/ld+json">{"id":4}</script>`,
+			want: []string{`{"id":4}`},
+		},
+		"quoted > inside single-quoted attribute": {
+			doc:  `<script data-expr='a > b' type='application/ld+json'>{"id":5}</script>`,
+			want: []string{`{"id":5}`},
+		},
+		"trimmed case-insensitive type": {
+			doc:  `<script type="  Application/LD+JSON  ">{"id":6}</script>`,
+			want: []string{`{"id":6}`},
+		},
+		"duplicate type attribute keeps first per HTML5": {
+			doc:  `<script type="text/javascript" type="application/ld+json">{"id":0}</script><script type="application/ld+json" type="text/javascript">{"id":7}</script>`,
+			want: []string{`{"id":7}`},
+		},
+		"raw entities inside script preserved": {
+			doc:  `<script type="application/ld+json">{"description":"a&nbsp;b &amp; c"}</script>`,
+			want: []string{`{"description":"a&nbsp;b &amp; c"}`},
+		},
+		"empty jsonld script": {
+			doc:  `<script type="application/ld+json"></script>`,
+			want: []string{``},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := ScanBlocks(tc.doc)
+			if err != nil {
+				t.Fatalf("ScanBlocks err = %v, want nil", err)
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("got %d blocks (%q), want %d (%q)", len(got), got, len(tc.want), tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("block[%d] = %q, want %q", i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestScanBlocksTruncation(t *testing.T) {
+	t.Run("unterminated ld+json script", func(t *testing.T) {
+		got, err := ScanBlocks(`<html><head><script type="application/ld+json">{"@type":"JobPosting"`)
+		if !errors.Is(err, ErrTruncated) {
+			t.Fatalf("err = %v, want ErrTruncated", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("got %q, want no partial block", got)
+		}
+	})
+
+	t.Run("unterminated non-ld script", func(t *testing.T) {
+		got, err := ScanBlocks(`<html><head><script>var x = 1;`)
+		if !errors.Is(err, ErrTruncated) {
+			t.Fatalf("err = %v, want ErrTruncated", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("got %q, want none", got)
+		}
+	})
+
+	t.Run("complete block before unterminated script", func(t *testing.T) {
+		doc := `<script type="application/ld+json">{"id":1}</script><script type="application/ld+json">{"id":2`
+		got, err := ScanBlocks(doc)
+		if !errors.Is(err, ErrTruncated) {
+			t.Fatalf("err = %v, want ErrTruncated", err)
+		}
+		if len(got) != 1 || got[0] != `{"id":1}` {
+			t.Fatalf("got %q, want [%q]", got, `{"id":1}`)
+		}
+	})
+
+	t.Run("HTML5 recovery on unterminated comment and opening tag yields no error", func(t *testing.T) {
+		for _, doc := range []string{
+			`<html><!-- <script type="application/ld+json">{"id":1}</script>`,
+			`<html><script type="application/ld+json"`,
+		} {
+			got, err := ScanBlocks(doc)
+			if err != nil || len(got) != 0 {
+				t.Fatalf("ScanBlocks(%q) = (%q, %v), want (nil, nil)", doc, got, err)
+			}
+		}
+	})
 }
 
 func TestStringListTakesOneOrMany(t *testing.T) {

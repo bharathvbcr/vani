@@ -324,13 +324,15 @@ func TestGoneJobsAreBoundedByMaxGone(t *testing.T) {
 func TestPagesThatAreNotGoneFailTheBoard(t *testing.T) {
 	head := `<html><head><meta property="og:title" content="Role" />`
 	cases := map[string]srctest.Reply{
-		"broken JSON-LD":   ok(head + `<script type="application/ld+json">{"@type":"JobPosting",</script></head></html>`),
-		"not a JobPosting": ok(head + `<script type="application/ld+json">{"@type":"Organization","name":"Meta"}</script></head></html>`),
-		"empty title":      ok(strings.Replace(fixture(t, "job.html"), `"title":"Hardware Engineer, PCB Layout"`, `"title":"  "`, 1)),
-		"bad date":         ok(strings.Replace(fixture(t, "job.html"), `"datePosted":"2026-10-01T17:10:09-07:00"`, `"datePosted":"last week"`, 1)),
-		"500":              {Status: 500, Body: []byte("x")},
-		"410":              {Status: 410, Body: []byte("x")},
-		"oversized":        {Status: 200, Body: []byte(strings.Repeat("x", maxDetailBody+1))},
+		"broken JSON-LD":              ok(head + `<script type="application/ld+json">{"@type":"JobPosting",</script></head></html>`),
+		"not a JobPosting":            ok(head + `<script type="application/ld+json">{"@type":"Organization","name":"Meta"}</script></head></html>`),
+		"unterminated ld+json script": ok(head + `<script type="application/ld+json">{"@type":"JobPosting","title":"Cut"`),
+		"unterminated script":         ok(head + `<script>requireLazy(["TimeSliceImpl"],function(){`),
+		"empty title":                 ok(strings.Replace(fixture(t, "job.html"), `"title":"Hardware Engineer, PCB Layout"`, `"title":"  "`, 1)),
+		"bad date":                    ok(strings.Replace(fixture(t, "job.html"), `"datePosted":"2026-10-01T17:10:09-07:00"`, `"datePosted":"last week"`, 1)),
+		"500":                         {Status: 500, Body: []byte("x")},
+		"410":                         {Status: 410, Body: []byte("x")},
+		"oversized":                   {Status: 200, Body: []byte(strings.Repeat("x", maxDetailBody+1))},
 	}
 	for name, rp := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -343,8 +345,33 @@ func TestPagesThatAreNotGoneFailTheBoard(t *testing.T) {
 			if strings.Contains(err.Error(), "are gone") || errors.Is(err, srcutil.ErrBoardNotFound) {
 				t.Errorf("read as gone: %v", err)
 			}
+			if name == "unterminated ld+json script" || name == "unterminated script" {
+				if !errors.Is(err, ErrShape) {
+					t.Errorf("err = %v, want ErrShape", err)
+				}
+			}
 			if len(*reps) != 1 || (*reps)[0].Gone != 0 {
 				t.Errorf("reports %+v", *reps)
+			}
+		})
+	}
+}
+
+// Per HTML5 rules, html.Tokenizer silently recovers from unterminated comments
+// and unterminated opening tags at EOF, yielding zero blocks with no error.
+// Meta treats those partial responses as gone (bounded by srcutil.MaxGone),
+// whereas truncation inside an open <script> element triggers ErrShape.
+func TestPartialHTMLRecoveryBehavior(t *testing.T) {
+	for name, body := range map[string]string{
+		"unterminated comment":     `<html><head><!-- <script type="application/ld+json">{"@type":"JobPosting"}</script>`,
+		"unterminated opening tag": `<html><head><script type="application/ld+json"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ids := idsN(20)
+			s, reps := newBounded(t, site(t, ids, map[string]srctest.Reply{ids[5]: ok(body)}), nil)
+			got, err := s.List(context.Background(), board)
+			if err != nil || len(got) != 19 || len(*reps) != 1 || (*reps)[0].Gone != 1 {
+				t.Fatalf("got %d postings, err=%v, reps=%+v; want 19 postings with Gone=1", len(got), err, *reps)
 			}
 		})
 	}

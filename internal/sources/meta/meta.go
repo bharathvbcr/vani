@@ -434,7 +434,15 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Boar
 	if final := tr.Final(); final != nil && !sameAddress(final, r.id) {
 		return posting.Posting{}, fmt.Errorf("%w: the page for job %s came from %s%s, not its own address", ErrShape, r.id, final.Hostname(), final.EscapedPath())
 	}
-	blocks := jsonld.Blocks(string(body))
+	// ScanBlocks reports unterminated <script> elements and non-EOF tokenizer
+	// errors so truncated script responses fail with ErrShape rather than being
+	// miscounted as gone. Per HTML5 rules, html.Tokenizer silently recovers from
+	// unterminated comments or opening tags at EOF; those yield zero blocks and
+	// fall through to errDetailGone, which remains bounded by srcutil.MaxGone.
+	blocks, err := jsonld.ScanBlocks(string(body))
+	if err != nil {
+		return posting.Posting{}, fmt.Errorf("%w: job %s: %v", ErrShape, r.id, err)
+	}
 	posts := jsonld.ExtractBlocks(blocks)
 	if len(posts) == 0 {
 		if len(blocks) == 0 {

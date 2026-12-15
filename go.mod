@@ -6,6 +6,7 @@ require (
 	github.com/bharathvbcr/Manvi/manvi v0.0.0
 	github.com/bharathvbcr/decide v0.0.0
 	github.com/bharathvbcr/tessl/go v0.0.0
+	golang.org/x/net v0.65.0
 )
 
 // decide is the shared decision-client module (question, readings, router,

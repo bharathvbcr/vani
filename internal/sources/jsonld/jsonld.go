@@ -7,8 +7,8 @@
 // site's source.
 //
 // The page is untrusted: nothing in it is executed, the scan and traversal are
-// bounded (MaxBlocks, MaxTagLen, MaxDepth, MaxParseDepth), and blocks that are
-// not readable JobPostings are passed over.
+// bounded (MaxBlocks, MaxDepth, MaxParseDepth), and blocks that are not
+// readable JobPostings are passed over.
 package jsonld
 
 import (
@@ -21,15 +21,15 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/net/html"
+
 	"github.com/bharathvbcr/Vani/internal/sources/htmltext"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 const (
-	// MaxBlocks bounds the JSON-LD blocks read from one page, MaxTagLen the
-	// opening tag of a script.
-	MaxBlocks = 8
-	MaxTagLen = 1024
+	// MaxBlocks bounds the JSON-LD blocks read from one page.
+	MaxBlocks = 20
 
 	// MaxDepth bounds the recursive walk looking for JobPosting nodes inside a
 	// parsed JSON-LD value (depth 0 is the root).
@@ -40,45 +40,94 @@ const (
 	MaxParseDepth = 64
 )
 
+// ErrTruncated reports that the HTML tokenizer reached EOF inside an
+// unterminated <script> element or encountered a non-EOF tokenization error.
+var ErrTruncated = errors.New("jsonld: truncated HTML")
+
 // Blocks returns the bodies of the <script type="application/ld+json"> blocks
-// of a page, at most MaxBlocks of them, in document order. It is a small
-// tokenizer, not a parser (page.scanHTML is the same idea; that one is private
-// to the page board and gathers every anchor of the page too): it finds each
-// <script> opening tag, reads at most MaxTagLen bytes of it, takes the text up
-// to the next </script>, and resumes after it, so a "<script" inside another
-// script's text is never read as a tag. An opening tag or script that never
-// ends stops the scan rather than being guessed at.
+// of a page, at most MaxBlocks of them, in document order. It delegates to
+// ScanBlocks and discards any truncation error; callers that must distinguish
+// a truncated response from an empty valid page should call ScanBlocks.
 func Blocks(doc string) []string {
+	blocks, _ := ScanBlocks(doc)
+	return blocks
+}
+
+// ScanBlocks tokenizes doc with golang.org/x/net/html and returns the bodies
+// of up to MaxBlocks <script type="application/ld+json"> elements in document
+// order. It stops reading once MaxBlocks complete blocks have been collected.
+//
+// The tokenizer's buffer stays unbounded (SetMaxBuf is left at its default 0;
+// callers already bound doc via their adapter detail body cap) so long opening
+// tags never fail with html.ErrBufferExceeded.
+//
+// If EOF is reached while inside an unterminated <script> element, or if the
+// tokenizer returns a non-EOF error, ScanBlocks omits the incomplete block and
+// returns all previously completed blocks along with an error wrapping
+// ErrTruncated. Per WHATWG HTML5 tokenization rules, html.Tokenizer silently
+// recovers from unterminated HTML comments and unterminated opening tags at
+// EOF without entering a script element, yielding io.EOF with no error.
+func ScanBlocks(doc string) ([]string, error) {
+	z := html.NewTokenizer(strings.NewReader(doc))
 	var out []string
-	for i := 0; i < len(doc) && len(out) < MaxBlocks; {
-		j := htmltext.IndexFold(doc[i:], "<script")
-		if j < 0 {
-			break
+	var body strings.Builder
+	inScript := false
+	isJSONLD := false
+	for {
+		tt := z.Next()
+		switch tt {
+		case html.ErrorToken:
+			err := z.Err()
+			if errors.Is(err, io.EOF) {
+				if inScript {
+					return out, fmt.Errorf("%w: unterminated <script> element", ErrTruncated)
+				}
+				return out, nil
+			}
+			return out, fmt.Errorf("%w: %v", ErrTruncated, err)
+
+		case html.StartTagToken:
+			tn, hasAttr := z.TagName()
+			if string(tn) != "script" {
+				continue
+			}
+			inScript = true
+			isJSONLD = false
+			body.Reset()
+			sawType := false
+			for hasAttr {
+				k, v, more := z.TagAttr()
+				hasAttr = more
+				if !sawType && string(k) == "type" {
+					sawType = true
+					isJSONLD = strings.EqualFold(strings.TrimSpace(string(v)), "application/ld+json")
+				}
+			}
+
+		case html.TextToken:
+			if inScript && isJSONLD {
+				body.Write(z.Text())
+			}
+
+		case html.EndTagToken:
+			if !inScript {
+				continue
+			}
+			tn, _ := z.TagName()
+			if string(tn) != "script" {
+				continue
+			}
+			if isJSONLD {
+				out = append(out, body.String())
+				if len(out) >= MaxBlocks {
+					return out, nil
+				}
+			}
+			inScript = false
+			isJSONLD = false
+			body.Reset()
 		}
-		k := i + j + len("<script")
-		if k >= len(doc) {
-			break
-		}
-		if c := doc[k]; c != '>' && c != '/' && c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\f' {
-			i = k // "<scripts", not a script tag
-			continue
-		}
-		gt := strings.IndexByte(doc[k:min(len(doc), k+MaxTagLen)], '>')
-		if gt < 0 {
-			break
-		}
-		tag := htmltext.LowerASCII(doc[k : k+gt])
-		bodyAt := k + gt + 1
-		end := htmltext.IndexFold(doc[bodyAt:], "</script")
-		if end < 0 {
-			break
-		}
-		if strings.Contains(tag, "application/ld+json") {
-			out = append(out, doc[bodyAt:bodyAt+end])
-		}
-		i = bodyAt + end
 	}
-	return out
 }
 
 // StringList is a JSON string or an array of strings, as schema.org allows
