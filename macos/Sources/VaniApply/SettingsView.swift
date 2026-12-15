@@ -422,21 +422,23 @@ struct SettingsView: View {
         }
 
         private func chip(_ entry: String) -> some View {
-            HStack(spacing: 4) {
+            HStack(spacing: 2) {
                 Text(verbatim: entry).lineLimit(1)
-                Button {
+                AccessibleIconButton(
+                    "Remove \(entry)",
+                    systemImage: "xmark.circle.fill",
+                    help: "Remove \u{201C}\(entry)\u{201D}",
+                    minHitTarget: CGSize(width: 24, height: 24)
+                ) {
                     let index = entries.firstIndex(of: entry) ?? entries.count
                     entries.removeAll { $0 == entry }
                     onRemove(entry, index)
-                } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("Remove \u{201C}\(entry)\u{201D}")
-                .accessibilityLabel("Remove \(entry)")
+                .foregroundStyle(.secondary)
             }
             .font(.callout)
-            .padding(.leading, 8).padding(.trailing, 5).padding(.vertical, 3)
+            .padding(.leading, 8).padding(.trailing, 2).padding(.vertical, 1)
             .background(.quaternary, in: Capsule())
         }
 
