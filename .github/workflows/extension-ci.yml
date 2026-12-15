@@ -1,7 +1,7 @@
 # Hosted CI browser gate for the Vani Apply browser extension.
 # Runs on ubuntu-latest without macOS signing identities, native messaging, or live network calls
 # to external ATS domains: typecheck, Bun unit/guardrail tests, and headless Chromium fixture tests
-# (extension/test/live.ts) across all six target ATS portals.
+# (extension/test/live.ts) with field-accuracy metrics across all 10 named ATS portals.
 name: extension-ci
 
 on:
@@ -63,10 +63,30 @@ jobs:
         working-directory: extension
         run: bun test --parallel
 
-      - name: Headless Chromium browser fixture gate (all 6 ATS portals)
+      - name: Headless Chromium browser fixture gate (all 10 ATS portals)
         run: |
           set -o pipefail
-          bun run extension/test/live.ts --chrome "${{ steps.chrome.outputs.path }}" 2>&1 | tee /tmp/vani-live.log
+          bun run extension/test/live.ts \
+            --chrome "${{ steps.chrome.outputs.path }}" \
+            --report /tmp/vani-accuracy-report.json \
+            --summary /tmp/vani-accuracy-summary.md \
+            2>&1 | tee /tmp/vani-live.log
+
+      - name: Publish ATS field-accuracy summary
+        if: always()
+        run: |
+          if [ -f /tmp/vani-accuracy-summary.md ]; then
+            cat /tmp/vani-accuracy-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload ATS field-accuracy report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: extension-accuracy-report
+          path: /tmp/vani-accuracy-report.json
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload live.ts failure log
         if: failure()

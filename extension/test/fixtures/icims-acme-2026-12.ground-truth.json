@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "portal": "icims",
+  "fixture": "icims-acme-2026-12.html",
+  "host": "careers-acme.icims.com",
+  "fields": [
+    {
+      "selector": "#icims_resume",
+      "label": "Resume",
+      "controlKind": "file",
+      "expect": "blank",
+      "answerKey": null,
+      "expectedValue": "",
+      "blankReason": "no_resume_in_bank"
+    },
+    {
+      "selector": "#rcf_first_name",
+      "label": "First Name",
+      "controlKind": "input",
+      "expect": "fill",
+      "answerKey": "first name",
+      "expectedValue": "Test"
+    },
+    {
+      "selector": "#rcf_last_name",
+      "label": "Last Name",
+      "controlKind": "input",
+      "expect": "fill",
+      "answerKey": "last name",
+      "expectedValue": "Applicant"
+    },
+    {
+      "selector": "#rcf_email",
+      "label": "Email",
+      "controlKind": "input",
+      "expect": "fill",
+      "answerKey": "email",
+      "expectedValue": "applicant@example.invalid"
+    },
+    {
+      "selector": "#rcf_phone",
+      "label": "Phone",
+      "controlKind": "input",
+      "expect": "fill",
+      "answerKey": "phone",
+      "expectedValue": "555-0100"
+    },
+    {
+      "selector": "#rcf_city",
+      "label": "City",
+      "controlKind": "input",
+      "expect": "fill",
+      "answerKey": "city",
+      "expectedValue": "Testville"
+    },
+    {
+      "selector": "#rcf_linkedin",
+      "label": "LinkedIn Profile",
+      "controlKind": "input",
+      "expect": "fill",
+      "answerKey": "linkedin",
+      "expectedValue": "https://www.linkedin.com/in/test-applicant"
+    },
+    {
+      "selector": "#rcf_spons",
+      "label": "Will you now or in the future require visa sponsorship?",
+      "controlKind": "select",
+      "expect": "fill",
+      "answerKey": "visa sponsorship",
+      "expectedValue": "No"
+    },
+    {
+      "selector": "#rcf_reloc",
+      "label": "Are you open to relocation?",
+      "controlKind": "select",
+      "expect": "fill",
+      "answerKey": "open to relocation",
+      "expectedValue": "Yes"
+    },
+    {
+      "selector": "#rcf_why",
+      "label": "Why do you want to work at Acme?",
+      "controlKind": "textarea",
+      "expect": "blank",
+      "answerKey": null,
+      "expectedValue": "",
+      "blankReason": "essay"
+    }
+  ]
+}

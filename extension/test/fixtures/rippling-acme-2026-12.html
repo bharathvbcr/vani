@@ -1,0 +1,94 @@
+<!-- Sanitized rippling application form fixture (ats.rippling.com), captured 2026-12-14 via extension/scripts/sanitize-fixture.ts. Scripts, remote URLs, CSRF tokens, and personal data removed. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Corp - Infrastructure Engineer | Rippling ATS</title>
+</head>
+<body>
+  <div class="rippling-ats-app" data-rippling="true">
+    <h1>Infrastructure Engineer</h1>
+    <form id="rippling-application-form" class="rippling-form" action="#" method="post">
+      <input type="hidden" id="rippling-posting-slug" name="postingSlug" value="acme-infra-1234">
+      <div class="rippling-field">
+        <label for="rippling-resume">Resume / CV<span aria-hidden="true">*</span></label>
+        <div class="rippling-upload" id="rippling-resume-box">
+          <button type="button">Upload Resume</button>
+          <input id="rippling-resume" name="resume" type="file" required style="display:none" aria-hidden="true" tabindex="-1">
+        </div>
+      </div>
+      <div class="rippling-field">
+        <label for="rippling-portfolio-file">Work Sample (Optional)</label>
+        <div class="rippling-upload" id="rippling-sample-box">
+          <button type="button">Upload File</button>
+          <input id="rippling-portfolio-file" name="workSample" type="file" style="display:none" aria-hidden="true" tabindex="-1">
+        </div>
+      </div>
+      <div class="rippling-field">
+        <label for="rippling-first-name">First Name<span aria-hidden="true">*</span></label>
+        <input id="rippling-first-name" name="first_name" type="text" autocomplete="given-name" required value="">
+      </div>
+      <div class="rippling-field">
+        <label for="rippling-last-name">Last Name<span aria-hidden="true">*</span></label>
+        <input id="rippling-last-name" name="last_name" type="text" autocomplete="family-name" required value="">
+      </div>
+      <div class="rippling-field">
+        <label for="rippling-email">Email<span aria-hidden="true">*</span></label>
+        <input id="rippling-email" name="email" type="email" autocomplete="email" required value="">
+      </div>
+      <div class="rippling-field">
+        <label for="rippling-phone">Phone</label>
+        <input id="rippling-phone" name="phone" type="tel" autocomplete="tel" value="">
+      </div>
+      <div class="rippling-field">
+        <label for="rippling-city">City</label>
+        <input id="rippling-city" name="city" type="text" autocomplete="address-level2" value="">
+      </div>
+      <div class="rippling-field">
+        <label for="rippling-country">Country</label>
+        <select id="rippling-country" name="country" autocomplete="country-name">
+          <option value="">Select...</option>
+          <option value="United States">United States</option>
+          <option value="Canada">Canada</option>
+          <option value="United Kingdom">United Kingdom</option>
+        </select>
+      </div>
+      <div class="rippling-field">
+        <label for="rippling-linkedin">LinkedIn Profile</label>
+        <input id="rippling-linkedin" name="linkedin_url" type="url" value="">
+      </div>
+      <div class="rippling-field">
+        <label for="rippling-github">GitHub Profile</label>
+        <input id="rippling-github" name="github_url" type="url" value="">
+      </div>
+      <fieldset class="rippling-field">
+        <legend>Will you now or in the future require visa sponsorship?</legend>
+        <label><input type="radio" name="rippling_sponsorship" value="Yes"> Yes</label>
+        <label><input type="radio" name="rippling_sponsorship" value="No"> No</label>
+      </fieldset>
+      <div class="rippling-field">
+        <label for="rippling-relocate">Are you open to relocation?</label>
+        <select id="rippling-relocate" name="rippling_relocation">
+          <option value="">Select...</option>
+          <option value="Yes">Yes</option>
+          <option value="No">No</option>
+        </select>
+      </div>
+      <div class="rippling-field">
+        <label for="rippling-why">Why do you want to work at Acme?</label>
+        <textarea id="rippling-why" name="why_acme"></textarea>
+      </div>
+      <div class="rippling-field">
+        <label for="rippling-gender">Gender</label>
+        <select id="rippling-gender" name="eeo_gender">
+          <option value="">Select...</option>
+          <option value="Female">Female</option>
+          <option value="Male">Male</option>
+          <option value="Decline to self-identify">Decline to self-identify</option>
+        </select>
+      </div>
+      <button type="submit" id="rippling-submit">Submit Application</button>
+    </form>
+  </div>
+</body>
+</html>

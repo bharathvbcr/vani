@@ -17,7 +17,32 @@
 import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 
-export type AtsPortal = "greenhouse" | "workday" | "lever" | "ashby" | "icims" | "successfactors";
+export const ALL_ATS_PORTALS = [
+  "greenhouse",
+  "workday",
+  "lever",
+  "ashby",
+  "smartrecruiters",
+  "taleo",
+  "icims",
+  "bamboohr",
+  "rippling",
+  "successfactors",
+] as const;
+
+export type AtsPortal = (typeof ALL_ATS_PORTALS)[number];
+
+export const NON_WORKDAY_ATS_PORTALS = [
+  "ashby",
+  "bamboohr",
+  "greenhouse",
+  "icims",
+  "lever",
+  "rippling",
+  "smartrecruiters",
+  "successfactors",
+  "taleo",
+] as const satisfies readonly Exclude<AtsPortal, "workday">[];
 
 export interface FixtureViolation {
   kind: "script" | "remote_url" | "csrf_token" | "secret" | "pii";
@@ -57,6 +82,7 @@ export interface FixtureManifestEntry {
   host: string;
   capturedAt: string;
   sanitizedBy: string;
+  groundTruth?: string;
 }
 
 export interface FixtureManifest {
@@ -587,7 +613,7 @@ export async function runCli(argv: string[]): Promise<number> {
 
   const portal = String(args.portal ?? "").trim().toLowerCase();
   if (!portal) {
-    throw new Error("--portal is required (e.g. greenhouse, lever, ashby, workday, icims, successfactors)");
+    throw new Error(`--portal is required (e.g. ${ALL_ATS_PORTALS.join(", ")})`);
   }
   const defaultFixturesDir = resolve(import.meta.dir, "../test/fixtures");
   const capturedAt = String(args["captured-at"] ?? new Date().toISOString().slice(0, 10));

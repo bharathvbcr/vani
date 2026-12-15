@@ -1,0 +1,133 @@
+{
+  "version": 1,
+  "portal": "rippling",
+  "fixture": "rippling-acme-2026-12.html",
+  "host": "ats.rippling.com",
+  "fields": [
+    {
+      "selector": "#rippling-posting-slug",
+      "label": "Posting Slug",
+      "controlKind": "hidden",
+      "expect": "blank",
+      "answerKey": null,
+      "expectedValue": "acme-infra-1234",
+      "blankReason": "hidden"
+    },
+    {
+      "selector": "#rippling-resume",
+      "label": "Resume / CV",
+      "controlKind": "file",
+      "expect": "blank",
+      "answerKey": null,
+      "expectedValue": "",
+      "blankReason": "no_resume_in_bank"
+    },
+    {
+      "selector": "#rippling-portfolio-file",
+      "label": "Work Sample (Optional)",
+      "controlKind": "file",
+      "expect": "blank",
+      "answerKey": null,
+      "expectedValue": "",
+      "blankReason": "non_resume_upload"
+    },
+    {
+      "selector": "#rippling-first-name",
+      "label": "First Name",
+      "controlKind": "input",
+      "expect": "fill",
+      "answerKey": "first name",
+      "expectedValue": "Test"
+    },
+    {
+      "selector": "#rippling-last-name",
+      "label": "Last Name",
+      "controlKind": "input",
+      "expect": "fill",
+      "answerKey": "last name",
+      "expectedValue": "Applicant"
+    },
+    {
+      "selector": "#rippling-email",
+      "label": "Email",
+      "controlKind": "input",
+      "expect": "fill",
+      "answerKey": "email",
+      "expectedValue": "applicant@example.invalid"
+    },
+    {
+      "selector": "#rippling-phone",
+      "label": "Phone",
+      "controlKind": "input",
+      "expect": "fill",
+      "answerKey": "phone",
+      "expectedValue": "555-0100"
+    },
+    {
+      "selector": "#rippling-city",
+      "label": "City",
+      "controlKind": "input",
+      "expect": "fill",
+      "answerKey": "city",
+      "expectedValue": "Testville"
+    },
+    {
+      "selector": "#rippling-country",
+      "label": "Country",
+      "controlKind": "select",
+      "expect": "fill",
+      "answerKey": "country",
+      "expectedValue": "United States"
+    },
+    {
+      "selector": "#rippling-linkedin",
+      "label": "LinkedIn Profile",
+      "controlKind": "input",
+      "expect": "fill",
+      "answerKey": "linkedin",
+      "expectedValue": "https://www.linkedin.com/in/test-applicant"
+    },
+    {
+      "selector": "#rippling-github",
+      "label": "GitHub Profile",
+      "controlKind": "input",
+      "expect": "fill",
+      "answerKey": "github",
+      "expectedValue": "https://github.com/test-applicant"
+    },
+    {
+      "selector": "input[type='radio'][name='rippling_sponsorship']",
+      "label": "Will you now or in the future require visa sponsorship?",
+      "controlKind": "radio",
+      "expect": "fill",
+      "answerKey": "visa sponsorship",
+      "expectedValue": "No"
+    },
+    {
+      "selector": "#rippling-relocate",
+      "label": "Are you open to relocation?",
+      "controlKind": "select",
+      "expect": "fill",
+      "answerKey": "open to relocation",
+      "expectedValue": "Yes"
+    },
+    {
+      "selector": "#rippling-why",
+      "label": "Why do you want to work at Acme?",
+      "controlKind": "textarea",
+      "expect": "blank",
+      "answerKey": null,
+      "expectedValue": "",
+      "blankReason": "essay"
+    },
+    {
+      "selector": "#rippling-gender",
+      "label": "Gender",
+      "controlKind": "select",
+      "expect": "blank",
+      "answerKey": null,
+      "expectedValue": "",
+      "blankReason": "unconfigured_self_id"
+    }
+  ]
+}
