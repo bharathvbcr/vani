@@ -17,6 +17,8 @@ on:
       - "scripts/bootstrap.sh"
       - "scripts/deps.lock"
       - "scripts/test.sh"
+      - "scripts/sync-aggregator-hosts.mjs"
+      - "extension/test/vectors/aggregator-hosts.json"
       - ".github/workflows/go-quality.yml"
   schedule:
     - cron: "0 7 * * *"
@@ -57,6 +59,9 @@ jobs:
             exit 1
           fi
           echo "All ${#go_files[@]} tracked Go files are gofmt-clean."
+
+      - name: Check aggregator host tables are in sync
+        run: node scripts/sync-aggregator-hosts.mjs --check
 
   go-race:
     runs-on: ubuntu-latest

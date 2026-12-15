@@ -1266,3 +1266,19 @@ func TestReportShortfall(t *testing.T) {
 		}
 	})
 }
+
+func TestAdzunaDomainsAndHostMatching(t *testing.T) {
+	if len(adzunaDomains) != len(Countries) {
+		t.Fatalf("len(adzunaDomains) = %d, want %d (matching Countries)", len(adzunaDomains), len(Countries))
+	}
+	for _, host := range []string{"adzuna.com", "www.adzuna.com.mx", "WWW.ADZUNA.CO.UK."} {
+		if !adzunaHost(host) {
+			t.Errorf("adzunaHost(%q) = false, want true", host)
+		}
+	}
+	for _, host := range []string{"", "adzuna.mx", "notadzuna.com", "adzuna.com.mx.evil.test"} {
+		if adzunaHost(host) {
+			t.Errorf("adzunaHost(%q) = true, want false", host)
+		}
+	}
+}
