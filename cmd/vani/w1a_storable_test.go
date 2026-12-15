@@ -281,9 +281,12 @@ func TestW1aSeamAndAdapterSkipsAdd(t *testing.T) {
 // board on one unstorable row, naming the row; an adapter that converts (and
 // Ashby, whose two paths cannot be told apart here) skips and counts it.
 func TestW1aFailTheBoardSetKeepsFailing(t *testing.T) {
-	failing := []posting.ATS{posting.Workable, posting.BambooHR, posting.Apple, posting.Eightfold, posting.Avature,
-		posting.Workday, posting.SmartRecruiters, posting.OracleHCM, posting.Rippling, posting.TalentBrew, posting.Page}
-	converting := []posting.ATS{posting.Greenhouse, posting.Lever, posting.Ashby, posting.Gem, posting.Jibe, posting.Google}
+	failing := []posting.ATS{posting.Apple, posting.Workday, posting.TalentBrew, posting.Meta, posting.ICIMS, posting.JazzHR, posting.Page}
+	converting := []posting.ATS{
+		posting.Greenhouse, posting.Lever, posting.Ashby, posting.Gem, posting.Jibe, posting.Google,
+		posting.SmartRecruiters, posting.BambooHR, posting.Rippling, posting.Workable,
+		posting.Eightfold, posting.OracleHCM, posting.Avature, posting.Jobvite,
+	}
 	var sk w1aSink
 	ctx := srcutil.WithBadRowSink(context.Background(), sk.sink)
 	for _, ats := range failing {
@@ -295,7 +298,11 @@ func TestW1aFailTheBoardSetKeepsFailing(t *testing.T) {
 		}
 	}
 	for _, ats := range converting {
-		b := sources.Board{ATS: ats, Token: "t", Company: "X"}
+		tok := "t"
+		if ats == posting.OracleHCM {
+			tok = "t/s"
+		}
+		b := sources.Board{ATS: ats, Token: tok, Company: "X"}
 		rows := boardPostings(b, 20)
 		rows[6].URL = "javascript:alert(1)"
 		if got, err := storableListing(ctx, b, rows, srcutil.ListingCount{}); err != nil || len(got) != 19 {

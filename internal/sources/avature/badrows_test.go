@@ -2,12 +2,15 @@ package avature
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/rowstest"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -91,6 +94,120 @@ func TestDetailBadRowIsolation(t *testing.T) {
 		}
 		if reported != 0 {
 			t.Fatalf("sink should not fire on transport error, got %d", reported)
+		}
+	})
+}
+
+func TestBadRows(t *testing.T) {
+	emptyPage := listPage(`<article class="article article--result"><p>` + noJobs + `</p></article>`)
+	rowstest.Check(t, rowstest.Case{
+		List: func(ctx context.Context, payload string) ([]posting.Posting, error) {
+			var cards []string
+			if err := json.Unmarshal([]byte(payload), &cards); err != nil {
+				t.Fatal(err)
+			}
+			f := newFake(t, 30)
+			f.listAt = func(offset int) (srctest.Reply, bool) {
+				if offset >= len(cards) {
+					return ok(emptyPage), true
+				}
+				end := min(len(cards), offset+pageSize)
+				return ok(listPage(cards[offset:end]...)), true
+			}
+			s := NewWith(srctest.NewFunc(f.handle), Options{Wait: noWait}).(*source)
+			s.now = func() time.Time { return fixedNow }
+			return s.List(ctx, board())
+		},
+		Payload: func(n int, bad map[int]string) string {
+			cards := make([]string, n)
+			for i := range n {
+				if raw, ok := bad[i]; ok {
+					cards[i] = raw
+				} else {
+					id := strconv.Itoa(14000 + i)
+					cards[i] = card(id, "Role "+id, "New York")
+				}
+			}
+			raw, _ := json.Marshal(cards)
+			return string(raw)
+		},
+		BadRows: map[string]string{
+			"no job link": `<article class="article article--result"><p>Broken card ` + rowstest.Index + `</p></article>`,
+			"two job links": `<article class="article article--result">` +
+				`<a href="https://` + host + `/careers/JobDetail/Role-A/9900` + rowstest.Index + `">Role A</a>` +
+				`<a href="https://` + host + `/careers/JobDetail/Role-B/9910` + rowstest.Index + `">Role B</a></article>`,
+			"no title link": `<article class="article article--result">` +
+				`<a href="https://` + host + `/careers/JobDetail/Role-X/9920` + rowstest.Index + `">View role</a></article>`,
+		},
+	})
+}
+
+func TestCombinedListingAndDetailBadRowCap(t *testing.T) {
+	emptyPage := listPage(`<article class="article article--result"><p>` + noJobs + `</p></article>`)
+	build := func(detailBad int) *source {
+		f := newFake(t, 20)
+		cards := make([]string, 20)
+		for i := range 20 {
+			id := strconv.Itoa(14000 + i)
+			if i == 0 {
+				cards[i] = `<article class="article article--result"><p>Broken card</p></article>`
+			} else {
+				cards[i] = card(id, "Role "+id, "New York")
+			}
+		}
+		f.listAt = func(offset int) (srctest.Reply, bool) {
+			if offset >= len(cards) {
+				return ok(emptyPage), true
+			}
+			end := min(len(cards), offset+pageSize)
+			return ok(listPage(cards[offset:end]...)), true
+		}
+		badDetailIDs := map[string]bool{}
+		for i := 1; i <= detailBad; i++ {
+			badDetailIDs[strconv.Itoa(14000+i)] = true
+		}
+		f.detailFor = func(id string) (srctest.Reply, bool) {
+			if badDetailIDs[id] {
+				return ok(f.detailPage("99999")), true
+			}
+			return srctest.Reply{}, false
+		}
+		s := NewWith(srctest.NewFunc(f.handle), Options{Wait: noWait}).(*source)
+		s.now = func() time.Time { return fixedNow }
+		return s
+	}
+
+	t.Run("within combined cap reports single-counted total", func(t *testing.T) {
+		var skipped int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { skipped += n })
+		ctx, counted := srcutil.CountBadRows(ctx)
+		got, err := build(1).List(ctx, board())
+		if err != nil {
+			t.Fatalf("unexpected error at 2/20 combined bad rows: %v", err)
+		}
+		if len(got) != 18 {
+			t.Fatalf("len(got) = %d, want 18", len(got))
+		}
+		if skipped != 2 {
+			t.Fatalf("sink skipped = %d, want 2", skipped)
+		}
+		if lc := counted(); lc != (srcutil.ListingCount{Total: 20, Skipped: 2, Used: true}) {
+			t.Fatalf("CountBadRows = %+v, want {Total:20 Skipped:2 Used:true}", lc)
+		}
+	})
+
+	t.Run("over combined cap fails closed with zero sink calls", func(t *testing.T) {
+		var calls int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(sources.Board, int, string) { calls++ })
+		ctx, counted := srcutil.CountBadRows(ctx)
+		if _, err := build(2).List(ctx, board()); err == nil {
+			t.Fatal("expected failure at 3/20 combined bad rows")
+		}
+		if calls != 0 {
+			t.Fatalf("sink calls = %d, want 0", calls)
+		}
+		if lc := counted(); lc.Total != 20 {
+			t.Fatalf("CountBadRows.Total = %d, want 20", lc.Total)
 		}
 	})
 }

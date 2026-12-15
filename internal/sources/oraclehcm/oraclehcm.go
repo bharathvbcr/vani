@@ -256,8 +256,8 @@ type row struct {
 
 type listResponse struct {
 	Items []struct {
-		TotalJobsCount  *int  `json:"TotalJobsCount"`
-		RequisitionList []row `json:"requisitionList"`
+		TotalJobsCount  *int                      `json:"TotalJobsCount"`
+		RequisitionList srcutil.DecodedSlice[row] `json:"requisitionList"`
 	} `json:"items"`
 }
 
@@ -329,15 +329,19 @@ func (s *source) List(ctx context.Context, b sources.Board) (out []posting.Posti
 	// Each search term is listed in full; the board is their union, each
 	// posting once. A listing that cannot account for every job it counts fails
 	// the board: a partial one would age healthy postings as absent.
-	w := newWalker(s, t)
+	bad := srcutil.NewRows(ctx, b, 0)
+	w := newWalker(s, t, bad)
 	for _, term := range t.terms {
 		if err := w.walk(ctx, term); err != nil {
 			return nil, fmt.Errorf("oraclehcm %q: search %q: %w", b.Token, term, err)
 		}
 	}
 	st.Listed, st.Requests, st.Deleted = len(w.rows), w.requests, w.deleted
-	out, err = s.details(ctx, b, t, w.rows, &st)
+	out, err = s.details(ctx, b, t, w.rows, bad, &st)
 	if err != nil {
+		return nil, fmt.Errorf("oraclehcm %q: %w", b.Token, err)
+	}
+	if err := bad.Done(); err != nil {
 		return nil, fmt.Errorf("oraclehcm %q: %w", b.Token, err)
 	}
 	// Set only for a board that lists: a failed one is not reconciled, so
@@ -391,7 +395,7 @@ func boardCompany(b sources.Board, tenant string) string {
 // reused except on its turn to be re-read; new rows are fetched first, then the
 // re-reads, up to MaxDetails, and the new rows past it are deferred. Results
 // keep listing order.
-func (s *source) details(ctx context.Context, b sources.Board, t target, rows []row, st *Stats) ([]posting.Posting, error) {
+func (s *source) details(ctx context.Context, b sources.Board, t target, rows []row, bad *srcutil.Rows, st *Stats) ([]posting.Posting, error) {
 	seen := s.now()
 	stored := map[posting.Key]posting.Posting{}
 	if s.opt != nil {
@@ -419,7 +423,7 @@ func (s *source) details(ctx context.Context, b sources.Board, t target, rows []
 	}
 	st.Deferred = pl.Deferred
 	res, err := srcutil.DetailStep{
-		Board: b, Rows: len(rows), Plan: pl, CanDefer: s.opt != nil, Concurrency: 4,
+		Board: b, Rows: len(rows), Plan: pl, ParentRows: bad, CanDefer: s.opt != nil, Concurrency: 4,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
 			p, err := s.detail(ctx, b, t, rows[i], seen)
 			return &p, err

@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/rowstest"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -91,6 +93,121 @@ func TestDetailBadRowIsolation(t *testing.T) {
 		}
 		if reported != 0 {
 			t.Fatalf("sink should not fire on transport error, got %d", reported)
+		}
+	})
+}
+
+func TestBadRows(t *testing.T) {
+	rowstest.CheckJSON(t, rowstest.Case{
+		List: func(ctx context.Context, payload string) ([]posting.Posting, error) {
+			r := map[string]srctest.Reply{listURL: {Status: 200, Body: []byte(payload)}}
+			for i := range 30 {
+				id := fmt.Sprintf("JOB%02d", i)
+				r[detailURL(id)] = srctest.Reply{Status: 200, Body: []byte(detailJSON(id, ""))}
+			}
+			s, _ := newSource(r)
+			return s.List(ctx, board)
+		},
+		Payload: func(n int, bad map[int]string) string {
+			parts := make([]string, n)
+			for i := range n {
+				if raw, ok := bad[i]; ok {
+					parts[i] = raw
+				} else {
+					parts[i] = job(fmt.Sprintf("JOB%02d", i))
+				}
+			}
+			return widget(strings.Join(parts, ","))
+		},
+		BadRows: map[string]string{
+			"empty shortcode":          `{"title":"List","shortcode":""}`,
+			"wrong type telecommuting": `{"title":"List","shortcode":"BAD` + rowstest.Index + `","telecommuting":"yes"}`,
+		},
+	})
+
+	t.Run("conflicting duplicate shortcode skipped with sink and fails without sink", func(t *testing.T) {
+		r := map[string]srctest.Reply{}
+		parts := make([]string, 12)
+		for i := range 12 {
+			id := fmt.Sprintf("JOB%02d", i)
+			r[detailURL(id)] = srctest.Reply{Status: 200, Body: []byte(detailJSON(id, ""))}
+			if i == 3 {
+				parts[i] = `{"title":"Different Title","shortcode":"JOB00","url":"https://apply.workable.com/j/JOB00","department":"Widget","telecommuting":false,"city":"List city","country":"France"}`
+			} else {
+				parts[i] = job(id)
+			}
+		}
+		r[listURL] = srctest.Reply{Status: 200, Body: []byte(widget(strings.Join(parts, ",")))}
+		var skipped int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { skipped += n })
+		s, _ := newSource(r)
+		got, err := s.List(ctx, board)
+		if err != nil {
+			t.Fatalf("conflicting duplicate with sink failed: %v", err)
+		}
+		if len(got) != 11 || skipped != 1 {
+			t.Fatalf("got %d postings, skipped %d; want 11 and 1", len(got), skipped)
+		}
+		s2, _ := newSource(r)
+		if _, err := s2.List(context.Background(), board); err == nil {
+			t.Fatal("conflicting duplicate without sink should fail")
+		}
+	})
+}
+
+func TestCombinedListingAndDetailBadRowCap(t *testing.T) {
+	build := func(detailBad int) *source {
+		r := map[string]srctest.Reply{}
+		parts := make([]string, 20)
+		for i := range 20 {
+			id := fmt.Sprintf("JOB%02d", i)
+			if i == 0 {
+				parts[i] = `{"title":"Bad","shortcode":""}`
+			} else {
+				parts[i] = job(id)
+				if i <= detailBad {
+					r[detailURL(id)] = srctest.Reply{Status: 200, Body: []byte(fmt.Sprintf(`{"shortcode":%q,"title":"ML Engineer","state":"published","published":"not-a-date"}`, id))}
+				} else {
+					r[detailURL(id)] = srctest.Reply{Status: 200, Body: []byte(detailJSON(id, ""))}
+				}
+			}
+		}
+		r[listURL] = srctest.Reply{Status: 200, Body: []byte(widget(strings.Join(parts, ",")))}
+		s, _ := newSource(r)
+		return s
+	}
+
+	t.Run("within combined cap reports single-counted total", func(t *testing.T) {
+		var skipped int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { skipped += n })
+		ctx, counted := srcutil.CountBadRows(ctx)
+		got, err := build(1).List(ctx, board)
+		if err != nil {
+			t.Fatalf("unexpected error at 2/20 combined bad rows: %v", err)
+		}
+		if len(got) != 18 {
+			t.Fatalf("len(got) = %d, want 18", len(got))
+		}
+		if skipped != 2 {
+			t.Fatalf("sink skipped = %d, want 2", skipped)
+		}
+		if lc := counted(); lc != (srcutil.ListingCount{Total: 20, Skipped: 2, Used: true}) {
+			t.Fatalf("CountBadRows = %+v, want {Total:20 Skipped:2 Used:true}", lc)
+		}
+	})
+
+	t.Run("over combined cap fails closed with zero sink calls", func(t *testing.T) {
+		var calls int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(sources.Board, int, string) { calls++ })
+		ctx, counted := srcutil.CountBadRows(ctx)
+		if _, err := build(2).List(ctx, board); err == nil {
+			t.Fatal("expected failure at 3/20 combined bad rows")
+		}
+		if calls != 0 {
+			t.Fatalf("sink calls = %d, want 0", calls)
+		}
+		if lc := counted(); lc.Total != 20 {
+			t.Fatalf("CountBadRows.Total = %d, want 20", lc.Total)
 		}
 	})
 }

@@ -2,6 +2,7 @@ package oraclehcm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
@@ -10,8 +11,10 @@ import (
 // listPage is one listing answer as read: the search's own count of its jobs
 // and this page's rows.
 type listPage struct {
-	total int
-	rows  []row
+	total   int
+	raw     int
+	rows    []row
+	badErrs []error
 }
 
 // walker lists a board's rows into rows, in listing order, each requisition
@@ -19,6 +22,7 @@ type listPage struct {
 type walker struct {
 	s    *source
 	t    target
+	bad  *srcutil.Rows
 	seen map[string]bool
 	rows []row
 	// deleted counts the deleted-requisition markers listed (tombstoneRE).
@@ -32,8 +36,8 @@ type walker struct {
 	maxRequests int
 }
 
-func newWalker(s *source, t target) *walker {
-	return &walker{s: s, t: t, seen: map[string]bool{}, maxRequests: len(t.terms) * (t.limit/pageSize + 3)}
+func newWalker(s *source, t target, bad *srcutil.Rows) *walker {
+	return &walker{s: s, t: t, bad: bad, seen: map[string]bool{}, maxRequests: len(t.terms) * (t.limit/pageSize + 3)}
 }
 
 // page reads one listing page of term at offset and checks its shape: one
@@ -65,15 +69,36 @@ func (w *walker) page(ctx context.Context, term string, offset int) (listPage, e
 	case len(it.RequisitionList) > pageSize:
 		return listPage{}, fmt.Errorf("%w: listing at offset %d has %d rows, over the page size %d", errShape, offset, len(it.RequisitionList), pageSize)
 	}
-	for _, r := range it.RequisitionList {
+	w.bad.Add(len(it.RequisitionList))
+	valid := make([]row, 0, len(it.RequisitionList))
+	var badErrs []error
+	for i, dr := range it.RequisitionList {
+		if dr.Err != nil {
+			if errors.Is(dr.Err, srcutil.ErrTooManyPostings) {
+				return listPage{}, dr.Err
+			}
+			berr := fmt.Errorf("%w: listing at offset %d row %d: %w", errShape, offset, i, dr.Err)
+			if !w.bad.CanHold() {
+				return listPage{}, berr
+			}
+			badErrs = append(badErrs, berr)
+			continue
+		}
+		r := dr.Value
 		// A row that cannot be fetched or keyed cannot be accounted for, and
 		// leaving it out would age its posting as absent. The id also reaches
 		// the detail finder, so only digits pass.
 		if id := r.ID.String(); !idRE.MatchString(id) && !tombstoneRE.MatchString(id) {
-			return listPage{}, fmt.Errorf("%w: listing at offset %d has a requisition id %q that is neither a number nor a deleted marker", errShape, offset, id)
+			berr := fmt.Errorf("%w: listing at offset %d has a requisition id %q that is neither a number nor a deleted marker", errShape, offset, id)
+			if !w.bad.CanHold() {
+				return listPage{}, berr
+			}
+			badErrs = append(badErrs, berr)
+			continue
 		}
+		valid = append(valid, r)
 	}
-	return listPage{total: *it.TotalJobsCount, rows: it.RequisitionList}, nil
+	return listPage{total: *it.TotalJobsCount, raw: len(it.RequisitionList), rows: valid, badErrs: badErrs}, nil
 }
 
 // add records rows new to this term into here and new to the board into
@@ -122,7 +147,7 @@ func (w *walker) firstPage(ctx context.Context, term string) (listPage, error) {
 	for _, r := range first.rows {
 		distinct[r.ID.String()] = true
 	}
-	if err := srcutil.TotalCoversRows(first.total, len(distinct)); err != nil {
+	if err := srcutil.TotalCoversRows(first.total, len(distinct)+len(first.badErrs)); err != nil {
 		return listPage{}, fmt.Errorf("%w: %w", errShape, err)
 	}
 	return first, nil
@@ -145,7 +170,7 @@ func (w *walker) walk(ctx context.Context, term string) error {
 		return fmt.Errorf("%w: the search lists %d postings, over the %d limit; set the board's search to narrow it or raise max_postings",
 			srcutil.ErrTooManyPostings, first.total, w.t.limit)
 	}
-	if first.total > 0 && len(first.rows) == 0 {
+	if first.total > 0 && first.raw == 0 {
 		// A page cannot list jobs a board counts none of the other way round.
 		return fmt.Errorf("%w: the search counts %d postings but its first page lists none", errIncomplete, first.total)
 	}
@@ -153,27 +178,37 @@ func (w *walker) walk(ctx context.Context, term string) error {
 	if _, err := w.add(first.rows, here); err != nil {
 		return err
 	}
+	badCount := len(first.badErrs)
+	badErrs := append([]error(nil), first.badErrs...)
 	for offset := pageSize; offset < first.total; offset += pageSize {
 		p, err := w.page(ctx, term, offset)
 		if err != nil {
 			return err
 		}
-		if len(p.rows) == 0 {
+		if p.raw == 0 {
 			break
 		}
 		n, err := w.add(p.rows, here)
 		if err != nil {
 			return err
 		}
-		if n == 0 {
-			return fmt.Errorf("%w: the board repeated a page at offset %d, after %d jobs", errIncomplete, offset, len(here))
+		badCount += len(p.badErrs)
+		badErrs = append(badErrs, p.badErrs...)
+		if n+len(p.badErrs) == 0 {
+			return fmt.Errorf("%w: the board repeated a page at offset %d, after %d jobs", errIncomplete, offset, len(here)+badCount)
 		}
 	}
-	if len(here) < first.total-shortfall(first.total) {
-		return fmt.Errorf("%w: the board listed %d of the %d jobs it counts", errIncomplete, len(here), first.total)
+	accounted := len(here) + badCount
+	if accounted < first.total-shortfall(first.total) {
+		return fmt.Errorf("%w: the board listed %d of the %d jobs it counts", errIncomplete, accounted, first.total)
+	}
+	for _, berr := range badErrs {
+		if ferr := w.bad.Bad(berr); ferr != nil {
+			return ferr
+		}
 	}
 	// Within the allowance the term is kept; its gap is counted, never below
 	// zero, so one term listing past its total cancels no other's gap.
-	w.short += max(0, first.total-len(here))
+	w.short += max(0, first.total-accounted)
 	return nil
 }

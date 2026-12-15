@@ -127,7 +127,7 @@ type listResponse struct {
 	Meta struct {
 		TotalCount *int `json:"totalCount"`
 	} `json:"meta"`
-	Result []listJob `json:"result"`
+	Result srcutil.DecodedSlice[listJob] `json:"result"`
 }
 
 type listJob struct {
@@ -256,18 +256,37 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := srcutil.CheckCount(len(resp.Result)); err != nil {
 		return nil, fmt.Errorf("bamboohr %q: %w", b.Token, err)
 	}
+	bad := srcutil.NewRows(ctx, b, len(resp.Result))
 	keys := make(map[posting.Key]int, len(resp.Result))
-	rowKeys := make([]posting.Key, len(resp.Result))
-	for i, j := range resp.Result {
+	jobs := make([]listJob, 0, len(resp.Result))
+	rowKeys := make([]posting.Key, 0, len(resp.Result))
+	for i, dr := range resp.Result {
+		if dr.Err != nil {
+			if errors.Is(dr.Err, srcutil.ErrTooManyPostings) {
+				return nil, fmt.Errorf("bamboohr %q: %w", b.Token, dr.Err)
+			}
+			if ferr := bad.Bad(fmt.Errorf("job %d: %w", i, dr.Err)); ferr != nil {
+				return nil, fmt.Errorf("bamboohr %q: %w", b.Token, ferr)
+			}
+			continue
+		}
+		j := dr.Value
 		key, err := posting.BambooHRKey(b.Token, j.ID)
 		if err != nil {
-			return nil, fmt.Errorf("bamboohr %q: job %d: %w", b.Token, i, err)
+			if ferr := bad.Bad(fmt.Errorf("job %d: %w", i, err)); ferr != nil {
+				return nil, fmt.Errorf("bamboohr %q: %w", b.Token, ferr)
+			}
+			continue
 		}
 		if k, dup := keys[key]; dup {
-			return nil, fmt.Errorf("bamboohr %q: jobs %d and %d share key %s", b.Token, k, i, key)
+			if ferr := bad.Bad(fmt.Errorf("jobs %d and %d share key %s", k, i, key)); ferr != nil {
+				return nil, fmt.Errorf("bamboohr %q: %w", b.Token, ferr)
+			}
+			continue
 		}
 		keys[key] = i
-		rowKeys[i] = key
+		jobs = append(jobs, j)
+		rowKeys = append(rowKeys, key)
 	}
 	seen := s.now()
 	hasStored := s.opt != nil && s.opt.Stored != nil
@@ -277,8 +296,8 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 			stored[p.Key] = p
 		}
 	}
-	plan := make([]srcutil.DetailRow, len(resp.Result))
-	for i, j := range resp.Result {
+	plan := make([]srcutil.DetailRow, len(jobs))
+	for i, j := range jobs {
 		key := rowKeys[i]
 		_, ok := stored[key]
 		plan[i] = srcutil.DetailRow{
@@ -299,17 +318,17 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		return nil, fmt.Errorf("bamboohr %q: %w: %d postings need a detail request each, over %d",
 			b.Token, srcutil.ErrTooManyPostings, pl.New+pl.Deferred, MaxDetails)
 	}
-	st := srcutil.DetailStats{Listed: len(resp.Result), Deferred: pl.Deferred, Prefiltered: pl.Prefiltered}
+	st := srcutil.DetailStats{Listed: len(jobs), Deferred: pl.Deferred, Prefiltered: pl.Prefiltered}
 	if s.opt != nil && s.opt.Report != nil {
 		defer func() { s.opt.Report(b, st) }()
 	}
 	res, err := srcutil.DetailStep{
-		Board: b, Rows: len(resp.Result), Plan: pl, CanDefer: hasStored,
+		Board: b, Rows: len(jobs), Plan: pl, ParentRows: bad, CanDefer: hasStored,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
 			if err := pace.Wait(ctx); err != nil {
 				return nil, err
 			}
-			j := resp.Result[i]
+			j := jobs[i]
 			id := strings.TrimSpace(j.ID)
 			var d detailResponse
 			if err := srcutil.GetJSONLimit(ctx, s.d, detailURL(b.Token, id), maxDetailBody, &d); err != nil {
@@ -344,9 +363,12 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		},
 		DoneErr: func(err error) error { return fmt.Errorf("bamboohr %q: %w", b.Token, err) },
 	}.Run(ctx)
-	st = res.Stats(len(resp.Result), pl.Deferred, pl.Prefiltered)
+	st = res.Stats(len(jobs), pl.Deferred, pl.Prefiltered)
 	if err != nil {
 		return nil, err
+	}
+	if err := bad.Done(); err != nil {
+		return nil, fmt.Errorf("bamboohr %q: %w", b.Token, err)
 	}
 	return srcutil.Postings(res.Slots), nil
 }

@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/rowstest"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -92,6 +96,126 @@ func TestDetailBadRowIsolation(t *testing.T) {
 		}
 		if reported != 0 {
 			t.Fatalf("sink should not fire on transport error, got %d", reported)
+		}
+	})
+}
+
+func TestBadRows(t *testing.T) {
+	rowstest.CheckJSON(t, rowstest.Case{
+		List: func(ctx context.Context, payload string) ([]posting.Posting, error) {
+			d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+				u, err := url.Parse(r.URL)
+				if err != nil {
+					return srctest.Reply{}, false
+				}
+				switch u.Path {
+				case listPath:
+					return ok([]byte(payload)), true
+				case detailPath:
+					id := idParamRE.FindStringSubmatch(u.Query().Get("finder"))[1]
+					return ok(detailJSON(id)), true
+				}
+				return srctest.Reply{}, false
+			})
+			return New(d).List(ctx, jpmc())
+		},
+		Payload: func(n int, bad map[int]string) string {
+			all := ids(n)
+			parts := make([]string, n)
+			for i := range n {
+				if raw, ok := bad[i]; ok {
+					parts[i] = raw
+				} else {
+					b, _ := json.Marshal(rowJSON(all[i]))
+					parts[i] = string(b)
+				}
+			}
+			return fmt.Sprintf(`{"items":[{"TotalJobsCount":%d,"requisitionList":[%s]}]}`, n, strings.Join(parts, ","))
+		},
+		BadRows: map[string]string{
+			"invalid id":       `{"Id":"bad-` + rowstest.Index + `","Title":"Role"}`,
+			"wrong type Title": `{"Id":"2100099` + rowstest.Index + `","Title":123}`,
+		},
+	})
+}
+
+func TestCombinedListingAndDetailBadRowCap(t *testing.T) {
+	allIDs := ids(20)
+	badDetail := func(id string) []byte {
+		raw, _ := json.Marshal(map[string]any{"items": []any{map[string]any{
+			"Id": "999999999", "Title": "Role " + id, "ExternalDescriptionStr": "<p>desc</p>",
+			"ExternalPostedStartDate": "2026-10-21T08:36:47+00:00",
+			"PrimaryLocation":         "Plano, TX, United States",
+		}}})
+		return raw
+	}
+
+	build := func(detailBad int) sources.Source {
+		badIDs := map[string]bool{}
+		for i := 1; i <= detailBad; i++ {
+			badIDs[allIDs[i]] = true
+		}
+		parts := make([]string, 20)
+		for i := range 20 {
+			if i == 0 {
+				parts[i] = `{"Id":"bad-req","Title":"Bad"}`
+			} else {
+				b, _ := json.Marshal(rowJSON(allIDs[i]))
+				parts[i] = string(b)
+			}
+		}
+		listPayload := fmt.Sprintf(`{"items":[{"TotalJobsCount":20,"requisitionList":[%s]}]}`, strings.Join(parts, ","))
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, err := url.Parse(r.URL)
+			if err != nil {
+				return srctest.Reply{}, false
+			}
+			switch u.Path {
+			case listPath:
+				return ok([]byte(listPayload)), true
+			case detailPath:
+				id := idParamRE.FindStringSubmatch(u.Query().Get("finder"))[1]
+				if badIDs[id] {
+					return ok(badDetail(id)), true
+				}
+				return ok(detailJSON(id)), true
+			}
+			return srctest.Reply{}, false
+		})
+		return New(d)
+	}
+
+	t.Run("within combined cap reports single-counted total", func(t *testing.T) {
+		var skipped int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { skipped += n })
+		ctx, counted := srcutil.CountBadRows(ctx)
+		got, err := build(1).List(ctx, jpmc())
+		if err != nil {
+			t.Fatalf("unexpected error at 2/20 combined bad rows: %v", err)
+		}
+		if len(got) != 18 {
+			t.Fatalf("len(got) = %d, want 18", len(got))
+		}
+		if skipped != 2 {
+			t.Fatalf("sink skipped = %d, want 2", skipped)
+		}
+		if lc := counted(); lc != (srcutil.ListingCount{Total: 20, Skipped: 2, Used: true}) {
+			t.Fatalf("CountBadRows = %+v, want {Total:20 Skipped:2 Used:true}", lc)
+		}
+	})
+
+	t.Run("over combined cap fails closed with zero sink calls", func(t *testing.T) {
+		var calls int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(sources.Board, int, string) { calls++ })
+		ctx, counted := srcutil.CountBadRows(ctx)
+		if _, err := build(2).List(ctx, jpmc()); err == nil {
+			t.Fatal("expected failure at 3/20 combined bad rows")
+		}
+		if calls != 0 {
+			t.Fatalf("sink calls = %d, want 0", calls)
+		}
+		if lc := counted(); lc.Total != 20 {
+			t.Fatalf("CountBadRows.Total = %d, want 20", lc.Total)
 		}
 	})
 }

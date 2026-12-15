@@ -126,8 +126,8 @@ func NewWith(d egress.Doer, o Options) (sources.Source, error) {
 func (*source) ATS() posting.ATS { return posting.Workable }
 
 type response struct {
-	Name string    `json:"name"`
-	Jobs []listJob `json:"jobs"`
+	Name string                        `json:"name"`
+	Jobs srcutil.DecodedSlice[listJob] `json:"jobs"`
 }
 
 type listJob struct {
@@ -192,7 +192,8 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := srcutil.CheckCount(len(resp.Jobs)); err != nil {
 		return nil, fmt.Errorf("workable %q: %w", b.Token, err)
 	}
-	jobs, alsoAt, err := collapseLocations(b.Token, resp.Jobs)
+	bad := srcutil.NewRows(ctx, b, len(resp.Jobs))
+	jobs, alsoAt, err := collapseLocations(b.Token, resp.Jobs, bad)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +238,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		defer func() { s.opt.Report(b, st) }()
 	}
 	res, err := srcutil.DetailStep{
-		Board: b, Rows: len(jobs), Plan: pl, CanDefer: s.opt != nil, Concurrency: 4,
+		Board: b, Rows: len(jobs), Plan: pl, ParentRows: bad, CanDefer: s.opt != nil, Concurrency: 4,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
 			j := jobs[i]
 			var d detail
@@ -271,6 +272,9 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err != nil {
 		return nil, err
 	}
+	if err := bad.Done(); err != nil {
+		return nil, fmt.Errorf("workable %q: %w", b.Token, err)
+	}
 	return srcutil.Postings(res.Slots), nil
 }
 
@@ -282,14 +286,27 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 // for each the rows that repeat it at other places. A repeated shortcode whose
 // rows differ in anything but the place names two different jobs and fails the
 // board, as does a shortcode that makes no key.
-func collapseLocations(token string, rows []listJob) ([]listJob, [][]listJob, error) {
+func collapseLocations(token string, rows srcutil.DecodedSlice[listJob], bad *srcutil.Rows) ([]listJob, [][]listJob, error) {
 	out := make([]listJob, 0, len(rows))
 	also := make([][]listJob, 0, len(rows))
 	at := make(map[string]int, len(rows))
-	for i, j := range rows {
+	for i, dr := range rows {
+		if dr.Err != nil {
+			if errors.Is(dr.Err, srcutil.ErrTooManyPostings) {
+				return nil, nil, fmt.Errorf("workable %q: %w", token, dr.Err)
+			}
+			if ferr := bad.Bad(fmt.Errorf("job %d: %w", i, dr.Err)); ferr != nil {
+				return nil, nil, fmt.Errorf("workable %q: %w", token, ferr)
+			}
+			continue
+		}
+		j := dr.Value
 		id := strings.TrimSpace(j.Shortcode)
 		if _, err := posting.WorkableKey(token, id); err != nil {
-			return nil, nil, fmt.Errorf("workable %q: job %d: %w", token, i, err)
+			if ferr := bad.Bad(fmt.Errorf("job %d: %w", i, err)); ferr != nil {
+				return nil, nil, fmt.Errorf("workable %q: %w", token, ferr)
+			}
+			continue
 		}
 		first, dup := at[strings.ToLower(id)]
 		if !dup {
@@ -299,7 +316,10 @@ func collapseLocations(token string, rows []listJob) ([]listJob, [][]listJob, er
 			continue
 		}
 		if !samePlacedJob(out[first], j) {
-			return nil, nil, fmt.Errorf("workable %q: job %d: duplicate shortcode %q names a different job", token, i, id)
+			if ferr := bad.Bad(fmt.Errorf("job %d: duplicate shortcode %q names a different job", i, id)); ferr != nil {
+				return nil, nil, fmt.Errorf("workable %q: %w", token, ferr)
+			}
+			continue
 		}
 		also[first] = append(also[first], j)
 	}

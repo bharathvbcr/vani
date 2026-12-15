@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/rowstest"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -116,6 +118,100 @@ func TestDetailBadRowIsolation(t *testing.T) {
 		}
 		if reported != 0 {
 			t.Fatalf("sink should not fire on transport error, got %d", reported)
+		}
+	})
+}
+
+func TestBadRows(t *testing.T) {
+	rowstest.CheckJSON(t, rowstest.Case{
+		List: func(ctx context.Context, payload string) ([]posting.Posting, error) {
+			a := board(0)
+			a.list = func(_ string, offset int) (srctest.Reply, bool) {
+				if offset == 0 {
+					return okReply(payload), true
+				}
+				return okReply(`{"offset":0,"limit":100,"totalFound":0,"content":[]}`), true
+			}
+			return src(t, srctest.NewFunc(a.Do), nil).List(ctx, srBoard())
+		},
+		Payload: func(n int, bad map[int]string) string {
+			parts := make([]string, n)
+			for i := range n {
+				if raw, ok := bad[i]; ok {
+					parts[i] = raw
+				} else {
+					parts[i] = rowJSON(idOf(i))
+				}
+			}
+			return fmt.Sprintf(`{"offset":0,"limit":100,"totalFound":%d,"content":[%s]}`, n, strings.Join(parts, ","))
+		},
+		BadRows: map[string]string{
+			"invalid id":          `{"id":"bad/id-` + rowstest.Index + `","name":"Role","releasedDate":"` + stamp + `"}`,
+			"bad releasedDate":    `{"id":"7440009990` + rowstest.Index + `","name":"Role","releasedDate":"not-a-date"}`,
+			"wrong type id field": `{"id":12345,"name":"Role","releasedDate":"` + stamp + `"}`,
+		},
+	})
+}
+
+func TestCombinedListingAndDetailBadRowCap(t *testing.T) {
+	b := srBoard()
+	build := func(detailBad int) *api {
+		a := board(20)
+		a.list = func(_ string, offset int) (srctest.Reply, bool) {
+			if offset > 0 {
+				return okReply(`{"offset":0,"limit":100,"totalFound":20,"content":[]}`), true
+			}
+			parts := make([]string, 20)
+			for i := range 20 {
+				if i == 0 {
+					parts[i] = `{"id":"bad/id","name":"Bad","releasedDate":"` + stamp + `"}`
+				} else {
+					parts[i] = rowJSON(idOf(i))
+				}
+			}
+			return okReply(fmt.Sprintf(`{"offset":0,"limit":100,"totalFound":20,"content":[%s]}`, strings.Join(parts, ","))), true
+		}
+		a.detail = func(id string, d map[string]any) {
+			for i := 1; i <= detailBad; i++ {
+				if id == idOf(i) {
+					d["postingUrl"] = "ftp://invalid.example/" + id
+				}
+			}
+		}
+		return a
+	}
+
+	t.Run("within combined cap reports single-counted total", func(t *testing.T) {
+		var skipped int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { skipped += n })
+		ctx, counted := srcutil.CountBadRows(ctx)
+		got, err := src(t, srctest.NewFunc(build(1).Do), nil).List(ctx, b)
+		if err != nil {
+			t.Fatalf("unexpected error at 2/20 combined bad rows: %v", err)
+		}
+		if len(got) != 18 {
+			t.Fatalf("len(got) = %d, want 18", len(got))
+		}
+		if skipped != 2 {
+			t.Fatalf("sink skipped = %d, want 2", skipped)
+		}
+		if lc := counted(); lc != (srcutil.ListingCount{Total: 20, Skipped: 2, Used: true}) {
+			t.Fatalf("CountBadRows = %+v, want {Total:20 Skipped:2 Used:true}", lc)
+		}
+	})
+
+	t.Run("over combined cap fails closed with zero sink calls", func(t *testing.T) {
+		var calls int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(sources.Board, int, string) { calls++ })
+		ctx, counted := srcutil.CountBadRows(ctx)
+		if _, err := src(t, srctest.NewFunc(build(2).Do), nil).List(ctx, b); err == nil {
+			t.Fatal("expected failure at 3/20 combined bad rows")
+		}
+		if calls != 0 {
+			t.Fatalf("sink calls = %d, want 0", calls)
+		}
+		if lc := counted(); lc.Total != 20 {
+			t.Fatalf("CountBadRows.Total = %d, want 20", lc.Total)
 		}
 	})
 }

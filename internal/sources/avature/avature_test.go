@@ -974,7 +974,7 @@ func TestPaceBudgetHoldsAFullBoard(t *testing.T) {
 	f := newFake(t, 12)
 	s := &source{d: srctest.NewFunc(f.handle), now: time.Now, wait: noWait}
 	st := newSite(host, ListPage{Portal: "careers", Path: "/careers/OpenRoles"}, &srcutil.Pacer{Every: paceEvery, Budget: paceEvery, Sleep: noWait})
-	if _, err := s.listing(context.Background(), st); !errors.Is(err, srcutil.ErrPaceBudget) {
+	if _, err := s.listing(context.Background(), st, srcutil.NewRows(context.Background(), board(), 0)); !errors.Is(err, srcutil.ErrPaceBudget) {
 		t.Errorf("err %v, want ErrPaceBudget", err)
 	}
 }

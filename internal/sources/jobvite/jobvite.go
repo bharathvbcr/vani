@@ -186,7 +186,8 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		}
 		return nil, fmt.Errorf("jobvite %q: %w", b.Token, err)
 	}
-	rows, err := parseList(string(body), b.Token)
+	bad := srcutil.NewRows(ctx, b, 0)
+	rows, err := parseListRows(string(body), b.Token, bad)
 	if err != nil {
 		return nil, fmt.Errorf("jobvite %q: %w", b.Token, err)
 	}
@@ -197,8 +198,11 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if s.opt != nil && s.opt.Report != nil {
 		defer func() { s.opt.Report(b, st) }()
 	}
-	out, err := s.details(ctx, pace, b, rows, &st)
+	out, err := s.details(ctx, pace, b, rows, bad, &st)
 	if err != nil {
+		return nil, fmt.Errorf("jobvite %q: %w", b.Token, err)
+	}
+	if err := bad.Done(); err != nil {
 		return nil, fmt.Errorf("jobvite %q: %w", b.Token, err)
 	}
 	return out, nil
@@ -208,22 +212,50 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 // with pagination, a job-list cell this source cannot read, a row of another
 // company, more than maxRows rows, or no job at all is an error.
 func parseList(doc, token string) ([]row, error) {
+	return parseListRows(doc, token, nil)
+}
+
+func parseListRows(doc, token string, bad *srcutil.Rows) ([]row, error) {
 	if strings.Contains(doc, "jv-pagination") {
 		return nil, fmt.Errorf("%w: the list is paginated, which this source does not follow", ErrShape)
 	}
 	cells := strings.Count(doc, `<td class="jv-job-list-name">`)
 	matches := rowRE.FindAllStringSubmatch(doc, maxRows+1)
-	if len(matches) > maxRows {
+	if len(matches) > maxRows || cells > maxRows {
 		return nil, fmt.Errorf("%w: the list has more than %d rows", ErrShape, maxRows)
 	}
-	if len(matches) != cells {
+	if cells == 0 && len(matches) == 0 {
+		return nil, fmt.Errorf("%w: the list names no job", ErrShape)
+	}
+	if len(matches) > cells {
 		return nil, fmt.Errorf("%w: %d job rows, of which %d could be read", ErrShape, cells, len(matches))
+	}
+	if bad != nil {
+		bad.Add(cells)
+	}
+	if unreadable := cells - len(matches); unreadable > 0 {
+		err := fmt.Errorf("%w: %d job rows, of which %d could be read", ErrShape, cells, len(matches))
+		if bad == nil {
+			return nil, err
+		}
+		for range unreadable {
+			if ferr := bad.Bad(err); ferr != nil {
+				return nil, ferr
+			}
+		}
 	}
 	var rows []row
 	seen := map[string]bool{}
 	for _, m := range matches {
 		if m[1] != token {
-			return nil, fmt.Errorf("%w: a row links to company %q, not %q", ErrShape, m[1], token)
+			err := fmt.Errorf("%w: a row links to company %q, not %q", ErrShape, m[1], token)
+			if bad == nil {
+				return nil, err
+			}
+			if ferr := bad.Bad(err); ferr != nil {
+				return nil, ferr
+			}
+			continue
 		}
 		if seen[m[2]] {
 			continue
@@ -231,11 +263,18 @@ func parseList(doc, token string) ([]row, error) {
 		seen[m[2]] = true
 		title := line(m[3])
 		if title == "" {
-			return nil, fmt.Errorf("%w: job %s has an empty title", ErrShape, m[2])
+			err := fmt.Errorf("%w: job %s has an empty title", ErrShape, m[2])
+			if bad == nil {
+				return nil, err
+			}
+			if ferr := bad.Bad(err); ferr != nil {
+				return nil, ferr
+			}
+			continue
 		}
 		rows = append(rows, row{id: m[2], title: title, place: place(m[4])})
 	}
-	if len(rows) == 0 {
+	if len(rows) == 0 && (bad == nil || bad.Skipped() == 0) {
 		return nil, fmt.Errorf("%w: the list names no job", ErrShape)
 	}
 	return rows, nil
@@ -269,7 +308,7 @@ func company(b sources.Board) string {
 	return b.Token
 }
 
-func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Board, rows []row, st *Stats) ([]posting.Posting, error) {
+func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Board, rows []row, bad *srcutil.Rows, st *Stats) ([]posting.Posting, error) {
 	seen := s.now()
 	stored := map[posting.Key]posting.Posting{}
 	if s.opt != nil {
@@ -298,7 +337,7 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 	}
 	st.Deferred, st.Prefiltered = pl.Deferred, pl.Prefiltered
 	res, err := srcutil.DetailStep{
-		Board: b, Rows: len(rows), Plan: pl, CanDefer: s.opt != nil,
+		Board: b, Rows: len(rows), Plan: pl, ParentRows: bad, CanDefer: s.opt != nil,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
 			p, err := s.detail(ctx, pace, b, rows[i], keys[i], seen)
 			return &p, err

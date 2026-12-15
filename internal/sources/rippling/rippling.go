@@ -164,7 +164,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := srcutil.CheckBoard(b, posting.Rippling); err != nil {
 		return nil, err
 	}
-	var jobs []listJob
+	var jobs srcutil.DecodedSlice[listJob]
 	if err := srcutil.GetJSON(ctx, s.d, jobsURL(b.Token), &jobs); err != nil {
 		return nil, fmt.Errorf("rippling %q: %w", b.Token, err)
 	}
@@ -178,18 +178,35 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	// uuid (its own board, 2026-10-27: 134 of 654 rows). Rows sharing a uuid
 	// are one job only when they agree on all but the location; the labels
 	// are kept as the location's fallback.
+	bad := srcutil.NewRows(ctx, b, len(jobs))
 	var uniq []listJob
 	at := map[string]int{}
 	places := map[string][]string{}
-	for i, j := range jobs {
+	for i, dr := range jobs {
+		if dr.Err != nil {
+			if errors.Is(dr.Err, srcutil.ErrTooManyPostings) {
+				return nil, fmt.Errorf("rippling %q: %w", b.Token, dr.Err)
+			}
+			if ferr := bad.Bad(fmt.Errorf("job %d: %w", i, dr.Err)); ferr != nil {
+				return nil, fmt.Errorf("rippling %q: %w", b.Token, ferr)
+			}
+			continue
+		}
+		j := dr.Value
 		id := strings.TrimSpace(j.UUID)
 		if _, err := posting.RipplingKey(b.Token, id); err != nil {
-			return nil, fmt.Errorf("rippling %q: job %d: %w", b.Token, i, err)
+			if ferr := bad.Bad(fmt.Errorf("job %d: %w", i, err)); ferr != nil {
+				return nil, fmt.Errorf("rippling %q: %w", b.Token, ferr)
+			}
+			continue
 		}
 		k := strings.ToLower(id)
 		if n, ok := at[k]; ok {
 			if !sameJob(uniq[n], j) {
-				return nil, fmt.Errorf("rippling %q: job %d: uuid %q repeats with a different title, link or department", b.Token, i, id)
+				if ferr := bad.Bad(fmt.Errorf("job %d: uuid %q repeats with a different title, link or department", i, id)); ferr != nil {
+					return nil, fmt.Errorf("rippling %q: %w", b.Token, ferr)
+				}
+				continue
 			}
 		} else {
 			at[k] = len(uniq)
@@ -230,7 +247,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		defer func() { s.opt.Report(b, st) }()
 	}
 	res, err := srcutil.DetailStep{
-		Board: b, Rows: len(uniq), Plan: pl, CanDefer: s.opt != nil, Concurrency: 4,
+		Board: b, Rows: len(uniq), Plan: pl, ParentRows: bad, CanDefer: s.opt != nil, Concurrency: 4,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
 			j := uniq[i]
 			var d detail
@@ -264,6 +281,9 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	st.Reused, st.Fetched, st.Refreshed, st.Unlisted, st.Gone, st.Unanswered, st.Bad = res.Reused, res.Fetched, res.Refreshed, res.Skipped, res.Gone, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
+	}
+	if err := bad.Done(); err != nil {
+		return nil, fmt.Errorf("rippling %q: %w", b.Token, err)
 	}
 	return srcutil.Postings(res.Slots), nil
 }

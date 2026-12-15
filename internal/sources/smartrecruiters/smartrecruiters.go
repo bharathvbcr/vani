@@ -255,7 +255,7 @@ type listResponse struct {
 	TotalFound *int `json:"totalFound"`
 	// Content is nil when the answer has none (missing or null): an error page
 	// or a new shape, never an empty board, which answers "content":[].
-	Content []listedRow `json:"content"`
+	Content srcutil.DecodedSlice[listedRow] `json:"content"`
 }
 
 type section struct {
@@ -314,8 +314,9 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	have := map[string]bool{}
 	st := Stats{}
 	listedShort := 0
+	bad := srcutil.NewRows(ctx, b, 0)
 	for _, cc := range countries {
-		got, requests, short, err := s.list(ctx, pace, company, cc)
+		got, requests, short, err := s.list(ctx, pace, company, cc, bad)
 		st.Requests += requests
 		listedShort += short
 		if err != nil {
@@ -336,8 +337,11 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if s.opt != nil && s.opt.Report != nil {
 		defer func() { s.opt.Report(b, st) }()
 	}
-	out, err := s.details(ctx, pace, b, company, rows, &st)
+	out, err := s.details(ctx, pace, b, company, rows, bad, &st)
 	if err != nil {
+		return nil, fmt.Errorf("smartrecruiters %q: %w", b.Token, err)
+	}
+	if err := bad.Done(); err != nil {
 		return nil, fmt.Errorf("smartrecruiters %q: %w", b.Token, err)
 	}
 	// Set only for a board that lists: a failed one is not reconciled, so
@@ -401,9 +405,11 @@ func listURL(company, country string, offset int) string {
 // ends short of its count each fail the query rather than truncate it. The
 // next offset is the rows read, not the page size, so a server that clamps a
 // page below the limit asked for is still walked to its end.
-func (s *source) list(ctx context.Context, pace *srcutil.Pacer, company, country string) (rows []listedRow, requests, short int, err error) {
+func (s *source) list(ctx context.Context, pace *srcutil.Pacer, company, country string, bad *srcutil.Rows) (rows []listedRow, requests, short int, err error) {
 	have := map[string]bool{}
 	count, read := -1, 0
+	badCount := 0
+	var badErrs []error
 	ended := false
 	for pg := 0; pg < maxPages && !ended; pg++ {
 		if err := ctx.Err(); err != nil {
@@ -436,14 +442,42 @@ func (s *source) list(ctx context.Context, pace *srcutil.Pacer, company, country
 			ended = true
 			break
 		}
+		bad.Add(len(lr.Content))
 		added := 0
-		for _, r := range lr.Content {
+		for i, dr := range lr.Content {
+			if dr.Err != nil {
+				if errors.Is(dr.Err, srcutil.ErrTooManyPostings) {
+					return nil, requests, 0, dr.Err
+				}
+				berr := fmt.Errorf("%w: row %d: %w", ErrShape, read+i, dr.Err)
+				if !bad.CanHold() {
+					return nil, requests, 0, berr
+				}
+				badErrs = append(badErrs, berr)
+				badCount++
+				added++
+				continue
+			}
+			r := dr.Value
 			if !idRE.MatchString(r.ID) {
-				// A row that cannot be fetched or keyed cannot be accounted for.
-				return nil, requests, 0, fmt.Errorf("%w: posting id %q", ErrShape, r.ID)
+				berr := fmt.Errorf("%w: posting id %q", ErrShape, r.ID)
+				if !bad.CanHold() {
+					return nil, requests, 0, berr
+				}
+				badErrs = append(badErrs, berr)
+				badCount++
+				added++
+				continue
 			}
 			if _, err := parseStamp(r.ReleasedDate); err != nil {
-				return nil, requests, 0, fmt.Errorf("%w: posting %s: %v", ErrShape, r.ID, err)
+				berr := fmt.Errorf("%w: posting %s: %v", ErrShape, r.ID, err)
+				if !bad.CanHold() {
+					return nil, requests, 0, berr
+				}
+				badErrs = append(badErrs, berr)
+				badCount++
+				added++
+				continue
 			}
 			if !have[r.ID] {
 				have[r.ID] = true
@@ -456,7 +490,7 @@ func (s *source) list(ctx context.Context, pace *srcutil.Pacer, company, country
 		}
 		if pg == 0 {
 			// A page cannot list more postings than the board counts.
-			if err := srcutil.TotalCoversRows(count, len(rows)); err != nil {
+			if err := srcutil.TotalCoversRows(count, len(rows)+badCount); err != nil {
 				return nil, requests, 0, fmt.Errorf("%w: %w", ErrShape, err)
 			}
 		}
@@ -466,12 +500,18 @@ func (s *source) list(ctx context.Context, pace *srcutil.Pacer, company, country
 	if !ended {
 		return nil, requests, 0, fmt.Errorf("%w: the listing did not end within %d pages", errIncomplete, maxPages)
 	}
-	if len(rows) < count-shortfall(count) {
-		return nil, requests, 0, fmt.Errorf("%w: the board counts %d postings and listed %d", errIncomplete, count, len(rows))
+	accounted := len(rows) + badCount
+	if accounted < count-shortfall(count) {
+		return nil, requests, 0, fmt.Errorf("%w: the board counts %d postings and listed %d", errIncomplete, count, accounted)
+	}
+	for _, berr := range badErrs {
+		if ferr := bad.Bad(berr); ferr != nil {
+			return nil, requests, 0, ferr
+		}
 	}
 	// Within the allowance the query is kept; the rows it counted and did
 	// not list are returned (Stats.Short), never below zero.
-	return rows, requests, max(0, count-len(rows)), nil
+	return rows, requests, max(0, count-accounted), nil
 }
 
 // line is untrusted board text as one display line: srcutil.Title, then any
@@ -528,7 +568,7 @@ func listedPosting(b sources.Board, r listedRow) posting.Posting {
 // skipped; new rows are fetched first, then the changed ones, then the
 // scheduled ones, up to MaxDetails, and the new rows past it are deferred.
 // Results keep listing order.
-func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Board, company string, rows []listedRow, st *Stats) ([]posting.Posting, error) {
+func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Board, company string, rows []listedRow, bad *srcutil.Rows, st *Stats) ([]posting.Posting, error) {
 	seen := s.now()
 	stored := map[posting.Key]posting.Posting{}
 	if s.opt != nil {
@@ -564,7 +604,7 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 	}
 	st.Deferred, st.Prefiltered = pl.Deferred, pl.Prefiltered
 	res, err := srcutil.DetailStep{
-		Board: b, Rows: len(rows), Plan: pl, CanDefer: s.opt != nil,
+		Board: b, Rows: len(rows), Plan: pl, ParentRows: bad, CanDefer: s.opt != nil,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
 			p, err := s.detail(ctx, pace, company, b, rows[i], seen)
 			return &p, err

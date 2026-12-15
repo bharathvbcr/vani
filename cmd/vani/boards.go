@@ -304,20 +304,16 @@ func listOneBoard(ctx context.Context, src sources.Source, b sources.Board) (lis
 }
 
 // failsBoardOnBadRow is the adapters that keep failing their board on a row
-// they pass that cannot be stored. They are the ones docs/FOLLOWUPS.md
-// ("Skip-and-count bad rows: which listings convert") lists as not converted
-// to skip-and-count: workable, bamboohr, apple and eightfold, avature,
-// workday, smartrecruiters, oraclehcm, rippling, talentbrew and page. A row
-// they list is already one they read a detail for or relocated from a stored
-// posting, so it is not a malformed payload row to leave out. Ashby is not
-// here: its main path converts, and its GraphQL fallback cannot be told apart
-// at this seam, so an unstorable Ashby row is skipped and counted (held), which
-// is the safe reading of either path.
+// they pass that cannot be stored. They are the ones not yet converted to
+// listing-stage skip-and-count: apple, workday, talentbrew, meta, icims,
+// jazzhr, and page. A row they list is already one they read a detail for or
+// relocated from a stored posting, so it is not a malformed payload row to
+// leave out. Ashby is not here: its main path converts, and its GraphQL
+// fallback cannot be told apart at this seam, so an unstorable Ashby row is
+// skipped and counted (held), which is the safe reading of either path.
 var failsBoardOnBadRow = map[posting.ATS]bool{
-	posting.Workable: true, posting.BambooHR: true, posting.Apple: true, posting.Eightfold: true,
-	posting.Avature: true, posting.Workday: true, posting.SmartRecruiters: true, posting.OracleHCM: true,
-	posting.Rippling: true, posting.TalentBrew: true, posting.Meta: true, posting.Jobvite: true,
-	posting.ICIMS: true, posting.JazzHR: true, posting.Page: true,
+	posting.Apple: true, posting.Workday: true, posting.TalentBrew: true,
+	posting.Meta: true, posting.ICIMS: true, posting.JazzHR: true, posting.Page: true,
 }
 
 // storableListing is the one check every listed row passes before it can reach
