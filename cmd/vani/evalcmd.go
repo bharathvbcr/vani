@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -217,6 +218,9 @@ func (e *env) openTeacherReadings() eval.TeacherSource {
 }
 
 func (e *env) cmdEval(args []string) error {
+	if len(args) > 0 && args[0] == "dedup" {
+		return e.cmdEvalDedup(args[1:])
+	}
 	fs := e.newFlags("eval")
 	labels := fs.String("labels", "", "label directory (default: state dir)")
 	heldOut := fs.String("held-out", "", "also report Promotion over a registered held-out split ("+strings.Join(eval.SplitNames(), ", ")+")")
@@ -302,4 +306,110 @@ func (e *env) evalNames() (eval.Names, error) {
 		n.UseDomainFit = live.UseDomainFit
 	}
 	return n, nil
+}
+
+func (e *env) cmdEvalDedup(args []string) error {
+	if len(args) == 0 {
+		return usagef("eval dedup: expected subcommand (draw, label, score)")
+	}
+	switch args[0] {
+	case "draw":
+		return e.cmdEvalDedupDraw(args[1:])
+	case "label":
+		return e.cmdEvalDedupLabel(args[1:])
+	case "score":
+		return e.cmdEvalDedupScore(args[1:])
+	default:
+		return usagef("eval dedup: unknown subcommand %q (expected draw, label, score)", args[0])
+	}
+}
+
+func (e *env) cmdEvalDedupDraw(args []string) error {
+	fs := e.newFlags("eval dedup draw")
+	labels := fs.String("labels", "", "label directory (default: state dir)")
+	n := fs.Int("n", 30, "number of unlabeled pairs to draw (1..200)")
+	seed := fs.Int64("seed", 0, "deterministic RNG seed (0: time-based)")
+	asJSON := e.jsonFlag(fs, "draw summary as JSON on stdout (no posting text)")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if *n < 1 || *n > eval.DedupMaxBatch {
+		return usagef("eval dedup draw: -n must be within 1..%d", eval.DedupMaxBatch)
+	}
+	s, err := e.openEvalStore(*labels)
+	if err != nil {
+		return err
+	}
+	recs, err := e.ledgerRecords()
+	if err != nil {
+		return err
+	}
+	sd := *seed
+	if sd == 0 {
+		sd = now().UnixNano()
+	}
+	res, err := eval.DrawDedupPairs(recs, s, eval.DedupDrawOptions{
+		N:    *n,
+		Seed: sd,
+		Now:  now().UTC(),
+	})
+	if err != nil {
+		return err
+	}
+	return e.reply(*asJSON, res, nil, func() {
+		fmt.Fprintf(e.stdout, "Drew %d dedup pair(s) (requested %d, seed %d):\n", res.DrawnCount, res.Requested, res.Seed)
+		for _, st := range eval.DedupStrata {
+			fmt.Fprintf(e.stdout, "  %-24s drawn=%-3d pool=%d\n", st, res.ByStratum[st], res.PoolByStratum[st])
+		}
+	})
+}
+
+func (e *env) cmdEvalDedupLabel(args []string) error {
+	fs := e.newFlags("eval dedup label")
+	labels := fs.String("labels", "", "label directory (default: state dir)")
+	n := fs.Int("n", 20, "maximum pairs to label this session (1..200)")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if *n < 1 || *n > eval.DedupMaxBatch {
+		return usagef("eval dedup label: -n must be within 1..%d", eval.DedupMaxBatch)
+	}
+	s, err := e.openEvalStore(*labels)
+	if err != nil {
+		return err
+	}
+	done, err := eval.LabelDedupPairs(stdin, e.stdout, s, *n)
+	fmt.Fprintf(e.stdout, "labeled %d dedup pair(s)\n", done)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
+}
+
+func (e *env) cmdEvalDedupScore(args []string) error {
+	fs := e.newFlags("eval dedup score")
+	labels := fs.String("labels", "", "label directory (default: state dir)")
+	resamples := fs.Int("resamples", 500, "bootstrap resamples for 95% CIs")
+	seed := fs.Int64("seed", 1, "deterministic bootstrap seed")
+	asJSON := e.jsonFlag(fs, "dedup score report as JSON on stdout")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if *resamples < 0 || *resamples > 5000 {
+		return usagef("eval dedup score: --resamples must be within 0..5000")
+	}
+	s, err := e.openEvalStore(*labels)
+	if err != nil {
+		return err
+	}
+	rep, err := eval.ScoreDedupPairs(context.Background(), s, eval.DedupScoreOptions{
+		Resamples: *resamples,
+		Seed:      *seed,
+	})
+	if err != nil {
+		return err
+	}
+	return e.reply(*asJSON, rep, nil, func() {
+		fmt.Fprint(e.stdout, eval.FormatDedupScoreReport(rep))
+	})
 }
