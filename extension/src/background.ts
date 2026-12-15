@@ -97,13 +97,15 @@ function bgReport(trigger: "frames" | "submit", exit: Exit, rows: FillReportRow[
 /**
  * Report a validated fill report for hosts the browser named (never the page). Dropped silently, nothing sent, when the
  * owner turned Vani off for any of those hosts or the bank that says so cannot be read. The Mac app call is not awaited.
+ * `held` is a bank the caller already read fresh for this same burst (reportSilentFrames); otherwise it is read fresh here.
  */
-async function sendFillReport(report: FillReport, host: string, topHost: string): Promise<void> {
-  let held: Bank;
-  try {
-    held = await loadBank({ fresh: true }); // the owner's disabled list as it is now, as capture reads it
-  } catch {
-    return;
+async function sendFillReport(report: FillReport, host: string, topHost: string, held?: Bank): Promise<void> {
+  if (held === undefined) {
+    try {
+      held = await loadBank({ fresh: true }); // the owner's disabled list as it is now, as capture reads it
+    } catch {
+      return;
+    }
   }
   if ([host, topHost].some(h => hostDisabled(held, h))) return;
   const meta = validateFillReportMeta({ host, topHost, version: chrome.runtime.getManifest().version, build: BUILD, dropped: 0 });
@@ -980,6 +982,14 @@ async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["fail
       if (ids.length === pages.length) frameHosts = new Map(ids.map((id, i) => [id, hostOfURL(pages[i]) ?? ""]));
     } catch { /* fall back to the tab's URL */ }
     let tabHost: string | null | undefined;
+    // One fresh read of the disabled list for the whole burst (up to MAX_FRAME_REPORTS reports), not one per frame.
+    // Unreadable: send nothing, as sendFillReport does.
+    let held: Bank;
+    try {
+      held = await loadBank({ fresh: true });
+    } catch {
+      return;
+    }
     for (const f of failed.slice(0, MAX_FRAME_REPORTS)) {
       if (tabHost === undefined) {
         try { tabHost = hostOfURL((await chrome.tabs.get(tabId)).url); } catch { tabHost = null; }
@@ -987,7 +997,7 @@ async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["fail
       const host = frameHosts.get(f.frameId) || tabHost;
       if (!host) continue;
       const report = bgReport("frames", timedOutSet.has(f.frameId) || /no answer in/.test(f.error) ? "timeout" : "done", [FRAME_NO_ANSWER_ROW]);
-      if (report !== null) await sendFillReport(report, host, tabHost || host);
+      if (report !== null) await sendFillReport(report, host, tabHost || host, held);
     }
   } catch { /* a report is never worth failing a fill */ }
 }

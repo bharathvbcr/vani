@@ -2,7 +2,7 @@
 // sender, what it sends the Mac app and how it counts what it could not deliver. Its own harness: the background
 // registers its listener once per load.
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { createStore } from "../src/store";
+import { createStore, type SessionArea } from "../src/store";
 import { type FillReport, validateFillReport } from "../src/fillreportwire";
 import { createPortTransport, type NativePort } from "../src/nativeport";
 
@@ -90,7 +90,9 @@ afterAll(async () => {
   g.browser = saved.browser;
 });
 beforeEach(async () => {
+  hostGone = false;
   nativeSent = []; tabsById = []; disabledHosts = []; reportReply = () => ({ ok: true }); tabReply = () => undefined;
+  delete session["vaniFillReportsDropped"];
   similarReply = () => ({ ...SIM_OK, timing: { ms: 420, via: "oneshot" } });
   await (await import("../src/background.ts?fillreport-bg")).similarCache.clear();
 });
@@ -159,11 +161,54 @@ describe("fillReport message", () => {
 
   test("a report from a disabled site is dropped silently: ok reply, nothing sent", async () => {
     disabledHosts = ["JOBS.example"];
+    await ask({ type: "getBank", fresh: true }, {});
     expect(await ask({ type: "fillReport", report }, top)).toEqual({ ok: true });
     disabledHosts = ["top.example"]; // the tab's host governs a subframe too
+    await ask({ type: "getBank", fresh: true }, {});
     expect(await ask({ type: "fillReport", report }, sub)).toEqual({ ok: true });
     await settle();
     expect(reports()).toHaveLength(0);
+    expect(session["vaniFillReportsDropped"]).toBeUndefined();
+  });
+
+  test("sendFillReport fails closed when loadBank throws: sends nothing and does not increment the drop counter", async () => {
+    // Establish Mac-app home first so an outage rejects loadBank() instead of falling back to browser storage.
+    await ask({ type: "getBank", fresh: true }, {});
+    // Trigger an outage: the fresh read of the disabled list fails.
+    hostGone = true;
+    await ask({ type: "getBank", fresh: true }, {});
+    nativeSent = [];
+
+    expect(await ask({ type: "fillReport", report }, top)).toEqual({ ok: true });
+    await settle();
+    expect(reports()).toHaveLength(0);
+    expect(session["vaniFillReportsDropped"]).toBeUndefined();
+
+    // Once the Mac app recovers, the next accepted fillReport does not count the unreadable-bank report as dropped.
+    hostGone = false;
+    expect(await ask({ type: "fillReport", report }, top)).toEqual({ ok: true });
+    await until(() => reports().length === 1);
+    await settle();
+    expect(reports()[0]!.meta).toMatchObject({ dropped: 0 });
+  });
+
+  test("sendFillReport persists the drop counter when an allowed report fails delivery and reports it once recovered", async () => {
+    await ask({ type: "getBank", fresh: true }, {});
+    reportReply = () => ({ error: "disk full" });
+    nativeSent = [];
+
+    expect(await ask({ type: "fillReport", report }, top)).toEqual({ ok: true });
+    await until(() => session["vaniFillReportsDropped"] === 1);
+    expect(session["vaniFillReportsDropped"]).toBe(1);
+
+    // Once the Mac app accepts fillReport again, the next report carries dropped: 1 and resets it.
+    reportReply = () => ({ ok: true });
+    nativeSent = [];
+    expect(await ask({ type: "fillReport", report }, top)).toEqual({ ok: true });
+    await until(() => reports().length === 1);
+    await settle();
+    expect(reports()[0]!.meta).toMatchObject({ dropped: 1 });
+    expect(session["vaniFillReportsDropped"]).toBe(0);
   });
 });
 
@@ -194,6 +239,22 @@ describe("fill fan-out frames that did not answer", () => {
     await settle();
     expect(reports().length).toBeLessThanOrEqual(10);
     expect(reports().length).toBeGreaterThan(0);
+  });
+
+  test("a 10-frame reportSilentFrames burst reads the bank fresh exactly once", async () => {
+    // A cold start: reportSilentFrames reads the disabled list fresh, once for the whole burst.
+    hostGone = true;
+    await ask({ type: "getBank", fresh: true }, {});
+    hostGone = false;
+    const A = { tab: { id: 42 }, url: "https://top.example/page" };
+    for (let f = 0; f < 10; f++) await ask({ type: "frameReady" }, { ...A, frameId: f, url: `https://frame${f}.example/form` });
+    tabsById = [{ id: 42, url: "https://top.example/page" }];
+    nativeSent = [];
+    await ask({ type: "fillRun", tabId: 42 }, {});
+    await until(() => reports().length === 10);
+    await settle();
+    expect(reports()).toHaveLength(10);
+    expect(nativeSent.filter(m => m.op === "get").length).toBe(1);
   });
 });
 
@@ -262,11 +323,23 @@ describe("logFillReport", () => {
   const meta = { host: "a.example", topHost: "a.example", version: "1.0.0", build: "" };
   const wire = (store: ReturnType<typeof createStore>) => store.logFillReport(report, meta);
 
-  function mac(handle: (m: Record<string, unknown>) => unknown) {
+  function memorySession(initial: Record<string, unknown> = {}) {
+    const data: Record<string, unknown> = { ...initial };
+    const area: SessionArea = {
+      get: async k => (k in data ? { [k]: data[k] } : {}),
+      set: async items => { Object.assign(data, items); },
+      remove: async k => { delete data[k]; },
+    };
+    return { data, area };
+  }
+
+  function mac(handle: (m: Record<string, unknown>) => unknown, sess?: SessionArea | null, sessionTimeoutMs?: number) {
     const seen: Array<Record<string, unknown>> = [];
     const store = createStore({
       transport: async m => { const msg = m as Record<string, unknown>; seen.push(msg); return handle(msg); },
       local: { get: async () => ({}), set: async () => undefined, remove: async () => undefined },
+      session: sess === undefined ? memorySession().area : sess,
+      ...(sessionTimeoutMs === undefined ? {} : { sessionTimeoutMs }),
       timeoutMs: 50,
     });
     return { seen, store, up: () => store.storageMode() };
@@ -323,6 +396,52 @@ describe("logFillReport", () => {
     const m = mac(() => { throw new Error("no host"); });
     await expect(wire(m.store)).resolves.toBeUndefined();
     expect(m.seen).toHaveLength(0);
+  });
+
+  test("fillReportsDropped survives a simulated MV3 service worker restart and resets only after { ok: true }", async () => {
+    const sess = memorySession();
+    // Worker 1: host refuses two fill reports; counter is persisted as an integer only.
+    const w1 = mac(x => (x.op === "fillReport" ? { error: "disk full" } : ok(x)), sess.area);
+    await w1.up();
+    await wire(w1.store);
+    await wire(w1.store);
+    expect(sess.data).toEqual({ vaniBankHome: "mac-app", vaniFillReportsDropped: 2 });
+
+    // Worker 2 (fresh createStore, same chrome.storage.session): non-ok reply keeps and increments the count.
+    let accept = false;
+    const w2 = mac(x => (x.op === "fillReport" ? (accept ? { ok: true } : { ok: false }) : ok(x)), sess.area);
+    await w2.up();
+    await wire(w2.store);
+    expect(sess.data.vaniFillReportsDropped).toBe(3);
+
+    // Worker 3 (another restart): host accepts with { ok: true }; sends dropped: 3 and resets to 0.
+    accept = true;
+    const w3 = mac(x => (x.op === "fillReport" ? { ok: true } : ok(x)), sess.area);
+    await w3.up();
+    await wire(w3.store);
+    await wire(w3.store);
+    const sentW2 = w2.seen.filter(x => x.op === "fillReport").map(x => (x.meta as { dropped: number }).dropped);
+    const sentW3 = w3.seen.filter(x => x.op === "fillReport").map(x => (x.meta as { dropped: number }).dropped);
+    expect(sentW2).toEqual([2]);
+    expect(sentW3).toEqual([3, 0]);
+    expect(sess.data.vaniFillReportsDropped).toBe(0);
+  });
+
+  test("corrupt or timed-out session storage never throws or hangs logFillReport", async () => {
+    const corrupt = memorySession({ vaniFillReportsDropped: "not-a-number" });
+    const m1 = mac(ok, corrupt.area);
+    await m1.up();
+    await wire(m1.store);
+    expect((m1.seen.filter(x => x.op === "fillReport")[0]!.meta as { dropped: number }).dropped).toBe(0);
+
+    const hungSession: SessionArea = {
+      get: () => new Promise(() => undefined),
+      set: () => new Promise(() => undefined),
+    };
+    const m2 = mac(ok, hungSession, 20);
+    await m2.up();
+    await expect(wire(m2.store)).resolves.toBeUndefined();
+    expect(m2.seen.filter(x => x.op === "fillReport")).toHaveLength(1);
   });
 });
 
