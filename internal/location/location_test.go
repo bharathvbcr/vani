@@ -350,3 +350,45 @@ func TestParseReversedUSCountryStateCity(t *testing.T) {
 		t.Errorf("multi-city merged into single city: %+v", got.Places)
 	}
 }
+
+func TestParseLeadingPrefixes(t *testing.T) {
+	for _, tc := range []struct {
+		raw    string
+		places []Place
+		scope  string
+		show   string
+	}{
+		{"Canada - Toronto", []Place{{Area: "Toronto", Region: "Canada"}}, "Canada", "Toronto, Canada"},
+		{"India - Bengaluru", []Place{{Area: "Bengaluru", Region: "India"}}, "", "Bengaluru, India"},
+		{"United Kingdom - London", []Place{{Area: "London", Region: "United Kingdom"}}, "UK", "London, United Kingdom"},
+		{"California - San Francisco", []Place{{Area: "San Francisco", State: "CA"}}, "", "San Francisco, CA"},
+		{"New York - New York", []Place{{Area: "New York", State: "NY"}}, "", "New York, NY"},
+		{"Canada, Quebec, Montreal", []Place{{Area: "Montreal", Region: "Quebec, Canada"}}, "Canada", "Montreal, Quebec, Canada"},
+		{"Washington - Seattle", []Place{{Area: "Seattle", State: "WA"}}, "", "Seattle, WA"},
+		{"Washington: Seattle", []Place{{Area: "Seattle", State: "WA"}}, "", "Seattle, WA"},
+		// Cross-country isolation for colliding prefixes.
+		{"Georgia - Tbilisi", []Place{{Area: "Georgia", Region: "Tbilisi"}}, "", "Georgia, Tbilisi"},
+		{"CA - Toronto", []Place{{Area: "CA", Region: "Toronto"}}, "", "CA, Toronto"},
+		// Multi-location comma lists stay intact and unmerged.
+		{"Canada, Mexico, New York", []Place{{Area: "Canada, Mexico", State: "NY"}}, "", "Canada, Mexico, NY"},
+		{"New York, Austin", []Place{{Area: "New York", Region: "Austin"}}, "", "New York, Austin"},
+		{"New York, London", []Place{{Area: "New York", Region: "London"}}, "", "New York, London"},
+		{"Washington, Austin", []Place{{Area: "Washington", Region: "Austin"}}, "", "Washington, Austin"},
+		{"Remote - New York, Austin", []Place{{Area: "New York", Region: "Austin"}}, "", "New York, Austin · Remote"},
+	} {
+		got := Parse(tc.raw, false)
+		if !reflect.DeepEqual(got.Places, tc.places) {
+			t.Errorf("Parse(%q).Places = %+v, want %+v", tc.raw, got.Places, tc.places)
+		}
+		if s := got.String(); s != tc.show {
+			t.Errorf("Parse(%q).String() = %q, want %q", tc.raw, s, tc.show)
+		}
+	}
+	// Remote scope is preserved when a leading country also names a scope.
+	if got := Parse("Remote - Canada - Toronto", false); got.RemoteScope != "Canada" || !reflect.DeepEqual(got.Places, []Place{{Area: "Toronto", Region: "Canada"}}) {
+		t.Errorf("Parse(Remote - Canada - Toronto) = %+v", got)
+	}
+	if got := Parse("Remote - United Kingdom - London", false); got.RemoteScope != "UK" || !reflect.DeepEqual(got.Places, []Place{{Area: "London", Region: "United Kingdom"}}) {
+		t.Errorf("Parse(Remote - United Kingdom - London) = %+v", got)
+	}
+}

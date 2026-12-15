@@ -381,20 +381,19 @@ func areaWrittenIn(from []location.Place, fromStates []string, fromCountries [][
 	var regionOf map[string][]int
 	for j, p := range y.loc.Places {
 		a := location.NormArea(p.Area)
-		if a != "" {
+		prefix := isPrefixArea(p)
+		if a != "" && !prefix {
 			areas = append(areas, a)
 		}
 		if r := location.NormArea(p.Region); r != "" {
 			names = append(names, r)
-			if p.Area != "" {
-				if _, ok := location.CanonicalCountry(p.Area); !ok {
-					for _, part := range strings.Split(p.Region, ",") {
-						if pr := location.NormArea(part); pr != "" && pr != a {
-							if regionOf == nil {
-								regionOf = map[string][]int{}
-							}
-							regionOf[pr] = append(regionOf[pr], j)
+			if p.Area != "" && !prefix {
+				for _, part := range strings.Split(p.Region, ",") {
+					if pr := location.NormArea(part); pr != "" && pr != a {
+						if regionOf == nil {
+							regionOf = map[string][]int{}
 						}
+						regionOf[pr] = append(regionOf[pr], j)
 					}
 				}
 			}
@@ -416,6 +415,9 @@ func areaWrittenIn(from []location.Place, fromStates []string, fromCountries [][
 		}
 	}
 	for i, p := range from {
+		if isPrefixArea(p) {
+			continue
+		}
 		ar := location.NormArea(p.Area)
 		if utf8.RuneCountInString(ar) < minAreaRunes || !strings.Contains(hay, " "+ar+" ") {
 			continue
@@ -451,6 +453,24 @@ func areaWrittenIn(from []location.Place, fromStates []string, fromCountries [][
 	return found, false
 }
 
+// isPrefixArea reports whether p.Area is a canonical country or a bare US state
+// prefix paired with a non-empty Region (e.g. an unparsed "Canada - Toronto
+// (HQ)" or "California - San Francisco (HQ)"), rather than a city name.
+func isPrefixArea(p location.Place) bool {
+	if p.Area == "" || p.State != "" {
+		return false
+	}
+	if _, ok := location.CanonicalCountry(p.Area); ok {
+		return true
+	}
+	if p.Region != "" {
+		if _, ok := location.StateCode(p.Area); ok {
+			return true
+		}
+	}
+	return false
+}
+
 // placeNamesDistinctCity reports whether p already names a city in p.Area
 // distinct from target (a normalized US state name or non-US region/city
 // name), rather than an empty area, a country name, an unparsed hyphenated
@@ -461,6 +481,11 @@ func placeNamesDistinctCity(p location.Place, pState, target string) bool {
 	}
 	if _, ok := location.CanonicalCountry(p.Area); ok {
 		return false
+	}
+	if p.State == "" && p.Region != "" && pState != "" {
+		if code, ok := location.StateCode(p.Area); ok && code == pState {
+			return false
+		}
 	}
 	if p.State == "" && isHyphenCodeArea(p.Area) {
 		// "US-NY-New York" names no city past its country, state code and

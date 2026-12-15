@@ -12,7 +12,7 @@ import (
 // accounting for it.
 func TestRegionExclusionIsScopedToThePlaceThatSuppliedIt(t *testing.T) {
 	const board = "Quebec, QC, Canada; Toronto, Canada"
-	base := "Canada, QC, Quebec; Toronto, Canada"
+	base := "Quebec, Quebec, Canada; Toronto, Canada"
 	without := boardPlaceFit(posting.Posting{Location: board}, posting.Posting{Location: base})
 	if without == placeConflict {
 		t.Fatalf("control: boardPlaceFit(%q, %q) = conflict, want a fit", board, base)

@@ -328,6 +328,14 @@ func shareTail(ps []Place) []Place {
 	return ps
 }
 
+// dashColonSep splits a segment at spaced dashes or colons; commaOnlySep
+// splits the remaining comma-like separators. Separating them lets
+// parseSegment tell "New York - Buffalo" from a comma list "New York, Austin".
+var (
+	dashColonSep = strings.NewReplacer(" - ", "\x00", " – ", "\x00", " — ", "\x00", ": ", "\x00")
+	commaOnlySep = strings.NewReplacer("(", ",", ")", ",", "[", ",", "]", ",", "+", ",", "&", ",")
+)
+
 // partSep splits one location into its comma-like parts. A spaced dash or a
 // colon separates ("Remote - US", "Hybrid: Austin, TX"); a bare hyphen does
 // not ("Winston-Salem").
@@ -367,19 +375,23 @@ func onlyScopes(seg string) []string {
 // place; a non-remote one ("Canada") is a place with that region.
 func parseSegment(seg string, remote bool) (Place, bool, string) {
 	var parts []string
+	var partGroup []int
 	negState := false
-	for _, part := range strings.Split(partSep.Replace(seg), ",") {
-		// Workday writes empty fields as "BLANK" ("BLANK,BLANK,Multiple
-		// Locations"); a field that is only that names nothing.
-		if part = stripWorkMode(part); part != "" && NormArea(part) != "blank" {
-			if negatedUSState(part) != "" {
-				// "Remote, USA (non-California)", "Remote (not available in
-				// CA)": a state excluded is no place; it says the role is in
-				// the US elsewhere.
-				negState = true
-				continue
+	for gi, chunk := range strings.Split(dashColonSep.Replace(seg), "\x00") {
+		for _, part := range strings.Split(commaOnlySep.Replace(chunk), ",") {
+			// Workday writes empty fields as "BLANK" ("BLANK,BLANK,Multiple
+			// Locations"); a field that is only that names nothing.
+			if part = stripWorkMode(part); part != "" && NormArea(part) != "blank" {
+				if negatedUSState(part) != "" {
+					// "Remote, USA (non-California)", "Remote (not available in
+					// CA)": a state excluded is no place; it says the role is in
+					// the US elsewhere.
+					negState = true
+					continue
+				}
+				parts = append(parts, part)
+				partGroup = append(partGroup, gi)
 			}
-			parts = append(parts, part)
 		}
 	}
 	if len(parts) == 0 {
@@ -422,6 +434,7 @@ func parseSegment(seg string, remote bool) (Place, bool, string) {
 		usOnly = usOnly && s == "US"
 		region = append([]string{bounded(parts[len(parts)-1])}, region...)
 		parts = parts[:len(parts)-1]
+		partGroup = partGroup[:len(partGroup)-1]
 	}
 	if len(parts) == 0 {
 		if remote {
@@ -443,13 +456,58 @@ func parseSegment(seg string, remote bool) (Place, bool, string) {
 		scope = scopeOr(scope, s)
 		leadRegion = append(leadRegion, bounded(parts[0]))
 		parts = parts[1:]
+		partGroup = partGroup[1:]
+	}
+
+	// Leading non-US country prefix: "Canada - Toronto", "India - Bengaluru",
+	// "United Kingdom - London", "Canada, Quebec, Montreal". Skip when another
+	// remaining part is a different country or a US state so comma lists like
+	// "Canada, Mexico, New York" stay intact.
+	leadCountry := ""
+	if len(leadRegion) == 0 && len(parts) > 1 {
+		if c, ok := namedCountry(parts[0]); ok && c != "United States" {
+			conflict := false
+			for _, p := range parts[1:] {
+				if c2, ok := namedCountry(p); ok && c2 != c {
+					conflict = true
+					break
+				}
+				if _, isSt := stateOf(p); isSt {
+					conflict = true
+					break
+				}
+			}
+			sameInRegion := false
+			for _, r := range region {
+				if c2, ok := namedCountry(r); ok {
+					if c2 != c {
+						conflict = true
+						break
+					}
+					sameInRegion = true
+				}
+			}
+			if !conflict {
+				leadCountry = c
+				usOnly = false
+				if s, isScope := scopeOf(parts[0]); isScope {
+					scope = scopeOr(scope, s)
+				}
+				if !sameInRegion {
+					leadRegion = append(leadRegion, bounded(parts[0]))
+				}
+				parts = parts[1:]
+				partGroup = partGroup[1:]
+			}
+		}
 	}
 
 	// A US state: leading state when preceded by a US scope ("United States -
 	// NY New York", "United States, Washington, Redmond", "US, CA, Santa
-	// Clara"), hyphenated US-state-city ("US-NY-New York"), the last word of a
-	// lone part written as a code ("El Paso TX", "Washington DC"), or the last
-	// part ("El Paso, TX", "Austin, Texas").
+	// Clara"), bare two-part leading state ("California - San Francisco",
+	// "New York - New York"), hyphenated US-state-city ("US-NY-New York"), the
+	// last word of a lone part written as a code ("El Paso TX", "Washington
+	// DC"), or the last part ("El Paso, TX", "Austin, Texas").
 	if usOnly {
 		if len(leadRegion) > 0 {
 			if len(parts) == 1 {
@@ -467,6 +525,18 @@ func parseSegment(seg string, remote bool) (Place, bool, string) {
 					if _, isSt := stateOf(parts[1]); !isSt || NormArea(parts[1]) == NormArea(stateNames[code]) {
 						return Place{Area: bounded(parts[1]), State: code}, true, scopeOr(scope, "US")
 					}
+				}
+			}
+		} else if len(parts) == 2 {
+			if code, ok := stateOf(parts[0]); ok {
+				sameCityState := NormArea(parts[1]) == NormArea(stateNames[code])
+				_, secondState := stateOf(parts[1])
+				_, secondCountry := namedCountry(parts[1])
+				_, secondForeign := foreignCities[NormArea(parts[1])]
+				colliding := isCountryCity(code, parts[0], parts[1])
+				cityStateOK := !isCityNameState(code, parts[0]) || partGroup[0] != partGroup[1] || sameCityState
+				if (!secondState || sameCityState) && !secondCountry && !secondForeign && !colliding && cityStateOK {
+					return Place{Area: bounded(parts[1]), State: code}, true, scopeOr(scope, "US")
 				}
 			}
 		}
@@ -509,10 +579,31 @@ func parseSegment(seg string, remote bool) (Place, bool, string) {
 		}
 	}
 
+	// Leading non-US country followed by a region and city
+	// ("Canada, Quebec, Montreal"): city in Area, region before country.
+	if leadCountry != "" && len(parts) == 2 && isCountryRegion(parts[0], leadCountry) {
+		rest := append([]string{bounded(parts[0])}, region...)
+		rest = append(rest, leadRegion...)
+		return Place{Area: bounded(parts[1]), Region: bounded(strings.Join(rest, ", "))}, true, scope
+	}
+
 	// Elsewhere: the first part is the area and the rest is the region.
 	rest := append(slices.Clone(parts[1:]), region...)
 	rest = append(rest, leadRegion...)
 	return Place{Area: bounded(parts[0]), Region: bounded(strings.Join(rest, ", "))}, true, scope
+}
+
+// isCityNameState reports whether written is a US state commonly written as a
+// city name ("New York", "Washington", "DC"), so a bare comma pair like
+// "New York, Austin" may be a city list rather than state-first.
+func isCityNameState(code, written string) bool {
+	switch code {
+	case "NY", "WA":
+		return !isTwoLetterCode(written)
+	case "DC":
+		return true
+	}
+	return false
 }
 
 // scopeList joins parts that are all scopes or US states, at least one of
