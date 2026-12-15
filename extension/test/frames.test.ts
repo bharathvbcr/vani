@@ -755,4 +755,47 @@ describe("content script replies", () => {
     await new Promise(r => setTimeout(r, 40));
     expect(heartbeats.length).toBe(countAfterErr);
   });
+
+  test("fillProbe reports active only while fillClaimHeld matches supplied fillId, without invoking stillFilling", async () => {
+    let stillFillingCalls = 0;
+    let release!: (r: FillReply) => void;
+    const l = subframe({
+      fill: () => new Promise<FillReply>(r => { release = r; }),
+      stillFilling: () => { stillFillingCalls++; return true; },
+    });
+    // Idle frame: active is false regardless of fillId, and stillFilling is never called.
+    expect(await ask(l, { type: "fillProbe" })).toEqual({ async: false, replies: [{ active: false }] });
+    expect(await ask(l, { type: "fillProbe", fillId: "attempt-1" })).toEqual({ async: false, replies: [{ active: false }] });
+    expect(stillFillingCalls).toBe(0);
+
+    // Start a fill with fillId "attempt-1".
+    const fillReplies: unknown[] = [];
+    let done!: () => void;
+    const answered = new Promise<void>(r => { done = r; });
+    expect(l({ type: "fill", fillId: "attempt-1" }, {} as chrome.runtime.MessageSender, r => { fillReplies.push(r); done(); })).toBe(true);
+
+    // Matching fillId or omitted fillId reports active: true; mismatched fillId reports active: false.
+    expect(await ask(l, { type: "fillProbe", fillId: "attempt-1" })).toEqual({ async: false, replies: [{ active: true }] });
+    expect(await ask(l, { type: "fillProbe" })).toEqual({ async: false, replies: [{ active: true }] });
+    expect(await ask(l, { type: "fillProbe", fillId: "older-attempt" })).toEqual({ async: false, replies: [{ active: false }] });
+    expect(stillFillingCalls).toBe(0);
+
+    // Malformed fillId is refused.
+    expect(await ask(l, { type: "fillProbe", fillId: "bad id!" })).toEqual({ async: false, replies: [{ error: "malformed fillProbe message" }] });
+
+    // ACCEPT.fillProbe requires a boolean active field (older scripts returning { error } fail closed).
+    expect(ACCEPT.fillProbe({ active: true })).toBe(true);
+    expect(ACCEPT.fillProbe({ active: false })).toBe(true);
+    expect(ACCEPT.fillProbe({ error: "unknown message type" })).toBe(false);
+    expect(ACCEPT.fillProbe({ shown: true })).toBe(false);
+    expect(ACCEPT.fillProbe({})).toBe(false);
+
+    // Once fill finishes, fillClaimHeld and activeFillId are cleared.
+    release(EMPTY_FILL);
+    await answered;
+    expect(fillReplies).toEqual([EMPTY_FILL]);
+    expect(await ask(l, { type: "fillProbe", fillId: "attempt-1" })).toEqual({ async: false, replies: [{ active: false }] });
+    expect(await ask(l, { type: "fillProbe" })).toEqual({ async: false, replies: [{ active: false }] });
+    expect(stillFillingCalls).toBe(0);
+  });
 });

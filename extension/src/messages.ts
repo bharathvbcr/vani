@@ -175,6 +175,8 @@ export type ToContent =
   | { type: "noFields" }
   /** A Fill was pressed while this tab's fill is running: a frame that is filling says so in its panel; the others stay silent (`shown`). */
   | { type: "stillFilling" }
+  /** Read-only liveness probe for a fill lease: returns `{ active: boolean }` without toasting or mutating UI state. */
+  | { type: "fillProbe"; fillId?: string }
   /** The owner turned Submit this page on. Fill, Draft and scan do not send it. */
   | { type: "submitPage"; armed: true }
   /** Check whether the loaded post-redirect document shows visible confirmation text. */
@@ -525,6 +527,7 @@ export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>
   fill: m => optBool(m.overwrite) && optBool(m.typeahead) && optBool(m.reopen) && optAttemptId(m.fillId),
   noFields: () => true,
   stillFilling: () => true,
+  fillProbe: m => optAttemptId(m.fillId),
   submitPage: m => m.armed === true,
   checkConfirm: m => optAttemptId(m.attemptId) && optOrigin(m.expectedOrigin),
   capture: () => true,
