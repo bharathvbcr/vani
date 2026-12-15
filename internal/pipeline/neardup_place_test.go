@@ -56,10 +56,19 @@ func TestBoardPlaceFit(t *testing.T) {
 		{"same city with conflicting country remote scopes", "Portland; Remote - US", "Portland; Remote - Canada", false, false, placeConflict},
 		{"same city with conflicting region remote scopes", "Portland; Remote - Europe", "Portland; Remote - APAC", false, false, placeConflict},
 		{"subset cities with conflicting country remote scopes", "Toronto, ON; Remote - Canada", "Toronto, ON; Austin, TX; Remote - US", false, false, placeConflict},
-		{"area fit with conflicting country remote scopes", "Mountain View, California (HQ); Remote - US", "Mountain View, CA; Remote (US, Canada)", false, false, placeConflict},
+		{"area fit with subset country remote scopes", "Mountain View, California (HQ); Remote - US", "Mountain View, CA; Remote (US, Canada)", false, false, placeArea},
+		{"area fit with broader country remote scopes", "Mountain View, California (HQ); Remote (US, Canada)", "Mountain View, CA; Remote - US", false, false, placeConflict},
 		{"area fit with conflicting region remote scopes", "Portland; Remote - Europe", "Portland (HQ); Remote - APAC", false, false, placeConflict},
 		{"state fit with conflicting remote scopes", "Washington, USA; Remote (US, Canada)", "Seattle, WA; Remote - US", false, false, placeConflict},
-		{"country-only remote with differing multi-country remote scope", "Remote - US", "Remote (US, Canada)", false, false, placeConflict},
+		{"country-only remote with superset multi-country remote scope", "Remote - US", "Remote (US, Canada)", false, false, placeCountry},
+		{"multi-country remote subset against broader multi-country remote scope", "Remote (US, Canada)", "Remote (US, Canada, UK)", false, false, placeCountry},
+		{"broader multi-country remote scope against single-country remote scope", "Remote (US, Canada)", "Remote - US", false, false, placeConflict},
+		{"partial overlap multi-country remote scopes", "Remote (US, UK)", "Remote (US, Canada)", false, false, placeConflict},
+		{"single-country remote against mixed country and regional remote scope", "Remote - US", "Remote (US, Europe)", false, false, placeConflict},
+		{"single-country remote against global remote scope", "Remote - US", "Remote (Anywhere)", false, false, placeConflict},
+		{"same city with subset country remote scope", "Austin, TX; Remote - US", "Austin, TX; Remote (US, Canada)", false, false, placeRemoteFlag},
+		{"same city with broader country remote scope", "Austin, TX; Remote (US, Canada)", "Austin, TX; Remote - US", false, false, placeConflict},
+		{"subset city with subset country remote scope", "Austin, TX; Remote - US", "Austin, TX; Toronto, ON; Remote (US, Canada)", false, false, placeSubset},
 		{"reordered multi-country remote scopes", "Remote (US, Canada)", "Remote (Canada, US)", false, false, placeEqual},
 		{"same city with reordered multi-country remote scopes", "Portland; Remote (US, Canada)", "Portland; Remote (Canada, US)", false, false, placeEqual},
 		{"same city, board remote-scoped vs onsite employer", "Austin, TX; Remote - US", "Austin, TX", false, false, placeRemoteFlag},
@@ -146,6 +155,14 @@ func TestNearDupJobBoardCopyFoldsWhenPlacesDoNotConflict(t *testing.T) {
 		{"remote in another country", "Remote - Canada", "Remote - US", false, ""},
 		{"same city with conflicting country remote scopes", "Portland; Remote - US", "Portland; Remote - Canada", false, ""},
 		{"same city with conflicting region remote scopes", "Portland; Remote - Europe", "Portland; Remote - APAC", false, ""},
+		{"single-country remote against multi-country remote scope", "Remote - US", "Remote (US, Canada)", true, DupMethodShingleBoard},
+		{"multi-country remote subset against broader multi-country remote scope", "Remote (US, Canada)", "Remote (US, Canada, UK)", true, DupMethodShingleBoard},
+		{"broader multi-country remote scope against single-country remote scope", "Remote (US, Canada)", "Remote - US", false, ""},
+		{"partial overlap multi-country remote scopes", "Remote (US, UK)", "Remote (US, Canada)", false, ""},
+		{"single-country remote against mixed country and regional remote scope", "Remote - US", "Remote (US, Europe)", false, ""},
+		{"single-country remote against global remote scope", "Remote - US", "Remote (Anywhere)", false, ""},
+		{"same city with subset country remote scope", "Austin, TX; Remote - US", "Austin, TX; Remote (US, Canada)", true, DupMethodShingleBoard},
+		{"subset city with subset country remote scope", "Austin, TX; Remote - US", "Austin, TX; Toronto, ON; Remote (US, Canada)", true, DupMethodShingleBoard},
 		{"reordered multi-country remote scopes", "Remote (US, Canada)", "Remote (Canada, US)", true, DupMethodShingle},
 		{"same city with reordered multi-country remote scopes", "Portland; Remote (US, Canada)", "Portland; Remote (Canada, US)", true, DupMethodShingle},
 		{"same city, board remote-scoped vs onsite employer", "Austin, TX; Remote - US", "Austin, TX", true, DupMethodShingleBoard},
@@ -236,14 +253,18 @@ func TestNearDupJobBoardCopyFoldsWhenPlacesDoNotConflict(t *testing.T) {
 // an employer posting always ranks before a job board's copy.
 func TestNearDupWidenedPlaceTestIsOnlyBoardOntoEmployerOrCrossBoard(t *testing.T) {
 	jd := words("duty", 100)
-	for _, tc := range []struct{ name, earlierKind, laterKind string }{
-		{"employer onto employer", "gh", "gh"},
-		{"same job board onto itself", "dc", "dc"},
+	for _, tc := range []struct {
+		name, earlierKind, laterKind, firstLoc, secondLoc string
+	}{
+		{"employer onto employer", "gh", "gh", "Denver, CO", "United States"},
+		{"same job board onto itself", "dc", "dc", "Denver, CO", "United States"},
+		{"employer onto employer remote scope subset", "gh", "gh", "Remote (US, Canada)", "Remote - US"},
+		{"same job board onto itself remote scope subset", "dc", "dc", "Remote (US, Canada)", "Remote - US"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)
-			first := ndPut(t, l, boardKey(t, tc.earlierKind, "1"), "Acme", "Engineer", "Denver, CO", jd, t0, posting.Live)
-			second := ndPut(t, l, boardKey(t, tc.laterKind, "2"), "Acme", "Engineer", "United States", jd, t1, posting.Live)
+			first := ndPut(t, l, boardKey(t, tc.earlierKind, "1"), "Acme", "Engineer", tc.firstLoc, jd, t0, posting.Live)
+			second := ndPut(t, l, boardKey(t, tc.laterKind, "2"), "Acme", "Engineer", tc.secondLoc, jd, t1, posting.Live)
 			rep := annotate(t, l, t1, NearDupOptions{})
 			if rep.Duplicates != 0 || rep.Siblings != 1 {
 				t.Fatalf("report %+v", rep)
@@ -298,7 +319,13 @@ func TestNearDupCrossBoardPlaceFit(t *testing.T) {
 		{"multi-state survivor then single city", "hm", "Washington, USA; Texas", "dc", "Seattle, WA", true, DupMethodShingleBoard},
 		{"state then city with extra remote country", "hm", "Washington, USA", "dc", "Seattle, WA; Remote - Canada", false, ""},
 		{"state then city with unknown remote region", "hm", "Washington, USA", "dc", "Seattle, WA; Remote - Europe", false, ""},
-		{"state with conflicting remote scope then city", "hm", "Washington, USA; Remote (US, Canada)", "dc", "Seattle, WA; Remote - US", false, ""},
+		{"state with superset remote scope then city with subset remote scope", "hm", "Washington, USA; Remote (US, Canada)", "dc", "Seattle, WA; Remote - US", true, DupMethodShingleBoard},
+		{"state with narrower remote scope then city with broader remote scope", "hm", "Washington, USA; Remote - US", "dc", "Seattle, WA; Remote (US, Canada)", false, ""},
+		{"multi-country remote scope then single-country remote scope", "hm", "Remote (US, Canada)", "dc", "Remote - US", true, DupMethodShingleBoard},
+		{"single-country remote scope then multi-country remote scope", "dc", "Remote - US", "hm", "Remote (US, Canada)", false, ""},
+		{"partial overlap remote scopes cross-board", "hm", "Remote (US, Canada)", "dc", "Remote (US, UK)", false, ""},
+		{"mixed country and regional remote scope then single-country remote scope", "hm", "Remote (US, Europe)", "dc", "Remote - US", false, ""},
+		{"area with narrower remote scope then area with broader remote scope", "hm", "Mountain View, CA; Toronto, ON; Remote - US", "dc", "Mountain View, California (HQ); Remote (US, Canada)", false, ""},
 		{"state plus city survivor then two cities", "hm", "Washington, USA; Austin, TX", "dc", "Seattle, WA; Austin, TX", false, ""},
 		{"single-country city then multi-country remote scope", "dc", "Austin, TX", "hm", "Remote (US, Canada)", false, ""},
 		{"single-country country-only then multi-country country-only", "dc", "United States", "hm", "Canada; United States", false, ""},
