@@ -614,6 +614,27 @@ func TestBoardPlaceFitWrittenAnotherWay(t *testing.T) {
 		{"London, Ontario, Canada", "London, United Kingdom; Toronto, Ontario, Canada", false},
 		// Foreign namesake skipped rather than early-conflicting so local match still fits.
 		{"Dublin, CA", "Dublin, Ireland; Dublin, CA (HQ)", true},
+		// Distinct non-US cities must not fold when one city's name matches another
+		// city's province, state, county, or metro region, in either direction.
+		{"Quebec, QC, Canada", "Montreal, Quebec, Canada", false},
+		{"Montreal, Quebec, Canada", "Quebec, QC, Canada", false},
+		{"Sao Paulo, Brazil", "Campinas, Sao Paulo, Brazil", false},
+		{"Campinas, Sao Paulo, Brazil", "Sao Paulo, Brazil", false},
+		{"Delhi, India", "Gurgaon, Delhi NCR, India", false},
+		{"Gurgaon, Delhi NCR, India", "Delhi, India", false},
+		{"Manchester, UK", "Bolton, Greater Manchester, UK", false},
+		{"Bolton, Greater Manchester, UK", "Manchester, UK", false},
+		{"Cork, Ireland", "Midleton, County Cork, Ireland", false},
+		{"Midleton, County Cork, Ireland", "Cork, Ireland", false},
+		// Same-city, reversed country-first, and multi-location non-US matches still fit.
+		{"Quebec, QC, Canada", "Quebec, Quebec, Canada", true},
+		{"Manchester, UK", "Manchester, Greater Manchester, UK", true},
+		{"Sao Paulo, Brazil", "Sao Paulo, SP, Brazil", true},
+		{"Delhi, India", "Delhi, Delhi NCR, India", true},
+		{"Cork, Ireland", "Cork, County Cork, Ireland", true},
+		{"Montreal, Quebec, Canada", "Canada, Quebec, Montreal", true},
+		{"Quebec, QC, Canada", "Montreal, Quebec, Canada; Quebec, Quebec, Canada", true},
+		{"Manchester, UK", "Bolton, Greater Manchester, UK; Manchester, Greater Manchester, UK", true},
 		// Cross-state region text on another state's place does not match.
 		{"Austin, MN", "Dallas, TX (Austin); Minneapolis, MN", false},
 		{"Austin, TX; Seattle, WA", "Austin, TX", false},               // a board city the employer does not name
