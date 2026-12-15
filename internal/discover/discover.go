@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 )
 
@@ -71,11 +72,37 @@ type ProviderMeta struct {
 	Error       string `json:"error,omitempty"`
 }
 
+// Posting is one normalized job posting returned by a discovery provider for
+// profile-mode title filtering, multi-search corroboration, and mirror folding.
+type Posting struct {
+	// Provider is the discovery provider that returned this posting ("freehire", "himalayas", "remoteok").
+	Provider string
+	// Source is the provider's source label for the posting (e.g. freehire's ATS name "greenhouse",
+	// or the provider name "himalayas" / "remoteok").
+	Source string
+	// ExternalID is the provider's unique posting identifier, used for deduplication
+	// and (for freehire's DiscoverIDBoard adapters) fallback board token extraction.
+	ExternalID string
+	// URL is the posting's or application's https URL.
+	URL string
+	// Company is the cleaned company name, "" when none.
+	Company string
+	// Title is the cleaned posting title, "" when none.
+	Title string
+	// Location is the cleaned location text, "" when none.
+	Location string
+	// ExcludeATS, when non-empty, prevents ExtractBoard from resolving URL to this ATS.
+	ExcludeATS posting.ATS
+	// UseSourceSpec enables freehire-style source-to-ATS matching on Source.
+	UseSourceSpec bool
+}
+
 // ProviderResult is what one Provider.Search call returns.
 type ProviderResult struct {
 	Meta       ProviderMeta
 	Boards     []Candidate
 	Unreadable []Unreadable
+	Postings   []Posting
 }
 
 // Provider is a pluggable board-discovery source.
@@ -336,5 +363,8 @@ func mergeBoardMeta(dst *sources.Board, src sources.Board) {
 	}
 	if dst.Search == "" && src.Search != "" {
 		dst.Search = src.Search
+	}
+	if len(dst.Searches) == 0 && len(src.Searches) > 0 {
+		dst.Searches = slices.Clone(src.Searches)
 	}
 }

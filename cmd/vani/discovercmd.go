@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -271,6 +272,7 @@ func (e *env) watchlistDiscover(args []string) error {
 		return e.discoverProfile(profileDiscoverOptions{
 			filters:      freehire.Query{Country: *country, WorkMode: *workMode, Seniority: *seniority},
 			pages:        *pages,
+			providers:    *providersFlag,
 			asJSON:       *asJSON,
 			allowHost:    *allow,
 			maxSearches:  *maxSearches,
@@ -308,7 +310,8 @@ func (e *env) watchlistDiscover(args []string) error {
 	if err := e.ensureProviderHosts(&cfg, selectedNames, *allow); err != nil {
 		return err
 	}
-	providers, err := buildDiscoverProviders(selectedNames, *pages)
+	warnUnsupportedFilters(e.stderr, selectedNames, q.Country, q.WorkMode, q.Seniority)
+	providers, err := e.buildDiscoverProviders(selectedNames, *pages)
 	if err != nil {
 		return err
 	}
@@ -485,7 +488,41 @@ func (e *env) ensureProviderHosts(cfg *config.Config, names []string, allow bool
 	return nil
 }
 
-func buildDiscoverProviders(names []string, pages int) ([]discover.Provider, error) {
+func warnUnsupportedFilters(w io.Writer, names []string, country, workMode, seniority string) {
+	var filters []string
+	if strings.TrimSpace(country) != "" {
+		filters = append(filters, "--country")
+	}
+	if strings.TrimSpace(workMode) != "" {
+		filters = append(filters, "--work-mode")
+	}
+	if strings.TrimSpace(seniority) != "" {
+		filters = append(filters, "--seniority")
+	}
+	if len(filters) == 0 {
+		return
+	}
+	var unsupported []string
+	for _, n := range names {
+		if n != freehire.ProviderName {
+			unsupported = append(unsupported, n)
+		}
+	}
+	if len(unsupported) == 0 {
+		return
+	}
+	verb := "apply"
+	ignoreVerb := "are"
+	if len(filters) == 1 {
+		verb = "applies"
+		ignoreVerb = "is"
+	}
+	fmt.Fprintf(w, "warning: %s %s to %s only and %s ignored by %s\n",
+		strings.Join(filters, ", "), verb, freehire.ProviderName, ignoreVerb, strings.Join(unsupported, ", "))
+}
+
+func (e *env) buildDiscoverProviders(names []string, pages int) ([]discover.Provider, error) {
+	var w *wired
 	out := make([]discover.Provider, 0, len(names))
 	for _, name := range names {
 		spec, ok := providerSpecByName(name)
@@ -505,14 +542,18 @@ func buildDiscoverProviders(names []string, pages int) ([]discover.Provider, err
 				Sleep: discoverSleep,
 			}))
 		case dhimalayas.ProviderName:
+			if w == nil {
+				w = &wired{stateDir: e.stateDir, warn: e.stderr}
+			}
 			out = append(out, dhimalayas.Provider{
-				Doer:  doer,
-				Pages: pages,
-				Gap:   dhimalayas.PageGap,
-				Sleep: discoverSleep,
+				Doer:        doer,
+				Credentials: w.himalayasCredentials,
+				Pages:       pages,
+				Gap:         dhimalayas.PageGap,
+				Sleep:       discoverSleep,
 			})
 		case dremoteok.ProviderName:
-			out = append(out, dremoteok.Provider{Doer: doer})
+			out = append(out, dremoteok.NewProvider(doer))
 		}
 	}
 	return out, nil
