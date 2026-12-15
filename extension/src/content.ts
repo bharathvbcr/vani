@@ -2570,7 +2570,7 @@ function clearFieldAnnouncement(): void {
   destroyIdleUi();
 }
 
-function showFieldTooltip(target: HTMLElement): void {
+function showFieldTooltip(target: HTMLElement, onFocus = false): void {
   const fillType = target.getAttribute("data-vani-fill");
   const why = target.getAttribute("data-vani-why");
   if (!fillType || !why) return;
@@ -2591,11 +2591,15 @@ function showFieldTooltip(target: HTMLElement): void {
   u.placeTip(0, 0);
   const measured = tipEl.getBoundingClientRect();
   const rect = frameRectInWindow(target, window);
-  const { left, top } = computeTipPosition(
+  const { left, top, overlaps } = computeTipPosition(
     rect,
     { width: measured.width, height: measured.height },
     { width: window.innerWidth, height: window.innerHeight },
   );
+  if (onFocus && overlaps) {
+    hideFieldTooltip(true);
+    return;
+  }
   u.placeTip(left, top);
 }
 
@@ -2637,7 +2641,7 @@ function wireTooltips(doc: Document): void {
     const target = (e.target as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
     if (!target || target === tipDismissedTarget) return;
     cancelHideTooltip();
-    if (!(tipTarget === target && tipEl)) showFieldTooltip(target);
+    if (!(tipTarget === target && tipEl)) showFieldTooltip(target, true);
     announceFieldStatus(target);
   }, true);
   doc.addEventListener("focusout", (e: FocusEvent) => {

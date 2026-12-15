@@ -295,6 +295,14 @@ describe("accessible field tooltips, live announcements, and outline patterns", 
     expect(popupHtml).toContain("Solid green outline = match, dashed amber outline = review.");
   });
 
+  test("popup.html and picker.html declare scroll-padding-top for sticky headers", () => {
+    const popupHtml = readFileSync(join(import.meta.dir, "../static/popup.html"), "utf8");
+    const pickerHtml = readFileSync(join(import.meta.dir, "../static/picker.html"), "utf8");
+    expect(popupHtml).toMatch(/#tab-scraper\s*\{[^}]*scroll-padding-top:\s*96px;/);
+    expect(popupHtml).toMatch(/\.scroll\s*\{[^}]*scroll-padding-top:\s*40px;/);
+    expect(pickerHtml).toMatch(/html\s*\{[^}]*scroll-padding-top:\s*68px;/);
+  });
+
   test("focusin between two filled fields with empty dock and notices preserves shadow host and liveRegion, and focusout or Escape tears down idle UI", async () => {
     // Minimal DOM stub to execute wireTooltips from content.ts without triggering startup side effects.
     class MiniNode {
@@ -427,6 +435,17 @@ describe("accessible field tooltips, live announcements, and outline patterns", 
       expect(ui5!.host.isConnected).toBe(true);
       fire("focusout", { target: fieldB, relatedTarget: null });
       expect(ui5!.host.isConnected).toBe(false);
+
+      // Focus on a wide tall textarea where all 4 sides overlap: .tip is omitted on focus while live region still announces.
+      const tallWide = makeField("review", "Check cover letter");
+      tallWide.rect = { left: 40, top: 20, right: 1240, bottom: 780, width: 1200, height: 760 };
+      fire("focusin", { target: tallWide });
+      const ui6 = __tooltipTest.getUi();
+      expect(ui6).not.toBeNull();
+      expect(ui6!.overlay.children.length).toBe(0);
+      expect(ui6!.live.textContent).toBe("Review: Check cover letter");
+      fire("focusout", { target: tallWide, relatedTarget: null });
+      expect(ui6!.host.isConnected).toBe(false);
     } finally {
       g.window = saved.window;
       g.document = saved.document;

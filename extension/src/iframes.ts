@@ -7,6 +7,7 @@ export const SUBMIT_CONTROL_SELECTOR = "button, input[type='submit'], [role='but
 
 export interface ViewportRect {
   left: number;
+  right?: number;
   top: number;
   bottom: number;
 }
@@ -36,11 +37,13 @@ export function frameRectInWindow(target: Element, hostWindow: Window): Viewport
     offsetTop += fr.top;
     win = frameEl.ownerDocument?.defaultView ?? null;
   }
-  return {
+  const out: ViewportRect = {
     left: rect.left + offsetLeft,
     top: rect.top + offsetTop,
     bottom: rect.bottom + offsetTop,
   };
+  if (Number.isFinite(rect.right)) out.right = rect.right + offsetLeft;
+  return out;
 }
 
 /** Collect all candidate submit controls across every scanned root without duplicates. */
