@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/filelock"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -547,4 +548,66 @@ func TestSetIfNoCurrentConcurrent(t *testing.T) {
 			t.Fatalf("owner reading overwritten: %+v", got)
 		}
 	})
+}
+
+func TestCheckSlotsAcceptsOptionalValidDomainFit(t *testing.T) {
+	// 4-slot fixture reading remains valid.
+	if err := CheckSlots(goodSlots()); err != nil {
+		t.Fatalf("4-slot reading rejected: %v", err)
+	}
+	// All canonical domain_fit values are accepted alongside the 4 fixture slots.
+	for _, opt := range jdtriage.DomainFitOptionValues() {
+		s := goodSlots()
+		s[jdtriage.SlotDomainFit] = opt
+		if err := CheckSlots(s); err != nil {
+			t.Errorf("5-slot reading with domain_fit=%q rejected: %v", opt, err)
+		}
+	}
+	// Invalid domain_fit values, unknown slots, or missing fixture slots are rejected.
+	badCases := map[string]map[string]string{
+		"empty domain_fit": func() map[string]string { s := goodSlots(); s[jdtriage.SlotDomainFit] = ""; return s }(),
+		"seniority in domain_fit": func() map[string]string {
+			s := goodSlots()
+			s[jdtriage.SlotDomainFit] = "mismatch_seniority"
+			return s
+		}(),
+		"unknown domain_fit": func() map[string]string { s := goodSlots(); s[jdtriage.SlotDomainFit] = "great"; return s }(),
+		"unknown fifth slot": func() map[string]string { s := goodSlots(); s["category"] = "ml"; return s }(),
+		"unknown sixth slot": func() map[string]string {
+			s := goodSlots()
+			s[jdtriage.SlotDomainFit] = "strong_fit"
+			s["category"] = "ml"
+			return s
+		}(),
+		"missing fixture slot with domain_fit": func() map[string]string {
+			s := goodSlots()
+			delete(s, "work_mode")
+			s[jdtriage.SlotDomainFit] = "strong_fit"
+			return s
+		}(),
+	}
+	for name, s := range badCases {
+		if err := CheckSlots(s); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: got %v, want ErrInvalid", name, err)
+		}
+	}
+
+	// Mixed 4-slot and 5-slot readings round-trip through Set and Read under Version 1.
+	dir := filepath.Join(t.TempDir(), "retriage")
+	r4 := reading("gh:acme:4slot", t0)
+	r5 := reading("gh:acme:5slot", t0.Add(time.Minute))
+	r5.Slots[jdtriage.SlotDomainFit] = "partial_fit"
+	must(t, Set(dir, r4))
+	must(t, Set(dir, r5))
+	m, err := Read(dir)
+	must(t, err)
+	if len(m) != 2 {
+		t.Fatalf("read %d entries, want 2", len(m))
+	}
+	if _, has := m["gh:acme:4slot"].Slots[jdtriage.SlotDomainFit]; has {
+		t.Fatalf("4-slot reading unexpectedly has domain_fit: %+v", m["gh:acme:4slot"].Slots)
+	}
+	if got := m["gh:acme:5slot"].Slots[jdtriage.SlotDomainFit]; got != "partial_fit" {
+		t.Fatalf("5-slot domain_fit = %q, want partial_fit", got)
+	}
 }

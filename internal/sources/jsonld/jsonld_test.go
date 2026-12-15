@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 // talentbrew's jsonld_test.go covers Blocks, PayLine and the place shapes
@@ -198,5 +200,150 @@ func TestExtractSkipsContextDepthAndMalformed(t *testing.T) {
 		if got := ExtractBlocks([]string{bad}); len(got) != 0 {
 			t.Errorf("ExtractBlocks(%.40q) = %+v, want none", bad, got)
 		}
+	}
+}
+
+func TestFormatPlace(t *testing.T) {
+	mkAddr := func(loc, reg, cty string) Place {
+		var p Place
+		p.Address.Locality, p.Address.Region, p.Address.Country = loc, reg, cty
+		return p
+	}
+	for name, tc := range map[string]struct {
+		in   Place
+		want string
+	}{
+		"structured address": {
+			in:   mkAddr("Austin", "TX", "US"),
+			want: "Austin, TX, US",
+		},
+		"comma segment dedup country in locality": {
+			in:   mkAddr("London, United Kingdom", "", "United Kingdom"),
+			want: "London, United Kingdom",
+		},
+		"comma segment dedup case insensitive": {
+			in:   mkAddr("New York, NY", "ny", "US"),
+			want: "New York, NY, US",
+		},
+		"structured takes precedence over text and name": {
+			in: Place{
+				Name:        "HQ",
+				AddressText: "Plain",
+				Address: struct {
+					Locality string `json:"addressLocality"`
+					Region   string `json:"addressRegion"`
+					Country  string `json:"addressCountry"`
+				}{Locality: "Berlin", Country: "DE"},
+			},
+			want: "Berlin, DE",
+		},
+		"address text fallback": {
+			in:   Place{AddressText: "Paris, France", Name: "Paris Office"},
+			want: "Paris, France",
+		},
+		"name fallback when address text empty": {
+			in:   Place{Name: "San Francisco HQ"},
+			want: "San Francisco HQ",
+		},
+		"name fallback when address text whitespace only": {
+			in:   Place{AddressText: "  \t\n ", Name: "San Francisco HQ"},
+			want: "San Francisco HQ",
+		},
+		"entities decoded once and whitespace collapsed": {
+			in:   mkAddr("St&#39;s\t\n  Bay", "A&amp;lt;B", "US"),
+			want: "St's Bay, A&lt;B, US",
+		},
+		"control characters stripped": {
+			in:   Place{AddressText: "Zurich\x00,\x07 Switzerland"},
+			want: "Zurich, Switzerland",
+		},
+		"empty place": {
+			in:   Place{},
+			want: "",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := FormatPlace(tc.in); got != tc.want {
+				t.Fatalf("FormatPlace(%+v) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+
+	t.Run("oversized single field capped at MaxTitle", func(t *testing.T) {
+		got := FormatPlace(Place{AddressText: strings.Repeat("a", srcutil.MaxTitle+100)})
+		if len(got) != srcutil.MaxTitle {
+			t.Fatalf("len(FormatPlace) = %d, want %d", len(got), srcutil.MaxTitle)
+		}
+	})
+
+	t.Run("oversized combined structured fields capped at MaxTitle", func(t *testing.T) {
+		got := FormatPlace(mkAddr(
+			strings.Repeat("a", 200),
+			strings.Repeat("b", 200),
+			strings.Repeat("c", 200),
+		))
+		if len(got) > srcutil.MaxTitle {
+			t.Fatalf("len(FormatPlace) = %d, want <= %d", len(got), srcutil.MaxTitle)
+		}
+	})
+}
+
+func TestLocations(t *testing.T) {
+	mkAddr := func(loc, reg, cty string) Place {
+		var p Place
+		p.Address.Locality, p.Address.Region, p.Address.Country = loc, reg, cty
+		return p
+	}
+	places := []Place{
+		{},
+		mkAddr("Austin", "TX", "US"),
+		mkAddr("austin", "tx", "us"),
+		{AddressText: "Paris, France"},
+		{AddressText: "paris, france"},
+		{Name: "Tokyo HQ"},
+		{Name: "Extra City"},
+	}
+	if got := Locations(places, 3); got != "Austin, TX, US; Paris, France; Tokyo HQ" {
+		t.Fatalf("Locations(..., 3) = %q, want %q", got, "Austin, TX, US; Paris, France; Tokyo HQ")
+	}
+	if got := Locations(places, 0); got != "" {
+		t.Fatalf("Locations(..., 0) = %q, want empty", got)
+	}
+	if got := Locations(places, -1); got != "" {
+		t.Fatalf("Locations(..., -1) = %q, want empty", got)
+	}
+}
+
+func TestParsePlacesFallbacks(t *testing.T) {
+	doc := `{"@type":"JobPosting","title":"Engineer","jobLocation":[
+		"Remote - US",
+		{"@type":"Place","address":"Paris, France"},
+		{"@type":"Place","name":"Berlin Campus"},
+		{"@type":"Place","name":"Tokyo Office","address":{"@type":"PostalAddress"}},
+		{"@type":"Place","name":"Ignored Name","address":{"@type":"PostalAddress","addressLocality":"London, United Kingdom","addressCountry":{"@type":"Country","name":"United Kingdom"}}}
+	]}`
+	posts := ExtractBlocks([]string{doc})
+	if len(posts) != 1 {
+		t.Fatalf("got %d postings, want 1", len(posts))
+	}
+	got := posts[0].Locations
+	if len(got) != 5 {
+		t.Fatalf("got %d places, want 5: %+v", len(got), got)
+	}
+	if got[0].AddressText != "Remote - US" {
+		t.Errorf("place[0] = %+v", got[0])
+	}
+	if got[1].AddressText != "Paris, France" {
+		t.Errorf("place[1] = %+v", got[1])
+	}
+	if got[2].Name != "Berlin Campus" {
+		t.Errorf("place[2] = %+v", got[2])
+	}
+	if got[3].Name != "Tokyo Office" {
+		t.Errorf("place[3] (empty address map) = %+v, want Name=%q", got[3], "Tokyo Office")
+	}
+	wantLoc := "Remote - US; Paris, France; Berlin Campus; Tokyo Office; London, United Kingdom"
+	if loc := Locations(got, 10); loc != wantLoc {
+		t.Fatalf("Locations = %q, want %q", loc, wantLoc)
 	}
 }

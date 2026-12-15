@@ -13,7 +13,8 @@ import {
   type DatePart, type PanelCtx, assignSections, composeDate, composePhone, datePartRole, isPhoneCode, isPhoneNumber, stripEntryMark,
 } from "./sections";
 import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
-import { hasHiddenOrDisabledAncestor, readsAsApplicationDoc, submitsForm, uploadRoot, uploadSeen, uploadWidget } from "./wdupload";
+import { CANDIDATE_SELECTOR, composedContains, isComboTrigger, isListboxValueButton, parentOf, sharedContainer } from "./domwidget";
+import { hasHardInactiveAncestor, hasHiddenOrDisabledAncestor, readsAsApplicationDoc, submitsForm, uploadRoot, uploadWidget } from "./wdupload";
 
 export type Widget = "native" | "combobox" | "aria-radio" | "aria-checkbox" | "contenteditable" | "split-date" | "split-phone";
 
@@ -61,7 +62,7 @@ export const MAX_SCAN_NODES = 40_000;
 const MAX_SCAN_MS = 1500;
 const MAX_DEPTH = 6;
 export const MAX_LABEL = 300;
-const CANDIDATE = "input, select, textarea, button[aria-haspopup=listbox], button[aria-pressed], [role=button][aria-pressed], [contenteditable], [role=combobox], [role=listbox], [role=radio], [role=checkbox], [role=switch]";
+const CANDIDATE = CANDIDATE_SELECTOR;
 const PLACEHOLDER_TEXT = /^(select|choose|please select|pick|none selected|search|type to search|-+)\b/i;
 const SINGLE = "[class*=single-value i], [class*=singlevalue i]";
 // Chips of a multi-select: react-select's multi-value, MUI's chip label, or an element whose class is exactly chip/pill/tag/token.
@@ -99,13 +100,6 @@ export function ownText(el: Element): string {
     if (n.nodeType !== Node.ELEMENT_NODE) text += (n as CharacterData).data;
   }
   return clean(text);
-}
-
-/** An element's parent, stepping out of a shadow root to its host. */
-function parentOf(n: Element): HTMLElement | null {
-  if (n.parentElement) return n.parentElement;
-  const root = n.getRootNode() as ShadowRoot;
-  return (root.host as HTMLElement | undefined) ?? null;
 }
 
 /** ids resolve inside the element's own root (document or shadow root). */
@@ -350,48 +344,54 @@ function containingBlock(el: HTMLElement, view: Window, memo: VisibilityMemo): H
   return null;
 }
 
-/** A hidden native checkbox or radio is its visible label's to click; any other input hidden for good is hidden. */
-function labelledControl(el: HTMLElement): HTMLLabelElement | undefined {
+/** Hidden native checkboxes and radios delegate visibility to their associated `<label>` elements. */
+function labelledControls(el: HTMLElement): HTMLLabelElement[] {
   const i = el as HTMLInputElement;
-  return i.localName === "input" && (i.type === "checkbox" || i.type === "radio") ? i.labels?.[0] : undefined;
+  if (i.localName !== "input" || (i.type !== "checkbox" && i.type !== "radio")) return [];
+  return i.labels ? Array.from(i.labels) : [];
 }
 
 /** A file input backed by a visible upload widget; Workday widgets still stay limited to application documents (Resume/CV, Cover Letter). */
 function visibleFileWidget(el: HTMLElement): boolean {
   if (el.localName !== "input" || (el as HTMLInputElement).type !== "file") return false;
-  if (uploadRoot(el) !== null) return uploadSeen(el) && readsAsApplicationDoc(groupLabel([el]));
-  return uploadWidget(el) !== null;
+  if (uploadWidget(el) === null) return false;
+  return uploadRoot(el) === null || readsAsApplicationDoc(groupLabel([el]));
 }
 
-function visibleEl(el: HTMLElement, strict: boolean, memo?: VisibilityMemo): boolean {
-  if (strict) {
-    const m = memo ?? createVisibilityMemo();
-    if (trulyVisible(el, m)) return true;
+/** Stage 1: direct element visibility for the requested mode (strict Capture vs non-strict Fill/Audit). */
+function directVisible(el: HTMLElement, strict: boolean, memo?: VisibilityMemo): boolean {
+  if (strict) return trulyVisible(el, memo ?? createVisibilityMemo());
+  if (el.getClientRects().length === 0) return false;
+  const cs = el.ownerDocument.defaultView?.getComputedStyle(el);
+  return !(cs && cs.visibility === "hidden");
+}
+
+/** Stage 2: shared visibility delegation for Workday date wrappers, labelled choices, and upload triggers. */
+function delegatedVisible(el: HTMLElement, strict: boolean, memo?: VisibilityMemo): boolean {
+  if (strict && workdayDatePart(el) && directVisible(el, false)) {
     // A Workday date part is typed into through the box the person sees: third-party notes (claimed, unverified live) say the
     // input itself is transparent under a "-display" box, or 0 px wide outside the viewport. Its date's wrapper being on the
     // page is what this test asks of it; the display box is not required (only claimed). Capture still reads such a date only
-    // after a person's own event in it (tracker.ts). The part must still pass Fill's own test (visibleEl, not strict): capture never
+    // after a person's own event in it (tracker.ts). The part must still pass Fill's own test (directVisible, not strict): capture never
     // learns a date Fill's scan cannot find (a visibility:hidden or unrendered part).
-    if (workdayDatePart(el) && visibleEl(el, false)) {
-      const wrapper = el.closest<HTMLElement>(WD_DATE_WRAPPER);
-      if (wrapper && trulyVisible(wrapper, m)) return true;
-    }
-    const lab = labelledControl(el);
-    return !!lab && trulyVisible(lab, m);
+    const wrapper = el.closest<HTMLElement>(WD_DATE_WRAPPER);
+    if (wrapper && directVisible(wrapper, true, memo)) return true;
   }
+  for (const lab of labelledControls(el)) {
+    if (directVisible(lab, strict, memo)) return true;
+  }
+  if (!strict && el.localName === "input" && (el as HTMLInputElement).type === "file") {
+    return visibleFileWidget(el);
+  }
+  return false;
+}
+
+function visibleEl(el: HTMLElement, strict: boolean, memo?: VisibilityMemo): boolean {
+  const m = strict ? (memo ?? createVisibilityMemo()) : undefined;
   const isFile = el.localName === "input" && (el as HTMLInputElement).type === "file";
-  if (isFile && (el.hasAttribute("inert") || (el as HTMLElement).inert === true || hasHiddenOrDisabledAncestor(el))) return false;
-  if (el.getClientRects().length === 0) {
-    // Hidden file inputs backed by a visible upload widget (Workday, Greenhouse, Ashby, Lever, iCIMS, SuccessFactors).
-    if (isFile) return visibleFileWidget(el);
-    // Custom-styled radios and checkboxes often hide the native input; their
-    // visible <label> is what the user clicks, so count it.
-    const lab = (el as HTMLInputElement).labels?.[0];
-    return !!lab && lab.getClientRects().length > 0;
-  }
-  const cs = el.ownerDocument.defaultView?.getComputedStyle(el);
-  if (cs && cs.visibility === "hidden") return isFile ? visibleFileWidget(el) : false;
-  return true;
+  if (isFile && (el.hasAttribute?.("inert") || (el as HTMLElement).inert === true || hasHardInactiveAncestor(el))) return false;
+  if (!(isFile && hasHiddenOrDisabledAncestor(el)) && directVisible(el, strict, m)) return true;
+  return delegatedVisible(el, strict, m);
 }
 
 /** Whether capture would read this control (see trulyVisible). Exported for the tests. */
@@ -481,7 +481,7 @@ function fileLabel(el: HTMLElement): string {
  * its text is the value ("Phone Device Type Select One Required"). Shape inferred from fill reports, not a captured page.
  */
 function valueButton(el: HTMLElement): boolean {
-  return el.localName === "button" && el.getAttribute("aria-haspopup") === "listbox";
+  return isListboxValueButton(el);
 }
 
 /**
@@ -597,7 +597,7 @@ function enclosingLabel(el: HTMLElement, avoid: string[], phrase: Phrase): strin
   if (fromLegend && !avoid.includes(normalizeLabel(fromLegend))) return fromLegend;
   const block = el.closest("[data-automation-id^=formField]");
   for (const cand of Array.from(block?.querySelectorAll("label") ?? [])) {
-    if (cand.contains(el)) continue;
+    if (composedContains(cand, el)) continue;
     const t = phrase(ownText(cand));
     if (t && !avoid.includes(normalizeLabel(t))) return t;
   }
@@ -614,7 +614,7 @@ function containerQuestion(el: HTMLElement, avoid: string[] = [], phrase: Phrase
     const cls = `${node.className && typeof node.className === "string" ? node.className : ""} ${node.id} ${node.getAttribute("data-automation-id") ?? ""} ${node.getAttribute("data-qa") ?? ""} ${node.getAttribute("data-testid") ?? ""}`;
     if (!QUESTION_CONTAINER.test(cls) && node.tagName !== "FIELDSET") continue;
     for (const cand of Array.from(node.querySelectorAll("legend, label, .label, [class*=label], [class*=Label], h3, h4, p"))) {
-      if (cand.contains(el)) continue;
+      if (composedContains(cand, el)) continue;
       const t = phrase(ownText(cand));
       if (t && !avoid.includes(normalizeLabel(t))) return t;
     }
@@ -708,9 +708,7 @@ function draftTextOf(el: HTMLElement): { draftText: string } | undefined {
 // --- ARIA widgets ------------------------------------------------------------------
 
 function isCombo(el: HTMLElement): boolean {
-  const t = el.localName;
-  return el.getAttribute("role") === "combobox" ||
-    ((t === "button" || t === "input") && el.getAttribute("aria-haspopup") === "listbox");
+  return isComboTrigger(el);
 }
 
 export function ownedListbox(el: HTMLElement): HTMLElement | null {
@@ -1326,9 +1324,7 @@ function datePart(r: FieldRef): DatePart | "" {
 
 /** Do two controls share a small enclosing container (so they are one widget, not neighbours)? */
 function together(a: HTMLElement, b: HTMLElement): boolean {
-  let n: HTMLElement | null = a;
-  for (let d = 0; n && d < 4; d++, n = parentOf(n)) if (n.contains(b)) return true;
-  return false;
+  return sharedContainer(a, b, 4) !== null;
 }
 
 function partValue(el: HTMLElement): string {

@@ -489,6 +489,49 @@ func pagedTotal(first listPage) (stop int, ok bool) {
 	return *first.total, true
 }
 
+// sameFirstPage reports whether page is Workday's wrap back to the first page.
+// It compares ExternalPath at the first aligned index where both pages carry a
+// non-empty path so a stub at index 0 does not disable wrap detection, and
+// returns false when no aligned index has two non-empty paths. A match there is
+// not enough: every non-empty path on page must also be on page 1, already
+// collected by this query (in here), or sit where page 1 had a stub (which may
+// have filled in), so one repeated row cannot hide a page of new jobs. Page 1
+// served again after a posting on it closed is still the wrap: its rows moved
+// up, and the last slots hold rows the walk already read on later pages.
+func sameFirstPage(first, page []listedJob, here map[string]bool) bool {
+	n := min(len(first), len(page))
+	aligned := false
+	for i := range n {
+		if first[i].ExternalPath == "" || page[i].ExternalPath == "" {
+			continue
+		}
+		if first[i].ExternalPath != page[i].ExternalPath {
+			return false
+		}
+		aligned = true
+		break
+	}
+	if !aligned {
+		return false
+	}
+	onFirst := make(map[string]bool, len(first))
+	for _, r := range first {
+		if r.ExternalPath != "" {
+			onFirst[r.ExternalPath] = true
+		}
+	}
+	for i, r := range page {
+		if r.ExternalPath == "" || onFirst[r.ExternalPath] || here[r.ExternalPath] {
+			continue
+		}
+		if i < len(first) && first[i].ExternalPath == "" {
+			continue // a stub on page 1 that filled in on the wrap
+		}
+		return false
+	}
+	return true
+}
+
 // walk lists every row of the query applied (with w.term) and returns the
 // externalPaths it found, its buckets' included. Over the window the query is
 // split by a facet.
@@ -575,10 +618,6 @@ func (w *walker) walk(ctx context.Context, applied map[string][]string, depth in
 	// rows alone, as before.
 	stop, known := pagedTotal(first)
 	ended := len(first.rows) < pageSize
-	firstPath := ""
-	if len(first.rows) > 0 {
-		firstPath = first.rows[0].ExternalPath
-	}
 	for offset := pageSize; !ended && offset < window; offset += pageSize {
 		p, err := w.page(ctx, applied, offset)
 		if err != nil {
@@ -588,9 +627,9 @@ func (w *walker) walk(ctx context.Context, applied map[string][]string, depth in
 			ended = true
 			break
 		}
-		if firstPath != "" && p.rows[0].ExternalPath == firstPath {
-			if known && offset >= stop && len(here) >= stop {
-				ended = true // the wrap past the total: every counted job was read
+		if sameFirstPage(first.rows, p.rows, here) {
+			if known && offset >= stop && len(here) >= stop-shortfall(stop) {
+				ended = true // the wrap past the total: every counted job (within shortfall) was read
 				break
 			}
 			if known {

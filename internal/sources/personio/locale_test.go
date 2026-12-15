@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 const defaultFeedEndpoint = "https://deskbird.jobs.personio.com/xml"
@@ -157,5 +159,87 @@ func TestBadBoardSpendsNoDefaultLocaleRequest(t *testing.T) {
 	}
 	if urls := d.URLs(); len(urls) != 1 {
 		t.Fatalf("requests %v", urls)
+	}
+}
+
+// Descriptions that start with a 2-, 3-, or 4-byte UTF-8 rune are recognized
+// as non-empty on both feeds: English bodies are neither refetched nor
+// overwritten, and default-locale fallback bodies are lent instead of dropped.
+func TestMultibyteUTF8LeadingRuneBodies(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"2-byte umlaut", "Über uns"},
+		{"3-byte bullet", "• Aufgabe"},
+		{"3-byte curly quote", "“Quoted mission”"},
+		{"4-byte emoji", "🚀 Launch team"},
+	}
+	for _, tc := range cases {
+		t.Run("english/"+tc.name, func(t *testing.T) {
+			en := feed(positionXML("1", "<jobDescriptions>"+jd("Mission", "<p>"+tc.body+"</p>")+"</jobDescriptions>"))
+			def := feed(positionXML("1", "<jobDescriptions>"+jd("Mission", "<p>Default body</p>")+"</jobDescriptions>"))
+			s, d := localeSource(en, okXML(def))
+			got, err := s.List(context.Background(), board)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 1 || got[0].Description != "Mission\n"+tc.body {
+				t.Fatalf("got %+v, want English body %q", got, "Mission\n"+tc.body)
+			}
+			if urls := d.URLs(); len(urls) != 1 {
+				t.Fatalf("requests %v, want only the English feed", urls)
+			}
+		})
+		t.Run("default-locale/"+tc.name, func(t *testing.T) {
+			en := feed(positionXML("1", "<jobDescriptions></jobDescriptions>"))
+			def := feed(positionXML("1", "<jobDescriptions>"+jd("Mission", "<p>"+tc.body+"</p>")+"</jobDescriptions>"))
+			s, d := localeSource(en, okXML(def))
+			got, err := s.List(context.Background(), board)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 1 || got[0].Description != "Mission\n"+tc.body {
+				t.Fatalf("got %+v, want fallback body %q", got, "Mission\n"+tc.body)
+			}
+			if urls := d.URLs(); len(urls) != 2 {
+				t.Fatalf("requests %v, want English and default-locale feeds", urls)
+			}
+		})
+	}
+}
+
+// A board with skippable bad rows that is cancelled during the default-locale
+// request must not report a bad-row shortfall to the sink.
+func TestDefaultLocaleRequestCancelledReportsNoBadRows(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var sinkCalls int
+	ctx = srcutil.WithBadRowSink(ctx, func(_ sources.Board, _ int, _ string) {
+		sinkCalls++
+	})
+	// 1 bad row out of 10 stays within MaxGone(10) = 1 so rows.Bad skips it;
+	// position 1 is bodyless so lendDefaultLocaleBodies fetches the default feed.
+	positions := []string{
+		positionXML("1", ""),
+		`<position><id>2</id><office>Berlin</office><name>  </name></position>`,
+	}
+	for i := 3; i <= 10; i++ {
+		positions = append(positions, positionXML(strings.Repeat("1", i), "<jobDescriptions>"+jd("A", "<p>x</p>")+"</jobDescriptions>"))
+	}
+	en := feed(positions...)
+	d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		if r.URL == feedEndpoint {
+			return okXML(en), true
+		}
+		cancel()
+		return srctest.Reply{Status: 500}, true
+	})
+	s := &source{d: d, now: func() time.Time { return fixedNow }}
+	got, err := s.List(ctx, board)
+	if got != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, %v; want context.Canceled", got, err)
+	}
+	if sinkCalls != 0 {
+		t.Fatalf("bad-row sink called %d times on cancelled board, want 0", sinkCalls)
 	}
 }

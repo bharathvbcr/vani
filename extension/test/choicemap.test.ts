@@ -318,3 +318,20 @@ describe("per-clause contradiction and shared refusal words", () => {
   });
 });
 
+describe("mapChoiceFor: punctuation-preserving exactLabel matching", () => {
+  test("case-variant and NFKC symbol-bearing values match without normalized collision", () => {
+    expect(mapChoiceFor("c++", ["C", "C++"])).toEqual({ option: "C++", inferred: false });
+    expect(mapChoiceFor("C++", ["C", "C++", "C#"])).toEqual({ option: "C++", inferred: false });
+    expect(mapChoiceFor("c#", ["C", "C++", "C#"])).toEqual({ option: "C#", inferred: false });
+    expect(mapChoiceFor("f#", ["F", "F#"])).toEqual({ option: "F#", inferred: false });
+    expect(mapChoiceFor(".net", ["NET", ".NET"])).toEqual({ option: ".NET", inferred: false });
+    expect(mapChoiceFor("\uFF23++", ["C", "C++"])).toEqual({ option: "C++", inferred: false });
+  });
+
+  test("ambiguous punctuation collisions without an exactLabel match fail closed", () => {
+    expect(mapChoiceFor("C++", ["C", "C#"])).toBeNull();
+    expect(mapChoiceFor("F#", ["F", "F++"])).toBeNull();
+  });
+});
+
+

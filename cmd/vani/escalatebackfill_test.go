@@ -645,3 +645,47 @@ func TestBackfillNeedsTheLedgerLock(t *testing.T) {
 		t.Fatalf("wireApp over a held ledger: %v", err)
 	}
 }
+
+func TestBackfillSlotsAndItemsDomainFit(t *testing.T) {
+	cfgOff := config.Default()
+	cfgOff.Decide.DomainFit = false
+	cfgOff.Decide.UseDomainFit = false
+	if want := backfillSlots(cfgOff); want[jdtriage.SlotDomainFit] {
+		t.Fatalf("backfillSlots(off) unexpectedly included domain_fit: %v", want)
+	}
+
+	cfgDF := config.Default()
+	cfgDF.Decide.DomainFit = true
+	if want := backfillSlots(cfgDF); !want[jdtriage.SlotDomainFit] {
+		t.Fatalf("backfillSlots(DomainFit=true) missing domain_fit: %v", want)
+	}
+
+	cfgUse := config.Default()
+	cfgUse.Decide.UseDomainFit = true
+	if want := backfillSlots(cfgUse); !want[jdtriage.SlotDomainFit] {
+		t.Fatalf("backfillSlots(UseDomainFit=true) missing domain_fit: %v", want)
+	}
+
+	ann := bfPrimary(nil)
+	ann["triage.domain_fit"] = "strong_fit"
+	ann["triage.domain_fit.reading"] = "answered"
+	ann["triage.domain_fit.backend"] = "d1-ultra"
+	ann["triage.domain_fit.p"] = "0.3000"
+	recs := []ledger.Record{{Key: bfKey(1), Status: posting.Explained, Annotations: ann}}
+
+	if items := backfillItems(recs, 0.5, backfillSlots(cfgOff)); len(items) != 0 {
+		t.Fatalf("backfillItems(off) = %+v, want none", items)
+	}
+	for _, cfg := range []config.Config{cfgDF, cfgUse} {
+		items := backfillItems(recs, 0.5, backfillSlots(cfg))
+		if len(items) != 1 || len(items[0].slots) != 1 || items[0].slots[0].Name != jdtriage.SlotDomainFit {
+			t.Fatalf("backfillItems(DomainFit=%v,UseDomainFit=%v) = %+v, want [domain_fit]", cfg.Decide.DomainFit, cfg.Decide.UseDomainFit, items)
+		}
+		if !slices.Equal(items[0].slots[0].Options, jdtriage.DomainFitOptionValues()) {
+			t.Fatalf("domain_fit options = %v, want %v", items[0].slots[0].Options, jdtriage.DomainFitOptionValues())
+		}
+		if items[0].asked[jdtriage.SlotDomainFit] != "strong_fit" {
+			t.Fatalf("asked[domain_fit] = %q, want strong_fit", items[0].asked[jdtriage.SlotDomainFit])
+		}
+	}
+}

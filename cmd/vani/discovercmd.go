@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -315,6 +314,8 @@ func (e *env) watchlistDiscover(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), discoverTimeout)
 	defer cancel()
+	ctx, saveThrottle := e.withHostThrottle(ctx)
+	defer saveThrottle()
 	agg, err := discover.Run(ctx, providers, discover.Query{
 		Search:    q.Search,
 		Country:   q.Country,
@@ -619,16 +620,8 @@ func (e *env) discoverURL(rawURL string, active, allow, asJSON bool) error {
 		if err != nil {
 			return err
 		}
-		warnf := func(format string, args ...any) {
-			fmt.Fprintf(e.stderr, "warning: "+format+"\n", args...)
-		}
-		cooldownFile := ""
-		if e.stateDir != "" {
-			cooldownFile = filepath.Join(e.stateDir, "hosts", "cooldown.json")
-		}
-		throttle, saveThrottle := openHostThrottle(cooldownFile, warnf)
+		resolveCtx, saveThrottle := e.withHostThrottle(ctx)
 		defer saveThrottle()
-		resolveCtx := srcutil.WithHostThrottle(ctx, throttle)
 		resolveCtx = page.WithRobotsCache(resolveCtx, page.NewRobotsCache(page.DefaultMaxRobotsCacheHosts, page.DefaultMaxRobotsCacheBytes))
 		res, err = resolve.Resolve(resolveCtx, doer, rawURL, resolve.Options{
 			Active:         true,
@@ -757,6 +750,8 @@ func (e *env) discoverSite(domain string, allow, asJSON bool) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), discoverTimeout)
 	defer cancel()
+	ctx, saveThrottle := e.withHostThrottle(ctx)
+	defer saveThrottle()
 	res, err := site.Discover(ctx, doer, domain, site.Options{})
 	if err != nil {
 		return err

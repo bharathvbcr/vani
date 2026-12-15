@@ -163,6 +163,64 @@ func TestPagesStopWhenTheTotalMatches(t *testing.T) {
 	}
 }
 
+func TestZeroItemBoardSucceeds(t *testing.T) {
+	d := one(`{"meta":{"total_items":0,"has_next_page":false},"items":[]}`)
+	got, err := New(d).List(context.Background(), board())
+	if err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("got %#v, %v", got, err)
+	}
+	if len(d.URLs()) != 1 {
+		t.Errorf("%d requests, want 1", len(d.URLs()))
+	}
+}
+
+func TestTotalDriftAcrossPagesFailsTheBoard(t *testing.T) {
+	item := func(n int) string {
+		return fmt.Sprintf(`{"id":"job_%d","title":"Role %d","hosted_url":"https://amcsgroup.hirehive.com/%d","description":{"html":"<p>Body %d</p>"}}`, n, n, n, n)
+	}
+	cases := map[string]map[string]string{
+		"decreasing matches read": {
+			"1": `{"meta":{"total_items":3,"has_next_page":true},"items":[` + item(1) + `]}`,
+			"2": `{"meta":{"total_items":2,"has_next_page":false},"items":[` + item(2) + `]}`,
+		},
+		"decreasing with more pages": {
+			"1": `{"meta":{"total_items":4,"has_next_page":true},"items":[` + item(1) + `]}`,
+			"2": `{"meta":{"total_items":3,"has_next_page":true},"items":[` + item(2) + `]}`,
+			"3": `{"meta":{"total_items":3,"has_next_page":false},"items":[` + item(3) + `]}`,
+		},
+		"increasing": {
+			"1": `{"meta":{"total_items":2,"has_next_page":true},"items":[` + item(1) + `]}`,
+			"2": `{"meta":{"total_items":3,"has_next_page":true},"items":[` + item(2) + `]}`,
+			"3": `{"meta":{"total_items":3,"has_next_page":false},"items":[` + item(3) + `]}`,
+		},
+	}
+	for name, pages := range cases {
+		t.Run(name, func(t *testing.T) {
+			d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+				u, err := url.Parse(r.URL)
+				if err != nil || u.Host != "amcsgroup.hirehive.com" || u.Path != "/api/v2/jobs" {
+					return srctest.Reply{}, false
+				}
+				body, found := pages[u.Query().Get("page")]
+				if !found {
+					return srctest.Reply{}, false
+				}
+				return ok(body), true
+			})
+			got, err := New(d).List(context.Background(), board())
+			if err == nil || got != nil || errors.Is(err, ErrBoardNotFound) {
+				t.Fatalf("got %v, %v", got, err)
+			}
+			if !strings.Contains(err.Error(), "count changed") {
+				t.Errorf("err %q does not report count change", err)
+			}
+			if len(d.URLs()) != 2 {
+				t.Errorf("%d requests (%v), want 2", len(d.URLs()), d.URLs())
+			}
+		})
+	}
+}
+
 func TestADuplicateAcrossPagesFailsTheBoard(t *testing.T) {
 	d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
 		u, _ := url.Parse(r.URL)

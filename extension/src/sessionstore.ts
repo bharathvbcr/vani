@@ -21,7 +21,11 @@ export interface SessionMapStoreOptions<T> {
 
 export interface SessionMapIO<T> {
   read(): Promise<Record<string, T>>;
-  write(next: Record<string, T>): Promise<void>;
+  /**
+   * `strict`: a failed save rejects (after keeping the cache as usual), for a write whose caller must know it will survive
+   * a worker restart before acting on it.
+   */
+  write(next: Record<string, T>, opts?: { strict?: boolean }): Promise<void>;
 }
 
 export interface SessionMapStore<T> {
@@ -66,7 +70,7 @@ export function createSessionMapStore<T>(opts: SessionMapStoreOptions<T>): Sessi
     return live;
   }
 
-  async function write(next: Record<string, T>): Promise<void> {
+  async function write(next: Record<string, T>, wopts?: { strict?: boolean }): Promise<void> {
     const keep = Object.entries(next)
       .sort((a, b) => (opts.rank ? opts.rank(b[1]) - opts.rank(a[1]) : 0) || opts.sortKey(b[1]) - opts.sortKey(a[1]))
       .slice(0, opts.maxEntries);
@@ -74,8 +78,9 @@ export function createSessionMapStore<T>(opts: SessionMapStoreOptions<T>): Sessi
     try {
       await backing.save(cache);
       unsaved = false;
-    } catch {
+    } catch (e) {
       unsaved = true;
+      if (wopts?.strict) throw e;
     }
   }
 

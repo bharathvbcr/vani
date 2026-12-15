@@ -96,8 +96,8 @@ describe("page url on appliedSignal, jobRow and jobKey (single-page boards)", ()
       const r = await ask({ type, url }, s);
       expect([type, refused(r)]).toEqual([type, false]);
       // The pushed URL is looked up first. A cross-origin subframe whose own URL misses then probes the embedding
-      // page (#195) for both jobRow and jobKey; a top frame never probes its own stale load URL.
-      const fallback = s === sub && (type === "jobRow" || type === "jobKey") ? ["https://top.example/"] : [];
+      // page (#195) via TabJobResolver for appliedSignal, jobRow and jobKey; a top frame never probes its own stale load URL.
+      const fallback = s === sub ? ["https://top.example/"] : [];
       expect([type, lookups().map(m => m.url)]).toEqual([type, [url, ...fallback]]);
     }
   });

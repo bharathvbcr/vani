@@ -265,6 +265,69 @@ final class JobIngestTests: XCTestCase {
         XCTAssertEqual(reply["analysis"] as? String, "daemon")
     }
 
+    func testIngestPropagatesJarvisEnvironmentWhenConfigured() throws {
+        let dir = try tempDir(self)
+        let envFile = dir.appendingPathComponent("env.txt")
+        let vani = dir.appendingPathComponent("vani")
+        let script = """
+        #!/bin/sh
+        printf 'BIN=%s\\nROOT=%s\\nBANK=%s\\n' "$VANI_JARVIS_BINARY" "$VANI_JARVIS_ROOT" "$VANI_JARVIS_BANK" > '\(envFile.path)'
+        cat <<'EOF'
+        \(ingestReply)
+        EOF
+        """
+        try Data(script.utf8).write(to: vani)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: vani.path)
+
+        let jarvisBin = dir.appendingPathComponent("jarvis")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: jarvisBin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: jarvisBin.path)
+        let jarvisRoot = dir.appendingPathComponent("jarvis-root")
+        try FileManager.default.createDirectory(at: jarvisRoot, withIntermediateDirectories: true)
+        let jarvisBank = dir.appendingPathComponent("jarvis-bank.json")
+        try Data("{}".utf8).write(to: jarvisBank)
+
+        let loc = JarvisLocation(binary: jarvisBin.path, root: jarvisRoot.path, bank: jarvisBank.path)
+        let payload = try JobIngest.payload(from: request())
+        _ = try JobsClient(vaniBinary: vani, jarvis: .configured(loc)).ingest(payload: payload)
+        let recorded = try String(contentsOf: envFile, encoding: .utf8)
+        XCTAssertEqual(recorded, "BIN=\(jarvisBin.path)\nROOT=\(jarvisRoot.path)\nBANK=\(jarvisBank.path)\n")
+
+        // DraftSettings.jobsBackend(loadingFrom:) also loads jarvis.json and propagates VANI_JARVIS_*.
+        let settingsDir = try tempDir(self)
+        let jarvisJSON = try JSONSerialization.data(withJSONObject: ["binary": jarvisBin.path, "root": jarvisRoot.path, "bank": jarvisBank.path])
+        try jarvisJSON.write(to: settingsDir.appendingPathComponent(JarvisLocation.fileName))
+        try? FileManager.default.removeItem(at: envFile)
+        let backend = DraftSettings.jobsBackend(loadingFrom: settingsDir, vaniBinary: vani)
+        _ = try backend.ingest(payload: payload)
+        XCTAssertEqual(try String(contentsOf: envFile, encoding: .utf8), "BIN=\(jarvisBin.path)\nROOT=\(jarvisRoot.path)\nBANK=\(jarvisBank.path)\n")
+    }
+
+    func testIngestRefusesBrokenJarvisWithoutStartingVani() throws {
+        let fake = try fakeVani(self, out: ingestReply)
+        let payload = try JobIngest.payload(from: request())
+        let brokenClient = JobsClient(vaniBinary: fake.vani, jarvis: .broken("jarvis.json is not a valid JSON object"))
+        XCTAssertThrowsError(try brokenClient.ingest(payload: payload)) { err in
+            XCTAssertEqual((err as? BankError)?.code, "unavailable")
+            XCTAssertTrue(String(describing: err).contains("Jarvis"), "\(err)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fake.argv.path), "vani must not start when Jarvis is broken")
+
+        // Through NativeProtocol, the unavailable code is preserved.
+        let reply = try call(request(), jobs: brokenClient)
+        XCTAssertEqual(reply["code"] as? String, "unavailable")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fake.argv.path))
+
+        // DraftSettings.jobsBackend(loadingFrom:) refuses when contacts-copied exists without jarvis.json.
+        let settingsDir = try tempDir(self)
+        ContactsMarker.write(in: settingsDir)
+        let backend = DraftSettings.jobsBackend(loadingFrom: settingsDir, vaniBinary: fake.vani)
+        XCTAssertThrowsError(try backend.ingest(payload: payload)) { err in
+            XCTAssertEqual((err as? BankError)?.code, "unavailable")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fake.argv.path))
+    }
+
     // MARK: Safari: through the agent
 
     func testTheAgentChecksTheRequestAgainBeforeRunningVani() throws {
@@ -284,10 +347,10 @@ final class JobIngestTests: XCTestCase {
     func testSafariReachesIngestThroughTheAgent() throws {
         let fake = try fakeVani(self, out: ingestReply)
         let agent = JobAppliedTests.AgentWithJobs(ops: AgentJobsOps(jobs: JobsClient(vaniBinary: fake.vani)))
-        let reply = try call(request(), jobs: nil, source: .safari, agent: agent)
+        let reply = try call(request(), jobs: agent, source: .safari, agent: agent)
         XCTAssertEqual(reply["queued"] as? Int, 2, "\(reply)")
         let failing = JobAppliedTests.AgentWithJobs(ops: AgentJobsOps(jobs: RecordingBackend { _ in throw BankError("jobs: boom") }))
-        XCTAssertEqual(try call(request(), jobs: nil, source: .safari, agent: failing)["code"] as? String, "jobs")
+        XCTAssertEqual(try call(request(), jobs: failing, source: .safari, agent: failing)["code"] as? String, "jobs")
     }
 
     func testIngestCrossesAnXPCConnection() throws {

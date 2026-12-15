@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -59,10 +60,12 @@ type TeacherSource struct {
 }
 
 // BuildTeacherDropProxy counts, per DropClass, the dropped records with a
-// current teacher reading and the positive ones. A source whose Status is not
-// TeacherProxyAvailable, or that holds no readings, gives no rows: an
-// unavailable teacher is never a table of zeros.
-func BuildTeacherDropProxy(recs []ledger.Record, rules []DropRule, src TeacherSource) TeacherDropProxy {
+// current teacher reading and the positive ones. When useDomainFit is true, it
+// reads domain_fit first and falls back to role_fit when domain_fit is missing,
+// unanswered, or invalid; when false, it reads role_fit only. A source whose
+// Status is not TeacherProxyAvailable, or that holds no readings, gives no
+// rows: an unavailable teacher is never a table of zeros.
+func BuildTeacherDropProxy(recs []ledger.Record, rules []DropRule, src TeacherSource, useDomainFit bool) TeacherDropProxy {
 	out := TeacherDropProxy{Status: src.Status, Detail: src.Detail, Rows: []TeacherDropRow{}}
 	if out.Status == "" {
 		out.Status = TeacherProxyMissing
@@ -93,7 +96,7 @@ func BuildTeacherDropProxy(recs []ledger.Record, rules []DropRule, src TeacherSo
 		if !ok {
 			continue
 		}
-		v, answered := slots["role_fit"]
+		v, answered := teacherProxyFit(slots, useDomainFit)
 		if !answered {
 			continue
 		}
@@ -107,6 +110,22 @@ func BuildTeacherDropProxy(recs []ledger.Record, rules []DropRule, src TeacherSo
 	}
 	slices.SortFunc(out.Rows, func(a, b TeacherDropRow) int { return cmp.Compare(a.Class, b.Class) })
 	return out
+}
+
+// teacherProxyFit returns the fit slot value the teacher drop proxy evaluates:
+// domain_fit when useDomainFit is true and the value is a valid domain_fit
+// option, otherwise role_fit.
+func teacherProxyFit(slots map[string]string, useDomainFit bool) (string, bool) {
+	if useDomainFit {
+		if v, ok := slots[jdtriage.SlotDomainFit]; ok && jdtriage.ValidDomainFit(v) {
+			return v, true
+		}
+	}
+	v, ok := slots["role_fit"]
+	if !ok || v == "" {
+		return "", false
+	}
+	return v, true
 }
 
 // teacherProxyWhy says why the proxy is unavailable, in words.

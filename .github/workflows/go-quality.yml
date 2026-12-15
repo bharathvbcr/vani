@@ -1,0 +1,105 @@
+# Hosted CI Go quality gates on ubuntu-latest:
+# 1. gofmt check over all tracked .go files (excluding .deps/) across root, decide, and rkb modules.
+# 2. Go race detector: targeted concurrent packages + decide/... + rkb/... on pull requests
+#    (skipping slow internal/rankfit under -race), and full `scripts/test.sh --suite go --fresh --race`
+#    on main pushes, nightly schedule, and manual dispatch.
+name: go-quality
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "**/*.go"
+      - "go.mod"
+      - "decide/go.mod"
+      - "rkb/go.mod"
+      - "scripts/bootstrap.sh"
+      - "scripts/deps.lock"
+      - "scripts/test.sh"
+      - ".github/workflows/go-quality.yml"
+  schedule:
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: go-quality-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gofmt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Check gofmt across root, decide, and rkb
+        run: |
+          mapfile -t go_files < <(git ls-files -- '*.go' ':!.deps/**')
+          if [ "${#go_files[@]}" -eq 0 ]; then
+            echo "No tracked Go files found."
+            exit 0
+          fi
+          unformatted=$(gofmt -l "${go_files[@]}")
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files detected (run gofmt -w):" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+          echo "All ${#go_files[@]} tracked Go files are gofmt-clean."
+
+  go-race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      VANI_NO_KEYCHAIN: "1"
+      GOTOOLCHAIN: local
+      VANI_TEST_GO_P: "6"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Bootstrap workspace
+        run: |
+          export VANI_CONFIG="$RUNNER_TEMP/vani/config.json" VANI_STATE_DIR="$RUNNER_TEMP/vani/state"
+          scripts/bootstrap.sh
+
+      - name: Run targeted Go race tests (pull request)
+        if: github.event_name == 'pull_request'
+        run: |
+          go test -p "$VANI_TEST_GO_P" -timeout 15m -count=1 -race \
+            ./internal/daemon \
+            ./internal/pipeline \
+            ./internal/localserver \
+            ./internal/kbsync \
+            ./internal/filelock \
+            ./internal/decide/... \
+            ./internal/mcpstdio
+          GOWORK=off go -C decide test -p "$VANI_TEST_GO_P" -timeout 15m -count=1 -race ./...
+          GOWORK=off go -C rkb test -p "$VANI_TEST_GO_P" -timeout 15m -count=1 -race ./...
+
+      - name: Run full Go race suite (main / nightly / dispatch)
+        if: github.event_name != 'pull_request'
+        run: scripts/test.sh --suite go --fresh --race
+
+      - name: Show failing tests from full race suite
+        if: failure() && github.event_name != 'pull_request'
+        run: |
+          grep -h -B 25 -A 5 -E '^\s*--- FAIL|^panic:|WARNING: DATA RACE' tmp/test-runs/latest/go*.log || true
+          tail -n 20 tmp/test-runs/latest/go*.log || true

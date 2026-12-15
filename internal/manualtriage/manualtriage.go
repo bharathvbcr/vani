@@ -274,18 +274,28 @@ func checkModel(m string) error {
 	return nil
 }
 
-// CheckSlots requires every triage slot, each a listed option, and no other
-// slot: a partial or invented reading is not stored.
+// CheckSlots requires every fixture triage slot, each a listed option, plus an
+// optional valid domain_fit slot, and no other slot: a partial or invented
+// reading is not stored.
 func CheckSlots(slots map[string]string) error {
 	values := jdtriage.SlotValues()
-	if len(slots) != len(values) {
-		return fmt.Errorf("%w: a reading names %d slots, want %d", ErrInvalid, len(slots), len(values))
-	}
 	for name, opts := range values {
 		v, ok := slots[name]
 		if !ok || !slices.Contains(opts, v) {
 			return fmt.Errorf("%w: slot %q is missing or not a listed option", ErrInvalid, name)
 		}
+	}
+	for name, v := range slots {
+		if _, ok := values[name]; ok {
+			continue
+		}
+		if name == jdtriage.SlotDomainFit {
+			if !jdtriage.ValidDomainFit(v) {
+				return fmt.Errorf("%w: slot %q is not a listed option", ErrInvalid, name)
+			}
+			continue
+		}
+		return fmt.Errorf("%w: unknown slot %q", ErrInvalid, name)
 	}
 	return nil
 }

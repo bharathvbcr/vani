@@ -9,22 +9,22 @@ import { type Answer, type Bank, CHOICE_KINDS, type FieldInfo, type Match } from
 import {
   AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, committedWidgetValue, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, hasValueDisplay, iconSignature, isComboPart, isEditableDialogInput, isMultiWidget, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
-import { mapChoiceFor, matchField, refusalOf, valueChoice } from "./match";
+import { type ChoiceMap, mapChoiceFor, matchField, refusalOf, valueChoice } from "./match";
 import { searchWordsFor } from "./optionfamilies";
 import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey, savedCountry } from "./contacts";
 import { bankIdentifyingWords } from "./privacy";
-import { autocompleteKey, contactOf, dialCodeOnly, normalizeLabel } from "./normalize";
+import { autocompleteKey, contactOf, dialCodeOnly, exactLabel, normalizeLabel } from "./normalize";
 import { codeDigits, monthIndex, parseDate, parsePhone, pickPhoneCode } from "./sections";
 import { type ResumeFetch, isResumeField } from "./resume";
 import type { Detail } from "./fillreportwire";
-import { hasNewUploadedPreview, noteVaniAttach, snapshotUploadPreviews } from "./formaudit";
-import { UPLOAD_CONFIRM_MS, forgetUploadSent, noteUploadSent, uploadChanged, uploadItems, uploadRoot, uploadSnapshot, uploadWaitMs, uploadWasSent, uploadWidget } from "./wdupload";
+import { hasNewUploadedPreview, hasUploadedPreview, noteVaniAttach, snapshotUploadPreviews } from "./formaudit";
+import { UPLOAD_CONFIRM_MS, getUploadState, noteUploadPending, setUploadState, uploadChanged, uploadItems, uploadRoot, uploadSnapshot, uploadWaitMs, uploadWasSent, uploadWidget } from "./wdupload";
 import { type CoverFetch, isCoverField, isCoverText } from "./cover";
 import { observeRoots } from "./rounds";
 import { overLimit } from "./guards";
 import { fillAlreadyRecording, noteFillRecording } from "./frames";
 import { type SearchMemo, createSearchMemo, searchKey } from "./searchmemo";
-import { PROMPT_BOX, chipLabel, exactLabel, isPromptInput, knownPromptMode, notePromptMode, promptBox, promptChips, promptOptions, promptPopup, promptValue } from "./workdayprompt";
+import { PROMPT_BOX, chipLabel, isPromptInput, knownPromptMode, notePromptMode, promptBox, promptChips, promptOptions, promptPopup, promptValue } from "./workdayprompt";
 import { DRAFT_VALUE_ATTR, clearDraftUserEdit, draftHeld, pinDraftValue } from "./readback";
 
 /** The detail text of the outcomes the cover and file paths report; the fill report maps them to its enum. */
@@ -356,14 +356,14 @@ function selectedText(el: HTMLSelectElement): string {
   return el.options[i]?.text ?? "";
 }
 
-/** Resolve `values` against a native `<select>`'s options via `mapChoiceFor`, returning matched option indices. */
-function resolveSelectOptions(
-  options: readonly HTMLOptionElement[],
+/** Resolve `values` against a list of option labels via `mapChoiceFor`, returning matched option indices. */
+function resolveChoiceIndices(
+  optionTexts: readonly string[],
   values: readonly string[],
   question: string,
   multiple: boolean,
 ): { indices: number[]; missing: number; inferred: boolean } {
-  const texts = options.map(o => o.text);
+  const texts = Array.from(optionTexts);
   const seen = new Set<number>();
   const indices: number[] = [];
   let missing = 0;
@@ -384,13 +384,13 @@ function resolveSelectOptions(
 }
 
 /**
- * Both single and multiple native selects resolve saved values through `resolveSelectOptions` (`mapChoiceFor`),
+ * Both single and multiple native selects resolve saved values through `resolveChoiceIndices` (`mapChoiceFor`),
  * then verify readback by exact option `value` and trimmed option text so punctuation-differentiated options
  * ("C++" vs "C") never collide. `partial` flags inferred or partially-matched fills for review.
  */
 function setSelect(el: HTMLSelectElement, values: string[], question: string): { ok: boolean; partial: boolean } {
   const options = Array.from(el.options);
-  const { indices, missing, inferred } = resolveSelectOptions(options, values, question, el.multiple);
+  const { indices, missing, inferred } = resolveChoiceIndices(options.map(o => o.text), values, question, el.multiple);
   if (indices.length === 0) return { ok: false, partial: false };
   if (!el.multiple) {
     const o = options[indices[0]!]!;
@@ -424,7 +424,7 @@ function setSelect(el: HTMLSelectElement, values: string[], question: string): {
 function optionText(el: HTMLInputElement): string {
   const lab = el.labels?.[0];
   const t = lab ? (lab.textContent ?? "") : (el.getAttribute("aria-label") ?? el.value);
-  return normalizeLabel(t);
+  return t.replace(/\s+/g, " ").trim();
 }
 
 /**
@@ -432,29 +432,32 @@ function optionText(el: HTMLInputElement): string {
  * Success is the checked state afterwards. A click that does not stick, or an empty wanted
  * value, is not a fill.
  */
-function setGroup(els: HTMLInputElement[], values: string[], single: boolean): boolean {
-  const labels = values.map(normalizeLabel).filter(v => v !== "");
-  if (labels.length === 0) return false;
+function setGroup(els: HTMLInputElement[], values: string[], single: boolean, question: string): { ok: boolean; partial: boolean } {
+  if (values.every(v => normalizeLabel(v) === "")) return { ok: false, partial: false };
   if (single) {
     const box = els[0];
-    if (!box) return false;
+    if (!box) return { ok: false, partial: false };
     const want = values[0] === "yes";
     if (box.checked !== want) byFill(() => box.click());
-    return box.checked === want;
+    return { ok: box.checked === want, partial: false };
   }
-  const want = new Set(labels);
-  for (const el of els) {
-    const on = want.has(optionText(el));
+  const labels = els.map(optionText);
+  const multiple = els.some(el => el.type !== "radio");
+  const { indices, missing, inferred } = resolveChoiceIndices(labels, values, question, multiple);
+  if (indices.length === 0) return { ok: false, partial: false };
+  const want = new Set(indices);
+  for (let i = 0; i < els.length; i++) {
+    const el = els[i]!;
+    const on = want.has(i);
     if (el.type === "radio") { if (on && !el.checked) byFill(() => el.click()); }
     else if (el.checked !== on) byFill(() => el.click());
   }
-  let matched = 0;
-  for (const el of els) {
-    const on = want.has(optionText(el));
-    if (on) matched++;
-    if (el.checked !== on) return false;
+  for (let i = 0; i < els.length; i++) {
+    const el = els[i]!;
+    const on = want.has(i);
+    if (el.checked !== on || (on && optionText(el) !== labels[i])) return { ok: false, partial: false };
   }
-  return matched > 0;
+  return { ok: true, partial: (multiple && missing > 0) || inferred };
 }
 
 // --- ARIA drivers ---------------------------------------------------------------------
@@ -691,7 +694,7 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
     return giveUp(seen.stopped ? "search_slow" : (seen.options ?? 0) > 0 ? "no_option_matched" : "list_empty");
   }
   const chosenText = txt(target);
-  const want = normalizeLabel(chosenText);
+  const want = exactLabel(chosenText);
   const wantDigits = codeDigits(chosenText);
   const icon = iconSignature(target);
   const hadOptions = showing().length > 0;
@@ -704,9 +707,8 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
   // A different code, or a code on an option that has none, is not that option.
   const matchValues = (vals: string[]): "ok" | "check" | null => {
     for (const v of vals) {
-      const n = normalizeLabel(v);
-      if (n === "") continue;
-      if (n === want) return "ok";
+      if (normalizeLabel(v) === "") continue;
+      if (exactLabel(v) === want) return "ok";
       if (!dialCodeOnly(v) || wantDigits === "" || codeDigits(v) !== wantDigits) continue;
       const shownIcon = widgetValueIcon(trigger);
       if (icon && shownIcon) return icon === shownIcon ? "ok" : null;
@@ -830,11 +832,11 @@ async function fillMulti(el: HTMLElement, values: string[], typeahead: boolean, 
   const attempted: string[] = [];
   for (const v of values) {
     const current = readWidgetValue(el);
-    const already = mapChoiceFor(v, current, question);
+    const already = matchPresent(current, v, question);
     if (already !== null) { attempted.push(v); check ||= already.inferred; continue; }
-    const have = new Set(current.map(normalizeLabel));
+    const have = new Set(current.map(exactLabel));
     const p = pickFrom([v], question);
-    const ok = await driveCombo(el, opts => p.pick(opts.filter(o => !have.has(normalizeLabel(o)))), v, typeahead, seen, undefined, { exact: p.exact, budget: typing.budget, excluding: typing.excluding, city: typing.cityField });
+    const ok = await driveCombo(el, opts => p.pick(opts.filter(o => !have.has(exactLabel(o)))), v, typeahead, seen, undefined, { exact: p.exact, budget: typing.budget, excluding: typing.excluding, city: typing.cityField });
     if (ok !== false) { attempted.push(v); check ||= ok === "check" || p.inferred(); }
   }
   // Verify that selections actually persisted in the widget rather than counting overwritten trigger.value strings.
@@ -842,11 +844,11 @@ async function fillMulti(el: HTMLElement, values: string[], typeahead: boolean, 
   let chosen = 0;
   if (committed.length > 0) {
     for (const v of values) {
-      if (mapChoiceFor(v, committed, question) !== null) chosen++;
+      if (matchPresent(committed, v, question) !== null) chosen++;
     }
   } else if (attempted.length > 0) {
     const shown = readWidgetValue(el);
-    const kept = attempted.filter(v => mapChoiceFor(v, shown, question) !== null);
+    const kept = attempted.filter(v => matchPresent(shown, v, question) !== null);
     // If any previously picked value vanished without committed chips, the widget only overwrote input text.
     if (kept.length === attempted.length && kept.length > 0) {
       chosen = kept.length;
@@ -992,16 +994,26 @@ function chipsSince(box: Element, snap: ChipSnap): PromptAdded[] {
 }
 
 /**
+ * Whether `value` is already represented among `labels`: exact punctuation-preserving match first,
+ * else `mapChoiceFor` unless the match is only a normalized punctuation collision ("C" vs "C++").
+ */
+function matchPresent(labels: string[], value: string, question: string): ChoiceMap | null {
+  const want = exactLabel(value);
+  if (want === "") return null;
+  const exact = labels.find(l => exactLabel(l) === want);
+  if (exact !== undefined) return { option: exact, inferred: false };
+  const hit = mapChoiceFor(value, labels, question);
+  if (hit === null) return null;
+  if (normalizeLabel(hit.option) === normalizeLabel(value) && exactLabel(hit.option) !== want) return null;
+  return hit;
+}
+
+/**
  * Is the saved value among these chips? By its own words, case and spacing only ("C#" is not "C++"); or when the
  * option the matcher would pick for it is one of them (an earlier inferred pick), unless that pick is only a
  * punctuation collision with it.
  */
-function chipHolds(labels: string[], value: string, question: string): boolean {
-  const want = exactLabel(value);
-  if (labels.some(l => exactLabel(l) === want)) return true;
-  const p = pickFrom([value], question).pick(labels);
-  return p !== null && !(normalizeLabel(p) === normalizeLabel(value) && exactLabel(p) !== want);
-}
+const chipHolds = (labels: string[], value: string, question: string): boolean => matchPresent(labels, value, question) !== null;
 
 /**
  * Does this field take several values right now? Never when a popup said single; else as the popup said before. With no popup
@@ -1288,14 +1300,14 @@ function isAriaOn(el: Element): boolean {
   return el.getAttribute(ariaStateAttr(el)) === "true";
 }
 
-async function fillAriaRadio(ref: FieldRef, values: string[]): Promise<boolean> {
-  const want = new Set(values.map(normalizeLabel));
-  const i = ref.info.options.findIndex(o => want.has(normalizeLabel(o)));
-  const el = ref.els[i];
-  if (!el) return false;
+async function fillAriaRadio(ref: FieldRef, values: string[]): Promise<{ ok: boolean; inferred: boolean }> {
+  const { indices, inferred } = resolveChoiceIndices(ref.info.options, values, ref.info.label, false);
+  const el = indices.length > 0 ? ref.els[indices[0]!] : undefined;
+  if (!el) return { ok: false, inferred: false };
   const attr = ariaStateAttr(el);
   if (el.getAttribute(attr) !== "true") realClick(el);
-  return waitFor(() => el.getAttribute(attr) === "true", 400, widgetRoots(el));
+  const ok = await waitFor(() => el.getAttribute(attr) === "true", 400, widgetRoots(el));
+  return { ok, inferred };
 }
 
 async function fillAriaCheckbox(el: HTMLElement, values: string[]): Promise<boolean> {
@@ -2055,7 +2067,10 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
       const retryable = seen.why === "list_empty" || seen.why === "no_option_matched";
       return { ok: false, reason: "manual", ...(seen.emptyList ? { detail: TYPE_TO_SEARCH } : {}), ...(seen.why ? { code: seen.why } : {}), ...(retryable ? { retryable: true } : {}), ...options };
     }
-    case "aria-radio": return (await fillAriaRadio(ref, m.value)) ? { ok: true } : { ok: false, reason: "no_option" };
+    case "aria-radio": {
+      const r = await fillAriaRadio(ref, m.value);
+      return r.ok ? { ok: true, review: r.inferred } : { ok: false, reason: "no_option" };
+    }
     case "aria-checkbox": return (await fillAriaCheckbox(el, m.value)) ? { ok: true } : { ok: false, reason: "manual" };
     case "contenteditable": return setEditable(el, m.value[0] ?? "") ? { ok: true } : { ok: false, reason: "manual" };
     case "split-date": return fillSplitDate(ref, m.value[0] ?? "", typing);
@@ -2067,7 +2082,8 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
     return r.ok ? { ok: true, review: r.partial } : { ok: false, reason: "no_option" };
   }
   if (ref.info.kind === "radio" || ref.info.kind === "checkbox") {
-    return setGroup(ref.els as HTMLInputElement[], m.value, ref.info.kind === "checkbox" && ref.info.options.length <= 1) ? { ok: true } : { ok: false, reason: "no_option" };
+    const r = setGroup(ref.els as HTMLInputElement[], m.value, ref.info.kind === "checkbox" && ref.info.options.length <= 1, ref.info.label);
+    return r.ok ? { ok: true, review: r.partial } : { ok: false, reason: "no_option" };
   }
   const v = m.value[0] ?? "";
   const type = el.localName === "input" ? (el as HTMLInputElement).type : "";
@@ -2225,7 +2241,20 @@ function restoreFor(ref: FieldRef): Restore | null {
       }
       return null;
     }
-    case "aria-radio": return null;
+    case "aria-radio": {
+      const was = els.map(isAriaOn);
+      // A [role=radio] group cannot be toggled back to blank by clicking: only restore when a prior option was active
+      // or the group uses aria-pressed toggle buttons (which can be clicked off).
+      if (!was.some(Boolean) && !els.some(e => e.getAttribute("aria-pressed") !== null)) return null;
+      return () => {
+        for (let i = 0; i < els.length; i++) {
+          if (was[i] && !isAriaOn(els[i]!)) realClick(els[i]!);
+        }
+        for (let i = 0; i < els.length; i++) {
+          if (!was[i] && isAriaOn(els[i]!) && els[i]!.getAttribute("aria-pressed") !== null) realClick(els[i]!);
+        }
+      };
+    }
     case "aria-checkbox": {
       const attr = ariaStateAttr(el);
       const was = el.getAttribute(attr) === "true";
@@ -2670,23 +2699,59 @@ async function putFile(el: HTMLInputElement, name: string, bytes: Uint8Array, op
   const widget = uploadRoot(el);
   const before = widget ? uploadSnapshot(widget) : null;
   const beforePreviews = !widget ? snapshotUploadPreviews(el) : null;
+  noteUploadPending(el);
   fire(el, "input");
   fire(el, "change");
   const kept = (): number => el.files?.length ?? 0; // read again: the page may have emptied the input since it was set
+  const waitMs = uploadWaitMs(opts.uploadMs ?? UPLOAD_CONFIRM_MS, opts.until, Date.now());
   if (!widget || !before) {
     await settle(el);
-    if (kept() === 0 && !hasNewUploadedPreview(el, beforePreviews ?? new Map())) return "refused";
+    const previews = beforePreviews ?? new Map<Element, string>();
+    if (hasNewUploadedPreview(el, previews) || kept() > 0) {
+      setUploadState(el, "confirmed");
+      return "taken";
+    }
+    const wait = waitFor(() => hasNewUploadedPreview(el, previews), waitMs, el.ownerDocument);
+    if (await (opts.excluding ? opts.excluding(wait) : wait)) {
+      setUploadState(el, "confirmed");
+      return "taken";
+    }
+    if (kept() === 0) {
+      setUploadState(el, "refused");
+      return "refused";
+    }
+    setUploadState(el, "unconfirmed");
+    return "unconfirmed";
+  }
+  const wait = waitFor(() => { const root = widget.isConnected ? widget : uploadRoot(el); return root !== null && uploadChanged(root, before, el); }, waitMs, el.ownerDocument);
+  if (await (opts.excluding ? opts.excluding(wait) : wait)) {
+    setUploadState(el, "confirmed");
     return "taken";
   }
-  noteUploadSent(el);
-  const wait = waitFor(() => { const root = widget.isConnected ? widget : uploadRoot(el); return root !== null && uploadChanged(root, before, el); }, uploadWaitMs(opts.uploadMs ?? UPLOAD_CONFIRM_MS, opts.until, Date.now()), el.ownerDocument);
-  if (await (opts.excluding ? opts.excluding(wait) : wait)) return "taken";
-  if (kept() === 0) { forgetUploadSent(el); return "refused"; }
+  if (kept() === 0) {
+    setUploadState(el, "refused");
+    return "refused";
+  }
+  setUploadState(el, "unconfirmed");
   return "unconfirmed";
 }
 
-/** A Workday widget that shows a file, or was sent one, keeps it, overwrite or not: a second attach there uploads a second file. */
-const holdsFile = (ref: FieldRef, el: HTMLInputElement, opts: FillOptions): boolean => uploadWasSent(el) || uploadItems(el) > 0 || (!opts.overwrite && hasValue(ref));
+const fileStillShown = (el: HTMLInputElement): (() => boolean) => () => (el.files?.length ?? 0) > 0 || hasUploadedPreview(el);
+
+/**
+ * Any file input with an active pending upload, Workday widget upload, or async-cleared non-Workday upload keeps it,
+ * overwrite or not, until cleared or refused. A native non-Workday input still holding a local FileList can be atomically
+ * replaced when overwrite is explicitly requested.
+ */
+const holdsFile = (ref: FieldRef, el: HTMLInputElement, opts: FillOptions): boolean => {
+  if (uploadItems(el) > 0) return true;
+  if (uploadWasSent(el, fileStillShown(el))) {
+    if (!opts.overwrite || uploadRoot(el) !== null || getUploadState(el) === "pending" || (el.files?.length ?? 0) === 0) {
+      return true;
+    }
+  }
+  return !opts.overwrite && hasValue(ref);
+};
 
 /**
  * Put the chosen resume into a file input and read it back: a page that drops the file is "refused", never "filled". Outlined yellow,
@@ -2701,7 +2766,7 @@ async function attachResume(ref: FieldRef, get: () => Promise<ResumeFetch>, opts
   const r = await get();
   if (!r.ok) return { label, filled: false, reason: r.reason, detail: r.detail };
   if (!el.isConnected) return { label, filled: false, reason: "detached" };
-  if (uploadWasSent(el) || uploadItems(el) > 0) return { label, filled: false, reason: "has_value" }; // one appeared while the file was fetched
+  if (holdsFile(ref, el, opts)) return { label, filled: false, reason: "has_value" }; // one appeared while the file was fetched
   const res = await putFile(el, r.name, r.bytes, opts);
   if (res === "refused") return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_FILE };
   el.setAttribute("data-vani-file", `${r.name}\t${r.bytes.length}`);
@@ -2726,7 +2791,7 @@ async function attachCover(ref: FieldRef, get: () => Promise<CoverFetch>, opts: 
   if (!r.ok) return { label, filled: false, reason: r.reason, detail: r.detail };
   if (!r.hasPDF || r.bytes.length === 0) return { label, filled: false, reason: "no_cover", detail: NO_PDF };
   if (!el.isConnected) return { label, filled: false, reason: "detached" };
-  if (uploadWasSent(el) || uploadItems(el) > 0) return { label, filled: false, reason: "has_value" };
+  if (holdsFile(ref, el, opts)) return { label, filled: false, reason: "has_value" };
   const res = await putFile(el, r.name, r.bytes, opts);
   if (res === "refused") return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_COVER };
   el.setAttribute("data-vani-file", `${r.name}\t${r.bytes.length}`);

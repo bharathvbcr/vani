@@ -252,3 +252,104 @@ func TestWeightsCalibratedAppliesCalibrationToDomainFit(t *testing.T) {
 		t.Fatalf("UseDomainFit=false must ignore domain_fit SlotCalibration: %+v vs %+v", rA, rB)
 	}
 }
+
+func TestUseDomainFitSkipsRoleFitDropPenalty(t *testing.T) {
+	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	makeRec := func(roleFit, domainFit, domainReading, workMode string) ledger.Record {
+		ann := map[string]string{
+			ledger.AnnCoverage:         "75",
+			"triage.role_fit":          roleFit,
+			"triage.role_fit.reading":  "answered",
+			"triage.role_fit.p":        "0.95",
+			"triage.seniority":         "senior",
+			"triage.seniority.reading": "answered",
+			"triage.seniority.p":       "0.90",
+		}
+		if domainReading != "" {
+			ann["triage.domain_fit"] = domainFit
+			ann["triage.domain_fit.reading"] = domainReading
+			ann["triage.domain_fit.p"] = "0.90"
+		}
+		if workMode != "" {
+			ann["triage.work_mode"] = workMode
+			ann["triage.work_mode.reading"] = "answered"
+			ann["triage.work_mode.p"] = "0.80"
+		}
+		return ledger.Record{
+			Key:         "gh:acme:df",
+			Status:      posting.Scored,
+			FirstSeen:   now.Add(-24 * time.Hour),
+			Posting:     posting.Posting{Key: "gh:acme:df", Company: "Acme", Title: "Senior Software Engineer"},
+			Annotations: ann,
+		}
+	}
+
+	wOn := DefaultWeights()
+	wOn.UseDomainFit = true
+
+	roleFitDrop := []DropRule{
+		{Slot: "role_fit", Values: []string{"mismatch_domain", "mismatch_seniority"}},
+	}
+
+	// Non-mismatch domain_fit skips role_fit drop penalties (both mismatch_seniority and mismatch_domain).
+	for _, rf := range []string{"mismatch_seniority", "mismatch_domain"} {
+		r := makeRec(rf, "strong_fit", "answered", "")
+		rc := NewRankContext([]ledger.Record{r}, nil, now)
+		rc.DropRules = roleFitDrop
+		rc.Weights = &wOn
+		res := rc.ScoreOf(r)
+		if res.Gate != 1.0 {
+			t.Fatalf("UseDomainFit with strong_fit and role_fit=%s got Gate=%v, want 1.0", rf, res.Gate)
+		}
+	}
+
+	// domain_fit=mismatch_domain with role_fit=mismatch_seniority applies only the domain_fit Mismatch gate.
+	rMis := makeRec("mismatch_seniority", "mismatch_domain", "answered", "")
+	rcMis := NewRankContext([]ledger.Record{rMis}, nil, now)
+	rcMis.DropRules = roleFitDrop
+	rcMis.Weights = &wOn
+	resMis := rcMis.ScoreOf(rMis)
+	wantMisGate := 1 - wOn.Mismatch*0.90
+	if math.Abs(resMis.Gate-wantMisGate) > 1e-9 {
+		t.Fatalf("UseDomainFit mismatch_domain with role_fit=mismatch_seniority got Gate=%v, want %v", resMis.Gate, wantMisGate)
+	}
+
+	// Non-role_fit drop rules (seniority, work_mode) still apply to Gate under UseDomainFit.
+	rNonFit := makeRec("mismatch_seniority", "strong_fit", "answered", "onsite")
+	rcNonFit := NewRankContext([]ledger.Record{rNonFit}, nil, now)
+	rcNonFit.DropRules = []DropRule{
+		{Slot: "role_fit", Values: []string{"mismatch_domain", "mismatch_seniority"}},
+		{Slot: "seniority", Values: []string{"senior"}},
+		{Slot: "work_mode", Values: []string{"onsite"}},
+	}
+	rcNonFit.Weights = &wOn
+	resNonFit := rcNonFit.ScoreOf(rNonFit)
+	wantNonFitGate := (1 - wOn.PenaltyStrength*0.90) * (1 - wOn.PenaltyStrength*0.80)
+	if math.Abs(resNonFit.Gate-wantNonFitGate) > 1e-9 {
+		t.Fatalf("UseDomainFit with seniority+work_mode drop rules got Gate=%v, want %v", resNonFit.Gate, wantNonFitGate)
+	}
+
+	// When domain_fit is missing, unanswered, or malformed, usingDomainFit is false and role_fit penalties apply.
+	fallbackCases := []struct {
+		name   string
+		dfVal  string
+		dfRead string
+	}{
+		{"missing", "", ""},
+		{"unanswered", "strong_fit", "unavailable"},
+		{"malformed", "totally_bogus", "answered"},
+	}
+	for _, tc := range fallbackCases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := makeRec("mismatch_seniority", tc.dfVal, tc.dfRead, "")
+			rc := NewRankContext([]ledger.Record{r}, nil, now)
+			rc.DropRules = roleFitDrop
+			rc.Weights = &wOn
+			res := rc.ScoreOf(r)
+			wantGate := 1 - wOn.Mismatch*0.95
+			if math.Abs(res.Gate-wantGate) > 1e-9 {
+				t.Fatalf("%s: fallback to role_fit got Gate=%v, want %v", tc.name, res.Gate, wantGate)
+			}
+		})
+	}
+}

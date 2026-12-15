@@ -106,9 +106,21 @@ extension JobsClient {
     }
 
     func ingest(payload: Data, timeout: TimeInterval) throws -> Data {
+        var extra: [String: String] = [:]
+        switch jarvis {
+        case .absent:
+            break
+        case let .configured(loc):
+            extra["VANI_JARVIS_BINARY"] = loc.binary
+            extra["VANI_JARVIS_ROOT"] = loc.root
+            if !loc.bank.isEmpty { extra["VANI_JARVIS_BANK"] = loc.bank }
+        case let .broken(reason):
+            throw BankError("Jarvis is configured but unusable (\(reason)); refusing to ingest jobs without PII protection", code: "unavailable")
+        }
         defer { serve?.ledgerWritten() }
         return try VaniProcess.callRaw(vaniBinary, ["jobs", "ingest", "--json"], configPath: configPath, stateDir: stateDir,
                                 input: payload, timeout: timeout, maxOutputBytes: Self.maxIngestReplyBytes,
-                                tooOld: "this vani is too old to ingest jobs, or no job in the batch was valid")
+                                tooOld: "this vani is too old to ingest jobs, or no job in the batch was valid",
+                                extraEnvironment: extra)
     }
 }

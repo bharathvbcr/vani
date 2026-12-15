@@ -1,9 +1,10 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { scanForm } from "../src/extract";
-import { FDocument, installGlobals } from "./wddom";
+import { FDocument, installGlobals, restoreGlobals } from "./wddom";
 
 // Synthetic: a fieldset holding several aria-pressed question rows (extract.pressedGroupOf splits it per row).
 beforeAll(() => { installGlobals(); });
+afterAll(() => { restoreGlobals(); });
 
 function rowsForm(doc: FDocument) {
   const fs = doc.el("fieldset", { id: "apg-fs" }, doc.el("legend", {}, "Team preferences"));

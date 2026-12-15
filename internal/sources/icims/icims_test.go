@@ -626,3 +626,38 @@ func TestSchemaOrgEdgeCases(t *testing.T) {
 		t.Errorf("p1 = %+v", got[1])
 	}
 }
+
+func TestLocationFallbacks(t *testing.T) {
+	plainLocHTML := `<!doctype html><html><head><script type="application/ld+json">{
+		"@type": "JobPosting",
+		"title": "Plain Location Role",
+		"description": "<p>Desc.</p>",
+		"datePosted": "2026-12-01",
+		"jobLocation": ["Reston, VA", {"@type": "Place", "name": "HQ Campus", "address": {"@type": "PostalAddress"}}]
+	}</script></head><body></body></html>`
+	namedLocHTML := `<!doctype html><html><head><script type="application/ld+json">{
+		"@type": "JobPosting",
+		"title": "Named Location Role",
+		"description": "<p>Desc.</p>",
+		"datePosted": "2026-12-02",
+		"jobLocation": {"@type": "Place", "address": "Herndon, Virginia"}
+	}</script></head><body></body></html>`
+
+	d := srctest.New(map[string]srctest.Reply{
+		"https://careers-simventions.icims.com/robots.txt":                                             okText(robotsOK),
+		"https://careers-simventions.icims.com/sitemap.xml":                                            okText(sitemap),
+		"https://careers-simventions.icims.com/jobs/1670/mid-level-devsecops-engineer/job?in_iframe=1": okText(plainLocHTML),
+		"https://careers-simventions.icims.com/jobs/1767/.net-developer/job?in_iframe=1":               okText(namedLocHTML),
+	})
+	s := &source{d: d, now: func() time.Time { return time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC) }, wait: noWait}
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	if got[0].Location != "Reston, VA; HQ Campus" {
+		t.Errorf("p0.Location = %q, want %q", got[0].Location, "Reston, VA; HQ Campus")
+	}
+	if got[1].Location != "Herndon, Virginia" {
+		t.Errorf("p1.Location = %q, want %q", got[1].Location, "Herndon, Virginia")
+	}
+}

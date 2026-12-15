@@ -282,3 +282,67 @@ func TestChooseBlocksPersonalShapesIdentifyingAndAdversarialLabels(t *testing.T)
 		t.Fatalf("clean label failed: %+v route=%d", got, route.hits)
 	}
 }
+
+func TestChooseFailureScope(t *testing.T) {
+	t.Run("model_decision_nil_route", func(t *testing.T) {
+		store := &mem{keys: []string{"email"}}
+		got := Choose(context.Background(), field(), store, nil, &ask{})
+		if got.Status != NotRun || got.Detail != "decision" || got.FailureScope != FailureModel {
+			t.Fatalf("got %+v, want NotRun/decision/model", got)
+		}
+	})
+	t.Run("model_decision_unavailable", func(t *testing.T) {
+		store := &mem{keys: []string{"email"}}
+		route := &ask{rd: decide.SlotReading{Reading: decide.Unavailable}}
+		got := Choose(context.Background(), field(), store, route, &ask{})
+		if got.Status != NotRun || got.Detail != "decision" || got.FailureScope != FailureModel {
+			t.Fatalf("got %+v, want NotRun/decision/model", got)
+		}
+	})
+	t.Run("model_claude_nil", func(t *testing.T) {
+		store := &mem{keys: []string{"email"}}
+		route := &ask{rd: decide.SlotReading{Reading: decide.Abstained}}
+		got := Choose(context.Background(), field(), store, route, nil)
+		if got.Status != NotRun || got.Detail != "claude" || got.FailureScope != FailureModel {
+			t.Fatalf("got %+v, want NotRun/claude/model", got)
+		}
+	})
+	t.Run("model_claude_error", func(t *testing.T) {
+		store := &mem{keys: []string{"email"}}
+		route := &ask{rd: decide.SlotReading{Reading: decide.Abstained}}
+		claude := &ask{err: errors.New("upstream failed")}
+		got := Choose(context.Background(), field(), store, route, claude)
+		if got.Status != NotRun || got.Detail != "claude" || got.FailureScope != FailureModel {
+			t.Fatalf("got %+v, want NotRun/claude/model", got)
+		}
+	})
+	t.Run("store_jarvis", func(t *testing.T) {
+		store := &mem{err: &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis down"}}
+		got := Choose(context.Background(), field(), store, &ask{}, &ask{})
+		if got.Status != NotRun || got.Detail != "jarvis" || got.FailureScope != FailureStore {
+			t.Fatalf("got %+v, want NotRun/jarvis/store", got)
+		}
+	})
+	t.Run("store_bank_missing", func(t *testing.T) {
+		store := &mem{err: &jarvisio.Error{Code: jarvisio.CodeJarvis, Message: "inputs read failed: bank executable is missing"}}
+		got := Choose(context.Background(), field(), store, &ask{}, &ask{})
+		if got.Status != NotRun || got.Detail != "bank_missing" || got.FailureScope != FailureStore {
+			t.Fatalf("got %+v, want NotRun/bank_missing/store", got)
+		}
+	})
+	t.Run("store_deadline_pre_store", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		got := Choose(ctx, field(), &mem{keys: []string{"email"}}, &ask{}, &ask{})
+		if got.Status != NotRun || got.Detail != "deadline" || got.FailureScope != FailureStore {
+			t.Fatalf("got %+v, want NotRun/deadline/store", got)
+		}
+	})
+	t.Run("store_deadline_on_list", func(t *testing.T) {
+		store := &mem{err: context.DeadlineExceeded}
+		got := Choose(context.Background(), field(), store, &ask{}, &ask{})
+		if got.Status != NotRun || got.Detail != "deadline" || got.FailureScope != FailureStore {
+			t.Fatalf("got %+v, want NotRun/deadline/store", got)
+		}
+	})
+}

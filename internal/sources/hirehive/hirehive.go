@@ -121,6 +121,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	type where struct{ page, item int }
 	keys := map[posting.Key]where{}
 	rows := srcutil.NewRows(ctx, b, 0)
+	firstTotal := -1
 	for page := 1; page <= maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -132,6 +133,11 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		items, total, hasNext, err := doc.checked()
 		if err != nil {
 			return nil, fmt.Errorf("hirehive %q: %w", b.Token, err)
+		}
+		if firstTotal < 0 {
+			firstTotal = total
+		} else if total != firstTotal {
+			return nil, fmt.Errorf("hirehive %q: count changed from %d to %d on page %d", b.Token, firstTotal, total, page)
 		}
 		if err := srcutil.CheckCount(len(items)); err != nil {
 			return nil, fmt.Errorf("hirehive %q: %w", b.Token, err)

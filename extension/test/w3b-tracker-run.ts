@@ -12,15 +12,30 @@ let fields: Array<{ info: FieldInfo; els: Fake[]; widget: string; manual: string
 let strictSeen: boolean[] = [];
 const real = await import("../src/extract");
 mock.module("../src/extract", () => ({ ...real, readRefValue: (r: { info: FieldInfo }) => r.info.value, scanForm: (_r: unknown, o?: { strict?: boolean }) => { strictSeen.push(o?.strict === true); return { roots: [], refs: fields }; } }));
-(globalThis as Record<string, unknown>).MutationObserver = class { observe() {} disconnect() {} };
+let lastMoCb: ((records?: MutationRecord[]) => void) | null = null;
+(globalThis as Record<string, unknown>).MutationObserver = class {
+  constructor(cb: (records?: MutationRecord[]) => void) { lastMoCb = cb; }
+  observe() {}
+  disconnect() {}
+};
 const { createTracker } = await import("../src/tracker");
 
 function target() {
-  const l = new Map<string, Array<(e: Event) => void>>();
+  const cap = new Map<string, Array<(e: Event) => void>>();
+  const bub = new Map<string, Array<(e: Event) => void>>();
   return {
-    addEventListener(t: string, f: (e: Event) => void) { l.set(t, [...(l.get(t) ?? []), f]); },
+    addEventListener(t: string, f: (e: Event) => void, capture = false) {
+      const m = capture ? cap : bub;
+      m.set(t, [...(m.get(t) ?? []), f]);
+    },
     removeEventListener() {},
-    fire(t: string, path: Fake[] = []) { const e = Object.assign(new Event(t), { composedPath: () => path }); for (const f of l.get(t) ?? []) f(e); return e; },
+    fire(t: string, path: Fake[] = [], extra: Record<string, unknown> = {}, onTarget?: () => void) {
+      const e = Object.assign(new Event(t), { composedPath: () => path, ...extra });
+      for (const f of cap.get(t) ?? []) f(e);
+      onTarget?.();
+      for (const f of bub.get(t) ?? []) f(e);
+      return e;
+    },
   };
 }
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -301,5 +316,134 @@ out.comboPage = (await windowRun(600, 2600, "page", "combo")) === "typed" ? 1 : 
   await sleep(40); r.t.dispose();
   const i = r.sent.indexOf("Favourite colour");
   out.editOverFill = i >= 0 && r.filled[i] === false ? 1 : 0;
+}
+// H10: delayed aria-pressed update (>150 ms after click) is absorbed via MutationObserver before route change,
+// while an untrusted attribute mutation on a non-operated aria-pressed control remains ignored.
+{
+  const mkBtn = (name: string): Fake => {
+    const b: Fake = {
+      nodeType: 1, localName: "button", name, parentElement: null, getRootNode: () => ({}),
+      getAttribute: (a: string) => (a === "aria-pressed" ? "false" : null),
+    };
+    b.closest = (s: string) => (s.includes("aria-pressed") ? b : null);
+    return b;
+  };
+  const yes = mkBtn("yes"), no = mkBtn("no");
+  const otherYes = mkBtn("otherYes"), otherNo = mkBtn("otherNo");
+  const extra = el("Favourite shell");
+  fields = [
+    { info: { ...info("Relocate", []), kind: "radio", options: ["Yes", "No"] }, els: [yes, no], widget: "aria-radio", manual: "" },
+    { info: { ...info("Sponsor", []), kind: "radio", options: ["Yes", "No"] }, els: [otherYes, otherNo], widget: "aria-radio", manual: "" },
+    { info: info("Favourite shell"), els: [extra], widget: "native", manual: "" },
+  ];
+  let domCalls = 0;
+  const win = Object.assign(target(), { location: { href: "https://jobs.example/apply" } });
+  const doc = Object.assign(target(), { nodeType: 9, defaultView: win, visibilityState: "visible" });
+  const sent: Array<{ label: string; value: string[] }> = [];
+  const t = createTracker({
+    doc: doc as unknown as Document, host: "jobs.example", getBank: async () => emptyBank(), commitMs: 10, domMs: 10,
+    isTrusted: () => true,
+    onDom: () => { domCalls++; },
+    send: async all => { sent.push(...all.map(x => ({ label: x.label, value: x.value }))); return { added: all.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0 }; },
+  });
+  // Trusted click on `yes`; page hasn't updated aria-pressed yet (even past 150 ms).
+  doc.fire("pointerdown", [yes]);
+  doc.fire("click", [yes]);
+  await sleep(180);
+  // After >150 ms, page sets aria-pressed="true" on operated `yes` AND mutates non-operated `otherYes`.
+  fields[0]!.info.value = ["Yes"];
+  fields[1]!.info.value = ["Yes"];
+  lastMoCb?.([
+    { type: "attributes", target: yes, attributeName: "aria-pressed" } as unknown as MutationRecord,
+    { type: "attributes", target: otherYes, attributeName: "aria-pressed" } as unknown as MutationRecord,
+  ]);
+  await sleep(30);
+  // Route change flushes with mode "none": must carry Relocate=Yes, never Sponsor, and attribute records must not trigger onDom.
+  await t.flush("route change");
+  t.dispose();
+  const reloc = sent.find(x => x.label === "Relocate");
+  const spons = sent.find(x => x.label === "Sponsor");
+  out.ariaDelayedCaptured = reloc?.value.join("|") === "Yes" ? 1 : 0;
+  out.ariaUntrustedIgnored = spons === undefined ? 1 : 0;
+  out.ariaAttrNoDomStorm = domCalls === 0 ? 1 : 0;
+}
+// H11: keyboard-only [role=radio] selection via ArrowRight and Space on non-button elements is captured before route change / pagehide.
+{
+  const mkRadio = (name: string): Fake => {
+    const r: Fake = {
+      nodeType: 1, localName: "div", name, parentElement: null, getRootNode: () => ({}),
+      getAttribute: (a: string) => (a === "role" ? "radio" : null),
+    };
+    r.closest = (s: string) => (s.includes("role=radio") ? r : null);
+    return r;
+  };
+  const rYes = mkRadio("rYes"), rNo = mkRadio("rNo");
+  const sYes = mkRadio("sYes"), sNo = mkRadio("sNo");
+  const extra = el("Favourite shell");
+  fields = [
+    { info: { ...info("Remote OK", []), kind: "radio", options: ["Yes", "No"] }, els: [rYes, rNo], widget: "aria-radio", manual: "" },
+    { info: { ...info("Travel OK", []), kind: "radio", options: ["Yes", "No"] }, els: [sYes, sNo], widget: "aria-radio", manual: "" },
+    { info: info("Favourite shell"), els: [extra], widget: "native", manual: "" },
+  ];
+  const r = make({ trusted: true });
+  // ArrowRight synchronously updates value during target phase (after capture touch, before bubble settleAriaKey).
+  r.doc.fire("keydown", [rYes], { key: "ArrowRight", isComposing: false }, () => { fields[0]!.info.value = ["No"]; });
+  // Space updates value asynchronously right before pagehide (covered by commitSoon(150, true) pickDue).
+  r.doc.fire("keydown", [sYes], { key: " ", isComposing: false });
+  fields[1]!.info.value = ["Yes"];
+  r.win.fire("pagehide");
+  await sleep(40);
+  r.t.dispose();
+  const remoteIdx = r.sent.indexOf("Remote OK");
+  const travelIdx = r.sent.indexOf("Travel OK");
+  out.ariaKeyArrowCaptured = remoteIdx >= 0 && r.values[remoteIdx] === "No" ? 1 : 0;
+  out.ariaKeySpacePagehide = travelIdx >= 0 && r.values[travelIdx] === "Yes" ? 1 : 0;
+}
+// H12: an operated ARIA widget the page rewrites long after the person's last trusted event on it: the observer does not take
+// the rewrite (only a live interaction is theirs), and an untrusted pagehide sends nothing new. The person's own value stays sent.
+{
+  const mkBtn = (name: string): Fake => {
+    const b: Fake = {
+      nodeType: 1, localName: "button", name, parentElement: null, getRootNode: () => ({}),
+      getAttribute: (a: string) => (a === "aria-pressed" ? "false" : null),
+    };
+    b.closest = (s: string) => (s.includes("aria-pressed") ? b : null);
+    return b;
+  };
+  const remote = mkBtn("remote"), hybrid = mkBtn("hybrid");
+  const extra = el("Favourite shell"), extra2 = el("Favourite editor");
+  fields = [
+    { info: { ...info("Work mode", []), kind: "radio", options: ["Remote", "Hybrid"] }, els: [remote, hybrid], widget: "aria-radio", manual: "" },
+    { info: info("Favourite shell"), els: [extra], widget: "native", manual: "" },
+    { info: info("Favourite editor"), els: [extra2], widget: "native", manual: "" },
+  ];
+  let now = 0;
+  const win = Object.assign(target(), { location: { href: "https://jobs.example/apply" } });
+  const doc = Object.assign(target(), { nodeType: 9, defaultView: win, visibilityState: "visible" });
+  const sent: Array<{ label: string; value: string }> = [];
+  const t = createTracker({
+    doc: doc as unknown as Document, host: "jobs.example", getBank: async () => emptyBank(), commitMs: 10, domMs: 10,
+    isTrusted: (e: Event) => e.type !== "pagehide",
+    clock: { now: () => now, setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: h => clearTimeout(h as ReturnType<typeof setTimeout>) },
+    send: async all => { sent.push(...all.map(x => ({ label: x.label, value: x.value.join("|") }))); return { added: all.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0 }; },
+  });
+  // The person picks Remote; the page sets it 180 ms later (inside the trust window): captured.
+  doc.fire("pointerdown", [remote]);
+  doc.fire("click", [remote]);
+  await sleep(20);
+  now = 180;
+  fields[0]!.info.value = ["Remote"];
+  lastMoCb?.([{ type: "attributes", target: remote, attributeName: "aria-pressed" } as unknown as MutationRecord]);
+  await t.flush("route change");
+  // Long after (past TRUST_WINDOW_MS), the page rewrites the widget to Hybrid and fires its own pagehide.
+  now = 180 + 60_000;
+  fields[0]!.info.value = ["Hybrid"];
+  lastMoCb?.([{ type: "attributes", target: hybrid, attributeName: "aria-pressed" } as unknown as MutationRecord, { type: "attributes", target: remote, attributeName: "aria-pressed" } as unknown as MutationRecord]);
+  win.fire("pagehide");
+  await sleep(30);
+  t.dispose();
+  const modes = sent.filter(x => x.label === "Work mode").map(x => x.value);
+  out.ariaLateOwnCaptured = modes[0] === "Remote" ? 1 : 0;
+  out.ariaLateRewriteHeld = modes.includes("Hybrid") ? 0 : 1;
 }
 console.log(JSON.stringify(out));

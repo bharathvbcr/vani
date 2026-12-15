@@ -75,14 +75,26 @@ const (
 	Missing Status = "missing"
 )
 
+// FailureScope classifies why a NotRun result did not run: the optional model
+// route ("model"), the Jarvis contact store ("store"), or the native host
+// transport ("host"). Empty for non-NotRun results.
+type FailureScope string
+
+const (
+	FailureModel FailureScope = "model"
+	FailureStore FailureScope = "store"
+	FailureHost  FailureScope = "host"
+)
+
 // Result is one field. Detail is a closed code. Note is a sentence without a value.
 type Result struct {
-	Status Status
-	Key    string
-	Text   string
-	Detail string
-	Note   string
-	Review bool
+	Status       Status
+	Key          string
+	Text         string
+	Detail       string
+	Note         string
+	FailureScope FailureScope
+	Review       bool
 }
 
 // Store is the Jarvis catalog. List's error is not an empty catalog.
@@ -179,7 +191,7 @@ func DescriptionsFor(q decide.Question) map[string]map[string]string {
 // that route abstains. A value is fetched only for a chosen catalog key.
 func Choose(ctx context.Context, f Field, store Store, route, claude Asker, hasIdentifying ...func(string) bool) Result {
 	if err := ctx.Err(); err != nil {
-		return notRun("deadline")
+		return notRun("deadline", FailureStore)
 	}
 	if Blocked(f, hasIdentifying...) {
 		return Result{Status: Skipped, Detail: "blocked"}
@@ -197,11 +209,11 @@ func Choose(ctx context.Context, f Field, store Store, route, claude Asker, hasI
 		return Result{Status: Refused, Detail: "bad_field"}
 	}
 	if route == nil {
-		return notRun("decision")
+		return notRun("decision", FailureModel)
 	}
 	rd, err := route.Ask(ctx, q)
 	if err != nil || rd.Reading == decide.Unavailable || rd.Reading == decide.NotAsked {
-		return notRun("decision")
+		return notRun("decision", FailureModel)
 	}
 	switch readingOf(rd, stored) {
 	case useKey:
@@ -210,11 +222,11 @@ func Choose(ctx context.Context, f Field, store Store, route, claude Asker, hasI
 		return Result{Status: NoneHit, Detail: "none"}
 	case abstain:
 		if claude == nil {
-			return notRun("claude")
+			return notRun("claude", FailureModel)
 		}
 		cd, err := claude.Ask(ctx, q)
 		if err != nil || cd.Reading == decide.Unavailable || cd.Reading == decide.NotAsked {
-			return notRun("claude")
+			return notRun("claude", FailureModel)
 		}
 		switch readingOf(cd, stored) {
 		case useKey:
@@ -269,18 +281,18 @@ func fetch(ctx context.Context, store Store, key string) Result {
 
 func storeFailure(err error) Result {
 	if jarvisio.BankMissing(err) {
-		r := notRun("bank_missing")
+		r := notRun("bank_missing", FailureStore)
 		r.Note = NotRunNote + ": bank executable is missing"
 		return r
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		return notRun("deadline")
+		return notRun("deadline", FailureStore)
 	}
-	return notRun("jarvis")
+	return notRun("jarvis", FailureStore)
 }
 
-func notRun(detail string) Result {
-	return Result{Status: NotRun, Detail: detail, Note: NotRunNote}
+func notRun(detail string, scope FailureScope) Result {
+	return Result{Status: NotRun, Detail: detail, Note: NotRunNote, FailureScope: scope}
 }
 
 func catalogOnly(keys []string) []string {

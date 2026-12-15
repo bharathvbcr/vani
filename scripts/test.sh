@@ -1,7 +1,7 @@
 #!/bin/bash
 # One local entry point for every Vani test gate, and what scripts/release.sh calls. Hosted CI runs
-# the go suite from a fresh clone in .github/workflows/fresh-install.yml (Linux and macOS), the
-# unsigned macOS Swift suite (scripts/test.sh --suite swift) in .github/workflows/macos-swift-ci.yml,
+# the go suite from a fresh clone in .github/workflows/fresh-install.yml (Linux and macOS), gofmt and
+# the -race checks in .github/workflows/go-quality.yml (Linux), the unsigned macOS Swift suite (scripts/test.sh --suite swift) in .github/workflows/macos-swift-ci.yml,
 # and the browser extension in .github/workflows/extension-ci.yml; signed app packaging, --ui tests,
 # and specs stay local on this Mac.
 #

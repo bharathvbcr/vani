@@ -101,7 +101,7 @@ func (l *StringList) UnmarshalJSON(b []byte) error {
 
 // Place is a schema.org Place of a JobPosting's jobLocation.
 type Place struct {
-	// Name is the place's own name when no address object was present.
+	// Name is the place's own name when no structured address was present.
 	Name string `json:"name,omitempty"`
 	// AddressText is set when the jobLocation entry itself or its address field
 	// was written as a plain string rather than a PostalAddress object.
@@ -131,26 +131,58 @@ func (l *PlaceList) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// Locations formats up to maxPlaces unique non-empty places as "; "-joined
-// "locality, region, country" strings.
+func cleanPlace(s string) string {
+	return htmltext.Plain(srcutil.Title(s), srcutil.MaxTitle)
+}
+
+// FormatPlace formats a single schema.org Place as a sanitized display string.
+// Structured PostalAddress fields (Locality, Region, Country) are joined with
+// ", " while deduplicating comma-separated segments case-insensitively. When
+// structured address fields are empty, it falls back to AddressText and then
+// Name.
+func FormatPlace(pl Place) string {
+	var parts []string
+	have := map[string]bool{}
+	for _, raw := range []string{pl.Address.Locality, pl.Address.Region, pl.Address.Country} {
+		part := cleanPlace(raw)
+		if part == "" || have[strings.ToLower(part)] {
+			continue
+		}
+		parts = append(parts, part)
+		for _, seg := range strings.Split(part, ",") {
+			if seg = strings.TrimSpace(seg); seg != "" {
+				have[strings.ToLower(seg)] = true
+			}
+		}
+		have[strings.ToLower(part)] = true
+	}
+	if len(parts) > 0 {
+		return htmltext.Plain(strings.Join(parts, ", "), srcutil.MaxTitle)
+	}
+	if s := cleanPlace(pl.AddressText); s != "" {
+		return s
+	}
+	return cleanPlace(pl.Name)
+}
+
+// Locations formats up to maxPlaces unique non-empty places using FormatPlace,
+// deduplicated case-insensitively in first-seen order and joined with "; ".
 func Locations(places []Place, maxPlaces int) string {
+	if maxPlaces <= 0 {
+		return ""
+	}
 	var out []string
 	seen := map[string]bool{}
 	for _, pl := range places {
-		var parts []string
-		for _, p := range []string{pl.Address.Locality, pl.Address.Region, pl.Address.Country} {
-			if p = htmltext.Plain(srcutil.Title(p), srcutil.MaxTitle); p != "" {
-				parts = append(parts, p)
-			}
-		}
-		if len(parts) == 0 {
+		loc := FormatPlace(pl)
+		if loc == "" {
 			continue
 		}
-		loc := strings.Join(parts, ", ")
-		if seen[loc] {
+		key := strings.ToLower(loc)
+		if seen[key] {
 			continue
 		}
-		seen[loc] = true
+		seen[key] = true
 		out = append(out, loc)
 		if len(out) >= maxPlaces {
 			break
@@ -467,6 +499,9 @@ func parsePlaces(v any) []Place {
 			pl.Address.Locality = NameOf(addr["addressLocality"])
 			pl.Address.Region = NameOf(addr["addressRegion"])
 			pl.Address.Country = NameOf(addr["addressCountry"])
+			if pl.Address.Locality == "" && pl.Address.Region == "" && pl.Address.Country == "" {
+				pl.Name = strVal(m["name"])
+			}
 		} else if s := strVal(m["address"]); s != "" {
 			pl.AddressText = s
 		} else {

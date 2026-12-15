@@ -473,3 +473,33 @@ func TestEscalatorIsInstalledOnlyWhenEnabled(t *testing.T) {
 		t.Fatalf("configured: below_p %v max %d", esc.belowP, esc.maxRun)
 	}
 }
+
+func TestEscalatesDomainFitAndSkipsCategory(t *testing.T) {
+	q := triageQuestion("k-df")
+	q.Slots = append(q.Slots,
+		decide.Slot{Name: "category", Options: []string{"ml", "backend"}},
+		jdtriage.DomainFitSlot(),
+	)
+	want := primaryFor(q, map[string]float64{
+		"category":             0.2,
+		jdtriage.SlotDomainFit: 0.3,
+	})
+	p := &primaryStub{ans: want}
+	f := &escFake{}
+	e, _, _ := testEscalator(t, p, f, 0.5, 200)
+
+	got, err := e.Decide(context.Background(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.calls.Load() != 1 || !reflect.DeepEqual(f.asked, [][]string{{jdtriage.SlotDomainFit}}) {
+		t.Fatalf("escalation asked %v in %d call(s), want [%s] once", f.asked, f.calls.Load(), jdtriage.SlotDomainFit)
+	}
+	sh, ok := got.Shadow[jdtriage.SlotDomainFit]
+	if !ok || sh.Reading != decide.Answered || sh.Value != "mismatch_domain" {
+		t.Fatalf("domain_fit shadow = %+v, want answered mismatch_domain", sh)
+	}
+	if _, hasCat := got.Shadow["category"]; hasCat {
+		t.Fatalf("category must not be escalated: %+v", got.Shadow)
+	}
+}

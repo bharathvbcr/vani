@@ -362,13 +362,31 @@ export class FDocument extends Listeners {
   }
 }
 
-/** The globals extract.ts reads (Node.ELEMENT_NODE, NodeFilter) and the tracker's MutationObserver, installed once per process. */
+const GLOBAL_KEYS = ["Node", "NodeFilter", "MutationObserver"] as const;
+let savedGlobals: Record<string, unknown> | null = null;
+
+/**
+ * The globals extract.ts reads (Node.ELEMENT_NODE, NodeFilter) and the tracker's MutationObserver. A test file that installs them
+ * puts the previous ones back with restoreGlobals() in afterAll: bun runs every file in one process, and a plain-object Node left
+ * behind breaks `instanceof Node` in the files that run after it.
+ */
 export function installGlobals(): void {
+  if (savedGlobals === null) {
+    savedGlobals = {};
+    for (const k of GLOBAL_KEYS) savedGlobals[k] = (globalThis as Record<string, unknown>)[k];
+  }
   Object.assign(globalThis, {
     Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
     NodeFilter: { SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_CDATA_SECTION: 8, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
     MutationObserver: class { observe(): void {} disconnect(): void {} },
   });
+}
+
+/** Puts back the globals installGlobals() replaced. A no-op when nothing is installed. */
+export function restoreGlobals(): void {
+  if (savedGlobals === null) return;
+  Object.assign(globalThis, savedGlobals);
+  savedGlobals = null;
 }
 
 /** A person's event: trusted, dispatched at `target`. Returns the event (whether the page prevented it). */
