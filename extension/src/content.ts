@@ -653,6 +653,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
           contacts: {
             get: fillContacts.get,
             choose: fillContacts.choose,
+            known: fillContacts.known,
           },
           chooseBudget,
           promptBudget,

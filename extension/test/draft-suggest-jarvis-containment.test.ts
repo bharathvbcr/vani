@@ -57,12 +57,14 @@ const JARVIS_IDENT_SENTINELS = [
 ];
 
 describe("bankIdentifyingWords with Jarvis contacts", () => {
-  test("merges answer-bank entries with Jarvis contact basics while keeping places out of identifying words", () => {
+  test("merges answer-bank entries with all Jarvis catalog entries including city and country while keeping bank places excluded", () => {
     const bankWithBankName: Bank = {
       ...BANK_WITHOUT_CONTACTS,
       answers: {
         ...BANK_WITHOUT_CONTACTS.answers,
         "preferred name": answer("preferred name", ["Zqbankalias"], { labels: ["Preferred Name"] }),
+        city: answer("city", ["Zqbankcity"], { labels: ["City"] }),
+        country: answer("country", ["Zqbankcountry"], { labels: ["Country"] }),
       },
     };
     const idents = bankIdentifyingWords(bankWithBankName, JARVIS_ONLY_CONTACTS);
@@ -71,9 +73,12 @@ describe("bankIdentifyingWords with Jarvis contacts", () => {
     expect(isPersonalQuestion("Why Acme, Zqjarvisfamily?", idents)).toBe(true);
     expect(isPersonalQuestion("Portfolio for zqjarvishandle?", idents)).toBe(true);
     expect(isPersonalOption("Profile zqjarvishandle", idents)).toBe(true);
-    // City and country are places, not identifying words that hide everyday office options.
-    expect(isPersonalOption("Zqjarviscity", idents)).toBe(false);
-    expect(isPersonalOption("Zqjarviscountry", idents)).toBe(false);
+    // Jarvis catalog city and country are included in bankIdentifyingWords.
+    expect(isPersonalOption("Zqjarviscity", idents)).toBe(true);
+    expect(isPersonalOption("Zqjarviscountry", idents)).toBe(true);
+    // Non-Jarvis bank city and country answers remain excluded (personal-containment.json).
+    expect(isPersonalOption("Zqbankcity", idents)).toBe(false);
+    expect(isPersonalOption("Zqbankcountry", idents)).toBe(false);
   });
 });
 

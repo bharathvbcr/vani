@@ -321,6 +321,241 @@ final class FillReportsTests: XCTestCase {
             }
         }
     }
+
+    private final class StubContacts: ContactsRunning, @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [String: String]
+        private var failError: String?
+        private(set) var getCalls = 0
+
+        init(values: [String: String], failError: String? = nil) {
+            self.values = values
+            self.failError = failError
+        }
+
+        func set(_ key: String, _ value: String) {
+            lock.withLock { values[key] = value }
+        }
+
+        func run(_ request: [String: Any]) -> [String: Any] {
+            let op = request["op"] as? String ?? ""
+            return lock.withLock {
+                if op == "put" {
+                    if let key = request["key"] as? String, let text = request["text"] as? String {
+                        values[key] = text
+                    }
+                    return ["stored": true]
+                }
+                if op == "import" {
+                    if let items = request["items"] as? [[String: Any]] {
+                        for item in items {
+                            if let key = item["key"] as? String, let text = item["text"] as? String {
+                                values[key] = text
+                            }
+                        }
+                        return ["stored": items.compactMap { $0["key"] as? String }]
+                    }
+                    return ["stored": [String]()]
+                }
+                if op == "get" {
+                    getCalls += 1
+                    if let failError {
+                        return ["status": "not_run", "error": failError, "code": "unavailable"]
+                    }
+                    if let key = request["key"] as? String, let text = values[key] {
+                        return ["key": key, "text": text]
+                    }
+                    return ["status": "missing"]
+                }
+                return ["status": "not_run", "code": "unsupported"]
+            }
+        }
+    }
+
+    private func writeValidJarvisConfig(in dir: URL, bankPath: String = "") throws {
+        let bin = dir.appendingPathComponent("jarvis-bin")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: bin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path)
+        let root = dir.appendingPathComponent("jarvis-root")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var obj: [String: Any] = ["binary": bin.path, "root": root.path]
+        if !bankPath.isEmpty { obj["bank"] = bankPath }
+        let data = try JSONSerialization.data(withJSONObject: obj)
+        try data.write(to: dir.appendingPathComponent(JarvisLocation.fileName), options: .atomic)
+    }
+
+    func testFillReportScrubsUnfetchedJarvisContactsAndBankWords() throws {
+        FillReportContactsCache.shared.clear()
+        let dir = try tempDir(self)
+        let store = BankStore(directory: dir)
+        try writeValidJarvisConfig(in: dir)
+
+        let stub = StubContacts(values: [
+            "given_name": "Zqjarvisgiven",
+            "family_name": "Zqjarvisfamily",
+            "email": "zqjarvis@example.invalid",
+            "phone": "+1 555 010 9988",
+            "city": "Zqjarviscity",
+            "country": "Zqjarviscountry",
+            "github": "https://github.com/zqjarvishandle",
+            "linkedin": "https://www.linkedin.com/in/zqjarvislink",
+        ])
+
+        let v = try vectors()
+        let cases = try XCTUnwrap(v["cases"] as? [[String: Any]])
+        var report = try XCTUnwrap(cases.first { $0["name"] as? String == "minimal fill report" }?["in"] as? [String: Any])
+        let meta = try XCTUnwrap((v["meta"] as? [[String: Any]])?[0]["in"])
+
+        report["rows"] = [
+            [
+                "reason": "no_match", "kind": "text", "widget": "native", "cls": "standard",
+                "label": "Welcome Zqjarvisgiven Zqjarvisfamily from Zqjarviscity, Zqjarviscountry (zqjarvishandle)",
+                "name": "user_Zqjarvisgiven_field",
+                "automationId": "profileZqjarvislinkId",
+                "autocomplete": "zqjarviscity",
+                "required": false, "options": 0,
+            ],
+        ]
+        report["error"] = [
+            "name": "Error",
+            "message": "Failed for Zqjarvisgiven in Zqjarviscity, Zqjarviscountry via zqjarvishandle or zqjarvis@example.invalid or +1 555 010 9988",
+            "at": [String](),
+        ]
+
+        let reply = NativeProtocol.handle(
+            ["op": "fillReport", "report": report, "meta": meta],
+            store: store,
+            source: .chrome,
+            contacts: stub
+        )
+        XCTAssertEqual(reply["ok"] as? Bool, true)
+
+        let file = dir.appendingPathComponent("fill-reports.jsonl")
+        let raw = try String(contentsOf: file, encoding: .utf8)
+        for sentinel in ["Zqjarvisgiven", "Zqjarvisfamily", "zqjarvis@example.invalid", "555 010 9988", "Zqjarviscity", "Zqjarviscountry", "zqjarvishandle", "zqjarvislink"] {
+            XCTAssertFalse(raw.localizedCaseInsensitiveContains(sentinel), "fill-reports.jsonl must not contain \(sentinel)")
+        }
+        let written = try XCTUnwrap(JSONSerialization.jsonObject(with: try lines(file)[0]) as? [String: Any])
+        let writtenReport = try XCTUnwrap(written["report"] as? [String: Any])
+        let writtenRow = try XCTUnwrap((writtenReport["rows"] as? [[String: Any]])?.first)
+        XCTAssertEqual(writtenRow["name"] as? String, "")
+        XCTAssertEqual(writtenRow["automationId"] as? String, "")
+        XCTAssertEqual(writtenRow["autocomplete"] as? String, "")
+        XCTAssertTrue((writtenRow["label"] as? String ?? "").contains("[you]"))
+        let writtenErr = try XCTUnwrap(writtenReport["error"] as? [String: Any])
+        XCTAssertTrue((writtenErr["message"] as? String ?? "").contains("[you]"))
+    }
+
+    func testFillReportFailsClosedWhenJarvisBrokenOrUnreadableAndAllowsAbsentWithBankScrub() throws {
+        FillReportContactsCache.shared.clear()
+        let v = try vectors()
+        let cases = try XCTUnwrap(v["cases"] as? [[String: Any]])
+        var report = try XCTUnwrap(cases.first { $0["name"] as? String == "minimal fill report" }?["in"] as? [String: Any])
+        let meta = try XCTUnwrap((v["meta"] as? [[String: Any]])?[0]["in"])
+        report["rows"] = [[
+            "reason": "no_match", "kind": "text", "widget": "native", "cls": "standard",
+            "label": "Hello Zqbankname, enter your answer",
+            "name": "", "automationId": "", "autocomplete": "", "required": false, "options": 0,
+        ]]
+
+        // 1. Broken jarvis.json fails closed without writing fill-reports.jsonl.
+        let brokenDir = try tempDir(self)
+        let brokenStore = BankStore(directory: brokenDir)
+        try Data("{not valid json".utf8).write(to: brokenDir.appendingPathComponent(JarvisLocation.fileName))
+        let brokenReply = NativeProtocol.handle(
+            ["op": "fillReport", "report": report, "meta": meta],
+            store: brokenStore,
+            source: .chrome
+        )
+        XCTAssertEqual(brokenReply["code"] as? String, "unavailable")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: brokenDir.appendingPathComponent("fill-reports.jsonl").path))
+
+        // 2. Configured Jarvis whose contacts backend fails also fails closed without writing.
+        let downDir = try tempDir(self)
+        let downStore = BankStore(directory: downDir)
+        try writeValidJarvisConfig(in: downDir)
+        let downStub = StubContacts(values: [:], failError: "jarvis serve did not answer")
+        let downReply = NativeProtocol.handle(
+            ["op": "fillReport", "report": report, "meta": meta],
+            store: downStore,
+            source: .chrome,
+            contacts: downStub
+        )
+        XCTAssertEqual(downReply["code"] as? String, "unavailable")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: downDir.appendingPathComponent("fill-reports.jsonl").path))
+
+        // 3. Absent Jarvis persists with bank-only scrubbing.
+        let absentDir = try tempDir(self)
+        let absentStore = BankStore(directory: absentDir)
+        let bank = Bank(answers: [
+            "first name": Answer(key: "first name", labels: ["First name"], kind: .text, value: ["Zqbankname"],
+                                 sensitivity: .standard, signatures: [], uses: 1, fills: 0, updatedAt: isoNow(), review: false),
+        ])
+        _ = try absentStore.put(baseRev: 0, bank: try bank.jsonObject())
+        let absentReply = NativeProtocol.handle(
+            ["op": "fillReport", "report": report, "meta": meta],
+            store: absentStore,
+            source: .chrome
+        )
+        XCTAssertEqual(absentReply["ok"] as? Bool, true)
+        let written = try String(contentsOf: absentDir.appendingPathComponent("fill-reports.jsonl"), encoding: .utf8)
+        XCTAssertFalse(written.contains("Zqbankname"))
+        XCTAssertTrue(written.contains("[you]"))
+    }
+
+    func testFillReportContactsCacheReusesAndInvalidatesOnPutImportAndConfigChange() throws {
+        FillReportContactsCache.shared.clear()
+        let dir = try tempDir(self)
+        let store = BankStore(directory: dir)
+        try writeValidJarvisConfig(in: dir)
+
+        let stub = StubContacts(values: ["city": "Zqcityone"])
+        let v = try vectors()
+        let cases = try XCTUnwrap(v["cases"] as? [[String: Any]])
+        var report = try XCTUnwrap(cases.first { $0["name"] as? String == "minimal fill report" }?["in"] as? [String: Any])
+        let meta = try XCTUnwrap((v["meta"] as? [[String: Any]])?[0]["in"])
+
+        func sendReport(label: String) -> [String: Any] {
+            report["rows"] = [[
+                "reason": "no_match", "kind": "text", "widget": "native", "cls": "standard",
+                "label": label, "name": "", "automationId": "", "autocomplete": "", "required": false, "options": 0,
+            ]]
+            return NativeProtocol.handle(["op": "fillReport", "report": report, "meta": meta], store: store, source: .chrome, contacts: stub)
+        }
+
+        XCTAssertEqual(sendReport(label: "Near Zqcityone")["ok"] as? Bool, true)
+        let afterFirst = stub.getCalls
+        XCTAssertGreaterThan(afterFirst, 0)
+
+        // Second fillReport reuses cached Jarvis contacts without calling contacts.get again.
+        XCTAssertEqual(sendReport(label: "Also Zqcityone")["ok"] as? Bool, true)
+        XCTAssertEqual(stub.getCalls, afterFirst)
+
+        // contacts put invalidates the cache.
+        _ = NativeProtocol.handle(["op": "contacts", "request": ["op": "put", "key": "city", "text": "Zqcitytwo"]], store: store, source: .chrome, contacts: stub)
+        XCTAssertEqual(sendReport(label: "Near Zqcitytwo")["ok"] as? Bool, true)
+        XCTAssertGreaterThan(stub.getCalls, afterFirst)
+        let afterPut = stub.getCalls
+
+        // contacts import invalidates the cache.
+        _ = NativeProtocol.handle(["op": "contacts", "request": ["op": "import", "items": [["key": "city", "text": "Zqcitythree"]]]], store: store, source: .chrome, contacts: stub)
+        XCTAssertEqual(sendReport(label: "Near Zqcitythree")["ok"] as? Bool, true)
+        XCTAssertGreaterThan(stub.getCalls, afterPut)
+        let afterImport = stub.getCalls
+
+        // Changing jarvis.json invalidates the cache even without put/import.
+        let bankFile = dir.appendingPathComponent("alt-jarvis-bank.db")
+        try Data().write(to: bankFile)
+        try writeValidJarvisConfig(in: dir, bankPath: bankFile.path)
+        stub.set("city", "Zqcityfour")
+        XCTAssertEqual(sendReport(label: "Near Zqcityfour")["ok"] as? Bool, true)
+        XCTAssertGreaterThan(stub.getCalls, afterImport)
+
+        let raw = try String(contentsOf: dir.appendingPathComponent("fill-reports.jsonl"), encoding: .utf8)
+        for sentinel in ["Zqcityone", "Zqcitytwo", "Zqcitythree", "Zqcityfour"] {
+            XCTAssertFalse(raw.contains(sentinel), "fill-reports.jsonl must not contain \(sentinel)")
+        }
+    }
 }
 
 private extension ISO8601DateFormatter {

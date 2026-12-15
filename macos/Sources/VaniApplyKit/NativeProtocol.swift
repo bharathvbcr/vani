@@ -254,7 +254,24 @@ public enum NativeProtocol {
             guard let report = FillReports.validate(req["report"]), let meta = FillReports.validateMeta(req["meta"]) else {
                 return ["error": "fillReport needs a report and meta the fill report contract accepts", "code": "bad_request"]
             }
-            try store.logFillReport(report: report, meta: meta, source: source, now: Date())
+            let bank: Bank
+            do {
+                bank = try store.read().bank
+            } catch {
+                return ["error": "fillReport refused: could not read the answer bank", "code": "unavailable"]
+            }
+            let jarvisContacts: [String: String]
+            switch FillReportContactsCache.shared.load(storeDirectory: store.directory, contacts: contacts) {
+            case .absent:
+                jarvisContacts = [:]
+            case let .loaded(values):
+                jarvisContacts = values
+            case let .failed(reason):
+                return ["error": "fillReport refused: could not read Jarvis contacts (\(reason))", "code": "unavailable"]
+            }
+            let idents = FillReports.identifyingWords(bank: bank, jarvisContacts: jarvisContacts)
+            let scrubbed = FillReports.scrub(report, identifyingWords: idents)
+            try store.logFillReport(report: scrubbed, meta: meta, source: source, now: Date())
             return ["ok": true]
         case "jobStart":
             guard let agent else { return ["error": "jobs are not available here", "code": "unsupported"] }
@@ -330,7 +347,13 @@ public enum NativeProtocol {
             }
             var reply: [String: Any]
             if let contacts {
+                if op == "put" || op == "import" {
+                    FillReportContactsCache.shared.invalidate(for: store.directory)
+                }
                 reply = contacts.run(body)
+                if op == "put" || op == "import" {
+                    FillReportContactsCache.shared.invalidate(for: store.directory)
+                }
                 if op == "import", (reply["failed"] as? [Any])?.isEmpty != false, reply["error"] == nil, reply["stored"] is [Any] {
                     ContactsMarker.write(in: store.directory)
                 }

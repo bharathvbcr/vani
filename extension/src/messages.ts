@@ -661,13 +661,17 @@ export function sanitizeJobStartPayload(kind: JobKind, request: object): object 
   return sanitizeValue(request, SANITIZE_SKIP_KEYS) as object;
 }
 
+const MAX_RESUME_COMPANY_CHARS = 300;
+const MAX_RESUME_TITLE_CHARS = 300;
+const MAX_RESUME_DESCRIPTION_CHARS = 100_000;
+
 /**
- * Trust-boundary identifying-word scrubber for `jobStart` (`draft` and `suggest`) payloads.
- * Runs after `sanitizeJobStartPayload` so bank and Jarvis contact names/handles never leave
+ * Trust-boundary identifying-word scrubber for `jobStart` (`draft`, `suggest`, and `resume`) payloads.
+ * Runs after `sanitizeJobStartPayload` so bank and Jarvis contact names/handles/locations never leave
  * the browser even if a buggy content script omits local scrubbing.
  */
 export function scrubJobStartIdentifying(
-  kind: "draft" | "suggest",
+  kind: "draft" | "suggest" | "resume",
   request: object,
   idents: readonly string[],
 ): { ok: true; request: object } | { ok: false; error: string; code: "bad_request" } {
@@ -675,18 +679,24 @@ export function scrubJobStartIdentifying(
   if (!isRecord(safe)) return { ok: true, request: safe };
   const out: Record<string, unknown> = { ...safe };
   if (isRecord(out.job)) {
-    out.job = scrubJobInfo(
+    const isResume = kind === "resume";
+    const scrubbedJob = scrubJobInfo(
       {
         company: typeof out.job.company === "string" ? out.job.company : "",
         title: typeof out.job.title === "string" ? out.job.title : "",
         description: typeof out.job.description === "string" ? out.job.description : "",
       },
       idents,
-      MAX_COMPANY_CHARS,
-      MAX_TITLE_CHARS,
-      MAX_DESCRIPTION_CHARS,
+      isResume ? MAX_RESUME_COMPANY_CHARS : MAX_COMPANY_CHARS,
+      isResume ? MAX_RESUME_TITLE_CHARS : MAX_TITLE_CHARS,
+      isResume ? MAX_RESUME_DESCRIPTION_CHARS : MAX_DESCRIPTION_CHARS,
     );
+    out.job = scrubbedJob;
+    if (isResume && scrubbedJob.description.trim() === "") {
+      return { ok: false, error: "this page has no job description to build a resume from", code: "bad_request" };
+    }
   }
+  if (kind === "resume") return { ok: true, request: out };
   if (kind === "draft") {
     if (typeof out.question === "string" && isPersonalQuestion(out.question, idents)) {
       return { ok: false, error: "Vani does not draft personal or contact questions.", code: "bad_request" };

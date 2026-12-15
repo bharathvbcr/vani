@@ -2161,7 +2161,11 @@ export interface FillOptions {
   contacts?: {
     get(key: string): Promise<ContactGet>;
     choose(label: string, kind: string): Promise<ContactChoice>;
+    /** Already-fetched or cached Jarvis contact values (key -> text) known synchronously without blocking Fill. */
+    known?: () => Readonly<Record<string, string>>;
   };
+  /** Optional snapshot of already-known Jarvis contacts (key -> text) merged into identifying words before contacts.choose. */
+  knownContacts?: Readonly<Record<string, string>>;
   /**
    * A combobox whose saved value maps onto none of the options it shows: the option that value means, or null
    * (similar.ts optionPicker: an on-device embedding, gated and bounded there). The fill is then yellow, saying so.
@@ -2922,13 +2926,25 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
   const getResume = opts.resume ? () => (resume ??= opts.resume!()) : undefined;
   let cover: Promise<CoverFetch> | undefined;
   const getCover = opts.cover ? () => (cover ??= opts.cover!()) : undefined;
+  const fetchedContacts: Record<string, string> = opts.knownContacts ? { ...opts.knownContacts } : {};
+  const rememberContact = (key: string, text: string | undefined): void => {
+    if (key && typeof text === "string" && text.trim() !== "") fetchedContacts[key] = text;
+  };
+  const currentIdents = (): string[] => {
+    const fromClient = opts.contacts?.known?.();
+    const merged = fromClient ? { ...fetchedContacts, ...fromClient } : fetchedContacts;
+    return bankIdentifyingWords(bank, Object.keys(merged).length > 0 ? merged : undefined);
+  };
   let resolvedCountry: Promise<string> | undefined;
   const getCountry = (): Promise<string> => (resolvedCountry ??= (async () => {
     if (opts.country !== undefined) return opts.country;
     if (opts.contacts) {
       try {
         const got = await opts.contacts.get("country");
-        if (got.status === "value" && got.text?.trim()) return got.text.trim();
+        if (got.status === "value" && got.text?.trim()) {
+          rememberContact("country", got.text);
+          return got.text.trim();
+        }
       } catch { /* fall back to bank */ }
     }
     return savedCountry(bank);
@@ -2945,7 +2961,6 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
   const ms = new Array<number>(refs.length).fill(0);
   // A host with no Jarvis behind it (contacts.ts absent) skipped nothing: what the bank cannot answer is a new question.
   let jarvisAbsent = opts.chooseBudget?.absent === true;
-  const idents = bankIdentifyingWords(bank);
   const noMatch = (ref: FieldRef): FillOutcome => {
     const retryable = ref.els[0]?.localName === "select" && refusalOf(ref.info, bank, host)?.kind === "options";
     return { label: ref.info.label, filled: false, reason: "no_match", ...(retryable ? { retryable: true } : {}) };
@@ -2975,6 +2990,7 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
       const got = await opts.contacts.get(catalog);
       if (calls) { calls.get++; calls.getMs += Math.max(0, now() - t0); }
       if (got.status === "value" && got.text) {
+        rememberContact(catalog, got.text);
         // A dropdown, native select, or non-text control takes the contact through fillTracked (setSelect, setGroup, etc.)
         // like a saved answer; writeSupplied only handles plain single-element native text and textarea inputs.
         const cm = contactMatch(ref.info, catalog, got.text);
@@ -2997,7 +3013,7 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
     // Jarvis owns a contact once it holds one, and the popup's edits go there, so the bank's copy may be the older
     // one: filled for a look, never as confident as Jarvis's own value.
     const m = found && jarvisMayBeNewer ? { ...found, review: true, note: CONTACT_FROM_BANK } : found;
-    if (!m && opts.contacts && mayAskContactKey(ref.info, idents)) {
+    if (!m && opts.contacts && mayAskContactKey(ref.info, currentIdents())) {
       if (chooseDown || budget?.down === true) return notRun(ref);
       if (budget ? budget.chooseLeft <= 0 || budget.chooseMsLeft <= 0 : asks >= MAX_CONTACT_ASKS) return notRun(ref);
       asks++;
@@ -3013,6 +3029,7 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
         if (choice.absent) { jarvisAbsent = true; if (budget) budget.absent = true; }
       }
       if (choice.status === "filled" && choice.text && choice.key) {
+        rememberContact(choice.key, choice.text);
         const t = await writeSupplied(ref, choice.text, true, choice.key, opts.overwrite === true);
         if (t.written) written.push(t.written);
         return t.outcome;

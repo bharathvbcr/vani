@@ -1032,4 +1032,77 @@ describe("per-Fill contacts short-circuiting (createFillContacts)", () => {
     });
     expect(values).toEqual(["https://linkedin.example/in/ada"]);
   });
+
+  test("bankIdentifyingWords includes Jarvis city and country while keeping non-Jarvis bank city and country excluded", () => {
+    const bankWithCityCountry = mergeCapture(emptyBank(), [
+      info({ label: "City", value: ["Zqtownplace"] }),
+      info({ label: "Country", value: ["Zqlandplace"] }),
+      info({ label: "Full name", value: ["Zqadaname Zqlovesurname"] }),
+    ], "jobs.example", new Date("2026-12-01T00:00:00.000Z")).bank;
+
+    // Non-Jarvis bank city and country remain excluded (preserving personal-containment.json vectors).
+    const bankOnly = bankIdentifyingWords(bankWithCityCountry);
+    expect(bankOnly).toContain("zqadaname");
+    expect(bankOnly).not.toContain("zqtownplace");
+    expect(bankOnly).not.toContain("zqlandplace");
+
+    // Jarvis catalog city and country are included as identifying words.
+    const withJarvis = bankIdentifyingWords(bankWithCityCountry, {
+      city: "Zqjarviscity",
+      country: "Zqjarviscountry",
+      github: "zqjarvishandle",
+    });
+    expect(withJarvis).toContain("zqjarviscity");
+    expect(withJarvis).toContain("zqjarviscountry");
+    expect(withJarvis).toContain("zqjarvishandle");
+    expect(withJarvis).toContain("zqadaname");
+  });
+
+  test("fillAllPass withholds contacts.choose when a field label contains a known or fetched Jarvis value including city or country", async () => {
+    const doc = new Doc();
+    const cityBox = new Box(doc);
+    const cityLeakBox = new Box(doc);
+    const countryLeakBox = new Box(doc);
+    const safeBox = new Box(doc);
+    const askedLabels: string[] = [];
+
+    const client = createFillContacts(
+      async key => {
+        if (key === "city") return { text: "Zqjarviscity" };
+        if (key === "country") return { text: "Zqjarviscountry" };
+        return { status: "missing" };
+      },
+      async label => {
+        askedLabels.push(label);
+        return { status: "none" };
+      },
+    );
+
+    // Pre-fetch country so it is known via client.known(), while city is fetched during the pass via contacts.get.
+    await client.prefetch(["country"]);
+
+    const out = await fillAll(
+      [
+        ref(cityBox, { label: "City", autocomplete: "address-level2" }),
+        ref(cityLeakBox, { label: "Preferred office near Zqjarviscity" }),
+        ref(countryLeakBox, { label: "Work hub in Zqjarviscountry" }),
+        ref(safeBox, { label: "Favorite programming paradigm" }),
+      ],
+      emptyBank(),
+      "jobs.example",
+      {
+        contacts: {
+          get: client.get,
+          choose: client.choose,
+          known: client.known,
+        },
+      },
+    );
+
+    expect(out[0]?.filled).toBe(true);
+    expect(cityBox.value).toBe("Zqjarviscity");
+    expect(askedLabels).toEqual(["Favorite programming paradigm"]);
+    expect(askedLabels).not.toContain("Preferred office near Zqjarviscity");
+    expect(askedLabels).not.toContain("Work hub in Zqjarviscountry");
+  });
 });

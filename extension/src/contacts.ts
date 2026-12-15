@@ -384,6 +384,7 @@ export interface FillContactsClient {
   choose: (label: string, kind: FieldInfo["kind"]) => Promise<ContactChoice>;
   prefetch: (keys: readonly string[]) => Promise<void>;
   stats: () => { sends: number; sendMs: number };
+  known: () => Readonly<Record<string, string>>;
 }
 
 function downChoice(d: ContactGet): ContactChoice {
@@ -422,6 +423,7 @@ export function createFillContacts(
 ): FillContactsClient {
   const now = opts.now ?? (() => performance.now());
   const asked = new Map<string, Promise<ContactGet>>();
+  const knownValues: Record<string, string> = {};
   let storeDown: ContactGet | undefined;
   let chooseDown: ContactChoice | undefined;
   let probeKey: string | undefined;
@@ -441,7 +443,10 @@ export function createFillContacts(
         try {
           const got = readGet(await sendGet(key));
           if (got.status === "not_run") storeDown ??= got;
-          if (got.status === "value" && got.text) opts.onValue?.(got.text);
+          if (got.status === "value" && got.text) {
+            knownValues[key] = got.text;
+            opts.onValue?.(got.text);
+          }
           return got;
         } finally { sendMs += Math.max(0, now() - t0); }
       })();
@@ -459,6 +464,7 @@ export function createFillContacts(
       chooseDown ??= choice;
       if (!isModelOnlyNotRun(choice)) storeDown ??= downFromChoice(choice);
     } else if (choice.status === "filled" && choice.text) {
+      if (choice.key) knownValues[choice.key] = choice.text;
       opts.onValue?.(choice.text);
     }
     return choice;
@@ -479,6 +485,7 @@ export function createFillContacts(
     choose,
     prefetch,
     stats: () => ({ sends, sendMs }),
+    known: () => ({ ...knownValues }),
   };
 }
 

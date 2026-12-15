@@ -164,19 +164,52 @@ function frameKey(ctx: SenderContext): string | null {
 
 /** One bounded native call. `ms` is the transport's only timer for this call; an unreachable host is a coded reply, never a throw. */
 const CONTAINMENT_CONTACTS_BUDGET_MS = 15_000;
+/** Short in-memory TTL for Jarvis contacts used at the background scrubbing boundary; never persisted to chrome.storage. */
+const BACKGROUND_CONTACTS_TTL_MS = 30_000;
+
+type ContactsLoadResult = { ok: true; contacts: Record<string, string> } | { ok: false; note: string };
+let backgroundContactsCache: { contacts: Record<string, string>; expiresAt: number } | null = null;
+let backgroundContactsInFlight: Promise<ContactsLoadResult> | null = null;
+let backgroundContactsGen = 0;
+
+/** Drop the in-memory Jarvis contacts cache (called on contacts put/import and exported for tests). */
+export function clearBackgroundContactsCache(): void {
+  backgroundContactsGen++;
+  backgroundContactsCache = null;
+  backgroundContactsInFlight = null;
+}
 
 /**
  * Load Jarvis catalog contacts at the background trust boundary using only `contacts.get`.
- * Always asks the host live (no negative cache: Jarvis may have been configured since the last ask); the first key is a
- * probe, so a host without Jarvis costs one call. Fails closed when Jarvis is configured and unreachable; returns
- * `{ ok: true, contacts: {} }` when Jarvis is absent.
+ * Keeps successful reads in memory for a short TTL (invalidated on contacts put/import) so repeated
+ * Draft, Suggest, and stateless Resume starts do not trigger a 15-second Jarvis read on every call.
+ * Failures are never cached and always fail closed; when Jarvis is absent, returns `{ ok: true, contacts: {} }`.
  */
-async function loadBackgroundContacts(): Promise<{ ok: true; contacts: Record<string, string> } | { ok: false; note: string }> {
-  const until = Date.now() + CONTAINMENT_CONTACTS_BUDGET_MS;
-  return loadReviewContacts(async key => readGet(await askWithin(until, budgetMs => {
+async function loadBackgroundContacts(): Promise<ContactsLoadResult> {
+  const now = Date.now();
+  if (backgroundContactsCache && now < backgroundContactsCache.expiresAt) {
+    return { ok: true, contacts: { ...backgroundContactsCache.contacts } };
+  }
+  if (backgroundContactsInFlight) return backgroundContactsInFlight;
+  const gen = backgroundContactsGen;
+  const until = now + CONTAINMENT_CONTACTS_BUDGET_MS;
+  const pending = loadReviewContacts(async key => readGet(await askWithin(until, budgetMs => {
     const call = budgeted(native, budgetMs);
     return call({ op: "contacts", request: { op: "get", key } }, CONTACTS_SHORT_MS);
-  })));
+  }))).then(res => {
+    if (backgroundContactsGen === gen) {
+      backgroundContactsInFlight = null;
+      if (res.ok) {
+        backgroundContactsCache = { contacts: { ...res.contacts }, expiresAt: Date.now() + BACKGROUND_CONTACTS_TTL_MS };
+      }
+    }
+    return res.ok ? { ok: true as const, contacts: { ...res.contacts } } : res;
+  }, () => {
+    if (backgroundContactsGen === gen) backgroundContactsInFlight = null;
+    return { ok: false as const, note: "the check did not run" };
+  });
+  backgroundContactsInFlight = pending;
+  return pending;
 }
 
 export async function native(msg: object, ms = NATIVE_OP_BUDGET_MS.default): Promise<unknown> {
@@ -1353,6 +1386,14 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         : { op: "import", items: msg.items };
       // A Fill's get or choose carries the time the Fill has left (nativewait.ts): the wait ends with it.
       const call = budgeted(native, msg.op === "get" || msg.op === "choose" ? msg.budgetMs : undefined);
+      if (msg.op === "put" || msg.op === "import") {
+        clearBackgroundContactsCache();
+        try {
+          return await call({ op: "contacts", request }, ms);
+        } finally {
+          clearBackgroundContactsCache();
+        }
+      }
       return call({ op: "contacts", request }, ms);
     }
     case "contactsCopied": {
@@ -1394,16 +1435,17 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "jobStart": {
       if (msg.kind !== "suggest" && msg.kind !== "draft" && msg.kind !== "resume" && msg.kind !== "resumeJob" && msg.kind !== "autofill") return { error: "unknown job kind", code: "bad_request" };
       if (typeof msg.request !== "object" || msg.request === null || Array.isArray(msg.request)) return { error: "bad job request", code: "bad_request" };
-      if (msg.kind === "draft" || msg.kind === "suggest") {
+      if (msg.kind === "draft" || msg.kind === "suggest" || msg.kind === "resume") {
+        const label = msg.kind === "draft" ? "Draft" : msg.kind === "suggest" ? "Suggest" : "Resume";
         let held: Bank;
         try {
           held = await loadBank();
         } catch {
-          return { error: `${msg.kind === "draft" ? "Draft" : "Suggest"} cancelled: could not read your saved answers.`, code: "unavailable" };
+          return { error: `${label} cancelled: could not read your saved answers.`, code: "unavailable" };
         }
         const loadedContacts = await loadBackgroundContacts();
         if (!loadedContacts.ok) {
-          return { error: `${msg.kind === "draft" ? "Draft" : "Suggest"} cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`, code: "unavailable" };
+          return { error: `${label} cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`, code: "unavailable" };
         }
         const idents = bankIdentifyingWords(held, loadedContacts.contacts);
         const scrubbed = scrubJobStartIdentifying(msg.kind, msg.request, idents);

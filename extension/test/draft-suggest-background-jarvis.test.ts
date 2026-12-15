@@ -7,6 +7,7 @@ type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => vo
 const g = globalThis as Record<string, unknown>;
 const saved = { chrome: g.chrome, browser: g.browser };
 let listener: Listener | undefined;
+let clearContactsCache: (() => void) | undefined;
 const EXT = "chrome-extension://testextensionidxxxxxxxxxxxxxxxx/";
 let local: Record<string, unknown> = {};
 const nativeSent: object[] = [];
@@ -97,7 +98,8 @@ beforeAll(async () => {
     scripting: { executeScript: async () => [] },
     commands: { onCommand: on },
   };
-  await import("../src/background.ts?draft-suggest-jarvis");
+  const mod = await import("../src/background.ts?draft-suggest-jarvis");
+  clearContactsCache = mod.clearBackgroundContactsCache;
 });
 
 afterAll(() => {
@@ -116,6 +118,7 @@ beforeEach(() => {
   draftSent.length = 0;
   nativeReply = undefined;
   draftReply = undefined;
+  clearContactsCache?.();
 });
 
 async function ask(msg: unknown, sender: object = { tab: { id: 3 }, frameId: 0, url: "https://boards.greenhouse.io/acme/jobs/1" }): Promise<unknown> {
@@ -251,6 +254,7 @@ describe("background trust boundary: Jarvis containment for draft and jobStart",
     expect(wire).toContain("https://acme.example/docs");
 
     // Now fail Jarvis without absent: true -> jobStart must fail closed with code unavailable and send no jobStart.
+    clearContactsCache?.();
     nativeSent.length = 0;
     nativeReply = m => {
       if (m.op === "ping") return { ok: true, protocol: 1 };
@@ -292,5 +296,168 @@ describe("background trust boundary: Jarvis containment for draft and jobStart",
       },
     }) as { job?: string };
     expect(reply.job).toBe("j2");
+  });
+
+  test("jobStart (resume) scrubs Jarvis identifying words including city and country, and fails closed when Jarvis is unavailable", async () => {
+    const withLocation: Record<string, string> = {
+      ...JARVIS_VALUES,
+      city: "Zqjarviscity",
+      country: "Zqjarviscountry",
+    };
+    nativeReply = m => {
+      if (m.op === "ping") return { ok: true, protocol: 1 };
+      if (m.op === "get") {
+        return { bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } }, rev: 1 };
+      }
+      if (m.op === "contacts") {
+        const req = m.request as { op?: string; key?: string };
+        expect(req.op).toBe("get");
+        if (req.key && req.key in withLocation) return { text: withLocation[req.key] };
+        return { status: "missing" };
+      }
+      if (m.op === "jobStart") return { job: "j-resume" };
+      return { error: "unexpected op" };
+    };
+
+    const okReply = await ask({
+      type: "jobStart",
+      kind: "resume",
+      request: {
+        job: {
+          company: "Acme Zqjarviscity",
+          title: "Principal Engineer (zqjarvishandle)",
+          description: [
+            "Build distributed Go and TypeScript systems.",
+            "Prepared for Zqjarvisgiven Zqjarvisfamily.",
+            "Based in Zqjarviscity, Zqjarviscountry.",
+            "Docs: https://acme.example/careers",
+          ].join("\n"),
+        },
+      },
+    }) as { job?: string };
+
+    expect(okReply.job).toBe("j-resume");
+    const sentResume = nativeSent.find(m => (m as { op?: string }).op === "jobStart") as { kind: string; request: { job: { company: string; title: string; description: string } } };
+    expect(sentResume).toBeDefined();
+    expect(sentResume.kind).toBe("resume");
+    expect(sentResume.request.job.company).toBe("");
+    expect(sentResume.request.job.title).toBe("");
+    const wire = JSON.stringify(sentResume);
+    expect(wire).not.toContain("Zqjarvisgiven");
+    expect(wire).not.toContain("Zqjarvisfamily");
+    expect(wire).not.toContain("zqjarvishandle");
+    expect(wire).not.toContain("Zqjarviscity");
+    expect(wire).not.toContain("Zqjarviscountry");
+    expect(wire).toContain("Build distributed Go and TypeScript systems.");
+    expect(wire).toContain("https://acme.example/careers");
+
+    // Fail closed when Jarvis is configured and unavailable.
+    clearContactsCache?.();
+    nativeSent.length = 0;
+    nativeReply = m => {
+      if (m.op === "ping") return { ok: true, protocol: 1 };
+      if (m.op === "get") {
+        return { bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } }, rev: 1 };
+      }
+      if (m.op === "contacts") {
+        return { status: "not_run", note: "the check did not run", jarvis_owns_contacts: true };
+      }
+      return { job: "should-not-start" };
+    };
+    const failed = await ask({
+      type: "jobStart",
+      kind: "resume",
+      request: {
+        job: {
+          company: "Acme",
+          title: "Engineer",
+          description: "Build distributed systems.",
+        },
+      },
+    }) as { error?: string; code?: string };
+    expect(failed.code).toBe("unavailable");
+    expect(failed.error).toContain("Resume cancelled");
+    expect(nativeSent.some(m => (m as { op?: string }).op === "jobStart")).toBe(false);
+  });
+
+  test("loadBackgroundContacts reuses in-memory cache across consecutive requests and clears on contacts put and import", async () => {
+    let contactGets = 0;
+    let currentCity = "Zqoldcity";
+    nativeReply = m => {
+      if (m.op === "ping") return { ok: true, protocol: 1 };
+      if (m.op === "get") {
+        return { bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } }, rev: 1 };
+      }
+      if (m.op === "contacts") {
+        const req = m.request as { op?: string; key?: string; text?: string; items?: Array<{ key: string; text: string }> };
+        if (req.op === "get") {
+          contactGets++;
+          if (req.key === "city") return { text: currentCity };
+          if (req.key && req.key in JARVIS_VALUES) return { text: JARVIS_VALUES[req.key] };
+          return { status: "missing" };
+        }
+        if (req.op === "put") {
+          if (req.key === "city" && req.text) currentCity = req.text;
+          return { stored: true };
+        }
+        if (req.op === "import") {
+          for (const item of req.items ?? []) {
+            if (item.key === "city") currentCity = item.text;
+          }
+          return { stored: (req.items ?? []).map(i => i.key) };
+        }
+      }
+      if (m.op === "jobStart") return { job: "j-cached" };
+      return { error: "unexpected op" };
+    };
+
+    // First request populates cache.
+    const r1 = await ask({
+      type: "jobStart",
+      kind: "resume",
+      request: { job: { company: "Acme", title: "Engineer", description: "Role in Zqoldcity.\nBuild Go services." } },
+    }) as { job?: string };
+    expect(r1.job).toBe("j-cached");
+    const afterFirst = contactGets;
+    expect(afterFirst).toBeGreaterThan(0);
+
+    // Consecutive suggest and resume requests reuse cached contacts without calling contacts.get again.
+    const r2 = await ask({
+      type: "jobStart",
+      kind: "suggest",
+      request: {
+        job: { company: "Acme", title: "Engineer", description: "Role in Zqoldcity.\nBuild Go services." },
+        fields: [{ id: "f0", label: "Why Acme?", kind: "textarea" }],
+      },
+    }) as { job?: string };
+    expect(r2.job).toBe("j-cached");
+    expect(contactGets).toBe(afterFirst);
+
+    // contacts put invalidates cache so updated city is fetched and scrubbed.
+    await ask({ type: "contacts", op: "put", key: "city", text: "Zqnewcity" }, { url: EXT + "popup.html" });
+    nativeSent.length = 0;
+    const r3 = await ask({
+      type: "jobStart",
+      kind: "resume",
+      request: { job: { company: "Acme", title: "Engineer", description: "Role in Zqnewcity.\nBuild Go services." } },
+    }) as { job?: string };
+    expect(r3.job).toBe("j-cached");
+    expect(contactGets).toBeGreaterThan(afterFirst);
+    const afterPut = contactGets;
+    const sentAfterPut = nativeSent.find(m => (m as { op?: string }).op === "jobStart");
+    expect(JSON.stringify(sentAfterPut)).not.toContain("Zqnewcity");
+
+    // contacts import invalidates cache too.
+    await ask({ type: "contacts", op: "import", items: [{ key: "city", text: "Zqimportcity" }] }, { url: EXT + "popup.html" });
+    nativeSent.length = 0;
+    const r4 = await ask({
+      type: "jobStart",
+      kind: "resume",
+      request: { job: { company: "Acme", title: "Engineer", description: "Role in Zqimportcity.\nBuild Go services." } },
+    }) as { job?: string };
+    expect(r4.job).toBe("j-cached");
+    expect(contactGets).toBeGreaterThan(afterPut);
+    const sentAfterImport = nativeSent.find(m => (m as { op?: string }).op === "jobStart");
+    expect(JSON.stringify(sentAfterImport)).not.toContain("Zqimportcity");
   });
 });

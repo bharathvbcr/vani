@@ -102,9 +102,10 @@ function identifyingAnswer(a: Pick<Answer, "key" | "labels" | "kind" | "value">)
 
 /**
  * The identifying values (identifyingAnswer) as words, longest first: each value, and each word of three letters or more
- * of a name, so "Ada" is found in "Thanks, Ada" when "Ada Lovelace" is saved.
+ * of a name, so "Ada" is found in "Thanks, Ada" when "Ada Lovelace" is saved. Entries in `alwaysIdentifying` (such as
+ * Jarvis catalog contacts, including city and country) are included unconditionally without weakening bank rules.
  */
-export function identifyingWords(answers: readonly Answer[]): string[] {
+export function identifyingWords(answers: readonly Answer[], alwaysIdentifying: readonly Answer[] = []): string[] {
   const out = new Set<string>();
   let overflow = false;
   const add = (s: string): void => {
@@ -121,8 +122,8 @@ export function identifyingWords(answers: readonly Answer[]): string[] {
     if (out.size >= MAX_IDENT) { overflow = true; return; }
     out.add(w);
   };
-  for (const a of answers) {
-    if (!Array.isArray(a.value) || !identifyingAnswer(a)) continue;
+  const visit = (a: Answer, force: boolean): void => {
+    if (!Array.isArray(a.value) || (!force && !identifyingAnswer(a))) return;
     const named = [a.key, ...a.labels].some(w => typeof w === "string" && ownNameWording(w));
     for (const v of a.value) {
       if (typeof v !== "string") continue;
@@ -130,7 +131,9 @@ export function identifyingWords(answers: readonly Answer[]): string[] {
       // Its words as words reads them, so "Ada," in "Ada, Lovelace" is "ada".
       if (named && v.length <= 60) for (const p of wordsOf(v)) if (/^\p{L}{3,}$/u.test(p)) add(p);
     }
-  }
+  };
+  for (const a of answers) visit(a, false);
+  for (const a of alwaysIdentifying) visit(a, true);
   if (overflow) return [IDENT_OVERFLOW];
   return [...out].sort((x, y) => y.length - x.length);
 }
@@ -174,7 +177,7 @@ export function bankIdentifyingWords(
     : [];
   const jarvisAnswers = jarvisContactAnswers(contacts);
   if (bankAnswers.length === 0 && jarvisAnswers.length === 0) return [];
-  return identifyingWords([...bankAnswers, ...jarvisAnswers]);
+  return identifyingWords(bankAnswers, jarvisAnswers);
 }
 
 /** Whether a key or wording leaks: it has the shape of a contact value or holds an identifying word (vani's PersonalShape and holds). */

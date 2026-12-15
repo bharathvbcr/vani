@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { scrubContactTokens } from "../src/legal";
-import { sanitizeDraftPayload, sanitizeJobStartPayload } from "../src/messages";
+import { sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying } from "../src/messages";
 
 describe("scrubContactTokens", () => {
   test("redacts email addresses and phone numbers while keeping URLs and prose", () => {
@@ -90,5 +90,41 @@ describe("request-boundary sanitizers", () => {
     expect(autofill.job.url).toBe("https://boards.greenhouse.io/acme/jobs/4123456789");
     expect(autofill.job.description).not.toContain("leak@example.com");
     expect(autofill.bank[0]!.updated_at).toBe("2026-12-09T12:00:00.000Z");
+  });
+
+  test("scrubJobStartIdentifying scrubs resume job fields and rejects when description becomes empty", () => {
+    const scrubbed = scrubJobStartIdentifying(
+      "resume",
+      {
+        job: {
+          company: "Acme in Zqjarviscity",
+          title: "Staff Engineer (Zqjarvisgiven)",
+          description: [
+            "Build distributed Go services.",
+            "Prepared for Zqjarvisgiven in Zqjarviscountry.",
+            "Docs: https://acme.example/eng",
+          ].join("\n"),
+        },
+      },
+      ["zqjarvisgiven", "zqjarviscity", "zqjarviscountry"],
+    );
+    expect(scrubbed.ok).toBe(true);
+    if (scrubbed.ok) {
+      const req = scrubbed.request as { job: { company: string; title: string; description: string } };
+      expect(req.job.company).toBe("");
+      expect(req.job.title).toBe("");
+      expect(req.job.description).toContain("Build distributed Go services.");
+      expect(req.job.description).toContain("https://acme.example/eng");
+      expect(req.job.description).not.toContain("Zqjarvisgiven");
+      expect(req.job.description).not.toContain("Zqjarviscountry");
+    }
+
+    const empty = scrubJobStartIdentifying(
+      "resume",
+      { job: { company: "Acme", title: "Engineer", description: "Only line mentions Zqjarvisgiven." } },
+      ["zqjarvisgiven"],
+    );
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) expect(empty.code).toBe("bad_request");
   });
 });

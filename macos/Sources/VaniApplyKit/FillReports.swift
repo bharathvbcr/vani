@@ -289,4 +289,325 @@ public enum FillReports {
         data.append(0x0A)
         return data
     }
+
+    // MARK: personal-data scrubbing
+
+    private static let maxIdent = 2000
+    private static let maxIdentChars = 200
+    private static let minIdentChars = 3
+    private static let identOverflow = "\u{0000}overflow"
+
+    private static let contactKinds: Set<FieldKind> = [.email, .tel, .url]
+    private static let ownNameQualifiers: Set<String> = [
+        "first", "last", "given", "family", "middle", "full", "legal", "preferred", "additional", "your",
+    ]
+    private static let ownNameWords: Set<String> = [
+        "surname", "forename", "nickname", "firstname", "lastname", "fullname",
+    ]
+    private static let nameWords: Set<String> = ["name", "names", "username"]
+    private static let otherParty: Set<String> = [
+        "contact", "emergency", "reference", "referee", "referrer", "referring", "referral", "employee", "employer",
+        "manager", "supervisor", "recruiter", "spouse", "partner", "parent", "guardian", "mother", "father", "relative",
+        "friend", "company", "school", "university", "college", "institution", "organisation", "organization",
+        "position", "role", "job", "title", "file", "document", "user", "username", "login",
+    ]
+    private static let genericURLSegments: Set<String> = ["in", "pub", "profile", "www", "users", "user", "about", "home"]
+
+    private static let combiningMarksRE = pattern("\\p{M}+")
+    private static let nonWordRE = pattern("[^\\p{L}\\p{N}]+")
+    private static let camelBreakRE = pattern("([\\p{Ll}\\p{Nd}])(\\p{Lu})")
+    private static let lettersWordRE = pattern("^\\p{L}{3,}\\z")
+    private static let asidesRE = pattern("\\([^)]*\\)|\\[[^\\]]*\\]")
+    private static let urlShapeRE = pattern("(?i)(?:https?://|www\\.)\\S+")
+    private static let contactDetailRE = pattern(
+        "^(?:(?:your|my|primary|secondary|personal|home|current|mailing|permanent|residential|billing|work|business|preferred|legal|contact|alternate|main|what|is|the|please|enter|provide|a|an|optional|required) )*(?:e ?mail|emails|contact number|(?:phone|telephone|tel|mobile|cell|cellphone|fax)|(?:street )?address|street|(?:zip|postal)(?: (?:or )?(?:zip|postal))?(?: ?code)?|(?:post|pin) ?code|linked ?in|git ?hub|git ?lab|twitter|instagram|facebook|mastodon|bluesky|skype|telegram|whatsapp|discord|handle|contact (?:info|information|details?)|web ?site|personal site|homepage|home page|portfolio|url|link|links)(?: (?:optional|required|number|no|phone|handle|address|url|link|profile|page|account|national|line ?[0-9]|[0-9]))*\\z"
+    )
+
+    private static func replace(_ re: NSRegularExpression, in s: String, with template: String) -> String {
+        re.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: template)
+    }
+
+    private static func camelWords(_ s: String) -> String {
+        replace(camelBreakRE, in: s, with: "$1 $2")
+    }
+
+    private static func words(_ s: String) -> String {
+        let folded = replace(combiningMarksRE, in: s.decomposedStringWithCompatibilityMapping, with: "").lowercased()
+        return replace(nonWordRE, in: folded, with: " ").trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func wordsOf(_ s: String) -> [String] {
+        words(s).split(separator: " ").map(String.init)
+    }
+
+    private static func ownNameWording(_ w: String) -> Bool {
+        let ps = wordsOf(w)
+        if ps.contains(where: { otherParty.contains($0) }) { return false }
+        if ps.count == 1 && ps[0] == "name" { return true }
+        if ps.contains(where: { ownNameWords.contains($0) }) { return true }
+        return ps.contains(where: { $0 == "name" || $0 == "names" }) && ps.contains(where: { ownNameQualifiers.contains($0) })
+    }
+
+    private static func identifyingWording(_ w: String) -> Bool {
+        let ps = wordsOf(w)
+        if ps.contains(where: { nameWords.contains($0) || ownNameWords.contains($0) }) {
+            return ownNameWording(w)
+        }
+        return fits(contactDetailRE, words(replace(asidesRE, in: w, with: " ")))
+    }
+
+    private static func contactShaped(_ s: String) -> Bool {
+        if fits(email, s) || fits(urlShapeRE, s) { return true }
+        let ns = s as NSString
+        for m in numberish.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+            let hit = ns.substring(with: m.range)
+            if hit.unicodeScalars.filter({ $0.value >= 0x30 && $0.value <= 0x39 }).count >= 7 { return true }
+        }
+        return false
+    }
+
+    private static func identifyingAnswer(_ a: Answer) -> Bool {
+        if contactKinds.contains(a.kind) || a.value.contains(where: contactShaped) { return true }
+        return ([a.key] + a.labels).contains(where: identifyingWording)
+    }
+
+    /// Identifying words extracted from the saved answer bank and the full Jarvis contact catalog
+    /// (including `city` and `country`), longest first. Returns `[identOverflow]` on bound overflow
+    /// so scrubbing fails closed.
+    public static func identifyingWords(bank: Bank?, jarvisContacts: [String: String]) -> [String] {
+        var out = Set<String>()
+        var overflow = false
+
+        func add(_ s: String) {
+            var w = words(s)
+            if w.count > maxIdentChars {
+                let prefix = String(w.prefix(maxIdentChars))
+                guard let space = prefix.lastIndex(of: " ") else { overflow = true; return }
+                let clipped = String(prefix[..<space])
+                if clipped.count < minIdentChars { overflow = true; return }
+                w = clipped
+            }
+            if w.count < minIdentChars || out.contains(w) { return }
+            if out.count >= maxIdent { overflow = true; return }
+            out.insert(w)
+        }
+
+        if let bank {
+            for a in bank.answers.values {
+                guard identifyingAnswer(a) else { continue }
+                let named = ([a.key] + a.labels).contains(where: ownNameWording)
+                for v in a.value {
+                    add(v)
+                    if named && v.count <= 60 {
+                        for p in wordsOf(v) where fits(lettersWordRE, p) { add(p) }
+                    }
+                }
+            }
+        }
+
+        for jarvisKey in jarvisContacts.keys.sorted() {
+            guard let raw = jarvisContacts[jarvisKey] else { continue }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            add(trimmed)
+            if jarvisKey == "given_name" || jarvisKey == "family_name" || ownNameWording(jarvisKey) {
+                if trimmed.count <= 60 {
+                    for p in wordsOf(trimmed) where fits(lettersWordRE, p) { add(p) }
+                }
+            }
+            if jarvisKey == "github" || jarvisKey == "linkedin" || jarvisKey == "website" {
+                let stripped = trimmed.split(separator: "?", maxSplits: 1).first.map(String.init) ?? trimmed
+                let noFrag = stripped.split(separator: "#", maxSplits: 1).first.map(String.init) ?? stripped
+                if let last = noFrag.split(separator: "/").last.map(String.init),
+                   last.count >= minIdentChars,
+                   !genericURLSegments.contains(last.lowercased()) {
+                    add(last)
+                }
+            }
+        }
+
+        if overflow { return [identOverflow] }
+        return out.sorted { $0.count == $1.count ? $0 < $1 : $0.count > $1.count }
+    }
+
+    static func holdsIdentifying(_ text: String, idents: [String]) -> Bool {
+        guard !idents.isEmpty else { return false }
+        if idents.count == 1 && idents[0] == identOverflow {
+            return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        let hay = " \(words(text)) "
+        return idents.contains { hay.contains(" \($0) ") }
+    }
+
+    private static func scrubText(_ text: String, idents: [String], max: Int) -> String {
+        guard !text.isEmpty, holdsIdentifying(text, idents: idents) else { return text }
+        if idents.count == 1 && idents[0] == identOverflow { return "" }
+        var out = text
+        for ident in idents {
+            guard holdsIdentifying(out, idents: [ident]) else { continue }
+            let tokens = ident.split(separator: " ").map { NSRegularExpression.escapedPattern(for: String($0)) }
+            guard !tokens.isEmpty else { continue }
+            let expr = "(?<![\\p{L}\\p{N}])" + tokens.joined(separator: "[^\\p{L}\\p{N}]+") + "(?![\\p{L}\\p{N}])"
+            if let re = try? NSRegularExpression(pattern: expr, options: [.caseInsensitive]) {
+                out = replace(re, in: out, with: "[you]")
+            }
+        }
+        // Fail closed if NFKD/accent folding still matches an identifying word after literal replacement.
+        if holdsIdentifying(out, idents: idents) { return "" }
+        return clean(out, max: max)
+    }
+
+    /// Scrubs a validated fill report's row labels, field attributes, and error message against
+    /// `identifyingWords` before persistence to `fill-reports.jsonl`.
+    public static func scrub(_ report: [String: Any], identifyingWords idents: [String]) -> [String: Any] {
+        guard !idents.isEmpty else { return report }
+        var out = report
+        if let rawRows = report["rows"] as? [[String: Any]] {
+            out["rows"] = rawRows.map { row -> [String: Any] in
+                var r = row
+                if let label = row["label"] as? String {
+                    r["label"] = scrubText(label, idents: idents, max: maxLabel)
+                }
+                for attr in ["name", "automationId", "autocomplete"] {
+                    if let val = row[attr] as? String, !val.isEmpty,
+                       holdsIdentifying(val, idents: idents) || holdsIdentifying(camelWords(val), idents: idents) {
+                        r[attr] = ""
+                    }
+                }
+                return r
+            }
+        }
+        if var err = report["error"] as? [String: Any], let message = err["message"] as? String {
+            err["message"] = scrubText(message, idents: idents, max: maxMessage)
+            out["error"] = err
+        }
+        return out
+    }
+}
+
+/// Short-lived in-memory cache of Jarvis contacts for host-side fill-report scrubbing.
+/// Never persists contacts to disk; invalidates on `contacts` `put`/`import`, TTL expiry,
+/// or changes to `jarvis.json`, `contacts-copied`, or `VANI_JARVIS_*`.
+public final class FillReportContactsCache: @unchecked Sendable {
+    public static let shared = FillReportContactsCache()
+    public static let defaultTTL: TimeInterval = 30
+
+    public enum LoadResult: Equatable, Sendable {
+        case absent
+        case loaded([String: String])
+        case failed(String)
+    }
+
+    private struct ConfigSignature: Equatable {
+        let location: JarvisLocation
+        let modTime: TimeInterval?
+        let fileSize: UInt64?
+        let fileInode: UInt64?
+        let markerExists: Bool
+
+        static func current(directory: URL, location: JarvisLocation) -> ConfigSignature {
+            let file = directory.appendingPathComponent(JarvisLocation.fileName)
+            let attrs = try? FileManager.default.attributesOfItem(atPath: file.path)
+            let mod = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970
+            let size = (attrs?[.size] as? NSNumber)?.uint64Value
+            let inode = (attrs?[.systemFileNumber] as? NSNumber)?.uint64Value
+            return ConfigSignature(
+                location: location,
+                modTime: mod,
+                fileSize: size,
+                fileInode: inode,
+                markerExists: ContactsMarker.exists(in: directory)
+            )
+        }
+    }
+
+    private struct Entry {
+        let signature: ConfigSignature
+        let fetchedAt: Date
+        let contacts: [String: String]
+    }
+
+    private let lock = NSLock()
+    private let ttl: TimeInterval
+    private var entries: [String: Entry] = [:]
+    private var generations: [String: UInt64] = [:]
+    private var globalGen: UInt64 = 0
+
+    public init(ttl: TimeInterval = FillReportContactsCache.defaultTTL) {
+        self.ttl = ttl
+    }
+
+    private static func dirKey(_ directory: URL) -> String {
+        directory.standardizedFileURL.path
+    }
+
+    public func invalidate(for storeDirectory: URL) {
+        let key = Self.dirKey(storeDirectory)
+        lock.withLock {
+            generations[key, default: 0] &+= 1
+            entries.removeValue(forKey: key)
+        }
+    }
+
+    public func clear() {
+        lock.withLock {
+            globalGen &+= 1
+            entries.removeAll()
+            generations.removeAll()
+        }
+    }
+
+    public func load(
+        storeDirectory: URL,
+        contacts: ContactsRunning?,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        now: Date = Date()
+    ) -> LoadResult {
+        let key = Self.dirKey(storeDirectory)
+        switch JarvisLocation.load(from: storeDirectory, environment: environment) {
+        case .absent:
+            lock.withLock { entries.removeValue(forKey: key) }
+            return .absent
+        case let .broken(reason):
+            lock.withLock { entries.removeValue(forKey: key) }
+            return .failed(reason)
+        case let .configured(location):
+            let sig = ConfigSignature.current(directory: storeDirectory, location: location)
+            let (cached, dirGen, gGen): ([String: String]?, UInt64, UInt64) = lock.withLock {
+                if let entry = entries[key],
+                   entry.signature == sig,
+                   now.timeIntervalSince(entry.fetchedAt) < ttl {
+                    return (entry.contacts, generations[key, default: 0], globalGen)
+                }
+                return (nil, generations[key, default: 0], globalGen)
+            }
+            if let cached { return .loaded(cached) }
+            guard let contacts else { return .failed("contacts backend is unavailable") }
+            var values: [String: String] = [:]
+            for catalogKey in Bank.jarvisKeyByAnswerKey.values.sorted() {
+                let reply = contacts.run(["op": "get", "key": catalogKey])
+                if let text = reply["text"] as? String,
+                   !text.isEmpty,
+                   reply["error"] == nil,
+                   reply["code"] == nil,
+                   (reply["status"] as? String) != "not_run" {
+                    values[catalogKey] = text
+                    continue
+                }
+                if Bank.contactNeverStored(reply) {
+                    continue
+                }
+                let reason = (reply["error"] as? String)
+                    ?? (reply["note"] as? String)
+                    ?? "jarvis contact lookup failed"
+                return .failed(reason)
+            }
+            lock.withLock {
+                if globalGen == gGen && generations[key, default: 0] == dirGen {
+                    entries[key] = Entry(signature: sig, fetchedAt: now, contacts: values)
+                }
+            }
+            return .loaded(values)
+        }
+    }
 }
