@@ -228,6 +228,9 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 		}
 		return true
 	}
+	canCarryOverFn := func(copyKey, _ posting.Key) bool {
+		return carryOverEligible[copyKey] && !protectedSet[copyKey]
+	}
 	carryOverFn := func(copyKey, survivorKey posting.Key) bool {
 		if !carryOverEligible[copyKey] {
 			return false
@@ -292,16 +295,17 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 
 		// Mirror production cmd/vani/runwire.go: RepairWrongWayFolds followed by
 		// AnnotateNearDuplicates with SkipRepair: true.
-		repairedN, err := RepairWrongWayFolds(ctx, led, day.Now, protectFn, workedOnFn)
+		repairedN, err := RepairWrongWayFolds(ctx, led, day.Now, protectFn, workedOnFn, canCarryOverFn)
 		if err != nil {
 			return nil, fmt.Errorf("dedup replay: day %d repair: %w", day.Day, err)
 		}
 		rep, err := AnnotateNearDuplicates(ctx, led, day.Now, NearDupOptions{
-			Protected:  protectFn,
-			WorkedOn:   workedOnFn,
-			CarryOver:  carryOverFn,
-			SkipRepair: true,
-			Deadline:   deadline,
+			Protected:    protectFn,
+			WorkedOn:     workedOnFn,
+			CanCarryOver: canCarryOverFn,
+			CarryOver:    carryOverFn,
+			SkipRepair:   true,
+			Deadline:     deadline,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("dedup replay: day %d annotate: %w", day.Day, err)
