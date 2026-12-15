@@ -740,12 +740,25 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	normRoleIndex := map[roleKey][]int{}
 	urlIndex := map[string][]int{}
 	reqIndex := map[string][]int{}
+	reqEmpNames := map[string][]string{}
+	reqWide := map[string]bool{}
 	for i, a := range recs {
 		for _, u := range a.urls {
 			urlIndex[u] = append(urlIndex[u], i)
 		}
 		for _, req := range a.reqs {
 			reqIndex[req] = append(reqIndex[req], i)
+			if a.tier == tierEmployer && a.company != "" && !reqWide[req] {
+				names := reqEmpNames[req]
+				if !slices.Contains(names, a.company) {
+					if len(names) >= NearDupRelatedMaxNames {
+						reqWide[req] = true
+						delete(reqEmpNames, req)
+					} else {
+						reqEmpNames[req] = append(names, a.company)
+					}
+				}
+			}
 		}
 		if a.company == "" {
 			continue
@@ -833,7 +846,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// job-board ones (decideOrder). A deadline then costs the oldest postings,
 	// whose pairs have had the most runs to be annotated. The outcomes are the
 	// ones a pass in rank order would reach.
-	d := &nearDup{recs: recs, index: index, roleIndex: roleIndex, normRoleIndex: normRoleIndex, urlIndex: urlIndex, reqIndex: reqIndex, relIndex: relIndex, agencyIndex: agIndex, opt: opt, policy: policy, now: now, sctx: sctx, pctx: ctx, deadlineAt: deadlineAt, rep: &rep,
+	d := &nearDup{recs: recs, index: index, roleIndex: roleIndex, normRoleIndex: normRoleIndex, urlIndex: urlIndex, reqIndex: reqIndex, reqWide: reqWide, relIndex: relIndex, agencyIndex: agIndex, opt: opt, policy: policy, now: now, sctx: sctx, pctx: ctx, deadlineAt: deadlineAt, rep: &rep,
 		out:       make([]*nearDupOutcome, len(recs)),
 		simBudget: time.Duration(float64(deadline) * NearDupSimilarityShare),
 		openPhase: true,
@@ -997,6 +1010,7 @@ type nearDup struct {
 	normRoleIndex map[roleKey][]int
 	urlIndex      map[string][]int
 	reqIndex      map[string][]int
+	reqWide       map[string]bool
 	relIndex      relIndex
 	agencyIndex   *agencyIndex
 	opt           NearDupOptions
@@ -1288,22 +1302,22 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			d.cut = true
 			return false
 		}
-		for _, j := range exactCands {
-			if !d.decide(j, false) {
-				if !newest || d.pctx.Err() != nil || !d.decideLeaf(j) {
+		for _, m := range exactCands {
+			if !d.decide(m.j, false) {
+				if !newest || d.pctx.Err() != nil || !d.decideLeaf(m.j) {
 					d.cut = true
 					return false
 				}
 			}
-			if d.out[j].demoted {
+			if d.out[m.j].demoted {
 				continue
 			}
-			addDup(dupMatch{j: j, score: 1, exact: true})
+			addDup(m)
 		}
 	}
 	var cutPass []dupMatch // pairs that pass by the cut-title rule, judged together below
 	rolePass := false      // a pair onto an employer posting passed with a's own role
-	if !haveDup && a.company != "" && (len(a.title) > 0 || a.role != "") {
+	if (!haveDup || !dup.exact) && a.company != "" && (len(a.title) > 0 || a.role != "") {
 		cands, c, ok := d.candidates(i, stop)
 		if !ok {
 			d.cut = true
@@ -1816,21 +1830,37 @@ func (d *nearDup) decideLeaf(j int) bool {
 
 // exactIdentityCandidates returns higher-ranked open employer survivors matching
 // job-board posting i by normalized identity URL (urlKeys) or cross-ATS
-// requisition ID (requisitionIDs). ok is false when stop() aborted scanning.
-func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]int, bool) {
+// requisition ID (requisitionIDs). Exact-URL, exact-FallbackKey, and exact-
+// company requisition matches return exact: true without reading descriptions.
+// Shared-requisition matches across unequal, non-generic related company names
+// require both descriptions to meet NearDupMinWords and achieve at least
+// NearDupRelatedReqMinOverlap (shingle Jaccard or containment), returning
+// exact: false with widenCompany set so they are audited under
+// DupMethodBoardFit rather than DupMethodExactIdentity. ok is false when stop()
+// aborted scanning or description reading.
+func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]dupMatch, bool) {
 	a := d.recs[i]
 	if a.tier != tierJobBoard {
 		return nil, true
 	}
-	var out []int
+	var exactOut, relOut []dupMatch
 	var seen map[int]bool
-	add := func(j int) {
+	addExact := func(j int) {
 		if seen == nil {
 			seen = map[int]bool{}
 		}
 		if !seen[j] {
 			seen[j] = true
-			out = append(out, j)
+			exactOut = append(exactOut, dupMatch{j: j, score: 1, exact: true})
+		}
+	}
+	addRel := func(m dupMatch) {
+		if seen == nil {
+			seen = map[int]bool{}
+		}
+		if !seen[m.j] {
+			seen[m.j] = true
+			relOut = append(relOut, m)
 		}
 	}
 	// Exact-URL lookup: a link matches only when a single open employer-tier
@@ -1873,7 +1903,7 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]int, bool)
 	if !urlAmbiguous && urlMatch >= 0 {
 		b := d.recs[urlMatch]
 		if !conflictingRequisitions(a.reqs, b.reqs) && !crossCountryConflict(a.place(), b.place()) {
-			add(urlMatch)
+			addExact(urlMatch)
 		}
 	}
 	// Shared-requisition lookup: employer postings sharing at least
@@ -1881,14 +1911,21 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]int, bool)
 	// with non-conflicting directionalPlaceFit (and, when the id is shared only
 	// through links rather than the employer's key, agreeing titles:
 	// sharesKeyRequisition, reqTitleAgrees). A requisition id is issued per
-	// employer, so a company that is only related (relatedCompany, which can be
-	// a shared first word) is not identity: it folds here only when the titles
-	// also agree (reqTitleAgrees). a is a job board and b an employer record,
-	// so the two are never one source; their Key.ATS() can still agree, for a
-	// browser-scraped aggregator copy (pg:*-scrape:*) of an employer careers
-	// page (pg:<site>:*), so it is not compared.
+	// employer, so a company that is only related (a.company != b.company) is
+	// never exact identity: it is rejected when more than NearDupRelatedMaxNames
+	// distinct employer names share the requisition or match a, when the
+	// relation relies only on genericEmployerNames, or when either description
+	// is shorter than NearDupMinWords or fails NearDupRelatedReqMinOverlap
+	// (shingle Jaccard or containment). a is a job board and b an employer
+	// record, so the two are never one source; their Key.ATS() can still agree,
+	// for a browser-scraped aggregator copy (pg:*-scrape:*) of an employer
+	// careers page (pg:<site>:*), so it is not compared.
+	relTooMany := false
 	if len(a.reqs) > 0 {
-		checkReqList := func(list []int) bool {
+		var relNames []string
+		var relChecked map[int]bool
+		checkReqList := func(req string, list []int) bool {
+			wide := d.reqWide[req]
 			for idx, j := range list {
 				if idx&255 == 255 && stop != nil && stop() {
 					return false
@@ -1907,20 +1944,74 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]int, bool)
 					continue
 				}
 				if a.fallback != "" && a.fallback == b.fallback {
-					add(j)
+					addExact(j)
 					continue
 				}
-				if a.company == "" || b.company == "" || directionalPlaceFit(a.place(), b.place(), false) == placeConflict {
+				if a.company == "" || b.company == "" {
+					continue
+				}
+				fit := directionalPlaceFit(a.place(), b.place(), false)
+				if fit == placeConflict {
 					continue
 				}
 				// An id shared only through links can be each source's own
 				// job number (?job_id=12345 on a board and on a careers
 				// site), so the same company needs the titles to agree too;
 				// the requisition the employer's key carries needs no more.
-				if a.company == b.company && (sharesKeyRequisition(a.reqs, b) || reqTitleAgrees(a, b)) ||
-					relatedCompany(a.company, b.company) && reqTitleAgrees(a, b) {
-					add(j)
+				if a.company == b.company {
+					if sharesKeyRequisition(a.reqs, b) || reqTitleAgrees(a, b) {
+						addExact(j)
+					}
+					continue
 				}
+				if wide || relTooMany || relChecked[j] {
+					continue
+				}
+				if !relatedCompanyNotGeneric(a.company, b.company) || !reqTitleAgrees(a, b) {
+					continue
+				}
+				if !slices.Contains(relNames, b.company) {
+					if len(relNames) >= NearDupRelatedMaxNames {
+						relTooMany = true
+						continue
+					}
+					relNames = append(relNames, b.company)
+				}
+				if stop != nil && stop() {
+					return false
+				}
+				if relChecked == nil {
+					relChecked = map[int]bool{}
+				}
+				relChecked[j] = true
+				a.text()
+				if stop != nil && stop() {
+					return false
+				}
+				b.text()
+				if a.shingle == nil || b.shingle == nil {
+					continue
+				}
+				score := textsim.Jaccard(a.shingle, b.shingle)
+				m := dupMatch{j: j, score: score, widen: widenCompany}
+				if a.loc != b.loc {
+					m.widened = true
+					if placeFitWidens(fit) {
+						m.widen |= widenPlace
+					}
+				}
+				if score < NearDupRelatedReqMinOverlap {
+					if stop != nil && stop() {
+						return false
+					}
+					contain := containment(a, b)
+					if contain < NearDupRelatedReqMinOverlap {
+						continue
+					}
+					m.contain = contain
+					m.widen |= widenText
+				}
+				addRel(m)
 			}
 			return true
 		}
@@ -1928,12 +2019,15 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]int, bool)
 			if stop != nil && stop() {
 				return nil, false
 			}
-			if !checkReqList(d.reqIndex[req]) {
+			if !checkReqList(req, d.reqIndex[req]) {
 				return nil, false
 			}
 		}
 	}
-	return out, true
+	if !relTooMany && len(relOut) > 0 {
+		exactOut = append(exactOut, relOut...)
+	}
+	return exactOut, true
 }
 
 // sharesKeyRequisition reports whether reqs holds the requisition id b's key

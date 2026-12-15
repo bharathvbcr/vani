@@ -100,6 +100,46 @@ func relatedCompany(a, b string) bool {
 	return ta[0] == tb[0]
 }
 
+func hasDistinctiveWord(ws []string) bool {
+	for _, w := range ws {
+		if !genericEmployerNames[w] {
+			return true
+		}
+	}
+	return false
+}
+
+// relatedCompanyNotGeneric reports whether relatedCompany(a, b) is true and the
+// relation does not rely solely on words in genericEmployerNames.
+func relatedCompanyNotGeneric(a, b string) bool {
+	if !relatedCompany(a, b) {
+		return false
+	}
+	ta, tb := strings.Fields(a), strings.Fields(b)
+	for _, w := range ta {
+		if !genericEmployerNames[w] && slices.Contains(tb, w) {
+			return true
+		}
+	}
+	// If the match was via wordsWithin, every shared word was generic; do not
+	// let the squashed prefix of those same generic words bypass the filter.
+	if wordsWithin(ta, tb) || wordsWithin(tb, ta) {
+		return false
+	}
+	qa, qb := squash(a), squash(b)
+	if qa == qb {
+		return !genericEmployerNames[qa] && (hasDistinctiveWord(ta) || hasDistinctiveWord(tb))
+	}
+	short, long, shortWords := qa, qb, ta
+	if len(short) > len(long) {
+		short, long, shortWords = qb, qa, tb
+	}
+	if utf8.RuneCountInString(short) >= relatedPrefixRunes && strings.HasPrefix(long, short) {
+		return !genericEmployerNames[short] && hasDistinctiveWord(shortWords)
+	}
+	return false
+}
+
 // relatedPrefixRunes is the shortest name without spaces that relates to a
 // longer one by being its prefix, and the length of the prefix index key.
 const relatedPrefixRunes = 4
@@ -472,6 +512,14 @@ const NearDupContainMinWords = 100
 // accepts normal 100-word prose with modest repetition while rejecting
 // repeated words and short loops.
 const NearDupContainMinShingles = 50
+
+// NearDupRelatedReqMinOverlap is the minimum description overlap (shingle
+// Jaccard or guarded full-text containment) required to corroborate a
+// shared-requisition match between two unequal, related company names. It is
+// lower than NearDupDuplicate because the pair already shares a requisition ID,
+// agreeing titles, compatible locations, and a non-generic related company
+// name, while still rejecting unrelated descriptions and boilerplate stubs.
+const NearDupRelatedReqMinOverlap = NearDupCandidate
 
 // NearDupContainMinRatio is the least share of the employer's whole text, in
 // words, the job board's whole text must have for the board's window to be
