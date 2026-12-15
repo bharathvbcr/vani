@@ -32,6 +32,8 @@ func TestClosedOrDroppedSplitsDuplicatesByMethod(t *testing.T) {
 		{posting.Duplicate, map[string]string{pipeline.AnnDupMethod: pipeline.DupMethodBoardFit, pipeline.AnnDupWidened: "company,text"}, "closed:duplicate:board-fit"},
 		// A staffing-agency fold via the text-first index is its own stratum.
 		{posting.Duplicate, map[string]string{pipeline.AnnDupMethod: pipeline.DupMethodBoardTextFit, pipeline.AnnDupWidened: "agency"}, "closed:duplicate:board-text-fit"},
+		// An exact-identity handoff fold is its own stratum.
+		{posting.Duplicate, map[string]string{pipeline.AnnDupMethod: pipeline.DupMethodExactIdentity}, "closed:duplicate:exact-identity"},
 		{posting.Duplicate, nil, "closed:duplicate:other"},
 		{posting.Duplicate, map[string]string{pipeline.DuplicateOfKey: "gh:y:1"}, "closed:duplicate:other"},
 		{posting.Duplicate, map[string]string{pipeline.AnnDupMethod: ""}, "closed:duplicate:other"},
