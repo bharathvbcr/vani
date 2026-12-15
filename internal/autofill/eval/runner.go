@@ -42,7 +42,7 @@ func EvaluatePortal(
 		Fixture:         payload.Fixture,
 		Host:            payload.Host,
 		Mode:            payload.Mode,
-		SubmitAttempted: payload.Deterministic.SubmitAttempted || payload.Embedding.SubmitAttempted,
+		SubmitAttempted: payload.Deterministic.SubmitAttempted || payload.Embedding.SubmitAttempted || payload.Rework.SubmitAttempted,
 	}
 
 	// Stage 1: Deterministic extension fill.
@@ -55,7 +55,8 @@ func EvaluatePortal(
 	sc.Embedding = embMetrics
 	sc.Diagnostics = append(sc.Diagnostics, embDiags...)
 
-	// Stage 3: Go LLM rework pass via internal/autofill.Run.
+	// Stage 3: Go LLM rework pass via internal/autofill.Run, scored exclusively from
+	// real post-applyProposal DOM read-backs in payload.Rework.Observed.
 	if payload.Embedding.Request == nil {
 		return sc, fmt.Errorf("eval: portal %q has no AutofillRequest (error=%q)", payload.Portal, payload.Embedding.RequestError)
 	}
@@ -83,8 +84,25 @@ func EvaluatePortal(
 		return sc, fmt.Errorf("eval: portal %q autofill.Run: %w", payload.Portal, err)
 	}
 
-	postRework, applied, flagged := ApplyProposals(payload.Embedding.Observed, res, payload.Embedding.LocalBank)
-	rewMetrics, rewDiags := ScoreStage(payload.Portal, StageRework, postRework, truth)
+	reworkByWire := make(map[string]ObservedField, len(payload.Rework.Observed))
+	for _, f := range payload.Rework.Observed {
+		if f.WireID != "" {
+			reworkByWire[f.WireID] = f
+		}
+	}
+	applied, flagged := 0, 0
+	for _, prop := range res.Fields {
+		switch prop.Action {
+		case autofill.ActionFlag:
+			flagged++
+		case autofill.ActionSet:
+			if obs, ok := reworkByWire[prop.ID]; ok && len(nonEmptyValues(obs.Value)) > 0 {
+				applied++
+			}
+		}
+	}
+
+	rewMetrics, rewDiags := ScoreStage(payload.Portal, StageRework, payload.Rework.Observed, truth)
 	rewMetrics.ProposalApplied = applied
 	rewMetrics.ProposalKept = res.Kept
 	rewMetrics.ProposalFlagged = flagged
