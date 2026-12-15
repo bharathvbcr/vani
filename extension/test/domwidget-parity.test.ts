@@ -110,6 +110,15 @@ describe("domwidget composed-tree helpers", () => {
     doc.body.append(form);
     expect(sharedContainer(deepA as unknown as Element, deepB as unknown as Element)).toBeNull();
   });
+
+  test("sharedContainer bounds only a's side: a part nested deep inside a's nearby row still pairs", () => {
+    const doc = new FDocument();
+    const near = doc.el("input", { type: "text" });
+    const deep = doc.el("input", { type: "text" });
+    const row = doc.el("div", { class: "date-row" }, near, doc.el("div", {}, doc.el("div", {}, doc.el("div", {}, doc.el("div", {}, deep)))));
+    doc.body.append(row);
+    expect(sharedContainer(near as unknown as Element, deep as unknown as Element)).toBe(row as unknown as HTMLElement);
+  });
 });
 
 describe("custom ARIA listbox button trigger descriptor", () => {

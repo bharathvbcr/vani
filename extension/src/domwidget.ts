@@ -23,18 +23,15 @@ export function composedContains(ancestor: Element, descendant: Element): boolea
 }
 
 /**
- * Nearest shared container of `a` and `b` in the composed tree, bounded to `maxDepth` nodes
- * (including self) from each side so distant controls never merge into false split fields.
+ * Nearest container of `a`, at most `maxDepth` nodes up from it (self included), that holds `b` in the
+ * composed tree. Only `a`'s side is bounded, as extract.ts's split-field pairing always was: a part nested
+ * deep inside the shared row still pairs, while controls whose nearest common container is far from `a`
+ * never merge into a false split field.
  */
 export function sharedContainer(a: Element, b: Element, maxDepth = 4): HTMLElement | null {
-  if (maxDepth <= 0) return null;
-  if (a === b) return a as HTMLElement;
-  const seen = new Set<Element>();
   let cur: Element | null = a;
-  for (let d = 0; cur && d < maxDepth; d++, cur = parentOf(cur)) seen.add(cur);
-  cur = b;
   for (let d = 0; cur && d < maxDepth; d++, cur = parentOf(cur)) {
-    if (seen.has(cur)) return cur as HTMLElement;
+    if (composedContains(cur, b)) return cur as HTMLElement;
   }
   return null;
 }
