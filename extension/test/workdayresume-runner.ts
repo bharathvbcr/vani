@@ -4,6 +4,7 @@
 import { readRefValue, scanForm, type FieldRef } from "../src/extract";
 import { ENTRY_LIMITS, type EntryOps, runEntries, sweepEmptyEntries, undoEntries } from "../src/entries";
 import { PAGE_REFUSED_COVER, PAGE_REFUSED_FILE, beginFill, fillAll, filledElements, newPromptBudget, realClick, undoFill, type FillOutcome } from "../src/fill";
+import { auditForm, hasValue, resetUploadedFields } from "../src/formaudit";
 import { rowsFromFill } from "../src/fillreport";
 import type { CoverFetch } from "../src/cover";
 import { isResumeField, type ResumeFetch } from "../src/resume";
@@ -19,7 +20,7 @@ function check(name: string, ok: boolean, detail = ""): void {
 const J = (v: unknown): string => JSON.stringify(v);
 const page = window as unknown as { __log: string[]; __mount(mode: string): void };
 // Mounting a section is a new page for the sent-file record (a fixture stands in for a navigation).
-const w = { get __log(): string[] { return page.__log; }, __mount: (mode: string): void => { resetUploadsSent(); page.__mount(mode); } };
+const w = { get __log(): string[] { return page.__log; }, __mount: (mode: string): void => { resetUploadedFields(); resetUploadsSent(); page.__mount(mode); } };
 const sleep = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms));
 
 const PDF = new TextEncoder().encode("%PDF-1.4\n%neutral test file\n%%EOF\n");
@@ -128,12 +129,28 @@ async function main(): Promise<void> {
   const took = Date.now() - t0;
   check("deadline: an attach started near the deadline stops waiting by it (not the 5 s bound), still for review, and the wait is off the rounds' clock", took < 1500 && dl?.check === true && excluded === 1, "took=" + took + " excluded=" + excluded + J(dl));
 
-  // --- the cover letter is confirmed the same way ---
+  // --- the cover letter is confirmed the same way, and sharing file-upload-input-ref never collides with Resume/CV ---
   w.__mount("clean");
+  const bothResume = await one(resumeRefs(), { resume: source(good) });
+  const coverRefBefore = refOf("cover")[0]!;
+  coverRefBefore.info.required = true;
+  const auditMid = auditForm([resumeRefs()[0]!, coverRefBefore]);
+  check("multi-file Workday: attaching Resume/CV leaves empty Cover Letter unattached in hasValue and auditForm",
+    bothResume?.filled === true && !hasValue(coverRefBefore) && auditMid.fileMissing === true && auditMid.missed.length === 1 && auditMid.missed[0]!.label === "Cover Letter",
+    J({ bothResume, auditMid }));
   const cv = await one(refOf("cover"), { cover: cover() });
-  check("cover letter: filled only after the widget shows the file item", cv?.filled === true && cv.check !== true && items("cover") === 1 && items("resume") === 0, J(cv));
+  check("cover letter: filled only after the widget shows the file item (on same page after resume)", cv?.filled === true && cv.check !== true && items("cover") === 1 && items("resume") === 1, J(cv));
   const cv2 = await one(refOf("cover"), { cover: cover(), overwrite: true });
   check("cover letter: shown, so a second Fill and overwrite leave it", cv2?.reason === "has_value" && changes("cover") === 1, J(cv2));
+
+  // --- error: spinner then error banner is refused, and removing the banner allows immediate retry ---
+  w.__mount("error");
+  const er1 = await one(resumeRefs(), { resume: source(good), uploadMs: 1200 });
+  check("error banner: spinner is ignored and error banner is refused (never confirmed)", er1?.filled === false && er1.reason === "refused" && er1.detail === PAGE_REFUSED_FILE && items() === 0, J(er1));
+  section().querySelector("[data-automation-id='errorBanner']")?.remove();
+  const er2 = await one(resumeRefs(), { resume: source(good), uploadMs: 1200 });
+  check("error banner: after banner disappears, retry attaches the file", er2?.filled === true && er2.check !== true && items() === 1 && changes() === 2, J(er2) + J(w.__log));
+
   w.__mount("ignore");
   const cu = await one(refOf("cover"), { cover: cover() });
   check("cover letter: unconfirmed is for review (check), not read back from the input as filled or refused", cu?.filled === true && cu.check === true, J(cu));

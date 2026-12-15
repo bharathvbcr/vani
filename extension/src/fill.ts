@@ -18,7 +18,7 @@ import { codeDigits, monthIndex, parseDate, parsePhone, pickPhoneCode } from "./
 import { type ResumeFetch, isResumeField } from "./resume";
 import type { Detail } from "./fillreportwire";
 import { hasNewUploadedPreview, hasUploadedPreview, noteVaniAttach, snapshotUploadPreviews } from "./formaudit";
-import { UPLOAD_CONFIRM_MS, getUploadState, noteUploadPending, setUploadState, uploadChanged, uploadItems, uploadRoot, uploadSnapshot, uploadWaitMs, uploadWasSent, uploadWidget } from "./wdupload";
+import { UPLOAD_CONFIRM_MS, getUploadState, hasWorkdayUploadMarker, noteUploadPending, setUploadState, uploadChanged, uploadFailed, uploadRoot, uploadSnapshot, uploadWaitMs, uploadWasSent, uploadWidget } from "./wdupload";
 import { type CoverFetch, isCoverField, isCoverText } from "./cover";
 import { observeRoots } from "./rounds";
 import { overLimit } from "./guards";
@@ -1910,7 +1910,7 @@ function hasValue(ref: FieldRef): boolean {
   if (k === "radio" || (k === "checkbox" && ref.els.length > 1)) return ref.els.some(e => (e as HTMLInputElement).checked);
   if (k === "checkbox") return (first as HTMLInputElement).checked;
   // A Workday widget shows its file as an item, and may have emptied the input once it had it.
-  if (k === "file") return ((first as HTMLInputElement).files?.length ?? 0) > 0 || uploadItems(first) > 0;
+  if (k === "file") return ((first as HTMLInputElement).files?.length ?? 0) > 0 || hasWorkdayUploadMarker(first);
   return ((first as HTMLInputElement).value ?? "") !== "";
 }
 
@@ -2723,8 +2723,23 @@ async function putFile(el: HTMLInputElement, name: string, bytes: Uint8Array, op
     setUploadState(el, "unconfirmed");
     return "unconfirmed";
   }
-  const wait = waitFor(() => { const root = widget.isConnected ? widget : uploadRoot(el); return root !== null && uploadChanged(root, before, el); }, waitMs, el.ownerDocument);
-  if (await (opts.excluding ? opts.excluding(wait) : wait)) {
+  let wdFailed = false;
+  const wait = waitFor(() => {
+    const root = widget.isConnected ? widget : uploadRoot(el);
+    if (!root) return false;
+    if (uploadChanged(root, before, el)) return true;
+    if (uploadFailed(root, before, el)) {
+      wdFailed = true;
+      return true;
+    }
+    return false;
+  }, waitMs, el.ownerDocument);
+  const confirmed = await (opts.excluding ? opts.excluding(wait) : wait);
+  if (wdFailed) {
+    setUploadState(el, "refused");
+    return "refused";
+  }
+  if (confirmed) {
     setUploadState(el, "confirmed");
     return "taken";
   }
@@ -2744,12 +2759,13 @@ const fileStillShown = (el: HTMLInputElement): (() => boolean) => () => (el.file
  * replaced when overwrite is explicitly requested.
  */
 const holdsFile = (ref: FieldRef, el: HTMLInputElement, opts: FillOptions): boolean => {
-  if (uploadItems(el) > 0) return true;
+  if (hasWorkdayUploadMarker(el)) return true;
   if (uploadWasSent(el, fileStillShown(el))) {
     if (!opts.overwrite || uploadRoot(el) !== null || getUploadState(el) === "pending" || (el.files?.length ?? 0) === 0) {
       return true;
     }
   }
+  if (getUploadState(el) === "refused" && uploadRoot(el) !== null) return false;
   return !opts.overwrite && hasValue(ref);
 };
 

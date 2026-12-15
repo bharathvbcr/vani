@@ -603,6 +603,32 @@ describe("an upload the page took and then cleared", () => {
     expect(hasValue(required(hiddenCase))).toBe(false);
     expect(auditForm([required(hiddenCase)]).missed.map(m => m.reason)).toEqual(["unattached_file"]);
   });
+
+  test("shared data-testid file inputs are tracked independently across hasValue and auditForm", () => {
+    resetUploadedFields();
+    const docInputs: any[] = [];
+    const ownerDoc: any = {
+      location: { origin: "https://jobs.example", pathname: "/apply/multi" },
+      querySelectorAll: (sel: string) => (sel === "input[type='file']" ? docInputs : []),
+    };
+    const makeShared = (label: string) => {
+      const el = emptied("");
+      el.setAttribute("data-testid", "file-input");
+      (el as any).ownerDocument = ownerDoc;
+      (el as any).getRootNode = () => ownerDoc;
+      docInputs.push(el);
+      return { el, ref: mockRef({ kind: "file", label, name: "", automationId: "file-input", required: true }, el) };
+    };
+    const resume = makeShared("Resume");
+    const cover = makeShared("Cover Letter");
+
+    noteVaniAttach(resume.el);
+    expect(hasValue(resume.ref)).toBe(true);
+    expect(hasValue(cover.ref)).toBe(false);
+    const report = auditForm([resume.ref, cover.ref]);
+    expect(report.fileMissing).toBe(true);
+    expect(report.missed.map(m => [m.label, m.reason])).toEqual([["Cover Letter", "unattached_file"]]);
+  });
 });
 
 describe("form audit: aria-pressed toggle buttons", () => {

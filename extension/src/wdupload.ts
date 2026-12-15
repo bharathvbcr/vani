@@ -43,24 +43,92 @@ export function uploadWaitMs(bound: number, until: number | undefined, now: numb
 }
 
 const DELETE_WORDS = /\b(delete|remove)\b/i;
+const ERROR_NODE_RE = /(?:error|alert|invalid|fail(?:ed|ure)?|validation)/i;
+const LOADING_NODE_RE = /(?:loading|spinner|progress|uploading|busy|skeleton)/i;
+const MAX_SCAN_NODES = 128;
+const MAX_FILE_INPUT_SCAN = 64;
+const MAX_LABEL_LEN = 80;
 
-/** Every element of the widget that could later show a file, as it is before a file is sent. */
+function isErrorElement(el: Element): boolean {
+  if (typeof el.getAttribute !== "function") return false;
+  const role = (el.getAttribute("role") ?? "").trim().toLowerCase();
+  if (role === "alert") return true;
+  if (el.getAttribute("aria-invalid") === "true") return true;
+  const bag = `${el.getAttribute("data-automation-id") ?? ""} ${el.getAttribute("class") ?? ""} ${el.id ?? ""} ${el.getAttribute("data-testid") ?? ""}`;
+  return ERROR_NODE_RE.test(bag);
+}
+
+function isLoadingElement(el: Element): boolean {
+  if (typeof el.getAttribute !== "function") return false;
+  const role = (el.getAttribute("role") ?? "").trim().toLowerCase();
+  if (role === "progressbar" || el.getAttribute("aria-busy") === "true") return true;
+  const bag = `${el.getAttribute("data-automation-id") ?? ""} ${el.getAttribute("class") ?? ""} ${el.id ?? ""} ${el.getAttribute("data-testid") ?? ""}`;
+  return LOADING_NODE_RE.test(bag);
+}
+
+function hasMatchingAncestor(n: Element, root: Element, pred: (el: Element) => boolean): boolean {
+  let cur: Element | null = n;
+  for (let depth = 0; cur && depth < 12; depth++) {
+    if (pred(cur)) return true;
+    if (cur === root) break;
+    cur = parentOf(cur);
+  }
+  return false;
+}
+
+function isDeleteControl(el: Element): boolean {
+  if (typeof el.getAttribute !== "function") return false;
+  const tag = (el.localName || el.tagName?.toLowerCase() || "");
+  if (tag !== "button" && el.getAttribute("role") !== "button") return false;
+  const bag = `${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("data-automation-id") ?? ""} ${el.getAttribute("title") ?? ""} ${(el.textContent ?? "").slice(0, 60)}`;
+  return DELETE_WORDS.test(bag);
+}
+
+/** Every element of the widget that could later show a file or error, as it is before a file is sent. */
 export function uploadSnapshot(root: Element): Set<Element> {
-  return new Set(Array.from(root.querySelectorAll("[data-automation-id], button")));
+  return new Set(Array.from(root.querySelectorAll("[data-automation-id], button, [role='button'], [role='alert'], [aria-invalid='true']")));
 }
 
 /**
- * Whether the widget now shows the file it was sent: the exact item, or a looser structural sign (an element with an automation id,
- * or a button that reads as delete or remove, that was not there before). The file's name is never looked for.
+ * Whether the widget now shows positive evidence of an uploaded file: the exact `file-upload-item`,
+ * or a new non-error, non-loading row/control with a delete or remove button. Spinners, progress
+ * indicators, alerts, and validation error banners are ignored. The file's name is never looked for.
  */
 export function uploadChanged(root: Element, before: ReadonlySet<Element>, input: Element): boolean {
   if (root.querySelector(UPLOAD_ITEM)) return true;
-  for (const n of Array.from(root.querySelectorAll("[data-automation-id], button"))) {
-    if (before.has(n) || n === input || n.contains(input)) continue;
-    if (n.hasAttribute("data-automation-id")) return true;
-    if (n.localName === "button" && DELETE_WORDS.test(`${n.getAttribute("aria-label") ?? ""} ${n.getAttribute("data-automation-id") ?? ""}`)) return true;
+  const nodes = Array.from(root.querySelectorAll("[data-automation-id], button, [role='button']")).slice(0, MAX_SCAN_NODES);
+  for (const n of nodes) {
+    if (before.has(n) || n === input || (typeof n.contains === "function" && n.contains(input))) continue;
+    if (isHiddenNode(n) || hasMatchingAncestor(n, root, isErrorElement) || hasMatchingAncestor(n, root, isLoadingElement)) continue;
+    if (isDeleteControl(n)) return true;
+    if (typeof n.querySelectorAll === "function") {
+      const btns = Array.from(n.querySelectorAll("button, [role='button']")).slice(0, 16);
+      if (btns.some(b => !isHiddenNode(b) && !hasMatchingAncestor(b, root, isErrorElement) && !hasMatchingAncestor(b, root, isLoadingElement) && isDeleteControl(b))) {
+        return true;
+      }
+    }
   }
   return false;
+}
+
+/** Whether the Workday upload widget rendered a new visible error banner or validation alert after a file was sent. */
+export function uploadFailed(root: Element, before: ReadonlySet<Element>, input: Element): boolean {
+  const nodes = Array.from(root.querySelectorAll("[data-automation-id], [role='alert'], [aria-invalid='true'], [class*='error'], [class*='alert']")).slice(0, MAX_SCAN_NODES);
+  for (const n of nodes) {
+    if (before.has(n) || n === input || (typeof n.contains === "function" && n.contains(input))) continue;
+    if (isHiddenNode(n)) continue;
+    if (isErrorElement(n)) return true;
+  }
+  return false;
+}
+
+/** Whether a Workday widget currently shows a positive uploaded-file marker (item or non-error delete/remove control). */
+export function hasWorkdayUploadMarker(el: Element): boolean {
+  const root = uploadRoot(el);
+  if (!root) return false;
+  if (root.querySelector(UPLOAD_ITEM)) return true;
+  const btns = Array.from(root.querySelectorAll("button, [role='button']")).slice(0, 64);
+  return btns.some(b => !isHiddenNode(b) && !hasMatchingAncestor(b, root, isErrorElement) && !hasMatchingAncestor(b, root, isLoadingElement) && isDeleteControl(b));
 }
 
 export type UploadState = "pending" | "confirmed" | "unconfirmed" | "refused";
@@ -69,48 +137,133 @@ interface UploadRecord {
   page: string;
   state: UploadState;
   saw: boolean;
+  tracked: boolean;
   el: Element;
 }
 
 // Unified upload lifecycle tracker for both Workday widgets and non-Workday file inputs.
-// Keyed by origin + pathname plus widget or input identity (matching formaudit.ts), with a
-// WeakMap fallback for anonymous inputs that lack name/id/automation attributes.
+// Single source of truth for fill.ts (holdsFile / uploadWasSent) and formaudit.ts (isTrackedUpload / hasValue).
+// Keyed by origin + pathname, widget/section label identity, input attributes, and deterministic DOM ordinal,
+// with a WeakMap fallback for anonymous inputs that lack widget and input attributes.
 const MAX_UPLOAD_RECORDS = 128;
 const uploads = new Map<string, UploadRecord>();
 let anonUploads = new WeakMap<Element, UploadRecord>();
 
+function normalizeSlotToken(raw: string | null | undefined): string {
+  return (raw ?? "").slice(0, MAX_LABEL_LEN).replace(/\s+/g, " ").trim().toLowerCase();
+}
+
 function uploadPage(el: Element): string {
-  const loc = el.ownerDocument?.location;
+  const loc = el.ownerDocument?.location ?? (typeof location !== "undefined" ? location : undefined);
   return `${loc?.origin ?? ""}${loc?.pathname ?? ""}`;
 }
 
 function uploadInputId(el: Element): string | null {
   const name = (el as HTMLInputElement).name || el.id || "";
-  const auto = el.getAttribute("data-automation-id") ?? el.getAttribute("data-qa") ?? el.getAttribute("data-testid") ?? "";
+  const auto = typeof el.getAttribute === "function"
+    ? (el.getAttribute("data-automation-id") ?? el.getAttribute("data-qa") ?? el.getAttribute("data-testid") ?? "")
+    : "";
   return name || auto ? `${name}\t${auto}` : null;
 }
 
-function uploadEntryKey(el: Element): { page: string; key: string | null } {
-  const page = uploadPage(el);
-  const root = uploadRoot(el);
-  if (root) {
-    const id = root.getAttribute("aria-labelledby") ?? root.getAttribute("data-automation-id") ?? "";
-    return { page, key: `${page}|wd|${id}` };
+function firstHeadingOrLabelText(container: Element): string {
+  if (typeof container.querySelector !== "function") return "";
+  const heading = container.querySelector("h1, h2, h3, h4, h5, h6, legend, label");
+  return normalizeSlotToken(heading?.textContent);
+}
+
+function sectionIdentity(el: Element, root: Element | null): string {
+  if (root && typeof root.getAttribute === "function") {
+    const labelledBy = normalizeSlotToken(root.getAttribute("aria-labelledby"));
+    if (labelledBy) return labelledBy;
+    const ariaLabel = normalizeSlotToken(root.getAttribute("aria-label"));
+    if (ariaLabel) return ariaLabel;
+    const heading = firstHeadingOrLabelText(root);
+    if (heading) return heading;
+    return normalizeSlotToken(root.getAttribute("data-automation-id"));
   }
-  const id = uploadInputId(el);
-  return { page, key: id !== null ? `${page}|in|${id}` : null };
+  if (typeof el.getAttribute === "function") {
+    const labelledBy = normalizeSlotToken(el.getAttribute("aria-labelledby"));
+    if (labelledBy) return labelledBy;
+    const ariaLabel = normalizeSlotToken(el.getAttribute("aria-label"));
+    if (ariaLabel) return ariaLabel;
+  }
+  const wrappingLabel = typeof el.closest === "function" ? el.closest("label") : null;
+  if (wrappingLabel) {
+    const txt = normalizeSlotToken(wrappingLabel.textContent);
+    if (txt) return txt;
+  }
+  if (el.id && typeof el.ownerDocument?.querySelector === "function") {
+    try {
+      const esc = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(el.id) : el.id.replace(/["\\]/g, "\\$&");
+      const forLabel = el.ownerDocument.querySelector(`label[for="${esc}"]`);
+      const txt = normalizeSlotToken(forLabel?.textContent);
+      if (txt) return txt;
+    } catch {}
+  }
+  let cur = parentOf(el);
+  for (let depth = 1; cur && depth <= MAX_WIDGET_DEPTH; depth++, cur = parentOf(cur)) {
+    if (STOP_TAGS.has(cur.localName || cur.tagName?.toLowerCase() || "")) break;
+    if (typeof cur.querySelectorAll === "function" && cur.querySelectorAll("input[type='file']").length > 1) break;
+    if (typeof cur.getAttribute === "function") {
+      const labelledBy = normalizeSlotToken(cur.getAttribute("aria-labelledby"));
+      if (labelledBy) return labelledBy;
+      const ariaLabel = normalizeSlotToken(cur.getAttribute("aria-label"));
+      if (ariaLabel) return ariaLabel;
+    }
+    const tag = cur.localName || cur.tagName?.toLowerCase() || "";
+    if (tag === "fieldset" || tag === "section" || (typeof cur.getAttribute === "function" && cur.getAttribute("role") === "group")) {
+      const txt = firstHeadingOrLabelText(cur);
+      if (txt) return txt;
+    }
+  }
+  return "";
+}
+
+function slotBaseKey(el: Element): string | null {
+  const root = uploadRoot(el);
+  const attrs = uploadInputId(el);
+  if (!root && attrs === null) return null;
+  const kind = root ? "wd" : "in";
+  const section = sectionIdentity(el, root);
+  return `${kind}|${section}|${attrs ?? ""}`;
+}
+
+function slotOrdinal(el: Element, base: string): number {
+  const scope = (typeof el.getRootNode === "function" ? el.getRootNode() : null) ?? el.ownerDocument;
+  if (!scope || typeof (scope as Document).querySelectorAll !== "function") return 0;
+  const inputs = Array.from((scope as Document).querySelectorAll("input[type='file']")).slice(0, MAX_FILE_INPUT_SCAN);
+  let ordinal = 0;
+  for (const candidate of inputs) {
+    if (candidate === el) return ordinal;
+    if (slotBaseKey(candidate) === base) ordinal++;
+  }
+  return 0;
+}
+
+/**
+ * Shared upload slot key resolver used by both wdupload.ts and formaudit.ts.
+ * Includes page origin+pathname, widget/section label identity, input attributes, and deterministic DOM ordinal.
+ * Returns `key: null` for anonymous non-Workday inputs so they fall back to element-identity tracking.
+ */
+export function uploadSlotKey(el: Element): { page: string; key: string | null } {
+  const page = uploadPage(el);
+  const base = slotBaseKey(el);
+  if (base === null) return { page, key: null };
+  const ordinal = slotOrdinal(el, base);
+  return { page, key: `${page}|${base}|#${ordinal}` };
 }
 
 function readUploadRecord(el: Element): { key: string | null; rec: UploadRecord } | null {
-  const { page, key } = uploadEntryKey(el);
+  const { page, key } = uploadSlotKey(el);
   const rec = key !== null ? uploads.get(key) : anonUploads.get(el);
   if (!rec || rec.page !== page) return null;
   return { key, rec };
 }
 
-function writeUploadRecord(el: Element, state: UploadState, saw: boolean): void {
-  const { page, key } = uploadEntryKey(el);
-  const rec: UploadRecord = { page, state, saw, el };
+function writeUploadRecord(el: Element, state: UploadState, saw: boolean, tracked: boolean): void {
+  const { page, key } = uploadSlotKey(el);
+  const rec: UploadRecord = { page, state, saw, tracked, el };
   if (key !== null) {
     for (const [k, v] of uploads) if (v.page !== page) uploads.delete(k);
     uploads.delete(key);
@@ -122,16 +275,51 @@ function writeUploadRecord(el: Element, state: UploadState, saw: boolean): void 
 }
 
 export function noteUploadPending(el: Element): void {
-  writeUploadRecord(el, "pending", false);
+  writeUploadRecord(el, "pending", false, false);
 }
 
 export function setUploadState(el: Element, state: UploadState): void {
   const existing = readUploadRecord(el);
   const isWd = uploadRoot(el) !== null;
+  if (isWd && state === "confirmed") {
+    if (!hasWorkdayUploadMarker(el)) {
+      clearUploadState(el);
+      return;
+    }
+    writeUploadRecord(el, "confirmed", true, existing?.rec.tracked ?? false);
+    return;
+  }
   const saw = state === "confirmed"
-    ? (isWd ? uploadItems(el) > 0 : true)
+    ? true
     : state === "refused" ? false : (existing?.rec.saw ?? false);
-  writeUploadRecord(el, state, saw);
+  const tracked = state === "refused" ? false : (existing?.rec.tracked ?? false);
+  writeUploadRecord(el, state, saw, tracked);
+}
+
+/** Record that a file was attached to this slot (either by Vani or by a trusted user change). */
+export function noteTrackedUpload(el: Element): void {
+  const existing = readUploadRecord(el);
+  if (existing && existing.rec.state !== "refused") {
+    existing.rec.tracked = true;
+    existing.rec.el = el;
+    return;
+  }
+  const isWd = uploadRoot(el) !== null;
+  if (isWd) {
+    const hasMarker = hasWorkdayUploadMarker(el);
+    writeUploadRecord(el, hasMarker ? "confirmed" : "unconfirmed", hasMarker, true);
+    return;
+  }
+  writeUploadRecord(el, "confirmed", false, true);
+}
+
+/** Whether this slot has an active tracked upload that has not been refused, cleared, or reset. */
+export function hasTrackedUpload(el: Element): boolean {
+  const found = readUploadRecord(el);
+  if (!found) return false;
+  const { rec } = found;
+  if (rec.state === "refused") return false;
+  return rec.tracked;
 }
 
 export function getUploadState(el: Element): UploadState | null {
@@ -139,7 +327,7 @@ export function getUploadState(el: Element): UploadState | null {
 }
 
 export function clearUploadState(el: Element): void {
-  const { key } = uploadEntryKey(el);
+  const { key } = uploadSlotKey(el);
   if (key !== null) uploads.delete(key);
   anonUploads.delete(el);
 }
@@ -175,8 +363,8 @@ export function uploadWasSent(el: Element, stillShown?: () => boolean): boolean 
   if (rec.state === "refused") return false;
   if (rec.state === "pending") return true;
   if (uploadRoot(el) !== null) {
-    if (uploadItems(el) > 0) { rec.saw = true; rec.state = "confirmed"; return true; }
-    if (rec.saw) {
+    if (hasWorkdayUploadMarker(el)) { rec.saw = true; rec.state = "confirmed"; return true; }
+    if (rec.saw || rec.state === "confirmed") {
       if (key !== null) uploads.delete(key);
       else anonUploads.delete(el);
       return false;

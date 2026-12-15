@@ -51,8 +51,12 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // +1,265 B, the frame-focus fix +26 B), dist-chrome and dist-safari identical: content.js 451,290 B (440.7 KB), popup.js 185,092 B (180.8 KB),
   // background.js 172,199 B (168.2 KB), crawler.js 160,890 B (157.1 KB), total of the four 969,471 B (946.7 KB). Only
   // the total was over (by 767 B), so only it moved.
+  // Measured after unified upload slot registry, Workday positive confirmation/error banner detection, and
+  // cross-frame failure forwarding (content.js +4,436 B, background.js +157 B), dist-chrome and dist-safari identical:
+  // content.js 455,726 B (445.0 KB), popup.js 185,092 B (180.8 KB), background.js 172,356 B (168.3 KB),
+  // crawler.js 160,890 B (157.1 KB), total of the four 974,064 B (951.2 KB). Only content.js was over, so only it moved.
   // Each ceiling is the measurement plus ~8 KB, rounded up to a whole KB; the total is the measured total plus ~10 KB.
-  "content.js": 441 * KB,
+  "content.js": 454 * KB,
   "popup.js": 188 * KB,
   "background.js": 177 * KB,
   "crawler.js": 165 * KB,

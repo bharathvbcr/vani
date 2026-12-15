@@ -61,6 +61,7 @@ window.__mount = (mode) => {
       items.append(row);
     };
     if (mode === "existing" && s.dom === "resume") addItem("Earlier_Resume.pdf");
+    let errorAttempts = 0;
     input.addEventListener("change", () => {
       const n = input.files ? input.files.length : 0;
       window.__log.push("change:" + s.dom + ":" + n);
@@ -70,6 +71,27 @@ window.__mount = (mode) => {
       else if (mode === "late") setTimeout(() => addItem(name), 1200);          // the input keeps the file
       else if (mode === "altmarker") setTimeout(() => { addRow(name); input.value = ""; }, 150);
       else if (mode === "reject") input.value = "";                              // emptied, nothing shown
+      else if (mode === "error") {
+        errorAttempts++;
+        if (errorAttempts === 1) {
+          const spinner = document.createElement("div");
+          spinner.setAttribute("data-automation-id", "loading-spinner");
+          spinner.setAttribute("role", "progressbar");
+          spinner.textContent = "Uploading...";
+          items.append(spinner);
+          setTimeout(() => {
+            spinner.remove();
+            const banner = document.createElement("div");
+            banner.setAttribute("data-automation-id", "errorBanner");
+            banner.setAttribute("role", "alert");
+            banner.textContent = "Upload failed";
+            items.append(banner);
+          }, 80);
+        } else {
+          items.innerHTML = "";
+          setTimeout(() => { addItem(name); input.value = ""; }, 100);
+        }
+      }
       // ignore: nothing happens
     });
     app.append(t.content);

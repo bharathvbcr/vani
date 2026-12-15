@@ -1,8 +1,8 @@
 // Unit tests for non-Workday post-dispatch upload settle checks in fill.ts (putFile / attachResume / attachCover).
 import { describe, expect, test } from "bun:test";
 import { PAGE_REFUSED_COVER, PAGE_REFUSED_FILE, fillAll } from "../src/fill";
-import { isTrackedUpload, resetUploadedFields } from "../src/formaudit";
-import { getUploadState } from "../src/wdupload";
+import { auditForm, hasValue, isTrackedUpload, resetUploadedFields } from "../src/formaudit";
+import { getUploadState, uploadWasSent } from "../src/wdupload";
 import type { FieldRef } from "../src/extract";
 import type { ResumeFetch } from "../src/resume";
 import type { CoverFetch } from "../src/cover";
@@ -370,5 +370,279 @@ describe("putFile non-Workday post-dispatch settle check", () => {
     const [afterClear] = await fillAll([ref], emptyBank(), "boards.greenhouse.io", { resume: resumeOk, overwrite: true, uploadMs: 200 });
     expect(afterClear?.filled).toBe(true);
     expect(changes).toBe(2);
+  });
+
+  test("shared data-testid multi-file form attaches resume then cover letter independently and audits empty cover letter as missing", async () => {
+    resetUploadedFields();
+    const docInputs: any[] = [];
+    const view: any = {
+      DataTransfer: FakeDataTransfer,
+      File: FakeFile,
+      Event: FakeEvent,
+      InputEvent: FakeEvent,
+      requestAnimationFrame: (cb: () => void) => setTimeout(cb, 5),
+      getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+    };
+    const doc: any = {
+      defaultView: view,
+      hidden: false,
+      location: { origin: "https://jobs.lever.co", pathname: "/acme/apply" },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      querySelectorAll: (sel: string) => (sel === "input[type='file']" ? docInputs : []),
+    };
+
+    const makeSharedField = (label: string) => {
+      const attrs: Record<string, string> = { "data-testid": "file-input" };
+      const previews: any[] = [];
+      const container: any = {
+        nodeType: 1,
+        localName: "section",
+        isConnected: true,
+        ownerDocument: doc,
+        parentElement: null,
+        style: {},
+        getAttribute: () => null,
+        hasAttribute: () => false,
+        setAttribute: () => {},
+        querySelector: (sel: string) => {
+          if (sel.includes("label")) return { textContent: label };
+          if (sel.includes(".file-name")) return previews[0] ?? null;
+          return null;
+        },
+        querySelectorAll: (sel: string) => {
+          if (sel === "input[type='file']") return [el];
+          if (sel.includes(".file-name")) return previews.slice();
+          return [];
+        },
+        getClientRects: () => [{}],
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 30 }),
+      };
+      const el: any = {
+        nodeType: 1,
+        tagName: "INPUT",
+        localName: "input",
+        type: "file",
+        name: "",
+        id: "",
+        isConnected: true,
+        ownerDocument: doc,
+        parentElement: container,
+        files: [] as FakeFile[],
+        style: {},
+        getAttribute: (k: string) => attrs[k] ?? null,
+        setAttribute: (k: string, v: string) => { attrs[k] = v; },
+        hasAttribute: (k: string) => k in attrs,
+        removeAttribute: (k: string) => { delete attrs[k]; },
+        closest: (sel: string) => (sel.includes("fieldset") || sel.includes(".file-upload") ? container : null),
+        matches: () => false,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: (ev: { type: string }) => {
+          if (ev.type === "change") {
+            const fname = el.files?.[0]?.name ?? "Upload.pdf";
+            el.files = [];
+            previews.length = 0;
+            previews.push(makePreviewNode(doc, container, fname));
+          }
+          return true;
+        },
+        getRootNode: () => doc,
+        getClientRects: () => [{}],
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 30 }),
+      };
+      docInputs.push(el);
+      const ref: FieldRef = {
+        info: {
+          kind: "file",
+          label,
+          name: "",
+          autocomplete: "",
+          automationId: "file-input",
+          options: [],
+          required: true,
+          value: [],
+        },
+        els: [el],
+        widget: "native",
+        manual: "",
+      };
+      return { el, ref };
+    };
+
+    const resume = makeSharedField("Resume");
+    const cover = makeSharedField("Cover Letter");
+
+    // 1. Attach resume only: cover letter stays empty for both hasValue and auditForm
+    const [resumeOut] = await fillAll([resume.ref], emptyBank(), "jobs.lever.co", { resume: resumeOk });
+    expect(resumeOut?.filled).toBe(true);
+    expect(hasValue(resume.ref)).toBe(true);
+    expect(hasValue(cover.ref)).toBe(false);
+    expect(isTrackedUpload(cover.el)).toBe(false);
+    const midAudit = auditForm([resume.ref, cover.ref]);
+    expect(midAudit.fileMissing).toBe(true);
+    expect(midAudit.missed.map(m => [m.label, m.reason])).toEqual([["Cover Letter", "unattached_file"]]);
+
+    // 2. Attach cover letter on the same page: succeeds instead of returning has_value
+    const [coverOut] = await fillAll([cover.ref], emptyBank(), "jobs.lever.co", { cover: coverOk });
+    expect(coverOut?.filled).toBe(true);
+    expect(hasValue(cover.ref)).toBe(true);
+    expect(auditForm([resume.ref, cover.ref]).missed).toEqual([]);
+  });
+
+  test("Workday upload ignores spinner, marks error banner refused, and allows retry after banner disappears", async () => {
+    resetUploadedFields();
+    let attempt = 0;
+    const view: any = {
+      DataTransfer: FakeDataTransfer,
+      File: FakeFile,
+      Event: FakeEvent,
+      InputEvent: FakeEvent,
+      requestAnimationFrame: (cb: () => void) => setTimeout(cb, 5),
+      getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+    };
+    const doc: any = {
+      defaultView: view,
+      hidden: false,
+      location: { origin: "https://wd5.myworkdayjobs.com", pathname: "/en-US/careers/apply" },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    const children: any[] = [];
+    const makeWdChild = (tag: string, attrs: Record<string, string>, text = "", kids: any[] = []) => {
+      const n: any = {
+        nodeType: 1,
+        localName: tag,
+        tagName: tag.toUpperCase(),
+        id: attrs.id ?? "",
+        isConnected: true,
+        ownerDocument: doc,
+        parentElement: null,
+        style: {},
+        textContent: text,
+        children: kids,
+        getAttribute: (k: string) => attrs[k] ?? null,
+        hasAttribute: (k: string) => k in attrs,
+        contains: (other: any) => other === n || kids.some(k => k === other || k.contains?.(other)),
+        querySelectorAll: (sel: string) => walkKids(n).filter(x => matchWd(x, sel)),
+      };
+      for (const k of kids) k.parentElement = n;
+      return n;
+    };
+    const walkKids = (node: any): any[] => {
+      const out: any[] = [];
+      for (const c of node.children ?? []) out.push(c, ...walkKids(c));
+      return out;
+    };
+    const matchWd = (n: any, sel: string): boolean => sel.split(",").map(s => s.trim()).some(part => {
+      if (part === "[data-automation-id='file-upload-item']") return n.getAttribute("data-automation-id") === "file-upload-item";
+      if (part === "[data-automation-id='select-files']") return n.getAttribute("data-automation-id") === "select-files";
+      if (part === "[data-automation-id='attachments-FileUpload']") return n.getAttribute("data-automation-id") === "attachments-FileUpload";
+      if (part === "[data-automation-id='file-upload-drop-zone']") return n.getAttribute("data-automation-id") === "file-upload-drop-zone";
+      if (part === "[data-automation-id]") return n.hasAttribute("data-automation-id");
+      if (part === "button") return n.localName === "button";
+      if (part === "[role='button']") return n.getAttribute("role") === "button";
+      if (part === "[role='alert']") return n.getAttribute("role") === "alert";
+      if (part === "[aria-invalid='true']") return n.getAttribute("aria-invalid") === "true";
+      if (part === "[class*='error']") return (n.getAttribute("class") ?? "").includes("error");
+      if (part === "[class*='alert']") return (n.getAttribute("class") ?? "").includes("alert");
+      return false;
+    });
+
+    const selectBtn = makeWdChild("button", { "data-automation-id": "select-files" }, "Select files");
+    selectBtn.getClientRects = () => [{}];
+    selectBtn.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 30 });
+    children.push(selectBtn);
+
+    const group: any = {
+      nodeType: 1,
+      localName: "div",
+      tagName: "DIV",
+      isConnected: true,
+      ownerDocument: doc,
+      parentElement: null,
+      style: {},
+      children,
+      getAttribute: (k: string) => (k === "role" ? "group" : k === "aria-labelledby" ? "Resume/CV-section" : null),
+      hasAttribute: (k: string) => k === "role" || k === "aria-labelledby",
+      setAttribute: () => {},
+      matches: () => false,
+      querySelector: (sel: string) => walkKids(group).find(x => matchWd(x, sel)) ?? null,
+      querySelectorAll: (sel: string) => walkKids(group).filter(x => matchWd(x, sel)),
+      getClientRects: () => [{}],
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 80 }),
+    };
+    selectBtn.parentElement = group;
+
+    const attrs: Record<string, string> = { "data-automation-id": "file-upload-input-ref" };
+    const el: any = {
+      nodeType: 1,
+      tagName: "INPUT",
+      localName: "input",
+      type: "file",
+      name: "",
+      id: "wd-resume",
+      isConnected: true,
+      ownerDocument: doc,
+      parentElement: group,
+      files: [] as FakeFile[],
+      style: {},
+      getAttribute: (k: string) => attrs[k] ?? null,
+      setAttribute: (k: string, v: string) => { attrs[k] = v; },
+      hasAttribute: (k: string) => k in attrs,
+      removeAttribute: (k: string) => { delete attrs[k]; },
+      closest: (sel: string) => (sel.includes("[role=group]") ? group : null),
+      matches: () => false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: (ev: { type: string }) => {
+        if (ev.type !== "change") return true;
+        attempt++;
+        if (attempt === 1) {
+          // Spinner appears first, then error banner replaces it (even if input still holds file)
+          const spinner = makeWdChild("div", { "data-automation-id": "loading-spinner", role: "progressbar" }, "Uploading...");
+          spinner.parentElement = group;
+          children.push(spinner);
+          setTimeout(() => {
+            const idx = children.indexOf(spinner);
+            if (idx >= 0) children.splice(idx, 1);
+            const banner = makeWdChild("div", { "data-automation-id": "errorBanner", role: "alert" }, "Upload failed");
+            banner.parentElement = group;
+            children.push(banner);
+          }, 25);
+        } else {
+          // Retry succeeds with a real file-upload-item
+          const item = makeWdChild("div", { "data-automation-id": "file-upload-item" }, "Resume_Test.pdf");
+          item.parentElement = group;
+          children.push(item);
+          el.files = [];
+        }
+        return true;
+      },
+      getRootNode: () => doc,
+      getClientRects: () => [],
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
+    };
+    doc.querySelectorAll = (sel: string) => (sel === "input[type='file']" ? [el] : []);
+
+    const ref = fileRef(el, "Resume/CV", "");
+    ref.info.automationId = "file-upload-input-ref";
+
+    const [first] = await fillAll([ref], emptyBank(), "wd5.myworkdayjobs.com", { resume: resumeOk, uploadMs: 400 });
+    expect(first?.filled).toBe(false);
+    expect(first?.reason).toBe("refused");
+    expect(first?.detail).toBe(PAGE_REFUSED_FILE);
+    expect(getUploadState(el)).toBe("refused");
+    expect(el.getAttribute("data-vani-file")).toBeNull();
+
+    // Error banner disappears before retry
+    children.splice(1);
+    expect(uploadWasSent(el)).toBe(false);
+
+    const [retry] = await fillAll([ref], emptyBank(), "wd5.myworkdayjobs.com", { resume: resumeOk, uploadMs: 400 });
+    expect(retry?.filled).toBe(true);
+    expect(retry?.check).not.toBe(true);
+    expect(getUploadState(el)).toBe("confirmed");
+    expect(attempt).toBe(2);
   });
 });
