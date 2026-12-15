@@ -272,6 +272,59 @@ describe("createSubmitTracker review fixes (#195)", () => {
     expect(unconfirmed?.appKey).toBe("https://embed.ats.example/apply");
   });
 
+  test("stores validated resolvedJobUrl, preserves it across markUnconfirmed, and sanitizes legacy records without it", async () => {
+    const clock = 10_000;
+    let persisted: Record<string, SubmitRecord> = {
+      "11": {
+        status: "pending",
+        url: "https://legacy.example/apply/review",
+        tabURL: "https://legacy.example/apply/review",
+        expires: clock + SUBMIT_PENDING_TTL_MS,
+      },
+    };
+    const store: SubmitStore = {
+      load: async () => structuredClone(persisted),
+      save: async v => { persisted = structuredClone(v); },
+    };
+    const t = createSubmitTracker({ now: () => clock, store });
+
+    // Legacy record without resolvedJobUrl remains valid across reload.
+    const legacy = await t.get(11);
+    expect(legacy?.status).toBe("pending");
+    expect(legacy?.resolvedJobUrl).toBeUndefined();
+
+    // Valid resolvedJobUrl is normalized via pageKey and preserved across markUnconfirmed.
+    const b12 = await t.begin(12, "https://careers.acme.com/apply/review", "https://careers.acme.com/apply/review", {
+      frameId: 0,
+      origin: "https://careers.acme.com",
+      resolvedJobUrl: "https://Careers.Acme.com/jobs/42/?utm=1#top",
+    });
+    expect(b12.ok).toBe(true);
+    const id12 = b12.ok ? b12.attemptId : "";
+    expect((await t.get(12))?.resolvedJobUrl).toBe("https://careers.acme.com/jobs/42");
+    expect(await t.markUnconfirmed(12, { attemptId: id12, frameId: 0 })).toBe(true);
+    expect((await t.get(12))?.resolvedJobUrl).toBe("https://careers.acme.com/jobs/42");
+
+    // Non-http(s) resolvedJobUrl is ignored on begin().
+    const b13 = await t.begin(13, "https://careers.acme.com/apply/review", undefined, {
+      resolvedJobUrl: "javascript:alert(1)",
+    });
+    expect(b13.ok).toBe(true);
+    expect((await t.get(13))?.resolvedJobUrl).toBeUndefined();
+
+    // Oversized or malformed persisted resolvedJobUrl is dropped by sanitize() while legacy records survive.
+    persisted["14"] = {
+      status: "pending",
+      url: "https://careers.acme.com/apply/review",
+      resolvedJobUrl: "https://careers.acme.com/" + "a".repeat(2049),
+      expires: clock + SUBMIT_PENDING_TTL_MS,
+    };
+    const tReload = createSubmitTracker({ now: () => clock, store });
+    expect(await tReload.get(14)).toBeNull();
+    expect((await tReload.get(11))?.url).toBe("https://legacy.example/apply/review");
+    expect((await tReload.get(12))?.resolvedJobUrl).toBe("https://careers.acme.com/jobs/42");
+  });
+
   test("separates redirect waitUntil from lock expires and records submitting frameId", async () => {
     let clock = 50_000;
     const t = createSubmitTracker({ now: () => clock });
