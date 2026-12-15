@@ -20,7 +20,7 @@ import { scorePillText } from "./joblist";
 import { classifyHost, unreadSite, unreadSiteText } from "./jobsites";
 import { canonicalLinkedInJobUrl, cleanCompanyLogoAlt, linkedInJobId, scrapeLinkedInPage } from "./linkedin";
 import { canUseEmbeddedState, extractAssignedJson, resolveDocumentUrl } from "./state";
-import { extractVisibleElement, extractVisibleHtml } from "./visibletext";
+import { extractVisibleElement, extractVisibleField, extractVisibleHtml, type StyleCache } from "./visibletext";
 
 const WORKDAY_JOBS_HOST = /(^|\.)myworkdayjobs\.com$/;
 /** A Workday host: tenant-labelled, or the shared wd{N}.myworkdaysite.com. */
@@ -157,9 +157,9 @@ const NON_JOB_EXACT_TEXT = /^(privacy(\s+policy)?|terms(\s+of\s+(service|use))?|
 const NON_JOB_HREF = /\/(privacy(-policy)?|terms(-of-(service|use))?|cookies?|about(-us)?|contact(-us)?|login|signin|blog|news|events|premium|talent\/job-posting-redirect|jobs-tracker|jobs\/preferences|explore-career-insights)\/?$/i;
 
 /** Check if an anchor element looks like a job posting link. */
-function isJobLink(a: HTMLAnchorElement): boolean {
+function isJobLink(a: HTMLAnchorElement, doc: Document, styleCache?: StyleCache): boolean {
   const href = a.getAttribute("href")?.toLowerCase() ?? "";
-  const text = clean(a.textContent).toLowerCase();
+  const text = extractVisibleField(a, doc, { styleCache }).toLowerCase();
   if (!href || href.startsWith("#") || href.startsWith("javascript:")) return false;
   if (NON_JOB_EXACT_TEXT.test(text)) return false;
   // Test only the path (never query parameters such as ?utype=job or ?job_title=).
@@ -257,7 +257,7 @@ function tenantFromBoardUrl(base?: string): string {
 }
 
 /** Intelligently extract company name from document or ATS metadata. */
-function extractCompanyName(doc: Document, fallbackTitle?: string, base?: string): string {
+function extractCompanyName(doc: Document, fallbackTitle?: string, base?: string, styleCache?: StyleCache): string {
   // 1. Open Graph site_name (skip generic board headings and ATS platform labels)
   const ogSite = doc.querySelector("meta[property='og:site_name']")?.getAttribute("content");
   if (ogSite) {
@@ -300,7 +300,7 @@ function extractCompanyName(doc: Document, fallbackTitle?: string, base?: string
   }
 
   // 5. Open Graph title (only if not matching the job h1 title or generic labels)
-  const h1Text = clean(doc.querySelector("h1")?.textContent);
+  const h1Text = extractVisibleField(doc.querySelector("h1"), doc, { styleCache });
   const ogTitle = doc.querySelector("meta[property='og:title']")?.getAttribute("content");
   if (ogTitle && ogTitle.trim()) {
     const rawOg = clean(ogTitle);
@@ -317,11 +317,10 @@ function extractCompanyName(doc: Document, fallbackTitle?: string, base?: string
   }
 
   // 6. Check h1 or .company-name, avoiding generic page headers ("Open Positions (131)", "We have 68 open positions", "Join our team!")
-  const h1 = doc.querySelector("h1, .company-name")?.textContent;
+  const h1 = extractVisibleField(doc.querySelector("h1, .company-name"), doc, { styleCache });
   if (h1) {
-    const cleanedH1 = clean(h1);
-    if (!isGenericCompanyCandidate(cleanedH1)) {
-      return cleanedH1;
+    if (!isGenericCompanyCandidate(h1)) {
+      return h1;
     }
   }
 
@@ -400,7 +399,7 @@ function formatJsonLdSalary(baseSalary: unknown): string | undefined {
  * JobPostings in the page's JSON-LD: at most MAX_PAGE_JOB_LINKS across all blocks, in page order;
  * postings past that are counted in `unread`, never dropped in silence.
  */
-function scrapeJsonLd(doc: Document, profile: Partial<UserTargetProfile> | undefined, ctx: JobReadContext): { jobs: ScrapedJob[]; unread: number } {
+function scrapeJsonLd(doc: Document, profile: Partial<UserTargetProfile> | undefined, ctx: JobReadContext, styleCache?: StyleCache): { jobs: ScrapedJob[]; unread: number } {
   const jobs: ScrapedJob[] = [];
   const scripts = Array.from(doc.querySelectorAll('script[type="application/ld+json"]'));
   const budget: LdBudget = { left: MAX_PAGE_JOB_LINKS, over: 0 };
@@ -418,7 +417,7 @@ function scrapeJsonLd(doc: Document, profile: Partial<UserTargetProfile> | undef
         const company = clean(typeof org === "object" && org !== null ? String((org as Record<string, unknown>).name ?? "") : String(org ?? ""));
         const location = formatJsonLdLocation(it.jobLocation, it.jobLocationType);
         const own = typeof it.url === "string" && it.url.trim() !== "";
-        if (!own && !postingIsCurrent(it, doc, ctx)) continue;
+        if (!own && !postingIsCurrent(it, doc, ctx, styleCache)) continue;
         const url = resolveUrl(own ? String(it.url) : ctx.href, ctx.href || undefined);
         const full = descriptionText(String(it.description ?? ""), doc);
         const snippet = clean(full).slice(0, SNIPPET_CHARS);
@@ -447,7 +446,7 @@ function scrapeJsonLd(doc: Document, profile: Partial<UserTargetProfile> | undef
 }
 
 /** Scrape listings from Indeed search results. */
-function scrapeIndeed(doc: Document, base: string, profile?: Partial<UserTargetProfile>): ScrapedJob[] {
+function scrapeIndeed(doc: Document, base: string, profile?: Partial<UserTargetProfile>, styleCache?: StyleCache): ScrapedJob[] {
   const jobs: ScrapedJob[] = [];
   const cards = doc.querySelectorAll(".job_seen_beacon, td.resultContent, [data-testid='slider_item']");
 
@@ -458,12 +457,12 @@ function scrapeIndeed(doc: Document, base: string, profile?: Partial<UserTargetP
     const snippetEl = card.querySelector(".job-snippet, [data-testid='job-snippet']");
     const salaryEl = card.querySelector(".salary-snippet-container, [data-testid='attribute_snippet_testid']");
 
-    const title = clean(titleEl?.textContent);
-    const company = clean(compEl?.textContent);
-    const location = clean(locEl?.textContent);
+    const title = extractVisibleField(titleEl, doc, { styleCache });
+    const company = extractVisibleField(compEl, doc, { styleCache });
+    const location = extractVisibleField(locEl, doc, { styleCache });
     const url = resolveUrl(titleEl?.getAttribute("href"), base);
-    const snippet = clean(snippetEl?.textContent);
-    const salary = clean(salaryEl?.textContent) || undefined;
+    const snippet = extractVisibleField(snippetEl, doc, { styleCache });
+    const salary = extractVisibleField(salaryEl, doc, { styleCache }) || undefined;
 
     if (title && url) {
       const relevance = evaluateRelevance({ title, company, description: `${snippet} ${salary ?? ""}`, location }, profile);
@@ -489,9 +488,9 @@ function scrapeIndeed(doc: Document, base: string, profile?: Partial<UserTargetP
  * site's ("Search for Jobs"), not the company's, and boards title themselves "CAREERS AT NVIDIA"
  * (seen live) while naming the company nowhere else.
  */
-export function workdayCompany(doc: Document): string {
+export function workdayCompany(doc: Document, styleCache?: StyleCache): string {
   const meta = (p: string) => doc.querySelector?.(`meta[property="${p}"]`)?.getAttribute("content") ?? "";
-  const named = clean(doc.querySelector?.("[data-automation-id='companyName']")?.textContent ?? "");
+  const named = extractVisibleField(doc.querySelector?.("[data-automation-id='companyName']"), doc, { styleCache });
   const rawSite = clean(meta("og:site_name"));
   const site = isGenericCompanyCandidate(rawSite) ? "" : rawSite;
   const careersAt = /^\s*careers\s+(?:at|with)\s+(.{1,100}?)\s*$/i.exec(meta("og:title"))?.[1] ?? "";
@@ -521,19 +520,19 @@ function isWorkdayPostingUrl(url: string, host: string): boolean {
  * Scrape listings from Workday career boards: one card per jobTitle anchor. The posting page's
  * own markup (jobPostingPage, jobPostingDescription) is not a card, and neither is a link inside it.
  */
-function scrapeWorkday(doc: Document, host: string, base: string, profile?: Partial<UserTargetProfile>): ScrapedJob[] {
+function scrapeWorkday(doc: Document, host: string, base: string, profile?: Partial<UserTargetProfile>, styleCache?: StyleCache): ScrapedJob[] {
   const jobs: ScrapedJob[] = [];
-  const company = workdayCompany(doc);
+  const company = workdayCompany(doc, styleCache);
 
   doc.querySelectorAll<HTMLAnchorElement>("a[data-automation-id='jobTitle']").forEach(a => {
     const url = resolveUrl(a.getAttribute("href"), base);
     if (!isWorkdayPostingUrl(url, host)) return;
     const card = a.closest("li, tr") ?? a.parentElement ?? a;
-    const title = clean(a.textContent);
+    const title = extractVisibleField(a, doc, { styleCache });
     const locEl = card.querySelector("[data-automation-id='locations'], [data-automation-id='compositeSubHeaderOne'], [class*='location']");
-    const location = clean(locEl?.textContent);
+    const location = extractVisibleField(locEl, doc, { styleCache });
     const timeEl = card.querySelector("[data-automation-id='postedOn']");
-    const posted = clean(timeEl?.textContent) || undefined;
+    const posted = extractVisibleField(timeEl, doc, { styleCache }) || undefined;
 
     if (title && title.length > 3 && !/^(apply|view|learn|details|submit)/i.test(title)) {
       const relevance = evaluateRelevance({ title, company, description: location, location }, profile);
@@ -705,6 +704,7 @@ function scrapeAshbyAppData(
   base: string,
   profile: Partial<UserTargetProfile> | undefined,
   ctx: JobReadContext,
+  styleCache?: StyleCache,
 ): ScrapedJob[] {
   if (!canUseEmbeddedState(doc, ctx, ASHBY_HYDRATED_SELECTOR)) {
     return [];
@@ -713,7 +713,7 @@ function scrapeAshbyAppData(
   if (!appData) return [];
 
   const org = appData.organization as Record<string, unknown> | undefined;
-  const company = clean(typeof org?.name === "string" ? org.name : "") || extractCompanyName(doc);
+  const company = clean(typeof org?.name === "string" ? org.name : "") || extractCompanyName(doc, undefined, undefined, styleCache);
   const slug = firstPathSegment(ctx.href || base) || clean(typeof org?.hostedJobsPageSlug === "string" ? org.hostedJobsPageSlug : "").toLowerCase();
 
   const jobBoard = appData.jobBoard as Record<string, unknown> | undefined;
@@ -788,16 +788,16 @@ function scrapeAshbyAppData(
 const ASHBY_EMP_OR_WORKPLACE = /^(full[\s-]*time|part[\s-]*time|contract|intern(ship)?|temporary|seasonal|freelance|on[\s-]*site|hybrid|remote)$/i;
 
 /** Parse Ashby's `.ashby-job-posting-brief-details` into location, metadata snippet, and compensation. */
-function parseAshbyBriefDetails(el: Element): { location: string; snippet: string; salary?: string } {
+function parseAshbyBriefDetails(el: Element, doc: Document, styleCache?: StyleCache): { location: string; snippet: string; salary?: string } {
   const details = el.querySelector(".ashby-job-posting-brief-details");
   const compEl = el.querySelector("[class*='Compensation'], [class*='compensation']");
-  const compText = clean(compEl?.textContent);
-  const salary = compText || extractSalaryRange(el.textContent ?? "");
+  const compText = extractVisibleField(compEl, doc, { styleCache });
+  const salary = compText || extractSalaryRange(extractVisibleField(el, doc, { styleCache }));
 
   if (details) {
     const paragraphs = Array.from(details.querySelectorAll("p"));
     const metaP = paragraphs.find(p => p !== compEl && !(p.getAttribute("class") ?? "").toLowerCase().includes("compensation"));
-    const metaText = clean(metaP?.textContent);
+    const metaText = extractVisibleField(metaP, doc, { styleCache });
     if (metaText) {
       const parts = metaText.split(/\s*•\s*/).map(s => clean(s)).filter(Boolean);
       let location = "";
@@ -814,19 +814,19 @@ function parseAshbyBriefDetails(el: Element): { location: string; snippet: strin
   }
 
   const locEl = el.querySelector("[class*='location'], [class*='metadata']");
-  const location = clean(locEl?.textContent);
+  const location = extractVisibleField(locEl, doc, { styleCache });
   return { location, snippet: location, salary };
 }
 
 /** Scrape listings from ATS boards (Greenhouse, Lever, Ashby, Workday). */
-function scrapeATSBoards(doc: Document, host: string, base: string, profile?: Partial<UserTargetProfile>): ScrapedJob[] {
+function scrapeATSBoards(doc: Document, host: string, base: string, profile?: Partial<UserTargetProfile>, styleCache?: StyleCache): ScrapedJob[] {
   const jobs: ScrapedJob[] = [];
 
   // Workday
-  jobs.push(...scrapeWorkday(doc, host, base, profile));
+  jobs.push(...scrapeWorkday(doc, host, base, profile, styleCache));
 
   // Greenhouse: Support both modern job-boards.greenhouse.io (tr.job-post) and classic boards.greenhouse.io (.opening)
-  const ghCompany = extractCompanyName(doc);
+  const ghCompany = extractCompanyName(doc, undefined, undefined, styleCache);
 
   // Modern Greenhouse: tr.job-post, [class*='job-post'], .job-posts--table tbody tr
   doc.querySelectorAll("tr.job-post, [class*='job-post'], .job-posts--table tbody tr").forEach(el => {
@@ -849,31 +849,31 @@ function scrapeATSBoards(doc: Document, host: string, base: string, profile?: Pa
 
     let title = "";
     if (titleEl) {
-      title = clean(titleEl.textContent);
+      title = extractVisibleField(titleEl, doc, { styleCache });
     } else {
       const pElements = a.querySelectorAll("p");
       if (pElements.length >= 2) {
-        title = clean(pElements[0]?.textContent);
+        title = extractVisibleField(pElements[0], doc, { styleCache });
       } else if (locEl) {
-        const rawA = clean(a.textContent);
-        const locText = clean(locEl.textContent);
+        const rawA = extractVisibleField(a, doc, { styleCache });
+        const locText = extractVisibleField(locEl, doc, { styleCache });
         title = clean(rawA.replace(locText, ""));
       } else {
-        title = clean(a.textContent);
+        title = extractVisibleField(a, doc, { styleCache });
       }
     }
 
-    let location = clean(locEl?.textContent);
+    let location = extractVisibleField(locEl, doc, { styleCache });
     if (!location) {
       const pElements = a.querySelectorAll("p");
       if (pElements.length >= 2) {
-        location = clean(pElements[1]?.textContent);
+        location = extractVisibleField(pElements[1], doc, { styleCache });
       }
     }
 
     // Preceding department header
     const deptHeader = el.closest(".job-posts--table--department, [class*='department'], section")?.querySelector("h2, h3, h4, .section-header");
-    const deptName = clean(deptHeader?.textContent);
+    const deptName = extractVisibleField(deptHeader, doc, { styleCache });
     const snippet = deptName && location ? `${deptName} • ${location}` : (deptName || location);
 
     if (title && url && !/^(apply|view|details|back\s+to\s+jobs)/i.test(title)) {
@@ -893,9 +893,9 @@ function scrapeATSBoards(doc: Document, host: string, base: string, profile?: Pa
   doc.querySelectorAll(".opening, [class*='opening'], tr.job-row").forEach(el => {
     const a = el.querySelector("a") as HTMLAnchorElement | null;
     const loc = el.querySelector(".location, [class*='location']");
-    const title = clean(a?.textContent);
+    const title = extractVisibleField(a, doc, { styleCache });
     const url = resolveUrl(a?.getAttribute("href"), base);
-    const location = clean(loc?.textContent);
+    const location = extractVisibleField(loc, doc, { styleCache });
     if (title && url && !/^(apply|view|details)/i.test(title)) {
       jobs.push({
         id: jobId(title, ghCompany, url),
@@ -916,9 +916,9 @@ function scrapeATSBoards(doc: Document, host: string, base: string, profile?: Pa
       const titleEl = doc.querySelector("h1.section-header, .job__title h1, h1");
       const locEl = doc.querySelector(".job__location, [class*='location']");
       const descEl = doc.querySelector(".job__description, [class*='description'], main");
-      const title = clean(titleEl?.textContent);
-      const location = clean(locEl?.textContent);
-      const full = extractVisibleElement(descEl, doc, { maxChars: MAX_RATED_CHARS, staticRoot: true });
+      const title = extractVisibleField(titleEl, doc, { styleCache });
+      const location = extractVisibleField(locEl, doc, { styleCache });
+      const full = extractVisibleElement(descEl, doc, { maxChars: MAX_RATED_CHARS, staticRoot: true, styleCache });
       const snippet = clean(full).slice(0, SNIPPET_CHARS);
       const url = resolveDocumentUrl(doc.querySelector("link[rel='canonical']")?.getAttribute("href"), base);
 
@@ -940,15 +940,15 @@ function scrapeATSBoards(doc: Document, host: string, base: string, profile?: Pa
   // Lever
   doc.querySelectorAll(".posting, [class*='posting-item']").forEach(el => {
     const a = (el.querySelector("a.posting-title, a[href*='/']") ?? el.querySelector("a")) as HTMLAnchorElement | null;
-    const title = clean(a?.querySelector("h5, [data-qa='posting-name']")?.textContent ?? a?.textContent);
+    const title = extractVisibleField(a?.querySelector("h5, [data-qa='posting-name']") ?? a, doc, { styleCache });
     const loc = el.querySelector(".workplaceTypes, .location, .posting-categories");
     const url = resolveUrl(a?.getAttribute("href"), base);
-    const location = clean(loc?.textContent);
+    const location = extractVisibleField(loc, doc, { styleCache });
     if (title && url && !/^(apply|view|details)/i.test(title)) {
       jobs.push({
         id: jobId(title, "", url),
         title,
-        company: clean(doc.querySelector(".main-header-logo img, h1")?.textContent),
+        company: extractVisibleField(doc.querySelector(".main-header-logo img, h1"), doc, { styleCache }),
         location,
         url,
         snippet: location,
@@ -963,9 +963,9 @@ function scrapeATSBoards(doc: Document, host: string, base: string, profile?: Pa
     const elTag = (el.localName ?? el.tagName ?? (el as unknown as { tag?: string }).tag ?? "").toLowerCase();
     const a = (elTag === "a" ? el : (el.closest("a") ?? el.querySelector("a"))) as HTMLAnchorElement | null;
     if (!a) return;
-    const title = clean(el.querySelector(".ashby-job-posting-brief-title, h3, h4, [class*='title']")?.textContent ?? a.textContent);
+    const title = extractVisibleField(el.querySelector(".ashby-job-posting-brief-title, h3, h4, [class*='title']") ?? a, doc, { styleCache });
     const url = resolveUrl(a.getAttribute("href"), base);
-    const { location, snippet, salary } = parseAshbyBriefDetails(el);
+    const { location, snippet, salary } = parseAshbyBriefDetails(el, doc, styleCache);
     if (title && url && title.length > 3 && !/^(apply|view|details|overview|application)$/i.test(title)) {
       jobs.push({
         id: jobId(title, ashbyCompany, url),
@@ -985,19 +985,19 @@ function scrapeATSBoards(doc: Document, host: string, base: string, profile?: Pa
     const ashbyHeading = doc.querySelector(".ashby-job-posting-heading");
     const ashbyDesc = doc.querySelector(".ashby-job-posting-description");
     if (ashbyHeading && ashbyDesc) {
-      const title = clean(ashbyHeading.textContent);
+      const title = extractVisibleField(ashbyHeading, doc, { styleCache });
       let location = "";
       let salary: string | undefined;
       const leftPane = doc.querySelector(".ashby-job-posting-left-pane");
       if (leftPane) {
         for (const h2 of Array.from(leftPane.querySelectorAll("h2"))) {
-          const label = clean(h2.textContent).toLowerCase();
-          const val = clean(h2.parentElement?.querySelector("p")?.textContent);
+          const label = extractVisibleField(h2, doc, { styleCache }).toLowerCase();
+          const val = extractVisibleField(h2.parentElement?.querySelector("p"), doc, { styleCache });
           if (label === "location" && val) location = val;
           else if (label === "compensation" && val) salary = val;
         }
       }
-      const full = extractVisibleElement(ashbyDesc, doc, { maxChars: MAX_RATED_CHARS, staticRoot: true });
+      const full = extractVisibleElement(ashbyDesc, doc, { maxChars: MAX_RATED_CHARS, staticRoot: true, styleCache });
       const snippet = clean(full).slice(0, SNIPPET_CHARS);
       const url = resolveDocumentUrl(undefined, base);
       if (title && url) {
@@ -1051,8 +1051,8 @@ const MIN_NAMED_LINKS = 3;
  * its numbered postings). Without such a majority nothing more is dropped: a board whose postings carry
  * no number keeps every link.
  */
-function postingLinks(firsts: readonly LinkAt[], pageUrl: string): { links: LinkAt[]; skipped: number } {
-  const controls = (l: LinkAt) => isPagerText(clean(l.a.textContent)) || (!namesPosting(l.url) && (sameListing(l.url, pageUrl) || sameDocument(l.url, pageUrl)));
+function postingLinks(firsts: readonly LinkAt[], pageUrl: string, doc: Document, styleCache?: StyleCache): { links: LinkAt[]; skipped: number } {
+  const controls = (l: LinkAt) => isPagerText(extractVisibleField(l.a, doc, { styleCache })) || (!namesPosting(l.url) && (sameListing(l.url, pageUrl) || sameDocument(l.url, pageUrl)));
   const kept = firsts.filter(l => !controls(l));
   const named = kept.filter(l => namesPosting(l.url)).length;
   if (named < MIN_NAMED_LINKS || named * 2 <= kept.length) return { links: kept, skipped: 0 };
@@ -1077,15 +1077,15 @@ function sameDocument(a: string, b: string): boolean {
  * distinct job links in page order (a posting linked twice counts once) and counts the rest as `unread`;
  * navigation is left out first (postingLinks) and counted as `skipped`.
  */
-function scrapeGeneric(doc: Document, base: string, profile?: Partial<UserTargetProfile>): { jobs: ScrapedJob[]; unread: number; skipped: number } {
+function scrapeGeneric(doc: Document, base: string, profile?: Partial<UserTargetProfile>, styleCache?: StyleCache): { jobs: ScrapedJob[]; unread: number; skipped: number } {
   const jobs: ScrapedJob[] = [];
   const seenUrls = new Set<string>();
   let unread = 0;
 
   // Look for links that match job URLs
-  const candidateLinks = Array.from(doc.querySelectorAll<HTMLAnchorElement>("a[href]")).filter(isJobLink);
+  const candidateLinks = Array.from(doc.querySelectorAll<HTMLAnchorElement>("a[href]")).filter(a => isJobLink(a, doc, styleCache));
 
-  const company = extractCompanyName(doc, clean(doc.title), base);
+  const company = extractCompanyName(doc, clean(doc.title), base, styleCache);
 
   // A container is read once however many links share it: a page that wraps every card in one
   // div class="jobs" would otherwise read the whole list's text again for each of its links.
@@ -1093,7 +1093,7 @@ function scrapeGeneric(doc: Document, base: string, profile?: Partial<UserTarget
   const readContainer = (c: Element | null): { text: string; workplace: string; salary: string | undefined } => {
     const hit = c ? containers.get(c) : undefined;
     if (hit) return hit;
-    const text = clean(c?.textContent);
+    const text = extractVisibleField(c, doc, { styleCache });
     const read = { text, workplace: extractWorkplaceType(text), salary: extractSalaryRange(text) };
     if (c) containers.set(c, read);
     return read;
@@ -1108,16 +1108,16 @@ function scrapeGeneric(doc: Document, base: string, profile?: Partial<UserTarget
     seenUrls.add(url);
     firsts.push({ a, url });
   }
-  const { links, skipped } = postingLinks(firsts, base);
+  const { links, skipped } = postingLinks(firsts, base, doc, styleCache);
   unread = Math.max(0, links.length - MAX_PAGE_JOB_LINKS);
 
   for (const { a, url } of links.slice(0, MAX_PAGE_JOB_LINKS)) {
 
     // A card that is one link around several elements (title, badge, location row) is read from its own
     // markup: a.textContent glues them into "TitleFeaturedOffice: City". A plain text link keeps its text.
-    const card = a.children.length > 0 ? readCard(a) : null;
+    const card = a.children.length > 0 ? readCard(a, doc, styleCache) : null;
     if (card !== null && card.title === "") continue; // badges, icons or a location only: no title here
-    let title = card ? card.title : withoutGluedLabel(clean(a.textContent));
+    let title = card ? card.title : withoutGluedLabel(extractVisibleField(a, doc, { styleCache }));
     const container = a.closest("li, tr, article, div[class*='job'], div[class*='card'], div[class*='item']") ?? a.parentElement;
 
     // If the title is generic ("Apply", etc.), extract the actual title from a heading beside the link. A text
@@ -1125,7 +1125,7 @@ function scrapeGeneric(doc: Document, base: string, profile?: Partial<UserTarget
     const heading = container?.querySelector("h1, h2, h3, h4, h5, [class*='title'], [class*='name']");
     const generic = /^(apply|apply now|view job|view|read more|details|learn more|see details|open position)$/i.test(title);
     if (heading && (generic || (card === null && (!title || title.length < 3 || title.length > 100)))) {
-      title = clean(heading.textContent);
+      title = extractVisibleField(heading, doc, { styleCache });
     }
 
     if (!title || title.length < 4 || title.length > 160 || /^(apply|apply now|view job|view|read more|details)$/i.test(title)) continue;
@@ -1133,7 +1133,7 @@ function scrapeGeneric(doc: Document, base: string, profile?: Partial<UserTarget
     const { text: containerText, workplace, salary } = readContainer(container);
     const place = card?.location ?? "";
     // What the card says beyond its title; empty when it says nothing, never the title handed back.
-    const rest = card ? (container ? cardRest(container, title) : "") : containerText;
+    const rest = card ? (container ? cardRest(container, title, doc, styleCache) : "") : containerText;
     const snippet = (rest === title ? "" : rest).slice(0, 250);
 
     const relevance = evaluateRelevance({ title, description: `${snippet} ${salary ?? ""}`, location: place || workplace }, profile);
@@ -1211,11 +1211,12 @@ export function scrapePageJobs(
   const docHref = live && typeof location !== "undefined" ? location.href : (pageUrl ?? (typeof location !== "undefined" ? location.href : ""));
   const base = baseOn(docHref, host);
   const ctx: JobReadContext = { href: docHref, loadedHref: loadedHref ?? (live ? navigationHref() : undefined) };
+  const styleCache: StyleCache = new WeakMap();
   let jobs: ScrapedJob[] = [];
   let unread = 0;
 
   // Try JSON-LD first
-  const jsonLd = scrapeJsonLd(currentDoc, profile, ctx);
+  const jsonLd = scrapeJsonLd(currentDoc, profile, ctx, styleCache);
   jobs.push(...jsonLd.jobs);
   unread += jsonLd.unread;
 
@@ -1224,7 +1225,7 @@ export function scrapePageJobs(
   jobs.push(...remix.jobs);
 
   // Try Ashby structured state when the board DOM is unhydrated
-  const ashbyStateJobs = scrapeAshbyAppData(currentDoc, base, profile, ctx);
+  const ashbyStateJobs = scrapeAshbyAppData(currentDoc, base, profile, ctx, styleCache);
   if (ashbyStateJobs.length > 0) {
     jobs.push(...ashbyStateJobs);
   }
@@ -1238,7 +1239,7 @@ export function scrapePageJobs(
     jobs.push(...li.jobs);
     linkedInTotal = li.boardTotal;
   } else if (hostKind === "indeed") {
-    jobs.push(...scrapeIndeed(currentDoc, base, profile));
+    jobs.push(...scrapeIndeed(currentDoc, base, profile, styleCache));
   } else if (
     hostKind === "greenhouse" ||
     hostKind === "lever" ||
@@ -1248,7 +1249,7 @@ export function scrapePageJobs(
   ) {
     // A board reader takes every link in a posting section; one back to this page that names no
     // posting is a control (ServiceNow's SmartRecruiters page: its .opening sections hold a skip link).
-    jobs.push(...scrapeATSBoards(currentDoc, host, base, profile).filter(j => namesPosting(j.url) || !(sameListing(j.url, docHref) || sameDocument(j.url, docHref))));
+    jobs.push(...scrapeATSBoards(currentDoc, host, base, profile, styleCache).filter(j => namesPosting(j.url) || !(sameListing(j.url, docHref) || sameDocument(j.url, docHref))));
   }
 
   // The link-by-link reader runs when the readers above found almost nothing, and is also kept when it
@@ -1258,7 +1259,7 @@ export function scrapePageJobs(
   let skipped = 0;
   if (!onLinkedIn) {
     const known = new Set(jobs.map(dedupeKey));
-    const generic = scrapeGeneric(currentDoc, base, profile);
+    const generic = scrapeGeneric(currentDoc, base, profile, styleCache);
     const missed = new Set(generic.jobs.map(dedupeKey).filter(k => !known.has(k))).size;
     if (jobs.length < 2 || missed > known.size) {
       jobs.push(...generic.jobs);

@@ -4,9 +4,11 @@
 // so hidden elements (hidden, inert, aria-hidden="true", utility classes, inline CSS, and
 // computed styles) are uniformly stripped without writing innerHTML.
 
+import { clean } from "./guards";
 import { isHiddenLive, isHiddenStatic } from "./visibility";
 
 export type HtmlParser = (html: string) => Document;
+export type StyleCache = WeakMap<Element, CSSStyleDeclaration | null>;
 
 export const DEFAULT_MAX_INPUT_CHARS = 800_000;
 export const DEFAULT_MAX_NODES = 10_000;
@@ -45,12 +47,43 @@ export interface ExtractVisibleElementOptions {
   shouldSkip?: (el: Element) => boolean;
   /** Whether to apply interactive form/navigation/account-chrome exclusions (default: true). */
   excludeChrome?: boolean;
+  /** Optional shared per-walk `getComputedStyle` cache passed through to `isHiddenLive`. */
+  styleCache?: StyleCache;
+  /** When true, judge visibility via `isHiddenStatic` only (never calls `getComputedStyle`). */
+  staticOnly?: boolean;
   /**
    * The ROOT is judged hidden from attributes and inline style only, never computed style (default: false); its
    * descendants are still judged live. For the root of a description a board renders itself (Greenhouse, Ashby):
    * behind a collapsed panel or mid-fade it is hidden live yet is the posting (#340), so a live check on the root
    * would read it as empty.
    */
+  staticRoot?: boolean;
+  /** Called once when a node, depth or character bound cut text off, so a caller can report the result as shortened. */
+  onTruncated?: () => void;
+}
+
+export interface ExtractVisibleFieldOptions {
+  /** Optional inert HTML parser for synthetic leaf elements that only carry an innerHTML string. */
+  parseHtml?: HtmlParser;
+  /** Maximum DOM nodes to visit (default: 10_000). */
+  maxNodes?: number;
+  /** Maximum DOM tree depth (default: 48). */
+  maxDepth?: number;
+  /** Maximum output characters (default: 200_000). */
+  maxChars?: number;
+  /** Optional additional element exclusion predicate. */
+  shouldSkip?: (el: Element) => boolean;
+  /** Optional shared per-scrape `getComputedStyle` cache passed through to `isHiddenLive`. */
+  styleCache?: StyleCache;
+  /** When true, judge visibility via `isHiddenStatic` only (never calls `getComputedStyle`). */
+  staticOnly?: boolean;
+  /**
+   * Keep heading or card roots and descendants that sit inside `<header>` or `<nav>` containers
+   * while still stripping hidden descendants and `NON_PROSE_TAGS` (default: true). Set to `false`
+   * to apply full interactive/navigation/account-chrome exclusions.
+   */
+  allowChrome?: boolean;
+  /** The ROOT is judged hidden from attributes and inline style only, never computed style (default: false). */
   staticRoot?: boolean;
   /** Called once when a node, depth or character bound cut text off, so a caller can report the result as shortened. */
   onTruncated?: () => void;
@@ -390,7 +423,11 @@ export function extractVisibleElement(
     isHidden: (el, depth) => {
       if (excludeChrome && isExcludedLiveElement(el)) return true;
       if (!excludeChrome && NON_PROSE_TAGS.has(elementTag(el))) return true;
-      if (depth === 0 && opts?.staticRoot ? isHiddenStatic(el) : isHiddenLive(el, view)) return true;
+      if (opts?.staticOnly || (depth === 0 && opts?.staticRoot)) {
+        if (isHiddenStatic(el)) return true;
+      } else if (isHiddenLive(el, view, opts?.styleCache)) {
+        return true;
+      }
       if (opts?.shouldSkip?.(el)) return true;
       return false;
     },
@@ -406,4 +443,32 @@ export function extractVisibleElement(
         onTruncated: opts?.onTruncated,
       }),
   });
+}
+
+/**
+ * Extracts a single-line visible field (title, company, location, salary, snippet, heading) from a
+ * DOM element, folding whitespace like `clean`, skipping `NON_PROSE_TAGS` and hidden nodes via
+ * `isHiddenLive` (with an optional shared `WeakMap` style cache), and keeping heading or card roots
+ * inside `<header>`/`<nav>` containers unless `allowChrome: false` is specified.
+ */
+export function extractVisibleField(
+  root: Element | null | undefined,
+  doc?: Document | null,
+  opts?: ExtractVisibleFieldOptions,
+): string {
+  if (!root) return "";
+  return clean(
+    extractVisibleElement(root, doc, {
+      parseHtml: opts?.parseHtml,
+      maxNodes: opts?.maxNodes,
+      maxDepth: opts?.maxDepth,
+      maxChars: opts?.maxChars,
+      shouldSkip: opts?.shouldSkip,
+      excludeChrome: opts?.allowChrome === false,
+      styleCache: opts?.styleCache,
+      staticOnly: opts?.staticOnly,
+      staticRoot: opts?.staticRoot,
+      onTruncated: opts?.onTruncated,
+    }),
+  );
 }

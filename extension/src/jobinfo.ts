@@ -9,7 +9,8 @@ import { MIN_JOB_DESCRIPTION } from "./home";
 import { classifyHost } from "./jobsites";
 import { cleanCompanyLogoAlt, getLinkedInDetailReader, linkedInPostingMarker } from "./linkedin-host";
 import { canUseEmbeddedState, extractAssignedJson, routeChanged, type JobReadContext } from "./state";
-import { DEFAULT_MAX_DEPTH, type HtmlParser, extractVisibleElement, extractVisibleHtml, isExcludedLiveElement } from "./visibletext";
+import { isHiddenStatic } from "./visibility";
+import { DEFAULT_MAX_DEPTH, type HtmlParser, type StyleCache, extractVisibleElement, extractVisibleField, extractVisibleHtml, isExcludedLiveElement } from "./visibletext";
 
 export { routeChanged, type JobReadContext };
 
@@ -49,8 +50,8 @@ const GENERIC_DESCRIPTION_BODY = "#content";
  * form elements (<form>, <input>, <textarea>, <select>, ...), logged-in account chrome,
  * and hidden DOM elements.
  */
-function extractDescriptionText(el: Element | null, doc: Document): string {
-  return extractVisibleElement(el, doc, { maxChars: MAX_RENDERED_CHARS });
+function extractDescriptionText(el: Element | null, doc: Document, styleCache?: StyleCache): string {
+  return extractVisibleElement(el, doc, { maxChars: MAX_RENDERED_CHARS, styleCache });
 }
 
 function findDescriptionBody(doc: Document): Element | null {
@@ -133,8 +134,8 @@ function ends(s: string): string {
   return `${w.slice(0, 400)}\u0000${w.slice(-400)}`;
 }
 
-function renderedText(el: Element | null, doc: Document): string {
-  return extractVisibleElement(el, doc, { maxChars: MAX_RENDERED_CHARS });
+function renderedText(el: Element | null, doc: Document, styleCache?: StyleCache): string {
+  return extractVisibleElement(el, doc, { maxChars: MAX_RENDERED_CHARS, styleCache });
 }
 
 /** A title and enough description to rate: anything less is not a posting read from this page. */
@@ -187,6 +188,7 @@ function boundedBodyFingerprint(root: Element, excludeForms: boolean): BodyFinge
     }
     if (nt !== ELEMENT_NODE && nt !== undefined) return;
     const el = node as Element;
+    if (isHiddenStatic(el)) return;
     if (excludeForms && depth > 0 && isExcludedElement(el)) return;
     const childNodes = (el as { childNodes?: ArrayLike<Node> }).childNodes;
     const children = (el as { children?: ArrayLike<Element> }).children;
@@ -231,6 +233,7 @@ function boundedBodyFingerprint(root: Element, excludeForms: boolean): BodyFinge
       }
       if (nt !== ELEMENT_NODE && nt !== undefined) return;
       const el = node as Element;
+      if (isHiddenStatic(el)) return;
       if (excludeForms && depth > 0 && isExcludedElement(el)) return;
       const childNodes = (el as { childNodes?: ArrayLike<Node> }).childNodes;
       const children = (el as { children?: ArrayLike<Element> }).children;
@@ -271,8 +274,8 @@ export function postingHeaderKey(doc: Document, href: string): string {
   return [
     href,
     doc.title ?? "",
-    clean(doc.querySelector(RENDERED_TITLE)?.textContent),
-    clean(doc.querySelector(RENDERED_ID)?.textContent),
+    extractVisibleField(doc.querySelector(RENDERED_TITLE), doc, { staticOnly: true }),
+    extractVisibleField(doc.querySelector(RENDERED_ID), doc, { staticOnly: true }),
     liMarker,
   ].join("\n");
 }
@@ -293,13 +296,13 @@ export function postingKey(doc: Document, href: string): string {
       : { length: 0, prefix: "", tail: "", childCount: 0 };
   const ld = doc.querySelectorAll('script[type="application/ld+json"]').length;
   const meta = (p: string) => doc.querySelector(`meta[property="${p}"], meta[name="${p}"]`)?.getAttribute("content") ?? "";
-  const ashbyHeading = clean(doc.querySelector(".ashby-job-posting-heading")?.textContent);
+  const ashbyHeading = extractVisibleField(doc.querySelector(".ashby-job-posting-heading"), doc, { staticOnly: true });
   const liMarker = classifyHost(hostFromHref(href)) === "linkedin" || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null
     ? linkedInPostingMarker(doc)
     : "";
   // Length and opening (plus tail when truncated) together: two postings' bodies rarely agree on all of them.
   return [
-    href, doc.title ?? "", clean(doc.querySelector(RENDERED_TITLE)?.textContent), clean(doc.querySelector(RENDERED_ID)?.textContent),
+    href, doc.title ?? "", extractVisibleField(doc.querySelector(RENDERED_TITLE), doc, { staticOnly: true }), extractVisibleField(doc.querySelector(RENDERED_ID), doc, { staticOnly: true }),
     ashbyHeading, fp.length, fp.prefix, fp.tail, fp.childCount, ld, meta("og:title"), meta("og:description").length, meta("description").length, liMarker,
   ].join("\n");
 }
@@ -312,9 +315,9 @@ export function postingKey(doc: Document, href: string): string {
  * (Workday's apply steps keep the id in every URL and may show no header); one without
  * an id here, only when, with no header, the tab title names it.
  */
-export function postingIsCurrent(p: Record<string, unknown>, doc: Document, ctx: JobReadContext): boolean {
+export function postingIsCurrent(p: Record<string, unknown>, doc: Document, ctx: JobReadContext, styleCache?: StyleCache): boolean {
   const href = ctx.href ?? "", loadedHref = ctx.loadedHref ?? "";
-  const heading = clean(doc.querySelector(RENDERED_TITLE)?.textContent);
+  const heading = extractVisibleField(doc.querySelector(RENDERED_TITLE), doc, { styleCache });
   const t = text(p.title);
   if (!routeChanged(href, ctx.loadedHref)) return heading ? sameTitle(t, heading) : true;
   if (idIn(p, loadedHref) && !idIn(p, href)) return false;
@@ -355,15 +358,16 @@ export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
   }
   const href = ctx.href ?? "", loadedHref = ctx.loadedHref ?? "";
   const navigated = routeChanged(href, ctx.loadedHref);
-  const heading = clean(doc.querySelector(RENDERED_TITLE)?.textContent);
-  const renderedBody = renderedText(doc.querySelector(RENDERED_DESCRIPTION), doc);
+  const styleCache: StyleCache = new WeakMap();
+  const heading = extractVisibleField(doc.querySelector(RENDERED_TITLE), doc, { styleCache });
+  const renderedBody = renderedText(doc.querySelector(RENDERED_DESCRIPTION), doc, styleCache);
   // A board changes the URL before it swaps the posting on screen. A posting whose id is
   // in the URL the document loaded at and not in this one is the loaded page's; while the
   // page still shows it, it has not caught up yet and there is nothing of this URL's to
   // read. The requisition id on screen says which posting is shown; without one, the
   // header and the body's opening and closing do (two postings can share a title).
   const leftBehind = navigated ? found.filter(p => idIn(p, loadedHref) && !idIn(p, href)) : [];
-  const shownId = clean(doc.querySelector(RENDERED_ID)?.textContent);
+  const shownId = extractVisibleField(doc.querySelector(RENDERED_ID), doc, { styleCache });
   const stillShown = (p: Record<string, unknown>): boolean => {
     if (shownId) return hasId(shownId, postingId(p));
     return heading !== "" && sameTitle(text(p.title), heading) &&
@@ -378,7 +382,7 @@ export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
   // a tab title that is nothing but the og:title is a page that updated neither (a board's
   // name in both). On a board that always renders its posting, og tags alone are a landing
   // page, not a posting.
-  const jp = found.find(p => postingIsCurrent(p, doc, ctx));
+  const jp = found.find(p => postingIsCurrent(p, doc, ctx, styleCache));
   const meta = (p: string) => doc.querySelector(`meta[property="${p}"], meta[name="${p}"]`)?.getAttribute("content") ?? "";
   const ogTitle = meta("og:title");
   const metaOk = !(rendersPosting && !jp) && (
@@ -386,7 +390,7 @@ export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
       : heading ? sameTitle(ogTitle, heading) : true);
   const org = jp?.hiringOrganization;
   let company = text(typeof org === "object" && org !== null ? (org as Record<string, unknown>).name : org) || (metaOk ? meta("og:site_name") : "");
-  const ashbyHeading = clean(doc.querySelector(".ashby-job-posting-heading")?.textContent);
+  const ashbyHeading = extractVisibleField(doc.querySelector(".ashby-job-posting-heading"), doc, { styleCache });
   const title = heading || text(jp?.title) || ashbyHeading || (metaOk ? ogTitle : "") || (navigated || rendersPosting ? "" : doc.title);
   let description = jp ? htmlToText(text(jp.description), doc) : metaOk ? meta("og:description") || meta("description") : "";
 
@@ -397,8 +401,8 @@ export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
   // logged-in account chrome are stripped before reading text.
   let fallbackBody = "";
   if (!jp) {
-    fallbackBody = extractDescriptionText(doc.querySelector(SPECIFIC_DESCRIPTION_BODY), doc)
-      || extractDescriptionText(doc.querySelector(GENERIC_DESCRIPTION_BODY), doc);
+    fallbackBody = extractDescriptionText(doc.querySelector(SPECIFIC_DESCRIPTION_BODY), doc, styleCache)
+      || extractDescriptionText(doc.querySelector(GENERIC_DESCRIPTION_BODY), doc, styleCache);
   }
   const bodies = jp ? [renderedBody] : [renderedBody, fallbackBody];
   for (const body of bodies) {
@@ -459,7 +463,7 @@ export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
 
   const location = clean(
     (jp && (formatJsonLdLocation(jp.jobLocation, jp.jobLocationType) || (jp.applicantLocationRequirements ? formatJsonLdLocation(jp.applicantLocationRequirements, jp.jobLocationType) : "")))
-    || clean(doc.querySelector('[data-automation-id="locations"] dd, .job__location, .posting-categories .location, [data-qa="job-location"]')?.textContent)
+    || extractVisibleField(doc.querySelector('[data-automation-id="locations"] dd, .job__location, .posting-categories .location, [data-qa="job-location"]'), doc, { styleCache })
     || (metaOk ? clean(meta("job:location") || meta("location")) : ""),
   ).slice(0, MAX_LOCATION_CHARS);
 

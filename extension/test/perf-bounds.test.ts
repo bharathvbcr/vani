@@ -240,6 +240,47 @@ describe("postingKey and postingHeaderKey stability (Req 5)", () => {
     tailEl.textContent = "Second tail update";
     expect(postingKey(doc, url)).not.toBe(keyWithEmptySpecific);
   });
+
+  test("postingHeaderKey and postingKey ignore statically hidden text with zero getComputedStyle calls", () => {
+    let styleCalls = 0;
+    const win = {
+      getComputedStyle(): CSSStyleDeclaration {
+        styleCalls++;
+        return makeStyle();
+      },
+    } as unknown as Window;
+
+    const hiddenTrap = new FakeEl("span", { hidden: "" }, "TRAP_V1");
+    const h1 = new FakeEl("h1", { "data-automation-id": "jobPostingHeader" }).append("Staff Go Engineer", hiddenTrap);
+    const reqDd = new FakeEl("dd", {}).append("JR_42", new FakeEl("span", { "aria-hidden": "true" }, "TRAP_ID"));
+    const reqDl = new FakeEl("dl", { "data-automation-id": "requisitionId" }).append(reqDd);
+    const descHidden = new FakeEl("span", { style: "display: none" }, "HIDDEN_DESC_V1");
+    const content = new FakeEl("div", { id: "content" }).append(h1, reqDl, new FakeEl("p", {}, "Visible prose."), descHidden);
+    const body = new FakeEl("body").append(content);
+    const doc = {
+      title: "Staff Go Engineer - Acme",
+      body,
+      defaultView: win,
+      querySelector: (s: string) => body.querySelector(s),
+      querySelectorAll: (s: string) => body.querySelectorAll(s),
+    } as unknown as Document;
+
+    const url = "https://acme.wd5.myworkdayjobs.com/en-US/Ext/job/Remote/Staff-Go-Engineer_JR_42";
+    const hBefore = postingHeaderKey(doc, url);
+    const kBefore = postingKey(doc, url);
+    expect(styleCalls).toBe(0);
+    expect(hBefore).not.toContain("TRAP_V1");
+    expect(hBefore).not.toContain("TRAP_ID");
+    expect(kBefore).not.toContain("TRAP_V1");
+    expect(kBefore).not.toContain("HIDDEN_DESC_V1");
+
+    // Mutating hidden trap text leaves both keys unchanged and still calls getComputedStyle 0 times
+    hiddenTrap.textContent = "TRAP_V2_MUTATED";
+    descHidden.textContent = "HIDDEN_DESC_V2_MUTATED";
+    expect(postingHeaderKey(doc, url)).toBe(hBefore);
+    expect(postingKey(doc, url)).toBe(kBefore);
+    expect(styleCalls).toBe(0);
+  });
 });
 
 describe("isHiddenLive and walkLiveText style caching (Req 6)", () => {

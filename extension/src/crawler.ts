@@ -19,7 +19,7 @@ import { isRecord } from "./guards";
 import { type IngestOutcome, type IngestPage, type IngestSource, MAX_INGEST_JOBS, MAX_SNIPPET, buildIngestBatch, describeIngest, isIngestReply, leftOutText, prepareIngest, sendable } from "./ingest";
 import { findLinkedInCardButton, findLinkedInNextButton, findLinkedInScrollContainer, isLinkedInHost, linkedInJobId, readLinkedInDetail } from "./linkedin";
 import { type UserTargetProfile, rankListing } from "./relevance";
-import { type HtmlParser, extractVisibleHtml } from "./visibletext";
+import { type HtmlParser, type StyleCache, extractVisibleField, extractVisibleHtml } from "./visibletext";
 
 export { clipBytes, excerpt, plainText };
 
@@ -823,8 +823,9 @@ export function findNext(doc: Document, pageUrl: string): NextStep {
   };
   const found = doc.querySelectorAll('button, a, [role="button"]');
   const all = Array.from(found).slice(0, MAX_CONTROLS).filter(el => !inCarousel(el as HTMLElement)) as HTMLElement[];
+  const styleCache: StyleCache = new WeakMap();
   const label = (el: HTMLElement) => (el.getAttribute("aria-label") ?? "").replace(/\s+/g, " ").trim();
-  const text = (el: HTMLElement) => (el.textContent ?? "").replace(/\s+/g, " ").trim();
+  const text = (el: HTMLElement) => extractVisibleField(el, doc, { styleCache });
   // Strongest signal first; a bare arrow (often a carousel's) only when nothing better is there.
   const tiers: Array<(el: HTMLElement) => boolean> = [
     el => el.getAttribute("data-uxi-element-id") === "next" || el.getAttribute("data-testid") === "pagination-controls-next-button-visible",

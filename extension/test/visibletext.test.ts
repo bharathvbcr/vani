@@ -4,11 +4,12 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { cardRest, readCard } from "../src/card";
 import { crawlListing, crawlWorkday, parseWorkdayBoard, type Http, type PageDeps } from "../src/crawler";
 import { extractDetail } from "../src/detail";
-import { htmlToText } from "../src/jobinfo";
+import { htmlToText, postingIsCurrent, readJobInfo } from "../src/jobinfo";
 import { scrapePageJobs } from "../src/scraper";
-import { extractVisibleElement, extractVisibleHtml, type HtmlParser } from "../src/visibletext";
+import { extractVisibleElement, extractVisibleField, extractVisibleHtml, type HtmlParser, type StyleCache } from "../src/visibletext";
 
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
@@ -62,35 +63,48 @@ class MockNode {
   }
 }
 
+function matchesSimple(n: MockNode, sel: string): boolean {
+  let rest = sel.trim();
+  if (!rest) return false;
+  const tag = /^[a-zA-Z][a-zA-Z0-9-]*/.exec(rest)?.[0];
+  if (tag) {
+    if (n.localName !== tag.toLowerCase()) return false;
+    rest = rest.slice(tag.length);
+  }
+  while (rest) {
+    const id = /^#([\w-]+)/.exec(rest);
+    const cls = /^\.([\w-]+)/.exec(rest);
+    const at = /^\[([\w-]+)(?:([*]?=)['"]?([^'"\]]*)['"]?)?\]/.exec(rest);
+    if (id) {
+      if (n.getAttribute("id") !== id[1]) return false;
+      rest = rest.slice(id[0].length);
+    } else if (cls) {
+      const classes = (n.attrs["class"] ?? "").split(/\s+/).filter(Boolean);
+      if (!classes.includes(cls[1]!)) return false;
+      rest = rest.slice(cls[0].length);
+    } else if (at) {
+      const v = n.getAttribute(at[1]!);
+      if (v === null) return false;
+      if (at[2] === "=" && v !== at[3]) return false;
+      if (at[2] === "*=" && !v.includes(at[3]!)) return false;
+      rest = rest.slice(at[0].length);
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
 function matchesSelector(n: MockNode, sel: string): boolean {
   return sel.split(",").some(part => {
-    let rest = part.trim();
-    if (!rest) return false;
-    const tag = /^[a-zA-Z][a-zA-Z0-9-]*/.exec(rest)?.[0];
-    if (tag) {
-      if (n.localName !== tag.toLowerCase()) return false;
-      rest = rest.slice(tag.length);
-    }
-    while (rest) {
-      const id = /^#([\w-]+)/.exec(rest);
-      const cls = /^\.([\w-]+)/.exec(rest);
-      const at = /^\[([\w-]+)(?:([*]?=)['"]?([^'"\]]*)['"]?)?\]/.exec(rest);
-      if (id) {
-        if (n.getAttribute("id") !== id[1]) return false;
-        rest = rest.slice(id[0].length);
-      } else if (cls) {
-        const classes = (n.attrs["class"] ?? "").split(/\s+/).filter(Boolean);
-        if (!classes.includes(cls[1]!)) return false;
-        rest = rest.slice(cls[0].length);
-      } else if (at) {
-        const v = n.getAttribute(at[1]!);
-        if (v === null) return false;
-        if (at[2] === "=" && v !== at[3]) return false;
-        if (at[2] === "*=" && !v.includes(at[3]!)) return false;
-        rest = rest.slice(at[0].length);
-      } else {
-        return false;
-      }
+    const segments = part.trim().split(/\s+/).filter(Boolean);
+    if (segments.length === 0) return false;
+    if (!matchesSimple(n, segments[segments.length - 1]!)) return false;
+    let cur = n.parent;
+    for (let i = segments.length - 2; i >= 0; i--) {
+      while (cur && !matchesSimple(cur, segments[i]!)) cur = cur.parent;
+      if (!cur) return false;
+      cur = cur.parent;
     }
     return true;
   });
@@ -264,6 +278,44 @@ describe("visibletext.ts core extraction", () => {
     expect(out).toContain("Lead backend architecture.");
     expect(out).not.toContain("TRAP_COMPUTED");
     expect(out).not.toContain("Apply");
+  });
+
+  test("extractVisibleField folds whitespace, skips NON_PROSE_TAGS and hidden nodes, caches styles, and supports allowChrome/staticOnly", () => {
+    const doc = makeDocFromHtml(
+      '<header id="hdr"><h1>  Staff\n  <span>Go</span>  Engineer <span hidden>TRAP_H</span><span class="css-hide">TRAP_C</span><script>TRAP_S</script><style>.a{}</style></h1></header>',
+    );
+    const hdr = doc.querySelector("#hdr")!;
+    const cssHide = hdr.querySelector(".css-hide")!;
+    const styleReads = new Map<unknown, number>();
+    const styles = new Map<unknown, Partial<CSSStyleDeclaration>>([
+      [cssHide, { display: "none" }],
+    ]);
+    const liveDoc = {
+      defaultView: {
+        DOMParser: MockDOMParser,
+        getComputedStyle: (n: unknown) => {
+          styleReads.set(n, (styleReads.get(n) ?? 0) + 1);
+          return (styles.get(n) ?? {}) as CSSStyleDeclaration;
+        },
+      },
+    } as unknown as Document;
+
+    const cache: StyleCache = new WeakMap();
+    // Default allowChrome: true keeps heading inside <header> while stripping hidden descendants and non-prose tags
+    expect(extractVisibleField(hdr, liveDoc, { styleCache: cache })).toBe("Staff Go Engineer");
+    const readsAfterFirst = styleReads.get(hdr) ?? 0;
+    expect(readsAfterFirst).toBe(1);
+    // Reusing styleCache avoids repeat getComputedStyle calls
+    expect(extractVisibleField(hdr, liveDoc, { styleCache: cache })).toBe("Staff Go Engineer");
+    expect(styleReads.get(hdr)).toBe(1);
+
+    // allowChrome: false excludes <header> / <nav> containers
+    expect(extractVisibleField(hdr, liveDoc, { allowChrome: false, styleCache: cache })).toBe("");
+
+    // staticOnly: true skips static hidden traps without calling getComputedStyle
+    styleReads.clear();
+    expect(extractVisibleField(hdr, liveDoc, { staticOnly: true })).toBe("Staff Go Engineer TRAP_C");
+    expect(styleReads.size).toBe(0);
   });
 });
 
@@ -466,9 +518,373 @@ describe("regression tests for all four hidden-text bypass paths", () => {
   });
 });
 
+describe("regression tests for visible field extraction across boards and readJobInfo", () => {
+  function docWithHiddenClass(html: string, title = "Careers"): Document {
+    const parsed = inertParseHtml(html) as unknown as {
+      body: MockNode;
+      documentElement: MockNode;
+      querySelector: (s: string) => MockNode | null;
+      querySelectorAll: (s: string) => MockNode[];
+    };
+    const styles = new Map<unknown, Partial<CSSStyleDeclaration>>();
+    for (const el of parsed.querySelectorAll(".sheet-hidden")) {
+      styles.set(el, { display: "none" });
+    }
+    for (const el of parsed.querySelectorAll(".sheet-opacity")) {
+      styles.set(el, { opacity: "0" });
+    }
+    return {
+      title,
+      body: parsed.body,
+      documentElement: parsed.documentElement,
+      querySelector: (s: string) => parsed.querySelector(s),
+      querySelectorAll: (s: string) => parsed.querySelectorAll(s),
+      defaultView: {
+        DOMParser: MockDOMParser,
+        getComputedStyle: (n: unknown) => (styles.get(n) ?? {}) as CSSStyleDeclaration,
+      },
+    } as unknown as Document;
+  }
+
+  const FIELD_TRAP =
+    '<span hidden>TRAP_H</span>' +
+    '<span inert>TRAP_I</span>' +
+    '<span aria-hidden="true">TRAP_A</span>' +
+    '<span class="sr-only">TRAP_SR</span>' +
+    '<span style="display:none">TRAP_DN</span>' +
+    '<span style="visibility:hidden">TRAP_VH</span>' +
+    '<span style="opacity:0">TRAP_OP</span>' +
+    '<span style="font-size:0px">TRAP_FS</span>' +
+    '<span class="sheet-hidden">TRAP_CSS</span>' +
+    '<span class="sheet-opacity">TRAP_CSS_OP</span>' +
+    '<script>TRAP_SC</script><style>TRAP_ST</style>';
+
+  const assertNoFieldTrap = (s: string | undefined): void => {
+    for (const tok of ["TRAP_H", "TRAP_I", "TRAP_A", "TRAP_SR", "TRAP_DN", "TRAP_VH", "TRAP_OP", "TRAP_FS", "TRAP_CSS", "TRAP_CSS_OP", "TRAP_SC", "TRAP_ST"]) {
+      expect(s ?? "").not.toContain(tok);
+    }
+  };
+
+  test("Indeed strips static and computed-style traps from title, company, location, salary, and snippet", () => {
+    const doc = docWithHiddenClass(`
+      <div class="job_seen_beacon">
+        <h2 class="jobTitle"><a href="/viewjob?jk=abc123">Staff Go Engineer${FIELD_TRAP}</a></h2>
+        <span data-testid="company-name">Acme Cloud${FIELD_TRAP}</span>
+        <div data-testid="text-location">Seattle, WA${FIELD_TRAP}</div>
+        <div class="salary-snippet-container">$180,000 - $210,000 a year${FIELD_TRAP}</div>
+        <div class="job-snippet">Build resilient distributed systems.${FIELD_TRAP}</div>
+      </div>
+    `);
+    const res = scrapePageJobs(doc, "www.indeed.com", undefined, "https://www.indeed.com/jobs?q=go");
+    expect(res.jobs).toHaveLength(1);
+    const job = res.jobs[0]!;
+    expect(job.title).toBe("Staff Go Engineer");
+    expect(job.company).toBe("Acme Cloud");
+    expect(job.location).toBe("Seattle, WA");
+    expect(job.salary).toBe("$180,000 - $210,000 a year");
+    expect(job.snippet).toBe("Build resilient distributed systems.");
+    assertNoFieldTrap(`${job.title} ${job.company} ${job.location} ${job.salary} ${job.snippet}`);
+  });
+
+  test("Workday strips static and computed-style traps from company, title, location, and postedOn", () => {
+    const doc = docWithHiddenClass(`
+      <div data-automation-id="companyName">Nvidia${FIELD_TRAP}</div>
+      <ul>
+        <li>
+          <a data-automation-id="jobTitle" href="/en-US/External/job/Santa-Clara/Senior-Systems-Engineer_JR12345">Senior Systems Engineer${FIELD_TRAP}</a>
+          <div data-automation-id="locations">Santa Clara, CA${FIELD_TRAP}</div>
+          <div data-automation-id="postedOn">Posted Today${FIELD_TRAP}</div>
+        </li>
+      </ul>
+    `);
+    const res = scrapePageJobs(doc, "nvidia.wd5.myworkdayjobs.com", undefined, "https://nvidia.wd5.myworkdayjobs.com/en-US/External");
+    expect(res.jobs).toHaveLength(1);
+    const job = res.jobs[0]!;
+    expect(job.title).toBe("Senior Systems Engineer");
+    expect(job.company).toBe("Nvidia");
+    expect(job.location).toBe("Santa Clara, CA");
+    expect(job.posted).toBe("Posted Today");
+    assertNoFieldTrap(`${job.title} ${job.company} ${job.location} ${job.posted} ${job.snippet}`);
+  });
+
+  test("Greenhouse (modern and classic) strips hidden traps from title, company, location, and department snippet", () => {
+    const modernDoc = docWithHiddenClass(`
+      <header><h1>Acme AI${FIELD_TRAP}</h1></header>
+      <section class="job-posts--table--department">
+        <h3>Core Infrastructure${FIELD_TRAP}</h3>
+        <table><tbody>
+          <tr class="job-post">
+            <td>
+              <a href="/acme/jobs/1001">
+                <p class="body--medium">Principal Platform Engineer${FIELD_TRAP}</p>
+                <p class="body__secondary">San Francisco, CA${FIELD_TRAP}</p>
+              </a>
+            </td>
+          </tr>
+        </tbody></table>
+      </section>
+    `);
+    const modernRes = scrapePageJobs(modernDoc, "job-boards.greenhouse.io", undefined, "https://job-boards.greenhouse.io/acme");
+    expect(modernRes.jobs).toHaveLength(1);
+    expect(modernRes.jobs[0]!.title).toBe("Principal Platform Engineer");
+    expect(modernRes.jobs[0]!.company).toBe("Acme AI");
+    expect(modernRes.jobs[0]!.location).toBe("San Francisco, CA");
+    expect(modernRes.jobs[0]!.snippet).toBe("Core Infrastructure • San Francisco, CA");
+    assertNoFieldTrap(`${modernRes.jobs[0]!.title} ${modernRes.jobs[0]!.company} ${modernRes.jobs[0]!.location} ${modernRes.jobs[0]!.snippet}`);
+
+    const classicDoc = docWithHiddenClass(`
+      <h1>Beta Labs${FIELD_TRAP}</h1>
+      <div class="opening">
+        <a href="/betalabs/jobs/2002">Staff Backend Engineer${FIELD_TRAP}</a>
+        <span class="location">New York, NY${FIELD_TRAP}</span>
+      </div>
+    `);
+    const classicRes = scrapePageJobs(classicDoc, "boards.greenhouse.io", undefined, "https://boards.greenhouse.io/betalabs");
+    expect(classicRes.jobs).toHaveLength(1);
+    expect(classicRes.jobs[0]!.title).toBe("Staff Backend Engineer");
+    expect(classicRes.jobs[0]!.company).toBe("Beta Labs");
+    expect(classicRes.jobs[0]!.location).toBe("New York, NY");
+    assertNoFieldTrap(`${classicRes.jobs[0]!.title} ${classicRes.jobs[0]!.company} ${classicRes.jobs[0]!.location}`);
+  });
+
+  test("Lever strips hidden traps from title, company, and location", () => {
+    const doc = docWithHiddenClass(`
+      <h1>Shield Robotics${FIELD_TRAP}</h1>
+      <div class="posting">
+        <a class="posting-title" href="https://jobs.lever.co/shield/a2627727-1714-46fd-8724-3557bc17c696">
+          <h5 data-qa="posting-name">Autonomy Systems Engineer${FIELD_TRAP}</h5>
+        </a>
+        <span class="location">San Diego, CA${FIELD_TRAP}</span>
+      </div>
+    `);
+    const res = scrapePageJobs(doc, "jobs.lever.co", undefined, "https://jobs.lever.co/shield");
+    expect(res.jobs).toHaveLength(1);
+    const job = res.jobs[0]!;
+    expect(job.title).toBe("Autonomy Systems Engineer");
+    expect(job.company).toBe("Shield Robotics");
+    expect(job.location).toBe("San Diego, CA");
+    assertNoFieldTrap(`${job.title} ${job.company} ${job.location} ${job.snippet}`);
+  });
+
+  test("Ashby cards and single posting strip hidden traps from title, location, salary, and snippet", () => {
+    const boardDoc = docWithHiddenClass(`
+      <h1>Perplexity${FIELD_TRAP}</h1>
+      <a href="/perplexity/11111111-2222-3333-4444-555555555555">
+        <div class="ashby-job-posting-brief">
+          <h3 class="ashby-job-posting-brief-title">Applied AI Engineer${FIELD_TRAP}</h3>
+          <div class="ashby-job-posting-brief-details">
+            <p>Engineering • San Francisco, CA • Full time • Hybrid${FIELD_TRAP}</p>
+            <p class="compensation">$200K – $250K${FIELD_TRAP}</p>
+          </div>
+        </div>
+      </a>
+    `);
+    const boardRes = scrapePageJobs(boardDoc, "jobs.ashbyhq.com", undefined, "https://jobs.ashbyhq.com/perplexity");
+    expect(boardRes.jobs).toHaveLength(1);
+    expect(boardRes.jobs[0]!.title).toBe("Applied AI Engineer");
+    expect(boardRes.jobs[0]!.location).toBe("San Francisco, CA");
+    expect(boardRes.jobs[0]!.salary).toBe("$200K – $250K");
+    assertNoFieldTrap(`${boardRes.jobs[0]!.title} ${boardRes.jobs[0]!.location} ${boardRes.jobs[0]!.salary} ${boardRes.jobs[0]!.snippet}`);
+
+    const singleDoc = docWithHiddenClass(`
+      <h1 class="ashby-job-posting-heading">Staff Search Engineer${FIELD_TRAP}</h1>
+      <div class="ashby-job-posting-left-pane">
+        <div><h2>Location${FIELD_TRAP}</h2><p>San Francisco, CA${FIELD_TRAP}</p></div>
+        <div><h2>Compensation${FIELD_TRAP}</h2><p>$220K – $260K${FIELD_TRAP}</p></div>
+      </div>
+      <div class="ashby-job-posting-description"><p>Build large-scale retrieval systems.${FIELD_TRAP}</p></div>
+    `);
+    const singleRes = scrapePageJobs(singleDoc, "jobs.ashbyhq.com", undefined, "https://jobs.ashbyhq.com/perplexity/11111111-2222-3333-4444-555555555555");
+    expect(singleRes.jobs).toHaveLength(1);
+    expect(singleRes.jobs[0]!.title).toBe("Staff Search Engineer");
+    expect(singleRes.jobs[0]!.location).toBe("San Francisco, CA");
+    expect(singleRes.jobs[0]!.salary).toBe("$220K – $260K");
+    assertNoFieldTrap(`${singleRes.jobs[0]!.title} ${singleRes.jobs[0]!.location} ${singleRes.jobs[0]!.salary} ${singleRes.jobs[0]!.snippet} ${singleRes.jobs[0]!.description}`);
+  });
+
+  test("Generic cards (readCard, cardRest, and scrapeGeneric) strip static and computed-style traps", () => {
+    const doc = docWithHiddenClass(`
+      <div class="job-card">
+        <a href="/careers/staff-platform-1234">
+          <h3 class="sheet-hidden">TRAP_HIDDEN_HEADING</h3>
+          <h3>Staff Platform Engineer${FIELD_TRAP}</h3>
+          <div class="job-location">Austin, TX${FIELD_TRAP}</div>
+        </a>
+        <p>Own core Kubernetes clusters.${FIELD_TRAP}</p>
+        <p class="sheet-hidden">TRAP_HIDDEN_PARAGRAPH $999,000 - $1,000,000</p>
+      </div>
+    `, "Acme | Careers");
+
+    const cardEl = doc.querySelector("a")!;
+    const card = readCard(cardEl, doc);
+    expect(card.title).toBe("Staff Platform Engineer");
+    expect(card.location).toBe("Austin, TX");
+    const rest = cardRest(doc.querySelector(".job-card")!, card.title, doc);
+    expect(rest).toBe("Own core Kubernetes clusters.");
+    assertNoFieldTrap(`${card.title} ${card.location} ${rest}`);
+
+    const res = scrapePageJobs(doc, "careers.acme.example", undefined, "https://careers.acme.example/careers");
+    expect(res.jobs).toHaveLength(1);
+    expect(res.jobs[0]!.title).toBe("Staff Platform Engineer");
+    expect(res.jobs[0]!.location).toBe("Austin, TX");
+    expect(res.jobs[0]!.snippet).toBe("Own core Kubernetes clusters.");
+    expect(res.jobs[0]!.salary).toBeUndefined();
+    assertNoFieldTrap(`${res.jobs[0]!.title} ${res.jobs[0]!.location} ${res.jobs[0]!.snippet} ${res.jobs[0]!.salary}`);
+  });
+
+  test("readJobInfo and postingIsCurrent strip hidden traps from Workday/Ashby titles, ids, and locations", () => {
+    const wdDoc = docWithHiddenClass(`
+      <header>
+        <h1 data-automation-id="jobPostingHeader">Senior Go Engineer${FIELD_TRAP}</h1>
+      </header>
+      <dl data-automation-id="requisitionId"><dt>ID</dt><dd>JR_9001${FIELD_TRAP}</dd></dl>
+      <dl data-automation-id="locations"><dt>Location</dt><dd>Remote, US${FIELD_TRAP}</dd></dl>
+      <div data-automation-id="jobPostingDescription">
+        <p>Design and operate high-throughput distributed services in Go and TypeScript across multiple regions.${FIELD_TRAP}</p>
+      </div>
+    `, "Senior Go Engineer");
+
+    const wdInfo = readJobInfo(wdDoc, { href: "https://acme.wd5.myworkdayjobs.com/en-US/Ext/job/Remote/Senior-Go-Engineer_JR_9001", portal: "workday" });
+    expect(wdInfo.title).toBe("Senior Go Engineer");
+    expect(wdInfo.location).toBe("Remote, US");
+    assertNoFieldTrap(`${wdInfo.title} ${wdInfo.location} ${wdInfo.description}`);
+    expect(postingIsCurrent({ title: "Senior Go Engineer", identifier: "JR_9001" }, wdDoc, { href: "https://acme.wd5.myworkdayjobs.com/en-US/Ext/job/Remote/Senior-Go-Engineer_JR_9001" })).toBe(true);
+
+    const ashbyDoc = docWithHiddenClass(`
+      <h1 class="ashby-job-posting-heading">Staff ML Engineer${FIELD_TRAP}</h1>
+      <div class="job__location">New York, NY${FIELD_TRAP}</div>
+      <div class="ashby-job-posting-description">
+        <p>Train and serve production language models with strict latency and reliability targets.${FIELD_TRAP}</p>
+      </div>
+    `, "Staff ML Engineer @ Acme");
+
+    const ashbyInfo = readJobInfo(ashbyDoc, {
+      href: "https://jobs.ashbyhq.com/acme/11111111-2222-3333-4444-555555555555",
+      loadedHref: "https://jobs.ashbyhq.com/acme",
+      portal: "ashby",
+    });
+    expect(ashbyInfo.title).toBe("Staff ML Engineer");
+    expect(ashbyInfo.location).toBe("New York, NY");
+    assertNoFieldTrap(`${ashbyInfo.title} ${ashbyInfo.location} ${ashbyInfo.description}`);
+  });
+});
+
 describe("static guardrails for centralized visible text extraction", () => {
   const SRC_DIR = join(import.meta.dir, "..", "src");
   const CAPTURE_FILES = ["detail.ts", "crawler.ts", "scraper.ts", "jobinfo.ts", "linkedin.ts", "visibletext.ts"];
+
+  /** Strips JS/TS line and block comments while preserving line breaks and string literals. */
+  function stripComments(src: string): string {
+    let out = "";
+    let i = 0;
+    while (i < src.length) {
+      const ch = src[i]!;
+      const next = src[i + 1] ?? "";
+      if (ch === "'" || ch === '"' || ch === "`") {
+        const q = ch;
+        out += ch;
+        i++;
+        while (i < src.length) {
+          const c = src[i]!;
+          out += c;
+          if (c === "\\" && i + 1 < src.length) {
+            out += src[i + 1]!;
+            i += 2;
+            continue;
+          }
+          i++;
+          if (c === q) break;
+        }
+        continue;
+      }
+      if (ch === "/" && next === "/") {
+        i += 2;
+        while (i < src.length && src[i] !== "\n") i++;
+        continue;
+      }
+      if (ch === "/" && next === "*") {
+        i += 2;
+        while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) {
+          if (src[i] === "\n") out += "\n";
+          i++;
+        }
+        i += 2;
+        continue;
+      }
+      out += ch;
+      i++;
+    }
+    return out;
+  }
+
+  // Allowlist of permitted .textContent reads across capture modules:
+  // ONLY structured <script> data blocks (JSON-LD, __remixContext, __appData) and low-level text-node/leaf walks.
+  // Any other .textContent or any .innerText read must route through extension/src/visibletext.ts (extractVisibleField / extractVisibleElement).
+  const ALLOWED_TEXT_READS: Readonly<Record<string, { maxCount: number; patterns: readonly RegExp[] }>> = {
+    "scraper.ts": {
+      maxCount: 3, // readAshbyAppData (__appData), scrapeJsonLd (JSON-LD), scrapeRemixGreenhouse (__remixContext)
+      patterns: [
+        /^const raw = s\.textContent \?\? "";$/,
+        /^const parsed = JSON\.parse\(s\.textContent \?\? ""\);$/,
+      ],
+    },
+    "jobinfo.ts": {
+      maxCount: 6, // 2 <script> reads (JSON-LD, __remixContext/__appData) + 4 low-level walk reads in boundedBodyFingerprint
+      patterns: [
+        /^const raw = s\.textContent \?\? "";$/,
+        /^const t = (?:node|el)\.textContent \?\? "";$/,
+      ],
+    },
+    "card.ts": {
+      maxCount: 4, // 4 low-level TEXT_NODE reads gated by c.nodeType === TEXT_NODE
+      patterns: [
+        /^out \+= c\.textContent \?\? "";$/,
+        /^const t = clean\(c\.textContent\);$/,
+        /^if \(c\.nodeType === TEXT_NODE\) out \+= c\.textContent \?\? "";$/,
+      ],
+    },
+    "detail.ts": {
+      maxCount: 5, // 1 JSON-LD <script> read + 4 low-level walkPruned/walkRaw text-node/leaf reads
+      patterns: [
+        /^const raw = s\.textContent \?\? "";$/,
+        /^if \(nt === TEXT_NODE\) return leafTextRes\(node\.textContent \?\? "", inAnchor\);$/,
+        /^const raw = e\.textContent \?\? "";$/,
+        /^if \(nt === TEXT_NODE\) return node\.textContent \?\? "";$/,
+        /^if \(nodes\.length === 0\) return wrapElementText\(tag, e\.textContent \?\? ""\);$/,
+      ],
+    },
+    "crawler.ts": {
+      maxCount: 0,
+      patterns: [],
+    },
+  };
+
+  function findDisallowedTextReads(file: string, content: string): string[] {
+    const rule = ALLOWED_TEXT_READS[file]!;
+    const stripped = stripComments(content);
+    const lines = stripped.split("\n");
+    const violations: string[] = [];
+    let allowedCount = 0;
+
+    for (let idx = 0; idx < lines.length; idx++) {
+      const line = lines[idx]!.trim();
+      if (!/(?:\?\.|\.)(?:textContent|innerText)\b/.test(line)) continue;
+      if (/(?:\?\.|\.)innerText\b/.test(line)) {
+        violations.push(`${file}:${idx + 1}: disallowed .innerText read (${line}) — use extractVisibleField / extractVisibleElement from extension/src/visibletext.ts`);
+        continue;
+      }
+      if (rule.patterns.some(re => re.test(line))) {
+        allowedCount++;
+      } else {
+        violations.push(`${file}:${idx + 1}: unallowlisted .textContent read (${line}) — use extractVisibleField / extractVisibleElement from extension/src/visibletext.ts`);
+      }
+    }
+
+    if (allowedCount > rule.maxCount) {
+      violations.push(`${file}: found ${allowedCount} allowlisted .textContent reads, exceeding limit ${rule.maxCount} — route new DOM reads through extension/src/visibletext.ts`);
+    }
+    return violations;
+  }
 
   test("zero .innerHTML = assignments exist in text-extraction capture modules", () => {
     for (const file of CAPTURE_FILES) {
@@ -484,12 +900,19 @@ describe("static guardrails for centralized visible text extraction", () => {
     }
   });
 
-  test("capture modules do not bypass visibletext.ts with direct unfiltered description .textContent reads", () => {
-    const scraper = readFileSync(join(SRC_DIR, "scraper.ts"), "utf8");
-    expect(/\bclean\(\s*descEl\??\.textContent\s*\)/.test(scraper)).toBe(false);
-    expect(/\bclean\(\s*String\(\s*singlePost\.content\b/.test(scraper)).toBe(false);
+  test("allowlist guardrail blocks unapproved .textContent and .innerText reads across scraper.ts, jobinfo.ts, card.ts, detail.ts, and crawler.ts", () => {
+    for (const file of Object.keys(ALLOWED_TEXT_READS)) {
+      const content = readFileSync(join(SRC_DIR, file), "utf8");
+      expect(findDisallowedTextReads(file, content)).toEqual([]);
+    }
 
     const jobinfo = readFileSync(join(SRC_DIR, "jobinfo.ts"), "utf8");
     expect(/createElement\(\s*["']template["']\s*\)/.test(jobinfo)).toBe(false);
+
+    // Self-check: synthetic bypasses are immediately rejected and point to visibletext.ts
+    expect(findDisallowedTextReads("scraper.ts", "const title = clean(el?.textContent);")[0]).toContain("visibletext.ts");
+    expect(findDisallowedTextReads("jobinfo.ts", "const heading = el.innerText;")[0]).toContain("visibletext.ts");
+    expect(findDisallowedTextReads("card.ts", "const title = clean(a.textContent);")[0]).toContain("visibletext.ts");
+    expect(findDisallowedTextReads("crawler.ts", "const label = el.textContent;")[0]).toContain("visibletext.ts");
   });
 });

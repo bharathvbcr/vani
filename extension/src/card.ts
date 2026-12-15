@@ -10,6 +10,8 @@
 // node budget and a depth bound, so a huge or deeply nested card cannot stall a scrape.
 
 import { clean } from "./guards";
+import { isHiddenLive } from "./visibility";
+import type { StyleCache } from "./visibletext";
 
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
@@ -56,9 +58,14 @@ function isLocation(n: Element): boolean {
     /(^|[\s_-])locations?($|[\s_-])/.test(attr(n, "class"));
 }
 
-/** An element a card read steps over: not text, a badge, or the location row. */
-function isLeftOut(n: Element): boolean {
-  return SKIPPED.has(n.localName) || isBadge(n) || isLocation(n);
+/** An element a card read steps over: not text, a badge, the location row, or hidden. */
+function isLeftOut(n: Element, view?: Window | null, styleCache?: StyleCache): boolean {
+  return SKIPPED.has(n.localName) || isBadge(n) || isLocation(n) || isHiddenLive(n, view, styleCache);
+}
+
+function viewOf(el: Element, doc?: Document | null): Window | null {
+  const ownerDoc = doc ?? (el as { ownerDocument?: Document | null }).ownerDocument ?? null;
+  return ownerDoc?.defaultView ?? null;
 }
 
 function kids(n: Node): Node[] {
@@ -70,7 +77,7 @@ function kids(n: Node): Node[] {
  * skipped; a block element (div, p, br, a list) makes the text more than one run, which the caller reads
  * run by run.
  */
-function phrasingText(root: Node, budget: Budget, depth = 0): string | null {
+function phrasingText(root: Node, budget: Budget, view?: Window | null, styleCache?: StyleCache, depth = 0): string | null {
   if (depth > MAX_DEPTH) return null;
   let out = "";
   for (const c of kids(root)) {
@@ -79,9 +86,9 @@ function phrasingText(root: Node, budget: Budget, depth = 0): string | null {
       out += c.textContent ?? "";
     } else if (c.nodeType === ELEMENT_NODE) {
       const e = c as Element;
-      if (isLeftOut(e)) continue;
+      if (isLeftOut(e, view, styleCache)) continue;
       if (!PHRASING.has(e.localName)) return null;
-      const t = phrasingText(e, budget, depth + 1);
+      const t = phrasingText(e, budget, view, styleCache, depth + 1);
       if (t === null) return null;
       out += t;
     }
@@ -90,8 +97,8 @@ function phrasingText(root: Node, budget: Budget, depth = 0): string | null {
 }
 
 /** The first run of text under `root`: the whole text when it flows inline, else the first block's. */
-function leadText(root: Node, budget: Budget, depth = 0): string {
-  const inline = phrasingText(root, budget);
+function leadText(root: Node, budget: Budget, view?: Window | null, styleCache?: StyleCache, depth = 0): string {
+  const inline = phrasingText(root, budget, view, styleCache);
   if (inline !== null) return clean(inline);
   if (depth > MAX_DEPTH) return "";
   for (const c of kids(root)) {
@@ -99,25 +106,25 @@ function leadText(root: Node, budget: Budget, depth = 0): string {
     if (c.nodeType === TEXT_NODE) {
       const t = clean(c.textContent);
       if (t) return t;
-    } else if (c.nodeType === ELEMENT_NODE && !isLeftOut(c as Element)) {
-      const t = leadText(c, budget, depth + 1);
+    } else if (c.nodeType === ELEMENT_NODE && !isLeftOut(c as Element, view, styleCache)) {
+      const t = leadText(c, budget, view, styleCache, depth + 1);
       if (t) return t;
     }
   }
   return "";
 }
 
-/** Every element under `root` in document order that is not inside a left-out element, up to the budget. */
-function descendants(root: Node, budget: Budget, depth = 0): Element[] {
+/** Every element under `root` in document order that is not inside a left-out or hidden element, up to the budget. */
+function descendants(root: Node, budget: Budget, view?: Window | null, styleCache?: StyleCache, depth = 0): Element[] {
   const out: Element[] = [];
   if (depth > MAX_DEPTH) return out;
   for (const c of kids(root)) {
     if (--budget.left < 0) break;
     if (c.nodeType !== ELEMENT_NODE) continue;
     const e = c as Element;
-    if (SKIPPED.has(e.localName) || isBadge(e)) continue;
+    if (SKIPPED.has(e.localName) || isBadge(e) || isHiddenLive(e, view, styleCache)) continue;
     out.push(e);
-    if (!isLocation(e)) out.push(...descendants(e, budget, depth + 1));
+    if (!isLocation(e)) out.push(...descendants(e, budget, view, styleCache, depth + 1));
   }
   return out;
 }
@@ -131,8 +138,8 @@ function placesOf(text: string): string {
   return new TextEncoder().encode(joined).length > MAX_LOCATION_BYTES ? "" : joined;
 }
 
-/** The text of a left-in-place subtree, for the location row: every text node, badges and icons left out. */
-function rowText(root: Node, budget: Budget, depth = 0): string {
+/** The text of a left-in-place subtree, for the location row: every text node, badges, icons and hidden nodes left out. */
+function rowText(root: Node, budget: Budget, view?: Window | null, styleCache?: StyleCache, depth = 0): string {
   if (depth > MAX_DEPTH) return "";
   let out = "";
   for (const c of kids(root)) {
@@ -140,8 +147,8 @@ function rowText(root: Node, budget: Budget, depth = 0): string {
     if (c.nodeType === TEXT_NODE) out += c.textContent ?? "";
     else if (c.nodeType === ELEMENT_NODE) {
       const e = c as Element;
-      if (SKIPPED.has(e.localName) || isBadge(e)) continue;
-      out += rowText(e, budget, depth + 1);
+      if (SKIPPED.has(e.localName) || isBadge(e) || isHiddenLive(e, view, styleCache)) continue;
+      out += rowText(e, budget, view, styleCache, depth + 1);
     }
   }
   return out;
@@ -149,26 +156,28 @@ function rowText(root: Node, budget: Budget, depth = 0): string {
 
 /**
  * The title and location of the card whose link is `a`. The title is the text of the first headline
- * element (h1-h6, a "title" class) that has any, else the card's first run of text; badges, buttons and
- * the location row never contribute. Text that sits in a location row is returned as `location`.
+ * element (h1-h6, a "title" class) that has any, else the card's first run of text; badges, buttons,
+ * hidden elements, and the location row never contribute. Text that sits in a location row is returned as `location`.
  */
-export function readCard(a: Element): Card {
+export function readCard(a: Element, doc?: Document | null, styleCache?: StyleCache): Card {
+  const view = viewOf(a, doc);
+  if (isHiddenLive(a, view, styleCache)) return { title: "", location: "" };
   // Each pass has its own budget, so a long card cannot starve the pass that reads the title.
-  const inside = descendants(a, { left: MAX_CARD_NODES });
+  const inside = descendants(a, { left: MAX_CARD_NODES }, view, styleCache);
   const reading: Budget = { left: MAX_CARD_NODES };
   let title = "";
   for (const h of inside) {
     if (!isHeadline(h)) continue;
-    title = leadText(h, reading);
+    title = leadText(h, reading, view, styleCache);
     if (title) break;
   }
-  if (!title) title = leadText(a, reading);
+  if (!title) title = leadText(a, reading, view, styleCache);
 
   let location = "";
   const row: Budget = { left: MAX_CARD_NODES };
   for (const e of inside) {
     if (!isLocation(e)) continue;
-    location = placesOf(rowText(e, row));
+    location = placesOf(rowText(e, row, view, styleCache));
     if (location) break;
   }
   return { title, location };
@@ -180,11 +189,13 @@ function isHeadline(e: Element): boolean {
 }
 
 /**
- * The text of a card's container once its badges and location row are left out, each text run on its
+ * The text of a card's container once its badges, hidden nodes, and location row are left out, each text run on its
  * own, with the first occurrence of `title` removed: what the card says beyond its title. Empty when it
  * says nothing more, so a card never hands its title back as its own description.
  */
-export function cardRest(container: Element, title: string): string {
+export function cardRest(container: Element, title: string, doc?: Document | null, styleCache?: StyleCache): string {
+  const view = viewOf(container, doc);
+  if (isHiddenLive(container, view, styleCache)) return "";
   const budget: Budget = { left: MAX_CARD_NODES };
   const runs: string[] = [];
   const walk = (n: Node, depth: number): void => {
@@ -194,7 +205,7 @@ export function cardRest(container: Element, title: string): string {
       if (c.nodeType === TEXT_NODE) {
         const t = clean(c.textContent);
         if (t) runs.push(t);
-      } else if (c.nodeType === ELEMENT_NODE && !isLeftOut(c as Element)) {
+      } else if (c.nodeType === ELEMENT_NODE && !isLeftOut(c as Element, view, styleCache)) {
         walk(c, depth + 1);
       }
     }
