@@ -1763,12 +1763,69 @@ function renderRelevance(rel?: RelevanceResult): void {
 }
 
 let submitReady = false;
+type PopupSubmitPhase = "idle" | "arming" | "clicking" | "awaiting_navigation" | "checking_confirm" | "unconfirmed";
+let submitPhase: PopupSubmitPhase = "idle";
+
+function isSubmitInFlight(phase: PopupSubmitPhase): boolean {
+  return phase === "arming" || phase === "clicking" || phase === "awaiting_navigation" || phase === "checking_confirm";
+}
 
 function syncSubmit(): void {
   const arm = document.querySelector<HTMLInputElement>("#submit-arm");
   const button = document.querySelector<HTMLButtonElement>("#submit-page");
   if (!arm || !button) return;
-  button.disabled = !arm.checked || !submitReady || working.has(button);
+  const inFlight = isSubmitInFlight(submitPhase);
+  button.disabled = inFlight || submitPhase === "unconfirmed" || !arm.checked || !submitReady || working.has(button);
+  if (inFlight) {
+    button.textContent = "Submitting...";
+  } else if (!working.has(button)) {
+    button.textContent = "Submit this page";
+  }
+}
+
+const SUBMIT_OK_MSG = "Submitted. A confirmation is on the page. This does not mark the job Applied.";
+
+function applySubmitOutcome(reply: { sent?: boolean; code?: string; detail?: string; error?: string; phase?: PopupSubmitPhase } | null | undefined, fallbackErr?: string): void {
+  if (!reply || typeof reply !== "object") {
+    if (fallbackErr) status(fallbackErr, "error");
+    return;
+  }
+  if (reply.sent === true) {
+    submitPhase = "idle";
+    syncSubmit();
+    status(SUBMIT_OK_MSG, "ok");
+  } else {
+    submitPhase = reply.code === "unconfirmed" ? "unconfirmed" : (reply.phase ?? "idle");
+    syncSubmit();
+    const msg = reply.detail || reply.error || fallbackErr;
+    if (msg) status(msg, "error");
+  }
+}
+
+async function syncSubmitStatus(tabId: number, seq: number): Promise<void> {
+  try {
+    const st = await bg<{ phase?: PopupSubmitPhase; attemptId?: string; detail?: string }>({ type: "submitStatus", tabId });
+    if (closed || seq !== rescanSeq) return;
+    const phase = st?.phase ?? "idle";
+    submitPhase = phase;
+    syncSubmit();
+    if (phase === "unconfirmed") {
+      status(st?.detail || "The last submit was not confirmed, so it will not be clicked again.", "error");
+      return;
+    }
+    if (!isSubmitInFlight(phase)) return;
+    status("Submitting... Waiting for confirmation.", "ok");
+    const outcome = await bg<{ sent?: boolean; code?: string; detail?: string; error?: string; phase?: PopupSubmitPhase }>({
+      type: "submitStatus",
+      tabId,
+      wait: true,
+      ...(st?.attemptId ? { attemptId: st.attemptId } : {}),
+    });
+    if (closed || seq !== rescanSeq) return;
+    applySubmitOutcome(outcome);
+  } catch {
+    // Background unavailable or transient error: leave button governed by local readiness.
+  }
 }
 
 function renderMissedChecklist(audit?: FormAuditReport): void {
@@ -2354,6 +2411,7 @@ async function rescanTab(notify = false): Promise<void> {
     }
     if (tab?.id !== undefined) {
       void appliedRow(tab.id, tab.url, seq);
+      void syncSubmitStatus(tab.id, seq);
       void chrome.tabs
         .sendMessage<{ running?: boolean; text?: string }>(tab.id, { type: "crawlToVani", saveSearch: false, mode: "status" }, { frameId: 0 })
         .then(r => {
@@ -2423,10 +2481,10 @@ async function rescanTab(notify = false): Promise<void> {
     };
     const view = homeState(homeInput);
     if (view === "form") {
-      status(coverageLine(t.tabCoverage.total) + (t.tabCoverage.frames.length > 1 ? ` Across ${t.tabCoverage.frames.length} frames.` : ""));
+      if (submitPhase === "idle") status(coverageLine(t.tabCoverage.total) + (t.tabCoverage.frames.length > 1 ? ` Across ${t.tabCoverage.frames.length} frames.` : ""));
       renderCoverage(t.tabCoverage.total);
     } else {
-      if (current) status(""); // keep "Could not read your saved answers" when that is why the dashboard has no profile
+      if (current && submitPhase === "idle") status(""); // keep "Could not read your saved answers" when that is why the dashboard has no profile
       updateMeter(t.tabCoverage.total);
     }
     renderJobActions(t.job, tab?.url);
@@ -2467,7 +2525,7 @@ document.querySelector("#submit-arm")?.addEventListener("change", syncSubmit);
 $("#submit-page")?.addEventListener("click", async () => {
   const button = $("#submit-page") as HTMLButtonElement | null;
   if (!button || button.disabled) return;
-  const done = busy(button, "Submitting…", () => !($("#submit-arm") as HTMLInputElement | null)?.checked || !submitReady);
+  const done = busy(button, "Submitting...", () => isSubmitInFlight(submitPhase) || submitPhase === "unconfirmed" || !($("#submit-arm") as HTMLInputElement | null)?.checked || !submitReady);
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     const reply = await bg<{ sent?: boolean; code?: string; detail?: string; error?: string }>({
@@ -2475,16 +2533,12 @@ $("#submit-page")?.addEventListener("click", async () => {
       armed: true,
       ...(typeof tab?.id === "number" ? { tabId: tab.id } : {}),
     });
-    if (!reply || typeof reply !== "object") {
-      status("Submit did not get an answer from the page", "error");
-      return;
-    }
-    if (reply.sent === true) status("Submitted. A confirmation is on the page. This does not mark the job Applied.", "ok");
-    else status(reply.detail || reply.error || "Not submitted.", "error");
+    applySubmitOutcome(reply, !reply || typeof reply !== "object" ? "Submit did not get an answer from the page" : "Not submitted.");
   } catch (e) {
     statusError(e, "Submit failed");
   } finally {
     done();
+    syncSubmit();
   }
 });
 

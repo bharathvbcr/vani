@@ -8,6 +8,7 @@ import {
   SUBMIT_REDIRECT_WAIT_MS,
   type SubmitRecord,
   type SubmitStore,
+  captureConfirmationBaseline,
   confirmationFromMutations,
   createSubmitTracker,
   decideSubmit,
@@ -16,6 +17,7 @@ import {
   looksConfirmed,
   looksConfirmedUrl,
   observeSubmitConfirmation,
+  renderedConfirmationPhrases,
   waitForConfirmation,
   waitForSubmitConfirmation,
 } from "../src/submit";
@@ -1944,3 +1946,96 @@ describe("confirmation traversal parity with an ancestor-walk oracle", () => {
     expect(positives).toBeLessThan(380);
   });
 });
+
+describe("baselined post-redirect confirmation", () => {
+  const mkDoc = (bodyText: string, liveTexts: string[] = []): Document => ({
+    nodeType: 9,
+    body: { innerText: bodyText },
+    querySelectorAll: (sel: string) =>
+      sel.includes("role=")
+        ? liveTexts.map(t => ({ innerText: t, textContent: t, hasAttribute: () => false, getAttribute: () => null, parentElement: null }))
+        : [],
+  } as unknown as Document);
+
+  test("renderedConfirmationPhrases counts only static confirmation phrases", () => {
+    const doc = mkDoc(
+      "Note: After submitting, your application has been received. Thank you for your application to Acme Corp, Jane Doe.",
+    );
+    const counts = renderedConfirmationPhrases(doc);
+    expect(counts.get("application has been received")).toBe(1);
+    expect(counts.get("thank you for your application")).toBe(1);
+    // Arbitrary page text / PII is never stored as a key.
+    expect([...counts.keys()].some(k => k.includes("acme") || k.includes("jane"))).toBe(false);
+  });
+
+  test("waitForSubmitConfirmation with baseline rejects pre-existing disclaimer text on same startHref", async () => {
+    const startHref = "https://boards.greenhouse.io/acme/jobs/123";
+    const disclaimerDoc = mkDoc("Disclaimer: Once submitted, thank you for your application will appear on the next screen.");
+    const baseline = captureConfirmationBaseline(disclaimerDoc);
+    expect(baseline["thank you for your application"]).toBe(1);
+
+    // Same URL and same rendered phrase count -> NOT confirmed.
+    expect(await waitForSubmitConfirmation({
+      doc: disclaimerDoc,
+      startHref,
+      baseline,
+      href: () => startHref,
+      timeoutMs: 0,
+    })).toBe(false);
+  });
+
+  test("waitForSubmitConfirmation with baseline confirms when phrase count increases or a new phrase renders", async () => {
+    const startHref = "https://boards.greenhouse.io/acme/jobs/123";
+    const beforeDoc = mkDoc("Disclaimer: thank you for your application will be shown after submit.");
+    const baseline = captureConfirmationBaseline(beforeDoc);
+
+    // Same phrase rendered a second time (banner added) -> delta > 0 -> confirmed.
+    const countUpDoc = mkDoc(
+      "Disclaimer: thank you for your application will be shown after submit.",
+      ["Thank you for your application!"],
+    );
+    expect(await waitForSubmitConfirmation({
+      doc: countUpDoc,
+      startHref,
+      baseline,
+      href: () => startHref,
+      timeoutMs: 0,
+    })).toBe(true);
+
+    // A different confirmation phrase appears -> delta > 0 -> confirmed.
+    const newPhraseDoc = mkDoc("Disclaimer: thank you for your application. Your application has been submitted.");
+    expect(await waitForSubmitConfirmation({
+      doc: newPhraseDoc,
+      startHref,
+      baseline,
+      href: () => startHref,
+      timeoutMs: 0,
+    })).toBe(true);
+  });
+
+  test("waitForSubmitConfirmation with baseline confirms on URL transition away from startHref to a confirmation URL", async () => {
+    const startHref = "https://boards.greenhouse.io/acme/jobs/123";
+    const beforeDoc = mkDoc("Disclaimer: thank you for your application.");
+    const baseline = captureConfirmationBaseline(beforeDoc);
+
+    // Redirected to confirmation route even with empty body text -> confirmed.
+    const redirectedDoc = mkDoc("");
+    expect(await waitForSubmitConfirmation({
+      doc: redirectedDoc,
+      startHref,
+      baseline,
+      href: () => "https://boards.greenhouse.io/acme/jobs/123/confirmation",
+      timeoutMs: 0,
+    })).toBe(true);
+
+    // Redirected to a non-confirmation route with only the same disclaimer text -> still NOT confirmed.
+    expect(await waitForSubmitConfirmation({
+      doc: beforeDoc,
+      startHref,
+      baseline,
+      href: () => "https://boards.greenhouse.io/acme/jobs/123/step-2",
+      timeoutMs: 0,
+    })).toBe(false);
+  });
+});
+

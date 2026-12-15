@@ -4,17 +4,33 @@
 import { isFinalSubmit, postingKey } from "./applied";
 import { createSessionMapStore } from "./sessionstore";
 import { collectSameOriginDocuments, visibleText } from "./iframes";
+import {
+  CONFIRM_WAIT_MS,
+  type ConfirmationBaseline,
+  MAX_BASELINE_COUNT,
+  MAX_BASELINE_ENTRIES,
+  MAX_BASELINE_KEY_LEN,
+  MAX_SUBMIT_RECORDS,
+  POST_REDIRECT_CONFIRM_WAIT_MS,
+  SUBMIT_LOADING_CAP_MS,
+  SUBMIT_PENDING_TTL_MS,
+  SUBMIT_REDIRECT_WAIT_MS,
+  sanitizeBaseline,
+} from "./messages";
 
-/** How long runTabSubmit waits for a post-redirect load before checking confirmation. Strictly shorter than SUBMIT_PENDING_TTL_MS. */
-export const SUBMIT_REDIRECT_WAIT_MS = 10_000;
-/** How long a pending or unconfirmed submit record stays live before expiring automatically. */
-export const SUBMIT_PENDING_TTL_MS = 15_000;
-/** Bounded number of tabs kept in the submit tracker's session table. */
-export const MAX_SUBMIT_RECORDS = 32;
-/** How long submitThisPage waits on the same document for async XHR confirmation text. */
-export const CONFIRM_WAIT_MS = 4_000;
-/** How long checkConfirm waits on a post-redirect document for client-rendered confirmation text. */
-export const POST_REDIRECT_CONFIRM_WAIT_MS = 2_500;
+export {
+  CONFIRM_WAIT_MS,
+  type ConfirmationBaseline,
+  MAX_BASELINE_COUNT,
+  MAX_BASELINE_ENTRIES,
+  MAX_BASELINE_KEY_LEN,
+  MAX_SUBMIT_RECORDS,
+  POST_REDIRECT_CONFIRM_WAIT_MS,
+  SUBMIT_LOADING_CAP_MS,
+  SUBMIT_PENDING_TTL_MS,
+  SUBMIT_REDIRECT_WAIT_MS,
+  sanitizeBaseline,
+};
 
 export type SubmitStatus = "pending" | "unconfirmed";
 
@@ -531,8 +547,72 @@ function countConfirmationPhrases(text: string): Map<string, number> {
  * The confirmation phrases the document's rendered body text shows, by phrase (lowercased, whitespace folded) with how many
  * times each appears (bounded by renderedText's node cap).
  */
-function renderedConfirmationPhrases(doc: Document): Map<string, number> {
+export function renderedConfirmationPhrases(doc: Document): Map<string, number> {
   return doc.body ? countConfirmationPhrases(renderedText(doc.body)) : new Map();
+}
+
+/** Capture a bounded pre-click confirmation phrase baseline across `doc` and any same-origin `roots`. */
+export function captureConfirmationBaseline(
+  doc: Document,
+  roots?: readonly ParentNode[],
+  win?: Window,
+): ConfirmationBaseline {
+  const docs = roots ? collectSameOriginDocuments(doc, roots, win) : [doc];
+  const out: ConfirmationBaseline = {};
+  let keys = 0;
+  for (const d of docs) {
+    for (const [phrase, count] of renderedConfirmationPhrases(d)) {
+      if (phrase.length > MAX_BASELINE_KEY_LEN) continue;
+      if (!(phrase in out)) {
+        if (keys >= MAX_BASELINE_ENTRIES) break;
+        keys++;
+      }
+      out[phrase] = Math.min(MAX_BASELINE_COUNT, (out[phrase] ?? 0) + count);
+    }
+  }
+  return out;
+}
+
+function collectConfirmationPhraseCounts(doc: Document): Map<string, number> {
+  let bodyCapped = false;
+  const counts = new Map<string, number>();
+  const addFrom = (text: string): void => {
+    for (const [k, n] of countConfirmationPhrases(text)) {
+      counts.set(k, (counts.get(k) ?? 0) + n);
+    }
+  };
+  if (doc.body) {
+    const res = collectRenderedText(doc.body);
+    addFrom(res.text);
+    bodyCapped = res.capped;
+  }
+  const live = doc.querySelectorAll?.('[role="status"], [role="alert"]');
+  if (live) {
+    const skipInBody = !bodyCapped && typeof doc.body?.contains === "function";
+    for (const el of live) {
+      if (skipInBody && doc.body!.contains(el)) continue;
+      if (!rendered(el)) continue;
+      addFrom(renderedText(el));
+    }
+  }
+  return counts;
+}
+
+function hasBaselineDelta(docs: readonly Document[], baseline: ConfirmationBaseline): boolean {
+  const baselineKeys = Object.keys(baseline);
+  if (baselineKeys.length === 0) {
+    return docs.some(d => hasConfirmationInDom(d));
+  }
+  const total = new Map<string, number>();
+  for (const d of docs) {
+    for (const [k, n] of collectConfirmationPhraseCounts(d)) {
+      total.set(k, (total.get(k) ?? 0) + n);
+    }
+  }
+  for (const [phrase, n] of total) {
+    if (n > (baseline[phrase] ?? 0)) return true;
+  }
+  return false;
 }
 
 function hasConfirmationInLiveRegions(doc: Document, bodyCapped: boolean): boolean {
@@ -767,10 +847,13 @@ export interface WaitConfirmationOptions {
   /** Optional same-origin roots (e.g. from scanForm) to inspect alongside `doc` and any same-origin child iframes. */
   roots?: readonly ParentNode[];
   /**
-   * The URL before clicking Submit. When provided, confirmation URLs only match after the URL changes from `startHref`.
-   * When omitted (e.g. post-redirect `checkConfirm` on a newly loaded document), the current URL itself is checked.
+   * The URL before clicking Submit. When provided without `baseline`, confirmation URLs only match after the URL changes
+   * from `startHref` and live DOM mutations are observed. When provided with `baseline` (post-redirect `checkConfirm`),
+   * URL confirmation requires a transition away from `startHref` and DOM confirmation requires a phrase-count delta over `baseline`.
    */
   startHref?: string;
+  /** Pre-click confirmation phrase baseline for post-redirect `checkConfirm` delta checks. */
+  baseline?: ConfirmationBaseline;
   href?: () => string;
   timeoutMs?: number;
   pollMs?: number;
@@ -778,12 +861,12 @@ export interface WaitConfirmationOptions {
 }
 
 /**
- * Observes post-click DOM mutation deltas and SPA URL transitions when `startHref` is provided,
- * or inspects rendered DOM text, same-origin child iframes, and confirmation URLs for a bounded
- * window on post-redirect checks when `startHref` is omitted.
+ * Observes post-click DOM mutation deltas and SPA URL transitions when `startHref` is provided without `baseline`,
+ * or inspects rendered DOM text, same-origin child iframes, and confirmation URLs (with optional `baseline` delta
+ * enforcement) for a bounded window on post-redirect checks.
  */
 export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promise<boolean> {
-  if (opts.startHref !== undefined) {
+  if (opts.startHref !== undefined && opts.baseline === undefined) {
     return observeSubmitConfirmation({
       docs: opts.roots ? collectSameOriginDocuments(opts.doc, opts.roots, opts.win) : [opts.doc],
       win: opts.win,
@@ -798,20 +881,34 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
   const timeoutMs = opts.timeoutMs ?? SUBMIT_CONFIRM_TIMEOUT_MS;
   const pollMs = opts.pollMs ?? SUBMIT_CONFIRM_POLL_MS;
   const getHref = opts.href ?? (() => opts.win?.location?.href ?? (typeof location !== "undefined" ? location.href : ""));
+  const startHref = opts.startHref;
+  const startWasConfirmedUrl = startHref ? looksConfirmedUrl(startHref) : false;
+  const baseline = opts.baseline;
+
+  const isConfirmedHref = (href: string): boolean => {
+    if (!href || !looksConfirmedUrl(href)) return false;
+    if (startHref !== undefined) {
+      return !startWasConfirmedUrl && href !== startHref;
+    }
+    return true;
+  };
 
   const check = (): boolean => {
+    const curHref = getHref();
+    if (isConfirmedHref(curHref)) return true;
     const docs = collectSameOriginDocuments(opts.doc, opts.roots, opts.win);
     for (const d of docs) {
-      if (hasConfirmationInDom(d)) return true;
       if (d !== opts.doc) {
         try {
           const childHref = d.location?.href;
-          if (typeof childHref === "string" && looksConfirmedUrl(childHref)) return true;
+          if (typeof childHref === "string" && isConfirmedHref(childHref)) return true;
         } catch { /* ignore */ }
       }
     }
-    const curHref = getHref();
-    return Boolean(curHref && looksConfirmedUrl(curHref));
+    if (baseline !== undefined) {
+      return hasBaselineDelta(docs, baseline);
+    }
+    return docs.some(d => hasConfirmationInDom(d));
   };
 
   if (check()) return Promise.resolve(true);

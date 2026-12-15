@@ -55,7 +55,7 @@ import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
 import { parseCoverGet, type CoverFetch } from "./cover";
 import { askWithin, budgetField } from "./nativewait";
-import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, SUBMIT_PENDING_TTL_MS, decideSubmit, observeSubmitConfirmation, waitForSubmitConfirmation } from "./submit";
+import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, SUBMIT_PENDING_TTL_MS, captureConfirmationBaseline, decideSubmit, observeSubmitConfirmation, waitForSubmitConfirmation } from "./submit";
 import { collectSubmitControls, findSubmitTarget, frameRectInWindow, scopedSubmitDocuments } from "./iframes";
 import { MAX_RESUME_BYTES, RESUME_JOB_TIMEOUT_MS, RESUME_KEYED_TIMEOUT_MS, type ResumeFetch, checkResumeFile, isResumeField, openHeldResume, parseResumeGet, parseResumeRecent, toBase64 } from "./resume";
 import { type OfferAction, type OfferUi, type PickedFile, createResumeOffer } from "./resumeoffer";
@@ -2687,9 +2687,15 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     if (!decision.click) return { sent: false, code: decision.code, detail: decision.detail };
     const target = findSubmitTarget(scan.roots, decision.label, appliedFinal, controlText);
     if (!target) return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
+    const baseline = captureConfirmationBaseline(document, scan.roots, window);
     let began: { ok?: boolean; attemptId?: string; code?: string; detail?: string; expires?: number } | undefined;
     try {
-      began = await send<{ ok?: boolean; attemptId?: string; code?: string; detail?: string; expires?: number }>({ type: "submitBegin", url: location.href });
+      began = await send<{ ok?: boolean; attemptId?: string; code?: string; detail?: string; expires?: number }>({
+        type: "submitBegin",
+        url: location.href,
+        startHref,
+        baseline,
+      });
     } catch { /* background unavailable; fall back to local guard */ }
     if (began && began.ok === false) {
       if (began.code === "unconfirmed") {
@@ -2819,7 +2825,14 @@ if (!window.__vaniApply && !coveredByParent()) {
       if (meta?.expectedOrigin && location.origin !== meta.expectedOrigin) {
         return { confirmed: false, ...(meta.attemptId ? { attemptId: meta.attemptId } : {}) };
       }
-      const confirmed = await waitForSubmitConfirmation({ doc: document, win: window, href: () => location.href, timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS });
+      const confirmed = await waitForSubmitConfirmation({
+        doc: document,
+        win: window,
+        href: () => location.href,
+        timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS,
+        ...(meta?.startHref ? { startHref: meta.startHref } : {}),
+        ...(meta?.baseline ? { baseline: meta.baseline } : {}),
+      });
       return {
         confirmed,
         ...(meta?.attemptId ? { attemptId: meta.attemptId } : {}),

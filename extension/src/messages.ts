@@ -100,7 +100,7 @@ export type PageToBackground =
   /** The content fill() returned or threw. The sender's frame only. */
   | { type: "fillSettled" }
   /** Record a pending submit for the sender's tab before clicking Submit. */
-  | { type: "submitBegin"; url?: string }
+  | { type: "submitBegin"; url?: string; startHref?: string; baseline?: ConfirmationBaseline }
   /** Confirmation text appeared on the sender's page after an explicit submit. */
   | { type: "submitConfirm"; url?: string; attemptId?: string }
   /** Explicit submit did not show confirmation within the wait window; keep the tab locked until cleared or expired. */
@@ -148,7 +148,9 @@ export type ExtensionToBackground =
    */
   | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean; tabId?: number }
   /** Explicit Submit this page from the popup, coordinated by the background across redirects. */
-  | { type: "submitPage"; armed: true; tabId?: number };
+  | { type: "submitPage"; armed: true; tabId?: number }
+  /** Query or attach to the active tab's persisted submit state machine from the popup. */
+  | { type: "submitStatus"; tabId?: number; wait?: boolean; attemptId?: string };
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
@@ -165,7 +167,7 @@ export type ToContent =
   /** The owner turned Submit this page on. Fill, Draft and scan do not send it. */
   | { type: "submitPage"; armed: true }
   /** Check whether the loaded post-redirect document shows visible confirmation text. */
-  | { type: "checkConfirm"; attemptId?: string; expectedOrigin?: string }
+  | { type: "checkConfirm"; attemptId?: string; expectedOrigin?: string; startHref?: string; baseline?: ConfirmationBaseline }
   | { type: "capture" }
   | { type: "clearMarks" }
   /** To the top frame only: a form in a frame found a job to ask about, so show the question here. */
@@ -220,17 +222,54 @@ export function similarMessage(m: Record<string, unknown>): boolean {
 const optBudget = (x: unknown) => x === undefined || validBudget(x);
 const optAttempt = (x: unknown) => x === undefined || (typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= MAX_ATTEMPT);
 export const MAX_ATTEMPT_ID = 64;
+/** How long submit waits for a post-redirect load before checking confirmation when not loading. */
+export const SUBMIT_REDIRECT_WAIT_MS = 10_000;
+/** Hard cap for extending awaiting_navigation while the tab reports status === "loading". */
+export const SUBMIT_LOADING_CAP_MS = 45_000;
+/** How long a pending or unconfirmed submit record stays live before expiring automatically. */
+export const SUBMIT_PENDING_TTL_MS = 60_000;
+/** Bounded number of tabs kept in the submit state session table. */
+export const MAX_SUBMIT_RECORDS = 32;
+/** How long submitThisPage waits on the same document for async XHR confirmation text. */
+export const CONFIRM_WAIT_MS = 4_000;
+/** How long checkConfirm waits on a post-redirect document for client-rendered confirmation text. */
+export const POST_REDIRECT_CONFIRM_WAIT_MS = 2_500;
+export const MAX_BASELINE_ENTRIES = 16;
+export const MAX_BASELINE_KEY_LEN = 80;
+export const MAX_BASELINE_COUNT = 1_000;
+export type ConfirmationBaseline = Record<string, number>;
+const CONFIRMED_PHRASE_RE = /^(?:thank you for (?:your |the )?application|application (?:has been |was )?(?:submitted|received)|we(?:'ve| have) received your application|your application (?:has been |was )?submitted)$/;
+export function sanitizeBaseline(raw: unknown): ConfirmationBaseline | null {
+  if (!isRecord(raw)) return null;
+  const entries = Object.entries(raw);
+  if (entries.length > MAX_BASELINE_ENTRIES) return null;
+  const out: ConfirmationBaseline = {};
+  for (const [rawKey, val] of entries) {
+    if (typeof rawKey !== "string" || rawKey.length === 0 || rawKey.length > MAX_BASELINE_KEY_LEN) return null;
+    if (typeof val !== "number" || !Number.isInteger(val) || val < 1 || val > MAX_BASELINE_COUNT) return null;
+    const key = rawKey.toLowerCase().replace(/\s+/g, " ").trim();
+    if (!key || key.length > MAX_BASELINE_KEY_LEN || !CONFIRMED_PHRASE_RE.test(key)) return null;
+    out[key] = Math.min(MAX_BASELINE_COUNT, (out[key] ?? 0) + val);
+  }
+  return out;
+}
+export function parseHttpUrl(raw: unknown, maxLen = MAX_JOB_URL): URL | null {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > maxLen) return null;
+  try {
+    const u = new URL(raw);
+    return u.protocol === "http:" || u.protocol === "https:" ? u : null;
+  } catch {
+    return null;
+  }
+}
+const optBaseline = (x: unknown): boolean => x === undefined || sanitizeBaseline(x) !== null;
+const optHttpUrl = (x: unknown): boolean => x === undefined || parseHttpUrl(x) !== null;
 const ATTEMPT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const optAttemptId = (x: unknown) => x === undefined || (typeof x === "string" && ATTEMPT_ID_RE.test(x));
 const optOrigin = (x: unknown): boolean => {
   if (x === undefined) return true;
-  if (typeof x !== "string" || x.length === 0 || x.length > 256) return false;
-  try {
-    const u = new URL(x);
-    return (u.protocol === "http:" || u.protocol === "https:") && u.origin === x;
-  } catch {
-    return false;
-  }
+  const u = parseHttpUrl(x, 256);
+  return u !== null && u.origin === x;
 };
 
 /** One check per message type; the mapped type makes a new message type fail to compile until it has one. */
@@ -281,7 +320,8 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   fillSettled: () => true,
   fillRun: m => optBool(m.overwrite) && optBool(m.typeahead) && optTabId(m),
   submitPage: m => optBool(m.armed) && optTabId(m),
-  submitBegin: () => true,
+  submitStatus: m => optTabId(m) && optBool(m.wait) && optAttemptId(m.attemptId),
+  submitBegin: m => optHttpUrl(m.startHref) && optBaseline(m.baseline),
   submitConfirm: m => optAttemptId(m.attemptId),
   submitUnconfirmed: m => optAttemptId(m.attemptId),
   submitClear: m => optBool(m.abort) && optAttemptId(m.attemptId),
@@ -440,6 +480,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   // The popup and the shortcut ask for the active tab; a page asks for its own tab, which the browser names (checkSender refuses a tabId from it).
   fillRun: ANY,
   submitPage: POPUP,
+  submitStatus: POPUP,
   submitBegin: PAGE,
   submitConfirm: PAGE,
   submitUnconfirmed: PAGE,
@@ -477,6 +518,12 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
   }
   if (msg.type === "capture" && Object.hasOwn(msg, "host")) return refuse("capture from a page carries no host");
   if (msg.type === "resumePreview" && Object.hasOwn(msg, "key")) return refuse("resumePreview from a page carries no key");
+  if (msg.type === "submitBegin" && typeof msg.startHref === "string") {
+    const u = parseHttpUrl(msg.startHref);
+    if (!u || ctx.origin === null || u.origin !== ctx.origin) {
+      return refuse("submitBegin startHref is not on the sender's origin");
+    }
+  }
   if (msg.type === "ingestJobs") {
     let pageOrigin: string | null = null;
     try { pageOrigin = new URL(msg.page.url).origin; } catch { /* refused below */ }
@@ -491,7 +538,7 @@ export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>
   noFields: () => true,
   stillFilling: () => true,
   submitPage: m => m.armed === true,
-  checkConfirm: m => optAttemptId(m.attemptId) && optOrigin(m.expectedOrigin),
+  checkConfirm: m => optAttemptId(m.attemptId) && optOrigin(m.expectedOrigin) && optHttpUrl(m.startHref) && optBaseline(m.baseline),
   capture: () => true,
   clearMarks: () => true,
   appliedShow: () => true,
