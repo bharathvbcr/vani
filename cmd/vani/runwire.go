@@ -130,9 +130,10 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy, protec
 const notesDrainLimit = 1000
 
 // drainNotesPlan builds the AdvancePlan for the pre-advance notes drain pass:
-// only scored postings deferred by an earlier day's notes budget, ordered by
-// relevance and Score descending, stopping as soon as the notes gate sees
-// decide.ErrBudget.
+// scored postings deferred for a retryable reason (daily notes budget spent,
+// paid notes paused, or transient relevance-context failure), ordered by known
+// relevance first, then relevance descending, then Score descending, stopping
+// as soon as the notes gate exhausts its budget or pauses again.
 func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
 	w.mu.Lock()
 	workers := w.cfg.AdvanceWorkers()
@@ -142,11 +143,11 @@ func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
 	if workersOverride > 0 {
 		workers = workersOverride
 	}
-	sel := pipeline.NotesDeferredByBudget
+	sel := pipeline.NotesDeferredRetryable
 	if tuned.scoped() {
 		sc := tuned.scope()
 		sel = func(r ledger.Record) bool {
-			return pipeline.NotesDeferredByBudget(r) && sc.Keep(r.Posting)
+			return pipeline.NotesDeferredRetryable(r) && sc.Keep(r.Posting)
 		}
 	}
 	var stopEarly func() bool
@@ -174,8 +175,9 @@ func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
 	return p
 }
 
-// orderNotesDrain sorts budget-deferred scored postings by relevance
-// descending, then priority score descending, preserving ledger order on ties.
+// orderNotesDrain sorts retryable deferred scored postings by known relevance
+// first, then relevance descending, then priority score descending, preserving
+// ledger order on ties.
 func (w *wired) orderNotesDrain(todo, all []ledger.Record) {
 	if len(todo) <= 1 {
 		return
@@ -218,27 +220,30 @@ func (w *wired) orderNotesDrain(todo, all []ledger.Record) {
 }
 
 // drainDeferredNotes runs the bounded pre-advance drain pass over scored
-// postings deferred by an earlier day's notes budget. When the notes budget is
-// already exhausted or cannot be read, it fails closed and skips the pass with
-// zero postings attempted.
+// postings deferred for a retryable reason (notes budget spent, notes paused,
+// or transient relevance-context failure). When a Spend cap is configured and
+// is already exhausted or cannot be read, it fails closed and skips the pass
+// with zero postings attempted.
 func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner) (pipeline.AdvanceReport, error) {
 	if err := ctx.Err(); err != nil {
 		return pipeline.AdvanceReport{}, err
 	}
-	if runner == nil || runner.SkipExplain || runner.Notes == nil || runner.Notes.Spend == nil {
+	if runner == nil || runner.SkipExplain || runner.Notes == nil {
 		return pipeline.AdvanceReport{}, nil
 	}
 	if runner.Notes.Paused() {
 		return pipeline.AdvanceReport{}, nil
 	}
-	if err := runner.Notes.Spend.Allow(ctx, runner.Notes.SpendKey); err != nil {
-		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return pipeline.AdvanceReport{}, err
+	if runner.Notes.Spend != nil {
+		if err := runner.Notes.Spend.Allow(ctx, runner.Notes.SpendKey); err != nil {
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return pipeline.AdvanceReport{}, err
+			}
+			if !errors.Is(err, decide.ErrBudget) {
+				w.warnf("notes drain skipped: budget unreadable: %v", err)
+			}
+			return pipeline.AdvanceReport{}, nil
 		}
-		if !errors.Is(err, decide.ErrBudget) {
-			w.warnf("notes drain skipped: budget unreadable: %v", err)
-		}
-		return pipeline.AdvanceReport{}, nil
 	}
 	plan := w.drainNotesPlan(runner)
 	var vis pipeline.VisibilityOptions

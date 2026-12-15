@@ -37,10 +37,12 @@ const (
 // posting keeps its first sighting, so it reads as having waited from then.)
 //
 // Left alone: a posting already inside the cap (it takes no slot, so it does
-// not use up the share), one whose note is deferred (it costs no call and waits
-// behind every posting that can move, notes budget or not), one with no
-// first-seen time or one in the future (a clock fault is not a wait), and a run
-// whose slots give the share none (under 4) or that fits everything.
+// not use up the share), one deferred by the daily notes budget (DeferBudget;
+// aged non-budget deferrals such as DeferPaused or transient relevance
+// deferrals remain eligible so they do not starve behind fresh Live postings),
+// one with no first-seen time or one in the future (a clock fault is not a
+// wait), and a run whose slots give the share none (under 4) or that fits
+// everything.
 func promoteStarved(todo []ledger.Record, slots int, at time.Time) {
 	share := slots / starvedShare
 	if share < 1 || len(todo) <= slots {
@@ -53,7 +55,7 @@ func promoteStarved(todo []ledger.Record, slots int, at time.Time) {
 	var waiting []waiter
 	for i := slots; i < len(todo); i++ {
 		r := todo[i]
-		if r.FirstSeen.IsZero() || at.Sub(r.FirstSeen) < starvedAfter || pipeline.NotesDeferred(r) {
+		if r.FirstSeen.IsZero() || at.Sub(r.FirstSeen) < starvedAfter || pipeline.NotesDeferredByBudget(r) {
 			continue
 		}
 		waiting = append(waiting, waiter{i, r.FirstSeen})

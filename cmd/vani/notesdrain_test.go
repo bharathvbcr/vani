@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/digest"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/resume"
@@ -614,5 +616,198 @@ func TestNotesDrainSkipsUnverifiedPostingsAndSkipsAdvanceWhenNoneActive(t *testi
 	}
 	if progressCalls == 0 {
 		t.Fatal("expected pipeline.Advance to emit progress when an active deferred posting exists")
+	}
+}
+
+func TestPermanentUnknownRelevanceExplainedAndDigestSelectable(t *testing.T) {
+	cfg := config.Default()
+	cfg.AdvanceConcurrency = 1
+	w, _ := openWired(t, cfg)
+
+	at := now().Add(-24 * time.Hour)
+	// Seed a Scored posting with no coverage, no triage reading, and no target summary -> RelevanceKnown == 0.
+	key := posting.Key("gh:acme:perm-unk")
+	p := posting.Posting{
+		Key:         key,
+		ATS:         posting.Greenhouse,
+		Title:       "Staff Engineer",
+		Company:     "Acme",
+		Location:    "Remote, US",
+		Description: strings.Repeat("distributed systems Go infrastructure ", 20),
+		PostedAt:    at,
+	}
+	if err := w.led.Append(context.Background(), ledger.Event{
+		V: ledger.SchemaVersion, At: at, Key: key, Status: posting.Live, Posting: &p, Reason: "listed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.led.Append(context.Background(), ledger.Event{
+		V: ledger.SchemaVersion, At: at.Add(time.Minute), Key: key, Status: posting.Scored, Reason: "scored without signals",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ex := &recordingExplainer{}
+	runner := &pipeline.Runner{
+		Ledger:    w.led,
+		Explainer: ex,
+		Funnel:    buildFunnel(cfg, false, nil, notesRelevance(cfg, w.stateDir, w.led.All, w.warnf)),
+	}
+	if err := runner.Advance(context.Background(), key); err != nil {
+		t.Fatalf("Advance: %v", err)
+	}
+	if len(ex.keys()) != 0 {
+		t.Fatalf("expected 0 paid explainer calls, got %v", ex.keys())
+	}
+	rec, ok := w.led.Get(key)
+	if !ok || rec.Status != posting.Explained {
+		t.Fatalf("record = %+v, want status Explained", rec)
+	}
+	if rec.Annotations[pipeline.AnnNotesSkipped] != pipeline.DeferUnknownRelevance {
+		t.Fatalf("notes.skipped = %q, want %q", rec.Annotations[pipeline.AnnNotesSkipped], pipeline.DeferUnknownRelevance)
+	}
+	if rec.Annotations[pipeline.AnnNotesDeferred] != "" {
+		t.Fatalf("notes.deferred = %q, want empty", rec.Annotations[pipeline.AnnNotesDeferred])
+	}
+
+	selected := digest.Select(w.led.All(), nil)
+	if len(selected) != 1 || selected[0].Key != key {
+		t.Fatalf("digest.Select = %v, want [%s]", selected, key)
+	}
+}
+
+func TestTransientInsightErrorDefersAndDrainsOnHealthyRun(t *testing.T) {
+	cfg := config.Default()
+	cfg.AdvanceConcurrency = 1
+	w, warns := openWired(t, cfg)
+
+	at := now().Add(-24 * time.Hour)
+	key := posting.Key("gh:acme:transient")
+	seedLedgerRecord(t, w.led, key, posting.Scored, "85.0", "", at)
+
+	origBuild := buildNotesInsight
+	t.Cleanup(func() { buildNotesInsight = origBuild })
+	buildNotesInsight = func(config.Config, error, string, float64, ledger.Snapshot, map[posting.Key]marks.Entry) (*insight, error) {
+		return nil, errors.New("vocab unavailable")
+	}
+
+	ex := &recordingExplainer{}
+	runner1 := &pipeline.Runner{
+		Ledger:    w.led,
+		Explainer: ex,
+		Funnel:    buildFunnel(cfg, false, nil, notesRelevance(cfg, w.stateDir, w.led.All, w.warnf)),
+	}
+	if err := runner1.Advance(context.Background(), key); err != nil {
+		t.Fatalf("first Advance: %v", err)
+	}
+	if len(ex.keys()) != 0 {
+		t.Fatalf("expected 0 explainer calls during context error, got %v", ex.keys())
+	}
+	rec, ok := w.led.Get(key)
+	if !ok || rec.Status != posting.Scored || rec.Annotations[pipeline.AnnNotesDeferred] != pipeline.DeferRelevanceUnavailable {
+		t.Fatalf("after transient error: status=%s defer=%q, want scored / %q", rec.Status, rec.Annotations[pipeline.AnnNotesDeferred], pipeline.DeferRelevanceUnavailable)
+	}
+	if !strings.Contains(warns.String(), "notes relevance unavailable") {
+		t.Fatalf("expected warning about unavailable notes relevance, got %q", warns.String())
+	}
+
+	// Next healthy run: restore newInsightFor and run drainDeferredNotes (with nil Spend).
+	buildNotesInsight = origBuild
+	runner2 := &pipeline.Runner{
+		Ledger:    w.led,
+		Explainer: ex,
+		Funnel:    buildFunnel(cfg, false, nil, notesRelevance(cfg, w.stateDir, w.led.All, w.warnf)),
+	}
+	rep, err := w.drainDeferredNotes(context.Background(), runner2)
+	if err != nil {
+		t.Fatalf("drainDeferredNotes: %v", err)
+	}
+	if rep.Attempted != 1 || !slices.Equal(ex.keys(), []posting.Key{key}) {
+		t.Fatalf("rep=%+v explained=%v, want Attempted=1 explained=[%s]", rep, ex.keys(), key)
+	}
+	rec, ok = w.led.Get(key)
+	if !ok || rec.Status != posting.Explained || rec.Annotations[pipeline.AnnNotesDeferred] != "" {
+		t.Fatalf("after healthy drain: status=%s defer=%q, want explained / empty", rec.Status, rec.Annotations[pipeline.AnnNotesDeferred])
+	}
+}
+
+func TestPausedNotesDrainWithAndWithoutSpend(t *testing.T) {
+	for _, withSpend := range []bool{true, false} {
+		name := "without_spend"
+		if withSpend {
+			name = "with_spend"
+		}
+		t.Run(name, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.AdvanceConcurrency = 1
+			w, _ := openWired(t, cfg)
+
+			at := now().Add(-24 * time.Hour)
+			seedLedgerRecord(t, w.led, "gh:acme:paused-lo", posting.Scored, "55.0", pipeline.DeferPaused, at)
+			seedLedgerRecord(t, w.led, "gh:acme:paused-hi", posting.Scored, "92.0", pipeline.DeferPaused, at)
+
+			var capUSD *decide.DailyCap
+			var spend decide.Spend
+			if withSpend {
+				capUSD = newNotesBudgetCap(t, w.stateDir, 1.00)
+				spend = capUSD
+			}
+			ex := &recordingExplainer{spend: spend, costUSD: 0.01}
+			runner := &pipeline.Runner{
+				Ledger:    w.led,
+				Explainer: ex,
+				Funnel:    buildFunnel(cfg, false, capUSD, notesRelevance(cfg, w.stateDir, w.led.All, w.warnf)),
+			}
+
+			rep, err := w.drainDeferredNotes(context.Background(), runner)
+			if err != nil {
+				t.Fatalf("drainDeferredNotes: %v", err)
+			}
+			wantOrder := []posting.Key{"gh:acme:paused-hi", "gh:acme:paused-lo"}
+			if rep.Attempted != 2 || !slices.Equal(ex.keys(), wantOrder) {
+				t.Fatalf("rep=%+v explained=%v, want Attempted=2 order=%v", rep, ex.keys(), wantOrder)
+			}
+			for _, k := range wantOrder {
+				rec, ok := w.led.Get(k)
+				if !ok || rec.Status != posting.Explained || rec.Annotations[pipeline.AnnNotesDeferred] != "" {
+					t.Fatalf("%s: status=%s defer=%q, want explained / empty", k, rec.Status, rec.Annotations[pipeline.AnnNotesDeferred])
+				}
+			}
+		})
+	}
+}
+
+func TestOrderNotesDrainKnownRelevanceBeforeUnknown(t *testing.T) {
+	cfg := config.Default()
+	w, _ := openWired(t, cfg)
+
+	at := now().Add(-24 * time.Hour)
+	unk := ledger.Record{
+		Key:         "gh:acme:unk",
+		Status:      posting.Scored,
+		FirstSeen:   at,
+		Posting:     posting.Posting{Key: "gh:acme:unk", Company: "Acme", Title: "Engineer", PostedAt: at},
+		Annotations: map[string]string{pipeline.AnnNotesDeferred: pipeline.DeferRelevanceUnavailable},
+	}
+	lo := ledger.Record{
+		Key:         "gh:acme:lo",
+		Status:      posting.Scored,
+		FirstSeen:   at,
+		Posting:     posting.Posting{Key: "gh:acme:lo", Company: "Acme", Title: "Engineer", PostedAt: at},
+		Annotations: map[string]string{ledger.AnnCoverage: "40", pipeline.AnnNotesDeferred: pipeline.DeferPaused},
+	}
+	hi := ledger.Record{
+		Key:         "gh:acme:hi",
+		Status:      posting.Scored,
+		FirstSeen:   at,
+		Posting:     posting.Posting{Key: "gh:acme:hi", Company: "Acme", Title: "Engineer", PostedAt: at},
+		Annotations: map[string]string{ledger.AnnCoverage: "90", pipeline.AnnNotesDeferred: pipeline.DeferBudget},
+	}
+	todo := []ledger.Record{unk, lo, hi}
+	w.orderNotesDrain(todo, todo)
+	got := []posting.Key{todo[0].Key, todo[1].Key, todo[2].Key}
+	want := []posting.Key{"gh:acme:hi", "gh:acme:lo", "gh:acme:unk"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("orderNotesDrain = %v, want %v", got, want)
 	}
 }

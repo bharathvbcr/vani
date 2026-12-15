@@ -23,9 +23,10 @@ const AnnNotesSkipped = "notes.skipped"
 
 // Deferral reasons carried by AnnNotesDeferred.
 const (
-	DeferUnknownRelevance = "relevance unknown"
-	DeferBudget           = "notes budget spent"
-	DeferPaused           = "notes paused"
+	DeferUnknownRelevance     = "relevance unknown"
+	DeferRelevanceUnavailable = "relevance unavailable"
+	DeferBudget               = "notes budget spent"
+	DeferPaused               = "notes paused"
 )
 
 // MaxConsecutiveNotesFailed is how many consecutive explainer failures in one
@@ -43,6 +44,36 @@ func NotesDeferred(r ledger.Record) bool {
 func NotesDeferredByBudget(r ledger.Record) bool {
 	return r.Status == posting.Scored && r.Annotations[AnnNotesDeferred] == DeferBudget
 }
+
+// NotesDeferredRetryable reports whether r is a scored posting whose note was
+// deferred for a retryable reason (daily notes budget spent, paid notes paused,
+// or a transient relevance-context failure).
+func NotesDeferredRetryable(r ledger.Record) bool {
+	if r.Status != posting.Scored {
+		return false
+	}
+	switch r.Annotations[AnnNotesDeferred] {
+	case DeferBudget, DeferPaused, DeferRelevanceUnavailable:
+		return true
+	}
+	return false
+}
+
+// RelevanceKind classifies what a relevance reader returned for a record.
+type RelevanceKind int
+
+const (
+	// RelevanceUnavailable means the ranking context could not be built (a
+	// transient failure) or no relevance reader was configured; the gate defers
+	// the note so a later run retries.
+	RelevanceUnavailable RelevanceKind = iota
+	// RelevanceKnown means a usable relevance value was computed.
+	RelevanceKnown
+	// RelevanceUnknown means the ranking context was built cleanly, but this
+	// record has no known relevance signal (RelevanceKnown == 0); the gate
+	// explains the posting without a note rather than stranding it in Scored.
+	RelevanceUnknown
+)
 
 // NotesCounts is what the gate did this run.
 type NotesCounts struct {
@@ -69,6 +100,11 @@ type NotesGate struct {
 	// than guesses. DevPrism coverage is not read here: a coverage of 0 is
 	// only an input to relevance, never "unknown".
 	Relevance func(ledger.Record) (v float64, ok bool)
+	// RelevanceState, when set, takes precedence over Relevance and
+	// distinguishes a healthy ranking context with no known relevance signal
+	// (RelevanceUnknown: explained without a note) from a transient context
+	// build error (RelevanceUnavailable: deferred for retry).
+	RelevanceState func(ledger.Record) (v float64, state RelevanceKind)
 	// Spend is the notes' own daily cap, checked before each call. nil means
 	// the notes backend meters itself.
 	Spend decide.Spend
@@ -203,16 +239,31 @@ const (
 )
 
 // relevance reads r's relevance through the gate's reader; a missing reader or
-// a non-finite value reads as unknown.
-func (g *NotesGate) relevance(r ledger.Record) (float64, bool) {
+// a non-finite value reads as unavailable. The third return value is the
+// deferral reason to record when state is RelevanceUnavailable.
+func (g *NotesGate) relevance(r ledger.Record) (float64, RelevanceKind, string) {
+	if g.RelevanceState != nil {
+		v, state := g.RelevanceState(r)
+		switch state {
+		case RelevanceUnknown:
+			return 0, RelevanceUnknown, ""
+		case RelevanceKnown:
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				return 0, RelevanceUnavailable, DeferRelevanceUnavailable
+			}
+			return v, RelevanceKnown, ""
+		default:
+			return 0, RelevanceUnavailable, DeferRelevanceUnavailable
+		}
+	}
 	if g.Relevance == nil {
-		return 0, false
+		return 0, RelevanceUnavailable, DeferUnknownRelevance
 	}
 	v, ok := g.Relevance(r)
 	if !ok || math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0, false
+		return 0, RelevanceUnavailable, DeferUnknownRelevance
 	}
-	return v, true
+	return v, RelevanceKnown, ""
 }
 
 // check returns the verdict for r and the reason to record. An error means the
@@ -220,11 +271,13 @@ func (g *NotesGate) relevance(r ledger.Record) (float64, bool) {
 func (g *NotesGate) check(ctx context.Context, r ledger.Record) (notesVerdict, string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	rel, known := g.relevance(r)
+	rel, state, unavailReason := g.relevance(r)
 	switch {
-	case !known:
+	case state == RelevanceUnknown:
+		return notesBelow, DeferUnknownRelevance, nil
+	case state != RelevanceKnown:
 		g.c.UnknownRelevance++
-		return notesDefer, DeferUnknownRelevance, nil
+		return notesDefer, unavailReason, nil
 	case rel < g.MinRelevance:
 		g.c.Below++
 		return notesBelow, fmt.Sprintf("relevance %.1f below notes floor %.1f", rel, g.MinRelevance), nil

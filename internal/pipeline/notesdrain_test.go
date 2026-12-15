@@ -54,6 +54,105 @@ func TestNotesDeferredByBudget(t *testing.T) {
 	}
 }
 
+func TestNotesDeferredRetryable(t *testing.T) {
+	cases := []struct {
+		name string
+		rec  ledger.Record
+		want bool
+	}{
+		{
+			name: "scored defer budget",
+			rec:  ledger.Record{Status: posting.Scored, Annotations: map[string]string{AnnNotesDeferred: DeferBudget}},
+			want: true,
+		},
+		{
+			name: "scored defer paused",
+			rec:  ledger.Record{Status: posting.Scored, Annotations: map[string]string{AnnNotesDeferred: DeferPaused}},
+			want: true,
+		},
+		{
+			name: "scored defer relevance unavailable",
+			rec:  ledger.Record{Status: posting.Scored, Annotations: map[string]string{AnnNotesDeferred: DeferRelevanceUnavailable}},
+			want: true,
+		},
+		{
+			name: "scored defer unknown relevance",
+			rec:  ledger.Record{Status: posting.Scored, Annotations: map[string]string{AnnNotesDeferred: DeferUnknownRelevance}},
+			want: false,
+		},
+		{
+			name: "scored not deferred",
+			rec:  ledger.Record{Status: posting.Scored, Annotations: map[string]string{}},
+			want: false,
+		},
+		{
+			name: "explained with stale defer paused",
+			rec:  ledger.Record{Status: posting.Explained, Annotations: map[string]string{AnnNotesDeferred: DeferPaused}},
+			want: false,
+		},
+		{
+			name: "live with defer relevance unavailable",
+			rec:  ledger.Record{Status: posting.Live, Annotations: map[string]string{AnnNotesDeferred: DeferRelevanceUnavailable}},
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		if got := NotesDeferredRetryable(tc.rec); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestNotesGateRelevanceState(t *testing.T) {
+	t.Run("permanent unknown transitions to Explained with skipped annotation", func(t *testing.T) {
+		g := &NotesGate{
+			MinRelevance:   40,
+			RelevanceState: func(ledger.Record) (float64, RelevanceKind) { return 0, RelevanceUnknown },
+		}
+		r, ex, l, k := scoredRunner(t, 0, g)
+		if err := r.Advance(ctx, k); err != nil {
+			t.Fatal(err)
+		}
+		got := rec(t, l, k)
+		if got.Status != posting.Explained || ex.calls != 0 {
+			t.Fatalf("status=%s calls=%d, want explained / 0", got.Status, ex.calls)
+		}
+		if got.Annotations[AnnNotesSkipped] != DeferUnknownRelevance {
+			t.Fatalf("notes.skipped = %q, want %q", got.Annotations[AnnNotesSkipped], DeferUnknownRelevance)
+		}
+		if got.Annotations[AnnNotesDeferred] != "" {
+			t.Fatalf("notes.deferred = %q, want empty", got.Annotations[AnnNotesDeferred])
+		}
+		if c := g.Counts(); c.UnknownRelevance != 0 {
+			t.Fatalf("counts = %+v, want UnknownRelevance=0", c)
+		}
+	})
+
+	t.Run("transient unavailable defers as retryable", func(t *testing.T) {
+		g := &NotesGate{
+			MinRelevance:   40,
+			RelevanceState: func(ledger.Record) (float64, RelevanceKind) { return 0, RelevanceUnavailable },
+		}
+		r, ex, l, k := scoredRunner(t, 80, g)
+		if err := r.Advance(ctx, k); err != nil {
+			t.Fatal(err)
+		}
+		got := rec(t, l, k)
+		if got.Status != posting.Scored || ex.calls != 0 {
+			t.Fatalf("status=%s calls=%d, want scored / 0", got.Status, ex.calls)
+		}
+		if got.Annotations[AnnNotesDeferred] != DeferRelevanceUnavailable {
+			t.Fatalf("notes.deferred = %q, want %q", got.Annotations[AnnNotesDeferred], DeferRelevanceUnavailable)
+		}
+		if !NotesDeferredRetryable(got) {
+			t.Fatal("expected NotesDeferredRetryable to be true")
+		}
+		if c := g.Counts(); c.UnknownRelevance != 1 {
+			t.Fatalf("counts = %+v, want UnknownRelevance=1", c)
+		}
+	})
+}
+
 func TestNotesGateExhaustedReader(t *testing.T) {
 	var nilGate *NotesGate
 	if nilGate.Exhausted() {

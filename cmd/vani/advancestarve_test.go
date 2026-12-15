@@ -229,13 +229,13 @@ func TestOrderAdvanceStarvationLeavesNotesDeferredAndOtherOrdersAlone(t *testing
 		}
 		deferred := starvedRec(0, 30*24*time.Hour)
 		deferred.Status = posting.Scored
-		deferred.Annotations = map[string]string{pipeline.AnnNotesDeferred: "budget"}
+		deferred.Annotations = map[string]string{pipeline.AnnNotesDeferred: pipeline.DeferBudget}
 		return append(todo, deferred)
 	}
 	todo := build()
 	orderAdvance(todo, slices.Clone(todo), nil, withSlots(8))
 	if slices.Contains(starveKeys(todo)[:8], "gh:acme:old000") {
-		t.Error("a posting whose note is deferred took a starved slot")
+		t.Error("a posting whose note is deferred by budget took a starved slot")
 	}
 	for name, opts := range map[string][]orderOption{
 		"no slots":  nil,
@@ -254,6 +254,42 @@ func TestOrderAdvanceStarvationLeavesNotesDeferredAndOtherOrdersAlone(t *testing
 		if name == "all fit" && starveKeys(todo)[len(todo)-1] != "gh:acme:old000" {
 			t.Errorf("%s: the order changed though everything fits", name)
 		}
+	}
+}
+
+// Aged non-budget deferred postings (DeferPaused, DeferRelevanceUnavailable)
+// qualify for starvation promotion after starvedAfter when fresh Live postings
+// exceed advance_per_run, while DeferBudget postings stay excluded.
+func TestOrderAdvanceStarvationPromotesAgedNonBudgetDeferred(t *testing.T) {
+	pinStarveClock(t)
+	var todo []ledger.Record
+	for i := 0; i < 8; i++ {
+		todo = append(todo, freshRec(i))
+	}
+	paused := starvedRec(1, 5*24*time.Hour)
+	paused.Status = posting.Scored
+	paused.Annotations = map[string]string{pipeline.AnnNotesDeferred: pipeline.DeferPaused}
+
+	unavail := starvedRec(2, 4*24*time.Hour)
+	unavail.Status = posting.Scored
+	unavail.Annotations = map[string]string{pipeline.AnnNotesDeferred: pipeline.DeferRelevanceUnavailable}
+
+	budget := starvedRec(3, 10*24*time.Hour)
+	budget.Status = posting.Scored
+	budget.Annotations = map[string]string{pipeline.AnnNotesDeferred: pipeline.DeferBudget}
+
+	todo = append(todo, paused, unavail, budget)
+	orderAdvance(todo, slices.Clone(todo), nil, withSlots(8))
+
+	front := starveKeys(todo)[:8]
+	if !slices.Contains(front, paused.Key) {
+		t.Errorf("aged DeferPaused posting was not promoted into front slots: %v", front)
+	}
+	if !slices.Contains(front, unavail.Key) {
+		t.Errorf("aged DeferRelevanceUnavailable posting was not promoted into front slots: %v", front)
+	}
+	if slices.Contains(front, budget.Key) {
+		t.Errorf("aged DeferBudget posting must remain excluded from starvation promotion: %v", front)
 	}
 }
 
