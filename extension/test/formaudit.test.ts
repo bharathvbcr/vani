@@ -209,9 +209,9 @@ describe("form audit & missed fillings", () => {
 
     // Call jumpToField twice rapidly
     jumpToField(ref);
-    expect(el.style.outline).toBe("3px solid #f59e0b");
+    expect(el.style.outline).toBe("3px solid #d97706");
     jumpToField(ref);
-    expect(el.style.outline).toBe("3px solid #f59e0b");
+    expect(el.style.outline).toBe("3px solid #d97706");
     el.remove();
   });
 
@@ -229,8 +229,8 @@ describe("form audit & missed fillings", () => {
     jumpToField(ref);
     expect(scrollCalls).toEqual([{ behavior: "auto", block: "center" }]);
     expect(el.style.transition).toBe("none");
-    expect(el.style.outline).toBe("3px solid #f59e0b");
-    expect(el.style.boxShadow).toBe("0 0 16px rgba(245, 158, 11, 0.6)");
+    expect(el.style.outline).toBe("3px solid #d97706");
+    expect(el.style.boxShadow).toBe("0 0 0 2px #ffffff, 0 0 16px rgba(245, 158, 11, 0.6)");
   });
 
   test("characterization: a long value in a field with no limit is not a finding", () => {

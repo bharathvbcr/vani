@@ -51,7 +51,7 @@ import {
   computeTipPosition, fillShortcutLabel,
   type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, badgeClass, clip, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, setHidden, tooltip,
 } from "./pageui";
-import { activeIn, hasFocusWithin, patchAttr, patchText, reconcileKeyedChildren, setButtonHandler, stableElementKey } from "./reconcile";
+import { activeIn, focusLanded, hasFocusWithin, patchAttr, patchText, reconcileKeyedChildren, setButtonHandler, stableElementKey } from "./reconcile";
 import { auditForm, jumpToField, pruneUploadedFields, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
@@ -807,6 +807,30 @@ let listBadge: HTMLElement | null = null;
 /** What the status line says, for the scan that must not replace a message the owner has not read yet. */
 let statusMain = "";
 let portalBadge: { text: string; tone: BadgeTone } | null = null;
+/** Last focused host-page control before focus moved into Vani's shadow root, restored when dismissPanel() runs. */
+let lastHostFocus: HTMLElement | null = null;
+function isValidHostFocusTarget(el: Element | null | undefined): el is HTMLElement {
+  // nodeType, not instanceof: a control in a same-origin frame is another realm's HTMLElement.
+  if (!el || el.nodeType !== 1 || typeof (el as HTMLElement).focus !== "function") return false;
+  const owner = el.ownerDocument;
+  if (el === owner?.body || el === owner?.documentElement) return false;
+  if (ui?.host && (el === ui.host || ui.host.contains(el))) return false;
+  return true;
+}
+
+function trackHostFocus(ev: Event): void {
+  const target = ev.target as Element | null;
+  if (isValidHostFocusTarget(target)) lastHostFocus = target;
+}
+
+function restoreHostFocus(): boolean {
+  const target = lastHostFocus;
+  if (!target || !target.isConnected) return false;
+  if ((target as HTMLButtonElement).disabled) return false;
+  if (typeof target.closest === "function" && target.closest("[hidden]")) return false;
+  if (typeof target.focus === "function") return focusLanded(target, { preventScroll: true });
+  return false;
+}
 
 /** The one host. A host the page removed is mounted again. */
 function getUi(): Ui {
@@ -871,6 +895,7 @@ function expandPanel(): void {
 function ensurePanel(reopen = false): void {
   if (reopen) panelDismissed = false;
   if (panelDismissed) return;
+  if (!lastHostFocus && isValidHostFocusTarget(document.activeElement)) lastHostFocus = document.activeElement;
   const u = getUi();
   if (panelH?.el.isConnected) return; // one panel in this frame; a same-origin child never gets here (coveredByParent)
   const h = buildPanel(document, {
@@ -1071,6 +1096,7 @@ function crawlerHost(): CrawlerUiHost {
     putNotice,
     noticeCard,
     ensurePanelExpanded: () => { ensurePanel(true); expandPanel(); },
+    restoreFocus: () => { restorePanelFocus(panelH?.board?.scrape, panelH?.fill, panelH?.minimize); },
     getScrapeBox: () => scrapeBox,
     setBoardRunning: active => { panelH?.board?.setRunning(active); },
     setBoardText: text => { panelH?.board?.setText(text); },
@@ -1131,6 +1157,9 @@ let listForced: boolean | null = null;
 let suggesting = false;
 
 function dismissPanel(): void {
+  const hadFocus = (!!panelH && hasFocusWithin(panelH.el))
+    || (!!extraEl && hasFocusWithin(extraEl))
+    || (!!ui?.host && document.activeElement === ui.host);
   draftEpoch++;
   if (!suggesting) helpBusy = false;
   reviewOpen = false;
@@ -1146,6 +1175,10 @@ function dismissPanel(): void {
   listBadge = null;
   panelDismissed = true; // scans leave it closed until the route changes or Vani is asked for
   destroyIdleUi();
+  if (hadFocus && !restoreHostFocus()) {
+    const noticeBtn = ui?.notices.querySelector<HTMLElement>("button:not([disabled])");
+    noticeBtn?.focus({ preventScroll: true });
+  }
 }
 
 /** The panel's badge slot: the portal while nothing is open, "Draft open" while a draft or Suggest holds the list (a minimised panel still says so). */
@@ -1252,6 +1285,12 @@ async function askDraft(question: string, job: JobInfo, attempt = 0, maxWords?: 
   return r;
 }
 
+/** Focus a control inside the Questions list and reveal it in the list's own scrollport (block "nearest" leaves the page where it is). */
+function focusInList(el: HTMLElement): void {
+  el.focus({ preventScroll: true });
+  el.scrollIntoView({ block: "nearest" });
+}
+
 async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: DraftOffer): Promise<void> {
   if (helpBusy) return;
   // Review's reply replaces the list: a draft opened under it would lose its editor and leave the panel busy.
@@ -1295,9 +1334,17 @@ async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: D
   let overwrite = offer === "regenerate";
   const close = (): void => {
     if (epoch !== draftEpoch) return;
+    const hadFocus = hasFocusWithin(box);
     closed = true;
     box.remove();
     helpBusy = false;
+    syncBadge();
+    if (hadFocus) {
+      restorePanelFocus(
+        li.querySelector<HTMLElement>("button:not(:disabled)"),
+        listWrap?.querySelector<HTMLElement>("summary"),
+      );
+    }
     void scheduleScan();
   };
   const showActions = (mode: "busy" | "text" | "failed"): void => {
@@ -1368,7 +1415,11 @@ async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: D
         ? `${r.error} The previous draft is still in the box, and the field is unchanged.`
         : `${r.error} The field is unchanged.`;
       showActions(kept ? "text" : "failed");
-      (kept ? regen : retry).focus();
+      if (ui?.root.activeElement) {
+        focusInList(kept ? regen : retry);
+      } else {
+        ui?.announce(meta.textContent ?? "Draft failed.");
+      }
       return;
     }
     ta.hidden = false;
@@ -1377,7 +1428,11 @@ async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: D
       ". Edit it here, then insert. It stays yellow and is saved for review, never as a confident answer." +
       (again ? " Regenerating replaced the text in this box only." : "");
     showActions("text");
-    ta.focus();
+    if (ui?.root.activeElement) {
+      focusInList(ta);
+    } else {
+      ui?.announce(`Draft ready for "${preview(labelOf(ref))}".`);
+    }
   };
   regen.addEventListener("click", () => { void write(true); });
   retry.addEventListener("click", () => { void write(false); });
@@ -1634,8 +1689,10 @@ async function reviewAll(): Promise<void> {
 }
 
 function closeReview(): void {
+  const hadFocus = (!!listEl && hasFocusWithin(listEl)) || (!!listWrap && hasFocusWithin(listWrap));
   reviewOpen = false;
   listForced = null;
+  if (hadFocus) restorePanelFocus(panelH?.review, panelH?.fill, panelH?.minimize);
   void scheduleScan();
 }
 
@@ -2518,7 +2575,7 @@ function clearFieldAnnouncement(): void {
   destroyIdleUi();
 }
 
-function showFieldTooltip(target: HTMLElement): void {
+function showFieldTooltip(target: HTMLElement, onFocus = false): void {
   const fillType = target.getAttribute("data-vani-fill");
   const why = target.getAttribute("data-vani-why");
   if (!fillType || !why) return;
@@ -2539,11 +2596,15 @@ function showFieldTooltip(target: HTMLElement): void {
   u.placeTip(0, 0);
   const measured = tipEl.getBoundingClientRect();
   const rect = frameRectInWindow(target, window);
-  const { left, top } = computeTipPosition(
+  const { left, top, overlaps } = computeTipPosition(
     rect,
     { width: measured.width, height: measured.height },
     { width: window.innerWidth, height: window.innerHeight },
   );
+  if (onFocus && overlaps) {
+    hideFieldTooltip(true);
+    return;
+  }
   u.placeTip(left, top);
 }
 
@@ -2585,7 +2646,7 @@ function wireTooltips(doc: Document): void {
     const target = (e.target as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
     if (!target || target === tipDismissedTarget) return;
     cancelHideTooltip();
-    if (!(tipTarget === target && tipEl)) showFieldTooltip(target);
+    if (!(tipTarget === target && tipEl)) showFieldTooltip(target, true);
     announceFieldStatus(target);
   }, true);
   doc.addEventListener("focusout", (e: FocusEvent) => {
@@ -2647,6 +2708,7 @@ function wireDocument(doc: Document): void {
   wireTooltips(doc);
   doc.addEventListener("input", onLiveInput, true);
   doc.addEventListener("change", onLiveInput, true);
+  doc.addEventListener("focusin", trackHostFocus, true);
 }
 
 function wireDocuments(roots: readonly ParentNode[]): void {
@@ -2758,10 +2820,13 @@ function showResumeOverlay(name: string, bytes: Uint8Array): void {
   const note = document.createElement("p");
   note.className = "card-note";
   note.textContent = "If the preview is blank, this page blocked it. View resume in the Vani Apply popup opens it in Preview.";
+  const pdfLabel = `Resume preview: ${name}`;
   const pdf = document.createElement("embed");
   pdf.className = "rv-pdf";
   pdf.setAttribute("type", "application/pdf");
   pdf.setAttribute("src", url);
+  pdf.setAttribute("title", pdfLabel);
+  pdf.setAttribute("aria-label", pdfLabel);
   box.append(bar, note, pdf);
   back.append(box);
   u.overlay.append(back);

@@ -50,14 +50,25 @@ type PayloadIndexEntry struct {
 
 // PortalPayload is the per-portal JSON exported by extension/test/eval-runner.ts.
 type PortalPayload struct {
-	Version       int         `json:"version"`
-	Portal        string      `json:"portal"`
-	Fixture       string      `json:"fixture"`
-	Host          string      `json:"host"`
-	URL           string      `json:"url"`
-	Mode          string      `json:"mode"`
-	Deterministic StageOutput `json:"deterministic"`
-	Embedding     StageOutput `json:"embedding"`
+	Version       int           `json:"version"`
+	Portal        string        `json:"portal"`
+	Fixture       string        `json:"fixture"`
+	Host          string        `json:"host"`
+	URL           string        `json:"url"`
+	Mode          string        `json:"mode"`
+	Steps         []StepSummary `json:"steps,omitempty"`
+	Deterministic StageOutput   `json:"deterministic"`
+	Embedding     StageOutput   `json:"embedding"`
+}
+
+// StepSummary is the runner's per-step record for a multi-step portal. RequestError
+// says why that step built no review request; the step's own fields then never entered
+// the rework prompt, whatever another step's request carried.
+type StepSummary struct {
+	Step         int    `json:"step"`
+	Name         string `json:"name"`
+	Fixture      string `json:"fixture,omitempty"`
+	RequestError string `json:"request_error,omitempty"`
 }
 
 // StageOutput captures one browser-side stage (deterministic or embedding).
@@ -73,6 +84,8 @@ type StageOutput struct {
 // ObservedField is one DOM field's state read after a stage ran.
 type ObservedField struct {
 	Index     int      `json:"index"`
+	Step      int      `json:"step,omitempty"`
+	StepName  string   `json:"step_name,omitempty"`
 	WireID    string   `json:"wire_id,omitempty"`
 	Label     string   `json:"label"`
 	Name      string   `json:"name"`
@@ -98,6 +111,7 @@ type GroundTruthFile struct {
 
 // FieldLabel defines ground-truth expectations for one portal field.
 type FieldLabel struct {
+	Step          int      `json:"step,omitempty"`
 	MatchName     string   `json:"match_name"`
 	MatchLabel    string   `json:"match_label"`
 	Category      string   `json:"category"`
@@ -151,6 +165,8 @@ type StageMetrics struct {
 	HeldOutFillable       int     `json:"held_out_fillable,omitempty"`
 	HeldOutCorrect        int     `json:"held_out_correct,omitempty"`
 	HeldOutRecall         float64 `json:"held_out_recall,omitempty"`
+	MissingFields         int     `json:"missing_fields,omitempty"`
+	StageRegressions      int     `json:"stage_regressions,omitempty"`
 }
 
 // StageAttribution records net lift and wrong-fill deltas across pipeline stages.
@@ -167,6 +183,7 @@ type StageAttribution struct {
 type Diagnostic struct {
 	Portal   string   `json:"portal"`
 	Stage    string   `json:"stage"`
+	Step     int      `json:"step,omitempty"`
 	FieldID  string   `json:"field_id"`
 	Label    string   `json:"label"`
 	Category string   `json:"category"`
@@ -192,25 +209,37 @@ type PortalScorecard struct {
 
 // GateConfig configures accuracy and invariant gates.
 type GateConfig struct {
-	MinPrecision       float64
-	MinRecall          float64
-	MaxWrongFills      int
-	FailOnAbstainFill  bool
-	FailOnLegalWrong   bool
-	FailOnPersonalLeak bool
-	FailOnAutoSubmit   bool
+	MinPrecision                  float64
+	MinRecall                     float64
+	MinPortalRecall               float64
+	MinHeldOutRecall              float64
+	MinDeterministicRecall        float64
+	MinEmbeddingRecall            float64
+	MaxWrongFills                 int
+	FailOnAbstainFill             bool
+	FailOnLegalWrong              bool
+	FailOnPersonalLeak            bool
+	FailOnAutoSubmit              bool
+	FailOnMissingField            bool
+	FailOnExpectedStageRegression bool
 }
 
 // DefaultGateConfig returns the standard PR CI gate enforcing Vani's invariants.
 func DefaultGateConfig() GateConfig {
 	return GateConfig{
-		MinPrecision:       1.0,
-		MinRecall:          0.85,
-		MaxWrongFills:      0,
-		FailOnAbstainFill:  true,
-		FailOnLegalWrong:   true,
-		FailOnPersonalLeak: true,
-		FailOnAutoSubmit:   true,
+		MinPrecision:                  1.0,
+		MinRecall:                     0.85,
+		MinPortalRecall:               0.85,
+		MinHeldOutRecall:              0.85,
+		MinDeterministicRecall:        0.40,
+		MinEmbeddingRecall:            0.60,
+		MaxWrongFills:                 0,
+		FailOnAbstainFill:             true,
+		FailOnLegalWrong:              true,
+		FailOnPersonalLeak:            true,
+		FailOnAutoSubmit:              true,
+		FailOnMissingField:            true,
+		FailOnExpectedStageRegression: true,
 	}
 }
 

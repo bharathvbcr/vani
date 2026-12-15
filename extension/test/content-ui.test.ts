@@ -295,6 +295,14 @@ describe("accessible field tooltips, live announcements, and outline patterns", 
     expect(popupHtml).toContain("Solid green outline = match, dashed amber outline = review.");
   });
 
+  test("popup.html and picker.html declare scroll-padding-top for sticky headers", () => {
+    const popupHtml = readFileSync(join(import.meta.dir, "../static/popup.html"), "utf8");
+    const pickerHtml = readFileSync(join(import.meta.dir, "../static/picker.html"), "utf8");
+    expect(popupHtml).toMatch(/#tab-scraper\s*\{[^}]*scroll-padding-top:\s*96px;/);
+    expect(popupHtml).toMatch(/\.scroll\s*\{[^}]*scroll-padding-top:\s*40px;/);
+    expect(pickerHtml).toMatch(/html\s*\{[^}]*scroll-padding-top:\s*68px;/);
+  });
+
   test("focusin between two filled fields with empty dock and notices preserves shadow host and liveRegion, and focusout or Escape tears down idle UI", async () => {
     // Minimal DOM stub to execute wireTooltips from content.ts without triggering startup side effects.
     class MiniNode {
@@ -427,6 +435,17 @@ describe("accessible field tooltips, live announcements, and outline patterns", 
       expect(ui5!.host.isConnected).toBe(true);
       fire("focusout", { target: fieldB, relatedTarget: null });
       expect(ui5!.host.isConnected).toBe(false);
+
+      // Focus on a wide tall textarea where all 4 sides overlap: .tip is omitted on focus while live region still announces.
+      const tallWide = makeField("review", "Check cover letter");
+      tallWide.rect = { left: 40, top: 20, right: 1240, bottom: 780, width: 1200, height: 760 };
+      fire("focusin", { target: tallWide });
+      const ui6 = __tooltipTest.getUi();
+      expect(ui6).not.toBeNull();
+      expect(ui6!.overlay.children.length).toBe(0);
+      expect(ui6!.live.textContent).toBe("Review: Check cover letter");
+      fire("focusout", { target: tallWide, relatedTarget: null });
+      expect(ui6!.host.isConnected).toBe(false);
     } finally {
       g.window = saved.window;
       g.document = saved.document;
@@ -464,3 +483,53 @@ describe("structured crawl outcomes in content script", () => {
   });
 });
 
+describe("focus restoration and PDF preview labels", () => {
+  test("Escape never discards work: only the panel's own Escape minimises; a draft, Review's list, scraped jobs and notices close by their own buttons", () => {
+    // #602 bound Escape anywhere in the stack to close the open draft (losing an edited or in-flight model draft), Review's
+    // list, the scraped jobs and the newest notice (removing the applied offer without telling AppliedFlow). Not ported.
+    expect(between("function getUi(", "/**\n * True while")).not.toContain("onEscape");
+    expect(content).not.toContain("handleStackEscape");
+    expect(content).not.toContain("activeDraftClose");
+  });
+
+  test("startDraft guards focus calls behind ui?.root.activeElement and announces via ui?.announce when focus is elsewhere", () => {
+    const draft = between("async function startDraft(", "/** One draft through the agent");
+    expect(draft).toContain("if (ui?.root.activeElement)");
+    // Focus moves inside the Questions list's own scrollport, so the control is revealed there (focusInList scrolls it into view
+    // with block "nearest"); a bare preventScroll focus left a new draft box below the list's 240px fold.
+    expect(draft).toContain("focusInList(kept ? regen : retry)");
+    expect(draft).toContain("focusInList(ta)");
+    expect(draft).not.toContain("focus({ preventScroll: true })");
+    const reveal = between("function focusInList(", "\n}\n");
+    expect(reveal).toContain("focus({ preventScroll: true })");
+    expect(reveal).toContain('scrollIntoView({ block: "nearest" })');
+    expect(draft).toContain("ui?.announce(");
+    expect(draft).toContain("const hadFocus = hasFocusWithin(box);");
+    expect(draft).toContain("restorePanelFocus(");
+  });
+
+  test("dismissPanel restores previously focused host element and Scraped Jobs drawer restores panel focus via CrawlerUiHost.restoreFocus", () => {
+    const dismiss = between("function dismissPanel(", "/** The panel's badge slot");
+    expect(dismiss).toContain("restoreHostFocus()");
+    // Success only when focus landed: a custom element's host takes focus() and does nothing, and a true there would skip the
+    // notice-button fallback.
+    const restore = between("function restoreHostFocus(", "\n}\n");
+    expect(restore).toContain("return focusLanded(target, { preventScroll: true });");
+    expect(restore).not.toContain("return true;");
+    expect(between("function crawlerHost(", "/** Inject crawler.js")).toContain("restoreFocus:");
+    expect(between("const close = host.makeBtn", "card.append(", crawlerEntry)).toContain("host.restoreFocus()");
+  });
+
+  test("a control the person left inside a same-origin frame is restorable: no realm-bound instanceof check", () => {
+    const valid = between("function isValidHostFocusTarget(", "\n}\n");
+    expect(valid).not.toContain("instanceof HTMLElement");
+    expect(valid).toContain("el.nodeType !== 1");
+  });
+
+  test("showResumeOverlay sets descriptive title and aria-label with filename on embed.rv-pdf", () => {
+    const overlay = between("function showResumeOverlay(", "/** A file input");
+    expect(overlay).toContain("const pdfLabel = `Resume preview: ${name}`;");
+    expect(overlay).toContain('pdf.setAttribute("title", pdfLabel);');
+    expect(overlay).toContain('pdf.setAttribute("aria-label", pdfLabel);');
+  });
+});

@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "types": []
   },
-  "include": ["src/**/*.ts", "test/dom-runner.ts"]
+  "include": ["src/**/*.ts", "test/dom-runner.ts", "test/eval-page.ts"]
 }

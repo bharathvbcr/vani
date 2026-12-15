@@ -35,6 +35,11 @@
     --surface-active: #e2e8f0;
     --border: #e2e8f0;
     --border-hover: #cbd5e1;
+    --border-control: #64748b;
+    --border-control-hover: #475569;
+    --on-accent: #ffffff;
+    --scrim: rgba(0, 0, 0, 0.5);
+    --pdf-bg: #ffffff;
     --text: #0f172a;
     --muted: #475569;
     --toast-bg: #0f172a;
@@ -79,6 +84,8 @@
       --surface-active: #243555;
       --border: #212e47;
       --border-hover: #314468;
+      --border-control: #6b7f9e;
+      --border-control-hover: #8fa3c0;
       --text: #f8fafc;
       --muted: #94a3b8;
       --toast-bg: #f8fafc;
@@ -89,10 +96,58 @@
       --shadow-lg: 0 8px 30px rgba(0, 0, 0, 0.6);
     }
   }
+  @media (forced-colors: active) {
+    :root {
+      --bg: Canvas;
+      --surface: Canvas;
+      --surface-card: Canvas;
+      --surface-hover: Canvas;
+      --surface-active: Canvas;
+      --text: CanvasText;
+      --muted: CanvasText;
+      --border: CanvasText;
+      --border-hover: Highlight;
+      --border-control: ButtonBorder;
+      --border-control-hover: Highlight;
+      --accent: Highlight;
+      --accent-hover: Highlight;
+      --accent-active: Highlight;
+      --accent-text: Highlight;
+      --on-accent: HighlightText;
+      --ok: Highlight;
+      --rev: Highlight;
+      --rev-dark: Highlight;
+      --rev-text: CanvasText;
+      --ai: Highlight;
+      --ai-hover: Highlight;
+      --ai-active: Highlight;
+      --ai-text: Highlight;
+      --danger: Highlight;
+      --danger-fill: Highlight;
+      --danger-active: Highlight;
+      --danger-text: CanvasText;
+      --toast-bg: Canvas;
+      --toast-text: CanvasText;
+      --toast-border: CanvasText;
+      --kbd-border: ButtonBorder;
+    }
+    button, input, select, textarea, .dropzone, .btn-file-upload { border-color: ButtonBorder; }
+    button:hover:not(:disabled), .dropzone:hover:not(.is-disabled), .btn-file-upload:hover { border-color: Highlight; }
+    button.primary, button.accent, button.danger-solid, .hero-cta { background: Highlight; color: HighlightText; border-color: Highlight; forced-color-adjust: none; }
+    .chip-btn.active { border-color: Highlight; }
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid Highlight; }
+    .badge, .chip, .q-chip, .chip-btn, .host-pill, .context-pill, .kbd { border: 1px solid CanvasText; }
+    .dot { border: 2px solid CanvasText; }
+    .dot-ok { border-color: Highlight; }
+    .bar, .meter-bar-track, .rel-score-bar-track { border: 1px solid CanvasText; }
+    .bar-fill, .meter-bar-track > div, .rel-bar-fill { background: Highlight; forced-color-adjust: none; }
+    .tab-btn.active { border-bottom-color: Highlight; }
+  }
   /* @vani-tokens:end */
 
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
+  html { scroll-padding-top: 68px; }
 
   body {
     margin: 0;
@@ -215,7 +270,7 @@
 
   .dropzone {
     margin-top: 20px;
-    border: 2px dashed var(--border);
+    border: 2px dashed var(--border-control);
     border-radius: var(--radius);
     background: var(--surface);
     padding: 28px 20px;
@@ -228,7 +283,7 @@
     transition: border-color 0.15s ease, background-color 0.15s ease;
   }
   .dropzone:hover:not(.is-disabled) {
-    border-color: var(--border-hover);
+    border-color: var(--border-control-hover);
   }
   .dropzone.is-disabled {
     cursor: default;
@@ -250,7 +305,7 @@
     font-weight: 500;
     padding: 8px 14px;
     border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     background: var(--surface);
     color: var(--text);
     cursor: pointer;
@@ -262,7 +317,7 @@
   }
   button:hover:not(:disabled) {
     background: var(--surface-hover);
-    border-color: var(--border-hover);
+    border-color: var(--border-control-hover);
   }
   button:focus-visible,
   a:focus-visible {
@@ -277,7 +332,7 @@
   button.primary {
     background: var(--accent);
     border-color: var(--accent);
-    color: #ffffff;
+    color: var(--on-accent);
     font-weight: 600;
   }
   button.primary:hover:not(:disabled) {
@@ -294,13 +349,13 @@
   button.danger:hover:not(:disabled) {
     background: var(--danger-fill);
     border-color: var(--danger-fill);
-    color: #ffffff;
+    color: var(--on-accent);
   }
 
   button.danger-solid {
     background: var(--danger-fill);
     border-color: var(--danger-fill);
-    color: #ffffff;
+    color: var(--on-accent);
     font-weight: 600;
   }
   button.danger-solid:hover:not(:disabled) {

@@ -72,6 +72,12 @@ export interface ScanViolationOptions {
   allowedEmails?: string[];
 }
 
+export interface FixtureStepEntry {
+  step: number;
+  name: string;
+  file: string;
+}
+
 export interface FixtureManifestEntry {
   portal: string;
   file: string;
@@ -81,6 +87,7 @@ export interface FixtureManifestEntry {
   sourceKind?: FixtureSourceKind;
   domFingerprint?: string;
   sourceUrl?: string;
+  steps?: FixtureStepEntry[];
 }
 
 export interface FixtureManifest {
@@ -661,7 +668,9 @@ export async function updateFixtureManifest(manifestPath: string, entry: Fixture
 
     const idx = manifest.fixtures.findIndex(f => f.file === entry.file);
     if (idx >= 0) {
-      manifest.fixtures[idx] = entry;
+      // A recapture that names no steps (the CLI's) keeps the fixture's step definitions; steps given replace them.
+      const prevSteps = manifest.fixtures[idx]!.steps;
+      manifest.fixtures[idx] = entry.steps === undefined && prevSteps !== undefined ? { ...entry, steps: prevSteps } : entry;
     } else {
       manifest.fixtures.push(entry);
     }

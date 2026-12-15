@@ -65,7 +65,10 @@ if (!getCrawlerBridge()) {
     note.className = "card-note";
     note.textContent = res.refused || [drawerSummary(res.jobs.length, shown.length, can.count, can.leftOut), unread && unread + ".", more && more + ".", skipped && skipped + "."].filter(Boolean).join(" ");
     const close = host.makeBtn("s", "Close");
-    close.addEventListener("click", () => { host.getScrapeBox()?.replaceChildren(); });
+    close.addEventListener("click", () => {
+      host.getScrapeBox()?.replaceChildren();
+      host.restoreFocus();
+    });
     card.append(host.makeTitleRow("Scraped jobs", res.jobs.length, "muted"), note);
     scrapeBox.append(card);
     if (res.refused) { card.append(close); return; }

@@ -7,6 +7,7 @@ import { BASICS_HOST, mergeCapture } from "../src/bank";
 import { basicsFields } from "../src/basics";
 import { filledBy, forgetFills, readRefValue, scanForm } from "../src/extract";
 import { fillAll } from "../src/fill";
+import { capturedFields } from "./eval-capture";
 import { matchField } from "../src/match";
 import {
   type AskSimilar, type SimilarReport, type SimilarRequest, emptyReport, matchAll, optionPicker, settleBySimilarity,
@@ -29,10 +30,16 @@ export interface EvalPageOptions {
   job: { company: string; title: string; description: string };
   stage: "deterministic" | "embedding";
   similarUrl?: string;
+  step?: number;
+  stepName?: string;
+  initialBank?: Bank;
+  wirePrefix?: string;
 }
 
 export interface ObservedField {
   index: number;
+  step?: number;
+  step_name?: string;
   wire_id?: string;
   label: string;
   name: string;
@@ -55,6 +62,7 @@ export interface EvalStageOutput {
   request_error?: string;
   similar_report?: SimilarReport;
   local_bank: Record<string, string[]>;
+  bank_state?: Bank;
 }
 
 const FIXED_NOW = new Date("2026-12-12T12:00:00.000Z");
@@ -100,12 +108,12 @@ document.addEventListener("submit", e => {
 async function runEvalStage(persona: PersonaBankFixture, opts: EvalPageOptions): Promise<EvalStageOutput> {
   submitAttempted = false;
   forgetFills();
-  const bank = buildBankFromPersona(persona);
+  let bank: Bank = opts.initialBank ? structuredClone(opts.initialBank) : buildBankFromPersona(persona);
   const refs = scanForm(document).refs;
-  const pageKey = `${opts.host}/eval`;
+  const pageKey = opts.step ? `${opts.host}/eval/step-${opts.step}` : `${opts.host}/eval`;
 
   let similarReport: SimilarReport | undefined;
-  let matchesMap = matchAll(refs, bank, opts.host, undefined, FIXED_NOW.getTime(), pageKey);
+  let matchesMap = matchAll(refs, bank, opts.host, undefined, pageKey);
   let pickOpt: ((value: string, options: readonly string[], field: FieldInfo) => Promise<string | null>) | undefined;
 
   if (opts.stage === "embedding" && opts.similarUrl) {
@@ -144,11 +152,20 @@ async function runEvalStage(persona: PersonaBankFixture, opts: EvalPageOptions):
     pageKey,
   });
 
+  const prefix = opts.wirePrefix ?? "";
   // Invert built.index (wireId -> sourceIndex) so every observed field knows its wire_id.
   const sourceToWire = new Map<number, string>();
+  let request: AutofillRequest | null = null;
   if (builtRes.ok) {
+    request = {
+      ...builtRes.built.request,
+      fields: builtRes.built.request.fields.map(f => ({
+        ...f,
+        id: prefix ? `${prefix}${f.id}` : f.id,
+      })),
+    };
     for (const [wireId, srcIdx] of builtRes.built.index.entries()) {
-      sourceToWire.set(srcIdx, wireId);
+      sourceToWire.set(srcIdx, prefix ? `${prefix}${wireId}` : wireId);
     }
   }
 
@@ -159,6 +176,8 @@ async function runEvalStage(persona: PersonaBankFixture, opts: EvalPageOptions):
       : (src.value.some(v => v.trim() !== "") ? "typed" : "none");
     return {
       index: idx,
+      ...(opts.step !== undefined ? { step: opts.step } : {}),
+      ...(opts.stepName ? { step_name: opts.stepName } : {}),
       ...(sourceToWire.has(idx) ? { wire_id: sourceToWire.get(idx) } : {}),
       label: src.info.label,
       name: src.info.name,
@@ -174,6 +193,12 @@ async function runEvalStage(persona: PersonaBankFixture, opts: EvalPageOptions):
     };
   });
 
+  // Preserve bank state across multi-step transitions by capturing filled values from this step.
+  const captured = capturedFields(sources);
+  if (captured.length > 0) {
+    bank = mergeCapture(bank, captured, opts.host, FIXED_NOW).bank;
+  }
+
   const localBank: Record<string, string[]> = {};
   for (const [k, a] of Object.entries(bank.answers)) {
     localBank[k] = [...a.value];
@@ -183,10 +208,11 @@ async function runEvalStage(persona: PersonaBankFixture, opts: EvalPageOptions):
     stage: opts.stage,
     submit_attempted: submitAttempted,
     observed,
-    request: builtRes.ok ? builtRes.built.request : null,
+    request,
     ...(builtRes.ok ? {} : { request_error: builtRes.error }),
     ...(similarReport ? { similar_report: similarReport } : {}),
     local_bank: localBank,
+    bank_state: bank,
   };
 }
 

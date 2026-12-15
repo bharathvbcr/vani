@@ -60,6 +60,7 @@ func EvaluatePortal(
 		return sc, fmt.Errorf("eval: portal %q has no AutofillRequest (error=%q)", payload.Portal, payload.Embedding.RequestError)
 	}
 	req := *payload.Embedding.Request
+	sc.Diagnostics = append(sc.Diagnostics, stepReviewDiagnostics(payload, truth)...)
 
 	withheldCount, personalBankCount, leaks, err := CheckPersonalIsolation(req, payload.Embedding.LocalBank, persona)
 	if err != nil {
@@ -113,6 +114,67 @@ func EvaluatePortal(
 	sc.Diagnostics = append(sc.Diagnostics, rewDiags...)
 	sc.Attribution = computeAttribution(sc.Deterministic, sc.Embedding, sc.Rework)
 	return sc, nil
+}
+
+// stepReviewDiagnostics checks, for a multi-step portal, that every step's page
+// entered the review request: one step's request must not stand in for another's.
+// A step entered it when at least one of its embedding-stage fields carries a wire id.
+// A step that did not is recorded as step_not_reviewed when its labels hold only
+// personal or abstain fields (nothing Review may send: an intentional exclusion, never
+// a reason to send the page), and as the blocking step_request_missing otherwise.
+func stepReviewDiagnostics(payload PortalPayload, truth GroundTruthFile) []Diagnostic {
+	sent := map[int]bool{}
+	var steps []int
+	for _, o := range payload.Embedding.Observed {
+		if o.Step <= 0 {
+			continue
+		}
+		if _, seen := sent[o.Step]; !seen {
+			steps = append(steps, o.Step)
+			sent[o.Step] = false
+		}
+		if o.WireID != "" {
+			sent[o.Step] = true
+		}
+	}
+	// A step the runner reported that left no observed field is unreviewed too.
+	for _, s := range payload.Steps {
+		if _, seen := sent[s.Step]; !seen && s.Step > 0 {
+			steps = append(steps, s.Step)
+			sent[s.Step] = false
+		}
+	}
+	slices.Sort(steps)
+	reasons := map[int]string{}
+	for _, s := range payload.Steps {
+		reasons[s.Step] = s.RequestError
+	}
+	var diags []Diagnostic
+	for _, step := range steps {
+		if sent[step] {
+			continue
+		}
+		reason := reasons[step]
+		if reason == "" {
+			reason = "no review request carried this step"
+		}
+		var reviewable []string
+		for _, l := range truth.Fields {
+			if l.Step == step && !l.Personal && !l.Abstain && l.Category != CategoryPersonal && l.Category != CategoryAbstain {
+				reviewable = append(reviewable, l.MatchLabel)
+			}
+		}
+		d := Diagnostic{Portal: payload.Portal, Stage: StageRework, Step: step, FieldID: "request", Label: "AutofillRequest", Category: CategoryStandard}
+		if len(reviewable) > 0 {
+			d.Kind = "step_request_missing"
+			d.Reason = fmt.Sprintf("%d reviewable labelled field(s) never entered a review request: %s", len(reviewable), reason)
+		} else {
+			d.Kind = "step_not_reviewed"
+			d.Reason = "only personal or abstain fields, nothing Review may send: " + reason
+		}
+		diags = append(diags, d)
+	}
+	return diags
 }
 
 // Options configures an EvaluateAll run.

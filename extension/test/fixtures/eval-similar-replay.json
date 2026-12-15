@@ -37,6 +37,18 @@
       "b": "High School",
       "cos": 0.8558,
       "tier": "possible"
+    },
+    {
+      "a": "Required transition notice window",
+      "b": "Notice period",
+      "cos": 0.958,
+      "tier": "likely"
+    },
+    {
+      "a": "Required transition notice window",
+      "b": "How much notice do you need to give?",
+      "cos": 0.962,
+      "tier": "likely"
     }
   ]
 }

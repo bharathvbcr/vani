@@ -65,7 +65,7 @@ describe("Jobs tab sticky header split and unified search inputs", () => {
     expect(sharedInputRule).not.toBeNull();
     expect(sharedInputRule![1]).toContain("padding: 6px 8px");
     expect(sharedInputRule![1]).toContain("border-radius: var(--radius-sm)");
-    expect(sharedInputRule![1]).toContain("border: 1px solid var(--border)");
+    expect(sharedInputRule![1]).toContain("border: 1px solid var(--border-control)");
     expect(sharedInputRule![1]).toContain("background: var(--surface)");
     expect(sharedInputRule![1]).toContain("color: var(--text)");
     expect(sharedInputRule![1]).toContain("font-size: 12px");

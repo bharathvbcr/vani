@@ -64,22 +64,22 @@ export const PAGE_CSS = [
   ".badge-ai { background: var(--ai-bg); color: var(--ai-text); border: 1px solid var(--ai-border); }",
   ".badge-muted { background: var(--surface-active); color: var(--muted); border: 1px solid var(--border); }",
   ".badge-danger { background: var(--danger-bg); color: var(--danger-text); border: 1px solid var(--danger-border); }",
-  ":where(button) { font: inherit; font-size: 12px; font-weight: 500; padding: 6px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border);",
+  ":where(button) { font: inherit; font-size: 12px; font-weight: 500; padding: 6px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-control);",
   "  background: var(--surface); color: var(--text); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;",
   "  max-width: 100%; overflow-wrap: anywhere; transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1); }",
-  ":where(button:hover:not(:disabled)) { background: var(--surface-hover); border-color: var(--border-hover); }",
+  ":where(button:hover:not(:disabled)) { background: var(--surface-hover); border-color: var(--border-control-hover); }",
   ":where(button:active:not(:disabled)) { background: var(--surface-active); transform: translateY(1px); }",
   "button:focus-visible, summary:focus-visible, a.stitle:focus-visible, .ssave input[type=\"checkbox\"]:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }",
   "button:disabled { opacity: 0.5; cursor: default; }",
-  "button.primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }",
+  "button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }",
   "button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }",
   "button.primary:active:not(:disabled) { background: var(--accent-active); border-color: var(--accent-active); }",
-  "button.accent { background: var(--ai); color: #fff; border-color: var(--ai); }",
+  "button.accent { background: var(--ai); color: var(--on-accent); border-color: var(--ai); }",
   "button.accent:hover:not(:disabled) { background: var(--ai-hover); border-color: var(--ai-hover); }",
   "button.accent:active:not(:disabled) { background: var(--ai-active); border-color: var(--ai-active); }",
   "button.danger { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-border); }",
-  "button.danger:hover:not(:disabled) { background: var(--danger-fill); color: #fff; border-color: var(--danger-fill); }",
-  "button.danger:active:not(:disabled) { background: var(--danger-active); color: #fff; border-color: var(--danger-active); }",
+  "button.danger:hover:not(:disabled) { background: var(--danger-fill); color: var(--on-accent); border-color: var(--danger-fill); }",
+  "button.danger:active:not(:disabled) { background: var(--danger-active); color: var(--on-accent); border-color: var(--danger-active); }",
   "button.sm { padding: 3px 8px; font-size: 11px; border-radius: var(--radius-sm); }",
   ".icon-btn { width: 28px; height: 28px; padding: 0; background: var(--bg); color: var(--muted); }",
   ".icon-btn:hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }",
@@ -116,7 +116,7 @@ export const PAGE_CSS = [
   ".snip, .why, .m, .dr, .sjob, .ssave { user-select: text; }",
   ".h { display: flex; flex-wrap: wrap; gap: var(--s1); margin-top: var(--s2); }",
   ".dr { margin-top: var(--s2); display: flex; flex-direction: column; gap: var(--s2); }",
-  ".dr textarea { font: inherit; width: 100%; min-height: 96px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--s2); resize: vertical; }",
+  ".dr textarea { font: inherit; width: 100%; min-height: 96px; background: var(--bg); color: var(--text); border: 1px solid var(--border-control); border-radius: var(--radius-sm); padding: var(--s2); resize: vertical; }",
   ".dr textarea:focus-visible { outline: 2px solid var(--ai-text); outline-offset: 1px; }",
   ".sjob { display: flex; gap: var(--s2); align-items: flex-start; justify-content: space-between; }",
   ".sjob-main { min-width: 0; flex: 1; }",
@@ -133,10 +133,10 @@ export const PAGE_CSS = [
   "dialog.rv-back { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; }",
   "dialog.rv-back:not([open]) { display: none; }",
   "dialog.rv-back[open] { display: flex; align-items: center; justify-content: center; }",
-  "dialog.rv-back::backdrop { background: rgba(0, 0, 0, 0.5); }",
+  "dialog.rv-back::backdrop { background: var(--scrim); }",
   ".rv-box { display: flex; flex-direction: column; gap: var(--s2); width: min(920px, calc(100% - 48px)); height: min(90vh, calc(100% - 48px)); overflow: hidden; }",
   ".rv-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }",
-  ".rv-pdf { flex: 1; width: 100%; border: 0; background: #fff; }"
+  ".rv-pdf { flex: 1; width: 100%; border: 0; background: var(--pdf-bg); }"
 ].join("\n");
 
 /** Text from the page or a model, bounded and stripped of control characters. */
@@ -253,6 +253,12 @@ const OVERLAP_SLOP_PX = 1;
 /** An element covering more of the viewport than this is a page backdrop or container, not a control, whatever its label. */
 const MAX_CONTROL_SHARE = 0.4;
 const CORNERS: readonly Corner[] = ["br", "bl", "tr", "tl"];
+const CORNER_LABEL: Record<Corner, string> = {
+  br: "bottom right",
+  bl: "bottom left",
+  tr: "top right",
+  tl: "top left",
+};
 const BAR_MAX_SHARE = 0.4;
 
 function validBox(b: Box | undefined | null): b is Box {
@@ -557,6 +563,33 @@ export function scanControls(doc: Document, view: { innerWidth: number; innerHei
   const vh = doc.documentElement?.clientHeight || view.innerHeight;
   const out: AvoidControl[] = [];
   const seen = new Set<Element>();
+  let active: Element | null = doc.activeElement ?? null;
+  let activeDepth = 0;
+  while (active && active !== host && !host.contains(active) && activeDepth < 16) {
+    const inner = (active as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot?.activeElement;
+    if (!inner || inner === active) break;
+    active = inner;
+    activeDepth++;
+  }
+  if (
+    active
+    && active !== doc.body
+    && active !== doc.documentElement
+    && active !== host
+    && !host.contains(active)
+    && typeof active.getBoundingClientRect === "function"
+  ) {
+    const r = active.getBoundingClientRect();
+    const maxArea = vw * vh * MAX_CONTROL_SHARE;
+    const area = (r.right - r.left) * (r.bottom - r.top);
+    const onScreen = r.width >= 4 && r.height >= 4 && r.right > 0 && r.bottom > 0 && r.left < vw && r.top < vh;
+    const check = (active as Element & { checkVisibility?: () => boolean }).checkVisibility;
+    const visible = typeof check !== "function" || check.call(active);
+    if (onScreen && visible && (maxArea <= 0 || area <= maxArea)) {
+      seen.add(active);
+      out.push({ box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, weight: PRIMARY_WEIGHT });
+    }
+  }
   let secondaryReads = 0;
   const pass = (list: ArrayLike<Element>, base: number, wordedOnly: boolean, readCap: number, shared: boolean): void => {
     let onScreen = 0;
@@ -889,11 +922,20 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     // transition or animation ending. Each is throttled like a scroll.
     const SHIFTS = ["load", "transitionend", "animationend"] as const;
     for (const t of SHIFTS) doc.addEventListener(t, throttled, opt);
+    const onFocus = (ev: Event): void => {
+      const t = ev?.target;
+      if (t === host || (t && typeof host.contains === "function" && host.contains(t as Node))) return;
+      throttled();
+    };
+    doc.addEventListener("focusin", onFocus, opt);
+    doc.addEventListener("focusout", onFocus, opt);
     stops.push(() => {
       view.removeEventListener("scroll", throttled, opt);
       view.removeEventListener("resize", throttled, opt);
       doc.removeEventListener("visibilitychange", onVisibility);
       for (const t of SHIFTS) doc.removeEventListener(t, throttled, opt);
+      doc.removeEventListener("focusin", onFocus, opt);
+      doc.removeEventListener("focusout", onFocus, opt);
     });
     let debounce: number | undefined;
     const NOISY_ATTR_TAGS: ReadonlySet<string> = new Set([
@@ -979,6 +1021,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     });
     dragged = true;
     opts.setPos?.({ ...pos });
+    ui.announce("Panel moved to " + CORNER_LABEL[target]);
     if (view && live) schedule();
   };
 
@@ -1069,7 +1112,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   return ui;
 }
 
-export interface TipRect { left: number; top: number; bottom: number }
+export interface TipRect { left: number; right?: number; top: number; bottom: number }
 export interface TipSize { width: number; height: number }
 export interface TipViewport { width: number; height: number }
 
@@ -1080,13 +1123,14 @@ export const TIP_DEFAULT_HEIGHT = 64;
 
 /**
  * Place a fixed-position tooltip above `rect` (or below when space above is too small),
- * clamped inside `viewport` with a 10px margin using the tooltip's measured bounds.
+ * falling back to right or left placement when `rect.right` is provided and vertical space
+ * cannot fit without overlap. Signals `overlaps: true` when all four sides overlap `rect`.
  */
 export function computeTipPosition(
   rect: TipRect,
   tip: TipSize,
   viewport: TipViewport,
-): { left: number; top: number } {
+): { left: number; top: number; overlaps?: boolean } {
   const tipWidth = Number.isFinite(tip.width) && tip.width > 0 ? tip.width : TIP_DEFAULT_WIDTH;
   const tipHeight = Number.isFinite(tip.height) && tip.height > 0 ? tip.height : TIP_DEFAULT_HEIGHT;
   const vw = Number.isFinite(viewport.width) && viewport.width > 0 ? viewport.width : 0;
@@ -1094,17 +1138,45 @@ export function computeTipPosition(
   const rectLeft = Number.isFinite(rect.left) ? rect.left : 0;
   const rectTop = Number.isFinite(rect.top) ? rect.top : 0;
   const rectBottom = Number.isFinite(rect.bottom) ? rect.bottom : rectTop;
+  const hasRight = Number.isFinite(rect.right);
+  const rectRight = hasRight ? (rect.right as number) : rectLeft;
 
   let left = rectLeft;
   if (vw > 0 && left + tipWidth > vw - TIP_MARGIN) left = vw - tipWidth - TIP_MARGIN;
   if (left < TIP_MARGIN) left = TIP_MARGIN;
 
-  let top = rectTop - tipHeight - TIP_GAP;
-  if (top < TIP_MARGIN) top = rectBottom + TIP_GAP;
+  const aboveTop = rectTop - tipHeight - TIP_GAP;
+  if (aboveTop >= TIP_MARGIN && (vh === 0 || aboveTop + tipHeight <= vh - TIP_MARGIN)) {
+    return { left, top: aboveTop };
+  }
+
+  const belowTop = rectBottom + TIP_GAP;
+  if (belowTop >= TIP_MARGIN && (vh === 0 || belowTop + tipHeight <= vh - TIP_MARGIN)) {
+    return { left, top: belowTop };
+  }
+
+  if (hasRight) {
+    let sideTop = rectTop;
+    if (vh > 0 && sideTop + tipHeight > vh - TIP_MARGIN) sideTop = vh - tipHeight - TIP_MARGIN;
+    if (sideTop < TIP_MARGIN) sideTop = TIP_MARGIN;
+
+    const rightLeft = rectRight + TIP_GAP;
+    if (rightLeft >= TIP_MARGIN && (vw === 0 || rightLeft + tipWidth <= vw - TIP_MARGIN)) {
+      return { left: rightLeft, top: sideTop };
+    }
+
+    const leftLeft = rectLeft - tipWidth - TIP_GAP;
+    if (leftLeft >= TIP_MARGIN && (vw === 0 || leftLeft + tipWidth <= vw - TIP_MARGIN)) {
+      return { left: leftLeft, top: sideTop };
+    }
+  }
+
+  let top = aboveTop;
+  if (top < TIP_MARGIN) top = belowTop;
   if (vh > 0 && top + tipHeight > vh - TIP_MARGIN) top = vh - tipHeight - TIP_MARGIN;
   if (top < TIP_MARGIN) top = TIP_MARGIN;
 
-  return { left, top };
+  return hasRight ? { left, top, overlaps: true } : { left, top };
 }
 
 // ---- panel ----
