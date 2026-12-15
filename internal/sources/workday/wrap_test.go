@@ -377,3 +377,100 @@ func TestSearchTermsEachStopAtTheirOwnTotal(t *testing.T) {
 		t.Errorf("%d requests, want %d (offsets %v)", w.requests, wantPages, fb.offsets)
 	}
 }
+
+func TestSameFirstPage(t *testing.T) {
+	row := func(path string) listedJob { return listedJob{ExternalPath: path} }
+	stub := listedJob{}
+	for name, tc := range map[string]struct {
+		first []listedJob
+		page  []listedJob
+		want  bool
+	}{
+		"matching index 0": {
+			first: []listedJob{row("/job/A"), row("/job/B")},
+			page:  []listedJob{row("/job/A"), row("/job/B")},
+			want:  true,
+		},
+		"mismatch at index 0": {
+			first: []listedJob{row("/job/A"), row("/job/B")},
+			page:  []listedJob{row("/job/C"), row("/job/B")},
+			want:  false,
+		},
+		"stub at index 0 on first page only": {
+			first: []listedJob{stub, row("/job/B")},
+			page:  []listedJob{row("/job/A"), row("/job/B")},
+			want:  true,
+		},
+		"stub at index 0 on wrapped page only": {
+			first: []listedJob{row("/job/A"), row("/job/B")},
+			page:  []listedJob{stub, row("/job/B")},
+			want:  true,
+		},
+		"stub at index 0 on both pages": {
+			first: []listedJob{stub, row("/job/B")},
+			page:  []listedJob{stub, row("/job/B")},
+			want:  true,
+		},
+		"stub at index 0 with different page": {
+			first: []listedJob{stub, row("/job/B")},
+			page:  []listedJob{row("/job/X"), row("/job/Y")},
+			want:  false,
+		},
+		"all stubs on first page": {
+			first: []listedJob{stub, stub},
+			page:  []listedJob{row("/job/A"), row("/job/B")},
+			want:  false,
+		},
+		"all stubs on both pages": {
+			first: []listedJob{stub, stub},
+			page:  []listedJob{stub, stub},
+			want:  false,
+		},
+		"no aligned non-empty index": {
+			first: []listedJob{stub, row("/job/B")},
+			page:  []listedJob{row("/job/A"), stub},
+			want:  false,
+		},
+		"empty pages": {
+			first: nil,
+			page:  nil,
+			want:  false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := sameFirstPage(tc.first, tc.page); got != tc.want {
+				t.Fatalf("sameFirstPage = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A mid-walk duplicate on an exact-multiple wrapping board leaves len(here)
+// one short of stop; within shortfall(stop) the wrap is accepted and Stats.Short
+// records the gap so reconciliation treats the board as partial.
+func TestWrapWithMidWalkDuplicateWithinShortfall(t *testing.T) {
+	fb := liveBoard(40)
+	// Row 20 repeats row 19 (e.g. a posting closed mid-walk and shifted rows).
+	fb.jobs[20] = fb.jobs[19]
+	rows, w, err := listAll(t, fb, board)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	listedOnce(t, rows, 39)
+	if w.stubs != 0 || w.short != 1 {
+		t.Fatalf("stubs = %d, short = %d; want stubs=0, short=1", w.stubs, w.short)
+	}
+}
+
+// When mid-walk duplicates lose more than shortfall(stop) rows before wrapping,
+// the wrap is refused with errIncomplete.
+func TestWrapWithMidWalkDuplicatesOverShortfallFails(t *testing.T) {
+	// 40 rows: shortfall(40) == 1, so 2 duplicates exceed it.
+	fb := liveBoard(40)
+	fb.jobs[20] = fb.jobs[18]
+	fb.jobs[21] = fb.jobs[19]
+	rows, _, err := listAll(t, fb, board)
+	if !errors.Is(err, errIncomplete) || rows != nil {
+		t.Fatalf("got %d rows, err = %v; want errIncomplete", len(rows), err)
+	}
+}
