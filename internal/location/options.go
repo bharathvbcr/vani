@@ -145,9 +145,10 @@ func PlaceOptions(p Place) []Option {
 				cur.setHead(q, name)
 			}
 		case kindState:
-			if cur != nil && len(cur.states) == 0 && !cur.hasCountry && !cur.negUS && !(q.strong && cur.head == headForeign) {
+			if cur != nil && len(cur.states) == 0 && !cur.hasCountry && !cur.negUS && !((q.strong || q.us) && cur.head == headForeign) {
 				cur.states = append(cur.states, q.state)
 				cur.strongState = cur.strongState || q.strong && cur.hasHead()
+				cur.us = cur.us || q.us
 				cur.add(q, true)
 				continue
 			}
@@ -158,6 +159,7 @@ func PlaceOptions(p Place) []Option {
 			// in full is an item: a country after it is the next item. First
 			// in the place ("Washington, England") it is the town's name.
 			cur.strongState = q.strong && len(opts) > 1
+			cur.us = q.us
 			cur.add(q, true)
 		case kindUS:
 			if cur == nil || cur.us || cur.hasCountry || cur.negUS {
@@ -349,6 +351,7 @@ type part struct {
 	country string // kindCountry, or a headForeign city's country
 	state   string // kindState: the USPS code
 	strong  bool   // kindState written by name, or read by Parse as the place's state
+	us      bool   // kindState backed by an explicit US prefix ("US-GA-Atlanta", "USA-Colorado-...")
 	note    bool   // kindCountry read from a longer phrase: "Canada OK", "UK hours", "Mexico team"
 }
 
@@ -417,12 +420,12 @@ func classifyPart(raw string, first, stated bool) part {
 			return q
 		}
 	}
-	if namesUS(t, ws) {
-		q.kind = kindUS
+	if code, usBacked, ok := hyphenState(t); ok {
+		q.kind, q.state, q.us = kindState, code, usBacked
 		return q
 	}
-	if code, ok := hyphenState(t); ok {
-		q.kind, q.state = kindState, code
+	if namesUS(t, ws) {
+		q.kind = kindUS
 		return q
 	}
 	if f := strings.FieldsFunc(t, func(r rune) bool { return r == ' ' || r == '-' }); len(f) >= 2 && isStateCode(f[0]) {
@@ -678,24 +681,32 @@ var noteWords = set("preferred", "prefered", "preference", "possible", "consider
 var streetWords = set("st", "street", "ave", "avenue", "rd", "road", "blvd", "boulevard", "dr", "drive",
 	"ln", "lane", "pkwy", "parkway", "hwy", "highway", "suite", "ste", "floor", "plaza", "way")
 
-// hyphenState reads Workday's hyphenated form, a US city and its state code
-// in capitals ("Chicago-IL-W Adams Street", "Scottsdale-AZ-N Scottsdale Rd",
+// hyphenState reads Workday's hyphenated form: either a US scope prefix
+// followed by a US state ("US-OR-Portland (HQ)", "US-OH-Columbus-1",
+// "USA-Colorado-Fort Collins"), or a US city and its state code in capitals
+// ("Chicago-IL-W Adams Street", "Scottsdale-AZ-N Scottsdale Rd",
 // "CA-San Francisco"): the city must be whole and the code a USPS code.
-func hyphenState(t string) (string, bool) {
+func hyphenState(t string) (code string, usBacked bool, ok bool) {
 	ps := strings.Split(t, "-")
 	if len(ps) < 2 {
-		return "", false
+		return "", false, false
+	}
+	if s, isScope := scopeOf(ps[0]); isScope && s == "US" {
+		usBacked = true
+		if c, isState := stateOf(ps[1]); isState {
+			return c, true, true
+		}
 	}
 	for i := 0; i+1 < len(ps); i++ {
 		a, b := strings.TrimSpace(ps[i]), strings.TrimSpace(ps[i+1])
 		switch {
 		case isStateCode(b) && usCityNames[NormArea(a)]:
-			return b, true
+			return b, usBacked, true
 		case isStateCode(a) && usCityNames[NormArea(b)]:
-			return a, true
+			return a, usBacked, true
 		}
 	}
-	return "", false
+	return "", false, false
 }
 
 // boundedRunes cuts s to at most n runes.
@@ -738,7 +749,7 @@ func classifyScope(q *part, s string) {
 // the same country ("Halifax, Nova Scotia, CA", "Halifax, NS, CA (HQ)").
 func resolveCollisions(ps []part) {
 	for i := range ps {
-		if ps[i].kind != kindState {
+		if ps[i].kind != kindState || ps[i].us {
 			continue
 		}
 		c := collidingCountry[ps[i].state]

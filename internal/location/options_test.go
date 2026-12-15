@@ -170,3 +170,63 @@ func TestCollidingCodeKeepsMultiPartUSPlaces(t *testing.T) {
 		}
 	}
 }
+
+func TestPlaceOptionsHyphenatedUSStates(t *testing.T) {
+	for _, tc := range []struct {
+		raw       string
+		wantState string
+	}{
+		{"US-OR-Portland (HQ)", "OR"},
+		{"US-OH-Columbus-1", "OH"},
+		{"US-IL-Springfield (HQ)", "IL"},
+		{"US-NC-Winston-Salem (HQ)", "NC"},
+		{"USA-Colorado-Fort Collins", "CO"},
+		{"USA-Colorado-Fort Collins-4380 Ziegler Road", "CO"},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			loc := Parse(tc.raw, false)
+			if len(loc.Places) != 1 {
+				t.Fatalf("Parse(%q) = %+v, want 1 place", tc.raw, loc.Places)
+			}
+			for _, p := range []Place{loc.Places[0], {Area: tc.raw}} {
+				opts := PlaceOptions(p)
+				if len(opts) != 1 {
+					t.Fatalf("PlaceOptions(%+v) = %+v, want 1 option", p, opts)
+				}
+				if opts[0].Verdict != VerdictUS || opts[0].Country != "United States" || opts[0].State != tc.wantState {
+					t.Errorf("PlaceOptions(%+v) = %+v, want VerdictUS / United States / %q", p, opts[0], tc.wantState)
+				}
+			}
+		})
+	}
+
+	// Non-state suffixes after US- fall through to namesUS as kindUS with empty State.
+	for _, raw := range []string{"US-Remote", "US-San Francisco", "US-REM"} {
+		t.Run("non-state/"+raw, func(t *testing.T) {
+			opts := PlaceOptions(Place{Area: raw})
+			if len(opts) != 1 || opts[0].Verdict != VerdictUS || opts[0].Country != "United States" || opts[0].State != "" {
+				t.Errorf("PlaceOptions(%q) = %+v, want VerdictUS / United States / empty state", raw, opts)
+			}
+		})
+	}
+
+	// US-GA- beside a foreign place keeps US backing and is not downgraded to VerdictAmbiguous.
+	for _, raw := range []string{
+		"London, US-GA-Atlanta (HQ)",
+		"London, UK, US-GA-Columbus-1",
+		"Tbilisi, US-GA-Atlanta (HQ)",
+	} {
+		t.Run("ga-backed/"+raw, func(t *testing.T) {
+			opts := PlaceOptions(Place{Area: raw})
+			if len(opts) != 2 {
+				t.Fatalf("PlaceOptions(%q) = %+v, want 2 options", raw, opts)
+			}
+			if opts[0].Verdict != VerdictNotUS {
+				t.Errorf("PlaceOptions(%q)[0] = %+v, want VerdictNotUS", raw, opts[0])
+			}
+			if opts[1].Verdict != VerdictUS || opts[1].Country != "United States" || opts[1].State != "GA" {
+				t.Errorf("PlaceOptions(%q)[1] = %+v, want VerdictUS / United States / GA", raw, opts[1])
+			}
+		})
+	}
+}
