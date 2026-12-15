@@ -102,7 +102,7 @@ func (d *dropShadower) candidates(q decide.Question, a decide.Answer) []decide.S
 	}
 	var out []decide.Slot
 	for _, s := range q.Slots {
-		if !drop[s.Name] || !isTriageSlot(s.Name) {
+		if !drop[s.Name] || !jdtriage.IsTriageSlot(s.Name) {
 			continue
 		}
 		if _, has := a.Shadow[s.Name]; has {

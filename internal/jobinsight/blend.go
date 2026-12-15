@@ -270,6 +270,12 @@ func BlendOf(in Inputs, w Weights) Blend {
 		if mismatch && p.Slot.Value == fitSlot.Value {
 			continue // the same reading, penalised once by the mismatch gate below
 		}
+		if usingDomainFit && p.Name == "role_fit" {
+			continue // domain_fit replaces role_fit as the fit gate
+		}
+		if spared && p.Name == "role_fit" && p.Slot.Value == mismatchSeniority {
+			continue // mismatch_seniority is spared at this seniority level
+		}
 		f := 1 - clamp01(w.PenaltyStrength)*w.conf(p.Name, p.Slot)
 		if !usingDomainFit && mismatch && in.RoleFit.Value == mismatchSeniority && p.Name == seniorityName {
 			level = min(level, f)

@@ -52,6 +52,11 @@ func triageReply(pick map[string]string) string {
 			obj[s.Name] = v
 		}
 	}
+	for k, v := range pick {
+		if _, exists := obj[k]; !exists {
+			obj[k] = v
+		}
+	}
 	b, _ := json.Marshal(obj)
 	return string(b)
 }
@@ -210,6 +215,9 @@ func jevAt(ps map[string]float64) string {
 		catP = v
 	}
 	answers[jobcategory.Slot] = map[string]any{"choice": jobcategory.OptionValues()[0], "confidence": catP}
+	if v, ok := ps[jdtriage.SlotDomainFit]; ok {
+		answers[jdtriage.SlotDomainFit] = map[string]any{"choice": jdtriage.DomainFitOptions[0].Value, "confidence": v}
+	}
 	b, _ := json.Marshal(map[string]any{"answers": answers, "usage": map[string]any{"cost": 0}})
 	return string(b)
 }
@@ -398,5 +406,51 @@ func TestWiredRunWithoutEscalationAsksClaudeNothing(t *testing.T) {
 	}
 	if n := len(*rig.claudeBody); n != 0 {
 		t.Fatalf("%d Claude request(s)", n)
+	}
+}
+
+// When decide.domain_fit is enabled, a low-confidence domain_fit reading
+// escalates to Claude while a low-confidence category slot still does not.
+func TestWiredEscalationDomainFitAndCategory(t *testing.T) {
+	rig := newEscalationRig(
+		t,
+		func(c *config.Config) { c.Decide.DomainFit = true },
+		map[string]float64{
+			jdtriage.SlotDomainFit: 0.3,
+			jobcategory.Slot:       0.2,
+		},
+		map[string]string{jdtriage.SlotDomainFit: "mismatch_domain"},
+	)
+	if err := rig.r.Advance(context.Background(), "gh:acme:1"); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := rig.l.Get("gh:acme:1")
+	ann := rec.Annotations
+	want := map[string]string{
+		"triage.domain_fit":                "strong_fit",
+		"triage.domain_fit.p":              "0.3",
+		"triage.domain_fit.backend":        "d1-ultra",
+		"triage.domain_fit.shadow":         "mismatch_domain",
+		"triage.domain_fit.shadow_reading": "answered",
+		"triage.domain_fit.shadow_backend": "escalate",
+		"triage.domain_fit.disagree":       "true",
+	}
+	for k, v := range want {
+		if ann[k] != v {
+			t.Errorf("annotation %s = %q, want %q (all: %v)", k, ann[k], v, ann)
+		}
+	}
+	for _, suffix := range []string{".shadow", ".shadow_reading", ".shadow_backend", ".disagree"} {
+		if v, has := ann["triage."+jobcategory.Slot+suffix]; has {
+			t.Errorf("category must not escalate, got %s = %q", "triage."+jobcategory.Slot+suffix, v)
+		}
+	}
+	bodies := *rig.claudeBody
+	if len(bodies) != 1 {
+		t.Fatalf("%d Claude requests, want 1", len(bodies))
+	}
+	listed := func(slot string) bool { return strings.Contains(bodies[0], `- \"`+slot+`\":`) }
+	if !listed(jdtriage.SlotDomainFit) || listed(jobcategory.Slot) || listed("role_fit") {
+		t.Fatalf("escalation asked unexpected slots:\n%s", bodies[0])
 	}
 }

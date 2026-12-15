@@ -267,17 +267,30 @@ func IsUnsure(r ledger.Record) bool {
 }
 
 // IsUnsure reports whether r is still unsure under c's effective triage
-// readings: false when the ledger does not mark r unsure, or when every triage
-// slot in jdtriage.Slots is answered with a listed value by c.SlotFor via
-// current Manual or EscalateBelowP readings (leaving no primary reading under
-// EscalateBelowP unresolved).
+// readings: false when the ledger does not mark r unsure, or when every active
+// triage slot (jdtriage.Slots, plus domain_fit when UseDomainFit is true and
+// the posting was asked it) is answered with a listed value by c.SlotFor via
+// current Manual or
+// EscalateBelowP readings (leaving no primary reading under EscalateBelowP
+// unresolved).
 func (c RankContext) IsUnsure(r ledger.Record) bool {
 	if !IsUnsure(r) {
 		return false
 	}
+	specs := jdtriage.Slots
+	if c.weights().UseDomainFit {
+		specs = jdtriage.AllSlots()
+	}
 	resolved := false
-	for _, spec := range jdtriage.Slots {
+	for _, spec := range specs {
 		s := c.SlotFor(r, spec.Name)
+		if spec.Name == jdtriage.SlotDomainFit && !s.Answered && s.Value == "" && !hasReading(r, spec.Name) {
+			// Never asked (triaged before domain_fit was attached, or with
+			// decide.domain_fit off): BlendOf ranks it on role_fit, and nothing
+			// short of a new triage could ever answer it, so it does not hold
+			// the posting unsure.
+			continue
+		}
 		if !s.Answered || !slices.Contains(listedValues[spec.Name], s.Value) {
 			return true
 		}
@@ -288,6 +301,18 @@ func (c RankContext) IsUnsure(r ledger.Record) bool {
 		}
 	}
 	return !resolved
+}
+
+// hasReading reports whether r carries any primary or escalated reading of
+// slot, answered or not.
+func hasReading(r ledger.Record, slot string) bool {
+	pre := ledger.AnnTriagePrefix + slot
+	for _, k := range []string{pre, pre + ledger.AnnTriageSuffixReading, pre + ledger.AnnTriageSuffixShadowReading} {
+		if strings.TrimSpace(r.Annotations[k]) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // parseFloat reads a float annotation strictly: surrounding space is allowed,
@@ -419,10 +444,19 @@ func InputsFor(r ledger.Record, c RankContext) Inputs {
 // left zero, the age unknown).
 func blendInputsFor(r ledger.Record, c RankContext) Inputs {
 	ann := r.Annotations
+	seniority := c.SlotFor(r, seniorityName)
+	// A staff reading the posting's own year figures contradict is
+	// ranked at the level those years imply (expyears.BelowStaff).
+	// Only the ranking reads it so; the stored reading is untouched.
+	if seniority.Answered && seniority.Value == expyears.ValueStaff {
+		if level, ok := c.belowStaff(r); ok {
+			seniority.Value = level
+		}
+	}
 	in := Inputs{
 		RoleFit:       c.SlotFor(r, "role_fit"),
 		DomainFit:     c.SlotFor(r, jdtriage.SlotDomainFit),
-		Seniority:     c.SlotFor(r, seniorityName),
+		Seniority:     seniority,
 		Unsure:        c.IsUnsure(r),
 		PartialOutage: IsPartialOutage(r),
 		AgeDays:       -1,
@@ -460,17 +494,14 @@ func blendInputsFor(r ledger.Record, c RankContext) Inputs {
 		if seen[rule.Slot] {
 			continue
 		}
-		s := c.SlotFor(r, rule.Slot)
+		var s Slot
+		if rule.Slot == seniorityName {
+			s = seniority
+		} else {
+			s = c.SlotFor(r, rule.Slot)
+		}
 		if !s.Answered {
 			continue
-		}
-		// A staff reading the posting's own year figures contradict is
-		// penalised at the level those years imply (expyears.BelowStaff).
-		// Only the ranking reads it so; the stored reading is untouched.
-		if rule.Slot == seniorityName && s.Value == expyears.ValueStaff {
-			if level, ok := c.belowStaff(r); ok {
-				s.Value = level
-			}
 		}
 		for _, v := range rule.Values {
 			if strings.TrimSpace(v) == s.Value && s.Value != "" {

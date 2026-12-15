@@ -73,6 +73,10 @@ const (
 	// the text-first rare-shingle index (AnnDupWidened includes "agency"), so
 	// the audit draws agency folds as their own stratum.
 	DupMethodBoardTextFit = "board-text-fit"
+	// DupMethodExactIdentity is AnnDupMethod's value for a job board's copy
+	// folded onto an employer's posting by shared normalized identity URL or
+	// cross-ATS requisition ID rather than lexical shingle overlap.
+	DupMethodExactIdentity = "exact-identity"
 
 	// NearDupTitleMin is the token overlap two loose titles need to be compared.
 	NearDupTitleMin = 0.8
@@ -464,6 +468,9 @@ type dupRec struct {
 	pl          *placeParse // place: the location parsed once, for boardPlaceFit
 	tier        int8        // tierEmployer or tierJobBoard (tierOfPosting)
 	subj        subjKind    // what the stage may do to it (subjectOf)
+	urls        []string    // urlKeys: normalized identity links
+	reqs        []string    // requisitionIDs: folded, sorted requisition IDs
+	fallback    posting.Key // FallbackKey(company, title, location); "" on error
 	srcDesc     string      // sourceDesc: SourceText cached without shingling
 	srcDescDone bool
 	modes       uint8 // workModes: the title's explicit work-mode bits
@@ -536,6 +543,7 @@ type roleKey struct {
 type dupMatch struct {
 	j           int
 	score       float64 // the window overlap (Jaccard)
+	exact       bool    // matched by exact identity (normalized URL or shared requisition ID)
 	widened     bool    // a duplicate by boardPlaceFit, not equal places
 	widen       uint8   // the gates a job-board fold widened (widenCompany, ...)
 	contain     float64 // the containment, when widen has widenText
@@ -655,12 +663,14 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 		r := raw[i]
 		tier := tierOfPosting(r.Key, r.Posting.SourceHost)
 		pl := parsePlace(r.Posting)
+		fk, _ := posting.FallbackKey(r.Posting.Company, r.Posting.Title, r.Posting.Location)
 		recs[i] = &dupRec{
 			rec: r, company: looseCompany(r.Posting.Company),
 			title: textsim.TokenSet(looseTitleWords(r.Posting.Title)),
 			role:  roleTitle(r.Posting.Title), normRole: normRoleTitle(r.Posting.Title),
 			loc: pl.loose, pl: pl,
 			tier: tier, subj: subjectOf(r.Status, tier),
+			urls: urlKeys(r.Posting), reqs: requisitionIDs(r.Key, r.Posting), fallback: fk,
 		}
 		if lk := cutTitleLookup(r.Key, r.Posting.Title); lk != r.Posting.Title {
 			recs[i].cutTitle = textsim.TokenSet(looseTitleWords(lk))
@@ -710,7 +720,15 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	index := map[titleToken][]int{}
 	roleIndex := map[roleKey][]int{}
 	normRoleIndex := map[roleKey][]int{}
+	urlIndex := map[string][]int{}
+	reqIndex := map[string][]int{}
 	for i, a := range recs {
+		for _, u := range a.urls {
+			urlIndex[u] = append(urlIndex[u], i)
+		}
+		for _, req := range a.reqs {
+			reqIndex[req] = append(reqIndex[req], i)
+		}
 		if a.company == "" {
 			continue
 		}
@@ -797,7 +815,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// job-board ones (decideOrder). A deadline then costs the oldest postings,
 	// whose pairs have had the most runs to be annotated. The outcomes are the
 	// ones a pass in rank order would reach.
-	d := &nearDup{recs: recs, index: index, roleIndex: roleIndex, normRoleIndex: normRoleIndex, relIndex: relIndex, agencyIndex: agIndex, opt: opt, policy: policy, now: now, sctx: sctx, pctx: ctx, deadlineAt: deadlineAt, rep: &rep,
+	d := &nearDup{recs: recs, index: index, roleIndex: roleIndex, normRoleIndex: normRoleIndex, urlIndex: urlIndex, reqIndex: reqIndex, relIndex: relIndex, agencyIndex: agIndex, opt: opt, policy: policy, now: now, sctx: sctx, pctx: ctx, deadlineAt: deadlineAt, rep: &rep,
 		out:       make([]*nearDupOutcome, len(recs)),
 		simBudget: time.Duration(float64(deadline) * NearDupSimilarityShare),
 		openPhase: true,
@@ -959,6 +977,8 @@ type nearDup struct {
 	index         map[titleToken][]int
 	roleIndex     map[roleKey][]int
 	normRoleIndex map[roleKey][]int
+	urlIndex      map[string][]int
+	reqIndex      map[string][]int
 	relIndex      relIndex
 	agencyIndex   *agencyIndex
 	opt           NearDupOptions
@@ -1216,6 +1236,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		if !ok {
 			return true
 		}
+		if m.exact != have.exact {
+			return m.exact
+		}
 		if (m.widen == 0) != (have.widen == 0) {
 			return m.widen == 0
 		}
@@ -1238,9 +1261,31 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		}
 		return d.expired()
 	}
+	// Exact-identity pass for job-board subjects targeting higher-ranked open
+	// employer survivors: runs before lexical shingling and NearDupMinWords so
+	// short summaries or reworded titles still complete deferred handoffs.
+	if a.tier == tierJobBoard {
+		exactCands, ok := d.exactIdentityCandidates(i, stop)
+		if !ok {
+			d.cut = true
+			return false
+		}
+		for _, j := range exactCands {
+			if !d.decide(j, false) {
+				if !newest || d.pctx.Err() != nil || !d.decideLeaf(j) {
+					d.cut = true
+					return false
+				}
+			}
+			if d.out[j].demoted {
+				continue
+			}
+			addDup(dupMatch{j: j, score: 1, exact: true})
+		}
+	}
 	var cutPass []dupMatch // pairs that pass by the cut-title rule, judged together below
 	rolePass := false      // a pair onto an employer posting passed with a's own role
-	if a.company != "" && (len(a.title) > 0 || a.role != "") {
+	if !haveDup && a.company != "" && (len(a.title) > 0 || a.role != "") {
 		cands, c, ok := d.candidates(i, stop)
 		if !ok {
 			d.cut = true
@@ -1534,7 +1579,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	// is digested: the widened match is the weaker evidence.
 	waiting := false
 	if digested {
-		if haveDup && (!haveShown || dup.widen == 0 && shown.widen != 0) {
+		if haveDup && (!haveShown || dup.exact && !shown.exact || dup.widen == 0 && shown.widen != 0) {
 			waiting = true // dup is the survivor it waits for: its candidate
 		} else {
 			dup, haveDup = shown, haveShown
@@ -1625,7 +1670,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				want[AnnDupVeto] = a.rec.Annotations[AnnDupVeto]
 			}
 		case d.opt.Similarity != nil:
-			cos, read, ok := d.cosine(a.desc, d.recs[cand.j].desc, newest)
+			cos, read, ok := d.cosine(a.sourceDesc(), d.recs[cand.j].sourceDesc(), newest)
 			if !ok {
 				return false
 			}
@@ -1731,6 +1776,10 @@ func (d *nearDup) related(i int, stop func() bool) (rels []dupMatch, capped, ski
 // candidates or the caller's context is cancelled.
 func (d *nearDup) decideLeaf(j int) bool {
 	stop := func() bool { return d.pctx.Err() != nil }
+	exactCands, ok := d.exactIdentityCandidates(j, stop)
+	if !ok || len(exactCands) > 0 {
+		return false
+	}
 	cands, _, ok := d.candidates(j, stop)
 	if !ok {
 		return false
@@ -1745,6 +1794,122 @@ func (d *nearDup) decideLeaf(j int) bool {
 		return false
 	}
 	return d.decide(j, true)
+}
+
+// exactIdentityCandidates returns higher-ranked open employer survivors matching
+// job-board posting i by normalized identity URL (urlKeys) or cross-ATS
+// requisition ID (requisitionIDs). ok is false when stop() aborted scanning.
+func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]int, bool) {
+	a := d.recs[i]
+	if a.tier != tierJobBoard {
+		return nil, true
+	}
+	var out []int
+	var seen map[int]bool
+	add := func(j int) {
+		if seen == nil {
+			seen = map[int]bool{}
+		}
+		if !seen[j] {
+			seen[j] = true
+			out = append(out, j)
+		}
+	}
+	// Exact-URL lookup: a link matches only when a single open employer-tier
+	// record claims it; two of a's links naming different employers name none.
+	urlMatch := -1
+	urlAmbiguous := false
+	for _, u := range a.urls {
+		if stop != nil && stop() {
+			return nil, false
+		}
+		claim := -1
+		var claimKey posting.Key
+		n := 0
+		for _, j := range d.urlIndex[u] {
+			b := d.recs[j]
+			if b.tier != tierEmployer {
+				break // recs and urlIndex are sorted by nearDupRank: tierEmployer first
+			}
+			if j >= i || b.rec.Key == a.rec.Key {
+				continue
+			}
+			if n > 0 && b.rec.Key == claimKey {
+				continue
+			}
+			claim, claimKey, n = j, b.rec.Key, n+1
+			if n > 1 {
+				break
+			}
+		}
+		if n != 1 {
+			continue
+		}
+		if urlMatch == -1 {
+			urlMatch = claim
+		} else if d.recs[urlMatch].rec.Key != claimKey {
+			urlAmbiguous = true
+			break
+		}
+	}
+	if !urlAmbiguous && urlMatch >= 0 {
+		b := d.recs[urlMatch]
+		if !conflictingRequisitions(a.reqs, b.reqs) && !crossCountryConflict(a.place(), b.place()) {
+			add(urlMatch)
+		}
+	}
+	// Shared-requisition lookup: cross-ATS employer postings sharing at least
+	// one requisition ID and matching by FallbackKey or same/related company
+	// with non-conflicting directionalPlaceFit.
+	if len(a.reqs) > 0 {
+		checkReqList := func(list []int) bool {
+			for idx, j := range list {
+				if idx&255 == 255 && stop != nil && stop() {
+					return false
+				}
+				b := d.recs[j]
+				if b.tier != tierEmployer {
+					break
+				}
+				if j >= i || b.rec.Key == a.rec.Key || seen[j] {
+					continue
+				}
+				if a.rec.Key.ATS() == b.rec.Key.ATS() || !sharesRequisition(a.reqs, b.reqs) {
+					continue
+				}
+				if a.fallback != "" && a.fallback == b.fallback {
+					add(j)
+					continue
+				}
+				if sameOrRelatedCompany(a.company, b.company) && directionalPlaceFit(a.place(), b.place(), false) != placeConflict {
+					add(j)
+				}
+			}
+			return true
+		}
+		for _, req := range a.reqs {
+			if stop != nil && stop() {
+				return nil, false
+			}
+			if !checkReqList(d.reqIndex[req]) {
+				return nil, false
+			}
+		}
+	}
+	return out, true
+}
+
+// sameOrRelatedCompany reports whether two looseCompany names are non-empty and
+// either equal or related (relatedCompany).
+func sameOrRelatedCompany(a, b string) bool {
+	return a != "" && b != "" && (a == b || relatedCompany(a, b))
+}
+
+// crossCountryConflict reports whether both parsed locations specify canonical
+// countries and share none.
+func crossCountryConflict(a, b *placeParse) bool {
+	sa, sb := a.side, b.side
+	return len(sa.countries) > 0 && len(sb.countries) > 0 && !sharesCountry(sa.countries, sb.countries)
 }
 
 // cosine takes the optional similarity's reading of one candidate pair inside
@@ -1852,7 +2017,7 @@ func (d *nearDup) annotateDigestedSimilarity(i int) bool {
 		if d.opt.Similarity == nil {
 			return true
 		}
-		cos, read, ok, skipped := d.digestedCosine(a.desc, d.recs[dc.candJ].desc)
+		cos, read, ok, skipped := d.digestedCosine(a.sourceDesc(), d.recs[dc.candJ].sourceDesc())
 		if !ok {
 			return false
 		}
@@ -2193,6 +2358,21 @@ func similarityErrorLine(err error) string {
 func scoreText(f float64) string { return strconv.FormatFloat(f, 'f', 2, 64) }
 
 func duplicateEvent(now time.Time, a, of *dupRec, m dupMatch) *ledger.Event {
+	if m.exact {
+		ann := map[string]string{
+			DuplicateOfKey: string(of.rec.Key), AnnDupMethod: DupMethodExactIdentity,
+		}
+		for _, k := range []string{AnnDupCandidateOf, AnnDupSiblingOf, AnnDupScore, AnnDupCosine, AnnDupVeto, AnnDupContainment, AnnDupWidened} {
+			if a.rec.Annotations[k] != "" {
+				ann[k] = ""
+			}
+		}
+		if a.subj == subjDigestedBoard || a.subj == subjDigestedEmployer {
+			ann[DuplicateFromKey] = string(a.rec.Status)
+		}
+		return &ledger.Event{V: ledger.SchemaVersion, At: now, Key: a.rec.Key, Status: posting.Duplicate,
+			Annotations: ann, Reason: "duplicate of " + string(of.rec.Key) + " (" + DupMethodExactIdentity + ")"}
+	}
 	method, score := DupMethodShingle, m.score
 	switch {
 	case m.widen&widenAgency != 0:

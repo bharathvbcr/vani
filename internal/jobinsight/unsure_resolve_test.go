@@ -166,3 +166,147 @@ func TestRankContextIsUnsureEscalationCases(t *testing.T) {
 		t.Error("with EscalateBelowP=0, unsure record must stay unsure")
 	}
 }
+
+func TestRankContextIsUnsureDomainFit(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	mkRec := func(dfReading, dfVal, dfP, dfShadowReading, dfShadowVal string) ledger.Record {
+		ann := map[string]string{
+			ledger.AnnRank:                    "70",
+			ledger.AnnTriagePrefix + "unsure": "low confidence",
+			"triage.role_fit":                 "strong_fit",
+			"triage.role_fit.reading":         "answered",
+			"triage.role_fit.p":               "0.40",
+			"triage.role_fit.shadow":          "strong_fit",
+			"triage.role_fit.shadow_backend":  ShadowEscalate,
+			"triage.role_fit.shadow_reading":  "answered",
+			"triage.work_mode":                "remote",
+			"triage.work_mode.reading":        "answered",
+			"triage.work_mode.p":              "0.95",
+			"triage.sponsorship":              "sponsors_visa",
+			"triage.sponsorship.reading":      "answered",
+			"triage.sponsorship.p":            "0.95",
+			"triage.seniority":                "mid",
+			"triage.seniority.reading":        "answered",
+			"triage.seniority.p":              "0.95",
+		}
+		if dfReading != "" {
+			ann["triage.domain_fit.reading"] = dfReading
+		}
+		if dfVal != "" {
+			ann["triage.domain_fit"] = dfVal
+		}
+		if dfP != "" {
+			ann["triage.domain_fit.p"] = dfP
+		}
+		if dfShadowReading != "" {
+			ann["triage.domain_fit.shadow_reading"] = dfShadowReading
+			ann["triage.domain_fit.shadow_backend"] = ShadowEscalate
+			if dfShadowVal != "" {
+				ann["triage.domain_fit.shadow"] = dfShadowVal
+			}
+		}
+		return ledger.Record{Key: "gh:acme:df", Status: posting.Unsure, Annotations: ann}
+	}
+
+	wOn := DefaultWeights()
+	wOn.UseDomainFit = true
+	cOn := NewRankContext(nil, nil, now)
+	cOn.Weights = &wOn
+	cOn.EscalateBelowP = 0.60
+
+	wOff := DefaultWeights()
+	wOff.UseDomainFit = false
+	cOff := NewRankContext(nil, nil, now)
+	cOff.Weights = &wOff
+	cOff.EscalateBelowP = 0.60
+
+	// Low-p unescalated domain_fit: UseDomainFit=true stays unsure; UseDomainFit=false resolves.
+	lowDF := mkRec("answered", "strong_fit", "0.30", "", "")
+	if !cOn.IsUnsure(lowDF) {
+		t.Error("UseDomainFit=true: low-p unescalated domain_fit must stay unsure")
+	}
+	if cOff.IsUnsure(lowDF) {
+		t.Error("UseDomainFit=false: must ignore domain_fit and clear IsUnsure")
+	}
+
+	// Abstained domain_fit: UseDomainFit=true stays unsure; UseDomainFit=false resolves.
+	abstainedDF := mkRec("abstained", "", "", "", "")
+	if !cOn.IsUnsure(abstainedDF) {
+		t.Error("UseDomainFit=true: abstained domain_fit must stay unsure")
+	}
+	if cOff.IsUnsure(abstainedDF) {
+		t.Error("UseDomainFit=false: must ignore abstained domain_fit")
+	}
+
+	// Escalation abstention on domain_fit neutralizes it -> stays unsure when UseDomainFit=true.
+	escAbstained := mkRec("answered", "strong_fit", "0.30", "abstained", "")
+	if !cOn.IsUnsure(escAbstained) {
+		t.Error("UseDomainFit=true: escalation abstention on domain_fit must stay unsure")
+	}
+
+	// Escalation answered with valid domain_fit -> resolves IsUnsure when UseDomainFit=true.
+	escAnswered := mkRec("answered", "strong_fit", "0.30", "answered", "partial_fit")
+	if cOn.IsUnsure(escAnswered) {
+		t.Error("UseDomainFit=true: valid escalated domain_fit must clear IsUnsure")
+	}
+
+	// 5-slot manual reading with valid domain_fit resolves IsUnsure when UseDomainFit=true.
+	manSlots := fullManualSlots()
+	manSlots[jdtriage.SlotDomainFit] = "strong_fit"
+	cMan := cOn
+	cMan.Manual = func(_ ledger.Record, slot string) (string, bool) {
+		v, ok := manSlots[slot]
+		return v, ok
+	}
+	if cMan.IsUnsure(abstainedDF) {
+		t.Error("UseDomainFit=true: 5-slot manual reading must clear IsUnsure")
+	}
+}
+
+// A posting never asked domain_fit (triaged before the slot was attached, or
+// with decide.domain_fit off) is ranked on role_fit under UseDomainFit, and no
+// escalation can answer a slot it was never asked: its missing domain_fit
+// must not hold it unsure once its four triage slots are resolved.
+func TestRankContextIsUnsureDomainFitNeverAsked(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	ann := map[string]string{
+		ledger.AnnRank:                    "70",
+		ledger.AnnTriagePrefix + "unsure": "low confidence",
+		"triage.role_fit":                 "strong_fit",
+		"triage.role_fit.reading":         "answered",
+		"triage.role_fit.p":               "0.40",
+		"triage.role_fit.shadow":          "strong_fit",
+		"triage.role_fit.shadow_backend":  ShadowEscalate,
+		"triage.role_fit.shadow_reading":  "answered",
+		"triage.work_mode":                "remote",
+		"triage.work_mode.reading":        "answered",
+		"triage.work_mode.p":              "0.95",
+		"triage.sponsorship":              "sponsors_visa",
+		"triage.sponsorship.reading":      "answered",
+		"triage.sponsorship.p":            "0.95",
+		"triage.seniority":                "mid",
+		"triage.seniority.reading":        "answered",
+		"triage.seniority.p":              "0.95",
+	}
+	legacy := ledger.Record{Key: "gh:acme:legacy", Status: posting.Unsure, Annotations: ann}
+
+	w := DefaultWeights()
+	w.UseDomainFit = true
+	c := NewRankContext(nil, nil, now)
+	c.Weights = &w
+	c.EscalateBelowP = 0.60
+	if c.IsUnsure(legacy) {
+		t.Fatal("UseDomainFit=true: a posting never asked domain_fit must resolve on its four slots")
+	}
+
+	// Asked but blank (a reading key with no value) still holds it unsure.
+	asked := legacy
+	asked.Annotations = map[string]string{}
+	for k, v := range ann {
+		asked.Annotations[k] = v
+	}
+	asked.Annotations["triage.domain_fit.reading"] = "unavailable"
+	if !c.IsUnsure(asked) {
+		t.Fatal("UseDomainFit=true: an asked, unanswered domain_fit must stay unsure")
+	}
+}

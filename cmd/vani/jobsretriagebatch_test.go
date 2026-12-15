@@ -403,3 +403,27 @@ func TestJobsRetriageBatchText(t *testing.T) {
 		}
 	}
 }
+
+func TestJobsRetriageBatchDomainFit(t *testing.T) {
+	// role_fit stays "adjacent" (unchanged), while domain_fit changes from "adjacent" to "strong_fit".
+	const dfReply = `{"role_fit":"adjacent","domain_fit":"strong_fit","seniority":"mid","sponsorship":"not_stated","work_mode":"remote"}`
+	p := &retriageLLM{text: dfReply, usage: llm.Usage{InputTokens: 100, OutputTokens: 10}}
+	_, state := rtSetup(t, p, func(c *config.Config) { c.Decide.DomainFit = true })
+	rtSeed(t, state, rtJob{
+		key: "gh:acme:1", title: "Inference Engineer 1", fit: "adjacent", p: "0.4",
+		extra: map[string]string{
+			"triage.domain_fit":         "adjacent",
+			"triage.domain_fit.reading": "answered",
+			"triage.domain_fit.backend": "d1-ultra",
+		},
+	})
+	evs := rtBatchEvents(t, rtRun(t, 0, "--batch", "gh:acme:1"))
+	sum := evs[len(evs)-1].Summary
+	if sum.Kept != 1 || sum.Changed != 1 {
+		t.Fatalf("summary = %+v, want Kept=1 Changed=1 for domain_fit change", sum)
+	}
+	o, _ := mustCode(t, 0, "jobs", "retriage", "--batch", "gh:acme:1")
+	if !strings.Contains(o, "domain_fit strong_fit -> strong_fit") {
+		t.Fatalf("batch text output missing domain_fit:\n%s", o)
+	}
+}

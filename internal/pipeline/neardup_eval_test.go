@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -251,4 +253,81 @@ func TestNearDupFixtureEval(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("DEDUP_EVAL_METRICS %s", raw)
+}
+
+// TestNearDupLedgerReplayEval replays the committed multi-day synthetic ledger
+// archive through RepairWrongWayFolds and AnnotateNearDuplicates with
+// production-equivalent NearDupOptions callbacks, emits structured
+// DEDUP_EVAL_METRICS, compares them against the committed baseline JSON, writes
+// a Markdown delta summary when VANI_DEDUP_EVAL_SUMMARY is set, and fails on
+// any regression beyond tolerance.
+func TestNearDupLedgerReplayEval(t *testing.T) {
+	archivePath := filepath.Join("testdata", "dedup_replay", "archive.json")
+	baselinePath := filepath.Join("testdata", "dedup_replay", "baseline.json")
+
+	archive, err := LoadDedupReplayArchive(archivePath)
+	if err != nil {
+		t.Fatalf("load replay archive: %v", err)
+	}
+
+	res, err := ReplayDedupArchive(ctx, archive, 30*time.Second)
+	if err != nil {
+		t.Fatalf("replay archive: %v", err)
+	}
+
+	raw, err := json.Marshal(res.Metrics)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("DEDUP_EVAL_METRICS %s", raw)
+
+	if os.Getenv("VANI_UPDATE_DEDUP_BASELINE") == "1" {
+		updated := DedupEvalBaseline{
+			Schema: DedupEvalBaselineSchema,
+			Tolerances: DedupEvalTolerances{
+				PrecisionDrop:          0.0,
+				RecallDrop:             0.0,
+				F1Drop:                 0.0,
+				FalseMergeRateIncrease: 0.0,
+			},
+			Metrics: res.Metrics,
+		}
+		if existing, loadErr := LoadDedupEvalBaseline(baselinePath); loadErr == nil {
+			updated.Tolerances = existing.Tolerances
+		}
+		out, mErr := json.MarshalIndent(updated, "", "  ")
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		out = append(out, '\n')
+		if wErr := os.WriteFile(baselinePath, out, 0o644); wErr != nil {
+			t.Fatalf("write baseline %s: %v", baselinePath, wErr)
+		}
+		t.Logf("updated dedup eval baseline at %s", baselinePath)
+	}
+
+	baseline, err := LoadDedupEvalBaseline(baselinePath)
+	if err != nil {
+		t.Fatalf("load baseline: %v", err)
+	}
+
+	diff := CompareDedupBaseline(baseline, res.Metrics)
+	md := FormatDedupDiffMarkdown(diff)
+	t.Logf("\n%s", md)
+
+	if summaryPath := os.Getenv("VANI_DEDUP_EVAL_SUMMARY"); summaryPath != "" {
+		if err := os.MkdirAll(filepath.Dir(summaryPath), 0o755); err != nil {
+			t.Fatalf("mkdir summary dir: %v", err)
+		}
+		if err := os.WriteFile(summaryPath, []byte(md), 0o644); err != nil {
+			t.Fatalf("write summary %s: %v", summaryPath, err)
+		}
+	}
+
+	if !diff.Passed {
+		for _, mm := range res.Mismatches {
+			t.Logf("mismatch (%s): %s vs %s [category=%s]", mm.Kind, mm.KeyA, mm.KeyB, mm.Category)
+		}
+		t.Fatalf("dedup replay metrics regressed against %s:\n%v", baselinePath, diff.Regressions)
+	}
 }
