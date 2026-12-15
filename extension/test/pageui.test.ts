@@ -133,6 +133,13 @@ describe("design tokens match the popup", () => {
     expect(PAGE_CSS).toContain("color-scheme: light dark");
   });
 
+  test("in-page drawer interactive controls use the shared 24px --target-min token", () => {
+    expect(PAGE_CSS).toContain("--target-min: 24px;");
+    expect(PAGE_CSS).toMatch(/details\.card > summary\s*\{[^}]*min-height:\s*var\(--target-min\)/);
+    expect(PAGE_CSS).toMatch(/a\.stitle\s*\{[^}]*min-height:\s*var\(--target-min\)/);
+    expect(PAGE_CSS).toMatch(/\.ssave label\s*\{[^}]*min-height:\s*var\(--target-min\)/);
+  });
+
   test("popup.html token block stays synced with extension/src/tokens.ts", () => {
     expect(injectHtmlTokens(popup, "popup.html")).toBe(popup);
   });

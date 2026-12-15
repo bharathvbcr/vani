@@ -20,6 +20,7 @@ struct ResumeRightPane: View {
             .labelsHidden()
             .padding(8)
             .help("The page as drawn, how well the version covers the posting's keywords, or the saved versions and what changed between them.")
+            .accessibilityLabel("Right pane")
             .accessibilityIdentifier("studio.rightPane")
             Divider()
             switch editor.rightPane {
@@ -519,6 +520,7 @@ struct RedraftFormView: View {
                 }
             }
             .labelsHidden()
+            .accessibilityLabel("What to re-pick")
             .accessibilityIdentifier("redraft.scope")
             Text("The rest of the page stays exactly as it is in this version.").font(.caption).foregroundStyle(.secondary)
         }

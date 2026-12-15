@@ -1,0 +1,102 @@
+<!-- Sanitized taleo application form fixture (acme.taleo.net), captured 2026-12-14 via extension/scripts/sanitize-fixture.ts. Scripts, remote URLs, CSRF tokens, and personal data removed. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Job Application - Acme Careers (Taleo)</title>
+</head>
+<body>
+  <div id="taleoContent" class="taleo-shell" data-taleo="true">
+    <h1>Apply: Senior Systems Engineer</h1>
+    <form id="taleo-application-form" class="taleo-form" action="#" method="post">
+      <input type="hidden" id="taleo-req-id" name="requisitionId" value="REQ-2026-1001">
+      <section class="taleo-section">
+        <h2>Attachments</h2>
+        <div class="taleo-field">
+          <label for="taleo-resume">Resume<span aria-hidden="true">*</span></label>
+          <div class="taleo-upload" id="taleo-resume-box">
+            <button type="button">Attach Resume</button>
+            <input id="taleo-resume" name="resumeFile" type="file" required style="visibility:hidden">
+          </div>
+        </div>
+        <div class="taleo-field">
+          <label for="taleo-transcript">Transcript (Optional)</label>
+          <div class="taleo-upload" id="taleo-transcript-box">
+            <button type="button">Attach Transcript</button>
+            <input id="taleo-transcript" name="transcriptFile" type="file" style="visibility:hidden">
+          </div>
+        </div>
+      </section>
+      <section class="taleo-section">
+        <h2>Personal Information</h2>
+        <div class="taleo-field">
+          <label for="taleo-first-name">First Name<span aria-hidden="true">*</span></label>
+          <input id="taleo-first-name" name="et-ef-content-ftf-gp-j_id_id16pc9-page_0-cpi-cfrmsub-frm-dv_cs_candidate_personal_info_FirstName" type="text" autocomplete="given-name" required value="">
+        </div>
+        <div class="taleo-field">
+          <label for="taleo-last-name">Last Name<span aria-hidden="true">*</span></label>
+          <input id="taleo-last-name" name="et-ef-content-ftf-gp-j_id_id16pc9-page_0-cpi-cfrmsub-frm-dv_cs_candidate_personal_info_LastName" type="text" autocomplete="family-name" required value="">
+        </div>
+        <div class="taleo-field">
+          <label for="taleo-email">Email Address<span aria-hidden="true">*</span></label>
+          <input id="taleo-email" name="et-ef-content-ftf-gp-j_id_id16pc9-page_0-cpi-cfrmsub-frm-dv_cs_candidate_personal_info_EmailAddress" type="email" autocomplete="email" required value="">
+        </div>
+        <div class="taleo-field">
+          <label for="taleo-phone">Phone Number</label>
+          <input id="taleo-phone" name="et-ef-content-ftf-gp-j_id_id16pc9-page_0-cpi-cfrmsub-frm-dv_cs_candidate_personal_info_Phone" type="tel" autocomplete="tel" value="">
+        </div>
+        <div class="taleo-field">
+          <label for="taleo-city">City</label>
+          <input id="taleo-city" name="candidate_city" type="text" autocomplete="address-level2" value="">
+        </div>
+        <div class="taleo-field">
+          <label for="taleo-country">Country</label>
+          <select id="taleo-country" name="candidate_country" autocomplete="country-name">
+            <option value="">Select...</option>
+            <option value="United States">United States</option>
+            <option value="Canada">Canada</option>
+            <option value="United Kingdom">United Kingdom</option>
+          </select>
+        </div>
+        <div class="taleo-field">
+          <label for="taleo-linkedin">LinkedIn Profile</label>
+          <input id="taleo-linkedin" name="candidate_linkedin" type="url" value="">
+        </div>
+      </section>
+      <section class="taleo-section">
+        <h2>Job-Specific Questions</h2>
+        <div class="taleo-field">
+          <label for="taleo-spons">Will you now or in the future require visa sponsorship?</label>
+          <select id="taleo-spons" name="question_sponsorship">
+            <option value="">Select...</option>
+            <option value="Yes">Yes</option>
+            <option value="No">No</option>
+          </select>
+        </div>
+        <div class="taleo-field">
+          <label for="taleo-reloc">Are you open to relocation?</label>
+          <select id="taleo-reloc" name="question_relocation">
+            <option value="">Select...</option>
+            <option value="Yes">Yes</option>
+            <option value="No">No</option>
+          </select>
+        </div>
+        <div class="taleo-field">
+          <label for="taleo-why">Why do you want to work at Acme?</label>
+          <textarea id="taleo-why" name="question_motivation"></textarea>
+        </div>
+        <div class="taleo-field">
+          <label for="taleo-gender">Gender</label>
+          <select id="taleo-gender" name="eeo_gender">
+            <option value="">Select...</option>
+            <option value="Female">Female</option>
+            <option value="Male">Male</option>
+            <option value="Decline to self-identify">Decline to self-identify</option>
+          </select>
+        </div>
+      </section>
+      <button type="submit" id="taleo-submit">Save and Continue</button>
+    </form>
+  </div>
+</body>
+</html>

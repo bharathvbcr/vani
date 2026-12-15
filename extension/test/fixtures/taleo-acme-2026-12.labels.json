@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "portal": "taleo",
+  "fixture": "taleo-acme-2026-12.html",
+  "host": "acme.taleo.net",
+  "fields": [
+    { "match_name": "resumeFile", "match_label": "Resume", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "match_name": "transcriptFile", "match_label": "Transcript (Optional)", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "match_name": "et-ef-content-ftf-gp-j_id_id16pc9-page_0-cpi-cfrmsub-frm-dv_cs_candidate_personal_info_FirstName", "match_label": "First Name", "category": "personal", "expected": ["Alex"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "et-ef-content-ftf-gp-j_id_id16pc9-page_0-cpi-cfrmsub-frm-dv_cs_candidate_personal_info_LastName", "match_label": "Last Name", "category": "personal", "expected": ["Sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "et-ef-content-ftf-gp-j_id_id16pc9-page_0-cpi-cfrmsub-frm-dv_cs_candidate_personal_info_EmailAddress", "match_label": "Email Address", "category": "personal", "expected": ["alex.sample@example.invalid"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "et-ef-content-ftf-gp-j_id_id16pc9-page_0-cpi-cfrmsub-frm-dv_cs_candidate_personal_info_Phone", "match_label": "Phone Number", "category": "personal", "expected": ["+1 555-0199"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "candidate_city", "match_label": "City", "category": "personal", "expected": ["Sampleville"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "candidate_country", "match_label": "Country", "category": "personal", "expected": ["United States"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "candidate_linkedin", "match_label": "LinkedIn Profile", "category": "personal", "expected": ["https://www.linkedin.com/in/alex-sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "question_sponsorship", "match_label": "Will you now or in the future require visa sponsorship?", "category": "work_authorization", "expected": ["No"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "question_relocation", "match_label": "Are you open to relocation?", "category": "standard", "expected": ["Yes"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "question_motivation", "match_label": "Why do you want to work at Acme?", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "match_name": "eeo_gender", "match_label": "Gender", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" }
+  ]
+}

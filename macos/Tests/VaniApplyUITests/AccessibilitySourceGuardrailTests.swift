@@ -45,23 +45,404 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
         var violations: [String] = []
         for file in swiftFiles where file.lastPathComponent != "AccessibilityControls.swift" {
             let source = try String(contentsOf: file, encoding: .utf8)
-            let stripped = Self.stripSwiftComments(from: source)
-            let nsStripped = stripped as NSString
-            let fullRange = NSRange(location: 0, length: nsStripped.length)
-
-            for rule in compiledRules {
-                for match in rule.regex.matches(in: stripped, range: fullRange) {
-                    let prefix = nsStripped.substring(to: match.range.location)
-                    let lineNumber = prefix.components(separatedBy: "\n").count
-                    violations.append("\(file.lastPathComponent):\(lineNumber): \(rule.message)")
-                }
-            }
+            violations.append(contentsOf: Self.scanSource(source, fileName: file.lastPathComponent, regexRules: compiledRules))
         }
 
         XCTAssertTrue(
             violations.isEmpty,
             "Accessibility guardrail violations in Sources/VaniApply:\n" + violations.joined(separator: "\n")
         )
+    }
+
+    func testHiddenLabelPickerAndStepperGuardrailRejectsUnlabeledAndAllowsLabeled() {
+        let badPicker = """
+        struct S: View {
+            var body: some View {
+                Picker("Version", selection: $v) {
+                    Text("v1").tag(1)
+                }
+                .labelsHidden()
+                .accessibilityIdentifier("studio.versions")
+            }
+        }
+        """
+        let badStepper = """
+        struct S: View {
+            var body: some View {
+                Stepper("Length", value: $words, in: 40...400, step: 20)
+                    .labelsHidden()
+                    .fixedSize()
+            }
+        }
+        """
+        let goodControls = """
+        struct S: View {
+            var body: some View {
+                Picker("Version", selection: $v) {
+                    Text("v1").tag(1)
+                }
+                .labelsHidden()
+                .accessibilityLabel("Resume version")
+                Stepper("Length", value: $words, in: 40...400, step: 20)
+                    .labelsHidden()
+                    .fixedSize()
+                    .accessibilityLabel("Maximum words")
+            }
+        }
+        """
+
+        XCTAssertEqual(Self.hiddenLabelControlViolations(in: badPicker, fileName: "BadPicker.swift").count, 1)
+        XCTAssertEqual(Self.hiddenLabelControlViolations(in: badStepper, fileName: "BadStepper.swift").count, 1)
+        XCTAssertTrue(Self.hiddenLabelControlViolations(in: goodControls, fileName: "Good.swift").isEmpty)
+    }
+
+    func testCombinedContainerWithButtonGuardrailRejectsInteractiveBannerAndAllowsButtonSelfCombine() {
+        let badBanner = """
+        struct Banner: View {
+            var body: some View {
+                HStack {
+                    Text("Stale")
+                    Spacer()
+                    Button("Try Again") { reload() }
+                }
+                .padding(8)
+                .accessibilityElement(children: .combine)
+            }
+        }
+        """
+        let goodContainedBanner = """
+        struct Banner: View {
+            var body: some View {
+                HStack {
+                    VStack {
+                        Text("Stale")
+                        Text("Detail")
+                    }
+                    .accessibilityElement(children: .combine)
+                    Spacer()
+                    Button("Try Again") { reload() }
+                }
+                .padding(8)
+                .accessibleInteractiveBanner()
+            }
+        }
+        """
+        let goodButtonSelfCombine = """
+        struct Tile: View {
+            var body: some View {
+                Button(action: open) {
+                    VStack {
+                        Text("Title")
+                        Text("Subtitle")
+                    }
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering = $0 }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        """
+
+        XCTAssertEqual(Self.combinedInteractiveContainerViolations(in: badBanner, fileName: "BadBanner.swift").count, 1)
+        XCTAssertTrue(Self.combinedInteractiveContainerViolations(in: goodContainedBanner, fileName: "GoodBanner.swift").isEmpty)
+        XCTAssertTrue(Self.combinedInteractiveContainerViolations(in: goodButtonSelfCombine, fileName: "GoodTile.swift").isEmpty)
+    }
+
+    private static func scanSource(
+        _ source: String,
+        fileName: String,
+        regexRules: [(regex: NSRegularExpression, message: String)]
+    ) -> [String] {
+        let stripped = stripSwiftComments(from: source)
+        let nsStripped = stripped as NSString
+        let fullRange = NSRange(location: 0, length: nsStripped.length)
+        var violations: [String] = []
+
+        for rule in regexRules {
+            for match in rule.regex.matches(in: stripped, range: fullRange) {
+                let prefix = nsStripped.substring(to: match.range.location)
+                let lineNumber = prefix.components(separatedBy: "\n").count
+                violations.append("\(fileName):\(lineNumber): \(rule.message)")
+            }
+        }
+        violations.append(contentsOf: hiddenLabelControlViolations(in: stripped, fileName: fileName))
+        violations.append(contentsOf: combinedInteractiveContainerViolations(in: stripped, fileName: fileName))
+        return violations
+    }
+
+    /// Rejects `Picker` or `Stepper` modifier chains that call `.labelsHidden()` without `.accessibilityLabel(...)`.
+    private static func hiddenLabelControlViolations(in stripped: String, fileName: String) -> [String] {
+        let chars = Array(stripped)
+        let inString = stringLiteralMask(for: chars)
+        var violations: [String] = []
+        var i = 0
+
+        while i < chars.count {
+            if inString[i] {
+                i += 1
+                continue
+            }
+            guard let keyword = matchControlKeyword(in: chars, at: i) else {
+                i += 1
+                continue
+            }
+            let afterKeyword = skipWhitespaceForward(in: chars, from: i + keyword.count)
+            guard afterKeyword < chars.count, chars[afterKeyword] == "(" else {
+                i += keyword.count
+                continue
+            }
+            guard let closeParen = matchForward(in: chars, openIndex: afterKeyword, open: "(", close: ")", inString: inString) else {
+                i += keyword.count
+                continue
+            }
+
+            var cursor = skipWhitespaceForward(in: chars, from: closeParen + 1)
+            // Consume optional trailing closure(s) (e.g. Picker(...) { ... } or label: { ... })
+            while cursor < chars.count {
+                if chars[cursor] == "{" {
+                    guard let closeBrace = matchForward(in: chars, openIndex: cursor, open: "{", close: "}", inString: inString) else {
+                        break
+                    }
+                    cursor = skipWhitespaceForward(in: chars, from: closeBrace + 1)
+                } else {
+                    break
+                }
+            }
+
+            let chainStart = cursor
+            while cursor < chars.count, chars[cursor] == "." {
+                cursor += 1
+                guard cursor < chars.count, isIdentifierStart(chars[cursor]) else { break }
+                while cursor < chars.count, isIdentifierContinue(chars[cursor]) {
+                    cursor += 1
+                }
+                let afterName = skipWhitespaceForward(in: chars, from: cursor)
+                if afterName < chars.count, chars[afterName] == "(" {
+                    guard let modClose = matchForward(in: chars, openIndex: afterName, open: "(", close: ")", inString: inString) else {
+                        break
+                    }
+                    cursor = modClose + 1
+                }
+                let afterArgs = skipWhitespaceForward(in: chars, from: cursor)
+                if afterArgs < chars.count, chars[afterArgs] == "{" {
+                    guard let modBraceClose = matchForward(in: chars, openIndex: afterArgs, open: "{", close: "}", inString: inString) else {
+                        break
+                    }
+                    cursor = modBraceClose + 1
+                }
+                cursor = skipWhitespaceForward(in: chars, from: cursor)
+            }
+
+            if cursor > chainStart {
+                let chain = String(chars[chainStart..<cursor])
+                if chain.range(of: #"\.labelsHidden\s*\(\s*\)"#, options: .regularExpression) != nil,
+                   chain.range(of: #"\.accessibilityLabel\s*\("#, options: .regularExpression) == nil {
+                    let lineNumber = lineNumberAt(index: i, in: chars)
+                    violations.append("\(fileName):\(lineNumber): \(keyword) with .labelsHidden() must attach an explicit .accessibilityLabel(...)")
+                }
+            }
+
+            i += keyword.count
+        }
+        return violations
+    }
+
+    /// Rejects `.accessibilityElement(children: .combine)` on any view container whose `{ ... }` body contains `Button(`.
+    private static func combinedInteractiveContainerViolations(in stripped: String, fileName: String) -> [String] {
+        guard let combineRegex = try? NSRegularExpression(pattern: #"\.accessibilityElement\s*\(\s*children\s*:\s*\.combine\s*\)"#) else {
+            return []
+        }
+        let chars = Array(stripped)
+        let inString = stringLiteralMask(for: chars)
+        let nsStripped = stripped as NSString
+        let matches = combineRegex.matches(in: stripped, range: NSRange(location: 0, length: nsStripped.length))
+        var violations: [String] = []
+
+        for match in matches {
+            let matchStart = utf16OffsetToCharIndex(match.range.location, in: stripped)
+            if matchStart < inString.count, inString[matchStart] { continue }
+
+            var cursor = skipWhitespaceBackward(in: chars, from: matchStart - 1)
+            var containerOpenBrace: Int?
+            var containerCloseBrace: Int?
+
+            while cursor >= 0 {
+                if chars[cursor] == ")" {
+                    guard let openParen = matchBackward(in: chars, closeIndex: cursor, open: "(", close: ")", inString: inString) else { break }
+                    let idEnd = skipWhitespaceBackward(in: chars, from: openParen - 1)
+                    guard idEnd >= 0 else { break }
+                    let idStart = identifierStartBackward(in: chars, from: idEnd)
+                    let beforeId = skipWhitespaceBackward(in: chars, from: idStart - 1)
+                    if beforeId >= 0, chars[beforeId] == "." {
+                        cursor = skipWhitespaceBackward(in: chars, from: beforeId - 1)
+                        continue
+                    }
+                    break
+                } else if chars[cursor] == "}" {
+                    guard let openBrace = matchBackward(in: chars, closeIndex: cursor, open: "{", close: "}", inString: inString) else { break }
+                    var head = skipWhitespaceBackward(in: chars, from: openBrace - 1)
+                    if head >= 0, chars[head] == ")" {
+                        guard let openParen = matchBackward(in: chars, closeIndex: head, open: "(", close: ")", inString: inString) else { break }
+                        head = skipWhitespaceBackward(in: chars, from: openParen - 1)
+                    }
+                    if head >= 0 {
+                        let idStart = identifierStartBackward(in: chars, from: head)
+                        let beforeId = skipWhitespaceBackward(in: chars, from: idStart - 1)
+                        if beforeId >= 0, chars[beforeId] == "." {
+                            cursor = skipWhitespaceBackward(in: chars, from: beforeId - 1)
+                            continue
+                        }
+                    }
+                    containerOpenBrace = openBrace
+                    containerCloseBrace = cursor
+                    break
+                } else {
+                    break
+                }
+            }
+
+            if let open = containerOpenBrace, let close = containerCloseBrace, open + 1 < close {
+                if containsButtonCall(in: chars, range: (open + 1)..<close, inString: inString) {
+                    let lineNumber = lineNumberAt(index: matchStart, in: chars)
+                    violations.append("\(fileName):\(lineNumber): do not apply .accessibilityElement(children: .combine) to a view containing Button(; use .accessibleInteractiveBanner() or .accessibilityElement(children: .contain)")
+                }
+            }
+        }
+        return violations
+    }
+
+    private static func containsButtonCall(in chars: [Character], range: Range<Int>, inString: [Bool]) -> Bool {
+        let target: [Character] = Array("Button")
+        var i = range.lowerBound
+        while i + target.count <= range.upperBound {
+            if !inString[i],
+               (i == 0 || (!isIdentifierContinue(chars[i - 1]) && chars[i - 1] != ".")),
+               Array(chars[i..<(i + target.count)]) == target {
+                let after = skipWhitespaceForward(in: chars, from: i + target.count)
+                if after < range.upperBound, chars[after] == "(" || chars[after] == "{" {
+                    return true
+                }
+            }
+            i += 1
+        }
+        return false
+    }
+
+    private static func matchControlKeyword(in chars: [Character], at index: Int) -> String? {
+        if index > 0, isIdentifierContinue(chars[index - 1]) || chars[index - 1] == "." {
+            return nil
+        }
+        for keyword in ["Picker", "Stepper"] {
+            let kChars = Array(keyword)
+            if index + kChars.count <= chars.count,
+               Array(chars[index..<(index + kChars.count)]) == kChars {
+                let end = index + kChars.count
+                if end == chars.count || !isIdentifierContinue(chars[end]) {
+                    return keyword
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func stringLiteralMask(for chars: [Character]) -> [Bool] {
+        var mask = Array(repeating: false, count: chars.count)
+        var i = 0
+        var inString = false
+        while i < chars.count {
+            let c = chars[i]
+            if inString {
+                mask[i] = true
+                if c == "\\" && i + 1 < chars.count {
+                    mask[i + 1] = true
+                    i += 2
+                    continue
+                }
+                if c == "\"" {
+                    inString = false
+                }
+                i += 1
+            } else {
+                if c == "\"" {
+                    inString = true
+                    mask[i] = true
+                }
+                i += 1
+            }
+        }
+        return mask
+    }
+
+    private static func matchForward(in chars: [Character], openIndex: Int, open: Character, close: Character, inString: [Bool]) -> Int? {
+        var depth = 0
+        var i = openIndex
+        while i < chars.count {
+            if !inString[i] {
+                if chars[i] == open { depth += 1 }
+                else if chars[i] == close {
+                    depth -= 1
+                    if depth == 0 { return i }
+                }
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func matchBackward(in chars: [Character], closeIndex: Int, open: Character, close: Character, inString: [Bool]) -> Int? {
+        var depth = 0
+        var i = closeIndex
+        while i >= 0 {
+            if !inString[i] {
+                if chars[i] == close { depth += 1 }
+                else if chars[i] == open {
+                    depth -= 1
+                    if depth == 0 { return i }
+                }
+            }
+            i -= 1
+        }
+        return nil
+    }
+
+    private static func skipWhitespaceForward(in chars: [Character], from index: Int) -> Int {
+        var i = index
+        while i < chars.count, chars[i].isWhitespace { i += 1 }
+        return i
+    }
+
+    private static func skipWhitespaceBackward(in chars: [Character], from index: Int) -> Int {
+        var i = index
+        while i >= 0, chars[i].isWhitespace { i -= 1 }
+        return i
+    }
+
+    private static func identifierStartBackward(in chars: [Character], from index: Int) -> Int {
+        var i = index
+        while i >= 0, isIdentifierContinue(chars[i]) { i -= 1 }
+        return i + 1
+    }
+
+    private static func isIdentifierStart(_ c: Character) -> Bool {
+        c == "_" || c.isLetter
+    }
+
+    private static func isIdentifierContinue(_ c: Character) -> Bool {
+        c == "_" || c.isLetter || c.isNumber
+    }
+
+    private static func lineNumberAt(index: Int, in chars: [Character]) -> Int {
+        var line = 1
+        let upper = min(index, chars.count)
+        for i in 0..<upper where chars[i] == "\n" {
+            line += 1
+        }
+        return line
+    }
+
+    private static func utf16OffsetToCharIndex(_ utf16Offset: Int, in string: String) -> Int {
+        let utf16Index = string.utf16.index(string.utf16.startIndex, offsetBy: utf16Offset)
+        return string.distance(from: string.startIndex, to: utf16Index)
     }
 
     /// Strips `//` and `/* ... */` comments while preserving newlines and string literals

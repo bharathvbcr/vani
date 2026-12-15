@@ -1,0 +1,85 @@
+<!-- Sanitized bamboohr application form fixture (acme.bamboohr.com), captured 2026-12-14 via extension/scripts/sanitize-fixture.ts. Scripts, remote URLs, CSRF tokens, and personal data removed. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Corp - Backend Engineer | BambooHR</title>
+</head>
+<body>
+  <div class="bhr-application-page">
+    <h1>Apply for Backend Engineer</h1>
+    <form id="bamboohr-application-form" class="bhr-form" action="#" method="post">
+      <input type="hidden" id="bhr-opening-id" name="jobOpeningId" value="bhr-42">
+      <div class="bhr-field">
+        <label for="bhr-first-name">First Name<span aria-hidden="true">*</span></label>
+        <input id="bhr-first-name" name="firstName" type="text" autocomplete="given-name" required value="">
+      </div>
+      <div class="bhr-field">
+        <label for="bhr-last-name">Last Name<span aria-hidden="true">*</span></label>
+        <input id="bhr-last-name" name="lastName" type="text" autocomplete="family-name" required value="">
+      </div>
+      <div class="bhr-field">
+        <label for="bhr-email">Email<span aria-hidden="true">*</span></label>
+        <input id="bhr-email" name="email" type="email" autocomplete="email" required value="">
+      </div>
+      <div class="bhr-field">
+        <label for="bhr-phone">Phone</label>
+        <input id="bhr-phone" name="phone" type="tel" autocomplete="tel" value="">
+      </div>
+      <div class="bhr-field">
+        <label for="bhr-city">City</label>
+        <input id="bhr-city" name="city" type="text" autocomplete="address-level2" value="">
+      </div>
+      <div class="bhr-field">
+        <label for="bhr-country">Country</label>
+        <select id="bhr-country" name="country" autocomplete="country-name">
+          <option value="">Select...</option>
+          <option value="United States">United States</option>
+          <option value="Canada">Canada</option>
+          <option value="United Kingdom">United Kingdom</option>
+        </select>
+      </div>
+      <div class="bhr-field">
+        <label for="bhr-resume">Resume<span aria-hidden="true">*</span></label>
+        <div class="bhr-upload" id="bhr-resume-box">
+          <button type="button">Upload Resume</button>
+          <input id="bhr-resume" name="resume" type="file" required style="display:none" aria-hidden="true" tabindex="-1">
+        </div>
+      </div>
+      <div class="bhr-field">
+        <label for="bhr-cover">Cover Letter</label>
+        <div class="bhr-upload" id="bhr-cover-box">
+          <button type="button">Upload Cover Letter</button>
+          <input id="bhr-cover" name="coverLetter" type="file" style="display:none" aria-hidden="true" tabindex="-1">
+        </div>
+      </div>
+      <div class="bhr-field">
+        <label for="bhr-linkedin">LinkedIn URL</label>
+        <input id="bhr-linkedin" name="linkedinUrl" type="url" value="">
+      </div>
+      <div class="bhr-field">
+        <label for="bhr-website">Website, Blog, or Portfolio</label>
+        <input id="bhr-website" name="websiteUrl" type="url" autocomplete="url" value="">
+      </div>
+      <fieldset class="bhr-field">
+        <legend>Will you now or in the future require visa sponsorship?</legend>
+        <label><input type="radio" name="bhr_sponsorship" value="Yes"> Yes</label>
+        <label><input type="radio" name="bhr_sponsorship" value="No"> No</label>
+      </fieldset>
+      <div class="bhr-field">
+        <label for="bhr-reloc">Are you open to relocation?</label>
+        <select id="bhr-reloc" name="bhr_relocation">
+          <option value="">Select...</option>
+          <option value="Yes">Yes</option>
+          <option value="No">No</option>
+        </select>
+      </div>
+      <div class="bhr-field">
+        <label for="bhr-why">Why are you interested in working at Acme?</label>
+        <textarea id="bhr-why" name="interestSummary"></textarea>
+      </div>
+      <button type="submit" id="bhr-submit">Submit Application</button>
+    </form>
+  </div>
+</body>
+</html>

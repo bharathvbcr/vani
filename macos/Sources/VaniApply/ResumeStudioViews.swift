@@ -170,6 +170,7 @@ struct ResumeStudioTopBar: View {
             .frame(maxWidth: 360)
             .disabled(editor.step != nil)
             .help("Switch to another saved version. Unsaved edits ask first.")
+            .accessibilityLabel("Resume version")
             .accessibilityIdentifier("studio.versions")
         }
     }
@@ -519,21 +520,43 @@ private struct BulletGroups: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(groups.enumerated()), id: \.offset) { index, range in
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(rows[range].enumerated()), id: \.element.id) { offset, row in
-                        BulletRowView(editor: editor, place: place, row: row, attached: offset > 0)
+                let canUp = index > 0
+                let canDown = index < groups.count - 1
+                HStack(alignment: .top, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(rows[range].enumerated()), id: \.element.id) { offset, row in
+                            BulletRowView(editor: editor, place: place, row: row, attached: offset > 0)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 4) {
+                        ReorderControlPair(
+                            itemName: "bullet group \(index + 1)",
+                            canMoveUp: canUp,
+                            canMoveDown: canDown,
+                            isEnabled: editor.canEdit,
+                            moveUpHelp: canUp ? "Move this bullet group up." : "This bullet group is already first.",
+                            moveDownHelp: canDown ? "Move this bullet group down." : "This bullet group is already last.",
+                            onMoveUp: { editor.moveGroup(in: place, from: index, toOffset: index - 1) },
+                            onMoveDown: { editor.moveGroup(in: place, from: index, toOffset: index + 2) }
+                        )
                     }
                 }
                 .padding(.vertical, 2)
+                .accessibilityElement(children: .contain)
                 .draggable(DragTag.encode(place: place, index: index))
                 .dropDestination(for: String.self) { items, _ in
-                    guard let from = items.compactMap({ DragTag.decode($0, place: place) }).first, from != index else { return false }
+                    guard editor.canEdit,
+                          let from = items.compactMap({ DragTag.decode($0, place: place) }).first,
+                          from != index else { return false }
                     editor.moveGroup(in: place, from: from, toOffset: from < index ? index + 1 : index)
                     return true
                 }
                 .contextMenu {
-                    Button("Move up") { editor.moveGroup(in: place, from: index, toOffset: index - 1) }.disabled(index == 0)
-                    Button("Move down") { editor.moveGroup(in: place, from: index, toOffset: index + 2) }.disabled(index >= groups.count - 1)
+                    Button("Move up") { editor.moveGroup(in: place, from: index, toOffset: index - 1) }
+                        .disabled(!editor.canEdit || index == 0)
+                    Button("Move down") { editor.moveGroup(in: place, from: index, toOffset: index + 2) }
+                        .disabled(!editor.canEdit || index >= groups.count - 1)
                 }
                 .accessibilityAction(named: "Move up") {
                     guard editor.canEdit, index > 0 else { return }
@@ -543,7 +566,7 @@ private struct BulletGroups: View {
                     guard editor.canEdit, index < groups.count - 1 else { return }
                     editor.moveGroup(in: place, from: index, toOffset: index + 2)
                 }
-                .help(range.count > 1 ? "Drag to reorder. The bullets that continue this one move with it." : "Drag to reorder within this entry.")
+                .help(range.count > 1 ? "Drag or use the move buttons to reorder. The bullets that continue this one move with it." : "Drag or use the move buttons to reorder within this entry.")
             }
         }
     }
@@ -705,19 +728,28 @@ struct ResumePreviewPane: View {
     let editor: ResumeStudioEditor
     /// No PDFKit or WebKit view (the view smoke test: `ImageRenderer` draws only a placeholder for them).
     var flat = false
+    @State private var htmlRuleError: String?
 
     var body: some View {
         VStack(spacing: 0) {
             banner
+            if let htmlRuleError, editor.html != nil {
+                InlineErrorBanner(message: htmlRuleError)
+                    .padding(8)
+            }
             if flat {
                 Text(verbatim: editor.html != nil ? "(the unfitted page is drawn here)" : editor.pdf != nil ? "(the fitted PDF is drawn here)" : placeholder)
                     .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity, maxHeight: .infinity).padding(24)
             } else if let html = editor.html {
-                ResumeHTMLView(page: html.page, id: html.id)
-                    .accessibilityIdentifier("studio.html")
+                ResumeHTMLView(page: html.page, id: html.id) { message in
+                    htmlRuleError = message
+                }
+                .accessibilityLabel(ResumeHTMLView.accessibilityLabelText)
+                .accessibilityIdentifier("studio.html")
             } else if let pdf = editor.pdf {
                 ResumePDFView(data: pdf.data, token: "v\(pdf.version)-\(pdf.data.count)")
+                    .accessibilityLabel(ResumePDFView.accessibilityLabelText)
                     .accessibilityIdentifier("studio.pdf")
             } else {
                 Text(verbatim: placeholder).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -725,6 +757,9 @@ struct ResumePreviewPane: View {
             }
         }
         .background(.background.secondary)
+        .onChange(of: editor.html?.id) { _, _ in
+            htmlRuleError = nil
+        }
     }
 
     private var placeholder: String {

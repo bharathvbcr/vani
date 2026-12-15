@@ -45,10 +45,8 @@ func requisitionIDs(key posting.Key, p posting.Posting) []string {
 			out = append(out, id)
 		}
 	}
-	if reqKeyATS[key.ATS()] {
-		if i := strings.LastIndexByte(string(key), ':'); i >= 0 {
-			add(string(key)[i+1:])
-		}
+	if id := keyRequisition(key); id != "" {
+		out = append(out, id)
 	}
 	for _, raw := range []string{p.URL, p.ApplyURL} {
 		n, err := joburl.Normalize(raw)
@@ -68,6 +66,20 @@ func requisitionIDs(key posting.Key, p posting.Posting) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// keyRequisition is the folded requisition id a key of a reqKeyATS ATS ends
+// in, or "". Unlike an id read from a link parameter, which can be a job
+// board's or a careers site's own job number, it is the employer's requisition.
+func keyRequisition(key posting.Key) string {
+	if !reqKeyATS[key.ATS()] {
+		return ""
+	}
+	i := strings.LastIndexByte(string(key), ':')
+	if i < 0 {
+		return ""
+	}
+	return foldReq(string(key)[i+1:])
 }
 
 // foldReq is a requisition id's letters and digits in lower case, or "" when
