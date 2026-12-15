@@ -791,3 +791,66 @@ func TestSensitiveRowAttributesDefensivelyBlanked(t *testing.T) {
 		}
 	}
 }
+
+func TestSubmitStatsAggregationAndBackwardCompat(t *testing.T) {
+	// Older report without submit block must decode cleanly and leave h.Submit nil when alone.
+	legacy := variant(t, "2026-12-03T19:00:00Z", "b0", "legacy.example", func(_, rep map[string]any) {
+		rep["trigger"] = "submit"
+		rep["rows"] = []any{}
+	})
+	l0, err := Read([]string{writeLog(t, "legacy.jsonl", legacy)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h0 := onlyHost(t, Aggregate(l0, Options{Limit: 50}))
+	if h0.Submit != nil {
+		t.Fatalf("legacy host without submit blocks should have nil Submit, got %+v", h0.Submit)
+	}
+
+	// Host with mixed submit outcomes, gates, confirmVias, confirmMs, and postClickMissed.
+	mk := func(at string, sub map[string]any) string {
+		return variant(t, at, "b1", "sub.example", func(_, rep map[string]any) {
+			rep["trigger"] = "submit"
+			rep["rows"] = []any{}
+			rep["submit"] = sub
+		})
+	}
+	lines := []string{
+		mk("2026-12-03T20:00:01Z", map[string]any{"outcome": "confirmed", "controls": 1, "confirmVia": "mutation", "confirmMs": 200}),
+		mk("2026-12-03T20:00:02Z", map[string]any{"outcome": "confirmed", "controls": 1, "confirmVia": "redirect", "confirmMs": 1400}),
+		mk("2026-12-03T20:00:03Z", map[string]any{"outcome": "confirmed", "controls": 1, "confirmVia": "mutation", "confirmMs": 400}),
+		mk("2026-12-03T20:00:04Z", map[string]any{"outcome": "blocked", "gate": "audit"}),
+		mk("2026-12-03T20:00:05Z", map[string]any{"outcome": "blocked", "gate": "audit"}),
+		mk("2026-12-03T20:00:06Z", map[string]any{"outcome": "blocked", "gate": "controls", "controls": 2}),
+		mk("2026-12-03T20:00:07Z", map[string]any{"outcome": "unconfirmed", "controls": 1, "confirmVia": "none", "confirmMs": 10000, "postClickMissed": 3}),
+		mk("2026-12-03T20:00:08Z", map[string]any{"outcome": "aborted", "gate": "controls", "controls": 0}),
+	}
+	l, err := Read([]string{writeLog(t, "submit.jsonl", lines...)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := onlyHost(t, Aggregate(l, Options{Limit: 50}))
+	if h.Submit == nil {
+		t.Fatal("want non-nil Submit stats")
+	}
+	s := h.Submit
+	if s.Reports != 8 {
+		t.Errorf("Reports = %d, want 8", s.Reports)
+	}
+	if s.Outcomes["confirmed"] != 3 || s.Outcomes["blocked"] != 3 || s.Outcomes["unconfirmed"] != 1 || s.Outcomes["aborted"] != 1 {
+		t.Errorf("Outcomes = %+v", s.Outcomes)
+	}
+	if s.Gates["audit"] != 2 || s.Gates["controls"] != 2 {
+		t.Errorf("Gates = %+v", s.Gates)
+	}
+	if s.ConfirmVias["mutation"] != 2 || s.ConfirmVias["redirect"] != 1 || s.ConfirmVias["none"] != 1 {
+		t.Errorf("ConfirmVias = %+v", s.ConfirmVias)
+	}
+	// confirmMs sorted: [200, 400, 1400, 10000] -> percentile(0.5) index = int(0.5*(4-1)) = 1 -> 400; max = 10000.
+	if s.ConfirmMedianMs == nil || *s.ConfirmMedianMs != 400 || s.ConfirmMaxMs == nil || *s.ConfirmMaxMs != 10000 {
+		t.Errorf("ConfirmMs: median=%v max=%v", s.ConfirmMedianMs, s.ConfirmMaxMs)
+	}
+	if s.PostClickMissed != 3 {
+		t.Errorf("PostClickMissed = %d, want 3", s.PostClickMissed)
+	}
+}

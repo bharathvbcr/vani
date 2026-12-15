@@ -47,6 +47,11 @@ const VAULT_PREF_KEY = "vaniVaultPref";
  * that starts later must not restore the key from that leftover record. Cleared only by a new unlock. Holds no key.
  */
 const VAULT_REVOKED_KEY = "vaniVaultKeyRevoked";
+/**
+ * The count of fill reports not delivered (a non-negative integer, never a report or page text), kept in
+ * chrome.storage.session so an MV3 worker restart does not lose it before the next delivered report carries it.
+ */
+const FILL_REPORTS_DROPPED_KEY = "vaniFillReportsDropped";
 const CALL_TIMEOUT_MS = 5_000;
 /** Deadline for one chrome.storage.session operation: a call that never settles must not hang the ping that records the marker. */
 const SESSION_TIMEOUT_MS = 2_000;
@@ -281,6 +286,7 @@ export function createStore(opts: StoreOptions = {}) {
   let pingPromise: Promise<boolean> | null = null;
   let homeUnstored = false; // the Mac app answered but HOME_KEY could not be written to either area: this worker still knows
   let fillReportsDropped = 0; // fill reports not delivered since the last one that was (a count, never a report)
+  let droppedHydrated: Promise<void> | null = null; // the session count read once per worker, added to fillReportsDropped
   let fillReportsUnsupported = false; // the Mac app answered "unknown op": stop for this worker's lifetime
   let migratePromise: Promise<void> | null = null;
   let vaultKeyMem: { key: CryptoKey; salt: Uint8Array<ArrayBuffer>; iterations: number } | null = null;
@@ -288,6 +294,26 @@ export function createStore(opts: StoreOptions = {}) {
   let lockGeneration = 0; // bumped by every clear: a session-key restore that started before it must not make the key active
 
   const serializeWrite = createLock();
+
+  /** Add the count a previous worker left in the session area, once. A missing, malformed or slow area adds nothing. */
+  function hydrateDropped(): Promise<void> {
+    droppedHydrated ??= (async () => {
+      if (!session) return;
+      try {
+        const raw = (await bounded(session.get(FILL_REPORTS_DROPPED_KEY), sessionTimeoutMs, "session storage timed out"))[FILL_REPORTS_DROPPED_KEY];
+        if (isRev(raw)) fillReportsDropped = Math.min(fillReportsDropped + raw, MAX_DROPPED);
+      } catch { /* best effort: the in-memory count still rides on the next report */ }
+    })();
+    return droppedHydrated;
+  }
+
+  /** Write the current count to the session area. Best effort and bounded; never throws. */
+  async function persistDropped(): Promise<void> {
+    if (!session) return;
+    try {
+      await bounded(session.set({ [FILL_REPORTS_DROPPED_KEY]: fillReportsDropped }), sessionTimeoutMs, "session storage timed out");
+    } catch { /* the in-memory count stands */ }
+  }
 
   async function loadSessionVaultKey(): Promise<{ key: CryptoKey; salt: Uint8Array<ArrayBuffer>; iterations: number } | null> {
     if (vaultKeyMem) return vaultKeyMem;
@@ -917,19 +943,28 @@ export function createStore(opts: StoreOptions = {}) {
     /**
      * Fire-and-forget fill report (fillreportwire.ts). Mac app only; never throws, never rejects. A report that cannot
      * be delivered (the Mac app is not reachable, it refused, or it is too old to know the op) is counted, never kept:
-     * page labels must not rest in a second place. The count rides on the next delivered report's meta.dropped and
-     * is taken off only after the Mac app accepted that report. After "unknown op" this worker stops trying.
+     * page labels must not rest in a second place. The count (an integer only) is kept in chrome.storage.session
+     * across MV3 worker restarts, rides on the next delivered report's meta.dropped, and is taken off only after the
+     * Mac app answered that report { ok: true }. After "unknown op" this worker stops trying.
      */
     async logFillReport(report: FillReport, meta: Omit<FillReportMeta, "dropped">): Promise<void> {
-      const drop = (): void => { fillReportsDropped = Math.min(fillReportsDropped + 1, MAX_DROPPED); };
+      await hydrateDropped();
+      const drop = (): Promise<void> => {
+        fillReportsDropped = Math.min(fillReportsDropped + 1, MAX_DROPPED);
+        return persistDropped();
+      };
       if (fillReportsUnsupported || now() >= nativeUntil) return drop();
       const dropped = fillReportsDropped;
       try {
-        await call({ op: "fillReport", report, meta: { ...meta, dropped } });
-        fillReportsDropped = Math.max(0, fillReportsDropped - dropped);
+        const r = await call({ op: "fillReport", report, meta: { ...meta, dropped } });
+        if (r.ok !== true) return drop();
+        if (dropped > 0) {
+          fillReportsDropped = Math.max(0, fillReportsDropped - dropped);
+          await persistDropped();
+        }
       } catch (e) {
         if (e instanceof NativeError && /^unknown op\b/.test(e.message)) fillReportsUnsupported = true;
-        drop();
+        await drop();
       }
     },
 
