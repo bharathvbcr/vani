@@ -1,6 +1,7 @@
 package robots
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -18,7 +19,10 @@ func TestParseSitemaps(t *testing.T) {
 		"Sitemap: https://acme.com/top.xml",
 	}, "\r\n")
 
-	pol := Parse([]byte(body), "vani")
+	pol, err := Parse([]byte(body), "vani")
+	if err != nil {
+		t.Fatalf("Parse() unexpected error: %v", err)
+	}
 	// RFC 9309 §2.2.3: Sitemap between User-agent lines does not split the group.
 	if pol.Allowed("/private/x") {
 		t.Fatal("Sitemap split User-agent group: /private/x was allowed")
@@ -46,7 +50,10 @@ func TestParseDelayMaxLengthCap(t *testing.T) {
 	if secs, err := ParseCrawlDelay(body, "vani"); err == nil {
 		t.Fatalf("ParseCrawlDelay accepted %d-byte delay: %v", len(over), secs)
 	}
-	pol := Parse(body, "vani")
+	pol, err := Parse(body, "vani")
+	if err != nil {
+		t.Fatalf("Parse() unexpected error: %v", err)
+	}
 	if secs, err := pol.CrawlDelay(); err == nil {
 		t.Fatalf("Policy.CrawlDelay accepted %d-byte delay: %v", len(over), secs)
 	}
@@ -81,5 +88,61 @@ func TestZeroPolicy(t *testing.T) {
 	}
 	if got := p.Sitemaps(); got != nil {
 		t.Errorf("zero Policy Sitemaps = %v, want nil", got)
+	}
+}
+
+func TestParseRejectsHTMLAndBinary(t *testing.T) {
+	cases := []struct {
+		name string
+		body []byte
+	}{
+		{"doctype html", []byte("<!DOCTYPE html><html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>")},
+		{"bom doctype html", []byte("\xef\xbb\xbf<!doctype html>\n<html><body>Access Denied</body></html>")},
+		{"leading whitespace html", []byte("  \n\t<html><body>Challenge</body></html>")},
+		{"leading div tag", []byte("<div class=\"challenge\">Please enable JavaScript</div>")},
+		{"leading xml tag", []byte("<?xml version=\"1.0\"?><error>blocked</error>")},
+		{"leading html comment", []byte("<!-- cloudflare -->\n<html><body>Blocked</body></html>")},
+		{"preamble with html markers", []byte("Access denied\n<html><body>Please verify you are human</body></html>")},
+		{"preamble with script marker", []byte("notice: challenge\n<script>window.location='/'</script>")},
+		{"binary nul byte only", []byte("\x00")},
+		{"binary nul with html", []byte("\x00\xff\xfe:::\n<html><body>Request blocked</body></html>")},
+		{"binary nul mixed with directive", []byte("User-agent: *\nDisallow: /private\x00\n")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Parse(tc.body, "vani"); !errors.Is(err, ErrInvalidBody) {
+				t.Errorf("Parse(%q) err = %v, want ErrInvalidBody", tc.body, err)
+			}
+			if _, err := ParseCrawlDelay(tc.body, "vani"); !errors.Is(err, ErrInvalidBody) {
+				t.Errorf("ParseCrawlDelay(%q) err = %v, want ErrInvalidBody", tc.body, err)
+			}
+		})
+	}
+}
+
+func TestParseAcceptsValidEdgeCases(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"empty", ""},
+		{"whitespace only", " \t\r\n "},
+		{"bom only", "\xef\xbb\xbf"},
+		{"comments only", "# robots.txt for example.com\n# no rules\n"},
+		{"comment mentioning html", "# Do not crawl <html> pages\n"},
+		{"unknown vendor directive", "Content-Signal: search=yes, ai-train=no, use=reference\n"},
+		{"remoteok style with content-signal", "User-agent: *\nAllow: /\nCrawl-delay: 1\nContent-Signal: search=yes, ai-train=no, use=reference\n"},
+		{"directive with angle bracket path", "User-agent: *\nDisallow: /<script>\n"},
+		{"plain lines without colons", "User-agent *\nCrawl-delay 4\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Parse([]byte(tc.body), "vani"); err != nil {
+				t.Errorf("Parse(%q) unexpected error: %v", tc.body, err)
+			}
+			if _, err := ParseCrawlDelay([]byte(tc.body), "vani"); err != nil {
+				t.Errorf("ParseCrawlDelay(%q) unexpected error: %v", tc.body, err)
+			}
+		})
 	}
 }

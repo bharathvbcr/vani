@@ -44,11 +44,24 @@ func TestParseAllowed(t *testing.T) {
 		{"byte order mark, CRLF, comments", "\xef\xbb\xbfUser-agent: *\r\nDisallow: /api # no\r\n", apiPath, false},
 		{"sitemap does not split a group", "User-agent: *\nSitemap: https://x.example/s.xml\nDisallow: /api\n", apiPath, false},
 		{"crawl-delay does not merge groups", "User-agent: googlebot\nCrawl-delay: 2\nUser-agent: *\nDisallow: /\n", apiPath, false},
-		{"binary and html", "\x00\xff\xfe:::\n<html><body>Request blocked</body></html>", apiPath, true},
 		{"unbalanced wildcards compile", "User-agent: *\nDisallow: /a*b*c*d*e*f*g*h\n", apiPath, true},
 	} {
-		if got := robots.Parse([]byte(c.body), robotsAgent).Allowed(c.path); got != c.want {
+		pol, err := robots.Parse([]byte(c.body), robotsAgent)
+		if err != nil {
+			t.Errorf("%s: Parse unexpected error: %v", c.name, err)
+			continue
+		}
+		if got := pol.Allowed(c.path); got != c.want {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+	for _, body := range []string{
+		"\x00\xff\xfe:::\n<html><body>Request blocked</body></html>",
+		"<!DOCTYPE html><html><body>Just a moment...</body></html>",
+		"<html>\x00\xff<p>Checking your browser</p></html>",
+	} {
+		if _, err := robots.Parse([]byte(body), robotsAgent); !errors.Is(err, robots.ErrInvalidBody) {
+			t.Errorf("Parse(%q) err = %v, want robots.ErrInvalidBody", body, err)
 		}
 	}
 }
@@ -68,6 +81,8 @@ func TestRobotsAllows(t *testing.T) {
 		{"500 is unknown", robotsReply(500, "oops"), false, true},
 		{"503 is unknown", robotsReply(503, ""), false, true},
 		{"oversized is unknown", robotsReply(200, strings.Repeat("#", maxRobotsBytes+1)), false, true},
+		{"html interstitial is unknown", robotsReply(200, "<!DOCTYPE html><html><body>Checking your browser</body></html>"), false, true},
+		{"binary body is unknown", robotsReply(200, "\x00\xff\xfe"), false, true},
 	} {
 		got, err := RobotsAllows(ctx, c.d, "x.example.com", "/api/apply/v2/jobs")
 		if (err != nil) != c.wantErr || (err == nil && got != c.want) {

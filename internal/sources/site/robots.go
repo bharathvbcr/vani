@@ -74,7 +74,10 @@ func fetchRobots(
 // parseRobots implements RFC 9309 group selection ("vani" falling back to "*"),
 // enforces Crawl-delay <= 10s, and extracts clean same-domain https Sitemap directives.
 func parseRobots(body []byte, domain string) (robotsPolicy, []string, error) {
-	pol := robots.Parse(body, robotsProductAgent)
+	pol, err := robots.Parse(body, robotsProductAgent)
+	if err != nil {
+		return robotsPolicy{}, nil, err
+	}
 
 	secs, err := pol.CrawlDelay()
 	if err != nil {

@@ -197,6 +197,32 @@ func TestDiscoverRobotsFailureModes(t *testing.T) {
 		}
 	})
 
+	t.Run("html interstitial robots.txt fails closed", func(t *testing.T) {
+		t.Parallel()
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.com/robots.txt": htmlReply("<!DOCTYPE html><html><body>Just a moment...</body></html>"),
+		})
+		if _, err := Discover(context.Background(), d, "acme.com", Options{}); err == nil {
+			t.Fatal("HTML robots.txt succeeded, want fail-closed error")
+		}
+		if got := d.URLs(); len(got) != 1 || got[0] != "https://acme.com/robots.txt" {
+			t.Fatalf("unexpected requests after HTML robots.txt: %v", got)
+		}
+	})
+
+	t.Run("binary robots.txt fails closed", func(t *testing.T) {
+		t.Parallel()
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.com/robots.txt": {Status: http.StatusOK, Body: []byte("\x00\xff\xfe")},
+		})
+		if _, err := Discover(context.Background(), d, "acme.com", Options{}); err == nil {
+			t.Fatal("binary robots.txt succeeded, want fail-closed error")
+		}
+		if got := d.URLs(); len(got) != 1 || got[0] != "https://acme.com/robots.txt" {
+			t.Fatalf("unexpected requests after binary robots.txt: %v", got)
+		}
+	})
+
 	t.Run("crawl-delay over 32 bytes fails closed", func(t *testing.T) {
 		t.Parallel()
 		d := srctest.New(map[string]srctest.Reply{

@@ -60,7 +60,10 @@ func readRobotsPolicy(ctx context.Context, d egress.Doer, host string, timeout t
 	if !found {
 		return RobotsPolicy{}, nil
 	}
-	pol := robots.Parse(body, robotsAgent)
+	pol, err := robots.Parse(body, robotsAgent)
+	if err != nil {
+		return RobotsPolicy{}, fmt.Errorf("page: robots.txt for %s: %w", host, err)
+	}
 	secs, err := pol.CrawlDelay()
 	if err != nil {
 		return RobotsPolicy{}, fmt.Errorf("page: robots.txt for %s: %w", host, err)

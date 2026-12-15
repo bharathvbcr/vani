@@ -383,17 +383,20 @@ func DoJSON(ctx context.Context, d egress.Doer, method, rawURL string, body []by
 }
 
 func doJSON(ctx context.Context, d egress.Doer, method, rawURL string, body []byte, header http.Header, limit int64, v any) error {
-	raw, err := fetch(ctx, d, method, rawURL, body, header, "application/json", limit)
+	x, receipt, err := fetchX(ctx, d, method, rawURL, body, header, "application/json", limit, onlyOK, nil)
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(raw, v); err != nil {
+	defer receipt.Close()
+	if err := json.Unmarshal(x.Body, v); err != nil {
+		receipt.MarkInconclusive()
 		u := rawURL
 		if p, perr := url.Parse(rawURL); perr == nil {
 			u = p.Redacted()
 		}
 		return fmt.Errorf("sources: decode %s: %w", u, err)
 	}
+	receipt.ConfirmOK()
 	return nil
 }
 
@@ -405,13 +408,7 @@ func doJSON(ctx context.Context, d egress.Doer, method, rawURL string, body []by
 // header carries the rest (Content-Type included). A 429 or 503 resends the
 // same body, so it is only for calls that change nothing on the server.
 func PostBodyLimit(ctx context.Context, d egress.Doer, rawURL string, body []byte, header http.Header, accept string, limit int64) ([]byte, error) {
-	if limit <= 0 || limit > maxBody {
-		limit = maxBody
-	}
-	if accept == "" {
-		accept = "application/json"
-	}
-	return fetch(ctx, d, http.MethodPost, rawURL, body, header, accept, limit)
+	return PostBodyLimitCheck(ctx, d, rawURL, body, header, accept, limit, nil)
 }
 
 // PostBodyLimitCheck is PostBodyLimit with rateLimited, an optional predicate
@@ -421,14 +418,28 @@ func PostBodyLimit(ctx context.Context, d egress.Doer, rawURL string, body []byt
 // HostThrottle.limitedBy path without calling HostThrottle.answered. A nil
 // rateLimited behaves identically to PostBodyLimit.
 func PostBodyLimitCheck(ctx context.Context, d egress.Doer, rawURL string, body []byte, header http.Header, accept string, limit int64, rateLimited func([]byte) bool) ([]byte, error) {
+	raw, receipt, err := PostBodyLimitReceipt(ctx, d, rawURL, body, header, accept, limit, rateLimited)
+	if err != nil {
+		return nil, err
+	}
+	defer receipt.Close()
+	receipt.ConfirmOK()
+	return raw, nil
+}
+
+// PostBodyLimitReceipt is PostBodyLimitCheck returning an uncommitted
+// FetchReceipt so the caller can inspect or decode the body before calling
+// ConfirmOK, MarkInconclusive, or MarkRateLimited. Callers must always defer
+// receipt.Close().
+func PostBodyLimitReceipt(ctx context.Context, d egress.Doer, rawURL string, body []byte, header http.Header, accept string, limit int64, rateLimited func([]byte) bool) ([]byte, *FetchReceipt, error) {
 	if limit <= 0 || limit > maxBody {
 		limit = maxBody
 	}
 	if accept == "" {
 		accept = "application/json"
 	}
-	x, err := fetchX(ctx, d, http.MethodPost, rawURL, body, header, accept, limit, onlyOK, rateLimited)
-	return x.Body, err
+	x, receipt, err := fetchX(ctx, d, http.MethodPost, rawURL, body, header, accept, limit, onlyOK, rateLimited)
+	return x.Body, receipt, err
 }
 
 // PostExchange is PostBodyLimit for a reply whose headers or a non-200
@@ -437,6 +448,19 @@ func PostBodyLimitCheck(ctx context.Context, d egress.Doer, rawURL string, body 
 // server assigns its session id in a header at initialize and answers a
 // notification with 202 (internal/sources/mcphttp).
 func PostExchange(ctx context.Context, d egress.Doer, rawURL string, body []byte, header http.Header, accept string, limit int64) (Exchange, error) {
+	x, receipt, err := PostExchangeReceipt(ctx, d, rawURL, body, header, accept, limit)
+	if err != nil {
+		return Exchange{}, err
+	}
+	defer receipt.Close()
+	receipt.ConfirmOK()
+	return x, nil
+}
+
+// PostExchangeReceipt is PostExchange returning an uncommitted FetchReceipt so
+// the caller can validate the reply before settling throttle state. Callers
+// must always defer receipt.Close().
+func PostExchangeReceipt(ctx context.Context, d egress.Doer, rawURL string, body []byte, header http.Header, accept string, limit int64) (Exchange, *FetchReceipt, error) {
 	if limit <= 0 || limit > maxBody {
 		limit = maxBody
 	}
@@ -454,6 +478,19 @@ func PostExchange(ctx context.Context, d egress.Doer, rawURL string, body []byte
 // body. header carries request headers (such as User-Agent); accept sets
 // Accept when non-empty.
 func GetExchange(ctx context.Context, d egress.Doer, rawURL string, header http.Header, accept string, limit int64, ok func(int) bool) (Exchange, error) {
+	x, receipt, err := GetExchangeReceipt(ctx, d, rawURL, header, accept, limit, ok)
+	if err != nil {
+		return Exchange{}, err
+	}
+	defer receipt.Close()
+	receipt.ConfirmOK()
+	return x, nil
+}
+
+// GetExchangeReceipt is GetExchange returning an uncommitted FetchReceipt so
+// the caller can validate the reply before settling throttle state. Callers
+// must always defer receipt.Close().
+func GetExchangeReceipt(ctx context.Context, d egress.Doer, rawURL string, header http.Header, accept string, limit int64, ok func(int) bool) (Exchange, *FetchReceipt, error) {
 	if limit <= 0 || limit > maxBody {
 		limit = maxBody
 	}
@@ -473,21 +510,113 @@ func GetBody(ctx context.Context, d egress.Doer, rawURL string) ([]byte, error) 
 // bytes (at most MaxBody). A feed asks for XML and a cap well under MaxBody
 // so one document cannot take a whole board's allowance.
 func GetBodyLimit(ctx context.Context, d egress.Doer, rawURL, accept string, limit int64) ([]byte, error) {
+	raw, receipt, err := GetBodyLimitReceipt(ctx, d, rawURL, accept, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer receipt.Close()
+	receipt.ConfirmOK()
+	return raw, nil
+}
+
+// GetBodyLimitReceipt is GetBodyLimit returning an uncommitted FetchReceipt so
+// the caller can validate the payload before settling throttle state. Callers
+// must always defer receipt.Close().
+func GetBodyLimitReceipt(ctx context.Context, d egress.Doer, rawURL, accept string, limit int64) ([]byte, *FetchReceipt, error) {
 	if limit <= 0 || limit > maxBody {
 		limit = maxBody
 	}
 	if accept == "" {
 		accept = "application/xml, text/xml"
 	}
-	return fetch(ctx, d, http.MethodGet, rawURL, nil, nil, accept, limit)
+	x, receipt, err := fetchX(ctx, d, http.MethodGet, rawURL, nil, nil, accept, limit, onlyOK, nil)
+	return x.Body, receipt, err
 }
 
-// fetch is DoJSON's request: it asks ctx's HostThrottle (WithHostThrottle)
-// whether the host may be asked, runs the retry loop, and tells the throttle
-// what the host answered. It returns the 200 body.
-func fetch(ctx context.Context, d egress.Doer, method, rawURL string, body []byte, header http.Header, accept string, limit int64) ([]byte, error) {
-	x, err := fetchX(ctx, d, method, rawURL, body, header, accept, limit, onlyOK, nil)
-	return x.Body, err
+// FetchReceipt is a two-phase commit handle returned alongside a successful
+// HTTP fetch. Callers inspect or decode the response body and then call
+// ConfirmOK, MarkInconclusive, or MarkRateLimited to settle HostThrottle,
+// FamilyPace, and status hooks. Always defer receipt.Close() so an uncommitted
+// receipt settles HostThrottle as inconclusive and never deadlocks probing
+// callers. All methods are nil-safe and idempotent.
+type FetchReceipt struct {
+	once      sync.Once
+	ctx       context.Context
+	th        *HostThrottle
+	host      string
+	reqHost   string
+	path      string
+	status    int
+	ticket    admitTicket
+	keepProbe bool
+}
+
+// ConfirmOK records that the fetched payload was semantically valid, updating
+// status hooks, FamilyPace, and HostThrottle.
+func (r *FetchReceipt) ConfirmOK() {
+	if r == nil {
+		return
+	}
+	r.once.Do(func() {
+		if r.status == http.StatusOK {
+			noteStatus(r.ctx, http.StatusOK)
+			if r.path != "/robots.txt" && !r.keepProbe {
+				familyAnswered(r.ctx, r.reqHost)
+			}
+		}
+		if r.th != nil && r.host != "" {
+			if r.path == "/robots.txt" || r.keepProbe || r.status >= 400 {
+				// A CDN-cached /robots.txt 200 or an MCP handshake reply does not
+				// prove a rate-limited API host has reopened; leave any probe state
+				// for the board's own request while still clearing silent. Nor does
+				// a 4xx or 5xx the caller's ok accepted (site discovery reads a 404
+				// or a 503 itself): it says what the same status says when ok
+				// refuses it, which is heard, not answered.
+				r.th.heard(r.host)
+				r.th.inconclusive(r.host, r.ticket.probeWhy != "")
+			} else {
+				r.th.answered(r.host)
+			}
+		}
+	})
+}
+
+// MarkInconclusive settles any active HostThrottle probe without reopening the
+// host or advancing FamilyPace or concurrencyGate recovery.
+func (r *FetchReceipt) MarkInconclusive() {
+	if r == nil {
+		return
+	}
+	r.once.Do(func() {
+		if r.th != nil && r.host != "" {
+			r.th.heard(r.host)
+			r.th.inconclusive(r.host, r.ticket.probeWhy != "")
+		}
+	})
+}
+
+// MarkRateLimited records an application-level rate limit discovered after
+// reading the response body, updating status hooks, FamilyPace, and
+// HostThrottle.
+func (r *FetchReceipt) MarkRateLimited() {
+	if r == nil {
+		return
+	}
+	r.once.Do(func() {
+		noteStatus(r.ctx, http.StatusTooManyRequests)
+		familyLimited(r.ctx, r.reqHost)
+		if r.th != nil && r.host != "" {
+			r.th.heard(r.host)
+			r.th.limitedBy(r.host, r.ticket, nil)
+		}
+	})
+}
+
+// Close settles an uncommitted receipt as inconclusive so HostThrottle probe
+// waiters never deadlock. It is a no-op once ConfirmOK, MarkInconclusive, or
+// MarkRateLimited has been called.
+func (r *FetchReceipt) Close() {
+	r.MarkInconclusive()
 }
 
 // onlyOK is fetch's success rule: a 200 and nothing else.
@@ -543,50 +672,51 @@ func noteStatus(ctx context.Context, status int) {
 }
 
 // fetchX is fetch with the success statuses ok accepts, returning the
-// response's status and headers with its body. When rateLimited is non-nil and
-// returns true for an HTTP 200 body, fetchLoop treats that reply as HTTP 429.
-func fetchX(ctx context.Context, d egress.Doer, method, rawURL string, body []byte, header http.Header, accept string, limit int64, ok func(int) bool, rateLimited func([]byte) bool) (Exchange, error) {
+// response's status and headers with its body plus an uncommitted FetchReceipt
+// on success. When rateLimited is non-nil and returns true for an HTTP 200
+// body, fetchLoop treats that reply as HTTP 429.
+func fetchX(ctx context.Context, d egress.Doer, method, rawURL string, body []byte, header http.Header, accept string, limit int64, ok func(int) bool, rateLimited func([]byte) bool) (Exchange, *FetchReceipt, error) {
 	if d == nil {
-		return Exchange{}, errors.New("sources: no http doer configured")
+		return Exchange{}, nil, errors.New("sources: no http doer configured")
 	}
 	th, _ := ctx.Value(throttleKey{}).(*HostThrottle)
-	var host, path string
+	var host string
 	if u, err := url.Parse(rawURL); err == nil {
 		host = strings.ToLower(u.Hostname())
-		path = u.Path
 	}
 	if th == nil || host == "" {
 		return fetchLoop(ctx, d, method, rawURL, body, header, accept, limit, "", ok, rateLimited)
 	}
 	ticket, err := th.admit(ctx, host, method, rawURL)
 	if err != nil {
-		return Exchange{}, err
+		return Exchange{}, nil, err
 	}
-	out, err := fetchLoop(ctx, d, method, rawURL, body, header, accept, limit, ticket.probeWhy, ok, rateLimited)
+	settled := false
+	defer func() {
+		if !settled {
+			th.inconclusive(host, ticket.probeWhy != "")
+		}
+	}()
+	out, receipt, err := fetchLoop(ctx, d, method, rawURL, body, header, accept, limit, ticket.probeWhy, ok, rateLimited)
+	if err == nil {
+		receipt.th = th
+		receipt.host = host
+		receipt.ticket = ticket
+		settled = true
+		return out, receipt, nil
+	}
 	var rl *RateLimitedError
-	if err != nil && answeredHTTP(err) {
+	if answeredHTTP(err) {
 		th.heard(host)
 	}
 	switch {
-	case err == nil:
-		if path == "/robots.txt" || keepHostProbe(ctx) || out.Status >= 400 {
-			// A CDN-cached /robots.txt 200 or an MCP handshake reply does not
-			// prove a rate-limited API host has reopened; leave any probe state
-			// for the board's own request while still clearing silent. Nor does
-			// a 4xx or 5xx the caller's ok accepted (site discovery reads a 404
-			// or a 503 itself): it says what the same status says when ok
-			// refuses it, which is heard, not answered.
-			th.heard(host)
-			th.inconclusive(host, ticket.probeWhy != "")
-		} else {
-			th.answered(host)
-		}
 	case errors.As(err, &rl) && !rl.noRequest:
 		th.limitedBy(host, ticket, rl)
 	default:
 		th.inconclusive(host, ticket.probeWhy != "")
 	}
-	return out, err
+	settled = true
+	return out, nil, err
 }
 
 // Cloudflare's own statuses for an origin it could not get an answer from
@@ -639,8 +769,9 @@ func canStretch(ctx context.Context, waited time.Duration) bool {
 
 // fetchLoop is fetch's retry loop. probeWhy is non-empty for the one probe of a
 // throttled host: a single attempt, whose 429 ends it with probeWhy as the
-// reason.
-func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body []byte, header http.Header, accept string, limit int64, probeWhy string, ok func(int) bool, rateLimited func([]byte) bool) (Exchange, error) {
+// reason. On success it returns an uncommitted FetchReceipt; status hooks and
+// FamilyPace recovery are deferred until receipt.ConfirmOK is called.
+func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body []byte, header http.Header, accept string, limit int64, probeWhy string, ok func(int) bool, rateLimited func([]byte) bool) (Exchange, *FetchReceipt, error) {
 	verb := strings.ToLower(method)
 	var waited time.Duration // spent waiting to retry this request
 	stretched := false
@@ -652,7 +783,7 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 		}
 		req, err := http.NewRequestWithContext(ctx, method, rawURL, rd)
 		if err != nil {
-			return Exchange{}, fmt.Errorf("sources: build request: %w", err)
+			return Exchange{}, nil, fmt.Errorf("sources: build request: %w", err)
 		}
 		for k, vs := range header {
 			req.Header[http.CanonicalHeaderKey(k)] = append([]string(nil), vs...)
@@ -662,7 +793,7 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 		}
 		reqHost := strings.ToLower(req.URL.Hostname())
 		if err := paceFamily(ctx, reqHost); err != nil {
-			return Exchange{}, fmt.Errorf("sources: %s %s: waiting for the %s family's turn: %w", verb, req.URL.Redacted(), RateFamily(reqHost), err)
+			return Exchange{}, nil, fmt.Errorf("sources: %s %s: waiting for the %s family's turn: %w", verb, req.URL.Redacted(), RateFamily(reqHost), err)
 		}
 		resp, err := d.Do(ctx, req)
 		if err != nil {
@@ -671,10 +802,10 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 				continue
 			}
 			noteTransportGiveUp(ctx, reqHost, transportRetries, err)
-			return Exchange{}, fmt.Errorf("sources: %s %s: %w", verb, req.URL.Redacted(), err)
+			return Exchange{}, nil, fmt.Errorf("sources: %s %s: %w", verb, req.URL.Redacted(), err)
 		}
 		if resp == nil || resp.Body == nil {
-			return Exchange{}, fmt.Errorf("sources: %s %s: empty response", verb, req.URL.Redacted())
+			return Exchange{}, nil, fmt.Errorf("sources: %s %s: empty response", verb, req.URL.Redacted())
 		}
 		code, hdr := resp.StatusCode, resp.Header
 		if ok(code) {
@@ -688,20 +819,21 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 					continue
 				}
 				noteTransportGiveUp(ctx, reqHost, transportRetries, err)
-				return Exchange{}, err
+				return Exchange{}, nil, err
 			}
 			if code != http.StatusOK || rateLimited == nil || !rateLimited(raw) {
-				if code == http.StatusOK {
-					noteStatus(ctx, http.StatusOK)
-					if req.URL.Path != "/robots.txt" && !keepHostProbe(ctx) {
-						familyAnswered(ctx, reqHost)
-					}
-				}
 				var finalURL *url.URL
 				if resp.Request != nil && resp.Request.URL != nil {
 					finalURL = resp.Request.URL
 				}
-				return Exchange{Status: code, Header: hdr, Body: raw, FinalURL: finalURL}, nil
+				receipt := &FetchReceipt{
+					ctx:       ctx,
+					reqHost:   reqHost,
+					path:      req.URL.Path,
+					status:    code,
+					keepProbe: keepHostProbe(ctx),
+				}
+				return Exchange{Status: code, Header: hdr, Body: raw, FinalURL: finalURL}, receipt, nil
 			}
 			code = http.StatusTooManyRequests
 		} else {
@@ -714,11 +846,11 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 			familyLimited(ctx, reqHost)
 		}
 		if code == http.StatusNotFound {
-			return Exchange{}, fmt.Errorf("%w: %s", ErrBoardNotFound, req.URL.Redacted())
+			return Exchange{}, nil, fmt.Errorf("%w: %s", ErrBoardNotFound, req.URL.Redacted())
 		}
 		se := &egress.StatusError{Code: code, Method: method, Host: req.URL.Hostname()}
 		if !retryableStatus(code) {
-			return Exchange{}, fmt.Errorf("sources: %s %s: %w", verb, req.URL.Redacted(), se)
+			return Exchange{}, nil, fmt.Errorf("sources: %s %s: %w", verb, req.URL.Redacted(), se)
 		}
 		// giveUp ends the retrying: a 429 as a *RateLimitedError, so the board is
 		// told apart from one that is broken, a gateway status as the plain status.
@@ -731,9 +863,9 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 		}
 		if probeWhy != "" {
 			if code == http.StatusTooManyRequests {
-				return Exchange{}, giveUp(probeWhy)
+				return Exchange{}, nil, giveUp(probeWhy)
 			}
-			return Exchange{}, giveUp("probe of a throttled host: one attempt, no retries")
+			return Exchange{}, nil, giveUp("probe of a throttled host: one attempt, no retries")
 		}
 		// stretch is the one longer wait a 429 may take after its short attempts,
 		// and only when the budgets can pay. It is decided before the host-limited
@@ -744,19 +876,19 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 				stretch = true
 				stretched = true
 			} else {
-				return Exchange{}, giveUp(fmt.Sprintf("gave up after %d attempts", attempt+1))
+				return Exchange{}, nil, giveUp(fmt.Sprintf("gave up after %d attempts", attempt+1))
 			}
 		}
 		// Another request has since found the host throttled: waiting on it for
 		// this one would spend the budget the host's memory exists to save.
 		if why, limited := hostLimitedWhy(ctx, se.Host); limited {
-			return Exchange{}, giveUp(why)
+			return Exchange{}, nil, giveUp(why)
 		}
 		wait := backoff(attempt)
 		ra, hasRA := retryAfter(hdr, now())
 		switch {
 		case hasRA && ra > maxRetryWait:
-			return Exchange{}, giveUp(fmt.Sprintf("asked to retry after %s, over the %s limit", ra.Round(time.Second), maxRetryWait))
+			return Exchange{}, nil, giveUp(fmt.Sprintf("asked to retry after %s, over the %s limit", ra.Round(time.Second), maxRetryWait))
 		case stretch:
 			wait = maxRetryWait
 		case hasRA && ra > 0:
@@ -768,14 +900,14 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 			wait = 0
 		}
 		if waited+wait > maxRequestWait {
-			return Exchange{}, giveUp(fmt.Sprintf("gave up after %d attempts: waiting %s more would pass the %s limit for one request", attempt+1, wait, maxRequestWait))
+			return Exchange{}, nil, giveUp(fmt.Sprintf("gave up after %d attempts: waiting %s more would pass the %s limit for one request", attempt+1, wait, maxRequestWait))
 		}
 		if ok, spent := spend(ctx, wait); !ok {
-			return Exchange{}, giveUp(fmt.Sprintf("gave up after %d attempts: the %s's retry budget is spent", attempt+1, spent))
+			return Exchange{}, nil, giveUp(fmt.Sprintf("gave up after %d attempts: the %s's retry budget is spent", attempt+1, spent))
 		}
 		waited += wait
 		if err := sleep(ctx, wait); err != nil {
-			return Exchange{}, fmt.Errorf("sources: %s %s: waiting to retry %w: %w", verb, req.URL.Redacted(), se, err)
+			return Exchange{}, nil, fmt.Errorf("sources: %s %s: waiting to retry %w: %w", verb, req.URL.Redacted(), se, err)
 		}
 	}
 }

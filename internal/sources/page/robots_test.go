@@ -38,7 +38,6 @@ func TestParseCrawlDelay(t *testing.T) {
 		{"malformed in a group not ours", "User-agent: other\nCrawl-delay: abc", 0},
 		{"malformed in a superseded star group", "User-agent: *\nCrawl-delay: abc\nUser-agent: vani\nCrawl-delay: 1", 1},
 		{"no colons", "User-agent *\nCrawl-delay 4", 0},
-		{"binary and html", "\x00\xff\xfe:::\n<html><body>Request blocked</body></html>", 0},
 	} {
 		got, err := robots.ParseCrawlDelay([]byte(c.body), robotsAgent)
 		if err != nil || got != c.want {
@@ -324,12 +323,33 @@ func TestRobotsMalformedDelay(t *testing.T) {
 	noRuns(t, inner)
 }
 
-// A robots.txt that is not one (a challenge page, binary) sets no delay.
+// A robots.txt that is not one (a challenge page, HTML, or binary) fails
+// closed, does not load the page, and leaves RobotsCache empty.
 func TestRobotsGarbageBody(t *testing.T) {
-	inner := &timingBrowser{}
-	p := mustRobotsPaced(t, inner, robotsReply(200, "<html>\x00\xff<p>Checking your browser</p></html>"), 0)
-	if _, err := p.Load(context.Background(), "https://careers.example.com/a"); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"html and binary", "<html>\x00\xff<p>Checking your browser</p></html>"},
+		{"html challenge", "<!DOCTYPE html><html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>"},
+		{"binary nul", "\x00\xff\xfe:::\n<html><body>Request blocked</body></html>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := robots.ParseCrawlDelay([]byte(tc.body), robotsAgent); !errors.Is(err, robots.ErrInvalidBody) {
+				t.Fatalf("ParseCrawlDelay(%s) = %v, want robots.ErrInvalidBody", tc.name, err)
+			}
+			inner := &timingBrowser{}
+			cache := NewRobotsCache(16, 1<<20)
+			ctx := WithRobotsCache(context.Background(), cache)
+			p := mustRobotsPaced(t, inner, robotsReply(200, tc.body), 0)
+			if _, err := p.Load(ctx, "https://careers.example.com/a"); !errors.Is(err, robots.ErrInvalidBody) {
+				t.Fatalf("Load(%s) = %v, want robots.ErrInvalidBody", tc.name, err)
+			}
+			noRuns(t, inner)
+			if hosts, totalBytes := cache.stats(); hosts != 0 || totalBytes != 0 {
+				t.Fatalf("RobotsCache cached invalid body: hosts=%d bytes=%d", hosts, totalBytes)
+			}
+		})
 	}
 }
 

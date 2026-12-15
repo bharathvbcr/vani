@@ -101,7 +101,7 @@ func readRobotsUncached(ctx context.Context, d egress.Doer, host string, timeout
 	defer cancelFetch()
 	td := &attemptTimeoutDoer{next: d, timeout: timeout, onTimeout: cancelFetch}
 	hdr := http.Header{"User-Agent": {UserAgent}}
-	x, err := srcutil.GetExchange(fetchCtx, td, u, hdr, "", maxRobotsBytes, func(code int) bool {
+	x, receipt, err := srcutil.GetExchangeReceipt(fetchCtx, td, u, hdr, "", maxRobotsBytes, func(code int) bool {
 		return code >= 200 && code < 300
 	})
 	if err != nil {
@@ -122,6 +122,12 @@ func readRobotsUncached(ctx context.Context, d egress.Doer, host string, timeout
 		}
 		return fail(err)
 	}
+	defer receipt.Close()
+	if _, err := robots.Parse(x.Body, robotsAgent); err != nil {
+		receipt.MarkInconclusive()
+		return fail(err)
+	}
+	receipt.ConfirmOK()
 	return x.Body, true, nil
 }
 

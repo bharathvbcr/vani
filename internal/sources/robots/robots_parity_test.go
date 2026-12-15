@@ -74,7 +74,10 @@ func TestRobotsParsersMatchLegacy(t *testing.T) {
 	}
 	for i, body := range bodies {
 		b := []byte(body)
-		pol := Parse(b, testAgent)
+		pol, err := Parse(b, testAgent)
+		if err != nil {
+			t.Fatalf("body %d %q: Parse unexpected error: %v", i, body, err)
+		}
 		if got, want := parityOutcome(b, testAgent, ParseCrawlDelay), parityOutcome(b, testAgent, legacyParseCrawlDelay); got != want {
 			t.Fatalf("body %d %q: ParseCrawlDelay = %s, legacy %s", i, body, got, want)
 		}
@@ -87,7 +90,10 @@ func TestRobotsParsersMatchLegacy(t *testing.T) {
 			}
 		}
 		// A second agent exercises the named/star choice the other way round.
-		gpol := Parse(b, "googlebot")
+		gpol, err := Parse(b, "googlebot")
+		if err != nil {
+			t.Fatalf("body %d %q googlebot: Parse unexpected error: %v", i, body, err)
+		}
 		if got, want := gpol.Allowed("/a"), legacyParseAllowed(b, "googlebot", "/a"); got != want {
 			t.Fatalf("body %d %q googlebot: Policy.Allowed = %v, legacy %v", i, body, got, want)
 		}
@@ -115,7 +121,10 @@ func parityOutcome(body []byte, agent string, parse func([]byte, string) (float6
 // Both consumers read the same groups: a body's applicable rules are the
 // named group's when any group names the agent, else the "*" groups'.
 func TestParseGroups(t *testing.T) {
-	g := parseGroups([]byte("User-agent: vani\nUser-agent: *\nAllow: /a\nSitemap: s\nCrawl-delay: 2\nUser-agent: *\nDisallow: /b\n"), "vani")
+	g, err := parseGroups([]byte("User-agent: vani\nUser-agent: *\nAllow: /a\nSitemap: s\nCrawl-delay: 2\nUser-agent: *\nDisallow: /b\n"), "vani")
+	if err != nil {
+		t.Fatalf("parseGroups unexpected error: %v", err)
+	}
 	if !g.sawNamed || len(g.named) != 2 || len(g.star) != 3 {
 		t.Fatalf("named %v star %v sawNamed %v", g.named, g.star, g.sawNamed)
 	}
@@ -125,10 +134,18 @@ func TestParseGroups(t *testing.T) {
 	if len(g.sitemaps) != 1 || g.sitemaps[0] != "s" {
 		t.Errorf("sitemaps = %v, want [s]", g.sitemaps)
 	}
-	if got := parseGroups([]byte("User-agent: *\nDisallow: /b\n"), "vani").applicable(); len(got) != 1 || got[0].val != "/b" {
+	gStar, err := parseGroups([]byte("User-agent: *\nDisallow: /b\n"), "vani")
+	if err != nil {
+		t.Fatalf("parseGroups star unexpected error: %v", err)
+	}
+	if got := gStar.applicable(); len(got) != 1 || got[0].val != "/b" {
 		t.Errorf("star fallback = %v", got)
 	}
-	if got := parseGroups(nil, "vani").applicable(); len(got) != 0 {
+	gEmpty, err := parseGroups(nil, "vani")
+	if err != nil {
+		t.Fatalf("parseGroups nil unexpected error: %v", err)
+	}
+	if got := gEmpty.applicable(); len(got) != 0 {
 		t.Errorf("empty body has rules: %v", got)
 	}
 }

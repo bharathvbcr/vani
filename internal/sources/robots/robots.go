@@ -5,15 +5,64 @@ package robots
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 )
 
+// ErrInvalidBody is returned when a robots.txt response body contains binary
+// NUL bytes or HTML markup instead of an RFC 9309 plain-text policy.
+var ErrInvalidBody = errors.New("robots: invalid robots.txt body")
+
 // MaxDelayText is the longest Crawl-delay value parsed, and how much of a
 // malformed one an error quotes.
 const MaxDelayText = 32
+
+// htmlDocMarkers are lower-cased HTML document markers that identify an HTML
+// interstitial or error page when no valid RFC 9309 directives are present.
+var htmlDocMarkers = [][]byte{
+	[]byte("<!doctype html"),
+	[]byte("<html"),
+	[]byte("</html>"),
+	[]byte("<head"),
+	[]byte("</head>"),
+	[]byte("<body"),
+	[]byte("</body>"),
+	[]byte("<title"),
+	[]byte("</title>"),
+	[]byte("<script"),
+	[]byte("</script>"),
+	[]byte("<meta "),
+	[]byte("<iframe"),
+}
+
+// hasLeadingHTMLTag reports whether trimmed (already BOM- and space-trimmed)
+// begins with an HTML/XML tag or comment such as "<!DOCTYPE", "<html>",
+// "<div", "<!--", or "<?xml".
+func hasLeadingHTMLTag(trimmed []byte) bool {
+	if len(trimmed) < 2 || trimmed[0] != '<' {
+		return false
+	}
+	b := trimmed[1]
+	return b == '!' || b == '?' || b == '/' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// containsHTMLDocMarker reports whether nonComment contains any HTML document
+// marker (case-insensitively).
+func containsHTMLDocMarker(nonComment []byte) bool {
+	if bytes.IndexByte(nonComment, '<') < 0 {
+		return false
+	}
+	lower := bytes.ToLower(nonComment)
+	for _, marker := range htmlDocMarkers {
+		if bytes.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
 
 // delayRE is the only Crawl-delay spelling accepted: decimal seconds.
 var delayRE = regexp.MustCompile(`^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$`)
@@ -50,15 +99,30 @@ func (g groups) applicable() []rawRule {
 // without ending or starting a group. Lines that are not "key: value" and
 // unknown keys are skipped and leave the current group as it was. The content
 // is untrusted: nothing here interprets a rule's value.
-func parseGroups(body []byte, agent string) groups {
+func parseGroups(body []byte, agent string) (groups, error) {
+	if bytes.IndexByte(body, 0) >= 0 {
+		return groups{}, fmt.Errorf("%w: contains binary NUL byte", ErrInvalidBody)
+	}
 	body = bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return groups{}, nil
+	}
+	if hasLeadingHTMLTag(trimmed) {
+		return groups{}, fmt.Errorf("%w: appears to be HTML", ErrInvalidBody)
+	}
 	agent = strings.ToLower(agent)
 	var g groups
+	hasDirective := false
+	hasHTMLMarker := false
 	inAgents := false                 // the previous directive was a user-agent line
 	curNamed, curStar := false, false // the current group names agent / names "*"
 	for line := range bytes.SplitSeq(body, []byte("\n")) {
 		if i := bytes.IndexByte(line, '#'); i >= 0 {
 			line = line[:i]
+		}
+		if !hasHTMLMarker && containsHTMLDocMarker(line) {
+			hasHTMLMarker = true
 		}
 		k, v, ok := strings.Cut(string(line), ":")
 		if !ok {
@@ -68,6 +132,7 @@ func parseGroups(body []byte, agent string) groups {
 		val := strings.TrimSpace(v)
 		switch key {
 		case "user-agent":
+			hasDirective = true
 			if !inAgents {
 				curNamed, curStar = false, false
 			}
@@ -79,11 +144,13 @@ func parseGroups(body []byte, agent string) groups {
 				curStar = true
 			}
 		case "sitemap":
+			hasDirective = true
 			// RFC 9309 §2.2.3: Sitemap is outside groups and does not end or start one.
 			if val != "" {
 				g.sitemaps = append(g.sitemaps, val)
 			}
 		case "allow", "disallow", "crawl-delay":
+			hasDirective = true
 			inAgents = false // a rule: the next user-agent line starts a new group
 			r := rawRule{key: key, val: val}
 			if curNamed {
@@ -94,7 +161,10 @@ func parseGroups(body []byte, agent string) groups {
 			}
 		}
 	}
-	return g
+	if !hasDirective && hasHTMLMarker {
+		return groups{}, fmt.Errorf("%w: contains HTML markup without robots.txt directives", ErrInvalidBody)
+	}
+	return g, nil
 }
 
 type compiledRule struct {
@@ -115,8 +185,13 @@ type Policy struct {
 // Parse reads body as an RFC 9309 robots.txt file for agent (a product token,
 // matched case-insensitively), precompiling applicable Allow/Disallow rules
 // once, evaluating Crawl-delay directives, and collecting raw Sitemap values.
-func Parse(body []byte, agent string) Policy {
-	g := parseGroups(body, agent)
+// It returns ErrInvalidBody when body contains NUL bytes, leading HTML tags,
+// or HTML document markers without any valid RFC 9309 directives.
+func Parse(body []byte, agent string) (Policy, error) {
+	g, err := parseGroups(body, agent)
+	if err != nil {
+		return Policy{}, err
+	}
 	applicable := g.applicable()
 	p := Policy{
 		sitemaps: g.sitemaps,
@@ -148,7 +223,7 @@ func Parse(body []byte, agent string) Policy {
 	if p.crawlDelayErr != nil {
 		p.crawlDelay = 0
 	}
-	return p
+	return p, nil
 }
 
 // Allowed applies RFC 9309 §2.2 to path using the policy's precompiled Allow
@@ -197,9 +272,13 @@ func (p Policy) Sitemaps() []string {
 // guessing it as zero would pace faster than the site asked. An error quotes
 // at most MaxDelayText bytes of the value, escaped.
 func ParseCrawlDelay(body []byte, agent string) (float64, error) {
+	g, err := parseGroups(body, agent)
+	if err != nil {
+		return 0, err
+	}
 	var delay float64
 	var first error // the first malformed Crawl-delay
-	for _, r := range parseGroups(body, agent).applicable() {
+	for _, r := range g.applicable() {
 		if r.key != "crawl-delay" {
 			continue
 		}
