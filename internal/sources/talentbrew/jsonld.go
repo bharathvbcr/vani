@@ -104,28 +104,40 @@ func toPosting(j jsonld.JobPosting, b sources.Board, r row, key posting.Key, see
 // country in full ("California", "United States") and Citi as codes ("MH",
 // "IN"); both are kept as written, except a region that is only digits (region).
 func places(in []ldPlace) (loc string, remote bool) {
-	var parts []string
+	var out []string
+	seen := map[string]bool{}
 	for _, p := range in {
 		a := p.Address
 		if line(a.Locality) == "" && line(a.Region) == "" && strings.EqualFold(line(a.Country), "remote") {
 			remote = true
 			continue
 		}
-		if len(parts) == maxPlaces {
-			break
+		if len(out) >= maxPlaces {
+			continue
 		}
-		parts = append(parts, srcutil.JoinDistinct(", ", line(a.Locality), region(a.Region), line(a.Country)))
+		p.Address.Region = region(a.Region)
+		formatted := jsonld.FormatPlace(p)
+		if formatted == "" {
+			continue
+		}
+		key := strings.ToLower(formatted)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, formatted)
 	}
-	return srcutil.JoinDistinct("; ", parts...), remote
+	return strings.Join(out, "; "), remote
 }
 
-// region is a place's addressRegion as text, or "" for a bare number: Citi's
-// outside the US and India are subdivision codes ("85" for Olsztyn, "11" for
-// Seoul, "09" for Mexico City), which read as nothing in a location.
+// region returns s unchanged unless its cleaned text is a bare number, in
+// which case it returns "": Citi's outside the US and India are subdivision
+// codes ("85" for Olsztyn, "11" for Seoul, "09" for Mexico City), which read
+// as nothing in a location.
 func region(s string) string {
 	r := line(s)
 	if r != "" && strings.Trim(r, "0123456789") == "" {
 		return ""
 	}
-	return r
+	return s
 }

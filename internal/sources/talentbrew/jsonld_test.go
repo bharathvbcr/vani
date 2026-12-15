@@ -150,6 +150,18 @@ func TestPlaces(t *testing.T) {
 		"remote city is a place": {[]ldPlace{p("Remote", "", "")}, "Remote", false},
 		"none":                   {nil, "", false},
 		"entities decoded":       {[]ldPlace{p("St&#39;s", "", "")}, "St's", false},
+		"comma segment dedup":    {[]ldPlace{p("London, United Kingdom", "", "United Kingdom")}, "London, United Kingdom", false},
+		"address text fallback":  {[]ldPlace{{AddressText: "Paris, France"}}, "Paris, France", false},
+		"name fallback":          {[]ldPlace{{Name: "San Diego Campus"}}, "San Diego Campus", false},
+		"numeric region falls back to name": {
+			[]ldPlace{{Name: "Olsztyn Office", Address: struct {
+				Locality string `json:"addressLocality"`
+				Region   string `json:"addressRegion"`
+				Country  string `json:"addressCountry"`
+			}{Region: "85"}}},
+			"Olsztyn Office",
+			false,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			loc, remote := places(tc.in)
@@ -299,5 +311,30 @@ func TestSchemaOrgEdgeCases(t *testing.T) {
 		!strings.Contains(got[1].Description, "Work anywhere.") ||
 		!got[1].PostedAt.Equal(time.Date(2026, 10, 28, 9, 0, 0, 0, time.UTC)) {
 		t.Errorf("p1 = %+v", got[1])
+	}
+}
+
+func TestLocationFallbacks(t *testing.T) {
+	loc0 := jobAt(board.Host, "27595", 20)
+	page := `<html><head><script type="application/ld+json">{
+		"@type": "JobPosting",
+		"title": "Fallback Location Engineer",
+		"description": "<p>Build products.</p>",
+		"datePosted": "2026-10-29",
+		"url": "` + loc0 + `",
+		"jobLocation": [
+			"Mountain View, CA",
+			{"@type": "Place", "name": "San Diego Hub", "address": {"@type": "PostalAddress"}},
+			{"@type": "Place", "address": {"addressCountry": "Remote"}}
+		]
+	}</script></head></html>`
+
+	d := siteDoer([]string{loc0}, map[string]srctest.Reply{loc0: ok(page)})
+	got, err := newSource(d).List(context.Background(), board)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	if got[0].Location != "Mountain View, CA; San Diego Hub" || !got[0].Remote {
+		t.Errorf("p0 = Location:%q Remote:%v, want %q, true", got[0].Location, got[0].Remote, "Mountain View, CA; San Diego Hub")
 	}
 }
