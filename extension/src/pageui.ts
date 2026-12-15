@@ -11,9 +11,6 @@ const HOST_ATTR = "data-vani-ui";
 
 /** Longest text any builder writes into one node. Page text is untrusted and unbounded; this bounds it. */
 export const MAX_TEXT = 400;
-/** Most rows a section shows when the caller gives no limit, and the ceiling on any limit. */
-export const DEFAULT_SECTION_MAX = 10;
-export const SECTION_MAX_CEILING = 50;
 const MAX_COORD = 20000;
 
 export const PAGE_CSS = [
@@ -198,9 +195,13 @@ function iconButton(doc: Document, label: string, path: string, onClick?: () => 
 export type BadgeTone = "ok" | "rev" | "ai" | "muted" | "danger";
 const TONES: readonly BadgeTone[] = ["ok", "rev", "ai", "muted", "danger"];
 
+/** The class a badge of `tone` carries (a .badge-<tone> rule in PAGE_CSS); an unknown tone is muted. */
+export function badgeClass(tone: BadgeTone): string {
+  return "badge badge-" + (TONES.includes(tone) ? tone : "muted");
+}
+
 export function badge(doc: Document, text: string, tone: BadgeTone = "muted"): HTMLElement {
-  const t = TONES.includes(tone) ? tone : "muted";
-  return make(doc, "span", "badge badge-" + t, text);
+  return make(doc, "span", badgeClass(tone), text);
 }
 
 // ---- keeping clear of the page's controls ----
@@ -1306,34 +1307,7 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   return handle;
 }
 
-// ---- section, notice, tooltip ----
-
-export interface SectionItem { text: string; onSelect?: () => void }
-
-/**
- * A collapsible list of at most max rows. When the caller holds more than it shows (count may exceed items.length,
- * and items may exceed max), the last row says how many more, so a short list is never mistaken for the whole one.
- */
-export function section(doc: Document, title: string, count: number, items: readonly (string | SectionItem)[], max: number = DEFAULT_SECTION_MAX): HTMLElement {
-  const limit = Number.isFinite(max) ? Math.min(SECTION_MAX_CEILING, Math.max(1, Math.floor(max))) : DEFAULT_SECTION_MAX;
-  const total = Math.max(items.length, Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0);
-  const el = make(doc, "details", "card");
-  const sum = make(doc, "summary", "");
-  sum.append(make(doc, "span", "card-title", title), badge(doc, String(total), "rev"));
-  const list = make(doc, "ul", "");
-  const shown = items.slice(0, limit);
-  for (const item of shown) {
-    const li = make(doc, "li", "");
-    if (typeof item === "string") li.textContent = clip(item);
-    else if (item.onSelect) li.append(button(doc, "link-btn", item.text, item.onSelect));
-    else li.textContent = clip(item.text);
-    list.append(li);
-  }
-  const rest = total - shown.length;
-  if (rest > 0) list.append(make(doc, "li", "more", "+" + rest + " more"));
-  el.append(sum, list);
-  return el;
-}
+// ---- notice, tooltip ----
 
 export interface NoticeAction { label: string; onClick: () => void }
 

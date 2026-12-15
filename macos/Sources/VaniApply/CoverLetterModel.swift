@@ -1,8 +1,10 @@
+import AppKit
 import Foundation
 import Observation
+import UniformTypeIdentifiers
 import VaniApplyKit
 
-/// Build and Use for one posting's cover letter, on the Resume card. Build saves a version.
+/// Build, Use, Export and Delete for one posting's cover letter, on the Resume card. Build saves a version.
 /// Use is what the extension may fetch. The log records an event and a count, never the text.
 @MainActor
 @Observable
@@ -64,6 +66,86 @@ final class CoverLetterModel {
             busy = false
             status = result.message
             statusIsWarning = result.isWarning
+        }
+    }
+
+    /// Export the stored cover letter (PDF if available, else plain text) via a save panel.
+    func export(_ job: Job) {
+        guard !busy else { return }
+        guard let store = bankStore() else {
+            status = "The cover letter store is unavailable."
+            return
+        }
+        busy = true
+        let key = job.key
+        Task {
+            let fetched: Result<(entry: CoverStore.Entry, pdf: Data?, body: String)?, Error> = await BlockingWork.value {
+                let letters = CoverStore(directory: store.directory.appendingPathComponent("letters", isDirectory: true))
+                do { return .success(try letters.get(key: key)) } catch { return .failure(error) }
+            }
+            busy = false
+            switch fetched {
+            case let .failure(error):
+                status = BoundedText.sentence(error.localizedDescription)
+            case .success(nil):
+                status = "No stored cover letter to export for this job."
+            case let .success(letter?):
+                let panel = NSSavePanel()
+                if let pdf = letter.pdf {
+                    panel.allowedContentTypes = [.pdf]
+                    panel.nameFieldStringValue = letter.entry.name
+                    guard panel.runModal() == .OK, let url = panel.url else { return }
+                    do {
+                        try pdf.write(to: url, options: .atomic)
+                        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+                        status = "Exported \(url.lastPathComponent)."
+                    } catch {
+                        status = BoundedText.sentence(error.localizedDescription)
+                    }
+                } else {
+                    panel.allowedContentTypes = [.plainText]
+                    panel.nameFieldStringValue = "Cover_Letter.txt"
+                    guard panel.runModal() == .OK, let url = panel.url else { return }
+                    do {
+                        try Data(letter.body.utf8).write(to: url, options: .atomic)
+                        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+                        status = "Exported \(url.lastPathComponent)."
+                    } catch {
+                        status = BoundedText.sentence(error.localizedDescription)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Delete the stored cover letter for `job` from the App Group cover store.
+    func delete(_ job: Job) {
+        guard !busy else { return }
+        guard let store = bankStore() else {
+            status = "The cover letter store is unavailable."
+            return
+        }
+        busy = true
+        status = "Deleting the letter…"
+        let key = job.key
+        Task {
+            let message = await BlockingWork.value { Self.deleteLetter(key: key, store: store) }
+            busy = false
+            status = message
+        }
+    }
+
+    private nonisolated static func deleteLetter(key: String, store: BankStore) -> String {
+        let letters = CoverStore(directory: store.directory.appendingPathComponent("letters", isDirectory: true))
+        do {
+            let removed = try letters.delete(key: key)
+            if removed {
+                try? store.log(ActivityEntry(source: .app, event: .delete, counts: ["letters": 1]))
+                return "Deleted the stored cover letter for this job."
+            }
+            return "No stored cover letter to delete for this job."
+        } catch {
+            return BoundedText.sentence(error.localizedDescription)
         }
     }
 

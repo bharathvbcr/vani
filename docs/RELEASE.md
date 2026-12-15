@@ -81,3 +81,19 @@ State (config, ledger) is not part of the app and is untouched by either directi
 
 `scripts/release.sh` reads `VANI_RELEASE_GIT` and `VANI_RELEASE_GH` (executables) so its tests
 (`cmd/vani/release_script_test.go`) never reach the network. Do not set them for a real release.
+
+## Mac App Store profile (opt-in, unreleased)
+
+`macos/scripts/bundle.sh` takes `VANI_DISTRIBUTION`: `dev` (the default, and the only profile the owner's
+install uses: Apple Development, `--timestamp=none`, unsandboxed, exactly as before), `direct` (Developer ID
+Application, `--timestamp`, still unsandboxed) and `mas` (compiled with `-DMAC_APP_STORE`, Apple Distribution,
+App Sandbox on the app, agents and helpers via `Group-MAS.entitlements` / `Helper-Inherit.entitlements`,
+provisioning profiles from `VANI_APP_PROVISIONPROFILE` and `VANI_EXTENSION_PROVISIONPROFILE`, no Chrome
+native-messaging host). `VANI_TEAM_ID` (ten upper-case letters or digits) renders the entitlements and stamps
+`VaniTeamID` into the signed Info.plist and `internal/config.teamID` into `vani` at build time; nothing reads
+it at run time. `scripts/release.sh` is unchanged: it neither builds nor uploads the `mas` or `direct`
+profiles, and its `repo-not-private` refusal stands until the owner changes the release policy.
+The `mas` profile has not been signed, packaged or run on a Mac: treat it as a starting point, not a release.
+In it, Vani's config and state default to `<App Group container>/vani/`, and a config or state folder chosen
+in Settings is reached through a security-scoped bookmark the app holds; the login agents, started by launchd,
+do not hold those grants.

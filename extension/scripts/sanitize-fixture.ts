@@ -14,13 +14,33 @@
 // and prefilled user input values; validates that no forbidden scripts, remote URLs,
 // secrets, or PII remain; writes the clean HTML fixture and updates the fixture manifest.
 
+import { createHash } from "node:crypto";
 import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 
-export type AtsPortal = "greenhouse" | "workday" | "lever" | "ashby" | "icims" | "successfactors";
+export const ALL_ATS_PORTALS = [
+  "greenhouse",
+  "workday",
+  "lever",
+  "ashby",
+  "smartrecruiters",
+  "bamboohr",
+  "workable",
+  "jobvite",
+  "icims",
+  "successfactors",
+  "taleo",
+  "rippling",
+  "linkedin",
+  "indeed",
+] as const;
+
+export type AtsPortal = (typeof ALL_ATS_PORTALS)[number];
+
+export type FixtureSourceKind = "real_capture" | "synthetic";
 
 export interface FixtureViolation {
-  kind: "script" | "remote_url" | "csrf_token" | "secret" | "pii";
+  kind: "script" | "remote_url" | "csrf_token" | "secret" | "pii" | "embedded_state";
   detail: string;
 }
 
@@ -42,6 +62,7 @@ export interface SanitizeResult {
     remoteUrlsStripped: number;
     csrfTokensRemoved: number;
     valuesCleared: number;
+    stateBlocksRemoved: number;
   };
   violations: FixtureViolation[];
 }
@@ -57,6 +78,9 @@ export interface FixtureManifestEntry {
   host: string;
   capturedAt: string;
   sanitizedBy: string;
+  sourceKind?: FixtureSourceKind;
+  domFingerprint?: string;
+  sourceUrl?: string;
 }
 
 export interface FixtureManifest {
@@ -65,15 +89,25 @@ export interface FixtureManifest {
 }
 
 const CHOICE_INPUT_TYPES = new Set(["radio", "checkbox", "submit", "button", "reset", "image"]);
-const CSRF_NAME_RE = /(?:^|[_.\-[])(csrf|xsrf|authenticity_token|_token|__requestverificationtoken|g-recaptcha-response|h-captcha-response|cf-turnstile-response|captcha|turnstile|nonce|signature|session_?id|jwt|bearer)(?:$|[_.\-\]])/i;
+const CSRF_NAME_RE = /(?:^|[_.\-[])(csrf|xsrf|authenticity_token|_token|__requestverificationtoken|__viewstate|__eventvalidation|viewstate|samlrequest|relaystate|g-recaptcha-response|h-captcha-response|cf-turnstile-response|captcha|turnstile|nonce|signature|session_?id|jsessionid|phpsessid|li_at|jwt|bearer|auth_?token|access_?token|id_?token)(?:$|[_.\-\]])/i;
 const PERSONAL_INPUT_NAME_RE = /(?:first|last|full|given|family|email|mail|phone|tel|mobile|cell|address|street|city|zip|postal|ssn|social|linkedin|github|portfolio|website|name)/i;
+
+// Data attributes that commonly carry serialized SPA hydration state, GraphQL/Apollo caches,
+// or logged-in user/candidate profile payloads in modern ATS frontends.
+const STATE_ATTR_NAMES_RE = /\s+\b(data-(?:react-props|props|initial-state|state|hydration|apollo-state|page|user|current-user|session|profile|candidate|applicant|auth|config|bootstrap|preloaded-state|nuxt|next))\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+const SENSITIVE_STATE_ATTR_SCAN_RE = /\s\b(data-(?:user|current-user|session|profile|candidate|applicant|auth|initial-state|apollo-state|preloaded-state|hydration))\s*=/i;
 
 const SECRET_PATTERNS: Array<{ name: string; re: RegExp }> = [
   { name: "JWT", re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g },
   { name: "AWS access key", re: /\bAKIA[0-9A-Z]{16}\b/g },
   { name: "GitHub token", re: /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g },
   { name: "API key", re: /\bsk-[A-Za-z0-9_-]{20,}\b/g },
+  { name: "Stripe key", re: /\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g },
+  { name: "Slack token", re: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g },
+  { name: "Google API key", re: /\bAIza[0-9A-Za-z_-]{35}\b/g },
   { name: "Bearer token", re: /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b/gi },
+  { name: "Session cookie", re: /\b(?:JSESSIONID|PHPSESSID|ASP\.NET_SessionId|connect\.sid|li_at|_session_id|XSRF-TOKEN)\s*=\s*[A-Za-z0-9._~+/=%-]{8,}/gi },
+  { name: "Set-Cookie header", re: /\bSet-Cookie\s*:\s*[^;\r\n]{8,}/gi },
 ];
 
 const SSN_RE = /\b\d{3}-\d{2}-\d{4}\b/g;
@@ -203,11 +237,13 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): Sa
     remoteUrlsStripped: 0,
     csrfTokensRemoved: 0,
     valuesCleared: 0,
+    stateBlocksRemoved: 0,
   };
 
   let html = rawHtml;
 
-  // 1. Remove <script>, <noscript>, <object>, <embed>, <applet>, <base> blocks/tags.
+  // 1. Remove <script>, <noscript>, <object>, <embed>, <applet>, <base> blocks/tags,
+  // plus vendor-specific embedded JSON state containers (<template data-state>, #__NEXT_DATA__, etc.).
   html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, () => {
     stats.scriptsRemoved++;
     return "";
@@ -228,6 +264,26 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): Sa
     stats.remoteUrlsStripped++;
     return "";
   });
+  // Remove vendor-specific embedded JSON state containers (linear scan to avoid regex backtracking).
+  const stateContainerIdRe = /^(?:__NEXT_DATA__|__NUXT_DATA__|__INITIAL_STATE__|__APOLLO_STATE__|__PRELOADED_STATE__|initial-state|app-state|user-profile-state)$/i;
+  const stateContainerDataAttrRe = /^data-(?:initial-state|apollo-state|preloaded-state|hydration|user-profile|session-state)$/i;
+  html = html.replace(/<(template|pre|code|div|span)\b[^>]*>/gi, (openTag, tagName: string, offset: number, full: string) => {
+    const attrs = parseTagAttrs(openTag);
+    const idVal = attrs.find(a => a.name === "id")?.value ?? "";
+    const isStateContainer =
+      stateContainerIdRe.test(idVal) ||
+      attrs.some(a => stateContainerDataAttrRe.test(a.name));
+    if (!isStateContainer) return openTag;
+    const closeRe = new RegExp(`</${tagName}\\s*>`, "gi");
+    closeRe.lastIndex = offset + openTag.length;
+    if (!closeRe.exec(full)) return openTag;
+    // Mark for single-pass removal below.
+    return `<!--VANI_STATE_STRIP_START:${tagName.toLowerCase()}-->`;
+  });
+  html = html.replace(/<!--VANI_STATE_STRIP_START:(template|pre|code|div|span)-->[\s\S]*?<\/\1\s*>/gi, () => {
+    stats.stateBlocksRemoved++;
+    return "";
+  });
 
   // 2. Remove external <link> tags (remote stylesheets, preloads, icons, etc.).
   html = html.replace(/<link\b[^>]*>/gi, tag => {
@@ -239,11 +295,18 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): Sa
     return tag;
   });
 
-  // 3. Remove CSRF / meta refresh / tracking meta tags.
+  // 3. Remove CSRF / meta refresh / session / auth / tracking / remote-URL meta tags.
   html = html.replace(/<meta\b[^>]*>/gi, tag => {
     const name = attrValue(tag, "name") ?? "";
+    const prop = attrValue(tag, "property") ?? "";
     const httpEquiv = attrValue(tag, "http-equiv") ?? "";
-    if (/csrf|xsrf|token|nonce/i.test(name) || /^refresh$/i.test(httpEquiv)) {
+    const content = attrValue(tag, "content") ?? "";
+    if (
+      /csrf|xsrf|token|nonce|session|auth|user|profile|candidate|applicant|cookie|api[-_]?key|sentry|datadog|segment|recaptcha|turnstile|hcaptcha/i.test(name) ||
+      /csrf|xsrf|token|session|auth/i.test(prop) ||
+      /^(?:refresh|set-cookie)$/i.test(httpEquiv) ||
+      isRemoteAssetUrl(content, true)
+    ) {
       stats.csrfTokensRemoved++;
       return "";
     }
@@ -269,15 +332,22 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): Sa
     return "";
   });
 
-  // 5. Remove hidden CSRF/captcha/session <input> elements and clear prefilled values on non-choice <input>s.
+  // 5. Remove hidden CSRF/captcha/session/state <input> elements and clear prefilled values on non-choice <input>s.
   html = html.replace(/<input\b[^>]*>/gi, tag => {
     const type = (attrValue(tag, "type") ?? "text").toLowerCase().trim();
     const name = attrValue(tag, "name") ?? "";
     const id = attrValue(tag, "id") ?? "";
 
-    if (type === "hidden" && (CSRF_NAME_RE.test(name) || CSRF_NAME_RE.test(id))) {
-      stats.csrfTokensRemoved++;
-      return "";
+    if (type === "hidden") {
+      const val = (attrValue(tag, "value") ?? "").trim();
+      const looksLikeSerializedState =
+        (val.startsWith("{") && val.endsWith("}")) ||
+        (val.startsWith("[") && val.endsWith("]")) ||
+        isRemoteAssetUrl(val, true);
+      if (CSRF_NAME_RE.test(name) || CSRF_NAME_RE.test(id) || looksLikeSerializedState) {
+        stats.csrfTokensRemoved++;
+        return "";
+      }
     }
 
     if (!CHOICE_INPUT_TYPES.has(type) && type !== "hidden") {
@@ -306,7 +376,15 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): Sa
     return whole;
   });
 
-  // 7. Strip inline event handlers (onclick=..., onload=..., etc.) and nonce/csrf/integrity attributes.
+  // 6b. A selected <option> is the user's choice, not page structure: drop the selection (the option list stays).
+  html = html.replace(/<option\b[^>]*>/gi, tag => {
+    const cleaned = tag.replace(/\s+selected\b(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, "");
+    if (cleaned !== tag) stats.valuesCleared++;
+    return cleaned;
+  });
+
+  // 7. Strip inline event handlers (onclick=..., onload=..., etc.), nonce/csrf/integrity attributes,
+  // and vendor SPA JSON state/profile data-* attributes.
   html = html.replace(/\s+\bon[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, () => {
     stats.eventHandlersRemoved++;
     return "";
@@ -315,13 +393,18 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): Sa
     stats.csrfTokensRemoved++;
     return "";
   });
+  html = html.replace(STATE_ATTR_NAMES_RE, () => {
+    stats.stateBlocksRemoved++;
+    return "";
+  });
 
-  // 8. Neutralize javascript:/vbscript:/data:text/html URIs and remote asset URLs in HTML attributes (quoted or unquoted).
+  // 8. Neutralize javascript:/vbscript:/data:text/html URIs, mailto:/tel:, and remote asset URLs in HTML attributes.
   html = html.replace(
     /\b(href|action|formaction)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"'=]+))/gi,
     (whole, attr: string, dq?: string, sq?: string, uq?: string) => {
       const val = (dq ?? sq ?? uq ?? "").trim();
-      if (isDangerousScriptUri(val) || isRemoteAssetUrl(val)) {
+      const norm = normalizeUriForSchemeCheck(val);
+      if (isDangerousScriptUri(val) || isRemoteAssetUrl(val) || norm.startsWith("mailto:") || norm.startsWith("tel:")) {
         stats.remoteUrlsStripped++;
         return `${attr}="#"`;
       }
@@ -329,7 +412,7 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): Sa
     },
   );
   html = html.replace(
-    /\s+\b(src|srcset|poster|data-src|background)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"'=]+))/gi,
+    /\s+\b(src|srcset|poster|data-src|data-href|data-url|data-endpoint|background)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"'=]+))/gi,
     (whole, _attr: string, dq?: string, sq?: string, uq?: string) => {
       const val = (dq ?? sq ?? uq ?? "").trim();
       if (isDangerousScriptUri(val) || isRemoteAssetUrl(val, true)) {
@@ -337,6 +420,15 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): Sa
         return "";
       }
       return whole;
+    },
+  );
+
+  // 8b. Strip inline session cookie assignments if present in raw markup.
+  html = html.replace(
+    /\b(?:JSESSIONID|PHPSESSID|ASP\.NET_SessionId|connect\.sid|li_at|_session_id|XSRF-TOKEN)\s*=\s*[A-Za-z0-9._~+/=%-]{8,}/gi,
+    () => {
+      stats.csrfTokensRemoved++;
+      return "";
     },
   );
 
@@ -443,6 +535,12 @@ export function scanFixtureViolations(html: string, opts: ScanViolationOptions =
     }
   }
 
+  // 3b. Serialized SPA state or user profile payloads left in data-* attributes.
+  const stateAttrMatch = withoutComments.match(SENSITIVE_STATE_ATTR_SCAN_RE);
+  if (stateAttrMatch) {
+    violations.push({ kind: "embedded_state", detail: `contains serialized state attribute ${stateAttrMatch[1]}` });
+  }
+
   // Secrets and PII are read from the text a browser would show: `candidate&#64;example.com` renders as an address, so
   // the scan decodes character references first. Only these checks use the decoded text; the active-markup checks above
   // keep reading the raw HTML, where an escaped `&lt;script&gt;` is inert text.
@@ -475,12 +573,59 @@ export function scanFixtureViolations(html: string, opts: ScanViolationOptions =
   EMAIL_RE.lastIndex = 0;
   for (const m of text.matchAll(EMAIL_RE)) {
     const email = m[0].toLowerCase();
+    // Allow RFC 2606 reserved example domains (e.g. placeholder="hello@example.com") like 555-01xx above.
+    if (/@example\.(?:com|org|net)$/.test(email)) continue;
     if (!allowedEmails.has(email)) {
       violations.push({ kind: "pii", detail: `contains email address ${JSON.stringify(m[0])}` });
     }
   }
 
   return violations;
+}
+
+/**
+ * Compute a deterministic structural DOM fingerprint for a sanitized HTML fixture.
+ * Captures form/control structure (tag, type, role, name, id, aria-label, data-automation-id,
+ * data-qa, data-testid, required) while ignoring volatile whitespace, comments, and prose copy.
+ */
+export function computeDomFingerprint(html: string): string {
+  const withoutComments = html.replace(/<!--[\s\S]*?-->/g, "");
+  const controls: string[] = [];
+  const tagRe = /<(form|input|select|textarea|fieldset|legend|button|div|span|ul)\b[^>]*>/gi;
+  for (const m of withoutComments.matchAll(tagRe)) {
+    const tag = m[0];
+    const tagName = m[1]!.toLowerCase();
+    const role = (attrValue(tag, "role") ?? "").toLowerCase().trim();
+    const isInteractive =
+      tagName === "form" ||
+      tagName === "input" ||
+      tagName === "select" ||
+      tagName === "textarea" ||
+      tagName === "fieldset" ||
+      role === "combobox" ||
+      role === "listbox" ||
+      role === "radiogroup" ||
+      role === "radio" ||
+      role === "checkbox" ||
+      role === "switch" ||
+      attrValue(tag, "contenteditable") === "true";
+    if (!isInteractive) continue;
+    const type = (attrValue(tag, "type") ?? "").toLowerCase().trim();
+    if (tagName === "input" && type === "hidden") continue;
+    const name = (attrValue(tag, "name") ?? "").trim();
+    const id = (attrValue(tag, "id") ?? "").trim();
+    const ariaLabel = (attrValue(tag, "aria-label") ?? "").trim();
+    const automationId = (
+      attrValue(tag, "data-automation-id") ??
+      attrValue(tag, "data-qa") ??
+      attrValue(tag, "data-testid") ??
+      attrValue(tag, "data-ui") ??
+      ""
+    ).trim();
+    const required = findAttr(tag, "required") || attrValue(tag, "aria-required") === "true" ? "1" : "0";
+    controls.push([tagName, type, role, name, id, ariaLabel, automationId, required].join("|"));
+  }
+  return createHash("sha256").update(controls.join("\n")).digest("hex").slice(0, 16);
 }
 
 async function acquireLock(lockPath: string, timeoutMs = 5000): Promise<void> {
@@ -603,16 +748,20 @@ export async function runCli(argv: string[]): Promise<number> {
   await writeFile(outPath, result.html, "utf8");
 
   const relFile = relative(dirname(manifestPath), outPath).replaceAll("\\", "/");
+  const sourceKind = (args["source-kind"] === "synthetic" ? "synthetic" : "real_capture") as FixtureSourceKind;
+  const domFingerprint = computeDomFingerprint(result.html);
   await updateFixtureManifest(manifestPath, {
     portal,
     file: relFile,
     host,
     capturedAt,
     sanitizedBy: "extension/scripts/sanitize-fixture.ts",
+    sourceKind,
+    domFingerprint,
   });
 
   console.log(
-    `sanitized ${basename(inputPath)} -> ${outPath} (scripts=${result.stats.scriptsRemoved}, handlers=${result.stats.eventHandlersRemoved}, urls=${result.stats.remoteUrlsStripped}, csrf=${result.stats.csrfTokensRemoved}, valuesCleared=${result.stats.valuesCleared})`,
+    `sanitized ${basename(inputPath)} -> ${outPath} (scripts=${result.stats.scriptsRemoved}, handlers=${result.stats.eventHandlersRemoved}, urls=${result.stats.remoteUrlsStripped}, csrf=${result.stats.csrfTokensRemoved}, state=${result.stats.stateBlocksRemoved}, valuesCleared=${result.stats.valuesCleared}, fingerprint=${domFingerprint})`,
   );
   return 0;
 }

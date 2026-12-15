@@ -1,9 +1,15 @@
 // Background service worker: the single writer to the answer bank, and the
 // keyboard shortcut. It makes no network requests.
 import { createLock } from "./guards";
-import { type Answer, type Bank, ownAnswer } from "./types";
+import { type Answer, type Bank, emptyBank, ownAnswer } from "./types";
 import { BASICS_HOST, type CaptureResult, MAX_OPTIONS, MAX_VALUE_CHARS, hostDisabled, mergeCapture, mergeCaptureDelta, parseBank } from "./bank";
 import {
+  VaultLockedError,
+  acknowledgeOsDiskProtection,
+  disableVault,
+  enableVault,
+  lockVault,
+  clearLocal,
   logActivity,
   logFillReport,
   loadBank,
@@ -12,8 +18,12 @@ import {
   currentNativeTransport,
   patchAnswers,
   replaceBank,
+  resetEncryptedVault,
+  resetHome,
   storageMode,
+  unlockVault,
   updateBank,
+  vaultStatus,
 } from "./store";
 import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
@@ -1277,9 +1287,15 @@ function jobPageURL(ctx: SenderContext, msg: object): string | { error: string; 
 async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
   switch (msg.type) {
     case "getBank": {
-      const { bank, rev, native } = await loadSnapshot(msg.fresh === true ? { fresh: true } : {});
-      // native: the time this read spent in the Mac app, only for a read this message asked for (fill report ms.bankNative).
-      return { bank, mode: rev === null ? "browser" : "mac-app", note: migrationNote(), ...(rev === null ? {} : { rev }), ...(native ? { native } : {}) };
+      try {
+        const { bank, rev, native } = await loadSnapshot(msg.fresh === true ? { fresh: true } : {});
+        // native: the time this read spent in the Mac app, only for a read this message asked for (fill report ms.bankNative).
+        return { bank, mode: rev === null ? "browser" : "mac-app", note: migrationNote(), ...(rev === null ? {} : { rev }), ...(native ? { native } : {}) };
+      } catch (e) {
+        // A locked browser vault is an error with no bank: Fill and the popup stop rather than read an empty bank.
+        if (e instanceof VaultLockedError) return { error: e.message, code: "vault_locked", mode: "browser" };
+        throw e;
+      }
     }
     case "capture": {
       if (!Array.isArray(msg.fields) || msg.fields.length > 500) return { error: "bad capture" };
@@ -1365,6 +1381,29 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       await patchAnswers([], [msg.key]);
       void logActivity({ event: "delete" });
       return { ok: true };
+    case "clearBank": {
+      // Fail closed: a bank that cannot be read now, or a Mac app that does not answer, is an error reply and
+      // nothing is written. Never fall back to an empty bank: that would wipe the owner's settings (disabled
+      // hosts) or report a bank cleared that was never reached.
+      // The settings are taken from the bank as the write reads it (update re-reads on a conflict), never from
+      // an earlier or cached copy.
+      let cleared = 0;
+      await update(b => {
+        cleared = Object.keys(b.answers).length;
+        return { ...emptyBank(), settings: b.settings };
+      });
+      void logActivity({ event: "delete", counts: { answers: cleared } });
+      return { ok: true };
+    }
+    case "clearLocal": {
+      await clearLocal();
+      await Promise.resolve(chrome.storage?.local?.remove("vaniContactsCopied")).catch(() => undefined);
+      return { ok: true };
+    }
+    case "resetHome": {
+      await resetHome();
+      return { ok: true };
+    }
     case "editAnswer":
       await update(b => {
         const a = ownAnswer(b.answers, msg.key);
@@ -1513,6 +1552,26 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       void logActivity({ event: "import", counts: { answers, droppedSecret } });
       return { ok: true, answers, droppedSecret };
     }
+    case "vaultStatus":
+      return { ok: true, vault: await vaultStatus() };
+    case "vaultEnable":
+      await locked(() => enableVault(msg.passphrase));
+      return { ok: true, vault: await vaultStatus() };
+    case "vaultUnlock":
+      await locked(() => unlockVault(msg.passphrase));
+      return { ok: true, vault: await vaultStatus() };
+    case "vaultLock":
+      await locked(() => lockVault());
+      return { ok: true, vault: await vaultStatus() };
+    case "vaultDisable":
+      await locked(() => disableVault(msg.passphrase));
+      return { ok: true, vault: await vaultStatus() };
+    case "vaultKeepOsDisk":
+      await acknowledgeOsDiskProtection();
+      return { ok: true, vault: await vaultStatus() };
+    case "vaultReset":
+      await locked(() => resetEncryptedVault());
+      return { ok: true, vault: await vaultStatus() };
     case "bootContent": {
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       if (ctx.hosts !== null) {
@@ -1530,6 +1589,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return { ok: true, injected: true };
     }
     case "bootCrawler": {
+      if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) return { error: "Job scraping is not part of this build.", code: "unavailable" };
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       await chrome.scripting.executeScript({ target: { tabId: ctx.tabId, frameIds: [ctx.frameId] }, files: ["crawler.js"] });
       return { ok: true, injected: true };

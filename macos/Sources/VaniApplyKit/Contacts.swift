@@ -152,9 +152,50 @@ extension Bank {
         "first name", "last name", "email", "phone", "city", "country", "linkedin", "github", "website",
     ]
 
+    /// Maps answer-bank contact keys to their Jarvis catalog keys.
+    public static let jarvisKeyByAnswerKey: [String: String] = [
+        "first name": "given_name",
+        "last name": "family_name",
+        "email": "email",
+        "phone": "phone",
+        "city": "city",
+        "country": "country",
+        "linkedin": "linkedin",
+        "github": "github",
+        "website": "website",
+    ]
+
     public func omittingContactAnswers() -> Bank {
         var copy = self
         for key in Self.contactAnswerKeys { copy.answers.removeValue(forKey: key) }
+        return copy
+    }
+
+    /// Whether a Jarvis `get` reply says the contact was never stored, which is a complete answer for an export.
+    /// Every other reply without text (not run, unavailable, unsupported, an error, no object at all) is not.
+    public static func contactNeverStored(_ reply: [String: Any]) -> Bool {
+        if reply["status"] as? String == "missing" { return true }
+        if let message = reply["error"] as? String, message.contains("not stored") { return true }
+        return false
+    }
+
+    /// Returns a copy of this bank with migrated Jarvis contact values merged in under their answer-bank keys.
+    public func mergingContacts(_ contacts: [String: String], now: String = isoNow()) -> Bank {
+        var copy = self
+        for (answerKey, value) in contacts where !value.isEmpty {
+            copy.answers[answerKey] = Answer(
+                key: answerKey,
+                labels: [answerKey],
+                kind: .text,
+                value: [value],
+                sensitivity: .standard,
+                signatures: [],
+                uses: 1,
+                fills: 0,
+                updatedAt: now,
+                review: false
+            )
+        }
         return copy
     }
 }

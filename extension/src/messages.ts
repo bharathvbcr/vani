@@ -121,6 +121,9 @@ export type ExtensionToBackground =
   | { type: "deleteAnswer"; key: string }
   | { type: "editAnswer"; key: string; value: string[]; review?: boolean }
   | { type: "replaceBank"; json: string }
+  | { type: "clearBank" }
+  | { type: "clearLocal" }
+  | { type: "resetHome" }
   | ContactsMessage
   /** Whether the one-time copy of bank basics into Jarvis has finished. */
   | { type: "contactsCopied"; set?: boolean }
@@ -150,7 +153,15 @@ export type ExtensionToBackground =
    */
   | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean; tabId?: number }
   /** Explicit Submit this page from the popup, coordinated by the background across redirects. */
-  | { type: "submitPage"; armed: true; tabId?: number };
+  | { type: "submitPage"; armed: true; tabId?: number }
+  /** Browser-only AES-GCM vault status and lifecycle controls (extension popup only). */
+  | { type: "vaultStatus" }
+  | { type: "vaultEnable"; passphrase: string }
+  | { type: "vaultUnlock"; passphrase: string }
+  | { type: "vaultLock" }
+  | { type: "vaultDisable"; passphrase: string }
+  | { type: "vaultKeepOsDisk" }
+  | { type: "vaultReset" };
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
@@ -245,6 +256,9 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   deleteAnswer: m => typeof m.key === "string",
   editAnswer: m => typeof m.key === "string" && Array.isArray(m.value) && (m.review === undefined || typeof m.review === "boolean"),
   replaceBank: m => typeof m.json === "string" && utf8Within(m.json, MAX_BANK_BYTES),
+  clearBank: () => true,
+  clearLocal: () => true,
+  resetHome: () => true,
   draft: m => typeof m.question === "string" && optAttempt(m.attempt),
   contacts: m => (m.op === "list")
     || (m.op === "get" && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 64 && optBudget(m.budgetMs))
@@ -288,6 +302,13 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   submitConfirm: m => optAttemptId(m.attemptId),
   submitUnconfirmed: m => optAttemptId(m.attemptId),
   submitClear: m => optBool(m.abort) && optAttemptId(m.attemptId),
+  vaultStatus: () => true,
+  vaultEnable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  vaultUnlock: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  vaultLock: () => true,
+  vaultDisable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  vaultKeepOsDisk: () => true,
+  vaultReset: () => true,
 };
 
 /**
@@ -403,6 +424,9 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   deleteAnswer: POPUP,
   editAnswer: POPUP,
   replaceBank: POPUP,
+  clearBank: POPUP,
+  clearLocal: POPUP,
+  resetHome: POPUP,
   draft: PAGE,
   // A page reads one contact and asks the owner to choose one; only the popup writes, lists or imports the catalog.
   "contacts.get": ANY,
@@ -448,6 +472,13 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   submitConfirm: PAGE,
   submitUnconfirmed: PAGE,
   submitClear: PAGE,
+  vaultStatus: POPUP,
+  vaultEnable: POPUP,
+  vaultUnlock: POPUP,
+  vaultLock: POPUP,
+  vaultDisable: POPUP,
+  vaultKeepOsDisk: POPUP,
+  vaultReset: POPUP,
 };
 
 const KIND_WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
