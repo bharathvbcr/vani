@@ -1233,6 +1233,128 @@ describe("scanControls", () => {
       expect(found).toEqual([{ box: { left: 1100, top: 700, right: 1220, bottom: 740 }, weight: PRIMARY_WEIGHT }]);
     } finally { pg.end(); }
   });
+
+  test("adds visible doc.activeElement outside host with PRIMARY_WEIGHT and ignores host, body, invisible, or oversized focus", () => {
+    const pg = livePage();
+    try {
+      const d = pg.doc as unknown as Record<string, unknown>;
+      const host = new FakeNode("div") as unknown as Element;
+      const view = { innerWidth: 1280, innerHeight: 800 };
+
+      // Focused standard input outside host gets PRIMARY_WEIGHT even with primaryOnly: true.
+      const focusedInput = btn("", 900, 620, 220, 36, "INPUT");
+      pg.lists.fields.push(focusedInput);
+      d["activeElement"] = focusedInput;
+      const found = scanControls(pg.doc, view, host, { primaryOnly: true });
+      expect(found).toEqual([{ box: { left: 900, top: 620, right: 1120, bottom: 656 }, weight: PRIMARY_WEIGHT }]);
+
+      // Same focused input is not duplicated when secondary passes run.
+      const full = scanControls(pg.doc, view, host);
+      expect(full).toEqual([{ box: { left: 900, top: 620, right: 1120, bottom: 656 }, weight: PRIMARY_WEIGHT }]);
+
+      // Focus inside host is ignored.
+      const insideHost = new FakeNode("button");
+      insideHost.rect = rectAt(900, 620, 80, 32);
+      (host as unknown as FakeNode).append(insideHost);
+      d["activeElement"] = insideHost;
+      expect(scanControls(pg.doc, view, host, { primaryOnly: true })).toEqual([]);
+
+      // Focus on host itself or body is ignored.
+      d["activeElement"] = host;
+      expect(scanControls(pg.doc, view, host, { primaryOnly: true })).toEqual([]);
+      d["activeElement"] = pg.doc.body;
+      expect(scanControls(pg.doc, view, host, { primaryOnly: true })).toEqual([]);
+
+      // Oversized activeElement (> 40% of viewport) is ignored.
+      const huge = btn("", 0, 0, 1200, 700, "DIV");
+      d["activeElement"] = huge;
+      expect(scanControls(pg.doc, view, host, { primaryOnly: true })).toEqual([]);
+
+      // Invisible activeElement (checkVisibility() === false) is ignored.
+      const hidden = btn("", 900, 620, 200, 36, "INPUT");
+      (hidden as unknown as { checkVisibility: () => boolean }).checkVisibility = () => false;
+      d["activeElement"] = hidden;
+      expect(scanControls(pg.doc, view, host, { primaryOnly: true })).toEqual([]);
+    } finally { pg.end(); }
+  });
+});
+
+describe("focus-aware dock relocation and dragged-dock yield", () => {
+  const dockRules = (ui: ReturnType<typeof mountUi>): string =>
+    asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
+
+  test("focusin on a host input underneath the dock moves it to a clear corner, ignores focus inside host, and destroy removes listeners", () => {
+    const pg = livePage();
+    const docListeners = new Map<string, Set<(ev: Event) => void>>();
+    const d = pg.doc as unknown as Record<string, unknown>;
+    d["addEventListener"] = (t: string, fn: (ev: Event) => void) => { (docListeners.get(t) ?? docListeners.set(t, new Set()).get(t)!).add(fn); };
+    d["removeEventListener"] = (t: string, fn: (ev: Event) => void) => { docListeners.get(t)?.delete(fn); };
+    try {
+      const ui = mountUi(pg.doc);
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(884, 584, 380, 200);
+      pg.advance(32);
+      // Starts at bottom-right (right: 16px; bottom: 16px;).
+      expect(dockRules(ui)).toContain("right: 16px");
+      expect(dockRules(ui)).toContain("bottom: 16px");
+
+      // Focus inside host is ignored (no extra scan).
+      const beforeHostFocus = pg.queries.primary;
+      for (const fn of [...(docListeners.get("focusin") ?? [])]) fn({ target: ui.host } as unknown as Event);
+      pg.advance(SCROLL_CHECK_MS + 100);
+      expect(pg.queries.primary).toBe(beforeHostFocus);
+
+      // Focus moves to a host input underneath the bottom-right dock.
+      const hostInput = btn("", 950, 640, 240, 36, "INPUT");
+      d["activeElement"] = hostInput;
+      for (const fn of [...(docListeners.get("focusin") ?? [])]) fn({ target: hostInput } as unknown as Event);
+      pg.advance(500);
+      // Dock relocates off bottom-right to a clear corner (bottom-left: right: 884px; bottom: 16px).
+      expect(dockRules(ui)).toContain("right: 884px");
+      expect(dockRules(ui)).toContain("bottom: 16px");
+
+      ui.destroy();
+      expect(docListeners.get("focusin")?.size ?? 0).toBe(0);
+      expect(docListeners.get("focusout")?.size ?? 0).toBe(0);
+    } finally { pg.end(); }
+  });
+
+  test("focusin on a host input underneath a manually dragged dock yields to minimized pill without moving coordinates, and focusout unyields", () => {
+    const pg = livePage();
+    const docListeners = new Map<string, Set<(ev: Event) => void>>();
+    const d = pg.doc as unknown as Record<string, unknown>;
+    d["addEventListener"] = (t: string, fn: (ev: Event) => void) => { (docListeners.get(t) ?? docListeners.set(t, new Set()).get(t)!).add(fn); };
+    d["removeEventListener"] = (t: string, fn: (ev: Event) => void) => { docListeners.get(t)?.delete(fn); };
+    try {
+      const ui = mountUi(pg.doc, { getPos: () => ({ right: 120, bottom: 120 }), setPos: () => {} });
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(780, 480, 380, 200);
+      pg.advance(32);
+      const stack = asNode(ui.root.querySelector(".stack")!);
+      expect(stack.attrs.has("data-yield")).toBe(false);
+      expect(dockRules(ui)).toContain("right: 120px");
+      expect(dockRules(ui)).toContain("bottom: 120px");
+
+      // Focus an input overlapping the dragged dock (x: 780..1160, y: 480..680).
+      const hostInput = btn("", 820, 520, 200, 36, "INPUT");
+      d["activeElement"] = hostInput;
+      for (const fn of [...(docListeners.get("focusin") ?? [])]) fn({ target: hostInput } as unknown as Event);
+      pg.advance(500);
+      expect(stack.attrs.has("data-yield")).toBe(true);
+      // Dragged coordinates are preserved.
+      expect(dockRules(ui)).toContain("right: 120px");
+      expect(dockRules(ui)).toContain("bottom: 120px");
+
+      // Focus leaves the input: dock unyields.
+      d["activeElement"] = pg.doc.body;
+      for (const fn of [...(docListeners.get("focusout") ?? [])]) fn({ target: hostInput } as unknown as Event);
+      pg.advance(500);
+      expect(stack.attrs.has("data-yield")).toBe(false);
+      ui.destroy();
+    } finally { pg.end(); }
+  });
 });
 
 describe("primary passes cover every control the skipped secondary pass could rate primary", () => {
@@ -1594,6 +1716,35 @@ describe("computeTipPosition", () => {
       { width: 1000, height: 800 },
     );
     expect(nanSize).toEqual({ left: 100, top: 130 });
+  });
+
+  test("places tooltip to the right or left of a tall field when space above and below cannot fit without overlap", () => {
+    // Tall textarea spanning y: 40..760 in 1280x800 viewport, with room on the right.
+    const onRight = computeTipPosition(
+      { left: 100, right: 600, top: 40, bottom: 760 },
+      { width: 280, height: 80 },
+      { width: 1280, height: 800 },
+    );
+    expect(onRight).toEqual({ left: 606, top: 40 });
+    expect(onRight.overlaps).toBeUndefined();
+
+    // Tall textarea near the right edge: right does not fit, left fits cleanly.
+    const onLeft = computeTipPosition(
+      { left: 500, right: 1200, top: 40, bottom: 760 },
+      { width: 280, height: 80 },
+      { width: 1280, height: 800 },
+    );
+    expect(onLeft).toEqual({ left: 214, top: 40 });
+    expect(onLeft.overlaps).toBeUndefined();
+  });
+
+  test("signals overlaps: true when all four sides overlap a wide tall field", () => {
+    const blocked = computeTipPosition(
+      { left: 80, right: 1200, top: 40, bottom: 760 },
+      { width: 280, height: 80 },
+      { width: 1280, height: 800 },
+    );
+    expect(blocked.overlaps).toBe(true);
   });
 });
 

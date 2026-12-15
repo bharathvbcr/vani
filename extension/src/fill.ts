@@ -66,7 +66,119 @@ export interface FillOutcome {
 }
 
 const COLORS = { ok: "#2e8b57", review: "#b45309" } as const;
+const MARK_STYLE_ATTR = "data-vani-marks";
+const MARK_CSS = [
+  `[data-vani-fill="ok"]:not(:focus-visible):not(:focus-within) { outline: 2px solid ${COLORS.ok}; outline-offset: 2px; }`,
+  `[data-vani-fill="review"]:not(:focus-visible):not(:focus-within) { outline: 2px dashed ${COLORS.review}; outline-offset: 2px; }`,
+].join("\n");
 const marked = new Set<HTMLElement>();
+const markRoots = new Set<ParentNode>();
+const adoptedMarkSheets = new WeakMap<ParentNode, CSSStyleSheet>();
+
+type StyleRoot = ParentNode & {
+  nodeType?: number;
+  head?: Element | null;
+  documentElement?: Element | null;
+  body?: Element | null;
+  host?: Element;
+  adoptedStyleSheets?: CSSStyleSheet[];
+  append?: (...nodes: Node[]) => void;
+  appendChild?: (node: Node) => Node;
+  querySelector?: (sel: string) => Element | null;
+};
+
+function styleRootOf(el: Node): StyleRoot | null {
+  const root = (typeof el.getRootNode === "function" ? el.getRootNode() : el.ownerDocument) as StyleRoot | null;
+  if (!root) return null;
+  if (root.nodeType === 9 || (root.nodeType === 11 && "host" in root)) return root;
+  return null;
+}
+
+function installAdoptedMarkSheet(root: StyleRoot): boolean {
+  if (!("adoptedStyleSheets" in root) || !Array.isArray(root.adoptedStyleSheets) || typeof CSSStyleSheet !== "function") return false;
+  try {
+    let sheet = adoptedMarkSheets.get(root);
+    if (!sheet) {
+      sheet = new CSSStyleSheet();
+      sheet.replaceSync(MARK_CSS);
+      adoptedMarkSheets.set(root, sheet);
+    }
+    if (!root.adoptedStyleSheets.includes(sheet)) {
+      root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+    }
+    markRoots.add(root);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function ensureMarkStyles(target: HTMLElement): void {
+  const root = styleRootOf(target);
+  if (!root) return;
+  const existingAdopted = adoptedMarkSheets.get(root);
+  if (existingAdopted && Array.isArray(root.adoptedStyleSheets) && root.adoptedStyleSheets.includes(existingAdopted)) {
+    markRoots.add(root);
+    return;
+  }
+  const existingStyle = root.querySelector?.(`style[${MARK_STYLE_ATTR}]`) as HTMLStyleElement | null | undefined;
+  if (existingStyle) {
+    if (!("sheet" in existingStyle) || existingStyle.sheet !== null) {
+      markRoots.add(root);
+      return;
+    }
+    existingStyle.remove?.();
+    installAdoptedMarkSheet(root);
+    return;
+  }
+  const doc = target.ownerDocument ?? (root.nodeType === 9 ? (root as unknown as Document) : null);
+  if (!doc || typeof doc.createElement !== "function") {
+    installAdoptedMarkSheet(root);
+    return;
+  }
+  const mountTarget = (root.nodeType === 9 ? (root.head ?? root.documentElement ?? root.body) : root) as StyleRoot | null;
+  if (!mountTarget) {
+    installAdoptedMarkSheet(root);
+    return;
+  }
+  let style: HTMLStyleElement | null = null;
+  try {
+    style = doc.createElement("style");
+    style.setAttribute(MARK_STYLE_ATTR, "");
+    style.textContent = MARK_CSS;
+    if (typeof mountTarget.append === "function") mountTarget.append(style);
+    else if (typeof mountTarget.appendChild === "function") mountTarget.appendChild(style);
+    else { installAdoptedMarkSheet(root); return; }
+  } catch {
+    style?.remove?.();
+    installAdoptedMarkSheet(root);
+    return;
+  }
+  if ("sheet" in style && style.sheet === null) {
+    style.remove?.();
+    installAdoptedMarkSheet(root);
+    return;
+  }
+  markRoots.add(root);
+}
+
+function cleanupMarkStyles(root: StyleRoot): void {
+  const remaining = typeof root.querySelectorAll === "function" ? root.querySelectorAll("[data-vani-fill]").length : 0;
+  if (remaining > 0) return;
+  if (typeof root.querySelectorAll === "function") {
+    root.querySelectorAll(`style[${MARK_STYLE_ATTR}]`).forEach(s => s.remove?.());
+  }
+  const sheet = adoptedMarkSheets.get(root);
+  if (sheet && Array.isArray(root.adoptedStyleSheets)) {
+    try {
+      root.adoptedStyleSheets = root.adoptedStyleSheets.filter(s => s !== sheet);
+    } catch {
+      // Ignore read-only adoptedStyleSheets in exotic environments.
+    }
+    adoptedMarkSheets.delete(root);
+  }
+  markRoots.delete(root);
+}
 
 type Win = Window & typeof globalThis;
 const winOf = (el: Element): Win => (el.ownerDocument.defaultView ?? window) as Win;
@@ -1927,18 +2039,13 @@ function markTarget(ref: FieldRef): HTMLElement {
 
 function mark(ref: FieldRef, review: boolean, title: string): void {
   const target = markTarget(ref);
-  target.style.outline = review ? `2px dashed ${COLORS.review}` : `2px solid ${COLORS.ok}`;
-  target.style.outlineOffset = "2px";
+  ensureMarkStyles(target);
   target.setAttribute("data-vani-fill", review ? "review" : "ok");
   target.setAttribute("data-vani-why", title);
   marked.add(target);
 }
 
 function unmark(el: HTMLElement): void {
-  if (el.style) {
-    el.style.outline = "";
-    el.style.outlineOffset = "";
-  }
   el.removeAttribute?.("data-vani-fill");
   el.removeAttribute?.("data-vani-why");
 }
@@ -1954,6 +2061,12 @@ export function clearMarks(root: ParentNode = document, opts: { forget?: boolean
   marked.clear();
   for (const el of prev) unmark(el);
   root.querySelectorAll<HTMLElement>("[data-vani-fill]").forEach(unmark);
+  const roots = new Set<StyleRoot>();
+  for (const r of markRoots) roots.add(r as StyleRoot);
+  const passedRoot = styleRootOf(root as unknown as Node);
+  if (passedRoot) roots.add(passedRoot);
+  else if (root) roots.add(root as StyleRoot);
+  for (const r of roots) cleanupMarkStyles(r);
   if (opts.forget !== false) forgetFills();
 }
 

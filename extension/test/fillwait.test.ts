@@ -506,7 +506,6 @@ class FakeEditable extends FakeEl {
 // field's limit is therefore left out of the field (never truncated, never written past the limit, the saved answer
 // untouched) and the field is outlined yellow with the reason, so nobody believes it was answered.
 describe("a field's character limit (maxlength)", () => {
-  const YELLOW = "#b45309", GREEN = "#2e8b57";
   const mkInput = (attrs: Record<string, string> = {}, tag = "input"): FakeInput => {
     const el = new FakeInput(new FakeDoc(), () => {}, tag);
     Object.assign(el.attrs, attrs);
@@ -523,7 +522,8 @@ describe("a field's character limit (maxlength)", () => {
     const long = "x".repeat(5000);
     expect(await fillWith(el, long)).toMatchObject({ filled: true, review: false });
     expect(el.value).toBe(long);
-    expect(el.style["outline"]).toBe(`2px solid ${GREEN}`);
+    expect(el.attrs["data-vani-fill"]).toBe("ok");
+    expect(el.style["outline"]).toBeUndefined();
   });
   test("a malformed or negative maxlength is no limit", async () => {
     fresh();
@@ -543,7 +543,7 @@ describe("a field's character limit (maxlength)", () => {
     expect(out.detail).toContain("10");
     expect(out.detail).toContain("5");
     expect(el.value).toBe("");
-    expect(el.style["outline"]).toContain(YELLOW);
+    expect(el.style["outline"]).toBeUndefined();
     expect(el.attrs["data-vani-fill"]).toBe("review");
     expect(el.attrs["data-vani-why"]).toBe(out.detail!);
     expect(m.value).toEqual(["abcdefghij"]);
@@ -561,7 +561,8 @@ describe("a field's character limit (maxlength)", () => {
     const el = mkInput({ maxlength: "5" });
     expect(await fillWith(el, "abcde")).toMatchObject({ filled: true, review: false });
     expect(el.value).toBe("abcde");
-    expect(el.style["outline"]).toContain(GREEN);
+    expect(el.attrs["data-vani-fill"]).toBe("ok");
+    expect(el.style["outline"]).toBeUndefined();
   });
   test("one over the limit is refused", async () => {
     fresh();
@@ -686,7 +687,8 @@ describe("a field's character limit (maxlength)", () => {
     const out = await fillRef(ref(ed, "About you", "contenteditable", "text"), match("about", ["a much longer answer"]));
     expect(out).toMatchObject({ filled: true });
     expect(ed.textContent).toBe("a much longer answer");
-    expect(ed.style["outline"]).toContain(GREEN);
+    expect(ed.attrs["data-vani-fill"]).toBe("ok");
+    expect(ed.style["outline"]).toBeUndefined();
   });
 
   test("a split phone writes neither box when either part will not fit", async () => {
@@ -1644,7 +1646,7 @@ describe("undo the last fill", () => {
     expect(rep).toEqual({ restored: 2, edited: 0, manual: 0, gone: 0 });
     expect([a.el.value, b.el.value]).toEqual(["", ""]);
     expect(a.el.attrs["data-vani-fill"]).toBeUndefined();
-    expect(a.el.style["outline"]).toBe("");
+    expect(a.el.style["outline"]).toBeUndefined();
     expect(holds(a.r)).toBeUndefined();
     expect(undoCount()).toBe(0);
     expect(await undoFill()).toEqual({ restored: 0, edited: 0, manual: 0, gone: 0 });
@@ -1863,5 +1865,159 @@ describe("widgetRoots", () => {
     const lone = { nodeType: 1 };
     const el = { ownerDocument: doc, getRootNode: () => lone } as unknown as Element;
     expect(widgetRoots(el)).toEqual([doc as unknown as Node]);
+  });
+});
+
+describe("host-scoped fill mark styles and CSP fallback", () => {
+  interface MiniStyleEl {
+    tagName: string;
+    attrs: Record<string, string>;
+    textContent: string;
+    sheet?: unknown;
+    parent: MiniContainer | null;
+    setAttribute(k: string, v: string): void;
+    remove(): void;
+  }
+  interface MiniContainer {
+    children: MiniStyleEl[];
+    append(el: MiniStyleEl): void;
+  }
+  function makeStyleDoc(opts: { cspBlocksStyle?: boolean } = {}) {
+    const head: MiniContainer = {
+      children: [],
+      append(el: MiniStyleEl) { el.parent = head; head.children.push(el); },
+    };
+    const inputs: FakeInput[] = [];
+    const doc = new FakeDoc() as unknown as Record<string, unknown>;
+    doc["nodeType"] = 9;
+    doc["head"] = head;
+    doc["adoptedStyleSheets"] = [] as unknown[];
+    doc["createElement"] = (tag: string): MiniStyleEl => {
+      const s: MiniStyleEl = {
+        tagName: tag.toUpperCase(),
+        attrs: {},
+        textContent: "",
+        parent: null,
+        setAttribute(k: string, v: string) { s.attrs[k] = v; },
+        remove() {
+          if (s.parent) s.parent.children = s.parent.children.filter(c => c !== s);
+          s.parent = null;
+        },
+      };
+      if (opts.cspBlocksStyle) s.sheet = null;
+      return s;
+    };
+    doc["querySelector"] = (sel: string) => {
+      if (sel === "style[data-vani-marks]") return head.children.find(c => "data-vani-marks" in c.attrs) ?? null;
+      return null;
+    };
+    doc["querySelectorAll"] = (sel: string) => {
+      if (sel === "style[data-vani-marks]") return head.children.filter(c => "data-vani-marks" in c.attrs);
+      if (sel === "[data-vani-fill]") return inputs.filter(i => i.attrs["data-vani-fill"] !== undefined);
+      return [];
+    };
+    return { doc: doc as unknown as FakeDoc & Document, head, inputs };
+  }
+
+  test("mark injects one idempotent focus-yielding <style data-vani-marks> per document, preserves pre-existing inline outlines, and clearMarks cleans up", async () => {
+    fresh();
+    const { doc, head, inputs } = makeStyleDoc();
+    const a = new FakeInput(doc, () => {});
+    const b = new FakeInput(doc, () => {});
+    a.style["outline"] = "3px dotted purple";
+    a.style["outlineOffset"] = "4px";
+    (a as unknown as Record<string, unknown>)["getRootNode"] = () => doc;
+    (b as unknown as Record<string, unknown>)["getRootNode"] = () => doc;
+    inputs.push(a, b);
+
+    await fillRef(ref(a, "First name", "native", "text"), match("first", ["Ada"]));
+    await fillRef(ref(b, "Last name", "native", "text"), { ...match("last", ["Lovelace"]), review: true });
+
+    expect(a.attrs["data-vani-fill"]).toBe("ok");
+    expect(b.attrs["data-vani-fill"]).toBe("review");
+    // Host inline outline is never clobbered by mark().
+    expect(a.style["outline"]).toBe("3px dotted purple");
+    expect(a.style["outlineOffset"]).toBe("4px");
+    expect(b.style["outline"]).toBeUndefined();
+
+    // Exactly one <style data-vani-marks> tag with focus-yielding selectors.
+    expect(head.children.length).toBe(1);
+    expect("data-vani-marks" in head.children[0]!.attrs).toBe(true);
+    expect(head.children[0]!.textContent).toContain('[data-vani-fill="ok"]:not(:focus-visible):not(:focus-within) { outline: 2px solid #2e8b57; outline-offset: 2px; }');
+    expect(head.children[0]!.textContent).toContain('[data-vani-fill="review"]:not(:focus-visible):not(:focus-within) { outline: 2px dashed #b45309; outline-offset: 2px; }');
+
+    // clearMarks removes attributes and injected <style data-vani-marks>, while preserving host inline outline.
+    clearMarks(doc);
+    expect(a.attrs["data-vani-fill"]).toBeUndefined();
+    expect(b.attrs["data-vani-fill"]).toBeUndefined();
+    expect(a.style["outline"]).toBe("3px dotted purple");
+    expect(a.style["outlineOffset"]).toBe("4px");
+    expect(head.children.length).toBe(0);
+  });
+
+  test("mark injects idempotent <style data-vani-marks> into an open shadow root and clearMarks removes it", async () => {
+    fresh();
+    const { doc } = makeStyleDoc();
+    const shadowChildren: MiniStyleEl[] = [];
+    const shadowInputs: FakeInput[] = [];
+    const shadowRoot = {
+      nodeType: 11,
+      host: {},
+      children: shadowChildren,
+      append(el: MiniStyleEl) { el.parent = shadowRoot; shadowChildren.push(el); },
+      querySelector(sel: string) {
+        if (sel === "style[data-vani-marks]") return shadowChildren.find(c => "data-vani-marks" in c.attrs) ?? null;
+        return null;
+      },
+      querySelectorAll(sel: string) {
+        if (sel === "style[data-vani-marks]") return shadowChildren.filter(c => "data-vani-marks" in c.attrs);
+        if (sel === "[data-vani-fill]") return shadowInputs.filter(i => i.attrs["data-vani-fill"] !== undefined);
+        return [];
+      },
+    };
+    const inp = new FakeInput(doc, () => {});
+    (inp as unknown as Record<string, unknown>)["getRootNode"] = () => shadowRoot;
+    shadowInputs.push(inp);
+
+    await fillRef(ref(inp, "Email", "native", "text"), match("email", ["ada@example.com"]));
+    expect(shadowRoot.children.length).toBe(1);
+    expect(shadowRoot.children[0]!.textContent).toContain('[data-vani-fill="ok"]:not(:focus-visible):not(:focus-within)');
+
+    clearMarks(doc);
+    expect(inp.attrs["data-vani-fill"]).toBeUndefined();
+    expect(shadowRoot.children.length).toBe(0);
+  });
+
+  test("falls back to CSSStyleSheet via adoptedStyleSheets when CSP blocks inline <style>, and cleans up on clearMarks", async () => {
+    fresh();
+    const g = globalThis as Record<string, unknown>;
+    const origCSSStyleSheet = g["CSSStyleSheet"];
+    class FakeCSSStyleSheet {
+      css = "";
+      replaceSync(text: string) { this.css = text; }
+    }
+    g["CSSStyleSheet"] = FakeCSSStyleSheet;
+    try {
+      const { doc, head, inputs } = makeStyleDoc({ cspBlocksStyle: true });
+      const a = new FakeInput(doc, () => {});
+      const b = new FakeInput(doc, () => {});
+      (a as unknown as Record<string, unknown>)["getRootNode"] = () => doc;
+      (b as unknown as Record<string, unknown>)["getRootNode"] = () => doc;
+      inputs.push(a, b);
+
+      await fillRef(ref(a, "City", "native", "text"), match("city", ["Austin"]));
+      await fillRef(ref(b, "State", "native", "text"), match("state", ["TX"]));
+
+      // Blocked <style> was removed; one adopted CSSStyleSheet was installed.
+      expect(head.children.length).toBe(0);
+      const sheets = (doc as unknown as { adoptedStyleSheets: FakeCSSStyleSheet[] }).adoptedStyleSheets;
+      expect(sheets.length).toBe(1);
+      expect(sheets[0]!.css).toContain('[data-vani-fill="ok"]:not(:focus-visible):not(:focus-within)');
+
+      clearMarks(doc);
+      expect((doc as unknown as { adoptedStyleSheets: FakeCSSStyleSheet[] }).adoptedStyleSheets.length).toBe(0);
+    } finally {
+      g["CSSStyleSheet"] = origCSSStyleSheet;
+    }
   });
 });

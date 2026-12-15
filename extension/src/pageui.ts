@@ -556,6 +556,33 @@ export function scanControls(doc: Document, view: { innerWidth: number; innerHei
   const vh = doc.documentElement?.clientHeight || view.innerHeight;
   const out: AvoidControl[] = [];
   const seen = new Set<Element>();
+  let active: Element | null = doc.activeElement ?? null;
+  let activeDepth = 0;
+  while (active && active !== host && !host.contains(active) && activeDepth < 16) {
+    const inner = (active as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot?.activeElement;
+    if (!inner || inner === active) break;
+    active = inner;
+    activeDepth++;
+  }
+  if (
+    active
+    && active !== doc.body
+    && active !== doc.documentElement
+    && active !== host
+    && !host.contains(active)
+    && typeof active.getBoundingClientRect === "function"
+  ) {
+    const r = active.getBoundingClientRect();
+    const maxArea = vw * vh * MAX_CONTROL_SHARE;
+    const area = (r.right - r.left) * (r.bottom - r.top);
+    const onScreen = r.width >= 4 && r.height >= 4 && r.right > 0 && r.bottom > 0 && r.left < vw && r.top < vh;
+    const check = (active as Element & { checkVisibility?: () => boolean }).checkVisibility;
+    const visible = typeof check !== "function" || check.call(active);
+    if (onScreen && visible && (maxArea <= 0 || area <= maxArea)) {
+      seen.add(active);
+      out.push({ box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, weight: PRIMARY_WEIGHT });
+    }
+  }
   let secondaryReads = 0;
   const pass = (list: ArrayLike<Element>, base: number, wordedOnly: boolean, readCap: number, shared: boolean): void => {
     let onScreen = 0;
@@ -888,11 +915,20 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     // transition or animation ending. Each is throttled like a scroll.
     const SHIFTS = ["load", "transitionend", "animationend"] as const;
     for (const t of SHIFTS) doc.addEventListener(t, throttled, opt);
+    const onFocus = (ev: Event): void => {
+      const t = ev?.target;
+      if (t === host || (t && typeof host.contains === "function" && host.contains(t as Node))) return;
+      throttled();
+    };
+    doc.addEventListener("focusin", onFocus, opt);
+    doc.addEventListener("focusout", onFocus, opt);
     stops.push(() => {
       view.removeEventListener("scroll", throttled, opt);
       view.removeEventListener("resize", throttled, opt);
       doc.removeEventListener("visibilitychange", onVisibility);
       for (const t of SHIFTS) doc.removeEventListener(t, throttled, opt);
+      doc.removeEventListener("focusin", onFocus, opt);
+      doc.removeEventListener("focusout", onFocus, opt);
     });
     let debounce: number | undefined;
     const NOISY_ATTR_TAGS: ReadonlySet<string> = new Set([
@@ -1068,7 +1104,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   return ui;
 }
 
-export interface TipRect { left: number; top: number; bottom: number }
+export interface TipRect { left: number; right?: number; top: number; bottom: number }
 export interface TipSize { width: number; height: number }
 export interface TipViewport { width: number; height: number }
 
@@ -1079,13 +1115,14 @@ export const TIP_DEFAULT_HEIGHT = 64;
 
 /**
  * Place a fixed-position tooltip above `rect` (or below when space above is too small),
- * clamped inside `viewport` with a 10px margin using the tooltip's measured bounds.
+ * falling back to right or left placement when `rect.right` is provided and vertical space
+ * cannot fit without overlap. Signals `overlaps: true` when all four sides overlap `rect`.
  */
 export function computeTipPosition(
   rect: TipRect,
   tip: TipSize,
   viewport: TipViewport,
-): { left: number; top: number } {
+): { left: number; top: number; overlaps?: boolean } {
   const tipWidth = Number.isFinite(tip.width) && tip.width > 0 ? tip.width : TIP_DEFAULT_WIDTH;
   const tipHeight = Number.isFinite(tip.height) && tip.height > 0 ? tip.height : TIP_DEFAULT_HEIGHT;
   const vw = Number.isFinite(viewport.width) && viewport.width > 0 ? viewport.width : 0;
@@ -1093,17 +1130,45 @@ export function computeTipPosition(
   const rectLeft = Number.isFinite(rect.left) ? rect.left : 0;
   const rectTop = Number.isFinite(rect.top) ? rect.top : 0;
   const rectBottom = Number.isFinite(rect.bottom) ? rect.bottom : rectTop;
+  const hasRight = Number.isFinite(rect.right);
+  const rectRight = hasRight ? (rect.right as number) : rectLeft;
 
   let left = rectLeft;
   if (vw > 0 && left + tipWidth > vw - TIP_MARGIN) left = vw - tipWidth - TIP_MARGIN;
   if (left < TIP_MARGIN) left = TIP_MARGIN;
 
-  let top = rectTop - tipHeight - TIP_GAP;
-  if (top < TIP_MARGIN) top = rectBottom + TIP_GAP;
+  const aboveTop = rectTop - tipHeight - TIP_GAP;
+  if (aboveTop >= TIP_MARGIN && (vh === 0 || aboveTop + tipHeight <= vh - TIP_MARGIN)) {
+    return { left, top: aboveTop };
+  }
+
+  const belowTop = rectBottom + TIP_GAP;
+  if (belowTop >= TIP_MARGIN && (vh === 0 || belowTop + tipHeight <= vh - TIP_MARGIN)) {
+    return { left, top: belowTop };
+  }
+
+  if (hasRight) {
+    let sideTop = rectTop;
+    if (vh > 0 && sideTop + tipHeight > vh - TIP_MARGIN) sideTop = vh - tipHeight - TIP_MARGIN;
+    if (sideTop < TIP_MARGIN) sideTop = TIP_MARGIN;
+
+    const rightLeft = rectRight + TIP_GAP;
+    if (rightLeft >= TIP_MARGIN && (vw === 0 || rightLeft + tipWidth <= vw - TIP_MARGIN)) {
+      return { left: rightLeft, top: sideTop };
+    }
+
+    const leftLeft = rectLeft - tipWidth - TIP_GAP;
+    if (leftLeft >= TIP_MARGIN && (vw === 0 || leftLeft + tipWidth <= vw - TIP_MARGIN)) {
+      return { left: leftLeft, top: sideTop };
+    }
+  }
+
+  let top = aboveTop;
+  if (top < TIP_MARGIN) top = belowTop;
   if (vh > 0 && top + tipHeight > vh - TIP_MARGIN) top = vh - tipHeight - TIP_MARGIN;
   if (top < TIP_MARGIN) top = TIP_MARGIN;
 
-  return { left, top };
+  return hasRight ? { left, top, overlaps: true } : { left, top };
 }
 
 // ---- panel ----

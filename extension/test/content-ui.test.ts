@@ -280,19 +280,29 @@ describe("accessible field tooltips, live announcements, and outline patterns", 
     expect(wire).toContain("clearFieldAnnouncement()");
   });
 
-  test("fill.ts uses 2px solid #2e8b57 for ok and 2px dashed #b45309 for review, and unmark clears outlines", () => {
+  test("fill.ts uses focus-yielding CSS rules with 2px solid #2e8b57 for ok and 2px dashed #b45309 for review, and unmark preserves host inline outlines", () => {
     const fillSrc = readFileSync(join(import.meta.dir, "../src/fill.ts"), "utf8");
     expect(fillSrc).toContain('const COLORS = { ok: "#2e8b57", review: "#b45309" } as const;');
     expect(fillSrc).not.toContain("#d4a017");
-    expect(fillSrc).toContain("review ? `2px dashed ${COLORS.review}` : `2px solid ${COLORS.ok}`");
-    expect(fillSrc).toContain('el.style.outline = "";');
-    expect(fillSrc).toContain('el.style.outlineOffset = "";');
+    expect(fillSrc).toContain('[data-vani-fill="ok"]:not(:focus-visible):not(:focus-within) { outline: 2px solid ${COLORS.ok}; outline-offset: 2px; }');
+    expect(fillSrc).toContain('[data-vani-fill="review"]:not(:focus-visible):not(:focus-within) { outline: 2px dashed ${COLORS.review}; outline-offset: 2px; }');
+    expect(fillSrc).not.toContain("target.style.outline");
+    expect(fillSrc).not.toContain('el.style.outline = ""');
+    expect(fillSrc).not.toContain('el.style.outlineOffset = ""');
   });
 
   test("popup.html legend describes both outline pattern and color", () => {
     const popupHtml = readFileSync(join(import.meta.dir, "../static/popup.html"), "utf8");
     expect(popupHtml).toContain("Dashed amber outline means review it before you submit.");
     expect(popupHtml).toContain("Solid green outline = match, dashed amber outline = review.");
+  });
+
+  test("popup.html and picker.html declare scroll-padding-top for sticky headers", () => {
+    const popupHtml = readFileSync(join(import.meta.dir, "../static/popup.html"), "utf8");
+    const pickerHtml = readFileSync(join(import.meta.dir, "../static/picker.html"), "utf8");
+    expect(popupHtml).toMatch(/#tab-scraper\s*\{[^}]*scroll-padding-top:\s*96px;/);
+    expect(popupHtml).toMatch(/\.scroll\s*\{[^}]*scroll-padding-top:\s*40px;/);
+    expect(pickerHtml).toMatch(/html\s*\{[^}]*scroll-padding-top:\s*68px;/);
   });
 
   test("focusin between two filled fields with empty dock and notices preserves shadow host and liveRegion, and focusout or Escape tears down idle UI", async () => {
@@ -427,6 +437,17 @@ describe("accessible field tooltips, live announcements, and outline patterns", 
       expect(ui5!.host.isConnected).toBe(true);
       fire("focusout", { target: fieldB, relatedTarget: null });
       expect(ui5!.host.isConnected).toBe(false);
+
+      // Focus on a wide tall textarea where all 4 sides overlap: .tip is omitted on focus while live region still announces.
+      const tallWide = makeField("review", "Check cover letter");
+      tallWide.rect = { left: 40, top: 20, right: 1240, bottom: 780, width: 1200, height: 760 };
+      fire("focusin", { target: tallWide });
+      const ui6 = __tooltipTest.getUi();
+      expect(ui6).not.toBeNull();
+      expect(ui6!.overlay.children.length).toBe(0);
+      expect(ui6!.live.textContent).toBe("Review: Check cover letter");
+      fire("focusout", { target: tallWide, relatedTarget: null });
+      expect(ui6!.host.isConnected).toBe(false);
     } finally {
       g.window = saved.window;
       g.document = saved.document;

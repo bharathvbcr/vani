@@ -61,7 +61,7 @@ async function main(): Promise<void> {
   const out = await one(resumeRefs(), { resume: source(good) });
   check("attach: filled (yellow, review, no doubt) after the widget shows the file item", out?.filled === true && out.review === true && out.check !== true && items() === 1, J(out) + " items=" + items());
   check("attach: the page saw one change with one file, and the resume was asked for once", w.__log.includes("change:resume:1") && asked === 1, J(w.__log) + " asked=" + asked);
-  check("attach: marked as Vani's own for the audit and outlined", input().getAttribute("data-vani-file") === NAME + "\t" + PDF.length && section().style.outline !== "", String(input().getAttribute("data-vani-file")));
+  check("attach: marked as Vani's own for the audit and outlined", input().getAttribute("data-vani-file") === NAME + "\t" + PDF.length && section().getAttribute("data-vani-fill") === "review" && getComputedStyle(section()).outlineStyle === "dashed", String(input().getAttribute("data-vani-file")));
 
   // --- a second Fill and the offer's overwrite leave the shown file alone ---
   asked = 0;
@@ -116,7 +116,7 @@ async function main(): Promise<void> {
   // --- reject: the page emptied the input and showed nothing: refused, and a later Fill may try again ---
   w.__mount("reject");
   const rj = await one(resumeRefs(), { resume: source(good) });
-  check("rejected: the input emptied and nothing new is refused (page_refused), no mark, no outline", rj?.filled === false && rj.reason === "refused" && rj.detail === PAGE_REFUSED_FILE && !input().hasAttribute("data-vani-file") && section().style.outline === "", J(rj));
+  check("rejected: the input emptied and nothing new is refused (page_refused), no mark, no outline", rj?.filled === false && rj.reason === "refused" && rj.detail === PAGE_REFUSED_FILE && !input().hasAttribute("data-vani-file") && !section().hasAttribute("data-vani-fill") && getComputedStyle(section()).outlineStyle === "none", J(rj));
   const rj2 = await one(resumeRefs(), { resume: source(good) });
   check("rejected: nothing is remembered as sent, so the next Fill tries again", rj2?.reason === "refused" && changes() === 2, J(rj2) + J(w.__log));
 
