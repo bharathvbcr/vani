@@ -499,9 +499,11 @@ func crossCandidates(p posting.Posting, idx *ledgerIndex) []posting.Key {
 	if len(reqs) == 0 {
 		return nil
 	}
+	pBoard := posting.BoardID(p.Key, p.SourceHost)
 	var out []posting.Key
 	for _, k := range idx.ats[fk] {
-		if k != p.Key && k.ATS() != p.Key.ATS() && !closed(idx.info[k].status) && sharesRequisition(reqs, idx.info[k].reqs) {
+		in := idx.info[k]
+		if k != p.Key && posting.BoardID(k, in.sourceHost) != pBoard && !closed(in.status) && sharesRequisition(reqs, in.reqs) {
 			out = append(out, k)
 		}
 	}

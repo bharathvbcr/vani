@@ -130,9 +130,10 @@ func bruteShares(p, other posting.Posting, otherKey posting.Key) bool {
 func bruteCrossCandidates(p posting.Posting, fk posting.Key, existing []ledger.Record) []ledger.Record {
 	var out []ledger.Record
 	mine := requisitionIDs(p.Key, p)
+	pBoard := posting.BoardID(p.Key, p.SourceHost)
 	for _, r := range existing {
 		t, ok := tupleOf(r.Posting)
-		if ok && t == fk && !weakKey(r.Key) && r.Key != p.Key && r.Key.ATS() != p.Key.ATS() && !closed(r.Status) {
+		if ok && t == fk && !weakKey(r.Key) && r.Key != p.Key && posting.BoardID(r.Key, r.Posting.SourceHost) != pBoard && !closed(r.Status) {
 			// The tuple is not proof: a shared requisition id is. A brute scan
 			// of both lists, with none of the index's binary search.
 			shared := false

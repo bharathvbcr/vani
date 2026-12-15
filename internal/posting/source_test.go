@@ -224,3 +224,110 @@ func TestSourceNotesAreDistinctAndOrdered(t *testing.T) {
 		t.Fatal("notes for no job-board rows")
 	}
 }
+
+func TestBoardID(t *testing.T) {
+	// All nine browser-scraped job boards resolve to distinct canonical IDs,
+	// both with SourceHost and via legacy empty-SourceHost fallback.
+	scrapedBoards := []struct {
+		key  Key
+		host string
+		want string
+	}{
+		{"pg:www-linkedin-com-scrape:1", "www.linkedin.com", "LinkedIn"},
+		{"pg:www-glassdoor-com-scrape:1", "www.glassdoor.com", "Glassdoor"},
+		{"pg:www-naukri-com-scrape:1", "www.naukri.com", "Naukri"},
+		{"pg:www-indeed-com-scrape:1", "www.indeed.com", "Indeed"},
+		{"pg:www-monster-com-scrape:1", "www.monster.com", "Monster"},
+		{"pg:www-ziprecruiter-com-scrape:1", "www.ziprecruiter.com", "ZipRecruiter"},
+		{"pg:www-wellfound-com-scrape:1", "www.wellfound.com", "Wellfound"},
+		{"pg:www-dice-com-scrape:1", "www.dice.com", "Dice"},
+		{"pg:www-simplyhired-com-scrape:1", "www.simplyhired.com", "SimplyHired"},
+	}
+	seen := map[string]Key{}
+	for _, tc := range scrapedBoards {
+		gotWithHost := BoardID(tc.key, tc.host)
+		gotLegacy := BoardID(tc.key, "")
+		if gotWithHost != tc.want || gotLegacy != tc.want {
+			t.Errorf("BoardID(%q) withHost=%q legacy=%q, want %q", tc.key, gotWithHost, gotLegacy, tc.want)
+		}
+		if prev, dup := seen[gotWithHost]; dup {
+			t.Errorf("BoardID collision: %q and %q both returned %q", prev, tc.key, gotWithHost)
+		}
+		seen[gotWithHost] = tc.key
+	}
+	if len(seen) != 9 {
+		t.Fatalf("expected 9 distinct scraped board IDs, got %d", len(seen))
+	}
+
+	// Same-board API and scraped keys resolve to identical BoardIDs.
+	if a, b := BoardID("dc:dice:101", ""), BoardID("pg:www-dice-com-scrape:202", "www.dice.com"); a != b || a != "Dice" {
+		t.Errorf("Dice API (%q) vs scrape (%q), want both Dice", a, b)
+	}
+	if a, b := BoardID("dc:dice:101", ""), BoardID("pg:www-dice-co-uk-scrape:202", "www.dice.co.uk"); a != b || a != "Dice" {
+		t.Errorf("Dice API (%q) vs regional scrape (%q), want both Dice", a, b)
+	}
+	if a, b := BoardID("zr:ziprecruiter:abcdef", ""), BoardID("pg:www-ziprecruiter-com-scrape:202", "www.ziprecruiter.com"); a != b || a != "ZipRecruiter" {
+		t.Errorf("ZipRecruiter API (%q) vs scrape (%q), want both ZipRecruiter", a, b)
+	}
+	if a, b := BoardID("zr:ziprecruiter:abcdef", ""), BoardID("pg:www-ziprecruiter-co-uk-scrape:202", ""); a != b || a != "ZipRecruiter" {
+		t.Errorf("ZipRecruiter API (%q) vs legacy regional scrape (%q), want both ZipRecruiter", a, b)
+	}
+
+	// Other API job boards resolve to their canonical names.
+	for _, tc := range []struct {
+		key  Key
+		want string
+	}{
+		{"hm:himalayas:acme:role", "Himalayas"},
+		{"ro:remoteok:1", "Remote OK"},
+		{"ad:us:5012345678", "Adzuna"},
+	} {
+		if got := BoardID(tc.key, ""); got != tc.want {
+			t.Errorf("BoardID(%q, '') = %q, want %q", tc.key, got, tc.want)
+		}
+	}
+
+	// Lookalike employer hosts with SourceHost stay employer-scoped rather than
+	// colliding with aggregator names; empty SourceHost preserves legacy fallback.
+	if got := BoardID("pg:my-dice-com-scrape:1", "my-dice.com"); got != "pg:my-dice-com-scrape" {
+		t.Errorf("BoardID(my-dice.com) = %q, want pg:my-dice-com-scrape", got)
+	}
+	if got := BoardID("pg:my-dice-com-scrape:1", ""); got != "Dice" {
+		t.Errorf("legacy BoardID(my-dice-com-scrape, '') = %q, want Dice", got)
+	}
+	if got := BoardID("pg:indeed-co-uk-evil-test-scrape:1", "indeed.co.uk.evil.test"); got != "pg:indeed-co-uk-evil-test-scrape" {
+		t.Errorf("BoardID(indeed.co.uk.evil.test) = %q, want pg:indeed-co-uk-evil-test-scrape", got)
+	}
+
+	// Same-site employer scrapes resolve to the same ID; distinct employer
+	// scrapes resolve to distinct IDs.
+	acme1 := BoardID("pg:acme-com-scrape:1", "acme.com")
+	acme2 := BoardID("pg:acme-com-scrape:2", "")
+	beta1 := BoardID("pg:beta-com-scrape:1", "beta.com")
+	if acme1 != "pg:acme-com-scrape" || acme1 != acme2 {
+		t.Errorf("same-site employer scrapes: %q vs %q, want both pg:acme-com-scrape", acme1, acme2)
+	}
+	if acme1 == beta1 {
+		t.Errorf("distinct employer scrapes collided: %q", acme1)
+	}
+
+	// Standard employer ATS keys and malformed keys.
+	if got := BoardID("gh:acme:1", ""); got != "gh" {
+		t.Errorf("BoardID(gh:acme:1) = %q, want gh", got)
+	}
+	if got := BoardID("gh:acme:1", "www.indeed.com"); got != "gh" {
+		t.Errorf("BoardID(gh:acme:1, www.indeed.com) = %q, want gh", got)
+	}
+	if got := BoardID("lv:acme:1", ""); got != "lv" {
+		t.Errorf("BoardID(lv:acme:1) = %q, want lv", got)
+	}
+	if got := BoardID("", ""); got != "" {
+		t.Errorf("BoardID('', '') = %q, want empty", got)
+	}
+	if got := BoardID("zz:unknown:1", ""); got != "" {
+		t.Errorf("BoardID(zz:unknown:1) = %q, want empty", got)
+	}
+	if got := BoardID("pg::1", ""); got != "pg" {
+		t.Errorf("BoardID(pg::1) = %q, want pg", got)
+	}
+}

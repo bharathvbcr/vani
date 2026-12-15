@@ -190,7 +190,7 @@ func buildRelIndex(recs []*dupRec) relIndex {
 	minCutLen := 0
 	for _, r := range recs {
 		if r.cutOK {
-			if n, ok := titleCutRunes[r.rec.Key.ATS()]; ok && !slices.Contains(cutLens, n) {
+			if n, ok := titleCutRunes[r.board()]; ok && !slices.Contains(cutLens, n) {
 				cutLens = append(cutLens, n)
 				if minCutLen == 0 || n < minCutLen {
 					minCutLen = n
@@ -338,7 +338,7 @@ func relatedMatchesBounded(a *dupRec, i int, recs []*dupRec, ix relIndex, stop f
 // for the cut-title rule. Himalayas serves titles cut at 80 characters (a
 // trailing space trimmed leaves 79); Vani's own adapter cuts only at
 // srcutil.MaxTitle (300), so the cut is the source's.
-var titleCutRunes = map[posting.ATS]int{posting.Himalayas: 80}
+var titleCutRunes = map[string]int{"Himalayas": 80}
 
 // cutTitleHead is the folded first n runes of title (with whitespace collapsed
 // inside maxLooseTitleBytes) and whether title has more runes after them.
@@ -357,7 +357,7 @@ func cutTitleHead(title string, n int) (string, bool) {
 // case). A title
 // that is merely a prefix ("... Engineer I" of "... Engineer II") is not a cut.
 func cutTitleOf(a, b *dupRec) bool {
-	n, ok := titleCutRunes[a.rec.Key.ATS()]
+	n, ok := titleCutRunes[a.board()]
 	if !ok || !a.cutOK {
 		return false
 	}
@@ -379,10 +379,10 @@ func firstRunes(s string, n int) (string, bool) {
 
 func foldTitleText(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
 
-// isCutTitle reports whether title, from a posting under key k, has the
+// isCutTitle reports whether title, from a posting on boardID, has the
 // length its source cuts titles at (titleCutRunes).
-func isCutTitle(k posting.Key, title string) bool {
-	n, ok := titleCutRunes[k.ATS()]
+func isCutTitle(boardID, title string) bool {
+	n, ok := titleCutRunes[boardID]
 	if !ok {
 		return false
 	}
@@ -402,7 +402,7 @@ func isCutTitle(k posting.Key, title string) bool {
 func markCutTitles(recs []*dupRec, closedRecs []ledger.Record) {
 	need := map[string]map[string]bool{} // company: role titles of its cut titles, true once taken
 	for _, r := range recs {
-		if r.tier == tierJobBoard && r.company != "" && isCutTitle(r.rec.Key, r.rec.Posting.Title) {
+		if r.tier == tierJobBoard && r.company != "" && isCutTitle(r.board(), r.rec.Posting.Title) {
 			if need[r.company] == nil {
 				need[r.company] = map[string]bool{}
 			}
@@ -420,12 +420,12 @@ func markCutTitles(recs []*dupRec, closedRecs []ledger.Record) {
 		}
 	}
 	for _, r := range recs {
-		if r.tier == tierEmployer || titleCutRunes[r.rec.Key.ATS()] == 0 {
+		if r.tier == tierEmployer || titleCutRunes[r.board()] == 0 {
 			take(r.company, r.role)
 		}
 	}
 	for _, r := range closedRecs {
-		if tierOfPosting(r.Key, r.Posting.SourceHost) != tierEmployer && titleCutRunes[r.Key.ATS()] != 0 {
+		if tierOfPosting(r.Key, r.Posting.SourceHost) != tierEmployer && titleCutRunes[posting.BoardID(r.Key, r.Posting.SourceHost)] != 0 {
 			continue
 		}
 		if co := looseCompany(r.Posting.Company); need[co] != nil {
@@ -433,24 +433,30 @@ func markCutTitles(recs []*dupRec, closedRecs []ledger.Record) {
 		}
 	}
 	for _, r := range recs {
-		if r.tier == tierJobBoard && r.company != "" && isCutTitle(r.rec.Key, r.rec.Posting.Title) {
+		if r.tier == tierJobBoard && r.company != "" && isCutTitle(r.board(), r.rec.Posting.Title) {
 			r.cutOK = !need[r.company][r.role]
 		}
 	}
 }
 
-// cutTitleLookup is the title the stage finds employer postings by. A title its
-// source cut inside a bracket ("... Layout (Senior / Princi") loses the open
-// bracket, which looseTitleWords would otherwise keep as words the full
-// title drops with its closed bracket; any other title is unchanged.
-func cutTitleLookup(k posting.Key, title string) string {
-	if !isCutTitle(k, title) {
+// cutTitleLookupBoard is the title the stage finds employer postings by for a
+// posting on boardID. A title its source cut inside a bracket
+// ("... Layout (Senior / Princi") loses the open bracket, which looseTitleWords
+// would otherwise keep as words the full title drops with its closed bracket;
+// any other title is unchanged.
+func cutTitleLookupBoard(boardID, title string) string {
+	if !isCutTitle(boardID, title) {
 		return title
 	}
 	if i := strings.LastIndexAny(title, "([{"); i >= 0 && !strings.ContainsAny(title[i:], ")]}") {
 		return title[:i]
 	}
 	return title
+}
+
+// cutTitleLookup is cutTitleLookupBoard for key-only callers without SourceHost.
+func cutTitleLookup(k posting.Key, title string) string {
+	return cutTitleLookupBoard(posting.BoardID(k, ""), title)
 }
 
 // NearDupFullTextMaxBytes bounds the whole text the containment reads. The

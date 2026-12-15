@@ -201,6 +201,33 @@ func SourceOfPosting(k Key, sourceHost string) Source {
 	return SourceOf(k)
 }
 
+// BoardID returns the canonical board identifier for a posting with key k and
+// optional sourceHost (Posting.SourceHost). Multi-employer job boards (both
+// API and browser-scraped) resolve to their canonical board name via
+// SourceOfPosting, so same-board API and scraped copies (e.g. Dice or
+// ZipRecruiter) share one ID and distinct scraped boards stay distinct.
+// Non-aggregator Page postings resolve to "pg:<board-token>" so two scrapes
+// from the same employer domain share one ID, and other employer ATS postings
+// resolve to their ATS code. Malformed keys return "".
+func BoardID(k Key, sourceHost string) string {
+	if name := SourceOfPosting(k, sourceHost).Name; name != "" {
+		return name
+	}
+	ats := k.ATS()
+	if ats == "" {
+		return ""
+	}
+	if ats == Page {
+		if parts := strings.SplitN(string(k), ":", 3); len(parts) >= 2 {
+			if tok := strings.ToLower(strings.TrimSpace(parts[1])); tok != "" {
+				return string(Page) + ":" + tok
+			}
+		}
+		return string(Page)
+	}
+	return string(ats)
+}
+
 // SourceNotes is the distinct notes of keys' sources, in a fixed order (the
 // order the boards are listed in SourceOf), so a page that shows rows from a
 // board that asks for a note shows it once.
