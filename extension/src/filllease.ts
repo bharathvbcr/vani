@@ -5,11 +5,11 @@ import { createSessionMapStore, type SessionMapBacking } from "./sessionstore";
 
 /** Storage key in chrome.storage.session for active per-tab fill leases. */
 export const FILL_LEASE_KEY = "vani.fillLeases";
-/** Default lease window per frame; heartbeats and live `stillFilling` probes renew it. */
+/** Default lease window per frame; heartbeats and live `fillProbe` probes renew it. */
 export const FILL_GATE_TTL_MS = 120_000;
 /**
  * Hard bound on one lease's life however often it is renewed. A tab-wide Fill replies within frames.ts
- * FRAME_REPLY_MS (20 s), so a frame still heartbeating or answering `stillFilling` this long after the claim is a
+ * FRAME_REPLY_MS (20 s), so a frame still heartbeating or answering `fillProbe` this long after the claim is a
  * hung fill: past it a new claim replaces the lease instead of the tab refusing Fill until it navigates.
  */
 export const FILL_LEASE_MAX_MS = 5 * FILL_GATE_TTL_MS;
@@ -44,9 +44,9 @@ export type ClaimFillLeaseResult =
   | { ok: false; lease: FillLeaseRecord; inProcessActive: boolean };
 
 export interface ProbeApplyInput {
-  /** Frames confirmed dead or idle (`gone`, `transportFailed`, or `shown: false`). */
+  /** Frames confirmed dead or idle (`gone`, `transportFailed`, or `active: false`). */
   settleIds: readonly number[];
-  /** Frames confirmed still actively filling (`shown: true`). */
+  /** Frames confirmed still actively filling (`active: true`). */
   renewIds: readonly number[];
   /** Frames that timed out or returned an unrecognized reply; settled only past their expiry window. */
   unresponsiveIds: readonly number[];

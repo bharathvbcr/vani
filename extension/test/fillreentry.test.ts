@@ -279,15 +279,18 @@ describe("shortcut and popup share one fill gate per tab", () => {
     await new Promise(r => setTimeout(r, 20));
   });
 
-  test("a frame reply does not open the gate, an empty outcome list is not how a busy fill is reported, and two tabs do not share the gate", async () => {
+  test("an answered frame settles its gate immediately, an empty outcome list is not how a busy fill is reported, and two tabs do not share the gate", async () => {
     tabSent.length = 0;
     activeTabs = [{ id: 4, url: "https://a.example/" }];
-    tabReply = async () => ({ outcomes: [{ label: "Note", filled: true }] });
+    let release4: (v: unknown) => void = () => undefined;
+    tabReply = (tabId) => tabId === 4
+      ? new Promise(r => { release4 = r; })
+      : { outcomes: [{ label: "Note", filled: true }] };
     await register(4, 0);
     await register(8, 0);
     const run = (tabId: number) => askBg({ type: "fillRun", tabId, overwrite: false, typeahead: false }, {});
-    const first = await run(4);
-    expect(first.replies[0]).toMatchObject({ answered: [{ frameId: 0, reply: { outcomes: [{ label: "Note", filled: true }] } }] });
+    const first = run(4);
+    for (let i = 0; i < 20 && fillsSent().length < 1; i++) await new Promise(r => setTimeout(r, 5));
     const sent = fillsSent().length;
     const again = await run(4);
     expect(again.replies).toEqual([{ error: BUSY }]);
@@ -297,7 +300,10 @@ describe("shortcut and popup share one fill gate per tab", () => {
     expect(other.replies[0]).toMatchObject({ answered: [{ frameId: 0 }] });
     expect(fillsSent().filter(s => s.tabId === 8).length).toBe(1);
     expect(fillsSent().filter(s => s.tabId === 4).length).toBe(sent);
-    expect(await askBg({ type: "fillSettled" }, page(4, 0))).toEqual({ async: true, replies: [{ ok: true }] });
+    // Answering with a valid FillReply settles frame 0 directly without waiting for fillSettled.
+    release4({ outcomes: [{ label: "Note", filled: true }] });
+    expect((await first).replies[0]).toMatchObject({ answered: [{ frameId: 0, reply: { outcomes: [{ label: "Note", filled: true }] } }] });
+    tabReply = async () => ({ outcomes: [{ label: "Note", filled: true }] });
     const retried = await run(4);
     expect(retried.replies[0]).toMatchObject({ asked: 1 });
     expect(fillsSent().filter(s => s.tabId === 4).length).toBe(sent + 1);
@@ -320,9 +326,9 @@ describe("shortcut and popup share one fill gate per tab", () => {
     expect(tabSent.filter(s => (s.msg as { type?: string }).type === "stillFilling")).toMatchObject([{ tabId: 6, frameId: 2 }]);
     expect(await askBg({ type: "fillSettled" }, {})).toEqual({ async: false, replies: [{ error: "fillSettled is not accepted from the popup", code: "bad_request" }] });
     expect(await askBg({ type: "fillRun", tabId: -1 }, {})).toEqual({ async: false, replies: [{ error: "malformed fillRun message" }] });
-    release({ outcomes: [] });
+    // A FILL_BUSY reply keeps the frame leased until fillSettled or tab removal.
+    release({ error: BUSY });
     await run;
-    // The frame's reply is not the end of the fill: the gate holds until the frame says it settled, or the tab is removed.
     shortcut();
     await new Promise(r => setTimeout(r, 20));
     expect(fillsSent().length).toBe(1);
