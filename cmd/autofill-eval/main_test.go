@@ -29,3 +29,36 @@ func TestRunRejectsNonFiniteOrOutOfRangeThresholds(t *testing.T) {
 		}
 	}
 }
+
+// CI never reaches live mode: --mode live is refused before any server starts when CI or
+// GITHUB_ACTIONS is set, and stays available locally when neither is.
+func TestRunRefusesLiveModeInCI(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "no-payloads")
+	for _, env := range []struct{ name, val string }{{"CI", "true"}, {"GITHUB_ACTIONS", "true"}, {"CI", "1"}} {
+		t.Run(env.name+"="+env.val, func(t *testing.T) {
+			t.Setenv("CI", "")
+			t.Setenv("GITHUB_ACTIONS", "")
+			t.Setenv(env.name, env.val)
+			err := run([]string{"--payloads", missing, "--fixtures", missing, "--mode", "live", "--run-browser"})
+			if err == nil || !strings.Contains(err.Error(), "refused in CI") {
+				t.Fatalf("want live mode refused in CI, got %v", err)
+			}
+		})
+	}
+	t.Run("local", func(t *testing.T) {
+		t.Setenv("CI", "")
+		t.Setenv("GITHUB_ACTIONS", "")
+		// Without --run-browser, live mode only scores (missing) payloads: it must fail there, not on CI.
+		err := run([]string{"--payloads", missing, "--fixtures", missing, "--mode", "live"})
+		if err != nil && strings.Contains(err.Error(), "refused in CI") {
+			t.Fatalf("live mode refused outside CI: %v", err)
+		}
+	})
+	t.Run("replay in CI", func(t *testing.T) {
+		t.Setenv("CI", "true")
+		err := run([]string{"--payloads", missing, "--fixtures", missing, "--mode", "replay"})
+		if err != nil && strings.Contains(err.Error(), "refused in CI") {
+			t.Fatalf("replay refused in CI: %v", err)
+		}
+	})
+}

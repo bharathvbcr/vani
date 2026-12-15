@@ -71,6 +71,9 @@ func run(args []string) error {
 	if *mode != eval.ModeReplay && *mode != eval.ModeLive {
 		return fmt.Errorf("unknown --mode %q (want %q or %q)", *mode, eval.ModeReplay, eval.ModeLive)
 	}
+	if err := refuseLiveInCI(*mode, os.Getenv); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 
@@ -209,4 +212,18 @@ func renderMarkdown(sc eval.Scorecard) string {
 		}
 	}
 	return b.String()
+}
+
+// refuseLiveInCI keeps CI on the recorded replay: live mode opens the local Tessl model and is an
+// owner's opt-in on a Mac, never something a CI run may reach, whatever the build tags.
+func refuseLiveInCI(mode string, getenv func(string) string) error {
+	if mode != eval.ModeLive {
+		return nil
+	}
+	for _, name := range []string{"CI", "GITHUB_ACTIONS"} {
+		if v := strings.TrimSpace(getenv(name)); v != "" && !strings.EqualFold(v, "false") && v != "0" {
+			return fmt.Errorf("--mode live is refused in CI (%s=%s): CI runs --mode replay only", name, v)
+		}
+	}
+	return nil
 }
