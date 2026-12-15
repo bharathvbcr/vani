@@ -105,13 +105,19 @@ func foldReq(s string) string {
 // sharesIdentity reports whether record in and posting p have a link
 // (urlKeys) or a requisition id in common: the proof a weakly keyed posting
 // and an ATS record of one tuple are one job. The tuple alone is not.
+// Disjoint non-empty requisition ids prove the two postings are different
+// requisitions and prevent a shared URL match.
 func sharesIdentity(p posting.Posting, in recInfo) bool {
+	pReqs := requisitionIDs(p.Key, p)
+	if conflictingRequisitions(pReqs, in.reqs) {
+		return false
+	}
 	for _, u := range urlKeys(p) {
 		if slices.Contains(in.urls, u) {
 			return true
 		}
 	}
-	return sharesRequisition(requisitionIDs(p.Key, p), in.reqs)
+	return sharesRequisition(pReqs, in.reqs)
 }
 
 // atsTwinSharing is the first open ATS-keyed record of tuple (or Duplicate
