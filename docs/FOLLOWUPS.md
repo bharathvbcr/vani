@@ -2951,3 +2951,28 @@ Recorded instead of a fourth fix round (bot-loop stop rule). Each is a real, sma
 - **#610 diagnostics, if wanted, need a redesign:** opt-in per capture, a structure-only snapshot scrubbed at capture time, and the turned-off-sites list read fresh.
 - **Jarvis city/country as identifying** in the extension: still an owner call (#609 would have flipped the pinned test from 14c58eac).
 - **#607's effect on the live ledger** (empty-description postings leave the Unsure section and lose the 0.85 penalty) is unmeasured; check the next digest.
+
+## PR #636 review (batch 17, Stitch #612-#634)
+
+Open after two fix rounds; each needs a design call or a contract change:
+- `watchlist discover --profile` folds mirror boards without employer evidence (`internal/discover` merge, moved from `freehire.foldMirrors`). Main already did this, and Stone's two boards rely on it. Owner: require employer evidence or keep it?
+- Himalayas: later searches still run after a partial 429. Stopping them needs a typed stop cause in `discover.ProviderResult` (contract change).
+- `discoverprofile`: direct vs mirror provider attribution is per board group, and the same posting is counted once per provider (needs a cross-provider posting identity).
+- `neardup_widen`: a crowded ("wide") key still hides skipped related names; marking it skipped broke #623's cut-title folds. Round 3 runs related recovery for it without marking it skipped (see below); the cut-title question stays open.
+- Opt-in resume reuse text still says "shared Workday key/resume" and can now appear for a LinkedIn search binding (TS and Swift strings plus pinned tests).
+- `CoverLetterModel` export/delete looks up `job.key` rather than the URL keys letters are saved under. This predates the PR.
+- A Swift CoverStore fallback for LinkedIn legacy keys would need a native-protocol field; the extension's second lookup covers it for now.
+- #627 (untrusted framing in `decide/jev`): if wanted, return it as an opt-in flag with `llmbackend`'s `Unmark` moved into `decide` as the single copy. Owner decision.
+
+### PR #636 review round 3
+
+Left open (last fix round):
+- Resume save retires the route key with an unconditional `resumeDelete` after binding the posting key (`extension/src/resume.ts` `runResume` default branch). With LinkedIn's fold that is now a cross-key delete: a second client that binds a different PDF under the route key between the two calls loses it. Making it safe needs a conditional delete (expected sha256 or pickedAt) in the native protocol (`macos/Sources/VaniApplyKit/NativeProtocol.swift` `resumeDelete` takes only `key`), TS and Swift together: a contract change.
+- `watchlist discover --profile` mirror rule: still the owner decision in the list above (CodeRabbit agreed it predates the shared merge).
+- Cut-title folds and squash hits: a crowded key passed over after a squash hit now runs related recovery when the squash candidate fails (`relatedScan`'s squashWide), but still does not block a cut-title fold (`neardup.go` cut-title gate reads `relSkipped` only), as #623 pinned. Whether a cut-title fold should wait for it is open.
+
+### PR #636 review round 4 (bot-loop stop; not fixed)
+- Popup Remove cannot delete a LinkedIn resume found through the legacy slug fallback; keep the verified lookup URL for removal (`extension/src/resume.ts`).
+- `Dallas-Fort Worth, US-TX-Dallas-Fort Worth HQ`: the hyphenated-state match returns "dallas" before the note-aware longer name, so TX is not attached (`internal/location/options.go`).
+- Mixed app versions sharing one native store: a pre-fold client's newer LinkedIn selection can be erased by cleanup or shadowed by the canonical key, and an interrupted two-key Remove can let an older PDF resurface. Needs a version-checked native delete or a multi-key removal (native protocol change, TS and Swift).
+- Cover letters the old Mac app saved only under a shared LinkedIn search/collections key are no longer found (the shared fallback is refused on purpose).

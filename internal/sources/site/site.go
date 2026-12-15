@@ -46,6 +46,7 @@ const (
 	defaultEightfoldQ = "engineer"
 	slugMaxLen        = 63
 	careerRootLinkCap = 256
+	maxRedirects      = 5
 )
 
 var (
@@ -109,6 +110,9 @@ type fetchResponse struct {
 	status int
 	header http.Header
 	body   []byte
+	// final is the URL that answered after any redirects: the base for the
+	// document's relative references.
+	final *url.URL
 }
 
 // Discover inspects domain via d (fetching only URLs whose host equals domain),
@@ -315,11 +319,52 @@ func (c *retryAfterCaptureDoer) Do(ctx context.Context, req *http.Request) (*htt
 	return resp, err
 }
 
+func validateSameHostURL(rawURL, domain string) (*url.URL, error) {
+	if !utf8.ValidString(rawURL) || strings.ContainsFunc(rawURL, unicode.IsControl) {
+		return nil, fmt.Errorf("site: refused non-same-host https URL %q", rawURL)
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" || u.User != nil {
+		return nil, fmt.Errorf("site: refused non-same-host https URL %q", rawURL)
+	}
+	if p := u.Port(); p != "" && p != "443" {
+		return nil, fmt.Errorf("site: refused non-same-host https URL %q", rawURL)
+	}
+	if !strings.EqualFold(u.Hostname(), domain) {
+		return nil, fmt.Errorf("site: refused non-same-host https URL %q", rawURL)
+	}
+	u.Scheme = "https"
+	u.Host = strings.ToLower(u.Hostname())
+	u.Fragment = ""
+	u.RawFragment = ""
+	return u, nil
+}
+
+// resolveSameHostRedirect is page.RedirectTarget held to domain: a hop that
+// leaves the discovered site is refused, not followed.
+func resolveSameHostRedirect(base *url.URL, rawLoc, domain string) (*url.URL, error) {
+	next, err := page.RedirectTarget(base, rawLoc)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(next.Hostname(), domain) {
+		return nil, fmt.Errorf("redirected off %s to %s", domain, next.Hostname())
+	}
+	return next, nil
+}
+
+// errRedirectDisallowed is a redirect to a path the site's robots.txt
+// disallows: the target is not requested.
+var errRedirectDisallowed = errors.New("redirect target disallowed by robots.txt")
+
 // fetchSameHost fetches rawURL through d via srcutil.GetExchange under
 // per-request timeout and maxBytes limit, pacing via pacer when non-nil,
-// refusing any request or redirect off domain, routing HTTP 429 through
-// srcutil's HostThrottle and rate-limit handling, and refusing any body
-// exceeding maxBytes.
+// following up to maxRedirects same-host HTTPS 3xx hops, refusing any request
+// or redirect off domain, routing HTTP 429 through srcutil's HostThrottle and
+// rate-limit handling, and refusing any body exceeding maxBytes. allow, when
+// non-nil, is the robots.txt check every redirect target must pass before it
+// is requested (rawURL itself is the caller's to check); a target it refuses
+// fails the fetch with errRedirectDisallowed. The robots.txt read passes nil.
 func fetchSameHost(
 	ctx context.Context,
 	d egress.Doer,
@@ -329,66 +374,101 @@ func fetchSameHost(
 	accept string,
 	timeout time.Duration,
 	maxBytes int64,
+	allow func(path string) bool,
 ) (fetchResponse, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" ||
-		u.User != nil || u.Port() != "" || !strings.EqualFold(u.Hostname(), domain) {
-		return fetchResponse{}, fmt.Errorf("site: refused non-same-host https URL %q", rawURL)
+	current, err := validateSameHostURL(rawURL, domain)
+	if err != nil {
+		return fetchResponse{}, err
 	}
 
-	if pacer != nil {
-		if err := pacer.Wait(ctx); err != nil {
-			return fetchResponse{}, err
-		}
-	}
-
-	rctx, cancel := context.WithTimeout(ctx, timeout)
-	// Bound retries to a single attempt under site.RequestTimeout (including
-	// past-date or zero Retry-After values) while still consulting and updating
-	// any HostThrottle carried by ctx.
-	reqCtx := srcutil.WithRetryBudget(rctx, -1)
 	hdr := http.Header{"User-Agent": {page.UserAgent}}
 	okStatus := func(code int) bool {
 		return code != http.StatusTooManyRequests
 	}
 
-	var capture retryAfterCaptureDoer
-	var exchangeDoer egress.Doer
-	if d != nil {
-		capture.base = d
-		exchangeDoer = &capture
-	}
-	x, err := srcutil.GetExchange(reqCtx, exchangeDoer, rawURL, hdr, accept, maxBytes, okStatus)
-	rctxErr := rctx.Err()
-	cancel()
-	if err != nil {
-		if ctx.Err() != nil {
-			return fetchResponse{}, ctx.Err()
+	for hops := 0; ; hops++ {
+		if err := ctx.Err(); err != nil {
+			return fetchResponse{}, err
 		}
-		if errors.Is(err, srcutil.ErrBodyTooLarge) {
-			return fetchResponse{}, fmt.Errorf("%w (%d bytes limit) for %s", errBodyTooLarge, maxBytes, rawURL)
-		}
-		if errors.Is(err, srcutil.ErrRateLimited) {
-			if capture.retryAfter != "" {
-				return fetchResponse{}, fmt.Errorf("site: %s returned HTTP 429 (Retry-After: %s): %w", rawURL, capture.retryAfter, err)
+		if pacer != nil {
+			if err := pacer.Wait(ctx); err != nil {
+				return fetchResponse{}, err
 			}
-			return fetchResponse{}, fmt.Errorf("site: %s: %w", rawURL, err)
 		}
-		if errors.Is(rctxErr, context.DeadlineExceeded) {
-			return fetchResponse{}, fmt.Errorf("site: %s timed out after %s: %w", rawURL, timeout, context.DeadlineExceeded)
+
+		currentURL := current.String()
+		rctx, cancel := context.WithTimeout(ctx, timeout)
+		// Bound retries to a single attempt under site.RequestTimeout (including
+		// past-date or zero Retry-After values) while still consulting and updating
+		// any HostThrottle carried by ctx.
+		reqCtx := srcutil.WithRetryBudget(rctx, -1)
+
+		var capture retryAfterCaptureDoer
+		var exchangeDoer egress.Doer
+		if d != nil {
+			capture.base = d
+			exchangeDoer = &capture
 		}
-		return fetchResponse{}, fmt.Errorf("site: get %s: %w", rawURL, err)
-	}
+		x, err := srcutil.GetExchange(reqCtx, exchangeDoer, currentURL, hdr, accept, maxBytes, okStatus)
+		rctxErr := rctx.Err()
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return fetchResponse{}, ctx.Err()
+			}
+			if errors.Is(err, srcutil.ErrBodyTooLarge) {
+				return fetchResponse{}, fmt.Errorf("%w (%d bytes limit) for %s", errBodyTooLarge, maxBytes, currentURL)
+			}
+			if errors.Is(err, srcutil.ErrRateLimited) {
+				if capture.retryAfter != "" {
+					return fetchResponse{}, fmt.Errorf("site: %s returned HTTP 429 (Retry-After: %s): %w", currentURL, capture.retryAfter, err)
+				}
+				return fetchResponse{}, fmt.Errorf("site: %s: %w", currentURL, err)
+			}
+			if errors.Is(rctxErr, context.DeadlineExceeded) {
+				return fetchResponse{}, fmt.Errorf("site: %s timed out after %s: %w", currentURL, timeout, context.DeadlineExceeded)
+			}
+			return fetchResponse{}, fmt.Errorf("site: get %s: %w", currentURL, err)
+		}
 
-	if x.FinalURL != nil && !strings.EqualFold(x.FinalURL.Hostname(), domain) {
-		return fetchResponse{}, fmt.Errorf("site: %s redirected off %s to %s", rawURL, domain, x.FinalURL.Hostname())
-	}
+		if x.FinalURL != nil && !strings.EqualFold(x.FinalURL.Hostname(), domain) {
+			return fetchResponse{}, fmt.Errorf("site: %s redirected off %s to %s", currentURL, domain, x.FinalURL.Hostname())
+		}
 
-	return fetchResponse{
-		status: x.Status,
-		header: x.Header,
-		body:   x.Body,
-	}, nil
+		if page.IsRedirectStatus(x.Status) {
+			if hops >= maxRedirects {
+				return fetchResponse{}, fmt.Errorf("site: %s: %w (more than %d)", currentURL, egress.ErrTooManyRedirects, maxRedirects)
+			}
+			loc := strings.Trim(x.Header.Get("Location"), " \t")
+			if loc == "" {
+				return fetchResponse{}, fmt.Errorf("site: %s returned HTTP %d without Location header", currentURL, x.Status)
+			}
+			base := current
+			if x.FinalURL != nil {
+				base = x.FinalURL
+			}
+			next, err := resolveSameHostRedirect(base, loc, domain)
+			if err != nil {
+				return fetchResponse{}, fmt.Errorf("site: %s: %w", currentURL, err)
+			}
+			if allow != nil && !allow(requestPath(next)) {
+				return fetchResponse{}, fmt.Errorf("site: %s: %w: %s", currentURL, errRedirectDisallowed, requestPath(next))
+			}
+			current = next
+			continue
+		}
+
+		final := current
+		if x.FinalURL != nil {
+			final = x.FinalURL
+		}
+		return fetchResponse{
+			status: x.Status,
+			header: x.Header,
+			body:   x.Body,
+			final:  final,
+		}, nil
+	}
 }
 
 func resolveCandidates(

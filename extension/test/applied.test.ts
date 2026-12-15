@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   DISMISS_QUIET_MS, ID_PARAMS, MAX_URL_BYTES, type AppliedUi, type Offer,
-  createAppliedFlow, isFinalSubmit, legacyPostingKey, offerSubject, pageKey, parseFind, parseFindKey, postingKey,
+  createAppliedFlow, isFinalSubmit, legacyPostingKey, linkedInLegacyKey, offerSubject, pageKey, parseFind, parseFindKey, postingKey,
 } from "../src/applied";
 import type { ToBackground } from "../src/messages";
 import vectors from "./vectors/joburl.json";
@@ -36,7 +36,7 @@ describe("pageKey", () => {
   });
 
   test("the job-naming parameters are the ones internal/joburl keeps", () => {
-    expect(ID_PARAMS).toEqual(["gh_jid", "jid", "job_id", "jobid", "req_id", "career_job_req_id", "jobId"]);
+    expect(ID_PARAMS).toEqual(["gh_jid", "jid", "job_id", "jobid", "req_id", "career_job_req_id", "jobId", "currentJobId"]);
   });
 
   // pageKey is what jobFind sends to internal/joburl, so it stays route-specific on Workday;
@@ -119,7 +119,10 @@ describe("postingKey", () => {
   });
 
   test("Greenhouse, Lever, Ashby and every other board keep the pageKey the vectors pin", () => {
-    for (const c of vectors.cases) expect(postingKey(c.in)).toBe(c.out);
+    for (const c of vectors.cases) {
+      if (c.in.includes("linkedin.com")) continue;
+      expect(postingKey(c.in)).toBe(c.out);
+    }
     expect(postingKey("https://jobs.lever.co/acme/abc-1/apply")).toBe("https://jobs.lever.co/acme/abc-1/apply");
     expect(postingKey("https://jobs.ashbyhq.com/acme/uuid/application")).toBe("https://jobs.ashbyhq.com/acme/uuid/application");
   });
@@ -146,6 +149,21 @@ describe("postingKey", () => {
   for (const c of vectors.workday_cases) {
     test(`workday vector: ${JSON.stringify(c.in)} -> ${JSON.stringify(c.out)}`, () => {
       expect(postingKey(c.in)).toBe(c.out);
+    });
+  }
+
+  // internal/joburl replays the same linkedin_cases vectors, so Go, TS and Swift cannot drift apart.
+  for (const c of vectors.linkedin_cases) {
+    test(`linkedin vector: ${JSON.stringify(c.in)} -> ${JSON.stringify(c.out)}`, () => {
+      expect(postingKey(c.in)).toBe(c.out);
+    });
+  }
+});
+
+describe("linkedInLegacyKey: a LinkedIn cover letter's key before routes folded (read-only fallback)", () => {
+  for (const c of vectors.linkedin_legacy_cases) {
+    test(`linkedin legacy vector: ${JSON.stringify(c.in)} -> ${JSON.stringify(c.out)}`, () => {
+      expect(linkedInLegacyKey(c.in)).toBe(c.out);
     });
   }
 });

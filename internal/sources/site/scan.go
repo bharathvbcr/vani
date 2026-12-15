@@ -134,7 +134,7 @@ func scanSitePages(
 		recordDisallowed("/")
 		out.notes = append(out.notes, "homepage / disallowed by robots.txt")
 	} else {
-		body, status, err := fetchHTML(ctx, d, pacer, homeURL, domain, timeout)
+		body, status, pageURL, err := fetchHTML(ctx, d, pacer, homeURL, domain, timeout, policyCheck(policy, recordDisallowed))
 		if err != nil {
 			if ctx.Err() != nil {
 				return scanResult{}, ctx.Err()
@@ -151,11 +151,13 @@ func scanSitePages(
 			if sc.truncated != "" {
 				out.notes = append(out.notes, fmt.Sprintf("homepage %s truncated: %s", homeURL, sc.truncated))
 			}
-			base := documentBase(homeURL, sc)
+			// A redirected homepage's references resolve against the page
+			// that answered; homeURL stays its identity in notes and sources.
+			base := documentBase(pageURL, sc)
 			out.company = extractCompany(sc.ogSiteName, sc.title)
 			out.iconURL = selectIconURL(sc.icons, base)
 
-			links, iframes := resolvePageElements(sc, homeURL, base)
+			links, iframes := resolvePageElements(sc, pageURL, base)
 			for _, src := range iframes {
 				if du, ok := newDiscoveredURL(src, "iframe", homeURL); ok {
 					addURL(du)
@@ -218,7 +220,7 @@ func scanSitePages(
 		}
 
 		careerPagesRead++
-		body, status, err := fetchHTML(ctx, d, pacer, next.url, domain, timeout)
+		body, status, pageURL, err := fetchHTML(ctx, d, pacer, next.url, domain, timeout, policyCheck(policy, recordDisallowed))
 		if err != nil {
 			if ctx.Err() != nil {
 				return scanResult{}, ctx.Err()
@@ -238,7 +240,7 @@ func scanSitePages(
 		if sc.truncated != "" {
 			out.notes = append(out.notes, fmt.Sprintf("career page %s truncated: %s", next.url, sc.truncated))
 		}
-		base := documentBase(next.url, sc)
+		base := documentBase(pageURL, sc)
 		if out.company == "" {
 			out.company = extractCompany(sc.ogSiteName, sc.title)
 		}
@@ -246,7 +248,7 @@ func scanSitePages(
 			out.iconURL = selectIconURL(sc.icons, base)
 		}
 
-		links, iframes := resolvePageElements(sc, next.url, base)
+		links, iframes := resolvePageElements(sc, pageURL, base)
 		for _, src := range iframes {
 			if du, ok := newDiscoveredURL(src, "iframe", next.url); ok {
 				addURL(du)
@@ -267,6 +269,9 @@ func scanSitePages(
 	return out, nil
 }
 
+// fetchHTML reads one same-host HTML page. pageURL is the URL that answered
+// after any redirects (rawURL when there were none), the base for the page's
+// relative references. allow is fetchSameHost's redirect check.
 func fetchHTML(
 	ctx context.Context,
 	d egress.Doer,
@@ -274,7 +279,8 @@ func fetchHTML(
 	rawURL string,
 	domain string,
 	timeout time.Duration,
-) ([]byte, int, error) {
+	allow func(string) bool,
+) (body []byte, status int, pageURL string, err error) {
 	resp, err := fetchSameHost(
 		ctx,
 		d,
@@ -284,17 +290,22 @@ func fetchHTML(
 		"text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
 		timeout,
 		MaxHTMLBytes,
+		allow,
 	)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, "", err
+	}
+	pageURL = rawURL
+	if resp.final != nil {
+		pageURL = resp.final.String()
 	}
 	if resp.status < 200 || resp.status >= 300 {
-		return nil, resp.status, nil
+		return nil, resp.status, pageURL, nil
 	}
 	if !isHTMLResponse(resp.header.Get("Content-Type"), resp.body) {
-		return nil, resp.status, fmt.Errorf("non-HTML response (Content-Type %q)", cleanLine(resp.header.Get("Content-Type"), 80))
+		return nil, resp.status, pageURL, fmt.Errorf("non-HTML response (Content-Type %q)", cleanLine(resp.header.Get("Content-Type"), 80))
 	}
-	return resp.body, resp.status, nil
+	return resp.body, resp.status, pageURL, nil
 }
 
 func isHTMLResponse(contentType string, body []byte) bool {

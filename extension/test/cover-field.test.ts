@@ -92,19 +92,25 @@ describe("cover letter fields", () => {
     expect(textBranch).not.toContain("getResume");
   });
 
-  test("coverKey matches all shared joburl.json cases and Workday normalization vectors", () => {
+  test("coverKey matches all shared joburl.json cases, Workday and LinkedIn normalization vectors", () => {
     const vectors = JSON.parse(
       readFileSync(join(import.meta.dir, "vectors/joburl.json"), "utf8"),
     ) as {
       cases: Array<{ in: string; out: string | null }>;
       workday_cases: Array<{ in: string; out: string }>;
+      linkedin_cases: Array<{ in: string; out: string }>;
     };
     expect(vectors.cases.length).toBeGreaterThan(40);
     for (const c of vectors.cases) {
+      if (c.in.includes("linkedin.com")) continue;
       expect(coverKey(c.in)).toBe(c.out);
     }
     expect(vectors.workday_cases.length).toBeGreaterThan(10);
     for (const c of vectors.workday_cases) {
+      expect(coverKey(c.in)).toBe(c.out);
+    }
+    expect(vectors.linkedin_cases.length).toBeGreaterThan(10);
+    for (const c of vectors.linkedin_cases) {
       expect(coverKey(c.in)).toBe(c.out);
     }
   });
@@ -125,6 +131,40 @@ describe("cover letter fields", () => {
       { op: "coverInfo", key: canonical },
       { op: "coverOpen", key: canonical },
     ]);
+  });
+
+  test("a LinkedIn letter bound under the pre-fold view URL is still found on that page; the canonical key is asked first", async () => {
+    const slug = "https://www.linkedin.com/jobs/view/staff-engineer-4489148114";
+    const canonical = "https://www.linkedin.com/jobs/view/4489148114";
+    for (const type of ["coverGet", "coverInfo", "coverOpen"] as const) {
+      const seen: Array<Record<string, unknown>> = [];
+      const native = async (op: object) => {
+        const o = op as Record<string, unknown>;
+        seen.push(o);
+        return o.key === slug ? { found: true, body: "Dear team," } : { found: false };
+      };
+      const got = await runCover({ type, url: `${slug}/?refId=x` }, native);
+      expect(seen).toEqual([{ op: type, key: canonical }, { op: type, key: slug }]);
+      expect(got).toEqual({ found: true, body: "Dear team," });
+    }
+  });
+
+  test("the fallback never runs for a found letter, an error, a canonical URL or a shared search page", async () => {
+    const slug = "https://www.linkedin.com/jobs/view/staff-engineer-4489148114";
+    const cases: Array<[string, unknown, number]> = [
+      [slug, { found: true, body: "x" }, 1], // found under the canonical key: one call
+      [slug, { error: "down", code: "unreachable" }, 1], // a lookup that could not run is not "not found"
+      [slug, null, 1], // nor is a malformed reply
+      ["https://www.linkedin.com/jobs/view/4489148114", { found: false }, 1], // already canonical: no older key
+      ["https://www.linkedin.com/jobs/search/?currentJobId=4489148114", { found: false }, 1], // the bare search key was shared by every job
+      ["https://boards.greenhouse.io/acme/jobs/1", { found: false }, 1],
+    ];
+    for (const [url, reply, calls] of cases) {
+      let n = 0;
+      const got = await runCover({ type: "coverGet", url }, async () => { n++; return reply; });
+      expect([url, n]).toEqual([url, calls]);
+      expect(got).toEqual(reply);
+    }
   });
 
   test("parseCoverInfo and parseCoverOpen validate replies without leaking PDF bytes", () => {

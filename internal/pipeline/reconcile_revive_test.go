@@ -637,3 +637,53 @@ func TestReviveKeepsWorkedDigestedBoardCopyOpen(t *testing.T) {
 		})
 	}
 }
+
+// When a weak-keyed duplicate revives and a Dropped ATS record sorts before an
+// open Digested ATS record for the same tuple and requisition id, atsTwinSharing
+// skips the Dropped record so reviveDuplicate retargets onto the open Digested
+// ATS record instead of reviving as Live beside it.
+func TestReviveWeakCopySkipsDroppedATSRecordSortingBeforeOpenDigestedATS(t *testing.T) {
+	fk, err := posting.FallbackKey("Acme", "Staff Engineer", "Remote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	xBoard := sources.Board{ATS: posting.Other, Token: "x"}
+	weak := posting.Posting{
+		Key: fk, ATS: posting.Other, Company: "Acme", Title: "Staff Engineer",
+		Location: "Remote", URL: "https://x.example/a?req_id=R-10234", Description: "d",
+	}
+
+	for _, tc := range []struct {
+		name string
+		ann  map[string]string
+	}{
+		{"plain duplicate", nil},
+		{"remembered digested duplicate", map[string]string{DuplicateFromKey: string(posting.Digested)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			// gh1 sorts before gh2; gh1 is Dropped and gh2 is Digested.
+			gh1 := ghBare(t, "1", "Staff Engineer", "Remote")
+			gh1.URL = "https://boards.greenhouse.io/acme/jobs/1?req_id=R-10234"
+			gh2 := ghBare(t, "2", "Staff Engineer", "Remote")
+			gh2.URL = "https://boards.greenhouse.io/acme/jobs/2?req_id=R-10234"
+			reconcileOne(t, l, board, t0, gh1, gh2)
+			for _, ev := range []ledger.Event{
+				{V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: gh1.Key, Status: posting.Dropped, Reason: "dropped"},
+				{V: ledger.SchemaVersion, At: t0.Add(2 * time.Minute), Key: gh2.Key, Status: posting.Digested, Reason: "digested"},
+			} {
+				if err := l.Append(ctx, ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Seed weak as a duplicate of a missing survivor so reviveDuplicate triggers.
+			seedDuplicate(t, l, weak, t0, tc.ann)
+
+			s := reconcileOne(t, l, xBoard, reviveDay(1), weak)
+			if s.Revived != 1 {
+				t.Fatalf("summary %+v, want Revived=1", s)
+			}
+			wantDuplicate(t, l, weak.Key, gh2.Key)
+		})
+	}
+}

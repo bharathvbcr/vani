@@ -932,6 +932,36 @@ describe("redirect-aware submit tracking", () => {
     expect(injectCalls).toBe(0);
   });
 
+  test("attachResume forwards busy and replyFailed frame failure arrays alongside failed", async () => {
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 4, url: APPLY_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "frameReady" }, frameSender);
+    const pdf = Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n").toString("base64");
+
+    tabReply = (_tabId, msg) => {
+      if ((msg as { type?: string }).type === "attachResume") return { error: "a fill is already running" };
+      return undefined;
+    };
+    const busyRes = await ask(
+      { type: "attachResume", name: "Resume_Synthetic.pdf", pdf, pickedAt: "" },
+      frameSender,
+    ) as { outcomes?: unknown[]; busy?: number[]; failed?: Array<{ frameId: number; error: string }> };
+    expect(busyRes.outcomes).toEqual([]);
+    expect(busyRes.busy).toEqual([4]);
+    expect(busyRes.failed).toEqual([{ frameId: 4, error: "a fill is already running" }]);
+
+    tabReply = (_tabId, msg) => {
+      if ((msg as { type?: string }).type === "attachResume") return { error: "frame handler failed" };
+      return undefined;
+    };
+    const replyRes = await ask(
+      { type: "attachResume", name: "Resume_Synthetic.pdf", pdf, pickedAt: "" },
+      frameSender,
+    ) as { outcomes?: unknown[]; replyFailed?: number[]; failed?: Array<{ frameId: number; error: string }> };
+    expect(replyRes.outcomes).toEqual([]);
+    expect(replyRes.replyFailed).toEqual([4]);
+    expect(replyRes.failed).toEqual([{ frameId: 4, error: "frame handler failed" }]);
+  });
+
   test("submitBegin snapshots cached resolvedJobUrl without native lookups and survives cross-subdomain confirmation redirect", async () => {
     const POSTING_URL = "https://careers.acme.com/jobs/42";
     const REVIEW_URL = "https://careers.acme.com/apply/review";

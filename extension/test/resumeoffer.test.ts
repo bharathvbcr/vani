@@ -645,4 +645,113 @@ describe("retryable cross-frame attach on transport failure", () => {
     expect(h.asked.at(-1)).toEqual(["view", "dismiss"]);
     expect(h.log.at(-1)).toContain("Saved Resume_Acme_AI.pdf for the previous job without touching this page.");
   });
+
+  test("timedOut frame reply keeps pendingRetry, offers retry with timeout copy, and succeeds on retry", async () => {
+    let attempts = 0;
+    const h = harness({
+      attach: async () => {
+        attempts++;
+        if (attempts === 1) {
+          return {
+            outcomes: [],
+            timedOut: [4],
+            failed: [{ frameId: 4, error: "frame 4: no answer in 20 s" }],
+          };
+        }
+        return { outcomes: [{ label: "Resume/CV", filled: true, review: true }] };
+      },
+    });
+
+    await h.offer.build();
+    expect(attempts).toBe(1);
+    expect(h.asked.at(-1)).toEqual(["retry", "view", "choose", "dismiss"]);
+    expect(h.log.at(-1)).toContain("the form frame timed out");
+    expect(h.log.at(-1)).not.toContain("resume box is gone");
+
+    await h.offer.retry();
+    expect(attempts).toBe(2);
+    expect(h.saves.length).toBe(1);
+    expect(h.asked.at(-1)).toEqual(["view", "dismiss"]);
+    expect(h.log.at(-1)).toMatch(/^ask: Attached Resume_Acme_AI\.pdf \(yellow\)\./);
+  });
+
+  test("busy frame reply keeps pendingRetry, offers retry with busy copy, and succeeds on retry", async () => {
+    let attempts = 0;
+    const h = harness({
+      attach: async () => {
+        attempts++;
+        if (attempts === 1) {
+          return {
+            outcomes: [],
+            busy: [7],
+            failed: [{ frameId: 7, error: "a fill is already running" }],
+          };
+        }
+        return { outcomes: [{ label: "Resume/CV", filled: true, review: true }] };
+      },
+    });
+
+    await h.offer.build();
+    expect(attempts).toBe(1);
+    expect(h.asked.at(-1)).toEqual(["retry", "view", "choose", "dismiss"]);
+    expect(h.log.at(-1)).toContain("the form frame is busy with another fill");
+    expect(h.log.at(-1)).not.toContain("resume box is gone");
+
+    await h.offer.retry();
+    expect(attempts).toBe(2);
+    expect(h.asked.at(-1)).toEqual(["view", "dismiss"]);
+    expect(h.log.at(-1)).toMatch(/^ask: Attached Resume_Acme_AI\.pdf \(yellow\)\./);
+  });
+
+  test("replyFailed and failed-only replies keep pendingRetry, offer retry without leaking raw errors, and succeed on retry", async () => {
+    for (const firstReply of [
+      { outcomes: [], replyFailed: [5], failed: [{ frameId: 5, error: "https://private.example/leak" }] },
+      { outcomes: [], failed: [{ frameId: 6, error: "malformed reply" }] },
+      { outcomes: [], error: "no reply" },
+    ]) {
+      let attempts = 0;
+      const h = harness({
+        attach: async () => {
+          attempts++;
+          if (attempts === 1) return firstReply;
+          return { outcomes: [{ label: "Resume/CV", filled: true, review: true }] };
+        },
+      });
+      await h.offer.build();
+      expect(h.asked.at(-1)).toEqual(["retry", "view", "choose", "dismiss"]);
+      expect(h.log.at(-1)).toContain("the form frame did not respond");
+      expect(h.log.at(-1)).not.toContain("resume box is gone");
+      expect(h.log.at(-1)).not.toContain("private.example");
+
+      await h.offer.retry();
+      expect(attempts).toBe(2);
+      expect(h.asked.at(-1)).toEqual(["view", "dismiss"]);
+    }
+  });
+});
+
+describe("Retry survives View", () => {
+  test("after a timed-out attach, View (opened or not) keeps Retry on the bar, and Retry still attaches", async () => {
+    for (const openReply of [{}, { error: "the Vani Apply Mac app isn't reachable" }]) {
+      let attempts = 0;
+      const h = harness({
+        attach: async () => {
+          attempts++;
+          if (attempts === 1) return { outcomes: [], timedOut: [4], failed: [{ frameId: 4, error: "frame 4: no answer in 20 s" }] };
+          return { outcomes: [{ label: "Resume/CV", filled: true, review: true }] };
+        },
+        open: async () => openReply,
+      });
+      await h.offer.build();
+      expect(h.asked.at(-1)).toEqual(["retry", "view", "choose", "dismiss"]);
+      await h.offer.view();
+      expect(h.asked.at(-1)).toContain("retry");
+      await h.offer.retry();
+      expect(attempts).toBe(2);
+      expect(h.asked.at(-1)).toEqual(["view", "dismiss"]);
+      // Once attached, View offers no Retry.
+      await h.offer.view();
+      expect(h.asked.at(-1)).toEqual(["view", "dismiss"]);
+    }
+  });
 });

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -56,18 +57,36 @@ var newProviderDoer = func(host string, maxBody int64) (egress.Doer, error) {
 // holds, so a redirect off it is refused. Tests replace it so none reaches the
 // network.
 var newSiteDiscoverDoer = func(domain string) (egress.Doer, error) {
-	return egress.New(egress.Config{AllowedHosts: []string{domain}, MaxBodyBytes: site.MaxSitemapBytes + 1})
+	return egress.New(siteDiscoverEgressConfig(domain))
+}
+
+// siteDiscoverEgressConfig is the egress.Config of newSiteDiscoverDoer. It
+// follows no redirect itself: site.Discover follows each hop by hand, so it
+// checks the hop's host and robots.txt before requesting it.
+func siteDiscoverEgressConfig(domain string) egress.Config {
+	return egress.Config{
+		AllowedHosts: []string{domain},
+		MaxBodyBytes: site.MaxSitemapBytes + 1,
+		NoRedirects:  true,
+	}
+}
+
+// resolveEgressConfig returns the egress.Config for `watchlist discover --url --resolve`.
+// MaxBodyBytes allows site.Discover to read sitemaps up to site.MaxSitemapBytes
+// while resolve.fetchURL still enforces resolve.MaxBodyBytes via srcutil.readBody.
+func resolveEgressConfig(allowed []string) egress.Config {
+	return egress.Config{
+		AllowedHosts: allowed,
+		MaxBodyBytes: site.MaxSitemapBytes + 1,
+		NoRedirects:  true,
+	}
 }
 
 // newResolveDoer is the egress client `watchlist discover --url --resolve` uses.
 // It is restricted to the owner's explicit allowed_hosts. Tests replace it so
 // none reaches the network.
 var newResolveDoer = func(allowed []string) (egress.Doer, error) {
-	return egress.New(egress.Config{
-		AllowedHosts: allowed,
-		MaxBodyBytes: resolve.MaxBodyBytes + 1,
-		NoRedirects:  true,
-	})
+	return egress.New(resolveEgressConfig(allowed))
 }
 
 // discoverSleep waits between pages; nil is the real wait. Tests replace it.
@@ -271,6 +290,7 @@ func (e *env) watchlistDiscover(args []string) error {
 		return e.discoverProfile(profileDiscoverOptions{
 			filters:      freehire.Query{Country: *country, WorkMode: *workMode, Seniority: *seniority},
 			pages:        *pages,
+			providers:    *providersFlag,
 			asJSON:       *asJSON,
 			allowHost:    *allow,
 			maxSearches:  *maxSearches,
@@ -308,7 +328,8 @@ func (e *env) watchlistDiscover(args []string) error {
 	if err := e.ensureProviderHosts(&cfg, selectedNames, *allow); err != nil {
 		return err
 	}
-	providers, err := buildDiscoverProviders(selectedNames, *pages)
+	warnUnsupportedFilters(e.stderr, selectedNames, q.Country, q.WorkMode, q.Seniority)
+	providers, err := e.buildDiscoverProviders(selectedNames, *pages)
 	if err != nil {
 		return err
 	}
@@ -437,17 +458,20 @@ func parseProviderNames(raw string) ([]string, error) {
 	return out, nil
 }
 
-// defaultProviderNames chooses freehire plus any additional approved providers
-// whose host is already in allowed_hosts.
+// defaultProviderNames chooses the providers whose host is already in
+// allowed_hosts, in knownDiscoverProviders order. With none approved it is
+// freehire alone, whose host check then asks to be allowed (--allow-host), as
+// before other providers existed. An explicit --providers list skips this and
+// keeps ensureProviderHosts' check for every host it names.
 func defaultProviderNames(allowed []string) []string {
-	names := []string{freehire.ProviderName}
+	var names []string
 	for _, s := range knownDiscoverProviders {
-		if s.name == freehire.ProviderName {
-			continue
-		}
 		if egress.AllowsHost(allowed, s.host) {
 			names = append(names, s.name)
 		}
+	}
+	if len(names) == 0 {
+		return []string{freehire.ProviderName}
 	}
 	return names
 }
@@ -485,7 +509,41 @@ func (e *env) ensureProviderHosts(cfg *config.Config, names []string, allow bool
 	return nil
 }
 
-func buildDiscoverProviders(names []string, pages int) ([]discover.Provider, error) {
+func warnUnsupportedFilters(w io.Writer, names []string, country, workMode, seniority string) {
+	var filters []string
+	if strings.TrimSpace(country) != "" {
+		filters = append(filters, "--country")
+	}
+	if strings.TrimSpace(workMode) != "" {
+		filters = append(filters, "--work-mode")
+	}
+	if strings.TrimSpace(seniority) != "" {
+		filters = append(filters, "--seniority")
+	}
+	if len(filters) == 0 {
+		return
+	}
+	var unsupported []string
+	for _, n := range names {
+		if n != freehire.ProviderName {
+			unsupported = append(unsupported, n)
+		}
+	}
+	if len(unsupported) == 0 {
+		return
+	}
+	verb := "apply"
+	ignoreVerb := "are"
+	if len(filters) == 1 {
+		verb = "applies"
+		ignoreVerb = "is"
+	}
+	fmt.Fprintf(w, "warning: %s %s to %s only and %s ignored by %s\n",
+		strings.Join(filters, ", "), verb, freehire.ProviderName, ignoreVerb, strings.Join(unsupported, ", "))
+}
+
+func (e *env) buildDiscoverProviders(names []string, pages int) ([]discover.Provider, error) {
+	var w *wired
 	out := make([]discover.Provider, 0, len(names))
 	for _, name := range names {
 		spec, ok := providerSpecByName(name)
@@ -505,14 +563,18 @@ func buildDiscoverProviders(names []string, pages int) ([]discover.Provider, err
 				Sleep: discoverSleep,
 			}))
 		case dhimalayas.ProviderName:
+			if w == nil {
+				w = &wired{stateDir: e.stateDir, warn: e.stderr}
+			}
 			out = append(out, dhimalayas.Provider{
-				Doer:  doer,
-				Pages: pages,
-				Gap:   dhimalayas.PageGap,
-				Sleep: discoverSleep,
+				Doer:        doer,
+				Credentials: w.himalayasCredentials,
+				Pages:       pages,
+				Gap:         dhimalayas.PageGap,
+				Sleep:       discoverSleep,
 			})
 		case dremoteok.ProviderName:
-			out = append(out, dremoteok.Provider{Doer: doer})
+			out = append(out, dremoteok.NewProvider(doer))
 		}
 	}
 	return out, nil

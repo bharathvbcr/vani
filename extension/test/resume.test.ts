@@ -441,6 +441,24 @@ describe("runResume: the canonical key, then the key a resume was stored under b
     });
   });
 
+  // PR #636 round 3: a resume bound before LinkedIn's routes folded sits under the view page's slug key (main's key, no
+  // query). Opened again with ?currentJobId= naming the same posting, it is that posting's and is read automatically; a
+  // bare search key (every job on that page shared it) never is.
+  test("a LinkedIn slug key from before the fold is read automatically when the page names the same posting", async () => {
+    const li = "https://www.linkedin.com/jobs";
+    const slug = `${li}/view/staff-engineer-4489148114`;
+    const m = mac({ [slug]: B64 });
+    expect(await runResume({ type: "resumeGet", url: `${slug}/?currentJobId=4489148114` }, m.native)).toMatchObject({ found: true, pdf: B64 });
+    expect(m.calls[0]).toEqual({ op: "resumeGet", key: `${li}/view/4489148114` });
+    expect(await runResume({ type: "resumeDelete", url: `${slug}/?currentJobId=4489148114` }, m.native)).toEqual({ ok: true, removed: true });
+    expect(m.bound).toEqual({});
+
+
+    const search = mac({ [`${li}/search`]: B64 });
+    expect(await runResume({ type: "resumeGet", url: `${li}/search/?currentJobId=4489148114` }, search.native)).toEqual({ found: false });
+    expect(search.calls.map(c => c.key)).not.toContain(`${li}/search`);
+  });
+
   test("a bad request is refused before any call", async () => {
     const m = mac();
     expect(await runResume({ type: "resumeGet", url: "chrome://extensions" }, m.native)).toMatchObject({ code: "bad_request" });

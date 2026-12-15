@@ -62,6 +62,13 @@ import (
 type workedOn struct {
 	stateDir string
 	openRecs map[posting.Key]ledger.Record
+	// folded are the Duplicate records, so canCarryOver can check a survivor
+	// that wrong-way repair is about to reopen against the copy's text.
+	folded map[posting.Key]ledger.Record
+	// bodyOf reads a folded survivor's evicted body back (ledger.Get): the
+	// snapshot readWorkedOn is given (ledger.All) never carries a Duplicate
+	// record's description. Nil, or a body it cannot read, fails closed.
+	bodyOf   func(posting.Key) (ledger.Record, bool)
 	textMemo manualtriage.TextMemo
 
 	keys     map[posting.Key]bool                 // marks and labels: protect the copy whatever the survivor
@@ -83,7 +90,8 @@ type workedOn struct {
 	mu         sync.Mutex
 	probed     map[posting.Key]bool
 	probeFails map[string]int // store -> postings it could not be asked about
-	carryFails int            // copies whose reading carryover write failed
+	hydrated   map[posting.Key]ledger.Record
+	carryFails int // copies whose reading carryover write failed
 }
 
 // storeRead is what reading one line store gave: Keys protected, Tolerated
@@ -120,7 +128,11 @@ var errOverBound = errors.New("over its bound")
 // <stateDir>/eval/labels as well as any extra labelDirs configured.
 func readWorkedOn(stateDir string, recs []ledger.Record, labelDirs []string) *workedOn {
 	openRecs := make(map[posting.Key]ledger.Record, len(recs))
+	folded := map[posting.Key]ledger.Record{}
 	for _, r := range recs {
+		if r.Status == posting.Duplicate {
+			folded[r.Key] = r
+		}
 		if r.Status == posting.Dead || r.Status == posting.Duplicate || r.Status == posting.Dropped {
 			continue
 		}
@@ -129,6 +141,7 @@ func readWorkedOn(stateDir string, recs []ledger.Record, labelDirs []string) *wo
 	w := &workedOn{
 		stateDir:   stateDir,
 		openRecs:   openRecs,
+		folded:     folded,
 		keys:       map[posting.Key]bool{},
 		triage:     map[posting.Key]bool{},
 		readings:   map[posting.Key]manualtriage.Reading{},
@@ -387,6 +400,85 @@ func (w *workedOn) protects(copy, survivor posting.Key) bool {
 	hasSurv := w.survTriage[survivor]
 	w.mu.Unlock()
 	return !hasSurv
+}
+
+// canCarryOver reports whether copy is a job-board record whose only owner work
+// is a current manual triage reading eligible for carryover. It performs no
+// disk writes and is safe for concurrent use; any unreadable store, key-only
+// manual triage fallback, non-carryover owner work, evicted body, or
+// non-job-board classification returns false fail-closed.
+//
+// When survivor is already in the ledger (open, or folded as a Duplicate that
+// wrong-way repair would reopen), it must also pass carryOver's survivor-side
+// checks: no mark, no current reading of its own, a body, and the copy's text.
+// Otherwise the stages would disagree: repair would reopen the survivor that
+// carryOver then refuses, leaving both postings shown (or refolded every run).
+// A survivor not yet recorded (one Reconcile is admitting) is judged on the
+// copy alone; AnnotateNearDuplicates checks it once it is recorded.
+func (w *workedOn) canCarryOver(copy, survivor posting.Key) bool {
+	if len(w.unread) > 0 || w.keys[copy] || w.probedWork(copy) {
+		return false
+	}
+	if _, ok := w.readings[copy]; !ok || w.survMarks[survivor] {
+		return false
+	}
+	w.mu.Lock()
+	hasSurv := w.survTriage[survivor]
+	w.mu.Unlock()
+	if hasSurv {
+		return false
+	}
+	copyRec, ok := w.openRecs[copy]
+	if !ok || copyRec.BodyEvicted {
+		return false
+	}
+	if posting.SourceOfPosting(copy, copyRec.Posting.SourceHost).Name == "" {
+		return false
+	}
+	survRec, known := w.openRecs[survivor]
+	if !known {
+		survRec, known = w.folded[survivor]
+		if known && survRec.BodyEvicted {
+			survRec = w.foldedBody(survRec)
+		}
+	}
+	if !known {
+		return true
+	}
+	return !survRec.BodyEvicted && w.textMemo.TextSHA256(survRec.Posting) == w.textMemo.TextSHA256(copyRec.Posting)
+}
+
+// withBodies lets canCarryOver read a folded survivor's evicted body back
+// through get (the ledger's Get). It returns w.
+func (w *workedOn) withBodies(get func(posting.Key) (ledger.Record, bool)) *workedOn {
+	w.bodyOf = get
+	return w
+}
+
+// foldedBody returns r with its body read back through bodyOf, remembered per
+// key; r unchanged (still BodyEvicted) when there is no reader or the body
+// cannot be read.
+func (w *workedOn) foldedBody(r ledger.Record) ledger.Record {
+	if w.bodyOf == nil {
+		return r
+	}
+	w.mu.Lock()
+	got, ok := w.hydrated[r.Key]
+	w.mu.Unlock()
+	if ok {
+		return got
+	}
+	got, ok = w.bodyOf(r.Key)
+	if !ok || got.Status != posting.Duplicate {
+		got = r
+	}
+	w.mu.Lock()
+	if w.hydrated == nil {
+		w.hydrated = map[posting.Key]ledger.Record{}
+	}
+	w.hydrated[r.Key] = got
+	w.mu.Unlock()
+	return got
 }
 
 // carryOver transfers a current re-triage reading from a digested job-board

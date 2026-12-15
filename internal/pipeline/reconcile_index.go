@@ -305,6 +305,11 @@ type Reconciler struct {
 	// owner work (resume, letter, eval label, manual triage reading) that keeps
 	// it an immutable survivor against an arriving employer posting.
 	workedOn func(copy, survivor posting.Key) bool
+	// canCarryOver, when set, is a read-only check reporting whether a
+	// WorkedOn Digested job-board record holds only carryover-eligible work so
+	// an arriving employer posting can stay Live for handoff in
+	// AnnotateNearDuplicates.
+	canCarryOver func(copy, survivor posting.Key) bool
 	// live tunes the mass-absence rule (liveness.go); zero is the defaults.
 	live Liveness
 	// reopen, when set, applies pending reopens as full listings show their
@@ -330,8 +335,14 @@ func (r *Reconciler) Protect(f func(posting.Key) bool) { r.protected = f }
 // handoff in AnnotateNearDuplicates.
 func (r *Reconciler) WorkedOn(f func(copy, survivor posting.Key) bool) { r.workedOn = f }
 
+// CanCarryOver sets the read-only carryover eligibility check Reconcile
+// consults for WorkedOn Digested job-board records: when it returns true,
+// arriving employer postings stay Live so AnnotateNearDuplicates can carry the
+// work over once the employer posting reaches Digested.
+func (r *Reconciler) CanCarryOver(f func(copy, survivor posting.Key) bool) { r.canCarryOver = f }
+
 func (r *Reconciler) survivorPolicy() survivorPolicy {
-	return survivorPolicy{Protected: r.protected, WorkedOn: r.workedOn}
+	return survivorPolicy{Protected: r.protected, WorkedOn: r.workedOn, CanCarryOver: r.canCarryOver}
 }
 
 // NewReconciler returns a Reconciler over l; it reads the ledger at its first

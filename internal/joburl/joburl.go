@@ -40,7 +40,7 @@ var ErrInvalid = errors.New("not a usable http(s) URL")
 // posting from one path (Greenhouse's gh_jid on a company's own careers page).
 // They are kept, in this order, when their value is a plain identifier; every
 // other parameter is dropped. extension/src/applied.ts has the same list.
-var IDParams = []string{"gh_jid", "jid", "job_id", "jobid", "req_id", "career_job_req_id", "jobId"}
+var IDParams = []string{"gh_jid", "jid", "job_id", "jobid", "req_id", "career_job_req_id", "jobId", "currentJobId"}
 
 var (
 	idValue    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)

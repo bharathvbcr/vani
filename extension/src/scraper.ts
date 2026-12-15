@@ -1036,7 +1036,6 @@ export function namesPosting(url: string): boolean {
     return false;
   }
   if (ID_PARAMS.some(p => (u.searchParams.get(p) ?? "").trim() !== "")) return true;
-  if (/^\d+$/.test((u.searchParams.get("currentJobId") ?? "").trim())) return true;
   return isWorkableShortcodePath(u.pathname) || u.pathname.split("/").some(seg => /^\d+$/.test(seg) || /\d{4,}/.test(seg) || UUID.test(seg));
 }
 

@@ -32,20 +32,23 @@ export const FILL_HEARTBEAT_MS = 30_000;
 
 let fillClaimed = false;
 let fillRecording = false;
+let activeFillId: string | undefined;
 
 /**
  * Per-realm fill lock. Taken synchronously, before any await on the fill path.
  * The frame reply budget does not release it; releaseFillClaim does, when the fill returns or throws.
  */
-export function tryClaimFill(): boolean {
+export function tryClaimFill(fillId?: string): boolean {
   if (fillClaimed) return false;
   fillClaimed = true;
+  activeFillId = fillId;
   return true;
 }
 
 export function releaseFillClaim(): void {
   fillClaimed = false;
   fillRecording = false;
+  activeFillId = undefined;
 }
 
 /** A claimed fill has already called beginFill and is still recording writes. */
@@ -194,6 +197,7 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
   scan: isScanReply,
   fill: isFillReply,
   stillFilling: r => typeof r === "object" && r !== null && "shown" in r,
+  fillProbe: r => typeof r === "object" && r !== null && typeof (r as { active?: unknown }).active === "boolean",
   noFields: r => typeof r === "object" && r !== null && "shown" in r,
   submitPage: r => typeof r === "object" && r !== null && ("sent" in r || "code" in r || "error" in r),
   checkConfirm: r => typeof r === "object" && r !== null
@@ -537,6 +541,11 @@ export function contentListener(h: ContentHandlers): Listener {
       sendResponse({ shown });
       return false;
     }
+    if (msg.type === "fillProbe") {
+      const active = fillClaimHeld() && (msg.fillId === undefined || activeFillId === msg.fillId);
+      sendResponse({ active });
+      return false;
+    }
     if (msg.type === "clearMarks") {
       const clear = h.clearMarks;
       void Promise.resolve().then(() => clear?.()).then(() => sendResponse({ ok: true }), (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e) }));
@@ -602,7 +611,7 @@ export function contentListener(h: ContentHandlers): Listener {
     if (msg.type === "fill") {
       // Synchronous: a second message in this realm is rejected before h.fill, including before its first await.
       // Released when that fill returns or throws, not when the sender's frame budget expires.
-      if (!tryClaimFill()) {
+      if (!tryClaimFill(msg.fillId)) {
         try { h.fillBusy?.(); } catch { /* the refusal is still delivered */ }
         sendResponse({ error: FILL_BUSY });
         return false;

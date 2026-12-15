@@ -4,6 +4,7 @@ import (
 	"html"
 	"strings"
 
+	"github.com/bharathvbcr/Vani/internal/sources/htmlscan"
 	"github.com/bharathvbcr/Vani/internal/sources/htmltext"
 )
 
@@ -40,12 +41,12 @@ func oldScanHTML(doc string) scanned {
 			i += 4 + end + w
 			continue
 		}
-		if i+1 >= len(doc) || !isLetter(doc[i+1]) {
+		if i+1 >= len(doc) || !htmlscan.IsLetter(doc[i+1]) {
 			i++
 			continue
 		}
 		k := i + 1
-		for k < len(doc) && isNameByte(doc[k]) {
+		for k < len(doc) && htmlscan.IsNameByte(doc[k]) {
 			k++
 		}
 		name := lower[i+1 : k]
@@ -98,7 +99,7 @@ func oldParseAttrs(doc, lower string, pos int) (attrs map[string]string, end int
 	attrs = map[string]string{}
 	i := pos
 	for i < len(doc) {
-		for i < len(doc) && (isSpace(doc[i]) || doc[i] == '/') {
+		for i < len(doc) && (htmlscan.IsSpace(doc[i]) || doc[i] == '/') {
 			i++
 		}
 		if i >= len(doc) {
@@ -108,7 +109,7 @@ func oldParseAttrs(doc, lower string, pos int) (attrs map[string]string, end int
 			return attrs, i + 1, true
 		}
 		start := i
-		for i < len(doc) && !isSpace(doc[i]) && doc[i] != '=' && doc[i] != '>' && doc[i] != '/' {
+		for i < len(doc) && !htmlscan.IsSpace(doc[i]) && doc[i] != '=' && doc[i] != '>' && doc[i] != '/' {
 			i++
 		}
 		if i == start { // a stray "=" or similar; step over it
@@ -116,13 +117,13 @@ func oldParseAttrs(doc, lower string, pos int) (attrs map[string]string, end int
 			continue
 		}
 		key := lower[start:i]
-		for i < len(doc) && isSpace(doc[i]) {
+		for i < len(doc) && htmlscan.IsSpace(doc[i]) {
 			i++
 		}
 		val := ""
 		if i < len(doc) && doc[i] == '=' {
 			i++
-			for i < len(doc) && isSpace(doc[i]) {
+			for i < len(doc) && htmlscan.IsSpace(doc[i]) {
 				i++
 			}
 			if i >= len(doc) {
@@ -137,7 +138,7 @@ func oldParseAttrs(doc, lower string, pos int) (attrs map[string]string, end int
 				i += e + 2
 			} else {
 				s := i
-				for i < len(doc) && !isSpace(doc[i]) && doc[i] != '>' {
+				for i < len(doc) && !htmlscan.IsSpace(doc[i]) && doc[i] != '>' {
 					i++
 				}
 				val = doc[s:i]

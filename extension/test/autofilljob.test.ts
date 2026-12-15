@@ -524,6 +524,29 @@ describe("reply: a choice Fill would only infer is not a copy", () => {
   });
 });
 
+// PR #636 round 3: a promoted combobox carries its search input's maxlength as max_chars. That bounds what is typed to
+// search, not the option a withheld saved answer selects, so it does not drop the pick; a text field keeps its limit.
+describe("reply: a withheld pick for a combobox whose options were not read ignores the search box's limit", () => {
+  const sent = build([
+    src(info("Which office region do you prefer?", { kind: "select", options: [], maxChars: 2 })), // a0
+    src(info("Region code", { kind: "text", maxChars: 2 })), // a1
+  ], bankOf([answer("office region", ["Canada"], { sensitivity: "self_id" })], true));
+  const ask = (id: string) => parseAutofillReply({ fields: [{ id, action: "set", value_withheld: true, from: ["office region"], basis: "bank", confidence: "high", reason: "r" }] }, sent, "claude-code");
+  test("the combobox takes the saved option; the text field still refuses a value over its limit", () => {
+    const f = sent.fields.get("a0")!;
+    expect(f.options_unknown).toBe(true);
+    expect(f.max_chars).toBe(2);
+    const combo = ask("a0");
+    if (!combo.ok) throw new Error(combo.error);
+    expect(combo.dropped).toEqual([]);
+    expect(combo.proposals).toEqual([{ id: "a0", action: "set", text: "Canada", from: ["office region"], basis: "bank", confidence: "high", reason: "r", copy: true }]);
+    const text = ask("a1");
+    if (!text.ok) throw new Error(text.error);
+    expect(text.proposals).toEqual([]);
+    expect(text.dropped).toEqual([{ id: "a1", why: "the saved answer is 6 characters and the field takes 2" }]);
+  });
+});
+
 describe("reply: self-identification (setting on) is never shown to the provider", () => {
   const yn = build([
     src(info("Are you Hispanic/Latino?", { kind: "select", options: ["Yes", "No", "Decline To Self Identify"] })), // a0

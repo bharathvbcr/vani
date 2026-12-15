@@ -569,13 +569,15 @@ func fetchX(ctx context.Context, d egress.Doer, method, rawURL string, body []by
 	}
 	switch {
 	case err == nil:
-		if path == "/robots.txt" || keepHostProbe(ctx) || out.Status >= 400 {
+		if path == "/robots.txt" || keepHostProbe(ctx) || out.Status >= 300 {
 			// A CDN-cached /robots.txt 200 or an MCP handshake reply does not
 			// prove a rate-limited API host has reopened; leave any probe state
 			// for the board's own request while still clearing silent. Nor does
 			// a 4xx or 5xx the caller's ok accepted (site discovery reads a 404
 			// or a 503 itself): it says what the same status says when ok
-			// refuses it, which is heard, not answered.
+			// refuses it, which is heard, not answered. Nor does a 3xx a
+			// manual-redirect reader accepted: it is one hop, and the request
+			// to its Location (admitted on its own) is what settles the host.
 			th.heard(host)
 			th.inconclusive(host, ticket.probeWhy != "")
 		} else {
@@ -677,6 +679,17 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 			return Exchange{}, fmt.Errorf("sources: %s %s: empty response", verb, req.URL.Redacted())
 		}
 		code, hdr := resp.StatusCode, resp.Header
+		if ok(code) && isRedirectHop(code) {
+			// A 3xx the caller follows itself is a hop, not the document: its
+			// body is drained under maxRedirectDrain and dropped, so it is not
+			// charged to limit, which belongs to the destination.
+			drainRedirect(resp.Body)
+			var finalURL *url.URL
+			if resp.Request != nil && resp.Request.URL != nil {
+				finalURL = resp.Request.URL
+			}
+			return Exchange{Status: code, Header: hdr, FinalURL: finalURL}, nil
+		}
 		if ok(code) {
 			// readBody closes the body, so a retry starts from a fresh response.
 			// A read cut short is the same transient class as a failed Do and
@@ -778,6 +791,21 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 			return Exchange{}, fmt.Errorf("sources: %s %s: waiting to retry %w: %w", verb, req.URL.Redacted(), se, err)
 		}
 	}
+}
+
+// maxRedirectDrain bounds how much of a redirect's own body is read (and
+// discarded) so the connection can be reused; the rest is cut off by Close.
+const maxRedirectDrain = 64 << 10
+
+// isRedirectHop reports a 3xx status: an accepted one is a hop the caller
+// follows by its Location, never a document.
+func isRedirectHop(code int) bool { return code >= 300 && code < 400 }
+
+// drainRedirect reads at most maxRedirectDrain bytes of a redirect's body and
+// closes it. A read error does not matter: the headers are the answer.
+func drainRedirect(rc io.ReadCloser) {
+	_, _ = io.CopyN(io.Discard, rc, maxRedirectDrain)
+	_ = rc.Close()
 }
 
 func readBody(rc io.ReadCloser, req *http.Request, limit int64) ([]byte, error) {

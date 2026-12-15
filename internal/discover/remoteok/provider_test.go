@@ -51,3 +51,54 @@ func TestProviderSkipsNoticeFiltersQueryAndExtractsBoards(t *testing.T) {
 		t.Errorf("unreadable = %+v, want 1 unreadable (remoteok.com redirect)", res.Unreadable)
 	}
 }
+
+func TestProviderCachesFeedAcrossMultipleSearchesAndHandlesDiscoverSearchAdapters(t *testing.T) {
+	body := `[
+		{"legal": "Remote OK"},
+		{"id": "1", "company": "Amazon", "position": "Senior ML Engineer", "location": "United States", "tags": ["ml"], "apply_url": "https://www.amazon.jobs/en/jobs/101/ml"},
+		{"id": "2", "company": "Google", "position": "Rust Systems Engineer", "location": "Remote", "tags": ["rust"], "apply_url": "https://www.google.com/about/careers/applications/jobs/results/202-rust"},
+		{"id": "3", "company": "IBM", "position": "Inference Engineer", "location": "US", "tags": ["ai"], "apply_url": "https://careers.ibm.com/job/303/inference-engineer"}
+	]`
+	calls := 0
+	d := doerFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+
+	p := NewProvider(d)
+	res1, err := p.Search(context.Background(), discover.Query{Search: "ml engineer"})
+	if err != nil {
+		t.Fatalf("Search 1: %v", err)
+	}
+	res2, err := p.Search(context.Background(), discover.Query{Search: "rust"})
+	if err != nil {
+		t.Fatalf("Search 2: %v", err)
+	}
+	res3, err := p.Search(context.Background(), discover.Query{Search: "inference"})
+	if err != nil {
+		t.Fatalf("Search 3: %v", err)
+	}
+
+	if calls != 1 {
+		t.Fatalf("feed fetched %d times across 3 searches, want 1", calls)
+	}
+	if res1.Meta.Pages != 1 || res2.Meta.Pages != 0 || res3.Meta.Pages != 0 {
+		t.Errorf("pages: %d, %d, %d; want 1, 0, 0", res1.Meta.Pages, res2.Meta.Pages, res3.Meta.Pages)
+	}
+	if len(res1.Boards) != 1 || res1.Boards[0].Board.ATS != posting.Amazon || res1.Boards[0].Board.Search != "ml engineer" {
+		t.Errorf("res1 boards = %+v", res1.Boards)
+	}
+	if len(res2.Boards) != 1 || res2.Boards[0].Board.ATS != posting.Google || res2.Boards[0].Board.Search != "rust" {
+		t.Errorf("res2 boards = %+v", res2.Boards)
+	}
+	if len(res3.Boards) != 1 || res3.Boards[0].Board.ATS != posting.IBM || res3.Boards[0].Board.Search != "inference" {
+		t.Errorf("res3 boards = %+v", res3.Boards)
+	}
+	if len(res1.Postings) != 1 || res1.Postings[0].Title != "Senior ML Engineer" || res1.Postings[0].Location != "United States" || res1.Postings[0].Provider != ProviderName {
+		t.Errorf("res1 postings = %+v", res1.Postings)
+	}
+}
