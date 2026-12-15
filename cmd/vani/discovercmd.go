@@ -57,7 +57,18 @@ var newProviderDoer = func(host string, maxBody int64) (egress.Doer, error) {
 // holds, so a redirect off it is refused. Tests replace it so none reaches the
 // network.
 var newSiteDiscoverDoer = func(domain string) (egress.Doer, error) {
-	return egress.New(egress.Config{AllowedHosts: []string{domain}, MaxBodyBytes: site.MaxSitemapBytes + 1})
+	return egress.New(siteDiscoverEgressConfig(domain))
+}
+
+// siteDiscoverEgressConfig is the egress.Config of newSiteDiscoverDoer. It
+// follows no redirect itself: site.Discover follows each hop by hand, so it
+// checks the hop's host and robots.txt before requesting it.
+func siteDiscoverEgressConfig(domain string) egress.Config {
+	return egress.Config{
+		AllowedHosts: []string{domain},
+		MaxBodyBytes: site.MaxSitemapBytes + 1,
+		NoRedirects:  true,
+	}
 }
 
 // resolveEgressConfig returns the egress.Config for `watchlist discover --url --resolve`.

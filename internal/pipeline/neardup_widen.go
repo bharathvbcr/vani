@@ -309,8 +309,18 @@ func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMat
 // true, scanning aborts immediately and ok is false so callers do not decide
 // from a partial candidate scan.
 func relatedMatchesBounded(a *dupRec, i int, recs []*dupRec, ix relIndex, stop func() bool) (out []dupMatch, capped, skipped, ok bool) {
+	out, capped, skipped, _, ok = relatedScan(a, i, recs, ix, stop)
+	return out, capped, skipped, ok
+}
+
+// relatedScan is relatedMatchesBounded plus squashWide: after a squash-key
+// hit, a crowded (wide) index key was passed over. That is not skipped (a
+// squash hit that folds needs nothing more, and skipped would block cut-title
+// folds), but when the squash candidate then fails, the names the key held
+// were never looked at, so related recovery runs as it does for skipped.
+func relatedScan(a *dupRec, i int, recs []*dupRec, ix relIndex, stop func() bool) (out []dupMatch, capped, skipped, squashWide, ok bool) {
 	if a.tier != tierJobBoard || a.company == "" || a.role == "" {
-		return nil, false, false, true
+		return nil, false, false, false, true
 	}
 	col := newCandidateCollector(a, recs, NearDupMaxCandidates, stop, true, false)
 	var relNames, nonRelNames []string
@@ -324,6 +334,13 @@ func relatedMatchesBounded(a *dupRec, i int, recs []*dupRec, ix relIndex, stop f
 			if ix.wide[k] {
 				if strictGuard {
 					skipped = true
+				} else {
+					// After a squash hit a crowded key is no skip (#623: it
+					// must not block cut-title folds), but the squash
+					// candidate has not passed the description check yet:
+					// if it fails, related recovery must still look for the
+					// employer this key would have named.
+					squashWide = true
 				}
 				return false, false, false
 			}
@@ -391,27 +408,27 @@ func relatedMatchesBounded(a *dupRec, i int, recs []*dupRec, ix relIndex, stop f
 	}
 	tooMany, stopped := scan(a.role, false)
 	if stopped {
-		return nil, false, false, false
+		return nil, false, false, false, false
 	}
 	if tooMany {
-		return nil, false, true, true
+		return nil, false, true, false, true
 	}
 	if a.cutOK {
 		if key := foldTitleText(a.rec.Posting.Title); key != "" {
 			tooMany, stopped = scan(key, true)
 			if stopped {
-				return nil, false, false, false
+				return nil, false, false, false, false
 			}
 			if tooMany {
-				return nil, false, true, true
+				return nil, false, true, false, true
 			}
 		}
 	}
 	out, capped, ok = col.finish()
 	if !ok {
-		return nil, false, false, false
+		return nil, false, false, false, false
 	}
-	return out, capped, skipped, true
+	return out, capped, skipped, squashWide && !skipped, true
 }
 
 // titleCutRunes is where a job board cuts the titles it serves, in runes,

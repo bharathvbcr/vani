@@ -226,10 +226,12 @@ public enum ResumePageKey {
         return "\(parts.scheme)://\(hostPort)\(path)\(query)"
     }
 
-    /// Whether `legacy` is an unambiguous spelling of `current` (no Workday requisition ID segments or
-    /// job-naming query parameters were stripped; only percent-encoding differs).
+    /// Whether `legacy` is an unambiguous spelling of `current`: no Workday requisition ID segments or
+    /// job-naming query parameters were stripped and only percent-encoding differs, or it is a LinkedIn key from
+    /// before the routes folded that names this posting's ID itself (`/jobs/view/<slug>-<id>` folds to `current`;
+    /// a shared search key names none). Mirrors `resume.ts sameIdentityMainEraKey`.
     public static func isUnambiguousLegacyKey(_ legacy: String, for current: String) -> Bool {
-        legacy == current || canonicalKeyPath(legacy) == canonicalKeyPath(current)
+        legacy == current || canonicalKeyPath(legacy) == canonicalKeyPath(current) || linkedInPosting(legacy) == current
     }
 
     /// A Workday posting page's parts (`base` is scheme://host/site/job), or nil for any other page.

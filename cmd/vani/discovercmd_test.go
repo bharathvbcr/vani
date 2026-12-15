@@ -860,6 +860,19 @@ func TestDiscoverSitePersistedHostThrottleCooldown(t *testing.T) {
 	}
 }
 
+// PR #636 round 3: the --site client must not follow redirects itself, or a
+// hop to a path robots.txt disallows is requested before site.Discover can
+// check it.
+func TestSiteDiscoverEgressConfigFollowsNoRedirects(t *testing.T) {
+	cfg := siteDiscoverEgressConfig("acme.com")
+	if !cfg.NoRedirects {
+		t.Fatal("siteDiscoverEgressConfig.NoRedirects = false, want true")
+	}
+	if !slices.Equal(cfg.AllowedHosts, []string{"acme.com"}) || cfg.MaxBodyBytes != site.MaxSitemapBytes+1 {
+		t.Fatalf("siteDiscoverEgressConfig = %+v", cfg)
+	}
+}
+
 func TestResolveEgressConfigAndClient(t *testing.T) {
 	allowed := []string{"vanity.example"}
 	cfg := resolveEgressConfig(allowed)

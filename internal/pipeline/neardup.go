@@ -473,6 +473,7 @@ type dupRec struct {
 	body        []uint64 // bodyShingles: non-opening body shingles, sorted
 	bodyDone    bool
 	relSkipped  bool // relatedMatches: the guard left some of the lookup out
+	relSqWide   bool // relatedScan: a crowded key passed over after a squash hit
 	cutOK       bool // markCutTitles: a cut title the cut-title rule may read as one
 	plOnce      sync.Once
 	pl          *placeParse // place: the location parsed once, for boardPlaceFit
@@ -822,11 +823,11 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 						if !ok {
 							return
 						}
-						rels, relCapped, relSkipped, ok := relatedMatchesBounded(a, i, recs, relIndex, preStop)
+						rels, relCapped, relSkipped, relSqWide, ok := relatedScan(a, i, recs, relIndex, preStop)
 						if !ok {
 							return
 						}
-						a.cands, a.capped, a.rels, a.relCapped, a.relSkipped, a.candsReady = cands, capped, rels, relCapped, relSkipped, true
+						a.cands, a.capped, a.rels, a.relCapped, a.relSkipped, a.relSqWide, a.candsReady = cands, capped, rels, relCapped, relSkipped, relSqWide, true
 						if len(cands)+len(rels) == 0 || wctx.Err() != nil {
 							continue
 						}
@@ -1264,7 +1265,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	var dup, shown, sib, cand dupMatch
 	var haveDup, haveShown, haveSib, haveCand bool
 	var compared, skipped int
-	capped, relCapped, relSkipped := false, false, false
+	capped, relCapped, relSkipped, relSqWide := false, false, false, false
 	// A would-be survivor the strict rule passes (no widened gate) is
 	// preferred to a widened one, a non-agency widened survivor to an agency
 	// one, then the higher ranked. A fold already written is not revisited,
@@ -1330,13 +1331,13 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			d.cut = true
 			return false
 		}
-		var rc, rs bool
-		rels, rc, rs, ok = d.related(i, stop)
+		var rc, rs, rw bool
+		rels, rc, rs, rw, ok = d.related(i, stop)
 		if !ok {
 			d.cut = true
 			return false
 		}
-		capped, relCapped, relSkipped = c, rc, rs
+		capped, relCapped, relSkipped, relSqWide = c, rc, rs, rw
 		for n := range len(cands) + len(rels) {
 			tm, related := dupMatch{}, n >= len(cands)
 			if related {
@@ -1512,6 +1513,11 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			return false
 		}
 		canRetry := len(a.rec.Posting.Description) > textsim.DefaultMaxBytes
+		// A squash candidate that failed leaves a crowded key's names
+		// unlooked-at (relatedScan's squashWide): recover them as a skip.
+		if relSqWide {
+			relSkipped = true
+		}
 		if relSkipped && a.company != "" {
 			var relSkip map[int]bool
 			if len(rels) > 0 {
@@ -1886,15 +1892,15 @@ func (d *nearDup) candidates(i int, stop func() bool) (cands []dupMatch, capped,
 // related is posting i's employer postings under a related company name
 // (relatedMatchesBounded), from the pre-warm when it ran. ok is false when
 // stop() aborted scanning.
-func (d *nearDup) related(i int, stop func() bool) (rels []dupMatch, capped, skipped, ok bool) {
+func (d *nearDup) related(i int, stop func() bool) (rels []dupMatch, capped, skipped, squashWide, ok bool) {
 	a := d.recs[i]
 	if a.company == "" || (len(a.title) == 0 && a.role == "") {
-		return nil, false, false, true
+		return nil, false, false, false, true
 	}
 	if a.candsReady {
-		return a.rels, a.relCapped, a.relSkipped, true
+		return a.rels, a.relCapped, a.relSkipped, a.relSqWide, true
 	}
-	return relatedMatchesBounded(a, i, d.recs, d.relIndex, stop)
+	return relatedScan(a, i, d.recs, d.relIndex, stop)
 }
 
 // decideLeaf decides posting j past the deadline when it has no title
@@ -1912,7 +1918,7 @@ func (d *nearDup) decideLeaf(j int) bool {
 	if !ok {
 		return false
 	}
-	rels, _, _, ok := d.related(j, stop)
+	rels, _, _, _, ok := d.related(j, stop)
 	if !ok {
 		return false
 	}

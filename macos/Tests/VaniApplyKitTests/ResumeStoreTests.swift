@@ -373,6 +373,12 @@ final class ResumeStoreTests: XCTestCase {
         let view = "\(li)/view/staff-engineer-4489148114/?refId=x"
         XCTAssertEqual(ResumeStore.match(urls: [view], listed: listed)?.name, "Resume_View.pdf")
         XCTAssertEqual(ResumeStore.ambiguousLegacyMatches(urls: [view], listed: listed), [])
+
+        // PR #636 round 3: the same view page with ?currentJobId= naming its own posting still reads the slug key
+        // automatically (it folds to this posting), and offers it as no shared candidate.
+        let viewQuery = "\(li)/view/staff-engineer-4489148114/?currentJobId=4489148114"
+        XCTAssertEqual(ResumeStore.match(urls: [viewQuery], listed: listed)?.name, "Resume_View.pdf")
+        XCTAssertEqual(ResumeStore.ambiguousLegacyMatches(urls: [viewQuery], listed: listed), [])
     }
 
     /// PR #383 review: percent-escape-only differences (where no Workday requisition ID segment or query

@@ -694,8 +694,9 @@ var streetWords = set("st", "street", "ave", "avenue", "rd", "road", "blvd", "bo
 // "CA-San Francisco"): the city must be whole and the code a USPS code.
 //
 // city is the normalised name of the city the form names ("portland" for
-// "US-OR-Portland (HQ)"), "" when it names none ("US-OR"): a form naming its
-// own city is a place of its own, not a qualifier of the city before it.
+// "US-OR-Portland (HQ)", "winston salem" for "US-NC-Winston-Salem"), "" when
+// it names none ("US-OR"): a form naming its own city is a place of its own,
+// not a qualifier of the city before it.
 func hyphenState(t string) (code string, usBacked bool, city string, ok bool) {
 	ps := strings.Split(t, "-")
 	if len(ps) < 2 {
@@ -706,20 +707,67 @@ func hyphenState(t string) (code string, usBacked bool, city string, ok bool) {
 		if c, isState := stateOf(ps[1]); isState {
 			if len(ps) > 2 {
 				city = NormArea(ps[2])
+				if name, ok := hyphenCityAfter(ps[2:], true); ok {
+					city = name
+				}
 			}
 			return c, true, city, true
 		}
 	}
 	for i := 0; i+1 < len(ps); i++ {
 		a, b := strings.TrimSpace(ps[i]), strings.TrimSpace(ps[i+1])
-		switch {
-		case isStateCode(b) && usCityNames[NormArea(a)]:
-			return b, usBacked, NormArea(a), true
-		case isStateCode(a) && usCityNames[NormArea(b)]:
-			return a, usBacked, NormArea(b), true
+		if isStateCode(b) {
+			if name, ok := hyphenCityBefore(ps[:i+1]); ok {
+				return b, usBacked, name, true
+			}
+		}
+		if isStateCode(a) {
+			if name, ok := hyphenCityAfter(ps[i+1:], false); ok {
+				return a, usBacked, name, true
+			}
 		}
 	}
 	return "", false, "", false
+}
+
+// maxHyphenCitySegs bounds how many hyphen-separated pieces one city name may
+// span ("Winston-Salem", "Wilkes-Barre"): the joins tried are at most this many.
+const maxHyphenCitySegs = 3
+
+// hyphenCityAfter is the longest US city name the pieces at the start of segs
+// spell when joined back with their hyphens ("Winston", "Salem" is "winston
+// salem"), and whether there is one. A hyphenated city is the whole city,
+// never its first word. notes also reads a city followed by a note or a
+// counter ("Winston", "Salem (HQ)" is "winston salem"; "Columbus", "1" is
+// "columbus"): the longest run of leading words that is one.
+func hyphenCityAfter(segs []string, notes bool) (string, bool) {
+	segs = segs[:min(len(segs), maxHyphenCitySegs)]
+	for n := len(segs); n >= 1; n-- {
+		if name := NormArea(strings.Join(segs[:n], "-")); usCityNames[name] {
+			return name, true
+		}
+	}
+	if notes {
+		ws := words(strings.Join(segs, "-"))
+		for k := len(ws) - 1; k >= 1; k-- {
+			if name := strings.Join(ws[:k], " "); usCityNames[name] {
+				return name, true
+			}
+		}
+	}
+	return "", false
+}
+
+// hyphenCityBefore is the longest US city name the pieces at the end of segs
+// spell when joined back with their hyphens ("Winston", "Salem" before "-NC"
+// is "winston salem"), and whether there is one.
+func hyphenCityBefore(segs []string) (string, bool) {
+	for n := min(len(segs), maxHyphenCitySegs); n >= 1; n-- {
+		if name := NormArea(strings.Join(segs[len(segs)-n:], "-")); usCityNames[name] {
+			return name, true
+		}
+	}
+	return "", false
 }
 
 // boundedRunes cuts s to at most n runes.

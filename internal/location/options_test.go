@@ -242,6 +242,14 @@ func TestPlaceOptionsHyphenatedStateNamingAnotherCity(t *testing.T) {
 		{"Seattle, Chicago-IL-W Adams Street", []string{"", "IL"}},
 		{"Portland, US-OR-Portland", []string{"OR"}},
 		{"Seattle, US-OR", []string{"OR"}},
+		// A hyphenated city name is the whole city, not its first word (PR
+		// #636 round 3): Winston-Salem's own form attaches NC to it.
+		{"Winston-Salem, US-NC-Winston-Salem", []string{"NC"}},
+		{"Winston-Salem, US-NC-Winston-Salem (HQ)", []string{"NC"}},
+		{"Winston-Salem, Winston-Salem-NC", []string{"NC"}},
+		{"Seattle, US-NC-Winston-Salem", []string{"", "NC"}},
+		{"Seattle, Winston-Salem-NC", []string{"", "NC"}},
+		{"Columbus, US-OH-Columbus-1", []string{"OH"}},
 	} {
 		t.Run(tc.raw, func(t *testing.T) {
 			opts := PlaceOptions(Place{Area: tc.raw})
