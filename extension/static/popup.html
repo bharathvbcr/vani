@@ -2089,6 +2089,11 @@
           <button type="button" id="vault-keep-os-disk" class="sm">Keep disk protection</button>
         </div>
       </div>
+      <div id="vault-orphaned-banner" hidden style="padding: 8px; border-radius: 6px; border: 1px solid var(--border); margin-bottom: 8px;">
+        <div class="setting-desc">
+          Browser vault encryption is marked active, but no encrypted answers were found in this browser. Reset the vault below to recover and start fresh.
+        </div>
+      </div>
       <div id="vault-passphrase-row" hidden style="margin-bottom: 8px;">
         <label for="vault-passphrase" class="setting-title" style="display: block; margin-bottom: 4px;">Vault passphrase</label>
         <input type="password" id="vault-passphrase" autocomplete="off" placeholder="At least 8 characters">

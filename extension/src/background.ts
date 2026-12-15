@@ -1372,7 +1372,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return { ok: true };
     }
     case "clearLocal": {
-      await clearLocal();
+      await clearLocal(msg.includeVault === true ? { includeVault: true } : undefined);
       await Promise.resolve(chrome.storage?.local?.remove("vaniContactsCopied")).catch(() => undefined);
       return { ok: true };
     }
