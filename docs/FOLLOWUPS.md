@@ -2970,3 +2970,9 @@ Left open (last fix round):
 - Resume save retires the route key with an unconditional `resumeDelete` after binding the posting key (`extension/src/resume.ts` `runResume` default branch). With LinkedIn's fold that is now a cross-key delete: a second client that binds a different PDF under the route key between the two calls loses it. Making it safe needs a conditional delete (expected sha256 or pickedAt) in the native protocol (`macos/Sources/VaniApplyKit/NativeProtocol.swift` `resumeDelete` takes only `key`), TS and Swift together: a contract change.
 - `watchlist discover --profile` mirror rule: still the owner decision in the list above (CodeRabbit agreed it predates the shared merge).
 - Cut-title folds and squash hits: a crowded key passed over after a squash hit now runs related recovery when the squash candidate fails (`relatedScan`'s squashWide), but still does not block a cut-title fold (`neardup.go` cut-title gate reads `relSkipped` only), as #623 pinned. Whether a cut-title fold should wait for it is open.
+
+### PR #636 review round 4 (bot-loop stop; not fixed)
+- Popup Remove cannot delete a LinkedIn resume found through the legacy slug fallback; keep the verified lookup URL for removal (`extension/src/resume.ts`).
+- `Dallas-Fort Worth, US-TX-Dallas-Fort Worth HQ`: the hyphenated-state match returns "dallas" before the note-aware longer name, so TX is not attached (`internal/location/options.go`).
+- Mixed app versions sharing one native store: a pre-fold client's newer LinkedIn selection can be erased by cleanup or shadowed by the canonical key, and an interrupted two-key Remove can let an older PDF resurface. Needs a version-checked native delete or a multi-key removal (native protocol change, TS and Swift).
+- Cover letters the old Mac app saved only under a shared LinkedIn search/collections key are no longer found (the shared fallback is refused on purpose).
