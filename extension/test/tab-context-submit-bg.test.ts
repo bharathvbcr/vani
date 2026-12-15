@@ -3,6 +3,7 @@
 // passive Mark Applied resumption without auto-marking, and TTL auto-expiry across worker restarts).
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { SUBMIT_PENDING_TTL_MS, SUBMIT_REDIRECT_WAIT_MS } from "../src/submit";
+import { hashAttemptId } from "../src/submitreportwire";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
 type UpdatedCb = (tabId: number, info: { status?: string; url?: string }) => void;
@@ -61,6 +62,7 @@ beforeAll(async () => {
       },
       connectNative() { throw new Error("no host"); },
       getURL: (p: string) => EXT + p,
+      getManifest: () => ({ version: "1.2.3" }),
       lastError: undefined,
     },
     storage: {
@@ -1024,5 +1026,97 @@ describe("redirect-aware submit tracking", () => {
     const reply = await ask({ type: "appliedSignal", url: CAREER_PAGE, tabId: 8 }, {}) as { offer?: { key: string; company: string; title: string } | null };
     expect(reply.offer).toEqual({ key: "gh:company:12345", company: "Company", title: "Staff Engineer" });
     expect((await ask({ type: "appliedPending", tabId: 8 }, {}) as { offer?: { key: string } | null }).offer?.key).toBe("gh:company:12345");
+  });
+});
+
+describe("background submitReport redirect and gate telemetry", () => {
+  const submitReports = (): Array<Record<string, any>> => nativeSent.filter(m => m.op === "submitReport");
+  const until = async (cond: () => boolean, ms = 1000): Promise<void> => {
+    const end = Date.now() + ms;
+    while (!cond() && Date.now() < end) await new Promise(r => setTimeout(r, 5));
+  };
+
+  test("post-redirect confirmation emits correlated redirect report asynchronously without storing URLs", async () => {
+    const APPLY_URL = "https://boards.greenhouse.io/acme/jobs/77";
+    const CONFIRM_URL = "https://boards.greenhouse.io/acme/jobs/77/confirmation?token=secret123";
+    let capturedAttemptId = "";
+
+    nativeReply = m => {
+      if (m.op === "ping") return { ok: true, protocol: 1, rev: 1 };
+      if (m.op === "get") return { rev: 1, bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } } };
+      if (m.op === "submitReport") return { ok: true };
+      return { found: false };
+    };
+    tabsById = [{ id: 7, url: APPLY_URL }];
+    const sender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://boards.greenhouse.io" };
+    await ask({ type: "frameReady" }, sender);
+
+    tabReply = (_tabId, msg) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        return ask({ type: "submitBegin", url: APPLY_URL, portal: "greenhouse" }, sender).then(r => {
+          capturedAttemptId = (r as { attemptId?: string }).attemptId ?? "";
+          throw new Error("The message port closed before a response was received.");
+        });
+      }
+      if (m.type === "checkConfirm") return { confirmed: true, confirmVia: "dom", confirmMs: 42 };
+      return undefined;
+    };
+
+    const submitPromise = ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    await new Promise(r => setTimeout(r, 20));
+    tabsById = [{ id: 7, url: CONFIRM_URL }];
+    for (const cb of updatedCbs) cb(7, { status: "loading", url: CONFIRM_URL });
+    await new Promise(r => setTimeout(r, 10));
+    for (const cb of updatedCbs) cb(7, { status: "complete", url: CONFIRM_URL });
+    expect(await submitPromise).toEqual({ sent: true });
+
+    await until(() => submitReports().length === 1);
+    const expectedHash = await hashAttemptId(capturedAttemptId);
+    expect(expectedHash).toMatch(/^[0-9a-f]{16,64}$/);
+    const rep = submitReports()[0]!.report;
+    expect(rep).toMatchObject({
+      v: 1,
+      stage: "redirect",
+      outcome: "confirmed",
+      portal: "greenhouse",
+      attemptHash: expectedHash,
+      confirmVia: "dom",
+      confirmMs: 42,
+    });
+    expect(JSON.stringify(rep)).not.toContain("secret123");
+    expect(JSON.stringify(rep)).not.toContain("https://");
+  });
+
+  test("unconfirmed gate block in runTabSubmit emits correlated gate report, suppressed when host is disabled", async () => {
+    const APPLY_URL = "https://boards.greenhouse.io/acme/jobs/88";
+    let disabledHosts: string[] = [];
+    nativeReply = m => {
+      if (m.op === "ping") return { ok: true, protocol: 1, rev: 1 };
+      if (m.op === "get") return { rev: 1, bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts } } };
+      if (m.op === "submitReport") return { ok: true };
+      return { found: false };
+    };
+    const sender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://boards.greenhouse.io" };
+    const begin = await ask({ type: "submitBegin", url: APPLY_URL, portal: "greenhouse" }, sender) as { attemptId: string };
+    await ask({ type: "submitUnconfirmed", attemptId: begin.attemptId }, sender);
+
+    const blocked = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(blocked).toMatchObject({ sent: false, code: "unconfirmed" });
+    await until(() => submitReports().length === 1);
+    expect(submitReports()[0]!.report).toMatchObject({
+      v: 1,
+      stage: "gate",
+      outcome: "blocked",
+      portal: "greenhouse",
+      gate: "unconfirmed",
+      attemptHash: await hashAttemptId(begin.attemptId),
+    });
+
+    // When host is disabled, another blocked attempt emits nothing.
+    disabledHosts = ["boards.greenhouse.io"];
+    await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    await new Promise(r => setTimeout(r, 40));
+    expect(submitReports()).toHaveLength(1);
   });
 });

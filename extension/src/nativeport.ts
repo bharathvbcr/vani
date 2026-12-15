@@ -61,7 +61,7 @@ export interface PortTransportOptions {
  *  (background.ts NATIVE_OP_BUDGET_MS):
  *  the agent returns as soon as the job is queued, and the slow part is the hop, not the model. */
 const PORT_OPS = new Set([
-  "ping", "get", "getChunk", "put", "patch", "log", "fillReport",
+  "ping", "get", "getChunk", "put", "patch", "log", "fillReport", "submitReport",
   "resumePut", "resumeGet", "resumeInfo", "resumeDelete", "resumeRecent", "resumeUseRecent",
   "coverGet", "coverInfo",
 ]);

@@ -4,6 +4,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createStore } from "../src/store";
 import { type FillReport, validateFillReport } from "../src/fillreportwire";
+import { type SubmitReport } from "../src/submitreportwire";
 import { createPortTransport, type NativePort } from "../src/nativeport";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
@@ -16,6 +17,7 @@ let nativeSent: Array<Record<string, unknown>> = [];
 let tabsById: Array<{ id: number; url?: string }> = [];
 let disabledHosts: string[] = [];
 let reportReply: () => unknown = () => ({ ok: true });
+let submitReportReply: () => unknown = () => ({ ok: true });
 let tabReply: (tabId: number, frameId: number) => unknown = () => undefined;
 const SIM_OK = { available: true, split: 1, private: false, pairs: [] };
 let similarReply: () => unknown = () => ({ ...SIM_OK, timing: { ms: 420, via: "oneshot" } });
@@ -27,6 +29,7 @@ function host(m: Record<string, unknown>): unknown {
     case "ping": return { ok: true, protocol: 1, rev: 1 };
     case "get": return { rev: 1, bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts } } };
     case "fillReport": return reportReply();
+    case "submitReport": return submitReportReply();
     case "similar": return similarReply();
     default: return { error: "unknown op" };
   }
@@ -90,7 +93,7 @@ afterAll(async () => {
   g.browser = saved.browser;
 });
 beforeEach(async () => {
-  nativeSent = []; tabsById = []; disabledHosts = []; reportReply = () => ({ ok: true }); tabReply = () => undefined;
+  nativeSent = []; tabsById = []; disabledHosts = []; reportReply = () => ({ ok: true }); submitReportReply = () => ({ ok: true }); tabReply = () => undefined;
   similarReply = () => ({ ...SIM_OK, timing: { ms: 420, via: "oneshot" } });
   await (await import("../src/background.ts?fillreport-bg")).similarCache.clear();
 });
@@ -339,7 +342,92 @@ describe("transport", () => {
     let spawned = 0;
     const t = createPortTransport({ connect: () => port, spawn: async () => { spawned++; return { ok: true }; } });
     await t({ op: "fillReport", report, meta: {} });
-    expect(posted).toHaveLength(1);
+    await t({ op: "submitReport", report: { v: 1, stage: "click", outcome: "clicked", portal: "other", attemptHash: "" }, meta: {} });
+    expect(posted).toHaveLength(2);
     expect(spawned).toBe(0);
+  });
+});
+
+describe("submitReport message and store degradation", () => {
+  const submitRep: SubmitReport = {
+    v: 1, stage: "click", outcome: "clicked", portal: "greenhouse",
+    attemptHash: "0123456789abcdef0123456789abcdef",
+    controls: { count: 1, labels: ["Submit application"] },
+  };
+  const submitReports = (): Array<Record<string, any>> => nativeSent.filter(m => m.op === "submitReport");
+
+  test("stamps host/topHost from browser sender, rejects popup/invalid, and suppresses on disabled hosts", async () => {
+    const forged = { type: "submitReport", report: submitRep, host: "evil.example", meta: { host: "evil.example" } };
+    expect(await ask(forged, sub)).toEqual({ ok: true });
+    await until(() => submitReports().length === 1);
+    expect(submitReports()[0]!.meta).toEqual({ host: "ats.example", topHost: "top.example", version: "9.8.7", build: "", dropped: 0 });
+    expect(submitReports()[0]!.report).toEqual(submitRep);
+
+    // Popup sender is refused.
+    expect(await ask({ type: "submitReport", report: submitRep }, {})).toMatchObject({ code: "bad_request" });
+    // Invalid payload is refused before native call.
+    expect(await ask({ type: "submitReport", report: { ...submitRep, stage: "bogus" } }, top)).toHaveProperty("error");
+    expect(await ask({ type: "submitReport", report: { ...submitRep, extra: 1 } }, top)).toHaveProperty("error");
+
+    // Disabled host (own or topHost) returns ok and sends nothing.
+    disabledHosts = ["top.example"];
+    expect(await ask({ type: "submitReport", report: submitRep }, sub)).toEqual({ ok: true });
+    await settle();
+    expect(submitReports()).toHaveLength(1);
+  });
+
+  test("older Mac host returning unknown op for submitReport disables only submitReport while fillReport continues", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const store = createStore({
+      transport: async m => {
+        const msg = m as Record<string, unknown>;
+        seen.push(msg);
+        if (msg.op === "ping") return { ok: true, protocol: 1, rev: 1 };
+        if (msg.op === "submitReport") return { error: "unknown op submitReport" };
+        return { ok: true };
+      },
+      local: { get: async () => ({}), set: async () => undefined, remove: async () => undefined },
+      timeoutMs: 50,
+    });
+    const meta = { host: "a.example", topHost: "a.example", version: "1.0.0", build: "" };
+    await store.storageMode();
+
+    await store.logSubmitReport(submitRep, meta);
+    await store.logSubmitReport(submitRep, meta);
+    await store.logSubmitReport(submitRep, meta);
+    await store.logFillReport(report, meta);
+    await store.logFillReport(report, meta);
+
+    expect(seen.filter(x => x.op === "submitReport")).toHaveLength(1);
+    expect(seen.filter(x => x.op === "fillReport")).toHaveLength(2);
+    expect((seen.filter(x => x.op === "fillReport")[0]!.meta as { dropped: number }).dropped).toBe(0);
+  });
+
+  test("submitReport tracks its own dropped counter independently of fillReport", async () => {
+    let refuseSubmit = true;
+    const seen: Array<Record<string, unknown>> = [];
+    const store = createStore({
+      transport: async m => {
+        const msg = m as Record<string, unknown>;
+        seen.push(msg);
+        if (msg.op === "ping") return { ok: true, protocol: 1, rev: 1 };
+        if (msg.op === "submitReport") return refuseSubmit ? { error: "disk full" } : { ok: true };
+        return { ok: true };
+      },
+      local: { get: async () => ({}), set: async () => undefined, remove: async () => undefined },
+      timeoutMs: 50,
+    });
+    const meta = { host: "a.example", topHost: "a.example", version: "1.0.0", build: "" };
+    await store.storageMode();
+
+    await store.logSubmitReport(submitRep, meta);
+    await store.logSubmitReport(submitRep, meta);
+    await store.logFillReport(report, meta);
+    refuseSubmit = false;
+    await store.logSubmitReport(submitRep, meta);
+    await store.logSubmitReport(submitRep, meta);
+
+    expect(seen.filter(x => x.op === "submitReport").map(x => (x.meta as { dropped: number }).dropped)).toEqual([0, 1, 2, 0]);
+    expect(seen.filter(x => x.op === "fillReport").map(x => (x.meta as { dropped: number }).dropped)).toEqual([0]);
   });
 });

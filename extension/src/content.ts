@@ -18,6 +18,7 @@ import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweep
 import { MAX_CONTACT_ASKS, NOT_RUN_NOTE, createFillContacts, jarvisKeyOf, loadReviewContacts, readGet } from "./contacts";
 import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
 import type { FillReport, FillReportRow, Trigger } from "./fillreportwire";
+import { type BuildSubmitReportInput, type SubmitGateCode, type SubmitReport, buildSubmitReport, hashAttemptId } from "./submitreportwire";
 import { type Coverage, type PageQuestion, bucketOf, coverageLine, coverageOf, noteLines } from "./coverage";
 import { type FlushResult, MIN_FORM_FIELDS, type Tracker, createTracker, flushNotice } from "./tracker";
 import {
@@ -57,7 +58,7 @@ import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
 import { parseCoverGet, type CoverFetch } from "./cover";
 import { askWithin, budgetField } from "./nativewait";
-import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, SUBMIT_PENDING_TTL_MS, decideSubmit, observeSubmitConfirmation, waitForSubmitConfirmation } from "./submit";
+import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, SUBMIT_PENDING_TTL_MS, decideSubmit, observeSubmitConfirmation, waitForSubmitConfirmationDetail } from "./submit";
 import { collectSubmitControls, findSubmitTarget, frameRectInWindow, scopedSubmitDocuments } from "./iframes";
 import { MAX_RESUME_BYTES, RESUME_JOB_TIMEOUT_MS, RESUME_KEYED_TIMEOUT_MS, type ResumeFetch, checkResumeFile, isResumeField, openHeldResume, parseResumeGet, parseResumeRecent, toBase64 } from "./resume";
 import { type OfferAction, type OfferUi, type PickedFile, createResumeOffer } from "./resumeoffer";
@@ -410,6 +411,16 @@ function sendReport(make: () => FillReport | null): void {
     if (!report) return;
     void send({ type: "fillReport", report }).catch(() => undefined);
   } catch { /* a report never changes what the owner did */ }
+}
+
+/** Builds and sends one programmatic submit lifecycle report asynchronously. Never throws, never awaits native writes, honors disabled hosts. */
+function sendSubmitReport(make: () => BuildSubmitReportInput): void {
+  try {
+    if (lastBank && disabledHere(lastBank)) return;
+    const report = buildSubmitReport(make());
+    if (!report) return;
+    void send({ type: "submitReport", report }).catch(() => undefined);
+  } catch { /* telemetry never alters submission behavior */ }
 }
 
 function rowsReport(trigger: Trigger, rows: readonly FillReportRow[], scan: ScanStats = lastStats): FillReport | null {
@@ -2944,7 +2955,9 @@ async function coverGate(refs: FieldRef[]): Promise<"absent" | "attached" | "mis
 
 /** The explicit Submit this page action. Fill, Draft and scan do not call it, and it does not mark a job. */
 async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?: string }> {
+  const portal = portalId();
   if (submitInFlight) {
+    sendSubmitReport(() => ({ stage: "gate", outcome: "blocked", portal, gate: "pending" }));
     return { sent: false, code: "pending", detail: "A submit is already in progress." };
   }
   submitInFlight = true;
@@ -2969,20 +2982,36 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       cover,
       unconfirmed: submitUnconfirmed,
     });
-    if (!decision.click) return { sent: false, code: decision.code, detail: decision.detail };
+    if (!decision.click) {
+      sendSubmitReport(() => ({
+        stage: "gate",
+        outcome: "blocked",
+        portal,
+        gate: decision.code,
+        controls: finalLabels(scan.roots),
+        ...(decision.code === "audit" ? { auditRows: rowsFromAudit(refs, audit, personalNow()) } : {}),
+      }));
+      return { sent: false, code: decision.code, detail: decision.detail };
+    }
     const target = findSubmitTarget(scan.roots, decision.label, appliedFinal, controlText);
-    if (!target) return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
+    if (!target) {
+      sendSubmitReport(() => ({ stage: "gate", outcome: "blocked", portal, gate: "controls", controls: finalLabels(scan.roots) }));
+      return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
+    }
     let began: { ok?: boolean; attemptId?: string; code?: string; detail?: string; expires?: number } | undefined;
     try {
-      began = await send<{ ok?: boolean; attemptId?: string; code?: string; detail?: string; expires?: number }>({ type: "submitBegin", url: location.href });
+      began = await send<{ ok?: boolean; attemptId?: string; code?: string; detail?: string; expires?: number }>({ type: "submitBegin", url: location.href, portal });
     } catch { /* background unavailable; fall back to local guard */ }
     if (began && began.ok === false) {
       if (began.code === "unconfirmed") {
         setSubmitUnconfirmed(location.href, began.expires);
       }
+      const gateCode: SubmitGateCode = began.code === "pending" || began.code === "bad_request" ? began.code : "unconfirmed";
+      sendSubmitReport(() => ({ stage: "gate", outcome: "blocked", portal, gate: gateCode, controls: finalLabels(scan.roots) }));
       return { sent: false, code: began.code ?? "unconfirmed", detail: began.detail ?? "The last submit was not confirmed, so it will not be submitted again." };
     }
     const attemptId = typeof began?.attemptId === "string" && began.attemptId.length > 0 ? began.attemptId : undefined;
+    const attemptHash = await hashAttemptId(attemptId);
 
     const releasePending = async (): Promise<void> => {
       if (began?.ok === true) {
@@ -2992,29 +3021,42 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
 
     if (location.href !== startHref) {
       await releasePending();
+      sendSubmitReport(() => ({ stage: "abort", outcome: "aborted", portal, attemptHash, gate: "controls", controls: finalLabels(scan.roots) }));
       return { sent: false, code: "controls", detail: "The page changed before submitting." };
     }
     if (!target.isConnected) {
       await releasePending();
+      sendSubmitReport(() => ({ stage: "abort", outcome: "aborted", portal, attemptHash, gate: "controls", controls: finalLabels(scan.roots) }));
       return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
     }
     const freshScan = scanForm(document);
     const freshAudit = auditForm(freshScan.refs);
+    const freshFinals = finalLabels(freshScan.roots);
     const freshDecision = decideSubmit({
       armed: true,
       missed: freshAudit.missedCount,
-      finals: finalLabels(freshScan.roots),
+      finals: freshFinals,
       writes: writesOf(freshScan.refs),
       cover,
       unconfirmed: submitUnconfirmed,
     });
     if (!freshDecision.click) {
       await releasePending();
+      sendSubmitReport(() => ({
+        stage: "abort",
+        outcome: "aborted",
+        portal,
+        attemptHash,
+        gate: freshDecision.code,
+        controls: freshFinals,
+        ...(freshDecision.code === "audit" ? { auditRows: rowsFromAudit(freshScan.refs, freshAudit, personalNow()) } : {}),
+      }));
       return { sent: false, code: freshDecision.code, detail: freshDecision.detail };
     }
     const freshTarget = findSubmitTarget(freshScan.roots, freshDecision.label, appliedFinal, controlText);
     if (!freshTarget || !freshTarget.isConnected) {
       await releasePending();
+      sendSubmitReport(() => ({ stage: "abort", outcome: "aborted", portal, attemptHash, gate: "controls", controls: freshFinals }));
       return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
     }
 
@@ -3032,11 +3074,20 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     } finally {
       freshTarget.removeAttribute("data-vani-suppress-applied");
     }
+    sendSubmitReport(() => ({ stage: "click", outcome: "clicked", portal, attemptHash, controls: freshFinals }));
     // Observe only post-click mutation deltas on the clicked submit control's document and its ancestors
     // (plus SPA route transitions), bounded by CONFIRM_WAIT_MS so the background's submitPage wait outlasts it.
-    const confirmed = await observer.wait();
-    if (confirmed) {
+    const detail = await observer.waitDetail();
+    if (detail.confirmed) {
       clearSubmitUnconfirmed();
+      sendSubmitReport(() => ({
+        stage: "confirm",
+        outcome: "confirmed",
+        portal,
+        attemptHash,
+        confirmVia: detail.via,
+        confirmMs: detail.ms,
+      }));
       // The background turns the confirmation into the Applied offer (notifyAppliedAfterConfirm); the top frame shows it.
       try {
         await send({
@@ -3049,6 +3100,14 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       return { sent: true };
     }
     setSubmitUnconfirmed(location.href);
+    sendSubmitReport(() => ({
+      stage: "confirm",
+      outcome: "unconfirmed",
+      portal,
+      attemptHash,
+      confirmVia: detail.via,
+      confirmMs: detail.ms,
+    }));
     void send({
       type: "submitUnconfirmed",
       ...(attemptId ? { attemptId } : {}),
@@ -3106,9 +3165,11 @@ if (!window.__vaniApply && !coveredByParent()) {
       if (meta?.expectedOrigin && location.origin !== meta.expectedOrigin) {
         return { confirmed: false, ...(meta.attemptId ? { attemptId: meta.attemptId } : {}) };
       }
-      const confirmed = await waitForSubmitConfirmation({ doc: document, win: window, href: () => location.href, timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS });
+      const detail = await waitForSubmitConfirmationDetail({ doc: document, win: window, href: () => location.href, timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS });
       return {
-        confirmed,
+        confirmed: detail.confirmed,
+        confirmVia: detail.via,
+        confirmMs: detail.ms,
         ...(meta?.attemptId ? { attemptId: meta.attemptId } : {}),
       };
     },

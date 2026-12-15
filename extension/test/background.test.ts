@@ -355,6 +355,7 @@ describe("sender policy", () => {
     attachResume: { name: "Resume_Synthetic.pdf", pdf: pdfOf(32), pickedAt: "" },
     fillHeartbeat: {}, fillSettled: {}, fillRun: {},
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
+    submitReport: { report: { v: 1, stage: "click", outcome: "clicked", portal: "other", attemptHash: "" } },
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
   };
@@ -1352,6 +1353,7 @@ describe("sender context: no page message steers a native call", () => {
     resumeDelete: { url: A }, resumePreview: {}, resumeShow: { name: "R.pdf", pdf }, attachResume: { name: "R.pdf", pdf, pickedAt: "" },
     fillHeartbeat: {}, fillSettled: {}, fillRun: {},
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
+    submitReport: { report: { v: 1, stage: "click", outcome: "clicked", portal: "other", attemptHash: "" } },
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
   };

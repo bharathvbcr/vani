@@ -18,6 +18,7 @@ import {
   observeSubmitConfirmation,
   waitForConfirmation,
   waitForSubmitConfirmation,
+  waitForSubmitConfirmationDetail,
 } from "../src/submit";
 import { isFinalSubmit } from "../src/applied";
 import { savedForReview } from "../src/bank";
@@ -1995,5 +1996,75 @@ describe("confirmation traversal parity with an ancestor-walk oracle", () => {
     // Both outcomes are exercised, so agreement is not a constant.
     expect(positives).toBeGreaterThan(20);
     expect(positives).toBeLessThan(380);
+  });
+});
+
+describe("confirmation detail (via and ms) and submitThisPage telemetry", () => {
+  function makeDoc(initialText: string) {
+    const textNode = { nodeType: 3, textContent: initialText, childNodes: [] as unknown[], parentElement: null as unknown, parentNode: null as unknown, hasAttribute: () => false, getAttribute: () => null };
+    const body = { nodeType: 1, tagName: "BODY", textContent: initialText, childNodes: [textNode], parentElement: null, parentNode: null, hasAttribute: () => false, getAttribute: () => null, contains: () => true };
+    textNode.parentElement = body;
+    textNode.parentNode = body;
+    const win = { getComputedStyle: () => ({ display: "block", visibility: "visible" }) } as unknown as Window;
+    const doc = { body, documentElement: body, defaultView: win, querySelectorAll: () => [] } as unknown as Document;
+    (body as unknown as { ownerDocument: Document }).ownerDocument = doc;
+    (textNode as unknown as { ownerDocument: Document }).ownerDocument = doc;
+    return { doc, win, setText: (t: string) => { textNode.textContent = t; body.textContent = t; } };
+  }
+
+  test("observeSubmitConfirmation.waitDetail reports via='url', 'poll', 'dom', and 'none' with elapsed ms", async () => {
+    // 1. URL transition -> via: "url"
+    const m1 = makeDoc("Application form");
+    let currentHref = "https://jobs.example/apply";
+    const obsUrl = observeSubmitConfirmation({ docs: [m1.doc], win: m1.win, startHref: currentHref, href: () => currentHref, timeoutMs: 200 });
+    setTimeout(() => { currentHref = "https://jobs.example/apply/thank-you"; }, 10);
+    const urlRes = await obsUrl.waitDetail();
+    expect(urlRes.confirmed).toBe(true);
+    expect(urlRes.via).toBe("url");
+    expect(urlRes.ms).toBeGreaterThanOrEqual(0);
+
+    // 2. Poll transition without MutationObserver -> via: "poll"
+    const m2 = makeDoc("Application form");
+    const obsPoll = observeSubmitConfirmation({ docs: [m2.doc], win: m2.win, startHref: "https://jobs.example/apply", href: () => "https://jobs.example/apply", timeoutMs: 300 });
+    setTimeout(() => { m2.setText("Thank you for your application"); }, 10);
+    const pollRes = await obsPoll.waitDetail();
+    expect(pollRes.confirmed).toBe(true);
+    expect(pollRes.via).toBe("poll");
+    expect(pollRes.ms).toBeGreaterThanOrEqual(0);
+
+    // 3. No confirmation -> via: "none"
+    const m3 = makeDoc("Application form");
+    const obsNone = observeSubmitConfirmation({ docs: [m3.doc], win: m3.win, startHref: "https://jobs.example/apply", href: () => "https://jobs.example/apply", timeoutMs: 30 });
+    const noneRes = await obsNone.waitDetail();
+    expect(noneRes.confirmed).toBe(false);
+    expect(noneRes.via).toBe("none");
+    expect(noneRes.ms).toBeGreaterThanOrEqual(0);
+
+    // 4. Post-redirect immediate DOM confirmation -> via: "dom"
+    const m4 = makeDoc("Thank you for your application");
+    const domRes = await waitForSubmitConfirmationDetail({
+      doc: m4.doc,
+      win: m4.win,
+      href: () => "https://jobs.example/apply",
+      timeoutMs: 100,
+    });
+    expect(domRes.confirmed).toBe(true);
+    expect(domRes.via).toBe("dom");
+    expect(domRes.ms).toBeGreaterThanOrEqual(0);
+  });
+
+  test("submitThisPage sends submitReport asynchronously without awaiting native writes or duplicating manual onSubmit", () => {
+    const content = readFileSync(join(import.meta.dir, "../src/content.ts"), "utf8");
+    const start = content.indexOf("async function submitThisPage");
+    const end = content.indexOf("if (!window.__vaniApply", start);
+    const submitFn = content.slice(start, end);
+    expect(submitFn).toContain('stage: "gate"');
+    expect(submitFn).toContain('stage: "abort"');
+    expect(submitFn).toContain('stage: "click"');
+    expect(submitFn).toContain('stage: "confirm"');
+    expect(submitFn).toContain("hashAttemptId");
+    expect(submitFn).toContain("data-vani-suppress-applied");
+    expect(submitFn).not.toContain("await sendSubmitReport");
+    expect(submitFn).not.toContain('reportStep("submit"');
   });
 });

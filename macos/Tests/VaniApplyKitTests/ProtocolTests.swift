@@ -440,4 +440,36 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(unavailable[jarvisOwnsContactsKey] as? Bool, true)
         XCTAssertEqual(spy.contactsCalls, 0)
     }
+
+    func testSubmitReportOpValidatesAndLogsToSubmitReportsFile() throws {
+        let dir = try tempDir(self)
+        let store = BankStore(directory: dir)
+        let report: [String: Any] = [
+            "v": 1,
+            "stage": "confirm",
+            "outcome": "confirmed",
+            "portal": "greenhouse",
+            "attemptHash": "0123456789abcdef0123456789abcdef",
+            "confirmVia": "mutation",
+            "confirmMs": 320,
+        ]
+        let meta: [String: Any] = [
+            "host": "boards.greenhouse.io",
+            "topHost": "boards.greenhouse.io",
+            "version": "1.2.3",
+            "build": "20261215-abc1234",
+            "dropped": 0,
+        ]
+        let ok = NativeProtocol.handle(["op": "submitReport", "report": report, "meta": meta], store: store, source: .chrome)
+        XCTAssertEqual(ok["ok"] as? Bool, true)
+        let file = dir.appendingPathComponent("submit-reports.jsonl")
+        let lines = try Data(contentsOf: file).split(separator: 0x0A, omittingEmptySubsequences: true)
+        XCTAssertEqual(lines.count, 1)
+
+        var bad = report
+        bad["url"] = "https://boards.greenhouse.io/secret"
+        let refused = NativeProtocol.handle(["op": "submitReport", "report": bad, "meta": meta], store: store, source: .chrome)
+        XCTAssertEqual(refused["code"] as? String, "bad_request")
+        XCTAssertEqual(try Data(contentsOf: file).split(separator: 0x0A, omittingEmptySubsequences: true).count, 1)
+    }
 }

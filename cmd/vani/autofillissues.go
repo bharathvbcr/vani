@@ -11,11 +11,15 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/fillissues"
+	"github.com/bharathvbcr/Vani/internal/submitissues"
 )
 
 // codeNoFillReports is the envelope code for a missing fill report log: the Mac app has not written one, which is
 // not the same as a log with no issues.
 const codeNoFillReports = "no_fill_reports"
+
+// codeNoSubmitReports is the envelope code for a missing submit report log.
+const codeNoSubmitReports = "no_submit_reports"
 
 // defaultIssuesLimit is how many issues and errors one host lists unless --limit says otherwise.
 const defaultIssuesLimit = 50
@@ -29,6 +33,12 @@ type issuesReply struct {
 	Limit int `json:"limit"`
 }
 
+// submitsReply is the JSON reply of `vani autofill submits` (and `vani autofill issues --submits`).
+type submitsReply struct {
+	submitissues.Result
+	Limit int `json:"limit"`
+}
+
 // cmdAutofillIssues reads the fill report log the Mac app keeps and lists what Fill could not finish, by portal
 // and host, so a later version can be fixed against real sites. It reads local files only and never calls a model.
 func (e *env) cmdAutofillIssues(args []string) error {
@@ -37,6 +47,7 @@ func (e *env) cmdAutofillIssues(args []string) error {
 	portal := fs.String("portal", "", "only reports of this portal (workday, greenhouse, ... or other)")
 	timing := fs.Bool("timing", false, "also print how long Fill took per host")
 	all := fs.Bool("all", false, "also list issues a later capture answered (by default they are counted, not listed)")
+	submits := fs.Bool("submits", false, "read submit-reports.jsonl and print programmatic submission funnel telemetry instead")
 	limit := fs.Int("limit", defaultIssuesLimit, "issues and errors listed per host (the rest are counted, not hidden)")
 	asJSON := e.jsonFlag(fs, "one JSON object on stdout")
 	if err := parse(fs, args); err != nil {
@@ -44,6 +55,9 @@ func (e *env) cmdAutofillIssues(args []string) error {
 	}
 	if *limit < 1 {
 		return usagef("--limit must be at least 1, got %d", *limit)
+	}
+	if *submits {
+		return e.runAutofillSubmits(*host, *portal, *limit, *asJSON)
 	}
 	home, err := autofillHome()
 	if err != nil {
@@ -218,4 +232,118 @@ func issueCountsLine(m map[string]int) string {
 		parts = append(parts, fmt.Sprintf("%s=%d", q(k), m[k]))
 	}
 	return strings.Join(parts, " ")
+}
+
+// cmdAutofillSubmits reads submit-reports.jsonl and summarizes programmatic submission funnels by portal and host.
+func (e *env) cmdAutofillSubmits(args []string) error {
+	fs := e.newFlags("autofill submits")
+	host := fs.String("host", "", "only reports from this host (or whose top-level page is this host)")
+	portal := fs.String("portal", "", "only reports of this portal (workday, greenhouse, ... or other)")
+	limit := fs.Int("limit", defaultIssuesLimit, "audit rows and errors listed per host (the rest are counted, not hidden)")
+	asJSON := e.jsonFlag(fs, "one JSON object on stdout")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if *limit < 1 {
+		return usagef("--limit must be at least 1, got %d", *limit)
+	}
+	return e.runAutofillSubmits(*host, *portal, *limit, *asJSON)
+}
+
+func (e *env) runAutofillSubmits(host, portal string, limit int, asJSON bool) error {
+	home, err := autofillHome()
+	if err != nil {
+		return e.fillIssuesFail(asJSON, fmt.Errorf("autofill submits: home folder: %w", err), codeRuntime)
+	}
+	paths := config.SubmitReportsPaths(home)
+	log, err := submitissues.Read(paths)
+	if errors.Is(err, submitissues.ErrNoFiles) {
+		err = fmt.Errorf("autofill submits: no submit report file in %s: the Mac app has recorded none yet", filepath.Dir(paths[0]))
+		return e.fillIssuesFail(asJSON, err, codeNoSubmitReports)
+	}
+	if err != nil {
+		return e.fillIssuesFail(asJSON, fmt.Errorf("autofill submits: %w", err), codeRuntime)
+	}
+	res := submitissues.Aggregate(log, submitissues.Options{Host: strings.ToLower(host), Portal: portal, Limit: limit})
+	rep := submitsReply{Result: res, Limit: limit}
+	return e.reply(asJSON, rep, nil, func() {
+		printSubmitIssues(e.stdout, rep, host != "" || portal != "")
+	})
+}
+
+func printSubmitIssues(w io.Writer, rep submitsReply, filtered bool) {
+	p := func(format string, a ...any) { fmt.Fprintf(w, format+"\n", a...) }
+	p("%s", fillIssuesFraming)
+	if rep.Reports == 0 {
+		p("no submit reports yet (%d lines read, %d skipped)", rep.Lines, rep.Skipped)
+		return
+	}
+	p("window %s to %s: %d lines, %d skipped, %d reports", q(rep.FirstAt), q(rep.LastAt), rep.Lines, rep.Skipped, rep.Reports)
+	if rep.Skipped > 0 {
+		p("note: %d lines could not be read (malformed or over %d bytes) and are not counted below", rep.Skipped, submitissues.MaxLineBytes)
+	}
+	if filtered {
+		p("filter kept %d of %d reports", rep.Matched, rep.Reports)
+	}
+	if rep.Matched == 0 {
+		p("no submit reports match the filter")
+		return
+	}
+	for _, pt := range rep.Portals {
+		p("")
+		p("portal %s: %d reports across %d attempts", q(pt.Portal), pt.Reports, pt.Attempts)
+		for _, h := range pt.Hosts {
+			printSubmitHost(w, h)
+		}
+	}
+}
+
+func printSubmitHost(w io.Writer, h submitissues.Host) {
+	p := func(format string, a ...any) { fmt.Fprintf(w, format+"\n", a...) }
+	p("  host %s: %d reports, %d attempts, last %s version %s build %s", q(h.Host), h.Reports, h.Attempts, q(h.LastAt), q(h.LastVersion), q(h.LastBuild))
+	p("    funnel: blocked=%d aborted=%d clicked=%d confirmed=%d unconfirmed=%d redirected=%d (confirmed=%d unconfirmed=%d)",
+		h.Blocked, h.Aborted, h.Clicked, h.Confirmed, h.Unconfirmed, h.Redirected, h.RedirectConfirmed, h.RedirectUnconfirmed)
+	if h.ClickConfirmRate != nil || h.RedirectDropOffRate != nil {
+		var parts []string
+		if h.ClickConfirmRate != nil {
+			parts = append(parts, fmt.Sprintf("click->confirm=%.1f%%", *h.ClickConfirmRate*100))
+		}
+		if h.RedirectConfirmRate != nil {
+			parts = append(parts, fmt.Sprintf("redirect->confirm=%.1f%%", *h.RedirectConfirmRate*100))
+		}
+		if h.RedirectDropOffRate != nil {
+			parts = append(parts, fmt.Sprintf("redirect_drop_off=%.1f%%", *h.RedirectDropOffRate*100))
+		}
+		p("    rates: %s", strings.Join(parts, ", "))
+	}
+	p("    stages: %s; outcomes: %s", issueCountsLine(h.Stages), issueCountsLine(h.Outcomes))
+	if len(h.Gates) > 0 {
+		p("    gates: %s", issueCountsLine(h.Gates))
+	}
+	if len(h.ConfirmVias) > 0 {
+		p("    confirm vias: %s", issueCountsLine(h.ConfirmVias))
+	}
+	if t := h.ConfirmTiming; t != nil {
+		p("    confirm timing over %d reports: median %d ms, p90 %d ms, max %d ms", t.N, t.MedianMs, t.P90Ms, t.MaxMs)
+	}
+	p("    audit rows dropped past cap: %d; reports the app could not deliver: %d", h.AuditRowsDropped, h.Dropped)
+	if h.AuditRowsTotal > 0 {
+		p("    audit rows: showing %d of %d", len(h.AuditRows), h.AuditRowsTotal)
+		for _, ar := range h.AuditRows {
+			p("      %dx reason=%s kind=%s widget=%s cls=%s label=%s name=%s automationId=%s last=%s",
+				ar.Count, q(ar.Reason), q(ar.Kind), q(ar.Widget), q(ar.Cls), q(ar.Label), q(ar.Name), q(ar.AutomationID), q(ar.LastAt))
+		}
+		if h.AuditRowsHidden > 0 {
+			p("      (%d more audit rows hidden by --limit)", h.AuditRowsHidden)
+		}
+	}
+	if h.ErrorsTotal > 0 {
+		p("    errors: showing %d of %d", len(h.Errors), h.ErrorsTotal)
+		for _, g := range h.Errors {
+			p("      %dx name=%s message=%s at=%s last=%s", g.Count, q(g.Name), q(g.Message), q(g.At), q(g.LastAt))
+		}
+		if h.ErrorsHidden > 0 {
+			p("      (%d more errors hidden by --limit)", h.ErrorsHidden)
+		}
+	}
 }

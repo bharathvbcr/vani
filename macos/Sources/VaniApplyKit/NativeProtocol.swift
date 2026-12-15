@@ -256,6 +256,12 @@ public enum NativeProtocol {
             }
             try store.logFillReport(report: report, meta: meta, source: source, now: Date())
             return ["ok": true]
+        case "submitReport":
+            guard let report = SubmitReports.validate(req["report"]), let meta = SubmitReports.validateMeta(req["meta"]) else {
+                return ["error": "submitReport needs a report and meta the submit report contract accepts", "code": "bad_request"]
+            }
+            try store.logSubmitReport(report: report, meta: meta, source: source, now: Date())
+            return ["ok": true]
         case "jobStart":
             guard let agent else { return ["error": "jobs are not available here", "code": "unsupported"] }
             guard let kind = req["kind"] as? String, let jobKind = JobKind(rawValue: kind) else {

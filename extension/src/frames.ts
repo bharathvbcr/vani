@@ -468,6 +468,8 @@ export interface CheckConfirmMeta {
 export interface CheckConfirmReply {
   confirmed: boolean;
   attemptId?: string;
+  confirmVia?: "mutation" | "url" | "poll" | "dom" | "none";
+  confirmMs?: number;
 }
 
 export interface ContentHandlers {

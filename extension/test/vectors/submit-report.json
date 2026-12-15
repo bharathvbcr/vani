@@ -1,0 +1,644 @@
+{
+  "about": "Shared vectors for the submit report (extension/src/submitreportwire.ts validateSubmitReport / validateSubmitReportMeta and macos/Sources/VaniApplyKit/SubmitReports.swift). out null: refused. Synthetic text only.",
+  "cases": [
+    {
+      "name": "minimal gate blocked report",
+      "in": {
+        "v": 1,
+        "stage": "gate",
+        "outcome": "blocked",
+        "portal": "workday",
+        "attemptHash": "",
+        "gate": "audit"
+      },
+      "out": {
+        "v": 1,
+        "stage": "gate",
+        "outcome": "blocked",
+        "portal": "workday",
+        "attemptHash": "",
+        "gate": "audit"
+      }
+    },
+    {
+      "name": "minimal click report with correlated attemptHash",
+      "in": {
+        "v": 1,
+        "stage": "click",
+        "outcome": "clicked",
+        "portal": "greenhouse",
+        "attemptHash": "0123456789abcdef0123456789abcdef",
+        "controls": {
+          "count": 1,
+          "labels": ["Submit application"]
+        }
+      },
+      "out": {
+        "v": 1,
+        "stage": "click",
+        "outcome": "clicked",
+        "portal": "greenhouse",
+        "attemptHash": "0123456789abcdef0123456789abcdef",
+        "controls": {
+          "count": 1,
+          "labels": ["Submit application"]
+        }
+      }
+    },
+    {
+      "name": "confirm report with confirmVia and confirmMs",
+      "in": {
+        "v": 1,
+        "stage": "confirm",
+        "outcome": "confirmed",
+        "portal": "lever",
+        "attemptHash": "deadbeef01234567",
+        "confirmVia": "mutation",
+        "confirmMs": 640
+      },
+      "out": {
+        "v": 1,
+        "stage": "confirm",
+        "outcome": "confirmed",
+        "portal": "lever",
+        "attemptHash": "deadbeef01234567",
+        "confirmVia": "mutation",
+        "confirmMs": 640
+      }
+    },
+    {
+      "name": "redirect unconfirmed report",
+      "in": {
+        "v": 1,
+        "stage": "redirect",
+        "outcome": "unconfirmed",
+        "portal": "ashby",
+        "attemptHash": "abcdef0123456789abcdef0123456789",
+        "confirmVia": "none",
+        "confirmMs": 2500
+      },
+      "out": {
+        "v": 1,
+        "stage": "redirect",
+        "outcome": "unconfirmed",
+        "portal": "ashby",
+        "attemptHash": "abcdef0123456789abcdef0123456789",
+        "confirmVia": "none",
+        "confirmMs": 2500
+      }
+    },
+    {
+      "name": "abort report with error",
+      "in": {
+        "v": 1,
+        "stage": "abort",
+        "outcome": "error",
+        "portal": "other",
+        "attemptHash": "fedcba9876543210",
+        "error": {
+          "name": "TypeError",
+          "message": "Cannot click for ada@example.com or 555-123-4567",
+          "at": ["content.js:2744:12", "http://evil.example/a.js:1:1", "submit.js:42:5"]
+        }
+      },
+      "out": {
+        "v": 1,
+        "stage": "abort",
+        "outcome": "error",
+        "portal": "other",
+        "attemptHash": "fedcba9876543210",
+        "error": {
+          "name": "TypeError",
+          "message": "Cannot click for [email] or [number]",
+          "at": ["content.js:2744:12", "submit.js:42:5"]
+        }
+      }
+    },
+    {
+      "name": "full report",
+      "in": {
+        "v": 1,
+        "stage": "gate",
+        "outcome": "blocked",
+        "portal": "workday",
+        "attemptHash": "0123456789abcdef0123456789abcdef",
+        "gate": "audit",
+        "controls": {
+          "count": 1,
+          "labels": ["  Submit\u00a0Application\u200b "]
+        },
+        "confirmVia": "none",
+        "confirmMs": 0,
+        "auditRows": [
+          {
+            "reason": "empty_required",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          },
+          {
+            "reason": "manual_action",
+            "kind": "select",
+            "widget": "native",
+            "cls": "self_id",
+            "label": "",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 4
+          }
+        ],
+        "auditRowsDropped": 2
+      },
+      "out": {
+        "v": 1,
+        "stage": "gate",
+        "outcome": "blocked",
+        "portal": "workday",
+        "attemptHash": "0123456789abcdef0123456789abcdef",
+        "gate": "audit",
+        "controls": {
+          "count": 1,
+          "labels": ["Submit Application"]
+        },
+        "confirmVia": "none",
+        "confirmMs": 0,
+        "auditRows": [
+          {
+            "reason": "empty_required",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          },
+          {
+            "reason": "manual_action",
+            "kind": "select",
+            "widget": "native",
+            "cls": "self_id",
+            "label": "",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 4
+          }
+        ],
+        "auditRowsDropped": 2
+      }
+    },
+    {
+      "name": "control labels scrub email, phone, bidi, and clip to 80 code points",
+      "in": {
+        "v": 1,
+        "stage": "gate",
+        "outcome": "blocked",
+        "portal": "icims",
+        "attemptHash": "",
+        "gate": "controls",
+        "controls": {
+          "count": 2,
+          "labels": [
+            "\u202eSubmit\u0007 to ada@example.com or +1 (555) 123-4567 ref 12-34",
+            "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+          ]
+        }
+      },
+      "out": {
+        "v": 1,
+        "stage": "gate",
+        "outcome": "blocked",
+        "portal": "icims",
+        "attemptHash": "",
+        "gate": "controls",
+        "controls": {
+          "count": 2,
+          "labels": [
+            "Submit to [email] or [number] ref 12-34",
+            "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+          ]
+        }
+      }
+    },
+    {
+      "name": "audit row scrubs email and phone and drops invalid ident",
+      "in": {
+        "v": 1,
+        "stage": "gate",
+        "outcome": "blocked",
+        "portal": "workday",
+        "attemptHash": "",
+        "gate": "audit",
+        "auditRows": [
+          {
+            "reason": "invalid",
+            "kind": "text",
+            "widget": "native",
+            "cls": "standard",
+            "label": "Contact jane@example.com or 555 123 4567",
+            "name": "bad name",
+            "automationId": "field_1",
+            "autocomplete": "",
+            "required": true,
+            "options": 0
+          }
+        ]
+      },
+      "out": {
+        "v": 1,
+        "stage": "gate",
+        "outcome": "blocked",
+        "portal": "workday",
+        "attemptHash": "",
+        "gate": "audit",
+        "auditRows": [
+          {
+            "reason": "invalid",
+            "kind": "text",
+            "widget": "native",
+            "cls": "standard",
+            "label": "Contact [email] or [number]",
+            "name": "",
+            "automationId": "field_1",
+            "autocomplete": "",
+            "required": true,
+            "options": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown top-level key refused",
+      "in": {
+        "v": 1,
+        "stage": "click",
+        "outcome": "clicked",
+        "portal": "workday",
+        "attemptHash": "0123456789abcdef",
+        "url": "https://example.com/apply?token=secret"
+      },
+      "out": null
+    },
+    {
+      "name": "unknown version refused",
+      "in": {
+        "v": 2,
+        "stage": "click",
+        "outcome": "clicked",
+        "portal": "workday",
+        "attemptHash": "0123456789abcdef"
+      },
+      "out": null
+    },
+    {
+      "name": "boolean version refused",
+      "in": {
+        "v": true,
+        "stage": "click",
+        "outcome": "clicked",
+        "portal": "workday",
+        "attemptHash": "0123456789abcdef"
+      },
+      "out": null
+    },
+    {
+      "name": "unknown stage refused",
+      "in": {
+        "v": 1,
+        "stage": "submit",
+        "outcome": "clicked",
+        "portal": "workday",
+        "attemptHash": "0123456789abcdef"
+      },
+      "out": null
+    },
+    {
+      "name": "unknown outcome refused",
+      "in": {
+        "v": 1,
+        "stage": "click",
+        "outcome": "sent",
+        "portal": "workday",
+        "attemptHash": "0123456789abcdef"
+      },
+      "out": null
+    },
+    {
+      "name": "unknown gate refused",
+      "in": {
+        "v": 1,
+        "stage": "gate",
+        "outcome": "blocked",
+        "portal": "workday",
+        "attemptHash": "",
+        "gate": "captcha"
+      },
+      "out": null
+    },
+    {
+      "name": "unknown confirmVia refused",
+      "in": {
+        "v": 1,
+        "stage": "confirm",
+        "outcome": "confirmed",
+        "portal": "workday",
+        "attemptHash": "0123456789abcdef",
+        "confirmVia": "network"
+      },
+      "out": null
+    },
+    {
+      "name": "short attemptHash refused",
+      "in": {
+        "v": 1,
+        "stage": "click",
+        "outcome": "clicked",
+        "portal": "workday",
+        "attemptHash": "deadbeef"
+      },
+      "out": null
+    },
+    {
+      "name": "uppercase or URL attemptHash refused",
+      "in": {
+        "v": 1,
+        "stage": "click",
+        "outcome": "clicked",
+        "portal": "workday",
+        "attemptHash": "0123456789ABCDEF"
+      },
+      "out": null
+    },
+    {
+      "name": "negative confirmMs refused",
+      "in": {
+        "v": 1,
+        "stage": "confirm",
+        "outcome": "confirmed",
+        "portal": "workday",
+        "attemptHash": "0123456789abcdef",
+        "confirmMs": -1
+      },
+      "out": null
+    },
+    {
+      "name": "confirmMs over cap refused",
+      "in": {
+        "v": 1,
+        "stage": "confirm",
+        "outcome": "confirmed",
+        "portal": "workday",
+        "attemptHash": "0123456789abcdef",
+        "confirmMs": 600001
+      },
+      "out": null
+    },
+    {
+      "name": "fractional confirmMs refused",
+      "in": {
+        "v": 1,
+        "stage": "confirm",
+        "outcome": "confirmed",
+        "portal": "workday",
+        "attemptHash": "0123456789abcdef",
+        "confirmMs": 12.5
+      },
+      "out": null
+    },
+    {
+      "name": "self_id audit row with label refused",
+      "in": {
+        "v": 1,
+        "stage": "gate",
+        "outcome": "blocked",
+        "portal": "workday",
+        "attemptHash": "",
+        "gate": "audit",
+        "auditRows": [
+          {
+            "reason": "empty_required",
+            "kind": "select",
+            "widget": "native",
+            "cls": "self_id",
+            "label": "Gender",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "",
+            "required": true,
+            "options": 3
+          }
+        ]
+      },
+      "out": null
+    },
+    {
+      "name": "secret audit row with autocomplete refused",
+      "in": {
+        "v": 1,
+        "stage": "gate",
+        "outcome": "blocked",
+        "portal": "workday",
+        "attemptHash": "",
+        "gate": "audit",
+        "auditRows": [
+          {
+            "reason": "untouchable",
+            "kind": "password",
+            "widget": "native",
+            "cls": "secret",
+            "label": "",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "current-password",
+            "required": true,
+            "options": 0
+          }
+        ]
+      },
+      "out": null
+    },
+    {
+      "name": "audit row with value key refused",
+      "in": {
+        "v": 1,
+        "stage": "gate",
+        "outcome": "blocked",
+        "portal": "workday",
+        "attemptHash": "",
+        "gate": "audit",
+        "auditRows": [
+          {
+            "reason": "invalid",
+            "kind": "text",
+            "widget": "native",
+            "cls": "standard",
+            "label": "City",
+            "name": "city",
+            "automationId": "",
+            "autocomplete": "",
+            "required": true,
+            "options": 0,
+            "value": "Austin"
+          }
+        ]
+      },
+      "out": null
+    },
+    {
+      "name": "controls with 11 labels refused",
+      "in": {
+        "v": 1,
+        "stage": "gate",
+        "outcome": "blocked",
+        "portal": "workday",
+        "attemptHash": "",
+        "gate": "controls",
+        "controls": {
+          "count": 11,
+          "labels": ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"]
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "controls with unknown key refused",
+      "in": {
+        "v": 1,
+        "stage": "click",
+        "outcome": "clicked",
+        "portal": "workday",
+        "attemptHash": "0123456789abcdef",
+        "controls": {
+          "count": 1,
+          "labels": ["Submit"],
+          "selector": "#submit"
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "not an object refused",
+      "in": "hello",
+      "out": null
+    }
+  ],
+  "meta": [
+    {
+      "name": "valid meta, host lower-cased",
+      "in": {
+        "host": "Acme.MyWorkdayJobs.com",
+        "topHost": "Acme.MyWorkdayJobs.com",
+        "version": "1.2.3",
+        "build": "20261215-abc1234",
+        "dropped": 0
+      },
+      "out": {
+        "host": "acme.myworkdayjobs.com",
+        "topHost": "acme.myworkdayjobs.com",
+        "version": "1.2.3",
+        "build": "20261215-abc1234",
+        "dropped": 0
+      }
+    },
+    {
+      "name": "host with path refused",
+      "in": {
+        "host": "acme.com/apply",
+        "topHost": "acme.com",
+        "version": "1.0",
+        "build": "",
+        "dropped": 0
+      },
+      "out": null
+    },
+    {
+      "name": "negative dropped refused",
+      "in": {
+        "host": "acme.com",
+        "topHost": "acme.com",
+        "version": "1.0",
+        "build": "",
+        "dropped": -1
+      },
+      "out": null
+    },
+    {
+      "name": "unknown meta key refused",
+      "in": {
+        "host": "acme.com",
+        "topHost": "acme.com",
+        "version": "1.0",
+        "build": "",
+        "dropped": 0,
+        "url": "https://acme.com"
+      },
+      "out": null
+    }
+  ],
+  "line": {
+    "at": "2026-12-15T08:00:00.000Z",
+    "source": "chrome",
+    "value": {
+      "at": "2026-12-15T08:00:00.000Z",
+      "build": "20261215-abc1234",
+      "dropped": 0,
+      "host": "acme.myworkdayjobs.com",
+      "report": {
+        "attemptHash": "0123456789abcdef0123456789abcdef",
+        "auditRows": [
+          {
+            "autocomplete": "",
+            "automationId": "sourceDropdown",
+            "cls": "standard",
+            "kind": "select",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "options": 12,
+            "reason": "empty_required",
+            "required": true,
+            "widget": "combobox"
+          },
+          {
+            "autocomplete": "",
+            "automationId": "",
+            "cls": "self_id",
+            "kind": "select",
+            "label": "",
+            "name": "",
+            "options": 4,
+            "reason": "manual_action",
+            "required": false,
+            "widget": "native"
+          }
+        ],
+        "auditRowsDropped": 2,
+        "confirmMs": 0,
+        "confirmVia": "none",
+        "controls": {
+          "count": 1,
+          "labels": ["Submit Application"]
+        },
+        "gate": "audit",
+        "outcome": "blocked",
+        "portal": "workday",
+        "stage": "gate",
+        "v": 1
+      },
+      "source": "chrome",
+      "topHost": "acme.myworkdayjobs.com",
+      "version": "1.2.3"
+    }
+  }
+}

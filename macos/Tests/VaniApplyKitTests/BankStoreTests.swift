@@ -463,4 +463,43 @@ final class BankStoreTests: XCTestCase {
         let store = BankStore(directory: try tempDir(self))
         XCTAssertThrowsError(try store.restorePreImportBackup())
     }
+
+    func testLogSubmitReportWritesRotatesAndRefusesSymlink() throws {
+        let dir = try tempDir(self)
+        let store = BankStore(directory: dir)
+        let report: [String: Any] = [
+            "v": 1,
+            "stage": "click",
+            "outcome": "clicked",
+            "portal": "workday",
+            "attemptHash": "0123456789abcdef0123456789abcdef",
+        ]
+        let meta: [String: Any] = [
+            "host": "acme.myworkdayjobs.com",
+            "topHost": "acme.myworkdayjobs.com",
+            "version": "1.2.3",
+            "build": "20261215-abc1234",
+            "dropped": 0,
+        ]
+        let one = try SubmitReports.line(report: report, meta: meta, source: .chrome, now: Date()).count
+        let cap = one * 2 + 1
+        try store.logSubmitReport(report: report, meta: meta, source: .chrome, maxBytes: cap)
+        try store.logSubmitReport(report: report, meta: meta, source: .chrome, maxBytes: cap)
+        let file = dir.appendingPathComponent("submit-reports.jsonl")
+        let old = dir.appendingPathComponent("submit-reports.1.jsonl")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+        try store.logSubmitReport(report: report, meta: meta, source: .safari, maxBytes: cap)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: old.path))
+        XCTAssertEqual(try Data(contentsOf: file).split(separator: 0x0A, omittingEmptySubsequences: true).count, 1)
+        XCTAssertEqual(try Data(contentsOf: old).split(separator: 0x0A, omittingEmptySubsequences: true).count, 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("fill-reports.jsonl").path))
+
+        let symDir = try tempDir(self)
+        let symStore = BankStore(directory: symDir)
+        let victim = symDir.appendingPathComponent("victim.txt")
+        try Data("keep\n".utf8).write(to: victim)
+        try FileManager.default.createSymbolicLink(at: symDir.appendingPathComponent("submit-reports.jsonl"), withDestinationURL: victim)
+        XCTAssertThrowsError(try symStore.logSubmitReport(report: report, meta: meta, source: .chrome))
+        XCTAssertEqual(try Data(contentsOf: victim), Data("keep\n".utf8))
+    }
 }

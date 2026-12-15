@@ -441,6 +441,30 @@ public final class BankStore: @unchecked Sendable {
         }
     }
 
+    /// Submit reports (SubmitReports.swift) are kept in submit-reports.jsonl beside the bank, one line each,
+    /// rotated to submit-reports.1.jsonl past maxBytes. Its own lock keeps submission telemetry independent of
+    /// bank.json and fill-reports.jsonl. A symlink or any other non-regular file at the path is refused.
+    public func logSubmitReport(report: [String: Any], meta: [String: Any], source: Source, now: Date = Date(),
+                                maxBytes: Int = 2 * 1024 * 1024) throws {
+        let line = try SubmitReports.line(report: report, meta: meta, source: source, now: now)
+        let url = directory.appendingPathComponent("submit-reports.jsonl")
+        try ensureDirectory()
+        try withFileLock(directory.appendingPathComponent("submit-reports.lock"), exclusive: true, wait: lockWait,
+                         what: "the submit report log") {
+            // lstat, not PathProbe.leaf: that one follows a link to a regular file and calls it regular.
+            var st = stat()
+            if lstat(url.path, &st) == 0 {
+                guard (st.st_mode & S_IFMT) == S_IFREG else {
+                    throw BankError("\(url.lastPathComponent) is not a regular file")
+                }
+            } else if errno != ENOENT {
+                throw BankError("cannot inspect \(url.lastPathComponent): \(String(cString: strerror(errno)))")
+            }
+            try appendRotating(line, to: url, rotatedTo: directory.appendingPathComponent("submit-reports.1.jsonl"),
+                               maxBytes: maxBytes)
+        }
+    }
+
     /// The newest activity entries first, at most `limit`. Malformed lines are skipped.
     /// A regular file over this store's cap is refused before it is read; a missing, dangling, or
     /// other non-regular file is skipped. An oversized file is never a partial log.

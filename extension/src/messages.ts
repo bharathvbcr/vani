@@ -15,6 +15,7 @@ import type { PortalInfo } from "./portal";
 import type { RepeatApply } from "./repeatapplywire";
 import type { FormAuditReport } from "./formaudit";
 import { type FillReport, validateFillReport } from "./fillreportwire";
+import { type SubmitReport, validateSubmitReport } from "./submitreportwire";
 import type { JobKind } from "./suggestjob";
 import { type IngestJob, type IngestPage, ingestJobsProblem } from "./ingest";
 import { validBudget } from "./nativewait";
@@ -43,6 +44,8 @@ export type PageToBackground =
   | { type: "filled"; keys: string[] }
   /** What a Fill, step, Submit, Review, Apply, Suggest, correction or undo could not finish (fillreportwire.ts): page text and reasons, never values. The background adds the hosts from the sender. */
   | { type: "fillReport"; report: FillReport }
+  /** Programmatic submission lifecycle event (submitreportwire.ts): stage, outcome, gate, confirmation metadata. */
+  | { type: "submitReport"; report: SubmitReport }
   /** Only the question label and the posting as shown on the page: never field values or bank content. */
   | { type: "draft"; question: string; job: JobInfo; maxWords?: number; attempt?: number }
   | Extract<ContactsMessage, { op: "get" | "choose" }>
@@ -102,7 +105,7 @@ export type PageToBackground =
   /** The content fill() returned or threw. The sender's frame only. */
   | { type: "fillSettled"; fillId?: string }
   /** Record a pending submit for the sender's tab before clicking Submit. */
-  | { type: "submitBegin"; url?: string }
+  | { type: "submitBegin"; url?: string; portal?: string }
   /** Confirmation text appeared on the sender's page after an explicit submit. */
   | { type: "submitConfirm"; url?: string; attemptId?: string }
   /** Explicit submit did not show confirmation within the wait window; keep the tab locked until cleared or expired. */
@@ -252,6 +255,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   capture: m => Array.isArray(m.fields) && (m.host === undefined || (typeof m.host === "string" && m.host.length > 0 && m.host.length <= 255)) && (m.postingKey === undefined || (typeof m.postingKey === "string" && m.postingKey.length <= 2048)) && (m.submitted === undefined || typeof m.submitted === "boolean"),
   filled: m => Array.isArray(m.keys) && m.keys.every(k => typeof k === "string"),
   fillReport: m => validateFillReport(m.report) !== null,
+  submitReport: m => validateSubmitReport(m.report) !== null,
   setSettings: m => isRecord(m.settings),
   deleteAnswer: m => typeof m.key === "string",
   editAnswer: m => typeof m.key === "string" && Array.isArray(m.value) && (m.review === undefined || typeof m.review === "boolean"),
@@ -298,7 +302,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   fillSettled: m => optAttemptId(m.fillId),
   fillRun: m => optBool(m.overwrite) && optBool(m.typeahead) && optTabId(m),
   submitPage: m => optBool(m.armed) && optTabId(m),
-  submitBegin: () => true,
+  submitBegin: m => m.portal === undefined || (typeof m.portal === "string" && /^[a-z0-9_-]{1,32}$/.test(m.portal)),
   submitConfirm: m => optAttemptId(m.attemptId),
   submitUnconfirmed: m => optAttemptId(m.attemptId),
   submitClear: m => optBool(m.abort) && optAttemptId(m.attemptId),
@@ -420,6 +424,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   capture: ANY,
   filled: PAGE,
   fillReport: PAGE,
+  submitReport: PAGE,
   setSettings: POPUP,
   deleteAnswer: POPUP,
   editAnswer: POPUP,

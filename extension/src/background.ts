@@ -12,6 +12,7 @@ import {
   clearLocal,
   logActivity,
   logFillReport,
+  logSubmitReport,
   loadBank,
   loadSnapshot,
   migrationNote,
@@ -39,6 +40,7 @@ import { checkResumeFile, checkResumeName, legacyResumeInfo, resumeKey, reuseLeg
 import { coverKey, runCover } from "./cover";
 import { askWithin, budgeted } from "./nativewait";
 import { type FillReport, type FillReportMeta, validateFillReport, validateFillReportMeta } from "./fillreportwire";
+import { type ConfirmVia, type SubmitReport, hashAttemptId, validateSubmitReport } from "./submitreportwire";
 import {
   CONFIRM_WAIT_MS,
   POST_REDIRECT_CONFIRM_WAIT_MS,
@@ -80,22 +82,56 @@ function hostOfURL(u: string | undefined): string | null {
   try { return new URL(u ?? "").hostname || null; } catch { return null; }
 }
 
+async function prepareReportMeta(host: string, topHost: string): Promise<Omit<FillReportMeta, "dropped"> | null> {
+  let held: Bank;
+  try {
+    held = await loadBank({ fresh: true }); // the owner's disabled list as it is now, as capture reads it
+  } catch {
+    return null;
+  }
+  if ([host, topHost].some(h => hostDisabled(held, h))) return null;
+  const version = typeof chrome.runtime?.getManifest === "function" ? chrome.runtime.getManifest().version : "";
+  if (!version) return null;
+  const meta = validateFillReportMeta({ host, topHost, version, build: BUILD, dropped: 0 });
+  if (meta === null) return null;
+  const { dropped: _dropped, ...rest } = meta;
+  return rest;
+}
+
 /**
  * Report a validated fill report for hosts the browser named (never the page). Dropped silently, nothing sent, when the
  * owner turned Vani off for any of those hosts or the bank that says so cannot be read. The Mac app call is not awaited.
  */
 async function sendFillReport(report: FillReport, host: string, topHost: string): Promise<void> {
-  let held: Bank;
-  try {
-    held = await loadBank({ fresh: true }); // the owner's disabled list as it is now, as capture reads it
-  } catch {
-    return;
-  }
-  if ([host, topHost].some(h => hostDisabled(held, h))) return;
-  const meta = validateFillReportMeta({ host, topHost, version: chrome.runtime.getManifest().version, build: BUILD, dropped: 0 });
-  if (meta === null) return;
-  const { dropped: _dropped, ...rest } = meta;
-  void logFillReport(report, rest);
+  const meta = await prepareReportMeta(host, topHost);
+  if (meta) void logFillReport(report, meta);
+}
+
+/**
+ * Report a validated submit report for hosts the browser named. Dropped silently when the owner turned Vani
+ * off for any of those hosts or the bank cannot be read. The Mac app call is not awaited.
+ */
+async function sendSubmitReport(report: SubmitReport, host: string, topHost: string): Promise<void> {
+  const meta = await prepareReportMeta(host, topHost);
+  if (meta) void logSubmitReport(report, meta);
+}
+
+/** Build and dispatch a background-originated submit report asynchronously (never blocks redirect waiters). */
+function emitBgSubmitReport(
+  input: Omit<SubmitReport, "v" | "attemptHash">,
+  attemptId: string | undefined,
+  url: string | undefined,
+  tabURL: string | undefined,
+): void {
+  const own = hostOfURL(url) ?? hostOfURL(tabURL);
+  if (!own) return;
+  const topHost = hostOfURL(tabURL) ?? own;
+  void hashAttemptId(attemptId).then(attemptHash => {
+    const raw: Record<string, unknown> = { ...input, v: 1, attemptHash };
+    if (typeof raw.confirmMs === "number") raw.confirmMs = Math.min(600_000, Math.max(0, Math.round(raw.confirmMs)));
+    const report = validateSubmitReport(raw);
+    if (report) void sendSubmitReport(report, own, topHost);
+  }).catch(() => undefined);
 }
 
 function str(x: unknown): string {
@@ -546,9 +582,19 @@ async function runPostRedirectConfirm(tabId: number, rec: SubmitRecord): Promise
     const live = await submitTracker.get(tabId);
     return live !== null && live.status === "pending" && live.attemptId === rec.attemptId;
   };
-  const deadline = Date.now() + POST_REDIRECT_CONFIRM_WAIT_MS + 1_500;
+  const startedAt = Date.now();
+  const deadline = startedAt + POST_REDIRECT_CONFIRM_WAIT_MS + 1_500;
   let confirmed = false;
+  let confirmVia: ConfirmVia = "none";
+  let confirmMs: number | undefined;
   const tried = new Set<number>();
+  const takeConfirm = (answered: ReadonlyArray<{ reply: CheckConfirmReply }>): boolean => {
+    const hit = answered.find(a => replyConfirmsAttempt(a.reply, rec.attemptId));
+    if (!hit) return false;
+    confirmVia = hit.reply.confirmVia ?? "dom";
+    confirmMs = typeof hit.reply.confirmMs === "number" ? hit.reply.confirmMs : Math.max(0, Date.now() - startedAt);
+    return true;
+  };
 
   // 1. Prioritize the recorded submitting frame first so iframe confirmations resolve without waiting on other frames.
   if (rec.frameId !== undefined) {
@@ -559,7 +605,7 @@ async function runPostRedirectConfirm(tabId: number, rec: SubmitRecord): Promise
         buildCheckConfirmMsg(rec),
         { registered: async () => [rec.frameId!], tabId, frameId: rec.frameId, timeoutMs: remaining },
       );
-      confirmed = primary.answered.some(a => replyConfirmsAttempt(a.reply, rec.attemptId));
+      confirmed = takeConfirm(primary.answered);
     } catch {
       confirmed = false;
     }
@@ -580,7 +626,7 @@ async function runPostRedirectConfirm(tabId: number, rec: SubmitRecord): Promise
             buildCheckConfirmMsg(rec, rec.origin),
             { registered: async () => sameOrigin, tabId, origin: rec.origin, timeoutMs: remaining },
           );
-          confirmed = pinned.answered.some(a => replyConfirmsAttempt(a.reply, rec.attemptId));
+          confirmed = takeConfirm(pinned.answered);
         }
       } catch {
         confirmed = false;
@@ -615,7 +661,7 @@ async function runPostRedirectConfirm(tabId: number, rec: SubmitRecord): Promise
             buildCheckConfirmMsg(rec),
             { registered: async () => others, tabId, timeoutMs: remaining },
           );
-          confirmed = fallback.answered.some(a => replyConfirmsAttempt(a.reply, rec.attemptId));
+          confirmed = takeConfirm(fallback.answered);
         }
       } catch {
         confirmed = false;
@@ -632,6 +678,13 @@ async function runPostRedirectConfirm(tabId: number, rec: SubmitRecord): Promise
       return live !== null && live.attemptId !== rec.attemptId ? null : { sent: true };
     }
     const tab = await namedTab(tabId);
+    emitBgSubmitReport({
+      stage: "redirect",
+      outcome: "confirmed",
+      portal: done.portal ?? "other",
+      confirmVia,
+      confirmMs: confirmMs ?? Math.max(0, Date.now() - startedAt),
+    }, done.attemptId, done.url, tab?.url ?? done.tabURL);
     await notifyAppliedAfterConfirm(tabId, [done.resolvedJobUrl, done.url, done.tabURL, tab?.url], tab?.url);
     return { sent: true };
   }
@@ -642,6 +695,13 @@ async function runPostRedirectConfirm(tabId: number, rec: SubmitRecord): Promise
     frameId: rec.frameId,
   });
   if (!marked) return null;
+  emitBgSubmitReport({
+    stage: "redirect",
+    outcome: "unconfirmed",
+    portal: rec.portal ?? "other",
+    confirmVia: "none",
+    confirmMs: Math.max(0, Date.now() - startedAt),
+  }, rec.attemptId, rec.url, rec.tabURL);
   return {
     sent: false,
     code: "unconfirmed",
@@ -666,6 +726,12 @@ async function checkPostRedirectConfirm(tabId: number, expectedAttemptId?: strin
 async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string; error?: string }> {
   const existing = await submitTracker.get(tabId);
   if (existing) {
+    emitBgSubmitReport({
+      stage: "gate",
+      outcome: "blocked",
+      portal: existing.portal ?? "other",
+      gate: existing.status,
+    }, existing.attemptId, existing.url, existing.tabURL);
     return {
       sent: false,
       code: existing.status,
@@ -1659,6 +1725,16 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       await sendFillReport(report, own, tabHost ?? own);
       return { ok: true };
     }
+    case "submitReport": {
+      const checked = validateSubmitReport(msg.report);
+      if (checked === null) return { error: "bad submit report", code: "bad_request" };
+      const hosts = ctx.hosts;
+      if (hosts === null) return { error: "submit report refused: the page's host could not be determined", code: "bad_request" };
+      const [own, tabHost] = hosts;
+      if (own === undefined) return { error: "submit report refused: the page's host could not be determined", code: "bad_request" };
+      void sendSubmitReport(checked, own, tabHost ?? own);
+      return { ok: true };
+    }
     case "fillHeartbeat": {
       const tabId = ctx.tabId;
       const frameId = ctx.frameId;
@@ -1711,6 +1787,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         frameId: ctx.frameId,
         origin: ctx.origin ?? undefined,
         ...(resolvedJobUrl ? { resolvedJobUrl } : {}),
+        ...(typeof msg.portal === "string" ? { portal: msg.portal } : {}),
       });
     }
     case "submitConfirm": {

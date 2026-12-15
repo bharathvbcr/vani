@@ -151,6 +151,7 @@ var jsonLeaves = []jsonLeaf{
 	{"suggest", jsonAlways, ""},
 	{"autofill", jsonAlways, ""},
 	{"autofill issues", jsonFlag, ""},
+	{"autofill submits", jsonFlag, ""},
 	{"resume", jsonAlways, ""},
 	{"cover", jsonAlways, ""},
 	{"contacts", jsonAlways, ""},

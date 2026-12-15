@@ -9,6 +9,7 @@ import { MAX_BANK_BYTES, MAX_LOCAL_BANK_BYTES, bankBytes, mergeBanks, parseBank 
 import { createBankMemo } from "./bankcache";
 import { createPortTransport } from "./nativeport";
 import type { FillReport, FillReportMeta } from "./fillreportwire";
+import type { SubmitReport, SubmitReportMeta } from "./submitreportwire";
 import { NATIVE_HOST, type Transport, type TransportSettlement, runAbortableTransport } from "./nativehost";
 import {
   VAULT_DEFAULT_ITERATIONS,
@@ -282,6 +283,8 @@ export function createStore(opts: StoreOptions = {}) {
   let homeUnstored = false; // the Mac app answered but HOME_KEY could not be written to either area: this worker still knows
   let fillReportsDropped = 0; // fill reports not delivered since the last one that was (a count, never a report)
   let fillReportsUnsupported = false; // the Mac app answered "unknown op": stop for this worker's lifetime
+  let submitReportsDropped = 0; // submit reports not delivered since the last one that was
+  let submitReportsUnsupported = false; // older Mac app answered "unknown op" for submitReport: stop submitReport only
   let migratePromise: Promise<void> | null = null;
   let vaultKeyMem: { key: CryptoKey; salt: Uint8Array<ArrayBuffer>; iterations: number } | null = null;
   let keyRevoked = false; // a lock could not remove the session record: never restore the key from it (VAULT_REVOKED_KEY)
@@ -934,6 +937,23 @@ export function createStore(opts: StoreOptions = {}) {
     },
 
     /**
+     * Fire-and-forget submit report (submitreportwire.ts). Tracks dropped/unsupported state independently
+     * of fillReport so an older Mac app that returns "unknown op" for submitReport never disables fillReport.
+     */
+    async logSubmitReport(report: SubmitReport, meta: Omit<SubmitReportMeta, "dropped">): Promise<void> {
+      const drop = (): void => { submitReportsDropped = Math.min(submitReportsDropped + 1, MAX_DROPPED); };
+      if (submitReportsUnsupported || now() >= nativeUntil) return drop();
+      const dropped = submitReportsDropped;
+      try {
+        await call({ op: "submitReport", report, meta: { ...meta, dropped } });
+        submitReportsDropped = Math.max(0, submitReportsDropped - dropped);
+      } catch (e) {
+        if (e instanceof NativeError && /^unknown op\b/.test(e.message)) submitReportsUnsupported = true;
+        drop();
+      }
+    },
+
+    /**
      * Granular row-level delta update without full bank transfer. With `baseRev` (Mac app only) the
      * host refuses the patch when its bank has moved on: nothing is written and `conflict` is set.
      */
@@ -1001,6 +1021,7 @@ export const resetEncryptedVault = store.resetEncryptedVault;
 export const migrationNote = store.migrationNote;
 export const logActivity = store.logActivity;
 export const logFillReport = store.logFillReport;
+export const logSubmitReport = store.logSubmitReport;
 export const patchAnswers = store.patchAnswers;
 export const clearLocal = store.clearLocal;
 export const resetHome = store.resetHome;
