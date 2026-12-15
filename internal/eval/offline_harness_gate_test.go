@@ -76,3 +76,31 @@ func TestOfflineEvalHarnessSensitivity(t *testing.T) {
 		}
 	}
 }
+
+// A floor the suite cannot meet must fail the gate and name the metric: the
+// gate is a check that can come out the other way (ported from #654's CLI test).
+func TestOfflineEvalHarnessBreachFails(t *testing.T) {
+	t.Setenv("VANI_NO_KEYCHAIN", "1")
+
+	suite, _, err := harness.LoadSuite(offlineSuitePath)
+	if err != nil {
+		t.Fatalf("harness.LoadSuite: %v", err)
+	}
+	suite.Thresholds.MaxRoleFitBrier = 0.001
+	sc, err := harness.Run(context.Background(), suite, harness.RunOptions{})
+	if err != nil {
+		t.Fatalf("harness.Run: %v", err)
+	}
+	if sc.Passed {
+		t.Fatal("gate passed with an impossible role_fit Brier ceiling")
+	}
+	found := false
+	for _, b := range sc.Breached() {
+		if b.Name == "role_fit_brier" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("breaches %+v do not name role_fit_brier", sc.Breached())
+	}
+}

@@ -10,10 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/eval"
-	"github.com/bharathvbcr/Vani/internal/eval/harness"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 )
 
@@ -229,9 +227,6 @@ func (e *env) cmdEval(args []string) error {
 	if len(args) > 0 && args[0] == "dedup" {
 		return e.cmdEvalDedup(args[1:])
 	}
-	if len(args) > 0 && args[0] == "gate" {
-		return e.cmdEvalGate(args[1:])
-	}
 	fs := e.newFlags("eval")
 	labels := fs.String("labels", "", "label directory (default: state dir)")
 	heldOut := fs.String("held-out", "", "also report Promotion over a registered held-out split ("+strings.Join(eval.SplitNames(), ", ")+")")
@@ -426,62 +421,4 @@ func (e *env) cmdEvalDedupScore(args []string) error {
 	return e.reply(*asJSON, rep, nil, func() {
 		fmt.Fprint(e.stdout, eval.FormatDedupScoreReport(rep))
 	})
-}
-
-const defaultOfflineEvalSuite = "internal/eval/testdata/offline_suite.json"
-
-func (e *env) cmdEvalGate(args []string) error {
-	fs := e.newFlags("eval gate")
-	suitePath := fs.String("suite", defaultOfflineEvalSuite, "path to declarative offline eval suite JSON")
-	jsonOut := fs.String("json-out", "", "optional path to write versioned JSON scorecard")
-	mdOut := fs.String("markdown-out", "", "optional path to write Markdown scorecard")
-	sensitivity := fs.Bool("sensitivity", false, "also run built-in negative sensitivity checks")
-	asJSON := e.jsonFlag(fs, "versioned offline eval gate scorecard as JSON on stdout")
-	if err := parse(fs, args); err != nil {
-		return err
-	}
-	if strings.TrimSpace(*suitePath) == "" {
-		return usagef("eval gate: --suite must not be empty")
-	}
-
-	ctx, stop := signalContext()
-	defer stop()
-
-	sc, err := harness.RunFile(ctx, *suitePath, harness.RunOptions{
-		IncludeSensitivity: *sensitivity,
-	})
-	if err != nil {
-		return fmt.Errorf("eval gate: %w", err)
-	}
-
-	if *jsonOut != "" {
-		raw, err := sc.JSON()
-		if err != nil {
-			return fmt.Errorf("eval gate: encode json scorecard: %w", err)
-		}
-		if err := os.MkdirAll(filepath.Dir(*jsonOut), 0o755); err != nil {
-			return fmt.Errorf("eval gate: mkdir %s: %w", filepath.Dir(*jsonOut), err)
-		}
-		if err := atomicfile.Write(*jsonOut, raw); err != nil {
-			return fmt.Errorf("eval gate: write %s: %w", *jsonOut, err)
-		}
-	}
-	if *mdOut != "" {
-		if err := os.MkdirAll(filepath.Dir(*mdOut), 0o755); err != nil {
-			return fmt.Errorf("eval gate: mkdir %s: %w", filepath.Dir(*mdOut), err)
-		}
-		if err := atomicfile.Write(*mdOut, []byte(sc.Markdown())); err != nil {
-			return fmt.Errorf("eval gate: write %s: %w", *mdOut, err)
-		}
-	}
-
-	if err := e.reply(*asJSON, sc, nil, func() {
-		fmt.Fprint(e.stdout, sc.Markdown())
-	}); err != nil {
-		return err
-	}
-	if !sc.Passed {
-		return fmt.Errorf("eval gate: failed (%d of %d metrics breached)", sc.FailedMetrics, sc.TotalMetrics)
-	}
-	return nil
 }
