@@ -998,7 +998,7 @@ async function dispatchFill(tabId: number, fillId: string, msg: FillMessage, tim
       tabId,
       timeoutMs,
       idempotent: false,
-      beforeAsk: ids => { void fillLeases.arm(tabId, fillId, ids); },
+      beforeAsk: ids => { void fillLeases.arm(tabId, fillId, ids).catch(() => undefined); },
       ...(reopenFrame === undefined ? {} : { forFrame: (id: number): ToContent => ({ ...fillMsg, reopen: id === reopenFrame }) }),
     });
     // Settle terminal outcomes only; `r.busy` (FILL_BUSY) and `r.timedOut` stay leased until fillSettled, frameReady, navigation, or a failed probe.

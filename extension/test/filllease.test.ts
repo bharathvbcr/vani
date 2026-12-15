@@ -4,6 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   FILL_GATE_TTL_MS,
+  FILL_LEASE_MAX_MS,
   type FillLeaseRecord,
   type FillLeaseStoreBacking,
   createFillLeaseStore,
@@ -28,6 +29,28 @@ function memoryBacking(delayMs = 0): { backing: FillLeaseStoreBacking; data: () 
 }
 
 describe("createFillLeaseStore", () => {
+  test("a lease renewed forever by a hung frame still ends at its hard bound", async () => {
+    let t = 1_000;
+    const { backing } = memoryBacking();
+    const leases = createFillLeaseStore({ store: backing, now: () => t });
+    const c1 = await leases.claim(4);
+    expect(c1.ok).toBe(true);
+    if (!c1.ok) return;
+    await leases.arm(4, c1.fillId, [0]);
+    await leases.seal(4, c1.fillId);
+    // The frame heartbeats and answers stillFilling with shown: true every 30 s and never settles.
+    while (t < 1_000 + FILL_LEASE_MAX_MS + 60_000) {
+      t += 30_000;
+      await leases.heartbeat(4, 0, c1.fillId);
+      await leases.applyProbe(4, c1.fillId, { settleIds: [], renewIds: [0], unresponsiveIds: [] });
+    }
+    const lease = await leases.get(4);
+    expect(lease === null || lease.frames["0"]! <= 1_000 + FILL_LEASE_MAX_MS).toBe(true);
+    const c2 = await leases.claim(4);
+    expect(c2.ok).toBe(true);
+    if (c2.ok) expect(c2.fillId).not.toBe(c1.fillId);
+  });
+
   test("falls back cleanly to in-memory storage when no session store is provided", async () => {
     let t = 1_000;
     const leases = createFillLeaseStore({ now: () => t });

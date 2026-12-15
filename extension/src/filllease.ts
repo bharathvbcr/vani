@@ -7,6 +7,12 @@ import { createSessionMapStore, type SessionMapBacking } from "./sessionstore";
 export const FILL_LEASE_KEY = "vani.fillLeases";
 /** Default lease window per frame; heartbeats and live `stillFilling` probes renew it. */
 export const FILL_GATE_TTL_MS = 120_000;
+/**
+ * Hard bound on one lease's life however often it is renewed. A tab-wide Fill replies within frames.ts
+ * FRAME_REPLY_MS (20 s), so a frame still heartbeating or answering `stillFilling` this long after the claim is a
+ * hung fill: past it a new claim replaces the lease instead of the tab refusing Fill until it navigates.
+ */
+export const FILL_LEASE_MAX_MS = 5 * FILL_GATE_TTL_MS;
 /** Bounded number of tabs kept in the fill lease session table. */
 export const MAX_FILL_LEASES = 64;
 
@@ -29,6 +35,8 @@ export interface FillLeaseStoreDeps {
   store?: FillLeaseStoreBacking;
   now?(): number;
   ttlMs?: number;
+  /** Hard bound on a lease's life from its claim (default FILL_LEASE_MAX_MS). */
+  maxLeaseMs?: number;
 }
 
 export type ClaimFillLeaseResult =
@@ -80,6 +88,10 @@ function cloneLease(lease: FillLeaseRecord): FillLeaseRecord {
 export function createFillLeaseStore(d: FillLeaseStoreDeps = {}): FillLeaseStore {
   const now = d.now ?? Date.now;
   const ttlMs = d.ttlMs ?? FILL_GATE_TTL_MS;
+  const maxLeaseMs = d.maxLeaseMs ?? FILL_LEASE_MAX_MS;
+  /** A renewed frame expiry, never past the lease's hard bound. */
+  const renewedExpiry = (lease: FillLeaseRecord, t: number): number => Math.min(t + ttlMs, lease.createdAt + maxLeaseMs);
+  const pastHardBound = (lease: FillLeaseRecord, t: number): boolean => t >= lease.createdAt + maxLeaseMs;
   /** Tracks tabs currently inside `dispatchFill` in this worker process (empty after a worker restart). */
   const activeInProcess = new Map<number, string>();
 
@@ -166,7 +178,10 @@ export function createFillLeaseStore(d: FillLeaseStoreDeps = {}): FillLeaseStore
         const existing = m[k];
         if (existing) {
           const inProcessActive = activeInProcess.get(tabId) === existing.fillId;
-          if (!inProcessActive && Object.keys(existing.frames).length === 0) {
+          if (pastHardBound(existing, now())) {
+            if (inProcessActive) activeInProcess.delete(tabId);
+            delete m[k];
+          } else if (!inProcessActive && Object.keys(existing.frames).length === 0) {
             delete m[k];
           } else {
             return { ok: false as const, lease: cloneLease(existing), inProcessActive };
@@ -210,7 +225,8 @@ export function createFillLeaseStore(d: FillLeaseStoreDeps = {}): FillLeaseStore
         const fk = String(frameId);
         if (!(fk in lease.frames)) return false;
         const t = now();
-        lease.frames[fk] = t + ttlMs;
+        if (pastHardBound(lease, t)) return false;
+        lease.frames[fk] = renewedExpiry(lease, t);
         lease.updatedAt = t;
         await write(m);
         return true;
@@ -270,7 +286,7 @@ export function createFillLeaseStore(d: FillLeaseStoreDeps = {}): FillLeaseStore
         for (const fid of res.renewIds) {
           const fk = String(fid);
           if (fk in lease.frames) {
-            lease.frames[fk] = t + ttlMs;
+            lease.frames[fk] = renewedExpiry(lease, t);
             lease.updatedAt = t;
             changed = true;
           }
