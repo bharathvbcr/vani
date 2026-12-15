@@ -64,7 +64,7 @@ type workedOn struct {
 	openRecs map[posting.Key]ledger.Record
 	// folded are the Duplicate records, so canCarryOver can check a survivor
 	// that wrong-way repair is about to reopen against the copy's text.
-	folded   map[posting.Key]ledger.Record
+	folded map[posting.Key]ledger.Record
 	// bodyOf reads a folded survivor's evicted body back (ledger.Get): the
 	// snapshot readWorkedOn is given (ledger.All) never carries a Duplicate
 	// record's description. Nil, or a body it cannot read, fails closed.
@@ -91,7 +91,7 @@ type workedOn struct {
 	probed     map[posting.Key]bool
 	probeFails map[string]int // store -> postings it could not be asked about
 	hydrated   map[posting.Key]ledger.Record
-	carryFails int            // copies whose reading carryover write failed
+	carryFails int // copies whose reading carryover write failed
 }
 
 // storeRead is what reading one line store gave: Keys protected, Tolerated
