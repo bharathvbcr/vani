@@ -1817,9 +1817,14 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         pdf: msg.pdf,
         pickedAt: msg.pickedAt.slice(0, 40),
       }, { registered: (tid, o) => frameRegistry.list(tid, o), tabId, origin });
-      const reply: AttachResumeReply = r.transportFailed.length > 0
-        ? { outcomes: mergeFill(r), transportFailed: r.transportFailed, failed: r.failed }
-        : { outcomes: mergeFill(r) };
+      const reply: AttachResumeReply = {
+        outcomes: mergeFill(r),
+        ...(r.transportFailed.length > 0 ? { transportFailed: r.transportFailed } : {}),
+        ...(r.timedOut.length > 0 ? { timedOut: r.timedOut } : {}),
+        ...(r.replyFailed.length > 0 ? { replyFailed: r.replyFailed } : {}),
+        ...(r.busy.length > 0 ? { busy: r.busy } : {}),
+        ...(r.failed.length > 0 ? { failed: r.failed } : {}),
+      };
       return reply;
     }
     default:

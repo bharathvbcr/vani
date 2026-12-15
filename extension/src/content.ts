@@ -2949,6 +2949,9 @@ const resumeOffer = createResumeOffer({
         return {
           outcomes: Array.isArray(res.outcomes) ? res.outcomes : [],
           ...(Array.isArray(res.transportFailed) && res.transportFailed.length > 0 ? { transportFailed: res.transportFailed } : {}),
+          ...(Array.isArray(res.timedOut) && res.timedOut.length > 0 ? { timedOut: res.timedOut } : {}),
+          ...(Array.isArray(res.replyFailed) && res.replyFailed.length > 0 ? { replyFailed: res.replyFailed } : {}),
+          ...(Array.isArray(res.busy) && res.busy.length > 0 ? { busy: res.busy } : {}),
           ...(Array.isArray(res.failed) && res.failed.length > 0 ? { failed: res.failed } : {}),
           ...(typeof res.error === "string" && res.error ? { error: res.error } : {}),
         };

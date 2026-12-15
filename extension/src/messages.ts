@@ -587,6 +587,9 @@ export interface FillReply { outcomes: FillOutcome[]; exit?: FillExit; fields?: 
 export interface AttachResumeReply {
   outcomes?: FillOutcome[];
   transportFailed?: number[];
+  timedOut?: number[];
+  replyFailed?: number[];
+  busy?: number[];
   failed?: Array<{ frameId: number; error: string }>;
   error?: string;
 }
