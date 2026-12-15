@@ -57,9 +57,12 @@ jobs:
         run: |
           # These skip, saying so, when a dependency is absent; a skip reads as "ok" in the gate. Here every
           # dependency is present (sqlite3 on the runner, DevCouncil in .deps), so a skip is a failure.
+          # Ranking relevance and red-team floors are also verified here so a skip fails CI.
           set -o pipefail
           out=$( { go test -count=1 -v -run 'TestBackupIncludesUncheckpointedWAL' ./internal/kbsync/ &&
-                   GOWORK=off go -C decide test -count=1 -v -run 'TestClientMatchesDevCouncilCopy' ./lappi/; } 2>&1 )
+                   GOWORK=off go -C decide test -count=1 -v -run 'TestClientMatchesDevCouncilCopy' ./lappi/ &&
+                   go test -count=1 -v -run '^TestDigestRelevanceGate$' ./internal/eval/ &&
+                   go test -count=1 -v -run '^TestRedTeamDefaultWeightsGate$' ./internal/jobinsight/rankeval/; } 2>&1 )
           echo "$out"
           if echo "$out" | grep -q -- '--- SKIP'; then
             echo "a check that must run here was skipped" >&2
