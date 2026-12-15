@@ -1471,6 +1471,24 @@ var staffingBrands = map[string]bool{
 	"yoh": true,
 }
 
+// ambiguousStaffingBrands are short or common single-word entries in
+// staffingBrands that only match as a leading token when paired with a
+// recognized division or region qualifier in staffingBrandQualifiers.
+var ambiguousStaffingBrands = map[string]bool{
+	"kelly": true, "hays": true, "lhh": true, "mondo": true, "vaco": true, "yoh": true,
+}
+
+// staffingBrandQualifiers are division and region tokens that confirm an
+// ambiguous leading staffingBrands token names a staffing agency rather than
+// an unrelated company.
+var staffingBrandQualifiers = map[string]bool{
+	"services": true, "solutions": true, "technology": true, "technologies": true,
+	"engineering": true, "science": true, "scientific": true, "it": true,
+	"digital": true, "consulting": true, "group": true, "global": true,
+	"usa": true, "us": true, "partners": true, "professionals": true,
+	"clinical": true, "government": true, "federal": true,
+}
+
 // staffingTokens are single words in a looseCompany name that strongly
 // indicate a staffing or recruiting agency.
 var staffingTokens = map[string]bool{
@@ -1500,6 +1518,16 @@ func isStaffingCompany(company string) bool {
 		return true
 	}
 	ws := strings.Fields(company)
+	if len(ws) > 1 && staffingBrands[ws[0]] {
+		if !ambiguousStaffingBrands[ws[0]] {
+			return true
+		}
+		for _, w := range ws[1:] {
+			if staffingBrandQualifiers[w] {
+				return true
+			}
+		}
+	}
 	for _, w := range ws {
 		if staffingTokens[w] || strings.Contains(w, "staffing") || strings.Contains(w, "recruit") || strings.Contains(w, "headhunt") {
 			return true
