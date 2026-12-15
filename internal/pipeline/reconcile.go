@@ -723,14 +723,31 @@ func weakKey(k posting.Key) bool {
 	return a == posting.Other || a == posting.Page
 }
 
+// isScrapedAggregator reports whether a posting with key k and sourceHost is a
+// scraped job-board aggregator page (posting.Page with tierJobBoard and a
+// non-empty canonical board name). Unkeyed fallback records (posting.Other) and
+// employer careers pages (posting.Page with tierEmployer) return false.
+func isScrapedAggregator(k posting.Key, sourceHost string) bool {
+	if k.ATS() != posting.Page {
+		return false
+	}
+	tier, board := boardOfPosting(k, sourceHost)
+	return tier == tierJobBoard && board != ""
+}
+
 // markTwins is what a record that is live and ATS-keyed does to the records
 // that repeat it: its weak twins, any non-terminal unprotected job-board record
 // sharing its identity link (markURLTwins), and, when it ranks first, its
-// cross-ATS twins become its duplicates. rank is when p was first seen (see
-// markCrossTwins).
+// cross-ATS twins become its duplicates. A newly written Live scraped
+// aggregator posting (isScrapedAggregator) also runs markCrossTwins to demote
+// lower-ranked unprotected non-terminal copies from other job boards. rank is
+// when p was first seen (see markCrossTwins).
 func markTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, idx *ledgerIndex, twinned map[posting.Key]bool, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) {
-		return 0, nil
+		if !isScrapedAggregator(p.Key, p.SourceHost) {
+			return 0, nil
+		}
+		return markCrossTwins(ctx, l, p, rank, now, idx, policy)
 	}
 	n, err := markWeakTwins(ctx, l, p, idx, twinned, now, policy)
 	if err != nil {

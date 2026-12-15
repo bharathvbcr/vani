@@ -1967,8 +1967,14 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]dupMatch, 
 	}
 	// Exact-URL lookup: a link matches only when a single open employer-tier
 	// record claims it; two of a's links naming different employers name none.
+	// When no employer-tier record claims any of a's links (and no link is
+	// employer-ambiguous), fall back to a unique higher-ranked cross-board
+	// job-board claimant subject to !conflictingRequisitions,
+	// !crossCountryConflict, directionalPlaceFit != placeConflict, and
+	// !conflictingModes.
 	urlMatch := -1
 	urlAmbiguous := false
+	empURLAmbiguous := false
 	for _, u := range a.urls {
 		if stop != nil && stop() {
 			return nil, false
@@ -1989,6 +1995,7 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]dupMatch, 
 			}
 			claim, claimKey, n = j, b.rec.Key, n+1
 			if n > 1 {
+				empURLAmbiguous = true
 				break
 			}
 		}
@@ -2007,21 +2014,71 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]dupMatch, 
 		if !conflictingRequisitions(a.reqs, b.reqs) && !crossCountryConflict(a.place(), b.place()) {
 			addExact(urlMatch)
 		}
+	} else if !urlAmbiguous && !empURLAmbiguous && urlMatch == -1 && a.boardName() != "" {
+		boardMatch := -1
+		boardAmbiguous := false
+		for _, u := range a.urls {
+			if stop != nil && stop() {
+				return nil, false
+			}
+			claim := -1
+			var claimKey posting.Key
+			n := 0
+			for _, j := range d.urlIndex[u] {
+				if j >= i {
+					break
+				}
+				b := d.recs[j]
+				if b.tier != tierJobBoard || b.rec.Key == a.rec.Key {
+					continue
+				}
+				if n > 0 && b.rec.Key == claimKey {
+					continue
+				}
+				claim, claimKey, n = j, b.rec.Key, n+1
+				if n > 1 {
+					break
+				}
+			}
+			if n != 1 {
+				continue
+			}
+			if !isCrossBoard(a, d.recs[claim]) {
+				continue
+			}
+			if boardMatch == -1 {
+				boardMatch = claim
+			} else if d.recs[boardMatch].rec.Key != claimKey {
+				boardAmbiguous = true
+				break
+			}
+		}
+		if !boardAmbiguous && boardMatch >= 0 {
+			b := d.recs[boardMatch]
+			if !conflictingRequisitions(a.reqs, b.reqs) &&
+				!crossCountryConflict(a.place(), b.place()) &&
+				directionalPlaceFit(a.place(), b.place(), true) != placeConflict &&
+				!conflictingModes(a, b) {
+				addExact(boardMatch)
+			}
+		}
 	}
-	// Shared-requisition lookup: employer postings sharing at least
-	// one requisition ID and matching by FallbackKey, or by the same company
-	// with non-conflicting directionalPlaceFit (and, when the id is shared only
-	// through links rather than the employer's key, agreeing titles:
-	// sharesKeyRequisition, reqTitleAgrees). A requisition id is issued per
-	// employer, so a company that is only related (a.company != b.company) is
-	// never exact identity: it is rejected when more than NearDupRelatedMaxNames
-	// distinct employer names share the requisition or match a, when the
-	// relation relies only on genericEmployerNames, or when either description
-	// is shorter than NearDupMinWords or fails NearDupRelatedReqMinOverlap
-	// (shingle Jaccard or containment). a is a job board and b an employer
-	// record, so the two are never one source; their Key.ATS() can still agree,
-	// for a browser-scraped aggregator copy (pg:*-scrape:*) of an employer
-	// careers page (pg:<site>:*), so it is not compared.
+	// Shared-requisition lookup: employer postings (or higher-ranked
+	// cross-board job-board postings) sharing at least one requisition ID and
+	// matching by FallbackKey, or by the same company with non-conflicting
+	// directionalPlaceFit (and, when the id is shared only through links rather
+	// than the employer's key, agreeing titles: sharesKeyRequisition,
+	// reqTitleAgrees). A requisition id is issued per employer, so a company
+	// that is only related (a.company != b.company) is never exact identity: it
+	// is rejected when more than NearDupRelatedMaxNames distinct employer names
+	// share the requisition or match a, when the relation relies only on
+	// genericEmployerNames, or when either description is shorter than
+	// NearDupMinWords or fails NearDupRelatedReqMinOverlap (shingle Jaccard or
+	// containment). a is a job board and b an employer record (or a distinct
+	// job board), so the two are never one source; their Key.ATS() can still
+	// agree, for a browser-scraped aggregator copy (pg:*-scrape:*) of an
+	// employer careers page (pg:<site>:*) or another aggregator, so it is not
+	// compared.
 	relTooMany := false
 	if len(a.reqs) > 0 {
 		var relNames []string
@@ -2032,17 +2089,29 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]dupMatch, 
 				if idx&255 == 255 && stop != nil && stop() {
 					return false
 				}
-				b := d.recs[j]
-				if b.tier != tierEmployer {
+				if j >= i {
 					break
 				}
-				if j >= i || b.rec.Key == a.rec.Key || seen[j] {
+				b := d.recs[j]
+				if b.rec.Key == a.rec.Key || seen[j] {
 					continue
 				}
 				// An explicit Onsite against an explicit Remote is a different
 				// job on every path (conflictingModes), a shared requisition
 				// id included: an employer can reuse one id across the modes.
 				if !sharesRequisition(a.reqs, b.reqs) || conflictingModes(a, b) {
+					continue
+				}
+				if b.tier != tierEmployer {
+					if !isCrossBoard(a, b) || a.company == "" || a.company != b.company {
+						continue
+					}
+					if crossCountryConflict(a.place(), b.place()) || directionalPlaceFit(a.place(), b.place(), true) == placeConflict {
+						continue
+					}
+					if sharesKeyRequisition(a.reqs, b) || sharesKeyRequisition(b.reqs, a) || reqTitleAgrees(a, b) {
+						addExact(j)
+					}
 					continue
 				}
 				if a.fallback != "" && a.fallback == b.fallback {

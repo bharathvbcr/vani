@@ -1423,3 +1423,322 @@ func TestWorkdayStrictIDsAndRequisitionConflictGuard(t *testing.T) {
 		wantDuplicate(t, l, cp.Key, us.Key)
 	})
 }
+
+func TestCrossBoardScrapedAggregatorIngest(t *testing.T) {
+	liBoard := sources.Board{ATS: posting.Page, Token: "www-linkedin-com-scrape", Company: "LinkedIn"}
+	indBoard := sources.Board{ATS: posting.Page, Token: "www-indeed-com-scrape", Company: "Indeed"}
+	indUKBoard := sources.Board{ATS: posting.Page, Token: "www-indeed-co-uk-scrape", Company: "Indeed"}
+	gdBoard := sources.Board{ATS: posting.Page, Token: "www-glassdoor-com-scrape", Company: "Glassdoor"}
+	shortDesc := "Short stub summary with fewer than thirty words for testing."
+
+	reconcilePartial := func(t *testing.T, rc *Reconciler, b sources.Board, now time.Time, ps ...posting.Posting) Summary {
+		t.Helper()
+		s, err := rc.ReconcilePartial(ctx, b, ps, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	t.Run("shared apply URL folds second short stub directly as Duplicate in ReconcilePartial", func(t *testing.T) {
+		l := openLedger(t)
+		rc := NewReconciler(l)
+		const sharedApply = "https://boards.greenhouse.io/acme/jobs/5012345"
+		li := posting.Posting{
+			Key: posting.Key("pg:www-linkedin-com-scrape:1001"), ATS: posting.Page, SourceHost: "www.linkedin.com",
+			Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+			URL: "https://www.linkedin.com/jobs/view/1001", ApplyURL: sharedApply, Description: shortDesc,
+		}
+		ind := posting.Posting{
+			Key: posting.Key("pg:www-indeed-com-scrape:2002"), ATS: posting.Page, SourceHost: "www.indeed.com",
+			Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+			URL: "https://www.indeed.com/viewjob?jk=2002", ApplyURL: sharedApply, Description: shortDesc,
+		}
+		s1 := reconcilePartial(t, rc, liBoard, t0, li)
+		if s1.New != 1 || s1.Duplicate != 0 {
+			t.Fatalf("first batch summary %+v, want New=1 Duplicate=0", s1)
+		}
+		s2 := reconcilePartial(t, rc, indBoard, t0.Add(time.Minute), ind)
+		if s2.New != 0 || s2.Duplicate != 1 {
+			t.Fatalf("second batch summary %+v, want New=0 Duplicate=1", s2)
+		}
+		wantLive(t, l, li.Key)
+		wantDuplicate(t, l, ind.Key, li.Key)
+		indexEqual(t, rc.index(), buildIndex(l))
+	})
+
+	t.Run("shared requisition ID folds second short stub directly as Duplicate in ReconcilePartial", func(t *testing.T) {
+		l := openLedger(t)
+		rc := NewReconciler(l)
+		li := posting.Posting{
+			Key: posting.Key("pg:www-linkedin-com-scrape:1001"), ATS: posting.Page, SourceHost: "www.linkedin.com",
+			Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+			URL: "https://www.linkedin.com/jobs/view/1001?req_id=R-4242", Description: shortDesc,
+		}
+		ind := posting.Posting{
+			Key: posting.Key("pg:www-indeed-com-scrape:2002"), ATS: posting.Page, SourceHost: "www.indeed.com",
+			Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+			URL: "https://www.indeed.com/viewjob?jk=2002&req_id=R-4242", Description: shortDesc,
+		}
+		reconcilePartial(t, rc, liBoard, t0, li)
+		s2 := reconcilePartial(t, rc, indBoard, t0.Add(time.Minute), ind)
+		if s2.New != 0 || s2.Duplicate != 1 {
+			t.Fatalf("second batch summary %+v, want New=0 Duplicate=1", s2)
+		}
+		wantLive(t, l, li.Key)
+		wantDuplicate(t, l, ind.Key, li.Key)
+		indexEqual(t, rc.index(), buildIndex(l))
+	})
+
+	t.Run("guardrails keep same-board, cross-country, conflicting-mode, conflicting-req, and tuple-only stubs Live", func(t *testing.T) {
+		const sharedApply = "https://boards.greenhouse.io/acme/jobs/6012345"
+		cases := []struct {
+			name   string
+			bA, bB sources.Board
+			pA, pB posting.Posting
+		}{
+			{
+				name: "same aggregator host",
+				bA:   liBoard, bB: liBoard,
+				pA: posting.Posting{
+					Key: posting.Key("pg:www-linkedin-com-scrape:1001"), ATS: posting.Page, SourceHost: "www.linkedin.com",
+					Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+					URL: "https://www.linkedin.com/jobs/view/1001", ApplyURL: sharedApply, Description: shortDesc,
+				},
+				pB: posting.Posting{
+					Key: posting.Key("pg:www-linkedin-com-scrape:1002"), ATS: posting.Page, SourceHost: "www.linkedin.com",
+					Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+					URL: "https://www.linkedin.com/jobs/view/1002", ApplyURL: sharedApply, Description: shortDesc,
+				},
+			},
+			{
+				name: "regional ccTLDs of same board",
+				bA:   indBoard, bB: indUKBoard,
+				pA: posting.Posting{
+					Key: posting.Key("pg:www-indeed-com-scrape:2001"), ATS: posting.Page, SourceHost: "www.indeed.com",
+					Company: "Acme", Title: "Platform Engineer", Location: "Remote",
+					URL: "https://www.indeed.com/viewjob?jk=2001&req_id=R-4242", ApplyURL: sharedApply, Description: shortDesc,
+				},
+				pB: posting.Posting{
+					Key: posting.Key("pg:www-indeed-co-uk-scrape:2002"), ATS: posting.Page, SourceHost: "www.indeed.co.uk",
+					Company: "Acme", Title: "Platform Engineer", Location: "Remote",
+					URL: "https://www.indeed.co.uk/viewjob?jk=2002&req_id=R-4242", ApplyURL: sharedApply, Description: shortDesc,
+				},
+			},
+			{
+				name: "conflicting countries on shared URL",
+				bA:   liBoard, bB: indBoard,
+				pA: posting.Posting{
+					Key: posting.Key("pg:www-linkedin-com-scrape:1001"), ATS: posting.Page, SourceHost: "www.linkedin.com",
+					Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+					URL: "https://www.linkedin.com/jobs/view/1001", ApplyURL: sharedApply, Description: shortDesc,
+				},
+				pB: posting.Posting{
+					Key: posting.Key("pg:www-indeed-com-scrape:2002"), ATS: posting.Page, SourceHost: "www.indeed.com",
+					Company: "Acme", Title: "Platform Engineer", Location: "London, UK",
+					URL: "https://www.indeed.com/viewjob?jk=2002", ApplyURL: sharedApply, Description: shortDesc,
+				},
+			},
+			{
+				name: "conflicting work modes on shared URL",
+				bA:   liBoard, bB: indBoard,
+				pA: posting.Posting{
+					Key: posting.Key("pg:www-linkedin-com-scrape:1001"), ATS: posting.Page, SourceHost: "www.linkedin.com",
+					Company: "Acme", Title: "Platform Engineer - Onsite", Location: "Austin, TX",
+					URL: "https://www.linkedin.com/jobs/view/1001", ApplyURL: sharedApply, Description: shortDesc,
+				},
+				pB: posting.Posting{
+					Key: posting.Key("pg:www-indeed-com-scrape:2002"), ATS: posting.Page, SourceHost: "www.indeed.com",
+					Company: "Acme", Title: "Platform Engineer - Remote", Location: "Austin, TX",
+					URL: "https://www.indeed.com/viewjob?jk=2002", ApplyURL: sharedApply, Description: shortDesc,
+				},
+			},
+			{
+				name: "conflicting requisition IDs on shared URL",
+				bA:   liBoard, bB: indBoard,
+				pA: posting.Posting{
+					Key: posting.Key("pg:www-linkedin-com-scrape:1001"), ATS: posting.Page, SourceHost: "www.linkedin.com",
+					Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+					URL: "https://www.linkedin.com/jobs/view/1001?req_id=R-1111", ApplyURL: sharedApply, Description: shortDesc,
+				},
+				pB: posting.Posting{
+					Key: posting.Key("pg:www-indeed-com-scrape:2002"), ATS: posting.Page, SourceHost: "www.indeed.com",
+					Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+					URL: "https://www.indeed.com/viewjob?jk=2002&req_id=R-2222", ApplyURL: sharedApply, Description: shortDesc,
+				},
+			},
+			{
+				name: "tuple alone without shared URL or requisition ID",
+				bA:   liBoard, bB: indBoard,
+				pA: posting.Posting{
+					Key: posting.Key("pg:www-linkedin-com-scrape:1001"), ATS: posting.Page, SourceHost: "www.linkedin.com",
+					Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+					URL: "https://www.linkedin.com/jobs/view/1001", Description: shortDesc,
+				},
+				pB: posting.Posting{
+					Key: posting.Key("pg:www-indeed-com-scrape:2002"), ATS: posting.Page, SourceHost: "www.indeed.com",
+					Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+					URL: "https://www.indeed.com/viewjob?jk=2002", Description: shortDesc,
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				rc := NewReconciler(l)
+				reconcilePartial(t, rc, tc.bA, t0, tc.pA)
+				s2 := reconcilePartial(t, rc, tc.bB, t0.Add(time.Minute), tc.pB)
+				if s2.New != 1 || s2.Duplicate != 0 {
+					t.Fatalf("second batch summary %+v, want New=1 Duplicate=0", s2)
+				}
+				wantLive(t, l, tc.pA.Key, tc.pB.Key)
+			})
+		}
+	})
+
+	t.Run("employer posting arriving after two cross-board stubs demotes survivor and reparents child", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			shareURL bool
+		}{
+			{"via shared URL", true},
+			{"via shared requisition ID", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				rc := NewReconciler(l)
+				const sharedApply = "https://boards.greenhouse.io/acme/jobs/7012345"
+				li := posting.Posting{
+					Key: posting.Key("pg:www-linkedin-com-scrape:1001"), ATS: posting.Page, SourceHost: "www.linkedin.com",
+					Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+					URL: "https://www.linkedin.com/jobs/view/1001?req_id=R-7070", Description: shortDesc,
+				}
+				ind := posting.Posting{
+					Key: posting.Key("pg:www-indeed-com-scrape:2002"), ATS: posting.Page, SourceHost: "www.indeed.com",
+					Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+					URL: "https://www.indeed.com/viewjob?jk=2002&req_id=R-7070", Description: shortDesc,
+				}
+				empURL := "https://boards.greenhouse.io/acme/jobs/7012345?req_id=R-7070"
+				if tc.shareURL {
+					li.ApplyURL = sharedApply
+					ind.ApplyURL = sharedApply
+					empURL = sharedApply
+				}
+				emp := ghJob(t, "7012345", "Platform Engineer", "Austin, TX", empURL)
+
+				reconcilePartial(t, rc, liBoard, t0, li)
+				reconcilePartial(t, rc, indBoard, t0.Add(time.Minute), ind)
+				wantLive(t, l, li.Key)
+				wantDuplicate(t, l, ind.Key, li.Key)
+
+				s, err := rc.Reconcile(ctx, board, []posting.Posting{emp}, t0.Add(time.Hour))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if s.New != 1 || s.Duplicate != 1 {
+					t.Fatalf("employer summary %+v, want New=1 Duplicate=1", s)
+				}
+				wantLive(t, l, emp.Key)
+				wantDuplicate(t, l, li.Key, emp.Key)
+				wantDuplicate(t, l, ind.Key, emp.Key)
+				indexEqual(t, rc.index(), buildIndex(l))
+			})
+		}
+	})
+
+	t.Run("higher-ranked scraped aggregator demotes unprotected cross-board stub and reparents child", func(t *testing.T) {
+		l := openLedger(t)
+		rc := NewReconciler(l)
+		li := posting.Posting{
+			Key: posting.Key("pg:www-linkedin-com-scrape:1001"), ATS: posting.Page, SourceHost: "www.linkedin.com",
+			Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+			URL: "https://www.linkedin.com/jobs/view/1001?req_id=R-8080", Description: shortDesc,
+		}
+		gd := posting.Posting{
+			Key: posting.Key("pg:www-glassdoor-com-scrape:3003"), ATS: posting.Page, SourceHost: "www.glassdoor.com",
+			Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+			URL: "https://www.glassdoor.com/job-listing/3003?req_id=R-8080", Description: shortDesc,
+		}
+		// Indeed key sorts lexicographically before LinkedIn key at the same t0,
+		// so crossSurvivor ranks Indeed first and markCrossTwins demotes LinkedIn
+		// and reparents Glassdoor directly onto Indeed.
+		ind := posting.Posting{
+			Key: posting.Key("pg:www-indeed-com-scrape:2002"), ATS: posting.Page, SourceHost: "www.indeed.com",
+			Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+			URL: "https://www.indeed.com/viewjob?jk=2002&req_id=R-8080", Description: shortDesc,
+		}
+		reconcilePartial(t, rc, liBoard, t0, li)
+		reconcilePartial(t, rc, gdBoard, t0.Add(time.Minute), gd)
+		wantDuplicate(t, l, gd.Key, li.Key)
+
+		s := reconcilePartial(t, rc, indBoard, t0, ind)
+		if s.New != 1 || s.Duplicate != 1 {
+			t.Fatalf("indeed summary %+v, want New=1 Duplicate=1", s)
+		}
+		wantLive(t, l, ind.Key)
+		wantDuplicate(t, l, li.Key, ind.Key)
+		wantDuplicate(t, l, gd.Key, ind.Key)
+		indexEqual(t, rc.index(), buildIndex(l))
+	})
+
+	t.Run("Protected, WorkedOn, and Digested job-board stubs are never demoted by arriving cross-board stub", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			digested  bool
+			protected bool
+			workedOn  bool
+			wantIndSt posting.Status
+		}{
+			{"Protected Live stub", false, true, false, posting.Duplicate},
+			{"WorkedOn Digested stub", true, false, true, posting.Duplicate},
+			{"Unworked Digested stub", true, false, false, posting.Live},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				li := posting.Posting{
+					Key: posting.Key("pg:www-linkedin-com-scrape:1001"), ATS: posting.Page, SourceHost: "www.linkedin.com",
+					Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+					URL: "https://www.linkedin.com/jobs/view/1001?req_id=R-9090", Description: shortDesc,
+				}
+				// Lexicographically smaller key at same t0 so without guards
+				// markCrossTwins would try to demote li.
+				ind := posting.Posting{
+					Key: posting.Key("pg:www-indeed-com-scrape:2002"), ATS: posting.Page, SourceHost: "www.indeed.com",
+					Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+					URL: "https://www.indeed.com/viewjob?jk=2002&req_id=R-9090", Description: shortDesc,
+				}
+				if err := l.Append(ctx, ledger.Event{
+					V: ledger.SchemaVersion, At: t0, SeenAt: t0, Key: li.Key, Status: posting.Live, Posting: &li, Reason: "new",
+				}); err != nil {
+					t.Fatal(err)
+				}
+				wantLiSt := posting.Live
+				if tc.digested {
+					wantLiSt = posting.Digested
+					if err := l.Append(ctx, ledger.Event{
+						V: ledger.SchemaVersion, At: t0.Add(time.Second), Key: li.Key, Status: posting.Digested, Reason: "digested",
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				rc := NewReconciler(l)
+				if tc.protected {
+					rc.Protect(func(k posting.Key) bool { return k == li.Key })
+				}
+				if tc.workedOn {
+					rc.WorkedOn(func(copyKey, _ posting.Key) bool { return copyKey == li.Key })
+				}
+				reconcilePartial(t, rc, indBoard, t0, ind)
+				if got := rec(t, l, li.Key).Status; got != wantLiSt {
+					t.Fatalf("existing stub %s status = %s, want %s (must never be demoted)", li.Key, got, wantLiSt)
+				}
+				if got := rec(t, l, ind.Key).Status; got != tc.wantIndSt {
+					t.Fatalf("arriving stub %s status = %s, want %s", ind.Key, got, tc.wantIndSt)
+				}
+				if tc.wantIndSt == posting.Duplicate {
+					wantDuplicate(t, l, ind.Key, li.Key)
+				}
+			})
+		}
+	})
+}

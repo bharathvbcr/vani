@@ -173,3 +173,136 @@ func TestExactIdentityLinkIDNeedsTitleAgreement(t *testing.T) {
 		t.Fatalf("dup.method = %q, want %q", got, DupMethodExactIdentity)
 	}
 }
+
+// TestExactIdentityFoldsLegacyCrossBoardScrapedStubs verifies that
+// AnnotateNearDuplicates resolves already-ingested < 30-word scraped
+// aggregator stubs from distinct boards sharing an identity URL or requisition
+// ID, while preserving same-board, cross-country, and work-mode guardrails.
+func TestExactIdentityFoldsLegacyCrossBoardScrapedStubs(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
+
+	appendBoth := func(t *testing.T, a, b posting.Posting) ledger.Ledger {
+		t.Helper()
+		l := openLedger(t)
+		for i, p := range []posting.Posting{a, b} {
+			p := p
+			at := t0.Add(time.Duration(i) * time.Minute)
+			if err := l.Append(ctx, ledger.Event{
+				V: ledger.SchemaVersion, At: at, SeenAt: at, Key: p.Key, Status: posting.Live, Posting: &p,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		annotate(t, l, t0.Add(time.Hour), NearDupOptions{})
+		return l
+	}
+
+	t.Run("shared apply URL folds second short cross-board stub", func(t *testing.T) {
+		const sharedApply = "https://boards.greenhouse.io/acme/jobs/8123456"
+		li := posting.Posting{
+			Key: "pg:www-linkedin-com-scrape:1001", ATS: posting.Page, SourceHost: "www.linkedin.com",
+			Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+			URL: "https://www.linkedin.com/jobs/view/1001", ApplyURL: sharedApply, Description: words("shortstub", 12),
+		}
+		ind := posting.Posting{
+			Key: "pg:www-indeed-com-scrape:2002", ATS: posting.Page, SourceHost: "www.indeed.com",
+			Company: "Acme", Title: "Platform Engineer", Location: "United States",
+			URL: "https://www.indeed.com/viewjob?jk=2002", ApplyURL: sharedApply, Description: words("otherstub", 12),
+		}
+		l := appendBoth(t, li, ind)
+		wantDuplicate(t, l, ind.Key, li.Key)
+		if got := rec(t, l, ind.Key).Annotations[AnnDupMethod]; got != DupMethodExactIdentity {
+			t.Fatalf("dup.method = %q, want %q", got, DupMethodExactIdentity)
+		}
+	})
+
+	t.Run("shared requisition ID folds second short cross-board stub", func(t *testing.T) {
+		li := posting.Posting{
+			Key: "pg:www-linkedin-com-scrape:1001", ATS: posting.Page, SourceHost: "www.linkedin.com",
+			Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+			URL: "https://www.linkedin.com/jobs/view/1001?req_id=R-5555", Description: words("shortstub", 12),
+		}
+		ind := posting.Posting{
+			Key: "pg:www-indeed-com-scrape:2002", ATS: posting.Page, SourceHost: "www.indeed.com",
+			Company: "Acme", Title: "Platform Engineer", Location: "United States",
+			URL: "https://www.indeed.com/viewjob?jk=2002&req_id=R-5555", Description: words("otherstub", 12),
+		}
+		l := appendBoth(t, li, ind)
+		wantDuplicate(t, l, ind.Key, li.Key)
+		if got := rec(t, l, ind.Key).Annotations[AnnDupMethod]; got != DupMethodExactIdentity {
+			t.Fatalf("dup.method = %q, want %q", got, DupMethodExactIdentity)
+		}
+	})
+
+	t.Run("same-board, cross-country, conflicting-mode, and disagreeing-title stubs stay Live", func(t *testing.T) {
+		const sharedApply = "https://boards.greenhouse.io/acme/jobs/8123456"
+		cases := []struct {
+			name string
+			a, b posting.Posting
+		}{
+			{
+				name: "same board",
+				a: posting.Posting{
+					Key: "pg:www-linkedin-com-scrape:1001", ATS: posting.Page, SourceHost: "www.linkedin.com",
+					Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+					URL: "https://www.linkedin.com/jobs/view/1001", ApplyURL: sharedApply, Description: words("shortstub", 12),
+				},
+				b: posting.Posting{
+					Key: "pg:www-linkedin-com-scrape:1002", ATS: posting.Page, SourceHost: "www.linkedin.com",
+					Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+					URL: "https://www.linkedin.com/jobs/view/1002", ApplyURL: sharedApply, Description: words("otherstub", 12),
+				},
+			},
+			{
+				name: "cross-country on shared URL",
+				a: posting.Posting{
+					Key: "pg:www-linkedin-com-scrape:1001", ATS: posting.Page, SourceHost: "www.linkedin.com",
+					Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+					URL: "https://www.linkedin.com/jobs/view/1001", ApplyURL: sharedApply, Description: words("shortstub", 12),
+				},
+				b: posting.Posting{
+					Key: "pg:www-indeed-com-scrape:2002", ATS: posting.Page, SourceHost: "www.indeed.com",
+					Company: "Acme", Title: "Platform Engineer", Location: "London, UK",
+					URL: "https://www.indeed.com/viewjob?jk=2002", ApplyURL: sharedApply, Description: words("otherstub", 12),
+				},
+			},
+			{
+				name: "conflicting work modes on shared URL",
+				a: posting.Posting{
+					Key: "pg:www-linkedin-com-scrape:1001", ATS: posting.Page, SourceHost: "www.linkedin.com",
+					Company: "Acme", Title: "Platform Engineer - Onsite", Location: "Austin, TX",
+					URL: "https://www.linkedin.com/jobs/view/1001", ApplyURL: sharedApply, Description: words("shortstub", 12),
+				},
+				b: posting.Posting{
+					Key: "pg:www-indeed-com-scrape:2002", ATS: posting.Page, SourceHost: "www.indeed.com",
+					Company: "Acme", Title: "Platform Engineer - Remote", Location: "Austin, TX",
+					URL: "https://www.indeed.com/viewjob?jk=2002", ApplyURL: sharedApply, Description: words("otherstub", 12),
+				},
+			},
+			{
+				name: "link req_id with disagreeing titles",
+				a: posting.Posting{
+					Key: "pg:www-linkedin-com-scrape:1001", ATS: posting.Page, SourceHost: "www.linkedin.com",
+					Company: "Acme", Title: "Platform Engineer", Location: "Austin, TX",
+					URL: "https://www.linkedin.com/jobs/view/1001?job_id=55555", Description: words("shortstub", 12),
+				},
+				b: posting.Posting{
+					Key: "pg:www-indeed-com-scrape:2002", ATS: posting.Page, SourceHost: "www.indeed.com",
+					Company: "Acme", Title: "Payroll Accountant", Location: "Austin, TX",
+					URL: "https://www.indeed.com/viewjob?jk=2002&job_id=55555", Description: words("otherstub", 12),
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				l := appendBoth(t, tc.a, tc.b)
+				for _, k := range []posting.Key{tc.a.Key, tc.b.Key} {
+					if got := rec(t, l, k).Status; got != posting.Live {
+						t.Fatalf("%s status = %s, want live", k, got)
+					}
+				}
+			})
+		}
+	})
+}

@@ -11,6 +11,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/textsim"
 )
 
 // Exact identity across sources. Reconcile keys a posting by its own ATS, so
@@ -321,6 +322,11 @@ func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorP
 				return k, "", true
 			}
 		}
+		if isScrapedAggregator(p.Key, p.SourceHost) {
+			if survivor, found := crossSurvivor(p, now, idx, policy); found && survivor != p.Key {
+				return survivor, "same role on another board", true
+			}
+		}
 		return "", "", false
 	}
 	if survivor, found := crossSurvivor(p, now, idx, policy); found && survivor != p.Key {
@@ -332,12 +338,19 @@ func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorP
 // urlClaim finds the unique live ATS-keyed record claiming p's identity links.
 // When multiple open ATS-keyed records share a link, it resolves to the unique
 // open tierEmployer claimant if every other open claimant on that link is an
-// unworked Digested tierJobBoard record waiting for handoff under policy. Two
-// of p's links naming different records name none, and two records carrying
-// non-empty, disjoint requisition id sets never claim each other by URL.
+// unworked Digested tierJobBoard record waiting for handoff under policy. When
+// no ATS-keyed record claims p's links and p is a scraped aggregator Page
+// posting, it falls back to a unique open tierJobBoard Page claimant from a
+// different canonical board, subject to !conflictingRequisitions,
+// !crossCountryConflict, directionalPlaceFit != placeConflict, and
+// !workModesConflict. Two of p's links naming different records name none, and
+// two records carrying non-empty, disjoint requisition id sets never claim each
+// other by URL.
 func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
+	urls := urlKeys(p)
 	var found posting.Key
-	for _, u := range urlKeys(p) {
+	var atsAmbiguous map[string]bool
+	for _, u := range urls {
 		var open []posting.Key
 		for _, k := range idx.byURL[u] {
 			if k == p.Key || weakKey(k) || closed(idx.info[k].status) {
@@ -360,6 +373,10 @@ func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posti
 				}
 			}
 			if empCount != 1 {
+				if atsAmbiguous == nil {
+					atsAmbiguous = map[string]bool{}
+				}
+				atsAmbiguous[u] = true
 				continue // no unique employer claimant: link is ambiguous
 			}
 			allUnworkedDigestedBoard := true
@@ -376,6 +393,10 @@ func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posti
 				}
 			}
 			if !allUnworkedDigestedBoard {
+				if atsAmbiguous == nil {
+					atsAmbiguous = map[string]bool{}
+				}
+				atsAmbiguous[u] = true
 				continue
 			}
 			claim = emp
@@ -387,10 +408,54 @@ func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posti
 			return "", false
 		}
 	}
+	if found != "" {
+		if conflictingRequisitions(requisitionIDs(p.Key, p), idx.info[found].reqs) {
+			return "", false
+		}
+		return found, true
+	}
+	if !isScrapedAggregator(p.Key, p.SourceHost) {
+		return "", false
+	}
+	_, pBoard := boardOfPosting(p.Key, p.SourceHost)
+	for _, u := range urls {
+		if atsAmbiguous[u] {
+			continue
+		}
+		var boardOpen []posting.Key
+		for _, k := range idx.byURL[u] {
+			in := idx.info[k]
+			if k == p.Key || !in.weak || k.ATS() != posting.Page || in.board == "" || closed(in.status) {
+				continue
+			}
+			boardOpen = append(boardOpen, k)
+		}
+		if len(boardOpen) != 1 {
+			continue
+		}
+		claim := boardOpen[0]
+		if idx.info[claim].board == pBoard {
+			continue // same-board isolation: never fold onto the same canonical board
+		}
+		switch {
+		case found == "":
+			found = claim
+		case found != claim:
+			return "", false
+		}
+	}
 	if found == "" {
 		return "", false
 	}
-	if conflictingRequisitions(requisitionIDs(p.Key, p), idx.info[found].reqs) {
+	in := idx.info[found]
+	if conflictingRequisitions(requisitionIDs(p.Key, p), in.reqs) {
+		return "", false
+	}
+	pPlace := parsePlace(p)
+	if crossCountryConflict(pPlace, in.place) || directionalPlaceFit(pPlace, in.place, true) == placeConflict {
+		return "", false
+	}
+	if workModesConflict(titleWorkModes(p.Title), in.workModes) {
 		return "", false
 	}
 	return found, true
@@ -487,10 +552,43 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 	return min(n, demoted), err
 }
 
+// reqTitlesAgree reports whether two titles agree for a link-derived
+// requisition ID match, mirroring reqTitleAgrees in neardup.go.
+func reqTitlesAgree(keyA posting.Key, titleA string, keyB posting.Key, titleB string) bool {
+	roleA, roleB := roleTitle(titleA), roleTitle(titleB)
+	if roleA != "" && roleA == roleB {
+		return true
+	}
+	wa, wb := textsim.TokenSet(looseTitleWords(titleA)), textsim.TokenSet(looseTitleWords(titleB))
+	sim := textsim.Jaccard(wa, wb)
+	if cut := cutTitleLookup(keyA, titleA); cut != "" {
+		sim = max(sim, textsim.Jaccard(textsim.TokenSet(looseTitleWords(cut)), wb))
+	}
+	if cut := cutTitleLookup(keyB, titleB); cut != "" {
+		sim = max(sim, textsim.Jaccard(wa, textsim.TokenSet(looseTitleWords(cut))))
+	}
+	return sim >= NearDupTitleMin
+}
+
+// sharesKeyRequisitionID reports whether reqs holds the requisition id that
+// key carries in its own ATS key (keyRequisition).
+func sharesKeyRequisitionID(reqs []string, key posting.Key) bool {
+	id := keyRequisition(key)
+	if id == "" {
+		return false
+	}
+	return sharesRequisition(reqs, []string{id})
+}
+
 // crossCandidates are the live records under a different ATS with p's tuple
-// that also share a requisition id with p (requisitionIDs). The tuple alone is
-// not proof: a company reuses a title across requisitions, and one role opened
-// twice is two jobs. A posting with no requisition id has no candidate.
+// that also share a requisition id with p (requisitionIDs). For a scraped
+// aggregator posting (isScrapedAggregator), candidates are open tierJobBoard
+// Page records from a distinct canonical job board sharing p's tuple and a
+// requisition id, passing !workModesConflict, !crossCountryConflict,
+// directionalPlaceFit != placeConflict, and reqTitlesAgree for link-derived
+// IDs. The tuple alone is not proof: a company reuses a title across
+// requisitions, and one role opened twice is two jobs. A posting with no
+// requisition id has no candidate.
 func crossCandidates(p posting.Posting, idx *ledgerIndex) []posting.Key {
 	fk, err := posting.FallbackKey(p.Company, p.Title, p.Location)
 	if err != nil {
@@ -501,6 +599,28 @@ func crossCandidates(p posting.Posting, idx *ledgerIndex) []posting.Key {
 		return nil
 	}
 	var out []posting.Key
+	if isScrapedAggregator(p.Key, p.SourceHost) {
+		_, pBoard := boardOfPosting(p.Key, p.SourceHost)
+		pPlace := parsePlace(p)
+		pModes := titleWorkModes(p.Title)
+		for _, k := range idx.boardPages[fk] {
+			in := idx.info[k]
+			if k == p.Key || closed(in.status) || in.board == "" || in.board == pBoard {
+				continue
+			}
+			if !sharesRequisition(reqs, in.reqs) || workModesConflict(pModes, in.workModes) {
+				continue
+			}
+			if crossCountryConflict(pPlace, in.place) || directionalPlaceFit(pPlace, in.place, true) == placeConflict {
+				continue
+			}
+			if !sharesKeyRequisitionID(reqs, k) && !sharesKeyRequisitionID(in.reqs, p.Key) && !reqTitlesAgree(p.Key, p.Title, k, in.title) {
+				continue
+			}
+			out = append(out, k)
+		}
+		return out
+	}
 	for _, k := range idx.ats[fk] {
 		if k != p.Key && k.ATS() != p.Key.ATS() && !closed(idx.info[k].status) && sharesRequisition(reqs, idx.info[k].reqs) {
 			out = append(out, k)
@@ -530,17 +650,24 @@ func crossSurvivor(p posting.Posting, now time.Time, idx *ledgerIndex, policy su
 }
 
 // markCrossTwins is rule 2 from the other side: p was written live and ranks
-// before the same role under another ATS, which arrived first, so those
-// records become p's duplicates, whatever order the boards ran in. A record
-// that is terminal now or that policy protects is left alone. rank is when p
-// was first seen, which orders it against the candidates: now for a record
-// written this run, its own first sighting for a revived one.
+// before the same role under another ATS (or another scraped job board when
+// isScrapedAggregator(p)), which arrived first, so those records become p's
+// duplicates, whatever order the boards ran in. A record that is terminal now,
+// is tierEmployer when p is a scraped aggregator, or that policy protects is
+// left alone. rank is when p was first seen, which orders it against the
+// candidates: now for a record written this run, its own first sighting for a
+// revived one.
 func markCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, idx *ledgerIndex, policy survivorPolicy) (int, error) {
-	if weakKey(p.Key) {
+	scraped := isScrapedAggregator(p.Key, p.SourceHost)
+	if weakKey(p.Key) && !scraped {
 		return 0, nil
 	}
 	if survivor, ok := crossSurvivor(p, rank, idx, policy); !ok || survivor != p.Key {
 		return 0, nil
+	}
+	reasonSuffix := " (same role on another ats)"
+	if scraped {
+		reasonSuffix = " (same role on another board)"
 	}
 	var evs, reparents []ledger.Event
 	seen := map[posting.Key]bool{}
@@ -549,8 +676,11 @@ func markCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, ran
 		if !ok || policy.blocksExactDemotion(r, p.Key) {
 			continue
 		}
+		if scraped && tierOfPosting(k, r.Posting.SourceHost) == tierEmployer {
+			continue
+		}
 		evs = append(evs, ledger.Event{V: ledger.SchemaVersion, At: now, Key: k, Status: posting.Duplicate,
-			Annotations: map[string]string{DuplicateOfKey: string(p.Key)}, Reason: "duplicate of " + string(p.Key) + " (same role on another ats)"})
+			Annotations: map[string]string{DuplicateOfKey: string(p.Key)}, Reason: "duplicate of " + string(p.Key) + reasonSuffix})
 		reparents = append(reparents, reparentEvents(l, idx, k, p.Key, now, seen)...)
 	}
 	demoted := len(evs)
