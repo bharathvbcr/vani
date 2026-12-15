@@ -67,5 +67,10 @@ func (w *wired) runReconciler(protect func(posting.Key) bool, at time.Time) (rec
 	if note := protectReconciler(rec, w.led, w.stateDir, w.cfg.EvalLabelsDirs, protect); note != "" {
 		w.warnf("reconcile: %s", note)
 	}
-	return rec, w.reopenOnSighting(rec, at), nil
+	finishReopen := w.reopenOnSighting(rec, at)
+	finishDropped := w.trackDroppedLiveness(rec)
+	return rec, func() {
+		finishReopen()
+		finishDropped()
+	}, nil
 }

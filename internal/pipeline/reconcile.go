@@ -511,6 +511,9 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 	// never ages them, so the two never touch the same record.
 	clock := idx.clockEvidence(prefix, now)
 	rc.reopen.expire(l, prefix, seen, now, clock.behind, short != shortNone)
+	if rc.droppedLive != nil && short == shortNone && !clock.behind {
+		rc.droppedLive.reconcileBoard(idx.board(prefix), idx.info, seen, now)
+	}
 	// The absence pass (liveness.go). open is the board's open keys as the
 	// index held them when the board started, before this listing.
 	var open []posting.Key

@@ -1092,8 +1092,23 @@ func digestOptions(cfg config.Config, stateDir string) (digest.Options, string) 
 		WatchedBoards:       pipeline.WatchedPrefixSet(cfg.Watchlist),
 		PartialFreshnessTTL: cfg.PartialFreshnessTTL(),
 		TopOpenMaxAge:       cfg.DigestTopOpenMaxAge(),
+		DroppedAbsent:       readDroppedAbsent(stateDir),
 		Companies:           samecompany.NewCompanies(cfg.Watchlist),
 	}, built.warningString()
+}
+
+// readDroppedAbsent reads <state>/liveness/dropped.json and returns the
+// read-only set of dropped keys confirmed absent from their watched boards.
+// Missing or unreadable files fail safe and return nil.
+func readDroppedAbsent(stateDir string) map[posting.Key]bool {
+	if stateDir == "" {
+		return nil
+	}
+	dl, err := pipeline.LoadDroppedLiveness(filepath.Join(stateDir, pipeline.DroppedLivenessFile))
+	if err != nil {
+		return nil
+	}
+	return dl.AbsentKeys()
 }
 
 // attachDigestTarget builds a boilerplate-stripped jobinsight.TargetMatcher

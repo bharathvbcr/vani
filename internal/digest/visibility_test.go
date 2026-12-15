@@ -410,3 +410,185 @@ func TestDeferredStaleScrapeDoesNotAdvanceOrSurfaceInDigest(t *testing.T) {
 		t.Fatalf("day 32 ExpireScrapes = %+v, want Expired=2 Deferred=0", rep)
 	}
 }
+
+func TestExploreAgeCapAndPSelect(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	mk := func(key posting.Key, status posting.Status, rank string, ageDays int) ledger.Record {
+		at := now.Add(-time.Duration(ageDays) * 24 * time.Hour)
+		return ledger.Record{
+			Key:       key,
+			Status:    status,
+			FirstSeen: at,
+			LastEvent: at,
+			Annotations: map[string]string{
+				ledger.AnnRank:     rank,
+				ledger.AnnCoverage: rank,
+				"triage.role_fit":  "strong_fit",
+				"triage.backend":   "title",
+			},
+			Posting: posting.Posting{
+				Key:         key,
+				Company:     "Co-" + string(key),
+				Title:       "Role " + string(key),
+				URL:         "https://example.com/" + string(key),
+				Description: "Distributed Go services",
+				PostedAt:    at,
+			},
+		}
+	}
+
+	recs := []ledger.Record{
+		// Digested: 1 topOpen winner (5d), 2 fresh below-fold (10d, 20d), 2 old (>30d: 35d, 60d).
+		mk("gh:a:top1", posting.Digested, "95", 5),
+		mk("gh:a:fresh1", posting.Digested, "70", 10),
+		mk("gh:a:fresh2", posting.Digested, "60", 20),
+		mk("gh:a:old1", posting.Digested, "99", 35),
+		mk("gh:a:old2", posting.Digested, "50", 60),
+		// Dropped: 2 fresh (5d, 15d), 2 old (>30d: 40d, 90d).
+		mk("gh:a:drop-fresh1", posting.Dropped, "40", 5),
+		mk("gh:a:drop-fresh2", posting.Dropped, "40", 15),
+		mk("gh:a:drop-old1", posting.Dropped, "40", 40),
+		mk("gh:a:drop-old2", posting.Dropped, "40", 90),
+	}
+
+	// Default ExploreMaxAge falls back to TopOpenMaxAge (30d).
+	md, _, shown := RenderShown(recs, nil, now, Counts{}, Options{
+		TopOpen:          1,
+		ExploreBelowFold: 1,
+		ExploreDropped:   1,
+		TopOpenMaxAge:    30 * 24 * time.Hour,
+	})
+	var topKeys []posting.Key
+	var foldShown, dropShown []Shown
+	for _, s := range shown {
+		switch s.Section {
+		case SectionTopOpen:
+			topKeys = append(topKeys, s.Key)
+		case SectionExplore:
+			switch s.Source {
+			case ExploreSourceBelowFold:
+				foldShown = append(foldShown, s)
+			case ExploreSourceDropped:
+				dropShown = append(dropShown, s)
+			}
+		}
+	}
+	if len(topKeys) != 1 || topKeys[0] != "gh:a:top1" {
+		t.Fatalf("topOpen = %v, want [gh:a:top1]", topKeys)
+	}
+	// Filtered below-fold pool has 2 fresh roles (fresh1, fresh2) -> p_select = 1/2 = 0.5.
+	if len(foldShown) != 1 || (foldShown[0].Key != "gh:a:fresh1" && foldShown[0].Key != "gh:a:fresh2") {
+		t.Fatalf("explore:below_fold = %+v, want 1 of fresh1/fresh2", foldShown)
+	}
+	if foldShown[0].PSelect != 0.5 {
+		t.Fatalf("explore:below_fold p_select = %v, want 0.5 (1 of 2 filtered)", foldShown[0].PSelect)
+	}
+	// Filtered dropped pool has 2 fresh roles -> p_select = 1/2 = 0.5.
+	if len(dropShown) != 1 || (dropShown[0].Key != "gh:a:drop-fresh1" && dropShown[0].Key != "gh:a:drop-fresh2") {
+		t.Fatalf("explore:dropped = %+v, want 1 of drop-fresh1/drop-fresh2", dropShown)
+	}
+	if dropShown[0].PSelect != 0.5 {
+		t.Fatalf("explore:dropped p_select = %v, want 0.5 (1 of 2 filtered)", dropShown[0].PSelect)
+	}
+	if !strings.Contains(md, "p_select 0.5") {
+		t.Fatalf("markdown missing filtered p_select 0.5:\n%s", md)
+	}
+
+	// Explicit ExploreMaxAge (12d) overrides TopOpenMaxAge (30d): only fresh1 (10d) and drop-fresh1 (5d) remain.
+	_, _, shown12 := RenderShown(recs, nil, now, Counts{}, Options{
+		TopOpen:          1,
+		ExploreBelowFold: 5,
+		ExploreDropped:   5,
+		TopOpenMaxAge:    30 * 24 * time.Hour,
+		ExploreMaxAge:    12 * 24 * time.Hour,
+	})
+	var exKeys12 []posting.Key
+	for _, s := range shown12 {
+		if s.Section == SectionExplore {
+			exKeys12 = append(exKeys12, s.Key)
+			if s.PSelect != 1 {
+				t.Fatalf("12d explore row %s p_select = %v, want 1", s.Key, s.PSelect)
+			}
+		}
+	}
+	if len(exKeys12) != 2 || exKeys12[0] != "gh:a:fresh1" || exKeys12[1] != "gh:a:drop-fresh1" {
+		t.Fatalf("12d explore keys = %v, want [gh:a:fresh1 gh:a:drop-fresh1]", exKeys12)
+	}
+
+	// Negative ExploreMaxAge disables Explore cap while TopOpenMaxAge still caps topOpen.
+	_, _, shownNoCap := RenderShown(recs, nil, now, Counts{}, Options{
+		TopOpen:          1,
+		ExploreBelowFold: 10,
+		ExploreDropped:   10,
+		TopOpenMaxAge:    30 * 24 * time.Hour,
+		ExploreMaxAge:    -time.Second,
+	})
+	exCount := 0
+	for _, s := range shownNoCap {
+		if s.Section == SectionExplore {
+			exCount++
+		}
+	}
+	if exCount != 8 {
+		t.Fatalf("disabled ExploreMaxAge count = %d, want 8 (4 below_fold + 4 dropped)", exCount)
+	}
+}
+
+func TestExploreDroppedAbsentGating(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	mkDrop := func(key posting.Key) ledger.Record {
+		at := now.Add(-3 * 24 * time.Hour)
+		return ledger.Record{
+			Key:       key,
+			Status:    posting.Dropped,
+			FirstSeen: at,
+			LastEvent: at,
+			Annotations: map[string]string{
+				"triage.role_fit": "not_fit",
+				"triage.backend":  "title",
+			},
+			Posting: posting.Posting{
+				Key:         key,
+				Company:     "Acme",
+				Title:       "Drop " + string(key),
+				URL:         "https://example.com/" + string(key),
+				Description: "Description",
+				PostedAt:    at,
+			},
+		}
+	}
+
+	recs := []ledger.Record{
+		mkDrop("gh:a:live-drop"),
+		mkDrop("gh:a:absent-drop"),
+		mkDrop("gh:a:saved-absent-drop"),
+	}
+	m := map[posting.Key]marks.Mark{
+		"gh:a:saved-absent-drop": marks.Saved,
+	}
+	md, _, shown := RenderShown(recs, m, now, Counts{}, Options{
+		ExploreDropped: 1,
+		DroppedAbsent: map[posting.Key]bool{
+			"gh:a:absent-drop":       true,
+			"gh:a:saved-absent-drop": true,
+		},
+	})
+	var dropShown []Shown
+	for _, s := range shown {
+		if s.Section == SectionExplore && s.Source == ExploreSourceDropped {
+			dropShown = append(dropShown, s)
+		}
+	}
+	// Only gh:a:live-drop is eligible -> p_select = 1.
+	if len(dropShown) != 1 || dropShown[0].Key != "gh:a:live-drop" || dropShown[0].PSelect != 1 {
+		t.Fatalf("explore:dropped = %+v, want [gh:a:live-drop p_select=1]", dropShown)
+	}
+	// Dropped records never appear in pausedFooterLine.
+	if strings.Contains(md, "Paused (unverified):") {
+		t.Fatalf("dropped absent should not appear in pausedFooterLine:\n%s", md)
+	}
+	// Saved absent dropped role gets inline unverified label.
+	if !strings.Contains(md, "(unverified: absent)") {
+		t.Fatalf("saved absent dropped role missing inline label:\n%s", md)
+	}
+}

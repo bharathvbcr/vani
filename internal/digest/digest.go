@@ -193,6 +193,14 @@ type Options struct {
 	// "Top open" may be. Zero uses DefaultTopOpenMaxAge (30 days); negative
 	// disables.
 	TopOpenMaxAge time.Duration
+	// ExploreMaxAge caps how old (from PostedAt or FirstSeen) a role in
+	// "Explore" (both below-fold and dropped pools) may be. Zero falls back
+	// to TopOpenMaxAge (which defaults to DefaultTopOpenMaxAge, 30 days);
+	// negative disables.
+	ExploreMaxAge time.Duration
+	// DroppedAbsent is the read-only set of posting.Dropped keys confirmed
+	// absent from their watched boards in the dropped-liveness sidecar store.
+	DroppedAbsent map[posting.Key]bool
 	// Companies resolves watchlist board domains to a shared company identity
 	// for top-50 company capping; nil identifies companies by canonical name
 	// alone (samecompany.Name).
@@ -212,7 +220,15 @@ func (o Options) visibility(now time.Time) pipeline.VisibilityOptions {
 		StaleBoards:         o.StaleBoards,
 		WatchedBoards:       o.WatchedBoards,
 		PartialFreshnessTTL: o.PartialFreshnessTTL,
+		DroppedAbsent:       o.DroppedAbsent,
 	}
+}
+
+func (o Options) exploreMaxAge() time.Duration {
+	if o.ExploreMaxAge != 0 {
+		return o.ExploreMaxAge
+	}
+	return o.TopOpenMaxAge
 }
 
 // Shown is one role a rendered digest lists, in reading order: the record
@@ -353,15 +369,16 @@ func diverse(recs []ledger.Record, co *samecompany.Companies) []jobinsight.Diver
 
 // explore picks up to belowFold digested roles and up to dropped dropped roles,
 // all unmarked (a marked role is already judged, and a saved one is listed
-// under Saved) and none in skip, each pool ordered by a hash of the date and
-// the key: random to the ranking, the same for a given day.
-func explore(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.Time, skip map[posting.Key]bool, belowFold, dropped int, vis pipeline.VisibilityOptions) []explored {
+// under Saved), verified active, within maxAge, and none in skip, each pool
+// ordered by a hash of the date and the key: random to the ranking, the same
+// for a given day.
+func explore(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.Time, skip map[posting.Key]bool, belowFold, dropped int, vis pipeline.VisibilityOptions, maxAge time.Duration) []explored {
 	var fold, drop []ledger.Record
 	for _, r := range recs {
 		switch {
-		case r.Status == posting.Digested && m[r.Key] == marks.None && !skip[r.Key] && pipeline.IsActiveForSurface(r, vis):
+		case r.Status == posting.Digested && m[r.Key] == marks.None && !skip[r.Key] && pipeline.IsActiveForSurface(r, vis) && !topOpenTooOld(r, vis.Now, maxAge):
 			fold = append(fold, r)
-		case r.Status == posting.Dropped && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis):
+		case r.Status == posting.Dropped && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !topOpenTooOld(r, vis.Now, maxAge):
 			drop = append(drop, r)
 		}
 	}
@@ -626,7 +643,7 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 	for _, r := range top {
 		skip[r.Key] = true
 	}
-	if ex := explore(recs, m, date, skip, min(o.ExploreBelowFold, MaxExplore), min(o.ExploreDropped, MaxExplore), vis); len(ex) > 0 {
+	if ex := explore(recs, m, date, skip, min(o.ExploreBelowFold, MaxExplore), min(o.ExploreDropped, MaxExplore), vis, o.exploreMaxAge()); len(ex) > 0 {
 		fmt.Fprintf(&b, "## Explore (%d)\n\n", len(ex))
 		b.WriteString("Picked at random from roles ranked lower and roles that were dropped, so Vani can learn what it misses. Judge one with `vani audit answer --key KEY --verdict yes|maybe|no --source STRATUM --p-select P`, using the stratum and p_select on its row.\n\n")
 		for _, x := range ex {
@@ -742,7 +759,7 @@ func unverifiedLabel(reason pipeline.VisibilityReason) string {
 	switch reason {
 	case pipeline.VisibilityHeld:
 		return "held"
-	case pipeline.VisibilityAbsent:
+	case pipeline.VisibilityAbsent, pipeline.VisibilityDroppedAbsent:
 		return "absent"
 	case pipeline.VisibilityBoardStale:
 		return "board stale"

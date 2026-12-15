@@ -33,6 +33,9 @@ const (
 	// VisibilityPartialStale means a partial-ingest record has gone past
 	// PartialFreshnessTTL without a new sighting.
 	VisibilityPartialStale VisibilityReason = "partial_stale"
+	// VisibilityDroppedAbsent means a dropped record has been confirmed absent
+	// from its watched board in the dropped-liveness sidecar store.
+	VisibilityDroppedAbsent VisibilityReason = "dropped_absent"
 )
 
 // VisibilityOptions carries the read-only context SurfaceVisibility needs.
@@ -51,6 +54,9 @@ type VisibilityOptions struct {
 	// without a new sighting. Zero means DefaultPartialFreshnessTTL; negative
 	// disables the partial freshness check.
 	PartialFreshnessTTL time.Duration
+	// DroppedAbsent is the read-only set of posting.Dropped keys confirmed
+	// absent from their watched boards in the dropped-liveness sidecar store.
+	DroppedAbsent map[posting.Key]bool
 }
 
 // BoardPrefix extracts the board key prefix (matching sources.Board.KeyPrefix)
@@ -142,6 +148,9 @@ func SurfaceVisibility(r ledger.Record, opts VisibilityOptions) VisibilityReason
 	}
 	if r.MissedRuns > 0 {
 		return VisibilityAbsent
+	}
+	if r.Status == posting.Dropped && len(opts.DroppedAbsent) > 0 && opts.DroppedAbsent[r.Key] {
+		return VisibilityDroppedAbsent
 	}
 	if len(opts.StaleBoards) > 0 {
 		if p := BoardPrefix(r.Key); p != "" && opts.StaleBoards[p] {

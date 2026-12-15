@@ -532,3 +532,32 @@ func TestExpireScrapesDeferralStaysPartialStaleInVisibilityAndAdvance(t *testing
 		t.Fatalf("Advance paused = %d (live %d), want 1 (live 1)", advRep.Paused, advRep.PausedLive)
 	}
 }
+
+func TestSurfaceVisibilityDroppedAbsent(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	opts := VisibilityOptions{
+		Now: now,
+		DroppedAbsent: map[posting.Key]bool{
+			"gh:acme:drop-absent": true,
+			"gh:acme:reopened":    true,
+		},
+	}
+	droppedAbsent := ledger.Record{Key: "gh:acme:drop-absent", Status: posting.Dropped}
+	if got := SurfaceVisibility(droppedAbsent, opts); got != VisibilityDroppedAbsent {
+		t.Fatalf("dropped absent = %q, want %q", got, VisibilityDroppedAbsent)
+	}
+	if IsActiveForSurface(droppedAbsent, opts) {
+		t.Fatal("IsActiveForSurface should be false for absent dropped record")
+	}
+
+	droppedPresent := ledger.Record{Key: "gh:acme:drop-present", Status: posting.Dropped}
+	if got := SurfaceVisibility(droppedPresent, opts); got != VisibleOK {
+		t.Fatalf("dropped present = %q, want VisibleOK", got)
+	}
+
+	// Non-dropped record (e.g. reopened before sidecar cleared) is not blocked by DroppedAbsent.
+	reopened := ledger.Record{Key: "gh:acme:reopened", Status: posting.Digested}
+	if got := SurfaceVisibility(reopened, opts); got != VisibleOK {
+		t.Fatalf("reopened record = %q, want VisibleOK", got)
+	}
+}

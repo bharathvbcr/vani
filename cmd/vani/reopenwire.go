@@ -63,3 +63,36 @@ func (w *wired) reopenOnSighting(rec *pipeline.Reconciler, at time.Time) (finish
 		}
 	}
 }
+
+// trackDroppedLiveness attaches the sidecar dropped-liveness store to rec so
+// clean full-board reconciliations track board-verified absence for dropped
+// postings without appending ledger events, and returns finish to persist any
+// changes once the listing is done. The caller holds the ledger lock. A store
+// that cannot be read is left untouched (never overwritten).
+func (w *wired) trackDroppedLiveness(rec *pipeline.Reconciler) (finish func()) {
+	if w.stateDir == "" {
+		return func() {}
+	}
+	path := filepath.Join(w.stateDir, pipeline.DroppedLivenessFile)
+	dl, err := pipeline.LoadDroppedLiveness(path)
+	if err != nil {
+		w.warnf("dropped liveness not tracked this run: %v", err)
+		return func() {}
+	}
+	whole := w.wholeWatchlist()
+	if len(whole) > 0 {
+		dl.ClearUnwatched(pipeline.WatchedBy(whole))
+	}
+	rec.TrackDroppedLiveness(dl)
+	return func() {
+		if err := ledgerBroken(w.led); err != nil {
+			w.warnf("dropped liveness: not saved, the ledger failed during the listing: %v", err)
+			return
+		}
+		if dl.Changed() {
+			if err := dl.Save(path, time.Now()); err != nil {
+				w.warnf("dropped liveness: %v", err)
+			}
+		}
+	}
+}
