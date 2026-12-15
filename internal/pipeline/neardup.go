@@ -323,6 +323,8 @@ var legalSuffixes = map[string]bool{
 	"corporation": true, "incorporated": true,
 }
 
+const reqIDToken = `(?:[a-z]{1,3}-?\d{4,}|\d{5,})`
+
 var (
 	bracketed   = regexp.MustCompile(`\([^)]*\)|\[[^\]]*\]|\{[^}]*\}`)
 	modeTail    = regexp.MustCompile(`\s[-–—|]\s*(remote|hybrid|on-?site)\s*$`)
@@ -333,8 +335,31 @@ var (
 	modeCommaTail = regexp.MustCompile(`,\s*(remote|hybrid|on-?site)\s*$`)
 	// A requisition id has a letter prefix ("R-20431") or five or more digits; a
 	// bare four-digit number is usually a year ("Intern (Summer 2027)") and stays.
-	reqID = regexp.MustCompile(`\b(?:[a-z]{1,3}-?\d{4,}|\d{5,})\b`)
+	reqID   = regexp.MustCompile(`\b` + reqIDToken + `\b`)
+	reqTail = regexp.MustCompile(`(?:(?:\s*[-–—|,]\s*|\s+)` + reqIDToken + `\b|\s*(?:[-–—|,]\s*)?(?:\(\s*` + reqIDToken + `\s*\)|\[\s*` + reqIDToken + `\s*\]|\{\s*` + reqIDToken + `\s*\}))\s*$`)
 )
+
+func hasDigit(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			return true
+		}
+	}
+	return false
+}
+
+// stripTrailingReqID removes trailing requisition ids along with their leading
+// separator or enclosing brackets so end-anchored work-mode regexes still match.
+func stripTrailingReqID(s string) string {
+	for hasDigit(s) {
+		next := reqTail.ReplaceAllString(s, "")
+		if next == s {
+			return s
+		}
+		s = next
+	}
+	return s
+}
 
 // looseCompany is a company name without punctuation and legal suffixes.
 func looseCompany(s string) string {
@@ -350,6 +375,7 @@ func looseCompany(s string) string {
 func looseTitleWords(s string) []string {
 	s = strings.ToLower(truncateBytes(s, maxLooseTitleBytes))
 	s = bracketed.ReplaceAllString(s, " ")
+	s = stripTrailingReqID(s)
 	s = modeTail.ReplaceAllString(s+" ", " ")
 	s = reqID.ReplaceAllString(s, " ")
 	return strings.Fields(posting.NormTitle(s))
@@ -365,6 +391,7 @@ func looseTitleWords(s string) []string {
 func roleTitle(s string) string {
 	s = strings.ToLower(truncateBytes(s, maxLooseTitleBytes))
 	s = modeBracket.ReplaceAllString(s, " ")
+	s = stripTrailingReqID(s)
 	s = modeTail.ReplaceAllString(s+" ", " ")
 	s = reqID.ReplaceAllString(s, " ")
 	ws := strings.Fields(posting.NormTitle(s))

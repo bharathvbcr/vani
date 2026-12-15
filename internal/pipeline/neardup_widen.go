@@ -841,6 +841,7 @@ func titleWorkModes(s string) uint8 {
 		// "Engineer - Remote [Hybrid]" also reads the Remote tail.
 		s = strings.TrimSpace(modeBracket.ReplaceAllString(s, " "))
 	}
+	s = stripTrailingReqID(s)
 	if strings.ContainsAny(s, "-–—|") {
 		if m := modeTail.FindStringSubmatch(s + " "); m != nil {
 			modes |= workModeBit(m[1])
@@ -899,6 +900,7 @@ func normRoleTitle(s string) string {
 	if strings.ContainsAny(s, "([{") {
 		s = modeBracket.ReplaceAllString(s, " ")
 	}
+	s = stripTrailingReqID(s)
 	if strings.ContainsAny(s, "-–—|") {
 		s = modeTail.ReplaceAllString(s+" ", " ")
 	}
