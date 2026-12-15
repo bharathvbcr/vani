@@ -54,6 +54,31 @@ jobs:
       - name: Go gate (root module, decide, rkb)
         run: scripts/test.sh --suite go --fresh
 
+      - name: dedup-eval-gate
+        run: |
+          go run ./cmd/dedup-eval \
+            --corpus internal/pipeline/testdata/dedup-eval \
+            --mode replay \
+            --baseline internal/pipeline/testdata/dedup-eval/baseline.json \
+            --out "$RUNNER_TEMP/dedup-eval-scorecard.json" \
+            --summary-md "$RUNNER_TEMP/dedup-eval-summary.md"
+
+      - name: Publish dedup-eval scorecard summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/dedup-eval-summary.md" ]; then
+            cat "$RUNNER_TEMP/dedup-eval-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload dedup-eval scorecard artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dedup-eval-scorecard-${{ matrix.os }}
+          path: ${{ runner.temp }}/dedup-eval-scorecard.json
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Checks that may skip must run here
         run: |
           # These skip, saying so, when a dependency is absent; a skip reads as "ok" in the gate. Here every

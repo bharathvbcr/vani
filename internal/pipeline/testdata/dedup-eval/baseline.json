@@ -1,0 +1,1139 @@
+{
+  "schema": "dedup-eval-scorecard.v1",
+  "mode": "replay",
+  "corpus_dir": "internal/pipeline/testdata/dedup-eval",
+  "duration_ms": 2608,
+  "overall": {
+    "pairs": 66,
+    "tp": 35,
+    "fp": 0,
+    "tn": 31,
+    "fn": 0,
+    "precision": 1,
+    "recall": 1,
+    "f1": 1,
+    "false_merge_rate": 0,
+    "wrong_way_folds": 0,
+    "annotation_mismatches": 0
+  },
+  "strata": [
+    {
+      "stratum": "exact_identity",
+      "metrics": {
+        "pairs": 10,
+        "tp": 7,
+        "fp": 0,
+        "tn": 3,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0,
+        "wrong_way_folds": 0,
+        "annotation_mismatches": 0
+      },
+      "passed": true
+    },
+    {
+      "stratum": "strict_shingle",
+      "metrics": {
+        "pairs": 10,
+        "tp": 10,
+        "fp": 0,
+        "tn": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0,
+        "wrong_way_folds": 0,
+        "annotation_mismatches": 0
+      },
+      "passed": true
+    },
+    {
+      "stratum": "cross_board_widen",
+      "metrics": {
+        "pairs": 13,
+        "tp": 12,
+        "fp": 0,
+        "tn": 1,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0,
+        "wrong_way_folds": 0,
+        "annotation_mismatches": 0
+      },
+      "passed": true
+    },
+    {
+      "stratum": "digested_handoff",
+      "metrics": {
+        "pairs": 8,
+        "tp": 3,
+        "fp": 0,
+        "tn": 5,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0,
+        "wrong_way_folds": 0,
+        "annotation_mismatches": 0
+      },
+      "passed": true
+    },
+    {
+      "stratum": "candidate_cap",
+      "metrics": {
+        "pairs": 4,
+        "tp": 3,
+        "fp": 0,
+        "tn": 1,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0,
+        "wrong_way_folds": 0,
+        "annotation_mismatches": 0
+      },
+      "passed": true
+    },
+    {
+      "stratum": "semantic_veto",
+      "metrics": {
+        "pairs": 8,
+        "tp": 0,
+        "fp": 0,
+        "tn": 8,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0,
+        "wrong_way_folds": 0,
+        "annotation_mismatches": 0
+      },
+      "passed": true
+    },
+    {
+      "stratum": "hard_negatives",
+      "metrics": {
+        "pairs": 13,
+        "tp": 0,
+        "fp": 0,
+        "tn": 13,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0,
+        "wrong_way_folds": 0,
+        "annotation_mismatches": 0
+      },
+      "passed": true
+    }
+  ],
+  "gate": {
+    "passed": true
+  },
+  "cases": [
+    {
+      "id": "ex_gh_url_utm",
+      "stratum": "exact_identity",
+      "stage": "reconcile",
+      "key_a": "gh:northstar:5011201",
+      "key_b": "dc:dice:dc-ex-001",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "duplicate_of": "gh:northstar:5011201"
+      },
+      "passed": true
+    },
+    {
+      "id": "ex_gh_apply_suffix_board_first",
+      "stratum": "exact_identity",
+      "stage": "reconcile",
+      "key_a": "dc:dice:dc-ex-002",
+      "key_b": "gh:northstar:5011202",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "B",
+      "got_survivor": "B",
+      "observed_annotations": {
+        "duplicate_of": "gh:northstar:5011202"
+      },
+      "passed": true
+    },
+    {
+      "id": "ex_lv_url_match",
+      "stratum": "exact_identity",
+      "stage": "reconcile",
+      "key_a": "lv:kestrel:a1b2c3d4-1111-2222-3333-444455556666",
+      "key_b": "ro:remoteok:990101",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "duplicate_of": "lv:kestrel:a1b2c3d4-1111-2222-3333-444455556666"
+      },
+      "passed": true
+    },
+    {
+      "id": "ex_ab_url_match",
+      "stratum": "exact_identity",
+      "stage": "reconcile",
+      "key_a": "ab:helios:11223344-aaaa-bbbb-cccc-ddddeeeeffff",
+      "key_b": "zr:ziprecruiter:3018269921e034b6a06e226b21b91031",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "duplicate_of": "ab:helios:11223344-aaaa-bbbb-cccc-ddddeeeeffff"
+      },
+      "passed": true
+    },
+    {
+      "id": "ex_wd_route_locale_fold",
+      "stratum": "exact_identity",
+      "stage": "reconcile",
+      "key_a": "wd:nimbus:careers:jr-10421",
+      "key_b": "ad:us:44100291",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "duplicate_of": "wd:nimbus:careers:jr-10421"
+      },
+      "passed": true
+    },
+    {
+      "id": "ex_cross_ats_shared_req",
+      "stratum": "exact_identity",
+      "stage": "reconcile",
+      "key_a": "wd:cobalt:careers:jr-40812",
+      "key_b": "gh:cobalt:770123",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "duplicate_of": "wd:cobalt:careers:jr-40812"
+      },
+      "passed": true
+    },
+    {
+      "id": "ex_neg_cross_ats_no_req",
+      "stratum": "exact_identity",
+      "stage": "reconcile",
+      "key_a": "gh:cobalt:770124",
+      "key_b": "lv:cobalt:11223344-5566-7788-99aa-bbccddeeff00",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "passed": true
+    },
+    {
+      "id": "ex_neg_wd_bare_year_slug",
+      "stratum": "exact_identity",
+      "stage": "reconcile",
+      "key_a": "wd:nimbus:careers:req-a",
+      "key_b": "dc:dice:dc-wd-yr",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "passed": true
+    },
+    {
+      "id": "ex_neg_homepage_url",
+      "stratum": "exact_identity",
+      "stage": "reconcile",
+      "key_a": "gh:northstar:5011299",
+      "key_b": "dc:dice:dc-home-01",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "passed": true
+    },
+    {
+      "id": "ex_protected_board_retains_survivor",
+      "stratum": "exact_identity",
+      "stage": "reconcile",
+      "key_a": "dc:dice:dc-prot-01",
+      "key_b": "gh:northstar:5011305",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "duplicate_of": "dc:dice:dc-prot-01"
+      },
+      "passed": true
+    },
+    {
+      "id": "ss_gh_bracket_remote",
+      "stratum": "strict_shingle",
+      "stage": "neardup",
+      "key_a": "gh:northstar:ss-1a",
+      "key_b": "gh:northstar:ss-1b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "shingle",
+        "dup.score": "1.00",
+        "duplicate_of": "gh:northstar:ss-1a"
+      },
+      "passed": true
+    },
+    {
+      "id": "ss_lv_trailing_hybrid",
+      "stratum": "strict_shingle",
+      "stage": "neardup",
+      "key_a": "lv:kestrel:ss-2a",
+      "key_b": "lv:kestrel:ss-2b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "shingle",
+        "dup.score": "1.00",
+        "duplicate_of": "lv:kestrel:ss-2a"
+      },
+      "passed": true
+    },
+    {
+      "id": "ss_ab_req_in_title",
+      "stratum": "strict_shingle",
+      "stage": "neardup",
+      "key_a": "ab:helios:ss-3a",
+      "key_b": "ab:helios:ss-3b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "shingle",
+        "dup.score": "1.00",
+        "duplicate_of": "ab:helios:ss-3a"
+      },
+      "passed": true
+    },
+    {
+      "id": "ss_wd_legal_suffix",
+      "stratum": "strict_shingle",
+      "stage": "neardup",
+      "key_a": "wd:nimbus:careers:ss-4a",
+      "key_b": "wd:nimbus:careers:ss-4b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "shingle",
+        "dup.score": "1.00",
+        "duplicate_of": "wd:nimbus:careers:ss-4a"
+      },
+      "passed": true
+    },
+    {
+      "id": "ss_gh_minor_jd_edit",
+      "stratum": "strict_shingle",
+      "stage": "neardup",
+      "key_a": "gh:northstar:ss-5a",
+      "key_b": "gh:northstar:ss-5b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "shingle",
+        "dup.score": "0.92",
+        "duplicate_of": "gh:northstar:ss-5a"
+      },
+      "passed": true
+    },
+    {
+      "id": "ss_case_whitespace",
+      "stratum": "strict_shingle",
+      "stage": "neardup",
+      "key_a": "lv:kestrel:ss-6a",
+      "key_b": "lv:kestrel:ss-6b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "shingle",
+        "dup.score": "1.00",
+        "duplicate_of": "lv:kestrel:ss-6a"
+      },
+      "passed": true
+    },
+    {
+      "id": "ss_gh_vs_dice_wrapped",
+      "stratum": "strict_shingle",
+      "stage": "neardup",
+      "key_a": "gh:northstar:ss-7a",
+      "key_b": "dc:dice:ss-7b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "shingle",
+        "dup.score": "0.97",
+        "duplicate_of": "gh:northstar:ss-7a"
+      },
+      "passed": true
+    },
+    {
+      "id": "ss_dice_first_vs_gh",
+      "stratum": "strict_shingle",
+      "stage": "neardup",
+      "key_a": "dc:dice:ss-8a",
+      "key_b": "gh:northstar:ss-8b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "B",
+      "got_survivor": "B",
+      "observed_annotations": {
+        "dup.method": "shingle",
+        "dup.score": "0.97",
+        "duplicate_of": "gh:northstar:ss-8b"
+      },
+      "passed": true
+    },
+    {
+      "id": "ss_ro_first_vs_ab",
+      "stratum": "strict_shingle",
+      "stage": "neardup",
+      "key_a": "ro:remoteok:990201",
+      "key_b": "ab:helios:ss-9b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "B",
+      "got_survivor": "B",
+      "observed_annotations": {
+        "dup.method": "shingle",
+        "dup.score": "1.00",
+        "duplicate_of": "ab:helios:ss-9b"
+      },
+      "passed": true
+    },
+    {
+      "id": "ss_ad_first_vs_wd",
+      "stratum": "strict_shingle",
+      "stage": "neardup",
+      "key_a": "ad:us:44100301",
+      "key_b": "wd:nimbus:careers:ss-10b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "B",
+      "got_survivor": "B",
+      "observed_annotations": {
+        "dup.method": "shingle",
+        "dup.score": "1.00",
+        "duplicate_of": "wd:nimbus:careers:ss-10b"
+      },
+      "passed": true
+    },
+    {
+      "id": "cbw_company_subset",
+      "stratum": "cross_board_widen",
+      "stage": "neardup",
+      "key_a": "gh:helios:cbw-1a",
+      "key_b": "dc:dice:cbw-1b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "board-fit",
+        "dup.score": "1.00",
+        "dup.widened": "company",
+        "duplicate_of": "gh:helios:cbw-1a"
+      },
+      "passed": true
+    },
+    {
+      "id": "cbw_company_prefix",
+      "stratum": "cross_board_widen",
+      "stage": "neardup",
+      "key_a": "lv:kestrel:cbw-2a",
+      "key_b": "ro:remoteok:990302",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "board-fit",
+        "dup.score": "1.00",
+        "dup.widened": "company",
+        "duplicate_of": "lv:kestrel:cbw-2a"
+      },
+      "passed": true
+    },
+    {
+      "id": "cbw_company_squash",
+      "stratum": "cross_board_widen",
+      "stage": "neardup",
+      "key_a": "ab:northstar:cbw-3a",
+      "key_b": "zr:ziprecruiter:3418269921e034b6a06e226b21b91031",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "board-fit",
+        "dup.score": "1.00",
+        "dup.widened": "company",
+        "duplicate_of": "ab:northstar:cbw-3a"
+      },
+      "passed": true
+    },
+    {
+      "id": "cbw_place_subset",
+      "stratum": "cross_board_widen",
+      "stage": "neardup",
+      "key_a": "gh:northstar:cbw-4a",
+      "key_b": "dc:dice:cbw-4b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "shingle-board",
+        "dup.score": "1.00",
+        "duplicate_of": "gh:northstar:cbw-4a"
+      },
+      "passed": true
+    },
+    {
+      "id": "cbw_place_country",
+      "stratum": "cross_board_widen",
+      "stage": "neardup",
+      "key_a": "lv:kestrel:cbw-5a",
+      "key_b": "ro:remoteok:990305",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "shingle-board",
+        "dup.score": "1.00",
+        "duplicate_of": "lv:kestrel:cbw-5a"
+      },
+      "passed": true
+    },
+    {
+      "id": "cbw_place_remote_flag",
+      "stratum": "cross_board_widen",
+      "stage": "neardup",
+      "key_a": "ab:helios:cbw-6a",
+      "key_b": "ad:us:44100306",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "shingle-board",
+        "dup.score": "1.00",
+        "duplicate_of": "ab:helios:cbw-6a"
+      },
+      "passed": true
+    },
+    {
+      "id": "cbw_place_state_widen",
+      "stratum": "cross_board_widen",
+      "stage": "neardup",
+      "key_a": "wd:nimbus:careers:cbw-7a",
+      "key_b": "dc:dice:cbw-7b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "shingle-board",
+        "dup.score": "1.00",
+        "dup.widened": "place",
+        "duplicate_of": "wd:nimbus:careers:cbw-7a"
+      },
+      "passed": true
+    },
+    {
+      "id": "cbw_place_area_widen",
+      "stratum": "cross_board_widen",
+      "stage": "neardup",
+      "key_a": "gh:northstar:cbw-8a",
+      "key_b": "zr:ziprecruiter:3818269921e034b6a06e226b21b91031",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "shingle-board",
+        "dup.score": "1.00",
+        "dup.widened": "place",
+        "duplicate_of": "gh:northstar:cbw-8a"
+      },
+      "passed": true
+    },
+    {
+      "id": "cbw_text_containment",
+      "stratum": "cross_board_widen",
+      "stage": "neardup",
+      "key_a": "gh:northstar:cbw-9a",
+      "key_b": "dc:dice:cbw-9b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.containment": "1.00",
+        "dup.method": "board-fit",
+        "dup.score": "0.00",
+        "dup.widened": "text",
+        "duplicate_of": "gh:northstar:cbw-9a"
+      },
+      "passed": true
+    },
+    {
+      "id": "cbw_title_cut_himalayas",
+      "stratum": "cross_board_widen",
+      "stage": "neardup",
+      "key_a": "gh:northstar:cbw-10a",
+      "key_b": "hm:himalayas:northstar-cloud:staff-distributed-storage",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "board-fit",
+        "dup.score": "1.00",
+        "dup.widened": "title",
+        "duplicate_of": "gh:northstar:cbw-10a"
+      },
+      "passed": true
+    },
+    {
+      "id": "cbw_agency_staffing",
+      "stratum": "cross_board_widen",
+      "stage": "neardup",
+      "key_a": "gh:valkyrie:cbw-11a",
+      "key_b": "dc:dice:cbw-11b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "board-text-fit",
+        "dup.score": "1.00",
+        "dup.widened": "agency",
+        "duplicate_of": "gh:valkyrie:cbw-11a"
+      },
+      "passed": true
+    },
+    {
+      "id": "cbw_agency_employer_mention",
+      "stratum": "cross_board_widen",
+      "stage": "neardup",
+      "key_a": "lv:quasar:cbw-12a",
+      "key_b": "zr:ziprecruiter:3c18269921e034b6a06e226b21b91031",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "board-text-fit",
+        "dup.score": "1.00",
+        "dup.widened": "agency",
+        "duplicate_of": "lv:quasar:cbw-12a"
+      },
+      "passed": true
+    },
+    {
+      "id": "cbw_neg_agency_no_evidence",
+      "stratum": "cross_board_widen",
+      "stage": "neardup",
+      "key_a": "gh:solstice:cbw-13a",
+      "key_b": "dc:dice:cbw-13b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "passed": true
+    },
+    {
+      "id": "dh_unworked_board_to_digested_emp",
+      "stratum": "digested_handoff",
+      "stage": "neardup",
+      "key_a": "dc:dice:dh-1a",
+      "key_b": "gh:northstar:dh-1b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "B",
+      "got_survivor": "B",
+      "observed_annotations": {
+        "dup.method": "shingle",
+        "dup.score": "1.00",
+        "duplicate_of": "gh:northstar:dh-1b"
+      },
+      "passed": true
+    },
+    {
+      "id": "dh_board_waits_for_live_emp",
+      "stratum": "digested_handoff",
+      "stage": "neardup",
+      "key_a": "dc:dice:dh-2a",
+      "key_b": "gh:northstar:dh-2b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.candidate_of": "gh:northstar:dh-2b",
+        "dup.score": "1.00"
+      },
+      "passed": true
+    },
+    {
+      "id": "dh_protected_digested_board_stays",
+      "stratum": "digested_handoff",
+      "stage": "neardup",
+      "key_a": "ro:remoteok:990403",
+      "key_b": "lv:kestrel:dh-3b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.candidate_of": "lv:kestrel:dh-3b",
+        "dup.score": "1.00"
+      },
+      "passed": true
+    },
+    {
+      "id": "dh_protected_live_board_stays",
+      "stratum": "digested_handoff",
+      "stage": "neardup",
+      "key_a": "zr:ziprecruiter:4018269921e034b6a06e226b21b91031",
+      "key_b": "ab:helios:dh-4b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.candidate_of": "ab:helios:dh-4b",
+        "dup.score": "1.00"
+      },
+      "passed": true
+    },
+    {
+      "id": "dh_worked_on_no_carryover",
+      "stratum": "digested_handoff",
+      "stage": "neardup",
+      "key_a": "hm:himalayas:northstar:dh-5a",
+      "key_b": "gh:northstar:dh-5b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.candidate_of": "gh:northstar:dh-5b",
+        "dup.score": "1.00"
+      },
+      "passed": true
+    },
+    {
+      "id": "dh_worked_on_with_carryover",
+      "stratum": "digested_handoff",
+      "stage": "neardup",
+      "key_a": "ad:us:44100406",
+      "key_b": "wd:nimbus:careers:dh-6b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "B",
+      "got_survivor": "B",
+      "observed_annotations": {
+        "dup.method": "shingle",
+        "dup.score": "1.00",
+        "duplicate_of": "wd:nimbus:careers:dh-6b"
+      },
+      "passed": true
+    },
+    {
+      "id": "dh_digested_emp_strict_fold",
+      "stratum": "digested_handoff",
+      "stage": "neardup",
+      "key_a": "gh:northstar:dh-7a",
+      "key_b": "gh:northstar:dh-7b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "shingle",
+        "dup.score": "1.00",
+        "duplicate_of": "gh:northstar:dh-7a"
+      },
+      "passed": true
+    },
+    {
+      "id": "dh_digested_emp_worked_on_stays",
+      "stratum": "digested_handoff",
+      "stage": "neardup",
+      "key_a": "lv:kestrel:dh-8a",
+      "key_b": "lv:kestrel:dh-8b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "passed": true
+    },
+    {
+      "id": "cc_exact_role_rescued_gh",
+      "stratum": "candidate_cap",
+      "stage": "neardup",
+      "key_a": "gh:northstar:cc-1a",
+      "key_b": "gh:northstar:cc-1b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "shingle",
+        "dup.score": "1.00",
+        "duplicate_of": "gh:northstar:cc-1a"
+      },
+      "passed": true
+    },
+    {
+      "id": "cc_board_onto_emp_rescued",
+      "stratum": "candidate_cap",
+      "stage": "neardup",
+      "key_a": "wd:nimbus:careers:cc-2a",
+      "key_b": "dc:dice:cc-2b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "A",
+      "got_survivor": "A",
+      "observed_annotations": {
+        "dup.method": "shingle",
+        "dup.score": "1.00",
+        "duplicate_of": "wd:nimbus:careers:cc-2a"
+      },
+      "passed": true
+    },
+    {
+      "id": "cc_board_first_rescued",
+      "stratum": "candidate_cap",
+      "stage": "neardup",
+      "key_a": "dc:dice:cc-3a",
+      "key_b": "ab:helios:cc-3b",
+      "expected_duplicate": true,
+      "got_duplicate": true,
+      "expected_survivor": "B",
+      "got_survivor": "B",
+      "observed_annotations": {
+        "dup.method": "shingle",
+        "dup.score": "1.00",
+        "duplicate_of": "ab:helios:cc-3b"
+      },
+      "passed": true
+    },
+    {
+      "id": "cc_neg_different_city_with_distractors",
+      "stratum": "candidate_cap",
+      "stage": "neardup",
+      "key_a": "gh:northstar:cc-4a",
+      "key_b": "gh:northstar:cc-4b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.score": "1.00",
+        "dup.sibling_of": "gh:northstar:cc-4a"
+      },
+      "passed": true
+    },
+    {
+      "id": "sv_open_cand_high_cos_no_veto",
+      "stratum": "semantic_veto",
+      "stage": "neardup",
+      "key_a": "gh:northstar:sv-1a",
+      "key_b": "gh:northstar:sv-1b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.candidate_of": "gh:northstar:sv-1a",
+        "dup.cosine": "0.940",
+        "dup.score": "0.63"
+      },
+      "passed": true
+    },
+    {
+      "id": "sv_open_cand_seniority_veto",
+      "stratum": "semantic_veto",
+      "stage": "neardup",
+      "key_a": "lv:kestrel:sv-2a",
+      "key_b": "lv:kestrel:sv-2b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.candidate_of": "lv:kestrel:sv-2a",
+        "dup.cosine": "0.930",
+        "dup.score": "0.63",
+        "dup.veto": "seniority"
+      },
+      "passed": true
+    },
+    {
+      "id": "sv_open_cand_season_veto",
+      "stratum": "semantic_veto",
+      "stage": "neardup",
+      "key_a": "ab:helios:sv-3a",
+      "key_b": "ab:helios:sv-3b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.candidate_of": "ab:helios:sv-3a",
+        "dup.cosine": "0.930",
+        "dup.score": "0.63",
+        "dup.veto": "season"
+      },
+      "passed": true
+    },
+    {
+      "id": "sv_open_cand_track_veto",
+      "stratum": "semantic_veto",
+      "stage": "neardup",
+      "key_a": "wd:nimbus:careers:sv-4a",
+      "key_b": "wd:nimbus:careers:sv-4b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.candidate_of": "wd:nimbus:careers:sv-4a",
+        "dup.cosine": "0.920",
+        "dup.score": "0.63",
+        "dup.veto": "track"
+      },
+      "passed": true
+    },
+    {
+      "id": "sv_digested_board_semantic_cand",
+      "stratum": "semantic_veto",
+      "stage": "neardup",
+      "key_a": "gh:northstar:sv-5a",
+      "key_b": "dc:dice:sv-5b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.candidate_of": "gh:northstar:sv-5a",
+        "dup.cosine": "0.930"
+      },
+      "passed": true
+    },
+    {
+      "id": "sv_digested_board_semantic_veto_seniority",
+      "stratum": "semantic_veto",
+      "stage": "neardup",
+      "key_a": "lv:kestrel:sv-6a",
+      "key_b": "ro:remoteok:990606",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.candidate_of": "lv:kestrel:sv-6a",
+        "dup.cosine": "0.920",
+        "dup.veto": "seniority"
+      },
+      "passed": true
+    },
+    {
+      "id": "sv_digested_board_semantic_veto_track",
+      "stratum": "semantic_veto",
+      "stage": "neardup",
+      "key_a": "ab:helios:sv-7a",
+      "key_b": "hm:himalayas:helios:sv-7b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.candidate_of": "ab:helios:sv-7a",
+        "dup.cosine": "0.910",
+        "dup.veto": "track"
+      },
+      "passed": true
+    },
+    {
+      "id": "sv_digested_board_below_cos_thresh",
+      "stratum": "semantic_veto",
+      "stage": "neardup",
+      "key_a": "wd:nimbus:careers:sv-8a",
+      "key_b": "ad:us:44100608",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "passed": true
+    },
+    {
+      "id": "hn_seniority_staff_vs_sr_staff",
+      "stratum": "hard_negatives",
+      "stage": "neardup",
+      "key_a": "gh:northstar:hn-1a",
+      "key_b": "gh:northstar:hn-1b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.candidate_of": "gh:northstar:hn-1a",
+        "dup.score": "1.00"
+      },
+      "passed": true
+    },
+    {
+      "id": "hn_seniority_level_dropped",
+      "stratum": "hard_negatives",
+      "stage": "neardup",
+      "key_a": "lv:kestrel:hn-2a",
+      "key_b": "lv:kestrel:hn-2b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.candidate_of": "lv:kestrel:hn-2a",
+        "dup.score": "1.00"
+      },
+      "passed": true
+    },
+    {
+      "id": "hn_seniority_ii_vs_iii",
+      "stratum": "hard_negatives",
+      "stage": "neardup",
+      "key_a": "ab:helios:hn-3a",
+      "key_b": "ab:helios:hn-3b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "passed": true
+    },
+    {
+      "id": "hn_intern_winter_vs_summer",
+      "stratum": "hard_negatives",
+      "stage": "neardup",
+      "key_a": "gh:northstar:hn-4a",
+      "key_b": "gh:northstar:hn-4b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.candidate_of": "gh:northstar:hn-4a",
+        "dup.score": "1.00"
+      },
+      "passed": true
+    },
+    {
+      "id": "hn_intern_fall_vs_spring",
+      "stratum": "hard_negatives",
+      "stage": "neardup",
+      "key_a": "wd:nimbus:careers:hn-5a",
+      "key_b": "wd:nimbus:careers:hn-5b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.candidate_of": "wd:nimbus:careers:hn-5a",
+        "dup.score": "1.00"
+      },
+      "passed": true
+    },
+    {
+      "id": "hn_track_bracketed_team",
+      "stratum": "hard_negatives",
+      "stage": "neardup",
+      "key_a": "gh:northstar:hn-6a",
+      "key_b": "gh:northstar:hn-6b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.candidate_of": "gh:northstar:hn-6a",
+        "dup.score": "1.00"
+      },
+      "passed": true
+    },
+    {
+      "id": "hn_track_frontend_vs_backend",
+      "stratum": "hard_negatives",
+      "stage": "neardup",
+      "key_a": "lv:kestrel:hn-7a",
+      "key_b": "lv:kestrel:hn-7b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "passed": true
+    },
+    {
+      "id": "hn_track_ios_vs_android",
+      "stratum": "hard_negatives",
+      "stage": "neardup",
+      "key_a": "ab:helios:hn-8a",
+      "key_b": "ab:helios:hn-8b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "passed": true
+    },
+    {
+      "id": "hn_city_sibling",
+      "stratum": "hard_negatives",
+      "stage": "neardup",
+      "key_a": "gh:northstar:hn-9a",
+      "key_b": "gh:northstar:hn-9b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.score": "1.00",
+        "dup.sibling_of": "gh:northstar:hn-9a"
+      },
+      "passed": true
+    },
+    {
+      "id": "hn_boilerplate_overlap_only",
+      "stratum": "hard_negatives",
+      "stage": "neardup",
+      "key_a": "gh:aurora:hn-10a",
+      "key_b": "gh:aurora:hn-10b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "passed": true
+    },
+    {
+      "id": "hn_distinct_remote_us_de",
+      "stratum": "hard_negatives",
+      "stage": "neardup",
+      "key_a": "lv:kestrel:hn-11a",
+      "key_b": "lv:kestrel:hn-11b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.score": "1.00",
+        "dup.sibling_of": "lv:kestrel:hn-11a"
+      },
+      "passed": true
+    },
+    {
+      "id": "hn_distinct_remote_ca_uk",
+      "stratum": "hard_negatives",
+      "stage": "neardup",
+      "key_a": "wd:nimbus:careers:hn-12a",
+      "key_b": "wd:nimbus:careers:hn-12b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.score": "1.00",
+        "dup.sibling_of": "wd:nimbus:careers:hn-12a"
+      },
+      "passed": true
+    },
+    {
+      "id": "hn_conflicting_work_mode",
+      "stratum": "hard_negatives",
+      "stage": "neardup",
+      "key_a": "gh:northstar:hn-13a",
+      "key_b": "dc:dice:hn-13b",
+      "expected_duplicate": false,
+      "got_duplicate": false,
+      "observed_annotations": {
+        "dup.candidate_of": "gh:northstar:hn-13a",
+        "dup.score": "1.00"
+      },
+      "passed": true
+    }
+  ]
+}
