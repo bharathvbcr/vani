@@ -128,6 +128,8 @@ APP="$ROOT/macos/build/Vani Apply.app"
 mkdir -p "$APP/Contents/Helpers"
 printf '#!/bin/sh\necho "vani %s"\n' "$VANI_VERSION" > "$APP/Contents/Helpers/vani"
 chmod +x "$APP/Contents/Helpers/vani"
+mkdir -p "$APP/Contents/Resources/chrome-extension" "$APP/Contents/PlugIns/Vani Apply Extension.appex/Contents/Resources"
+"$ROOT/scripts/compliance.sh" stage macos_app "$APP"
 if [ -n "${VANI_BUILD_INFO_OUT:-}" ] && [ "${FAKE_TESSL:-1}" != "none" ]; then echo "tessl=${FAKE_TESSL:-1}" > "$VANI_BUILD_INFO_OUT"; fi
 case "${FAKE_MUTATE:-}" in
   head) echo more >> "$ROOT/other.txt"; git -C "$ROOT" add other.txt; git -C "$ROOT" commit -q -m "moved during the build" ;;
@@ -166,6 +168,20 @@ func newReleaseRepo(t *testing.T, version string) *releaseRepo {
 		t.Fatal(err)
 	}
 	write("scripts/release.sh", string(src), 0o755)
+	for _, rel := range []struct {
+		path string
+		mode os.FileMode
+	}{
+		{"scripts/compliance.sh", 0o755},
+		{"LICENSE", 0o644},
+		{"NOTICE", 0o644},
+	} {
+		b, err := os.ReadFile(filepath.Join("../..", rel.path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(rel.path, string(b), rel.mode)
+	}
 	write("macos/scripts/bundle.sh", fakeBundle, 0o755)
 	write("macos/Support/App-Info.plist", fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>%s</string></dict></plist>

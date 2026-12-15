@@ -192,12 +192,12 @@ reconciliation, so a run's deaths can be checked against a short read.
 
 ### The identifying-words file gates `target_summary`
 
-With a non-empty `target_summary`, `vani run-once` (`--list-only` included), `vani daemon`,
+With a non-empty `target_summary`, `vani run-once` (a `--list-only` run makes no model call and is not refused), `vani daemon`,
 `vani digest`, a real `retriage` or `rescore` (their `--dry-run` reads a snapshot and is not
 checked) and every command that builds a model prompt from it refuse unless `<state dir>/tracks/identifying-words.txt` exists and has at least one
 term (one per line, `#` comments). The refusal, and the `target_summary` line of `vani status`
 (`--json`: `target_summary.reason`), print the exact expected path and say it needs a term; they
-never print a term. `vani config check` does not test it. `run-once` and `daemon` take no override. `vani doctor` refuses the same way, with no
+never print a term. `vani config check` tests it too. `vani config target-summary --set-words` merges terms from stdin into the file (`--replace` overwrites it); `--set` saves a summary only if it passes. `run-once` and `daemon` take no override. `vani doctor` refuses the same way, with no
 override either. A running daemon re-checks the list before each run (a run is refused, recorded as
 failed, when the list was emptied, deleted or now matches the summary); it does not fall back to the
 summary it started with. An empty summary, or one made of invisible characters alone, sends

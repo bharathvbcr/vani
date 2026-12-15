@@ -26,16 +26,17 @@ type labelPair struct {
 	Kind string `json:"kind"`
 }
 
-func loadLabelPairs(t testing.TB) []labelPair {
+func loadLabelPairsFile(t testing.TB) (pairs, holdout []labelPair) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.FromSlash(labelPairsPath))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var f struct {
-		About   string      `json:"about"`
-		Version int         `json:"version"`
-		Pairs   []labelPair `json:"pairs"`
+		About        string      `json:"about"`
+		Version      int         `json:"version"`
+		Pairs        []labelPair `json:"pairs"`
+		HoldoutPairs []labelPair `json:"holdout_pairs,omitempty"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -45,7 +46,17 @@ func loadLabelPairs(t testing.TB) []labelPair {
 	if f.Version != 1 {
 		t.Fatalf("label-pairs.json has version %d", f.Version)
 	}
-	return f.Pairs
+	return f.Pairs, f.HoldoutPairs
+}
+
+func loadLabelPairs(t testing.TB) []labelPair {
+	pairs, _ := loadLabelPairsFile(t)
+	return pairs
+}
+
+func loadHoldoutLabelPairs(t testing.TB) []labelPair {
+	_, holdout := loadLabelPairsFile(t)
+	return holdout
 }
 
 // isHoldout puts about a third of the pairs aside, by a hash of their text so
@@ -105,6 +116,44 @@ func TestLabelPairsFixtureShape(t *testing.T) {
 		t.Errorf("holdout has %d pairs, %d of them different questions", held, heldNeg)
 	}
 	t.Logf("%d pairs: %d same, %d different (%d hard negatives); holdout %d (%d different)", len(pairs), same, diff, hard, held, heldNeg)
+
+	holdout := loadHoldoutLabelPairs(t)
+	if len(holdout) < 15 {
+		t.Errorf("holdout_pairs has %d pairs, want at least 15", len(holdout))
+	}
+	var hSame, hDiff, hHard int
+	hSeen := map[string]bool{}
+	for i, p := range holdout {
+		if strings.TrimSpace(p.A) == "" || strings.TrimSpace(p.B) == "" || p.A == p.B {
+			t.Errorf("holdout pair %d: blank or identical wordings %q %q", i, p.A, p.B)
+		}
+		if !kinds[p.Kind] {
+			t.Errorf("holdout pair %d: unknown kind %q", i, p.Kind)
+		}
+		if p.Same != (p.Kind == "reword" || p.Kind == "exact-ish") {
+			t.Errorf("holdout pair %d (%q, %q): kind %q contradicts same=%v", i, p.A, p.B, p.Kind, p.Same)
+		}
+		key := p.A + "\x00" + p.B
+		rev := p.B + "\x00" + p.A
+		if seen[key] || seen[rev] {
+			t.Errorf("holdout pair %d (%q, %q) overlaps calibration pairs", i, p.A, p.B)
+		}
+		if hSeen[key] || hSeen[rev] {
+			t.Errorf("holdout pair %d (%q, %q) repeats an earlier holdout pair", i, p.A, p.B)
+		}
+		hSeen[key] = true
+		if p.Same {
+			hSame++
+		} else {
+			hDiff++
+		}
+		if p.Kind == "hard-negative" {
+			hHard++
+		}
+	}
+	if hSame < 8 || hDiff < 8 || hHard < 5 {
+		t.Errorf("holdout_pairs balance too small: same=%d diff=%d hard=%d", hSame, hDiff, hHard)
+	}
 }
 
 // curvePoint is the pair classifier at one cutoff.

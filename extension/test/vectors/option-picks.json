@@ -592,5 +592,197 @@
     0.9294
    ]
   }
+ ],
+ "holdout_cases": [
+  {
+   "value": "Full-time",
+   "options": [
+    "Full-Time Permanent",
+    "Part-Time",
+    "Contract",
+    "Internship"
+   ],
+   "want": "Full-Time Permanent",
+   "cos": [
+    0.9412,
+    0.8540,
+    0.8120,
+    0.7890
+   ]
+  },
+  {
+   "value": "Remote only",
+   "options": [
+    "100% Remote",
+    "Hybrid (2 days/week)",
+    "On-site"
+   ],
+   "want": "100% Remote",
+   "cos": [
+    0.9520,
+    0.8410,
+    0.8050
+   ]
+  },
+  {
+   "value": "Hybrid",
+   "options": [
+    "Fully Remote",
+    "Flexible / Hybrid",
+    "In-Office Daily"
+   ],
+   "want": "Flexible / Hybrid",
+   "cos": [
+    0.8310,
+    0.9380,
+    0.7980
+   ]
+  },
+  {
+   "value": "Bachelor of Science",
+   "options": [
+    "High School Diploma",
+    "Associate Degree",
+    "Undergraduate (BS/BA)",
+    "Graduate (MS/MA)",
+    "Doctoral (PhD)"
+   ],
+   "want": "Undergraduate (BS/BA)",
+   "cos": [
+    0.8110,
+    0.8420,
+    0.9310,
+    0.8640,
+    0.8210
+   ]
+  },
+  {
+   "value": "2 weeks",
+   "options": [
+    "Immediately",
+    "Two Weeks Notice",
+    "One Month",
+    "More than 60 days"
+   ],
+   "want": "Two Weeks Notice",
+   "cos": [
+    0.8020,
+    0.9460,
+    0.8450,
+    0.7910
+   ]
+  },
+  {
+   "value": "Immediately",
+   "options": [
+    "Available Now",
+    "2 Weeks",
+    "30 Days",
+    "60+ Days"
+   ],
+   "want": "Available Now",
+   "cos": [
+    0.9280,
+    0.8190,
+    0.8010,
+    0.7740
+   ]
+  },
+  {
+   "value": "5 years",
+   "options": [
+    "0-1 years",
+    "2-4 years",
+    "5-7 years",
+    "8+ years"
+   ],
+   "want": "5-7 years",
+   "cos": [
+    0.8120,
+    0.8580,
+    0.9250,
+    0.8410
+   ]
+  },
+  {
+   "value": "Pacific Time",
+   "options": [
+    "US Pacific (PT)",
+    "US Mountain (MT)",
+    "US Central (CT)",
+    "US Eastern (ET)"
+   ],
+   "want": "US Pacific (PT)",
+   "cos": [
+    0.9540,
+    0.8490,
+    0.8380,
+    0.8310
+   ]
+  },
+  {
+   "value": "Company Website",
+   "options": [
+    "Careers Page",
+    "Employee Referral",
+    "Recruiter Outreach",
+    "University Fair"
+   ],
+   "want": "Careers Page",
+   "cos": [
+    0.9180,
+    0.8040,
+    0.7990,
+    0.7810
+   ]
+  },
+  {
+   "value": "Senior",
+   "options": [
+    "Intern",
+    "Entry Level",
+    "Mid Level",
+    "Senior Level",
+    "Executive"
+   ],
+   "want": "Senior Level",
+   "cos": [
+    0.7950,
+    0.8240,
+    0.8510,
+    0.9580,
+    0.8370
+   ]
+  },
+  {
+   "value": "Quarterly",
+   "options": [
+    "Daily",
+    "Weekly",
+    "Monthly",
+    "Annually"
+   ],
+   "want": null,
+   "cos": [
+    0.8110,
+    0.8320,
+    0.8690,
+    0.8610
+   ]
+  },
+  {
+   "value": "Freelance",
+   "options": [
+    "Full-Time",
+    "Part-Time",
+    "Internship"
+   ],
+   "want": null,
+   "cos": [
+    0.8240,
+    0.8510,
+    0.8190
+   ]
+  }
  ]
 }

@@ -72,6 +72,13 @@
       "capturedAt": "2026-12-14",
       "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
       "groundTruth": "taleo-acme-2026-12.ground-truth.json"
+    },
+    {
+      "portal": "workday",
+      "file": "workday-acme-2026-12.html",
+      "host": "wd5.myworkdayjobs.com",
+      "capturedAt": "2026-12-12",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
     }
   ]
 }

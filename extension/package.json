@@ -2,6 +2,8 @@
   "name": "vani-apply-extension",
   "private": true,
   "scripts": {
+    "build": "bun run build.ts",
+    "build:store": "bun run build.ts --store",
     "typecheck": "sh scripts/typecheck.sh"
   },
   "devDependencies": {

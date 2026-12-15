@@ -132,6 +132,30 @@ func (v *Vault) Set(ctx context.Context, key, value string) error {
 	return nil
 }
 
+// Delete removes the stored value for an allowlisted key. A missing item
+// (exit 44) is ErrNotFound, so a caller can tell "removed" from "was never
+// there". An unanswered prompt that ends ctx is ErrKeychainTimeout. Errors
+// never carry any stored value.
+func (v *Vault) Delete(ctx context.Context, key string) error {
+	if err := checkKey(key); err != nil {
+		return err
+	}
+	if v.err != nil {
+		return v.err
+	}
+	if _, err := v.r.Run(ctx, securityBin, "delete-generic-password", "-s", service, "-a", key); err != nil {
+		var ec exitCoder
+		switch {
+		case errors.As(err, &ec) && ec.ExitCode() == exitItemNotFound:
+			return fmt.Errorf("%w: %s", ErrNotFound, key)
+		case ctx.Err() != nil:
+			return fmt.Errorf("%w: %s", ErrKeychainTimeout, key)
+		}
+		return failure("delete", key, err)
+	}
+	return nil
+}
+
 // failure describes an error without the underlying text, which could echo
 // argv (and so the value).
 func failure(op, key string, err error) error {

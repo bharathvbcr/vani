@@ -4,9 +4,9 @@ import XCTest
 /// Keys `vani status --json` added without a version bump (cmd/vani/statuscmd.go,
 /// summarycheck.go, boardhealthstatus.go, pidalive.go): `target_summary`,
 /// `knowledge_base`, `board_health` with its `lists_nothing*` keys, and the
-/// daemon's `binary` and `exe`. This app reads none of them yet, so what is
-/// pinned is that a status carrying them still decodes, whole, and that the
-/// sections the app does read are untouched by them.
+/// daemon's `binary` and `exe`. This app reads only `target_summary` of them
+/// (TargetSummaryTests), so what is pinned is that a status carrying them still
+/// decodes, whole, and that the sections the app does read are untouched by them.
 final class StatusAdditiveKeysTests: XCTestCase {
     private func status(daemon: String, extra: String) throws -> PipelineStatus {
         let json = """

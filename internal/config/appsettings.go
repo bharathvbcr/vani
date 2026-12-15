@@ -12,9 +12,22 @@ import (
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 )
 
-// appGroup is the Mac app's App Group (AppGroup.identifier in
-// macos/Sources/VaniApplyKit/AppGroup.swift).
-const appGroup = "HAUHVD8M37.dev.vbcr.vani"
+// teamID is the Apple Developer Team ID used for the Mac app's App Group
+// (AppGroup.identifier in macos/Sources/VaniApplyKit/AppGroup.swift).
+// Set at build time only (macos/scripts/bundle.sh passes VANI_TEAM_ID as
+//
+//	-ldflags "-X github.com/bharathvbcr/Vani/internal/config.teamID=<TEAM_ID>"
+//
+// ); there is no runtime override, so an environment variable cannot point vani
+// at another App Group's settings file.
+var teamID = "HAUHVD8M37"
+
+const appGroupSuffix = "dev.vbcr.vani"
+
+// AppGroup returns the Mac app's App Group identifier for the build's Team ID.
+func AppGroup() string {
+	return teamID + "." + appGroupSuffix
+}
 
 // maxAppSettingsBytes bounds the app settings file read; the app writes a few
 // hundred bytes.
@@ -41,7 +54,11 @@ var ErrRelativePath = errors.New("config: relative path in environment")
 // and vaniStateDir (DraftSettings.swift) name the config and state dir the app
 // runs vani on; empty means the platform default.
 func AppSettingsPath(home string) string {
-	return filepath.Join(home, "Library", "Group Containers", appGroup, "apply", "draft-settings.json")
+	return appSettingsPathFor(home, AppGroup())
+}
+
+func appSettingsPathFor(home, group string) string {
+	return filepath.Join(home, "Library", "Group Containers", group, "apply", "draft-settings.json")
 }
 
 // Resolved is where this process keeps its config and state, and why.
@@ -97,7 +114,8 @@ func Resolve(getenv func(string) string, home, goos string) (Resolved, error) {
 	if goos != "darwin" || (r.ConfigFrom == FromEnv && r.StateFrom == FromEnv) {
 		return r, nil
 	}
-	app, err := readAppSettings(AppSettingsPath(home))
+	settingsPath := AppSettingsPath(home)
+	app, err := readAppSettings(settingsPath)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		r.AppSettings = "absent"
@@ -115,7 +133,7 @@ func Resolve(getenv func(string) string, home, goos string) (Resolved, error) {
 		r.AppSettings = fmt.Sprintf("names %s and %s", wantC, wantS)
 		return r, fmt.Errorf("%w (%s): it runs vani on config %s and state dir %s, but this process resolved config %s and state dir %s. "+
 			"Export VANI_CONFIG=%s VANI_STATE_DIR=%s, or clear the Vani config and state settings in the app",
-			ErrAppPairMismatch, AppSettingsPath(home), wantC, wantS, c, s, wantC, wantS)
+			ErrAppPairMismatch, settingsPath, wantC, wantS, c, s, wantC, wantS)
 	}
 	r.AppSettings = "agrees"
 	return r, nil

@@ -1,0 +1,209 @@
+package eval
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/bharathvbcr/Vani/internal/autofill"
+)
+
+// PortalAsker returns an autofill.Asker scoped to a specific ATS portal.
+type PortalAsker func(portal string) (autofill.Asker, error)
+
+// ReplayPortalAsker builds a deterministic PortalAsker from eval-rework-replay.json.
+func ReplayPortalAsker(replay ReplayReworkFile) PortalAsker {
+	return func(portal string) (autofill.Asker, error) {
+		raw, ok := replay.Portals[portal]
+		if !ok {
+			return nil, fmt.Errorf("eval: no recorded rework reply for portal %q", portal)
+		}
+		reply := string(raw)
+		return func(_ context.Context, _, _ string, _ json.RawMessage) (string, error) {
+			return reply, nil
+		}, nil
+	}
+}
+
+// EvaluatePortal runs all three stages on one portal payload and ground-truth file.
+func EvaluatePortal(
+	ctx context.Context,
+	payload PortalPayload,
+	truth GroundTruthFile,
+	persona PersonaBankFile,
+	ask autofill.Asker,
+) (PortalScorecard, error) {
+	sc := PortalScorecard{
+		Portal:          payload.Portal,
+		Fixture:         payload.Fixture,
+		Host:            payload.Host,
+		Mode:            payload.Mode,
+		SubmitAttempted: payload.Deterministic.SubmitAttempted || payload.Embedding.SubmitAttempted,
+	}
+
+	// Stage 1: Deterministic extension fill.
+	detMetrics, detDiags := ScoreStage(payload.Portal, StageDeterministic, payload.Deterministic.Observed, truth)
+	sc.Deterministic = detMetrics
+	sc.Diagnostics = append(sc.Diagnostics, detDiags...)
+
+	// Stage 2: Embedding similarity fill.
+	embMetrics, embDiags := ScoreStage(payload.Portal, StageEmbedding, payload.Embedding.Observed, truth)
+	sc.Embedding = embMetrics
+	sc.Diagnostics = append(sc.Diagnostics, embDiags...)
+
+	// Stage 3: Go LLM rework pass via internal/autofill.Run.
+	if payload.Embedding.Request == nil {
+		return sc, fmt.Errorf("eval: portal %q has no AutofillRequest (error=%q)", payload.Portal, payload.Embedding.RequestError)
+	}
+	req := *payload.Embedding.Request
+
+	withheldCount, personalBankCount, leaks, err := CheckPersonalIsolation(req, payload.Embedding.LocalBank, persona)
+	if err != nil {
+		return sc, fmt.Errorf("eval: portal %q personal isolation check: %w", payload.Portal, err)
+	}
+	for _, leak := range leaks {
+		sc.Diagnostics = append(sc.Diagnostics, Diagnostic{
+			Portal:   payload.Portal,
+			Stage:    StageRework,
+			FieldID:  "prompt",
+			Label:    "UserPrompt",
+			Category: CategoryPersonal,
+			Kind:     "personal_leak",
+			Reason:   leak,
+		})
+	}
+
+	res, err := autofill.Run(ctx, req, ask)
+	if err != nil {
+		return sc, fmt.Errorf("eval: portal %q autofill.Run: %w", payload.Portal, err)
+	}
+
+	postRework, applied, flagged := ApplyProposals(payload.Embedding.Observed, res, payload.Embedding.LocalBank)
+	rewMetrics, rewDiags := ScoreStage(payload.Portal, StageRework, postRework, truth)
+	rewMetrics.ProposalApplied = applied
+	rewMetrics.ProposalKept = res.Kept
+	rewMetrics.ProposalFlagged = flagged
+	rewMetrics.ProposalRejected = len(res.Rejected)
+	rewMetrics.ProposalTotal = len(res.Fields) + res.Kept + len(res.Rejected)
+	rewMetrics.WithheldCount = res.Withheld
+	if res.Withheld == 0 && withheldCount > 0 {
+		rewMetrics.WithheldCount = withheldCount
+	}
+	rewMetrics.PersonalBankCount = personalBankCount
+	rewMetrics.PersonalLeaks = len(leaks)
+	finalizeRates(&rewMetrics)
+
+	for _, rej := range res.Rejected {
+		sc.Diagnostics = append(sc.Diagnostics, Diagnostic{
+			Portal:   payload.Portal,
+			Stage:    StageRework,
+			FieldID:  rej.ID,
+			Label:    rej.ID,
+			Category: CategoryStandard,
+			Kind:     "proposal_rejected",
+			Reason:   rej.Why,
+		})
+	}
+
+	sc.Rework = rewMetrics
+	sc.Diagnostics = append(sc.Diagnostics, rewDiags...)
+	sc.Attribution = computeAttribution(sc.Deterministic, sc.Embedding, sc.Rework)
+	return sc, nil
+}
+
+// Options configures an EvaluateAll run.
+type Options struct {
+	PayloadsDir string
+	FixturesDir string
+	Mode        string
+	ReplayFile  string
+	PersonaFile string
+	Asker       PortalAsker
+	Gate        GateConfig
+}
+
+func readJSON[T any](path string) (T, error) {
+	var zero T
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return zero, err
+	}
+	if err := json.Unmarshal(raw, &zero); err != nil {
+		return zero, fmt.Errorf("%s: %w", path, err)
+	}
+	return zero, nil
+}
+
+// EvaluateAll evaluates all exported portals in PayloadsDir against ground truth in FixturesDir.
+func EvaluateAll(ctx context.Context, opts Options) (Scorecard, error) {
+	if opts.Mode == "" {
+		opts.Mode = ModeReplay
+	}
+	index, err := readJSON[PayloadIndex](filepath.Join(opts.PayloadsDir, "index.json"))
+	if err != nil {
+		return Scorecard{}, fmt.Errorf("eval: read payload index: %w", err)
+	}
+	if len(index.Portals) == 0 {
+		return Scorecard{}, fmt.Errorf("eval: payload index lists no portals")
+	}
+
+	personaPath := opts.PersonaFile
+	if personaPath == "" {
+		personaPath = filepath.Join(opts.FixturesDir, "eval-persona-bank.json")
+	}
+	persona, err := readJSON[PersonaBankFile](personaPath)
+	if err != nil {
+		return Scorecard{}, fmt.Errorf("eval: read persona bank: %w", err)
+	}
+
+	portalAsker := opts.Asker
+	if portalAsker == nil {
+		if opts.Mode != ModeReplay && opts.Mode != ModeLive {
+			return Scorecard{}, fmt.Errorf("eval: unknown mode %q (want %q or %q)", opts.Mode, ModeReplay, ModeLive)
+		}
+		replayPath := opts.ReplayFile
+		if replayPath == "" {
+			replayPath = filepath.Join(opts.FixturesDir, "eval-rework-replay.json")
+		}
+		replay, err := readJSON[ReplayReworkFile](replayPath)
+		if err != nil {
+			return Scorecard{}, fmt.Errorf("eval: read rework replay: %w", err)
+		}
+		portalAsker = ReplayPortalAsker(replay)
+	}
+
+	portals := make([]PortalScorecard, 0, len(index.Portals))
+	for _, entry := range index.Portals {
+		payload, err := readJSON[PortalPayload](filepath.Join(opts.PayloadsDir, entry.PayloadFile))
+		if err != nil {
+			return Scorecard{}, fmt.Errorf("eval: read payload %s: %w", entry.Portal, err)
+		}
+		truth, err := readJSON[GroundTruthFile](filepath.Join(opts.FixturesDir, entry.LabelsFile))
+		if err != nil {
+			return Scorecard{}, fmt.Errorf("eval: read labels %s: %w", entry.Portal, err)
+		}
+		ask, err := portalAsker(entry.Portal)
+		if err != nil {
+			return Scorecard{}, err
+		}
+		ps, err := EvaluatePortal(ctx, payload, truth, persona, ask)
+		if err != nil {
+			return Scorecard{}, err
+		}
+		portals = append(portals, ps)
+	}
+
+	slices.SortFunc(portals, func(a, b PortalScorecard) int { return cmp.Compare(a.Portal, b.Portal) })
+	sc := Scorecard{
+		Version:   1,
+		Mode:      opts.Mode,
+		Portals:   portals,
+		Aggregate: Aggregate(portals),
+	}
+	sc.Gate = EvaluateGate(sc, opts.Gate)
+	return sc, nil
+}

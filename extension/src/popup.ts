@@ -1,7 +1,7 @@
 // Popup: act on the current page and manage saved answers.
 import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, TYPE_CITY_KEY, ownAnswer, parseTypeCity, parseTypeahead } from "./types";
 import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
-import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, noJarvisHere, omitContactAnswers, putStored, readImport } from "./contacts";
+import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, type ContactGet, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, mergeContactsForExport, noJarvisHere, omitContactAnswers, putStored, readGet, readImport } from "./contacts";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
 import { type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
 import { type Coverage, type FrameAnswer, type PageQuestion, type TabCoverage, coverageLine, noteLines, questionRows, tabCoverage } from "./coverage";
@@ -16,6 +16,7 @@ import { type RelevanceResult, targetProfileFromBank } from "./relevance";
 import { JOB_SITES, isUnsupportedSaveHost, searchDefaults, searchUrl } from "./jobsites";
 import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin-host";
 import { scoreWord } from "./jobrow";
+import { deduplicatedSourceNotes, renderSourceAttributionElement, renderSourceAttributionFooter, sourceNoteOf } from "./attribution";
 import type { PortalInfo } from "./portal";
 import type { FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
@@ -28,9 +29,12 @@ import { buildPickerPath } from "./picker";
 import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
+import type { VaultStatus } from "./store";
+import { vaultView } from "./vaultview";
 import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
 import { type MutationResult, runMutation } from "./mutation";
 import { createModalController } from "./modal";
+import { SUPPORT_URLS, formatExtensionDiagnostics } from "./support";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
@@ -545,6 +549,16 @@ function render(): void {
 
   $("#count").textContent = `${Object.keys(current.answers).length} saved answers`;
   $("#storage").textContent = (mode === "mac-app" ? "Stored by the Vani Apply Mac app." : "Stored in this browser only.") + (note ? ` ${note}` : "");
+  const browserOnly = mode === "browser";
+  const nativeBanner = $("#native-host-banner");
+  if (nativeBanner) nativeBanner.hidden = !browserOnly;
+  const nativeNote = $("#native-host-note");
+  if (nativeNote) {
+    const baseNote = "Answers are saved in this browser only. Open Vani Apply or follow the setup guide to sync your answer bank, tracked jobs, and tailored review.";
+    nativeNote.textContent = note ? `${baseNote} ${note}` : baseNote;
+  }
+  const storageActions = $("#storage-connect-actions");
+  if (storageActions) storageActions.hidden = !browserOnly;
   const bytes = bankBytes(current);
   $("#size").textContent = `${Math.round(bytes / 1000)} KB`;
   const quotaFill = $("#quota-fill");
@@ -1050,13 +1064,15 @@ type ContactsLoadResult =
   | { ok: true; overlay: Record<string, string> }
   | { ok: false; errorMsg?: string };
 
-async function refresh(opts: { reloadContacts?: boolean } = {}): Promise<void> {
+async function refresh(opts: { reloadContacts?: boolean; fresh?: boolean } = {}): Promise<void> {
   const mine = ++refreshSeq;
   let aborted = false;
   // An older read that settles after a newer one started, or after the popup went away, draws nothing.
   const stale = (): boolean => closed || aborted || mine !== refreshSeq;
   const shouldLoadContacts = opts.reloadContacts !== false;
-  const bankPromise = bg<{ bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string }>({ type: "getBank" });
+  const bankPromise = bg<{ bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string }>(
+    opts.fresh ? { type: "getBank", fresh: true } : { type: "getBank" },
+  );
   const contactsPromise: Promise<ContactsLoadResult | null> = shouldLoadContacts ? loadContacts(stale) : Promise.resolve(null);
   let r: { bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string };
   try {
@@ -1512,6 +1528,7 @@ async function sendToTopFrame<T>(msg: ToContent, valid?: (x: T) => boolean): Pro
 }
 
 function syncCrawlButtons(active: boolean): void {
+  if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) return; // no scraper panel in the store build
   const crawlBtn = $("#scraper-crawl") as HTMLButtonElement | null;
   const stopBtn = $("#scraper-stop") as HTMLButtonElement | null;
   if (crawlBtn) crawlBtn.disabled = active;
@@ -1564,6 +1581,7 @@ function renderPortal(portal?: PortalInfo): void {
 /** "Track in Vani" for the posting on this page: only for an http(s) page with a title, sent as the scraper's Track button sends it. */
 function renderJobActions(job: JobInfo | undefined, pageUrl: string | undefined): void {
   const row = $("#job-actions");
+  if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) { row.hidden = true; return; } // tracking a posting sends it to the vani daemon: not in the store build
   const btn = $("#job-track") as HTMLButtonElement;
   const title = typeof job?.title === "string" ? job.title.trim() : "";
   row.hidden = !title || !pageUrl || !/^https?:\/\//i.test(pageUrl);
@@ -1760,6 +1778,14 @@ function renderRelevance(rel?: RelevanceResult): void {
       dbEl.style.display = "none";
     }
   }
+
+  // A posting read from a job board (Dice, Adzuna) carries that board's required notice: shown, not only on hover.
+  const sourceNoteEl = $("#rel-source-note");
+  if (sourceNoteEl) {
+    const note = sourceNoteOf(rel);
+    sourceNoteEl.textContent = note ?? "";
+    sourceNoteEl.hidden = !note;
+  }
 }
 
 let submitReady = false;
@@ -1907,6 +1933,8 @@ function jobCard(j: ScrapedJob): HTMLElement {
   fit.title = j.relevance.fitLabel;
 
   const parts: HTMLElement[] = [top, meta, fit];
+  const cardSourceNote = sourceNoteOf(j.relevance);
+  if (cardSourceNote) parts.push(renderSourceAttributionElement(document, cardSourceNote, "job-source-note"));
   const snippet = j.snippet.trim();
   if (snippet) {
     const sn = document.createElement("p");
@@ -2018,6 +2046,11 @@ function renderScraper(): void {
 
   // The empty states live outside the list. Clearing the list must not remove them.
   list.replaceChildren();
+  const attrFooterHost = $("#scraper-attribution-footer");
+  if (attrFooterHost) {
+    attrFooterHost.replaceChildren();
+    attrFooterHost.hidden = true;
+  }
   const none = scrapedJobs.length === 0;
   const nomatch = !none && filtered.length === 0;
   const empty = $("#scraper-empty");
@@ -2027,6 +2060,12 @@ function renderScraper(): void {
   if (none || nomatch) return;
 
   for (const j of filtered) list.append(jobCard(j));
+  // One line per distinct board notice under the list (the digest's footer, posting.SourceNotes).
+  const footer = attrFooterHost ? renderSourceAttributionFooter(document, deduplicatedSourceNotes(filtered.map(j => j.relevance))) : null;
+  if (attrFooterHost && footer) {
+    attrFooterHost.append(footer);
+    attrFooterHost.hidden = false;
+  }
 }
 
 /** Fills the empty job-site search boxes from the saved profile; what the user typed is kept. */
@@ -2277,8 +2316,9 @@ function initScraper(): void {
 
 async function init(): Promise<void> {
   initTabs();
-  initScraper();
-  const gotoScraper = $("#btn-goto-scraper");
+  // The store build strips the scraper tab from popup.html (build.ts) and ships none of its code.
+  if (!(typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) initScraper();
+  const gotoScraper = (typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) ? null : $("#btn-goto-scraper");
   if (gotoScraper) {
     // "Scrape this page": open the scraper and run its own Scrape button (the existing scrapeJobs message).
     gotoScraper.onclick = () => {
@@ -2354,7 +2394,7 @@ async function rescanTab(notify = false): Promise<void> {
     }
     if (tab?.id !== undefined) {
       void appliedRow(tab.id, tab.url, seq);
-      void chrome.tabs
+      if (!(typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) void chrome.tabs
         .sendMessage<{ running?: boolean; text?: string }>(tab.id, { type: "crawlToVani", saveSearch: false, mode: "status" }, { frameId: 0 })
         .then(r => {
           if (closed || seq !== rescanSeq) return;
@@ -2690,22 +2730,268 @@ $("#export").onclick = async () => {
   if (!bankReady || !current) return;
   await copyContactsOnce();
   const flag = await bg<{ copied?: boolean }>({ type: "contactsCopied" }).catch(() => ({ copied: false }));
-  const body = flag?.copied ? exportBank(omitContactAnswers(current)) : exportBank(current);
-  if (!flag?.copied) {
+  const includeContacts = ($("#export-include-contacts") as HTMLInputElement | null)?.checked === true;
+  const warnEl = $("#export-warning");
+  if (warnEl) { warnEl.textContent = ""; warnEl.hidden = true; }
+
+  let body: string;
+  let warning = "";
+  if (flag?.copied) {
+    if (includeContacts) {
+      // Each contacts get is its own host process (not on the serial bank port), so they run side by side,
+      // bounded like loadContacts; mapBounded keeps the order.
+      const replies = (await mapBounded(Object.entries(ANSWER_KEY_BY_JARVIS), CONTACTS_CONCURRENCY, async ([jarvisKey, bankKey]) => {
+        const reply = await bg<unknown>({ type: "contacts", op: "get", key: jarvisKey }).catch(() => null);
+        return [bankKey, readGet(reply)] as [string, ContactGet];
+      })).filter((r): r is [string, ContactGet] => r !== undefined);
+      const merged = mergeContactsForExport(current.answers, replies, new Date().toISOString());
+      const mergedAnswers = merged.answers;
+      const unreachable = merged.unreachable;
+      body = exportBank({ ...current, answers: mergedAnswers });
+      if (unreachable > 0) {
+        warning = "Warning: Jarvis was unreachable, so migrated contact details could not be included in this export.";
+      }
+    } else {
+      body = exportBank(omitContactAnswers(current));
+    }
+  } else {
+    body = exportBank(current);
     const out = $("#basic-status");
     if (out) out.textContent = `${NOT_RUN_NOTE}. This export still has contact basics because they were not copied.`;
+  }
+
+  if (warning && warnEl) {
+    warnEl.textContent = warning;
+    warnEl.hidden = false;
   }
   const url = URL.createObjectURL(new Blob([body], { type: "application/json" }));
   const a = document.createElement("a");
   a.href = url; a.download = `vani-answers-${new Date().toISOString().slice(0, 10)}.json`; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  toast("Answers exported to JSON.");
+  toast(warning ? "Answers exported (Jarvis unreachable; contacts omitted)." : "Answers exported to JSON.");
 };
 $("#import-btn").onclick = () => {
   if (!bankReady) return;
   void chrome.tabs.create({ url: chrome.runtime.getURL(buildPickerPath({ mode: "import" })) });
 };
+$("#clear-bank-btn").onclick = async () => {
+  if (!bankReady || !current) return;
+  const count = Object.keys(current.answers).length;
+  const ok = await openConfirmModal({
+    title: "Clear Answer Bank?",
+    message: `Clear all ${count} saved answer${count === 1 ? "" : "s"} from the answer bank? This cannot be undone.`,
+    confirmLabel: "Clear Bank",
+    destructive: true,
+    trigger: $<HTMLButtonElement>("#clear-bank-btn"),
+  });
+  if (!ok) return;
+  const res = await bgMutate({ type: "clearBank" }, "Could not clear the answer bank.");
+  if (!res.ok) { toast(res.error.line); return; }
+  toast("Answer bank cleared.");
+  await refresh({ reloadContacts: false });
+};
+$("#clear-local-btn").onclick = async () => {
+  const ok = await openConfirmModal({
+    title: "Reset Local Storage?",
+    message: "Clear Vani browser storage (vaniBank, vaniBankMerged, and vaniBankHome) from chrome.storage.local and chrome.storage.session?",
+    confirmLabel: "Reset Local Storage",
+    destructive: true,
+    trigger: $<HTMLButtonElement>("#clear-local-btn"),
+  });
+  if (!ok) return;
+  const res = await bgMutate({ type: "clearLocal" }, "Could not reset local browser storage.");
+  if (!res.ok) { toast(res.error.line); return; }
+  toast("Local browser storage cleared.");
+  await refresh({ reloadContacts: false });
+};
+$("#reset-home-btn").onclick = async () => {
+  const ok = await openConfirmModal({
+    title: "Reset Mac App Link?",
+    message: "Reset the Mac app storage link (vaniBankHome)? The extension will re-detect whether to use the Mac app or browser storage.",
+    confirmLabel: "Reset Link",
+    destructive: true,
+    trigger: $<HTMLButtonElement>("#reset-home-btn"),
+  });
+  if (!ok) return;
+  const res = await bgMutate({ type: "resetHome" }, "Could not reset the Mac app link.");
+  if (!res.ok) { toast(res.error.line); return; }
+  toast("Mac app link reset.");
+  await refresh({ reloadContacts: false });
+};
+
+function openSupportUrl(url: string): void {
+  if (typeof chrome !== "undefined" && chrome.tabs?.create) {
+    void chrome.tabs.create({ url });
+  } else {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
+
+const supportBugBtn = $("#support-bug") as HTMLButtonElement | null;
+if (supportBugBtn) {
+  supportBugBtn.onclick = () => openSupportUrl(SUPPORT_URLS.bugReport);
+}
+
+const supportGuideLink = $("#support-guide-link") as HTMLAnchorElement | null;
+if (supportGuideLink) {
+  supportGuideLink.href = SUPPORT_URLS.supportGuide;
+  supportGuideLink.onclick = (e) => {
+    e.preventDefault();
+    openSupportUrl(SUPPORT_URLS.supportGuide);
+  };
+}
+
+const supportSecurityLink = $("#support-security-link") as HTMLAnchorElement | null;
+if (supportSecurityLink) {
+  supportSecurityLink.href = SUPPORT_URLS.securityPolicy;
+  supportSecurityLink.onclick = (e) => {
+    e.preventDefault();
+    openSupportUrl(SUPPORT_URLS.securityPolicy);
+  };
+}
+
+const supportCopyDiagBtn = $("#support-copy-diag") as HTMLButtonElement | null;
+if (supportCopyDiagBtn) {
+  supportCopyDiagBtn.onclick = async () => {
+    const version = (typeof chrome !== "undefined" && chrome.runtime?.getManifest?.()?.version) || "unknown";
+    const text = formatExtensionDiagnostics({
+      version,
+      userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "unknown",
+      host,
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      flashCopied(supportCopyDiagBtn, "✓ Copied");
+      toast("Diagnostics copied.");
+    } catch {
+      toast("Could not copy diagnostics.");
+    }
+  };
+}
+
+let retryingNativeHost = false;
+async function retryNativeHostConnection(triggerBtn?: HTMLButtonElement | null): Promise<void> {
+  if (retryingNativeHost) return;
+  retryingNativeHost = true;
+  const btns = [
+    $("#native-host-retry") as HTMLButtonElement | null,
+    $("#storage-retry-connection") as HTMLButtonElement | null,
+  ].filter((b): b is HTMLButtonElement => b !== null);
+  const orig = new Map<HTMLButtonElement, string>();
+  for (const b of btns) {
+    orig.set(b, b.textContent ?? "Retry connection");
+    b.disabled = true;
+  }
+  if (triggerBtn) triggerBtn.textContent = "Checking...";
+  try {
+    await refresh({ fresh: true });
+    if (mode === "mac-app") {
+      toast("Connected to Vani Apply Mac app.");
+    } else {
+      toast("Still in browser-only mode. Open Vani Apply or check the setup guide.");
+    }
+  } catch (e) {
+    statusError(e, "Connection check failed");
+  } finally {
+    retryingNativeHost = false;
+    for (const b of btns) {
+      b.disabled = false;
+      b.textContent = orig.get(b) ?? "Retry connection";
+    }
+  }
+}
+
+const nativeHostRetryBtn = $("#native-host-retry") as HTMLButtonElement | null;
+if (nativeHostRetryBtn) {
+  nativeHostRetryBtn.onclick = () => { void retryNativeHostConnection(nativeHostRetryBtn); };
+}
+const storageRetryBtn = $("#storage-retry-connection") as HTMLButtonElement | null;
+if (storageRetryBtn) {
+  storageRetryBtn.onclick = () => { void retryNativeHostConnection(storageRetryBtn); };
+}
+
+// --- Browser vault encryption (browser-only installs) -------------------------------------
+// The card shows when answers live in this browser, and while an encrypted browser copy waits to move to the Mac
+// app (Unlock only): the Mac app's bank is its own file (vaultview.ts).
+
+function setVaultError(msg: string | FriendlyError | null): void {
+  const box = $("#vault-error");
+  const text = $("#vault-error-text");
+  if (!box || !text) return;
+  box.hidden = !msg;
+  text.textContent = !msg ? "" : typeof msg === "string" ? msg : msg.line;
+  box.title = msg && typeof msg !== "string" ? msg.detail : "";
+}
+
+function renderVault(vault: VaultStatus): void {
+  const card = $("#vault-card");
+  if (!card) return;
+  const v = vaultView(vault);
+  card.hidden = !v.card;
+  if (!v.card) return;
+  $("#vault-status-badge").textContent = v.badge;
+  $("#vault-legacy-banner").hidden = !v.legacyBanner;
+  $("#vault-passphrase-row").hidden = !v.passphraseRow;
+  $("#vault-enable").hidden = !v.enable;
+  $("#vault-unlock").hidden = !v.unlock;
+  $("#vault-lock").hidden = !v.lock;
+  $("#vault-disable").hidden = !v.disable;
+  $("#vault-reset").hidden = !v.reset;
+}
+
+async function refreshVault(): Promise<void> {
+  try {
+    const r = await bg<{ vault?: VaultStatus }>({ type: "vaultStatus" });
+    if (r?.vault) renderVault(r.vault);
+  } catch (e) {
+    setVaultError(`Could not read the vault state: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+function wireVaultControls(): void {
+  const pass = $("#vault-passphrase") as HTMLInputElement | null;
+  if (!pass) return;
+  const take = (): string => { const v = pass.value; pass.value = ""; return v; };
+  const run = async (msg: ExtensionToBackground, fallback: string, done: string): Promise<void> => {
+    setVaultError(null);
+    const res = await bgMutate<{ vault?: VaultStatus }>(msg, fallback);
+    if (!res.ok) { setVaultError(res.error); await refreshVault(); return; }
+    if (res.data?.vault) renderVault(res.data.vault);
+    toast(done);
+    await refresh({ reloadContacts: false });
+  };
+  $("#vault-enable").onclick = () => {
+    const passphrase = take();
+    if (passphrase.length < 8) { setVaultError("The passphrase needs at least 8 characters."); return; }
+    void run({ type: "vaultEnable", passphrase }, "Could not encrypt the answers.", "Answers in this browser are encrypted.");
+  };
+  $("#vault-unlock").onclick = () => {
+    const passphrase = take();
+    if (!passphrase) { setVaultError("Enter your vault passphrase."); return; }
+    void run({ type: "vaultUnlock", passphrase }, "Wrong passphrase.", "Unlocked until the browser quits.");
+  };
+  $("#vault-lock").onclick = () => { void run({ type: "vaultLock" }, "Could not lock the vault.", "Vault locked."); };
+  $("#vault-disable").onclick = () => {
+    const passphrase = take();
+    if (!passphrase) { setVaultError("Enter your current passphrase to turn encryption off."); return; }
+    void run({ type: "vaultDisable", passphrase }, "Could not turn encryption off.", "Encryption is off; answers are kept.");
+  };
+  $("#vault-keep-os-disk").onclick = () => { void run({ type: "vaultKeepOsDisk" }, "Could not save the choice.", "Keeping disk protection."); };
+  const reset = $("#vault-reset") as HTMLButtonElement;
+  reset.onclick = async () => {
+    const ok = await openConfirmModal({
+      title: "Reset the encrypted vault?",
+      message: "There is no way to recover a forgotten passphrase. Reset deletes the encrypted answers in this browser; you can then import a JSON backup or save answers again.",
+      confirmLabel: "Delete encrypted answers",
+      destructive: true,
+      trigger: reset,
+    });
+    if (ok) await run({ type: "vaultReset" }, "Could not reset the vault.", "Encrypted answers deleted.");
+  };
+}
 
 buildBasics();
+wireVaultControls();
 syncBankControls();
 void init();
+void refreshVault();

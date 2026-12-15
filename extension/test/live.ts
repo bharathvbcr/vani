@@ -827,6 +827,66 @@ async function main(): Promise<void> {
       readySelector: "#lever-first-name",
       injectViaExecuteScript: false,
     });
+
+    // 8a'. Keyed panel reconciliation: keyboard focus on a Questions row button inside the closed shadow root
+    // survives a live rescan (both an explicit scan and a debounced live-input rescan) on the same DOM node.
+    const findQuestionRowButton = async (): Promise<number | null> => {
+      const { nodes } = await cdp.send("DOM.getFlattenedDocument", { depth: -1, pierce: true }, pg) as {
+        nodes: Array<{ nodeType: number; nodeName: string; nodeValue: string; parentId?: number; nodeId: number; backendNodeId: number; attributes?: string[] }>;
+      };
+      const byId = new Map(nodes.map(n => [n.nodeId, n]));
+      for (const n of nodes) {
+        if (n.nodeType !== 3 || n.nodeValue !== "Save") continue;
+        const btnNode = n.parentId !== undefined ? byId.get(n.parentId) : undefined;
+        if (!btnNode || btnNode.nodeName !== "BUTTON") continue;
+        let cur = btnNode.parentId !== undefined ? byId.get(btnNode.parentId) : undefined;
+        let inListItem = false;
+        while (cur) {
+          if (cur.nodeName === "LI") { inListItem = true; break; }
+          cur = cur.parentId !== undefined ? byId.get(cur.parentId) : undefined;
+        }
+        if (inListItem) return btnNode.backendNodeId;
+      }
+      return null;
+    };
+    const qBtnBackendId = await until(findQuestionRowButton, STEP_MS, "Questions row Save button in panel");
+    await cdp.send("DOM.focus", { backendNodeId: qBtnBackendId }, pg);
+    const { object: qBtnObj } = await cdp.send("DOM.resolveNode", { backendNodeId: qBtnBackendId }, pg) as { object: { objectId: string } };
+    const beforeFocus = await cdp.send("Runtime.callFunctionOn", {
+      objectId: qBtnObj.objectId,
+      functionDeclaration: `function() {
+        this.__vaniFocusMarker = 1;
+        const root = this.getRootNode();
+        return { connected: this.isConnected, focused: root && root.activeElement === this };
+      }`,
+      returnByValue: true,
+    }, pg) as { result: { value: { connected: boolean; focused: boolean } } };
+    // Trigger both an immediate scan and a debounced live-input rescan from an unrelated field.
+    await cdp.eval(pg, `(() => {
+      const el = document.getElementById("lever-first-name");
+      el.value = "Test2";
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    })()`);
+    await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
+    await Bun.sleep(450);
+    const afterFocus = await cdp.send("Runtime.callFunctionOn", {
+      objectId: qBtnObj.objectId,
+      functionDeclaration: `function() {
+        const root = this.getRootNode();
+        return {
+          connected: this.isConnected,
+          sameNode: this.__vaniFocusMarker === 1,
+          focused: root && root.activeElement === this,
+          activeTag: root && root.activeElement ? root.activeElement.tagName : null,
+        };
+      }`,
+      returnByValue: true,
+    }, pg) as { result: { value: { connected: boolean; sameNode: boolean; focused: boolean; activeTag: string | null } } };
+    check("keyed reconciliation: keyboard focus on a Questions row button survives a live rescan",
+      beforeFocus.result.value.connected && beforeFocus.result.value.focused &&
+      afterFocus.result.value.connected && afterFocus.result.value.sameNode && afterFocus.result.value.focused,
+      { before: beforeFocus.result.value, after: afterFocus.result.value });
     await runTopLevelPortal({
       gtFile: "ashby-acme-2026-12.ground-truth.json",
       url: `https://jobs.ashbyhq.com:${gh.port}/acme/1234/application`,

@@ -61,7 +61,9 @@ type jsonLeaf struct {
 var jsonLeaves = []jsonLeaf{
 	{"version", jsonFlag, ""},
 	{"init", jsonFlag, ""},
+	{"onboard", jsonFlag, ""},
 	{"config check", jsonFlag, ""},
+	{"config target-summary", jsonAlways, ""},
 	{"config motivation", jsonAlways, ""},
 	{"config exclude", jsonAlways, ""},
 	{"config models", jsonAlways, ""},
@@ -157,6 +159,9 @@ var jsonLeaves = []jsonLeaf{
 	{"mcp tools", jsonAlways, ""},
 	{"mcp call", jsonAlways, ""},
 	{"launchd plist", jsonNone, "its output is a launchd plist (XML) to install"},
+	{"support bundle", jsonFlag, ""},
+	{"data export", jsonFlag, ""},
+	{"data wipe", jsonFlag, ""},
 }
 
 // commandAliases are the old or second names a dispatcher accepts for one
