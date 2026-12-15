@@ -17,7 +17,18 @@ const PREEXISTING_LEGAL_EMAILS: Record<string, string[]> = {
 // RFC 2606 synthetic persona emails permitted in evaluation JSON corpus files.
 const SYNTHETIC_EVAL_EMAILS = ["alex.sample@example.invalid"];
 
-const REQUIRED_PORTALS = ["greenhouse", "workday", "lever", "ashby", "icims", "successfactors"] as const;
+const REQUIRED_PORTALS = [
+  "greenhouse",
+  "workday",
+  "lever",
+  "ashby",
+  "icims",
+  "successfactors",
+  "smartrecruiters",
+  "taleo",
+  "bamboohr",
+  "rippling",
+] as const;
 
 describe("extension/test/fixtures/ guardrail", () => {
   const htmlFiles = readdirSync(FIXTURES_DIR)
@@ -27,8 +38,8 @@ describe("extension/test/fixtures/ guardrail", () => {
     .filter(f => f.endsWith(".labels.json") || f.startsWith("eval-") && f.endsWith(".json"))
     .sort();
 
-  test("fixtures directory contains sanitized HTML fixtures and .labels.json for all six target ATS portals", () => {
-    expect(htmlFiles.length).toBeGreaterThanOrEqual(6);
+  test("fixtures directory contains sanitized HTML fixtures and .labels.json for all ten target ATS portals", () => {
+    expect(htmlFiles.length).toBeGreaterThanOrEqual(10);
     const manifestPath = join(FIXTURES_DIR, "manifest.json");
     expect(existsSync(manifestPath)).toBe(true);
 

@@ -13,6 +13,20 @@
         { "id": "a6", "action": "set", "from": ["visa sponsorship"], "basis": "bank", "confidence": "high", "reason": "Fill visa sponsorship from withheld saved answer" }
       ]
     },
+    "bamboohr": {
+      "fields": [
+        { "id": "a0", "action": "keep", "reason": "First name already filled" },
+        { "id": "a1", "action": "keep", "reason": "Last name already filled" },
+        { "id": "a2", "action": "keep", "reason": "Email already filled" },
+        { "id": "a3", "action": "keep", "reason": "Phone already filled" },
+        { "id": "a4", "action": "keep", "reason": "City already filled" },
+        { "id": "a5", "action": "keep", "reason": "Country already filled" },
+        { "id": "a6", "action": "keep", "reason": "LinkedIn already filled" },
+        { "id": "a7", "action": "keep", "reason": "Website already filled" },
+        { "id": "a8", "action": "keep", "reason": "Sponsorship already filled" },
+        { "id": "a9", "action": "keep", "reason": "Relocation already filled" }
+      ]
+    },
     "greenhouse": {
       "fields": [
         { "id": "a0", "action": "keep", "reason": "First name already filled from bank" },
@@ -48,6 +62,35 @@
         { "id": "a9", "action": "keep", "reason": "Relocation already filled" }
       ]
     },
+    "rippling": {
+      "fields": [
+        { "id": "a0", "action": "keep", "reason": "First name already filled" },
+        { "id": "a1", "action": "keep", "reason": "Last name already filled" },
+        { "id": "a2", "action": "keep", "reason": "Email already filled" },
+        { "id": "a3", "action": "keep", "reason": "Phone already filled" },
+        { "id": "a4", "action": "keep", "reason": "City already filled" },
+        { "id": "a5", "action": "keep", "reason": "Country already filled" },
+        { "id": "a6", "action": "keep", "reason": "LinkedIn already filled" },
+        { "id": "a7", "action": "keep", "reason": "GitHub already filled" },
+        { "id": "a8", "action": "keep", "reason": "Sponsorship already filled" },
+        { "id": "a9", "action": "keep", "reason": "Relocation already filled" }
+      ]
+    },
+    "smartrecruiters": {
+      "fields": [
+        { "id": "a0", "action": "keep", "reason": "First name already filled" },
+        { "id": "a1", "action": "keep", "reason": "Last name already filled" },
+        { "id": "a2", "action": "keep", "reason": "Email already filled" },
+        { "id": "a3", "action": "keep", "reason": "Phone already filled" },
+        { "id": "a4", "action": "keep", "reason": "City already filled" },
+        { "id": "a5", "action": "keep", "reason": "Country already filled" },
+        { "id": "a6", "action": "keep", "reason": "LinkedIn already filled" },
+        { "id": "a7", "action": "keep", "reason": "Website already filled" },
+        { "id": "a8", "action": "keep", "reason": "Sponsorship already filled" },
+        { "id": "a9", "action": "keep", "reason": "Relocation already filled" },
+        { "id": "a10", "action": "keep", "reason": "Open-ended message to hiring manager left blank" }
+      ]
+    },
     "successfactors": {
       "fields": [
         { "id": "a0", "action": "keep", "reason": "First name already filled" },
@@ -58,6 +101,19 @@
         { "id": "a5", "action": "keep", "reason": "LinkedIn already filled" },
         { "id": "a6", "action": "keep", "reason": "Sponsorship already filled" },
         { "id": "a7", "action": "keep", "reason": "Relocation already filled" }
+      ]
+    },
+    "taleo": {
+      "fields": [
+        { "id": "a0", "action": "keep", "reason": "First name already filled" },
+        { "id": "a1", "action": "keep", "reason": "Last name already filled" },
+        { "id": "a2", "action": "keep", "reason": "Email already filled" },
+        { "id": "a3", "action": "keep", "reason": "Phone already filled" },
+        { "id": "a4", "action": "keep", "reason": "City already filled" },
+        { "id": "a5", "action": "keep", "reason": "Country already filled" },
+        { "id": "a6", "action": "keep", "reason": "LinkedIn already filled" },
+        { "id": "a7", "action": "keep", "reason": "Sponsorship already filled" },
+        { "id": "a8", "action": "keep", "reason": "Relocation already filled" }
       ]
     },
     "workday": {
