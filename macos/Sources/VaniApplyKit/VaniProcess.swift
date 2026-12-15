@@ -394,9 +394,11 @@ extension VaniProcess {
     /// Like `call`, but the reply is handed back as the bytes vani wrote, unchanged:
     /// on exit 0 they must be one JSON object. For a caller that relays the reply as is.
     static func callRaw(_ binary: URL, _ args: [String], configPath: String?, stateDir: String?,
-                        input: Data? = nil, timeout: TimeInterval, maxOutputBytes: Int, tooOld: String) throws -> Data {
+                        input: Data? = nil, timeout: TimeInterval, maxOutputBytes: Int, tooOld: String,
+                        extraEnvironment: [String: String] = [:]) throws -> Data {
         let (out, name) = try finished(binary, args, configPath: configPath, stateDir: stateDir, input: input,
-                                       timeout: timeout, maxOutputBytes: maxOutputBytes)
+                                       timeout: timeout, maxOutputBytes: maxOutputBytes,
+                                       extraEnvironment: extraEnvironment)
         if out.status == 0, (try? JSONSerialization.jsonObject(with: out.stdout)) is [String: Any] {
             return out.stdout
         }
@@ -408,8 +410,11 @@ extension VaniProcess {
     /// command's name: its leading words, before any flag.
     private static func finished(_ binary: URL, _ args: [String], configPath: String?, stateDir: String?,
                                  input: Data?, timeout: TimeInterval, maxOutputBytes: Int,
-                                 cancellation: CancelFlag? = nil) throws -> (Outcome, String) {
-        let out = run(binary, arguments: args, environment: environment(configPath: configPath, stateDir: stateDir),
+                                 cancellation: CancelFlag? = nil,
+                                 extraEnvironment: [String: String] = [:]) throws -> (Outcome, String) {
+        var env = environment(configPath: configPath, stateDir: stateDir)
+        for (k, v) in extraEnvironment { env[k] = v }
+        let out = run(binary, arguments: args, environment: env,
                       input: input, timeout: timeout, maxOutputBytes: maxOutputBytes, cancellation: cancellation)
         let name = "vani \(args.prefix { !$0.hasPrefix("-") }.prefix(2).joined(separator: " "))"
         if let launchError = out.launchError { throw BankError(launchError) }

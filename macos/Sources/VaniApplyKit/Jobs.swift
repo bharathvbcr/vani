@@ -1589,15 +1589,19 @@ public struct JobsClient: Sendable {
     /// show, export, mark, note and find without a process per call; nil runs every command. The
     /// app's Jobs tab and the vani agent (find only) each hold one.
     public let serve: JobsServeClient?
+    /// Jarvis configuration for `vani jobs ingest`, which scrubs captured page text against
+    /// Jarvis contacts before spooling to `inbox/`.
+    public let jarvis: JarvisLocation.State
 
     public init(vaniBinary: URL, configPath: String? = nil, stateDir: String? = nil, halfLifeDays: Double? = nil,
                 timeout: TimeInterval = JobsClient.timeout, exportTimeout: TimeInterval? = nil,
-                serve: JobsServeClient? = nil) {
+                serve: JobsServeClient? = nil, jarvis: JarvisLocation.State = .absent) {
         self.vaniBinary = vaniBinary
         self.configPath = configPath
         self.stateDir = stateDir
         self.halfLifeDays = halfLifeDays
         self.serve = serve
+        self.jarvis = jarvis
         self.timeout = timeout
         self.exportTimeout = exportTimeout ?? timeout
     }
