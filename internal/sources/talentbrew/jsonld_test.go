@@ -51,7 +51,11 @@ func TestLDBlocks(t *testing.T) {
 		"empty":                               {``, nil},
 		"unterminated script":                 {`<script type="application/ld+json">{"a":10}`, nil},
 		"unterminated tag":                    {`<script type="application/ld+json"`, nil},
-		"tag over the cap":                    {`<script data-x="` + strings.Repeat("a", maxTagLen) + `" type="application/ld+json">{"a":11}</script>`, nil},
+		"long tag over 1024 bytes":            {`<script data-x="` + strings.Repeat("a", 2048) + `" type="application/ld+json">{"a":11}</script>`, []string{`{"a":11}`}},
+		"long preceding script tag":           {`<script data-x="` + strings.Repeat("b", 2048) + `">var x=1;</script>` + ld(`{"a":14}`), []string{`{"a":14}`}},
+		"commented JSON-LD skipped":           {`<!-- ` + ld(`{"fake":1}`) + ` -->` + ld(`{"a":15}`), []string{`{"a":15}`}},
+		"quoted angle bracket in attribute":   {`<script data-expr="a>b" data-s='c>d' type="application/ld+json">{"a":16}</script>`, []string{`{"a":16}`}},
+		"non-type attribute ignored":          {`<script data-type="application/ld+json">{"fake":2}</script>` + ld(`{"a":17}`), []string{`{"a":17}`}},
 		"bare <script at end":                 {`<script`, nil},
 		"keeps the first before a broken one": {ld(`{"a":12}`) + `<script type="application/ld+json">{"a":13`, []string{`{"a":12}`}},
 	} {

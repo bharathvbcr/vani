@@ -4,6 +4,7 @@ import (
 	"html"
 	"strings"
 
+	"github.com/bharathvbcr/Vani/internal/sources/htmlscan"
 	"github.com/bharathvbcr/Vani/internal/sources/htmltext"
 )
 
@@ -266,7 +267,7 @@ func inspectShell(doc string) shellMetrics {
 		}
 		i += j
 		if strings.HasPrefix(doc[i:], "<!--") {
-			next, ok := commentEnd(doc, i+4)
+			next, ok := htmlscan.CommentEnd(doc, i+4)
 			if !ok {
 				break
 			}
@@ -281,7 +282,7 @@ func inspectShell(doc string) shellMetrics {
 			if end < 0 {
 				break
 			}
-			name := endTagName(doc, i+2)
+			name := htmlscan.EndTagName(doc, i+2)
 			switch name {
 			case "head":
 				inHead = false
@@ -305,7 +306,7 @@ func inspectShell(doc string) shellMetrics {
 			i += end + 1
 			continue
 		}
-		if !isLetter(doc[i+1]) {
+		if !htmlscan.IsLetter(doc[i+1]) {
 			if doc[i+1] == '!' || doc[i+1] == '?' {
 				if end := strings.IndexByte(doc[i:], '>'); end >= 0 {
 					i += end + 1
@@ -318,16 +319,12 @@ func inspectShell(doc string) shellMetrics {
 			continue
 		}
 
-		k := i + 1
-		for k < len(doc) && isNameByte(doc[k]) {
-			k++
-		}
-		name := htmltext.LowerASCII(doc[i+1 : k])
-		attrs, end, ok := parseAttrs(doc, k, name == "a")
+		name, k := htmlscan.TagName(doc, i+1)
+		attrs, end, ok := htmlscan.ParseAttrs(doc, k, name == "a")
 		if !ok {
 			break
 		}
-		sc := selfClosed(doc, k, end)
+		sc := htmlscan.SelfClosed(doc, k, end)
 		switch name {
 		case "title":
 			if !sc {

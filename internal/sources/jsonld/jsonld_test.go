@@ -41,10 +41,103 @@ func TestDecodeReadsABlockWithARawTab(t *testing.T) {
 }
 
 func TestBlocksStopsAtMaxBlocks(t *testing.T) {
+	if MaxBlocks != 20 {
+		t.Fatalf("MaxBlocks = %d, want 20", MaxBlocks)
+	}
+	var b strings.Builder
+	for i := 0; i < MaxBlocks; i++ {
+		b.WriteString(`<script type="application/ld+json">{"i":`)
+		b.WriteString(strings.Repeat("1", i+1))
+		b.WriteString(`}</script>`)
+	}
+	got20, truncated := BlocksStatus(b.String())
+	if truncated != "" {
+		t.Fatalf("complete 20-block doc reported truncated=%q", truncated)
+	}
+	if len(got20) != MaxBlocks {
+		t.Fatalf("%d blocks, want %d", len(got20), MaxBlocks)
+	}
+	for i, blk := range got20 {
+		want := `{"i":` + strings.Repeat("1", i+1) + `}`
+		if blk != want {
+			t.Fatalf("block[%d] = %q, want %q", i, blk, want)
+		}
+	}
+
 	doc := strings.Repeat(`<script type="application/ld+json">{}</script>`, MaxBlocks+3)
 	if got := len(Blocks(doc)); got != MaxBlocks {
 		t.Fatalf("%d blocks, want %d", got, MaxBlocks)
 	}
+}
+
+func TestBlocksSharedTokenizerEdgeCases(t *testing.T) {
+	t.Run("long script tags over 1024 bytes do not abort scan", func(t *testing.T) {
+		longAttr := strings.Repeat("x", 2048)
+		doc := `<script data-track="` + longAttr + `">window.t=1;</script>` +
+			`<script data-meta="` + longAttr + `" type="application/ld+json">{"ok":true}</script>`
+		blocks, truncated := BlocksStatus(doc)
+		if truncated != "" {
+			t.Fatalf("unexpected truncated=%q", truncated)
+		}
+		if len(blocks) != 1 || blocks[0] != `{"ok":true}` {
+			t.Fatalf("got %q, want [{\"ok\":true}]", blocks)
+		}
+	})
+
+	t.Run("commented JSON-LD ignored and does not count toward MaxBlocks", func(t *testing.T) {
+		commented := strings.Repeat(`<!-- <script type="application/ld+json">{"fake":true}</script> -->`, MaxBlocks+5)
+		doc := commented + `<script type="application/ld+json">{"real":true}</script>`
+		blocks, truncated := BlocksStatus(doc)
+		if truncated != "" {
+			t.Fatalf("unexpected truncated=%q", truncated)
+		}
+		if len(blocks) != 1 || blocks[0] != `{"real":true}` {
+			t.Fatalf("got %q, want [{\"real\":true}]", blocks)
+		}
+	})
+
+	t.Run("quoted angle brackets inside attributes do not end tag early", func(t *testing.T) {
+		doc := `<script data-expr="a>b" data-single='c>d' type="application/ld+json">{"quoted":1}</script>` +
+			`<div data-x="<script type='application/ld+json'>{\"fake\":2}</script>"></div>` +
+			`<script type='  Application/LD+JSON  ' data-expr="x>y">{"quoted":2}</script>`
+		blocks, truncated := BlocksStatus(doc)
+		if truncated != "" {
+			t.Fatalf("unexpected truncated=%q", truncated)
+		}
+		if len(blocks) != 2 || blocks[0] != `{"quoted":1}` || blocks[1] != `{"quoted":2}` {
+			t.Fatalf("got %q", blocks)
+		}
+	})
+
+	t.Run("type attribute matched exactly", func(t *testing.T) {
+		doc := `<script data-type="application/ld+json">{"wrong":1}</script>` +
+			`<script type="text/application/ld+json">{"wrong":2}</script>` +
+			`<script type="application/ld+json; charset=utf-8">{"wrong":3}</script>` +
+			`<script type="  APPLICATION/LD+JSON ">{"right":1}</script>`
+		blocks, truncated := BlocksStatus(doc)
+		if truncated != "" {
+			t.Fatalf("unexpected truncated=%q", truncated)
+		}
+		if len(blocks) != 1 || blocks[0] != `{"right":1}` {
+			t.Fatalf("got %q, want [{\"right\":1}]", blocks)
+		}
+	})
+
+	t.Run("BlocksStatus reports truncation on unterminated constructs", func(t *testing.T) {
+		for name, doc := range map[string]string{
+			"unterminated comment": `<html><!-- cut`,
+			"unterminated tag":     `<html><script type="application/ld+json"`,
+			"unterminated quote":   `<html><script data-x="cut`,
+			"unterminated script":  `<html><script type="application/ld+json">{"a":1}`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				blocks, truncated := BlocksStatus(doc)
+				if truncated == "" {
+					t.Fatalf("BlocksStatus(%q) returned empty truncated (blocks=%q)", doc, blocks)
+				}
+			})
+		}
+	})
 }
 
 func TestStringListTakesOneOrMany(t *testing.T) {
