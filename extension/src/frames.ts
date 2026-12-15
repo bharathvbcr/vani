@@ -211,6 +211,7 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
     ((r as { ok?: unknown }).ok === true || typeof (r as { error?: unknown }).error === "string"),
   attachResume: isFillReply,
   resumeNoted: r => typeof r === "object" && r !== null && "shown" in r,
+  diagSnapshot: r => typeof r === "object" && r !== null,
 };
 
 export interface ToFramesOptions {
@@ -491,6 +492,8 @@ export interface ContentHandlers {
   attachResume?(name: string, pdf: string, pickedAt: string): Promise<unknown> | unknown;
   /** The Mac app opened this file in Preview. The name is already checked. */
   resumeNoted?(name: string): void;
+  /** Capture a redacted DOM snapshot and field selectors on demand via diag-capture.js. */
+  diagSnapshot?(): Promise<unknown> | unknown;
   /** The fill that held the lock has returned or thrown. Not called when a second fill is rejected. */
   fillSettled?(fillId?: string): void;
   /** Periodic liveness heartbeat while this frame's fill holds `fillClaimed`. */
@@ -587,6 +590,10 @@ export function contentListener(h: ContentHandlers): Listener {
       h.resumeNoted(name);
       sendResponse({ shown: true });
       return false;
+    }
+    if (msg.type === "diagSnapshot") {
+      void Promise.resolve().then(() => h.diagSnapshot?.() ?? { snapshot: null }).then(sendResponse, () => sendResponse({ snapshot: null }));
+      return true;
     }
     if (msg.type === "submitPage") {
       void Promise.resolve().then(() => h.submitPage?.() ?? { error: "This frame cannot submit.", code: "off" })

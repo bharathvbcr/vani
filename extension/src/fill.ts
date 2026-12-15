@@ -16,7 +16,7 @@ import { bankIdentifyingWords } from "./privacy";
 import { autocompleteKey, contactOf, dialCodeOnly, exactLabel, normalizeLabel } from "./normalize";
 import { codeDigits, monthIndex, parseDate, parsePhone, pickPhoneCode } from "./sections";
 import { type ResumeFetch, isResumeField } from "./resume";
-import type { Detail } from "./fillreportwire";
+import type { AttemptAction, Detail, FailureReasonCode, LengthClass, ValueKind } from "./fillreportwire";
 import { hasNewUploadedPreview, hasUploadedPreview, noteVaniAttach, snapshotUploadPreviews } from "./formaudit";
 import { UPLOAD_CONFIRM_MS, getUploadState, noteUploadPending, setUploadState, uploadChanged, uploadItems, uploadRoot, uploadSnapshot, uploadWaitMs, uploadWasSent, uploadWidget } from "./wdupload";
 import { type CoverFetch, isCoverField, isCoverText } from "./cover";
@@ -63,6 +63,40 @@ export interface FillOutcome {
   retryable?: boolean;
   /** True when Fill does not own the field, yet a write or takeover during the pass may have changed the page. */
   mutated?: boolean;
+  /** Per-attempt diagnostic trace metadata (never holds raw values). */
+  trace?: {
+    action: AttemptAction;
+    valueKind: ValueKind;
+    lengthClass: LengthClass;
+    events: string[];
+    readback: "kept" | "empty" | "lost" | "drafted" | "unverified";
+    failureCode?: FailureReasonCode;
+    retried?: boolean;
+  };
+}
+
+/** Classify a value's kind without storing the value itself. */
+export function classifyValueKind(kind: FieldInfo["kind"], values: readonly string[]): ValueKind {
+  const joined = values.join("").trim();
+  if (!joined) return "empty";
+  if (kind === "email") return "email";
+  if (kind === "tel") return "phone";
+  if (kind === "date") return "date";
+  if (kind === "url") return "url";
+  if (kind === "number") return "number";
+  if (kind === "file") return "file";
+  if (CHOICE_KINDS.has(kind)) return "choice";
+  return joined.length > 80 ? "long-text" : "short-text";
+}
+
+/** Classify a value's length bucket without storing the value itself. */
+export function classifyLength(values: readonly string[]): LengthClass {
+  const n = values.reduce((acc, v) => acc + v.length, 0);
+  if (n === 0) return "0";
+  if (n <= 10) return "1-10";
+  if (n <= 50) return "11-50";
+  if (n <= 200) return "51-200";
+  return "201+";
 }
 
 const COLORS = { ok: "#2e8b57", review: "#b45309" } as const;
@@ -305,36 +339,42 @@ function settle(el: Element): Promise<void> {
  * caller calls it once the whole pass is done (confirmLate), after one bounded wait shared by every field, so a
  * revert that lands later is reported "manual", never "filled".
  */
-interface WriteResult { verdict: "kept" | "empty" | "lost" | "drafted"; recheck?: () => boolean }
+interface WriteResult { verdict: "kept" | "empty" | "lost" | "drafted"; recheck?: () => boolean; retried?: boolean; events: string[] }
 
 async function writeKept(
   el: HTMLInputElement | HTMLTextAreaElement, v: string, kept: (now: string, wrote: string, before: string) => boolean,
 ): Promise<WriteResult> {
   const before = el.value;
   const draft0 = draftSeq;
+  const events: string[] = ["input", "change"];
   let wrote = setText(el, v);
-  if (wrote === "") return { verdict: "empty" };
+  if (wrote === "") return { verdict: "empty", events };
   await settle(el);
   // A draft inserted while the write settled, and still in the field, owns it now: claiming "kept" would overwrite its outline
   // and retrying would write over its text. Fill stops and leaves the draft as insertDraft left it (no fill record, tags and
   // outline kept), as remember() does for a draft that comes later. A draft the page has since put its old value over is gone:
   // its tags go too (or readback would judge Fill's value as that draft), and Fill evaluates kept / retries as usual.
   const d = draftSince([el], draft0);
-  if (d?.owns === true) return { verdict: "drafted" };
+  if (d?.owns === true) return { verdict: "drafted", events };
   if (d) dropDraft(d.ref);
   let ok = kept(el.value, wrote, before);
+  let retried = false;
   if (!ok) {
+    retried = true;
+    events.push("focus", "beforeinput", "input", "change", "blur");
     wrote = setTextAsTyped(el, v);
-    if (wrote === "") return { verdict: "empty" };
+    if (wrote === "") return { verdict: "empty", retried, events };
     await settle(el);
     const d2 = draftSince([el], draft0);
-    if (d2?.owns === true) return { verdict: "drafted" };
+    if (d2?.owns === true) return { verdict: "drafted", retried, events };
     if (d2) dropDraft(d2.ref);
     ok = kept(el.value, wrote, before);
   }
-  if (!ok) return { verdict: "lost" };
+  if (!ok) return { verdict: "lost", retried, events };
   const held = wrote;
-  return el.ownerDocument.hidden === true ? { verdict: "kept", recheck: () => kept(el.value, held, before) } : { verdict: "kept" };
+  return el.ownerDocument.hidden === true
+    ? { verdict: "kept", retried, events, recheck: () => kept(el.value, held, before) }
+    : { verdict: "kept", retried, events };
 }
 
 /**

@@ -7,15 +7,17 @@ import { personalShape, personalWording } from "./legal";
 import { autocompleteKey } from "./normalize";
 import { NOT_RUN_NOTE } from "./contacts";
 import type { FieldRef } from "./extract";
-import { KEPT_NOT, NO_COVER_CHOSEN, NO_PDF, NO_TEXT, PAGE_REFUSED_COVER, PAGE_REFUSED_FILE, TYPE_TO_SEARCH, type FillCalls, type FillOutcome } from "./fill";
+import { KEPT_NOT, NO_COVER_CHOSEN, NO_PDF, NO_TEXT, PAGE_REFUSED_COVER, PAGE_REFUSED_FILE, TYPE_TO_SEARCH, classifyLength, classifyValueKind, type FillCalls, type FillOutcome } from "./fill";
 import type { FormAuditReport } from "./formaudit";
 import {
   BANDS, MAX_BANK_CHUNKS, MAX_FRAMES, MAX_LABEL, MAX_MESSAGE, MAX_COUNT, MAX_MS, MAX_REPORT_BYTES, MAX_ROUNDS, MAX_ROWS, MAX_SLOW, WIDGETS,
-  cleanIdent, cleanText, validateFillReport,
-  type Detail, type Exit, type FillReport, type FillReportRow, type RowReason, type Trigger, type WidgetName,
+  cleanIdent, cleanText, validateFillReport, validateFillTraceV2,
+  type AttemptAction, type Detail, type Exit, type FailureReasonCode, type FieldClass, type FieldInventoryItem, type FieldSelectorSet,
+  type FillAttemptTrace, type FillReport, type FillReportRow, type FillTraceV2, type RowReason, type Trigger, type WidgetName,
 } from "./fillreportwire";
+import { provenanceOf } from "./match";
 import type { RoundStats } from "./rounds";
-import type { Bank, FieldInfo, MatchVia } from "./types";
+import type { Bank, FieldInfo, Match, MatchVia } from "./types";
 
 /** Values scrubbed from one label, and the longest value taken as one. */
 const MAX_PERSONAL = 200;
@@ -420,6 +422,185 @@ export function createFillTelemetry(now: () => number) {
 }
 
 export type FillTelemetry = ReturnType<typeof createFillTelemetry>;
+
+/** Normalize a FillOutcome reason/code into a FillTraceV2 FailureReasonCode. */
+export function normalizeFailureCode(outcome: FillOutcome): FailureReasonCode | undefined {
+  if (outcome.trace?.failureCode) return outcome.trace.failureCode;
+  if (outcome.filled) return undefined;
+  if (outcome.code === "prompt_slow" || outcome.code === "search_slow") return "timeout";
+  switch (outcome.reason) {
+    case "no_match":
+    case "no_option":
+      return "mapping-miss";
+    case "detached":
+      return "selector-miss";
+    case "too_long":
+    case "refused":
+      return "validation-error";
+    case "manual":
+      return outcome.detail === "kept_not" ? "overwritten" : "unsupported-widget";
+    default:
+      return undefined;
+  }
+}
+
+export interface BuildTraceV2Input {
+  id: string;
+  createdAt?: string;
+  extensionVersion: string;
+  build?: string;
+  trigger: Trigger;
+  exit: Exit;
+  portal: string;
+  host?: string;
+  pageId?: string;
+  stepInfo?: { currentStep: number; totalSteps: number; stepName?: string };
+  domFingerprint?: string;
+  scan: { fields: number; capped: boolean; nodesCapped: boolean; unread: number };
+  refs: readonly FieldRef[];
+  pairs: readonly FillPair[];
+  matches?: ReadonlyMap<FieldRef, Match | null>;
+  selectors?: readonly FieldSelectorSet[];
+  personal: readonly string[];
+  ms?: FillReport["ms"];
+  calls?: FillReport["calls"];
+}
+
+/**
+ * Build a versioned FillTraceV2 preserving ALL fields: filled fields, has_value fields, disabled controls,
+ * and repeating-section items (keyed by field index + entry/repeatIndex so repeating rows are never collapsed).
+ * Personal values are scrubbed and withheld from labels and identifiers.
+ */
+export function buildFillTraceV2(input: BuildTraceV2Input): FillTraceV2 | null {
+  try {
+    const idents = input.personal;
+    const selectorByIdx = new Map<number, FieldSelectorSet>();
+    for (const s of input.selectors ?? []) selectorByIdx.set(s.index, s);
+    const refIndex = new Map<FieldRef, number>();
+    const inventory: FieldInventoryItem[] = [];
+    let disabledCount = 0;
+
+    for (let i = 0; i < input.refs.length; i++) {
+      const ref = input.refs[i]!;
+      refIndex.set(ref, i);
+      const info = ref.info;
+      const cls: FieldClass = classify(info);
+      const labelRaw = typeof info.label === "string" ? info.label : "";
+      const name = typeof info.name === "string" ? info.name : "";
+      const automationIdRaw = typeof info.automationId === "string" ? info.automationId : "";
+      const autocomplete = typeof info.autocomplete === "string" ? info.autocomplete : "";
+      const acMeaning = autocomplete ? autocompleteKey(autocomplete) : "";
+      const withheld = cls !== "standard"
+        || personalSignal(labelRaw, idents)
+        || personalSignal(name, idents)
+        || personalSignal(camelWords(name), idents)
+        || personalSignal(automationIdRaw, idents)
+        || personalSignal(camelWords(automationIdRaw), idents)
+        || personalSignal(autocomplete, idents)
+        || (acMeaning !== "" && personalSignal(acMeaning, idents));
+      const scrub = (s: string | undefined): string | undefined => {
+        if (!s || withheld) return undefined;
+        const c = cleanText(scrubPersonal(cleanText(s, SCRUB_INPUT), idents), MAX_LABEL);
+        return c || undefined;
+      };
+      const isDisabled = ref.disabled === true || info.disabled === true;
+      if (isDisabled) disabledCount++;
+      const sel = selectorByIdx.get(i);
+      const match = input.matches?.get(ref);
+      const safeOptions = withheld ? [] : (Array.isArray(info.options) ? info.options.slice(0, 50).map(o => cleanText(scrubPersonal(o, idents), 80)).filter(Boolean) : []);
+      inventory.push({
+        index: i,
+        kind: KIND.test(info.kind) ? info.kind : "",
+        widget: (WIDGETS as readonly string[]).includes(ref.widget) ? ref.widget : "",
+        cls,
+        ...(info.tagName ? { tagName: info.tagName } : {}),
+        ...(info.inputType ? { inputType: info.inputType } : {}),
+        ...(info.ariaRole ? { ariaRole: info.ariaRole } : {}),
+        label: withheld ? "" : cleanText(scrubPersonal(cleanText(labelRaw, SCRUB_INPUT), idents), MAX_LABEL),
+        ...(scrub(info.accessibleName) ? { accessibleName: scrub(info.accessibleName) } : {}),
+        ...(scrub(info.visibleLabel) ? { visibleLabel: scrub(info.visibleLabel) } : {}),
+        ...(scrub(info.placeholder) ? { placeholder: scrub(info.placeholder) } : {}),
+        ...(scrub(info.helpText) ? { helpText: scrub(info.helpText) } : {}),
+        name: withheld ? "" : cleanIdent(name),
+        automationId: withheld ? "" : cleanIdent(automationIdRaw),
+        autocomplete: withheld ? "" : cleanIdent(autocomplete),
+        required: info.required === true,
+        disabled: isDisabled,
+        options: safeOptions,
+        ...(info.sectionName ? { sectionName: cleanText(info.sectionName, 60) } : {}),
+        ...(info.repeatIndex !== undefined ? { repeatIndex: info.repeatIndex } : {}),
+        ...(ref.entry ? { entry: { section: cleanIdent(ref.entry.section), n: ref.entry.n, ...(ref.entry.repeated ? { repeated: true as const } : {}) } } : {}),
+        ...(ref.framePath ? { framePath: [...ref.framePath] } : {}),
+        ...(ref.shadowPath ? { shadowPath: [...ref.shadowPath] } : {}),
+        ...(sel ? { selectors: { primary: sel.primary, fallbacks: sel.fallbacks } } : {}),
+        ...(input.matches ? { provenance: provenanceOf(match) } : {}),
+      });
+    }
+
+    const attempts: FillAttemptTrace[] = [];
+    const seenAttempts = new Set<string>();
+    for (const pair of input.pairs) {
+      const idx = refIndex.get(pair.ref) ?? -1;
+      const rKey = `${idx}|${pair.round}|${pair.ref.entry?.section ?? ""}|${pair.ref.entry?.n ?? pair.ref.info.repeatIndex ?? 0}|${pair.outcome.reason ?? (pair.outcome.filled ? "filled" : "no_match")}`;
+      if (seenAttempts.has(rKey)) continue;
+      seenAttempts.add(rKey);
+      const o = pair.outcome;
+      const action: AttemptAction = o.trace?.action
+        ?? (o.trace?.retried ? "retried"
+          : o.reason === "has_value" ? "conflict"
+          : o.filled ? "set" : "skipped");
+      const valueKind = o.trace?.valueKind ?? classifyValueKind(pair.ref.info.kind, pair.ref.info.value);
+      const lengthClass = o.trace?.lengthClass ?? classifyLength(pair.ref.info.value);
+      const failureCode = normalizeFailureCode(o);
+      attempts.push({
+        fieldIndex: idx,
+        round: clampInt(pair.round, 1, MAX_ROUNDS),
+        action,
+        filled: o.filled === true,
+        ...(o.filled ? {} : { reason: pair.ref.disabled || pair.ref.info.disabled ? "disabled" : (o.reason ?? "no_match") }),
+        ...(failureCode ? { failureCode } : {}),
+        valueKind,
+        lengthClass,
+        events: o.trace?.events ? [...o.trace.events] : (o.filled ? ["input", "change"] : []),
+        readback: o.trace?.readback ?? (o.filled ? "kept" : o.detail === "kept_not" ? "lost" : "unverified"),
+        ...(o.via ? { via: o.via } : {}),
+        ...(typeof o.score === "number" && Number.isFinite(o.score) ? { score: Math.round(o.score * 1000) / 1000 } : {}),
+        ms: clampInt(pair.ms, 0, MAX_MS),
+      });
+    }
+
+    const trace: FillTraceV2 = {
+      v: 2,
+      schemaVersion: 2,
+      extensionVersion: input.extensionVersion || "0.0.0",
+      ...(input.build ? { build: input.build } : {}),
+      id: input.id,
+      createdAt: input.createdAt ?? new Date().toISOString(),
+      trigger: input.trigger,
+      exit: input.exit,
+      portal: PORTAL.test(input.portal) ? input.portal : "other",
+      ...(input.host ? { host: input.host.toLowerCase() } : {}),
+      ...(input.pageId ? { pageId: input.pageId } : {}),
+      ...(input.stepInfo ? { stepInfo: input.stepInfo } : {}),
+      ...(input.domFingerprint ? { domFingerprint: input.domFingerprint } : {}),
+      scan: {
+        fields: count(input.scan.fields),
+        disabled: disabledCount,
+        capped: input.scan.capped === true,
+        nodesCapped: input.scan.nodesCapped === true,
+        unread: count(input.scan.unread),
+      },
+      filled: count(input.pairs.filter(p => p.outcome.filled).length),
+      inventory,
+      attempts,
+      ...(input.ms ? { ms: input.ms } : {}),
+      ...(input.calls ? { calls: input.calls } : {}),
+    };
+    return validateFillTraceV2(trace);
+  } catch {
+    return null;
+  }
+}
 
 /** The form audit at a flush finds nothing the page would refuse the submit for: no invalid field and no empty required one. Anything else, or a malformed audit, is not learnable. */
 export function learnableSubmit(audit: FormAuditReport): boolean {

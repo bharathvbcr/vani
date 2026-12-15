@@ -39,6 +39,7 @@ import { checkResumeFile, checkResumeName, legacyResumeInfo, resumeKey, reuseLeg
 import { coverKey, runCover } from "./cover";
 import { askWithin, budgeted } from "./nativewait";
 import { type FillReport, type FillReportMeta, validateFillReport, validateFillReportMeta } from "./fillreportwire";
+import { putDiagRecord } from "./diag-store";
 import {
   CONFIRM_WAIT_MS,
   POST_REDIRECT_CONFIRM_WAIT_MS,
@@ -80,18 +81,18 @@ function hostOfURL(u: string | undefined): string | null {
   try { return new URL(u ?? "").hostname || null; } catch { return null; }
 }
 
+let disabledCache: Bank | null = null;
+const syncDisabled = (b: Bank): Bank => (disabledCache = { version: 1, answers: {}, settings: b.settings }, b);
+export const resetDisabledHostsCache = (): void => { disabledCache = null; };
+const getDisabled = (): Promise<Bank | null> => disabledCache ? Promise.resolve(disabledCache) : loadBank().then(b => syncDisabled(b), () => null);
+
 /**
  * Report a validated fill report for hosts the browser named (never the page). Dropped silently, nothing sent, when the
- * owner turned Vani off for any of those hosts or the bank that says so cannot be read. The Mac app call is not awaited.
+ * owner turned Vani off for any of those hosts or the disabled list cannot be read. The Mac app call is not awaited.
  */
 async function sendFillReport(report: FillReport, host: string, topHost: string): Promise<void> {
-  let held: Bank;
-  try {
-    held = await loadBank({ fresh: true }); // the owner's disabled list as it is now, as capture reads it
-  } catch {
-    return;
-  }
-  if ([host, topHost].some(h => hostDisabled(held, h))) return;
+  const held = await getDisabled();
+  if (!held || [host, topHost].some(h => hostDisabled(held, h))) return;
   const meta = validateFillReportMeta({ host, topHost, version: chrome.runtime.getManifest().version, build: BUILD, dropped: 0 });
   if (meta === null) return;
   const { dropped: _dropped, ...rest } = meta;
@@ -108,7 +109,7 @@ function str(x: unknown): string {
 const locked = createLock();
 
 async function update(fn: (b: Bank) => Bank): Promise<Bank> {
-  return locked(() => updateBank(fn));
+  return syncDisabled(await locked(() => updateBank(fn)));
 }
 
 export type NativeOpBudgetKey =
@@ -1478,6 +1479,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "replaceBank": {
       const { bank, droppedSecret } = parseBank(msg.json); // throws on a malformed file
       await locked(() => replaceBank(bank));
+      syncDisabled(bank);
       const answers = Object.keys(bank.answers).length;
       void logActivity({ event: "import", counts: { answers, droppedSecret } });
       return { ok: true, answers, droppedSecret };
@@ -1505,24 +1507,30 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "bootContent": {
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       if (ctx.hosts !== null) {
-        try {
-          const held = await loadBank();
-          if (ctx.hosts.some(h => hostDisabled(held, h))) {
-            await deferredBoot.record(ctx.tabId, ctx.frameId, ctx.hosts);
-            return { ok: true, injected: false, disabled: true };
-          }
-        } catch {
-          // If the bank cannot be read yet, still inject content.js so the page can surface bank-unreadable UI.
+        const held = await getDisabled();
+        if (held && ctx.hosts.some(h => hostDisabled(held, h))) {
+          await deferredBoot.record(ctx.tabId, ctx.frameId, ctx.hosts);
+          return { ok: true, injected: false, disabled: true };
         }
       }
       await chrome.scripting.executeScript({ target: { tabId: ctx.tabId, frameIds: [ctx.frameId] }, files: ["content.js"] });
       return { ok: true, injected: true };
     }
-    case "bootCrawler": {
-      if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) return { error: "Job scraping is not part of this build.", code: "unavailable" };
+    case "bootCrawler":
+    case "bootDiagCapture": {
+      const diag = msg.type === "bootDiagCapture";
+      if (!diag && typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) return { error: "Job scraping is not part of this build.", code: "unavailable" };
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
-      await chrome.scripting.executeScript({ target: { tabId: ctx.tabId, frameIds: [ctx.frameId] }, files: ["crawler.js"] });
+      await chrome.scripting.executeScript({ target: { tabId: ctx.tabId, frameIds: [ctx.frameId] }, files: [diag ? "diag-capture.js" : "crawler.js"] });
       return { ok: true, injected: true };
+    }
+    case "diagTrace": {
+      const own = ctx.hosts?.[0];
+      if (!own) return { error: "bad fill trace", code: "bad_request" };
+      const held = await getDisabled();
+      if (held && ctx.hosts!.some(h => hostDisabled(held, h))) return { ok: true, skipped: true };
+      void putDiagRecord({ ...msg.trace, host: own, ...(BUILD ? { build: BUILD } : {}) }, msg.snapshot).catch(() => undefined);
+      return { ok: true };
     }
     case "frameReady": {
       // Only a content script is in a frame; the popup has no tab and no frameId.

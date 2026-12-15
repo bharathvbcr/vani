@@ -155,6 +155,42 @@ export function evaluateWrites(
   return out;
 }
 
+export interface WriteDiagnostic extends WriteCheck {
+  refIndex: number;
+  readback: "kept" | "lost";
+  failureCode?: "overwritten";
+}
+
+/** Pre-submit write readback check with normalized failure reason codes for FillTraceV2. */
+export function evaluateWriteDiagnostics(
+  refs: readonly FieldRef[],
+  userEdited: ElementSetLike = userEditedDrafts,
+): WriteDiagnostic[] {
+  const out: WriteDiagnostic[] = [];
+  for (let i = 0; i < refs.length; i++) {
+    const ref = refs[i]!;
+    const el = ref.els[0];
+    if (!el) continue;
+    const drafted = draftHeld(ref, userEdited);
+    if (drafted !== undefined) {
+      out.push({ refIndex: i, label: ref.info.label, held: drafted, readback: drafted ? "kept" : "lost", ...(drafted ? {} : { failureCode: "overwritten" as const }) });
+      continue;
+    }
+    const mark = el.getAttribute("data-vani-file");
+    if (mark !== null && ref.info.kind === "file") {
+      const expected = parseFileMark(mark);
+      const held = expected !== null && fileAttached(el, expected);
+      out.push({ refIndex: i, label: ref.info.label, held, readback: held ? "kept" : "lost", ...(held ? {} : { failureCode: "overwritten" as const }) });
+      continue;
+    }
+    const status = writeStatus(el, readRefValue(ref));
+    if (status === "none") continue;
+    const held = status === "held";
+    out.push({ refIndex: i, label: ref.info.label, held, readback: held ? "kept" : "lost", ...(held ? {} : { failureCode: "overwritten" as const }) });
+  }
+  return out;
+}
+
 /** Required cover-letter file refs on the form. */
 export function requiredCoverRefs(refs: readonly FieldRef[]): FieldRef[] {
   return refs.filter(r => r.info.required && isCoverField(r.info));

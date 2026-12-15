@@ -37,7 +37,12 @@ func EvaluatePortal(
 	persona PersonaBankFile,
 	ask autofill.Asker,
 ) (PortalScorecard, error) {
+	fixtureID := payload.FixtureID
+	if fixtureID == "" {
+		fixtureID = truth.FixtureID
+	}
 	sc := PortalScorecard{
+		FixtureID:       fixtureID,
 		Portal:          payload.Portal,
 		Fixture:         payload.Fixture,
 		Host:            payload.Host,
@@ -47,11 +52,17 @@ func EvaluatePortal(
 
 	// Stage 1: Deterministic extension fill.
 	detMetrics, detDiags := ScoreStage(payload.Portal, StageDeterministic, payload.Deterministic.Observed, truth)
+	for i := range detDiags {
+		detDiags[i].FixtureID = fixtureID
+	}
 	sc.Deterministic = detMetrics
 	sc.Diagnostics = append(sc.Diagnostics, detDiags...)
 
 	// Stage 2: Embedding similarity fill.
 	embMetrics, embDiags := ScoreStage(payload.Portal, StageEmbedding, payload.Embedding.Observed, truth)
+	for i := range embDiags {
+		embDiags[i].FixtureID = fixtureID
+	}
 	sc.Embedding = embMetrics
 	sc.Diagnostics = append(sc.Diagnostics, embDiags...)
 
@@ -67,13 +78,14 @@ func EvaluatePortal(
 	}
 	for _, leak := range leaks {
 		sc.Diagnostics = append(sc.Diagnostics, Diagnostic{
-			Portal:   payload.Portal,
-			Stage:    StageRework,
-			FieldID:  "prompt",
-			Label:    "UserPrompt",
-			Category: CategoryPersonal,
-			Kind:     "personal_leak",
-			Reason:   leak,
+			FixtureID: fixtureID,
+			Portal:    payload.Portal,
+			Stage:     StageRework,
+			FieldID:   "prompt",
+			Label:     "UserPrompt",
+			Category:  CategoryPersonal,
+			Kind:      "personal_leak",
+			Reason:    leak,
 		})
 	}
 
@@ -99,16 +111,20 @@ func EvaluatePortal(
 
 	for _, rej := range res.Rejected {
 		sc.Diagnostics = append(sc.Diagnostics, Diagnostic{
-			Portal:   payload.Portal,
-			Stage:    StageRework,
-			FieldID:  rej.ID,
-			Label:    rej.ID,
-			Category: CategoryStandard,
-			Kind:     "proposal_rejected",
-			Reason:   rej.Why,
+			FixtureID: fixtureID,
+			Portal:    payload.Portal,
+			Stage:     StageRework,
+			FieldID:   rej.ID,
+			Label:     rej.ID,
+			Category:  CategoryStandard,
+			Kind:      "proposal_rejected",
+			Reason:    rej.Why,
 		})
 	}
 
+	for i := range rewDiags {
+		rewDiags[i].FixtureID = fixtureID
+	}
 	sc.Rework = rewMetrics
 	sc.Diagnostics = append(sc.Diagnostics, rewDiags...)
 	sc.Attribution = computeAttribution(sc.Deterministic, sc.Embedding, sc.Rework)
@@ -178,15 +194,30 @@ func EvaluateAll(ctx context.Context, opts Options) (Scorecard, error) {
 
 	portals := make([]PortalScorecard, 0, len(index.Portals))
 	for _, entry := range index.Portals {
+		labelKey := entry.FixtureID
+		if labelKey == "" {
+			labelKey = entry.Portal
+		}
 		payload, err := readJSON[PortalPayload](filepath.Join(opts.PayloadsDir, entry.PayloadFile))
 		if err != nil {
-			return Scorecard{}, fmt.Errorf("eval: read payload %s: %w", entry.Portal, err)
+			return Scorecard{}, fmt.Errorf("eval: read payload %s: %w", labelKey, err)
+		}
+		if payload.FixtureID == "" && entry.FixtureID != "" {
+			payload.FixtureID = entry.FixtureID
 		}
 		truth, err := readJSON[GroundTruthFile](filepath.Join(opts.FixturesDir, entry.LabelsFile))
 		if err != nil {
-			return Scorecard{}, fmt.Errorf("eval: read labels %s: %w", entry.Portal, err)
+			return Scorecard{}, fmt.Errorf("eval: read labels %s: %w", labelKey, err)
 		}
-		ask, err := portalAsker(entry.Portal)
+		var ask autofill.Asker
+		if entry.FixtureID != "" {
+			ask, err = portalAsker(entry.FixtureID)
+			if err != nil {
+				ask, err = portalAsker(entry.Portal)
+			}
+		} else {
+			ask, err = portalAsker(entry.Portal)
+		}
 		if err != nil {
 			return Scorecard{}, err
 		}
@@ -197,7 +228,15 @@ func EvaluateAll(ctx context.Context, opts Options) (Scorecard, error) {
 		portals = append(portals, ps)
 	}
 
-	slices.SortFunc(portals, func(a, b PortalScorecard) int { return cmp.Compare(a.Portal, b.Portal) })
+	slices.SortFunc(portals, func(a, b PortalScorecard) int {
+		if c := cmp.Compare(a.Portal, b.Portal); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.FixtureID, b.FixtureID); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Fixture, b.Fixture)
+	})
 	sc := Scorecard{
 		Version:   1,
 		Mode:      opts.Mode,

@@ -95,7 +95,7 @@ describe("built bundles", () => {
   for (const dist of ["dist-chrome", "dist-safari"]) {
     test(`${dist} scripts are ASCII and parse under windows-1252`, () => {
       const files = readdirSync(join(root, dist)).filter(f => f.endsWith(".js"));
-      expect(files).toEqual(expect.arrayContaining(["background.js", "content-boot.js", "content.js", "crawler.js", "popup.js", "picker.js"]));
+      expect(files).toEqual(expect.arrayContaining(["background.js", "content-boot.js", "content.js", "crawler.js", "diag-capture.js", "popup.js", "picker.js"]));
       for (const f of files) {
         const bytes = readFileSync(join(root, dist, f));
         const high = bytes.findIndex(b => b > 0x7f);
@@ -107,7 +107,7 @@ describe("built bundles", () => {
     test(`${dist} minified bundles stay under size ceilings`, () => {
       // One owner for the per-bundle ceilings: BUDGET_BYTES above. A second table here drifted (background.js
       // stayed at 160 KB after BUDGET_BYTES moved to 168 KB) and failed CI on #550. Only the boot stub is extra.
-      const limits: Record<string, number> = { ...BUDGET_BYTES, "content-boot.js": 2 * KB };
+      const limits: Record<string, number> = { ...BUDGET_BYTES, "content-boot.js": 2 * KB, "diag-capture.js": 96 * KB };
       for (const [file, maxBytes] of Object.entries(limits)) {
         const size = readFileSync(join(root, dist, file)).byteLength;
         expect({ dist, file, size, maxBytes, within: size <= maxBytes }).toEqual({ dist, file, size, maxBytes, within: true });

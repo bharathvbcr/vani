@@ -34,7 +34,38 @@ export interface PortalInfo {
   isJobBoard: boolean;
   isMultiStep: boolean;
   stepInfo?: { currentStep: number; totalSteps: number; stepName?: string };
+  pageId?: string;
   tips: string[];
+}
+
+type StepEl = { getAttribute(n: string): string | null; textContent?: string | null };
+
+function detectStepInfo(qa: (s: string) => unknown[], q: (s: string) => unknown, path: string): PortalInfo["stepInfo"] | undefined {
+  const els = qa("[data-automation-id*='progressStep'],[data-automation-id*='stepItem'],[data-step],.wizard-step,.progress-step,.rcmProgressStep,.iCIMS_ProgressStep,[role='tablist'] [role='tab'],ol.steps>li,ul.steps>li,nav[aria-label*='progress' i] li,nav[aria-label*='step' i] li") as StepEl[];
+  if (els.length > 1) {
+    const i = Math.max(0, els.findIndex(el =>
+      el.getAttribute("aria-current") === "step" || el.getAttribute("aria-selected") === "true" || el.getAttribute("data-active") === "true"
+      || /\b(?:active|current|is-active)\b/.test(el.getAttribute("class") || "")
+      || el.getAttribute("data-automation-id")?.includes("active")));
+    return { currentStep: i + 1, totalSteps: els.length, stepName: els[i]?.textContent?.replace(/\s+/g, " ").trim().slice(0, 80) || `Step ${i + 1}` };
+  }
+  const pb = q("[role='progressbar'][aria-valuenow][aria-valuemax]") as StepEl | null;
+  if (pb) {
+    const now = Number(pb.getAttribute("aria-valuenow")), max = Number(pb.getAttribute("aria-valuemax"));
+    if (max > 1 && now >= 1 && now <= max) return { currentStep: Math.round(now), totalSteps: Math.round(max), stepName: pb.getAttribute("aria-label")?.trim() || `Step ${Math.round(now)}` };
+  }
+  const m = /\/(?:step|page|stage)[/-](\d+)(?:\/|$)/.exec(path);
+  const n = m ? Number(m[1]) : 0;
+  return n >= 1 && n <= 20 ? { currentStep: n, totalSteps: n, stepName: `Step ${n}` } : undefined;
+}
+
+function computePageId(portal: PortalId, path: string, step?: PortalInfo["stepInfo"]): string {
+  if (step) {
+    const slug = (step.stepName ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32);
+    return `${portal}:step-${step.currentStep}${slug ? `-${slug}` : ""}`;
+  }
+  const segs = path.split("/").filter(s => s && !/^(?:[0-9a-f-]{8,}|\d+)$/i.test(s)).slice(-2);
+  return `${portal}:${segs.join("/") || "root"}`;
 }
 
 export interface QueryableDoc {
@@ -79,11 +110,21 @@ export function detectPortal(
   const q = (sel: string): unknown => (currentDoc?.querySelector ? currentDoc.querySelector(sel) : null);
   const qa = (sel: string): unknown[] => (currentDoc?.querySelectorAll ? Array.from(currentDoc.querySelectorAll(sel)) : []);
 
+  const finalize = (info: PortalInfo): PortalInfo => {
+    const stepInfo = info.stepInfo ?? (info.isATS ? detectStepInfo(qa, q, path) : undefined);
+    const pageId = computePageId(info.id, path, stepInfo);
+    return {
+      ...info,
+      ...(stepInfo ? { stepInfo, isMultiStep: info.isMultiStep || stepInfo.totalSteps > 1 } : {}),
+      pageId,
+    };
+  };
+
   // 0. Job sites Vani never reads (jobsites.ts), told by host alone: nothing on the page is read to
   // decide it, and no form or listing check below can claim the page and offer Scrape.
   const site = jobSiteOf(host);
   if (site && !site.readsPages) {
-    return {
+    return finalize({
       id: site.id === "glassdoor" ? "glassdoor" : "naukri",
       name: `${site.name} Jobs`,
       badge: site.name,
@@ -95,29 +136,15 @@ export function detectPortal(
         `${site.name}'s terms forbid automated reading, so Vani does not scrape or crawl its pages.`,
         `Search ${site.name} from the Vani popup's job-site search, then open a job's own apply page to fill it with Vani.`,
       ],
-    };
+    });
   }
 
   const hostKind = classifyHost(host);
 
   // 1. Workday
   if (hostKind === "workday") {
-    let stepInfo: PortalInfo["stepInfo"] | undefined;
-    // Workday multi-step indicator
-    const stepEls = qa("[data-automation-id*='progressStep'], [data-automation-id*='stepItem']") as Array<{
-      getAttribute(name: string): string | null;
-      classList?: { contains(c: string): boolean };
-      textContent?: string | null;
-    }>;
-    if (stepEls.length > 1) {
-      const activeIdx = stepEls.findIndex(el => el.getAttribute("aria-current") === "step" || el.classList?.contains("active") || el.getAttribute("data-automation-id")?.includes("active"));
-      stepInfo = {
-        currentStep: activeIdx >= 0 ? activeIdx + 1 : 1,
-        totalSteps: stepEls.length,
-        stepName: stepEls[activeIdx >= 0 ? activeIdx : 0]?.textContent?.trim() || "Application Step",
-      };
-    }
-    return {
+    const stepInfo = detectStepInfo(qa, q, path);
+    return finalize({
       id: "workday",
       name: "Workday ATS",
       badge: "Workday",
@@ -131,7 +158,7 @@ export function detectPortal(
         "Check each section accordion before clicking Continue.",
         "Resume and Experience fields often populate automatically on later steps.",
       ],
-    };
+    });
   }
 
   // 2. Greenhouse
@@ -140,7 +167,7 @@ export function detectPortal(
     (hostKind !== "lever" && q("form#application_form, form#application-form, .application--form, div#app_body, [data-qa='greenhouse-job-board']") !== null) ||
     (qa("script") as Array<{ src?: string }>).some(s => s.src?.includes("greenhouse.io"))
   ) {
-    return {
+    return finalize({
       id: "greenhouse",
       name: "Greenhouse",
       badge: "Greenhouse",
@@ -152,7 +179,7 @@ export function detectPortal(
         "Single-page form: Fill populates contact, questions, and custom dropdowns at once.",
         "EEOC / Self-identification choices are mapped seamlessly to Greenhouse options.",
       ],
-    };
+    });
   }
 
   // 3. Lever
@@ -161,7 +188,7 @@ export function detectPortal(
     q(".application-form, .lever-job, [data-qa='lever-application']") !== null ||
     (qa("script") as Array<{ src?: string }>).some(s => s.src?.includes("lever.co"))
   ) {
-    return {
+    return finalize({
       id: "lever",
       name: "Lever",
       badge: "Lever",
@@ -173,7 +200,7 @@ export function detectPortal(
         "Lever uses simple linear forms. URLs for LinkedIn, GitHub, and Portfolio map directly.",
         "Open answers stay blank until a saved answer or a grounded draft can fill them.",
       ],
-    };
+    });
   }
 
   // 4. Ashby
@@ -185,7 +212,7 @@ export function detectPortal(
     const isAshbyBoardPath = hostKind === "ashby" && /^\/[^/]+\/?$/.test(path);
     const hasAshbyBoardDom = q(".ashby-job-posting-brief, .ashby-job-posting-brief-list, .ashby-job-board-heading") !== null;
     const isSinglePosting = q(".ashby-job-posting-heading, .ashby-job-posting-description, [class*='ashby-application']") !== null;
-    return {
+    return finalize({
       id: "ashby",
       name: "Ashby",
       badge: "Ashby",
@@ -197,12 +224,12 @@ export function detectPortal(
         "Ashby uses modern React comboboxes and multi-select pill inputs.",
         "Typeahead options and custom date widgets are supported with simulated keyboard inputs.",
       ],
-    };
+    });
   }
 
   // 5. SmartRecruiters
   if (hostKind === "smartrecruiters" || q("[data-smartrecruiters]") !== null) {
-    return {
+    return finalize({
       id: "smartrecruiters",
       name: "SmartRecruiters",
       badge: "SmartRecruiters",
@@ -213,12 +240,12 @@ export function detectPortal(
       tips: [
         "SmartRecruiters splits Personal Info and Experience. Step through each section to auto-fill.",
       ],
-    };
+    });
   }
 
   // 6. Taleo / Oracle Cloud
   if (hostKind === "taleo" || q("#taleoContent, [data-taleo]") !== null) {
-    return {
+    return finalize({
       id: "taleo",
       name: "Taleo (Oracle)",
       badge: "Taleo",
@@ -229,12 +256,12 @@ export function detectPortal(
       tips: [
         "Taleo portals use multiple tabs/steps. Keep Vani's floating panel open to review missed fillings.",
       ],
-    };
+    });
   }
 
   // 7. iCIMS
   if (hostKind === "icims" || q("iframe[src*='icims.com']") !== null) {
-    return {
+    return finalize({
       id: "icims",
       name: "iCIMS ATS",
       badge: "iCIMS",
@@ -245,12 +272,12 @@ export function detectPortal(
       tips: [
         "iCIMS forms often live inside nested frames; Vani queries each frame and aggregates coverage.",
       ],
-    };
+    });
   }
 
   // 8. BambooHR
   if (hostKind === "bamboohr") {
-    return {
+    return finalize({
       id: "bamboohr",
       name: "BambooHR",
       badge: "BambooHR",
@@ -259,12 +286,12 @@ export function detectPortal(
       isJobBoard: !q("form"),
       isMultiStep: false,
       tips: ["BambooHR uses clean, straightforward applications. Fill completes them in one go."],
-    };
+    });
   }
 
   // 9. Rippling
   if (hostKind === "rippling" || q("[data-rippling]") !== null) {
-    return {
+    return finalize({
       id: "rippling",
       name: "Rippling ATS",
       badge: "Rippling",
@@ -273,7 +300,7 @@ export function detectPortal(
       isJobBoard: false,
       isMultiStep: false,
       tips: ["Rippling applications feature dynamic multi-choice questions. Review yellow marks."],
-    };
+    });
   }
 
   // 10. SAP SuccessFactors
@@ -292,7 +319,7 @@ export function detectPortal(
       url.searchParams.has("career_job_req_id") ||
       url.searchParams.has("jobId") ||
       path.includes("/job/");
-    return {
+    return finalize({
       id: "successfactors",
       name: "SAP SuccessFactors",
       badge: "SuccessFactors",
@@ -305,12 +332,12 @@ export function detectPortal(
         "SAP SuccessFactors applications span multiple pages and collapsible sections: click Fill on each step as you advance.",
         "Forms inside embedded frames are detected automatically; review required dropdowns and profile fields before clicking Next.",
       ],
-    };
+    });
   }
 
   // 11. Major Job Boards
   if (hostKind === "linkedin") {
-    return {
+    return finalize({
       id: "linkedin",
       name: "LinkedIn Jobs",
       badge: "LinkedIn",
@@ -324,11 +351,11 @@ export function detectPortal(
           "Click 'Scrape Jobs' to extract all visible job listings and check real-time relevance.",
           "LinkedIn Easy Apply forms are supported across all multi-step review dialogs.",
         ],
-    };
+    });
   }
 
   if (hostKind === "indeed") {
-    return {
+    return finalize({
       id: "indeed",
       name: "Indeed",
       badge: "Indeed",
@@ -339,7 +366,7 @@ export function detectPortal(
       tips: store
         ? ["Open an Indeed application form and click Fill to use your saved answers."]
         : ["Use 'Scrape Jobs' on Indeed search pages to rank and filter postings by relevance score."],
-    };
+    });
   }
 
   // Generic Job Board detection
@@ -348,7 +375,7 @@ export function detectPortal(
     qa("a[href*='/job/'], a[href*='/careers/'], a[href*='/position/'], [class*='job-card'], [class*='job-listing']").length >= 3;
 
   if (isLikelyBoard && !q("input[type=file], form button[type=submit]")) {
-    return {
+    return finalize({
       id: "job_board",
       name: "Job Listings Board",
       badge: "Job Board",
@@ -359,14 +386,14 @@ export function detectPortal(
       tips: store
         ? ["Open a posting's application form and click Fill to use your saved answers."]
         : ["Job board detected: Click 'Scrape Jobs' to extract all listings and compute relevance in real-time."],
-    };
+    });
   }
 
   // Generic ATS detection
   const hasForm = q("form") !== null;
   const hasInputs = qa("input, select, textarea").length >= 3;
   if (hasForm && hasInputs) {
-    return {
+    return finalize({
       id: "generic_ats",
       name: "Career Application",
       badge: "Application",
@@ -377,10 +404,10 @@ export function detectPortal(
       tips: [
         "Custom career portal detected: Vani will automatically map form fields, highlight review items, and track missed fillings.",
       ],
-    };
+    });
   }
 
-  return {
+  return finalize({
     id: "general",
     name: "Web Page",
     badge: "Web Page",
@@ -391,5 +418,5 @@ export function detectPortal(
     tips: [store
       ? "Vani is ready: open an application form to auto-fill it."
       : "Vani is ready: open an application form to auto-fill or a careers page to scrape listings."],
-  };
+  });
 }

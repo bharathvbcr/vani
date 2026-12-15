@@ -187,6 +187,7 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 		if !found {
 			if !lbl.Abstain {
 				m.Fillable++
+				m.Missed++
 				if lbl.HeldOut {
 					m.HeldOutFillable++
 				}
@@ -214,6 +215,7 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 			if isFilled {
 				m.Filled++
 				m.Wrong++
+				m.MisMapped++
 				m.AbstainFilled++
 				diags = append(diags, Diagnostic{
 					Portal:   portal,
@@ -235,16 +237,38 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 			m.HeldOutFillable++
 		}
 		if !isFilled {
+			m.Missed++
+			reason := obs.MissedReason
+			if reason == "" {
+				reason = obs.Reason
+			}
+			if reason == "" {
+				reason = "fillable field was not filled"
+			}
+			diags = append(diags, Diagnostic{
+				Portal:   portal,
+				Stage:    stage,
+				FieldID:  fieldID,
+				Label:    obs.Label,
+				Category: lbl.Category,
+				Kind:     "missed",
+				Expected: lbl.Expected,
+				Reason:   reason,
+			})
 			continue
 		}
 		m.Filled++
 		if valuesMatch(actual, lbl.Expected) {
 			m.Correct++
+			if obs.Verified == nil || *obs.Verified {
+				m.Verified++
+			}
 			if lbl.HeldOut {
 				m.HeldOutCorrect++
 			}
 		} else {
 			m.Wrong++
+			m.MisMapped++
 			kind := "wrong_fill"
 			reason := fmt.Sprintf("filled %v, expected %v", actual, lbl.Expected)
 			if lbl.Category == CategoryLegal || lbl.Category == CategoryWorkAuthorization {
@@ -315,6 +339,9 @@ func addMetrics(dst *StageMetrics, src StageMetrics) {
 	dst.Fillable += src.Fillable
 	dst.AbstainTotal += src.AbstainTotal
 	dst.Filled += src.Filled
+	dst.Verified += src.Verified
+	dst.Missed += src.Missed
+	dst.MisMapped += src.MisMapped
 	dst.Correct += src.Correct
 	dst.Wrong += src.Wrong
 	dst.AbstainFilled += src.AbstainFilled
@@ -396,5 +423,67 @@ func EvaluateGate(sc Scorecard, cfg GateConfig) GateResult {
 	return GateResult{
 		Passed:   len(failures) == 0,
 		Failures: failures,
+	}
+}
+
+func stageDelta(cur, base StageMetrics) MetricDelta {
+	return MetricDelta{
+		PrecisionDelta: round4(cur.Precision - base.Precision),
+		RecallDelta:    round4(cur.Recall - base.Recall),
+		F1Delta:        round4(cur.F1 - base.F1),
+		FilledDelta:    cur.Filled - base.Filled,
+		VerifiedDelta:  cur.Verified - base.Verified,
+		MissedDelta:    cur.Missed - base.Missed,
+		MisMappedDelta: cur.MisMapped - base.MisMapped,
+		WrongDelta:     cur.Wrong - base.Wrong,
+	}
+}
+
+func portalDeltaKey(p PortalScorecard) string {
+	if p.FixtureID != "" {
+		return p.FixtureID
+	}
+	return p.Portal
+}
+
+// ComputeBaselineDelta computes per-fixture/portal and aggregate accuracy deltas between current and baseline scorecards.
+func ComputeBaselineDelta(current, baseline Scorecard) BaselineDelta {
+	baseByKey := make(map[string]PortalScorecard, len(baseline.Portals))
+	baseByPortal := make(map[string]PortalScorecard, len(baseline.Portals))
+	for _, bp := range baseline.Portals {
+		baseByKey[portalDeltaKey(bp)] = bp
+		if _, exists := baseByPortal[bp.Portal]; !exists {
+			baseByPortal[bp.Portal] = bp
+		}
+	}
+	portals := make([]PortalDelta, 0, len(current.Portals))
+	for _, cp := range current.Portals {
+		key := portalDeltaKey(cp)
+		bp, ok := baseByKey[key]
+		if !ok {
+			bp, ok = baseByPortal[cp.Portal]
+		}
+		pd := PortalDelta{
+			Key:        key,
+			FixtureID:  cp.FixtureID,
+			Portal:     cp.Portal,
+			NewFixture: !ok,
+		}
+		if ok {
+			pd.Deterministic = stageDelta(cp.Deterministic, bp.Deterministic)
+			pd.Embedding = stageDelta(cp.Embedding, bp.Embedding)
+			pd.Rework = stageDelta(cp.Rework, bp.Rework)
+		} else {
+			pd.Deterministic = stageDelta(cp.Deterministic, StageMetrics{})
+			pd.Embedding = stageDelta(cp.Embedding, StageMetrics{})
+			pd.Rework = stageDelta(cp.Rework, StageMetrics{})
+		}
+		portals = append(portals, pd)
+	}
+	return BaselineDelta{
+		Portals:       portals,
+		Deterministic: stageDelta(current.Aggregate.Deterministic, baseline.Aggregate.Deterministic),
+		Embedding:     stageDelta(current.Aggregate.Embedding, baseline.Aggregate.Embedding),
+		Rework:        stageDelta(current.Aggregate.Rework, baseline.Aggregate.Rework),
 	}
 }

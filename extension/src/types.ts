@@ -73,6 +73,35 @@ export interface FieldInfo {
    * at yellow review confidence when no exact section-prefixed answer exists.
    */
   sectionPrefix?: string;
+  /** Raw DOM tag name (lowercased, e.g. "input", "select", "textarea", "div"). */
+  tagName?: string;
+  /** Raw input type attribute (for <input> elements). */
+  inputType?: string;
+  /** Raw ARIA role attribute, if present. */
+  ariaRole?: string;
+  /** Resolved accessible name (aria-labelledby / aria-label / label). */
+  accessibleName?: string;
+  /** Visible label text from <label> or enclosing question container. */
+  visibleLabel?: string;
+  /** Raw placeholder attribute text, if present. */
+  placeholder?: string;
+  /** Resolved help text from aria-describedby, if present. */
+  helpText?: string;
+  /** True when the control is disabled (disabled attribute or aria-disabled="true"). */
+  disabled?: boolean;
+  /** Repeating or named section heading, when applicable. */
+  sectionName?: string;
+  /** 1-based repeating-section entry index, when applicable. */
+  repeatIndex?: number;
+}
+
+/** Mapping provenance for a field (including mapped, unmapped, and ambiguous fields). */
+export interface FieldProvenance {
+  status: "mapped" | "unmapped" | "ambiguous";
+  targetKey?: string;
+  score?: number;
+  rule?: MatchVia;
+  runnerUp?: { key: string; via: MatchVia; score: number };
 }
 
 /** One remembered answer. */
@@ -117,6 +146,8 @@ export interface Match {
    * wordings are one question. Only when X's value fits this field and is not stale.
    */
   alternative?: { answer: Answer; value: string[]; wording: string };
+  /** Runner-up candidate from matching, recorded for diagnostic provenance. */
+  runnerUp?: { key: string; via: MatchVia; score: number };
   /**
    * Set when an embedding chose this fill (similar.ts: a new question read as a saved one, or an option read as the saved
    * choice). It is yellow for that reading, not for the answer, so the fill coming back unchanged does not mark the

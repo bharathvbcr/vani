@@ -73,6 +73,7 @@ export interface ScanViolationOptions {
 }
 
 export interface FixtureManifestEntry {
+  fixture_id?: string;
   portal: string;
   file: string;
   host: string;
@@ -81,6 +82,32 @@ export interface FixtureManifestEntry {
   sourceKind?: FixtureSourceKind;
   domFingerprint?: string;
   sourceUrl?: string;
+}
+
+/** Stable unique fixture identifier (prefers explicit fixture_id, else filename stem). */
+export function fixtureIdOf(entry: { fixture_id?: string; file: string; portal?: string }): string {
+  if (entry.fixture_id && entry.fixture_id.trim()) return entry.fixture_id.trim();
+  const stem = basename(entry.file).replace(/\.html$/i, "").replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-|-$/g, "");
+  return stem || entry.portal || "fixture";
+}
+
+export interface BundleToFixtureOptions {
+  outPath: string;
+  manifestPath?: string;
+  fixtureId?: string;
+  capturedAt?: string;
+  allowedEmails?: string[];
+}
+
+export interface BundleToFixtureResult {
+  fixtureId: string;
+  portal: string;
+  host: string;
+  domFingerprint: string;
+  htmlPath: string;
+  labelsPath: string;
+  manifestPath: string;
+  fieldCount: number;
 }
 
 export interface FixtureManifest {
@@ -701,24 +728,162 @@ function parseArgs(argv: string[]): Record<string, string | boolean> {
   return out;
 }
 
+/**
+ * Convert an exported local diagnostic bundle (.vani-bundle.json) into a sanitized HTML fixture,
+ * scaffolded .labels.json ground-truth file, structural domFingerprint, and unique fixture_id
+ * entry in manifest.json.
+ */
+export async function convertBundleToFixture(
+  rawBundle: unknown,
+  opts: BundleToFixtureOptions,
+): Promise<BundleToFixtureResult> {
+  if (!rawBundle || typeof rawBundle !== "object") {
+    throw new Error("Diagnostic bundle must be a JSON object");
+  }
+  const bundle = rawBundle as {
+    bundleVersion?: unknown;
+    exportedAt?: unknown;
+    trace?: {
+      v?: unknown;
+      portal?: unknown;
+      host?: unknown;
+      pageId?: unknown;
+      createdAt?: unknown;
+      inventory?: Array<{
+        label?: string;
+        name?: string;
+        kind?: string;
+        disabled?: boolean;
+        provenance?: { status?: string; targetKey?: string };
+      }>;
+    };
+    snapshot?: { html?: unknown; domFingerprint?: unknown };
+  };
+  if (!bundle.trace || typeof bundle.trace !== "object" || !bundle.snapshot || typeof bundle.snapshot.html !== "string") {
+    throw new Error("Diagnostic bundle is missing trace or snapshot.html");
+  }
+  const portal = String(bundle.trace.portal ?? "other").trim().toLowerCase() || "other";
+  const host = String(bundle.trace.host ?? "").trim().toLowerCase();
+  const capturedAt = opts.capturedAt
+    ?? (typeof bundle.trace.createdAt === "string" && bundle.trace.createdAt.length >= 10
+      ? bundle.trace.createdAt.slice(0, 10)
+      : new Date().toISOString().slice(0, 10));
+
+  const sanitized = sanitizeHtml(bundle.snapshot.html, {
+    portal,
+    host,
+    capturedAt,
+    rejectViolations: true,
+    allowedEmails: opts.allowedEmails,
+  });
+  const domFingerprint = computeDomFingerprint(sanitized.html);
+
+  const htmlPath = resolve(opts.outPath);
+  const manifestPath = resolve(opts.manifestPath ?? join(dirname(htmlPath), "manifest.json"));
+  const relFile = relative(dirname(manifestPath), htmlPath).replaceAll("\\", "/");
+  const pageSlug = typeof bundle.trace.pageId === "string"
+    ? bundle.trace.pageId.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32)
+    : "";
+  const defaultId = fixtureIdOf({ file: relFile, portal }) || `${portal}${pageSlug ? `-${pageSlug}` : ""}-${domFingerprint.slice(0, 8)}`;
+  const fixtureId = (opts.fixtureId ?? defaultId).replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-|-$/g, "");
+
+  await mkdir(dirname(htmlPath), { recursive: true });
+  await writeFile(htmlPath, sanitized.html, "utf8");
+
+  const inventory = Array.isArray(bundle.trace.inventory) ? bundle.trace.inventory : [];
+  const fields = inventory
+    .filter(item => !item.disabled && (item.label || item.name))
+    .map(item => ({
+      match_name: item.name ?? "",
+      match_label: item.label ?? "",
+      category: "standard",
+      expected: [] as string[],
+      abstain: false,
+      personal: false,
+      held_out: false,
+      expected_stage: "deterministic",
+    }));
+
+  const labelsPath = htmlPath.replace(/\.html$/i, ".labels.json");
+  const labelsDoc = {
+    version: 1,
+    fixture_id: fixtureId,
+    portal,
+    fixture: basename(htmlPath),
+    host,
+    fields,
+  };
+  await writeFile(labelsPath, JSON.stringify(labelsDoc, null, 2) + "\n", "utf8");
+
+  await updateFixtureManifest(manifestPath, {
+    fixture_id: fixtureId,
+    portal,
+    file: relFile,
+    host,
+    capturedAt,
+    sanitizedBy: "extension/scripts/sanitize-fixture.ts",
+    sourceKind: "real_capture",
+    domFingerprint,
+  });
+
+  return {
+    fixtureId,
+    portal,
+    host,
+    domFingerprint,
+    htmlPath,
+    labelsPath,
+    manifestPath,
+    fieldCount: fields.length,
+  };
+}
+
 export async function runCli(argv: string[]): Promise<number> {
   const args = parseArgs(argv);
-  if (args.help || !args.input) {
-    console.log(
-      "Usage: bun run extension/scripts/sanitize-fixture.ts --input <file.html> --portal <portal> --out <dest.html> [--host <hostname>] [--captured-at YYYY-MM-DD] [--manifest <manifest.json>] [--check]",
-    );
-    return args.help ? 0 : 2;
-  }
-
-  const inputPath = resolve(String(args.input));
-  const rawHtml = await readFile(inputPath, "utf8");
-
   const allowedEmails = args["allow-email"]
     ? String(args["allow-email"])
         .split(",")
         .map(s => s.trim())
         .filter(Boolean)
     : undefined;
+
+  if (args["from-bundle"]) {
+    const bundlePath = resolve(String(args["from-bundle"]));
+    const rawBundle = JSON.parse(await readFile(bundlePath, "utf8")) as {
+      trace?: { portal?: string; createdAt?: string };
+    };
+    const portal = String(args.portal ?? rawBundle?.trace?.portal ?? "other").trim().toLowerCase() || "other";
+    const capturedAt = args["captured-at"] ? String(args["captured-at"]) : undefined;
+    const defaultFixturesDir = resolve(import.meta.dir, "../test/fixtures");
+    const dateSlug = (capturedAt ?? new Date().toISOString().slice(0, 10)).slice(0, 7);
+    const outPath = resolve(
+      args.out
+        ? String(args.out)
+        : join(defaultFixturesDir, `${portal}-bundle-${dateSlug}.html`),
+    );
+    const manifestPath = args.manifest ? resolve(String(args.manifest)) : join(dirname(outPath), "manifest.json");
+    const res = await convertBundleToFixture(rawBundle, {
+      outPath,
+      manifestPath,
+      fixtureId: args["fixture-id"] ? String(args["fixture-id"]) : undefined,
+      capturedAt,
+      allowedEmails,
+    });
+    console.log(
+      `converted bundle ${basename(bundlePath)} -> ${res.htmlPath} (fixture_id=${res.fixtureId}, portal=${res.portal}, fields=${res.fieldCount}, fingerprint=${res.domFingerprint}, labels=${res.labelsPath})`,
+    );
+    return 0;
+  }
+
+  if (args.help || !args.input) {
+    console.log(
+      "Usage: bun run extension/scripts/sanitize-fixture.ts (--input <file.html> --portal <portal> | --from-bundle <bundle.json>) [--out <dest.html>] [--fixture-id <id>] [--host <hostname>] [--captured-at YYYY-MM-DD] [--manifest <manifest.json>] [--check]",
+    );
+    return args.help ? 0 : 2;
+  }
+
+  const inputPath = resolve(String(args.input));
+  const rawHtml = await readFile(inputPath, "utf8");
 
   if (args.check) {
     const violations = scanFixtureViolations(rawHtml, { allowedEmails });
@@ -750,7 +915,9 @@ export async function runCli(argv: string[]): Promise<number> {
   const relFile = relative(dirname(manifestPath), outPath).replaceAll("\\", "/");
   const sourceKind = (args["source-kind"] === "synthetic" ? "synthetic" : "real_capture") as FixtureSourceKind;
   const domFingerprint = computeDomFingerprint(result.html);
+  const fixtureId = args["fixture-id"] ? String(args["fixture-id"]) : fixtureIdOf({ file: relFile, portal });
   await updateFixtureManifest(manifestPath, {
+    fixture_id: fixtureId,
     portal,
     file: relFile,
     host,

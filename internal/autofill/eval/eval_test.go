@@ -258,3 +258,119 @@ func TestEvaluateAllModes(t *testing.T) {
 		t.Fatalf("live mode rejected: %v", err)
 	}
 }
+
+func TestMultiFixtureSamePortalMissedDiagnosticsAndBaselineDelta(t *testing.T) {
+	dir := t.TempDir()
+	writeJSON := func(name string, v any) {
+		raw, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	p1, t1 := samplePayloadAndTruth()
+	p1.FixtureID = "workday-step1"
+	p1.Portal = "workday"
+	p1.Fixture = "workday-step1.html"
+	t1.FixtureID = "workday-step1"
+	t1.Portal = "workday"
+	t1.Fixture = "workday-step1.html"
+
+	p2, t2 := samplePayloadAndTruth()
+	p2.FixtureID = "workday-step2"
+	p2.Portal = "workday"
+	p2.Fixture = "workday-step2.html"
+	t2.FixtureID = "workday-step2"
+	t2.Portal = "workday"
+	t2.Fixture = "workday-step2.html"
+	// Leave one fillable field missed on step2 deterministic stage with an explicit missed_reason.
+	p2.Deterministic.Observed[1].Value = nil
+	p2.Deterministic.Observed[1].Filled = false
+	p2.Deterministic.Observed[1].MissedReason = "mapping-miss"
+
+	writeJSON("workday-step1.payload.json", p1)
+	writeJSON("workday-step2.payload.json", p2)
+	writeJSON("workday-step1.labels.json", t1)
+	writeJSON("workday-step2.labels.json", t2)
+	writeJSON("eval-persona-bank.json", samplePersona())
+	writeJSON("eval-rework-replay.json", map[string]any{
+		"version": 1,
+		"portals": map[string]any{
+			"workday-step1": map[string]any{"fields": []any{
+				map[string]any{"id": "a3", "action": "set", "value": []string{"Two weeks"}, "from": []string{"earliest start date"}, "basis": "bank", "confidence": "high", "reason": "from bank"},
+				map[string]any{"id": "a4", "action": "set", "from": []string{"work authorization"}, "basis": "bank", "confidence": "high", "reason": "from bank"},
+			}},
+			"workday-step2": map[string]any{"fields": []any{
+				map[string]any{"id": "a3", "action": "set", "value": []string{"Two weeks"}, "from": []string{"earliest start date"}, "basis": "bank", "confidence": "high", "reason": "from bank"},
+				map[string]any{"id": "a4", "action": "set", "from": []string{"work authorization"}, "basis": "bank", "confidence": "high", "reason": "from bank"},
+			}},
+		},
+	})
+	writeJSON("index.json", eval.PayloadIndex{
+		Version: 1,
+		Mode:    eval.ModeReplay,
+		Portals: []eval.PayloadIndexEntry{
+			{FixtureID: "workday-step1", Portal: "workday", PayloadFile: "workday-step1.payload.json", LabelsFile: "workday-step1.labels.json"},
+			{FixtureID: "workday-step2", Portal: "workday", PayloadFile: "workday-step2.payload.json", LabelsFile: "workday-step2.labels.json"},
+		},
+	})
+
+	sc, err := eval.EvaluateAll(context.Background(), eval.Options{
+		PayloadsDir: dir,
+		FixturesDir: dir,
+		Mode:        eval.ModeReplay,
+		Gate:        eval.DefaultGateConfig(),
+	})
+	if err != nil {
+		t.Fatalf("EvaluateAll failed: %v", err)
+	}
+	if len(sc.Portals) != 2 {
+		t.Fatalf("expected 2 coexisting workday fixtures, got %d", len(sc.Portals))
+	}
+	if sc.Portals[0].FixtureID != "workday-step1" || sc.Portals[1].FixtureID != "workday-step2" {
+		t.Fatalf("unexpected fixture_ids: %q, %q", sc.Portals[0].FixtureID, sc.Portals[1].FixtureID)
+	}
+	// Step 2 deterministic should record missed count and emit a "missed" diagnostic with mapping-miss reason.
+	if sc.Portals[1].Deterministic.Missed == 0 {
+		t.Fatalf("expected workday-step2 deterministic missed > 0")
+	}
+	foundMissed := false
+	for _, d := range sc.Portals[1].Diagnostics {
+		if d.Kind == "missed" && d.FixtureID == "workday-step2" && d.Reason == "mapping-miss" {
+			foundMissed = true
+		}
+	}
+	if !foundMissed {
+		t.Fatalf("expected missed diagnostic with reason mapping-miss on workday-step2")
+	}
+	if sc.Portals[0].Rework.Verified != sc.Portals[0].Rework.Correct || sc.Portals[0].Rework.MisMapped != 0 {
+		t.Fatalf("unexpected rework breakdown: filled=%d verified=%d missed=%d mis_mapped=%d",
+			sc.Portals[0].Rework.Filled, sc.Portals[0].Rework.Verified, sc.Portals[0].Rework.Missed, sc.Portals[0].Rework.MisMapped)
+	}
+
+	// ComputeBaselineDelta against a lower-recall baseline scorecard.
+	baseline := sc
+	baseline.Portals = append([]eval.PortalScorecard(nil), sc.Portals...)
+	baseline.Portals[0].Rework.Recall = 0.60
+	baseline.Portals[0].Rework.Filled -= 2
+	baseline.Portals[0].Rework.Verified -= 2
+	baseline.Portals[0].Rework.Missed += 2
+	baseline.Aggregate.Rework.Recall = 0.80
+	baseline.Aggregate.Rework.Filled -= 2
+	baseline.Aggregate.Rework.Verified -= 2
+	baseline.Aggregate.Rework.Missed += 2
+
+	delta := eval.ComputeBaselineDelta(sc, baseline)
+	if len(delta.Portals) != 2 {
+		t.Fatalf("expected 2 portal deltas, got %d", len(delta.Portals))
+	}
+	if delta.Portals[0].Key != "workday-step1" || delta.Portals[0].Rework.RecallDelta <= 0 {
+		t.Fatalf("expected positive recall delta for workday-step1, got %+v", delta.Portals[0])
+	}
+	if delta.Rework.FilledDelta != 2 || delta.Rework.VerifiedDelta != 2 || delta.Rework.MissedDelta != -2 {
+		t.Fatalf("unexpected aggregate rework delta: %+v", delta.Rework)
+	}
+}

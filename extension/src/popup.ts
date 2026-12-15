@@ -34,7 +34,11 @@ import { vaultView } from "./vaultview";
 import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
 import { type MutationResult, runMutation } from "./mutation";
 import { createModalController } from "./modal";
-import { SUPPORT_URLS, formatExtensionDiagnostics } from "./support";
+import { SUPPORT_URLS, formatBundleFilename, formatBundlePrivacySummary, formatExtensionDiagnostics } from "./support";
+import { verifyBundlePrivacy } from "./diag-privacy";
+import { latestDiagRecord } from "./diag-store";
+import { bankIdentifyingWords } from "./privacy";
+import type { DiagnosticBundle, RedactedDomSnapshot } from "./fillreportwire";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
@@ -2871,6 +2875,43 @@ if (supportCopyDiagBtn) {
     } catch {
       toast("Could not copy diagnostics.");
     }
+  };
+}
+
+const supportExportBundleBtn = $("#support-export-bundle") as HTMLButtonElement | null;
+if (supportExportBundleBtn) {
+  supportExportBundleBtn.onclick = async () => {
+    const statusEl = $("#support-diag-status") as HTMLElement | null;
+    const setStatus = (m: string) => { if (statusEl) statusEl.textContent = m; toast(m); };
+    supportExportBundleBtn.disabled = true;
+    try {
+      const version = chrome?.runtime?.getManifest?.()?.version || "unknown";
+      const latest = await latestDiagRecord();
+      if (!latest?.trace) return setStatus("No diagnostic fill trace recorded yet. Run Fill on a form first.");
+      let snapshot: RedactedDomSnapshot | undefined = latest.snapshot;
+      if (!snapshot && tabId !== undefined) {
+        try {
+          await chrome.scripting?.executeScript?.({ target: { tabId, frameIds: [0] }, files: ["diag-capture.js"] });
+          snapshot = ((await chrome.tabs?.sendMessage?.(tabId, { type: "diagSnapshot" }, { frameId: 0 })) as { snapshot?: RedactedDomSnapshot } | undefined)?.snapshot;
+        } catch {}
+      }
+      const bank = current ?? (await bg<{ bank?: Bank }>({ type: "getBank" }).then(r => r?.bank ?? null, () => null));
+      const exportedAt = new Date().toISOString();
+      const bundle: DiagnosticBundle = {
+        bundleVersion: 1, exportedAt, extensionVersion: version, schemaVersion: 2, trace: latest.trace,
+        ...(snapshot ? { snapshot } : {}),
+        privacyAttestation: { passed: false, checkedAt: exportedAt, checksRun: [], violations: [] },
+      };
+      const attestation = verifyBundlePrivacy(JSON.stringify(bundle), bank ? bankIdentifyingWords(bank) : []);
+      const summary = formatBundlePrivacySummary(attestation);
+      setStatus(summary);
+      if (!attestation.passed) return;
+      const url = URL.createObjectURL(new Blob([JSON.stringify({ ...bundle, privacyAttestation: attestation }, null, 2) + "\n"], { type: "application/json" }));
+      const a = Object.assign(document.createElement("a"), { href: url, download: formatBundleFilename(latest.trace.portal, exportedAt) });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      flashCopied(supportExportBundleBtn, "✓ Exported");
+    } catch { setStatus("Could not export diagnostic bundle."); } finally { supportExportBundleBtn.disabled = false; }
   };
 }
 

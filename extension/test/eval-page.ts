@@ -41,10 +41,12 @@ export interface ObservedField {
   options: string[];
   value: string[];
   filled: boolean;
+  verified?: boolean;
   fill_state: "confident" | "review" | "none" | "typed";
   via?: string;
   key?: string;
   reason?: string;
+  missed_reason?: string;
 }
 
 export interface EvalStageOutput {
@@ -154,9 +156,15 @@ async function runEvalStage(persona: PersonaBankFixture, opts: EvalPageOptions):
 
   const observed: ObservedField[] = sources.map((src, idx) => {
     const outcome = outcomes[idx];
+    const hasDomValue = src.value.some(v => v.trim() !== "");
+    const filled = outcome?.filled === true || hasDomValue;
+    const verified = filled && hasDomValue && outcome?.trace?.readback !== "lost";
     const fillState = src.filledBy
       ? (src.filledBy.review ? "review" : "confident")
-      : (src.value.some(v => v.trim() !== "") ? "typed" : "none");
+      : (hasDomValue ? "typed" : "none");
+    const missedReason = !filled
+      ? (outcome?.trace?.failureCode ?? outcome?.reason ?? src.reason ?? (src.match ? "unfilled" : "mapping-miss"))
+      : undefined;
     return {
       index: idx,
       ...(sourceToWire.has(idx) ? { wire_id: sourceToWire.get(idx) } : {}),
@@ -166,11 +174,13 @@ async function runEvalStage(persona: PersonaBankFixture, opts: EvalPageOptions):
       required: src.info.required,
       options: [...src.info.options],
       value: [...src.value],
-      filled: outcome?.filled === true || src.value.some(v => v.trim() !== ""),
+      filled,
+      verified,
       fill_state: fillState,
       ...(outcome?.via ? { via: outcome.via } : src.match?.via ? { via: src.match.via } : {}),
       ...(src.filledBy?.key ? { key: src.filledBy.key } : src.match?.answer.key ? { key: src.match.answer.key } : {}),
       ...(src.reason ? { reason: src.reason } : {}),
+      ...(missedReason ? { missed_reason: missedReason } : {}),
     };
   });
 

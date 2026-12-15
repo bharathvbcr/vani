@@ -14,7 +14,7 @@ import type { RelevanceResult } from "./relevance";
 import type { PortalInfo } from "./portal";
 import type { RepeatApply } from "./repeatapplywire";
 import type { FormAuditReport } from "./formaudit";
-import { type FillReport, validateFillReport } from "./fillreportwire";
+import { type FillReport, type FillTraceV2, type RedactedDomSnapshot, validateFillReport } from "./fillreportwire";
 import type { JobKind } from "./suggestjob";
 import { type IngestJob, type IngestPage, ingestJobsProblem } from "./ingest";
 import { validBudget } from "./nativewait";
@@ -71,6 +71,10 @@ export type PageToBackground =
   | { type: "bootContent" }
   /** A top-frame content script asks the background to inject crawler.js on demand. */
   | { type: "bootCrawler" }
+  /** A content script asks the background to inject diag-capture.js on demand. */
+  | { type: "bootDiagCapture" }
+  /** Local-first FillTraceV2 and optional redacted DOM snapshot stored asynchronously in IndexedDB. */
+  | { type: "diagTrace"; trace: FillTraceV2; snapshot?: RedactedDomSnapshot }
   /** A content script started in the sender's frame (frames.ts): the frame is listed for the popup to ask. */
   | { type: "frameReady" }
   /** The registered frames of the sender's own tab. */
@@ -161,7 +165,9 @@ export type ExtensionToBackground =
   | { type: "vaultLock" }
   | { type: "vaultDisable"; passphrase: string }
   | { type: "vaultKeepOsDisk" }
-  | { type: "vaultReset" };
+  | { type: "vaultReset" }
+  /** Export the latest local diagnostic trace + redacted snapshot for privacy-verified download (popup only). */
+  | { type: "diagExport"; tabId?: number };
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
@@ -206,7 +212,9 @@ export type ToContent =
   /** Attach a resume PDF to the resume file input across frames */
   | { type: "attachResume"; name: string; pdf: string; pickedAt: string }
   /** The Mac app opened this file in Preview. `name` is the file name, never a page URL. */
-  | { type: "resumeNoted"; name: string };
+  | { type: "resumeNoted"; name: string }
+  /** Capture a redacted DOM snapshot and field selectors on demand via diag-capture.js. */
+  | { type: "diagSnapshot" };
 
 // Messages arrive as `unknown` (a buggy or stale script can send anything): each
 // receiver checks the shape here before acting, and answers anything else with
@@ -277,6 +285,11 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   appliedDismiss: optTabId,
   bootContent: () => true,
   bootCrawler: () => true,
+  bootDiagCapture: () => true,
+  diagTrace: m => {
+    const t = m.trace;
+    return isRecord(t) && t.v === 2 && typeof t.id === "string" && !!t.id && typeof t.portal === "string" && Array.isArray(t.inventory) && Array.isArray(t.attempts);
+  },
   frameReady: () => true,
   frames: optTabId,
   ingestJobs: m => ingestJobsProblem(m) === null,
@@ -446,6 +459,8 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   appliedDismiss: ANY,
   bootContent: PAGE,
   bootCrawler: PAGE,
+  bootDiagCapture: PAGE,
+  diagTrace: PAGE,
   frameReady: PAGE,
   frames: ANY,
   ingestJobs: ANY,
@@ -505,9 +520,9 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
       return refuse("bootContent requires a valid tab and frame");
     }
   }
-  if (msg.type === "bootCrawler") {
+  if (msg.type === "bootCrawler" || msg.type === "bootDiagCapture") {
     if (ctx.tabId === undefined || !Number.isInteger(ctx.tabId) || ctx.tabId < 0 || ctx.frameId === undefined || !Number.isInteger(ctx.frameId) || ctx.frameId < 0) {
-      return refuse("bootCrawler requires a valid tab and frame");
+      return refuse(`${msg.type} requires a valid tab and frame`);
     }
   }
   if (msg.type === "capture" && Object.hasOwn(msg, "host")) return refuse("capture from a page carries no host");
@@ -540,6 +555,7 @@ export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>
   draftField: m => typeof m.label === "string" && m.label.length > 0 && m.label.length <= 1000 && optOrdinal(m.ordinal),
   attachResume: m => typeof m.name === "string" && typeof m.pdf === "string" && typeof m.pickedAt === "string",
   resumeNoted: m => typeof m.name === "string" && m.name.length > 0 && m.name.length <= 200,
+  diagSnapshot: () => true,
 };
 
 function check<M>(table: Record<string, (m: Record<string, unknown>) => boolean>, m: unknown): { msg: M } | { error: string } {

@@ -27,3 +27,19 @@ export function formatExtensionDiagnostics(input: ExtensionDiagnosticsInput): st
     `Active Host: ${host}`,
   ].join("\n");
 }
+
+/** Deterministic safe filename for a local diagnostic bundle download. */
+export function formatBundleFilename(portal: string, isoTimestamp: string): string {
+  const p = (portal || "page").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-|-$/g, "") || "page";
+  const ts = (isoTimestamp || new Date().toISOString()).replace(/[:.]/g, "-").slice(0, 19);
+  return `vani-diag-${p}-${ts}.vani-bundle.json`;
+}
+
+/** Concise user-facing summary after privacy verification passes or blocks export. */
+export function formatBundlePrivacySummary(attestation: { passed: boolean; checksRun: readonly string[]; violations: readonly { kind: string; detail: string }[] }): string {
+  if (attestation.passed) {
+    return `Privacy check passed (${attestation.checksRun.length} checks, 0 PII leaks). Local bundle downloaded.`;
+  }
+  const kinds = [...new Set(attestation.violations.map(v => v.kind))].join(", ") || "unknown";
+  return `Export blocked: privacy verifier detected potential PII (${kinds}). No file was written.`;
+}

@@ -409,3 +409,115 @@ describe("sanitize-fixture prefilled user values", () => {
     expect(res.html).not.toContain("Jane");
   });
 });
+
+describe("real-capture redaction & bundle-to-fixture pipeline", () => {
+  test("every committed fixture in extension/test/fixtures/ passes scanFixtureViolations with zero violations", async () => {
+    const fixturesDir = join(import.meta.dir, "fixtures");
+    const manifest = JSON.parse(await readFile(join(fixturesDir, "manifest.json"), "utf8")) as {
+      fixtures: Array<{ portal: string; file: string }>;
+    };
+    expect(manifest.fixtures.length).toBeGreaterThan(0);
+    const preExistingLegalEmails: Record<string, string[]> = {
+      "greenhouse-anthropic-2026-10.html": ["arbdemands@anthropic.com"],
+    };
+    for (const entry of manifest.fixtures) {
+      const html = await readFile(join(fixturesDir, entry.file), "utf8");
+      const violations = scanFixtureViolations(html, {
+        allowedEmails: preExistingLegalEmails[entry.file] ?? [],
+      });
+      expect({ file: entry.file, violations }).toEqual({ file: entry.file, violations: [] });
+    }
+  });
+
+  test("--from-bundle converts an exported diagnostic bundle into sanitized HTML, scaffolded .labels.json, domFingerprint, and unique fixture_id", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vani-bundle-to-fixture-"));
+    try {
+      const bundlePath = join(dir, "sample.vani-bundle.json");
+      const outHtml = join(dir, "workday-step2-2026-12.html");
+      const manifestPath = join(dir, "manifest.json");
+      const bundle = {
+        bundleVersion: 1,
+        exportedAt: "2026-12-15T10:00:00Z",
+        extensionVersion: "1.0.0",
+        schemaVersion: 2,
+        trace: {
+          v: 2,
+          schemaVersion: 2,
+          extensionVersion: "1.0.0",
+          id: "run-wd-step2",
+          createdAt: "2026-12-15T09:59:00Z",
+          trigger: "fill",
+          exit: "done",
+          portal: "workday",
+          host: "acme.wd5.myworkdayjobs.com",
+          pageId: "workday:step-2-my-experience",
+          scan: { fields: 2, disabled: 1, capped: false, nodesCapped: false, unread: 0 },
+          filled: 1,
+          inventory: [
+            { index: 0, kind: "text", widget: "input", cls: "text", label: "Job Title", name: "jobTitle", automationId: "", autocomplete: "", required: true, disabled: false, options: [] },
+            { index: 1, kind: "text", widget: "input", cls: "text", label: "Company", name: "company", automationId: "", autocomplete: "", required: true, disabled: false, options: [] },
+            { index: 2, kind: "text", widget: "input", cls: "text", label: "Read-only ID", name: "ro_id", automationId: "", autocomplete: "", required: false, disabled: true, options: [] },
+          ],
+          attempts: [],
+        },
+        snapshot: {
+          html: `<!doctype html><html><body><form action="https://acme.wd5.myworkdayjobs.com/submit"><label for="jt">Job Title</label><input id="jt" name="jobTitle" type="text" required><label for="co">Company</label><input id="co" name="company" type="text" required></form></body></html>`,
+          domFingerprint: "1234567890abcdef",
+          nodeCount: 8,
+          truncated: false,
+        },
+        privacyAttestation: { passed: true, checkedAt: "2026-12-15T10:00:00Z", checksRun: ["email"], violations: [] },
+      };
+      await writeFile(bundlePath, JSON.stringify(bundle, null, 2), "utf8");
+
+      const rc = await runCli([
+        "--from-bundle", bundlePath,
+        "--out", outHtml,
+        "--manifest", manifestPath,
+        "--fixture-id", "workday-step2-experience",
+      ]);
+      expect(rc).toBe(0);
+
+      const html = await readFile(outHtml, "utf8");
+      expect(scanFixtureViolations(html)).toEqual([]);
+      expect(html).toContain('action="#"');
+      expect(html).not.toContain("https://acme.wd5.myworkdayjobs.com");
+
+      const labels = JSON.parse(await readFile(outHtml.replace(/\.html$/, ".labels.json"), "utf8")) as {
+        fixture_id: string;
+        portal: string;
+        fields: Array<{ match_name: string; match_label: string }>;
+      };
+      expect(labels.fixture_id).toBe("workday-step2-experience");
+      expect(labels.portal).toBe("workday");
+      expect(labels.fields.map(f => f.match_name)).toEqual(["jobTitle", "company"]);
+
+      const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as {
+        fixtures: Array<{ fixture_id?: string; portal: string; domFingerprint?: string; sourceKind?: string }>;
+      };
+      expect(manifest.fixtures).toHaveLength(1);
+      expect(manifest.fixtures[0]!.fixture_id).toBe("workday-step2-experience");
+      expect(manifest.fixtures[0]!.domFingerprint).toHaveLength(16);
+      expect(manifest.fixtures[0]!.sourceKind).toBe("real_capture");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("--from-bundle rejects a bundle whose snapshot still contains leaked PII", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vani-bundle-pii-"));
+    try {
+      const bundlePath = join(dir, "dirty.vani-bundle.json");
+      await writeFile(bundlePath, JSON.stringify({
+        bundleVersion: 1,
+        trace: { v: 2, portal: "lever", host: "jobs.lever.co", inventory: [], attempts: [] },
+        snapshot: { html: "<form><p>Leaked SSN: 123-45-6789</p></form>", domFingerprint: "0000000000000000" },
+      }), "utf8");
+      await expect(
+        runCli(["--from-bundle", bundlePath, "--out", join(dir, "out.html"), "--manifest", join(dir, "manifest.json")]),
+      ).rejects.toThrow(/pii/i);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

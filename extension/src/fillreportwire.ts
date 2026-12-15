@@ -363,3 +363,142 @@ export function validateFillReportMeta(raw: unknown): FillReportMeta | null {
     || typeof raw.build !== "string" || !BUILD.test(raw.build) || dropped === null) return null;
   return { host, topHost, version: raw.version, build: raw.build, dropped };
 }
+
+// --- FillTraceV2 (v: 2) local-first diagnostic trace schema --------------------------------------
+
+export const FILL_TRACE_V2 = 2 as const;
+export const MAX_TRACE_V2_BYTES = 512 * 1024;
+export const MAX_TRACE_V2_FIELDS = 500;
+
+export const ATTEMPT_ACTIONS = ["set", "skipped", "conflict", "retried"] as const;
+export type AttemptAction = typeof ATTEMPT_ACTIONS[number];
+
+export const VALUE_KINDS = ["empty", "short-text", "long-text", "email", "phone", "date", "choice", "file", "number", "url"] as const;
+export type ValueKind = typeof VALUE_KINDS[number];
+
+export const LENGTH_CLASSES = ["0", "1-10", "11-50", "51-200", "201+"] as const;
+export type LengthClass = typeof LENGTH_CLASSES[number];
+
+export const FAILURE_REASON_CODES = [
+  "selector-miss",
+  "mapping-miss",
+  "validation-error",
+  "overwritten",
+  "timeout",
+  "unsupported-widget",
+] as const;
+export type FailureReasonCode = typeof FAILURE_REASON_CODES[number];
+
+export interface FieldSelectorSet {
+  index: number;
+  primary: string;
+  fallbacks: string[];
+  framePath?: number[];
+  shadowPath?: string[];
+}
+
+export interface RedactedDomSnapshot {
+  html: string;
+  domFingerprint: string;
+  nodeCount: number;
+  truncated: boolean;
+}
+
+export interface FieldInventoryItem {
+  index: number;
+  kind: string;
+  widget: WidgetName;
+  cls: FieldClass;
+  tagName?: string;
+  inputType?: string;
+  ariaRole?: string;
+  label: string;
+  accessibleName?: string;
+  visibleLabel?: string;
+  placeholder?: string;
+  helpText?: string;
+  name: string;
+  automationId: string;
+  autocomplete: string;
+  required: boolean;
+  disabled: boolean;
+  options: string[];
+  sectionName?: string;
+  repeatIndex?: number;
+  entry?: { section: string; n: number; repeated?: true };
+  framePath?: number[];
+  shadowPath?: string[];
+  selectors?: { primary: string; fallbacks: string[] };
+  provenance?: {
+    status: "mapped" | "unmapped" | "ambiguous";
+    targetKey?: string;
+    score?: number;
+    rule?: MatchVia;
+    runnerUp?: { key: string; via: MatchVia; score: number };
+  };
+}
+
+export interface FillAttemptTrace {
+  fieldIndex: number;
+  round: number;
+  action: AttemptAction;
+  filled: boolean;
+  reason?: RowReason | "has_value" | "disabled";
+  failureCode?: FailureReasonCode;
+  valueKind: ValueKind;
+  lengthClass: LengthClass;
+  events: string[];
+  readback: "kept" | "empty" | "lost" | "drafted" | "unverified";
+  via?: MatchVia;
+  score?: number;
+  ms: number;
+}
+
+export interface FillTraceV2 {
+  v: 2;
+  schemaVersion: 2;
+  extensionVersion: string;
+  build?: string;
+  id: string;
+  createdAt: string;
+  trigger: Trigger;
+  exit: Exit;
+  portal: string;
+  host?: string;
+  pageId?: string;
+  stepInfo?: { currentStep: number; totalSteps: number; stepName?: string };
+  domFingerprint?: string;
+  scan: { fields: number; disabled: number; capped: boolean; nodesCapped: boolean; unread: number };
+  filled: number;
+  inventory: FieldInventoryItem[];
+  attempts: FillAttemptTrace[];
+  ms?: FillReport["ms"];
+  calls?: FillReport["calls"];
+}
+
+export interface DiagnosticBundle {
+  bundleVersion: 1;
+  exportedAt: string;
+  extensionVersion: string;
+  schemaVersion: 2;
+  trace: FillTraceV2;
+  snapshot?: RedactedDomSnapshot;
+  privacyAttestation: {
+    passed: boolean;
+    checkedAt: string;
+    checksRun: string[];
+    violations: Array<{ kind: string; detail: string }>;
+  };
+}
+
+/** Validate a FillTraceV2 payload before storing in IndexedDB or exporting. Returns null if malformed or oversized. */
+export function validateFillTraceV2(raw: unknown): FillTraceV2 | null {
+  if (!isRecord(raw) || raw.v !== FILL_TRACE_V2 || raw.schemaVersion !== FILL_TRACE_V2) return null;
+  if (oneOf(TRIGGERS, raw.trigger) === null || oneOf(EXITS, raw.exit) === null || typeof raw.portal !== "string" || !PORTAL.test(raw.portal)) return null;
+  if (typeof raw.id !== "string" || !raw.id || raw.id.length > 80 || typeof raw.createdAt !== "string" || raw.createdAt.length > 40 || typeof raw.extensionVersion !== "string" || raw.extensionVersion.length > 32) return null;
+  if (!Array.isArray(raw.inventory) || raw.inventory.length > MAX_TRACE_V2_FIELDS || !Array.isArray(raw.attempts) || raw.attempts.length > MAX_TRACE_V2_FIELDS * 4) return null;
+  if (!isRecord(raw.scan) || typeof raw.scan.fields !== "number" || typeof raw.filled !== "number" || raw.filled < 0 || raw.filled > MAX_COUNT) return null;
+  try { if (utf8Bytes(JSON.stringify(raw)) > MAX_TRACE_V2_BYTES) return null; } catch { return null; }
+  return raw as unknown as FillTraceV2;
+}
+

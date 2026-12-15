@@ -17,6 +17,7 @@ import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmpty
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
 import { MAX_CONTACT_ASKS, NOT_RUN_NOTE, createFillContacts, jarvisKeyOf, loadReviewContacts, readGet } from "./contacts";
 import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
+import { type DiagCaptureBridge, getDiagCaptureBridge } from "./diag-bridge";
 import type { FillReport, FillReportRow, Trigger } from "./fillreportwire";
 import { type Coverage, type PageQuestion, bucketOf, coverageLine, coverageOf, noteLines } from "./coverage";
 import { type FlushResult, MIN_FORM_FIELDS, type Tracker, createTracker, flushNotice } from "./tracker";
@@ -718,10 +719,28 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     fillRan = true;
     stepsLeft = STEPS_PER_FILL;
     // A frame with no field sends no report: the background tells the top frame when no frame had one, and that frame reports it once (noFields).
-    if (reply.exit === "done") sendReport(() => tel.toReport({
-      trigger: "fill", exit: "done", portal: portalId(), scan: statsOf(first),
-      meaning: { state: meaning.state, omitted: meaning.omitted }, personal: personalValues({ bank: bk, contacts: lastContactTexts }),
-    }));
+    if (reply.exit === "done") {
+      const pInfo = (() => { try { return detectPortal(document, location.href); } catch { return null; } })();
+      const personal = personalValues({ bank: bk, contacts: lastContactTexts });
+      sendReport(() => tel.toReport({
+        trigger: "fill", exit: "done", portal: pInfo?.id ?? portalId(), scan: statsOf(first),
+        meaning: { state: meaning.state, omitted: meaning.omitted }, personal,
+      }));
+      setTimeout(async () => {
+        try {
+          if (bk && disabledHere(bk)) return;
+          const b = await ensureDiagCapture();
+          if (!b) return;
+          const { trace, snapshot } = b.captureRun(document, {
+            id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+            extensionVersion: chrome.runtime?.getManifest?.()?.version || "0.0.0",
+            trigger: "fill", exit: "done", portal: pInfo?.id ?? portalId(),
+            pageId: pInfo?.pageId, stepInfo: pInfo?.stepInfo, scan: statsOf(first), pairs: tel.pairs(), personal,
+          });
+          if (trace) void send({ type: "diagTrace", trace, snapshot }).catch(() => undefined);
+        } catch {}
+      }, 0);
+    }
     syncUndo();
     return reply;
   } catch (e) {
@@ -1103,6 +1122,10 @@ async function ensureCrawler(opts?: { auto?: boolean }): Promise<CrawlerBridge |
   }
   return crawlerBoot;
 }
+
+/** Inject diag-capture.js on demand into this frame via the background's scripting permission. */
+const ensureDiagCapture = async (): Promise<DiagCaptureBridge | null> =>
+  getDiagCaptureBridge() ?? (await send({ type: "bootDiagCapture" }).catch(() => null), getDiagCaptureBridge());
 
 /** How long a message stays up before a rescan may replace it with the coverage line. */
 const HOLD_MS = 60_000;
@@ -3176,6 +3199,10 @@ if (!window.__vaniApply && !coveredByParent()) {
       return { ok: true };
     },
     resumeNoted: name => showResumeNote(name),
+    diagSnapshot: async () => {
+      const bridge = await ensureDiagCapture();
+      return bridge ? bridge.capturePage(document) : { snapshot: null };
+    },
     attachResume: async (name, pdf, pickedAt) => {
       const file = checkResumeFile(name, pdf);
       if ("error" in file) return { error: file.error };

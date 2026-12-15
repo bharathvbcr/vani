@@ -41,16 +41,18 @@ type PayloadIndex struct {
 	Portals []PayloadIndexEntry `json:"portals"`
 }
 
-// PayloadIndexEntry locates one portal's exported payload and ground-truth labels.
+// PayloadIndexEntry locates one fixture's exported payload and ground-truth labels.
 type PayloadIndexEntry struct {
+	FixtureID   string `json:"fixture_id,omitempty"`
 	Portal      string `json:"portal"`
 	PayloadFile string `json:"payload_file"`
 	LabelsFile  string `json:"labels_file"`
 }
 
-// PortalPayload is the per-portal JSON exported by extension/test/eval-runner.ts.
+// PortalPayload is the per-fixture JSON exported by extension/test/eval-runner.ts.
 type PortalPayload struct {
 	Version       int         `json:"version"`
+	FixtureID     string      `json:"fixture_id,omitempty"`
 	Portal        string      `json:"portal"`
 	Fixture       string      `json:"fixture"`
 	Host          string      `json:"host"`
@@ -72,28 +74,31 @@ type StageOutput struct {
 
 // ObservedField is one DOM field's state read after a stage ran.
 type ObservedField struct {
-	Index     int      `json:"index"`
-	WireID    string   `json:"wire_id,omitempty"`
-	Label     string   `json:"label"`
-	Name      string   `json:"name"`
-	Kind      string   `json:"kind"`
-	Required  bool     `json:"required"`
-	Options   []string `json:"options,omitempty"`
-	Value     []string `json:"value"`
-	Filled    bool     `json:"filled"`
-	FillState string   `json:"fill_state"`
-	Via       string   `json:"via,omitempty"`
-	Key       string   `json:"key,omitempty"`
-	Reason    string   `json:"reason,omitempty"`
+	Index        int      `json:"index"`
+	WireID       string   `json:"wire_id,omitempty"`
+	Label        string   `json:"label"`
+	Name         string   `json:"name"`
+	Kind         string   `json:"kind"`
+	Required     bool     `json:"required"`
+	Options      []string `json:"options,omitempty"`
+	Value        []string `json:"value"`
+	Filled       bool     `json:"filled"`
+	Verified     *bool    `json:"verified,omitempty"`
+	FillState    string   `json:"fill_state"`
+	Via          string   `json:"via,omitempty"`
+	Key          string   `json:"key,omitempty"`
+	Reason       string   `json:"reason,omitempty"`
+	MissedReason string   `json:"missed_reason,omitempty"`
 }
 
-// GroundTruthFile is a per-portal .labels.json file under extension/test/fixtures/.
+// GroundTruthFile is a per-fixture .labels.json file under extension/test/fixtures/.
 type GroundTruthFile struct {
-	Version int          `json:"version"`
-	Portal  string       `json:"portal"`
-	Fixture string       `json:"fixture"`
-	Host    string       `json:"host"`
-	Fields  []FieldLabel `json:"fields"`
+	Version   int          `json:"version"`
+	FixtureID string       `json:"fixture_id,omitempty"`
+	Portal    string       `json:"portal"`
+	Fixture   string       `json:"fixture"`
+	Host      string       `json:"host"`
+	Fields    []FieldLabel `json:"fields"`
 }
 
 // FieldLabel defines ground-truth expectations for one portal field.
@@ -130,6 +135,9 @@ type StageMetrics struct {
 	Fillable              int     `json:"fillable"`
 	AbstainTotal          int     `json:"abstain_total"`
 	Filled                int     `json:"filled"`
+	Verified              int     `json:"verified"`
+	Missed                int     `json:"missed"`
+	MisMapped             int     `json:"mis_mapped"`
 	Correct               int     `json:"correct"`
 	Wrong                 int     `json:"wrong"`
 	AbstainFilled         int     `json:"abstain_filled"`
@@ -163,21 +171,23 @@ type StageAttribution struct {
 	TotalWrongDelta     int     `json:"total_wrong_delta"`
 }
 
-// Diagnostic pinpoints a field-level error or invariant violation.
+// Diagnostic pinpoints a field-level error, miss, or invariant violation.
 type Diagnostic struct {
-	Portal   string   `json:"portal"`
-	Stage    string   `json:"stage"`
-	FieldID  string   `json:"field_id"`
-	Label    string   `json:"label"`
-	Category string   `json:"category"`
-	Kind     string   `json:"kind"`
-	Expected []string `json:"expected,omitempty"`
-	Actual   []string `json:"actual,omitempty"`
-	Reason   string   `json:"reason"`
+	FixtureID string   `json:"fixture_id,omitempty"`
+	Portal    string   `json:"portal"`
+	Stage     string   `json:"stage"`
+	FieldID   string   `json:"field_id"`
+	Label     string   `json:"label"`
+	Category  string   `json:"category"`
+	Kind      string   `json:"kind"`
+	Expected  []string `json:"expected,omitempty"`
+	Actual    []string `json:"actual,omitempty"`
+	Reason    string   `json:"reason"`
 }
 
-// PortalScorecard holds per-stage metrics and diagnostics for one ATS portal.
+// PortalScorecard holds per-stage metrics and diagnostics for one ATS fixture/portal.
 type PortalScorecard struct {
+	FixtureID       string           `json:"fixture_id,omitempty"`
 	Portal          string           `json:"portal"`
 	Fixture         string           `json:"fixture"`
 	Host            string           `json:"host"`
@@ -228,6 +238,37 @@ type AggregateScorecard struct {
 	Attribution   StageAttribution `json:"attribution"`
 }
 
+// MetricDelta captures accuracy changes between a current run and a baseline scorecard.
+type MetricDelta struct {
+	PrecisionDelta float64 `json:"precision_delta"`
+	RecallDelta    float64 `json:"recall_delta"`
+	F1Delta        float64 `json:"f1_delta"`
+	FilledDelta    int     `json:"filled_delta"`
+	VerifiedDelta  int     `json:"verified_delta"`
+	MissedDelta    int     `json:"missed_delta"`
+	MisMappedDelta int     `json:"mis_mapped_delta"`
+	WrongDelta     int     `json:"wrong_delta"`
+}
+
+// PortalDelta records per-fixture/portal accuracy deltas against a baseline.
+type PortalDelta struct {
+	Key           string      `json:"key"`
+	FixtureID     string      `json:"fixture_id,omitempty"`
+	Portal        string      `json:"portal"`
+	NewFixture    bool        `json:"new_fixture,omitempty"`
+	Deterministic MetricDelta `json:"deterministic"`
+	Embedding     MetricDelta `json:"embedding"`
+	Rework        MetricDelta `json:"rework"`
+}
+
+// BaselineDelta summarizes per-portal and aggregate accuracy deltas against a baseline scorecard.
+type BaselineDelta struct {
+	Portals       []PortalDelta `json:"portals"`
+	Deterministic MetricDelta   `json:"deterministic"`
+	Embedding     MetricDelta   `json:"embedding"`
+	Rework        MetricDelta   `json:"rework"`
+}
+
 // Scorecard is the unified JSON evaluation artifact emitted by the harness.
 type Scorecard struct {
 	Version   int                `json:"version"`
@@ -235,4 +276,5 @@ type Scorecard struct {
 	Portals   []PortalScorecard  `json:"portals"`
 	Aggregate AggregateScorecard `json:"aggregate"`
 	Gate      GateResult         `json:"gate"`
+	Delta     *BaselineDelta     `json:"delta,omitempty"`
 }

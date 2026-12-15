@@ -21,7 +21,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, normalize, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
-import type { FixtureManifest } from "../scripts/sanitize-fixture";
+import { type FixtureManifest, fixtureIdOf } from "../scripts/sanitize-fixture";
 import type { EvalStageOutput, PersonaBankFixture } from "./eval-page";
 
 type Json = Record<string, unknown>;
@@ -40,6 +40,7 @@ interface SimilarReplayFile {
 
 interface PortalEvalPayload {
   version: 1;
+  fixture_id: string;
   portal: string;
   fixture: string;
   host: string;
@@ -194,11 +195,12 @@ async function main(): Promise<void> {
     }
     const harnessJs = await readFile(join(tmp, "eval-page.js"), "utf8");
 
-    const fixturesByPortal = new Map<string, { html: string; host: string; file: string }>();
+    const fixturesById = new Map<string, { html: string; host: string; file: string; portal: string }>();
     const hosts = new Set<string>();
     for (const entry of manifest.fixtures) {
+      const fixtureId = fixtureIdOf(entry);
       const html = await readFile(join(fixturesDir, entry.file), "utf8");
-      fixturesByPortal.set(entry.portal, { html, host: entry.host, file: entry.file });
+      fixturesById.set(fixtureId, { html, host: entry.host, file: entry.file, portal: entry.portal });
       hosts.add(entry.host);
     }
 
@@ -225,9 +227,9 @@ async function main(): Promise<void> {
           }
           return Response.json(answerSimilarReplay(similarReplay, body));
         }
-        const m = /^\/portal\/([a-z0-9_-]+)$/.exec(url.pathname);
+        const m = /^\/fixture\/([a-zA-Z0-9._-]+)$/.exec(url.pathname);
         if (m) {
-          const item = fixturesByPortal.get(m[1]!);
+          const item = fixturesById.get(m[1]!);
           if (!item) return new Response("not found", { status: 404 });
           // Inject harness script into the served response only; committed fixtures stay script-free.
           const injected = item.html.includes("</body>")
@@ -262,10 +264,11 @@ async function main(): Promise<void> {
     await cdp.send("Runtime.enable", {}, pg);
 
     await mkdir(outDir, { recursive: true });
-    const exportedFiles: Array<{ portal: string; payload_file: string; labels_file: string }> = [];
+    const exportedFiles: Array<{ fixture_id: string; portal: string; payload_file: string; labels_file: string }> = [];
 
     for (const entry of manifest.fixtures) {
-      const url = `http://127.0.0.1:${server.port}/portal/${entry.portal}`;
+      const fixtureId = fixtureIdOf(entry);
+      const url = `http://127.0.0.1:${server.port}/fixture/${encodeURIComponent(fixtureId)}`;
       const job = {
         company: entry.portal === "greenhouse" ? "Anthropic" : "Acme",
         title: "Software Engineer",
@@ -277,7 +280,7 @@ async function main(): Promise<void> {
         await until(
           () => cdp.eval<boolean>(pg, `document.readyState === "complete" && typeof window.__vaniEvalRun === "function"`),
           STEP_MS,
-          `${entry.portal} (${stage}) page ready`,
+          `${fixtureId} (${stage}) page ready`,
         );
         const evalOpts = {
           host: entry.host,
@@ -296,11 +299,12 @@ async function main(): Promise<void> {
       const embedding = await runStage("embedding");
 
       if (deterministic.submit_attempted || embedding.submit_attempted) {
-        throw new Error(`${entry.portal}: no-auto-submit invariant violated`);
+        throw new Error(`${fixtureId}: no-auto-submit invariant violated`);
       }
 
       const payload: PortalEvalPayload = {
         version: 1,
+        fixture_id: fixtureId,
         portal: entry.portal,
         fixture: entry.file,
         host: entry.host,
@@ -309,12 +313,12 @@ async function main(): Promise<void> {
         deterministic,
         embedding,
       };
-      const payloadFile = `${entry.portal}.payload.json`;
+      const payloadFile = `${fixtureId}.payload.json`;
       await writeFile(join(outDir, payloadFile), JSON.stringify(payload, null, 2) + "\n", "utf8");
       const labelsFile = entry.file.replace(/\.html$/i, ".labels.json");
-      exportedFiles.push({ portal: entry.portal, payload_file: payloadFile, labels_file: labelsFile });
+      exportedFiles.push({ fixture_id: fixtureId, portal: entry.portal, payload_file: payloadFile, labels_file: labelsFile });
       console.log(
-        `exported ${entry.portal.padEnd(15)} fields=${deterministic.observed.length} det_filled=${deterministic.observed.filter(f => f.filled).length} emb_filled=${embedding.observed.filter(f => f.filled).length} wire_fields=${embedding.request?.fields.length ?? 0}`,
+        `exported ${fixtureId.padEnd(28)} portal=${entry.portal.padEnd(14)} fields=${deterministic.observed.length} det_filled=${deterministic.observed.filter(f => f.filled).length} emb_filled=${embedding.observed.filter(f => f.filled).length} wire_fields=${embedding.request?.fields.length ?? 0}`,
       );
     }
 

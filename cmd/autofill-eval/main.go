@@ -30,6 +30,7 @@ func run(args []string) error {
 	fixturesDir := fs.String("fixtures", "extension/test/fixtures", "directory containing .labels.json, eval-persona-bank.json, and replay fixtures")
 	mode := fs.String("mode", eval.ModeReplay, "execution mode: replay or live")
 	replayFile := fs.String("replay", "", "path to eval-rework-replay.json (defaults to <fixtures>/eval-rework-replay.json)")
+	baselineFile := fs.String("baseline", "", "optional path to a baseline scorecard JSON to compute per-portal and aggregate accuracy deltas")
 	outFile := fs.String("out", "", "optional path to write unified JSON scorecard")
 	summaryMD := fs.String("summary-md", "", "optional path to write Markdown stage-attribution summary")
 	runBrowser := fs.Bool("run-browser", false, "run extension/test/eval-runner.ts before Go scoring (live mode serves real local Tessl embeddings; rework stays on the recorded replay, no model is called)")
@@ -97,6 +98,19 @@ func run(args []string) error {
 		return err
 	}
 
+	if *baselineFile != "" {
+		rawBase, err := os.ReadFile(*baselineFile)
+		if err != nil {
+			return fmt.Errorf("read baseline scorecard: %w", err)
+		}
+		var base eval.Scorecard
+		if err := json.Unmarshal(rawBase, &base); err != nil {
+			return fmt.Errorf("parse baseline scorecard: %w", err)
+		}
+		delta := eval.ComputeBaselineDelta(sc, base)
+		sc.Delta = &delta
+	}
+
 	pretty, err := json.MarshalIndent(sc, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal scorecard: %w", err)
@@ -132,14 +146,19 @@ func run(args []string) error {
 func renderMarkdown(sc eval.Scorecard) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Vani Autofill Evaluation Scorecard (mode: `%s`)\n\n", sc.Mode)
-	b.WriteString("| Portal | Stage 1 Det (P / R / F1 / Wrong) | Stage 2 Emb (P / R / F1 / Wrong) | Stage 3 Rework (P / R / F1 / Wrong) | Lift (R) | Withheld | Rejected | Leaks |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("| Portal | Stage 1 Det (P / R / F1 / Wrong) | Stage 2 Emb (P / R / F1 / Wrong) | Stage 3 Rework (P / R / F1 / Wrong) | Filled / Verified / Missed / Mis-mapped | Lift (R) | Withheld | Rejected | Leaks |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, p := range sc.Portals {
-		fmt.Fprintf(&b, "| %s | %.2f / %.2f / %.2f / %d | %.2f / %.2f / %.2f / %d | %.2f / %.2f / %.2f / %d | %+.2f | %d | %d | %d |\n",
-			p.Portal,
+		label := p.Portal
+		if p.FixtureID != "" && p.FixtureID != p.Portal {
+			label = fmt.Sprintf("%s (%s)", p.Portal, p.FixtureID)
+		}
+		fmt.Fprintf(&b, "| %s | %.2f / %.2f / %.2f / %d | %.2f / %.2f / %.2f / %d | %.2f / %.2f / %.2f / %d | %d / %d / %d / %d | %+.2f | %d | %d | %d |\n",
+			label,
 			p.Deterministic.Precision, p.Deterministic.Recall, p.Deterministic.F1, p.Deterministic.Wrong,
 			p.Embedding.Precision, p.Embedding.Recall, p.Embedding.F1, p.Embedding.Wrong,
 			p.Rework.Precision, p.Rework.Recall, p.Rework.F1, p.Rework.Wrong,
+			p.Rework.Filled, p.Rework.Verified, p.Rework.Missed, p.Rework.MisMapped,
 			p.Attribution.TotalRecallLift,
 			p.Rework.WithheldCount,
 			p.Rework.ProposalRejected,
@@ -147,15 +166,37 @@ func renderMarkdown(sc eval.Scorecard) string {
 		)
 	}
 	a := sc.Aggregate
-	fmt.Fprintf(&b, "| **Aggregate** | **%.2f / %.2f / %.2f / %d** | **%.2f / %.2f / %.2f / %d** | **%.2f / %.2f / %.2f / %d** | **%+.2f** | **%d** | **%d** | **%d** |\n\n",
+	fmt.Fprintf(&b, "| **Aggregate** | **%.2f / %.2f / %.2f / %d** | **%.2f / %.2f / %.2f / %d** | **%.2f / %.2f / %.2f / %d** | **%d / %d / %d / %d** | **%+.2f** | **%d** | **%d** | **%d** |\n\n",
 		a.Deterministic.Precision, a.Deterministic.Recall, a.Deterministic.F1, a.Deterministic.Wrong,
 		a.Embedding.Precision, a.Embedding.Recall, a.Embedding.F1, a.Embedding.Wrong,
 		a.Rework.Precision, a.Rework.Recall, a.Rework.F1, a.Rework.Wrong,
+		a.Rework.Filled, a.Rework.Verified, a.Rework.Missed, a.Rework.MisMapped,
 		a.Attribution.TotalRecallLift,
 		a.Rework.WithheldCount,
 		a.Rework.ProposalRejected,
 		a.Rework.PersonalLeaks,
 	)
+	if sc.Delta != nil {
+		b.WriteString("### Baseline Delta (Stage 3 Rework)\n\n")
+		b.WriteString("| Fixture / Portal | ΔPrecision | ΔRecall | ΔF1 | ΔFilled | ΔVerified | ΔMissed | ΔMis-mapped |\n")
+		b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+		for _, d := range sc.Delta.Portals {
+			name := d.Key
+			if d.NewFixture {
+				name += " (new)"
+			}
+			fmt.Fprintf(&b, "| %s | %+.4f | %+.4f | %+.4f | %+d | %+d | %+d | %+d |\n",
+				name,
+				d.Rework.PrecisionDelta, d.Rework.RecallDelta, d.Rework.F1Delta,
+				d.Rework.FilledDelta, d.Rework.VerifiedDelta, d.Rework.MissedDelta, d.Rework.MisMappedDelta,
+			)
+		}
+		ad := sc.Delta.Rework
+		fmt.Fprintf(&b, "| **Aggregate** | **%+.4f** | **%+.4f** | **%+.4f** | **%+d** | **%+d** | **%+d** | **%+d** |\n\n",
+			ad.PrecisionDelta, ad.RecallDelta, ad.F1Delta,
+			ad.FilledDelta, ad.VerifiedDelta, ad.MissedDelta, ad.MisMappedDelta,
+		)
+	}
 	if sc.Gate.Passed {
 		b.WriteString("**Gate:** PASS\n")
 	} else {

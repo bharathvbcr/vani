@@ -1,4 +1,4 @@
-import { type Answer, type Bank, type FieldInfo, type Match, CHOICE_KINDS, ownAnswer } from "./types";
+import { type Answer, type Bank, type FieldInfo, type FieldProvenance, type Match, CHOICE_KINDS, ownAnswer } from "./types";
 import { autocompleteKey, contactOf, exactLabel, jaccard, normalizeLabel, signature, tokens, withoutDialCode } from "./normalize";
 import { classify, untouchable } from "./classify";
 import { entryReadings, legacyEntryKey, parseDate as parseSavedDate, sectionLabel, sectionOf } from "./sections";
@@ -470,6 +470,8 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
     const partial = (field.multi === true || (field.kind === "checkbox" && field.options.length > 1)) && value.length < c.a.value.length;
     // An acknowledgement (intents.ts review) is always checked by hand, however it matched.
     const m: Match = { answer: c.a, via: c.via, score: c.score, value, review: c.score < CONFIDENT || c.a.review || partial || chosen!.inferred || intent?.review === true || age !== null || ambiguous };
+    const runner = candidates.find(other => other.a.key !== c.a.key);
+    if (runner) m.runnerUp = { key: runner.a.key, via: runner.via, score: runner.score };
     if (age) m.note = age.note;
     else if (ambiguous) m.note = "This site used this field for a differently worded question too: check it is the right answer.";
     if (held >= 0) {
@@ -553,4 +555,17 @@ export function ageOf(field: FieldInfo, want: string, answerIntents: ReadonlySet
   const days = Math.floor((now - saved) / DAY_MS);
   if (days <= Math.min(...limits)) return null;
   return { note: `Saved ${days} ${days === 1 ? "day" : "days"} ago: check it is still right.` };
+}
+
+/** Convert a match result (or null) into a structured FieldProvenance record for diagnostic traces. */
+export function provenanceOf(m: Match | null | undefined): FieldProvenance {
+  if (!m) return { status: "unmapped" };
+  const ambiguous = m.alternative !== undefined || (m.runnerUp !== undefined && Math.abs(m.score - m.runnerUp.score) < 0.05);
+  return {
+    status: ambiguous ? "ambiguous" : "mapped",
+    targetKey: m.answer.key,
+    score: Math.round(m.score * 1000) / 1000,
+    rule: m.via,
+    ...(m.runnerUp ? { runnerUp: { key: m.runnerUp.key, via: m.runnerUp.via, score: Math.round(m.runnerUp.score * 1000) / 1000 } } : {}),
+  };
 }

@@ -32,6 +32,12 @@ export interface FieldRef {
    * section, which is the number in the field's "(vani section n)" label. Never sent anywhere: FieldInfo is the wire shape.
    */
   entry?: EntryOf;
+  /** Frame index path from the scan root (e.g. [0, 1] for nested same-origin iframes). */
+  framePath?: number[];
+  /** Shadow-DOM host tag/id chain from the scan root (e.g. ["my-form#app"]). */
+  shadowPath?: string[];
+  /** True when the control is disabled (included when ScanOptions.includeDisabled is true). */
+  disabled?: boolean;
 }
 
 export interface EntryOf {
@@ -400,6 +406,8 @@ export const visibleForCapture = (el: HTMLElement): boolean => visibleEl(el, tru
 export interface ScanOptions {
   /** Capture's visibility test instead of fill's: a control must be seen, sized and on the page to count. */
   strict?: boolean;
+  /** Include disabled controls (marked with disabled: true) for complete diagnostic field inventories. */
+  includeDisabled?: boolean;
 }
 
 /**
@@ -637,7 +645,11 @@ const stableId = (id: string): string => id.replace(WD_COUNTER_ID, "$1--$2");
 function base(el: HTMLElement, kind: FieldKind, label: string): FieldInfo {
   const i = el as HTMLInputElement;
   const max = maxLengthOf(el); // the live limit, read where fill reads it (guards.maxLengthOf)
-  return {
+  const tagName = el.localName || "";
+  const lbl0 = i.labels?.[0] ? withoutAnnouncement(ownText(i.labels[0])) : "";
+  const lb = el.getAttribute("aria-labelledby");
+  const db = el.getAttribute("aria-describedby");
+  const out: FieldInfo = {
     kind,
     label,
     name: i.name || stableId(el.id || ""),
@@ -651,6 +663,20 @@ function base(el: HTMLElement, kind: FieldKind, label: string): FieldInfo {
     ...reviewTags(el),
     ...(max !== null ? { maxChars: max } : {}),
   };
+  if (tagName) out.tagName = tagName;
+  if (tagName === "input") out.inputType = (i.type || el.getAttribute("type") || "text").toLowerCase();
+  const ariaRole = el.getAttribute("role");
+  if (ariaRole) out.ariaRole = ariaRole;
+  const accessibleName = (lb ? labelByIds(lb, el, withoutAnnouncement) : "") || withoutAnnouncement(el.getAttribute("aria-label") ?? "") || lbl0;
+  if (accessibleName) out.accessibleName = accessibleName;
+  const visibleLabel = lbl0 || containerQuestion(el);
+  if (visibleLabel) out.visibleLabel = visibleLabel;
+  const placeholder = clean(el.getAttribute("placeholder"));
+  if (placeholder) out.placeholder = placeholder;
+  const helpText = db ? byIds(db, el) : "";
+  if (helpText) out.helpText = helpText;
+  if (i.disabled === true || el.getAttribute("aria-disabled") === "true") out.disabled = true;
+  return out;
 }
 
 /** Review's Apply tags a field it wrote (content.applyProposal): the saved answer it copied as it is, or that the value is the provider's. */
@@ -873,26 +899,37 @@ export function isMultiWidget(el: HTMLElement): boolean {
 
 // --- the walk ----------------------------------------------------------------------
 
-interface Walk { cands: HTMLElement[]; roots: ParentNode[]; scanned: number; capped: boolean; t0: number }
+interface ElPath { framePath: number[]; shadowPath: string[] }
+interface Walk { cands: HTMLElement[]; roots: ParentNode[]; paths: WeakMap<HTMLElement, ElPath>; scanned: number; capped: boolean; t0: number }
 
 function frameDoc(el: Element): Document | null {
   try { return (el as HTMLIFrameElement).contentDocument; } catch { return null; }
 }
 
+function shadowHostTag(el: Element): string {
+  const id = el.id && !/[0-9a-f]{16}/i.test(el.id) ? `#${el.id}` : "";
+  return `${el.localName || "host"}${id}`;
+}
+
 /** Candidates in document order, descending into open shadow roots and same-origin frames. */
-function walk(root: ParentNode, w: Walk, depth: number): void {
+function walk(root: ParentNode, w: Walk, depth: number, framePath: number[] = [], shadowPath: string[] = []): void {
   w.roots.push(root);
   const own = (root as Element).shadowRoot; // scanning from a shadow host itself
-  if (own && depth < MAX_DEPTH) walk(own, w, depth + 1);
+  if (own && depth < MAX_DEPTH) walk(own, w, depth + 1, framePath, [...shadowPath, shadowHostTag(root as Element)]);
+  let frameIdx = 0;
   for (const el of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
     if (w.capped) return;
     if (++w.scanned > MAX_SCAN_NODES || ((w.scanned & 255) === 0 && performance.now() - w.t0 > MAX_SCAN_MS)) { w.capped = true; return; }
-    if (el.matches(CANDIDATE)) w.cands.push(el);
+    if (el.matches(CANDIDATE)) {
+      w.cands.push(el);
+      if (framePath.length > 0 || shadowPath.length > 0) w.paths.set(el, { framePath, shadowPath });
+    }
     if (depth >= MAX_DEPTH) continue;
-    if (el.shadowRoot) walk(el.shadowRoot, w, depth + 1);
+    if (el.shadowRoot) walk(el.shadowRoot, w, depth + 1, framePath, [...shadowPath, shadowHostTag(el)]);
     else if (el.localName === "iframe" || el.localName === "frame") {
+      const idx = frameIdx++;
       const d = frameDoc(el);
-      if (d) walk(d, w, depth + 1);
+      if (d) walk(d, w, depth + 1, [...framePath, idx], shadowPath);
     }
   }
 }
@@ -909,7 +946,7 @@ function scopeId(o: object, s: Scopes): number {
 export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): FormScan {
   const memo = opts.strict === true ? createVisibilityMemo() : undefined;
   const visible = (el: HTMLElement): boolean => visibleEl(el, opts.strict === true, memo);
-  const w: Walk = { cands: [], roots: [], scanned: 0, capped: false, t0: performance.now() };
+  const w: Walk = { cands: [], roots: [], paths: new WeakMap(), scanned: 0, capped: false, t0: performance.now() };
   walk(root, w, 0);
 
   const owned = new Set<string>();
@@ -933,7 +970,8 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
       if (inPromptPopup(el)) continue;
       const t = el.localName;
       const role = el.getAttribute("role") ?? "";
-      if ((el as HTMLInputElement).disabled === true || el.getAttribute("aria-disabled") === "true") continue;
+      const isDisabled = (el as HTMLInputElement).disabled === true || el.getAttribute("aria-disabled") === "true";
+      if (isDisabled && opts.includeDisabled !== true) continue;
       // Workday's page chrome (the language menu), not a question on the form.
       if (el.closest("[data-automation-id]")?.getAttribute("data-automation-id") === "utilityMenuButton") continue;
       const combo = isCombo(el) && t !== "select";
@@ -1119,6 +1157,12 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
   for (const r of refs) {
     const by = filledBy(r.els[0], r.info.value);
     if (by) r.info.filledBy = by;
+    const p = r.els[0] ? w.paths.get(r.els[0]) : undefined;
+    if (p) {
+      if (p.framePath.length > 0) r.framePath = p.framePath;
+      if (p.shadowPath.length > 0) r.shadowPath = p.shadowPath;
+    }
+    if (r.info.disabled) r.disabled = true;
   }
   return { refs, roots: w.roots, capped: w.capped || unread > 0, unread, nodesCapped: w.capped };
 }
@@ -1258,8 +1302,10 @@ export function numberRefs(refs: FieldRef[], cache: Map<Element, WdEntry[]> = ne
         r.info.label = `${secName} ${r.info.label}`;
       }
       r.info.sectionPrefix = secName;
+      r.info.sectionName = secName;
     }
     r.entry = { section: sectionIdOf(p.section), n: p.ordinal };
+    r.info.repeatIndex = p.ordinal;
     ctx[i] = { n: p.ordinal };
     const key = r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
     const group = inEntry.get(p.entry) ?? new Map<string, FieldRef[]>();
@@ -1271,6 +1317,7 @@ export function numberRefs(refs: FieldRef[], cache: Map<Element, WdEntry[]> = ne
     for (const [i, g] of grouped) {
       ctx[i] = { n: g.n };
       const r = refs[i]!;
+      r.info.repeatIndex = g.n;
       const key = r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
       const group = inEntry.get(g.container) ?? new Map<string, FieldRef[]>();
       inEntry.set(g.container, group);
