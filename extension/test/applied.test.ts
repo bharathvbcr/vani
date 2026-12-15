@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   DISMISS_QUIET_MS, ID_PARAMS, MAX_URL_BYTES, type AppliedUi, type Offer,
-  createAppliedFlow, isFinalSubmit, legacyPostingKey, offerSubject, pageKey, parseFind, parseFindKey, postingKey,
+  createAppliedFlow, isFinalSubmit, legacyPostingKey, linkedInLegacyKey, offerSubject, pageKey, parseFind, parseFindKey, postingKey,
 } from "../src/applied";
 import type { ToBackground } from "../src/messages";
 import vectors from "./vectors/joburl.json";
@@ -156,6 +156,14 @@ describe("postingKey", () => {
   for (const c of vectors.linkedin_cases) {
     test(`linkedin vector: ${JSON.stringify(c.in)} -> ${JSON.stringify(c.out)}`, () => {
       expect(postingKey(c.in)).toBe(c.out);
+    });
+  }
+});
+
+describe("linkedInLegacyKey: a LinkedIn cover letter's key before routes folded (read-only fallback)", () => {
+  for (const c of vectors.linkedin_legacy_cases) {
+    test(`linkedin legacy vector: ${JSON.stringify(c.in)} -> ${JSON.stringify(c.out)}`, () => {
+      expect(linkedInLegacyKey(c.in)).toBe(c.out);
     });
   }
 });

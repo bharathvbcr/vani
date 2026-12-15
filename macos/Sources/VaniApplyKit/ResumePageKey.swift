@@ -14,6 +14,10 @@ public enum ResumePageKey {
     public static let maxBytes = 2048
 
     private static let idParams = ["gh_jid", "jid", "job_id", "jobid", "req_id", "career_job_req_id", "jobId", "currentJobId"]
+    /// idParams before LinkedIn's currentJobId joined them (#621). The historical builders (legacyPostingKey,
+    /// oldSwiftPostingKey) use it, so a resume bound under a LinkedIn search page's bare key is still read as the
+    /// shared legacy key it is (ambiguousLegacyMatches), never mistaken for this page's own key.
+    private static let historicalIdParams = idParams.filter { $0 != "currentJobId" }
     private static let idValue = #"^[A-Za-z0-9_-]{1,64}$"#
     private static let boardValue = #"^[A-Za-z0-9_-]{1,100}$"#
     private static let tokenValue = #"^[0-9]{1,20}$"#
@@ -23,11 +27,12 @@ public enum ResumePageKey {
     /// Scheme, host, path and the job-naming parameters, or nil. A Greenhouse embedded
     /// form is the posting it embeds.
     public static func pageKey(_ raw: String) -> String? {
-        pageKey(raw, decoding: false)
+        pageKey(raw, decoding: false, params: idParams)
     }
 
-    /// pageKey, with `decoding` reproducing the normalizer the Mac app had before 44a2e9fb (normalizePath).
-    private static func pageKey(_ raw: String, decoding: Bool) -> String? {
+    /// pageKey, with `decoding` reproducing the normalizer the Mac app had before 44a2e9fb (normalizePath) and
+    /// `params` the job-naming parameters kept (historicalIdParams for the historical keys).
+    private static func pageKey(_ raw: String, decoding: Bool, params: [String]) -> String? {
         guard raw.utf16.count <= maxBytes, raw.utf8.count <= maxBytes else { return nil }
         let s = trim(raw)
         guard !s.isEmpty, !refused(s), hasHTTPHost(s), let parts = split(s) else { return nil }
@@ -49,7 +54,7 @@ public enum ResumePageKey {
         }
         let q = formMap(parts.query)
         var kept: [String] = []
-        for name in idParams {
+        for name in params {
             if let v = q[name], matches(v, idValue) { kept.append("\(name)=\(v)") }
         }
         let query = kept.isEmpty ? "" : "?" + kept.joined(separator: "&")
@@ -193,7 +198,7 @@ public enum ResumePageKey {
     /// vectors: legacy_posting_cases in extension/test/vectors/joburl.json. Resumes saved before then
     /// are bound under it, so it is read as a fallback and never written: same-title requisitions shared it.
     public static func legacyPostingKey(_ raw: String) -> String? {
-        guard let page = pageKey(raw) else { return nil }
+        guard let page = pageKey(raw, decoding: false, params: historicalIdParams) else { return nil }
         guard let p = workdayPosting(page, canonical: false) else { return page }
         return "\(p.base)/\(p.slug)"
     }
@@ -204,7 +209,7 @@ public enum ResumePageKey {
     /// ResumeStore.match tries this only when unambiguous, and ambiguousLegacyMatches surfaces it separately.
     /// Read only, never written: the extension never computes it.
     public static func oldSwiftPostingKey(_ raw: String) -> String? {
-        guard let page = pageKey(raw, decoding: true) else { return nil }
+        guard let page = pageKey(raw, decoding: true, params: historicalIdParams) else { return nil }
         guard let p = workdayPosting(page, canonical: false, decoding: true) else { return page }
         return "\(p.base)/\(p.slug)"
     }

@@ -409,6 +409,86 @@ describe("searchable split phone and split date wrapper comboboxes", () => {
   });
 });
 
+describe("a typed search that finds nothing puts the part's earlier text back", () => {
+  test("split phone: a calling code already shown stays when the typed code lists no option", async () => {
+    const doc = makeDoc();
+    const row = doc.el("div", { class: "field phone-row" });
+    doc.body.append(row);
+    const code = makeWrapperCombo(doc, {
+      label: "Country code",
+      listboxId: "lb-cc-keep",
+      searchOnly: true,
+      trackExpandedOnWrapper: true,
+      initialValue: "+1",
+      options: ["United States (+1)", "Germany (+49)"],
+    }, row);
+    const num = doc.el("input", { type: "tel", "aria-label": "Phone number", value: "" }) as FInput;
+    row.append(num);
+    const refs = scanForm(doc as unknown as Document).refs;
+    expect(refs.length).toBe(1);
+    expect(refs[0]!.widget).toBe("split-phone");
+    const res = await fillRef(refs[0]!, match("phone", ["+44 20 7946 0958"]), { typeahead: true, overwrite: true });
+    expect(res.filled).toBe(false);
+    expect(code.typed).toContain("+44");
+    expect(code.clicks).toEqual([]);
+    expect(code.input.value).toBe("+1");
+  }, 20000);
+
+  test("split phone: text the person typed during the search is never replaced", async () => {
+    const doc = makeDoc();
+    const row = doc.el("div", { class: "field phone-row" });
+    doc.body.append(row);
+    const code = makeWrapperCombo(doc, {
+      label: "Country code",
+      listboxId: "lb-cc-theirs",
+      searchOnly: true,
+      trackExpandedOnWrapper: true,
+      initialValue: "+1",
+      options: ["United States (+1)", "Germany (+49)"],
+    }, row);
+    // The person types over Fill's search text while it waits (no input event: the fixture's own search stays quiet).
+    code.input.addEventListener("input", () => { if (code.input.value === "+44") setTimeout(() => { code.input.value = "+33"; }, 50); });
+    const num = doc.el("input", { type: "tel", "aria-label": "Phone number", value: "" }) as FInput;
+    row.append(num);
+    const refs = scanForm(doc as unknown as Document).refs;
+    const res = await fillRef(refs[0]!, match("phone", ["+44 20 7946 0958"]), { typeahead: true, overwrite: true });
+    expect(res.filled).toBe(false);
+    expect(code.input.value).toBe("+33");
+  }, 20000);
+
+  test("split date: a month already shown stays when the typed month lists no option", async () => {
+    const doc = makeDoc();
+    const fs = doc.el("fieldset", {}, doc.el("legend", {}, "Start date"));
+    const row = doc.el("div");
+    fs.append(row);
+    doc.body.append(fs);
+    const month = makeWrapperCombo(doc, {
+      label: "Month",
+      listboxId: "lb-month-keep",
+      searchOnly: true,
+      trackExpandedOnWrapper: true,
+      initialValue: "03",
+      options: ["01", "03", "12"],
+    }, row);
+    const year = makeWrapperCombo(doc, {
+      label: "Year",
+      listboxId: "lb-year-keep",
+      searchOnly: true,
+      trackExpandedOnWrapper: true,
+      initialValue: "2022",
+      options: ["2022", "2023", "2024"],
+    }, row);
+    const refs = scanForm(doc as unknown as Document).refs;
+    expect(refs.length).toBe(1);
+    expect(refs[0]!.widget).toBe("split-date");
+    const res = await fillRef(refs[0]!, match("start date", ["2024-05"]), { typeahead: true, overwrite: true });
+    expect(res.filled).toBe(false);
+    expect(month.typed).toContain("05");
+    expect(month.input.value).toBe("03");
+    expect(year.input.value).toBe("2022");
+  }, 20000);
+});
+
 describe("wrapper combobox identity stays the wrapper's", () => {
   // A promoted input that has an id or name of its own (react-select style "x-input") must not change the field's bank
   // signature or label: answers saved against the wrapper before promotion must still be found.

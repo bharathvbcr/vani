@@ -3030,7 +3030,9 @@ function wireVaultControls(): void {
       destructive: true,
       trigger: reset,
     });
-    if (ok) await run({ type: "vaultReset" }, "Could not reset the vault.", orphaned ? "Browser vault reset." : "Encrypted answers deleted.");
+    // The setting-only prompt promised no answers would be deleted: the store holds the reset to that (orphanOnly) and refuses it if
+    // encrypted answers were saved since; run() then shows why and redraws the card, whose reset asks for the deleting confirmation.
+    if (ok) await run({ type: "vaultReset", ...(orphaned ? { orphanOnly: true } : {}) }, "Could not reset the vault.", orphaned ? "Browser vault reset." : "Encrypted answers deleted.");
   };
 }
 
