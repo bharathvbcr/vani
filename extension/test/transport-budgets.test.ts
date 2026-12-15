@@ -255,6 +255,18 @@ describe("background NATIVE_OP_BUDGET_MS vs Swift XPC timeouts and Safari lane w
         onMessage: { addListener(fn: typeof listener) { listener = fn; } },
         sendNativeMessage(_host: string, msg: object, cb: (r: unknown) => void) {
           activeOp = String((msg as { op?: unknown }).op ?? "");
+          if (activeOp === "ping") {
+            cb({ ok: true, protocol: 1 });
+            return;
+          }
+          if (activeOp === "get") {
+            cb({ bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } }, rev: 1 });
+            return;
+          }
+          if (activeOp === "contacts") {
+            cb({ code: "unsupported", jarvis_owns_contacts: false });
+            return;
+          }
           cb({ ok: true, job: "j1", pending: true });
         },
         connectNative() { throw new Error("no port"); },
@@ -302,12 +314,16 @@ describe("background NATIVE_OP_BUDGET_MS vs Swift XPC timeouts and Safari lane w
       if (typeof ms === "number") sentDelays.push({ op: activeOp || "pending", ms });
       return origSetTimeout(fn, ms, ...args);
     }) as typeof setTimeout;
+    let startReply: unknown;
+    let pollReply: unknown;
     try {
-      await ask({ type: "jobStart", kind: "resume", request: { job: "https://boards.greenhouse.io/acme/jobs/1" } });
-      await ask({ type: "jobPoll", job: "j1" });
+      startReply = await ask({ type: "jobStart", kind: "resume", request: { job: "https://boards.greenhouse.io/acme/jobs/1" } });
+      pollReply = await ask({ type: "jobPoll", job: "j1" });
     } finally {
       globalThis.setTimeout = origSetTimeout;
     }
+    expect(startReply).toEqual({ ok: true, job: "j1", pending: true });
+    expect(pollReply).toEqual({ ok: true, job: "j1", pending: true });
     expect(sentDelays.filter(d => d.ms === 15_000).length).toBeGreaterThanOrEqual(2);
   });
 });
