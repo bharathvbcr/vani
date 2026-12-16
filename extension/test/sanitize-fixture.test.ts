@@ -579,3 +579,145 @@ describe("sanitize-fixture review fixes (PR #687)", () => {
     }
   });
 });
+
+describe("sanitize-fixture HTMLRewriter fail-closed redaction", () => {
+  test("strips checked from EEO radios and checkboxes while preserving choice values", () => {
+    const raw = `<form>
+      <fieldset>
+        <legend>Veteran Status</legend>
+        <label><input type="radio" name="eeo_veteran" value="protected_veteran" checked> I identify as a protected veteran</label>
+        <label><input type="radio" name="eeo_veteran" value="not_veteran"> I am not a protected veteran</label>
+      </fieldset>
+      <label><input type="checkbox" name="eeo_disability" value="yes" CHECKED="checked"> Yes, I have a disability</label>
+    </form>`;
+
+    const before = scanFixtureViolations(raw);
+    expect(before.filter(v => v.kind === "pii")).toHaveLength(2);
+
+    const res = sanitizeHtml(raw);
+    expect(res.violations).toEqual([]);
+    expect(res.stats.valuesCleared).toBe(2);
+    expect(res.html).not.toMatch(/\bchecked\b/i);
+    expect(res.html).toContain('value="protected_veteran"');
+    expect(res.html).toContain('value="not_veteran"');
+    expect(res.html).toContain('value="yes"');
+  });
+
+  test("resets active aria-checked, aria-selected, and aria-pressed states to false", () => {
+    const raw = `<form>
+      <div role="radiogroup" aria-label="Gender">
+        <div role="radio" aria-checked="true">Female</div>
+        <div role="radio" aria-checked="false">Male</div>
+      </div>
+      <div role="checkbox" aria-checked="mixed">Select all</div>
+      <ul role="listbox">
+        <li role="option" aria-selected="true">United States</li>
+        <li role="option" aria-selected="false">Canada</li>
+      </ul>
+      <button type="button" aria-pressed="true">Remote only</button>
+      <button type="button" aria-pressed="mixed">Hybrid</button>
+    </form>`;
+
+    const before = scanFixtureViolations(raw);
+    expect(before.filter(v => v.kind === "pii")).toHaveLength(5);
+
+    const res = sanitizeHtml(raw);
+    expect(res.violations).toEqual([]);
+    expect(res.stats.valuesCleared).toBe(5);
+    expect(res.html).not.toMatch(/aria-(?:checked|selected|pressed)="(?:true|mixed)"/i);
+    expect(res.html).toContain('aria-checked="false"');
+    expect(res.html).toContain('aria-selected="false"');
+    expect(res.html).toContain('aria-pressed="false"');
+  });
+
+  test("clears contenteditable inner text and nested markup while preserving host element and contenteditable=false", () => {
+    const raw = `<form>
+      <div id="cover-letter" class="editor" contenteditable="true" aria-label="Cover Letter"><p>Dear <strong>Hiring</strong> Team, I am Jane.</p></div>
+      <div id="summary-bare" contenteditable>My personal bio</div>
+      <div id="summary-empty-attr" contenteditable="">Another draft</div>
+      <div id="plain-notes" contenteditable="plaintext-only">Plaintext notes</div>
+      <div id="readonly-help" contenteditable="false"><p>Static instructions stay</p></div>
+      <div id="already-empty" contenteditable="true">   </div>
+    </form>`;
+
+    const before = scanFixtureViolations(raw);
+    expect(before.filter(v => v.kind === "pii")).toHaveLength(4);
+
+    const res = sanitizeHtml(raw);
+    expect(res.violations).toEqual([]);
+    expect(res.stats.valuesCleared).toBe(4);
+    expect(res.html).toContain('id="cover-letter"');
+    expect(res.html).toContain('aria-label="Cover Letter"');
+    expect(res.html).not.toContain("Hiring");
+    expect(res.html).not.toContain("My personal bio");
+    expect(res.html).not.toContain("Another draft");
+    expect(res.html).not.toContain("Plaintext notes");
+    expect(res.html).toContain("Static instructions stay");
+  });
+
+  test("clears non-allowlisted hidden applicant fields while preserving structural job-posting IDs", () => {
+    const raw = `<form>
+      <input type="hidden" id="bhr-opening-id" name="jobOpeningId" value="bhr-42">
+      <input type="hidden" id="sr-posting-id" name="postingId" value="sr-743999">
+      <input type="hidden" id="taleo-req-id" name="requisitionId" value="REQ-2026-1001">
+      <input type="hidden" id="rippling-posting-slug" name="postingSlug" value="acme-infra-1234">
+      <input type="hidden" name="candidate_id" value="cand-98765">
+      <input type="hidden" id="applicant_resume_key" value="res-abc-123">
+      <input type="hidden" name="empty_meta" value="">
+      <input type="hidden" name="csrf_token" value="tok-secret">
+    </form>`;
+
+    const before = scanFixtureViolations(raw);
+    expect(before.filter(v => v.kind === "pii")).toHaveLength(2);
+    expect(before.filter(v => v.kind === "csrf_token")).toHaveLength(1);
+
+    const res = sanitizeHtml(raw);
+    expect(res.violations).toEqual([]);
+    expect(res.stats.csrfTokensRemoved).toBe(1);
+    expect(res.stats.valuesCleared).toBe(2);
+    expect(res.html).toContain('value="bhr-42"');
+    expect(res.html).toContain('value="sr-743999"');
+    expect(res.html).toContain('value="REQ-2026-1001"');
+    expect(res.html).toContain('value="acme-infra-1234"');
+    expect(res.html).not.toContain("cand-98765");
+    expect(res.html).not.toContain("res-abc-123");
+    expect(res.html).not.toContain("csrf_token");
+    expect(res.html).toContain('name="candidate_id"');
+    expect(res.html).toContain('id="applicant_resume_key"');
+  });
+
+  test("handles > inside single-quoted and double-quoted attributes without truncating tag parsing", () => {
+    const raw = `<form>
+      <input title="Step 1 > Personal Info" name="first_name" value="Jane Candidate">
+      <input title='Step 2 > Demographics' type="radio" name="eeo_gender" value="female" checked>
+      <input data-hint="a > b" type="hidden" name="applicant_name" value="Jane Candidate">
+      <div data-hint='x > y' role="option" aria-selected="true">Selected choice</div>
+    </form>`;
+
+    const before = scanFixtureViolations(raw);
+    expect(before.filter(v => v.kind === "pii")).toHaveLength(4);
+
+    const res = sanitizeHtml(raw);
+    expect(res.violations).toEqual([]);
+    expect(res.stats.valuesCleared).toBe(4);
+    expect(res.html).not.toContain("Jane Candidate");
+    expect(res.html).not.toMatch(/\bchecked\b/i);
+    expect(res.html).toContain('value="female"');
+    expect(res.html).toContain('aria-selected="false"');
+    expect(res.html).toContain('title="Step 1 > Personal Info"');
+  });
+
+  test("removes duplicate value and checked attributes fail-closed", () => {
+    const raw = `<form>
+      <input type="text" name="full_name" value="" value="Jane Candidate">
+      <input type="checkbox" name="eeo_opt" value="yes" checked checked="checked">
+    </form>`;
+
+    expect(scanFixtureViolations(raw).filter(v => v.kind === "pii")).toHaveLength(2);
+    const res = sanitizeHtml(raw);
+    expect(res.violations).toEqual([]);
+    expect(res.html).not.toContain("Jane Candidate");
+    expect(res.html).not.toMatch(/\bchecked\b/i);
+    expect(res.html).toContain('value="yes"');
+  });
+});
