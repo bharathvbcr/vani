@@ -89,16 +89,6 @@ func loadJarvisContactMap(ctx context.Context) (map[string]string, error) {
 	return values, nil
 }
 
-// loadJarvisContacts reads stored Jarvis contact values as autofill answers
-// for local PII containment (loadJarvisContactMap); caller prefixes the error.
-func loadJarvisContacts(ctx context.Context, caller string) ([]autofill.Answer, error) {
-	values, err := loadJarvisContactMap(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", caller, err)
-	}
-	return autofill.ContactAnswers(values), nil
-}
-
 // combineIdentifyingMatchers returns a predicate matching either a or b, or nil
 // when neither predicate is set.
 func combineIdentifyingMatchers(a, b func(string) bool) func(string) bool {
@@ -227,19 +217,4 @@ func stripURLPrefix(s string) string {
 		rest = rest[len("www."):]
 	}
 	return strings.TrimRight(rest, "/")
-}
-
-// combineOwnerStrings concatenates primary (e.g. Jarvis contacts) ahead of
-// secondary (e.g. letterhead lines) without mutating either input slice.
-func combineOwnerStrings(primary, secondary []string) []string {
-	if len(primary) == 0 {
-		return secondary
-	}
-	if len(secondary) == 0 {
-		return primary
-	}
-	out := make([]string, 0, len(primary)+len(secondary))
-	out = append(out, primary...)
-	out = append(out, secondary...)
-	return out
 }

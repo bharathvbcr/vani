@@ -100,7 +100,7 @@ Boards / liveness / health
 - Empty-board and lists-nothing thresholds stay at main's values (3 reads over 7 days); #305's 2 reads over 48 h was held back as an unexplained policy change. Owner decision.
 - "Gone" duration: #305 wanted a gone reading to stick until a good read; #348 pins that not_found rolls off after 5 later non-404 attempts. The merge keeps #348's rule for records with a ring and `GoneSince` as the date and as the signal for ringless records. Owner call.
 - #378's opt-in gone-board auto-expiry (`liveness.gone_404_auto_close`) is not ported (it was written against the pre-#348 health record and claims health version 2 for a different layout); a new engine rule that closes postings, so owner decision. Five boards are still gone, so their postings stay open. #382's configurable board share is not on the branch.
-- Dead after the unified evaluator: `readBoardHealthView` / `boardHealthView`, and production callers of `zeroCandidatesOf`, `untrackedOf`, `env.zeroBoardsOf`. Clean up with a second signal (`devmap_dead_symbols`).
+- Dead after the unified evaluator: `readBoardHealthView` / `boardHealthView` and `zeroCandidatesOf` were removed in integ24 (Ports #706's dead-code part; devmap dead plus `rg -uu`). Production callers of `untrackedOf` and `env.zeroBoardsOf` are still to be checked.
 
 Privacy
 - A standalone letterhead first or last name is not redacted unless it is in Jarvis or identifying-words.txt (main's behaviour; #228's generic word split was reverted). A proper fix lists name parts from the cover header's `name` key.
