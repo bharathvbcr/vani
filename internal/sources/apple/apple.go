@@ -34,7 +34,8 @@ import (
 )
 
 const (
-	site      = "https://jobs.apple.com"
+	siteHost  = "jobs.apple.com"
+	site      = "https://" + siteHost
 	searchURL = site + "/en-us/search"
 	// MaxPostings bounds one board that has no stored postings to reuse
 	// (Options.Stored nil): each posting costs a details request every run.
@@ -67,12 +68,13 @@ var (
 	// job number is positionId-suffix when the suffix is present. The position
 	// id is the role.
 	rowRE        = regexp.MustCompile(`href="/en-us/details/([0-9]{1,15})(?:-([0-9]{1,8}))?/([a-z0-9-]{1,300})`)
+	detailPathRE = regexp.MustCompile(`(?i)^/en-us/details/([0-9]{1,15})(?:-[0-9]{1,8})?(?:/([a-z0-9._~%-]{1,300}))?/?$`)
 	hydrationTag = []byte("window.__staticRouterHydrationData = JSON.parse(")
 )
 
-// errDetailGone is a posting page answering 404 under a search that
-// answered: the posting closed after it was listed.
-var errDetailGone = errors.New("detail is gone (HTTP 404)")
+// errDetailGone is a posting page answering 404 or redirecting to search/home
+// under a search that answered: the posting closed after it was listed.
+var errDetailGone = errors.New("detail is gone (HTTP 404, or redirected to search/home)")
 
 // Stats counts what one List did. Every listed position is counted once, in
 // Reused, Fetched, Refreshed, Deferred, Gone or Unanswered (Options.Stored set;
@@ -206,7 +208,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		// The error is deliberately not ErrBoardNotFound: the search answered.
 		Gone: errDetailGone,
 		GoneErr: func(gone, fetch int) error {
-			return fmt.Errorf("apple %q: %d of %d posting details are gone (HTTP 404); the details endpoint is not answering", b.Token, gone, fetch)
+			return fmt.Errorf("apple %q: %d of %d posting details are gone (HTTP 404, or redirected to search/home); the details endpoint is not answering", b.Token, gone, fetch)
 		},
 		FetchErr: func(i int, err error) error {
 			return fmt.Errorf("apple %q: posting %s: %w", b.Token, rows[i].jobNumber, err)
@@ -308,8 +310,8 @@ func (s *source) search(ctx context.Context, term string, filters map[string][]s
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
 		}
-		body, err := srcutil.GetBody(ctx, s.d, pageURL(term, filters, page))
-		if err != nil {
+		body, final, err := srcutil.GetBodyTracked(ctx, s.d, pageURL(term, filters, page))
+		if err := srcutil.CheckListingRedirect(final, err, siteHost, isSearchPath, ErrShape); err != nil {
 			return nil, 0, err
 		}
 		if count < 0 {
@@ -426,13 +428,45 @@ type jobsData struct {
 	} `json:"postingFooters"`
 }
 
+func isSearchPath(u *url.URL) bool {
+	return strings.EqualFold(strings.TrimRight(u.EscapedPath(), "/"), "/en-us/search")
+}
+
+func detailPathPosition(u *url.URL) (string, bool) {
+	m := detailPathRE.FindStringSubmatch(u.EscapedPath())
+	if m == nil {
+		return "", false
+	}
+	if m[2] != "" && strings.Trim(m[2], ".") == "" {
+		return "", false
+	}
+	return m[1], true
+}
+
+func isGonePath(u *url.URL) bool {
+	p := strings.TrimRight(u.EscapedPath(), "/")
+	return p == "" ||
+		strings.EqualFold(p, "/en-us") ||
+		strings.EqualFold(p, "/en-us/search")
+}
+
 func (s *source) detail(ctx context.Context, b sources.Board, r row, seen time.Time) (posting.Posting, error) {
 	u := site + "/en-us/details/" + r.jobNumber + "/" + r.slug
-	body, err := srcutil.GetBody(ctx, s.d, u)
-	if err != nil {
-		if errors.Is(err, srcutil.ErrBoardNotFound) {
-			return posting.Posting{}, errDetailGone
-		}
+	body, final, err := srcutil.GetBodyTracked(ctx, s.d, u)
+	if err := srcutil.ClassifyDetailRedirect(final, err, srcutil.DetailRedirect{
+		Host: siteHost,
+		IsExpectedJob: func(dest *url.URL) bool {
+			pos, ok := detailPathPosition(dest)
+			return ok && pos == r.position
+		},
+		IsAnyJob: func(dest *url.URL) bool {
+			_, ok := detailPathPosition(dest)
+			return ok
+		},
+		IsGone:   isGonePath,
+		GoneErr:  errDetailGone,
+		ShapeErr: ErrShape,
+	}); err != nil {
 		return posting.Posting{}, err
 	}
 	jd, err := decodeJobsData(body)
