@@ -3046,3 +3046,12 @@ CodeRabbit reviewed #637 against the pre-#636 base, so it re-read #636's code. S
 - **#676 (recruiting hosts `*.taleo.net`, `*.rippling-ats.com` in the manifest)** is held. It widens extension host access.
 - **#697's Mac App Store Safari bundle and version.json sync** were not taken.
 - **#701 dock avoidance** could come back with A/B numbers, keeping the attribute and scroll checks.
+
+### PR #707 review round 2 (late; not fixed)
+
+- **`ownPlaceSpan` lets a state code take the following city** (internal/location/options.go, CodeRabbit 4949635807). When no city precedes a state code, the span stops before the following city, so "WA, Perth" keeps WA as a US state and "SA, Adelaide, Australia" keeps SA as Saudi Arabia.
+
+### Batch 24 owner decisions
+
+- **#705's Swift bank-identifying-words export, its Go loader and the extension scrub layer** were not ported. The owner declined this shape before, in #286, #574 and #609. The Go URL scrub on `vani jobs ingest` was ported.
+- **#706's strict lint workflow** was not taken. It adds eslint, @eslint/js, typescript-eslint and a second TypeScript as npm devDependencies, and installs golangci-lint, shellcheck and SwiftLint. It needs owner approval. Only its dead-code deletions were taken.
