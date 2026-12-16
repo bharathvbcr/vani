@@ -649,97 +649,15 @@ enum UndoToastKey {
     }
 
     static func action(for event: NSEvent) -> Action? {
-        let (text, sheet) = focus(of: event.window)
+        let focus = WindowKeyFocus.of(event.window)
         return action(
             keyCode: event.keyCode,
             flags: event.modifierFlags,
             characters: event.charactersIgnoringModifiers,
             isRepeat: event.isARepeat,
-            textEditing: text,
-            sheet: sheet
+            textEditing: focus.textEditing,
+            sheet: focus.sheet
         )
-    }
-
-    private static func focus(of window: NSWindow?) -> (Bool, Bool) {
-        let bits = window.map { Int(bitPattern: Unmanaged.passUnretained($0).toOpaque()) } ?? 0
-        return MainActor.assumeIsolated {
-            guard bits != 0, let raw = UnsafeMutableRawPointer(bitPattern: bits) else { return (false, false) }
-            let window = Unmanaged<NSWindow>.fromOpaque(raw).takeUnretainedValue()
-            let responder = window.firstResponder
-            return (responder is NSTextView || responder is NSTextField, window.attachedSheet != nil)
-        }
-    }
-}
-
-/// Scoped key monitor installed only while `UndoToastBanner` is mounted in a window.
-private struct UndoToastKeyMonitor: NSViewRepresentable {
-    var onUndo: () -> Void
-    var onDismiss: () -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> NSView {
-        let view = Hook()
-        view.onWindow = { context.coordinator.sync(window: $0) }
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        context.coordinator.box.onUndo = onUndo
-        context.coordinator.box.onDismiss = onDismiss
-        context.coordinator.sync(window: nsView.window)
-    }
-
-    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
-        coordinator.remove()
-    }
-
-    final class Hook: NSView {
-        var onWindow: ((NSWindow?) -> Void)?
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            onWindow?(window)
-        }
-    }
-
-    final class Coordinator {
-        let box = Box()
-        var monitor: Any?
-
-        func sync(window: NSWindow?) {
-            box.window = window
-            guard window != nil, monitor == nil else {
-                if window == nil { remove() }
-                return
-            }
-            let box = box
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                box.handle(event)
-            }
-        }
-
-        func remove() {
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            monitor = nil
-            box.window = nil
-        }
-    }
-
-    final class Box: @unchecked Sendable {
-        nonisolated(unsafe) weak var window: NSWindow?
-        var onUndo: () -> Void = {}
-        var onDismiss: () -> Void = {}
-
-        func handle(_ event: NSEvent) -> NSEvent? {
-            guard event.window === window, let action = UndoToastKey.action(for: event) else { return event }
-            MainActor.assumeIsolated {
-                switch action {
-                case .undo: onUndo()
-                case .dismiss: onDismiss()
-                }
-            }
-            return nil
-        }
     }
 }
 
@@ -803,7 +721,15 @@ struct UndoToastBanner: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
         .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
-        .background(UndoToastKeyMonitor(onUndo: onUndo, onDismiss: onDismiss))
+        .background(
+            // Installed only while this toast is mounted in a window.
+            WindowKeyDownMonitor(match: UndoToastKey.action(for:)) { action in
+                switch action {
+                case .undo: onUndo()
+                case .dismiss: onDismiss()
+                }
+            }
+        )
         .onHover { hovering in
             onHoverChange?(hovering)
         }
