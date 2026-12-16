@@ -732,6 +732,10 @@ func TestContainment(t *testing.T) {
 		{"both windows one shingle under NearDupContainMinShingles", belowFloor, belowFloor, 0, 0.01},
 		{"employer window at NearDupContainMinShingles", words("other", 200) + atFloor, atFloor, 1, 0},
 		{"board window at NearDupContainMinShingles", atFloor, words("other", 150) + atFloor, 1, 0},
+		// Long shared preamble (> 4 KiB) with disjoint bodies must not pass containment.
+		{"long shared preamble with disjoint bodies", words("acmepreamble", 410) + words("boardbody", 250), words("acmepreamble", 410) + words("empbody", 250), 0, NearDupDuplicate},
+		// Long wrapped duplicate (> 4 KiB) still scores 1.00.
+		{"long wrapped duplicate past 4 KiB", words("wrapper", 120) + words("acmepreamble", 410) + words("empbody", 250), words("acmepreamble", 410) + words("empbody", 250), 0.99, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, b := dupRecWithText(t, "dc", tc.a), dupRecWithText(t, "gh", tc.b)
@@ -767,6 +771,29 @@ func TestContainment(t *testing.T) {
 	}
 	if boardLow.fullDone || empLow.fullDone {
 		t.Fatalf("containment computed fullText despite failing distinct-shingle floor (board=%v emp=%v)", boardLow.fullDone, empLow.fullDone)
+	}
+	// crossBoardContainment also skips fullText on low-entropy windows and scores
+	// full-text shingles on >4 KiB shared preambles.
+	cbLowA, cbLowB := dupRecWithText(t, "dc", repWord), dupRecWithText(t, "ro", repPhrase)
+	if got := crossBoardContainment(cbLowA, cbLowB); got != 0 {
+		t.Fatalf("crossBoardContainment(low, low) = %.3f, want 0", got)
+	}
+	if cbLowA.fullDone || cbLowB.fullDone {
+		t.Fatalf("crossBoardContainment computed fullText despite failing distinct-shingle floor (a=%v b=%v)", cbLowA.fullDone, cbLowB.fullDone)
+	}
+	longPreamble := words("acmepreamble", 410)
+	cbA := dupRecWithText(t, "dc", longPreamble+words("paymentsrole", 250))
+	cbB := dupRecWithText(t, "ro", longPreamble+words("infrastructurerole", 250))
+	if got := crossBoardContainment(cbA, cbB); got >= NearDupDuplicate {
+		t.Fatalf("crossBoardContainment(long shared preamble, disjoint bodies) = %.3f, want < %.2f", got, NearDupDuplicate)
+	}
+	// excerptContainment rejects a >4 KiB board posting whose shared preamble
+	// extends past openingCutoffWords but whose full body is disjoint.
+	exPreamble := words("sharedpre", 500)
+	exBoard := dupRecWithText(t, "dc", exPreamble+words("boardotherrole", 250))
+	exEmp := dupRecWithText(t, "gh", exPreamble+words("empprimarybody", 1400))
+	if got := excerptContainment(exBoard, exEmp); got != 0 {
+		t.Fatalf("excerptContainment(long shared preamble, disjoint body) = %.3f, want 0", got)
 	}
 }
 
