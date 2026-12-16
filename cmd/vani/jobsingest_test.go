@@ -1086,3 +1086,89 @@ func TestScrubIngestBatchKeepsCleanTextByteIdentical(t *testing.T) {
 		}
 	}
 }
+
+// ingestOwnerWords writes one owner word to the tracking words file, so the
+// ingest's owner identity names it.
+func ingestOwnerWords(t *testing.T, cfgPath, stateDir, word string) {
+	t.Helper()
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := track.Dir(cfg, stateDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, track.WordsFile), []byte(word+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Job and page URLs are scrubbed before anything is spooled (ports #705's URL
+// scrub). A credential or personal parameter and a parameter whose value names
+// the owner or holds an email go; a URL whose path names the owner is refused
+// at its own request index; a URL repeated once scrubbed is a duplicate; a
+// 10-digit job id is a job id, not a phone number; ad trackers and clean URLs
+// are kept as they were, so no posting already folded is re-keyed.
+func TestIngestScrubsJobAndPageURLs(t *testing.T) {
+	const leakReason = "url names the owner or holds a contact" // ingestURLLeakReason
+	cfgPath, stateDir := setup(t)
+	mustCode(t, 0, "init")
+	ingestOwnerWords(t, cfgPath, stateDir, "ZqTrackOwner")
+
+	jobs := []ij{
+		{"title": "Engineer 0", "company": "Acme", "url": "https://boards.acme.example/jobs/4567890123?gh_jid=4567890123&session_id=s1&first_name=Zq&ref=feed#apply"},
+		{"title": "", "company": "Acme", "url": "https://boards.acme.example/jobs/1"},
+		{"title": "Engineer 2", "company": "Acme", "url": "https://boards.acme.example/u/zqtrackowner/jobs/9"},
+		{"title": "Engineer 3", "company": "Acme", "url": "https://boards.acme.example/jobs/4567890123?ref=feed&gh_jid=4567890123&email=someone@other.test"},
+		{"title": "Engineer 4", "company": "Acme", "url": "https://boards.acme.example/jobs/77?note=ZqTrackOwner&dept=eng"},
+		{"title": "Engineer 5", "company": "Acme", "url": "https://www.linkedin.com/jobs/view/3987654321?trk=public_jobs"},
+		{"title": "Engineer 6", "company": "Acme", "url": "https://boards.acme.example/jobs/88?contact=a.b@other.test"},
+	}
+	page := "https://boards.acme.example/search?q=eng&email=someone@other.test&mobile_number=5551234567"
+	out, stdout, _ := ingestCLI(t, 0, ingestPayload(t, page, false, jobs))
+	if out.Queued != 4 || out.Duplicates != 1 {
+		t.Fatalf("queued %d duplicates %d, want 4 and 1:\n%s", out.Queued, out.Duplicates, stdout)
+	}
+	if len(out.Rejected) != 2 || out.Rejected[0].Index != 1 || out.Rejected[0].Reason == leakReason ||
+		out.Rejected[1].Index != 2 || out.Rejected[1].Reason != leakReason {
+		t.Fatalf("rejected = %+v, want index 1 (no title) and index 2 (%s)", out.Rejected, leakReason)
+	}
+	for _, secret := range []string{"ZqTrackOwner", "zqtrackowner", "someone@other", "a.b@other", "session_id", "first_name", "5551234567"} {
+		if strings.Contains(stdout, secret) {
+			t.Errorf("reply holds %q:\n%s", secret, stdout)
+		}
+	}
+	got := map[string]bool{}
+	for _, r := range ledgerRecords(t, stateDir) {
+		got[r.Posting.URL] = true
+		blob, _ := json.Marshal(r)
+		for _, secret := range []string{"ZqTrackOwner", "zqtrackowner", "someone@other", "a.b@other", "session_id", "first_name", "5551234567"} {
+			if strings.Contains(string(blob), secret) {
+				t.Errorf("ledger record %s holds %q", r.Key, secret)
+			}
+		}
+	}
+	for _, want := range []string{
+		"https://boards.acme.example/jobs/4567890123?gh_jid=4567890123&ref=feed",
+		"https://boards.acme.example/jobs/77?dept=eng",
+		"https://www.linkedin.com/jobs/view/3987654321?trk=public_jobs",
+		"https://boards.acme.example/jobs/88",
+	} {
+		if !got[want] {
+			t.Errorf("ledger has no posting at %s; got %v", want, got)
+		}
+	}
+
+	// A page URL whose path names the owner refuses the batch: nothing is spooled.
+	cfgPath2, stateDir2 := setup(t)
+	mustCode(t, 0, "init")
+	ingestOwnerWords(t, cfgPath2, stateDir2, "ZqTrackOwner")
+	_, stdout, _ = ingestCLI(t, 2, ingestPayload(t, "https://boards.acme.example/u/ZqTrackOwner/saved", false, ingestJobs("boards.acme.example", 1)))
+	if !strings.Contains(stdout, leakReason) || strings.Contains(stdout, "ZqTrackOwner") {
+		t.Errorf("leaking page URL reply = %s", stdout)
+	}
+	if n := spooled(t, stateDir2); n != 0 {
+		t.Errorf("spooled %d batches for a page URL that names the owner", n)
+	}
+}

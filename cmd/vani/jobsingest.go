@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/inbox"
@@ -127,11 +128,6 @@ func (e *env) ingest() (*ingestJSON, error) {
 	if err != nil {
 		return nil, usagef("jobs ingest: %v", err)
 	}
-	jobs, dups, rejected := req.Validate()
-	out := &ingestJSON{Queued: len(jobs), Duplicates: dups, Rejected: rejected, Search: ingestSearchJSON{Status: searchNotRequested}, Analysis: analysisNextRun}
-	if out.Rejected == nil {
-		out.Rejected = []inbox.Rejection{}
-	}
 	ctx, stop := signalContext()
 	defer stop()
 	cfg, _, cfgErr := readConfig(e.configPath)
@@ -146,6 +142,24 @@ func (e *env) ingest() (*ingestJSON, error) {
 	}
 	if ident.Scrubber().Overflow() {
 		return nil, fmt.Errorf("jobs ingest: %w", llmbackend.ErrScrubberOverflow)
+	}
+	// URLs are scrubbed on the request, before Validate, so a refused job keeps
+	// its index in the request and a post-scrub repeat counts as a duplicate.
+	pageLeaks, urlLeaks := scrubIngestURLs(&req, ident)
+	jobs, dups, rejected := req.Validate()
+	for k := range rejected {
+		if urlLeaks[rejected[k].Index] {
+			rejected[k].Reason = ingestURLLeakReason
+		}
+	}
+	out := &ingestJSON{Queued: len(jobs), Duplicates: dups, Rejected: rejected, Search: ingestSearchJSON{Status: searchNotRequested}, Analysis: analysisNextRun}
+	if out.Rejected == nil {
+		out.Rejected = []inbox.Rejection{}
+	}
+	if pageLeaks {
+		out.Queued = 0
+		out.Error, out.Code = "page.url "+ingestURLLeakReason, codeUsage
+		return out, usagef("jobs ingest: %s", out.Error)
 	}
 	req.Page, jobs = scrubIngestBatch(req.Page, jobs, ident)
 	company := ingestCompany(req.Page, jobs)
@@ -244,6 +258,91 @@ func scrubIngestSnippet(snippet string, ident *ownerIdentity, sc *llmbackend.Scr
 		return snippet
 	}
 	return strings.TrimRight(b.String(), "\r\n")
+}
+
+// ingestURLLeakReason is the rejection of a URL whose host or path names the
+// owner or holds an email address.
+const ingestURLLeakReason = "url names the owner or holds a contact"
+
+// scrubIngestURLs scrubs the page URL and every job URL of req in place (see
+// scrubIngestURL). pageLeaks reports a page URL that cannot be kept; a job URL
+// that cannot be kept is emptied, so Validate refuses it at its own index, and
+// its index is in leaks.
+func scrubIngestURLs(req *inbox.Request, ident *ownerIdentity) (pageLeaks bool, leaks map[int]bool) {
+	if strings.TrimSpace(req.Page.URL) != "" {
+		clean, ok := scrubIngestURL(req.Page.URL, ident)
+		if !ok {
+			return true, nil
+		}
+		req.Page.URL = clean
+	}
+	for i := range req.Jobs {
+		clean, ok := scrubIngestURL(req.Jobs[i].URL, ident)
+		if !ok {
+			if leaks == nil {
+				leaks = map[int]bool{}
+			}
+			leaks[i] = true
+			req.Jobs[i].URL = ""
+			continue
+		}
+		req.Jobs[i].URL = clean
+	}
+	return false, leaks
+}
+
+// scrubIngestURL drops the userinfo, the fragment, every credential or
+// personal query parameter (sensitiveParam) and every parameter whose value
+// names the owner or holds an email address. It reports false when the host or
+// a path segment names the owner or holds an email address. A URL that does
+// not parse is returned unchanged for Validate to refuse. Digit runs are not
+// read as phone numbers here: job ids are 10-digit runs on LinkedIn and
+// Greenhouse. Ad and click trackers stay (CanonicalURL drops utm_*): dropping
+// them would re-key every posting already folded from such a link. A URL with
+// nothing to drop is returned byte for byte.
+func scrubIngestURL(raw string, ident *ownerIdentity) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return raw, true
+	}
+	if ingestURLPartLeaks(u.Hostname(), ident) {
+		return "", false
+	}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if ingestURLPartLeaks(seg, ident) {
+			return "", false
+		}
+	}
+	changed := u.User != nil || u.Fragment != "" || u.RawFragment != ""
+	u.Fragment, u.RawFragment, u.User = "", "", nil
+	q := u.Query()
+	for k, vals := range q {
+		drop := sensitiveParam(k) || ingestURLPartLeaks(k, ident)
+		for _, v := range vals {
+			drop = drop || ingestURLPartLeaks(v, ident)
+		}
+		if drop {
+			q.Del(k)
+			changed = true
+		}
+	}
+	if !changed {
+		return raw, true
+	}
+	u.RawQuery = q.Encode()
+	return u.String(), true
+}
+
+// ingestURLPartLeaks reports a URL part (unescaped) that names the owner or
+// holds an email address.
+func ingestURLPartLeaks(s string, ident *ownerIdentity) bool {
+	if s == "" {
+		return false
+	}
+	if ident.HasIdentifying(s) {
+		return true
+	}
+	return strings.Contains(s, "@") && fieldtriage.ScrubContacts(s, llmbackend.RedactedMask) != s
 }
 
 func scrubIngestBatch(p inbox.Page, jobs []inbox.Job, ident *ownerIdentity) (inbox.Page, []inbox.Job) {
@@ -638,13 +737,37 @@ func trackingParam(k string) bool {
 			return true
 		}
 	}
+	return sensitiveParam(k)
+}
+
+// sensitiveParam reports a query parameter named for a credential or a
+// personal detail (trackingParam without the ad and click trackers).
+func sensitiveParam(k string) bool {
 	words := paramWords(k)
 	for i, w := range words {
 		switch w {
 		case "token", "auth", "authorization", "secret", "email", "session", "sid", "jsessionid",
 			"password", "passwd", "pwd", "jwt", "bearer", "signature", "sig", "csrf", "xsrf", "otp",
-			"apikey", "accesskey", "secretkey", "privatekey":
+			"apikey", "accesskey", "secretkey", "privatekey",
+			"phone", "telephone", "tel", "cellphone",
+			"username", "userid", "fname", "lname", "firstname", "lastname", "fullname",
+			"givenname", "familyname", "surname", "applicant", "candidate":
 			return true
+		case "name":
+			if i > 0 {
+				switch words[i-1] {
+				case "first", "last", "full", "given", "family", "middle", "legal", "preferred",
+					"user", "applicant", "candidate":
+					return true
+				}
+			}
+		case "number":
+			if i > 0 {
+				switch words[i-1] {
+				case "mobile", "cell", "contact":
+					return true
+				}
+			}
 		case "key":
 			if i == 0 && len(words) == 1 {
 				return true
