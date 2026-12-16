@@ -191,14 +191,26 @@ describe("legacyPostingKey: the posting key before Workday ID segments were kept
 });
 
 describe("isFinalSubmit", () => {
-  test("only buttons that send the application", () => {
-    for (const t of ["Submit", "submit", "Submit Application", "Submit application", " Submit  application ", "Send application", "Send my application", "Submit & Apply"]) {
+  test("matches final application submits and excludes steps, exits, and non-application submits", () => {
+    for (const t of [
+      "Submit", "submit", "Submit Application", "Submit application", " Submit  application ",
+      "Send application", "Send my application", "Submit & Apply",
+      "Apply", "Apply Now", "Apply now", "Complete Application", "Finish & Submit", "Confirm & Submit",
+    ]) {
       expect(isFinalSubmit(t)).toBe(true);
     }
-    for (const t of ["Next", "Continue", "Save and continue", "Save", "Review", "Review and submit", "Apply", "Apply for this job", "Apply now", "Back",
-      "Resubmit", "Unsubscribe", "Send message", "", "   ", "Submit ".repeat(10)]) {
+    for (const t of [
+      "Next", "Continue", "Save and continue", "Save & Continue", "Save", "Save & Exit", "Save Draft", "Save for Later", "Exit",
+      "Review", "Review and submit", "Apply for this job", "Back",
+      "Submit code", "Submit feedback", "Submit verification code",
+      "Resubmit", "Unsubscribe", "Send message", "", "   ", "Submit ".repeat(10),
+    ]) {
       expect(isFinalSubmit(t)).toBe(false);
     }
+    // Apply / Apply Now stay context-safe on job boards or outside forms.
+    expect(isFinalSubmit("Apply", { isATS: false, hasForm: false })).toBe(false);
+    expect(isFinalSubmit("Apply Now", { isATS: true, hasForm: false })).toBe(false);
+    expect(isFinalSubmit("Apply", { isATS: true, hasForm: true })).toBe(true);
   });
 });
 
