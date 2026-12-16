@@ -47,6 +47,30 @@ var (
 	ErrRobotsTooLarge = errors.New("page: robots.txt exceeds the size limit")
 )
 
+// RedirectNotAllowedError is returned (wrapped) when fetching https://Domain/robots.txt
+// redirects to Target on a different host and the egress doer refuses Target
+// with egress.ErrNotAllowed.
+type RedirectNotAllowedError struct {
+	Domain string
+	Target *url.URL
+	Err    error
+}
+
+func (e *RedirectNotAllowedError) Error() string {
+	host := ""
+	if e.Target != nil {
+		host = e.Target.Hostname()
+	}
+	if e.Err != nil {
+		return fmt.Sprintf("redirected off %s to %s: %v", e.Domain, host, e.Err)
+	}
+	return fmt.Sprintf("redirected off %s to %s", e.Domain, host)
+}
+
+func (e *RedirectNotAllowedError) Unwrap() error {
+	return e.Err
+}
+
 // crawlDelay fetches https://host/robots.txt through d and returns the
 // Crawl-delay it sets for Vani, in seconds (0 when it sets none).
 //
@@ -184,6 +208,9 @@ func readRobotsUncached(ctx context.Context, d egress.Doer, host string, timeout
 				if !errors.Is(err, srcutil.ErrRateLimited) {
 					return fail(fmt.Errorf("status %d, so %s: %w", se.Code, unknown, err))
 				}
+			}
+			if errors.Is(err, egress.ErrNotAllowed) && !strings.EqualFold(current.Hostname(), host) {
+				return fail(&RedirectNotAllowedError{Domain: host, Target: current, Err: err})
 			}
 			return fail(err)
 		}
