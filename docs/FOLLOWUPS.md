@@ -3006,3 +3006,9 @@ CodeRabbit reviewed #637 against the pre-#636 base, so it re-read #636's code. S
 - Multi-step harness: Review's applied answers are saved to the bank used by the next step's embedding-only Fill, so a later step can credit Stage 2 for a result that depended on Review. This is a measurement issue only.
 - The bridge trusts the local machine, not the harness process: any local process can call it while it runs. It is test-only and loopback-bound.
 - The stale manual reading taken over by a repaired employer survivor (PR #636 late review) is still open.
+
+### PR #660 review (batch 19, Stitch #639-#659): not fixed
+
+- **Reading store vs ledger ordering during revival carryover.** In cmd/vani/neardupworked.go, Reconcile copies the reading to the survivor under the store lock (with `manualtriage.TransferIfSourceUnchanged`), but commits the ledger fold afterwards. Between those two steps the owner can save a new reading on the folded posting's key, and it would stay there while the survivor ranks on the older copy. Closing this needs a pending-transfer marker in the manual-triage store (a schema change), holding the store lock across the ledger commit, or making `vani triage` refuse or redirect writes to a folded key. Owner decision needed.
+- **#647's location parser half** (country/state prefixes in `internal/location.Parse`) was not ported, because Parse feeds the digest, exclude rules, pay and jobview. It should come as its own PR with tests for those callers.
+- **Long shared preamble in `containment()`** on the board-onto-employer and related-company paths. #652's full-text confirm covers only the near-dup similarity path. A board copy of employer posting A can still fold onto B when both share a preamble over 4 KiB. Fixing it costs true folds where boards truncate long text, so it needs live-ledger evidence first.
