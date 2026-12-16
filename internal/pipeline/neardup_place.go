@@ -531,7 +531,7 @@ func placeNamesDistinctCity(p location.Place, pState, target string) bool {
 		code := strings.ToLower(pState)
 		for _, tok := range strings.Split(p.Area, "-") {
 			norm := location.NormArea(tok)
-			if norm == "" || norm == target || norm == code {
+			if norm == "" || norm == target || norm == code || isDigits(norm) {
 				continue
 			}
 			if _, ok := location.CanonicalCountry(tok); ok {
@@ -606,13 +606,67 @@ func placeAccountsForArea(q location.Place, qState, ar string) bool {
 			}
 		}
 	}
-	if q.Region != "" && !placeNamesDistinctCity(q, qState, ar) && strings.Contains(" "+location.NormArea(q.Region)+" ", " "+ar+" ") {
-		return true
+	if q.Region != "" && !placeNamesDistinctCity(q, qState, ar) {
+		for _, part := range strings.Split(q.Region, ",") {
+			if location.NormArea(part) == ar {
+				return true
+			}
+		}
 	}
-	if q.State == "" && isHyphenCodeArea(q.Area) && strings.Contains(" "+location.NormArea(q.Area)+" ", " "+ar+" ") {
+	if q.State == "" && isHyphenCodeArea(q.Area) && location.NormArea(hyphenCodeCity(q.Area)) == ar {
 		return true
 	}
 	return false
+}
+
+// isCodeToken reports whether tok can be read as a country or US state code
+// inside a hyphenated location code (ignoring lowercase two-letter words such
+// as "in" or "or").
+func isCodeToken(tok string) bool {
+	return len(tok) != 2 || tok == strings.ToUpper(tok)
+}
+
+// isDigits reports whether s is a non-empty string of ASCII digits.
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// hyphenCodeCity extracts the city portion from an unparsed hyphenated
+// location code (such as "US-NC-Winston-Salem" or "US-OH-Columbus-1") by
+// stripping trailing numeric suffixes and at most one leading country token
+// and one leading US state token, preserving internal city hyphens and
+// state-named cities (such as "New York" in "US-NY-New York").
+func hyphenCodeCity(area string) string {
+	var tokens []string
+	for _, tok := range strings.Split(area, "-") {
+		if tok = strings.TrimSpace(tok); tok != "" {
+			tokens = append(tokens, tok)
+		}
+	}
+	for len(tokens) > 0 && isDigits(tokens[len(tokens)-1]) {
+		tokens = tokens[:len(tokens)-1]
+	}
+	strippedState := false
+	if len(tokens) > 1 && isCodeToken(tokens[0]) {
+		if _, ok := location.CanonicalCountry(tokens[0]); ok {
+			_, strippedState = location.StateCode(tokens[0])
+			tokens = tokens[1:]
+		}
+	}
+	if !strippedState && len(tokens) > 1 && isCodeToken(tokens[0]) {
+		if _, ok := location.StateCode(tokens[0]); ok {
+			tokens = tokens[1:]
+		}
+	}
+	return strings.Join(tokens, "-")
 }
 
 // isHyphenCodeArea reports whether a hyphenated area with an empty Place.State
