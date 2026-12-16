@@ -2,13 +2,14 @@ package enrich
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 
@@ -118,11 +119,11 @@ func (c *cacheStore) save(path string) error {
 		for k, v := range c.entries {
 			all = append(all, kv{k: k, t: v.UpdatedAt})
 		}
-		sort.Slice(all, func(i, j int) bool {
-			if !all[i].t.Equal(all[j].t) {
-				return all[i].t.Before(all[j].t)
+		slices.SortFunc(all, func(a, b kv) int {
+			if c := a.t.Compare(b.t); c != 0 {
+				return c
 			}
-			return all[i].k < all[j].k
+			return cmp.Compare(a.k, b.k)
 		})
 		drop := len(all) - maxCacheEntries
 		for i := 0; i < drop; i++ {
