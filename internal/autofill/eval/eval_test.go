@@ -641,3 +641,60 @@ func TestGateFailsOnSinglePortalEmbeddingAndHeldOutRegressions(t *testing.T) {
 		}
 	}
 }
+
+// Step-less reviewable labels (Step == 0) matched against an unreviewed step's observed fields
+// via matchObserved must produce blocking step_request_missing diagnostics rather than
+// non-blocking step_not_reviewed.
+func TestStepLessReviewableLabelOnUnreviewedStepBlocksGate(t *testing.T) {
+	step2 := []eval.ObservedField{
+		{Label: "Years of experience", Name: "years", Kind: "text", Value: []string{"5"}, Filled: true, FillState: "confident"},
+	}
+	payload, truth := multiStepPayload(step2, nil, "step 2 skipped review")
+	// Add a step-less (Step: 0) reviewable label that matches step 2's observed field.
+	truth.Fields = append(truth.Fields, eval.FieldLabel{
+		Step:          0,
+		MatchName:     "years",
+		MatchLabel:    "Years of experience",
+		Category:      eval.CategoryStandard,
+		Expected:      []string{"5"},
+		ExpectedStage: eval.StageDeterministic,
+	})
+
+	ps, err := eval.EvaluatePortal(context.Background(), payload, truth, samplePersona(), sampleReworkAsk)
+	if err != nil {
+		t.Fatalf("EvaluatePortal: %v", err)
+	}
+	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: []eval.PortalScorecard{ps}, Aggregate: eval.Aggregate([]eval.PortalScorecard{ps})}
+	gate := eval.EvaluateGate(sc, eval.DefaultGateConfig())
+	if gate.Passed {
+		t.Fatalf("gate passed although step-less reviewable label matched unreviewed step 2")
+	}
+	joined := strings.Join(gate.Failures, "\n")
+	for _, want := range []string{"step=2", "kind=step_request_missing", "step 2 skipped review"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("failures do not mention %q:\n%s", want, joined)
+		}
+	}
+}
+
+// When Rework.PreApplyObserved is exported (Pass 3's own pre-Apply DOM snapshot),
+// ProposalApplied compares post-Apply DOM values against PreApplyObserved rather than
+// Pass 2's Embedding.Observed.
+func TestProposalAppliedUsesPreApplyObservedWhenPresent(t *testing.T) {
+	payload, truth := samplePayloadAndTruth()
+	// Pass 2's Embedding.Observed has a3 empty, while Pass 3's PreApplyObserved already
+	// held "Two weeks" (e.g. from Pass 3's own bank) before Apply ran.
+	preApply := make([]eval.ObservedField, len(payload.Embedding.Observed))
+	copy(preApply, payload.Embedding.Observed)
+	preApply[3].Value = []string{"Two weeks"}
+	preApply[3].Filled = true
+	payload.Rework.PreApplyObserved = preApply
+
+	ps, err := eval.EvaluatePortal(context.Background(), payload, truth, samplePersona(), sampleReworkAsk)
+	if err != nil {
+		t.Fatalf("EvaluatePortal: %v", err)
+	}
+	if ps.Rework.ProposalApplied != 1 {
+		t.Fatalf("ProposalApplied=%d, want 1 (only a4 changed between PreApplyObserved and Rework.Observed)", ps.Rework.ProposalApplied)
+	}
+}

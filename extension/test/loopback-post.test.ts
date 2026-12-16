@@ -14,6 +14,7 @@ const server = Bun.serve({
     if (path === "/ok") return Response.json({ available: true, pairs: [] });
     if (path === "/teapot") return new Response("no", { status: 418 });
     if (path === "/bad") return Response.json({ error: "no recorded rework reply", code: "bad_request" }, { status: 404 });
+    if (path === "/plain-500") return new Response("internal server error\n", { status: 500, headers: { "content-type": "text/plain" } });
     if (path === "/no-reply") return new Promise<Response>(resolve => { stalls.push(() => resolve(new Response("late"))); });
     // Headers and the start of the body, then nothing.
     const stream = new ReadableStream({
@@ -34,6 +35,14 @@ describe("postLoopbackJson", () => {
   });
   test("parses a JSON error body when asked to", async () => {
     expect(await postLoopbackJson(`${base}/bad`, {}, 2000, { parseErrorBody: true })).toEqual({ ok: false, status: 404, json: { error: "no recorded rework reply", code: "bad_request" } });
+  });
+  test("preserves HTTP status and raw text when a non-2xx reply is not JSON", async () => {
+    expect(await postLoopbackJson(`${base}/plain-500`, {}, 2000, { parseErrorBody: true })).toEqual({
+      ok: false,
+      status: 500,
+      json: null,
+      rawText: "internal server error\n",
+    });
   });
   test("rejects when the server sends no reply by the deadline", async () => {
     const t0 = Date.now();

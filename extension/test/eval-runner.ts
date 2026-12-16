@@ -60,6 +60,7 @@ interface EvalStageOutput {
   stage: "deterministic" | "embedding" | "rework";
   submit_attempted: boolean;
   observed: ObservedField[];
+  pre_apply_observed?: ObservedField[];
   request: AutofillRequest | null;
   request_error?: string;
   audit?: AuditSummary;
@@ -360,6 +361,73 @@ export function requireFrameReplies(r: unknown, what: string): void {
     throw new Error(`${what}: ${failed.length} frame(s) failed (frame failure, not an accuracy miss): ${shown.join("; ")}`);
   }
   if (answered.length === 0) throw new Error(`${what}: no frame answered`);
+}
+
+export interface SimilarCallRecord {
+  startedAt: number;
+  resolvedAt: number;
+  texts: number;
+  split: number;
+  status?: number;
+  available?: boolean;
+  reason?: string;
+}
+
+/**
+ * Refuse a Stage 2 or Stage 3 Fill where any /similar bridge call failed (non-2xx HTTP status
+ * or available !== true). Without this check, content.ts falls back to deterministic matching
+ * and still finishes with exit === "done", silently scoring deterministic fills as embedding recall.
+ */
+export function requireSimilarCallsOk(calls: unknown, what: string): void {
+  if (!Array.isArray(calls)) throw new Error(`${what}: similar.calls is not an array`);
+  const failures: string[] = [];
+  for (let i = 0; i < calls.length; i++) {
+    const c = calls[i] as Partial<SimilarCallRecord> | null | undefined;
+    if (typeof c !== "object" || c === null) {
+      failures.push(`call ${i}: malformed record`);
+      continue;
+    }
+    const badStatus = typeof c.status === "number" && (c.status < 200 || c.status >= 300);
+    const unavailable = c.available !== true;
+    if (badStatus || unavailable) {
+      const statusPart = typeof c.status === "number" ? `HTTP ${c.status}` : "no HTTP status";
+      const availPart = `available=${String(c.available)}`;
+      const reasonPart = typeof c.reason === "string" && c.reason ? ` (${c.reason.slice(0, 200)})` : "";
+      failures.push(`call ${i}: ${statusPart}, ${availPart}${reasonPart}`);
+    }
+  }
+  if (failures.length > 0) {
+    throw new Error(`${what}: ${failures.length} /similar call(s) failed: ${failures.slice(0, 3).join("; ")}`);
+  }
+}
+
+export interface AutofillBridgeState {
+  calls: number;
+  lastRequest: AutofillRequest | null;
+  lastStatus: number | null;
+  lastError: string | null;
+  lastReply: unknown;
+}
+
+/**
+ * Resolve the Review bridge outcome into either the captured AutofillRequest or a requestError.
+ * Non-2xx /autofill HTTP replies (or transport errors) propagate into requestError instead of
+ * being treated as a successful review.
+ */
+export function resolveReviewOutcome(state: AutofillBridgeState): { request: AutofillRequest | null; requestError?: string } {
+  if (state.lastError) {
+    return { request: null, requestError: state.lastError };
+  }
+  if (typeof state.lastStatus === "number" && (state.lastStatus < 200 || state.lastStatus >= 300)) {
+    const reply = (typeof state.lastReply === "object" && state.lastReply !== null ? state.lastReply : null) as { error?: unknown; code?: unknown } | null;
+    const msg = reply && typeof reply.error === "string" && reply.error ? reply.error : "autofill bridge error";
+    const code = reply && typeof reply.code === "string" && reply.code ? reply.code : `http_${state.lastStatus}`;
+    return { request: null, requestError: `HTTP ${state.lastStatus} (${code}): ${msg}` };
+  }
+  if (!state.lastRequest) {
+    return { request: null, requestError: "Review built no request for this page" };
+  }
+  return { request: state.lastRequest };
 }
 
 async function main(): Promise<void> {
@@ -754,33 +822,49 @@ async function main(): Promise<void> {
       }, STEP_MS, `${portal} step ${step} Review button`);
       await clickBackendNode(cdp, targetSession, reviewBtn.backendNodeId);
 
-      // Wait for Review's jobStart/jobPoll to complete and showReview() to render the preview.
+      // Wait for Review's jobStart/jobPoll to complete and showReview() to render the preview,
+      // or settle immediately if the /autofill bridge returned an HTTP/transport error.
       await until(async () => {
-        const calls = await cdp.eval<number>(sw, `vaniLive.autofill.calls`);
-        if (calls >= 1 && await panelHasText(cdp, targetSession, "reviewed ")) return true;
+        const state = await cdp.eval<{ calls: number; lastError: string | null; lastStatus: number | null }>(
+          sw,
+          `({ calls: vaniLive.autofill.calls, lastError: vaniLive.autofill.lastError, lastStatus: vaniLive.autofill.lastStatus })`,
+        );
+        if (state.calls >= 1 && (state.lastError || (typeof state.lastStatus === "number" && (state.lastStatus < 200 || state.lastStatus >= 300)))) {
+          return true;
+        }
+        if (state.calls >= 1 && await panelHasText(cdp, targetSession, "reviewed ")) return true;
         if (await panelHasText(cdp, targetSession, "Review:")) return true;
         return false;
       }, STEP_MS, `${portal} step ${step} Review preview`);
 
-      const capturedReq = await cdp.eval<AutofillRequest | null>(sw, `vaniLive.autofill.lastRequest ?? null`);
+      const bridgeState = await cdp.eval<AutofillBridgeState>(
+        sw,
+        `({
+          calls: vaniLive.autofill.calls,
+          lastRequest: vaniLive.autofill.lastRequest ?? null,
+          lastStatus: vaniLive.autofill.lastStatus ?? null,
+          lastError: vaniLive.autofill.lastError ?? null,
+          lastReply: vaniLive.autofill.lastReply ?? null,
+        })`,
+      );
+      const outcome = resolveReviewOutcome(bridgeState);
 
-      // If "Apply all changes" is visible, click it via trusted mouse event so content.ts runs applyProposal().
-      const applyAllBtn = await findPanelButton(cdp, targetSession, "Apply all changes");
-      if (applyAllBtn && !hasAttr(applyAllBtn, "disabled")) {
-        await clickBackendNode(cdp, targetSession, applyAllBtn.backendNodeId);
-        await until(
-          () => panelHasText(cdp, targetSession, "Applied "),
-          STEP_MS,
-          `${portal} step ${step} Apply all changes finished`,
-        );
-        await Bun.sleep(150);
+      if (!outcome.requestError) {
+        // If "Apply all changes" is visible, click it via trusted mouse event so content.ts runs applyProposal().
+        const applyAllBtn = await findPanelButton(cdp, targetSession, "Apply all changes");
+        if (applyAllBtn && !hasAttr(applyAllBtn, "disabled")) {
+          await clickBackendNode(cdp, targetSession, applyAllBtn.backendNodeId);
+          await until(
+            () => panelHasText(cdp, targetSession, "Applied "),
+            STEP_MS,
+            `${portal} step ${step} Apply all changes finished`,
+          );
+          await Bun.sleep(150);
+        }
       }
 
       await cdp.eval(sw, `(() => { vaniLive.autofill.enabled = false; return true; })()`);
-      if (!capturedReq) {
-        return { request: null, requestError: "Review built no request for this page" };
-      }
-      return { request: capturedReq };
+      return outcome;
     };
 
     // 5. Evaluate every portal in manifest.json across Stage 1, Stage 2, and Stage 3.
@@ -833,24 +917,16 @@ async function main(): Promise<void> {
         }
       }
 
-      // Stage 2 (Embedding fill) + Stage 3 (Real Review + applyProposal) per step.
+      // Pass 2 (Stage 2): Embedding fill only (autofill disabled, Review never invoked).
       let embBank: Bank = structuredClone(basePersonaBank);
+      const embObservedByStep: ObservedField[][] = [];
       const embAllObserved: ObservedField[] = [];
-      const rewAllObserved: ObservedField[] = [];
       const embPerStepCounts: number[] = [];
-      const rewPerStepCounts: number[] = [];
       const stepFieldCounts: number[] = [];
-      const stepReqErrors: Array<string | undefined> = [];
       let embSubmit = false;
-      let rewSubmit = false;
       const embAudit: AuditSummary = { total_fields: 0, missed_count: 0, file_missing: false, is_ready_to_submit: true };
-      const rewAudit: AuditSummary = { total_fields: 0, missed_count: 0, file_missing: false, is_ready_to_submit: true };
-      let mergedRequest: AutofillRequest | null = null;
-      let requestError: string | undefined;
-      const seenBankKeys = new Set<string>();
 
       for (const st of stepDefs) {
-        const prefix = isMultiStep ? `s${st.step}_` : "";
         await cdp.eval(sw, `(async () => {
           await chrome.storage.local.set({ vaniBank: ${JSON.stringify(embBank)}, vaniBankMerged: "" });
           Object.assign(vaniLive.similar, { enabled: true, delayMs: 0, pair: null, url: ${JSON.stringify(similarUrl)}, calls: [], refused: [] });
@@ -860,6 +936,7 @@ async function main(): Promise<void> {
         })()`);
         const nav = await navigateAndBoot(entry.portal, entry.host, st.step, isMultiStep);
         requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`), `${entry.portal} step ${st.step} Stage 2 Fill`);
+        requireSimilarCallsOk(await cdp.eval<unknown>(sw, `vaniLive.similar.calls`), `${entry.portal} step ${st.step} Stage 2 Fill`);
         await Bun.sleep(150);
 
         const embProbed = await probeAllFrames(nav.frameSessions, isMultiStep ? st.step : undefined, isMultiStep ? st.name : undefined);
@@ -870,9 +947,48 @@ async function main(): Promise<void> {
         embAudit.missed_count += embProbed.audit.missed_count;
         embAudit.file_missing = embAudit.file_missing || embProbed.audit.file_missing;
         embAudit.is_ready_to_submit = embAudit.is_ready_to_submit && embProbed.audit.is_ready_to_submit;
+        embObservedByStep.push(embProbed.observed);
+
+        if (isMultiStep) {
+          requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "capture" })`), `${entry.portal} step ${st.step} Stage 2 Save`);
+          const stored = await cdp.eval<{ vaniBank?: Bank }>(sw, `chrome.storage.local.get("vaniBank")`);
+          if (stored.vaniBank) embBank = stored.vaniBank;
+        }
+      }
+
+      // Pass 3 (Stage 3): Independent embedding Fill, pre-Apply probe, Review + applyProposal,
+      // post-Apply probe, and rewBank capture across steps.
+      let rewBank: Bank = structuredClone(basePersonaBank);
+      const rewPreApplyAllObserved: ObservedField[] = [];
+      const rewAllObserved: ObservedField[] = [];
+      const rewPerStepCounts: number[] = [];
+      const stepReqErrors: Array<string | undefined> = [];
+      let rewSubmit = false;
+      const rewAudit: AuditSummary = { total_fields: 0, missed_count: 0, file_missing: false, is_ready_to_submit: true };
+      let mergedRequest: AutofillRequest | null = null;
+      let requestError: string | undefined;
+      const seenBankKeys = new Set<string>();
+
+      for (let stepIdx = 0; stepIdx < stepDefs.length; stepIdx++) {
+        const st = stepDefs[stepIdx]!;
+        const prefix = isMultiStep ? `s${st.step}_` : "";
+        await cdp.eval(sw, `(async () => {
+          await chrome.storage.local.set({ vaniBank: ${JSON.stringify(rewBank)}, vaniBankMerged: "" });
+          Object.assign(vaniLive.similar, { enabled: true, delayMs: 0, pair: null, url: ${JSON.stringify(similarUrl)}, calls: [], refused: [] });
+          vaniLive.autofill.enabled = false;
+          await vaniLive.clearSimilarCache();
+          return true;
+        })()`);
+        const nav = await navigateAndBoot(entry.portal, entry.host, st.step, isMultiStep);
+        requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`), `${entry.portal} step ${st.step} Stage 3 Fill`);
+        requireSimilarCallsOk(await cdp.eval<unknown>(sw, `vaniLive.similar.calls`), `${entry.portal} step ${st.step} Stage 3 Fill`);
+        await Bun.sleep(150);
+
+        const preApplyProbed = await probeAllFrames(nav.frameSessions, isMultiStep ? st.step : undefined, isMultiStep ? st.name : undefined);
+        rewSubmit = rewSubmit || preApplyProbed.submitAttempted;
 
         // Stage 3: Trigger real Review + applyProposal() on the SAME loaded page!
-        const rev = await runReviewAndApply(nav.targetSession, entry.portal, st.step, isMultiStep, embProbed.observed.length, embBank);
+        const rev = await runReviewAndApply(nav.targetSession, entry.portal, st.step, isMultiStep, preApplyProbed.observed.length, rewBank);
         stepReqErrors.push(rev.requestError);
         const rewProbed = await probeAllFrames(nav.frameSessions, isMultiStep ? st.step : undefined, isMultiStep ? st.name : undefined);
         rewSubmit = rewSubmit || rewProbed.submitAttempted;
@@ -882,10 +998,13 @@ async function main(): Promise<void> {
         rewAudit.file_missing = rewAudit.file_missing || rewProbed.audit.file_missing;
         rewAudit.is_ready_to_submit = rewAudit.is_ready_to_submit && rewProbed.audit.is_ready_to_submit;
 
-        attachWireIds(embProbed.observed, rev.request, prefix);
+        const stepEmbObserved = embObservedByStep[stepIdx]!;
+        attachWireIds(stepEmbObserved, rev.request, prefix);
+        attachWireIds(preApplyProbed.observed, rev.request, prefix);
         attachWireIds(rewProbed.observed, rev.request, prefix);
 
-        for (const obs of embProbed.observed) embAllObserved.push({ ...obs, index: embAllObserved.length });
+        for (const obs of stepEmbObserved) embAllObserved.push({ ...obs, index: embAllObserved.length });
+        for (const obs of preApplyProbed.observed) rewPreApplyAllObserved.push({ ...obs, index: rewPreApplyAllObserved.length });
         for (const obs of rewProbed.observed) rewAllObserved.push({ ...obs, index: rewAllObserved.length });
 
         if (rev.request) {
@@ -913,9 +1032,9 @@ async function main(): Promise<void> {
         }
 
         if (isMultiStep) {
-          requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "capture" })`), `${entry.portal} step ${st.step} Stage 2 Save`);
+          requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "capture" })`), `${entry.portal} step ${st.step} Stage 3 Save`);
           const stored = await cdp.eval<{ vaniBank?: Bank }>(sw, `chrome.storage.local.get("vaniBank")`);
-          if (stored.vaniBank) embBank = stored.vaniBank;
+          if (stored.vaniBank) rewBank = stored.vaniBank;
         }
       }
 
@@ -923,7 +1042,8 @@ async function main(): Promise<void> {
         throw new Error(`${entry.portal}: no-auto-submit invariant violated`);
       }
 
-      const localBankMap = bankToLocalMap(embBank);
+      const embLocalBankMap = bankToLocalMap(embBank);
+      const rewLocalBankMap = bankToLocalMap(rewBank);
       const stepSummaries: PortalStepSummary[] | undefined = isMultiStep
         ? stepDefs.map((st, idx) => ({
             step: st.step,
@@ -962,15 +1082,16 @@ async function main(): Promise<void> {
           request: mergedRequest,
           ...(requestError && !mergedRequest ? { request_error: requestError } : {}),
           audit: embAudit,
-          local_bank: localBankMap,
+          local_bank: embLocalBankMap,
         },
         rework: {
           stage: "rework",
           submit_attempted: rewSubmit,
           observed: rewAllObserved,
+          pre_apply_observed: rewPreApplyAllObserved,
           request: null,
           audit: rewAudit,
-          local_bank: localBankMap,
+          local_bank: rewLocalBankMap,
         },
       };
 

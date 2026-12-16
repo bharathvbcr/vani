@@ -84,13 +84,14 @@ type StepSummary struct {
 
 // StageOutput captures one browser-side stage (deterministic, embedding, or rework).
 type StageOutput struct {
-	Stage           string              `json:"stage"`
-	SubmitAttempted bool                `json:"submit_attempted"`
-	Observed        []ObservedField     `json:"observed"`
-	Request         *autofill.Request   `json:"request"`
-	RequestError    string              `json:"request_error,omitempty"`
-	Audit           *AuditSummary       `json:"audit,omitempty"`
-	LocalBank       map[string][]string `json:"local_bank"`
+	Stage            string              `json:"stage"`
+	SubmitAttempted  bool                `json:"submit_attempted"`
+	Observed         []ObservedField     `json:"observed"`
+	PreApplyObserved []ObservedField     `json:"pre_apply_observed,omitempty"`
+	Request          *autofill.Request   `json:"request"`
+	RequestError     string              `json:"request_error,omitempty"`
+	Audit            *AuditSummary       `json:"audit,omitempty"`
+	LocalBank        map[string][]string `json:"local_bank"`
 }
 
 // ObservedField is one DOM field's state read after a stage ran.
