@@ -213,3 +213,60 @@ func TestEvalBridgeLiveProxyRefusesOversizedReply(t *testing.T) {
 		t.Errorf("oversized live reply: status=%d, want 502", got)
 	}
 }
+
+func TestEvalBridgeLiveReworkExecutesAskerAndBlocksPIILeaks(t *testing.T) {
+	var called int
+	ask := func(_ context.Context, system, user string, schema json.RawMessage) (string, error) {
+		called++
+		if system == "" || user == "" || len(schema) == 0 {
+			t.Errorf("expected non-empty system, user, and schema in live rework")
+		}
+		return `{"fields":[{"id":"a1","action":"set","text":"Two weeks","from":["earliest start date"],"basis":"bank","confidence":"high","reason":"matches saved start date"}]}`, nil
+	}
+	persona := samplePersona()
+	persona.PersonalValues = append(persona.PersonalValues, "SENTINEL-PII-TOKEN")
+	bridge := startReplayBridge(t, eval.BridgeOptions{
+		LiveRework:  true,
+		ReworkAsker: ask,
+		Persona:     persona,
+	})
+
+	// 1. Clean request reaches live asker and returns validated proposals.
+	cleanReq := autofill.Request{
+		V:   1,
+		Job: autofill.Job{Company: "Acme", Title: "Staff Engineer", URL: "https://jobs.example.com/apply"},
+		Fields: []autofill.Field{
+			{ID: "a0", Label: "First Name", Kind: "text", ValueWithheld: true, Fill: autofill.Fill{State: autofill.StateConfident, Via: "autocomplete", Key: "first name"}},
+			{ID: "a1", Label: "How soon could you join our team?", Kind: "text", Fill: autofill.Fill{State: autofill.StateNone, Reason: "no_match"}},
+		},
+		Bank: []autofill.Answer{
+			{Key: "first name", Labels: []string{"First Name"}, Kind: "text", ValueWithheld: true},
+			{Key: "earliest start date", Labels: []string{"Earliest start date"}, Kind: "text", Value: []string{"Two weeks"}},
+		},
+	}
+	rawClean, _ := json.Marshal(cleanReq)
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Post(bridge.AutofillURL+"?portal=custom&step=1", "application/json", bytes.NewReader(rawClean))
+	if err != nil {
+		t.Fatalf("POST /autofill clean: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /autofill clean status=%d, want 200", resp.StatusCode)
+	}
+	if called != 1 {
+		t.Fatalf("expected live asker to be called once, got %d", called)
+	}
+
+	// 2. Request leaking a persona PII value into UserPrompt is blocked before calling the live asker.
+	leakyReq := cleanReq
+	leakyReq.Fields = []autofill.Field{
+		{ID: "a1", Label: "Custom note mentioning SENTINEL-PII-TOKEN", Kind: "text", Fill: autofill.Fill{State: autofill.StateNone}},
+	}
+	rawLeaky, _ := json.Marshal(leakyReq)
+	if got := postStatus(t, bridge.AutofillURL+"?portal=custom&step=1", "", string(rawLeaky)); got != http.StatusBadRequest {
+		t.Fatalf("POST /autofill leaky status=%d, want 400", got)
+	}
+	if called != 1 {
+		t.Fatalf("live asker must not be called when PII leaks, calls=%d", called)
+	}
+}

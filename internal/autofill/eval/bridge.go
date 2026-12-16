@@ -54,6 +54,10 @@ type BridgeOptions struct {
 	ReplayFile        string
 	SimilarReplayFile string
 	LiveSimilarURL    string
+	LiveRework        bool
+	ReworkAsker       autofill.Asker
+	Persona           PersonaBankFile
+	LiveReworkTimeout time.Duration
 }
 
 // EvalBridgeServer serves deterministic /similar and /autofill loopback endpoints for
@@ -211,13 +215,38 @@ func StartEvalBridgeServer(ctx context.Context, opts BridgeOptions) (*EvalBridge
 		}
 	}
 
-	handler := newBridgeHandler(similarLookup, reworkReplay, opts.LiveSimilarURL, proxy)
+	if opts.LiveRework && opts.ReworkAsker == nil {
+		return nil, fmt.Errorf("eval bridge: LiveRework enabled without ReworkAsker")
+	}
+	persona := opts.Persona
+	if opts.LiveRework && len(persona.PersonalValues) == 0 && opts.FixturesDir != "" {
+		p, err := readJSON[PersonaBankFile](filepath.Join(opts.FixturesDir, "eval-persona-bank.json"))
+		if err != nil {
+			return nil, fmt.Errorf("eval bridge: read persona bank for live rework: %w", err)
+		}
+		persona = p
+	}
+
+	handler := newBridgeHandlerWithRework(similarLookup, reworkReplay, opts.LiveSimilarURL, proxy, liveReworkBridgeConfig{
+		enabled: opts.LiveRework,
+		asker:   opts.ReworkAsker,
+		persona: persona,
+	})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("eval bridge: listen: %w", err)
 	}
 	srv := newBridgeHTTPServer(handler)
+	if opts.LiveRework {
+		wt := opts.LiveReworkTimeout + 30*time.Second
+		if opts.LiveReworkTimeout <= 0 {
+			wt = DefaultLiveReworkTimeout + 30*time.Second
+		}
+		if wt > srv.WriteTimeout {
+			srv.WriteTimeout = wt
+		}
+	}
 	go func() {
 		_ = srv.Serve(ln)
 	}()
@@ -282,7 +311,17 @@ func readBounded(body io.Reader, limit int64) ([]byte, bool, error) {
 	return raw, false, nil
 }
 
+type liveReworkBridgeConfig struct {
+	enabled bool
+	asker   autofill.Asker
+	persona PersonaBankFile
+}
+
 func newBridgeHandler(similarLookup map[string]SimilarReplayEntry, reworkReplay ReplayReworkFile, liveSimilarURL string, proxy *egress.Loopback) http.Handler {
+	return newBridgeHandlerWithRework(similarLookup, reworkReplay, liveSimilarURL, proxy, liveReworkBridgeConfig{})
+}
+
+func newBridgeHandlerWithRework(similarLookup map[string]SimilarReplayEntry, reworkReplay ReplayReworkFile, liveSimilarURL string, proxy *egress.Loopback, liveRework liveReworkBridgeConfig) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/similar", func(w http.ResponseWriter, r *http.Request) {
@@ -348,15 +387,19 @@ func newBridgeHandler(similarLookup map[string]SimilarReplayEntry, reworkReplay 
 			return
 		}
 		portal := strings.TrimSpace(r.URL.Query().Get("portal"))
-		rawReplay, ok := reworkReplay.Portals[portal]
-		if !ok {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"error": fmt.Sprintf("no recorded rework reply for portal %q", portal),
-				"code":  "bad_request",
-			})
-			return
+		var rawReplay json.RawMessage
+		if !liveRework.enabled {
+			var ok bool
+			rawReplay, ok = reworkReplay.Portals[portal]
+			if !ok {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error": fmt.Sprintf("no recorded rework reply for portal %q", portal),
+					"code":  "bad_request",
+				})
+				return
+			}
 		}
 		step := 0
 		if s := strings.TrimSpace(r.URL.Query().Get("step")); s != "" {
@@ -381,13 +424,37 @@ func newBridgeHandler(similarLookup map[string]SimilarReplayEntry, reworkReplay 
 			http.Error(w, "invalid autofill request json", http.StatusBadRequest)
 			return
 		}
-		reply, err := stepReplayReply(rawReplay, step)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		ask := func(_ context.Context, _, _ string, _ json.RawMessage) (string, error) {
-			return reply, nil
+		var ask autofill.Asker
+		if liveRework.enabled && liveRework.asker != nil {
+			_, _, leaks, err := CheckPersonalIsolation(req, nil, liveRework.persona)
+			if err != nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error": fmt.Sprintf("personal isolation check failed: %v", err),
+					"code":  "bad_request",
+				})
+				return
+			}
+			if len(leaks) > 0 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error": fmt.Sprintf("refusing live LLM call: %s", strings.Join(leaks, "; ")),
+					"code":  "personal_leak",
+				})
+				return
+			}
+			ask = liveRework.asker
+		} else {
+			reply, err := stepReplayReply(rawReplay, step)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			ask = func(_ context.Context, _, _ string, _ json.RawMessage) (string, error) {
+				return reply, nil
+			}
 		}
 		res, err := autofill.Run(r.Context(), req, ask)
 		if err != nil {

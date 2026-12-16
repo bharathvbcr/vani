@@ -1,0 +1,189 @@
+# Scheduled nightly live Stage 3 LLM rework evaluation across all 10 target ATS portals.
+# Runs ONLY on schedule or manual workflow_dispatch (never pull_request / pull_request_target)
+# so fork PRs can never access LLM API secrets or invoke --live-rework.
+# Stage 2 remains on deterministic replay; Stage 3 executes real prompts through internal/autofill.Run
+# after pre-call CheckPersonalIsolation verification, enforcing strict request budgets, timeouts,
+# zero personal leaks, zero wrong fills, and trend comparison against the prior nightly scorecard.
+name: autofill-live-eval
+
+on:
+  schedule:
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: "LLM provider for Stage 3 live rework (anthropic or gemini)"
+        required: false
+        default: "anthropic"
+        type: choice
+        options:
+          - anthropic
+          - gemini
+      model:
+        description: "Optional model override (defaults to provider default)"
+        required: false
+        default: ""
+        type: string
+      max_recall_drop:
+        description: "Maximum allowed recall drop relative to prior nightly scorecard"
+        required: false
+        default: "0.05"
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: autofill-live-eval-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  nightly-live-stage3-eval:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VANI_NO_KEYCHAIN: "1"
+      VANI_ALLOW_LIVE_REWORK_CI: "1"
+      GOTOOLCHAIN: local
+      LIVE_PROVIDER: ${{ inputs.provider || 'anthropic' }}
+      LIVE_MODEL: ${{ inputs.model || '' }}
+      MAX_RECALL_DROP: ${{ inputs.max_recall_drop || '0.05' }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify LLM API secret is configured
+        run: |
+          if [ "$LIVE_PROVIDER" = "anthropic" ] && [ -z "${ANTHROPIC_API_KEY:-}" ]; then
+            echo "::error::ANTHROPIC_API_KEY secret is not configured for live Stage 3 evaluation."
+            exit 1
+          fi
+          if [ "$LIVE_PROVIDER" = "gemini" ] && [ -z "${GEMINI_API_KEY:-}" ]; then
+            echo "::error::GEMINI_API_KEY secret is not configured for live Stage 3 evaluation."
+            exit 1
+          fi
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Locate or install Chromium
+        id: chrome
+        run: |
+          CHROME_BIN=""
+          for candidate in /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser; do
+            if [ -x "$candidate" ]; then
+              CHROME_BIN="$candidate"
+              break
+            fi
+          done
+          if [ -z "$CHROME_BIN" ]; then
+            sudo apt-get update
+            sudo apt-get install -y chromium-browser || sudo apt-get install -y chromium
+            CHROME_BIN="$(command -v chromium-browser || command -v chromium)"
+          fi
+          if [ -z "$CHROME_BIN" ] || [ ! -x "$CHROME_BIN" ]; then
+            echo "No Chromium/Chrome binary available" >&2
+            exit 1
+          fi
+          "$CHROME_BIN" --version
+          echo "path=$CHROME_BIN" >> "$GITHUB_OUTPUT"
+
+      - name: Build extension
+        run: bun run extension/build.ts
+
+      - name: Bootstrap Go workspace siblings
+        run: scripts/bootstrap.sh --no-init --no-build
+
+      - name: Fetch prior nightly live scorecard artifact
+        id: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          mkdir -p /tmp/live-baseline-artifact
+          RUN_IDS=$(gh api "repos/${{ github.repository }}/actions/workflows/autofill-live-eval.yml/runs?branch=main&status=success&per_page=10" --jq '.workflow_runs[].id' 2>/dev/null)
+          FOUND=""
+          for RUN_ID in $RUN_IDS; do
+            rm -rf /tmp/live-baseline-artifact/*
+            if gh run download "$RUN_ID" -R "${{ github.repository }}" -n autofill-live-eval-scorecard -D /tmp/live-baseline-artifact 2>/dev/null; then
+              if [ -s /tmp/live-baseline-artifact/autofill-live-eval-scorecard.json ]; then
+                FOUND="/tmp/live-baseline-artifact/autofill-live-eval-scorecard.json"
+                echo "Downloaded prior nightly live scorecard from run $RUN_ID"
+                break
+              fi
+            fi
+          done
+          if [ -n "$FOUND" ]; then
+            echo "path=$FOUND" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No prior autofill-live-eval-scorecard artifact found; running without --baseline trend comparison."
+            echo "path=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run 10-portal live Stage 3 LLM rework evaluation
+        run: |
+          set -o pipefail
+          EXTRA_ARGS=()
+          if [ -n "$LIVE_MODEL" ]; then
+            EXTRA_ARGS+=(--live-model "$LIVE_MODEL")
+          fi
+          if [ -n "${{ steps.baseline.outputs.path }}" ]; then
+            EXTRA_ARGS+=(--baseline "${{ steps.baseline.outputs.path }}" --max-recall-drop "$MAX_RECALL_DROP")
+          fi
+          go run ./cmd/autofill-eval \
+            --run-browser \
+            --chrome "${{ steps.chrome.outputs.path }}" \
+            --fixtures extension/test/fixtures \
+            --mode replay \
+            --live-rework \
+            --live-provider "$LIVE_PROVIDER" \
+            --max-live-requests 40 \
+            --live-rework-timeout 45s \
+            --timeout 15m \
+            --min-precision 1.0 \
+            --min-recall 0.80 \
+            --min-portal-recall 0.75 \
+            --min-portal-det-recall 0.40 \
+            --max-wrong-fills 0 \
+            --max-rejection-rate 0.15 \
+            --payloads /tmp/autofill-live-eval-payloads \
+            --out /tmp/autofill-live-eval-scorecard.json \
+            --summary-md /tmp/autofill-live-eval-summary.md \
+            "${EXTRA_ARGS[@]}" 2>&1 | tee /tmp/autofill-live-eval.log
+
+      - name: Publish live Stage 3 scorecard summary
+        if: always()
+        run: |
+          if [ -f /tmp/autofill-live-eval-summary.md ]; then
+            cat /tmp/autofill-live-eval-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -z "${{ steps.baseline.outputs.path }}" ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "> **Warning:** No prior \`autofill-live-eval-scorecard\` artifact was available; showing standalone nightly scorecard." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload live failure log
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: autofill-live-eval-log
+          path: /tmp/autofill-live-eval.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload nightly live scorecard trend artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: autofill-live-eval-scorecard
+          path: /tmp/autofill-live-eval-scorecard.json
+          if-no-files-found: ignore
+          retention-days: 90

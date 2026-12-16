@@ -227,12 +227,15 @@ type GateConfig struct {
 	MinPrecision                  float64
 	MinRecall                     float64
 	MinPortalRecall               float64
+	MinPortalDeterministicRecall  float64
 	MinPortalEmbeddingRecall      float64
 	MinPortalHeldOutRecall        float64
 	MinHeldOutRecall              float64
 	MinDeterministicRecall        float64
 	MinEmbeddingRecall            float64
 	MaxWrongFills                 int
+	MaxProposalRejectionRate      float64
+	FailOnProposalRejected        bool
 	FailOnAbstainFill             bool
 	FailOnLegalWrong              bool
 	FailOnPersonalLeak            bool
@@ -247,12 +250,15 @@ func DefaultGateConfig() GateConfig {
 		MinPrecision:                  1.0,
 		MinRecall:                     0.85,
 		MinPortalRecall:               0.85,
+		MinPortalDeterministicRecall:  0.40,
 		MinPortalEmbeddingRecall:      0.60,
 		MinPortalHeldOutRecall:        0.85,
 		MinHeldOutRecall:              0.85,
 		MinDeterministicRecall:        0.40,
 		MinEmbeddingRecall:            0.60,
 		MaxWrongFills:                 0,
+		MaxProposalRejectionRate:      0,
+		FailOnProposalRejected:        true,
 		FailOnAbstainFill:             true,
 		FailOnLegalWrong:              true,
 		FailOnPersonalLeak:            true,
@@ -283,4 +289,5 @@ type Scorecard struct {
 	Portals   []PortalScorecard  `json:"portals"`
 	Aggregate AggregateScorecard `json:"aggregate"`
 	Gate      GateResult         `json:"gate"`
+	Baseline  *BaselineDiff      `json:"baseline,omitempty"`
 }

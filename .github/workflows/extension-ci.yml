@@ -50,6 +50,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: extension-ci-${{ github.ref }}
@@ -113,9 +114,39 @@ jobs:
       - name: Bootstrap Go workspace siblings
         run: scripts/bootstrap.sh --no-init --no-build
 
+      - name: Fetch latest main baseline scorecard artifact
+        id: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          mkdir -p /tmp/baseline-artifact
+          RUN_IDS=$(gh api "repos/${{ github.repository }}/actions/workflows/extension-ci.yml/runs?branch=main&status=success&per_page=10" --jq '.workflow_runs[].id' 2>/dev/null)
+          FOUND=""
+          for RUN_ID in $RUN_IDS; do
+            rm -rf /tmp/baseline-artifact/*
+            if gh run download "$RUN_ID" -R "${{ github.repository }}" -n autofill-eval-scorecard -D /tmp/baseline-artifact 2>/dev/null; then
+              if [ -s /tmp/baseline-artifact/autofill-eval-scorecard.json ]; then
+                FOUND="/tmp/baseline-artifact/autofill-eval-scorecard.json"
+                echo "Downloaded main baseline scorecard from run $RUN_ID"
+                break
+              fi
+            fi
+          done
+          if [ -n "$FOUND" ]; then
+            echo "path=$FOUND" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No prior main autofill-eval-scorecard artifact found; running without --baseline delta comparison."
+            echo "path=" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Unified 10-portal unpacked-extension CDP functional checks and 3-stage accuracy gate
         run: |
           set -o pipefail
+          EXTRA_ARGS=()
+          if [ -n "${{ steps.baseline.outputs.path }}" ]; then
+            EXTRA_ARGS+=(--baseline "${{ steps.baseline.outputs.path }}")
+          fi
           go run ./cmd/autofill-eval \
             --run-browser \
             --with-live \
@@ -124,13 +155,18 @@ jobs:
             --mode replay \
             --payloads /tmp/autofill-eval-payloads \
             --out /tmp/autofill-eval-scorecard.json \
-            --summary-md /tmp/autofill-eval-summary.md 2>&1 | tee /tmp/vani-live.log
+            --summary-md /tmp/autofill-eval-summary.md \
+            "${EXTRA_ARGS[@]}" 2>&1 | tee /tmp/vani-live.log
 
       - name: Publish stage-attribution scorecard summary
         if: always()
         run: |
           if [ -f /tmp/autofill-eval-summary.md ]; then
             cat /tmp/autofill-eval-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -z "${{ steps.baseline.outputs.path }}" ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "> **Warning:** No prior \`main\` \`autofill-eval-scorecard\` artifact was available; showing standalone scorecard without \`main\` deltas." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload live failure log

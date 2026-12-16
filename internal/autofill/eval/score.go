@@ -392,6 +392,20 @@ func EvaluateGate(sc Scorecard, cfg GateConfig) GateResult {
 			}
 		}
 		switch {
+		case cfg.MinPortalDeterministicRecall <= 0:
+		case p.Deterministic.Fillable == 0:
+			failures = append(failures, fmt.Sprintf("portal=%s stage=deterministic has no fillable labelled field: min_portal_det_recall=%.4f cannot be checked", p.Portal, cfg.MinPortalDeterministicRecall))
+		case p.Deterministic.Recall < cfg.MinPortalDeterministicRecall:
+			failures = append(failures, fmt.Sprintf("portal=%s stage=deterministic recall=%.4f < min_portal_det_recall=%.4f", p.Portal, p.Deterministic.Recall, cfg.MinPortalDeterministicRecall))
+		}
+		switch {
+		case cfg.MinPortalDeterministicRecall <= 0:
+		case p.Deterministic.StageFillable == 0:
+			failures = append(failures, fmt.Sprintf("portal=%s stage=deterministic has no stage-specific labelled field: min_portal_det_recall=%.4f cannot be checked", p.Portal, cfg.MinPortalDeterministicRecall))
+		case p.Deterministic.StageRecall < cfg.MinPortalDeterministicRecall:
+			failures = append(failures, fmt.Sprintf("portal=%s stage=deterministic stage_recall=%.4f < min_portal_det_recall=%.4f", p.Portal, p.Deterministic.StageRecall, cfg.MinPortalDeterministicRecall))
+		}
+		switch {
 		case cfg.MinPortalEmbeddingRecall <= 0:
 		case p.Embedding.Fillable == 0:
 			failures = append(failures, fmt.Sprintf("portal=%s stage=embedding has no fillable labelled field: min_portal_emb_recall=%.4f cannot be checked", p.Portal, cfg.MinPortalEmbeddingRecall))
@@ -432,7 +446,7 @@ func EvaluateGate(sc Scorecard, cfg GateConfig) GateResult {
 				d.Kind == "legal_wrong_fill" ||
 				d.Kind == "wrong_fill" ||
 				d.Kind == "personal_leak" ||
-				d.Kind == "proposal_rejected" ||
+				(cfg.FailOnProposalRejected && d.Kind == "proposal_rejected") ||
 				d.Kind == "step_request_missing" ||
 				(cfg.FailOnMissingField && d.Kind == "missing_field") ||
 				(cfg.FailOnExpectedStageRegression && d.Kind == "expected_stage_regression")
@@ -466,6 +480,9 @@ func EvaluateGate(sc Scorecard, cfg GateConfig) GateResult {
 	}
 	if final.Wrong > cfg.MaxWrongFills {
 		failures = append(failures, fmt.Sprintf("aggregate stage=rework wrong_fills=%d > max_wrong_fills=%d", final.Wrong, cfg.MaxWrongFills))
+	}
+	if cfg.MaxProposalRejectionRate > 0 && final.ProposalRejectionRate > cfg.MaxProposalRejectionRate {
+		failures = append(failures, fmt.Sprintf("aggregate stage=rework proposal_rejection_rate=%.4f > max_rejection_rate=%.4f", final.ProposalRejectionRate, cfg.MaxProposalRejectionRate))
 	}
 
 	return GateResult{

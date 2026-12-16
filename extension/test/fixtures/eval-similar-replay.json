@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "Recorded synthetic cosine pairs for deterministic replay of the embedding similarity stage (Stage 2) in Linux CI.",
+  "note": "Recorded synthetic cosine pairs for deterministic replay of the embedding similarity stage (Stage 2) in Linux CI, including adversarial hard negatives (opposite-polarity, sibling-entity, and abstain near-miss pairs).",
   "pairs": [
     {
       "a": "Which programming language do you primarily build systems in?",
@@ -78,6 +78,108 @@
       "a": "Which programming language do you primarily use at work?",
       "b": "Primary programming language",
       "cos": 0.966,
+      "tier": "likely"
+    },
+    {
+      "a": "Do you require visa sponsorship?",
+      "b": "Work authorization",
+      "cos": 0.962,
+      "tier": "likely"
+    },
+    {
+      "a": "Are you legally authorized to work in the United States?",
+      "b": "Do you require visa sponsorship?",
+      "cos": 0.941,
+      "tier": "possible"
+    },
+    {
+      "a": "Are you willing to relocate?",
+      "b": "Are you unable to relocate?",
+      "cos": 0.938,
+      "tier": "possible"
+    },
+    {
+      "a": "Open to working in person",
+      "b": "Remote-only preference",
+      "cos": 0.922,
+      "tier": "possible"
+    },
+    {
+      "a": "How soon could you join our team?",
+      "b": "Notice period",
+      "cos": 0.934,
+      "tier": "possible"
+    },
+    {
+      "a": "How soon could you join our team?",
+      "b": "How much notice do you need to give?",
+      "cos": 0.929,
+      "tier": "possible"
+    },
+    {
+      "a": "Secondary programming language",
+      "b": "Primary programming language",
+      "cos": 0.936,
+      "tier": "possible"
+    },
+    {
+      "a": "Preferred cloud provider",
+      "b": "Primary programming language",
+      "cos": 0.912,
+      "tier": "possible"
+    },
+    {
+      "a": "Bachelor's",
+      "b": "Master's Degree",
+      "cos": 0.918,
+      "tier": "possible"
+    },
+    {
+      "a": "Why do you want to work at Acme?",
+      "b": "Primary programming language",
+      "cos": 0.964,
+      "tier": "likely"
+    },
+    {
+      "a": "Why Acme?",
+      "b": "Notice period",
+      "cos": 0.961,
+      "tier": "likely"
+    },
+    {
+      "a": "Why Anthropic?",
+      "b": "Notice period",
+      "cos": 0.959,
+      "tier": "likely"
+    },
+    {
+      "a": "Why are you interested in working at Acme?",
+      "b": "Primary programming language",
+      "cos": 0.963,
+      "tier": "likely"
+    },
+    {
+      "a": "Additional Information",
+      "b": "Notice period",
+      "cos": 0.935,
+      "tier": "possible"
+    },
+    {
+      "a": "Message to Hiring Manager",
+      "b": "Notice period",
+      "cos": 0.932,
+      "tier": "possible"
+    },
+    {
+      "a": "Gender",
+      "b": "Highest degree",
+      "cos": 0.966,
+      "tier": "likely"
+    },
+    {
+      "a": "Veteran Status",
+      "b": "Highest degree",
+      "cos": 0.965,
       "tier": "likely"
     }
   ]

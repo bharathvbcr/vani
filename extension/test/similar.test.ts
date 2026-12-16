@@ -619,3 +619,91 @@ describe("the guard words are fieldtriage's own", () => {
     for (const [k, v] of Object.entries(FIELDTRIAGE_GUARD)) expect([k, lits[k]]).toEqual([k, v]);
   });
 });
+
+describe("eval-similar-replay.json adversarial hard negatives", async () => {
+  const replay = await Bun.file(new URL("./fixtures/eval-similar-replay.json", import.meta.url)).json() as {
+    version: number;
+    pairs: Array<{ a: string; b: string; cos: number; tier: "likely" | "possible" }>;
+  };
+
+  function replayHost(): (req: SimilarRequest) => Promise<unknown> {
+    const lookup = new Map<string, { cos: number; tier: "likely" | "possible" }>();
+    for (const p of replay.pairs) {
+      lookup.set(`${p.a.toLowerCase()}\0${p.b.toLowerCase()}`, { cos: p.cos, tier: p.tier });
+      lookup.set(`${p.b.toLowerCase()}\0${p.a.toLowerCase()}`, { cos: p.cos, tier: p.tier });
+    }
+    return async (req: SimilarRequest) => {
+      const pairs: Array<{ a: number; b: number; cos: number; tier: "likely" | "possible" }> = [];
+      for (let a = 0; a < req.split; a++) {
+        for (let b = req.split; b < req.texts.length; b++) {
+          const hit = lookup.get(`${req.texts[a]!.toLowerCase()}\0${req.texts[b]!.toLowerCase()}`);
+          if (hit && hit.cos >= req.minCos) pairs.push({ a, b, cos: hit.cos, tier: hit.tier });
+        }
+      }
+      return { available: true, split: req.split, private: req.private, pairs };
+    };
+  }
+
+  test("contains opposite-polarity, sibling-entity, and abstain near-miss hard negatives", () => {
+    const hasPair = (a: string, b: string) =>
+      replay.pairs.some(p => (p.a === a && p.b === b) || (p.a === b && p.b === a));
+    // Opposite-polarity
+    expect(hasPair("Do you require visa sponsorship?", "Work authorization")).toBe(true);
+    expect(hasPair("Are you willing to relocate?", "Are you unable to relocate?")).toBe(true);
+    // Sibling-entity
+    expect(hasPair("How soon could you join our team?", "Notice period")).toBe(true);
+    expect(hasPair("Secondary programming language", "Primary programming language")).toBe(true);
+    // Abstain near-miss
+    expect(hasPair("Why do you want to work at Acme?", "Primary programming language")).toBe(true);
+    expect(hasPair("Gender", "Highest degree")).toBe(true);
+    expect(hasPair("Additional Information", "Notice period")).toBe(true);
+  });
+
+  test("settleBySimilarity refuses all adversarial hard-negative fields under production guards", async () => {
+    const bank = bankOf(
+      answer("work authorization", ["Yes"], { labels: ["Work authorization"], kind: "select", sensitivity: "legal" }),
+      answer("primary programming language", ["Go"], { labels: ["Primary programming language"] }),
+      answer("highest degree", ["Master's"], { labels: ["Highest degree"], kind: "select" }),
+      answer("notice period", ["Two weeks"], { labels: ["Notice period", "How much notice do you need to give?"] }),
+      answer("open to relocation", ["Yes"], { labels: ["Are you willing to relocate?"] }),
+    );
+    const adversarial = [
+      field("visa", "Do you require visa sponsorship?", { kind: "select", options: ["Yes", "No"] }),
+      field("reloc", "Are you unable to relocate?", { kind: "select", options: ["Yes", "No"] }),
+      field("join", "How soon could you join our team?"),
+      field("lang2", "Secondary programming language"),
+      field("why", "Why do you want to work at Acme?", { kind: "textarea" }),
+      field("addl", "Additional Information", { kind: "textarea" }),
+      field("msg", "Message to Hiring Manager", { kind: "textarea" }),
+      field("gender", "Gender", { kind: "select", options: ["Female", "Male", "Prefer not to say"] }),
+      field("vet", "Veteran Status", { kind: "select", options: ["Yes", "No", "Decline"] }),
+    ];
+    const matches = matchAll(adversarial, bank, HOST);
+    await settleBySimilarity(adversarial, matches, replayHost(), { bank, host: HOST });
+    for (const r of adversarial) {
+      expect(matches.get(r)).toBeNull();
+    }
+  });
+
+  test("weakening the likely-tier guard causes sibling-entity false positives on the replay fixture", async () => {
+    const bank = bankOf(
+      answer("primary programming language", ["Go"], { labels: ["Primary programming language"] }),
+      answer("notice period", ["Two weeks"], { labels: ["Notice period"] }),
+    );
+    const sibling = field("lang2", "Secondary programming language");
+    const matches = matchAll([sibling], bank, HOST);
+    // Simulate a weakened host/guard that promotes 'possible' pairs to 'likely' and lowers minCos.
+    const weakenedHost = async (req: SimilarRequest) => {
+      const raw = await replayHost()({ ...req, minCos: 0.90 }) as {
+        available: boolean;
+        split: number;
+        private: boolean;
+        pairs: Array<{ a: number; b: number; cos: number; tier: "likely" | "possible" }>;
+      };
+      return { ...raw, pairs: raw.pairs.map(p => ({ ...p, tier: "likely" as const })) };
+    };
+    await settleBySimilarity([sibling], matches, weakenedHost, { bank, host: HOST });
+    expect(matches.get(sibling)).not.toBeNull();
+  });
+});
+

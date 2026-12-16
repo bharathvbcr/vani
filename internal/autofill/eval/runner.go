@@ -37,6 +37,17 @@ func EvaluatePortal(
 	persona PersonaBankFile,
 	ask autofill.Asker,
 ) (PortalScorecard, error) {
+	return evaluatePortal(ctx, payload, truth, persona, ask, false)
+}
+
+func evaluatePortal(
+	ctx context.Context,
+	payload PortalPayload,
+	truth GroundTruthFile,
+	persona PersonaBankFile,
+	ask autofill.Asker,
+	liveRework bool,
+) (PortalScorecard, error) {
 	sc := PortalScorecard{
 		Portal:          payload.Portal,
 		Fixture:         payload.Fixture,
@@ -77,6 +88,10 @@ func EvaluatePortal(
 			Kind:     "personal_leak",
 			Reason:   leak,
 		})
+	}
+
+	if len(leaks) > 0 && liveRework {
+		return sc, fmt.Errorf("eval: portal %q personal isolation check failed with %d leak(s); refusing live LLM call", payload.Portal, len(leaks))
 	}
 
 	res, err := autofill.Run(ctx, req, ask)
@@ -216,6 +231,7 @@ type Options struct {
 	PayloadsDir string
 	FixturesDir string
 	Mode        string
+	LiveRework  bool
 	ReplayFile  string
 	PersonaFile string
 	Asker       PortalAsker
@@ -286,7 +302,7 @@ func EvaluateAll(ctx context.Context, opts Options) (Scorecard, error) {
 		if err != nil {
 			return Scorecard{}, err
 		}
-		ps, err := EvaluatePortal(ctx, payload, truth, persona, ask)
+		ps, err := evaluatePortal(ctx, payload, truth, persona, ask, opts.LiveRework)
 		if err != nil {
 			return Scorecard{}, err
 		}

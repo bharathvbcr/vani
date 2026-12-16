@@ -38,7 +38,7 @@ func TestGateFloorsFailWhenTheyHaveNothingToMeasure(t *testing.T) {
 	}
 
 	// Turning the floors off (0) still turns the checks off.
-	cfg.MinPortalRecall, cfg.MinPortalEmbeddingRecall, cfg.MinPortalHeldOutRecall, cfg.MinHeldOutRecall = 0, 0, 0, 0
+	cfg.MinPortalRecall, cfg.MinPortalDeterministicRecall, cfg.MinPortalEmbeddingRecall, cfg.MinPortalHeldOutRecall, cfg.MinHeldOutRecall = 0, 0, 0, 0, 0
 	if g := eval.EvaluateGate(sc, cfg); !g.Passed {
 		t.Fatalf("floors set to 0 still failed: %v", g.Failures)
 	}
@@ -72,6 +72,39 @@ func TestPerPortalZeroDenominatorFailsEmbeddingReworkAndHeldOutFloors(t *testing
 	}
 }
 
+// Per-portal Stage 1 deterministic recall floor must catch a single degraded portal even when
+// aggregate deterministic recall remains above MinDeterministicRecall.
+func TestPerPortalDeterministicRecallFloorEnforced(t *testing.T) {
+	strong := eval.PortalScorecard{
+		Portal:        "greenhouse",
+		Deterministic: eval.StageMetrics{Stage: eval.StageDeterministic, Fillable: 10, Filled: 9, Correct: 9, Precision: 1, Recall: 0.9, StageFillable: 9, StageCorrect: 9, StageRecall: 1.0},
+		Embedding:     eval.StageMetrics{Stage: eval.StageEmbedding, Fillable: 10, Filled: 10, Correct: 10, Precision: 1, Recall: 1, StageFillable: 1, StageCorrect: 1, StageRecall: 1},
+		Rework:        eval.StageMetrics{Stage: eval.StageRework, Fillable: 10, Filled: 10, Correct: 10, Precision: 1, Recall: 1, StageFillable: 1, StageCorrect: 1, StageRecall: 1, HeldOutFillable: 2, HeldOutCorrect: 2, HeldOutRecall: 1},
+	}
+	degraded := eval.PortalScorecard{
+		Portal:        "workday",
+		Deterministic: eval.StageMetrics{Stage: eval.StageDeterministic, Fillable: 10, Filled: 2, Correct: 2, Precision: 1, Recall: 0.2, StageFillable: 5, StageCorrect: 1, StageRecall: 0.2},
+		Embedding:     eval.StageMetrics{Stage: eval.StageEmbedding, Fillable: 10, Filled: 9, Correct: 9, Precision: 1, Recall: 0.9, StageFillable: 2, StageCorrect: 2, StageRecall: 1},
+		Rework:        eval.StageMetrics{Stage: eval.StageRework, Fillable: 10, Filled: 10, Correct: 10, Precision: 1, Recall: 1, StageFillable: 3, StageCorrect: 3, StageRecall: 1, HeldOutFillable: 2, HeldOutCorrect: 2, HeldOutRecall: 1},
+	}
+	portals := []eval.PortalScorecard{strong, degraded}
+	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: portals, Aggregate: eval.Aggregate(portals)}
+	// Aggregate deterministic recall is 11/20 = 0.55 >= 0.40, so only the per-portal Stage 1 floor catches workday.
+	gate := eval.EvaluateGate(sc, eval.DefaultGateConfig())
+	if gate.Passed {
+		t.Fatalf("gate passed despite workday deterministic recall 0.20 < min_portal_det_recall 0.40")
+	}
+	joined := strings.Join(gate.Failures, "\n")
+	for _, want := range []string{
+		"portal=workday stage=deterministic recall=0.2000 < min_portal_det_recall=0.4000",
+		"portal=workday stage=deterministic stage_recall=0.2000 < min_portal_det_recall=0.4000",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("failures do not mention %q:\n%s", want, joined)
+		}
+	}
+}
+
 // The Stage 1 and Stage 2 floors are checks like the others: with every final-stage
 // floor turned off and no fillable field anywhere, a positive deterministic or
 // embedding floor has nothing to measure and must fail, not pass.
@@ -85,7 +118,7 @@ func TestStageFloorsFailWhenTheyHaveNothingToMeasure(t *testing.T) {
 	portals := []eval.PortalScorecard{empty}
 	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: portals, Aggregate: eval.Aggregate(portals)}
 	cfg := eval.DefaultGateConfig()
-	cfg.MinRecall, cfg.MinPortalRecall, cfg.MinPortalEmbeddingRecall, cfg.MinPortalHeldOutRecall, cfg.MinHeldOutRecall = 0, 0, 0, 0, 0
+	cfg.MinRecall, cfg.MinPortalRecall, cfg.MinPortalDeterministicRecall, cfg.MinPortalEmbeddingRecall, cfg.MinPortalHeldOutRecall, cfg.MinHeldOutRecall = 0, 0, 0, 0, 0, 0
 	cfg.MinDeterministicRecall, cfg.MinEmbeddingRecall = 0.4, 0.6
 	gate := eval.EvaluateGate(sc, cfg)
 	if gate.Passed {
