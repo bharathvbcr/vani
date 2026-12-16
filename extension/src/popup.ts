@@ -9,7 +9,8 @@ import { type Offer, offerSubject } from "./applied";
 import { BASICS, BASICS_HOST, basicsFields, basicsSaveOutcome, basicsValues } from "./basics";
 import { intentOf } from "./intents";
 import { boardTotalText, exportJobsAsCSV, exportJobsAsJSON, scrubPageUrl, type ScrapedJob, type ScrapeResult, skippedText, unreadText } from "./scraper";
-import { type IngestSource, sendable } from "./ingest";
+import { type IngestSource, MAX_COMPANY, MAX_PAGE_TITLE, MAX_TITLE, sendable } from "./ingest";
+import { clipBytes, excerpt, normalizeCapturedLocation } from "./detail";
 import { sendScrape } from "./crawler";
 import { type CrawlSendStatus, isCrawlSendOk, sendCrawlUrlChunks } from "./crawlrun";
 import { type RelevanceResult, targetProfileFromBank } from "./relevance";
@@ -1588,17 +1589,24 @@ function renderPortal(portal?: PortalInfo): void {
 }
 
 /** "Track in Vani" for the posting on this page: only for an http(s) page with a title, sent as the scraper's Track button sends it. */
-function renderJobActions(job: JobInfo | undefined, pageUrl: string | undefined): void {
+function renderJobActions(job: JobInfo | undefined, pageUrl: string | undefined, pageTitle?: string): void {
   const row = $("#job-actions");
   if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) { row.hidden = true; return; } // tracking a posting sends it to the vani daemon: not in the store build
   const btn = $("#job-track") as HTMLButtonElement;
-  const title = typeof job?.title === "string" ? job.title.trim() : "";
-  row.hidden = !title || !pageUrl || !/^https?:\/\//i.test(pageUrl);
+  const rawTitle = typeof job?.title === "string" ? job.title.trim() : "";
+  row.hidden = !rawTitle || !pageUrl || !/^https?:\/\//i.test(pageUrl);
   btn.onclick = async () => {
     btn.disabled = true;
     try {
       const url = scrubPageUrl(pageUrl ?? "");
-      const r = await sendToVani({ pageUrl: url, pageTitle: "", jobs: [{ title, company: job?.company?.trim() || host, location: "", url, snippet: "" }] }, false);
+      const title = clipBytes(rawTitle, MAX_TITLE);
+      const company = clipBytes((typeof job?.company === "string" ? job.company.trim() : "") || host, MAX_COMPANY);
+      const location = typeof job?.location === "string" ? normalizeCapturedLocation(job.location) : "";
+      const rawDescription = typeof job?.description === "string" ? job.description.trim() : "";
+      const snippet = rawDescription ? excerpt(rawDescription).text : "";
+      const rawPageTitle = typeof pageTitle === "string" ? pageTitle.trim() : "";
+      const boundedPageTitle = rawPageTitle ? clipBytes(rawPageTitle, MAX_PAGE_TITLE) : "";
+      const r = await sendToVani({ pageUrl: url, pageTitle: boundedPageTitle, jobs: [{ title, company, location, url, snippet }] }, false);
       status(r.ok ? `Vani: ${r.text}.` : r.text, r.ok ? "ok" : "error");
     } finally {
       btn.disabled = false;
@@ -2482,7 +2490,7 @@ async function rescanTab(notify = false): Promise<void> {
       if (current) status(""); // keep "Could not read your saved answers" when that is why the dashboard has no profile
       updateMeter(t.tabCoverage.total);
     }
-    renderJobActions(t.job, tab?.url);
+    renderJobActions(t.job, tab?.url, tab?.title);
     setHomeView(view);
     void followRow(t, homeInput, view, tab, seq);
     if (notify) toast("Tab scan refreshed!");
