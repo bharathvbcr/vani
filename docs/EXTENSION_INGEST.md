@@ -66,6 +66,14 @@ Anything over a bound is refused, never cut.
 - A job that breaks a rule is rejected on its own, and the reason is reported. The other jobs are still queued.
 - Two jobs with the same canonical URL count once.
 
+### Owner scrub of URLs
+
+Before validation, every job URL and `page.url` is checked against the owner identity (identifying words, letterhead, Jarvis) that also scrubs the text fields.
+
+- A URL whose host or path segment names the owner or holds an email address is refused. A job is rejected at its own index with the reason `url names the owner or holds a contact`. A page URL like that refuses the whole batch (exit 2), and nothing is queued.
+- The userinfo, the fragment, every parameter named for a credential or a personal detail (the saved-search list below, plus phone, first/last/full name, username, user id, applicant and candidate) and every parameter whose value names the owner or holds an email address are dropped. Two jobs whose URLs match once scrubbed count once.
+- Digit runs are not read as phone numbers here (job ids are 10-digit runs on LinkedIn and Greenhouse). Ad and click trackers (`ref`, `trk`, `gclid`) are kept on job URLs, so a posting already folded keeps its key. A URL with nothing to drop is kept byte for byte.
+
 ## Output on stdout
 
 The exit code is 0 even when some jobs were rejected.

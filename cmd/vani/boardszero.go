@@ -1,12 +1,10 @@
 package main
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -79,30 +77,6 @@ func (r boardHealthRec) listsNothing(at time.Time) (reads int, since time.Time, 
 		return 0, time.Time{}, false
 	}
 	return r.ZeroReads, r.ZeroSince, true
-}
-
-// zeroCandidatesOf names the boards among boards whose health entry says they
-// list nothing, in ATS and token order, each once. The ledger is not asked.
-func zeroCandidatesOf(doc boardHealthDoc, boards []sources.Board, at time.Time) []zeroBoard {
-	var out []zeroBoard
-	seen := map[string]bool{}
-	for _, b := range boards {
-		k := boardHealthKey(string(b.ATS), b.Token)
-		if seen[k] {
-			continue
-		}
-		seen[k] = true
-		r, ok := doc.Boards[k]
-		if !ok {
-			continue
-		}
-		if reads, since, ok := r.listsNothing(at); ok {
-			out = append(out, zeroBoard{ATS: string(b.ATS), Token: oneLine(b.Token, maxBoardNameRunes),
-				Company: oneLine(b.Company, maxBoardNameRunes), Reads: reads, Since: since.UTC()})
-		}
-	}
-	slices.SortStableFunc(out, func(a, b zeroBoard) int { return cmp.Compare(a.ATS+":"+a.Token, b.ATS+":"+b.Token) })
-	return out
 }
 
 // foldedLedger is a lean ledger fold a caller already holds (status folds once,
