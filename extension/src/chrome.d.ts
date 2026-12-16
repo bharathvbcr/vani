@@ -13,8 +13,13 @@ declare namespace chrome {
     function sendMessage<T = unknown>(message: unknown): Promise<T>;
     /** The absolute URL of a file in this extension ("" gives its root, chrome-extension://<id>/). */
     function getURL(path: string): string;
-    /** This extension's manifest; only `version` is read. */
-    function getManifest(): { version: string };
+    /** This extension's manifest; version and static host patterns may be read. */
+    function getManifest(): {
+      version: string;
+      host_permissions?: string[];
+      optional_host_permissions?: string[];
+      content_scripts?: Array<{ matches: string[] }>;
+    };
     /** Callback form only: Chrome does not return a promise from this call. The reply is whatever JSON the host sent: check it before use. */
     function sendNativeMessage(application: string, message: object, cb: (response: unknown) => void): void;
     /** A long-lived native port. While it is open Chrome keeps the service worker alive (Chrome 105+). */
@@ -69,9 +74,28 @@ declare namespace chrome {
   namespace scripting {
     /** One entry per frame the script ran in; `result` is the function's return value (a returned promise is awaited). */
     interface InjectionResult<T> { frameId: number; result?: T }
+    interface RegisteredContentScript {
+      id: string;
+      matches?: string[];
+      js?: string[];
+      runAt?: "document_start" | "document_end" | "document_idle";
+      allFrames?: boolean;
+      persistAcrossSessions?: boolean;
+    }
     function executeScript(d: { target: { tabId: number; allFrames?: boolean; frameIds?: number[] }; files: string[] }): Promise<InjectionResult<unknown>[]>;
     function executeScript<T>(d: { target: { tabId: number; allFrames?: boolean; frameIds?: number[] }; func: () => T | Promise<T> }): Promise<InjectionResult<T>[]>;
+    const registerContentScripts: ((scripts: RegisteredContentScript[]) => Promise<void>) | undefined;
+    const unregisterContentScripts: ((filter?: { ids?: string[] }) => Promise<void>) | undefined;
+    const getRegisteredContentScripts: ((filter?: { ids?: string[] }) => Promise<RegisteredContentScript[]>) | undefined;
   }
+  /** Optional runtime host permissions (may be partial or absent in some WebExtension runtimes). */
+  const permissions: {
+    contains?(p: { permissions?: string[]; origins?: string[] }): Promise<boolean>;
+    request?(p: { permissions?: string[]; origins?: string[] }): Promise<boolean>;
+    getAll?(): Promise<{ permissions?: string[]; origins?: string[] }>;
+    onAdded?: { addListener(cb: (p: { permissions?: string[]; origins?: string[] }) => void): void };
+    onRemoved?: { addListener(cb: (p: { permissions?: string[]; origins?: string[] }) => void): void };
+  } | undefined;
   namespace commands {
     const onCommand: { addListener(cb: (command: string) => void): void };
   }

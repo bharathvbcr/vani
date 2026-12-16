@@ -201,6 +201,7 @@
     "https://jobs.ashbyhq.com/*",
     "https://*.myworkdayjobs.com/*",
     "https://*.myworkdaysite.com/*",
+    "https://*.myworkday.com/*",
     "https://jobs.smartrecruiters.com/*",
     "https://apply.workable.com/*",
     "https://*.icims.com/*",
@@ -209,7 +210,14 @@
     "https://*.successfactors.com/*",
     "https://*.successfactors.eu/*",
     "https://*.sapsf.com/*",
-    "https://*.sapsf.eu/*"
+    "https://*.sapsf.eu/*",
+    "https://*.taleo.net/*",
+    "https://*.oraclecloud.com/*",
+    "https://*.rippling-ats.com/*",
+    "https://*.rippling.com/*"
+  ],
+  "extensionOptionalHostPermissions": [
+    "https://*/*"
   ],
   "atsAndJobBoardPlatforms": [
     {

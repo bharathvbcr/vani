@@ -833,6 +833,20 @@
   #applied[hidden] { display: none; }
   #applied-text { font-weight: 600; font-size: 12px; flex: 1; color: var(--text); }
   .banner-actions { display: flex; gap: 6px; flex: none; }
+  .host-grant-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s2);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent-text);
+    border-radius: var(--radius);
+    padding: var(--s2) var(--s3);
+    margin-bottom: var(--s3);
+  }
+  .host-grant-banner[hidden] { display: none; }
+  .host-grant-text { font-size: 12px; line-height: 1.4; flex: 1; min-width: 0; color: var(--text); }
   .native-host-banner {
     display: flex;
     flex-direction: column;
@@ -1627,6 +1641,14 @@
       <div class="banner-actions">
         <button id="applied-yes" class="primary sm">Mark applied</button>
         <button id="applied-no" class="sm">Not now</button>
+      </div>
+    </div>
+
+    <!-- Optional Runtime Host Permission Banner -->
+    <div id="host-grant" class="host-grant-banner" role="region" aria-label="Site access" hidden>
+      <span id="host-grant-text" class="host-grant-text"></span>
+      <div class="banner-actions">
+        <button type="button" id="host-grant-btn" class="primary sm">Enable on this site</button>
       </div>
     </div>
 

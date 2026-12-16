@@ -134,7 +134,7 @@ export type ExtensionToBackground =
   | { type: "appliedMark"; tabId?: number; key?: string }
   | { type: "appliedDismiss"; tabId?: number }
   /** The registered frames of a tab; the popup names the active tab. */
-  | { type: "frames"; tabId?: number }
+  | { type: "frames"; tabId?: number; withOrigins?: boolean }
   | { type: "ingestJobs"; page: IngestPage; saveSearch: boolean; jobs: IngestJob[] }
   // The resume row of the active tab's page. The popup shows, binds and unbinds the resume for the page it names.
   // resumeInfo and resumePreview with a tabId make the background read that tab's URL itself; the reply names the
@@ -280,7 +280,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   bootContent: () => true,
   bootCrawler: () => true,
   frameReady: () => true,
-  frames: optTabId,
+  frames: m => optTabId(m) && optBool(m.withOrigins),
   ingestJobs: m => ingestJobsProblem(m) === null,
   coverGet: m => optBudget(m.budgetMs),
   coverInfo: m => typeof m.url === "string",
@@ -573,6 +573,8 @@ export interface ScanReply {
   formNote?: string;
   portal?: PortalInfo;
   job?: JobInfo;
+  /** Cross-origin https:// iframe origins observed in the top frame's DOM (used by the popup to offer runtime host grants). */
+  iframeOrigins?: string[];
 }
 /**
  * Why a frame's fill ended: it filled (or found nothing to), it had no form field at all, it could not read the saved answers, or
@@ -621,7 +623,8 @@ export function isCaptureReply(r: unknown): r is CaptureReply {
 
 export function isScanReply(r: unknown): r is ScanReply {
   return isRecord(r) && isCount(r.fields) && isCount(r.matched) && typeof r.host === "string" && typeof r.disabled === "boolean" &&
-    (r.coverage === undefined || isRecord(r.coverage));
+    (r.coverage === undefined || isRecord(r.coverage)) &&
+    (r.iframeOrigins === undefined || (Array.isArray(r.iframeOrigins) && r.iframeOrigins.length <= 32 && r.iframeOrigins.every(o => typeof o === "string" && o.length <= 256)));
 }
 
 /** Structural keys whose values are identifiers, metadata, or URLs rather than free-text page content. */
