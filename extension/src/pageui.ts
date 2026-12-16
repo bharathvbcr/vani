@@ -69,7 +69,7 @@ export const PAGE_CSS = [
   "  max-width: 100%; overflow-wrap: anywhere; transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1); }",
   ":where(button:hover:not(:disabled)) { background: var(--surface-hover); border-color: var(--border-control-hover); }",
   ":where(button:active:not(:disabled)) { background: var(--surface-active); transform: translateY(1px); }",
-  "button:focus-visible, summary:focus-visible, a.stitle:focus-visible, .ssave input[type=\"checkbox\"]:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }",
+  "button:focus-visible, summary:focus-visible, a.stitle:focus-visible, .ssave input[type=\"checkbox\"]:focus-visible, details.card > ul[tabindex=\"0\"]:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }",
   "button:disabled { opacity: 0.5; cursor: default; }",
   "button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }",
   "button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }",

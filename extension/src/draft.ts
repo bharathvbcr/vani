@@ -40,7 +40,10 @@ export interface JobInfo {
   company: string;
   title: string;
   description: string;
-  /** Where the posting says the job is, for local scoring only. scrubJobInfo and every request builder leave it out: it never leaves the page. */
+  /**
+   * Where the posting says the job is, for local scoring. scrubJobInfo and every model request builder leave it out, so it
+   * never reaches a model prompt; the popup's Track in Vani sends it to the local daemon's ingest, as the scraper's Track does.
+   */
   location?: string;
 }
 

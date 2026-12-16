@@ -150,9 +150,33 @@ describe("popup.html semantic form labeling", () => {
 
   test("edit and add modal labels explicitly reference their form controls with for", () => {
     expect(html).toContain('<label for="edit-key">Question Key</label>');
-    expect(html).toContain('<label for="edit-value">Answer Value</label>');
-    expect(html).toContain('<label for="add-label">Question or Field Label</label>');
-    expect(html).toContain('<label for="add-value">Answer Value</label>');
+    expect(html).toContain('<label for="edit-value">Answer Value <span class="required-mark" aria-hidden="true">*</span></label>');
+    expect(html).toContain('<label for="add-label">Question or Field Label <span class="required-mark" aria-hidden="true">*</span></label>');
+    expect(html).toContain('<label for="add-value">Answer Value <span class="required-mark" aria-hidden="true">*</span></label>');
+  });
+
+  test("popup forms expose required attributes, persistent instructions, visible job search labels, and inline error alerts", () => {
+    // AI review provider description link
+    expect(html).toContain('<div id="autofill-provider-desc" class="setting-desc">');
+    expect(html).toMatch(/<select\b[^>]*\bid="autofill-provider"[^>]*\baria-describedby="autofill-provider-desc"/);
+
+    // Browser vault passphrase hint and attributes
+    expect(html).toContain('<div id="vault-passphrase-hint" class="field-hint">At least 8 characters</div>');
+    expect(html).toMatch(/<input\b[^>]*\bid="vault-passphrase"[^>]*\baria-required="true"[^>]*\baria-describedby="vault-desc vault-passphrase-hint"/);
+
+    // Job site search visible labels and inline error region
+    expect(html).toContain('<label for="jobsite-q">Job title or keywords <span class="required-mark" aria-hidden="true">*</span></label>');
+    expect(html).toContain('<label for="jobsite-loc">Location (optional)</label>');
+    expect(html).toMatch(/<input\b[^>]*\bid="jobsite-q"[^>]*\brequired\b[^>]*\baria-required="true"/);
+    expect(html).toContain('<div id="jobsite-error" class="field-error" role="alert" hidden></div>');
+
+    // Edit & Add modal required attributes and per-field inline error regions
+    expect(html).toMatch(/<textarea\b[^>]*\bid="edit-value"[^>]*\brequired\b[^>]*\baria-required="true"/);
+    expect(html).toMatch(/<input\b[^>]*\bid="add-label"[^>]*\brequired\b[^>]*\baria-required="true"/);
+    expect(html).toMatch(/<textarea\b[^>]*\bid="add-value"[^>]*\brequired\b[^>]*\baria-required="true"/);
+    expect(html).toContain('<div id="edit-value-error" class="field-error" role="alert" hidden></div>');
+    expect(html).toContain('<div id="add-label-error" class="field-error" role="alert" hidden></div>');
+    expect(html).toContain('<div id="add-value-error" class="field-error" role="alert" hidden></div>');
   });
 
   test("guard catches unlabeled inputs, selects, textareas, orphan labels, and multi-control labels", () => {

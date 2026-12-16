@@ -357,10 +357,11 @@
     background: var(--surface-active);
     transform: translateY(1px);
   }
-  button:focus-visible, summary:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible, .btn-file-upload:focus-within {
+  button:focus-visible, summary:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible, .btn-file-upload:focus-within, .tab-pane:focus-visible, #job-desc-full[tabindex="0"]:focus-visible {
     outline: 2px solid var(--accent-text);
     outline-offset: 2px;
   }
+  .tab-pane:focus-visible { outline-offset: -2px; }
   button.btn-copied {
     background: var(--ok-bg) !important;
     border-color: var(--ok) !important;
@@ -1209,7 +1210,19 @@
   .jobsite-search { margin-top: 4px; }
   .jobsite-search .scraper-note:not(:empty) { margin-top: 0; }
   .jobsite-row { display: flex; gap: 6px; margin-top: 6px; }
-  .jobsite-row input { flex: 1; min-width: 0; }
+  .jobsite-field {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .jobsite-field label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .jobsite-row input { width: 100%; min-width: 0; }
   .jobsite-row button { flex: 1; }
   .search-icon .ico { display: block; }
   .scraper-meta {
@@ -1314,7 +1327,7 @@
     font-size: 12px;
     background: var(--bg);
     color: var(--text);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     transition: border-color 0.15s ease;
   }
@@ -1473,6 +1486,42 @@
     background: var(--danger-bg);
   }
 
+  /* Shared form validation and persistent instructions */
+  .required-mark {
+    color: var(--danger-text);
+    font-weight: 700;
+  }
+  .field-hint {
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--muted);
+    margin-top: 4px;
+  }
+  .grid-hint {
+    grid-column: 2;
+    margin-top: -2px;
+  }
+  .field-error {
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--danger-text);
+    margin-top: 4px;
+  }
+  input[aria-invalid="true"],
+  textarea[aria-invalid="true"],
+  select[aria-invalid="true"],
+  #vault-passphrase[aria-invalid="true"] {
+    border-color: var(--danger);
+    background: var(--danger-bg);
+  }
+  input[aria-invalid="true"]:focus,
+  textarea[aria-invalid="true"]:focus,
+  select[aria-invalid="true"]:focus,
+  #vault-passphrase[aria-invalid="true"]:focus {
+    border-color: var(--danger);
+    box-shadow: 0 0 0 2px var(--danger-bg);
+  }
+
   /* Toast Notification */
   .toast {
     position: fixed;
@@ -1618,7 +1667,7 @@
 
   <main>
   <!-- Home tab. data-view (form | job | idle | disabled | error) is set by popup.ts from home.ts; sections follow canonical DOM order. -->
-  <section id="tab-page" class="tab-pane active" data-view="idle" role="tabpanel" aria-labelledby="tab-btn-page">
+  <section id="tab-page" class="tab-pane active" data-view="idle" role="tabpanel" aria-labelledby="tab-btn-page" tabindex="0">
     <div id="status" role="status" aria-live="polite" data-tone="info">Checking this page…</div>
 
     <!-- Applied Job Banner -->
@@ -1856,7 +1905,7 @@
   </section>
 
   <!-- TAB: Job Scraper. Empty states sit outside the list so a render cannot throw them away. -->
-  <section id="tab-scraper" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-scraper">
+  <section id="tab-scraper" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-scraper" tabindex="0">
     <div class="scraper-head">
       <div class="scraper-toolbar">
         <button type="button" id="scrape-page-btn" class="primary" title="Read the job listings on this page">
@@ -1885,9 +1934,16 @@
         <div class="jobsite-search" role="group" aria-labelledby="jobsite-head">
           <div id="jobsite-head" class="muted scraper-note">Search a job site yourself. Vani opens its search in a new tab and reads nothing from it.</div>
           <div class="jobsite-row">
-            <input type="search" id="jobsite-q" maxlength="200" placeholder="Job title or keywords" aria-label="Job title or keywords">
-            <input type="text" id="jobsite-loc" maxlength="100" placeholder="Location (optional)" aria-label="Location">
+            <div class="jobsite-field">
+              <label for="jobsite-q">Job title or keywords <span class="required-mark" aria-hidden="true">*</span></label>
+              <input type="search" id="jobsite-q" maxlength="200" required aria-required="true" placeholder="e.g. Backend Engineer">
+            </div>
+            <div class="jobsite-field">
+              <label for="jobsite-loc">Location (optional)</label>
+              <input type="text" id="jobsite-loc" maxlength="100" placeholder="e.g. Remote or Seattle">
+            </div>
           </div>
+          <div id="jobsite-error" class="field-error" role="alert" hidden></div>
           <div class="jobsite-row">
             <button type="button" class="sm" data-jobsite="linkedin" title="Open LinkedIn's job search in a new tab">LinkedIn</button>
             <button type="button" class="sm" data-jobsite="glassdoor" title="Open Glassdoor's job search in a new tab (set the location there)">Glassdoor</button>
@@ -1930,7 +1986,7 @@
   </section>
 
   <!-- TAB 2: Your Basics -->
-  <section id="tab-basics" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-basics">
+  <section id="tab-basics" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-basics" tabindex="0">
     <div class="muted" style="margin-bottom: 10px;">
       Entered once here, filled on every application. Answered questions on any form update these automatically.
     </div>
@@ -1965,7 +2021,7 @@
   </section>
 
   <!-- TAB 3: Saved Answers Bank -->
-  <section id="tab-answers" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-answers">
+  <section id="tab-answers" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-answers" tabindex="0">
     <div id="answers-error" class="inline-error" role="alert" hidden>
       <span id="answers-error-text" class="inline-error-text"></span>
       <div class="inline-error-actions">
@@ -2021,7 +2077,7 @@
   </section>
 
   <!-- TAB 4: Settings & Data -->
-  <section id="tab-settings" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-settings">
+  <section id="tab-settings" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-settings" tabindex="0">
     <div class="section-card">
       <h2 class="section-card-title">Site & Privacy Settings</h2>
       <div class="setting-row">
@@ -2052,9 +2108,9 @@
       <div class="setting-row" style="border-bottom: none;">
         <div class="setting-info">
           <label class="setting-title" for="autofill-provider">AI review provider</label>
-          <div class="setting-desc">Who checks a filled form when you press Review in the page panel. Review sends the page's questions, their current values and your saved answers (never secret ones; self-ID only when that is on).</div>
+          <div id="autofill-provider-desc" class="setting-desc">Who checks a filled form when you press Review in the page panel. Review sends the page's questions, their current values and your saved answers (never secret ones; self-ID only when that is on).</div>
         </div>
-        <select id="autofill-provider"></select>
+        <select id="autofill-provider" aria-describedby="autofill-provider-desc"></select>
       </div>
     </div>
 
@@ -2096,7 +2152,8 @@
       </div>
       <div id="vault-passphrase-row" hidden style="margin-bottom: 8px;">
         <label for="vault-passphrase" class="setting-title" style="display: block; margin-bottom: 4px;">Vault passphrase</label>
-        <input type="password" id="vault-passphrase" autocomplete="off" placeholder="At least 8 characters">
+        <input type="password" id="vault-passphrase" autocomplete="off" required aria-required="true" aria-describedby="vault-desc vault-passphrase-hint" placeholder="At least 8 characters">
+        <div id="vault-passphrase-hint" class="field-hint">At least 8 characters</div>
       </div>
       <div id="vault-actions" class="row" style="flex-wrap: wrap; gap: 6px;">
         <button type="button" id="vault-enable" class="sm" hidden>Encrypt answers</button>
@@ -2184,8 +2241,9 @@
         <input type="text" id="edit-key" readonly style="opacity: 0.7; cursor: not-allowed;">
       </div>
       <div class="modal-field">
-        <label for="edit-value">Answer Value</label>
-        <textarea id="edit-value" placeholder="Enter answer value..."></textarea>
+        <label for="edit-value">Answer Value <span class="required-mark" aria-hidden="true">*</span></label>
+        <textarea id="edit-value" required aria-required="true" placeholder="Enter answer value..."></textarea>
+        <div id="edit-value-error" class="field-error" role="alert" hidden></div>
       </div>
       <div class="modal-field">
         <label class="toggle-label">
@@ -2209,12 +2267,14 @@
       </div>
       <div id="modal-add-error" class="inline-error" role="alert" hidden></div>
       <div class="modal-field">
-        <label for="add-label">Question or Field Label</label>
-        <input type="text" id="add-label" placeholder="e.g. Portfolio Website, Preferred name, Years of experience">
+        <label for="add-label">Question or Field Label <span class="required-mark" aria-hidden="true">*</span></label>
+        <input type="text" id="add-label" required aria-required="true" placeholder="e.g. Portfolio Website, Preferred name, Years of experience">
+        <div id="add-label-error" class="field-error" role="alert" hidden></div>
       </div>
       <div class="modal-field">
-        <label for="add-value">Answer Value</label>
-        <textarea id="add-value" placeholder="e.g. https://myportfolio.com or Yes"></textarea>
+        <label for="add-value">Answer Value <span class="required-mark" aria-hidden="true">*</span></label>
+        <textarea id="add-value" required aria-required="true" placeholder="e.g. https://myportfolio.com or Yes"></textarea>
+        <div id="add-value-error" class="field-error" role="alert" hidden></div>
       </div>
       <div class="modal-field">
         <label class="toggle-label">

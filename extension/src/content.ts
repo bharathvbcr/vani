@@ -51,7 +51,10 @@ import {
   computeTipPosition, fillShortcutLabel,
   type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, badgeClass, clip, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, setHidden, tooltip,
 } from "./pageui";
-import { activeIn, focusLanded, hasFocusWithin, patchAttr, patchText, reconcileKeyedChildren, setButtonHandler, stableElementKey } from "./reconcile";
+import {
+  activeIn, focusLanded, hasFocusWithin, observeOverflowTabindex, patchAttr, patchText, reconcileKeyedChildren,
+  setButtonHandler, stableElementKey, type OverflowTabindexController,
+} from "./reconcile";
 import { auditForm, jumpToField, pruneUploadedFields, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
@@ -799,6 +802,14 @@ let panelDismissed = false;
 /** The cards under the panel, and the slots the scans fill. */
 let extraEl: HTMLElement | null = null;
 let relEl: HTMLDetailsElement | null = null;
+let relOverflow: OverflowTabindexController | null = null;
+let relOverflowTarget: HTMLElement | null = null;
+
+function disconnectRelOverflow(): void {
+  relOverflow?.disconnect();
+  relOverflow = null;
+  relOverflowTarget = null;
+}
 let missedBox: HTMLElement | null = null;
 let scrapeBox: HTMLElement | null = null;
 let listWrap: HTMLDetailsElement | null = null;
@@ -849,6 +860,7 @@ let fieldAnnounced = false;
 function destroyIdleUi(): void {
   if (!ui) return;
   if (ui.dock.children.length > 0 || ui.notices.children.length > 0 || ui.overlay.children.length > 0 || fieldAnnounced) return;
+  disconnectRelOverflow();
   ui.destroy();
   ui = null;
 }
@@ -931,6 +943,7 @@ function ensurePanel(reopen = false): void {
   if (statusMain) h.setStatus(statusMain);
 
   relEl = details();
+  relEl.addEventListener("toggle", () => { relOverflow?.sync(); });
   setHidden(relEl, true);
   missedBox = document.createElement("div");
   scrapeBox = document.createElement("div");
@@ -1167,6 +1180,7 @@ function dismissPanel(): void {
   extraEl?.remove();
   panelH = null;
   extraEl = null;
+  disconnectRelOverflow();
   relEl = null;
   missedBox = null;
   scrapeBox = null;
@@ -2385,6 +2399,8 @@ function showRelevance(rel: RelevanceResult | undefined): void {
   if (!rel) {
     const hadFocus = hasFocusWithin(relEl);
     setHidden(relEl, true);
+    relOverflow?.sync();
+    disconnectRelOverflow();
     if (hadFocus) restorePanelFocus(panelH?.fill, panelH?.minimize);
     return;
   }
@@ -2418,6 +2434,13 @@ function showRelevance(rel: RelevanceResult | undefined): void {
   else if (noteEl) patchText(noteEl, sourceNote);
   else relEl.append(renderSourceAttributionElement(document, sourceNote, "why"));
   setHidden(relEl, false);
+  if (relOverflowTarget !== list) {
+    disconnectRelOverflow();
+    relOverflow = observeOverflowTabindex(list, "Job relevance details");
+    relOverflowTarget = list;
+  } else {
+    relOverflow?.sync();
+  }
 }
 
 /** Retries of a scan left for after a fill, and the wait between them: a fill that never settles must not leave a timer running for ever. */

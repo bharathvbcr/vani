@@ -9,43 +9,40 @@ name: extension-ci
 on:
   push:
     branches: [main]
-    paths:
-      - "extension/**"
-      - "docs/privacy-data-flows.json"
-      - "scripts/compliance.sh"
-      - "LICENSE"
-      - "NOTICE"
-      - "PRIVACY.md"
-      - "scripts/sync-privacy-manifest.mjs"
-      - "scripts/sync-aggregator-hosts.mjs"
-      - "cmd/vani/autofillcmd.go"
-      - "internal/config/autofill.go"
-      - "internal/posting/posting.go"
-      - "macos/README.md"
-      - "macos/Support/Extension-Info.plist"
-      - "macos/Sources/VaniApply/SettingsView.swift"
-      - "internal/autofill/**"
-      - "cmd/autofill-eval/**"
-      - ".github/workflows/extension-ci.yml"
   pull_request:
     paths:
       - "extension/**"
       - "docs/privacy-data-flows.json"
       - "scripts/compliance.sh"
+      - "scripts/bootstrap.sh"
+      - "scripts/deps.lock"
       - "LICENSE"
       - "NOTICE"
       - "PRIVACY.md"
       - "scripts/sync-privacy-manifest.mjs"
       - "scripts/sync-aggregator-hosts.mjs"
+      - "go.mod"
+      - "go.sum"
+      - "decide/**"
+      - "decide/go.mod"
+      - "decide/go.sum"
       - "cmd/vani/autofillcmd.go"
-      - "internal/config/autofill.go"
-      - "internal/posting/posting.go"
+      - "cmd/autofill-eval/**"
+      - "internal/**"
       - "macos/README.md"
+      - "macos/Support/App-Info.plist"
       - "macos/Support/Extension-Info.plist"
       - "macos/Sources/VaniApply/SettingsView.swift"
-      - "internal/autofill/**"
-      - "cmd/autofill-eval/**"
+      - "macos/Sources/VaniApplyKit/Agent.swift"
+      - "macos/Sources/VaniApplyKit/Contacts.swift"
+      - "macos/Sources/VaniApplyKit/JobIngest.swift"
+      - "macos/Sources/VaniApplyKit/NativeLanes.swift"
+      - "macos/Sources/VaniApplyKit/SimilarLabels.swift"
+      - "macos/Sources/VaniApplyKit/SourceAttribution.swift"
+      - "macos/scripts/bundle.sh"
       - ".github/workflows/extension-ci.yml"
+  schedule:
+    - cron: "0 7 * * *"
   workflow_dispatch:
 
 permissions:
@@ -53,7 +50,7 @@ permissions:
 
 concurrency:
   group: extension-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   extension-browser-and-eval-gate:
@@ -105,9 +102,10 @@ jobs:
         working-directory: extension
         run: bun test --parallel
 
-      - name: Notice files ship in both extension builds
+      - name: Notice files ship in all extension builds
         run: |
           bun run extension/build.ts
+          bun run extension/build.ts --store
           bash scripts/compliance.sh verify-extension
 
       - name: Bootstrap Go workspace siblings

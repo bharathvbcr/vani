@@ -47,8 +47,8 @@ declare namespace chrome {
     } | undefined;
   }
   namespace tabs {
-    /** `url` is present for the active tab once the user has opened the popup (activeTab) or on a matched host. */
-    interface Tab { id?: number; url?: string }
+    /** `url` and `title` are present for the active tab once the user has opened the popup (activeTab) or on a matched host. */
+    interface Tab { id?: number; url?: string; title?: string }
     function query(q: { active: boolean; currentWindow: boolean }): Promise<Tab[]>;
     /** The tab's own URL. Throws when the tab is gone. */
     function get(tabId: number): Promise<Tab>;
