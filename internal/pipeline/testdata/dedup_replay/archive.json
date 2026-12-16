@@ -1,6 +1,6 @@
 {
-  "version": "dedup-replay.v1",
-  "description": "Synthetic 5-day multi-ATS deduplication replay corpus covering strict, roleTitle, boardPlaceFit, company/text/cut-title/agency widening, and lifecycle policies.",
+  "version": "dedup-replay.v2",
+  "description": "Synthetic 5-day multi-ATS deduplication replay corpus covering two-stage ingest Reconcile (URL normalization, Workday slugs, requisition matching, conflicting requisitions, weak-key folding, survivor precedence, partial listings, and cross-stage handoff) plus post-ingest strict, roleTitle, boardPlaceFit, company/text/cut-title/agency widening, and lifecycle policies.",
   "days": [
     {
       "day": 1,
@@ -453,6 +453,392 @@
           },
           "worked_on": true
         }
+      ],
+      "board_listings": [
+        {
+          "at": "2026-01-01T09:00:00Z",
+          "board": {
+            "ats": "gh",
+            "token": "b101",
+            "company": "Solaris"
+          },
+          "postings": [
+            {
+              "key": "gh:b101:p0101",
+              "ats": "gh",
+              "company": "Solaris",
+              "title": "Distributed Storage Engineer",
+              "location": "Seattle, WA",
+              "url": "https://boards.greenhouse.io/solaris/jobs/4412345",
+              "description": "ingurlnorm000 ingurlnorm001 ingurlnorm002 ingurlnorm003 ingurlnorm004 ingurlnorm005 ingurlnorm006 ingurlnorm007 ingurlnorm008 ingurlnorm009 ingurlnorm010 ingurlnorm011 ingurlnorm012 ingurlnorm013 ingurlnorm014 ingurlnorm015 ingurlnorm016 ingurlnorm017 ingurlnorm018 ingurlnorm019 ingurlnorm020 ingurlnorm021 ingurlnorm022 ingurlnorm023 ingurlnorm024 ingurlnorm025 ingurlnorm026 ingurlnorm027 ingurlnorm028 ingurlnorm029 ingurlnorm030 ingurlnorm031 ingurlnorm032 ingurlnorm033 ingurlnorm034 ingurlnorm035 ingurlnorm036 ingurlnorm037 ingurlnorm038 ingurlnorm039 ingurlnorm040 ingurlnorm041 ingurlnorm042 ingurlnorm043 ingurlnorm044 ingurlnorm045 ingurlnorm046 ingurlnorm047 ingurlnorm048 ingurlnorm049 ingurlnorm050 ingurlnorm051 ingurlnorm052 ingurlnorm053 ingurlnorm054 ingurlnorm055 ingurlnorm056 ingurlnorm057 ingurlnorm058 ingurlnorm059 ingurlnorm060 ingurlnorm061 ingurlnorm062 ingurlnorm063 ingurlnorm064 ingurlnorm065 ingurlnorm066 ingurlnorm067 ingurlnorm068 ingurlnorm069 ingurlnorm070 ingurlnorm071 ingurlnorm072 ingurlnorm073 ingurlnorm074 ingurlnorm075 ingurlnorm076 ingurlnorm077 ingurlnorm078 ingurlnorm079 ingurlnorm080 ingurlnorm081 ingurlnorm082 ingurlnorm083 ingurlnorm084 ingurlnorm085 ingurlnorm086 ingurlnorm087 ingurlnorm088 ingurlnorm089 ingurlnorm090 ingurlnorm091 ingurlnorm092 ingurlnorm093 ingurlnorm094 ingurlnorm095 ingurlnorm096 ingurlnorm097 ingurlnorm098 ingurlnorm099 ingurlnorm100 ingurlnorm101 ingurlnorm102 ingurlnorm103 ingurlnorm104 ingurlnorm105 ingurlnorm106 ingurlnorm107 ingurlnorm108 ingurlnorm109"
+            },
+            {
+              "key": "gh:b101:p0105",
+              "ats": "gh",
+              "company": "Solaris",
+              "title": "Storage Engine Engineer",
+              "location": "Seattle, WA",
+              "url": "https://boards.greenhouse.io/solaris",
+              "description": "ingurlhomea000 ingurlhomea001 ingurlhomea002 ingurlhomea003 ingurlhomea004 ingurlhomea005 ingurlhomea006 ingurlhomea007 ingurlhomea008 ingurlhomea009 ingurlhomea010 ingurlhomea011 ingurlhomea012 ingurlhomea013 ingurlhomea014 ingurlhomea015 ingurlhomea016 ingurlhomea017 ingurlhomea018 ingurlhomea019 ingurlhomea020 ingurlhomea021 ingurlhomea022 ingurlhomea023 ingurlhomea024 ingurlhomea025 ingurlhomea026 ingurlhomea027 ingurlhomea028 ingurlhomea029 ingurlhomea030 ingurlhomea031 ingurlhomea032 ingurlhomea033 ingurlhomea034 ingurlhomea035 ingurlhomea036 ingurlhomea037 ingurlhomea038 ingurlhomea039 ingurlhomea040 ingurlhomea041 ingurlhomea042 ingurlhomea043 ingurlhomea044 ingurlhomea045 ingurlhomea046 ingurlhomea047 ingurlhomea048 ingurlhomea049 ingurlhomea050 ingurlhomea051 ingurlhomea052 ingurlhomea053 ingurlhomea054 ingurlhomea055 ingurlhomea056 ingurlhomea057 ingurlhomea058 ingurlhomea059 ingurlhomea060 ingurlhomea061 ingurlhomea062 ingurlhomea063 ingurlhomea064 ingurlhomea065 ingurlhomea066 ingurlhomea067 ingurlhomea068 ingurlhomea069 ingurlhomea070 ingurlhomea071 ingurlhomea072 ingurlhomea073 ingurlhomea074 ingurlhomea075 ingurlhomea076 ingurlhomea077 ingurlhomea078 ingurlhomea079 ingurlhomea080 ingurlhomea081 ingurlhomea082 ingurlhomea083 ingurlhomea084 ingurlhomea085 ingurlhomea086 ingurlhomea087 ingurlhomea088 ingurlhomea089 ingurlhomea090 ingurlhomea091 ingurlhomea092 ingurlhomea093 ingurlhomea094 ingurlhomea095 ingurlhomea096 ingurlhomea097 ingurlhomea098 ingurlhomea099 ingurlhomea100 ingurlhomea101 ingurlhomea102 ingurlhomea103 ingurlhomea104 ingurlhomea105 ingurlhomea106 ingurlhomea107 ingurlhomea108 ingurlhomea109"
+            }
+          ]
+        },
+        {
+          "at": "2026-01-01T09:05:00Z",
+          "board": {
+            "ats": "wk",
+            "token": "b102",
+            "company": "Solaris"
+          },
+          "postings": [
+            {
+              "key": "wk:b102:p0103",
+              "ats": "wk",
+              "company": "Solaris",
+              "title": "Build Systems Engineer",
+              "location": "Austin, TX",
+              "url": "https://apply.workable.com/solaris/j/AB12CD34/",
+              "description": "ingurlshort000 ingurlshort001 ingurlshort002 ingurlshort003 ingurlshort004 ingurlshort005 ingurlshort006 ingurlshort007 ingurlshort008 ingurlshort009 ingurlshort010 ingurlshort011 ingurlshort012 ingurlshort013 ingurlshort014 ingurlshort015 ingurlshort016 ingurlshort017 ingurlshort018 ingurlshort019 ingurlshort020 ingurlshort021 ingurlshort022 ingurlshort023 ingurlshort024 ingurlshort025 ingurlshort026 ingurlshort027 ingurlshort028 ingurlshort029 ingurlshort030 ingurlshort031 ingurlshort032 ingurlshort033 ingurlshort034 ingurlshort035 ingurlshort036 ingurlshort037 ingurlshort038 ingurlshort039 ingurlshort040 ingurlshort041 ingurlshort042 ingurlshort043 ingurlshort044 ingurlshort045 ingurlshort046 ingurlshort047 ingurlshort048 ingurlshort049 ingurlshort050 ingurlshort051 ingurlshort052 ingurlshort053 ingurlshort054 ingurlshort055 ingurlshort056 ingurlshort057 ingurlshort058 ingurlshort059 ingurlshort060 ingurlshort061 ingurlshort062 ingurlshort063 ingurlshort064 ingurlshort065 ingurlshort066 ingurlshort067 ingurlshort068 ingurlshort069 ingurlshort070 ingurlshort071 ingurlshort072 ingurlshort073 ingurlshort074 ingurlshort075 ingurlshort076 ingurlshort077 ingurlshort078 ingurlshort079 ingurlshort080 ingurlshort081 ingurlshort082 ingurlshort083 ingurlshort084 ingurlshort085 ingurlshort086 ingurlshort087 ingurlshort088 ingurlshort089 ingurlshort090 ingurlshort091 ingurlshort092 ingurlshort093 ingurlshort094 ingurlshort095 ingurlshort096 ingurlshort097 ingurlshort098 ingurlshort099 ingurlshort100 ingurlshort101 ingurlshort102 ingurlshort103 ingurlshort104 ingurlshort105 ingurlshort106 ingurlshort107 ingurlshort108 ingurlshort109"
+            }
+          ]
+        },
+        {
+          "at": "2026-01-01T09:10:00Z",
+          "board": {
+            "ats": "lv",
+            "token": "b101",
+            "company": "Solaris"
+          },
+          "postings": [
+            {
+              "key": "lv:b101:p0106",
+              "ats": "lv",
+              "company": "Solaris",
+              "title": "Frontend Design Engineer",
+              "location": "Seattle, WA",
+              "url": "https://boards.greenhouse.io/solaris",
+              "description": "ingurlhomeb000 ingurlhomeb001 ingurlhomeb002 ingurlhomeb003 ingurlhomeb004 ingurlhomeb005 ingurlhomeb006 ingurlhomeb007 ingurlhomeb008 ingurlhomeb009 ingurlhomeb010 ingurlhomeb011 ingurlhomeb012 ingurlhomeb013 ingurlhomeb014 ingurlhomeb015 ingurlhomeb016 ingurlhomeb017 ingurlhomeb018 ingurlhomeb019 ingurlhomeb020 ingurlhomeb021 ingurlhomeb022 ingurlhomeb023 ingurlhomeb024 ingurlhomeb025 ingurlhomeb026 ingurlhomeb027 ingurlhomeb028 ingurlhomeb029 ingurlhomeb030 ingurlhomeb031 ingurlhomeb032 ingurlhomeb033 ingurlhomeb034 ingurlhomeb035 ingurlhomeb036 ingurlhomeb037 ingurlhomeb038 ingurlhomeb039 ingurlhomeb040 ingurlhomeb041 ingurlhomeb042 ingurlhomeb043 ingurlhomeb044 ingurlhomeb045 ingurlhomeb046 ingurlhomeb047 ingurlhomeb048 ingurlhomeb049 ingurlhomeb050 ingurlhomeb051 ingurlhomeb052 ingurlhomeb053 ingurlhomeb054 ingurlhomeb055 ingurlhomeb056 ingurlhomeb057 ingurlhomeb058 ingurlhomeb059 ingurlhomeb060 ingurlhomeb061 ingurlhomeb062 ingurlhomeb063 ingurlhomeb064 ingurlhomeb065 ingurlhomeb066 ingurlhomeb067 ingurlhomeb068 ingurlhomeb069 ingurlhomeb070 ingurlhomeb071 ingurlhomeb072 ingurlhomeb073 ingurlhomeb074 ingurlhomeb075 ingurlhomeb076 ingurlhomeb077 ingurlhomeb078 ingurlhomeb079 ingurlhomeb080 ingurlhomeb081 ingurlhomeb082 ingurlhomeb083 ingurlhomeb084 ingurlhomeb085 ingurlhomeb086 ingurlhomeb087 ingurlhomeb088 ingurlhomeb089 ingurlhomeb090 ingurlhomeb091 ingurlhomeb092 ingurlhomeb093 ingurlhomeb094 ingurlhomeb095 ingurlhomeb096 ingurlhomeb097 ingurlhomeb098 ingurlhomeb099 ingurlhomeb100 ingurlhomeb101 ingurlhomeb102 ingurlhomeb103 ingurlhomeb104 ingurlhomeb105 ingurlhomeb106 ingurlhomeb107 ingurlhomeb108 ingurlhomeb109"
+            }
+          ]
+        },
+        {
+          "at": "2026-01-01T09:15:00Z",
+          "board": {
+            "ats": "wd",
+            "token": "t103/s01",
+            "company": "Aether"
+          },
+          "postings": [
+            {
+              "key": "wd:t103:s01:JR-40512",
+              "ats": "wd",
+              "company": "Aether",
+              "title": "Staff Platform Engineer",
+              "location": "Seattle, WA",
+              "url": "https://t103.wd5.myworkdayjobs.com/s01/job/Seattle-WA/Staff-Platform-Engineer_JR-40512",
+              "description": "ingwdslug000 ingwdslug001 ingwdslug002 ingwdslug003 ingwdslug004 ingwdslug005 ingwdslug006 ingwdslug007 ingwdslug008 ingwdslug009 ingwdslug010 ingwdslug011 ingwdslug012 ingwdslug013 ingwdslug014 ingwdslug015 ingwdslug016 ingwdslug017 ingwdslug018 ingwdslug019 ingwdslug020 ingwdslug021 ingwdslug022 ingwdslug023 ingwdslug024 ingwdslug025 ingwdslug026 ingwdslug027 ingwdslug028 ingwdslug029 ingwdslug030 ingwdslug031 ingwdslug032 ingwdslug033 ingwdslug034 ingwdslug035 ingwdslug036 ingwdslug037 ingwdslug038 ingwdslug039 ingwdslug040 ingwdslug041 ingwdslug042 ingwdslug043 ingwdslug044 ingwdslug045 ingwdslug046 ingwdslug047 ingwdslug048 ingwdslug049 ingwdslug050 ingwdslug051 ingwdslug052 ingwdslug053 ingwdslug054 ingwdslug055 ingwdslug056 ingwdslug057 ingwdslug058 ingwdslug059 ingwdslug060 ingwdslug061 ingwdslug062 ingwdslug063 ingwdslug064 ingwdslug065 ingwdslug066 ingwdslug067 ingwdslug068 ingwdslug069 ingwdslug070 ingwdslug071 ingwdslug072 ingwdslug073 ingwdslug074 ingwdslug075 ingwdslug076 ingwdslug077 ingwdslug078 ingwdslug079 ingwdslug080 ingwdslug081 ingwdslug082 ingwdslug083 ingwdslug084 ingwdslug085 ingwdslug086 ingwdslug087 ingwdslug088 ingwdslug089 ingwdslug090 ingwdslug091 ingwdslug092 ingwdslug093 ingwdslug094 ingwdslug095 ingwdslug096 ingwdslug097 ingwdslug098 ingwdslug099 ingwdslug100 ingwdslug101 ingwdslug102 ingwdslug103 ingwdslug104 ingwdslug105 ingwdslug106 ingwdslug107 ingwdslug108 ingwdslug109"
+            },
+            {
+              "key": "wd:t103:s01:p0109",
+              "ats": "wd",
+              "company": "Aether",
+              "title": "New Grad Backend Engineer",
+              "location": "Denver, CO",
+              "url": "https://t103.wd5.myworkdayjobs.com/s01/job/New-Grad-Engineer-2026",
+              "description": "ingwdyeara000 ingwdyeara001 ingwdyeara002 ingwdyeara003 ingwdyeara004 ingwdyeara005 ingwdyeara006 ingwdyeara007 ingwdyeara008 ingwdyeara009 ingwdyeara010 ingwdyeara011 ingwdyeara012 ingwdyeara013 ingwdyeara014 ingwdyeara015 ingwdyeara016 ingwdyeara017 ingwdyeara018 ingwdyeara019 ingwdyeara020 ingwdyeara021 ingwdyeara022 ingwdyeara023 ingwdyeara024 ingwdyeara025 ingwdyeara026 ingwdyeara027 ingwdyeara028 ingwdyeara029 ingwdyeara030 ingwdyeara031 ingwdyeara032 ingwdyeara033 ingwdyeara034 ingwdyeara035 ingwdyeara036 ingwdyeara037 ingwdyeara038 ingwdyeara039 ingwdyeara040 ingwdyeara041 ingwdyeara042 ingwdyeara043 ingwdyeara044 ingwdyeara045 ingwdyeara046 ingwdyeara047 ingwdyeara048 ingwdyeara049 ingwdyeara050 ingwdyeara051 ingwdyeara052 ingwdyeara053 ingwdyeara054 ingwdyeara055 ingwdyeara056 ingwdyeara057 ingwdyeara058 ingwdyeara059 ingwdyeara060 ingwdyeara061 ingwdyeara062 ingwdyeara063 ingwdyeara064 ingwdyeara065 ingwdyeara066 ingwdyeara067 ingwdyeara068 ingwdyeara069 ingwdyeara070 ingwdyeara071 ingwdyeara072 ingwdyeara073 ingwdyeara074 ingwdyeara075 ingwdyeara076 ingwdyeara077 ingwdyeara078 ingwdyeara079 ingwdyeara080 ingwdyeara081 ingwdyeara082 ingwdyeara083 ingwdyeara084 ingwdyeara085 ingwdyeara086 ingwdyeara087 ingwdyeara088 ingwdyeara089 ingwdyeara090 ingwdyeara091 ingwdyeara092 ingwdyeara093 ingwdyeara094 ingwdyeara095 ingwdyeara096 ingwdyeara097 ingwdyeara098 ingwdyeara099 ingwdyeara100 ingwdyeara101 ingwdyeara102 ingwdyeara103 ingwdyeara104 ingwdyeara105 ingwdyeara106 ingwdyeara107 ingwdyeara108 ingwdyeara109"
+            }
+          ]
+        },
+        {
+          "at": "2026-01-01T09:20:00Z",
+          "board": {
+            "ats": "gh",
+            "token": "b104",
+            "company": "Meridian"
+          },
+          "postings": [
+            {
+              "key": "gh:b104:p0111",
+              "ats": "gh",
+              "company": "Meridian",
+              "title": "Cloud Networking Engineer",
+              "location": "Remote",
+              "remote": true,
+              "url": "https://boards.greenhouse.io/meridian/jobs/9001?req_id=R-55120",
+              "description": "ingreqparam000 ingreqparam001 ingreqparam002 ingreqparam003 ingreqparam004 ingreqparam005 ingreqparam006 ingreqparam007 ingreqparam008 ingreqparam009 ingreqparam010 ingreqparam011 ingreqparam012 ingreqparam013 ingreqparam014 ingreqparam015 ingreqparam016 ingreqparam017 ingreqparam018 ingreqparam019 ingreqparam020 ingreqparam021 ingreqparam022 ingreqparam023 ingreqparam024 ingreqparam025 ingreqparam026 ingreqparam027 ingreqparam028 ingreqparam029 ingreqparam030 ingreqparam031 ingreqparam032 ingreqparam033 ingreqparam034 ingreqparam035 ingreqparam036 ingreqparam037 ingreqparam038 ingreqparam039 ingreqparam040 ingreqparam041 ingreqparam042 ingreqparam043 ingreqparam044 ingreqparam045 ingreqparam046 ingreqparam047 ingreqparam048 ingreqparam049 ingreqparam050 ingreqparam051 ingreqparam052 ingreqparam053 ingreqparam054 ingreqparam055 ingreqparam056 ingreqparam057 ingreqparam058 ingreqparam059 ingreqparam060 ingreqparam061 ingreqparam062 ingreqparam063 ingreqparam064 ingreqparam065 ingreqparam066 ingreqparam067 ingreqparam068 ingreqparam069 ingreqparam070 ingreqparam071 ingreqparam072 ingreqparam073 ingreqparam074 ingreqparam075 ingreqparam076 ingreqparam077 ingreqparam078 ingreqparam079 ingreqparam080 ingreqparam081 ingreqparam082 ingreqparam083 ingreqparam084 ingreqparam085 ingreqparam086 ingreqparam087 ingreqparam088 ingreqparam089 ingreqparam090 ingreqparam091 ingreqparam092 ingreqparam093 ingreqparam094 ingreqparam095 ingreqparam096 ingreqparam097 ingreqparam098 ingreqparam099 ingreqparam100 ingreqparam101 ingreqparam102 ingreqparam103 ingreqparam104 ingreqparam105 ingreqparam106 ingreqparam107 ingreqparam108 ingreqparam109"
+            },
+            {
+              "key": "gh:b104:p0115",
+              "ats": "gh",
+              "company": "Meridian",
+              "title": "Data Pipeline Engineer",
+              "location": "Remote",
+              "remote": true,
+              "url": "https://boards.greenhouse.io/meridian",
+              "description": "ingreqnonea000 ingreqnonea001 ingreqnonea002 ingreqnonea003 ingreqnonea004 ingreqnonea005 ingreqnonea006 ingreqnonea007 ingreqnonea008 ingreqnonea009 ingreqnonea010 ingreqnonea011 ingreqnonea012 ingreqnonea013 ingreqnonea014 ingreqnonea015 ingreqnonea016 ingreqnonea017 ingreqnonea018 ingreqnonea019 ingreqnonea020 ingreqnonea021 ingreqnonea022 ingreqnonea023 ingreqnonea024 ingreqnonea025 ingreqnonea026 ingreqnonea027 ingreqnonea028 ingreqnonea029 ingreqnonea030 ingreqnonea031 ingreqnonea032 ingreqnonea033 ingreqnonea034 ingreqnonea035 ingreqnonea036 ingreqnonea037 ingreqnonea038 ingreqnonea039 ingreqnonea040 ingreqnonea041 ingreqnonea042 ingreqnonea043 ingreqnonea044 ingreqnonea045 ingreqnonea046 ingreqnonea047 ingreqnonea048 ingreqnonea049 ingreqnonea050 ingreqnonea051 ingreqnonea052 ingreqnonea053 ingreqnonea054 ingreqnonea055 ingreqnonea056 ingreqnonea057 ingreqnonea058 ingreqnonea059 ingreqnonea060 ingreqnonea061 ingreqnonea062 ingreqnonea063 ingreqnonea064 ingreqnonea065 ingreqnonea066 ingreqnonea067 ingreqnonea068 ingreqnonea069 ingreqnonea070 ingreqnonea071 ingreqnonea072 ingreqnonea073 ingreqnonea074 ingreqnonea075 ingreqnonea076 ingreqnonea077 ingreqnonea078 ingreqnonea079 ingreqnonea080 ingreqnonea081 ingreqnonea082 ingreqnonea083 ingreqnonea084 ingreqnonea085 ingreqnonea086 ingreqnonea087 ingreqnonea088 ingreqnonea089 ingreqnonea090 ingreqnonea091 ingreqnonea092 ingreqnonea093 ingreqnonea094 ingreqnonea095 ingreqnonea096 ingreqnonea097 ingreqnonea098 ingreqnonea099 ingreqnonea100 ingreqnonea101 ingreqnonea102 ingreqnonea103 ingreqnonea104 ingreqnonea105 ingreqnonea106 ingreqnonea107 ingreqnonea108 ingreqnonea109"
+            },
+            {
+              "key": "gh:b104:p0117",
+              "ats": "gh",
+              "company": "Meridian",
+              "title": "Security Operations Engineer",
+              "location": "Boston, MA",
+              "url": "https://boards.greenhouse.io/meridian/jobs/9101?req_id=R-77001",
+              "description": "ingreqsamea000 ingreqsamea001 ingreqsamea002 ingreqsamea003 ingreqsamea004 ingreqsamea005 ingreqsamea006 ingreqsamea007 ingreqsamea008 ingreqsamea009 ingreqsamea010 ingreqsamea011 ingreqsamea012 ingreqsamea013 ingreqsamea014 ingreqsamea015 ingreqsamea016 ingreqsamea017 ingreqsamea018 ingreqsamea019 ingreqsamea020 ingreqsamea021 ingreqsamea022 ingreqsamea023 ingreqsamea024 ingreqsamea025 ingreqsamea026 ingreqsamea027 ingreqsamea028 ingreqsamea029 ingreqsamea030 ingreqsamea031 ingreqsamea032 ingreqsamea033 ingreqsamea034 ingreqsamea035 ingreqsamea036 ingreqsamea037 ingreqsamea038 ingreqsamea039 ingreqsamea040 ingreqsamea041 ingreqsamea042 ingreqsamea043 ingreqsamea044 ingreqsamea045 ingreqsamea046 ingreqsamea047 ingreqsamea048 ingreqsamea049 ingreqsamea050 ingreqsamea051 ingreqsamea052 ingreqsamea053 ingreqsamea054 ingreqsamea055 ingreqsamea056 ingreqsamea057 ingreqsamea058 ingreqsamea059 ingreqsamea060 ingreqsamea061 ingreqsamea062 ingreqsamea063 ingreqsamea064 ingreqsamea065 ingreqsamea066 ingreqsamea067 ingreqsamea068 ingreqsamea069 ingreqsamea070 ingreqsamea071 ingreqsamea072 ingreqsamea073 ingreqsamea074 ingreqsamea075 ingreqsamea076 ingreqsamea077 ingreqsamea078 ingreqsamea079 ingreqsamea080 ingreqsamea081 ingreqsamea082 ingreqsamea083 ingreqsamea084 ingreqsamea085 ingreqsamea086 ingreqsamea087 ingreqsamea088 ingreqsamea089 ingreqsamea090 ingreqsamea091 ingreqsamea092 ingreqsamea093 ingreqsamea094 ingreqsamea095 ingreqsamea096 ingreqsamea097 ingreqsamea098 ingreqsamea099 ingreqsamea100 ingreqsamea101 ingreqsamea102 ingreqsamea103 ingreqsamea104 ingreqsamea105 ingreqsamea106 ingreqsamea107 ingreqsamea108 ingreqsamea109"
+            },
+            {
+              "key": "gh:b104:p0118",
+              "ats": "gh",
+              "company": "Meridian",
+              "title": "Security Operations Engineer",
+              "location": "Boston, MA",
+              "url": "https://boards.greenhouse.io/meridian/jobs/9102?req_id=R-77001",
+              "description": "ingreqsameb000 ingreqsameb001 ingreqsameb002 ingreqsameb003 ingreqsameb004 ingreqsameb005 ingreqsameb006 ingreqsameb007 ingreqsameb008 ingreqsameb009 ingreqsameb010 ingreqsameb011 ingreqsameb012 ingreqsameb013 ingreqsameb014 ingreqsameb015 ingreqsameb016 ingreqsameb017 ingreqsameb018 ingreqsameb019 ingreqsameb020 ingreqsameb021 ingreqsameb022 ingreqsameb023 ingreqsameb024 ingreqsameb025 ingreqsameb026 ingreqsameb027 ingreqsameb028 ingreqsameb029 ingreqsameb030 ingreqsameb031 ingreqsameb032 ingreqsameb033 ingreqsameb034 ingreqsameb035 ingreqsameb036 ingreqsameb037 ingreqsameb038 ingreqsameb039 ingreqsameb040 ingreqsameb041 ingreqsameb042 ingreqsameb043 ingreqsameb044 ingreqsameb045 ingreqsameb046 ingreqsameb047 ingreqsameb048 ingreqsameb049 ingreqsameb050 ingreqsameb051 ingreqsameb052 ingreqsameb053 ingreqsameb054 ingreqsameb055 ingreqsameb056 ingreqsameb057 ingreqsameb058 ingreqsameb059 ingreqsameb060 ingreqsameb061 ingreqsameb062 ingreqsameb063 ingreqsameb064 ingreqsameb065 ingreqsameb066 ingreqsameb067 ingreqsameb068 ingreqsameb069 ingreqsameb070 ingreqsameb071 ingreqsameb072 ingreqsameb073 ingreqsameb074 ingreqsameb075 ingreqsameb076 ingreqsameb077 ingreqsameb078 ingreqsameb079 ingreqsameb080 ingreqsameb081 ingreqsameb082 ingreqsameb083 ingreqsameb084 ingreqsameb085 ingreqsameb086 ingreqsameb087 ingreqsameb088 ingreqsameb089 ingreqsameb090 ingreqsameb091 ingreqsameb092 ingreqsameb093 ingreqsameb094 ingreqsameb095 ingreqsameb096 ingreqsameb097 ingreqsameb098 ingreqsameb099 ingreqsameb100 ingreqsameb101 ingreqsameb102 ingreqsameb103 ingreqsameb104 ingreqsameb105 ingreqsameb106 ingreqsameb107 ingreqsameb108 ingreqsameb109"
+            }
+          ]
+        },
+        {
+          "at": "2026-01-01T10:20:00Z",
+          "board": {
+            "ats": "lv",
+            "token": "b104",
+            "company": "Meridian"
+          },
+          "postings": [
+            {
+              "key": "lv:b104:p0112",
+              "ats": "lv",
+              "company": "Meridian",
+              "title": "Cloud Networking Engineer",
+              "location": "Remote",
+              "remote": true,
+              "url": "https://jobs.lever.co/meridian/9002?req_id=r55120",
+              "description": "ingreqparam000 ingreqparam001 ingreqparam002 ingreqparam003 ingreqparam004 ingreqparam005 ingreqparam006 ingreqparam007 ingreqparam008 ingreqparam009 ingreqparam010 ingreqparam011 ingreqparam012 ingreqparam013 ingreqparam014 ingreqparam015 ingreqparam016 ingreqparam017 ingreqparam018 ingreqparam019 ingreqparam020 ingreqparam021 ingreqparam022 ingreqparam023 ingreqparam024 ingreqparam025 ingreqparam026 ingreqparam027 ingreqparam028 ingreqparam029 ingreqparam030 ingreqparam031 ingreqparam032 ingreqparam033 ingreqparam034 ingreqparam035 ingreqparam036 ingreqparam037 ingreqparam038 ingreqparam039 ingreqparam040 ingreqparam041 ingreqparam042 ingreqparam043 ingreqparam044 ingreqparam045 ingreqparam046 ingreqparam047 ingreqparam048 ingreqparam049 ingreqparam050 ingreqparam051 ingreqparam052 ingreqparam053 ingreqparam054 ingreqparam055 ingreqparam056 ingreqparam057 ingreqparam058 ingreqparam059 ingreqparam060 ingreqparam061 ingreqparam062 ingreqparam063 ingreqparam064 ingreqparam065 ingreqparam066 ingreqparam067 ingreqparam068 ingreqparam069 ingreqparam070 ingreqparam071 ingreqparam072 ingreqparam073 ingreqparam074 ingreqparam075 ingreqparam076 ingreqparam077 ingreqparam078 ingreqparam079 ingreqparam080 ingreqparam081 ingreqparam082 ingreqparam083 ingreqparam084 ingreqparam085 ingreqparam086 ingreqparam087 ingreqparam088 ingreqparam089 ingreqparam090 ingreqparam091 ingreqparam092 ingreqparam093 ingreqparam094 ingreqparam095 ingreqparam096 ingreqparam097 ingreqparam098 ingreqparam099 ingreqparam100 ingreqparam101 ingreqparam102 ingreqparam103 ingreqparam104 ingreqparam105 ingreqparam106 ingreqparam107 ingreqparam108 ingreqparam109"
+            },
+            {
+              "key": "lv:b104:p0116",
+              "ats": "lv",
+              "company": "Meridian",
+              "title": "Data Pipeline Engineer",
+              "location": "Remote",
+              "remote": true,
+              "url": "https://jobs.lever.co/meridian",
+              "description": "ingreqnoneb000 ingreqnoneb001 ingreqnoneb002 ingreqnoneb003 ingreqnoneb004 ingreqnoneb005 ingreqnoneb006 ingreqnoneb007 ingreqnoneb008 ingreqnoneb009 ingreqnoneb010 ingreqnoneb011 ingreqnoneb012 ingreqnoneb013 ingreqnoneb014 ingreqnoneb015 ingreqnoneb016 ingreqnoneb017 ingreqnoneb018 ingreqnoneb019 ingreqnoneb020 ingreqnoneb021 ingreqnoneb022 ingreqnoneb023 ingreqnoneb024 ingreqnoneb025 ingreqnoneb026 ingreqnoneb027 ingreqnoneb028 ingreqnoneb029 ingreqnoneb030 ingreqnoneb031 ingreqnoneb032 ingreqnoneb033 ingreqnoneb034 ingreqnoneb035 ingreqnoneb036 ingreqnoneb037 ingreqnoneb038 ingreqnoneb039 ingreqnoneb040 ingreqnoneb041 ingreqnoneb042 ingreqnoneb043 ingreqnoneb044 ingreqnoneb045 ingreqnoneb046 ingreqnoneb047 ingreqnoneb048 ingreqnoneb049 ingreqnoneb050 ingreqnoneb051 ingreqnoneb052 ingreqnoneb053 ingreqnoneb054 ingreqnoneb055 ingreqnoneb056 ingreqnoneb057 ingreqnoneb058 ingreqnoneb059 ingreqnoneb060 ingreqnoneb061 ingreqnoneb062 ingreqnoneb063 ingreqnoneb064 ingreqnoneb065 ingreqnoneb066 ingreqnoneb067 ingreqnoneb068 ingreqnoneb069 ingreqnoneb070 ingreqnoneb071 ingreqnoneb072 ingreqnoneb073 ingreqnoneb074 ingreqnoneb075 ingreqnoneb076 ingreqnoneb077 ingreqnoneb078 ingreqnoneb079 ingreqnoneb080 ingreqnoneb081 ingreqnoneb082 ingreqnoneb083 ingreqnoneb084 ingreqnoneb085 ingreqnoneb086 ingreqnoneb087 ingreqnoneb088 ingreqnoneb089 ingreqnoneb090 ingreqnoneb091 ingreqnoneb092 ingreqnoneb093 ingreqnoneb094 ingreqnoneb095 ingreqnoneb096 ingreqnoneb097 ingreqnoneb098 ingreqnoneb099 ingreqnoneb100 ingreqnoneb101 ingreqnoneb102 ingreqnoneb103 ingreqnoneb104 ingreqnoneb105 ingreqnoneb106 ingreqnoneb107 ingreqnoneb108 ingreqnoneb109"
+            }
+          ]
+        },
+        {
+          "at": "2026-01-01T09:25:00Z",
+          "board": {
+            "ats": "wd",
+            "token": "t105/s01",
+            "company": "Vanguard"
+          },
+          "postings": [
+            {
+              "key": "wd:t105:s01:JR-8821",
+              "ats": "wd",
+              "company": "Vanguard",
+              "title": "Observability Platform Engineer",
+              "location": "Chicago, IL",
+              "description": "ingreqkey000 ingreqkey001 ingreqkey002 ingreqkey003 ingreqkey004 ingreqkey005 ingreqkey006 ingreqkey007 ingreqkey008 ingreqkey009 ingreqkey010 ingreqkey011 ingreqkey012 ingreqkey013 ingreqkey014 ingreqkey015 ingreqkey016 ingreqkey017 ingreqkey018 ingreqkey019 ingreqkey020 ingreqkey021 ingreqkey022 ingreqkey023 ingreqkey024 ingreqkey025 ingreqkey026 ingreqkey027 ingreqkey028 ingreqkey029 ingreqkey030 ingreqkey031 ingreqkey032 ingreqkey033 ingreqkey034 ingreqkey035 ingreqkey036 ingreqkey037 ingreqkey038 ingreqkey039 ingreqkey040 ingreqkey041 ingreqkey042 ingreqkey043 ingreqkey044 ingreqkey045 ingreqkey046 ingreqkey047 ingreqkey048 ingreqkey049 ingreqkey050 ingreqkey051 ingreqkey052 ingreqkey053 ingreqkey054 ingreqkey055 ingreqkey056 ingreqkey057 ingreqkey058 ingreqkey059 ingreqkey060 ingreqkey061 ingreqkey062 ingreqkey063 ingreqkey064 ingreqkey065 ingreqkey066 ingreqkey067 ingreqkey068 ingreqkey069 ingreqkey070 ingreqkey071 ingreqkey072 ingreqkey073 ingreqkey074 ingreqkey075 ingreqkey076 ingreqkey077 ingreqkey078 ingreqkey079 ingreqkey080 ingreqkey081 ingreqkey082 ingreqkey083 ingreqkey084 ingreqkey085 ingreqkey086 ingreqkey087 ingreqkey088 ingreqkey089 ingreqkey090 ingreqkey091 ingreqkey092 ingreqkey093 ingreqkey094 ingreqkey095 ingreqkey096 ingreqkey097 ingreqkey098 ingreqkey099 ingreqkey100 ingreqkey101 ingreqkey102 ingreqkey103 ingreqkey104 ingreqkey105 ingreqkey106 ingreqkey107 ingreqkey108 ingreqkey109"
+            }
+          ]
+        },
+        {
+          "at": "2026-01-01T10:25:00Z",
+          "board": {
+            "ats": "oc",
+            "token": "t105/s01",
+            "company": "Vanguard"
+          },
+          "postings": [
+            {
+              "key": "oc:t105:s01:jr8821",
+              "ats": "oc",
+              "company": "Vanguard",
+              "title": "Observability Platform Engineer",
+              "location": "Chicago, IL",
+              "description": "ingreqkey000 ingreqkey001 ingreqkey002 ingreqkey003 ingreqkey004 ingreqkey005 ingreqkey006 ingreqkey007 ingreqkey008 ingreqkey009 ingreqkey010 ingreqkey011 ingreqkey012 ingreqkey013 ingreqkey014 ingreqkey015 ingreqkey016 ingreqkey017 ingreqkey018 ingreqkey019 ingreqkey020 ingreqkey021 ingreqkey022 ingreqkey023 ingreqkey024 ingreqkey025 ingreqkey026 ingreqkey027 ingreqkey028 ingreqkey029 ingreqkey030 ingreqkey031 ingreqkey032 ingreqkey033 ingreqkey034 ingreqkey035 ingreqkey036 ingreqkey037 ingreqkey038 ingreqkey039 ingreqkey040 ingreqkey041 ingreqkey042 ingreqkey043 ingreqkey044 ingreqkey045 ingreqkey046 ingreqkey047 ingreqkey048 ingreqkey049 ingreqkey050 ingreqkey051 ingreqkey052 ingreqkey053 ingreqkey054 ingreqkey055 ingreqkey056 ingreqkey057 ingreqkey058 ingreqkey059 ingreqkey060 ingreqkey061 ingreqkey062 ingreqkey063 ingreqkey064 ingreqkey065 ingreqkey066 ingreqkey067 ingreqkey068 ingreqkey069 ingreqkey070 ingreqkey071 ingreqkey072 ingreqkey073 ingreqkey074 ingreqkey075 ingreqkey076 ingreqkey077 ingreqkey078 ingreqkey079 ingreqkey080 ingreqkey081 ingreqkey082 ingreqkey083 ingreqkey084 ingreqkey085 ingreqkey086 ingreqkey087 ingreqkey088 ingreqkey089 ingreqkey090 ingreqkey091 ingreqkey092 ingreqkey093 ingreqkey094 ingreqkey095 ingreqkey096 ingreqkey097 ingreqkey098 ingreqkey099 ingreqkey100 ingreqkey101 ingreqkey102 ingreqkey103 ingreqkey104 ingreqkey105 ingreqkey106 ingreqkey107 ingreqkey108 ingreqkey109"
+            }
+          ]
+        },
+        {
+          "at": "2026-01-01T09:30:00Z",
+          "board": {
+            "ats": "wd",
+            "token": "t106/s01",
+            "company": "Polar"
+          },
+          "postings": [
+            {
+              "key": "wd:t106:s01:JR-1101",
+              "ats": "wd",
+              "company": "Polar",
+              "title": "ML Infrastructure Engineer",
+              "location": "San Jose, CA",
+              "url": "https://careers.polar.example/jobs/778899",
+              "description": "ingreqconfa000 ingreqconfa001 ingreqconfa002 ingreqconfa003 ingreqconfa004 ingreqconfa005 ingreqconfa006 ingreqconfa007 ingreqconfa008 ingreqconfa009 ingreqconfa010 ingreqconfa011 ingreqconfa012 ingreqconfa013 ingreqconfa014 ingreqconfa015 ingreqconfa016 ingreqconfa017 ingreqconfa018 ingreqconfa019 ingreqconfa020 ingreqconfa021 ingreqconfa022 ingreqconfa023 ingreqconfa024 ingreqconfa025 ingreqconfa026 ingreqconfa027 ingreqconfa028 ingreqconfa029 ingreqconfa030 ingreqconfa031 ingreqconfa032 ingreqconfa033 ingreqconfa034 ingreqconfa035 ingreqconfa036 ingreqconfa037 ingreqconfa038 ingreqconfa039 ingreqconfa040 ingreqconfa041 ingreqconfa042 ingreqconfa043 ingreqconfa044 ingreqconfa045 ingreqconfa046 ingreqconfa047 ingreqconfa048 ingreqconfa049 ingreqconfa050 ingreqconfa051 ingreqconfa052 ingreqconfa053 ingreqconfa054 ingreqconfa055 ingreqconfa056 ingreqconfa057 ingreqconfa058 ingreqconfa059 ingreqconfa060 ingreqconfa061 ingreqconfa062 ingreqconfa063 ingreqconfa064 ingreqconfa065 ingreqconfa066 ingreqconfa067 ingreqconfa068 ingreqconfa069 ingreqconfa070 ingreqconfa071 ingreqconfa072 ingreqconfa073 ingreqconfa074 ingreqconfa075 ingreqconfa076 ingreqconfa077 ingreqconfa078 ingreqconfa079 ingreqconfa080 ingreqconfa081 ingreqconfa082 ingreqconfa083 ingreqconfa084 ingreqconfa085 ingreqconfa086 ingreqconfa087 ingreqconfa088 ingreqconfa089 ingreqconfa090 ingreqconfa091 ingreqconfa092 ingreqconfa093 ingreqconfa094 ingreqconfa095 ingreqconfa096 ingreqconfa097 ingreqconfa098 ingreqconfa099 ingreqconfa100 ingreqconfa101 ingreqconfa102 ingreqconfa103 ingreqconfa104 ingreqconfa105 ingreqconfa106 ingreqconfa107 ingreqconfa108 ingreqconfa109"
+            }
+          ]
+        },
+        {
+          "at": "2026-01-01T10:30:00Z",
+          "board": {
+            "ats": "oc",
+            "token": "t106/s01",
+            "company": "Polar"
+          },
+          "postings": [
+            {
+              "key": "oc:t106:s01:JR-2202",
+              "ats": "oc",
+              "company": "Polar",
+              "title": "ML Infrastructure Engineer",
+              "location": "San Jose, CA",
+              "url": "https://careers.polar.example/jobs/778899",
+              "description": "ingreqconfb000 ingreqconfb001 ingreqconfb002 ingreqconfb003 ingreqconfb004 ingreqconfb005 ingreqconfb006 ingreqconfb007 ingreqconfb008 ingreqconfb009 ingreqconfb010 ingreqconfb011 ingreqconfb012 ingreqconfb013 ingreqconfb014 ingreqconfb015 ingreqconfb016 ingreqconfb017 ingreqconfb018 ingreqconfb019 ingreqconfb020 ingreqconfb021 ingreqconfb022 ingreqconfb023 ingreqconfb024 ingreqconfb025 ingreqconfb026 ingreqconfb027 ingreqconfb028 ingreqconfb029 ingreqconfb030 ingreqconfb031 ingreqconfb032 ingreqconfb033 ingreqconfb034 ingreqconfb035 ingreqconfb036 ingreqconfb037 ingreqconfb038 ingreqconfb039 ingreqconfb040 ingreqconfb041 ingreqconfb042 ingreqconfb043 ingreqconfb044 ingreqconfb045 ingreqconfb046 ingreqconfb047 ingreqconfb048 ingreqconfb049 ingreqconfb050 ingreqconfb051 ingreqconfb052 ingreqconfb053 ingreqconfb054 ingreqconfb055 ingreqconfb056 ingreqconfb057 ingreqconfb058 ingreqconfb059 ingreqconfb060 ingreqconfb061 ingreqconfb062 ingreqconfb063 ingreqconfb064 ingreqconfb065 ingreqconfb066 ingreqconfb067 ingreqconfb068 ingreqconfb069 ingreqconfb070 ingreqconfb071 ingreqconfb072 ingreqconfb073 ingreqconfb074 ingreqconfb075 ingreqconfb076 ingreqconfb077 ingreqconfb078 ingreqconfb079 ingreqconfb080 ingreqconfb081 ingreqconfb082 ingreqconfb083 ingreqconfb084 ingreqconfb085 ingreqconfb086 ingreqconfb087 ingreqconfb088 ingreqconfb089 ingreqconfb090 ingreqconfb091 ingreqconfb092 ingreqconfb093 ingreqconfb094 ingreqconfb095 ingreqconfb096 ingreqconfb097 ingreqconfb098 ingreqconfb099 ingreqconfb100 ingreqconfb101 ingreqconfb102 ingreqconfb103 ingreqconfb104 ingreqconfb105 ingreqconfb106 ingreqconfb107 ingreqconfb108 ingreqconfb109"
+            }
+          ]
+        },
+        {
+          "at": "2026-01-01T09:35:00Z",
+          "board": {
+            "ats": "gh",
+            "token": "b107",
+            "company": "Canyon"
+          },
+          "postings": [
+            {
+              "key": "gh:b107:p0120",
+              "ats": "gh",
+              "company": "Canyon",
+              "title": "Embedded Firmware Engineer",
+              "location": "Portland, OR",
+              "url": "https://boards.greenhouse.io/canyon/jobs/334455?req_id=R-66310",
+              "description": "ingweakpos000 ingweakpos001 ingweakpos002 ingweakpos003 ingweakpos004 ingweakpos005 ingweakpos006 ingweakpos007 ingweakpos008 ingweakpos009 ingweakpos010 ingweakpos011 ingweakpos012 ingweakpos013 ingweakpos014 ingweakpos015 ingweakpos016 ingweakpos017 ingweakpos018 ingweakpos019 ingweakpos020 ingweakpos021 ingweakpos022 ingweakpos023 ingweakpos024 ingweakpos025 ingweakpos026 ingweakpos027 ingweakpos028 ingweakpos029 ingweakpos030 ingweakpos031 ingweakpos032 ingweakpos033 ingweakpos034 ingweakpos035 ingweakpos036 ingweakpos037 ingweakpos038 ingweakpos039 ingweakpos040 ingweakpos041 ingweakpos042 ingweakpos043 ingweakpos044 ingweakpos045 ingweakpos046 ingweakpos047 ingweakpos048 ingweakpos049 ingweakpos050 ingweakpos051 ingweakpos052 ingweakpos053 ingweakpos054 ingweakpos055 ingweakpos056 ingweakpos057 ingweakpos058 ingweakpos059 ingweakpos060 ingweakpos061 ingweakpos062 ingweakpos063 ingweakpos064 ingweakpos065 ingweakpos066 ingweakpos067 ingweakpos068 ingweakpos069 ingweakpos070 ingweakpos071 ingweakpos072 ingweakpos073 ingweakpos074 ingweakpos075 ingweakpos076 ingweakpos077 ingweakpos078 ingweakpos079 ingweakpos080 ingweakpos081 ingweakpos082 ingweakpos083 ingweakpos084 ingweakpos085 ingweakpos086 ingweakpos087 ingweakpos088 ingweakpos089 ingweakpos090 ingweakpos091 ingweakpos092 ingweakpos093 ingweakpos094 ingweakpos095 ingweakpos096 ingweakpos097 ingweakpos098 ingweakpos099 ingweakpos100 ingweakpos101 ingweakpos102 ingweakpos103 ingweakpos104 ingweakpos105 ingweakpos106 ingweakpos107 ingweakpos108 ingweakpos109"
+            },
+            {
+              "key": "gh:b107:p0122",
+              "ats": "gh",
+              "company": "Canyon",
+              "title": "Hardware Validation Engineer",
+              "location": "Portland, OR",
+              "url": "https://boards.greenhouse.io/canyon/jobs/334466",
+              "description": "ingweaknega000 ingweaknega001 ingweaknega002 ingweaknega003 ingweaknega004 ingweaknega005 ingweaknega006 ingweaknega007 ingweaknega008 ingweaknega009 ingweaknega010 ingweaknega011 ingweaknega012 ingweaknega013 ingweaknega014 ingweaknega015 ingweaknega016 ingweaknega017 ingweaknega018 ingweaknega019 ingweaknega020 ingweaknega021 ingweaknega022 ingweaknega023 ingweaknega024 ingweaknega025 ingweaknega026 ingweaknega027 ingweaknega028 ingweaknega029 ingweaknega030 ingweaknega031 ingweaknega032 ingweaknega033 ingweaknega034 ingweaknega035 ingweaknega036 ingweaknega037 ingweaknega038 ingweaknega039 ingweaknega040 ingweaknega041 ingweaknega042 ingweaknega043 ingweaknega044 ingweaknega045 ingweaknega046 ingweaknega047 ingweaknega048 ingweaknega049 ingweaknega050 ingweaknega051 ingweaknega052 ingweaknega053 ingweaknega054 ingweaknega055 ingweaknega056 ingweaknega057 ingweaknega058 ingweaknega059 ingweaknega060 ingweaknega061 ingweaknega062 ingweaknega063 ingweaknega064 ingweaknega065 ingweaknega066 ingweaknega067 ingweaknega068 ingweaknega069 ingweaknega070 ingweaknega071 ingweaknega072 ingweaknega073 ingweaknega074 ingweaknega075 ingweaknega076 ingweaknega077 ingweaknega078 ingweaknega079 ingweaknega080 ingweaknega081 ingweaknega082 ingweaknega083 ingweaknega084 ingweaknega085 ingweaknega086 ingweaknega087 ingweaknega088 ingweaknega089 ingweaknega090 ingweaknega091 ingweaknega092 ingweaknega093 ingweaknega094 ingweaknega095 ingweaknega096 ingweaknega097 ingweaknega098 ingweaknega099 ingweaknega100 ingweaknega101 ingweaknega102 ingweaknega103 ingweaknega104 ingweaknega105 ingweaknega106 ingweaknega107 ingweaknega108 ingweaknega109"
+            }
+          ]
+        },
+        {
+          "at": "2026-01-01T10:35:00Z",
+          "board": {
+            "ats": "pg",
+            "token": "b107",
+            "company": "Canyon"
+          },
+          "postings": [
+            {
+              "key": "pg:b107:p0121",
+              "ats": "pg",
+              "company": "Canyon",
+              "title": "Embedded Firmware Engineer",
+              "location": "Portland, OR",
+              "url": "https://careers.canyon.example/role/firmware?req_id=r66310",
+              "description": "ingweakpos000 ingweakpos001 ingweakpos002 ingweakpos003 ingweakpos004 ingweakpos005 ingweakpos006 ingweakpos007 ingweakpos008 ingweakpos009 ingweakpos010 ingweakpos011 ingweakpos012 ingweakpos013 ingweakpos014 ingweakpos015 ingweakpos016 ingweakpos017 ingweakpos018 ingweakpos019 ingweakpos020 ingweakpos021 ingweakpos022 ingweakpos023 ingweakpos024 ingweakpos025 ingweakpos026 ingweakpos027 ingweakpos028 ingweakpos029 ingweakpos030 ingweakpos031 ingweakpos032 ingweakpos033 ingweakpos034 ingweakpos035 ingweakpos036 ingweakpos037 ingweakpos038 ingweakpos039 ingweakpos040 ingweakpos041 ingweakpos042 ingweakpos043 ingweakpos044 ingweakpos045 ingweakpos046 ingweakpos047 ingweakpos048 ingweakpos049 ingweakpos050 ingweakpos051 ingweakpos052 ingweakpos053 ingweakpos054 ingweakpos055 ingweakpos056 ingweakpos057 ingweakpos058 ingweakpos059 ingweakpos060 ingweakpos061 ingweakpos062 ingweakpos063 ingweakpos064 ingweakpos065 ingweakpos066 ingweakpos067 ingweakpos068 ingweakpos069 ingweakpos070 ingweakpos071 ingweakpos072 ingweakpos073 ingweakpos074 ingweakpos075 ingweakpos076 ingweakpos077 ingweakpos078 ingweakpos079 ingweakpos080 ingweakpos081 ingweakpos082 ingweakpos083 ingweakpos084 ingweakpos085 ingweakpos086 ingweakpos087 ingweakpos088 ingweakpos089 ingweakpos090 ingweakpos091 ingweakpos092 ingweakpos093 ingweakpos094 ingweakpos095 ingweakpos096 ingweakpos097 ingweakpos098 ingweakpos099 ingweakpos100 ingweakpos101 ingweakpos102 ingweakpos103 ingweakpos104 ingweakpos105 ingweakpos106 ingweakpos107 ingweakpos108 ingweakpos109"
+            },
+            {
+              "key": "pg:b107:p0123",
+              "ats": "pg",
+              "company": "Canyon",
+              "title": "Hardware Validation Engineer",
+              "location": "Portland, OR",
+              "url": "https://careers.canyon.example/role/validation",
+              "description": "ingweaknegb000 ingweaknegb001 ingweaknegb002 ingweaknegb003 ingweaknegb004 ingweaknegb005 ingweaknegb006 ingweaknegb007 ingweaknegb008 ingweaknegb009 ingweaknegb010 ingweaknegb011 ingweaknegb012 ingweaknegb013 ingweaknegb014 ingweaknegb015 ingweaknegb016 ingweaknegb017 ingweaknegb018 ingweaknegb019 ingweaknegb020 ingweaknegb021 ingweaknegb022 ingweaknegb023 ingweaknegb024 ingweaknegb025 ingweaknegb026 ingweaknegb027 ingweaknegb028 ingweaknegb029 ingweaknegb030 ingweaknegb031 ingweaknegb032 ingweaknegb033 ingweaknegb034 ingweaknegb035 ingweaknegb036 ingweaknegb037 ingweaknegb038 ingweaknegb039 ingweaknegb040 ingweaknegb041 ingweaknegb042 ingweaknegb043 ingweaknegb044 ingweaknegb045 ingweaknegb046 ingweaknegb047 ingweaknegb048 ingweaknegb049 ingweaknegb050 ingweaknegb051 ingweaknegb052 ingweaknegb053 ingweaknegb054 ingweaknegb055 ingweaknegb056 ingweaknegb057 ingweaknegb058 ingweaknegb059 ingweaknegb060 ingweaknegb061 ingweaknegb062 ingweaknegb063 ingweaknegb064 ingweaknegb065 ingweaknegb066 ingweaknegb067 ingweaknegb068 ingweaknegb069 ingweaknegb070 ingweaknegb071 ingweaknegb072 ingweaknegb073 ingweaknegb074 ingweaknegb075 ingweaknegb076 ingweaknegb077 ingweaknegb078 ingweaknegb079 ingweaknegb080 ingweaknegb081 ingweaknegb082 ingweaknegb083 ingweaknegb084 ingweaknegb085 ingweaknegb086 ingweaknegb087 ingweaknegb088 ingweaknegb089 ingweaknegb090 ingweaknegb091 ingweaknegb092 ingweaknegb093 ingweaknegb094 ingweaknegb095 ingweaknegb096 ingweaknegb097 ingweaknegb098 ingweaknegb099 ingweaknegb100 ingweaknegb101 ingweaknegb102 ingweaknegb103 ingweaknegb104 ingweaknegb105 ingweaknegb106 ingweaknegb107 ingweaknegb108 ingweaknegb109"
+            }
+          ]
+        },
+        {
+          "at": "2026-01-01T11:00:00Z",
+          "board": {
+            "ats": "dc",
+            "token": "dice-ingest",
+            "company": "Dice"
+          },
+          "postings": [
+            {
+              "key": "dc:dice-ingest:p0102",
+              "ats": "dc",
+              "company": "Solaris",
+              "title": "Distributed Storage Engineer",
+              "location": "Seattle, WA",
+              "apply_url": "http://job-boards.greenhouse.io/solaris/jobs/4412345/apply?utm_source=dice&gh_src=abc",
+              "description": "ingurlnorm000 ingurlnorm001 ingurlnorm002 ingurlnorm003 ingurlnorm004 ingurlnorm005 ingurlnorm006 ingurlnorm007 ingurlnorm008 ingurlnorm009 ingurlnorm010 ingurlnorm011 ingurlnorm012 ingurlnorm013 ingurlnorm014 ingurlnorm015 ingurlnorm016 ingurlnorm017 ingurlnorm018 ingurlnorm019 ingurlnorm020 ingurlnorm021 ingurlnorm022 ingurlnorm023 ingurlnorm024 ingurlnorm025 ingurlnorm026 ingurlnorm027 ingurlnorm028 ingurlnorm029 ingurlnorm030 ingurlnorm031 ingurlnorm032 ingurlnorm033 ingurlnorm034 ingurlnorm035 ingurlnorm036 ingurlnorm037 ingurlnorm038 ingurlnorm039 ingurlnorm040 ingurlnorm041 ingurlnorm042 ingurlnorm043 ingurlnorm044 ingurlnorm045 ingurlnorm046 ingurlnorm047 ingurlnorm048 ingurlnorm049 ingurlnorm050 ingurlnorm051 ingurlnorm052 ingurlnorm053 ingurlnorm054 ingurlnorm055 ingurlnorm056 ingurlnorm057 ingurlnorm058 ingurlnorm059 ingurlnorm060 ingurlnorm061 ingurlnorm062 ingurlnorm063 ingurlnorm064 ingurlnorm065 ingurlnorm066 ingurlnorm067 ingurlnorm068 ingurlnorm069 ingurlnorm070 ingurlnorm071 ingurlnorm072 ingurlnorm073 ingurlnorm074 ingurlnorm075 ingurlnorm076 ingurlnorm077 ingurlnorm078 ingurlnorm079 ingurlnorm080 ingurlnorm081 ingurlnorm082 ingurlnorm083 ingurlnorm084 ingurlnorm085 ingurlnorm086 ingurlnorm087 ingurlnorm088 ingurlnorm089 ingurlnorm090 ingurlnorm091 ingurlnorm092 ingurlnorm093 ingurlnorm094 ingurlnorm095 ingurlnorm096 ingurlnorm097 ingurlnorm098 ingurlnorm099 ingurlnorm100 ingurlnorm101 ingurlnorm102 ingurlnorm103 ingurlnorm104 ingurlnorm105 ingurlnorm106 ingurlnorm107 ingurlnorm108 ingurlnorm109"
+            },
+            {
+              "key": "dc:dice-ingest:p0104",
+              "ats": "dc",
+              "company": "Solaris",
+              "title": "Build Systems Engineer",
+              "location": "Austin, TX",
+              "apply_url": "https://apply.workable.com/solaris/j/AB12CD34/apply",
+              "description": "ingurlshort000 ingurlshort001 ingurlshort002 ingurlshort003 ingurlshort004 ingurlshort005 ingurlshort006 ingurlshort007 ingurlshort008 ingurlshort009 ingurlshort010 ingurlshort011 ingurlshort012 ingurlshort013 ingurlshort014 ingurlshort015 ingurlshort016 ingurlshort017 ingurlshort018 ingurlshort019 ingurlshort020 ingurlshort021 ingurlshort022 ingurlshort023 ingurlshort024 ingurlshort025 ingurlshort026 ingurlshort027 ingurlshort028 ingurlshort029 ingurlshort030 ingurlshort031 ingurlshort032 ingurlshort033 ingurlshort034 ingurlshort035 ingurlshort036 ingurlshort037 ingurlshort038 ingurlshort039 ingurlshort040 ingurlshort041 ingurlshort042 ingurlshort043 ingurlshort044 ingurlshort045 ingurlshort046 ingurlshort047 ingurlshort048 ingurlshort049 ingurlshort050 ingurlshort051 ingurlshort052 ingurlshort053 ingurlshort054 ingurlshort055 ingurlshort056 ingurlshort057 ingurlshort058 ingurlshort059 ingurlshort060 ingurlshort061 ingurlshort062 ingurlshort063 ingurlshort064 ingurlshort065 ingurlshort066 ingurlshort067 ingurlshort068 ingurlshort069 ingurlshort070 ingurlshort071 ingurlshort072 ingurlshort073 ingurlshort074 ingurlshort075 ingurlshort076 ingurlshort077 ingurlshort078 ingurlshort079 ingurlshort080 ingurlshort081 ingurlshort082 ingurlshort083 ingurlshort084 ingurlshort085 ingurlshort086 ingurlshort087 ingurlshort088 ingurlshort089 ingurlshort090 ingurlshort091 ingurlshort092 ingurlshort093 ingurlshort094 ingurlshort095 ingurlshort096 ingurlshort097 ingurlshort098 ingurlshort099 ingurlshort100 ingurlshort101 ingurlshort102 ingurlshort103 ingurlshort104 ingurlshort105 ingurlshort106 ingurlshort107 ingurlshort108 ingurlshort109"
+            },
+            {
+              "key": "dc:dice-ingest:p0108",
+              "ats": "dc",
+              "company": "Aether",
+              "title": "Staff Platform Engineer",
+              "location": "Seattle, WA",
+              "apply_url": "https://t103.wd5.myworkdayjobs.com/en-US/s01/details/Staff-Platform-Engineer_JR-40512/apply",
+              "description": "ingwdslug000 ingwdslug001 ingwdslug002 ingwdslug003 ingwdslug004 ingwdslug005 ingwdslug006 ingwdslug007 ingwdslug008 ingwdslug009 ingwdslug010 ingwdslug011 ingwdslug012 ingwdslug013 ingwdslug014 ingwdslug015 ingwdslug016 ingwdslug017 ingwdslug018 ingwdslug019 ingwdslug020 ingwdslug021 ingwdslug022 ingwdslug023 ingwdslug024 ingwdslug025 ingwdslug026 ingwdslug027 ingwdslug028 ingwdslug029 ingwdslug030 ingwdslug031 ingwdslug032 ingwdslug033 ingwdslug034 ingwdslug035 ingwdslug036 ingwdslug037 ingwdslug038 ingwdslug039 ingwdslug040 ingwdslug041 ingwdslug042 ingwdslug043 ingwdslug044 ingwdslug045 ingwdslug046 ingwdslug047 ingwdslug048 ingwdslug049 ingwdslug050 ingwdslug051 ingwdslug052 ingwdslug053 ingwdslug054 ingwdslug055 ingwdslug056 ingwdslug057 ingwdslug058 ingwdslug059 ingwdslug060 ingwdslug061 ingwdslug062 ingwdslug063 ingwdslug064 ingwdslug065 ingwdslug066 ingwdslug067 ingwdslug068 ingwdslug069 ingwdslug070 ingwdslug071 ingwdslug072 ingwdslug073 ingwdslug074 ingwdslug075 ingwdslug076 ingwdslug077 ingwdslug078 ingwdslug079 ingwdslug080 ingwdslug081 ingwdslug082 ingwdslug083 ingwdslug084 ingwdslug085 ingwdslug086 ingwdslug087 ingwdslug088 ingwdslug089 ingwdslug090 ingwdslug091 ingwdslug092 ingwdslug093 ingwdslug094 ingwdslug095 ingwdslug096 ingwdslug097 ingwdslug098 ingwdslug099 ingwdslug100 ingwdslug101 ingwdslug102 ingwdslug103 ingwdslug104 ingwdslug105 ingwdslug106 ingwdslug107 ingwdslug108 ingwdslug109"
+            },
+            {
+              "key": "dc:dice-ingest:p0110",
+              "ats": "dc",
+              "company": "Aether",
+              "title": "New Grad Frontend Engineer",
+              "location": "Denver, CO",
+              "apply_url": "https://t103.wd5.myworkdayjobs.com/s01/job/New-Grad-Engineer-2026",
+              "description": "ingwdyearb000 ingwdyearb001 ingwdyearb002 ingwdyearb003 ingwdyearb004 ingwdyearb005 ingwdyearb006 ingwdyearb007 ingwdyearb008 ingwdyearb009 ingwdyearb010 ingwdyearb011 ingwdyearb012 ingwdyearb013 ingwdyearb014 ingwdyearb015 ingwdyearb016 ingwdyearb017 ingwdyearb018 ingwdyearb019 ingwdyearb020 ingwdyearb021 ingwdyearb022 ingwdyearb023 ingwdyearb024 ingwdyearb025 ingwdyearb026 ingwdyearb027 ingwdyearb028 ingwdyearb029 ingwdyearb030 ingwdyearb031 ingwdyearb032 ingwdyearb033 ingwdyearb034 ingwdyearb035 ingwdyearb036 ingwdyearb037 ingwdyearb038 ingwdyearb039 ingwdyearb040 ingwdyearb041 ingwdyearb042 ingwdyearb043 ingwdyearb044 ingwdyearb045 ingwdyearb046 ingwdyearb047 ingwdyearb048 ingwdyearb049 ingwdyearb050 ingwdyearb051 ingwdyearb052 ingwdyearb053 ingwdyearb054 ingwdyearb055 ingwdyearb056 ingwdyearb057 ingwdyearb058 ingwdyearb059 ingwdyearb060 ingwdyearb061 ingwdyearb062 ingwdyearb063 ingwdyearb064 ingwdyearb065 ingwdyearb066 ingwdyearb067 ingwdyearb068 ingwdyearb069 ingwdyearb070 ingwdyearb071 ingwdyearb072 ingwdyearb073 ingwdyearb074 ingwdyearb075 ingwdyearb076 ingwdyearb077 ingwdyearb078 ingwdyearb079 ingwdyearb080 ingwdyearb081 ingwdyearb082 ingwdyearb083 ingwdyearb084 ingwdyearb085 ingwdyearb086 ingwdyearb087 ingwdyearb088 ingwdyearb089 ingwdyearb090 ingwdyearb091 ingwdyearb092 ingwdyearb093 ingwdyearb094 ingwdyearb095 ingwdyearb096 ingwdyearb097 ingwdyearb098 ingwdyearb099 ingwdyearb100 ingwdyearb101 ingwdyearb102 ingwdyearb103 ingwdyearb104 ingwdyearb105 ingwdyearb106 ingwdyearb107 ingwdyearb108 ingwdyearb109"
+            },
+            {
+              "key": "dc:dice-ingest:p0125",
+              "ats": "dc",
+              "company": "Zenith",
+              "title": "Distributed Consensus Engineer",
+              "location": "San Francisco, CA",
+              "apply_url": "https://boards.greenhouse.io/zenith/jobs/554433",
+              "description": "ingsurvrev000 ingsurvrev001 ingsurvrev002 ingsurvrev003 ingsurvrev004 ingsurvrev005 ingsurvrev006 ingsurvrev007 ingsurvrev008 ingsurvrev009 ingsurvrev010 ingsurvrev011 ingsurvrev012 ingsurvrev013 ingsurvrev014 ingsurvrev015 ingsurvrev016 ingsurvrev017 ingsurvrev018 ingsurvrev019 ingsurvrev020 ingsurvrev021 ingsurvrev022 ingsurvrev023 ingsurvrev024 ingsurvrev025 ingsurvrev026 ingsurvrev027 ingsurvrev028 ingsurvrev029 ingsurvrev030 ingsurvrev031 ingsurvrev032 ingsurvrev033 ingsurvrev034 ingsurvrev035 ingsurvrev036 ingsurvrev037 ingsurvrev038 ingsurvrev039 ingsurvrev040 ingsurvrev041 ingsurvrev042 ingsurvrev043 ingsurvrev044 ingsurvrev045 ingsurvrev046 ingsurvrev047 ingsurvrev048 ingsurvrev049 ingsurvrev050 ingsurvrev051 ingsurvrev052 ingsurvrev053 ingsurvrev054 ingsurvrev055 ingsurvrev056 ingsurvrev057 ingsurvrev058 ingsurvrev059 ingsurvrev060 ingsurvrev061 ingsurvrev062 ingsurvrev063 ingsurvrev064 ingsurvrev065 ingsurvrev066 ingsurvrev067 ingsurvrev068 ingsurvrev069 ingsurvrev070 ingsurvrev071 ingsurvrev072 ingsurvrev073 ingsurvrev074 ingsurvrev075 ingsurvrev076 ingsurvrev077 ingsurvrev078 ingsurvrev079 ingsurvrev080 ingsurvrev081 ingsurvrev082 ingsurvrev083 ingsurvrev084 ingsurvrev085 ingsurvrev086 ingsurvrev087 ingsurvrev088 ingsurvrev089 ingsurvrev090 ingsurvrev091 ingsurvrev092 ingsurvrev093 ingsurvrev094 ingsurvrev095 ingsurvrev096 ingsurvrev097 ingsurvrev098 ingsurvrev099 ingsurvrev100 ingsurvrev101 ingsurvrev102 ingsurvrev103 ingsurvrev104 ingsurvrev105 ingsurvrev106 ingsurvrev107 ingsurvrev108 ingsurvrev109"
+            },
+            {
+              "key": "dc:dice-ingest:p0127",
+              "ats": "dc",
+              "company": "Zenith",
+              "title": "Database Kernel Engineer",
+              "location": "San Francisco, CA",
+              "apply_url": "https://boards.greenhouse.io/zenith/jobs/554499",
+              "description": "ingsurvprot000 ingsurvprot001 ingsurvprot002 ingsurvprot003 ingsurvprot004 ingsurvprot005 ingsurvprot006 ingsurvprot007 ingsurvprot008 ingsurvprot009 ingsurvprot010 ingsurvprot011 ingsurvprot012 ingsurvprot013 ingsurvprot014 ingsurvprot015 ingsurvprot016 ingsurvprot017 ingsurvprot018 ingsurvprot019 ingsurvprot020 ingsurvprot021 ingsurvprot022 ingsurvprot023 ingsurvprot024 ingsurvprot025 ingsurvprot026 ingsurvprot027 ingsurvprot028 ingsurvprot029 ingsurvprot030 ingsurvprot031 ingsurvprot032 ingsurvprot033 ingsurvprot034 ingsurvprot035 ingsurvprot036 ingsurvprot037 ingsurvprot038 ingsurvprot039 ingsurvprot040 ingsurvprot041 ingsurvprot042 ingsurvprot043 ingsurvprot044 ingsurvprot045 ingsurvprot046 ingsurvprot047 ingsurvprot048 ingsurvprot049 ingsurvprot050 ingsurvprot051 ingsurvprot052 ingsurvprot053 ingsurvprot054 ingsurvprot055 ingsurvprot056 ingsurvprot057 ingsurvprot058 ingsurvprot059 ingsurvprot060 ingsurvprot061 ingsurvprot062 ingsurvprot063 ingsurvprot064 ingsurvprot065 ingsurvprot066 ingsurvprot067 ingsurvprot068 ingsurvprot069 ingsurvprot070 ingsurvprot071 ingsurvprot072 ingsurvprot073 ingsurvprot074 ingsurvprot075 ingsurvprot076 ingsurvprot077 ingsurvprot078 ingsurvprot079 ingsurvprot080 ingsurvprot081 ingsurvprot082 ingsurvprot083 ingsurvprot084 ingsurvprot085 ingsurvprot086 ingsurvprot087 ingsurvprot088 ingsurvprot089 ingsurvprot090 ingsurvprot091 ingsurvprot092 ingsurvprot093 ingsurvprot094 ingsurvprot095 ingsurvprot096 ingsurvprot097 ingsurvprot098 ingsurvprot099 ingsurvprot100 ingsurvprot101 ingsurvprot102 ingsurvprot103 ingsurvprot104 ingsurvprot105 ingsurvprot106 ingsurvprot107 ingsurvprot108 ingsurvprot109"
+            },
+            {
+              "key": "dc:dice-ingest:p0128",
+              "ats": "dc",
+              "company": "Aurora",
+              "title": "Realtime Inference Engineer",
+              "location": "New York, NY",
+              "apply_url": "https://boards.greenhouse.io/aurora/jobs/881122",
+              "description": "inghandunwk000 inghandunwk001 inghandunwk002 inghandunwk003 inghandunwk004 inghandunwk005 inghandunwk006 inghandunwk007 inghandunwk008 inghandunwk009 inghandunwk010 inghandunwk011 inghandunwk012 inghandunwk013 inghandunwk014 inghandunwk015 inghandunwk016 inghandunwk017 inghandunwk018 inghandunwk019 inghandunwk020 inghandunwk021 inghandunwk022 inghandunwk023 inghandunwk024 inghandunwk025 inghandunwk026 inghandunwk027 inghandunwk028 inghandunwk029 inghandunwk030 inghandunwk031 inghandunwk032 inghandunwk033 inghandunwk034 inghandunwk035 inghandunwk036 inghandunwk037 inghandunwk038 inghandunwk039 inghandunwk040 inghandunwk041 inghandunwk042 inghandunwk043 inghandunwk044 inghandunwk045 inghandunwk046 inghandunwk047 inghandunwk048 inghandunwk049 inghandunwk050 inghandunwk051 inghandunwk052 inghandunwk053 inghandunwk054 inghandunwk055 inghandunwk056 inghandunwk057 inghandunwk058 inghandunwk059 inghandunwk060 inghandunwk061 inghandunwk062 inghandunwk063 inghandunwk064 inghandunwk065 inghandunwk066 inghandunwk067 inghandunwk068 inghandunwk069 inghandunwk070 inghandunwk071 inghandunwk072 inghandunwk073 inghandunwk074 inghandunwk075 inghandunwk076 inghandunwk077 inghandunwk078 inghandunwk079 inghandunwk080 inghandunwk081 inghandunwk082 inghandunwk083 inghandunwk084 inghandunwk085 inghandunwk086 inghandunwk087 inghandunwk088 inghandunwk089 inghandunwk090 inghandunwk091 inghandunwk092 inghandunwk093 inghandunwk094 inghandunwk095 inghandunwk096 inghandunwk097 inghandunwk098 inghandunwk099 inghandunwk100 inghandunwk101 inghandunwk102 inghandunwk103 inghandunwk104 inghandunwk105 inghandunwk106 inghandunwk107 inghandunwk108 inghandunwk109"
+            },
+            {
+              "key": "dc:dice-ingest:p0130",
+              "ats": "dc",
+              "company": "Aurora",
+              "title": "Compiler Backend Engineer",
+              "location": "New York, NY",
+              "apply_url": "https://boards.greenhouse.io/aurora/jobs/881133",
+              "description": "inghandcarry000 inghandcarry001 inghandcarry002 inghandcarry003 inghandcarry004 inghandcarry005 inghandcarry006 inghandcarry007 inghandcarry008 inghandcarry009 inghandcarry010 inghandcarry011 inghandcarry012 inghandcarry013 inghandcarry014 inghandcarry015 inghandcarry016 inghandcarry017 inghandcarry018 inghandcarry019 inghandcarry020 inghandcarry021 inghandcarry022 inghandcarry023 inghandcarry024 inghandcarry025 inghandcarry026 inghandcarry027 inghandcarry028 inghandcarry029 inghandcarry030 inghandcarry031 inghandcarry032 inghandcarry033 inghandcarry034 inghandcarry035 inghandcarry036 inghandcarry037 inghandcarry038 inghandcarry039 inghandcarry040 inghandcarry041 inghandcarry042 inghandcarry043 inghandcarry044 inghandcarry045 inghandcarry046 inghandcarry047 inghandcarry048 inghandcarry049 inghandcarry050 inghandcarry051 inghandcarry052 inghandcarry053 inghandcarry054 inghandcarry055 inghandcarry056 inghandcarry057 inghandcarry058 inghandcarry059 inghandcarry060 inghandcarry061 inghandcarry062 inghandcarry063 inghandcarry064 inghandcarry065 inghandcarry066 inghandcarry067 inghandcarry068 inghandcarry069 inghandcarry070 inghandcarry071 inghandcarry072 inghandcarry073 inghandcarry074 inghandcarry075 inghandcarry076 inghandcarry077 inghandcarry078 inghandcarry079 inghandcarry080 inghandcarry081 inghandcarry082 inghandcarry083 inghandcarry084 inghandcarry085 inghandcarry086 inghandcarry087 inghandcarry088 inghandcarry089 inghandcarry090 inghandcarry091 inghandcarry092 inghandcarry093 inghandcarry094 inghandcarry095 inghandcarry096 inghandcarry097 inghandcarry098 inghandcarry099 inghandcarry100 inghandcarry101 inghandcarry102 inghandcarry103 inghandcarry104 inghandcarry105 inghandcarry106 inghandcarry107 inghandcarry108 inghandcarry109"
+            }
+          ]
+        }
       ]
     },
     {
@@ -710,6 +1096,103 @@
             "location": "Seattle, WA",
             "description": "lifehand000 lifehand001 lifehand002 lifehand003 lifehand004 lifehand005 lifehand006 lifehand007 lifehand008 lifehand009 lifehand010 lifehand011 lifehand012 lifehand013 lifehand014 lifehand015 lifehand016 lifehand017 lifehand018 lifehand019 lifehand020 lifehand021 lifehand022 lifehand023 lifehand024 lifehand025 lifehand026 lifehand027 lifehand028 lifehand029 lifehand030 lifehand031 lifehand032 lifehand033 lifehand034 lifehand035 lifehand036 lifehand037 lifehand038 lifehand039 lifehand040 lifehand041 lifehand042 lifehand043 lifehand044 lifehand045 lifehand046 lifehand047 lifehand048 lifehand049 lifehand050 lifehand051 lifehand052 lifehand053 lifehand054 lifehand055 lifehand056 lifehand057 lifehand058 lifehand059 lifehand060 lifehand061 lifehand062 lifehand063 lifehand064 lifehand065 lifehand066 lifehand067 lifehand068 lifehand069 lifehand070 lifehand071 lifehand072 lifehand073 lifehand074 lifehand075 lifehand076 lifehand077 lifehand078 lifehand079 lifehand080 lifehand081 lifehand082 lifehand083 lifehand084 lifehand085 lifehand086 lifehand087 lifehand088 lifehand089 lifehand090 lifehand091 lifehand092 lifehand093 lifehand094 lifehand095 lifehand096 lifehand097 lifehand098 lifehand099 lifehand100 lifehand101 lifehand102 lifehand103 lifehand104 lifehand105 lifehand106 lifehand107 lifehand108 lifehand109"
           }
+        },
+        {
+          "at": "2026-01-02T08:00:00Z",
+          "key": "dc:dice-ingest:p0127",
+          "status": "live",
+          "protected": true
+        },
+        {
+          "at": "2026-01-02T08:05:00Z",
+          "key": "dc:dice-ingest:p0128",
+          "status": "digested"
+        },
+        {
+          "at": "2026-01-02T08:10:00Z",
+          "key": "dc:dice-ingest:p0130",
+          "status": "digested",
+          "worked_on": true,
+          "carry_over": true
+        }
+      ],
+      "board_listings": [
+        {
+          "at": "2026-01-02T09:00:00Z",
+          "board": {
+            "ats": "gh",
+            "token": "b108",
+            "company": "Zenith"
+          },
+          "postings": [
+            {
+              "key": "gh:b108:p0124",
+              "ats": "gh",
+              "company": "Zenith",
+              "title": "Distributed Consensus Engineer",
+              "location": "San Francisco, CA",
+              "url": "https://boards.greenhouse.io/zenith/jobs/554433",
+              "description": "ingsurvrev000 ingsurvrev001 ingsurvrev002 ingsurvrev003 ingsurvrev004 ingsurvrev005 ingsurvrev006 ingsurvrev007 ingsurvrev008 ingsurvrev009 ingsurvrev010 ingsurvrev011 ingsurvrev012 ingsurvrev013 ingsurvrev014 ingsurvrev015 ingsurvrev016 ingsurvrev017 ingsurvrev018 ingsurvrev019 ingsurvrev020 ingsurvrev021 ingsurvrev022 ingsurvrev023 ingsurvrev024 ingsurvrev025 ingsurvrev026 ingsurvrev027 ingsurvrev028 ingsurvrev029 ingsurvrev030 ingsurvrev031 ingsurvrev032 ingsurvrev033 ingsurvrev034 ingsurvrev035 ingsurvrev036 ingsurvrev037 ingsurvrev038 ingsurvrev039 ingsurvrev040 ingsurvrev041 ingsurvrev042 ingsurvrev043 ingsurvrev044 ingsurvrev045 ingsurvrev046 ingsurvrev047 ingsurvrev048 ingsurvrev049 ingsurvrev050 ingsurvrev051 ingsurvrev052 ingsurvrev053 ingsurvrev054 ingsurvrev055 ingsurvrev056 ingsurvrev057 ingsurvrev058 ingsurvrev059 ingsurvrev060 ingsurvrev061 ingsurvrev062 ingsurvrev063 ingsurvrev064 ingsurvrev065 ingsurvrev066 ingsurvrev067 ingsurvrev068 ingsurvrev069 ingsurvrev070 ingsurvrev071 ingsurvrev072 ingsurvrev073 ingsurvrev074 ingsurvrev075 ingsurvrev076 ingsurvrev077 ingsurvrev078 ingsurvrev079 ingsurvrev080 ingsurvrev081 ingsurvrev082 ingsurvrev083 ingsurvrev084 ingsurvrev085 ingsurvrev086 ingsurvrev087 ingsurvrev088 ingsurvrev089 ingsurvrev090 ingsurvrev091 ingsurvrev092 ingsurvrev093 ingsurvrev094 ingsurvrev095 ingsurvrev096 ingsurvrev097 ingsurvrev098 ingsurvrev099 ingsurvrev100 ingsurvrev101 ingsurvrev102 ingsurvrev103 ingsurvrev104 ingsurvrev105 ingsurvrev106 ingsurvrev107 ingsurvrev108 ingsurvrev109"
+            },
+            {
+              "key": "gh:b108:p0126",
+              "ats": "gh",
+              "company": "Zenith",
+              "title": "Database Kernel Engineer",
+              "location": "San Francisco, CA",
+              "url": "https://boards.greenhouse.io/zenith/jobs/554499",
+              "description": "ingsurvprot000 ingsurvprot001 ingsurvprot002 ingsurvprot003 ingsurvprot004 ingsurvprot005 ingsurvprot006 ingsurvprot007 ingsurvprot008 ingsurvprot009 ingsurvprot010 ingsurvprot011 ingsurvprot012 ingsurvprot013 ingsurvprot014 ingsurvprot015 ingsurvprot016 ingsurvprot017 ingsurvprot018 ingsurvprot019 ingsurvprot020 ingsurvprot021 ingsurvprot022 ingsurvprot023 ingsurvprot024 ingsurvprot025 ingsurvprot026 ingsurvprot027 ingsurvprot028 ingsurvprot029 ingsurvprot030 ingsurvprot031 ingsurvprot032 ingsurvprot033 ingsurvprot034 ingsurvprot035 ingsurvprot036 ingsurvprot037 ingsurvprot038 ingsurvprot039 ingsurvprot040 ingsurvprot041 ingsurvprot042 ingsurvprot043 ingsurvprot044 ingsurvprot045 ingsurvprot046 ingsurvprot047 ingsurvprot048 ingsurvprot049 ingsurvprot050 ingsurvprot051 ingsurvprot052 ingsurvprot053 ingsurvprot054 ingsurvprot055 ingsurvprot056 ingsurvprot057 ingsurvprot058 ingsurvprot059 ingsurvprot060 ingsurvprot061 ingsurvprot062 ingsurvprot063 ingsurvprot064 ingsurvprot065 ingsurvprot066 ingsurvprot067 ingsurvprot068 ingsurvprot069 ingsurvprot070 ingsurvprot071 ingsurvprot072 ingsurvprot073 ingsurvprot074 ingsurvprot075 ingsurvprot076 ingsurvprot077 ingsurvprot078 ingsurvprot079 ingsurvprot080 ingsurvprot081 ingsurvprot082 ingsurvprot083 ingsurvprot084 ingsurvprot085 ingsurvprot086 ingsurvprot087 ingsurvprot088 ingsurvprot089 ingsurvprot090 ingsurvprot091 ingsurvprot092 ingsurvprot093 ingsurvprot094 ingsurvprot095 ingsurvprot096 ingsurvprot097 ingsurvprot098 ingsurvprot099 ingsurvprot100 ingsurvprot101 ingsurvprot102 ingsurvprot103 ingsurvprot104 ingsurvprot105 ingsurvprot106 ingsurvprot107 ingsurvprot108 ingsurvprot109"
+            }
+          ]
+        },
+        {
+          "at": "2026-01-02T09:15:00Z",
+          "board": {
+            "ats": "gh",
+            "token": "b109",
+            "company": "Aurora"
+          },
+          "postings": [
+            {
+              "key": "gh:b109:p0129",
+              "ats": "gh",
+              "company": "Aurora",
+              "title": "Realtime Inference Engineer",
+              "location": "New York, NY",
+              "url": "https://boards.greenhouse.io/aurora/jobs/881122",
+              "description": "inghandunwk000 inghandunwk001 inghandunwk002 inghandunwk003 inghandunwk004 inghandunwk005 inghandunwk006 inghandunwk007 inghandunwk008 inghandunwk009 inghandunwk010 inghandunwk011 inghandunwk012 inghandunwk013 inghandunwk014 inghandunwk015 inghandunwk016 inghandunwk017 inghandunwk018 inghandunwk019 inghandunwk020 inghandunwk021 inghandunwk022 inghandunwk023 inghandunwk024 inghandunwk025 inghandunwk026 inghandunwk027 inghandunwk028 inghandunwk029 inghandunwk030 inghandunwk031 inghandunwk032 inghandunwk033 inghandunwk034 inghandunwk035 inghandunwk036 inghandunwk037 inghandunwk038 inghandunwk039 inghandunwk040 inghandunwk041 inghandunwk042 inghandunwk043 inghandunwk044 inghandunwk045 inghandunwk046 inghandunwk047 inghandunwk048 inghandunwk049 inghandunwk050 inghandunwk051 inghandunwk052 inghandunwk053 inghandunwk054 inghandunwk055 inghandunwk056 inghandunwk057 inghandunwk058 inghandunwk059 inghandunwk060 inghandunwk061 inghandunwk062 inghandunwk063 inghandunwk064 inghandunwk065 inghandunwk066 inghandunwk067 inghandunwk068 inghandunwk069 inghandunwk070 inghandunwk071 inghandunwk072 inghandunwk073 inghandunwk074 inghandunwk075 inghandunwk076 inghandunwk077 inghandunwk078 inghandunwk079 inghandunwk080 inghandunwk081 inghandunwk082 inghandunwk083 inghandunwk084 inghandunwk085 inghandunwk086 inghandunwk087 inghandunwk088 inghandunwk089 inghandunwk090 inghandunwk091 inghandunwk092 inghandunwk093 inghandunwk094 inghandunwk095 inghandunwk096 inghandunwk097 inghandunwk098 inghandunwk099 inghandunwk100 inghandunwk101 inghandunwk102 inghandunwk103 inghandunwk104 inghandunwk105 inghandunwk106 inghandunwk107 inghandunwk108 inghandunwk109"
+            },
+            {
+              "key": "gh:b109:p0131",
+              "ats": "gh",
+              "company": "Aurora",
+              "title": "Compiler Backend Engineer",
+              "location": "New York, NY",
+              "url": "https://boards.greenhouse.io/aurora/jobs/881133",
+              "description": "inghandcarry000 inghandcarry001 inghandcarry002 inghandcarry003 inghandcarry004 inghandcarry005 inghandcarry006 inghandcarry007 inghandcarry008 inghandcarry009 inghandcarry010 inghandcarry011 inghandcarry012 inghandcarry013 inghandcarry014 inghandcarry015 inghandcarry016 inghandcarry017 inghandcarry018 inghandcarry019 inghandcarry020 inghandcarry021 inghandcarry022 inghandcarry023 inghandcarry024 inghandcarry025 inghandcarry026 inghandcarry027 inghandcarry028 inghandcarry029 inghandcarry030 inghandcarry031 inghandcarry032 inghandcarry033 inghandcarry034 inghandcarry035 inghandcarry036 inghandcarry037 inghandcarry038 inghandcarry039 inghandcarry040 inghandcarry041 inghandcarry042 inghandcarry043 inghandcarry044 inghandcarry045 inghandcarry046 inghandcarry047 inghandcarry048 inghandcarry049 inghandcarry050 inghandcarry051 inghandcarry052 inghandcarry053 inghandcarry054 inghandcarry055 inghandcarry056 inghandcarry057 inghandcarry058 inghandcarry059 inghandcarry060 inghandcarry061 inghandcarry062 inghandcarry063 inghandcarry064 inghandcarry065 inghandcarry066 inghandcarry067 inghandcarry068 inghandcarry069 inghandcarry070 inghandcarry071 inghandcarry072 inghandcarry073 inghandcarry074 inghandcarry075 inghandcarry076 inghandcarry077 inghandcarry078 inghandcarry079 inghandcarry080 inghandcarry081 inghandcarry082 inghandcarry083 inghandcarry084 inghandcarry085 inghandcarry086 inghandcarry087 inghandcarry088 inghandcarry089 inghandcarry090 inghandcarry091 inghandcarry092 inghandcarry093 inghandcarry094 inghandcarry095 inghandcarry096 inghandcarry097 inghandcarry098 inghandcarry099 inghandcarry100 inghandcarry101 inghandcarry102 inghandcarry103 inghandcarry104 inghandcarry105 inghandcarry106 inghandcarry107 inghandcarry108 inghandcarry109"
+            }
+          ]
+        },
+        {
+          "at": "2026-01-02T09:30:00Z",
+          "board": {
+            "ats": "pg",
+            "token": "linkedin-ingest-scrape",
+            "company": "LinkedIn"
+          },
+          "partial": true,
+          "postings": [
+            {
+              "key": "pg:linkedin-ingest-scrape:p0132",
+              "ats": "pg",
+              "company": "Solaris",
+              "title": "Distributed Storage Engineer",
+              "location": "Seattle, WA",
+              "source_host": "linkedin.com",
+              "apply_url": "https://boards.greenhouse.io/solaris/jobs/4412345/apply?utm_medium=referral",
+              "description": "ingurlnorm000 ingurlnorm001 ingurlnorm002 ingurlnorm003 ingurlnorm004 ingurlnorm005 ingurlnorm006 ingurlnorm007 ingurlnorm008 ingurlnorm009 ingurlnorm010 ingurlnorm011 ingurlnorm012 ingurlnorm013 ingurlnorm014 ingurlnorm015 ingurlnorm016 ingurlnorm017 ingurlnorm018 ingurlnorm019 ingurlnorm020 ingurlnorm021 ingurlnorm022 ingurlnorm023 ingurlnorm024 ingurlnorm025 ingurlnorm026 ingurlnorm027 ingurlnorm028 ingurlnorm029 ingurlnorm030 ingurlnorm031 ingurlnorm032 ingurlnorm033 ingurlnorm034 ingurlnorm035 ingurlnorm036 ingurlnorm037 ingurlnorm038 ingurlnorm039 ingurlnorm040 ingurlnorm041 ingurlnorm042 ingurlnorm043 ingurlnorm044 ingurlnorm045 ingurlnorm046 ingurlnorm047 ingurlnorm048 ingurlnorm049 ingurlnorm050 ingurlnorm051 ingurlnorm052 ingurlnorm053 ingurlnorm054 ingurlnorm055 ingurlnorm056 ingurlnorm057 ingurlnorm058 ingurlnorm059 ingurlnorm060 ingurlnorm061 ingurlnorm062 ingurlnorm063 ingurlnorm064 ingurlnorm065 ingurlnorm066 ingurlnorm067 ingurlnorm068 ingurlnorm069 ingurlnorm070 ingurlnorm071 ingurlnorm072 ingurlnorm073 ingurlnorm074 ingurlnorm075 ingurlnorm076 ingurlnorm077 ingurlnorm078 ingurlnorm079 ingurlnorm080 ingurlnorm081 ingurlnorm082 ingurlnorm083 ingurlnorm084 ingurlnorm085 ingurlnorm086 ingurlnorm087 ingurlnorm088 ingurlnorm089 ingurlnorm090 ingurlnorm091 ingurlnorm092 ingurlnorm093 ingurlnorm094 ingurlnorm095 ingurlnorm096 ingurlnorm097 ingurlnorm098 ingurlnorm099 ingurlnorm100 ingurlnorm101 ingurlnorm102 ingurlnorm103 ingurlnorm104 ingurlnorm105 ingurlnorm106 ingurlnorm107 ingurlnorm108 ingurlnorm109"
+            }
+          ]
         }
       ]
     },
@@ -831,6 +1314,16 @@
         {
           "at": "2026-01-03T18:00:00Z",
           "key": "gh:b033:p0066",
+          "status": "digested"
+        },
+        {
+          "at": "2026-01-03T18:05:00Z",
+          "key": "gh:b109:p0129",
+          "status": "digested"
+        },
+        {
+          "at": "2026-01-03T18:10:00Z",
+          "key": "gh:b109:p0131",
           "status": "digested"
         }
       ]
@@ -1414,7 +1907,7 @@
       "cluster_id": "c-cut-himalayas",
       "survivor_key": "gh:b027:p0052",
       "category": "cut_title",
-      "note": "full employer title (\u003e80 runes)"
+      "note": "full employer title (>80 runes)"
     },
     {
       "key": "hm:himalayas:p0053",
@@ -1620,6 +2113,311 @@
       "survivor_key": "dc:dice:p0080",
       "category": "exact_identity",
       "note": "explicit remote posting conflicts with onsite employer posting"
+    },
+    {
+      "key": "gh:b101:p0101",
+      "cluster_id": "c-ing-url-norm",
+      "survivor_key": "gh:b101:p0101",
+      "ingest_cluster_id": "c-ing-url-norm",
+      "ingest_survivor_key": "gh:b101:p0101",
+      "category": "ingest_url",
+      "note": "greenhouse canonical URL for ingest normalization"
+    },
+    {
+      "key": "dc:dice-ingest:p0102",
+      "cluster_id": "c-ing-url-norm",
+      "survivor_key": "gh:b101:p0101",
+      "ingest_cluster_id": "c-ing-url-norm",
+      "ingest_survivor_key": "gh:b101:p0101",
+      "category": "ingest_url",
+      "note": "dice http + job-boards host + /apply + utm params folded at ingest"
+    },
+    {
+      "key": "pg:linkedin-ingest-scrape:p0132",
+      "cluster_id": "c-ing-url-norm",
+      "survivor_key": "gh:b101:p0101",
+      "ingest_cluster_id": "c-ing-url-norm",
+      "ingest_survivor_key": "gh:b101:p0101",
+      "category": "ingest_url",
+      "note": "partial scrape listing folded at ingest via ReconcilePartial"
+    },
+    {
+      "key": "wk:b102:p0103",
+      "cluster_id": "c-ing-url-short",
+      "survivor_key": "wk:b102:p0103",
+      "ingest_cluster_id": "c-ing-url-short",
+      "ingest_survivor_key": "wk:b102:p0103",
+      "category": "ingest_url",
+      "note": "workable canonical with short alphanumeric ID"
+    },
+    {
+      "key": "dc:dice-ingest:p0104",
+      "cluster_id": "c-ing-url-short",
+      "survivor_key": "wk:b102:p0103",
+      "ingest_cluster_id": "c-ing-url-short",
+      "ingest_survivor_key": "wk:b102:p0103",
+      "category": "ingest_url",
+      "note": "dice copy sharing Workable short alphanumeric ID"
+    },
+    {
+      "key": "gh:b101:p0105",
+      "cluster_id": "c-ing-url-neg-home-a",
+      "survivor_key": "gh:b101:p0105",
+      "ingest_cluster_id": "c-ing-url-neg-home-a",
+      "ingest_survivor_key": "gh:b101:p0105",
+      "category": "ingest_url",
+      "note": "careers homepage URL without ID must not fold A"
+    },
+    {
+      "key": "lv:b101:p0106",
+      "cluster_id": "c-ing-url-neg-home-b",
+      "survivor_key": "lv:b101:p0106",
+      "ingest_cluster_id": "c-ing-url-neg-home-b",
+      "ingest_survivor_key": "lv:b101:p0106",
+      "category": "ingest_url",
+      "note": "careers homepage URL without ID must not fold B"
+    },
+    {
+      "key": "wd:t103:s01:JR-40512",
+      "cluster_id": "c-ing-wd-slug",
+      "survivor_key": "wd:t103:s01:JR-40512",
+      "ingest_cluster_id": "c-ing-wd-slug",
+      "ingest_survivor_key": "wd:t103:s01:JR-40512",
+      "category": "ingest_workday",
+      "note": "workday canonical /job/ slug with _JR-40512"
+    },
+    {
+      "key": "dc:dice-ingest:p0108",
+      "cluster_id": "c-ing-wd-slug",
+      "survivor_key": "wd:t103:s01:JR-40512",
+      "ingest_cluster_id": "c-ing-wd-slug",
+      "ingest_survivor_key": "wd:t103:s01:JR-40512",
+      "category": "ingest_workday",
+      "note": "dice /en-US/.../details/.../apply folded onto Workday slug at ingest"
+    },
+    {
+      "key": "wd:t103:s01:p0109",
+      "cluster_id": "c-ing-wd-neg-year-a",
+      "survivor_key": "wd:t103:s01:p0109",
+      "ingest_cluster_id": "c-ing-wd-neg-year-a",
+      "ingest_survivor_key": "wd:t103:s01:p0109",
+      "category": "ingest_workday",
+      "note": "bare numeric year token -2026 does not count as Workday posting ID A"
+    },
+    {
+      "key": "dc:dice-ingest:p0110",
+      "cluster_id": "c-ing-wd-neg-year-b",
+      "survivor_key": "dc:dice-ingest:p0110",
+      "ingest_cluster_id": "c-ing-wd-neg-year-b",
+      "ingest_survivor_key": "dc:dice-ingest:p0110",
+      "category": "ingest_workday",
+      "note": "bare numeric year token -2026 does not count as Workday posting ID B"
+    },
+    {
+      "key": "gh:b104:p0111",
+      "cluster_id": "c-ing-req-param",
+      "survivor_key": "gh:b104:p0111",
+      "ingest_cluster_id": "c-ing-req-param",
+      "ingest_survivor_key": "gh:b104:p0111",
+      "category": "ingest_requisition",
+      "note": "earlier greenhouse employer with req_id=R-55120"
+    },
+    {
+      "key": "lv:b104:p0112",
+      "cluster_id": "c-ing-req-param",
+      "survivor_key": "gh:b104:p0111",
+      "ingest_cluster_id": "c-ing-req-param",
+      "ingest_survivor_key": "gh:b104:p0111",
+      "category": "ingest_requisition",
+      "note": "later lever copy folded by case-folded req_id=r55120"
+    },
+    {
+      "key": "wd:t105:s01:JR-8821",
+      "cluster_id": "c-ing-req-key",
+      "survivor_key": "wd:t105:s01:JR-8821",
+      "ingest_cluster_id": "c-ing-req-key",
+      "ingest_survivor_key": "wd:t105:s01:JR-8821",
+      "category": "ingest_requisition",
+      "note": "earlier workday employer carrying JR-8821 in key"
+    },
+    {
+      "key": "oc:t105:s01:jr8821",
+      "cluster_id": "c-ing-req-key",
+      "survivor_key": "wd:t105:s01:JR-8821",
+      "ingest_cluster_id": "c-ing-req-key",
+      "ingest_survivor_key": "wd:t105:s01:JR-8821",
+      "category": "ingest_requisition",
+      "note": "later oraclehcm copy folded by key requisition jr8821"
+    },
+    {
+      "key": "gh:b104:p0115",
+      "cluster_id": "c-ing-req-neg-none-a",
+      "survivor_key": "gh:b104:p0115",
+      "ingest_cluster_id": "c-ing-req-neg-none-a",
+      "ingest_survivor_key": "gh:b104:p0115",
+      "category": "ingest_requisition",
+      "note": "same tuple across ATSes without shared req_id stays separate A"
+    },
+    {
+      "key": "lv:b104:p0116",
+      "cluster_id": "c-ing-req-neg-none-b",
+      "survivor_key": "lv:b104:p0116",
+      "ingest_cluster_id": "c-ing-req-neg-none-b",
+      "ingest_survivor_key": "lv:b104:p0116",
+      "category": "ingest_requisition",
+      "note": "same tuple across ATSes without shared req_id stays separate B"
+    },
+    {
+      "key": "gh:b104:p0117",
+      "cluster_id": "c-ing-req-neg-sameats-a",
+      "survivor_key": "gh:b104:p0117",
+      "ingest_cluster_id": "c-ing-req-neg-sameats-a",
+      "ingest_survivor_key": "gh:b104:p0117",
+      "category": "ingest_requisition",
+      "note": "same ATS never folds on req_id A"
+    },
+    {
+      "key": "gh:b104:p0118",
+      "cluster_id": "c-ing-req-neg-sameats-b",
+      "survivor_key": "gh:b104:p0118",
+      "ingest_cluster_id": "c-ing-req-neg-sameats-b",
+      "ingest_survivor_key": "gh:b104:p0118",
+      "category": "ingest_requisition",
+      "note": "same ATS never folds on req_id B"
+    },
+    {
+      "key": "wd:t106:s01:JR-1101",
+      "cluster_id": "c-ing-req-conf-a",
+      "survivor_key": "wd:t106:s01:JR-1101",
+      "ingest_cluster_id": "c-ing-req-conf-a",
+      "ingest_survivor_key": "wd:t106:s01:JR-1101",
+      "category": "ingest_req_conflict",
+      "note": "shared URL vetoed by disjoint req JR-1101"
+    },
+    {
+      "key": "oc:t106:s01:JR-2202",
+      "cluster_id": "c-ing-req-conf-b",
+      "survivor_key": "oc:t106:s01:JR-2202",
+      "ingest_cluster_id": "c-ing-req-conf-b",
+      "ingest_survivor_key": "oc:t106:s01:JR-2202",
+      "category": "ingest_req_conflict",
+      "note": "shared URL vetoed by disjoint req JR-2202"
+    },
+    {
+      "key": "gh:b107:p0120",
+      "cluster_id": "c-ing-weak-pos",
+      "survivor_key": "gh:b107:p0120",
+      "ingest_cluster_id": "c-ing-weak-pos",
+      "ingest_survivor_key": "gh:b107:p0120",
+      "category": "ingest_weak_key",
+      "note": "ATS canonical for weak-key folding"
+    },
+    {
+      "key": "pg:b107:p0121",
+      "cluster_id": "c-ing-weak-pos",
+      "survivor_key": "gh:b107:p0120",
+      "ingest_cluster_id": "c-ing-weak-pos",
+      "ingest_survivor_key": "gh:b107:p0120",
+      "category": "ingest_weak_key",
+      "note": "weakly keyed pg: posting folded by tuple + shared req_id"
+    },
+    {
+      "key": "gh:b107:p0122",
+      "cluster_id": "c-ing-weak-neg-a",
+      "survivor_key": "gh:b107:p0122",
+      "ingest_cluster_id": "c-ing-weak-neg-a",
+      "ingest_survivor_key": "gh:b107:p0122",
+      "category": "ingest_weak_key",
+      "note": "ATS posting with no shared link or req_id for weak-key negative"
+    },
+    {
+      "key": "pg:b107:p0123",
+      "cluster_id": "c-ing-weak-neg-b",
+      "survivor_key": "pg:b107:p0123",
+      "ingest_cluster_id": "c-ing-weak-neg-b",
+      "ingest_survivor_key": "pg:b107:p0123",
+      "category": "ingest_weak_key",
+      "note": "weakly keyed pg: posting with tuple only must not fold"
+    },
+    {
+      "key": "gh:b108:p0124",
+      "cluster_id": "c-ing-surv-rev",
+      "survivor_key": "gh:b108:p0124",
+      "ingest_cluster_id": "c-ing-surv-rev",
+      "ingest_survivor_key": "gh:b108:p0124",
+      "category": "ingest_survivor_precedence",
+      "note": "day-2 arriving employer demotes day-1 live dice copy via markURLTwins"
+    },
+    {
+      "key": "dc:dice-ingest:p0125",
+      "cluster_id": "c-ing-surv-rev",
+      "survivor_key": "gh:b108:p0124",
+      "ingest_cluster_id": "c-ing-surv-rev",
+      "ingest_survivor_key": "gh:b108:p0124",
+      "category": "ingest_survivor_precedence",
+      "note": "day-1 live dice copy demoted onto day-2 employer at ingest"
+    },
+    {
+      "key": "dc:dice-ingest:p0127",
+      "cluster_id": "c-ing-surv-prot",
+      "survivor_key": "dc:dice-ingest:p0127",
+      "ingest_cluster_id": "c-ing-surv-prot",
+      "ingest_survivor_key": "dc:dice-ingest:p0127",
+      "category": "ingest_survivor_precedence",
+      "expected_status": "live",
+      "note": "protected dice copy retains survivor status against day-2 employer"
+    },
+    {
+      "key": "gh:b108:p0126",
+      "cluster_id": "c-ing-surv-prot",
+      "survivor_key": "dc:dice-ingest:p0127",
+      "ingest_cluster_id": "c-ing-surv-prot",
+      "ingest_survivor_key": "dc:dice-ingest:p0127",
+      "category": "ingest_survivor_precedence",
+      "expected_status": "duplicate",
+      "note": "arriving employer folds onto protected dice survivor at ingest"
+    },
+    {
+      "key": "gh:b109:p0129",
+      "cluster_id": "c-ing-handoff-unworked",
+      "survivor_key": "gh:b109:p0129",
+      "ingest_cluster_id": "c-ing-handoff-unworked-emp",
+      "ingest_survivor_key": "gh:b109:p0129",
+      "category": "ingest_handoff",
+      "expected_status": "digested",
+      "note": "arriving employer stays live at ingest then becomes survivor on day 3 digest"
+    },
+    {
+      "key": "dc:dice-ingest:p0128",
+      "cluster_id": "c-ing-handoff-unworked",
+      "survivor_key": "gh:b109:p0129",
+      "ingest_cluster_id": "c-ing-handoff-unworked-board",
+      "ingest_survivor_key": "dc:dice-ingest:p0128",
+      "category": "ingest_handoff",
+      "expected_status": "duplicate",
+      "expected_lifecycle": "waiting",
+      "note": "unworked digested board stays open at ingest, waits day 2, hands off day 3"
+    },
+    {
+      "key": "gh:b109:p0131",
+      "cluster_id": "c-ing-handoff-carry",
+      "survivor_key": "gh:b109:p0131",
+      "ingest_cluster_id": "c-ing-handoff-carry-emp",
+      "ingest_survivor_key": "gh:b109:p0131",
+      "category": "ingest_handoff",
+      "expected_status": "digested",
+      "note": "arriving employer stays live at ingest then receives carryover on day 3"
+    },
+    {
+      "key": "dc:dice-ingest:p0130",
+      "cluster_id": "c-ing-handoff-carry",
+      "survivor_key": "gh:b109:p0131",
+      "ingest_cluster_id": "c-ing-handoff-carry-board",
+      "ingest_survivor_key": "dc:dice-ingest:p0130",
+      "category": "ingest_handoff",
+      "expected_status": "duplicate",
+      "expected_lifecycle": "carried_over",
+      "note": "carryover-eligible digested board stays open at ingest then carries over day 3"
     }
   ]
 }

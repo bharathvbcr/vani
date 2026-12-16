@@ -16,11 +16,15 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
 )
 
 // DedupReplayArchiveVersion is the schema version of a synthetic multi-day
 // deduplication replay archive.
-const DedupReplayArchiveVersion = "dedup-replay.v1"
+const (
+	DedupReplayArchiveVersionV1 = "dedup-replay.v1"
+	DedupReplayArchiveVersion   = "dedup-replay.v2"
+)
 
 const (
 	// MaxReplayArchiveBytes bounds the size of a replay archive loaded from disk.
@@ -40,12 +44,23 @@ type DedupReplayArchive struct {
 	GroundTruth []ReplayClusterLabel `json:"ground_truth"`
 }
 
-// ReplayDay is one chronological batch of ledger events followed by a
-// near-duplicate pass at Now.
+// ReplayDay is one chronological batch of direct ledger seed events and/or
+// synthetic board listings replayed through Reconcile, followed by
+// RepairWrongWayFolds and AnnotateNearDuplicates at Now.
 type ReplayDay struct {
-	Day    int           `json:"day"`
-	Now    time.Time     `json:"now"`
-	Events []ReplayEvent `json:"events"`
+	Day           int                  `json:"day"`
+	Now           time.Time            `json:"now"`
+	Events        []ReplayEvent        `json:"events,omitempty"`
+	BoardListings []ReplayBoardListing `json:"board_listings,omitempty"`
+}
+
+// ReplayBoardListing is one synthetic board listing batch replayed through
+// Reconciler.Reconcile (or Reconciler.ReconcilePartial when Partial is true).
+type ReplayBoardListing struct {
+	At       time.Time       `json:"at,omitempty"`
+	Board    sources.Board   `json:"board"`
+	Partial  bool            `json:"partial,omitempty"`
+	Postings []ReplayPosting `json:"postings"`
 }
 
 // ReplayEvent is one synthetic ledger event in a ReplayDay.
@@ -65,8 +80,9 @@ type ReplayEvent struct {
 }
 
 // ReplayPosting carries only the non-private posting fields read by
-// AnnotateNearDuplicates and RepairWrongWayFolds.
+// Reconcile, AnnotateNearDuplicates, and RepairWrongWayFolds.
 type ReplayPosting struct {
+	Key         posting.Key `json:"key,omitempty"`
 	ATS         posting.ATS `json:"ats"`
 	Company     string      `json:"company"`
 	Title       string      `json:"title"`
@@ -81,11 +97,15 @@ type ReplayPosting struct {
 }
 
 // ReplayClusterLabel is the ground-truth cluster assignment for one posting
-// key.
+// key. IngestClusterID and IngestSurvivorKey, when set, evaluate the posting
+// against the ingest-only Reconcile checkpoint before RepairWrongWayFolds and
+// AnnotateNearDuplicates run.
 type ReplayClusterLabel struct {
 	Key               posting.Key    `json:"key"`
 	ClusterID         string         `json:"cluster_id"`
 	SurvivorKey       posting.Key    `json:"survivor_key,omitempty"`
+	IngestClusterID   string         `json:"ingest_cluster_id,omitempty"`
+	IngestSurvivorKey posting.Key    `json:"ingest_survivor_key,omitempty"`
 	Category          string         `json:"category"`
 	ExpectedStatus    posting.Status `json:"expected_status,omitempty"`
 	ExpectedLifecycle string         `json:"expected_lifecycle,omitempty"` // "kept", "carried_over", "waiting", "repaired"
@@ -120,8 +140,8 @@ func (a *DedupReplayArchive) Validate() error {
 	if a == nil {
 		return errors.New("dedup replay: nil archive")
 	}
-	if a.Version != DedupReplayArchiveVersion {
-		return fmt.Errorf("dedup replay: unsupported version %q (want %q)", a.Version, DedupReplayArchiveVersion)
+	if a.Version != DedupReplayArchiveVersion && a.Version != DedupReplayArchiveVersionV1 {
+		return fmt.Errorf("dedup replay: unsupported version %q (want %q or %q)", a.Version, DedupReplayArchiveVersion, DedupReplayArchiveVersionV1)
 	}
 	if len(a.Days) == 0 {
 		return errors.New("dedup replay: archive has no days")
@@ -154,17 +174,35 @@ func (a *DedupReplayArchive) Validate() error {
 			}
 			seenEventKey[ev.Key] = true
 		}
+		for j, bl := range d.BoardListings {
+			if bl.Board.ATS == "" || strings.TrimSpace(bl.Board.Token) == "" {
+				return fmt.Errorf("dedup replay: day %d board_listing[%d] missing board ats or token", d.Day, j)
+			}
+			totalEvents += len(bl.Postings)
+			if totalEvents > MaxReplayEvents {
+				return fmt.Errorf("dedup replay: too many events (> %d)", MaxReplayEvents)
+			}
+			for k, p := range bl.Postings {
+				if p.Key == "" {
+					return fmt.Errorf("dedup replay: day %d board_listing[%d] posting[%d] has empty key", d.Day, j, k)
+				}
+				seenEventKey[p.Key] = true
+			}
+		}
 	}
 	seenLabel := map[posting.Key]bool{}
 	for _, lbl := range a.GroundTruth {
 		if lbl.Key == "" || lbl.ClusterID == "" || lbl.Category == "" {
 			return fmt.Errorf("dedup replay: incomplete ground truth label %+v", lbl)
 		}
+		if lbl.IngestSurvivorKey != "" && lbl.IngestClusterID == "" {
+			return fmt.Errorf("dedup replay: ground truth key %s sets ingest_survivor_key without ingest_cluster_id", lbl.Key)
+		}
 		if seenLabel[lbl.Key] {
 			return fmt.Errorf("dedup replay: duplicate ground truth label for %s", lbl.Key)
 		}
 		if !seenEventKey[lbl.Key] {
-			return fmt.Errorf("dedup replay: ground truth key %s never appears in events", lbl.Key)
+			return fmt.Errorf("dedup replay: ground truth key %s never appears in events or board_listings", lbl.Key)
 		}
 		if lbl.ExpectedStatus != "" && !lbl.ExpectedStatus.Valid() {
 			return fmt.Errorf("dedup replay: ground truth key %s has invalid expected_status %q", lbl.Key, lbl.ExpectedStatus)
@@ -211,19 +249,22 @@ type DedupLifecycleMismatch struct {
 // DedupReplayResult holds the full metrics, per-day reports, and mismatch
 // details from running ReplayDedupArchive.
 type DedupReplayResult struct {
-	Metrics             DedupEvalMetrics         `json:"metrics"`
-	DayReports          []NearDupReport          `json:"day_reports"`
-	Mismatches          []DedupPairMismatch      `json:"mismatches,omitempty"`
-	SurvivorMismatches  []DedupSurvivorMismatch  `json:"survivor_mismatches,omitempty"`
-	LifecycleMismatches []DedupLifecycleMismatch `json:"lifecycle_mismatches,omitempty"`
+	Metrics                  DedupEvalMetrics         `json:"metrics"`
+	DayReports               []NearDupReport          `json:"day_reports"`
+	Mismatches               []DedupPairMismatch      `json:"mismatches,omitempty"`
+	SurvivorMismatches       []DedupSurvivorMismatch  `json:"survivor_mismatches,omitempty"`
+	LifecycleMismatches      []DedupLifecycleMismatch `json:"lifecycle_mismatches,omitempty"`
+	IngestMismatches         []DedupPairMismatch      `json:"ingest_mismatches,omitempty"`
+	IngestSurvivorMismatches []DedupSurvivorMismatch  `json:"ingest_survivor_mismatches,omitempty"`
 }
 
 // ReplayDedupArchive ingests archive in chronological day order into a real
-// ledger.File and runs RepairWrongWayFolds + AnnotateNearDuplicates each day
-// using production-equivalent NearDupOptions callbacks (Protected, WorkedOn,
-// CarryOver, SkipRepair: true) with no external API calls. deadline is the
-// stage's NearDupOptions.Deadline; a day the deadline cuts (Partial) is an
-// error, never a set of metrics.
+// ledger.File: on each day it applies any direct seed events, replays any
+// board_listings through a Reconciler wired with production-equivalent
+// Protect/WorkedOn/CanCarryOver/CarryOver callbacks, captures an ingest-only
+// checkpoint, and then runs RepairWrongWayFolds + AnnotateNearDuplicates with
+// no external API calls. deadline is the stage's NearDupOptions.Deadline; a
+// day the deadline cuts (Partial) is an error, never a set of metrics.
 func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadline time.Duration) (*DedupReplayResult, error) {
 	if err := archive.Validate(); err != nil {
 		return nil, err
@@ -279,6 +320,27 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 		dayReports   []NearDupReport
 		policyCounts DedupPolicyCounts
 	)
+	// ingestDupOf records only duplicate links written during Reconcile batches
+	// (captured immediately after each day's Reconcile pass, before
+	// RepairWrongWayFolds and AnnotateNearDuplicates run) so post-ingest folds
+	// can never be credited as ingest-stage true positives on later days.
+	ingestDupOf := map[posting.Key]posting.Key{}
+	type dupSnapshot struct {
+		status posting.Status
+		dupOf  posting.Key
+	}
+	snapshotDups := func() map[posting.Key]dupSnapshot {
+		recs := led.All()
+		snap := make(map[posting.Key]dupSnapshot, len(recs))
+		for _, r := range recs {
+			snap[r.Key] = dupSnapshot{
+				status: r.Status,
+				dupOf:  posting.Key(r.Annotations[DuplicateOfKey]),
+			}
+		}
+		return snap
+	}
+
 	for _, day := range archive.Days {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -325,6 +387,85 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 			}
 			if err := led.Append(ctx, le); err != nil {
 				return nil, fmt.Errorf("dedup replay: day %d append %s: %w", day.Day, ev.Key, err)
+			}
+		}
+
+		// Mirror production cmd/vani/runwire.go: configure one Reconciler per
+		// day with the same Protect, WorkedOn, CanCarryOver, and CarryOver
+		// callbacks and replay each board_listings batch before post-ingest
+		// repair and near-duplicate annotation.
+		if len(day.BoardListings) > 0 {
+			beforeRec := snapshotDups()
+			rec := NewReconciler(led)
+			rec.Protect(protectFn)
+			rec.WorkedOn(workedOnFn)
+			rec.CanCarryOver(canCarryOverFn)
+			rec.CarryOver(carryOverFn)
+
+			for bi, bl := range day.BoardListings {
+				at := bl.At
+				if at.IsZero() {
+					at = day.Now
+				}
+				listed := make([]posting.Posting, 0, len(bl.Postings))
+				for _, rp := range bl.Postings {
+					ats := rp.ATS
+					if ats == "" {
+						ats = bl.Board.ATS
+					}
+					company := rp.Company
+					if company == "" {
+						company = bl.Board.Company
+					}
+					seenAt := rp.SeenAt
+					if seenAt.IsZero() {
+						seenAt = at
+					}
+					listed = append(listed, posting.Posting{
+						Key:         rp.Key,
+						ATS:         ats,
+						Company:     company,
+						Title:       rp.Title,
+						Location:    rp.Location,
+						Remote:      rp.Remote,
+						URL:         rp.URL,
+						ApplyURL:    rp.ApplyURL,
+						Description: rp.Description,
+						SourceHost:  rp.SourceHost,
+						PostedAt:    rp.PostedAt,
+						SeenAt:      seenAt,
+					})
+				}
+				var recErr error
+				if bl.Partial {
+					_, recErr = rec.ReconcilePartial(ctx, bl.Board, listed, at)
+				} else {
+					_, recErr = rec.Reconcile(ctx, bl.Board, listed, at)
+				}
+				if recErr != nil {
+					return nil, fmt.Errorf("dedup replay: day %d reconcile board_listing[%d] (%s:%s): %w", day.Day, bi, bl.Board.ATS, bl.Board.Token, recErr)
+				}
+			}
+
+			// Ingest-stage checkpoint: record only duplicate transitions written
+			// during this day's Reconcile batches.
+			afterRec := snapshotDups()
+			for k, after := range afterRec {
+				before, existed := beforeRec[k]
+				if !existed {
+					if after.status == posting.Duplicate && after.dupOf != "" {
+						ingestDupOf[k] = after.dupOf
+					}
+					continue
+				}
+				if after.status == before.status && after.dupOf == before.dupOf {
+					continue
+				}
+				if after.status == posting.Duplicate && after.dupOf != "" {
+					ingestDupOf[k] = after.dupOf
+				} else {
+					delete(ingestDupOf, k)
+				}
 			}
 		}
 
@@ -584,6 +725,121 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 		categories[name] = *cm
 	}
 
+	// Evaluate ingest-stage checkpoint over labels carrying ingest ground truth.
+	var (
+		ingestMetrics            *DedupStageMetrics
+		ingestMismatches         []DedupPairMismatch
+		ingestSurvivorMismatches []DedupSurvivorMismatch
+	)
+	ingestLabels := make([]ReplayClusterLabel, 0, len(labels))
+	for _, lbl := range labels {
+		if lbl.IngestClusterID != "" {
+			ingestLabels = append(ingestLabels, lbl)
+		}
+	}
+	if len(ingestLabels) > 0 {
+		ingestRoot := func(k posting.Key) posting.Key {
+			cur := k
+			for range 32 {
+				next, ok := ingestDupOf[cur]
+				if !ok || next == "" || next == cur {
+					break
+				}
+				cur = next
+			}
+			return cur
+		}
+		ingestPredClusters := make(map[posting.Key]posting.Key, len(ingestLabels))
+		ingestCatCounts := map[string]*DedupCategoryMetrics{}
+		var ingestOverall DedupCategoryMetrics
+		ensureIngestCat := func(name string) *DedupCategoryMetrics {
+			m, ok := ingestCatCounts[name]
+			if !ok {
+				m = &DedupCategoryMetrics{}
+				ingestCatCounts[name] = m
+			}
+			return m
+		}
+		for _, lbl := range ingestLabels {
+			cm := ensureIngestCat(lbl.Category)
+			root := ingestRoot(lbl.Key)
+			ingestPredClusters[lbl.Key] = root
+			if lbl.IngestSurvivorKey != "" {
+				ingestOverall.survivorChecked++
+				cm.survivorChecked++
+				if root == lbl.IngestSurvivorKey {
+					ingestOverall.survivorCorrect++
+					cm.survivorCorrect++
+				} else {
+					ingestSurvivorMismatches = append(ingestSurvivorMismatches, DedupSurvivorMismatch{
+						Key:      lbl.Key,
+						Expected: lbl.IngestSurvivorKey,
+						Actual:   root,
+						Category: lbl.Category,
+					})
+				}
+			}
+		}
+		for i := 0; i < len(ingestLabels); i++ {
+			for j := i + 1; j < len(ingestLabels); j++ {
+				li, lj := ingestLabels[i], ingestLabels[j]
+				trueSame := li.IngestClusterID == lj.IngestClusterID
+				predSame := ingestPredClusters[li.Key] == ingestPredClusters[lj.Key]
+
+				ingestOverall.Pairs++
+				switch {
+				case trueSame && predSame:
+					ingestOverall.TP++
+				case !trueSame && predSame:
+					ingestOverall.FP++
+					ingestMismatches = append(ingestMismatches, DedupPairMismatch{
+						Kind: "fp", KeyA: li.Key, KeyB: lj.Key, Category: li.Category,
+					})
+				case trueSame && !predSame:
+					ingestOverall.FN++
+					ingestMismatches = append(ingestMismatches, DedupPairMismatch{
+						Kind: "fn", KeyA: li.Key, KeyB: lj.Key, Category: li.Category,
+					})
+				default:
+					ingestOverall.TN++
+				}
+
+				if li.Category == lj.Category {
+					cm := ensureIngestCat(li.Category)
+					cm.Pairs++
+					switch {
+					case trueSame && predSame:
+						cm.TP++
+					case !trueSame && predSame:
+						cm.FP++
+					case trueSame && !predSame:
+						cm.FN++
+					default:
+						cm.TN++
+					}
+				} else if predSame {
+					for _, cat := range []string{li.Category, lj.Category} {
+						cm := ensureIngestCat(cat)
+						cm.Pairs++
+						cm.FP++
+					}
+				}
+			}
+		}
+		ingestOverall.finalize()
+		ingestCats := make(map[string]DedupCategoryMetrics, len(ingestCatCounts))
+		for name, cm := range ingestCatCounts {
+			cm.finalize()
+			ingestCats[name] = *cm
+		}
+		ingestMetrics = &DedupStageMetrics{
+			Postings:         len(ingestLabels),
+			Overall:          ingestOverall,
+			Categories:       ingestCats,
+			SurvivorAccuracy: ingestOverall.SurvivorAccuracy,
+		}
+	}
+
 	metrics := DedupEvalMetrics{
 		Schema:            DedupEvalMetricsSchema,
 		ArchiveVersion:    archive.Version,
@@ -593,16 +849,19 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 		Categories:        categories,
 		SurvivorAccuracy:  overall.SurvivorAccuracy,
 		LifecycleAccuracy: overall.LifecycleAccuracy,
+		Ingest:            ingestMetrics,
 		DupMethods:        dupMethods,
 		WidenedGates:      widenedGates,
 		PolicyCounts:      policyCounts,
 	}
 
 	return &DedupReplayResult{
-		Metrics:             metrics,
-		DayReports:          dayReports,
-		Mismatches:          mismatches,
-		SurvivorMismatches:  survivorMismatches,
-		LifecycleMismatches: lifecycleMismatches,
+		Metrics:                  metrics,
+		DayReports:               dayReports,
+		Mismatches:               mismatches,
+		SurvivorMismatches:       survivorMismatches,
+		LifecycleMismatches:      lifecycleMismatches,
+		IngestMismatches:         ingestMismatches,
+		IngestSurvivorMismatches: ingestSurvivorMismatches,
 	}, nil
 }
