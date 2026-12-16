@@ -813,6 +813,32 @@ func TestDeriveBoardRefusesMalformedPageURL(t *testing.T) {
 	}
 }
 
+func TestDeriveBoardJibeVendorHostOnly(t *testing.T) {
+	b, res := deriveBoard("https://amd.jibeapply.com/jobs?keywords=gpu&location=Austin", nil, "AMD", nil)
+	if res.Status != "" {
+		t.Fatalf("vendor Jibe URL failed: %+v", res)
+	}
+	if b.ATS != posting.Jibe || b.Token != "amd" || b.Host != "amd.jibeapply.com" || b.Search != "gpu" || b.Company != "AMD" {
+		t.Errorf("board = %+v", b)
+	}
+	if got := b.Filters["location"]; len(got) != 1 || got[0] != "Austin" {
+		t.Errorf("filters[location] = %v, want [Austin]", got)
+	}
+
+	// Custom vanity domains are not guessed as Jibe boards; they fall through to pg.
+	customJobs := []inbox.Job{
+		{URL: "https://careers.amd.com/jobs/1001"},
+		{URL: "https://careers.amd.com/jobs/1002"},
+	}
+	b, res = deriveBoard("https://careers.amd.com/jobs?keywords=gpu", customJobs, "AMD", nil)
+	if res.Status != "" {
+		t.Fatalf("custom-domain URL failed: %+v", res)
+	}
+	if b.ATS != posting.Page {
+		t.Errorf("custom-domain board ATS = %s, want %s", b.ATS, posting.Page)
+	}
+}
+
 func TestIngestScrubsOwnerIdentityAndContactsBeforeSpoolAndLedger(t *testing.T) {
 	cfgPath, stateDir := setup(t)
 	mustCode(t, 0, "init")

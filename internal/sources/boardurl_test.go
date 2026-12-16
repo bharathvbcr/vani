@@ -3,6 +3,7 @@ package sources
 import (
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,15 +12,16 @@ import (
 
 func TestBoardFromURL(t *testing.T) {
 	for name, tc := range map[string]struct {
-		raw    string
-		known  bool
-		err    string // a substring of the reason, "" for a board
-		ats    posting.ATS
-		token  string
-		host   string
-		region string
-		search string
-		board  string
+		raw      string
+		known    bool
+		err      string // a substring of the reason, "" for a board
+		ats      posting.ATS
+		token    string
+		host     string
+		region   string
+		search   string
+		location string
+		board    string
 	}{
 		"greenhouse posting":     {raw: "https://boards.greenhouse.io/acme/jobs/1", known: true, ats: posting.Greenhouse, token: "acme"},
 		"greenhouse new host":    {raw: "https://job-boards.greenhouse.io/acme/jobs/1?utm_source=x", known: true, ats: posting.Greenhouse, token: "acme"},
@@ -91,6 +93,19 @@ func TestBoardFromURL(t *testing.T) {
 		"icims":       {raw: "https://careers-simventions.icims.com/jobs/1650/ai-ml-engineer/job", known: true, ats: posting.ICIMS, token: "careers-simventions"},
 		"icims www":   {raw: "https://www.icims.com/"},
 		"icims login": {raw: "https://login.icims.com/"},
+		// Jibe vendor-hosted *.jibeapply.com only (custom domains stay unmatched).
+		"jibe":                    {raw: "https://amd.jibeapply.com/jobs/12345", known: true, ats: posting.Jibe, token: "amd", host: "amd.jibeapply.com"},
+		"jibe mixed case":         {raw: "https://AMD.JibeApply.com/jobs", known: true, ats: posting.Jibe, token: "amd", host: "amd.jibeapply.com"},
+		"jibe keywords":           {raw: "https://amd.jibeapply.com/jobs?keywords=gpu%20driver", known: true, ats: posting.Jibe, token: "amd", host: "amd.jibeapply.com", search: "gpu driver"},
+		"jibe q fallback":         {raw: "https://amd.jibeapply.com/jobs?q=ml", known: true, ats: posting.Jibe, token: "amd", host: "amd.jibeapply.com", search: "ml"},
+		"jibe keywords+location":  {raw: "https://amd.jibeapply.com/jobs?keywords=gpu&location=Austin", known: true, ats: posting.Jibe, token: "amd", host: "amd.jibeapply.com", search: "gpu", location: "Austin"},
+		"jibe www":                {raw: "https://www.jibeapply.com/jobs"},
+		"jibe api":                {raw: "https://api.jibeapply.com/jobs"},
+		"jibe app":                {raw: "https://app.jibeapply.com/jobs"},
+		"jibe two labels":         {raw: "https://a.b.jibeapply.com/jobs", known: true, err: "names no Jibe board"},
+		"jibe lookalike":          {raw: "https://amd.jibeapply.com.evil.test/jobs"},
+		"jibe suffix lookalike":   {raw: "https://notjibeapply.com/jobs"},
+		"jibe custom vanity host": {raw: "https://careers.amd.com/jobs?keywords=gpu"},
 		// A TalentBrew site is on the customer's own host and its token is the
 		// owner's choice, so, like Eightfold's, Jibe's and Avature's, its job
 		// page names no board.
@@ -204,6 +219,13 @@ func TestBoardFromURL(t *testing.T) {
 			if b.ATS != tc.ats || b.Token != tc.token || b.Host != tc.host || b.Region != tc.region || b.Search != tc.search || b.BoardName != tc.board || b.Company != "" {
 				t.Errorf("board %+v, want %s/%s host %q region %q search %q board name %q", b, tc.ats, tc.token, tc.host, tc.region, tc.search, tc.board)
 			}
+			var wantLoc []string
+			if tc.location != "" {
+				wantLoc = []string{tc.location}
+			}
+			if !slices.Equal(b.Filters["location"], wantLoc) {
+				t.Errorf("filters[location] = %v, want %v", b.Filters["location"], wantLoc)
+			}
 		})
 	}
 }
@@ -232,6 +254,10 @@ func TestBoardFromURLRejectsMalformedInputs(t *testing.T) {
 		"amazon control in query":   {raw: "https://www.amazon.jobs/en/jobs/1?base_query=ml%00", known: true},
 		"google oversized q":        {raw: "https://careers.google.com/jobs/results/?q=" + longSearch, known: true},
 		"apple control in search":   {raw: "https://jobs.apple.com/en-us/search?search=gpu%7f", known: true},
+		"jibe control in keywords":  {raw: "https://amd.jibeapply.com/jobs?keywords=gpu%00", known: true},
+		"jibe oversized keywords":   {raw: "https://amd.jibeapply.com/jobs?keywords=" + longSearch, known: true},
+		"jibe control in location":  {raw: "https://amd.jibeapply.com/jobs?location=Austin%0aTX", known: true},
+		"jibe oversized location":   {raw: "https://amd.jibeapply.com/jobs?location=" + longSearch, known: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			u, err := url.Parse(tc.raw)
