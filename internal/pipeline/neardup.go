@@ -543,7 +543,9 @@ type dupRec struct {
 	board       string      // canonical job-board name (boardOfPosting); "" for tierEmployer
 	subj        subjKind    // what the stage may do to it (subjectOf)
 	urls        []string    // urlKeys: normalized identity links
-	reqs        []string    // requisitionIDs: folded, sorted requisition IDs
+	reqs        []string    // requisitionIDs: folded, sorted union of requisition IDs
+	reqsAuth    []string    // classifyRequisitions.auth: authoritative employer requisition IDs
+	reqsBoard   []string    // classifyRequisitions.boardLocal: board-local query-parameter listing IDs
 	fallback    posting.Key // FallbackKey(company, title, location); "" on error
 	srcDesc     string      // sourceDesc: SourceText cached without shingling
 	srcDescDone bool
@@ -578,6 +580,41 @@ func (d *dupRec) workModes() uint8 {
 // work modes (conflictingWorkMode over the cached bits).
 func conflictingModes(a, b *dupRec) bool {
 	return workModesConflict(a.workModes(), b.workModes())
+}
+
+// conflictingLexicalRequisitions reports whether postings a and b carry
+// disjoint comparable requisition IDs that block a lexical Duplicate fold:
+//
+//   - Disjoint authoritative requisition IDs (reqsAuth) always conflict across
+//     every tier.
+//   - Shared authoritative requisition IDs prove the same employer requisition
+//     and never conflict, even when board-local listing IDs differ.
+//   - For same-source job-board pairs (both tierJobBoard on the same canonical
+//     job board), disjoint board-local query-parameter IDs (reqsBoard) also
+//     conflict.
+//   - For cross-tier (job board onto employer) and cross-board pairs,
+//     board-local query-parameter IDs are ignored so board-internal job numbers
+//     do not block valid deduplication.
+//
+// This intentionally differs from exact-URL conflict checks in
+// reconcile_identity.go (urlClaim, markURLTwins) and exactIdentityCandidates,
+// which continue to run conflictingRequisitions over the full requisitionIDs
+// union (a.reqs, b.reqs) because two records sharing an exact normalized URL
+// with disjoint job-naming parameters are distinct listings.
+func conflictingLexicalRequisitions(a, b *dupRec) bool {
+	if conflictingRequisitions(a.reqsAuth, b.reqsAuth) {
+		return true
+	}
+	if sharesRequisition(a.reqsAuth, b.reqsAuth) {
+		return false
+	}
+	if a.tier == tierJobBoard && b.tier == tierJobBoard {
+		ba, bb := a.boardName(), b.boardName()
+		if ba != "" && ba == bb && conflictingRequisitions(a.reqsBoard, b.reqsBoard) {
+			return true
+		}
+	}
+	return false
 }
 
 // sourceDesc returns srcutil.SourceTextFor(ats, d.rec.Posting.Description)
@@ -752,13 +789,14 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 		tier, board := boardOfPosting(r.Key, r.Posting.SourceHost)
 		pl := parsePlace(r.Posting)
 		fk, _ := posting.FallbackKey(r.Posting.Company, r.Posting.Title, r.Posting.Location)
+		cr := classifyRequisitions(r.Key, r.Posting)
 		recs[i] = &dupRec{
 			rec: r, company: looseCompany(r.Posting.Company),
 			title: textsim.TokenSet(looseTitleWords(r.Posting.Title)),
 			role:  roleTitle(r.Posting.Title), normRole: normRoleTitle(r.Posting.Title),
 			loc: pl.loose, pl: pl,
 			tier: tier, board: board, subj: subjectOf(r.Status, tier),
-			urls: urlKeys(r.Posting), reqs: requisitionIDs(r.Key, r.Posting), fallback: fk,
+			urls: urlKeys(r.Posting), reqs: cr.all, reqsAuth: cr.auth, reqsBoard: cr.boardLocal, fallback: fk,
 		}
 		if lk := cutTitleLookup(r.Key, r.Posting.Title); lk != r.Posting.Title {
 			recs[i].cutTitle = textsim.TokenSet(looseTitleWords(lk))
@@ -1439,6 +1477,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			// roleTitle strips work-mode tags, so an explicit "Remote" against
 			// an explicit "Onsite" is a different job on every path.
 			modesConflict := conflictingModes(a, b)
+			reqsConflict := conflictingLexicalRequisitions(a, b)
 			sameRole := a.role == b.role && !modesConflict
 			// The place test is equality, except for a job board's copy of an
 			// employer's posting (onto) or a same-company pair across two
@@ -1475,8 +1514,8 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			if related {
 				// A related company name only ever makes a Duplicate: the same
 				// role (or a cut title of the employer's), a place that fits,
-				// and the text (window or containment).
-				if (!sameRole && !(onto && cutTitleOf(a, b))) || !placeFits() {
+				// non-conflicting requisitions, and the text (window or containment).
+				if reqsConflict || (!sameRole && !(onto && cutTitleOf(a, b))) || !placeFits() {
 					continue
 				}
 				m.widen |= widenCompany
@@ -1516,9 +1555,13 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			}
 			switch {
 			case m.score >= NearDupDuplicate && sameRole && placeFits():
-				markPlace(&m)
-				addDup(m)
-				rolePass = rolePass || widenPair
+				if !reqsConflict {
+					markPlace(&m)
+					addDup(m)
+					rolePass = rolePass || widenPair
+				} else if m.score >= NearDupCandidate && better(m, cand, haveCand) {
+					cand, haveCand = m, true
+				}
 			case m.score >= NearDupDuplicate && sameRole:
 				if better(m, sib, haveSib) {
 					sib, haveSib = m, true
@@ -1532,7 +1575,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				// normalized role title (onto only), or a cut title prefix of the
 				// full title. Either way its annotation below is judged on the
 				// window, as before.
-				if (onto && (sameRole || normRole || cutTitleOf(a, b)) || crossBoard && (sameRole || cutTitleOf(a, b))) && placeFits() {
+				if !reqsConflict && (onto && (sameRole || normRole || cutTitleOf(a, b)) || crossBoard && (sameRole || cutTitleOf(a, b))) && placeFits() {
 					w := m
 					markPlace(&w)
 					pass := w.score >= NearDupDuplicate
@@ -1549,9 +1592,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 								pass = true
 								w.widen |= widenText
 								w.excerpt = true
-							} else if w.contain = twoSidedExactBodyContainment(a, b); w.contain >= NearDupDuplicate && !conflictingRequisitions(a.reqs, b.reqs) {
-								// Disjoint requisition ids prove different
-								// requisitions; a shared body does not override that.
+							} else if w.contain = twoSidedExactBodyContainment(a, b); w.contain >= NearDupDuplicate {
 								pass = true
 								w.widen |= widenText
 								w.twoSided = true
@@ -1632,7 +1673,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 						continue
 					}
 					b := d.recs[tm.j]
-					if a.role != b.role || conflictingModes(a, b) {
+					if a.role != b.role || conflictingModes(a, b) || conflictingLexicalRequisitions(a, b) {
 						continue
 					}
 					samePlace := a.loc == b.loc
@@ -1718,7 +1759,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 						continue
 					}
 					b := d.recs[tm.j]
-					if a.role != b.role || conflictingModes(a, b) {
+					if a.role != b.role || conflictingModes(a, b) || conflictingLexicalRequisitions(a, b) {
 						continue
 					}
 					fit := placeFitOf(a.place(), b.place())

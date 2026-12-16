@@ -390,6 +390,9 @@ func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posti
 	if found == "" {
 		return "", false
 	}
+	// Exact-URL matching intentionally checks the full requisitionIDs union
+	// rather than provenance-filtered lexical requisitions: on a shared
+	// normalized URL, any disjoint job-naming parameter names a distinct listing.
 	if conflictingRequisitions(requisitionIDs(p.Key, p), idx.info[found].reqs) {
 		return "", false
 	}
@@ -448,7 +451,9 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 				break
 			}
 			// A record naming a different requisition is another job at
-			// the same link, as in urlClaim: it is never p's copy.
+			// the same link, as in urlClaim: it is never p's copy. Like
+			// urlClaim, this exact-URL check intentionally compares the full
+			// requisitionIDs union rather than lexical provenance.
 			if conflictingRequisitions(pReqs, in.reqs) {
 				continue
 			}
