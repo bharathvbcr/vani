@@ -448,3 +448,30 @@ describe("syncOverflowTabindex and observeOverflowTabindex", () => {
     expect(/[^\x00-\x7f]/.test(src)).toBe(false);
   });
 });
+
+describe("syncOverflowTabindex keeps native list semantics", () => {
+  test("an overflowing ul or ol becomes a named Tab stop but keeps its list role", () => {
+    for (const tag of ["ul", "OL"]) {
+      const el = new TestEl(tag) as TestEl & { scrollHeight: number; clientHeight: number };
+      el.scrollHeight = 400;
+      el.clientHeight = 120;
+      expect(syncOverflowTabindex(el as unknown as HTMLElement, "Job relevance details")).toBe(true);
+      expect(el.getAttribute("tabindex")).toBe("0");
+      expect(el.getAttribute("aria-label")).toBe("Job relevance details");
+      expect(el.getAttribute("role")).toBeNull();
+    }
+  });
+
+  test("an author-set role other than region survives the fit and overflow passes", () => {
+    const el = new TestEl("div") as TestEl & { scrollHeight: number; clientHeight: number };
+    el.setAttribute("role", "log");
+    el.scrollHeight = 50;
+    el.clientHeight = 120;
+    syncOverflowTabindex(el as unknown as HTMLElement, "Log");
+    expect(el.getAttribute("role")).toBe("log");
+    el.scrollHeight = 400;
+    syncOverflowTabindex(el as unknown as HTMLElement, "Log");
+    expect(el.getAttribute("role")).toBe("log");
+    expect(el.getAttribute("tabindex")).toBe("0");
+  });
+});

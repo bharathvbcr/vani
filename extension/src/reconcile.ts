@@ -113,13 +113,19 @@ export interface OverflowTabindexController {
 }
 
 /**
- * Toggle tabindex="0", role="region", and aria-label on a read-only scrollable container
- * when its content overflows vertically (scrollHeight > clientHeight), and remove them when it fits.
+ * Toggle tabindex="0", role="region" (not on a ul/ol, nor over an author's role), and aria-label on a read-only
+ * scrollable container when its content overflows vertically (scrollHeight > clientHeight), and remove them when it fits.
  */
 export function syncOverflowTabindex(el: HTMLElement, label: string): boolean {
   const overflowing = el.scrollHeight > el.clientHeight;
   patchAttr(el, "tabindex", overflowing ? "0" : null);
-  patchAttr(el, "role", overflowing ? "region" : null);
+  // role="region" would replace a list's own role (screen readers lose "list, N items"), and an author's role is not
+  // ours to drop: only a container with no role gets region, and only the region this sets is taken away.
+  const tag = String(el.tagName ?? "").toLowerCase();
+  const role = el.getAttribute("role");
+  if (tag !== "ul" && tag !== "ol" && (role === null || role === "region")) {
+    patchAttr(el, "role", overflowing ? "region" : null);
+  }
   patchAttr(el, "aria-label", overflowing ? label : null);
   return overflowing;
 }
