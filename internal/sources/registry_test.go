@@ -85,6 +85,8 @@ func TestRegistryExhaustive(t *testing.T) {
 	seenDiscover := map[string]posting.ATS{}
 	// Custom-domain or user-URL adapters that cannot be matched by URL alone.
 	customHostATS := map[posting.ATS]bool{
+		posting.Eightfold:  true,
+		posting.Avature:    true,
 		posting.TalentBrew: true,
 		posting.Feed:       true,
 		posting.Page:       true,
@@ -161,10 +163,9 @@ func TestRegistryBoardHostAndSavedSearch(t *testing.T) {
 		posting.Workable, posting.Rippling,
 		posting.Recruitee, posting.Pinpoint, posting.BambooHR, posting.Personio,
 		posting.Breezy, posting.Teamtailor, posting.HireHive, posting.HiBob,
-		posting.JazzHR, posting.ICIMS,
+		posting.JazzHR, posting.ICIMS, posting.Jibe,
 		posting.Amazon, posting.Google, posting.Apple, posting.IBM,
 		posting.DEShaw, posting.Atlassian, posting.Meta, posting.Jobvite,
-		posting.Eightfold, posting.Jibe, posting.Avature, posting.TalentBrew,
 	} {
 		if !SupportsSavedSearch(a) {
 			t.Errorf("SupportsSavedSearch(%s) = false, want true", a)
@@ -193,40 +194,4 @@ func TestRegistryDiscoverFromURLTalentBrew(t *testing.T) {
 	if !ok || b.ATS != posting.TalentBrew || b.Host != "careers.unitedhealthgroup.com" || b.Token != "careers-unitedhealthgroup-com" {
 		t.Fatalf("DiscoverFromURL = %+v, ok=%v", b, ok)
 	}
-}
-
-func TestRegistryDiscoverFromURLEightfoldJibeAvature(t *testing.T) {
-	t.Run("eightfold", func(t *testing.T) {
-		spec, ok := LookupDiscoverSource("eightfold")
-		if !ok || spec.ATS != posting.Eightfold || !spec.DiscoverSearch || spec.DiscoverFromURL == nil {
-			t.Fatalf("eightfold spec = %+v, ok=%v", spec, ok)
-		}
-		u, _ := url.Parse("https://apply.careers.microsoft.com/careers?domain=microsoft.com")
-		b, ok := spec.DiscoverFromURL(u)
-		if !ok || b.ATS != posting.Eightfold || b.Token != "microsoft.com" || b.Host != "apply.careers.microsoft.com" {
-			t.Fatalf("DiscoverFromURL = %+v, ok=%v", b, ok)
-		}
-	})
-	t.Run("jibe", func(t *testing.T) {
-		spec, ok := LookupDiscoverSource("jibe")
-		if !ok || spec.ATS != posting.Jibe || !spec.DiscoverSearch || spec.DiscoverFromURL == nil {
-			t.Fatalf("jibe spec = %+v, ok=%v", spec, ok)
-		}
-		u, _ := url.Parse("https://careers.amd.com/jobs/12345")
-		b, ok := spec.DiscoverFromURL(u)
-		if !ok || b.ATS != posting.Jibe || b.Token != "amd" || b.Host != "careers.amd.com" {
-			t.Fatalf("DiscoverFromURL = %+v, ok=%v", b, ok)
-		}
-	})
-	t.Run("avature", func(t *testing.T) {
-		spec, ok := LookupDiscoverSource("avature")
-		if !ok || spec.ATS != posting.Avature || spec.DiscoverSearch || spec.DiscoverFromURL == nil {
-			t.Fatalf("avature spec = %+v, ok=%v", spec, ok)
-		}
-		u, _ := url.Parse("https://careers.twosigma.com/careers/OpenRoles?jobOffset=0")
-		b, ok := spec.DiscoverFromURL(u)
-		if !ok || b.ATS != posting.Avature || b.Token != "careers-twosigma-com" || b.Host != "careers.twosigma.com" || b.URL != "https://careers.twosigma.com/careers/OpenRoles" {
-			t.Fatalf("DiscoverFromURL = %+v, ok=%v", b, ok)
-		}
-	})
 }

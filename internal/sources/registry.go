@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -27,8 +29,9 @@ type AdapterSpec struct {
 	// non-subdomain ATSs.
 	TenantSuffix string
 	// MatchURL parses a public posting or listing URL into a Board (without
-	// Company). Nil for adapters whose host cannot be recognized from a URL
-	// alone (TalentBrew, Feed, Page).
+	// Company). Nil for custom-domain or user-supplied URL adapters whose host
+	// cannot be recognized from a URL alone (Eightfold, Avature, TalentBrew,
+	// Feed, Page).
 	MatchURL func(u *url.URL) (b Board, known bool, err error)
 	// SavedSearch reports whether `vani jobs ingest --save-search` should map
 	// a URL matched by MatchURL to this native adapter instead of falling back
@@ -56,15 +59,6 @@ var icimsHostReserved = map[string]bool{
 	"www": true, "api": true, "app": true, "login": true, "help": true,
 	"community": true, "developer": true, "partner": true, "status": true, "support": true,
 }
-
-// eightfoldHostReserved are first labels on eightfold.ai that belong to
-// Eightfold itself rather than an employer's careers portal.
-var eightfoldHostReserved = map[string]bool{
-	"www": true, "api": true, "app": true, "docs": true, "support": true,
-}
-
-// jibeClientRE matches a valid Jibe client code (jibe.clientRE / config.jibeClient).
-var jibeClientRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
 // talentBrewDiscoverPath matches a Radancy TalentBrew job URL path:
 // /job/{city}/{title}/{company_id}/{job_id}.
@@ -282,69 +276,9 @@ func matchOracleHCMURL(u *url.URL) (Board, bool, error) {
 	return Board{}, false, nil
 }
 
-func eightfoldQueryDomain(u *url.URL) string {
-	q := u.Query()
-	for _, key := range []string{"domain", "microsite"} {
-		dom := strings.ToLower(strings.TrimSpace(q.Get(key)))
-		if dom != "" && len(dom) <= 253 && vanityHost.MatchString(dom) {
-			return dom
-		}
-	}
-	return ""
-}
-
-func eightfoldQuerySearch(u *url.URL) string {
-	q := u.Query()
-	if s := strings.TrimSpace(q.Get("query")); s != "" {
-		return s
-	}
-	return strings.TrimSpace(q.Get("q"))
-}
-
-// matchEightfoldURL matches vendor-hosted *.eightfold.ai URLs only; custom
-// vanity domains are left to active probing or DiscoverFromURL.
-func matchEightfoldURL(u *url.URL) (Board, bool, error) {
-	host := strings.ToLower(u.Hostname())
-	prefix, ok := strings.CutSuffix(host, ".eightfold.ai")
-	if !ok {
-		return Board{}, false, nil
-	}
-	if eightfoldHostReserved[prefix] {
-		return Board{}, false, nil
-	}
-	if TenantLabelProblem(prefix) != "" {
-		return Board{ATS: posting.Eightfold}, true, fmt.Errorf("the host %q names no Eightfold board", host)
-	}
-	dom := eightfoldQueryDomain(u)
-	if dom == "" {
-		return Board{ATS: posting.Eightfold}, true, fmt.Errorf("the page URL names no Eightfold domain")
-	}
-	return Board{
-		ATS:    posting.Eightfold,
-		Token:  dom,
-		Host:   host,
-		Search: eightfoldQuerySearch(u),
-	}, true, nil
-}
-
-func discoverEightfoldFromURL(u *url.URL) (Board, bool) {
-	host := strings.ToLower(u.Hostname())
-	if host == "" || len(host) > 253 || !vanityHost.MatchString(host) {
-		return Board{}, false
-	}
-	dom := eightfoldQueryDomain(u)
-	if dom == "" {
-		return Board{}, false
-	}
-	return Board{
-		ATS:   posting.Eightfold,
-		Token: dom,
-		Host:  host,
-	}, true
-}
-
 // matchJibeURL matches vendor-hosted *.jibeapply.com URLs only; custom vanity
-// domains are left to active probing or DiscoverFromURL.
+// domains are left unmatched because the client code cannot be read reliably
+// from an arbitrary host alone.
 func matchJibeURL(u *url.URL) (Board, bool, error) {
 	host := strings.ToLower(u.Hostname())
 	client, ok := strings.CutSuffix(host, ".jibeapply.com")
@@ -362,98 +296,19 @@ func matchJibeURL(u *url.URL) (Board, bool, error) {
 	if search == "" {
 		search = strings.TrimSpace(q.Get("q"))
 	}
-	return Board{
+	b := Board{
 		ATS:    posting.Jibe,
 		Token:  client,
 		Host:   host,
 		Search: search,
-	}, true, nil
-}
-
-func discoverJibeFromURL(u *url.URL) (Board, bool) {
-	host := strings.ToLower(u.Hostname())
-	if host == "" || len(host) > 253 || !vanityHost.MatchString(host) {
-		return Board{}, false
 	}
-	client := strings.ToLower(strings.TrimSpace(u.Query().Get("client_code")))
-	if !jibeClientRE.MatchString(client) {
-		reg := RegistrableDomain(host)
-		if reg == "" {
-			return Board{}, false
+	if loc := strings.TrimSpace(q.Get("location")); loc != "" {
+		if len(loc) > MaxSearchLen || !utf8.ValidString(loc) || strings.ContainsFunc(loc, unicode.IsControl) {
+			return Board{}, true, fmt.Errorf("%w: location parameter must be at most %d bytes with no control characters", ErrInvalidBoardURL, MaxSearchLen)
 		}
-		client, _, _ = strings.Cut(reg, ".")
+		b.Filters = map[string][]string{"location": {loc}}
 	}
-	if !jibeClientRE.MatchString(client) {
-		return Board{}, false
-	}
-	return Board{
-		ATS:   posting.Jibe,
-		Token: client,
-		Host:  host,
-	}, true
-}
-
-func avatureListingPage(u *url.URL, host string) (AvatureListPage, bool) {
-	cleanTarget := "https://" + host + u.EscapedPath()
-	lp, err := ParseAvatureListURL(cleanTarget, host)
-	if err != nil {
-		return AvatureListPage{}, false
-	}
-	pageName := strings.TrimPrefix(lp.Path, "/"+lp.Portal+"/")
-	if !strings.EqualFold(pageName, "SearchJobs") && !strings.EqualFold(pageName, "OpenRoles") {
-		return AvatureListPage{}, false
-	}
-	return lp, true
-}
-
-// matchAvatureURL matches vendor-hosted *.avature.net/{portal}/(SearchJobs|OpenRoles)
-// URLs only; custom vanity domains are left to active probing or DiscoverFromURL.
-func matchAvatureURL(u *url.URL) (Board, bool, error) {
-	host := strings.ToLower(u.Hostname())
-	label, ok := strings.CutSuffix(host, ".avature.net")
-	if !ok {
-		return Board{}, false, nil
-	}
-	if tenantHostReserved[label] {
-		return Board{}, false, nil
-	}
-	if TenantLabelProblem(label) != "" {
-		return Board{ATS: posting.Avature}, true, fmt.Errorf("the host %q names no Avature board", host)
-	}
-	lp, ok := avatureListingPage(u, host)
-	if !ok {
-		return Board{ATS: posting.Avature}, true, fmt.Errorf("the page URL names no Avature listing page")
-	}
-	return Board{
-		ATS:   posting.Avature,
-		Token: label,
-		Host:  host,
-		URL:   "https://" + host + lp.Path,
-	}, true, nil
-}
-
-func discoverAvatureFromURL(u *url.URL) (Board, bool) {
-	host := strings.ToLower(u.Hostname())
-	if host == "" || len(host) > 253 || !vanityHost.MatchString(host) {
-		return Board{}, false
-	}
-	lp, ok := avatureListingPage(u, host)
-	if !ok {
-		return Board{}, false
-	}
-	tok := discoverHostSlug(host)
-	if label, isVendor := strings.CutSuffix(host, ".avature.net"); isVendor && TenantLabelProblem(label) == "" {
-		tok = label
-	}
-	if tok == "" {
-		return Board{}, false
-	}
-	return Board{
-		ATS:   posting.Avature,
-		Token: tok,
-		Host:  host,
-		URL:   "https://" + host + lp.Path,
-	}, true
+	return b, true, nil
 }
 
 var adapterSpecs = []AdapterSpec{
@@ -541,24 +396,18 @@ var adapterSpecs = []AdapterSpec{
 		DiscoverSearch: true,
 	},
 	{
-		ATS:             posting.Eightfold,
-		Name:            "Eightfold",
-		Host:            boardHostField,
-		MatchURL:        matchEightfoldURL,
-		SavedSearch:     true,
-		DiscoverSources: []string{"eightfold"},
-		DiscoverFromURL: discoverEightfoldFromURL,
-		DiscoverSearch:  true,
+		ATS:         posting.Eightfold,
+		Name:        "Eightfold",
+		Host:        boardHostField,
+		SavedSearch: false,
 	},
 	{
-		ATS:             posting.Jibe,
-		Name:            "Jibe",
-		Host:            boardHostField,
-		MatchURL:        matchJibeURL,
-		SavedSearch:     true,
-		DiscoverSources: []string{"jibe"},
-		DiscoverFromURL: discoverJibeFromURL,
-		DiscoverSearch:  true,
+		ATS:            posting.Jibe,
+		Name:           "Jibe",
+		Host:           boardHostField,
+		MatchURL:       matchJibeURL,
+		SavedSearch:    true,
+		DiscoverSearch: true,
 	},
 	{
 		ATS:  posting.Gem,
@@ -609,13 +458,10 @@ var adapterSpecs = []AdapterSpec{
 		DiscoverSearch: true,
 	},
 	{
-		ATS:             posting.Avature,
-		Name:            "Avature",
-		Host:            boardHostField,
-		MatchURL:        matchAvatureURL,
-		SavedSearch:     true,
-		DiscoverSources: []string{"avature"},
-		DiscoverFromURL: discoverAvatureFromURL,
+		ATS:         posting.Avature,
+		Name:        "Avature",
+		Host:        boardHostField,
+		SavedSearch: false,
 	},
 	{
 		ATS:  posting.DEShaw,
@@ -780,7 +626,7 @@ var adapterSpecs = []AdapterSpec{
 		ATS:             posting.TalentBrew,
 		Name:            "TalentBrew",
 		Host:            boardHostField,
-		SavedSearch:     true,
+		SavedSearch:     false,
 		DiscoverSources: []string{"radancy"},
 		DiscoverFromURL: func(u *url.URL) (Board, bool) {
 			host := strings.ToLower(u.Hostname())

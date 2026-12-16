@@ -637,15 +637,10 @@ func matchStructuredBoard(u *url.URL, domain string) (sources.Board, bool) {
 	}
 
 	if b, known, err := sources.BoardFromURL(u); known {
-		if err == nil {
-			if b.ATS == posting.Eightfold && b.Search == "" {
-				b.Search = defaultEightfoldQ
-			}
-			return b, true
-		}
-		if b.ATS != posting.Eightfold {
+		if err != nil {
 			return sources.Board{}, false
 		}
+		return b, true
 	}
 
 	// TalentBrew job URLs on domain: /job/{city}/{title}/{company_id}/{job_id}.
@@ -724,10 +719,8 @@ func matchEightfoldURL(u *url.URL, host string, segs []string, domain string) (s
 		}
 		if hostRE.MatchString(queryDomain) {
 			token = queryDomain
-		} else if ld := strings.ToLower(strings.TrimSpace(domain)); hostRE.MatchString(ld) && !strings.HasSuffix(ld, ".eightfold.ai") && ld != "eightfold.ai" {
-			token = ld
 		} else {
-			return sources.Board{}, false
+			token = domain
 		}
 	case strings.HasPrefix(host, "careers.") && len(segs) > 0 && strings.EqualFold(segs[0], "careers"):
 		if !hostRE.MatchString(queryDomain) {

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,21 +36,6 @@ func init() {
 	checkPageRobots = func(_ context.Context, host, path string) (bool, error) {
 		return false, fmt.Errorf("test reached the network for %s%s", host, path)
 	}
-	probeCustomDomain = func(_ context.Context, _ *url.URL, _ []string) (sources.Board, bool, error) {
-		return sources.Board{}, false, nil
-	}
-}
-
-func stubCustomDomainProbe(t *testing.T, fn func(context.Context, *url.URL, []string) (sources.Board, bool, error)) *[]string {
-	t.Helper()
-	old := probeCustomDomain
-	t.Cleanup(func() { probeCustomDomain = old })
-	var asked []string
-	probeCustomDomain = func(ctx context.Context, u *url.URL, jobURLs []string) (sources.Board, bool, error) {
-		asked = append(asked, u.String())
-		return fn(ctx, u, jobURLs)
-	}
-	return &asked
 }
 
 // stubWorkdaySize makes the Workday size check answer err, and counts its calls.
@@ -829,6 +813,32 @@ func TestDeriveBoardRefusesMalformedPageURL(t *testing.T) {
 	}
 }
 
+func TestDeriveBoardJibeVendorHostOnly(t *testing.T) {
+	b, res := deriveBoard("https://amd.jibeapply.com/jobs?keywords=gpu&location=Austin", nil, "AMD", nil)
+	if res.Status != "" {
+		t.Fatalf("vendor Jibe URL failed: %+v", res)
+	}
+	if b.ATS != posting.Jibe || b.Token != "amd" || b.Host != "amd.jibeapply.com" || b.Search != "gpu" || b.Company != "AMD" {
+		t.Errorf("board = %+v", b)
+	}
+	if got := b.Filters["location"]; len(got) != 1 || got[0] != "Austin" {
+		t.Errorf("filters[location] = %v, want [Austin]", got)
+	}
+
+	// Custom vanity domains are not guessed as Jibe boards; they fall through to pg.
+	customJobs := []inbox.Job{
+		{URL: "https://careers.amd.com/jobs/1001"},
+		{URL: "https://careers.amd.com/jobs/1002"},
+	}
+	b, res = deriveBoard("https://careers.amd.com/jobs?keywords=gpu", customJobs, "AMD", nil)
+	if res.Status != "" {
+		t.Fatalf("custom-domain URL failed: %+v", res)
+	}
+	if b.ATS != posting.Page {
+		t.Errorf("custom-domain board ATS = %s, want %s", b.ATS, posting.Page)
+	}
+}
+
 func TestIngestScrubsOwnerIdentityAndContactsBeforeSpoolAndLedger(t *testing.T) {
 	cfgPath, stateDir := setup(t)
 	mustCode(t, 0, "init")
@@ -1034,81 +1044,4 @@ func TestScrubIngestBatchKeepsCleanTextByteIdentical(t *testing.T) {
 			t.Errorf("snippet %q leaked: %q", s, got[0].Snippet)
 		}
 	}
-}
-
-func TestIngestSaveSearchUpgradesCustomDomainsAndFallsBackOnProbeError(t *testing.T) {
-	t.Run("upgrades custom-domain Jibe, Avature, Eightfold, and TalentBrew to native boards", func(t *testing.T) {
-		cfgPath, _ := setup(t)
-		mustCode(t, 0, "init")
-
-		cases := []struct {
-			name    string
-			pageURL string
-			host    string
-			probed  sources.Board
-		}{
-			{
-				name:    "jibe",
-				pageURL: "https://careers.amd.com/jobs?keywords=gpu",
-				host:    "careers.amd.com",
-				probed:  sources.Board{ATS: posting.Jibe, Token: "amd", Host: "careers.amd.com", Search: "gpu"},
-			},
-			{
-				name:    "avature",
-				pageURL: "https://careers.twosigma.com/careers/OpenRoles",
-				host:    "careers.twosigma.com",
-				probed:  sources.Board{ATS: posting.Avature, Token: "careers-twosigma-com", Host: "careers.twosigma.com", URL: "https://careers.twosigma.com/careers/OpenRoles"},
-			},
-			{
-				name:    "eightfold",
-				pageURL: "https://careers.qualcomm.com/careers?query=ml",
-				host:    "careers.qualcomm.com",
-				probed:  sources.Board{ATS: posting.Eightfold, Token: "qualcomm.com", Host: "careers.qualcomm.com", Search: "ml"},
-			},
-			{
-				name:    "talentbrew",
-				pageURL: "https://jobs.intuit.com/search-jobs",
-				host:    "jobs.intuit.com",
-				probed:  sources.Board{ATS: posting.TalentBrew, Token: "jobs-intuit-com", Host: "jobs.intuit.com"},
-			},
-		}
-
-		for _, tc := range cases {
-			asked := stubCustomDomainProbe(t, func(_ context.Context, _ *url.URL, _ []string) (sources.Board, bool, error) {
-				return tc.probed, true, nil
-			})
-			out, _, _ := ingestCLI(t, 0, ingestPayload(t, tc.pageURL, true, ingestJobs(tc.host, 2)))
-			if out.Search.Status != searchAdded || out.Search.ATS != tc.probed.ATS || out.Search.Token != tc.probed.Token {
-				t.Fatalf("%s: got %+v, want added %s/%s", tc.name, out.Search, tc.probed.ATS, tc.probed.Token)
-			}
-			if len(*asked) != 1 {
-				t.Errorf("%s: probe calls = %v, want 1", tc.name, *asked)
-			}
-			cfg := watchlistOf(t, cfgPath)
-			if !slices.Contains(cfg.AllowedHosts, tc.host) {
-				t.Errorf("%s: allowed_hosts %v missing %q", tc.name, cfg.AllowedHosts, tc.host)
-			}
-		}
-		mustCode(t, 0, "config", "check")
-	})
-
-	t.Run("falls back cleanly to pg on probe error", func(t *testing.T) {
-		cfgPath, _ := setup(t)
-		mustCode(t, 0, "init")
-		stubPageRobots(t, true, nil)
-		asked := stubCustomDomainProbe(t, func(_ context.Context, _ *url.URL, _ []string) (sources.Board, bool, error) {
-			return sources.Board{}, false, context.DeadlineExceeded
-		})
-		out, _, _ := ingestCLI(t, 0, ingestPayload(t, "https://careers.acme.com/search?q=go", true, ingestJobs("careers.acme.com", 2)))
-		if out.Search.Status != searchAdded || out.Search.ATS != posting.Page || out.Search.Token != "careers-acme-com" {
-			t.Fatalf("fallback on probe error: got %+v, want pg/careers-acme-com", out.Search)
-		}
-		if len(*asked) != 1 {
-			t.Errorf("probe calls = %v, want 1", *asked)
-		}
-		if got := len(watchlistOf(t, cfgPath).Watchlist); got != 1 {
-			t.Fatalf("watchlist len = %d, want 1", got)
-		}
-		mustCode(t, 0, "config", "check")
-	})
 }

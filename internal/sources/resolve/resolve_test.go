@@ -72,6 +72,13 @@ func TestResolveDeterministicRegionalBoards(t *testing.T) {
 			wantATS:   posting.Dice,
 			wantToken: "dice",
 		},
+		{
+			name:      "jibe vendor host",
+			rawURL:    "https://amd.jibeapply.com/jobs?keywords=gpu",
+			wantATS:   posting.Jibe,
+			wantToken: "amd",
+			wantHost:  "amd.jibeapply.com",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -853,101 +860,6 @@ func TestResolveRedirectedRobotsSiteFallbackAndBodyCaps(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestResolveVendorHostsDeterministicAndCustomDomainsActive(t *testing.T) {
-	t.Run("deterministic vendor hosts make zero network requests", func(t *testing.T) {
-		for _, tc := range []struct {
-			raw       string
-			wantATS   posting.ATS
-			wantToken string
-			wantHost  string
-		}{
-			{"https://nvidia.eightfold.ai/careers?domain=nvidia.com", posting.Eightfold, "nvidia.com", "nvidia.eightfold.ai"},
-			{"https://bloomberg.avature.net/careers/SearchJobs", posting.Avature, "bloomberg", "bloomberg.avature.net"},
-			{"https://amd.jibeapply.com/jobs/12345", posting.Jibe, "amd", "amd.jibeapply.com"},
-		} {
-			d := srctest.New(map[string]srctest.Reply{})
-			res, err := Resolve(context.Background(), d, tc.raw, Options{Active: true})
-			if err != nil {
-				t.Fatalf("Resolve(%q): %v", tc.raw, err)
-			}
-			if res.Method != "deterministic" || len(res.Boards) != 1 {
-				t.Fatalf("Resolve(%q) = %+v", tc.raw, res)
-			}
-			b := res.Boards[0].Board
-			if b.ATS != tc.wantATS || b.Token != tc.wantToken || b.Host != tc.wantHost {
-				t.Errorf("Resolve(%q) board = %+v", tc.raw, b)
-			}
-			if len(d.URLs()) != 0 {
-				t.Errorf("Resolve(%q) made network requests: %v", tc.raw, d.URLs())
-			}
-		}
-	})
-
-	t.Run("active resolution probes custom-domain Jibe", func(t *testing.T) {
-		d := srctest.New(map[string]srctest.Reply{
-			"https://careers.amd.com/robots.txt": {Status: 200, Body: []byte("User-agent: *\nAllow: /\n")},
-			"https://careers.amd.com/jobs":       {Status: 200, Header: http.Header{"Content-Type": {"text/html"}}, Body: []byte(`<html><head><title>AMD Careers</title></head><body>Jobs</body></html>`)},
-			"https://careers.amd.com/api/jobs?limit=1": {
-				Status: 200,
-				Header: http.Header{"Content-Type": {"application/json"}},
-				Body:   []byte(`{"totalCount": 500, "jobs": [{"data": {"client_code": "amd"}}]}`),
-			},
-		})
-		res, err := Resolve(context.Background(), d, "https://careers.amd.com/jobs", Options{Active: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if res.Method != "active" || len(res.Boards) != 1 {
-			t.Fatalf("got %+v", res)
-		}
-		if b := res.Boards[0].Board; b.ATS != posting.Jibe || b.Token != "amd" || b.Host != "careers.amd.com" {
-			t.Errorf("board = %+v", b)
-		}
-	})
-
-	t.Run("active resolution extracts Eightfold domain when URL omits domain param", func(t *testing.T) {
-		d := srctest.New(map[string]srctest.Reply{
-			"https://nvidia.eightfold.ai/robots.txt": {Status: 200, Body: []byte("User-agent: *\nAllow: /\n")},
-			"https://nvidia.eightfold.ai/careers": {
-				Status: 200,
-				Header: http.Header{"Content-Type": {"text/html"}},
-				Body:   []byte(`<html><head><title>NVIDIA Careers</title><script>window.efConfig={"domain":"nvidia.com"};</script></head><body></body></html>`),
-			},
-		})
-		res, err := Resolve(context.Background(), d, "https://nvidia.eightfold.ai/careers", Options{Active: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if res.Method != "active" || len(res.Boards) != 1 {
-			t.Fatalf("got %+v", res)
-		}
-		if b := res.Boards[0].Board; b.ATS != posting.Eightfold || b.Token != "nvidia.com" || b.Host != "nvidia.eightfold.ai" || b.Search != defaultEightfoldQ {
-			t.Errorf("board = %+v", b)
-		}
-	})
-
-	t.Run("active resolution detects custom-domain Avature detail page", func(t *testing.T) {
-		d := srctest.New(map[string]srctest.Reply{
-			"https://careers.twosigma.com/robots.txt": {Status: 200, Body: []byte("User-agent: *\nAllow: /careers\n")},
-			"https://careers.twosigma.com/careers/JobDetail/Software-Engineer/99": {
-				Status: 200,
-				Header: http.Header{"Content-Type": {"text/html"}},
-				Body:   []byte(`<html><head><title>Two Sigma</title></head><body><a href="/careers/OpenRoles">All Roles</a><div class="article__content__view__field__label">Location</div></body></html>`),
-			},
-		})
-		res, err := Resolve(context.Background(), d, "https://careers.twosigma.com/careers/JobDetail/Software-Engineer/99", Options{Active: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if res.Method != "active" || len(res.Boards) != 1 {
-			t.Fatalf("got %+v", res)
-		}
-		if b := res.Boards[0].Board; b.ATS != posting.Avature || b.Host != "careers.twosigma.com" || b.URL != "https://careers.twosigma.com/careers/OpenRoles" {
-			t.Errorf("board = %+v", b)
-		}
-	})
 }
 
 func TestResolveATSRedirectShortCircuitAndSiteHostPropagation(t *testing.T) {

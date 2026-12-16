@@ -5,7 +5,6 @@ package sources
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"regexp"
 	"strings"
 	"unicode"
@@ -307,62 +306,6 @@ func OracleHCMHostProblem(host, tenant string) string {
 		return fmt.Sprintf("is not on the domain %s.%s of tenant %q", tenant, suffix, tenant)
 	}
 	return ""
-}
-
-// RegistrableDomain returns the registrable domain (e.g. "microsoft.com" from
-// "apply.careers.microsoft.com", or "dell.co.uk" from
-// "enterpriseplatform.dell.co.uk") of a bare host name, or "" when host is not
-// a valid multi-label hostname or is a bare two-part public suffix.
-func RegistrableDomain(host string) string {
-	host = strings.ToLower(strings.TrimSpace(host))
-	if len(host) == 0 || len(host) > 253 || !vanityHost.MatchString(host) {
-		return ""
-	}
-	labels := strings.Split(host, ".")
-	lastTwo := labels[len(labels)-2] + "." + labels[len(labels)-1]
-	if twoPartPublicSuffixes[lastTwo] {
-		if len(labels) < 3 {
-			return ""
-		}
-		return labels[len(labels)-3] + "." + lastTwo
-	}
-	return lastTwo
-}
-
-// avatureListPathRE is an Avature listing page's path: {portal}/{page}, each
-// one safe path segment, with an optional trailing slash.
-var avatureListPathRE = regexp.MustCompile(`^/([A-Za-z0-9_-]{1,64})/([A-Za-z0-9_-]{1,64})/?$`)
-
-// AvatureListPage is an Avature board's listing page URL taken apart.
-type AvatureListPage struct {
-	// Portal is the first path segment ("careers"): the prefix of every listing
-	// and detail path of the customer.
-	Portal string
-	// Path is the listing page's path without a trailing slash
-	// ("/careers/OpenRoles").
-	Path string
-}
-
-// ParseAvatureListURL reads an Avature board's URL, which must be the https
-// listing page of host: no port, user, query or fragment, and a path of
-// exactly a portal and a page name. Shared by internal/sources (registry.go),
-// internal/sources/avature, and internal/config to avoid circular imports.
-func ParseAvatureListURL(raw, host string) (AvatureListPage, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Scheme != "https" || u.Opaque != "" {
-		return AvatureListPage{}, fmt.Errorf("avature: url %q is not an https listing page", raw)
-	}
-	if u.User != nil || u.Port() != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return AvatureListPage{}, fmt.Errorf("avature: url %q must have no port, user, query or fragment", raw)
-	}
-	if !strings.EqualFold(u.Hostname(), strings.TrimSpace(host)) {
-		return AvatureListPage{}, fmt.Errorf("avature: url %q is not on the board's host %q", raw, host)
-	}
-	m := avatureListPathRE.FindStringSubmatch(u.EscapedPath())
-	if m == nil {
-		return AvatureListPage{}, fmt.Errorf("avature: url %q must be https://%s/{portal}/{page}, e.g. https://%s/careers/OpenRoles", raw, host, host)
-	}
-	return AvatureListPage{Portal: m[1], Path: "/" + m[1] + "/" + m[2]}, nil
 }
 
 // Board is one watchlist entry: a company's job board on one ATS, or its own

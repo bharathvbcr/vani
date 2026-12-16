@@ -124,7 +124,10 @@ var (
 	hostRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
 	// tokenRE is the slug a board is keyed by: lower case, so the key is too.
 	tokenRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
-	idRE    = regexp.MustCompile(`^[0-9]{1,20}$`)
+	// listPathRE is a listing page's path: {portal}/{page}, each one safe path
+	// segment, with an optional trailing slash.
+	listPathRE = regexp.MustCompile(`^/([A-Za-z0-9_-]{1,64})/([A-Za-z0-9_-]{1,64})/?$`)
+	idRE       = regexp.MustCompile(`^[0-9]{1,20}$`)
 
 	articleRE = regexp.MustCompile(`(?is)<article\b([^>]*)>(.*?)</article>`)
 	anchorRE  = regexp.MustCompile(`(?is)<a\b([^>]*)>(.*?)</a>`)
@@ -156,11 +159,21 @@ type ListPage struct {
 // page name. It is the one rule behind config.ValidBoard and List, so a board
 // the config accepts is one this source reads.
 func ParseListURL(raw, host string) (ListPage, error) {
-	lp, err := sources.ParseAvatureListURL(raw, host)
-	if err != nil {
-		return ListPage{}, err
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.Opaque != "" {
+		return ListPage{}, fmt.Errorf("avature: url %q is not an https listing page", raw)
 	}
-	return ListPage{Portal: lp.Portal, Path: lp.Path}, nil
+	if u.User != nil || u.Port() != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return ListPage{}, fmt.Errorf("avature: url %q must have no port, user, query or fragment", raw)
+	}
+	if !strings.EqualFold(u.Hostname(), strings.TrimSpace(host)) {
+		return ListPage{}, fmt.Errorf("avature: url %q is not on the board's host %q", raw, host)
+	}
+	m := listPathRE.FindStringSubmatch(u.EscapedPath())
+	if m == nil {
+		return ListPage{}, fmt.Errorf("avature: url %q must be https://%s/{portal}/{page}, e.g. https://%s/careers/OpenRoles", raw, host, host)
+	}
+	return ListPage{Portal: m[1], Path: "/" + m[1] + "/" + m[2]}, nil
 }
 
 // errDetailGone is a posting page answering 404 or redirecting to search/home

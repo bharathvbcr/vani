@@ -254,28 +254,6 @@ func Resolve(ctx context.Context, d egress.Doer, rawURL string, opts Options) (R
 		}
 	}
 
-	// Check 3.5: Bounded active ATS fingerprint probe for custom domains and
-	// incomplete vendor-hosted Eightfold/Avature URLs (e.g. missing ?domain=
-	// or a JobDetail page). Reuses resp.body when already fetched.
-	if len(order) == 0 && (!known || b.ATS == posting.Eightfold || b.ATS == posting.Avature) {
-		probeTimeout := min(timeout, ProbeTimeout)
-		probeMaxBody := min(maxBody, ProbeMaxBodyBytes)
-		pres, perr := ProbeCustomDomain(ctx, d, finalURL, ProbeOptions{
-			Timeout:         probeTimeout,
-			MaxBodyBytes:    probeMaxBody,
-			PageBody:        resp.body,
-			PageContentType: resp.header.Get("Content-Type"),
-		})
-		if perr != nil {
-			if ctx.Err() != nil {
-				return Result{}, ctx.Err()
-			}
-			notes = append(notes, fmt.Sprintf("active ATS probe skipped: %v", perr))
-		} else if pres.Matched {
-			addCandidate(pres.Board, pres.Source, pres.SampleURL)
-		}
-	}
-
 	if len(order) > 0 {
 		boards := make([]Candidate, 0, len(order))
 		for _, k := range order {

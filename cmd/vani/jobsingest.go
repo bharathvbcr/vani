@@ -28,7 +28,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/avature"
 	"github.com/bharathvbcr/Vani/internal/sources/oraclehcm"
 	"github.com/bharathvbcr/Vani/internal/sources/page"
-	"github.com/bharathvbcr/Vani/internal/sources/resolve"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 	"github.com/bharathvbcr/Vani/internal/sources/workday"
 )
@@ -279,11 +278,6 @@ func (e *env) saveSearch(page inbox.Page, jobs []inbox.Job, company string) (ing
 		return ingestSearchJSON{}, sources.Board{}, fmt.Errorf("jobs ingest: save search: %w", err)
 	}
 	board, res := deriveBoard(page.URL, jobs, company, cfg.Watchlist)
-	if shouldProbeCustomDomain(page.URL, board, res, cfg.Watchlist) {
-		if probed, ok := tryProbeCustomDomain(page.URL, jobs, company); ok {
-			board, res = probed, ingestSearchJSON{}
-		}
-	}
 	if res.Status != "" {
 		return res, sources.Board{}, nil
 	}
@@ -396,82 +390,6 @@ var checkPageRobots = func(ctx context.Context, host, path string) (bool, error)
 		return false, err
 	}
 	return page.RobotsAllows(ctx, c, host, path)
-}
-
-// probeCustomDomain runs a bounded, robots-compliant ATS fingerprint probe on
-// u's host to detect custom-domain Jibe, TalentBrew, Avature, or Eightfold
-// boards before saveSearch falls back to posting.Page. Tests replace it so no
-// test reaches the network.
-var probeCustomDomain = func(ctx context.Context, u *url.URL, jobURLs []string) (sources.Board, bool, error) {
-	host := strings.ToLower(u.Hostname())
-	c, err := egress.New(egress.Config{AllowedHosts: []string{host}})
-	if err != nil {
-		return sources.Board{}, false, err
-	}
-	res, err := resolve.ProbeCustomDomain(ctx, c, u, resolve.ProbeOptions{
-		Timeout: resolve.ProbeTimeout,
-		JobURLs: jobURLs,
-	})
-	if err != nil || !res.Matched {
-		return sources.Board{}, false, err
-	}
-	return res.Board, true, nil
-}
-
-func shouldProbeCustomDomain(pageURL string, board sources.Board, res ingestSearchJSON, wl []sources.Board) bool {
-	u, err := url.Parse(strings.TrimSpace(pageURL))
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	if isAggregator(host) {
-		return false
-	}
-	if res.Status == "" {
-		if board.ATS != posting.Page {
-			return false
-		}
-		for _, x := range wl {
-			if x.ATS == posting.Page && x.URL == board.URL {
-				return false
-			}
-		}
-		return true
-	}
-	if res.Status != searchInvalid {
-		return false
-	}
-	b, known, berr := sources.BoardFromURL(u)
-	if errors.Is(berr, sources.ErrInvalidBoardURL) {
-		return false
-	}
-	return !known || b.ATS == posting.Eightfold || b.ATS == posting.Avature
-}
-
-func tryProbeCustomDomain(pageURL string, jobs []inbox.Job, company string) (sources.Board, bool) {
-	u, err := url.Parse(strings.TrimSpace(pageURL))
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
-		return sources.Board{}, false
-	}
-	jobURLs := make([]string, 0, len(jobs))
-	for _, j := range jobs {
-		if s := strings.TrimSpace(j.URL); s != "" {
-			jobURLs = append(jobURLs, s)
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), workdayCheckTimeout)
-	defer cancel()
-	probed, ok, err := probeCustomDomain(ctx, u, jobURLs)
-	if err != nil || !ok {
-		return sources.Board{}, false
-	}
-	if strings.TrimSpace(probed.Company) == "" {
-		probed.Company = company
-	}
-	if config.ValidBoard(probed) != nil {
-		return sources.Board{}, false
-	}
-	return probed, true
 }
 
 // pageRefusal is why a careers-page (pg) search cannot be saved, or "" when it
