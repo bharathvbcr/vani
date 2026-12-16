@@ -44,10 +44,12 @@ const (
 // whose slots give the share none (under 4) or that fits everything. A note
 // deferred because paid notes were paused (pipeline.DeferPaused) waited on one
 // run's explainer outage, not on anything that is still true: it asks for the
-// note this run, so it competes for a starved slot like any other posting.
-func promoteStarved(todo []ledger.Record, slots int, at time.Time) {
+// note this run, so it competes for a starved slot like any other posting,
+// unless notesPausedNow says this run's notes are paused too, when its note
+// cannot run either and it waits like the rest.
+func promoteStarved(todo []ledger.Record, slots int, at time.Time, notesPausedNow bool) {
 	notesWaiting := func(r ledger.Record) bool {
-		return pipeline.NotesDeferred(r) && r.Annotations[pipeline.AnnNotesDeferred] != pipeline.DeferPaused
+		return pipeline.NotesDeferred(r) && (notesPausedNow || r.Annotations[pipeline.AnnNotesDeferred] != pipeline.DeferPaused)
 	}
 	share := slots / starvedShare
 	if share < 1 || len(todo) <= slots {

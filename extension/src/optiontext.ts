@@ -40,10 +40,10 @@ export function ownText(el: Element, max = MAX_LABEL): string {
 }
 
 /** ids resolve inside the element's own root (document or shadow root). */
-export function byIds(ids: string, el: Element): string {
+export function byIds(ids: string, el: Element, max = MAX_LABEL): string {
   const root = el.getRootNode() as DocumentFragment;
   const doc = el.ownerDocument;
-  return clean(ids.split(/\s+/).filter(Boolean).map(id => root.getElementById?.(id) ?? doc.getElementById(id)).filter(Boolean).map(n => ownText(n!)).join(" "));
+  return clean(ids.split(/\s+/).filter(Boolean).map(id => root.getElementById?.(id) ?? doc.getElementById(id)).filter(Boolean).map(n => ownText(n!, max)).join(" "), max);
 }
 
 /** Option label for a native radio/checkbox or ARIA radio/checkbox option. */
@@ -59,12 +59,19 @@ export function optionLabel(el: HTMLElement): string {
  * Option label for an ARIA combobox/listbox [role="option"] node.
  * Prefers visible ownText first and falls back to aria-labelledby or aria-label
  * only when ownText is empty, so verbose aria-label attributes do not break
- * readback against visible trigger text.
+ * readback against visible trigger text. It is bounded at the scan's
+ * MAX_LABEL; a fill choosing among options reads comboOptionTextUpTo with a
+ * larger bound (fill.ts), so options sharing a long prefix stay told apart.
  */
 export function comboOptionText(el: Element): string {
-  const own = ownText(el);
+  return comboOptionTextUpTo(el, MAX_LABEL);
+}
+
+/** comboOptionText bounded at max (a separate function: comboOptionText is passed to Array.map, whose index must not be a bound). */
+export function comboOptionTextUpTo(el: Element, max: number): string {
+  const own = ownText(el, max);
   if (own) return own;
   const lb = el.getAttribute("aria-labelledby");
-  if (lb) { const t = byIds(lb, el); if (t) return t; }
-  return clean(el.getAttribute("aria-label"));
+  if (lb) { const t = byIds(lb, el, max); if (t) return t; }
+  return clean(el.getAttribute("aria-label"), max);
 }

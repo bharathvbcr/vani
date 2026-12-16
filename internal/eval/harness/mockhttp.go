@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,10 +30,12 @@ const (
 )
 
 // MockTransport serves recorded OpenRouter Decisions and Manvi streaming LLM
-// responses on a loopback-only httptest.Server, with every outbound client call
+// responses on a loopback-only http.Server, with every outbound client call
 // forced through an egress.Loopback Doer.
 type MockTransport struct {
-	srv  *httptest.Server
+	srv  *http.Server
+	ln   net.Listener
+	url  string
 	doer *countingDoer
 
 	mu         sync.RWMutex
@@ -65,17 +66,26 @@ func NewMockTransport() (*MockTransport, error) {
 	mux.HandleFunc(decisionsPath, m.handleDecisions)
 	mux.HandleFunc(chatCompletionsPath, m.handleChatCompletions)
 
-	srv := httptest.NewUnstartedServer(mux)
-	srv.Listener = ln
-	srv.Start()
-	m.srv = srv
+	// Serve on the one listener already bound (httptest would bind another,
+	// and panics when that fails). The deadlines bound a local client that
+	// stalls mid-request; they leave room for the client's own timeout.
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: mockHTTPTimeout,
+		ReadTimeout:       mockHTTPTimeout,
+		WriteTimeout:      2 * mockHTTPTimeout,
+		IdleTimeout:       mockHTTPTimeout,
+	}
+	m.srv, m.ln, m.url = srv, ln, "http://"+ln.Addr().String()
+	go func() { _ = srv.Serve(ln) }()
 	return m, nil
 }
 
-// Close shuts down the loopback server.
+// Close shuts down the loopback server, closing every connection at once
+// rather than waiting on a handler a stalled client holds.
 func (m *MockTransport) Close() {
 	if m.srv != nil {
-		m.srv.Close()
+		_ = m.srv.Close()
 	}
 }
 
@@ -84,16 +94,16 @@ func (m *MockTransport) Close() {
 func (m *MockTransport) Doer() egress.Doer { return m.doer }
 
 // DecisionsURL returns the loopback OpenRouter Decisions endpoint URL.
-func (m *MockTransport) DecisionsURL() string { return m.srv.URL + decisionsPath }
+func (m *MockTransport) DecisionsURL() string { return m.url + decisionsPath }
 
 // LLMBaseURL returns the loopback Manvi OpenAI-compatible base URL.
-func (m *MockTransport) LLMBaseURL() string { return m.srv.URL + "/v1" }
+func (m *MockTransport) LLMBaseURL() string { return m.url + "/v1" }
 
 // Stats returns wire-transport counters for the scorecard.
 func (m *MockTransport) Stats() WireStats {
 	addr := ""
-	if m.srv != nil && m.srv.Listener != nil {
-		addr = m.srv.Listener.Addr().String()
+	if m.ln != nil {
+		addr = m.ln.Addr().String()
 	}
 	return WireStats{
 		ListenAddr:         addr,

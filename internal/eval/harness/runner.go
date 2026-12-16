@@ -203,6 +203,8 @@ func runStage1TriageReplay(ctx context.Context, suite Suite) (StageResult, WireS
 	auditLabels := make(map[posting.Key]eval.Entry, len(suite.TriagePostings))
 	rule7Checks := 0
 	rule7Pass := 0
+	expectedDrops := 0
+	expectedDropped := 0
 
 	for _, g := range suite.TriagePostings {
 		rec, ok := recByKey[g.Key]
@@ -229,6 +231,12 @@ func runStage1TriageReplay(ctx context.Context, suite Suite) (StageResult, WireS
 			PSelect: 0.25,
 		}
 
+		if g.ExpectedDrop {
+			expectedDrops++
+			if isDropped {
+				expectedDropped++
+			}
+		}
 		if g.ExpectedStatus == posting.Unsure {
 			rule7Checks++
 			if !isDropped && (rec.Status == posting.Unsure || rec.Annotations[ledger.AnnTriageUnsure] != "") {
@@ -270,6 +278,15 @@ func runStage1TriageReplay(ctx context.Context, suite Suite) (StageResult, WireS
 		st.Metrics = append(st.Metrics, NewFloorMetric(
 			stageName, "rule7_unsure_preservation", rate, 1.0,
 			fmt.Sprintf("%d/%d uncertain/failed postings preserved as Unsure", rule7Pass, rule7Checks),
+		))
+	}
+
+	// Drop recall counts only wanted postings wrongly dropped; a posting the
+	// suite expects dropped that the replay kept is a separate failure.
+	if expectedDrops > 0 {
+		st.Metrics = append(st.Metrics, NewFloorMetric(
+			stageName, "expected_drop_recall", float64(expectedDropped)/float64(expectedDrops), 1.0,
+			fmt.Sprintf("%d/%d postings marked expected_drop were dropped", expectedDropped, expectedDrops),
 		))
 	}
 
@@ -504,7 +521,9 @@ func buildGoldenCorpus(ctx context.Context, suite Suite, now time.Time) (*golden
 			SeenAt:      seenAt,
 		}
 		ann := map[string]string{}
-		addSlot := func(slot, val string, prob float64) {
+		// prob is nil when the fixture omits it; a supplied 0 is a prediction
+		// and is written, so Brier and Platt see it.
+		addSlot := func(slot, val string, prob *float64) {
 			if val == "" {
 				return
 			}
@@ -512,8 +531,8 @@ func buildGoldenCorpus(ctx context.Context, suite Suite, now time.Time) (*golden
 			ann[pre] = val
 			ann[pre+ledger.AnnTriageSuffixReading] = "answered"
 			ann[pre+ledger.AnnTriageSuffixBackend] = suite.PrimaryBackend
-			if prob > 0 {
-				ann[pre+ledger.AnnTriageSuffixP] = strconv.FormatFloat(prob, 'f', 4, 64)
+			if prob != nil {
+				ann[pre+ledger.AnnTriageSuffixP] = strconv.FormatFloat(*prob, 'f', 4, 64)
 			}
 		}
 		addSlot("role_fit", g.RoleFit, g.RoleFitP)
@@ -731,20 +750,12 @@ func runStage3RankFit(suite Suite, g *goldenCorpus, overrideWeights *jobinsight.
 
 	// 3. Apply fitted weights & calibrations via rankfit.File.Apply and rerank.
 	rfFile := rankfit.File{
-		V:        rankfit.FileVersion,
-		FittedAt: stage2FixedNow,
-		Shares:   &fitRes.Shares,
-		Calibration: map[string]jobinsight.Calibration{
-			suite.PrimaryBackend: fallbackFit.Calibration,
-		},
-		SlotCalibration: map[string]map[string]jobinsight.Calibration{
-			suite.PrimaryBackend: {
-				"role_fit":             roleFit.Calibration,
-				jdtriage.SlotDomainFit: domainFit.Calibration,
-			},
-		},
+		V:            rankfit.FileVersion,
+		FittedAt:     stage2FixedNow,
+		Shares:       &fitRes.Shares,
 		UseDomainFit: true,
 	}
+	installAcceptedPlatt(&rfFile, suite.PrimaryBackend, roleFit, domainFit, fallbackFit)
 	fittedWeights := rfFile.Apply(baseWeights)
 	if overrideWeights != nil {
 		fittedWeights = *overrideWeights
@@ -770,6 +781,25 @@ func runStage3RankFit(suite Suite, g *goldenCorpus, overrideWeights *jobinsight.
 	}
 	st.Metrics = append(st.Metrics, relevanceFloorMetrics(stageName, "fitted_", fm, suite.Thresholds.FittedRelevance)...)
 	return st, nil
+}
+
+// installAcceptedPlatt puts into f only the Platt fits that passed their
+// held-out gate, as vani rank-fit does (cmd/vani/rankfitcmd.go): a refused fit
+// is one production would not apply, so the fitted relevance must not use it.
+func installAcceptedPlatt(f *rankfit.File, backend string, roleFit, domainFit, fallbackFit rankfit.PlattFit) {
+	slots := map[string]jobinsight.Calibration{}
+	if roleFit.Beats() {
+		slots["role_fit"] = roleFit.Calibration
+	}
+	if domainFit.Beats() {
+		slots[jdtriage.SlotDomainFit] = domainFit.Calibration
+	}
+	if len(slots) > 0 {
+		f.SlotCalibration = map[string]map[string]jobinsight.Calibration{backend: slots}
+	}
+	if fallbackFit.Beats() {
+		f.Calibration = map[string]jobinsight.Calibration{backend: fallbackFit.Calibration}
+	}
 }
 
 func rankfitGrade(wouldApply string) int {

@@ -590,8 +590,9 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 			{Key: surv.Key, Status: posting.Digested, Posting: surv},
 			{Key: copyP.Key, Status: posting.Digested, Posting: copyP},
 		}
-		w := readWorkedOn(state, recs, nil)
-		w.readings[copyP.Key] = manualtriage.Reading{
+		// Stored, as the owner's reading is: the transfer checks the store
+		// still holds it (TransferIfSourceUnchanged).
+		if err := manualtriage.Set(manualtriage.Dir(state), manualtriage.Reading{
 			Key:        copyP.Key,
 			Slots:      map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
 			Model:      rtSonnet,
@@ -601,7 +602,10 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 			TextSHA256: provHash,
 			FixtureSHA: fixHash,
 			PromptHash: promptHash,
+		}); err != nil {
+			t.Fatal(err)
 		}
+		w := readWorkedOn(state, recs, nil)
 		if !w.carryOver(copyP.Key, surv.Key) {
 			t.Fatal("carryOver refused a reading whose rendered text matches the survivor")
 		}
@@ -2353,4 +2357,108 @@ func TestWorkedOnFoldedCopyBodyEvictedFailsClosed(t *testing.T) {
 			t.Fatalf("empKey missing carried-over reading")
 		}
 	})
+}
+
+// The owner clearing the copy's reading after readWorkedOn took its snapshot
+// must not let carryOver publish the cleared reading on the survivor: the
+// transfer checks, under the store's lock, that the source is still stored.
+func TestWorkedOnCarryOverRefusesAClearedSource(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	jd := neardupTestJD("cleared source")
+	jbKey := posting.Key("dc:dice:806")
+	empKey := posting.Key("gh:acme:8065678")
+	jbPost := posting.Posting{Key: jbKey, ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+	empPost := posting.Posting{Key: empKey, ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+	state := t.TempDir()
+	led, err := ledger.Open(filepath.Join(state, "ledger.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = led.Close() })
+	for _, ev := range []ledger.Event{
+		{V: ledger.SchemaVersion, At: t0, Key: jbKey, Status: posting.Live, Posting: &jbPost},
+		{V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: jbKey, Status: posting.Digested},
+		{V: ledger.SchemaVersion, At: t0, Key: empKey, Status: posting.Live, Posting: &empPost},
+		{V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: empKey, Status: posting.Digested},
+	} {
+		if err := led.Append(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rd := manualtriage.Reading{
+		Key: jbKey, Model: rtSonnet, At: t0.Add(3 * time.Minute),
+		Slots:  map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+		Text:   manualtriage.TextSHA256(jbPost),
+		Prompt: manualtriage.PromptSHA256("p"),
+	}
+	if err := manualtriage.Set(manualtriage.Dir(state), rd); err != nil {
+		t.Fatal(err)
+	}
+	w := readWorkedOn(state, led.All(), nil).withBodies(led.Get)
+	if had, err := manualtriage.Clear(manualtriage.Dir(state), jbKey, t0.Add(time.Hour)); err != nil || !had {
+		t.Fatalf("Clear = %v, %v", had, err)
+	}
+	if w.carryOver(jbKey, empKey) {
+		t.Fatal("carryOver = true after the source reading was cleared")
+	}
+	if _, stored := rtStored(t, state)[empKey]; stored {
+		t.Fatal("the cleared reading was published on the survivor")
+	}
+	if w.note() != "" {
+		t.Errorf("a cleared source is not a store failure, note = %q", w.note())
+	}
+}
+
+// carryOver judges the survivor the ledger holds when it writes, not the
+// snapshot readWorkedOn took: a survivor an earlier listing item changed since
+// must not receive a reading of the old text.
+func TestWorkedOnCarryOverReadsCurrentSurvivor(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	jd := neardupTestJD("current survivor")
+	jbKey := posting.Key("dc:dice:805")
+	empKey := posting.Key("gh:acme:8055678")
+	jbPost := posting.Posting{Key: jbKey, ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+	empPost := posting.Posting{Key: empKey, ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+	for _, changed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unchanged survivor transfers", true: "changed survivor refuses"}[changed], func(t *testing.T) {
+			state := t.TempDir()
+			led, err := ledger.Open(filepath.Join(state, "ledger.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = led.Close() })
+			for _, ev := range []ledger.Event{
+				{V: ledger.SchemaVersion, At: t0, Key: jbKey, Status: posting.Live, Posting: &jbPost},
+				{V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: jbKey, Status: posting.Digested},
+				{V: ledger.SchemaVersion, At: t0, Key: empKey, Status: posting.Live, Posting: &empPost},
+				{V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: empKey, Status: posting.Digested},
+			} {
+				if err := led.Append(context.Background(), ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rd := manualtriage.Reading{
+				Key: jbKey, Model: rtSonnet, At: t0.Add(3 * time.Minute),
+				Slots:  map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+				Text:   manualtriage.TextSHA256(jbPost),
+				Prompt: manualtriage.PromptSHA256("p"),
+			}
+			if err := manualtriage.Set(manualtriage.Dir(state), rd); err != nil {
+				t.Fatal(err)
+			}
+			w := readWorkedOn(state, led.All(), nil).withBodies(led.Get)
+			if changed {
+				edited := empPost
+				edited.Description = jd + " Now also requires on-call rotation."
+				if err := led.Append(context.Background(), ledger.Event{V: ledger.SchemaVersion, At: t0.Add(time.Hour), Key: empKey, Status: posting.Digested, Posting: &edited}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := w.carryOver(jbKey, empKey)
+			_, stored := rtStored(t, state)[empKey]
+			if got != !changed || stored != !changed {
+				t.Fatalf("carryOver = %v, survivor reading stored = %v; want %v", got, stored, !changed)
+			}
+		})
+	}
 }

@@ -177,6 +177,12 @@ type NearDupOptions struct {
 	// similarity budgets (time.Now when nil). Tests set it to move time from
 	// inside the work they cut short.
 	clock func() time.Time
+	// noted, when set, is told each posting the stage notes instead of
+	// demoting it: waiting for its survivor, or kept for the owner's marks or
+	// work. Some of these write no annotation (a digested employer posting is
+	// fold-only), so tests read the per-posting decision here. Unset in
+	// production.
+	noted func(copy posting.Key, waiting bool)
 	// SkipRepair skips the wrong-way fold repair pass at the start of
 	// AnnotateNearDuplicates. Set this when the caller already ran
 	// RepairWrongWayFolds before reading owner-work state.
@@ -1543,7 +1549,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 								pass = true
 								w.widen |= widenText
 								w.excerpt = true
-							} else if w.contain = twoSidedExactBodyContainment(a, b); w.contain >= NearDupDuplicate {
+							} else if w.contain = twoSidedExactBodyContainment(a, b); w.contain >= NearDupDuplicate && !conflictingRequisitions(a.reqs, b.reqs) {
+								// Disjoint requisition ids prove different
+								// requisitions; a shared body does not override that.
 								pass = true
 								w.widen |= widenText
 								w.twoSided = true
@@ -1832,6 +1840,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		}
 		if !digestedEmployer && dup.widen&(widenCompany|widenAgency) == 0 {
 			cand, haveCand = dup, true
+		}
+		if d.opt.noted != nil {
+			d.opt.noted(a.rec.Key, waiting)
 		}
 	}
 	switch {

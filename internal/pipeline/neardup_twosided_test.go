@@ -3,7 +3,9 @@ package pipeline
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -181,4 +183,47 @@ func TestNearDupTwoSidedExactBodyContainment(t *testing.T) {
 			wantStatus(t, l, copyK, posting.Live)
 		})
 	})
+}
+
+// A two-sided wrapped copy whose requisition ids are disjoint from the
+// employer posting's is a different requisition (conflictingRequisitions):
+// the body-based fallback must not fold it. Agreeing or absent ids still fold.
+func TestNearDupTwoSidedRespectsConflictingRequisitions(t *testing.T) {
+	intro := words("companyintro", 60)
+	body := words("corebody", 260)
+	footer := words("boardfooter", 45)
+	put := func(t *testing.T, l ledger.Ledger, k posting.Key, desc, url string, at time.Time) posting.Key {
+		t.Helper()
+		p := posting.Posting{Key: k, ATS: k.ATS(), Company: "Acme", Title: "Senior Software Engineer", Location: "Austin, TX", Description: desc, URL: url}
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: at, Key: k, Status: posting.Live, Posting: &p}); err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	for _, tc := range []struct {
+		name             string
+		empURL, boardURL string
+		wantFold         bool
+	}{
+		{"disjoint ids stay apart", "https://example.invalid/emp?req_id=R-20431", "https://example.invalid/board?req_id=R-20432", false},
+		{"shared id folds", "https://example.invalid/emp?req_id=R-20431", "https://example.invalid/board?req_id=R-20431", true},
+		{"one side without id folds", "https://example.invalid/emp?req_id=R-20431", "https://example.invalid/board", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			put(t, l, boardKey(t, "gh", "emp-req"), intro+body, tc.empURL, t0)
+			copyK := put(t, l, boardKey(t, "hm", "board-req"), body+footer, tc.boardURL, t1)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if tc.wantFold {
+				if rep.Duplicates != 1 {
+					t.Fatalf("report = %+v, want the copy folded", rep)
+				}
+				return
+			}
+			if rep.Duplicates != 0 || rep.TwoSidedBodyFolds != 0 {
+				t.Fatalf("disjoint requisitions folded: %+v", rep)
+			}
+			wantStatus(t, l, copyK, posting.Live)
+		})
+	}
 }

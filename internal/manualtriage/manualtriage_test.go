@@ -393,6 +393,43 @@ func TestTextHashAndState(t *testing.T) {
 	}
 }
 
+// A transfer publishes dst only while src is still stored as read: a cleared
+// or replaced source writes nothing and says so.
+func TestTransferIfSourceUnchanged(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "retriage")
+	src := reading("gh:acme:1", t0)
+	must(t, Set(dir, src))
+	dst := src
+	dst.Key = "gh:acme:2"
+
+	if wrote, err := TransferIfSourceUnchanged(dir, src, dst); err != nil || !wrote {
+		t.Fatalf("unchanged source: wrote=%v err=%v, want true, nil", wrote, err)
+	}
+	if wrote, err := TransferIfSourceUnchanged(dir, src, dst); err != nil || wrote {
+		t.Fatalf("current destination: wrote=%v err=%v, want false, nil", wrote, err)
+	}
+
+	dst3 := src
+	dst3.Key = "gh:acme:3"
+	replaced := reading("gh:acme:1", t0.Add(time.Minute))
+	replaced.Slots["role_fit"] = "partial_fit"
+	must(t, Set(dir, replaced))
+	if wrote, err := TransferIfSourceUnchanged(dir, src, dst3); !errors.Is(err, ErrSourceChanged) || wrote {
+		t.Fatalf("replaced source: wrote=%v err=%v, want false, ErrSourceChanged", wrote, err)
+	}
+	if _, err := Clear(dir, "gh:acme:1", t0.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if wrote, err := TransferIfSourceUnchanged(dir, replaced, dst3); !errors.Is(err, ErrSourceChanged) || wrote {
+		t.Fatalf("cleared source: wrote=%v err=%v, want false, ErrSourceChanged", wrote, err)
+	}
+	m, err := Read(dir)
+	must(t, err)
+	if _, ok := m["gh:acme:3"]; ok {
+		t.Fatal("a changed source's reading was published")
+	}
+}
+
 func TestSetIfNoCurrent(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "retriage")
 

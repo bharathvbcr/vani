@@ -22,10 +22,12 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
+	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -176,15 +178,15 @@ type GoldenPostingSpec struct {
 	Undated           bool              `json:"undated,omitempty"`
 	SeenDays          int               `json:"seen_days,omitempty"`
 	RoleFit           string            `json:"role_fit"`
-	RoleFitP          float64           `json:"role_fit_p"`
+	RoleFitP          *float64          `json:"role_fit_p,omitempty"`
 	DomainFit         string            `json:"domain_fit"`
-	DomainFitP        float64           `json:"domain_fit_p"`
+	DomainFitP        *float64          `json:"domain_fit_p,omitempty"`
 	Seniority         string            `json:"seniority"`
-	SeniorityP        float64           `json:"seniority_p"`
+	SeniorityP        *float64          `json:"seniority_p,omitempty"`
 	WorkMode          string            `json:"work_mode"`
-	WorkModeP         float64           `json:"work_mode_p"`
+	WorkModeP         *float64          `json:"work_mode_p,omitempty"`
 	Sponsorship       string            `json:"sponsorship"`
-	SponsorshipP      float64           `json:"sponsorship_p"`
+	SponsorshipP      *float64          `json:"sponsorship_p,omitempty"`
 	TriageLabels      map[string]string `json:"triage_labels"`
 	Coverage          float64           `json:"coverage,omitempty"`
 	CoverageUnknown   bool              `json:"coverage_unknown,omitempty"`
@@ -251,6 +253,9 @@ func (s Suite) Validate() error {
 			return fmt.Errorf("duplicate triage_postings key %q", p.Key)
 		}
 		seenTriage[p.Key] = true
+		if !canonicalTitle(p.Title) {
+			return fmt.Errorf("triage_postings[%d] (%s) title must be one trimmed line (the mock keys replies by it)", i, p.Key)
+		}
 		if seenTitle[p.Title] {
 			return fmt.Errorf("duplicate triage posting title %q (titles uniquely key wire fixtures)", p.Title)
 		}
@@ -263,10 +268,27 @@ func (s Suite) Validate() error {
 		if c.Name == "" || c.Key == "" || strings.TrimSpace(c.Title) == "" {
 			return fmt.Errorf("wire_llm_cases[%d] missing name, key, or title", i)
 		}
+		if !canonicalTitle(c.Title) {
+			return fmt.Errorf("wire_llm_cases[%d] (%s) title must be one trimmed line (the mock keys replies by it)", i, c.Name)
+		}
 		if seenTitle[c.Title] {
 			return fmt.Errorf("duplicate wire_llm_cases title %q", c.Title)
 		}
 		seenTitle[c.Title] = true
+		// runWireLLMCase checks value and detail only for slots it reads.
+		for slot := range c.ExpectedValue {
+			if _, ok := c.ExpectedReading[slot]; !ok {
+				return fmt.Errorf("wire_llm_cases[%d] (%s) expected_value for %q has no expected_reading", i, c.Name, slot)
+			}
+		}
+		for slot := range c.ExpectedDetail {
+			if _, ok := c.ExpectedReading[slot]; !ok {
+				return fmt.Errorf("wire_llm_cases[%d] (%s) expected_detail for %q has no expected_reading", i, c.Name, slot)
+			}
+		}
+	}
+	if s.Thresholds.MinWireLLMCasePassRate > 0 && len(s.WireLLMCases) == 0 {
+		return errors.New("min_wire_llm_case_pass_rate is set but wire_llm_cases is empty: the gate would not run")
 	}
 	seenGolden := make(map[posting.Key]bool, len(s.GoldenPostings)+len(s.AuxiliaryMarked))
 	for i, a := range s.AuxiliaryMarked {
@@ -292,8 +314,18 @@ func (s Suite) Validate() error {
 		if g.Grade < 0 || g.Grade > 3 {
 			return fmt.Errorf("golden_postings[%d] (%s) invalid grade %d", i, g.Key, g.Grade)
 		}
+		if _, ok := g.TriageLabels[eval.WouldApply]; ok {
+			return fmt.Errorf("golden_postings[%d] (%s) triage_labels must not set %q (use would_apply)", i, g.Key, eval.WouldApply)
+		}
 	}
 	return nil
+}
+
+// canonicalTitle reports whether title is already the key the mock looks a
+// reply up by (extractTitle: one line, trimmed), so registration and lookup
+// agree and two titles cannot collide after normalization.
+func canonicalTitle(title string) bool {
+	return title == strings.TrimSpace(title) && !strings.ContainsAny(title, "\r\n")
 }
 
 // JobInsightDropRules converts suite DropRules to jobinsight.DropRule slice.
@@ -315,45 +347,87 @@ var (
 	piiURLRE   = regexp.MustCompile(`https?://[^\s"'<>]+`)
 )
 
-// CheckPersonalDataHygiene verifies that raw fixture bytes contain zero emails,
+// CheckPersonalDataHygiene verifies that a fixture contains zero emails,
 // phone numbers, SSNs, non-synthetic URLs, real ATS/job-board hosts, or
-// personal-data JSON keys.
+// personal-data JSON keys. It checks the raw bytes and then every key and
+// string json.Unmarshal decodes, so JSON escapes cannot hide a value from it.
+// Its errors name the kind of violation and where it is, never the matched
+// text: the error reaches test logs.
 func CheckPersonalDataHygiene(raw []byte) error {
-	text := string(raw)
-	if m := piiEmailRE.FindString(text); m != "" {
-		return fmt.Errorf("contains email-like string %q", m)
+	if err := hygieneText(string(raw), "raw fixture"); err != nil {
+		return err
 	}
-	if m := piiPhoneRE.FindString(text); m != "" {
-		return fmt.Errorf("contains phone-like string %q", m)
+	var doc any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return errors.New("fixture is not JSON, so its decoded values cannot be checked")
 	}
-	if m := piiSSNRE.FindString(text); m != "" {
-		return fmt.Errorf("contains SSN-like string %q", m)
-	}
-	for _, rawURL := range piiURLRE.FindAllString(text, -1) {
-		u, err := url.Parse(rawURL)
-		if err != nil || !strings.EqualFold(u.Hostname(), "example.invalid") {
-			return fmt.Errorf("contains non-synthetic URL %q", rawURL)
+	return hygieneWalk(doc, "$")
+}
+
+// hygieneWalk applies hygieneText to every decoded object key and string. A
+// key joins the reported path only after it passed.
+func hygieneWalk(v any, path string) error {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, child := range t {
+			if err := hygieneText(strconv.Quote(k), "a key in "+path); err != nil {
+				return err
+			}
+			if err := hygieneWalk(child, path+"."+k); err != nil {
+				return err
+			}
 		}
+	case []any:
+		for i, child := range t {
+			if err := hygieneWalk(child, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+	case string:
+		return hygieneText(t, path)
 	}
-	lower := strings.ToLower(text)
-	forbiddenHosts := []string{
+	return nil
+}
+
+var (
+	forbiddenHosts = []string{
 		"greenhouse.io", "lever.co", "ashbyhq.com", "myworkdayjobs.com",
 		"linkedin.com", "indeed.com", "glassdoor.com",
 	}
-	for _, host := range forbiddenHosts {
-		if strings.Contains(lower, host) {
-			return fmt.Errorf("contains real employer/ATS host %q", host)
-		}
-	}
-	forbiddenFields := []string{
+	forbiddenFields = []string{
 		`"email"`, `"phone"`, `"ssn"`, `"passport"`, `"home_address"`,
 		`"street_address"`, `"full_name"`, `"first_name"`, `"last_name"`,
 		`"applicant_name"`, `"candidate_name"`, `"date_of_birth"`,
 		`"work_authorization_status"`, `"visa_status"`,
 	}
+)
+
+// hygieneText checks one text; where names it in the error.
+func hygieneText(text, where string) error {
+	if piiEmailRE.MatchString(text) {
+		return fmt.Errorf("contains an email-like string (%s)", where)
+	}
+	if piiPhoneRE.MatchString(text) {
+		return fmt.Errorf("contains a phone-like string (%s)", where)
+	}
+	if piiSSNRE.MatchString(text) {
+		return fmt.Errorf("contains an SSN-like string (%s)", where)
+	}
+	for _, rawURL := range piiURLRE.FindAllString(text, -1) {
+		u, err := url.Parse(rawURL)
+		if err != nil || !strings.EqualFold(u.Hostname(), "example.invalid") {
+			return fmt.Errorf("contains a non-synthetic URL (%s)", where)
+		}
+	}
+	lower := strings.ToLower(text)
+	for _, host := range forbiddenHosts {
+		if strings.Contains(lower, host) {
+			return fmt.Errorf("contains real employer/ATS host %q (%s)", host, where)
+		}
+	}
 	for _, field := range forbiddenFields {
 		if strings.Contains(lower, field) {
-			return fmt.Errorf("contains forbidden personal field %s", field)
+			return fmt.Errorf("contains forbidden personal field %s (%s)", field, where)
 		}
 	}
 	return nil

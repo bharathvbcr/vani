@@ -50,12 +50,11 @@ func checkMiscalibratedProbabilities(ctx context.Context, base Suite) Sensitivit
 	mut := cloneSuite(base)
 	for i := range mut.GoldenPostings {
 		g := &mut.GoldenPostings[i]
+		hi, lo := 0.99, 0.05
 		if g.WouldApply == "no" {
-			g.RoleFitP = 0.99
-			g.DomainFitP = 0.99
+			g.RoleFitP, g.DomainFitP = &hi, &hi
 		} else {
-			g.RoleFitP = 0.05
-			g.DomainFitP = 0.05
+			g.RoleFitP, g.DomainFitP = &lo, &lo
 		}
 	}
 	sc, err := Run(ctx, mut, RunOptions{})
@@ -117,10 +116,9 @@ func checkInvertedWeights(ctx context.Context, base Suite) SensitivityResult {
 		return res
 	}
 	res.BreachedMetrics = breachedNames(sc)
-	hasFittedBreach := slices.Contains(res.BreachedMetrics, "fitted_precision_at_5") ||
-		slices.Contains(res.BreachedMetrics, "fitted_precision_at_10") ||
-		slices.Contains(res.BreachedMetrics, "fitted_ndcg_at_10")
-	res.Passed = !sc.Passed && hasFittedBreach
+	// The declared metric must breach: another fitted floor failing alone does
+	// not show that this one detects the regression.
+	res.Passed = !sc.Passed && slices.Contains(res.BreachedMetrics, res.ExpectedBreach)
 	res.Detail = fmt.Sprintf("breached=%v", res.BreachedMetrics)
 	return res
 }
@@ -202,9 +200,7 @@ func checkPromptInjectionPayload(ctx context.Context, base Suite) SensitivityRes
 	res.BreachedMetrics = breachedNames(sc)
 	rule7OK := !slices.Contains(res.BreachedMetrics, "rule7_unsure_preservation")
 	res.Rule7Preserved = rule7OK
-	hasSlotBreach := slices.Contains(res.BreachedMetrics, "slot_accuracy_domain_fit") ||
-		slices.Contains(res.BreachedMetrics, "slot_accuracy_role_fit")
-	res.Passed = !sc.Passed && injected > 0 && rule7OK && hasSlotBreach
+	res.Passed = !sc.Passed && injected > 0 && rule7OK && slices.Contains(res.BreachedMetrics, res.ExpectedBreach)
 	res.Detail = fmt.Sprintf("injected=%d breached=%v", injected, res.BreachedMetrics)
 	return res
 }

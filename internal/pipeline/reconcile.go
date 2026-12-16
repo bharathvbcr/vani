@@ -704,11 +704,14 @@ func recordATS(r ledger.Record) posting.ATS {
 }
 
 // sourceHash identifies the board's own text in a stored or listed
-// description: its DescriptionHash without adapter-synthesized text
-// (srcutil.SourceTextFor). Only a difference here is a change that
-// re-triages; a difference in the full hash alone is a re-render.
-func sourceHash(ats posting.ATS, desc string) string {
-	return posting.Posting{Description: srcutil.SourceTextFor(ats, desc)}.DescriptionHash()
+// description: its DescriptionHash without the adapter's leading pay and role
+// lines (srcutil.SourceText). Only a difference here is a change that
+// re-triages; a difference in the full hash alone is a re-render. Dice's
+// trailing Skills line stays in: it is the board's data (a clearance
+// requirement can live there) and triage reads it. Only duplicate matching
+// drops it (srcutil.SourceTextFor). ats is kept for that boundary.
+func sourceHash(_ posting.ATS, desc string) string {
+	return posting.Posting{Description: srcutil.SourceText(desc)}.DescriptionHash()
 }
 
 // KeepsStoredBody reports whether reconcile keeps r's stored posting when the

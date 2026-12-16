@@ -28,6 +28,10 @@ const (
 	// figure so RE2 stays strictly linear on hostile MaxScanBytes inputs.
 	beforeWindow = 32
 	afterWindow  = 32
+	// askWindow bounds the clause read around a longevity-cued figure for an
+	// experience ask. A clause it cuts is not proof that the clause has no
+	// ask, so such a figure is kept (askIn).
+	askWindow = 160
 
 	// StaffMinYears is the fewest stated years a staff-level role asks for.
 	// A staff reading on a posting whose largest figure is below it is read at
@@ -58,22 +62,64 @@ var (
 	after           = regexp.MustCompile(`(?i)^\s+(?:ago|old)\b`)
 	longevityBefore = regexp.MustCompile(`(?i)\b(?:for\s+over|for\s+more\s+than|for\s+nearly|for\s+almost|celebrating(?:\s+(?:over|more\s+than|nearly|almost))?)\s*$`)
 	longevityAfter  = regexp.MustCompile(`(?i)^\s+(?:in\s+business|serving|helping|strong|of\s+(?:history|innovation|excellence|leadership|pioneering))\b`)
-	askBefore       = regexp.MustCompile(`(?i)\b(?:experience|exp|requires?|minimum|at\s+least)\b`)
+	askBefore       = regexp.MustCompile(`(?i)\b(?:experience|exp|requires?|required|minimum|at\s+least|must\s+(?:have|possess|bring)|should\s+have|you\s+(?:have|bring|need)|needs?)\b`)
 	askAfter        = regexp.MustCompile(`(?i)\b(?:experience|exp|required|minimum)\b`)
+	// qualifier is a requirement qualifier set off by a comma ("8+ years of
+	// leadership, experience required"; "Experience required, 8+ years"): the
+	// whole comma-separated part is the qualifier, so an unrelated clause
+	// after a comma ("For over 15 years, Acme has built...") is not one.
+	qualifier = regexp.MustCompile(`(?i)^\s*(?:(?:relevant|professional|prior)\s+)?(?:(?:experience|exp)\s*)?(?:is\s+)?(?:required|needed|a\s+must|minimum|preferred)?\s*$`)
 )
 
-func clauseBefore(s string) string {
-	if i := strings.LastIndexAny(s, ".,!?;\n"); i >= 0 {
-		return s[i+1:]
+// clauseBefore is the clause of s that ends at its end, and whether that
+// clause is whole (cut is false): it starts after a sentence or clause mark,
+// or s is the text's start (atStart). A comma ends the clause unless the part
+// before it is a requirement qualifier.
+func clauseBefore(s string, atStart bool) (clause string, cut bool) {
+	i := strings.LastIndexAny(s, ".!?;\n")
+	sentence := s[i+1:]
+	if j := strings.LastIndexByte(sentence, ','); j >= 0 {
+		head := sentence[:j]
+		if k := strings.LastIndexByte(head, ','); k >= 0 {
+			head = head[k+1:]
+		}
+		if strings.TrimSpace(head) == "" || !qualifier.MatchString(head) {
+			return sentence[j+1:], false
+		}
+		return sentence, i < 0 && !atStart
 	}
-	return s
+	return sentence, i < 0 && !atStart
 }
 
-func clauseAfter(s string) string {
-	if i := strings.IndexAny(s, ".,!?;\n"); i >= 0 {
-		return s[:i]
+// clauseAfter is the clause of s that starts at its start, and whether a
+// window that ended before the text did (atEnd false) cut it. A comma ends the
+// clause unless the part after it is a requirement qualifier.
+func clauseAfter(s string, atEnd bool) (clause string, cut bool) {
+	i := strings.IndexAny(s, ".!?;\n")
+	sentence := s
+	if i >= 0 {
+		sentence = s[:i]
 	}
-	return s
+	if j := strings.IndexByte(sentence, ','); j >= 0 {
+		tail := sentence[j+1:]
+		if k := strings.IndexByte(tail, ','); k >= 0 {
+			tail = tail[:k]
+		}
+		if strings.TrimSpace(tail) == "" || !qualifier.MatchString(tail) {
+			return sentence[:j], false
+		}
+	}
+	return sentence, i < 0 && !atEnd
+}
+
+// askIn reports whether the clause around the figure at text[start:end] may
+// hold an experience ask: it names one, or the bounded window cut the clause
+// before it could tell.
+func askIn(text string, start, end int) bool {
+	lo, hi := max(0, start-askWindow), min(len(text), end+askWindow)
+	b, bcut := clauseBefore(text[lo:start], lo == 0)
+	a, acut := clauseAfter(text[end:hi], hi == len(text))
+	return bcut || acut || askBefore.MatchString(b) || askAfter.MatchString(a)
 }
 
 // Required returns the most years of experience text asks for: the largest
@@ -93,8 +139,7 @@ func Required(text string) (years int, ok bool) {
 		if before.MatchString(prev) || after.MatchString(next) {
 			continue
 		}
-		if (longevityBefore.MatchString(prev) || longevityAfter.MatchString(next)) &&
-			!askBefore.MatchString(clauseBefore(prev)) && !askAfter.MatchString(clauseAfter(next)) {
+		if (longevityBefore.MatchString(prev) || longevityAfter.MatchString(next)) && !askIn(text, m[2], m[1]) {
 			continue
 		}
 		if !ok || n > years {

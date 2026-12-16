@@ -496,7 +496,13 @@ func isPrefixArea(p location.Place) bool {
 		return true
 	}
 	if p.Region != "" {
-		if _, ok := location.StateCode(p.Area); ok {
+		if code, ok := location.StateCode(p.Area); ok {
+			// "Washington, DC (HQ)": the area is a city in the state the
+			// place names, not a state prefix. A state-named area is a
+			// prefix only when no other state is read in the place.
+			if st := placeStateOf(p); st != "" && st != code {
+				return false
+			}
 			return true
 		}
 	}

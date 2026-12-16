@@ -347,6 +347,11 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 				}
 			}
 		}
+		// Lifecycles are read from the stage's own per-posting decisions: a
+		// candidate annotation is not written for every one (a digested
+		// employer posting waits or is kept fold-only, with no event), and
+		// owner-work protection covers every browsable status, not Digested
+		// alone (survivorPolicy.canDemote).
 		rep, err := AnnotateNearDuplicates(ctx, led, day.Now, NearDupOptions{
 			Protected:    protectFn,
 			WorkedOn:     workedOnFn,
@@ -354,6 +359,13 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 			CarryOver:    carryOverFn,
 			SkipRepair:   true,
 			Deadline:     deadline,
+			noted: func(k posting.Key, waiting bool) {
+				if waiting {
+					waitingKeys[k] = true
+				} else {
+					keptKeys[k] = true
+				}
+			},
 		})
 		if err != nil {
 			return nil, fmt.Errorf("dedup replay: day %d annotate: %w", day.Day, err)
@@ -362,30 +374,6 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 			// A cut stage leaves postings undecided: its metrics would measure
 			// the host's load, not the matcher, and read as a regression.
 			return nil, fmt.Errorf("dedup replay: day %d: the near-duplicate stage was cut by its %s deadline (Partial), so the replay measured nothing", day.Day, deadline)
-		}
-		dayRecs := led.All()
-		dayByKey := make(map[posting.Key]ledger.Record, len(dayRecs))
-		for _, r := range dayRecs {
-			dayByKey[r.Key] = r
-		}
-		for _, r := range dayRecs {
-			if r.Status == posting.Duplicate {
-				continue
-			}
-			candKey := posting.Key(r.Annotations[AnnDupCandidateOf])
-			if candKey == "" {
-				continue
-			}
-			candRec, ok := dayByKey[candKey]
-			if !ok {
-				continue
-			}
-			if r.Status == posting.Digested && candRec.Status != posting.Digested {
-				waitingKeys[r.Key] = true
-			}
-			if protectedSet[r.Key] || (r.Status == posting.Digested && workedOnSet[r.Key] && !carriedOver[r.Key] && candRec.Status == posting.Digested) {
-				keptKeys[r.Key] = true
-			}
 		}
 		rep.WrongWayRepaired += repairedN
 		dayReports = append(dayReports, rep)

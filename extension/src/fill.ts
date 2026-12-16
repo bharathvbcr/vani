@@ -27,7 +27,7 @@ import { fillAlreadyRecording, noteFillRecording } from "./frames";
 import { type SearchMemo, createSearchMemo, searchKey } from "./searchmemo";
 import { PROMPT_BOX, chipLabel, isPromptInput, knownPromptMode, notePromptMode, promptBox, promptChips, promptOptions, promptPopup, promptValue } from "./workdayprompt";
 import { DRAFT_VALUE_ATTR, clearDraftUserEdit, draftHeld, pinDraftValue } from "./readback";
-import { comboOptionText, optionLabel } from "./optiontext";
+import { comboOptionText, comboOptionTextUpTo, optionLabel } from "./optiontext";
 
 /** The detail text of the outcomes the cover and file paths report; the fill report maps them to its enum. */
 export const NO_COVER_CHOSEN = "no cover letter chosen for this job";
@@ -567,6 +567,14 @@ interface DriveSeen { emptyList?: boolean; typed?: boolean; why?: Detail; option
  * happen (`seen.why` says which); "check" when the choice was made but the widget cannot show which
  * (fill it for review); "ok" when it shows the chosen option.
  */
+/**
+ * Bound on an option's text when a fill chooses among and reads back combobox options. Larger than the scan's MAX_LABEL:
+ * options whose labels share a 300-character prefix (long consent statements) must stay told apart, as the uncut text
+ * read before the shared reader (optiontext.ts) did. Page text is untrusted, so it is still bounded.
+ */
+const FILL_OPTION_MAX = 4096;
+const fillOptionText = (el: Element): string => comboOptionTextUpTo(el, FILL_OPTION_MAX);
+
 async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => string | null, typed: string, typeahead = false, seen: DriveSeen = {},
   late?: (options: string[]) => Promise<string | null>, ctl?: DriveCtl): Promise<false | "ok" | "check"> {
   if (isPromptInput(trigger)) return false; // a Workday prompt is driven by drivePrompt alone
@@ -595,7 +603,7 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
   const choose = (): HTMLElement | null => {
     const opts = showing();
     seen.options = Math.max(seen.options ?? 0, opts.length);
-    const texts = opts.map(comboOptionText);
+    const texts = opts.map(fillOptionText);
     const p = pick(texts);
     return p === null ? null : opts[texts.indexOf(p)] ?? null;
   };
@@ -661,7 +669,7 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
         if (t === null) { stableKey = ""; return false; }
         target = t;
         if (!ctl?.exact || ctl.exact()) return true;
-        const k = showing().map(comboOptionText).join("\u0001");
+        const k = showing().map(fillOptionText).join("\u0001");
         if (k !== stableKey) { stableKey = k; stableSince = Date.now(); }
         return Date.now() - stableSince >= TYPED_STABLE_MS;
       };
@@ -675,10 +683,10 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
       if (roomFor(1) <= 0) stop();
       else {
         // Cleared, then waited for (within the budget) until the option set is no longer the filtered one it was.
-        const filtered = showing().map(comboOptionText).join("\u0001");
+        const filtered = showing().map(fillOptionText).join("\u0001");
         typeText("");
         typedHere = false;
-        await timed(600, () => showing().map(comboOptionText).join("\u0001") !== filtered);
+        await timed(600, () => showing().map(fillOptionText).join("\u0001") !== filtered);
         if (showing().length === 0 && roomFor(1) > 0) {
           typeText(typed);
           typedHere = true;
@@ -692,9 +700,9 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
   // was shown, which is looked up again in the list as it is now.
   if (!target && late && showing().length > 0) {
     let p: string | null = null;
-    try { p = await late(showing().map(comboOptionText)); } catch { p = null; }
+    try { p = await late(showing().map(fillOptionText)); } catch { p = null; }
     if (p !== null) {
-      target = showing().find(o => comboOptionText(o) === p) ?? null;
+      target = showing().find(o => fillOptionText(o) === p) ?? null;
       // The named option left the list while it was being read: choose nothing else in its name (no typing either).
       if (!target) return giveUp("no_option_matched");
     }
@@ -704,7 +712,7 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
     if (isInput && !typeahead) seen.emptyList = showing().length === 0;
     return giveUp(seen.stopped ? "search_slow" : (seen.options ?? 0) > 0 ? "no_option_matched" : "list_empty");
   }
-  const chosenText = comboOptionText(target);
+  const chosenText = fillOptionText(target);
   const want = exactLabel(chosenText);
   const wantDigits = codeDigits(chosenText);
   const icon = iconSignature(target);

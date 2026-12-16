@@ -97,6 +97,8 @@ func TestBelowStaff(t *testing.T) {
 		{"longevity ignored so 4 years reads mid", "Celebrating 15 years of innovation! Member of Technical Staff: 4+ years developing Go.", "mid", true},
 		{"longevity only keeps staff reading", "For more than 25 years, we have led the industry.", "", false},
 		{"multi-requirement with longevity keeps staff when largest ask is 7+", "For over 20 years we served enterprises. 3+ years leading teams; 8+ years building systems.", "", false},
+		{"leadership ask past the window keeps staff", "5+ years of Go; 8+ years of leadership and management experience.", "", false},
+		{"longevity with an unrelated comma clause still ignored", "For over 15 years, Acme has built experience platforms. 5+ years of Go.", "senior", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, ok := BelowStaff(tc.text)
@@ -118,6 +120,14 @@ func TestRequiredLongevityCueYieldsToExperienceAsk(t *testing.T) {
 		{"leadership experience is an ask", "8+ years of leadership experience in platform teams.", 8},
 		{"experience for more than", "Professional experience for more than 5 years with Go.", 5},
 		{"unqualified larger figure still counts", "5+ years of experience with Go; 10+ years in software.", 10},
+		// PR #660 review: the ask may sit past the 32-byte context window, be an
+		// explicit requirement phrase, or be a qualifier set off by a comma.
+		{"ask past the context window", "5+ years of Go; 8+ years of leadership and management experience.", 8},
+		{"must have is an explicit requirement", "5+ years of Go; You must have 8+ years of leadership in engineering teams.", 8},
+		{"requires form agrees", "5+ years of Go; Requires 8+ years of leadership in engineering teams.", 8},
+		{"qualifier after a comma", "5+ years of Go; 8+ years of leadership, experience required.", 8},
+		{"qualifier before a comma", "Experience required, 8+ years of leadership. 5+ years of Go.", 8},
+		{"truncated clause is not proof of no ask", "5+ years of Go; 8+ years of leadership " + strings.Repeat("and cross functional collaboration ", 8) + "experience.", 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got, ok := Required(tc.text); !ok || got != tc.want {

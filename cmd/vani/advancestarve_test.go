@@ -345,3 +345,34 @@ func TestOrderAdvanceStarvationPromotesAgedPausedNotes(t *testing.T) {
 		t.Errorf("a note waiting on the budget or an unknown relevance took a starved slot: %v", front)
 	}
 }
+
+// When this run's notes are already paused (a failed pre-advance drain paused
+// the gate), a DeferPaused posting's note cannot run now either: it waits
+// like a budget-deferred one and takes no starved slot from a fresh posting.
+// Promotion holds when only an earlier run was paused.
+func TestOrderAdvanceStarvationSkipsPausedNotesWhileThisRunIsPaused(t *testing.T) {
+	pinStarveClock(t)
+	for _, tc := range []struct {
+		name        string
+		pausedNow   bool
+		wantPromote bool
+	}{
+		{"paused now", true, false},
+		{"paused only before", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var todo []ledger.Record
+			for i := 0; i < 8; i++ {
+				todo = append(todo, freshRec(i))
+			}
+			aged := starvedRec(1, 5*24*time.Hour)
+			aged.Status = posting.Scored
+			aged.Annotations = map[string]string{pipeline.AnnNotesDeferred: pipeline.DeferPaused}
+			todo = append(todo, aged)
+			orderAdvance(todo, slices.Clone(todo), nil, withSlots(8), withNotesPaused(func() bool { return tc.pausedNow }))
+			if got := slices.Contains(starveKeys(todo)[:8], aged.Key); got != tc.wantPromote {
+				t.Errorf("aged DeferPaused posting promoted = %v, want %v: %v", got, tc.wantPromote, starveKeys(todo))
+			}
+		})
+	}
+}

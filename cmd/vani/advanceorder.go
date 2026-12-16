@@ -54,6 +54,9 @@ type orderSettings struct {
 	// slots is the run's cap on postings advanced (advance_per_run); above 0 it
 	// turns on the starvation guard (withSlots, advancestarve.go).
 	slots int
+	// notesPaused reports whether this run's paid notes are paused now
+	// (withNotesPaused); nil reads as not paused.
+	notesPaused func() bool
 }
 
 func settingsOf(opts []orderOption) orderSettings {
@@ -256,7 +259,7 @@ func orderAdvance(todo, all []ledger.Record, rank func(posting.Posting) int, opt
 	slices.SortStableFunc(todo, func(a, b ledger.Record) int {
 		return cmp.Compare(boolInt(pipeline.NotesDeferred(a)), boolInt(pipeline.NotesDeferred(b)))
 	})
-	promoteStarved(todo, set.slots, at)
+	promoteStarved(todo, set.slots, at, set.notesPaused != nil && set.notesPaused())
 	return scores
 }
 
@@ -265,6 +268,13 @@ func orderAdvance(todo, all []ledger.Record, rank func(posting.Posting) int, opt
 // nothing, as does a warm order.
 func withSlots(n int) orderOption {
 	return func(s *orderSettings) { s.slots = n }
+}
+
+// withNotesPaused tells the starvation guard whether this run's paid notes are
+// paused when the order runs (the run's NotesGate.Paused): a pre-advance drain
+// that failed pauses them before the main advance orders.
+func withNotesPaused(paused func() bool) orderOption {
+	return func(s *orderSettings) { s.notesPaused = paused }
 }
 
 func boolInt(b bool) int {
