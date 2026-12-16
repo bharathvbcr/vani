@@ -1,6 +1,60 @@
 import AppKit
 import SwiftUI
 
+/// Shared, injectable VoiceOver announcement helper backed by macOS 14-compatible
+/// `NSAccessibility.post(..., notification: .announcementRequested, ...)`.
+struct AccessibilityAnnouncer: @unchecked Sendable {
+    typealias Handler = @MainActor (_ message: String, _ element: Any?) -> Void
+
+    static let live = AccessibilityAnnouncer(AccessibilityAnnouncer.defaultAnnounce)
+
+    private let post: Handler
+
+    init(_ post: @escaping Handler = AccessibilityAnnouncer.defaultAnnounce) {
+        self.post = post
+    }
+
+    @MainActor
+    func announce(_ message: String, element: Any? = nil) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        post(trimmed, element)
+    }
+
+    @MainActor
+    static func defaultAnnounce(_ message: String, element: Any? = nil) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let target: Any
+        if let element {
+            target = element
+        } else if let app = NSApp {
+            target = app
+        } else {
+            return
+        }
+        NSAccessibility.post(
+            element: target,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: trimmed,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ]
+        )
+    }
+}
+
+private struct AccessibilityAnnouncerKey: EnvironmentKey {
+    static let defaultValue: AccessibilityAnnouncer = .live
+}
+
+extension EnvironmentValues {
+    var accessibilityAnnouncer: AccessibilityAnnouncer {
+        get { self[AccessibilityAnnouncerKey.self] }
+        set { self[AccessibilityAnnouncerKey.self] = newValue }
+    }
+}
+
 /// An icon-only button that requires an explicit accessibility label and applies
 /// both `.accessibilityLabel` and `.help` so VoiceOver and hover tooltips stay in sync.
 struct AccessibleIconButton: View {

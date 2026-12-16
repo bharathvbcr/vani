@@ -99,8 +99,16 @@ final class FeedbackCoordinator {
     private(set) var currentAlert: FeedbackAlertItem?
     /// Additional alerts or notices queued behind `currentAlert`.
     private(set) var pendingAlerts: [FeedbackAlertItem] = []
+    /// Whether the user explicitly disabled auto-dismiss for `currentToast`.
+    private(set) var isToastKeptOpen = false
 
     @ObservationIgnored private let undoTimeout: Duration
+    @ObservationIgnored private let announcer: AccessibilityAnnouncer
+    @ObservationIgnored private let isVoiceOverEnabled: @MainActor () -> Bool
+    @ObservationIgnored private var isToastHovered = false
+    @ObservationIgnored private var isToastFocused = false
+    @ObservationIgnored private var toastRemainingDuration: Duration?
+    @ObservationIgnored private var toastTimerStartedAt: ContinuousClock.Instant?
     @ObservationIgnored private var toastTimer: Task<Void, Never>?
     @ObservationIgnored private var lastExecutedConfirmationID: UUID?
     @ObservationIgnored private var lastRetriedAlertID: UUID?
@@ -111,8 +119,14 @@ final class FeedbackCoordinator {
         let sink: @MainActor (String) -> Void
     }
 
-    init(undoTimeout: Duration = FeedbackCoordinator.defaultUndoTimeout) {
+    init(
+        undoTimeout: Duration = FeedbackCoordinator.defaultUndoTimeout,
+        announcer: AccessibilityAnnouncer = .live,
+        isVoiceOverEnabled: @escaping @MainActor () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled }
+    ) {
         self.undoTimeout = undoTimeout
+        self.announcer = announcer
+        self.isVoiceOverEnabled = isVoiceOverEnabled
     }
 
     // MARK: - Destructive confirmations
@@ -182,13 +196,23 @@ final class FeedbackCoordinator {
         enqueueUndo(UndoToastItem(message: message, undoLabel: undoLabel, undo: undo))
     }
 
+    /// Whether automatic expiration of `currentToast` is currently paused or disabled.
+    var isToastTimerPaused: Bool {
+        isToastHovered || isToastFocused || isToastKeptOpen || isVoiceOverEnabled()
+    }
+
+    static func toastAnnouncement(for item: UndoToastItem) -> String {
+        let message = item.message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty else { return "\(item.undoLabel) available (Command Z)." }
+        let separator = message.hasSuffix(".") || message.hasSuffix("!") || message.hasSuffix("?") ? " " : ". "
+        return "\(message)\(separator)\(item.undoLabel) available (Command Z)."
+    }
+
     /// Cancels the active timer, dismisses the current toast, and starts its undo action.
     @discardableResult
     func triggerUndo() -> Task<Void, Never>? {
         guard let item = currentToast else { return nil }
-        toastTimer?.cancel()
-        toastTimer = nil
-        currentToast = nil
+        clearCurrentToastState()
         return Task {
             await item.undo()
             self.advanceToastQueue()
@@ -198,24 +222,56 @@ final class FeedbackCoordinator {
     /// Cancels the active timer, dismisses the current toast, awaits its undo action, and advances the queue.
     func performUndo() async {
         guard let item = currentToast else { return }
-        toastTimer?.cancel()
-        toastTimer = nil
-        currentToast = nil
+        clearCurrentToastState()
         await item.undo()
         advanceToastQueue()
     }
 
     /// Dismisses the current toast manually, cancelling its timer and showing the next queued toast if any.
     func dismissToast() {
+        clearCurrentToastState()
+        advanceToastQueue()
+    }
+
+    /// Pauses the active toast timer while the pointer hovers over the banner and resumes remaining time when hover ends.
+    func setToastHovered(_ hovered: Bool) {
+        guard isToastHovered != hovered else { return }
+        isToastHovered = hovered
+        updateToastTimer()
+    }
+
+    /// Pauses the active toast timer while a control inside the banner has focus and resumes remaining time when focus leaves.
+    func setToastFocused(_ focused: Bool) {
+        guard isToastFocused != focused else { return }
+        isToastFocused = focused
+        updateToastTimer()
+    }
+
+    /// Disables automatic expiration for the currently visible toast until the user activates Undo or Dismiss.
+    func keepCurrentToastOpen() {
+        guard currentToast != nil else { return }
+        isToastKeptOpen = true
+        updateToastTimer()
+    }
+
+    private func clearCurrentToastState() {
         toastTimer?.cancel()
         toastTimer = nil
         currentToast = nil
-        advanceToastQueue()
+        isToastKeptOpen = false
+        isToastHovered = false
+        isToastFocused = false
+        toastRemainingDuration = nil
+        toastTimerStartedAt = nil
     }
 
     private func presentToast(_ item: UndoToastItem) {
         currentToast = item
-        startToastTimer(for: item.id)
+        isToastKeptOpen = false
+        toastRemainingDuration = undoTimeout
+        toastTimerStartedAt = nil
+        announcer.announce(Self.toastAnnouncement(for: item))
+        updateToastTimer()
     }
 
     private func advanceToastQueue() {
@@ -224,18 +280,45 @@ final class FeedbackCoordinator {
         presentToast(next)
     }
 
-    private func startToastTimer(for id: UUID) {
-        toastTimer?.cancel()
-        let timeout = undoTimeout
-        toastTimer = Task { [weak self] in
-            do {
-                try await Task.sleep(for: timeout)
-            } catch {
-                return
+    private func updateToastTimer() {
+        guard let toast = currentToast else {
+            toastTimer?.cancel()
+            toastTimer = nil
+            toastTimerStartedAt = nil
+            toastRemainingDuration = nil
+            return
+        }
+        if isToastTimerPaused {
+            if toastTimer != nil {
+                toastTimer?.cancel()
+                toastTimer = nil
+                if let startedAt = toastTimerStartedAt, let remaining = toastRemainingDuration {
+                    let elapsed = startedAt.duration(to: ContinuousClock().now)
+                    toastRemainingDuration = remaining > elapsed ? (remaining - elapsed) : .zero
+                }
+                toastTimerStartedAt = nil
             }
-            guard let self, self.currentToast?.id == id else { return }
-            self.toastTimer = nil
-            self.currentToast = nil
+            return
+        }
+        guard toastTimer == nil else { return }
+        let remaining = toastRemainingDuration ?? undoTimeout
+        toastRemainingDuration = remaining
+        toastTimerStartedAt = ContinuousClock().now
+        startToastTimer(for: toast.id, duration: remaining)
+    }
+
+    private func startToastTimer(for id: UUID, duration: Duration) {
+        toastTimer?.cancel()
+        toastTimer = Task { [weak self] in
+            if duration > .zero {
+                do {
+                    try await Task.sleep(for: duration)
+                } catch {
+                    return
+                }
+            }
+            guard let self, self.currentToast?.id == id, !self.isToastTimerPaused else { return }
+            self.clearCurrentToastState()
             self.advanceToastQueue()
         }
     }
@@ -377,7 +460,11 @@ final class FeedbackCoordinator {
 /// Inline red error banner with a warning icon, optional Retry and Dismiss actions,
 /// and a collapsible technical details disclosure.
 struct InlineErrorBanner: View {
+    @Environment(\.accessibilityAnnouncer) private var environmentAnnouncer
+
     let error: UserFacingError
+    var announce: Bool = true
+    var announcer: AccessibilityAnnouncer? = nil
     var onRetry: (() -> Void)? = nil
     var onDismiss: (() -> Void)? = nil
 
@@ -385,22 +472,43 @@ struct InlineErrorBanner: View {
 
     init(
         error: UserFacingError,
+        announce: Bool = true,
+        announcer: AccessibilityAnnouncer? = nil,
         onRetry: (() -> Void)? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
         self.error = error
+        self.announce = announce
+        self.announcer = announcer
         self.onRetry = onRetry
         self.onDismiss = onDismiss
     }
 
     init(
         message: String,
+        announce: Bool = true,
+        announcer: AccessibilityAnnouncer? = nil,
         onRetry: (() -> Void)? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
         self.error = UserFacingError(message: message, canRetry: onRetry != nil)
+        self.announce = announce
+        self.announcer = announcer
         self.onRetry = onRetry
         self.onDismiss = onDismiss
+    }
+
+    static func announcementText(for error: UserFacingError) -> String {
+        let message = error.message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hint = error.recoveryHint?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if message.isEmpty { return hint }
+        if hint.isEmpty { return message }
+        let separator = message.hasSuffix(".") || message.hasSuffix("!") || message.hasSuffix("?") ? " " : ". "
+        return "\(message)\(separator)\(hint)"
+    }
+
+    private var currentAnnouncement: String {
+        Self.announcementText(for: error)
     }
 
     var body: some View {
@@ -427,16 +535,19 @@ struct InlineErrorBanner: View {
                     Button("Retry", action: onRetry)
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .accessibleHitTarget(minWidth: 24, minHeight: 24)
                         .accessibilityIdentifier("feedback.inlineErrorRetry")
                 }
                 if let onDismiss {
-                    Button(action: onDismiss) {
-                        Image(systemName: "xmark")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
+                    AccessibleIconButton(
+                        "Dismiss error",
+                        systemImage: "xmark",
+                        minHitTarget: CGSize(width: 24, height: 24),
+                        action: onDismiss
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Dismiss error")
                     .accessibilityIdentifier("feedback.inlineErrorDismiss")
                 }
             }
@@ -454,8 +565,10 @@ struct InlineErrorBanner: View {
                             NSPasteboard.general.setString(detail, forType: .string)
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.mini)
+                        .controlSize(.small)
+                        .accessibleHitTarget(minWidth: 24, minHeight: 24)
                         .accessibilityLabel("Copy technical details")
+                        .accessibilityIdentifier("feedback.inlineErrorCopy")
                     }
                     .padding(.top, 4)
                 }
@@ -468,8 +581,16 @@ struct InlineErrorBanner: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.red.opacity(0.25)))
-        .accessibilityElement(children: .contain)
+        .accessibleInteractiveBanner()
         .accessibilityIdentifier("feedback.inlineError")
+        .onAppear {
+            guard announce else { return }
+            (announcer ?? environmentAnnouncer).announce(currentAnnouncement)
+        }
+        .onChange(of: currentAnnouncement) { _, newAnnouncement in
+            guard announce else { return }
+            (announcer ?? environmentAnnouncer).announce(newAnnouncement)
+        }
     }
 }
 
@@ -497,36 +618,203 @@ struct SheetErrorScope: ViewModifier {
     }
 }
 
-/// Bottom-aligned dismissible toast with an `Undo` action.
+/// Keyboard shortcuts for an active `UndoToastBanner`:
+/// - `⌘Z` triggers the undo action when no text input is focused and no sheet is attached.
+/// - `Escape` dismisses the toast when no text input is focused and no sheet is attached.
+enum UndoToastKey {
+    enum Action: Equatable {
+        case undo
+        case dismiss
+    }
+
+    static let escapeKeyCode: UInt16 = 53
+
+    static func action(
+        keyCode: UInt16,
+        flags: NSEvent.ModifierFlags,
+        characters: String?,
+        isRepeat: Bool,
+        textEditing: Bool,
+        sheet: Bool
+    ) -> Action? {
+        guard !isRepeat, !textEditing, !sheet else { return nil }
+        let modifiers = flags.intersection(.deviceIndependentFlagsMask)
+        if modifiers == .command, characters?.lowercased() == "z" {
+            return .undo
+        }
+        if modifiers.isEmpty, keyCode == escapeKeyCode {
+            return .dismiss
+        }
+        return nil
+    }
+
+    static func action(for event: NSEvent) -> Action? {
+        let (text, sheet) = focus(of: event.window)
+        return action(
+            keyCode: event.keyCode,
+            flags: event.modifierFlags,
+            characters: event.charactersIgnoringModifiers,
+            isRepeat: event.isARepeat,
+            textEditing: text,
+            sheet: sheet
+        )
+    }
+
+    private static func focus(of window: NSWindow?) -> (Bool, Bool) {
+        let bits = window.map { Int(bitPattern: Unmanaged.passUnretained($0).toOpaque()) } ?? 0
+        return MainActor.assumeIsolated {
+            guard bits != 0, let raw = UnsafeMutableRawPointer(bitPattern: bits) else { return (false, false) }
+            let window = Unmanaged<NSWindow>.fromOpaque(raw).takeUnretainedValue()
+            let responder = window.firstResponder
+            return (responder is NSTextView || responder is NSTextField, window.attachedSheet != nil)
+        }
+    }
+}
+
+/// Scoped key monitor installed only while `UndoToastBanner` is mounted in a window.
+private struct UndoToastKeyMonitor: NSViewRepresentable {
+    var onUndo: () -> Void
+    var onDismiss: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = Hook()
+        view.onWindow = { context.coordinator.sync(window: $0) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.box.onUndo = onUndo
+        context.coordinator.box.onDismiss = onDismiss
+        context.coordinator.sync(window: nsView.window)
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.remove()
+    }
+
+    final class Hook: NSView {
+        var onWindow: ((NSWindow?) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onWindow?(window)
+        }
+    }
+
+    final class Coordinator {
+        let box = Box()
+        var monitor: Any?
+
+        func sync(window: NSWindow?) {
+            box.window = window
+            guard window != nil, monitor == nil else {
+                if window == nil { remove() }
+                return
+            }
+            let box = box
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                box.handle(event)
+            }
+        }
+
+        func remove() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            box.window = nil
+        }
+    }
+
+    final class Box: @unchecked Sendable {
+        nonisolated(unsafe) weak var window: NSWindow?
+        var onUndo: () -> Void = {}
+        var onDismiss: () -> Void = {}
+
+        func handle(_ event: NSEvent) -> NSEvent? {
+            guard event.window === window, let action = UndoToastKey.action(for: event) else { return event }
+            MainActor.assumeIsolated {
+                switch action {
+                case .undo: onUndo()
+                case .dismiss: onDismiss()
+                }
+            }
+            return nil
+        }
+    }
+}
+
+/// Bottom-aligned dismissible toast with an `Undo` action, optional Keep Open control,
+/// and hover/focus timer pausing.
 struct UndoToastBanner: View {
+    private enum ToastControl: Hashable {
+        case undo
+        case keepOpen
+        case dismiss
+    }
+
     let item: UndoToastItem
+    var isKeptOpen: Bool = false
     let onUndo: () -> Void
+    var onKeepOpen: (() -> Void)? = nil
     let onDismiss: () -> Void
+    var onHoverChange: ((Bool) -> Void)? = nil
+    var onFocusChange: ((Bool) -> Void)? = nil
+
+    @FocusState private var focusedControl: ToastControl?
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Text(item.message)
                 .font(.callout)
                 .lineLimit(2)
             Button(item.undoLabel, action: onUndo)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .accessibleHitTarget(minWidth: 24, minHeight: 24)
+                .focused($focusedControl, equals: .undo)
+                .help("\(item.undoLabel) (⌘Z)")
+                .accessibilityHint("Keyboard shortcut Command Z. Press Escape to dismiss.")
                 .accessibilityIdentifier("feedback.undoButton")
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+            if let onKeepOpen {
+                Button(isKeptOpen ? "Kept Open" : "Keep Open", action: onKeepOpen)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibleHitTarget(minWidth: 24, minHeight: 24)
+                    .disabled(isKeptOpen)
+                    .focused($focusedControl, equals: .keepOpen)
+                    .help(isKeptOpen ? "Auto-dismiss is disabled for this notice." : "Keep this undo notice open until you dismiss it.")
+                    .accessibilityIdentifier("feedback.undoKeepOpen")
             }
+            AccessibleIconButton(
+                "Dismiss",
+                systemImage: "xmark",
+                help: "Dismiss (Escape)",
+                minHitTarget: CGSize(width: 24, height: 24),
+                action: onDismiss
+            )
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
             .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss")
+            .focused($focusedControl, equals: .dismiss)
             .accessibilityIdentifier("feedback.undoDismiss")
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
         .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
-        .accessibilityElement(children: .contain)
+        .background(UndoToastKeyMonitor(onUndo: onUndo, onDismiss: onDismiss))
+        .onHover { hovering in
+            onHoverChange?(hovering)
+        }
+        .onChange(of: focusedControl) { _, newValue in
+            onFocusChange?(newValue != nil)
+        }
+        .onDisappear {
+            onHoverChange?(false)
+            onFocusChange?(false)
+        }
+        .accessibleInteractiveBanner()
         .accessibilityIdentifier("feedback.undoToast")
     }
 }
@@ -584,8 +872,12 @@ struct FeedbackHostModifier: ViewModifier {
                 if let toast = coordinator.currentToast {
                     UndoToastBanner(
                         item: toast,
+                        isKeptOpen: coordinator.isToastKeptOpen,
                         onUndo: { coordinator.triggerUndo() },
-                        onDismiss: { coordinator.dismissToast() }
+                        onKeepOpen: { coordinator.keepCurrentToastOpen() },
+                        onDismiss: { coordinator.dismissToast() },
+                        onHoverChange: { coordinator.setToastHovered($0) },
+                        onFocusChange: { coordinator.setToastFocused($0) }
                     )
                     .padding(.bottom, 16)
                     .padding(.horizontal, 20)

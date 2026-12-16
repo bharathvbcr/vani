@@ -86,7 +86,7 @@ struct ResumeHTMLView: NSViewRepresentable {
 @MainActor
 final class ResumeHTMLGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
     typealias RuleCompiler = @MainActor (_ web: WKWebView) async -> Bool
-    typealias AccessibilityAnnouncer = @MainActor (_ message: String, _ element: Any?) -> Void
+    typealias Announcer = AccessibilityAnnouncer.Handler
 
     static let ruleCompilationFailureMessage = "Unfitted HTML preview is unavailable because WebKit could not compile its network-blocking rules."
 
@@ -126,26 +126,11 @@ final class ResumeHTMLGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     static func defaultAnnounce(_ message: String, element: Any?) {
-        let target: Any
-        if let element {
-            target = element
-        } else if let app = NSApp {
-            target = app
-        } else {
-            return
-        }
-        NSAccessibility.post(
-            element: target,
-            notification: .announcementRequested,
-            userInfo: [
-                .announcement: message,
-                .priority: NSAccessibilityPriorityLevel.high.rawValue,
-            ]
-        )
+        AccessibilityAnnouncer.defaultAnnounce(message, element: element)
     }
 
     private let compileRules: RuleCompiler
-    private let announce: AccessibilityAnnouncer
+    private let announce: Announcer
     var onRuleCompilationFailure: (@MainActor (String?) -> Void)?
     private(set) var ruleCompilationError: String?
 
@@ -154,7 +139,7 @@ final class ResumeHTMLGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     init(
         compileRules: @escaping RuleCompiler = ResumeHTMLGuard.defaultCompileRules,
-        announce: @escaping AccessibilityAnnouncer = ResumeHTMLGuard.defaultAnnounce,
+        announce: @escaping Announcer = ResumeHTMLGuard.defaultAnnounce,
         onRuleCompilationFailure: (@MainActor (String?) -> Void)? = nil
     ) {
         self.compileRules = compileRules
