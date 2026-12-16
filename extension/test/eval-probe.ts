@@ -48,13 +48,35 @@ if (!g.__vaniEvalSubmitHooked) {
   }, true);
 }
 
+function readFileAttachment(el: Element | undefined): string[] {
+  if (!el || el.localName !== "input") return [];
+  const input = el as HTMLInputElement;
+  if (input.type !== "file") return [];
+  if (input.files && input.files.length > 0 && input.files[0]?.name) {
+    return [input.files[0].name];
+  }
+  const direct = input.getAttribute("data-eval-uploaded-file")?.trim();
+  if (direct) return [direct];
+  const wdGroup = input.closest('[data-automation-id="attachments-FileUpload"]')?.closest('[role="group"]')
+    ?? input.closest('[data-automation-id="attachments-FileUpload"]');
+  if (wdGroup) {
+    const item = wdGroup.querySelector('[data-automation-id="file-upload-item"] span, [data-automation-id="file-upload-item"]');
+    const name = item?.textContent?.trim();
+    if (name) return [name];
+  }
+  const dropParent = input.parentElement;
+  const scopedName = dropParent?.getAttribute("data-eval-uploaded-file")?.trim();
+  if (scopedName) return [scopedName];
+  return [];
+}
+
 function probeFrame(): FrameProbeResult {
   const s = scanForm(document);
   const audit = auditForm(s.refs);
   const fields: ObservedField[] = s.refs.map((ref, idx) => {
     let value: string[] = [];
     try {
-      value = readRefValue(ref);
+      value = ref.info.kind === "file" ? readFileAttachment(ref.els[0]) : readRefValue(ref);
     } catch {
       value = [...ref.info.value];
     }

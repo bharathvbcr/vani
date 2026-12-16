@@ -18,7 +18,7 @@ import (
 // portal with zero recall pass.
 func TestRunRejectsNonFiniteOrOutOfRangeThresholds(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-payloads")
-	flags := []string{"min-precision", "min-recall", "min-portal-det-recall", "min-portal-recall", "min-portal-emb-recall", "min-portal-held-out-recall", "min-held-out-recall", "min-det-recall", "min-emb-recall", "max-recall-drop"}
+	flags := []string{"min-precision", "min-recall", "min-portal-det-recall", "min-portal-recall", "min-portal-emb-recall", "min-portal-held-out-recall", "min-held-out-recall", "min-det-recall", "min-emb-recall", "max-recall-drop", "min-file-attach-recall", "min-complex-widget-accuracy"}
 	for _, name := range flags {
 		for _, bad := range []string{"NaN", "nan", "+Inf", "-Inf", "-0.1", "1.5"} {
 			err := run([]string{"--payloads", missing, "--fixtures", missing, "--" + name + "=" + bad})
@@ -263,5 +263,36 @@ func TestRunBaselineDeltaRenderingAndRegressionGate(t *testing.T) {
 		if !strings.Contains(md, want) {
 			t.Errorf("summary markdown missing %q:\n%s", want, md)
 		}
+	}
+}
+
+// A slice with nothing to measure prints n/a: #686 printed the parser-dropzone precision of a
+// portal with no dropzone as 1.00, which reads as a check that ran and passed.
+func TestRenderMarkdownSliceWithNothingToMeasureIsNA(t *testing.T) {
+	p := eval.PortalScorecard{
+		Portal: "lever",
+		Rework: eval.StageMetrics{Stage: eval.StageRework, ParserDropzoneAbstainPrecision: 1, FileUploadFillable: 2, FileUploadRecall: 0.5},
+	}
+	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: []eval.PortalScorecard{p}, Aggregate: eval.Aggregate([]eval.PortalScorecard{p})}
+	md := renderMarkdown(sc, nil)
+	var row string
+	for _, line := range strings.Split(md, "\n") {
+		if strings.HasPrefix(line, "| lever |") {
+			row = line
+		}
+	}
+	cells := strings.Split(row, " | ")
+	if len(cells) < 9 {
+		t.Fatalf("lever row has %d cells: %q", len(cells), row)
+	}
+	// Portal, Det, Emb, Rework, Held-Out R, Files R, Dropzone P, Widget Acc, ...
+	if got := cells[5]; got != "0.50" {
+		t.Errorf("Files R=%q, want 0.50", got)
+	}
+	if got := cells[6]; got != "n/a" {
+		t.Errorf("Dropzone P=%q, want n/a for a portal with no parser dropzone", got)
+	}
+	if got := cells[7]; got != "n/a" {
+		t.Errorf("Widget Acc=%q, want n/a for a portal with no complex widget", got)
 	}
 }

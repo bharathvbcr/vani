@@ -39,6 +39,7 @@ func TestGateFloorsFailWhenTheyHaveNothingToMeasure(t *testing.T) {
 
 	// Turning the floors off (0) still turns the checks off.
 	cfg.MinPortalDeterministicRecall, cfg.MinPortalRecall, cfg.MinPortalEmbeddingRecall, cfg.MinPortalHeldOutRecall, cfg.MinHeldOutRecall = 0, 0, 0, 0, 0
+	cfg.MinFileAttachRecall, cfg.MinComplexWidgetAccuracy = 0, 0
 	if g := eval.EvaluateGate(sc, cfg); !g.Passed {
 		t.Fatalf("floors set to 0 still failed: %v", g.Failures)
 	}
@@ -86,6 +87,7 @@ func TestStageFloorsFailWhenTheyHaveNothingToMeasure(t *testing.T) {
 	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: portals, Aggregate: eval.Aggregate(portals)}
 	cfg := eval.DefaultGateConfig()
 	cfg.MinRecall, cfg.MinPortalDeterministicRecall, cfg.MinPortalRecall, cfg.MinPortalEmbeddingRecall, cfg.MinPortalHeldOutRecall, cfg.MinHeldOutRecall = 0, 0, 0, 0, 0, 0
+	cfg.MinFileAttachRecall, cfg.MinComplexWidgetAccuracy = 0, 0
 	cfg.MinDeterministicRecall, cfg.MinEmbeddingRecall = 0.4, 0.6
 	gate := eval.EvaluateGate(sc, cfg)
 	if gate.Passed {
@@ -102,5 +104,28 @@ func TestStageFloorsFailWhenTheyHaveNothingToMeasure(t *testing.T) {
 	cfg.MinDeterministicRecall, cfg.MinEmbeddingRecall = 0, 0
 	if g := eval.EvaluateGate(sc, cfg); !g.Passed {
 		t.Fatalf("stage floors set to 0 still failed: %v", g.Failures)
+	}
+}
+
+func TestSliceFloorsFailWhenTheyHaveNothingToMeasure(t *testing.T) {
+	noSlices := eval.PortalScorecard{
+		Portal:        "greenhouse",
+		Deterministic: eval.StageMetrics{Stage: eval.StageDeterministic, Fillable: 5, Filled: 5, Correct: 5, Precision: 1, Recall: 1, StageFillable: 5, StageCorrect: 5, StageRecall: 1},
+		Embedding:     eval.StageMetrics{Stage: eval.StageEmbedding, Fillable: 5, Filled: 5, Correct: 5, Precision: 1, Recall: 1, StageFillable: 1, StageCorrect: 1, StageRecall: 1},
+		Rework:        eval.StageMetrics{Stage: eval.StageRework, Fillable: 5, Filled: 5, Correct: 5, Precision: 1, Recall: 1, StageFillable: 1, StageCorrect: 1, StageRecall: 1, HeldOutFillable: 1, HeldOutCorrect: 1, HeldOutRecall: 1},
+	}
+	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: []eval.PortalScorecard{noSlices}, Aggregate: eval.Aggregate([]eval.PortalScorecard{noSlices})}
+	gate := eval.EvaluateGate(sc, eval.DefaultGateConfig())
+	if gate.Passed {
+		t.Fatalf("gate passed with zero file_upload and complex_widget denominators")
+	}
+	joined := strings.Join(gate.Failures, "\n")
+	for _, want := range []string{
+		"has no file_upload labelled field: min_file_attach_recall=0.9000 cannot be checked",
+		"has no complex_widget labelled field: min_complex_widget_accuracy=0.8500 cannot be checked",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("failures do not mention %q:\n%s", want, joined)
+		}
 	}
 }

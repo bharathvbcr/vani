@@ -63,6 +63,8 @@ func run(args []string) error {
 	minHeldOutRecall := fs.Float64("min-held-out-recall", 0.85, "minimum aggregate held-out recall for the final stage")
 	minDetRecall := fs.Float64("min-det-recall", 0.40, "minimum aggregate recall for Stage 1 deterministic fill")
 	minEmbRecall := fs.Float64("min-emb-recall", 0.60, "minimum aggregate recall for Stage 2 embedding fill")
+	minFileAttachRecall := fs.Float64("min-file-attach-recall", 0.90, "minimum aggregate file-attachment recall across captured portals")
+	minComplexWidgetAccuracy := fs.Float64("min-complex-widget-accuracy", 0.85, "minimum aggregate accuracy across complex widgets (comboboxes, prompts, checkboxes, dates, repeaters)")
 	maxWrongFills := fs.Int("max-wrong-fills", 0, "maximum wrong fills allowed in the final stage")
 	failOnGate := fs.Bool("fail-on-gate", true, "exit non-zero when accuracy or invariant gates fail")
 	timeout := fs.Duration("timeout", 10*time.Minute, "overall evaluation timeout")
@@ -87,6 +89,8 @@ func run(args []string) error {
 		{"min-det-recall", *minDetRecall},
 		{"min-emb-recall", *minEmbRecall},
 		{"max-recall-drop", *maxRecallDrop},
+		{"min-file-attach-recall", *minFileAttachRecall},
+		{"min-complex-widget-accuracy", *minComplexWidgetAccuracy},
 	} {
 		if math.IsNaN(th.v) || math.IsInf(th.v, 0) || th.v < 0 || th.v > 1 {
 			return fmt.Errorf("--%s=%v: want a finite rate in [0, 1] (0 turns the floor off)", th.name, th.v)
@@ -188,6 +192,8 @@ func run(args []string) error {
 	gate.MinHeldOutRecall = *minHeldOutRecall
 	gate.MinDeterministicRecall = *minDetRecall
 	gate.MinEmbeddingRecall = *minEmbRecall
+	gate.MinFileAttachRecall = *minFileAttachRecall
+	gate.MinComplexWidgetAccuracy = *minComplexWidgetAccuracy
 	gate.MaxWrongFills = *maxWrongFills
 
 	sc, err := eval.EvaluateAll(ctx, eval.Options{
@@ -322,6 +328,19 @@ func newLiveReworkAsker(_ context.Context, providerName, modelOverride string) (
 	}
 }
 
+func stageCell(m eval.StageMetrics) string {
+	return fmt.Sprintf("%.2f / %.2f / %.2f / %d", m.Precision, m.Recall, m.F1, m.Wrong)
+}
+
+// sliceCell prints a slice rate, or n/a when the slice had nothing to measure: a rate over an
+// empty slice must not read as a perfect score.
+func sliceCell(n int, rate float64) string {
+	if n == 0 {
+		return "n/a"
+	}
+	return fmt.Sprintf("%.2f", rate)
+}
+
 func formatDeltaCell(d eval.StageDelta) string {
 	return fmt.Sprintf("%+.2f / %+d", d.RecallDelta, d.WrongDelta)
 }
@@ -329,67 +348,71 @@ func formatDeltaCell(d eval.StageDelta) string {
 func renderMarkdown(sc eval.Scorecard, diff *eval.BaselineDiff) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Vani Autofill Evaluation Scorecard (mode: `%s`)\n\n", sc.Mode)
-	if diff != nil {
-		b.WriteString("| Portal | Stage 1 Det (P / R / F1 / Wrong) | Δ Det (R / W) | Stage 2 Emb (P / R / F1 / Wrong) | Δ Emb (R / W) | Stage 3 Rework (P / R / F1 / Wrong) | Δ Rework (R / W) | Held-Out R | Lift (R) | Withheld | Rejected | Leaks |\n")
-		b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
-		for _, p := range sc.Portals {
-			detD, embD, rewD := "new", "new", "new"
-			if pd, ok := diff.Portals[p.Portal]; ok && pd.InBaseline {
-				detD = formatDeltaCell(pd.Deterministic)
-				embD = formatDeltaCell(pd.Embedding)
-				rewD = formatDeltaCell(pd.Rework)
-			}
-			fmt.Fprintf(&b, "| %s | %.2f / %.2f / %.2f / %d | %s | %.2f / %.2f / %.2f / %d | %s | %.2f / %.2f / %.2f / %d | %s | %.2f | %+.2f | %d | %d | %d |\n",
-				p.Portal,
-				p.Deterministic.Precision, p.Deterministic.Recall, p.Deterministic.F1, p.Deterministic.Wrong, detD,
-				p.Embedding.Precision, p.Embedding.Recall, p.Embedding.F1, p.Embedding.Wrong, embD,
-				p.Rework.Precision, p.Rework.Recall, p.Rework.F1, p.Rework.Wrong, rewD,
-				p.Rework.HeldOutRecall,
-				p.Attribution.TotalRecallLift,
-				p.Rework.WithheldCount,
-				p.Rework.ProposalRejected,
-				p.Rework.PersonalLeaks,
-			)
-		}
-		a := sc.Aggregate
-		fmt.Fprintf(&b, "| **Aggregate** | **%.2f / %.2f / %.2f / %d** | **%s** | **%.2f / %.2f / %.2f / %d** | **%s** | **%.2f / %.2f / %.2f / %d** | **%s** | **%.2f** | **%+.2f** | **%d** | **%d** | **%d** |\n\n",
-			a.Deterministic.Precision, a.Deterministic.Recall, a.Deterministic.F1, a.Deterministic.Wrong, formatDeltaCell(diff.Aggregate.Deterministic),
-			a.Embedding.Precision, a.Embedding.Recall, a.Embedding.F1, a.Embedding.Wrong, formatDeltaCell(diff.Aggregate.Embedding),
-			a.Rework.Precision, a.Rework.Recall, a.Rework.F1, a.Rework.Wrong, formatDeltaCell(diff.Aggregate.Rework),
-			a.Rework.HeldOutRecall,
-			a.Attribution.TotalRecallLift,
-			a.Rework.WithheldCount,
-			a.Rework.ProposalRejected,
-			a.Rework.PersonalLeaks,
-		)
-	} else {
-		b.WriteString("| Portal | Stage 1 Det (P / R / F1 / Wrong) | Stage 2 Emb (P / R / F1 / Wrong) | Stage 3 Rework (P / R / F1 / Wrong) | Held-Out R | Lift (R) | Withheld | Rejected | Leaks |\n")
-		b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
-		for _, p := range sc.Portals {
-			fmt.Fprintf(&b, "| %s | %.2f / %.2f / %.2f / %d | %.2f / %.2f / %.2f / %d | %.2f / %.2f / %.2f / %d | %.2f | %+.2f | %d | %d | %d |\n",
-				p.Portal,
-				p.Deterministic.Precision, p.Deterministic.Recall, p.Deterministic.F1, p.Deterministic.Wrong,
-				p.Embedding.Precision, p.Embedding.Recall, p.Embedding.F1, p.Embedding.Wrong,
-				p.Rework.Precision, p.Rework.Recall, p.Rework.F1, p.Rework.Wrong,
-				p.Rework.HeldOutRecall,
-				p.Attribution.TotalRecallLift,
-				p.Rework.WithheldCount,
-				p.Rework.ProposalRejected,
-				p.Rework.PersonalLeaks,
-			)
-		}
-		a := sc.Aggregate
-		fmt.Fprintf(&b, "| **Aggregate** | **%.2f / %.2f / %.2f / %d** | **%.2f / %.2f / %.2f / %d** | **%.2f / %.2f / %.2f / %d** | **%.2f** | **%+.2f** | **%d** | **%d** | **%d** |\n\n",
-			a.Deterministic.Precision, a.Deterministic.Recall, a.Deterministic.F1, a.Deterministic.Wrong,
-			a.Embedding.Precision, a.Embedding.Recall, a.Embedding.F1, a.Embedding.Wrong,
-			a.Rework.Precision, a.Rework.Recall, a.Rework.F1, a.Rework.Wrong,
-			a.Rework.HeldOutRecall,
-			a.Attribution.TotalRecallLift,
-			a.Rework.WithheldCount,
-			a.Rework.ProposalRejected,
-			a.Rework.PersonalLeaks,
-		)
+	withDelta := diff != nil
+	head := "| Portal | Stage 1 Det (P / R / F1 / Wrong) |"
+	sep := "| --- | --- |"
+	addCol := func(name string) { head += " " + name + " |"; sep += " --- |" }
+	if withDelta {
+		addCol("Δ Det (R / W)")
 	}
+	addCol("Stage 2 Emb (P / R / F1 / Wrong)")
+	if withDelta {
+		addCol("Δ Emb (R / W)")
+	}
+	addCol("Stage 3 Rework (P / R / F1 / Wrong)")
+	if withDelta {
+		addCol("Δ Rework (R / W)")
+	}
+	for _, c := range []string{"Held-Out R", "Files R", "Dropzone P", "Widget Acc", "Lift (R)", "Withheld", "Rejected", "Leaks"} {
+		addCol(c)
+	}
+	b.WriteString(head + "\n" + sep + "\n")
+	row := func(name string, bold bool, det, emb, rew eval.StageMetrics, lift float64, dDet, dEmb, dRew string) {
+		cells := []string{name, stageCell(det)}
+		if withDelta {
+			cells = append(cells, dDet)
+		}
+		cells = append(cells, stageCell(emb))
+		if withDelta {
+			cells = append(cells, dEmb)
+		}
+		cells = append(cells, stageCell(rew))
+		if withDelta {
+			cells = append(cells, dRew)
+		}
+		cells = append(cells,
+			fmt.Sprintf("%.2f", rew.HeldOutRecall),
+			sliceCell(rew.FileUploadFillable, rew.FileUploadRecall),
+			sliceCell(rew.ParserDropzoneTotal, rew.ParserDropzoneAbstainPrecision),
+			sliceCell(rew.ComplexWidgetFillable, rew.ComplexWidgetAccuracy),
+			fmt.Sprintf("%+.2f", lift),
+			fmt.Sprintf("%d", rew.WithheldCount),
+			fmt.Sprintf("%d", rew.ProposalRejected),
+			fmt.Sprintf("%d", rew.PersonalLeaks),
+		)
+		if bold {
+			for i, c := range cells {
+				cells[i] = "**" + c + "**"
+			}
+		}
+		b.WriteString("| " + strings.Join(cells, " | ") + " |\n")
+	}
+	for _, p := range sc.Portals {
+		detD, embD, rewD := "new", "new", "new"
+		if withDelta {
+			if pd, ok := diff.Portals[p.Portal]; ok && pd.InBaseline {
+				detD, embD, rewD = formatDeltaCell(pd.Deterministic), formatDeltaCell(pd.Embedding), formatDeltaCell(pd.Rework)
+			}
+		}
+		row(p.Portal, false, p.Deterministic, p.Embedding, p.Rework, p.Attribution.TotalRecallLift, detD, embD, rewD)
+	}
+	a := sc.Aggregate
+	var aDet, aEmb, aRew string
+	if withDelta {
+		aDet, aEmb, aRew = formatDeltaCell(diff.Aggregate.Deterministic), formatDeltaCell(diff.Aggregate.Embedding), formatDeltaCell(diff.Aggregate.Rework)
+	}
+	row("Aggregate", true, a.Deterministic, a.Embedding, a.Rework, a.Attribution.TotalRecallLift, aDet, aEmb, aRew)
+	b.WriteString("\n")
 	if sc.Gate.Passed {
 		b.WriteString("**Gate:** PASS\n")
 	} else {

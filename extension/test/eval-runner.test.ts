@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { AutofillRequest } from "../src/autofilljob";
 import { requireFrameReplies, requireSimilarCallsOk, resolveReviewOutcome } from "./eval-runner";
 
@@ -114,5 +116,15 @@ describe("resolveReviewOutcome", () => {
       request: null,
       requestError: "Review built no request for this page",
     });
+  });
+});
+
+describe("generic data-eval-widget hydrator contract", () => {
+  test("eval-runner.ts has zero portal-specific hardcoded combobox IDs and zero innerHTML assignments", () => {
+    const src = readFileSync(join(import.meta.dir, "eval-runner.ts"), "utf8");
+    expect(src).toContain("data-eval-widget");
+    expect(src).not.toContain("question_49918082008");
+    expect(src).not.toContain("SELECT_IDS");
+    expect(src).not.toMatch(/\.innerHTML\s*=/);
   });
 });
