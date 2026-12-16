@@ -1,5 +1,6 @@
 import SwiftUI
 import XCTest
+import VaniApplyKit
 @testable import VaniApply
 
 final class ResponsiveLayoutTests: XCTestCase {
@@ -173,5 +174,71 @@ final class ResponsiveLayoutTests: XCTestCase {
         XCTAssertEqual(InsightsLayoutMode.allCases, [.strip, .grid])
         XCTAssertEqual(InsightsLayoutMode.strip.title, "Strip")
         XCTAssertEqual(InsightsLayoutMode.grid.title, "Grid")
+    }
+
+    func testScatterPresentationModeOrderAndTitles() {
+        XCTAssertEqual(ScatterPresentationMode.allCases, [.chart, .table])
+        XCTAssertEqual(ScatterPresentationMode.chart.title, "Chart")
+        XCTAssertEqual(ScatterPresentationMode.table.title, "Table")
+    }
+
+    func testAnalyticsGridAutoPromotesAtAccessibilityTextSizes() {
+        XCTAssertFalse(AdaptiveGridLayout.usesGridLayout(requestedGrid: false, dynamicTypeSize: .large))
+        XCTAssertFalse(AdaptiveGridLayout.usesGridLayout(requestedGrid: false, dynamicTypeSize: .xxxLarge))
+        XCTAssertTrue(AdaptiveGridLayout.usesGridLayout(requestedGrid: true, dynamicTypeSize: .large))
+        XCTAssertTrue(AdaptiveGridLayout.usesGridLayout(requestedGrid: false, dynamicTypeSize: .accessibility1))
+        XCTAssertTrue(AdaptiveGridLayout.usesGridLayout(requestedGrid: false, dynamicTypeSize: .accessibility5))
+    }
+
+    func testBarRowAccessibilityLabelIncludesStructuredDetails() {
+        let simple = BarRow(
+            id: "strong_fit",
+            label: "Strong fit",
+            segments: [(5, .green)]
+        )
+        XCTAssertEqual(simple.accessibilityLabel, "Strong fit: 5")
+
+        let targetKeyword = BarRow(
+            id: "swift",
+            label: "Swift",
+            segments: [(12, .green)],
+            badge: "Target",
+            accessibilityDetail: "in target summary"
+        )
+        XCTAssertEqual(targetKeyword.accessibilityLabel, "Swift: 12, in target summary")
+
+        let company = BarRow(
+            id: "acme",
+            label: "Acme",
+            segments: [(3, .green), (7, .gray)],
+            detailText: "3 strong",
+            accessibilityDetail: "3 strong fits"
+        )
+        XCTAssertEqual(company.total, 10)
+        XCTAssertEqual(company.accessibilityLabel, "Acme: 10, 3 strong fits")
+    }
+
+    func testRelevanceScatterPointAccessibilityLabelIncludesFitAndDateSource() throws {
+        let postedJSON = """
+        {"key":"fx:1","company":"Alpha Labs","title":"Platform Engineer","status":"kept","triage":{"role_fit":"strong_fit"},"relevance":85,"age_days":9,"fresh_src":"posted"}
+        """
+        let seenJSON = """
+        {"key":"fx:2","company":"Beta Systems","title":"Data Engineer","status":"kept","triage":{"role_fit":"partial_fit"},"relevance":42,"age_days":0,"fresh_src":"seen"}
+        """
+        let decoder = JSONDecoder()
+        let postedJob = try decoder.decode(Job.self, from: Data(postedJSON.utf8))
+        let seenJob = try decoder.decode(Job.self, from: Data(seenJSON.utf8))
+
+        let postedLabel = RelevanceScatter.pointAccessibilityLabel(postedJob)
+        XCTAssertTrue(postedLabel.hasPrefix("Platform Engineer, Alpha Labs, fit "), postedLabel)
+        XCTAssertTrue(postedLabel.contains("relevance 85"), postedLabel)
+        XCTAssertTrue(postedLabel.contains("9 days old"), postedLabel)
+        XCTAssertTrue(postedLabel.contains("dated by board"), postedLabel)
+
+        let seenLabel = RelevanceScatter.pointAccessibilityLabel(seenJob)
+        XCTAssertTrue(seenLabel.hasPrefix("Data Engineer, Beta Systems, fit "), seenLabel)
+        XCTAssertTrue(seenLabel.contains("relevance 42"), seenLabel)
+        XCTAssertTrue(seenLabel.contains("today"), seenLabel)
+        XCTAssertTrue(seenLabel.contains("dated by first sight"), seenLabel)
     }
 }
