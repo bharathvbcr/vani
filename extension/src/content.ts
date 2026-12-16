@@ -34,7 +34,9 @@ import {
   DRAFT_JOB_TIMEOUT_MS, type FieldSuggestion, OLDER_VANI, SUGGEST_TIMEOUT_MS, type SuggestField, type SuggestRequest,
   buildSuggestRequest, runJob, runSuggest,
 } from "./suggestjob";
-import type { AttachResumeReply, CaptureReply, DraftResponse, FillReply, ScanReply, PageToBackground } from "./messages";
+import type { AttachResumeReply, CaptureReply, DraftResponse, FillReply, ScanReply, PageToBackground, ToContent } from "./messages";
+import { DEFAULT_STEP_WAIT_MS, flowHaltMessage, type MultiStepFlowRecord } from "./multistep";
+import { evaluatePageStep, hasDeterministicAdvanceControl, scanAdvanceControls } from "./stepgate";
 import { FILL_BUSY, contentListener, fillClaimHeld, fillInvokedByHolder } from "./frames";
 import { FILLING, NO_FIELDS_TEXT, type OwnFill, createFillPhase, createPanelFill, ownOf, replyOf, stillFilling, totalsOf, totalsText } from "./fillpanel";
 import { unreadSite } from "./jobsites";
@@ -919,6 +921,8 @@ function ensurePanel(reopen = false): void {
     onSuggest: () => { void suggestAll(); },
     onReview: () => { void reviewAll(); },
     onUndo: () => { void undoLastFill(); },
+    onFillContinue: () => { void startMultiStepFlow(); },
+    onStopFlow: () => { void stopMultiStepFlow(); },
     onMinimize: m => { savedMin = m; syncExtras(); },
     onClose: () => dismissPanel(),
     // The store build has no crawler.js: no board card (Scrape, Stop) at all.
@@ -964,6 +968,158 @@ function ensurePanel(reopen = false): void {
   u.drag(h.dragHandle, h.move);
   syncExtras();
   syncUndo();
+  syncMultiStepUi();
+}
+
+// --- multi-step flow coordination -----------------------------------------------------
+let multiStepActive = false;
+let multiStepFlowId: string | null = null;
+let multiStepAvailable = false;
+let stepWatcherStop: (() => void) | null = null;
+let stepWatcherCheck: (() => void) | null = null;
+
+function syncMultiStepUi(): void {
+  panelH?.setMultiStep({ available: multiStepAvailable, running: multiStepActive });
+}
+
+function stopStepWatcher(): void {
+  stepWatcherStop?.();
+  stepWatcherStop = null;
+  stepWatcherCheck = null;
+}
+
+function evaluateCurrentStep() {
+  const scanned = scanForm(document);
+  const audit = auditForm(scanned.refs);
+  const portal = detectPortal(document);
+  return evaluatePageStep(document, scanned.refs, audit, location.href, portal.stepInfo);
+}
+
+function startStepTransitionWatcher(flowId: string, baselineSignature: string, timeoutMs: number): void {
+  stopStepWatcher();
+  let done = false;
+  let observer: MutationObserver | undefined;
+  let pollTimer: ReturnType<typeof setInterval> | undefined;
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+  let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const cleanup = (): void => {
+    if (done) return;
+    done = true;
+    observer?.disconnect();
+    if (pollTimer !== undefined) clearInterval(pollTimer);
+    if (debounceTimer !== undefined) clearTimeout(debounceTimer);
+    if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
+    stepWatcherStop = null;
+    stepWatcherCheck = null;
+  };
+
+  const checkNow = (): void => {
+    if (done) return;
+    const ev = evaluateCurrentStep();
+    if (ev.stepSignature && ev.stepSignature !== baselineSignature) {
+      cleanup();
+      void send({ type: "flowStepChanged", flowId, stepSignature: ev.stepSignature }).catch(() => undefined);
+    }
+  };
+
+  const scheduleCheck = (): void => {
+    if (done || debounceTimer !== undefined) return;
+    debounceTimer = setTimeout(() => {
+      debounceTimer = undefined;
+      checkNow();
+    }, 120);
+  };
+
+  const root = document.documentElement ?? document.body;
+  if (typeof MutationObserver === "function" && root) {
+    try {
+      observer = new MutationObserver(scheduleCheck);
+      observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-current", "class", "hidden", "aria-hidden", "disabled"] });
+    } catch { observer = undefined; }
+  }
+  pollTimer = setInterval(checkNow, 250);
+  timeoutTimer = setTimeout(cleanup, Math.max(250, Math.min(timeoutMs, 30_000)));
+  stepWatcherStop = cleanup;
+  stepWatcherCheck = checkNow;
+}
+
+async function startMultiStepFlow(): Promise<void> {
+  if (multiStepActive) return;
+  const portal = lastPortal ?? detectPortal(document);
+  multiStepActive = true;
+  syncMultiStepUi();
+  toast("Starting Fill & Continue...");
+  const r = await send<{ ok?: boolean; flow?: MultiStepFlowRecord; error?: string }>({
+    type: "flowStart",
+    portalId: portal.id,
+  }).catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
+  if (!r || r.ok !== true) {
+    multiStepActive = false;
+    multiStepFlowId = null;
+    syncMultiStepUi();
+    toast(r?.error ? `Could not start flow: ${r.error}` : "Could not start multi-step flow.");
+    return;
+  }
+  multiStepFlowId = "flow" in r ? (r.flow?.flowId ?? null) : null;
+}
+
+async function stopMultiStepFlow(): Promise<void> {
+  const id = multiStepFlowId;
+  stopStepWatcher();
+  multiStepActive = false;
+  multiStepFlowId = null;
+  syncMultiStepUi();
+  toast("Multi-step flow stopped.");
+  await send({ type: "flowStop", ...(id ? { flowId: id } : {}) }).catch(() => undefined);
+}
+
+function advanceCurrentStep(msg: Extract<ToContent, { type: "flowAdvance" }>): { clicked: boolean; label?: string; reason?: string; detail?: string } {
+  stopStepWatcher();
+  const scan = scanAdvanceControls(document);
+  if (scan.hasFinalSubmit) {
+    return { clicked: false, reason: "final_submit", detail: flowHaltMessage("final_submit") };
+  }
+  if (scan.advanceControls.length === 0) {
+    return { clicked: false, reason: "no_advance_button", detail: flowHaltMessage("no_advance_button") };
+  }
+  if (scan.advanceControls.length > 1) {
+    return { clicked: false, reason: "ambiguous_advance_buttons", detail: flowHaltMessage("ambiguous_advance_buttons") };
+  }
+  const target = scan.advanceControls[0]!;
+  if (appliedFinal(target.label)) {
+    return { clicked: false, reason: "final_submit", detail: flowHaltMessage("final_submit") };
+  }
+  const baseline = msg.lastSignature || evaluateCurrentStep().stepSignature;
+  startStepTransitionWatcher(msg.flowId, baseline, msg.timeoutMs ?? DEFAULT_STEP_WAIT_MS);
+  realClick(target.el);
+  return { clicked: true, label: target.label };
+}
+
+function applyFlowSync(msg: Extract<ToContent, { type: "flowSync" }>): void {
+  if (msg.active) {
+    multiStepActive = true;
+    multiStepFlowId = msg.flowId ?? multiStepFlowId;
+    ensurePanel();
+    syncMultiStepUi();
+    const stepNum = (msg.stepCount ?? 0) + 1;
+    const text = msg.state === "waiting_transition"
+      ? `Step ${stepNum}: advancing...`
+      : `Step ${stepNum}: filling...`;
+    toast(text);
+    return;
+  }
+  stopStepWatcher();
+  multiStepActive = false;
+  multiStepFlowId = null;
+  syncMultiStepUi();
+  if (msg.reason) {
+    const text = msg.detail || flowHaltMessage(msg.reason);
+    toast(text);
+    if (msg.reason === "missed_fields" || msg.reason === "file_missing" || msg.reason === "validation_error") {
+      void scheduleScan();
+    }
+  }
 }
 
 /** The cards that hold an offer, a note or a result, stacked above the dock; each key keeps one card. */
@@ -2493,6 +2649,9 @@ async function scheduleScan(opts?: { liveInput?: boolean }): Promise<void> {
   if (s.audit && s.audit.missedCount > 0) renderMissed(s.audit);
   else clearMissed();
 
+  multiStepAvailable = Boolean(s.portal?.isMultiStep || hasDeterministicAdvanceControl(document));
+  syncMultiStepUi();
+
   // The board card (Scrape, and Stop while a crawl runs) is there on a job board or a page with job listings.
   if (h.board) {
     const isBoard = s.portal?.isJobBoard || document.querySelectorAll(
@@ -3250,13 +3409,28 @@ if (!window.__vaniApply && !coveredByParent()) {
       } else if (reason === "hash change") {
         pruneUploadedFields();
       }
+      stepWatcherCheck?.();
       reportStep("step", reason === "route change");
     },
     onCorrection: noteCorrection,
     onLearned: fields => reportLearned(fields.map(info => ({ info }))),
   });
   applied = createAppliedFlow({ send, ui: appliedUi, href: () => location.href });
-  if (window.top === window) void applied.resume();
+  if (window.top === window) {
+    void applied.resume();
+    void send<{ flow?: MultiStepFlowRecord | null }>({ type: "flowStatus" }).then(r => {
+      if (r?.flow) {
+        applyFlowSync({
+          type: "flowSync",
+          active: true,
+          flowId: r.flow.flowId,
+          state: r.flow.state,
+          stepCount: r.flow.stepCount,
+          maxSteps: r.flow.maxSteps,
+        });
+      }
+    }).catch(() => undefined);
+  }
   // Every frame running this answers every message, an empty result included: the
   // popup asks each frame on its own and adds the answers up (frames.ts).
   const flow = applied;
@@ -3283,6 +3457,9 @@ if (!window.__vaniApply && !coveredByParent()) {
       toast(stillFillingNow());
       return true;
     },
+    flowEvaluate: () => evaluateCurrentStep(),
+    flowAdvance: msg => advanceCurrentStep(msg),
+    flowSync: msg => applyFlowSync(msg),
     capture: () => capture("saved"),
     clearMarks: () => clearMarks(document),
     appliedShow: window.top === window ? () => flow.resume() : null,
