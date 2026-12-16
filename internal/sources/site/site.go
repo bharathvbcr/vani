@@ -598,10 +598,15 @@ func matchStructuredBoard(u *url.URL, domain string) (sources.Board, bool) {
 	}
 
 	if b, known, err := sources.BoardFromURL(u); known {
-		if err != nil {
+		if err == nil {
+			if b.ATS == posting.Eightfold && b.Search == "" {
+				b.Search = defaultEightfoldQ
+			}
+			return b, true
+		}
+		if b.ATS != posting.Eightfold {
 			return sources.Board{}, false
 		}
-		return b, true
 	}
 
 	// TalentBrew job URLs on domain: /job/{city}/{title}/{company_id}/{job_id}.

@@ -22,6 +22,8 @@ func TestExtractBoardHandlesAllTenDiscoverSearchAdapters(t *testing.T) {
 		{"apple", "https://jobs.apple.com/en-us/details/200555/ml-engineer", posting.Apple, "apple"},
 		{"ibm", "https://careers.ibm.com/job/12345/ml-engineer", posting.IBM, "ibm"},
 		{"oracle", "https://jpmc.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001/job/123", posting.OracleHCM, "jpmc/CX_1001"},
+		{"eightfold", "https://nvidia.eightfold.ai/careers?domain=nvidia.com", posting.Eightfold, "nvidia.com"},
+		{"jibe", "https://amd.jibeapply.com/jobs/12345", posting.Jibe, "amd"},
 		{"himalayas", "https://himalayas.app/companies/acme/jobs/ml-engineer", posting.Himalayas, "himalayas"},
 		{"ziprecruiter", "https://www.ziprecruiter.com/jobs/acme-123/ml-engineer", posting.ZipRecruiter, "ziprecruiter"},
 		{"dice", "https://www.dice.com/job-detail/12345-abcd", posting.Dice, "dice"},
@@ -86,4 +88,101 @@ func TestExtractBoardExcludeATSAndInvalidInputs(t *testing.T) {
 	if _, reason := ExtractBoard("https://example.com/"+strings.Repeat("a", maxExtractURL), ExtractOptions{}); reason != ReasonBadURL {
 		t.Errorf("oversized URL reason = %q, want %q", reason, ReasonBadURL)
 	}
+}
+
+func TestExtractBoardFreehireAndVendorHosts(t *testing.T) {
+	t.Run("freehire eightfold custom domain", func(t *testing.T) {
+		b, reason := ExtractBoard("https://apply.careers.microsoft.com/careers?domain=microsoft.com", ExtractOptions{
+			Source:        "eightfold",
+			UseSourceSpec: true,
+			Searches:      []string{"ml engineer"},
+		})
+		if reason != "" {
+			t.Fatalf("ExtractBoard failed: %s", reason)
+		}
+		if b.ATS != posting.Eightfold || b.Token != "microsoft.com" || b.Host != "apply.careers.microsoft.com" || b.Search != "ml engineer" {
+			t.Errorf("got %+v", b)
+		}
+	})
+
+	t.Run("freehire avature custom domain", func(t *testing.T) {
+		b, reason := ExtractBoard("https://careers.twosigma.com/careers/OpenRoles?jobOffset=10", ExtractOptions{
+			Source:        "avature",
+			UseSourceSpec: true,
+		})
+		if reason != "" {
+			t.Fatalf("ExtractBoard failed: %s", reason)
+		}
+		if b.ATS != posting.Avature || b.Token != "careers-twosigma-com" || b.Host != "careers.twosigma.com" || b.URL != "https://careers.twosigma.com/careers/OpenRoles" {
+			t.Errorf("got %+v", b)
+		}
+	})
+
+	t.Run("freehire jibe custom domain", func(t *testing.T) {
+		b, reason := ExtractBoard("https://careers.amd.com/jobs/12345", ExtractOptions{
+			Source:        "jibe",
+			UseSourceSpec: true,
+			Searches:      []string{"gpu"},
+		})
+		if reason != "" {
+			t.Fatalf("ExtractBoard failed: %s", reason)
+		}
+		if b.ATS != posting.Jibe || b.Token != "amd" || b.Host != "careers.amd.com" || b.Search != "gpu" {
+			t.Errorf("got %+v", b)
+		}
+	})
+
+	t.Run("freehire radancy custom domain", func(t *testing.T) {
+		b, reason := ExtractBoard("https://jobs.intuit.com/job/san-diego/staff-software-engineer/27595/102521439872", ExtractOptions{
+			Source:        "radancy",
+			UseSourceSpec: true,
+		})
+		if reason != "" {
+			t.Fatalf("ExtractBoard failed: %s", reason)
+		}
+		if b.ATS != posting.TalentBrew || b.Token != "jobs-intuit-com" || b.Host != "jobs.intuit.com" {
+			t.Errorf("got %+v", b)
+		}
+	})
+
+	t.Run("sourceless vendor-hosted URLs", func(t *testing.T) {
+		for _, tc := range []struct {
+			raw       string
+			searches  []string
+			wantATS   posting.ATS
+			wantToken string
+			wantHost  string
+			wantURL   string
+		}{
+			{
+				raw:       "https://nvidia.eightfold.ai/careers?domain=nvidia.com",
+				searches:  []string{"cuda"},
+				wantATS:   posting.Eightfold,
+				wantToken: "nvidia.com",
+				wantHost:  "nvidia.eightfold.ai",
+			},
+			{
+				raw:       "https://bloomberg.avature.net/careers/SearchJobs?jobOffset=0",
+				wantATS:   posting.Avature,
+				wantToken: "bloomberg",
+				wantHost:  "bloomberg.avature.net",
+				wantURL:   "https://bloomberg.avature.net/careers/SearchJobs",
+			},
+			{
+				raw:       "https://amd.jibeapply.com/jobs/12345",
+				searches:  []string{"compiler"},
+				wantATS:   posting.Jibe,
+				wantToken: "amd",
+				wantHost:  "amd.jibeapply.com",
+			},
+		} {
+			b, reason := ExtractBoard(tc.raw, ExtractOptions{Searches: tc.searches})
+			if reason != "" {
+				t.Fatalf("ExtractBoard(%q) failed: %s", tc.raw, reason)
+			}
+			if b.ATS != tc.wantATS || b.Token != tc.wantToken || b.Host != tc.wantHost || b.URL != tc.wantURL {
+				t.Errorf("ExtractBoard(%q) = %+v", tc.raw, b)
+			}
+		}
+	})
 }

@@ -335,13 +335,14 @@ func TestSourceTable(t *testing.T) {
 		"manatal": posting.Manatal, "jazzhr": posting.JazzHR, "icims": posting.ICIMS,
 		"radancy": posting.TalentBrew, "himalayas": posting.Himalayas,
 		"jobvite": posting.Jobvite, "remoteok": posting.RemoteOK,
+		"eightfold": posting.Eightfold, "jibe": posting.Jibe, "avature": posting.Avature,
 	} {
 		spec, ok := sources.LookupDiscoverSource(source)
 		if !ok || spec.ATS != ats {
 			t.Errorf("source %q does not map to %s (got %+v, ok=%v)", source, ats, spec, ok)
 		}
 	}
-	if len(seen) != 24 {
-		t.Errorf("%d discovery sources registered, want 24: a new source needs a case here and a host in sources.Registry", len(seen))
+	if len(seen) != 27 {
+		t.Errorf("%d discovery sources registered, want 27: a new source needs a case here and a host in sources.Registry", len(seen))
 	}
 }
