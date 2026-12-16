@@ -46,7 +46,6 @@ func TestNearDupRelatedCompanyCopyFolds(t *testing.T) {
 		{"spaces removed", "PaloAlto Networks", "Palo Alto Networks"},
 		{"squashed prefix", "Snapchat", "Snap"},
 		{"first token", "Micron Technology, Inc.", "Micron Semiconductor"},
-		{"one generic token", "Systems", "Acme Systems"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)
@@ -1303,5 +1302,101 @@ func TestNearDupAgencyFullTextProbeIgnoresIneligiblePreambleHits(t *testing.T) {
 		}
 		wantDuplicate(t, l, copyK, own)
 		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+}
+
+// Distinct employers whose names share only a generic word (such as "global",
+// "american", "capital", or a single generic token like "systems") must not
+// fold into terminal Duplicate under related-company widening without
+// corroborating employer evidence.
+func TestNearDupGenericPrefixEmployersDoNotFoldWithoutEvidence(t *testing.T) {
+	jd := words("commonroletemplate", 120)
+
+	for _, tc := range []struct {
+		name           string
+		employer       string
+		board          string
+		sharedTemplate bool
+	}{
+		{
+			name:           "Global Staffing vs Global Payments with shared template",
+			employer:       "Global Payments",
+			board:          "Global Staffing",
+			sharedTemplate: true,
+		},
+		{
+			name:     "Global Payments board vs Global Staffing employer",
+			employer: "Global Staffing",
+			board:    "Global Payments",
+		},
+		{
+			name:     "American Express vs American Airlines",
+			employer: "American Airlines",
+			board:    "American Express",
+		},
+		{
+			name:     "Capital Group vs Capital One",
+			employer: "Capital One",
+			board:    "Capital Group",
+		},
+		{
+			name:     "single generic token Systems vs Acme Systems",
+			employer: "Acme Systems",
+			board:    "Systems",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			own := ndPut(t, l, boardKey(t, "gh", "1"), tc.employer, "Senior Software Engineer", "Austin, TX", jd, t0, posting.Digested)
+			if tc.sharedTemplate {
+				// A second distinct employer using the same template makes the
+				// agency-index shingles ambiguous so staffing-name alone cannot
+				// trigger an evidence-free agency fold.
+				ndPut(t, l, boardKey(t, "gh", "2"), "Globex Labs", "Senior Software Engineer", "Austin, TX", jd, t0.Add(time.Minute), posting.Digested)
+			}
+			copyK := ndPut(t, l, boardKey(t, "dc", "1"), tc.board, "Senior Software Engineer", "Austin, TX", jd, t1, posting.Digested)
+
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 0 || rep.CompanyWidened != 0 || rep.AgencyFolds != 0 {
+				t.Fatalf("report %+v, want Duplicates=0 CompanyWidened=0 AgencyFolds=0", rep)
+			}
+			wantStatus(t, l, own, posting.Digested)
+			wantStatus(t, l, copyK, posting.Digested)
+			rerunWritesNothing(t, l, NearDupOptions{})
+		})
+	}
+
+	t.Run("relatedAgencyMatches rejects generic-prefix employer pairs", func(t *testing.T) {
+		mk := func(k posting.Key, co string) *dupRec {
+			const title = "Senior Software Engineer"
+			return &dupRec{
+				rec:     ledger.Record{Key: k, Posting: posting.Posting{Company: co, Title: title, Location: "Austin, TX", Description: jd}},
+				company: looseCompany(co),
+				role:    roleTitle(title),
+				tier:    tierOf(k),
+			}
+		}
+		recs := []*dupRec{
+			mk(boardKey(t, "gh", "1"), "Global Payments"),
+			mk(boardKey(t, "gh", "2"), "American Airlines"),
+			mk(boardKey(t, "gh", "3"), "Capital One"),
+			mk(boardKey(t, "dc", "1"), "Global Staffing"),
+			mk(boardKey(t, "dc", "2"), "American Express"),
+			mk(boardKey(t, "dc", "3"), "Capital Group"),
+		}
+		ix := newAgencyIndex(recs)
+		if !ix.ensureRole(recs[3].role, recs, nil) {
+			t.Fatal("ensureRole stopped without a stop func")
+		}
+		for _, bi := range []int{3, 4, 5} {
+			recs[bi].subj = subjDigestedBoard
+			got, ok := relatedAgencyMatches(recs[bi], bi, recs, ix, NearDupFullTextMaxBytes, nil, nil)
+			if !ok {
+				t.Fatalf("relatedAgencyMatches(%q) stopped unexpectedly", recs[bi].company)
+			}
+			if len(got) != 0 {
+				t.Fatalf("relatedAgencyMatches(%q) = %v, want empty", recs[bi].company, got)
+			}
+		}
 	})
 }
