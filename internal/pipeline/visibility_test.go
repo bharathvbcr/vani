@@ -532,3 +532,294 @@ func TestExpireScrapesDeferralStaysPartialStaleInVisibilityAndAdvance(t *testing
 		t.Fatalf("Advance paused = %d (live %d), want 1 (live 1)", advRep.Paused, advRep.PausedLive)
 	}
 }
+
+func TestSurfaceVisibilityPostingMaxAge(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	epoch := time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC)
+	maxAge := 30 * 24 * time.Hour
+	opts := VisibilityOptions{
+		Now:                 now,
+		PartialFreshnessTTL: DefaultPartialFreshnessTTL,
+		PostingMaxAge:       maxAge,
+		AgeNeutral:          map[string]bool{"google": true},
+	}
+
+	cases := []struct {
+		name string
+		rec  ledger.Record
+		want VisibilityReason
+	}{
+		{
+			name: "fresh watched ats posting",
+			rec: ledger.Record{
+				Key: "gh:acme:fresh", Status: posting.Live,
+				FirstSeen: now.Add(-5 * 24 * time.Hour), LastEvent: now.Add(-5 * 24 * time.Hour),
+				Posting: posting.Posting{Company: "Acme", PostedAt: now.Add(-5 * 24 * time.Hour)},
+			},
+			want: VisibleOK,
+		},
+		{
+			name: "exact boundary 30d stays active",
+			rec: ledger.Record{
+				Key: "gh:acme:boundary", Status: posting.Live,
+				FirstSeen: now.Add(-30 * 24 * time.Hour),
+				Posting:   posting.Posting{Company: "Acme", PostedAt: now.Add(-30 * 24 * time.Hour)},
+			},
+			want: VisibleOK,
+		},
+		{
+			name: "initial crawl 90d posted with recent firstSeen",
+			rec: ledger.Record{
+				Key: "gh:acme:90d", Status: posting.Live,
+				FirstSeen: now.Add(-24 * time.Hour),
+				Posting:   posting.Posting{Company: "Acme", PostedAt: now.Add(-90 * 24 * time.Hour)},
+			},
+			want: VisibilityPostingStale,
+		},
+		{
+			name: "365d watched board posting",
+			rec: ledger.Record{
+				Key: "gh:acme:365d", Status: posting.Explained,
+				FirstSeen: now.Add(-24 * time.Hour),
+				Posting:   posting.Posting{Company: "Acme", PostedAt: now.Add(-365 * 24 * time.Hour)},
+			},
+			want: VisibilityPostingStale,
+		},
+		{
+			name: "undated watched board older than maxAge via firstSeen",
+			rec: ledger.Record{
+				Key: "gh:acme:undated-old", Status: posting.Live,
+				FirstSeen: now.Add(-35 * 24 * time.Hour),
+				Posting:   posting.Posting{Company: "Acme"},
+			},
+			want: VisibilityPostingStale,
+		},
+		{
+			name: "refreshed repost postedAt cannot bypass old firstSeen",
+			rec: ledger.Record{
+				Key: "gh:acme:repost", Status: posting.Live,
+				FirstSeen: now.Add(-35 * 24 * time.Hour),
+				Posting:   posting.Posting{Company: "Acme", PostedAt: now.Add(-2 * 24 * time.Hour)},
+			},
+			want: VisibilityPostingStale,
+		},
+		{
+			name: "epoch placeholder postedAt with fresh firstSeen stays active",
+			rec: ledger.Record{
+				Key: "gh:acme:epoch-fresh", Status: posting.Live,
+				FirstSeen: now.Add(-5 * 24 * time.Hour),
+				Posting:   posting.Posting{Company: "Acme", PostedAt: epoch},
+			},
+			want: VisibleOK,
+		},
+		{
+			name: "epoch placeholder postedAt with old firstSeen ages out",
+			rec: ledger.Record{
+				Key: "gh:acme:epoch-old", Status: posting.Live,
+				FirstSeen: now.Add(-35 * 24 * time.Hour),
+				Posting:   posting.Posting{Company: "Acme", PostedAt: epoch},
+			},
+			want: VisibilityPostingStale,
+		},
+		{
+			name: "zero timestamps fail safe as active",
+			rec: ledger.Record{
+				Key: "gh:acme:zero", Status: posting.Live,
+				Posting: posting.Posting{Company: "Acme"},
+			},
+			want: VisibleOK,
+		},
+		{
+			name: "future postedAt beyond clock skew with zero firstSeen fails safe",
+			rec: ledger.Record{
+				Key: "gh:acme:future-far", Status: posting.Live,
+				Posting: posting.Posting{Company: "Acme", PostedAt: now.Add(48 * time.Hour)},
+			},
+			want: VisibleOK,
+		},
+		{
+			name: "future postedAt within clock skew fails safe",
+			rec: ledger.Record{
+				Key: "gh:acme:future-near", Status: posting.Live,
+				Posting: posting.Posting{Company: "Acme", PostedAt: now.Add(10 * time.Hour)},
+			},
+			want: VisibleOK,
+		},
+		{
+			name: "age-neutral employer undated posting is exempt",
+			rec: ledger.Record{
+				Key: "gh:google:undated", Status: posting.Live,
+				FirstSeen: now.Add(-90 * 24 * time.Hour),
+				Posting:   posting.Posting{Company: "  Google  "},
+			},
+			want: VisibleOK,
+		},
+		{
+			name: "age-neutral employer placeholder epoch postedAt is exempt",
+			rec: ledger.Record{
+				Key: "gh:google:epoch", Status: posting.Live,
+				FirstSeen: now.Add(-90 * 24 * time.Hour),
+				Posting:   posting.Posting{Company: "Google", PostedAt: epoch},
+			},
+			want: VisibleOK,
+		},
+		{
+			name: "age-neutral employer explicit old postedAt still ages out",
+			rec: ledger.Record{
+				Key: "gh:google:dated", Status: posting.Live,
+				FirstSeen: now.Add(-10 * 24 * time.Hour),
+				Posting:   posting.Posting{Company: "Google", PostedAt: now.Add(-90 * 24 * time.Hour)},
+			},
+			want: VisibilityPostingStale,
+		},
+		{
+			name: "partial-ingest unrefreshed keeps PartialFreshnessTTL precedence",
+			rec: ledger.Record{
+				Key: "pg:indeed-scrape:old", Status: posting.Live,
+				FirstSeen: now.Add(-45 * 24 * time.Hour), LastSeenAt: now.Add(-20 * 24 * time.Hour), LastEvent: now.Add(-20 * 24 * time.Hour),
+				Posting: posting.Posting{Company: "Acme", PostedAt: now.Add(-45 * 24 * time.Hour)},
+			},
+			want: VisibilityPartialStale,
+		},
+		{
+			name: "partial-ingest recently resighted but aged posting returns PostingStale",
+			rec: ledger.Record{
+				Key: "pg:indeed-scrape:resighted-old", Status: posting.Live,
+				FirstSeen: now.Add(-45 * 24 * time.Hour), LastSeenAt: now.Add(-2 * 24 * time.Hour), LastEvent: now.Add(-2 * 24 * time.Hour),
+				Posting: posting.Posting{Company: "Acme", PostedAt: now.Add(-45 * 24 * time.Hour)},
+			},
+			want: VisibilityPostingStale,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SurfaceVisibility(tc.rec, opts); got != tc.want {
+				t.Fatalf("SurfaceVisibility = %q, want %q", got, tc.want)
+			}
+			if IsActiveForSurface(tc.rec, opts) != (tc.want == VisibleOK) {
+				t.Fatalf("IsActiveForSurface inconsistent with SurfaceVisibility(%q)", tc.want)
+			}
+		})
+	}
+
+	oldRec := ledger.Record{
+		Key: "gh:acme:90d", Status: posting.Live,
+		FirstSeen: now.Add(-24 * time.Hour),
+		Posting:   posting.Posting{Company: "Acme", PostedAt: now.Add(-90 * 24 * time.Hour)},
+	}
+	if got := SurfaceVisibility(oldRec, VisibilityOptions{Now: now, PostingMaxAge: -time.Second}); got != VisibleOK {
+		t.Fatalf("negative PostingMaxAge = %q, want VisibleOK", got)
+	}
+	if got := SurfaceVisibility(oldRec, VisibilityOptions{Now: now, PostingMaxAge: 0}); got != VisibleOK {
+		t.Fatalf("zero PostingMaxAge = %q, want VisibleOK", got)
+	}
+	if got := SurfaceVisibility(oldRec, VisibilityOptions{PostingMaxAge: maxAge}); got != VisibleOK {
+		t.Fatalf("zero Now = %q, want VisibleOK", got)
+	}
+}
+
+func TestAdvanceSkipsPostingStaleAndHonorsBypassAndDisable(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	recs := []ledger.Record{
+		{
+			Key: "gh:acme:fresh", Status: posting.Live, FirstSeen: now.Add(-2 * 24 * time.Hour),
+			Posting: posting.Posting{Company: "Acme", PostedAt: now.Add(-2 * 24 * time.Hour)},
+		},
+		{
+			Key: "gh:google:neutral-90d", Status: posting.Live, FirstSeen: now.Add(-90 * 24 * time.Hour),
+			Posting: posting.Posting{Company: "Google"},
+		},
+		{
+			Key: "gh:acme:old-live-90d", Status: posting.Live, FirstSeen: now.Add(-24 * time.Hour),
+			Posting: posting.Posting{Company: "Acme", PostedAt: now.Add(-90 * 24 * time.Hour)},
+		},
+		{
+			Key: "gh:acme:old-scored-365d", Status: posting.Scored, FirstSeen: now.Add(-24 * time.Hour),
+			Posting: posting.Posting{Company: "Acme", PostedAt: now.Add(-365 * 24 * time.Hour)},
+		},
+	}
+
+	vis := VisibilityOptions{
+		Now:           now,
+		PostingMaxAge: 30 * 24 * time.Hour,
+		AgeNeutral:    map[string]bool{"google": true},
+	}
+	if !AdvanceableActive(recs[0], vis) || !AdvanceableActive(recs[1], vis) {
+		t.Fatal("fresh and undated AgeNeutral records must be AdvanceableActive")
+	}
+	if AdvanceableActive(recs[2], vis) || AdvanceableActive(recs[3], vis) {
+		t.Fatal("90d and 365d aged records must not be AdvanceableActive")
+	}
+
+	var advanced []posting.Key
+	rep, err := Advance(context.Background(), AdvancePlan{
+		Limit:      10,
+		Workers:    1,
+		Visibility: &vis,
+	}, AdvanceDeps{
+		Records: recs,
+		Advance: func(_ context.Context, k posting.Key) error {
+			advanced = append(advanced, k)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Advance error: %v", err)
+	}
+	if len(advanced) != 2 || advanced[0] != "gh:acme:fresh" || advanced[1] != "gh:google:neutral-90d" {
+		t.Fatalf("advanced = %v, want [gh:acme:fresh gh:google:neutral-90d]", advanced)
+	}
+	if rep.Eligible != 2 || rep.Paused != 2 || rep.PausedLive != 1 || rep.PausedScored != 1 {
+		t.Fatalf("report = %+v, want eligible=2 paused=2 pausedLive=1 pausedScored=1", rep)
+	}
+	// Verify read-only: aged records are not marked Dead or Dropped.
+	for _, r := range recs[2:] {
+		if r.Status == posting.Dead || r.Status == posting.Dropped {
+			t.Fatalf("aged record %s was mutated to %s", r.Key, r.Status)
+		}
+	}
+
+	// BypassVisibility=true advances all 4 records.
+	advanced = nil
+	rep, err = Advance(context.Background(), AdvancePlan{
+		Limit:            10,
+		Workers:          1,
+		Visibility:       &vis,
+		BypassVisibility: true,
+	}, AdvanceDeps{
+		Records: recs,
+		Advance: func(_ context.Context, k posting.Key) error {
+			advanced = append(advanced, k)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Advance(BypassVisibility) error: %v", err)
+	}
+	if len(advanced) != 4 || rep.Paused != 0 {
+		t.Fatalf("BypassVisibility advanced=%v paused=%d, want 4 and 0", advanced, rep.Paused)
+	}
+
+	// Negative PostingMaxAge disables the gate and advances all 4 records.
+	disabledVis := vis
+	disabledVis.PostingMaxAge = -time.Second
+	advanced = nil
+	rep, err = Advance(context.Background(), AdvancePlan{
+		Limit:      10,
+		Workers:    1,
+		Visibility: &disabledVis,
+	}, AdvanceDeps{
+		Records: recs,
+		Advance: func(_ context.Context, k posting.Key) error {
+			advanced = append(advanced, k)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Advance(disabled PostingMaxAge) error: %v", err)
+	}
+	if len(advanced) != 4 || rep.Paused != 0 {
+		t.Fatalf("disabled PostingMaxAge advanced=%v paused=%d, want 4 and 0", advanced, rep.Paused)
+	}
+}

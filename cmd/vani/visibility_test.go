@@ -333,3 +333,132 @@ func TestComputedHealthOverridesOutdatedDiskHealth(t *testing.T) {
 		})
 	}
 }
+
+func TestVisibilityOptionsWiresPostingMaxAgeAndAgeNeutral(t *testing.T) {
+	oldNow := now
+	fixed := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	now = func() time.Time { return fixed }
+	t.Cleanup(func() { now = oldNow })
+
+	days := 45
+	w := &wired{
+		stateDir: t.TempDir(),
+		cfg: config.Config{
+			Watchlist:           []sources.Board{{ATS: posting.Greenhouse, Token: "acme"}},
+			AgeNeutralCompanies: []string{"Google"},
+			Digest:              config.Digest{TopOpenMaxAgeDays: &days},
+		},
+		warn: io.Discard,
+	}
+
+	vis := w.visibilityOptions(fixed)
+	if vis.PostingMaxAge != 45*24*time.Hour {
+		t.Fatalf("PostingMaxAge = %v, want 45d", vis.PostingMaxAge)
+	}
+	if !vis.AgeNeutral["google"] {
+		t.Fatalf("AgeNeutral = %v, want google", vis.AgeNeutral)
+	}
+
+	recs := []ledger.Record{
+		{
+			Key: "gh:acme:fresh", Status: posting.Live, FirstSeen: fixed.Add(-5 * 24 * time.Hour),
+			Posting: posting.Posting{Key: "gh:acme:fresh", Company: "Acme", Title: "Fresh", PostedAt: fixed.Add(-5 * 24 * time.Hour)},
+		},
+		{
+			Key: "gh:google:neutral-old", Status: posting.Live, FirstSeen: fixed.Add(-90 * 24 * time.Hour),
+			Posting: posting.Posting{Key: "gh:google:neutral-old", Company: "Google", Title: "Neutral"},
+		},
+		{
+			Key: "gh:acme:aged-live", Status: posting.Live, FirstSeen: fixed.Add(-24 * time.Hour),
+			Posting: posting.Posting{Key: "gh:acme:aged-live", Company: "Acme", Title: "Aged Live", PostedAt: fixed.Add(-90 * 24 * time.Hour)},
+		},
+		{
+			Key: "gh:acme:aged-scored", Status: posting.Scored, FirstSeen: fixed.Add(-24 * time.Hour),
+			Annotations: map[string]string{pipeline.AnnNotesDeferred: pipeline.DeferBudget},
+			Posting:     posting.Posting{Key: "gh:acme:aged-scored", Company: "Acme", Title: "Aged Scored", PostedAt: fixed.Add(-90 * 24 * time.Hour)},
+		},
+	}
+
+	for _, kind := range []advanceKind{kindRun, kindInbox} {
+		plan := w.advancePlan(kind, pipeline.DropPolicy{}, nil)
+		var advanced []posting.Key
+		rep, err := pipeline.Advance(context.Background(), plan, pipeline.AdvanceDeps{
+			Records: recs,
+			Advance: func(_ context.Context, k posting.Key) error {
+				advanced = append(advanced, k)
+				return nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("kind %d: Advance error: %v", kind, err)
+		}
+		if len(advanced) != 2 || rep.Paused != 2 || rep.PausedLive != 1 || rep.PausedScored != 1 {
+			t.Fatalf("kind %d: advanced=%v report=%+v, want 2 advanced and 2 paused (1 live, 1 scored)", kind, advanced, rep)
+		}
+	}
+
+	// drainNotesPlan also skips aged budget-deferred scored postings.
+	drainPlan := w.drainNotesPlan(nil)
+	var drained []posting.Key
+	drainRep, err := pipeline.Advance(context.Background(), drainPlan, pipeline.AdvanceDeps{
+		Records: recs,
+		Advance: func(_ context.Context, k posting.Key) error {
+			drained = append(drained, k)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("drainNotesPlan Advance error: %v", err)
+	}
+	if len(drained) != 0 || drainRep.Paused != 1 || drainRep.PausedScored != 1 {
+		t.Fatalf("drainNotesPlan: drained=%v rep=%+v, want 0 drained and 1 paused scored", drained, drainRep)
+	}
+
+	// publishDigest / countsForWith excludes aged Live and Scored (deferred) postings
+	// from AwaitingTriage and NotesDeferred while annotating aged Saved roles.
+	dir := t.TempDir()
+	l := &memLedger{recs: map[posting.Key]*ledger.Record{
+		"gh:acme:fresh": {
+			Key: "gh:acme:fresh", Status: posting.Live, FirstSeen: fixed, LastEvent: fixed,
+			Posting: posting.Posting{Key: "gh:acme:fresh", Company: "Acme", Title: "Fresh Live", URL: "https://example.com/1", PostedAt: fixed},
+		},
+		"gh:acme:aged-live": {
+			Key: "gh:acme:aged-live", Status: posting.Live, FirstSeen: fixed, LastEvent: fixed,
+			Posting: posting.Posting{Key: "gh:acme:aged-live", Company: "Acme", Title: "Aged Live", URL: "https://example.com/2", PostedAt: fixed.Add(-90 * 24 * time.Hour)},
+		},
+		"gh:acme:aged-scored": {
+			Key: "gh:acme:aged-scored", Status: posting.Scored, FirstSeen: fixed, LastEvent: fixed,
+			Annotations: map[string]string{pipeline.AnnNotesDeferred: pipeline.DeferBudget},
+			Posting:     posting.Posting{Key: "gh:acme:aged-scored", Company: "Acme", Title: "Aged Scored", URL: "https://example.com/3", PostedAt: fixed.Add(-90 * 24 * time.Hour)},
+		},
+		"gh:acme:aged-saved": {
+			Key: "gh:acme:aged-saved", Status: posting.Digested, FirstSeen: fixed.Add(-90 * 24 * time.Hour), LastEvent: fixed.Add(-90 * 24 * time.Hour),
+			Posting: posting.Posting{Key: "gh:acme:aged-saved", Company: "Acme", Title: "Saved Aged", URL: "https://example.com/4", PostedAt: fixed.Add(-90 * 24 * time.Hour)},
+		},
+	}}
+	if _, err := marks.SetMark(marks.Dir(dir), "gh:acme:aged-saved", marks.Saved, fixed); err != nil {
+		t.Fatal(err)
+	}
+	e := &env{stateDir: dir, stdout: io.Discard, stderr: io.Discard}
+	pub, err := e.publishDigest(context.Background(), &App{Ledger: l}, fixed, time.UTC, digest.Options{TopOpen: 10}, "")
+	if err != nil {
+		t.Fatalf("publishDigest: %v", err)
+	}
+	raw, err := os.ReadFile(pub.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := string(raw)
+	if !strings.Contains(md, "Awaiting triage: 1 ") {
+		t.Fatalf("expected only 1 active Live awaiting triage, got:\n%s", md)
+	}
+	if strings.Contains(md, "Notes deferred:") {
+		t.Fatalf("aged Scored role must not be counted in Notes deferred:\n%s", md)
+	}
+	if !strings.Contains(md, "Saved Aged at Acme: <https://example.com/4> (unverified: aged out)") {
+		t.Fatalf("saved aged role missing inline label:\n%s", md)
+	}
+	if !strings.Contains(md, "Paused (unverified): 3 open role(s) (3 aged out)") {
+		t.Fatalf("missing aged out paused footer summary:\n%s", md)
+	}
+}

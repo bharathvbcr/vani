@@ -141,6 +141,9 @@ func TestDigestRolesSurviveAFailedDigestedMark(t *testing.T) {
 	_, stateDir := setup(t)
 	mustCode(t, 0, "init")
 	l := fixture()
+	oldNow := now
+	now = func() time.Time { return time.Date(2026, 10, 18, 16, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { now = oldNow })
 	old := buildApp
 	t.Cleanup(func() { buildApp = old })
 	buildApp = func(config.Config, string, io.Writer) (*App, error) {

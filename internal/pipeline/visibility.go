@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/freshage"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
@@ -33,12 +34,15 @@ const (
 	// VisibilityPartialStale means a partial-ingest record has gone past
 	// PartialFreshnessTTL without a new sighting.
 	VisibilityPartialStale VisibilityReason = "partial_stale"
+	// VisibilityPostingStale means the posting's age (from a plausible PostedAt,
+	// capped at FirstSeen, else FirstSeen) exceeds PostingMaxAge.
+	VisibilityPostingStale VisibilityReason = "posting_stale"
 )
 
 // VisibilityOptions carries the read-only context SurfaceVisibility needs.
 type VisibilityOptions struct {
-	// Now is the reference timestamp for partial-ingest freshness checks.
-	// Zero disables time-based partial freshness checks (fail-safe).
+	// Now is the reference timestamp for partial-ingest freshness and posting
+	// age checks. Zero disables time-based freshness and age checks (fail-safe).
 	Now time.Time
 	// StaleBoards is the complete set of stale board key prefixes
 	// (sources.Board.KeyPrefix, no display truncation).
@@ -51,6 +55,15 @@ type VisibilityOptions struct {
 	// without a new sighting. Zero means DefaultPartialFreshnessTTL; negative
 	// disables the partial freshness check.
 	PartialFreshnessTTL time.Duration
+	// PostingMaxAge bounds how old (from a plausible PostedAt, never later than
+	// FirstSeen, else FirstSeen) a posting may be and remain active for
+	// advancement and digest surfacing. Zero or negative disables the posting
+	// age check.
+	PostingMaxAge time.Duration
+	// AgeNeutral holds normalized employer names (freshage.CompanyKey /
+	// jobinsight.AgeNeutralSet) whose undated postings (aged from FirstSeen
+	// rather than PostedAt) are exempt from PostingMaxAge.
+	AgeNeutral map[string]bool
 }
 
 // BoardPrefix extracts the board key prefix (matching sources.Board.KeyPrefix)
@@ -155,6 +168,14 @@ func SurfaceVisibility(r ledger.Record, opts VisibilityOptions) VisibilityReason
 		}
 		if seen, ok := lastSightingOf(r, opts.Now); ok && !seen.After(opts.Now) && opts.Now.Sub(seen) > ttl {
 			return VisibilityPartialStale
+		}
+	}
+	if !opts.Now.IsZero() && opts.PostingMaxAge > 0 {
+		ref, src, _ := freshage.FreshAge(r.Posting.PostedAt, r.FirstSeen, time.Time{}, opts.Now)
+		if !(src == freshage.FromSeen && len(opts.AgeNeutral) > 0 && opts.AgeNeutral[freshage.CompanyKey(r.Posting.Company)]) {
+			if !ref.IsZero() && !ref.After(opts.Now) && opts.Now.Sub(ref) > opts.PostingMaxAge {
+				return VisibilityPostingStale
+			}
 		}
 	}
 	return VisibleOK

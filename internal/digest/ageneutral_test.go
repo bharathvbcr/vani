@@ -29,11 +29,11 @@ func TestDigestHoldsAgeNeutralEmployersFlat(t *testing.T) {
 	acme, google := mk("aa:acme:1", "Acme"), mk("zz:google:1", "Google")
 	recs := []ledger.Record{acme, google}
 
-	_, tie := RenderWith(recs, nil, day, Counts{}, Options{})
+	_, tie := RenderWith(recs, nil, day, Counts{}, Options{TopOpenMaxAge: -1})
 	if len(tie) != 2 || tie[0] != "aa:acme:1" {
 		t.Fatalf("with no policy the two tie, in key order: got %v", tie)
 	}
-	o := Options{AgeNeutral: jobinsight.AgeNeutralSet([]string{"Google"})}
+	o := Options{AgeNeutral: jobinsight.AgeNeutralSet([]string{"Google"}), TopOpenMaxAge: -1}
 	_, got := RenderWith(recs, nil, day, Counts{}, o)
 	if len(got) != 2 || got[0] != "zz:google:1" {
 		t.Fatalf("the age-neutral employer should lead: got %v", got)

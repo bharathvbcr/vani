@@ -299,6 +299,8 @@ func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner)
 func (w *wired) visibilityOptions(at time.Time) pipeline.VisibilityOptions {
 	w.mu.Lock()
 	ttl := w.cfg.PartialFreshnessTTL()
+	maxAge := w.cfg.DigestTopOpenMaxAge()
+	ageNeutral := jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies)
 	var stale map[string]bool
 	computed := false
 	if w.boards != nil && w.boards.stalePrefixesComputed {
@@ -316,6 +318,8 @@ func (w *wired) visibilityOptions(at time.Time) pipeline.VisibilityOptions {
 		StaleBoards:         stale,
 		WatchedBoards:       pipeline.WatchedPrefixSet(watched),
 		PartialFreshnessTTL: ttl,
+		PostingMaxAge:       maxAge,
+		AgeNeutral:          ageNeutral,
 	}
 }
 

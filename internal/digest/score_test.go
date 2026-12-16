@@ -35,7 +35,8 @@ func TestDigestOrdersByScore(t *testing.T) {
 	unscored.FirstSeen = day.Add(-time.Hour)
 
 	recs := []ledger.Record{old, stale, fresh, unscored}
-	md, keys := Render(recs, nil, day, Counts{})
+	noAgeCap := Options{TopOpenMaxAge: -1}
+	md, keys := RenderWith(recs, nil, day, Counts{}, noAgeCap)
 	want := []posting.Key{"gh:a:2", "gh:a:1", "gh:a:3"}
 	if len(keys) != len(want) {
 		t.Fatalf("keys %v, want %v", keys, want)
@@ -49,7 +50,7 @@ func TestDigestOrdersByScore(t *testing.T) {
 	if i, j := strings.Index(md, "## Ranked roles (2)"), strings.Index(md, "## Not ranked (1)"); i < 0 || j < i {
 		t.Errorf("headings:\n%s", md)
 	}
-	if sel := Select(recs, nil); len(sel) != 3 || sel[0].Key != "gh:a:2" {
+	if sel := SelectWith(recs, nil, day, noAgeCap); len(sel) != 3 || sel[0].Key != "gh:a:2" {
 		t.Errorf("Select order %v", sel)
 	}
 }

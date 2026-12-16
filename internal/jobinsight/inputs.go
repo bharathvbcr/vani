@@ -9,6 +9,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/expyears"
+	"github.com/bharathvbcr/Vani/internal/freshage"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -245,7 +246,7 @@ func NewRankContext(recs []ledger.Record, m map[posting.Key]marks.Mark, now time
 	return c
 }
 
-func companyKey(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
+func companyKey(name string) string { return freshage.CompanyKey(name) }
 
 // IsPartialOutage reports whether triage recorded a partial outage
 // ("triage.partial_outage"): some slots were unavailable or not_asked while at

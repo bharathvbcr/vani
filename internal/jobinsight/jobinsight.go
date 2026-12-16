@@ -9,40 +9,27 @@ package jobinsight
 import (
 	"math"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/freshage"
 )
 
 // FreshSource says which date Fresh used.
-type FreshSource string
+type FreshSource = freshage.Source
 
 const (
 	// FromPosted is the board's own posted date.
-	FromPosted FreshSource = "posted"
+	FromPosted FreshSource = freshage.FromPosted
 	// FromSeen is when Vani first saw the posting: an upper bound on its age
 	// for boards that give no posted date (or a date that cannot be right).
-	FromSeen FreshSource = "seen"
+	FromSeen FreshSource = freshage.FromSeen
 )
-
-// clockSkew is how far in the future a board's posted date may be before it is
-// treated as wrong (time zones, a board stamping the end of the day).
-const clockSkew = 36 * time.Hour
-
-// earliest is the oldest posted date believed; anything earlier is a
-// placeholder (Go's zero time, Unix 0, 1900-01-01).
-var earliest = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // Fresh returns the date a posting's age is measured from. The board's posted
 // date wins when it is plausible: after 2000, not later than firstSeen (plus
 // clock skew) and not in the future. Otherwise the first-seen date is used,
 // and with neither the zero time and FromSeen.
 func Fresh(posted, firstSeen, now time.Time) (time.Time, FreshSource) {
-	limit := now
-	if !firstSeen.IsZero() && firstSeen.Before(limit) {
-		limit = firstSeen
-	}
-	if !posted.IsZero() && posted.After(earliest) && !posted.After(limit.Add(clockSkew)) {
-		return posted, FromPosted
-	}
-	return firstSeen, FromSeen
+	return freshage.Fresh(posted, firstSeen, now)
 }
 
 // FreshAge is the one rule for a posting's freshness date and whether its age
@@ -58,16 +45,7 @@ func Fresh(posted, firstSeen, now time.Time) (time.Time, FreshSource) {
 //   - Otherwise (listed in the first crawl, undated, or nothing at all) the age
 //     is unknown; at is firstSeen, which may be the zero time.
 func FreshAge(posted, firstSeen, boardFirstCrawl, now time.Time) (at time.Time, src FreshSource, known bool) {
-	if p, s := Fresh(posted, firstSeen, now); s == FromPosted {
-		if !firstSeen.IsZero() && p.After(firstSeen) {
-			p = firstSeen
-		}
-		return p, FromPosted, true
-	}
-	if !firstSeen.IsZero() && !firstSeen.Equal(boardFirstCrawl) {
-		return firstSeen, FromSeen, true
-	}
-	return firstSeen, FromSeen, false
+	return freshage.FreshAge(posted, firstSeen, boardFirstCrawl, now)
 }
 
 // BoardOf is the board part of a posting key: everything before its last

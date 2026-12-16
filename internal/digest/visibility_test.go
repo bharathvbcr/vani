@@ -289,17 +289,18 @@ func TestDigestSuppressesDeferredScrapes(t *testing.T) {
 		Location: "Remote", URL: "https://boards.greenhouse.io/acme/jobs/7003", Description: "Build Go systems",
 	}
 
+	day31 := t0.Add(31 * 24 * time.Hour)
 	rc := pipeline.NewReconciler(l)
 	if _, err := rc.ReconcilePartial(ctx, liBoard, []posting.Posting{newScrape, digScrape}, t0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rc.Reconcile(ctx, ghBoard, []posting.Posting{freshATS}, t0); err != nil {
+	if _, err := rc.Reconcile(ctx, ghBoard, []posting.Posting{freshATS}, day31.Add(-5*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	for _, ev := range []ledger.Event{
 		{V: ledger.SchemaVersion, At: t0.Add(time.Hour), Key: newKey, Status: posting.Explained, Annotations: map[string]string{ledger.AnnRank: "90"}},
 		{V: ledger.SchemaVersion, At: t0.Add(time.Hour), Key: digKey, Status: posting.Digested, Annotations: map[string]string{ledger.AnnRank: "85"}},
-		{V: ledger.SchemaVersion, At: t0.Add(time.Hour), Key: freshATS.Key, Status: posting.Explained, Annotations: map[string]string{ledger.AnnRank: "80"}},
+		{V: ledger.SchemaVersion, At: day31.Add(-4 * 24 * time.Hour), Key: freshATS.Key, Status: posting.Explained, Annotations: map[string]string{ledger.AnnRank: "80"}},
 	} {
 		if err := l.Append(ctx, ev); err != nil {
 			t.Fatal(err)
@@ -307,7 +308,6 @@ func TestDigestSuppressesDeferredScrapes(t *testing.T) {
 	}
 
 	// Day 31: ExpireScrapes defers both scrapes (moving LastEvent to day31 while preserving old ScrapeSeenAtKey).
-	day31 := t0.Add(31 * 24 * time.Hour)
 	rep, err := pipeline.ExpireScrapes(ctx, l, day31, pipeline.ScrapeExpiryOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -487,5 +487,99 @@ func TestExploreAgeCapAndPSelect(t *testing.T) {
 	}
 	if n != 8 {
 		t.Fatalf("a negative cap (disabled) listed %d Explore rows, want 8", n)
+	}
+}
+
+func TestDigestExcludesAgedPostingsAcrossAllActiveSections(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	rankedAnn := map[string]string{
+		ledger.AnnRank:     "85",
+		ledger.AnnCoverage: "85",
+		"triage.role_fit":  "strong_fit",
+		"triage.backend":   "title",
+	}
+	mk := func(key posting.Key, status posting.Status, company, title string, ann map[string]string, postedAt, firstSeen time.Time) ledger.Record {
+		return ledger.Record{
+			Key:         key,
+			Status:      status,
+			FirstSeen:   firstSeen,
+			LastEvent:   firstSeen,
+			Annotations: ann,
+			Posting: posting.Posting{
+				Key:         key,
+				Company:     company,
+				Title:       title,
+				URL:         "https://example.com/" + string(key),
+				Description: "Build distributed Go services",
+				PostedAt:    postedAt,
+			},
+		}
+	}
+
+	recs := []ledger.Record{
+		// Fresh Explained (ranked + unranked) -> included
+		mk("gh:acme:fresh-ranked", posting.Explained, "Acme", "Fresh Ranked", rankedAnn, now.Add(-5*24*time.Hour), now.Add(-5*24*time.Hour)),
+		mk("gh:acme:fresh-unranked", posting.Explained, "Acme", "Fresh Unranked", nil, now.Add(-3*24*time.Hour), now.Add(-3*24*time.Hour)),
+		// 90d and 365d Explained (ranked + unranked) -> excluded
+		mk("gh:acme:old-90d-ranked", posting.Explained, "Acme", "Old 90d Ranked", rankedAnn, now.Add(-90*24*time.Hour), now.Add(-24*time.Hour)),
+		mk("gh:acme:old-365d-ranked", posting.Explained, "Acme", "Old 365d Ranked", rankedAnn, now.Add(-365*24*time.Hour), now.Add(-24*time.Hour)),
+		mk("gh:acme:old-90d-unranked", posting.Explained, "Acme", "Old 90d Unranked", nil, now.Add(-90*24*time.Hour), now.Add(-24*time.Hour)),
+		// Undated AgeNeutral 90d -> included
+		mk("gh:google:neutral-90d", posting.Explained, "Google", "Neutral Undated", rankedAnn, time.Time{}, now.Add(-90*24*time.Hour)),
+		// Zero and future timestamps -> included (fail-safe)
+		mk("gh:acme:zero-ts", posting.Explained, "Acme", "Zero TS", rankedAnn, time.Time{}, time.Time{}),
+		mk("gh:acme:future-ts", posting.Explained, "Acme", "Future TS", rankedAnn, now.Add(48*time.Hour), time.Time{}),
+		// Saved 90d role -> stays in SectionSaved with inline "(unverified: aged out)" label
+		mk("gh:acme:saved-90d", posting.Digested, "Acme", "Saved Old Role", rankedAnn, now.Add(-90*24*time.Hour), now.Add(-90*24*time.Hour)),
+	}
+	m := map[posting.Key]marks.Mark{
+		"gh:acme:saved-90d": marks.Saved,
+	}
+	opts := Options{
+		TopOpen:       10,
+		TopOpenMaxAge: 30 * 24 * time.Hour,
+		AgeNeutral:    map[string]bool{"google": true},
+	}
+
+	md, keys, shown := RenderShown(recs, m, now, Counts{}, opts)
+	keySet := map[posting.Key]bool{}
+	for _, k := range keys {
+		keySet[k] = true
+	}
+	for _, want := range []posting.Key{"gh:acme:fresh-ranked", "gh:acme:fresh-unranked", "gh:google:neutral-90d", "gh:acme:zero-ts", "gh:acme:future-ts"} {
+		if !keySet[want] {
+			t.Fatalf("expected key %s in returned keys, got %v", want, keys)
+		}
+	}
+	for _, unwanted := range []posting.Key{"gh:acme:old-90d-ranked", "gh:acme:old-365d-ranked", "gh:acme:old-90d-unranked"} {
+		if keySet[unwanted] {
+			t.Fatalf("aged key %s must not be in returned keys: %v", unwanted, keys)
+		}
+	}
+	for _, s := range shown {
+		if s.Section == SectionRanked || s.Section == SectionUnranked {
+			if s.Key == "gh:acme:old-90d-ranked" || s.Key == "gh:acme:old-365d-ranked" || s.Key == "gh:acme:old-90d-unranked" {
+				t.Fatalf("aged key %s surfaced in section %q", s.Key, s.Section)
+			}
+		}
+	}
+
+	// Saved aged role must stay in Saved with inline label.
+	wantSavedLine := "- Saved Old Role at Acme: <https://example.com/gh:acme:saved-90d> (unverified: aged out)\n"
+	if !strings.Contains(md, wantSavedLine) {
+		t.Fatalf("saved section missing aged-out inline label %q:\n%s", wantSavedLine, md)
+	}
+	// Paused footer must report the 4 aged-out open roles (3 Explained + 1 Digested saved).
+	wantFooter := "Paused (unverified): 4 open role(s) (4 aged out)"
+	if !strings.Contains(md, wantFooter) {
+		t.Fatalf("footer missing %q:\n%s", wantFooter, md)
+	}
+
+	// Negative TopOpenMaxAge disables the posting-age gate for historical fixtures.
+	disabledOpts := opts
+	disabledOpts.TopOpenMaxAge = -time.Second
+	_, allKeys, _ := RenderShown(recs, m, now, Counts{}, disabledOpts)
+	if len(allKeys) != 8 {
+		t.Fatalf("disabled TopOpenMaxAge returned %d keys (%v), want 8", len(allKeys), allKeys)
 	}
 }

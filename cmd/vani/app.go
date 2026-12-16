@@ -721,12 +721,7 @@ func (e *env) publishDigest(ctx context.Context, app *App, date time.Time, loc *
 	if boards != nil && boards.stalePrefixesComputed {
 		opts.StaleBoards = boards.stalePrefixes
 	}
-	vis := pipeline.VisibilityOptions{
-		Now:                 date,
-		StaleBoards:         opts.StaleBoards,
-		WatchedBoards:       opts.WatchedBoards,
-		PartialFreshnessTTL: opts.PartialFreshnessTTL,
-	}
+	vis := opts.Visibility(date)
 	counts := countsForWith(recs, m, date, loc, vis)
 	if adv != nil {
 		counts.CouldNotCheck = uncheckedCauses(adv.FailOpen)

@@ -475,11 +475,12 @@ func TestDigestRelevanceGate(t *testing.T) {
 			}
 			return 0, false
 		},
-		Rules:     fx.DropRules,
-		TitleRank: fx.TitleSignals.Rank,
-		Target:    matcher.HasTarget(),
-		Hits:      matcher.Hits,
-		Weights:   &defWeights,
+		Rules:         fx.DropRules,
+		TitleRank:     fx.TitleSignals.Rank,
+		Target:        matcher.HasTarget(),
+		Hits:          matcher.Hits,
+		Weights:       &defWeights,
+		TopOpenMaxAge: -1,
 	}
 
 	// digest.Select measures posting ages against time.Now(). Anchor a copy of
@@ -528,7 +529,7 @@ func TestDigestRelevanceGate(t *testing.T) {
 			}
 		}
 
-		selected := digest.Select(selectRecs, selectMarks)
+		selected := digest.SelectWith(selectRecs, selectMarks, time.Now(), digest.Options{TopOpenMaxAge: -1})
 		if len(selected) != len(fx.Postings) {
 			t.Fatalf("digest.Select returned %d records, want %d", len(selected), len(fx.Postings))
 		}
