@@ -199,7 +199,9 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
   stillFilling: r => typeof r === "object" && r !== null && "shown" in r,
   fillProbe: r => typeof r === "object" && r !== null && typeof (r as { active?: unknown }).active === "boolean",
   noFields: r => typeof r === "object" && r !== null && "shown" in r,
-  submitPage: r => typeof r === "object" && r !== null && ("sent" in r || "code" in r || "error" in r),
+  submitPage: r => typeof r === "object" && r !== null
+    && ("sent" in r || "code" in r || "error" in r)
+    && ((r as { empty?: unknown }).empty === undefined || typeof (r as { empty?: unknown }).empty === "boolean"),
   checkConfirm: r => typeof r === "object" && r !== null
     && typeof (r as { confirmed?: unknown }).confirmed === "boolean"
     && ((r as { attemptId?: unknown }).attemptId === undefined || typeof (r as { attemptId?: unknown }).attemptId === "string"),

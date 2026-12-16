@@ -264,4 +264,14 @@ describe("classifyHost", () => {
       expect(classifyHost(host)).toBeNull();
     }
   });
+
+  test("matches shared portal-hosts.json vectors (TS/Go parity)", () => {
+    const vectors = JSON.parse(
+      readFileSync(join(import.meta.dir, "vectors", "portal-hosts.json"), "utf8"),
+    ) as { cases: Array<{ host: string; portal: string | null }> };
+    expect(vectors.cases.length).toBeGreaterThan(0);
+    for (const c of vectors.cases) {
+      expect(classifyHost(c.host)).toBe(c.portal as ReturnType<typeof classifyHost>);
+    }
+  });
 });

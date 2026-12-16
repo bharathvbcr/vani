@@ -109,6 +109,8 @@ beforeAll(async () => {
 afterAll(() => { for (const t of nativeTimers) clearTimeout(t); nativeTimers.clear(); g.chrome = saved.chrome; g.browser = saved.browser; Date.now = saved.now; });
 
 beforeEach(async () => {
+  for (const t of nativeTimers) clearTimeout(t);
+  nativeTimers.clear();
   sessionData = {};
   nativeSent = [];
   tabSent = [];
@@ -1255,6 +1257,247 @@ describe("submit telemetry in background", () => {
     expect(res).toMatchObject({ sent: false, code: "off" });
     expect(elapsed).toBeLessThan(150);
   });
+
+  test("background submit reports classify portal from host first, then topHost, falling back to other", async () => {
+    const GH_APPLY = "https://boards.greenhouse.io/acme/jobs/123";
+    const GH_CONFIRM = "https://boards.greenhouse.io/acme/jobs/123/confirmation";
+
+    // 1. Off-gate block on Greenhouse tab -> portal: "greenhouse"
+    tabsById = [{ id: 8, url: GH_APPLY }];
+    expect(await ask({ type: "submitPage", armed: false, tabId: 8 }, {})).toMatchObject({ sent: false, code: "off" });
+    await until(() => fillReports().length === 1);
+    expect(fillReports()[0]!.report).toMatchObject({ trigger: "submit", portal: "greenhouse", submit: { outcome: "blocked", gate: "off" } });
+    expect(validateFillReport(fillReports()[0]!.report)).toEqual(fillReports()[0]!.report);
+
+    // 2. Frame failure on Greenhouse tab -> portal: "greenhouse"
+    nativeSent = [];
+    const ghSender = { tab: { id: 8, url: GH_APPLY }, frameId: 0, url: GH_APPLY, origin: "https://boards.greenhouse.io" };
+    await ask({ type: "frameReady" }, ghSender);
+    tabReply = () => undefined;
+    expect(await ask({ type: "submitPage", armed: true, tabId: 8 }, {})).toMatchObject({ sent: false });
+    await until(() => fillReports().length === 1);
+    expect(fillReports()[0]!.report).toMatchObject({ trigger: "submit", portal: "greenhouse", submit: { outcome: "error" } });
+
+    // 3. Post-redirect confirmation on Greenhouse tab -> portal: "greenhouse"
+    nativeSent = [];
+    tabsById = [{ id: 8, url: GH_CONFIRM }];
+    tabReply = (_tabId, msg) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        return ask({ type: "submitBegin", url: GH_APPLY }, ghSender).then(() => {
+          throw new Error("The message port closed before a response was received.");
+        });
+      }
+      if (m.type === "checkConfirm") {
+        clock += 200;
+        return { confirmed: true };
+      }
+      return undefined;
+    };
+    const pConfirm = ask({ type: "submitPage", armed: true, tabId: 8 }, {});
+    await new Promise(r => setTimeout(r, 20));
+    for (const cb of updatedCbs) cb(8, { status: "loading", url: GH_CONFIRM });
+    for (const cb of updatedCbs) cb(8, { status: "complete" });
+    expect(await pConfirm).toEqual({ sent: true });
+    await until(() => fillReports().length === 1);
+    expect(fillReports()[0]!.report).toMatchObject({ trigger: "submit", portal: "greenhouse", submit: { outcome: "confirmed", confirmVia: "redirect" } });
+
+    // 4. Embedded Greenhouse iframe on custom company tab (unconfirmed lock block) -> classifies host first ("greenhouse")
+    nativeSent = [];
+    const embeddedSender = { tab: { id: 9, url: APPLY_URL }, frameId: 2, url: "https://boards.greenhouse.io/embed/job_app?for=acme&token=123", origin: "https://boards.greenhouse.io" };
+    await ask({ type: "frameReady" }, embeddedSender);
+    const bEmbedded = await ask({ type: "submitBegin", url: embeddedSender.url }, embeddedSender) as { ok: boolean; attemptId?: string };
+    await ask({ type: "submitUnconfirmed", attemptId: bEmbedded.attemptId }, embeddedSender);
+    nativeSent = [];
+    expect(await ask({ type: "submitPage", armed: true, tabId: 9 }, {})).toMatchObject({ sent: false, code: "unconfirmed" });
+    await until(() => fillReports().length === 1);
+    expect(fillReports()[0]!.meta).toMatchObject({ host: "boards.greenhouse.io", topHost: "careers.acme.com" });
+    expect(fillReports()[0]!.report).toMatchObject({ trigger: "submit", portal: "greenhouse", submit: { outcome: "blocked", gate: "unconfirmed" } });
+
+    // 5. Custom frame on Greenhouse tab (unconfirmed lock block) -> falls back to topHost ("greenhouse")
+    nativeSent = [];
+    const customInGh = { tab: { id: 10, url: GH_APPLY }, frameId: 3, url: "https://apply.acme.com/form", origin: "https://apply.acme.com" };
+    await ask({ type: "frameReady" }, customInGh);
+    const bCustom = await ask({ type: "submitBegin", url: customInGh.url }, customInGh) as { ok: boolean; attemptId?: string };
+    await ask({ type: "submitUnconfirmed", attemptId: bCustom.attemptId }, customInGh);
+    nativeSent = [];
+    expect(await ask({ type: "submitPage", armed: true, tabId: 10 }, {})).toMatchObject({ sent: false, code: "unconfirmed" });
+    await until(() => fillReports().length === 1);
+    expect(fillReports()[0]!.meta).toMatchObject({ host: "apply.acme.com", topHost: "boards.greenhouse.io" });
+    expect(fillReports()[0]!.report).toMatchObject({ trigger: "submit", portal: "greenhouse", submit: { outcome: "blocked", gate: "unconfirmed" } });
+
+    // 6. Unknown host -> falls back to "other"
+    nativeSent = [];
+    tabsById = [{ id: 11, url: APPLY_URL }];
+    expect(await ask({ type: "submitPage", armed: false, tabId: 11 }, {})).toMatchObject({ sent: false, code: "off" });
+    await until(() => fillReports().length === 1);
+    expect(fillReports()[0]!.report).toMatchObject({ trigger: "submit", portal: "other", submit: { outcome: "blocked", gate: "off" } });
+  });
+
+  test("multi-frame submit with empty wrapper frame 0 and confirmed ATS frame 1 emits one confirmed report and zero blocked reports", async () => {
+    const WRAPPER_URL = "https://careers.acme.com/jobs/42";
+    const ATS_URL = "https://boards.greenhouse.io/acme/jobs/42";
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    const frame0 = { tab: { id: 7, url: WRAPPER_URL }, frameId: 0, url: WRAPPER_URL, origin: "https://careers.acme.com" };
+    const frame1 = { tab: { id: 7, url: WRAPPER_URL }, frameId: 1, url: ATS_URL, origin: "https://boards.greenhouse.io" };
+    await ask({ type: "frameReady" }, frame0);
+    await ask({ type: "frameReady" }, frame1);
+
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type !== "submitPage") return undefined;
+      if (frameId === 0) {
+        return { sent: false, code: "controls", detail: "Expected one submit control, found none.", empty: true };
+      }
+      if (frameId === 1) {
+        return ask({
+          type: "fillReport",
+          report: {
+            v: 1,
+            trigger: "submit",
+            exit: "done",
+            portal: "greenhouse",
+            scan: { fields: 5, capped: false, nodesCapped: false, unread: 0 },
+            filled: 0,
+            rowsDropped: 0,
+            rows: [],
+            submit: { outcome: "confirmed", controls: 1, confirmVia: "mutation", confirmMs: 100 },
+          },
+        }, frame1).then(() => ({ sent: true }));
+      }
+      return undefined;
+    };
+
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toEqual({ sent: true });
+    await until(() => fillReports().length === 1);
+    await new Promise(r => setTimeout(r, 30));
+    expect(fillReports()).toHaveLength(1);
+    const rep = fillReports()[0]!.report as Record<string, unknown>;
+    expect(validateFillReport(rep)).toEqual(rep);
+    expect(rep).toMatchObject({
+      trigger: "submit",
+      exit: "done",
+      submit: { outcome: "confirmed", controls: 1 },
+    });
+    expect(fillReports().filter(r => (r.report as { submit?: { outcome?: string } }).submit?.outcome === "blocked")).toHaveLength(0);
+  });
+
+  test("multi-frame submit where all answered frames are empty emits exactly one tab-level blocked(controls: 0) FillReport", async () => {
+    const WRAPPER_URL = "https://careers.acme.com/jobs/42";
+    const AUX_URL = "https://widgets.acme.com/chat";
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, { tab: { id: 7, url: WRAPPER_URL }, frameId: 0, url: WRAPPER_URL, origin: "https://careers.acme.com" });
+    await ask({ type: "frameReady" }, { tab: { id: 7, url: WRAPPER_URL }, frameId: 2, url: AUX_URL, origin: "https://widgets.acme.com" });
+
+    tabReply = (_tabId, msg) => {
+      if ((msg as { type?: string }).type === "submitPage") {
+        return { sent: false, code: "controls", detail: "Expected one submit control, found none.", empty: true };
+      }
+      return undefined;
+    };
+
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toEqual({ sent: false, code: "controls", detail: "Expected one submit control, found none." });
+    await until(() => fillReports().length === 1);
+    await new Promise(r => setTimeout(r, 30));
+    expect(fillReports()).toHaveLength(1);
+    const rep = fillReports()[0]!.report as Record<string, unknown>;
+    expect(validateFillReport(rep)).toEqual(rep);
+    expect(rep).toMatchObject({
+      trigger: "submit",
+      exit: "done",
+      submit: { outcome: "blocked", gate: "controls", controls: 0 },
+    });
+  });
+
+  test("multi-frame submit with empty wrapper frame 0 and audit-blocked ATS frame 1 returns frame 1's audit reply and emits only frame 1's report", async () => {
+    const WRAPPER_URL = "https://careers.acme.com/jobs/42";
+    const ATS_URL = "https://boards.greenhouse.io/acme/jobs/42";
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    const frame0 = { tab: { id: 7, url: WRAPPER_URL }, frameId: 0, url: WRAPPER_URL, origin: "https://careers.acme.com" };
+    const frame1 = { tab: { id: 7, url: WRAPPER_URL }, frameId: 1, url: ATS_URL, origin: "https://boards.greenhouse.io" };
+    await ask({ type: "frameReady" }, frame0);
+    await ask({ type: "frameReady" }, frame1);
+
+    tabReply = (_tabId, msg, frameId) => {
+      if ((msg as { type?: string }).type !== "submitPage") return undefined;
+      if (frameId === 0) {
+        return { sent: false, code: "controls", detail: "Expected one submit control, found none.", empty: true };
+      }
+      if (frameId === 1) {
+        return ask({
+          type: "fillReport",
+          report: {
+            v: 1,
+            trigger: "submit",
+            exit: "done",
+            portal: "greenhouse",
+            scan: { fields: 3, capped: false, nodesCapped: false, unread: 0 },
+            filled: 0,
+            rowsDropped: 0,
+            rows: [{
+              reason: "empty_required",
+              kind: "text",
+              widget: "native",
+              cls: "standard",
+              label: "First name",
+              name: "first_name",
+              automationId: "",
+              autocomplete: "given-name",
+              required: true,
+              options: 0,
+            }],
+            submit: { outcome: "blocked", gate: "audit", controls: 1 },
+          },
+        }, frame1).then(() => ({ sent: false, code: "audit", detail: "1 required field is still missed." }));
+      }
+      return undefined;
+    };
+
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toEqual({ sent: false, code: "audit", detail: "1 required field is still missed." });
+    await until(() => fillReports().length === 1);
+    await new Promise(r => setTimeout(r, 30));
+    expect(fillReports()).toHaveLength(1);
+    const rep = fillReports()[0]!.report as Record<string, unknown>;
+    expect(validateFillReport(rep)).toEqual(rep);
+    expect(rep).toMatchObject({
+      trigger: "submit",
+      exit: "done",
+      portal: "greenhouse",
+      submit: { outcome: "blocked", gate: "audit", controls: 1 },
+    });
+  });
+
+  test("multi-frame submit with empty wrapper frame 0 and failing frame 1 reports frame 1's failure, not the empty frame's controls block", async () => {
+    // The frame that did not answer is the likelier form, so the tab reports its failure (outcome error, a
+    // frame_no_answer row) and returns its error; the empty wrapper's "no submit control" is neither returned
+    // nor logged. Before this, the empty reply won and nothing at all was logged for the attempt.
+    const WRAPPER_URL = "https://careers.acme.com/jobs/42";
+    const ATS_URL = "https://boards.greenhouse.io/acme/jobs/42";
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, { tab: { id: 7, url: WRAPPER_URL }, frameId: 0, url: WRAPPER_URL, origin: "https://careers.acme.com" });
+    await ask({ type: "frameReady" }, { tab: { id: 7, url: WRAPPER_URL }, frameId: 1, url: ATS_URL, origin: "https://boards.greenhouse.io" });
+
+    tabReply = (_tabId, msg, frameId) => {
+      if ((msg as { type?: string }).type !== "submitPage") return undefined;
+      if (frameId === 0) {
+        return { sent: false, code: "controls", detail: "Expected one submit control, found none.", empty: true };
+      }
+      throw new Error("The message port closed before a response was received.");
+    };
+
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toEqual({ sent: false, error: "The message port closed before a response was received." });
+    await until(() => fillReports().length === 1);
+    await new Promise(r => setTimeout(r, 40));
+    expect(fillReports()).toHaveLength(1);
+    const rep = fillReports()[0]!.report as Record<string, unknown>;
+    expect(validateFillReport(rep)).toEqual(rep);
+    expect(rep).toMatchObject({ trigger: "submit", exit: "done", submit: { outcome: "error" }, rows: [{ reason: "frame_no_answer" }] });
+    expect(fillReports().filter(r => (r.report as { submit?: { outcome?: string } }).submit?.outcome === "blocked")).toHaveLength(0);
+  });
 });
 
 describe("submit fan-out routing to recorded form frames", () => {
@@ -1271,6 +1514,24 @@ describe("submit fan-out routing to recorded form frames", () => {
     .filter(s => (s.msg as { type?: string } | null)?.type === "submitPage")
     .map(s => s.frameId);
   const fillReports = () => nativeSent.filter(m => m.op === "fillReport");
+
+  // The Mac host answers, so a fill report the background sends reaches nativeSent: without this every
+  // report is dropped before it is sent and a "no report" assertion here would hold vacuously.
+  beforeEach(async () => {
+    nativeReply = m => {
+      if (m.op === "ping") return { ok: true, protocol: 1, rev: 1 };
+      if (m.op === "get") return { rev: 1, bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } } };
+      if (m.op === "fillReport" || m.op === "log") return { ok: true };
+      return { found: false };
+    };
+    await ask({ type: "getBank", fresh: true }, {});
+    nativeSent = [];
+  });
+
+  afterAll(async () => {
+    nativeReply = () => ({ found: false });
+    await ask({ type: "getBank", fresh: true }, {});
+  });
 
   test("after multi-frame fill records frame 1 with fields and frame 0 with no_fields, submitPage targets only frame 1", async () => {
     tabsById = [{ id: 7, url: WRAPPER_URL }];
@@ -1524,5 +1785,67 @@ describe("submit fan-out routing to recorded form frames", () => {
     const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
     expect(res).toEqual({ sent: true });
     expect(submitFramesSent().sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual([0, 1]);
+  });
+
+  test("a stale form flag whose frame now answers empty falls back to the whole tab and logs one tab-level controls block", async () => {
+    // Cross-lane (#661 targeting x #665 empty frames): the recorded form frame re-rendered away and answers empty. The
+    // targeted pass is stale, so the whole tab is asked; every frame is empty, so exactly one blocked(controls: 0) report.
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, topSender(7));
+    await ask({ type: "frameReady" }, atsSender(7, 1));
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "fill") {
+        if (frameId === 0) return { outcomes: [], exit: "no_fields", fields: 0 };
+        if (frameId === 1) return { outcomes: [{ label: "Email", filled: true }], exit: "done", fields: 1 };
+      }
+      return undefined;
+    };
+    await ask({ type: "fillRun", tabId: 7 }, {});
+
+    tabSent = [];
+    nativeSent = [];
+    tabReply = (_tabId, msg) => {
+      if ((msg as { type?: string }).type !== "submitPage") return undefined;
+      return { sent: false, code: "controls", detail: "Expected one submit control, found none.", empty: true };
+    };
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toEqual({ sent: false, code: "controls", detail: "Expected one submit control, found none." });
+    expect(submitFramesSent()[0]).toBe(1);
+    expect(submitFramesSent()).toContain(0);
+    for (let i = 0; i < 100 && fillReports().length < 1; i++) await new Promise(r => setTimeout(r, 10));
+    await new Promise(r => setTimeout(r, 30));
+    expect(fillReports()).toHaveLength(1);
+    expect(fillReports()[0]!.report).toMatchObject({ trigger: "submit", submit: { outcome: "blocked", gate: "controls", controls: 0 } });
+  });
+
+  test("a targeted form frame that sent is never followed by a whole-tab submit, even when another frame answers empty", async () => {
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, topSender(7));
+    await ask({ type: "frameReady" }, atsSender(7, 1));
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "fill") {
+        if (frameId === 0) return { outcomes: [], exit: "no_fields", fields: 0 };
+        if (frameId === 1) return { outcomes: [{ label: "Email", filled: true }], exit: "done", fields: 1 };
+      }
+      return undefined;
+    };
+    await ask({ type: "fillRun", tabId: 7 }, {});
+
+    tabSent = [];
+    nativeSent = [];
+    let frame1Clicks = 0;
+    tabReply = (_tabId, msg, frameId) => {
+      if ((msg as { type?: string }).type !== "submitPage") return undefined;
+      if (frameId === 1) { frame1Clicks++; return { sent: true }; }
+      return { sent: false, code: "controls", detail: "Expected one submit control, found none.", empty: true };
+    };
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toEqual({ sent: true });
+    expect(frame1Clicks).toBe(1);
+    expect(submitFramesSent()).toEqual([1]);
+    await new Promise(r => setTimeout(r, 30));
+    expect(fillReports().filter(r => (r.report as { submit?: { outcome?: string } }).submit?.outcome === "blocked")).toHaveLength(0);
   });
 });

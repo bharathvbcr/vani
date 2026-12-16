@@ -33,6 +33,7 @@ import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
 import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey, postingKey } from "./applied";
+import { classifyHost } from "./jobsites";
 import { parseFindRow } from "./jobrow";
 import { createFindCache } from "./jobfind";
 import { checkResumeFile, checkResumeName, legacyResumeInfo, resumeKey, reuseLegacyResume, runResume } from "./resume";
@@ -84,9 +85,17 @@ const FRAME_NO_ANSWER_ROW: FillReportRow = {
   reason: "frame_no_answer", kind: "", widget: "", cls: "standard", label: "", name: "", automationId: "", autocomplete: "", required: false, options: 0,
 };
 
-function bgReport(trigger: "frames" | "submit", exit: Exit, rows: FillReportRow[], submit?: SubmitReport): FillReport | null {
+function bgReport(
+  trigger: "frames" | "submit",
+  exit: Exit,
+  rows: FillReportRow[],
+  host: string,
+  topHost: string,
+  submit?: SubmitReport,
+): FillReport | null {
+  const portal = classifyHost(host) ?? classifyHost(topHost) ?? "other";
   const raw: Record<string, unknown> = {
-    v: 1, trigger, exit, portal: "other",
+    v: 1, trigger, exit, portal,
     scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 },
     filled: 0, rowsDropped: 0, rows,
   };
@@ -129,9 +138,10 @@ async function emitBackgroundSubmitReport(
       : (await chrome.tabs.query({ active: true, currentWindow: true }))[0])?.url;
     const th = hostOfURL(tu), h = hostOfURL(url) ?? th;
     if (!h) return;
+    const topHost = th ?? h;
     if (submit.confirmMs !== undefined) submit.confirmMs = Math.min(MAX_MS, Math.max(0, submit.confirmMs | 0));
-    const report = bgReport("submit", exit, rows, submit);
-    if (report) await sendFillReport(report, h, th ?? h);
+    const report = bgReport("submit", exit, rows, h, topHost, submit);
+    if (report) await sendFillReport(report, h, topHost);
   } catch { /* a report is never worth failing a submit */ }
 }
 
@@ -747,7 +757,7 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
   pendingSubmitWaiters.set(tabId, waiter);
   pendingSubmitConfirmed.set(tabId, onConfirmed);
   try {
-    type SubmitPageReply = { sent?: boolean; code?: string; detail?: string; error?: string };
+    type SubmitPageReply = { sent?: boolean; code?: string; detail?: string; error?: string; empty?: boolean };
     const submitMsg: ToContent = { type: "submitPage", armed: true };
     const timeoutMs = CONFIRM_WAIT_MS + 3_000;
     const formIds = await frameRegistry.formFrames(tabId).catch((): number[] => []);
@@ -800,8 +810,20 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
     }
 
     if (confirmedBySignal) return { sent: true };
-    const reply = r.answered.map(a => a.reply).find(x => x && (typeof x.code === "string" || typeof x.error === "string"));
-    if (reply) return { sent: false, ...(reply.code ? { code: reply.code } : {}), ...(reply.detail ? { detail: reply.detail } : {}), ...(reply.error ? { error: reply.error } : {}) };
+    const replies = r.answered.map(a => a.reply);
+    const isErrorReply = (x: typeof replies[number]): boolean =>
+      Boolean(x && (typeof x.code === "string" || typeof x.error === "string"));
+    const nonEmptyReply = replies.find(x => isErrorReply(x) && x?.empty !== true);
+    // Only form-less frames answered with a code: when another frame did not answer, that frame is the likelier
+    // form, so its failure (the error path below) is what the attempt reports and returns, not "no submit control".
+    const reply = nonEmptyReply ?? (r.failed.length === 0 ? replies.find(isErrorReply) : undefined);
+    if (reply) {
+      const allEmpty = r.answered.length > 0 && r.failed.length === 0 && r.answered.every(a => a.reply?.empty === true);
+      if (allEmpty) {
+        void emitBackgroundSubmitReport(tabId, { outcome: "blocked", gate: "controls", controls: 0 });
+      }
+      return { sent: false, ...(reply.code ? { code: reply.code } : {}), ...(reply.detail ? { detail: reply.detail } : {}), ...(reply.error ? { error: reply.error } : {}) };
+    }
     const timedOut = r.timedOut.length > 0 || r.failed.some(f => /no answer in/.test(f.error));
     void emitBackgroundSubmitReport(tabId, { outcome: "error" }, timedOut ? "timeout" : "done", undefined, undefined, r.failed.length > 0 ? [FRAME_NO_ANSWER_ROW] : []);
     return { sent: false, error: r.failed[0]?.error ?? "Submit did not get an answer from the page" };
@@ -1023,8 +1045,9 @@ async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["fail
       }
       const host = frameHosts.get(f.frameId) || tabHost;
       if (!host) continue;
-      const report = bgReport("frames", timedOutSet.has(f.frameId) || /no answer in/.test(f.error) ? "timeout" : "done", [FRAME_NO_ANSWER_ROW]);
-      if (report !== null) await sendFillReport(report, host, tabHost || host, held);
+      const topHost = tabHost || host;
+      const report = bgReport("frames", timedOutSet.has(f.frameId) || /no answer in/.test(f.error) ? "timeout" : "done", [FRAME_NO_ANSWER_ROW], host, topHost);
+      if (report !== null) await sendFillReport(report, host, topHost, held);
     }
   } catch { /* a report is never worth failing a fill */ }
 }
