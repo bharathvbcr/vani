@@ -145,19 +145,11 @@ func (e *env) ingest() (*ingestJSON, error) {
 		return nil, fmt.Errorf("jobs ingest: %w", llmbackend.ErrScrubberOverflow)
 	}
 	// URLs are scrubbed on the request, before Validate, so a refused job keeps
-	// its index in the request and a post-scrub repeat counts as a duplicate.
-	rawURLs := make([]string, len(req.Jobs))
-	for i, j := range req.Jobs {
-		rawURLs[i] = j.URL
-	}
-	pageRefuse, pageRewritten, urlLeaks := scrubIngestURLs(&req, ident)
-	scrubbedURLs := make([]string, len(req.Jobs))
-	for i, j := range req.Jobs {
-		scrubbedURLs[i] = j.URL
-	}
+	// its index in the request.
+	pageRefuse, searchCut, urlRefused := scrubIngestURLs(&req, ident)
 	jobs, dups, rejected := req.Validate()
 	for k := range rejected {
-		if reason, ok := urlLeaks[rejected[k].Index]; ok {
+		if reason, ok := urlRefused[rejected[k].Index]; ok {
 			rejected[k].Reason = reason
 		}
 	}
@@ -179,10 +171,12 @@ func (e *env) ingest() (*ingestJSON, error) {
 	token := scrapeToken(host)
 
 	switch {
-	case req.SaveSearch && pageRewritten:
-		// The scrub dropped a page parameter for its value (it named the owner
-		// or held an email address). The search left is not the one the user
-		// chose to save, so it is not scheduled; the jobs still queue.
+	case req.SaveSearch && searchCut:
+		// The scrub dropped a page parameter the saved board would keep, for
+		// its value (it named the owner or held a contact). The search left is
+		// not the one the user chose to save, so it is not scheduled; the jobs
+		// still queue. A tracker or credential the saved URL drops anyway does
+		// not count.
 		out.Search = ingestSearchJSON{Status: searchInvalid, Reason: "the page's search named the owner or held a contact, and was cut to keep it out of the config; the cut search is not the one chosen, so it is not saved"}
 	case req.SaveSearch:
 		res, board, err := e.saveSearch(req.Page, jobs, company)
@@ -197,11 +191,6 @@ func (e *env) ingest() (*ingestJSON, error) {
 			board.URL != "" && board.URL == scrubPageURL(req.Page.URL) {
 			token = strings.ToLower(board.Token)
 		}
-	}
-	jobs, dups, rejected = refuseRekeyedMarked(e.stateDir, token, rawURLs, scrubbedURLs, jobs, dups, rejected)
-	out.Queued, out.Duplicates, out.Rejected = len(jobs), dups, rejected
-	if out.Rejected == nil {
-		out.Rejected = []inbox.Rejection{}
 	}
 	if len(jobs) == 0 {
 		if out.Search.Status != searchAdded {
@@ -281,73 +270,111 @@ func scrubIngestSnippet(snippet string, ident *ownerIdentity, sc *llmbackend.Scr
 }
 
 // ingestURLLeakReason is the rejection of a URL whose host or path names the
-// owner or holds an email address.
+// owner or holds an email address, or a job URL with a query parameter whose
+// value does and that its posting key reads.
 const ingestURLLeakReason = "url names the owner or holds a contact"
 
-// ingestURLUncheckedReason refuses a page URL the scrub cannot inspect: it has
-// no host, does not parse, or has a query url.ParseQuery refuses. Such a URL
-// would otherwise be spooled as sent, owner data and all.
+// ingestURLUncheckedReason refuses a URL the scrub cannot inspect: it has no
+// host name, does not parse, or (a page URL) has a query url.ParseQuery
+// refuses. Such a page URL would otherwise be spooled as sent, owner data and
+// all.
 const ingestURLUncheckedReason = "url has no host, does not parse, or has a query that does not parse, so it cannot be checked for owner data"
 
-// ingestURLRekeyReason refuses a job whose scrubbed link would key it apart
-// from a posting the owner already marked under its link as sent.
-const ingestURLRekeyReason = "url carried a credential or personal parameter when the owner marked this posting; dropping it now would file the job apart from that mark"
+// ingestURLKeyReason refuses a job link with a credential parameter that its
+// posting key reads. A job is keyed by its link as sent; dropping the
+// parameter would key it apart from every other sighting of the same link, so
+// the link is refused instead of rewritten.
+const ingestURLKeyReason = "url carries a credential parameter (a token, session, password or user id) that its posting key would read; send the link without it"
 
 // ingestURLScrub is what scrubIngestURL made of one URL.
 type ingestURLScrub struct {
 	clean  string // the URL to keep ("" when refused)
 	refuse string // the reason the URL cannot be kept, or ""
-	// valueDropped reports a query parameter that went for its value (it named
-	// the owner or held an email address), not for its name.
-	valueDropped bool
+	// byValue reports a query parameter that went for its value (it named the
+	// owner or held a contact), not for its name.
+	byValue bool
+	// searchCut reports a dropped query parameter that a saved board URL keeps
+	// (not a trackingParam): the search left is not the one on the page.
+	searchCut bool
 }
 
 // scrubIngestURLs scrubs the page URL and every job URL of req in place (see
 // scrubIngestURL). pageRefuse is the reason a nonempty page URL cannot be kept;
-// pageRewritten reports a page query parameter dropped for its value. A job
-// URL that cannot be kept is emptied, so Validate refuses it at its own index,
-// and its index is in leaks with its reason.
-func scrubIngestURLs(req *inbox.Request, ident *ownerIdentity) (pageRefuse string, pageRewritten bool, leaks map[int]string) {
+// searchCut reports a page parameter dropped that the saved search would have
+// kept. A job URL that cannot be kept is emptied, so Validate refuses it at its
+// own index, and its index is in refused with its reason.
+//
+// A job URL is never rewritten in a way its posting key sees: a job whose
+// scrub would change its canonical URL (posting.CanonicalURL, which PageKey
+// hashes) is refused. What the scrub may still remove from a queued job URL
+// is only what the canonical URL drops anyway (userinfo, fragment, utm_*), so
+// the key is the one the link as sent makes. A job URL over inbox.MaxURL is
+// refused before the scrub can shorten it.
+func scrubIngestURLs(req *inbox.Request, ident *ownerIdentity) (pageRefuse string, searchCut bool, refused map[int]string) {
 	if strings.TrimSpace(req.Page.URL) != "" {
 		s := scrubIngestURL(req.Page.URL, ident, true)
 		if s.refuse != "" {
 			return s.refuse, false, nil
 		}
-		req.Page.URL, pageRewritten = s.clean, s.valueDropped
+		req.Page.URL, searchCut = s.clean, s.searchCut
 	}
 	for i := range req.Jobs {
-		s := scrubIngestURL(req.Jobs[i].URL, ident, false)
-		if s.refuse != "" {
-			if leaks == nil {
-				leaks = map[int]string{}
+		raw := req.Jobs[i].URL
+		var s ingestURLScrub
+		if len(strings.TrimSpace(raw)) > inbox.MaxURL {
+			s.refuse = fmt.Sprintf("url exceeds %d bytes", inbox.MaxURL)
+		} else {
+			s = scrubIngestURL(raw, ident, false)
+		}
+		if s.refuse == "" && s.clean != raw && rekeys(raw, s.clean) {
+			s.refuse = ingestURLKeyReason
+			if s.byValue {
+				s.refuse = ingestURLLeakReason
 			}
-			leaks[i] = s.refuse
+		}
+		if s.refuse != "" {
+			if refused == nil {
+				refused = map[int]string{}
+			}
+			refused[i] = s.refuse
 			req.Jobs[i].URL = ""
 			continue
 		}
 		req.Jobs[i].URL = s.clean
 	}
-	return "", pageRewritten, leaks
+	return "", searchCut, refused
 }
 
-// scrubIngestURL drops the userinfo, the fragment, every credential or
-// personal query parameter (sensitiveParam) and every parameter whose value
-// names the owner or holds an email address. It refuses the URL when the host
-// or a path segment names the owner or holds an email address, and when a
-// parameter the posting identity reads (joburl.IdentityParam: gh_jid and
-// friends, a Greenhouse embed's token) holds one: dropping that parameter
-// would make two postings one, so it is never dropped, whatever its name.
+// rekeys reports a scrubbed job URL whose canonical URL differs from the one
+// the link as sent makes. A link with no canonical URL is left to Validate.
+func rekeys(raw, clean string) bool {
+	was, err := posting.CanonicalURL(raw)
+	if err != nil {
+		return false
+	}
+	now, err := posting.CanonicalURL(clean)
+	return err != nil || now != was
+}
+
+// scrubIngestURL drops the userinfo, the fragment, every query parameter named
+// for a credential (credentialParam), every parameter whose value names the
+// owner or holds an email address, and a parameter named for a personal detail
+// (personalParam) whose value holds a contact of any kind. It refuses the URL
+// when the host or a path segment names the owner or holds an email address,
+// and when a parameter the posting identity reads (postingIDParam: gh_jid and
+// friends, a Greenhouse embed's single numeric token) holds one.
 //
-// A page URL (page) that has no host, does not parse, or has a query that does
-// not parse is refused: it is spooled as sent, so it must be inspected whole.
+// A URL that has a host but no host name ("https://:443/x") is refused. A page
+// URL (page) that has no host, does not parse, or has a query that does not
+// parse is refused too: it is spooled as sent, so it must be inspected whole.
 // A job URL like that is returned unchanged: Validate refuses a job URL with
 // no host or that does not parse, and its canonical form (posting.CanonicalURL)
 // keeps only the query pairs that parse, which are the ones checked here.
 //
-// Digit runs are not read as phone numbers here: job ids are 10-digit runs on
-// LinkedIn and Greenhouse. Ad and click trackers stay (CanonicalURL drops
-// utm_*): dropping them would re-key every posting already folded from such a
-// link. A URL with nothing to drop is returned byte for byte.
+// Digit runs outside a personal parameter are not read as phone numbers: job
+// ids are 10-digit runs on LinkedIn and Greenhouse. Ad and click trackers stay
+// unless their value names the owner. A URL with nothing to drop is returned
+// byte for byte.
 func scrubIngestURL(raw string, ident *ownerIdentity, page bool) ingestURLScrub {
 	keep := ingestURLScrub{clean: raw}
 	unchecked := ingestURLScrub{refuse: ingestURLUncheckedReason}
@@ -358,6 +385,9 @@ func scrubIngestURL(raw string, ident *ownerIdentity, page bool) ingestURLScrub 
 			return unchecked
 		}
 		return keep
+	}
+	if u.Hostname() == "" {
+		return unchecked
 	}
 	q, qerr := url.ParseQuery(u.RawQuery)
 	if qerr != nil && page {
@@ -375,19 +405,22 @@ func scrubIngestURL(raw string, ident *ownerIdentity, page bool) ingestURLScrub 
 	u.Fragment, u.RawFragment, u.User = "", "", nil
 	for k, vals := range q {
 		byValue := ingestURLPartLeaks(k, ident)
+		personal := personalParam(k)
 		for _, v := range vals {
-			byValue = byValue || ingestURLPartLeaks(v, ident)
+			byValue = byValue || ingestURLPartLeaks(v, ident) ||
+				(personal && fieldtriage.ScrubContacts(v, llmbackend.RedactedMask) != v)
 		}
-		if joburl.IdentityParam(u, k) {
+		if postingIDParam(u, k, vals) {
 			if byValue {
 				return leak
 			}
 			continue
 		}
-		if byValue || sensitiveParam(k) {
+		if byValue || credentialParam(k) {
 			q.Del(k)
 			changed = true
-			keep.valueDropped = keep.valueDropped || byValue
+			keep.byValue = keep.byValue || byValue
+			keep.searchCut = keep.searchCut || !trackingParam(k)
 		}
 	}
 	if !changed {
@@ -398,75 +431,29 @@ func scrubIngestURL(raw string, ident *ownerIdentity, page bool) ingestURLScrub 
 	return keep
 }
 
-// refuseRekeyedMarked refuses each job whose scrub changed its posting key
-// (PageKey under token) away from a key the owner has a mark, note or stage
-// on. Folding it would add an unmarked twin of the marked posting, and the
-// browser's lookup would find two records for one job. The refusal covers
-// every request index whose link scrubs to the same posting, so no repeat of
-// it folds the twin either. raw holds the request's job URLs as sent, scrubbed
-// the same URLs after the scrub. A marks store that cannot be read refuses
-// every job the scrub re-keyed: it cannot be shown that none was marked.
-func refuseRekeyedMarked(stateDir, token string, raw, scrubbed []string, jobs []inbox.Job, dups int, rejected []inbox.Rejection) ([]inbox.Job, int, []inbox.Rejection) {
-	type rekeyed struct {
-		index int
-		old   posting.Key
-		canon string
+// postingIDParam reports a query parameter of u that the posting identity
+// reads (joburl.IdentityParam), which the scrub must not drop by name. One
+// named for a credential (a Greenhouse embed's token) counts only when it is
+// held once and joburl.Normalize reads it: a second token value, or a token
+// that is not a posting id, is an opaque credential, and the job is refused
+// rather than stored with it.
+func postingIDParam(u *url.URL, k string, vals []string) bool {
+	if !joburl.IdentityParam(u, k) {
+		return false
 	}
-	var cand []rekeyed
-	for i := range raw {
-		if i >= len(scrubbed) || scrubbed[i] == "" || scrubbed[i] == raw[i] {
-			continue
-		}
-		old, oerr := posting.PageKey(token, raw[i])
-		cur, cerr := posting.PageKey(token, scrubbed[i])
-		canon, nerr := posting.CanonicalURL(scrubbed[i])
-		if oerr != nil || cerr != nil || nerr != nil || old == cur {
-			continue
-		}
-		cand = append(cand, rekeyed{i, old, canon})
+	if !credentialParam(k) {
+		return true
 	}
-	if len(cand) == 0 {
-		return jobs, dups, rejected
+	if len(vals) != 1 {
+		return false
 	}
-	marked, err := marks.Read(marks.Dir(stateDir))
-	refused := map[string]bool{}
-	for _, c := range cand {
-		if _, ok := marked[c.old]; ok || err != nil {
-			refused[c.canon] = true
-		}
-	}
-	if len(refused) == 0 {
-		return jobs, dups, rejected
-	}
-	wasRejected := map[int]bool{}
-	for _, r := range rejected {
-		wasRejected[r.Index] = true
-	}
-	reason := ingestURLRekeyReason
-	if err != nil {
-		reason = "the owner's marks could not be read to check that dropping a credential or personal parameter from this url does not file it apart from a marked posting"
-	}
-	for i, s := range scrubbed {
-		if wasRejected[i] || s == "" {
-			continue
-		}
-		canon, cerr := posting.CanonicalURL(s)
-		if cerr != nil || !refused[canon] {
-			continue
-		}
-		rejected = append(rejected, inbox.Rejection{Index: i, Reason: reason})
-		dups-- // one of these indexes is the kept job, every other one a duplicate
-	}
-	kept := jobs[:0:0]
-	for _, j := range jobs {
-		if refused[j.URL] {
-			dups++ // the kept job's index was counted above as if a duplicate
-			continue
-		}
-		kept = append(kept, j)
-	}
-	slices.SortFunc(rejected, func(a, b inbox.Rejection) int { return a.Index - b.Index })
-	return kept, dups, rejected
+	without := *u
+	q := u.Query()
+	q.Del(k)
+	without.RawQuery = q.Encode()
+	with, werr := joburl.Normalize(u.String())
+	cut, cerr := joburl.Normalize(without.String())
+	return werr == nil && cerr == nil && with != cut
 }
 
 // ingestURLPartLeaks reports a URL part (unescaped) that names the owner or
@@ -853,17 +840,9 @@ func linkPattern(jobs []inbox.Job) (pattern, reason string) {
 // board URL is saved 0600 and fetched daily, so a signed-in page's access_token
 // must not ride along. Search parameters (q, location, department, keywords)
 // are the search and stay; an allowlist was rejected because they vary per ATS.
-//
-// The name is split into words at anything that is not a letter or digit and
-// at camelCase humps ("accessToken" = access, token). A word that is one of
-// token, auth, authorization, secret, email, session, sid, jsessionid,
-// password, passwd, pwd, jwt, bearer, signature, sig, csrf, xsrf, otp drops the
-// parameter, as does one that starts with session, email, password or
-// credential, contains "sessid" (PHPSESSID), or ends in token, secret or jwt
-// ("idtoken"). "key" drops it only as the word on its own or after api, access,
-// secret or private ("api_key", "apiKey", "apikey"): jobKey, sortKey and
-// "monkey" are not credentials and stay, as do "keywords", "author", "state"
-// (a US state) and "code" (a job code).
+// A parameter named for a personal detail (personalParam) is a filter here: it
+// goes only when its value names the owner or holds a contact, which the
+// ingest scrub decides before the page reaches the saved board.
 func trackingParam(k string) bool {
 	switch lk := strings.ToLower(k); lk {
 	case "gclid", "fbclid", "msclkid", "ref", "refid", "trk", "trackingid":
@@ -873,36 +852,29 @@ func trackingParam(k string) bool {
 			return true
 		}
 	}
-	return sensitiveParam(k)
+	return credentialParam(k)
 }
 
-// sensitiveParam reports a query parameter named for a credential or a
-// personal detail (trackingParam without the ad and click trackers).
-func sensitiveParam(k string) bool {
+// credentialParam reports a query parameter named for a credential or an
+// account: whatever its value, it is dropped from a saved URL and keeps a job
+// link from being queued (scrubIngestURL).
+//
+// The name is split into words at anything that is not a letter or digit and
+// at camelCase humps ("accessToken" = access, token). A word in credentialWords
+// drops the parameter, whole or as two adjacent words joined (user_id, userId
+// and userid; e_mail; pass_word), as does a word that starts with session,
+// email, password or credential, contains "sessid" (PHPSESSID), or ends in
+// token, secret or jwt ("idtoken"). "key" drops it only as the word on its own
+// or after api, access, secret or private ("api_key", "apiKey", "apikey"):
+// jobKey, sortKey and "monkey" are not credentials and stay, as do "keywords",
+// "author", "state" (a US state) and "code" (a job code).
+func credentialParam(k string) bool {
 	words := paramWords(k)
 	for i, w := range words {
-		// A joined word counts split too: user_id and userId are userid, e_mail
-		// is email, pass_word is password.
-		if sensitiveWords[w] || (i > 0 && sensitiveWords[words[i-1]+w]) {
+		if credentialWords[w] || (i > 0 && credentialWords[words[i-1]+w]) {
 			return true
 		}
-		switch w {
-		case "name":
-			if i > 0 {
-				switch words[i-1] {
-				case "first", "last", "full", "given", "family", "middle", "legal", "preferred",
-					"user", "applicant", "candidate":
-					return true
-				}
-			}
-		case "number":
-			if i > 0 {
-				switch words[i-1] {
-				case "mobile", "cell", "contact":
-					return true
-				}
-			}
-		case "key":
+		if w == "key" {
 			if i == 0 && len(words) == 1 {
 				return true
 			}
@@ -923,14 +895,54 @@ func sensitiveParam(k string) bool {
 	return false
 }
 
-// sensitiveWords are the words that make a parameter sensitive on their own,
-// whole or as two adjacent words joined (sensitiveParam).
-var sensitiveWords = map[string]bool{
+// personalParam reports a query parameter named for a personal detail that is
+// not a credential: a phone, a first, last or full name, an applicant or a
+// candidate. Such a name is also an ordinary filter on some careers pages
+// (candidate_type=experienced), so the scrub drops it only when its value
+// names the owner or holds a contact, a phone number included.
+func personalParam(k string) bool {
+	if credentialParam(k) {
+		return false
+	}
+	words := paramWords(k)
+	for i, w := range words {
+		if personalWords[w] || (i > 0 && personalWords[words[i-1]+w]) {
+			return true
+		}
+		if i == 0 {
+			continue
+		}
+		switch w {
+		case "name":
+			switch words[i-1] {
+			case "first", "last", "full", "given", "family", "middle", "legal", "preferred",
+				"user", "applicant", "candidate":
+				return true
+			}
+		case "number":
+			switch words[i-1] {
+			case "mobile", "cell", "contact":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// credentialWords make a parameter a credential on their own, whole or as two
+// adjacent words joined (credentialParam). A user name or id names an account.
+var credentialWords = map[string]bool{
 	"token": true, "auth": true, "authorization": true, "secret": true, "email": true, "session": true, "sid": true, "jsessionid": true,
 	"password": true, "passwd": true, "pwd": true, "jwt": true, "bearer": true, "signature": true, "sig": true, "csrf": true, "xsrf": true, "otp": true,
 	"apikey": true, "accesskey": true, "secretkey": true, "privatekey": true,
+	"username": true, "userid": true,
+}
+
+// personalWords make a parameter personal on their own, whole or as two
+// adjacent words joined (personalParam).
+var personalWords = map[string]bool{
 	"phone": true, "telephone": true, "tel": true, "cellphone": true,
-	"username": true, "userid": true, "fname": true, "lname": true, "firstname": true, "lastname": true, "fullname": true,
+	"fname": true, "lname": true, "firstname": true, "lastname": true, "fullname": true,
 	"givenname": true, "familyname": true, "surname": true, "applicant": true, "candidate": true,
 }
 

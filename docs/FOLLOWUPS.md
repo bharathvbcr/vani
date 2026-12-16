@@ -3056,9 +3056,8 @@ CodeRabbit reviewed #637 against the pre-#636 base, so it re-read #636's code. S
 - **#705's Swift bank-identifying-words export, its Go loader and the extension scrub layer** were not ported. The owner declined this shape before, in #286, #574 and #609. The Go URL scrub on `vani jobs ingest` was ported.
 - **#706's strict lint workflow** was not taken. It adds eslint, @eslint/js, typescript-eslint and a second TypeScript as npm devDependencies, and installs golangci-lint, shellcheck and SwiftLint. It needs owner approval. Only its dead-code deletions were taken.
 
-### PR #708 review: owner decision, not fixed
+### PR #708 review: job links are refused, not rewritten (resolves the round-1 owner decision)
 
-- **An unmarked posting stored before the ingest URL scrub can get a twin.** It happens when its link carried a parameter the scrub now drops. Postings the owner marked, noted or staged are protected: such a job is refused. Options:
-  - key from the URL as sent, which puts a hash fingerprint of the dropped value in the ledger;
-  - read the ledger and refuse any such job, which stops refreshing its last-seen time;
-  - add a successor/migration path, which changes the ledger contract.
+- **Resolved: an unmarked posting stored before the ingest URL scrub can no longer get a twin.** Round 2 removed the class. A job link whose scrub would change its canonical URL (a credential-named parameter, or one whose value names the owner or holds a contact) is refused at its index with a reason. It is never rewritten, so every queued job is keyed by its link as sent. The marks re-key guard (`refuseRekeyedMarked`) is deleted. Its races (the marks read before publication, other session values, the saved-board token) cannot happen now.
+- **Cost, accepted:** a link that carries such a parameter is no longer ingested. A posting folded before PR #708 from that link does not get its last-seen time refreshed by a re-sighting through the extension. Its board's own listing still refreshes it.
+- **Watch:** the ZipRecruiter API's `job-redirect?match_token=...` links carry a credential-named parameter. `match_token` changes on every call, so it is not a stable posting id (internal/sources/ziprecruiter/ziprecruiter.go:28). Browser ingest of such a link is refused. Before PR #708 it was keyed by the token and split on every sighting. Round 1 dropped the token, which collapsed every redirect into one key. No extension fixture or test vector carries one. Its browser job links were not checked live.

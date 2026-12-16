@@ -57,7 +57,7 @@ Anything over a bound is refused, never cut.
 | `title` | 1..300 bytes, required |
 | `company` | ≤200 bytes |
 | `location` | ≤200 bytes |
-| `url` | required, http(s), ≤2048 bytes, accepted by `posting.CanonicalURL` |
+| `url` | required, http(s), ≤2048 bytes as sent, accepted by `posting.CanonicalURL` |
 | `snippet` | ≤4000 bytes; it becomes `Posting.Description`, which is untrusted text |
 | `posted` | ≤64 bytes; parsed only when it is RFC 3339, otherwise ignored |
 | `page.url` | https only when `save_search` is set, ≤2048 bytes |
@@ -70,14 +70,19 @@ Anything over a bound is refused, never cut.
 
 Before validation, every job URL and `page.url` is checked against the owner identity (identifying words, letterhead, Jarvis) that also scrubs the text fields.
 
+- A job is keyed by its URL as sent, or it is not queued. The scrub never rewrites a job URL in a way its posting key sees (`posting.CanonicalURL`, which `PageKey` hashes). A job whose scrub would change that canonical URL is rejected at its own index, and the other jobs in the batch still queue:
+  - a query parameter named for a credential or an account (the saved-search list below, plus username and user id) gives `url carries a credential parameter (a token, session, password or user id) that its posting key would read; send the link without it`;
+  - a parameter whose value names the owner or holds an email address, or a personal-named parameter (phone, first/last/full name, applicant, candidate) whose value holds any contact, a phone number included, gives `url names the owner or holds a contact`.
+- Only what the canonical URL drops anyway is scrubbed from a queued job URL: the userinfo, the fragment, and a `utm_*` parameter, even one whose value names the owner. Ad and click trackers (`ref`, `trk`, `gclid`) stay unless their value names the owner. A URL with nothing to drop is kept byte for byte.
 - A URL whose host or path segment names the owner or holds an email address is refused. A job is rejected at its own index with the reason `url names the owner or holds a contact`. A page URL like that refuses the whole batch (exit 2), and nothing is queued.
-- The userinfo, the fragment, every parameter named for a credential or a personal detail (the saved-search list below, plus phone, first/last/full name, username, user id, applicant and candidate) and every parameter whose value names the owner or holds an email address are dropped. Two jobs whose URLs match once scrubbed count once.
-- Digit runs are not read as phone numbers here (job ids are 10-digit runs on LinkedIn and Greenhouse). Ad and click trackers (`ref`, `trk`, `gclid`) are kept on job URLs, so a posting already folded keeps its key. A URL with nothing to drop is kept byte for byte.
-- A parameter the posting identity reads is never dropped, whatever its name: the job-naming parameters (`gh_jid`, `jid`, `job_id`, `jobid`, `req_id`, `career_job_req_id`, `jobId`, `currentJobId`; `internal/joburl.IDParams`) and `for`/`token` on a Greenhouse embedded form (`boards.greenhouse.io/embed/job_app`). If one of them names the owner or holds an email address, the job is rejected with `url names the owner or holds a contact` instead, so two postings never become one.
-- A parameter name counts in its joined and split forms: `user_id`, `userId` and `userid` all go, as do `e_mail` and `pass_word`. `job_id` stays.
-- A nonempty `page.url` with no host, that does not parse, or whose query `url.ParseQuery` refuses (a `;` separator, a bad `%` escape) refuses the whole batch (exit 2, `page.url url has no host, ...`), and nothing is spooled. A job URL like that is refused by validation (`url is not http(s)`), and its canonical form keeps only the query pairs that parse.
-- A job whose scrub changes its posting key away from a key the owner has a mark, note or stage on is rejected at its index (with every repeat of it in the batch) with the reason `url carried a credential or personal parameter when the owner marked this posting; ...`. Folding it would add an unmarked twin of the marked posting. If the marks cannot be read, every job the scrub re-keyed is rejected. An unmarked posting folded before from such a link is not joined to its scrubbed successor.
-- With `save_search`, a page whose query lost a parameter for its value (it named the owner or held an email address) is not saved: `search.status` is `invalid` with a reason, and the jobs still queue. A page that lost only credential or personal parameter names is saved as before.
+- A personal-named parameter whose value holds no owner or contact data is a filter (`candidate_type=experienced`) and stays, on job and page URLs alike.
+- Digit runs are not read as phone numbers outside a personal-named parameter (job ids are 10-digit runs on LinkedIn and Greenhouse).
+- A parameter the posting identity reads is never dropped for its name: the job-naming parameters (`gh_jid`, `jid`, `job_id`, `jobid`, `req_id`, `career_job_req_id`, `jobId`, `currentJobId`; `internal/joburl.IDParams`) and `for`/`token` on a Greenhouse embedded form (`boards.greenhouse.io/embed/job_app`). The embed `token` counts only when it is held once and is the numeric posting id; a second `token` value, or a `token` that is not a posting id, rejects the job. If an identity parameter names the owner or holds an email address, the job is rejected with `url names the owner or holds a contact`.
+- A parameter name counts in its joined and split forms: `user_id`, `userId` and `userid` are all credentials, as are `e_mail` and `pass_word`. `job_id` is neither.
+- The job URL bound (2048 bytes) applies to the link as sent, before the scrub: `url exceeds 2048 bytes`.
+- A job URL that does not parse or has no host is refused by validation (`url is not http(s)`). A job URL with a host but no host name (`https://:443/jobs/1`) is refused with `url has no host, ...`. A malformed query pair (a `;` separator, a bad `%` escape) in an otherwise valid job URL does not refuse the job: canonicalization drops that pair, so it is neither checked nor stored.
+- A nonempty `page.url` with no host name (`https://:443/search` included), that does not parse, or whose query `url.ParseQuery` refuses refuses the whole batch (exit 2, `page.url url has no host, ...`), and nothing is spooled. An omitted `page.url` is valid.
+- The page URL is not a posting key, so it is scrubbed, not refused, for a dropped parameter. With `save_search`, a page that lost a parameter the saved board would have kept (one whose value named the owner or held a contact, such as an owner-valued `q`) is not saved: `search.status` is `invalid` with a reason, and the jobs still queue. A page that lost only a tracker or a credential, which the saved board URL drops anyway, is saved as chosen.
 
 ## Output on stdout
 
