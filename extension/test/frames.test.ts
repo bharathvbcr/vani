@@ -562,6 +562,44 @@ describe("frame registry", () => {
     expect(await r.list(7)).toEqual([]);
     expect(await r.list(8)).toEqual([2]);
   });
+
+  test("hasForm flags persist across reloads, sanitize invalid entries, clear on frame navigation or false update, and clear on forget", async () => {
+    let persisted: Awaited<ReturnType<FrameStore["load"]>> = {};
+    const store: FrameStore = {
+      load: async () => structuredClone(persisted),
+      save: async v => { persisted = structuredClone(v); },
+    };
+    const r = createFrameRegistry({ store });
+    await r.add(7, 0, "https://careers.acme.com", "https://careers.acme.com/jobs/42");
+    await r.add(7, 1, "https://boards.greenhouse.io", "https://boards.greenhouse.io/embed/job_app");
+    expect(await r.formFrames(7)).toEqual([]);
+
+    // Recording form state marks only registered frames and ignores unknown frame ids.
+    await r.setHasForm(7, { 0: false, 1: true, 99: true });
+    expect(await r.formFrames(7)).toEqual([1]);
+
+    // A fresh registry reading the same session store (MV3 service worker restart) keeps formFrames
+    // and drops malformed or orphaned entries on read.
+    persisted["7"] = {
+      ...persisted["7"]!,
+      hasForm: { ...persisted["7"]!.hasForm, "2": true, "0": "yes" as unknown as boolean },
+    };
+    const restarted = createFrameRegistry({ store });
+    expect(await restarted.formFrames(7)).toEqual([1]);
+
+    // Re-registering frame 1 (iframe navigation) clears its stale form flag without affecting other frames.
+    await restarted.setHasForm(7, { 0: true, 1: true });
+    expect(await restarted.formFrames(7)).toEqual([0, 1]);
+    await restarted.add(7, 1, "https://boards.greenhouse.io", "https://boards.greenhouse.io/embed/next");
+    expect(await restarted.formFrames(7)).toEqual([0]);
+
+    // Explicit false clears a recorded flag; forget clears everything for the tab.
+    await restarted.setHasForm(7, { 0: false });
+    expect(await restarted.formFrames(7)).toEqual([]);
+    await restarted.setHasForm(7, { 1: true });
+    await restarted.forget(7);
+    expect(await restarted.formFrames(7)).toEqual([]);
+  });
 });
 
 describe("content script replies", () => {

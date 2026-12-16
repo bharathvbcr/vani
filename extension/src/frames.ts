@@ -312,8 +312,9 @@ export const MAX_FRAMES_PER_TAB = 32;
 export const MAX_TABS = 64;
 
 /** `origins` maps a frame id to the origin its content script reported; a frame with no entry has no known origin.
- *  `urls` maps a frame id to the page URL the browser put on that frame's sender, never a URL a message claimed. */
-interface TabFrames { frames: number[]; at: number; origins?: Record<string, string>; urls?: Record<string, string> }
+ *  `urls` maps a frame id to the page URL the browser put on that frame's sender, never a URL a message claimed.
+ *  `hasForm` records frames known to hold form state (from fill/scan replies) so submit can target them directly. */
+interface TabFrames { frames: number[]; at: number; origins?: Record<string, string>; urls?: Record<string, string>; hasForm?: Record<string, boolean> }
 
 /** A frame page the browser reported. Anything else (a script URL, an over-long string) is not kept. */
 function keptPage(raw: string | undefined): string | undefined {
@@ -337,6 +338,10 @@ export interface FrameEntry {
 export interface FrameRegistry {
   /** A content script started in this frame (at `origin`, when known). `pageURL` is the browser's frame URL. The newest MAX_FRAMES_PER_TAB frames of a tab are kept. */
   add(tabId: number, frameId: number, origin?: string, pageURL?: string): Promise<void>;
+  /** Record or clear per-frame form presence flags for already-registered frames of a tab. */
+  setHasForm(tabId: number, updates: Readonly<Record<number, boolean>>): Promise<void>;
+  /** Registered frame IDs currently marked as holding form state, in frame order. */
+  formFrames(tabId: number): Promise<number[]>;
   /** The tab's frames; with `origin`, only those registered at exactly that origin. */
   list(tabId: number, origin?: string): Promise<number[]>;
   /** Registered frames with their recorded origin and page URL, in frame order. */
@@ -371,7 +376,13 @@ export function createFrameRegistry(d: { store?: FrameStore; now?: () => number 
           if (page && frames.includes(Number(f))) urls[f] = page;
         }
       }
-      return { frames, at: e.at, origins, urls };
+      const hasForm: Record<string, boolean> = {};
+      if (typeof e.hasForm === "object" && e.hasForm !== null) {
+        for (const [f, v] of Object.entries(e.hasForm)) {
+          if (typeof v === "boolean" && frames.includes(Number(f))) hasForm[f] = v;
+        }
+      }
+      return { frames, at: e.at, origins, urls, hasForm };
     },
     sortKey: e => e.at,
   });
@@ -387,18 +398,55 @@ export function createFrameRegistry(d: { store?: FrameStore; now?: () => number 
       // document, and its iframes are still there. Frames that did go are dropped when asked (gone).
       const old = (m[k]?.frames ?? []).filter(f => f !== frameId);
       const frames = [...old, frameId].slice(-MAX_FRAMES_PER_TAB);
-      // A frame id is reused by the next document in that frame: its origin and page are replaced, or dropped when not reported.
+      // A frame id is reused by the next document in that frame: its origin, page, and form flag are replaced or dropped.
       const origins: Record<string, string> = {};
       const urls: Record<string, string> = {};
+      const hasForm: Record<string, boolean> = {};
       for (const f of frames) {
         const o = f === frameId ? origin : m[k]?.origins?.[String(f)];
         if (typeof o === "string" && o !== "") origins[String(f)] = o;
         const u = f === frameId ? keptPage(pageURL) : m[k]?.urls?.[String(f)];
         if (typeof u === "string") urls[String(f)] = u;
+        if (f !== frameId) {
+          const hf = m[k]?.hasForm?.[String(f)];
+          if (typeof hf === "boolean") hasForm[String(f)] = hf;
+        }
       }
-      m[k] = { frames, at: now(), origins, urls };
+      m[k] = { frames, at: now(), origins, urls, hasForm };
       await write(m);
     }),
+    setHasForm: (tabId, updates) => table.withLock(async ({ read, write }) => {
+      const k = slot(tabId);
+      if (k === null) return;
+      const pairs = Object.entries(updates);
+      if (pairs.length === 0) return;
+      const m = await read();
+      const cur = m[k];
+      if (!cur) return;
+      const hasForm: Record<string, boolean> = { ...(cur.hasForm ?? {}) };
+      let changed = false;
+      for (const [f, v] of pairs) {
+        const fid = Number(f);
+        if (!isFrameId(fid) || !cur.frames.includes(fid) || typeof v !== "boolean") continue;
+        const fk = String(fid);
+        if (v) {
+          if (hasForm[fk] !== true) { hasForm[fk] = true; changed = true; }
+        } else if (fk in hasForm) {
+          delete hasForm[fk];
+          changed = true;
+        }
+      }
+      if (!changed) return;
+      m[k] = { ...cur, at: now(), hasForm };
+      await write(m);
+    }),
+    formFrames: async tabId => {
+      const k = slot(tabId);
+      if (k === null) return [];
+      const e = await table.get(k);
+      if (!e) return [];
+      return e.frames.filter(f => e.hasForm?.[String(f)] === true);
+    },
     list: async (tabId, origin) => {
       const k = slot(tabId);
       if (k === null) return [];

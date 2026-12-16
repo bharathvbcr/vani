@@ -747,10 +747,33 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
   pendingSubmitWaiters.set(tabId, waiter);
   pendingSubmitConfirmed.set(tabId, onConfirmed);
   try {
-    const r = await toFrames<{ sent?: boolean; code?: string; detail?: string; error?: string }>(
-      { type: "submitPage", armed: true },
-      { registered: id => frameRegistry.list(id), tabId, timeoutMs: CONFIRM_WAIT_MS + 3_000, idempotent: false },
-    );
+    type SubmitPageReply = { sent?: boolean; code?: string; detail?: string; error?: string };
+    const submitMsg: ToContent = { type: "submitPage", armed: true };
+    const timeoutMs = CONFIRM_WAIT_MS + 3_000;
+    const formIds = await frameRegistry.formFrames(tabId).catch((): number[] => []);
+    let r: FanOut<SubmitPageReply> | undefined;
+    if (formIds.length > 0) {
+      const targeted = await fanOut<SubmitPageReply>(
+        formIds,
+        frameId => chrome.tabs.sendMessage(tabId, submitMsg, { frameId }),
+        (x: unknown): x is SubmitPageReply => ACCEPT.submitPage(x),
+        timeoutMs,
+      );
+      if (targeted.gone.length > 0) {
+        const goneUpdates: Record<number, boolean> = {};
+        for (const f of targeted.gone) goneUpdates[f] = false;
+        await frameRegistry.setHasForm(tabId, goneUpdates).catch(() => undefined);
+      }
+      // Keep the targeted result whenever at least one frame had a live listener (answered, failed, or disconnected mid-flight);
+      // only fall back to the full tab when every targeted frame was explicitly gone with no listener (asked === 0).
+      if (targeted.asked > 0) r = targeted;
+    }
+    if (!r) {
+      r = await toFrames<SubmitPageReply>(
+        submitMsg,
+        { registered: id => frameRegistry.list(id), tabId, timeoutMs, idempotent: false },
+      );
+    }
     const sentReply = r.answered.map(a => a.reply).find(x => x?.sent === true);
     if (sentReply || confirmedBySignal) return { sent: true };
 
@@ -1037,6 +1060,21 @@ async function markNoFields(tabId: number, on: boolean): Promise<void> {
   if (await applied.pending(tabId).catch(() => null)) await badge(tabId, true);
 }
 
+async function recordFillFormFrames(tabId: number, r: FanOut<FillReply>): Promise<void> {
+  const updates: Record<number, boolean> = {};
+  for (const { frameId, reply } of r.answered) {
+    if (reply.exit === "done" || (typeof reply.fields === "number" && reply.fields > 0) || reply.outcomes.length > 0) {
+      updates[frameId] = true;
+    } else if (reply.exit === "no_fields") {
+      updates[frameId] = false;
+    }
+  }
+  for (const frameId of r.gone) updates[frameId] = false;
+  if (Object.keys(updates).length > 0) {
+    await frameRegistry.setHasForm(tabId, updates).catch(() => undefined);
+  }
+}
+
 /** `reopenFrame`: the one frame whose closed panel this fill brings back (a panel's own press); the popup and the shortcut set `msg.reopen` for all. */
 async function dispatchFill(tabId: number, fillId: string, msg: FillMessage, timeoutMs?: number, reopenFrame?: number): Promise<FanOut<FillReply>> {
   const fillMsg: FillMessage = { ...msg, fillId };
@@ -1053,6 +1091,7 @@ async function dispatchFill(tabId: number, fillId: string, msg: FillMessage, tim
     // Settle terminal outcomes (including frames that answered with a valid FillReply);
     // `r.busy` (FILL_BUSY) and `r.timedOut` stay leased until fillSettled, frameReady, navigation, or a liveness probe clears them.
     await fillLeases.settleMany(tabId, [...r.answered.map(a => a.frameId), ...r.gone, ...r.transportFailed, ...r.replyFailed], fillId);
+    await recordFillFormFrames(tabId, r);
     void reportSilentFrames(tabId, r.failed, r.timedOut);
     await noticeNoFields(tabId, r);
     return r;
