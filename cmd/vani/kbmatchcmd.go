@@ -816,13 +816,7 @@ func (e *env) kbmatchStatusOf() (kbmatchStatusReply, error) {
 		DigestSHA256: digest.SHA256, DigestBytes: len(digest.Text), IdentifyingWords: words, Redactions: digest.Redactions}, nil
 }
 
-// kbmatchLookup is jobinsight.RankContext.KBMatch over the store; nil when no
-// run has made one. The warning says why answers exist but are not used.
-func kbmatchLookup(cfg config.Config, stateDir string) (func(ledger.Record) (jobinsight.Slot, bool), string) {
-	return kbmatchLookupBy(cfg, stateDir, nil)
-}
-
-// kbmatchLookupBy is kbmatchLookup identifying a record's text with hash
+// kbmatchLookupBy is kbmatchLookupKeyed with no profile, identifying a record's text with hash
 // (insight.kbHashOf, which reads the read's stored facts, so a posting held
 // without its description is looked up as if it were read whole); nil hashes
 // the resident text.

@@ -99,14 +99,6 @@ func withRank(rules []jobinsight.DropRule, titleRank func(string) int) orderOpti
 	return func(s *orderSettings) { s.rules, s.titleRank = rules, titleRank }
 }
 
-// withEscalation passes the config's escalation threshold (rankEscalateBelowP) to
-// the Score order, so a slot the escalation tier read where the primary was
-// unsure is ranked as `vani jobs` and the digest rank it; like withRank it changes
-// nothing without a Score order.
-func withEscalation(belowP float64) orderOption {
-	return func(s *orderSettings) { s.escalateBelowP = belowP }
-}
-
 // withRankContext copies a shared RankContext built by newRankContext into
 // orderSettings and enables scoreOrder unconditionally so advance and warm
 // ordering share the same fitted weights, calibration, marks, kbmatch, manual,

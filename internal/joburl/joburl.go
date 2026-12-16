@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -74,9 +75,35 @@ func Normalize(raw string) (string, error) {
 	if scheme != "http" && scheme != "https" {
 		return "", fmt.Errorf("%w: scheme is not http or https", ErrInvalid)
 	}
-	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	host := normHost(u, scheme)
 	if host == "" {
 		return "", fmt.Errorf("%w: no host", ErrInvalid)
+	}
+	p := path.Clean("/" + u.EscapedPath())
+	q := u.Query()
+	if greenhouseEmbed(host, p) && ghBoard.MatchString(q.Get("for")) && ghToken.MatchString(q.Get("token")) {
+		return scheme + "://" + host + "/" + q.Get("for") + "/jobs/" + q.Get("token"), nil
+	}
+	var kept []string
+	for _, name := range IDParams {
+		if v := q.Get(name); idValue.MatchString(v) {
+			kept = append(kept, name+"="+v)
+		}
+	}
+	out := scheme + "://" + host + p
+	if len(kept) > 0 {
+		out += "?" + strings.Join(kept, "&")
+	}
+	return out, nil
+}
+
+// normHost is u's host as Normalize writes it: lower-cased, without a trailing
+// dot or a default port, Greenhouse's job-boards hosts folded into boards, an
+// IPv6 literal bracketed. It is "" when u has no host.
+func normHost(u *url.URL, scheme string) string {
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "" {
+		return ""
 	}
 	switch host {
 	case "job-boards.greenhouse.io":
@@ -94,22 +121,30 @@ func Normalize(raw string) (string, error) {
 	if port != "" {
 		host += ":" + port
 	}
-	p := path.Clean("/" + u.EscapedPath())
-	q := u.Query()
-	if (host == "boards.greenhouse.io" || host == "boards.eu.greenhouse.io") && p == "/embed/job_app" && ghBoard.MatchString(q.Get("for")) && ghToken.MatchString(q.Get("token")) {
-		return scheme + "://" + host + "/" + q.Get("for") + "/jobs/" + q.Get("token"), nil
+	return host
+}
+
+// greenhouseEmbed reports a Greenhouse embedded application form, whose for
+// and token parameters name the board and the posting.
+func greenhouseEmbed(host, cleanPath string) bool {
+	return (host == "boards.greenhouse.io" || host == "boards.eu.greenhouse.io") && cleanPath == "/embed/job_app"
+}
+
+// IdentityParam reports whether the query parameter name of u is one Normalize
+// reads to tell postings apart: one of IDParams, or for or token on a
+// Greenhouse embedded form. A caller that drops query parameters for another
+// reason (a privacy scrub) must keep these, or refuse the URL: dropping one
+// makes two postings one. The name is matched as Normalize reads it, case and
+// all.
+func IdentityParam(u *url.URL, name string) bool {
+	if slices.Contains(IDParams, name) {
+		return true
 	}
-	var kept []string
-	for _, name := range IDParams {
-		if v := q.Get(name); idValue.MatchString(v) {
-			kept = append(kept, name+"="+v)
-		}
+	if name != "for" && name != "token" {
+		return false
 	}
-	out := scheme + "://" + host + p
-	if len(kept) > 0 {
-		out += "?" + strings.Join(kept, "&")
-	}
-	return out, nil
+	scheme := strings.ToLower(u.Scheme)
+	return greenhouseEmbed(normHost(u, scheme), path.Clean("/"+u.EscapedPath()))
 }
 
 // ApplyBase returns the posting a normalised application sub-page belongs to:

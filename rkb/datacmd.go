@@ -38,13 +38,6 @@ func cmdData(sub string, a *args) {
 	}
 }
 
-func rkbUserConfigFile() string {
-	if h, err := os.UserHomeDir(); err == nil && h != "" {
-		return filepath.Join(h, ".config", "rkb", "config.json")
-	}
-	return ""
-}
-
 func rkbDataRoot() string {
 	root := codeRootFlag
 	if root == "" {

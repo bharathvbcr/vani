@@ -406,7 +406,7 @@ func TestOwnerIdentityFailsClosedOnJarvisAndLetterheadErrors(t *testing.T) {
 }
 
 // A key Jarvis lists but no longer stores has no value to redact: it is
-// skipped like loadJarvisContacts does, and the stored keys still feed the
+// skipped like loadJarvisContactMap does, and the stored keys still feed the
 // scrubber. Any other read failure still fails closed.
 func TestOwnerIdentitySkipsJarvisKeyNotStored(t *testing.T) {
 	cfg := config.Default()

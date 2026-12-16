@@ -26,7 +26,6 @@ const maxLDBlocks = jsonld.MaxBlocks
 
 func ldBlocks(doc string) []string          { return jsonld.Blocks(doc) }
 func controlToSpace(s string) string        { return jsonld.ControlToSpace(s) }
-func isJobPosting(t stringList) bool        { return jsonld.IsJobPosting(t) }
 func parseDate(s string) (time.Time, error) { return jsonld.ParseDate(s) }
 func payLine(raw json.RawMessage) string    { return jsonld.PayLine(raw) }
 

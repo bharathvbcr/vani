@@ -100,7 +100,7 @@ Boards / liveness / health
 - Empty-board and lists-nothing thresholds stay at main's values (3 reads over 7 days); #305's 2 reads over 48 h was held back as an unexplained policy change. Owner decision.
 - "Gone" duration: #305 wanted a gone reading to stick until a good read; #348 pins that not_found rolls off after 5 later non-404 attempts. The merge keeps #348's rule for records with a ring and `GoneSince` as the date and as the signal for ringless records. Owner call.
 - #378's opt-in gone-board auto-expiry (`liveness.gone_404_auto_close`) is not ported (it was written against the pre-#348 health record and claims health version 2 for a different layout); a new engine rule that closes postings, so owner decision. Five boards are still gone, so their postings stay open. #382's configurable board share is not on the branch.
-- Dead after the unified evaluator: `readBoardHealthView` / `boardHealthView`, and production callers of `zeroCandidatesOf`, `untrackedOf`, `env.zeroBoardsOf`. Clean up with a second signal (`devmap_dead_symbols`).
+- Dead after the unified evaluator: `readBoardHealthView` / `boardHealthView` and `zeroCandidatesOf` were removed in integ24 (Ports #706's dead-code part; devmap dead plus `rg -uu`). Production callers of `untrackedOf` and `env.zeroBoardsOf` are still to be checked.
 
 Privacy
 - A standalone letterhead first or last name is not redacted unless it is in Jarvis or identifying-words.txt (main's behaviour; #228's generic word split was reverted). A proper fix lists name parts from the cover header's `name` key.
@@ -3046,3 +3046,18 @@ CodeRabbit reviewed #637 against the pre-#636 base, so it re-read #636's code. S
 - **#676 (recruiting hosts `*.taleo.net`, `*.rippling-ats.com` in the manifest)** is held. It widens extension host access.
 - **#697's Mac App Store Safari bundle and version.json sync** were not taken.
 - **#701 dock avoidance** could come back with A/B numbers, keeping the attribute and scroll checks.
+
+### PR #707 review round 2 (late; not fixed)
+
+- **`ownPlaceSpan` lets a state code take the following city** (internal/location/options.go, CodeRabbit 4949635807). When no city precedes a state code, the span stops before the following city, so "WA, Perth" keeps WA as a US state and "SA, Adelaide, Australia" keeps SA as Saudi Arabia.
+
+### Batch 24 owner decisions
+
+- **#705's Swift bank-identifying-words export, its Go loader and the extension scrub layer** were not ported. The owner declined this shape before, in #286, #574 and #609. The Go URL scrub on `vani jobs ingest` was ported.
+- **#706's strict lint workflow** was not taken. It adds eslint, @eslint/js, typescript-eslint and a second TypeScript as npm devDependencies, and installs golangci-lint, shellcheck and SwiftLint. It needs owner approval. Only its dead-code deletions were taken.
+
+### PR #708 review: job links are refused, not rewritten (resolves the round-1 owner decision)
+
+- **Resolved: an unmarked posting stored before the ingest URL scrub can no longer get a twin.** Round 2 removed the class. A job link whose scrub would change its canonical URL (a credential-named parameter, or one whose value names the owner or holds a contact) is refused at its index with a reason. It is never rewritten, so every queued job is keyed by its link as sent. The marks re-key guard (`refuseRekeyedMarked`) is deleted. Its races (the marks read before publication, other session values, the saved-board token) cannot happen now.
+- **Cost, accepted:** a link that carries such a parameter is no longer ingested. A posting folded before PR #708 from that link does not get its last-seen time refreshed by a re-sighting through the extension. Its board's own listing still refreshes it.
+- **Watch:** the ZipRecruiter API's `job-redirect?match_token=...` links carry a credential-named parameter. `match_token` changes on every call, so it is not a stable posting id (internal/sources/ziprecruiter/ziprecruiter.go:28). Browser ingest of such a link is refused. Before PR #708 it was keyed by the token and split on every sighting. Round 1 dropped the token, which collapsed every redirect into one key. No extension fixture or test vector carries one. Its browser job links were not checked live.

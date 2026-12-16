@@ -1029,34 +1029,6 @@ func untrackedOf(doc boardHealthDoc, watchlist []sources.Board) ([]string, int) 
 	return out, n
 }
 
-// boardHealthView is status's view of the file judged at at.
-type boardHealthView struct {
-	Stale      []staleBoard
-	StaleCount int
-	Untracked  []string
-	UntrackedN int
-	Updated    time.Time
-	Tracked    bool
-	Warn       string
-	// ZeroCandidates are the watched boards whose good reads keep listing
-	// nothing; the ledger has not been asked (boardszero.go).
-	ZeroCandidates []zeroBoard
-}
-
-// readBoardHealthView reads the file as it stands, judged at at. It writes
-// nothing and seeds nothing. Tracked is false when there is no file yet.
-func readBoardHealthView(stateDir string, watchlist []sources.Board, at time.Time) boardHealthView {
-	doc, ok, warn := loadBoardHealthAt(boardHealthPath(stateDir), at)
-	if !ok {
-		return boardHealthView{Warn: warn}
-	}
-	v := boardHealthView{Tracked: true, Updated: doc.Updated}
-	v.Stale, v.StaleCount = staleOf(doc, watchlist, at)
-	v.Untracked, v.UntrackedN = untrackedOf(doc, watchlist)
-	v.ZeroCandidates = zeroCandidatesOf(doc, watchlist, at)
-	return v
-}
-
 // boardGone is whether the ATS no longer has this board: either the unified
 // evaluator found FailureNotFound in the board's recent attempt ring buffer
 // with no good read since (s.Gone / s.FailureClass == FailureNotFound), or its

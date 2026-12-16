@@ -1086,3 +1086,626 @@ func TestScrubIngestBatchKeepsCleanTextByteIdentical(t *testing.T) {
 		}
 	}
 }
+
+// ingestOwnerWords writes one owner word to the tracking words file, so the
+// ingest's owner identity names it.
+func ingestOwnerWords(t *testing.T, cfgPath, stateDir, word string) {
+	t.Helper()
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := track.Dir(cfg, stateDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, track.WordsFile), []byte(word+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Job and page URLs are scrubbed before anything is spooled (ports #705's URL
+// scrub). A job URL is never rewritten where its key sees it: a credential
+// parameter, or one whose value names the owner or holds an email, refuses
+// the job at its own request index, as does a path that names the owner. A
+// 10-digit job id is a job id, not a phone number; ad trackers and clean URLs
+// are kept as they were.
+func TestIngestScrubsJobAndPageURLs(t *testing.T) {
+	const leakReason = "url names the owner or holds a contact" // ingestURLLeakReason
+	cfgPath, stateDir := setup(t)
+	mustCode(t, 0, "init")
+	ingestOwnerWords(t, cfgPath, stateDir, "ZqTrackOwner")
+
+	jobs := []ij{
+		{"title": "Engineer 0", "company": "Acme", "url": "https://boards.acme.example/jobs/4567890123?gh_jid=4567890123&session_id=s1&first_name=Zq&ref=feed#apply"},
+		{"title": "", "company": "Acme", "url": "https://boards.acme.example/jobs/1"},
+		{"title": "Engineer 2", "company": "Acme", "url": "https://boards.acme.example/u/zqtrackowner/jobs/9"},
+		{"title": "Engineer 3", "company": "Acme", "url": "https://boards.acme.example/jobs/4567890123?ref=feed&gh_jid=4567890123&email=someone@other.test"},
+		{"title": "Engineer 4", "company": "Acme", "url": "https://boards.acme.example/jobs/77?note=ZqTrackOwner&dept=eng"},
+		{"title": "Engineer 5", "company": "Acme", "url": "https://www.linkedin.com/jobs/view/3987654321?trk=public_jobs"},
+		{"title": "Engineer 6", "company": "Acme", "url": "https://boards.acme.example/jobs/88?contact=a.b@other.test"},
+	}
+	page := "https://boards.acme.example/search?q=eng&email=someone@other.test&mobile_number=5551234567"
+	out, stdout, _ := ingestCLI(t, 0, ingestPayload(t, page, false, jobs))
+	if out.Queued != 1 || out.Duplicates != 0 {
+		t.Fatalf("queued %d duplicates %d, want 1 and 0:\n%s", out.Queued, out.Duplicates, stdout)
+	}
+	// Index 0 carries session_id (a credential its key reads), 1 has no title,
+	// and 2, 3, 4 and 6 name the owner or hold a contact.
+	wantReason := map[int]string{0: ingestURLKeyReason, 2: leakReason, 3: leakReason, 4: leakReason, 6: leakReason}
+	if len(out.Rejected) != 6 {
+		t.Fatalf("rejected = %+v, want indexes 0, 1, 2, 3, 4 and 6", out.Rejected)
+	}
+	for _, r := range out.Rejected {
+		if want, ok := wantReason[r.Index]; (ok && r.Reason != want) || (!ok && r.Index != 1) {
+			t.Errorf("index %d rejected with %q", r.Index, r.Reason)
+		}
+	}
+	for _, secret := range []string{"ZqTrackOwner", "zqtrackowner", "someone@other", "a.b@other", "session_id", "first_name", "5551234567"} {
+		if strings.Contains(stdout, secret) {
+			t.Errorf("reply holds %q:\n%s", secret, stdout)
+		}
+	}
+	got := map[string]bool{}
+	for _, r := range ledgerRecords(t, stateDir) {
+		got[r.Posting.URL] = true
+		blob, _ := json.Marshal(r)
+		for _, secret := range []string{"ZqTrackOwner", "zqtrackowner", "someone@other", "a.b@other", "session_id", "first_name", "5551234567"} {
+			if strings.Contains(string(blob), secret) {
+				t.Errorf("ledger record %s holds %q", r.Key, secret)
+			}
+		}
+	}
+	if len(got) != 1 || !got["https://www.linkedin.com/jobs/view/3987654321?trk=public_jobs"] {
+		t.Errorf("ledger postings %v, want only the LinkedIn link, tracker kept", got)
+	}
+
+	// A page URL whose path names the owner refuses the batch: nothing is spooled.
+	cfgPath2, stateDir2 := setup(t)
+	mustCode(t, 0, "init")
+	ingestOwnerWords(t, cfgPath2, stateDir2, "ZqTrackOwner")
+	_, stdout, _ = ingestCLI(t, 2, ingestPayload(t, "https://boards.acme.example/u/ZqTrackOwner/saved", false, ingestJobs("boards.acme.example", 1)))
+	if !strings.Contains(stdout, leakReason) || strings.Contains(stdout, "ZqTrackOwner") {
+		t.Errorf("leaking page URL reply = %s", stdout)
+	}
+	if n := spooled(t, stateDir2); n != 0 {
+		t.Errorf("spooled %d batches for a page URL that names the owner", n)
+	}
+}
+
+// spoolBytes is every byte under the inbox spool, bad files included.
+func spoolBytes(t *testing.T, stateDir string) string {
+	t.Helper()
+	var sb strings.Builder
+	err := filepath.WalkDir(filepath.Join(stateDir, inbox.Dir), func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		b, rerr := os.ReadFile(p)
+		sb.Write(b)
+		return rerr
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sb.String()
+}
+
+// A parameter name counts in its joined and its split forms: user_id, userId
+// and e_mail are credentials like userid and email, f_name and cell_phone are
+// personal like fname and cellphone. The job-naming parameters
+// (joburl.IDParams) and plain filters are neither.
+func TestSensitiveParamSplitForms(t *testing.T) {
+	for _, k := range []string{"userid", "user_id", "userId", "userID", "UserId", "user-id", "user.id",
+		"user_name", "e_mail", "pass_word", "api_key", "secret_key", "match_token"} {
+		if !credentialParam(k) || personalParam(k) {
+			t.Errorf("%q: credential %v personal %v, want a credential", k, credentialParam(k), personalParam(k))
+		}
+	}
+	for _, k := range []string{"cell_phone", "f_name", "first_name", "lastName", "mobile_number", "candidate_type", "applicantSource", "phone"} {
+		if credentialParam(k) || !personalParam(k) {
+			t.Errorf("%q: credential %v personal %v, want personal", k, credentialParam(k), personalParam(k))
+		}
+	}
+	for _, k := range []string{"job_id", "jobId", "jobid", "gh_jid", "jid", "req_id", "career_job_req_id", "currentJobId",
+		"id", "user", "name", "mobile", "sort_key", "jobKey", "keywords", "assess_id", "process_id", "user_type", "for"} {
+		if credentialParam(k) || personalParam(k) {
+			t.Errorf("%q: credential %v personal %v, want neither", k, credentialParam(k), personalParam(k))
+		}
+	}
+}
+
+// The scrub never drops a parameter the posting identity reads (joburl
+// IDParams, and for/token on a Greenhouse embedded form), however its name
+// reads: two embedded forms on one board stay two postings. A job-naming
+// parameter whose value names the owner refuses the job rather than re-key it,
+// and a user id beside a job-naming parameter refuses the job too.
+func TestIngestScrubKeepsPostingIdentityParams(t *testing.T) {
+	const leakReason = "url names the owner or holds a contact" // ingestURLLeakReason
+	cfgPath, stateDir := setup(t)
+	mustCode(t, 0, "init")
+	ingestOwnerWords(t, cfgPath, stateDir, "ZqTrackOwner")
+	jobs := []ij{
+		{"title": "Engineer 0", "company": "Acme", "url": "https://boards.greenhouse.io/embed/job_app?for=acme&token=4012345"},
+		{"title": "Engineer 1", "company": "Acme", "url": "https://boards.greenhouse.io/embed/job_app?for=acme&token=4012346"},
+		{"title": "Engineer 2", "company": "Acme", "url": "https://boards.acme.example/careers?gh_jid=4012347&user_id=99887766"},
+		{"title": "Engineer 3", "company": "Acme", "url": "https://boards.acme.example/careers?jid=ZqTrackOwner"},
+		{"title": "Engineer 4", "company": "Acme", "url": "https://boards.acme.example/careers?job_id=4012348&userId=99887766"},
+	}
+	out, stdout, _ := ingestCLI(t, 0, ingestPayload(t, "", false, jobs))
+	if out.Queued != 2 || out.Duplicates != 0 {
+		t.Fatalf("queued %d duplicates %d, want 2 and 0:\n%s", out.Queued, out.Duplicates, stdout)
+	}
+	if len(out.Rejected) != 3 || out.Rejected[0].Index != 2 || out.Rejected[0].Reason != ingestURLKeyReason ||
+		out.Rejected[1].Index != 3 || out.Rejected[1].Reason != leakReason ||
+		out.Rejected[2].Index != 4 || out.Rejected[2].Reason != ingestURLKeyReason {
+		t.Fatalf("rejected = %+v, want index 2 and 4 (%s) and 3 (%s)", out.Rejected, ingestURLKeyReason, leakReason)
+	}
+	got := map[string]bool{}
+	for _, r := range ledgerRecords(t, stateDir) {
+		got[r.Posting.URL] = true
+	}
+	for _, want := range []string{
+		"https://boards.greenhouse.io/embed/job_app?for=acme&token=4012345",
+		"https://boards.greenhouse.io/embed/job_app?for=acme&token=4012346",
+	} {
+		if !got[want] {
+			t.Errorf("ledger has no posting at %s; got %v", want, got)
+		}
+	}
+	for u := range got {
+		if strings.Contains(u, "99887766") || strings.Contains(strings.ToLower(u), "zqtrackowner") {
+			t.Errorf("ledger URL %s keeps a user id or the owner", u)
+		}
+	}
+}
+
+// A nonempty page URL that cannot be inspected (no host, does not parse, or a
+// query url.ParseQuery refuses) refuses the batch: nothing reaches the spool,
+// even with the ledger held. A job URL with an unparsable query pair keeps no
+// part of that pair. A clean page query is spooled byte for byte.
+func TestIngestRefusesUncheckablePageURL(t *testing.T) {
+	for name, page := range map[string]string{
+		"no host":           "/u/ZqTrackOwner?email=someone@other.test",
+		"does not parse":    "https://boards.acme.example/%zz/ZqTrackOwner?email=someone@other.test",
+		"semicolon query":   "https://boards.acme.example/search?email=someone@other.test;foo=bar",
+		"bad escape query":  "https://boards.acme.example/search?q=eng&e=someone@other.test%zz",
+		"port no host name": "https://:443/search?email=someone@other.test",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfgPath, stateDir := setup(t)
+			mustCode(t, 0, "init")
+			ingestOwnerWords(t, cfgPath, stateDir, "ZqTrackOwner")
+			held, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer held.Close()
+			_, stdout, _ := ingestCLI(t, 2, ingestPayload(t, page, false, ingestJobs("boards.acme.example", 1)))
+			if !strings.Contains(stdout, "page.url") {
+				t.Errorf("reply does not name the page URL: %s", stdout)
+			}
+			spool := spoolBytes(t, stateDir)
+			for _, secret := range []string{"someone@other", "ZqTrackOwner", "zqtrackowner"} {
+				if strings.Contains(stdout, secret) || strings.Contains(spool, secret) {
+					t.Errorf("%q reached the reply or the spool:\n%s\n%s", secret, stdout, spool)
+				}
+			}
+			if n := spooled(t, stateDir); n != 0 {
+				t.Errorf("spooled %d batches", n)
+			}
+		})
+	}
+
+	_, stateDir := setup(t)
+	mustCode(t, 0, "init")
+	held, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	const clean = "https://boards.acme.example/search?q=eng&location=Remote&page=2"
+	jobs := []ij{{"title": "Engineer", "company": "Acme", "url": "https://boards.acme.example/jobs/5?email=someone@other.test;x=1&dept=eng"}}
+	out, stdout, _ := ingestCLI(t, 0, ingestPayload(t, clean, false, jobs))
+	if out.Queued != 1 {
+		t.Fatalf("queued %d, want 1:\n%s", out.Queued, stdout)
+	}
+	spool := spoolBytes(t, stateDir)
+	if strings.Contains(spool, "someone@other") {
+		t.Errorf("the job URL's unparsable pair reached the spool:\n%s", spool)
+	}
+	if !strings.Contains(spool, `"url":"https://boards.acme.example/search?q=eng\u0026location=Remote\u0026page=2"`) {
+		t.Errorf("clean page URL not spooled byte for byte:\n%s", spool)
+	}
+}
+
+// Save search refuses a search the scrub narrowed: a parameter dropped for its
+// value (it named the owner) would make the scheduled board broader than the
+// one the user chose. The jobs still queue and no board is saved.
+func TestIngestSaveSearchRefusesAScrubRewrittenSearch(t *testing.T) {
+	cfgPath, stateDir := setup(t)
+	mustCode(t, 0, "init")
+	ingestOwnerWords(t, cfgPath, stateDir, "ZqTrackOwner")
+	stubPageRobots(t, true, nil)
+	page := "https://careers.acme.com/search?q=ZqTrackOwner&location=Remote"
+	out, stdout, _ := ingestCLI(t, 0, ingestPayload(t, page, true, ingestJobs("careers.acme.com", 3)))
+	if out.Search.Status != searchInvalid || out.Search.Reason == "" {
+		t.Fatalf("search %+v, want %s with a reason:\n%s", out.Search, searchInvalid, stdout)
+	}
+	if out.Queued != 3 {
+		t.Errorf("queued %d, want 3", out.Queued)
+	}
+	if n := len(watchlistOf(t, cfgPath).Watchlist); n != 0 {
+		t.Errorf("%d boards saved for a search the scrub rewrote", n)
+	}
+	if strings.Contains(strings.ToLower(stdout), "zqtrackowner") {
+		t.Errorf("reply names the owner:\n%s", stdout)
+	}
+	for _, r := range ledgerRecords(t, stateDir) {
+		if !strings.HasPrefix(string(r.Key), "pg:"+scrapeToken("careers.acme.com")+":") {
+			t.Errorf("key %s is not under the scrape token", r.Key)
+		}
+	}
+
+	// A search whose only drop is a credential name is the saved board as
+	// before (trackingParam already dropped it from saved URLs).
+	out, _, _ = ingestCLI(t, 0, ingestPayload(t, "https://careers.acme.com/search?q=engineer&session_id=2", true, ingestJobs("careers.acme.com", 3)))
+	if out.Search.Status != searchAdded {
+		t.Fatalf("credential-only rewrite: search %+v, want %s", out.Search, searchAdded)
+	}
+}
+
+// A job link is keyed by its URL as sent, or it is not queued: a link whose
+// scrub would change its canonical URL (a credential-named parameter, or one
+// whose value names the owner or holds a contact) is refused at its index, and
+// the other jobs still queue. What the canonical URL drops anyway (userinfo,
+// fragment, an owner-valued utm_*) is scrubbed and the job queues. A
+// personal-named filter whose value holds no owner or contact data stays.
+func TestIngestRefusesAJobLinkTheScrubWouldRekey(t *testing.T) {
+	const host = "boards.acme.example"
+	cfgPath, stateDir := setup(t)
+	mustCode(t, 0, "init")
+	ingestOwnerWords(t, cfgPath, stateDir, "ZqTrackOwner")
+	jobs := []ij{
+		{"title": "Engineer 0", "company": "Acme", "url": "https://" + host + "/careers/jobs/5?session_id=s1"},
+		{"title": "Engineer 1", "company": "Acme", "url": "https://" + host + "/careers/jobs/6?utm_source=ZqTrackOwner&dept=eng#apply"},
+		{"title": "Engineer 2", "company": "Acme", "url": "https://u:pw@" + host + "/careers/jobs/7"},
+		{"title": "Engineer 3", "company": "Acme", "url": "https://" + host + "/careers/jobs/8?user_id=99887766"},
+		{"title": "Engineer 4", "company": "Acme", "url": "https://" + host + "/careers/jobs/9?note=ZqTrackOwner"},
+		{"title": "Engineer 5", "company": "Acme", "url": "https://" + host + "/careers/jobs/10?candidate_type=experienced"},
+		{"title": "Engineer 6", "company": "Acme", "url": "https://" + host + "/careers/jobs/11?contact_number=512-555-0100"},
+		{"title": "Engineer 7", "company": "Acme", "url": "https://" + host + "/careers/jobs/5"},
+		{"title": "Engineer 8", "company": "Acme", "url": "https://:443/careers/jobs/12"},
+	}
+	out, stdout, _ := ingestCLI(t, 0, ingestPayload(t, "", false, jobs))
+	if out.Queued != 4 || out.Duplicates != 0 {
+		t.Fatalf("queued %d duplicates %d, want 4 and 0:\n%s", out.Queued, out.Duplicates, stdout)
+	}
+	want := map[int]string{0: ingestURLKeyReason, 3: ingestURLKeyReason, 4: ingestURLLeakReason, 6: ingestURLLeakReason, 8: ingestURLUncheckedReason}
+	if len(out.Rejected) != len(want) {
+		t.Fatalf("rejected %+v, want indexes 0, 3, 4, 6 and 8", out.Rejected)
+	}
+	for _, r := range out.Rejected {
+		if want[r.Index] != r.Reason {
+			t.Errorf("index %d rejected with %q, want %q", r.Index, r.Reason, want[r.Index])
+		}
+	}
+	got := map[string]bool{}
+	for _, r := range ledgerRecords(t, stateDir) {
+		got[r.Posting.URL] = true
+		blob, _ := json.Marshal(r)
+		for _, secret := range []string{"zqtrackowner", "session_id", "99887766", "512-555-0100", "pw@"} {
+			if strings.Contains(strings.ToLower(string(blob)), secret) {
+				t.Errorf("ledger record %s holds %q", r.Key, secret)
+			}
+		}
+	}
+	for _, u := range []string{
+		"https://" + host + "/careers/jobs/6?dept=eng",
+		"https://" + host + "/careers/jobs/7",
+		"https://" + host + "/careers/jobs/10?candidate_type=experienced",
+		"https://" + host + "/careers/jobs/5",
+	} {
+		if !got[u] {
+			t.Errorf("ledger has no posting at %s; got %v", u, got)
+		}
+	}
+	if strings.Contains(strings.ToLower(stdout), "zqtrackowner") || strings.Contains(stdout, "99887766") {
+		t.Errorf("reply holds a scrubbed value:\n%s", stdout)
+	}
+}
+
+// On a Greenhouse embedded form only the single token Normalize reads as the
+// posting id is kept. A second token value, or a token that is not a posting
+// id, is an opaque credential: the job is refused, not stored with it.
+func TestIngestGreenhouseEmbedKeepsOnlyItsPostingToken(t *testing.T) {
+	_, stateDir := setup(t)
+	mustCode(t, 0, "init")
+	const embed = "https://boards.greenhouse.io/embed/job_app?for=acme&"
+	jobs := []ij{
+		{"title": "Engineer 0", "company": "Acme", "url": embed + "token=4012345"},
+		{"title": "Engineer 1", "company": "Acme", "url": embed + "token=4012346&token=OpaqueSecretValue"},
+		{"title": "Engineer 2", "company": "Acme", "url": embed + "token=NotAnIdValue"},
+	}
+	out, stdout, _ := ingestCLI(t, 0, ingestPayload(t, "", false, jobs))
+	if out.Queued != 1 || len(out.Rejected) != 2 || out.Rejected[0].Index != 1 || out.Rejected[1].Index != 2 ||
+		out.Rejected[0].Reason != ingestURLKeyReason || out.Rejected[1].Reason != ingestURLKeyReason {
+		t.Fatalf("queued %d rejected %+v, want 1 queued and indexes 1 and 2 refused:\n%s", out.Queued, out.Rejected, stdout)
+	}
+	recs := ledgerRecords(t, stateDir)
+	if len(recs) != 1 || recs[0].Posting.URL != embed+"token=4012345" {
+		t.Fatalf("ledger %+v, want the single-token embed only", recs)
+	}
+	for _, r := range recs {
+		blob, _ := json.Marshal(r)
+		if strings.Contains(string(blob), "OpaqueSecretValue") || strings.Contains(string(blob), "NotAnIdValue") {
+			t.Errorf("ledger keeps an opaque token: %s", blob)
+		}
+	}
+}
+
+// The job URL bound applies to the link as sent: a link over inbox.MaxURL is
+// refused even when the scrub or the canonical form would bring it under.
+func TestIngestJobURLLengthIsCheckedAsSent(t *testing.T) {
+	setup(t)
+	mustCode(t, 0, "init")
+	long := strings.Repeat("a", inbox.MaxURL)
+	jobs := []ij{
+		{"title": "Engineer 0", "company": "Acme", "url": "https://boards.acme.example/jobs/1#" + long},
+		{"title": "Engineer 1", "company": "Acme", "url": "https://boards.acme.example/jobs/2?session_id=" + long},
+		{"title": "Engineer 2", "company": "Acme", "url": "https://boards.acme.example/jobs/3"},
+	}
+	out, stdout, _ := ingestCLI(t, 0, ingestPayload(t, "", false, jobs))
+	if out.Queued != 1 || len(out.Rejected) != 2 {
+		t.Fatalf("queued %d rejected %+v, want 1 and 2:\n%s", out.Queued, out.Rejected, stdout)
+	}
+	for _, r := range out.Rejected {
+		if !strings.Contains(r.Reason, "exceeds") {
+			t.Errorf("index %d rejected with %q, want the size bound", r.Index, r.Reason)
+		}
+	}
+}
+
+// A saved search is refused only when the scrub cut a parameter the saved
+// board would keep. An owner-valued tracker, which the saved URL drops anyway,
+// leaves the search as chosen: it is saved, and the owner value reaches
+// neither the config nor the spool. A personal-named filter with no owner or
+// contact value is part of the search and is saved; one holding a contact is
+// cut, so the search is refused.
+func TestIngestSaveSearchIgnoresADroppedTracker(t *testing.T) {
+	cfgPath, stateDir := setup(t)
+	mustCode(t, 0, "init")
+	ingestOwnerWords(t, cfgPath, stateDir, "ZqTrackOwner")
+	stubPageRobots(t, true, nil)
+	out, stdout, _ := ingestCLI(t, 0, ingestPayload(t, "https://careers.acme.com/search?q=engineer&utm_source=ZqTrackOwner", true, ingestJobs("careers.acme.com", 3)))
+	if out.Search.Status != searchAdded || out.Search.URL != "https://careers.acme.com/search?q=engineer" {
+		t.Fatalf("owner-valued tracker: search %+v, want %s at the q=engineer URL:\n%s", out.Search, searchAdded, stdout)
+	}
+	cfgBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(string(cfgBytes)+spoolBytes(t, stateDir)+stdout), "zqtrackowner") {
+		t.Error("the owner-valued tracker reached the config, the spool or the reply")
+	}
+
+	cfgPath, _ = setup(t)
+	mustCode(t, 0, "init")
+	stubPageRobots(t, true, nil)
+	out, stdout, _ = ingestCLI(t, 0, ingestPayload(t, "https://careers.acme.com/search?q=engineer&candidate_type=experienced", true, ingestJobs("careers.acme.com", 3)))
+	if out.Search.Status != searchAdded || !strings.Contains(out.Search.URL, "candidate_type=experienced") {
+		t.Fatalf("personal-named filter: search %+v, want %s keeping the filter:\n%s", out.Search, searchAdded, stdout)
+	}
+	if wl := watchlistOf(t, cfgPath).Watchlist; len(wl) != 1 || !strings.Contains(wl[0].URL, "candidate_type=experienced") {
+		t.Errorf("saved boards %+v, want the filter kept", wl)
+	}
+
+	setup(t)
+	mustCode(t, 0, "init")
+	stubPageRobots(t, true, nil)
+	out, stdout, _ = ingestCLI(t, 0, ingestPayload(t, "https://careers.acme.com/search?q=engineer&contact_number=512-555-0100", true, ingestJobs("careers.acme.com", 3)))
+	if out.Search.Status != searchInvalid || strings.Contains(stdout, "512-555-0100") {
+		t.Fatalf("contact-valued filter: search %+v, want %s:\n%s", out.Search, searchInvalid, stdout)
+	}
+}
+
+// An owner word split by an escape or a '+' is still the owner word: a path is
+// checked whole and per escaped segment, as sent and decoded, and a query pair
+// as sent as well as decoded ("ZqTrack+Owner" decodes to a space the owner
+// matcher does not join). A clean escaped segment stays as sent.
+func TestIngestOwnerWordSplitByAnEscapeIsRefused(t *testing.T) {
+	const leakReason = "url names the owner or holds a contact" // ingestURLLeakReason
+	cfgPath, stateDir := setup(t)
+	mustCode(t, 0, "init")
+	ingestOwnerWords(t, cfgPath, stateDir, "ZqTrackOwner")
+	// The ledger is held so the batch stays in the spool to be read.
+	held, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+
+	jobs := []ij{
+		{"title": "Engineer 0", "company": "Acme", "url": "https://boards.acme.example/u/ZqTrack%2FOwner/jobs/9"},
+		{"title": "Engineer 1", "company": "Acme", "url": "https://boards.acme.example/u/zqtrack%2fowner/jobs/10"},
+		{"title": "Engineer 2", "company": "Acme", "url": "https://boards.acme.example/jobs/11?note=ZqTrack+Owner"},
+		{"title": "Engineer 3", "company": "Acme", "url": "https://boards.acme.example/jobs/12?ZqTrack+Owner=1"},
+		{"title": "Engineer 4", "company": "Acme", "url": "https://boards.acme.example/jobs/13?note=ZqTrack%2DOwner"},
+		{"title": "Engineer 5", "company": "Acme", "url": "https://zqtrack-owner.acme.example/jobs/14"},
+		{"title": "Engineer 6", "company": "Acme", "url": "https://boards.acme.example/u/eng%2Fplatform/jobs/15?team=a+b"},
+	}
+	out, stdout, _ := ingestCLI(t, 0, ingestPayload(t, "", false, jobs))
+	if out.Queued != 1 {
+		t.Errorf("queued %d, want 1 (only the clean escaped link):\n%s", out.Queued, stdout)
+	}
+	got := map[int]string{}
+	for _, r := range out.Rejected {
+		got[r.Index] = r.Reason
+	}
+	for i := 0; i <= 5; i++ {
+		if got[i] != leakReason {
+			t.Errorf("job %d: reason %q, want %q", i, got[i], leakReason)
+		}
+	}
+	if strings.Contains(strings.ToLower(spoolBytes(t, stateDir)+stdout), "zqtrack") {
+		t.Error("the owner word reached the spool or the reply")
+	}
+	if !strings.Contains(spoolBytes(t, stateDir), "eng%2Fplatform/jobs/15?team=a+b") {
+		t.Errorf("the clean escaped link was not kept as sent:\n%s", spoolBytes(t, stateDir))
+	}
+
+	// A page whose path hides the owner word behind an escape refuses the
+	// batch; a page whose query pair does is scrubbed of that pair.
+	n := spooled(t, stateDir)
+	_, stdout, _ = ingestCLI(t, 2, ingestPayload(t, "https://boards.acme.example/t/ZqTrack%2FOwner/search?q=eng", false, ingestJobs("boards.acme.example", 2)))
+	if strings.Contains(strings.ToLower(stdout), "zqtrack") || spooled(t, stateDir) != n {
+		t.Errorf("escaped path page: reply names the owner or a batch was spooled:\n%s", stdout)
+	}
+	ingestCLI(t, 0, ingestPayload(t, "https://boards.acme.example/search?q=ZqTrack+Owner&dept=eng", false, ingestJobs("boards.acme.example", 2)))
+	if sp := spoolBytes(t, stateDir); strings.Contains(strings.ToLower(sp), "zqtrack") || !strings.Contains(sp, "/search?dept=eng\"") {
+		t.Errorf("'+'-split page pair not dropped:\n%s", sp)
+	}
+}
+
+// The page scrub removes a pair from the query as sent and keeps every other
+// pair byte for byte, in order, so a scrubbed page is never longer than the
+// page sent. A page the scrub would still grow past the page bound (a path
+// url.URL re-escapes) is refused as page.url, with its reason, not by the spool.
+func TestIngestPageScrubKeepsKeptPairsAsSent(t *testing.T) {
+	_, stateDir := setup(t)
+	mustCode(t, 0, "init")
+	// The ledger is held so the batch stays in the spool to be read.
+	held, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	slashes := strings.Repeat("/", 900)
+	page := "https://boards.acme.example/search?q=" + slashes + "&session_id=x"
+	out, stdout, _ := ingestCLI(t, 0, ingestPayload(t, page, false, ingestJobs("boards.acme.example", 2)))
+	if out.Queued != 2 {
+		t.Fatalf("queued %d, want 2:\n%s", out.Queued, stdout)
+	}
+	sp := spoolBytes(t, stateDir)
+	if !strings.Contains(sp, "/search?q="+slashes+"\"") || strings.Contains(sp, "session_id") {
+		t.Errorf("page not kept as sent less session_id:\n%.300s", sp)
+	}
+
+	n := spooled(t, stateDir)
+	ingestCLI(t, 0, ingestPayload(t, "https://boards.acme.example/search?b=2&a=%7e&session_id=x&c=x+y&&d", false, ingestJobs("boards.acme.example", 2)))
+	want := strings.ReplaceAll("/search?b=2&a=%7e&c=x+y&&d", "&", `\u0026`) + "\""
+	if sp := spoolBytes(t, stateDir); !strings.Contains(sp, want) {
+		t.Errorf("kept pairs re-encoded or reordered:\n%.400s", sp)
+	}
+
+	grown := "https://boards.acme.example/" + strings.Repeat("\u00e9", 700) + "?session_id=x"
+	_, stdout, _ = ingestCLI(t, 2, ingestPayload(t, grown, false, ingestJobs("boards.acme.example", 2)))
+	if !strings.Contains(stdout, "page.url") || !strings.Contains(stdout, "2048") {
+		t.Errorf("reply does not name the page bound:\n%s", stdout)
+	}
+	if got := spooled(t, stateDir); got != n+1 {
+		t.Errorf("%d batches spooled, want %d: a page over the bound was spooled", got, n+1)
+	}
+}
+
+// A Save Search repeat of a page already saved as a pg board keeps the board's
+// token when the scrub now changes the page (a new owner word in its search, a
+// parameter newly read as a credential): the jobs fold under the saved board,
+// as their first sighting did, and nothing new is saved. A page that is more
+// than one saved board refuses the batch rather than pick one or fold under the
+// scrape token.
+func TestIngestSaveSearchKeepsTheRawPagesBoard(t *testing.T) {
+	cfgPath, stateDir := setup(t)
+	mustCode(t, 0, "init")
+	stubPageRobots(t, true, nil)
+	page := "https://careers.acme.com/search?q=ZqNewOwner&location=Remote"
+	out, _, _ := ingestCLI(t, 0, ingestPayload(t, page, true, ingestJobs("careers.acme.com", 3)))
+	if out.Search.Status != searchAdded || out.Search.Token != "careers-acme-com" {
+		t.Fatalf("first save: %+v", out.Search)
+	}
+	before := len(ledgerRecords(t, stateDir))
+
+	ingestOwnerWords(t, cfgPath, stateDir, "ZqNewOwner")
+	out, stdout, _ := ingestCLI(t, 0, ingestPayload(t, page, true, ingestJobs("careers.acme.com", 3)))
+	if out.Search.Status != searchExists || out.Search.Token != "careers-acme-com" || out.Queued != 3 {
+		t.Fatalf("repeat after the owner word: queued %d, search %+v:\n%s", out.Queued, out.Search, stdout)
+	}
+	if strings.Contains(strings.ToLower(stdout), "zqnewowner") {
+		t.Errorf("reply names the owner:\n%s", stdout)
+	}
+	recs := ledgerRecords(t, stateDir)
+	if len(recs) != before {
+		t.Errorf("%d records, want %d: the repeat keyed its jobs apart", len(recs), before)
+	}
+	for _, r := range recs {
+		if !strings.HasPrefix(string(r.Key), "pg:careers-acme-com:") {
+			t.Errorf("key %s is not under the saved board", r.Key)
+		}
+	}
+	if n := len(watchlistOf(t, cfgPath).Watchlist); n != 1 {
+		t.Errorf("%d boards, want 1", n)
+	}
+
+	// A parameter newly read as a credential: the saved URL kept user_id.
+	cfgPath, stateDir = setup(t)
+	mustCode(t, 0, "init")
+	stubPageRobots(t, true, nil)
+	ingestCLI(t, 0, ingestPayload(t, "https://careers.acme.com/search?q=engineer", true, ingestJobs("careers.acme.com", 2)))
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Watchlist[0].URL = "https://careers.acme.com/search?q=engineer&user_id=7"
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	out, stdout, _ = ingestCLI(t, 0, ingestPayload(t, "https://careers.acme.com/search?q=engineer&user_id=7", true, ingestJobs("careers.acme.com", 2)))
+	if out.Search.Status != searchExists || out.Search.Token != "careers-acme-com" {
+		t.Fatalf("credential-cut repeat: search %+v:\n%s", out.Search, stdout)
+	}
+	if n := len(watchlistOf(t, cfgPath).Watchlist); n != 1 {
+		t.Errorf("%d boards after the credential-cut repeat, want 1", n)
+	}
+	for _, r := range ledgerRecords(t, stateDir) {
+		if !strings.HasPrefix(string(r.Key), "pg:careers-acme-com:") {
+			t.Errorf("key %s is not under the saved board", r.Key)
+		}
+	}
+
+	// Two saved boards the page as sent is: refused, nothing queued.
+	cfgPath, stateDir = setup(t)
+	mustCode(t, 0, "init")
+	stubPageRobots(t, true, nil)
+	ingestCLI(t, 0, ingestPayload(t, "https://careers.acme.com/search?q=engineer", true, ingestJobs("careers.acme.com", 2)))
+	ingestCLI(t, 0, ingestPayload(t, "https://careers.acme.com/search?q=designer", true, ingestJobs("careers.acme.com", 2)))
+	cfg, err = config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Watchlist[0].URL = "https://careers.acme.com/search?q=engineer&user_id=1"
+	cfg.Watchlist[1].URL = "https://careers.acme.com/search?q=engineer&session_id=9"
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	n0 := len(ledgerRecords(t, stateDir))
+	_, stdout, _ = ingestCLI(t, 2, ingestPayload(t, "https://careers.acme.com/search?q=engineer&user_id=1&session_id=9", true, ingestJobs("careers.acme.com", 3)))
+	if !strings.Contains(stdout, "more than one saved") {
+		t.Errorf("reply does not say why:\n%s", stdout)
+	}
+	if n := len(ledgerRecords(t, stateDir)); n != n0 {
+		t.Errorf("%d records, want %d: an ambiguous page queued", n, n0)
+	}
+	if n := len(watchlistOf(t, cfgPath).Watchlist); n != 2 {
+		t.Errorf("%d boards, want 2", n)
+	}
+
+	// A page with no saved board behaves as before: the cut search is not
+	// saved and the jobs queue under the scrape token
+	// (TestIngestSaveSearchRefusesAScrubRewrittenSearch).
+}
