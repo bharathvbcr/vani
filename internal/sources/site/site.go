@@ -61,6 +61,31 @@ var (
 	errBodyTooLarge = errors.New("site: response body exceeds size limit")
 )
 
+// OffHostRedirectError is returned (possibly wrapped) when a fetch on Domain
+// receives a 3xx redirect pointing to a different host. Target is the
+// validated redirect target URL (never requested by site). Err, when non-nil,
+// is the underlying error (such as egress.ErrNotAllowed).
+type OffHostRedirectError struct {
+	Domain string
+	Target *url.URL
+	Err    error
+}
+
+func (e *OffHostRedirectError) Error() string {
+	host := ""
+	if e.Target != nil {
+		host = e.Target.Hostname()
+	}
+	if e.Err != nil {
+		return fmt.Sprintf("redirected off %s to %s: %v", e.Domain, host, e.Err)
+	}
+	return fmt.Sprintf("redirected off %s to %s", e.Domain, host)
+}
+
+func (e *OffHostRedirectError) Unwrap() error {
+	return e.Err
+}
+
 // Options tunes bounded site discovery. Zero fields use the package's exported
 // bounds; positive fields above those bounds are capped at them.
 type Options struct {
@@ -91,6 +116,9 @@ type Result struct {
 	Capped           bool
 	Candidates       []Candidate
 	Notes            []string
+	// RedirectTarget is set when the homepage redirected off-host and discovery
+	// found no candidates, pages, or sitemaps on Domain.
+	RedirectTarget *url.URL
 }
 
 type resolvedOptions struct {
@@ -255,6 +283,9 @@ func discover(
 	if capped {
 		res.Capped = true
 	}
+	if len(res.Candidates) == 0 && res.PagesRead == 0 && res.SitemapsRead == 0 && scanRes.homepageRedirect != nil {
+		res.RedirectTarget = scanRes.homepageRedirect
+	}
 	res.Notes = append(res.Notes, candNotes...)
 
 	return res, nil
@@ -348,7 +379,7 @@ func resolveSameHostRedirect(base *url.URL, rawLoc, domain string) (*url.URL, er
 		return nil, err
 	}
 	if !strings.EqualFold(next.Hostname(), domain) {
-		return nil, fmt.Errorf("redirected off %s to %s", domain, next.Hostname())
+		return nil, &OffHostRedirectError{Domain: domain, Target: next}
 	}
 	return next, nil
 }
@@ -432,7 +463,7 @@ func fetchSameHost(
 		}
 
 		if x.FinalURL != nil && !strings.EqualFold(x.FinalURL.Hostname(), domain) {
-			return fetchResponse{}, fmt.Errorf("site: %s redirected off %s to %s", currentURL, domain, x.FinalURL.Hostname())
+			return fetchResponse{}, fmt.Errorf("site: %s: %w", currentURL, &OffHostRedirectError{Domain: domain, Target: x.FinalURL})
 		}
 
 		if page.IsRedirectStatus(x.Status) {
@@ -573,6 +604,13 @@ func resolveCandidates(
 	}
 
 	return cands, capped, notes
+}
+
+// MatchStructuredBoard deterministically matches u to a supported structured
+// ATS board (Greenhouse embed, sources.BoardFromURL, TalentBrew on domain,
+// Avature, or Eightfold) with zero network requests.
+func MatchStructuredBoard(u *url.URL, domain string) (sources.Board, bool) {
+	return matchStructuredBoard(u, domain)
 }
 
 func matchStructuredBoard(u *url.URL, domain string) (sources.Board, bool) {

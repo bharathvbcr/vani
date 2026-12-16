@@ -799,3 +799,167 @@ func TestResolveRedirectedRobotsSiteFallbackAndBodyCaps(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveATSRedirectShortCircuitAndSiteHostPropagation(t *testing.T) {
+	t.Run("cross-host ATS redirect short-circuits without contacting ATS host", func(t *testing.T) {
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			switch r.URL {
+			case "https://acme.example/robots.txt":
+				return srctest.Reply{Status: 200, Body: []byte("User-agent: *\nAllow: /\n")}, true
+			case "https://acme.example/careers":
+				return srctest.Reply{
+					Status: http.StatusFound,
+					Header: http.Header{"Location": {"https://boards.greenhouse.io/acme"}},
+				}, true
+			default:
+				return srctest.Reply{Err: egress.ErrNotAllowed}, true
+			}
+		})
+
+		res, err := Resolve(context.Background(), d, "https://acme.example/careers", Options{Active: true})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if res.Method != "active" || res.FinalURL != "https://boards.greenhouse.io/acme" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if len(res.Boards) != 1 {
+			t.Fatalf("boards = %+v, want 1", res.Boards)
+		}
+		b := res.Boards[0].Board
+		if b.ATS != posting.Greenhouse || b.Token != "acme" || b.Domain != "acme.example" {
+			t.Errorf("board = %+v, want gh/acme domain=acme.example", b)
+		}
+		if res.Boards[0].Source != "redirect" {
+			t.Errorf("source = %q, want redirect", res.Boards[0].Source)
+		}
+		for _, u := range d.URLs() {
+			if strings.Contains(u, "greenhouse.io") {
+				t.Errorf("contacted ATS host during redirect short-circuit: %v", d.URLs())
+			}
+		}
+	})
+
+	t.Run("apex to www to ATS redirect sets post-redirect Domain without contacting ATS", func(t *testing.T) {
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			switch r.URL {
+			case "https://acme.example/robots.txt", "https://www.acme.example/robots.txt":
+				return srctest.Reply{Status: 200, Body: []byte("User-agent: *\nAllow: /\n")}, true
+			case "https://acme.example/careers":
+				return srctest.Reply{
+					Status: http.StatusMovedPermanently,
+					Header: http.Header{"Location": {"https://www.acme.example/careers"}},
+				}, true
+			case "https://www.acme.example/careers":
+				return srctest.Reply{
+					Status: http.StatusFound,
+					Header: http.Header{"Location": {"https://jobs.lever.co/acme"}},
+				}, true
+			default:
+				return srctest.Reply{Err: egress.ErrNotAllowed}, true
+			}
+		})
+
+		res, err := Resolve(context.Background(), d, "https://acme.example/careers", Options{Active: true})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if len(res.Boards) != 1 {
+			t.Fatalf("boards = %+v, want 1", res.Boards)
+		}
+		b := res.Boards[0].Board
+		if b.ATS != posting.Lever || b.Token != "acme" || b.Domain != "www.acme.example" {
+			t.Errorf("board = %+v, want lv/acme domain=www.acme.example", b)
+		}
+		for _, u := range d.URLs() {
+			if strings.Contains(u, "lever.co") {
+				t.Errorf("contacted ATS host: %v", d.URLs())
+			}
+		}
+	})
+
+	t.Run("apex to www redirect propagates post-redirect host to Check 4 site.Discover", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.example/robots.txt":     {Status: 200, Body: []byte("User-agent: *\nAllow: /\n")},
+			"https://www.acme.example/robots.txt": {Status: 200, Body: []byte("User-agent: *\nAllow: /\n")},
+			"https://acme.example/careers": {
+				Status: http.StatusMovedPermanently,
+				Header: http.Header{"Location": {"https://www.acme.example/careers"}},
+			},
+			"https://www.acme.example/careers": {
+				Status: 200,
+				Header: http.Header{"Content-Type": {"text/html"}},
+				Body:   []byte(`<html><head><title>Acme</title></head><body>See roles</body></html>`),
+			},
+			"https://www.acme.example/sitemap.xml": {
+				Status: 200,
+				Header: http.Header{"Content-Type": {"application/xml"}},
+				Body:   []byte(`<?xml version="1.0"?><urlset><url><loc>https://jobs.ashbyhq.com/acme-hq/1</loc></url></urlset>`),
+			},
+			"https://www.acme.example/": {
+				Status: 200,
+				Header: http.Header{"Content-Type": {"text/html"}},
+				Body:   []byte(`<html><head><title>Acme</title></head><body>Home</body></html>`),
+			},
+		})
+
+		res, err := Resolve(context.Background(), d, "https://acme.example/careers", Options{Active: true})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if res.Method != "site" || len(res.Boards) != 1 {
+			t.Fatalf("got %+v", res)
+		}
+		b := res.Boards[0].Board
+		if b.ATS != posting.Ashby || b.Token != "acme-hq" || b.Domain != "www.acme.example" {
+			t.Errorf("board = %+v, want ab/acme-hq domain=www.acme.example", b)
+		}
+	})
+
+	t.Run("unallowed cross-host redirect surfaces typed OffHostRedirectError", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			replies  map[string]srctest.Reply
+			wantPath string
+		}{
+			{
+				name: "robots redirect",
+				replies: map[string]srctest.Reply{
+					"https://acme.example/robots.txt": {
+						Status: http.StatusMovedPermanently,
+						Header: http.Header{"Location": {"https://www.acme.example/robots.txt"}},
+					},
+					"https://www.acme.example/robots.txt": {Err: egress.ErrNotAllowed},
+				},
+				wantPath: "/robots.txt",
+			},
+			{
+				name: "page redirect",
+				replies: map[string]srctest.Reply{
+					"https://acme.example/robots.txt": {Status: 404},
+					"https://acme.example/careers": {
+						Status: http.StatusMovedPermanently,
+						Header: http.Header{"Location": {"https://www.acme.example/careers"}},
+					},
+					"https://www.acme.example/robots.txt": {Err: egress.ErrNotAllowed},
+				},
+				wantPath: "/careers",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				d := srctest.New(tc.replies)
+				_, err := Resolve(context.Background(), d, "https://acme.example/careers", Options{Active: true})
+				if !errors.Is(err, egress.ErrNotAllowed) {
+					t.Fatalf("err = %v, want egress.ErrNotAllowed", err)
+				}
+				var offHost *site.OffHostRedirectError
+				if !errors.As(err, &offHost) || offHost.Target == nil {
+					t.Fatalf("err = %v, want *site.OffHostRedirectError", err)
+				}
+				if offHost.Domain != "acme.example" || offHost.Target.Hostname() != "www.acme.example" || offHost.Target.Path != tc.wantPath {
+					t.Errorf("offHost = %+v, want domain=acme.example target=www.acme.example%s", offHost, tc.wantPath)
+				}
+			})
+		}
+	})
+}

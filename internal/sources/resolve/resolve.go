@@ -178,6 +178,10 @@ func Resolve(ctx context.Context, d egress.Doer, rawURL string, opts Options) (R
 		finalURL = resp.finalURL
 		finalURLStr = resp.finalURL.String()
 	}
+	siteHost := host
+	if resp.siteHost != "" {
+		siteHost = resp.siteHost
+	}
 
 	var notes []string
 	byKey := map[string]Candidate{}
@@ -196,7 +200,7 @@ func Resolve(ctx context.Context, d egress.Doer, rawURL string, opts Options) (R
 			}
 		}
 		if !known {
-			cand.Domain = host
+			cand.Domain = siteHost
 		}
 		if err := config.ValidBoard(cand); err != nil {
 			notes = append(notes, fmt.Sprintf("skipped invalid candidate %s/%s: %v", cand.ATS, cand.Token, err))
@@ -213,34 +217,37 @@ func Resolve(ctx context.Context, d egress.Doer, rawURL string, opts Options) (R
 		order = append(order, key)
 	}
 
-	// Check 1: Final URL after HTTP redirects (e.g. Workable /j/{code} -> /{account}/j/{code}).
-	if fb, fknown, ferr := sources.BoardFromURL(finalURL); fknown && ferr == nil {
+	// Check 1: Final URL after HTTP redirects (e.g. Workable /j/{code} -> /{account}/j/{code},
+	// or a vanity career page redirecting to an ATS board).
+	if fb, ok := site.MatchStructuredBoard(finalURL, siteHost); ok {
 		addCandidate(fb, "redirect", finalURLStr)
 	}
 
-	// Check 2: HTTP Link rel="canonical" header.
-	for _, canonical := range extractLinkHeaderCanonicals(resp.header, finalURL) {
-		if cb, cknown, cerr := sources.BoardFromURL(canonical); cknown && cerr == nil {
-			addCandidate(cb, "canonical", canonical.String())
-		}
-	}
-
-	// Check 3: HTML <head> canonical/og:url metadata and <iframe> src attributes.
-	// Never inspect or follow links from untrusted job description body text.
-	if isHTMLContentType(resp.header.Get("Content-Type")) {
-		meta := scanPageMetadata(resp.body, finalURL)
-		if meta.company != "" {
-			company = meta.company
-			for k, c := range byKey {
-				if c.Board.Company == c.Board.Token {
-					c.Board.Company = company
-					byKey[k] = c
-				}
+	if !resp.shortCircuited {
+		// Check 2: HTTP Link rel="canonical" header.
+		for _, canonical := range extractLinkHeaderCanonicals(resp.header, finalURL) {
+			if cb, cknown, cerr := sources.BoardFromURL(canonical); cknown && cerr == nil {
+				addCandidate(cb, "canonical", canonical.String())
 			}
 		}
-		for _, item := range meta.urls {
-			if mb, mknown, merr := sources.BoardFromURL(item.parsed); mknown && merr == nil {
-				addCandidate(mb, item.source, item.parsed.String())
+
+		// Check 3: HTML <head> canonical/og:url metadata and <iframe> src attributes.
+		// Never inspect or follow links from untrusted job description body text.
+		if isHTMLContentType(resp.header.Get("Content-Type")) {
+			meta := scanPageMetadata(resp.body, finalURL)
+			if meta.company != "" {
+				company = meta.company
+				for k, c := range byKey {
+					if c.Board.Company == c.Board.Token {
+						c.Board.Company = company
+						byKey[k] = c
+					}
+				}
+			}
+			for _, item := range meta.urls {
+				if mb, mknown, merr := sources.BoardFromURL(item.parsed); mknown && merr == nil {
+					addCandidate(mb, item.source, item.parsed.String())
+				}
 			}
 		}
 	}
@@ -262,7 +269,7 @@ func Resolve(ctx context.Context, d egress.Doer, rawURL string, opts Options) (R
 
 	// Check 4: For vanity career URLs (non-ATS hosts), delegate to site.Discover.
 	if !known {
-		sres, err := site.Discover(ctx, d, host, site.Options{RequestTimeout: timeout})
+		sres, err := site.Discover(ctx, d, siteHost, site.Options{RequestTimeout: timeout})
 		if err != nil {
 			return Result{}, err
 		}
@@ -345,10 +352,12 @@ func validateURL(raw string) (*url.URL, string, error) {
 }
 
 type fetchedResponse struct {
-	status   int
-	header   http.Header
-	body     []byte
-	finalURL *url.URL
+	status         int
+	header         http.Header
+	body           []byte
+	finalURL       *url.URL
+	siteHost       string
+	shortCircuited bool
 }
 
 func fetchURL(ctx context.Context, d egress.Doer, initial *url.URL, timeout time.Duration, maxBytes int64) (fetchedResponse, error) {
@@ -359,6 +368,8 @@ func fetchURL(ctx context.Context, d egress.Doer, initial *url.URL, timeout time
 	}
 
 	current := initial
+	siteHost := strings.ToLower(initial.Hostname())
+	redirectedFrom := ""
 
 	for hops := 0; ; hops++ {
 		if err := ctx.Err(); err != nil {
@@ -369,6 +380,21 @@ func fetchURL(ctx context.Context, d egress.Doer, initial *url.URL, timeout time
 		// the run), so its Crawl-delay, capped at page.MaxInterval, comes first.
 		delay, err := checkRobotsForURL(ctx, d, current, timeout)
 		if err != nil {
+			var pageRedir *page.RedirectNotAllowedError
+			if errors.As(err, &pageRedir) {
+				return fetchedResponse{}, &site.OffHostRedirectError{
+					Domain: pageRedir.Domain,
+					Target: pageRedir.Target,
+					Err:    err,
+				}
+			}
+			if redirectedFrom != "" && !strings.EqualFold(current.Hostname(), redirectedFrom) && errors.Is(err, egress.ErrNotAllowed) {
+				return fetchedResponse{}, &site.OffHostRedirectError{
+					Domain: redirectedFrom,
+					Target: current,
+					Err:    err,
+				}
+			}
 			return fetchedResponse{}, err
 		}
 		if delay > 0 {
@@ -394,7 +420,15 @@ func fetchURL(ctx context.Context, d egress.Doer, initial *url.URL, timeout time
 			if errors.Is(rctxErr, context.DeadlineExceeded) {
 				return fetchedResponse{}, fmt.Errorf("resolve: %s timed out after %s: %w", current.String(), timeout, context.DeadlineExceeded)
 			}
-			return fetchedResponse{}, fmt.Errorf("resolve: get %s: %w", current.String(), err)
+			wrapped := fmt.Errorf("resolve: get %s: %w", current.String(), err)
+			if redirectedFrom != "" && !strings.EqualFold(current.Hostname(), redirectedFrom) && errors.Is(err, egress.ErrNotAllowed) {
+				return fetchedResponse{}, &site.OffHostRedirectError{
+					Domain: redirectedFrom,
+					Target: current,
+					Err:    wrapped,
+				}
+			}
+			return fetchedResponse{}, wrapped
 		}
 
 		if x.Status >= 300 && x.Status < 400 {
@@ -414,6 +448,25 @@ func fetchURL(ctx context.Context, d egress.Doer, initial *url.URL, timeout time
 			if err != nil {
 				return fetchedResponse{}, err
 			}
+			currentHost := strings.ToLower(current.Hostname())
+			nextHost := strings.ToLower(nextURL.Hostname())
+			// Cross-host redirects to a known ATS board URL are matched
+			// deterministically from Location without contacting the ATS host.
+			if !strings.EqualFold(nextHost, currentHost) {
+				if _, ok := site.MatchStructuredBoard(nextURL, currentHost); ok {
+					return fetchedResponse{
+						status:         x.Status,
+						header:         x.Header,
+						finalURL:       nextURL,
+						siteHost:       siteHost,
+						shortCircuited: true,
+					}, nil
+				}
+				redirectedFrom = currentHost
+			}
+			if _, isATS, _ := sources.BoardFromURL(nextURL); !isATS {
+				siteHost = nextHost
+			}
 			current = nextURL
 			continue
 		}
@@ -429,6 +482,9 @@ func fetchURL(ctx context.Context, d egress.Doer, initial *url.URL, timeout time
 					return fetchedResponse{}, err
 				}
 				finalURL = validatedFinal
+				if _, isATS, _ := sources.BoardFromURL(validatedFinal); !isATS {
+					siteHost = strings.ToLower(validatedFinal.Hostname())
+				}
 			}
 		}
 
@@ -437,6 +493,7 @@ func fetchURL(ctx context.Context, d egress.Doer, initial *url.URL, timeout time
 			header:   x.Header,
 			body:     x.Body,
 			finalURL: finalURL,
+			siteHost: siteHost,
 		}, nil
 	}
 }
