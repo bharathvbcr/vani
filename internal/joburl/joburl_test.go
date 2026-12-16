@@ -3,6 +3,7 @@ package joburl
 import (
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -85,5 +86,50 @@ func TestNormalizeIPv6(t *testing.T) {
 	got, err := Normalize("http://[::1]:8080/jobs/1?x=1")
 	if err != nil || got != "http://[::1]:8080/jobs/1" {
 		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+// IdentityParam names exactly the query parameters Normalize reads: dropping
+// one changes the posting Normalize returns, dropping any other does not.
+func TestIdentityParam(t *testing.T) {
+	cases := []struct {
+		raw, name string
+		want      bool
+	}{
+		{"https://boards.greenhouse.io/embed/job_app?for=acme&token=4012345", "token", true},
+		{"https://job-boards.greenhouse.io/embed/job_app?for=acme&token=4012345", "for", true},
+		{"https://boards.eu.greenhouse.io/embed/job_app/?for=acme&token=4012345", "token", true},
+		{"https://careers.acme.example/embed/job_app?for=acme&token=4012345", "token", false},
+		{"https://boards.greenhouse.io/acme/jobs/1?token=abc", "token", false},
+		{"https://careers.acme.example/jobs?gh_jid=4012345&session=x", "gh_jid", true},
+		{"https://careers.acme.example/jobs?gh_jid=4012345&session=x", "session", false},
+		{"https://www.linkedin.com/jobs/search?currentJobId=3987654321", "currentJobId", true},
+		{"https://careers.acme.example/jobs?jobid=7&jobID=8", "jobID", false},
+		{"https://careers.acme.example/jobs?user_id=7", "user_id", false},
+	}
+	for _, c := range cases {
+		u, err := url.Parse(c.raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := IdentityParam(u, c.name); got != c.want {
+			t.Errorf("IdentityParam(%s, %q) = %v, want %v", c.raw, c.name, got, c.want)
+		}
+		// Oracle: Normalize with and without the parameter.
+		full, err := Normalize(c.raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := u.Query()
+		q.Del(c.name)
+		v := *u
+		v.RawQuery = q.Encode()
+		without, err := Normalize(v.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (full != without) && !c.want {
+			t.Errorf("%s: dropping %q changes Normalize (%s vs %s) but IdentityParam is false", c.raw, c.name, full, without)
+		}
 	}
 }
