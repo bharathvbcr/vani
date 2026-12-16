@@ -290,7 +290,7 @@ func buildRelIndex(recs []*dupRec) relIndex {
 // relatedMatches are the location-compatible employer postings ranked before
 // job-board posting a with a's role (or, when a.cutOK is true, whose title is
 // longer than a's cut and starts with it) under a related company name
-// (relatedCompanyNotGeneric), exact looseLocation matches ahead of boardPlaceFit matches
+// (relatedCompany), exact looseLocation matches ahead of boardPlaceFit matches
 // and then in rank order, at most NearDupMaxCandidates of them; capped says
 // some compatible postings were left out. Conflicting places are skipped here
 // because decide never folds or annotates related-company pairs whose places
@@ -299,7 +299,7 @@ func buildRelIndex(recs []*dupRec) relIndex {
 // NearDupRelatedMaxNames employer names across both lookups, which then
 // returns no match at all. Every loop over keys and names is bounded before
 // its per-entry work: a's keys, at most NearDupRelatedMaxNames names a key,
-// one relatedCompanyNotGeneric per name.
+// one relatedCompany per name.
 func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMatch, capped, skipped bool) {
 	out, capped, skipped, _ = relatedMatchesBounded(a, i, recs, ix, nil)
 	return out, capped, skipped
@@ -357,7 +357,7 @@ func relatedScan(a *dupRec, i int, recs []*dupRec, ix relIndex, stop func() bool
 					continue
 				}
 				if !slices.Contains(relNames, g.name) {
-					if !relatedCompanyNotGeneric(a.company, g.name) {
+					if !relatedCompany(a.company, g.name) {
 						nonRelNames = append(nonRelNames, g.name)
 						continue
 					}
@@ -1426,7 +1426,7 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 // relatedAgencyMatches recovers bounded related-company employer candidates
 // from agencyIndex when a job-board posting's related-company lookup was cut
 // by NearDupRelatedMaxNames. It keeps only employer postings ranked before a
-// where relatedCompanyNotGeneric(a.company, b.company) is true, excluding candidates in
+// where relatedCompany(a.company, b.company) is true, excluding candidates in
 // skip, conflicting work modes and placeConflict pairs before applying
 // nearDupAgencyMaxCandidates.
 func relatedAgencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, stop func() bool) (out []dupMatch, ok bool) {
@@ -1520,11 +1520,11 @@ func agencyIndexMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBy
 			// Related recovery scores only pairs whose stated work modes agree:
 			// one that conflicts can never fold, so it must not take one of
 			// the nearDupAgencyMaxCandidates slots below.
-			if !relatedCompanyNotGeneric(a.company, b.company) || conflictingModes(a, b) {
+			if !relatedCompany(a.company, b.company) || conflictingModes(a, b) {
 				continue
 			}
 		} else {
-			if a.company != "" && (b.company == a.company || relatedCompanyNotGeneric(a.company, b.company)) {
+			if a.company != "" && (b.company == a.company || relatedCompany(a.company, b.company)) {
 				continue
 			}
 		}
