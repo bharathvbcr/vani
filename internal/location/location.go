@@ -782,6 +782,13 @@ var countryByCode = map[string]map[string]bool{
 	"AZ": set("baku"),
 }
 
+// auStateByCode: Australian state codes that collide with USPS codes, paired
+// with their capital cities. Kept separate from countryByCode because WA is a
+// subdivision, not an ISO 3166 country code.
+var auStateByCode = map[string]map[string]bool{
+	"WA": set("perth"),
+}
+
 func set(names ...string) map[string]bool {
 	m := make(map[string]bool, len(names))
 	for _, n := range names {
@@ -797,10 +804,12 @@ func isTwoLetterCode(written string) bool {
 }
 
 // isCountryCity reports whether city, with the state written as written (a
-// name or a two-letter code), is a listed city of the country written that way.
+// name or a two-letter code), is a listed city of the country or colliding
+// foreign subdivision written that way.
 func isCountryCity(code, written, city string) bool {
 	if isTwoLetterCode(written) {
-		return countryByCode[code][NormArea(city)]
+		norm := NormArea(city)
+		return countryByCode[code][norm] || auStateByCode[code][norm]
 	}
 	return countryByName[code][NormArea(city)]
 }
@@ -819,11 +828,12 @@ func isCountryRegion(part, c string) bool {
 }
 
 // isCollidingCountry reports whether a state code (written as written) is
-// disambiguated as its colliding country by the accompanying parts before it:
-// parts[0] is a listed city of that country, or written is a two-letter
-// colliding code and an intermediate part (parts[1:]) names a foreign region
-// or Canadian province of that country. A region name in parts[0] alone
-// ("Ontario, CA", "Victoria, TX") is never treated as foreign evidence.
+// disambiguated as its colliding country or Australian state by the
+// accompanying parts before it: parts[0] is a listed city of that country or
+// subdivision, or written is a two-letter colliding code and an intermediate
+// part (parts[1:]) names a foreign region or Canadian province of that
+// country. A region name in parts[0] alone ("Ontario, CA", "Victoria, TX") is
+// never treated as foreign evidence.
 func isCollidingCountry(code, written string, parts []string) bool {
 	if len(parts) == 0 {
 		return false
@@ -832,6 +842,9 @@ func isCollidingCountry(code, written string, parts []string) bool {
 		return true
 	}
 	c := collidingCountry[code]
+	if c == "" && auStateByCode[code] != nil {
+		c = "Australia"
+	}
 	if c == "" || !isTwoLetterCode(written) {
 		return false
 	}
