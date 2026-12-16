@@ -902,7 +902,7 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	// TopOpen by sorting the eligible Digested pool by ComparePriority instead
 	// of CompareRelevance.
 	if runOpts.SimulateTopOpenAgeDecay {
-		topOpenShown = buildAgeDecayedTopOpen(g.recs, g.marksMap, rc, opts.Companies, min(opts.TopOpen, digest.MaxTopOpen), vis, opts.TopOpenMaxAge)
+		topOpenShown = buildAgeDecayedTopOpen(g.recs, g.marksMap, rc, opts.Companies, min(opts.TopOpen, digest.MaxTopOpen), vis, opts.TopOpenMaxAge, opts.AgeNeutral)
 	}
 
 	topOpenKeys := make([]posting.Key, len(topOpenShown))
@@ -915,7 +915,7 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	// Build the eligible TopOpen Digested grade pool for NDCG IDCG.
 	topOpenPoolGrades := make(map[posting.Key]int)
 	for _, r := range g.recs {
-		if r.Status == posting.Digested && g.marksMap[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge) {
+		if r.Status == posting.Digested && g.marksMap[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge, opts.AgeNeutral) {
 			if gr, ok := g.grades[r.Key]; ok {
 				topOpenPoolGrades[r.Key] = gr
 			}
@@ -944,7 +944,7 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	// 2. SectionTopOpen fit-only ordering via jobinsight.CompareRelevance.
 	// The expected list is production's: the eligible pool by CompareRelevance,
 	// diversified, cut to Top open's length.
-	fitPool, _ := topOpenPoolOrder(g.recs, g.marksMap, rc, opts.Companies, vis, opts.TopOpenMaxAge, jobinsight.CompareRelevance)
+	fitPool, _ := topOpenPoolOrder(g.recs, g.marksMap, rc, opts.Companies, vis, opts.TopOpenMaxAge, opts.AgeNeutral, jobinsight.CompareRelevance)
 	fitPoolKeys := make([]posting.Key, len(fitPool))
 	for i, r := range fitPool {
 		fitPoolKeys[i] = r.Key
@@ -963,7 +963,7 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	// 3. SectionTopOpen max-age filtering via TopOpenMaxAge.
 	expiredInTopOpen := 0
 	for _, s := range topOpenShown {
-		if r, ok := g.recByKey[s.Key]; ok && exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge) {
+		if r, ok := g.recByKey[s.Key]; ok && exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge, opts.AgeNeutral) {
 			expiredInTopOpen++
 		}
 	}
@@ -999,7 +999,7 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	exploreBelowFold, exploreDropped, exploreValid := 0, 0, 0
 	for _, s := range exploreShown {
 		rec, ok := g.recByKey[s.Key]
-		stratum, valid := exploreRowValid(s, rec, ok, topOpenSet, g.marksMap, vis, opts.TopOpenMaxAge)
+		stratum, valid := exploreRowValid(s, rec, ok, topOpenSet, g.marksMap, vis, opts.TopOpenMaxAge, opts.AgeNeutral)
 		switch stratum {
 		case digest.ExploreSourceBelowFold:
 			exploreBelowFold++
@@ -1119,13 +1119,13 @@ func newRolesBuckets(shown []digest.Shown, renderedKeys []posting.Key) [][]posti
 // production's explore could make: the source record is unmarked, not in Top
 // open, active for surfacing (pipeline.IsActiveForSurface), within the max age,
 // and in the stratum its own status names (not only the row's copy of it).
-func exploreRowValid(s digest.Shown, rec ledger.Record, ok bool, topOpenSet map[posting.Key]bool, m map[posting.Key]marks.Mark, vis pipeline.VisibilityOptions, maxAge time.Duration) (string, bool) {
+func exploreRowValid(s digest.Shown, rec ledger.Record, ok bool, topOpenSet map[posting.Key]bool, m map[posting.Key]marks.Mark, vis pipeline.VisibilityOptions, maxAge time.Duration, ageNeutral map[string]bool) (string, bool) {
 	valid := ok &&
 		!topOpenSet[s.Key] &&
 		m[s.Key] == marks.None &&
 		s.PSelect > 0 && s.PSelect <= 1 &&
 		pipeline.IsActiveForSurface(rec, vis) &&
-		!exceedsMaxAge(rec, vis.Now, maxAge)
+		!exceedsMaxAge(rec, vis.Now, maxAge, ageNeutral)
 	switch {
 	case s.Source == digest.ExploreSourceBelowFold && s.Status == posting.Digested:
 		return digest.ExploreSourceBelowFold, valid && rec.Status == posting.Digested
@@ -1135,14 +1135,17 @@ func exploreRowValid(s digest.Shown, rec ledger.Record, ok bool, topOpenSet map[
 	return "", false
 }
 
-func exceedsMaxAge(r ledger.Record, now time.Time, maxAge time.Duration) bool {
+func exceedsMaxAge(r ledger.Record, now time.Time, maxAge time.Duration, ageNeutral map[string]bool) bool {
 	if maxAge < 0 || now.IsZero() {
 		return false
 	}
 	if maxAge == 0 {
 		maxAge = digest.DefaultTopOpenMaxAge
 	}
-	ref, _, _ := jobinsight.FreshAge(r.Posting.PostedAt, r.FirstSeen, time.Time{}, now)
+	ref, src, _ := jobinsight.FreshAge(r.Posting.PostedAt, r.FirstSeen, time.Time{}, now)
+	if src == jobinsight.FromSeen && len(ageNeutral) > 0 && ageNeutral[strings.ToLower(strings.TrimSpace(r.Posting.Company))] {
+		return false
+	}
 	if ref.IsZero() || ref.After(now) {
 		return false
 	}
@@ -1244,11 +1247,11 @@ func precisionAt5And10(rel eval.Relevance, orderingName string) (float64, float6
 	return p5, p10, nil
 }
 
-func buildAgeDecayedTopOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, rc jobinsight.RankContext, co *samecompany.Companies, n int, vis pipeline.VisibilityOptions, maxAge time.Duration) []digest.Shown {
+func buildAgeDecayedTopOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, rc jobinsight.RankContext, co *samecompany.Companies, n int, vis pipeline.VisibilityOptions, maxAge time.Duration, ageNeutral map[string]bool) []digest.Shown {
 	if n <= 0 {
 		return nil
 	}
-	pool, scores := topOpenPoolOrder(recs, m, rc, co, vis, maxAge, jobinsight.ComparePriority)
+	pool, scores := topOpenPoolOrder(recs, m, rc, co, vis, maxAge, ageNeutral, jobinsight.ComparePriority)
 	limit := min(n, len(pool))
 	out := make([]digest.Shown, 0, limit)
 	for i, r := range pool[:limit] {
@@ -1266,11 +1269,11 @@ func buildAgeDecayedTopOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, 
 // topOpenPoolOrder is the eligible Top open pool (as internal/digest topOpen
 // filters it) sorted by cmp and diversified, with each record's score: Top
 // open is its first n rows.
-func topOpenPoolOrder(recs []ledger.Record, m map[posting.Key]marks.Mark, rc jobinsight.RankContext, co *samecompany.Companies, vis pipeline.VisibilityOptions, maxAge time.Duration, cmp func(a, b jobinsight.Result, ka, kb string) int) ([]ledger.Record, map[posting.Key]jobinsight.Result) {
+func topOpenPoolOrder(recs []ledger.Record, m map[posting.Key]marks.Mark, rc jobinsight.RankContext, co *samecompany.Companies, vis pipeline.VisibilityOptions, maxAge time.Duration, ageNeutral map[string]bool, cmp func(a, b jobinsight.Result, ka, kb string) int) ([]ledger.Record, map[posting.Key]jobinsight.Result) {
 	var pool []ledger.Record
 	scores := make(map[posting.Key]jobinsight.Result)
 	for _, r := range recs {
-		if r.Status == posting.Digested && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !exceedsMaxAge(r, vis.Now, maxAge) {
+		if r.Status == posting.Digested && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !exceedsMaxAge(r, vis.Now, maxAge, ageNeutral) {
 			pool = append(pool, r)
 			scores[r.Key] = rc.ScoreOf(r)
 		}

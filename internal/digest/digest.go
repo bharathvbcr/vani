@@ -192,7 +192,8 @@ type Options struct {
 	PartialFreshnessTTL time.Duration
 	// TopOpenMaxAge caps how old (from PostedAt or FirstSeen) a role in
 	// "Top open", or in either "Explore" pool, may be. Zero uses
-	// DefaultTopOpenMaxAge (30 days); negative disables.
+	// DefaultTopOpenMaxAge (30 days); negative disables. Undated postings from
+	// AgeNeutral employers are exempt.
 	TopOpenMaxAge time.Duration
 	// NewRolesMaxAge caps how old (from PostedAt or FirstSeen) a new role in
 	// "Ranked roles" or "Not ranked" may be: a role older than that is likely
@@ -297,7 +298,7 @@ func selectWith(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, 
 	stale := 0
 	for _, r := range recs {
 		if (r.Status == posting.Explained || r.Status == posting.Unsure) && Listable(m[r.Key]) && pipeline.IsActiveForSurface(r, vis) {
-			if newRoleTooOld(r, vis.Now, maxAge, ageNeutral) {
+			if topOpenTooOld(r, vis.Now, maxAge, ageNeutral) {
 				stale++
 				continue
 			}
@@ -314,17 +315,6 @@ func (o Options) newRolesMaxAge() time.Duration {
 		return o.NewRolesMaxAge
 	}
 	return o.TopOpenMaxAge
-}
-
-// newRoleTooOld is topOpenTooOld for a new role, except that an undated
-// posting (aged from FirstSeen) from an AgeNeutral employer is never too old.
-func newRoleTooOld(r ledger.Record, now time.Time, maxAge time.Duration, ageNeutral map[string]bool) bool {
-	if len(ageNeutral) > 0 {
-		if _, src := jobinsight.Fresh(r.Posting.PostedAt, r.FirstSeen, now); src == jobinsight.FromSeen && ageNeutral[strings.ToLower(strings.TrimSpace(r.Posting.Company))] {
-			return false
-		}
-	}
-	return topOpenTooOld(r, now, maxAge)
 }
 
 // formatAgeCap formats a resolved new-roles age cap for the digest footer.
@@ -345,18 +335,22 @@ func formatAgeCap(d time.Duration) string {
 // topOpenTooOld reports whether r is older than maxAge at now, measured from
 // the date ranking reads (jobinsight.FreshAge: a plausible PostedAt, never
 // later than FirstSeen, else FirstSeen), so a placeholder PostedAt (1970) or a
-// board's refreshed PostedAt on an old repost cannot move a posting's age. A
-// zero or future reference fails safe and returns false.
-func topOpenTooOld(r ledger.Record, now time.Time, maxAge time.Duration) bool {
+// board's refreshed PostedAt on an old repost cannot move a posting's age.
+// Undated postings (aged from FirstSeen) from AgeNeutral employers are exempt.
+// A zero or future reference fails safe and returns false.
+func topOpenTooOld(r ledger.Record, now time.Time, maxAge time.Duration, ageNeutral map[string]bool) bool {
 	if maxAge < 0 || now.IsZero() {
 		return false
 	}
 	if maxAge == 0 {
 		maxAge = DefaultTopOpenMaxAge
 	}
-	// No board first crawl is passed: only the date is read here, not whether
-	// the age is known.
-	ref, _, _ := jobinsight.FreshAge(r.Posting.PostedAt, r.FirstSeen, time.Time{}, now)
+	// No board first crawl is passed: only the date and source are read here,
+	// not whether the age is known.
+	ref, src, _ := jobinsight.FreshAge(r.Posting.PostedAt, r.FirstSeen, time.Time{}, now)
+	if src == jobinsight.FromSeen && len(ageNeutral) > 0 && ageNeutral[strings.ToLower(strings.TrimSpace(r.Posting.Company))] {
+		return false
+	}
 	if ref.IsZero() || ref.After(now) {
 		return false
 	}
@@ -367,13 +361,13 @@ func topOpenTooOld(r ledger.Record, now time.Time, maxAge time.Duration) bool {
 // within maxAge, and not marked (saved roles have their own section; hidden
 // and applied ones are done), by Relevance, then Score, then key
 // (jobinsight.CompareRelevance), with canonical company capping (diverse).
-func topOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, co *samecompany.Companies, n int, vis pipeline.VisibilityOptions, maxAge time.Duration) []ledger.Record {
+func topOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, co *samecompany.Companies, n int, vis pipeline.VisibilityOptions, maxAge time.Duration, ageNeutral map[string]bool) []ledger.Record {
 	if n <= 0 {
 		return nil
 	}
 	var out []ledger.Record
 	for _, r := range recs {
-		if r.Status == posting.Digested && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !topOpenTooOld(r, vis.Now, maxAge) {
+		if r.Status == posting.Digested && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !topOpenTooOld(r, vis.Now, maxAge, ageNeutral) {
 			out = append(out, r)
 		}
 	}
@@ -405,13 +399,13 @@ func diverse(recs []ledger.Record, co *samecompany.Companies) []jobinsight.Diver
 // way: a role older than that is likely filled, and its p_select counts only
 // the roles inside it), and none in skip, each pool ordered by a hash of the
 // date and the key: random to the ranking, the same for a given day.
-func explore(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.Time, skip map[posting.Key]bool, belowFold, dropped int, vis pipeline.VisibilityOptions, maxAge time.Duration) []explored {
+func explore(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.Time, skip map[posting.Key]bool, belowFold, dropped int, vis pipeline.VisibilityOptions, maxAge time.Duration, ageNeutral map[string]bool) []explored {
 	var fold, drop []ledger.Record
 	for _, r := range recs {
 		switch {
-		case r.Status == posting.Digested && m[r.Key] == marks.None && !skip[r.Key] && pipeline.IsActiveForSurface(r, vis) && !topOpenTooOld(r, vis.Now, maxAge):
+		case r.Status == posting.Digested && m[r.Key] == marks.None && !skip[r.Key] && pipeline.IsActiveForSurface(r, vis) && !topOpenTooOld(r, vis.Now, maxAge, ageNeutral):
 			fold = append(fold, r)
-		case r.Status == posting.Dropped && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !topOpenTooOld(r, vis.Now, maxAge):
+		case r.Status == posting.Dropped && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !topOpenTooOld(r, vis.Now, maxAge, ageNeutral):
 			drop = append(drop, r)
 		}
 	}
@@ -663,7 +657,7 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 			show(r, SectionUnranked)
 		}
 	}
-	top := topOpen(recs, m, sc, o.Companies, min(o.TopOpen, MaxTopOpen), vis, o.TopOpenMaxAge)
+	top := topOpen(recs, m, sc, o.Companies, min(o.TopOpen, MaxTopOpen), vis, o.TopOpenMaxAge, o.AgeNeutral)
 	if len(top) > 0 {
 		fmt.Fprintf(&b, "## Top open (%d)\n\n", len(top))
 		b.WriteString("The best roles listed before and still open, by fit alone: age is left out, so a strong role does not sink because it is a few weeks old.\n\n")
@@ -677,7 +671,7 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 	for _, r := range top {
 		skip[r.Key] = true
 	}
-	if ex := explore(recs, m, date, skip, min(o.ExploreBelowFold, MaxExplore), min(o.ExploreDropped, MaxExplore), vis, o.TopOpenMaxAge); len(ex) > 0 {
+	if ex := explore(recs, m, date, skip, min(o.ExploreBelowFold, MaxExplore), min(o.ExploreDropped, MaxExplore), vis, o.TopOpenMaxAge, o.AgeNeutral); len(ex) > 0 {
 		fmt.Fprintf(&b, "## Explore (%d)\n\n", len(ex))
 		b.WriteString("Picked at random from roles ranked lower and roles that were dropped, so Vani can learn what it misses. Judge one with `vani audit answer --key KEY --verdict yes|maybe|no --source STRATUM --p-select P`, using the stratum and p_select on its row.\n\n")
 		for _, x := range ex {
