@@ -1,0 +1,126 @@
+{
+  "schema": "reconcile-identity-eval-baseline.v1",
+  "tolerances": {
+    "precision_drop": 0,
+    "recall_drop": 0,
+    "f1_drop": 0,
+    "false_merge_rate_increase": 0,
+    "survivor_accuracy_drop": 0,
+    "status_accuracy_drop": 0
+  },
+  "metrics": {
+    "schema": "reconcile-identity-eval-metrics.v1",
+    "corpus_version": "reconcile-identity-eval.v1",
+    "steps": 42,
+    "postings": 93,
+    "overall": {
+      "pairs": 4278,
+      "tp": 29,
+      "fp": 0,
+      "tn": 4249,
+      "fn": 0,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "false_merge_rate": 0,
+      "survivor_accuracy": 1,
+      "status_accuracy": 1
+    },
+    "categories": {
+      "duplicate_revival": {
+        "pairs": 45,
+        "tp": 2,
+        "fp": 0,
+        "tn": 43,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0,
+        "survivor_accuracy": 1,
+        "status_accuracy": 1
+      },
+      "requisition_conflict_veto": {
+        "pairs": 28,
+        "tp": 1,
+        "fp": 0,
+        "tn": 27,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0,
+        "survivor_accuracy": 1,
+        "status_accuracy": 1
+      },
+      "requisition_matching": {
+        "pairs": 190,
+        "tp": 5,
+        "fp": 0,
+        "tn": 185,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0,
+        "survivor_accuracy": 1,
+        "status_accuracy": 1
+      },
+      "survivor_reparenting": {
+        "pairs": 136,
+        "tp": 9,
+        "fp": 0,
+        "tn": 127,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0,
+        "survivor_accuracy": 1,
+        "status_accuracy": 1
+      },
+      "url_normalization": {
+        "pairs": 78,
+        "tp": 3,
+        "fp": 0,
+        "tn": 75,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0,
+        "survivor_accuracy": 1,
+        "status_accuracy": 1
+      },
+      "weak_key_folding": {
+        "pairs": 78,
+        "tp": 6,
+        "fp": 0,
+        "tn": 72,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0,
+        "survivor_accuracy": 1,
+        "status_accuracy": 1
+      },
+      "workday_identity": {
+        "pairs": 66,
+        "tp": 3,
+        "fp": 0,
+        "tn": 63,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "false_merge_rate": 0,
+        "survivor_accuracy": 1,
+        "status_accuracy": 1
+      }
+    },
+    "survivor_accuracy": 1,
+    "status_accuracy": 1,
+    "multi_hop_chains": 0
+  }
+}

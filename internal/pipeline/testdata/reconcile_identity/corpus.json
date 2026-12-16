@@ -1,0 +1,2110 @@
+{
+  "version": "reconcile-identity-eval.v1",
+  "description": "Hand-written synthetic ingest-time identity reconciliation evaluation corpus covering URL normalization, Workday route/slug ID filtering, requisition matching, conflict vetoes, weak-key folding, cross-ATS survivor precedence and reparenting, and duplicate revival.",
+  "steps": [
+    {
+      "step": 1,
+      "now": "2026-03-01T09:00:00Z",
+      "kind": "reconcile",
+      "note": "url_normalization: Greenhouse postings with canonical URLs, short alnum IDs, and generic-link hard negatives",
+      "board": {
+        "ats": "gh",
+        "token": "nebulalabs",
+        "company": "NebulaLabs"
+      },
+      "postings": [
+        {
+          "key": "gh:nebulalabs:401001",
+          "ats": "gh",
+          "company": "NebulaLabs",
+          "title": "Senior Distributed Systems Engineer",
+          "location": "Seattle, WA",
+          "url": "http://job-boards.greenhouse.io:80/nebulalabs/jobs/401001?utm_source=feed#details"
+        },
+        {
+          "key": "gh:nebulalabs:401002",
+          "ats": "gh",
+          "company": "NebulaLabs",
+          "title": "Staff Compiler Engineer",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://boards.greenhouse.io/nebulalabs/jobs/401002"
+        },
+        {
+          "key": "gh:nebulalabs:401003",
+          "ats": "gh",
+          "company": "NebulaLabs",
+          "title": "Backend Infrastructure Engineer",
+          "location": "New York, NY",
+          "url": "https://nebulalabs.example/careers"
+        },
+        {
+          "key": "gh:nebulalabs:401004",
+          "ats": "gh",
+          "company": "NebulaLabs",
+          "title": "Frontend Platform Engineer",
+          "location": "New York, NY",
+          "url": "https://nebulalabs.example/v2/level-2/en-us"
+        },
+        {
+          "key": "gh:nebulalabs:401005",
+          "ats": "gh",
+          "company": "NebulaLabs",
+          "title": "Security Operations Engineer",
+          "location": "Austin, TX",
+          "url": "https://jobs.ashbyhq.com/Team17"
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "now": "2026-03-01T09:30:00Z",
+      "kind": "reconcile",
+      "note": "url_normalization: Lever postings matching GH embed/host fold, ApplyBase /apply tail, and generic-link hard negatives",
+      "board": {
+        "ats": "lv",
+        "token": "nebulalabs",
+        "company": "NebulaLabs"
+      },
+      "postings": [
+        {
+          "key": "lv:nebulalabs:u1",
+          "ats": "lv",
+          "company": "NebulaLabs",
+          "title": "Senior Distributed Systems Engineer",
+          "location": "Seattle, WA",
+          "url": "https://boards.greenhouse.io/embed/job_app?for=nebulalabs&token=401001"
+        },
+        {
+          "key": "lv:nebulalabs:u2",
+          "ats": "lv",
+          "company": "NebulaLabs",
+          "title": "Staff Security Architect",
+          "location": "Boston, MA",
+          "url": "https://jobs.lever.co/nebulalabs/aB3dEf/apply?utm_campaign=spring"
+        },
+        {
+          "key": "lv:nebulalabs:u3",
+          "ats": "lv",
+          "company": "NebulaLabs",
+          "title": "Data Visualization Engineer",
+          "location": "New York, NY",
+          "url": "https://nebulalabs.example/careers"
+        },
+        {
+          "key": "lv:nebulalabs:u4",
+          "ats": "lv",
+          "company": "NebulaLabs",
+          "title": "Mobile Release Engineer",
+          "location": "New York, NY",
+          "url": "https://nebulalabs.example/v2/level-2/en-us"
+        },
+        {
+          "key": "lv:nebulalabs:u5",
+          "ats": "lv",
+          "company": "NebulaLabs",
+          "title": "Cloud Cost Analyst",
+          "location": "Austin, TX",
+          "url": "https://jobs.ashbyhq.com/Team17"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "now": "2026-03-01T10:00:00Z",
+      "kind": "reconcile",
+      "note": "url_normalization: Ashby and Workable postings testing ApplyBase /application and short alnum IDs",
+      "board": {
+        "ats": "ab",
+        "token": "nebulalabs",
+        "company": "NebulaLabs"
+      },
+      "postings": [
+        {
+          "key": "ab:nebulalabs:p1",
+          "ats": "ab",
+          "company": "NebulaLabs",
+          "title": "Staff Security Architect",
+          "location": "Boston, MA",
+          "url": "https://jobs.lever.co/nebulalabs/aB3dEf"
+        },
+        {
+          "key": "ab:nebulalabs:p2",
+          "ats": "ab",
+          "company": "NebulaLabs",
+          "title": "Site Reliability Engineer",
+          "location": "Denver, CO",
+          "url": "https://jobs.ashbyhq.com/nebulalabs/AB12CD34/application"
+        }
+      ]
+    },
+    {
+      "step": 4,
+      "now": "2026-03-01T10:15:00Z",
+      "kind": "reconcile",
+      "note": "url_normalization: Workable posting matching Ashby /application URL via uppercase shortcode",
+      "board": {
+        "ats": "wk",
+        "token": "nebulalabs",
+        "company": "NebulaLabs"
+      },
+      "postings": [
+        {
+          "key": "wk:nebulalabs:ab12cd34",
+          "ats": "wk",
+          "company": "NebulaLabs",
+          "title": "Site Reliability Engineer",
+          "location": "Denver, CO",
+          "url": "https://jobs.ashbyhq.com/nebulalabs/AB12CD34"
+        }
+      ]
+    },
+    {
+      "step": 5,
+      "now": "2026-03-01T11:00:00Z",
+      "kind": "reconcile",
+      "note": "workday_identity: Workday tenant and shared-host postings with structured IDs and hard-negative bare numeric tokens",
+      "board": {
+        "ats": "wd",
+        "token": "cobaltgrid/ext",
+        "company": "CobaltGrid"
+      },
+      "postings": [
+        {
+          "key": "wd:cobaltgrid:ext:jr-40120",
+          "ats": "wd",
+          "company": "CobaltGrid",
+          "title": "Senior Backend Engineer",
+          "location": "Austin, TX",
+          "url": "https://cobaltgrid.wd5.myworkdayjobs.com/en-US/ext/details/TX-78701/Senior-Backend-Engineer_JR-40120/apply/applyManually"
+        },
+        {
+          "key": "wd:cobaltgrid:ext:jr-50110",
+          "ats": "wd",
+          "company": "CobaltGrid",
+          "title": "Platform Automation Engineer",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://wd5.myworkdaysite.com/recruiting/cobaltgrid/careers/job/JR-50110/Platform-Automation-Engineer"
+        },
+        {
+          "key": "wd:cobaltgrid:ext:jr-40130",
+          "ats": "wd",
+          "company": "CobaltGrid",
+          "title": "Storage Kernel Engineer",
+          "location": "Portland, OR",
+          "url": "https://cobaltgrid.wd5.myworkdayjobs.com/ext/job/Storage-Kernel-Engineer?req_id=R-40130"
+        },
+        {
+          "key": "wd:cobaltgrid:ext:ng-a",
+          "ats": "wd",
+          "company": "CobaltGrid",
+          "title": "New Grad Engineer 2026",
+          "location": "Austin, TX",
+          "url": "https://cobaltgrid.wd5.myworkdayjobs.com/ext/job/New-Grad-Engineer-2026"
+        },
+        {
+          "key": "wd:cobaltgrid:ext:site-a",
+          "ats": "wd",
+          "company": "CobaltGrid",
+          "title": "Systems Analyst",
+          "location": "Chicago, IL",
+          "url": "https://wd5.myworkdaysite.com/recruiting/cobaltgrid/12345/job/Systems-Analyst"
+        },
+        {
+          "key": "wd:cobaltgrid:ext:geo-a",
+          "ats": "wd",
+          "company": "CobaltGrid",
+          "title": "Network Engineer",
+          "location": "Austin, TX",
+          "url": "https://cobaltgrid.wd5.myworkdayjobs.com/ext/job/Austin-TX/Network-Engineer-365"
+        }
+      ]
+    },
+    {
+      "step": 6,
+      "now": "2026-03-01T11:30:00Z",
+      "kind": "reconcile",
+      "note": "workday_identity: Lever postings exercising Workday route folding (percent-encoded JR%2D, shared host, query param) and rejecting bare -2026/-365/numeric site/geo postal",
+      "board": {
+        "ats": "lv",
+        "token": "cobaltgrid",
+        "company": "CobaltGrid"
+      },
+      "postings": [
+        {
+          "key": "lv:cobaltgrid:w1",
+          "ats": "lv",
+          "company": "CobaltGrid",
+          "title": "Senior Backend Engineer",
+          "location": "Austin, TX",
+          "url": "https://cobaltgrid.wd5.myworkdayjobs.com/ext/job/Senior-Backend-Engineer_JR%2D40120"
+        },
+        {
+          "key": "lv:cobaltgrid:w2",
+          "ats": "lv",
+          "company": "CobaltGrid",
+          "title": "Platform Automation Engineer",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://wd5.myworkdaysite.com/en-US/recruiting/cobaltgrid/careers/details/Remote/JR-50110/Platform-Automation-Engineer"
+        },
+        {
+          "key": "lv:cobaltgrid:w3",
+          "ats": "lv",
+          "company": "CobaltGrid",
+          "title": "Storage Kernel Engineer",
+          "location": "Portland, OR",
+          "url": "https://cobaltgrid.wd5.myworkdayjobs.com/en-US/ext/details/Portland-OR/Storage-Kernel-Engineer?req_id=R-40130"
+        },
+        {
+          "key": "lv:cobaltgrid:ng-b",
+          "ats": "lv",
+          "company": "CobaltGrid",
+          "title": "New Grad Engineer 2026",
+          "location": "Austin, TX",
+          "url": "https://cobaltgrid.wd5.myworkdayjobs.com/ext/job/New-Grad-Engineer-2026"
+        },
+        {
+          "key": "lv:cobaltgrid:site-b",
+          "ats": "lv",
+          "company": "CobaltGrid",
+          "title": "Systems Analyst",
+          "location": "Chicago, IL",
+          "url": "https://wd5.myworkdaysite.com/recruiting/cobaltgrid/12345/job/Systems-Analyst"
+        },
+        {
+          "key": "lv:cobaltgrid:geo-b",
+          "ats": "lv",
+          "company": "CobaltGrid",
+          "title": "Network Engineer",
+          "location": "Austin, TX",
+          "url": "https://cobaltgrid.wd5.myworkdayjobs.com/ext/job/Austin-TX/Network-Engineer-365"
+        }
+      ]
+    },
+    {
+      "step": 7,
+      "now": "2026-03-01T12:00:00Z",
+      "kind": "reconcile",
+      "note": "requisition_matching: Workday key req IDs (JR-7001, REQ-7004)",
+      "board": {
+        "ats": "wd",
+        "token": "quartzpeak/ext",
+        "company": "QuartzPeak"
+      },
+      "postings": [
+        {
+          "key": "wd:quartzpeak:ext:jr-7001",
+          "ats": "wd",
+          "company": "QuartzPeak",
+          "title": "Data Pipeline Engineer",
+          "location": "Austin, TX"
+        },
+        {
+          "key": "wd:quartzpeak:ext:req-7004",
+          "ats": "wd",
+          "company": "QuartzPeak",
+          "title": "ML Serving Engineer",
+          "location": "San Jose, CA"
+        }
+      ]
+    },
+    {
+      "step": 8,
+      "now": "2026-03-01T12:15:00Z",
+      "kind": "reconcile",
+      "note": "requisition_matching: Oracle HCM matching Workday key jr7001 and distinct requisition jr9999",
+      "board": {
+        "ats": "oc",
+        "token": "quartzpeak/cx",
+        "company": "QuartzPeak"
+      },
+      "postings": [
+        {
+          "key": "oc:quartzpeak:cx:jr7001",
+          "ats": "oc",
+          "company": "QuartzPeak",
+          "title": "Data Pipeline Engineer",
+          "location": "Austin, TX"
+        },
+        {
+          "key": "oc:quartzpeak:cx:jr9999",
+          "ats": "oc",
+          "company": "QuartzPeak",
+          "title": "Data Pipeline Engineer",
+          "location": "Austin, TX"
+        }
+      ]
+    },
+    {
+      "step": 9,
+      "now": "2026-03-01T12:30:00Z",
+      "kind": "reconcile",
+      "note": "requisition_matching: Jibe key req ID R-7002",
+      "board": {
+        "ats": "jb",
+        "token": "quartzpeak",
+        "company": "QuartzPeak"
+      },
+      "postings": [
+        {
+          "key": "jb:quartzpeak:r-7002",
+          "ats": "jb",
+          "company": "QuartzPeak",
+          "title": "Firmware Verification Engineer",
+          "location": "Phoenix, AZ"
+        }
+      ]
+    },
+    {
+      "step": 10,
+      "now": "2026-03-01T12:45:00Z",
+      "kind": "reconcile",
+      "note": "requisition_matching: IBM key req ID r7002 matching Jibe",
+      "board": {
+        "ats": "ib",
+        "token": "quartzpeak",
+        "company": "QuartzPeak"
+      },
+      "postings": [
+        {
+          "key": "ib:quartzpeak:r7002",
+          "ats": "ib",
+          "company": "QuartzPeak",
+          "title": "Firmware Verification Engineer",
+          "location": "Phoenix, AZ"
+        }
+      ]
+    },
+    {
+      "step": 11,
+      "now": "2026-03-01T13:00:00Z",
+      "kind": "reconcile",
+      "note": "requisition_matching: Greenhouse query-param reqs and hard negatives (same ATS, tuple-only, gh_jid, short/alpha req_id, different city)",
+      "board": {
+        "ats": "gh",
+        "token": "quartzpeak",
+        "company": "QuartzPeak"
+      },
+      "postings": [
+        {
+          "key": "gh:quartzpeak:701",
+          "ats": "gh",
+          "company": "QuartzPeak",
+          "title": "Search Relevance Engineer",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://quartzpeak.example/a/701?req_id=R-7003"
+        },
+        {
+          "key": "gh:quartzpeak:702",
+          "ats": "gh",
+          "company": "QuartzPeak",
+          "title": "Search Relevance Engineer",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://quartzpeak.example/b/702?req_id=R-7003"
+        },
+        {
+          "key": "gh:quartzpeak:703",
+          "ats": "gh",
+          "company": "QuartzPeak",
+          "title": "Telemetry Engineer",
+          "location": "Chicago, IL",
+          "url": "https://quartzpeak.example/a/703?job_id=77123"
+        },
+        {
+          "key": "gh:quartzpeak:704",
+          "ats": "gh",
+          "company": "QuartzPeak",
+          "title": "ML Serving Engineer",
+          "location": "San Jose, CA",
+          "url": "https://quartzpeak.example/a/704?jid=REQ-7004"
+        },
+        {
+          "key": "gh:quartzpeak:705",
+          "ats": "gh",
+          "company": "QuartzPeak",
+          "title": "Product Analytics Engineer",
+          "location": "Miami, FL",
+          "url": "https://quartzpeak.example/careers"
+        },
+        {
+          "key": "gh:quartzpeak:706",
+          "ats": "gh",
+          "company": "QuartzPeak",
+          "title": "Design Systems Engineer",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://quartzpeak.example/gh/706?gh_jid=4012345"
+        },
+        {
+          "key": "gh:quartzpeak:707",
+          "ats": "gh",
+          "company": "QuartzPeak",
+          "title": "Developer Productivity Engineer",
+          "location": "Boston, MA",
+          "url": "https://quartzpeak.example/gh/707?req_id=12"
+        },
+        {
+          "key": "gh:quartzpeak:708",
+          "ats": "gh",
+          "company": "QuartzPeak",
+          "title": "Cloud Networking Engineer",
+          "location": "New York, NY",
+          "url": "https://quartzpeak.example/gh/708?req_id=R-7008"
+        }
+      ]
+    },
+    {
+      "step": 12,
+      "now": "2026-03-01T13:15:00Z",
+      "kind": "reconcile",
+      "note": "requisition_matching: Lever counterparts matching req_id/jobid and exercising hard negatives",
+      "board": {
+        "ats": "lv",
+        "token": "quartzpeak",
+        "company": "QuartzPeak"
+      },
+      "postings": [
+        {
+          "key": "lv:quartzpeak:l701",
+          "ats": "lv",
+          "company": "QuartzPeak",
+          "title": "Search Relevance Engineer",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://jobs.lever.co/quartzpeak/l701?req_id=r7003"
+        },
+        {
+          "key": "lv:quartzpeak:l703",
+          "ats": "lv",
+          "company": "QuartzPeak",
+          "title": "Telemetry Engineer",
+          "location": "Chicago, IL",
+          "url": "https://jobs.lever.co/quartzpeak/l703?jobid=77123"
+        },
+        {
+          "key": "lv:quartzpeak:l705",
+          "ats": "lv",
+          "company": "QuartzPeak",
+          "title": "Product Analytics Engineer",
+          "location": "Miami, FL",
+          "url": "https://jobs.lever.co/quartzpeak"
+        },
+        {
+          "key": "lv:quartzpeak:l706",
+          "ats": "lv",
+          "company": "QuartzPeak",
+          "title": "Design Systems Engineer",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://jobs.lever.co/quartzpeak/l706?gh_jid=4012345"
+        },
+        {
+          "key": "lv:quartzpeak:l707",
+          "ats": "lv",
+          "company": "QuartzPeak",
+          "title": "Developer Productivity Engineer",
+          "location": "Boston, MA",
+          "url": "https://jobs.lever.co/quartzpeak/l707?req_id=12"
+        },
+        {
+          "key": "lv:quartzpeak:l708",
+          "ats": "lv",
+          "company": "QuartzPeak",
+          "title": "Cloud Networking Engineer",
+          "location": "Austin, TX",
+          "url": "https://jobs.lever.co/quartzpeak/l708?req_id=R-7008"
+        }
+      ]
+    },
+    {
+      "step": 13,
+      "now": "2026-03-01T14:00:00Z",
+      "kind": "reconcile",
+      "note": "requisition_conflict_veto: Workday postings sharing URLs with upcoming conflicting reqs and one non-conflicting control",
+      "board": {
+        "ats": "wd",
+        "token": "solsticeai/ext",
+        "company": "SolsticeAI"
+      },
+      "postings": [
+        {
+          "key": "wd:solsticeai:ext:jr-8101",
+          "ats": "wd",
+          "company": "SolsticeAI",
+          "title": "Inference Runtime Engineer",
+          "location": "San Francisco, CA",
+          "url": "https://solsticeai.example/jobs/880100"
+        },
+        {
+          "key": "wd:solsticeai:ext:jr-8302",
+          "ats": "wd",
+          "company": "SolsticeAI",
+          "title": "Evaluation Platform Engineer",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://solsticeai.example/jobs/880300"
+        },
+        {
+          "key": "wd:solsticeai:ext:jr-8401",
+          "ats": "wd",
+          "company": "SolsticeAI",
+          "title": "Training Infra Engineer",
+          "location": "Seattle, WA",
+          "url": "https://solsticeai.example/jobs/880400"
+        }
+      ]
+    },
+    {
+      "step": 14,
+      "now": "2026-03-01T14:15:00Z",
+      "kind": "reconcile",
+      "note": "requisition_conflict_veto: Oracle HCM with disjoint req JR-8102 on same URL (vetoes urlClaim)",
+      "board": {
+        "ats": "oc",
+        "token": "solsticeai/cx",
+        "company": "SolsticeAI"
+      },
+      "postings": [
+        {
+          "key": "oc:solsticeai:cx:jr-8102",
+          "ats": "oc",
+          "company": "SolsticeAI",
+          "title": "Inference Runtime Engineer",
+          "location": "San Francisco, CA",
+          "url": "https://solsticeai.example/jobs/880100"
+        }
+      ]
+    },
+    {
+      "step": 15,
+      "now": "2026-03-01T14:30:00Z",
+      "kind": "reconcile_partial",
+      "note": "requisition_conflict_veto: Dice posting arriving first with req R-8201 on shared URL",
+      "board": {
+        "ats": "dc",
+        "token": "dice",
+        "company": "Dice"
+      },
+      "postings": [
+        {
+          "key": "dc:dice:solstice-8201",
+          "ats": "dc",
+          "company": "SolsticeAI",
+          "title": "GPU Kernel Engineer",
+          "location": "Austin, TX",
+          "url": "https://solsticeai.example/jobs/880200",
+          "apply_url": "https://solsticeai.example/apply/880200?req_id=R-8201"
+        }
+      ]
+    },
+    {
+      "step": 16,
+      "now": "2026-03-01T14:45:00Z",
+      "kind": "reconcile",
+      "note": "requisition_conflict_veto: Greenhouse arriving second with disjoint req R-8202 (vetoes markURLTwins) and Lever control with no req on shared URL",
+      "board": {
+        "ats": "gh",
+        "token": "solsticeai",
+        "company": "SolsticeAI"
+      },
+      "postings": [
+        {
+          "key": "gh:solsticeai:8202",
+          "ats": "gh",
+          "company": "SolsticeAI",
+          "title": "GPU Kernel Engineer",
+          "location": "Austin, TX",
+          "url": "https://solsticeai.example/jobs/880200",
+          "apply_url": "https://solsticeai.example/apply/880200?req_id=R-8202"
+        },
+        {
+          "key": "gh:solsticeai:8401",
+          "ats": "gh",
+          "company": "SolsticeAI",
+          "title": "Training Infra Engineer",
+          "location": "Seattle, WA",
+          "url": "https://solsticeai.example/jobs/880400"
+        }
+      ]
+    },
+    {
+      "step": 17,
+      "now": "2026-03-01T15:00:00Z",
+      "kind": "reconcile_partial",
+      "note": "requisition_conflict_veto: Weak page posting sharing tuple and URL with wd:solsticeai:ext:jr-8302 but carrying disjoint req_id R-8301 (vetoes sharesIdentity)",
+      "board": {
+        "ats": "pg",
+        "token": "solsticeai",
+        "company": "SolsticeAI"
+      },
+      "postings": [
+        {
+          "key": "pg:solsticeai:000000000000000000008301",
+          "ats": "pg",
+          "company": "SolsticeAI",
+          "title": "Evaluation Platform Engineer",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://solsticeai.example/jobs/880300",
+          "apply_url": "https://solsticeai.example/apply/880300?req_id=R-8301"
+        }
+      ]
+    },
+    {
+      "step": 18,
+      "now": "2026-03-01T16:00:00Z",
+      "kind": "reconcile",
+      "note": "weak_key_folding: ATS-first Greenhouse postings and transitive-root setup",
+      "board": {
+        "ats": "gh",
+        "token": "borealsys",
+        "company": "BorealSys"
+      },
+      "postings": [
+        {
+          "key": "gh:borealsys:501",
+          "ats": "gh",
+          "company": "BorealSys",
+          "title": "Cloud Storage Engineer",
+          "location": "Denver, CO",
+          "url": "https://borealsys.example/gh/501?req_id=R-5001"
+        },
+        {
+          "key": "gh:borealsys:503",
+          "ats": "gh",
+          "company": "BorealSys",
+          "title": "Observability Engineer",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://borealsys.example/jobs/503000"
+        },
+        {
+          "key": "gh:borealsys:505",
+          "ats": "gh",
+          "company": "BorealSys",
+          "title": "Release Automation Engineer",
+          "location": "Boston, MA",
+          "url": "https://borealsys.example/careers"
+        },
+        {
+          "key": "gh:borealsys:506",
+          "ats": "gh",
+          "company": "BorealSys",
+          "title": "Core Scheduler Engineer",
+          "location": "Seattle, WA",
+          "url": "https://borealsys.example/gh/506?req_id=R-5006"
+        }
+      ]
+    },
+    {
+      "step": 19,
+      "now": "2026-03-01T16:10:00Z",
+      "kind": "reconcile",
+      "note": "weak_key_folding: Lever folds onto gh:borealsys:506 so a later weak posting matching Lever must resolve directly to root gh:borealsys:506",
+      "board": {
+        "ats": "lv",
+        "token": "borealsys",
+        "company": "BorealSys"
+      },
+      "postings": [
+        {
+          "key": "lv:borealsys:506",
+          "ats": "lv",
+          "company": "BorealSys",
+          "title": "Core Scheduler Engineer",
+          "location": "Seattle, WA",
+          "url": "https://jobs.lever.co/borealsys/506?req_id=R-5006",
+          "apply_url": "https://borealsys.example/apply/506000?req_id=R-5006"
+        }
+      ]
+    },
+    {
+      "step": 20,
+      "now": "2026-03-01T16:20:00Z",
+      "kind": "reconcile_partial",
+      "note": "weak_key_folding: Dice posting arriving before employer weak page (wrong-way protection)",
+      "board": {
+        "ats": "dc",
+        "token": "dice",
+        "company": "Dice"
+      },
+      "postings": [
+        {
+          "key": "dc:dice:boreal-504",
+          "ats": "dc",
+          "company": "BorealSys",
+          "title": "Database Reliability Engineer",
+          "location": "Austin, TX",
+          "url": "https://borealsys.example/jobs/504000?req_id=R-5004"
+        }
+      ]
+    },
+    {
+      "step": 21,
+      "now": "2026-03-01T16:30:00Z",
+      "kind": "reconcile_partial",
+      "note": "weak_key_folding: Weak pg: postings via ReconcilePartial (ATS-first, weak-first, employer-vs-jobboard, tuple-only negative, transitive root)",
+      "board": {
+        "ats": "pg",
+        "token": "borealsys",
+        "company": "BorealSys"
+      },
+      "postings": [
+        {
+          "key": "pg:borealsys:000000000000000000000501",
+          "ats": "pg",
+          "company": "BorealSys",
+          "title": "Cloud Storage Engineer",
+          "location": "Denver, CO",
+          "url": "https://borealsys.example/page/501?req_id=R-5001"
+        },
+        {
+          "key": "pg:borealsys:000000000000000000000502",
+          "ats": "pg",
+          "company": "BorealSys",
+          "title": "Edge Routing Engineer",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://borealsys.example/page/502?req_id=R-5002"
+        },
+        {
+          "key": "pg:borealsys:000000000000000000000504",
+          "ats": "pg",
+          "company": "BorealSys",
+          "title": "Database Reliability Engineer",
+          "location": "Austin, TX",
+          "url": "https://borealsys.example/jobs/504000?req_id=R-5004"
+        },
+        {
+          "key": "pg:borealsys:000000000000000000000505",
+          "ats": "pg",
+          "company": "BorealSys",
+          "title": "Release Automation Engineer",
+          "location": "Boston, MA",
+          "url": "https://borealsys.example/careers"
+        },
+        {
+          "key": "pg:borealsys:000000000000000000000506",
+          "ats": "pg",
+          "company": "BorealSys",
+          "title": "Core Scheduler Engineer",
+          "location": "Seattle, WA",
+          "url": "https://borealsys.example/apply/506000?req_id=R-5006"
+        }
+      ]
+    },
+    {
+      "step": 22,
+      "now": "2026-03-01T16:40:00Z",
+      "kind": "reconcile_partial",
+      "note": "weak_key_folding: Fallback x: posting matching gh:borealsys:503 by shared URL",
+      "board": {
+        "ats": "x",
+        "token": "scrape",
+        "company": "BorealSys"
+      },
+      "postings": [
+        {
+          "key": "x:000000000000000000000503",
+          "ats": "x",
+          "company": "BorealSys",
+          "title": "Observability Engineer",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://borealsys.example/jobs/503000"
+        }
+      ]
+    },
+    {
+      "step": 23,
+      "now": "2026-03-01T16:50:00Z",
+      "kind": "reconcile",
+      "note": "weak_key_folding: ATS arriving second demotes earlier weak pg:borealsys:...0502 via markWeakTwins",
+      "board": {
+        "ats": "ab",
+        "token": "borealsys",
+        "company": "BorealSys"
+      },
+      "postings": [
+        {
+          "key": "ab:borealsys:502",
+          "ats": "ab",
+          "company": "BorealSys",
+          "title": "Edge Routing Engineer",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://jobs.ashbyhq.com/borealsys/502?req_id=R-5002"
+        }
+      ]
+    },
+    {
+      "step": 24,
+      "now": "2026-03-01T17:00:00Z",
+      "kind": "reconcile_partial",
+      "note": "survivor_reparenting: Job-board postings arriving first (unprotected, reparent parent, Protected, WorkedOn-Digested, Unworked-Digested, CarryOver-Digested)",
+      "board": {
+        "ats": "dc",
+        "token": "dice",
+        "company": "Dice"
+      },
+      "postings": [
+        {
+          "key": "dc:dice:helios-602",
+          "ats": "dc",
+          "company": "HeliosData",
+          "title": "Streaming Engine Engineer",
+          "location": "Austin, TX",
+          "url": "https://heliosdata.example/jobs/602000?req_id=R-6002"
+        },
+        {
+          "key": "dc:dice:helios-605",
+          "ats": "dc",
+          "company": "HeliosData",
+          "title": "Query Optimizer Engineer",
+          "location": "Seattle, WA",
+          "url": "https://heliosdata.example/jobs/605000?req_id=R-6005"
+        },
+        {
+          "key": "dc:dice:helios-606",
+          "ats": "dc",
+          "company": "HeliosData",
+          "title": "Protected Board Role",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://heliosdata.example/jobs/606000?req_id=R-6006"
+        },
+        {
+          "key": "dc:dice:helios-607",
+          "ats": "dc",
+          "company": "HeliosData",
+          "title": "WorkedOn Digested Role",
+          "location": "New York, NY",
+          "url": "https://heliosdata.example/jobs/607000?req_id=R-6007"
+        },
+        {
+          "key": "dc:dice:helios-608",
+          "ats": "dc",
+          "company": "HeliosData",
+          "title": "CarryOver Digested Role",
+          "location": "Chicago, IL",
+          "url": "https://heliosdata.example/jobs/608000?req_id=R-6008"
+        }
+      ]
+    },
+    {
+      "step": 25,
+      "now": "2026-03-01T17:10:00Z",
+      "kind": "reconcile_partial",
+      "note": "survivor_reparenting: Second job-board (Himalayas) folds onto dc:dice:helios-605, setting up a child that must be reparented when employer arrives",
+      "board": {
+        "ats": "hm",
+        "token": "himalayas",
+        "company": "Himalayas"
+      },
+      "postings": [
+        {
+          "key": "hm:himalayas:heliosdata:query-optimizer",
+          "ats": "hm",
+          "company": "HeliosData",
+          "title": "Query Optimizer Engineer",
+          "location": "Seattle, WA",
+          "url": "https://heliosdata.example/jobs/605000?req_id=R-6005"
+        }
+      ]
+    },
+    {
+      "step": 26,
+      "now": "2026-03-01T17:15:00Z",
+      "kind": "ledger_event",
+      "note": "survivor_reparenting: Apply Protected, Digested+WorkedOn, and Digested+WorkedOn+CarryOver states to HeliosData job-board postings before employer arrives",
+      "events": [
+        {
+          "key": "dc:dice:helios-606",
+          "status": "live",
+          "protected": true
+        },
+        {
+          "key": "dc:dice:helios-607",
+          "status": "digested",
+          "worked_on": true
+        },
+        {
+          "key": "dc:dice:helios-608",
+          "status": "digested",
+          "worked_on": true,
+          "carry_over": true
+        }
+      ]
+    },
+    {
+      "step": 27,
+      "now": "2026-03-01T17:30:00Z",
+      "kind": "reconcile",
+      "note": "survivor_reparenting: Lever arrives at T1 for earlier-FirstSeen and equal-timestamp tie-break tests",
+      "board": {
+        "ats": "lv",
+        "token": "heliosdata",
+        "company": "HeliosData"
+      },
+      "postings": [
+        {
+          "key": "lv:heliosdata:603",
+          "ats": "lv",
+          "company": "HeliosData",
+          "title": "Catalog Metadata Engineer",
+          "location": "Boston, MA",
+          "url": "https://jobs.lever.co/heliosdata/603?req_id=R-6003"
+        },
+        {
+          "key": "lv:heliosdata:604",
+          "ats": "lv",
+          "company": "HeliosData",
+          "title": "Index Compaction Engineer",
+          "location": "Denver, CO",
+          "url": "https://jobs.lever.co/heliosdata/604?req_id=R-6004"
+        }
+      ]
+    },
+    {
+      "step": 28,
+      "now": "2026-03-01T17:30:00Z",
+      "kind": "reconcile",
+      "note": "survivor_reparenting: Greenhouse arrives at same timestamp as Lever (gh: < lv: tie-break for 604), plus employer-first 601, jobboard-demotion 602, reparenting 605, and policy cases 606/607/608",
+      "board": {
+        "ats": "gh",
+        "token": "heliosdata",
+        "company": "HeliosData"
+      },
+      "postings": [
+        {
+          "key": "gh:heliosdata:601",
+          "ats": "gh",
+          "company": "HeliosData",
+          "title": "Ingestion Pipeline Engineer",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://heliosdata.example/jobs/601000?req_id=R-6001"
+        },
+        {
+          "key": "gh:heliosdata:602",
+          "ats": "gh",
+          "company": "HeliosData",
+          "title": "Streaming Engine Engineer",
+          "location": "Austin, TX",
+          "url": "https://heliosdata.example/jobs/602000?req_id=R-6002"
+        },
+        {
+          "key": "gh:heliosdata:604",
+          "ats": "gh",
+          "company": "HeliosData",
+          "title": "Index Compaction Engineer",
+          "location": "Denver, CO",
+          "url": "https://boards.greenhouse.io/heliosdata/jobs/604?req_id=R-6004"
+        },
+        {
+          "key": "gh:heliosdata:605",
+          "ats": "gh",
+          "company": "HeliosData",
+          "title": "Query Optimizer Engineer",
+          "location": "Seattle, WA",
+          "url": "https://heliosdata.example/jobs/605000?req_id=R-6005"
+        },
+        {
+          "key": "gh:heliosdata:606",
+          "ats": "gh",
+          "company": "HeliosData",
+          "title": "Protected Board Role",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://heliosdata.example/jobs/606000?req_id=R-6006"
+        },
+        {
+          "key": "gh:heliosdata:607",
+          "ats": "gh",
+          "company": "HeliosData",
+          "title": "WorkedOn Digested Role",
+          "location": "New York, NY",
+          "url": "https://heliosdata.example/jobs/607000?req_id=R-6007"
+        },
+        {
+          "key": "gh:heliosdata:608",
+          "ats": "gh",
+          "company": "HeliosData",
+          "title": "CarryOver Digested Role",
+          "location": "Chicago, IL",
+          "url": "https://heliosdata.example/jobs/608000?req_id=R-6008"
+        }
+      ]
+    },
+    {
+      "step": 29,
+      "now": "2026-03-01T18:30:00Z",
+      "kind": "reconcile_partial",
+      "note": "survivor_reparenting: Employer-first order (Dice arrives after gh:heliosdata:601) and later-FirstSeen employer (gh:heliosdata:603 arrives 1h after lv:heliosdata:603)",
+      "board": {
+        "ats": "dc",
+        "token": "dice",
+        "company": "Dice"
+      },
+      "postings": [
+        {
+          "key": "dc:dice:helios-601",
+          "ats": "dc",
+          "company": "HeliosData",
+          "title": "Ingestion Pipeline Engineer",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://heliosdata.example/jobs/601000?req_id=R-6001"
+        }
+      ]
+    },
+    {
+      "step": 30,
+      "now": "2026-03-01T18:30:00Z",
+      "kind": "reconcile_partial",
+      "note": "survivor_reparenting: gh:heliosdata:603 arrives 1h after lv:heliosdata:603 so earlier FirstSeen lv wins",
+      "board": {
+        "ats": "gh",
+        "token": "heliosdata",
+        "company": "HeliosData"
+      },
+      "postings": [
+        {
+          "key": "gh:heliosdata:603",
+          "ats": "gh",
+          "company": "HeliosData",
+          "title": "Catalog Metadata Engineer",
+          "location": "Boston, MA",
+          "url": "https://boards.greenhouse.io/heliosdata/jobs/603?req_id=R-6003"
+        }
+      ]
+    },
+    {
+      "step": 31,
+      "now": "2026-03-01T19:00:00Z",
+      "kind": "reconcile",
+      "note": "duplicate_revival: Initial Greenhouse survivors on kestrelcloud1 (for live revival) and kestrelcloud2 (for retargeting)",
+      "board": {
+        "ats": "gh",
+        "token": "kestrel1",
+        "company": "KestrelCloud"
+      },
+      "postings": [
+        {
+          "key": "gh:kestrel1:9001",
+          "ats": "gh",
+          "company": "KestrelCloud",
+          "title": "Control Plane Engineer",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://kestrelcloud.example/gh/9001?req_id=R-9001"
+        }
+      ]
+    },
+    {
+      "step": 32,
+      "now": "2026-03-01T19:00:00Z",
+      "kind": "reconcile",
+      "note": "duplicate_revival: Initial Greenhouse survivor on kestrel2 (will die so lv retargets to ab)",
+      "board": {
+        "ats": "gh",
+        "token": "kestrel2",
+        "company": "KestrelCloud"
+      },
+      "postings": [
+        {
+          "key": "gh:kestrel2:9002",
+          "ats": "gh",
+          "company": "KestrelCloud",
+          "title": "Edge Proxy Engineer",
+          "location": "Portland, OR",
+          "url": "https://kestrelcloud.example/gh/9002?req_id=R-9002"
+        }
+      ]
+    },
+    {
+      "step": 33,
+      "now": "2026-03-01T19:10:00Z",
+      "kind": "reconcile",
+      "note": "duplicate_revival: Lever 9001 folds onto gh:kestrel1:9001",
+      "board": {
+        "ats": "lv",
+        "token": "kestrelcloud",
+        "company": "KestrelCloud"
+      },
+      "postings": [
+        {
+          "key": "lv:kestrelcloud:9001",
+          "ats": "lv",
+          "company": "KestrelCloud",
+          "title": "Control Plane Engineer",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://jobs.lever.co/kestrelcloud/9001?req_id=R-9001"
+        }
+      ]
+    },
+    {
+      "step": 34,
+      "now": "2026-03-01T19:15:00Z",
+      "kind": "reconcile_partial",
+      "note": "duplicate_revival: Dice 9002 folds onto gh:kestrel2:9002 so later revival retargets onto newer employer ab:kestrelcloud:9002",
+      "board": {
+        "ats": "dc",
+        "token": "dice",
+        "company": "Dice"
+      },
+      "postings": [
+        {
+          "key": "dc:dice:kestrel-9002",
+          "ats": "dc",
+          "company": "KestrelCloud",
+          "title": "Edge Proxy Engineer",
+          "location": "Portland, OR",
+          "url": "https://kestrelcloud.example/gh/9002?req_id=R-9002"
+        }
+      ]
+    },
+    {
+      "step": 35,
+      "now": "2026-03-01T19:20:00Z",
+      "kind": "ledger_event",
+      "note": "duplicate_revival: Seed shown-duplicate revival cases (Dropped survivor restores Digested; Dead survivor with WorkedOn+CarryOver retargets onto Digested employer twin)",
+      "events": [
+        {
+          "key": "gh:kestrel3:9003",
+          "status": "dropped",
+          "posting": {
+            "key": "gh:kestrel3:9003",
+            "ats": "gh",
+            "company": "KestrelCloud",
+            "title": "Billing Ledger Engineer",
+            "location": "Denver, CO",
+            "url": "https://kestrelcloud.example/jobs/900300?req_id=R-9003"
+          }
+        },
+        {
+          "key": "dc:dice:kestrel-9003",
+          "status": "duplicate",
+          "duplicate_of": "gh:kestrel3:9003",
+          "duplicate_from": "digested",
+          "posting": {
+            "key": "dc:dice:kestrel-9003",
+            "ats": "dc",
+            "company": "KestrelCloud",
+            "title": "Billing Ledger Engineer",
+            "location": "Denver, CO",
+            "url": "https://kestrelcloud.example/jobs/900300?req_id=R-9003"
+          }
+        },
+        {
+          "key": "gh:kestrel4:9004-old",
+          "status": "dead",
+          "posting": {
+            "key": "gh:kestrel4:9004-old",
+            "ats": "gh",
+            "company": "KestrelCloud",
+            "title": "Identity Gateway Engineer",
+            "location": "Austin, TX",
+            "url": "https://kestrelcloud.example/jobs/900400?req_id=R-9004"
+          }
+        },
+        {
+          "key": "gh:kestrel4:9004-new",
+          "status": "digested",
+          "posting": {
+            "key": "gh:kestrel4:9004-new",
+            "ats": "gh",
+            "company": "KestrelCloud",
+            "title": "Identity Gateway Engineer",
+            "location": "Austin, TX",
+            "url": "https://kestrelcloud.example/jobs/900400?req_id=R-9004"
+          }
+        },
+        {
+          "key": "dc:dice:kestrel-9004",
+          "status": "duplicate",
+          "duplicate_of": "gh:kestrel4:9004-old",
+          "duplicate_from": "digested",
+          "worked_on": true,
+          "carry_over": true,
+          "posting": {
+            "key": "dc:dice:kestrel-9004",
+            "ats": "dc",
+            "company": "KestrelCloud",
+            "title": "Identity Gateway Engineer",
+            "location": "Austin, TX",
+            "url": "https://kestrelcloud.example/jobs/900400?req_id=R-9004"
+          }
+        }
+      ]
+    },
+    {
+      "step": 36,
+      "now": "2026-03-02T19:00:00Z",
+      "kind": "reconcile",
+      "note": "duplicate_revival: Day 2 absence (miss 1) for gh:kestrel1:9001",
+      "board": {
+        "ats": "gh",
+        "token": "kestrel1",
+        "company": "KestrelCloud"
+      },
+      "postings": []
+    },
+    {
+      "step": 37,
+      "now": "2026-03-02T19:00:00Z",
+      "kind": "reconcile",
+      "note": "duplicate_revival: Day 2 absence (miss 1) for gh:kestrel2:9002",
+      "board": {
+        "ats": "gh",
+        "token": "kestrel2",
+        "company": "KestrelCloud"
+      },
+      "postings": []
+    },
+    {
+      "step": 38,
+      "now": "2026-03-03T19:00:00Z",
+      "kind": "reconcile",
+      "note": "duplicate_revival: Day 3 absence (miss 2 past OrdinaryHold) kills gh:kestrel1:9001",
+      "board": {
+        "ats": "gh",
+        "token": "kestrel1",
+        "company": "KestrelCloud"
+      },
+      "postings": []
+    },
+    {
+      "step": 39,
+      "now": "2026-03-03T19:00:00Z",
+      "kind": "reconcile",
+      "note": "duplicate_revival: Day 3 absence (miss 2 past OrdinaryHold) kills gh:kestrel2:9002",
+      "board": {
+        "ats": "gh",
+        "token": "kestrel2",
+        "company": "KestrelCloud"
+      },
+      "postings": []
+    },
+    {
+      "step": 40,
+      "now": "2026-03-03T19:15:00Z",
+      "kind": "reconcile",
+      "note": "duplicate_revival: Ashby replacement twin arrives live for 9002 before dc:dice:kestrel-9002 is relisted",
+      "board": {
+        "ats": "ab",
+        "token": "kestrelcloud",
+        "company": "KestrelCloud"
+      },
+      "postings": [
+        {
+          "key": "ab:kestrelcloud:9002",
+          "ats": "ab",
+          "company": "KestrelCloud",
+          "title": "Edge Proxy Engineer",
+          "location": "Portland, OR",
+          "url": "https://jobs.ashbyhq.com/kestrelcloud/9002?req_id=R-9002"
+        }
+      ]
+    },
+    {
+      "step": 41,
+      "now": "2026-03-03T19:30:00Z",
+      "kind": "reconcile",
+      "note": "duplicate_revival: Relist Lever duplicate 9001 so it revives Live",
+      "board": {
+        "ats": "lv",
+        "token": "kestrelcloud",
+        "company": "KestrelCloud"
+      },
+      "postings": [
+        {
+          "key": "lv:kestrelcloud:9001",
+          "ats": "lv",
+          "company": "KestrelCloud",
+          "title": "Control Plane Engineer",
+          "location": "Remote",
+          "remote": true,
+          "url": "https://jobs.lever.co/kestrelcloud/9001?req_id=R-9001"
+        }
+      ]
+    },
+    {
+      "step": 42,
+      "now": "2026-03-03T19:45:00Z",
+      "kind": "reconcile_partial",
+      "note": "duplicate_revival: Relist Dice duplicates: 9002 retargets onto open ab:kestrelcloud:9002; 9003 revives as Digested (Dropped survivor); 9004 carries over and retargets onto Digested gh:kestrel4:9004-new",
+      "board": {
+        "ats": "dc",
+        "token": "dice",
+        "company": "Dice"
+      },
+      "postings": [
+        {
+          "key": "dc:dice:kestrel-9002",
+          "ats": "dc",
+          "company": "KestrelCloud",
+          "title": "Edge Proxy Engineer",
+          "location": "Portland, OR",
+          "url": "https://kestrelcloud.example/gh/9002?req_id=R-9002"
+        },
+        {
+          "key": "dc:dice:kestrel-9003",
+          "ats": "dc",
+          "company": "KestrelCloud",
+          "title": "Billing Ledger Engineer",
+          "location": "Denver, CO",
+          "url": "https://kestrelcloud.example/jobs/900300?req_id=R-9003"
+        },
+        {
+          "key": "dc:dice:kestrel-9004",
+          "ats": "dc",
+          "company": "KestrelCloud",
+          "title": "Identity Gateway Engineer",
+          "location": "Austin, TX",
+          "url": "https://kestrelcloud.example/jobs/900400?req_id=R-9004"
+        }
+      ]
+    }
+  ],
+  "ground_truth": [
+    {
+      "key": "gh:nebulalabs:401001",
+      "cluster_id": "url-gh-embed",
+      "survivor_key": "gh:nebulalabs:401001",
+      "category": "url_normalization",
+      "expected_status": "live",
+      "note": "http/job-boards.greenhouse.io/port/tracking normalized to boards.greenhouse.io"
+    },
+    {
+      "key": "lv:nebulalabs:u1",
+      "cluster_id": "url-gh-embed",
+      "survivor_key": "gh:nebulalabs:401001",
+      "category": "url_normalization",
+      "expected_status": "duplicate",
+      "note": "Greenhouse embed URL folds onto gh:nebulalabs:401001"
+    },
+    {
+      "key": "gh:nebulalabs:401002",
+      "cluster_id": "url-gh-standalone",
+      "survivor_key": "gh:nebulalabs:401002",
+      "category": "url_normalization",
+      "expected_status": "live"
+    },
+    {
+      "key": "lv:nebulalabs:u2",
+      "cluster_id": "url-lever-apply",
+      "survivor_key": "lv:nebulalabs:u2",
+      "category": "url_normalization",
+      "expected_status": "live",
+      "note": "Mixed-case short alnum ID aB3dEf with /apply stripped"
+    },
+    {
+      "key": "ab:nebulalabs:p1",
+      "cluster_id": "url-lever-apply",
+      "survivor_key": "lv:nebulalabs:u2",
+      "category": "url_normalization",
+      "expected_status": "duplicate",
+      "note": "Canonical Lever URL folds onto earlier lv:nebulalabs:u2"
+    },
+    {
+      "key": "ab:nebulalabs:p2",
+      "cluster_id": "url-ashby-application",
+      "survivor_key": "ab:nebulalabs:p2",
+      "category": "url_normalization",
+      "expected_status": "live",
+      "note": "Uppercase short alnum ID AB12CD34 with /application stripped"
+    },
+    {
+      "key": "wk:nebulalabs:ab12cd34",
+      "cluster_id": "url-ashby-application",
+      "survivor_key": "ab:nebulalabs:p2",
+      "category": "url_normalization",
+      "expected_status": "duplicate",
+      "note": "Folds onto earlier ab:nebulalabs:p2"
+    },
+    {
+      "key": "gh:nebulalabs:401003",
+      "cluster_id": "url-neg-careers-1",
+      "survivor_key": "gh:nebulalabs:401003",
+      "category": "url_normalization",
+      "expected_status": "live",
+      "note": "Hard negative: generic /careers homepage carries no posting ID"
+    },
+    {
+      "key": "lv:nebulalabs:u3",
+      "cluster_id": "url-neg-careers-2",
+      "survivor_key": "lv:nebulalabs:u3",
+      "category": "url_normalization",
+      "expected_status": "live",
+      "note": "Hard negative: generic /careers homepage must not merge"
+    },
+    {
+      "key": "gh:nebulalabs:401004",
+      "cluster_id": "url-neg-generic-seg-1",
+      "survivor_key": "gh:nebulalabs:401004",
+      "category": "url_normalization",
+      "expected_status": "live",
+      "note": "Hard negative: v2/level-2/en-us are not posting IDs"
+    },
+    {
+      "key": "lv:nebulalabs:u4",
+      "cluster_id": "url-neg-generic-seg-2",
+      "survivor_key": "lv:nebulalabs:u4",
+      "category": "url_normalization",
+      "expected_status": "live",
+      "note": "Hard negative: v2/level-2/en-us must not merge"
+    },
+    {
+      "key": "gh:nebulalabs:401005",
+      "cluster_id": "url-neg-firstseg-1",
+      "survivor_key": "gh:nebulalabs:401005",
+      "category": "url_normalization",
+      "expected_status": "live",
+      "note": "Hard negative: first-segment board slug Team17 is not a posting ID"
+    },
+    {
+      "key": "lv:nebulalabs:u5",
+      "cluster_id": "url-neg-firstseg-2",
+      "survivor_key": "lv:nebulalabs:u5",
+      "category": "url_normalization",
+      "expected_status": "live",
+      "note": "Hard negative: first-segment board slug Team17 must not merge"
+    },
+
+    {
+      "key": "wd:cobaltgrid:ext:jr-40120",
+      "cluster_id": "wd-route-fold",
+      "survivor_key": "wd:cobaltgrid:ext:jr-40120",
+      "category": "workday_identity",
+      "expected_status": "live",
+      "note": "Workday locale/details/location/applyManually route with _JR-40120 slug"
+    },
+    {
+      "key": "lv:cobaltgrid:w1",
+      "cluster_id": "wd-route-fold",
+      "survivor_key": "wd:cobaltgrid:ext:jr-40120",
+      "category": "workday_identity",
+      "expected_status": "duplicate",
+      "note": "Percent-encoded JR%2D40120 folds onto wd:cobaltgrid:ext:jr-40120"
+    },
+    {
+      "key": "wd:cobaltgrid:ext:jr-50110",
+      "cluster_id": "wd-shared-host",
+      "survivor_key": "wd:cobaltgrid:ext:jr-50110",
+      "category": "workday_identity",
+      "expected_status": "live",
+      "note": "Shared wd5.myworkdaysite.com host with intermediate ID segment JR-50110"
+    },
+    {
+      "key": "lv:cobaltgrid:w2",
+      "cluster_id": "wd-shared-host",
+      "survivor_key": "wd:cobaltgrid:ext:jr-50110",
+      "category": "workday_identity",
+      "expected_status": "duplicate",
+      "note": "Shared host details/Remote route folds onto wd:cobaltgrid:ext:jr-50110"
+    },
+    {
+      "key": "wd:cobaltgrid:ext:jr-40130",
+      "cluster_id": "wd-query-param",
+      "survivor_key": "wd:cobaltgrid:ext:jr-40130",
+      "category": "workday_identity",
+      "expected_status": "live",
+      "note": "Workday route with job-naming query parameter req_id=R-40130"
+    },
+    {
+      "key": "lv:cobaltgrid:w3",
+      "cluster_id": "wd-query-param",
+      "survivor_key": "wd:cobaltgrid:ext:jr-40130",
+      "category": "workday_identity",
+      "expected_status": "duplicate",
+      "note": "Workday details route with matching req_id folds onto wd:cobaltgrid:ext:jr-40130"
+    },
+    {
+      "key": "wd:cobaltgrid:ext:ng-a",
+      "cluster_id": "wd-neg-year-1",
+      "survivor_key": "wd:cobaltgrid:ext:ng-a",
+      "category": "workday_identity",
+      "expected_status": "live",
+      "note": "Hard negative: bare numeric year token -2026 in slug is not an ID"
+    },
+    {
+      "key": "lv:cobaltgrid:ng-b",
+      "cluster_id": "wd-neg-year-2",
+      "survivor_key": "lv:cobaltgrid:ng-b",
+      "category": "workday_identity",
+      "expected_status": "live",
+      "note": "Hard negative: bare -2026 slug must not merge"
+    },
+    {
+      "key": "wd:cobaltgrid:ext:site-a",
+      "cluster_id": "wd-neg-site-1",
+      "survivor_key": "wd:cobaltgrid:ext:site-a",
+      "category": "workday_identity",
+      "expected_status": "live",
+      "note": "Hard negative: numeric site segment 12345 on shared host is not a posting ID"
+    },
+    {
+      "key": "lv:cobaltgrid:site-b",
+      "cluster_id": "wd-neg-site-2",
+      "survivor_key": "lv:cobaltgrid:site-b",
+      "category": "workday_identity",
+      "expected_status": "live",
+      "note": "Hard negative: numeric site segment 12345 must not merge"
+    },
+    {
+      "key": "wd:cobaltgrid:ext:geo-a",
+      "cluster_id": "wd-neg-geo-1",
+      "survivor_key": "wd:cobaltgrid:ext:geo-a",
+      "category": "workday_identity",
+      "expected_status": "live",
+      "note": "Hard negative: geo postal TX-78701 and bare -365 token are not posting IDs"
+    },
+    {
+      "key": "lv:cobaltgrid:geo-b",
+      "cluster_id": "wd-neg-geo-2",
+      "survivor_key": "lv:cobaltgrid:geo-b",
+      "category": "workday_identity",
+      "expected_status": "live",
+      "note": "Hard negative: geo postal TX-78701 and bare -365 must not merge"
+    },
+
+    {
+      "key": "wd:quartzpeak:ext:jr-7001",
+      "cluster_id": "req-wd-oc",
+      "survivor_key": "wd:quartzpeak:ext:jr-7001",
+      "category": "requisition_matching",
+      "expected_status": "live",
+      "note": "Workday key requisition JR-7001"
+    },
+    {
+      "key": "oc:quartzpeak:cx:jr7001",
+      "cluster_id": "req-wd-oc",
+      "survivor_key": "wd:quartzpeak:ext:jr-7001",
+      "category": "requisition_matching",
+      "expected_status": "duplicate",
+      "note": "Oracle HCM key jr7001 folds onto Workday JR-7001"
+    },
+    {
+      "key": "oc:quartzpeak:cx:jr9999",
+      "cluster_id": "req-oc-distinct",
+      "survivor_key": "oc:quartzpeak:cx:jr9999",
+      "category": "requisition_matching",
+      "expected_status": "live",
+      "note": "Hard negative: different requisition number jr9999 at same tuple"
+    },
+    {
+      "key": "jb:quartzpeak:r-7002",
+      "cluster_id": "req-jb-ib",
+      "survivor_key": "jb:quartzpeak:r-7002",
+      "category": "requisition_matching",
+      "expected_status": "live",
+      "note": "Jibe key requisition R-7002"
+    },
+    {
+      "key": "ib:quartzpeak:r7002",
+      "cluster_id": "req-jb-ib",
+      "survivor_key": "jb:quartzpeak:r-7002",
+      "category": "requisition_matching",
+      "expected_status": "duplicate",
+      "note": "IBM key r7002 folds onto Jibe R-7002"
+    },
+    {
+      "key": "gh:quartzpeak:701",
+      "cluster_id": "req-param-reqid",
+      "survivor_key": "gh:quartzpeak:701",
+      "category": "requisition_matching",
+      "expected_status": "live",
+      "note": "Query param req_id=R-7003"
+    },
+    {
+      "key": "lv:quartzpeak:l701",
+      "cluster_id": "req-param-reqid",
+      "survivor_key": "gh:quartzpeak:701",
+      "category": "requisition_matching",
+      "expected_status": "duplicate",
+      "note": "Lever req_id=r7003 folds onto gh:quartzpeak:701"
+    },
+    {
+      "key": "gh:quartzpeak:702",
+      "cluster_id": "req-neg-same-ats",
+      "survivor_key": "gh:quartzpeak:702",
+      "category": "requisition_matching",
+      "expected_status": "live",
+      "note": "Hard negative: same ATS (gh) never folds on requisition ID"
+    },
+    {
+      "key": "gh:quartzpeak:703",
+      "cluster_id": "req-param-jobid",
+      "survivor_key": "gh:quartzpeak:703",
+      "category": "requisition_matching",
+      "expected_status": "live",
+      "note": "Query param job_id=77123"
+    },
+    {
+      "key": "lv:quartzpeak:l703",
+      "cluster_id": "req-param-jobid",
+      "survivor_key": "gh:quartzpeak:703",
+      "category": "requisition_matching",
+      "expected_status": "duplicate",
+      "note": "Lever jobid=77123 folds onto gh:quartzpeak:703"
+    },
+    {
+      "key": "wd:quartzpeak:ext:req-7004",
+      "cluster_id": "req-key-vs-jid",
+      "survivor_key": "wd:quartzpeak:ext:req-7004",
+      "category": "requisition_matching",
+      "expected_status": "live",
+      "note": "Workday key REQ-7004"
+    },
+    {
+      "key": "gh:quartzpeak:704",
+      "cluster_id": "req-key-vs-jid",
+      "survivor_key": "wd:quartzpeak:ext:req-7004",
+      "category": "requisition_matching",
+      "expected_status": "duplicate",
+      "note": "Greenhouse jid=REQ-7004 folds onto Workday key REQ-7004"
+    },
+    {
+      "key": "gh:quartzpeak:705",
+      "cluster_id": "req-neg-tuple-only-1",
+      "survivor_key": "gh:quartzpeak:705",
+      "category": "requisition_matching",
+      "expected_status": "live",
+      "note": "Hard negative: same tuple with no requisition ID"
+    },
+    {
+      "key": "lv:quartzpeak:l705",
+      "cluster_id": "req-neg-tuple-only-2",
+      "survivor_key": "lv:quartzpeak:l705",
+      "category": "requisition_matching",
+      "expected_status": "live",
+      "note": "Hard negative: tuple alone does not fold across ATS"
+    },
+    {
+      "key": "gh:quartzpeak:706",
+      "cluster_id": "req-neg-ghjid-1",
+      "survivor_key": "gh:quartzpeak:706",
+      "category": "requisition_matching",
+      "expected_status": "live",
+      "note": "Hard negative: gh_jid is not a company requisition ID"
+    },
+    {
+      "key": "lv:quartzpeak:l706",
+      "cluster_id": "req-neg-ghjid-2",
+      "survivor_key": "lv:quartzpeak:l706",
+      "category": "requisition_matching",
+      "expected_status": "live",
+      "note": "Hard negative: gh_jid must not fold across ATS"
+    },
+    {
+      "key": "gh:quartzpeak:707",
+      "cluster_id": "req-neg-short-1",
+      "survivor_key": "gh:quartzpeak:707",
+      "category": "requisition_matching",
+      "expected_status": "live",
+      "note": "Hard negative: req_id=12 is shorter than minReqChars"
+    },
+    {
+      "key": "lv:quartzpeak:l707",
+      "cluster_id": "req-neg-short-2",
+      "survivor_key": "lv:quartzpeak:l707",
+      "category": "requisition_matching",
+      "expected_status": "live",
+      "note": "Hard negative: req_id=12 must not fold"
+    },
+    {
+      "key": "gh:quartzpeak:708",
+      "cluster_id": "req-neg-city-1",
+      "survivor_key": "gh:quartzpeak:708",
+      "category": "requisition_matching",
+      "expected_status": "live",
+      "note": "Hard negative: different city (New York vs Austin) stays separate"
+    },
+    {
+      "key": "lv:quartzpeak:l708",
+      "cluster_id": "req-neg-city-2",
+      "survivor_key": "lv:quartzpeak:l708",
+      "category": "requisition_matching",
+      "expected_status": "live",
+      "note": "Hard negative: different city stays separate"
+    },
+
+    {
+      "key": "wd:solsticeai:ext:jr-8101",
+      "cluster_id": "veto-urlclaim-1",
+      "survivor_key": "wd:solsticeai:ext:jr-8101",
+      "category": "requisition_conflict_veto",
+      "expected_status": "live",
+      "note": "Hard negative: disjoint req JR-8101 vs JR-8102 vetoes shared URL claim"
+    },
+    {
+      "key": "oc:solsticeai:cx:jr-8102",
+      "cluster_id": "veto-urlclaim-2",
+      "survivor_key": "oc:solsticeai:cx:jr-8102",
+      "category": "requisition_conflict_veto",
+      "expected_status": "live",
+      "note": "Hard negative: disjoint req JR-8102 stays live despite shared URL"
+    },
+    {
+      "key": "dc:dice:solstice-8201",
+      "cluster_id": "veto-markurl-1",
+      "survivor_key": "dc:dice:solstice-8201",
+      "category": "requisition_conflict_veto",
+      "expected_status": "live",
+      "note": "Hard negative: job-board req R-8201 not demoted by employer req R-8202 on shared URL"
+    },
+    {
+      "key": "gh:solsticeai:8202",
+      "cluster_id": "veto-markurl-2",
+      "survivor_key": "gh:solsticeai:8202",
+      "category": "requisition_conflict_veto",
+      "expected_status": "live",
+      "note": "Hard negative: markURLTwins respects conflictingRequisitions"
+    },
+    {
+      "key": "wd:solsticeai:ext:jr-8302",
+      "cluster_id": "veto-weak-1",
+      "survivor_key": "wd:solsticeai:ext:jr-8302",
+      "category": "requisition_conflict_veto",
+      "expected_status": "live",
+      "note": "Hard negative: weak page with disjoint req R-8301 vetoed by sharesIdentity"
+    },
+    {
+      "key": "pg:solsticeai:000000000000000000008301",
+      "cluster_id": "veto-weak-2",
+      "survivor_key": "pg:solsticeai:000000000000000000008301",
+      "category": "requisition_conflict_veto",
+      "expected_status": "live",
+      "note": "Hard negative: weak page stays live on disjoint req"
+    },
+    {
+      "key": "wd:solsticeai:ext:jr-8401",
+      "cluster_id": "veto-control-onesided",
+      "survivor_key": "wd:solsticeai:ext:jr-8401",
+      "category": "requisition_conflict_veto",
+      "expected_status": "live",
+      "note": "Positive control: only one side has a req ID, so shared URL folds"
+    },
+    {
+      "key": "gh:solsticeai:8401",
+      "cluster_id": "veto-control-onesided",
+      "survivor_key": "wd:solsticeai:ext:jr-8401",
+      "category": "requisition_conflict_veto",
+      "expected_status": "duplicate",
+      "note": "Positive control: folds onto wd:solsticeai:ext:jr-8401"
+    },
+
+    {
+      "key": "gh:borealsys:501",
+      "cluster_id": "weak-ats-first",
+      "survivor_key": "gh:borealsys:501",
+      "category": "weak_key_folding",
+      "expected_status": "live"
+    },
+    {
+      "key": "pg:borealsys:000000000000000000000501",
+      "cluster_id": "weak-ats-first",
+      "survivor_key": "gh:borealsys:501",
+      "category": "weak_key_folding",
+      "expected_status": "duplicate",
+      "note": "Weak pg: via ReconcilePartial folds onto ATS via atsTwinSharing"
+    },
+    {
+      "key": "ab:borealsys:502",
+      "cluster_id": "weak-first",
+      "survivor_key": "ab:borealsys:502",
+      "category": "weak_key_folding",
+      "expected_status": "live",
+      "note": "ATS arriving second demotes earlier weak pg: via markWeakTwins"
+    },
+    {
+      "key": "pg:borealsys:000000000000000000000502",
+      "cluster_id": "weak-first",
+      "survivor_key": "ab:borealsys:502",
+      "category": "weak_key_folding",
+      "expected_status": "duplicate"
+    },
+    {
+      "key": "gh:borealsys:503",
+      "cluster_id": "weak-fallback-url",
+      "survivor_key": "gh:borealsys:503",
+      "category": "weak_key_folding",
+      "expected_status": "live"
+    },
+    {
+      "key": "x:000000000000000000000503",
+      "cluster_id": "weak-fallback-url",
+      "survivor_key": "gh:borealsys:503",
+      "category": "weak_key_folding",
+      "expected_status": "duplicate",
+      "note": "Fallback x: posting folds onto ATS via shared URL"
+    },
+    {
+      "key": "dc:dice:boreal-504",
+      "cluster_id": "weak-neg-wrongway-1",
+      "survivor_key": "dc:dice:boreal-504",
+      "category": "weak_key_folding",
+      "expected_status": "live",
+      "note": "Hard negative: employer weak pg: must not fold onto job-board dc:dice:"
+    },
+    {
+      "key": "pg:borealsys:000000000000000000000504",
+      "cluster_id": "weak-neg-wrongway-2",
+      "survivor_key": "pg:borealsys:000000000000000000000504",
+      "category": "weak_key_folding",
+      "expected_status": "live",
+      "note": "Hard negative: employer weak pg: stays live beside job-board posting"
+    },
+    {
+      "key": "gh:borealsys:505",
+      "cluster_id": "weak-neg-tuple-1",
+      "survivor_key": "gh:borealsys:505",
+      "category": "weak_key_folding",
+      "expected_status": "live",
+      "note": "Hard negative: weak pg: with tuple only (no URL ID or req) stays separate"
+    },
+    {
+      "key": "pg:borealsys:000000000000000000000505",
+      "cluster_id": "weak-neg-tuple-2",
+      "survivor_key": "pg:borealsys:000000000000000000000505",
+      "category": "weak_key_folding",
+      "expected_status": "live"
+    },
+    {
+      "key": "gh:borealsys:506",
+      "cluster_id": "weak-transitive-root",
+      "survivor_key": "gh:borealsys:506",
+      "category": "weak_key_folding",
+      "expected_status": "live",
+      "note": "Root survivor for transitive dupRoot resolution"
+    },
+    {
+      "key": "lv:borealsys:506",
+      "cluster_id": "weak-transitive-root",
+      "survivor_key": "gh:borealsys:506",
+      "category": "weak_key_folding",
+      "expected_status": "duplicate"
+    },
+    {
+      "key": "pg:borealsys:000000000000000000000506",
+      "cluster_id": "weak-transitive-root",
+      "survivor_key": "gh:borealsys:506",
+      "category": "weak_key_folding",
+      "expected_status": "duplicate",
+      "note": "Resolves directly to gh:borealsys:506 with zero multi-hop chain"
+    },
+
+    {
+      "key": "gh:heliosdata:601",
+      "cluster_id": "surv-emp-first",
+      "survivor_key": "gh:heliosdata:601",
+      "category": "survivor_reparenting",
+      "expected_status": "live",
+      "note": "Arrival order A: employer first, job-board second"
+    },
+    {
+      "key": "dc:dice:helios-601",
+      "cluster_id": "surv-emp-first",
+      "survivor_key": "gh:heliosdata:601",
+      "category": "survivor_reparenting",
+      "expected_status": "duplicate"
+    },
+    {
+      "key": "gh:heliosdata:602",
+      "cluster_id": "surv-board-first",
+      "survivor_key": "gh:heliosdata:602",
+      "category": "survivor_reparenting",
+      "expected_status": "live",
+      "note": "Arrival order B: job-board first, employer second demotes job-board"
+    },
+    {
+      "key": "dc:dice:helios-602",
+      "cluster_id": "surv-board-first",
+      "survivor_key": "gh:heliosdata:602",
+      "category": "survivor_reparenting",
+      "expected_status": "duplicate"
+    },
+    {
+      "key": "lv:heliosdata:603",
+      "cluster_id": "surv-earlier-firstseen",
+      "survivor_key": "lv:heliosdata:603",
+      "category": "survivor_reparenting",
+      "expected_status": "live",
+      "note": "Employer vs employer: earlier FirstSeen (lv) beats later (gh)"
+    },
+    {
+      "key": "gh:heliosdata:603",
+      "cluster_id": "surv-earlier-firstseen",
+      "survivor_key": "lv:heliosdata:603",
+      "category": "survivor_reparenting",
+      "expected_status": "duplicate"
+    },
+    {
+      "key": "gh:heliosdata:604",
+      "cluster_id": "surv-tiebreak-key",
+      "survivor_key": "gh:heliosdata:604",
+      "category": "survivor_reparenting",
+      "expected_status": "live",
+      "note": "Equal FirstSeen tie-break by key: gh < lv even though lv arrived first"
+    },
+    {
+      "key": "lv:heliosdata:604",
+      "cluster_id": "surv-tiebreak-key",
+      "survivor_key": "gh:heliosdata:604",
+      "category": "survivor_reparenting",
+      "expected_status": "duplicate"
+    },
+    {
+      "key": "gh:heliosdata:605",
+      "cluster_id": "surv-reparent",
+      "survivor_key": "gh:heliosdata:605",
+      "category": "survivor_reparenting",
+      "expected_status": "live",
+      "note": "Employer demotes Dice parent and reparents Himalayas child directly to gh"
+    },
+    {
+      "key": "dc:dice:helios-605",
+      "cluster_id": "surv-reparent",
+      "survivor_key": "gh:heliosdata:605",
+      "category": "survivor_reparenting",
+      "expected_status": "duplicate"
+    },
+    {
+      "key": "hm:himalayas:heliosdata:query-optimizer",
+      "cluster_id": "surv-reparent",
+      "survivor_key": "gh:heliosdata:605",
+      "category": "survivor_reparenting",
+      "expected_status": "duplicate",
+      "note": "Reparented directly to gh:heliosdata:605 (no multi-hop chain)"
+    },
+    {
+      "key": "dc:dice:helios-606",
+      "cluster_id": "surv-protected-board",
+      "survivor_key": "dc:dice:helios-606",
+      "category": "survivor_reparenting",
+      "expected_status": "live",
+      "note": "Protected job-board record retains survivor status against arriving employer"
+    },
+    {
+      "key": "gh:heliosdata:606",
+      "cluster_id": "surv-protected-board",
+      "survivor_key": "dc:dice:helios-606",
+      "category": "survivor_reparenting",
+      "expected_status": "duplicate"
+    },
+    {
+      "key": "dc:dice:helios-607",
+      "cluster_id": "surv-workedon-digested",
+      "survivor_key": "dc:dice:helios-607",
+      "category": "survivor_reparenting",
+      "expected_status": "digested",
+      "note": "WorkedOn non-carryover Digested job-board retains survivor status"
+    },
+    {
+      "key": "gh:heliosdata:607",
+      "cluster_id": "surv-workedon-digested",
+      "survivor_key": "dc:dice:helios-607",
+      "category": "survivor_reparenting",
+      "expected_status": "duplicate"
+    },
+    {
+      "key": "dc:dice:helios-608",
+      "cluster_id": "surv-carryover-wait-1",
+      "survivor_key": "dc:dice:helios-608",
+      "category": "survivor_reparenting",
+      "expected_status": "digested",
+      "note": "CarryOver-eligible Digested job-board stays Digested waiting for post-ingest handoff"
+    },
+    {
+      "key": "gh:heliosdata:608",
+      "cluster_id": "surv-carryover-wait-2",
+      "survivor_key": "gh:heliosdata:608",
+      "category": "survivor_reparenting",
+      "expected_status": "live",
+      "note": "Arriving employer stays Live beside CarryOver-eligible Digested job-board"
+    },
+
+    {
+      "key": "gh:kestrel1:9001",
+      "cluster_id": "revive-dead-survivor",
+      "survivor_key": "gh:kestrel1:9001",
+      "category": "duplicate_revival",
+      "expected_status": "dead",
+      "note": "Original survivor aged to Dead after 2 misses past OrdinaryHold"
+    },
+    {
+      "key": "lv:kestrelcloud:9001",
+      "cluster_id": "revive-live",
+      "survivor_key": "lv:kestrelcloud:9001",
+      "category": "duplicate_revival",
+      "expected_status": "live",
+      "note": "Duplicate revived to Live once original survivor died"
+    },
+    {
+      "key": "gh:kestrel2:9002",
+      "cluster_id": "revive-retarget-dead",
+      "survivor_key": "gh:kestrel2:9002",
+      "category": "duplicate_revival",
+      "expected_status": "dead"
+    },
+    {
+      "key": "ab:kestrelcloud:9002",
+      "cluster_id": "revive-retarget-cluster",
+      "survivor_key": "ab:kestrelcloud:9002",
+      "category": "duplicate_revival",
+      "expected_status": "live",
+      "note": "Open replacement twin"
+    },
+    {
+      "key": "dc:dice:kestrel-9002",
+      "cluster_id": "revive-retarget-cluster",
+      "survivor_key": "ab:kestrelcloud:9002",
+      "category": "duplicate_revival",
+      "expected_status": "duplicate",
+      "note": "Revived job-board duplicate retargeted directly onto open employer ab:kestrelcloud:9002"
+    },
+    {
+      "key": "gh:kestrel3:9003",
+      "cluster_id": "revive-dropped-survivor",
+      "survivor_key": "gh:kestrel3:9003",
+      "category": "duplicate_revival",
+      "expected_status": "dropped"
+    },
+    {
+      "key": "dc:dice:kestrel-9003",
+      "cluster_id": "revive-digested-restored",
+      "survivor_key": "dc:dice:kestrel-9003",
+      "category": "duplicate_revival",
+      "expected_status": "digested",
+      "note": "Shown duplicate (duplicate_from=digested) revives as Digested when survivor is Dropped"
+    },
+    {
+      "key": "gh:kestrel4:9004-old",
+      "cluster_id": "revive-carryover-dead",
+      "survivor_key": "gh:kestrel4:9004-old",
+      "category": "duplicate_revival",
+      "expected_status": "dead"
+    },
+    {
+      "key": "gh:kestrel4:9004-new",
+      "cluster_id": "revive-carryover-retarget",
+      "survivor_key": "gh:kestrel4:9004-new",
+      "category": "duplicate_revival",
+      "expected_status": "digested"
+    },
+    {
+      "key": "dc:dice:kestrel-9004",
+      "cluster_id": "revive-carryover-retarget",
+      "survivor_key": "gh:kestrel4:9004-new",
+      "category": "duplicate_revival",
+      "expected_status": "duplicate",
+      "note": "WorkedOn+CarryOver Digested job-board duplicate retargets onto open Digested employer twin via CarryOver"
+    }
+  ]
+}
