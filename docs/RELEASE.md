@@ -18,13 +18,17 @@ of the app is not cut until this check is deliberately changed.
 - **Assets.** `Vani-Apply-vX.Y.Z.zip` (the signed app, made with `ditto`), `vani-vX.Y.Z-darwin-arm64.zip`
   (the same stamped, signed `vani` binary the app embeds) and `SHA256SUMS`. No SBOM, no workflow, no
   updater: no client checks for updates, so publishing offers nothing to anyone automatically.
-- **Version.** `vMAJOR.MINOR.PATCH`, equal to `CFBundleShortVersionString` in
-  `macos/Support/App-Info.plist`; `vani version` prints it (`dev` for an unstamped build).
+- **Version.** `vMAJOR.MINOR.PATCH`, sourced from `version.json` (`marketingVersion` and `buildNumber`)
+  and synced to `macos/Support/App-Info.plist`, `macos/Support/Extension-Info.plist`, and
+  `extension/static/manifest.json` via `node scripts/sync-version.mjs`; `vani version` prints it (`dev`
+  for an unstamped build).
 
 ## Cut a release
 
-1. Bump the marketing version (`App-Info.plist`, `Extension-Info.plist`, `extension/static/manifest.json`)
-   and merge to `main`. **Push `main` yourself**: the script requires HEAD to equal `origin/main`.
+1. Update `marketingVersion` (and `buildNumber`) in `version.json`, run `node scripts/sync-version.mjs`
+   to sync `macos/Support/App-Info.plist`, `macos/Support/Extension-Info.plist`, and
+   `extension/static/manifest.json`, and merge to `main`. **Push `main` yourself**: the script requires
+   HEAD to equal `origin/main`.
 2. Rehearse. This builds, signs and verifies into `dist/` and reports what would refuse; it never tags,
    pushes or publishes:
 
@@ -41,7 +45,7 @@ of the app is not cut until this check is deliberately changed.
    /Users/bharath/Code/apps/Vani/scripts/release.sh v0.1.0
    ```
 
-Refusals, each named in the message: `version-format`, `version-mismatch`, `repo-not-private`,
+Refusals, each named in the message: `version-format`, `version-unsynced`, `version-mismatch`, `repo-not-private`,
 `dirty-tree`, `not-on-main`, `head-not-origin-main`, `tag-exists-locally`, `tag-exists-on-origin`,
 `go-tests-failed`, `swift-tests-failed`, `extension-tests-failed`, `typecheck-failed`,
 `codesign-verify-failed`. `--skip-tests` skips every test run and says so in the release notes. `--allow-no-tessl` lets a release embed a `vani` built without the Tessl engine (a build without it is otherwise refused as `no-tessl`), and the notes say so. Swift tests

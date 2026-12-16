@@ -173,6 +173,7 @@ func newReleaseRepo(t *testing.T, version string) *releaseRepo {
 		mode os.FileMode
 	}{
 		{"scripts/compliance.sh", 0o755},
+		{"scripts/sync-version.mjs", 0o755},
 		{"LICENSE", 0o644},
 		{"NOTICE", 0o644},
 	} {
@@ -182,10 +183,15 @@ func newReleaseRepo(t *testing.T, version string) *releaseRepo {
 		}
 		write(rel.path, string(b), rel.mode)
 	}
+	ver := strings.TrimPrefix(version, "v")
+	write("version.json", fmt.Sprintf("{\n  \"marketingVersion\": %q,\n  \"buildNumber\": \"1\"\n}\n", ver), 0o644)
 	write("macos/scripts/bundle.sh", fakeBundle, 0o755)
-	write("macos/Support/App-Info.plist", fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>%s</string></dict></plist>
-`, strings.TrimPrefix(version, "v")), 0o644)
+	plistBody := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>%s</string><key>CFBundleVersion</key><string>1</string></dict></plist>
+`, ver)
+	write("macos/Support/App-Info.plist", plistBody, 0o644)
+	write("macos/Support/Extension-Info.plist", plistBody, 0o644)
+	write("extension/static/manifest.json", fmt.Sprintf("{\n  \"manifest_version\": 3,\n  \"version\": %q\n}\n", ver), 0o644)
 	write(".gitignore", "dist/\nmacos/build/\ntmp/\n", 0o644)
 	write("README.md", "scratch\n", 0o644)
 	write("other.txt", "other\n", 0o644)

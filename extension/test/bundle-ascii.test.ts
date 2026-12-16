@@ -193,14 +193,14 @@ describe("built bundles", () => {
   });
 
   test("store-build-owner: no other test file runs the default build", () => {
-    // A default build is build.ts run without --store; it deletes and rewrites dist-chrome, dist-safari and dist-test.
+    // A default build is build.ts run without --store or --store-safari; it deletes and rewrites dist-chrome, dist-safari and dist-test.
     const testDir = import.meta.dir;
     const owners = readdirSync(testDir)
       .filter(f => f.endsWith(".test.ts") && f !== "bundle-ascii.test.ts") // live.ts is a manual harness, never run by `bun test`
       .filter(f => {
         const src = readFileSync(join(testDir, f), "utf8");
         const runs = [...src.matchAll(/\["run",\s*join\(root,\s*"build\.ts"\)([^\]]*)\]/g)];
-        return runs.some(m => !m[1]!.includes('"--store"'));
+        return runs.some(m => !m[1]!.includes('"--store"') && !m[1]!.includes('"--store-safari"'));
       });
     expect(owners).toEqual([]);
   });

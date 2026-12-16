@@ -30,7 +30,7 @@ GH="${VANI_RELEASE_GH:-gh}"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="$ROOT/dist"
-PLIST="$ROOT/macos/Support/App-Info.plist"
+VERSION_FILE="$ROOT/version.json"
 APP_NAME="Vani Apply.app"
 REPO="bharathvbcr/vani"
 
@@ -54,10 +54,12 @@ done
 # Preconditions that always refuse, dry run or not.
 [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
   || die "version-format: '$VERSION' is not vMAJOR.MINOR.PATCH"
-PLIST_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST" 2>/dev/null)" \
-  || die "plist-unreadable: cannot read CFBundleShortVersionString from $PLIST"
-[ "v$PLIST_VERSION" = "$VERSION" ] \
-  || die "version-mismatch: $VERSION given but CFBundleShortVersionString is $PLIST_VERSION (bump $PLIST first)"
+node "$ROOT/scripts/sync-version.mjs" --check \
+  || die "version-unsynced: version files are out of sync with $VERSION_FILE (run node scripts/sync-version.mjs)"
+CANONICAL_VERSION="$(node -e 'const fs = require("node:fs"); const v = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); if (typeof v.marketingVersion !== "string") process.exit(1); process.stdout.write(v.marketingVersion);' "$VERSION_FILE" 2>/dev/null)" \
+  || die "version-unreadable: cannot read marketingVersion from $VERSION_FILE"
+[ "v$CANONICAL_VERSION" = "$VERSION" ] \
+  || die "version-mismatch: $VERSION given but version.json marketingVersion is $CANONICAL_VERSION (update $VERSION_FILE and run node scripts/sync-version.mjs)"
 [ -z "${VANI_CLI_BINARY:-}" ] \
   || die "vani-cli-override: VANI_CLI_BINARY is set; a release embeds the stamped vani it builds itself"
 

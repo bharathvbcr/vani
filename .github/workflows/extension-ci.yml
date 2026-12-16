@@ -18,10 +18,13 @@ on:
       - "PRIVACY.md"
       - "scripts/sync-privacy-manifest.mjs"
       - "scripts/sync-aggregator-hosts.mjs"
+      - "scripts/sync-version.mjs"
+      - "version.json"
       - "cmd/vani/autofillcmd.go"
       - "internal/config/autofill.go"
       - "internal/posting/posting.go"
       - "macos/README.md"
+      - "macos/Support/App-Info.plist"
       - "macos/Support/Extension-Info.plist"
       - "macos/Sources/VaniApply/SettingsView.swift"
       - "internal/autofill/**"
@@ -37,10 +40,13 @@ on:
       - "PRIVACY.md"
       - "scripts/sync-privacy-manifest.mjs"
       - "scripts/sync-aggregator-hosts.mjs"
+      - "scripts/sync-version.mjs"
+      - "version.json"
       - "cmd/vani/autofillcmd.go"
       - "internal/config/autofill.go"
       - "internal/posting/posting.go"
       - "macos/README.md"
+      - "macos/Support/App-Info.plist"
       - "macos/Support/Extension-Info.plist"
       - "macos/Sources/VaniApply/SettingsView.swift"
       - "internal/autofill/**"
@@ -97,6 +103,9 @@ jobs:
 
       - name: Check aggregator host tables are in sync
         run: node scripts/sync-aggregator-hosts.mjs --check
+
+      - name: Check version files are in sync
+        run: node scripts/sync-version.mjs --check
 
       - name: Extension typecheck
         run: sh extension/scripts/typecheck.sh

@@ -5,8 +5,10 @@
 // Writes dist-chrome/ (load unpacked in Chrome), dist-safari/ (input for the
 // Safari web extension converter / Xcode project) and dist-test/ (DOM test page).
 // Pass --store to build ONLY dist-chrome-store/ and dist-chrome-store.zip instead: an autofill-only bundle for a
-// Chrome Web Store listing (no manifest `key`, no `unlimitedStorage`, no crawler.js, scraping UI stripped). It is
-// an additional, opt-in output: the default build above is unchanged and is what macos/scripts/bundle.sh ships.
+// Chrome Web Store listing (no manifest `key`, no `unlimitedStorage`, no crawler.js, scraping UI stripped).
+// Pass --store-safari to build ONLY dist-safari-store/: an autofill-only Safari bundle for Mac App Store builds
+// (no manifest `key`, no `unlimitedStorage`, no crawler.js, scraping UI stripped, Safari `background.scripts`).
+// Both store flags are opt-in: the default build above is unchanged and is what dev/direct bundle.sh builds ship.
 import { cp, mkdir, readdir, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { injectHtmlTokens } from "./src/tokens";
@@ -14,6 +16,8 @@ import { injectHtmlTokens } from "./src/tokens";
 const root = import.meta.dir;
 const unminified = process.argv.includes("--unminified") || process.env.VANI_UNMINIFIED === "1";
 const storeOnly = process.argv.includes("--store");
+const storeSafariOnly = process.argv.includes("--store-safari");
+if (storeOnly && storeSafariOnly) throw new Error("pass only one of --store or --store-safari");
 
 /** Longest a git call for the build id may take; past it the id is "" and the build goes on. */
 const BUILD_ID_MS = 5000;
@@ -35,6 +39,7 @@ const distSafari = join(root, "dist-safari");
 const distTest = join(root, "dist-test");
 const distChromeStore = join(root, "dist-chrome-store");
 const distChromeStoreZip = join(root, "dist-chrome-store.zip");
+const distSafariStore = join(root, "dist-safari-store");
 /** Longest the store zip may take; past it the build fails rather than ship a partial archive. */
 const ZIP_MS = 60_000;
 
@@ -66,7 +71,7 @@ function storeStubPlugin(): Bun.BunPlugin {
         return {
           loader: "ts",
           contents: [
-            "// Not in the Chrome Web Store build (autofill only).",
+            "// Not in the store build (autofill only).",
             "const off = (): never => { throw new Error(\"Job scraping is not part of this build.\"); };",
             ...names.map(n => `export const ${n} = off;`),
           ].join("\n"),
@@ -170,6 +175,15 @@ if (storeOnly) {
   await buildTarget(distChromeStore, storeManifest, true);
   await zipDirectory(distChromeStore, distChromeStoreZip);
   console.log(`built ${distChromeStore} and ${distChromeStoreZip}${unminified ? " (unminified)" : ""}`);
+  process.exit(0);
+}
+
+if (storeSafariOnly) {
+  // Autofill-only Safari bundle for Mac App Store builds: no `key`, no `unlimitedStorage`, Safari `background.scripts`.
+  const { key: _key, ...rest } = base;
+  const safariStoreManifest: Manifest = { ...rest, permissions: permissions.filter(p => p !== "unlimitedStorage"), background: { scripts: ["background.js"] } };
+  await buildTarget(distSafariStore, safariStoreManifest, true);
+  console.log(`built ${distSafariStore}${unminified ? " (unminified)" : ""}`);
   process.exit(0);
 }
 

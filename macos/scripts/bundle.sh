@@ -56,6 +56,8 @@ if [ "$DISTRIBUTION" = "mas" ] && [ "${VANI_ALLOW_UNSIGNED_PROFILES:-0}" != "1" 
     || { echo "bundle.sh: mas build requires VANI_EXTENSION_PROVISIONPROFILE pointing to a .provisionprofile file" >&2; exit 1; }
 fi
 
+node "$VANI/scripts/sync-version.mjs" --check
+
 SWIFT_FLAGS=()
 if [ "$DISTRIBUTION" = "mas" ]; then
   SWIFT_FLAGS+=(-Xswiftc -DMAC_APP_STORE)
@@ -63,13 +65,21 @@ fi
 
 swift build -c "$CONFIG" --package-path "$MACOS" ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"}
 BIN="$(swift build -c "$CONFIG" --package-path "$MACOS" ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --show-bin-path)"
-if [ "${VANI_REUSE_EXTENSION:-}" = "1" ]; then
-  [ -d "$VANI/extension/dist-safari" ] || { echo "VANI_REUSE_EXTENSION=1 needs extension/dist-safari; run bun run extension/build.ts" >&2; exit 1; }
-  if [ "$DISTRIBUTION" != "mas" ]; then
-    [ -d "$VANI/extension/dist-chrome" ] || { echo "VANI_REUSE_EXTENSION=1 needs extension/dist-chrome; run bun run extension/build.ts" >&2; exit 1; }
+if [ "$DISTRIBUTION" = "mas" ]; then
+  SAFARI_EXT_DIR="$VANI/extension/dist-safari-store"
+  if [ "${VANI_REUSE_EXTENSION:-}" = "1" ]; then
+    [ -d "$SAFARI_EXT_DIR" ] || { echo "VANI_REUSE_EXTENSION=1 needs extension/dist-safari-store; run bun run extension/build.ts --store-safari" >&2; exit 1; }
+  else
+    bun run "$VANI/extension/build.ts" --store-safari
   fi
 else
-  bun run "$VANI/extension/build.ts"
+  SAFARI_EXT_DIR="$VANI/extension/dist-safari"
+  if [ "${VANI_REUSE_EXTENSION:-}" = "1" ]; then
+    [ -d "$SAFARI_EXT_DIR" ] || { echo "VANI_REUSE_EXTENSION=1 needs extension/dist-safari; run bun run extension/build.ts" >&2; exit 1; }
+    [ -d "$VANI/extension/dist-chrome" ] || { echo "VANI_REUSE_EXTENSION=1 needs extension/dist-chrome; run bun run extension/build.ts" >&2; exit 1; }
+  else
+    bun run "$VANI/extension/build.ts"
+  fi
 fi
 
 # Assemble and sign in a staging folder; the previous app is replaced only once
@@ -154,7 +164,7 @@ cp "$MACOS/Support/Extension-Info.plist" "$APPEX/Contents/Info.plist"
 set_plist_string "$APPEX/Contents/Info.plist" "VaniTeamID" "$TEAM_ID"
 set_plist_string "$APPEX/Contents/Info.plist" "VaniDistributionChannel" "$DISTRIBUTION"
 cp "$BIN/VaniApplyExtension" "$APPEX/Contents/MacOS/VaniApplyExtension"
-cp -R "$VANI/extension/dist-safari/." "$APPEX/Contents/Resources/"
+cp -R "$SAFARI_EXT_DIR/." "$APPEX/Contents/Resources/"
 
 if [ "$DISTRIBUTION" = "mas" ]; then
   if [ -n "${VANI_APP_PROVISIONPROFILE:-}" ] && [ -f "$VANI_APP_PROVISIONPROFILE" ]; then
