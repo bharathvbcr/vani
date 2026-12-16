@@ -223,6 +223,105 @@ final class AccessibilityRegressionTests: XCTestCase {
         XCTAssertFalse(clearedBar.isSelected, "deselected fit bar must clear .isSelected")
     }
 
+    func testInsightsScatterPointAnnouncesRoleFitAndTableModeSyncsSelection() throws {
+        let s = try start()
+        try showInsights(s)
+
+        let scatterPoint = try s.element("accessible scatter point for Platform Engineer") {
+            $0.role == kAXButtonRole && $0.accessibleName.hasPrefix("Platform Engineer, Alpha Labs")
+        }
+        XCTAssertTrue(
+            scatterPoint.accessibleName.contains("fit \(JobsFixture.strongFitLabel)"),
+            "scatter point label must announce role_fit, got: \(scatterPoint.accessibleName)"
+        )
+
+        let presentationToggle = try s.element("Relevance × age presentation picker") {
+            $0.identifier == "insights.scatter.presentation"
+        }
+        let tableOption = try XCTUnwrap(
+            presentationToggle.first(limit: 20) { $0.accessibleName == "Table" || $0.title == "Table" },
+            "Relevance × age presentation picker must expose Table option"
+        )
+        try s.press(tableOption, "Table presentation mode")
+
+        let gammaRow = try s.element("scatter table row for Site Reliability Engineer") {
+            $0.role == kAXButtonRole && $0.identifier == "insights.scatter.row.fx:gamma:3"
+        }
+        XCTAssertTrue(
+            gammaRow.accessibleName.contains("Site Reliability Engineer"),
+            "table row must announce job title, got: \(gammaRow.accessibleName)"
+        )
+        XCTAssertTrue(
+            gammaRow.accessibleName.contains("fit "),
+            "table row must announce fit tier, got: \(gammaRow.accessibleName)"
+        )
+        let rowFrame = try XCTUnwrap(gammaRow.frame, "scatter table row must expose an AX frame")
+        XCTAssertGreaterThanOrEqual(
+            rowFrame.height,
+            24,
+            "scatter table row hit target height must be at least 24pt, got \(rowFrame.height)"
+        )
+
+        try s.press(gammaRow, "Site Reliability Engineer table row")
+        try s.waitForState("selection fx:gamma:3 from table") { $0.selection == "fx:gamma:3" }
+
+        let selectedGammaRow = try s.element("selected scatter table row for Site Reliability Engineer") {
+            $0.role == kAXButtonRole && $0.identifier == "insights.scatter.row.fx:gamma:3" && $0.isSelected
+        }
+        XCTAssertTrue(selectedGammaRow.isSelected, "selected scatter table row must report .isSelected")
+    }
+
+    func testInsightsLabeledBarsMeetMinimumHitTargetHeight() throws {
+        let s = try start()
+        try showInsights(s)
+
+        let strongFitBar = try s.element("strong fit bar button") {
+            $0.role == kAXButtonRole && $0.accessibleName.hasPrefix(JobsFixture.strongFitLabel + ":")
+        }
+        let barFrame = try XCTUnwrap(strongFitBar.frame, "LabeledBars button must expose an AX frame")
+        XCTAssertGreaterThanOrEqual(
+            barFrame.height,
+            24,
+            "interactive LabeledBars button height must be at least 24pt, got \(barFrame.height)"
+        )
+    }
+
+    func testSkillsToBuildGapRowButtonsExposeHitTargetsAndSelectionTrait() throws {
+        let s = try start()
+        try showInsights(s)
+
+        let kube = try s.element("Kubernetes gap disclosure button") {
+            $0.role == kAXButtonRole && $0.label.hasPrefix("Kubernetes, infra,")
+        }
+        _ = AXUIElementPerformAction(kube.ref, "AXScrollToVisible" as CFString)
+        let kubeFrame = try XCTUnwrap(kube.frame, "GapRow disclosure button must expose an AX frame")
+        XCTAssertGreaterThanOrEqual(
+            kubeFrame.height,
+            24,
+            "GapRow disclosure button height must be at least 24pt, got \(kubeFrame.height)"
+        )
+
+        try s.click(kube, "Kubernetes gap disclosure button")
+        let example = try s.element("Gamma example role button") {
+            $0.role == kAXButtonRole && $0.label == "Open Site Reliability Engineer at Gamma Works"
+        }
+        let exampleFrame = try XCTUnwrap(example.frame, "GapRow example button must expose an AX frame")
+        XCTAssertGreaterThanOrEqual(
+            exampleFrame.height,
+            24,
+            "GapRow example button height must be at least 24pt, got \(exampleFrame.height)"
+        )
+        XCTAssertFalse(example.isSelected, "unselected example role must not report .isSelected")
+
+        try s.click(example, "Gamma example role button")
+        try s.waitForState("selection fx:gamma:3 from GapRow") { $0.selection == "fx:gamma:3" }
+
+        let selectedExample = try s.element("selected Gamma example role button") {
+            $0.role == kAXButtonRole && $0.label == "Open Site Reliability Engineer at Gamma Works" && $0.isSelected
+        }
+        XCTAssertTrue(selectedExample.isSelected, "selected GapRow example role must report .isSelected")
+    }
+
     func testPrivateNoteEditorExposesAccessibleLabel() throws {
         let s = try start()
         try selectRole(s, key: "fx:alpha:1", title: "Platform Engineer")

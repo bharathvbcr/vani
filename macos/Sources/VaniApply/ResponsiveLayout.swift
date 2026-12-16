@@ -204,6 +204,16 @@ struct AdaptiveGridLayout: Layout {
     var rowSpacing: CGFloat = 12
     var isAccessibilitySize: Bool = false
 
+    /// Returns true when an analytics card deck should render in `AdaptiveMetricGrid`
+    /// instead of a horizontal strip: either explicitly requested or automatically
+    /// promoted at accessibility text sizes so scaled content never clips.
+    nonisolated static func usesGridLayout(
+        requestedGrid: Bool,
+        dynamicTypeSize: DynamicTypeSize
+    ) -> Bool {
+        requestedGrid || dynamicTypeSize.isAccessibilitySize
+    }
+
     static func columnCount(
         for availableWidth: CGFloat,
         minItemWidth: CGFloat,
@@ -334,6 +344,104 @@ struct AdaptiveMetricGrid<Content: View>: View {
         ) {
             content
         }
+    }
+}
+
+/// Shared analytics card container unifying card chrome (`cardStyle`), `@ScaledMetric`
+/// strip dimensions, and automatic promotion to expanded sizing at accessibility text sizes
+/// (WCAG 2.2 SC 1.4.4).
+struct ScaledAnalyticsCard<HeaderAccessory: View, Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric private var scaledStripWidth: CGFloat
+    @ScaledMetric private var scaledStripHeight: CGFloat
+    @ScaledMetric private var scaledMinExpandedHeight: CGFloat
+    @ScaledMetric private var scaledMaxExpandedHeight: CGFloat
+
+    let title: String
+    let help: String
+    let expanded: Bool
+    let hasMaxExpandedHeight: Bool
+    let headerAccessory: HeaderAccessory
+    let content: Content
+
+    init(
+        _ title: String,
+        help: String,
+        expanded: Bool = false,
+        stripWidth: CGFloat = 260,
+        stripHeight: CGFloat = 150,
+        minExpandedHeight: CGFloat = 150,
+        maxExpandedHeight: CGFloat? = nil,
+        @ViewBuilder headerAccessory: () -> HeaderAccessory,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.title = title
+        self.help = help
+        self.expanded = expanded
+        self.hasMaxExpandedHeight = maxExpandedHeight != nil
+        _scaledStripWidth = ScaledMetric(wrappedValue: stripWidth, relativeTo: .body)
+        _scaledStripHeight = ScaledMetric(wrappedValue: stripHeight, relativeTo: .body)
+        _scaledMinExpandedHeight = ScaledMetric(wrappedValue: minExpandedHeight, relativeTo: .body)
+        _scaledMaxExpandedHeight = ScaledMetric(wrappedValue: maxExpandedHeight ?? 0, relativeTo: .body)
+        self.headerAccessory = headerAccessory()
+        self.content = content()
+    }
+
+    var body: some View {
+        let isExpanded = AdaptiveGridLayout.usesGridLayout(requestedGrid: expanded, dynamicTypeSize: dynamicTypeSize)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title)
+                    .font(.subheadline.bold())
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                headerAccessory
+            }
+            if isExpanded {
+                content
+                    .frame(
+                        maxWidth: .infinity,
+                        minHeight: scaledMinExpandedHeight,
+                        maxHeight: hasMaxExpandedHeight && !dynamicTypeSize.isAccessibilitySize ? scaledMaxExpandedHeight : nil,
+                        alignment: .topLeading
+                    )
+            } else {
+                content
+                    .frame(width: scaledStripWidth, height: scaledStripHeight, alignment: .topLeading)
+            }
+        }
+        .frame(
+            maxWidth: isExpanded ? .infinity : nil,
+            maxHeight: isExpanded ? .infinity : nil,
+            alignment: .topLeading
+        )
+        .cardStyle(padding: 8, cornerRadius: 8)
+        .help(help)
+    }
+}
+
+extension ScaledAnalyticsCard where HeaderAccessory == EmptyView {
+    init(
+        _ title: String,
+        help: String,
+        expanded: Bool = false,
+        stripWidth: CGFloat = 260,
+        stripHeight: CGFloat = 150,
+        minExpandedHeight: CGFloat = 150,
+        maxExpandedHeight: CGFloat? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.init(
+            title,
+            help: help,
+            expanded: expanded,
+            stripWidth: stripWidth,
+            stripHeight: stripHeight,
+            minExpandedHeight: minExpandedHeight,
+            maxExpandedHeight: maxExpandedHeight,
+            headerAccessory: { EmptyView() },
+            content: content
+        )
     }
 }
 

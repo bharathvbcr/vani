@@ -217,6 +217,22 @@ private struct MotionSafeTransitionModifier: ViewModifier {
     }
 }
 
+private struct AccessibleFocusRingModifier: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    let isFocused: Bool
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            RoundedRectangle(cornerRadius: cornerRadius)
+                .strokeBorder(Color.accentColor, lineWidth: colorSchemeContrast == .increased ? 3 : 2)
+                .opacity(isFocused ? 1 : 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 /// Runs `body` with `animation` unless Reduce Motion is enabled, in which case
 /// `body` executes immediately without animation.
 @MainActor
@@ -243,6 +259,12 @@ extension View {
         self
             .frame(minWidth: minWidth, minHeight: minHeight)
             .contentShape(Rectangle())
+    }
+
+    /// Renders a high-contrast accent outline around a custom `.focusable` surface
+    /// whenever it holds keyboard focus (WCAG 2.2 SC 2.4.7).
+    func accessibleFocusRing(isFocused: Bool, cornerRadius: CGFloat = 6) -> some View {
+        modifier(AccessibleFocusRingModifier(isFocused: isFocused, cornerRadius: cornerRadius))
     }
 
     /// Applies `animation` when `value` changes, or suppresses animation when
