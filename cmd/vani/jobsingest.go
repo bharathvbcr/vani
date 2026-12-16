@@ -146,6 +146,7 @@ func (e *env) ingest() (*ingestJSON, error) {
 	}
 	// URLs are scrubbed on the request, before Validate, so a refused job keeps
 	// its index in the request.
+	rawPage := req.Page.URL // for the saved board lookup only; never spooled
 	pageRefuse, searchCut, urlRefused := scrubIngestURLs(&req, ident)
 	jobs, dups, rejected := req.Validate()
 	for k := range rejected {
@@ -170,7 +171,27 @@ func (e *env) ingest() (*ingestJSON, error) {
 	host := pageOrJobHost(req.Page, jobs)
 	token := scrapeToken(host)
 
+	held, heldBy := sources.Board{}, 0
+	if req.SaveSearch {
+		held, heldBy = heldPageBoard(cfg.Watchlist, rawPage, req.Page.URL)
+	}
 	switch {
+	case heldBy > 1:
+		// The page as sent is more than one saved board, and its scrub changed
+		// it: no token is safely its own, and the scrape token would key the
+		// jobs apart from their first sighting.
+		out.Queued = 0
+		out.Search = ingestSearchJSON{Status: searchInvalid, Reason: ingestPageAmbiguousReason}
+		out.Error, out.Code = "page.url "+ingestPageAmbiguousReason, codeUsage
+		return out, usagef("jobs ingest: %s", out.Error)
+	case heldBy == 1:
+		// The page as sent is a saved pg board, but its scrub changed it (a new
+		// owner word in its search, a parameter newly read as a credential): the
+		// jobs fold under that board's token, as their first sighting did, and
+		// the scrubbed search is not saved beside it.
+		token = strings.ToLower(held.Token)
+		out.Search = ingestSearchJSON{Status: searchExists, ATS: held.ATS, Token: held.Token, Company: held.Company,
+			Reason: "this page is already a saved search; the scrub changed its URL, so its jobs fold under that board and nothing new is saved"}
 	case req.SaveSearch && searchCut:
 		// The scrub dropped a page parameter the saved board would keep, for
 		// its value (it named the owner or held a contact). The search left is
@@ -269,6 +290,74 @@ func scrubIngestSnippet(snippet string, ident *ownerIdentity, sc *llmbackend.Scr
 	return strings.TrimRight(b.String(), "\r\n")
 }
 
+// ingestPageAmbiguousReason refuses a Save Search batch whose page, as sent,
+// is more than one saved pg board while its scrubbed URL is none of them.
+const ingestPageAmbiguousReason = "is more than one saved search once its scrub is undone, so Vani cannot tell which board its jobs belong to; nothing was queued"
+
+// heldPageBoard looks up, read-only, the saved pg board a Save Search page as
+// sent (raw) is, when its scrubbed URL (scrubbed) would no longer find it. A
+// board is the raw page when it has the page's scheme, host and path, the page
+// holds every query pair of the board's URL, and the page's other pairs are
+// ones a saved board URL drops (trackingParam): the board was saved from this
+// page, under the drop rules of its day. n is how many distinct boards match;
+// n is 0 when none does, or when the scrubbed URL is one of them (the save
+// path finds it as before).
+func heldPageBoard(wl []sources.Board, raw, scrubbed string) (b sources.Board, n int) {
+	ru, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || ru.Hostname() == "" {
+		return sources.Board{}, 0
+	}
+	rq, err := url.ParseQuery(ru.RawQuery)
+	if err != nil {
+		return sources.Board{}, 0
+	}
+	sc := scrubPageURL(scrubbed)
+	var found []sources.Board
+	for _, x := range wl {
+		if x.ATS != posting.Page || x.URL == "" || !pageIsBoard(ru, rq, x.URL) {
+			continue
+		}
+		if x.URL == sc {
+			return sources.Board{}, 0
+		}
+		if !slices.ContainsFunc(found, func(f sources.Board) bool { return sameBoard(f, x) }) {
+			found = append(found, x)
+		}
+	}
+	if len(found) == 1 {
+		return found[0], 1
+	}
+	return sources.Board{}, len(found)
+}
+
+// pageIsBoard reports a page (u, its query q) that a saved board URL was
+// scrubbed from (see heldPageBoard).
+func pageIsBoard(u *url.URL, q url.Values, boardURL string) bool {
+	bu, err := url.Parse(boardURL)
+	if err != nil || !strings.EqualFold(bu.Scheme, u.Scheme) || !strings.EqualFold(bu.Host, u.Host) || bu.Path != u.Path {
+		return false
+	}
+	bq, err := url.ParseQuery(bu.RawQuery)
+	if err != nil {
+		return false
+	}
+	for k, vals := range bq {
+		for _, v := range vals {
+			if !slices.Contains(q[k], v) {
+				return false
+			}
+		}
+	}
+	for k, vals := range q {
+		for _, v := range vals {
+			if !slices.Contains(bq[k], v) && !trackingParam(k) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // ingestURLLeakReason is the rejection of a URL whose host or path names the
 // owner or holds an email address, or a job URL with a query parameter whose
 // value does and that its posting key reads.
@@ -315,6 +404,12 @@ func scrubIngestURLs(req *inbox.Request, ident *ownerIdentity) (pageRefuse strin
 		s := scrubIngestURL(req.Page.URL, ident, true)
 		if s.refuse != "" {
 			return s.refuse, false, nil
+		}
+		if len(s.clean) > inbox.MaxPageURL {
+			// The kept pairs are as sent, but url.URL may re-escape a path it
+			// holds unescaped; such a page is refused here, with its reason,
+			// rather than by the spool.
+			return fmt.Sprintf("url exceeds %d bytes once scrubbed", inbox.MaxPageURL), false, nil
 		}
 		req.Page.URL, searchCut = s.clean, s.searchCut
 	}
@@ -396,15 +491,27 @@ func scrubIngestURL(raw string, ident *ownerIdentity, page bool) ingestURLScrub 
 	if ingestURLPartLeaks(u.Hostname(), ident) {
 		return leak
 	}
-	for _, seg := range strings.Split(u.Path, "/") {
-		if ingestURLPartLeaks(seg, ident) {
-			return leak
-		}
+	if ingestURLPathLeaks(u, ident) {
+		return leak
 	}
 	changed := u.User != nil || u.Fragment != "" || u.RawFragment != ""
 	u.Fragment, u.RawFragment, u.User = "", "", nil
+	// Each pair is checked as sent as well as decoded: a '+' is a separator
+	// the owner matcher joins across, but decodes to a space it does not.
+	var pairs []string
+	if u.RawQuery != "" {
+		pairs = strings.Split(u.RawQuery, "&")
+	}
+	rawLeak := map[string]bool{}
+	for _, p := range pairs {
+		rk, rv, _ := strings.Cut(p, "=")
+		if k, err := url.QueryUnescape(rk); err == nil && (ingestURLPartLeaks(rk, ident) || ingestURLPartLeaks(rv, ident)) {
+			rawLeak[k] = true
+		}
+	}
+	drop := map[string]bool{}
 	for k, vals := range q {
-		byValue := ingestURLPartLeaks(k, ident)
+		byValue := rawLeak[k] || ingestURLPartLeaks(k, ident)
 		personal := personalParam(k)
 		for _, v := range vals {
 			byValue = byValue || ingestURLPartLeaks(v, ident) ||
@@ -417,18 +524,52 @@ func scrubIngestURL(raw string, ident *ownerIdentity, page bool) ingestURLScrub 
 			continue
 		}
 		if byValue || credentialParam(k) {
-			q.Del(k)
-			changed = true
+			drop[k] = true
 			keep.byValue = keep.byValue || byValue
 			keep.searchCut = keep.searchCut || !trackingParam(k)
 		}
 	}
+	if len(drop) > 0 {
+		// The dropped pairs go from the query as sent; every kept pair stays
+		// byte for byte and in order, so the query never grows. A pair whose
+		// name does not decode is kept: a page with one was refused above, and
+		// a job's canonical URL drops it.
+		kept := make([]string, 0, len(pairs))
+		for _, p := range pairs {
+			rk, _, _ := strings.Cut(p, "=")
+			if k, err := url.QueryUnescape(rk); err == nil && drop[k] {
+				continue
+			}
+			kept = append(kept, p)
+		}
+		u.RawQuery = strings.Join(kept, "&")
+		changed = true
+	}
 	if !changed {
 		return keep
 	}
-	u.RawQuery = q.Encode()
 	keep.clean = u.String()
 	return keep
+}
+
+// ingestURLPathLeaks reports a path of u that names the owner or holds an
+// email address. The decoded path is checked whole, and each segment of the
+// path as sent is checked raw and decoded on its own: an escaped "/" ("%2F")
+// splits an owner word across the decoded path's segments, but not across the
+// segments as sent.
+func ingestURLPathLeaks(u *url.URL, ident *ownerIdentity) bool {
+	if ingestURLPartLeaks(u.Path, ident) {
+		return true
+	}
+	for _, seg := range strings.Split(u.EscapedPath(), "/") {
+		if ingestURLPartLeaks(seg, ident) {
+			return true
+		}
+		if dec, err := url.PathUnescape(seg); err == nil && dec != seg && ingestURLPartLeaks(dec, ident) {
+			return true
+		}
+	}
+	return false
 }
 
 // postingIDParam reports a query parameter of u that the posting identity
