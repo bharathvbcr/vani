@@ -59,6 +59,23 @@ func TestCountries(t *testing.T) {
 		{raw: "Riyadh, SA", want: "Saudi Arabia"},
 		{raw: "Remote - SA", want: "Saudi Arabia"},
 		{raw: "Perth, WA; Seattle, WA", want: "Australia, United States"},
+		// A trailing office tag keeps Parse from taking the state, so
+		// PlaceOptions reads it: a full state name after a foreign city with
+		// only tags after it qualifies that city (PR #707 review).
+		{raw: "Perth, Washington (HQ)", want: "United States"},
+		{raw: "Perth, Washington, USA (HQ)", want: "United States"},
+		{raw: "Dublin, Ohio (HQ)", want: "United States"},
+		{raw: "London, Ohio (HQ)", want: "United States"},
+		{raw: "Perth, WA (HQ)", want: "Australia"},
+		{raw: "Perth, Western Australia (HQ)", want: "Australia"},
+		{raw: "Perth, Washington (HQ), London", want: "Australia, United States, United Kingdom"},
+		// Australian evidence for SA or WA comes from the code's own place,
+		// not from another item of the list (PR #707 review).
+		{raw: "Riyadh, SA, Adelaide, Australia", want: "Saudi Arabia, Australia"},
+		{raw: "Riyadh, SA, Adelaide", want: "Saudi Arabia, Australia"},
+		{raw: "Adelaide, SA (HQ)", want: "Australia"},
+		{raw: "Walla Walla, WA, Perth, Australia", want: "United States, Australia"},
+		{raw: "Perth, WA, Sydney, Australia", want: "Australia"},
 		{raw: "Mountain View, CA / Remote (Continental US + Hawaii + Canada Only)", want: "United States, Canada"},
 		{raw: "2 Locations", want: ""},
 		{raw: "United States", want: "United States"},

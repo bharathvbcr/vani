@@ -640,10 +640,12 @@ func isDigits(s string) bool {
 }
 
 // hyphenCodeCity extracts the city portion from an unparsed hyphenated
-// location code (such as "US-NC-Winston-Salem" or "US-OH-Columbus-1") by
-// stripping trailing numeric suffixes and at most one leading country token
-// and one leading US state token, preserving internal city hyphens and
-// state-named cities (such as "New York" in "US-NY-New York").
+// location code (such as "US-NC-Winston-Salem", "US-OH-Columbus-1",
+// "CA-NS-Halifax" or "Austin-TX") by stripping trailing numeric suffixes, at
+// most one leading country token with one leading subdivision of that country
+// (a US state, or a foreign one such as Nova Scotia's "NS"), and a trailing
+// US state token when no leading one was stripped, preserving internal city
+// hyphens and state-named cities (such as "New York" in "US-NY-New York").
 func hyphenCodeCity(area string) string {
 	var tokens []string
 	for _, tok := range strings.Split(area, "-") {
@@ -656,14 +658,27 @@ func hyphenCodeCity(area string) string {
 	}
 	strippedState := false
 	if len(tokens) > 1 && isCodeToken(tokens[0]) {
-		if _, ok := location.CanonicalCountry(tokens[0]); ok {
-			_, strippedState = location.StateCode(tokens[0])
-			tokens = tokens[1:]
+		if country, ok := location.CanonicalCountry(tokens[0]); ok {
+			if len(tokens) > 2 && isCodeToken(tokens[1]) && location.CountryRegion(tokens[1], country) {
+				// "CA-NS-Halifax": the country, then its own subdivision.
+				// A country token that also spells a USPS code ("CA")
+				// does not mean a US state was consumed.
+				tokens, strippedState = tokens[2:], true
+			} else {
+				_, strippedState = location.StateCode(tokens[0])
+				tokens = tokens[1:]
+			}
 		}
 	}
 	if !strippedState && len(tokens) > 1 && isCodeToken(tokens[0]) {
 		if _, ok := location.StateCode(tokens[0]); ok {
-			tokens = tokens[1:]
+			tokens, strippedState = tokens[1:], true
+		}
+	}
+	if !strippedState && len(tokens) > 1 && isCodeToken(tokens[len(tokens)-1]) {
+		// "Austin-TX": the state written after its city.
+		if _, ok := location.StateCode(tokens[len(tokens)-1]); ok {
+			tokens = tokens[:len(tokens)-1]
 		}
 	}
 	return strings.Join(tokens, "-")

@@ -335,13 +335,23 @@ func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorP
 // unworked Digested tierJobBoard record waiting for handoff under policy. Two
 // of p's links naming different records name none, and two records carrying
 // non-empty, disjoint requisition id sets or disjoint canonical country sets
-// never claim each other by URL.
+// never claim each other by URL. A record in another country is left out
+// before the claimant is chosen, so it neither claims p nor makes the link
+// ambiguous.
 func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
 	var found posting.Key
+	pCountries := postingCountries(p)
 	for _, u := range urlKeys(p) {
 		var open []posting.Key
 		for _, k := range idx.byURL[u] {
 			if k == p.Key || weakKey(k) || closed(idx.info[k].status) {
+				continue
+			}
+			// A record in another country is another job at the link: it
+			// is neither p's claimant nor a rival that makes the link
+			// ambiguous (a Canadian copy left Live beside the US employer
+			// must not keep a later US copy from folding onto it).
+			if conflictingCountries(pCountries, idx.info[k].countries) {
 				continue
 			}
 			open = append(open, k)
@@ -397,9 +407,6 @@ func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posti
 	if conflictingRequisitions(requisitionIDs(p.Key, p), idx.info[found].reqs) {
 		return "", false
 	}
-	if conflictingCountries(postingCountries(p), idx.info[found].countries) {
-		return "", false
-	}
 	return found, true
 }
 
@@ -452,15 +459,21 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 			if k == p.Key || closed(in.status) {
 				continue
 			}
+			// A record in another country is another job at the same link,
+			// as in urlClaim: it is never p's copy, and (checked before the
+			// employer blocker) never a rival claim that blocks the link.
+			if conflictingCountries(pCountries, in.countries) {
+				continue
+			}
 			if !weakKey(k) && identityTier(k, in.status, in.sourceHost, p.Key, policy) <= tierEmployer {
 				blocked = true // another employer-tier claim: the link identifies no one
 				break
 			}
-			// A record naming a different requisition or country is another job at
+			// A record naming a different requisition is another job at
 			// the same link, as in urlClaim: it is never p's copy. Like
 			// urlClaim, this exact-URL check intentionally compares the full
 			// requisitionIDs union rather than lexical provenance.
-			if conflictingRequisitions(pReqs, in.reqs) || conflictingCountries(pCountries, in.countries) {
+			if conflictingRequisitions(pReqs, in.reqs) {
 				continue
 			}
 			urlCands = append(urlCands, k)

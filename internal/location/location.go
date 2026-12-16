@@ -814,6 +814,12 @@ func isCountryCity(code, written, city string) bool {
 	return countryByName[code][NormArea(city)]
 }
 
+// CountryRegion reports whether part names a first-level subdivision of
+// canonical country c outside the US: a Canadian province code ("NS") or a
+// listed region name ("Ontario", "Victoria"). It is isCountryRegion for
+// callers outside this package that read hyphenated location codes.
+func CountryRegion(part, c string) bool { return isCountryRegion(part, c) }
+
 // isCountryRegion reports whether part names a foreign subdivision or Canadian
 // province belonging to canonical country c.
 func isCountryRegion(part, c string) bool {

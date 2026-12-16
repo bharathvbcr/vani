@@ -103,7 +103,13 @@ final class FeedbackCoordinatorTests: XCTestCase {
     }
 
     func testUndoToastExpiresAfterTimeout() async throws {
-        let coordinator = FeedbackCoordinator(undoTimeout: .milliseconds(60))
+        // Isolated from the machine's live VoiceOver setting, which would pause expiration.
+        let coordinator = FeedbackCoordinator(
+            undoTimeout: .milliseconds(60),
+            announcer: AccessibilityAnnouncer { _, _ in },
+            isVoiceOverEnabled: { false },
+            observesVoiceOverChanges: false
+        )
         var undone = false
 
         coordinator.showUndo(message: "Excluded “Acme”.") {
@@ -265,6 +271,54 @@ final class FeedbackCoordinatorTests: XCTestCase {
 
         coordinator.dismissToast()
         XCTAssertNil(coordinator.currentToast)
+    }
+
+    /// PR #707 review: a toast shown while VoiceOver is on has no timer; turning VoiceOver off
+    /// must start it (and let the queue advance) without a hover or focus change.
+    func testUndoToastResumesExpirationWhenVoiceOverTurnsOff() async throws {
+        var voiceOver = true
+        var announced: [String] = []
+        let coordinator = FeedbackCoordinator(
+            undoTimeout: .milliseconds(60),
+            announcer: AccessibilityAnnouncer { message, _ in announced.append(message) },
+            isVoiceOverEnabled: { voiceOver },
+            observesVoiceOverChanges: false
+        )
+
+        coordinator.showUndo(message: "First") {}
+        coordinator.showUndo(message: "Second") {}
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertEqual(coordinator.currentToast?.message, "First", "paused while VoiceOver is on")
+
+        voiceOver = false
+        coordinator.voiceOverStatusChanged()
+        XCTAssertFalse(coordinator.isToastTimerPaused)
+        // Wait (bounded) for the first toast to expire and the queue to present the second.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while announced.count < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(announced.count, 2, "the first toast expires and the queue advances")
+        XCTAssertNotEqual(coordinator.currentToast?.message, "First")
+    }
+
+    /// Keep Open stays separate from VoiceOver: turning VoiceOver off does not re-arm a kept-open toast.
+    func testUndoToastKeptOpenStaysOpenWhenVoiceOverTurnsOff() async throws {
+        var voiceOver = true
+        let coordinator = FeedbackCoordinator(
+            undoTimeout: .milliseconds(60),
+            announcer: AccessibilityAnnouncer { _, _ in },
+            isVoiceOverEnabled: { voiceOver },
+            observesVoiceOverChanges: false
+        )
+
+        coordinator.showUndo(message: "Kept") {}
+        coordinator.keepCurrentToastOpen()
+        voiceOver = false
+        coordinator.voiceOverStatusChanged()
+        XCTAssertTrue(coordinator.isToastTimerPaused)
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertEqual(coordinator.currentToast?.message, "Kept", "a kept-open toast does not expire")
     }
 
     func testUndoToastKeyShortcutGuardsTextEditingAndSheets() {

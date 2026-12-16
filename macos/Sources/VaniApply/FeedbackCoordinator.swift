@@ -113,6 +113,7 @@ final class FeedbackCoordinator {
     @ObservationIgnored private var lastExecutedConfirmationID: UUID?
     @ObservationIgnored private var lastRetriedAlertID: UUID?
     @ObservationIgnored private var errorScopes: [ErrorScopeEntry] = []
+    @ObservationIgnored private var voiceOverObservation: NSKeyValueObservation?
 
     private struct ErrorScopeEntry {
         let id: UUID
@@ -122,11 +123,22 @@ final class FeedbackCoordinator {
     init(
         undoTimeout: Duration = FeedbackCoordinator.defaultUndoTimeout,
         announcer: AccessibilityAnnouncer = .live,
-        isVoiceOverEnabled: @escaping @MainActor () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled }
+        isVoiceOverEnabled: @escaping @MainActor () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled },
+        observesVoiceOverChanges: Bool = true
     ) {
         self.undoTimeout = undoTimeout
         self.announcer = announcer
         self.isVoiceOverEnabled = isVoiceOverEnabled
+        if observesVoiceOverChanges {
+            // VoiceOver turning on or off changes `isToastTimerPaused` with no hover or focus
+            // event: re-run the timer bookkeeping so a toast shown under VoiceOver expires (and
+            // the queue advances) once VoiceOver is off.
+            voiceOverObservation = NSWorkspace.shared.observe(\.isVoiceOverEnabled, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in
+                    self?.voiceOverStatusChanged()
+                }
+            }
+        }
     }
 
     // MARK: - Destructive confirmations
@@ -244,6 +256,13 @@ final class FeedbackCoordinator {
     func setToastFocused(_ focused: Bool) {
         guard isToastFocused != focused else { return }
         isToastFocused = focused
+        updateToastTimer()
+    }
+
+    /// Applies the toast timer's pause or resume after VoiceOver turned on or off: turning it on
+    /// pauses expiration with the remaining time kept, and turning it off resumes it (unless the
+    /// toast is kept open, hovered, or focused).
+    func voiceOverStatusChanged() {
         updateToastTimer()
     }
 

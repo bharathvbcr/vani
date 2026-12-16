@@ -3147,11 +3147,17 @@ function wireVaultControls(): void {
   const vaultErrorText = $("#vault-error-text") as HTMLElement | null;
   clearOnInput(pass, vaultError, { textEl: vaultErrorText });
   const take = (): string => { const v = pass.value; pass.value = ""; return v; };
+  // Each vault action takes a sequence number: a failed one shows its error
+  // after its status refresh only if no later action started meanwhile, so a
+  // retry that succeeded is not painted with the earlier attempt's error.
+  let runSeq = 0;
   const run = async (msg: ExtensionToBackground, fallback: string, done: string, markPassphrase = false): Promise<void> => {
+    const seq = ++runSeq;
     setVaultError(null);
     const res = await bgMutate<{ vault?: VaultStatus }>(msg, fallback);
     if (!res.ok) {
       await refreshVault();
+      if (seq !== runSeq) return;
       setVaultError(res.error, { invalid: markPassphrase, focus: markPassphrase });
       return;
     }

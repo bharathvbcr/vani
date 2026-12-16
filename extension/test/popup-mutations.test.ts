@@ -156,6 +156,50 @@ describe("popup.html inline error banner markup", () => {
   });
 });
 
+describe("vault control error ordering", () => {
+  // PR #707 review: a failed unlock awaits a vault status refresh before it
+  // shows its error; a retry that succeeds meanwhile must not get the stale
+  // error painted beside its unlocked state.
+  test("an earlier failed unlock does not show its error after a later unlock succeeds", async () => {
+    const e = await boot(makeBank([]));
+    let releaseStatus: ((v: unknown) => void) | null = null;
+    let statusCalls = 0;
+    e.setHandler("vaultStatus", () => {
+      statusCalls++;
+      if (statusCalls === 1) return new Promise(r => { releaseStatus = r; });
+      return Promise.resolve({});
+    });
+    e.setHandler("vaultUnlock", async () => ({ error: "Wrong passphrase." }));
+
+    e.el("#vault-passphrase").value = "not-it";
+    e.el("#vault-unlock").onclick();
+    await settle(5);
+    expect(releaseStatus).not.toBeNull(); // attempt A waits on its status refresh
+
+    e.setHandler("vaultUnlock", async () => ({ ok: true }));
+    e.el("#vault-passphrase").value = "the-right-one";
+    e.el("#vault-unlock").onclick();
+    await settle();
+    expect(e.el("#toast").textContent).toBe("Unlocked until the browser quits.");
+    expect(e.el("#vault-error").hidden).toBe(true);
+
+    releaseStatus!({});
+    await settle();
+    expect(e.el("#vault-error").hidden).toBe(true);
+    expect(e.el("#vault-passphrase").getAttribute("aria-invalid")).not.toBe("true");
+  });
+
+  test("a failed unlock with no later attempt still shows its error", async () => {
+    const e = await boot(makeBank([]));
+    e.setHandler("vaultStatus", async () => ({}));
+    e.setHandler("vaultUnlock", async () => ({ error: "Wrong passphrase." }));
+    e.el("#vault-passphrase").value = "not-it";
+    e.el("#vault-unlock").onclick();
+    await settle();
+    expect(e.el("#vault-error").hidden).toBe(false);
+  });
+});
+
 describe("edit modal mutation error handling", () => {
   test("keeps modal open with typed text and review flag intact when editAnswer returns { error: 'storage full' }, then succeeds on retry", async () => {
     const e = await boot(makeBank([makeAnswer("city", "San Francisco", false)]));

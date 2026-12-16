@@ -154,6 +154,16 @@ func TestBoardPlaceFit(t *testing.T) {
 		{"unparsed state prefix distinct city conflict: Missouri North Kansas City HQ vs Kansas City MO", "Missouri - North Kansas City (HQ)", "Kansas City, MO", false, false, placeConflict},
 		{"unparsed state prefix distinct city conflict: Salem NC vs North Carolina Winston-Salem HQ", "Salem, NC", "North Carolina - Winston-Salem (HQ)", false, false, placeConflict},
 		{"a region that is not a country", "Ontario", "Toronto, ON, Canada", false, false, placeConflict},
+		// PR #707 review: a trailing state code and a foreign subdivision
+		// after a country code that also spells a USPS state.
+		{"trailing state code same city: Austin-TX vs Austin TX", "Austin-TX", "Austin, TX", false, false, placeArea},
+		{"trailing state code same city: Austin TX vs Austin-TX", "Austin, TX", "Austin-TX", false, false, placeArea},
+		{"trailing state code same hyphenated city: Winston-Salem-NC vs Winston-Salem NC", "Winston-Salem-NC", "Winston-Salem, NC", false, false, placeArea},
+		{"trailing state code distinct city: Winston-Salem-NC vs Salem NC", "Winston-Salem-NC", "Salem, NC", false, false, placeConflict},
+		{"trailing state code distinct city: Salem-NC vs Winston-Salem NC", "Salem-NC", "Winston-Salem, NC", false, false, placeConflict},
+		{"trailing state code other city: Austin-TX vs Dallas TX", "Austin-TX", "Dallas, TX", false, false, placeConflict},
+		{"foreign subdivision after country code: CA-NS-Halifax vs Halifax Canada", "CA-NS-Halifax", "Halifax, Canada", false, false, placeArea},
+		{"foreign subdivision after country code: Halifax Canada vs CA-NS-Halifax", "Halifax, Canada", "CA-NS-Halifax", false, false, placeArea},
 		{"only punctuation", "!!! ;;; ---", "Austin, TX", false, false, placeUnnamed},
 		{"non-UTF-8", "Aus\xfftin, \xc3TX", "Austin, TX", false, false, placeConflict},
 		{"very long", long, "Austin, TX", false, false, placeEqual},
@@ -446,6 +456,14 @@ func TestHyphenCodeCity(t *testing.T) {
 		{"CA-San Francisco", "San Francisco"},
 		{"GA-Washington-Heights", "Washington-Heights"},
 		{"USA-Colorado-Fort Collins", "Fort Collins"},
+		// PR #707 review: a trailing state, and a foreign country prefix
+		// whose code also spells a USPS state.
+		{"Austin-TX", "Austin"},
+		{"Austin-TX-1", "Austin"},
+		{"Winston-Salem-NC", "Winston-Salem"},
+		{"CA-NS-Halifax", "Halifax"},
+		{"CA-ON-Toronto-2", "Toronto"},
+		{"US-TX-Austin-TX", "Austin-TX"},
 		{"", ""},
 		{"123", ""},
 	} {

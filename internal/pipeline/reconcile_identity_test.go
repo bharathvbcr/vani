@@ -1487,6 +1487,67 @@ func TestURLReconciliationCrossCountryGuard(t *testing.T) {
 		wantDuplicate(t, l, usCopy.Key, us.Key)
 	})
 
+	// PR #707 review: a cross-country record left Live at the link must not
+	// make the link ambiguous for a later same-country copy (urlClaim).
+	t.Run("cross-country board record does not block a later US copy from folding", func(t *testing.T) {
+		l := openLedger(t)
+		us := posting.Posting{
+			Key: posting.Key("gh:acme:12345"), ATS: posting.Greenhouse,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "San Francisco, CA",
+			URL: shared, Description: "d",
+		}
+		ca := posting.Posting{
+			Key: posting.Key("dc:dice:999"), ATS: posting.Dice,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "Toronto, Canada",
+			URL: "https://www.dice.com/job-detail/999", ApplyURL: shared, Description: "d",
+		}
+		usCopy := posting.Posting{
+			Key: posting.Key("dc:dice:1002"), ATS: posting.Dice,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "Austin, TX",
+			URL: "https://www.dice.com/job-detail/1002", ApplyURL: shared, Description: "d",
+		}
+		reconcileOne(t, l, ghBoard, t0, us)
+		reconcileOne(t, l, dcBoard, t0.Add(time.Hour), ca)
+		wantLive(t, l, us.Key, ca.Key)
+		s := reconcileOne(t, l, dcBoard, t0.Add(2*time.Hour), usCopy)
+		if s.New != 0 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		}
+		wantLive(t, l, us.Key, ca.Key)
+		wantDuplicate(t, l, usCopy.Key, us.Key)
+	})
+
+	// PR #707 review: a cross-country employer record at the link is not a
+	// rival employer claim that blocks markURLTwins.
+	t.Run("cross-country employer record does not block markURLTwins", func(t *testing.T) {
+		l := openLedger(t)
+		ghCA := sources.Board{ATS: posting.Greenhouse, Token: "acmeca", Company: "Acme"}
+		caEmp := posting.Posting{
+			Key: posting.Key("gh:acmeca:777"), ATS: posting.Greenhouse,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "Toronto, Canada",
+			URL: shared, Description: "d",
+		}
+		usCopy := posting.Posting{
+			Key: posting.Key("dc:dice:1003"), ATS: posting.Dice,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "Austin, TX",
+			URL: "https://www.dice.com/job-detail/1003", ApplyURL: shared, Description: "d",
+		}
+		reconcileOne(t, l, ghCA, t0, caEmp)
+		reconcileOne(t, l, dcBoard, t0.Add(time.Hour), usCopy)
+		wantLive(t, l, caEmp.Key, usCopy.Key)
+		us := posting.Posting{
+			Key: posting.Key("gh:acme:12345"), ATS: posting.Greenhouse,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "San Francisco, CA",
+			URL: shared, Description: "d",
+		}
+		s := reconcileOne(t, l, ghBoard, t0.Add(2*time.Hour), us)
+		if s.New != 1 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
+		}
+		wantLive(t, l, us.Key, caEmp.Key)
+		wantDuplicate(t, l, usCopy.Key, us.Key)
+	})
+
 	t.Run("same-country and multi-country overlap shared URLs still fold", func(t *testing.T) {
 		us := posting.Posting{
 			Key: posting.Key("gh:acme:12345"), ATS: posting.Greenhouse,
