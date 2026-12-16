@@ -226,6 +226,31 @@ final class FeedbackCoordinatorTests: XCTestCase {
         XCTAssertNil(coordinator.currentToast)
     }
 
+    /// The banner keeps its view identity when the next queued toast replaces the current one, so no
+    /// new hover event arrives while the pointer stays on it: the hover the view reported still holds.
+    func testUndoToastUnderPointerDoesNotExpireWhenNextQueuedToastReplacesIt() async throws {
+        let coordinator = FeedbackCoordinator(
+            undoTimeout: .milliseconds(80),
+            announcer: AccessibilityAnnouncer { _, _ in },
+            isVoiceOverEnabled: { false }
+        )
+
+        coordinator.showUndo(message: "First") {}
+        coordinator.showUndo(message: "Second") {}
+        coordinator.setToastHovered(true)
+
+        coordinator.dismissToast()
+        XCTAssertEqual(coordinator.currentToast?.message, "Second")
+        XCTAssertTrue(coordinator.isToastTimerPaused, "the pointer is still on the banner")
+        try await Task.sleep(for: .milliseconds(240))
+        XCTAssertEqual(coordinator.currentToast?.message, "Second", "a toast under the pointer must not expire")
+
+        // The banner reports hover end (or disappearance); the remaining time then runs out.
+        coordinator.setToastHovered(false)
+        try await Task.sleep(for: .milliseconds(240))
+        XCTAssertNil(coordinator.currentToast)
+    }
+
     func testUndoToastSuspendsAutoDismissWhenVoiceOverEnabled() async throws {
         let coordinator = FeedbackCoordinator(
             undoTimeout: .milliseconds(60),

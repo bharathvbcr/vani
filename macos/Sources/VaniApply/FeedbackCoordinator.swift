@@ -254,13 +254,14 @@ final class FeedbackCoordinator {
         updateToastTimer()
     }
 
+    /// Hover and focus are left as the banner last reported them: the banner keeps its view identity
+    /// when the next queued toast replaces this one, so no new hover or focus event arrives while the
+    /// pointer or focus stays on it. The banner reports both as false when it disappears.
     private func clearCurrentToastState() {
         toastTimer?.cancel()
         toastTimer = nil
         currentToast = nil
         isToastKeptOpen = false
-        isToastHovered = false
-        isToastFocused = false
         toastRemainingDuration = nil
         toastTimerStartedAt = nil
     }
