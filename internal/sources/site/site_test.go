@@ -1704,3 +1704,94 @@ func TestFetchSameHostRedirectGuardrails(t *testing.T) {
 		}
 	})
 }
+
+func TestDiscoverOffHostRedirectCaptureAndTypedError(t *testing.T) {
+	t.Parallel()
+
+	t.Run("robots.txt off-host redirect surfaces typed OffHostRedirectError", func(t *testing.T) {
+		t.Parallel()
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.example/robots.txt": {
+				Status: http.StatusMovedPermanently,
+				Header: http.Header{"Location": {"https://www.acme.example/robots.txt"}},
+			},
+		})
+		_, err := Discover(context.Background(), d, "acme.example", Options{})
+		if err == nil {
+			t.Fatal("Discover succeeded on robots.txt off-host redirect, want error")
+		}
+		var offHost *OffHostRedirectError
+		if !errors.As(err, &offHost) || offHost.Target == nil {
+			t.Fatalf("err = %v, want *OffHostRedirectError", err)
+		}
+		if offHost.Domain != "acme.example" || offHost.Target.String() != "https://www.acme.example/robots.txt" {
+			t.Errorf("offHost = %+v, want domain=acme.example target=https://www.acme.example/robots.txt", offHost)
+		}
+		assertOnlyHostRequested(t, d.URLs(), "acme.example")
+	})
+
+	t.Run("career page off-host redirect resolves ATS board with zero requests to ATS", func(t *testing.T) {
+		t.Parallel()
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.example/robots.txt":  {Status: http.StatusOK, Body: []byte("User-agent: *\nAllow: /\n")},
+			"https://acme.example/sitemap.xml": {Status: http.StatusNotFound},
+			"https://acme.example/":            htmlReply(`<title>Acme Corp</title><a href="/careers">Careers</a>`),
+			"https://acme.example/careers": {
+				Status: http.StatusFound,
+				Header: http.Header{"Location": {"https://boards.greenhouse.io/acme"}},
+			},
+		})
+		res, err := Discover(context.Background(), d, "acme.example", Options{})
+		if err != nil {
+			t.Fatalf("Discover: %v", err)
+		}
+		if len(res.Candidates) != 1 {
+			t.Fatalf("candidates = %+v, want 1", res.Candidates)
+		}
+		b := res.Candidates[0].Board
+		if b.ATS != posting.Greenhouse || b.Token != "acme" || b.Domain != "acme.example" {
+			t.Errorf("board = %+v, want gh/acme domain=acme.example", b)
+		}
+		assertOnlyHostRequested(t, d.URLs(), "acme.example")
+	})
+
+	t.Run("homepage off-host redirect to www sets RedirectTarget without contacting www", func(t *testing.T) {
+		t.Parallel()
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.example/robots.txt":  {Status: http.StatusNotFound},
+			"https://acme.example/sitemap.xml": {Status: http.StatusNotFound},
+			"https://acme.example/": {
+				Status: http.StatusMovedPermanently,
+				Header: http.Header{"Location": {"https://www.acme.example/"}},
+			},
+		})
+		res, err := Discover(context.Background(), d, "acme.example", Options{})
+		if err != nil {
+			t.Fatalf("Discover: %v", err)
+		}
+		if res.RedirectTarget == nil || res.RedirectTarget.String() != "https://www.acme.example/" {
+			t.Fatalf("RedirectTarget = %v, want https://www.acme.example/", res.RedirectTarget)
+		}
+		assertOnlyHostRequested(t, d.URLs(), "acme.example")
+	})
+
+	t.Run("homepage off-host redirect to ATS resolves board with zero requests to ATS", func(t *testing.T) {
+		t.Parallel()
+		d := srctest.New(map[string]srctest.Reply{
+			"https://careers.acme.example/robots.txt":  {Status: http.StatusNotFound},
+			"https://careers.acme.example/sitemap.xml": {Status: http.StatusNotFound},
+			"https://careers.acme.example/": {
+				Status: http.StatusFound,
+				Header: http.Header{"Location": {"https://jobs.ashbyhq.com/acme"}},
+			},
+		})
+		res, err := Discover(context.Background(), d, "careers.acme.example", Options{})
+		if err != nil {
+			t.Fatalf("Discover: %v", err)
+		}
+		if len(res.Candidates) != 1 || res.Candidates[0].Board.ATS != posting.Ashby || res.Candidates[0].Board.Token != "acme" {
+			t.Fatalf("candidates = %+v, want ab/acme", res.Candidates)
+		}
+		assertOnlyHostRequested(t, d.URLs(), "careers.acme.example")
+	})
+}

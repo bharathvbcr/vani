@@ -45,11 +45,12 @@ type scannedPage struct {
 }
 
 type scanResult struct {
-	pagesRead int
-	company   string
-	iconURL   string
-	urls      []discoveredURL
-	notes     []string
+	pagesRead        int
+	company          string
+	iconURL          string
+	urls             []discoveredURL
+	notes            []string
+	homepageRedirect *url.URL
 }
 
 var careerLandingNames = map[string]bool{
@@ -142,6 +143,13 @@ func scanSitePages(
 			if errors.Is(err, srcutil.ErrRateLimited) || errors.Is(err, srcutil.ErrPaceBudget) {
 				return scanResult{}, err
 			}
+			var offHost *OffHostRedirectError
+			if errors.As(err, &offHost) && offHost.Target != nil {
+				out.homepageRedirect = offHost.Target
+				if du, ok := newDiscoveredURL(offHost.Target.String(), "homepage", homeURL); ok {
+					addURL(du)
+				}
+			}
 			out.notes = append(out.notes, fmt.Sprintf("homepage %s refused: %v", homeURL, err))
 		} else if status < 200 || status >= 300 {
 			out.notes = append(out.notes, fmt.Sprintf("homepage %s returned HTTP %d", homeURL, status))
@@ -227,6 +235,12 @@ func scanSitePages(
 			}
 			if errors.Is(err, srcutil.ErrRateLimited) || errors.Is(err, srcutil.ErrPaceBudget) {
 				return scanResult{}, err
+			}
+			var offHost *OffHostRedirectError
+			if errors.As(err, &offHost) && offHost.Target != nil {
+				if du, ok := newDiscoveredURL(offHost.Target.String(), "careers", next.url); ok {
+					addURL(du)
+				}
 			}
 			out.notes = append(out.notes, fmt.Sprintf("career page %s refused: %v", next.url, err))
 			continue

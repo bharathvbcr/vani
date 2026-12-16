@@ -3011,7 +3011,7 @@ async function coverGate(refs: FieldRef[]): Promise<"absent" | "attached" | "mis
 }
 
 /** The explicit Submit this page action. Fill, Draft and scan do not call it, and it does not mark a job. */
-async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?: string }> {
+async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?: string; empty?: boolean; noAttempt?: boolean }> {
   const heldByFill = (ref: FieldRef): boolean => {
     try { return writeStatus(ref.els[0], readRefValue(ref)) === "held"; } catch { return false; }
   };
@@ -3051,26 +3051,32 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     const refs = scan.refs;
     const audit = auditForm(refs);
     const cover = await coverGate(refs);
+    const finals = finalLabels(scan.roots);
     const decision = decideSubmit({
       armed: true,
       missed: audit.missedCount,
-      finals: finalLabels(scan.roots),
+      finals,
       writes: writesOf(refs),
       cover,
       unconfirmed: submitUnconfirmed,
     });
     if (!decision.click) {
+      // `noAttempt`: this frame has no submit control and began no attempt, the one reply the background may
+      // read as a stale form flag. A "controls" abort after submitBegin never carries it.
+      if (decision.code === "controls" && finals.length === 0 && refs.length === 0) {
+        return { sent: false, code: "controls", detail: decision.detail, empty: true, noAttempt: true };
+      }
       const withAudit = decision.code === "audit" || decision.code === "readback" || decision.code === "unconfirmed";
       reportSubmit(
-        { outcome: "blocked", gate: decision.code, controls: finalLabels(scan.roots).length },
+        { outcome: "blocked", gate: decision.code, controls: finals.length },
         { scan: scanStats, rows: withAudit ? auditRowsFor(refs, audit) : [] },
       );
-      return { sent: false, code: decision.code, detail: decision.detail };
+      return { sent: false, code: decision.code, detail: decision.detail, ...(decision.code === "controls" ? { noAttempt: true } : {}) };
     }
     const target = findSubmitTarget(scan.roots, decision.label, appliedFinal, controlText);
     if (!target) {
       reportSubmit({ outcome: "blocked", gate: "controls", controls: 0 }, { scan: scanStats });
-      return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
+      return { sent: false, code: "controls", detail: "The submit control is no longer on the page.", noAttempt: true };
     }
     let began: { ok?: boolean; attemptId?: string; code?: string; detail?: string; expires?: number } | undefined;
     try {

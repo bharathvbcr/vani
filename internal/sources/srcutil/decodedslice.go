@@ -30,6 +30,17 @@ type DecodedSlice[T any] []DecodedRow[T]
 
 var errRowNotObject = errors.New("row is not a JSON object")
 
+// RowErrs counts the rows of s that did not decode (Err set).
+func (s DecodedSlice[T]) RowErrs() int {
+	n := 0
+	for _, r := range s {
+		if r.Err != nil {
+			n++
+		}
+	}
+	return n
+}
+
 // UnmarshalJSON parses a JSON array into per-row DecodedRow[T] entries.
 func (s *DecodedSlice[T]) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)

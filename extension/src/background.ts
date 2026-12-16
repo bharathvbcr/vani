@@ -33,6 +33,7 @@ import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
 import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey, postingKey } from "./applied";
+import { classifyHost } from "./jobsites";
 import { parseFindRow } from "./jobrow";
 import { createFindCache } from "./jobfind";
 import { checkResumeFile, checkResumeName, legacyResumeInfo, resumeKey, reuseLegacyResume, runResume } from "./resume";
@@ -84,9 +85,17 @@ const FRAME_NO_ANSWER_ROW: FillReportRow = {
   reason: "frame_no_answer", kind: "", widget: "", cls: "standard", label: "", name: "", automationId: "", autocomplete: "", required: false, options: 0,
 };
 
-function bgReport(trigger: "frames" | "submit", exit: Exit, rows: FillReportRow[], submit?: SubmitReport): FillReport | null {
+function bgReport(
+  trigger: "frames" | "submit",
+  exit: Exit,
+  rows: FillReportRow[],
+  host: string,
+  topHost: string,
+  submit?: SubmitReport,
+): FillReport | null {
+  const portal = classifyHost(host) ?? classifyHost(topHost) ?? "other";
   const raw: Record<string, unknown> = {
-    v: 1, trigger, exit, portal: "other",
+    v: 1, trigger, exit, portal,
     scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 },
     filled: 0, rowsDropped: 0, rows,
   };
@@ -129,9 +138,10 @@ async function emitBackgroundSubmitReport(
       : (await chrome.tabs.query({ active: true, currentWindow: true }))[0])?.url;
     const th = hostOfURL(tu), h = hostOfURL(url) ?? th;
     if (!h) return;
+    const topHost = th ?? h;
     if (submit.confirmMs !== undefined) submit.confirmMs = Math.min(MAX_MS, Math.max(0, submit.confirmMs | 0));
-    const report = bgReport("submit", exit, rows, submit);
-    if (report) await sendFillReport(report, h, th ?? h);
+    const report = bgReport("submit", exit, rows, h, topHost, submit);
+    if (report) await sendFillReport(report, h, topHost);
   } catch { /* a report is never worth failing a submit */ }
 }
 
@@ -747,10 +757,48 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
   pendingSubmitWaiters.set(tabId, waiter);
   pendingSubmitConfirmed.set(tabId, onConfirmed);
   try {
-    const r = await toFrames<{ sent?: boolean; code?: string; detail?: string; error?: string }>(
-      { type: "submitPage", armed: true },
-      { registered: id => frameRegistry.list(id), tabId, timeoutMs: CONFIRM_WAIT_MS + 3_000, idempotent: false },
-    );
+    type SubmitPageReply = { sent?: boolean; code?: string; detail?: string; error?: string; empty?: boolean; noAttempt?: boolean };
+    const submitMsg: ToContent = { type: "submitPage", armed: true };
+    const timeoutMs = CONFIRM_WAIT_MS + 3_000;
+    const formIds = await frameRegistry.formFrames(tabId).catch((): number[] => []);
+    let r: FanOut<SubmitPageReply> | undefined;
+    if (formIds.length > 0) {
+      const gens = await frameRegistry.generations(tabId).catch((): Record<number, number> => ({}));
+      const targeted = await fanOut<SubmitPageReply>(
+        formIds,
+        frameId => chrome.tabs.sendMessage(tabId, submitMsg, { frameId }),
+        (x: unknown): x is SubmitPageReply => ACCEPT.submitPage(x),
+        timeoutMs,
+      );
+      if (targeted.gone.length > 0) {
+        const goneUpdates: Record<number, boolean> = {};
+        for (const f of targeted.gone) goneUpdates[f] = false;
+        await frameRegistry.setHasForm(tabId, goneUpdates, gens).catch(() => undefined);
+      }
+      // Keep the targeted result whenever a targeted frame had a live listener, unless the form flags were stale: every targeted
+      // frame answered that it holds no submit control and began no attempt (`noAttempt`, set only before submitBegin; an
+      // abort after it, though also "controls", is the attempt's own result). Only then is the rest of the tab asked, and only
+      // the frames not asked yet, so no frame runs Submit twice; a frame that clicked, blocked on its own gate, aborted, failed
+      // or timed out is never bypassed.
+      const stale = targeted.failed.length === 0 && targeted.answered.length > 0
+        && targeted.answered.every(a => a.reply.sent !== true && a.reply.code === "controls" && a.reply.noAttempt === true)
+        && !confirmedBySignal && !(await submitTracker.get(tabId));
+      if (targeted.asked > 0 && !stale) r = targeted;
+      else if (targeted.asked > 0) {
+        const asked = [...targeted.answered.map(a => a.frameId), ...targeted.failed.map(f => f.frameId), ...targeted.gone];
+        const rest = await toFrames<SubmitPageReply>(
+          submitMsg,
+          { registered: id => frameRegistry.list(id), tabId, timeoutMs, idempotent: false, exclude: asked },
+        );
+        r = mergeFanOut(targeted, rest);
+      }
+    }
+    if (!r) {
+      r = await toFrames<SubmitPageReply>(
+        submitMsg,
+        { registered: id => frameRegistry.list(id), tabId, timeoutMs, idempotent: false },
+      );
+    }
     const sentReply = r.answered.map(a => a.reply).find(x => x?.sent === true);
     if (sentReply || confirmedBySignal) return { sent: true };
 
@@ -773,8 +821,20 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
     }
 
     if (confirmedBySignal) return { sent: true };
-    const reply = r.answered.map(a => a.reply).find(x => x && (typeof x.code === "string" || typeof x.error === "string"));
-    if (reply) return { sent: false, ...(reply.code ? { code: reply.code } : {}), ...(reply.detail ? { detail: reply.detail } : {}), ...(reply.error ? { error: reply.error } : {}) };
+    const replies = r.answered.map(a => a.reply);
+    const isErrorReply = (x: typeof replies[number]): boolean =>
+      Boolean(x && (typeof x.code === "string" || typeof x.error === "string"));
+    const nonEmptyReply = replies.find(x => isErrorReply(x) && x?.empty !== true);
+    // Only form-less frames answered with a code: when another frame did not answer, that frame is the likelier
+    // form, so its failure (the error path below) is what the attempt reports and returns, not "no submit control".
+    const reply = nonEmptyReply ?? (r.failed.length === 0 ? replies.find(isErrorReply) : undefined);
+    if (reply) {
+      const allEmpty = r.answered.length > 0 && r.failed.length === 0 && r.answered.every(a => a.reply?.empty === true);
+      if (allEmpty) {
+        void emitBackgroundSubmitReport(tabId, { outcome: "blocked", gate: "controls", controls: 0 });
+      }
+      return { sent: false, ...(reply.code ? { code: reply.code } : {}), ...(reply.detail ? { detail: reply.detail } : {}), ...(reply.error ? { error: reply.error } : {}) };
+    }
     const timedOut = r.timedOut.length > 0 || r.failed.some(f => /no answer in/.test(f.error));
     void emitBackgroundSubmitReport(tabId, { outcome: "error" }, timedOut ? "timeout" : "done", undefined, undefined, r.failed.length > 0 ? [FRAME_NO_ANSWER_ROW] : []);
     return { sent: false, error: r.failed[0]?.error ?? "Submit did not get an answer from the page" };
@@ -996,8 +1056,9 @@ async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["fail
       }
       const host = frameHosts.get(f.frameId) || tabHost;
       if (!host) continue;
-      const report = bgReport("frames", timedOutSet.has(f.frameId) || /no answer in/.test(f.error) ? "timeout" : "done", [FRAME_NO_ANSWER_ROW]);
-      if (report !== null) await sendFillReport(report, host, tabHost || host, held);
+      const topHost = tabHost || host;
+      const report = bgReport("frames", timedOutSet.has(f.frameId) || /no answer in/.test(f.error) ? "timeout" : "done", [FRAME_NO_ANSWER_ROW], host, topHost);
+      if (report !== null) await sendFillReport(report, host, topHost, held);
     }
   } catch { /* a report is never worth failing a fill */ }
 }
@@ -1037,9 +1098,43 @@ async function markNoFields(tabId: number, on: boolean): Promise<void> {
   if (await applied.pending(tabId).catch(() => null)) await badge(tabId, true);
 }
 
+/** One Submit's two passes as one result, in frame order (the order one fan-out reports). */
+function mergeFanOut<T>(a: FanOut<T>, b: FanOut<T>): FanOut<T> {
+  const byFrame = <X extends { frameId: number }>(x: X[]): X[] => x.sort((p, q) => p.frameId - q.frameId);
+  const ids = (x: number[]): number[] => x.sort((p, q) => p - q);
+  return {
+    asked: a.asked + b.asked,
+    answered: byFrame([...a.answered, ...b.answered]),
+    failed: byFrame([...a.failed, ...b.failed]),
+    gone: ids([...a.gone, ...b.gone]),
+    transportFailed: ids([...a.transportFailed, ...b.transportFailed]),
+    replyFailed: ids([...a.replyFailed, ...b.replyFailed]),
+    busy: ids([...a.busy, ...b.busy]),
+    timedOut: ids([...a.timedOut, ...b.timedOut]),
+  };
+}
+
+/** `gens`: the frames' registration numbers read before they were asked; a frame registered since answered for a document that is gone. */
+async function recordFillFormFrames(tabId: number, r: FanOut<FillReply>, gens: Readonly<Record<number, number>>): Promise<void> {
+  const updates: Record<number, boolean> = {};
+  for (const { frameId, reply } of r.answered) {
+    if (reply.exit === "done" || (typeof reply.fields === "number" && reply.fields > 0) || reply.outcomes.length > 0) {
+      updates[frameId] = true;
+    } else if (reply.exit === "no_fields") {
+      updates[frameId] = false;
+    }
+  }
+  for (const frameId of r.gone) updates[frameId] = false;
+  if (Object.keys(updates).length > 0) {
+    await frameRegistry.setHasForm(tabId, updates, gens).catch(() => undefined);
+  }
+}
+
 /** `reopenFrame`: the one frame whose closed panel this fill brings back (a panel's own press); the popup and the shortcut set `msg.reopen` for all. */
 async function dispatchFill(tabId: number, fillId: string, msg: FillMessage, timeoutMs?: number, reopenFrame?: number): Promise<FanOut<FillReply>> {
   const fillMsg: FillMessage = { ...msg, fillId };
+  // Read when the frames are about to be asked (after any injection), so form evidence lands only on the documents that gave it.
+  let gens: Record<number, number> = {};
   try {
     const r = await toFrames<FillReply>(fillMsg, {
       registered: id => frameRegistry.list(id),
@@ -1047,12 +1142,16 @@ async function dispatchFill(tabId: number, fillId: string, msg: FillMessage, tim
       timeoutMs,
       idempotent: false,
       // Awaited, and strict: the lease names its frames in session storage before any of them is handed the Fill.
-      beforeAsk: ids => fillLeases.arm(tabId, fillId, ids),
+      beforeAsk: async ids => {
+        await fillLeases.arm(tabId, fillId, ids);
+        gens = await frameRegistry.generations(tabId).catch((): Record<number, number> => ({}));
+      },
       ...(reopenFrame === undefined ? {} : { forFrame: (id: number): ToContent => ({ ...fillMsg, reopen: id === reopenFrame }) }),
     });
     // Settle terminal outcomes (including frames that answered with a valid FillReply);
     // `r.busy` (FILL_BUSY) and `r.timedOut` stay leased until fillSettled, frameReady, navigation, or a liveness probe clears them.
     await fillLeases.settleMany(tabId, [...r.answered.map(a => a.frameId), ...r.gone, ...r.transportFailed, ...r.replyFailed], fillId);
+    await recordFillFormFrames(tabId, r, gens);
     void reportSilentFrames(tabId, r.failed, r.timedOut);
     await noticeNoFields(tabId, r);
     return r;
