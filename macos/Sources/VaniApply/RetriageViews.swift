@@ -278,7 +278,10 @@ struct RetriageConfirmSheet: View {
     private func content(key: String, dry: RetriageDryRun) -> some View {
         let confirmation = RetriagePresentation.confirmation(for: dry)
         let job = jobs.jobs.first { $0.key == key }
+        let subtitle = job.map { [$0.title, $0.company].filter { !$0.isEmpty }.joined(separator: " · ") }
         return AdaptiveModalSheet(
+            title: "Re-triage with Sonnet",
+            subtitle: subtitle,
             minWidth: 420,
             idealWidth: 460,
             minHeight: 280,
@@ -287,13 +290,6 @@ struct RetriageConfirmSheet: View {
             dismissAccessibilityIdentifier: "retriage.sheetCancel",
             onDismiss: { jobs.retriage.cancel() }
         ) {
-            Text("Re-triage with Sonnet").font(.headline)
-            if let job {
-                Text(verbatim: [job.title, job.company].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-        } content: {
             Text(verbatim: confirmation.costText)
                 .font(.body.monospacedDigit())
                 .fixedSize(horizontal: false, vertical: true)

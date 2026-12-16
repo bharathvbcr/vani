@@ -121,6 +121,7 @@ struct InsightsPanel: View {
             if let s = jobs.stats {
                 let basis = basisText(s)
                 Text("\(s.total) \(s.total == 1 ? "role" : "roles")").font(.headline)
+                    .accessibleHeading(.h2)
                 Text(verbatim: basis)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -175,8 +176,18 @@ struct InsightsPanel: View {
         minExpandedHeight: CGFloat = 150,
         @ViewBuilder content: () -> C
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.subheadline.bold())
+        AccessibleSectionCard(
+            title,
+            headingLevel: .h3,
+            style: .card(
+                padding: 8,
+                cornerRadius: 8,
+                spacing: 4,
+                fillsWidth: layoutMode == .grid,
+                fillsHeight: layoutMode == .grid
+            ),
+            titleFont: .subheadline.bold()
+        ) {
             if layoutMode == .grid {
                 content()
                     .frame(maxWidth: .infinity, minHeight: minExpandedHeight, alignment: .topLeading)
@@ -185,8 +196,6 @@ struct InsightsPanel: View {
                     .frame(width: 260, height: 150, alignment: .topLeading)
             }
         }
-        .frame(maxWidth: layoutMode == .grid ? .infinity : nil, maxHeight: layoutMode == .grid ? .infinity : nil, alignment: .topLeading)
-        .cardStyle(padding: 8, cornerRadius: 8)
         .help(help)
     }
 }

@@ -258,14 +258,15 @@ struct ResumeConfirmContent: View {
         let isRedraft = redraft != nil || dry.from != nil
         let confirmation = ResumeWords.confirmation(for: dry, redraft: redraft)
         let job = jobs.jobs.first { $0.key == key } ?? jobs.resume.candidate(key)
-        return AdaptiveSheetContainer(minWidth: 440, idealWidth: 520, minHeight: 300, idealHeight: 420) {
-            Text(isRedraft ? "Redraft this resume" : "Build a tailored resume").font(.headline)
-            if let job {
-                Text(verbatim: [job.title, job.company].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-        } content: {
+        let subtitle = job.map { [$0.title, $0.company].filter { !$0.isEmpty }.joined(separator: " · ") }
+        return AdaptiveSheetContainer(
+            title: isRedraft ? "Redraft this resume" : "Build a tailored resume",
+            subtitle: subtitle,
+            minWidth: 440,
+            idealWidth: 520,
+            minHeight: 300,
+            idealHeight: 420
+        ) {
             if let cost = confirmation.costText {
                 Text(verbatim: cost)
                     .font(.body.monospacedDigit())

@@ -15,6 +15,7 @@ struct SkillsToBuildCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Skills to build").font(.subheadline.bold())
+                .accessibleHeading(.h3)
             if expanded {
                 content
                     .frame(maxWidth: .infinity, minHeight: 180, maxHeight: 240, alignment: .topLeading)

@@ -523,4 +523,67 @@ final class AccessibilityRegressionTests: XCTestCase {
         )
         try s.press(errorDismiss, "Dismiss inline error")
     }
+
+    func testJobsDetailAndInsightsExposeSemanticHeadings() throws {
+        let s = try start()
+        try selectRole(s, key: "fx:alpha:1", title: "Platform Engineer")
+
+        let jobHeading = try s.element("Platform Engineer AXHeading") {
+            $0.isHeading && $0.headingText == "Platform Engineer"
+        }
+        if let level = jobHeading.headingLevel {
+            XCTAssertEqual(level, 1, "Job detail title heading must be level 1")
+        }
+
+        let sectionHeadings = s.elements {
+            $0.isHeading && $0.headingText != "Platform Engineer"
+        }
+        XCTAssertFalse(sectionHeadings.isEmpty, "Job detail must expose AXHeading elements for its section cards")
+
+        try showInsights(s)
+
+        let skillsHeading = try s.element("Skills to build AXHeading") {
+            $0.isHeading && $0.headingText == "Skills to build"
+        }
+        if let level = skillsHeading.headingLevel {
+            XCTAssertEqual(level, 3, "Insights card heading should be level 3")
+        }
+    }
+
+    func testResumeStudioAndRedraftSheetExposeSemanticHeadings() throws {
+        let s = try startStudio()
+
+        let sectionHeading = try s.element("Projects section AXHeading") {
+            $0.isHeading && $0.headingText == "Projects"
+        }
+        if let level = sectionHeading.headingLevel {
+            XCTAssertEqual(level, 2, "Resume outline section heading should be level 2")
+        }
+
+        let entryHeading = try s.element("ML Engineer entry AXHeading") {
+            $0.isHeading && $0.headingText == "ML Engineer"
+        }
+        if let level = entryHeading.headingLevel {
+            XCTAssertEqual(level, 3, "Resume outline entry heading should be level 3")
+        }
+
+        try s.openRedraft()
+        try s.waitForState("Redraft sheet open") { $0.isRedraftOpen }
+
+        let redraftTitle = try s.element("Redraft sheet AXHeading") {
+            $0.isHeading && $0.headingText == "Redraft v3"
+        }
+        if let level = redraftTitle.headingLevel {
+            XCTAssertEqual(level, 1, "Modal sheet title heading must be level 1")
+        }
+
+        let scopeHeading = try s.element("What to re-pick AXHeading") {
+            $0.isHeading && $0.headingText == "What to re-pick"
+        }
+        if let level = scopeHeading.headingLevel {
+            XCTAssertEqual(level, 2, "Redraft form section heading should be level 2")
+        }
+
+        try s.closeRedraft()
+    }
 }

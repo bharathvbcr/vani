@@ -202,6 +202,67 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
         )
     }
 
+    func testHeadingGuardrailRejectsRawHeaderTraitsAndAllowsAccessibleHeading() throws {
+        let rules = [
+            (
+                regex: try NSRegularExpression(pattern: #"\.accessibilityAddTraits\s*\([^)]*\.isHeader[^)]*\)"#),
+                message: "use .accessibleHeading(_:) instead of raw .accessibilityAddTraits with .isHeader"
+            ),
+            (
+                regex: try NSRegularExpression(pattern: #"\.accessibilityHeading\s*\("#),
+                message: "use .accessibleHeading(_:) instead of raw .accessibilityHeading("
+            ),
+        ]
+        let badRawTrait = """
+        struct S: View {
+            var body: some View {
+                Text("Section")
+                    .accessibilityAddTraits(.isHeader)
+            }
+        }
+        """
+        let badRawHeading = """
+        struct S: View {
+            var body: some View {
+                Text("Section")
+                    .accessibilityHeading(.h2)
+            }
+        }
+        """
+        let goodHeading = """
+        struct S: View {
+            var body: some View {
+                Text("Section")
+                    .accessibleHeading(.h2)
+            }
+        }
+        """
+
+        XCTAssertEqual(Self.scanSource(badRawTrait, fileName: "BadTrait.swift", regexRules: rules).count, 1)
+        XCTAssertEqual(Self.scanSource(badRawHeading, fileName: "BadHeading.swift", regexRules: rules).count, 1)
+        XCTAssertTrue(Self.scanSource(goodHeading, fileName: "GoodHeading.swift", regexRules: rules).isEmpty)
+    }
+
+    func testSharedHeadingAndSectionCardPrimitivesAreAdopted() throws {
+        let sourcesDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/VaniApply")
+
+        let controls = try String(contentsOf: sourcesDir.appendingPathComponent("AccessibilityControls.swift"), encoding: .utf8)
+        XCTAssertTrue(controls.contains("func accessibleHeading("), "AccessibilityControls.swift must define .accessibleHeading(_:)")
+        XCTAssertTrue(controls.contains("struct AccessibleSectionCard"), "AccessibilityControls.swift must define AccessibleSectionCard")
+
+        for file in ["HomeView.swift", "JobsView.swift", "InsightsView.swift", "PipelineView.swift", "ResumeStudioPanels.swift"] {
+            let source = try String(contentsOf: sourcesDir.appendingPathComponent(file), encoding: .utf8)
+            XCTAssertTrue(
+                source.contains("AccessibleSectionCard("),
+                "\(file) must route its section card or panel helper through AccessibleSectionCard"
+            )
+        }
+    }
+
     private static func scanSource(
         _ source: String,
         fileName: String,
