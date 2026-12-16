@@ -955,13 +955,13 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	if maxCap <= 0 {
 		maxCap = jobinsight.DiversityPerCompany
 	}
-	newMaxCount, newTopCo := maxCanonicalCompanyCount(renderedKeys, g.recByKey, canonicalCo, jobinsight.DiversityWindow)
-	topMaxCount, topTopCo := maxCanonicalCompanyCount(topOpenKeys, g.recByKey, canonicalCo, jobinsight.DiversityWindow)
+	newMaxCount, newTopCo, newUnavoidable := maxCanonicalCompanyCount(renderedKeys, g.recByKey, canonicalCo, jobinsight.DiversityWindow, maxCap)
+	topMaxCount, topTopCo, topUnavoidable := maxCanonicalCompanyCount(topOpenKeys, g.recByKey, canonicalCo, jobinsight.DiversityWindow, maxCap)
 	st.Metrics = append(st.Metrics,
 		NewCeilingMetric(stageName, "new_roles_max_canonical_company", float64(newMaxCount), float64(maxCap),
-			fmt.Sprintf("company=%s count=%d window=%d", newTopCo, newMaxCount, jobinsight.DiversityWindow)),
+			fmt.Sprintf("company=%s count=%d window=%d unavoidable_surplus=%d rows=%d", newTopCo, newMaxCount, jobinsight.DiversityWindow, newUnavoidable, len(renderedKeys))),
 		NewCeilingMetric(stageName, "top_open_max_canonical_company", float64(topMaxCount), float64(maxCap),
-			fmt.Sprintf("company=%s count=%d window=%d", topTopCo, topMaxCount, jobinsight.DiversityWindow)),
+			fmt.Sprintf("company=%s count=%d window=%d unavoidable_surplus=%d rows=%d", topTopCo, topMaxCount, jobinsight.DiversityWindow, topUnavoidable, len(topOpenKeys))),
 	)
 
 	// 5. SectionExplore stratum coverage, disjointness from TopOpen, Source/PSelect validity.
@@ -1063,12 +1063,19 @@ func exceedsMaxAge(r ledger.Record, now time.Time, maxAge time.Duration) bool {
 	return now.Sub(ref) > maxAge
 }
 
-func maxCanonicalCompanyCount(keys []posting.Key, recByKey map[posting.Key]ledger.Record, co *samecompany.Companies, window int) (int, string) {
-	limit := min(len(keys), window)
-	counts := make(map[string]int, limit)
-	maxCount := 0
-	topCo := ""
-	for _, k := range keys[:limit] {
+// maxCanonicalCompanyCount is the most rows one canonical company holds in the
+// first window keys, leaving out over-cap rows Diversify could not avoid.
+// jobinsight.Diversify never drops a row: when a list runs out of rows from
+// companies still under perCompany, its deferred surplus fills the rest of the
+// window. Such a surplus row is unavoidable when no row of a company still
+// under the cap comes after it; it is counted in unavoidable instead. A surplus
+// row followed by an under-cap row is a capping failure and is counted.
+func maxCanonicalCompanyCount(keys []posting.Key, recByKey map[posting.Key]ledger.Record, co *samecompany.Companies, window, perCompany int) (maxCount int, topCo string, unavoidable int) {
+	ids := make([]string, len(keys))
+	surplus := make([]bool, len(keys))
+	running := make(map[string]int, len(keys))
+	lastUnderCap := -1
+	for i, k := range keys {
 		r, ok := recByKey[k]
 		if !ok {
 			continue
@@ -1077,13 +1084,32 @@ func maxCanonicalCompanyCount(keys []posting.Key, recByKey map[posting.Key]ledge
 		if id == "" {
 			continue
 		}
+		ids[i] = id
+		if running[id] >= perCompany {
+			surplus[i] = true
+		} else {
+			lastUnderCap = i
+		}
+		running[id]++
+	}
+	limit := min(len(keys), window)
+	counts := make(map[string]int, limit)
+	for i := 0; i < limit; i++ {
+		id := ids[i]
+		if id == "" {
+			continue
+		}
+		if surplus[i] && i > lastUnderCap {
+			unavoidable++
+			continue
+		}
 		counts[id]++
 		if counts[id] > maxCount || (counts[id] == maxCount && id < topCo) {
 			maxCount = counts[id]
 			topCo = id
 		}
 	}
-	return maxCount, topCo
+	return maxCount, topCo, unavoidable
 }
 
 func precisionAt5And10(rel eval.Relevance, orderingName string) (float64, float64, error) {
