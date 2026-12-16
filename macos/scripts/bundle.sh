@@ -196,6 +196,18 @@ fi
 
 codesign --verify --deep --strict "$APP"
 
+KEYCHAIN_TARGETS=("$APP" "$APPEX")
+if [ "$DISTRIBUTION" != "mas" ]; then
+  KEYCHAIN_TARGETS+=("$APP/Contents/Helpers/vani-apply-host")
+fi
+for target in "${KEYCHAIN_TARGETS[@]}"; do
+  ent_out="$(codesign -d --entitlements :- "$target" 2>/dev/null || true)"
+  if ! printf '%s\n' "$ent_out" | grep -q 'keychain-access-groups'; then
+    echo "bundle.sh: missing keychain-access-groups entitlement on $target" >&2
+    exit 1
+  fi
+done
+
 if [ "$DISTRIBUTION" = "mas" ]; then
   for target in \
     "$APP" \

@@ -56,6 +56,16 @@ import Foundation
 //                                            `vani answers similar`, pairs across the split only, ≤ 9 s, nothing logged;
 //                                            Safari reaches it through the agent, Chrome starts vani itself; either
 //                                            reply carries "timing":{"ms","via"[,"warm"]}, SimilarOp.Timing)
+//   {"op":"credPut","origin":"https://...","username":"...","password":"..."}
+//                                         -> {"ok":true,"origin":"...","updatedAt":"..."} | {"error","code"}
+//   {"op":"credGet","origin":"https://..."}
+//                                         -> {"found":false} | {"found":true,"origin","username","password","updatedAt"}
+//                                          | {"error","code"}
+//   {"op":"credListOrigins"}              -> {"origins":[...]} | {"error","code"}
+//   {"op":"credDelete","origin":"https://..."}
+//                                         -> {"ok":true,"removed":bool} | {"error","code"}
+//                                            Keychain-backed origin-scoped credentials (CredentialStore.swift);
+//                                            never written to bank.json, fill-reports.jsonl, or activity.jsonl.
 //   anything refused                      -> {"error":"..."}
 //   any op its lane has no room for       -> {"error":"...","code":"busy"}   (Safari, NativeLanes.swift: the
 //                                            request never ran; the Chrome host answers in order and has no lanes)
@@ -125,9 +135,11 @@ public enum NativeProtocol {
                               agent: AgentClient? = nil, jobs: JobsBackend? = nil,
                               openResume: (@Sendable (URL) -> Bool)? = nil,
                               similar: SimilarBackend? = nil,
-                              contacts: ContactsRunning? = nil) -> [String: Any] {
+                              contacts: ContactsRunning? = nil,
+                              credentials: CredentialStoring? = nil) -> [String: Any] {
         switch prepare(request, store: store, source: source, drafter: drafter, agent: agent, jobs: jobs,
-                       canOpenResume: openResume != nil, similar: similar, contacts: contacts) {
+                       canOpenResume: openResume != nil, similar: similar, contacts: contacts,
+                       credentials: credentials) {
         case .reply(let reply):
             return reply
         case .deferredOpen(let prepared):
@@ -144,7 +156,8 @@ public enum NativeProtocol {
                                agent: AgentClient? = nil, jobs: JobsBackend? = nil,
                                canOpenResume: Bool = false,
                                similar: SimilarBackend? = nil,
-                               contacts: ContactsRunning? = nil) -> HandleOutcome {
+                               contacts: ContactsRunning? = nil,
+                               credentials: CredentialStoring? = nil) -> HandleOutcome {
         if let req = request as? [String: Any], let op = req["op"] as? String {
             switch op {
             case "coverOpen":
@@ -159,7 +172,7 @@ public enum NativeProtocol {
         }
         do {
             return .reply(try dispatch(request, store: store, source: source, drafter: drafter, agent: agent, jobs: jobs,
-                                       similar: similar, contacts: contacts))
+                                       similar: similar, contacts: contacts, credentials: credentials))
         } catch {
             return .reply(["error": String(describing: error)])
         }
@@ -167,7 +180,8 @@ public enum NativeProtocol {
 
     private static func dispatch(_ request: Any, store: BankStore, source: Source, drafter: DraftRunner?,
                                  agent: AgentClient?, jobs: JobsBackend?,
-                                 similar: SimilarBackend?, contacts: ContactsRunning?) throws -> [String: Any] {
+                                 similar: SimilarBackend?, contacts: ContactsRunning?,
+                                 credentials: CredentialStoring?) throws -> [String: Any] {
         guard let req = request as? [String: Any], let op = req["op"] as? String else {
             throw BankError("request is not an object with an op")
         }
@@ -324,6 +338,8 @@ public enum NativeProtocol {
             return coverOp(op, req, store: store)
         case "resumePut", "resumeGet", "resumeInfo", "resumeDelete", "resumeRecent", "resumeUseRecent":
             return resumeOp(op, req, store: store, source: source)
+        case "credPut", "credGet", "credListOrigins", "credDelete":
+            return credentialOp(op, req, credentials: credentials)
         case "contacts":
             guard let body = req["request"] as? [String: Any], let op = body["op"] as? String, !op.isEmpty else {
                 return ["error": "contacts needs a request", "code": "E_BAD_REQUEST"]
@@ -411,6 +427,45 @@ public enum NativeProtocol {
             throw BankError("patch baseRev must be a non-negative integer")
         }
         return n
+    }
+
+    private static func credentialOp(_ op: String, _ req: [String: Any], credentials: CredentialStoring?) -> [String: Any] {
+        guard let credentials else {
+            return ["error": "credential storage is not available here", "code": "unsupported"]
+        }
+        // Credentials are isolated in macOS Keychain: never log to activity.jsonl, fill-reports.jsonl, or bank.json.
+        do {
+            switch op {
+            case "credListOrigins":
+                return ["origins": try credentials.listOrigins()]
+            case "credGet":
+                let origin = try CredentialValidation.origin(req["origin"])
+                guard let cred = try credentials.get(origin: origin.canonical) else {
+                    return ["found": false]
+                }
+                return [
+                    "found": true,
+                    "origin": cred.origin,
+                    "username": cred.username,
+                    "password": cred.password,
+                    "updatedAt": cred.updatedAt,
+                ]
+            case "credPut":
+                let origin = try CredentialValidation.origin(req["origin"])
+                let username = try CredentialValidation.username(req["username"])
+                let password = try CredentialValidation.password(req["password"])
+                let saved = try credentials.put(origin: origin.canonical, username: username, password: password)
+                return ["ok": true, "origin": saved.origin, "updatedAt": saved.updatedAt]
+            default: // credDelete
+                let origin = try CredentialValidation.origin(req["origin"])
+                let removed = try credentials.delete(origin: origin.canonical)
+                return ["ok": true, "removed": removed]
+            }
+        } catch let e as CredentialStoreError {
+            return ["error": e.message, "code": e.code]
+        } catch {
+            return ["error": String(describing: error), "code": "keychain"]
+        }
     }
 
     private static func coverOp(_ op: String, _ req: [String: Any], store: BankStore) -> [String: Any] {

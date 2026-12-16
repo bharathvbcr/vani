@@ -18,5 +18,9 @@
 	<array>
 		<string>HAUHVD8M37.dev.vbcr.vani</string>
 	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>HAUHVD8M37.dev.vbcr.vani</string>
+	</array>
 </dict>
 </plist>
