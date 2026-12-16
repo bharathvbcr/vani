@@ -43,11 +43,14 @@ describe("Chrome Web Store autofill-only build", () => {
   test("store manifest omits key and unlimitedStorage and adds no extra permissions or hosts", () => {
     const baseManifest = JSON.parse(readFileSync(join(root, "static/manifest.json"), "utf8")) as {
       host_permissions: string[];
+      optional_host_permissions?: string[];
     };
     const manifest = JSON.parse(readFileSync(join(storeDir, "manifest.json"), "utf8")) as {
       key?: unknown;
       permissions: string[];
       host_permissions: string[];
+      optional_host_permissions?: string[];
+      content_scripts?: Array<{ matches: string[] }>;
       background?: { service_worker?: string };
     };
 
@@ -55,7 +58,18 @@ describe("Chrome Web Store autofill-only build", () => {
     expect(manifest.permissions).not.toContain("unlimitedStorage");
     expect(manifest.permissions).toEqual(["storage", "activeTab", "scripting", "nativeMessaging"]);
     expect(manifest.host_permissions).toEqual(baseManifest.host_permissions);
-    expect(manifest.host_permissions.length).toBe(18);
+    expect(manifest.host_permissions.length).toBe(20);
+    expect(manifest.optional_host_permissions).toBeUndefined();
+    for (const disallowed of [
+      "https://*/*",
+      "<all_urls>",
+      "https://*.myworkday.com/*",
+      "https://*.rippling.com/*",
+      "https://*.oraclecloud.com/*",
+    ]) {
+      expect(manifest.host_permissions).not.toContain(disallowed);
+      expect(manifest.content_scripts?.[0]?.matches ?? []).not.toContain(disallowed);
+    }
     expect(manifest.background?.service_worker).toBe("background.js");
     expect(existsSync(join(storeDir, "chrome-key.json"))).toBe(false);
     expect(existsSync(join(storeDir, "crawler.js"))).toBe(false);

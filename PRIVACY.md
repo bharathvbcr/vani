@@ -105,7 +105,7 @@ When you configure boards for `vanid` ingestion, Vani sends read-only HTTP reque
 | `dc` | Dice | `mcp.dice.com/mcp` |
 | `ad` | Adzuna | `api.adzuna.com` |
 
-## Browser Extension Host Permissions (18)
+## Browser Extension Host Permissions (20)
 
 The Chrome and Safari WebExtension requests content-script access only for the following ATS host patterns (plus `activeTab` when you invoke it on another page):
 
@@ -127,6 +127,8 @@ The Chrome and Safari WebExtension requests content-script access only for the f
 - `https://*.successfactors.eu/*`
 - `https://*.sapsf.com/*`
 - `https://*.sapsf.eu/*`
+- `https://*.taleo.net/*`
+- `https://*.rippling-ats.com/*`
 
 ## Retention Windows
 
