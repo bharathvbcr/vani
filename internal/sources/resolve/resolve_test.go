@@ -72,6 +72,13 @@ func TestResolveDeterministicRegionalBoards(t *testing.T) {
 			wantATS:   posting.Dice,
 			wantToken: "dice",
 		},
+		{
+			name:      "jibe vendor host",
+			rawURL:    "https://amd.jibeapply.com/jobs?keywords=gpu",
+			wantATS:   posting.Jibe,
+			wantToken: "amd",
+			wantHost:  "amd.jibeapply.com",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

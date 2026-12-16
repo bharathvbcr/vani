@@ -86,7 +86,6 @@ func TestRegistryExhaustive(t *testing.T) {
 	// Custom-domain or user-URL adapters that cannot be matched by URL alone.
 	customHostATS := map[posting.ATS]bool{
 		posting.Eightfold:  true,
-		posting.Jibe:       true,
 		posting.Avature:    true,
 		posting.TalentBrew: true,
 		posting.Feed:       true,
@@ -164,7 +163,7 @@ func TestRegistryBoardHostAndSavedSearch(t *testing.T) {
 		posting.Workable, posting.Rippling,
 		posting.Recruitee, posting.Pinpoint, posting.BambooHR, posting.Personio,
 		posting.Breezy, posting.Teamtailor, posting.HireHive, posting.HiBob,
-		posting.JazzHR, posting.ICIMS,
+		posting.JazzHR, posting.ICIMS, posting.Jibe,
 		posting.Amazon, posting.Google, posting.Apple, posting.IBM,
 		posting.DEShaw, posting.Atlassian, posting.Meta, posting.Jobvite,
 	} {

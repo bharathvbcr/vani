@@ -28,8 +28,8 @@ type AdapterSpec struct {
 	TenantSuffix string
 	// MatchURL parses a public posting or listing URL into a Board (without
 	// Company). Nil for custom-domain or user-supplied URL adapters whose host
-	// cannot be recognized from a URL alone (Eightfold, Jibe, Avature,
-	// TalentBrew, Feed, Page).
+	// cannot be recognized from a URL alone (Eightfold, Avature, TalentBrew,
+	// Feed, Page).
 	MatchURL func(u *url.URL) (b Board, known bool, err error)
 	// SavedSearch reports whether `vani jobs ingest --save-search` should map
 	// a URL matched by MatchURL to this native adapter instead of falling back
@@ -274,6 +274,41 @@ func matchOracleHCMURL(u *url.URL) (Board, bool, error) {
 	return Board{}, false, nil
 }
 
+// matchJibeURL matches vendor-hosted *.jibeapply.com URLs only; custom vanity
+// domains are left unmatched because the client code cannot be read reliably
+// from an arbitrary host alone.
+func matchJibeURL(u *url.URL) (Board, bool, error) {
+	host := strings.ToLower(u.Hostname())
+	client, ok := strings.CutSuffix(host, ".jibeapply.com")
+	if !ok {
+		return Board{}, false, nil
+	}
+	if tenantHostReserved[client] {
+		return Board{}, false, nil
+	}
+	if TenantLabelProblem(client) != "" {
+		return Board{ATS: posting.Jibe}, true, fmt.Errorf("the host %q names no Jibe board", host)
+	}
+	q := u.Query()
+	search := strings.TrimSpace(q.Get("keywords"))
+	if search == "" {
+		search = strings.TrimSpace(q.Get("q"))
+	}
+	b := Board{
+		ATS:    posting.Jibe,
+		Token:  client,
+		Host:   host,
+		Search: search,
+	}
+	if loc := strings.TrimSpace(q.Get("location")); loc != "" {
+		if err := validateBoardParam("location", loc); err != nil {
+			return Board{}, true, err
+		}
+		b.Filters = map[string][]string{"location": {loc}}
+	}
+	return b, true, nil
+}
+
 var adapterSpecs = []AdapterSpec{
 	{
 		ATS:             posting.Greenhouse,
@@ -365,10 +400,12 @@ var adapterSpecs = []AdapterSpec{
 		SavedSearch: false,
 	},
 	{
-		ATS:         posting.Jibe,
-		Name:        "Jibe",
-		Host:        boardHostField,
-		SavedSearch: false,
+		ATS:            posting.Jibe,
+		Name:           "Jibe",
+		Host:           boardHostField,
+		MatchURL:       matchJibeURL,
+		SavedSearch:    true,
+		DiscoverSearch: true,
 	},
 	{
 		ATS:  posting.Gem,

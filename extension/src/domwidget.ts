@@ -87,6 +87,9 @@ export function isComboTrigger(el: Element): boolean {
     || LISTBOX_TRIGGER_DESCRIPTOR.haspopupRoles.includes(role);
 }
 
+/** Maximum composed-tree ancestor hops from an `<input>` to its enclosing `[role=combobox]` wrapper. */
+export const COMBO_WRAPPER_DEPTH = 6;
+
 /**
  * Enclosing `[role=combobox]` ancestor of an `<input>` element in the composed tree, if any.
  * Bounded so distant containers are never mistaken for a wrapper combobox.
@@ -94,8 +97,31 @@ export function isComboTrigger(el: Element): boolean {
 export function comboWrapperOf(el: Element): HTMLElement | null {
   if (el.localName !== "input") return null;
   let cur: Element | null = parentOf(el);
-  for (let d = 0; cur && d < 6; d++, cur = parentOf(cur)) {
+  for (let d = 0; cur && d < COMBO_WRAPPER_DEPTH; d++, cur = parentOf(cur)) {
     if (cur.getAttribute("role") === "combobox") return cur as HTMLElement;
   }
   return null;
+}
+
+/**
+ * Resolved `aria-expanded` state for a combobox trigger, falling back to its enclosing
+ * `[role=combobox]` wrapper only when unset on the trigger itself (`??` precedence).
+ */
+export function comboExpanded(trigger: Element): string | null {
+  return trigger.getAttribute("aria-expanded") ?? comboWrapperOf(trigger)?.getAttribute("aria-expanded") ?? null;
+}
+
+/**
+ * Whether `c` is a nested listbox toggle button (`button[aria-haspopup=listbox]` or
+ * `[role=button][aria-haspopup=listbox]`) belonging directly to `wrap`, with no
+ * intermediate `[role=combobox]` between them.
+ */
+export function isWrapperToggle(c: Element, wrap: HTMLElement | null): boolean {
+  if (!wrap || c === wrap) return false;
+  if (!isListboxValueButton(c) || c.getAttribute("role") === "combobox") return false;
+  if (!composedContains(wrap, c)) return false;
+  for (let cur: Element | null = parentOf(c); cur && cur !== wrap; cur = parentOf(cur)) {
+    if (cur.getAttribute("role") === "combobox") return false;
+  }
+  return true;
 }
