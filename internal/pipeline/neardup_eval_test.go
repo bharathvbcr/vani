@@ -327,6 +327,12 @@ func TestNearDupLedgerReplayEval(t *testing.T) {
 	}
 
 	if !diff.Passed {
+		for _, mm := range res.IngestMismatches {
+			t.Logf("ingest mismatch (%s): %s vs %s [category=%s]", mm.Kind, mm.KeyA, mm.KeyB, mm.Category)
+		}
+		for _, sm := range res.IngestSurvivorMismatches {
+			t.Logf("ingest survivor mismatch: key=%s expected=%s actual=%s [category=%s]", sm.Key, sm.Expected, sm.Actual, sm.Category)
+		}
 		for _, mm := range res.Mismatches {
 			t.Logf("mismatch (%s): %s vs %s [category=%s]", mm.Kind, mm.KeyA, mm.KeyB, mm.Category)
 		}

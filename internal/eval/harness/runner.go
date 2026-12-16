@@ -621,12 +621,13 @@ func runStage2CalibrationRelevance(suite Suite, g *goldenCorpus) (StageResult, e
 
 	defWeights := jobinsight.DefaultWeights()
 	opts := digest.Options{
-		Semantic:  g.semFn,
-		Rules:     suite.JobInsightDropRules(),
-		TitleRank: suite.TitleSignals.Rank,
-		Target:    g.matcher.HasTarget(),
-		Hits:      g.matcher.Hits,
-		Weights:   &defWeights,
+		Semantic:       g.semFn,
+		Rules:          suite.JobInsightDropRules(),
+		TitleRank:      suite.TitleSignals.Rank,
+		Target:         g.matcher.HasTarget(),
+		Hits:           g.matcher.Hits,
+		Weights:        &defWeights,
+		NewRolesMaxAge: -time.Second,
 	}
 
 	_, renderedKeys, _ := digest.RenderShown(g.recs, g.marksMap, stage2FixedNow, digest.Counts{}, opts)
@@ -760,12 +761,13 @@ func runStage3RankFit(suite Suite, g *goldenCorpus, overrideWeights *jobinsight.
 	}
 
 	fittedOpts := digest.Options{
-		Semantic:  g.semFn,
-		Rules:     suite.JobInsightDropRules(),
-		TitleRank: suite.TitleSignals.Rank,
-		Target:    g.matcher.HasTarget(),
-		Hits:      g.matcher.Hits,
-		Weights:   &fittedWeights,
+		Semantic:       g.semFn,
+		Rules:          suite.JobInsightDropRules(),
+		TitleRank:      suite.TitleSignals.Rank,
+		Target:         g.matcher.HasTarget(),
+		Hits:           g.matcher.Hits,
+		Weights:        &fittedWeights,
+		NewRolesMaxAge: -time.Second,
 	}
 	_, fittedKeys, _ := digest.RenderShown(g.recs, g.marksMap, stage2FixedNow, digest.Counts{}, fittedOpts)
 	orderings := []eval.Ordering{{Name: "digest_fitted", Keys: fittedKeys}}

@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
 )
 
 func TestDedupReplayArchiveRejectsMalformed(t *testing.T) {
@@ -271,5 +274,298 @@ func TestReplayDedupArchiveFailsWhenSwappedLifecycleOutcomesKeepPolicyTotalsEqua
 	diff := CompareDedupBaseline(base, swappedRes.Metrics)
 	if diff.Passed {
 		t.Fatalf("swapped lifecycle outcomes must fail CompareDedupBaseline even when aggregate PolicyCounts match: %+v", diff)
+	}
+}
+
+func TestDedupReplayArchiveValidatesBoardListings(t *testing.T) {
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	validListing := ReplayBoardListing{
+		Board: sources.Board{ATS: posting.Greenhouse, Token: "acme", Company: "Acme"},
+		Postings: []ReplayPosting{{
+			Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Engineer", Location: "Remote",
+		}},
+	}
+	if err := (&DedupReplayArchive{
+		Version: DedupReplayArchiveVersion,
+		Days: []ReplayDay{{
+			Day: 1, Now: now,
+			BoardListings: []ReplayBoardListing{{
+				Board: sources.Board{ATS: posting.Greenhouse},
+			}},
+		}},
+		GroundTruth: []ReplayClusterLabel{{Key: "gh:acme:1", ClusterID: "c1", Category: "ingest_url"}},
+	}).Validate(); err == nil {
+		t.Fatal("expected error for board_listing with empty token")
+	}
+	if err := (&DedupReplayArchive{
+		Version: DedupReplayArchiveVersion,
+		Days: []ReplayDay{{
+			Day: 1, Now: now,
+			BoardListings: []ReplayBoardListing{{
+				Board:    sources.Board{ATS: posting.Greenhouse, Token: "acme", Company: "Acme"},
+				Postings: []ReplayPosting{{ATS: posting.Greenhouse, Company: "Acme", Title: "Engineer"}},
+			}},
+		}},
+		GroundTruth: []ReplayClusterLabel{{Key: "gh:acme:1", ClusterID: "c1", Category: "ingest_url"}},
+	}).Validate(); err == nil {
+		t.Fatal("expected error for board_listing posting with empty key")
+	}
+	if err := (&DedupReplayArchive{
+		Version: DedupReplayArchiveVersion,
+		Days:    []ReplayDay{{Day: 1, Now: now, BoardListings: []ReplayBoardListing{validListing}}},
+		GroundTruth: []ReplayClusterLabel{{
+			Key: "gh:acme:1", ClusterID: "c1", IngestSurvivorKey: "gh:acme:1", Category: "ingest_url",
+		}},
+	}).Validate(); err == nil {
+		t.Fatal("expected error for ingest_survivor_key without ingest_cluster_id")
+	}
+}
+
+func TestReplayDedupArchiveIngestCheckpointDoesNotCreditPostIngestFolds(t *testing.T) {
+	t1 := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
+	desc := words("postonlyfold", 100)
+
+	// Two postings with identical descriptions (so AnnotateNearDuplicates folds
+	// them on Day 1) but no shared URL or requisition ID (so Reconcile never
+	// folds them on Day 1 or Day 2). Labeling them as an expected ingest fold
+	// must fail at the ingest checkpoint even though the final stage folds them
+	// and Day 2 re-lists both boards.
+	arch := &DedupReplayArchive{
+		Version: DedupReplayArchiveVersion,
+		Days: []ReplayDay{
+			{
+				Day: 1,
+				Now: t1.Add(time.Hour),
+				BoardListings: []ReplayBoardListing{
+					{
+						At:    t1,
+						Board: sources.Board{ATS: posting.Greenhouse, Token: "iso1", Company: "IsoCo"},
+						Postings: []ReplayPosting{{
+							Key: "gh:iso1:1", ATS: posting.Greenhouse, Company: "IsoCo",
+							Title: "Systems Engineer", Location: "Remote", Remote: true,
+							Description: desc,
+						}},
+					},
+					{
+						At:    t1.Add(time.Minute),
+						Board: sources.Board{ATS: posting.Lever, Token: "iso1", Company: "IsoCo"},
+						Postings: []ReplayPosting{{
+							Key: "lv:iso1:2", ATS: posting.Lever, Company: "IsoCo",
+							Title: "Systems Engineer", Location: "Remote", Remote: true,
+							Description: desc,
+						}},
+					},
+				},
+			},
+			{
+				Day: 2,
+				Now: t2.Add(time.Hour),
+				BoardListings: []ReplayBoardListing{
+					{
+						At:    t2,
+						Board: sources.Board{ATS: posting.Greenhouse, Token: "iso1", Company: "IsoCo"},
+						Postings: []ReplayPosting{{
+							Key: "gh:iso1:1", ATS: posting.Greenhouse, Company: "IsoCo",
+							Title: "Systems Engineer", Location: "Remote", Remote: true,
+							Description: desc,
+						}},
+					},
+					{
+						At:    t2.Add(time.Minute),
+						Board: sources.Board{ATS: posting.Lever, Token: "iso1", Company: "IsoCo"},
+						Postings: []ReplayPosting{{
+							Key: "lv:iso1:2", ATS: posting.Lever, Company: "IsoCo",
+							Title: "Systems Engineer", Location: "Remote", Remote: true,
+							Description: desc,
+						}},
+					},
+				},
+			},
+		},
+		GroundTruth: []ReplayClusterLabel{
+			{
+				Key: "gh:iso1:1", ClusterID: "c-iso", SurvivorKey: "gh:iso1:1",
+				IngestClusterID: "c-iso", IngestSurvivorKey: "gh:iso1:1", Category: "ingest_url",
+			},
+			{
+				Key: "lv:iso1:2", ClusterID: "c-iso", SurvivorKey: "gh:iso1:1",
+				IngestClusterID: "c-iso", IngestSurvivorKey: "gh:iso1:1", Category: "ingest_url",
+			},
+		},
+	}
+
+	res, err := ReplayDedupArchive(context.Background(), arch, 10*time.Second)
+	if err != nil {
+		t.Fatalf("ReplayDedupArchive: %v", err)
+	}
+	if res.Metrics.Overall.Recall != 1.0 || res.Metrics.Overall.TP != 1 {
+		t.Fatalf("expected final stage to fold pair (TP=1, Recall=1.0), got %+v", res.Metrics.Overall)
+	}
+	if res.Metrics.Ingest == nil {
+		t.Fatal("expected ingest stage metrics to be populated")
+	}
+	if res.Metrics.Ingest.Overall.TP != 0 || res.Metrics.Ingest.Overall.FN != 1 || res.Metrics.Ingest.Overall.Recall != 0.0 {
+		t.Fatalf("post-ingest fold must never count as ingest TP: got ingest=%+v", res.Metrics.Ingest.Overall)
+	}
+	if len(res.IngestMismatches) != 1 || res.IngestMismatches[0].Kind != "fn" {
+		t.Fatalf("expected 1 ingest FN mismatch, got %+v", res.IngestMismatches)
+	}
+	if len(res.IngestSurvivorMismatches) != 1 {
+		t.Fatalf("expected 1 ingest survivor mismatch, got %+v", res.IngestSurvivorMismatches)
+	}
+}
+
+func TestReplayDedupArchiveReconcilePartialPreservesAbsentPostings(t *testing.T) {
+	t1 := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 3, 3, 9, 0, 0, 0, time.UTC)
+	b := sources.Board{ATS: posting.Greenhouse, Token: "partco", Company: "PartCo"}
+
+	arch := &DedupReplayArchive{
+		Version: DedupReplayArchiveVersion,
+		Days: []ReplayDay{
+			{
+				Day: 1, Now: t1.Add(time.Hour),
+				BoardListings: []ReplayBoardListing{{
+					At: t1, Board: b, Partial: true,
+					Postings: []ReplayPosting{{
+						Key: "gh:partco:1", ATS: posting.Greenhouse, Company: "PartCo",
+						Title: "Role A", Location: "Remote", Description: words("parta", 90),
+					}},
+				}},
+			},
+			{
+				Day: 2, Now: t2.Add(time.Hour),
+				BoardListings: []ReplayBoardListing{{
+					At: t2, Board: b, Partial: true,
+					Postings: []ReplayPosting{{
+						Key: "gh:partco:2", ATS: posting.Greenhouse, Company: "PartCo",
+						Title: "Role B", Location: "Remote", Description: words("partb", 90),
+					}},
+				}},
+			},
+			{
+				Day: 3, Now: t3.Add(time.Hour),
+				BoardListings: []ReplayBoardListing{{
+					At: t3, Board: b, Partial: true,
+					Postings: []ReplayPosting{{
+						Key: "gh:partco:2", ATS: posting.Greenhouse, Company: "PartCo",
+						Title: "Role B", Location: "Remote", Description: words("partb", 90),
+					}},
+				}},
+			},
+		},
+		GroundTruth: []ReplayClusterLabel{
+			{
+				Key: "gh:partco:1", ClusterID: "c1", SurvivorKey: "gh:partco:1",
+				IngestClusterID: "c1", IngestSurvivorKey: "gh:partco:1",
+				Category: "ingest_url", ExpectedStatus: posting.Live,
+			},
+			{
+				Key: "gh:partco:2", ClusterID: "c2", SurvivorKey: "gh:partco:2",
+				IngestClusterID: "c2", IngestSurvivorKey: "gh:partco:2",
+				Category: "ingest_url", ExpectedStatus: posting.Live,
+			},
+		},
+	}
+
+	res, err := ReplayDedupArchive(context.Background(), arch, 10*time.Second)
+	if err != nil {
+		t.Fatalf("ReplayDedupArchive: %v", err)
+	}
+	if res.Metrics.LifecycleAccuracy != 1.0 || len(res.LifecycleMismatches) != 0 {
+		t.Fatalf("partial listings should not age absent postings to dead: mismatches=%+v", res.LifecycleMismatches)
+	}
+}
+
+func TestCompareDedupBaselineGatesIngestStageRegressions(t *testing.T) {
+	base := DedupEvalBaseline{
+		Schema: DedupEvalBaselineSchema,
+		Tolerances: DedupEvalTolerances{
+			PrecisionDrop:          0.0,
+			RecallDrop:             0.0,
+			F1Drop:                 0.0,
+			FalseMergeRateIncrease: 0.0,
+			SurvivorAccuracyDrop:   0.0,
+			LifecycleAccuracyDrop:  0.0,
+		},
+		Metrics: DedupEvalMetrics{
+			Schema:            DedupEvalMetricsSchema,
+			ArchiveVersion:    DedupReplayArchiveVersion,
+			Days:              3,
+			Postings:          4,
+			SurvivorAccuracy:  1.0,
+			LifecycleAccuracy: 1.0,
+			Overall: DedupCategoryMetrics{
+				Pairs: 6, TP: 2, FP: 0, TN: 4, FN: 0,
+				Precision: 1.0, Recall: 1.0, F1: 1.0, FalseMergeRate: 0.0,
+				SurvivorAccuracy: 1.0, LifecycleAccuracy: 1.0,
+			},
+			Categories: map[string]DedupCategoryMetrics{
+				"ingest_url": {
+					Pairs: 6, TP: 2, FP: 0, TN: 4, FN: 0,
+					Precision: 1.0, Recall: 1.0, F1: 1.0, FalseMergeRate: 0.0,
+					SurvivorAccuracy: 1.0, LifecycleAccuracy: 1.0,
+				},
+			},
+			Ingest: &DedupStageMetrics{
+				Postings:         4,
+				SurvivorAccuracy: 1.0,
+				Overall: DedupCategoryMetrics{
+					Pairs: 6, TP: 2, FP: 0, TN: 4, FN: 0,
+					Precision: 1.0, Recall: 1.0, F1: 1.0, FalseMergeRate: 0.0,
+					SurvivorAccuracy: 1.0, LifecycleAccuracy: 1.0,
+				},
+				Categories: map[string]DedupCategoryMetrics{
+					"ingest_url": {
+						Pairs: 6, TP: 2, FP: 0, TN: 4, FN: 0,
+						Precision: 1.0, Recall: 1.0, F1: 1.0, FalseMergeRate: 0.0,
+						SurvivorAccuracy: 1.0, LifecycleAccuracy: 1.0,
+					},
+				},
+			},
+		},
+	}
+
+	// Identical ingest + final metrics pass and render ingest rows.
+	okDiff := CompareDedupBaseline(base, base.Metrics)
+	if !okDiff.Passed {
+		t.Fatalf("identical metrics should pass: %+v", okDiff)
+	}
+	md := FormatDedupDiffMarkdown(okDiff)
+	if !strings.Contains(md, "Ingest (`Reconcile`)") || !strings.Contains(md, "`ingest:overall`") || !strings.Contains(md, "`ingest:ingest_url`") {
+		t.Errorf("expected ingest summary and rows in markdown:\n%s", md)
+	}
+
+	// Missed ingest fold fails even when final-stage metrics stay 1.0.
+	regressed := base.Metrics
+	regressed.Ingest = &DedupStageMetrics{
+		Postings:         4,
+		SurvivorAccuracy: 0.75,
+		Overall: DedupCategoryMetrics{
+			Pairs: 6, TP: 1, FP: 0, TN: 4, FN: 1,
+			Precision: 1.0, Recall: 0.5, F1: 0.6667, FalseMergeRate: 0.0,
+			SurvivorAccuracy: 0.75, LifecycleAccuracy: 1.0,
+		},
+		Categories: map[string]DedupCategoryMetrics{
+			"ingest_url": {
+				Pairs: 6, TP: 1, FP: 0, TN: 4, FN: 1,
+				Precision: 1.0, Recall: 0.5, F1: 0.6667, FalseMergeRate: 0.0,
+				SurvivorAccuracy: 0.75, LifecycleAccuracy: 1.0,
+			},
+		},
+	}
+	failDiff := CompareDedupBaseline(base, regressed)
+	if failDiff.Passed || len(failDiff.Regressions) == 0 {
+		t.Fatalf("expected ingest recall/survivor regression to fail CompareDedupBaseline: %+v", failDiff)
+	}
+
+	// Missing ingest stage entirely fails.
+	missingIngest := base.Metrics
+	missingIngest.Ingest = nil
+	missDiff := CompareDedupBaseline(base, missingIngest)
+	if missDiff.Passed {
+		t.Fatal("expected missing ingest metrics to fail CompareDedupBaseline")
 	}
 }

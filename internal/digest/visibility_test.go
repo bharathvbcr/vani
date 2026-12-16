@@ -293,13 +293,14 @@ func TestDigestSuppressesDeferredScrapes(t *testing.T) {
 	if _, err := rc.ReconcilePartial(ctx, liBoard, []posting.Posting{newScrape, digScrape}, t0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rc.Reconcile(ctx, ghBoard, []posting.Posting{freshATS}, t0); err != nil {
+	day31 := t0.Add(31 * 24 * time.Hour)
+	if _, err := rc.Reconcile(ctx, ghBoard, []posting.Posting{freshATS}, day31.Add(-24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	for _, ev := range []ledger.Event{
 		{V: ledger.SchemaVersion, At: t0.Add(time.Hour), Key: newKey, Status: posting.Explained, Annotations: map[string]string{ledger.AnnRank: "90"}},
 		{V: ledger.SchemaVersion, At: t0.Add(time.Hour), Key: digKey, Status: posting.Digested, Annotations: map[string]string{ledger.AnnRank: "85"}},
-		{V: ledger.SchemaVersion, At: t0.Add(time.Hour), Key: freshATS.Key, Status: posting.Explained, Annotations: map[string]string{ledger.AnnRank: "80"}},
+		{V: ledger.SchemaVersion, At: day31.Add(-23 * time.Hour), Key: freshATS.Key, Status: posting.Explained, Annotations: map[string]string{ledger.AnnRank: "80"}},
 	} {
 		if err := l.Append(ctx, ev); err != nil {
 			t.Fatal(err)
@@ -307,7 +308,6 @@ func TestDigestSuppressesDeferredScrapes(t *testing.T) {
 	}
 
 	// Day 31: ExpireScrapes defers both scrapes (moving LastEvent to day31 while preserving old ScrapeSeenAtKey).
-	day31 := t0.Add(31 * 24 * time.Hour)
 	rep, err := pipeline.ExpireScrapes(ctx, l, day31, pipeline.ScrapeExpiryOptions{})
 	if err != nil {
 		t.Fatal(err)
