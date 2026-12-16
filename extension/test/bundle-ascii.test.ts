@@ -59,9 +59,14 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // k-eval #675/#681/#686; main at 04e7cafe), dist-chrome and dist-safari identical: content.js 455,159 B (444.5 KB),
   // popup.js 186,581 B (182.2 KB), background.js 177,572 B (173.4 KB), crawler.js 160,677 B (156.9 KB), total of the
   // four 979,989 B (957.0 KB). Only the total was over (by 21 B), so only it moved.
+  // Measured on the combined integ23/all branch (Stitch batch 23: l-ext #694 popup Track fields, #700 popup field
+  // validation, #702 focus handoff and overflow tabindex; l-pipe and l-mac add no extension code; main at 0ba5d4ed),
+  // dist-chrome and dist-safari identical: content.js 456,469 B (445.8 KB), popup.js 192,663 B (188.1 KB),
+  // background.js 177,572 B (173.4 KB), crawler.js 160,677 B (156.9 KB), total of the four 987,381 B (964.2 KB).
+  // Only popup.js was over (by 151 B), so only it moved.
   // Each ceiling is the measurement plus ~8 KB, rounded up to a whole KB; the total is the measured total plus ~10 KB.
   "content.js": 450 * KB,
-  "popup.js": 188 * KB,
+  "popup.js": 197 * KB,
   "background.js": 177 * KB,
   "crawler.js": 165 * KB,
 };
