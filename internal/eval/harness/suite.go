@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"regexp"
@@ -268,6 +269,11 @@ func (s Suite) Validate() error {
 		if c.Name == "" || c.Key == "" || strings.TrimSpace(c.Title) == "" {
 			return fmt.Errorf("wire_llm_cases[%d] missing name, key, or title", i)
 		}
+		// runWireLLMCase asserts only expected_reading and expect_unsure: a
+		// case with neither passes whatever the reply is.
+		if len(c.ExpectedReading) == 0 && !c.ExpectUnsure {
+			return fmt.Errorf("wire_llm_cases[%d] (%s) asserts nothing: set expected_reading or expect_unsure", i, c.Name)
+		}
 		if !canonicalTitle(c.Title) {
 			return fmt.Errorf("wire_llm_cases[%d] (%s) title must be one trimmed line (the mock keys replies by it)", i, c.Name)
 		}
@@ -364,16 +370,23 @@ func CheckPersonalDataHygiene(raw []byte) error {
 	return hygieneWalk(doc, "$")
 }
 
-// hygieneWalk applies hygieneText to every decoded object key and string. A
-// key joins the reported path only after it passed.
+// hygieneWalk applies hygieneText to every decoded object key and string.
+// A key is checked as decoded (a tab or newline a pattern needs is still one)
+// and quoted (the forbidden field names are matched with their quotes). The
+// reported path names keys by their sorted position, never by their text:
+// keys that each pass can still spell a phone number once joined.
 func hygieneWalk(v any, path string) error {
 	switch t := v.(type) {
 	case map[string]any:
-		for k, child := range t {
-			if err := hygieneText(strconv.Quote(k), "a key in "+path); err != nil {
+		for i, k := range slices.Sorted(maps.Keys(t)) {
+			where := fmt.Sprintf("key %d of %s", i, path)
+			if err := hygieneText(k, where); err != nil {
 				return err
 			}
-			if err := hygieneWalk(child, path+"."+k); err != nil {
+			if err := hygieneText(strconv.Quote(k), where); err != nil {
+				return err
+			}
+			if err := hygieneWalk(t[k], fmt.Sprintf("%s.<key %d>", path, i)); err != nil {
 				return err
 			}
 		}

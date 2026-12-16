@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -266,5 +267,99 @@ func TestSensitivityRequiresDeclaredBreach(t *testing.T) {
 		if r.Passed && !slices.Contains(r.BreachedMetrics, r.ExpectedBreach) {
 			t.Errorf("%s passed without its declared breach %q (breached %v)", r.Name, r.ExpectedBreach, r.BreachedMetrics)
 		}
+	}
+}
+
+// PR #660 review round 2: a wire case with no expectation would pass any
+// reply, malformed JSON included. One that expects only a failed reading, or
+// only Rule 7's unsure, still asserts something and stays valid.
+func TestValidateRejectsWireCaseWithoutAssertions(t *testing.T) {
+	s := cloneSuite(loadReviewSuite(t))
+	c := s.WireLLMCases[0]
+	c.ExpectedReading, c.ExpectedValue, c.ExpectedDetail, c.ExpectUnsure = nil, nil, nil, false
+	s.WireLLMCases = append(slices.Clone(s.WireLLMCases[1:]), c)
+	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "asserts nothing") {
+		t.Fatalf("Validate accepted a wire case with no assertion: %v", err)
+	}
+	for name, mod := range map[string]func(*WireLLMCase){
+		"failed reading only": func(c *WireLLMCase) { c.ExpectedReading = map[string]string{"role_fit": "failed"} },
+		"unsure only":         func(c *WireLLMCase) { c.ExpectUnsure = true },
+	} {
+		s := cloneSuite(loadReviewSuite(t))
+		c := s.WireLLMCases[0]
+		c.ExpectedReading, c.ExpectedValue, c.ExpectedDetail, c.ExpectUnsure = nil, nil, nil, false
+		mod(&c)
+		s.WireLLMCases = append(slices.Clone(s.WireLLMCases[1:]), c)
+		if err := s.Validate(); err != nil {
+			t.Errorf("%s: Validate: %v", name, err)
+		}
+	}
+}
+
+// PR #660 review round 2: a key is checked as decoded, and the error path
+// never carries key text (keys that pass one by one can still join into a
+// phone-shaped path).
+func TestPersonalDataHygieneChecksDecodedKeys(t *testing.T) {
+	for name, raw := range map[string]string{
+		"tab-separated phone key":     `{"555\t234\t5678":"synthetic"}`,
+		"phone key, unsafe child":     `{"555\t234\t5678":"id 123\u002d45-6789"}`,
+		"newline-separated phone key": `{"555\n234\n5678":"synthetic"}`,
+	} {
+		err := CheckPersonalDataHygiene([]byte(raw))
+		if err == nil {
+			t.Errorf("%s: CheckPersonalDataHygiene accepted %s", name, raw)
+			continue
+		}
+		if strings.Contains(err.Error(), "555") || strings.Contains(err.Error(), "5678") {
+			t.Errorf("%s: hygiene error carries key text: %v", name, err)
+		}
+	}
+	// Keys that each pass, under an unsafe child: the path names no key.
+	err := CheckPersonalDataHygiene([]byte(`{"555":{"234":{"5678":"id 123\u002d45-6789"}}}`))
+	if err == nil {
+		t.Fatal("CheckPersonalDataHygiene accepted an SSN-shaped value")
+	}
+	if strings.Contains(err.Error(), "555") || strings.Contains(err.Error(), "5678") {
+		t.Errorf("hygiene error path carries key text: %v", err)
+	}
+	if err := CheckPersonalDataHygiene([]byte(`{"role_fit":{"note":"synthetic"}}`)); err != nil {
+		t.Errorf("clean fixture rejected: %v", err)
+	}
+}
+
+// PR #660 review round 2: stage 3 fits the shares on the base it scores the
+// fitted digest with (domain_fit scoring and the accepted calibrations), not
+// on the default weights, which have neither.
+func TestStage3FitsOnTheScoredBase(t *testing.T) {
+	var accepted, refused rankfit.PlattFit
+	accepted.Accepted = true
+	accepted.Calibration = jobinsight.Calibration{A: 1, B: 0.5}
+	refused.Calibration = jobinsight.Calibration{A: 9, B: 9}
+
+	if def := jobinsight.DefaultWeights(); def.UseDomainFit || len(def.Calibration) != 0 || len(def.SlotCalibration) != 0 {
+		t.Fatalf("default weights now carry domain fit or calibration; this test's contrast is stale: %+v", def)
+	}
+	f, base := stage3Base("b", accepted, refused, accepted)
+	if f.Shares != nil {
+		t.Fatal("stage3Base set shares before the fit")
+	}
+	if !base.UseDomainFit {
+		t.Error("fit base does not score domain_fit")
+	}
+	if got := base.SlotCalibration[jobinsight.CalibrationKey{Backend: "b", Slot: "role_fit"}]; got != accepted.Calibration {
+		t.Errorf("fit base role_fit calibration = %v, want the accepted fit", got)
+	}
+	if _, ok := base.SlotCalibration[jobinsight.CalibrationKey{Backend: "b", Slot: "domain_fit"}]; ok {
+		t.Error("fit base carries the refused domain_fit calibration")
+	}
+	if base.Calibration["b"] != accepted.Calibration {
+		t.Errorf("fit base fallback calibration = %v, want the accepted fit", base.Calibration)
+	}
+	// The fitted weights differ from the base only in the shares.
+	shares := rankfit.Shares{Fit: 0.5, Coverage: 0.1, Semantic: 0.1, Keyword: 0.1, Title: 0.1, Employer: 0.05, KBMatch: 0.05}
+	f.Shares = &shares
+	fitted := f.Apply(base)
+	if fitted.UseDomainFit != base.UseDomainFit || !reflect.DeepEqual(fitted.Calibration, base.Calibration) || !reflect.DeepEqual(fitted.SlotCalibration, base.SlotCalibration) {
+		t.Errorf("fitted weights score other evidence than the fit base:\nbase   %+v\nfitted %+v", base, fitted)
 	}
 }

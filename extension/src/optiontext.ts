@@ -46,13 +46,22 @@ export function byIds(ids: string, el: Element, max = MAX_LABEL): string {
   return clean(ids.split(/\s+/).filter(Boolean).map(id => root.getElementById?.(id) ?? doc.getElementById(id)).filter(Boolean).map(n => ownText(n!, max)).join(" "), max);
 }
 
-/** Option label for a native radio/checkbox or ARIA radio/checkbox option. */
+/**
+ * Option label for a native radio/checkbox or ARIA radio/checkbox option, bounded at the scan's MAX_LABEL. A fill
+ * choosing among a group's options reads optionLabelUpTo with a larger bound (fill.ts), so options sharing a long prefix
+ * stay told apart.
+ */
 export function optionLabel(el: HTMLElement): string {
+  return optionLabelUpTo(el, MAX_LABEL);
+}
+
+/** optionLabel bounded at max (a separate function: optionLabel is passed to Array.map, whose index must not be a bound). */
+export function optionLabelUpTo(el: HTMLElement, max: number): string {
   const labels = (el as HTMLInputElement).labels;
-  if (labels && labels.length > 0) { const t = ownText(labels[0]!); if (t) return t; }
+  if (labels && labels.length > 0) { const t = ownText(labels[0]!, max); if (t) return t; }
   const lb = el.getAttribute("aria-labelledby");
-  if (lb) { const t = byIds(lb, el); if (t) return t; }
-  return clean(el.getAttribute("aria-label")) || ownText(el) || clean((el as HTMLInputElement).value);
+  if (lb) { const t = byIds(lb, el, max); if (t) return t; }
+  return clean(el.getAttribute("aria-label"), max) || ownText(el, max) || clean((el as HTMLInputElement).value, max);
 }
 
 /**

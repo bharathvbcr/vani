@@ -99,6 +99,14 @@ func TestBelowStaff(t *testing.T) {
 		{"multi-requirement with longevity keeps staff when largest ask is 7+", "For over 20 years we served enterprises. 3+ years leading teams; 8+ years building systems.", "", false},
 		{"leadership ask past the window keeps staff", "5+ years of Go; 8+ years of leadership and management experience.", "", false},
 		{"longevity with an unrelated comma clause still ignored", "For over 15 years, Acme has built experience platforms. 5+ years of Go.", "senior", true},
+		// PR #660 review round 2.
+		{"abbreviation keeps the leadership ask", "5+ years of Go; 8 years of leadership in U.S. engineering teams required.", "", false},
+		{"comma list keeps the leadership ask", "5+ years of Go; 8+ years of leadership, management, or mentoring experience.", "", false},
+		{"parenthetical keeps the leadership ask", "5+ years of Go. You must have, at minimum, 8 years of leadership.", "", false},
+		{"role tenure keeps staff", "5+ years of Go; 8+ years serving as a technical lead.", "", false},
+		{"history after a list comma is still history", "20 years of leadership, and we are now hiring engineers for platform work. 5+ years of Go.", "senior", true},
+		{"history with an abbreviation is still history", "20 years of leadership in U.S. markets. 5+ years of Go.", "senior", true},
+		{"a real sentence end still ends the clause", "20 years of leadership in AI. Experience with Go: 5+ years.", "senior", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, ok := BelowStaff(tc.text)
@@ -128,6 +136,15 @@ func TestRequiredLongevityCueYieldsToExperienceAsk(t *testing.T) {
 		{"qualifier after a comma", "5+ years of Go; 8+ years of leadership, experience required.", 8},
 		{"qualifier before a comma", "Experience required, 8+ years of leadership. 5+ years of Go.", 8},
 		{"truncated clause is not proof of no ask", "5+ years of Go; 8+ years of leadership " + strings.Repeat("and cross functional collaboration ", 8) + "experience.", 8},
+		// PR #660 review round 2. Bare counts ("8 years", no "+") so the
+		// requirement-shape rule does not decide these: the clause has to.
+		{"abbreviation period is not a clause end after", "5+ years of Go; 8 years of leadership in U.S. engineering teams required.", 8},
+		{"abbreviation period is not a clause end before", "5+ years of Go; must have e.g. 8 years of leadership in teams.", 8},
+		{"comma list runs on to its ask", "5+ years of Go; 8 years of leadership, management, or mentoring experience.", 8},
+		{"parenthetical at minimum keeps the ask before it", "5+ years of Go. You must have, at minimum, 8 years of leadership.", 8},
+		{"plus form is a requirement shape", "5+ years of Go; 8+ years of leadership in engineering teams.", 8},
+		{"role tenure is an ask", "5+ years of Go; 8 years serving as a technical lead.", 8},
+		{"range is a requirement shape", "5+ years of Go; 8-10 years serving enterprise teams as a lead.", 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got, ok := Required(tc.text); !ok || got != tc.want {

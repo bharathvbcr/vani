@@ -706,8 +706,12 @@ func runStage3RankFit(suite Suite, g *goldenCorpus, overrideWeights *jobinsight.
 			fmt.Sprintf("accepted=%v baseline=%.4f heldout=%.4f", fallbackFit.Accepted, fallbackFit.HeldOut.BaselineBrier, fallbackFit.HeldOut.HeldOutBrier)),
 	)
 
-	// 2. Pairwise weight fit via rankfit.Fit.
-	baseWeights := jobinsight.DefaultWeights()
+	// 2. Pairwise weight fit via rankfit.Fit, on the base the fitted digest is
+	// scored with: the accepted calibration and domain_fit scoring are applied
+	// first, as vani rankfit applies its calibration before fitting the
+	// weights (cmd/vani/rankfitcmd.go). Fitting on uncalibrated role_fit
+	// evidence would validate shares for features the digest does not use.
+	rfFile, baseWeights := stage3Base(suite.PrimaryBackend, roleFit, domainFit, fallbackFit)
 	rc := jobinsight.NewRankContext(g.recs, g.marksMap, stage2FixedNow)
 	rc.Semantic = g.semFn
 	rc.DropRules = suite.JobInsightDropRules()
@@ -748,14 +752,8 @@ func runStage3RankFit(suite Suite, g *goldenCorpus, overrideWeights *jobinsight.
 		fmt.Sprintf("hand=%.4f pairs=%d converged=%v", fitRes.HandAccuracy, fitRes.HeldOutPairs, fitRes.Converged),
 	))
 
-	// 3. Apply fitted weights & calibrations via rankfit.File.Apply and rerank.
-	rfFile := rankfit.File{
-		V:            rankfit.FileVersion,
-		FittedAt:     stage2FixedNow,
-		Shares:       &fitRes.Shares,
-		UseDomainFit: true,
-	}
-	installAcceptedPlatt(&rfFile, suite.PrimaryBackend, roleFit, domainFit, fallbackFit)
+	// 3. Apply the fitted shares over that same base and rerank.
+	rfFile.Shares = &fitRes.Shares
 	fittedWeights := rfFile.Apply(baseWeights)
 	if overrideWeights != nil {
 		fittedWeights = *overrideWeights
@@ -786,6 +784,19 @@ func runStage3RankFit(suite Suite, g *goldenCorpus, overrideWeights *jobinsight.
 // installAcceptedPlatt puts into f only the Platt fits that passed their
 // held-out gate, as vani rank-fit does (cmd/vani/rankfitcmd.go): a refused fit
 // is one production would not apply, so the fitted relevance must not use it.
+// stage3Base is the rankfit file stage 3 writes, without its shares yet, and
+// the weights it fits and scores on: the default weights with domain_fit
+// scoring and the calibrations production would accept.
+func stage3Base(backend string, roleFit, domainFit, fallbackFit rankfit.PlattFit) (rankfit.File, jobinsight.Weights) {
+	f := rankfit.File{
+		V:            rankfit.FileVersion,
+		FittedAt:     stage2FixedNow,
+		UseDomainFit: true,
+	}
+	installAcceptedPlatt(&f, backend, roleFit, domainFit, fallbackFit)
+	return f, f.Apply(jobinsight.DefaultWeights())
+}
+
 func installAcceptedPlatt(f *rankfit.File, backend string, roleFit, domainFit, fallbackFit rankfit.PlattFit) {
 	slots := map[string]jobinsight.Calibration{}
 	if roleFit.Beats() {

@@ -27,7 +27,7 @@ import { fillAlreadyRecording, noteFillRecording } from "./frames";
 import { type SearchMemo, createSearchMemo, searchKey } from "./searchmemo";
 import { PROMPT_BOX, chipLabel, isPromptInput, knownPromptMode, notePromptMode, promptBox, promptChips, promptOptions, promptPopup, promptValue } from "./workdayprompt";
 import { DRAFT_VALUE_ATTR, clearDraftUserEdit, draftHeld, pinDraftValue } from "./readback";
-import { comboOptionText, comboOptionTextUpTo, optionLabel } from "./optiontext";
+import { comboOptionText, comboOptionTextUpTo, optionLabelUpTo } from "./optiontext";
 
 /** The detail text of the outcomes the cover and file paths report; the fill report maps them to its enum. */
 export const NO_COVER_CHOSEN = "no cover letter chosen for this job";
@@ -423,6 +423,16 @@ function setSelect(el: HTMLSelectElement, values: string[], question: string): {
 }
 
 /**
+ * Bound on an option's text when a fill chooses among and reads back options (combobox options, native radio and checkbox
+ * labels). Larger than the scan's MAX_LABEL: options whose labels share a 300-character prefix (long consent statements)
+ * must stay told apart, as the uncut text read before the shared reader (optiontext.ts) did. Page text is untrusted, so it
+ * is still bounded.
+ */
+const FILL_OPTION_MAX = 4096;
+const fillOptionText = (el: Element): string => comboOptionTextUpTo(el, FILL_OPTION_MAX);
+const fillGroupLabel = (el: HTMLInputElement): string => optionLabelUpTo(el, FILL_OPTION_MAX);
+
+/**
  * Click radio/checkbox members to reach the wanted state; a click is how sites listen.
  * Success is the checked state afterwards. A click that does not stick, or an empty wanted
  * value, is not a fill.
@@ -436,13 +446,14 @@ function setGroup(els: HTMLInputElement[], values: string[], single: boolean, qu
     if (box.checked !== want) byFill(() => box.click());
     return { ok: box.checked === want, partial: false };
   }
-  // Read at fill time with the scan's own reader (optionLabel): the scan's copy can be stale when the page re-rendered the group.
-  const labels = els.map(optionLabel);
+  // Read at fill time with the scan's own reader (optionLabel's rules) at the fill's bound: the scan's copy can be stale when
+  // the page re-rendered the group, and its 300-character cut can make two options that share a long prefix read the same.
+  const labels = els.map(fillGroupLabel);
   const multiple = els.some(el => el.type !== "radio");
   const { indices, missing, inferred } = resolveChoiceIndices(labels, values, question, multiple);
   if (indices.length === 0) return { ok: false, partial: false };
   const want = new Set(indices);
-  const before = els.map((el, i) => (want.has(i) ? optionLabel(el) : ""));
+  const before = els.map((el, i) => (want.has(i) ? fillGroupLabel(el) : ""));
   for (let i = 0; i < els.length; i++) {
     const el = els[i]!;
     const on = want.has(i);
@@ -452,7 +463,7 @@ function setGroup(els: HTMLInputElement[], values: string[], single: boolean, qu
   for (let i = 0; i < els.length; i++) {
     const el = els[i]!;
     const on = want.has(i);
-    if (el.checked !== on || (on && optionLabel(el) !== before[i])) return { ok: false, partial: false };
+    if (el.checked !== on || (on && fillGroupLabel(el) !== before[i])) return { ok: false, partial: false };
   }
   return { ok: true, partial: (multiple && missing > 0) || inferred };
 }
@@ -567,14 +578,6 @@ interface DriveSeen { emptyList?: boolean; typed?: boolean; why?: Detail; option
  * happen (`seen.why` says which); "check" when the choice was made but the widget cannot show which
  * (fill it for review); "ok" when it shows the chosen option.
  */
-/**
- * Bound on an option's text when a fill chooses among and reads back combobox options. Larger than the scan's MAX_LABEL:
- * options whose labels share a 300-character prefix (long consent statements) must stay told apart, as the uncut text
- * read before the shared reader (optiontext.ts) did. Page text is untrusted, so it is still bounded.
- */
-const FILL_OPTION_MAX = 4096;
-const fillOptionText = (el: Element): string => comboOptionTextUpTo(el, FILL_OPTION_MAX);
-
 async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => string | null, typed: string, typeahead = false, seen: DriveSeen = {},
   late?: (options: string[]) => Promise<string | null>, ctl?: DriveCtl): Promise<false | "ok" | "check"> {
   if (isPromptInput(trigger)) return false; // a Workday prompt is driven by drivePrompt alone
