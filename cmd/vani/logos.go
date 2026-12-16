@@ -89,7 +89,11 @@ func refreshLogos(ctx context.Context, cfg config.Config, stateDir string, now t
 func (w *wired) refreshLogos(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, logoRunBudget)
 	defer cancel()
-	res, missing, err := refreshLogos(ctx, w.cfg, w.stateDir, time.Now(), false)
+	w.mu.Lock()
+	cfg := w.cfg
+	stateDir := w.stateDir
+	w.mu.Unlock()
+	res, missing, err := refreshLogos(ctx, cfg, stateDir, time.Now(), false)
 	w.warnLogos(res, missing, err)
 }
 

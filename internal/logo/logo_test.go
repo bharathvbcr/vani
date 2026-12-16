@@ -8,7 +8,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -366,4 +369,209 @@ type doerFunc func(*http.Request) (*http.Response, error)
 
 func (f doerFunc) Do(ctx context.Context, r *http.Request) (*http.Response, error) {
 	return f(r.WithContext(ctx))
+}
+
+// BenchmarkRefresh50DomainsWithSlowAndHangingHosts measures Cache.Refresh across
+// MaxPerRun (50) domains with a mix of fast hosts, slow hosts, and hanging hosts
+// whose requests time out.
+func BenchmarkRefresh50DomainsWithSlowAndHangingHosts(b *testing.B) {
+	sources := make([]Source, MaxPerRun)
+	for i := range MaxPerRun {
+		sources[i] = Source{Domain: fmt.Sprintf("www.d%02d.example.com", i)}
+	}
+	d := doerFunc(func(r *http.Request) (*http.Response, error) {
+		host := r.URL.Hostname()
+		var delay time.Duration
+		hanging := false
+		switch host {
+		case "www.d00.example.com", "www.d15.example.com", "www.d30.example.com":
+			// Hanging host: each probe stalls until per-request timeout (25ms) or context cancel.
+			delay = 25 * time.Millisecond
+			hanging = true
+		case "www.d05.example.com", "www.d10.example.com", "www.d20.example.com",
+			"www.d25.example.com", "www.d35.example.com", "www.d40.example.com", "www.d45.example.com":
+			delay = 15 * time.Millisecond
+		default:
+			delay = 2 * time.Millisecond
+		}
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		case <-timer.C:
+		}
+		if hanging {
+			return nil, context.DeadlineExceeded
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"image/png"}},
+			Body:       http.NoBody,
+		}, nil
+	})
+	// Use a real PNG body via bytes.NewReader so Sniff succeeds.
+	dWithBody := doerFunc(func(r *http.Request) (*http.Response, error) {
+		resp, err := d.Do(r.Context(), r)
+		if err != nil {
+			return nil, err
+		}
+		resp.Body = newBytesReadCloser(pngBytes)
+		return resp, nil
+	})
+
+	b.ResetTimer()
+	for b.Loop() {
+		b.StopTimer()
+		c := Cache{Dir: b.TempDir()}
+		b.StartTimer()
+		res, err := c.Refresh(context.Background(), dWithBody, sources, time.Now(), false)
+		if err != nil {
+			b.Fatalf("Refresh: %v", err)
+		}
+		if res.Fetched != 47 || res.Failed != 3 {
+			b.Fatalf("got %+v, want Fetched=47 Failed=3", res)
+		}
+	}
+}
+
+type bytesReadCloser struct{ *bytes.Reader }
+
+func (bytesReadCloser) Close() error { return nil }
+
+func newBytesReadCloser(b []byte) bytesReadCloser {
+	return bytesReadCloser{bytes.NewReader(b)}
+}
+
+func TestRefreshConcurrentBoundedAndSorted(t *testing.T) {
+	c := Cache{Dir: t.TempDir()}
+	var (
+		active    atomic.Int64
+		maxActive atomic.Int64
+		seenMu    sync.Mutex
+		seenHosts = map[string]bool{}
+	)
+	d := doerFunc(func(r *http.Request) (*http.Response, error) {
+		cur := active.Add(1)
+		for {
+			prev := maxActive.Load()
+			if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer active.Add(-1)
+
+		host := r.URL.Hostname()
+		seenMu.Lock()
+		seenHosts[host] = true
+		seenMu.Unlock()
+
+		time.Sleep(15 * time.Millisecond)
+		if strings.HasPrefix(host, "www.fail") {
+			return &http.Response{
+				StatusCode: http.StatusInternalServerError,
+				Header:     http.Header{},
+				Body:       http.NoBody,
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"image/png"}},
+			Body:       newBytesReadCloser(pngBytes),
+		}, nil
+	})
+
+	sources := []Source{{Domain: "../bad"}}
+	for i := range 16 {
+		sources = append(sources, Source{Domain: fmt.Sprintf("www.ok%02d.example.com", i)})
+	}
+	for i := range 4 {
+		sources = append(sources, Source{Domain: fmt.Sprintf("www.fail%02d.example.com", i)})
+	}
+	res, err := c.Refresh(context.Background(), d, sources, time.Now(), false)
+	if err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if res.Fetched != 16 || res.Failed != 5 || res.Deferred != 0 {
+		t.Fatalf("got %+v, want Fetched=16 Failed=5 Deferred=0", res)
+	}
+	if !slices.IsSorted(res.Errors) {
+		t.Fatalf("Errors not sorted by domain: %v", res.Errors)
+	}
+	if peak := maxActive.Load(); peak <= 1 || peak > refreshWorkers {
+		t.Fatalf("max concurrent fetches = %d, want in (1, %d]", peak, refreshWorkers)
+	}
+}
+
+// A host that hangs holds only its own worker: the other domains are fetched
+// while it hangs, and when its request fails (as egress's request timeout
+// fails it) only that domain is recorded failed.
+func TestRefreshHangingDomainDoesNotHoldOthers(t *testing.T) {
+	c := Cache{Dir: t.TempDir()}
+	var okDone atomic.Int64
+	release := make(chan struct{})
+	d := doerFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Hostname() == "www.hang.example.com" {
+			select {
+			case <-release:
+				return nil, errors.New("request timed out")
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
+		defer func() {
+			if okDone.Add(1) == 3 {
+				close(release)
+			}
+		}()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"image/png"}},
+			Body:       newBytesReadCloser(pngBytes),
+		}, nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	res, err := c.Refresh(ctx, d, doms(
+		"www.hang.example.com",
+		"www.ok1.example.com",
+		"www.ok2.example.com",
+		"www.ok3.example.com",
+	), time.Now(), false)
+	if err != nil {
+		t.Fatalf("a hanging domain must not fail the whole Refresh: err=%v res=%+v", err, res)
+	}
+	if res.Fetched != 3 || res.Failed != 1 || res.Deferred != 0 {
+		t.Fatalf("got %+v, want Fetched=3 Failed=1 Deferred=0", res)
+	}
+	if len(res.Errors) != 1 || !strings.Contains(res.Errors[0], "www.hang.example.com") {
+		t.Fatalf("errors = %v, want the hanging domain's failure", res.Errors)
+	}
+	if st, _ := c.load(); len(st.Failures) != 1 {
+		t.Fatalf("expected the hanging domain recorded in state.Failures, got %+v", st.Failures)
+	}
+}
+
+// A fetch worker's panic is carried back and re-raised on Refresh's caller,
+// where the run's recover can record it, instead of ending the process.
+func TestRefreshWorkerPanicIsReraisedOnTheCaller(t *testing.T) {
+	c := Cache{Dir: t.TempDir()}
+	d := doerFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Hostname() == "www.boom.example.com" {
+			panic("fetch boom")
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"image/png"}},
+			Body:       newBytesReadCloser(pngBytes),
+		}, nil
+	})
+	var got any
+	func() {
+		defer func() { got = recover() }()
+		_, _ = c.Refresh(context.Background(), d, doms("www.boom.example.com", "www.ok1.example.com", "www.ok2.example.com"), time.Now(), false)
+	}()
+	if got != "fetch boom" {
+		t.Fatalf("recovered %v, want the worker's panic", got)
+	}
 }

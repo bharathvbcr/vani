@@ -3022,3 +3022,8 @@ CodeRabbit reviewed #637 against the pre-#636 base, so it re-read #636's code. S
 
 - **Regional ZipRecruiter URLs** (ziprecruiter.ca and similar) map to a board with no country filter, as ported from #662 and pinned by tests. The options are to carry the country, refuse those URLs, or keep the mapping (CodeRabbit 4940530931).
 - **ZipRecruiter quarantine on a search 403/429.** Since #666, a 403 or 429 from search quarantines the adapter until a verify passes, the same as an error on the opening handshake. A transient 429 can therefore stop ZipRecruiter until someone runs `vani source verify`. The choice is between keeping this, or a timed cooldown for 429 only (CodeRabbit review architecture finding).
+
+### PR #672 review round 2 (bot-loop stop; not fixed)
+
+- **Targeted Submit reads a frame's registration number after `formFrames` returned** (extension/src/background.ts). A frame that re-registers in between is asked with a form flag that no longer applies. Bind Submit to the registration that supplied the flag (CodeRabbit 4940967746).
+- **resolve hides a robots redirect error** (internal/sources/resolve/resolve.go). When a redirected page's robots.txt also redirects, the `OffHostRedirectError` is wrapped in a page-hop error, which hides the policy target and resets `Robots`. Return an existing `OffHostRedirectError` unchanged (CodeRabbit 4940967756).

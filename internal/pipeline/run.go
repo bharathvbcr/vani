@@ -117,10 +117,10 @@ type RunStages struct {
 var ErrNoBoardRead = errors.New("no board could be read")
 
 // Run is one daily pass: start, drain the spool, list and reconcile the boards,
-// annotate near-duplicates, apply exclusions, refresh logos, then advance postings. It fails as a
+// annotate near-duplicates, apply exclusions, then advance postings while the logo refresh runs beside them. It fails as a
 // whole only when no board could be read, the ledger fails or a stage that
 // must run fails. The same Advance serves every other caller of the phase.
-func Run(ctx context.Context, st RunStages) error {
+func Run(ctx context.Context, st RunStages) (err error) {
 	if st.Start == nil || st.Boards == nil || st.NearDups == nil || st.Plan == nil || st.Deps == nil {
 		return fmt.Errorf("run: %w: a required stage is missing", ErrStageMissing)
 	}
@@ -149,11 +149,44 @@ func Run(ctx context.Context, st RunStages) error {
 			return err
 		}
 	}
-	if st.Logos != nil {
-		st.Logos(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if st.Logos != nil {
+		// Logos runs beside the rest of the run: it has its own egress client
+		// and its own time budget. It sees the
+		// run's ctx only, so a failing stage after it (an advance refused for a
+		// backend outage) does not cut the refresh short; only the run ending
+		// does. The join is deferred after stop's, so on every return path,
+		// early error and panic included, Logos has finished before stop runs.
+		//
+		// A panic in Logos is recovered on its goroutine (where nothing else
+		// could) and re-raised here at the join, on the run's goroutine, so the
+		// caller's per-run recover records it as it would a panic in any other
+		// stage. A run that would end well but whose ctx ended while it waited
+		// at the join returns ctx's error: a cancelled run is not a finished
+		// one. The logo stage's own budget is its child ctx and stays warn-only.
+		logoDone := make(chan struct{})
+		var logoPanicked bool
+		var logoPanic any
+		go func() {
+			defer close(logoDone)
+			defer func() {
+				if p := recover(); p != nil {
+					logoPanicked, logoPanic = true, p
+				}
+			}()
+			st.Logos(ctx)
+		}()
+		defer func() {
+			<-logoDone
+			if logoPanicked {
+				panic(logoPanic)
+			}
+			if err == nil {
+				err = ctx.Err()
+			}
+		}()
 	}
 	plan := st.Plan()
 	if plan.Skip {

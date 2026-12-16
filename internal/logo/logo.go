@@ -21,6 +21,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
@@ -54,6 +56,8 @@ const (
 	// MaxPerRun bounds the domains one Refresh fetches; the rest wait for the
 	// next run and are counted in Result.Deferred.
 	MaxPerRun = 50
+	// refreshWorkers bounds concurrent domain fetches in Cache.Refresh.
+	refreshWorkers = 8
 
 	stateFile    = "state.json"
 	stateVersion = 1
@@ -226,7 +230,8 @@ type Result struct {
 // every domain regardless. A domain whose icon URL changed since its last
 // fetch, cached or failed, is asked at once. A failed refetch keeps the icon
 // already cached. It stops at MaxPerRun fetches and when ctx ends (returning
-// ctx's error with the counts so far). Domains are fetched one at a time; a
+// ctx's error with the counts so far). Distinct domains are fetched with
+// bounded concurrency while URL probes within each domain remain sequential; a
 // domain listed twice is asked once, with the first icon URL that is set
 // (config.Validate refuses two different ones).
 func (c Cache) Refresh(ctx context.Context, d egress.Doer, sources []Source, now time.Time, force bool) (Result, error) {
@@ -248,18 +253,21 @@ func (c Cache) Refresh(ctx context.Context, d egress.Doer, sources []Source, now
 		}
 	}
 	slices.Sort(uniq)
-	var errs []string
-	tried := 0
-	var stop error
+
+	type domainWork struct {
+		domain string
+		icon   string
+	}
+	var (
+		errs []string
+		todo []domainWork
+		stop error
+	)
 	for _, dom := range uniq {
 		if dom == "" {
 			continue
 		}
 		want := icon[dom]
-		if stop != nil {
-			res.Deferred++
-			continue
-		}
 		if !validDomain(dom) {
 			res.Failed++
 			errs = append(errs, fmt.Sprintf("%s: not a host name", dom))
@@ -276,35 +284,112 @@ func (c Cache) Refresh(ctx context.Context, d egress.Doer, sources []Source, now
 				continue
 			}
 		}
-		if tried >= MaxPerRun {
+		if len(todo) >= MaxPerRun {
 			res.Deferred++
 			continue
 		}
-		tried++
-		b, kind, err := Fetch(ctx, d, dom, want)
-		if err == nil {
-			err = c.store(dom, kind, b)
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				stop = ctx.Err()
-				res.Deferred++
-				continue
-			}
-			res.Failed++
-			msg := oneLine(err.Error(), maxErrorLen)
-			errs = append(errs, dom+": "+msg)
-			st.Failures[dom] = Failure{At: now, Error: msg, Icon: want}
-			continue
-		}
-		res.Fetched++
-		delete(st.Failures, dom)
-		if want == "" {
-			delete(st.Icons, dom)
+		todo = append(todo, domainWork{domain: dom, icon: want})
+	}
+
+	if len(todo) > 0 {
+		if err := ctx.Err(); err != nil {
+			stop = err
+			res.Deferred += len(todo)
 		} else {
-			st.Icons[dom] = want
+			type outcomeStatus uint8
+			const (
+				outcomeDeferred outcomeStatus = iota
+				outcomeFetched
+				outcomeFailed
+			)
+			type domainOutcome struct {
+				status outcomeStatus
+				err    error
+			}
+			outcomes := make([]domainOutcome, len(todo))
+			workers := min(refreshWorkers, len(todo))
+			var next atomic.Int64
+			var wg sync.WaitGroup
+			// A worker's panic is a bug, not a failed domain: the first is
+			// carried back and re-raised on the caller's goroutine, where the
+			// run's own recover can record it, and the other workers stop
+			// taking domains.
+			var (
+				panicked  atomic.Bool
+				panicOnce sync.Once
+				panicVal  any
+			)
+			for range workers {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					defer func() {
+						if p := recover(); p != nil {
+							panicOnce.Do(func() { panicVal = p })
+							panicked.Store(true)
+						}
+					}()
+					for {
+						if ctx.Err() != nil || panicked.Load() {
+							return
+						}
+						idx := int(next.Add(1) - 1)
+						if idx >= len(todo) {
+							return
+						}
+						w := todo[idx]
+						b, kind, err := Fetch(ctx, d, w.domain, w.icon)
+						if err == nil {
+							err = c.store(w.domain, kind, b)
+						}
+						if err != nil {
+							if ctx.Err() != nil {
+								outcomes[idx] = domainOutcome{status: outcomeDeferred, err: ctx.Err()}
+								return
+							}
+							outcomes[idx] = domainOutcome{status: outcomeFailed, err: err}
+							continue
+						}
+						outcomes[idx] = domainOutcome{status: outcomeFetched}
+					}
+				}()
+			}
+			wg.Wait()
+			if panicked.Load() {
+				panic(panicVal)
+			}
+
+			for i, w := range todo {
+				o := outcomes[i]
+				switch o.status {
+				case outcomeDeferred:
+					res.Deferred++
+					if stop == nil {
+						if o.err != nil {
+							stop = o.err
+						} else {
+							stop = ctx.Err()
+						}
+					}
+				case outcomeFailed:
+					res.Failed++
+					msg := oneLine(o.err.Error(), maxErrorLen)
+					errs = append(errs, w.domain+": "+msg)
+					st.Failures[w.domain] = Failure{At: now, Error: msg, Icon: w.icon}
+				case outcomeFetched:
+					res.Fetched++
+					delete(st.Failures, w.domain)
+					if w.icon == "" {
+						delete(st.Icons, w.domain)
+					} else {
+						st.Icons[w.domain] = w.icon
+					}
+				}
+			}
 		}
 	}
+
+	slices.Sort(errs)
 	res.Errors = errs
 	if err := c.save(st); err != nil {
 		return res, errors.Join(stop, err)
