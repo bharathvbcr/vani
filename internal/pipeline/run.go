@@ -149,15 +149,31 @@ func Run(ctx context.Context, st RunStages) error {
 			return err
 		}
 	}
-	if st.Logos != nil {
-		st.Logos(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
+	var logoDone chan struct{}
+	if st.Logos != nil {
+		logoCtx, logoCancel := context.WithCancel(ctx)
+		logoDone = make(chan struct{})
+		go func() {
+			defer close(logoDone)
+			st.Logos(logoCtx)
+		}()
+		// Registered after defer stop(), so LIFO ordering guarantees st.Logos
+		// exits before stop() runs on every return path (including early
+		// errors, cancellation, or panic).
+		defer func() {
+			logoCancel()
+			<-logoDone
+		}()
 	}
 	plan := st.Plan()
 	if plan.Skip {
 		plan.warnf("advance phase skipped (--list-only): new postings stay live for the next run")
+		if logoDone != nil {
+			<-logoDone
+		}
 		return nil
 	}
 	if st.Warm != nil {
@@ -190,6 +206,9 @@ func Run(ctx context.Context, st RunStages) error {
 	}
 	if err == nil && st.Backfill != nil && ctx.Err() == nil {
 		st.Backfill(ctx)
+	}
+	if err == nil && ctx.Err() == nil && logoDone != nil {
+		<-logoDone
 	}
 	return err
 }

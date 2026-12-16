@@ -513,15 +513,22 @@ func TestRunStageOrderWithDrainNotes(t *testing.T) {
 	r := &recorder{counts: BoardCounts{Configured: 1, Read: 1}, plan: AdvancePlan{Limit: 5, Workers: 1}}
 	st := r.stages()
 	st.DrainNotes = func(context.Context) (AdvanceReport, error) {
-		r.log = append(r.log, "drain_notes")
+		r.mark("drain_notes")
 		return AdvanceReport{Eligible: 3, Limit: 1000, Attempted: 3, Notes: NotesCounts{Below: 1}}, nil
 	}
 	if err := Run(context.Background(), st); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"start", "drain", "boards", "neardups", "logos", "plan", "warm", "drain_notes", "deps", "advance gh:a:1", "advance gh:a:2", "advanced", "stop"}
-	if !slices.Equal(r.log, want) {
-		t.Fatalf("order\n got %v\nwant %v", r.log, want)
+	want := []string{"start", "drain", "boards", "neardups", "plan", "warm", "drain_notes", "deps", "advance gh:a:1", "advance gh:a:2", "advanced", "stop"}
+	if got := r.withoutLogos(); !slices.Equal(got, want) {
+		t.Fatalf("order\n got %v\nwant %v", got, want)
+	}
+	all := r.snapshot()
+	logoIdx := slices.Index(all, "logos")
+	nearIdx := slices.Index(all, "neardups")
+	stopIdx := slices.Index(all, "stop")
+	if logoIdx <= nearIdx || logoIdx >= stopIdx {
+		t.Fatalf("logos must run after neardups and before stop: %v", all)
 	}
 	if len(r.reports) != 1 || r.reports[0].Attempted != 5 || r.reports[0].Eligible != 5 || r.reports[0].Notes.Below != 1 {
 		t.Fatalf("merged report = %+v", r.reports)

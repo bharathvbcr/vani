@@ -5,7 +5,10 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -13,6 +16,7 @@ import (
 
 // recorder builds RunStages that log their own name, so a test reads the order.
 type recorder struct {
+	mu       sync.Mutex
 	log      []string
 	counts   BoardCounts
 	boardErr error
@@ -22,8 +26,30 @@ type recorder struct {
 	reports  []AdvanceReport
 }
 
+func (r *recorder) mark(s string) {
+	r.mu.Lock()
+	r.log = append(r.log, s)
+	r.mu.Unlock()
+}
+
+func (r *recorder) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.log)
+}
+
+func (r *recorder) withoutLogos() []string {
+	var out []string
+	for _, s := range r.snapshot() {
+		if s != "logos" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func (r *recorder) stages() RunStages {
-	mark := func(s string) { r.log = append(r.log, s) }
+	mark := r.mark
 	return RunStages{
 		Start: func(context.Context) (func(), error) { mark("start"); return func() { mark("stop") }, nil },
 		Drain: func(context.Context) { mark("drain") },
@@ -46,7 +72,12 @@ func (r *recorder) stages() RunStages {
 				return nil
 			}}
 		},
-		Advanced: func(rep AdvanceReport) { mark("advanced"); r.reports = append(r.reports, rep) },
+		Advanced: func(rep AdvanceReport) {
+			mark("advanced")
+			r.mu.Lock()
+			r.reports = append(r.reports, rep)
+			r.mu.Unlock()
+		},
 	}
 }
 
@@ -55,9 +86,16 @@ func TestRunStageOrder(t *testing.T) {
 	if err := Run(context.Background(), r.stages()); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"start", "drain", "boards", "neardups", "logos", "plan", "warm", "deps", "advance gh:a:1", "advance gh:a:2", "advanced", "stop"}
-	if !slices.Equal(r.log, want) {
-		t.Fatalf("order\n got %v\nwant %v", r.log, want)
+	want := []string{"start", "drain", "boards", "neardups", "plan", "warm", "deps", "advance gh:a:1", "advance gh:a:2", "advanced", "stop"}
+	if got := r.withoutLogos(); !slices.Equal(got, want) {
+		t.Fatalf("order\n got %v\nwant %v", got, want)
+	}
+	all := r.snapshot()
+	logoIdx := slices.Index(all, "logos")
+	nearIdx := slices.Index(all, "neardups")
+	stopIdx := slices.Index(all, "stop")
+	if logoIdx <= nearIdx || logoIdx >= stopIdx {
+		t.Fatalf("logos must run after neardups and before stop: %v", all)
 	}
 	if len(r.reports) != 1 || r.reports[0].Attempted != 2 {
 		t.Fatalf("reports %+v", r.reports)
@@ -65,16 +103,23 @@ func TestRunStageOrder(t *testing.T) {
 }
 
 // --list-only ends the run after the listing: nothing is warmed, advanced or
-// reported, and the stop still runs.
+// reported, and both logos and stop still finish.
 func TestRunSkipEndsAfterTheListing(t *testing.T) {
 	var warned []string
 	r := &recorder{plan: AdvancePlan{Limit: 5, Workers: 1, Skip: true, Warn: func(f string, a ...any) { warned = append(warned, f) }}}
 	if err := Run(context.Background(), r.stages()); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"start", "drain", "boards", "neardups", "logos", "plan", "stop"}
-	if !slices.Equal(r.log, want) || len(r.reports) != 0 {
-		t.Fatalf("order %v, reports %v", r.log, r.reports)
+	want := []string{"start", "drain", "boards", "neardups", "plan", "stop"}
+	if got := r.withoutLogos(); !slices.Equal(got, want) || len(r.reports) != 0 {
+		t.Fatalf("order %v, reports %v", got, r.reports)
+	}
+	all := r.snapshot()
+	logoIdx := slices.Index(all, "logos")
+	nearIdx := slices.Index(all, "neardups")
+	stopIdx := slices.Index(all, "stop")
+	if logoIdx <= nearIdx || logoIdx >= stopIdx {
+		t.Fatalf("logos must run after neardups and before stop: %v", all)
 	}
 	if len(warned) != 1 || !strings.Contains(warned[0], "advance phase skipped") {
 		t.Fatalf("warnings %v", warned)
@@ -110,14 +155,164 @@ func TestRunStageErrorsStopTheRun(t *testing.T) {
 	}
 }
 
-// A cancelled run stops before the advance plan is read.
+// A cancelled run stops before Logos and before the advance plan is read.
 func TestRunCancelledBeforeAdvance(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &recorder{plan: AdvancePlan{Limit: 5, Workers: 1}}
 	st := r.stages()
-	st.Logos = func(context.Context) { cancel() }
-	if err := Run(ctx, st); !errors.Is(err, context.Canceled) || slices.Contains(r.log, "plan") {
-		t.Fatalf("%v %v", err, r.log)
+	st.Exclusions = func(context.Context) error { cancel(); return nil }
+	if err := Run(ctx, st); !errors.Is(err, context.Canceled) || slices.Contains(r.snapshot(), "plan") || slices.Contains(r.snapshot(), "logos") {
+		t.Fatalf("%v %v", err, r.snapshot())
+	}
+}
+
+// Warm and Advance start immediately without waiting for Logos to finish, and
+// Logos is always joined before stop() runs.
+func TestRunLogosOverlapsWithWarmAndAdvance(t *testing.T) {
+	logoStarted := make(chan struct{})
+	releaseLogos := make(chan struct{})
+	var (
+		logosFinished atomic.Bool
+		warmSawLogos  atomic.Bool
+		advSawLogos   atomic.Bool
+		stopSawLogos  atomic.Bool
+	)
+	r := &recorder{counts: BoardCounts{Configured: 1, Read: 1}, plan: AdvancePlan{Limit: 5, Workers: 1}}
+	st := r.stages()
+	st.Start = func(context.Context) (func(), error) {
+		r.mark("start")
+		return func() {
+			stopSawLogos.Store(logosFinished.Load())
+			r.mark("stop")
+		}, nil
+	}
+	st.Logos = func(ctx context.Context) {
+		close(logoStarted)
+		<-releaseLogos
+		logosFinished.Store(true)
+		r.mark("logos")
+	}
+	st.Warm = func(context.Context) {
+		<-logoStarted
+		warmSawLogos.Store(!logosFinished.Load())
+		r.mark("warm")
+	}
+	r.advance = func(context.Context, posting.Key) error {
+		advSawLogos.Store(!logosFinished.Load())
+		return nil
+	}
+	st.Backfill = func(context.Context) {
+		r.mark("backfill")
+		close(releaseLogos)
+	}
+	if err := Run(context.Background(), st); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !warmSawLogos.Load() || !advSawLogos.Load() {
+		t.Fatalf("Warm (%v) and Advance (%v) must start while Logos is still running", warmSawLogos.Load(), advSawLogos.Load())
+	}
+	if !stopSawLogos.Load() {
+		t.Fatal("stop() ran before Logos finished")
+	}
+}
+
+// --list-only waits for the concurrent Logos goroutine to finish naturally
+// before returning and before stop() runs.
+func TestRunSkipWaitsForLogosBeforeReturning(t *testing.T) {
+	var (
+		logosFinished atomic.Bool
+		stopSawLogos  atomic.Bool
+	)
+	r := &recorder{plan: AdvancePlan{Limit: 5, Workers: 1, Skip: true}}
+	st := r.stages()
+	st.Start = func(context.Context) (func(), error) {
+		return func() {
+			stopSawLogos.Store(logosFinished.Load())
+		}, nil
+	}
+	st.Logos = func(ctx context.Context) {
+		time.Sleep(25 * time.Millisecond)
+		if ctx.Err() != nil {
+			t.Errorf("logoCtx unexpectedly cancelled during --list-only: %v", ctx.Err())
+		}
+		logosFinished.Store(true)
+	}
+	if err := Run(context.Background(), st); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !logosFinished.Load() || !stopSawLogos.Load() {
+		t.Fatalf("logosFinished=%v stopSawLogos=%v; both must be true", logosFinished.Load(), stopSawLogos.Load())
+	}
+}
+
+// Parent ctx cancellation cancels the logo sub-context and joins the logo
+// goroutine before Run returns and before stop() executes.
+func TestRunCancelShutsDownLogosBeforeStop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	logoStarted := make(chan struct{})
+	var (
+		logosExited  atomic.Bool
+		stopSawLogos atomic.Bool
+	)
+	r := &recorder{counts: BoardCounts{Configured: 1, Read: 1}, plan: AdvancePlan{Limit: 5, Workers: 1}}
+	st := r.stages()
+	st.Start = func(context.Context) (func(), error) {
+		return func() {
+			stopSawLogos.Store(logosExited.Load())
+		}, nil
+	}
+	st.Logos = func(logoCtx context.Context) {
+		close(logoStarted)
+		<-logoCtx.Done()
+		time.Sleep(10 * time.Millisecond)
+		logosExited.Store(true)
+	}
+	r.advance = func(context.Context, posting.Key) error {
+		<-logoStarted
+		cancel()
+		return context.Canceled
+	}
+	err := Run(ctx, st)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if !logosExited.Load() || !stopSawLogos.Load() {
+		t.Fatalf("logosExited=%v stopSawLogos=%v; Logos must exit before stop()", logosExited.Load(), stopSawLogos.Load())
+	}
+}
+
+// An early error in Advance cancels the logo sub-context and joins Logos
+// before stop() executes.
+func TestRunEarlyErrorCancelsAndJoinsLogosBeforeStop(t *testing.T) {
+	logoStarted := make(chan struct{})
+	var (
+		logoCancelled atomic.Bool
+		logosExited   atomic.Bool
+		stopSawLogos  atomic.Bool
+	)
+	r := &recorder{plan: AdvancePlan{Limit: 0, Workers: 1}}
+	st := r.stages()
+	st.Start = func(context.Context) (func(), error) {
+		return func() {
+			stopSawLogos.Store(logosExited.Load())
+		}, nil
+	}
+	st.Logos = func(logoCtx context.Context) {
+		close(logoStarted)
+		<-logoCtx.Done()
+		logoCancelled.Store(true)
+		time.Sleep(10 * time.Millisecond)
+		logosExited.Store(true)
+	}
+	st.Warm = func(context.Context) {
+		<-logoStarted
+	}
+	if err := Run(context.Background(), st); err == nil {
+		t.Fatal("expected Advance refusal error")
+	}
+	if !logoCancelled.Load() || !logosExited.Load() || !stopSawLogos.Load() {
+		t.Fatalf("logoCancelled=%v logosExited=%v stopSawLogos=%v; all must be true",
+			logoCancelled.Load(), logosExited.Load(), stopSawLogos.Load())
 	}
 }
 
@@ -225,5 +420,51 @@ func TestPrefilterDropperProtectedMatchesRunnerAndOutageAccounting(t *testing.T)
 	})
 	if err == nil || rep.Unread != 1 {
 		t.Fatalf("expected backend outage error with Unread=1 for protected posting, got err=%v rep=%+v", err, rep)
+	}
+}
+
+// BenchmarkRunLogosOverlapWithAdvance measures pipeline.Run wall time when
+// Logos takes 40ms and Advance takes 60ms, confirming overlap removes logo
+// latency from the critical path.
+func BenchmarkRunLogosOverlapWithAdvance(b *testing.B) {
+	const (
+		logoDur    = 40 * time.Millisecond
+		advanceDur = 60 * time.Millisecond
+	)
+	recs := []ledger.Record{{Key: "gh:a:1", Status: posting.Live}}
+	b.ResetTimer()
+	for b.Loop() {
+		err := Run(context.Background(), RunStages{
+			Start:    func(context.Context) (func(), error) { return func() {}, nil },
+			Boards:   func(context.Context) (BoardCounts, error) { return BoardCounts{Configured: 1, Read: 1}, nil },
+			NearDups: func(context.Context) error { return nil },
+			Logos: func(ctx context.Context) {
+				t := time.NewTimer(logoDur)
+				defer t.Stop()
+				select {
+				case <-ctx.Done():
+				case <-t.C:
+				}
+			},
+			Plan: func() AdvancePlan { return AdvancePlan{Limit: 5, Workers: 1} },
+			Deps: func() AdvanceDeps {
+				return AdvanceDeps{
+					Records: recs,
+					Advance: func(ctx context.Context, _ posting.Key) error {
+						t := time.NewTimer(advanceDur)
+						defer t.Stop()
+						select {
+						case <-ctx.Done():
+							return ctx.Err()
+						case <-t.C:
+							return nil
+						}
+					},
+				}
+			},
+		})
+		if err != nil {
+			b.Fatalf("Run: %v", err)
+		}
 	}
 }
