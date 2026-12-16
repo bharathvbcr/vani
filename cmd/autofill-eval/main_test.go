@@ -1,9 +1,15 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/bharathvbcr/Vani/internal/autofill"
+	"github.com/bharathvbcr/Vani/internal/autofill/eval"
 )
 
 // A threshold that is not a finite rate in [0, 1] is a malformed flag, refused before
@@ -11,7 +17,7 @@ import (
 // portal with zero recall pass.
 func TestRunRejectsNonFiniteOrOutOfRangeThresholds(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-payloads")
-	flags := []string{"min-precision", "min-recall", "min-portal-recall", "min-portal-emb-recall", "min-portal-held-out-recall", "min-held-out-recall", "min-det-recall", "min-emb-recall"}
+	flags := []string{"min-precision", "min-recall", "min-portal-det-recall", "min-portal-recall", "min-portal-emb-recall", "min-portal-held-out-recall", "min-held-out-recall", "min-det-recall", "min-emb-recall", "max-recall-drop"}
 	for _, name := range flags {
 		for _, bad := range []string{"NaN", "nan", "+Inf", "-Inf", "-0.1", "1.5"} {
 			err := run([]string{"--payloads", missing, "--fixtures", missing, "--" + name + "=" + bad})
@@ -30,8 +36,8 @@ func TestRunRejectsNonFiniteOrOutOfRangeThresholds(t *testing.T) {
 	}
 }
 
-// CI never reaches live mode: --mode live is refused before any server starts when CI or
-// GITHUB_ACTIONS is set, and stays available locally when neither is.
+// CI never reaches live mode or --live-rework: both are refused before any server starts when CI or
+// GITHUB_ACTIONS is set, and stay available locally when neither is.
 func TestRunRefusesLiveModeInCI(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-payloads")
 	for _, env := range []struct{ name, val string }{{"CI", "true"}, {"GITHUB_ACTIONS", "true"}, {"CI", "1"}} {
@@ -43,8 +49,20 @@ func TestRunRefusesLiveModeInCI(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "refused in CI") {
 				t.Fatalf("want live mode refused in CI, got %v", err)
 			}
+			err = run([]string{"--payloads", missing, "--fixtures", missing, "--mode", "live", "--live-rework"})
+			if err == nil || !strings.Contains(err.Error(), "refused in CI") {
+				t.Fatalf("want --live-rework refused in CI, got %v", err)
+			}
 		})
 	}
+	t.Run("live-rework requires live mode", func(t *testing.T) {
+		t.Setenv("CI", "")
+		t.Setenv("GITHUB_ACTIONS", "")
+		err := run([]string{"--payloads", missing, "--fixtures", missing, "--mode", "replay", "--live-rework"})
+		if err == nil || !strings.Contains(err.Error(), "--live-rework requires --mode live") {
+			t.Fatalf("want --live-rework rejected in replay mode, got %v", err)
+		}
+	})
 	t.Run("local", func(t *testing.T) {
 		t.Setenv("CI", "")
 		t.Setenv("GITHUB_ACTIONS", "")
@@ -61,4 +79,188 @@ func TestRunRefusesLiveModeInCI(t *testing.T) {
 			t.Fatalf("replay refused in CI: %v", err)
 		}
 	})
+}
+
+func writeMinimalEvalFixture(t *testing.T) (payloadsDir, fixturesDir string) {
+	t.Helper()
+	dir := t.TempDir()
+	payloadsDir = filepath.Join(dir, "payloads")
+	fixturesDir = filepath.Join(dir, "fixtures")
+	if err := os.MkdirAll(payloadsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(fixturesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeJSON := func(path string, v any) {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	req := &autofill.Request{
+		V:   1,
+		Job: autofill.Job{Company: "Acme", Title: "Engineer", URL: "https://wd5.myworkdayjobs.com/apply"},
+		Fields: []autofill.Field{
+			{ID: "a0", Label: "First Name", Kind: "text", ValueWithheld: true, Fill: autofill.Fill{State: autofill.StateConfident, Via: "autocomplete", Key: "first name"}},
+			{ID: "a1", Label: "Primary programming language", Kind: "text", Value: []string{"Go"}, Fill: autofill.Fill{State: autofill.StateReview, Via: "label", Key: "primary programming language"}},
+			{ID: "a2", Label: "How soon could you join our team?", Kind: "text", Fill: autofill.Fill{State: autofill.StateNone}},
+		},
+		Bank: []autofill.Answer{
+			{Key: "first name", Labels: []string{"First Name"}, Kind: "text", ValueWithheld: true},
+			{Key: "primary programming language", Labels: []string{"Primary programming language"}, Kind: "text", Value: []string{"Go"}},
+			{Key: "earliest start date", Labels: []string{"Earliest start date"}, Kind: "text", Value: []string{"Two weeks"}},
+		},
+	}
+	detObs := []eval.ObservedField{
+		{Index: 0, WireID: "a0", Label: "First Name", Name: "firstName", Kind: "text", Value: []string{"Alex"}, Filled: true, FillState: "confident"},
+		{Index: 1, WireID: "a1", Label: "Primary programming language", Name: "lang", Kind: "text"},
+		{Index: 2, WireID: "a2", Label: "How soon could you join our team?", Name: "join", Kind: "text"},
+	}
+	embObs := []eval.ObservedField{
+		detObs[0],
+		{Index: 1, WireID: "a1", Label: "Primary programming language", Name: "lang", Kind: "text", Value: []string{"Go"}, Filled: true, FillState: "review"},
+		detObs[2],
+	}
+	rewObs := []eval.ObservedField{
+		embObs[0],
+		embObs[1],
+		{Index: 2, WireID: "a2", Label: "How soon could you join our team?", Name: "join", Kind: "text", Value: []string{"Two weeks"}, Filled: true, FillState: "review"},
+	}
+	localBank := map[string][]string{"first name": {"Alex"}, "primary programming language": {"Go"}, "earliest start date": {"Two weeks"}}
+
+	writeJSON(filepath.Join(payloadsDir, "index.json"), eval.PayloadIndex{
+		Version: 1,
+		Mode:    eval.ModeReplay,
+		Portals: []eval.PayloadIndexEntry{{Portal: "workday", PayloadFile: "workday.json", LabelsFile: "workday.labels.json"}},
+	})
+	writeJSON(filepath.Join(payloadsDir, "workday.json"), eval.PortalPayload{
+		Version:       1,
+		Portal:        "workday",
+		Mode:          eval.ModeReplay,
+		Deterministic: eval.StageOutput{Stage: eval.StageDeterministic, Observed: detObs, Request: req, LocalBank: localBank},
+		Embedding:     eval.StageOutput{Stage: eval.StageEmbedding, Observed: embObs, Request: req, LocalBank: localBank},
+		Rework:        eval.StageOutput{Stage: eval.StageRework, Observed: rewObs, LocalBank: localBank},
+	})
+	writeJSON(filepath.Join(fixturesDir, "workday.labels.json"), eval.GroundTruthFile{
+		Version: 1,
+		Portal:  "workday",
+		Fields: []eval.FieldLabel{
+			{MatchName: "firstName", MatchLabel: "First Name", Category: eval.CategoryPersonal, Expected: []string{"Alex"}, Personal: true, ExpectedStage: eval.StageDeterministic},
+			{MatchName: "lang", MatchLabel: "Primary programming language", Category: eval.CategoryStandard, Expected: []string{"Go"}, HeldOut: true, ExpectedStage: eval.StageEmbedding},
+			{MatchName: "join", MatchLabel: "How soon could you join our team?", Category: eval.CategoryStandard, Expected: []string{"Two weeks"}, HeldOut: true, ExpectedStage: eval.StageRework},
+		},
+	})
+	writeJSON(filepath.Join(fixturesDir, "eval-persona-bank.json"), eval.PersonaBankFile{
+		Version:        1,
+		PersonalValues: []string{"Alex"},
+	})
+	writeJSON(filepath.Join(fixturesDir, "eval-rework-replay.json"), eval.ReplayReworkFile{
+		Version: 1,
+		Portals: map[string]json.RawMessage{
+			"workday": json.RawMessage(`{"fields":[{"id":"a2","action":"set","text":"Two weeks","from":["earliest start date"],"basis":"bank","confidence":"high","reason":"from bank"}]}`),
+		},
+	})
+	return payloadsDir, fixturesDir
+}
+
+func TestRunLiveReworkInvokesConfiguredAskerLocally(t *testing.T) {
+	t.Setenv("CI", "")
+	t.Setenv("GITHUB_ACTIONS", "")
+	payloadsDir, fixturesDir := writeMinimalEvalFixture(t)
+
+	prev := buildLiveReworkAsker
+	t.Cleanup(func() { buildLiveReworkAsker = prev })
+
+	invoked := 0
+	var gotProvider, gotModel string
+	buildLiveReworkAsker = func(_ context.Context, provider, model string) (eval.PortalAsker, error) {
+		gotProvider, gotModel = provider, model
+		return func(_ string) (autofill.Asker, error) {
+			return func(_ context.Context, _, _ string, _ json.RawMessage) (string, error) {
+				invoked++
+				return `{"fields":[{"id":"a2","action":"set","text":"Two weeks","from":["earliest start date"],"basis":"bank","confidence":"high","reason":"live rework"}]}`, nil
+			}, nil
+		}, nil
+	}
+
+	err := run([]string{
+		"--payloads", payloadsDir,
+		"--fixtures", fixturesDir,
+		"--mode", "live",
+		"--live-rework",
+		"--rework-provider", "claude-code",
+		"--rework-model", "test-model",
+		"--min-det-recall", "0.30",
+		"--min-portal-det-recall", "0.30",
+	})
+	if err != nil {
+		t.Fatalf("live-rework run failed: %v", err)
+	}
+	if invoked != 1 || gotProvider != "claude-code" || gotModel != "test-model" {
+		t.Fatalf("expected live asker invoked once with provider=claude-code model=test-model, got invoked=%d provider=%q model=%q", invoked, gotProvider, gotModel)
+	}
+}
+
+func TestRunBaselineDeltaRenderingAndRegressionGate(t *testing.T) {
+	payloadsDir, fixturesDir := writeMinimalEvalFixture(t)
+	dir := t.TempDir()
+
+	// 1. Malformed baseline JSON must fail clearly.
+	badBaseline := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(badBaseline, []byte(`{bad`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"--payloads", payloadsDir, "--fixtures", fixturesDir, "--baseline", badBaseline}); err == nil || !strings.Contains(err.Error(), "baseline:") {
+		t.Fatalf("want clear baseline parse error, got %v", err)
+	}
+
+	// 2. Baseline with higher Stage 1 recall (0.90 vs current 0.3333) fails --max-recall-drop=0.05 and renders delta table.
+	basePortal := eval.PortalScorecard{
+		Portal:        "workday",
+		Deterministic: eval.StageMetrics{Stage: eval.StageDeterministic, Fillable: 10, Filled: 9, Correct: 9, Precision: 1, Recall: 0.90},
+		Embedding:     eval.StageMetrics{Stage: eval.StageEmbedding, Fillable: 10, Filled: 9, Correct: 9, Precision: 1, Recall: 0.90},
+		Rework:        eval.StageMetrics{Stage: eval.StageRework, Fillable: 10, Filled: 10, Correct: 10, Precision: 1, Recall: 1.00},
+	}
+	base := eval.Scorecard{
+		Version:   1,
+		Mode:      eval.ModeReplay,
+		Portals:   []eval.PortalScorecard{basePortal},
+		Aggregate: eval.Aggregate([]eval.PortalScorecard{basePortal}),
+	}
+	baseBytes, err := json.Marshal(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	basePath := filepath.Join(dir, "baseline.json")
+	if err := os.WriteFile(basePath, baseBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mdPath := filepath.Join(dir, "summary.md")
+	err = run([]string{
+		"--payloads", payloadsDir,
+		"--fixtures", fixturesDir,
+		"--baseline", basePath,
+		"--max-recall-drop", "0.05",
+		"--min-det-recall", "0.30",
+		"--min-portal-det-recall", "0.30",
+		"--summary-md", mdPath,
+	})
+	if err == nil || !strings.Contains(err.Error(), "baseline regression") {
+		t.Fatalf("want baseline regression gate failure, got %v", err)
+	}
+	mdRaw, err := os.ReadFile(mdPath)
+	if err != nil {
+		t.Fatalf("read summary-md: %v", err)
+	}
+	md := string(mdRaw)
+	for _, want := range []string{"Δ Det (R / W)", "Δ Emb (R / W)", "Δ Rework (R / W)", "-0.57 / +0", "**Aggregate**"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("summary markdown missing %q:\n%s", want, md)
+		}
+	}
 }

@@ -31,14 +31,14 @@ func TestGateFloorsFailWhenTheyHaveNothingToMeasure(t *testing.T) {
 		t.Fatalf("gate passed with a portal that has no fillable field and no held-out field anywhere")
 	}
 	joined := strings.Join(gate.Failures, "\n")
-	for _, want := range []string{"portal=taleo", "held_out"} {
+	for _, want := range []string{"portal=taleo", "min_portal_det_recall", "held_out"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("failures do not mention %q:\n%s", want, joined)
 		}
 	}
 
 	// Turning the floors off (0) still turns the checks off.
-	cfg.MinPortalRecall, cfg.MinPortalEmbeddingRecall, cfg.MinPortalHeldOutRecall, cfg.MinHeldOutRecall = 0, 0, 0, 0
+	cfg.MinPortalDeterministicRecall, cfg.MinPortalRecall, cfg.MinPortalEmbeddingRecall, cfg.MinPortalHeldOutRecall, cfg.MinHeldOutRecall = 0, 0, 0, 0, 0
 	if g := eval.EvaluateGate(sc, cfg); !g.Passed {
 		t.Fatalf("floors set to 0 still failed: %v", g.Failures)
 	}
@@ -85,7 +85,7 @@ func TestStageFloorsFailWhenTheyHaveNothingToMeasure(t *testing.T) {
 	portals := []eval.PortalScorecard{empty}
 	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: portals, Aggregate: eval.Aggregate(portals)}
 	cfg := eval.DefaultGateConfig()
-	cfg.MinRecall, cfg.MinPortalRecall, cfg.MinPortalEmbeddingRecall, cfg.MinPortalHeldOutRecall, cfg.MinHeldOutRecall = 0, 0, 0, 0, 0
+	cfg.MinRecall, cfg.MinPortalDeterministicRecall, cfg.MinPortalRecall, cfg.MinPortalEmbeddingRecall, cfg.MinPortalHeldOutRecall, cfg.MinHeldOutRecall = 0, 0, 0, 0, 0, 0
 	cfg.MinDeterministicRecall, cfg.MinEmbeddingRecall = 0.4, 0.6
 	gate := eval.EvaluateGate(sc, cfg)
 	if gate.Passed {

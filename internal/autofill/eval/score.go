@@ -392,6 +392,13 @@ func EvaluateGate(sc Scorecard, cfg GateConfig) GateResult {
 			}
 		}
 		switch {
+		case cfg.MinPortalDeterministicRecall <= 0:
+		case p.Deterministic.Fillable == 0:
+			failures = append(failures, fmt.Sprintf("portal=%s stage=deterministic has no fillable labelled field: min_portal_det_recall=%.4f cannot be checked", p.Portal, cfg.MinPortalDeterministicRecall))
+		case p.Deterministic.Recall < cfg.MinPortalDeterministicRecall:
+			failures = append(failures, fmt.Sprintf("portal=%s stage=deterministic recall=%.4f < min_portal_det_recall=%.4f", p.Portal, p.Deterministic.Recall, cfg.MinPortalDeterministicRecall))
+		}
+		switch {
 		case cfg.MinPortalEmbeddingRecall <= 0:
 		case p.Embedding.Fillable == 0:
 			failures = append(failures, fmt.Sprintf("portal=%s stage=embedding has no fillable labelled field: min_portal_emb_recall=%.4f cannot be checked", p.Portal, cfg.MinPortalEmbeddingRecall))

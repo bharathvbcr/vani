@@ -16,6 +16,8 @@ import (
 type PortalAsker func(portal string) (autofill.Asker, error)
 
 // ReplayPortalAsker builds a deterministic PortalAsker from eval-rework-replay.json.
+// It enforces the Stage 3 prompt contract on every call so missing directives,
+// malformed <page> payloads, missing field IDs/bank keys, or schema drift fail replay.
 func ReplayPortalAsker(replay ReplayReworkFile) PortalAsker {
 	return func(portal string) (autofill.Asker, error) {
 		raw, ok := replay.Portals[portal]
@@ -23,7 +25,10 @@ func ReplayPortalAsker(replay ReplayReworkFile) PortalAsker {
 			return nil, fmt.Errorf("eval: no recorded rework reply for portal %q", portal)
 		}
 		reply := string(raw)
-		return func(_ context.Context, _, _ string, _ json.RawMessage) (string, error) {
+		return func(_ context.Context, system, user string, schema json.RawMessage) (string, error) {
+			if err := ValidateReworkPromptContract(system, user, schema, reply, nil); err != nil {
+				return "", fmt.Errorf("eval: portal %q %w", portal, err)
+			}
 			return reply, nil
 		}, nil
 	}
