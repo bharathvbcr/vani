@@ -192,6 +192,13 @@ public enum VaniConfig {
         return p
     }
 
+    /// `autofill.provider`: "claude-code" (also for an absent or empty key or an unreadable
+    /// config, as vani reads it), "antigravity" or "manvi".
+    public static func autofillProvider(configPath: String?) -> String {
+        guard let p = providers(configPath: configPath)?.autofill?.provider, !p.isEmpty else { return "claude-code" }
+        return p
+    }
+
     /// The Keychain item and variable that carry the configured decision model's key into a
     /// vani the app starts (cmd/vani decisionwire.go reads the same variables). An unknown
     /// provider gets OpenRouter's, and vani then refuses the config with its own message.
@@ -207,6 +214,7 @@ public enum VaniConfig {
         struct Named: Decodable { let provider: String? }
         let llm: Named?
         let decide: Named?
+        let autofill: Named?
     }
 
     /// The watchlist's board kinds, decoded on their own so a watchlist this reader cannot
@@ -483,9 +491,12 @@ public struct DraftRunner: Sendable {
     public func runJob(_ kind: JobKind, input: Data) -> Data {
         // The keyed resume is not one `vani <kind>`: it is a build and a use (ResumeJob.swift).
         if kind == .resumeJob { return runResumeJob(input: input) }
+        let usesModel = kind == .autofill
+            ? kind.usesModel(input: input, defaultAutofillProvider: VaniConfig.autofillProvider(configPath: configPath))
+            : kind.usesModel(input: input)
         let failure: DraftReply
         switch invoke(arguments: [kind.rawValue], input: input, timeout: kind == .draft ? timeout : kind.timeout, withDecisionKey: kind == .suggest,
-                      usesModel: kind.usesModel(input: input), maxOutputBytes: kind.maxReplyBytes) {
+                      usesModel: usesModel, maxOutputBytes: kind.maxReplyBytes) {
         case let .failure(f):
             failure = f
         case let .output(out):
