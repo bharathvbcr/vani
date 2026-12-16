@@ -137,6 +137,22 @@ func TestBoardPlaceFit(t *testing.T) {
 		{"hyphenated US same-state placeArea: Columbus OH vs US-OH-Columbus-1", "Columbus, OH", "US-OH-Columbus-1", false, false, placeArea},
 		{"hyphenated US same-state placeArea: Springfield IL vs US-IL-Springfield (HQ)", "Springfield, IL", "US-IL-Springfield (HQ)", false, false, placeArea},
 		{"hyphenated US same-state placeArea: Winston-Salem NC vs US-NC-Winston-Salem (HQ)", "Winston-Salem, NC", "US-NC-Winston-Salem (HQ)", false, false, placeArea},
+		{"hyphenated US same-state placeArea: Winston-Salem NC vs US-NC-Winston-Salem-1", "Winston-Salem, NC", "US-NC-Winston-Salem-1", false, false, placeArea},
+		{"hyphenated US same-state placeArea: North Kansas City MO vs US-MO-North Kansas City (HQ)", "North Kansas City, MO", "US-MO-North Kansas City (HQ)", false, false, placeArea},
+		{"hyphenated US same-state placeArea: North Kansas City MO vs US-MO-North Kansas City-1", "North Kansas City, MO", "US-MO-North Kansas City-1", false, false, placeArea},
+		{"hyphenated US same-state placeArea: New York NY vs US-NY-New York (HQ)", "New York, NY", "US-NY-New York (HQ)", false, false, placeArea},
+		{"hyphenated US same-state placeArea: New York NY vs US-NY-New York-1", "New York, NY", "US-NY-New York-1", false, false, placeArea},
+		{"unparsed state prefix same city: North Kansas City MO vs Missouri North Kansas City HQ", "North Kansas City, MO", "Missouri - North Kansas City (HQ)", false, false, placeArea},
+		{"unparsed state prefix same city: Winston-Salem NC vs North Carolina Winston-Salem HQ", "Winston-Salem, NC", "North Carolina - Winston-Salem (HQ)", false, false, placeArea},
+		{"hyphenated US distinct city conflict: Kansas City MO vs US-MO-North Kansas City (HQ)", "Kansas City, MO", "US-MO-North Kansas City (HQ)", false, false, placeConflict},
+		{"hyphenated US distinct city conflict: US-MO-North Kansas City (HQ) vs Kansas City MO", "US-MO-North Kansas City (HQ)", "Kansas City, MO", false, false, placeConflict},
+		{"hyphenated US distinct city conflict: Kansas City MO vs US-MO-North Kansas City-1", "Kansas City, MO", "US-MO-North Kansas City-1", false, false, placeConflict},
+		{"hyphenated US distinct city conflict: Salem NC vs US-NC-Winston-Salem (HQ)", "Salem, NC", "US-NC-Winston-Salem (HQ)", false, false, placeConflict},
+		{"hyphenated US distinct city conflict: US-NC-Winston-Salem (HQ) vs Salem NC", "US-NC-Winston-Salem (HQ)", "Salem, NC", false, false, placeConflict},
+		{"hyphenated US distinct city conflict: Salem NC vs US-NC-Winston-Salem-1", "Salem, NC", "US-NC-Winston-Salem-1", false, false, placeConflict},
+		{"unparsed state prefix distinct city conflict: Kansas City MO vs Missouri North Kansas City HQ", "Kansas City, MO", "Missouri - North Kansas City (HQ)", false, false, placeConflict},
+		{"unparsed state prefix distinct city conflict: Missouri North Kansas City HQ vs Kansas City MO", "Missouri - North Kansas City (HQ)", "Kansas City, MO", false, false, placeConflict},
+		{"unparsed state prefix distinct city conflict: Salem NC vs North Carolina Winston-Salem HQ", "Salem, NC", "North Carolina - Winston-Salem (HQ)", false, false, placeConflict},
 		{"a region that is not a country", "Ontario", "Toronto, ON, Canada", false, false, placeConflict},
 		{"only punctuation", "!!! ;;; ---", "Austin, TX", false, false, placeUnnamed},
 		{"non-UTF-8", "Aus\xfftin, \xc3TX", "Austin, TX", false, false, placeConflict},
@@ -245,6 +261,16 @@ func TestNearDupJobBoardCopyFoldsWhenPlacesDoNotConflict(t *testing.T) {
 		{"hyphenated US same-state area fold: Portland OR vs US-OR-Portland (HQ)", "Portland, OR", "US-OR-Portland (HQ)", true, DupMethodShingleBoard},
 		{"hyphenated US same-state area fold: Columbus OH vs US-OH-Columbus-1", "Columbus, OH", "US-OH-Columbus-1", true, DupMethodShingleBoard},
 		{"hyphenated US same-state area fold: Winston-Salem NC vs US-NC-Winston-Salem (HQ)", "Winston-Salem, NC", "US-NC-Winston-Salem (HQ)", true, DupMethodShingleBoard},
+		{"hyphenated US same-state area fold: Winston-Salem NC vs US-NC-Winston-Salem-1", "Winston-Salem, NC", "US-NC-Winston-Salem-1", true, DupMethodShingleBoard},
+		{"hyphenated US same-state area fold: North Kansas City MO vs US-MO-North Kansas City (HQ)", "North Kansas City, MO", "US-MO-North Kansas City (HQ)", true, DupMethodShingleBoard},
+		{"hyphenated US same-state area fold: New York NY vs US-NY-New York (HQ)", "New York, NY", "US-NY-New York (HQ)", true, DupMethodShingleBoard},
+		{"unparsed state prefix same city fold: North Kansas City MO vs Missouri North Kansas City HQ", "North Kansas City, MO", "Missouri - North Kansas City (HQ)", true, DupMethodShingleBoard},
+		{"hyphenated US distinct city conflict: Kansas City MO vs US-MO-North Kansas City (HQ)", "Kansas City, MO", "US-MO-North Kansas City (HQ)", false, ""},
+		{"hyphenated US distinct city conflict: Kansas City MO vs US-MO-North Kansas City-1", "Kansas City, MO", "US-MO-North Kansas City-1", false, ""},
+		{"hyphenated US distinct city conflict: Salem NC vs US-NC-Winston-Salem (HQ)", "Salem, NC", "US-NC-Winston-Salem (HQ)", false, ""},
+		{"hyphenated US distinct city conflict: Salem NC vs US-NC-Winston-Salem-1", "Salem, NC", "US-NC-Winston-Salem-1", false, ""},
+		{"unparsed state prefix distinct city conflict: Kansas City MO vs Missouri North Kansas City HQ", "Kansas City, MO", "Missouri - North Kansas City (HQ)", false, ""},
+		{"unparsed state prefix distinct city conflict: Salem NC vs North Carolina Winston-Salem HQ", "Salem, NC", "North Carolina - Winston-Salem (HQ)", false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)
@@ -397,6 +423,34 @@ func TestIsHyphenCodeArea(t *testing.T) {
 	} {
 		if got := isHyphenCodeArea(tc.area); got != tc.want {
 			t.Errorf("isHyphenCodeArea(%q) = %v, want %v", tc.area, got, tc.want)
+		}
+	}
+}
+
+func TestHyphenCodeCity(t *testing.T) {
+	for _, tc := range []struct {
+		area string
+		want string
+	}{
+		{"US-OR-Portland", "Portland"},
+		{"US-OH-Columbus-1", "Columbus"},
+		{"US-OH-Columbus-02", "Columbus"},
+		{"USA-TX-Austin", "Austin"},
+		{"US-NC-Winston-Salem", "Winston-Salem"},
+		{"US-NC-Winston-Salem-1", "Winston-Salem"},
+		{"US-MO-North Kansas City", "North Kansas City"},
+		{"US-MO-North Kansas City-1", "North Kansas City"},
+		{"US-NY-New York", "New York"},
+		{"US-NY-New York-1", "New York"},
+		{"NY-New York-1", "New York"},
+		{"CA-San Francisco", "San Francisco"},
+		{"GA-Washington-Heights", "Washington-Heights"},
+		{"USA-Colorado-Fort Collins", "Fort Collins"},
+		{"", ""},
+		{"123", ""},
+	} {
+		if got := hyphenCodeCity(tc.area); got != tc.want {
+			t.Errorf("hyphenCodeCity(%q) = %q, want %q", tc.area, got, tc.want)
 		}
 	}
 }
