@@ -380,14 +380,10 @@ func fetchURL(ctx context.Context, d egress.Doer, initial *url.URL, timeout time
 		// the run), so its Crawl-delay, capped at page.MaxInterval, comes first.
 		delay, err := checkRobotsForURL(ctx, d, current, timeout)
 		if err != nil {
-			var pageRedir *page.RedirectNotAllowedError
-			if errors.As(err, &pageRedir) {
-				return fetchedResponse{}, &site.OffHostRedirectError{
-					Domain: pageRedir.Domain,
-					Target: pageRedir.Target,
-					Err:    err,
-				}
-			}
+			// A robots.txt redirect the doer refused already comes back as
+			// *page.OffHostRedirectError (site.OffHostRedirectError is the same
+			// type); a refused robots.txt on a host an earlier hop redirected
+			// to is typed here.
 			if redirectedFrom != "" && !strings.EqualFold(current.Hostname(), redirectedFrom) && errors.Is(err, egress.ErrNotAllowed) {
 				return fetchedResponse{}, &site.OffHostRedirectError{
 					Domain: redirectedFrom,

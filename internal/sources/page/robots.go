@@ -47,16 +47,19 @@ var (
 	ErrRobotsTooLarge = errors.New("page: robots.txt exceeds the size limit")
 )
 
-// RedirectNotAllowedError is returned (wrapped) when fetching https://Domain/robots.txt
-// redirects to Target on a different host and the egress doer refuses Target
-// with egress.ErrNotAllowed.
-type RedirectNotAllowedError struct {
+// OffHostRedirectError is returned (possibly wrapped) when a fetch on Domain
+// is redirected to Target on a different host: a robots.txt read whose
+// redirect the egress doer refused (Err wraps egress.ErrNotAllowed), or a
+// same-host fetch (package site) that refuses to follow the redirect (Err is
+// nil). Target is the validated redirect target; it was not requested. The
+// one type serves page, site and resolve, so a caller matches it once.
+type OffHostRedirectError struct {
 	Domain string
 	Target *url.URL
 	Err    error
 }
 
-func (e *RedirectNotAllowedError) Error() string {
+func (e *OffHostRedirectError) Error() string {
 	host := ""
 	if e.Target != nil {
 		host = e.Target.Hostname()
@@ -67,7 +70,7 @@ func (e *RedirectNotAllowedError) Error() string {
 	return fmt.Sprintf("redirected off %s to %s", e.Domain, host)
 }
 
-func (e *RedirectNotAllowedError) Unwrap() error {
+func (e *OffHostRedirectError) Unwrap() error {
 	return e.Err
 }
 
@@ -210,7 +213,7 @@ func readRobotsUncached(ctx context.Context, d egress.Doer, host string, timeout
 				}
 			}
 			if errors.Is(err, egress.ErrNotAllowed) && !strings.EqualFold(current.Hostname(), host) {
-				return fail(&RedirectNotAllowedError{Domain: host, Target: current, Err: err})
+				return fail(&OffHostRedirectError{Domain: host, Target: current, Err: err})
 			}
 			return fail(err)
 		}

@@ -61,30 +61,9 @@ var (
 	errBodyTooLarge = errors.New("site: response body exceeds size limit")
 )
 
-// OffHostRedirectError is returned (possibly wrapped) when a fetch on Domain
-// receives a 3xx redirect pointing to a different host. Target is the
-// validated redirect target URL (never requested by site). Err, when non-nil,
-// is the underlying error (such as egress.ErrNotAllowed).
-type OffHostRedirectError struct {
-	Domain string
-	Target *url.URL
-	Err    error
-}
-
-func (e *OffHostRedirectError) Error() string {
-	host := ""
-	if e.Target != nil {
-		host = e.Target.Hostname()
-	}
-	if e.Err != nil {
-		return fmt.Sprintf("redirected off %s to %s: %v", e.Domain, host, e.Err)
-	}
-	return fmt.Sprintf("redirected off %s to %s", e.Domain, host)
-}
-
-func (e *OffHostRedirectError) Unwrap() error {
-	return e.Err
-}
+// OffHostRedirectError is page.OffHostRedirectError: a fetch on Domain was
+// redirected to Target on another host, which site never requests.
+type OffHostRedirectError = page.OffHostRedirectError
 
 // Options tunes bounded site discovery. Zero fields use the package's exported
 // bounds; positive fields above those bounds are capped at them.
