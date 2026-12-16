@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -289,13 +290,13 @@ func TestDedupReplayArchiveValidatesBoardListings(t *testing.T) {
 		Version: DedupReplayArchiveVersion,
 		Days: []ReplayDay{{
 			Day: 1, Now: now,
-			BoardListings: []ReplayBoardListing{{
+			BoardListings: []ReplayBoardListing{validListing, {
 				Board: sources.Board{ATS: posting.Greenhouse},
 			}},
 		}},
 		GroundTruth: []ReplayClusterLabel{{Key: "gh:acme:1", ClusterID: "c1", Category: "ingest_url"}},
-	}).Validate(); err == nil {
-		t.Fatal("expected error for board_listing with empty token")
+	}).Validate(); err == nil || !strings.Contains(err.Error(), "missing board ats or token") {
+		t.Fatalf("board_listing with empty token: err = %v, want the missing-token error", err)
 	}
 	if err := (&DedupReplayArchive{
 		Version: DedupReplayArchiveVersion,
@@ -303,12 +304,12 @@ func TestDedupReplayArchiveValidatesBoardListings(t *testing.T) {
 			Day: 1, Now: now,
 			BoardListings: []ReplayBoardListing{{
 				Board:    sources.Board{ATS: posting.Greenhouse, Token: "acme", Company: "Acme"},
-				Postings: []ReplayPosting{{ATS: posting.Greenhouse, Company: "Acme", Title: "Engineer"}},
+				Postings: []ReplayPosting{validListing.Postings[0], {ATS: posting.Greenhouse, Company: "Acme", Title: "Engineer"}},
 			}},
 		}},
 		GroundTruth: []ReplayClusterLabel{{Key: "gh:acme:1", ClusterID: "c1", Category: "ingest_url"}},
-	}).Validate(); err == nil {
-		t.Fatal("expected error for board_listing posting with empty key")
+	}).Validate(); err == nil || !strings.Contains(err.Error(), "has empty key") {
+		t.Fatalf("board_listing posting with empty key: err = %v, want the empty-key error", err)
 	}
 	if err := (&DedupReplayArchive{
 		Version: DedupReplayArchiveVersion,
@@ -561,11 +562,158 @@ func TestCompareDedupBaselineGatesIngestStageRegressions(t *testing.T) {
 		t.Fatalf("expected ingest recall/survivor regression to fail CompareDedupBaseline: %+v", failDiff)
 	}
 
+	// A shrunk ingest cohort with perfect rates fails: the rates alone would
+	// not notice that labels (and the folds they test) left the scoring.
+	shrunk := base.Metrics
+	shrunk.Ingest = &DedupStageMetrics{
+		Postings:         3,
+		SurvivorAccuracy: 1.0,
+		Overall: DedupCategoryMetrics{
+			Pairs: 3, TP: 1, FP: 0, TN: 2, FN: 0,
+			Precision: 1.0, Recall: 1.0, F1: 1.0, FalseMergeRate: 0.0,
+			SurvivorAccuracy: 1.0, LifecycleAccuracy: 1.0,
+		},
+		Categories: map[string]DedupCategoryMetrics{
+			"ingest_url": {
+				Pairs: 3, TP: 1, FP: 0, TN: 2, FN: 0,
+				Precision: 1.0, Recall: 1.0, F1: 1.0, FalseMergeRate: 0.0,
+				SurvivorAccuracy: 1.0, LifecycleAccuracy: 1.0,
+			},
+		},
+	}
+	if d := CompareDedupBaseline(base, shrunk); d.Passed {
+		t.Fatalf("expected a shrunk ingest cohort (4 -> 3 postings, 2 -> 1 true-merge pairs) to fail: %+v", d)
+	}
+
 	// Missing ingest stage entirely fails.
 	missingIngest := base.Metrics
 	missingIngest.Ingest = nil
 	missDiff := CompareDedupBaseline(base, missingIngest)
 	if missDiff.Passed {
 		t.Fatal("expected missing ingest metrics to fail CompareDedupBaseline")
+	}
+}
+
+// solarisFoldArchive is a gh posting and its Dice repost whose apply URL names
+// the same Greenhouse job, so Reconcile folds the repost at ingest on day 1.
+func solarisFoldArchive(labels []ReplayClusterLabel, extraDays ...ReplayDay) *DedupReplayArchive {
+	t1 := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+	desc := words("solfold", 100)
+	days := []ReplayDay{{
+		Day: 1, Now: t1.Add(time.Hour),
+		BoardListings: []ReplayBoardListing{
+			{At: t1, Board: sources.Board{ATS: posting.Greenhouse, Token: "sol", Company: "Sol"},
+				Postings: []ReplayPosting{{Key: "gh:sol:1", ATS: posting.Greenhouse, Company: "Sol", Title: "Storage Engineer",
+					Location: "Seattle, WA", URL: "https://boards.greenhouse.io/sol/jobs/4410001", Description: desc}}},
+			{At: t1.Add(time.Minute), Board: sources.Board{ATS: posting.Dice, Token: "dice-t", Company: "Dice"},
+				Postings: []ReplayPosting{{Key: "dc:dice-t:2", ATS: posting.Dice, Company: "Sol", Title: "Storage Engineer",
+					Location: "Seattle, WA", ApplyURL: "https://boards.greenhouse.io/sol/jobs/4410001/apply?utm_source=dice", Description: desc}}},
+		},
+	}}
+	return &DedupReplayArchive{Version: DedupReplayArchiveVersion, Days: append(days, extraDays...), GroundTruth: labels}
+}
+
+// A day-2 seed that reopens the folded repost (Live) invalidates its day-1
+// ingest link: with no reconciliation to fold it again, the pair is separate
+// at the ingest checkpoint.
+func TestReplayDedupArchiveSeedReopeningInvalidatesIngestLink(t *testing.T) {
+	ctx := context.Background()
+	folded := []ReplayClusterLabel{
+		{Key: "gh:sol:1", ClusterID: "c", IngestClusterID: "i", Category: "ingest_url"},
+		{Key: "dc:dice-t:2", ClusterID: "c", IngestClusterID: "i", Category: "ingest_url"},
+	}
+	res, err := ReplayDedupArchive(ctx, solarisFoldArchive(folded), 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Metrics.Ingest == nil || res.Metrics.Ingest.Overall.TP != 1 {
+		t.Fatalf("precondition: day 1 must fold the repost at ingest, got %+v", res.Metrics.Ingest)
+	}
+
+	t2 := time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
+	reopen := ReplayDay{Day: 2, Now: t2.Add(time.Hour), Events: []ReplayEvent{{At: t2, Key: "dc:dice-t:2", Status: posting.Live}}}
+	separate := []ReplayClusterLabel{
+		{Key: "gh:sol:1", ClusterID: "c1", IngestClusterID: "i1", Category: "ingest_url"},
+		{Key: "dc:dice-t:2", ClusterID: "c2", IngestClusterID: "i2", Category: "ingest_url"},
+	}
+	res, err = ReplayDedupArchive(ctx, solarisFoldArchive(separate, reopen), 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Metrics.Ingest.Overall; got.FP != 0 || got.TN != 1 {
+		t.Fatalf("reopened repost still merged at ingest: %+v (mismatches %+v)", got, res.IngestMismatches)
+	}
+}
+
+// Two correctly merged postings labelled in different categories are not a
+// false merge in either category.
+func TestReplayDedupArchiveCrossCategoryCorrectMergeIsNotFP(t *testing.T) {
+	labels := []ReplayClusterLabel{
+		{Key: "gh:sol:1", ClusterID: "c", IngestClusterID: "i", Category: "ingest_url"},
+		{Key: "dc:dice-t:2", ClusterID: "c", IngestClusterID: "i", Category: "ingest_apply_url"},
+	}
+	res, err := ReplayDedupArchive(context.Background(), solarisFoldArchive(labels), 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Metrics.Overall.TP != 1 || res.Metrics.Ingest.Overall.TP != 1 {
+		t.Fatalf("precondition: pair must merge in both stages: final %+v ingest %+v", res.Metrics.Overall, res.Metrics.Ingest.Overall)
+	}
+	for _, cat := range []string{"ingest_url", "ingest_apply_url"} {
+		if fp := res.Metrics.Categories[cat].FP; fp != 0 {
+			t.Errorf("final category %s FP = %d, want 0", cat, fp)
+		}
+		if fp := res.Metrics.Ingest.Categories[cat].FP; fp != 0 {
+			t.Errorf("ingest category %s FP = %d, want 0", cat, fp)
+		}
+	}
+}
+
+// A listing Reconcile skips as invalid (a key no adapter could write, or one
+// outside the board's prefix) fails the replay instead of scoring as its own
+// survivor.
+func TestReplayDedupArchiveFailsOnInvalidListedPosting(t *testing.T) {
+	t1 := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+	for name, key := range map[string]posting.Key{"no ats": "not-a-posting-key", "wrong board": "gh:other:1"} {
+		arch := &DedupReplayArchive{
+			Version: DedupReplayArchiveVersion,
+			Days: []ReplayDay{{Day: 1, Now: t1.Add(time.Hour), BoardListings: []ReplayBoardListing{{
+				At: t1, Board: sources.Board{ATS: posting.Greenhouse, Token: "sol", Company: "Sol"},
+				Postings: []ReplayPosting{{Key: key, ATS: posting.Greenhouse, Company: "Sol", Title: "Engineer", Description: words("inv", 50)}},
+			}}}},
+			GroundTruth: []ReplayClusterLabel{{Key: key, ClusterID: "c", SurvivorKey: key, IngestClusterID: "i", IngestSurvivorKey: key, Category: "ingest_url"}},
+		}
+		_, err := ReplayDedupArchive(context.Background(), arch, 10*time.Second)
+		if err == nil || !strings.Contains(err.Error(), "day 1") || !strings.Contains(err.Error(), "invalid") {
+			t.Errorf("%s: err = %v, want a day-1 invalid-posting error", name, err)
+		}
+	}
+}
+
+// Ingest pair mismatches are counted exactly but stored only up to a bound.
+func TestReplayDedupArchiveBoundsStoredIngestMismatches(t *testing.T) {
+	t1 := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+	const n = 30 // 435 pairs, all ingest FN
+	day := ReplayDay{Day: 1, Now: t1.Add(time.Hour)}
+	var labels []ReplayClusterLabel
+	for i := range n {
+		k := posting.Key(fmt.Sprintf("gh:seed:%d", i))
+		day.Events = append(day.Events, ReplayEvent{At: t1, Key: k, Status: posting.Live, Posting: &ReplayPosting{
+			ATS: posting.Greenhouse, Company: fmt.Sprintf("Co%d", i), Title: fmt.Sprintf("Role %d", i), Description: words(fmt.Sprintf("seed%d", i), 40)}})
+		labels = append(labels, ReplayClusterLabel{Key: k, ClusterID: fmt.Sprintf("c%d", i), IngestClusterID: "one", Category: "ingest_url"})
+	}
+	arch := &DedupReplayArchive{Version: DedupReplayArchiveVersion, Days: []ReplayDay{day}, GroundTruth: labels}
+	res, err := ReplayDedupArchive(context.Background(), arch, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Metrics.Ingest.Overall.FN; got != n*(n-1)/2 {
+		t.Fatalf("ingest FN = %d, want %d", got, n*(n-1)/2)
+	}
+	if len(res.IngestMismatches) > maxStoredPairMismatches {
+		t.Fatalf("stored %d ingest mismatches, want at most %d", len(res.IngestMismatches), maxStoredPairMismatches)
+	}
+	if got := len(res.IngestMismatches) + res.IngestMismatchesOmitted; got != n*(n-1)/2 {
+		t.Fatalf("stored %d + omitted %d = %d, want %d", len(res.IngestMismatches), res.IngestMismatchesOmitted, got, n*(n-1)/2)
 	}
 }

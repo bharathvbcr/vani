@@ -112,6 +112,69 @@ type ReplayClusterLabel struct {
 	Note              string         `json:"note,omitempty"`
 }
 
+// maxStoredPairMismatches bounds the pair mismatches one stage stores for
+// diagnostics: pairs grow with the square of the labels.
+const maxStoredPairMismatches = 200
+
+// scoreDedupPairs scores every unordered pair of labels, true cluster by
+// clusterOf against predicted cluster pred, into overall and the per-category
+// counts (ensureCat), and returns up to maxStoredPairMismatches mismatches with
+// the number left out. A pair across categories counts in those categories only
+// when it is a false merge, which penalizes both so it cannot hide; a correct
+// cross-category merge is not a false merge in either.
+func scoreDedupPairs(labels []ReplayClusterLabel, clusterOf func(ReplayClusterLabel) string, pred map[posting.Key]posting.Key, overall *DedupCategoryMetrics, ensureCat func(string) *DedupCategoryMetrics) (stored []DedupPairMismatch, omitted int) {
+	keep := func(m DedupPairMismatch) {
+		if len(stored) < maxStoredPairMismatches {
+			stored = append(stored, m)
+		} else {
+			omitted++
+		}
+	}
+	for i := 0; i < len(labels); i++ {
+		for j := i + 1; j < len(labels); j++ {
+			li, lj := labels[i], labels[j]
+			trueSame := clusterOf(li) == clusterOf(lj)
+			predSame := pred[li.Key] == pred[lj.Key]
+
+			overall.Pairs++
+			switch {
+			case trueSame && predSame:
+				overall.TP++
+			case !trueSame && predSame:
+				overall.FP++
+				keep(DedupPairMismatch{Kind: "fp", KeyA: li.Key, KeyB: lj.Key, Category: li.Category})
+			case trueSame && !predSame:
+				overall.FN++
+				keep(DedupPairMismatch{Kind: "fn", KeyA: li.Key, KeyB: lj.Key, Category: li.Category})
+			default:
+				overall.TN++
+			}
+
+			if li.Category == lj.Category {
+				cm := ensureCat(li.Category)
+				cm.Pairs++
+				switch {
+				case trueSame && predSame:
+					cm.TP++
+				case !trueSame && predSame:
+					cm.FP++
+				case trueSame && !predSame:
+					cm.FN++
+				default:
+					cm.TN++
+				}
+			} else if !trueSame && predSame {
+				for _, cat := range []string{li.Category, lj.Category} {
+					cm := ensureCat(cat)
+					cm.Pairs++
+					cm.FP++
+				}
+			}
+		}
+	}
+	return stored, omitted
+}
+
 // LoadDedupReplayArchive reads and validates a DedupReplayArchive JSON file.
 func LoadDedupReplayArchive(path string) (*DedupReplayArchive, error) {
 	fi, err := os.Stat(path)
@@ -249,13 +312,18 @@ type DedupLifecycleMismatch struct {
 // DedupReplayResult holds the full metrics, per-day reports, and mismatch
 // details from running ReplayDedupArchive.
 type DedupReplayResult struct {
-	Metrics                  DedupEvalMetrics         `json:"metrics"`
-	DayReports               []NearDupReport          `json:"day_reports"`
-	Mismatches               []DedupPairMismatch      `json:"mismatches,omitempty"`
-	SurvivorMismatches       []DedupSurvivorMismatch  `json:"survivor_mismatches,omitempty"`
-	LifecycleMismatches      []DedupLifecycleMismatch `json:"lifecycle_mismatches,omitempty"`
-	IngestMismatches         []DedupPairMismatch      `json:"ingest_mismatches,omitempty"`
-	IngestSurvivorMismatches []DedupSurvivorMismatch  `json:"ingest_survivor_mismatches,omitempty"`
+	Metrics             DedupEvalMetrics         `json:"metrics"`
+	DayReports          []NearDupReport          `json:"day_reports"`
+	Mismatches          []DedupPairMismatch      `json:"mismatches,omitempty"`
+	SurvivorMismatches  []DedupSurvivorMismatch  `json:"survivor_mismatches,omitempty"`
+	LifecycleMismatches []DedupLifecycleMismatch `json:"lifecycle_mismatches,omitempty"`
+	IngestMismatches    []DedupPairMismatch      `json:"ingest_mismatches,omitempty"`
+	// MismatchesOmitted and IngestMismatchesOmitted count the pair mismatches
+	// left out of the stored lists (maxStoredPairMismatches); the metrics count
+	// every pair.
+	MismatchesOmitted        int                     `json:"mismatches_omitted,omitempty"`
+	IngestMismatchesOmitted  int                     `json:"ingest_mismatches_omitted,omitempty"`
+	IngestSurvivorMismatches []DedupSurvivorMismatch `json:"ingest_survivor_mismatches,omitempty"`
 }
 
 // ReplayDedupArchive ingests archive in chronological day order into a real
@@ -390,6 +458,18 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 			}
 		}
 
+		// A seed can reopen (or refold) a record the ingest checkpoint linked:
+		// drop every link the ledger no longer holds, so only a later Reconcile
+		// batch can make it again. A link the seed left unchanged stays.
+		if len(day.Events) > 0 && len(ingestDupOf) > 0 {
+			now := snapshotDups()
+			for k, of := range ingestDupOf {
+				if cur, ok := now[k]; !ok || cur.status != posting.Duplicate || cur.dupOf != of {
+					delete(ingestDupOf, k)
+				}
+			}
+		}
+
 		// Mirror production cmd/vani/runwire.go: configure one Reconciler per
 		// day with the same Protect, WorkedOn, CanCarryOver, and CarryOver
 		// callbacks and replay each board_listings batch before post-ingest
@@ -436,14 +516,23 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 						SeenAt:      seenAt,
 					})
 				}
-				var recErr error
+				var (
+					sum    Summary
+					recErr error
+				)
 				if bl.Partial {
-					_, recErr = rec.ReconcilePartial(ctx, bl.Board, listed, at)
+					sum, recErr = rec.ReconcilePartial(ctx, bl.Board, listed, at)
 				} else {
-					_, recErr = rec.Reconcile(ctx, bl.Board, listed, at)
+					sum, recErr = rec.Reconcile(ctx, bl.Board, listed, at)
 				}
 				if recErr != nil {
 					return nil, fmt.Errorf("dedup replay: day %d reconcile board_listing[%d] (%s:%s): %w", day.Day, bi, bl.Board.ATS, bl.Board.Token, recErr)
+				}
+				// Reconcile skips a posting with no ATS key or one outside the
+				// board's prefix and only counts it; scored as its own survivor it
+				// would pass silently, so the replay fails instead.
+				if sum.Invalid > 0 {
+					return nil, fmt.Errorf("dedup replay: day %d board_listing[%d] (%s:%s): Reconcile skipped %d invalid posting(s)", day.Day, bi, bl.Board.ATS, bl.Board.Token, sum.Invalid)
 				}
 			}
 
@@ -669,54 +758,7 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 	}
 
 	// Pairwise cluster evaluation across all unordered pairs of labeled postings.
-	for i := 0; i < len(labels); i++ {
-		for j := i + 1; j < len(labels); j++ {
-			li, lj := labels[i], labels[j]
-			trueSame := li.ClusterID == lj.ClusterID
-			predSame := predClusters[li.Key] == predClusters[lj.Key]
-
-			overall.Pairs++
-			switch {
-			case trueSame && predSame:
-				overall.TP++
-			case !trueSame && predSame:
-				overall.FP++
-				mismatches = append(mismatches, DedupPairMismatch{
-					Kind: "fp", KeyA: li.Key, KeyB: lj.Key, Category: li.Category,
-				})
-			case trueSame && !predSame:
-				overall.FN++
-				mismatches = append(mismatches, DedupPairMismatch{
-					Kind: "fn", KeyA: li.Key, KeyB: lj.Key, Category: li.Category,
-				})
-			default:
-				overall.TN++
-			}
-
-			if li.Category == lj.Category {
-				cm := ensureCat(li.Category)
-				cm.Pairs++
-				switch {
-				case trueSame && predSame:
-					cm.TP++
-				case !trueSame && predSame:
-					cm.FP++
-				case trueSame && !predSame:
-					cm.FN++
-				default:
-					cm.TN++
-				}
-			} else if predSame {
-				// Cross-category false merges penalize both involved categories so they
-				// can never hide in per-category scores.
-				for _, cat := range []string{li.Category, lj.Category} {
-					cm := ensureCat(cat)
-					cm.Pairs++
-					cm.FP++
-				}
-			}
-		}
-	}
+	mismatches, mismatchesOmitted := scoreDedupPairs(labels, func(l ReplayClusterLabel) string { return l.ClusterID }, predClusters, &overall, ensureCat)
 
 	overall.finalize()
 	categories := make(map[string]DedupCategoryMetrics, len(catCounts))
@@ -729,6 +771,7 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 	var (
 		ingestMetrics            *DedupStageMetrics
 		ingestMismatches         []DedupPairMismatch
+		ingestMismatchesOmitted  int
 		ingestSurvivorMismatches []DedupSurvivorMismatch
 	)
 	ingestLabels := make([]ReplayClusterLabel, 0, len(labels))
@@ -780,52 +823,7 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 				}
 			}
 		}
-		for i := 0; i < len(ingestLabels); i++ {
-			for j := i + 1; j < len(ingestLabels); j++ {
-				li, lj := ingestLabels[i], ingestLabels[j]
-				trueSame := li.IngestClusterID == lj.IngestClusterID
-				predSame := ingestPredClusters[li.Key] == ingestPredClusters[lj.Key]
-
-				ingestOverall.Pairs++
-				switch {
-				case trueSame && predSame:
-					ingestOverall.TP++
-				case !trueSame && predSame:
-					ingestOverall.FP++
-					ingestMismatches = append(ingestMismatches, DedupPairMismatch{
-						Kind: "fp", KeyA: li.Key, KeyB: lj.Key, Category: li.Category,
-					})
-				case trueSame && !predSame:
-					ingestOverall.FN++
-					ingestMismatches = append(ingestMismatches, DedupPairMismatch{
-						Kind: "fn", KeyA: li.Key, KeyB: lj.Key, Category: li.Category,
-					})
-				default:
-					ingestOverall.TN++
-				}
-
-				if li.Category == lj.Category {
-					cm := ensureIngestCat(li.Category)
-					cm.Pairs++
-					switch {
-					case trueSame && predSame:
-						cm.TP++
-					case !trueSame && predSame:
-						cm.FP++
-					case trueSame && !predSame:
-						cm.FN++
-					default:
-						cm.TN++
-					}
-				} else if predSame {
-					for _, cat := range []string{li.Category, lj.Category} {
-						cm := ensureIngestCat(cat)
-						cm.Pairs++
-						cm.FP++
-					}
-				}
-			}
-		}
+		ingestMismatches, ingestMismatchesOmitted = scoreDedupPairs(ingestLabels, func(l ReplayClusterLabel) string { return l.IngestClusterID }, ingestPredClusters, &ingestOverall, ensureIngestCat)
 		ingestOverall.finalize()
 		ingestCats := make(map[string]DedupCategoryMetrics, len(ingestCatCounts))
 		for name, cm := range ingestCatCounts {
@@ -859,9 +857,11 @@ func ReplayDedupArchive(ctx context.Context, archive *DedupReplayArchive, deadli
 		Metrics:                  metrics,
 		DayReports:               dayReports,
 		Mismatches:               mismatches,
+		MismatchesOmitted:        mismatchesOmitted,
 		SurvivorMismatches:       survivorMismatches,
 		LifecycleMismatches:      lifecycleMismatches,
 		IngestMismatches:         ingestMismatches,
+		IngestMismatchesOmitted:  ingestMismatchesOmitted,
 		IngestSurvivorMismatches: ingestSurvivorMismatches,
 	}, nil
 }

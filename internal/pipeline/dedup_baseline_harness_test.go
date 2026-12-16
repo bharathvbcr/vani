@@ -411,6 +411,15 @@ func CompareDedupBaseline(baseline DedupEvalBaseline, current DedupEvalMetrics) 
 			currOv.SurvivorAccuracy = currStage.SurvivorAccuracy
 		}
 		diff.Rows = append(diff.Rows, checkRow(prefix+":overall", baseOv, currOv))
+		// Perfect rates over fewer labels pass every rate check: the scored
+		// cohort must not shrink. An intended corpus change refreshes the
+		// baseline (docs/TESTING.md).
+		if currStage.Postings < baseStage.Postings || currOv.TP+currOv.FN < baseOv.TP+baseOv.FN {
+			msg := fmt.Sprintf("%s cohort shrank: %d postings and %d true-merge pairs, baseline %d and %d",
+				prefix, currStage.Postings, currOv.TP+currOv.FN, baseStage.Postings, baseOv.TP+baseOv.FN)
+			diff.Passed = false
+			diff.Regressions = append(diff.Regressions, msg)
+		}
 
 		stageCatSet := map[string]bool{}
 		for c := range baseStage.Categories {
