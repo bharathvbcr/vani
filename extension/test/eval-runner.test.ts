@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { requireFrameReplies } from "./eval-runner";
+import type { AutofillRequest } from "../src/autofilljob";
+import { requireFrameReplies, requireSimilarCallsOk, resolveReviewOutcome } from "./eval-runner";
 
 // The eval runner scores the DOM after asking the page's frames to Fill (or Save). A frame that
 // failed to answer must stop the run as a frame failure, never be scored as a Fill that wrote nothing.
@@ -34,5 +35,84 @@ describe("requireFrameReplies", () => {
     expect(msg.length).toBeGreaterThan(0);
     expect(msg.length).toBeLessThan(2000);
     expect(msg).toContain("50 frame(s) failed");
+  });
+});
+
+describe("requireSimilarCallsOk", () => {
+  test("accepts empty call list or calls with 2xx status and available: true", () => {
+    expect(() => requireSimilarCallsOk([], "workday step 1 Stage 2 Fill")).not.toThrow();
+    expect(() => requireSimilarCallsOk([
+      { startedAt: 1, resolvedAt: 2, texts: 4, split: 2, status: 200, available: true },
+    ], "workday step 1 Stage 2 Fill")).not.toThrow();
+  });
+
+  test("fails Stage 2 when /similar returns a non-2xx HTTP status", () => {
+    expect(() => requireSimilarCallsOk([
+      { startedAt: 1, resolvedAt: 2, texts: 4, split: 2, status: 502, available: false, reason: "HTTP 502 (bad_gateway: live similar server unreachable)" },
+    ], "workday step 1 Stage 2 Fill")).toThrow(/workday step 1 Stage 2 Fill: 1 \/similar call\(s\) failed: call 0: HTTP 502, available=false/);
+  });
+
+  test("fails Stage 2 when /similar returns 200 with available: false", () => {
+    expect(() => requireSimilarCallsOk([
+      { startedAt: 1, resolvedAt: 2, texts: 4, split: 2, status: 200, available: false, reason: "model unavailable" },
+    ], "ashby step 2 Stage 2 Fill")).toThrow(/HTTP 200, available=false \(model unavailable\)/);
+  });
+
+  test("rejects malformed call lists", () => {
+    expect(() => requireSimilarCallsOk(null, "Stage 2 Fill")).toThrow(/similar\.calls is not an array/);
+    expect(() => requireSimilarCallsOk([null], "Stage 2 Fill")).toThrow(/malformed record/);
+  });
+});
+
+describe("resolveReviewOutcome", () => {
+  const sampleReq = { v: 1, job: { company: "Acme", title: "SWE", description: "", url: "https://example.com" }, fields: [], bank: [] } as unknown as AutofillRequest;
+
+  test("returns the captured request when /autofill succeeded", () => {
+    expect(resolveReviewOutcome({
+      calls: 1,
+      lastRequest: sampleReq,
+      lastStatus: 200,
+      lastError: null,
+      lastReply: { fields: [] },
+    })).toEqual({ request: sampleReq });
+  });
+
+  test("propagates /autofill HTTP errors from lastError into requestError", () => {
+    expect(resolveReviewOutcome({
+      calls: 1,
+      lastRequest: sampleReq,
+      lastStatus: 500,
+      lastError: "HTTP 500 (internal_error): parse replay fields: invalid character",
+      lastReply: { error: "parse replay fields: invalid character", code: "internal_error", status: 500 },
+    })).toEqual({
+      request: null,
+      requestError: "HTTP 500 (internal_error): parse replay fields: invalid character",
+    });
+  });
+
+  test("propagates non-2xx lastStatus into requestError even if lastError is unset", () => {
+    expect(resolveReviewOutcome({
+      calls: 1,
+      lastRequest: sampleReq,
+      lastStatus: 404,
+      lastError: null,
+      lastReply: { error: "no recorded rework reply", code: "bad_request" },
+    })).toEqual({
+      request: null,
+      requestError: "HTTP 404 (bad_request): no recorded rework reply",
+    });
+  });
+
+  test("returns default requestError when Review built no request", () => {
+    expect(resolveReviewOutcome({
+      calls: 0,
+      lastRequest: null,
+      lastStatus: null,
+      lastError: null,
+      lastReply: null,
+    })).toEqual({
+      request: null,
+      requestError: "Review built no request for this page",
+    });
   });
 });
