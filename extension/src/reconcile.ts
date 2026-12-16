@@ -65,6 +65,86 @@ export function activeIn(el: Element): Element | null {
   return (root as { activeElement?: Element | null } | null)?.activeElement ?? null;
 }
 
+export interface FocusHandoffOptions extends FocusOptions {
+  /** Pre-captured result of hasFocusWithin(outgoing) for transitions that must reveal fallbacks before focusing. */
+  hadFocus?: boolean;
+}
+
+function isFocusableFallback(
+  el: HTMLElement | null | undefined,
+  outgoing: Element | null | undefined,
+): el is HTMLElement {
+  if (!el) return false;
+  if (outgoing && outgoing.contains(el)) return false;
+  if (el.isConnected === false) return false;
+  if ((el as HTMLButtonElement).disabled) return false;
+  if (typeof el.closest === "function" && el.closest("[hidden]")) return false;
+  if (typeof el.hasAttribute === "function" && el.hasAttribute("hidden")) return false;
+  if (el.style?.display === "none") return false;
+  if (typeof el.focus !== "function") return false;
+  return true;
+}
+
+/**
+ * Move focus from an outgoing container to the first valid, focusable fallback element.
+ * Moves focus only when outgoing currently holds focus (or when opts.hadFocus is explicitly true).
+ */
+export function handoffFocus(
+  outgoing: Element | null | undefined,
+  fallbacks: readonly (HTMLElement | null | undefined)[],
+  opts?: FocusHandoffOptions,
+): HTMLElement | null {
+  const hadFocus = opts?.hadFocus !== undefined ? opts.hadFocus : hasFocusWithin(outgoing);
+  if (!hadFocus) return null;
+  const focusOpts: FocusOptions | undefined =
+    opts?.preventScroll !== undefined ? { preventScroll: opts.preventScroll } : undefined;
+  for (const el of fallbacks) {
+    if (!isFocusableFallback(el, outgoing)) continue;
+    if (focusLanded(el, focusOpts)) return el;
+  }
+  return null;
+}
+
+export interface OverflowTabindexController {
+  /** Re-measure scrollHeight vs clientHeight and sync tabindex, role, and aria-label. */
+  sync(): boolean;
+  /** Disconnect any attached ResizeObserver. */
+  disconnect(): void;
+}
+
+/**
+ * Toggle tabindex="0", role="region", and aria-label on a read-only scrollable container
+ * when its content overflows vertically (scrollHeight > clientHeight), and remove them when it fits.
+ */
+export function syncOverflowTabindex(el: HTMLElement, label: string): boolean {
+  const overflowing = el.scrollHeight > el.clientHeight;
+  patchAttr(el, "tabindex", overflowing ? "0" : null);
+  patchAttr(el, "role", overflowing ? "region" : null);
+  patchAttr(el, "aria-label", overflowing ? label : null);
+  return overflowing;
+}
+
+/**
+ * Keep a read-only scrollable container's tabindex="0", role="region", and aria-label synced
+ * with its vertical overflow state via ResizeObserver (when available) and manual sync() calls.
+ */
+export function observeOverflowTabindex(el: HTMLElement, label: string): OverflowTabindexController {
+  const sync = (): boolean => syncOverflowTabindex(el, label);
+  sync();
+  let ro: ResizeObserver | null = null;
+  if (typeof ResizeObserver === "function") {
+    ro = new ResizeObserver(() => { sync(); });
+    ro.observe(el);
+  }
+  return {
+    sync,
+    disconnect(): void {
+      ro?.disconnect();
+      ro = null;
+    },
+  };
+}
+
 export interface ReconcileOptions<T, E extends HTMLElement = HTMLElement> {
   keyOf: (item: T, index: number) => string;
   create: (item: T, key: string) => E;
