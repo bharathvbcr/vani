@@ -1,0 +1,27 @@
+{
+  "schema": "digest-relevance-eval-baseline.v1",
+  "fixture_version": 1,
+  "tolerances": {
+    "p5_drop": 0,
+    "p10_drop": 0,
+    "p20_drop": 0,
+    "ndcg10_drop": 0,
+    "ndcg20_drop": 0
+  },
+  "orderings": {
+    "digest_render_shown": {
+      "p5": 1,
+      "p10": 1,
+      "p20": 1,
+      "ndcg10": 1,
+      "ndcg20": 0.9991883482731422
+    },
+    "digest_select": {
+      "p5": 1,
+      "p10": 1,
+      "p20": 1,
+      "ndcg10": 1,
+      "ndcg20": 0.9991883482731422
+    }
+  }
+}
