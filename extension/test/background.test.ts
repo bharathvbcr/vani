@@ -357,6 +357,9 @@ describe("sender policy", () => {
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
+    credentialsStatus: {}, credentialsSetup: { passphrase: "correct horse battery staple" }, credentialsUnlock: { passphrase: "correct horse battery staple" },
+    credentialsLock: {}, credentialsSave: { username: "user@example.test", password: "synthetic-password-1" }, credentialsList: {},
+    credentialsGet: {}, credentialsDelete: { origin: "https://boards.greenhouse.io" }, credentialsReset: {},
   };
 
   test("the policy table and the shape table name exactly the same message types, each with a valid policy", () => {
@@ -1355,6 +1358,9 @@ describe("sender context: no page message steers a native call", () => {
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
+    credentialsStatus: {}, credentialsSetup: { passphrase: "correct horse battery staple" }, credentialsUnlock: { passphrase: "correct horse battery staple" },
+    credentialsLock: {}, credentialsSave: { username: "user@example.test", password: "synthetic-password-1" }, credentialsList: {},
+    credentialsGet: {}, credentialsDelete: { origin: "https://boards.greenhouse.io" }, credentialsReset: {},
   };
   const WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
 

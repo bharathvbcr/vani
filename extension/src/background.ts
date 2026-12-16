@@ -4,6 +4,7 @@ import { createLock } from "./guards";
 import { type Answer, type Bank, emptyBank, ownAnswer } from "./types";
 import { BASICS_HOST, type CaptureResult, MAX_OPTIONS, MAX_VALUE_CHARS, hostDisabled, mergeCapture, mergeCaptureDelta, parseBank } from "./bank";
 import {
+  VaultDecryptionError,
   VaultLockedError,
   acknowledgeOsDiskProtection,
   disableVault,
@@ -25,9 +26,24 @@ import {
   updateBank,
   vaultStatus,
 } from "./store";
-import { type AttachResumeReply, type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
+import {
+  CredentialSetupRequiredError,
+  credentialsDeleteOrigin,
+  credentialsGetForOrigin,
+  credentialsListOrigins,
+  credentialsLock,
+  credentialsReset,
+  credentialsSave,
+  credentialsSetup,
+  credentialsStatus,
+  credentialsUnlock,
+  httpsOriginFromUrl,
+  isExactHttpsOrigin,
+  unlockedCredentialSecrets,
+} from "./credentials";
+import { type AttachResumeReply, type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, scrubOutboundSecrets, senderContext } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
-import { bankIdentifyingWords } from "./privacy";
+import { bankIdentifyingWords, credentialIdentifyingWords, scrub, scrubJobInfo } from "./privacy";
 import { ACCEPT, type CheckConfirmReply, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
@@ -1357,6 +1373,30 @@ function jobPageURL(ctx: SenderContext, msg: object): string | { error: string; 
 }
 
 /**
+ * Exact HTTPS origin for a page-initiated credential request, derived strictly from the browser's sender.url
+ * (never from a page-supplied URL or origin). Cross-origin iframes and non-HTTPS pages are refused.
+ */
+function senderCredentialOrigin(ctx: SenderContext): string | { error: string; code: "bad_request" } {
+  const origin = httpsOriginFromUrl(ctx.url);
+  if (origin === null) return { error: "credentials require an exact HTTPS origin from the browser sender", code: "bad_request" };
+  if (ctx.origin !== null && ctx.origin !== origin) return { error: "sender origin mismatch", code: "bad_request" };
+  if (ctx.kind === "subframe") {
+    const topOrigin = httpsOriginFromUrl(ctx.tabURL);
+    if (topOrigin === null || topOrigin !== origin) {
+      return { error: "credentials are not available to cross-origin iframes", code: "bad_request" };
+    }
+  }
+  return origin;
+}
+
+function credentialErrorReply(e: unknown): { error: string; code: string } {
+  if (e instanceof CredentialSetupRequiredError) return { error: e.message, code: e.code };
+  if (e instanceof VaultLockedError) return { error: e.message, code: e.code };
+  if (e instanceof VaultDecryptionError) return { error: e.message, code: e.code };
+  throw e;
+}
+
+/**
  * Handle one message from a sender the browser described in `ctx` (messages.ts senderContext), already checked
  * by checkSender. Handlers read the sender only from `ctx`: its tab, frame, URL and origin never come from the message.
  */
@@ -1530,7 +1570,11 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       }
       const job = typeof msg.job === "object" && msg.job !== null ? msg.job : { company: "", title: "", description: "" };
       const safe = sanitizeDraftPayload(str(msg.question), { company: str(job.company), title: str(job.title), description: str(job.description) });
-      const r = await draft(safe.question, safe.job,
+      const credSecrets = await unlockedCredentialSecrets();
+      const credIdents = credentialIdentifyingWords(credSecrets.usernames);
+      const safeQuestion = scrub(safe.question, credIdents, credSecrets.passwords);
+      const safeJob = scrubJobInfo(safe.job, credIdents, 200, 300, 60_000, credSecrets.passwords);
+      const r = await draft(safeQuestion, safeJob,
         typeof msg.maxWords === "number" ? msg.maxWords : undefined,
         typeof msg.attempt === "number" ? msg.attempt : 0,
         held,
@@ -1542,6 +1586,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "jobStart": {
       if (msg.kind !== "suggest" && msg.kind !== "draft" && msg.kind !== "resume" && msg.kind !== "resumeJob" && msg.kind !== "autofill") return { error: "unknown job kind", code: "bad_request" };
       if (typeof msg.request !== "object" || msg.request === null || Array.isArray(msg.request)) return { error: "bad job request", code: "bad_request" };
+      const credSecrets = await unlockedCredentialSecrets();
       if (msg.kind === "draft" || msg.kind === "suggest") {
         let held: Bank;
         try {
@@ -1553,12 +1598,16 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         if (!loadedContacts.ok) {
           return { error: `${msg.kind === "draft" ? "Draft" : "Suggest"} cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`, code: "unavailable" };
         }
-        const idents = bankIdentifyingWords(held, loadedContacts.contacts);
-        const scrubbed = scrubJobStartIdentifying(msg.kind, msg.request, idents);
+        const idents = bankIdentifyingWords(held, loadedContacts.contacts, credSecrets.usernames);
+        const scrubbed = scrubJobStartIdentifying(msg.kind, msg.request, idents, credSecrets.passwords);
         if (!scrubbed.ok) return { error: scrubbed.error, code: scrubbed.code };
         return native({ op: "jobStart", kind: msg.kind, request: scrubbed.request }, NATIVE_OP_BUDGET_MS.jobStart);
       }
-      return native({ op: "jobStart", kind: msg.kind, request: sanitizeJobStartPayload(msg.kind, msg.request) }, NATIVE_OP_BUDGET_MS.jobStart);
+      const sanitized = sanitizeJobStartPayload(msg.kind, msg.request);
+      const outbound = msg.kind === "autofill"
+        ? scrubOutboundSecrets(sanitized, credentialIdentifyingWords(credSecrets.usernames), credSecrets.passwords)
+        : sanitized;
+      return native({ op: "jobStart", kind: msg.kind, request: outbound }, NATIVE_OP_BUDGET_MS.jobStart);
     }
     case "jobPoll":
       if (typeof msg.job !== "string" || msg.job.length === 0 || msg.job.length > 64) return { error: "bad job id", code: "bad_request" };
@@ -1650,6 +1699,71 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "vaultReset":
       await locked(() => resetEncryptedVault({ orphanOnly: msg.orphanOnly === true }));
       return { ok: true, vault: await vaultStatus() };
+    case "credentialsStatus":
+      return { ok: true, credentials: await credentialsStatus() };
+    case "credentialsSetup":
+      try {
+        await credentialsSetup(msg.passphrase);
+        return { ok: true, credentials: await credentialsStatus() };
+      } catch (e) {
+        return credentialErrorReply(e);
+      }
+    case "credentialsUnlock":
+      try {
+        await credentialsUnlock(msg.passphrase);
+        return { ok: true, credentials: await credentialsStatus() };
+      } catch (e) {
+        return credentialErrorReply(e);
+      }
+    case "credentialsLock":
+      await credentialsLock();
+      return { ok: true, credentials: await credentialsStatus() };
+    case "credentialsSave": {
+      let origin: string;
+      if (isPageKind(ctx.kind)) {
+        const derived = senderCredentialOrigin(ctx);
+        if (typeof derived !== "string") return derived;
+        origin = derived;
+      } else {
+        const claimedOrigin = Object.hasOwn(msg, "origin") ? (msg as { origin?: unknown }).origin : undefined;
+        if (!isExactHttpsOrigin(claimedOrigin)) {
+          return { error: "credentialsSave requires an exact HTTPS origin", code: "bad_request" };
+        }
+        origin = claimedOrigin;
+      }
+      try {
+        const saved = await credentialsSave(origin, msg.username, msg.password);
+        return { ok: true, origin: saved.origin, updatedAt: saved.updatedAt };
+      } catch (e) {
+        return credentialErrorReply(e);
+      }
+    }
+    case "credentialsList":
+      try {
+        return { ok: true, origins: await credentialsListOrigins() };
+      } catch (e) {
+        return credentialErrorReply(e);
+      }
+    case "credentialsGet": {
+      const origin = senderCredentialOrigin(ctx);
+      if (typeof origin !== "string") return origin;
+      try {
+        const credential = await credentialsGetForOrigin(origin);
+        return { ok: true, credential };
+      } catch (e) {
+        return credentialErrorReply(e);
+      }
+    }
+    case "credentialsDelete":
+      try {
+        const deleted = await credentialsDeleteOrigin(msg.origin);
+        return { ok: true, deleted };
+      } catch (e) {
+        return credentialErrorReply(e);
+      }
+    case "credentialsReset":
+      await credentialsReset();
+      return { ok: true, credentials: await credentialsStatus() };
     case "bootContent": {
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       if (ctx.hosts !== null) {

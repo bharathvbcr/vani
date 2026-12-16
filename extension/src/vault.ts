@@ -13,7 +13,7 @@ export const VAULT_MIN_PASSPHRASE_LENGTH = 8;
 const SALT_BYTES = 16;
 const IV_BYTES = 12;
 
-export interface EncryptedBankEnvelope {
+export interface EncryptedEnvelope {
   v: 1;
   alg: "AES-GCM";
   kdf: "PBKDF2-SHA256";
@@ -22,6 +22,8 @@ export interface EncryptedBankEnvelope {
   iv: string;
   ct: string;
 }
+
+export type EncryptedBankEnvelope = EncryptedEnvelope;
 
 export interface SessionKeyRecord {
   keyB64: string;
@@ -62,7 +64,7 @@ export function generateSalt(): Uint8Array<ArrayBuffer> {
   return randomBytes(SALT_BYTES);
 }
 
-export function isEncryptedBankEnvelope(raw: unknown): raw is EncryptedBankEnvelope {
+export function isEncryptedEnvelope(raw: unknown): raw is EncryptedEnvelope {
   if (!isRecord(raw)) return false;
   return (
     raw.v === VAULT_ENVELOPE_VERSION &&
@@ -79,6 +81,8 @@ export function isEncryptedBankEnvelope(raw: unknown): raw is EncryptedBankEnvel
     raw.ct.length > 0
   );
 }
+
+export const isEncryptedBankEnvelope = isEncryptedEnvelope;
 
 export function isSessionKeyRecord(raw: unknown): raw is SessionKeyRecord {
   if (!isRecord(raw)) return false;
@@ -146,16 +150,16 @@ export async function importSessionKey(keyB64: string): Promise<CryptoKey> {
 }
 
 /**
- * Encrypt a Bank as an AES-256-GCM envelope with a fresh 12-byte random IV.
+ * Encrypt a JSON-serializable payload as an AES-256-GCM envelope with a fresh 12-byte random IV.
  */
-export async function encryptBank(
-  bank: Bank,
+export async function encryptEnvelope(
+  payload: unknown,
   key: CryptoKey,
   salt: Uint8Array<ArrayBuffer>,
   iterations = VAULT_DEFAULT_ITERATIONS,
-): Promise<EncryptedBankEnvelope> {
+): Promise<EncryptedEnvelope> {
   const iv = randomBytes(IV_BYTES);
-  const plaintext = new TextEncoder().encode(JSON.stringify(bank));
+  const plaintext = new TextEncoder().encode(JSON.stringify(payload));
   const ctBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plaintext);
   return {
     v: VAULT_ENVELOPE_VERSION,
@@ -169,10 +173,14 @@ export async function encryptBank(
 }
 
 /**
- * Decrypt an AES-256-GCM envelope and validate the resulting Bank.
- * Throws VaultDecryptionError when the key is wrong or ciphertext/IV is tampered.
+ * Decrypt an AES-256-GCM envelope and validate the resulting payload via `parse`.
+ * Throws VaultDecryptionError when the key is wrong, ciphertext/IV is tampered, or parsing fails.
  */
-export async function decryptBank(envelope: EncryptedBankEnvelope, key: CryptoKey): Promise<Bank> {
+export async function decryptEnvelope<T>(
+  envelope: EncryptedEnvelope,
+  key: CryptoKey,
+  parse: (text: string) => T,
+): Promise<T> {
   let iv: Uint8Array<ArrayBuffer>;
   let ct: Uint8Array<ArrayBuffer>;
   try {
@@ -192,8 +200,28 @@ export async function decryptBank(envelope: EncryptedBankEnvelope, key: CryptoKe
   }
   const text = new TextDecoder().decode(plainBuf);
   try {
-    return parseBank(text).bank;
+    return parse(text);
   } catch (e) {
-    throw new VaultDecryptionError(`Decrypted vault is not a valid answer bank: ${e instanceof Error ? e.message : String(e)}`);
+    throw new VaultDecryptionError(`Decrypted vault payload is invalid: ${e instanceof Error ? e.message : String(e)}`);
   }
+}
+
+/**
+ * Encrypt a Bank as an AES-256-GCM envelope with a fresh 12-byte random IV.
+ */
+export async function encryptBank(
+  bank: Bank,
+  key: CryptoKey,
+  salt: Uint8Array<ArrayBuffer>,
+  iterations = VAULT_DEFAULT_ITERATIONS,
+): Promise<EncryptedBankEnvelope> {
+  return encryptEnvelope(bank, key, salt, iterations);
+}
+
+/**
+ * Decrypt an AES-256-GCM envelope and validate the resulting Bank.
+ * Throws VaultDecryptionError when the key is wrong or ciphertext/IV is tampered.
+ */
+export async function decryptBank(envelope: EncryptedBankEnvelope, key: CryptoKey): Promise<Bank> {
+  return decryptEnvelope(envelope, key, text => parseBank(text).bank);
 }

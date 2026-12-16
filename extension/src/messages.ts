@@ -7,7 +7,7 @@ import { type CaptureResult, MAX_BANK_BYTES, utf8Within } from "./bank";
 import type { FillOutcome } from "./fill";
 import type { Coverage } from "./coverage";
 import { MAX_ATTEMPT, MAX_COMPANY_CHARS, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, type DraftReply, type JobInfo } from "./draft";
-import { isPersonalOption, isPersonalQuestion, scrubJobInfo } from "./privacy";
+import { holdsSecret, isPersonalOption, isPersonalQuestion, scrub, scrubJobInfo } from "./privacy";
 
 import type { ScrapeResult, ScrapedJob } from "./scraper";
 import type { RelevanceResult } from "./relevance";
@@ -108,7 +108,10 @@ export type PageToBackground =
   /** Explicit submit did not show confirmation within the wait window; keep the tab locked until cleared or expired. */
   | { type: "submitUnconfirmed"; attemptId?: string }
   /** Clear an unconfirmed submit lock for the sender's tab (applicant edited a field or navigated), or release a pending lock on pre-click abort. */
-  | { type: "submitClear"; abort?: boolean; attemptId?: string };
+  | { type: "submitClear"; abort?: boolean; attemptId?: string }
+  /** Origin-scoped encrypted credential lookup/save for the sender's exact HTTPS origin (derived from SenderContext, never page-supplied URL/origin). */
+  | { type: "credentialsGet" }
+  | { type: "credentialsSave"; username: string; password: string };
 
 /**
  * What the popup, or an extension page opened in a tab, sends. Only these senders may name a page (a URL) or a
@@ -161,7 +164,16 @@ export type ExtensionToBackground =
   | { type: "vaultLock" }
   | { type: "vaultDisable"; passphrase: string }
   | { type: "vaultKeepOsDisk" }
-  | { type: "vaultReset"; orphanOnly?: boolean };
+  | { type: "vaultReset"; orphanOnly?: boolean }
+  /** Mandatory-encrypted local credential store controls (isolated from vaniBank). */
+  | { type: "credentialsStatus" }
+  | { type: "credentialsSetup"; passphrase: string }
+  | { type: "credentialsUnlock"; passphrase: string }
+  | { type: "credentialsLock" }
+  | { type: "credentialsSave"; origin: string; username: string; password: string }
+  | { type: "credentialsList" }
+  | { type: "credentialsDelete"; origin: string }
+  | { type: "credentialsReset" };
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
@@ -247,6 +259,15 @@ const optOrigin = (x: unknown): boolean => {
     return false;
   }
 };
+const httpsOrigin = (x: unknown): boolean => {
+  if (typeof x !== "string" || x.length === 0 || x.length > 256) return false;
+  try {
+    const u = new URL(x);
+    return u.protocol === "https:" && u.origin !== "null" && u.origin === x;
+  } catch {
+    return false;
+  }
+};
 
 /** One check per message type; the mapped type makes a new message type fail to compile until it has one. */
 export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, unknown>) => boolean } = {
@@ -311,6 +332,18 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   vaultDisable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
   vaultKeepOsDisk: () => true,
   vaultReset: m => optBool(m.orphanOnly),
+  credentialsStatus: () => true,
+  credentialsSetup: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  credentialsUnlock: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  credentialsLock: () => true,
+  credentialsSave: m =>
+    (m.origin === undefined || httpsOrigin(m.origin)) &&
+    typeof m.username === "string" && m.username.trim().length > 0 && m.username.length <= 320 &&
+    typeof m.password === "string" && m.password.length > 0 && m.password.length <= 512,
+  credentialsList: () => true,
+  credentialsGet: () => true,
+  credentialsDelete: m => httpsOrigin(m.origin),
+  credentialsReset: () => true,
 };
 
 /**
@@ -481,6 +514,15 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   vaultDisable: POPUP,
   vaultKeepOsDisk: POPUP,
   vaultReset: POPUP,
+  credentialsStatus: POPUP,
+  credentialsSetup: POPUP,
+  credentialsUnlock: POPUP,
+  credentialsLock: POPUP,
+  credentialsSave: ANY,
+  credentialsList: POPUP,
+  credentialsGet: PAGE,
+  credentialsDelete: POPUP,
+  credentialsReset: POPUP,
 };
 
 const KIND_WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
@@ -513,6 +555,7 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
     }
   }
   if (msg.type === "capture" && Object.hasOwn(msg, "host")) return refuse("capture from a page carries no host");
+  if ((msg.type === "credentialsGet" || msg.type === "credentialsSave") && Object.hasOwn(msg, "origin")) return refuse(`${msg.type} from a page carries no origin`);
   if (msg.type === "resumePreview" && Object.hasOwn(msg, "key")) return refuse("resumePreview from a page carries no key");
   if (msg.type === "ingestJobs") {
     let pageOrigin: string | null = null;
@@ -668,14 +711,15 @@ export function sanitizeJobStartPayload(kind: JobKind, request: object): object 
 }
 
 /**
- * Trust-boundary identifying-word scrubber for `jobStart` (`draft` and `suggest`) payloads.
- * Runs after `sanitizeJobStartPayload` so bank and Jarvis contact names/handles never leave
+ * Trust-boundary identifying-word and secret scrubber for `jobStart` (`draft` and `suggest`) payloads.
+ * Runs after `sanitizeJobStartPayload` so bank/Jarvis contact names and unlocked credential secrets never leave
  * the browser even if a buggy content script omits local scrubbing.
  */
 export function scrubJobStartIdentifying(
   kind: "draft" | "suggest",
   request: object,
   idents: readonly string[],
+  secrets: readonly string[] = [],
 ): { ok: true; request: object } | { ok: false; error: string; code: "bad_request" } {
   const safe = sanitizeJobStartPayload(kind, request);
   if (!isRecord(safe)) return { ok: true, request: safe };
@@ -691,20 +735,21 @@ export function scrubJobStartIdentifying(
       MAX_COMPANY_CHARS,
       MAX_TITLE_CHARS,
       MAX_DESCRIPTION_CHARS,
+      secrets,
     );
   }
   if (kind === "draft") {
-    if (typeof out.question === "string" && isPersonalQuestion(out.question, idents)) {
+    if (typeof out.question === "string" && isPersonalQuestion(out.question, idents, "", secrets)) {
       return { ok: false, error: "Vani does not draft personal or contact questions.", code: "bad_request" };
     }
-    return { ok: true, request: out };
+    return { ok: true, request: secrets.length > 0 ? scrub(out, [], secrets) : out };
   }
   if (Array.isArray(out.fields)) {
     const kept = out.fields.filter(f => {
       if (!isRecord(f) || typeof f.label !== "string") return false;
-      if (isPersonalQuestion(f.label, idents)) return false;
+      if (isPersonalQuestion(f.label, idents, "", secrets)) return false;
       if (f.kind === "choice" && Array.isArray(f.options)) {
-        if (f.options.some(o => typeof o === "string" && isPersonalOption(o, idents))) return false;
+        if (f.options.some(o => typeof o === "string" && isPersonalOption(o, idents, secrets))) return false;
       }
       return true;
     });
@@ -713,5 +758,27 @@ export function scrubJobStartIdentifying(
     }
     out.fields = kept;
   }
-  return { ok: true, request: out };
+  return { ok: true, request: secrets.length > 0 ? scrub(out, [], secrets) : out };
+}
+
+/** Blank any string in a payload that contains an unlocked credential password (exact substring) or identifying word on non-structural keys. */
+export function scrubOutboundSecrets(request: object, idents: readonly string[], secrets: readonly string[]): object {
+  if (idents.length === 0 && secrets.length === 0) return request;
+  const walk = (v: unknown, structural: boolean): unknown => {
+    if (typeof v === "string") {
+      if (holdsSecret(v, secrets)) return "";
+      if (!structural && idents.length > 0) return scrub(v, idents, secrets);
+      return v;
+    }
+    if (Array.isArray(v)) return v.map(item => walk(item, structural));
+    if (isRecord(v)) {
+      const out: Record<string, unknown> = {};
+      for (const [k, val] of Object.entries(v)) {
+        out[k] = walk(val, SANITIZE_SKIP_KEYS.has(k));
+      }
+      return out;
+    }
+    return v;
+  };
+  return walk(request, false) as object;
 }
