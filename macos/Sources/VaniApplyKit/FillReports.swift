@@ -30,7 +30,7 @@ public enum FillReports {
     static let rowReasons: Set<String> = [
         "no_match", "no_option", "untouchable", "manual", "detached", "not_run", "no_resume", "resume_unavailable", "refused",
         "no_cover", "cover_unavailable", "too_long", "check",
-        "empty_required", "invalid", "unattached_file", "manual_action",
+        "empty_required", "invalid", "unattached_file", "manual_action", "challenge_gate",
         "rejected_value", "review_flag", "review_unused", "apply_failed", "corrected", "undone", "learned", "frame_no_answer",
     ]
     static let details: Set<String> = [
@@ -44,7 +44,7 @@ public enum FillReports {
     static let meaningStates: Set<String> = ["none", "ran", "down", "timeout"]
     static let vias: Set<String> = ["signature", "autocomplete", "label", "intent", "fuzzy"]
     static let submitOutcomes: Set<String> = ["confirmed", "blocked", "unconfirmed", "aborted", "error"]
-    static let submitGates: Set<String> = ["off", "audit", "controls", "readback", "cover", "unconfirmed", "pending"]
+    static let submitGates: Set<String> = ["off", "audit", "controls", "readback", "cover", "unconfirmed", "pending", "challenge"]
     static let confirmVias: Set<String> = ["mutation", "poll", "url", "redirect", "none"]
 
     // MARK: cleaning

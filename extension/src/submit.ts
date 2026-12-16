@@ -356,15 +356,23 @@ export interface SubmitGate {
   cover: "absent" | "attached" | "missing";
   /** The previous click did not show a confirmation. A second click is refused. */
   unconfirmed: boolean;
+  /** Active CAPTCHA or MFA verification gate blocking submission. */
+  challenge?: boolean | string | null;
 }
 
 export type SubmitDecision =
-  | { click: false; code: "off" | "audit" | "controls" | "readback" | "cover" | "unconfirmed"; detail: string }
+  | { click: false; code: "off" | "audit" | "controls" | "readback" | "cover" | "unconfirmed" | "challenge"; detail: string }
   | { click: true; label: string };
 
 export function decideSubmit(g: SubmitGate): SubmitDecision {
   if (!g.armed) return { click: false, code: "off", detail: "Submit this page is off." };
   if (g.unconfirmed) return { click: false, code: "unconfirmed", detail: "The last submit was not confirmed, so it will not be clicked again." };
+  if (g.challenge) {
+    const detail = typeof g.challenge === "string" && g.challenge.trim()
+      ? g.challenge
+      : "A CAPTCHA or MFA verification challenge is active. Complete it manually before submitting.";
+    return { click: false, code: "challenge", detail };
+  }
   if (g.missed === null) return { click: false, code: "audit", detail: "The form was not checked, so it was not submitted." };
   if (g.missed > 0) return { click: false, code: "audit", detail: `${g.missed} required field${g.missed === 1 ? " is" : "s are"} still missed.` };
   if (g.finals.length !== 1) {

@@ -7,8 +7,9 @@ import { overLimit } from "./guards";
 import { visibleText } from "./iframes";
 import { isHiddenLive, isHiddenStatic } from "./visibility";
 import { clearUploadState, pruneDisconnectedUploads, resetUploadsSent } from "./wdupload";
+import { detectChallengeGate, type ChallengeGate } from "./gates";
 
-export type MissedReason = "empty_required" | "invalid" | "unattached_file" | "manual_action" | "too_long";
+export type MissedReason = "empty_required" | "invalid" | "unattached_file" | "manual_action" | "too_long" | "challenge_gate";
 
 export interface MissedFilling {
   id: string;
@@ -26,6 +27,7 @@ export interface FormAuditReport {
   missed: MissedFilling[];
   fileMissing: boolean;
   isReadyToSubmit: boolean;
+  challengeGate?: ChallengeGate;
 }
 
 // Uploads the page took and then cleared. A widget that sends the file itself (Ashby's submit rows) empties the input
@@ -301,9 +303,23 @@ function overValue(ref: FieldRef): { limit: number; length: number } | null {
 }
 
 /** Audit all fields from a form scan and compile a missed fillings report. */
-export function auditForm(refs: FieldRef[]): FormAuditReport {
+export function auditForm(refs: FieldRef[], gate?: ChallengeGate | null): FormAuditReport {
   const missed: MissedFilling[] = [];
   let fileMissing = false;
+
+  const activeGate = gate !== undefined
+    ? gate
+    : detectChallengeGate(typeof document !== "undefined" ? document : null);
+  if (activeGate) {
+    missed.push({
+      id: `challenge-${activeGate.kind}`,
+      label: activeGate.label,
+      kind: "challenge",
+      reason: "challenge_gate",
+      description: activeGate.description,
+      refIndex: -1,
+    });
+  }
 
   refs.forEach((ref, idx) => {
     const label = ref.info.label.trim() || ref.info.name || `Field #${idx + 1}`;
@@ -381,7 +397,44 @@ export function auditForm(refs: FieldRef[]): FormAuditReport {
     missedCount: missed.length,
     missed,
     fileMissing,
-    isReadyToSubmit: missed.length === 0,
+    isReadyToSubmit: missed.length === 0 && !activeGate,
+    ...(activeGate ? { challengeGate: activeGate } : {}),
+  };
+}
+
+/** Aggregate per-frame form audits while preserving challenge_gate blockers across all frames. */
+export function aggregateFormAudits(
+  entries: ReadonlyArray<{ frameId: number; audit?: FormAuditReport }>,
+): FormAuditReport {
+  let totalFields = 0;
+  let missedCount = 0;
+  let fileMissing = false;
+  let isReadyToSubmit = true;
+  let challengeGate: ChallengeGate | undefined;
+  const missed: Array<MissedFilling & { frameId?: number }> = [];
+
+  for (const a of entries) {
+    if (!a.audit) continue;
+    totalFields += a.audit.totalFields;
+    missedCount += a.audit.missedCount;
+    fileMissing = fileMissing || a.audit.fileMissing;
+    isReadyToSubmit = isReadyToSubmit && a.audit.isReadyToSubmit;
+    if (!challengeGate && a.audit.challengeGate) {
+      challengeGate = a.audit.challengeGate;
+    }
+    for (const m of a.audit.missed) {
+      missed.push({ ...m, frameId: a.frameId });
+    }
+  }
+
+  const hasChallengeBlocker = !!challengeGate || missed.some(m => m.reason === "challenge_gate");
+  return {
+    totalFields,
+    missedCount,
+    missed,
+    fileMissing,
+    ...(challengeGate ? { challengeGate } : {}),
+    isReadyToSubmit: isReadyToSubmit && missedCount === 0 && !hasChallengeBlocker,
   };
 }
 

@@ -51,7 +51,7 @@ export function countsOf(r: { answered: ReadonlyArray<{ reply: CountedReply }>; 
     ...totalsOf(r.answered.flatMap(a => a.reply.outcomes)),
     // A reply with no count (an older frame) has at least its outcomes.
     fields: r.answered.reduce((n, a) => n + Math.max(a.reply.fields ?? 0, a.reply.outcomes.length), 0),
-    stopped: r.answered.filter(a => a.reply.exit === "no_bank" || a.reply.exit === "disabled").length,
+    stopped: r.answered.filter(a => a.reply.exit === "no_bank" || a.reply.exit === "disabled" || a.reply.exit === "paused").length,
     answered: r.answered.length,
     failed: r.failed.length,
   };
@@ -114,9 +114,9 @@ export function ownOf(r: FillReply): OwnFill {
  * its own to say (no field in it, or no answer) shows the tab's merged result instead.
  */
 export function panelResult(own: OwnFill | undefined, c: FillCounts): { replace: string } | { append: string } | null {
-  const hadSay = own !== undefined && (own.exit === "threw" || own.exit === "no_bank" || own.exit === "disabled" || (own.exit === "done" && own.fields > 0));
+  const hadSay = own !== undefined && (own.exit === "threw" || own.exit === "no_bank" || own.exit === "disabled" || own.exit === "paused" || (own.exit === "done" && own.fields > 0));
   if (!hadSay) return { replace: mergedText(c) };
-  const ownStopped = own.exit === "no_bank" || own.exit === "disabled" ? 1 : 0;
+  const ownStopped = own.exit === "no_bank" || own.exit === "disabled" || own.exit === "paused" ? 1 : 0;
   const othersDid = c.fields > own.fields || c.stopped > ownStopped || c.failed > 0;
   if (!othersDid) return null;
   return { append: "Whole page: " + totalsText(c) + (c.answered > 1 ? ` across ${c.answered} frames` : "") + "." + (c.stopped > 0 ? ` ${framesText(c.stopped)} stopped.` : "") + failedText(c) };

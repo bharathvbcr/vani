@@ -65,6 +65,18 @@ describe("submit this page", () => {
     if (!again.click) expect(again.code).toBe("unconfirmed");
   });
 
+  test("an active CAPTCHA or MFA challenge gate blocks submit with code challenge", () => {
+    const gated = decideSubmit({ ...ready, missed: 1, challenge: "Complete the reCAPTCHA challenge on this page before continuing." });
+    expect(gated.click).toBe(false);
+    if (!gated.click) {
+      expect(gated.code).toBe("challenge");
+      expect(gated.detail).toContain("reCAPTCHA");
+    }
+    const gatedBool = decideSubmit({ ...ready, challenge: true });
+    expect(gatedBool.click).toBe(false);
+    if (!gatedBool.click) expect(gatedBool.code).toBe("challenge");
+  });
+
   test("Next, Continue, Save and Review are not submit controls", () => {
     for (const label of ["Next", "Continue", "Save", "Save and continue", "Review", "Review and submit", "Apply"]) {
       expect(isFinalSubmit(label)).toBe(false);
