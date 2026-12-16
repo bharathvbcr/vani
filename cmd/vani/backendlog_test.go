@@ -9,6 +9,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -139,4 +140,199 @@ func TestBackendErrorsCountConcurrentCalls(t *testing.T) {
 	if r := sink.report(); len(r.Causes) != 1 || r.Causes[0].Count != 800 {
 		t.Fatalf("report %+v", r)
 	}
+}
+
+type telemetryStubBackend struct {
+	name         string
+	serves       bool
+	authDisabled bool
+	chargeErrors int64
+	ans          decide.Answer
+	err          error
+}
+
+func (b *telemetryStubBackend) Name() string       { return b.name }
+func (b *telemetryStubBackend) Serves(string) bool { return b.serves }
+func (b *telemetryStubBackend) AuthDisabled() bool { return b.authDisabled }
+func (b *telemetryStubBackend) ChargeErrors() int64 {
+	return b.chargeErrors
+}
+func (b *telemetryStubBackend) Decide(context.Context, decide.Question) (decide.Answer, error) {
+	return b.ans, b.err
+}
+
+type selfUnwrapBackend struct{ name string }
+
+func (s *selfUnwrapBackend) Name() string       { return s.name }
+func (s *selfUnwrapBackend) Serves(string) bool { return true }
+func (s *selfUnwrapBackend) Decide(context.Context, decide.Question) (decide.Answer, error) {
+	return decide.Answer{Backend: s.name}, nil
+}
+func (s *selfUnwrapBackend) Unwrap() decide.Backend { return s }
+
+type nilInnerUnwrapBackend struct{ name string }
+
+func (n *nilInnerUnwrapBackend) Name() string       { return n.name }
+func (n *nilInnerUnwrapBackend) Serves(string) bool { return true }
+func (n *nilInnerUnwrapBackend) Decide(context.Context, decide.Question) (decide.Answer, error) {
+	return decide.Answer{Backend: n.name}, nil
+}
+func (n *nilInnerUnwrapBackend) Unwrap() decide.Backend { return nil }
+
+func TestUnwrapAndChargeErrorsThroughWrappers(t *testing.T) {
+	var nilLogged *errorLogged
+	if nilLogged.Unwrap() != nil {
+		t.Fatal("(*errorLogged)(nil).Unwrap() != nil")
+	}
+
+	inner := &telemetryStubBackend{
+		name:         "d1-ultra",
+		serves:       true,
+		chargeErrors: 2,
+		ans: decide.Answer{
+			Backend: "d1-ultra",
+			Slots:   map[string]decide.SlotReading{"a": {Reading: decide.Answered, Value: "a1"}},
+		},
+	}
+	scrubbed := llmbackend.WrapBackendScrubbing(inner, []string{"Ada Lovelace"})
+	filtered := onlySlots(scrubbed, []string{"a"})
+	if u, ok := filtered.(backendUnwrapper); !ok || u.Unwrap() != scrubbed {
+		t.Fatalf("slotFilter.Unwrap() = %v, want scrubbed", filtered)
+	}
+
+	sink := newBackendErrors()
+	logged := logErrors(filtered, func(string, ...any) {}, sink)
+	if u, ok := logged.Unwrap().(backendUnwrapper); !ok || u.Unwrap() != scrubbed {
+		t.Fatalf("errorLogged.Unwrap() = %T, want wrapper around scrubbed", logged.Unwrap())
+	}
+
+	q := decide.Question{
+		Task:   "career.jd_triage",
+		Prompt: "p",
+		Slots:  []decide.Slot{{Name: "a", Options: []string{"a1", "a2"}}},
+	}
+	if _, err := logged.Decide(context.Background(), q); err != nil {
+		t.Fatal(err)
+	}
+	if got := sink.stats()["d1-ultra"].ChargeErrors; got != 2 {
+		t.Fatalf("ChargeErrors through slotFilter+ScrubbingBackend = %d, want 2", got)
+	}
+
+	// Incremental delta on subsequent call.
+	inner.chargeErrors = 5
+	if _, err := logged.Decide(context.Background(), q); err != nil {
+		t.Fatal(err)
+	}
+	if got := sink.stats()["d1-ultra"].ChargeErrors; got != 5 {
+		t.Fatalf("ChargeErrors after delta = %d, want 5", got)
+	}
+
+	// Malformed/deep wrapper chains terminate safely without panicking.
+	for _, b := range []decide.Backend{
+		&selfUnwrapBackend{name: "self"},
+		&nilInnerUnwrapBackend{name: "nilwrap"},
+		func() decide.Backend {
+			var cur decide.Backend = inner
+			for range maxBackendUnwrapDepth + 2 {
+				cur = onlySlots(cur, []string{"a"})
+			}
+			return cur
+		}(),
+	} {
+		s := newBackendErrors()
+		if _, err := logErrors(b, func(string, ...any) {}, s).Decide(context.Background(), q); err != nil {
+			t.Fatal(err)
+		}
+		if got := totalChargeErrors(s.stats()); got != 0 {
+			t.Fatalf("unexpected ChargeErrors = %d for %s", got, b.Name())
+		}
+	}
+}
+
+func TestRouterAuthDisabledThroughAllWrappers(t *testing.T) {
+	inner := &telemetryStubBackend{
+		name:         "d1-ultra",
+		serves:       false,
+		authDisabled: true,
+	}
+	scrubbed := llmbackend.WrapBackendScrubbing(inner, []string{"Ada Lovelace"})
+	logged := logErrors(scrubbed, func(string, ...any) {}, newBackendErrors())
+	filtered := exceptSlots(logged, []string{"other"})
+
+	ra, err := decide.NewRouter(filtered).Route(context.Background(), decide.Question{
+		Task:   "career.jd_triage",
+		Prompt: "p",
+		Slots:  []decide.Slot{{Name: "a", Options: []string{"a1", "a2"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ra.Slots["a"]
+	if got.Reading != decide.NotAsked || got.NotAskedReason != decide.ReasonAuth || got.Detail != "auth;backend=d1-ultra" {
+		t.Fatalf("wrapped auth-disabled slot = %+v, want NotAsked/ReasonAuth", got)
+	}
+}
+
+func TestSlotFilterPreservesErrorCostAndKeepsSlotsEmpty(t *testing.T) {
+	q := decide.Question{
+		Task:   "career.jd_triage",
+		Prompt: "p",
+		Slots: []decide.Slot{
+			{Name: "a", Options: []string{"a1", "a2"}},
+			{Name: "b", Options: []string{"b1", "b2"}},
+		},
+	}
+
+	t.Run("preserves CostUSD and non-empty ans.Backend with empty Slots", func(t *testing.T) {
+		inner := &telemetryStubBackend{
+			name:   "d1-ultra",
+			serves: true,
+			ans: decide.Answer{
+				Backend: "d1-ultra-custom",
+				CostUSD: 0.0042,
+				Slots:   map[string]decide.SlotReading{"a": {Reading: decide.Answered, Value: "a1"}},
+			},
+			err: errors.New("boom"),
+		}
+		ans, err := onlySlots(inner, []string{"a"}).Decide(context.Background(), q)
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		if ans.CostUSD != 0.0042 {
+			t.Fatalf("CostUSD = %v, want 0.0042", ans.CostUSD)
+		}
+		if ans.Backend != "d1-ultra-custom" {
+			t.Fatalf("Backend = %q, want %q", ans.Backend, "d1-ultra-custom")
+		}
+		if len(ans.Slots) != 0 {
+			t.Fatalf("Slots = %+v, want empty on error", ans.Slots)
+		}
+	})
+
+	t.Run("falls back to wrapper Name when ans.Backend is empty and accumulates in Router", func(t *testing.T) {
+		inner := &telemetryStubBackend{
+			name:   "d1-ultra",
+			serves: true,
+			ans:    decide.Answer{CostUSD: 0.0042},
+			err:    errors.New("boom"),
+		}
+		sink := newBackendErrors()
+		wrapped := exceptSlots(logErrors(llmbackend.WrapBackendScrubbing(inner, nil), func(string, ...any) {}, sink), []string{"b"})
+
+		ans, err := wrapped.Decide(context.Background(), q)
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		if ans.Backend != "d1-ultra" || ans.CostUSD != 0.0042 || len(ans.Slots) != 0 {
+			t.Fatalf("direct Decide on error = %+v", ans)
+		}
+
+		ra, err := decide.NewRouter(wrapped).Route(context.Background(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ra.CostUSD != 0.0042 {
+			t.Fatalf("Router CostUSD = %v, want 0.0042", ra.CostUSD)
+		}
+	})
 }

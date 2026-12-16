@@ -52,6 +52,14 @@ func WrapBackendWithScrubber(inner decide.Backend, sc *Scrubber, mode ScrubMode)
 	}
 }
 
+// Unwrap returns the wrapped backend, or nil if b is nil.
+func (b *ScrubbingBackend) Unwrap() decide.Backend {
+	if b == nil {
+		return nil
+	}
+	return b.inner
+}
+
 // Name forwards the inner backend's name.
 func (b *ScrubbingBackend) Name() string { return b.inner.Name() }
 
