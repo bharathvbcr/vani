@@ -42,11 +42,10 @@ func TestNearDupRelatedCompanyCopyFolds(t *testing.T) {
 	jd := words("duty", 100)
 	for _, tc := range []struct{ name, board, employer string }{
 		{"token subset", "Acme Systems", "Acme"},
+		{"cerebras subset", "Cerebras Systems", "Cerebras"},
 		{"bracketed long name", "AMD (Advanced Micro Devices)", "AMD"},
 		{"spaces removed", "PaloAlto Networks", "Palo Alto Networks"},
 		{"squashed prefix", "Snapchat", "Snap"},
-		{"first token", "Micron Technology, Inc.", "Micron Semiconductor"},
-		{"one generic token", "Systems", "Acme Systems"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)
@@ -59,6 +58,64 @@ func TestNearDupRelatedCompanyCopyFolds(t *testing.T) {
 			}
 			if rep.Duplicates != 1 || rep.CompanyWidened != 1 || rep.PlaceWidened != 0 || rep.TextWidened != 0 || rep.TitleWidened != 0 {
 				t.Fatalf("report %+v", rep)
+			}
+			wantNoDupAnnotations(t, l, own)
+			rerunWritesNothing(t, l, NearDupOptions{})
+		})
+	}
+}
+
+// Distinct employers sharing only a leading word (whether generic or not) and
+// generic-only subsets must not fold under company widening without employer
+// evidence.
+func TestNearDupSharedFirstWordAndGenericOnlyDoNotFoldWithoutEvidence(t *testing.T) {
+	jd := words("duty", 100)
+	for _, tc := range []struct{ name, board, employer string }{
+		{"global staffing vs global payments", "Global Staffing", "Global Payments"},
+		{"american express vs american airlines", "American Express", "American Airlines"},
+		{"capital group vs capital one", "Capital Group", "Capital One"},
+		{"unlisted prefix blue origin vs blue cross", "Blue Origin", "Blue Cross"},
+		{"unlisted prefix pacific gas vs pacific life", "Pacific Gas", "Pacific Life"},
+		{"micron technology vs micron semiconductor", "Micron Technology, Inc.", "Micron Semiconductor"},
+		{"generic-only subset systems", "Systems", "Acme Systems"},
+		{"generic-only subset global", "Global", "Global Payments"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			own := ndPut(t, l, boardKey(t, "gh", "1"), tc.employer, "Engineer", "Austin, TX", jd, t0, posting.Digested)
+			copyK := ndPut(t, l, boardKey(t, "dc", "1"), tc.board, "Engineer", "Austin, TX", jd, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 0 || rep.CompanyWidened != 0 || rep.AgencyFolds != 0 {
+				t.Fatalf("report %+v, want no fold without employer evidence", rep)
+			}
+			wantStatus(t, l, copyK, posting.Digested)
+			wantNoDupAnnotations(t, l, copyK)
+			wantNoDupAnnotations(t, l, own)
+		})
+	}
+}
+
+// Multi-word employer pairs rejected by company-name relation matching remain
+// eligible for evidence-gated agency deduplication when positive employer
+// evidence (such as an employer mention in the description) is present.
+func TestNearDupSharedFirstWordFoldsThroughAgencyWithEvidence(t *testing.T) {
+	for _, tc := range []struct{ name, board, employer, mention string }{
+		{"staffing repost with shared generic prefix", "Global Staffing", "Global Payments", "Global Payments"},
+		{"multi-word pair with shared distinctive prefix", "Micron Technology, Inc.", "Micron Semiconductor", "Micron Semiconductor"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jd := "Join " + tc.mention + " to build distributed services. " + words("duty", 100)
+			l := openLedger(t)
+			own := ndPut(t, l, boardKey(t, "gh", "1"), tc.employer, "Engineer", "Austin, TX", jd, t0, posting.Digested)
+			copyK := ndPut(t, l, boardKey(t, "dc", "1"), tc.board, "Engineer", "Austin, TX", jd, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			wantDuplicate(t, l, copyK, own)
+			r := rec(t, l, copyK)
+			if r.Annotations[AnnDupMethod] != DupMethodBoardTextFit || r.Annotations[AnnDupWidened] != "agency" {
+				t.Fatalf("%s: method %q widened %q, want %q %q", copyK, r.Annotations[AnnDupMethod], r.Annotations[AnnDupWidened], DupMethodBoardTextFit, "agency")
+			}
+			if rep.Duplicates != 1 || rep.AgencyFolds != 1 || rep.CompanyWidened != 0 {
+				t.Fatalf("report %+v, want agency fold", rep)
 			}
 			wantNoDupAnnotations(t, l, own)
 			rerunWritesNothing(t, l, NearDupOptions{})
@@ -426,14 +483,19 @@ func TestRelatedCompany(t *testing.T) {
 		a, b string
 		want bool
 	}{
-		{"Cerebras Systems", "Cerebras", true},                    // words within
-		{"AMD (Advanced Micro Devices)", "AMD", true},             // words within
-		{"PaloAlto Networks", "Palo Alto Networks", true},         // equal without spaces
-		{"Snapchat", "Snap", true},                                // squashed prefix of 4
-		{"Micron Technology, Inc.", "Micron Semiconductor", true}, // first word
-		{"Systems", "Acme Systems", true},                         // a generic one-word name is still within
-		{"Acme", "Acme", false},                                   // equal is the same company, not related
-		{"", "Acme", false},                                       // empty
+		{"Cerebras Systems", "Cerebras", true},                     // words within
+		{"AMD (Advanced Micro Devices)", "AMD", true},              // words within
+		{"PaloAlto Networks", "Palo Alto Networks", true},          // equal without spaces
+		{"Snapchat", "Snap", true},                                 // squashed prefix of 4
+		{"Micron Technology, Inc.", "Micron Semiconductor", false}, // shared first word alone is not related
+		{"Global Staffing", "Global Payments", false},              // shared generic first word
+		{"American Express", "American Airlines", false},           // shared generic first word
+		{"Capital Group", "Capital One", false},                    // shared generic first word
+		{"Blue Origin", "Blue Cross", false},                       // shared unlisted first word
+		{"Pacific Gas", "Pacific Life", false},                     // shared unlisted first word
+		{"Systems", "Acme Systems", true},                          // a generic one-word name is still within (filtered by relatedCompanyNotGeneric)
+		{"Acme", "Acme", false},                                    // equal is the same company, not related
+		{"", "Acme", false},                                        // empty
 		{"Acme", "", false},
 		{"", "", false},
 		{"Globex", "Acme", false},                    // unrelated
@@ -801,10 +863,10 @@ func TestCutTitle(t *testing.T) {
 	}
 }
 
-// Names sharing a generic first word are all related to one another
-// (relatedCompany's first-word kind), so a job-board posting under such a
-// name would have many related employer postings of its role: the word is
-// wide (NearDupRelatedMaxNames), not searched, and the skip is counted.
+// Many employer names sharing a common word ("The EmployerN") make that word's
+// index key wide (NearDupRelatedMaxNames), so a job-board posting sharing that
+// word ("The Agency") skips the wide key without scanning every employer
+// posting of its role, and the skip is counted.
 func TestNearDupGenericFirstWordIsBounded(t *testing.T) {
 	l := openLedger(t)
 	for i := range NearDupMaxCandidates + 10 {
@@ -975,7 +1037,7 @@ func TestRelatedMatchesCutTitleIndex(t *testing.T) {
 	recs := []*dupRec{
 		mk(boardKey(t, "gh", "1"), "Acme", cut),
 		mk(boardKey(t, "gh", "2"), "Acme", full),
-		mk(boardKey(t, "gh", "3"), "Acme Labs", full),
+		mk(boardKey(t, "gh", "3"), "Acme Systems Labs", full),
 		mk(boardKey(t, "hm", "1"), "Acme Systems", cut),
 	}
 	markCutTitles(recs, nil)
