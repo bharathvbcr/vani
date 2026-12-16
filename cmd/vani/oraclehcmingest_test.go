@@ -57,6 +57,8 @@ func TestDeriveBoardOracleHCM(t *testing.T) {
 		{"a job page", "https://jpmc.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001/job/210789792/?keyword=quantitative+researcher&mode=location", "jpmc/CX_1001", jpmcHost, "quantitative researcher", false},
 		{"site home", "https://jpmc.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001", "jpmc/CX_1001", jpmcHost, "", false},
 		{"regional host", "https://eeho.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/jobsearch/jobs?keyword=gpu", "eeho/jobsearch", "eeho.fa.us2.oraclecloud.com", "gpu", false},
+		{"vanity co.uk host", "https://enterpriseplatform.dell.co.uk/hcmUI/CandidateExperience/en/sites/CX/jobs?keyword=ml", "dell/CX", "enterpriseplatform.dell.co.uk", "ml", false},
+		{"vanity com.au host", "https://careers.acme.com.au/hcmUI/CandidateExperience/en/sites/CX_1/jobs", "acme/CX_1", "careers.acme.com.au", "", false},
 		{"other locale", "https://jpmc.fa.oraclecloud.com/hcmUI/CandidateExperience/pt-BR/sites/CX_1001/jobs", "jpmc/CX_1001", jpmcHost, "", false},
 		{"upper-case host", "https://JPMC.FA.ORACLECLOUD.COM/hcmUI/CandidateExperience/en/sites/CX_1001/jobs", "jpmc/CX_1001", jpmcHost, "", false},
 		{"no site", "https://jpmc.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites", "", "", "", true},
@@ -88,7 +90,7 @@ func TestDeriveBoardOracleHCM(t *testing.T) {
 // careers-page route, not oc.
 func TestDeriveBoardOracleHCMLookalikeHostsAreNotOracle(t *testing.T) {
 	for _, host := range []string{
-		"jpmc.fa.oraclecloud.com.evil.test", "evil.jpmc.fa.oraclecloud.com", "jpmc.oraclecloud.com", "jpmc.fa.example.com", "jpmc.fa.us-2.oraclecloud.com",
+		"jpmc.fa.oraclecloud.com.evil.test", "evil.jpmc.fa.oraclecloud.com", "jpmc.oraclecloud.com", "jpmc.fa.example.com", "jpmc.fa.example.co.uk", "jpmc.fa.us-2.oraclecloud.com", "co.uk", "com.au",
 	} {
 		b, _ := deriveBoard("https://"+host+"/hcmUI/CandidateExperience/en/sites/CX_1001/jobs", nil, "X", nil)
 		if b.ATS == posting.OracleHCM {
