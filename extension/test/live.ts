@@ -314,7 +314,9 @@ export async function runLiveSuite(ctx: LiveSuiteContext): Promise<{
     // Your basics: typed in the popup, saved as ordinary answers under the keys Fill looks up.
     const { targetId: popupTarget } = await cdp.send("Target.createTarget", { url: `chrome-extension://${extId}/popup.html` }) as { targetId: string };
     const { sessionId: pp } = await cdp.send("Target.attachToTarget", { targetId: popupTarget, flatten: true }) as { sessionId: string };
-    await until(() => cdp.eval<boolean>(pp, "document.readyState === 'complete' && !!document.getElementById('basic-first')"), STEP_MS, "popup basics loaded");
+    // Save stays disabled until the popup has read the bank and its contacts (popup.ts BANK_CONTROLS); a click
+    // before that is dropped, so wait for the button itself, not only the inputs.
+    await until(() => cdp.eval<boolean>(pp, "document.readyState === 'complete' && !!document.getElementById('basic-first') && document.getElementById('basic-save')?.disabled === false"), STEP_MS, "popup basics loaded");
     const typedBasics = { first: VALUES.fn, email: VALUES.em, linkedin: "https://www.linkedin.com/in/test-applicant", "visa-sponsorship": "No" };
     await cdp.eval(pp, `(() => {
       for (const [id, v] of Object.entries(${JSON.stringify(typedBasics)})) {
