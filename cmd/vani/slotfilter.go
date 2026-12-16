@@ -21,6 +21,9 @@ type slotFilter struct {
 
 var _ decide.Backend = slotFilter{}
 
+// Unwrap returns the wrapped backend.
+func (f slotFilter) Unwrap() decide.Backend { return f.Backend }
+
 // onlySlots keeps the slots in set.
 func onlySlots(b decide.Backend, set []string) decide.Backend {
 	return slotFilter{b, func(s string) bool { return slices.Contains(set, s) }}
@@ -56,7 +59,11 @@ func (f slotFilter) Decide(ctx context.Context, q decide.Question) (decide.Answe
 	sub.Slots = kept
 	ans, err := f.Backend.Decide(ctx, sub)
 	if err != nil {
-		return decide.Answer{}, err
+		errAns := decide.Answer{Backend: out.Backend, CostUSD: ans.CostUSD}
+		if ans.Backend != "" {
+			errAns.Backend = ans.Backend
+		}
+		return errAns, err
 	}
 	for name, rd := range ans.Slots {
 		out.Slots[name] = rd
