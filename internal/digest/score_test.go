@@ -35,7 +35,7 @@ func TestDigestOrdersByScore(t *testing.T) {
 	unscored.FirstSeen = day.Add(-time.Hour)
 
 	recs := []ledger.Record{old, stale, fresh, unscored}
-	md, keys := Render(recs, nil, day, Counts{})
+	md, keys := RenderWith(recs, nil, day, Counts{}, Options{NewRolesMaxAge: -time.Second})
 	want := []posting.Key{"gh:a:2", "gh:a:1", "gh:a:3"}
 	if len(keys) != len(want) {
 		t.Fatalf("keys %v, want %v", keys, want)

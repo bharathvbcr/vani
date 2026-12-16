@@ -108,10 +108,11 @@ type Unchecked struct {
 // scored roles first, then unscored ones, each by jobinsight.Score descending
 // (the one ranker the Jobs list also sorts by), then Unsure by the same order.
 // Digested and every other status are excluded, and so is every role the user
-// hid in Jobs. Ages are measured from the present; Render measures them from
-// its date.
+// hid in Jobs. Ages are measured from the present without an age cap; Render,
+// RenderWith, and RenderShown measure them from their date and enforce
+// Options.NewRolesMaxAge.
 func Select(recs []ledger.Record, m map[posting.Key]marks.Mark) []ledger.Record {
-	return selectAt(recs, m, time.Now(), Options{})
+	return selectAt(recs, m, time.Now(), Options{NewRolesMaxAge: -1})
 }
 
 // Options carry what the digest cannot compute itself.
@@ -193,6 +194,11 @@ type Options struct {
 	// "Top open", or in either "Explore" pool, may be. Zero uses
 	// DefaultTopOpenMaxAge (30 days); negative disables.
 	TopOpenMaxAge time.Duration
+	// NewRolesMaxAge caps how old (from PostedAt or FirstSeen) a new role in
+	// "Ranked roles" or "Not ranked" may be. Zero uses DefaultTopOpenMaxAge
+	// (30 days); negative disables. Undated postings from AgeNeutral employers
+	// are exempt.
+	NewRolesMaxAge time.Duration
 	// Companies resolves watchlist board domains to a shared company identity
 	// for top-50 company capping; nil identifies companies by canonical name
 	// alone (samecompany.Name).
@@ -275,7 +281,8 @@ func (s *scorer) score(r ledger.Record) jobinsight.Result {
 }
 
 func selectAt(recs []ledger.Record, m map[posting.Key]marks.Mark, now time.Time, o Options) []ledger.Record {
-	return selectWith(recs, m, newScorer(recs, m, now, o), o.visibility(now))
+	out, _ := selectWith(recs, m, newScorer(recs, m, now, o), o.visibility(now), o.NewRolesMaxAge, o.AgeNeutral)
+	return out
 }
 
 // Listable reports whether a role carrying mark can be listed in the digest:
@@ -283,15 +290,56 @@ func selectAt(recs []ledger.Record, m map[posting.Key]marks.Mark, now time.Time,
 // footer's held-back count both ask this one question.
 func Listable(mark marks.Mark) bool { return mark != marks.Hidden }
 
-func selectWith(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, vis pipeline.VisibilityOptions) []ledger.Record {
+func selectWith(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, vis pipeline.VisibilityOptions, maxAge time.Duration, ageNeutral map[string]bool) ([]ledger.Record, int) {
 	var out []ledger.Record
+	stale := 0
 	for _, r := range recs {
 		if (r.Status == posting.Explained || r.Status == posting.Unsure) && Listable(m[r.Key]) && pipeline.IsActiveForSurface(r, vis) {
+			if newRoleTooOld(r, vis.Now, maxAge, ageNeutral) {
+				stale++
+				continue
+			}
 			out = append(out, r)
 		}
 	}
 	sortDigest(out, sc)
-	return out
+	return out, stale
+}
+
+// newRoleTooOld reports whether a new-role candidate r is older than maxAge at
+// now, using the same jobinsight.FreshAge reference date logic as topOpenTooOld
+// while exempting undated postings from configured AgeNeutral employers and
+// failing safe on zero or future reference dates.
+func newRoleTooOld(r ledger.Record, now time.Time, maxAge time.Duration, ageNeutral map[string]bool) bool {
+	if maxAge < 0 || now.IsZero() {
+		return false
+	}
+	if maxAge == 0 {
+		maxAge = DefaultTopOpenMaxAge
+	}
+	ref, src, _ := jobinsight.FreshAge(r.Posting.PostedAt, r.FirstSeen, time.Time{}, now)
+	if src == jobinsight.FromSeen && ageNeutral[strings.ToLower(strings.TrimSpace(r.Posting.Company))] {
+		return false
+	}
+	if ref.IsZero() || ref.After(now) {
+		return false
+	}
+	return now.Sub(ref) > maxAge
+}
+
+// formatAgeCap formats a new-roles age cap duration for the digest footer.
+func formatAgeCap(d time.Duration) string {
+	if d == 0 {
+		d = DefaultTopOpenMaxAge
+	}
+	if d >= 24*time.Hour && d%(24*time.Hour) == 0 {
+		days := int(d / (24 * time.Hour))
+		if days == 1 {
+			return "1 day"
+		}
+		return fmt.Sprintf("%d days", days)
+	}
+	return d.String()
 }
 
 // topOpenTooOld reports whether r is older than maxAge at now, measured from
@@ -558,7 +606,7 @@ func RenderWith(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.Ti
 func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.Time, c Counts, o Options) (string, []posting.Key, []Shown) {
 	sc := newScorer(recs, m, date, o)
 	vis := o.visibility(date)
-	sel := selectWith(recs, m, sc, vis)
+	sel, staleWithheld := selectWith(recs, m, sc, vis, o.NewRolesMaxAge, o.AgeNeutral)
 	var shown []Shown
 	show := func(r ledger.Record, section string) {
 		// A record still without its text (a saved closed role whose body could
@@ -713,6 +761,9 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 	}
 	if line := pausedFooterLine(recs, vis); line != "" {
 		fmt.Fprintf(&b, "\n%s\n", line)
+	}
+	if staleWithheld > 0 {
+		fmt.Fprintf(&b, "\nStale new roles withheld: %d role(s) older than %s (still active in `vani jobs`)\n", staleWithheld, formatAgeCap(o.NewRolesMaxAge))
 	}
 	if c.BoardAttention != "" {
 		fmt.Fprintf(&b, "\n%s\n", Escape(c.BoardAttention, 4*maxFieldRunes))

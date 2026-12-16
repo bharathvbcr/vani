@@ -167,6 +167,10 @@ type Digest struct {
 	// TopOpenMaxAgeDays caps how old (in days from PostedAt or FirstSeen) a
 	// role shown in "Top open" may be. Nil means DefaultDigestTopOpenMaxAgeDays.
 	TopOpenMaxAgeDays *int `json:"top_open_max_age_days,omitempty"`
+	// NewRolesMaxAgeDays caps how old (in days from PostedAt or FirstSeen) a
+	// new role shown in "Ranked roles" or "Not ranked" may be. Nil falls back
+	// to DigestTopOpenMaxAge().
+	NewRolesMaxAgeDays *int `json:"new_roles_max_age_days,omitempty"`
 	// PartialFreshnessDays is how many days a partial-ingest posting
 	// (ReconcilePartial / extension or Indeed scrape) stays active without a
 	// new sighting. Nil means DefaultPartialFreshnessDays.
@@ -211,6 +215,15 @@ func (c Config) DigestExploreDropped() int {
 // read as DefaultDigestTopOpenMaxAgeDays.
 func (c Config) DigestTopOpenMaxAge() time.Duration {
 	return time.Duration(orDefault(c.Digest.TopOpenMaxAgeDays, DefaultDigestTopOpenMaxAgeDays)) * 24 * time.Hour
+}
+
+// DigestNewRolesMaxAge is Digest.NewRolesMaxAgeDays as a duration, falling back
+// to DigestTopOpenMaxAge when absent.
+func (c Config) DigestNewRolesMaxAge() time.Duration {
+	if c.Digest.NewRolesMaxAgeDays == nil {
+		return c.DigestTopOpenMaxAge()
+	}
+	return time.Duration(*c.Digest.NewRolesMaxAgeDays) * 24 * time.Hour
 }
 
 // PartialFreshnessTTL is Digest.PartialFreshnessDays as a duration, with absent
@@ -1619,6 +1632,11 @@ func (c Config) Validate() error {
 	if c.Digest.TopOpenMaxAgeDays != nil {
 		if n := *c.Digest.TopOpenMaxAgeDays; n < 1 || n > MaxDigestTopOpenMaxAgeDays {
 			add("digest.top_open_max_age_days %d must be within 1..%d (absent means %d)", n, MaxDigestTopOpenMaxAgeDays, DefaultDigestTopOpenMaxAgeDays)
+		}
+	}
+	if c.Digest.NewRolesMaxAgeDays != nil {
+		if n := *c.Digest.NewRolesMaxAgeDays; n < 1 || n > MaxDigestTopOpenMaxAgeDays {
+			add("digest.new_roles_max_age_days %d must be within 1..%d (absent means digest.top_open_max_age_days)", n, MaxDigestTopOpenMaxAgeDays)
 		}
 	}
 	if c.Digest.PartialFreshnessDays != nil {

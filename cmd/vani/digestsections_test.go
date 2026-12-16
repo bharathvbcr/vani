@@ -30,10 +30,20 @@ func TestDigestOptionsCarryTheSectionKnobs(t *testing.T) {
 	if o.TopOpen != 20 || o.ExploreBelowFold != 2 || o.ExploreDropped != 1 {
 		t.Fatalf("defaults: top %d, explore %d+%d, want 20, 2+1", o.TopOpen, o.ExploreBelowFold, o.ExploreDropped)
 	}
-	zero, five, three := 0, 5, 3
-	o, _ = digestOptions(config.Config{Digest: config.Digest{TopOpen: &zero, ExploreBelowFold: &five, ExploreDropped: &three}}, t.TempDir())
+	if o.TopOpenMaxAge != 30*24*time.Hour || o.NewRolesMaxAge != 30*24*time.Hour {
+		t.Fatalf("default ages: top=%v new=%v, want 30d/30d", o.TopOpenMaxAge, o.NewRolesMaxAge)
+	}
+	zero, five, three, twentyOne, fourteen := 0, 5, 3, 21, 14
+	o, _ = digestOptions(config.Config{Digest: config.Digest{TopOpen: &zero, ExploreBelowFold: &five, ExploreDropped: &three, TopOpenMaxAgeDays: &twentyOne}}, t.TempDir())
 	if o.TopOpen != 0 || o.ExploreBelowFold != 5 || o.ExploreDropped != 3 {
 		t.Fatalf("configured: top %d, explore %d+%d, want 0, 5+3", o.TopOpen, o.ExploreBelowFold, o.ExploreDropped)
+	}
+	if o.TopOpenMaxAge != 21*24*time.Hour || o.NewRolesMaxAge != 21*24*time.Hour {
+		t.Fatalf("inherited age: top=%v new=%v, want 21d/21d", o.TopOpenMaxAge, o.NewRolesMaxAge)
+	}
+	o, _ = digestOptions(config.Config{Digest: config.Digest{TopOpenMaxAgeDays: &twentyOne, NewRolesMaxAgeDays: &fourteen}}, t.TempDir())
+	if o.TopOpenMaxAge != 21*24*time.Hour || o.NewRolesMaxAge != 14*24*time.Hour {
+		t.Fatalf("overridden age: top=%v new=%v, want 21d/14d", o.TopOpenMaxAge, o.NewRolesMaxAge)
 	}
 }
 

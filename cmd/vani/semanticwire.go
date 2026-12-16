@@ -1092,6 +1092,7 @@ func digestOptions(cfg config.Config, stateDir string) (digest.Options, string) 
 		WatchedBoards:       pipeline.WatchedPrefixSet(cfg.Watchlist),
 		PartialFreshnessTTL: cfg.PartialFreshnessTTL(),
 		TopOpenMaxAge:       cfg.DigestTopOpenMaxAge(),
+		NewRolesMaxAge:      cfg.DigestNewRolesMaxAge(),
 		Companies:           samecompany.NewCompanies(cfg.Watchlist),
 	}, built.warningString()
 }

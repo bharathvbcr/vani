@@ -957,21 +957,32 @@ func TestDigestKnobsLoadFromJSON(t *testing.T) {
 	if c.DigestTopOpen() != 0 || c.DigestExploreDropped() != 3 || c.DigestExploreBelowFold() != 2 {
 		t.Fatalf("%d/%d/%d", c.DigestTopOpen(), c.DigestExploreBelowFold(), c.DigestExploreDropped())
 	}
-	if c.DigestTopOpenMaxAge() != 21*24*time.Hour || c.PartialFreshnessTTL() != 7*24*time.Hour {
-		t.Fatalf("age/ttl = %v/%v, want 21d/7d", c.DigestTopOpenMaxAge(), c.PartialFreshnessTTL())
+	if c.DigestTopOpenMaxAge() != 21*24*time.Hour || c.DigestNewRolesMaxAge() != 21*24*time.Hour || c.PartialFreshnessTTL() != 7*24*time.Hour {
+		t.Fatalf("age/new/ttl = %v/%v/%v, want 21d/21d/7d", c.DigestTopOpenMaxAge(), c.DigestNewRolesMaxAge(), c.PartialFreshnessTTL())
+	}
+
+	var override Config
+	if err := json.Unmarshal([]byte(`{"digest":{"top_open_max_age_days":21,"new_roles_max_age_days":14}}`), &override); err != nil {
+		t.Fatal(err)
+	}
+	if override.DigestTopOpenMaxAge() != 21*24*time.Hour || override.DigestNewRolesMaxAge() != 14*24*time.Hour {
+		t.Fatalf("override top/new = %v/%v, want 21d/14d", override.DigestTopOpenMaxAge(), override.DigestNewRolesMaxAge())
 	}
 
 	def := valid()
-	if def.DigestTopOpenMaxAge() != DefaultDigestTopOpenMaxAgeDays*24*time.Hour || def.PartialFreshnessTTL() != DefaultPartialFreshnessDays*24*time.Hour {
-		t.Fatalf("defaults %v/%v", def.DigestTopOpenMaxAge(), def.PartialFreshnessTTL())
+	if def.DigestTopOpenMaxAge() != DefaultDigestTopOpenMaxAgeDays*24*time.Hour || def.DigestNewRolesMaxAge() != DefaultDigestTopOpenMaxAgeDays*24*time.Hour || def.PartialFreshnessTTL() != DefaultPartialFreshnessDays*24*time.Hour {
+		t.Fatalf("defaults %v/%v/%v", def.DigestTopOpenMaxAge(), def.DigestNewRolesMaxAge(), def.PartialFreshnessTTL())
 	}
-	zero, over := 0, MaxDigestTopOpenMaxAgeDays+1
+	zero, neg, over := 0, -1, MaxDigestTopOpenMaxAgeDays+1
 	for name, tc := range map[string]struct {
 		d    Digest
 		want string
 	}{
 		"top_open_max_age zero":  {Digest{TopOpenMaxAgeDays: &zero}, "digest.top_open_max_age_days 0"},
 		"top_open_max_age over":  {Digest{TopOpenMaxAgeDays: &over}, "digest.top_open_max_age_days 366"},
+		"new_roles_max_age zero": {Digest{NewRolesMaxAgeDays: &zero}, "digest.new_roles_max_age_days 0"},
+		"new_roles_max_age neg":  {Digest{NewRolesMaxAgeDays: &neg}, "digest.new_roles_max_age_days -1"},
+		"new_roles_max_age over": {Digest{NewRolesMaxAgeDays: &over}, "digest.new_roles_max_age_days 366"},
 		"partial_freshness zero": {Digest{PartialFreshnessDays: &zero}, "digest.partial_freshness_days 0"},
 		"partial_freshness over": {Digest{PartialFreshnessDays: &over}, "digest.partial_freshness_days 366"},
 	} {
