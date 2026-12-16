@@ -28,6 +28,8 @@ const (
 	// encoded pair takes under 64 bytes, so a reply inside this count stays inside the byte cap.
 	maxSimilarPairs    = maxSimilarReplyBytes / 64
 	bridgeProxyTimeout = 30 * time.Second
+	// maxReworkTimeout bounds one live rework turn (BridgeOptions.ReworkTimeout).
+	maxReworkTimeout = 10 * time.Minute
 )
 
 // errTooManyPairs reports a replay /similar request whose matches exceed maxSimilarPairs.
@@ -54,7 +56,12 @@ type BridgeOptions struct {
 	ReplayFile        string
 	SimilarReplayFile string
 	LiveSimilarURL    string
-	ReworkAsker       PortalAsker
+	// ReworkAsker, in ModeLive, answers /autofill with a real model instead of the replay.
+	ReworkAsker PortalAsker
+	// ReworkTimeout is the longest one live rework turn may take. It is required with
+	// ReworkAsker: the server's write deadline is raised to cover it, or a slow model turn
+	// would be cut off mid-reply and read by the extension as an unreachable bridge.
+	ReworkTimeout time.Duration
 }
 
 // EvalBridgeServer serves deterministic /similar and /autofill loopback endpoints for
@@ -213,7 +220,13 @@ func StartEvalBridgeServer(ctx context.Context, opts BridgeOptions) (*EvalBridge
 	}
 
 	var liveReworkAsker PortalAsker
-	if opts.Mode == ModeLive && opts.ReworkAsker != nil {
+	if opts.ReworkAsker != nil {
+		if opts.Mode != ModeLive {
+			return nil, fmt.Errorf("eval bridge: a live rework asker needs --mode %s, not %q", ModeLive, opts.Mode)
+		}
+		if opts.ReworkTimeout <= 0 || opts.ReworkTimeout > maxReworkTimeout {
+			return nil, fmt.Errorf("eval bridge: live rework timeout %s outside (0, %s]", opts.ReworkTimeout, maxReworkTimeout)
+		}
 		liveReworkAsker = opts.ReworkAsker
 	}
 
@@ -224,6 +237,10 @@ func StartEvalBridgeServer(ctx context.Context, opts BridgeOptions) (*EvalBridge
 		return nil, fmt.Errorf("eval bridge: listen: %w", err)
 	}
 	srv := newBridgeHTTPServer(handler)
+	if liveReworkAsker != nil {
+		// The /autofill reply is written only after the model turn ends.
+		srv.WriteTimeout = max(srv.WriteTimeout, opts.ReworkTimeout+30*time.Second)
+	}
 	go func() {
 		_ = srv.Serve(ln)
 	}()

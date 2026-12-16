@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/autofill"
 	"github.com/bharathvbcr/Vani/internal/autofill/eval"
@@ -178,14 +179,14 @@ func TestRunLiveReworkInvokesConfiguredAskerLocally(t *testing.T) {
 
 	invoked := 0
 	var gotProvider, gotModel string
-	buildLiveReworkAsker = func(_ context.Context, provider, model string) (eval.PortalAsker, error) {
+	buildLiveReworkAsker = func(_ context.Context, provider, model string) (eval.PortalAsker, time.Duration, error) {
 		gotProvider, gotModel = provider, model
 		return func(_ string) (autofill.Asker, error) {
 			return func(_ context.Context, _, _ string, _ json.RawMessage) (string, error) {
 				invoked++
 				return `{"fields":[{"id":"a2","action":"set","text":"Two weeks","from":["earliest start date"],"basis":"bank","confidence":"high","reason":"live rework"}]}`, nil
 			}, nil
-		}, nil
+		}, time.Minute, nil
 	}
 
 	err := run([]string{

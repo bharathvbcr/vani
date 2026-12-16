@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"math"
@@ -114,13 +115,20 @@ func run(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 
-	var reworkAsker eval.PortalAsker
+	var (
+		reworkAsker   eval.PortalAsker
+		reworkTimeout time.Duration
+	)
 	if *liveRework {
-		asker, err := buildLiveReworkAsker(ctx, *reworkProvider, *reworkModel)
+		persona, err := eval.LoadPersonaBank(filepath.Join(*fixturesDir, "eval-persona-bank.json"))
 		if err != nil {
 			return err
 		}
-		reworkAsker = asker
+		asker, turn, err := buildLiveReworkAsker(ctx, *reworkProvider, *reworkModel)
+		if err != nil {
+			return err
+		}
+		reworkAsker, reworkTimeout = eval.GuardPersonalValues(asker, persona), turn
 	}
 
 	if *runBrowser {
@@ -140,6 +148,7 @@ func run(args []string) error {
 			ReplayFile:     *replayFile,
 			LiveSimilarURL: liveSimilarURL,
 			ReworkAsker:    reworkAsker,
+			ReworkTimeout:  reworkTimeout,
 		})
 		if err != nil {
 			return err
@@ -235,12 +244,27 @@ func run(args []string) error {
 	return nil
 }
 
-func newLiveReworkAsker(_ context.Context, providerName, modelOverride string) (eval.PortalAsker, error) {
-	home, _ := os.UserHomeDir()
+// newLiveReworkAsker builds the configured review provider and returns the longest one turn
+// may take. A config that exists but cannot be read is an error, not a silent fall back to defaults.
+func newLiveReworkAsker(_ context.Context, providerName, modelOverride string) (eval.PortalAsker, time.Duration, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, 0, fmt.Errorf("live-rework: home directory: %w", err)
+	}
 	var afCfg config.Autofill
-	if resolved, err := config.ResolveDefault(); err == nil && resolved.ConfigPath != "" {
-		if cfg, err := config.Load(resolved.ConfigPath); err == nil {
+	resolved, err := config.ResolveDefault()
+	if err != nil {
+		return nil, 0, fmt.Errorf("live-rework: resolve config: %w", err)
+	}
+	if resolved.ConfigPath != "" {
+		if _, statErr := os.Stat(resolved.ConfigPath); statErr == nil {
+			cfg, err := config.Load(resolved.ConfigPath)
+			if err != nil {
+				return nil, 0, fmt.Errorf("live-rework: load config: %w", err)
+			}
 			afCfg = cfg.Autofill
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return nil, 0, fmt.Errorf("live-rework: config: %w", statErr)
 		}
 	}
 	name := strings.TrimSpace(providerName)
@@ -267,7 +291,7 @@ func newLiveReworkAsker(_ context.Context, providerName, modelOverride string) (
 		}
 		p, err := agentcli.New(opt)
 		if err != nil {
-			return nil, fmt.Errorf("live-rework provider %q: %w", name, err)
+			return nil, 0, fmt.Errorf("live-rework provider %q: %w", name, err)
 		}
 		ask := func(ctx context.Context, system, user string, schema json.RawMessage) (string, error) {
 			req := llm.Request{
@@ -288,9 +312,13 @@ func newLiveReworkAsker(_ context.Context, providerName, modelOverride string) (
 			}
 			return r.Text, nil
 		}
-		return func(_ string) (autofill.Asker, error) { return ask, nil }, nil
+		turn := opt.Timeout
+		if turn <= 0 {
+			turn = agentcli.DefaultTimeout
+		}
+		return func(_ string) (autofill.Asker, error) { return ask, nil }, turn, nil
 	default:
-		return nil, fmt.Errorf("unsupported --rework-provider %q (want %q or %q)", name, config.AutofillClaudeCode, config.AutofillAntigravity)
+		return nil, 0, fmt.Errorf("unsupported --rework-provider %q (want %q or %q)", name, config.AutofillClaudeCode, config.AutofillAntigravity)
 	}
 }
 

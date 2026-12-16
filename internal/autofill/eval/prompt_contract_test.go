@@ -76,7 +76,8 @@ func TestEvalBridgeLiveReworkAskerInvokedInLiveMode(t *testing.T) {
 	var gotSchema json.RawMessage
 
 	bridge := startReplayBridge(t, eval.BridgeOptions{
-		Mode: eval.ModeLive,
+		Mode:          eval.ModeLive,
+		ReworkTimeout: time.Minute,
 		ReworkAsker: func(portal string) (autofill.Asker, error) {
 			gotPortal = portal
 			return func(_ context.Context, system, user string, schema json.RawMessage) (string, error) {
