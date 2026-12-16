@@ -87,3 +87,59 @@ func TestExtractBoardExcludeATSAndInvalidInputs(t *testing.T) {
 		t.Errorf("oversized URL reason = %q, want %q", reason, ReasonBadURL)
 	}
 }
+
+func TestExtractBoardRegionalURLs(t *testing.T) {
+	cases := []struct {
+		name      string
+		url       string
+		wantATS   posting.ATS
+		wantToken string
+		wantHost  string
+	}{
+		{
+			name:      "oracle vanity co.uk",
+			url:       "https://enterpriseplatform.dell.co.uk/hcmUI/CandidateExperience/en/sites/CX/jobs",
+			wantATS:   posting.OracleHCM,
+			wantToken: "dell/CX",
+			wantHost:  "enterpriseplatform.dell.co.uk",
+		},
+		{
+			name:      "ziprecruiter co.uk",
+			url:       "https://www.ziprecruiter.co.uk/jobs/acme",
+			wantATS:   posting.ZipRecruiter,
+			wantToken: "ziprecruiter",
+		},
+		{
+			name:      "ziprecruiter ca",
+			url:       "https://ziprecruiter.ca/jobs/acme",
+			wantATS:   posting.ZipRecruiter,
+			wantToken: "ziprecruiter",
+		},
+		{
+			name:      "dice co.uk",
+			url:       "https://www.dice.co.uk/job-detail/abc",
+			wantATS:   posting.Dice,
+			wantToken: "dice",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b, reason := ExtractBoard(tc.url, ExtractOptions{Searches: []string{"ml engineer"}})
+			if reason != "" {
+				t.Fatalf("ExtractBoard(%q) failed: %s", tc.url, reason)
+			}
+			if b.ATS != tc.wantATS || b.Token != tc.wantToken || b.Host != tc.wantHost {
+				t.Errorf("got %+v, want %s/%s host %q", b, tc.wantATS, tc.wantToken, tc.wantHost)
+			}
+		})
+	}
+	for _, rejected := range []string{
+		"https://co.uk/hcmUI/CandidateExperience/en/sites/CX/jobs",
+		"https://api.dice.com/job-detail/abc",
+		"https://blog.ziprecruiter.com/jobs/acme",
+	} {
+		if _, reason := ExtractBoard(rejected, ExtractOptions{}); reason != ReasonNoBoard {
+			t.Errorf("ExtractBoard(%q) reason = %q, want %q", rejected, reason, ReasonNoBoard)
+		}
+	}
+}

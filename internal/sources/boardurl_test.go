@@ -32,30 +32,59 @@ func TestBoardFromURL(t *testing.T) {
 		"greenhouse embed nofor": {raw: "https://boards.greenhouse.io/embed/job_board", known: true, err: "names no Greenhouse board"},
 		"greenhouse custom page": {raw: "https://careers.acme.com/?gh_jid=1"},
 		// Fixed-host adapters
-		"amazon":                 {raw: "https://www.amazon.jobs/en/jobs/123456/ml-engineer?base_query=ml", known: true, ats: posting.Amazon, token: "amazon", search: "ml"},
-		"google about careers":   {raw: "https://www.google.com/about/careers/applications/jobs/results?q=ml", known: true, ats: posting.Google, token: "google", search: "ml"},
-		"google careers host":    {raw: "https://careers.google.com/jobs/results/?q=systems", known: true, ats: posting.Google, token: "google", search: "systems"},
-		"google non careers":     {raw: "https://www.google.com/search?q=ml"},
-		"apple":                  {raw: "https://jobs.apple.com/en-us/search?search=gpu", known: true, ats: posting.Apple, token: "apple", search: "gpu"},
-		"ibm":                    {raw: "https://careers.ibm.com/job/123456/engineer", known: true, ats: posting.IBM, token: "ibm"},
-		"deshaw":                 {raw: "https://www.deshaw.com/careers/software-developer", known: true, ats: posting.DEShaw, token: "deshaw"},
-		"deshaw non careers":     {raw: "https://www.deshaw.com/who-we-are"},
-		"atlassian":              {raw: "https://www.atlassian.com/company/careers/details/123", known: true, ats: posting.Atlassian, token: "atlassian"},
-		"atlassian non careers":  {raw: "https://www.atlassian.com/software/jira"},
-		"meta":                   {raw: "https://www.metacareers.com/profile/job_details/12345/", known: true, ats: posting.Meta, token: "meta"},
-		"jobvite":                {raw: "https://jobs.jobvite.com/nutanix/job/ohorAfwq", known: true, ats: posting.Jobvite, token: "nutanix"},
-		"jobvite careers prefix": {raw: "https://jobs.jobvite.com/careers/nutanix/jobs", known: true, ats: posting.Jobvite, token: "nutanix"},
-		"jobvite no company":     {raw: "https://jobs.jobvite.com/", known: true, err: "names no Jobvite company"},
-		"himalayas":              {raw: "https://himalayas.app/companies/ravenpack/jobs/ml-engineer", known: true, ats: posting.Himalayas, token: "himalayas"},
-		"remoteok":               {raw: "https://remoteok.com/remote-jobs/12345", known: true, ats: posting.RemoteOK, token: "remoteok"},
-		"ziprecruiter":           {raw: "https://www.ziprecruiter.com/jobs/acme", known: true, ats: posting.ZipRecruiter, token: "ziprecruiter"},
-		"dice":                   {raw: "https://www.dice.com/job-detail/abc", known: true, ats: posting.Dice, token: "dice"},
-		"adzuna us":              {raw: "https://www.adzuna.com/details/123", known: true, ats: posting.Adzuna, token: "us"},
-		"adzuna gb":              {raw: "https://www.adzuna.co.uk/details/123", known: true, ats: posting.Adzuna, token: "gb"},
-		"adzuna mx":              {raw: "https://www.adzuna.com.mx/details/123", known: true, ats: posting.Adzuna, token: "mx"},
-		"adzuna invalid mx host": {raw: "https://www.adzuna.mx/details/123", known: false},
-		// Oracle HCM vanity host
-		"oracle vanity host": {raw: "https://enterpriseplatform.dell.com/hcmUI/CandidateExperience/en/sites/CX/jobs?keyword=ml", known: true, ats: posting.OracleHCM, token: "dell/CX", host: "enterpriseplatform.dell.com", search: "ml"},
+		"amazon":                        {raw: "https://www.amazon.jobs/en/jobs/123456/ml-engineer?base_query=ml", known: true, ats: posting.Amazon, token: "amazon", search: "ml"},
+		"google about careers":          {raw: "https://www.google.com/about/careers/applications/jobs/results?q=ml", known: true, ats: posting.Google, token: "google", search: "ml"},
+		"google careers host":           {raw: "https://careers.google.com/jobs/results/?q=systems", known: true, ats: posting.Google, token: "google", search: "systems"},
+		"google non careers":            {raw: "https://www.google.com/search?q=ml"},
+		"apple":                         {raw: "https://jobs.apple.com/en-us/search?search=gpu", known: true, ats: posting.Apple, token: "apple", search: "gpu"},
+		"ibm":                           {raw: "https://careers.ibm.com/job/123456/engineer", known: true, ats: posting.IBM, token: "ibm"},
+		"deshaw":                        {raw: "https://www.deshaw.com/careers/software-developer", known: true, ats: posting.DEShaw, token: "deshaw"},
+		"deshaw non careers":            {raw: "https://www.deshaw.com/who-we-are"},
+		"atlassian":                     {raw: "https://www.atlassian.com/company/careers/details/123", known: true, ats: posting.Atlassian, token: "atlassian"},
+		"atlassian non careers":         {raw: "https://www.atlassian.com/software/jira"},
+		"meta":                          {raw: "https://www.metacareers.com/profile/job_details/12345/", known: true, ats: posting.Meta, token: "meta"},
+		"jobvite":                       {raw: "https://jobs.jobvite.com/nutanix/job/ohorAfwq", known: true, ats: posting.Jobvite, token: "nutanix"},
+		"jobvite careers prefix":        {raw: "https://jobs.jobvite.com/careers/nutanix/jobs", known: true, ats: posting.Jobvite, token: "nutanix"},
+		"jobvite no company":            {raw: "https://jobs.jobvite.com/", known: true, err: "names no Jobvite company"},
+		"himalayas":                     {raw: "https://himalayas.app/companies/ravenpack/jobs/ml-engineer", known: true, ats: posting.Himalayas, token: "himalayas"},
+		"remoteok":                      {raw: "https://remoteok.com/remote-jobs/12345", known: true, ats: posting.RemoteOK, token: "remoteok"},
+		"ziprecruiter":                  {raw: "https://www.ziprecruiter.com/jobs/acme", known: true, ats: posting.ZipRecruiter, token: "ziprecruiter"},
+		"ziprecruiter bare":             {raw: "https://ziprecruiter.com/jobs/acme", known: true, ats: posting.ZipRecruiter, token: "ziprecruiter"},
+		"ziprecruiter uk":               {raw: "https://www.ziprecruiter.co.uk/jobs/acme", known: true, ats: posting.ZipRecruiter, token: "ziprecruiter"},
+		"ziprecruiter uk bare":          {raw: "https://ziprecruiter.co.uk/jobs/acme", known: true, ats: posting.ZipRecruiter, token: "ziprecruiter"},
+		"ziprecruiter ca":               {raw: "https://www.ziprecruiter.ca/jobs/acme", known: true, ats: posting.ZipRecruiter, token: "ziprecruiter"},
+		"ziprecruiter ca bare":          {raw: "https://ziprecruiter.ca/jobs/acme", known: true, ats: posting.ZipRecruiter, token: "ziprecruiter"},
+		"ziprecruiter au":               {raw: "https://www.ziprecruiter.com.au/jobs/acme", known: true, ats: posting.ZipRecruiter, token: "ziprecruiter"},
+		"ziprecruiter au bare":          {raw: "https://ziprecruiter.com.au/jobs/acme", known: true, ats: posting.ZipRecruiter, token: "ziprecruiter"},
+		"ziprecruiter nz":               {raw: "https://www.ziprecruiter.co.nz/jobs/acme", known: true, ats: posting.ZipRecruiter, token: "ziprecruiter"},
+		"ziprecruiter nz bare":          {raw: "https://ziprecruiter.co.nz/jobs/acme", known: true, ats: posting.ZipRecruiter, token: "ziprecruiter"},
+		"ziprecruiter subdomain":        {raw: "https://blog.ziprecruiter.com/jobs/acme", known: false},
+		"ziprecruiter double www":       {raw: "https://www.www.ziprecruiter.com/jobs/acme", known: false},
+		"ziprecruiter lookalike":        {raw: "https://ziprecruiter.co.uk.evil.test/jobs/acme", known: false},
+		"ziprecruiter suffix lookalike": {raw: "https://notziprecruiter.com/jobs/acme", known: false},
+		"dice":                          {raw: "https://www.dice.com/job-detail/abc", known: true, ats: posting.Dice, token: "dice"},
+		"dice bare":                     {raw: "https://dice.com/job-detail/abc", known: true, ats: posting.Dice, token: "dice"},
+		"dice uk":                       {raw: "https://www.dice.co.uk/job-detail/abc", known: true, ats: posting.Dice, token: "dice"},
+		"dice uk bare":                  {raw: "https://dice.co.uk/job-detail/abc", known: true, ats: posting.Dice, token: "dice"},
+		"dice subdomain":                {raw: "https://api.dice.com/job-detail/abc", known: false},
+		"dice uk subdomain":             {raw: "https://api.dice.co.uk/job-detail/abc", known: false},
+		"dice double www":               {raw: "https://www.www.dice.com/job-detail/abc", known: false},
+		"dice lookalike":                {raw: "https://dice.co.uk.evil.test/job-detail/abc", known: false},
+		"dice suffix lookalike":         {raw: "https://notdice.com/job-detail/abc", known: false},
+		"adzuna us":                     {raw: "https://www.adzuna.com/details/123", known: true, ats: posting.Adzuna, token: "us"},
+		"adzuna gb":                     {raw: "https://www.adzuna.co.uk/details/123", known: true, ats: posting.Adzuna, token: "gb"},
+		"adzuna mx":                     {raw: "https://www.adzuna.com.mx/details/123", known: true, ats: posting.Adzuna, token: "mx"},
+		"adzuna invalid mx host":        {raw: "https://www.adzuna.mx/details/123", known: false},
+		// Oracle HCM vanity hosts
+		"oracle vanity host":           {raw: "https://enterpriseplatform.dell.com/hcmUI/CandidateExperience/en/sites/CX/jobs?keyword=ml", known: true, ats: posting.OracleHCM, token: "dell/CX", host: "enterpriseplatform.dell.com", search: "ml"},
+		"oracle vanity co.uk":          {raw: "https://enterpriseplatform.dell.co.uk/hcmUI/CandidateExperience/en/sites/CX/jobs?keyword=ml", known: true, ats: posting.OracleHCM, token: "dell/CX", host: "enterpriseplatform.dell.co.uk", search: "ml"},
+		"oracle vanity bare co.uk":     {raw: "https://dell.co.uk/hcmUI/CandidateExperience/en/sites/CX/jobs", known: true, ats: posting.OracleHCM, token: "dell/CX", host: "dell.co.uk"},
+		"oracle vanity com.au":         {raw: "https://careers.acme.com.au/hcmUI/CandidateExperience/en/sites/CX_1/jobs", known: true, ats: posting.OracleHCM, token: "acme/CX_1", host: "careers.acme.com.au"},
+		"oracle vanity bare suffix uk": {raw: "https://co.uk/hcmUI/CandidateExperience/en/sites/CX/jobs", known: false},
+		"oracle vanity bare suffix au": {raw: "https://com.au/hcmUI/CandidateExperience/en/sites/CX/jobs", known: false},
+		"oracle vanity fa label":       {raw: "https://jpmc.fa.example.co.uk/hcmUI/CandidateExperience/en/sites/CX/jobs", known: false},
+		"oracle vanity oraclecloud":    {raw: "https://jpmc.fa.oraclecloud.com.evil.test/hcmUI/CandidateExperience/en/sites/CX/jobs", known: false},
+		"oracle vanity ip literal":     {raw: "https://10.0.0.1/hcmUI/CandidateExperience/en/sites/CX/jobs", known: false},
 		// JazzHR and classic iCIMS
 		"jazzhr":      {raw: "https://brightvisiontechnologies.applytojob.com/apply/aGh6pP1Lol/ML-Systems-Engineer", known: true, ats: posting.JazzHR, token: "brightvisiontechnologies"},
 		"jazzhr www":  {raw: "https://www.applytojob.com/"},
@@ -218,6 +247,37 @@ func TestBoardFromURLRejectsMalformedInputs(t *testing.T) {
 			}
 			if b.ATS != "" || b.Token != "" {
 				t.Errorf("expected empty board on error, got %+v", b)
+			}
+		})
+	}
+}
+
+func TestBoardFromURLOracleHCMAllTwoPartPublicSuffixes(t *testing.T) {
+	if len(twoPartPublicSuffixes) != 36 {
+		t.Fatalf("twoPartPublicSuffixes has %d entries, want 36", len(twoPartPublicSuffixes))
+	}
+	for suffix := range twoPartPublicSuffixes {
+		t.Run(suffix, func(t *testing.T) {
+			validURL, err := url.Parse("https://careers.acme." + suffix + "/hcmUI/CandidateExperience/en/sites/CX/jobs?keyword=go")
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, known, err := BoardFromURL(validURL)
+			if err != nil || !known {
+				t.Fatalf("BoardFromURL(%q) = (%+v, %v, %v), want known OracleHCM board", validURL, b, known, err)
+			}
+			wantHost := "careers.acme." + suffix
+			if b.ATS != posting.OracleHCM || b.Token != "acme/CX" || b.Host != wantHost || b.Search != "go" {
+				t.Errorf("board = %+v, want oc acme/CX host %q search %q", b, wantHost, "go")
+			}
+
+			bareURL, err := url.Parse("https://" + suffix + "/hcmUI/CandidateExperience/en/sites/CX/jobs")
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, known, err = BoardFromURL(bareURL)
+			if known || err != nil || b.ATS != "" {
+				t.Errorf("bare suffix %q: BoardFromURL = (%+v, %v, %v), want (empty, false, nil)", suffix, b, known, err)
 			}
 		})
 	}
