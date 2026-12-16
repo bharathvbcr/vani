@@ -31,6 +31,7 @@ import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
 import type { VaultStatus } from "./store";
+import type { SignInStoreStatus } from "./signin-store";
 import { vaultView } from "./vaultview";
 import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
 import { type MutationResult, runMutation } from "./mutation";
@@ -3213,8 +3214,232 @@ function wireVaultControls(): void {
   };
 }
 
+// --- Isolated encrypted local sign-in credential store ------------------------------------
+
+function setSignInError(msg: string | FriendlyError | null, target?: HTMLInputElement | null): void {
+  const box = $("#signin-error") as HTMLElement | null;
+  const text = $("#signin-error-text") as HTMLElement | null;
+  if (!box || !text) return;
+  if (!msg) {
+    clearFieldError(target ?? null, box, { textEl: text });
+    return;
+  }
+  const line = typeof msg === "string" ? msg : msg.line;
+  const detail = typeof msg === "string" ? "" : msg.detail;
+  if (target && !target.hidden) {
+    setFieldError(target, box, line, { textEl: text, detail, focus: true });
+  } else {
+    text.textContent = line;
+    box.title = detail;
+    box.hidden = false;
+  }
+}
+
+function renderSignInStore(state: SignInStoreStatus): void {
+  const card = $("#signin-card") as HTMLElement | null;
+  if (!card) return;
+  const badgeEl = $("#signin-status-badge") as HTMLElement | null;
+  if (badgeEl) {
+    badgeEl.textContent = !state.enabled ? "Off" : state.locked ? "Locked" : `Unlocked (${state.count})`;
+  }
+  const passRow = $("#signin-passphrase-row") as HTMLElement | null;
+  if (passRow) passRow.hidden = state.enabled && !state.locked;
+  const enableBtn = $("#signin-enable") as HTMLButtonElement | null;
+  const unlockBtn = $("#signin-unlock") as HTMLButtonElement | null;
+  const lockBtn = $("#signin-lock") as HTMLButtonElement | null;
+  const resetBtn = $("#signin-reset") as HTMLButtonElement | null;
+  const manager = $("#signin-manager") as HTMLElement | null;
+  if (enableBtn) enableBtn.hidden = state.enabled;
+  if (unlockBtn) unlockBtn.hidden = !(state.enabled && state.locked);
+  if (lockBtn) lockBtn.hidden = !(state.enabled && !state.locked);
+  if (resetBtn) resetBtn.hidden = !state.enabled;
+  if (manager) manager.hidden = !(state.enabled && !state.locked);
+
+  const list = $("#signin-list") as HTMLElement | null;
+  if (!list) return;
+  list.replaceChildren();
+  if (!state.enabled || state.locked) return;
+  if (state.origins.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "muted";
+    empty.textContent = "No saved portal credentials yet.";
+    list.append(empty);
+    return;
+  }
+  for (const item of state.origins) {
+    const li = document.createElement("li");
+    li.className = "row-between";
+    li.style.gap = "6px";
+    const info = document.createElement("div");
+    info.style.minWidth = "0";
+    info.style.flex = "1";
+    const orig = document.createElement("div");
+    orig.className = "setting-title";
+    orig.textContent = item.origin;
+    const user = document.createElement("div");
+    user.className = "muted";
+    user.textContent = item.username;
+    info.append(orig, user);
+
+    const actions = document.createElement("div");
+    actions.className = "row";
+    actions.style.gap = "4px";
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "sm";
+    editBtn.textContent = "Edit";
+    editBtn.onclick = () => {
+      const originIn = $("#signin-origin") as HTMLInputElement | null;
+      const userIn = $("#signin-username") as HTMLInputElement | null;
+      const passIn = $("#signin-password") as HTMLInputElement | null;
+      const cancelBtn = $("#signin-cancel-edit") as HTMLButtonElement | null;
+      if (originIn) originIn.value = item.origin;
+      if (userIn) userIn.value = item.username;
+      if (passIn) { passIn.value = ""; passIn.focus(); }
+      if (cancelBtn) cancelBtn.hidden = false;
+    };
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "sm danger";
+    delBtn.textContent = "Delete";
+    delBtn.onclick = () => {
+      void (async () => {
+        setSignInError(null);
+        const res = await bgMutate<{ signIn?: SignInStoreStatus }>({ type: "signInCredDelete", origin: item.origin }, "Could not delete credential.");
+        if (!res.ok) { setSignInError(res.error); return; }
+        if (res.data?.signIn) renderSignInStore(res.data.signIn);
+        toast("Credential deleted.");
+      })();
+    };
+    actions.append(editBtn, delBtn);
+    li.append(info, actions);
+    list.append(li);
+  }
+}
+
+async function refreshSignInStore(): Promise<void> {
+  try {
+    const r = await bg<{ signIn?: SignInStoreStatus }>({ type: "signInStoreStatus" });
+    if (r?.signIn) renderSignInStore(r.signIn);
+  } catch (e) {
+    setSignInError(`Could not read sign-in store state: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+function wireSignInControls(): void {
+  const pass = $("#signin-passphrase") as HTMLInputElement | null;
+  if (!pass) return;
+  const errBox = $("#signin-error") as HTMLElement | null;
+  const errText = $("#signin-error-text") as HTMLElement | null;
+  clearOnInput(pass, errBox, { textEl: errText });
+  const originIn = $("#signin-origin") as HTMLInputElement | null;
+  const userIn = $("#signin-username") as HTMLInputElement | null;
+  const credPassIn = $("#signin-password") as HTMLInputElement | null;
+  const cancelBtn = $("#signin-cancel-edit") as HTMLButtonElement | null;
+
+  const takePass = (): string => { const v = pass.value; pass.value = ""; return v; };
+  const clearForm = (): void => {
+    if (originIn) originIn.value = "";
+    if (userIn) userIn.value = "";
+    if (credPassIn) credPassIn.value = "";
+    if (cancelBtn) cancelBtn.hidden = true;
+  };
+
+  let seq = 0;
+  const run = async (msg: ExtensionToBackground, fallback: string, done: string, target?: HTMLInputElement | null): Promise<boolean> => {
+    const mine = ++seq;
+    setSignInError(null, target);
+    const res = await bgMutate<{ signIn?: SignInStoreStatus }>(msg, fallback);
+    if (!res.ok) {
+      await refreshSignInStore();
+      if (mine === seq) setSignInError(res.error, target);
+      return false;
+    }
+    if (res.data?.signIn) renderSignInStore(res.data.signIn);
+    toast(done);
+    return true;
+  };
+
+  const enableBtn = $("#signin-enable") as HTMLButtonElement | null;
+  if (enableBtn) {
+    enableBtn.onclick = () => {
+      if (pass.value.length < 8) {
+        setSignInError("The passphrase needs at least 8 characters.", pass);
+        return;
+      }
+      void run({ type: "signInStoreEnable", passphrase: takePass() }, "Could not enable sign-in store.", "Sign-in store enabled.", pass);
+    };
+  }
+  const unlockBtn = $("#signin-unlock") as HTMLButtonElement | null;
+  if (unlockBtn) {
+    unlockBtn.onclick = () => {
+      if (!pass.value) {
+        setSignInError("Enter your sign-in store passphrase.", pass);
+        return;
+      }
+      void run({ type: "signInStoreUnlock", passphrase: takePass() }, "Wrong passphrase.", "Sign-in store unlocked.", pass);
+    };
+  }
+  const lockBtn = $("#signin-lock") as HTMLButtonElement | null;
+  if (lockBtn) {
+    lockBtn.onclick = () => {
+      clearForm();
+      void run({ type: "signInStoreLock" }, "Could not lock sign-in store.", "Sign-in store locked.");
+    };
+  }
+  const resetBtn = $("#signin-reset") as HTMLButtonElement | null;
+  if (resetBtn) {
+    resetBtn.onclick = async () => {
+      const ok = await openConfirmModal({
+        title: "Reset sign-in credential store?",
+        message: "There is no way to recover a forgotten passphrase. Reset deletes all encrypted sign-in credentials saved in this browser.",
+        confirmLabel: "Delete sign-in credentials",
+        destructive: true,
+        trigger: resetBtn,
+      });
+      if (ok) {
+        clearForm();
+        await run({ type: "signInStoreReset" }, "Could not reset sign-in store.", "Sign-in store reset.");
+      }
+    };
+  }
+  const useTabBtn = $("#signin-use-tab") as HTMLButtonElement | null;
+  if (useTabBtn) {
+    useTabBtn.onclick = async () => {
+      try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tab?.url && originIn) {
+          const u = new URL(tab.url);
+          if (u.protocol === "http:" || u.protocol === "https:") originIn.value = u.origin;
+        }
+      } catch { /* ignore */ }
+    };
+  }
+  const saveBtn = $("#signin-save") as HTMLButtonElement | null;
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      const origin = originIn?.value.trim() ?? "";
+      const username = userIn?.value.trim() ?? "";
+      const password = credPassIn?.value ?? "";
+      if (!origin) { setSignInError("Enter a portal origin (for example https://company.myworkdayjobs.com).", originIn); return; }
+      if (!username) { setSignInError("Enter an email or username.", userIn); return; }
+      if (!password) { setSignInError("Enter a password.", credPassIn); return; }
+      const ok = await run({ type: "signInCredPut", origin, username, password }, "Could not save credential.", "Sign-in credential saved.", originIn);
+      if (ok) clearForm();
+    };
+  }
+  if (cancelBtn) {
+    cancelBtn.onclick = () => {
+      clearForm();
+      setSignInError(null);
+    };
+  }
+}
+
 buildBasics();
 wireVaultControls();
+wireSignInControls();
 syncBankControls();
 void init();
 void refreshVault();
+void refreshSignInStore();
