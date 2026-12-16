@@ -3011,7 +3011,7 @@ async function coverGate(refs: FieldRef[]): Promise<"absent" | "attached" | "mis
 }
 
 /** The explicit Submit this page action. Fill, Draft and scan do not call it, and it does not mark a job. */
-async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?: string }> {
+async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?: string; empty?: boolean }> {
   const heldByFill = (ref: FieldRef): boolean => {
     try { return writeStatus(ref.els[0], readRefValue(ref)) === "held"; } catch { return false; }
   };
@@ -3051,18 +3051,22 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     const refs = scan.refs;
     const audit = auditForm(refs);
     const cover = await coverGate(refs);
+    const finals = finalLabels(scan.roots);
     const decision = decideSubmit({
       armed: true,
       missed: audit.missedCount,
-      finals: finalLabels(scan.roots),
+      finals,
       writes: writesOf(refs),
       cover,
       unconfirmed: submitUnconfirmed,
     });
     if (!decision.click) {
+      if (decision.code === "controls" && finals.length === 0 && refs.length === 0) {
+        return { sent: false, code: "controls", detail: decision.detail, empty: true };
+      }
       const withAudit = decision.code === "audit" || decision.code === "readback" || decision.code === "unconfirmed";
       reportSubmit(
-        { outcome: "blocked", gate: decision.code, controls: finalLabels(scan.roots).length },
+        { outcome: "blocked", gate: decision.code, controls: finals.length },
         { scan: scanStats, rows: withAudit ? auditRowsFor(refs, audit) : [] },
       );
       return { sent: false, code: decision.code, detail: decision.detail };

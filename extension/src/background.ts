@@ -757,7 +757,7 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
   pendingSubmitWaiters.set(tabId, waiter);
   pendingSubmitConfirmed.set(tabId, onConfirmed);
   try {
-    const r = await toFrames<{ sent?: boolean; code?: string; detail?: string; error?: string }>(
+    const r = await toFrames<{ sent?: boolean; code?: string; detail?: string; error?: string; empty?: boolean }>(
       { type: "submitPage", armed: true },
       { registered: id => frameRegistry.list(id), tabId, timeoutMs: CONFIRM_WAIT_MS + 3_000, idempotent: false },
     );
@@ -783,8 +783,18 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
     }
 
     if (confirmedBySignal) return { sent: true };
-    const reply = r.answered.map(a => a.reply).find(x => x && (typeof x.code === "string" || typeof x.error === "string"));
-    if (reply) return { sent: false, ...(reply.code ? { code: reply.code } : {}), ...(reply.detail ? { detail: reply.detail } : {}), ...(reply.error ? { error: reply.error } : {}) };
+    const replies = r.answered.map(a => a.reply);
+    const isErrorReply = (x: typeof replies[number]): boolean =>
+      Boolean(x && (typeof x.code === "string" || typeof x.error === "string"));
+    const nonEmptyReply = replies.find(x => isErrorReply(x) && x?.empty !== true);
+    const reply = nonEmptyReply ?? replies.find(isErrorReply);
+    if (reply) {
+      const allEmpty = r.answered.length > 0 && r.failed.length === 0 && r.answered.every(a => a.reply?.empty === true);
+      if (allEmpty) {
+        void emitBackgroundSubmitReport(tabId, { outcome: "blocked", gate: "controls", controls: 0 });
+      }
+      return { sent: false, ...(reply.code ? { code: reply.code } : {}), ...(reply.detail ? { detail: reply.detail } : {}), ...(reply.error ? { error: reply.error } : {}) };
+    }
     const timedOut = r.timedOut.length > 0 || r.failed.some(f => /no answer in/.test(f.error));
     void emitBackgroundSubmitReport(tabId, { outcome: "error" }, timedOut ? "timeout" : "done", undefined, undefined, r.failed.length > 0 ? [FRAME_NO_ANSWER_ROW] : []);
     return { sent: false, error: r.failed[0]?.error ?? "Submit did not get an answer from the page" };

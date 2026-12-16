@@ -185,7 +185,7 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
 
   function withDom<T>(
     elements: unknown[],
-    run: (submit: () => Promise<{ sent: boolean; code?: string; detail?: string }>) => Promise<T>,
+    run: (submit: () => Promise<{ sent: boolean; code?: string; detail?: string; empty?: boolean }>) => Promise<T>,
   ): Promise<T> {
     const doc = page.doc as {
       body: { innerText: string; textContent: string } | null;
@@ -211,7 +211,7 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
     };
     const submit = () => {
       bodyText = "Application form";
-      return sendToContent<{ sent: boolean; code?: string; detail?: string }>({ type: "submitPage", armed: true });
+      return sendToContent<{ sent: boolean; code?: string; detail?: string; empty?: boolean }>({ type: "submitPage", armed: true });
     };
     return run(submit).finally(() => {
       doc.body = prevBody;
@@ -509,7 +509,28 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
       expect(serializedAudit).not.toContain("alice@example.com");
       expect(serializedAudit).not.toContain("SSN");
 
-      // 3. Blocked by controls (0 submit buttons).
+      // 3. Blocked by controls (0 submit buttons) on a form-bearing frame still logs locally.
+      sent.length = 0;
+      const filledNameInput = makeControl(
+        "input",
+        { type: "text", "aria-label": "First name" },
+        { type: "text", required: false, value: "Ada" },
+      );
+      await withDom([filledNameInput], async submit => {
+        const origQsa = doc.querySelectorAll;
+        doc.querySelectorAll = (sel: string) => (sel.includes("button") ? [] : origQsa(sel));
+        const res = await submit();
+        expect(res.sent).toBe(false);
+        expect(res.code).toBe("controls");
+        expect(res.empty).toBeUndefined();
+      });
+      await settle();
+      expect(fillReports()).toHaveLength(1);
+      const controlsRep = fillReports()[0]!.report!;
+      expect(validateFillReport(controlsRep)).toEqual(controlsRep);
+      expect(controlsRep.submit).toEqual({ outcome: "blocked", gate: "controls", controls: 0 });
+
+      // 3b. Empty non-form frame (0 fields and 0 submit buttons) skips local FillReport and returns empty: true.
       sent.length = 0;
       await withDom([], async submit => {
         const origQsa = doc.querySelectorAll;
@@ -517,12 +538,10 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
         const res = await submit();
         expect(res.sent).toBe(false);
         expect(res.code).toBe("controls");
+        expect(res.empty).toBe(true);
       });
       await settle();
-      expect(fillReports()).toHaveLength(1);
-      const controlsRep = fillReports()[0]!.report!;
-      expect(validateFillReport(controlsRep)).toEqual(controlsRep);
-      expect(controlsRep.submit).toEqual({ outcome: "blocked", gate: "controls", controls: 0 });
+      expect(fillReports()).toHaveLength(0);
 
       // 4. Blocked by submitBegin returning pending.
       sent.length = 0;
