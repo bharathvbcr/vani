@@ -39,6 +39,61 @@ func TestResolveDeterministicNoNetwork(t *testing.T) {
 	}
 }
 
+func TestResolveDeterministicRegionalBoards(t *testing.T) {
+	cases := []struct {
+		name      string
+		rawURL    string
+		wantATS   posting.ATS
+		wantToken string
+		wantHost  string
+	}{
+		{
+			name:      "oracle vanity co.uk",
+			rawURL:    "https://enterpriseplatform.dell.co.uk/hcmUI/CandidateExperience/en/sites/CX/jobs",
+			wantATS:   posting.OracleHCM,
+			wantToken: "dell/CX",
+			wantHost:  "enterpriseplatform.dell.co.uk",
+		},
+		{
+			name:      "ziprecruiter co.uk",
+			rawURL:    "https://www.ziprecruiter.co.uk/jobs/acme",
+			wantATS:   posting.ZipRecruiter,
+			wantToken: "ziprecruiter",
+		},
+		{
+			name:      "ziprecruiter ca bare",
+			rawURL:    "https://ziprecruiter.ca/jobs/acme",
+			wantATS:   posting.ZipRecruiter,
+			wantToken: "ziprecruiter",
+		},
+		{
+			name:      "dice co.uk",
+			rawURL:    "https://www.dice.co.uk/job-detail/abc",
+			wantATS:   posting.Dice,
+			wantToken: "dice",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := srctest.New(map[string]srctest.Reply{})
+			res, err := Resolve(context.Background(), d, tc.rawURL, Options{Active: false})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Ambiguous || res.Method != "deterministic" || len(res.Boards) != 1 {
+				t.Fatalf("got %+v, want deterministic single board", res)
+			}
+			b := res.Boards[0].Board
+			if b.ATS != tc.wantATS || b.Token != tc.wantToken || b.Host != tc.wantHost {
+				t.Errorf("board = %+v, want %s/%s host %q", b, tc.wantATS, tc.wantToken, tc.wantHost)
+			}
+			if len(d.URLs()) != 0 {
+				t.Errorf("deterministic resolve made requests: %v", d.URLs())
+			}
+		})
+	}
+}
+
 func TestResolveInactiveReturnsAmbiguousWithoutNetwork(t *testing.T) {
 	d := srctest.New(map[string]srctest.Reply{})
 	res, err := Resolve(context.Background(), d, "https://apply.workable.com/j/ABC123", Options{Active: false})

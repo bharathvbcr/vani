@@ -4,8 +4,9 @@
  * country mappings from extension/test/vectors/aggregator-hosts.json:
  *   1. internal/posting/aggregator_hosts_gen.go
  *   2. internal/sources/adzuna_hosts_gen.go
- *   3. internal/sources/adzuna/adzuna_hosts_gen.go
- *   4. extension/src/aggregator_hosts_gen.ts
+ *   3. internal/sources/board_hosts_gen.go
+ *   4. internal/sources/adzuna/adzuna_hosts_gen.go
+ *   5. extension/src/aggregator_hosts_gen.ts
  *
  * Usage:
  *   node scripts/sync-aggregator-hosts.mjs [--check]
@@ -21,6 +22,7 @@ export const MANIFEST_PATH = resolve(VANI_ROOT, "extension/test/vectors/aggregat
 
 export const POSTING_GO_PATH = resolve(VANI_ROOT, "internal/posting/aggregator_hosts_gen.go");
 export const SOURCES_ADZUNA_GO_PATH = resolve(VANI_ROOT, "internal/sources/adzuna_hosts_gen.go");
+export const SOURCES_BOARD_HOSTS_GO_PATH = resolve(VANI_ROOT, "internal/sources/board_hosts_gen.go");
 export const ADZUNA_GO_PATH = resolve(VANI_ROOT, "internal/sources/adzuna/adzuna_hosts_gen.go");
 export const EXTENSION_TS_PATH = resolve(VANI_ROOT, "extension/src/aggregator_hosts_gen.ts");
 
@@ -91,7 +93,7 @@ export function validateManifest(manifest) {
       }
     }
   }
-  for (const requiredId of [...JOB_SITE_IDS, "indeed", "adzuna"]) {
+  for (const requiredId of [...JOB_SITE_IDS, "indeed", "adzuna", "ziprecruiter", "dice"]) {
     if (!seenIds.has(requiredId)) {
       throw new Error(`manifest is missing required site id: ${requiredId}`);
     }
@@ -174,6 +176,51 @@ export function renderSourcesAdzunaGo(manifest) {
   }
 
   lines.push("}", "");
+  return lines.join("\n");
+}
+
+function appendGoBoolHostMap(lines, varName, comment, domains) {
+  const maxKeyLen = Math.max(...domains.map((d) => goQuote(d).length));
+  lines.push(comment);
+  lines.push(`var ${varName} = map[string]bool{`);
+  for (const domain of domains) {
+    const keyLit = goQuote(domain);
+    const pad = " ".repeat(maxKeyLen - keyLit.length + 1);
+    lines.push(`\t${keyLit}:${pad}true,`);
+  }
+  lines.push("}");
+}
+
+/**
+ * Renders internal/sources/board_hosts_gen.go deterministically (gofmt-clean).
+ */
+export function renderSourcesBoardHostsGo(manifest) {
+  validateManifest(manifest);
+  const ziprecruiter = manifest.sites.find((s) => s.id === "ziprecruiter");
+  const dice = manifest.sites.find((s) => s.id === "dice");
+
+  const lines = [
+    GENERATED_HEADER_GO,
+    "",
+    "package sources",
+    "",
+  ];
+
+  appendGoBoolHostMap(
+    lines,
+    "zipRecruiterHosts",
+    "// zipRecruiterHosts lists ZipRecruiter's public website domains.",
+    ziprecruiter.domains,
+  );
+  lines.push("");
+  appendGoBoolHostMap(
+    lines,
+    "diceHosts",
+    "// diceHosts lists Dice's public website domains.",
+    dice.domains,
+  );
+  lines.push("");
+
   return lines.join("\n");
 }
 
@@ -264,6 +311,7 @@ export function renderExtensionTs(manifest) {
 export const TARGETS = [
   { path: POSTING_GO_PATH, render: renderPostingGo },
   { path: SOURCES_ADZUNA_GO_PATH, render: renderSourcesAdzunaGo },
+  { path: SOURCES_BOARD_HOSTS_GO_PATH, render: renderSourcesBoardHostsGo },
   { path: ADZUNA_GO_PATH, render: renderAdzunaGo },
   { path: EXTENSION_TS_PATH, render: renderExtensionTs },
 ];

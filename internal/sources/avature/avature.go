@@ -176,9 +176,9 @@ func ParseListURL(raw, host string) (ListPage, error) {
 	return ListPage{Portal: m[1], Path: "/" + m[1] + "/" + m[2]}, nil
 }
 
-// errDetailGone is a posting page answering 404 under a listing that
-// answered: the posting closed after it was listed.
-var errDetailGone = errors.New("detail is gone (HTTP 404)")
+// errDetailGone is a posting page answering 404 or redirecting to search/home
+// under a listing that answered: the posting closed after it was listed.
+var errDetailGone = errors.New("detail is gone (HTTP 404, or redirected to search/home)")
 
 // Stats counts what one List did. Every listed row is counted once, in
 // Reused, Fetched, Refreshed, Prefiltered, Deferred, Gone or Unanswered.
@@ -360,7 +360,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		// The error is deliberately not ErrBoardNotFound: the listing answered.
 		Gone: errDetailGone,
 		GoneErr: func(gone, fetch int) error {
-			return fmt.Errorf("avature %q: %d of %d posting details are gone (HTTP 404); the detail pages are not answering", b.Token, gone, fetch)
+			return fmt.Errorf("avature %q: %d of %d posting details are gone (HTTP 404, or redirected to search/home); the detail pages are not answering", b.Token, gone, fetch)
 		},
 		FetchErr: func(i int, err error) error {
 			return fmt.Errorf("avature %q: posting %s: %w", b.Token, rows[i].id, err)
@@ -416,8 +416,8 @@ func (s *source) listing(ctx context.Context, st *site) ([]row, error) {
 		if err := st.pace.Wait(ctx); err != nil {
 			return nil, err
 		}
-		body, err := srcutil.GetBodyLimit(ctx, s.d, st.pageURL(offset), "text/html,application/xhtml+xml", pageMaxBody)
-		if err != nil {
+		body, final, err := srcutil.GetBodyLimitTracked(ctx, s.d, st.pageURL(offset), "text/html,application/xhtml+xml", pageMaxBody)
+		if err := srcutil.CheckListingRedirect(final, err, st.host, st.isListPath, ErrShape); err != nil {
 			return nil, fmt.Errorf("listing at offset %d: %w", offset, err)
 		}
 		got, end, err := st.parseListing(string(body))
@@ -563,16 +563,48 @@ func (st *site) jobLink(href string) (path, id string, ok bool) {
 // path, never taken from the page as written.
 func (r row) url(host string) string { return "https://" + host + r.path }
 
+func (st *site) isListPath(u *url.URL) bool {
+	return strings.TrimRight(u.EscapedPath(), "/") == st.list.Path
+}
+
+func (st *site) detailPathID(u *url.URL) (string, bool) {
+	m := st.detail.FindStringSubmatch(strings.TrimRight(u.EscapedPath(), "/"))
+	if m == nil || !idRE.MatchString(m[2]) || strings.Trim(m[1], ".") == "" {
+		return "", false
+	}
+	return m[2], true
+}
+
+func (st *site) isGonePath(u *url.URL) bool {
+	p := strings.TrimRight(u.EscapedPath(), "/")
+	portal := "/" + st.list.Portal
+	return p == "" ||
+		strings.EqualFold(p, portal) ||
+		strings.EqualFold(p, st.list.Path) ||
+		strings.EqualFold(p, portal+"/SearchJobs") ||
+		strings.EqualFold(p, portal+"/OpenRoles")
+}
+
 func (s *source) detail(ctx context.Context, st *site, b sources.Board, token string, r row, seen time.Time) (posting.Posting, error) {
 	if err := st.pace.Wait(ctx); err != nil {
 		return posting.Posting{}, err
 	}
 	u := r.url(st.host)
-	raw, err := srcutil.GetBodyLimit(ctx, s.d, u, "text/html,application/xhtml+xml", detailMaxBody)
-	if err != nil {
-		if errors.Is(err, srcutil.ErrBoardNotFound) {
-			return posting.Posting{}, errDetailGone
-		}
+	raw, final, err := srcutil.GetBodyLimitTracked(ctx, s.d, u, "text/html,application/xhtml+xml", detailMaxBody)
+	if err := srcutil.ClassifyDetailRedirect(final, err, srcutil.DetailRedirect{
+		Host: st.host,
+		IsExpectedJob: func(dest *url.URL) bool {
+			id, ok := st.detailPathID(dest)
+			return ok && id == r.id
+		},
+		IsAnyJob: func(dest *url.URL) bool {
+			_, ok := st.detailPathID(dest)
+			return ok
+		},
+		IsGone:   st.isGonePath,
+		GoneErr:  errDetailGone,
+		ShapeErr: ErrShape,
+	}); err != nil {
 		return posting.Posting{}, err
 	}
 	body := string(raw)

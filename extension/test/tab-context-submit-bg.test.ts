@@ -1256,3 +1256,273 @@ describe("submit telemetry in background", () => {
     expect(elapsed).toBeLessThan(150);
   });
 });
+
+describe("submit fan-out routing to recorded form frames", () => {
+  const WRAPPER_URL = "https://careers.acme.com/jobs/42";
+  const IFRAME_URL = "https://boards.greenhouse.io/embed/job_app?for=acme&token=42";
+  const NEXT_POSTING_URL = "https://careers.acme.com/jobs/99";
+  const topSender = (tabId = 7, url = WRAPPER_URL) => ({
+    tab: { id: tabId, url }, frameId: 0, url, origin: "https://careers.acme.com",
+  });
+  const atsSender = (tabId = 7, frameId = 1, url = IFRAME_URL) => ({
+    tab: { id: tabId, url: WRAPPER_URL }, frameId, url, origin: "https://boards.greenhouse.io",
+  });
+  const submitFramesSent = () => tabSent
+    .filter(s => (s.msg as { type?: string } | null)?.type === "submitPage")
+    .map(s => s.frameId);
+  const fillReports = () => nativeSent.filter(m => m.op === "fillReport");
+
+  test("after multi-frame fill records frame 1 with fields and frame 0 with no_fields, submitPage targets only frame 1", async () => {
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, topSender(7));
+    await ask({ type: "frameReady" }, atsSender(7, 1));
+
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "fill") {
+        if (frameId === 0) return { outcomes: [], exit: "no_fields", fields: 0 };
+        if (frameId === 1) return { outcomes: [{ label: "Email", filled: true }], exit: "done", fields: 1 };
+      }
+      if (m.type === "submitPage") {
+        if (frameId === 0) {
+          // If frame 0 were erroneously called, it would log a blocked(controls) report.
+          void ask({
+            type: "fillReport",
+            report: {
+              v: 1, trigger: "submit", exit: "done", portal: "other",
+              scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 },
+              filled: 0, rowsDropped: 0, rows: [],
+              submit: { outcome: "blocked", gate: "controls", controls: 0 },
+            },
+          }, topSender(7));
+          return { sent: false, code: "controls" };
+        }
+        if (frameId === 1) return { sent: true };
+      }
+      return undefined;
+    };
+
+    const fillRes = await ask({ type: "fillRun", tabId: 7 }, {});
+    expect(fillRes).toMatchObject({ asked: 2 });
+    const persistedFrames = sessionData["vani.frames"] as Record<string, { hasForm?: Record<string, boolean> }>;
+    expect(persistedFrames["7"]?.hasForm).toEqual({ "1": true });
+
+    tabSent = [];
+    nativeSent = [];
+    const submitRes = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(submitRes).toEqual({ sent: true });
+    expect(submitFramesSent()).toEqual([1]);
+    await new Promise(r => setTimeout(r, 20));
+    expect(fillReports()).toHaveLength(0);
+  });
+
+  test("when a tab has no recorded form frames, submitPage falls back to all registered frames", async () => {
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, topSender(7));
+    await ask({ type: "frameReady" }, atsSender(7, 1));
+
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") return frameId === 1 ? { sent: true } : { sent: false, code: "controls" };
+      return undefined;
+    };
+
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toEqual({ sent: true });
+    expect(submitFramesSent().sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual([0, 1]);
+  });
+
+  test("when all previously recorded form frames are gone (asked === 0), submitPage falls back to all registered frames without duplicating clicks", async () => {
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, topSender(7));
+    await ask({ type: "frameReady" }, atsSender(7, 1));
+
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "fill") {
+        if (frameId === 0) return { outcomes: [], exit: "no_fields", fields: 0 };
+        if (frameId === 1) return { outcomes: [{ label: "Email", filled: true }], exit: "done", fields: 1 };
+      }
+      return undefined;
+    };
+    await ask({ type: "fillRun", tabId: 7 }, {});
+
+    // Frame 1 is replaced by frame 2; frame 1 has no listener anymore.
+    await ask({ type: "frameReady" }, atsSender(7, 2));
+    tabSent = [];
+    let frame2Clicks = 0;
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        if (frameId === 1) throw new Error("Could not establish connection. Receiving end does not exist.");
+        if (frameId === 2) { frame2Clicks++; return { sent: true }; }
+        return { sent: false, code: "controls" };
+      }
+      return undefined;
+    };
+
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toEqual({ sent: true });
+    expect(frame2Clicks).toBe(1);
+    // First attempt targeted [1] (gone), then fallback fanned out to all registered frames including 0 and 2.
+    expect(submitFramesSent()[0]).toBe(1);
+    expect(submitFramesSent()).toContain(0);
+    expect(submitFramesSent()).toContain(2);
+    const persistedFrames = sessionData["vani.frames"] as Record<string, { hasForm?: Record<string, boolean> }>;
+    expect(persistedFrames["7"]?.hasForm?.["1"]).toBeUndefined();
+  });
+
+  test("mid-flight disconnect on a targeted form frame never falls back to other frames or resends submitPage", async () => {
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, topSender(7));
+    await ask({ type: "frameReady" }, atsSender(7, 1));
+
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "fill") {
+        if (frameId === 0) return { outcomes: [], exit: "no_fields", fields: 0 };
+        if (frameId === 1) return { outcomes: [{ label: "Email", filled: true }], exit: "done", fields: 1 };
+      }
+      return undefined;
+    };
+    await ask({ type: "fillRun", tabId: 7 }, {});
+
+    tabSent = [];
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage" && frameId === 1) {
+        return ask({ type: "submitBegin", url: IFRAME_URL }, atsSender(7, 1)).then(() => {
+          throw new Error("The message port closed before a response was received.");
+        });
+      }
+      if (m.type === "checkConfirm") return { confirmed: true };
+      return undefined;
+    };
+
+    const submitPromise = ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    await new Promise(r => setTimeout(r, 20));
+    await ask({ type: "frameReady" }, atsSender(7, 1, "https://boards.greenhouse.io/embed/thanks"));
+    expect(await submitPromise).toEqual({ sent: true });
+    // Only frame 1 received submitPage; frame 0 was never asked and frame 1 was never retried.
+    expect(submitFramesSent()).toEqual([1]);
+  });
+
+  test("a stale form flag (the recorded frame has no submit control) falls back to the whole tab", async () => {
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, topSender(7));
+    await ask({ type: "frameReady" }, atsSender(7, 1));
+
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "fill") {
+        if (frameId === 0) return { outcomes: [], exit: "no_fields", fields: 0 };
+        if (frameId === 1) return { outcomes: [{ label: "Email", filled: true }], exit: "done", fields: 1 };
+      }
+      return undefined;
+    };
+    await ask({ type: "fillRun", tabId: 7 }, {});
+
+    // The submit control now lives in frame 0 (the form moved after Fill); frame 1, still flagged, has none.
+    tabSent = [];
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") return frameId === 0 ? { sent: true } : { sent: false, code: "controls" };
+      return undefined;
+    };
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toEqual({ sent: true });
+    expect(submitFramesSent()[0]).toBe(1);
+    expect(submitFramesSent()).toContain(0);
+  });
+
+  test("a targeted form frame blocked on its own gate is reported, not bypassed", async () => {
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, topSender(7));
+    await ask({ type: "frameReady" }, atsSender(7, 1));
+
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "fill") {
+        if (frameId === 0) return { outcomes: [], exit: "no_fields", fields: 0 };
+        if (frameId === 1) return { outcomes: [{ label: "Email", filled: true }], exit: "done", fields: 1 };
+      }
+      return undefined;
+    };
+    await ask({ type: "fillRun", tabId: 7 }, {});
+
+    tabSent = [];
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") return frameId === 1 ? { sent: false, code: "audit", detail: "1 required field is still missed." } : { sent: true };
+      return undefined;
+    };
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toMatchObject({ sent: false, code: "audit" });
+    expect(submitFramesSent()).toEqual([1]);
+  });
+
+  test("top-level navigation resets recorded form-frame flags so stale frame IDs do not carry across postings", async () => {
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, topSender(7));
+    await ask({ type: "frameReady" }, atsSender(7, 1));
+
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "fill") {
+        if (frameId === 0) return { outcomes: [], exit: "no_fields", fields: 0 };
+        if (frameId === 1) return { outcomes: [{ label: "Email", filled: true }], exit: "done", fields: 1 };
+      }
+      return undefined;
+    };
+    await ask({ type: "fillRun", tabId: 7 }, {});
+
+    // Top-level navigation clears frameRegistry (including hasForm).
+    for (const cb of updatedCbs) cb(7, { status: "loading", url: NEXT_POSTING_URL });
+    await new Promise(r => setTimeout(r, 10));
+
+    tabsById = [{ id: 7, url: NEXT_POSTING_URL }];
+    await ask({ type: "frameReady" }, topSender(7, NEXT_POSTING_URL));
+    await ask({ type: "frameReady" }, atsSender(7, 1, "https://boards.greenhouse.io/embed/job_app?for=acme&token=99"));
+
+    tabSent = [];
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") return frameId === 0 ? { sent: true } : { sent: false, code: "controls" };
+      return undefined;
+    };
+
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toEqual({ sent: true });
+    expect(submitFramesSent().sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual([0, 1]);
+  });
+
+  test("a later fill returning no_fields clears a frame's stale form flag", async () => {
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, topSender(7));
+    await ask({ type: "frameReady" }, atsSender(7, 1));
+
+    let frame1HasFields = true;
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "fill") {
+        if (frameId === 0) return { outcomes: [], exit: "no_fields", fields: 0 };
+        if (frameId === 1) {
+          return frame1HasFields
+            ? { outcomes: [{ label: "Email", filled: true }], exit: "done", fields: 1 }
+            : { outcomes: [], exit: "no_fields", fields: 0 };
+        }
+      }
+      if (m.type === "submitPage") return frameId === 0 ? { sent: true } : { sent: false, code: "controls" };
+      return undefined;
+    };
+
+    await ask({ type: "fillRun", tabId: 7 }, {});
+    frame1HasFields = false;
+    await ask({ type: "fillRun", tabId: 7 }, {});
+
+    tabSent = [];
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toEqual({ sent: true });
+    expect(submitFramesSent().sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual([0, 1]);
+  });
+});
