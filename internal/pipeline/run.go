@@ -30,7 +30,7 @@ func (p DropPolicy) ListedDrops() func(posting.Posting) bool {
 		return nil
 	}
 	return func(post posting.Posting) bool {
-		_, _, dropped := p.EvaluatePosting(post)
+		_, _, dropped := p.EvaluateListed(post, ListedLocationCaps{})
 		return dropped
 	}
 }

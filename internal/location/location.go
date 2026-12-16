@@ -335,7 +335,7 @@ var partSep = strings.NewReplacer("(", ",", ")", ",", "[", ",", "]", ",", " - ",
 
 // workModeWords are dropped from a part before it is read as a place.
 var workModeWords = map[string]bool{
-	"remote": true, "hybrid": true, "onsite": true, "office": true, "person": true, "based": true, "only": true, "first": true, "flexible": true, "fully": true, "100": true, "work": true,
+	"remote": true, "distributed": true, "hybrid": true, "onsite": true, "office": true, "person": true, "based": true, "only": true, "first": true, "flexible": true, "fully": true, "100": true, "work": true,
 	"from": true, "home": true, "wfh": true, "telecommute": true, "telework": true, "friendly": true,
 	"optional": true, "or": true, "within": true, "position": true, "role": true, "non": true, "not": true,
 	"continental": true, "contiguous": true,
@@ -877,7 +877,7 @@ func remoteInText(ws []string) bool {
 	}
 	for i, w := range ws {
 		switch w {
-		case "remote", "telecommute", "telework", "wfh":
+		case "remote", "distributed", "telecommute", "telework", "wfh":
 		case "home":
 			if i < 2 || ws[i-1] != "from" || ws[i-2] != "work" {
 				continue

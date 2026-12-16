@@ -394,7 +394,8 @@ func TestExcludeMatchListed(t *testing.T) {
 	knownForeign := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "London"}
 	homonymousDublin := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Dublin"}
 	collidingMysoreIN := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Mysore, IN"}
-	unrecognised := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Smalltown"}
+	unrecognised := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Zzyzxville"}
+	knownForeignTokyo := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Tokyo, Japan"}
 	knownUS := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Austin, TX"}
 	internForeign := posting.Posting{Title: "Software Engineer Intern", Company: "Acme", Location: "London"}
 	blockedCo := posting.Posting{Title: "Software Engineer", Company: "Blocked Co", Location: "London"}
@@ -407,14 +408,22 @@ func TestExcludeMatchListed(t *testing.T) {
 		caps ListedLocationCaps
 		want string
 	}{
-		// Zero caps matches full Exclude.Match, including unrecognised mark.
+		// Zero caps drops known foreign places, defers unrecognised places until detail arrives.
 		"zero caps drops known foreign under only_locations": {
 			onlyUS, knownForeign, ListedLocationCaps{},
 			"location is outside only_locations",
 		},
-		"zero caps drops unrecognised under only_locations": {
+		"zero caps drops known foreign Tokyo Japan under only_locations": {
+			onlyUS, knownForeignTokyo, ListedLocationCaps{},
+			"location is outside only_locations",
+		},
+		"zero caps defers unrecognised under only_locations": {
 			onlyUS, unrecognised, ListedLocationCaps{},
-			"location is outside only_locations (" + UnrecognisedLocationMark + ")",
+			"",
+		},
+		"zero caps defers mixed known foreign and unrecognised under only_locations": {
+			onlyUS, posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Paris, France; Zzyzxville"}, ListedLocationCaps{},
+			"",
 		},
 		"zero caps keeps US under only_locations": {
 			onlyUS, knownUS, ListedLocationCaps{},
@@ -549,7 +558,12 @@ func TestExcludeMatchListed(t *testing.T) {
 			}
 			if tc.caps == (ListedLocationCaps{}) {
 				mw, mok := tc.x.Match(tc.p)
-				if mw != why || mok != ok {
+				if tc.x.outsideOnly(tc.p) && tc.x.unrecognisedOutside(tc.p) && tc.want == "" {
+					wantPost := "location is outside only_locations (" + UnrecognisedLocationMark + ")"
+					if mw != wantPost || !mok {
+						t.Errorf("Match(%+v) = (%q, %v), want (%q, true) post-detail", tc.p, mw, mok, wantPost)
+					}
+				} else if mw != why || mok != ok {
 					t.Errorf("Match(%+v) = (%q, %v), want parity with MatchListed zero caps (%q, %v)", tc.p, mw, mok, why, ok)
 				}
 			}
@@ -632,5 +646,44 @@ func TestExcludeMultiOptionRemote(t *testing.T) {
 	}
 	if !onlyUS.LocationUnreadable(posting.Posting{Location: "Cambridge; Remote"}) {
 		t.Error(`"Cambridge; Remote" under only_locations ["United States"] is kept only because Cambridge is ambiguous`)
+	}
+}
+
+func TestExcludeDistributedAndExpandedUSSuburbs(t *testing.T) {
+	onlyUS := Exclude{OnlyLocations: []string{"United States"}}
+
+	// Standalone "Distributed" parses as unscoped remote work and is kept unchecked.
+	dist := posting.Posting{Title: "Software Engineer", Location: "Distributed"}
+	if why, dropped := onlyUS.Match(dist); dropped {
+		t.Errorf(`only_locations ["United States"] dropped "Distributed": %q`, why)
+	}
+	if !onlyUS.LocationUnreadable(dist) {
+		t.Error(`"Distributed" should be kept unchecked (LocationUnreadable == true) under only_locations ["United States"]`)
+	}
+
+	// Expanded bare US tech suburbs pass only_locations ["United States"].
+	for _, suburb := range []string{
+		"San Ramon", "Walnut Creek", "Naperville", "La Jolla", "Draper", "Issaquah",
+		"Los Altos", "Burbank", "Carlsbad", "Renton", "Evanston", "Oak Brook",
+		"Addison", "Needham", "Parsippany", "Morristown", "Marietta", "Sandy Springs",
+		"Eden Prairie", "Minnetonka", "Bentonville", "Madison", "Tysons Corner", "Falls Church",
+	} {
+		p := posting.Posting{Title: "Software Engineer", Location: suburb}
+		if why, dropped := onlyUS.Match(p); dropped {
+			t.Errorf("only_locations [United States] dropped bare US suburb %q: %q", suburb, why)
+		}
+	}
+
+	// Unlisted foreign towns and unknown names still drop post-detail under Match,
+	// while MatchListed defers unrecognised places until detail arrives.
+	for _, unknown := range []string{"Zzyzxville", "Quuxton", "Frobisher Hollow", "Karachi", "Wroclaw", "Belgrade"} {
+		p := posting.Posting{Title: "Software Engineer", Location: unknown}
+		why, dropped := onlyUS.Match(p)
+		if !dropped || !strings.Contains(why, UnrecognisedLocationMark) {
+			t.Errorf("Match(%q) = (%q, %v), want drop with %q", unknown, why, dropped, UnrecognisedLocationMark)
+		}
+		if lwhy, ldropped := onlyUS.MatchListed(p, ListedLocationCaps{}); ldropped {
+			t.Errorf("MatchListed(%q, zero caps) = (%q, true), want deferred", unknown, lwhy)
+		}
 	}
 }

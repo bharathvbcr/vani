@@ -114,14 +114,19 @@ type ListedLocationCaps struct {
 // Match reports why x drops p: which field matched and, but for a description,
 // the entry that did. ok is false when x keeps p.
 func (x Exclude) Match(p posting.Posting) (why string, ok bool) {
-	return x.MatchListed(p, ListedLocationCaps{})
+	return x.match(p, ListedLocationCaps{}, false)
 }
 
 // MatchListed is Match for a listing row whose location fields may be partial
 // according to caps. Title, company and description rules run as in Match;
 // location rules abstain whenever an unpopulated detail field in caps could
-// keep the posting.
+// keep the posting, and only_locations defers drops that rest on an
+// unrecognised place until detail arrives.
 func (x Exclude) MatchListed(p posting.Posting, caps ListedLocationCaps) (why string, ok bool) {
+	return x.match(p, caps, true)
+}
+
+func (x Exclude) match(p posting.Posting, caps ListedLocationCaps, deferUnrecognised bool) (why string, ok bool) {
 	if t := fold(p.Title); t != "" {
 		if m := firstWord(t, x.Titles); m != "" && firstWord(t, x.TitleUnless) == "" {
 			return fmt.Sprintf("title matches %q", m), true
@@ -141,9 +146,12 @@ func (x Exclude) MatchListed(p posting.Posting, caps ListedLocationCaps) (why st
 		}
 		if x.outsideOnly(p) {
 			if x.unrecognisedOutside(p) {
-				return "location is outside only_locations (" + UnrecognisedLocationMark + ")", true
+				if !deferUnrecognised {
+					return "location is outside only_locations (" + UnrecognisedLocationMark + ")", true
+				}
+			} else {
+				return "location is outside only_locations", true
 			}
-			return "location is outside only_locations", true
 		}
 	}
 	if len(x.Descriptions) > 0 {

@@ -213,11 +213,21 @@ func TestDropPolicyAndAdapterListedCapsWiring(t *testing.T) {
 		t.Error("multi-location adapter must still drop excluded title")
 	}
 
+	// Zero-caps listedDrops (used by adapters without ListedLocationCaps) defers
+	// unrecognised places until detail arrives, while still dropping known foreign places.
+	zeroCaps := w.listedDrops(policy)
+	if zeroCaps(posting.Posting{ATS: posting.Ashby, Company: "Acme", Title: "Software Engineer", Location: "Zzyzxville"}) {
+		t.Error("zero-caps listedDrops must defer unrecognised place Zzyzxville until detail arrives")
+	}
+	if !zeroCaps(posting.Posting{ATS: posting.Ashby, Company: "Acme", Title: "Software Engineer", Location: "Tokyo, Japan"}) {
+		t.Error("zero-caps listedDrops must still drop known foreign place Tokyo, Japan")
+	}
+
 	// Audit sample counts preserve exact rule classification without false exclude_location drops.
 	w.mu.Lock()
 	counts := w.prefilterRulesLocked()
 	w.mu.Unlock()
-	if counts["exclude_location"] != 0 || counts["exclude_title"] != 2 || counts["exclude_company"] != 1 {
+	if counts["exclude_location"] != 1 || counts["exclude_location_unrecognised"] != 0 || counts["exclude_title"] != 2 || counts["exclude_company"] != 1 {
 		t.Errorf("unexpected prefilter rule counts: %v", counts)
 	}
 
