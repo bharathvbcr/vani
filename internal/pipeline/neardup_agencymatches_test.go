@@ -1,10 +1,12 @@
 package pipeline
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -118,4 +120,99 @@ func TestAgencyMatchesFiltersPlaceConflictBeforeTheCap(t *testing.T) {
 	if len(got) != 1 || got[0].j != empJ {
 		t.Fatalf("agencyMatches with %d placeConflict distractors = %v, want only [%d]", distractors, got, empJ)
 	}
+}
+
+// Generic-prefix pairs rejected by relatedCompanyNotGeneric (such as
+// "Global Staffing" vs "Global Payments") are evaluated by agencyMatches and
+// fold via widenAgency when positive employer evidence (ATS URL or explicit
+// employer-name mention) is present.
+func TestAgencyMatchesGenericPrefixRepostFoldsWithEvidence(t *testing.T) {
+	const title = "Senior Software Engineer"
+	jd := words("globalpaymentsduty", 120)
+
+	t.Run("agencyMatches includes generic-prefix employer candidate", func(t *testing.T) {
+		mk := func(k posting.Key, co string) *dupRec {
+			return &dupRec{
+				rec:     ledger.Record{Key: k, Posting: posting.Posting{Company: co, Title: title, Location: "Austin, TX", Description: jd}},
+				company: looseCompany(co),
+				role:    roleTitle(title),
+				tier:    tierOf(k),
+			}
+		}
+		recs := []*dupRec{
+			mk(boardKey(t, "gh", "1"), "Global Payments"),
+			mk(boardKey(t, "dc", "1"), "Global Staffing"),
+		}
+		recs[1].subj = subjDigestedBoard
+		ix := newAgencyIndex(recs)
+		if !ix.ensureRole(recs[1].role, recs, nil) {
+			t.Fatal("ensureRole stopped without a stop func")
+		}
+		got, ok := agencyMatches(recs[1], 1, recs, ix, NearDupFullTextMaxBytes, nil, nil, nil)
+		if !ok {
+			t.Fatal("agencyMatches stopped unexpectedly")
+		}
+		if len(got) != 1 || got[0].j != 0 {
+			t.Fatalf("agencyMatches for generic-prefix pair = %v, want [0]", got)
+		}
+	})
+
+	t.Run("folds via widenAgency with ATS URL evidence", func(t *testing.T) {
+		ctx := context.Background()
+		l := openLedger(t)
+		empKey, err := posting.GreenhouseKey("globalpayments", "1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		own := ndPut(t, l, empKey, "Global Payments", title, "Austin, TX", jd, t0, posting.Digested)
+		// Second employer sharing the template ensures staffing-name alone is
+		// insufficient and the fold requires employer-identifying evidence.
+		ndPut(t, l, boardKey(t, "gh", "other"), "Globex Labs", title, "Austin, TX", jd, t0.Add(time.Minute), posting.Digested)
+
+		copyK := boardKey(t, "dc", "99")
+		p := posting.Posting{
+			Key:         copyK,
+			ATS:         copyK.ATS(),
+			Company:     "Global Staffing",
+			Title:       title,
+			Location:    "Austin, TX",
+			Description: jd,
+			ApplyURL:    "https://boards.greenhouse.io/globalpayments/jobs/1?utm_source=dice",
+		}
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t1, Key: copyK, Status: posting.Live, Posting: &p}); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t1, Key: copyK, Status: posting.Digested, Reason: "test"}); err != nil {
+			t.Fatal(err)
+		}
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 1 || rep.AgencyFolds != 1 || rep.CompanyWidened != 0 {
+			t.Fatalf("report %+v, want Duplicates=1 AgencyFolds=1 CompanyWidened=0", rep)
+		}
+		wantDuplicate(t, l, copyK, own)
+		r := rec(t, l, copyK)
+		if r.Annotations[AnnDupMethod] != DupMethodBoardTextFit || !strings.Contains(r.Annotations[AnnDupWidened], "agency") || strings.Contains(r.Annotations[AnnDupWidened], "company") {
+			t.Fatalf("annotations %v, want method=%q widened containing agency without company", r.Annotations, DupMethodBoardTextFit)
+		}
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("folds via widenAgency with explicit employer-mention evidence", func(t *testing.T) {
+		l := openLedger(t)
+		own := ndPut(t, l, boardKey(t, "gh", "1"), "Global Payments", title, "Austin, TX", jd, t0, posting.Digested)
+		ndPut(t, l, boardKey(t, "gh", "other"), "Globex Labs", title, "Austin, TX", jd, t0.Add(time.Minute), posting.Digested)
+		copyK := ndPut(t, l, boardKey(t, "dc", "100"), "Global Staffing", title, "Austin, TX", "Our client Global Payments is hiring. "+jd, t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 1 || rep.AgencyFolds != 1 || rep.CompanyWidened != 0 {
+			t.Fatalf("report %+v, want Duplicates=1 AgencyFolds=1 CompanyWidened=0", rep)
+		}
+		wantDuplicate(t, l, copyK, own)
+		r := rec(t, l, copyK)
+		if r.Annotations[AnnDupMethod] != DupMethodBoardTextFit || !strings.Contains(r.Annotations[AnnDupWidened], "agency") || strings.Contains(r.Annotations[AnnDupWidened], "company") {
+			t.Fatalf("annotations %v, want method=%q widened containing agency without company", r.Annotations, DupMethodBoardTextFit)
+		}
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
 }
