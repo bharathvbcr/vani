@@ -77,6 +77,14 @@ const (
 	// folded onto an employer's posting by shared normalized identity URL or
 	// cross-ATS requisition ID rather than lexical shingle overlap.
 	DupMethodExactIdentity = "exact-identity"
+	// DupMethodBoardSnippet is AnnDupMethod's value for a snippet-truncated
+	// job board's copy (snippetBoards, e.g. Adzuna) folded via guarded
+	// opening-snippet containment onto a unique higher-ranked survivor.
+	DupMethodBoardSnippet = "board-snippet"
+	// DupMethodBoardMeta is AnnDupMethod's value for a descriptionless job
+	// board's copy (descriptionlessBoards, e.g. ZipRecruiter) folded via
+	// uniqueness-guarded metadata matching onto a unique higher-ranked survivor.
+	DupMethodBoardMeta = "board-meta"
 
 	// NearDupTitleMin is the token overlap two loose titles need to be compared.
 	NearDupTitleMin = 0.8
@@ -247,6 +255,12 @@ type NearDupReport struct {
 	// ExcerptFolds is the part of Duplicates folded via the below-ratio
 	// non-opening board-excerpt containment rule.
 	ExcerptFolds int
+	// SnippetFolds is the part of Duplicates folded via guarded opening-snippet
+	// containment for registered snippet-truncated boards (DupMethodBoardSnippet).
+	SnippetFolds int
+	// MetaFolds is the part of Duplicates folded via uniqueness-guarded
+	// metadata matching for registered descriptionless boards (DupMethodBoardMeta).
+	MetaFolds int
 	// ExactRoleRescued is the part of Duplicates whose survivor was rescued by
 	// exact roleTitle lookup (below NearDupTitleMin) or exact-role / place
 	// prioritization ahead of the NearDupMaxCandidates cap.
@@ -569,6 +583,8 @@ type dupMatch struct {
 	j           int
 	score       float64 // the window overlap (Jaccard)
 	exact       bool    // matched by exact identity (normalized URL or shared requisition ID)
+	snippet     bool    // matched via guarded opening-snippet containment (snippetBoards)
+	meta        bool    // matched via uniqueness-guarded metadata matching (descriptionlessBoards)
 	widened     bool    // a duplicate by boardPlaceFit, not equal places
 	widen       uint8   // the gates a job-board fold widened (widenCompany, ...)
 	contain     float64 // the containment, when widen has widenText
@@ -1278,8 +1294,16 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		if m.exact != have.exact {
 			return m.exact
 		}
-		if (m.widen == 0) != (have.widen == 0) {
-			return m.widen == 0
+		mStrict := m.widen == 0 && !m.snippet && !m.meta
+		hStrict := have.widen == 0 && !have.snippet && !have.meta
+		if mStrict != hStrict {
+			return mStrict
+		}
+		if m.meta != have.meta {
+			return !m.meta
+		}
+		if m.snippet != have.snippet {
+			return !m.snippet
 		}
 		if (m.widen&widenAgency == 0) != (have.widen&widenAgency == 0) {
 			return m.widen&widenAgency == 0
@@ -1322,10 +1346,48 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			addDup(m)
 		}
 	}
-	var rels []dupMatch    // related-company candidates scored in the main pass
-	var cutPass []dupMatch // pairs that pass by the cut-title rule, judged together below
-	rolePass := false      // a pair onto an employer posting passed with a's own role
-	if (!haveDup || !dup.exact) && a.company != "" && (len(a.title) > 0 || a.role != "") {
+	// Guarded metadata-match pass for registered descriptionless boards (e.g.
+	// ZipRecruiter): runs before the lexical loop's a.shingle == nil skip when
+	// the posting has no shingleable source text. Requires exact loose company,
+	// non-empty exact roleTitle, non-conflicting work mode, a named compatible
+	// location (not placeConflict and not placeUnnamed), and a single higher-
+	// ranked open survivor with no conflicting PostedAt or structured pay range.
+	if (!haveDup || !dup.exact) && a.tier == tierJobBoard && descriptionlessBoards[a.rec.Key.ATS()] && a.company != "" && a.role != "" {
+		a.text()
+		if a.shingle == nil && !a.place().side.nothing() {
+			matchJ, matchFit, count, ok := d.uniqueRoleSurvivor(i, newest, stop)
+			if !ok {
+				d.cut = true
+				return false
+			}
+			if count == 1 {
+				b := d.recs[matchJ]
+				widenTarget := b.tier == tierEmployer || isCrossBoard(a, b)
+				if widenTarget && matchFit != placeUnnamed && !b.place().side.nothing() &&
+					!conflictingPostedAt(a.rec.Posting, b.rec.Posting) &&
+					!conflictingStructuredPay(a.rec.Posting.Description, b.rec.Posting.Description) {
+					m := dupMatch{j: matchJ, meta: true}
+					if a.loc != b.loc {
+						m.widened = true
+						if placeFitWidens(matchFit) {
+							m.widen |= widenPlace
+						}
+					}
+					addDup(m)
+				}
+			} else if count > 1 {
+				m := dupMatch{j: matchJ, meta: true}
+				if !haveCand {
+					cand, haveCand = m, true
+				}
+			}
+		}
+	}
+	var rels []dupMatch        // related-company candidates scored in the main pass
+	var cutPass []dupMatch     // pairs that pass by the cut-title rule, judged together below
+	var snippetPass []dupMatch // pairs that pass by snippetContainment, uniqueness-guarded below
+	rolePass := false          // a pair onto an employer posting passed with a's own role
+	if (!haveDup || (!dup.exact && !dup.meta)) && a.company != "" && (len(a.title) > 0 || a.role != "") {
 		cands, c, ok := d.candidates(i, stop)
 		if !ok {
 			d.cut = true
@@ -1472,6 +1534,15 @@ func (d *nearDup) decide(i int, newest bool) bool {
 								w.excerpt = true
 							}
 						}
+						if !pass && sameRole && a.role != "" && snippetBoards[a.rec.Key.ATS()] {
+							if sc := snippetContainment(a, b); sc >= NearDupDuplicate {
+								sw := w
+								sw.contain = sc
+								sw.widen |= widenText
+								sw.snippet = true
+								snippetPass = append(snippetPass, sw)
+							}
+						}
 					}
 					switch {
 					case pass && sameRole:
@@ -1499,6 +1570,41 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	if len(cutPass) > 0 && !capped && !relCapped && !relSkipped && !rolePass && !slices.ContainsFunc(cutPass, func(m dupMatch) bool { return d.recs[m.j].role != d.recs[cutPass[0].j].role }) {
 		for _, m := range cutPass {
 			addDup(m)
+		}
+	}
+	// Guarded snippet-containment pass for registered snippet-truncated boards
+	// (e.g. Adzuna): fold only when a single higher-ranked open survivor
+	// matches (company, role, compatible place) and carries no conflicting
+	// PostedAt window or contradictory structured pay range. When multiple
+	// distinct survivors match, keep the posting open and annotate it as a
+	// candidate instead.
+	if !haveDup && len(snippetPass) > 0 {
+		matchJ, _, count, ok := d.uniqueRoleSurvivor(i, newest, stop)
+		if !ok {
+			d.cut = true
+			return false
+		}
+		if count == 1 {
+			for _, sw := range snippetPass {
+				if sw.j == matchJ {
+					b := d.recs[matchJ]
+					if !conflictingPostedAt(a.rec.Posting, b.rec.Posting) &&
+						!conflictingStructuredPay(a.rec.Posting.Description, b.rec.Posting.Description) {
+						addDup(sw)
+					}
+					break
+				}
+			}
+		} else if count > 1 {
+			best := snippetPass[0]
+			for _, sw := range snippetPass[1:] {
+				if sw.contain > best.contain || (sw.contain == best.contain && sw.j < best.j) {
+					best = sw
+				}
+			}
+			if !haveCand || best.contain > cand.contain || (best.contain == cand.contain && best.j < cand.j) {
+				cand, haveCand = best, true
+			}
 		}
 	}
 	// Text-first recovery and staffing-agency lookups: when a job-board subject
@@ -1713,7 +1819,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	// is digested: the widened match is the weaker evidence.
 	waiting := false
 	if digested {
-		if haveDup && (!haveShown || dup.exact && !shown.exact || dup.widen == 0 && shown.widen != 0) {
+		dupStrict := dup.widen == 0 && !dup.snippet && !dup.meta
+		shownStrict := shown.widen == 0 && !shown.snippet && !shown.meta
+		if haveDup && (!haveShown || dup.exact && !shown.exact || dupStrict && !shownStrict) {
 			waiting = true // dup is the survivor it waits for: its candidate
 		} else {
 			dup, haveDup = shown, haveShown
@@ -1774,6 +1882,12 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		}
 		if dup.excerpt {
 			rep.ExcerptFolds++
+		}
+		if dup.snippet {
+			rep.SnippetFolds++
+		}
+		if dup.meta {
+			rep.MetaFolds++
 		}
 		if dup.exactRescue {
 			rep.ExactRoleRescued++
@@ -1928,6 +2042,55 @@ func (d *nearDup) decideLeaf(j int) bool {
 		return false
 	}
 	return d.decide(j, true)
+}
+
+// uniqueRoleSurvivor settles higher-ranked postings in d.roleIndex with the
+// same looseCompany and exact roleTitle as posting i, returning the highest-
+// ranked non-demoted survivor with non-conflicting work mode and compatible
+// place (directionalPlaceFit != placeConflict), its placeFit, and the count of
+// distinct matching open survivors (capped at 2 once ambiguity is proven).
+// ok is false when stop() or a deadline-cut dependency aborts deciding.
+func (d *nearDup) uniqueRoleSurvivor(i int, newest bool, stop func() bool) (matchJ int, matchFit placeFit, count int, ok bool) {
+	a := d.recs[i]
+	if a.company == "" || a.role == "" {
+		return -1, placeConflict, 0, true
+	}
+	matchJ = -1
+	matchFit = placeConflict
+	for idx, j := range d.roleIndex[roleKey{a.company, a.role}] {
+		if j >= i {
+			break
+		}
+		if idx&255 == 255 && stop != nil && stop() {
+			return -1, placeConflict, 0, false
+		}
+		b := d.recs[j]
+		if b.rec.Key == a.rec.Key || conflictingModes(a, b) {
+			continue
+		}
+		fit := placeEqual
+		if a.loc != b.loc {
+			fit = directionalPlaceFit(a.place(), b.place(), isCrossBoard(a, b))
+			if fit == placeConflict {
+				continue
+			}
+		}
+		if !d.decide(j, false) {
+			if !newest || d.pctx.Err() != nil || !d.decideLeaf(j) {
+				return -1, placeConflict, 0, false
+			}
+		}
+		if d.out[j].demoted {
+			continue
+		}
+		count++
+		if count == 1 {
+			matchJ, matchFit = j, fit
+		} else {
+			break
+		}
+	}
+	return matchJ, matchFit, count, true
 }
 
 // exactIdentityCandidates returns higher-ranked open employer survivors matching
@@ -2626,8 +2789,30 @@ func duplicateEvent(now time.Time, a, of *dupRec, m dupMatch) *ledger.Event {
 		return &ledger.Event{V: ledger.SchemaVersion, At: now, Key: a.rec.Key, Status: posting.Duplicate,
 			Annotations: ann, Reason: "duplicate of " + string(of.rec.Key) + " (" + DupMethodExactIdentity + ")"}
 	}
+	if m.meta {
+		ann := map[string]string{
+			DuplicateOfKey: string(of.rec.Key), AnnDupMethod: DupMethodBoardMeta,
+		}
+		detail := DupMethodBoardMeta
+		if m.widen != 0 {
+			ann[AnnDupWidened] = widenString(m.widen)
+			detail += ", widened " + ann[AnnDupWidened]
+		}
+		for _, k := range []string{AnnDupCandidateOf, AnnDupSiblingOf, AnnDupScore, AnnDupCosine, AnnDupVeto, AnnDupContainment, AnnDupWidened} {
+			if _, set := ann[k]; !set && a.rec.Annotations[k] != "" {
+				ann[k] = ""
+			}
+		}
+		if a.subj == subjDigestedBoard || a.subj == subjDigestedEmployer {
+			ann[DuplicateFromKey] = string(a.rec.Status)
+		}
+		return &ledger.Event{V: ledger.SchemaVersion, At: now, Key: a.rec.Key, Status: posting.Duplicate,
+			Annotations: ann, Reason: "duplicate of " + string(of.rec.Key) + " (" + detail + ")"}
+	}
 	method, score := DupMethodShingle, m.score
 	switch {
+	case m.snippet:
+		method = DupMethodBoardSnippet
 	case m.widen&widenAgency != 0:
 		method = DupMethodBoardTextFit
 	case m.widen&(widenCompany|widenText|widenTitle) != 0:

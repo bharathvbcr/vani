@@ -106,6 +106,18 @@ func makeDedupFixtureRecords() []ledger.Record {
 		rec("dc:dice:iota-1", "dc", "Iota", "Senior Backend Developer", "Austin, TX",
 			"https://www.dice.com/job-detail/iota-1", dedupDesc("iotashort", 25), posting.Duplicate,
 			map[string]string{pipeline.DuplicateOfKey: "gh:iota:1", pipeline.AnnDupMethod: pipeline.DupMethodExactIdentity}),
+		// 9. dup:board-snippet (Adzuna 500-char opening snippet)
+		rec("gh:kappa:1", "gh", "Kappa", "Search Engineer", "Seattle, WA",
+			"https://boards.greenhouse.io/kappa/jobs/1", dedupDesc("kappa", 120), posting.Live, nil),
+		rec("ad:us:kappa-1", "ad", "Kappa", "Search Engineer", "Seattle, WA",
+			"https://www.adzuna.com/land/ad/kappa-1", dedupDesc("kappa", 60), posting.Duplicate,
+			map[string]string{pipeline.DuplicateOfKey: "gh:kappa:1", pipeline.AnnDupMethod: pipeline.DupMethodBoardSnippet}),
+		// 10. dup:board-meta (ZipRecruiter descriptionless metadata fold)
+		rec("gh:lambda:1", "gh", "Lambda", "Storage Engineer", "Denver, CO",
+			"https://boards.greenhouse.io/lambda/jobs/1", dedupDesc("lambda", 120), posting.Live, nil),
+		rec("zr:ziprecruiter:lambda-1", "zr", "Lambda", "Storage Engineer", "Denver, CO",
+			"https://www.ziprecruiter.com/jobs//j?lvk=lambda1", "Role: full-time", posting.Duplicate,
+			map[string]string{pipeline.DuplicateOfKey: "gh:lambda:1", pipeline.AnnDupMethod: pipeline.DupMethodBoardMeta}),
 	}
 }
 

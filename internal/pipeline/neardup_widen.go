@@ -2,9 +2,12 @@ package pipeline
 
 import (
 	"cmp"
+	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -437,6 +440,16 @@ func relatedScan(a *dupRec, i int, recs []*dupRec, ix relIndex, stop func() bool
 // srcutil.MaxTitle (300), so the cut is the source's.
 var titleCutRunes = map[posting.ATS]int{posting.Himalayas: 80}
 
+// snippetBoards names job boards whose APIs truncate descriptions to a short
+// opening snippet (Adzuna caps descriptions at 500 characters, ~65–85 words),
+// so they cannot reach NearDupContainMinWords or NearDupContainMinRatio.
+var snippetBoards = map[posting.ATS]bool{posting.Adzuna: true}
+
+// descriptionlessBoards names job boards whose APIs emit no source description
+// text at all (ZipRecruiter's search_jobs MCP tool returns only structured
+// metadata and synthesized lead lines, so srcutil.SourceText is empty).
+var descriptionlessBoards = map[posting.ATS]bool{posting.ZipRecruiter: true}
+
 // cutTitleHead is the folded first n runes of title (with whitespace collapsed
 // inside maxLooseTitleBytes) and whether title has more runes after them.
 func cutTitleHead(title string, n int) (string, bool) {
@@ -759,8 +772,38 @@ func excerptContainment(board, emp *dupRec) float64 {
 	return fullShare
 }
 
+// NearDupSnippetMinShingles is the fewest distinct 5-word shingles a
+// registered snippet-truncated board's opening snippet needs for
+// snippetContainment (matching the NearDupMinWords floor).
+const NearDupSnippetMinShingles = NearDupMinWords - NearDupShingleWords + 1
+
+// NearDupMetaMaxPostedGap is the maximum PostedAt separation allowed for
+// guarded snippet-containment or descriptionless metadata folds when both
+// postings carry a PostedAt timestamp. Larger gaps indicate a fresh
+// requisition or seasonal re-opening rather than a cross-board copy.
+const NearDupMetaMaxPostedGap = 45 * 24 * time.Hour
+
+// snippetContainment returns the fraction of a registered snippet-truncated
+// board's window shingles found in surv's full text, when board has at least
+// NearDupMinWords words and NearDupSnippetMinShingles distinct shingles.
+// Unregistered boards return 0 so full-text boards keep NearDupContainMinWords
+// and NearDupContainMinRatio.
+func snippetContainment(board, surv *dupRec) float64 {
+	if !snippetBoards[board.rec.Key.ATS()] {
+		return 0
+	}
+	if board.words < NearDupMinWords || len(board.shingle) < NearDupSnippetMinShingles {
+		return 0
+	}
+	return shareInMin(board.shingle, surv.fullText(), NearDupSnippetMinShingles)
+}
+
 func shareIn(win textsim.Set, full []uint64) float64 {
-	if len(win) < NearDupContainMinShingles || len(full) == 0 {
+	return shareInMin(win, full, NearDupContainMinShingles)
+}
+
+func shareInMin(win textsim.Set, full []uint64, minShingles int) float64 {
+	if len(win) < minShingles || len(full) == 0 {
 		return 0
 	}
 	n := 0
@@ -770,6 +813,120 @@ func shareIn(win textsim.Set, full []uint64) float64 {
 		}
 	}
 	return float64(n) / float64(len(win))
+}
+
+// conflictingPostedAt reports whether both postings carry non-zero PostedAt
+// timestamps separated by more than NearDupMetaMaxPostedGap.
+func conflictingPostedAt(a, b posting.Posting) bool {
+	if a.PostedAt.IsZero() || b.PostedAt.IsZero() {
+		return false
+	}
+	d := a.PostedAt.Sub(b.PostedAt)
+	if d < 0 {
+		d = -d
+	}
+	return d > NearDupMetaMaxPostedGap
+}
+
+type structuredPay struct {
+	currency string
+	lo, hi   float64
+	period   string
+}
+
+// structuredPayRanges parses structured srcutil.PayLinePrefix lines from the
+// leading metadata block of desc (the same prefix srcutil.SourceText strips).
+func structuredPayRanges(desc string) []structuredPay {
+	var out []structuredPay
+	rest := desc
+	for lines := 0; rest != "" && lines < 16; lines++ {
+		line, after, _ := strings.Cut(rest, "\n")
+		rest = after
+		l := strings.TrimSpace(line)
+		if l == "" {
+			continue
+		}
+		if strings.HasPrefix(l, srcutil.PayLinePrefix) {
+			if p, ok := parseStructuredPayLine(strings.TrimSpace(strings.TrimPrefix(l, srcutil.PayLinePrefix))); ok {
+				out = append(out, p)
+			}
+			continue
+		}
+		if !strings.HasPrefix(l, srcutil.CompensationPrefix) && !strings.HasPrefix(l, srcutil.RolePrefix) {
+			break
+		}
+	}
+	return out
+}
+
+func parseStructuredPayLine(s string) (structuredPay, bool) {
+	fields := strings.Fields(s)
+	if len(fields) < 2 {
+		return structuredPay{}, false
+	}
+	cur := strings.ToUpper(fields[0])
+	if len(cur) != 3 || strings.IndexFunc(cur, func(r rune) bool { return r < 'A' || r > 'Z' }) >= 0 {
+		return structuredPay{}, false
+	}
+	lo, err := strconv.ParseFloat(strings.ReplaceAll(fields[1], ",", ""), 64)
+	if err != nil || lo <= 0 || math.IsNaN(lo) || math.IsInf(lo, 0) {
+		return structuredPay{}, false
+	}
+	hi := lo
+	idx := 2
+	if idx+1 < len(fields) && (fields[idx] == "–" || fields[idx] == "-" || fields[idx] == "—") {
+		v, err := strconv.ParseFloat(strings.ReplaceAll(fields[idx+1], ",", ""), 64)
+		if err != nil || v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) || v < lo {
+			return structuredPay{}, false
+		}
+		hi = v
+		idx += 2
+	}
+	period := ""
+	if idx+1 < len(fields) && strings.EqualFold(fields[idx], "per") {
+		switch strings.ToLower(fields[idx+1]) {
+		case "year", "yr", "annum":
+			period = "year"
+		case "month", "mo":
+			period = "month"
+		case "week", "wk":
+			period = "week"
+		case "day":
+			period = "day"
+		case "hour", "hr":
+			period = "hour"
+		}
+	} else if lo >= 10000 {
+		period = "year"
+	}
+	return structuredPay{currency: cur, lo: lo, hi: hi, period: period}, true
+}
+
+// conflictingStructuredPay reports whether both descriptions carry structured
+// srcutil.PayLinePrefix ranges with at least one comparable (same currency and
+// period) pair and no overlapping comparable pair.
+func conflictingStructuredPay(descA, descB string) bool {
+	pa := structuredPayRanges(descA)
+	if len(pa) == 0 {
+		return false
+	}
+	pb := structuredPayRanges(descB)
+	if len(pb) == 0 {
+		return false
+	}
+	comparable := false
+	for _, x := range pa {
+		for _, y := range pb {
+			if x.currency != y.currency || x.period == "" || x.period != y.period {
+				continue
+			}
+			comparable = true
+			if x.lo <= y.hi && y.lo <= x.hi {
+				return false
+			}
+		}
+	}
+	return comparable
 }
 
 var (

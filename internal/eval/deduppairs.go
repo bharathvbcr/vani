@@ -67,6 +67,8 @@ const (
 	StratumDupBoardFit       = "dup:board-fit"
 	StratumDupBoardTextFit   = "dup:board-text-fit"
 	StratumDupExactIdentity  = "dup:exact-identity"
+	StratumDupBoardSnippet   = "dup:board-snippet"
+	StratumDupBoardMeta      = "dup:board-meta"
 	StratumDupCandidate      = "candidate"
 	StratumDupSibling        = "sibling"
 	StratumNearMissCrossComp = "near_miss:cross_company"
@@ -79,6 +81,8 @@ var DedupStrata = []string{
 	StratumDupBoardFit,
 	StratumDupBoardTextFit,
 	StratumDupExactIdentity,
+	StratumDupBoardSnippet,
+	StratumDupBoardMeta,
 	StratumDupCandidate,
 	StratumDupSibling,
 	StratumNearMissCrossComp,
@@ -1040,6 +1044,10 @@ func dupMethodToStratum(method string) string {
 		return StratumDupBoardTextFit
 	case pipeline.DupMethodExactIdentity:
 		return StratumDupExactIdentity
+	case pipeline.DupMethodBoardSnippet:
+		return StratumDupBoardSnippet
+	case pipeline.DupMethodBoardMeta:
+		return StratumDupBoardMeta
 	default:
 		return ""
 	}
