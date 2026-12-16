@@ -310,12 +310,27 @@ func (c Cache) Refresh(ctx context.Context, d egress.Doer, sources []Source, now
 			workers := min(refreshWorkers, len(todo))
 			var next atomic.Int64
 			var wg sync.WaitGroup
+			// A worker's panic is a bug, not a failed domain: the first is
+			// carried back and re-raised on the caller's goroutine, where the
+			// run's own recover can record it, and the other workers stop
+			// taking domains.
+			var (
+				panicked  atomic.Bool
+				panicOnce sync.Once
+				panicVal  any
+			)
 			for range workers {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
+					defer func() {
+						if p := recover(); p != nil {
+							panicOnce.Do(func() { panicVal = p })
+							panicked.Store(true)
+						}
+					}()
 					for {
-						if ctx.Err() != nil {
+						if ctx.Err() != nil || panicked.Load() {
 							return
 						}
 						idx := int(next.Add(1) - 1)
@@ -340,6 +355,9 @@ func (c Cache) Refresh(ctx context.Context, d egress.Doer, sources []Source, now
 				}()
 			}
 			wg.Wait()
+			if panicked.Load() {
+				panic(panicVal)
+			}
 
 			for i, w := range todo {
 				o := outcomes[i]

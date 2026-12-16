@@ -471,3 +471,72 @@ func BenchmarkRunLogosOverlapWithAdvance(b *testing.B) {
 		}
 	}
 }
+
+// A list-only run whose ctx ends while it waits at the logo join is a
+// cancelled run, not a finished one (PR #673 review 4941283748).
+func TestRunListOnlyCancelledAtTheLogoJoinReturnsCtxErr(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &recorder{plan: AdvancePlan{Limit: 5, Workers: 1, Skip: true}}
+	st := r.stages()
+	st.Logos = func(logoCtx context.Context) {
+		cancel()
+		<-logoCtx.Done()
+	}
+	if err := Run(ctx, st); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %v, want context.Canceled", err)
+	}
+}
+
+// A stage error already chosen is kept when ctx also ends at the join.
+func TestRunStageErrorKeptWhenCancelledAtTheLogoJoin(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	advanced := make(chan struct{})
+	r := &recorder{plan: AdvancePlan{Limit: 0, Workers: 1}}
+	st := r.stages()
+	st.Advanced = func(AdvanceReport) { close(advanced) }
+	st.Logos = func(context.Context) {
+		<-advanced
+		cancel()
+	}
+	err := Run(ctx, st)
+	if err == nil || errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %v, want the advance refusal", err)
+	}
+}
+
+// The logo stage's own budget ending is its business: the run still ends well.
+func TestRunLogoBudgetTimeoutStaysWarnOnly(t *testing.T) {
+	r := &recorder{plan: AdvancePlan{Limit: 5, Workers: 1, Skip: true}}
+	st := r.stages()
+	st.Logos = func(ctx context.Context) {
+		budget, cancel := context.WithTimeout(ctx, time.Millisecond)
+		defer cancel()
+		<-budget.Done()
+	}
+	if err := Run(context.Background(), st); err != nil {
+		t.Fatalf("Run = %v, want nil", err)
+	}
+}
+
+// A panic in the logo stage is re-raised on Run's goroutine at the join, where
+// the caller's per-run recover (guardedRun) can record it, and stop still runs.
+func TestRunLogoPanicIsReraisedOnTheRunGoroutine(t *testing.T) {
+	var stopped atomic.Bool
+	r := &recorder{plan: AdvancePlan{Limit: 5, Workers: 1}}
+	st := r.stages()
+	st.Start = func(context.Context) (func(), error) { return func() { stopped.Store(true) }, nil }
+	st.Logos = func(context.Context) { panic("logo boom") }
+	var got any
+	func() {
+		defer func() { got = recover() }()
+		_ = Run(context.Background(), st)
+	}()
+	if got != "logo boom" {
+		t.Fatalf("recovered %v, want the logo stage's panic", got)
+	}
+	if !stopped.Load() {
+		t.Fatal("stop did not run after the logo panic")
+	}
+}

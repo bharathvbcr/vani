@@ -551,3 +551,27 @@ func TestRefreshHangingDomainDoesNotHoldOthers(t *testing.T) {
 		t.Fatalf("expected the hanging domain recorded in state.Failures, got %+v", st.Failures)
 	}
 }
+
+// A fetch worker's panic is carried back and re-raised on Refresh's caller,
+// where the run's recover can record it, instead of ending the process.
+func TestRefreshWorkerPanicIsReraisedOnTheCaller(t *testing.T) {
+	c := Cache{Dir: t.TempDir()}
+	d := doerFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Hostname() == "www.boom.example.com" {
+			panic("fetch boom")
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"image/png"}},
+			Body:       newBytesReadCloser(pngBytes),
+		}, nil
+	})
+	var got any
+	func() {
+		defer func() { got = recover() }()
+		_, _ = c.Refresh(context.Background(), d, doms("www.boom.example.com", "www.ok1.example.com", "www.ok2.example.com"), time.Now(), false)
+	}()
+	if got != "fetch boom" {
+		t.Fatalf("recovered %v, want the worker's panic", got)
+	}
+}
