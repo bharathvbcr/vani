@@ -380,7 +380,11 @@ func TestNearDupProvenanceBoardLocalIDs(t *testing.T) {
 		wantDuplicate(t, l, copyK, own)
 	})
 
-	t.Run("cross-tier board-local plus conflicting employer-host ApplyURL job_id stays live", func(t *testing.T) {
+	// The apply link's conflicting id is an explicit req_id, the employer's
+	// requisition. A careers site's ?job_id= is that site's own job number and
+	// is not weighed against a key's requisition
+	// (TestNearDupCareersLinkJobIDDoesNotOutweighKeyRequisition).
+	t.Run("cross-tier board-local plus conflicting employer-host ApplyURL req_id stays live", func(t *testing.T) {
 		l := openLedger(t)
 		putReqConflictPosting(t, l, posting.Posting{
 			Key: wdKey, Company: "Acme", Title: "Senior Software Engineer",
@@ -390,11 +394,11 @@ func TestNearDupProvenanceBoardLocalIDs(t *testing.T) {
 			Key: boardKey(t, "dc", "1"), Company: "Acme", Title: "Senior Software Engineer",
 			Location: "Austin, TX", Description: jd,
 			URL:      "https://www.dice.com/job-detail/abc?job_id=987654321",
-			ApplyURL: "https://careers.acme.test/apply?job_id=JR-2002",
+			ApplyURL: "https://careers.acme.test/apply?req_id=JR-2002",
 		}, t1, posting.Live)
 		rep := annotate(t, l, t1, NearDupOptions{})
 		if rep.Duplicates != 0 {
-			t.Fatalf("conflicting employer-host ApplyURL job_id folded: %+v", rep)
+			t.Fatalf("conflicting employer-host ApplyURL req_id folded: %+v", rep)
 		}
 		wantStatus(t, l, copyK, posting.Live)
 	})
