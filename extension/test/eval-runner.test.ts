@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AutofillRequest } from "../src/autofilljob";
-import { requireFrameReplies, requireSimilarCallsOk, resolveReviewOutcome } from "./eval-runner";
+import { WIDGET_SHIM_JS, parseTurnMs, requireFrameReplies, requireSimilarCallsOk, resolveReviewOutcome, reviewDeadlines } from "./eval-runner";
+import { FDocument, FElement, FEvent, FInput, installGlobals, restoreGlobals } from "./wddom";
 
 // The eval runner scores the DOM after asking the page's frames to Fill (or Save). A frame that
 // failed to answer must stop the run as a frame failure, never be scored as a Fill that wrote nothing.
@@ -126,5 +127,73 @@ describe("generic data-eval-widget hydrator contract", () => {
     expect(src).not.toContain("question_49918082008");
     expect(src).not.toContain("SELECT_IDS");
     expect(src).not.toMatch(/\.innerHTML\s*=/);
+  });
+});
+
+describe("live rework turn budget", () => {
+  test("replay keeps the default /autofill post deadline and Review wait", () => {
+    expect(reviewDeadlines(undefined)).toEqual({ postMs: undefined, waitMs: 25_000 });
+  });
+
+  test("a live turn stretches both deadlines past the turn", () => {
+    const d = reviewDeadlines(150_000);
+    expect(d.postMs).toBeGreaterThan(150_000);
+    expect(d.waitMs).toBeGreaterThan(d.postMs ?? 0);
+  });
+
+  test("a short live turn never shortens the defaults", () => {
+    const d = reviewDeadlines(1_000);
+    expect(d.waitMs).toBeGreaterThanOrEqual(25_000);
+    expect(d.postMs).toBeGreaterThanOrEqual(60_000);
+  });
+
+  test("--rework-turn-ms takes whole positive milliseconds only", () => {
+    expect(parseTurnMs(undefined)).toBeUndefined();
+    expect(parseTurnMs("150000")).toBe(150_000);
+    for (const bad of ["", "0", "-5", "1.5", "2junk", "600001"]) {
+      expect(() => parseTurnMs(bad)).toThrow();
+    }
+  });
+});
+
+describe("dropzone hydrator: Delete clears the attachment", () => {
+  beforeAll(() => installGlobals());
+  afterAll(() => restoreGlobals());
+
+  test("a Workday-style Delete clears the input's and its parent's markers, so a probe no longer reads the file", async () => {
+    const doc = new FDocument();
+    const group = doc.el("div", { role: "group" });
+    const upload = doc.el("div", { "data-automation-id": "attachments-FileUpload" });
+    const input = doc.el("input", { type: "file", "data-eval-widget": JSON.stringify({ kind: "dropzone", previewMode: "workday", clearInput: true }) }) as FInput;
+    upload.append(input);
+    const items = doc.el("div", { "data-automation-id": "file-upload-items" });
+    group.append(upload, items);
+    doc.body.append(group);
+    // The shim builds its preview with document.createElement; the fake document's builder is el().
+    Object.defineProperty(doc, "createElement", { configurable: true, value: (tag: string) => doc.el(tag, {}) });
+    const proto = FElement.prototype as unknown as Record<string, unknown>;
+    const hadAppendChild = Object.prototype.hasOwnProperty.call(proto, "appendChild");
+    if (!hadAppendChild) proto.appendChild = function (this: FElement, c: FElement) { this.append(c); return c; };
+    const g = globalThis as Record<string, unknown>;
+    const prevDoc = g.document;
+    g.document = doc;
+    try {
+      new Function(WIDGET_SHIM_JS)();
+      Object.defineProperty(input, "files", { configurable: true, value: [{ name: "resume-sample.pdf" }] });
+      input.dispatchEvent(new FEvent("change", { bubbles: true }));
+      await new Promise(r => setTimeout(r, 80));
+      expect(input.getAttribute("data-eval-uploaded-file")).toBe("resume-sample.pdf");
+      expect(upload.getAttribute("data-eval-uploaded-file")).toBe("resume-sample.pdf");
+      const del = items.querySelector('[data-automation-id="delete-file"]');
+      expect(del).not.toBeNull();
+      del!.dispatchEvent(new FEvent("click", { bubbles: true }));
+      expect(items.querySelector('[data-automation-id="file-upload-item"]')).toBeNull();
+      expect(input.getAttribute("data-eval-uploaded-file")).toBeNull();
+      expect(upload.getAttribute("data-eval-uploaded-file")).toBeNull();
+      expect(input.value).toBe("");
+    } finally {
+      g.document = prevDoc;
+      if (!hadAppendChild) delete proto.appendChild;
+    }
   });
 });

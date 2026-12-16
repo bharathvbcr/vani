@@ -17,7 +17,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { annotateEvalWidgets, upsertManifestSteps } from "../test/eval-capture";
+import { type MultiStepCaptureInput, annotateEvalWidgets, upsertManifestSteps } from "../test/eval-capture";
 
 export const ALL_ATS_PORTALS = [
   "greenhouse",
@@ -240,6 +240,51 @@ function isRemoteAssetUrl(rawVal: string, allowEmbedded = false): boolean {
   return allowEmbedded && /https?:\/\//i.test(decoded);
 }
 
+/** Page chrome --prune-chrome may drop: a block of these holding no application control. */
+const CHROME_TAGS = "header|footer|nav|aside";
+/** A start or end tag of a chrome element; quote-aware, so a > inside an attribute value does not end the tag. */
+const CHROME_TAG_RE = new RegExp(`<(/?)(${CHROME_TAGS})\\b(?:[^>"']|"[^"]*"|'[^']*')*>`, "gi");
+/**
+ * What makes a chrome block part of the application: a native control or form, a button, an editable region, or an ARIA
+ * widget the extension fills (the eval hydrator supports radiogroups, comboboxes, listboxes and their parts).
+ */
+const APPLICATION_CONTROL =
+  /<(?:form|input|select|textarea|button)\b|\bcontenteditable\s*=\s*(?:"(?:true|plaintext-only|)"|'(?:true|plaintext-only|)'|true|plaintext-only)|\brole\s*=\s*["']?(?:radiogroup|radio|combobox|listbox|option|checkbox|switch|textbox|searchbox|spinbutton|slider|button|menuitemcheckbox|menuitemradio)\b/i;
+
+/**
+ * Removes chrome elements (header, footer, nav, aside) that hold no application control. Each element is read whole,
+ * nesting included, so an inner <aside> does not end its outer one; an element kept for its controls may still lose a
+ * nested chrome element holding none. An element with no closing tag is left as it is.
+ */
+function pruneChromeBlocks(html: string): { html: string; removed: number } {
+  let out = html;
+  let removed = 0;
+  let from = 0;
+  for (;;) {
+    CHROME_TAG_RE.lastIndex = from;
+    let open: RegExpExecArray | null = null;
+    for (let m = CHROME_TAG_RE.exec(out); m; m = CHROME_TAG_RE.exec(out)) {
+      if (m[1] === "") { open = m; break; }
+    }
+    if (!open) break;
+    const name = open[2]!.toLowerCase();
+    let depth = 1;
+    let end = -1;
+    for (let m = CHROME_TAG_RE.exec(out); m; m = CHROME_TAG_RE.exec(out)) {
+      if (m[2]!.toLowerCase() !== name) continue;
+      depth += m[1] === "/" ? -1 : 1;
+      if (depth === 0) { end = m.index + m[0].length; break; }
+    }
+    const afterOpen = open.index + open[0].length;
+    if (end < 0) { from = afterOpen; continue; }
+    if (APPLICATION_CONTROL.test(out.slice(open.index, end))) { from = afterOpen; continue; }
+    out = out.slice(0, open.index) + out.slice(end);
+    removed++;
+    from = open.index;
+  }
+  return { html: out, removed };
+}
+
 /**
  * Strip scripts, active content, remote asset URLs, CSRF/captcha tokens, and prefilled
  * personal values from raw saved ATS HTML.
@@ -261,11 +306,9 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): Sa
   // 0. Optionally prune unrelated marketing chrome (<header>, <footer>, <nav>, <aside>)
   // that does not contain any form controls, keeping committed fixtures compact and fast to load.
   if (options.pruneChrome) {
-    html = html.replace(/<(header|footer|nav|aside)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, block => {
-      if (/<(?:form|input|select|textarea)\b/i.test(block)) return block;
-      stats.chromePruned++;
-      return "";
-    });
+    const pruned = pruneChromeBlocks(html);
+    html = pruned.html;
+    stats.chromePruned += pruned.removed;
   }
 
   // 1. Remove <script>, <noscript>, <object>, <embed>, <applet>, <base> blocks/tags,
@@ -677,7 +720,11 @@ async function acquireLock(lockPath: string, timeoutMs = 5000): Promise<void> {
 }
 
 /** Read, update, and atomically write the fixture manifest JSON file with file-lock serialization. */
-export async function updateFixtureManifest(manifestPath: string, entry: FixtureManifestEntry): Promise<FixtureManifest> {
+export async function updateFixtureManifest(
+  manifestPath: string,
+  entry: FixtureManifestEntry,
+  opts: { addStep?: MultiStepCaptureInput } = {},
+): Promise<FixtureManifest> {
   await mkdir(dirname(manifestPath), { recursive: true });
   const lockPath = `${manifestPath}.lock`;
   await acquireLock(lockPath);
@@ -693,6 +740,11 @@ export async function updateFixtureManifest(manifestPath: string, entry: Fixture
     }
 
     const idx = manifest.fixtures.findIndex(f => f.file === entry.file);
+    if (opts.addStep) {
+      // A captured step joins the steps this fixture holds now, read under the lock, so two captures running together
+      // both stay recorded. The fixture is the one whose file is entry.file, never another of the same portal.
+      entry = { ...entry, steps: upsertManifestSteps(idx >= 0 ? manifest.fixtures[idx]!.steps : undefined, opts.addStep) };
+    }
     if (idx >= 0) {
       // A recapture that names no steps (the CLI's) keeps the fixture's step definitions; steps given replace them.
       const prevSteps = manifest.fixtures[idx]!.steps;
@@ -781,6 +833,17 @@ export async function runCli(argv: string[]): Promise<number> {
   const host = String(args.host ?? "");
   const manifestPath = resolve(args.manifest ? String(args.manifest) : join(dirname(outPath), "manifest.json"));
 
+  // --step is checked whole before anything is written: "2.5" or "2junk" is refused, not read as 2.
+  let stepNum: number | undefined;
+  if (args.step !== undefined) {
+    const raw = String(args.step).trim();
+    const n = Number(raw);
+    if (!/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(n)) {
+      throw new Error(`Invalid --step value: ${String(args.step)} (must be a whole number >= 1)`);
+    }
+    stepNum = n;
+  }
+
   const result = sanitizeHtml(rawHtml, {
     portal,
     host,
@@ -798,29 +861,15 @@ export async function runCli(argv: string[]): Promise<number> {
   const sourceKind = (args["source-kind"] === "synthetic" ? "synthetic" : "real_capture") as FixtureSourceKind;
   const domFingerprint = computeDomFingerprint(result.html);
 
-  const stepNum = args.step !== undefined ? Number.parseInt(String(args.step), 10) : undefined;
   const stepName = args["step-name"] ? String(args["step-name"]).trim() : undefined;
-  if (stepNum !== undefined && (!Number.isInteger(stepNum) || stepNum < 1)) {
-    throw new Error(`Invalid --step value: ${String(args.step)} (must be integer >= 1)`);
-  }
 
   let entryFile = relFile;
-  let steps: FixtureStepEntry[] | undefined;
+  let addStep: MultiStepCaptureInput | undefined;
   if (stepNum !== undefined) {
     const baseFile = args["base-file"] ? String(args["base-file"]) : relFile;
     entryFile = stepNum === 1 ? relFile : baseFile;
-    let existingSteps: FixtureStepEntry[] | undefined;
-    try {
-      const existing = JSON.parse(await readFile(manifestPath, "utf8")) as Partial<FixtureManifest>;
-      existingSteps = existing.fixtures?.find(f => f.portal === portal || f.file === entryFile)?.steps;
-    } catch {
-      existingSteps = undefined;
-    }
-    steps = upsertManifestSteps(existingSteps, {
-      step: stepNum,
-      name: stepName || (stepNum === 1 ? "Application" : `Step ${stepNum}`),
-      file: relFile,
-    });
+    // The step is merged into the fixture's stored steps inside updateFixtureManifest's lock.
+    addStep = { step: stepNum, name: stepName || (stepNum === 1 ? "Application" : `Step ${stepNum}`), file: relFile };
   }
 
   await updateFixtureManifest(manifestPath, {
@@ -831,8 +880,7 @@ export async function runCli(argv: string[]): Promise<number> {
     sanitizedBy: "extension/scripts/sanitize-fixture.ts",
     sourceKind,
     domFingerprint,
-    ...(steps ? { steps } : {}),
-  });
+  }, { addStep });
 
   console.log(
     `sanitized ${basename(inputPath)} -> ${outPath} (scripts=${result.stats.scriptsRemoved}, handlers=${result.stats.eventHandlersRemoved}, urls=${result.stats.remoteUrlsStripped}, csrf=${result.stats.csrfTokensRemoved}, state=${result.stats.stateBlocksRemoved}, chrome=${result.stats.chromePruned}, widgets=${result.stats.widgetsAnnotated}, valuesCleared=${result.stats.valuesCleared}, fingerprint=${domFingerprint})`,

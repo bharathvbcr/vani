@@ -6,6 +6,8 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type FixtureManifest, scanFixtureViolations } from "../scripts/sanitize-fixture";
+import { ageOf } from "../src/match";
+import type { Answer, FieldInfo } from "../src/types";
 
 const FIXTURES_DIR = join(import.meta.dir, "fixtures");
 
@@ -133,4 +135,28 @@ describe("extension/test/fixtures/ guardrail", () => {
       expect(violations).toEqual([]);
     });
   }
+});
+
+// Fill refuses a saved date that has gone by for a question that wants today's or a later date (match.ts ageOf). A
+// fixture date close to the real calendar is a time bomb: once the day passes, every portal's eval loses the field and
+// the gate fails. Every dated eval answer must stay current for at least a year from the day the tests run.
+describe("eval persona dates do not expire with the calendar", () => {
+  test("no dated answer reads as past within a year", () => {
+    const bank = JSON.parse(readFileSync(join(FIXTURES_DIR, "eval-persona-bank.json"), "utf8")) as {
+      extra_answers: Array<{ key: string; labels: string[]; kind: FieldInfo["kind"]; value: string[] }>;
+    };
+    const yearAhead = Date.now() + 366 * 86_400_000;
+    const dated = bank.extra_answers.filter(a => a.kind === "date");
+    expect(dated.length).toBeGreaterThan(0);
+    for (const a of dated) {
+      const answer: Answer = {
+        key: a.key, labels: a.labels, kind: a.kind, value: a.value, sensitivity: "standard", signatures: [],
+        uses: 1, fills: 0, updatedAt: "2026-12-12T12:00:00.000Z", review: false,
+      };
+      for (const label of a.labels) {
+        const field: FieldInfo = { kind: "date", label, name: "", autocomplete: "", automationId: "", options: [], required: false, value: [] };
+        expect({ label, age: ageOf(field, "", undefined, answer, a.value, yearAhead) }).not.toEqual({ label, age: "past" });
+      }
+    }
+  });
 });

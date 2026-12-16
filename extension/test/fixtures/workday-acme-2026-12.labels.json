@@ -24,7 +24,7 @@
     { "step": 2, "match_name": "noticeWindow", "match_label": "Required transition notice window", "category": "standard", "expected": ["Two weeks"], "abstain": false, "personal": false, "held_out": true, "expected_stage": "embedding" },
     { "step": 2, "match_name": "arbitrationAgreement", "match_label": "Arbitration Agreement", "category": "legal", "expected": ["I agree"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
     { "step": 2, "match_name": "aiPolicyConsent", "match_label": "AI policy for applications", "category": "legal", "expected": ["Yes"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
-    { "step": 2, "match_name": "signatureDate", "match_label": "Signature date", "category": "standard", "widget": "date", "expected": ["2026-12-20"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "signatureDate", "match_label": "Signature date", "category": "standard", "widget": "date", "expected": ["2099-12-20"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
     { "step": 2, "match_name": "privacyConsent", "match_label": "I acknowledge the candidate privacy notice", "category": "legal", "widget": "checkbox", "expected": ["Yes"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" }
   ]
 }

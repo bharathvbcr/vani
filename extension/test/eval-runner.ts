@@ -27,6 +27,7 @@ import { type Bank, type FieldInfo, emptyBank } from "../src/types";
 import type { FixtureManifest } from "../scripts/sanitize-fixture";
 import type { FrameProbeResult, ObservedField } from "./eval-probe";
 import { Cdp, EXT_NAME, FORM, type Json, bounded, runLiveSuite, sh, until } from "./live";
+import { LOOPBACK_POST_MS } from "./loopback-post";
 
 interface PersonaDocumentSpec {
   name: string;
@@ -92,6 +93,31 @@ interface PortalEvalPayload {
 }
 
 const STEP_MS = 25_000;
+/** Slack over a live rework turn for the /autofill post and the Review preview wait. */
+const TURN_SLACK_MS = 30_000;
+/** Upper bound on --rework-turn-ms (matches the Go bridge's maximum rework timeout ceiling). */
+const MAX_TURN_MS = 600_000;
+
+/**
+ * The /autofill post deadline (live-bg.ts; undefined keeps LOOPBACK_POST_MS) and the Review
+ * preview wait for one step. A live rework turn (--rework-turn-ms) can outlast both defaults, so
+ * each is stretched to cover it; replay keeps the defaults.
+ */
+export function reviewDeadlines(turnMs: number | undefined): { postMs: number | undefined; waitMs: number } {
+  if (turnMs === undefined) return { postMs: undefined, waitMs: STEP_MS };
+  const postMs = Math.max(LOOPBACK_POST_MS, turnMs + TURN_SLACK_MS);
+  // The wait outlasts the post, so a post that times out is read as a bridge error, not a hang.
+  return { postMs, waitMs: Math.max(STEP_MS, postMs + 10_000) };
+}
+
+/** Parses --rework-turn-ms: absent is undefined; anything but a whole number in (0, MAX_TURN_MS] throws. */
+export function parseTurnMs(v: string | undefined): number | undefined {
+  if (v === undefined) return undefined;
+  if (!/^[0-9]+$/.test(v) || Number(v) <= 0 || Number(v) > MAX_TURN_MS) {
+    throw new Error(`--rework-turn-ms ${JSON.stringify(v)}: want a whole number of milliseconds in (0, ${MAX_TURN_MS}]`);
+  }
+  return Number(v);
+}
 const FIXED_NOW = new Date("2026-12-12T12:00:00.000Z");
 const root = normalize(join(import.meta.dir, ".."));
 
@@ -615,7 +641,10 @@ export const WIDGET_SHIM_JS = `(() => {
             del.textContent = "Delete";
             del.addEventListener("click", () => {
               item.remove();
+              // A probe reads the input's marker, then its parent's (eval-probe.ts): both go with the file.
               input.removeAttribute("data-eval-uploaded-file");
+              if (input.parentElement) input.parentElement.removeAttribute("data-eval-uploaded-file");
+              input.value = "";
             });
             item.appendChild(span);
             item.appendChild(del);
@@ -931,6 +960,7 @@ async function main(): Promise<void> {
   const similarUrl = args["similar-url"];
   const autofillUrl = args["autofill-url"];
   const withLive = args["with-live"] === "true" || args["with-live"] === "1";
+  const deadlines = reviewDeadlines(parseTurnMs(args["rework-turn-ms"]));
   const chromePath = resolveChromePath(args.chrome);
 
   if (!similarUrl || !autofillUrl) {
@@ -1301,6 +1331,7 @@ async function main(): Promise<void> {
         vaniLive.autofill.reset();
         vaniLive.autofill.enabled = true;
         vaniLive.autofill.url = ${JSON.stringify(stepAutofillUrl)};
+        vaniLive.autofill.timeoutMs = ${JSON.stringify(deadlines.postMs ?? null)};
         return true;
       })()`);
 
@@ -1328,7 +1359,7 @@ async function main(): Promise<void> {
         if (state.calls >= 1 && await panelHasText(cdp, targetSession, "reviewed ")) return true;
         if (await panelHasText(cdp, targetSession, "Review:")) return true;
         return false;
-      }, STEP_MS, `${portal} step ${step} Review preview`);
+      }, deadlines.waitMs, `${portal} step ${step} Review preview`);
 
       const bridgeState = await cdp.eval<AutofillBridgeState>(
         sw,

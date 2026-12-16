@@ -104,14 +104,52 @@ export function parseWidgetDescriptor(raw: string | null | undefined): EvalWidge
   }
 }
 
+/** One start tag's body, quote-aware: a > inside a quoted attribute value does not end the tag. */
+const TAG_BODY = `(?:[^>"']|"[^"]*"|'[^']*')*`;
+
+/**
+ * A start tag's attributes by lowercased name, read in order (a repeated name keeps its first value, as HTML does). The
+ * scan walks attribute by attribute, so a name inside another attribute's value ("aria-label='role=combobox'") or a
+ * longer name ending in the one asked for (data-id for id) is never read as that attribute.
+ */
+function tagAttrs(tag: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const body = tag.replace(/^<[^\s/>]+/, "").replace(/\/?>$/, "");
+  const re = /([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  for (let m = re.exec(body); m; m = re.exec(body)) {
+    const name = m[1]!.toLowerCase();
+    if (!out.has(name)) out.set(name, m[2] ?? m[3] ?? m[4] ?? "");
+  }
+  return out;
+}
+
 function readAttr(tag: string, name: string): string {
-  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i");
-  const m = re.exec(tag);
-  return (m?.[1] ?? m?.[2] ?? m?.[3] ?? "").trim();
+  return (tagAttrs(tag).get(name.toLowerCase()) ?? "").trim();
 }
 
 function hasWidgetAttr(tag: string): boolean {
-  return /\bdata-eval-widget\s*=/i.test(tag);
+  return tagAttrs(tag).has(WIDGET_DESCRIPTOR_ATTR);
+}
+
+/** Rewrites each start tag named by `names` (a regex alternation) whose attribute `attr` equals `value` (case-insensitive). */
+function rewriteTags(html: string, names: string, attr: string, value: string, fn: (tag: string, offset: number) => string): string {
+  return html.replace(new RegExp(`<(?:${names})\\b${TAG_BODY}>`, "gi"), (tag: string, offset: number) => {
+    const v = tagAttrs(tag).get(attr);
+    return v !== undefined && v.trim().toLowerCase() === value ? fn(tag, offset) : tag;
+  });
+}
+
+/** Section names a Workday-style page puts before a repeater's Add button; the last one before the button is its section. */
+const SECTION_NAME = /work[\s_-]*experience|education|languages?|certifications?|websites?|skills|achievements?|awards?|projects?/gi;
+/** How far back from an Add button its section's name is looked for. */
+const SECTION_LOOKBACK = 4000;
+
+/** Whether the Add button at `offset` belongs to a Work Experience section: the nearest section name before it says so. */
+function inWorkExperience(html: string, offset: number): boolean {
+  const before = html.slice(Math.max(0, offset - SECTION_LOOKBACK), offset);
+  let last = "";
+  for (const m of before.matchAll(SECTION_NAME)) last = m[0];
+  return /^work[\s_-]*experience$/i.test(last);
 }
 
 function injectAttr(tag: string, desc: EvalWidgetDescriptor): string {
@@ -135,14 +173,14 @@ export function annotateEvalWidgets(html: string): AnnotateWidgetsResult {
   let out = html;
 
   // 1. ARIA radiogroups.
-  out = out.replace(/<[a-z0-9-]+\b[^>]*\brole\s*=\s*(?:"radiogroup"|'radiogroup'|radiogroup)[^>]*>/gi, tag => {
+  out = rewriteTags(out, "[a-z0-9-]+", "role", "radiogroup", tag => {
     if (hasWidgetAttr(tag)) return tag;
     annotated++;
     return injectAttr(tag, { kind: "radiogroup" });
   });
 
   // 2. ARIA combobox inputs (React-Select, Ashby, LinkedIn, Indeed).
-  out = out.replace(/<input\b[^>]*\brole\s*=\s*(?:"combobox"|'combobox'|combobox)[^>]*>/gi, tag => {
+  out = rewriteTags(out, "input", "role", "combobox", tag => {
     if (hasWidgetAttr(tag)) return tag;
     const id = readAttr(tag, "id");
     const name = readAttr(tag, "name");
@@ -166,7 +204,7 @@ export function annotateEvalWidgets(html: string): AnnotateWidgetsResult {
   });
 
   // 3. Workday prompt containers (`data-uxi-widget-type="multiselect"`).
-  out = out.replace(/<div\b[^>]*\bdata-uxi-widget-type\s*=\s*(?:"multiselect"|'multiselect'|multiselect)[^>]*>/gi, tag => {
+  out = rewriteTags(out, "div", "data-uxi-widget-type", "multiselect", tag => {
     if (hasWidgetAttr(tag)) return tag;
     const id = readAttr(tag, "id").toLowerCase();
     const wd = readAttr(tag, "data-wd").toLowerCase();
@@ -195,7 +233,7 @@ export function annotateEvalWidgets(html: string): AnnotateWidgetsResult {
   });
 
   // 4. Workday/custom listbox buttons (`button[aria-haspopup="listbox"]`).
-  out = out.replace(/<button\b[^>]*\baria-haspopup\s*=\s*(?:"listbox"|'listbox'|listbox)[^>]*>/gi, tag => {
+  out = rewriteTags(out, "button", "aria-haspopup", "listbox", tag => {
     if (hasWidgetAttr(tag)) return tag;
     const hint = `${readAttr(tag, "id")} ${readAttr(tag, "aria-label")} ${readAttr(tag, "data-automation-id")}`.toLowerCase();
     const options = hint.includes("country")
@@ -208,15 +246,16 @@ export function annotateEvalWidgets(html: string): AnnotateWidgetsResult {
   });
 
   // 5. Workday split-date wrappers (`data-automation-id="dateInputWrapper"`).
-  out = out.replace(/<div\b[^>]*\bdata-automation-id\s*=\s*(?:"dateInputWrapper"|'dateInputWrapper'|dateInputWrapper)[^>]*>/gi, tag => {
+  out = rewriteTags(out, "div", "data-automation-id", "dateinputwrapper", tag => {
     if (hasWidgetAttr(tag)) return tag;
     annotated++;
     return injectAttr(tag, { kind: "split-date" });
   });
 
   // 6. Workday repeater add buttons (`button[data-automation-id="add-button"]`).
-  out = out.replace(/<button\b[^>]*\bdata-automation-id\s*=\s*(?:"add-button"|'add-button'|add-button)[^>]*>/gi, tag => {
-    if (hasWidgetAttr(tag)) return tag;
+  // Only a Work Experience section's button gets these fields; another section's (Education, Languages) is left as it is.
+  out = rewriteTags(out, "button", "data-automation-id", "add-button", (tag, offset) => {
+    if (hasWidgetAttr(tag) || !inWorkExperience(out, offset)) return tag;
     annotated++;
     return injectAttr(tag, {
       kind: "repeater",
@@ -232,7 +271,7 @@ export function annotateEvalWidgets(html: string): AnnotateWidgetsResult {
   });
 
   // 7. File upload inputs (`<input type="file">`).
-  out = out.replace(/<input\b[^>]*\btype\s*=\s*(?:"file"|'file'|file)[^>]*>/gi, tag => {
+  out = rewriteTags(out, "input", "type", "file", tag => {
     if (hasWidgetAttr(tag)) return tag;
     const id = readAttr(tag, "id").toLowerCase();
     const name = readAttr(tag, "name").toLowerCase();

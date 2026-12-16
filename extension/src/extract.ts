@@ -798,6 +798,38 @@ export function committedWidgetValue(el: HTMLElement): string[] {
   return owned ? selectedOptions(owned) : [];
 }
 
+/**
+ * The text a promoted wrapper combobox shows as its value: the wrapper's own text without the parts that name it (a
+ * <label>, an element its or the input's aria-labelledby points to, or a part whose text is the label) and without
+ * controls or toggle buttons (OWN_TEXT_SKIP, role=button). A part holding both the label and more is read part by part.
+ */
+function wrapperShownText(wrap: HTMLElement, el: HTMLElement, label: string): string {
+  const norm = normalizeLabel(label);
+  const labelIds = new Set(`${wrap.getAttribute("aria-labelledby") ?? ""} ${el.getAttribute("aria-labelledby") ?? ""}`.split(/\s+/).filter(Boolean));
+  const parts: string[] = [];
+  const keep = (t: string) => {
+    const c = clean(t);
+    if (c && !(norm && normalizeLabel(c) === norm)) parts.push(c);
+  };
+  const visit = (n: Element, depth: number) => {
+    for (const c of Array.from(n.childNodes)) {
+      if (c.nodeType === Node.TEXT_NODE) { keep((c as CharacterData).data); continue; }
+      if (c.nodeType !== Node.ELEMENT_NODE) continue;
+      const e = c as Element;
+      if (e.matches(OWN_TEXT_SKIP) || e.localName === "label" || e.getAttribute("role") === "button" || (e.id && labelIds.has(e.id))) continue;
+      const t = ownText(e);
+      if (!t) continue;
+      if (norm && depth < COMBO_WRAPPER_DEPTH && e.children.length > 0 && normalizeLabel(t) !== norm && normalizeLabel(t).includes(norm)) {
+        visit(e, depth + 1);
+        continue;
+      }
+      keep(t);
+    }
+  };
+  visit(wrap, 0);
+  return clean(parts.join(" "));
+}
+
 /** What a combobox/listbox/button dropdown currently shows as chosen; placeholder text is not a value. */
 export function readWidgetValue(el: HTMLElement): string[] {
   // A Workday prompt's answer is its chips; the text in its search box is a query and is never a value.
@@ -812,8 +844,8 @@ export function readWidgetValue(el: HTMLElement): string[] {
     // in the wrapper's text, which takes precedence over an un-cleared search query in the input.
     const wrap = comboWrapperOf(el);
     if (wrap && wrap.localName !== "input") {
-      const shown = ownText(wrap);
-      const wrapLabel = shown ? (widgetLabel(wrap) || widgetLabel(el)) : "";
+      const wrapLabel = widgetLabel(wrap) || widgetLabel(el);
+      const shown = wrapperShownText(wrap, el, wrapLabel);
       if (shown && !PLACEHOLDER_TEXT.test(shown) && (!wrapLabel || normalizeLabel(shown) !== normalizeLabel(wrapLabel))) {
         return [shown];
       }

@@ -897,3 +897,38 @@ describe("multi-select detection stays on the widget's own wrapper", () => {
     expect(isMultiWidget(input as unknown as HTMLElement)).toBe(true);
   });
 });
+
+describe("a wrapper combobox's shown value leaves out its label", () => {
+  // <div role=combobox aria-label=Country><span>Country</span><span>Canada</span><input></div>: the wrapper's text is
+  // "Country" + "Canada"; only "Canada" is the chosen value.
+  test("a label element inside the wrapper is not part of the value", () => {
+    const doc = makeDoc();
+    const wrapper = doc.el("div", { role: "combobox", "aria-label": "Country" });
+    const input = doc.el("input", { type: "text" }) as FInput;
+    wrapper.append(doc.el("span", {}, "Country"), doc.el("span", {}, "Canada"), input);
+    doc.body.append(wrapper);
+    expect(readWidgetValue(input as unknown as HTMLElement)).toEqual(["Canada"]);
+    // An un-cleared search query in the input still loses to the shown value.
+    input.value = "can";
+    expect(readWidgetValue(input as unknown as HTMLElement)).toEqual(["Canada"]);
+  });
+
+  test("an aria-labelledby element inside the wrapper is not part of the value", () => {
+    const doc = makeDoc();
+    const wrapper = doc.el("div", { role: "combobox", "aria-labelledby": "lbl-ctry" });
+    const input = doc.el("input", { type: "text" }) as FInput;
+    wrapper.append(doc.el("span", { id: "lbl-ctry" }, "Country of residence"), doc.el("span", {}, "Canada"), input);
+    doc.body.append(wrapper);
+    expect(readWidgetValue(input as unknown as HTMLElement)).toEqual(["Canada"]);
+  });
+
+  test("a wrapper showing only its label falls back to the input's value", () => {
+    const doc = makeDoc();
+    const wrapper = doc.el("div", { role: "combobox", "aria-label": "Country" });
+    const input = doc.el("input", { type: "text" }) as FInput;
+    wrapper.append(doc.el("label", {}, "Country"), input);
+    doc.body.append(wrapper);
+    input.value = "Canada";
+    expect(readWidgetValue(input as unknown as HTMLElement)).toEqual(["Canada"]);
+  });
+});
