@@ -201,7 +201,8 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
   noFields: r => typeof r === "object" && r !== null && "shown" in r,
   submitPage: r => typeof r === "object" && r !== null
     && ("sent" in r || "code" in r || "error" in r)
-    && ((r as { empty?: unknown }).empty === undefined || typeof (r as { empty?: unknown }).empty === "boolean"),
+    && ((r as { empty?: unknown }).empty === undefined || typeof (r as { empty?: unknown }).empty === "boolean")
+    && ((r as { noAttempt?: unknown }).noAttempt === undefined || typeof (r as { noAttempt?: unknown }).noAttempt === "boolean"),
   checkConfirm: r => typeof r === "object" && r !== null
     && typeof (r as { confirmed?: unknown }).confirmed === "boolean"
     && ((r as { attemptId?: unknown }).attemptId === undefined || typeof (r as { attemptId?: unknown }).attemptId === "string"),
@@ -249,6 +250,11 @@ export interface ToFramesOptions {
    * disconnected mid-flight on the first ask. Use for non-idempotent operations (`submitPage`, `fill`, `capture`).
    */
   idempotent?: boolean;
+  /**
+   * Frames already asked by the caller: they are not asked again, and when no other frame has a listener the
+   * result is empty (asked 0) rather than an injection, since the caller's frames were live.
+   */
+  exclude?: readonly number[];
 }
 
 /** The one frame a field action may message. Throws when the id is not a frame id. */
@@ -274,8 +280,9 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
   const target = tabId;
   const accept = ACCEPT[msg.type] as (r: unknown) => r is T;
   const to = (frameId: number): ToContent => opts.forFrame?.(frameId) ?? msg;
+  const excluded = new Set(opts.exclude ?? []);
   const askIds = async (ids: readonly number[]): Promise<number[]> => {
-    const uniq = [...new Set(ids)];
+    const uniq = [...new Set(ids)].filter(f => !excluded.has(f));
     await opts.beforeAsk?.(uniq);
     return uniq;
   };
@@ -298,7 +305,7 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
     return { result, probedCount: probed.length };
   };
   const first = await ask();
-  if (first.result.asked > 0) return first.result;
+  if (first.result.asked > 0 || excluded.size > 0) return first.result;
   // A non-idempotent request that a live frame may have taken is never resent; with no frame answering, that is a failure,
   // not an empty success (a Save would otherwise report "Saved 0 answers").
   if (opts.idempotent === false && first.probedCount > 0) throw new Error("the page's frame went away before answering; not resent");
@@ -315,8 +322,13 @@ export const MAX_TABS = 64;
 
 /** `origins` maps a frame id to the origin its content script reported; a frame with no entry has no known origin.
  *  `urls` maps a frame id to the page URL the browser put on that frame's sender, never a URL a message claimed.
- *  `hasForm` records frames known to hold form state (from fill/scan replies) so submit can target them directly. */
-interface TabFrames { frames: number[]; at: number; origins?: Record<string, string>; urls?: Record<string, string>; hasForm?: Record<string, boolean> }
+ *  `hasForm` records frames known to hold form state (from fill/scan replies) so submit can target them directly.
+ *  `gens` gives each frame's registration a number no earlier registration of any frame had, so evidence gathered
+ *  from one document is not written onto the next document that reuses its frame id. */
+interface TabFrames {
+  frames: number[]; at: number; origins?: Record<string, string>; urls?: Record<string, string>; hasForm?: Record<string, boolean>;
+  gens?: Record<string, number>;
+}
 
 /** A frame page the browser reported. Anything else (a script URL, an over-long string) is not kept. */
 function keptPage(raw: string | undefined): string | undefined {
@@ -340,8 +352,14 @@ export interface FrameEntry {
 export interface FrameRegistry {
   /** A content script started in this frame (at `origin`, when known). `pageURL` is the browser's frame URL. The newest MAX_FRAMES_PER_TAB frames of a tab are kept. */
   add(tabId: number, frameId: number, origin?: string, pageURL?: string): Promise<void>;
-  /** Record or clear per-frame form presence flags for already-registered frames of a tab. */
-  setHasForm(tabId: number, updates: Readonly<Record<number, boolean>>): Promise<void>;
+  /**
+   * Record or clear per-frame form presence flags for already-registered frames of a tab. With `expect` (from
+   * `generations`, read before the frames were asked), a frame whose registration changed since is left alone:
+   * its evidence came from the document that was replaced.
+   */
+  setHasForm(tabId: number, updates: Readonly<Record<number, boolean>>, expect?: Readonly<Record<number, number>>): Promise<void>;
+  /** Each registered frame's registration number, to pass to `setHasForm` as `expect`. */
+  generations(tabId: number): Promise<Record<number, number>>;
   /** Registered frame IDs currently marked as holding form state, in frame order. */
   formFrames(tabId: number): Promise<number[]>;
   /** The tab's frames; with `origin`, only those registered at exactly that origin. */
@@ -384,12 +402,23 @@ export function createFrameRegistry(d: { store?: FrameStore; now?: () => number 
           if (typeof v === "boolean" && frames.includes(Number(f))) hasForm[f] = v;
         }
       }
-      return { frames, at: e.at, origins, urls, hasForm };
+      const gens: Record<string, number> = {};
+      if (typeof e.gens === "object" && e.gens !== null) {
+        for (const [f, v] of Object.entries(e.gens)) {
+          if (typeof v === "number" && Number.isFinite(v) && frames.includes(Number(f))) gens[f] = v;
+        }
+      }
+      return { frames, at: e.at, origins, urls, hasForm, gens };
     },
     sortKey: e => e.at,
   });
 
   const slot = (tabId: number): string | null => (Number.isInteger(tabId) && tabId >= 0 ? String(tabId) : null);
+  // Registration numbers rise for the life of the worker and start from the clock, so one issued after a restart
+  // (or after the tab's entry was forgotten) is never one an in-flight request captured before.
+  // A tab's stored numbers raise the floor too, so a restarted worker on a clock that has not moved still issues a new one.
+  let lastGen = 0;
+  const nextGen = (floor: number): number => (lastGen = Math.max(now(), lastGen + 1, floor + 1));
 
   return {
     add: (tabId, frameId, origin, pageURL) => table.withLock(async ({ read, write }) => {
@@ -404,7 +433,11 @@ export function createFrameRegistry(d: { store?: FrameStore; now?: () => number 
       const origins: Record<string, string> = {};
       const urls: Record<string, string> = {};
       const hasForm: Record<string, boolean> = {};
+      const gens: Record<string, number> = {};
+      const floor = Math.max(0, ...Object.values(m[k]?.gens ?? {}));
       for (const f of frames) {
+        const g = f === frameId ? nextGen(floor) : m[k]?.gens?.[String(f)];
+        if (typeof g === "number") gens[String(f)] = g;
         const o = f === frameId ? origin : m[k]?.origins?.[String(f)];
         if (typeof o === "string" && o !== "") origins[String(f)] = o;
         const u = f === frameId ? keptPage(pageURL) : m[k]?.urls?.[String(f)];
@@ -414,10 +447,10 @@ export function createFrameRegistry(d: { store?: FrameStore; now?: () => number 
           if (typeof hf === "boolean") hasForm[String(f)] = hf;
         }
       }
-      m[k] = { frames, at: now(), origins, urls, hasForm };
+      m[k] = { frames, at: now(), origins, urls, hasForm, gens };
       await write(m);
     }),
-    setHasForm: (tabId, updates) => table.withLock(async ({ read, write }) => {
+    setHasForm: (tabId, updates, expect) => table.withLock(async ({ read, write }) => {
       const k = slot(tabId);
       if (k === null) return;
       const pairs = Object.entries(updates);
@@ -431,6 +464,7 @@ export function createFrameRegistry(d: { store?: FrameStore; now?: () => number 
         const fid = Number(f);
         if (!isFrameId(fid) || !cur.frames.includes(fid) || typeof v !== "boolean") continue;
         const fk = String(fid);
+        if (expect !== undefined && expect[fid] !== cur.gens?.[fk]) continue;
         if (v) {
           if (hasForm[fk] !== true) { hasForm[fk] = true; changed = true; }
         } else if (fk in hasForm) {
@@ -442,6 +476,17 @@ export function createFrameRegistry(d: { store?: FrameStore; now?: () => number 
       m[k] = { ...cur, at: now(), hasForm };
       await write(m);
     }),
+    generations: async tabId => {
+      const k = slot(tabId);
+      if (k === null) return {};
+      const e = await table.get(k);
+      const out: Record<number, number> = {};
+      for (const f of e?.frames ?? []) {
+        const g = e?.gens?.[String(f)];
+        if (typeof g === "number") out[f] = g;
+      }
+      return out;
+    },
     formFrames: async tabId => {
       const k = slot(tabId);
       if (k === null) return [];

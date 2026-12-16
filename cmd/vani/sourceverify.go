@@ -219,6 +219,13 @@ func verifySourceWith(ctx context.Context, ats posting.ATS, d egress.Doer, opts 
 	if res.Tier == sources.ReadinessQuarantined && opts.StateDir != "" {
 		if err := saveBoardReadiness(opts.StateDir, ats, sources.ReadinessQuarantined, res.Error, at); err != nil {
 			res.Error = strings.TrimSpace(res.Error + "; readiness was not saved: " + err.Error())
+			// The quarantine is not on disk, so the scheduler still reads the
+			// saved tier: report that one, re-read in case the failure came
+			// after the file was replaced.
+			res.Tier = base.Tier
+			if cur, ok := readinessOf(opts.StateDir, ats); ok {
+				res.Tier = cur.Tier
+			}
 		}
 	}
 	return res

@@ -218,8 +218,10 @@ func Resolve(ctx context.Context, d egress.Doer, rawURL string, opts Options) (R
 	}
 
 	// Check 1: Final URL after HTTP redirects (e.g. Workable /j/{code} -> /{account}/j/{code},
-	// or a vanity career page redirecting to an ATS board).
-	if fb, ok := site.MatchStructuredBoard(finalURL, siteHost); ok {
+	// or a vanity career page redirecting to an ATS board). Only a URL on the
+	// vendor's own host counts here; a path-shape guess on another host is left
+	// to the page inspection below and to site.Discover.
+	if fb, ok := site.MatchAuthoritativeBoard(finalURL, siteHost); ok {
 		addCandidate(fb, "redirect", finalURLStr)
 	}
 
@@ -448,8 +450,9 @@ func fetchURL(ctx context.Context, d egress.Doer, initial *url.URL, timeout time
 			nextHost := strings.ToLower(nextURL.Hostname())
 			// Cross-host redirects to a known ATS board URL are matched
 			// deterministically from Location without contacting the ATS host.
+			// A path-shape guess on a non-ATS host is followed and inspected.
 			if !strings.EqualFold(nextHost, currentHost) {
-				if _, ok := site.MatchStructuredBoard(nextURL, currentHost); ok {
+				if _, ok := site.MatchAuthoritativeBoard(nextURL, currentHost); ok {
 					return fetchedResponse{
 						status:         x.Status,
 						header:         x.Header,

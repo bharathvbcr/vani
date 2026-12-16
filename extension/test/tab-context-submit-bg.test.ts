@@ -1683,11 +1683,11 @@ describe("submit fan-out routing to recorded form frames", () => {
     };
     await ask({ type: "fillRun", tabId: 7 }, {});
 
-    // The submit control now lives in frame 0 (the form moved after Fill); frame 1, still flagged, has none.
+    // The submit control now lives in frame 0 (the form moved after Fill); frame 1, still flagged, has none and began no attempt.
     tabSent = [];
     tabReply = (_tabId, msg, frameId) => {
       const m = msg as { type?: string };
-      if (m.type === "submitPage") return frameId === 0 ? { sent: true } : { sent: false, code: "controls" };
+      if (m.type === "submitPage") return frameId === 0 ? { sent: true } : { sent: false, code: "controls", noAttempt: true };
       return undefined;
     };
     const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
@@ -1807,7 +1807,7 @@ describe("submit fan-out routing to recorded form frames", () => {
     nativeSent = [];
     tabReply = (_tabId, msg) => {
       if ((msg as { type?: string }).type !== "submitPage") return undefined;
-      return { sent: false, code: "controls", detail: "Expected one submit control, found none.", empty: true };
+      return { sent: false, code: "controls", detail: "Expected one submit control, found none.", empty: true, noAttempt: true };
     };
     const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
     expect(res).toEqual({ sent: false, code: "controls", detail: "Expected one submit control, found none." });
@@ -1847,5 +1847,103 @@ describe("submit fan-out routing to recorded form frames", () => {
     expect(submitFramesSent()).toEqual([1]);
     await new Promise(r => setTimeout(r, 30));
     expect(fillReports().filter(r => (r.report as { submit?: { outcome?: string } }).submit?.outcome === "blocked")).toHaveLength(0);
+  });
+  test("a targeted frame whose attempt aborted after submitBegin is reported and no other frame is asked to submit", async () => {
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, topSender(7));
+    await ask({ type: "frameReady" }, atsSender(7, 1));
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "fill") {
+        if (frameId === 0) return { outcomes: [], exit: "no_fields", fields: 0 };
+        if (frameId === 1) return { outcomes: [{ label: "Email", filled: true }], exit: "done", fields: 1 };
+      }
+      return undefined;
+    };
+    await ask({ type: "fillRun", tabId: 7 }, {});
+
+    tabSent = [];
+    let frame0Clicks = 0;
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type !== "submitPage") return undefined;
+      if (frameId === 1) {
+        // The SPA moved on while submitBegin was pending: the frame lifts its own pending record and aborts.
+        return ask({ type: "submitBegin", url: IFRAME_URL }, atsSender(7, 1)).then(async b => {
+          const began = b as { attemptId?: string };
+          await ask({ type: "submitClear", abort: true, ...(began.attemptId ? { attemptId: began.attemptId } : {}) }, atsSender(7, 1));
+          return { sent: false, code: "controls", detail: "The page changed before submitting." };
+        });
+      }
+      frame0Clicks++;
+      return { sent: true };
+    };
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toMatchObject({ sent: false, code: "controls", detail: "The page changed before submitting." });
+    expect(frame0Clicks).toBe(0);
+    expect(submitFramesSent()).toEqual([1]);
+  });
+
+  test("a stale form flag asks only the frames not asked yet, so the flagged frame runs Submit once", async () => {
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, topSender(7));
+    await ask({ type: "frameReady" }, atsSender(7, 1));
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "fill") {
+        if (frameId === 0) return { outcomes: [], exit: "no_fields", fields: 0 };
+        if (frameId === 1) return { outcomes: [{ label: "Email", filled: true }], exit: "done", fields: 1 };
+      }
+      return undefined;
+    };
+    await ask({ type: "fillRun", tabId: 7 }, {});
+
+    tabSent = [];
+    const asked: Record<number, number> = {};
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type !== "submitPage") return undefined;
+      asked[frameId] = (asked[frameId] ?? 0) + 1;
+      // Frame 1 keeps a filled field but its submit control moved to frame 0; frame 1 logs its own blocked report.
+      return frameId === 0 ? { sent: true } : { sent: false, code: "controls", noAttempt: true };
+    };
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toEqual({ sent: true });
+    expect(asked).toEqual({ 0: 1, 1: 1 });
+    expect(submitFramesSent()).toEqual([1, 0]);
+  });
+
+  test("a fill reply from a document its frame replaced before the fill settled does not flag the new document", async () => {
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, topSender(7));
+    await ask({ type: "frameReady" }, atsSender(7, 1));
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "fill") {
+        if (frameId === 0) return { outcomes: [], exit: "no_fields", fields: 0 };
+        // Frame 1 answers for its old document, which then reloads and registers again before the fill settles.
+        if (frameId === 1) {
+          return ask({ type: "frameReady" }, atsSender(7, 1, "https://boards.greenhouse.io/embed/job_app?for=acme&token=43"))
+            .then(() => ({ outcomes: [{ label: "Email", filled: true }], exit: "done", fields: 1 }));
+        }
+      }
+      return undefined;
+    };
+    await ask({ type: "fillRun", tabId: 7 }, {});
+    const persistedFrames = sessionData["vani.frames"] as Record<string, { hasForm?: Record<string, boolean> }>;
+    expect(persistedFrames["7"]?.hasForm?.["1"]).toBeUndefined();
+
+    // A later fill answered by the document now in frame 1 records it.
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "fill") {
+        if (frameId === 0) return { outcomes: [], exit: "no_fields", fields: 0 };
+        if (frameId === 1) return { outcomes: [{ label: "Email", filled: true }], exit: "done", fields: 1 };
+      }
+      return undefined;
+    };
+    await ask({ type: "fillRun", tabId: 7 }, {});
+    const again = sessionData["vani.frames"] as Record<string, { hasForm?: Record<string, boolean> }>;
+    expect(again["7"]?.hasForm).toEqual({ "1": true });
   });
 });

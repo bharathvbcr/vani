@@ -79,6 +79,13 @@ func Verify(ctx context.Context, d egress.Doer, opts sources.VerifyOptions) sour
 	p2, err := callPage(2)
 	if err != nil {
 		res.Checks = append(res.Checks, sources.VerifyCheck{Name: "paging", OK: false, Detail: err.Error()})
+	} else if bad := p2.Data.RowErrs(); bad > 0 {
+		// A page whose rows do not decode is not a page the adapter can read.
+		res.Checks = append(res.Checks, sources.VerifyCheck{
+			Name:   "paging",
+			OK:     false,
+			Detail: fmt.Sprintf("page 2: %d of %d rows did not decode", bad, len(p2.Data)),
+		})
 	} else {
 		res.Checks = append(res.Checks, sources.VerifyCheck{
 			Name:   "paging",

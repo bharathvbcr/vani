@@ -707,7 +707,7 @@ func (e *env) discoverURL(rawURL string, active, allow, asJSON bool) error {
 				if err != nil {
 					return err
 				}
-				retryURL := canonicalRetryURL(u, offHost.Target, targetHost)
+				retryURL := canonicalRetryURL(u, offHost, targetHost)
 				res, err = runResolve(doer, retryURL)
 				if err == nil {
 					res.URL = rawURL
@@ -962,11 +962,12 @@ func isCanonicalWWWSibling(from, to string) bool {
 }
 
 // canonicalRetryURL builds the URL to retry active resolution on targetHost:
-// when the redirect came from /robots.txt, it preserves the original URL's
-// path and query on targetHost; otherwise it uses the redirected target URL.
-func canonicalRetryURL(orig, target *url.URL, targetHost string) string {
-	if target != nil && target.Path != "/robots.txt" {
-		return target.String()
+// when the redirect came from the robots.txt read (whatever path the policy
+// moved to), it preserves the original URL's path and query on targetHost;
+// a page redirect retries its own target.
+func canonicalRetryURL(orig *url.URL, offHost *site.OffHostRedirectError, targetHost string) string {
+	if offHost != nil && !offHost.Robots && offHost.Target != nil {
+		return offHost.Target.String()
 	}
 	cloned := *orig
 	cloned.Scheme = "https"

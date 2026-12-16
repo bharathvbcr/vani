@@ -138,6 +138,46 @@ func TestVerifyUsesStableLinkNormalizationAndBounds(t *testing.T) {
 	})
 }
 
+func TestVerifyStabilityFailsOnUndecodableRepeatedRow(t *testing.T) {
+	// Page 1 has two rows; the repeat keeps row 1 identical and returns row 2
+	// with a numeric redirect_url. The one comparison that still decodes
+	// matches, so skipping the bad row would report stable links.
+	page1Calls := 0
+	doer := verifyFuncDoer(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "/search/1") {
+			page1Calls++
+			if page1Calls == 1 {
+				return verifyJSONResp(200, `{"count":2,"results":[
+					{"id":"41","title":"Engineer","redirect_url":"https://www.adzuna.com/land/ad/41?v=ok"},
+					{"id":"42","title":"Engineer","redirect_url":"https://www.adzuna.com/land/ad/42?v=ok"}]}`), nil
+			}
+			return verifyJSONResp(200, `{"count":2,"results":[
+				{"id":"41","title":"Engineer","redirect_url":"https://www.adzuna.com/land/ad/41?v=ok"},
+				{"id":"42","title":"Engineer","redirect_url":42}]}`), nil
+		}
+		return verifyJSONResp(200, `{"count":2,"results":[]}`), nil
+	})
+	res := Verify(context.Background(), doer, sources.VerifyOptions{
+		AdzunaCreds: func(context.Context) (string, string, error) { return "id1", "key1", nil },
+		Wait:        func(context.Context, time.Duration) error { return nil },
+	})
+	if res.OK {
+		t.Fatalf("expected failure when a repeated row does not decode, got checks=%+v", res.Checks)
+	}
+	found := false
+	for _, c := range res.Checks {
+		if c.Name == "redirect_url_stability" {
+			found = true
+			if c.OK || !strings.Contains(c.Detail, "did not decode") {
+				t.Errorf("redirect_url_stability = %+v, want a failed check naming the undecodable row", c)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no redirect_url_stability check in %+v", res.Checks)
+	}
+}
+
 func TestVerifyAuthFailureAndSecretRedaction(t *testing.T) {
 	const secretID = "secret-app-id-xyz"
 	const secretKey = "secret-app-key-abc"

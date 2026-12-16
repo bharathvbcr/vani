@@ -963,6 +963,21 @@ func TestClassifyHostMatchesSharedVectors(t *testing.T) {
 	}
 }
 
+func TestEffectivePortalIndeedDoubleDotFallsBackToTopHost(t *testing.T) {
+	// extension/src/background.ts picks classifyHost(host) ?? classifyHost(topHost); in
+	// TypeScript "indeed.com.." is not Indeed, so the report belongs to the top host.
+	for _, tc := range []struct{ host, want string }{
+		{"indeed.com..", "greenhouse"},
+		{"indeed.com.", "indeed"},
+		{"indeed.com", "indeed"},
+	} {
+		ln := &Line{Host: tc.host, TopHost: "boards.greenhouse.io", Report: Report{Portal: "other"}}
+		if got := effectivePortal(ln); got != tc.want {
+			t.Errorf("effectivePortal(host=%q, top=greenhouse) = %q, want %q", tc.host, got, tc.want)
+		}
+	}
+}
+
 func TestEffectivePortalHistoricalGreenhouseRepro(t *testing.T) {
 	// Reproduces the 3-report boards.greenhouse.io log:
 	// 1 content-script fill report stamped "greenhouse" + 2 historical background reports stamped "other".

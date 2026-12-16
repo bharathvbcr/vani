@@ -76,6 +76,62 @@ func TestVerifyRetriesUpstream429ToolError(t *testing.T) {
 	}
 }
 
+func TestVerifyFailsPagingOnUndecodablePage2Rows(t *testing.T) {
+	row, _ := json.Marshal(map[string]string{
+		"guid":           verifyOKGUID,
+		"title":          "Go Developer",
+		"companyName":    "TechCo",
+		"detailsPageUrl": "https://www.dice.com/job-detail/" + verifyOKGUID,
+	})
+	for _, tc := range []struct {
+		name   string
+		page2  string
+		wantOK bool
+	}{
+		{"numeric guid on page 2", `[{"guid":123}]`, false},
+		{"non-object row on page 2", `["x"]`, false},
+		{"valid empty page 2", `[]`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doer := verifyFuncDoer(func(req *http.Request) (*http.Response, error) {
+				body, _ := io.ReadAll(req.Body)
+				var rpc struct {
+					ID     any    `json:"id"`
+					Method string `json:"method"`
+					Params struct {
+						Arguments struct {
+							Page int `json:"page_number"`
+						} `json:"arguments"`
+					} `json:"params"`
+				}
+				_ = json.Unmarshal(body, &rpc)
+				switch rpc.Method {
+				case "initialize":
+					return verifyJSONResp(200, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}`), nil
+				case "notifications/initialized":
+					return verifyJSONResp(202, ``), nil
+				default:
+					idJSON, _ := json.Marshal(rpc.ID)
+					data := "[" + string(row) + "]"
+					if rpc.Params.Arguments.Page == 2 {
+						data = tc.page2
+					}
+					return verifyJSONResp(200, `{"jsonrpc":"2.0","id":`+string(idJSON)+`,"result":{"structuredContent":{"data":`+data+`,"metadata":{"page":1,"pageSize":10,"total":2,"totalPages":2}}}}`), nil
+				}
+			})
+			res := Verify(context.Background(), doer, sources.VerifyOptions{})
+			if res.OK != tc.wantOK {
+				t.Fatalf("OK = %v, want %v (err=%q checks=%+v)", res.OK, tc.wantOK, res.Error, res.Checks)
+			}
+			for _, c := range res.Checks {
+				if c.Name == "paging" && c.OK != tc.wantOK {
+					t.Errorf("paging check = %+v, want OK=%v", c, tc.wantOK)
+				}
+			}
+		})
+	}
+}
+
 func TestVerifyUsesCheckIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name, guid, page string

@@ -111,6 +111,46 @@ func TestVerifyEnforcesStrictGUIDAndCompanySlugRules(t *testing.T) {
 	}
 }
 
+func TestVerifyFailsPagingOnUndecodablePage2Rows(t *testing.T) {
+	const page1 = `{
+		"totalCount": 2,
+		"jobs": [{
+			"guid": "https://himalayas.app/companies/cloudco/jobs/platform-engineer",
+			"title": "Platform Engineer",
+			"companyName": "CloudCo",
+			"companySlug": "cloudco",
+			"applicationLink": "https://himalayas.app/companies/cloudco/jobs/platform-engineer"
+		}]
+	}`
+	for _, tc := range []struct {
+		name   string
+		page2  string
+		wantOK bool
+	}{
+		{"numeric guid on page 2", `{"totalCount":2,"jobs":[{"guid":123}]}`, false},
+		{"non-object row on page 2", `{"totalCount":2,"jobs":[7]}`, false},
+		{"valid empty page 2", `{"totalCount":2,"jobs":[]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doer := verifyFuncDoer(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Query().Get("page") == "1" {
+					return verifyJSONResp(200, page1), nil
+				}
+				return verifyJSONResp(200, tc.page2), nil
+			})
+			res := Verify(context.Background(), doer, sources.VerifyOptions{})
+			if res.OK != tc.wantOK {
+				t.Fatalf("OK = %v, want %v (err=%q checks=%+v)", res.OK, tc.wantOK, res.Error, res.Checks)
+			}
+			for _, c := range res.Checks {
+				if c.Name == "paging" && c.OK != tc.wantOK {
+					t.Errorf("paging check = %+v, want OK=%v", c, tc.wantOK)
+				}
+			}
+		})
+	}
+}
+
 func TestVerifyExplainErrOnAuthAndKeyless429(t *testing.T) {
 	t.Run("keyless 429 explains VANI_HIMALAYAS_API_KEY", func(t *testing.T) {
 		doer := verifyFuncDoer(func(req *http.Request) (*http.Response, error) {

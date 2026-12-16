@@ -57,6 +57,10 @@ type OffHostRedirectError struct {
 	Domain string
 	Target *url.URL
 	Err    error
+	// Robots is true when the redirect came from Domain's robots.txt read:
+	// Target is then a policy file (any path, "/static/robots.txt" too), never
+	// the page the caller asked for, so a retry keeps the caller's own path.
+	Robots bool
 }
 
 func (e *OffHostRedirectError) Error() string {
@@ -213,7 +217,7 @@ func readRobotsUncached(ctx context.Context, d egress.Doer, host string, timeout
 				}
 			}
 			if errors.Is(err, egress.ErrNotAllowed) && !strings.EqualFold(current.Hostname(), host) {
-				return fail(&OffHostRedirectError{Domain: host, Target: current, Err: err})
+				return fail(&OffHostRedirectError{Domain: host, Target: current, Err: err, Robots: true})
 			}
 			return fail(err)
 		}

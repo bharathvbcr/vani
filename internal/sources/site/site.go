@@ -592,6 +592,28 @@ func MatchStructuredBoard(u *url.URL, domain string) (sources.Board, bool) {
 	return matchStructuredBoard(u, domain)
 }
 
+// MatchAuthoritativeBoard is MatchStructuredBoard limited to URLs on the ATS
+// vendor's own host (sources.BoardFromURL, a Greenhouse embed, *.avature.net,
+// *.eightfold.ai), where the URL alone names the board. The path-shape matches
+// on any other host (TalentBrew and Avature paths on domain, Eightfold's
+// careers.* /careers?domain= form) are guesses only the page can confirm, so
+// they are not returned here.
+func MatchAuthoritativeBoard(u *url.URL, domain string) (sources.Board, bool) {
+	b, ok := matchStructuredBoard(u, domain)
+	if !ok {
+		return sources.Board{}, false
+	}
+	host := strings.ToLower(u.Hostname())
+	if _, known, err := sources.BoardFromURL(u); known && err == nil {
+		return b, true
+	}
+	if host == "boards.greenhouse.io" || host == "job-boards.greenhouse.io" ||
+		strings.HasSuffix(host, ".avature.net") || strings.HasSuffix(host, ".eightfold.ai") {
+		return b, true
+	}
+	return sources.Board{}, false
+}
+
 func matchStructuredBoard(u *url.URL, domain string) (sources.Board, bool) {
 	if u == nil {
 		return sources.Board{}, false

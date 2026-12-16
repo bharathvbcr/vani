@@ -164,10 +164,13 @@ func Verify(ctx context.Context, d egress.Doer, opts sources.VerifyOptions) sour
 		sources.FinalizeVerifyResult(&res)
 		return res
 	}
-	compared, drifted := 0, 0
+	compared, drifted, undecoded := 0, 0, 0
 	for _, raw := range p1Again.Results {
 		r := decodeRow(raw)
 		if r.err != nil {
+			// A repeated row that no longer decodes is a failed comparison,
+			// not one to leave out: skipping it would shrink the evidence.
+			undecoded++
 			continue
 		}
 		prev, ok := links1[r.id]
@@ -181,6 +184,12 @@ func Verify(ctx context.Context, d egress.Doer, opts sources.VerifyOptions) sour
 		}
 	}
 	switch {
+	case undecoded > 0:
+		res.Checks = append(res.Checks, sources.VerifyCheck{
+			Name:   "redirect_url_stability",
+			OK:     false,
+			Detail: fmt.Sprintf("%d of %d rows of the repeated page 1 did not decode", undecoded, len(p1Again.Results)),
+		})
 	case compared == 0:
 		// Nothing to compare (an empty search, or two first pages sharing no
 		// id) proves nothing: inconclusive, so the board keeps its tier.

@@ -185,7 +185,7 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
 
   function withDom<T>(
     elements: unknown[],
-    run: (submit: () => Promise<{ sent: boolean; code?: string; detail?: string; empty?: boolean }>) => Promise<T>,
+    run: (submit: () => Promise<{ sent: boolean; code?: string; detail?: string; empty?: boolean; noAttempt?: boolean }>) => Promise<T>,
   ): Promise<T> {
     const doc = page.doc as {
       body: { innerText: string; textContent: string } | null;
@@ -523,6 +523,8 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
         expect(res.sent).toBe(false);
         expect(res.code).toBe("controls");
         expect(res.empty).toBeUndefined();
+        // No attempt began: the background may read this as a stale form flag.
+        expect(res.noAttempt).toBe(true);
       });
       await settle();
       expect(fillReports()).toHaveLength(1);
@@ -539,6 +541,7 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
         expect(res.sent).toBe(false);
         expect(res.code).toBe("controls");
         expect(res.empty).toBe(true);
+        expect(res.noAttempt).toBe(true);
       });
       await settle();
       expect(fillReports()).toHaveLength(0);
@@ -571,6 +574,8 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
         const res = await submit();
         expect(res.sent).toBe(false);
         expect(res.code).toBe("controls");
+        // The attempt began (submitBegin answered ok): an abort is never a stale-flag reply.
+        expect(res.noAttempt).toBeUndefined();
       });
       await settle();
       expect(fillReports()).toHaveLength(1);

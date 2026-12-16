@@ -684,6 +684,13 @@ func classifyHost(host string) string {
 	case "Naukri":
 		return "naukri"
 	case "Indeed":
+		// jobsites.ts matches Indeed against the once-normalized host, while
+		// LinkedIn, Glassdoor and Naukri go through jobSiteOf, which trims
+		// a second trailing dot; posting's lookup trims that second dot for
+		// all four, so a host still ending in "." here is not Indeed in TS.
+		if strings.HasSuffix(h, ".") {
+			return ""
+		}
 		return "indeed"
 	default:
 		return ""

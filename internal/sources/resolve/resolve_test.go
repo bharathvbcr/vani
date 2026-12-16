@@ -1018,3 +1018,87 @@ func TestResolveATSRedirectShortCircuitAndSiteHostPropagation(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveHeuristicVanityMatchIsInspectedNotTrusted(t *testing.T) {
+	// careers.<host>/careers?domain=<d> only looks like Eightfold; the page
+	// itself embeds Greenhouse. Resolution must read the page, not report an
+	// Eightfold board from the URL shape.
+	const vanity = "https://careers.acme.example/careers?domain=acme.example"
+	page := srctest.Reply{
+		Status: 200,
+		Header: http.Header{"Content-Type": {"text/html"}},
+		Body:   []byte(`<html><head><title>Acme</title></head><body><iframe src="https://boards.greenhouse.io/acme"></iframe></body></html>`),
+	}
+	allow := srctest.Reply{Status: 200, Body: []byte("User-agent: *\nAllow: /\n")}
+	for _, tc := range []struct {
+		name  string
+		input string
+		extra map[string]srctest.Reply
+	}{
+		{
+			name:  "redirect to heuristic vanity URL",
+			input: "https://acme.example/jobs",
+			extra: map[string]srctest.Reply{
+				"https://acme.example/robots.txt": allow,
+				"https://acme.example/jobs": {
+					Status: http.StatusFound,
+					Header: http.Header{"Location": {vanity}},
+				},
+			},
+		},
+		{name: "heuristic vanity URL given directly", input: vanity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			replies := map[string]srctest.Reply{
+				"https://careers.acme.example/robots.txt": allow,
+				vanity: page,
+			}
+			for k, v := range tc.extra {
+				replies[k] = v
+			}
+			d := srctest.New(replies)
+			res, err := Resolve(context.Background(), d, tc.input, Options{Active: true})
+			if err != nil {
+				t.Fatalf("Resolve: %v", err)
+			}
+			if len(res.Boards) != 1 {
+				t.Fatalf("boards = %+v, want only the embedded Greenhouse board", res.Boards)
+			}
+			b := res.Boards[0].Board
+			if b.ATS != posting.Greenhouse || b.Token != "acme" {
+				t.Errorf("board = %+v, want gh/acme", b)
+			}
+			fetched := false
+			for _, u := range d.URLs() {
+				if u == vanity {
+					fetched = true
+				}
+			}
+			if !fetched {
+				t.Errorf("vanity page was not inspected: %v", d.URLs())
+			}
+		})
+	}
+
+	t.Run("redirect to the vendor's own Eightfold host still short-circuits", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.example/robots.txt": allow,
+			"https://acme.example/jobs": {
+				Status: http.StatusFound,
+				Header: http.Header{"Location": {"https://acme.eightfold.ai/careers?domain=acme.example"}},
+			},
+		})
+		res, err := Resolve(context.Background(), d, "https://acme.example/jobs", Options{Active: true})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if len(res.Boards) != 1 || res.Boards[0].Board.ATS != posting.Eightfold {
+			t.Fatalf("boards = %+v, want one Eightfold board", res.Boards)
+		}
+		for _, u := range d.URLs() {
+			if strings.Contains(u, "eightfold.ai") {
+				t.Errorf("contacted the ATS host: %v", d.URLs())
+			}
+		}
+	})
+}

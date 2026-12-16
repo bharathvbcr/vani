@@ -1166,6 +1166,45 @@ func TestDiscoverURLCanonicalWWWAndATSRedirect(t *testing.T) {
 		}
 	})
 
+	t.Run("robots.txt redirect to another policy path keeps the requested page", func(t *testing.T) {
+		cfgPath, _ := setup(t)
+		mustCode(t, 0, "init")
+
+		replies := map[string]srctest.Reply{
+			"https://acme.com/robots.txt": {
+				Status: http.StatusMovedPermanently,
+				Header: http.Header{"Location": {"https://www.acme.com/static/robots.txt"}},
+			},
+			"https://www.acme.com/robots.txt":        {Status: 200, Body: []byte("User-agent: *\nAllow: /\n")},
+			"https://www.acme.com/static/robots.txt": {Status: 200, Body: []byte("User-agent: *\nAllow: /\n")},
+			"https://www.acme.com/careers?x=1": {
+				Status: http.StatusFound,
+				Header: http.Header{"Location": {"https://jobs.lever.co/acme"}},
+			},
+		}
+		var requested []string
+		oldResolve := newResolveDoer
+		newResolveDoer = func(allowed []string) (egress.Doer, error) {
+			return makeAllowlistDoer(allowed, replies, &requested), nil
+		}
+		t.Cleanup(func() { newResolveDoer = oldResolve })
+
+		out, _ := mustCode(t, 0, "watchlist", "discover", "--url", "https://acme.com/careers?x=1", "--resolve", "--allow-host", "--json")
+		var doc urlDiscoverJSON
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatalf("decode json: %v\n%s", err, out)
+		}
+		if len(doc.Boards) != 1 || doc.Boards[0].ATS != "lv" || doc.Boards[0].Token != "acme" {
+			t.Fatalf("unexpected boards: %+v (requested %v)", doc.Boards, requested)
+		}
+		if !slices.Contains(requested, "https://www.acme.com/careers?x=1") {
+			t.Errorf("requested = %v, want the original page on www.acme.com", requested)
+		}
+		if !slices.Contains(watchlistOf(t, cfgPath).AllowedHosts, "www.acme.com") {
+			t.Errorf("allowed_hosts missing www.acme.com")
+		}
+	})
+
 	t.Run("without --allow-host fails closed on unallowed www redirect", func(t *testing.T) {
 		cfgPath, _ := setup(t)
 		mustCode(t, 0, "init")
