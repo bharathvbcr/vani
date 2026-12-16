@@ -14,6 +14,7 @@ import type { RelevanceResult } from "./relevance";
 import type { PortalInfo } from "./portal";
 import type { RepeatApply } from "./repeatapplywire";
 import type { FormAuditReport } from "./formaudit";
+import type { ChallengeGate } from "./gates";
 import { type FillReport, validateFillReport } from "./fillreportwire";
 import type { JobKind } from "./suggestjob";
 import { type IngestJob, type IngestPage, ingestJobsProblem } from "./ingest";
@@ -573,13 +574,15 @@ export interface ScanReply {
   formNote?: string;
   portal?: PortalInfo;
   job?: JobInfo;
+  /** Active CAPTCHA or MFA verification challenge detected on this frame. */
+  challengeGate?: ChallengeGate;
 }
 /**
- * Why a frame's fill ended: it filled (or found nothing to), it had no form field at all, it could not read the saved answers, or
- * Vani is turned off on the site. Zero outcomes mean any of these, so a frame says which; a frame that does not (an older one, an
- * attachResume reply) says nothing, and nothing is assumed about it.
+ * Why a frame's fill ended: it filled (or found nothing to), it had no form field at all, it could not read the saved answers,
+ * Vani is turned off on the site, or automation paused for a CAPTCHA/MFA challenge gate. Zero outcomes mean any of these, so a
+ * frame says which; a frame that does not (an older one, an attachResume reply) says nothing, and nothing is assumed about it.
  */
-export const FILL_EXITS = ["done", "no_fields", "no_bank", "disabled"] as const;
+export const FILL_EXITS = ["done", "no_fields", "no_bank", "disabled", "paused"] as const;
 export type FillExit = (typeof FILL_EXITS)[number];
 /** `fields`: how many form fields the frame found (never less than its outcomes). */
 export interface FillReply { outcomes: FillOutcome[]; exit?: FillExit; fields?: number }

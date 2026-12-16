@@ -19,7 +19,7 @@ import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin-host";
 import { scoreWord } from "./jobrow";
 import { deduplicatedSourceNotes, renderSourceAttributionElement, renderSourceAttributionFooter, sourceNoteOf } from "./attribution";
 import type { PortalInfo } from "./portal";
-import type { FormAuditReport } from "./formaudit";
+import { aggregateFormAudits, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { draftStartError, type JobInfo } from "./draft";
 import { UNDRAFTED_NOTE, draftButton, draftEnabled, isDraftOffer } from "./suggest";
@@ -94,32 +94,8 @@ async function scanTabExtended(): Promise<TabScanExtended> {
     r.answered[0]?.reply;
   const job = jobReply?.job;
 
-  // Aggregate form audit across all frames
-  let totalFields = 0;
-  let missedCount = 0;
-  let fileMissing = false;
-  let isReadyToSubmit = true;
-  const missed: Array<FormAuditReport["missed"][number] & { frameId?: number }> = [];
-
-  for (const a of r.answered) {
-    if (a.reply.audit) {
-      totalFields += a.reply.audit.totalFields;
-      missedCount += a.reply.audit.missedCount;
-      fileMissing = fileMissing || a.reply.audit.fileMissing;
-      isReadyToSubmit = isReadyToSubmit && a.reply.audit.isReadyToSubmit;
-      for (const m of a.reply.audit.missed) {
-        missed.push({ ...m, frameId: a.frameId });
-      }
-    }
-  }
-
-  const audit: FormAuditReport = {
-    totalFields,
-    missedCount,
-    missed,
-    fileMissing,
-    isReadyToSubmit: missedCount === 0,
-  };
+  // Aggregate form audit across all frames, preserving challenge_gate blockers
+  const audit = aggregateFormAudits(r.answered.map(a => ({ frameId: a.frameId, audit: a.reply.audit })));
 
   const primary = r.answered.find(a => a.frameId === 0)?.reply ?? r.answered[0]?.reply;
 
@@ -1926,7 +1902,7 @@ function syncSubmit(): void {
 }
 
 function renderMissedChecklist(audit?: FormAuditReport): void {
-  submitReady = !!audit && audit.missedCount === 0;
+  submitReady = !!audit && audit.isReadyToSubmit && audit.missedCount === 0;
   syncSubmit();
   const card = $("#missed-card");
   if (!card) return;
@@ -1954,6 +1930,12 @@ function renderMissedChecklist(audit?: FormAuditReport): void {
     desc.title = m.description;
 
     descWrap.append(icon, desc);
+
+    if (m.reason === "challenge_gate" || m.refIndex < 0) {
+      li.append(descWrap);
+      list.append(li);
+      continue;
+    }
 
     const jump = document.createElement("button");
     jump.className = "sm";
