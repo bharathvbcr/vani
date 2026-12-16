@@ -17,6 +17,8 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/adzuna"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 type funcDoer func(*http.Request) (*http.Response, error)
@@ -30,6 +32,8 @@ func jsonResp(status int, body string) *http.Response {
 		Body:       io.NopCloser(strings.NewReader(body)),
 	}
 }
+
+func noVerifyWait(context.Context, time.Duration) error { return nil }
 
 func TestVerifyAdzunaPromotesToVerifiedAndChecksAllAssumptions(t *testing.T) {
 	stateDir := t.TempDir()
@@ -80,7 +84,8 @@ func TestVerifyAdzunaPromotesToVerifiedAndChecksAllAssumptions(t *testing.T) {
 		AdzunaCreds: func(context.Context) (string, string, error) {
 			return secretAppID, secretAppKey, nil
 		},
-		Now: func() time.Time { return fixedNow },
+		Wait: noVerifyWait,
+		Now:  func() time.Time { return fixedNow },
 	})
 	if !res.OK {
 		t.Fatalf("verify adzuna failed: err=%q checks=%+v", res.Error, res.Checks)
@@ -450,11 +455,12 @@ func TestVerifyAdzunaStabilityNeedsAComparison(t *testing.T) {
 			res := verifySourceWith(context.Background(), posting.Adzuna, doer, verifyOptions{
 				StateDir:    stateDir,
 				AdzunaCreds: func(context.Context) (string, string, error) { return "id-1", "key-1", nil },
+				Wait:        noVerifyWait,
 			})
 			if res.OK || res.Tier == sources.ReadinessVerified {
 				t.Fatalf("verify passed with nothing compared: %+v", res)
 			}
-			var stab *verifyCheck
+			var stab *sources.VerifyCheck
 			for i := range res.Checks {
 				if res.Checks[i].Name == "redirect_url_stability" {
 					stab = &res.Checks[i]
@@ -486,6 +492,224 @@ func TestVerifyDiceRefusesRowsTheAdapterRefuses(t *testing.T) {
 			}
 			if got, ok := readinessOf(stateDir, posting.Dice); ok && !got.VerifiedAt.IsZero() {
 				t.Errorf("persisted readiness = %+v, want no verification recorded", got)
+			}
+		})
+	}
+}
+
+func TestVerifyAdzunaHighCountAndPacing(t *testing.T) {
+	stateDir := t.TempDir()
+	const totalCount = 60000
+	const wantPastPage = 1202 // 60000/50 + 2, past old 1000 clamp
+
+	var waits []time.Duration
+	clk := time.Date(2026, 4, 10, 12, 0, 0, 0, time.UTC)
+	doer := funcDoer(func(req *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasSuffix(req.URL.Path, "/search/1"):
+			return jsonResp(200, fmt.Sprintf(`{
+				"count": %d,
+				"results": [{
+					"id": "1001",
+					"title": "Staff Go Engineer",
+					"redirect_url": "http://www.adzuna.com/land/ad/1001?utm%%5Fsource=x&v=1"
+				}]
+			}`, totalCount)), nil
+		case strings.HasSuffix(req.URL.Path, fmt.Sprintf("/search/%d", wantPastPage)):
+			return jsonResp(200, fmt.Sprintf(`{"count": %d, "results": []}`, totalCount)), nil
+		default:
+			t.Errorf("unexpected Adzuna path %q", req.URL.Path)
+			return jsonResp(404, `{}`), nil
+		}
+	})
+
+	res := verifySourceWith(context.Background(), posting.Adzuna, doer, verifyOptions{
+		Query:    "software engineer",
+		Country:  "us",
+		StateDir: stateDir,
+		AdzunaCreds: func(context.Context) (string, string, error) {
+			return "app-id-high", "app-key-high", nil
+		},
+		Now: func() time.Time { return clk },
+		Wait: func(_ context.Context, d time.Duration) error {
+			waits = append(waits, d)
+			clk = clk.Add(d)
+			return nil
+		},
+	})
+	if !res.OK || res.Tier != sources.ReadinessVerified {
+		t.Fatalf("verify adzuna high-count failed: err=%q tier=%q checks=%+v", res.Error, res.Tier, res.Checks)
+	}
+	if len(waits) != 2 || waits[0] != adzuna.MinGap || waits[1] != adzuna.MinGap {
+		t.Fatalf("waits = %v, want two %v waits", waits, adzuna.MinGap)
+	}
+	if got, _ := readinessOf(stateDir, posting.Adzuna); got.Tier != sources.ReadinessVerified {
+		t.Fatalf("persisted tier = %q, want verified", got.Tier)
+	}
+}
+
+func TestVerifyHimalayasCredsErrorAndStrictRules(t *testing.T) {
+	t.Run("HmlCreds error fails without keyless fallback", func(t *testing.T) {
+		stateDir := t.TempDir()
+		called := false
+		doer := funcDoer(func(req *http.Request) (*http.Response, error) {
+			called = true
+			return jsonResp(200, `{"totalCount":0,"jobs":[]}`), nil
+		})
+		res := verifySourceWith(context.Background(), posting.Himalayas, doer, verifyOptions{
+			StateDir: stateDir,
+			HmlCreds: func(context.Context) (string, error) { return "", errors.New("keychain unavailable") },
+		})
+		if res.OK {
+			t.Fatalf("expected failure on HmlCreds error")
+		}
+		if called {
+			t.Fatalf("unexpected HTTP request after HmlCreds error")
+		}
+		if !strings.Contains(res.Error, "keychain unavailable") {
+			t.Fatalf("error = %q, want keychain unavailable", res.Error)
+		}
+	})
+
+	t.Run("companySlug mismatch fails link_stability", func(t *testing.T) {
+		stateDir := t.TempDir()
+		doer := funcDoer(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Query().Get("page") == "1" {
+				return jsonResp(200, `{
+					"totalCount": 1,
+					"jobs": [{
+						"guid": "https://himalayas.app/companies/cloudco/jobs/platform-engineer",
+						"title": "Platform Engineer",
+						"companyName": "CloudCo",
+						"companySlug": "wrongco",
+						"applicationLink": "https://himalayas.app/companies/cloudco/jobs/platform-engineer"
+					}]
+				}`), nil
+			}
+			return jsonResp(200, `{"totalCount": 1, "jobs": []}`), nil
+		})
+		res := verifySourceWith(context.Background(), posting.Himalayas, doer, verifyOptions{
+			StateDir: stateDir,
+		})
+		if res.OK {
+			t.Fatalf("expected failure on companySlug mismatch, got %+v", res)
+		}
+	})
+}
+
+func TestVerifyDiceRetriesUpstream429ToolError(t *testing.T) {
+	t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, _ time.Duration) error { return ctx.Err() }))
+	stateDir := t.TempDir()
+	row, _ := json.Marshal(map[string]string{
+		"guid":           diceOKGUID,
+		"title":          "Go Developer",
+		"companyName":    "TechCo",
+		"detailsPageUrl": "https://www.dice.com/job-detail/" + diceOKGUID,
+	})
+	var searchCalls int
+	doer := funcDoer(func(req *http.Request) (*http.Response, error) {
+		body, _ := io.ReadAll(req.Body)
+		var rpc struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.Unmarshal(body, &rpc)
+		switch rpc.Method {
+		case "initialize":
+			return &http.Response{
+				StatusCode: 200,
+				Header: http.Header{
+					"Content-Type":   []string{"application/json"},
+					"Mcp-Session-Id": []string{"sess-dice-429"},
+				},
+				Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}`)),
+			}, nil
+		case "notifications/initialized":
+			return jsonResp(202, ``), nil
+		default:
+			searchCalls++
+			idJSON, _ := json.Marshal(rpc.ID)
+			if searchCalls == 1 {
+				return jsonResp(200, `{"jsonrpc":"2.0","id":`+string(idJSON)+`,"result":{"isError":true,"content":[{"type":"text","text":"API request failed with status 502: The Job Search API request failed with status 429"}]}}`), nil
+			}
+			return jsonResp(200, `{"jsonrpc":"2.0","id":`+string(idJSON)+`,"result":{"structuredContent":{"data":[`+string(row)+`],"metadata":{"page":1,"pageSize":10,"total":1,"totalPages":1}}}}`), nil
+		}
+	})
+
+	res := verifySourceWith(context.Background(), posting.Dice, doer, verifyOptions{StateDir: stateDir})
+	if !res.OK || res.Tier != sources.ReadinessVerified {
+		t.Fatalf("verify dice after 429 retry failed: err=%q tier=%q checks=%+v", res.Error, res.Tier, res.Checks)
+	}
+	if searchCalls != 3 {
+		t.Fatalf("searchCalls = %d, want 3", searchCalls)
+	}
+	if got, _ := readinessOf(stateDir, posting.Dice); got.Tier != sources.ReadinessVerified {
+		t.Fatalf("persisted tier = %q, want verified", got.Tier)
+	}
+}
+
+func TestVerifyZipRecruiterQuarantinesOnSearchJobs403And429(t *testing.T) {
+	t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, _ time.Duration) error { return ctx.Err() }))
+
+	for _, tc := range []struct {
+		name       string
+		failStage  string // "offset0" or "offset5"
+		failStatus int
+	}{
+		{"offset 0 HTTP 403", "offset0", http.StatusForbidden},
+		{"offset 0 HTTP 429", "offset0", http.StatusTooManyRequests},
+		{"offset 5 HTTP 403", "offset5", http.StatusForbidden},
+		{"offset 5 HTTP 429", "offset5", http.StatusTooManyRequests},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			// Start from Verified so persistence of ReadinessQuarantined is proven.
+			if err := saveBoardReadiness(stateDir, posting.ZipRecruiter, sources.ReadinessVerified, "previously verified", time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+			doer := funcDoer(func(req *http.Request) (*http.Response, error) {
+				body, _ := io.ReadAll(req.Body)
+				var rpc struct {
+					ID     any    `json:"id"`
+					Method string `json:"method"`
+					Params struct {
+						Arguments map[string]any `json:"arguments"`
+					} `json:"params"`
+				}
+				_ = json.Unmarshal(body, &rpc)
+				switch rpc.Method {
+				case "initialize":
+					return &http.Response{
+						StatusCode: 200,
+						Header: http.Header{
+							"Content-Type":   []string{"application/json"},
+							"Mcp-Session-Id": []string{"sess-zr"},
+						},
+						Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}`)),
+					}, nil
+				case "notifications/initialized":
+					return jsonResp(202, ``), nil
+				default:
+					_, hasOffset := rpc.Params.Arguments["offset"]
+					if (!hasOffset && tc.failStage == "offset0") || (hasOffset && tc.failStage == "offset5") {
+						resp := jsonResp(tc.failStatus, `{"error":"blocked"}`)
+						resp.Header.Set("Retry-After", "0")
+						return resp, nil
+					}
+					idJSON, _ := json.Marshal(rpc.ID)
+					return jsonResp(200, `{"jsonrpc":"2.0","id":`+string(idJSON)+`,"result":{"structuredContent":{"status":"OK","meta":{"count":1,"total":1},"results":[{"listing_key":"zr-key-1","title":"Systems Engineer"}]}}}`), nil
+				}
+			})
+
+			res := verifySourceWith(context.Background(), posting.ZipRecruiter, doer, verifyOptions{StateDir: stateDir})
+			if res.OK {
+				t.Fatalf("expected failure for %s", tc.name)
+			}
+			if res.Tier != sources.ReadinessQuarantined {
+				t.Fatalf("res.Tier = %q, want quarantined (err=%q checks=%+v)", res.Tier, res.Error, res.Checks)
+			}
+			if got, _ := readinessOf(stateDir, posting.ZipRecruiter); got.Tier != sources.ReadinessQuarantined {
+				t.Fatalf("persisted tier = %q, want quarantined", got.Tier)
 			}
 		})
 	}
