@@ -109,6 +109,8 @@ beforeAll(async () => {
 afterAll(() => { for (const t of nativeTimers) clearTimeout(t); nativeTimers.clear(); g.chrome = saved.chrome; g.browser = saved.browser; Date.now = saved.now; });
 
 beforeEach(async () => {
+  for (const t of nativeTimers) clearTimeout(t);
+  nativeTimers.clear();
   sessionData = {};
   nativeSent = [];
   tabSent = [];
@@ -1254,5 +1256,162 @@ describe("submit telemetry in background", () => {
     const elapsed = performance.now() - t0;
     expect(res).toMatchObject({ sent: false, code: "off" });
     expect(elapsed).toBeLessThan(150);
+  });
+
+  test("multi-frame submit with empty wrapper frame 0 and confirmed ATS frame 1 emits one confirmed report and zero blocked reports", async () => {
+    const WRAPPER_URL = "https://careers.acme.com/jobs/42";
+    const ATS_URL = "https://boards.greenhouse.io/acme/jobs/42";
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    const frame0 = { tab: { id: 7, url: WRAPPER_URL }, frameId: 0, url: WRAPPER_URL, origin: "https://careers.acme.com" };
+    const frame1 = { tab: { id: 7, url: WRAPPER_URL }, frameId: 1, url: ATS_URL, origin: "https://boards.greenhouse.io" };
+    await ask({ type: "frameReady" }, frame0);
+    await ask({ type: "frameReady" }, frame1);
+
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type !== "submitPage") return undefined;
+      if (frameId === 0) {
+        return { sent: false, code: "controls", detail: "Expected one submit control, found none.", empty: true };
+      }
+      if (frameId === 1) {
+        return ask({
+          type: "fillReport",
+          report: {
+            v: 1,
+            trigger: "submit",
+            exit: "done",
+            portal: "greenhouse",
+            scan: { fields: 5, capped: false, nodesCapped: false, unread: 0 },
+            filled: 0,
+            rowsDropped: 0,
+            rows: [],
+            submit: { outcome: "confirmed", controls: 1, confirmVia: "mutation", confirmMs: 100 },
+          },
+        }, frame1).then(() => ({ sent: true }));
+      }
+      return undefined;
+    };
+
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toEqual({ sent: true });
+    await until(() => fillReports().length === 1);
+    await new Promise(r => setTimeout(r, 30));
+    expect(fillReports()).toHaveLength(1);
+    const rep = fillReports()[0]!.report as Record<string, unknown>;
+    expect(validateFillReport(rep)).toEqual(rep);
+    expect(rep).toMatchObject({
+      trigger: "submit",
+      exit: "done",
+      submit: { outcome: "confirmed", controls: 1 },
+    });
+    expect(fillReports().filter(r => (r.report as { submit?: { outcome?: string } }).submit?.outcome === "blocked")).toHaveLength(0);
+  });
+
+  test("multi-frame submit where all answered frames are empty emits exactly one tab-level blocked(controls: 0) FillReport", async () => {
+    const WRAPPER_URL = "https://careers.acme.com/jobs/42";
+    const AUX_URL = "https://widgets.acme.com/chat";
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, { tab: { id: 7, url: WRAPPER_URL }, frameId: 0, url: WRAPPER_URL, origin: "https://careers.acme.com" });
+    await ask({ type: "frameReady" }, { tab: { id: 7, url: WRAPPER_URL }, frameId: 2, url: AUX_URL, origin: "https://widgets.acme.com" });
+
+    tabReply = (_tabId, msg) => {
+      if ((msg as { type?: string }).type === "submitPage") {
+        return { sent: false, code: "controls", detail: "Expected one submit control, found none.", empty: true };
+      }
+      return undefined;
+    };
+
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toEqual({ sent: false, code: "controls", detail: "Expected one submit control, found none." });
+    await until(() => fillReports().length === 1);
+    await new Promise(r => setTimeout(r, 30));
+    expect(fillReports()).toHaveLength(1);
+    const rep = fillReports()[0]!.report as Record<string, unknown>;
+    expect(validateFillReport(rep)).toEqual(rep);
+    expect(rep).toMatchObject({
+      trigger: "submit",
+      exit: "done",
+      submit: { outcome: "blocked", gate: "controls", controls: 0 },
+    });
+  });
+
+  test("multi-frame submit with empty wrapper frame 0 and audit-blocked ATS frame 1 returns frame 1's audit reply and emits only frame 1's report", async () => {
+    const WRAPPER_URL = "https://careers.acme.com/jobs/42";
+    const ATS_URL = "https://boards.greenhouse.io/acme/jobs/42";
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    const frame0 = { tab: { id: 7, url: WRAPPER_URL }, frameId: 0, url: WRAPPER_URL, origin: "https://careers.acme.com" };
+    const frame1 = { tab: { id: 7, url: WRAPPER_URL }, frameId: 1, url: ATS_URL, origin: "https://boards.greenhouse.io" };
+    await ask({ type: "frameReady" }, frame0);
+    await ask({ type: "frameReady" }, frame1);
+
+    tabReply = (_tabId, msg, frameId) => {
+      if ((msg as { type?: string }).type !== "submitPage") return undefined;
+      if (frameId === 0) {
+        return { sent: false, code: "controls", detail: "Expected one submit control, found none.", empty: true };
+      }
+      if (frameId === 1) {
+        return ask({
+          type: "fillReport",
+          report: {
+            v: 1,
+            trigger: "submit",
+            exit: "done",
+            portal: "greenhouse",
+            scan: { fields: 3, capped: false, nodesCapped: false, unread: 0 },
+            filled: 0,
+            rowsDropped: 0,
+            rows: [{
+              reason: "empty_required",
+              kind: "text",
+              widget: "native",
+              cls: "standard",
+              label: "First name",
+              name: "first_name",
+              automationId: "",
+              autocomplete: "given-name",
+              required: true,
+              options: 0,
+            }],
+            submit: { outcome: "blocked", gate: "audit", controls: 1 },
+          },
+        }, frame1).then(() => ({ sent: false, code: "audit", detail: "1 required field is still missed." }));
+      }
+      return undefined;
+    };
+
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toEqual({ sent: false, code: "audit", detail: "1 required field is still missed." });
+    await until(() => fillReports().length === 1);
+    await new Promise(r => setTimeout(r, 30));
+    expect(fillReports()).toHaveLength(1);
+    const rep = fillReports()[0]!.report as Record<string, unknown>;
+    expect(validateFillReport(rep)).toEqual(rep);
+    expect(rep).toMatchObject({
+      trigger: "submit",
+      exit: "done",
+      portal: "greenhouse",
+      submit: { outcome: "blocked", gate: "audit", controls: 1 },
+    });
+  });
+
+  test("multi-frame submit with empty wrapper frame 0 and failing frame 1 does not emit tab-level empty-frame block", async () => {
+    const WRAPPER_URL = "https://careers.acme.com/jobs/42";
+    const ATS_URL = "https://boards.greenhouse.io/acme/jobs/42";
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, { tab: { id: 7, url: WRAPPER_URL }, frameId: 0, url: WRAPPER_URL, origin: "https://careers.acme.com" });
+    await ask({ type: "frameReady" }, { tab: { id: 7, url: WRAPPER_URL }, frameId: 1, url: ATS_URL, origin: "https://boards.greenhouse.io" });
+
+    tabReply = (_tabId, msg, frameId) => {
+      if ((msg as { type?: string }).type !== "submitPage") return undefined;
+      if (frameId === 0) {
+        return { sent: false, code: "controls", detail: "Expected one submit control, found none.", empty: true };
+      }
+      throw new Error("The message port closed before a response was received.");
+    };
+
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toEqual({ sent: false, code: "controls", detail: "Expected one submit control, found none." });
+    await new Promise(r => setTimeout(r, 40));
+    expect(fillReports()).toHaveLength(0);
   });
 });
