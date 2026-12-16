@@ -1,4 +1,4 @@
-<!-- Sanitized workday application form fixture (wd5.myworkdayjobs.com), captured 2026-12-12 via extension/scripts/sanitize-fixture.ts. Scripts, remote URLs, CSRF tokens, and personal data removed. -->
+<!-- Sanitized workday application form fixture (wd5.myworkdayjobs.com), upgraded to Workday prompt, listbox, hidden-upload, and repeater widgets. Zero scripts, remote URLs, CSRF tokens, or personal data. -->
 <!doctype html>
 <html lang="en">
 <head>
@@ -11,6 +11,17 @@
     <form id="workday-application-form" data-automation-id="applyFlowForm" action="#" method="post">
       <section data-automation-id="myInformationSection">
         <h2>My Information</h2>
+        <div class="field" data-automation-id="formField-source">
+          <label for="source--source">How Did You Hear About Us?<span aria-hidden="true">*</span></label>
+          <div data-automation-id="multiSelectContainer" id="wd-source-1" data-wd="source" data-uxi-widget-type="multiselect">
+            <div data-automation-id="multiselectInputContainer">
+              <input placeholder="Search" autocomplete="off" aria-required="true" data-uxi-widget-type="selectinput" data-uxi-multiselect-id="wd-source-1" id="source--source" name="howDidYouHear">
+              <div data-automation-id="promptAriaInstruction" aria-hidden="true">0 items selected</div>
+            </div>
+            <ul role="listbox" data-automation-id="selectedItemList" data-uxi-widget-type="selectinputlist"></ul>
+            <span data-automation-id="promptIcon" data-uxi-widget-type="selectinputicon"></span>
+          </div>
+        </div>
         <div class="field" data-automation-id="formField-legalNameSection_firstName">
           <label for="wd-first-name">First Name<span aria-hidden="true">*</span></label>
           <input id="wd-first-name" data-automation-id="legalNameSection_firstName" name="legalNameSection_firstName" type="text" autocomplete="given-name" required value="">
@@ -33,19 +44,35 @@
         </div>
         <div class="field" data-automation-id="formField-countryDropdown">
           <label for="wd-country">Country</label>
-          <select id="wd-country" data-automation-id="countryDropdown" name="country" autocomplete="country-name">
-            <option value="">Select...</option>
-            <option value="United States">United States</option>
-            <option value="Canada">Canada</option>
-            <option value="United Kingdom">United Kingdom</option>
-          </select>
+          <button type="button" id="wd-country" name="country" data-automation-id="countryDropdown" aria-haspopup="listbox" aria-expanded="false">Select One</button>
         </div>
       </section>
       <section data-automation-id="myExperienceSection">
         <h2>My Experience</h2>
-        <div class="field" data-automation-id="formField-resume">
-          <label for="wd-resume">Resume / CV<span aria-hidden="true">*</span></label>
-          <input id="wd-resume" data-automation-id="file-upload-input-ref" name="resume" type="file" required>
+        <div role="group" aria-labelledby="Work-Experience-section">
+          <h4 id="Work-Experience-section">Work Experience</h4>
+          <button type="button" data-automation-id="add-button">Add</button>
+        </div>
+        <div role="group" aria-labelledby="Resume/CV-section" id="resume-section">
+          <h4 id="Resume/CV-section">Resume/CV</h4>
+          <div data-automation-id="attachments-FileUpload">
+            <div data-automation-id="file-upload-drop-zone">
+              <button type="button" data-automation-id="select-files">Select files</button>
+            </div>
+            <input id="wd-resume" type="file" name="resume" data-automation-id="file-upload-input-ref" style="display:none">
+          </div>
+          <div data-automation-id="file-upload-items"></div>
+        </div>
+        <div class="field" data-automation-id="formField-skills">
+          <label for="skills--skills">Type to Add Skills</label>
+          <div data-automation-id="multiSelectContainer" id="wd-skills-1" data-wd="skills" data-uxi-widget-type="multiselect">
+            <div data-automation-id="multiselectInputContainer">
+              <input placeholder="Search" autocomplete="off" aria-required="false" data-uxi-widget-type="selectinput" data-uxi-multiselect-id="wd-skills-1" id="skills--skills" name="skills">
+              <div data-automation-id="promptAriaInstruction" aria-hidden="true">0 items selected</div>
+            </div>
+            <ul role="listbox" data-automation-id="selectedItemList" data-uxi-widget-type="selectinputlist"></ul>
+            <span data-automation-id="promptIcon" data-uxi-widget-type="selectinputicon"></span>
+          </div>
         </div>
         <div class="field" data-automation-id="formField-linkedinQuestion">
           <label for="wd-linkedin">LinkedIn URL</label>
@@ -57,13 +84,7 @@
         </div>
         <div class="field" data-automation-id="formField-educationLevel">
           <label for="wd-degree">Academic credential</label>
-          <select id="wd-degree" data-automation-id="educationLevel" name="educationLevel">
-            <option value="">Select...</option>
-            <option value="High School">High School</option>
-            <option value="Bachelor's Degree">Bachelor's Degree</option>
-            <option value="Master's Degree">Master's Degree</option>
-            <option value="Doctorate">Doctorate</option>
-          </select>
+          <button type="button" id="wd-degree" name="educationLevel" data-automation-id="educationLevel" aria-haspopup="listbox" aria-expanded="false">Select One</button>
         </div>
         <div class="field" data-automation-id="formField-startAvailability">
           <label for="wd-start-availability">How soon could you join our team?</label>
@@ -74,27 +95,15 @@
         <h2>Application Questions</h2>
         <div class="field" data-automation-id="formField-workAuth">
           <label for="wd-work-auth">Are you legally authorized to work in the United States?<span aria-hidden="true">*</span></label>
-          <select id="wd-work-auth" data-automation-id="workAuth" name="workAuth" required>
-            <option value="">Select...</option>
-            <option value="Yes">Yes</option>
-            <option value="No">No</option>
-          </select>
+          <button type="button" id="wd-work-auth" name="workAuth" data-automation-id="workAuth" aria-haspopup="listbox" aria-expanded="false" aria-required="true">Select One</button>
         </div>
         <div class="field" data-automation-id="formField-sponsorship">
           <label for="wd-spons">Will you now or in the future require visa sponsorship?<span aria-hidden="true">*</span></label>
-          <select id="wd-spons" data-automation-id="sponsorship" name="sponsorship" required>
-            <option value="">Select...</option>
-            <option value="Yes">Yes</option>
-            <option value="No">No</option>
-          </select>
+          <button type="button" id="wd-spons" name="sponsorship" data-automation-id="sponsorship" aria-haspopup="listbox" aria-expanded="false" aria-required="true">Select One</button>
         </div>
         <div class="field" data-automation-id="formField-relocation">
           <label for="wd-reloc">Are you open to relocation?</label>
-          <select id="wd-reloc" data-automation-id="relocation" name="relocation">
-            <option value="">Select...</option>
-            <option value="Yes">Yes</option>
-            <option value="No">No</option>
-          </select>
+          <button type="button" id="wd-reloc" name="relocation" data-automation-id="relocation" aria-haspopup="listbox" aria-expanded="false">Select One</button>
         </div>
         <div class="field" data-automation-id="formField-whyAcme">
           <label for="wd-why">Why do you want to work at Acme?</label>
@@ -105,12 +114,7 @@
         <h2>Voluntary Disclosures</h2>
         <div class="field" data-automation-id="formField-gender">
           <label for="wd-gender">Gender</label>
-          <select id="wd-gender" data-automation-id="gender" name="gender">
-            <option value="">Select...</option>
-            <option value="Female">Female</option>
-            <option value="Male">Male</option>
-            <option value="Decline to self-identify">Decline to self-identify</option>
-          </select>
+          <button type="button" id="wd-gender" name="gender" data-automation-id="gender" aria-haspopup="listbox" aria-expanded="false">Select One</button>
         </div>
       </section>
       <button type="submit" data-automation-id="bottom-navigation-next-button" id="wd-submit">Submit</button>

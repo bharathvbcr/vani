@@ -7,6 +7,7 @@ import { readRefValue, scanForm } from "../src/extract";
 import { auditForm } from "../src/formaudit";
 import { matchField } from "../src/match";
 import type { Bank, FieldInfo } from "../src/types";
+import { UPLOAD_ITEM, uploadRoot } from "../src/wdupload";
 
 export interface ObservedField {
   index: number;
@@ -16,6 +17,8 @@ export interface ObservedField {
   label: string;
   name: string;
   kind: FieldInfo["kind"];
+  widget?: string;
+  multi?: boolean;
   required: boolean;
   options: string[];
   value: string[];
@@ -48,17 +51,40 @@ if (!g.__vaniEvalSubmitHooked) {
   }, true);
 }
 
+function readFileNames(el: Element | undefined): string[] {
+  if (!el || el.localName !== "input") return [];
+  const input = el as HTMLInputElement;
+  if (input.files && input.files.length > 0) {
+    return Array.from(input.files).map(f => f.name).filter(Boolean);
+  }
+  const root = uploadRoot(el);
+  if (root) {
+    const names: string[] = [];
+    for (const item of Array.from(root.querySelectorAll(UPLOAD_ITEM))) {
+      const span = item.querySelector("span");
+      const text = (span?.textContent ?? item.textContent ?? "").replace(/\b(delete|remove)\b/gi, "").trim();
+      if (text) names.push(text);
+    }
+    if (names.length > 0) return names;
+  }
+  return [];
+}
+
 function probeFrame(): FrameProbeResult {
   const s = scanForm(document);
   const audit = auditForm(s.refs);
   const fields: ObservedField[] = s.refs.map((ref, idx) => {
-    let value: string[] = [];
-    try {
-      value = readRefValue(ref);
-    } catch {
-      value = [...ref.info.value];
-    }
     const el = ref.els[0];
+    let value: string[] = [];
+    if (ref.info.kind === "file") {
+      value = readFileNames(el);
+    } else {
+      try {
+        value = readRefValue(ref);
+      } catch {
+        value = [...ref.info.value];
+      }
+    }
     const fillAttr = el?.getAttribute("data-vani-fill") ?? "";
     const answerOf = el?.getAttribute("data-vani-answer-of") ?? "";
     const aiAttr = el?.getAttribute("data-vani-ai") ?? "";
@@ -76,6 +102,8 @@ function probeFrame(): FrameProbeResult {
       label: ref.info.label,
       name: ref.info.name,
       kind: ref.info.kind,
+      widget: ref.widget,
+      ...(ref.info.multi ? { multi: true } : {}),
       required: ref.info.required,
       options: [...ref.info.options],
       value: [...value],

@@ -78,6 +78,25 @@
       ]
     },
     {
+      "portal": "indeed",
+      "file": "indeed-acme-2026-12.html",
+      "host": "apply.indeed.com",
+      "capturedAt": "2026-12-15",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Contact & Resume",
+          "file": "indeed-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Employer Questions",
+          "file": "indeed-acme-2026-12-step2.html"
+        }
+      ]
+    },
+    {
       "portal": "lever",
       "file": "lever-acme-2026-12.html",
       "host": "jobs.lever.co",
@@ -93,6 +112,25 @@
           "step": 2,
           "name": "Additional Questions & Legal",
           "file": "lever-acme-2026-12-step2.html"
+        }
+      ]
+    },
+    {
+      "portal": "linkedin",
+      "file": "linkedin-acme-2026-12.html",
+      "host": "www.linkedin.com",
+      "capturedAt": "2026-12-15",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Easy Apply Contact & Resume",
+          "file": "linkedin-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Easy Apply Additional Questions",
+          "file": "linkedin-acme-2026-12-step2.html"
         }
       ]
     },

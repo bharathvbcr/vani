@@ -135,6 +135,29 @@ func matchObserved(lbl FieldLabel, observed []ObservedField) (ObservedField, boo
 	return ObservedField{}, false
 }
 
+func isFileUploadSlice(lbl FieldLabel, obs ObservedField, found bool) bool {
+	return lbl.WidgetSlice == "file_upload" || (found && obs.Kind == "file")
+}
+
+func isComplexWidgetSlice(lbl FieldLabel, obs ObservedField, found bool) bool {
+	if isFileUploadSlice(lbl, obs, found) {
+		return false
+	}
+	if lbl.WidgetSlice != "" {
+		return true
+	}
+	if !found {
+		return false
+	}
+	return obs.Kind == "checkbox" ||
+		obs.Kind == "date" ||
+		obs.Multi ||
+		obs.Widget == "combobox" ||
+		obs.Widget == "aria-radio" ||
+		obs.Widget == "aria-checkbox" ||
+		obs.Widget == "split-date"
+}
+
 // ScoreStage scores observed DOM field states for one portal and stage against ground truth.
 func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTruthFile) (StageMetrics, []Diagnostic) {
 	m := StageMetrics{
@@ -162,8 +185,16 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 				if lbl.ExpectedStage == stage {
 					m.StageFillable++
 				}
+				if isFileUploadSlice(lbl, ObservedField{}, false) {
+					m.FileUploadFillable++
+				} else if isComplexWidgetSlice(lbl, ObservedField{}, false) {
+					m.ComplexWidgetFillable++
+				}
 			} else {
 				m.AbstainTotal++
+				if lbl.ParserDropzone {
+					m.ParserDropzoneTotal++
+				}
 			}
 			diags = append(diags, Diagnostic{
 				Portal:   portal,
@@ -184,10 +215,20 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 
 		if lbl.Abstain {
 			m.AbstainTotal++
+			if lbl.ParserDropzone {
+				m.ParserDropzoneTotal++
+			}
 			if isFilled {
 				m.Filled++
 				m.Wrong++
 				m.AbstainFilled++
+				kind := "abstain_filled"
+				reason := "no-guessing violation: filled an abstain field"
+				if lbl.ParserDropzone {
+					m.ParserDropzoneFilled++
+					kind = "parser_dropzone_attach"
+					reason = "parser-dropzone guard violation: attached file to parser/autofill dropzone"
+				}
 				diags = append(diags, Diagnostic{
 					Portal:   portal,
 					Stage:    stage,
@@ -195,21 +236,28 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 					FieldID:  fieldID,
 					Label:    obs.Label,
 					Category: lbl.Category,
-					Kind:     "abstain_filled",
+					Kind:     kind,
 					Expected: nil,
 					Actual:   actual,
-					Reason:   "no-guessing violation: filled an abstain field",
+					Reason:   reason,
 				})
 			}
 			continue
 		}
 
+		isFile := isFileUploadSlice(lbl, obs, true)
+		isComplex := isComplexWidgetSlice(lbl, obs, true)
 		m.Fillable++
 		if lbl.HeldOut {
 			m.HeldOutFillable++
 		}
 		if lbl.ExpectedStage == stage {
 			m.StageFillable++
+		}
+		if isFile {
+			m.FileUploadFillable++
+		} else if isComplex {
+			m.ComplexWidgetFillable++
 		}
 		if !isFilled {
 			if wantRank := stageRank(lbl.ExpectedStage); wantRank > 0 && stageRank(stage) >= wantRank {
@@ -237,8 +285,16 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 			if lbl.ExpectedStage == stage {
 				m.StageCorrect++
 			}
+			if isFile {
+				m.FileUploadCorrect++
+			} else if isComplex {
+				m.ComplexWidgetCorrect++
+			}
 		} else {
 			m.Wrong++
+			if isComplex {
+				m.ComplexWidgetWrong++
+			}
 			kind := "wrong_fill"
 			reason := fmt.Sprintf("filled %v, expected %v", actual, lbl.Expected)
 			if lbl.Category == CategoryLegal || lbl.Category == CategoryWorkAuthorization {
@@ -295,6 +351,12 @@ func finalizeRates(m *StageMetrics) {
 	if m.StageFillable > 0 {
 		m.StageRecall = round4(float64(m.StageCorrect) / float64(m.StageFillable))
 	}
+	if m.FileUploadFillable > 0 {
+		m.FileUploadRecall = round4(float64(m.FileUploadCorrect) / float64(m.FileUploadFillable))
+	}
+	if m.ComplexWidgetFillable > 0 {
+		m.ComplexWidgetAccuracy = round4(float64(m.ComplexWidgetCorrect) / float64(m.ComplexWidgetFillable))
+	}
 }
 
 func computeAttribution(det, emb, rew StageMetrics) StageAttribution {
@@ -331,6 +393,13 @@ func addMetrics(dst *StageMetrics, src StageMetrics) {
 	dst.StageCorrect += src.StageCorrect
 	dst.MissingFields += src.MissingFields
 	dst.StageRegressions += src.StageRegressions
+	dst.FileUploadFillable += src.FileUploadFillable
+	dst.FileUploadCorrect += src.FileUploadCorrect
+	dst.ParserDropzoneTotal += src.ParserDropzoneTotal
+	dst.ParserDropzoneFilled += src.ParserDropzoneFilled
+	dst.ComplexWidgetFillable += src.ComplexWidgetFillable
+	dst.ComplexWidgetCorrect += src.ComplexWidgetCorrect
+	dst.ComplexWidgetWrong += src.ComplexWidgetWrong
 }
 
 // Aggregate computes rolled-up metrics across all portals.
@@ -378,6 +447,9 @@ func EvaluateGate(sc Scorecard, cfg GateConfig) GateResult {
 		for _, st := range stages {
 			if cfg.FailOnAbstainFill && st.AbstainFilled > 0 {
 				failures = append(failures, fmt.Sprintf("portal=%s stage=%s invariant=no_guessing: filled %d abstain field(s)", p.Portal, st.Stage, st.AbstainFilled))
+			}
+			if cfg.FailOnParserDropzoneAttach && st.ParserDropzoneFilled > 0 {
+				failures = append(failures, fmt.Sprintf("portal=%s stage=%s invariant=no_parser_dropzone_attach: attached file to %d parser dropzone(s)", p.Portal, st.Stage, st.ParserDropzoneFilled))
 			}
 			if cfg.FailOnLegalWrong && st.LegalWrong > 0 {
 				failures = append(failures, fmt.Sprintf("portal=%s stage=%s invariant=no_guessing: %d wrong fill(s) on legal/work_authorization field(s)", p.Portal, st.Stage, st.LegalWrong))
@@ -429,6 +501,7 @@ func EvaluateGate(sc Scorecard, cfg GateConfig) GateResult {
 		}
 		for _, d := range p.Diagnostics {
 			isBlocking := d.Kind == "abstain_filled" ||
+				d.Kind == "parser_dropzone_attach" ||
 				d.Kind == "legal_wrong_fill" ||
 				d.Kind == "wrong_fill" ||
 				d.Kind == "personal_leak" ||
@@ -466,6 +539,27 @@ func EvaluateGate(sc Scorecard, cfg GateConfig) GateResult {
 	}
 	if final.Wrong > cfg.MaxWrongFills {
 		failures = append(failures, fmt.Sprintf("aggregate stage=rework wrong_fills=%d > max_wrong_fills=%d", final.Wrong, cfg.MaxWrongFills))
+	}
+	if cfg.MinFileAttachRecall > 0 {
+		if final.FileUploadFillable == 0 {
+			if cfg.RequireSliceCoverage {
+				failures = append(failures, fmt.Sprintf("aggregate stage=rework has no fillable file_upload field: min_file_attach_recall=%.4f cannot be checked", cfg.MinFileAttachRecall))
+			}
+		} else if final.FileUploadRecall < cfg.MinFileAttachRecall {
+			failures = append(failures, fmt.Sprintf("aggregate stage=rework file_upload_recall=%.4f < min_file_attach_recall=%.4f", final.FileUploadRecall, cfg.MinFileAttachRecall))
+		}
+	}
+	if cfg.MinComplexWidgetAccuracy > 0 {
+		if final.ComplexWidgetFillable == 0 {
+			if cfg.RequireSliceCoverage {
+				failures = append(failures, fmt.Sprintf("aggregate stage=rework has no fillable complex_widget field: min_complex_widget_accuracy=%.4f cannot be checked", cfg.MinComplexWidgetAccuracy))
+			}
+		} else if final.ComplexWidgetAccuracy < cfg.MinComplexWidgetAccuracy {
+			failures = append(failures, fmt.Sprintf("aggregate stage=rework complex_widget_accuracy=%.4f < min_complex_widget_accuracy=%.4f", final.ComplexWidgetAccuracy, cfg.MinComplexWidgetAccuracy))
+		}
+	}
+	if cfg.RequireSliceCoverage && cfg.FailOnParserDropzoneAttach && final.ParserDropzoneTotal == 0 {
+		failures = append(failures, "aggregate stage=rework has no parser_dropzone field: fail_on_parser_dropzone_attach cannot be checked")
 	}
 
 	return GateResult{

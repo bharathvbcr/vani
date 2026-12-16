@@ -4,8 +4,8 @@
   "fixture": "taleo-acme-2026-12.html",
   "host": "acme.taleo.net",
   "fields": [
-    { "step": 1, "match_name": "resumeFile", "match_label": "Resume", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
-    { "step": 1, "match_name": "transcriptFile", "match_label": "Transcript (Optional)", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "step": 1, "match_name": "resumeFile", "match_label": "Resume", "category": "standard", "expected": ["Alex_Sample_Resume.pdf"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic", "widget_slice": "file_upload" },
+    { "step": 1, "match_name": "transcriptFile", "match_label": "Transcript (Optional)", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain", "widget_slice": "file_upload" },
     { "step": 1, "match_name": "et-ef-content-ftf-gp-j_id_id16pc9-page_0-cpi-cfrmsub-frm-dv_cs_candidate_personal_info_FirstName", "match_label": "First Name", "category": "personal", "expected": ["Alex"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
     { "step": 1, "match_name": "et-ef-content-ftf-gp-j_id_id16pc9-page_0-cpi-cfrmsub-frm-dv_cs_candidate_personal_info_LastName", "match_label": "Last Name", "category": "personal", "expected": ["Sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
     { "step": 1, "match_name": "et-ef-content-ftf-gp-j_id_id16pc9-page_0-cpi-cfrmsub-frm-dv_cs_candidate_personal_info_EmailAddress", "match_label": "Email Address", "category": "personal", "expected": ["alex.sample@example.invalid"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },

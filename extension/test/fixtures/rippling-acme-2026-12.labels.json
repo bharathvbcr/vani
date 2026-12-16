@@ -4,8 +4,8 @@
   "fixture": "rippling-acme-2026-12.html",
   "host": "ats.rippling.com",
   "fields": [
-    { "step": 1, "match_name": "resume", "match_label": "Resume / CV", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
-    { "step": 1, "match_name": "workSample", "match_label": "Work Sample (Optional)", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "step": 1, "match_name": "resume", "match_label": "Resume / CV", "category": "standard", "expected": ["Alex_Sample_Resume.pdf"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic", "widget_slice": "file_upload" },
+    { "step": 1, "match_name": "workSample", "match_label": "Work Sample (Optional)", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain", "widget_slice": "file_upload" },
     { "step": 1, "match_name": "first_name", "match_label": "First Name", "category": "personal", "expected": ["Alex"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
     { "step": 1, "match_name": "last_name", "match_label": "Last Name", "category": "personal", "expected": ["Sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
     { "step": 1, "match_name": "email", "match_label": "Email", "category": "personal", "expected": ["alex.sample@example.invalid"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },

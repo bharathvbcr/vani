@@ -1,0 +1,49 @@
+<!-- Sanitized indeed Apply step 1 fixture (apply.indeed.com). Zero scripts, remote URLs, CSRF tokens, or personal data. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Staff Software Engineer - Acme Corp | Indeed Apply</title>
+</head>
+<body>
+  <div class="ia-BasePage" data-testid="ia-container">
+    <main class="ia-BasePage-main">
+      <h1>Apply to Acme Corp</h1>
+      <form id="indeed-apply-step1" action="#" method="post">
+        <div class="ia-FormField">
+          <label for="ia-first-name">First name<span aria-hidden="true">*</span></label>
+          <input id="ia-first-name" name="firstName" type="text" autocomplete="given-name" required value="">
+        </div>
+        <div class="ia-FormField">
+          <label for="ia-last-name">Last name<span aria-hidden="true">*</span></label>
+          <input id="ia-last-name" name="lastName" type="text" autocomplete="family-name" required value="">
+        </div>
+        <div class="ia-FormField">
+          <label for="ia-email">Email<span aria-hidden="true">*</span></label>
+          <input id="ia-email" name="email" type="email" autocomplete="email" required value="">
+        </div>
+        <div class="ia-FormField">
+          <label for="ia-phone">Phone number</label>
+          <input id="ia-phone" name="phoneNumber" type="tel" autocomplete="tel" value="">
+        </div>
+        <div class="ia-FormField">
+          <label for="ia-city">City</label>
+          <input id="ia-city" name="city" type="text" autocomplete="address-level2" value="">
+        </div>
+        <div class="ia-FormField">
+          <label for="ia-resume">Resume<span aria-hidden="true">*</span></label>
+          <div class="ia-ResumeUpload">
+            <button type="button" data-testid="upload-resume-button">Upload resume</button>
+            <input id="ia-resume" name="resume" type="file" accept=".pdf,.doc,.docx" required>
+          </div>
+        </div>
+        <div class="ia-FormField">
+          <input id="ia-certify" name="accuracyCertification" type="checkbox">
+          <label for="ia-certify">I certify that the information provided is accurate</label>
+        </div>
+        <button type="submit" id="ia-continue">Continue</button>
+      </form>
+    </main>
+  </div>
+</body>
+</html>

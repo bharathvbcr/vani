@@ -32,9 +32,44 @@ interface AutofillStub {
   reset(): void;
 }
 
+interface DocumentCall { op: string; key?: string }
+interface SyntheticResumeDoc {
+  name: string;
+  pdf: string;
+  bytes: number;
+  pickedAt: string;
+}
+interface SyntheticCoverDoc {
+  name: string;
+  pdf: string;
+  bytes: number;
+  body: string;
+  pickedAt: string;
+}
+interface DocumentStub {
+  enabled: boolean;
+  resume: SyntheticResumeDoc | null;
+  cover: SyntheticCoverDoc | null;
+  calls: DocumentCall[];
+  reset(): void;
+}
+
 const similar: SimilarStub = { enabled: false, delayMs: 0, pair: null, url: null, calls: [], refused: [] };
 const autofillJobs = new Map<string, unknown>();
 let nextJobId = 0;
+
+const documents: DocumentStub = {
+  enabled: false,
+  resume: null,
+  cover: null,
+  calls: [],
+  reset() {
+    this.enabled = false;
+    this.resume = null;
+    this.cover = null;
+    this.calls = [];
+  },
+};
 
 const autofill: AutofillStub = {
   enabled: false,
@@ -73,7 +108,25 @@ function pairsFor(texts: string[], split: number): Array<{ a: number; b: number;
 const stubBrowserObj = {
   runtime: {
     async sendNativeMessage(_host: string, msg: unknown): Promise<unknown> {
-      const m = msg as { op?: unknown; kind?: unknown; request?: unknown; job?: unknown; texts?: unknown; split?: unknown; private?: unknown; min_cos?: unknown };
+      const m = msg as { op?: unknown; kind?: unknown; request?: unknown; job?: unknown; key?: unknown; texts?: unknown; split?: unknown; private?: unknown; min_cos?: unknown };
+
+      if (documents.enabled && (m.op === "resumeGet" || m.op === "resumeInfo" || m.op === "coverGet" || m.op === "coverInfo")) {
+        documents.calls.push({ op: m.op, key: typeof m.key === "string" ? m.key : undefined });
+        if (m.op === "resumeGet") {
+          const r = documents.resume;
+          return r ? { found: true, name: r.name, pdf: r.pdf, bytes: r.bytes, pickedAt: r.pickedAt } : { found: false };
+        }
+        if (m.op === "resumeInfo") {
+          const r = documents.resume;
+          return r ? { found: true, name: r.name, bytes: r.bytes, pickedAt: r.pickedAt } : { found: false };
+        }
+        if (m.op === "coverGet") {
+          const c = documents.cover;
+          return c ? { found: true, name: c.name, pdf: c.pdf, bytes: c.bytes, body: c.body, pickedAt: c.pickedAt } : { found: false };
+        }
+        const c = documents.cover;
+        return c ? { found: true, name: c.name, bytes: c.bytes, pickedAt: c.pickedAt } : { found: false };
+      }
 
       if (m.op === "similar") {
         if (!similar.enabled || !Array.isArray(m.texts) || typeof m.split !== "number") {
@@ -141,5 +194,6 @@ Object.defineProperty(globalThis, "browser", { configurable: false, writable: fa
   sumCaptures,
   similar,
   autofill,
+  documents,
   clearSimilarCache: () => similarCache.clear(),
 };

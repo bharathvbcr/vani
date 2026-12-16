@@ -67,8 +67,8 @@ func TestEvalBridgeServerSimilarAndAutofill(t *testing.T) {
 			URL:     "https://wd5.myworkdayjobs.com/apply",
 		},
 		Fields: []autofill.Field{
-			{ID: "a0", Label: "First Name", Kind: "text", ValueWithheld: true, Fill: autofill.Fill{State: autofill.StateConfident, Via: "autocomplete", Key: "first name"}},
-			{ID: "a9", Label: "How soon could you join our team?", Kind: "text", Fill: autofill.Fill{State: autofill.StateNone, Reason: "no_match"}},
+			{ID: "a1", Label: "First Name", Kind: "text", ValueWithheld: true, Fill: autofill.Fill{State: autofill.StateConfident, Via: "autocomplete", Key: "first name"}},
+			{ID: "a15", Label: "How soon could you join our team?", Kind: "text", Fill: autofill.Fill{State: autofill.StateNone, Reason: "no_match"}},
 		},
 		Bank: []autofill.Answer{
 			{Key: "first name", Labels: []string{"First Name"}, Kind: "text", ValueWithheld: true},
@@ -91,14 +91,14 @@ func TestEvalBridgeServerSimilarAndAutofill(t *testing.T) {
 	if err := json.NewDecoder(afResp.Body).Decode(&afOut); err != nil {
 		t.Fatalf("decode /autofill response: %v", err)
 	}
-	foundA9 := false
+	foundA15 := false
 	for _, f := range afOut.Fields {
-		if f.ID == "a9" && f.Action == autofill.ActionSet && f.Text == "Two weeks" {
-			foundA9 = true
+		if f.ID == "a15" && f.Action == autofill.ActionSet && f.Text == "Two weeks" {
+			foundA15 = true
 		}
 	}
-	if !foundA9 {
-		t.Fatalf("expected stripped step-1 proposal for a9='Two weeks', got %+v", afOut.Fields)
+	if !foundA15 {
+		t.Fatalf("expected stripped step-1 proposal for a15='Two weeks', got %+v", afOut.Fields)
 	}
 }
 

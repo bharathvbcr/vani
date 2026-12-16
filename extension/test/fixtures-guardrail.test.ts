@@ -28,6 +28,8 @@ const REQUIRED_PORTALS = [
   "taleo",
   "bamboohr",
   "rippling",
+  "linkedin",
+  "indeed",
 ] as const;
 
 // Portals whose fixture is an ordered multi-step flow (manifest "steps"); the eval runner carries the bank across steps and
@@ -40,6 +42,8 @@ interface LabelEntry {
   abstain?: boolean;
   held_out?: boolean;
   expected_stage?: string;
+  widget_slice?: string;
+  parser_dropzone?: boolean;
 }
 
 describe("extension/test/fixtures/ guardrail", () => {
@@ -50,8 +54,8 @@ describe("extension/test/fixtures/ guardrail", () => {
     .filter(f => f.endsWith(".labels.json") || f.startsWith("eval-") && f.endsWith(".json"))
     .sort();
 
-  test("fixtures directory contains sanitized HTML fixtures and .labels.json for all ten target ATS portals", () => {
-    expect(htmlFiles.length).toBeGreaterThanOrEqual(10);
+  test("fixtures directory contains sanitized HTML fixtures and .labels.json for all twelve target ATS portals", () => {
+    expect(htmlFiles.length).toBeGreaterThanOrEqual(12);
     const manifestPath = join(FIXTURES_DIR, "manifest.json");
     expect(existsSync(manifestPath)).toBe(true);
 
@@ -65,6 +69,9 @@ describe("extension/test/fixtures/ guardrail", () => {
       const steps = byPortal.get(portal)?.steps ?? [];
       expect(steps.length).toBeGreaterThanOrEqual(2);
     }
+    let totalFileUploads = 0;
+    let totalParserDropzones = 0;
+    const complexSlicesSeen = new Set<string>();
     for (const entry of manifest.fixtures) {
       expect(existsSync(join(FIXTURES_DIR, entry.file))).toBe(true);
       const labelsFile = entry.file.replace(/\.html$/i, ".labels.json");
@@ -74,6 +81,11 @@ describe("extension/test/fixtures/ guardrail", () => {
 
       // Every portal must cover every evaluation slice uniformly so aggregate metrics cannot mask portal-level blind spots.
       const fillable = labels.fields.filter(f => !f.abstain);
+      for (const f of labels.fields) {
+        if (!f.abstain && f.widget_slice === "file_upload") totalFileUploads++;
+        if (f.abstain && f.parser_dropzone) totalParserDropzones++;
+        if (!f.abstain && f.widget_slice && f.widget_slice !== "file_upload") complexSlicesSeen.add(f.widget_slice);
+      }
       const deterministicCount = fillable.filter(f => f.expected_stage === "deterministic").length;
       const embeddingCount = fillable.filter(f => f.expected_stage === "embedding").length;
       const reworkCount = fillable.filter(f => f.expected_stage === "rework").length;
@@ -102,6 +114,11 @@ describe("extension/test/fixtures/ guardrail", () => {
       for (const f of labels.fields) {
         expect(Number.isInteger(f.step) && f.step! >= 1 && f.step! <= steps.length).toBe(true);
       }
+    }
+    expect(totalFileUploads, "corpus must include fillable file uploads").toBeGreaterThanOrEqual(10);
+    expect(totalParserDropzones, "corpus must include abstain parser-dropzone guards").toBeGreaterThanOrEqual(1);
+    for (const requiredSlice of ["checkbox", "split_date", "multiselect", "combobox", "repeater"]) {
+      expect(complexSlicesSeen.has(requiredSlice), `corpus missing complex widget slice: ${requiredSlice}`).toBe(true);
     }
     expect(existsSync(join(FIXTURES_DIR, "eval-persona-bank.json"))).toBe(true);
     expect(existsSync(join(FIXTURES_DIR, "eval-similar-replay.json"))).toBe(true);

@@ -36,6 +36,17 @@ interface PersonaBankFixture {
     kind: FieldInfo["kind"];
     value: string[];
   }>;
+  documents?: {
+    resume?: {
+      name: string;
+      pickedAt: string;
+    };
+    cover_letter?: {
+      name: string;
+      body: string;
+      pickedAt: string;
+    };
+  };
 }
 
 interface PortalStepSummary {
@@ -88,118 +99,38 @@ const root = normalize(join(import.meta.dir, ".."));
 /** Portals served inside cross-origin HTTPS iframes to exercise frames.ts and site isolation. */
 const CROSS_ORIGIN_IFRAME_PORTALS = new Set(["greenhouse", "icims", "successfactors"]);
 
-/**
- * Runtime-only interactive widget shim injected exclusively into HTTP responses served by this
- * harness (committed HTML fixtures remain 100% script-free). Activates ARIA radiogroups and
- * comboboxes (Ashby #ashby-country, Greenhouse React-Select #country) using safe DOM APIs only.
- */
-const WIDGET_SHIM_JS = `(() => {
-  const COUNTRIES = ["United States", "Canada", "United Kingdom", "Germany", "India", "Australia"];
+/** Build a deterministic minimal valid PDF (< 300 bytes, well under MAX_RESUME_BYTES) for synthetic uploads. */
+function makeSyntheticPdf(title: string): { pdf: string; bytes: number } {
+  const safe = title.replace(/[()\\\r\n]/g, " ");
+  const content = `%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n% ${safe}\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n`;
+  const buf = Buffer.from(content, "utf8");
+  return { pdf: buf.toString("base64"), bytes: buf.length };
+}
 
-  // 1. Interactive ARIA radiogroups (e.g. Ashby visa sponsorship).
-  for (const group of document.querySelectorAll('[role="radiogroup"]')) {
-    const radios = [...group.querySelectorAll('[role="radio"]')];
-    for (const r of radios) {
-      r.addEventListener("click", () => {
-        for (const other of radios) other.setAttribute("aria-checked", other === r ? "true" : "false");
-      });
-    }
-  }
-
-  // 2. Interactive Ashby country combobox (#ashby-country + #ashby-country-list).
-  const ashbyInput = document.getElementById("ashby-country");
-  const ashbyList = document.getElementById("ashby-country-list");
-  const ashbyVal = document.getElementById("ashby-country-value");
-  if (ashbyInput && ashbyList) {
-    const renderAshby = (query) => {
-      const q = (query || "").trim().toLowerCase();
-      ashbyList.textContent = "";
-      for (const c of COUNTRIES) {
-        if (q && !c.toLowerCase().includes(q)) continue;
-        const opt = document.createElement("div");
-        opt.setAttribute("role", "option");
-        opt.textContent = c;
-        const pick = (e) => {
-          e.preventDefault();
-          ashbyInput.value = c;
-          if (ashbyVal) ashbyVal.textContent = c;
-          ashbyList.hidden = true;
-          ashbyInput.setAttribute("aria-expanded", "false");
-          ashbyInput.dispatchEvent(new Event("input", { bubbles: true }));
-          ashbyInput.dispatchEvent(new Event("change", { bubbles: true }));
-        };
-        opt.addEventListener("mousedown", pick);
-        opt.addEventListener("click", pick);
-        ashbyList.appendChild(opt);
+function buildSyntheticDocuments(persona: PersonaBankFixture): {
+  enabled: boolean;
+  resume: { name: string; pdf: string; bytes: number; pickedAt: string } | null;
+  cover: { name: string; pdf: string; bytes: number; body: string; pickedAt: string } | null;
+} {
+  const docs = persona.documents;
+  if (!docs) return { enabled: false, resume: null, cover: null };
+  const resume = docs.resume
+    ? {
+        name: docs.resume.name,
+        pickedAt: docs.resume.pickedAt,
+        ...makeSyntheticPdf(`Synthetic Resume: ${docs.resume.name}`),
       }
-      ashbyList.hidden = false;
-      ashbyInput.setAttribute("aria-expanded", "true");
-    };
-    ashbyInput.addEventListener("focus", () => renderAshby(ashbyInput.value));
-    ashbyInput.addEventListener("click", () => renderAshby(ashbyInput.value));
-    ashbyInput.addEventListener("input", () => renderAshby(ashbyInput.value));
-  }
-
-  // 3. Interactive Greenhouse React-Select country combobox (#country inside .select-shell).
-  const ghCountry = document.getElementById("country");
-  if (ghCountry && ghCountry.getAttribute("role") === "combobox") {
-    const shell = ghCountry.closest(".select-shell") || ghCountry.parentElement;
-    const valContainer = shell ? shell.querySelector(".select__value-container") : null;
-    const listId = "react-select-country-listbox";
-    let listEl = document.getElementById(listId);
-    if (!listEl && shell) {
-      listEl = document.createElement("div");
-      listEl.id = listId;
-      listEl.setAttribute("role", "listbox");
-      listEl.hidden = true;
-      shell.appendChild(listEl);
-    }
-    const renderGh = (query) => {
-      if (!listEl) return;
-      const q = (query || "").trim().toLowerCase();
-      listEl.textContent = "";
-      for (const c of COUNTRIES) {
-        if (q && !c.toLowerCase().includes(q)) continue;
-        const opt = document.createElement("div");
-        opt.setAttribute("role", "option");
-        opt.className = "select__option";
-        opt.textContent = c;
-        const pick = (e) => {
-          e.preventDefault();
-          if (valContainer) {
-            const ph = valContainer.querySelector(".select__placeholder");
-            if (ph) ph.hidden = true;
-            let sv = valContainer.querySelector(".select__single-value");
-            if (!sv) {
-              sv = document.createElement("div");
-              sv.className = "select__single-value";
-              valContainer.insertBefore(sv, valContainer.firstChild);
-            }
-            sv.textContent = c;
-          }
-          ghCountry.value = "";
-          listEl.hidden = true;
-          ghCountry.setAttribute("aria-expanded", "false");
-          ghCountry.dispatchEvent(new Event("change", { bubbles: true }));
-        };
-        opt.addEventListener("mousedown", pick);
-        opt.addEventListener("click", pick);
-        listEl.appendChild(opt);
+    : null;
+  const cover = docs.cover_letter
+    ? {
+        name: docs.cover_letter.name,
+        body: docs.cover_letter.body,
+        pickedAt: docs.cover_letter.pickedAt,
+        ...makeSyntheticPdf(`Synthetic Cover Letter: ${docs.cover_letter.name}`),
       }
-      listEl.hidden = false;
-      ghCountry.setAttribute("aria-controls", listId);
-      ghCountry.setAttribute("aria-expanded", "true");
-    };
-    ghCountry.addEventListener("focus", () => renderGh(ghCountry.value));
-    ghCountry.addEventListener("click", () => renderGh(ghCountry.value));
-    ghCountry.addEventListener("input", () => renderGh(ghCountry.value));
-    ghCountry.addEventListener("keydown", (e) => {
-      if (e.key === "ArrowDown" || e.key === "Enter") renderGh(ghCountry.value);
-    });
-    const toggle = shell ? shell.querySelector('button[aria-label="Toggle flyout"]') : null;
-    if (toggle) toggle.addEventListener("click", () => renderGh(""));
-  }
-})();`;
+    : null;
+  return { enabled: Boolean(resume || cover), resume, cover };
+}
 
 function resolveChromePath(explicit?: string): string {
   if (explicit) return explicit;
@@ -408,6 +339,16 @@ async function main(): Promise<void> {
     if (!probeBuild.success) throw new Error(`eval-probe build failed: ${probeBuild.logs.map(String).join("\n")}`);
     const probeJs = await readFile(join(tmp, "eval-probe.js"), "utf8");
 
+    const widgetsBuild = await Bun.build({
+      entrypoints: [join(root, "test/eval-widget-shims.ts")],
+      outdir: tmp,
+      naming: "eval-widgets.js",
+      target: "browser",
+      format: "iife",
+    });
+    if (!widgetsBuild.success) throw new Error(`eval-widget-shims build failed: ${widgetsBuild.logs.map(String).join("\n")}`);
+    const widgetsJs = await readFile(join(tmp, "eval-widgets.js"), "utf8");
+
     const allHosts = new Set<string>([
       "boards.greenhouse.io",
       "jobs.lever.co",
@@ -478,7 +419,7 @@ async function main(): Promise<void> {
           return new Response(probeJs, { headers: { "content-type": "application/javascript; charset=utf-8" } });
         }
         if (url.pathname === "/__eval-widgets.js") {
-          return new Response(WIDGET_SHIM_JS, { headers: { "content-type": "application/javascript; charset=utf-8" } });
+          return new Response(widgetsJs, { headers: { "content-type": "application/javascript; charset=utf-8" } });
         }
         const mStep = /^\/eval\/([a-z0-9_-]+)\/step\/(\d+)$/.exec(url.pathname);
         const mSingle = /^\/eval\/([a-z0-9_-]+)$/.exec(url.pathname);
@@ -612,6 +553,7 @@ async function main(): Promise<void> {
         Object.assign(vaniLive.similar, { enabled: false, delayMs: 0, pair: null, url: null, calls: [], refused: [] });
         vaniLive.autofill.enabled = false;
         vaniLive.autofill.reset();
+        vaniLive.documents.reset();
         await vaniLive.clearSimilarCache();
         return true;
       })()`);
@@ -787,6 +729,7 @@ async function main(): Promise<void> {
     await mkdir(outDir, { recursive: true });
     const exportedFiles: Array<{ portal: string; payload_file: string; labels_file: string }> = [];
     const basePersonaBank = buildBankFromPersona(persona);
+    const syntheticDocs = buildSyntheticDocuments(persona);
 
     for (const entry of manifest.fixtures) {
       const isMultiStep = Array.isArray(entry.steps) && entry.steps.length > 1;
@@ -807,6 +750,7 @@ async function main(): Promise<void> {
         await cdp.eval(sw, `(async () => {
           await chrome.storage.local.set({ vaniBank: ${JSON.stringify(detBank)}, vaniBankMerged: "" });
           Object.assign(vaniLive.similar, { enabled: false, delayMs: 0, pair: null, url: null, calls: [], refused: [] });
+          Object.assign(vaniLive.documents, ${JSON.stringify(syntheticDocs)}, { calls: [] });
           vaniLive.autofill.enabled = false;
           await vaniLive.clearSimilarCache();
           return true;
@@ -854,6 +798,7 @@ async function main(): Promise<void> {
         await cdp.eval(sw, `(async () => {
           await chrome.storage.local.set({ vaniBank: ${JSON.stringify(embBank)}, vaniBankMerged: "" });
           Object.assign(vaniLive.similar, { enabled: true, delayMs: 0, pair: null, url: ${JSON.stringify(similarUrl)}, calls: [], refused: [] });
+          Object.assign(vaniLive.documents, ${JSON.stringify(syntheticDocs)}, { calls: [] });
           vaniLive.autofill.enabled = false;
           await vaniLive.clearSimilarCache();
           return true;

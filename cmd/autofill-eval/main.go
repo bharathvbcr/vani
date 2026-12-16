@@ -44,6 +44,9 @@ func run(args []string) error {
 	minHeldOutRecall := fs.Float64("min-held-out-recall", 0.85, "minimum aggregate held-out recall for the final stage")
 	minDetRecall := fs.Float64("min-det-recall", 0.40, "minimum aggregate recall for Stage 1 deterministic fill")
 	minEmbRecall := fs.Float64("min-emb-recall", 0.60, "minimum aggregate recall for Stage 2 embedding fill")
+	minFileAttachRecall := fs.Float64("min-file-attach-recall", 0.90, "minimum aggregate file-attachment recall for true resume/cover-letter uploads")
+	minComplexWidgetAccuracy := fs.Float64("min-complex-widget-accuracy", 0.85, "minimum aggregate accuracy for complex widgets (checkboxes, dates, multi-selects, comboboxes, repeaters)")
+	failOnParserDropzoneAttach := fs.Bool("fail-on-parser-dropzone-attach", true, "fail gate if any file is attached to a parser/autofill dropzone")
 	maxWrongFills := fs.Int("max-wrong-fills", 0, "maximum wrong fills allowed in the final stage")
 	failOnGate := fs.Bool("fail-on-gate", true, "exit non-zero when accuracy or invariant gates fail")
 	timeout := fs.Duration("timeout", 10*time.Minute, "overall evaluation timeout")
@@ -66,6 +69,8 @@ func run(args []string) error {
 		{"min-held-out-recall", *minHeldOutRecall},
 		{"min-det-recall", *minDetRecall},
 		{"min-emb-recall", *minEmbRecall},
+		{"min-file-attach-recall", *minFileAttachRecall},
+		{"min-complex-widget-accuracy", *minComplexWidgetAccuracy},
 	} {
 		if math.IsNaN(th.v) || math.IsInf(th.v, 0) || th.v < 0 || th.v > 1 {
 			return fmt.Errorf("--%s=%v: want a finite rate in [0, 1] (0 turns the floor off)", th.name, th.v)
@@ -135,6 +140,10 @@ func run(args []string) error {
 	gate.MinHeldOutRecall = *minHeldOutRecall
 	gate.MinDeterministicRecall = *minDetRecall
 	gate.MinEmbeddingRecall = *minEmbRecall
+	gate.MinFileAttachRecall = *minFileAttachRecall
+	gate.MinComplexWidgetAccuracy = *minComplexWidgetAccuracy
+	gate.FailOnParserDropzoneAttach = *failOnParserDropzoneAttach
+	gate.RequireSliceCoverage = true
 	gate.MaxWrongFills = *maxWrongFills
 
 	sc, err := eval.EvaluateAll(ctx, eval.Options{
@@ -209,6 +218,10 @@ func renderMarkdown(sc eval.Scorecard) string {
 		a.Rework.ProposalRejected,
 		a.Rework.PersonalLeaks,
 	)
+	fmt.Fprintf(&b, "### Slice Metrics (Final Stage)\n\n")
+	fmt.Fprintf(&b, "- **File-attachment recall:** %.2f (%d/%d)\n", a.Rework.FileUploadRecall, a.Rework.FileUploadCorrect, a.Rework.FileUploadFillable)
+	fmt.Fprintf(&b, "- **Parser-dropzone false attaches:** %d/%d\n", a.Rework.ParserDropzoneFilled, a.Rework.ParserDropzoneTotal)
+	fmt.Fprintf(&b, "- **Complex-widget accuracy:** %.2f (%d/%d, wrong=%d)\n\n", a.Rework.ComplexWidgetAccuracy, a.Rework.ComplexWidgetCorrect, a.Rework.ComplexWidgetFillable, a.Rework.ComplexWidgetWrong)
 	if sc.Gate.Passed {
 		b.WriteString("**Gate:** PASS\n")
 	} else {

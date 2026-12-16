@@ -4,7 +4,7 @@
   "fixture": "icims-acme-2026-12.html",
   "host": "careers-acme.icims.com",
   "fields": [
-    { "step": 1, "match_name": "resume", "match_label": "Resume", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "step": 1, "match_name": "resume", "match_label": "Resume", "category": "standard", "expected": ["Alex_Sample_Resume.pdf"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic", "widget_slice": "file_upload" },
     { "step": 1, "match_name": "PersonProfileFields.FirstName", "match_label": "First Name", "category": "personal", "expected": ["Alex"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
     { "step": 1, "match_name": "PersonProfileFields.LastName", "match_label": "Last Name", "category": "personal", "expected": ["Sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
     { "step": 1, "match_name": "PersonProfileFields.Email", "match_label": "Email", "category": "personal", "expected": ["alex.sample@example.invalid"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },

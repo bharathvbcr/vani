@@ -102,6 +102,8 @@ type ObservedField struct {
 	Label     string   `json:"label"`
 	Name      string   `json:"name"`
 	Kind      string   `json:"kind"`
+	Widget    string   `json:"widget,omitempty"`
+	Multi     bool     `json:"multi,omitempty"`
 	Required  bool     `json:"required"`
 	Options   []string `json:"options,omitempty"`
 	Value     []string `json:"value"`
@@ -123,15 +125,17 @@ type GroundTruthFile struct {
 
 // FieldLabel defines ground-truth expectations for one portal field.
 type FieldLabel struct {
-	Step          int      `json:"step,omitempty"`
-	MatchName     string   `json:"match_name"`
-	MatchLabel    string   `json:"match_label"`
-	Category      string   `json:"category"`
-	Expected      []string `json:"expected"`
-	Abstain       bool     `json:"abstain"`
-	Personal      bool     `json:"personal"`
-	HeldOut       bool     `json:"held_out"`
-	ExpectedStage string   `json:"expected_stage"`
+	Step           int      `json:"step,omitempty"`
+	MatchName      string   `json:"match_name"`
+	MatchLabel     string   `json:"match_label"`
+	Category       string   `json:"category"`
+	Expected       []string `json:"expected"`
+	Abstain        bool     `json:"abstain"`
+	Personal       bool     `json:"personal"`
+	HeldOut        bool     `json:"held_out"`
+	ExpectedStage  string   `json:"expected_stage"`
+	WidgetSlice    string   `json:"widget_slice,omitempty"`
+	ParserDropzone bool     `json:"parser_dropzone,omitempty"`
 }
 
 // PersonaBankFile is extension/test/fixtures/eval-persona-bank.json.
@@ -182,6 +186,15 @@ type StageMetrics struct {
 	StageRecall           float64 `json:"stage_recall,omitempty"`
 	MissingFields         int     `json:"missing_fields,omitempty"`
 	StageRegressions      int     `json:"stage_regressions,omitempty"`
+	FileUploadFillable    int     `json:"file_upload_fillable,omitempty"`
+	FileUploadCorrect     int     `json:"file_upload_correct,omitempty"`
+	FileUploadRecall      float64 `json:"file_upload_recall,omitempty"`
+	ParserDropzoneTotal   int     `json:"parser_dropzone_total,omitempty"`
+	ParserDropzoneFilled  int     `json:"parser_dropzone_filled,omitempty"`
+	ComplexWidgetFillable int     `json:"complex_widget_fillable,omitempty"`
+	ComplexWidgetCorrect  int     `json:"complex_widget_correct,omitempty"`
+	ComplexWidgetWrong    int     `json:"complex_widget_wrong,omitempty"`
+	ComplexWidgetAccuracy float64 `json:"complex_widget_accuracy,omitempty"`
 }
 
 // StageAttribution records net lift and wrong-fill deltas across pipeline stages.
@@ -232,13 +245,17 @@ type GateConfig struct {
 	MinHeldOutRecall              float64
 	MinDeterministicRecall        float64
 	MinEmbeddingRecall            float64
+	MinFileAttachRecall           float64
+	MinComplexWidgetAccuracy      float64
 	MaxWrongFills                 int
 	FailOnAbstainFill             bool
+	FailOnParserDropzoneAttach    bool
 	FailOnLegalWrong              bool
 	FailOnPersonalLeak            bool
 	FailOnAutoSubmit              bool
 	FailOnMissingField            bool
 	FailOnExpectedStageRegression bool
+	RequireSliceCoverage          bool
 }
 
 // DefaultGateConfig returns the standard PR CI gate enforcing Vani's invariants.
@@ -252,13 +269,17 @@ func DefaultGateConfig() GateConfig {
 		MinHeldOutRecall:              0.85,
 		MinDeterministicRecall:        0.40,
 		MinEmbeddingRecall:            0.60,
+		MinFileAttachRecall:           0.90,
+		MinComplexWidgetAccuracy:      0.85,
 		MaxWrongFills:                 0,
 		FailOnAbstainFill:             true,
+		FailOnParserDropzoneAttach:    true,
 		FailOnLegalWrong:              true,
 		FailOnPersonalLeak:            true,
 		FailOnAutoSubmit:              true,
 		FailOnMissingField:            true,
 		FailOnExpectedStageRegression: true,
+		RequireSliceCoverage:          false,
 	}
 }
 

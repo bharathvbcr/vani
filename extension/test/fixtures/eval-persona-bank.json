@@ -46,8 +46,61 @@
       "labels": ["Notice period", "How much notice do you need to give?"],
       "kind": "text",
       "value": ["Two weeks"]
+    },
+    {
+      "key": "how did you hear about us",
+      "labels": ["How Did You Hear About Us?"],
+      "kind": "select",
+      "value": ["Example Job Board"]
+    },
+    {
+      "key": "type to add skills",
+      "labels": ["Type to Add Skills", "Skills"],
+      "kind": "select",
+      "value": ["Go", "TypeScript"]
+    },
+    {
+      "key": "work experience job title",
+      "labels": ["Work Experience Job Title", "Job Title"],
+      "kind": "text",
+      "value": ["Staff Software Engineer"]
+    },
+    {
+      "key": "work experience company",
+      "labels": ["Work Experience Company", "Company"],
+      "kind": "text",
+      "value": ["Example Systems Inc"]
+    },
+    {
+      "key": "work experience i currently work here",
+      "labels": ["Work Experience I currently work here", "I currently work here"],
+      "kind": "checkbox",
+      "value": ["yes"]
+    },
+    {
+      "key": "work experience from",
+      "labels": ["Work Experience From"],
+      "kind": "date",
+      "value": ["2021-04"]
+    },
+    {
+      "key": "i certify that the information provided is accurate",
+      "labels": ["I certify that the information provided is accurate"],
+      "kind": "checkbox",
+      "value": ["yes"]
     }
   ],
+  "documents": {
+    "resume": {
+      "name": "Alex_Sample_Resume.pdf",
+      "pickedAt": "2026-12-12T12:00:00Z"
+    },
+    "cover_letter": {
+      "name": "Alex_Sample_Cover_Letter.pdf",
+      "body": "Dear Hiring Team, I am excited to apply for this role with my background in distributed systems and backend engineering.",
+      "pickedAt": "2026-12-12T12:00:00Z"
+    }
+  },
   "personal_values": [
     "Alex",
     "Sample",
