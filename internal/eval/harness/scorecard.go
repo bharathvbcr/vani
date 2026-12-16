@@ -99,6 +99,7 @@ type Scorecard struct {
 	Wire          WireStats           `json:"wire"`
 	Stages        []StageResult       `json:"stages"`
 	Sensitivity   []SensitivityResult `json:"sensitivity,omitempty"`
+	Baseline      *BaselineDiff       `json:"baseline,omitempty"`
 }
 
 // Finalize computes aggregate counts and overall pass status deterministically.

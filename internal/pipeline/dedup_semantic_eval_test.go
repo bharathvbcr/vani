@@ -78,6 +78,19 @@ func TestNearDupSemanticReplayEval(t *testing.T) {
 			t.Fatalf("write semantic summary %s: %v", summaryPath, err)
 		}
 	}
+	if jsonPath := os.Getenv("VANI_SEMANTIC_DEDUP_EVAL_JSON"); jsonPath != "" {
+		outJSON, mErr := json.MarshalIndent(diff, "", "  ")
+		if mErr != nil {
+			t.Fatalf("marshal semantic dedup diff json: %v", mErr)
+		}
+		outJSON = append(outJSON, '\n')
+		if err := os.MkdirAll(filepath.Dir(jsonPath), 0o755); err != nil {
+			t.Fatalf("mkdir semantic dedup scorecard dir: %v", err)
+		}
+		if err := os.WriteFile(jsonPath, outJSON, 0o644); err != nil {
+			t.Fatalf("write semantic dedup scorecard %s: %v", jsonPath, err)
+		}
+	}
 
 	if !diff.Passed {
 		for _, mm := range res.Mismatches {
