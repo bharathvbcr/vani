@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -299,5 +300,19 @@ func TestRenderMarkdownSliceWithNothingToMeasureIsNA(t *testing.T) {
 	}
 	if got := cells[7]; got != "n/a" {
 		t.Errorf("Widget Acc=%q, want n/a for a portal with no complex widget", got)
+	}
+}
+
+// A live rework turn can outlast the browser's default waits (25 s for the Review preview, 60 s
+// for the /autofill post), so the runner is told the turn budget; replay runs keep the defaults.
+func TestEvalRunnerArgsCarryTheLiveTurnBudget(t *testing.T) {
+	live := evalRunnerArgs("fx", "live", "out", "http://127.0.0.1:1/similar", "http://127.0.0.1:1/autofill", "", false, 150*time.Second)
+	i := slices.Index(live, "--rework-turn-ms")
+	if i < 0 || i+1 >= len(live) || live[i+1] != "150000" {
+		t.Fatalf("live args = %v, want --rework-turn-ms 150000", live)
+	}
+	replay := evalRunnerArgs("fx", "replay", "out", "http://127.0.0.1:1/similar", "http://127.0.0.1:1/autofill", "", false, 0)
+	if slices.Contains(replay, "--rework-turn-ms") {
+		t.Fatalf("replay args = %v, want no turn budget", replay)
 	}
 }

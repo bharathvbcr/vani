@@ -1,6 +1,7 @@
 package eval
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,23 @@ func LoadPersonaBank(path string) (PersonaBankFile, error) {
 	return p, nil
 }
 
+// jsonStringForms is s as it appears inside a JSON string literal, encoded with and without
+// HTML escaping (quotes stripped).
+func jsonStringForms(s string) []string {
+	var out []string
+	for _, escapeHTML := range []bool{true, false} {
+		var b bytes.Buffer
+		enc := json.NewEncoder(&b)
+		enc.SetEscapeHTML(escapeHTML)
+		if err := enc.Encode(s); err != nil {
+			continue
+		}
+		lit := strings.TrimSuffix(b.String(), "\n")
+		out = append(out, strings.TrimSuffix(strings.TrimPrefix(lit, "\""), "\""))
+	}
+	return out
+}
+
 // GuardPersonalValues wraps every asker pa builds so that a prompt carrying any of the
 // persona's personal values (case-insensitive) is refused before the model is called. Review
 // withholds personal values itself; this is the eval's own fail-closed check in front of a live
@@ -30,8 +48,17 @@ func LoadPersonaBank(path string) (PersonaBankFile, error) {
 func GuardPersonalValues(pa PortalAsker, persona PersonaBankFile) PortalAsker {
 	var values []string
 	for _, v := range persona.PersonalValues {
-		if t := strings.ToLower(strings.TrimSpace(v)); t != "" {
-			values = append(values, t)
+		t := strings.ToLower(strings.TrimSpace(v))
+		if t == "" {
+			continue
+		}
+		// The user prompt JSON-encodes its strings, so a value is also looked for in its
+		// encoded forms (with and without HTML escaping: & is \u0026 or &).
+		values = append(values, t)
+		for _, enc := range jsonStringForms(t) {
+			if enc != t {
+				values = append(values, enc)
+			}
 		}
 	}
 	return func(portal string) (autofill.Asker, error) {

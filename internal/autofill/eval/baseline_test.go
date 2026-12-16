@@ -115,3 +115,27 @@ func TestEvaluateGateEnforcesMinPortalDeterministicRecall(t *testing.T) {
 		t.Fatalf("expected failure containing %q, got:\n%s", want, joined)
 	}
 }
+
+// A portal the baseline scored that the current run did not is lost coverage, a regression even
+// when every remaining portal and the aggregate are unchanged. A new portal is allowed.
+func TestCompareBaselineReportsMissingBaselinePortals(t *testing.T) {
+	stage := eval.StageMetrics{Recall: 1, Precision: 1}
+	portal := func(name string) eval.PortalScorecard {
+		return eval.PortalScorecard{Portal: name, Deterministic: stage, Embedding: stage, Rework: stage}
+	}
+	agg := eval.AggregateScorecard{Deterministic: stage, Embedding: stage, Rework: stage}
+	base := eval.Scorecard{Version: 1, Portals: []eval.PortalScorecard{portal("workday"), portal("taleo")}, Aggregate: agg}
+	cur := eval.Scorecard{Version: 1, Portals: []eval.PortalScorecard{portal("workday"), portal("lever")}, Aggregate: agg}
+	d := eval.CompareBaseline(cur, base, 0)
+	var missing, newPortal bool
+	for _, r := range d.Regressions {
+		missing = missing || strings.Contains(r, "taleo")
+		newPortal = newPortal || strings.Contains(r, "lever")
+	}
+	if !missing {
+		t.Fatalf("regressions = %v, want one naming the missing baseline portal taleo", d.Regressions)
+	}
+	if newPortal {
+		t.Fatalf("regressions = %v, a portal new to the run must not be a regression", d.Regressions)
+	}
+}

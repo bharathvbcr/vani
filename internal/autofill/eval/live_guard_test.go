@@ -49,3 +49,32 @@ func TestGuardPersonalValuesPassesBuilderError(t *testing.T) {
 		t.Fatalf("err=%v, want %v", err, want)
 	}
 }
+
+// The user prompt JSON-encodes its strings (an ampersand becomes \u0026), so the guard also
+// matches a persona value in its encoded form.
+func TestGuardPersonalValuesMatchesJSONEncodedValues(t *testing.T) {
+	calls := 0
+	inner := func(string) (autofill.Asker, error) {
+		return func(_ context.Context, _, _ string, _ json.RawMessage) (string, error) {
+			calls++
+			return "ok", nil
+		}, nil
+	}
+	persona := eval.PersonaBankFile{PersonalValues: []string{"Alex & Sample", "Sam <Q> \"Tester\""}}
+	ask, err := eval.GuardPersonalValues(inner, persona)("workday")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range persona.PersonalValues {
+		enc, err := json.Marshal(map[string]string{"answer": v})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ask(context.Background(), "system", string(enc), nil); !errors.Is(err, eval.ErrPersonalValueInPrompt) {
+			t.Fatalf("encoded prompt %s: err=%v, want ErrPersonalValueInPrompt", enc, err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("model called %d time(s) for a prompt carrying an encoded personal value", calls)
+	}
+}

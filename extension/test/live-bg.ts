@@ -39,6 +39,8 @@ interface AutofillStub {
   lastReply: unknown;
   lastStatus: number | null;
   lastError: string | null;
+  /** The /autofill post deadline in ms; null keeps LOOPBACK_POST_MS. eval-runner.ts sets it per step to cover a live rework turn. */
+  timeoutMs: number | null;
   reset(): void;
 }
 
@@ -70,7 +72,9 @@ const autofill: AutofillStub = {
   lastReply: null,
   lastStatus: null,
   lastError: null,
+  timeoutMs: null,
   reset() {
+    this.timeoutMs = null;
     this.calls = 0;
     this.lastRequest = null;
     this.lastReply = null;
@@ -211,7 +215,7 @@ const stubBrowserObj = {
           try {
             // A non-2xx bridge reply carries {error, code} as JSON (or rawText if non-JSON);
             // preserve status and message so the runner can propagate it into requestError.
-            const res = await postLoopbackJson(autofill.url, m.request, undefined, { parseErrorBody: true });
+            const res = await postLoopbackJson(autofill.url, m.request, autofill.timeoutMs ?? undefined, { parseErrorBody: true });
             autofill.lastStatus = res.status;
             let reply: unknown;
             if (res.ok) {

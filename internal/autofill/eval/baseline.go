@@ -122,6 +122,19 @@ func CompareBaseline(current, baseline Scorecard, maxRecallDrop float64) Baselin
 		diff.Regressions = append(diff.Regressions, checkStageRegression(scope, StageRework, p.Rework, bp.Rework, maxRecallDrop)...)
 	}
 
+	// A portal the baseline scored and this run did not is lost coverage: equal aggregate
+	// rates would otherwise hide it. A portal new to this run is allowed.
+	scored := make(map[string]bool, len(current.Portals))
+	for _, p := range current.Portals {
+		scored[p.Portal] = true
+	}
+	for _, bp := range baseline.Portals {
+		if !scored[bp.Portal] {
+			diff.Regressions = append(diff.Regressions, fmt.Sprintf(
+				"baseline regression portal=%s missing from the current run (scored in the baseline)", bp.Portal))
+		}
+	}
+
 	diff.Regressions = append(diff.Regressions, checkStageRegression("aggregate", StageDeterministic, current.Aggregate.Deterministic, baseline.Aggregate.Deterministic, maxRecallDrop)...)
 	diff.Regressions = append(diff.Regressions, checkStageRegression("aggregate", StageEmbedding, current.Aggregate.Embedding, baseline.Aggregate.Embedding, maxRecallDrop)...)
 	diff.Regressions = append(diff.Regressions, checkStageRegression("aggregate", StageRework, current.Aggregate.Rework, baseline.Aggregate.Rework, maxRecallDrop)...)

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -160,20 +161,7 @@ func run(args []string) error {
 		defer bridge.Close()
 		fmt.Fprintf(os.Stderr, "eval loopback bridge listening (similar=%s autofill=%s)\n", bridge.SimilarURL, bridge.AutofillURL)
 
-		bunArgs := []string{
-			"run", "extension/test/eval-runner.ts",
-			"--fixtures", *fixturesDir,
-			"--mode", *mode,
-			"--out", *payloadsDir,
-			"--similar-url", bridge.SimilarURL,
-			"--autofill-url", bridge.AutofillURL,
-		}
-		if *chromePath != "" {
-			bunArgs = append(bunArgs, "--chrome", *chromePath)
-		}
-		if *withLive {
-			bunArgs = append(bunArgs, "--with-live", "true")
-		}
+		bunArgs := evalRunnerArgs(*fixturesDir, *mode, *payloadsDir, bridge.SimilarURL, bridge.AutofillURL, *chromePath, *withLive, reworkTimeout)
 		cmd := exec.CommandContext(ctx, "bun", bunArgs...)
 		cmd.Stdout = os.Stderr
 		cmd.Stderr = os.Stderr
@@ -422,6 +410,30 @@ func renderMarkdown(sc eval.Scorecard, diff *eval.BaselineDiff) string {
 		}
 	}
 	return b.String()
+}
+
+// evalRunnerArgs is the bun command line for extension/test/eval-runner.ts.
+func evalRunnerArgs(fixturesDir, mode, payloadsDir, similarURL, autofillURL, chromePath string, withLive bool, reworkTurn time.Duration) []string {
+	args := []string{
+		"run", "extension/test/eval-runner.ts",
+		"--fixtures", fixturesDir,
+		"--mode", mode,
+		"--out", payloadsDir,
+		"--similar-url", similarURL,
+		"--autofill-url", autofillURL,
+	}
+	if chromePath != "" {
+		args = append(args, "--chrome", chromePath)
+	}
+	if withLive {
+		args = append(args, "--with-live", "true")
+	}
+	// A live rework turn can outlast the runner's default waits for the /autofill post and
+	// the Review preview; the runner stretches both to cover it.
+	if reworkTurn > 0 {
+		args = append(args, "--rework-turn-ms", strconv.FormatInt(reworkTurn.Milliseconds(), 10))
+	}
+	return args
 }
 
 // refuseLiveInCI keeps CI on the recorded replay: live mode and --live-rework open local or
