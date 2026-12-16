@@ -170,9 +170,10 @@ type runDetail struct {
 	// readings by kind, cost, wall time, and what the circuit breaker turned
 	// away. Additive: readers that do not know the key ignore it.
 	BackendStats map[string]backendStat `json:"backend_stats,omitempty"`
-	// NearDup, Exclusions and Logos are the stages' counts. A nil pointer means
+	// Enrich, NearDup, Exclusions and Logos are the stages' counts. A nil pointer means
 	// the stage did not run; a pointer, even to zeros, means it did. None of
 	// them carries a posting key, a description or a host list.
+	Enrich     *enrichSummary    `json:"enrich,omitempty"`
 	NearDup    *nearDupSummary   `json:"near_dup,omitempty"`
 	Exclusions *exclusionSummary `json:"exclusions,omitempty"`
 	Logos      *logoSummary      `json:"logos,omitempty"`

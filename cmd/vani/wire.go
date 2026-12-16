@@ -226,8 +226,9 @@ type wired struct {
 	// backfill is the last run's escalation backfill (escalatebackfill.go); nil
 	// when it did not run.
 	backfill *escalateBackfillReport
-	// nearDup, exclusions, logos and shadow are the current run's stage
+	// enrich, nearDup, exclusions, logos and shadow are the current run's stage
 	// summaries. startRun clears them. nil means that stage has not run.
+	enrich     *enrichSummary
 	nearDup    *nearDupSummary
 	exclusions *exclusionSummary
 	logos      *logoSummary
@@ -318,7 +319,7 @@ func (w *wired) runReport() runDetail {
 	stats := w.backendErrs.stats()
 	return runDetail{
 		Boards: w.boards, Advance: w.advance, BackendErrors: w.backendErrs.report(), BackendStats: stats, SemanticPre: w.semPre,
-		NearDup: w.nearDup, Exclusions: w.exclusions, Logos: w.logos, Shadow: w.shadow, Explain: w.explain,
+		Enrich: w.enrich, NearDup: w.nearDup, Exclusions: w.exclusions, Logos: w.logos, Shadow: w.shadow, Explain: w.explain,
 		EscalateBackfill: w.backfill, ChargeErrors: totalChargeErrors(stats),
 	}
 }

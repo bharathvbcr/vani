@@ -355,6 +355,9 @@ func (w *wired) runOnce(ctx context.Context) error {
 			}
 			return w.readBoards(ctx, deps, runner.Policy, protect)
 		},
+		Enrich: func(ctx context.Context) {
+			w.enrichAggregators(ctx)
+		},
 		NearDups: func(ctx context.Context) error {
 			w.noteLive(runProgress{Stage: progressNearDup})
 			_, err := w.annotateNearDups(ctx, protect, time.Now())
@@ -844,6 +847,7 @@ type reportState struct {
 	Advance     *pipeline.AdvanceReport
 	SemPre      *semanticReport
 	Backfill    *escalateBackfillReport
+	Enrich      *enrichSummary
 	NearDup     *nearDupSummary
 	Exclusions  *exclusionSummary
 	Logos       *logoSummary
@@ -856,7 +860,7 @@ type reportState struct {
 
 // reportLocked reads the report fields; w.mu must be held.
 func (w *wired) reportLocked() reportState {
-	return reportState{w.backendErrs, w.boards, w.advance, w.semPre, w.backfill, w.nearDup, w.exclusions,
+	return reportState{w.backendErrs, w.boards, w.advance, w.semPre, w.backfill, w.enrich, w.nearDup, w.exclusions,
 		w.logos, w.shadow, w.explain, w.fetches, w.simOff, w.simNote}
 }
 
@@ -864,7 +868,7 @@ func (w *wired) reportLocked() reportState {
 // only writer of them as a set.
 func (w *wired) setReportLocked(s reportState) {
 	w.backendErrs, w.boards, w.advance, w.semPre, w.backfill = s.BackendErrs, s.Boards, s.Advance, s.SemPre, s.Backfill
-	w.nearDup, w.exclusions, w.logos, w.shadow, w.explain = s.NearDup, s.Exclusions, s.Logos, s.Shadow, s.Explain
+	w.enrich, w.nearDup, w.exclusions, w.logos, w.shadow, w.explain = s.Enrich, s.NearDup, s.Exclusions, s.Logos, s.Shadow, s.Explain
 	w.fetches, w.simOff, w.simNote = s.Fetches, s.SimOff, s.SimNote
 }
 

@@ -83,6 +83,10 @@ type RunStages struct {
 	// and its postings are left untouched (an unread board must never count as
 	// "every posting disappeared"). Required.
 	Boards func(ctx context.Context) (BoardCounts, error)
+	// Enrich runs opt-in aggregator posting enrichment after adapter listing
+	// and before NearDups. Optional and fail-open: nil when disabled, and
+	// enrichment failures never block ingestion.
+	Enrich func(ctx context.Context)
 	// NearDups runs the near-duplicate stage over the ledger. Required.
 	NearDups func(ctx context.Context) error
 	// Exclusions drops the kept postings the configured exclusions now match
@@ -140,6 +144,12 @@ func Run(ctx context.Context, st RunStages) error {
 	}
 	if counts.Configured > 0 && counts.Read == 0 {
 		return ErrNoBoardRead
+	}
+	if st.Enrich != nil {
+		st.Enrich(ctx)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
 	if err := st.NearDups(ctx); err != nil {
 		return err

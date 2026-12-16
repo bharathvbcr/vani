@@ -149,6 +149,9 @@ type Config struct {
 	Semantic Semantic `json:"semantic,omitzero"`
 	// Digest sizes the digest's Top open and Explore sections.
 	Digest Digest `json:"digest,omitzero"`
+	// Enrich configures opt-in post-listing enrichment for aggregator postings
+	// (enrich.go). Disabled by default.
+	Enrich Enrich `json:"enrich,omitzero"`
 }
 
 // Digest sizes the digest's extra sections. A nil field reads as its default;
@@ -1629,6 +1632,7 @@ func (c Config) Validate() error {
 	if c.AdvancePerRun < 0 || c.AdvancePerRun > MaxAdvancePerRun {
 		add("advance_per_run %d must be within 0..%d (0 means %d)", c.AdvancePerRun, MaxAdvancePerRun, DefaultAdvancePerRun)
 	}
+	c.Enrich.validate(add)
 	if c.Decide.ShadowEvery < 0 || c.Decide.ShadowEvery > MaxShadowEvery {
 		add("decide.shadow_every %d must be within 0..%d (0 means %d)", c.Decide.ShadowEvery, MaxShadowEvery, DefaultShadowEvery)
 	}
