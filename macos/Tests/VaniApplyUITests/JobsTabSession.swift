@@ -176,6 +176,20 @@ final class JobsTabSession {
     /// The `vani` argument lists the fake recorded, in order.
     func vaniCalls() -> [String] { fixture.calls() }
 
+    func showUndoToast() throws {
+        send("show-undo")
+        guard lines.next(prefix: "OK", timeout: Self.waitTimeout) != nil else {
+            throw Failure(description: "the host did not acknowledge show-undo")
+        }
+    }
+
+    func showInlineErrorBanner() throws {
+        send("show-inline-error")
+        guard lines.next(prefix: "OK", timeout: Self.waitTimeout) != nil else {
+            throw Failure(description: "the host did not acknowledge show-inline-error")
+        }
+    }
+
     // MARK: Accessibility
 
     /// Polls the host's accessibility tree for the first element `match`

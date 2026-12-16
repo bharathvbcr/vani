@@ -36,6 +36,10 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
                 #"\.animation\s*\("#,
                 "use .motionSafeAnimation(_:value:) instead of raw .animation("
             ),
+            (
+                #"\.controlSize\s*\(\s*\.mini\s*\)"#,
+                "avoid .controlSize(.mini) on interactive controls (below 24x24pt target size); use .controlSize(.small) with .accessibleHitTarget(minWidth: 24, minHeight: 24)"
+            ),
         ]
 
         let compiledRules = try rules.map { rule in
@@ -148,6 +152,56 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
         XCTAssertTrue(Self.combinedInteractiveContainerViolations(in: goodButtonSelfCombine, fileName: "GoodTile.swift").isEmpty)
     }
 
+    func testFeedbackTargetSizeGuardrailsRejectMiniControlSizeAndUnpaddedPlainDismissButton() throws {
+        let miniRule = try NSRegularExpression(pattern: #"\.controlSize\s*\(\s*\.mini\s*\)"#)
+        let badSnippet = """
+        struct Banner: View {
+            var body: some View {
+                HStack {
+                    Button("Copy") { copy() }
+                        .controlSize(.mini)
+                    Button(action: dismiss) {
+                        Image(systemName: "xmark")
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        """
+        let goodSnippet = """
+        struct Banner: View {
+            var body: some View {
+                HStack {
+                    Button("Copy") { copy() }
+                        .controlSize(.small)
+                        .accessibleHitTarget(minWidth: 24, minHeight: 24)
+                    AccessibleIconButton(
+                        "Dismiss",
+                        systemImage: "xmark",
+                        minHitTarget: CGSize(width: 24, height: 24),
+                        action: dismiss
+                    )
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        """
+
+        let badViolations = Self.scanSource(
+            badSnippet,
+            fileName: "BadBanner.swift",
+            regexRules: [(regex: miniRule, message: "mini")]
+        )
+        XCTAssertEqual(badViolations.count, 2, "expected both .controlSize(.mini) and unpadded plain xmark dismiss violations, got \(badViolations)")
+        XCTAssertTrue(
+            Self.scanSource(
+                goodSnippet,
+                fileName: "GoodBanner.swift",
+                regexRules: [(regex: miniRule, message: "mini")]
+            ).isEmpty
+        )
+    }
+
     private static func scanSource(
         _ source: String,
         fileName: String,
@@ -167,6 +221,103 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
         }
         violations.append(contentsOf: hiddenLabelControlViolations(in: stripped, fileName: fileName))
         violations.append(contentsOf: combinedInteractiveContainerViolations(in: stripped, fileName: fileName))
+        violations.append(contentsOf: unpaddedPlainDismissButtonViolations(in: stripped, fileName: fileName))
+        return violations
+    }
+
+    /// Rejects raw `Button(...) { Image(systemName: "xmark...") } ... .buttonStyle(.plain)` without `.accessibleHitTarget(`.
+    private static func unpaddedPlainDismissButtonViolations(in stripped: String, fileName: String) -> [String] {
+        let chars = Array(stripped)
+        let inString = stringLiteralMask(for: chars)
+        let target: [Character] = Array("Button")
+        var violations: [String] = []
+        var i = 0
+
+        while i + target.count <= chars.count {
+            if inString[i]
+                || (i > 0 && (isIdentifierContinue(chars[i - 1]) || chars[i - 1] == "."))
+                || Array(chars[i..<(i + target.count)]) != target {
+                i += 1
+                continue
+            }
+            let afterKeyword = i + target.count
+            if afterKeyword < chars.count, isIdentifierContinue(chars[afterKeyword]) {
+                i += target.count
+                continue
+            }
+
+            var cursor = skipWhitespaceForward(in: chars, from: afterKeyword)
+            if cursor < chars.count, chars[cursor] == "(" {
+                guard let closeParen = matchForward(in: chars, openIndex: cursor, open: "(", close: ")", inString: inString) else {
+                    i += target.count
+                    continue
+                }
+                cursor = skipWhitespaceForward(in: chars, from: closeParen + 1)
+            }
+
+            let closuresStart = cursor
+            while cursor < chars.count {
+                if chars[cursor] == "{" {
+                    guard let closeBrace = matchForward(in: chars, openIndex: cursor, open: "{", close: "}", inString: inString) else {
+                        break
+                    }
+                    cursor = skipWhitespaceForward(in: chars, from: closeBrace + 1)
+                    // Consume labeled trailing closure (e.g. `label: { ... }`)
+                    if cursor < chars.count, isIdentifierStart(chars[cursor]) {
+                        var labelEnd = cursor
+                        while labelEnd < chars.count, isIdentifierContinue(chars[labelEnd]) {
+                            labelEnd += 1
+                        }
+                        let afterLabel = skipWhitespaceForward(in: chars, from: labelEnd)
+                        if afterLabel < chars.count, chars[afterLabel] == ":" {
+                            cursor = skipWhitespaceForward(in: chars, from: afterLabel + 1)
+                            continue
+                        }
+                    }
+                } else {
+                    break
+                }
+            }
+            let closuresEnd = cursor
+
+            let chainStart = cursor
+            while cursor < chars.count, chars[cursor] == "." {
+                cursor += 1
+                guard cursor < chars.count, isIdentifierStart(chars[cursor]) else { break }
+                while cursor < chars.count, isIdentifierContinue(chars[cursor]) {
+                    cursor += 1
+                }
+                let afterName = skipWhitespaceForward(in: chars, from: cursor)
+                if afterName < chars.count, chars[afterName] == "(" {
+                    guard let modClose = matchForward(in: chars, openIndex: afterName, open: "(", close: ")", inString: inString) else {
+                        break
+                    }
+                    cursor = modClose + 1
+                }
+                let afterArgs = skipWhitespaceForward(in: chars, from: cursor)
+                if afterArgs < chars.count, chars[afterArgs] == "{" {
+                    guard let modBraceClose = matchForward(in: chars, openIndex: afterArgs, open: "{", close: "}", inString: inString) else {
+                        break
+                    }
+                    cursor = modBraceClose + 1
+                }
+                cursor = skipWhitespaceForward(in: chars, from: cursor)
+            }
+
+            if closuresEnd > closuresStart, cursor > chainStart {
+                let bodyText = String(chars[closuresStart..<closuresEnd])
+                let chainText = String(chars[chainStart..<cursor])
+                if bodyText.range(of: #"\bImage\s*\(\s*systemName\s*:\s*"xmark[^"]*"\s*\)"#, options: .regularExpression) != nil,
+                   chainText.range(of: #"\.buttonStyle\s*\(\s*\.plain\s*\)"#, options: .regularExpression) != nil,
+                   bodyText.range(of: #"\.accessibleHitTarget\s*\("#, options: .regularExpression) == nil,
+                   chainText.range(of: #"\.accessibleHitTarget\s*\("#, options: .regularExpression) == nil {
+                    let lineNumber = lineNumberAt(index: i, in: chars)
+                    violations.append("\(fileName):\(lineNumber): do not use an unpadded plain xmark Button; use AccessibleIconButton(..., minHitTarget: CGSize(width: 24, height: 24))")
+                }
+            }
+
+            i += target.count
+        }
         return violations
     }
 

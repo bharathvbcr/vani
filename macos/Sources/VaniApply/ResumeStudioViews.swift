@@ -734,7 +734,8 @@ struct ResumePreviewPane: View {
         VStack(spacing: 0) {
             banner
             if let htmlRuleError, editor.html != nil {
-                InlineErrorBanner(message: htmlRuleError)
+                // ResumeHTMLGuard already posts the VoiceOver announcement when rule compilation fails.
+                InlineErrorBanner(message: htmlRuleError, announce: false)
                     .padding(8)
             }
             if flat {
