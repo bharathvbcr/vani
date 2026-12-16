@@ -3055,3 +3055,10 @@ CodeRabbit reviewed #637 against the pre-#636 base, so it re-read #636's code. S
 
 - **#705's Swift bank-identifying-words export, its Go loader and the extension scrub layer** were not ported. The owner declined this shape before, in #286, #574 and #609. The Go URL scrub on `vani jobs ingest` was ported.
 - **#706's strict lint workflow** was not taken. It adds eslint, @eslint/js, typescript-eslint and a second TypeScript as npm devDependencies, and installs golangci-lint, shellcheck and SwiftLint. It needs owner approval. Only its dead-code deletions were taken.
+
+### PR #708 review: owner decision, not fixed
+
+- **An unmarked posting stored before the ingest URL scrub can get a twin.** It happens when its link carried a parameter the scrub now drops. Postings the owner marked, noted or staged are protected: such a job is refused. Options:
+  - key from the URL as sent, which puts a hash fingerprint of the dropped value in the ledger;
+  - read the ledger and refuse any such job, which stops refreshing its last-seen time;
+  - add a successor/migration path, which changes the ledger contract.
