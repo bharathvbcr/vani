@@ -30,6 +30,7 @@ on:
       - "cmd/autofill-eval/**"
       - "internal/**"
       - "macos/README.md"
+      - "macos/Support/App-Info.plist"
       - "macos/Support/Extension-Info.plist"
       - "macos/Sources/VaniApply/SettingsView.swift"
       - "macos/Sources/VaniApplyKit/Agent.swift"
