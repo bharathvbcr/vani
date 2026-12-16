@@ -223,6 +223,105 @@ final class AccessibilityRegressionTests: XCTestCase {
         XCTAssertFalse(clearedBar.isSelected, "deselected fit bar must clear .isSelected")
     }
 
+    func testInsightsScatterPointAnnouncesRoleFitAndTableModeSyncsSelection() throws {
+        let s = try start()
+        try showInsights(s)
+
+        let scatterPoint = try s.element("accessible scatter point for Platform Engineer") {
+            $0.role == kAXButtonRole && $0.accessibleName.hasPrefix("Platform Engineer, Alpha Labs")
+        }
+        XCTAssertTrue(
+            scatterPoint.accessibleName.contains("fit \(JobsFixture.strongFitLabel)"),
+            "scatter point label must announce role_fit, got: \(scatterPoint.accessibleName)"
+        )
+
+        let presentationToggle = try s.element("Relevance × age presentation picker") {
+            $0.identifier == "insights.scatter.presentation"
+        }
+        let tableOption = try XCTUnwrap(
+            presentationToggle.first(limit: 20) { $0.accessibleName == "Table" || $0.title == "Table" },
+            "Relevance × age presentation picker must expose Table option"
+        )
+        try s.press(tableOption, "Table presentation mode")
+
+        let gammaRow = try s.element("scatter table row for Site Reliability Engineer") {
+            $0.role == kAXButtonRole && $0.identifier == "insights.scatter.row.fx:gamma:3"
+        }
+        XCTAssertTrue(
+            gammaRow.accessibleName.contains("Site Reliability Engineer"),
+            "table row must announce job title, got: \(gammaRow.accessibleName)"
+        )
+        XCTAssertTrue(
+            gammaRow.accessibleName.contains("fit "),
+            "table row must announce fit tier, got: \(gammaRow.accessibleName)"
+        )
+        let rowFrame = try XCTUnwrap(gammaRow.frame, "scatter table row must expose an AX frame")
+        XCTAssertGreaterThanOrEqual(
+            rowFrame.height,
+            24,
+            "scatter table row hit target height must be at least 24pt, got \(rowFrame.height)"
+        )
+
+        try s.press(gammaRow, "Site Reliability Engineer table row")
+        try s.waitForState("selection fx:gamma:3 from table") { $0.selection == "fx:gamma:3" }
+
+        let selectedGammaRow = try s.element("selected scatter table row for Site Reliability Engineer") {
+            $0.role == kAXButtonRole && $0.identifier == "insights.scatter.row.fx:gamma:3" && $0.isSelected
+        }
+        XCTAssertTrue(selectedGammaRow.isSelected, "selected scatter table row must report .isSelected")
+    }
+
+    func testInsightsLabeledBarsMeetMinimumHitTargetHeight() throws {
+        let s = try start()
+        try showInsights(s)
+
+        let strongFitBar = try s.element("strong fit bar button") {
+            $0.role == kAXButtonRole && $0.accessibleName.hasPrefix(JobsFixture.strongFitLabel + ":")
+        }
+        let barFrame = try XCTUnwrap(strongFitBar.frame, "LabeledBars button must expose an AX frame")
+        XCTAssertGreaterThanOrEqual(
+            barFrame.height,
+            24,
+            "interactive LabeledBars button height must be at least 24pt, got \(barFrame.height)"
+        )
+    }
+
+    func testSkillsToBuildGapRowButtonsExposeHitTargetsAndSelectionTrait() throws {
+        let s = try start()
+        try showInsights(s)
+
+        let kube = try s.element("Kubernetes gap disclosure button") {
+            $0.role == kAXButtonRole && $0.label.hasPrefix("Kubernetes, infra,")
+        }
+        _ = AXUIElementPerformAction(kube.ref, "AXScrollToVisible" as CFString)
+        let kubeFrame = try XCTUnwrap(kube.frame, "GapRow disclosure button must expose an AX frame")
+        XCTAssertGreaterThanOrEqual(
+            kubeFrame.height,
+            24,
+            "GapRow disclosure button height must be at least 24pt, got \(kubeFrame.height)"
+        )
+
+        try s.click(kube, "Kubernetes gap disclosure button")
+        let example = try s.element("Gamma example role button") {
+            $0.role == kAXButtonRole && $0.label == "Open Site Reliability Engineer at Gamma Works"
+        }
+        let exampleFrame = try XCTUnwrap(example.frame, "GapRow example button must expose an AX frame")
+        XCTAssertGreaterThanOrEqual(
+            exampleFrame.height,
+            24,
+            "GapRow example button height must be at least 24pt, got \(exampleFrame.height)"
+        )
+        XCTAssertFalse(example.isSelected, "unselected example role must not report .isSelected")
+
+        try s.click(example, "Gamma example role button")
+        try s.waitForState("selection fx:gamma:3 from GapRow") { $0.selection == "fx:gamma:3" }
+
+        let selectedExample = try s.element("selected Gamma example role button") {
+            $0.role == kAXButtonRole && $0.label == "Open Site Reliability Engineer at Gamma Works" && $0.isSelected
+        }
+        XCTAssertTrue(selectedExample.isSelected, "selected GapRow example role must report .isSelected")
+    }
+
     func testPrivateNoteEditorExposesAccessibleLabel() throws {
         let s = try start()
         try selectRole(s, key: "fx:alpha:1", title: "Platform Engineer")
@@ -451,6 +550,138 @@ final class AccessibilityRegressionTests: XCTestCase {
             scopePicker.accessibleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             "hidden-label redraft scope picker must expose a non-empty accessibility label"
         )
+
+        try s.closeRedraft()
+    }
+
+    func testFeedbackBannersExpose24ptHitTargetsAndAccessibleControls() throws {
+        let s = try start()
+
+        // 1. UndoToastBanner: separate child buttons (.accessibleInteractiveBanner), >= 24x24pt dismiss, Keep Open works.
+        try s.showUndoToast()
+        let undoDismiss = try s.element("Undo toast dismiss button") {
+            $0.role == kAXButtonRole && $0.identifier == "feedback.undoDismiss"
+        }
+        let undoDismissFrame = try XCTUnwrap(undoDismiss.frame, "Undo toast dismiss button must expose an AX frame")
+        XCTAssertGreaterThanOrEqual(
+            undoDismissFrame.width,
+            24,
+            "Undo toast dismiss hit target width must be at least 24pt, got \(undoDismissFrame.width)"
+        )
+        XCTAssertGreaterThanOrEqual(
+            undoDismissFrame.height,
+            24,
+            "Undo toast dismiss hit target height must be at least 24pt, got \(undoDismissFrame.height)"
+        )
+
+        let keepOpen = try s.element("Undo toast Keep Open button") {
+            $0.role == kAXButtonRole && $0.identifier == "feedback.undoKeepOpen"
+        }
+        try s.press(keepOpen, "Keep Open")
+        _ = try s.element("Undo toast Kept Open button") {
+            $0.role == kAXButtonRole && $0.identifier == "feedback.undoKeepOpen" && $0.accessibleName == "Kept Open"
+        }
+        try s.press(undoDismiss, "Dismiss undo toast")
+
+        // 2. InlineErrorBanner: >= 24x24pt dismiss button and >= 24x24pt technical details Copy button.
+        try s.showInlineErrorBanner()
+        let errorDismiss = try s.element("Inline error dismiss button") {
+            $0.role == kAXButtonRole && $0.identifier == "feedback.inlineErrorDismiss"
+        }
+        let errorDismissFrame = try XCTUnwrap(errorDismiss.frame, "Inline error dismiss button must expose an AX frame")
+        XCTAssertGreaterThanOrEqual(
+            errorDismissFrame.width,
+            24,
+            "Inline error dismiss hit target width must be at least 24pt, got \(errorDismissFrame.width)"
+        )
+        XCTAssertGreaterThanOrEqual(
+            errorDismissFrame.height,
+            24,
+            "Inline error dismiss hit target height must be at least 24pt, got \(errorDismissFrame.height)"
+        )
+
+        let detailsToggle = try s.element("Inline error Details disclosure") {
+            ($0.role == kAXDisclosureTriangleRole || $0.role == kAXButtonRole || $0.role == kAXCheckBoxRole)
+                && ($0.identifier == "feedback.inlineErrorDetails" || $0.accessibleName == "Details")
+        }
+        try s.press(detailsToggle, "Details")
+
+        let copyButton = try s.element("Inline error Copy technical details button") {
+            $0.role == kAXButtonRole && $0.identifier == "feedback.inlineErrorCopy"
+        }
+        let copyFrame = try XCTUnwrap(copyButton.frame, "Inline error Copy button must expose an AX frame")
+        XCTAssertGreaterThanOrEqual(
+            copyFrame.width,
+            24,
+            "Inline error Copy hit target width must be at least 24pt, got \(copyFrame.width)"
+        )
+        XCTAssertGreaterThanOrEqual(
+            copyFrame.height,
+            24,
+            "Inline error Copy hit target height must be at least 24pt, got \(copyFrame.height)"
+        )
+        try s.press(errorDismiss, "Dismiss inline error")
+    }
+
+    func testJobsDetailAndInsightsExposeSemanticHeadings() throws {
+        let s = try start()
+        try selectRole(s, key: "fx:alpha:1", title: "Platform Engineer")
+
+        let jobHeading = try s.element("Platform Engineer AXHeading") {
+            $0.isHeading && $0.headingText == "Platform Engineer"
+        }
+        if let level = jobHeading.headingLevel {
+            XCTAssertEqual(level, 1, "Job detail title heading must be level 1")
+        }
+
+        let sectionHeadings = s.elements {
+            $0.isHeading && $0.headingText != "Platform Engineer"
+        }
+        XCTAssertFalse(sectionHeadings.isEmpty, "Job detail must expose AXHeading elements for its section cards")
+
+        try showInsights(s)
+
+        let skillsHeading = try s.element("Skills to build AXHeading") {
+            $0.isHeading && $0.headingText == "Skills to build"
+        }
+        if let level = skillsHeading.headingLevel {
+            XCTAssertEqual(level, 3, "Insights card heading should be level 3")
+        }
+    }
+
+    func testResumeStudioAndRedraftSheetExposeSemanticHeadings() throws {
+        let s = try startStudio()
+
+        let sectionHeading = try s.element("Projects section AXHeading") {
+            $0.isHeading && $0.headingText == "Projects"
+        }
+        if let level = sectionHeading.headingLevel {
+            XCTAssertEqual(level, 2, "Resume outline section heading should be level 2")
+        }
+
+        let entryHeading = try s.element("ML Engineer entry AXHeading") {
+            $0.isHeading && $0.headingText == "ML Engineer"
+        }
+        if let level = entryHeading.headingLevel {
+            XCTAssertEqual(level, 3, "Resume outline entry heading should be level 3")
+        }
+
+        try s.openRedraft()
+        try s.waitForState("Redraft sheet open") { $0.isRedraftOpen }
+
+        let redraftTitle = try s.element("Redraft sheet AXHeading") {
+            $0.isHeading && $0.headingText == "Redraft v3"
+        }
+        if let level = redraftTitle.headingLevel {
+            XCTAssertEqual(level, 1, "Modal sheet title heading must be level 1")
+        }
+
+        let scopeHeading = try s.element("What to re-pick AXHeading") {
+            $0.isHeading && $0.headingText == "What to re-pick"
+        }
+        if let level = scopeHeading.headingLevel {
+            XCTAssertEqual(level, 2, "Redraft form section heading should be level 2")
+        }
 
         try s.closeRedraft()
     }

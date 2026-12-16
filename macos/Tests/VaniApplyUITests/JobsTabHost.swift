@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 import XCTest
 @testable import VaniApply
@@ -53,11 +54,43 @@ final class JobsTabHost: XCTestCase {
 }
 
 @MainActor
+@Observable
+private final class HostFeedbackOverlay {
+    var inlineError: UserFacingError?
+}
+
+private struct HostRootView: View {
+    let model: JobsModel
+    let feedback: FeedbackCoordinator
+    let overlay: HostFeedbackOverlay
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let error = overlay.inlineError {
+                InlineErrorBanner(
+                    error: error,
+                    onRetry: {},
+                    onDismiss: { overlay.inlineError = nil }
+                )
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+            NavigationStack { JobsView() }
+                .environment(model)
+        }
+        .environment(feedback)
+        .feedbackHost(feedback)
+    }
+}
+
+@MainActor
 private final class HostController {
     static let maxLifetime: TimeInterval = 180
     static let maxLine = 4096
 
     let model: JobsModel
+    let feedback = FeedbackCoordinator(undoTimeout: .seconds(60))
+    let overlay = HostFeedbackOverlay()
     let window: NSWindow
     /// The window `unkey` makes key in place of the Jobs window.
     private var helper: NSWindow?
@@ -82,7 +115,7 @@ private final class HostController {
         // key once the user clicks it; this stands in for that first click
         // (JobsTabSession skips before macOS 15) and changes nothing else.
         guard #available(macOS 15, *) else { exit(4) }
-        let view = NSHostingView(rootView: NavigationStack { JobsView() }.environment(model).allowsWindowActivationEvents(true))
+        let view = NSHostingView(rootView: HostRootView(model: model, feedback: feedback, overlay: overlay).allowsWindowActivationEvents(true))
         view.sceneBridgingOptions = [.toolbars, .title]
         window.isReleasedWhenClosed = false
         window.contentView = view
@@ -162,6 +195,17 @@ private final class HostController {
                 return
             }
             print("OFFSET \(offset(sv))")
+        case "show-undo":
+            feedback.showUndo(message: "Excluded \u{201C}Alpha Labs\u{201D}.") {}
+            print("OK")
+        case "show-inline-error":
+            overlay.inlineError = UserFacingError(
+                message: "Could not record job view.",
+                technicalDetail: "impressions log exited with status 1",
+                canRetry: true,
+                recoveryHint: "Try again in a moment."
+            )
+            print("OK")
         default:
             print("ERROR unknown command: \(line.prefix(80))")
         }

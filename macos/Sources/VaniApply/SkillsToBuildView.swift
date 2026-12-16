@@ -9,23 +9,21 @@ import VaniApplyKit
 struct SkillsToBuildCard: View {
     @Environment(JobsModel.self) private var jobs
 
-    static let width: CGFloat = 340
+    private static let defaultStripWidth: CGFloat = 340
     var expanded: Bool = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Skills to build").font(.subheadline.bold())
-            if expanded {
-                content
-                    .frame(maxWidth: .infinity, minHeight: 180, maxHeight: 240, alignment: .topLeading)
-            } else {
-                content
-                    .frame(width: Self.width, height: 150, alignment: .topLeading)
-            }
+        ScaledAnalyticsCard(
+            "Skills to build",
+            help: "Skills the roles in this list ask for that you lack. DevPrism-found gaps come first, then skills your target summary does not name. Click a skill to see example roles; click a role to open it. This does not change the list.",
+            expanded: expanded,
+            stripWidth: Self.defaultStripWidth,
+            stripHeight: 150,
+            minExpandedHeight: 180,
+            maxExpandedHeight: 240
+        ) {
+            content
         }
-        .frame(maxWidth: expanded ? .infinity : nil, maxHeight: expanded ? .infinity : nil, alignment: .topLeading)
-        .cardStyle(padding: 8, cornerRadius: 8)
-        .help("Skills the roles in this list ask for that you lack. DevPrism-found gaps come first, then skills your target summary does not name. Click a skill to see example roles; click a role to open it. This does not change the list.")
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Skills to build")
     }
@@ -130,24 +128,46 @@ private struct GapRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibleHitTarget(minWidth: 24, minHeight: 24)
             .help(gap.weightHelp)
             .accessibilityLabel("\(gap.term), \(gap.category.isEmpty ? "" : gap.category + ", ")\(gap.reachLabel), \(gap.basisLabel)")
             .accessibilityValue(open ? "expanded" : "collapsed")
             if open {
                 ForEach(gap.examples) { ex in
+                    let isSelected = jobs.selection == ex.key
                     Button { jobs.selection = ex.key } label: {
-                        Text(verbatim: "\(ex.company): \(ex.title)")
-                            .font(.caption2)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .foregroundStyle(jobs.selection == ex.key ? Color.accentColor : Color.primary)
-                            .padding(.leading, 14)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
+                        HStack(spacing: 4) {
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(Color.accentColor)
+                                    .accessibilityHidden(true)
+                            }
+                            Text(verbatim: "\(ex.company): \(ex.title)")
+                                .font(isSelected ? .caption2.bold() : .caption2)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                        }
+                        .padding(.leading, 14)
+                        .padding(.trailing, 4)
+                        .padding(.vertical, 2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            isSelected ? Color.accentColor.opacity(0.1) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 4)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4)
+                                .strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibleHitTarget(minWidth: 24, minHeight: 24)
                     .help("Open this role in the list")
                     .accessibilityLabel("Open \(ex.title) at \(ex.company)")
+                    .accessibilitySelectable(isSelected)
                 }
             }
         }

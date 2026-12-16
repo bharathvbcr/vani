@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import XCTest
 @testable import VaniApply
 import VaniApplyKit
@@ -134,6 +136,228 @@ final class FeedbackCoordinatorTests: XCTestCase {
         await coordinator.performUndo()
         XCTAssertNil(coordinator.currentToast)
         XCTAssertEqual(restored, ["Second"])
+    }
+
+    func testUndoToastPostsAnnouncementOnPresentAndQueueAdvance() async {
+        var announcements: [String] = []
+        let coordinator = FeedbackCoordinator(
+            undoTimeout: .seconds(10),
+            announcer: AccessibilityAnnouncer { message, _ in
+                announcements.append(message)
+            },
+            isVoiceOverEnabled: { false }
+        )
+
+        coordinator.showUndo(message: "Excluded “Acme”.") {}
+        coordinator.showUndo(message: "Removed “jobs.lever.co” from disabled sites.") {}
+
+        XCTAssertEqual(announcements.count, 1)
+        XCTAssertEqual(announcements.first, "Excluded “Acme”. Undo available (Command Z).")
+
+        coordinator.dismissToast()
+        XCTAssertEqual(announcements.count, 2)
+        XCTAssertEqual(announcements.last, "Removed “jobs.lever.co” from disabled sites. Undo available (Command Z).")
+
+        await coordinator.performUndo()
+        XCTAssertEqual(announcements.count, 2)
+    }
+
+    func testUndoToastTimerPausesOnHoverAndFocusAndResumesRemainingDuration() async throws {
+        let coordinator = FeedbackCoordinator(
+            undoTimeout: .milliseconds(160),
+            announcer: AccessibilityAnnouncer { _, _ in },
+            isVoiceOverEnabled: { false }
+        )
+
+        coordinator.showUndo(message: "Excluded “Acme”.") {}
+        XCTAssertNotNil(coordinator.currentToast)
+        XCTAssertFalse(coordinator.isToastTimerPaused)
+
+        try await Task.sleep(for: .milliseconds(60))
+        coordinator.setToastHovered(true)
+        XCTAssertTrue(coordinator.isToastTimerPaused)
+
+        // Wait well past the original 160 ms timeout while hovered; toast must remain visible.
+        try await Task.sleep(for: .milliseconds(240))
+        XCTAssertNotNil(coordinator.currentToast)
+
+        // Focus takes over before hover leaves; timer must stay paused.
+        coordinator.setToastFocused(true)
+        coordinator.setToastHovered(false)
+        XCTAssertTrue(coordinator.isToastTimerPaused)
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertNotNil(coordinator.currentToast)
+
+        // Once both hover and focus end, the remaining duration resumes and expires cleanly.
+        coordinator.setToastFocused(false)
+        XCTAssertFalse(coordinator.isToastTimerPaused)
+        try await Task.sleep(for: .milliseconds(240))
+        XCTAssertNil(coordinator.currentToast)
+    }
+
+    func testUndoToastKeepOpenDisablesAutoDismissForCurrentToastOnly() async throws {
+        let coordinator = FeedbackCoordinator(
+            undoTimeout: .milliseconds(80),
+            announcer: AccessibilityAnnouncer { _, _ in },
+            isVoiceOverEnabled: { false }
+        )
+
+        coordinator.showUndo(message: "First") {}
+        coordinator.showUndo(message: "Second") {}
+
+        coordinator.keepCurrentToastOpen()
+        XCTAssertTrue(coordinator.isToastKeptOpen)
+        XCTAssertTrue(coordinator.isToastTimerPaused)
+
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(coordinator.currentToast?.message, "First")
+
+        // Hovering and unhovering must not re-arm expiration while kept open.
+        coordinator.setToastHovered(true)
+        coordinator.setToastHovered(false)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(coordinator.currentToast?.message, "First")
+
+        // Dismissing advances to the next queued toast with a fresh timer and reset Keep Open state.
+        coordinator.dismissToast()
+        XCTAssertEqual(coordinator.currentToast?.message, "Second")
+        XCTAssertFalse(coordinator.isToastKeptOpen)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertNil(coordinator.currentToast)
+    }
+
+    /// The banner keeps its view identity when the next queued toast replaces the current one, so no
+    /// new hover event arrives while the pointer stays on it: the hover the view reported still holds.
+    func testUndoToastUnderPointerDoesNotExpireWhenNextQueuedToastReplacesIt() async throws {
+        let coordinator = FeedbackCoordinator(
+            undoTimeout: .milliseconds(80),
+            announcer: AccessibilityAnnouncer { _, _ in },
+            isVoiceOverEnabled: { false }
+        )
+
+        coordinator.showUndo(message: "First") {}
+        coordinator.showUndo(message: "Second") {}
+        coordinator.setToastHovered(true)
+
+        coordinator.dismissToast()
+        XCTAssertEqual(coordinator.currentToast?.message, "Second")
+        XCTAssertTrue(coordinator.isToastTimerPaused, "the pointer is still on the banner")
+        try await Task.sleep(for: .milliseconds(240))
+        XCTAssertEqual(coordinator.currentToast?.message, "Second", "a toast under the pointer must not expire")
+
+        // The banner reports hover end (or disappearance); the remaining time then runs out.
+        coordinator.setToastHovered(false)
+        try await Task.sleep(for: .milliseconds(240))
+        XCTAssertNil(coordinator.currentToast)
+    }
+
+    func testUndoToastSuspendsAutoDismissWhenVoiceOverEnabled() async throws {
+        let coordinator = FeedbackCoordinator(
+            undoTimeout: .milliseconds(60),
+            announcer: AccessibilityAnnouncer { _, _ in },
+            isVoiceOverEnabled: { true }
+        )
+
+        coordinator.showUndo(message: "Excluded “Acme”.") {}
+        XCTAssertTrue(coordinator.isToastTimerPaused)
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertNotNil(coordinator.currentToast)
+
+        coordinator.dismissToast()
+        XCTAssertNil(coordinator.currentToast)
+    }
+
+    func testUndoToastKeyShortcutGuardsTextEditingAndSheets() {
+        XCTAssertEqual(
+            UndoToastKey.action(keyCode: 6, flags: .command, characters: "z", isRepeat: false, textEditing: false, sheet: false),
+            .undo
+        )
+        XCTAssertNil(
+            UndoToastKey.action(keyCode: 6, flags: .command, characters: "z", isRepeat: false, textEditing: true, sheet: false),
+            "⌘Z must not hijack text editing in focused text fields"
+        )
+        XCTAssertNil(
+            UndoToastKey.action(keyCode: 6, flags: .command, characters: "z", isRepeat: false, textEditing: false, sheet: true),
+            "⌘Z must yield while a modal sheet is attached"
+        )
+        XCTAssertNil(
+            UndoToastKey.action(keyCode: 6, flags: .command, characters: "z", isRepeat: true, textEditing: false, sheet: false)
+        )
+        XCTAssertNil(
+            UndoToastKey.action(keyCode: 6, flags: [.command, .shift], characters: "z", isRepeat: false, textEditing: false, sheet: false)
+        )
+        XCTAssertEqual(
+            UndoToastKey.action(keyCode: UndoToastKey.escapeKeyCode, flags: [], characters: "\u{1B}", isRepeat: false, textEditing: false, sheet: false),
+            .dismiss
+        )
+        XCTAssertNil(
+            UndoToastKey.action(keyCode: UndoToastKey.escapeKeyCode, flags: [], characters: "\u{1B}", isRepeat: false, textEditing: true, sheet: false),
+            "Escape must not hijack focused text field editing"
+        )
+        XCTAssertNil(
+            UndoToastKey.action(keyCode: UndoToastKey.escapeKeyCode, flags: [], characters: "\u{1B}", isRepeat: false, textEditing: false, sheet: true)
+        )
+    }
+
+    func testInlineErrorBannerAnnouncesOnAppearAndUpdateAndSupportsOptOut() {
+        let withHint = UserFacingError(
+            message: "Could not save changes.",
+            recoveryHint: "Try again in a moment."
+        )
+        XCTAssertEqual(
+            InlineErrorBanner.announcementText(for: withHint),
+            "Could not save changes. Try again in a moment."
+        )
+
+        var announced: [String] = []
+        let announcer = AccessibilityAnnouncer { message, _ in
+            announced.append(message)
+        }
+
+        let host = NSHostingView(
+            rootView: InlineErrorBanner(error: withHint, announcer: announcer)
+                .frame(width: 480)
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 140),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(announced, ["Could not save changes. Try again in a moment."])
+
+        let updated = UserFacingError(
+            message: "Network connection failed",
+            recoveryHint: "Check your connection."
+        )
+        host.rootView = InlineErrorBanner(error: updated, announcer: announcer).frame(width: 480)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(
+            announced,
+            [
+                "Could not save changes. Try again in a moment.",
+                "Network connection failed. Check your connection.",
+            ]
+        )
+
+        // Opting out (used by ResumePreviewPane) prevents duplicate announcements.
+        var silentAnnounced: [String] = []
+        let silentHost = NSHostingView(
+            rootView: InlineErrorBanner(
+                message: ResumeHTMLGuard.ruleCompilationFailureMessage,
+                announce: false,
+                announcer: AccessibilityAnnouncer { message, _ in silentAnnounced.append(message) }
+            )
+            .frame(width: 480)
+        )
+        window.contentView = silentHost
+        silentHost.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertTrue(silentAnnounced.isEmpty)
     }
 
     // MARK: - SheetErrorScope push/pop routing

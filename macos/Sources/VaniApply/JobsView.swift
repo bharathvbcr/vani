@@ -140,8 +140,11 @@ struct JobsView: View {
             RetriageBatchConfirmSheet()
         }
         .background {
-            TopTriageKeyMonitor(canAsk: !topTriagePrompt.choices.isEmpty && !askTopTriage) {
-                askTopTriage = true
+            let canAsk = !topTriagePrompt.choices.isEmpty && !askTopTriage
+            // Installed only while Jobs is on screen. ⌘A is consumed either way, so the list does not
+            // select every row behind the question.
+            WindowKeyDownMonitor(match: { TopTriageKey.shouldOffer($0) ? true : nil }) { _ in
+                if canAsk { askTopTriage = true }
             }
             .frame(width: 0, height: 0)
         }
@@ -463,90 +466,8 @@ enum TopTriageKey {
         let flags = event.modifierFlags
         let characters = event.charactersIgnoringModifiers
         let isRepeat = event.isARepeat
-        let (text, sheet) = focus(of: event.window)
-        return shouldOffer(flags: flags, characters: characters, isRepeat: isRepeat, textEditing: text, sheet: sheet)
-    }
-
-    /// `NSWindow` is not `Sendable`. The pointer is read only inside the synchronous main-actor
-    /// hop, and only the two Bools come back. The event keeps the window alive for that hop.
-    private static func focus(of window: NSWindow?) -> (Bool, Bool) {
-        let bits = window.map { Int(bitPattern: Unmanaged.passUnretained($0).toOpaque()) } ?? 0
-        return MainActor.assumeIsolated {
-            guard bits != 0, let raw = UnsafeMutableRawPointer(bitPattern: bits) else { return (false, false) }
-            let window = Unmanaged<NSWindow>.fromOpaque(raw).takeUnretainedValue()
-            let responder = window.firstResponder
-            return (responder is NSTextView || responder is NSTextField, window.attachedSheet != nil)
-        }
-    }
-}
-
-/// Installed only while Jobs is on screen. The monitor is app-wide, so it acts only for this window.
-private struct TopTriageKeyMonitor: NSViewRepresentable {
-    var canAsk: Bool
-    var onAsk: () -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> NSView {
-        let view = Hook()
-        view.onWindow = { context.coordinator.sync(window: $0) }
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        context.coordinator.box.canAsk = canAsk
-        context.coordinator.box.onAsk = onAsk
-        context.coordinator.sync(window: nsView.window)
-    }
-
-    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
-        coordinator.remove()
-    }
-
-    final class Hook: NSView {
-        var onWindow: ((NSWindow?) -> Void)?
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            onWindow?(window)
-        }
-    }
-
-    final class Coordinator {
-        let box = Box()
-        var monitor: Any?
-
-        func sync(window: NSWindow?) {
-            box.window = window
-            guard window != nil, monitor == nil else {
-                if window == nil { remove() }
-                return
-            }
-            let box = box
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                box.handle(event)
-            }
-        }
-
-        func remove() {
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            monitor = nil
-            box.window = nil
-        }
-    }
-
-    /// Main-thread only: a local event monitor runs on the main thread, and SwiftUI updates the box there.
-    final class Box: @unchecked Sendable {
-        nonisolated(unsafe) weak var window: NSWindow?
-        var canAsk = false
-        var onAsk: () -> Void = {}
-
-        func handle(_ event: NSEvent) -> NSEvent? {
-            guard event.window === window, TopTriageKey.shouldOffer(event) else { return event }
-            // Consume ⌘A either way, so the list does not select every row behind the question.
-            // The monitor is already on the main thread.
-            if canAsk { MainActor.assumeIsolated { onAsk() } }
-            return nil
-        }
+        let focus = WindowKeyFocus.of(event.window)
+        return shouldOffer(flags: flags, characters: characters, isRepeat: isRepeat, textEditing: focus.textEditing, sheet: focus.sheet)
     }
 }
 
@@ -748,6 +669,7 @@ private struct LocationPopover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Location").font(.headline)
+                .accessibleHeading(.h2)
             Text(jobs.filter.exportCountryNames.isEmpty
                  ? "Tick the countries export should write. Counts are this search, before the location filter, so choosing one country keeps the others."
                  : "Export includes \(listedPlaces(jobs.filter.exportCountryNames)). Counts ignore the location filter, so the other countries stay listed.")
@@ -1869,6 +1791,7 @@ private struct JobDetailContent: View {
                 Text(verbatim: job.title)
                     .font(.title2.bold())
                     .textSelection(.enabled)
+                    .accessibleHeading(.h1)
                 AccessibleCopyButton("Copy job title", text: job.title)
             }
             Text(verbatim: [job.company, job.whereLabel ?? "", job.department ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
@@ -2095,16 +2018,13 @@ private struct JobDetailContent: View {
 
     /// A titled card in the Home style; `caption` sits at the trailing edge.
     private func section<C: View>(_ title: String, caption: String? = nil, @ViewBuilder _ content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(title).font(.headline)
-                Spacer()
-                if let caption { Text(caption).font(.caption).foregroundStyle(.secondary) }
-            }
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardStyle()
+        AccessibleSectionCard(
+            title,
+            headingLevel: .h2,
+            style: .card(padding: 14, cornerRadius: 12, spacing: 10),
+            caption: caption,
+            content: content
+        )
     }
 
     private var reasons: some View {
@@ -2352,6 +2272,7 @@ private struct JobDetailNoteSection: View {
     private var noteEditor: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Private note").font(.headline)
+                .accessibleHeading(.h2)
             VStack(alignment: .leading, spacing: 6) {
                 AccessibleTextEditor("Private note", text: $noteDraft)
                     .focused($noteFocused)

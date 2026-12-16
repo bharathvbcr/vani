@@ -186,6 +186,7 @@ private struct Header: View {
                     .font(.subheadline).foregroundStyle(.secondary).textCase(.uppercase)
                 Text(HomeOverview.greeting(hour: Calendar.current.component(.hour, from: now)))
                     .font(.largeTitle.weight(.bold))
+                    .accessibleHeading(.h1)
                 Text(HomeOverview.statusLine(jobs: jobs, pipeline: pipeline, now: now, timeText: Self.timeText(now: now)))
                     .font(.title3).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -216,16 +217,14 @@ private struct Card<Content: View, Trailing: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label(title, systemImage: symbol).font(.headline)
-                Spacer(minLength: 8)
-                trailing
-            }
-            content
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardStyle(padding: 16)
+        AccessibleSectionCard(
+            title,
+            headingLevel: .h2,
+            style: .card(padding: 16, cornerRadius: 12, spacing: 12),
+            symbol: symbol,
+            trailing: { trailing },
+            content: { content }
+        )
     }
 }
 
@@ -347,6 +346,7 @@ private struct GuidedSetupBanner: View {
                 .foregroundStyle(.tint)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Set up Vani").font(.headline)
+                    .accessibleHeading(.h2)
                 Text("Add starter boards, set your target summary and run a zero-spend test fetch in one guided flow.")
                     .font(.callout).foregroundStyle(.secondary)
             }
@@ -567,6 +567,7 @@ private struct PipelineCard: View {
                     Image(systemName: HomeOverview.healthSymbol(health)).foregroundStyle(health.tint).font(.title2)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(HomeOverview.healthTitle(health)).font(.title3.weight(.semibold))
+                            .accessibleHeading(.h3)
                         Text(HomeOverview.runHeadline(s.lastRun, now: now)).font(.callout).foregroundStyle(.secondary)
                     }
                 }

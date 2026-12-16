@@ -87,6 +87,7 @@ struct ResumeCoveragePanel: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
                 Text(verbatim: v.headline).font(.headline).fixedSize(horizontal: false, vertical: true)
+                    .accessibleHeading(.h2)
                 Spacer()
                 AccessibleIconButton("Refresh coverage", systemImage: "arrow.clockwise", help: "Measure again.") {
                     Task { await editor.loadCoverage(force: true) }
@@ -139,11 +140,16 @@ struct ResumeCoveragePanel: View {
 
     private func group<Content: View>(_ title: String, systemImage: String, tint: Color, note: String? = nil,
                                       @ViewBuilder _ body: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(title, systemImage: systemImage).font(.subheadline.weight(.semibold)).foregroundStyle(tint)
-            if let note { Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-            body()
-        }
+        AccessibleSectionCard(
+            title,
+            headingLevel: .h3,
+            style: .plain(spacing: 6),
+            titleFont: .subheadline.weight(.semibold),
+            titleTint: tint,
+            symbol: systemImage,
+            note: note,
+            content: body
+        )
     }
 
     private func terms(_ list: [String]) -> some View {
@@ -375,6 +381,7 @@ private struct DiffCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(verbatim: view.title).font(.headline)
+                    .accessibleHeading(.h2)
                 Spacer()
                 Button("Close") { editor.clearComparison() }.buttonStyle(.borderless).accessibilityIdentifier("studio.compare.close")
             }
@@ -386,6 +393,7 @@ private struct DiffCard: View {
             if !view.moved.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Moved", systemImage: "arrow.up.arrow.down.circle.fill").font(.subheadline.weight(.semibold)).foregroundStyle(.orange)
+                        .accessibleHeading(.h3)
                     ForEach(view.moved) { m in
                         VStack(alignment: .leading, spacing: 1) {
                             Text(verbatim: m.text ?? m.id).font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -397,18 +405,21 @@ private struct DiffCard: View {
             if !view.overrides.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     Label("Overrides", systemImage: "slider.horizontal.3").font(.subheadline.weight(.semibold))
+                        .accessibleHeading(.h3)
                     ForEach(view.overrides, id: \.self) { Text(verbatim: $0).font(.callout).fixedSize(horizontal: false, vertical: true) }
                 }
             }
             if let order = view.sectionOrder {
                 VStack(alignment: .leading, spacing: 2) {
                     Label("Section order", systemImage: "list.number").font(.subheadline.weight(.semibold))
+                        .accessibleHeading(.h3)
                     Text(verbatim: order).font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
             }
             if !view.keywordsAdded.isEmpty || !view.keywordsRemoved.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Keywords", systemImage: "tag").font(.subheadline.weight(.semibold))
+                        .accessibleHeading(.h3)
                     WrapLayout(spacing: 6) {
                         ForEach(view.keywordsAdded, id: \.self) { Chip(text: "+ \($0)", tint: .green) }
                         ForEach(view.keywordsRemoved, id: \.self) { Chip(text: "− \($0)", tint: .red) }
@@ -424,6 +435,7 @@ private struct DiffCard: View {
     private func bullets(_ title: String, _ list: [ResumeDiffBullet], tint: Color, symbol: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Label(title, systemImage: symbol).font(.subheadline.weight(.semibold)).foregroundStyle(tint)
+                .accessibleHeading(.h3)
             ForEach(list) { b in
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: b.text ?? "\(b.id) (not offered by your knowledge base now)").font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -458,9 +470,14 @@ struct RedraftFormView: View {
     private var phase: ResumeStudioModel.Phase { jobs.resume.phase.key == editor.key ? jobs.resume.phase : .idle }
 
     var body: some View {
-        AdaptiveSheetContainer(minWidth: 440, idealWidth: 520, minHeight: 340, idealHeight: 480) {
-            Text("Redraft v\(editor.shownVersion ?? 0)").font(.headline)
-            if let name = editor.jobName { Text(verbatim: name).foregroundStyle(.secondary).lineLimit(2) }
+        AdaptiveSheetContainer(
+            title: "Redraft v\(editor.shownVersion ?? 0)",
+            subtitle: editor.jobName,
+            minWidth: 440,
+            idealWidth: 520,
+            minHeight: 340,
+            idealHeight: 480
+        ) {
             Text("\(ResumeWords.modelName) picks the bullets again, starting from this version as saved. The cost is shown next; nothing is spent until you confirm it.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         } content: {
@@ -510,6 +527,7 @@ struct RedraftFormView: View {
     private func scopePicker(_ targets: ResumeRedraftTargets) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("What to re-pick").font(.subheadline.weight(.semibold))
+                .accessibleHeading(.h2)
             Picker("What to re-pick", selection: $editor.redraftForm.scope) {
                 Text("The whole page").tag(ResumeRedraftForm.Scope.whole)
                 ForEach(targets.sections) { section in
@@ -529,6 +547,7 @@ struct RedraftFormView: View {
     private func locks(_ targets: ResumeRedraftTargets) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Keep as it is").font(.subheadline.weight(.semibold))
+                .accessibleHeading(.h2)
             ForEach(targets.sections) { section in
                 let lockable = editor.redraftForm.isLockable(section.title, targets)
                 Toggle(isOn: Binding(
