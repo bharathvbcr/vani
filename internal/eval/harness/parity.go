@@ -29,7 +29,13 @@ func buildProductionRankContext(suite Suite, g *goldenCorpus, now time.Time, wei
 	rc.TitleRank = suite.TitleSignals.Rank
 	rc.Target = g.matcher.HasTarget()
 	rc.Hits = g.matcher.Hits
+	// Production (cmd/vani/rankcontext.go newRankContext) always sets an explicit half-life,
+	// DefaultScoreHalfLifeDays when none is configured; left at 0 the scorer would fall back
+	// to the weights' own half-life, which production never reads.
 	rc.HalfLifeDays = suite.DigestAssembly.HalfLifeDays
+	if !(rc.HalfLifeDays > 0) {
+		rc.HalfLifeDays = jobinsight.DefaultScoreHalfLifeDays
+	}
 	rc.Weights = weights
 
 	if !faults.DisableProductionSignals {

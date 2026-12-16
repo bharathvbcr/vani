@@ -182,3 +182,26 @@ func TestStage4ExercisesStaleBoardsExpiredAndExplorePools(t *testing.T) {
 		t.Errorf("explore:dropped count = %d, want >= 1", exploreSources[digest.ExploreSourceDropped])
 	}
 }
+
+// An unset half-life follows production: cmd/vani's newRankContext sets
+// DefaultScoreHalfLifeDays, so fitted weights carrying their own half-life
+// must not change the freshness decay the harness scores with.
+func TestProductionParityHalfLifeDefaultsLikeProduction(t *testing.T) {
+	suite := loadReviewSuite(t)
+	suite.DigestAssembly.HalfLifeDays = 0
+	g, err := buildGoldenCorpus(context.Background(), suite, stage2FixedNow)
+	if err != nil {
+		t.Fatalf("buildGoldenCorpus: %v", err)
+	}
+	w := jobinsight.DefaultWeights()
+	w.HalfLifeDays = 3
+	rc := buildProductionRankContext(suite, g, stage2FixedNow, &w, parityFaults{})
+	opts := buildProductionDigestOptions(suite, g, stage2FixedNow, &w, parityFaults{})
+	if rc.HalfLifeDays != jobinsight.DefaultScoreHalfLifeDays || opts.HalfLifeDays != jobinsight.DefaultScoreHalfLifeDays {
+		t.Fatalf("HalfLifeDays = %g / %g, want production default %g", rc.HalfLifeDays, opts.HalfLifeDays, jobinsight.DefaultScoreHalfLifeDays)
+	}
+	suite.DigestAssembly.HalfLifeDays = 21
+	if rc := buildProductionRankContext(suite, g, stage2FixedNow, &w, parityFaults{}); rc.HalfLifeDays != 21 {
+		t.Fatalf("configured HalfLifeDays = %g, want 21", rc.HalfLifeDays)
+	}
+}
