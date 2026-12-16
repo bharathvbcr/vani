@@ -657,6 +657,11 @@ func (d *dupRec) bodyShingles() []uint64 {
 // the employer posting.
 const NearDupExcerptBodyShare = 0.50
 
+// NearDupTwoSidedMinFullShare is the minimum fraction of each side's
+// full-text distinct 5-word shingles that must appear in the other side's
+// full text for twoSidedExactBodyContainment to pass.
+const NearDupTwoSidedMinFullShare = 0.75
+
 // NearDupAgencyBodyShare is the minimum fraction of an employer's non-opening
 // body shingles that must appear in an unrelated-company board posting's full
 // text for an agency match to pass.
@@ -694,6 +699,53 @@ func sortedShareIn(needles, haystack []uint64) float64 {
 		}
 	}
 	return float64(hits) / float64(len(needles))
+}
+
+// sortedJaccard returns |a ∩ b| / |a ∪ b| for two sorted unique hash slices in
+// linear time. If either slice is empty it returns 0 (fail closed).
+func sortedJaccard(a, b []uint64) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	inter := 0
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		switch {
+		case a[i] == b[j]:
+			inter++
+			i++
+			j++
+		case a[i] < b[j]:
+			i++
+		default:
+			j++
+		}
+	}
+	return float64(inter) / float64(len(a)+len(b)-inter)
+}
+
+// confirmFullText re-scores a high-overlap pair against bounded full-text
+// shingles (NearDupFullTextMaxBytes) when at least one description exceeds
+// textsim.DefaultMaxBytes. Pairs below threshold or with both descriptions at
+// or below DefaultMaxBytes return winScore without calling fullText. It fails
+// closed when stop expires (ok=false) or either full-text shingle set is empty
+// (score=0, ok=true).
+func confirmFullText(a, b *dupRec, winScore, threshold float64, stop func() bool) (float64, bool) {
+	if winScore < threshold || (len(a.desc) <= textsim.DefaultMaxBytes && len(b.desc) <= textsim.DefaultMaxBytes) {
+		return winScore, true
+	}
+	if stop != nil && stop() {
+		return 0, false
+	}
+	fa := a.fullText()
+	if stop != nil && stop() {
+		return 0, false
+	}
+	fb := b.fullText()
+	if stop != nil && stop() {
+		return 0, false
+	}
+	return sortedJaccard(fa, fb), true
 }
 
 // containment is the larger share of one side's window shingles found in the
@@ -770,6 +822,41 @@ func excerptContainment(board, emp *dupRec) float64 {
 		return 0
 	}
 	return fullShare
+}
+
+// twoSidedExactBodyContainment checks whether an employer posting and a
+// job-board copy that each wrap the shared role body (for example, an employer
+// company intro plus an upstream board HTML footer) share the employer's
+// non-opening body. It requires at least NearDupContainMinShingles distinct
+// shingles in the employer's non-opening body, at least NearDupDuplicate of
+// those body shingles in the board's full text, both full texts within
+// NearDupContainMinRatio of each other in words, and both sides sharing at
+// least NearDupTwoSidedMinFullShare of their full-text shingles. Callers must
+// additionally enforce exact company, exact role, and exact place on onto pairs
+// only.
+func twoSidedExactBodyContainment(board, emp *dupRec) float64 {
+	empBody := emp.bodyShingles()
+	if len(empBody) < NearDupContainMinShingles {
+		return 0
+	}
+	boardFull := board.fullText()
+	empFull := emp.fullText()
+	if len(boardFull) < NearDupContainMinShingles || len(empFull) == 0 || board.fullWords == 0 || emp.fullWords == 0 {
+		return 0
+	}
+	if float64(board.fullWords) < NearDupContainMinRatio*float64(emp.fullWords) ||
+		float64(emp.fullWords) < NearDupContainMinRatio*float64(board.fullWords) {
+		return 0
+	}
+	bodyShare := sortedShareIn(empBody, boardFull)
+	if bodyShare < NearDupDuplicate {
+		return 0
+	}
+	if sortedShareIn(empFull, boardFull) < NearDupTwoSidedMinFullShare ||
+		sortedShareIn(boardFull, empFull) < NearDupTwoSidedMinFullShare {
+		return 0
+	}
+	return bodyShare
 }
 
 // NearDupSnippetMinShingles is the fewest distinct 5-word shingles a
@@ -998,6 +1085,7 @@ func titleWorkModes(s string) uint8 {
 		// "Engineer - Remote [Hybrid]" also reads the Remote tail.
 		s = strings.TrimSpace(modeBracket.ReplaceAllString(s, " "))
 	}
+	s = stripTrailingReqID(s)
 	if strings.ContainsAny(s, "-–—|") {
 		if m := modeTail.FindStringSubmatch(s + " "); m != nil {
 			modes |= workModeBit(m[1])
@@ -1056,6 +1144,7 @@ func normRoleTitle(s string) string {
 	if strings.ContainsAny(s, "([{") {
 		s = modeBracket.ReplaceAllString(s, " ")
 	}
+	s = stripTrailingReqID(s)
 	if strings.ContainsAny(s, "-–—|") {
 		s = modeTail.ReplaceAllString(s+" ", " ")
 	}
@@ -1156,15 +1245,15 @@ const (
 // maxBytes/textsim.DefaultMaxBytes+1 windows, so at most that many times K
 // fingerprints). A global bottom-K over a long text would let a large varied
 // wrapper supply every fingerprint and hide a short embedded posting.
-func agencyQueryFingerprints(desc string, maxBytes int) []uint64 {
+func agencyQueryFingerprints(ats posting.ATS, desc string, maxBytes int) []uint64 {
 	if maxBytes <= textsim.DefaultMaxBytes {
 		var fpBuf [nearDupAgencyQueryFingerprints]uint64
-		return slices.Clone(streamBottomKShingles(desc, maxBytes, nearDupAgencyQueryFingerprints, fpBuf[:0]))
+		return slices.Clone(streamBottomKShingles(ats, desc, maxBytes, nearDupAgencyQueryFingerprints, fpBuf[:0]))
 	}
 	if maxBytes > textsim.HardMaxBytes {
 		maxBytes = textsim.HardMaxBytes
 	}
-	s := srcutil.SourceText(desc)
+	s := srcutil.SourceTextFor(ats, desc)
 	if len(s) > maxBytes {
 		for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
 			maxBytes--
@@ -1193,8 +1282,8 @@ func agencyQueryFingerprints(desc string, maxBytes int) []uint64 {
 	return out
 }
 
-func streamBottomKShingles(desc string, maxBytes, k int, buf []uint64) []uint64 {
-	s := srcutil.SourceText(desc)
+func streamBottomKShingles(ats posting.ATS, desc string, maxBytes, k int, buf []uint64) []uint64 {
+	s := srcutil.SourceTextFor(ats, desc)
 	if maxBytes <= 0 || s == "" || k <= 0 {
 		return nil
 	}
@@ -1385,7 +1474,7 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 		if pl.side.unknownCountry {
 			continue
 		}
-		fps := streamBottomKShingles(b.rec.Posting.Description, textsim.DefaultMaxBytes, nearDupAgencyFingerprints, fpBuf[:0])
+		fps := streamBottomKShingles(recordATS(b.rec), b.rec.Posting.Description, textsim.DefaultMaxBytes, nearDupAgencyFingerprints, fpBuf[:0])
 		if len(fps) == 0 {
 			continue
 		}
@@ -1506,7 +1595,7 @@ func agencyIndexMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBy
 	if len(parts) == 0 {
 		return nil, true
 	}
-	fps := agencyQueryFingerprints(a.rec.Posting.Description, maxBytes)
+	fps := agencyQueryFingerprints(recordATS(a.rec), a.rec.Posting.Description, maxBytes)
 	if len(fps) == 0 {
 		return nil, true
 	}
@@ -1628,6 +1717,24 @@ var staffingBrands = map[string]bool{
 	"yoh": true,
 }
 
+// ambiguousStaffingBrands are short or common single-word entries in
+// staffingBrands that only match as a leading token when paired with a
+// recognized division or region qualifier in staffingBrandQualifiers.
+var ambiguousStaffingBrands = map[string]bool{
+	"kelly": true, "hays": true, "lhh": true, "mondo": true, "vaco": true, "yoh": true,
+}
+
+// staffingBrandQualifiers are division and region tokens that confirm an
+// ambiguous leading staffingBrands token names a staffing agency rather than
+// an unrelated company.
+var staffingBrandQualifiers = map[string]bool{
+	"services": true, "solutions": true, "technology": true, "technologies": true,
+	"engineering": true, "science": true, "scientific": true, "it": true,
+	"digital": true, "consulting": true, "group": true, "global": true,
+	"usa": true, "us": true, "partners": true, "professionals": true,
+	"clinical": true, "government": true, "federal": true,
+}
+
 // staffingTokens are single words in a looseCompany name that strongly
 // indicate a staffing or recruiting agency.
 var staffingTokens = map[string]bool{
@@ -1657,6 +1764,16 @@ func isStaffingCompany(company string) bool {
 		return true
 	}
 	ws := strings.Fields(company)
+	if len(ws) > 1 && staffingBrands[ws[0]] {
+		if !ambiguousStaffingBrands[ws[0]] {
+			return true
+		}
+		for _, w := range ws[1:] {
+			if staffingBrandQualifiers[w] {
+				return true
+			}
+		}
+	}
 	for _, w := range ws {
 		if staffingTokens[w] || strings.Contains(w, "staffing") || strings.Contains(w, "recruit") || strings.Contains(w, "headhunt") {
 			return true

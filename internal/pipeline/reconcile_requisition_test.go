@@ -134,7 +134,7 @@ func TestTwinsFoldedByTheTupleOnlyStayFoldedAndReviveSafely(t *testing.T) {
 		// The record an older build wrote: stored as a duplicate of gh on the
 		// tuple alone.
 		e := ledger.Event{V: ledger.SchemaVersion, At: t0, Key: lv.Key, Status: posting.Duplicate, Posting: &lv,
-			Annotations: map[string]string{DuplicateOfKey: string(gh.Key), DescHashKey: sourceHash(lv.Description)},
+			Annotations: map[string]string{DuplicateOfKey: string(gh.Key), DescHashKey: sourceHash(postingATS(lv), lv.Description)},
 			Reason:      "duplicate of " + string(gh.Key) + " (same role on another ats)"}
 		if err := l.Append(ctx, e); err != nil {
 			t.Fatal(err)
@@ -377,4 +377,135 @@ func TestWeakKeyedPostingSkipsDroppedATSAndClosedDuplicateRoots(t *testing.T) {
 		}
 		wantDuplicate(t, l, weak.Key, root.Key)
 	})
+}
+
+// A Workday posting and a careers page that share a portal URL and role tuple
+// must stay separate when they carry non-empty, disjoint requisition IDs, in
+// either arrival order (WD -> PG and PG -> WD). Shared-URL folding still works
+// when either posting lacks a requisition ID or both share one.
+func TestWeakKeyedPostingConflictingRequisitionsDoNotFoldOnSharedURL(t *testing.T) {
+	wdKey, err := posting.WorkdayKey("acme", "careers", "JR-1001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgKey, err := posting.PageKey("acme-careers", "https://careers.acme.test/jobs/abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wdBoard := sources.Board{ATS: posting.Workday, Token: "acme/careers", Company: "Acme"}
+	pageBoard := sources.Board{ATS: posting.Page, Token: "acme-careers", Company: "Acme", URL: "https://careers.acme.test/jobs"}
+	const portalURL = "https://careers.acme.test/apply/777"
+
+	for _, tc := range []struct {
+		name     string
+		ats      posting.Posting
+		atsBoard sources.Board
+		pg       posting.Posting
+		wantFold bool
+	}{
+		{
+			name: "disjoint requisition ids do not fold on shared portal url",
+			ats: posting.Posting{
+				Key: wdKey, ATS: posting.Workday, Company: "Acme", Title: "Staff Engineer",
+				Location: "Remote", URL: "https://acme.wd5.myworkdayjobs.com/careers/job/staff-engineer_JR-1001",
+				ApplyURL: portalURL, Description: "d",
+			},
+			atsBoard: wdBoard,
+			pg: posting.Posting{
+				Key: pgKey, ATS: posting.Page, Company: "Acme", Title: "Staff Engineer",
+				Location: "Remote", URL: "https://careers.acme.test/jobs/abc?req_id=JR-2002",
+				ApplyURL: portalURL, Description: "d",
+			},
+			wantFold: false,
+		},
+		{
+			name: "shared portal url folds when page lacks a requisition id",
+			ats: posting.Posting{
+				Key: wdKey, ATS: posting.Workday, Company: "Acme", Title: "Staff Engineer",
+				Location: "Remote", URL: "https://acme.wd5.myworkdayjobs.com/careers/job/staff-engineer_JR-1001",
+				ApplyURL: portalURL, Description: "d",
+			},
+			atsBoard: wdBoard,
+			pg: posting.Posting{
+				Key: pgKey, ATS: posting.Page, Company: "Acme", Title: "Staff Engineer",
+				Location: "Remote", URL: "https://careers.acme.test/jobs/abc",
+				ApplyURL: portalURL, Description: "d",
+			},
+			wantFold: true,
+		},
+		{
+			name: "shared portal url folds when ATS lacks a requisition id",
+			ats: func() posting.Posting {
+				p := ghBare(t, "1", "Staff Engineer", "Remote")
+				p.ApplyURL = portalURL
+				return p
+			}(),
+			atsBoard: board,
+			pg: posting.Posting{
+				Key: pgKey, ATS: posting.Page, Company: "Acme", Title: "Staff Engineer",
+				Location: "Remote", URL: "https://careers.acme.test/jobs/abc?req_id=JR-2002",
+				ApplyURL: portalURL, Description: "d",
+			},
+			wantFold: true,
+		},
+		{
+			name: "shared portal url folds when both share a requisition id",
+			ats: posting.Posting{
+				Key: wdKey, ATS: posting.Workday, Company: "Acme", Title: "Staff Engineer",
+				Location: "Remote", URL: "https://acme.wd5.myworkdayjobs.com/careers/job/staff-engineer_JR-1001",
+				ApplyURL: portalURL, Description: "d",
+			},
+			atsBoard: wdBoard,
+			pg: posting.Posting{
+				Key: pgKey, ATS: posting.Page, Company: "Acme", Title: "Staff Engineer",
+				Location: "Remote", URL: "https://careers.acme.test/jobs/abc?req_id=JR-1001",
+				ApplyURL: portalURL, Description: "d",
+			},
+			wantFold: true,
+		},
+		{
+			name: "shared portal url folds when multi-id postings overlap on one requisition id",
+			ats: posting.Posting{
+				Key: wdKey, ATS: posting.Workday, Company: "Acme", Title: "Staff Engineer",
+				Location: "Remote", URL: "https://acme.wd5.myworkdayjobs.com/careers/job/staff-engineer_JR-1001?jid=ALT-900",
+				ApplyURL: portalURL, Description: "d",
+			},
+			atsBoard: wdBoard,
+			pg: posting.Posting{
+				Key: pgKey, ATS: posting.Page, Company: "Acme", Title: "Staff Engineer",
+				Location: "Remote", URL: "https://careers.acme.test/jobs/abc?req_id=ALT-900",
+				ApplyURL: portalURL, Description: "d",
+			},
+			wantFold: true,
+		},
+	} {
+		check := func(t *testing.T, l ledger.Ledger) {
+			t.Helper()
+			if tc.wantFold {
+				wantDuplicate(t, l, tc.pg.Key, tc.ats.Key)
+				wantLive(t, l, tc.ats.Key)
+			} else {
+				wantLive(t, l, tc.ats.Key, tc.pg.Key)
+			}
+		}
+		t.Run(tc.name+" (WD->PG)", func(t *testing.T) {
+			l := openLedger(t)
+			reconcileOne(t, l, tc.atsBoard, t0, tc.ats)
+			got, _, ok := bruteTwinOf(tc.pg, t0.Add(time.Hour), l.All())
+			if tc.wantFold && (!ok || got != tc.ats.Key) {
+				t.Fatalf("bruteTwinOf returned (%s, %v), want (%s, true)", got, ok, tc.ats.Key)
+			}
+			if !tc.wantFold && ok {
+				t.Fatalf("bruteTwinOf returned (%s, true), want no twin", got)
+			}
+			reconcileOne(t, l, pageBoard, t0.Add(time.Hour), tc.pg)
+			check(t, l)
+		})
+		t.Run(tc.name+" (PG->WD)", func(t *testing.T) {
+			l := openLedger(t)
+			reconcileOne(t, l, pageBoard, t0, tc.pg)
+			reconcileOne(t, l, tc.atsBoard, t0.Add(time.Hour), tc.ats)
+			check(t, l)
+		})
+	}
 }

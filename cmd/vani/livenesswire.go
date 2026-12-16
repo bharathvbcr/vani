@@ -36,36 +36,44 @@ func newBoardReconciler(cfg config.Config, led ledger.Ledger) (*pipeline.Reconci
 	return rec, nil
 }
 
-// protectReconciler gives a production Reconciler both owner protections in
-// one place, so neither a board run nor an inbox drain can leave one out: the
-// records the owner marked (Protect) and the owner's work (WorkedOn, read by
-// readWorkedOn from stateDir and labelDirs). note names the owner's-work
-// stores that could not be read (they protect every digested job-board
-// record); it is empty when every check ran.
-func protectReconciler(rec *pipeline.Reconciler, led ledger.Ledger, stateDir string, labelDirs []string, protect func(posting.Key) bool) (note string) {
+// protectReconciler gives a production Reconciler both owner protections and
+// revival carryover in one place, so neither a board run nor an inbox drain
+// can leave one out: the records the owner marked (Protect) and the owner's
+// work (WorkedOn, CanCarryOver, CarryOver, read by readWorkedOn from stateDir
+// and labelDirs). The returned note function should be called after
+// reconciliation completes so it captures both unreadable stores and any
+// probe or carryover failures recorded during reconciliation; it returns ""
+// when every check ran cleanly.
+func protectReconciler(rec *pipeline.Reconciler, led ledger.Ledger, stateDir string, labelDirs []string, protect func(posting.Key) bool) (note func() string) {
 	rec.Protect(protect)
 	if stateDir == "" {
-		return ""
+		return func() string { return "" }
 	}
 	worked := readWorkedOn(stateDir, led.All(), labelDirs).withBodies(led.Get)
 	rec.WorkedOn(worked.protects)
 	rec.CanCarryOver(worked.canCarryOver)
-	return worked.note()
+	rec.CarryOver(worked.carryOver)
+	return worked.note
 }
 
 // runReconciler is the Reconciler a run's board listing ages postings with,
 // made in one place: the config's liveness settings (newBoardReconciler), the
 // owner's protections (protectReconciler), and the pending reopens applied as
 // full listings show their postings again and cleared when they stay away
-// (reopenOnSighting). finish saves the spent reopen set; the caller runs it
-// once the listing is done.
+// (reopenOnSighting). finish saves the spent reopen set and logs any
+// post-reconcile owner-work warning; the caller runs it once the listing is
+// done.
 func (w *wired) runReconciler(protect func(posting.Key) bool, at time.Time) (rec *pipeline.Reconciler, finish func(), err error) {
 	rec, err = newBoardReconciler(w.cfg, w.led)
 	if err != nil {
 		return nil, nil, err
 	}
-	if note := protectReconciler(rec, w.led, w.stateDir, w.cfg.EvalLabelsDirs, protect); note != "" {
-		w.warnf("reconcile: %s", note)
-	}
-	return rec, w.reopenOnSighting(rec, at), nil
+	workedNote := protectReconciler(rec, w.led, w.stateDir, w.cfg.EvalLabelsDirs, protect)
+	reopenFinish := w.reopenOnSighting(rec, at)
+	return rec, func() {
+		reopenFinish()
+		if note := workedNote(); note != "" {
+			w.warnf("reconcile: %s", note)
+		}
+	}, nil
 }

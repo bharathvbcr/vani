@@ -111,6 +111,10 @@ var probe = []posting.Posting{
 	{Title: "Staff Engineer", Location: "Berlin, Germany", Description: "€90.000 – €120.000 brutto pro Jahr. TypeScript, React, PostgreSQL. Ünïcödé — 工程师 🚀"},
 	{Title: "Contractor", Location: "Remote - US", Remote: true, Description: "USD 60-85/hour, W2. Java, Spring, Kafka.\n\nBenefits: 401(k)."},
 	{Title: "Staff Engineer", Location: "Remote - US", Remote: true, Description: "Requires 3+ years of experience in Go."},
+	// expyears' longevity and clause rules (PR #660): company history beside a
+	// lower ask, and a leadership ask the clause rules must keep.
+	{Title: "Staff Engineer", Location: "Remote - US", Remote: true, Description: "For over 15 years, Acme has built cloud tools. 5+ years of Go."},
+	{Title: "Staff Engineer", Location: "Remote - US", Remote: true, Description: "20 years of leadership in AI. 5+ years of Go; 8 years of leadership in U.S. engineering teams, at minimum, or mentoring experience."},
 	{Title: "", Location: "", Description: ""},
 }
 

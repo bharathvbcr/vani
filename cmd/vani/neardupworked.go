@@ -73,7 +73,11 @@ type workedOn struct {
 
 	keys     map[posting.Key]bool                 // marks and labels: protect the copy whatever the survivor
 	triage   map[posting.Key]bool                 // re-triage readings: protect the copy unless the survivor has its own
-	readings map[posting.Key]manualtriage.Reading // current re-triage readings eligible for carryover
+	readings map[posting.Key]manualtriage.Reading // current re-triage readings on open records eligible for carryover
+	// foldedReadings holds raw re-triage readings for keys in folded, whose
+	// currency cannot be checked until bodyOf lazily hydrates their bodies.
+	// Folded keys never enter survTriage.
+	foldedReadings map[posting.Key]manualtriage.Reading
 	// survMarks and survTriage are the marks and current readings read whole,
 	// which release a copy whose only work is a reading. survTriage is also
 	// updated under mu after a successful carryover.
@@ -84,7 +88,8 @@ type workedOn struct {
 	unread []string    // stores that could not be read: every posting is protected
 	stores []storeRead // what each line store gave
 
-	// setReading writes a carried-over reading; defaults to manualtriage.SetIfNoCurrent.
+	// setReading, when set (tests), writes a carried-over reading in place of
+	// manualtriage.TransferIfSourceUnchanged.
 	setReading func(dir string, rd manualtriage.Reading) (bool, error)
 
 	mu         sync.Mutex
@@ -139,18 +144,18 @@ func readWorkedOn(stateDir string, recs []ledger.Record, labelDirs []string) *wo
 		openRecs[r.Key] = r
 	}
 	w := &workedOn{
-		stateDir:   stateDir,
-		openRecs:   openRecs,
-		folded:     folded,
-		keys:       map[posting.Key]bool{},
-		triage:     map[posting.Key]bool{},
-		readings:   map[posting.Key]manualtriage.Reading{},
-		survMarks:  map[posting.Key]bool{},
-		survTriage: map[posting.Key]bool{},
-		probed:     map[posting.Key]bool{},
-		probeFails: map[string]int{},
-		letters:    letterstore.Dir(stateDir),
-		setReading: manualtriage.SetIfNoCurrent,
+		stateDir:       stateDir,
+		openRecs:       openRecs,
+		folded:         folded,
+		keys:           map[posting.Key]bool{},
+		triage:         map[posting.Key]bool{},
+		readings:       map[posting.Key]manualtriage.Reading{},
+		foldedReadings: map[posting.Key]manualtriage.Reading{},
+		survMarks:      map[posting.Key]bool{},
+		survTriage:     map[posting.Key]bool{},
+		probed:         map[posting.Key]bool{},
+		probeFails:     map[string]int{},
+		letters:        letterstore.Dir(stateDir),
 	}
 	w.readMarks(stateDir, true)
 	w.readLabels(stateDir, labelDirs)
@@ -258,6 +263,9 @@ func (w *workedOn) readManualTriage(stateDir string) {
 		for k, rd := range r {
 			rec, ok := w.openRecs[k]
 			if !ok {
+				if _, isFolded := w.folded[k]; isFolded {
+					w.foldedReadings[k] = rd
+				}
 				continue
 			}
 			if rd.StateWith(rec.Posting, rec.BodyEvicted, &w.textMemo) != manualtriage.Current {
@@ -393,13 +401,52 @@ func (w *workedOn) protects(copy, survivor posting.Key) bool {
 	if len(w.unread) > 0 || w.keys[copy] || w.probedWork(copy) {
 		return true
 	}
-	if !w.triage[copy] || w.survMarks[survivor] {
+	hasTriage := w.triage[copy]
+	if !hasTriage {
+		if rd, ok := w.foldedReadings[copy]; ok {
+			rec := w.folded[copy]
+			if rec.BodyEvicted {
+				rec = w.foldedBody(rec)
+			}
+			// Fail closed when the folded copy's body cannot be read back to
+			// verify reading currency; otherwise protect only if current.
+			hasTriage = rec.BodyEvicted || rd.StateWith(rec.Posting, rec.BodyEvicted, &w.textMemo) == manualtriage.Current
+		}
+	}
+	if !hasTriage || w.survMarks[survivor] {
 		return false
 	}
 	w.mu.Lock()
 	hasSurv := w.survTriage[survivor]
 	w.mu.Unlock()
 	return !hasSurv
+}
+
+// copyRecordAndReading returns copy's hydrated ledger record and verified
+// current manual triage reading, or ok=false when copy has no current reading,
+// is absent from both openRecs and folded, or its body remains evicted.
+func (w *workedOn) copyRecordAndReading(copy posting.Key) (ledger.Record, manualtriage.Reading, bool) {
+	if rec, ok := w.openRecs[copy]; ok {
+		rd, has := w.readings[copy]
+		if !has || rec.BodyEvicted {
+			return ledger.Record{}, manualtriage.Reading{}, false
+		}
+		return rec, rd, true
+	}
+	if rec, ok := w.folded[copy]; ok {
+		rd, has := w.foldedReadings[copy]
+		if !has {
+			return ledger.Record{}, manualtriage.Reading{}, false
+		}
+		if rec.BodyEvicted {
+			rec = w.foldedBody(rec)
+		}
+		if rec.BodyEvicted || rd.StateWith(rec.Posting, rec.BodyEvicted, &w.textMemo) != manualtriage.Current {
+			return ledger.Record{}, manualtriage.Reading{}, false
+		}
+		return rec, rd, true
+	}
+	return ledger.Record{}, manualtriage.Reading{}, false
 }
 
 // canCarryOver reports whether copy is a job-board record whose only owner work
@@ -419,7 +466,7 @@ func (w *workedOn) canCarryOver(copy, survivor posting.Key) bool {
 	if len(w.unread) > 0 || w.keys[copy] || w.probedWork(copy) {
 		return false
 	}
-	if _, ok := w.readings[copy]; !ok || w.survMarks[survivor] {
+	if w.survMarks[survivor] {
 		return false
 	}
 	w.mu.Lock()
@@ -428,8 +475,8 @@ func (w *workedOn) canCarryOver(copy, survivor posting.Key) bool {
 	if hasSurv {
 		return false
 	}
-	copyRec, ok := w.openRecs[copy]
-	if !ok || copyRec.BodyEvicted {
+	copyRec, _, ok := w.copyRecordAndReading(copy)
+	if !ok {
 		return false
 	}
 	if posting.SourceOfPosting(copy, copyRec.Posting.SourceHost).Name == "" {
@@ -484,7 +531,8 @@ func (w *workedOn) foldedBody(r ledger.Record) ledger.Record {
 // carryOver transfers a current re-triage reading from a digested job-board
 // copy to its digested survivor when the copy has no mark, note, eval label,
 // resume, or cover letter, and the survivor has no current reading and no mark.
-// It returns true only after manualtriage.SetIfNoCurrent writes the reading; if
+// It returns true only after manualtriage.TransferIfSourceUnchanged writes the
+// reading (a copy reading cleared since it was read writes nothing); if
 // a concurrent Current reading already exists on the survivor it records
 // w.survTriage[survivor] and returns false without counting a failure. Any
 // write error fails closed, keeps the copy unfolded, and is recorded in note().
@@ -492,8 +540,7 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 	if len(w.unread) > 0 || w.keys[copy] || w.probedWork(copy) {
 		return false
 	}
-	rd, ok := w.readings[copy]
-	if !ok || w.survMarks[survivor] {
+	if w.survMarks[survivor] {
 		return false
 	}
 	w.mu.Lock()
@@ -502,9 +549,22 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 	if hasSurv {
 		return false
 	}
-	copyRec, okCopy := w.openRecs[copy]
+	copyRec, rd, okCopy := w.copyRecordAndReading(copy)
 	survRec, okSurv := w.openRecs[survivor]
-	if !okCopy || !okSurv || copyRec.BodyEvicted || survRec.BodyEvicted {
+	if okSurv && w.bodyOf != nil {
+		// openRecs is the snapshot taken before reconciliation; an earlier
+		// listing item may have changed the survivor since (a kept edit). The
+		// reading is judged against the survivor the ledger holds now.
+		cur, ok := w.bodyOf(survivor)
+		switch {
+		case !ok:
+			return false
+		case cur.Status == posting.Dead || cur.Status == posting.Duplicate || cur.Status == posting.Dropped:
+			return false
+		}
+		survRec = cur
+	}
+	if !okCopy || !okSurv || survRec.BodyEvicted {
 		return false
 	}
 	// Only a job-board copy hands its reading on, classified the way the
@@ -533,11 +593,19 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 		transferred.FixtureSHA = rd.FixtureSHA
 		transferred.PromptHash = rd.PromptHash
 	}
-	setFn := w.setReading
-	if setFn == nil {
-		setFn = manualtriage.SetIfNoCurrent
+	// The transfer re-checks, under the store's lock, that the copy's reading
+	// is still the one read above: one the owner cleared since is not
+	// published on the survivor (and is not a store failure).
+	var wrote bool
+	var err error
+	if w.setReading != nil {
+		wrote, err = w.setReading(manualtriage.Dir(w.stateDir), transferred)
+	} else {
+		wrote, err = manualtriage.TransferIfSourceUnchanged(manualtriage.Dir(w.stateDir), rd, transferred)
 	}
-	wrote, err := setFn(manualtriage.Dir(w.stateDir), transferred)
+	if errors.Is(err, manualtriage.ErrSourceChanged) {
+		return false
+	}
 	if err != nil {
 		w.mu.Lock()
 		w.carryFails++
@@ -596,7 +664,7 @@ func (w *workedOn) probeFailed(store string) {
 }
 
 // note is one line naming the checks that could not run: a store not read
-// (every digested job-board posting was protected) or a posting whose stores
+// (every browsable posting was protected) or a posting whose stores
 // could not be asked (that posting was protected). Empty when every check
 // ran. Read it after the stage.
 func (w *workedOn) note() string {
@@ -604,7 +672,7 @@ func (w *workedOn) note() string {
 	defer w.mu.Unlock()
 	var parts []string
 	if len(w.unread) > 0 {
-		parts = append(parts, "owner's work unreadable, no digested job-board posting demoted: "+strings.Join(w.unread, "; "))
+		parts = append(parts, "owner's work unreadable, no browsable posting demoted: "+strings.Join(w.unread, "; "))
 	}
 	if len(w.probeFails) > 0 {
 		var fails []string

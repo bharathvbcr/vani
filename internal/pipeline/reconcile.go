@@ -683,14 +683,34 @@ func textChange(rec ledger.Record, hash string, p posting.Posting) (rendered, ch
 	if rec.Posting.DescriptionHash() == hash {
 		return false, false, false
 	}
-	return true, sourceHash(rec.Posting.Description) != sourceHash(p.Description), false
+	return true, sourceHash(recordATS(rec), rec.Posting.Description) != sourceHash(postingATS(p), p.Description), false
+}
+
+func postingATS(p posting.Posting) posting.ATS {
+	if p.ATS != "" {
+		return p.ATS
+	}
+	return p.Key.ATS()
+}
+
+func recordATS(r ledger.Record) posting.ATS {
+	if r.Posting.ATS != "" {
+		return r.Posting.ATS
+	}
+	if r.Posting.Key != "" {
+		return r.Posting.Key.ATS()
+	}
+	return r.Key.ATS()
 }
 
 // sourceHash identifies the board's own text in a stored or listed
-// description: its DescriptionHash without the lines an adapter synthesized
-// ahead of it (srcutil.SourceText). Only a difference here is a change that
-// re-triages; a difference in the full hash alone is a re-render.
-func sourceHash(desc string) string {
+// description: its DescriptionHash without the adapter's leading pay and role
+// lines (srcutil.SourceText). Only a difference here is a change that
+// re-triages; a difference in the full hash alone is a re-render. Dice's
+// trailing Skills line stays in: it is the board's data (a clearance
+// requirement can live there) and triage reads it. Only duplicate matching
+// drops it (srcutil.SourceTextFor). ats is kept for that boundary.
+func sourceHash(_ posting.ATS, desc string) string {
 	return posting.Posting{Description: srcutil.SourceText(desc)}.DescriptionHash()
 }
 

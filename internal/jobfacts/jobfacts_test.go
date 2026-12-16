@@ -9,12 +9,15 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/decide/kbmatch"
+	"github.com/bharathvbcr/Vani/internal/expyears"
 	"github.com/bharathvbcr/Vani/internal/filelock"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
@@ -340,4 +343,23 @@ func BenchmarkRederive(b *testing.B) {
 		}
 		b.ReportMetric(float64(time.Since(start).Milliseconds()), "ms/rederive")
 	}
+}
+
+// Version must move when expyears' StaffLevel rule does, so the probe has to
+// hold a description where that rule, not the largest stated figure, decides:
+// a store derived under the plain largest-figure reading would otherwise
+// survive a change to it (PR #660 review).
+func TestVersionProbeExercisesTheStaffLevelRule(t *testing.T) {
+	figure := regexp.MustCompile(`(\d{1,2})\s*\+?\s*years?\b`)
+	for _, p := range probe {
+		largest := 0
+		for _, m := range figure.FindAllStringSubmatch(p.Description, -1) {
+			n, _ := strconv.Atoi(m[1])
+			largest = max(largest, n)
+		}
+		if _, below := expyears.BelowStaff(p.Description); below && largest >= expyears.StaffMinYears {
+			return
+		}
+	}
+	t.Fatal("no probe posting reads below staff despite a staff-level figure: Version does not follow expyears' longevity rule")
 }

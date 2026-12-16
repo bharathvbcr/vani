@@ -15,6 +15,9 @@ import {
 import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
 import { CANDIDATE_SELECTOR, comboWrapperOf, composedContains, isComboTrigger, isListboxValueButton, parentOf, sharedContainer } from "./domwidget";
 import { hasHardInactiveAncestor, hasHiddenOrDisabledAncestor, readsAsApplicationDoc, submitsForm, uploadRoot, uploadWidget } from "./wdupload";
+import { MAX_LABEL, OWN_TEXT_SKIP, byIds, clean, comboOptionText, optionLabel, ownText } from "./optiontext";
+
+export { MAX_LABEL, OWN_TEXT_SKIP, ownText };
 
 export type Widget = "native" | "combobox" | "aria-radio" | "aria-checkbox" | "contenteditable" | "split-date" | "split-phone";
 
@@ -61,7 +64,6 @@ export const MAX_FIELDS = 500;
 export const MAX_SCAN_NODES = 40_000;
 const MAX_SCAN_MS = 1500;
 const MAX_DEPTH = 6;
-export const MAX_LABEL = 300;
 const CANDIDATE = CANDIDATE_SELECTOR;
 const PLACEHOLDER_TEXT = /^(select|choose|please select|pick|none selected|search|type to search|-+)\b/i;
 const SINGLE = "[class*=single-value i], [class*=singlevalue i]";
@@ -70,44 +72,6 @@ const MULTI = "[class*=multi-value i], [class*=multivalue i], [class*=chip-label
 const MULTI_LABEL = "[class*=multi-value__label i], [class*=multivalue__label i], [class*=chip-label i]";
 // A wrapper that says the widget takes several values even before any is chosen.
 const MULTI_WRAPPER = "[aria-multiselectable=true], [class*=is-multi i], [class*=ismulti i], [class*=multiselect i], [class*=multi-select i]";
-
-function clean(s: string | null | undefined): string {
-  return (s ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_LABEL);
-}
-
-/**
- * What ownText leaves out, with everything inside it. An svg is an icon, never wording: Workable's radio questions carry an
- * icon whose fallback text ("SVGs not supported by this browser") was read as the question of eight self-ID groups (bank,
- * 2026-12-07; signatures race@2, gender@4, veteran@6, disability@8), saved as standard answers under that text.
- */
-export const OWN_TEXT_SKIP = "input, select, textarea, option, button, script, style, svg, [aria-hidden=true]";
-
-/**
- * Text of an element without the text of controls or select options inside it.
- * It walks the text in place: cloning the subtree to delete those parts cost a
- * deep copy per field, up to five container levels each, on every scan. The
- * element itself is never skipped, as the clone's querySelectorAll never
- * matched it.
- */
-export function ownText(el: Element): string {
-  const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT | NodeFilter.SHOW_CDATA_SECTION, {
-    acceptNode: n => n !== el && n.nodeType === Node.ELEMENT_NODE && (n as Element).matches(OWN_TEXT_SKIP)
-      ? NodeFilter.FILTER_REJECT // the element and all it holds
-      : NodeFilter.FILTER_ACCEPT,
-  });
-  let text = "";
-  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    if (n.nodeType !== Node.ELEMENT_NODE) text += (n as CharacterData).data;
-  }
-  return clean(text);
-}
-
-/** ids resolve inside the element's own root (document or shadow root). */
-function byIds(ids: string, el: Element): string {
-  const root = el.getRootNode() as DocumentFragment;
-  const doc = el.ownerDocument;
-  return clean(ids.split(/\s+/).map(id => root.getElementById?.(id) ?? doc.getElementById(id)).filter(Boolean).map(n => ownText(n!)).join(" "));
-}
 
 /** The elements `ids` names, resolved as byIds resolves them. */
 function idTargets(ids: string, el: Element): Element[] {
@@ -629,14 +593,6 @@ function containerQuestion(el: HTMLElement, avoid: string[] = [], phrase: Phrase
   return "";
 }
 
-function optionLabel(el: HTMLElement): string {
-  const labels = (el as HTMLInputElement).labels;
-  if (labels && labels.length > 0) { const t = ownText(labels[0]!); if (t) return t; }
-  const lb = el.getAttribute("aria-labelledby");
-  if (lb) { const t = byIds(lb, el); if (t) return t; }
-  return clean(el.getAttribute("aria-label")) || ownText(el) || clean((el as HTMLInputElement).value);
-}
-
 /** Workday ids carry a per-instance counter ("education-17--fieldOfStudy"): a name read from one drops it, so the field keeps one name whichever instance it is. */
 const WD_COUNTER_ID = /^([A-Za-z]+)-\d+--(.+)$/;
 const stableId = (id: string): string => id.replace(WD_COUNTER_ID, "$1--$2");
@@ -806,7 +762,7 @@ function chipText(n: Element): string {
 
 /** The options a listbox marks aria-selected, in document order. */
 function selectedOptions(lb: Element): string[] {
-  return Array.from(lb.querySelectorAll("[role=option][aria-selected=true]")).map(o => ownText(o)).filter(Boolean);
+  return Array.from(lb.querySelectorAll("[role=option][aria-selected=true]")).map(comboOptionText).filter(Boolean);
 }
 
 /** Committed values from a widget's prompt chips, valueScope chips/single-value display, or aria-selected listbox options (never raw input text). */
@@ -822,7 +778,8 @@ export function committedWidgetValue(el: HTMLElement): string[] {
     const boxes = Array.from(scope.querySelectorAll(MULTI));
     const multiBoxes = boxes.filter(c => !boxes.some(o => o !== c && o.contains(c))).map(chipText).filter(Boolean);
     if (multiBoxes.length) return multiBoxes;
-    const single = clean(scope.querySelector(SINGLE)?.textContent);
+    const singleEl = scope.querySelector(SINGLE);
+    const single = singleEl ? ownText(singleEl) : "";
     if (single) return [single];
   }
   const owned = ownedListbox(el);
@@ -856,7 +813,7 @@ export function readWidgetValue(el: HTMLElement): string[] {
 export function comboOptions(el: HTMLElement): string[] {
   const lb = el.getAttribute("role") === "listbox" ? el : ownedListbox(el);
   if (!lb) return [];
-  return Array.from(lb.querySelectorAll("[role=option]")).map(o => ownText(o)).filter(Boolean).slice(0, 500);
+  return Array.from(lb.querySelectorAll("[role=option]")).map(comboOptionText).filter(Boolean).slice(0, 500);
 }
 
 const NON_EDITABLE_INPUT_TYPES = new Set(["hidden", "submit", "button", "reset", "image", "checkbox", "radio", "file", "password", "range", "color"]);
@@ -1390,6 +1347,10 @@ function together(a: HTMLElement, b: HTMLElement): boolean {
 function partValue(el: HTMLElement): string {
   if (el.localName === "select") { const s = el as HTMLSelectElement; return s.selectedIndex >= 0 && s.value !== "" ? clean(s.options[s.selectedIndex]!.text) : ""; }
   if (isComboPart(el)) return readWidgetValue(el)[0] ?? "";
+  if (el.localName === "input") {
+    const display = partDisplay(el);
+    if (display) return shownDigits(display);
+  }
   return clean((el as HTMLInputElement).value);
 }
 
@@ -1418,6 +1379,30 @@ function yearAlone(r: FieldRef): boolean {
 
 /** The element around one Workday date's parts (and, as read by third parties, its display boxes and calendar icon). */
 export const WD_DATE_WRAPPER = "[data-automation-id=dateInputWrapper]";
+
+/**
+ * A Workday date part's display box ("dateSection<Part>-display", in the part's own segment inside its date's wrapper): what the
+ * person sees, and the widget's own state. Third-party notes (claimed, not read live) say the input under it can read back a value
+ * the native setter wrote while the widget never takes it, so the box, not input.value, says whether a write landed. null when the
+ * part is not Workday's or the page shows no such box: then the write and its check are the ones every other date gets.
+ */
+export function partDisplay(el: HTMLElement): HTMLElement | null {
+  const m = /^dateSection(Month|Day|Year)-input$/.exec(el.getAttribute("data-automation-id") ?? "");
+  const wrapper = m ? el.closest(WD_DATE_WRAPPER) : null;
+  if (!m || !wrapper) return null;
+  for (let n = el.parentElement; n; n = n.parentElement) {
+    const d = n.querySelector<HTMLElement>(`[data-automation-id=dateSection${m[1]}-display]`);
+    if (d) return d;
+    if (n === wrapper) break;
+  }
+  return null;
+}
+
+/** The digits a part's display box shows: "" while it shows its mask ("MM", "YYYY") or anything that is not a number. */
+export function shownDigits(display: HTMLElement): string {
+  const t = (display.textContent ?? "").trim();
+  return /^\d{1,4}$/.test(t) ? t : "";
+}
 
 /** Workday's date controls: every month, day and year box is "dateSection<Part>-input", whatever date it belongs to. */
 function workdayDatePart(el: Element): boolean {

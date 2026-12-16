@@ -242,6 +242,7 @@ type nearDupSummary struct {
 	TitleWidened               int `json:"title_widened,omitempty"`
 	AgencyFolds                int `json:"agency_folds,omitempty"`
 	ExcerptFolds               int `json:"excerpt_folds,omitempty"`
+	TwoSidedBodyFolds          int `json:"two_sided_body_folds,omitempty"`
 	SnippetFolds               int `json:"snippet_folds,omitempty"`
 	MetaFolds                  int `json:"meta_folds,omitempty"`
 	ExactRoleRescued           int `json:"exact_role_rescued,omitempty"`
@@ -287,7 +288,7 @@ func summarizeNearDup(nd pipeline.NearDupReport, err error) *nearDupSummary {
 		DigestedEmployerSubjects: nd.DigestedEmployerSubjects, DigestedEmployerDuplicates: nd.DigestedEmployerDuplicates,
 		DigestedEmployerKept: nd.DigestedEmployerKept, DigestedEmployerWaiting: nd.DigestedEmployerWaiting, PlaceWidened: nd.PlaceWidened,
 		PlaceFitWidened: nd.PlaceFitWidened, CompanyWidened: nd.CompanyWidened, TextWidened: nd.TextWidened, TitleWidened: nd.TitleWidened,
-		AgencyFolds: nd.AgencyFolds, ExcerptFolds: nd.ExcerptFolds, SnippetFolds: nd.SnippetFolds, MetaFolds: nd.MetaFolds, ExactRoleRescued: nd.ExactRoleRescued,
+		AgencyFolds: nd.AgencyFolds, ExcerptFolds: nd.ExcerptFolds, TwoSidedBodyFolds: nd.TwoSidedBodyFolds, SnippetFolds: nd.SnippetFolds, MetaFolds: nd.MetaFolds, ExactRoleRescued: nd.ExactRoleRescued,
 		RelatedCapped: nd.RelatedCapped, RelatedSkipped: nd.RelatedSkipped, WrongWayRepaired: nd.WrongWayRepaired,
 	}
 	if err != nil {

@@ -208,11 +208,7 @@ func InSet(set map[string]bool, v string) bool {
 // these are the retrieved roles worth browsing. Dropped, dead and duplicate
 // postings appear only when marked.
 func KeptStatus(s posting.Status) bool {
-	switch s {
-	case posting.Triaged, posting.Unsure, posting.Scored, posting.Explained, posting.Digested:
-		return true
-	}
-	return false
+	return s.Browsable()
 }
 
 type Job struct {

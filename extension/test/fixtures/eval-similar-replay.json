@@ -49,6 +49,36 @@
       "b": "How much notice do you need to give?",
       "cos": 0.962,
       "tier": "likely"
+    },
+    {
+      "a": "What is your main systems programming language?",
+      "b": "Primary programming language",
+      "cos": 0.964,
+      "tier": "likely"
+    },
+    {
+      "a": "What is your highest completed academic degree?",
+      "b": "Highest degree",
+      "cos": 0.963,
+      "tier": "likely"
+    },
+    {
+      "a": "How much transition notice do you require before starting?",
+      "b": "Notice period",
+      "cos": 0.959,
+      "tier": "likely"
+    },
+    {
+      "a": "How much transition notice do you require before starting?",
+      "b": "How much notice do you need to give?",
+      "cos": 0.965,
+      "tier": "likely"
+    },
+    {
+      "a": "Which programming language do you primarily use at work?",
+      "b": "Primary programming language",
+      "cos": 0.966,
+      "tier": "likely"
     }
   ]
 }
