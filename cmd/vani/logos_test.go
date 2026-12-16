@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/bharathvbcr/Vani/internal/config"
@@ -277,5 +279,86 @@ func TestLogoEgressConfigCapIsOneBytePastTheLogoBound(t *testing.T) {
 	}
 	if _, err := egress.New(cfg); err != nil {
 		t.Fatalf("egress refuses the logo config: %v", err)
+	}
+}
+
+func TestWarnLogosConcurrentWithWarnfAndRunReport(t *testing.T) {
+	var buf bytes.Buffer
+	w := &wired{warn: &buf, backendErrs: newBackendErrors()}
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(3)
+		go func(i int) {
+			defer wg.Done()
+			w.warnLogos(logo.Result{Fetched: i + 1, Fresh: 2, Errors: []string{"www.bad.com: status 500"}}, []string{"www.missing.com"}, nil)
+		}(i)
+		go func(i int) {
+			defer wg.Done()
+			w.warnf("advance worker %d warning", i)
+		}(i)
+		go func() {
+			defer wg.Done()
+			_ = w.runReport()
+		}()
+	}
+	wg.Wait()
+	rep := w.runReport()
+	if rep.Logos == nil || rep.Logos.Fresh != 2 {
+		t.Fatalf("runReport().Logos = %+v, want Fresh=2", rep.Logos)
+	}
+	if !strings.Contains(buf.String(), "logos: fetched") {
+		t.Fatalf("expected logos summary in warnings: %s", buf.String())
+	}
+}
+
+func TestLogoProgressGuardPreventsOverwrite(t *testing.T) {
+	// Before Warm/Backfill starts (--list-only), progressLogos is recorded.
+	var g1 logoProgressGuard
+	var stages1 []string
+	g1.noteLogos(func(p runProgress) { stages1 = append(stages1, p.Stage) })
+	if !slices.Equal(stages1, []string{progressLogos}) {
+		t.Fatalf("list-only stages = %v, want [%s]", stages1, progressLogos)
+	}
+
+	// Once Warm starts, a late Logos goroutine must not overwrite progressWarm.
+	var g2 logoProgressGuard
+	var stages2 []string
+	g2.notePostLogos(func(p runProgress) { stages2 = append(stages2, p.Stage) }, runProgress{Stage: progressWarm})
+	g2.noteLogos(func(p runProgress) { stages2 = append(stages2, p.Stage) })
+	g2.notePostLogos(func(p runProgress) { stages2 = append(stages2, p.Stage) }, runProgress{Stage: progressBackfill})
+	g2.noteLogos(func(p runProgress) { stages2 = append(stages2, p.Stage) })
+	if !slices.Equal(stages2, []string{progressWarm, progressBackfill}) {
+		t.Fatalf("stages = %v, want [%s %s]", stages2, progressWarm, progressBackfill)
+	}
+
+	// Concurrent calls under -race never emit progressLogos after progressWarm.
+	var g3 logoProgressGuard
+	var (
+		mu      sync.Mutex
+		stages3 []string
+		wg      sync.WaitGroup
+	)
+	note := func(p runProgress) {
+		mu.Lock()
+		stages3 = append(stages3, p.Stage)
+		mu.Unlock()
+	}
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		g3.noteLogos(note)
+	}()
+	go func() {
+		defer wg.Done()
+		g3.notePostLogos(note, runProgress{Stage: progressWarm})
+	}()
+	wg.Wait()
+	warmIdx := slices.Index(stages3, progressWarm)
+	logoIdx := slices.Index(stages3, progressLogos)
+	if warmIdx < 0 {
+		t.Fatalf("missing progressWarm in %v", stages3)
+	}
+	if logoIdx > warmIdx {
+		t.Fatalf("progressLogos overwrote progressWarm: %v", stages3)
 	}
 }

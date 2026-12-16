@@ -14,21 +14,28 @@ import (
 func TestRunBackfillStageRunsAfterAdvance(t *testing.T) {
 	r := &recorder{plan: AdvancePlan{Limit: 5, Workers: 1}}
 	st := r.stages()
-	st.Backfill = func(context.Context) { r.log = append(r.log, "backfill") }
+	st.Backfill = func(context.Context) { r.mark("backfill") }
 	if err := Run(context.Background(), st); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"start", "drain", "boards", "neardups", "logos", "plan", "warm", "deps", "advance gh:a:1", "advance gh:a:2", "advanced", "backfill", "stop"}
-	if !slices.Equal(r.log, want) {
-		t.Fatalf("order\n got %v\nwant %v", r.log, want)
+	want := []string{"start", "drain", "boards", "neardups", "plan", "warm", "deps", "advance gh:a:1", "advance gh:a:2", "advanced", "backfill", "stop"}
+	if got := r.withoutLogos(); !slices.Equal(got, want) {
+		t.Fatalf("order\n got %v\nwant %v", got, want)
+	}
+	all := r.snapshot()
+	logoIdx := slices.Index(all, "logos")
+	nearIdx := slices.Index(all, "neardups")
+	stopIdx := slices.Index(all, "stop")
+	if logoIdx <= nearIdx || logoIdx >= stopIdx {
+		t.Fatalf("logos must run after neardups and before stop: %v", all)
 	}
 }
 
 func TestRunBackfillStageIsSkippedWhenTheRunDidNotGoWell(t *testing.T) {
-	ran := func(r *recorder) bool { return slices.Contains(r.log, "backfill") }
+	ran := func(r *recorder) bool { return slices.Contains(r.snapshot(), "backfill") }
 	withBackfill := func(r *recorder) RunStages {
 		st := r.stages()
-		st.Backfill = func(context.Context) { r.log = append(r.log, "backfill") }
+		st.Backfill = func(context.Context) { r.mark("backfill") }
 		return st
 	}
 

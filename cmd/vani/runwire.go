@@ -322,6 +322,28 @@ func (w *wired) skipsAdvance() bool {
 	return w.tuned.ListOnly
 }
 
+// logoProgressGuard prevents the background Logos goroutine from overwriting
+// live progress once Warm or Backfill has started.
+type logoProgressGuard struct {
+	mu        sync.Mutex
+	postLogos bool
+}
+
+func (g *logoProgressGuard) noteLogos(note func(runProgress)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.postLogos {
+		note(runProgress{Stage: progressLogos})
+	}
+}
+
+func (g *logoProgressGuard) notePostLogos(note func(runProgress), p runProgress) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.postLogos = true
+	note(p)
+}
+
 // runOnce lists every board, reconciles it, then advances postings. It fails
 // as a whole only when no board could be read or the ledger fails; a single
 // bad board is a warning, and its postings are left untouched (an unread
@@ -330,9 +352,10 @@ func (w *wired) skipsAdvance() bool {
 // pipeline.Run's; this assembles what each stage does.
 func (w *wired) runOnce(ctx context.Context) error {
 	var (
-		d       *egress.Client
-		runner  *pipeline.Runner
-		protect func(posting.Key) bool
+		d        *egress.Client
+		runner   *pipeline.Runner
+		protect  func(posting.Key) bool
+		progress logoProgressGuard
 	)
 	return pipeline.Run(ctx, pipeline.RunStages{
 		Start: func(ctx context.Context) (func(), error) {
@@ -365,12 +388,12 @@ func (w *wired) runOnce(ctx context.Context) error {
 			return w.applyExclusions(ctx, runner.Policy, protect, time.Now(), runner.FailOpen)
 		},
 		Logos: func(ctx context.Context) {
-			w.noteLive(runProgress{Stage: progressLogos})
+			progress.noteLogos(w.noteLive)
 			w.refreshLogos(ctx)
 		},
 		Plan: func() pipeline.AdvancePlan { return w.advancePlan(kindRun, runner.Policy, protect) },
 		Warm: func(ctx context.Context) {
-			w.noteLive(runProgress{Stage: progressWarm})
+			progress.notePostLogos(w.noteLive, runProgress{Stage: progressWarm})
 			w.warmBeforeAdvance(ctx, w.led.All(), runner.Policy.PrefilterDropperProtected(protect))
 		},
 		DrainNotes: func(ctx context.Context) (pipeline.AdvanceReport, error) {
@@ -386,7 +409,7 @@ func (w *wired) runOnce(ctx context.Context) error {
 			w.warnShadowNotes(runner)
 		},
 		Backfill: func(ctx context.Context) {
-			w.noteLive(runProgress{Stage: progressBackfill})
+			progress.notePostLogos(w.noteLive, runProgress{Stage: progressBackfill})
 			w.escalateBackfill(ctx, runner)
 		},
 	})
