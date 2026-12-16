@@ -503,40 +503,51 @@ func TestRefreshConcurrentBoundedAndSorted(t *testing.T) {
 	}
 }
 
-func TestRefreshPerDomainTimeoutDoesNotAbortOthers(t *testing.T) {
-	prev := domainFetchTimeout
-	domainFetchTimeout = 30 * time.Millisecond
-	t.Cleanup(func() { domainFetchTimeout = prev })
-
+// A host that hangs holds only its own worker: the other domains are fetched
+// while it hangs, and when its request fails (as egress's request timeout
+// fails it) only that domain is recorded failed.
+func TestRefreshHangingDomainDoesNotHoldOthers(t *testing.T) {
 	c := Cache{Dir: t.TempDir()}
+	var okDone atomic.Int64
+	release := make(chan struct{})
 	d := doerFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Hostname() == "www.hang.example.com" {
-			<-r.Context().Done()
-			return nil, r.Context().Err()
+			select {
+			case <-release:
+				return nil, errors.New("request timed out")
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
 		}
+		defer func() {
+			if okDone.Add(1) == 3 {
+				close(release)
+			}
+		}()
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": {"image/png"}},
 			Body:       newBytesReadCloser(pngBytes),
 		}, nil
 	})
-
-	res, err := c.Refresh(context.Background(), d, doms(
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	res, err := c.Refresh(ctx, d, doms(
 		"www.hang.example.com",
 		"www.ok1.example.com",
 		"www.ok2.example.com",
 		"www.ok3.example.com",
 	), time.Now(), false)
 	if err != nil {
-		t.Fatalf("per-domain timeout must not fail whole Refresh: err=%v res=%+v", err, res)
+		t.Fatalf("a hanging domain must not fail the whole Refresh: err=%v res=%+v", err, res)
 	}
 	if res.Fetched != 3 || res.Failed != 1 || res.Deferred != 0 {
 		t.Fatalf("got %+v, want Fetched=3 Failed=1 Deferred=0", res)
 	}
 	if len(res.Errors) != 1 || !strings.Contains(res.Errors[0], "www.hang.example.com") {
-		t.Fatalf("errors = %v, want hanging domain failure", res.Errors)
+		t.Fatalf("errors = %v, want the hanging domain's failure", res.Errors)
 	}
 	if st, _ := c.load(); len(st.Failures) != 1 {
-		t.Fatalf("expected hanging domain recorded in state.Failures, got %+v", st.Failures)
+		t.Fatalf("expected the hanging domain recorded in state.Failures, got %+v", st.Failures)
 	}
 }

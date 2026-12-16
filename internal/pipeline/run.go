@@ -117,7 +117,7 @@ type RunStages struct {
 var ErrNoBoardRead = errors.New("no board could be read")
 
 // Run is one daily pass: start, drain the spool, list and reconcile the boards,
-// annotate near-duplicates, apply exclusions, refresh logos, then advance postings. It fails as a
+// annotate near-duplicates, apply exclusions, then advance postings while the logo refresh runs beside them. It fails as a
 // whole only when no board could be read, the ledger fails or a stage that
 // must run fails. The same Advance serves every other caller of the phase.
 func Run(ctx context.Context, st RunStages) error {
@@ -152,28 +152,23 @@ func Run(ctx context.Context, st RunStages) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	var logoDone chan struct{}
 	if st.Logos != nil {
-		logoCtx, logoCancel := context.WithCancel(ctx)
-		logoDone = make(chan struct{})
+		// Logos runs beside the rest of the run: it has its own egress client
+		// and its own time budget. It sees the
+		// run's ctx only, so a failing stage after it (an advance refused for a
+		// backend outage) does not cut the refresh short; only the run ending
+		// does. The join is deferred after stop's, so on every return path,
+		// early error and panic included, Logos has finished before stop runs.
+		logoDone := make(chan struct{})
 		go func() {
 			defer close(logoDone)
-			st.Logos(logoCtx)
+			st.Logos(ctx)
 		}()
-		// Registered after defer stop(), so LIFO ordering guarantees st.Logos
-		// exits before stop() runs on every return path (including early
-		// errors, cancellation, or panic).
-		defer func() {
-			logoCancel()
-			<-logoDone
-		}()
+		defer func() { <-logoDone }()
 	}
 	plan := st.Plan()
 	if plan.Skip {
 		plan.warnf("advance phase skipped (--list-only): new postings stay live for the next run")
-		if logoDone != nil {
-			<-logoDone
-		}
 		return nil
 	}
 	if st.Warm != nil {
@@ -206,9 +201,6 @@ func Run(ctx context.Context, st RunStages) error {
 	}
 	if err == nil && st.Backfill != nil && ctx.Err() == nil {
 		st.Backfill(ctx)
-	}
-	if err == nil && ctx.Err() == nil && logoDone != nil {
-		<-logoDone
 	}
 	return err
 }

@@ -65,10 +65,6 @@ const (
 	maxErrorLen  = 300
 )
 
-// domainFetchTimeout caps how long a single domain's sequential URL probes may
-// take before failing that domain, so a hanging host cannot starve a worker.
-var domainFetchTimeout = 20 * time.Second
-
 // exts are the cached file extensions, one per image kind Sniff accepts.
 var exts = []string{"png", "ico", "jpg"}
 
@@ -327,15 +323,7 @@ func (c Cache) Refresh(ctx context.Context, d egress.Doer, sources []Source, now
 							return
 						}
 						w := todo[idx]
-						domCtx := ctx
-						var domCancel context.CancelFunc
-						if domainFetchTimeout > 0 {
-							domCtx, domCancel = context.WithTimeout(ctx, domainFetchTimeout)
-						}
-						b, kind, err := Fetch(domCtx, d, w.domain, w.icon)
-						if domCancel != nil {
-							domCancel()
-						}
+						b, kind, err := Fetch(ctx, d, w.domain, w.icon)
 						if err == nil {
 							err = c.store(w.domain, kind, b)
 						}

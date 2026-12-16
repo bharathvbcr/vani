@@ -281,10 +281,11 @@ func TestRunCancelShutsDownLogosBeforeStop(t *testing.T) {
 	}
 }
 
-// An early error in Advance cancels the logo sub-context and joins Logos
-// before stop() executes.
-func TestRunEarlyErrorCancelsAndJoinsLogosBeforeStop(t *testing.T) {
-	logoStarted := make(chan struct{})
+// An early error in Advance (here a refused phase) leaves the logo refresh
+// running on the run's ctx: it is not cut short, and it finishes before stop()
+// runs. A refusal for a backend outage must not keep icons from refreshing.
+func TestRunEarlyErrorLetsLogosFinishBeforeStop(t *testing.T) {
+	advanced := make(chan struct{})
 	var (
 		logoCancelled atomic.Bool
 		logosExited   atomic.Bool
@@ -297,22 +298,24 @@ func TestRunEarlyErrorCancelsAndJoinsLogosBeforeStop(t *testing.T) {
 			stopSawLogos.Store(logosExited.Load())
 		}, nil
 	}
+	st.Advanced = func(AdvanceReport) { close(advanced) }
 	st.Logos = func(logoCtx context.Context) {
-		close(logoStarted)
-		<-logoCtx.Done()
-		logoCancelled.Store(true)
-		time.Sleep(10 * time.Millisecond)
+		<-advanced
+		select {
+		case <-logoCtx.Done():
+			logoCancelled.Store(true)
+		case <-time.After(200 * time.Millisecond):
+		}
 		logosExited.Store(true)
-	}
-	st.Warm = func(context.Context) {
-		<-logoStarted
 	}
 	if err := Run(context.Background(), st); err == nil {
 		t.Fatal("expected Advance refusal error")
 	}
-	if !logoCancelled.Load() || !logosExited.Load() || !stopSawLogos.Load() {
-		t.Fatalf("logoCancelled=%v logosExited=%v stopSawLogos=%v; all must be true",
-			logoCancelled.Load(), logosExited.Load(), stopSawLogos.Load())
+	if logoCancelled.Load() {
+		t.Fatal("an advance error cancelled the logo refresh")
+	}
+	if !logosExited.Load() || !stopSawLogos.Load() {
+		t.Fatalf("logosExited=%v stopSawLogos=%v; Logos must finish before stop()", logosExited.Load(), stopSawLogos.Load())
 	}
 }
 
