@@ -4,6 +4,8 @@
 // through textContent. No inline style attributes (hidden uses the [hidden] attribute, positions are rules in a
 // <style> inside the shadow root), no web-accessible resources, and no non-ASCII characters in this file.
 
+import { isControlInteractive } from "./iframes";
+import { classifyNavButton, isNonAppSubmit } from "./navbutton";
 import { renderTokenCss } from "./tokens";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -403,10 +405,13 @@ export function decideDock(input: AvoidInput): AvoidDecision {
 
 /** Whether a control's label reads as the one that moves the application on. */
 export function isPrimaryLabel(label: string, type = "", automationId = ""): boolean {
+  const t = label.replace(/\s+/g, " ").trim().slice(0, 60);
+  const cls = classifyNavButton(t);
+  if (cls === "next_step" || cls === "final_submit") return true;
+  if (cls === "save_exit" || isNonAppSubmit(t)) return false;
   if (type.toLowerCase() === "submit") return true;
   if (/bottom-navigation|pagefooter/i.test(automationId.slice(0, 120))) return true;
-  const t = label.replace(/\s+/g, " ").trim().slice(0, 60);
-  return /^(next|continue|save( and| &| \/)? ?(continue|next|submit)?|submit|review|apply|finish|done|send|proceed|complete)\b/i.test(t);
+  return t.length > 0 && t.length <= 40 && /^(?:finish|done|proceed)\b/i.test(t);
 }
 
 // ---- mount ----
@@ -591,6 +596,7 @@ export function scanControls(doc: Document, view: { innerWidth: number; innerHei
     }
   }
   let secondaryReads = 0;
+  const styleCache = new WeakMap<Element, CSSStyleDeclaration | null>();
   const pass = (list: ArrayLike<Element>, base: number, wordedOnly: boolean, readCap: number, shared: boolean): void => {
     let onScreen = 0;
     let passReads = 0;
@@ -600,6 +606,10 @@ export function scanControls(doc: Document, view: { innerWidth: number; innerHei
       if (seen.has(el) || el === host || host.contains(el)) continue;
       const primary = primaryOf(el);
       if (wordedOnly && !primary) continue;
+      if (primary && !isControlInteractive(el, styleCache)) {
+        seen.add(el);
+        continue;
+      }
       const r = el.getBoundingClientRect();
       if (shared) secondaryReads++; else passReads++;
       seen.add(el);

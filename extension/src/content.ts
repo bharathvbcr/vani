@@ -29,7 +29,8 @@ import { DRAFT_FIELD_ABSENT, DRAFT_FIELD_AMBIGUOUS, DRAFT_FIELD_BUSY, DRAFT_HELP
 import { bankIdentifyingWords, isPersonalQuestion, scrubJobInfo } from "./privacy";
 import { classify } from "./classify";
 import { BANK_FULL, hostDisabled } from "./bank";
-import { type AppliedFlow, type AppliedUi, createAppliedFlow, isFinalSubmit as appliedFinal, offerSubject, pageKey, postingKey as applicationKey } from "./applied";
+import { type AppliedFlow, type AppliedUi, createAppliedFlow, offerSubject, pageKey, postingKey as applicationKey } from "./applied";
+import { classifyNavButton, type NavButtonContext } from "./navbutton";
 import {
   DRAFT_JOB_TIMEOUT_MS, type FieldSuggestion, OLDER_VANI, SUGGEST_TIMEOUT_MS, type SuggestField, type SuggestRequest,
   buildSuggestRequest, runJob, runSuggest,
@@ -3013,11 +3014,26 @@ function controlText(el: Element): string {
   return (el.textContent || input.value || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 80);
 }
 
-function finalLabels(roots: readonly ParentNode[]): string[] {
+function navContextFor(el: Element, portal: PortalInfo | null, hasForm: boolean): NavButtonContext {
+  return {
+    type: el.getAttribute?.("type") ?? "",
+    automationId: el.getAttribute?.("data-automation-id") ?? "",
+    stepInfo: portal?.stepInfo,
+    isMultiStep: portal?.isMultiStep,
+    isATS: portal ? portal.isATS && !portal.isJobBoard : undefined,
+    hasForm: hasForm || Boolean(el.closest?.("form")),
+  };
+}
+
+function isFinalSubmitControl(label: string, el: Element, portal: PortalInfo | null, hasForm: boolean): boolean {
+  return classifyNavButton(label, navContextFor(el, portal, hasForm)) === "final_submit";
+}
+
+function finalLabels(roots: readonly ParentNode[], portal: PortalInfo | null = null, hasForm = true): string[] {
   const out: string[] = [];
   for (const el of collectSubmitControls(roots)) {
     const label = controlText(el);
-    if (appliedFinal(label)) out.push(label);
+    if (isFinalSubmitControl(label, el, portal, hasForm)) out.push(label);
   }
   return out;
 }
@@ -3074,7 +3090,10 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     const refs = scan.refs;
     const audit = auditForm(refs);
     const cover = await coverGate(refs);
-    const finals = finalLabels(scan.roots);
+    const portal = (() => { try { return detectPortal(document, location.href); } catch { return null; } })();
+    const hasForm = refs.length > 0 || Boolean(document.querySelector?.("form"));
+    const finals = finalLabels(scan.roots, portal, hasForm);
+    const isFinalEl = (text: string, el: Element): boolean => isFinalSubmitControl(text, el, portal, hasForm);
     const decision = decideSubmit({
       armed: true,
       missed: audit.missedCount,
@@ -3096,7 +3115,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       );
       return { sent: false, code: decision.code, detail: decision.detail, ...(decision.code === "controls" ? { noAttempt: true } : {}) };
     }
-    const target = findSubmitTarget(scan.roots, decision.label, appliedFinal, controlText);
+    const target = findSubmitTarget(scan.roots, decision.label, isFinalEl, controlText);
     if (!target) {
       reportSubmit({ outcome: "blocked", gate: "controls", controls: 0 }, { scan: scanStats });
       return { sent: false, code: "controls", detail: "The submit control is no longer on the page.", noAttempt: true };
@@ -3137,7 +3156,10 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     const freshScan = scanForm(document);
     const freshStats = statsOf(freshScan);
     const freshAudit = auditForm(freshScan.refs);
-    const freshFinals = finalLabels(freshScan.roots);
+    const freshPortal = (() => { try { return detectPortal(document, location.href); } catch { return null; } })();
+    const freshHasForm = freshScan.refs.length > 0 || Boolean(document.querySelector?.("form"));
+    const freshFinals = finalLabels(freshScan.roots, freshPortal, freshHasForm);
+    const isFreshFinalEl = (text: string, el: Element): boolean => isFinalSubmitControl(text, el, freshPortal, freshHasForm);
     const freshDecision = decideSubmit({
       armed: true,
       missed: freshAudit.missedCount,
@@ -3155,7 +3177,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       );
       return { sent: false, code: freshDecision.code, detail: freshDecision.detail };
     }
-    const freshTarget = findSubmitTarget(freshScan.roots, freshDecision.label, appliedFinal, controlText);
+    const freshTarget = findSubmitTarget(freshScan.roots, freshDecision.label, isFreshFinalEl, controlText);
     if (!freshTarget || !freshTarget.isConnected) {
       await releasePending();
       reportSubmit({ outcome: "aborted", gate: "controls", controls: 0 }, { scan: freshStats });

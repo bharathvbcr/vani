@@ -266,15 +266,19 @@ function workdayPostingParts(page: string, canonical: boolean): { base: string; 
   return { base: `${u.protocol}//${u.host}/${site}/job`, posting, slug, search: u.search };
 }
 
+import { classifyNavButton, type NavButtonContext } from "./navbutton";
+
 /**
  * The label of a button that sends the application: Submit, Submit application,
- * Send application. Not Next, Continue, Save or Review (steps along the way), not
- * "Review and submit" (a step before it), and not "Apply" (which usually opens
- * the form).
+ * Send application, Apply, Apply Now, Complete Application, Finish & Submit,
+ * Confirm & Submit. Excludes non-application submits (Submit code, Submit feedback,
+ * Submit verification code), intermediate steps (Next, Continue, Save and Continue,
+ * Review), draft/exit controls (Save & Exit, Save Draft, Save for Later, Exit),
+ * and "Review and submit". Pass `ctx` on job-board/DOM pages to gate Apply on
+ * ATS and form presence.
  */
-export function isFinalSubmit(label: string): boolean {
-  const t = label.replace(/\s+/g, " ").trim();
-  return t.length > 0 && t.length <= 40 && /^(submit\b|send (my |your |the )?application\b)/i.test(t);
+export function isFinalSubmit(label: string, ctx?: NavButtonContext): boolean {
+  return classifyNavButton(label, ctx) === "final_submit";
 }
 
 export interface Offer {

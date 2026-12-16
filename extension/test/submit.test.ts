@@ -65,13 +65,20 @@ describe("submit this page", () => {
     if (!again.click) expect(again.code).toBe("unconfirmed");
   });
 
-  test("Next, Continue, Save and Review are not submit controls", () => {
-    for (const label of ["Next", "Continue", "Save", "Save and continue", "Review", "Review and submit", "Apply"]) {
+  test("Next, Continue, Save and Review are not submit controls, and draft/exit labels are excluded from both", () => {
+    for (const label of ["Next", "Continue", "Save and continue", "Save & Continue", "Review"]) {
       expect(isFinalSubmit(label)).toBe(false);
-      expect(isNotASubmit(label) || !isFinalSubmit(label)).toBe(true);
+      expect(isNotASubmit(label)).toBe(true);
     }
-    expect(isFinalSubmit("Submit application")).toBe(true);
-    expect(isFinalSubmit("Send application")).toBe(true);
+    for (const label of ["Save", "Save & Exit", "Save Draft", "Save for Later", "Exit", "Review and submit", "Submit code", "Submit feedback", "Submit verification code"]) {
+      expect(isFinalSubmit(label)).toBe(false);
+      expect(isNotASubmit(label)).toBe(false);
+    }
+    expect(isFinalSubmit("Apply", { isATS: false, hasForm: false })).toBe(false);
+    for (const label of ["Submit", "Submit application", "Send application", "Apply", "Apply Now", "Complete Application", "Finish & Submit", "Confirm & Submit"]) {
+      expect(isFinalSubmit(label)).toBe(true);
+      expect(isNotASubmit(label)).toBe(false);
+    }
   });
 
   test("a confirmation is visible text, and silence is not a confirmation", () => {
