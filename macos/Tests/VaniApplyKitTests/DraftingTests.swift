@@ -617,4 +617,113 @@ final class DraftingTests: XCTestCase {
             XCTFail("non-model launch should not be refused on broken Jarvis: \(reply)")
         }
     }
+
+    func testVaniConfigAutofillProviderDecodingAndFallbacks() throws {
+        let dir = try tempDir(self)
+        func writeConfig(_ name: String, _ json: String) throws -> String {
+            let url = dir.appendingPathComponent(name)
+            try Data(json.utf8).write(to: url)
+            return url.path
+        }
+
+        XCTAssertEqual(VaniConfig.autofillProvider(configPath: try writeConfig("claude.json", #"{"autofill":{"provider":"claude-code"}}"#)), "claude-code")
+        XCTAssertEqual(VaniConfig.autofillProvider(configPath: try writeConfig("agy.json", #"{"autofill":{"provider":"antigravity"}}"#)), "antigravity")
+        XCTAssertEqual(VaniConfig.autofillProvider(configPath: try writeConfig("manvi.json", #"{"autofill":{"provider":"manvi"}}"#)), "manvi")
+        XCTAssertEqual(VaniConfig.autofillProvider(configPath: try writeConfig("empty.json", #"{"autofill":{"provider":""}}"#)), "claude-code")
+        XCTAssertEqual(VaniConfig.autofillProvider(configPath: try writeConfig("missing-key.json", #"{"autofill":{}}"#)), "claude-code")
+        XCTAssertEqual(VaniConfig.autofillProvider(configPath: try writeConfig("missing-section.json", #"{"llm":{"provider":"anthropic"}}"#)), "claude-code")
+        XCTAssertEqual(VaniConfig.autofillProvider(configPath: try writeConfig("malformed.json", #"{"autofill":{"provider":"manvi""#)), "claude-code")
+        XCTAssertEqual(VaniConfig.autofillProvider(configPath: try writeConfig("wrong-type.json", #"{"autofill":{"provider":7}}"#)), "claude-code")
+
+        let oversized = dir.appendingPathComponent("big.json")
+        try Data(#"{"autofill":{"provider":"manvi"},"pad":""#.utf8 + Data(repeating: 0x61, count: VaniConfig.maxBytes) + Data(#""}"#.utf8)).write(to: oversized)
+        XCTAssertEqual(VaniConfig.autofillProvider(configPath: oversized.path), "claude-code")
+        XCTAssertEqual(VaniConfig.autofillProvider(configPath: "/nonexistent/vani/config.json"), "claude-code")
+        XCTAssertEqual(VaniConfig.autofillProvider(configPath: dir.path), "claude-code")
+    }
+
+    func testAutofillRunJobResolvesDefaultProviderBeforeCredentialChecks() throws {
+        let vani = try fakeVani(self, body: """
+        #!/bin/sh
+        [ "$1" = "autofill" ] || { echo '{"error":"wrong subcommand","code":"bad_request"}'; exit 1; }
+        cat >/dev/null
+        printf '{"ok":true,"anthropic":"%s","gemini":"%s"}\\n' "${ANTHROPIC_API_KEY:-unset}" "${GEMINI_API_KEY:-unset}"
+        """)
+        let dir = try tempDir(self)
+        func writeConfig(_ name: String, _ json: String) throws -> String {
+            let url = dir.appendingPathComponent(name)
+            try Data(json.utf8).write(to: url)
+            return url.path
+        }
+        func run(_ runner: DraftRunner, _ json: String) throws -> [String: Any] {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: runner.runJob(.autofill, input: Data(json.utf8))) as? [String: Any])
+        }
+
+        // 1. llm.provider = anthropic with missing anthropic-account launcher:
+        //    default (claude-code) and antigravity launch vani directly for omitted or empty "provider".
+        let anthropicDefault = try writeConfig("anthropic-default.json", #"{"llm":{"provider":"anthropic","model":"m"}}"#)
+        let anthropicClaude = try writeConfig("anthropic-claude.json", #"{"llm":{"provider":"anthropic","model":"m"},"autofill":{"provider":"claude-code"}}"#)
+        let anthropicAgy = try writeConfig("anthropic-agy.json", #"{"llm":{"provider":"anthropic","model":"m"},"autofill":{"provider":"antigravity"}}"#)
+        let malformedCfg = try writeConfig("malformed.json", #"{"llm":{"provider":"anthropic""#)
+
+        for cfg in [anthropicDefault, anthropicClaude, anthropicAgy, malformedCfg, "/nonexistent/vani/config.json"] {
+            let runner = DraftRunner(vaniBinary: vani, configPath: cfg, keys: .anthropicAccount(nil))
+            for payload in [#"{"v":1}"#, #"{"v":1,"provider":""}"#] {
+                let reply = try run(runner, payload)
+                XCTAssertEqual(reply["ok"] as? Bool, true, "cfg=\(cfg) payload=\(payload) reply=\(reply)")
+                XCTAssertEqual(reply["anthropic"] as? String, "unset", "cfg=\(cfg) payload=\(payload)")
+            }
+        }
+
+        // 2. llm.provider = anthropic, autofill.provider = manvi:
+        //    omitted or empty "provider" requires anthropic-account (refused when missing, uses launcher when present),
+        //    while an explicit CLI provider still bypasses the launcher.
+        let anthropicManvi = try writeConfig("anthropic-manvi.json", #"{"llm":{"provider":"anthropic","model":"m"},"autofill":{"provider":"manvi"}}"#)
+        let missingLauncher = DraftRunner(vaniBinary: vani, configPath: anthropicManvi, keys: .anthropicAccount(nil))
+        for payload in [#"{"v":1}"#, #"{"v":1,"provider":""}"#] {
+            let reply = try run(missingLauncher, payload)
+            XCTAssertEqual(reply["code"] as? String, "account", "payload=\(payload) reply=\(reply)")
+        }
+        let explicitCLI = try run(missingLauncher, #"{"v":1,"provider":"claude-code"}"#)
+        XCTAssertEqual(explicitCLI["ok"] as? Bool, true, "\(explicitCLI)")
+
+        let launcher = try fakeLauncher(self)
+        let withLauncher = DraftRunner(vaniBinary: vani, configPath: anthropicManvi, keys: .anthropicAccount(launcher.url))
+        let manviReply = try run(withLauncher, #"{"v":1}"#)
+        XCTAssertEqual(manviReply["ok"] as? Bool, true, "\(manviReply)")
+        XCTAssertEqual(manviReply["anthropic"] as? String, "launcher-key")
+        XCTAssertEqual(launcher.recordedArguments, ["exec", "--", vani.path, "autofill"])
+
+        // 3. llm.provider = gemini with missing Keychain gemini-api-key:
+        //    default (claude-code) and antigravity never read Keychain and launch vani directly.
+        let geminiDefault = try writeConfig("gemini-default.json", #"{"llm":{"provider":"gemini","model":"m"}}"#)
+        let geminiAgy = try writeConfig("gemini-agy.json", #"{"llm":{"provider":"gemini","model":"m"},"autofill":{"provider":"antigravity"}}"#)
+        for cfg in [geminiDefault, geminiAgy] {
+            let runner = DraftRunner(vaniBinary: vani, configPath: cfg, keys: .anthropicAccount(nil),
+                                     aiStudioKey: { XCTFail("CLI autofill must not read gemini-api-key from Keychain"); return nil })
+            for payload in [#"{"v":1}"#, #"{"v":1,"provider":""}"#] {
+                let reply = try run(runner, payload)
+                XCTAssertEqual(reply["ok"] as? Bool, true, "cfg=\(cfg) payload=\(payload) reply=\(reply)")
+                XCTAssertEqual(reply["gemini"] as? String, "unset", "cfg=\(cfg) payload=\(payload)")
+            }
+        }
+
+        // 4. llm.provider = gemini, autofill.provider = manvi:
+        //    missing gemini-api-key refuses with code "keychain"; present key passes GEMINI_API_KEY.
+        let geminiManvi = try writeConfig("gemini-manvi.json", #"{"llm":{"provider":"gemini","model":"m"},"autofill":{"provider":"manvi"}}"#)
+        let missingGeminiKey = DraftRunner(vaniBinary: vani, configPath: geminiManvi, keys: .anthropicAccount(nil), aiStudioKey: { nil })
+        for payload in [#"{"v":1}"#, #"{"v":1,"provider":""}"#] {
+            let reply = try run(missingGeminiKey, payload)
+            XCTAssertEqual(reply["code"] as? String, "keychain", "payload=\(payload) reply=\(reply)")
+        }
+        let withGeminiKey = DraftRunner(vaniBinary: vani, configPath: geminiManvi, keys: .anthropicAccount(nil), aiStudioKey: { "test-gemini-key" })
+        let geminiOk = try run(withGeminiKey, #"{"v":1}"#)
+        XCTAssertEqual(geminiOk["ok"] as? Bool, true, "\(geminiOk)")
+        XCTAssertEqual(geminiOk["gemini"] as? String, "test-gemini-key")
+
+        // 5. Jarvis PII guard remains enforced on omitted-provider autofill even when usesModel is false.
+        let brokenJarvisRunner = DraftRunner(vaniBinary: vani, configPath: anthropicDefault, keys: .anthropicAccount(nil), jarvis: .broken("missing"))
+        let jarvisRefusal = try run(brokenJarvisRunner, #"{"v":1}"#)
+        XCTAssertEqual(jarvisRefusal["code"] as? String, "unavailable", "\(jarvisRefusal)")
+    }
 }
