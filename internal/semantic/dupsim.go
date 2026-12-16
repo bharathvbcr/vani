@@ -2,19 +2,16 @@ package semantic
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
-	"sync"
 )
 
 // The near-duplicate stage's second opinion. pipeline.NearDupOptions.Similarity
-// is func(ctx, a, b string) (cos float64, ok bool, err error) and is handed the
-// two postings' descriptions only. NewSimilarity adapts an Embedder to it as it
-// stands; NewTitledSimilarity also embeds each posting's title, found through a
-// TitleIndex the caller fills from the same records the stage reads. See
-// docs/SIMILARITY.md for how to construct either in cmd/vani/wire.go.
+// is func(ctx, titleA, descA, titleB, descB string) (cos float64, ok bool, err error).
+// NewSimilarity adapts an Embedder to it using descriptions alone;
+// NewTitledSimilarity embeds each posting's title and description via DupText,
+// matching CachedDupVectorLookup. See docs/SIMILARITY.md for how cmd/vani wires it.
 
 const (
 	// MaxDupTextBytes is how much of a description is embedded. The first
@@ -22,87 +19,7 @@ const (
 	MaxDupTextBytes = 1024
 	// MaxDupTitleBytes is how much of a title is embedded.
 	MaxDupTitleBytes = 256
-	// MaxTitleIndex bounds a TitleIndex: past it Add keeps what it has and
-	// reports false (Full says so), and the later postings are embedded
-	// without a title.
-	MaxTitleIndex = 100000
 )
-
-// TitleIndex maps a description to the title of the posting that carries it, so
-// an adapter handed only descriptions can still embed titles. The key is a hash
-// of the whole description: two roles behind the same company introduction
-// share their first MaxDupTextBytes, the part that is embedded, and must not
-// share a title. A description that two postings reach with different titles
-// is ambiguous and yields no title, for either of them: an absent title is a
-// weaker reading, never a wrong one. It is safe for concurrent use.
-type TitleIndex struct {
-	mu  sync.Mutex
-	max int
-	t   map[[sha256.Size]byte]string
-	// amb holds keys seen with two titles.
-	amb map[[sha256.Size]byte]bool
-	// full is set once an Add was refused because the index was at max.
-	full bool
-}
-
-// NewTitleIndex returns an empty index bounded by MaxTitleIndex.
-func NewTitleIndex() *TitleIndex { return NewBoundedTitleIndex(MaxTitleIndex) }
-
-// NewBoundedTitleIndex returns an empty index that holds at most max
-// descriptions (max < 1 is MaxTitleIndex).
-func NewBoundedTitleIndex(max int) *TitleIndex {
-	if max < 1 {
-		max = MaxTitleIndex
-	}
-	return &TitleIndex{max: max, t: map[[sha256.Size]byte]string{}, amb: map[[sha256.Size]byte]bool{}}
-}
-
-// Full reports whether an Add was refused because the index was at its bound,
-// so a posting went without a title. A refusal of a blank input does not count.
-func (x *TitleIndex) Full() bool {
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	return x.full
-}
-
-// Add records title for description. It reports false when the index is full
-// or the title or description is blank (nothing recorded).
-func (x *TitleIndex) Add(title, description string) bool {
-	title, _ = clipBytes(title, MaxDupTitleBytes)
-	if isBlank(description) || isBlank(title) {
-		return false
-	}
-	key := sha256.Sum256([]byte(description))
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	if old, ok := x.t[key]; ok {
-		if old != title {
-			x.amb[key] = true
-		}
-		return true
-	}
-	if len(x.t) >= x.max {
-		x.full = true
-		return false
-	}
-	x.t[key] = title
-	return true
-}
-
-// Title is the title recorded for description, or "" when there is none or it
-// is ambiguous.
-func (x *TitleIndex) Title(description string) string {
-	if x == nil {
-		return ""
-	}
-	key := sha256.Sum256([]byte(description))
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	if x.amb[key] {
-		return ""
-	}
-	return x.t[key]
-}
 
 // DupText is what is embedded for a posting: its title, a line break, then the
 // first MaxDupTextBytes of its description, each cut at a rune boundary. With
@@ -117,38 +34,41 @@ func DupText(title, description string) string {
 }
 
 // NewSimilarity adapts e to the stage's Similarity option with descriptions
-// alone. See NewTitledSimilarity.
-func NewSimilarity(e Embedder, c *VectorCache) func(ctx context.Context, a, b string) (float64, bool, error) {
-	return NewTitledSimilarity(e, c, nil)
+// alone (ignoring the title arguments). See NewTitledSimilarity.
+func NewSimilarity(e Embedder, c *VectorCache) func(ctx context.Context, titleA, descA, titleB, descB string) (float64, bool, error) {
+	titled := NewTitledSimilarity(e, c)
+	return func(ctx context.Context, _, descA, _, descB string) (float64, bool, error) {
+		return titled(ctx, "", descA, "", descB)
+	}
 }
 
 // NewTitledSimilarity adapts e to the stage's Similarity option: the cosine of
-// two postings' DupText under KindSimilarity, the title taken from titles (nil
-// for none). Vectors are read from and added to c (nil for none); the caller
-// saves c once after the stage, because a save per pair would rewrite the whole
-// file per pair.
+// two postings' DupText(title, description) under KindSimilarity. Vectors are
+// read from and added to c (nil for none); the caller saves c once after the
+// stage, because a save per pair would rewrite the whole file per pair.
 //
 // ok is false, with no error, when either description is blank, or when the
-// two descriptions differ but reduce to the same embedded text (the same title
-// and the same first MaxDupTextBytes): the cosine of a text with itself says
-// nothing about two postings, so there is no reading rather than 1.000. A failure is returned as the error and the stage counts it
+// two postings differ but reduce to the same embedded text (the same clipped
+// title and the same first MaxDupTextBytes): the cosine of a text with itself
+// says nothing about two postings, so there is no reading rather than 1.000. A
+// failure is returned as the error and the stage counts it
 // (NearDupReport.SimilarityErrors); this never turns one into a cosine of 0.
 // The stage gives its similarity a budget of its own (a share of the stage's
 // deadline) and bounds every call by it through ctx; a pair the budget does not
 // reach gets no reading (NearDupReport.SimilaritySkipped). This is only
 // practical with the model already loaded and the vectors mostly cached.
-func NewTitledSimilarity(e Embedder, c *VectorCache, titles *TitleIndex) func(ctx context.Context, a, b string) (float64, bool, error) {
-	return func(ctx context.Context, a, b string) (float64, bool, error) {
+func NewTitledSimilarity(e Embedder, c *VectorCache) func(ctx context.Context, titleA, descA, titleB, descB string) (float64, bool, error) {
+	return func(ctx context.Context, titleA, descA, titleB, descB string) (float64, bool, error) {
 		if e == nil {
 			return 0, false, fmt.Errorf("%w: no embedder", ErrUnavailable)
 		}
-		if isBlank(a) || isBlank(b) {
+		if isBlank(descA) || isBlank(descB) {
 			return 0, false, nil
 		}
-		ta, tb := DupText(titles.Title(a), a), DupText(titles.Title(b), b)
+		ta, tb := DupText(titleA, descA), DupText(titleB, descB)
 		texts := []string{ta, tb}
 		if ta == tb {
-			if a != b {
+			if descA != descB || (!isBlank(titleA) || !isBlank(titleB)) && titleA != titleB {
 				return 0, false, nil
 			}
 			texts = texts[:1]

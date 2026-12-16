@@ -29,7 +29,7 @@ describe("popup.html home page UI and UX structure", () => {
     expect(tags.length).toBeGreaterThanOrEqual(2);
     for (const tag of tags) expect(tag).not.toMatch(/\bstyle\s*=/i);
     expect(html).toContain('<select id="sort-answers">');
-    expect(html).toContain('<select id="autofill-provider"></select>');
+    expect(html).toContain('<select id="autofill-provider" aria-describedby="autofill-provider-desc"></select>');
   });
 
   test("contains all form readiness meter components and metric cards", () => {
@@ -203,12 +203,12 @@ describe("popup.html home page UI and UX structure", () => {
       /\.inline-error-dismiss\s*\{[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/,
       /\.modal-close\s*\{[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/,
       /\.answer-actions\s*\{[^}]*gap:\s*var\(--s1\)/,
-      /#vault-passphrase\s*\{[^}]*background:\s*var\(--bg\)[^}]*border:\s*1px solid var\(--border\)/,
+      /#vault-passphrase\s*\{[^}]*background:\s*var\(--bg\)[^}]*border:\s*1px solid var\(--border-control\)/,
       /\.policy-link\s*\{[^}]*min-height:\s*var\(--target-min\)[^}]*color:\s*var\(--accent-text\)[^}]*text-decoration:\s*underline/,
     ]) {
       expect(html).toMatch(sel);
     }
-    expect(html).toContain('<input type="password" id="vault-passphrase" autocomplete="off" placeholder="At least 8 characters">');
+    expect(html).toContain('<input type="password" id="vault-passphrase" autocomplete="off" required aria-required="true" aria-describedby="vault-desc vault-passphrase-hint" placeholder="At least 8 characters">');
     expect(html).toContain('<a id="privacy-policy-link" class="policy-link"');
     expect(html).not.toContain("quota-bar-track");
     expect(html).not.toContain('id="quota-fill"');

@@ -351,3 +351,173 @@ func TestNearDupFullTextAdversarialCases(t *testing.T) {
 		rerunWritesNothing(t, l, NearDupOptions{})
 	})
 }
+
+// TestNearDupContainmentFullTextShingles verifies that all confirmFullText
+// fallback paths (onto, crossBoard, related, scoreRelatedRecovery,
+// exactIdentityCandidates) and excerptContainment score full-text shingles
+// rather than 4 KiB window shingles when descriptions exceed DefaultMaxBytes.
+func TestNearDupContainmentFullTextShingles(t *testing.T) {
+	preamble := words("acmepreamble", 410) // ~6,050 bytes > 4,096
+	if len(preamble) <= textsim.DefaultMaxBytes {
+		t.Fatalf("preamble len %d <= DefaultMaxBytes", len(preamble))
+	}
+	payments := preamble + words("paymentsrole", 250)
+	infra := preamble + words("infrastructurerole", 250)
+
+	t.Run("onto distinct bodies past 4 KiB preamble stay open", func(t *testing.T) {
+		l := openLedger(t)
+		emp := ndPut(t, l, boardKey(t, "gh", "1001"), "Acme", "Senior Software Engineer", "San Francisco, CA", payments, t0, posting.Digested)
+		board := ndPut(t, l, boardKey(t, "dc", "9001"), "Acme", "Senior Software Engineer", "San Francisco, CA", infra, t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 0 || rep.TextWidened != 0 || rep.Partial {
+			t.Fatalf("onto distinct roles folded: %+v", rep)
+		}
+		wantStatus(t, l, emp, posting.Digested)
+		wantStatus(t, l, board, posting.Digested)
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("onto true wrapped duplicate past 4 KiB folds", func(t *testing.T) {
+		l := openLedger(t)
+		emp := ndPut(t, l, boardKey(t, "gh", "1002"), "Acme", "Senior Software Engineer", "San Francisco, CA", payments, t0, posting.Digested)
+		board := ndPut(t, l, boardKey(t, "dc", "9002"), "Acme", "Senior Software Engineer", "San Francisco, CA", words("boardheader", 120)+payments+words("boardfooter", 80), t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 1 || rep.TextWidened != 1 || rep.Partial {
+			t.Fatalf("onto wrapped duplicate > 4 KiB report %+v, want Duplicates=1 TextWidened=1", rep)
+		}
+		wantWidened(t, l, board, emp, "text")
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("crossBoard distinct bodies past 4 KiB preamble stay open", func(t *testing.T) {
+		l := openLedger(t)
+		b1 := ndPut(t, l, boardKey(t, "dc", "2001"), "Acme", "Senior Software Engineer", "San Francisco, CA", payments, t0, posting.Digested)
+		b2 := ndPut(t, l, boardKey(t, "ro", "2002"), "Acme", "Senior Software Engineer", "San Francisco, CA", infra, t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 0 || rep.TextWidened != 0 || rep.Partial {
+			t.Fatalf("crossBoard distinct roles folded: %+v", rep)
+		}
+		wantStatus(t, l, b1, posting.Digested)
+		wantStatus(t, l, b2, posting.Digested)
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("crossBoard true wrapped duplicate past 4 KiB folds", func(t *testing.T) {
+		l := openLedger(t)
+		b1 := ndPut(t, l, boardKey(t, "dc", "2003"), "Acme", "Senior Software Engineer", "San Francisco, CA", payments, t0, posting.Digested)
+		b2 := ndPut(t, l, boardKey(t, "ro", "2004"), "Acme", "Senior Software Engineer", "San Francisco, CA", words("boardheader", 120)+payments, t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 1 || rep.TextWidened != 1 || rep.Partial {
+			t.Fatalf("crossBoard wrapped duplicate > 4 KiB report %+v, want Duplicates=1 TextWidened=1", rep)
+		}
+		wantWidened(t, l, b2, b1, "text")
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("related company distinct bodies past 4 KiB preamble stay open", func(t *testing.T) {
+		l := openLedger(t)
+		emp := ndPut(t, l, boardKey(t, "gh", "3001"), "Acme Technologies", "Senior Software Engineer", "San Francisco, CA", payments, t0, posting.Digested)
+		board := ndPut(t, l, boardKey(t, "dc", "3002"), "Acme", "Senior Software Engineer", "San Francisco, CA", infra, t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 0 || rep.CompanyWidened != 0 || rep.TextWidened != 0 || rep.Partial {
+			t.Fatalf("related company distinct roles folded: %+v", rep)
+		}
+		wantStatus(t, l, emp, posting.Digested)
+		wantStatus(t, l, board, posting.Digested)
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("related company true wrapped duplicate past 4 KiB folds", func(t *testing.T) {
+		l := openLedger(t)
+		emp := ndPut(t, l, boardKey(t, "gh", "3003"), "Acme Technologies", "Senior Software Engineer", "San Francisco, CA", payments, t0, posting.Digested)
+		board := ndPut(t, l, boardKey(t, "dc", "3004"), "Acme", "Senior Software Engineer", "San Francisco, CA", words("boardheader", 120)+payments, t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 1 || rep.CompanyWidened != 1 || rep.TextWidened != 1 || rep.Partial {
+			t.Fatalf("related company wrapped duplicate > 4 KiB report %+v, want Duplicates=1 CompanyWidened=1 TextWidened=1", rep)
+		}
+		wantWidened(t, l, board, emp, "company,text")
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("scoreRelatedRecovery distinct bodies past 4 KiB preamble stay open", func(t *testing.T) {
+		l := openLedger(t)
+		// Three distinct employer names sharing "amazon" overflow
+		// NearDupRelatedMaxNames (2), setting relSkipped=true so the board
+		// posting enters scoreRelatedRecovery.
+		emp := ndPut(t, l, boardKey(t, "gh", "4001"), "Amazon", "Senior Software Engineer", "Seattle, WA", payments, t0, posting.Digested)
+		ndPut(t, l, boardKey(t, "gh", "4002"), "Amazon Robotics", "Senior Software Engineer", "Seattle, WA", words("roboticsbody", 150), t0.Add(time.Minute), posting.Digested)
+		ndPut(t, l, boardKey(t, "gh", "4003"), "Amazon Kuiper", "Senior Software Engineer", "Seattle, WA", words("kuiperbody", 150), t0.Add(2*time.Minute), posting.Digested)
+		board := ndPut(t, l, boardKey(t, "dc", "4004"), "Amazon Web Services", "Senior Software Engineer", "Seattle, WA", infra, t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 0 || rep.RelatedSkipped != 1 || rep.Partial {
+			t.Fatalf("scoreRelatedRecovery distinct roles folded: %+v", rep)
+		}
+		wantStatus(t, l, emp, posting.Digested)
+		wantStatus(t, l, board, posting.Digested)
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("scoreRelatedRecovery true wrapped duplicate past 4 KiB folds", func(t *testing.T) {
+		l := openLedger(t)
+		emp := ndPut(t, l, boardKey(t, "gh", "4005"), "Amazon", "Senior Software Engineer", "Seattle, WA", payments, t0, posting.Digested)
+		ndPut(t, l, boardKey(t, "gh", "4006"), "Amazon Robotics", "Senior Software Engineer", "Seattle, WA", words("roboticsbody", 150), t0.Add(time.Minute), posting.Digested)
+		ndPut(t, l, boardKey(t, "gh", "4007"), "Amazon Kuiper", "Senior Software Engineer", "Seattle, WA", words("kuiperbody", 150), t0.Add(2*time.Minute), posting.Digested)
+		board := ndPut(t, l, boardKey(t, "dc", "4008"), "Amazon Web Services", "Senior Software Engineer", "Seattle, WA", words("boardheader", 120)+payments, t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 1 || rep.CompanyWidened != 1 || rep.TextWidened != 1 || rep.RelatedSkipped != 1 || rep.Partial {
+			t.Fatalf("scoreRelatedRecovery wrapped duplicate > 4 KiB report %+v, want Duplicates=1 CompanyWidened=1 TextWidened=1 RelatedSkipped=1", rep)
+		}
+		wantWidened(t, l, board, emp, "company,text")
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("exactIdentityCandidates related req distinct bodies past 4 KiB stay open", func(t *testing.T) {
+		// NearDupRelatedReqMinOverlap is 0.60, so make each disjoint body large
+		// enough (350 words vs 410-word preamble) that full-text containment is
+		// ~406/756 ≈ 0.54 < 0.60, whereas 4 KiB window containment was 1.00.
+		reqPayments := preamble + words("paymentsreqbody", 350)
+		reqInfra := preamble + words("infrareqbody", 350)
+
+		l := openLedger(t)
+		emp := ndPut(t, l, boardKey(t, "gh", "5001"), "Acme Technologies", "Senior Software Engineer R-98765", "San Francisco, CA", reqPayments, t0, posting.Digested)
+		board := ndPut(t, l, boardKey(t, "dc", "5002"), "Acme", "Senior Software Engineer R-98765", "San Francisco, CA", reqInfra, t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 0 || rep.Partial {
+			t.Fatalf("exactIdentityCandidates distinct roles folded: %+v", rep)
+		}
+		wantStatus(t, l, emp, posting.Digested)
+		wantStatus(t, l, board, posting.Digested)
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("excerptContainment rejects long board posting with shared preamble and disjoint body", func(t *testing.T) {
+		// Employer is > 2.5x longer than board so board/emp word ratio < 0.40,
+		// skipping containment's board-in-emp direction and reaching excerptContainment.
+		// Board shares a >4 KiB preamble (past openingCutoffWords=200) followed by a
+		// disjoint role body.
+		longPreamble := words("sharedpre", 500) // ~6,300 bytes; 300 words past 200-word opening cutoff
+		empLong := longPreamble + words("empprimarybody", 1400)
+		boardDisjoint := longPreamble + words("boardotherrole", 250)
+
+		l := openLedger(t)
+		emp := ndPut(t, l, boardKey(t, "gh", "6001"), "Acme", "Senior Software Engineer", "San Francisco, CA", empLong, t0, posting.Digested)
+		board := ndPut(t, l, boardKey(t, "dc", "6002"), "Acme", "Senior Software Engineer", "San Francisco, CA", boardDisjoint, t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 0 || rep.ExcerptFolds != 0 || rep.Partial {
+			t.Fatalf("long board with shared preamble and disjoint body folded as excerpt: %+v", rep)
+		}
+		wantStatus(t, l, emp, posting.Digested)
+		wantStatus(t, l, board, posting.Digested)
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+}

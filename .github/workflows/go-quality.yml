@@ -12,8 +12,11 @@ on:
     paths:
       - "**/*.go"
       - "go.mod"
+      - "go.sum"
       - "decide/go.mod"
+      - "decide/go.sum"
       - "rkb/go.mod"
+      - "rkb/go.sum"
       - "scripts/bootstrap.sh"
       - "scripts/deps.lock"
       - "scripts/test.sh"

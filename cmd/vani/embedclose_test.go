@@ -223,7 +223,7 @@ func TestEmbedCloseNearDupFinishSkipsCloseUnderStuckEmbed(t *testing.T) {
 		t.Fatalf("no similarity; warnings: %s", f.warn.String())
 	}
 	cctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	_, _, err := sim(cctx, "first synthetic pair text", "second synthetic pair text")
+	_, _, err := sim(cctx, "", "first synthetic pair text", "", "second synthetic pair text")
 	cancel()
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("pair error %v, want the pair's deadline", err)
@@ -287,7 +287,7 @@ func abandonOne(t *testing.T, emb semantic.Embedder, j *joinEmbedder) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	_, _, err := semantic.NewSimilarity(emb, nil)(ctx, "one synthetic text", "another synthetic text")
+	_, _, err := semantic.NewSimilarity(emb, nil)(ctx, "", "one synthetic text", "", "another synthetic text")
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("call error %v, want its deadline", err)
 	}
@@ -311,7 +311,7 @@ func TestEmbedCloseNothingInFlightClosesAtOnce(t *testing.T) {
 			t.Errorf("%d deferred close(s) arranged with nothing in flight", n)
 		}
 	}()
-	cos, ok, err := semantic.NewSimilarity(emb, nil)(context.Background(), "one synthetic text", "another synthetic text")
+	cos, ok, err := semantic.NewSimilarity(emb, nil)(context.Background(), "", "one synthetic text", "", "another synthetic text")
 	if err != nil || !ok || cos != 1 {
 		t.Fatalf("a call with no deadline: cos %v ok %v err %v", cos, ok, err)
 	}

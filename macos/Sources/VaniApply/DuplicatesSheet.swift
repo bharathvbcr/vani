@@ -52,6 +52,8 @@ struct DuplicatesSheet: View {
 
     var body: some View {
         AdaptiveModalSheet(
+            title: "Find duplicates",
+            subtitle: "Rows that ask the same question are merged into one. The merged row keeps every wording, so forms still match.",
             minWidth: 480,
             idealWidth: 680,
             minHeight: 360,
@@ -59,11 +61,6 @@ struct DuplicatesSheet: View {
             dismissLabel: "Close",
             error: $mergeError
         ) {
-            Text("Find duplicates").font(.headline)
-            Text("Rows that ask the same question are merged into one. The merged row keeps every wording, so forms still match.")
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        } content: {
             if clusters.isEmpty {
                 ContentUnavailableView("No duplicates found", systemImage: "checkmark.circle",
                                        description: Text("No two answers share an intent, a concept or an answer."))

@@ -54,7 +54,7 @@ func setExitCloseBound(t *testing.T, d time.Duration) {
 
 // embedOnce runs one similarity call with no deadline through emb.
 func embedOnce(emb semantic.Embedder) error {
-	_, _, err := semantic.NewSimilarity(emb, nil)(context.Background(), "one synthetic text", "another synthetic text")
+	_, _, err := semantic.NewSimilarity(emb, nil)(context.Background(), "", "one synthetic text", "", "another synthetic text")
 	return err
 }
 

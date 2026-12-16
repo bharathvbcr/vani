@@ -1,6 +1,60 @@
 import AppKit
 import SwiftUI
 
+/// Shared, injectable VoiceOver announcement helper backed by macOS 14-compatible
+/// `NSAccessibility.post(..., notification: .announcementRequested, ...)`.
+struct AccessibilityAnnouncer: @unchecked Sendable {
+    typealias Handler = @MainActor (_ message: String, _ element: Any?) -> Void
+
+    static let live = AccessibilityAnnouncer(AccessibilityAnnouncer.defaultAnnounce)
+
+    private let post: Handler
+
+    init(_ post: @escaping Handler = AccessibilityAnnouncer.defaultAnnounce) {
+        self.post = post
+    }
+
+    @MainActor
+    func announce(_ message: String, element: Any? = nil) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        post(trimmed, element)
+    }
+
+    @MainActor
+    static func defaultAnnounce(_ message: String, element: Any? = nil) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let target: Any
+        if let element {
+            target = element
+        } else if let app = NSApp {
+            target = app
+        } else {
+            return
+        }
+        NSAccessibility.post(
+            element: target,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: trimmed,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ]
+        )
+    }
+}
+
+private struct AccessibilityAnnouncerKey: EnvironmentKey {
+    static let defaultValue: AccessibilityAnnouncer = .live
+}
+
+extension EnvironmentValues {
+    var accessibilityAnnouncer: AccessibilityAnnouncer {
+        get { self[AccessibilityAnnouncerKey.self] }
+        set { self[AccessibilityAnnouncerKey.self] = newValue }
+    }
+}
+
 /// An icon-only button that requires an explicit accessibility label and applies
 /// both `.accessibilityLabel` and `.help` so VoiceOver and hover tooltips stay in sync.
 struct AccessibleIconButton: View {
@@ -163,6 +217,22 @@ private struct MotionSafeTransitionModifier: ViewModifier {
     }
 }
 
+private struct AccessibleFocusRingModifier: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    let isFocused: Bool
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            RoundedRectangle(cornerRadius: cornerRadius)
+                .strokeBorder(Color.accentColor, lineWidth: colorSchemeContrast == .increased ? 3 : 2)
+                .opacity(isFocused ? 1 : 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 /// Runs `body` with `animation` unless Reduce Motion is enabled, in which case
 /// `body` executes immediately without animation.
 @MainActor
@@ -191,6 +261,12 @@ extension View {
             .contentShape(Rectangle())
     }
 
+    /// Renders a high-contrast accent outline around a custom `.focusable` surface
+    /// whenever it holds keyboard focus (WCAG 2.2 SC 2.4.7).
+    func accessibleFocusRing(isFocused: Bool, cornerRadius: CGFloat = 6) -> some View {
+        modifier(AccessibleFocusRingModifier(isFocused: isFocused, cornerRadius: cornerRadius))
+    }
+
     /// Applies `animation` when `value` changes, or suppresses animation when
     /// Reduce Motion is enabled.
     func motionSafeAnimation<V: Equatable>(_ animation: Animation?, value: V) -> some View {
@@ -201,6 +277,14 @@ extension View {
     /// when Reduce Motion is enabled.
     func motionSafeTransition(_ standard: AnyTransition, reduced: AnyTransition = .identity) -> some View {
         modifier(MotionSafeTransitionModifier(standard: standard, reduced: reduced))
+    }
+
+    /// Marks a title or section heading for VoiceOver and the macOS Accessibility API
+    /// with both `.isHeader` and the requested semantic `AccessibilityHeadingLevel`.
+    func accessibleHeading(_ level: AccessibilityHeadingLevel = .h2) -> some View {
+        self
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityHeading(level)
     }
 
     /// Marks a banner or status container that holds interactive controls (such as
@@ -375,5 +459,188 @@ struct ReorderControlPair: View {
         )
         .buttonStyle(.borderless)
         .disabled(!isEnabled || !canMoveDown)
+    }
+}
+
+/// Visual chrome variants for `AccessibleSectionCard`, preserving existing card and panel geometry.
+enum AccessibleSectionCardStyle: Equatable {
+    /// Bordered card with the header inside (`cardStyle(padding:cornerRadius:)`).
+    case card(
+        padding: CGFloat = 14,
+        cornerRadius: CGFloat = 12,
+        spacing: CGFloat = 10,
+        fillsWidth: Bool = true,
+        fillsHeight: Bool = false
+    )
+    /// Header placed above the bordered card (`PipelineView.Panel` style).
+    case panel(
+        padding: CGFloat = 12,
+        cornerRadius: CGFloat = 12,
+        headerSpacing: CGFloat = 8,
+        contentSpacing: CGFloat = 6
+    )
+    /// Unbordered inline section (`ResumeStudioPanels.group` style).
+    case plain(spacing: CGFloat = 6)
+}
+
+/// A titled section card or panel that guarantees a semantic heading via `.accessibleHeading(_:)`
+/// while keeping optional captions, notes, and trailing controls free of heading traits.
+struct AccessibleSectionCard<Content: View, Trailing: View>: View {
+    let title: String
+    let headingLevel: AccessibilityHeadingLevel
+    let style: AccessibleSectionCardStyle
+    let titleFont: Font
+    let titleTint: Color?
+    let symbol: String?
+    let caption: String?
+    let note: String?
+    let trailing: Trailing
+    let content: Content
+
+    init(
+        _ title: String,
+        headingLevel: AccessibilityHeadingLevel = .h2,
+        style: AccessibleSectionCardStyle = .card(),
+        titleFont: Font = .headline,
+        titleTint: Color? = nil,
+        symbol: String? = nil,
+        caption: String? = nil,
+        note: String? = nil,
+        @ViewBuilder trailing: () -> Trailing,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.title = title
+        self.headingLevel = headingLevel
+        self.style = style
+        self.titleFont = titleFont
+        self.titleTint = titleTint
+        self.symbol = symbol
+        self.caption = caption
+        self.note = note
+        self.trailing = trailing()
+        self.content = content()
+    }
+
+    var body: some View {
+        switch style {
+        case let .card(padding, cornerRadius, spacing, fillsWidth, fillsHeight):
+            VStack(alignment: .leading, spacing: spacing) {
+                headerRow
+                noteView
+                content
+            }
+            .frame(
+                maxWidth: fillsWidth ? .infinity : nil,
+                maxHeight: fillsHeight ? .infinity : nil,
+                alignment: fillsHeight ? .topLeading : .leading
+            )
+            .cardStyle(padding: padding, cornerRadius: cornerRadius)
+
+        case let .panel(padding, cornerRadius, headerSpacing, contentSpacing):
+            VStack(alignment: .leading, spacing: headerSpacing) {
+                headerRow
+                noteView
+                VStack(alignment: .leading, spacing: contentSpacing) {
+                    content
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .cardStyle(padding: padding, cornerRadius: cornerRadius)
+            }
+
+        case let .plain(spacing):
+            VStack(alignment: .leading, spacing: spacing) {
+                headerRow
+                noteView
+                content
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var headerRow: some View {
+        if caption != nil || Trailing.self != EmptyView.self {
+            HStack(alignment: caption != nil ? .firstTextBaseline : .center) {
+                headingView
+                Spacer(minLength: 8)
+                if let caption {
+                    Text(verbatim: caption)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                trailing
+            }
+        } else {
+            headingView
+        }
+    }
+
+    @ViewBuilder
+    private var headingView: some View {
+        if let symbol {
+            if let titleTint {
+                Label {
+                    Text(verbatim: title)
+                } icon: {
+                    Image(systemName: symbol)
+                }
+                .font(titleFont)
+                .foregroundStyle(titleTint)
+                .accessibleHeading(headingLevel)
+            } else {
+                Label {
+                    Text(verbatim: title)
+                } icon: {
+                    Image(systemName: symbol)
+                }
+                .font(titleFont)
+                .accessibleHeading(headingLevel)
+            }
+        } else if let titleTint {
+            Text(verbatim: title)
+                .font(titleFont)
+                .foregroundStyle(titleTint)
+                .accessibleHeading(headingLevel)
+        } else {
+            Text(verbatim: title)
+                .font(titleFont)
+                .accessibleHeading(headingLevel)
+        }
+    }
+
+    @ViewBuilder
+    private var noteView: some View {
+        if let note {
+            Text(verbatim: note)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+extension AccessibleSectionCard where Trailing == EmptyView {
+    init(
+        _ title: String,
+        headingLevel: AccessibilityHeadingLevel = .h2,
+        style: AccessibleSectionCardStyle = .card(),
+        titleFont: Font = .headline,
+        titleTint: Color? = nil,
+        symbol: String? = nil,
+        caption: String? = nil,
+        note: String? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.init(
+            title,
+            headingLevel: headingLevel,
+            style: style,
+            titleFont: titleFont,
+            titleTint: titleTint,
+            symbol: symbol,
+            caption: caption,
+            note: note,
+            trailing: { EmptyView() },
+            content: content
+        )
     }
 }

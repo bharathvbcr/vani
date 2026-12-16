@@ -38,7 +38,7 @@ func TestNearDupOpenPostingsTakePriorityOverDigestedUnderTightBudget(t *testing.
 	calls := 0
 	rep := annotate(t, l, t1, NearDupOptions{
 		Deadline: deadline,
-		Similarity: func(context.Context, string, string) (float64, bool, error) {
+		Similarity: func(context.Context, string, string, string, string) (float64, bool, error) {
 			calls++
 			// Each open reading takes 55ms -> 2 open readings = 110ms > 100ms budget.
 			time.Sleep(budget/2 + 5*time.Millisecond)
@@ -157,7 +157,7 @@ func TestNearDupDigestedSimilarityBreaker(t *testing.T) {
 	}
 	calls := 0
 	rep := annotate(t, l, t1, NearDupOptions{
-		Similarity: func(context.Context, string, string) (float64, bool, error) {
+		Similarity: func(context.Context, string, string, string, string) (float64, bool, error) {
 			calls++
 			return 0, false, errors.New("embedder unavailable")
 		},

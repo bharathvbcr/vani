@@ -334,13 +334,24 @@ func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorP
 // open tierEmployer claimant if every other open claimant on that link is an
 // unworked Digested tierJobBoard record waiting for handoff under policy. Two
 // of p's links naming different records name none, and two records carrying
-// non-empty, disjoint requisition id sets never claim each other by URL.
+// non-empty, disjoint requisition id sets or disjoint canonical country sets
+// never claim each other by URL. A record in another country is left out
+// before the claimant is chosen, so it neither claims p nor makes the link
+// ambiguous.
 func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
 	var found posting.Key
+	pCountries := postingCountries(p)
 	for _, u := range urlKeys(p) {
 		var open []posting.Key
 		for _, k := range idx.byURL[u] {
 			if k == p.Key || weakKey(k) || closed(idx.info[k].status) {
+				continue
+			}
+			// A record in another country is another job at the link: it
+			// is neither p's claimant nor a rival that makes the link
+			// ambiguous (a Canadian copy left Live beside the US employer
+			// must not keep a later US copy from folding onto it).
+			if conflictingCountries(pCountries, idx.info[k].countries) {
 				continue
 			}
 			open = append(open, k)
@@ -390,6 +401,9 @@ func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posti
 	if found == "" {
 		return "", false
 	}
+	// Exact-URL matching intentionally checks the full requisitionIDs union
+	// rather than provenance-filtered lexical requisitions: on a shared
+	// normalized URL, any disjoint job-naming parameter names a distinct listing.
 	if conflictingRequisitions(requisitionIDs(p.Key, p), idx.info[found].reqs) {
 		return "", false
 	}
@@ -424,9 +438,10 @@ func urlTwin(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (postin
 // several job-board or weak copies claiming one link do not make it ambiguous
 // here: p is the employer's own posting at that link, so each of them is a
 // copy of it, unless its requisition ids and p's are both non-empty and
-// disjoint (conflictingRequisitions), which names another job (two job-board
-// copies left split by earlier runs are the common case: one listing never
-// sees its own writes). Digested records are left untouched
+// disjoint (conflictingRequisitions) or their canonical countries are both
+// non-empty and disjoint (conflictingCountries), which names another job (two
+// job-board copies left split by earlier runs are the common case: one listing
+// never sees its own writes). Digested records are left untouched
 // (blocksExactDemotion) so handoff waits until p is Digested.
 func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) || tierOfPosting(p.Key, p.SourceHost) != tierEmployer {
@@ -435,6 +450,7 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 	var cands []posting.Key
 	added := map[posting.Key]bool{}
 	pReqs := requisitionIDs(p.Key, p)
+	pCountries := postingCountries(p)
 	for _, u := range urlKeys(p) {
 		var urlCands []posting.Key
 		blocked := false
@@ -443,12 +459,20 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 			if k == p.Key || closed(in.status) {
 				continue
 			}
+			// A record in another country is another job at the same link,
+			// as in urlClaim: it is never p's copy, and (checked before the
+			// employer blocker) never a rival claim that blocks the link.
+			if conflictingCountries(pCountries, in.countries) {
+				continue
+			}
 			if !weakKey(k) && identityTier(k, in.status, in.sourceHost, p.Key, policy) <= tierEmployer {
 				blocked = true // another employer-tier claim: the link identifies no one
 				break
 			}
 			// A record naming a different requisition is another job at
-			// the same link, as in urlClaim: it is never p's copy.
+			// the same link, as in urlClaim: it is never p's copy. Like
+			// urlClaim, this exact-URL check intentionally compares the full
+			// requisitionIDs union rather than lexical provenance.
 			if conflictingRequisitions(pReqs, in.reqs) {
 				continue
 			}

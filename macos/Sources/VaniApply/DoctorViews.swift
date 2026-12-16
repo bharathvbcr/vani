@@ -158,6 +158,8 @@ struct DoctorConfirmSheet: View {
         @Bindable var doctor = doctor
         let blocker = doctor.runBlocker(plan)
         AdaptiveModalSheet(
+            title: "Review the pipeline with \(plan.model)?",
+            titleFont: .title3.weight(.semibold),
             minWidth: 460,
             idealWidth: 520,
             minHeight: 320,
@@ -165,8 +167,6 @@ struct DoctorConfirmSheet: View {
             dismissLabel: "Cancel",
             onDismiss: { doctor.cancel() }
         ) {
-            Text("Review the pipeline with \(plan.model)?").font(.title3).fontWeight(.semibold)
-        } content: {
             ForEach(DoctorPresentation.warnings(plan), id: \.self) { w in
                 Label { Text(w).fixedSize(horizontal: false, vertical: true) } icon: {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -222,6 +222,10 @@ struct DoctorReportSheet: View {
 
     var body: some View {
         AdaptiveModalSheet(
+            title: "Pipeline doctor",
+            subtitle: "\(report.at.formatted(date: .abbreviated, time: .shortened)) · \(report.model)" + (report.seed.map { " · seed \($0)" } ?? ""),
+            titleFont: .title3.weight(.semibold),
+            subtitleFont: .caption,
             minWidth: 720,
             idealWidth: 860,
             minHeight: 520,
@@ -229,10 +233,6 @@ struct DoctorReportSheet: View {
             contentPadding: EdgeInsets(),
             dismissLabel: "Done"
         ) {
-            Text("Pipeline doctor").font(.title3).fontWeight(.semibold)
-            Text("\(report.at.formatted(date: .abbreviated, time: .shortened)) · \(report.model)" + (report.seed.map { " · seed \($0)" } ?? ""))
-                .font(.caption).foregroundStyle(.secondary)
-        } content: {
             DoctorReportBody(report: report)
         } footerLeading: {
             if let path {
@@ -264,6 +264,7 @@ struct DoctorReportBody: View {
     @ViewBuilder private var boards: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Boards").font(.headline)
+                .accessibleHeading(.h2)
             Text("\(report.boards.answered) of \(report.boards.asked) boards that tripped a signal were judged.")
                 .font(.callout).foregroundStyle(.secondary)
             ForEach(DoctorPresentation.orderedBoards(report)) { f in
@@ -281,6 +282,7 @@ struct DoctorReportBody: View {
     @ViewBuilder private var drops: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Dropped postings").font(.headline)
+                .accessibleHeading(.h2)
             Text("\(report.drops.answered) of \(report.drops.asked) sampled drops were judged.")
                 .font(.callout).foregroundStyle(.secondary)
             ForEach(DoctorPresentation.orderedDrops(report)) { f in
@@ -303,6 +305,7 @@ struct DoctorReportBody: View {
         let l = report.logs
         VStack(alignment: .leading, spacing: 4) {
             Text("What was read").font(.headline)
+                .accessibleHeading(.h2)
             Text("\(l.logsRead) run logs; \(l.linesSeen) trouble lines, \(l.distinct) distinct, \(l.lines.count) sent" + (l.leftOut > 0 ? ", \(l.leftOut) left out past the cap" : "") + ".")
             if report.recoveredFromLogs > 0 {
                 Text("\(count(report.recoveredFromLogs, "board read")) the run records left unnamed \(report.recoveredFromLogs == 1 ? "was" : "were") read back from the logs.")
@@ -392,6 +395,7 @@ private struct DoctorPatterns: View {
         if !patterns.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Patterns").font(.subheadline).fontWeight(.semibold)
+                    .accessibleHeading(.h3)
                 ForEach(Array(patterns.enumerated()), id: \.offset) { _, p in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: p.title).fontWeight(.medium)

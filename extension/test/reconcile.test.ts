@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
-  focusLanded, hasFocusWithin, patchAttr, patchText, reconcileKeyedChildren, setButtonHandler, stableElementKey,
+  focusLanded, handoffFocus, hasFocusWithin, observeOverflowTabindex, patchAttr, patchText,
+  reconcileKeyedChildren, setButtonHandler, stableElementKey, syncOverflowTabindex,
 } from "../src/reconcile";
 
 class TestEl {
@@ -251,5 +254,224 @@ describe("focusLanded", () => {
     const host = el(doc, false);
     expect(focusLanded(host as unknown as HTMLElement, { preventScroll: true })).toBe(false);
     expect(doc.activeElement).toBe(other);
+  });
+});
+
+describe("handoffFocus", () => {
+  function makeFocusNode(doc: { activeElement: unknown }, opts: {
+    focusable?: boolean;
+    disabled?: boolean;
+    hidden?: boolean;
+    display?: string;
+    isConnected?: boolean;
+    children?: unknown[];
+  } = {}) {
+    const attrs = new Map<string, string>();
+    if (opts.hidden) attrs.set("hidden", "");
+    const node: Record<string, unknown> = {
+      isConnected: opts.isConnected ?? true,
+      disabled: opts.disabled ?? false,
+      style: { display: opts.display ?? "" },
+      children: opts.children ?? [],
+      parent: null as Record<string, unknown> | null,
+      calls: [] as unknown[],
+      getRootNode: () => doc,
+      hasAttribute: (k: string) => attrs.has(k),
+      closest: (sel: string) => {
+        if (sel !== "[hidden]") return null;
+        let cur: Record<string, unknown> | null = node;
+        while (cur) {
+          if ((cur.hasAttribute as (k: string) => boolean)("hidden")) return cur;
+          cur = cur.parent as Record<string, unknown> | null;
+        }
+        return null;
+      },
+      contains(target: unknown): boolean {
+        if (target === node) return true;
+        return (node.children as Array<{ contains: (t: unknown) => boolean }>).some(c => c.contains(target));
+      },
+      focus(fOpts?: unknown) {
+        (node.calls as unknown[]).push(fOpts);
+        if (opts.focusable !== false) doc.activeElement = node;
+      },
+    };
+    return node;
+  }
+
+  test("does nothing when outgoing container does not hold focus", () => {
+    const doc = { activeElement: null as unknown };
+    const outgoing = makeFocusNode(doc);
+    const outside = makeFocusNode(doc);
+    const fallback = makeFocusNode(doc);
+    doc.activeElement = outside;
+
+    expect(handoffFocus(outgoing as unknown as Element, [fallback as unknown as HTMLElement])).toBeNull();
+    expect(doc.activeElement).toBe(outside);
+    expect(fallback.calls).toEqual([]);
+  });
+
+  test("skips disabled, hidden, disconnected, outgoing-contained, and non-focusable fallbacks and focuses first valid target", () => {
+    const doc = { activeElement: null as unknown };
+    const childBtn = makeFocusNode(doc);
+    const outgoing = makeFocusNode(doc, { children: [childBtn] });
+    childBtn.parent = outgoing;
+    doc.activeElement = childBtn;
+
+    const disabledBtn = makeFocusNode(doc, { disabled: true });
+    const hiddenBtn = makeFocusNode(doc, { hidden: true });
+    const hiddenParent = makeFocusNode(doc, { hidden: true });
+    const childOfHidden = makeFocusNode(doc);
+    childOfHidden.parent = hiddenParent;
+    const displayNone = makeFocusNode(doc, { display: "none" });
+    const detached = makeFocusNode(doc, { isConnected: false });
+    const unfocusable = makeFocusNode(doc, { focusable: false });
+    const valid = makeFocusNode(doc);
+
+    const moved = handoffFocus(
+      outgoing as unknown as Element,
+      [
+        null,
+        undefined,
+        childBtn as unknown as HTMLElement,
+        disabledBtn as unknown as HTMLElement,
+        hiddenBtn as unknown as HTMLElement,
+        childOfHidden as unknown as HTMLElement,
+        displayNone as unknown as HTMLElement,
+        detached as unknown as HTMLElement,
+        unfocusable as unknown as HTMLElement,
+        valid as unknown as HTMLElement,
+      ],
+      { preventScroll: true },
+    );
+    expect(moved).toBe(valid as unknown as HTMLElement);
+    expect(doc.activeElement).toBe(valid);
+    expect(valid.calls).toEqual([{ preventScroll: true }]);
+  });
+
+  test("supports pre-captured hadFocus for transitions that hide outgoing before revealing fallbacks", () => {
+    const doc = { activeElement: null as unknown };
+    const outgoing = makeFocusNode(doc, { hidden: true });
+    const revealed = makeFocusNode(doc);
+    // Simulate browser having already blurred activeElement to null/body when outgoing was hidden.
+    doc.activeElement = null;
+
+    const moved = handoffFocus(outgoing as unknown as Element, [revealed as unknown as HTMLElement], { hadFocus: true });
+    expect(moved).toBe(revealed as unknown as HTMLElement);
+    expect(doc.activeElement).toBe(revealed);
+  });
+});
+
+describe("syncOverflowTabindex and observeOverflowTabindex", () => {
+  function makeScrollEl(scrollHeight: number, clientHeight: number) {
+    const el = new TestEl("div") as TestEl & { scrollHeight: number; clientHeight: number };
+    el.scrollHeight = scrollHeight;
+    el.clientHeight = clientHeight;
+    return el;
+  }
+
+  test("toggles tabindex=0, role=region, and aria-label only when scrollHeight > clientHeight", () => {
+    const el = makeScrollEl(0, 0);
+    // Hidden element (0 === 0): omits tabindex.
+    expect(syncOverflowTabindex(el as unknown as HTMLElement, "Full job description")).toBe(false);
+    expect(el.getAttribute("tabindex")).toBeNull();
+    expect(el.getAttribute("role")).toBeNull();
+    expect(el.getAttribute("aria-label")).toBeNull();
+
+    // Revealed and overflowing: adds tabindex="0", role="region", aria-label.
+    el.scrollHeight = 360;
+    el.clientHeight = 180;
+    expect(syncOverflowTabindex(el as unknown as HTMLElement, "Full job description")).toBe(true);
+    expect(el.getAttribute("tabindex")).toBe("0");
+    expect(el.getAttribute("role")).toBe("region");
+    expect(el.getAttribute("aria-label")).toBe("Full job description");
+
+    // Content shrinks to fit: drops all three attributes.
+    el.scrollHeight = 120;
+    el.clientHeight = 180;
+    expect(syncOverflowTabindex(el as unknown as HTMLElement, "Full job description")).toBe(false);
+    expect(el.getAttribute("tabindex")).toBeNull();
+    expect(el.getAttribute("role")).toBeNull();
+    expect(el.getAttribute("aria-label")).toBeNull();
+  });
+
+  test("observeOverflowTabindex reacts to ResizeObserver callbacks and disconnects cleanly", () => {
+    const g = globalThis as Record<string, unknown>;
+    const origRO = g.ResizeObserver;
+    let cb: (() => void) | null = null;
+    let observed: Element[] = [];
+    let disconnected = false;
+    g.ResizeObserver = class {
+      constructor(fn: () => void) { cb = fn; }
+      observe(target: Element) { observed.push(target); }
+      disconnect() { disconnected = true; observed = []; }
+    };
+    try {
+      const el = makeScrollEl(100, 200);
+      const ctrl = observeOverflowTabindex(el as unknown as HTMLElement, "Job relevance details");
+      expect(observed).toEqual([el as unknown as Element]);
+      expect(el.getAttribute("tabindex")).toBeNull();
+
+      el.scrollHeight = 320;
+      cb?.();
+      expect(el.getAttribute("tabindex")).toBe("0");
+      expect(el.getAttribute("role")).toBe("region");
+      expect(el.getAttribute("aria-label")).toBe("Job relevance details");
+
+      ctrl.disconnect();
+      expect(disconnected).toBe(true);
+      expect(observed).toEqual([]);
+    } finally {
+      g.ResizeObserver = origRO;
+    }
+  });
+
+  test("observeOverflowTabindex degrades safely when ResizeObserver is unavailable", () => {
+    const g = globalThis as Record<string, unknown>;
+    const origRO = g.ResizeObserver;
+    g.ResizeObserver = undefined;
+    try {
+      const el = makeScrollEl(0, 0);
+      const ctrl = observeOverflowTabindex(el as unknown as HTMLElement, "Job relevance details");
+      expect(el.getAttribute("tabindex")).toBeNull();
+      el.scrollHeight = 300;
+      el.clientHeight = 240;
+      expect(ctrl.sync()).toBe(true);
+      expect(el.getAttribute("tabindex")).toBe("0");
+      expect(() => ctrl.disconnect()).not.toThrow();
+    } finally {
+      g.ResizeObserver = origRO;
+    }
+  });
+
+  test("reconcile.ts remains ASCII-only", () => {
+    const src = readFileSync(join(import.meta.dir, "../src/reconcile.ts"), "utf8");
+    expect(/[^\x00-\x7f]/.test(src)).toBe(false);
+  });
+});
+
+describe("syncOverflowTabindex keeps native list semantics", () => {
+  test("an overflowing ul or ol becomes a named Tab stop but keeps its list role", () => {
+    for (const tag of ["ul", "OL"]) {
+      const el = new TestEl(tag) as TestEl & { scrollHeight: number; clientHeight: number };
+      el.scrollHeight = 400;
+      el.clientHeight = 120;
+      expect(syncOverflowTabindex(el as unknown as HTMLElement, "Job relevance details")).toBe(true);
+      expect(el.getAttribute("tabindex")).toBe("0");
+      expect(el.getAttribute("aria-label")).toBe("Job relevance details");
+      expect(el.getAttribute("role")).toBeNull();
+    }
+  });
+
+  test("an author-set role other than region survives the fit and overflow passes", () => {
+    const el = new TestEl("div") as TestEl & { scrollHeight: number; clientHeight: number };
+    el.setAttribute("role", "log");
+    el.scrollHeight = 50;
+    el.clientHeight = 120;
+    syncOverflowTabindex(el as unknown as HTMLElement, "Log");
+    expect(el.getAttribute("role")).toBe("log");
+    el.scrollHeight = 400;
+    syncOverflowTabindex(el as unknown as HTMLElement, "Log");
+    expect(el.getAttribute("role")).toBe("log");
+    expect(el.getAttribute("tabindex")).toBe("0");
   });
 });

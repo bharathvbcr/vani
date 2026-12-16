@@ -3039,3 +3039,10 @@ CodeRabbit reviewed #637 against the pre-#636 base, so it re-read #636's code. S
 - **Antigravity's web search can send eval content to Google.** This is a provider choice that predates PR #687; owner decision.
 - **Live rework asks the model twice per portal**, and the score is not taken from the reply the browser applied. Fixing it needs a change to the eval payload contract. CI refuses live mode.
 - **Jibe save-search race.** A concurrent save that lands between the conflict check and the config update still reports "exists". A separate "conflict" ingest status would change the ingest wire.
+
+### PR #707 review (batch 23): owner decisions, not fixed
+
+- **Popup "Track in Vani" can mix a child frame's job with the tab's URL and title** (extension/src/popup.ts). The scan may pick a job from an iframe, while the URL and title are read from the tab. Fixing it means adding the frame's document URL to the scan reply and `JobInfo`, and choosing what happens when the two URLs differ: drop the description and location, or refuse to Track.
+- **#676 (recruiting hosts `*.taleo.net`, `*.rippling-ats.com` in the manifest)** is held. It widens extension host access.
+- **#697's Mac App Store Safari bundle and version.json sync** were not taken.
+- **#701 dock avoidance** could come back with A/B numbers, keeping the attribute and scroll checks.

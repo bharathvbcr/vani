@@ -57,6 +57,7 @@ async function boot(initialBank: Bank): Promise<Env> {
     let e = byId.get(sel);
     if (!e) {
       e = docCreate("div");
+      if (sel.startsWith("#")) e.id = sel.slice(1);
       e.value = "";
       e.checked = false;
       e.hidden = sel.endsWith("-error") || sel.startsWith("#modal-") || sel === "#empty-answers";
@@ -155,6 +156,50 @@ describe("popup.html inline error banner markup", () => {
   });
 });
 
+describe("vault control error ordering", () => {
+  // PR #707 review: a failed unlock awaits a vault status refresh before it
+  // shows its error; a retry that succeeds meanwhile must not get the stale
+  // error painted beside its unlocked state.
+  test("an earlier failed unlock does not show its error after a later unlock succeeds", async () => {
+    const e = await boot(makeBank([]));
+    let releaseStatus: ((v: unknown) => void) | null = null;
+    let statusCalls = 0;
+    e.setHandler("vaultStatus", () => {
+      statusCalls++;
+      if (statusCalls === 1) return new Promise(r => { releaseStatus = r; });
+      return Promise.resolve({});
+    });
+    e.setHandler("vaultUnlock", async () => ({ error: "Wrong passphrase." }));
+
+    e.el("#vault-passphrase").value = "not-it";
+    e.el("#vault-unlock").onclick();
+    await settle(5);
+    expect(releaseStatus).not.toBeNull(); // attempt A waits on its status refresh
+
+    e.setHandler("vaultUnlock", async () => ({ ok: true }));
+    e.el("#vault-passphrase").value = "the-right-one";
+    e.el("#vault-unlock").onclick();
+    await settle();
+    expect(e.el("#toast").textContent).toBe("Unlocked until the browser quits.");
+    expect(e.el("#vault-error").hidden).toBe(true);
+
+    releaseStatus!({});
+    await settle();
+    expect(e.el("#vault-error").hidden).toBe(true);
+    expect(e.el("#vault-passphrase").getAttribute("aria-invalid")).not.toBe("true");
+  });
+
+  test("a failed unlock with no later attempt still shows its error", async () => {
+    const e = await boot(makeBank([]));
+    e.setHandler("vaultStatus", async () => ({}));
+    e.setHandler("vaultUnlock", async () => ({ error: "Wrong passphrase." }));
+    e.el("#vault-passphrase").value = "not-it";
+    e.el("#vault-unlock").onclick();
+    await settle();
+    expect(e.el("#vault-error").hidden).toBe(false);
+  });
+});
+
 describe("edit modal mutation error handling", () => {
   test("keeps modal open with typed text and review flag intact when editAnswer returns { error: 'storage full' }, then succeeds on retry", async () => {
     const e = await boot(makeBank([makeAnswer("city", "San Francisco", false)]));
@@ -211,8 +256,11 @@ describe("edit modal mutation error handling", () => {
     await settle();
 
     expect(e.el("#modal-edit").open).toBe(true);
-    expect(e.el("#modal-edit-error").hidden).toBe(false);
-    expect(e.el("#modal-edit-error").textContent).toBe("Answer value is required.");
+    expect(e.el("#modal-edit-error").hidden).toBe(true);
+    expect(e.el("#edit-value-error").hidden).toBe(false);
+    expect(e.el("#edit-value-error").textContent).toBe("Answer value is required.");
+    expect(e.el("#edit-value").getAttribute("aria-invalid")).toBe("true");
+    expect(e.el("#edit-value").getAttribute("aria-describedby")).toBe("edit-value-error");
     expect(e.el("#toast").textContent).toBe("");
     expect(e.sent.filter(m => m.type === "editAnswer").length).toBe(0);
     expect((g.document as Any).activeElement).toBe(e.el("#edit-value"));
@@ -230,8 +278,11 @@ describe("edit modal mutation error handling", () => {
     await settle();
 
     expect(e.el("#modal-edit").open).toBe(true);
-    expect(e.el("#modal-edit-error").hidden).toBe(false);
-    expect(e.el("#modal-edit-error").textContent).toBe("Answer value is required.");
+    expect(e.el("#modal-edit-error").hidden).toBe(true);
+    expect(e.el("#edit-value-error").hidden).toBe(false);
+    expect(e.el("#edit-value-error").textContent).toBe("Answer value is required.");
+    expect(e.el("#edit-value").getAttribute("aria-invalid")).toBe("true");
+    expect(e.el("#edit-value").getAttribute("aria-describedby")).toBe("edit-value-error");
     expect(e.el("#toast").textContent).toBe("");
     expect(e.sent.filter(m => m.type === "editAnswer").length).toBe(0);
     expect((g.document as Any).activeElement).toBe(e.el("#edit-value"));
@@ -545,8 +596,14 @@ describe("add modal mutation error handling", () => {
     await settle();
 
     expect(e.el("#modal-add").open).toBe(true);
-    expect(e.el("#modal-add-error").hidden).toBe(false);
-    expect(e.el("#modal-add-error").textContent).toBe("Question label and answer value are required.");
+    expect(e.el("#modal-add-error").hidden).toBe(true);
+    expect(e.el("#add-label-error").hidden).toBe(false);
+    expect(e.el("#add-label-error").textContent).toBe("Question or field label is required.");
+    expect(e.el("#add-label").getAttribute("aria-invalid")).toBe("true");
+    expect(e.el("#add-label").getAttribute("aria-describedby")).toBe("add-label-error");
+    expect(e.el("#add-value-error").hidden).toBe(false);
+    expect(e.el("#add-value-error").textContent).toBe("Answer value is required.");
+    expect(e.el("#add-value").getAttribute("aria-invalid")).toBe("true");
     expect(e.el("#toast").textContent).toBe("");
     expect(e.sent.filter(m => m.type === "capture").length).toBe(0);
     expect((g.document as Any).activeElement).toBe(e.el("#add-label"));
@@ -564,8 +621,13 @@ describe("add modal mutation error handling", () => {
     await settle();
 
     expect(e.el("#modal-add").open).toBe(true);
-    expect(e.el("#modal-add-error").hidden).toBe(false);
-    expect(e.el("#modal-add-error").textContent).toBe("Question label and answer value are required.");
+    expect(e.el("#modal-add-error").hidden).toBe(true);
+    expect(e.el("#add-label-error").hidden).toBe(true);
+    expect(e.el("#add-label").getAttribute("aria-invalid")).toBeNull();
+    expect(e.el("#add-value-error").hidden).toBe(false);
+    expect(e.el("#add-value-error").textContent).toBe("Answer value is required.");
+    expect(e.el("#add-value").getAttribute("aria-invalid")).toBe("true");
+    expect(e.el("#add-value").getAttribute("aria-describedby")).toBe("add-value-error");
     expect(e.el("#toast").textContent).toBe("");
     expect(e.sent.filter(m => m.type === "capture").length).toBe(0);
     expect((g.document as Any).activeElement).toBe(e.el("#add-value"));

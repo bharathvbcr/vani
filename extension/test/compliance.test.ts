@@ -108,6 +108,41 @@ describe("scripts/compliance.sh", () => {
     }
   });
 
+  test("verify-zip verifies byte-identical LICENSE and NOTICE inside a zip archive and fails on missing or edited notices", () => {
+    const d = tmp();
+    try {
+      const stageDir = join(d, "stage");
+      const zipPath = join(d, "store.zip");
+      mkdirSync(stageDir, { recursive: true });
+      expect(run("stage", "extension", stageDir).status).toBe(0);
+
+      const zipOk = spawnSync("zip", ["-r", "-q", "-X", zipPath, "."], { cwd: stageDir, encoding: "utf8", timeout: 30_000 });
+      expect(zipOk.status).toBe(0);
+      expect(run("verify-zip", zipPath).status).toBe(0);
+
+      // Modified NOTICE fails verify-zip.
+      writeFileSync(join(stageDir, "NOTICE"), "edited\n");
+      rmSync(zipPath, { force: true });
+      expect(spawnSync("zip", ["-r", "-q", "-X", zipPath, "."], { cwd: stageDir, encoding: "utf8", timeout: 30_000 }).status).toBe(0);
+      const changed = run("verify-zip", zipPath);
+      expect(changed.status).not.toBe(0);
+      expect(changed.out).toContain("differs");
+
+      // Missing LICENSE fails verify-zip.
+      rmSync(join(stageDir, "LICENSE"));
+      rmSync(zipPath, { force: true });
+      expect(spawnSync("zip", ["-r", "-q", "-X", zipPath, "."], { cwd: stageDir, encoding: "utf8", timeout: 30_000 }).status).toBe(0);
+      const missing = run("verify-zip", zipPath);
+      expect(missing.status).not.toBe(0);
+      expect(missing.out).toContain("missing LICENSE");
+
+      // Missing archive fails verify-zip.
+      expect(run("verify-zip", join(d, "nope.zip")).status).not.toBe(0);
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+
   test("license-url reads the URL named in LICENSE; bad arguments fail", () => {
     const u = run("license-url");
     expect(u.status).toBe(0);

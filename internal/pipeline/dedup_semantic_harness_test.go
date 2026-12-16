@@ -324,14 +324,11 @@ func ReplaySemanticCorpus(ctx context.Context, corpus *SemanticReplayCorpus) (*S
 				os.RemoveAll(tmpDir)
 				return nil, err
 			}
-			var simFn func(context.Context, string, string) (float64, bool, error)
+			var simFn func(context.Context, string, string, string, string) (float64, bool, error)
 			if mode == "open_similarity" {
 				simFn = semantic.NewSimilarity(embedder, nil)
 			} else {
-				titleIdx := semantic.NewTitleIndex()
-				titleIdx.Add(tc.Employer.Title, tc.Employer.Description)
-				titleIdx.Add(tc.Candidate.Title, tc.Candidate.Description)
-				simFn = semantic.NewTitledSimilarity(embedder, nil, titleIdx)
+				simFn = semantic.NewTitledSimilarity(embedder, nil)
 			}
 			rep, err := AnnotateNearDuplicates(ctx, led, baseTime.Add(2*time.Hour), NearDupOptions{
 				Similarity: simFn,
@@ -371,22 +368,17 @@ func ReplaySemanticCorpus(ctx context.Context, corpus *SemanticReplayCorpus) (*S
 		}
 	}
 
-	// 2. TitleIndex disambiguation (>1 KiB shared intro) and ambiguity handling.
+	// 2. Direct-title disambiguation (>1 KiB shared intro) and shared-description distinct-title handling.
 	tic := corpus.TitleIndexCases
 	sharedIntro := strings.Repeat(tic.SharedIntroPrefix, tic.SharedIntroRepeats)
 	descA := sharedIntro + tic.DistinctTailA
 	descB := sharedIntro + tic.DistinctTailB
-	titleIdx := semantic.NewTitleIndex()
-	titleIdx.Add(tic.DistinctTitleA, descA)
-	titleIdx.Add(tic.DistinctTitleB, descB)
-	titleIdx.Add(tic.AmbiguousTitleA, tic.AmbiguousDescription)
-	titleIdx.Add(tic.AmbiguousTitleB, tic.AmbiguousDescription)
 
-	_, untitledOK, untitledErr := semantic.NewSimilarity(embedder, nil)(ctx, descA, descB)
+	_, untitledOK, untitledErr := semantic.NewSimilarity(embedder, nil)(ctx, tic.DistinctTitleA, descA, tic.DistinctTitleB, descB)
 	if untitledErr != nil {
 		return nil, fmt.Errorf("semantic replay (title_index untitled): %w", untitledErr)
 	}
-	titledCos, titledOK, titledErr := semantic.NewTitledSimilarity(embedder, nil, titleIdx)(ctx, descA, descB)
+	titledCos, titledOK, titledErr := semantic.NewTitledSimilarity(embedder, nil)(ctx, tic.DistinctTitleA, descA, tic.DistinctTitleB, descB)
 	if titledErr != nil {
 		return nil, fmt.Errorf("semantic replay (title_index titled): %w", titledErr)
 	}
@@ -397,13 +389,15 @@ func ReplaySemanticCorpus(ctx context.Context, corpus *SemanticReplayCorpus) (*S
 			Detail: fmt.Sprintf("untitledOK=%v titledOK=%v titledCos=%.3f (want untitledOK=false, titledOK=true, titledCos<1)", untitledOK, titledOK, titledCos),
 		})
 	}
-	titleIndexAmbiguitySafe := titleIdx.Title(tic.AmbiguousDescription) == "" &&
-		titleIdx.Title(descA) == tic.DistinctTitleA &&
-		titleIdx.Title(descB) == tic.DistinctTitleB
+	ambCos, ambOK, ambErr := semantic.NewTitledSimilarity(embedder, nil)(ctx, tic.AmbiguousTitleA, tic.AmbiguousDescription, tic.AmbiguousTitleB, tic.AmbiguousDescription)
+	if ambErr != nil {
+		return nil, fmt.Errorf("semantic replay (title_index ambiguous): %w", ambErr)
+	}
+	titleIndexAmbiguitySafe := ambOK && ambCos < 1.0
 	if !titleIndexAmbiguitySafe {
 		mismatches = append(mismatches, SemanticCaseMismatch{
 			Mode: "title_index", CaseName: "ambiguous_description_handling",
-			Detail: fmt.Sprintf("Title(ambiguous)=%q (want empty)", titleIdx.Title(tic.AmbiguousDescription)),
+			Detail: fmt.Sprintf("ambOK=%v ambCos=%.3f (want ambOK=true, ambCos<1)", ambOK, ambCos),
 		})
 	}
 

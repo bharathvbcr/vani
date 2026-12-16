@@ -148,7 +148,13 @@ func PlaceOptions(p Place) []Option {
 			// "Seattle, US-OR-Portland": a hyphenated state naming another
 			// city is that city's place, not Seattle's state.
 			ownCity := q.city != "" && cur != nil && cur.hasHead() && cur.headName != q.city
-			if cur != nil && len(cur.states) == 0 && !cur.hasCountry && !cur.negUS && !((q.strong || q.us) && cur.head == headForeign) && !ownCity {
+			// A state written in full after a foreign city name is the next
+			// item of a list ("London, New York, Singapore"), unless nothing
+			// but office words or the US follow it: "Perth, Washington (HQ)"
+			// is Perth, WA, as "Perth, Washington" is when Parse takes the
+			// state itself.
+			listItem := (q.strong || q.us) && cur != nil && cur.head == headForeign && !onlyTrailingTags(ps[i+1:])
+			if cur != nil && len(cur.states) == 0 && !cur.hasCountry && !cur.negUS && !listItem && !ownCity {
 				cur.states = append(cur.states, q.state)
 				cur.strongState = cur.strongState || q.strong && cur.hasHead()
 				cur.us = cur.us || q.us
@@ -791,6 +797,36 @@ func slicesContainsState(ps []part, code string) bool {
 	return false
 }
 
+// onlyTrailingTags reports whether rest holds nothing but office words or
+// notes ("HQ") and the US itself: no further place of its own.
+func onlyTrailingTags(rest []part) bool {
+	for _, q := range rest {
+		if q.kind != kindNoise && q.kind != kindUS {
+			return false
+		}
+	}
+	return true
+}
+
+// ownPlaceSpan returns the bounds [lo, hi) of the parts that can belong to the
+// same place as ps[i]: back to the nearest city name before it (inclusive)
+// and up to the next city name after it (exclusive). "Adelaide, SA,
+// Australia" is one span; "Riyadh, SA, Adelaide, Australia" is two.
+func ownPlaceSpan(ps []part, i int) (lo, hi int) {
+	lo = i
+	for lo > 0 {
+		lo--
+		if ps[lo].kind == kindHead {
+			break
+		}
+	}
+	hi = i + 1
+	for hi < len(ps) && ps[hi].kind != kindHead {
+		hi++
+	}
+	return lo, hi
+}
+
 func classifyScope(q *part, s string) {
 	switch s {
 	case "US":
@@ -803,22 +839,66 @@ func classifyScope(q *part, s string) {
 }
 
 // resolveCollisions turns a state written like a country ("IN", "DE", "CA",
-// "Georgia") into that country when another part disambiguates it: a listed
-// city ("Pune, MH, IN", "Berlin, DE", "Tbilisi, Georgia"), the word "country"
+// "Georgia") or an Australian state code ("WA", "SA") into that country when
+// another part disambiguates it: a listed city ("Pune, MH, IN", "Berlin, DE",
+// "Tbilisi, Georgia", "Perth, WA", "Adelaide, SA"), the word "country"
 // ("Georgia (Country)"), or—for a two-letter colliding code—a non-first part
 // that is a foreign region, Canadian province, or non-note country part for
-// the same country ("Halifax, Nova Scotia, CA", "Halifax, NS, CA (HQ)").
+// the same country ("Halifax, Nova Scotia, CA", "Halifax, NS, CA (HQ)",
+// "Adelaide, SA, Australia").
+//
+// The Australian evidence for "SA" and "WA" is read from the place the code
+// belongs to (ownPlaceSpan), not from the whole list: in "Riyadh, SA,
+// Adelaide, Australia" the SA is Riyadh's, and Adelaide is a place of its own.
 func resolveCollisions(ps []part) {
+	hasUS := false
+	for _, q := range ps {
+		if q.kind == kindUS {
+			hasUS = true
+			break
+		}
+	}
 	for i := range ps {
+		if ps[i].kind == kindCountry && ps[i].country == "Saudi Arabia" &&
+			strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(ps[i].text), ".")) == "SA" {
+			lo, hi := ownPlaceSpan(ps, i)
+			for j := lo; j < hi; j++ {
+				if j == i {
+					continue
+				}
+				if NormArea(ps[j].text) == "adelaide" ||
+					isCountryRegion(ps[j].text, "Australia") ||
+					ps[j].kind == kindCountry && ps[j].country == "Australia" && !ps[j].note {
+					ps[i].country = "Australia"
+					break
+				}
+			}
+			continue
+		}
 		if ps[i].kind != kindState || ps[i].us {
+			continue
+		}
+		code := isTwoLetterCode(ps[i].text)
+		afterUSCity := i > 0 && ps[i-1].kind == kindHead && ps[i-1].head == headUS
+		if ps[i].state == "WA" && code && !hasUS && !afterUSCity {
+			lo, hi := ownPlaceSpan(ps, i)
+			for j := lo; j < hi; j++ {
+				if j == i {
+					continue
+				}
+				if auStateByCode["WA"][NormArea(ps[j].text)] ||
+					j > 0 && isCountryRegion(ps[j].text, "Australia") ||
+					ps[j].kind == kindCountry && ps[j].country == "Australia" && !ps[j].note {
+					ps[i].kind, ps[i].country, ps[i].state = kindCountry, "Australia", ""
+					break
+				}
+			}
 			continue
 		}
 		c := collidingCountry[ps[i].state]
 		if c == "" {
 			continue
 		}
-		code := isTwoLetterCode(ps[i].text)
-		afterUSCity := i > 0 && ps[i-1].kind == kindHead && ps[i-1].head == headUS
 		for j := range ps {
 			if j == i {
 				continue

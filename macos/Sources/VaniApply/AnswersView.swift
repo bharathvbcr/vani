@@ -115,9 +115,13 @@ struct AnswerEditor: View {
     @State private var saveError: String?
 
     var body: some View {
-        AdaptiveSheetContainer(minWidth: 420, idealWidth: 500, minHeight: 300, idealHeight: 420) {
-            Text(answer.key).font(.headline)
-        } content: {
+        AdaptiveSheetContainer(
+            title: answer.key,
+            minWidth: 420,
+            idealWidth: 500,
+            minHeight: 300,
+            idealHeight: 420
+        ) {
             if answer.labels.count > 1 {
                 DisclosureGroup("Seen as \(answer.labels.count) wordings") {
                     ForEach(answer.labels, id: \.self) { Text($0).foregroundStyle(.secondary) }
@@ -188,6 +192,7 @@ struct AddAnswerSheet: View {
 
     var body: some View {
         AdaptiveModalSheet(
+            title: "Add an answer",
             minWidth: 440,
             idealWidth: 480,
             minHeight: 340,
@@ -195,8 +200,6 @@ struct AddAnswerSheet: View {
             dismissLabel: "Cancel",
             error: $saveError
         ) {
-            Text("Add an answer").font(.headline)
-        } content: {
             Form {
                 TextField("Question", text: $question, prompt: Text("as the form asks it, e.g. Notice period"))
                 Picker("Kind", selection: $kind) {

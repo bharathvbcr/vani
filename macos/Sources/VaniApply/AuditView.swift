@@ -159,6 +159,7 @@ private struct Cards: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Weekly audit").font(.headline)
+                    .accessibleHeading(.h1)
                 if let seed { Text(seed).foregroundStyle(.secondary).monospacedDigit() }
                 Spacer()
                 Text(session.position).foregroundStyle(.secondary).monospacedDigit()
@@ -246,6 +247,7 @@ private struct CardBody: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: card.title).font(.title2).fontWeight(.semibold).textSelection(.enabled)
+                .accessibleHeading(.h2)
             Text(verbatim: card.company).font(.title3)
             if let loc = card.location { Text(verbatim: loc).foregroundStyle(.secondary) }
             Divider()

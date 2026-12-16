@@ -1423,3 +1423,220 @@ func TestWorkdayStrictIDsAndRequisitionConflictGuard(t *testing.T) {
 		wantDuplicate(t, l, cp.Key, us.Key)
 	})
 }
+
+func TestURLReconciliationCrossCountryGuard(t *testing.T) {
+	ghBoard := sources.Board{ATS: posting.Greenhouse, Token: "acme", Company: "Acme"}
+	dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+	shared := "https://boards.greenhouse.io/acme/jobs/12345"
+
+	t.Run("cross-country shared URL stays Live in both arrival orders", func(t *testing.T) {
+		us := posting.Posting{
+			Key: posting.Key("gh:acme:12345"), ATS: posting.Greenhouse,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "San Francisco, CA",
+			URL: shared, Description: "d",
+		}
+		ca := posting.Posting{
+			Key: posting.Key("dc:dice:999"), ATS: posting.Dice,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "Toronto, Canada",
+			URL: "https://www.dice.com/job-detail/999", ApplyURL: shared, Description: "d",
+		}
+
+		// Employer US posting first, then job-board Canada posting (urlClaim/urlTwin).
+		l1 := openLedger(t)
+		reconcileOne(t, l1, ghBoard, t0, us)
+		s1 := reconcileOne(t, l1, dcBoard, t0.Add(time.Hour), ca)
+		if s1.New != 1 || s1.Duplicate != 0 {
+			t.Fatalf("us-then-ca summary %+v, want New=1 Duplicate=0", s1)
+		}
+		wantLive(t, l1, us.Key, ca.Key)
+
+		// Job-board Canada posting first, then employer US posting (markURLTwins).
+		l2 := openLedger(t)
+		reconcileOne(t, l2, dcBoard, t0, ca)
+		s2 := reconcileOne(t, l2, ghBoard, t0.Add(time.Hour), us)
+		if s2.New != 1 || s2.Duplicate != 0 {
+			t.Fatalf("ca-then-us summary %+v, want New=1 Duplicate=0", s2)
+		}
+		wantLive(t, l2, ca.Key, us.Key)
+	})
+
+	t.Run("multi-claim markURLTwins skips only cross-country job-board record", func(t *testing.T) {
+		l := openLedger(t)
+		ca := posting.Posting{
+			Key: posting.Key("dc:dice:999"), ATS: posting.Dice,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "Toronto, Canada",
+			URL: "https://www.dice.com/job-detail/999", ApplyURL: shared, Description: "d",
+		}
+		usCopy := posting.Posting{
+			Key: posting.Key("dc:dice:1000"), ATS: posting.Dice,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "Austin, TX",
+			URL: "https://www.dice.com/job-detail/1000", ApplyURL: shared, Description: "d",
+		}
+		reconcileOne(t, l, dcBoard, t0, ca, usCopy)
+
+		us := posting.Posting{
+			Key: posting.Key("gh:acme:12345"), ATS: posting.Greenhouse,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "San Francisco, CA",
+			URL: shared, Description: "d",
+		}
+		s := reconcileOne(t, l, ghBoard, t0.Add(time.Hour), us)
+		if s.New != 1 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
+		}
+		wantLive(t, l, us.Key, ca.Key)
+		wantDuplicate(t, l, usCopy.Key, us.Key)
+	})
+
+	// PR #707 review: a cross-country record left Live at the link must not
+	// make the link ambiguous for a later same-country copy (urlClaim).
+	t.Run("cross-country board record does not block a later US copy from folding", func(t *testing.T) {
+		l := openLedger(t)
+		us := posting.Posting{
+			Key: posting.Key("gh:acme:12345"), ATS: posting.Greenhouse,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "San Francisco, CA",
+			URL: shared, Description: "d",
+		}
+		ca := posting.Posting{
+			Key: posting.Key("dc:dice:999"), ATS: posting.Dice,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "Toronto, Canada",
+			URL: "https://www.dice.com/job-detail/999", ApplyURL: shared, Description: "d",
+		}
+		usCopy := posting.Posting{
+			Key: posting.Key("dc:dice:1002"), ATS: posting.Dice,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "Austin, TX",
+			URL: "https://www.dice.com/job-detail/1002", ApplyURL: shared, Description: "d",
+		}
+		reconcileOne(t, l, ghBoard, t0, us)
+		reconcileOne(t, l, dcBoard, t0.Add(time.Hour), ca)
+		wantLive(t, l, us.Key, ca.Key)
+		s := reconcileOne(t, l, dcBoard, t0.Add(2*time.Hour), usCopy)
+		if s.New != 0 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		}
+		wantLive(t, l, us.Key, ca.Key)
+		wantDuplicate(t, l, usCopy.Key, us.Key)
+	})
+
+	// PR #707 review: a cross-country employer record at the link is not a
+	// rival employer claim that blocks markURLTwins.
+	t.Run("cross-country employer record does not block markURLTwins", func(t *testing.T) {
+		l := openLedger(t)
+		ghCA := sources.Board{ATS: posting.Greenhouse, Token: "acmeca", Company: "Acme"}
+		caEmp := posting.Posting{
+			Key: posting.Key("gh:acmeca:777"), ATS: posting.Greenhouse,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "Toronto, Canada",
+			URL: shared, Description: "d",
+		}
+		usCopy := posting.Posting{
+			Key: posting.Key("dc:dice:1003"), ATS: posting.Dice,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "Austin, TX",
+			URL: "https://www.dice.com/job-detail/1003", ApplyURL: shared, Description: "d",
+		}
+		reconcileOne(t, l, ghCA, t0, caEmp)
+		reconcileOne(t, l, dcBoard, t0.Add(time.Hour), usCopy)
+		wantLive(t, l, caEmp.Key, usCopy.Key)
+		us := posting.Posting{
+			Key: posting.Key("gh:acme:12345"), ATS: posting.Greenhouse,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "San Francisco, CA",
+			URL: shared, Description: "d",
+		}
+		s := reconcileOne(t, l, ghBoard, t0.Add(2*time.Hour), us)
+		if s.New != 1 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
+		}
+		wantLive(t, l, us.Key, caEmp.Key)
+		wantDuplicate(t, l, usCopy.Key, us.Key)
+	})
+
+	t.Run("same-country and multi-country overlap shared URLs still fold", func(t *testing.T) {
+		us := posting.Posting{
+			Key: posting.Key("gh:acme:12345"), ATS: posting.Greenhouse,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "San Francisco, CA",
+			URL: shared, Description: "d",
+		}
+		usCopy := posting.Posting{
+			Key: posting.Key("dc:dice:1001"), ATS: posting.Dice,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "New York, NY",
+			URL: "https://www.dice.com/job-detail/1001", ApplyURL: shared, Description: "d",
+		}
+
+		// Same country: employer first.
+		l1 := openLedger(t)
+		reconcileOne(t, l1, ghBoard, t0, us)
+		s1 := reconcileOne(t, l1, dcBoard, t0.Add(time.Hour), usCopy)
+		if s1.New != 0 || s1.Duplicate != 1 {
+			t.Fatalf("same-country us-then-copy summary %+v, want New=0 Duplicate=1", s1)
+		}
+		wantDuplicate(t, l1, usCopy.Key, us.Key)
+
+		// Same country: job-board first.
+		l2 := openLedger(t)
+		reconcileOne(t, l2, dcBoard, t0, usCopy)
+		s2 := reconcileOne(t, l2, ghBoard, t0.Add(time.Hour), us)
+		if s2.New != 1 || s2.Duplicate != 1 {
+			t.Fatalf("same-country copy-then-us summary %+v, want New=1 Duplicate=1", s2)
+		}
+		wantDuplicate(t, l2, usCopy.Key, us.Key)
+
+		// Multi-country posting overlapping with a single-country copy still folds.
+		l3 := openLedger(t)
+		multi := posting.Posting{
+			Key: posting.Key("gh:acme:12345"), ATS: posting.Greenhouse,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "United States; Canada",
+			URL: shared, Description: "d",
+		}
+		caCopy := posting.Posting{
+			Key: posting.Key("dc:dice:1002"), ATS: posting.Dice,
+			Company: "Acme", Title: "Senior Software Engineer", Location: "Toronto, Canada",
+			URL: "https://www.dice.com/job-detail/1002", ApplyURL: shared, Description: "d",
+		}
+		reconcileOne(t, l3, ghBoard, t0, multi)
+		s3 := reconcileOne(t, l3, dcBoard, t0.Add(time.Hour), caCopy)
+		if s3.New != 0 || s3.Duplicate != 1 {
+			t.Fatalf("multi-country overlap summary %+v, want New=0 Duplicate=1", s3)
+		}
+		wantDuplicate(t, l3, caCopy.Key, multi.Key)
+	})
+
+	t.Run("unknown or empty country fallback still folds shared URL", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			loc    string
+			remote bool
+		}{
+			{name: "empty location", loc: ""},
+			{name: "unscoped remote", loc: "Remote", remote: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				us := posting.Posting{
+					Key: posting.Key("gh:acme:12345"), ATS: posting.Greenhouse,
+					Company: "Acme", Title: "Senior Software Engineer", Location: "San Francisco, CA",
+					URL: shared, Description: "d",
+				}
+				unknown := posting.Posting{
+					Key: posting.Key("dc:dice:1003"), ATS: posting.Dice,
+					Company: "Acme", Title: "Senior Software Engineer", Location: tc.loc, Remote: tc.remote,
+					URL: "https://www.dice.com/job-detail/1003", ApplyURL: shared, Description: "d",
+				}
+
+				// Employer first.
+				l1 := openLedger(t)
+				reconcileOne(t, l1, ghBoard, t0, us)
+				s1 := reconcileOne(t, l1, dcBoard, t0.Add(time.Hour), unknown)
+				if s1.New != 0 || s1.Duplicate != 1 {
+					t.Fatalf("us-then-unknown summary %+v, want New=0 Duplicate=1", s1)
+				}
+				wantDuplicate(t, l1, unknown.Key, us.Key)
+
+				// Job-board first.
+				l2 := openLedger(t)
+				reconcileOne(t, l2, dcBoard, t0, unknown)
+				s2 := reconcileOne(t, l2, ghBoard, t0.Add(time.Hour), us)
+				if s2.New != 1 || s2.Duplicate != 1 {
+					t.Fatalf("unknown-then-us summary %+v, want New=1 Duplicate=1", s2)
+				}
+				wantDuplicate(t, l2, unknown.Key, us.Key)
+			})
+		}
+	})
+}

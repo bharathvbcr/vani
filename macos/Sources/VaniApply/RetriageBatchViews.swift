@@ -275,6 +275,7 @@ struct RetriageBatchConfirmSheet: View {
         @Bindable var batch = jobs.batch
         let c = RetriageBatchPresentation.confirmation(for: plan, skipRead: batch.skipRead)
         return AdaptiveModalSheet(
+            title: c.title,
             minWidth: 440,
             idealWidth: 480,
             minHeight: 300,
@@ -283,8 +284,6 @@ struct RetriageBatchConfirmSheet: View {
             dismissAccessibilityIdentifier: "batch.sheetCancel",
             onDismiss: { batch.cancel() }
         ) {
-            Text(verbatim: c.title).font(.headline)
-        } content: {
             Text(verbatim: c.costText)
                 .font(.body.monospacedDigit())
                 .fixedSize(horizontal: false, vertical: true)

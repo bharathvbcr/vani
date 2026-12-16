@@ -9,7 +9,8 @@ import { type Offer, offerSubject } from "./applied";
 import { BASICS, BASICS_HOST, basicsFields, basicsSaveOutcome, basicsValues } from "./basics";
 import { intentOf } from "./intents";
 import { boardTotalText, exportJobsAsCSV, exportJobsAsJSON, scrubPageUrl, type ScrapedJob, type ScrapeResult, skippedText, unreadText } from "./scraper";
-import { type IngestSource, sendable } from "./ingest";
+import { type IngestSource, MAX_COMPANY, MAX_PAGE_TITLE, MAX_TITLE, sendable } from "./ingest";
+import { clipBytes, excerpt, normalizeCapturedLocation } from "./detail";
 import { sendScrape } from "./crawler";
 import { type CrawlSendStatus, isCrawlSendOk, sendCrawlUrlChunks } from "./crawlrun";
 import { type RelevanceResult, targetProfileFromBank } from "./relevance";
@@ -34,6 +35,8 @@ import { vaultView } from "./vaultview";
 import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
 import { type MutationResult, runMutation } from "./mutation";
 import { createModalController } from "./modal";
+import { addDescribedBy, clearFieldError, clearOnInput, removeDescribedBy, setFieldError, validateFields } from "./formvalidation";
+import { handoffFocus, hasFocusWithin, observeOverflowTabindex, type OverflowTabindexController } from "./reconcile";
 import { SUPPORT_URLS, formatExtensionDiagnostics } from "./support";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -138,7 +141,14 @@ let bankReady = false;
 let refreshSeq = 0;
 /** The popup is going away: a read that settles after this draws nothing. */
 let closed = false;
-window.addEventListener("pagehide", () => { closed = true; });
+let jobDescOverflow: OverflowTabindexController | null = null;
+let jobDescOverflowTarget: HTMLElement | null = null;
+window.addEventListener("pagehide", () => {
+  closed = true;
+  jobDescOverflow?.disconnect();
+  jobDescOverflow = null;
+  jobDescOverflowTarget = null;
+});
 let activeJob: JobInfo | undefined;
 let host = "";
 let mode: "mac-app" | "browser" = "browser";
@@ -255,9 +265,22 @@ function showBannerError(id: string, err: FriendlyError, onRetry?: () => void): 
   banner.hidden = false;
 }
 
+function bannerFallbacks(id: string, banner: HTMLElement): Array<HTMLElement | null> {
+  const activeTabBtn = document.querySelector<HTMLButtonElement>(".tab-btn.active");
+  const rescanBtn = $("#btn-rescan");
+  if (id === "#answers-error") {
+    return [$("#filter"), $("#add-btn"), $("#tab-answers"), activeTabBtn, rescanBtn];
+  }
+  if (id === "#settings-error") {
+    return [$("#selfid"), $("#disabled"), $("#tab-settings"), activeTabBtn, rescanBtn];
+  }
+  return [banner.closest<HTMLElement>(".tab-pane"), activeTabBtn, rescanBtn];
+}
+
 function clearBannerError(id: string): void {
   const banner = $(id);
   if (!banner) return;
+  handoffFocus(banner, bannerFallbacks(id, banner), { preventScroll: true });
   banner.hidden = true;
   banner.title = "";
   const textEl = $(`${id}-text`);
@@ -726,25 +749,39 @@ function editFallbackFocus(key: string | null): HTMLElement | null {
   return ($("#answers button") as HTMLElement | null) ?? ($("#add-btn") as HTMLElement | null) ?? ($("#filter") as HTMLElement | null);
 }
 
+const editValueInput = $("#edit-value") as HTMLTextAreaElement;
+const editValueError = $("#edit-value-error");
+clearOnInput(editValueInput, editValueError);
+
+function clearEditFieldErrors(): void {
+  clearFieldError(editValueInput, editValueError);
+}
+
 const editModal = createModalController($("#modal-edit") as HTMLDialogElement, {
-  onClose: () => { editingKey = null; },
+  onClose: () => {
+    editingKey = null;
+    clearModalError("#modal-edit-error");
+    clearEditFieldErrors();
+  },
   fallbackFocus: () => editFallbackFocus(null),
 });
 
 function openEditModal(a: Answer): void {
   editingKey = a.key;
   clearModalError("#modal-edit-error");
+  clearEditFieldErrors();
   ($("#edit-key") as HTMLInputElement).value = a.key;
-  ($("#edit-value") as HTMLTextAreaElement).value = a.value.join(", ");
+  editValueInput.value = a.value.join(", ");
   ($("#edit-review") as HTMLInputElement).checked = !!a.review;
   editModal.open({
-    initialFocus: $("#edit-value") as HTMLTextAreaElement,
+    initialFocus: editValueInput,
     fallbackFocus: () => editFallbackFocus(a.key),
   });
 }
 
 function closeEditModal(): void {
   clearModalError("#modal-edit-error");
+  clearEditFieldErrors();
   editModal.close();
 }
 
@@ -756,16 +793,20 @@ $("#modal-edit-save").onclick = async () => {
   if (saveBtn.disabled || working.has(saveBtn)) return;
   const key = editingKey;
   clearModalError("#modal-edit-error");
-  const next = ($("#edit-value") as HTMLTextAreaElement).value.trim();
+  const next = editValueInput.value.trim();
   const review = ($("#edit-review") as HTMLInputElement).checked;
   const a = current ? ownAnswer(current.answers, key) : undefined;
   const kind = a?.kind ?? "text";
   const val = kind === "checkbox" || kind === "select" || kind === "radio"
     ? next.split(",").map(s => s.trim()).filter(Boolean)
     : [next];
-  if (!next || val.length === 0) {
-    showModalError("#modal-edit-error", { line: "Answer value is required.", detail: "" });
-    ($("#edit-value") as HTMLTextAreaElement).focus();
+  if (!validateFields([
+    {
+      control: editValueInput,
+      errorEl: editValueError,
+      message: !next || val.length === 0 ? "Answer value is required." : null,
+    },
+  ])) {
     return;
   }
   const done = busy(saveBtn, "Saving…");
@@ -788,24 +829,42 @@ $("#modal-edit-save").onclick = async () => {
 
 // --- interactive add modal -------------------------------------------------------------
 
+const addLabelInput = $("#add-label") as HTMLInputElement;
+const addLabelError = $("#add-label-error");
+const addValueInput = $("#add-value") as HTMLTextAreaElement;
+const addValueError = $("#add-value-error");
+clearOnInput(addLabelInput, addLabelError);
+clearOnInput(addValueInput, addValueError);
+
+function clearAddFieldErrors(): void {
+  clearFieldError(addLabelInput, addLabelError);
+  clearFieldError(addValueInput, addValueError);
+}
+
 const addModal = createModalController($("#modal-add") as HTMLDialogElement, {
+  onClose: () => {
+    clearModalError("#modal-add-error");
+    clearAddFieldErrors();
+  },
   fallbackFocus: () => ($("#add-btn") as HTMLElement | null) ?? ($("#filter") as HTMLElement | null) ?? ($("#fill") as HTMLElement | null),
 });
 
 function openAddModal(label?: string): void {
   if (!bankReady) return;
   clearModalError("#modal-add-error");
-  ($("#add-label") as HTMLInputElement).value = typeof label === "string" ? label : "";
-  ($("#add-value") as HTMLTextAreaElement).value = "";
+  clearAddFieldErrors();
+  addLabelInput.value = typeof label === "string" ? label : "";
+  addValueInput.value = "";
   ($("#add-review") as HTMLInputElement).checked = false;
   const initialFocus = typeof label === "string" && label
-    ? ($("#add-value") as HTMLTextAreaElement)
-    : ($("#add-label") as HTMLInputElement);
+    ? addValueInput
+    : addLabelInput;
   addModal.open({ initialFocus });
 }
 
 function closeAddModal(): void {
   clearModalError("#modal-add-error");
+  clearAddFieldErrors();
   addModal.close();
 }
 
@@ -817,15 +876,13 @@ $("#modal-add-save").onclick = async () => {
   const saveBtn = $("#modal-add-save") as HTMLButtonElement;
   if (saveBtn.disabled || working.has(saveBtn)) return;
   clearModalError("#modal-add-error");
-  const label = ($("#add-label") as HTMLInputElement).value.trim();
-  const val = ($("#add-value") as HTMLTextAreaElement).value.trim();
+  const label = addLabelInput.value.trim();
+  const val = addValueInput.value.trim();
   const review = ($("#add-review") as HTMLInputElement).checked;
-  if (!label || !val) {
-    showModalError("#modal-add-error", { line: "Question label and answer value are required.", detail: "" });
-    const target = !label
-      ? ($("#add-label") as HTMLInputElement)
-      : ($("#add-value") as HTMLTextAreaElement);
-    target.focus();
+  if (!validateFields([
+    { control: addLabelInput, errorEl: addLabelError, message: label ? null : "Question or field label is required." },
+    { control: addValueInput, errorEl: addValueError, message: val ? null : "Answer value is required." },
+  ])) {
     return;
   }
   const f: FieldInfo = {
@@ -912,7 +969,7 @@ function buildBasics(): void {
       box = document.createElement("input");
       box.type = b.kind === "email" || b.kind === "tel" || b.kind === "url" ? b.kind : "text";
       box.setAttribute("autocomplete", b.autocomplete || "off");
-      if (b.list) box.placeholder = "Comma-separated, such as Go, Rust, SQL";
+      if (b.list) box.placeholder = "Go, Rust, SQL";
       box.oninput = () => { basicsTyped = true; };
       box.onkeydown = (e) => {
         if (e.key === "Enter") {
@@ -922,7 +979,17 @@ function buildBasics(): void {
       };
     }
     box.id = `basic-${b.id}`;
-    $(`#basic-${b.group}`)?.append(label, box);
+    const group = $(`#basic-${b.group}`);
+    if (b.list) {
+      const hint = document.createElement("div");
+      hint.id = `basic-${b.id}-hint`;
+      hint.className = "field-hint grid-hint";
+      hint.textContent = "Comma-separated, such as Go, Rust, SQL";
+      addDescribedBy(box, hint.id);
+      group?.append(label, box, hint);
+    } else {
+      group?.append(label, box);
+    }
   }
 }
 
@@ -1198,9 +1265,22 @@ async function runCopy(): Promise<void> {
 
 // --- home tab: which blocks show, and the dashboard -------------------------------------
 
+function homeFocusFallbacks(): Array<HTMLElement | null> {
+  return [
+    $("#tab-page"),
+    document.querySelector<HTMLButtonElement>(".tab-btn.active"),
+    $("#btn-rescan"),
+  ];
+}
+
 /** Show the blocks the view calls for and hide the rest. home.ts decides the view; this only toggles. */
 function setHomeView(view: HomeView): void {
   const s = viewSections(view);
+  const outgoing: Array<HTMLElement | null> = [];
+  if (!s.form) outgoing.push($("#form-view"), $("#form-extra"), $("#missed-card"));
+  if (!s.job) outgoing.push($("#job-area"));
+  if (!s.dashboard) outgoing.push($("#home-empty-card"));
+  const focusedOutgoing = outgoing.find(el => hasFocusWithin(el)) ?? null;
   $("#tab-page").dataset.view = view;
   $("#form-view").hidden = !s.form;
   $("#form-extra").hidden = !s.form;
@@ -1211,11 +1291,17 @@ function setHomeView(view: HomeView): void {
   $("#home-title").textContent = h.title;
   $("#home-desc").textContent = h.desc;
   renderDashboard();
+  if (focusedOutgoing) {
+    handoffFocus(focusedOutgoing, homeFocusFallbacks(), { hadFocus: true, preventScroll: true });
+  }
 }
 
 /** Profile completeness, saved-answer counts and the next step, from the bank the background returned. Nothing when it could not be read. */
 function renderDashboard(): void {
   const card = $("#home-profile");
+  if (current === null) {
+    handoffFocus(card, [$("#btn-goto-basics"), ...homeFocusFallbacks()], { preventScroll: true });
+  }
   card.hidden = current === null;
   if (!current) return;
   const c = basicsCompleteness(current, contactOverlay);
@@ -1230,6 +1316,9 @@ function renderDashboard(): void {
   const answers = `${compactCount(s.answers)} saved ${s.answers === 1 ? "answer" : "answers"}`;
   $("#profile-meta").textContent = `${c.filled} of ${c.total} basics · ${answers} · ${mode === "mac-app" ? "kept by the Mac app" : "kept in this browser"}`;
   const next = $("#btn-profile-next");
+  if (step === null) {
+    handoffFocus(next, [$("#btn-goto-basics"), ...homeFocusFallbacks()], { preventScroll: true });
+  }
   next.hidden = step === null;
   if (step) {
     next.textContent = step.button;
@@ -1395,6 +1484,11 @@ function renderFrames(t: TabCoverage): void {
   $("#framebox").hidden = list.childElementCount === 0;
 }
 
+function hideAppliedRow(row: HTMLElement): void {
+  handoffFocus(row, homeFocusFallbacks(), { preventScroll: true });
+  row.hidden = true;
+}
+
 /**
  * A page Vani tracks as a job: offer to mark it Applied.
  */
@@ -1403,7 +1497,7 @@ async function appliedRow(tabId: number, url: string | undefined, seq: number): 
   const text = $("#applied-text");
   const yes = $("#applied-yes") as HTMLButtonElement;
   const no = $("#applied-no") as HTMLButtonElement;
-  row.hidden = true;
+  hideAppliedRow(row);
   let offer = (await bg<{ offer?: Offer | null }>({ type: "appliedPending", tabId }).catch(() => undefined))?.offer ?? null;
   if (closed || seq !== rescanSeq) return;
   if (!offer && url) {
@@ -1412,7 +1506,7 @@ async function appliedRow(tabId: number, url: string | undefined, seq: number): 
     offer = r?.offer ?? null;
   }
   if (!offer) {
-    row.hidden = true;
+    hideAppliedRow(row);
     return;
   }
   const subject = offerSubject(offer);
@@ -1422,6 +1516,7 @@ async function appliedRow(tabId: number, url: string | undefined, seq: number): 
   row.hidden = false;
   yes.onclick = async () => {
     if (closed || seq !== rescanSeq) return;
+    handoffFocus(row, homeFocusFallbacks(), { preventScroll: true });
     yes.disabled = no.disabled = true;
     const r: { ok?: boolean; error?: string; code?: string } | undefined = await bg<{ ok?: boolean; error?: string; code?: string }>({ type: "appliedMark", tabId, key: offer.key })
       .catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
@@ -1433,6 +1528,7 @@ async function appliedRow(tabId: number, url: string | undefined, seq: number): 
     }
     if (r?.ok) {
       text.textContent = `Marked ${subject} as Applied.`;
+      handoffFocus(row, homeFocusFallbacks(), { preventScroll: true });
       yes.hidden = no.hidden = true;
       toast(`Marked ${subject} as Applied!`);
     } else {
@@ -1444,7 +1540,7 @@ async function appliedRow(tabId: number, url: string | undefined, seq: number): 
     if (closed || seq !== rescanSeq) return;
     await bg({ type: "appliedDismiss", tabId }).catch(() => undefined);
     if (closed || seq !== rescanSeq) return;
-    row.hidden = true;
+    hideAppliedRow(row);
   };
 }
 
@@ -1456,15 +1552,22 @@ function initTabs(): void {
     if (basicsTyped && target !== "basics") {
       void saveBasics();
     }
+    const panes = Array.from(document.querySelectorAll<HTMLElement>(".tab-pane"));
+    const outgoingPane = panes.find(p => p.classList.contains("active")) ?? null;
+    const targetPane = panes.find(p => p.id === `tab-${target}`) ?? document.querySelector<HTMLElement>(`#tab-${target}`);
+    const hadFocus = !!outgoingPane && outgoingPane !== targetPane && hasFocusWithin(outgoingPane);
     tabs.forEach(t => {
       const selected = t === btn;
       t.classList.toggle("active", selected);
       t.setAttribute("aria-selected", String(selected));
       t.setAttribute("tabindex", selected ? "0" : "-1");
     });
-    document.querySelectorAll<HTMLElement>(".tab-pane").forEach(pane => {
+    panes.forEach(pane => {
       pane.classList.toggle("active", pane.id === `tab-${target}`);
     });
+    if (hadFocus) {
+      handoffFocus(outgoingPane, [targetPane, btn, $("#btn-rescan")], { hadFocus: true, preventScroll: true });
+    }
   };
   tabs.forEach((btn, idx) => {
     btn.onclick = () => activateTab(btn);
@@ -1588,17 +1691,24 @@ function renderPortal(portal?: PortalInfo): void {
 }
 
 /** "Track in Vani" for the posting on this page: only for an http(s) page with a title, sent as the scraper's Track button sends it. */
-function renderJobActions(job: JobInfo | undefined, pageUrl: string | undefined): void {
+function renderJobActions(job: JobInfo | undefined, pageUrl: string | undefined, pageTitle?: string): void {
   const row = $("#job-actions");
   if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) { row.hidden = true; return; } // tracking a posting sends it to the vani daemon: not in the store build
   const btn = $("#job-track") as HTMLButtonElement;
-  const title = typeof job?.title === "string" ? job.title.trim() : "";
-  row.hidden = !title || !pageUrl || !/^https?:\/\//i.test(pageUrl);
+  const rawTitle = typeof job?.title === "string" ? job.title.trim() : "";
+  row.hidden = !rawTitle || !pageUrl || !/^https?:\/\//i.test(pageUrl);
   btn.onclick = async () => {
     btn.disabled = true;
     try {
       const url = scrubPageUrl(pageUrl ?? "");
-      const r = await sendToVani({ pageUrl: url, pageTitle: "", jobs: [{ title, company: job?.company?.trim() || host, location: "", url, snippet: "" }] }, false);
+      const title = clipBytes(rawTitle, MAX_TITLE);
+      const company = clipBytes((typeof job?.company === "string" ? job.company.trim() : "") || host, MAX_COMPANY);
+      const location = typeof job?.location === "string" ? normalizeCapturedLocation(job.location) : "";
+      const rawDescription = typeof job?.description === "string" ? job.description.trim() : "";
+      const snippet = rawDescription ? excerpt(rawDescription).text : "";
+      const rawPageTitle = typeof pageTitle === "string" ? pageTitle.trim() : "";
+      const boundedPageTitle = rawPageTitle ? clipBytes(rawPageTitle, MAX_PAGE_TITLE) : "";
+      const r = await sendToVani({ pageUrl: url, pageTitle: boundedPageTitle, jobs: [{ title, company, location, url, snippet }] }, false);
       status(r.ok ? `Vani: ${r.text}.` : r.text, r.ok ? "ok" : "error");
     } finally {
       btn.disabled = false;
@@ -1649,22 +1759,31 @@ function renderJobDetails(job?: JobInfo, pageUrl?: string): void {
   }
 
   if (toggleBtn && fullDescEl) {
+    if (jobDescOverflowTarget !== fullDescEl) {
+      jobDescOverflow?.disconnect();
+      jobDescOverflow = observeOverflowTabindex(fullDescEl, "Full job description");
+      jobDescOverflowTarget = fullDescEl;
+    }
     toggleBtn.setAttribute("aria-expanded", "false");
     fullDescEl.style.display = "none";
     if (desc && desc.length > 200) {
       toggleBtn.style.display = "inline-flex";
       toggleBtn.textContent = "Show full description ▾";
       fullDescEl.textContent = desc;
+      jobDescOverflow?.sync();
       let expanded = false;
       toggleBtn.onclick = () => {
         expanded = !expanded;
         fullDescEl.style.display = expanded ? "block" : "none";
         toggleBtn.setAttribute("aria-expanded", String(expanded));
         toggleBtn.textContent = expanded ? "Hide description ▴" : "Show full description ▾";
+        jobDescOverflow?.sync();
       };
     } else {
       toggleBtn.style.display = "none";
       toggleBtn.onclick = null;
+      fullDescEl.textContent = "";
+      jobDescOverflow?.sync();
     }
   }
 
@@ -2093,17 +2212,28 @@ function prefillJobSites(bank: Bank | null): void {
 
 /** The job-site buttons: each opens that site's own search in a new tab, on the user's click, and reads nothing from it. */
 function initJobSites(): void {
+  const q = $("#jobsite-q") as HTMLInputElement | null;
+  const errEl = $("#jobsite-error") as HTMLElement | null;
+  clearOnInput(q, errEl);
   for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>("[data-jobsite]"))) {
     btn.onclick = async () => {
       const site = JOB_SITES.find(s => s.id === btn.dataset.jobsite);
       if (!site) return;
-      const terms = ($("#jobsite-q") as HTMLInputElement | null)?.value ?? "";
+      const terms = q?.value ?? "";
       const location = ($("#jobsite-loc") as HTMLInputElement | null)?.value ?? "";
       const url = searchUrl(site.id, terms, location);
       if (!url) {
-        toast(terms.trim() ? `${site.name} searches need letters or digits in the job title.` : "Type a job title or keywords first.");
+        const msg = terms.trim()
+          ? `${site.name} searches need letters or digits in the job title.`
+          : "Type a job title or keywords first.";
+        if (q && errEl) {
+          setFieldError(q, errEl, msg, { focus: true });
+        } else {
+          toast(msg);
+        }
         return;
       }
+      clearFieldError(q, errEl);
       try {
         await chrome.tabs.create({ url });
       } catch (e) {
@@ -2393,7 +2523,10 @@ async function rescanTab(notify = false): Promise<void> {
   const rescanBtn = $("#btn-rescan");
   if (rescanBtn) rescanBtn.classList.add("spinning");
   const emptyRescan = $("#btn-empty-rescan") as HTMLButtonElement | null;
-  if (emptyRescan) emptyRescan.disabled = true;
+  if (emptyRescan) {
+    handoffFocus(emptyRescan, homeFocusFallbacks(), { preventScroll: true });
+    emptyRescan.disabled = true;
+  }
 
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -2417,7 +2550,7 @@ async function rescanTab(notify = false): Promise<void> {
         })
         .catch(() => { if (!closed && seq === rescanSeq) syncCrawlButtons(false); });
     } else {
-      $("#applied").hidden = true;
+      hideAppliedRow($("#applied"));
     }
     void resumeRow(tab?.url, {
       row: $("#resume"), name: $("#resume-name"), status: $("#resume-status"),
@@ -2482,7 +2615,7 @@ async function rescanTab(notify = false): Promise<void> {
       if (current) status(""); // keep "Could not read your saved answers" when that is why the dashboard has no profile
       updateMeter(t.tabCoverage.total);
     }
-    renderJobActions(t.job, tab?.url);
+    renderJobActions(t.job, tab?.url, tab?.title);
     setHomeView(view);
     void followRow(t, homeInput, view, tab, seq);
     if (notify) toast("Tab scan refreshed!");
@@ -2944,13 +3077,30 @@ if (storageRetryBtn) {
 // The card shows when answers live in this browser, and while an encrypted browser copy waits to move to the Mac
 // app (Unlock only): the Mac app's bank is its own file (vaultview.ts).
 
-function setVaultError(msg: string | FriendlyError | null): void {
-  const box = $("#vault-error");
-  const text = $("#vault-error-text");
+function setVaultError(msg: string | FriendlyError | null, opts: { invalid?: boolean; focus?: boolean } = {}): void {
+  const box = $("#vault-error") as HTMLElement | null;
+  const text = $("#vault-error-text") as HTMLElement | null;
+  const pass = $("#vault-passphrase") as HTMLInputElement | null;
   if (!box || !text) return;
-  box.hidden = !msg;
-  text.textContent = !msg ? "" : typeof msg === "string" ? msg : msg.line;
-  box.title = msg && typeof msg !== "string" ? msg.detail : "";
+  if (!msg) {
+    clearFieldError(pass, box, { textEl: text });
+    return;
+  }
+  const line = typeof msg === "string" ? msg : msg.line;
+  const detail = typeof msg === "string" ? "" : msg.detail;
+  const passRow = $("#vault-passphrase-row");
+  const passVisible = !!pass && (!passRow || !passRow.hidden);
+  if (opts.invalid && passVisible) {
+    setFieldError(pass, box, line, { textEl: text, detail, focus: opts.focus });
+  } else {
+    if (pass) {
+      pass.removeAttribute("aria-invalid");
+      removeDescribedBy(pass, box.id);
+    }
+    text.textContent = line;
+    box.title = detail;
+    box.hidden = false;
+  }
 }
 
 let currentVaultStatus: VaultStatus | null = null;
@@ -2967,6 +3117,11 @@ function renderVault(vault: VaultStatus): void {
   const orphan = $("#vault-orphaned-banner");
   if (orphan) orphan.hidden = !v.orphanedBanner;
   $("#vault-passphrase-row").hidden = !v.passphraseRow;
+  if (!v.passphraseRow) {
+    const pass = $("#vault-passphrase");
+    pass?.removeAttribute("aria-invalid");
+    removeDescribedBy(pass, "vault-error");
+  }
   $("#vault-enable").hidden = !v.enable;
   $("#vault-unlock").hidden = !v.unlock;
   $("#vault-lock").hidden = !v.lock;
@@ -2988,30 +3143,52 @@ async function refreshVault(): Promise<void> {
 function wireVaultControls(): void {
   const pass = $("#vault-passphrase") as HTMLInputElement | null;
   if (!pass) return;
+  const vaultError = $("#vault-error") as HTMLElement | null;
+  const vaultErrorText = $("#vault-error-text") as HTMLElement | null;
+  clearOnInput(pass, vaultError, { textEl: vaultErrorText });
   const take = (): string => { const v = pass.value; pass.value = ""; return v; };
-  const run = async (msg: ExtensionToBackground, fallback: string, done: string): Promise<void> => {
+  // Each vault action takes a sequence number: a failed one shows its error
+  // after its status refresh only if no later action started meanwhile, so a
+  // retry that succeeded is not painted with the earlier attempt's error.
+  let runSeq = 0;
+  const run = async (msg: ExtensionToBackground, fallback: string, done: string, markPassphrase = false): Promise<void> => {
+    const seq = ++runSeq;
     setVaultError(null);
     const res = await bgMutate<{ vault?: VaultStatus }>(msg, fallback);
-    if (!res.ok) { setVaultError(res.error); await refreshVault(); return; }
+    if (!res.ok) {
+      await refreshVault();
+      if (seq !== runSeq) return;
+      setVaultError(res.error, { invalid: markPassphrase, focus: markPassphrase });
+      return;
+    }
     if (res.data?.vault) renderVault(res.data.vault);
     toast(done);
     await refresh({ reloadContacts: false });
   };
   $("#vault-enable").onclick = () => {
+    if (pass.value.length < 8) {
+      setVaultError("The passphrase needs at least 8 characters.", { invalid: true, focus: true });
+      return;
+    }
     const passphrase = take();
-    if (passphrase.length < 8) { setVaultError("The passphrase needs at least 8 characters."); return; }
-    void run({ type: "vaultEnable", passphrase }, "Could not encrypt the answers.", "Answers in this browser are encrypted.");
+    void run({ type: "vaultEnable", passphrase }, "Could not encrypt the answers.", "Answers in this browser are encrypted.", true);
   };
   $("#vault-unlock").onclick = () => {
+    if (!pass.value) {
+      setVaultError("Enter your vault passphrase.", { invalid: true, focus: true });
+      return;
+    }
     const passphrase = take();
-    if (!passphrase) { setVaultError("Enter your vault passphrase."); return; }
-    void run({ type: "vaultUnlock", passphrase }, "Wrong passphrase.", "Unlocked until the browser quits.");
+    void run({ type: "vaultUnlock", passphrase }, "Wrong passphrase.", "Unlocked until the browser quits.", true);
   };
   $("#vault-lock").onclick = () => { void run({ type: "vaultLock" }, "Could not lock the vault.", "Vault locked."); };
   $("#vault-disable").onclick = () => {
+    if (!pass.value) {
+      setVaultError("Enter your current passphrase to turn encryption off.", { invalid: true, focus: true });
+      return;
+    }
     const passphrase = take();
-    if (!passphrase) { setVaultError("Enter your current passphrase to turn encryption off."); return; }
-    void run({ type: "vaultDisable", passphrase }, "Could not turn encryption off.", "Encryption is off; answers are kept.");
+    void run({ type: "vaultDisable", passphrase }, "Could not turn encryption off.", "Encryption is off; answers are kept.", true);
   };
   $("#vault-keep-os-disk").onclick = () => { void run({ type: "vaultKeepOsDisk" }, "Could not save the choice.", "Keeping disk protection."); };
   const reset = $("#vault-reset") as HTMLButtonElement;

@@ -463,58 +463,16 @@ func TestDupText(t *testing.T) {
 	}
 }
 
-func TestTitleIndex(t *testing.T) {
-	x := NewTitleIndex()
-	if !x.Add("Backend Engineer", "Build services in Go") || x.Title("Build services in Go") != "Backend Engineer" {
-		t.Fatal("recorded title not found")
-	}
-	if x.Add("", "d") || x.Add("T", "  ") {
-		t.Error("blank input recorded")
-	}
-	// The same description under another title is ambiguous for both.
-	x.Add("Backend Engineer (Remote)", "Build services in Go")
-	if got := x.Title("Build services in Go"); got != "" {
-		t.Errorf("ambiguous description gave %q", got)
-	}
-	// Repeating the same title is not ambiguity.
-	y := NewTitleIndex()
-	y.Add("A", "d1")
-	y.Add("A", "d1")
-	if y.Title("d1") != "A" {
-		t.Error("repeat made it ambiguous")
-	}
-	// The key is the whole description, not the embedded first kilobyte: a
-	// different tail is a different posting and finds no title.
-	long := strings.Repeat("x", MaxDupTextBytes)
-	y.Add("Long", long+" tail one")
-	if y.Title(long+" tail one") != "Long" {
-		t.Error("lookup by the whole description failed")
-	}
-	if y.Title(long+" a different tail") != "" {
-		t.Error("a different tail found the title of another posting")
-	}
-	var nilIdx *TitleIndex
-	if nilIdx.Title("d1") != "" {
-		t.Error("nil index")
-	}
-	if y.Title("never added") != "" {
-		t.Error("unknown description")
-	}
-}
-
 func TestNewTitledSimilarity(t *testing.T) {
 	ctx := context.Background()
 	desc := "Build and run backend services in production"
 	a, b := desc+" for payments", desc+" for payments team"
-	titles := NewTitleIndex()
-	titles.Add("Backend Engineer", a)
-	titles.Add("Pastry Chef", b)
 	s := labelSpy()
-	with, ok, err := NewTitledSimilarity(s, nil, titles)(ctx, a, b)
+	with, ok, err := NewTitledSimilarity(s, nil)(ctx, "Backend Engineer", a, "Pastry Chef", b)
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	without, ok, err := NewSimilarity(labelSpy(), nil)(ctx, a, b)
+	without, ok, err := NewSimilarity(labelSpy(), nil)(ctx, "Backend Engineer", a, "Pastry Chef", b)
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
@@ -530,12 +488,12 @@ func TestNewTitledSimilarity(t *testing.T) {
 	if !saw {
 		t.Errorf("the title was not embedded: %q", s.texts)
 	}
-	// A title the index does not know leaves that side description-only, still a reading.
-	if _, ok, err := NewTitledSimilarity(labelSpy(), nil, NewTitleIndex())(ctx, a, b); err != nil || !ok {
-		t.Errorf("empty index: %v %v", ok, err)
+	// Empty titles leave both sides description-only, still a reading.
+	if _, ok, err := NewTitledSimilarity(labelSpy(), nil)(ctx, "", a, "", b); err != nil || !ok {
+		t.Errorf("empty titles: %v %v", ok, err)
 	}
 	// Same description, same title: identical text, cosine 1.
-	if cos, ok, err := NewTitledSimilarity(labelSpy(), nil, titles)(ctx, a, a); err != nil || !ok || cos != 1 {
+	if cos, ok, err := NewTitledSimilarity(labelSpy(), nil)(ctx, "Backend Engineer", a, "Backend Engineer", a); err != nil || !ok || cos != 1 {
 		t.Errorf("identical: %v %v %v", cos, ok, err)
 	}
 }
@@ -545,25 +503,25 @@ func TestNewSimilarity(t *testing.T) {
 	c := openVC(t, t.TempDir(), 0)
 	sim := NewSimilarity(s, c)
 	ctx := context.Background()
-	cos, ok, err := sim(ctx, "Senior engineer LinkedIn profile URL", "Senior engineer LinkedIn URL")
+	cos, ok, err := sim(ctx, "", "Senior engineer LinkedIn profile URL", "", "Senior engineer LinkedIn URL")
 	if err != nil || !ok || cos < 0.8 {
 		t.Fatalf("%v %v %v", cos, ok, err)
 	}
-	if cos, ok, err := sim(ctx, "same text", "same text"); err != nil || !ok || cos < 0.9999 {
+	if cos, ok, err := sim(ctx, "A", "same text", "B", "same text"); err != nil || !ok || cos < 0.9999 {
 		t.Errorf("identical: %v %v %v", cos, ok, err)
 	}
-	if _, ok, err := sim(ctx, "", "something"); ok || err != nil {
+	if _, ok, err := sim(ctx, "A", "", "B", "something"); ok || err != nil {
 		t.Errorf("blank: ok=%v err=%v, want no reading and no error", ok, err)
 	}
 	// The second look at the same pair costs no embedding.
 	n := s.count()
-	if _, _, err := sim(ctx, "Senior engineer LinkedIn profile URL", "Senior engineer LinkedIn URL"); err != nil || s.count() != n {
+	if _, _, err := sim(ctx, "", "Senior engineer LinkedIn profile URL", "", "Senior engineer LinkedIn URL"); err != nil || s.count() != n {
 		t.Errorf("re-embedded a cached pair: %d -> %d, %v", n, s.count(), err)
 	}
 	// Only the first kilobyte is embedded.
 	long := strings.Repeat("x", MaxDupTextBytes) + " tail that must not matter"
 	s2 := labelSpy()
-	if _, _, err := NewSimilarity(s2, nil)(ctx, long, long+"more"); err != nil {
+	if _, _, err := NewSimilarity(s2, nil)(ctx, "", long, "", long+"more"); err != nil {
 		t.Fatal(err)
 	}
 	for _, tx := range s2.texts {
@@ -576,15 +534,15 @@ func TestNewSimilarity(t *testing.T) {
 	bad.hook = func(context.Context, []string, Kind, int) ([][]float32, error, bool) {
 		return nil, fmt.Errorf("%w: down", ErrUnavailable), true
 	}
-	if cos, ok, err := NewSimilarity(bad, nil)(ctx, "a b", "c d"); ok || cos != 0 || !errors.Is(err, ErrUnavailable) {
+	if cos, ok, err := NewSimilarity(bad, nil)(ctx, "", "a b", "", "c d"); ok || cos != 0 || !errors.Is(err, ErrUnavailable) {
 		t.Errorf("unavailable: %v %v %v", cos, ok, err)
 	}
-	if _, ok, err := NewSimilarity(nil, nil)(ctx, "a b", "c d"); ok || !errors.Is(err, ErrUnavailable) {
+	if _, ok, err := NewSimilarity(nil, nil)(ctx, "", "a b", "", "c d"); ok || !errors.Is(err, ErrUnavailable) {
 		t.Errorf("nil embedder: %v %v", ok, err)
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, ok, err := NewSimilarity(labelSpy(), nil)(cctx, "a b", "c d"); ok || err == nil {
+	if _, ok, err := NewSimilarity(labelSpy(), nil)(cctx, "", "a b", "", "c d"); ok || err == nil {
 		t.Errorf("canceled: %v %v", ok, err)
 	}
 }

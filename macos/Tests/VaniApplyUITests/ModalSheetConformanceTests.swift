@@ -2,8 +2,8 @@ import Foundation
 import XCTest
 
 /// Static conformance guard over `macos/Sources/VaniApply/` ensuring that every `.sheet`
-/// presentation uses the shared modal container (`AdaptiveModalSheet` or `AdaptiveSheetContainer`),
-/// supports Escape dismissal, and that the sheet error scope stays opt-in.
+/// presentation uses the shared modal container (`AdaptiveModalSheet` or `AdaptiveSheetContainer`)
+/// with a structured `title:` heading, supports Escape dismissal, and keeps the sheet error scope opt-in.
 final class ModalSheetConformanceTests: XCTestCase {
     private var sourcesDirectory: URL {
         URL(fileURLWithPath: #filePath)
@@ -257,11 +257,12 @@ final class ModalSheetConformanceTests: XCTestCase {
         )
     }
 
-    /// The arguments of every `AdaptiveModalSheet(...)` call in `body`, parentheses balanced.
-    private func adaptiveModalSheetArguments(in body: String) -> [String] {
+    /// The arguments of every `<name>(...)` call in `body`, parentheses balanced.
+    private func callArguments(named name: String, in body: String) -> [String] {
         var results: [String] = []
         var searchFrom = body.startIndex
-        while let range = body.range(of: "AdaptiveModalSheet(", range: searchFrom..<body.endIndex) {
+        let prefix = "\(name)("
+        while let range = body.range(of: prefix, range: searchFrom..<body.endIndex) {
             var depth = 1
             var i = range.upperBound
             while i < body.endIndex, depth > 0 {
@@ -272,6 +273,44 @@ final class ModalSheetConformanceTests: XCTestCase {
             searchFrom = i
         }
         return results
+    }
+
+    /// The arguments of every `AdaptiveModalSheet(...)` call in `body`, parentheses balanced.
+    private func adaptiveModalSheetArguments(in body: String) -> [String] {
+        callArguments(named: "AdaptiveModalSheet", in: body)
+    }
+
+    /// Enforces that `AdaptiveSheetContainer` and `AdaptiveModalSheet` require a structured `title: String`,
+    /// render it with `.accessibleHeading(.h1)`, do not accept freeform `@ViewBuilder header:` closures,
+    /// and that every call site passes `title:`.
+    func testModalSheetsUseStructuredTitleAndRenderH1Heading() throws {
+        let sources = try loadSources()
+        let views = try indexViewStructs(in: sources)
+
+        let container = try XCTUnwrap(views["AdaptiveSheetContainer"]?.body, "AdaptiveSheetContainer not found")
+        XCTAssertTrue(container.contains("let title: String"), "AdaptiveSheetContainer must store a required title: String")
+        XCTAssertTrue(container.contains(".accessibleHeading(.h1)"), "AdaptiveSheetContainer must render its title with .accessibleHeading(.h1)")
+        XCTAssertFalse(container.contains("@ViewBuilder header:"), "AdaptiveSheetContainer must not accept an untyped @ViewBuilder header: closure")
+
+        let modalSheet = try XCTUnwrap(views["AdaptiveModalSheet"]?.body, "AdaptiveModalSheet not found")
+        XCTAssertTrue(modalSheet.contains("let title: String"), "AdaptiveModalSheet must store a required title: String")
+        XCTAssertFalse(modalSheet.contains("@ViewBuilder header:"), "AdaptiveModalSheet must not accept an untyped @ViewBuilder header: closure")
+
+        var checkedCalls = 0
+        var violations: [String] = []
+        for (file, content) in sources.sorted(by: { $0.key < $1.key }) {
+            for containerName in ["AdaptiveSheetContainer", "AdaptiveModalSheet"] {
+                for args in callArguments(named: containerName, in: content) {
+                    checkedCalls += 1
+                    if args.range(of: #"\btitle\s*:"#, options: .regularExpression) == nil {
+                        violations.append("\(file): \(containerName) call is missing a structured title: argument")
+                    }
+                }
+            }
+        }
+
+        XCTAssertGreaterThanOrEqual(checkedCalls, 13, "Expected at least 13 modal sheet container calls in VaniApply")
+        XCTAssertTrue(violations.isEmpty, "Structured sheet title violations:\n" + violations.joined(separator: "\n"))
     }
 
     /// The sheet error scope is opt-in: `AdaptiveModalSheet` installs `.sheetErrorScope` only for a sheet

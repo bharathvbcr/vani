@@ -18,16 +18,38 @@ enum InsightsLayoutMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// Presentation mode for the `Relevance × age` card: scatter plot (`chart`) or
+/// keyboard-navigable data table (`table`).
+enum ScatterPresentationMode: String, CaseIterable, Identifiable {
+    case chart
+    case table
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .chart: "Chart"
+        case .table: "Table"
+        }
+    }
+}
+
 /// Charts over the jobs the list currently selects (view, search and
 /// filters): where relevance and freshness fall, how triage read the roles,
 /// which skills they ask for and who is hiring. The scores are Vani's
 /// display-only ones (`vani jobs`); nothing here changes what the engine keeps.
 struct InsightsPanel: View {
     @Environment(JobsModel.self) private var jobs
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Maximum height of the expanded grid's scroll region, supplied by `JobsView`
     /// relative to the window height so `JobList` and `JobDetail` stay visible.
     var maxExpandedHeight: CGFloat? = nil
     @State private var layoutMode: InsightsLayoutMode = .strip
+    @State private var scatterMode: ScatterPresentationMode = .chart
+
+    private var usesGridLayout: Bool {
+        AdaptiveGridLayout.usesGridLayout(requestedGrid: layoutMode == .grid, dynamicTypeSize: dynamicTypeSize)
+    }
 
     private var resolvedMaxExpandedHeight: CGFloat {
         maxExpandedHeight ?? 360
@@ -51,7 +73,7 @@ struct InsightsPanel: View {
         VStack(alignment: .leading, spacing: 8) {
             summary
             if let stats = jobs.stats {
-                if layoutMode == .grid {
+                if usesGridLayout {
                     ScrollView(.vertical) {
                         AdaptiveMetricGrid(minItemWidth: 320, maxColumns: 3, spacing: 12) {
                             cardsContent(stats: stats)
@@ -86,21 +108,39 @@ struct InsightsPanel: View {
 
     @ViewBuilder
     private func cardsContent(stats: JobsStats) -> some View {
-        let scrollsBars = layoutMode == .strip
-        card("Relevance × age", help: "Each dot is a role in the list: up is more relevant, left is newer. Triangles are dated by when Vani first saw them; the board gave no date. Click a dot to open it.", minExpandedHeight: 185) {
-            RelevanceScatter()
+        let scrollsBars = !usesGridLayout
+        ScaledAnalyticsCard(
+            "Relevance × age",
+            help: "Each dot is a role in the list: up is more relevant, left is newer. Triangles are dated by when Vani first saw them; the board gave no date. Click a dot or switch to Table mode to inspect and open roles.",
+            expanded: usesGridLayout,
+            minExpandedHeight: 185
+        ) {
+            Picker("Relevance × age presentation", selection: $scatterMode) {
+                ForEach(ScatterPresentationMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
+            .accessibilityLabel("Relevance × age presentation")
+            .accessibilityIdentifier("insights.scatter.presentation")
+            .help(scatterMode == .chart ? "Switch to accessible data table" : "Switch to scatter chart")
+        } content: {
+            RelevanceScatter(presentation: scatterMode)
         }
         card("Role fit", help: "How triage read each role against your target roles. Click a bar to filter by it.") {
             FitBars(stats: stats, scrollsVertically: scrollsBars)
         }
-        SkillsToBuildCard(expanded: layoutMode == .grid)
+        SkillsToBuildCard(expanded: usesGridLayout)
         card("Age", help: "How long ago roles were posted. The lighter part is dated by first sight, an upper bound on age.", minExpandedHeight: 185) {
             AgeBars(stats: stats)
         }
-        card("Top keywords", help: "Skills and tools the most roles mention, without each company's standard blurb. Green: your target summary names it.") {
+        card("Top keywords", help: "Skills and tools the most roles mention, without each company's standard blurb. Rows marked with a Target badge are named in your target summary.") {
             KeywordBars(stats: stats, scrollsVertically: scrollsBars)
         }
-        card("Companies", help: "Roles per company; the darker part is roles triage read as a strong fit.") {
+        card("Companies", help: "Roles per company, with each row's total count and strong-fit count shown beside the bar.") {
             CompanyBars(stats: stats, scrollsVertically: scrollsBars)
         }
         if let pay = stats.salary {
@@ -121,6 +161,7 @@ struct InsightsPanel: View {
             if let s = jobs.stats {
                 let basis = basisText(s)
                 Text("\(s.total) \(s.total == 1 ? "role" : "roles")").font(.headline)
+                    .accessibleHeading(.h2)
                 Text(verbatim: basis)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -175,26 +216,21 @@ struct InsightsPanel: View {
         minExpandedHeight: CGFloat = 150,
         @ViewBuilder content: () -> C
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.subheadline.bold())
-            if layoutMode == .grid {
-                content()
-                    .frame(maxWidth: .infinity, minHeight: minExpandedHeight, alignment: .topLeading)
-            } else {
-                content()
-                    .frame(width: 260, height: 150, alignment: .topLeading)
-            }
-        }
-        .frame(maxWidth: layoutMode == .grid ? .infinity : nil, maxHeight: layoutMode == .grid ? .infinity : nil, alignment: .topLeading)
-        .cardStyle(padding: 8, cornerRadius: 8)
-        .help(help)
+        ScaledAnalyticsCard(
+            title,
+            help: help,
+            expanded: usesGridLayout,
+            minExpandedHeight: minExpandedHeight,
+            content: content
+        )
     }
 }
 
 // MARK: - Charts
 
-private struct RelevanceScatter: View {
+struct RelevanceScatter: View {
     @Environment(JobsModel.self) private var jobs
+    var presentation: ScatterPresentationMode = .chart
     /// Ages past a year are drawn at the edge, and the axis is square-root
     /// scaled, so the recent weeks spread out while months-old roles bunch up.
     static let maxAge = 365
@@ -203,6 +239,8 @@ private struct RelevanceScatter: View {
         let pts = jobs.pageIndex.scatterPoints
         if pts.isEmpty {
             ContentUnavailableView("No dated roles", systemImage: "circle.dotted")
+        } else if presentation == .table {
+            RelevanceScatterTable(points: pts)
         } else {
             Chart(pts) { job in
                 PointMark(
@@ -215,7 +253,7 @@ private struct RelevanceScatter: View {
                 .opacity(0.8)
             }
             .chartForegroundStyleScale(domain: fitDomain, range: fitDomain.map { fitColor(label: $0) })
-            .chartLegend(.hidden)
+            .chartLegend(position: .bottom, alignment: .leading, spacing: 4)
             .chartXScale(domain: 0 ... Self.maxAge, type: .squareRoot)
             .chartXAxis { AxisMarks(values: [0, 7, 30, 90, 180, 365]) }
             .chartYScale(domain: 0 ... 100)
@@ -229,6 +267,119 @@ private struct RelevanceScatter: View {
     }
 
     private var fitDomain: [String] { (Job.roleFitOrder + ["none"]).map { Job.label(for: $0) } }
+
+    /// VoiceOver description of a scatter point or table row, always including role fit,
+    /// relevance, age, and date source.
+    nonisolated static func pointAccessibilityLabel(_ job: Job) -> String {
+        var parts = [job.title, job.company]
+        let fitLabel = Job.label(for: job.triage?["role_fit"] ?? "none")
+        parts.append("fit \(fitLabel)")
+        if let r = job.relevance, r.isFinite {
+            parts.append("relevance \(Int(min(max(r, 0), 100).rounded()))")
+        }
+        if let age = job.ageDays {
+            parts.append(age == 0 ? "today" : "\(age) \(age == 1 ? "day" : "days") old")
+        }
+        parts.append(job.freshSource == .seen ? "dated by first sight" : "dated by board")
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// Synchronized, keyboard-navigable table alternative for `RelevanceScatter` with 24pt
+/// selectable rows displaying title, fit tier, relevance, age, and date source.
+private struct RelevanceScatterTable: View {
+    @Environment(JobsModel.self) private var jobs
+    let points: [Job]
+
+    var body: some View {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(points, id: \.key) { job in
+                    let isSelected = jobs.selection == job.key
+                    let fitCode = job.triage?["role_fit"] ?? "none"
+                    let fitLabel = Job.label(for: fitCode)
+                    let relevanceText: String = {
+                        guard let r = job.relevance, r.isFinite else { return "—" }
+                        return "\(Int(min(max(r, 0), 100).rounded()))"
+                    }()
+                    let ageText: String = {
+                        guard let age = job.ageDays else { return "—" }
+                        return age == 0 ? "today" : "\(age)d"
+                    }()
+                    let isSeen = job.freshSource == .seen
+
+                    Button {
+                        jobs.selection = job.key
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(Color.accentColor)
+                                    .accessibilityHidden(true)
+                            }
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(verbatim: job.title)
+                                    .font(isSelected ? .caption.bold() : .caption)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                HStack(spacing: 6) {
+                                    Text(verbatim: fitLabel)
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(
+                                            fitColor(code: fitCode).opacity(0.15),
+                                            in: Capsule()
+                                        )
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(fitColor(code: fitCode).opacity(0.6), lineWidth: 0.75)
+                                        )
+                                    Text(verbatim: "Rel \(relevanceText)")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                    Text(verbatim: ageText)
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                    Label(
+                                        isSeen ? "First seen" : "Board date",
+                                        systemImage: isSeen ? "triangle.fill" : "circle.fill"
+                                    )
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            isSelected ? Color.accentColor.opacity(0.1) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 4)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4)
+                                .strokeBorder(isSelected ? Color.accentColor : Color.secondary.opacity(0.2), lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibleHitTarget(minWidth: 24, minHeight: 24)
+                    .accessibilityLabel(RelevanceScatter.pointAccessibilityLabel(job))
+                    .accessibilitySelectable(isSelected)
+                    .accessibilityIdentifier("insights.scatter.row.\(job.key)")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.trailing, 2)
+        }
+        .scrollIndicators(.visible)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Relevance against age table for \(points.count) roles")
+    }
 }
 
 /// Renders the selected-role highlight and handles tap hit-testing apart from the
@@ -248,6 +399,7 @@ private struct RelevanceScatterOverlay: View {
                     .onTapGesture { loc in select(at: loc, geo: geo) }
                     .focusable(!points.isEmpty)
                     .focused($isFocused)
+                    .accessibleFocusRing(isFocused: isFocused, cornerRadius: 6)
                     .onKeyPress(.leftArrow) { stepSelection(by: -1); return .handled }
                     .onKeyPress(.rightArrow) { stepSelection(by: 1); return .handled }
                     .onKeyPress(.upArrow) { stepSelection(by: -1); return .handled }
@@ -257,7 +409,7 @@ private struct RelevanceScatterOverlay: View {
                     .accessibilityRepresentation {
                         VStack {
                             ForEach(points, id: \.key) { point in
-                                Button(pointAccessibilityLabel(point)) {
+                                Button(RelevanceScatter.pointAccessibilityLabel(point)) {
                                     jobs.selection = point.key
                                 }
                                 .accessibilitySelectable(jobs.selection == point.key)
@@ -295,17 +447,6 @@ private struct RelevanceScatterOverlay: View {
     private func ensureSelection() {
         guard jobs.selection == nil, let first = points.first else { return }
         jobs.selection = first.key
-    }
-
-    private func pointAccessibilityLabel(_ job: Job) -> String {
-        var parts = [job.title, job.company]
-        if let r = job.relevance, r.isFinite {
-            parts.append("relevance \(Int(min(max(r, 0), 100).rounded()))")
-        }
-        if let age = job.ageDays {
-            parts.append(age == 0 ? "today" : "\(age) \(age == 1 ? "day" : "days") old")
-        }
-        return parts.joined(separator: ", ")
     }
 
     @ViewBuilder
@@ -364,17 +505,68 @@ private struct FitBars: View {
 }
 
 /// One row of a labeled bar list: segments stack left to right.
+/// Multi-segment or highlighted rows must supply non-color metadata (`badge` or `detailText`)
+/// and an explicit `accessibilityDetail` so information is never conveyed by color alone.
 struct BarRow: Identifiable {
     var id: String
     var label: String
     var segments: [(n: Int, color: Color)]
-    var isSelected: Bool = false
+    var isSelected: Bool
+    var badge: String?
+    var detailText: String?
+    var accessibilityDetail: String?
+
     var total: Int { segments.reduce(0) { $0 + $1.n } }
+
+    /// Full VoiceOver label combining the row label, total count, and any structured detail.
+    var accessibilityLabel: String {
+        if let accessibilityDetail, !accessibilityDetail.isEmpty {
+            return "\(label): \(total), \(accessibilityDetail)"
+        }
+        return "\(label): \(total)"
+    }
+
+    init(
+        id: String,
+        label: String,
+        segments: [(n: Int, color: Color)],
+        isSelected: Bool = false,
+        badge: String? = nil,
+        detailText: String? = nil,
+        accessibilityDetail: String? = nil
+    ) {
+        let hasBadge = badge.map { !$0.isEmpty } ?? false
+        let hasDetail = detailText.map { !$0.isEmpty } ?? false
+        let hasA11yDetail = accessibilityDetail.map { !$0.isEmpty } ?? false
+        if segments.count > 1 {
+            precondition(
+                hasBadge || hasDetail,
+                "Multi-segment BarRow requires non-color badge or detailText metadata"
+            )
+            precondition(
+                hasA11yDetail,
+                "Multi-segment BarRow requires an explicit accessibilityDetail"
+            )
+        }
+        if hasBadge || hasDetail {
+            precondition(
+                hasA11yDetail,
+                "BarRow with badge or detailText requires an explicit accessibilityDetail"
+            )
+        }
+        self.id = id
+        self.label = label
+        self.segments = segments
+        self.isSelected = isSelected
+        self.badge = badge
+        self.detailText = detailText
+        self.accessibilityDetail = accessibilityDetail
+    }
 }
 
 /// Horizontal bars with the label beside each bar and the count after it:
 /// legible at card size, and each row is one accessible element. With onTap,
-/// rows are buttons.
+/// rows are 24pt minimum-target buttons with non-color selection cues.
 struct LabeledBars: View {
     let rows: [BarRow]
     var accessibilityHint: String? = nil
@@ -402,23 +594,25 @@ struct LabeledBars: View {
         // Rows are HStacks with scaled label and count widths, not GridRows:
         // modifiers on a GridRow reach each cell, which would make three
         // VoiceOver elements per row.
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             ForEach(rows) { row in
                 if let onTap {
                     Button {
                         onTap(row.id)
                     } label: {
                         barRowContent(row, top: top)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("\(row.label): \(row.total)")
+                    .accessibleHitTarget(minWidth: 24, minHeight: 24)
+                    .accessibilityLabel(row.accessibilityLabel)
                     .accessibilityHint(accessibilityHint ?? "")
                     .accessibilitySelectable(row.isSelected)
                 } else {
                     barRowContent(row, top: top)
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("\(row.label): \(row.total)")
+                        .accessibilityLabel(row.accessibilityLabel)
                 }
             }
         }
@@ -427,10 +621,19 @@ struct LabeledBars: View {
 
     private func barRowContent(_ row: BarRow, top: Int) -> some View {
         HStack(spacing: 6) {
-            Text(verbatim: row.label)
-                .font(.caption)
-                .lineLimit(1)
-                .frame(width: labelWidth, alignment: .leading)
+            HStack(spacing: 3) {
+                if row.isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
+                }
+                Text(verbatim: row.label)
+                    .font(row.isSelected ? .caption.bold() : .caption)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .frame(width: labelWidth, alignment: .leading)
             GeometryReader { geo in
                 HStack(spacing: 0) {
                     ForEach(Array(row.segments.enumerated()), id: \.offset) { _, s in
@@ -440,8 +643,27 @@ struct LabeledBars: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 2))
             }
-            .frame(minWidth: 40, maxWidth: .infinity)
+            .frame(minWidth: 32, maxWidth: .infinity)
             .frame(height: barHeight)
+            if let badge = row.badge, !badge.isEmpty {
+                Text(verbatim: badge)
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.secondary.opacity(0.6), lineWidth: 0.75)
+                    )
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            if let detailText = row.detailText, !detailText.isEmpty {
+                Text(verbatim: detailText)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
             Text("\(row.total)")
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
@@ -449,6 +671,16 @@ struct LabeledBars: View {
                 .minimumScaleFactor(0.75)
                 .frame(width: countWidth, alignment: .trailing)
         }
+        .padding(.horizontal, row.isSelected ? 4 : 2)
+        .padding(.vertical, 2)
+        .background(
+            row.isSelected ? Color.accentColor.opacity(0.1) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 4)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 4)
+                .strokeBorder(row.isSelected ? Color.accentColor : Color.clear, lineWidth: 1)
+        )
     }
 }
 
@@ -515,7 +747,14 @@ private struct KeywordBars: View {
             ContentUnavailableView("No keywords", systemImage: "text.magnifyingglass")
         } else {
             LabeledBars(rows: rows.map {
-                BarRow(id: $0.term, label: $0.term, segments: [($0.n, $0.target == true ? Color.green : Color.secondary.opacity(0.5))])
+                let isTarget = $0.target == true
+                return BarRow(
+                    id: $0.term,
+                    label: $0.term,
+                    segments: [($0.n, isTarget ? Color.green : Color.secondary.opacity(0.5))],
+                    badge: isTarget ? "Target" : nil,
+                    accessibilityDetail: isTarget ? "in target summary" : nil
+                )
             }, scrollsVertically: scrollsVertically)
         }
     }
@@ -531,14 +770,19 @@ private struct CompanyBars: View {
             ContentUnavailableView("No companies", systemImage: "building.2")
         } else {
             LabeledBars(rows: top.map {
-                BarRow(id: $0.company, label: $0.company,
-                       segments: [($0.strong, Color.green), ($0.n - $0.strong, Color.secondary.opacity(0.4))])
+                BarRow(
+                    id: $0.company,
+                    label: $0.company,
+                    segments: [($0.strong, Color.green), ($0.n - $0.strong, Color.secondary.opacity(0.4))],
+                    detailText: "\($0.strong) strong",
+                    accessibilityDetail: "\($0.strong) strong \($0.strong == 1 ? "fit" : "fits")"
+                )
             }, scrollsVertically: scrollsVertically)
         }
     }
 }
 
-/// Remote first (the darker part has a stated scope), then the states the
+/// Remote first (stated scope vs unstated), then the states the
 /// most roles name, then roles that name no state. Tapping filters.
 private struct WhereBars: View {
     @Environment(JobsModel.self) private var jobs
@@ -551,10 +795,16 @@ private struct WhereBars: View {
         let unstated = stats.remoteScope?["unstated"] ?? 0
         var rows: [BarRow] = []
         if remote > 0 {
-            rows.append(BarRow(id: Self.remoteID, label: "Remote",
-                               segments: [(remote - unstated, tint(remoteIn)),
-                                          (unstated, tint(remoteIn).opacity(0.45))],
-                               isSelected: jobs.filter.remoteOnly))
+            let stated = max(remote - unstated, 0)
+            rows.append(BarRow(
+                id: Self.remoteID,
+                label: "Remote",
+                segments: [(stated, tint(remoteIn)),
+                           (unstated, tint(remoteIn).opacity(0.45))],
+                isSelected: jobs.filter.remoteOnly,
+                detailText: "\(stated) scoped",
+                accessibilityDetail: "\(stated) with stated scope, \(unstated) unstated"
+            ))
         }
         for s in stats.statesByCount.prefix(remote > 0 ? 5 : 6) {
             let selected = jobs.filter.states.contains(s.code)

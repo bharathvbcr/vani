@@ -281,3 +281,75 @@ func TestPlaceOptionsHyphenatedStateWithTrailingUSA(t *testing.T) {
 		t.Fatalf("PlaceOptions = %+v, want an Atlanta, GA, US option", opts)
 	}
 }
+
+func TestPlaceOptionsAustralianWASA(t *testing.T) {
+	for _, tc := range []struct {
+		raw         string
+		wantState   string
+		wantInUS    bool
+		wantCountry string
+		wantOpts    int
+	}{
+		{"Perth, WA", "", false, "Australia", 1},
+		{"Perth WA", "", false, "Australia", 1},
+		{"Perth, WA, Australia", "", false, "Australia", 1},
+		{"Perth, WA (HQ)", "", false, "Australia", 1},
+		{"Subiaco, Western Australia, WA", "", false, "Australia", 1},
+		{"Adelaide, SA", "", false, "Australia", 1},
+		{"Adelaide SA", "", false, "Australia", 1},
+		{"Adelaide, SA, Australia", "", false, "Australia", 1},
+		{"Adelaide, SA (HQ)", "", false, "Australia", 1},
+		{"Seattle, WA", "WA", true, "United States", 1},
+		{"Perth, Washington", "WA", true, "United States", 1},
+		{"Perth, WA, USA", "WA", true, "United States", 1},
+		{"Perth, NY", "NY", true, "United States", 1},
+		{"Riyadh, SA", "", false, "Saudi Arabia", 1},
+		{"Remote - SA", "", false, "Saudi Arabia", 1},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			loc := Parse(tc.raw, false)
+			if len(loc.Places) != 1 {
+				t.Fatalf("Parse(%q) = %+v, want 1 place", tc.raw, loc.Places)
+			}
+			p := loc.Places[0]
+			if p.State != tc.wantState {
+				t.Errorf("Parse(%q).Places[0].State = %q, want %q", tc.raw, p.State, tc.wantState)
+			}
+			if got := PlaceInUS(p); got != tc.wantInUS {
+				t.Errorf("PlaceInUS(%+v) = %v, want %v", p, got, tc.wantInUS)
+			}
+			opts := PlaceOptions(p)
+			if len(opts) != tc.wantOpts {
+				t.Errorf("PlaceOptions(%+v) = %+v, want %d options", p, opts, tc.wantOpts)
+			}
+			if len(opts) > 0 && opts[0].Country != tc.wantCountry {
+				t.Errorf("PlaceOptions(%+v)[0].Country = %q, want %q", p, opts[0].Country, tc.wantCountry)
+			}
+			if got := Countries(loc); !slices.Equal(got, []string{tc.wantCountry}) {
+				t.Errorf("Countries(Parse(%q)) = %q, want [%q]", tc.raw, got, tc.wantCountry)
+			}
+		})
+	}
+
+	// Stored Places rebuilt from ledger preserve disambiguation and US overrides.
+	for _, tc := range []struct {
+		name        string
+		place       Place
+		wantVerdict Verdict
+		wantCountry string
+		wantState   string
+	}{
+		{"stored Perth WA", Place{Area: "Perth", Region: "WA"}, VerdictNotUS, "Australia", ""},
+		{"stored Perth WA USA", Place{Area: "Perth", Region: "WA, USA"}, VerdictUS, "United States", "WA"},
+		{"stored Adelaide SA", Place{Area: "Adelaide", Region: "SA"}, VerdictNotUS, "Australia", ""},
+		{"stored Adelaide SA Australia", Place{Area: "Adelaide", Region: "SA, Australia"}, VerdictNotUS, "Australia", ""},
+		{"stored Riyadh SA", Place{Area: "Riyadh", Region: "SA"}, VerdictNotUS, "Saudi Arabia", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := PlaceOptions(tc.place)
+			if len(opts) != 1 || opts[0].Verdict != tc.wantVerdict || opts[0].Country != tc.wantCountry || opts[0].State != tc.wantState {
+				t.Errorf("PlaceOptions(%+v) = %+v, want single (%v, %q, %q)", tc.place, opts, tc.wantVerdict, tc.wantCountry, tc.wantState)
+			}
+		})
+	}
+}
