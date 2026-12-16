@@ -36,6 +36,7 @@ import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, com
 import { type MutationResult, runMutation } from "./mutation";
 import { createModalController } from "./modal";
 import { addDescribedBy, clearFieldError, clearOnInput, removeDescribedBy, setFieldError, validateFields } from "./formvalidation";
+import { handoffFocus, hasFocusWithin, observeOverflowTabindex, type OverflowTabindexController } from "./reconcile";
 import { SUPPORT_URLS, formatExtensionDiagnostics } from "./support";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -140,7 +141,14 @@ let bankReady = false;
 let refreshSeq = 0;
 /** The popup is going away: a read that settles after this draws nothing. */
 let closed = false;
-window.addEventListener("pagehide", () => { closed = true; });
+let jobDescOverflow: OverflowTabindexController | null = null;
+let jobDescOverflowTarget: HTMLElement | null = null;
+window.addEventListener("pagehide", () => {
+  closed = true;
+  jobDescOverflow?.disconnect();
+  jobDescOverflow = null;
+  jobDescOverflowTarget = null;
+});
 let activeJob: JobInfo | undefined;
 let host = "";
 let mode: "mac-app" | "browser" = "browser";
@@ -257,9 +265,22 @@ function showBannerError(id: string, err: FriendlyError, onRetry?: () => void): 
   banner.hidden = false;
 }
 
+function bannerFallbacks(id: string, banner: HTMLElement): Array<HTMLElement | null> {
+  const activeTabBtn = document.querySelector<HTMLButtonElement>(".tab-btn.active");
+  const rescanBtn = $("#btn-rescan");
+  if (id === "#answers-error") {
+    return [$("#filter"), $("#add-btn"), $("#tab-answers"), activeTabBtn, rescanBtn];
+  }
+  if (id === "#settings-error") {
+    return [$("#selfid"), $("#disabled"), $("#tab-settings"), activeTabBtn, rescanBtn];
+  }
+  return [banner.closest<HTMLElement>(".tab-pane"), activeTabBtn, rescanBtn];
+}
+
 function clearBannerError(id: string): void {
   const banner = $(id);
   if (!banner) return;
+  handoffFocus(banner, bannerFallbacks(id, banner), { preventScroll: true });
   banner.hidden = true;
   banner.title = "";
   const textEl = $(`${id}-text`);
@@ -1244,9 +1265,22 @@ async function runCopy(): Promise<void> {
 
 // --- home tab: which blocks show, and the dashboard -------------------------------------
 
+function homeFocusFallbacks(): Array<HTMLElement | null> {
+  return [
+    $("#tab-page"),
+    document.querySelector<HTMLButtonElement>(".tab-btn.active"),
+    $("#btn-rescan"),
+  ];
+}
+
 /** Show the blocks the view calls for and hide the rest. home.ts decides the view; this only toggles. */
 function setHomeView(view: HomeView): void {
   const s = viewSections(view);
+  const outgoing: Array<HTMLElement | null> = [];
+  if (!s.form) outgoing.push($("#form-view"), $("#form-extra"), $("#missed-card"));
+  if (!s.job) outgoing.push($("#job-area"));
+  if (!s.dashboard) outgoing.push($("#home-empty-card"));
+  const focusedOutgoing = outgoing.find(el => hasFocusWithin(el)) ?? null;
   $("#tab-page").dataset.view = view;
   $("#form-view").hidden = !s.form;
   $("#form-extra").hidden = !s.form;
@@ -1257,11 +1291,17 @@ function setHomeView(view: HomeView): void {
   $("#home-title").textContent = h.title;
   $("#home-desc").textContent = h.desc;
   renderDashboard();
+  if (focusedOutgoing) {
+    handoffFocus(focusedOutgoing, homeFocusFallbacks(), { hadFocus: true, preventScroll: true });
+  }
 }
 
 /** Profile completeness, saved-answer counts and the next step, from the bank the background returned. Nothing when it could not be read. */
 function renderDashboard(): void {
   const card = $("#home-profile");
+  if (current === null) {
+    handoffFocus(card, [$("#btn-goto-basics"), ...homeFocusFallbacks()], { preventScroll: true });
+  }
   card.hidden = current === null;
   if (!current) return;
   const c = basicsCompleteness(current, contactOverlay);
@@ -1276,6 +1316,9 @@ function renderDashboard(): void {
   const answers = `${compactCount(s.answers)} saved ${s.answers === 1 ? "answer" : "answers"}`;
   $("#profile-meta").textContent = `${c.filled} of ${c.total} basics · ${answers} · ${mode === "mac-app" ? "kept by the Mac app" : "kept in this browser"}`;
   const next = $("#btn-profile-next");
+  if (step === null) {
+    handoffFocus(next, [$("#btn-goto-basics"), ...homeFocusFallbacks()], { preventScroll: true });
+  }
   next.hidden = step === null;
   if (step) {
     next.textContent = step.button;
@@ -1441,6 +1484,11 @@ function renderFrames(t: TabCoverage): void {
   $("#framebox").hidden = list.childElementCount === 0;
 }
 
+function hideAppliedRow(row: HTMLElement): void {
+  handoffFocus(row, homeFocusFallbacks(), { preventScroll: true });
+  row.hidden = true;
+}
+
 /**
  * A page Vani tracks as a job: offer to mark it Applied.
  */
@@ -1449,7 +1497,7 @@ async function appliedRow(tabId: number, url: string | undefined, seq: number): 
   const text = $("#applied-text");
   const yes = $("#applied-yes") as HTMLButtonElement;
   const no = $("#applied-no") as HTMLButtonElement;
-  row.hidden = true;
+  hideAppliedRow(row);
   let offer = (await bg<{ offer?: Offer | null }>({ type: "appliedPending", tabId }).catch(() => undefined))?.offer ?? null;
   if (closed || seq !== rescanSeq) return;
   if (!offer && url) {
@@ -1458,7 +1506,7 @@ async function appliedRow(tabId: number, url: string | undefined, seq: number): 
     offer = r?.offer ?? null;
   }
   if (!offer) {
-    row.hidden = true;
+    hideAppliedRow(row);
     return;
   }
   const subject = offerSubject(offer);
@@ -1468,6 +1516,7 @@ async function appliedRow(tabId: number, url: string | undefined, seq: number): 
   row.hidden = false;
   yes.onclick = async () => {
     if (closed || seq !== rescanSeq) return;
+    handoffFocus(row, homeFocusFallbacks(), { preventScroll: true });
     yes.disabled = no.disabled = true;
     const r: { ok?: boolean; error?: string; code?: string } | undefined = await bg<{ ok?: boolean; error?: string; code?: string }>({ type: "appliedMark", tabId, key: offer.key })
       .catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
@@ -1479,6 +1528,7 @@ async function appliedRow(tabId: number, url: string | undefined, seq: number): 
     }
     if (r?.ok) {
       text.textContent = `Marked ${subject} as Applied.`;
+      handoffFocus(row, homeFocusFallbacks(), { preventScroll: true });
       yes.hidden = no.hidden = true;
       toast(`Marked ${subject} as Applied!`);
     } else {
@@ -1490,7 +1540,7 @@ async function appliedRow(tabId: number, url: string | undefined, seq: number): 
     if (closed || seq !== rescanSeq) return;
     await bg({ type: "appliedDismiss", tabId }).catch(() => undefined);
     if (closed || seq !== rescanSeq) return;
-    row.hidden = true;
+    hideAppliedRow(row);
   };
 }
 
@@ -1502,15 +1552,22 @@ function initTabs(): void {
     if (basicsTyped && target !== "basics") {
       void saveBasics();
     }
+    const panes = Array.from(document.querySelectorAll<HTMLElement>(".tab-pane"));
+    const outgoingPane = panes.find(p => p.classList.contains("active")) ?? null;
+    const targetPane = panes.find(p => p.id === `tab-${target}`) ?? document.querySelector<HTMLElement>(`#tab-${target}`);
+    const hadFocus = !!outgoingPane && outgoingPane !== targetPane && hasFocusWithin(outgoingPane);
     tabs.forEach(t => {
       const selected = t === btn;
       t.classList.toggle("active", selected);
       t.setAttribute("aria-selected", String(selected));
       t.setAttribute("tabindex", selected ? "0" : "-1");
     });
-    document.querySelectorAll<HTMLElement>(".tab-pane").forEach(pane => {
+    panes.forEach(pane => {
       pane.classList.toggle("active", pane.id === `tab-${target}`);
     });
+    if (hadFocus) {
+      handoffFocus(outgoingPane, [targetPane, btn, $("#btn-rescan")], { hadFocus: true, preventScroll: true });
+    }
   };
   tabs.forEach((btn, idx) => {
     btn.onclick = () => activateTab(btn);
@@ -1702,22 +1759,31 @@ function renderJobDetails(job?: JobInfo, pageUrl?: string): void {
   }
 
   if (toggleBtn && fullDescEl) {
+    if (jobDescOverflowTarget !== fullDescEl) {
+      jobDescOverflow?.disconnect();
+      jobDescOverflow = observeOverflowTabindex(fullDescEl, "Full job description");
+      jobDescOverflowTarget = fullDescEl;
+    }
     toggleBtn.setAttribute("aria-expanded", "false");
     fullDescEl.style.display = "none";
     if (desc && desc.length > 200) {
       toggleBtn.style.display = "inline-flex";
       toggleBtn.textContent = "Show full description ▾";
       fullDescEl.textContent = desc;
+      jobDescOverflow?.sync();
       let expanded = false;
       toggleBtn.onclick = () => {
         expanded = !expanded;
         fullDescEl.style.display = expanded ? "block" : "none";
         toggleBtn.setAttribute("aria-expanded", String(expanded));
         toggleBtn.textContent = expanded ? "Hide description ▴" : "Show full description ▾";
+        jobDescOverflow?.sync();
       };
     } else {
       toggleBtn.style.display = "none";
       toggleBtn.onclick = null;
+      fullDescEl.textContent = "";
+      jobDescOverflow?.sync();
     }
   }
 
@@ -2457,7 +2523,10 @@ async function rescanTab(notify = false): Promise<void> {
   const rescanBtn = $("#btn-rescan");
   if (rescanBtn) rescanBtn.classList.add("spinning");
   const emptyRescan = $("#btn-empty-rescan") as HTMLButtonElement | null;
-  if (emptyRescan) emptyRescan.disabled = true;
+  if (emptyRescan) {
+    handoffFocus(emptyRescan, homeFocusFallbacks(), { preventScroll: true });
+    emptyRescan.disabled = true;
+  }
 
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -2481,7 +2550,7 @@ async function rescanTab(notify = false): Promise<void> {
         })
         .catch(() => { if (!closed && seq === rescanSeq) syncCrawlButtons(false); });
     } else {
-      $("#applied").hidden = true;
+      hideAppliedRow($("#applied"));
     }
     void resumeRow(tab?.url, {
       row: $("#resume"), name: $("#resume-name"), status: $("#resume-status"),

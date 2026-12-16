@@ -357,10 +357,11 @@
     background: var(--surface-active);
     transform: translateY(1px);
   }
-  button:focus-visible, summary:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible, .btn-file-upload:focus-within {
+  button:focus-visible, summary:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible, .btn-file-upload:focus-within, .tab-pane:focus-visible, #job-desc-full[tabindex="0"]:focus-visible {
     outline: 2px solid var(--accent-text);
     outline-offset: 2px;
   }
+  .tab-pane:focus-visible { outline-offset: -2px; }
   button.btn-copied {
     background: var(--ok-bg) !important;
     border-color: var(--ok) !important;
@@ -1666,7 +1667,7 @@
 
   <main>
   <!-- Home tab. data-view (form | job | idle | disabled | error) is set by popup.ts from home.ts; sections follow canonical DOM order. -->
-  <section id="tab-page" class="tab-pane active" data-view="idle" role="tabpanel" aria-labelledby="tab-btn-page">
+  <section id="tab-page" class="tab-pane active" data-view="idle" role="tabpanel" aria-labelledby="tab-btn-page" tabindex="0">
     <div id="status" role="status" aria-live="polite" data-tone="info">Checking this page…</div>
 
     <!-- Applied Job Banner -->
@@ -1904,7 +1905,7 @@
   </section>
 
   <!-- TAB: Job Scraper. Empty states sit outside the list so a render cannot throw them away. -->
-  <section id="tab-scraper" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-scraper">
+  <section id="tab-scraper" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-scraper" tabindex="0">
     <div class="scraper-head">
       <div class="scraper-toolbar">
         <button type="button" id="scrape-page-btn" class="primary" title="Read the job listings on this page">
@@ -1985,7 +1986,7 @@
   </section>
 
   <!-- TAB 2: Your Basics -->
-  <section id="tab-basics" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-basics">
+  <section id="tab-basics" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-basics" tabindex="0">
     <div class="muted" style="margin-bottom: 10px;">
       Entered once here, filled on every application. Answered questions on any form update these automatically.
     </div>
@@ -2020,7 +2021,7 @@
   </section>
 
   <!-- TAB 3: Saved Answers Bank -->
-  <section id="tab-answers" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-answers">
+  <section id="tab-answers" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-answers" tabindex="0">
     <div id="answers-error" class="inline-error" role="alert" hidden>
       <span id="answers-error-text" class="inline-error-text"></span>
       <div class="inline-error-actions">
@@ -2076,7 +2077,7 @@
   </section>
 
   <!-- TAB 4: Settings & Data -->
-  <section id="tab-settings" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-settings">
+  <section id="tab-settings" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-settings" tabindex="0">
     <div class="section-card">
       <h2 class="section-card-title">Site & Privacy Settings</h2>
       <div class="setting-row">
