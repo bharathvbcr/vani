@@ -1016,3 +1016,204 @@ func TestATSAndNew(t *testing.T) {
 		t.Errorf("key prefix %q", got)
 	}
 }
+
+// redirectDoer wraps an egress.Doer and rewrites resp.Request.URL when finalFor
+// returns a non-empty URL, simulating a redirect followed by the egress client.
+type redirectDoer struct {
+	inner    *srctest.Doer
+	finalFor func(reqURL string) string
+}
+
+func (d redirectDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	resp, err := d.inner.Do(ctx, req)
+	if err != nil || resp == nil {
+		return resp, err
+	}
+	if dest := d.finalFor(req.URL.String()); dest != "" {
+		u, perr := url.Parse(dest)
+		if perr != nil {
+			return nil, perr
+		}
+		clone := req.Clone(ctx)
+		clone.URL = u
+		resp.Request = clone
+	}
+	return resp, nil
+}
+
+func stripCanonical(doc string) string {
+	return linkTagRE.ReplaceAllString(doc, "")
+}
+
+func TestFollowedRedirects(t *testing.T) {
+	t.Run("detail redirect to search or home is gone within MaxGone", func(t *testing.T) {
+		for _, dest := range []string{
+			"https://" + host + "/",
+			"https://" + host + "/careers",
+			"https://" + host + "/careers/OpenRoles",
+			"https://" + host + "/careers/SearchJobs",
+		} {
+			f := newFake(t, 12)
+			f.detailFor = func(id string) (srctest.Reply, bool) {
+				if id == "14002" {
+					return ok("<html><body>Search page</body></html>"), true
+				}
+				return srctest.Reply{}, false
+			}
+			var stats []Stats
+			s := &source{
+				d: redirectDoer{
+					inner: srctest.NewFunc(f.handle),
+					finalFor: func(reqURL string) string {
+						if strings.HasSuffix(reqURL, "/14002") {
+							return dest
+						}
+						return ""
+					},
+				},
+				now:  func() time.Time { return fixedNow },
+				wait: noWait,
+				opt:  &Options{Report: func(_ sources.Board, st Stats) { stats = append(stats, st) }},
+			}
+			ps, err := s.List(context.Background(), board())
+			if err != nil || len(ps) != 11 {
+				t.Errorf("%s: got %d postings, err %v; want 11 and nil err", dest, len(ps), err)
+				continue
+			}
+			if len(stats) != 1 || stats[0].Gone != 1 {
+				t.Errorf("%s: stats %+v, want Gone=1", dest, stats)
+			}
+		}
+	})
+
+	t.Run("detail gone redirects over MaxGone report search/home in GoneErr", func(t *testing.T) {
+		f := newFake(t, 12)
+		f.detailFor = func(id string) (srctest.Reply, bool) {
+			if id == "14002" || id == "14003" {
+				return ok("<html><body>Search page</body></html>"), true
+			}
+			return srctest.Reply{}, false
+		}
+		s := &source{
+			d: redirectDoer{
+				inner: srctest.NewFunc(f.handle),
+				finalFor: func(reqURL string) string {
+					if strings.HasSuffix(reqURL, "/14002") || strings.HasSuffix(reqURL, "/14003") {
+						return "https://" + host + "/careers/OpenRoles"
+					}
+					return ""
+				},
+			},
+			now:  func() time.Time { return fixedNow },
+			wait: noWait,
+		}
+		_, err := s.List(context.Background(), board())
+		if err == nil || !strings.Contains(err.Error(), "are gone") || !strings.Contains(err.Error(), "search/home") {
+			t.Fatalf("err = %v, want GoneErr mentioning search/home", err)
+		}
+	})
+
+	t.Run("canonical-less cross-job redirect is BadRow and never corrupts stored posting", func(t *testing.T) {
+		f := newFake(t, 10)
+		f.detailFor = func(id string) (srctest.Reply, bool) {
+			if id == "14002" {
+				return ok(stripCanonical(f.detailPage("14009"))), true
+			}
+			return srctest.Reply{}, false
+		}
+		var stats []Stats
+		s := &source{
+			d: redirectDoer{
+				inner: srctest.NewFunc(f.handle),
+				finalFor: func(reqURL string) string {
+					if strings.HasSuffix(reqURL, "/14002") {
+						return "https://" + host + "/careers/JobDetail/New-York-United-States-Role-14009/14009"
+					}
+					return ""
+				},
+			},
+			now:  func() time.Time { return fixedNow },
+			wait: noWait,
+			opt: &Options{
+				Stored: func(sources.Board) []posting.Posting { return nil },
+				Report: func(_ sources.Board, st Stats) { stats = append(stats, st) },
+			},
+		}
+		var reported int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { reported += n })
+		ps, err := s.List(ctx, board())
+		if err != nil || len(ps) != 9 {
+			t.Fatalf("with sink: got %d postings, err %v; want 9 and nil", len(ps), err)
+		}
+		for _, p := range ps {
+			if strings.HasSuffix(string(p.Key), ":14002") {
+				t.Fatalf("corrupted posting stored under key %s", p.Key)
+			}
+		}
+		if reported != 1 || len(stats) != 1 || stats[0].Bad != 1 {
+			t.Fatalf("reported=%d stats=%+v, want Bad=1", reported, stats)
+		}
+
+		// Without sink, cross-job redirect fails the board.
+		if _, err := s.List(context.Background(), board()); !errors.Is(err, ErrShape) {
+			t.Fatalf("without sink: err = %v, want ErrShape", err)
+		}
+	})
+
+	t.Run("off-host detail redirects (200 and 404) fail board even with BadRowSink", func(t *testing.T) {
+		for _, status := range []int{http.StatusOK, http.StatusNotFound} {
+			f := newFake(t, 12)
+			f.detailFor = func(id string) (srctest.Reply, bool) {
+				if id == "14002" {
+					return srctest.Reply{Status: status, Body: []byte(stripCanonical(f.detailPage("14002")))}, true
+				}
+				return srctest.Reply{}, false
+			}
+			s := &source{
+				d: redirectDoer{
+					inner: srctest.NewFunc(f.handle),
+					finalFor: func(reqURL string) string {
+						if strings.HasSuffix(reqURL, "/14002") {
+							return "https://evil.example/careers/JobDetail/Role/14002"
+						}
+						return ""
+					},
+				},
+				now:  func() time.Time { return fixedNow },
+				wait: noWait,
+				opt:  &Options{Stored: func(sources.Board) []posting.Posting { return nil }},
+			}
+			ctx := srcutil.WithBadRowSink(context.Background(), func(sources.Board, int, string) {})
+			_, err := s.List(ctx, board())
+			if !errors.Is(err, ErrShape) || strings.Contains(err.Error(), "are gone") {
+				t.Errorf("status %d: err = %v, want unmarked ErrShape", status, err)
+			}
+		}
+	})
+
+	t.Run("listing redirects off-host or to unexpected path fail with ErrShape", func(t *testing.T) {
+		for _, dest := range []string{
+			"https://evil.example/careers/OpenRoles/",
+			"https://" + host + "/careers/Error",
+		} {
+			f := newFake(t, 10)
+			s := &source{
+				d: redirectDoer{
+					inner: srctest.NewFunc(f.handle),
+					finalFor: func(reqURL string) string {
+						if strings.Contains(reqURL, "/careers/OpenRoles/") {
+							return dest
+						}
+						return ""
+					},
+				},
+				now:  func() time.Time { return fixedNow },
+				wait: noWait,
+			}
+			_, err := s.List(context.Background(), board())
+			if !errors.Is(err, ErrShape) {
+				t.Errorf("%s: err = %v, want ErrShape", dest, err)
+			}
+		}
+	})
+}
