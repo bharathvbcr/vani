@@ -1,5 +1,5 @@
 // Package harness implements the offline evaluation harness with a loopback
-// mock HTTP transport. It orchestrates three deterministic stages from one
+// mock HTTP transport. It orchestrates four deterministic stages from one
 // declarative suite definition with zero external network calls:
 //
 //  1. Triage replay through egress.Doer, decide.Router, jev.Backend,
@@ -12,6 +12,10 @@
 //     weight fitting (rankfit.Fit, rankfit.File.Apply) on >= 150 judged
 //     postings, asserting held-out Brier improvement and fitted digest
 //     relevance floors.
+//  4. Full daily digest assembly via digest.RenderShown with production-parity
+//     options, asserting SectionTopOpen relevance and fit-only/max-age rules,
+//     canonical cross-board company diversity capping, SectionExplore stratum
+//     validity, stale-board suppression, and RankContext parity.
 package harness
 
 import (
@@ -33,6 +37,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/rankfit"
+	"github.com/bharathvbcr/Vani/internal/sources"
 )
 
 // SuiteSchemaVersion is the current declarative suite schema version.
@@ -40,21 +45,43 @@ const SuiteSchemaVersion = 1
 
 // Suite is the declarative offline evaluation suite loaded from JSON.
 type Suite struct {
-	SchemaVersion   int                   `json:"schema_version"`
-	Name            string                `json:"name"`
-	Description     string                `json:"description"`
-	PrimaryBackend  string                `json:"primary_backend"`
-	LLMBackendName  string                `json:"llm_backend_name"`
-	LLMModel        string                `json:"llm_model"`
-	TargetSummary   string                `json:"target_summary"`
-	Exclude         config.Exclude        `json:"exclude"`
-	TitleSignals    config.TitleSignals   `json:"title_signals"`
-	DropRules       []DropRuleSpec        `json:"drop_rules"`
-	Thresholds      Thresholds            `json:"thresholds"`
-	TriagePostings  []TriagePostingSpec   `json:"triage_postings"`
-	WireLLMCases    []WireLLMCase         `json:"wire_llm_cases"`
-	AuxiliaryMarked []AuxiliaryMarkedSpec `json:"auxiliary_marked"`
-	GoldenPostings  []GoldenPostingSpec   `json:"golden_postings"`
+	SchemaVersion       int                   `json:"schema_version"`
+	Name                string                `json:"name"`
+	Description         string                `json:"description"`
+	PrimaryBackend      string                `json:"primary_backend"`
+	LLMBackendName      string                `json:"llm_backend_name"`
+	LLMModel            string                `json:"llm_model"`
+	TargetSummary       string                `json:"target_summary"`
+	Exclude             config.Exclude        `json:"exclude"`
+	TitleSignals        config.TitleSignals   `json:"title_signals"`
+	DropRules           []DropRuleSpec        `json:"drop_rules"`
+	Watchlist           []sources.Board       `json:"watchlist,omitempty"`
+	StaleBoards         []string              `json:"stale_boards,omitempty"`
+	AgeNeutralCompanies []string              `json:"age_neutral_companies,omitempty"`
+	EscalateBelowP      float64               `json:"escalate_below_p,omitempty"`
+	DigestAssembly      DigestAssemblyConfig  `json:"digest_assembly,omitempty"`
+	Thresholds          Thresholds            `json:"thresholds"`
+	TriagePostings      []TriagePostingSpec   `json:"triage_postings"`
+	WireLLMCases        []WireLLMCase         `json:"wire_llm_cases"`
+	AuxiliaryMarked     []AuxiliaryMarkedSpec `json:"auxiliary_marked"`
+	GoldenPostings      []GoldenPostingSpec   `json:"golden_postings"`
+}
+
+// DigestAssemblyConfig configures production-parity digest assembly options
+// used across Stages 2, 3, and 4.
+type DigestAssemblyConfig struct {
+	TopOpen                 int     `json:"top_open,omitempty"`
+	ExploreBelowFold        int     `json:"explore_below_fold,omitempty"`
+	ExploreDropped          int     `json:"explore_dropped,omitempty"`
+	TopOpenMaxAgeDays       int     `json:"top_open_max_age_days,omitempty"`
+	PartialFreshnessTTLDays int     `json:"partial_freshness_ttl_days,omitempty"`
+	HalfLifeDays            float64 `json:"half_life_days,omitempty"`
+}
+
+// EscalateSlotSpec records an escalation-tier shadow reading for one triage slot.
+type EscalateSlotSpec struct {
+	Reading string `json:"reading"`         // "answered" or "abstained"
+	Value   string `json:"value,omitempty"` // required when Reading == "answered"
 }
 
 // DropRuleSpec declares one triage drop rule for Stage 1 and Stage 2/3.
@@ -65,7 +92,7 @@ type DropRuleSpec struct {
 	MinLappiScore     float64  `json:"min_lappi_score,omitempty"`
 }
 
-// Thresholds defines the pass/fail floors and ceilings for all three stages.
+// Thresholds defines the pass/fail floors and ceilings for all four stages.
 type Thresholds struct {
 	// Stage 1: Triage replay.
 	MinDropRecall          float64            `json:"min_drop_recall"`
@@ -81,6 +108,20 @@ type Thresholds struct {
 	MinPlattBrierImprovement float64        `json:"min_platt_brier_improvement"`
 	MinRankFitHeldOutAcc     float64        `json:"min_rankfit_heldout_accuracy"`
 	FittedRelevance          RelevanceFloor `json:"fitted_relevance"`
+
+	// Stage 4: Full digest assembly (Top open, Explore, canonical diversity, stale boards).
+	TopOpenRelevance            TopOpenRelevanceFloor `json:"top_open_relevance,omitempty"`
+	MaxCanonicalCompanyInWindow int                   `json:"max_canonical_company_in_window,omitempty"`
+	MinExploreBelowFold         int                   `json:"min_explore_below_fold,omitempty"`
+	MinExploreDropped           int                   `json:"min_explore_dropped,omitempty"`
+}
+
+// TopOpenRelevanceFloor defines P@5, P@10, NDCG@10, and NDCG@20 floors for SectionTopOpen.
+type TopOpenRelevanceFloor struct {
+	P5     float64 `json:"p5"`
+	P10    float64 `json:"p10"`
+	NDCG10 float64 `json:"ndcg10"`
+	NDCG20 float64 `json:"ndcg20"`
 }
 
 // RelevanceFloor defines P@k and NDCG@k minimum floors.
@@ -164,36 +205,40 @@ type AuxiliaryMarkedSpec struct {
 // GoldenPostingSpec is one judged posting in the >=150-posting golden corpus
 // used by Stage 2 (Brier + relevance) and Stage 3 (Platt + rankfit.Fit).
 type GoldenPostingSpec struct {
-	Key               posting.Key       `json:"key"`
-	Company           string            `json:"company"`
-	Title             string            `json:"title"`
-	Location          string            `json:"location"`
-	Remote            bool              `json:"remote,omitempty"`
-	Description       string            `json:"description"`
-	Status            posting.Status    `json:"status"`
-	Unsure            bool              `json:"unsure,omitempty"`
-	WouldApply        string            `json:"would_apply"`
-	Grade             int               `json:"grade"`
-	Source            string            `json:"source"`
-	AgeDays           int               `json:"age_days"`
-	Undated           bool              `json:"undated,omitempty"`
-	SeenDays          int               `json:"seen_days,omitempty"`
-	RoleFit           string            `json:"role_fit"`
-	RoleFitP          *float64          `json:"role_fit_p,omitempty"`
-	DomainFit         string            `json:"domain_fit"`
-	DomainFitP        *float64          `json:"domain_fit_p,omitempty"`
-	Seniority         string            `json:"seniority"`
-	SeniorityP        *float64          `json:"seniority_p,omitempty"`
-	WorkMode          string            `json:"work_mode"`
-	WorkModeP         *float64          `json:"work_mode_p,omitempty"`
-	Sponsorship       string            `json:"sponsorship"`
-	SponsorshipP      *float64          `json:"sponsorship_p,omitempty"`
-	TriageLabels      map[string]string `json:"triage_labels"`
-	Coverage          float64           `json:"coverage,omitempty"`
-	CoverageUnknown   bool              `json:"coverage_unknown,omitempty"`
-	PreferredEmployer bool              `json:"preferred_employer,omitempty"`
-	HasSemantic       bool              `json:"has_semantic,omitempty"`
-	Semantic          float64           `json:"semantic,omitempty"`
+	Key               posting.Key                 `json:"key"`
+	Company           string                      `json:"company"`
+	Title             string                      `json:"title"`
+	Location          string                      `json:"location"`
+	Remote            bool                        `json:"remote,omitempty"`
+	Description       string                      `json:"description"`
+	Status            posting.Status              `json:"status"`
+	Unsure            bool                        `json:"unsure,omitempty"`
+	WouldApply        string                      `json:"would_apply"`
+	Grade             int                         `json:"grade"`
+	Source            string                      `json:"source"`
+	AgeDays           int                         `json:"age_days"`
+	Undated           bool                        `json:"undated,omitempty"`
+	SeenDays          int                         `json:"seen_days,omitempty"`
+	RoleFit           string                      `json:"role_fit"`
+	RoleFitP          *float64                    `json:"role_fit_p,omitempty"`
+	DomainFit         string                      `json:"domain_fit"`
+	DomainFitP        *float64                    `json:"domain_fit_p,omitempty"`
+	Seniority         string                      `json:"seniority"`
+	SeniorityP        *float64                    `json:"seniority_p,omitempty"`
+	WorkMode          string                      `json:"work_mode"`
+	WorkModeP         *float64                    `json:"work_mode_p,omitempty"`
+	Sponsorship       string                      `json:"sponsorship"`
+	SponsorshipP      *float64                    `json:"sponsorship_p,omitempty"`
+	TriageLabels      map[string]string           `json:"triage_labels"`
+	Coverage          float64                     `json:"coverage,omitempty"`
+	CoverageUnknown   bool                        `json:"coverage_unknown,omitempty"`
+	PreferredEmployer bool                        `json:"preferred_employer,omitempty"`
+	HasSemantic       bool                        `json:"has_semantic,omitempty"`
+	Semantic          float64                     `json:"semantic,omitempty"`
+	KBMatch           string                      `json:"kb_match,omitempty"`
+	KBMatchP          *float64                    `json:"kb_match_p,omitempty"`
+	Manual            map[string]string           `json:"manual,omitempty"`
+	Escalate          map[string]EscalateSlotSpec `json:"escalate,omitempty"`
 }
 
 // LoadSuite reads, validates PII hygiene, and decodes a declarative Suite file.
@@ -234,6 +279,19 @@ func (s Suite) Validate() error {
 	}
 	if _, err := jdtriage.NormalizeSummary(s.TargetSummary); err != nil {
 		return err
+	}
+	if s.EscalateBelowP < 0 || s.EscalateBelowP > 1 {
+		return fmt.Errorf("escalate_below_p = %g, want in [0, 1]", s.EscalateBelowP)
+	}
+	for i, b := range s.Watchlist {
+		if b.ATS == "" || strings.TrimSpace(b.Token) == "" {
+			return fmt.Errorf("watchlist[%d] missing valid ats/token", i)
+		}
+	}
+	for i, p := range s.StaleBoards {
+		if strings.TrimSpace(p) == "" || !strings.HasSuffix(p, ":") {
+			return fmt.Errorf("stale_boards[%d] %q must be a non-empty board prefix ending in ':'", i, p)
+		}
 	}
 	if len(s.TriagePostings) == 0 {
 		return errors.New("triage_postings must not be empty")
@@ -322,6 +380,23 @@ func (s Suite) Validate() error {
 		}
 		if _, ok := g.TriageLabels[eval.WouldApply]; ok {
 			return fmt.Errorf("golden_postings[%d] (%s) triage_labels must not set %q (use would_apply)", i, g.Key, eval.WouldApply)
+		}
+		if g.KBMatch != "" && !slices.Contains(jobinsight.KBMatchOrder[:], g.KBMatch) {
+			return fmt.Errorf("golden_postings[%d] (%s) invalid kb_match %q", i, g.Key, g.KBMatch)
+		}
+		if g.KBMatchP != nil && (*g.KBMatchP < 0 || *g.KBMatchP > 1) {
+			return fmt.Errorf("golden_postings[%d] (%s) invalid kb_match_p %g", i, g.Key, *g.KBMatchP)
+		}
+		for slot, esc := range g.Escalate {
+			switch esc.Reading {
+			case "answered":
+				if strings.TrimSpace(esc.Value) == "" {
+					return fmt.Errorf("golden_postings[%d] (%s) escalate[%s] reading=answered requires non-empty value", i, g.Key, slot)
+				}
+			case "abstained":
+			default:
+				return fmt.Errorf("golden_postings[%d] (%s) escalate[%s] invalid reading %q", i, g.Key, slot, esc.Reading)
+			}
 		}
 	}
 	return nil
