@@ -1255,4 +1255,80 @@ describe("submit telemetry in background", () => {
     expect(res).toMatchObject({ sent: false, code: "off" });
     expect(elapsed).toBeLessThan(150);
   });
+
+  test("background submit reports classify portal from host first, then topHost, falling back to other", async () => {
+    const GH_APPLY = "https://boards.greenhouse.io/acme/jobs/123";
+    const GH_CONFIRM = "https://boards.greenhouse.io/acme/jobs/123/confirmation";
+
+    // 1. Off-gate block on Greenhouse tab -> portal: "greenhouse"
+    tabsById = [{ id: 8, url: GH_APPLY }];
+    expect(await ask({ type: "submitPage", armed: false, tabId: 8 }, {})).toMatchObject({ sent: false, code: "off" });
+    await until(() => fillReports().length === 1);
+    expect(fillReports()[0]!.report).toMatchObject({ trigger: "submit", portal: "greenhouse", submit: { outcome: "blocked", gate: "off" } });
+    expect(validateFillReport(fillReports()[0]!.report)).toEqual(fillReports()[0]!.report);
+
+    // 2. Frame failure on Greenhouse tab -> portal: "greenhouse"
+    nativeSent = [];
+    const ghSender = { tab: { id: 8, url: GH_APPLY }, frameId: 0, url: GH_APPLY, origin: "https://boards.greenhouse.io" };
+    await ask({ type: "frameReady" }, ghSender);
+    tabReply = () => undefined;
+    expect(await ask({ type: "submitPage", armed: true, tabId: 8 }, {})).toMatchObject({ sent: false });
+    await until(() => fillReports().length === 1);
+    expect(fillReports()[0]!.report).toMatchObject({ trigger: "submit", portal: "greenhouse", submit: { outcome: "error" } });
+
+    // 3. Post-redirect confirmation on Greenhouse tab -> portal: "greenhouse"
+    nativeSent = [];
+    tabsById = [{ id: 8, url: GH_CONFIRM }];
+    tabReply = (_tabId, msg) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        return ask({ type: "submitBegin", url: GH_APPLY }, ghSender).then(() => {
+          throw new Error("The message port closed before a response was received.");
+        });
+      }
+      if (m.type === "checkConfirm") {
+        clock += 200;
+        return { confirmed: true };
+      }
+      return undefined;
+    };
+    const pConfirm = ask({ type: "submitPage", armed: true, tabId: 8 }, {});
+    await new Promise(r => setTimeout(r, 20));
+    for (const cb of updatedCbs) cb(8, { status: "loading", url: GH_CONFIRM });
+    for (const cb of updatedCbs) cb(8, { status: "complete" });
+    expect(await pConfirm).toEqual({ sent: true });
+    await until(() => fillReports().length === 1);
+    expect(fillReports()[0]!.report).toMatchObject({ trigger: "submit", portal: "greenhouse", submit: { outcome: "confirmed", confirmVia: "redirect" } });
+
+    // 4. Embedded Greenhouse iframe on custom company tab (unconfirmed lock block) -> classifies host first ("greenhouse")
+    nativeSent = [];
+    const embeddedSender = { tab: { id: 9, url: APPLY_URL }, frameId: 2, url: "https://boards.greenhouse.io/embed/job_app?for=acme&token=123", origin: "https://boards.greenhouse.io" };
+    await ask({ type: "frameReady" }, embeddedSender);
+    const bEmbedded = await ask({ type: "submitBegin", url: embeddedSender.url }, embeddedSender) as { ok: boolean; attemptId?: string };
+    await ask({ type: "submitUnconfirmed", attemptId: bEmbedded.attemptId }, embeddedSender);
+    nativeSent = [];
+    expect(await ask({ type: "submitPage", armed: true, tabId: 9 }, {})).toMatchObject({ sent: false, code: "unconfirmed" });
+    await until(() => fillReports().length === 1);
+    expect(fillReports()[0]!.meta).toMatchObject({ host: "boards.greenhouse.io", topHost: "careers.acme.com" });
+    expect(fillReports()[0]!.report).toMatchObject({ trigger: "submit", portal: "greenhouse", submit: { outcome: "blocked", gate: "unconfirmed" } });
+
+    // 5. Custom frame on Greenhouse tab (unconfirmed lock block) -> falls back to topHost ("greenhouse")
+    nativeSent = [];
+    const customInGh = { tab: { id: 10, url: GH_APPLY }, frameId: 3, url: "https://apply.acme.com/form", origin: "https://apply.acme.com" };
+    await ask({ type: "frameReady" }, customInGh);
+    const bCustom = await ask({ type: "submitBegin", url: customInGh.url }, customInGh) as { ok: boolean; attemptId?: string };
+    await ask({ type: "submitUnconfirmed", attemptId: bCustom.attemptId }, customInGh);
+    nativeSent = [];
+    expect(await ask({ type: "submitPage", armed: true, tabId: 10 }, {})).toMatchObject({ sent: false, code: "unconfirmed" });
+    await until(() => fillReports().length === 1);
+    expect(fillReports()[0]!.meta).toMatchObject({ host: "apply.acme.com", topHost: "boards.greenhouse.io" });
+    expect(fillReports()[0]!.report).toMatchObject({ trigger: "submit", portal: "greenhouse", submit: { outcome: "blocked", gate: "unconfirmed" } });
+
+    // 6. Unknown host -> falls back to "other"
+    nativeSent = [];
+    tabsById = [{ id: 11, url: APPLY_URL }];
+    expect(await ask({ type: "submitPage", armed: false, tabId: 11 }, {})).toMatchObject({ sent: false, code: "off" });
+    await until(() => fillReports().length === 1);
+    expect(fillReports()[0]!.report).toMatchObject({ trigger: "submit", portal: "other", submit: { outcome: "blocked", gate: "off" } });
+  });
 });
