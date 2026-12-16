@@ -35,37 +35,84 @@ var reqKeyATS = map[posting.ATS]bool{posting.Workday: true, posting.OracleHCM: t
 // reqParams are the link parameters that hold a requisition id.
 var reqParams = []string{"req_id", "job_id", "jobid", "jid"}
 
+// classifiedRequisitions separates a posting's extracted requisition ids by
+// provenance. Each slice is folded, deduplicated, and sorted (nil when empty):
+//
+//   - auth: authoritative employer requisition ids — employer ATS keys from
+//     reqKeyATS (keyRequisition), explicit req_id query parameters on any host,
+//     and job_id/jobid/jid query parameters on non-aggregator (employer/ATS)
+//     hosts.
+//   - boardLocal: board-local listing ids — job_id, jobid, and jid query
+//     parameters on third-party job-board hosts (posting.IsAggregatorHost).
+//   - all: union of auth and boardLocal, matching requisitionIDs.
+//
+// Exact-URL reconciliation (reconcile_identity.go: urlClaim, markURLTwins) and
+// exact-identity lookups (neardup.go: exactIdentityCandidates) intentionally
+// keep using the full union (all): when two records already share an exact
+// normalized URL, any disjoint job-naming query parameter on that URL proves a
+// different listing. Lexical near-duplicate folds in neardup.go instead use
+// conflictingLexicalRequisitions over auth and boardLocal so a job board's own
+// numeric ?job_id= does not block cross-tier deduplication onto an employer.
+type classifiedRequisitions struct {
+	auth       []string
+	boardLocal []string
+	all        []string
+}
+
+// classifyRequisitions extracts and classifies the requisition ids a posting
+// carries by provenance. key is the record's key (p.Key may be empty on a
+// posting read from elsewhere).
+func classifyRequisitions(key posting.Key, p posting.Posting) classifiedRequisitions {
+	var out classifiedRequisitions
+	add := func(dst *[]string, id string) {
+		if !slices.Contains(*dst, id) {
+			*dst = append(*dst, id)
+		}
+	}
+	if id := keyRequisition(key); id != "" {
+		add(&out.auth, id)
+		add(&out.all, id)
+	}
+	for _, raw := range []string{p.URL, p.ApplyURL} {
+		n, err := joburl.Normalize(raw)
+		if err != nil || !strings.Contains(n, "?") {
+			continue
+		}
+		u, err := url.Parse(n)
+		if err != nil {
+			continue
+		}
+		vals, err := url.ParseQuery(u.RawQuery)
+		if err != nil {
+			continue
+		}
+		boardHost := posting.IsAggregatorHost(u.Hostname())
+		for _, name := range reqParams {
+			for _, v := range vals[name] {
+				id := foldReq(v)
+				if id == "" {
+					continue
+				}
+				if name == "req_id" || !boardHost {
+					add(&out.auth, id)
+				} else {
+					add(&out.boardLocal, id)
+				}
+				add(&out.all, id)
+			}
+		}
+	}
+	slices.Sort(out.auth)
+	slices.Sort(out.boardLocal)
+	slices.Sort(out.all)
+	return out
+}
+
 // requisitionIDs are the requisition ids a posting carries, folded and sorted,
 // each once; nil when it has none. key is the record's key (p.Key may be empty
 // on a posting read from elsewhere).
 func requisitionIDs(key posting.Key, p posting.Posting) []string {
-	var out []string
-	add := func(raw string) {
-		if id := foldReq(raw); id != "" && !slices.Contains(out, id) {
-			out = append(out, id)
-		}
-	}
-	if id := keyRequisition(key); id != "" {
-		out = append(out, id)
-	}
-	for _, raw := range []string{p.URL, p.ApplyURL} {
-		n, err := joburl.Normalize(raw)
-		if err != nil {
-			continue
-		}
-		_, query, _ := strings.Cut(n, "?")
-		vals, err := url.ParseQuery(query)
-		if err != nil {
-			continue
-		}
-		for _, name := range reqParams {
-			for _, v := range vals[name] {
-				add(v)
-			}
-		}
-	}
-	slices.Sort(out)
-	return out
+	return classifyRequisitions(key, p).all
 }
 
 // keyRequisition is the folded requisition id a key of a reqKeyATS ATS ends

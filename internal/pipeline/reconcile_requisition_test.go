@@ -260,6 +260,132 @@ func TestRequisitionIDsReadKeysAndLinksAndFoldThem(t *testing.T) {
 	}
 }
 
+func TestClassifyRequisitionsProvenance(t *testing.T) {
+	wdKey, _ := posting.WorkdayKey("acme", "careers", "JR-1001")
+	ocKey, _ := posting.OracleHCMKey("acme", "cx", "REQ-420")
+	jbKey, _ := posting.JibeKey("acme", "JB-880")
+	ibmKey, _ := posting.IBMKey("acme", "IBM-990")
+	ghKey, _ := posting.GreenhouseKey("acme", "4012345")
+	dcKey := boardKey(t, "dc", "abc")
+	hmKey := boardKey(t, "hm", "abc")
+
+	for _, tc := range []struct {
+		name      string
+		key       posting.Key
+		p         posting.Posting
+		wantAuth  []string
+		wantBoard []string
+		wantAll   []string
+	}{
+		{
+			name:     "workday key is authoritative",
+			key:      wdKey,
+			wantAuth: []string{"jr1001"},
+			wantAll:  []string{"jr1001"},
+		},
+		{
+			name:     "oracle hcm key is authoritative",
+			key:      ocKey,
+			wantAuth: []string{"req420"},
+			wantAll:  []string{"req420"},
+		},
+		{
+			name:     "jibe key is authoritative",
+			key:      jbKey,
+			wantAuth: []string{"jb880"},
+			wantAll:  []string{"jb880"},
+		},
+		{
+			name:     "ibm key is authoritative",
+			key:      ibmKey,
+			wantAuth: []string{"ibm990"},
+			wantAll:  []string{"ibm990"},
+		},
+		{
+			name:     "explicit req_id on aggregator host is authoritative",
+			key:      dcKey,
+			p:        posting.Posting{URL: "https://www.dice.com/job-detail/abc?req_id=JR-2002"},
+			wantAuth: []string{"jr2002"},
+			wantAll:  []string{"jr2002"},
+		},
+		{
+			name:      "job_id on aggregator host is board-local",
+			key:       dcKey,
+			p:         posting.Posting{URL: "https://www.dice.com/job-detail/abc?job_id=987654321"},
+			wantBoard: []string{"987654321"},
+			wantAll:   []string{"987654321"},
+		},
+		{
+			name:      "jobid on aggregator host is board-local",
+			key:       hmKey,
+			p:         posting.Posting{URL: "https://himalayas.app/jobs/abc?jobid=555123"},
+			wantBoard: []string{"555123"},
+			wantAll:   []string{"555123"},
+		},
+		{
+			name:      "jid on aggregator host is board-local",
+			key:       dcKey,
+			p:         posting.Posting{URL: "https://www.indeed.com/viewjob?jid=abc12345"},
+			wantBoard: []string{"abc12345"},
+			wantAll:   []string{"abc12345"},
+		},
+		{
+			name:     "job_id on employer host is authoritative",
+			key:      ghKey,
+			p:        posting.Posting{URL: "https://careers.acme.test/jobs/1?job_id=77123"},
+			wantAuth: []string{"77123"},
+			wantAll:  []string{"77123"},
+		},
+		{
+			name:     "jid on employer ATS host is authoritative",
+			key:      ghKey,
+			p:        posting.Posting{URL: "https://boards.greenhouse.io/acme/jobs/1?jid=88123"},
+			wantAuth: []string{"88123"},
+			wantAll:  []string{"88123"},
+		},
+		{
+			name: "aggregator job_id with employer ApplyURL job_id splits provenance",
+			key:  dcKey,
+			p: posting.Posting{
+				URL:      "https://www.dice.com/job-detail/abc?job_id=987654321",
+				ApplyURL: "https://careers.acme.test/apply?job_id=JR-2002",
+			},
+			wantAuth:  []string{"jr2002"},
+			wantBoard: []string{"987654321"},
+			wantAll:   []string{"987654321", "jr2002"},
+		},
+		{
+			name:      "aggregator url with both req_id and job_id splits provenance",
+			key:       dcKey,
+			p:         posting.Posting{URL: "https://www.dice.com/job-detail/abc?req_id=JR-2002&job_id=987654321"},
+			wantAuth:  []string{"jr2002"},
+			wantBoard: []string{"987654321"},
+			wantAll:   []string{"987654321", "jr2002"},
+		},
+		{
+			name: "gh_jid and short or non-digit values are ignored",
+			key:  dcKey,
+			p:    posting.Posting{URL: "https://www.dice.com/job-detail/abc?gh_jid=4012345&job_id=12&req_id=abcdef"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyRequisitions(tc.key, tc.p)
+			if !slices.Equal(got.auth, tc.wantAuth) {
+				t.Errorf("auth = %v, want %v", got.auth, tc.wantAuth)
+			}
+			if !slices.Equal(got.boardLocal, tc.wantBoard) {
+				t.Errorf("boardLocal = %v, want %v", got.boardLocal, tc.wantBoard)
+			}
+			if !slices.Equal(got.all, tc.wantAll) {
+				t.Errorf("all = %v, want %v", got.all, tc.wantAll)
+			}
+			if !slices.Equal(requisitionIDs(tc.key, tc.p), tc.wantAll) {
+				t.Errorf("requisitionIDs = %v, want %v", requisitionIDs(tc.key, tc.p), tc.wantAll)
+			}
+		})
+	}
+}
+
 // A weak-keyed posting only folds onto an open ATS survivor in atsTwinSharing:
 // Dropped ATS records and Duplicate ATS records whose resolved root is closed
 // (Dropped or Dead) are skipped, while Duplicate ATS records whose resolved
