@@ -5,8 +5,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -303,8 +301,8 @@ func matchJibeURL(u *url.URL) (Board, bool, error) {
 		Search: search,
 	}
 	if loc := strings.TrimSpace(q.Get("location")); loc != "" {
-		if len(loc) > MaxSearchLen || !utf8.ValidString(loc) || strings.ContainsFunc(loc, unicode.IsControl) {
-			return Board{}, true, fmt.Errorf("%w: location parameter must be at most %d bytes with no control characters", ErrInvalidBoardURL, MaxSearchLen)
+		if err := validateBoardParam("location", loc); err != nil {
+			return Board{}, true, err
 		}
 		b.Filters = map[string][]string{"location": {loc}}
 	}

@@ -107,8 +107,8 @@ func TestBoardFromURL(t *testing.T) {
 		"jibe suffix lookalike":   {raw: "https://notjibeapply.com/jobs"},
 		"jibe custom vanity host": {raw: "https://careers.amd.com/jobs?keywords=gpu"},
 		// A TalentBrew site is on the customer's own host and its token is the
-		// owner's choice, so, like Eightfold's, Jibe's and Avature's, its job
-		// page names no board.
+		// owner's choice, so, like Eightfold's, Avature's and a custom-domain
+		// Jibe site's, its job page names no board.
 		"talentbrew job page":    {raw: "https://jobs.intuit.com/job/san-diego/staff-software-engineer/27595/102521439872"},
 		"lever":                  {raw: "https://jobs.lever.co/acme/uuid", known: true, ats: posting.Lever, token: "acme"},
 		"lever eu":               {raw: "https://jobs.eu.lever.co/acme", known: true, ats: posting.Lever, token: "acme", region: "eu"},
