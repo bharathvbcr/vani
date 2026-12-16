@@ -30,6 +30,11 @@ export const PAGE_CSS = [
   ".stack[data-side=\"left\"] .dock { align-items: flex-start; }",
   ".dock > * { width: 100%; }",
   ".dock > .panel[data-min], .stack[data-yield] .dock > .panel { width: auto; max-width: 100%; }",
+  ".dock > .signin-pill { width: auto; max-width: 100%; display: flex; flex-direction: column; gap: var(--s1); padding: var(--s2) var(--s3); }",
+  ".signin-row { display: flex; align-items: center; gap: var(--s2); }",
+  ".signin-meta { display: flex; flex-direction: column; min-width: 0; }",
+  ".signin-sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }",
+  ".signin-note { margin: 0; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }",
   ".stack[data-yield] .extra, .stack[data-yield] .panel .body { display: none; }",
   ".stack[data-yield] .panel .card-head { margin-bottom: 0; }",
   ".notices { display: flex; flex-direction: column; gap: var(--s2); }",
@@ -1472,4 +1477,83 @@ export function tooltip(doc: Document, badgeText: string, text: string, tone: Ba
   el.setAttribute("role", "tooltip");
   el.append(badge(doc, badgeText, tone), make(doc, "p", "", text));
   return el;
+}
+
+export type SignInPillState = { kind: "ready"; username: string } | { kind: "locked" };
+
+export interface SignInPillOptions {
+  state: SignInPillState;
+  onAction: () => void;
+  onClose: () => void;
+  isTrusted?: (ev: Event) => boolean;
+}
+
+export interface SignInPillHandle {
+  el: HTMLElement;
+  action: HTMLButtonElement;
+  close: HTMLButtonElement;
+  setState(state: SignInPillState): void;
+  setNote(text: string): void;
+  setBusy(busy: boolean): void;
+}
+
+/**
+ * Compact sign-in action pill mounted inside the closed shadow root on detected login forms.
+ * Action clicks require a trusted user event; password material is never rendered in the DOM.
+ */
+export function signInPill(doc: Document, o: SignInPillOptions): SignInPillHandle {
+  const el = make(doc, "div", "card signin-pill");
+  el.setAttribute("role", "region");
+  el.setAttribute("aria-label", "Vani sign-in");
+
+  const row = make(doc, "div", "signin-row");
+  const meta = make(doc, "div", "signin-meta");
+  const title = make(doc, "span", "card-title", "Vani sign-in");
+  const sub = make(doc, "span", "signin-sub", "");
+  meta.append(title, sub);
+
+  const trusted = o.isTrusted ?? ((ev: Event) => ev.isTrusted === true);
+  const action = button(doc, "sm primary", "Fill sign-in", o.onAction, trusted);
+  const close = iconButton(doc, "Close sign-in pill", CLOSE_PATH, o.onClose);
+  row.append(meta, action, close);
+
+  const note = make(doc, "p", "signin-note", "");
+  note.setAttribute("role", "status");
+  note.setAttribute("aria-live", "polite");
+  setHidden(note, true);
+
+  el.append(row, note);
+
+  const setState = (state: SignInPillState): void => {
+    if (state.kind === "ready") {
+      title.textContent = "Vani sign-in";
+      sub.textContent = clip(state.username, 64);
+      setHidden(sub, false);
+      action.textContent = "Fill sign-in";
+      action.className = "sm primary";
+    } else {
+      title.textContent = "Sign-in locked";
+      sub.textContent = "Unlock in Vani popup";
+      setHidden(sub, false);
+      action.textContent = "Unlock";
+      action.className = "sm";
+    }
+  };
+
+  setState(o.state);
+
+  return {
+    el,
+    action,
+    close,
+    setState,
+    setNote(text: string) {
+      const clipped = clip(text, 200);
+      note.textContent = clipped;
+      setHidden(note, clipped === "");
+    },
+    setBusy(busy: boolean) {
+      action.disabled = busy;
+    },
+  };
 }

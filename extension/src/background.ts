@@ -55,6 +55,10 @@ import {
   createFillLeaseStore,
 } from "./filllease";
 import {
+  type SignInStorageArea,
+  createSignInStore,
+} from "./signin-store";
+import {
   type TabJobEntry,
   originOfURL,
   sanitizeTabJobEntry,
@@ -69,6 +73,20 @@ import {
 } from "./tabjobresolver";
 
 const draft = createDrafter();
+
+const signInLocalArea: SignInStorageArea = {
+  get: k => chrome.storage.local.get(k),
+  set: items => chrome.storage.local.set(items),
+  remove: k => chrome.storage.local.remove(k),
+};
+const signInSessionArea: SignInStorageArea = {
+  get: k => chrome.storage.session ? chrome.storage.session.get(k) : Promise.resolve({}),
+  set: items => chrome.storage.session ? chrome.storage.session.set(items) : Promise.resolve(),
+  remove: k => chrome.storage.session?.remove
+    ? chrome.storage.session.remove(k)
+    : chrome.storage.session ? chrome.storage.session.set({ [k]: null }) : Promise.resolve(),
+};
+const signInStore = createSignInStore({ local: signInLocalArea, session: signInSessionArea });
 
 /** The build id build.ts injected; "" when the script was not bundled (tests, live checks). */
 const BUILD = typeof VANI_BUILD_ID === "string" ? VANI_BUILD_ID : "";
@@ -1650,6 +1668,26 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "vaultReset":
       await locked(() => resetEncryptedVault({ orphanOnly: msg.orphanOnly === true }));
       return { ok: true, vault: await vaultStatus() };
+    case "signInStatus":
+      if (ctx.origin === null) return { state: "none" };
+      return await signInStore.checkOrigin(ctx.origin);
+    case "signInFill":
+      if (ctx.origin === null) return { error: "sender origin is required", code: "bad_request" };
+      return await signInStore.getForOrigin(ctx.origin);
+    case "signInStoreStatus":
+      return { ok: true, signIn: await signInStore.status() };
+    case "signInStoreEnable":
+      return { ok: true, signIn: await signInStore.enable(msg.passphrase) };
+    case "signInStoreUnlock":
+      return { ok: true, signIn: await signInStore.unlock(msg.passphrase) };
+    case "signInStoreLock":
+      return { ok: true, signIn: await signInStore.lock() };
+    case "signInStoreReset":
+      return { ok: true, signIn: await signInStore.reset() };
+    case "signInCredPut":
+      return { ok: true, signIn: await signInStore.put(msg.origin, msg.username, msg.password) };
+    case "signInCredDelete":
+      return { ok: true, signIn: await signInStore.remove(msg.origin) };
     case "bootContent": {
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       if (ctx.hosts !== null) {

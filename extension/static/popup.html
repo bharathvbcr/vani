@@ -2167,6 +2167,44 @@
       </div>
     </div>
 
+    <div class="section-card" id="signin-card">
+      <div class="row-between" style="margin-bottom: 6px;">
+        <h2 class="section-card-title" style="margin-bottom: 0;">Sign-in credentials</h2>
+        <span id="signin-status-badge" class="badge">Off</span>
+      </div>
+      <div id="signin-desc" class="setting-desc" style="margin-bottom: 8px;">
+        Optional: store per-origin portal email and password locally in an isolated AES-256-GCM encrypted store for one-click sign-in fill. Never auto-captured, exported, or sent to any model. Vani never clicks Sign In automatically.
+      </div>
+      <div id="signin-passphrase-row" style="margin-bottom: 8px;">
+        <label for="signin-passphrase" class="setting-title" style="display: block; margin-bottom: 4px;">Sign-in store passphrase</label>
+        <input type="password" id="signin-passphrase" autocomplete="off" aria-describedby="signin-desc" placeholder="At least 8 characters">
+      </div>
+      <div id="signin-actions" class="row" style="flex-wrap: wrap; gap: 6px; margin-bottom: 8px;">
+        <button type="button" id="signin-enable" class="sm">Enable sign-in store</button>
+        <button type="button" id="signin-unlock" class="sm" hidden>Unlock</button>
+        <button type="button" id="signin-lock" class="sm" hidden>Lock</button>
+        <button type="button" id="signin-reset" class="sm" hidden>Forgot passphrase: reset</button>
+      </div>
+      <div id="signin-manager" hidden style="border-top: 1px solid var(--border); padding-top: 8px;">
+        <div class="row" style="gap: 6px; margin-bottom: 6px;">
+          <input type="url" id="signin-origin" autocomplete="off" aria-label="Portal origin" placeholder="https://company.myworkdayjobs.com" style="flex: 1;">
+          <button type="button" id="signin-use-tab" class="sm">Use tab</button>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px;">
+          <input type="text" id="signin-username" autocomplete="off" aria-label="Email or username" placeholder="Email or username">
+          <input type="password" id="signin-password" autocomplete="off" aria-label="Password" placeholder="Password">
+        </div>
+        <div class="row" style="gap: 6px; margin-bottom: 8px;">
+          <button type="button" id="signin-save" class="sm primary">Save credential</button>
+          <button type="button" id="signin-cancel-edit" class="sm" hidden>Cancel</button>
+        </div>
+        <ul id="signin-list" class="item-list" style="margin: 0; padding: 0;"></ul>
+      </div>
+      <div id="signin-error" class="inline-error" role="alert" hidden>
+        <span id="signin-error-text" class="inline-error-text"></span>
+      </div>
+    </div>
+
     <div class="section-card">
       <h2 class="section-card-title">Privacy &amp; Legal</h2>
       <div class="setting-row" style="border-bottom: none;">

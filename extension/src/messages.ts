@@ -108,7 +108,11 @@ export type PageToBackground =
   /** Explicit submit did not show confirmation within the wait window; keep the tab locked until cleared or expired. */
   | { type: "submitUnconfirmed"; attemptId?: string }
   /** Clear an unconfirmed submit lock for the sender's tab (applicant edited a field or navigated), or release a pending lock on pre-click abort. */
-  | { type: "submitClear"; abort?: boolean; attemptId?: string };
+  | { type: "submitClear"; abort?: boolean; attemptId?: string }
+  /** Check whether the sender's exact origin has a saved sign-in credential or a locked sign-in store (never returns password). */
+  | { type: "signInStatus" }
+  /** Request sign-in credentials strictly for the browser-verified sender origin on an explicit trusted user click. */
+  | { type: "signInFill" };
 
 /**
  * What the popup, or an extension page opened in a tab, sends. Only these senders may name a page (a URL) or a
@@ -161,7 +165,15 @@ export type ExtensionToBackground =
   | { type: "vaultLock" }
   | { type: "vaultDisable"; passphrase: string }
   | { type: "vaultKeepOsDisk" }
-  | { type: "vaultReset"; orphanOnly?: boolean };
+  | { type: "vaultReset"; orphanOnly?: boolean }
+  /** Isolated encrypted local sign-in credential store controls (extension popup only). */
+  | { type: "signInStoreStatus" }
+  | { type: "signInStoreEnable"; passphrase: string }
+  | { type: "signInStoreUnlock"; passphrase: string }
+  | { type: "signInStoreLock" }
+  | { type: "signInStoreReset" }
+  | { type: "signInCredPut"; origin: string; username: string; password: string }
+  | { type: "signInCredDelete"; origin: string };
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
@@ -311,6 +323,17 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   vaultDisable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
   vaultKeepOsDisk: () => true,
   vaultReset: m => optBool(m.orphanOnly),
+  signInStatus: () => true,
+  signInFill: () => true,
+  signInStoreStatus: () => true,
+  signInStoreEnable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  signInStoreUnlock: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  signInStoreLock: () => true,
+  signInStoreReset: () => true,
+  signInCredPut: m => typeof m.origin === "string" && m.origin.length > 0 && m.origin.length <= 512
+    && typeof m.username === "string" && m.username.length > 0 && m.username.length <= 320
+    && typeof m.password === "string" && m.password.length > 0 && m.password.length <= 512,
+  signInCredDelete: m => typeof m.origin === "string" && m.origin.length > 0 && m.origin.length <= 512,
 };
 
 /**
@@ -481,6 +504,15 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   vaultDisable: POPUP,
   vaultKeepOsDisk: POPUP,
   vaultReset: POPUP,
+  signInStatus: PAGE,
+  signInFill: PAGE,
+  signInStoreStatus: POPUP,
+  signInStoreEnable: POPUP,
+  signInStoreUnlock: POPUP,
+  signInStoreLock: POPUP,
+  signInStoreReset: POPUP,
+  signInCredPut: POPUP,
+  signInCredDelete: POPUP,
 };
 
 const KIND_WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };

@@ -165,7 +165,7 @@ function assign(el: HTMLInputElement | HTMLTextAreaElement, v: string): string {
  * Set a text value the way a user would, so React/Vue-controlled inputs see it. Returns what the
  * control held right after the write (the browser's own sanitising applied, no handler run yet).
  */
-function setText(el: HTMLInputElement | HTMLTextAreaElement, v: string): string {
+export function setText(el: HTMLInputElement | HTMLTextAreaElement, v: string): string {
   if (isPromptInput(el)) return ""; // refused: only drivePrompt writes to a Workday prompt (its search box is not an answer)
   const held = assign(el, v);
   fire(el, "input");
@@ -177,7 +177,7 @@ function setText(el: HTMLInputElement | HTMLTextAreaElement, v: string): string 
  * The second way to write: focus, the native setter, an `input` event the way typing makes it
  * (`inputType: insertText`), `change`, blur. Some frameworks only accept a value that arrives so.
  */
-function setTextAsTyped(el: HTMLInputElement | HTMLTextAreaElement, v: string): string {
+export function setTextAsTyped(el: HTMLInputElement | HTMLTextAreaElement, v: string): string {
   if (isPromptInput(el)) return ""; // as setText
   const w = winOf(el);
   // The retry must not move the page under the person: no scroll to the field, and no blur (with the validation a
