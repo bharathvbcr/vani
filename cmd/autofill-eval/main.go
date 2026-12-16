@@ -44,6 +44,8 @@ func run(args []string) error {
 	minHeldOutRecall := fs.Float64("min-held-out-recall", 0.85, "minimum aggregate held-out recall for the final stage")
 	minDetRecall := fs.Float64("min-det-recall", 0.40, "minimum aggregate recall for Stage 1 deterministic fill")
 	minEmbRecall := fs.Float64("min-emb-recall", 0.60, "minimum aggregate recall for Stage 2 embedding fill")
+	minFileAttachRecall := fs.Float64("min-file-attach-recall", 0.90, "minimum aggregate file-attachment recall across captured portals")
+	minComplexWidgetAccuracy := fs.Float64("min-complex-widget-accuracy", 0.85, "minimum aggregate accuracy across complex widgets (comboboxes, prompts, checkboxes, dates, repeaters)")
 	maxWrongFills := fs.Int("max-wrong-fills", 0, "maximum wrong fills allowed in the final stage")
 	failOnGate := fs.Bool("fail-on-gate", true, "exit non-zero when accuracy or invariant gates fail")
 	timeout := fs.Duration("timeout", 10*time.Minute, "overall evaluation timeout")
@@ -66,6 +68,8 @@ func run(args []string) error {
 		{"min-held-out-recall", *minHeldOutRecall},
 		{"min-det-recall", *minDetRecall},
 		{"min-emb-recall", *minEmbRecall},
+		{"min-file-attach-recall", *minFileAttachRecall},
+		{"min-complex-widget-accuracy", *minComplexWidgetAccuracy},
 	} {
 		if math.IsNaN(th.v) || math.IsInf(th.v, 0) || th.v < 0 || th.v > 1 {
 			return fmt.Errorf("--%s=%v: want a finite rate in [0, 1] (0 turns the floor off)", th.name, th.v)
@@ -135,6 +139,8 @@ func run(args []string) error {
 	gate.MinHeldOutRecall = *minHeldOutRecall
 	gate.MinDeterministicRecall = *minDetRecall
 	gate.MinEmbeddingRecall = *minEmbRecall
+	gate.MinFileAttachRecall = *minFileAttachRecall
+	gate.MinComplexWidgetAccuracy = *minComplexWidgetAccuracy
 	gate.MaxWrongFills = *maxWrongFills
 
 	sc, err := eval.EvaluateAll(ctx, eval.Options{
@@ -183,15 +189,18 @@ func run(args []string) error {
 func renderMarkdown(sc eval.Scorecard) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Vani Autofill Evaluation Scorecard (mode: `%s`)\n\n", sc.Mode)
-	b.WriteString("| Portal | Stage 1 Det (P / R / F1 / Wrong) | Stage 2 Emb (P / R / F1 / Wrong) | Stage 3 Rework (P / R / F1 / Wrong) | Held-Out R | Lift (R) | Withheld | Rejected | Leaks |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("| Portal | Stage 1 Det (P / R / F1 / Wrong) | Stage 2 Emb (P / R / F1 / Wrong) | Stage 3 Rework (P / R / F1 / Wrong) | Held-Out R | Files R | Dropzone P | Widget Acc | Lift (R) | Withheld | Rejected | Leaks |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, p := range sc.Portals {
-		fmt.Fprintf(&b, "| %s | %.2f / %.2f / %.2f / %d | %.2f / %.2f / %.2f / %d | %.2f / %.2f / %.2f / %d | %.2f | %+.2f | %d | %d | %d |\n",
+		fmt.Fprintf(&b, "| %s | %.2f / %.2f / %.2f / %d | %.2f / %.2f / %.2f / %d | %.2f / %.2f / %.2f / %d | %.2f | %.2f | %.2f | %.2f | %+.2f | %d | %d | %d |\n",
 			p.Portal,
 			p.Deterministic.Precision, p.Deterministic.Recall, p.Deterministic.F1, p.Deterministic.Wrong,
 			p.Embedding.Precision, p.Embedding.Recall, p.Embedding.F1, p.Embedding.Wrong,
 			p.Rework.Precision, p.Rework.Recall, p.Rework.F1, p.Rework.Wrong,
 			p.Rework.HeldOutRecall,
+			p.Rework.FileUploadRecall,
+			p.Rework.ParserDropzoneAbstainPrecision,
+			p.Rework.ComplexWidgetAccuracy,
 			p.Attribution.TotalRecallLift,
 			p.Rework.WithheldCount,
 			p.Rework.ProposalRejected,
@@ -199,11 +208,14 @@ func renderMarkdown(sc eval.Scorecard) string {
 		)
 	}
 	a := sc.Aggregate
-	fmt.Fprintf(&b, "| **Aggregate** | **%.2f / %.2f / %.2f / %d** | **%.2f / %.2f / %.2f / %d** | **%.2f / %.2f / %.2f / %d** | **%.2f** | **%+.2f** | **%d** | **%d** | **%d** |\n\n",
+	fmt.Fprintf(&b, "| **Aggregate** | **%.2f / %.2f / %.2f / %d** | **%.2f / %.2f / %.2f / %d** | **%.2f / %.2f / %.2f / %d** | **%.2f** | **%.2f** | **%.2f** | **%.2f** | **%+.2f** | **%d** | **%d** | **%d** |\n\n",
 		a.Deterministic.Precision, a.Deterministic.Recall, a.Deterministic.F1, a.Deterministic.Wrong,
 		a.Embedding.Precision, a.Embedding.Recall, a.Embedding.F1, a.Embedding.Wrong,
 		a.Rework.Precision, a.Rework.Recall, a.Rework.F1, a.Rework.Wrong,
 		a.Rework.HeldOutRecall,
+		a.Rework.FileUploadRecall,
+		a.Rework.ParserDropzoneAbstainPrecision,
+		a.Rework.ComplexWidgetAccuracy,
 		a.Attribution.TotalRecallLift,
 		a.Rework.WithheldCount,
 		a.Rework.ProposalRejected,

@@ -28,8 +28,17 @@ import type { FixtureManifest } from "../scripts/sanitize-fixture";
 import type { FrameProbeResult, ObservedField } from "./eval-probe";
 import { Cdp, EXT_NAME, FORM, type Json, bounded, runLiveSuite, sh, until } from "./live";
 
+interface PersonaDocumentSpec {
+  name: string;
+  body?: string;
+}
+
 interface PersonaBankFixture {
   basics: Record<string, string>;
+  documents?: {
+    resume?: PersonaDocumentSpec;
+    cover?: PersonaDocumentSpec;
+  };
   extra_answers: Array<{
     key: string;
     labels: string[];
@@ -89,84 +98,115 @@ const root = normalize(join(import.meta.dir, ".."));
 const CROSS_ORIGIN_IFRAME_PORTALS = new Set(["greenhouse", "icims", "successfactors"]);
 
 /**
- * Runtime-only interactive widget shim injected exclusively into HTTP responses served by this
- * harness (committed HTML fixtures remain 100% script-free). Activates ARIA radiogroups and
- * comboboxes (Ashby #ashby-country, Greenhouse React-Select #country) using safe DOM APIs only.
+ * Runtime-only generic declarative widget hydrator injected exclusively into HTTP responses
+ * served by this harness (committed HTML fixtures remain 100% script-free). Activates every
+ * element annotated with `data-eval-widget` (combobox, prompt, listbox, radiogroup, split-date,
+ * repeater, dropzone) using safe DOM APIs only (zero innerHTML, zero hardcoded portal IDs).
  */
-const WIDGET_SHIM_JS = `(() => {
-  const COUNTRIES = ["United States", "Canada", "United Kingdom", "Germany", "India", "Australia"];
+export const WIDGET_SHIM_JS = `(() => {
+  const HYDRATED = new WeakSet();
+  let seq = 0;
 
-  // 1. Interactive ARIA radiogroups (e.g. Ashby visa sponsorship).
-  for (const group of document.querySelectorAll('[role="radiogroup"]')) {
+  function parseDesc(el) {
+    const raw = el.getAttribute("data-eval-widget");
+    if (!raw) return null;
+    try {
+      const d = JSON.parse(raw);
+      return d && typeof d.kind === "string" ? d : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function hydrateRadiogroup(group) {
+    if (HYDRATED.has(group)) return;
+    HYDRATED.add(group);
     const radios = [...group.querySelectorAll('[role="radio"]')];
     for (const r of radios) {
       r.addEventListener("click", () => {
-        for (const other of radios) other.setAttribute("aria-checked", other === r ? "true" : "false");
+        for (const other of radios) {
+          other.setAttribute("aria-checked", other === r ? "true" : "false");
+        }
       });
     }
   }
 
-  // 2. Interactive Ashby country combobox (#ashby-country + #ashby-country-list).
-  const ashbyInput = document.getElementById("ashby-country");
-  const ashbyList = document.getElementById("ashby-country-list");
-  const ashbyVal = document.getElementById("ashby-country-value");
-  if (ashbyInput && ashbyList) {
-    const renderAshby = (query) => {
-      const q = (query || "").trim().toLowerCase();
-      ashbyList.textContent = "";
-      for (const c of COUNTRIES) {
-        if (q && !c.toLowerCase().includes(q)) continue;
-        const opt = document.createElement("div");
-        opt.setAttribute("role", "option");
-        opt.textContent = c;
-        const pick = (e) => {
-          e.preventDefault();
-          ashbyInput.value = c;
-          if (ashbyVal) ashbyVal.textContent = c;
-          ashbyList.hidden = true;
-          ashbyInput.setAttribute("aria-expanded", "false");
-          ashbyInput.dispatchEvent(new Event("input", { bubbles: true }));
-          ashbyInput.dispatchEvent(new Event("change", { bubbles: true }));
-        };
-        opt.addEventListener("mousedown", pick);
-        opt.addEventListener("click", pick);
-        ashbyList.appendChild(opt);
-      }
-      ashbyList.hidden = false;
-      ashbyInput.setAttribute("aria-expanded", "true");
-    };
-    ashbyInput.addEventListener("focus", () => renderAshby(ashbyInput.value));
-    ashbyInput.addEventListener("click", () => renderAshby(ashbyInput.value));
-    ashbyInput.addEventListener("input", () => renderAshby(ashbyInput.value));
-  }
+  function hydrateCombobox(input, desc) {
+    if (HYDRATED.has(input)) return;
+    HYDRATED.add(input);
+    const options = Array.isArray(desc.options) ? desc.options : [];
+    const isMulti = desc.multi === true;
+    const shell =
+      input.closest(".select-shell, .select__control, .ashby-combobox-control, .field, .ia-Field, .fb-dash-form-element") ||
+      input.parentElement;
+    const valContainer =
+      (shell && shell.querySelector(".select__value-container")) ||
+      input.parentElement;
 
-  // 3. Interactive Greenhouse React-Select country combobox (#country inside .select-shell).
-  const ghCountry = document.getElementById("country");
-  if (ghCountry && ghCountry.getAttribute("role") === "combobox") {
-    const shell = ghCountry.closest(".select-shell") || ghCountry.parentElement;
-    const valContainer = shell ? shell.querySelector(".select__value-container") : null;
-    const listId = "react-select-country-listbox";
+    const listId = desc.listboxId || input.getAttribute("aria-controls") || ("eval-listbox-" + (++seq));
     let listEl = document.getElementById(listId);
     if (!listEl && shell) {
       listEl = document.createElement("div");
       listEl.id = listId;
       listEl.setAttribute("role", "listbox");
+      if (isMulti) listEl.setAttribute("aria-multiselectable", "true");
       listEl.hidden = true;
       shell.appendChild(listEl);
     }
-    const renderGh = (query) => {
+
+    const selectedMulti = [];
+
+    const renderMultiPills = () => {
+      if (!valContainer) return;
+      for (const old of [...valContainer.querySelectorAll(".select__multi-value")]) old.remove();
+      for (const item of selectedMulti) {
+        const chip = document.createElement("div");
+        chip.className = "select__multi-value pill";
+        const lbl = document.createElement("span");
+        lbl.className = "select__multi-value__label";
+        lbl.textContent = item;
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = "select__multi-value__remove";
+        rm.setAttribute("aria-label", "Remove " + item);
+        rm.textContent = "x";
+        rm.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const idx = selectedMulti.indexOf(item);
+          if (idx >= 0) selectedMulti.splice(idx, 1);
+          renderMultiPills();
+          if (listEl && !listEl.hidden) renderOptions(input.value);
+        });
+        chip.appendChild(lbl);
+        chip.appendChild(rm);
+        valContainer.insertBefore(chip, input);
+      }
+    };
+
+    const renderOptions = (query) => {
       if (!listEl) return;
       const q = (query || "").trim().toLowerCase();
       listEl.textContent = "";
-      for (const c of COUNTRIES) {
-        if (q && !c.toLowerCase().includes(q)) continue;
+      for (const optText of options) {
+        if (q && !optText.toLowerCase().includes(q)) continue;
         const opt = document.createElement("div");
         opt.setAttribute("role", "option");
         opt.className = "select__option";
-        opt.textContent = c;
+        if (isMulti) opt.setAttribute("aria-selected", String(selectedMulti.includes(optText)));
+        opt.textContent = optText;
         const pick = (e) => {
           e.preventDefault();
-          if (valContainer) {
+          e.stopPropagation();
+          if (isMulti) {
+            if (!selectedMulti.includes(optText)) selectedMulti.push(optText);
+            input.value = "";
+            renderMultiPills();
+            renderOptions("");
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+            return;
+          }
+          const hasReactVal = valContainer && valContainer.classList && valContainer.classList.contains("select__value-container");
+          if (hasReactVal) {
             const ph = valContainer.querySelector(".select__placeholder");
             if (ph) ph.hidden = true;
             let sv = valContainer.querySelector(".select__single-value");
@@ -175,30 +215,462 @@ const WIDGET_SHIM_JS = `(() => {
               sv.className = "select__single-value";
               valContainer.insertBefore(sv, valContainer.firstChild);
             }
-            sv.textContent = c;
+            sv.textContent = optText;
+            input.value = "";
+          } else {
+            input.value = optText;
+            const sv = shell ? shell.querySelector(".select__single-value") : null;
+            if (sv) sv.textContent = optText;
           }
-          ghCountry.value = "";
           listEl.hidden = true;
-          ghCountry.setAttribute("aria-expanded", "false");
-          ghCountry.dispatchEvent(new Event("change", { bubbles: true }));
+          input.setAttribute("aria-expanded", "false");
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          input.dispatchEvent(new Event("change", { bubbles: true }));
         };
         opt.addEventListener("mousedown", pick);
         opt.addEventListener("click", pick);
         listEl.appendChild(opt);
       }
       listEl.hidden = false;
-      ghCountry.setAttribute("aria-controls", listId);
-      ghCountry.setAttribute("aria-expanded", "true");
+      input.setAttribute("aria-controls", listId);
+      input.setAttribute("aria-expanded", "true");
     };
-    ghCountry.addEventListener("focus", () => renderGh(ghCountry.value));
-    ghCountry.addEventListener("click", () => renderGh(ghCountry.value));
-    ghCountry.addEventListener("input", () => renderGh(ghCountry.value));
-    ghCountry.addEventListener("keydown", (e) => {
-      if (e.key === "ArrowDown" || e.key === "Enter") renderGh(ghCountry.value);
+
+    const closeList = () => {
+      if (listEl) listEl.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+    };
+
+    input.addEventListener("focus", () => renderOptions(input.value));
+    input.addEventListener("click", () => renderOptions(input.value));
+    input.addEventListener("input", () => renderOptions(input.value));
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "Enter") renderOptions(input.value);
+      else if (e.key === "Escape") closeList();
     });
     const toggle = shell ? shell.querySelector('button[aria-label="Toggle flyout"]') : null;
-    if (toggle) toggle.addEventListener("click", () => renderGh(""));
+    if (toggle) toggle.addEventListener("click", () => renderOptions(""));
   }
+
+  function buildPromptChip(label) {
+    const li = document.createElement("li");
+    li.setAttribute("data-automation-id", "menuItem");
+    li.setAttribute("role", "presentation");
+    const opt = document.createElement("div");
+    opt.setAttribute("role", "option");
+    opt.setAttribute("data-automation-id", "selectedItem");
+    opt.setAttribute("aria-label", label + ", press delete to clear");
+    const del = document.createElement("div");
+    del.setAttribute("data-automation-id", "DELETE_charm");
+    del.setAttribute("role", "presentation");
+    const p = document.createElement("p");
+    p.setAttribute("data-automation-id", "promptOption");
+    p.setAttribute("data-automation-label", label);
+    p.textContent = label;
+    opt.appendChild(del);
+    opt.appendChild(p);
+    li.appendChild(opt);
+    return li;
+  }
+
+  function hydratePrompt(container, desc) {
+    if (HYDRATED.has(container)) return;
+    HYDRATED.add(container);
+    const catalog = Array.isArray(desc.catalog) ? desc.catalog : [];
+    const isMulti = desc.multi === true;
+    const mode = isMulti ? "multiselect" : "singleselect";
+    if (!container.id) container.id = "eval-prompt-" + (++seq);
+    const input = container.querySelector('input[data-uxi-widget-type="selectinput"]') || container.querySelector("input");
+    if (input) input.setAttribute("data-uxi-multiselect-id", container.id);
+    const ul = container.querySelector('[data-automation-id="selectedItemList"]') || container.querySelector("ul");
+
+    const chipsOf = () =>
+      ul
+        ? [...ul.querySelectorAll('[data-automation-id="selectedItem"] [data-automation-id="promptOption"]')]
+            .map((p) => p.getAttribute("data-automation-label") || p.textContent || "")
+            .filter(Boolean)
+        : [];
+
+    const closePopup = () => {
+      for (const p of [...document.querySelectorAll('[data-automation-id="responsiveMonikerPrompt"]')]) {
+        if (p.getAttribute("data-associated-widget") === container.id) {
+          const wrap = p.parentElement && p.parentElement.hasAttribute("data-behavior-click-outside-close")
+            ? p.parentElement
+            : p;
+          wrap.remove();
+        }
+      }
+    };
+
+    const renderPopup = (query) => {
+      closePopup();
+      const q = (query || "").trim().toLowerCase();
+      const held = chipsOf();
+      const top = document.createElement("div");
+      top.setAttribute("data-behavior-click-outside-close", "topmost");
+      const prompt = document.createElement("div");
+      prompt.setAttribute("data-automation-id", "responsiveMonikerPrompt");
+      prompt.setAttribute("data-associated-widget", container.id);
+      prompt.setAttribute("data-uxi-widget-type", "prompt");
+      prompt.setAttribute("data-uxi-prompt-type", mode);
+      prompt.setAttribute("data-automation-type", isMulti ? "multiSelectPrompt" : "singleSelectPrompt");
+      const listWrap = document.createElement("div");
+      listWrap.setAttribute("data-uxi-widget-type", "multiselectlist");
+      listWrap.setAttribute("data-uxi-multiselectlist-issearch", "true");
+      const lb = document.createElement("div");
+      lb.setAttribute("data-automation-id", "activeListContainer");
+      lb.setAttribute("role", "listbox");
+
+      for (const entry of catalog) {
+        const label = typeof entry === "string" ? entry : entry.label;
+        const kind = typeof entry === "string" ? "leaf" : (entry.kind || "leaf");
+        if (q && !label.toLowerCase().includes(q)) continue;
+        const on = held.includes(label);
+        const item = document.createElement("div");
+        item.setAttribute("role", "option");
+        item.setAttribute("data-automation-id", "menuItem");
+        item.setAttribute("aria-selected", String(on));
+        item.setAttribute("aria-label", label + (on ? " checked" : " not checked"));
+
+        if (kind === "category") {
+          const node = document.createElement("div");
+          node.setAttribute("data-automation-id", "promptNode");
+          node.setAttribute("data-uxi-multiselectlistitem-hassidecharm", "true");
+          const opt = document.createElement("div");
+          opt.setAttribute("data-automation-id", "promptOption");
+          opt.setAttribute("data-automation-label", label);
+          opt.textContent = label;
+          node.appendChild(opt);
+          item.appendChild(node);
+        } else {
+          const leaf = document.createElement("div");
+          leaf.setAttribute("data-automation-id", "promptLeafNode");
+          leaf.setAttribute("data-automation-checked", on ? "Checked" : "Not Checked");
+          leaf.setAttribute("data-uxi-multiselectlistitem-isselected", String(on));
+          leaf.setAttribute("data-uxi-multiselectlistitem-hassidecharm", "false");
+          const ctl = document.createElement("input");
+          ctl.type = isMulti ? "checkbox" : "radio";
+          ctl.setAttribute("data-automation-id", isMulti ? "checkboxPanel" : "radioBtn");
+          ctl.setAttribute("aria-checked", String(on));
+          ctl.checked = on;
+          const opt = document.createElement("div");
+          opt.setAttribute("data-automation-id", "promptOption");
+          opt.setAttribute("data-automation-label", label);
+          opt.textContent = label;
+          leaf.appendChild(ctl);
+          leaf.appendChild(opt);
+          let sawDown = false;
+          leaf.addEventListener("mousedown", () => { sawDown = true; });
+          leaf.addEventListener("click", () => {
+            if (!sawDown || !ul) return;
+            sawDown = false;
+            const current = chipsOf();
+            const exists = current.includes(label);
+            if (!isMulti) {
+              ul.replaceChildren(buildPromptChip(label));
+              closePopup();
+            } else if (exists) {
+              const li = [...ul.children].find((c) => {
+                const p = c.querySelector("[data-automation-label]");
+                return p && p.getAttribute("data-automation-label") === label;
+              });
+              if (li) li.remove();
+            } else {
+              ul.appendChild(buildPromptChip(label));
+            }
+          });
+          item.appendChild(leaf);
+        }
+        lb.appendChild(item);
+      }
+
+      listWrap.appendChild(lb);
+      prompt.appendChild(listWrap);
+      top.appendChild(prompt);
+      document.body.appendChild(top);
+    };
+
+    if (input) {
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          setTimeout(() => renderPopup(input.value), 30);
+        }
+      });
+      input.addEventListener("focusout", () => {
+        input.value = "";
+      });
+    }
+    container.addEventListener("click", (e) => {
+      const target = e.target;
+      if (!target || !target.closest) return;
+      const charm = target.closest('[data-automation-id="DELETE_charm"]');
+      if (charm) {
+        const li = charm.closest("li");
+        if (li) setTimeout(() => li.remove(), 20);
+      }
+    });
+  }
+
+  function hydrateListboxButton(btn, desc) {
+    if (HYDRATED.has(btn)) return;
+    HYDRATED.add(btn);
+    const options = Array.isArray(desc.options) ? desc.options : [];
+    const listId = desc.listboxId || btn.getAttribute("aria-controls") || ("eval-btn-lb-" + (++seq));
+    const close = () => {
+      const existing = document.getElementById(listId);
+      if (existing) existing.remove();
+      btn.setAttribute("aria-expanded", "false");
+    };
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      const existing = document.getElementById(listId);
+      if (existing) {
+        close();
+        return;
+      }
+      const lb = document.createElement("ul");
+      lb.id = listId;
+      lb.setAttribute("role", "listbox");
+      for (const optText of options) {
+        const li = document.createElement("li");
+        li.setAttribute("role", "option");
+        li.setAttribute("aria-selected", String(btn.textContent.trim() === optText));
+        li.textContent = optText;
+        const pick = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          btn.textContent = optText;
+          close();
+          btn.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+        li.addEventListener("mousedown", pick);
+        li.addEventListener("click", pick);
+        lb.appendChild(li);
+      }
+      document.body.appendChild(lb);
+      btn.setAttribute("aria-controls", listId);
+      btn.setAttribute("aria-expanded", "true");
+    });
+  }
+
+  function hydrateSplitDate(wrapper) {
+    if (HYDRATED.has(wrapper)) return;
+    HYDRATED.add(wrapper);
+    for (const part of wrapper.querySelectorAll('input[role="spinbutton"], input[data-automation-id*="dateSection"]')) {
+      part.addEventListener("input", () => {
+        const digits = (part.value || "").replace(/\\D+/g, "");
+        if (digits) part.setAttribute("aria-valuenow", digits);
+        else part.removeAttribute("aria-valuenow");
+      });
+    }
+  }
+
+  function buildRepeaterField(prefix, f) {
+    const fid = prefix + "--" + f.name;
+    const tag = f.tag || "input";
+    const wrap = document.createElement("div");
+    wrap.setAttribute("data-automation-id", "formField-" + f.name);
+
+    if (tag === "split-date") {
+      const fs = document.createElement("fieldset");
+      const leg = document.createElement("legend");
+      leg.textContent = f.label;
+      fs.appendChild(leg);
+      const outer = document.createElement("div");
+      const dw = document.createElement("div");
+      dw.setAttribute("data-automation-id", "dateInputWrapper");
+      dw.setAttribute("role", "group");
+      dw.setAttribute("data-eval-widget", JSON.stringify({ kind: "split-date" }));
+      const parts = f.month === false ? [["Year", "Year"]] : [["Month", "Month"], ["Year", "Year"]];
+      for (const [p, aria] of parts) {
+        const inp = document.createElement("input");
+        inp.type = "text";
+        inp.setAttribute("role", "spinbutton");
+        inp.setAttribute("data-automation-id", "dateSection" + p + "-input");
+        inp.setAttribute("aria-label", aria);
+        inp.id = fid + "-dateSection" + p + "-input";
+        dw.appendChild(inp);
+      }
+      outer.appendChild(dw);
+      fs.appendChild(outer);
+      wrap.appendChild(fs);
+      return wrap;
+    }
+
+    if (tag === "checkbox") {
+      const inp = document.createElement("input");
+      inp.type = "checkbox";
+      inp.id = fid;
+      inp.name = f.name;
+      const lbl = document.createElement("label");
+      lbl.setAttribute("for", fid);
+      lbl.textContent = f.label;
+      wrap.appendChild(inp);
+      wrap.appendChild(lbl);
+      return wrap;
+    }
+
+    const lbl = document.createElement("label");
+    lbl.setAttribute("for", fid);
+    lbl.textContent = f.label;
+    wrap.appendChild(lbl);
+
+    if (tag === "textarea") {
+      const ta = document.createElement("textarea");
+      ta.id = fid;
+      ta.name = f.name;
+      wrap.appendChild(ta);
+    } else if (tag === "listbox") {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.id = fid;
+      btn.setAttribute("aria-haspopup", "listbox");
+      btn.setAttribute("aria-label", f.label + " Select One");
+      btn.setAttribute("data-eval-widget", JSON.stringify({ kind: "listbox", options: f.options || [] }));
+      btn.textContent = "Select One";
+      wrap.appendChild(btn);
+    } else {
+      const inp = document.createElement("input");
+      inp.type = f.type || "text";
+      inp.id = fid;
+      inp.name = f.name;
+      if (f.required) inp.required = true;
+      wrap.appendChild(inp);
+    }
+    return wrap;
+  }
+
+  function hydrateRepeater(addBtn, desc) {
+    if (HYDRATED.has(addBtn)) return;
+    HYDRATED.add(addBtn);
+    const group = addBtn.closest('[role="group"]');
+    if (!group) return;
+    const slug = desc.sectionSlug || "Work-Experience";
+    const sectionName = desc.sectionName || "Work Experience";
+    const entryPrefix = desc.entryPrefix || "workExperience";
+    const fields = Array.isArray(desc.fields) ? desc.fields : [];
+    let count = group.querySelectorAll('[role="group"][aria-labelledby$="-panel"]').length;
+
+    addBtn.addEventListener("click", () => {
+      setTimeout(() => {
+        count++;
+        const panelId = slug + "-" + count + "-panel";
+        const entry = document.createElement("div");
+        entry.setAttribute("role", "group");
+        entry.setAttribute("aria-labelledby", panelId);
+        const header = document.createElement("div");
+        const h5 = document.createElement("h5");
+        h5.id = panelId;
+        h5.textContent = sectionName + " " + count;
+        const del = document.createElement("button");
+        del.type = "button";
+        del.textContent = "Delete";
+        del.addEventListener("click", () => { setTimeout(() => entry.remove(), 25); });
+        header.appendChild(h5);
+        header.appendChild(del);
+        const body = document.createElement("div");
+        const prefix = entryPrefix + "-" + count;
+        for (const f of fields) body.appendChild(buildRepeaterField(prefix, f));
+        entry.appendChild(header);
+        entry.appendChild(body);
+        group.insertBefore(entry, addBtn);
+        addBtn.textContent = "Add Another";
+        hydrateAll(entry);
+      }, 40);
+    });
+  }
+
+  function hydrateDropzone(input, desc) {
+    if (HYDRATED.has(input)) return;
+    HYDRATED.add(input);
+    const mode = desc.previewMode || "preview";
+    const clearInput = desc.clearInput === true;
+    input.addEventListener("change", () => {
+      const files = input.files;
+      if (!files || files.length === 0) return;
+      const name = files[0].name;
+      input.setAttribute("data-eval-uploaded-file", name);
+      if (input.parentElement) input.parentElement.setAttribute("data-eval-uploaded-file", name);
+
+      if (mode === "workday") {
+        const wdGroup =
+          (input.closest('[data-automation-id="attachments-FileUpload"]') &&
+            input.closest('[data-automation-id="attachments-FileUpload"]').closest('[role="group"]')) ||
+          input.closest('[data-automation-id="attachments-FileUpload"]') ||
+          input.parentElement;
+        const items = wdGroup ? wdGroup.querySelector('[data-automation-id="file-upload-items"]') : null;
+        if (items) {
+          setTimeout(() => {
+            items.textContent = "";
+            const item = document.createElement("div");
+            item.setAttribute("data-automation-id", "file-upload-item");
+            const span = document.createElement("span");
+            span.textContent = name;
+            const del = document.createElement("button");
+            del.type = "button";
+            del.setAttribute("data-automation-id", "delete-file");
+            del.setAttribute("aria-label", "Delete");
+            del.textContent = "Delete";
+            del.addEventListener("click", () => {
+              item.remove();
+              input.removeAttribute("data-eval-uploaded-file");
+            });
+            item.appendChild(span);
+            item.appendChild(del);
+            items.appendChild(item);
+            if (clearInput) input.value = "";
+          }, 40);
+        }
+        return;
+      }
+
+      const container = input.parentElement;
+      if (container) {
+        let preview = container.querySelector(".file-preview, .attached-document, .uploaded");
+        if (!preview) {
+          preview = document.createElement("div");
+          preview.className = mode === "lever" ? "attached-document" : "file-preview";
+          container.appendChild(preview);
+        }
+        preview.textContent = name;
+        if (clearInput) setTimeout(() => { input.value = ""; }, 20);
+      }
+    });
+  }
+
+  function hydrateAll(root) {
+    for (const el of root.querySelectorAll("[data-eval-widget]")) {
+      const desc = parseDesc(el);
+      if (!desc) continue;
+      if (desc.kind === "radiogroup") hydrateRadiogroup(el);
+      else if (desc.kind === "combobox") hydrateCombobox(el, desc);
+      else if (desc.kind === "prompt") hydratePrompt(el, desc);
+      else if (desc.kind === "listbox") hydrateListboxButton(el, desc);
+      else if (desc.kind === "split-date") hydrateSplitDate(el);
+      else if (desc.kind === "repeater") hydrateRepeater(el, desc);
+      else if (desc.kind === "dropzone") hydrateDropzone(el, desc);
+    }
+    // Also activate any standard ARIA radiogroup that did not carry an explicit descriptor.
+    for (const group of root.querySelectorAll('[role="radiogroup"]')) {
+      hydrateRadiogroup(group);
+    }
+  }
+
+  document.addEventListener("click", (e) => {
+    const t = e.target;
+    for (const p of [...document.querySelectorAll('[data-automation-id="responsiveMonikerPrompt"]')]) {
+      const assoc = document.getElementById(p.getAttribute("data-associated-widget") || "");
+      if (!p.contains(t) && !(assoc && assoc.contains(t))) {
+        const wrap = p.parentElement && p.parentElement.hasAttribute("data-behavior-click-outside-close")
+          ? p.parentElement
+          : p;
+        wrap.remove();
+      }
+    }
+  });
+
+  hydrateAll(document);
 })();`;
 
 function resolveChromePath(explicit?: string): string {
@@ -228,6 +700,26 @@ function parseArgs(argv: string[]): Record<string, string> {
     i++;
   }
   return out;
+}
+
+function buildSyntheticPdfPayload(doc: PersonaDocumentSpec | undefined, fallbackName: string, fallbackBody?: string): {
+  name: string;
+  pdf: string;
+  bytes: number;
+  pickedAt: string;
+  body?: string;
+} {
+  const name = doc?.name || fallbackName;
+  const text = (doc?.body || fallbackBody || `Synthetic RFC 2606 document: ${name}`).replace(/[()\\]/g, "");
+  const rawPdf = `%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >> endobj\n4 0 obj << /Length ${text.length + 16} >> stream\nBT (${text}) Tj ET\nendstream endobj\n%%EOF\n`;
+  const buf = Buffer.from(rawPdf, "utf8");
+  return {
+    name,
+    pdf: buf.toString("base64"),
+    bytes: buf.length,
+    pickedAt: FIXED_NOW.toISOString(),
+    ...(doc?.body || fallbackBody ? { body: doc?.body || fallbackBody } : {}),
+  };
 }
 
 function buildBankFromPersona(persona: PersonaBankFixture): Bank {
@@ -612,6 +1104,7 @@ async function main(): Promise<void> {
         Object.assign(vaniLive.similar, { enabled: false, delayMs: 0, pair: null, url: null, calls: [], refused: [] });
         vaniLive.autofill.enabled = false;
         vaniLive.autofill.reset();
+        vaniLive.documents.reset();
         await vaniLive.clearSimilarCache();
         return true;
       })()`);
@@ -787,6 +1280,12 @@ async function main(): Promise<void> {
     await mkdir(outDir, { recursive: true });
     const exportedFiles: Array<{ portal: string; payload_file: string; labels_file: string }> = [];
     const basePersonaBank = buildBankFromPersona(persona);
+    const syntheticResume = buildSyntheticPdfPayload(persona.documents?.resume, "Alex_Sample_Resume.pdf");
+    const syntheticCover = buildSyntheticPdfPayload(
+      persona.documents?.cover,
+      "Alex_Sample_Cover_Letter.pdf",
+      "Dear Hiring Team, I am excited to apply with experience in Go and TypeScript distributed systems.",
+    );
 
     for (const entry of manifest.fixtures) {
       const isMultiStep = Array.isArray(entry.steps) && entry.steps.length > 1;
@@ -794,7 +1293,7 @@ async function main(): Promise<void> {
         ? entry.steps!
         : [{ step: 1, name: "Application", file: entry.file }];
 
-      // Stage 1: Deterministic fill (similar disabled).
+      // Stage 1: Deterministic fill (similar disabled, synthetic PDFs bound).
       let detBank: Bank = structuredClone(basePersonaBank);
       const detAllObserved: ObservedField[] = [];
       const detPerStepCounts: number[] = [];
@@ -808,6 +1307,12 @@ async function main(): Promise<void> {
           await chrome.storage.local.set({ vaniBank: ${JSON.stringify(detBank)}, vaniBankMerged: "" });
           Object.assign(vaniLive.similar, { enabled: false, delayMs: 0, pair: null, url: null, calls: [], refused: [] });
           vaniLive.autofill.enabled = false;
+          Object.assign(vaniLive.documents, {
+            enabled: true,
+            resume: ${JSON.stringify(syntheticResume)},
+            cover: ${JSON.stringify(syntheticCover)},
+            calls: [],
+          });
           await vaniLive.clearSimilarCache();
           return true;
         })()`);
@@ -855,6 +1360,12 @@ async function main(): Promise<void> {
           await chrome.storage.local.set({ vaniBank: ${JSON.stringify(embBank)}, vaniBankMerged: "" });
           Object.assign(vaniLive.similar, { enabled: true, delayMs: 0, pair: null, url: ${JSON.stringify(similarUrl)}, calls: [], refused: [] });
           vaniLive.autofill.enabled = false;
+          Object.assign(vaniLive.documents, {
+            enabled: true,
+            resume: ${JSON.stringify(syntheticResume)},
+            cover: ${JSON.stringify(syntheticCover)},
+            calls: [],
+          });
           await vaniLive.clearSimilarCache();
           return true;
         })()`);

@@ -28,6 +28,8 @@ const REQUIRED_PORTALS = [
   "taleo",
   "bamboohr",
   "rippling",
+  "linkedin",
+  "indeed",
 ] as const;
 
 // Portals whose fixture is an ordered multi-step flow (manifest "steps"); the eval runner carries the bank across steps and
@@ -50,8 +52,8 @@ describe("extension/test/fixtures/ guardrail", () => {
     .filter(f => f.endsWith(".labels.json") || f.startsWith("eval-") && f.endsWith(".json"))
     .sort();
 
-  test("fixtures directory contains sanitized HTML fixtures and .labels.json for all ten target ATS portals", () => {
-    expect(htmlFiles.length).toBeGreaterThanOrEqual(10);
+  test("fixtures directory contains sanitized HTML fixtures and .labels.json for all twelve target ATS portals", () => {
+    expect(htmlFiles.length).toBeGreaterThanOrEqual(24);
     const manifestPath = join(FIXTURES_DIR, "manifest.json");
     expect(existsSync(manifestPath)).toBe(true);
 
@@ -79,11 +81,13 @@ describe("extension/test/fixtures/ guardrail", () => {
       const reworkCount = fillable.filter(f => f.expected_stage === "rework").length;
       const heldOutCount = fillable.filter(f => f.held_out === true).length;
       const legalCount = labels.fields.filter(f => f.category === "legal").length;
+      const fileUploadCount = labels.fields.filter(f => f.category === "file_upload").length;
       expect(deterministicCount, `${entry.portal}: missing deterministic label`).toBeGreaterThan(0);
       expect(embeddingCount, `${entry.portal}: missing embedding label`).toBeGreaterThan(0);
       expect(reworkCount, `${entry.portal}: missing rework label`).toBeGreaterThan(0);
       expect(heldOutCount, `${entry.portal}: missing held_out label`).toBeGreaterThan(0);
       expect(legalCount, `${entry.portal}: missing legal label`).toBeGreaterThan(0);
+      expect(fileUploadCount, `${entry.portal}: missing file_upload label`).toBeGreaterThan(0);
 
       const steps = entry.steps ?? [];
       if (steps.length <= 1) {

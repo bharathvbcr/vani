@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { requireFrameReplies } from "./eval-runner";
 
 // The eval runner scores the DOM after asking the page's frames to Fill (or Save). A frame that
@@ -34,5 +36,15 @@ describe("requireFrameReplies", () => {
     expect(msg.length).toBeGreaterThan(0);
     expect(msg.length).toBeLessThan(2000);
     expect(msg).toContain("50 frame(s) failed");
+  });
+});
+
+describe("generic data-eval-widget hydrator contract", () => {
+  test("eval-runner.ts has zero portal-specific hardcoded combobox IDs and zero innerHTML assignments", () => {
+    const src = readFileSync(join(import.meta.dir, "eval-runner.ts"), "utf8");
+    expect(src).toContain("data-eval-widget");
+    expect(src).not.toContain("question_49918082008");
+    expect(src).not.toContain("SELECT_IDS");
+    expect(src).not.toMatch(/\.innerHTML\s*=/);
   });
 });

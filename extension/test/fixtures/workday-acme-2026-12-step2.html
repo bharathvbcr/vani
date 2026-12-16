@@ -35,6 +35,16 @@
             <option value="No">No</option>
           </select>
         </div>
+        <div class="field" data-automation-id="formField-signatureDate">
+          <label for="wd-start-date">Signature date</label>
+          <input id="wd-start-date" data-automation-id="signatureDate" name="signatureDate" type="date" value="">
+        </div>
+        <div class="field" data-automation-id="formField-privacyConsent">
+          <label for="wd-privacy-consent">
+            <input id="wd-privacy-consent" data-automation-id="privacyConsent" name="privacyConsent" type="checkbox" value="Yes" required>
+            I acknowledge the candidate privacy notice
+          </label>
+        </div>
       </section>
       <button type="submit" data-automation-id="bottom-navigation-next-button" id="wd-submit-step2">Submit</button>
     </form>

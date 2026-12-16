@@ -11,7 +11,7 @@ import (
 // portal with zero recall pass.
 func TestRunRejectsNonFiniteOrOutOfRangeThresholds(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-payloads")
-	flags := []string{"min-precision", "min-recall", "min-portal-recall", "min-portal-emb-recall", "min-portal-held-out-recall", "min-held-out-recall", "min-det-recall", "min-emb-recall"}
+	flags := []string{"min-precision", "min-recall", "min-portal-recall", "min-portal-emb-recall", "min-portal-held-out-recall", "min-held-out-recall", "min-det-recall", "min-emb-recall", "min-file-attach-recall", "min-complex-widget-accuracy"}
 	for _, name := range flags {
 		for _, bad := range []string{"NaN", "nan", "+Inf", "-Inf", "-0.1", "1.5"} {
 			err := run([]string{"--payloads", missing, "--fixtures", missing, "--" + name + "=" + bad})

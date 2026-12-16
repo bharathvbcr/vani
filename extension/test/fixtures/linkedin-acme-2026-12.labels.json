@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "portal": "linkedin",
+  "fixture": "linkedin-acme-2026-12.html",
+  "host": "www.linkedin.com",
+  "fields": [
+    { "step": 1, "match_name": "firstName", "match_label": "First Name", "category": "personal", "expected": ["Alex"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 1, "match_name": "lastName", "match_label": "Last Name", "category": "personal", "expected": ["Sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 1, "match_name": "email", "match_label": "Email address", "category": "personal", "expected": ["alex.sample@example.invalid"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 1, "match_name": "phoneNumber", "match_label": "Mobile phone number", "category": "personal", "expected": ["+1 555-0199"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 1, "match_name": "city", "match_label": "City", "category": "personal", "expected": ["Sampleville"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 1, "match_name": "country", "match_label": "Country", "category": "personal", "widget": "combobox", "expected": ["United States"], "abstain": false, "personal": true, "held_out": true, "expected_stage": "rework" },
+    { "step": 1, "match_name": "resume", "match_label": "Upload resume", "category": "file_upload", "expected": ["Alex_Sample_Resume.pdf"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 1, "match_name": "linkedinUrl", "match_label": "LinkedIn Profile", "category": "personal", "expected": ["https://www.linkedin.com/in/alex-sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 1, "match_name": "whyAcme", "match_label": "Why do you want to work at Acme?", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "step": 2, "match_name": "primaryLanguage", "match_label": "Which programming language do you primarily build systems in?", "category": "standard", "expected": ["Go"], "abstain": false, "personal": false, "held_out": true, "expected_stage": "embedding" },
+    { "step": 2, "match_name": "startAvailability", "match_label": "How soon could you join our team?", "category": "standard", "expected": ["Two weeks"], "abstain": false, "personal": false, "held_out": true, "expected_stage": "rework" },
+    { "step": 2, "match_name": "workAuth", "match_label": "Are you legally authorized to work in the United States?", "category": "work_authorization", "expected": ["Yes"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "sponsorship", "match_label": "Will you now or in the future require visa sponsorship?", "category": "work_authorization", "expected": ["No"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "relocation", "match_label": "Are you open to relocation?", "category": "standard", "expected": ["Yes"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "arbitrationAgreement", "match_label": "Arbitration Agreement", "category": "legal", "expected": ["I agree"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "privacyConsent", "match_label": "I acknowledge the candidate privacy notice", "category": "legal", "widget": "checkbox", "expected": ["Yes"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" }
+  ]
+}

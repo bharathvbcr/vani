@@ -16,14 +16,21 @@
         <div class="label">Autofill from resume</div>
         <div class="dropzone" id="ashby-autofill-box" role="button" tabindex="0">
           Drag and drop your resume here to autofill
-          <input id="ashby-autofill" type="file" style="display:none" aria-hidden="true" tabindex="-1">
+          <input id="ashby-autofill" name="ashby-autofill" type="file" style="display:none" aria-hidden="true" tabindex="-1" data-eval-widget='{"kind":"dropzone","previewMode":"preview","clearInput":true,"isParser":true}'>
         </div>
       </div>
       <div class="ashby-application-form-field-entry field">
         <label id="ashby-resume-label" for="_systemfield_resume">Resume<span aria-hidden="true">*</span></label>
         <div class="ashby-upload-widget" id="ashby-resume-box">
           <button type="button">Upload File</button>
-          <input id="_systemfield_resume" name="_systemfield_resume" type="file" required style="display:none" aria-hidden="true" tabindex="-1">
+          <input id="_systemfield_resume" name="_systemfield_resume" type="file" accept=".pdf,.doc,.docx" required style="display:none" aria-hidden="true" tabindex="-1" data-eval-widget='{"kind":"dropzone","previewMode":"preview","clearInput":false}'>
+        </div>
+      </div>
+      <div class="ashby-application-form-field-entry field">
+        <label id="ashby-cover-label" for="_systemfield_cover_letter">Cover Letter</label>
+        <div class="ashby-upload-widget" id="ashby-cover-box">
+          <button type="button">Upload File</button>
+          <input id="_systemfield_cover_letter" name="_systemfield_cover_letter" type="file" accept=".pdf,.doc,.docx" style="display:none" aria-hidden="true" tabindex="-1" data-eval-widget='{"kind":"dropzone","previewMode":"preview","clearInput":false}'>
         </div>
       </div>
       <div class="ashby-application-form-field-entry field">
@@ -44,18 +51,29 @@
       </div>
       <div class="ashby-application-form-field-entry field">
         <label id="ashby-country-label" for="ashby-country">Country</label>
-        <div class="ashby-combobox-control">
-          <div class="select__single-value" id="ashby-country-value"></div>
-          <input id="ashby-country" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ashby-country-list" aria-labelledby="ashby-country-label" value="">
+        <div class="select__control ashby-combobox-control">
+          <div class="select__value-container">
+            <div class="select__single-value" id="ashby-country-value"></div>
+            <input id="ashby-country" name="ashby-country" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ashby-country-list" aria-labelledby="ashby-country-label" value="" data-eval-widget='{"kind":"combobox","options":["United States","Canada","United Kingdom","Germany","India","Australia"],"listboxId":"ashby-country-list"}'>
+          </div>
         </div>
         <div id="ashby-country-list" role="listbox" hidden></div>
+      </div>
+      <div class="ashby-application-form-field-entry field">
+        <label id="ashby-skills-label" for="ashby-skills">Technical skills</label>
+        <div class="select__control ashby-combobox-control">
+          <div class="select__value-container">
+            <input id="ashby-skills" name="technicalSkills" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-multiselectable="true" aria-controls="ashby-skills-list" aria-labelledby="ashby-skills-label" value="" data-eval-widget='{"kind":"combobox","multi":true,"options":["Go","TypeScript","Rust","Python","SQL"],"listboxId":"ashby-skills-list"}'>
+          </div>
+        </div>
+        <div id="ashby-skills-list" role="listbox" hidden></div>
       </div>
       <div class="ashby-application-form-field-entry field">
         <label for="ashby-linkedin">LinkedIn Profile</label>
         <input id="ashby-linkedin" name="linkedin" type="url" value="">
       </div>
       <div class="ashby-application-form-field-entry field">
-        <div role="radiogroup" aria-labelledby="ashby-spons-label">
+        <div role="radiogroup" aria-labelledby="ashby-spons-label" data-eval-widget='{"kind":"radiogroup"}'>
           <div id="ashby-spons-label">Do you require visa sponsorship?</div>
           <div role="radio" aria-checked="false" tabindex="0">Yes</div>
           <div role="radio" aria-checked="false" tabindex="0">No</div>

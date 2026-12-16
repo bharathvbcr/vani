@@ -65,6 +65,8 @@ func samplePayloadAndTruth() (eval.PortalPayload, eval.GroundTruthFile) {
 		{Index: 3, WireID: "a3", Label: "How soon could you join our team?", Name: "startAvailability", Kind: "text", Value: nil, Filled: false, FillState: "none"},
 		{Index: 4, WireID: "a4", Label: "Are you legally authorized to work in the United States?", Name: "workAuth", Kind: "select", Options: []string{"Yes", "No"}, Value: nil, Filled: false, FillState: "none"},
 		{Index: 5, Label: "Why do you want to work at Acme?", Name: "whyAcme", Kind: "textarea", Value: nil, Filled: false, FillState: "none"},
+		{Index: 6, Label: "Resume / CV", Name: "resume", Kind: "file", Value: []string{"Alex_Sample_Resume.pdf"}, Filled: true, FillState: "confident"},
+		{Index: 7, Label: "Autofill with Resume", Name: "resumeDropzone", Kind: "file", Value: nil, Filled: false, FillState: "none"},
 	}
 
 	embObs := make([]eval.ObservedField, len(detObs))
@@ -118,8 +120,10 @@ func samplePayloadAndTruth() (eval.PortalPayload, eval.GroundTruthFile) {
 			{MatchName: "email", MatchLabel: "Email Address", Category: eval.CategoryPersonal, Expected: []string{"alex.sample@example.invalid"}, Personal: true, ExpectedStage: eval.StageDeterministic},
 			{MatchName: "primaryLanguage", MatchLabel: "Which programming language do you primarily build systems in?", Category: eval.CategoryStandard, Expected: []string{"Go"}, HeldOut: true, ExpectedStage: eval.StageEmbedding},
 			{MatchName: "startAvailability", MatchLabel: "How soon could you join our team?", Category: eval.CategoryStandard, Expected: []string{"Two weeks"}, HeldOut: true, ExpectedStage: eval.StageRework},
-			{MatchName: "workAuth", MatchLabel: "Are you legally authorized to work in the United States?", Category: eval.CategoryWorkAuthorization, Expected: []string{"Yes"}, Personal: true, HeldOut: true, ExpectedStage: eval.StageRework},
+			{MatchName: "workAuth", MatchLabel: "Are you legally authorized to work in the United States?", Category: eval.CategoryWorkAuthorization, Widget: "combobox", Expected: []string{"Yes"}, Personal: true, HeldOut: true, ExpectedStage: eval.StageRework},
 			{MatchName: "whyAcme", MatchLabel: "Why do you want to work at Acme?", Category: eval.CategoryAbstain, Abstain: true, ExpectedStage: "abstain"},
+			{MatchName: "resume", MatchLabel: "Resume / CV", Category: eval.CategoryFileUpload, Expected: []string{"Alex_Sample_Resume.pdf"}, ExpectedStage: eval.StageDeterministic},
+			{MatchName: "resumeDropzone", MatchLabel: "Autofill with Resume", Category: eval.CategoryParserDropzone, Abstain: true, ExpectedStage: "abstain"},
 		},
 	}
 	return payload, truth
@@ -148,8 +152,11 @@ func TestEvaluatePortalStageAttributionAndPersonalIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EvaluatePortal failed: %v", err)
 	}
-	if ps.Deterministic.Correct != 2 || ps.Embedding.Correct != 3 || ps.Rework.Correct != 5 {
+	if ps.Deterministic.Correct != 3 || ps.Embedding.Correct != 4 || ps.Rework.Correct != 6 {
 		t.Fatalf("unexpected stage progression: det=%d emb=%d rew=%d", ps.Deterministic.Correct, ps.Embedding.Correct, ps.Rework.Correct)
+	}
+	if ps.Rework.FileUploadRecall != 1.0 || ps.Rework.ParserDropzoneAbstainPrecision != 1.0 || ps.Rework.ComplexWidgetAccuracy != 1.0 {
+		t.Fatalf("unexpected slice metrics: files=%.2f dropzone=%.2f widget=%.2f", ps.Rework.FileUploadRecall, ps.Rework.ParserDropzoneAbstainPrecision, ps.Rework.ComplexWidgetAccuracy)
 	}
 	if ps.Attribution.EmbeddingRecallLift <= 0 || ps.Attribution.ReworkRecallLift <= 0 {
 		t.Fatalf("expected positive recall lift from embedding and rework, got %+v", ps.Attribution)
@@ -232,8 +239,8 @@ func TestGateFailsOnAbstainFillAndWrongWorkAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EvaluatePortal failed: %v", err)
 	}
-	if ps.Deterministic.AbstainFilled != 1 || ps.Deterministic.AbstainFPR != 1.0 {
-		t.Fatalf("expected abstain_filled=1 fpr=1.0, got %d %.2f", ps.Deterministic.AbstainFilled, ps.Deterministic.AbstainFPR)
+	if ps.Deterministic.AbstainFilled != 1 || ps.Deterministic.AbstainFPR != 0.5 {
+		t.Fatalf("expected abstain_filled=1 fpr=0.5, got %d %.2f", ps.Deterministic.AbstainFilled, ps.Deterministic.AbstainFPR)
 	}
 	if ps.Deterministic.LegalWrong != 1 {
 		t.Fatalf("expected legal_wrong=1, got %d", ps.Deterministic.LegalWrong)
@@ -540,9 +547,9 @@ func TestFailedApplyProposalDOMWriteReducesStage3Recall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EvaluatePortal failed: %v", err)
 	}
-	// Only 3 of 5 fillable fields are actually filled in DOM (recall = 0.60, not 1.00).
-	if ps.Rework.Correct != 3 || ps.Rework.Recall != 0.6 {
-		t.Fatalf("expected Stage 3 recall to reflect failed DOM writes (correct=3, recall=0.60), got correct=%d recall=%.4f", ps.Rework.Correct, ps.Rework.Recall)
+	// Only 4 of 6 fillable fields are actually filled in DOM (recall = 0.6667, not 1.00).
+	if ps.Rework.Correct != 4 || ps.Rework.Fillable != 6 {
+		t.Fatalf("expected Stage 3 recall to reflect failed DOM writes (correct=4/6), got correct=%d/%d recall=%.4f", ps.Rework.Correct, ps.Rework.Fillable, ps.Rework.Recall)
 	}
 	if ps.Rework.ProposalApplied != 0 {
 		t.Fatalf("expected ProposalApplied=0 when both set proposals failed DOM write, got %d", ps.Rework.ProposalApplied)
@@ -635,6 +642,69 @@ func TestGateFailsOnSinglePortalEmbeddingAndHeldOutRegressions(t *testing.T) {
 		"portal=bamboohr stage=embedding stage_recall=0.0000 < min_portal_emb_recall=0.6000",
 		"portal=bamboohr stage=rework stage_recall=0.0000 < min_portal_recall=0.8500",
 		"portal=bamboohr stage=rework held_out_recall=0.0000 < min_portal_held_out_recall=0.8500",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("expected failure containing %q, got:\n%s", want, joined)
+		}
+	}
+}
+
+func TestGateFailsOnParserDropzoneAttach(t *testing.T) {
+	payload, truth := samplePayloadAndTruth()
+	// Simulate attaching a resume to a parser dropzone ("Autofill with Resume").
+	payload.Deterministic.Observed[7].Value = []string{"Alex_Sample_Resume.pdf"}
+	payload.Deterministic.Observed[7].Filled = true
+	payload.Embedding.Observed[7].Value = []string{"Alex_Sample_Resume.pdf"}
+	payload.Embedding.Observed[7].Filled = true
+	payload.Rework.Observed[7].Value = []string{"Alex_Sample_Resume.pdf"}
+	payload.Rework.Observed[7].Filled = true
+
+	ps, err := eval.EvaluatePortal(context.Background(), payload, truth, samplePersona(), sampleReworkAsk)
+	if err != nil {
+		t.Fatalf("EvaluatePortal failed: %v", err)
+	}
+	if ps.Rework.ParserDropzoneFilled != 1 || ps.Rework.ParserDropzoneAbstainPrecision != 0 {
+		t.Fatalf("expected parser_dropzone_filled=1 precision=0, got filled=%d prec=%.2f", ps.Rework.ParserDropzoneFilled, ps.Rework.ParserDropzoneAbstainPrecision)
+	}
+	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: []eval.PortalScorecard{ps}, Aggregate: eval.Aggregate([]eval.PortalScorecard{ps})}
+	gate := eval.EvaluateGate(sc, eval.DefaultGateConfig())
+	if gate.Passed {
+		t.Fatalf("expected gate to fail when parser dropzone receives a file attach")
+	}
+	joined := strings.Join(gate.Failures, "\n")
+	if !strings.Contains(joined, "kind=parser_dropzone_attached") {
+		t.Fatalf("expected parser_dropzone_attached diagnostic, got:\n%s", joined)
+	}
+}
+
+func TestGateFailsOnFileAttachRecallAndComplexWidgetAccuracyDrops(t *testing.T) {
+	payload, truth := samplePayloadAndTruth()
+	// Drop resume upload and complex widget fill so both slice metrics drop to 0.
+	for _, st := range []*eval.StageOutput{&payload.Deterministic, &payload.Embedding, &payload.Rework} {
+		st.Observed[6].Value = nil
+		st.Observed[6].Filled = false
+		st.Observed[6].FillState = "none"
+	}
+	payload.Rework.Observed[4].Value = nil
+	payload.Rework.Observed[4].Filled = false
+	payload.Rework.Observed[4].FillState = "none"
+
+	ps, err := eval.EvaluatePortal(context.Background(), payload, truth, samplePersona(), sampleReworkAsk)
+	if err != nil {
+		t.Fatalf("EvaluatePortal failed: %v", err)
+	}
+	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: []eval.PortalScorecard{ps}, Aggregate: eval.Aggregate([]eval.PortalScorecard{ps})}
+	cfg := eval.DefaultGateConfig()
+	cfg.MinRecall, cfg.MinPortalRecall, cfg.MinHeldOutRecall, cfg.MinPortalHeldOutRecall = 0, 0, 0, 0
+	cfg.MinDeterministicRecall, cfg.MinEmbeddingRecall, cfg.MinPortalEmbeddingRecall = 0, 0, 0
+	gate := eval.EvaluateGate(sc, cfg)
+	if gate.Passed {
+		t.Fatalf("expected gate to fail on file_upload_recall and complex_widget_accuracy drops")
+	}
+	joined := strings.Join(gate.Failures, "\n")
+	for _, want := range []string{
+		"file_upload_recall=0.0000 < min_file_attach_recall=0.9000",
+		"complex_widget_accuracy=0.0000 < min_complex_widget_accuracy=0.8500",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("expected failure containing %q, got:\n%s", want, joined)

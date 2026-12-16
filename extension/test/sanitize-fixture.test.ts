@@ -433,3 +433,70 @@ describe("sanitize-fixture prefilled user values", () => {
     expect(res.html).not.toContain("Jane");
   });
 });
+
+describe("sanitize-fixture chrome pruning, widget descriptors, and multi-step CLI", () => {
+  test("pruneChrome removes unrelated header/nav/footer/aside chrome while preserving application forms", () => {
+    const raw = `<!doctype html><html><body>
+      <header><nav><a href="#">Careers</a><a href="#">About</a></nav></header>
+      <aside class="sidebar-promo"><p>Join our newsletter!</p></aside>
+      <main><form><label for="fn">First Name</label><input id="fn" name="first_name" type="text"></form></main>
+      <footer><p>Copyright Acme</p></footer>
+    </body></html>`;
+    const res = sanitizeHtml(raw, { pruneChrome: true });
+    expect(res.violations).toEqual([]);
+    expect(res.stats.chromePruned).toBeGreaterThanOrEqual(3);
+    expect(res.html).not.toContain("Join our newsletter!");
+    expect(res.html).not.toContain("Copyright Acme");
+    expect(res.html).toContain('id="fn"');
+  });
+
+  test("annotateWidgets emits declarative data-eval-widget descriptors without triggering violations", () => {
+    const raw = `<!doctype html><html><body><form>
+      <div class="select__control"><input id="loc" role="combobox" aria-autocomplete="list" name="location"></div>
+      <div data-automation-id="file-upload-drop-zone"><input id="res" type="file" name="resume"></div>
+    </form></body></html>`;
+    const res = sanitizeHtml(raw, { annotateWidgets: true });
+    expect(res.violations).toEqual([]);
+    expect(res.stats.widgetsAnnotated).toBeGreaterThanOrEqual(2);
+    expect(res.html).toContain('"kind":"combobox"');
+    expect(res.html).toContain('"kind":"dropzone"');
+  });
+
+  test("CLI supports multi-step capture via --step, --step-name, and --base-file", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vani-multistep-cli-"));
+    try {
+      const s1In = join(dir, "s1.html");
+      const s2In = join(dir, "s2.html");
+      const s1Out = join(dir, "linkedin-test.html");
+      const s2Out = join(dir, "linkedin-test-step2.html");
+      const manifestFile = join(dir, "manifest.json");
+      await writeFile(s1In, `<form><label for="fn">First Name</label><input id="fn" name="first_name"></form>`);
+      await writeFile(s2In, `<form><label for="q1">Work Authorization</label><select id="q1" name="auth"><option>Yes</option></select></form>`);
+
+      expect(await runCli([
+        "--input", s1In, "--portal", "linkedin", "--out", s1Out,
+        "--host", "www.linkedin.com", "--captured-at", "2026-12-15",
+        "--step", "1", "--step-name", "Contact Info", "--manifest", manifestFile,
+      ])).toBe(0);
+
+      expect(await runCli([
+        "--input", s2In, "--portal", "linkedin", "--out", s2Out,
+        "--host", "www.linkedin.com", "--captured-at", "2026-12-15",
+        "--step", "2", "--step-name", "Screening Questions", "--base-file", "linkedin-test.html",
+        "--manifest", manifestFile,
+      ])).toBe(0);
+
+      const manifest = JSON.parse(await readFile(manifestFile, "utf8")) as {
+        fixtures: Array<{ portal: string; file: string; steps?: Array<{ step: number; name: string; file: string }> }>;
+      };
+      expect(manifest.fixtures).toHaveLength(1);
+      expect(manifest.fixtures[0]!.file).toBe("linkedin-test.html");
+      expect(manifest.fixtures[0]!.steps).toEqual([
+        { step: 1, name: "Contact Info", file: "linkedin-test.html" },
+        { step: 2, name: "Screening Questions", file: "linkedin-test-step2.html" },
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
