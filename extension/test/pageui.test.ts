@@ -1999,3 +1999,252 @@ describe("badge tone classes", () => {
     expect(badgeClass("bogus" as unknown as "ok")).toBe("badge badge-muted");
   });
 });
+
+describe("IntersectionObserver dock avoidance, ResizeObserver bar tracking, and minimized+dragged pause", () => {
+  test("zero synchronous getBoundingClientRect sweeps or scanBars calls during class/style mutations, async IO avoidance, ResizeObserver bar tracking, and full destroy cleanup", () => {
+    const pg = livePage(1280, 800);
+    const realMO = (globalThis as Record<string, unknown>)["MutationObserver"];
+    const realRO = (globalThis as Record<string, unknown>)["ResizeObserver"];
+    const realIO = (globalThis as Record<string, unknown>)["IntersectionObserver"];
+
+    const moInstances: Array<{ cb: (recs: unknown[]) => void; target: unknown; opts: Record<string, unknown> | null; disconnected: number }> = [];
+    const roInstances: Array<{ cb: (entries: unknown[]) => void; observed: Set<unknown>; disconnected: number }> = [];
+    const ioInstances: Array<{ cb: (entries: unknown[]) => void; observed: Set<unknown>; disconnected: number }> = [];
+
+    class MockMO {
+      rec: { cb: (recs: unknown[]) => void; target: unknown; opts: Record<string, unknown> | null; disconnected: number };
+      constructor(cb: (recs: unknown[]) => void) {
+        this.rec = { cb, target: null, opts: null, disconnected: 0 };
+        moInstances.push(this.rec);
+      }
+      observe(target: unknown, opts: Record<string, unknown>): void { this.rec.target = target; this.rec.opts = opts; }
+      disconnect(): void { this.rec.disconnected++; }
+    }
+    class MockRO {
+      rec: { cb: (entries: unknown[]) => void; observed: Set<unknown>; disconnected: number };
+      constructor(cb: (entries: unknown[]) => void) {
+        this.rec = { cb, observed: new Set(), disconnected: 0 };
+        roInstances.push(this.rec);
+      }
+      observe(el: unknown): void { this.rec.observed.add(el); }
+      unobserve(el: unknown): void { this.rec.observed.delete(el); }
+      disconnect(): void { this.rec.observed.clear(); this.rec.disconnected++; }
+    }
+    class MockIO {
+      rec: { cb: (entries: unknown[]) => void; observed: Set<unknown>; disconnected: number };
+      constructor(cb: (entries: unknown[]) => void) {
+        this.rec = { cb, observed: new Set(), disconnected: 0 };
+        ioInstances.push(this.rec);
+      }
+      observe(el: unknown): void { this.rec.observed.add(el); }
+      unobserve(el: unknown): void { this.rec.observed.delete(el); }
+      disconnect(): void { this.rec.observed.clear(); this.rec.disconnected++; }
+    }
+
+    (globalThis as Record<string, unknown>)["MutationObserver"] = MockMO;
+    (globalThis as Record<string, unknown>)["ResizeObserver"] = MockRO;
+    (globalThis as Record<string, unknown>)["IntersectionObserver"] = MockIO;
+
+    try {
+      let rectReads = 0;
+      const nextBtn = btn("Save and Continue", 1100, 720, 140, 40, "BUTTON", { type: "submit" });
+      const origRect = nextBtn.getBoundingClientRect.bind(nextBtn);
+      (nextBtn as unknown as Record<string, unknown>)["getBoundingClientRect"] = () => { rectReads++; return origRect(); };
+      (nextBtn as unknown as Record<string, unknown>)["isConnected"] = true;
+      (nextBtn as unknown as Record<string, unknown>)["nodeType"] = 1;
+      (nextBtn as unknown as Record<string, unknown>)["matches"] = (sel: string) => sel.includes("submit") || sel.includes("button");
+      pg.lists.primary.push(nextBtn);
+
+      let barScans = 0;
+      const bar = new PageEl("DIV", "", rectAt(0, 740, 1280, 60));
+      (bar as unknown as Record<string, unknown>)["isConnected"] = true;
+      (pg.doc as unknown as Record<string, unknown>)["elementsFromPoint"] = (_x: number, y: number) => {
+        barScans++;
+        return y > 700 ? [bar] : [];
+      };
+      (pg.view as unknown as Record<string, unknown>)["getComputedStyle"] = (el: unknown) => ({ position: el === bar ? "fixed" : "static" });
+
+      const ui = mountUi(pg.doc);
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(884, 584, 380, 200);
+      const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+      stack.rect = rectAt(884, 584, 380, 200);
+
+      // pageChanged observes structural childList only (no class/style attribute watching).
+      const pageMO = moInstances.find(m => m.target === pg.doc.body)!;
+      expect(pageMO).toBeDefined();
+      expect(pageMO.opts).toEqual({ childList: true, subtree: true });
+
+      // Primary button was registered into IntersectionObserver with ZERO synchronous getBoundingClientRect reads.
+      expect(ioInstances.length).toBe(1);
+      const io = ioInstances[0]!;
+      expect(io.observed.has(nextBtn)).toBe(true);
+      expect(rectReads).toBe(0);
+
+      // Initial mount frame runs scanBars once and registers the discovered fixed bar in ResizeObserver.
+      pg.advance(32);
+      const barsAfterMount = barScans;
+      expect(barsAfterMount).toBeGreaterThan(0);
+      expect(roInstances[0]!.observed.has(bar)).toBe(true);
+      expect(rectReads).toBe(0);
+
+      // Continuous class/style attribute mutations do not trigger scanBars or synchronous getBoundingClientRect.
+      for (let i = 0; i < 10; i++) {
+        pageMO.cb([{ type: "attributes", attributeName: i % 2 === 0 ? "class" : "style", target: nextBtn, addedNodes: [], removedNodes: [] }]);
+      }
+      pg.advance(1000);
+      expect(barScans).toBe(barsAfterMount);
+      expect(rectReads).toBe(0);
+
+      // Delivering async IntersectionObserverEntry moves the dock clear of nextBtn without synchronous rect reads.
+      io.cb([{ target: nextBtn, isIntersecting: true, boundingClientRect: rectAt(1100, 720, 140, 40) }]);
+      pg.advance(500);
+      expect(rectReads).toBe(0);
+      const rulesText = asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
+      expect(rulesText).not.toContain("right: 16px; bottom: 16px;");
+
+      // Adding a new primary button via childList registers it in IO without calling scanBars (non-top-level target).
+      const lateBtn = btn("Next", 40, 720, 100, 40, "BUTTON", { type: "button" });
+      let lateRectReads = 0;
+      const origLate = lateBtn.getBoundingClientRect.bind(lateBtn);
+      (lateBtn as unknown as Record<string, unknown>)["getBoundingClientRect"] = () => { lateRectReads++; return origLate(); };
+      (lateBtn as unknown as Record<string, unknown>)["isConnected"] = true;
+      (lateBtn as unknown as Record<string, unknown>)["nodeType"] = 1;
+      (lateBtn as unknown as Record<string, unknown>)["matches"] = (sel: string) => sel.includes("button");
+      const innerContainer = new PageEl("DIV", "", rectAt(0, 0, 100, 100));
+      pageMO.cb([{ type: "childList", target: innerContainer, addedNodes: [lateBtn], removedNodes: [] }]);
+      pg.advance(500);
+      expect(io.observed.has(lateBtn)).toBe(true);
+      expect(lateRectReads).toBe(0);
+      expect(barScans).toBe(barsAfterMount);
+
+      // destroy() disconnects IO, RO, and both MOs.
+      ui.destroy();
+      expect(io.disconnected).toBe(1);
+      expect(roInstances[0]!.disconnected).toBe(1);
+      expect(moInstances.reduce((s, m) => s + m.disconnected, 0)).toBe(2);
+    } finally {
+      (globalThis as Record<string, unknown>)["MutationObserver"] = realMO;
+      (globalThis as Record<string, unknown>)["ResizeObserver"] = realRO;
+      (globalThis as Record<string, unknown>)["IntersectionObserver"] = realIO;
+      pg.end();
+    }
+  });
+
+  test("minimized and dragged panel with no notices pauses page observers and resumes on expand or notice mount", () => {
+    const pg = livePage(1280, 800);
+    const realMO = (globalThis as Record<string, unknown>)["MutationObserver"];
+    const realRO = (globalThis as Record<string, unknown>)["ResizeObserver"];
+    const realIO = (globalThis as Record<string, unknown>)["IntersectionObserver"];
+
+    let pageMoObserved = 0;
+    let pageMoDisconnected = 0;
+    let ownCb: (() => void) | null = null;
+    let ioDisconnected = 0;
+    const ioObserved = new Set<unknown>();
+
+    class MockMO {
+      cb: () => void;
+      isBody = false;
+      constructor(cb: () => void) { this.cb = cb; }
+      observe(target: unknown): void {
+        if (target === pg.doc.body) { this.isBody = true; pageMoObserved++; }
+        else { ownCb = this.cb; }
+      }
+      disconnect(): void { if (this.isBody) pageMoDisconnected++; }
+    }
+    class MockRO {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    class MockIO {
+      observe(el: unknown): void { ioObserved.add(el); }
+      unobserve(el: unknown): void { ioObserved.delete(el); }
+      disconnect(): void { ioObserved.clear(); ioDisconnected++; }
+    }
+
+    (globalThis as Record<string, unknown>)["MutationObserver"] = MockMO;
+    (globalThis as Record<string, unknown>)["ResizeObserver"] = MockRO;
+    (globalThis as Record<string, unknown>)["IntersectionObserver"] = MockIO;
+
+    try {
+      const nextBtn = btn("Next", 1100, 720, 120, 40, "BUTTON", { type: "submit" });
+      (nextBtn as unknown as Record<string, unknown>)["isConnected"] = true;
+      pg.lists.primary.push(nextBtn);
+
+      // Dragged position (savedPos provided -> dragged = true).
+      const ui = mountUi(pg.doc, { getPos: () => ({ right: 20, bottom: 20 }), setPos: () => {} });
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(880, 580, 380, 200);
+      pg.advance(32);
+      expect(pageMoObserved).toBe(1);
+      expect(pageMoDisconnected).toBe(0);
+      expect(ioObserved.has(nextBtn)).toBe(true);
+
+      // Minimize panel with no notices -> pauses pageChanged and controlIO.
+      p.setMinimized(true);
+      ownCb?.();
+      expect(pageMoDisconnected).toBe(1);
+      expect(ioDisconnected).toBe(1);
+      expect(ioObserved.size).toBe(0);
+
+      // Expand panel -> resumes immediately.
+      p.setMinimized(false);
+      ownCb?.();
+      expect(pageMoObserved).toBe(2);
+      expect(ioObserved.has(nextBtn)).toBe(true);
+
+      // Minimize again -> pauses.
+      p.setMinimized(true);
+      ownCb?.();
+      expect(pageMoDisconnected).toBe(2);
+      expect(ioDisconnected).toBe(2);
+
+      // Mount a notice -> resumes immediately even while minimized.
+      const card = notice(pg.doc, "Applied?", { label: "Yes", onClick: () => {} });
+      ui.notices.append(card);
+      ownCb?.();
+      expect(pageMoObserved).toBe(3);
+      expect(ioObserved.has(nextBtn)).toBe(true);
+
+      ui.destroy();
+    } finally {
+      (globalThis as Record<string, unknown>)["MutationObserver"] = realMO;
+      (globalThis as Record<string, unknown>)["ResizeObserver"] = realRO;
+      (globalThis as Record<string, unknown>)["IntersectionObserver"] = realIO;
+      pg.end();
+    }
+  });
+
+  test("observeRoots registers primary controls inside open shadow roots into IntersectionObserver", () => {
+    const pg = livePage(1280, 800);
+    const realIO = (globalThis as Record<string, unknown>)["IntersectionObserver"];
+    const ioObserved = new Set<unknown>();
+    class MockIO {
+      observe(el: unknown): void { ioObserved.add(el); }
+      unobserve(el: unknown): void { ioObserved.delete(el); }
+      disconnect(): void { ioObserved.clear(); }
+    }
+    (globalThis as Record<string, unknown>)["IntersectionObserver"] = MockIO;
+    try {
+      const ui = mountUi(pg.doc);
+      const srBtn = btn("Submit Application", 1100, 720, 140, 40, "BUTTON", { type: "submit" });
+      const fakeShadowRoot = {
+        nodeType: 11,
+        isConnected: true,
+        host: { isConnected: true },
+        querySelectorAll(sel: string) { return sel.includes("submit") ? [srBtn] : []; },
+      } as unknown as ShadowRoot;
+      ui.observeRoots?.([fakeShadowRoot]);
+      expect(ioObserved.has(srBtn)).toBe(true);
+      ui.destroy();
+    } finally {
+      (globalThis as Record<string, unknown>)["IntersectionObserver"] = realIO;
+      pg.end();
+    }
+  });
+});
+

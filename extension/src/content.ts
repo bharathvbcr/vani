@@ -19,7 +19,7 @@ import { MAX_CONTACT_ASKS, NOT_RUN_NOTE, createFillContacts, jarvisKeyOf, loadRe
 import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
 import type { Exit, FillReport, FillReportRow, SubmitGateCode, SubmitReport, Trigger } from "./fillreportwire";
 import { type Coverage, type PageQuestion, bucketOf, coverageLine, coverageOf, noteLines } from "./coverage";
-import { type FlushResult, MIN_FORM_FIELDS, type Tracker, createTracker, flushNotice } from "./tracker";
+import { type FlushResult, MIN_FORM_FIELDS, type PageLifecycleState, type Tracker, createTracker, flushNotice } from "./tracker";
 import {
   UNDRAFTED_NOTE, type DraftOffer, askableChoice, choiceMatch, currentText, draftEnabled, rawText, draftOffer, newTally, pickOrdinal, postingTooShort, splitUnknown, suggest,
   suggestMessage, tallyChoice, tallyInsert,
@@ -241,7 +241,9 @@ const BANK_UNREADABLE = "Vani could not read your saved answers.";
 async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promise<{ reply: ScanReply; bankUnreadable: boolean }> {
   const b = await (cached ? scanBank() : bank());
   const s = scanForm(document);
+  lastRoots = s.roots;
   wireDocuments(s.roots);
+  ui?.observeRoots?.(s.roots);
   lastBank = b;
   lastRefs = s.refs;
   lastStats = statsOf(s);
@@ -328,6 +330,7 @@ function askSimilar(req: SimilarRequest): Promise<unknown> {
  */
 async function fill(overwrite = false, typeahead = false, reopen = false): Promise<FillReply> {
   if (reopen) panelDismissed = false; // a Fill the owner asked for brings back a panel they closed, in the frames the background names (popup, shortcut: all; a panel's press: its own); the scan after it draws it
+  if (reopen) syncLifecycle();
   if (fillInvokedByHolder()) {
     try {
       const reply = await performFill(overwrite, typeahead);
@@ -796,6 +799,14 @@ let savedPos: Pos | null = null;
 let savedMin = false;
 /** The owner closed the panel: scans do not bring it back until the page's route changes or Vani is asked for (popup, shortcut, Fill). */
 let panelDismissed = false;
+let lastRoots: ParentNode[] = [];
+function pageLifecycle(): PageLifecycleState {
+  if (document.hidden || document.visibilityState === "hidden") return "hidden";
+  return panelDismissed ? "dismissed" : "active";
+}
+function syncLifecycle(): void {
+  tracker?.setLifecycle(pageLifecycle());
+}
 /** The cards under the panel, and the slots the scans fill. */
 let extraEl: HTMLElement | null = null;
 let relEl: HTMLDetailsElement | null = null;
@@ -836,6 +847,7 @@ function restoreHostFocus(): boolean {
 function getUi(): Ui {
   const u = mountUi(document, { getPos: () => savedPos, setPos: p => { savedPos = p; } });
   ui = u;
+  if (lastRoots.length > 0) u.observeRoots?.(lastRoots);
   return u;
 }
 
@@ -894,6 +906,7 @@ function expandPanel(): void {
 
 function ensurePanel(reopen = false): void {
   if (reopen) panelDismissed = false;
+  if (reopen) syncLifecycle();
   if (panelDismissed) return;
   if (!lastHostFocus && isValidHostFocusTarget(document.activeElement)) lastHostFocus = document.activeElement;
   const u = getUi();
@@ -1174,6 +1187,7 @@ function dismissPanel(): void {
   listEl = null;
   listBadge = null;
   panelDismissed = true; // scans leave it closed until the route changes or Vani is asked for
+  syncLifecycle();
   destroyIdleUi();
   if (hadFocus && !restoreHostFocus()) {
     const noticeBtn = ui?.notices.querySelector<HTMLElement>("button:not([disabled])");
@@ -2427,6 +2441,9 @@ const SCAN_RETRY_MS = 150;
 const MAX_SCAN_RETRIES = 200;
 
 async function scheduleScan(opts?: { liveInput?: boolean }): Promise<void> {
+  // Pause background rescans while hidden or dismissed; visibilitychange, route change, or reopen will trigger one scan.
+  if (pageLifecycle() === "hidden") return;
+  if (panelDismissed) { showRepeat(undefined, location.href); return; }
   // A fill is writing: each field it fills fires input events that would rescan and redraw the panel under it. One scan runs once it has settled.
   if (fillClaimHeld()) {
     if (scanDeferred === undefined && scanRetries < MAX_SCAN_RETRIES) {
@@ -2437,6 +2454,7 @@ async function scheduleScan(opts?: { liveInput?: boolean }): Promise<void> {
   }
   scanRetries = 0;
   const { reply: s, bankUnreadable } = await scanRead(true, opts);
+  if (pageLifecycle() === "hidden") return;
   const c = s.coverage;
   // relevance is present only for a posting read from this page (scan()); the score bar is home.ts's looksLikeJob's.
   const isJobPage = s.portal?.isJobBoard || (s.relevance !== undefined && s.relevance.score > 0);
@@ -3220,6 +3238,7 @@ if (!window.__vaniApply && !coveredByParent()) {
     onStep: reason => {
       if (reason === "route change") {
         panelDismissed = false; // a new page: a panel the owner closed may come back
+        syncLifecycle();
         if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
         clearSubmitUnconfirmed();
         resetUploadedFields();

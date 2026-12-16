@@ -125,6 +125,8 @@ export function flushNotice(r: FlushResult): string {
   return "";
 }
 
+export type PageLifecycleState = "active" | "dismissed" | "hidden";
+
 export interface Tracker {
   /**
    * Fold the fields the user has touched (a trusted event on the field) into the pending set (synchronous).
@@ -151,6 +153,8 @@ export interface Tracker {
   retract(field: FieldInfo): void;
   pendingCount(): number;
   observedRoots(): number;
+  lifecycleState(): PageLifecycleState;
+  setLifecycle(state: PageLifecycleState): void;
   dispose(): void;
 }
 
@@ -209,6 +213,10 @@ export function createTracker(d: TrackerDeps): Tracker {
   /** When the current burst of mutations began; null while the page is quiet. */
   let domFirst: number | null = null;
   let disposed = false;
+  const isDocHidden = (): boolean => d.doc.hidden === true || d.doc.visibilityState === "hidden";
+  let dismissed = false;
+  let lifecycle: PageLifecycleState = isDocHidden() ? "hidden" : "active";
+  let resuming = false;
   /** The most questions one scan of this page has found (see MIN_FORM_FIELDS). */
   let peak = 0;
   // What each pending field last carried to the background on this page (see capture.fieldDigest).
@@ -842,6 +850,7 @@ export function createTracker(d: TrackerDeps): Tracker {
   // for "as soon as possible" would be cleared by the next mutation, which is
   // how a steady storm would starve the callback.
   function markDom(): void {
+    if (disposed || lifecycle !== "active") return;
     const now = clock.now();
     if (domFirst === null) domFirst = now;
     clock.clearTimer(domTimer);
@@ -893,12 +902,93 @@ export function createTracker(d: TrackerDeps): Tracker {
       if (!isStaleRoot(r)) continue;
       mo.disconnect();
       observers.delete(r);
+    }
+    for (const [r, offs] of rootCleanups) {
+      if (!isStaleRoot(r)) continue;
       wired.delete(r);
-      const offs = rootCleanups.get(r);
-      if (offs) {
-        for (const c of offs) c();
-        rootCleanups.delete(r);
+      for (const c of offs) c();
+      rootCleanups.delete(r);
+    }
+  }
+
+  function observeRoot(root: Document | ShadowRoot): void {
+    if (disposed || lifecycle !== "active") return;
+    if (observers.has(root) || observers.size >= MAX_OBSERVED_ROOTS) return;
+    const mo = new MutationObserver((records?: MutationRecord[]) => {
+      let domChanged = !records || records.length === 0;
+      let seenFields: Set<FieldRef> | undefined;
+      if (records) {
+        for (const rec of records) {
+          if (rec.type === "childList") {
+            domChanged = true;
+          } else if (rec.type === "attributes" && !fillActing() && !fillWriting()) {
+            const target = rec.target as Element | null;
+            if (target && target.nodeType === 1 && operated.has(target)) {
+              const r = fieldOf(target);
+              // Only while the person's own interaction is live (TRUST_WINDOW_MS): a later rewrite is the page's, and waits for
+              // their next trusted flush, which re-reads operated widgets ("operated"), never for an untrusted pagehide.
+              if (r && (r.widget === "aria-radio" || r.widget === "aria-checkbox") && live(r)) {
+                if (!seenFields) seenFields = new Set();
+                if (!seenFields.has(r)) {
+                  seenFields.add(r);
+                  absorb(r);
+                }
+              }
+            }
+          }
+        }
       }
+      if (domChanged) {
+        indexStale = true;
+        missed = new WeakSet();
+        markDom();
+      }
+    });
+    mo.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-pressed", "aria-checked"] });
+    observers.set(root, mo);
+  }
+
+  function disconnectObservers(): void {
+    clock.clearTimer(domTimer);
+    domFirst = null;
+    for (const o of observers.values()) o.disconnect();
+    observers.clear();
+  }
+
+  function applyLifecycle(next: PageLifecycleState): void {
+    if (disposed || lifecycle === next) return;
+    const prev = lifecycle;
+    lifecycle = next;
+    if (next !== "active") {
+      disconnectObservers();
+      return;
+    }
+    if (prev !== "active") {
+      pruneObservers();
+      for (const r of rootCleanups.keys()) observeRoot(r);
+      indexStale = true;
+      missed = new WeakSet();
+      if (!resuming) {
+        resuming = true;
+        try {
+          fireDom();
+        } finally {
+          resuming = false;
+        }
+      }
+    }
+  }
+
+  function setLifecycle(next: PageLifecycleState): void {
+    if (disposed) return;
+    if (next === "dismissed") {
+      dismissed = true;
+      applyLifecycle(isDocHidden() ? "hidden" : "dismissed");
+    } else if (next === "hidden") {
+      applyLifecycle("hidden");
+    } else {
+      dismissed = false;
+      applyLifecycle(isDocHidden() ? "hidden" : "active");
     }
   }
 
@@ -932,40 +1022,7 @@ export function createTracker(d: TrackerDeps): Tracker {
       commitSoon(50);
     }); // a frame finished loading: invalidate index, rescan, wire it
     pruneObservers();
-    if (!observers.has(root) && observers.size < MAX_OBSERVED_ROOTS) {
-      const mo = new MutationObserver((records?: MutationRecord[]) => {
-        let domChanged = !records || records.length === 0;
-        let seenFields: Set<FieldRef> | undefined;
-        if (records) {
-          for (const rec of records) {
-            if (rec.type === "childList") {
-              domChanged = true;
-            } else if (rec.type === "attributes" && !fillActing() && !fillWriting()) {
-              const target = rec.target as Element | null;
-              if (target && target.nodeType === 1 && operated.has(target)) {
-                const r = fieldOf(target);
-                // Only while the person's own interaction is live (TRUST_WINDOW_MS): a later rewrite is the page's, and waits for
-                // their next trusted flush, which re-reads operated widgets ("operated"), never for an untrusted pagehide.
-                if (r && (r.widget === "aria-radio" || r.widget === "aria-checkbox") && live(r)) {
-                  if (!seenFields) seenFields = new Set();
-                  if (!seenFields.has(r)) {
-                    seenFields.add(r);
-                    absorb(r);
-                  }
-                }
-              }
-            }
-          }
-        }
-        if (domChanged) {
-          indexStale = true;
-          missed = new WeakSet();
-          markDom();
-        }
-      });
-      mo.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-pressed", "aria-checked"] });
-      observers.set(root, mo);
-    }
+    observeRoot(root);
     try {
       d.onRoot?.(root);
     } catch { /* a root hook failure must not stop tracking */ }
@@ -978,7 +1035,14 @@ export function createTracker(d: TrackerDeps): Tracker {
 
   wireRoot(d.doc);
   const onHide = (ev: Event) => flushNow(isTrusted(ev));
-  const onVis = (ev: Event) => { if (d.doc.visibilityState === "hidden") flushNow(isTrusted(ev)); };
+  const onVis = (ev: Event) => {
+    if (isDocHidden()) {
+      flushNow(isTrusted(ev));
+      applyLifecycle("hidden");
+    } else {
+      applyLifecycle(dismissed ? "dismissed" : "active");
+    }
+  };
   const onRoute = () => { checkRoute(); };
   win.addEventListener("pagehide", onHide);
   d.doc.addEventListener("visibilitychange", onVis);
@@ -1008,6 +1072,8 @@ export function createTracker(d: TrackerDeps): Tracker {
     retract(field) { pending.delete(keyOf(field)); },
     pendingCount: () => pending.size,
     observedRoots: () => observers.size,
+    lifecycleState: () => lifecycle,
+    setLifecycle,
     dispose() {
       disposed = true;
       offPass();
