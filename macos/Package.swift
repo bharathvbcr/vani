@@ -17,7 +17,10 @@ let package = Package(
         .executable(name: "VaniApplyExtension", targets: ["VaniApplyExtension"]),
     ],
     targets: [
-        .target(name: "VaniApplyKit"),
+        .target(
+            name: "VaniApplyKit",
+            linkerSettings: [.linkedFramework("Security")]
+        ),
         .executableTarget(name: "VaniApply", dependencies: ["VaniApplyKit"]),
         .executableTarget(name: "vani-apply-host", dependencies: ["VaniApplyKit"]),
         // The login-item agent both browsers reach over XPC for `vani` jobs.

@@ -44,15 +44,29 @@
       "description": "Fetched public job postings, user-entered saved/applied/hidden marks, motivation notes for 'Why this company?' drafts, and per-job resume PDFs.",
       "storageLocation": "Local Vani state directory (~/Library/Application Support/Vani/state) and config (~/Library/Application Support/Vani/config.json)",
       "sharedExternally": "Job descriptions and motivation notes are sent only to the configured AI provider when you run triage, Draft, or Suggest."
+    },
+    {
+      "id": "portal_credentials",
+      "name": "Origin-Scoped Job-Portal Credentials (Isolated)",
+      "description": "Optional exact-origin portal login credentials kept strictly separate from the answer bank, exports, logs, and AI requests.",
+      "storageLocation": "macOS Keychain (kSecClassInternetPassword in shared Keychain Access Group when Vani Apply Mac app is connected) or mandatory AES-256-GCM encrypted chrome.storage.local key vaniCredentials (browser-only installs)",
+      "sharedExternally": "Never sent off-device, never written to bank.json or exports, and scrubbed from outbound AI requests."
     }
   ],
   "localStoragePaths": [
     {
       "id": "chrome_storage_local",
       "surface": "Browser extension (browser-only installs)",
-      "path": "chrome.storage.local (keys: vaniBank, vaniBankMerged, vaniVaultPref); chrome.storage.session (vaniVaultSessionKey, only while an encrypted vault is unlocked)",
-      "format": "Plaintext JSON by default, protected at rest by OS disk encryption (e.g. FileVault) and isolated from other browser extensions. Optional browser vault: when you enable it in Settings, vaniBank is stored as AES-256-GCM ciphertext under a key derived from your passphrase (PBKDF2-SHA256, 310,000 iterations); the unlocked key is held only in chrome.storage.session, which the browser clears when it quits, and never in chrome.storage.local. A forgotten passphrase cannot be recovered; Reset deletes only the encrypted copy.",
-      "retention": "Stored locally in the browser profile until cleared by the user or migrated to the Vani Apply Mac app (upon first successful native-host contact, answers merge into bank.json and are removed from chrome.storage.local)."
+      "path": "chrome.storage.local (keys: vaniBank, vaniBankMerged, vaniVaultPref, vaniCredentials); chrome.storage.session (vaniVaultSessionKey, vaniCredentialsSessionKey, only while unlocked)",
+      "format": "vaniBank is plaintext JSON by default (protected at rest by OS disk encryption) with an optional AES-256-GCM browser vault (PBKDF2-SHA256, 310,000 iterations). vaniCredentials is always mandatory AES-256-GCM ciphertext (PBKDF2-SHA256, 310,000 iterations) with no plaintext or disable-encryption mode; derived keys are held only in chrome.storage.session and never in chrome.storage.local.",
+      "retention": "Stored locally in the browser profile until cleared by the user or migrated to the Vani Apply Mac app (vaniBank merges into bank.json; vaniCredentials requires an explicit unlock-and-transfer into macOS Keychain and never touches bank.json)."
+    },
+    {
+      "id": "macos_keychain_credentials",
+      "surface": "Vani Apply macOS app & connected Chrome/Safari extensions",
+      "path": "macOS Data Protection Keychain (kSecClassInternetPassword, service domain dev.vbcr.vani.credentials, shared Keychain Access Group HAUHVD8M37.dev.vbcr.vani)",
+      "format": "OS-managed encrypted Keychain items scoped by exact portal origin (this-device-only, non-synchronizable); shared between vani-apply-host (Chrome) and VaniApplyExtension (Safari) without writing to bank.json, fill-reports.jsonl, or activity.jsonl.",
+      "retention": "Stored locally in the macOS Keychain until updated or deleted by the user."
     },
     {
       "id": "app_group_bank",
@@ -84,7 +98,7 @@
     }
   ],
   "secretExclusionRules": [
-    "Passwords and password-typed inputs are never captured, imported, saved, filled, or sent to any model.",
+    "Passwords and password-typed inputs are never captured into the answer bank (vaniBank / bank.json), imported, exported, logged, or sent to any model. Optional origin-scoped portal credentials live exclusively in the macOS Keychain (Mac app mode) or mandatory AES-256-GCM vaniCredentials (browser-only mode), and active credential values are scrubbed from outbound AI requests.",
     "Payment card numbers, CVV/CVC codes, expiry dates, bank account numbers, routing numbers, and IBANs are refused on every write path (capture, put, import, manual add).",
     "Government IDs (Social Security Numbers, tax IDs, passport numbers, driver's license numbers) and dates of birth are refused on every write path.",
     "Security questions, one-time passcodes (OTP/2FA), and CAPTCHAs are never stored or filled.",
