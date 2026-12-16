@@ -1470,7 +1470,10 @@ describe("submit telemetry in background", () => {
     });
   });
 
-  test("multi-frame submit with empty wrapper frame 0 and failing frame 1 does not emit tab-level empty-frame block", async () => {
+  test("multi-frame submit with empty wrapper frame 0 and failing frame 1 reports frame 1's failure, not the empty frame's controls block", async () => {
+    // The frame that did not answer is the likelier form, so the tab reports its failure (outcome error, a
+    // frame_no_answer row) and returns its error; the empty wrapper's "no submit control" is neither returned
+    // nor logged. Before this, the empty reply won and nothing at all was logged for the attempt.
     const WRAPPER_URL = "https://careers.acme.com/jobs/42";
     const ATS_URL = "https://boards.greenhouse.io/acme/jobs/42";
     tabsById = [{ id: 7, url: WRAPPER_URL }];
@@ -1486,8 +1489,13 @@ describe("submit telemetry in background", () => {
     };
 
     const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
-    expect(res).toEqual({ sent: false, code: "controls", detail: "Expected one submit control, found none." });
+    expect(res).toEqual({ sent: false, error: "The message port closed before a response was received." });
+    await until(() => fillReports().length === 1);
     await new Promise(r => setTimeout(r, 40));
-    expect(fillReports()).toHaveLength(0);
+    expect(fillReports()).toHaveLength(1);
+    const rep = fillReports()[0]!.report as Record<string, unknown>;
+    expect(validateFillReport(rep)).toEqual(rep);
+    expect(rep).toMatchObject({ trigger: "submit", exit: "done", submit: { outcome: "error" }, rows: [{ reason: "frame_no_answer" }] });
+    expect(fillReports().filter(r => (r.report as { submit?: { outcome?: string } }).submit?.outcome === "blocked")).toHaveLength(0);
   });
 });

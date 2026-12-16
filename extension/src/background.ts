@@ -787,7 +787,9 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
     const isErrorReply = (x: typeof replies[number]): boolean =>
       Boolean(x && (typeof x.code === "string" || typeof x.error === "string"));
     const nonEmptyReply = replies.find(x => isErrorReply(x) && x?.empty !== true);
-    const reply = nonEmptyReply ?? replies.find(isErrorReply);
+    // Only form-less frames answered with a code: when another frame did not answer, that frame is the likelier
+    // form, so its failure (the error path below) is what the attempt reports and returns, not "no submit control".
+    const reply = nonEmptyReply ?? (r.failed.length === 0 ? replies.find(isErrorReply) : undefined);
     if (reply) {
       const allEmpty = r.answered.length > 0 && r.failed.length === 0 && r.answered.every(a => a.reply?.empty === true);
       if (allEmpty) {
