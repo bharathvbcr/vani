@@ -35,7 +35,7 @@ func TestNearDupNewestSimilarityIsBoundedWhenTheDeadlineIsSpent(t *testing.T) {
 	calls := 0
 	rep := annotate(t, l, t1, NearDupOptions{
 		Deadline: time.Nanosecond,
-		Similarity: func(ctx context.Context, x, y string) (float64, bool, error) {
+		Similarity: func(ctx context.Context, _, _, _, _ string) (float64, bool, error) {
 			calls++
 			return 0.5, true, nil
 		},

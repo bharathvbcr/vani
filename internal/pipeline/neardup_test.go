@@ -344,24 +344,31 @@ func TestNearDupSimilarityOnlyAnnotatesCandidates(t *testing.T) {
 	t.Run("a reading", func(t *testing.T) {
 		l, k := setup(t)
 		calls := 0
-		rep := annotate(t, l, t1, NearDupOptions{Similarity: func(_ context.Context, a, b string) (float64, bool, error) {
+		var gotTitleA, gotDescA, gotTitleB, gotDescB string
+		rep := annotate(t, l, t1, NearDupOptions{Similarity: func(_ context.Context, titleA, descA, titleB, descB string) (float64, bool, error) {
 			calls++
+			gotTitleA, gotDescA, gotTitleB, gotDescB = titleA, descA, titleB, descB
 			return 0.97654, true, nil
 		}})
 		if !rep.SimilarityConfigured || calls != 1 || rec(t, l, k).Annotations[AnnDupCosine] != "0.977" || rec(t, l, k).Status != posting.Live {
 			t.Fatalf("report %+v, %d calls, %v", rep, calls, rec(t, l, k).Annotations)
 		}
+		if gotTitleA != "Engineer" || gotTitleB != "Engineer" || gotDescA == "" || gotDescB == "" {
+			t.Fatalf("unexpected similarity args: titleA=%q titleB=%q len(descA)=%d len(descB)=%d", gotTitleA, gotTitleB, len(gotDescA), len(gotDescB))
+		}
 	})
 	t.Run("failures are counted, never fatal", func(t *testing.T) {
 		for name, tc := range map[string]struct {
-			f            func(context.Context, string, string) (float64, bool, error)
+			f            func(context.Context, string, string, string, string) (float64, bool, error)
 			errs, noData int
 			firstErr     string
 		}{
 			// An error is a failed reading, with its text kept.
-			"error": {func(context.Context, string, string) (float64, bool, error) { return 0, false, errors.New("down") }, 1, 0, "down"},
+			"error": {func(context.Context, string, string, string, string) (float64, bool, error) {
+				return 0, false, errors.New("down")
+			}, 1, 0, "down"},
 			// No data (a blank description) is nothing to compare, not a failure.
-			"no data": {func(context.Context, string, string) (float64, bool, error) { return 0.99, false, nil }, 0, 1, ""},
+			"no data": {func(context.Context, string, string, string, string) (float64, bool, error) { return 0.99, false, nil }, 0, 1, ""},
 		} {
 			l, k := setup(t)
 			rep := annotate(t, l, t1, NearDupOptions{Similarity: tc.f})
@@ -374,7 +381,7 @@ func TestNearDupSimilarityOnlyAnnotatesCandidates(t *testing.T) {
 	t.Run("an error's text is one bounded line", func(t *testing.T) {
 		l, _ := setup(t)
 		long := "metal\ndevice\tlost " + strings.Repeat("x", 500)
-		rep := annotate(t, l, t1, NearDupOptions{Similarity: func(context.Context, string, string) (float64, bool, error) {
+		rep := annotate(t, l, t1, NearDupOptions{Similarity: func(context.Context, string, string, string, string) (float64, bool, error) {
 			return 0, false, errors.New(long)
 		}})
 		got := rep.SimilarityFirstError
@@ -382,10 +389,36 @@ func TestNearDupSimilarityOnlyAnnotatesCandidates(t *testing.T) {
 			t.Fatalf("first error %q (%d runes)", got, len([]rune(got)))
 		}
 		l2, _ := setup(t)
-		if rep := annotate(t, l2, t1, NearDupOptions{Similarity: func(context.Context, string, string) (float64, bool, error) {
+		if rep := annotate(t, l2, t1, NearDupOptions{Similarity: func(context.Context, string, string, string, string) (float64, bool, error) {
 			return 0, false, errors.New(" \n ")
 		}}); rep.SimilarityFirstError != "error with no text" {
 			t.Fatalf("blank error text recorded as %q", rep.SimilarityFirstError)
+		}
+	})
+	t.Run("dice skills stripped without mutating stored description", func(t *testing.T) {
+		l := openLedger(t)
+		empDesc := words("duty", 100)
+		diceRaw := shares(80, 100) + "\n\nSkills\nGo, Kubernetes, Postgres"
+		ndPut(t, l, boardKey(t, "gh", "emp1"), "Acme", "Backend Engineer", "Remote", empDesc, t0, posting.Live)
+		diceK := ndPut(t, l, boardKey(t, "dc", "dice1"), "Acme", "Backend Engineer", "Remote", diceRaw, t1, posting.Live)
+		diceRec := rec(t, l, diceK)
+		norm := NearDupDescription(diceRec)
+		if strings.Contains(norm, "Skills") {
+			t.Fatalf("NearDupDescription did not strip Dice Skills footer: %q", norm)
+		}
+		if !strings.Contains(diceRec.Posting.Description, "\n\nSkills\nGo, Kubernetes, Postgres") {
+			t.Fatalf("NearDupDescription mutated stored posting description: %q", diceRec.Posting.Description)
+		}
+		var sawTitleA, sawDescA, sawTitleB string
+		rep := annotate(t, l, t1, NearDupOptions{Similarity: func(_ context.Context, titleA, descA, titleB, descB string) (float64, bool, error) {
+			sawTitleA, sawDescA, sawTitleB = titleA, descA, titleB
+			return 0.95, true, nil
+		}})
+		if rep.Candidates != 1 || sawTitleA != "Backend Engineer" || sawTitleB != "Backend Engineer" {
+			t.Fatalf("report %+v, titles=(%q, %q)", rep, sawTitleA, sawTitleB)
+		}
+		if strings.Contains(sawDescA, "Skills") {
+			t.Fatalf("Similarity received unstripped Dice Skills footer: %q", sawDescA)
 		}
 	})
 }

@@ -116,7 +116,7 @@ func TestNearDupSlowSimilarityLeavesTheShinglePassWhole(t *testing.T) {
 			ndMixed(t, l, n)
 			calls := 0
 			rep := annotate(t, l, t1, NearDupOptions{Deadline: deadline,
-				Similarity: func(ctx context.Context, a, b string) (float64, bool, error) {
+				Similarity: func(ctx context.Context, _, _, _, _ string) (float64, bool, error) {
 					calls++
 					dl, ok := ctx.Deadline()
 					if !ok || time.Until(dl) > budget {
@@ -166,7 +166,7 @@ func TestNearDupSimilarityBreaker(t *testing.T) {
 			l := openLedger(t)
 			ndMixed(t, l, n)
 			calls := 0
-			rep := annotate(t, l, t1, NearDupOptions{Similarity: func(context.Context, string, string) (float64, bool, error) {
+			rep := annotate(t, l, t1, NearDupOptions{Similarity: func(context.Context, string, string, string, string) (float64, bool, error) {
 				calls++
 				return tc.answer(calls)
 			}})
@@ -184,14 +184,14 @@ func TestNearDupSimilarityBreaker(t *testing.T) {
 func TestNearDupSkippedReadingForgetsTheOldCosine(t *testing.T) {
 	l := openLedger(t)
 	cands := ndMixed(t, l, 1)
-	annotate(t, l, t1, NearDupOptions{Similarity: func(context.Context, string, string) (float64, bool, error) {
+	annotate(t, l, t1, NearDupOptions{Similarity: func(context.Context, string, string, string, string) (float64, bool, error) {
 		return 0.97, true, nil
 	}})
 	if got := rec(t, l, cands[0]).Annotations[AnnDupCosine]; got != "0.970" {
 		t.Fatalf("first run cosine %q", got)
 	}
 	rep := annotate(t, l, t1, NearDupOptions{Deadline: 100 * time.Millisecond,
-		Similarity: func(ctx context.Context, a, b string) (float64, bool, error) {
+		Similarity: func(ctx context.Context, _, _, _, _ string) (float64, bool, error) {
 			<-ctx.Done()
 			return 0, false, ctx.Err()
 		}})

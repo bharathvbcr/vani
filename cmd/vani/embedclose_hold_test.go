@@ -85,7 +85,7 @@ func TestEmbedCloseZeroBoundIdleClosesBeforeReturn(t *testing.T) {
 		j := newJoinEmbedder(t)
 		j.letGo()
 		emb, closeEmb := openWithJoin(t, j, func() time.Duration { return 0 })
-		cos, ok, err := semantic.NewSimilarity(emb, nil)(context.Background(), "one synthetic text", "another synthetic text")
+		cos, ok, err := semantic.NewSimilarity(emb, nil)(context.Background(), "", "one synthetic text", "", "another synthetic text")
 		if err != nil || !ok || cos != 1 {
 			t.Fatalf("a call with no deadline: cos %v ok %v err %v", cos, ok, err)
 		}

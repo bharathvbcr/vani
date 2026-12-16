@@ -71,7 +71,7 @@ func TestNearDupAttackNewestAtTheCandidateCapIsBoundedWork(t *testing.T) {
 	before := l.All()
 	rep := atkRun(t, l, NearDupOptions{
 		Deadline: time.Nanosecond,
-		Similarity: func(ctx context.Context, a, b string) (float64, bool, error) {
+		Similarity: func(ctx context.Context, _, _, _, _ string) (float64, bool, error) {
 			calls++
 			return 0.5, true, nil
 		},
@@ -248,7 +248,7 @@ func TestNearDupAttackCancellation(t *testing.T) {
 			calls := 0
 			_, err := AnnotateNearDuplicates(cctx, l, t1, NearDupOptions{
 				Deadline: 10 * time.Second,
-				Similarity: func(rc context.Context, a, b string) (float64, bool, error) {
+				Similarity: func(rc context.Context, _, _, _, _ string) (float64, bool, error) {
 					calls++
 					cancel()
 					if tc.after {
@@ -316,7 +316,7 @@ func TestNearDupAttackSimilarityBudgetBoundsTheNewest(t *testing.T) {
 			}
 			return false
 		},
-		Similarity: func(rc context.Context, x, y string) (float64, bool, error) {
+		Similarity: func(rc context.Context, _, _, _, _ string) (float64, bool, error) {
 			calls++
 			dl, ok := rc.Deadline()
 			if !ok {
