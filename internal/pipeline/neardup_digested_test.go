@@ -202,7 +202,10 @@ func TestNearDupCarryOverFoldsWorkedOnDigestedBoardCopy(t *testing.T) {
 // and forgets it when the candidate changes.
 func TestNearDupDigestedJobBoardPostingTwoTierSimilarityBudget(t *testing.T) {
 	calls := 0
-	sim := func(context.Context, string, string) (float64, bool, error) { calls++; return 0.9, true, nil }
+	sim := func(context.Context, string, string, string, string) (float64, bool, error) {
+		calls++
+		return 0.9, true, nil
+	}
 	t.Run("reads when budget remains", func(t *testing.T) {
 		l := openLedger(t)
 		ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", words("duty", 100), t0, posting.Digested)
@@ -248,7 +251,7 @@ func TestNearDupDigestedJobBoardPostingTwoTierSimilarityBudget(t *testing.T) {
 			calls = 0
 			annotate(t, l, t1, NearDupOptions{
 				Deadline: deadline,
-				Similarity: func(context.Context, string, string) (float64, bool, error) {
+				Similarity: func(context.Context, string, string, string, string) (float64, bool, error) {
 					calls++
 					time.Sleep(budget + 10*time.Millisecond)
 					return 0.85, true, nil

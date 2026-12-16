@@ -78,24 +78,26 @@ holdout split. The test skips visibly without the snapshot (it looks in `VANI_TE
 
 ## Near-duplicate postings: the cosine tiebreaker
 
-`pipeline.NearDupOptions.Similarity` is `func(ctx, a, b string) (cos float64, ok bool, err error)`.
+`pipeline.NearDupOptions.Similarity` is `func(ctx, titleA, descA, titleB, descB string) (cos float64, ok bool, err error)`.
 The stage calls it only for candidate pairs (shingle overlap >= `NearDupCandidate`) and records the
-reading as `dup.cosine`; no status depends on it. `a` and `b` are
-`srcutil.SourceText(posting.Description)`, the descriptions alone.
+reading as `dup.cosine`; no status depends on it. `descA` and `descB` are
+`pipeline.NearDupDescription(rec)` (`srcutil.SourceTextFor(recordATS(rec), rec.Posting.Description)`),
+the same canonical description normalization used by vector warming (`dupWarmDocs`), which strips
+adapter-synthesized footers such as Dice's trailing `Skills` line without mutating stored postings.
 
-`semantic.NewSimilarity(emb, cache)` embeds the first 1 KB of each description.
-`semantic.NewTitledSimilarity(emb, cache, titles)` embeds `title + "\n" + first 1 KB` per
-`semantic.DupText`, taking each title from a `*semantic.TitleIndex` that maps a description to its
-title (a description two postings carry under different titles is ambiguous and gets none; an
-unknown one is embedded without a title). Both are `NearDupOptions.Similarity`-shaped.
+`semantic.NewSimilarity(emb, cache)` ignores the title arguments and embeds the first 1 KB of each
+description. `semantic.NewTitledSimilarity(emb, cache)` embeds `title + "\n" + first 1 KB` per
+`semantic.DupText`, using the titles passed directly by the stage — matching
+`semantic.NewCachedDupVectorLookup` with no intermediate `TitleIndex`. Both are
+`NearDupOptions.Similarity`-shaped.
 
 ### How the daily run wires it
 
-`runOnce` (`cmd/vani/wire.go`) runs the stage through `annotateNearDups`. That function takes the
-option from `nearDupSimilarity` (`cmd/vani/semanticwire.go`), and the option is
-`semantic.NewTitledSimilarity`. Its `TitleIndex` is filled from the ledger with the same
-`srcutil.SourceText` the stage compares. The function then calls `finish`, which saves the vector
-cache once and closes the model, whatever the stage returned.
+`runOnce` (`cmd/vani/wire.go`) runs the stage through `annotateNearDups`. That function takes both
+`Similarity` (`semantic.NewTitledSimilarity(emb, cache)`) and `CachedVector`
+(`semantic.NewCachedDupVectorLookup(emb, cache)`) from `nearDupSemantic` (`cmd/vani/semanticwire.go`).
+The function then calls `finish`, which saves the vector cache once and closes the model, whatever
+the stage returned.
 
 The cosine runs only when `semantic.snapshot` and `kb.bank` are both set (`SemanticOn`) and the
 binary is built with `-tags tessl` (see [`RUNTIME.md#semantic-matching`](RUNTIME.md#semantic-matching)). Otherwise the option is

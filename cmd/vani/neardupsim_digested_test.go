@@ -14,6 +14,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/jobview"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/semantic"
 )
@@ -457,5 +458,183 @@ func BenchmarkDupWarmDocs30900OldestFirst(b *testing.B) {
 		if len(docs) != total {
 			b.Fatalf("len(docs) = %d, want %d", len(docs), total)
 		}
+	}
+}
+
+type recordingEmbedder struct {
+	inner semantic.Embedder
+	texts []string
+}
+
+func (r *recordingEmbedder) Model() string { return r.inner.Model() }
+func (r *recordingEmbedder) Embed(ctx context.Context, texts []string, kind semantic.Kind) ([][]float32, error) {
+	r.texts = append(r.texts, texts...)
+	return r.inner.Embed(ctx, texts, kind)
+}
+
+// Regression test: a short (<1024 B) paraphrased Dice posting with a trailing
+// Skills footer must warm under pipeline.NearDupDescription (Skills stripped)
+// so CachedVector hits during annotateNearDups, annotating dup.candidate_of and
+// dup.cosine while keeping Status == Digested and leaving the stored Skills
+// footer intact.
+func TestDiceSkillsFooterShortParaphrasedHitsCachedVector(t *testing.T) {
+	stateDir := t.TempDir()
+	led, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer led.Close()
+
+	empKey, _ := posting.GreenhouseKey("stripe", "us-skills-1")
+	diceKey := posting.Key("dc:apex:dice-skills-short")
+	skillsFooter := "\n\nSkills\nGo, Distributed Systems, Kubernetes, PostgreSQL"
+	diceRawDesc := "Architect distributed payment pipelines in Golang for US financial rails." + skillsFooter
+	if len(diceRawDesc) >= semantic.MaxDupTextBytes {
+		t.Fatalf("fixture must be under MaxDupTextBytes (%d), got %d", semantic.MaxDupTextBytes, len(diceRawDesc))
+	}
+
+	add := func(k posting.Key, company, title, loc, desc string, at time.Time) {
+		t.Helper()
+		p := posting.Posting{
+			Key: k, ATS: k.ATS(), Company: company, Title: title,
+			Location: loc, Description: desc, URL: "https://example.com/job/" + string(k),
+		}
+		if err := led.Append(context.Background(), ledger.Event{
+			V: ledger.SchemaVersion, At: at, Key: k, Status: posting.Digested, Posting: &p,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(empKey, "Stripe", "Staff Backend Engineer", "Seattle, WA, USA", "Build core payment rails in Go and distributed databases.", ndT0)
+	add(diceKey, "Apex Staffing", "Staff Backend Developer", "United States", diceRawDesc, ndT0.Add(time.Hour))
+
+	// dupWarmDocs must strip Dice's Skills footer via pipeline.NearDupDescription.
+	docs := dupWarmDocs(led.All())
+	for _, d := range docs {
+		if d.Key == string(diceKey) && strings.Contains(d.Description, "Skills") {
+			t.Fatalf("dupWarmDocs kept Dice Skills footer: %q", d.Description)
+		}
+	}
+
+	cfg := config.Default()
+	cfg.Semantic.Snapshot = filepath.Join(stateDir, "fake-snapshot")
+	cfg.KB.Bank = filepath.Join(stateDir, "fake-bank.json")
+
+	oldOpen := openEmbedder
+	t.Cleanup(func() { openEmbedder = oldOpen })
+	emb := &fixedEmbedder{
+		model: "fake-gemma",
+		vecs: map[string][]float32{
+			"Staff Backend Engineer":  {1, 0, 0},
+			"Staff Backend Developer": {0.96, 0.28, 0},
+		},
+	}
+	closed := 0
+	openEmbedder = fakeOpener(emb, &closed)
+
+	wrep := warmDupVectors(context.Background(), cfg, stateDir, led.All(), semantic.MaxWarmDocs)
+	if !wrep.Ran || wrep.Scored != 2 || wrep.Failed != 0 {
+		t.Fatalf("warmDupVectors report = %+v", wrep)
+	}
+
+	warn := &bytes.Buffer{}
+	w := &wired{cfg: cfg, stateDir: stateDir, led: led, warn: warn}
+	ndRep, err := w.annotateNearDups(context.Background(), nil, ndT0.Add(2*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ndRep.Partial || ndRep.Duplicates != 0 || ndRep.DigestedSemanticCandidates != 1 {
+		t.Fatalf("near-dup report = %+v, want DigestedSemanticCandidates=1", ndRep)
+	}
+	r, ok := led.Get(diceKey)
+	if !ok {
+		t.Fatalf("%s missing from ledger", diceKey)
+	}
+	if r.Status != posting.Digested {
+		t.Fatalf("status = %s, want Digested (Rule 7)", r.Status)
+	}
+	if r.Annotations[pipeline.AnnDupCandidateOf] != string(empKey) || r.Annotations[pipeline.AnnDupCosine] != "0.960" {
+		t.Fatalf("annotations = %v, want candidate_of=%s cosine=0.960", r.Annotations, empKey)
+	}
+	if !strings.Contains(r.Posting.Description, skillsFooter) {
+		t.Fatalf("stored Posting.Description lost Skills footer: %q", r.Posting.Description)
+	}
+}
+
+// Regression test: a long (>1024 B) Dice posting with a trailing Skills footer
+// that matches an employer posting as a lexical candidate must pass its title
+// directly to NewTitledSimilarity alongside the stripped description.
+func TestDiceSkillsFooterLongLexicalCandidateEmbedsTitleDirectly(t *testing.T) {
+	stateDir := t.TempDir()
+	led, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer led.Close()
+
+	empKey, _ := posting.GreenhouseKey("acme", "us-long-1")
+	diceKey := posting.Key("dc:acme:dice-skills-long")
+	// Build >1024 B descriptions with high shingle overlap (~80%) so they form a lexical candidate pair.
+	empDesc := ndWords("duty", 100)
+	skillsFooter := "\n\nSkills\nGo, Kubernetes, Distributed Systems"
+	diceDesc := ndWords("other", 20) + ndWords("duty", 80) + skillsFooter
+	if len(diceDesc) <= semantic.MaxDupTextBytes {
+		t.Fatalf("fixture must exceed MaxDupTextBytes (%d), got %d", semantic.MaxDupTextBytes, len(diceDesc))
+	}
+
+	add := func(k posting.Key, title, desc string, at time.Time) {
+		t.Helper()
+		p := posting.Posting{
+			Key: k, ATS: k.ATS(), Company: "Acme", Title: title,
+			Location: "Remote", Description: desc, URL: "https://example.com/job/" + string(k),
+		}
+		if err := led.Append(context.Background(), ledger.Event{
+			V: ledger.SchemaVersion, At: at, Key: k, Status: posting.Live, Posting: &p,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(empKey, "Platform Engineer", empDesc, ndT0)
+	add(diceKey, "Platform Engineer", diceDesc, ndT0.Add(time.Hour))
+
+	cfg := config.Default()
+	cfg.Semantic.Snapshot = filepath.Join(stateDir, "fake-snapshot")
+	cfg.KB.Bank = filepath.Join(stateDir, "fake-bank.json")
+
+	oldOpen := openEmbedder
+	t.Cleanup(func() { openEmbedder = oldOpen })
+	recEmb := &recordingEmbedder{inner: semantic.NewFakeEmbedder(64, nil)}
+	closed := 0
+	openEmbedder = fakeOpener(recEmb, &closed)
+
+	warn := &bytes.Buffer{}
+	w := &wired{cfg: cfg, stateDir: stateDir, led: led, warn: warn}
+	ndRep, err := w.annotateNearDups(context.Background(), nil, ndT0.Add(2*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ndRep.Partial || ndRep.Candidates != 1 || ndRep.SimilarityErrors != 0 {
+		t.Fatalf("near-dup report = %+v", ndRep)
+	}
+	r, ok := led.Get(diceKey)
+	if !ok {
+		t.Fatalf("%s missing from ledger", diceKey)
+	}
+	if r.Annotations[pipeline.AnnDupCandidateOf] != string(empKey) || r.Annotations[pipeline.AnnDupCosine] == "" {
+		t.Fatalf("annotations = %v, want candidate_of=%s and non-empty cosine", r.Annotations, empKey)
+	}
+	if len(recEmb.texts) != 2 {
+		t.Fatalf("embedded %d texts, want 2: %q", len(recEmb.texts), recEmb.texts)
+	}
+	for _, tx := range recEmb.texts {
+		if !strings.HasPrefix(tx, "Platform Engineer\n") {
+			t.Fatalf("embedded text missing direct title prefix: %q", tx)
+		}
+		if strings.Contains(tx, "Skills\n") {
+			t.Fatalf("embedded text retained Dice Skills footer: %q", tx)
+		}
+	}
+	if !strings.Contains(r.Posting.Description, skillsFooter) {
+		t.Fatalf("stored Posting.Description lost Skills footer: %q", r.Posting.Description)
 	}
 }

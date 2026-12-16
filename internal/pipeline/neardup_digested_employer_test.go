@@ -161,7 +161,10 @@ func TestNearDupEmployerRepostsFoldAcrossLiveAndDigested(t *testing.T) {
 func TestNearDupDigestedEmployerIsFoldOnlyAndSkipsSimilarity(t *testing.T) {
 	jd := words("duty", 100)
 	calls := 0
-	sim := func(context.Context, string, string) (float64, bool, error) { calls++; return 0.9, true, nil }
+	sim := func(context.Context, string, string, string, string) (float64, bool, error) {
+		calls++
+		return 0.9, true, nil
+	}
 
 	l := openLedger(t)
 	ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Austin, TX", jd, t0, posting.Digested)

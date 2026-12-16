@@ -42,7 +42,7 @@ func TestNearDupDeadlineCostsTheOldestPostings(t *testing.T) {
 	const deadline = 200 * time.Millisecond
 	rep := annotate(t, l, t1, NearDupOptions{
 		Deadline: deadline,
-		Similarity: func(ctx context.Context, a, b string) (float64, bool, error) {
+		Similarity: func(ctx context.Context, _, _, _, _ string) (float64, bool, error) {
 			time.Sleep(deadline + 50*time.Millisecond)
 			return 0, false, ctx.Err()
 		},

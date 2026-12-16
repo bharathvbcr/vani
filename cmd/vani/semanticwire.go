@@ -25,7 +25,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/samecompany"
 	"github.com/bharathvbcr/Vani/internal/semantic"
-	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 	"github.com/bharathvbcr/Vani/internal/track"
 )
 
@@ -332,7 +331,7 @@ var nearDupLoadTimeout = 2 * time.Minute
 // configured, so a reading that could not be taken never looks like one that
 // was. A load failure is a warning line, never a failed run. An unusable
 // vector cache is rebuilt, and failing that the cosine runs uncached.
-func (w *wired) nearDupSimilarity(ctx context.Context) (sim func(context.Context, string, string) (float64, bool, error), finish func()) {
+func (w *wired) nearDupSimilarity(ctx context.Context) (sim func(context.Context, string, string, string, string) (float64, bool, error), finish func()) {
 	sim, _, finish = w.nearDupSemantic(ctx)
 	return sim, finish
 }
@@ -341,7 +340,7 @@ func (w *wired) nearDupSimilarity(ctx context.Context) (sim func(context.Context
 // (semantic.NewCachedDupVectorLookup) used for same-country semantic candidate
 // lookup on digested job-board postings.
 func (w *wired) nearDupSemantic(ctx context.Context) (
-	sim func(context.Context, string, string) (float64, bool, error),
+	sim func(context.Context, string, string, string, string) (float64, bool, error),
 	cachedVec func(title, desc string) ([]float32, bool),
 	finish func(),
 ) {
@@ -376,9 +375,7 @@ func (w *wired) nearDupSemantic(ctx context.Context) (
 		w.warnf("%s", msg)
 		w.noteSimilarity(false, msg)
 	}
-	titles := semantic.NewTitleIndex()
-	fillTitleIndex(titles, w.led.All(), w.warnf)
-	return semantic.NewTitledSimilarity(emb, cache, titles), semantic.NewCachedDupVectorLookup(emb, cache), func() {
+	return semantic.NewTitledSimilarity(emb, cache), semantic.NewCachedDupVectorLookup(emb, cache), func() {
 		if cache != nil {
 			if err := cache.Save(); err != nil {
 				msg := "near-duplicate vector cache not saved: " + oneLine(err.Error(), 200)
@@ -443,7 +440,7 @@ func dupWarmDocs(recs []ledger.Record) []semantic.Doc {
 		return semantic.Doc{
 			Key:         string(r.Key),
 			Title:       r.Posting.Title,
-			Description: srcutil.SourceText(r.Posting.Description),
+			Description: pipeline.NearDupDescription(*r),
 		}
 	}
 
@@ -507,21 +504,6 @@ func warmDupVectors(ctx context.Context, cfg config.Config, stateDir string, rec
 		rep.Note = oneLine(werr.Error(), 200)
 	}
 	return rep
-}
-
-// fillTitleIndex records each record's title under the description text the
-// stage hands the similarity. A closed record has no resident text
-// (BodyEvicted) and Add skips a blank one. The index is only asked about texts
-// of postings the near-duplicate pass still considers, which leaves out Dead,
-// Dropped and Duplicate ones. A full index is said once, through warnf: the
-// postings past its bound are embedded without a title, a weaker reading.
-func fillTitleIndex(titles *semantic.TitleIndex, recs []ledger.Record, warnf func(string, ...any)) {
-	for _, r := range recs {
-		titles.Add(r.Posting.Title, srcutil.SourceText(r.Posting.Description))
-	}
-	if titles.Full() {
-		warnf("near-duplicate title index is full: postings past its bound are embedded without a title")
-	}
 }
 
 // semanticProfile cuts the configured bank into the profile to embed, and to

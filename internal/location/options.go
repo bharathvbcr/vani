@@ -803,22 +803,60 @@ func classifyScope(q *part, s string) {
 }
 
 // resolveCollisions turns a state written like a country ("IN", "DE", "CA",
-// "Georgia") into that country when another part disambiguates it: a listed
-// city ("Pune, MH, IN", "Berlin, DE", "Tbilisi, Georgia"), the word "country"
+// "Georgia") or an Australian state code ("WA", "SA") into that country when
+// another part disambiguates it: a listed city ("Pune, MH, IN", "Berlin, DE",
+// "Tbilisi, Georgia", "Perth, WA", "Adelaide, SA"), the word "country"
 // ("Georgia (Country)"), or—for a two-letter colliding code—a non-first part
 // that is a foreign region, Canadian province, or non-note country part for
-// the same country ("Halifax, Nova Scotia, CA", "Halifax, NS, CA (HQ)").
+// the same country ("Halifax, Nova Scotia, CA", "Halifax, NS, CA (HQ)",
+// "Adelaide, SA, Australia").
 func resolveCollisions(ps []part) {
+	hasUS := false
+	for _, q := range ps {
+		if q.kind == kindUS {
+			hasUS = true
+			break
+		}
+	}
 	for i := range ps {
+		if ps[i].kind == kindCountry && ps[i].country == "Saudi Arabia" &&
+			strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(ps[i].text), ".")) == "SA" {
+			for j := range ps {
+				if j == i {
+					continue
+				}
+				if NormArea(ps[j].text) == "adelaide" ||
+					isCountryRegion(ps[j].text, "Australia") ||
+					ps[j].kind == kindCountry && ps[j].country == "Australia" && !ps[j].note {
+					ps[i].country = "Australia"
+					break
+				}
+			}
+			continue
+		}
 		if ps[i].kind != kindState || ps[i].us {
+			continue
+		}
+		code := isTwoLetterCode(ps[i].text)
+		afterUSCity := i > 0 && ps[i-1].kind == kindHead && ps[i-1].head == headUS
+		if ps[i].state == "WA" && code && !hasUS && !afterUSCity {
+			for j := range ps {
+				if j == i {
+					continue
+				}
+				if auStateByCode["WA"][NormArea(ps[j].text)] ||
+					j > 0 && isCountryRegion(ps[j].text, "Australia") ||
+					ps[j].kind == kindCountry && ps[j].country == "Australia" && !ps[j].note {
+					ps[i].kind, ps[i].country, ps[i].state = kindCountry, "Australia", ""
+					break
+				}
+			}
 			continue
 		}
 		c := collidingCountry[ps[i].state]
 		if c == "" {
 			continue
 		}
-		code := isTwoLetterCode(ps[i].text)
-		afterUSCity := i > 0 && ps[i-1].kind == kindHead && ps[i-1].head == headUS
 		for j := range ps {
 			if j == i {
 				continue

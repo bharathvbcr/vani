@@ -334,7 +334,8 @@ func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorP
 // open tierEmployer claimant if every other open claimant on that link is an
 // unworked Digested tierJobBoard record waiting for handoff under policy. Two
 // of p's links naming different records name none, and two records carrying
-// non-empty, disjoint requisition id sets never claim each other by URL.
+// non-empty, disjoint requisition id sets or disjoint canonical country sets
+// never claim each other by URL.
 func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
 	var found posting.Key
 	for _, u := range urlKeys(p) {
@@ -390,7 +391,13 @@ func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posti
 	if found == "" {
 		return "", false
 	}
+	// Exact-URL matching intentionally checks the full requisitionIDs union
+	// rather than provenance-filtered lexical requisitions: on a shared
+	// normalized URL, any disjoint job-naming parameter names a distinct listing.
 	if conflictingRequisitions(requisitionIDs(p.Key, p), idx.info[found].reqs) {
+		return "", false
+	}
+	if conflictingCountries(postingCountries(p), idx.info[found].countries) {
 		return "", false
 	}
 	return found, true
@@ -424,9 +431,10 @@ func urlTwin(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (postin
 // several job-board or weak copies claiming one link do not make it ambiguous
 // here: p is the employer's own posting at that link, so each of them is a
 // copy of it, unless its requisition ids and p's are both non-empty and
-// disjoint (conflictingRequisitions), which names another job (two job-board
-// copies left split by earlier runs are the common case: one listing never
-// sees its own writes). Digested records are left untouched
+// disjoint (conflictingRequisitions) or their canonical countries are both
+// non-empty and disjoint (conflictingCountries), which names another job (two
+// job-board copies left split by earlier runs are the common case: one listing
+// never sees its own writes). Digested records are left untouched
 // (blocksExactDemotion) so handoff waits until p is Digested.
 func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) || tierOfPosting(p.Key, p.SourceHost) != tierEmployer {
@@ -435,6 +443,7 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 	var cands []posting.Key
 	added := map[posting.Key]bool{}
 	pReqs := requisitionIDs(p.Key, p)
+	pCountries := postingCountries(p)
 	for _, u := range urlKeys(p) {
 		var urlCands []posting.Key
 		blocked := false
@@ -447,9 +456,11 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 				blocked = true // another employer-tier claim: the link identifies no one
 				break
 			}
-			// A record naming a different requisition is another job at
-			// the same link, as in urlClaim: it is never p's copy.
-			if conflictingRequisitions(pReqs, in.reqs) {
+			// A record naming a different requisition or country is another job at
+			// the same link, as in urlClaim: it is never p's copy. Like
+			// urlClaim, this exact-URL check intentionally compares the full
+			// requisitionIDs union rather than lexical provenance.
+			if conflictingRequisitions(pReqs, in.reqs) || conflictingCountries(pCountries, in.countries) {
 				continue
 			}
 			urlCands = append(urlCands, k)

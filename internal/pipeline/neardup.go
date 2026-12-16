@@ -147,16 +147,17 @@ type NearDupOptions struct {
 	// under DigestedBoardKept.
 	CarryOver func(copy, survivor posting.Key) bool
 	// Similarity is an optional second opinion on a candidate pair (an embedding
-	// cosine over the two descriptions). It only annotates (AnnDupCosine): no
-	// status depends on it. Nil means not configured, and the report says so. An
-	// error or ok=false leaves the pair without a reading and is counted.
+	// cosine over the two postings' titles and normalized descriptions). It only
+	// annotates (AnnDupCosine): no status depends on it. Nil means not
+	// configured, and the report says so. An error or ok=false leaves the pair
+	// without a reading and is counted.
 	//
 	// Its readings have their own budget, NearDupSimilarityShare of the
 	// deadline, which each call's ctx carries. Once the budget is spent, or
 	// NearDupSimilarityBreaker errors come in a row, the remaining pairs are not
 	// read (SimilaritySkipped) and the shingle pass goes on. A Similarity that
 	// ignores ctx can still outrun the stage's deadline.
-	Similarity func(ctx context.Context, a, b string) (cos float64, ok bool, err error)
+	Similarity func(ctx context.Context, titleA, descA, titleB, descB string) (cos float64, ok bool, err error)
 	// CachedVector returns the cached unit embedding vector for a posting's
 	// title and description without calling the embedder, or nil, false on a
 	// cache miss. When set, digested job-board postings that matched no lexical
@@ -543,7 +544,11 @@ type dupRec struct {
 	board       string      // canonical job-board name (boardOfPosting); "" for tierEmployer
 	subj        subjKind    // what the stage may do to it (subjectOf)
 	urls        []string    // urlKeys: normalized identity links
-	reqs        []string    // requisitionIDs: folded, sorted requisition IDs
+	reqs        []string    // requisitionIDs: folded, sorted union of requisition IDs
+	reqsAuth    []string    // classifyRequisitions.auth: authoritative employer requisition IDs
+	reqsStrong  []string    // classifyRequisitions.strong: key and req_id requisition IDs
+	reqsLink    []string    // classifyRequisitions.link: job numbers on non-aggregator links
+	reqsBoard   []string    // classifyRequisitions.boardLocal: board-local query-parameter listing IDs
 	fallback    posting.Key // FallbackKey(company, title, location); "" on error
 	srcDesc     string      // sourceDesc: SourceText cached without shingling
 	srcDescDone bool
@@ -580,14 +585,66 @@ func conflictingModes(a, b *dupRec) bool {
 	return workModesConflict(a.workModes(), b.workModes())
 }
 
-// sourceDesc returns srcutil.SourceTextFor(ats, d.rec.Posting.Description)
-// without shingling or marking d.read. Only called from the decide phase.
+// conflictingLexicalRequisitions reports whether postings a and b carry
+// disjoint comparable requisition IDs that block a lexical Duplicate fold:
+//
+//   - Disjoint strong requisition IDs (reqsStrong: a key's requisition or a
+//     req_id parameter) always conflict across every tier.
+//   - Shared authoritative requisition IDs (reqsAuth) prove the same employer
+//     requisition and never conflict, even when board-local listing IDs differ.
+//   - Disjoint careers-site job numbers (reqsLink) conflict with each other,
+//     never with a strong ID: a careers site's ?job_id= is its own number, not
+//     the requisition a key carries.
+//   - For same-source job-board pairs (both tierJobBoard on the same canonical
+//     job board), disjoint board-local query-parameter IDs (reqsBoard) also
+//     conflict.
+//   - For cross-tier (job board onto employer) and cross-board pairs,
+//     board-local query-parameter IDs are ignored so board-internal job numbers
+//     do not block valid deduplication.
+//
+// This intentionally differs from exact-URL conflict checks in
+// reconcile_identity.go (urlClaim, markURLTwins) and exactIdentityCandidates,
+// which continue to run conflictingRequisitions over the full requisitionIDs
+// union (a.reqs, b.reqs) because two records sharing an exact normalized URL
+// with disjoint job-naming parameters are distinct listings.
+func conflictingLexicalRequisitions(a, b *dupRec) bool {
+	if conflictingRequisitions(a.reqsStrong, b.reqsStrong) {
+		return true
+	}
+	if sharesRequisition(a.reqsAuth, b.reqsAuth) {
+		return false
+	}
+	// A careers site's job number is weighed only against another link's
+	// job number, never against a key's or req_id requisition.
+	if conflictingRequisitions(a.reqsLink, b.reqsLink) {
+		return true
+	}
+	if a.tier == tierJobBoard && b.tier == tierJobBoard {
+		ba, bb := a.boardName(), b.boardName()
+		if ba != "" && ba == bb && conflictingRequisitions(a.reqsBoard, b.reqsBoard) {
+			return true
+		}
+	}
+	return false
+}
+
+// NearDupDescription returns the canonical description text used for
+// near-duplicate matching, vector warming, and similarity scoring:
+// srcutil.SourceTextFor(recordATS(r), r.Posting.Description), which strips
+// adapter-synthesized boilerplate such as Dice's trailing Skills line without
+// mutating the stored posting description.
+func NearDupDescription(r ledger.Record) string {
+	return srcutil.SourceTextFor(recordATS(r), r.Posting.Description)
+}
+
+// sourceDesc returns NearDupDescription(d.rec) without shingling or marking
+// d.read. Only called from the decide phase.
 func (d *dupRec) sourceDesc() string {
 	if d.read {
 		return d.desc
 	}
 	if !d.srcDescDone {
-		d.srcDesc = srcutil.SourceTextFor(recordATS(d.rec), d.rec.Posting.Description)
+		d.srcDesc = NearDupDescription(d.rec)
 		d.srcDescDone = true
 	}
 	return d.srcDesc
@@ -606,7 +663,7 @@ func (d *dupRec) place() *placeParse {
 func (d *dupRec) text() {
 	d.once.Do(func() {
 		d.read = true
-		d.desc = srcutil.SourceTextFor(recordATS(d.rec), d.rec.Posting.Description)
+		d.desc = NearDupDescription(d.rec)
 		ws := textsim.Words(d.desc, textsim.DefaultMaxBytes)
 		d.words = len(ws)
 		if d.words >= NearDupMinWords {
@@ -752,13 +809,14 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 		tier, board := boardOfPosting(r.Key, r.Posting.SourceHost)
 		pl := parsePlace(r.Posting)
 		fk, _ := posting.FallbackKey(r.Posting.Company, r.Posting.Title, r.Posting.Location)
+		cr := classifyRequisitions(r.Key, r.Posting)
 		recs[i] = &dupRec{
 			rec: r, company: looseCompany(r.Posting.Company),
 			title: textsim.TokenSet(looseTitleWords(r.Posting.Title)),
 			role:  roleTitle(r.Posting.Title), normRole: normRoleTitle(r.Posting.Title),
 			loc: pl.loose, pl: pl,
 			tier: tier, board: board, subj: subjectOf(r.Status, tier),
-			urls: urlKeys(r.Posting), reqs: requisitionIDs(r.Key, r.Posting), fallback: fk,
+			urls: urlKeys(r.Posting), reqs: cr.all, reqsAuth: cr.auth, reqsStrong: cr.strong, reqsLink: cr.link, reqsBoard: cr.boardLocal, fallback: fk,
 		}
 		if lk := cutTitleLookup(r.Key, r.Posting.Title); lk != r.Posting.Title {
 			recs[i].cutTitle = textsim.TokenSet(looseTitleWords(lk))
@@ -1439,6 +1497,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			// roleTitle strips work-mode tags, so an explicit "Remote" against
 			// an explicit "Onsite" is a different job on every path.
 			modesConflict := conflictingModes(a, b)
+			reqsConflict := conflictingLexicalRequisitions(a, b)
 			sameRole := a.role == b.role && !modesConflict
 			// The place test is equality, except for a job board's copy of an
 			// employer's posting (onto) or a same-company pair across two
@@ -1475,8 +1534,8 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			if related {
 				// A related company name only ever makes a Duplicate: the same
 				// role (or a cut title of the employer's), a place that fits,
-				// and the text (window or containment).
-				if (!sameRole && !(onto && cutTitleOf(a, b))) || !placeFits() {
+				// non-conflicting requisitions, and the text (window or containment).
+				if reqsConflict || (!sameRole && !(onto && cutTitleOf(a, b))) || !placeFits() {
 					continue
 				}
 				m.widen |= widenCompany
@@ -1516,9 +1575,13 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			}
 			switch {
 			case m.score >= NearDupDuplicate && sameRole && placeFits():
-				markPlace(&m)
-				addDup(m)
-				rolePass = rolePass || widenPair
+				if !reqsConflict {
+					markPlace(&m)
+					addDup(m)
+					rolePass = rolePass || widenPair
+				} else if m.score >= NearDupCandidate && better(m, cand, haveCand) {
+					cand, haveCand = m, true
+				}
 			case m.score >= NearDupDuplicate && sameRole:
 				if better(m, sib, haveSib) {
 					sib, haveSib = m, true
@@ -1532,7 +1595,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				// normalized role title (onto only), or a cut title prefix of the
 				// full title. Either way its annotation below is judged on the
 				// window, as before.
-				if (onto && (sameRole || normRole || cutTitleOf(a, b)) || crossBoard && (sameRole || cutTitleOf(a, b))) && placeFits() {
+				if !reqsConflict && (onto && (sameRole || normRole || cutTitleOf(a, b)) || crossBoard && (sameRole || cutTitleOf(a, b))) && placeFits() {
 					w := m
 					markPlace(&w)
 					pass := w.score >= NearDupDuplicate
@@ -1549,9 +1612,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 								pass = true
 								w.widen |= widenText
 								w.excerpt = true
-							} else if w.contain = twoSidedExactBodyContainment(a, b); w.contain >= NearDupDuplicate && !conflictingRequisitions(a.reqs, b.reqs) {
-								// Disjoint requisition ids prove different
-								// requisitions; a shared body does not override that.
+							} else if w.contain = twoSidedExactBodyContainment(a, b); w.contain >= NearDupDuplicate {
 								pass = true
 								w.widen |= widenText
 								w.twoSided = true
@@ -1632,7 +1693,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 						continue
 					}
 					b := d.recs[tm.j]
-					if a.role != b.role || conflictingModes(a, b) {
+					if a.role != b.role || conflictingModes(a, b) || conflictingLexicalRequisitions(a, b) {
 						continue
 					}
 					samePlace := a.loc == b.loc
@@ -1718,7 +1779,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 						continue
 					}
 					b := d.recs[tm.j]
-					if a.role != b.role || conflictingModes(a, b) {
+					if a.role != b.role || conflictingModes(a, b) || conflictingLexicalRequisitions(a, b) {
 						continue
 					}
 					fit := placeFitOf(a.place(), b.place())
@@ -1903,7 +1964,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				want[AnnDupVeto] = a.rec.Annotations[AnnDupVeto]
 			}
 		case d.opt.Similarity != nil:
-			cos, read, ok := d.cosine(a.sourceDesc(), d.recs[cand.j].sourceDesc(), newest)
+			cos, read, ok := d.cosine(a.rec.Posting.Title, a.sourceDesc(), d.recs[cand.j].rec.Posting.Title, d.recs[cand.j].sourceDesc(), newest)
 			if !ok {
 				return false
 			}
@@ -2264,11 +2325,22 @@ func reqTitleAgrees(a, b *dupRec) bool {
 	return sim >= NearDupTitleMin
 }
 
+// postingCountries returns the canonical countries named by p's location and
+// remote flag, matching readPlaceSide.
+func postingCountries(p posting.Posting) []string {
+	return location.Countries(location.Parse(p.Location, p.Remote))
+}
+
+// conflictingCountries reports whether both country slices are non-empty and
+// share no canonical country.
+func conflictingCountries(a, b []string) bool {
+	return len(a) > 0 && len(b) > 0 && !sharesCountry(a, b)
+}
+
 // crossCountryConflict reports whether both parsed locations specify canonical
 // countries and share none.
 func crossCountryConflict(a, b *placeParse) bool {
-	sa, sb := a.side, b.side
-	return len(sa.countries) > 0 && len(sb.countries) > 0 && !sharesCountry(sa.countries, sb.countries)
+	return conflictingCountries(a.side.countries, b.side.countries)
 }
 
 // cosine takes the optional similarity's reading of one candidate pair inside
@@ -2278,7 +2350,7 @@ func crossCountryConflict(a, b *placeParse) bool {
 // counted: an error in SimilarityErrors, no data in SimilarityNoData, a pair
 // not read (budget spent, breaker open) or cut off by the budget in
 // SimilaritySkipped.
-func (d *nearDup) cosine(a, b string, newest bool) (cos float64, read, ok bool) {
+func (d *nearDup) cosine(titleA, descA, titleB, descB string, newest bool) (cos float64, read, ok bool) {
 	rep := d.rep
 	if d.simOpen || d.simSpent >= d.simBudget {
 		rep.SimilaritySkipped++
@@ -2291,7 +2363,7 @@ func (d *nearDup) cosine(a, b string, newest bool) (cos float64, read, ok bool) 
 	}
 	cctx, cancel := context.WithTimeout(base, d.simBudget-d.simSpent)
 	start := d.opt.now()
-	cos, has, err := d.opt.Similarity(cctx, a, b)
+	cos, has, err := d.opt.Similarity(cctx, titleA, descA, titleB, descB)
 	d.simSpent += d.opt.now().Sub(start)
 	budgetCut := cctx.Err() != nil
 	cancel()
@@ -2376,7 +2448,7 @@ func (d *nearDup) annotateDigestedSimilarity(i int) bool {
 		if d.opt.Similarity == nil {
 			return true
 		}
-		cos, read, ok, skipped := d.digestedCosine(a.sourceDesc(), d.recs[dc.candJ].sourceDesc())
+		cos, read, ok, skipped := d.digestedCosine(a.rec.Posting.Title, a.sourceDesc(), d.recs[dc.candJ].rec.Posting.Title, d.recs[dc.candJ].sourceDesc())
 		if !ok {
 			return false
 		}
@@ -2439,7 +2511,7 @@ func (d *nearDup) annotateDigestedSimilarity(i int) bool {
 // digestedCosine takes a similarity reading for a digested job-board lexical
 // candidate within d.digestedSimBudget, sharing the circuit breaker with open
 // postings but counting skips separately in DigestedSimilaritySkipped.
-func (d *nearDup) digestedCosine(a, b string) (cos float64, read, ok, skipped bool) {
+func (d *nearDup) digestedCosine(titleA, descA, titleB, descB string) (cos float64, read, ok, skipped bool) {
 	rep := d.rep
 	if d.simOpen || d.digestedSimSpent >= d.digestedSimBudget {
 		rep.DigestedSimilaritySkipped++
@@ -2447,7 +2519,7 @@ func (d *nearDup) digestedCosine(a, b string) (cos float64, read, ok, skipped bo
 	}
 	cctx, cancel := context.WithTimeout(d.sctx, d.digestedSimBudget-d.digestedSimSpent)
 	start := d.opt.now()
-	cos, has, err := d.opt.Similarity(cctx, a, b)
+	cos, has, err := d.opt.Similarity(cctx, titleA, descA, titleB, descB)
 	elapsed := d.opt.now().Sub(start)
 	d.digestedSimSpent += elapsed
 	d.simSpent += elapsed
