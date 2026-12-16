@@ -347,7 +347,7 @@ struct AdaptiveMetricGrid<Content: View>: View {
     }
 }
 
-/// Shared analytics card container unifying card chrome (`cardStyle`), `@ScaledMetric`
+/// Shared analytics card container built on `AccessibleSectionCard` (card chrome and an `.h3` heading), adding `@ScaledMetric`
 /// strip dimensions, and automatic promotion to expanded sizing at accessibility text sizes
 /// (WCAG 2.2 SC 1.4.4).
 struct ScaledAnalyticsCard<HeaderAccessory: View, Content: View>: View {
@@ -389,14 +389,15 @@ struct ScaledAnalyticsCard<HeaderAccessory: View, Content: View>: View {
 
     var body: some View {
         let isExpanded = AdaptiveGridLayout.usesGridLayout(requestedGrid: expanded, dynamicTypeSize: dynamicTypeSize)
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(title)
-                    .font(.subheadline.bold())
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                headerAccessory
-            }
+        // The card chrome and its .h3 heading come from AccessibleSectionCard, the one titled-card
+        // primitive, so the Insights cards stay on the VoiceOver headings rotor.
+        AccessibleSectionCard(
+            title,
+            headingLevel: .h3,
+            style: .card(padding: 8, cornerRadius: 8, spacing: 4, fillsWidth: isExpanded, fillsHeight: isExpanded),
+            titleFont: .subheadline.bold(),
+            trailing: { headerAccessory }
+        ) {
             if isExpanded {
                 content
                     .frame(
@@ -410,12 +411,6 @@ struct ScaledAnalyticsCard<HeaderAccessory: View, Content: View>: View {
                     .frame(width: scaledStripWidth, height: scaledStripHeight, alignment: .topLeading)
             }
         }
-        .frame(
-            maxWidth: isExpanded ? .infinity : nil,
-            maxHeight: isExpanded ? .infinity : nil,
-            alignment: .topLeading
-        )
-        .cardStyle(padding: 8, cornerRadius: 8)
         .help(help)
     }
 }

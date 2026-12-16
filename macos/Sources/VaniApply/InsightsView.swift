@@ -122,7 +122,7 @@ struct InsightsPanel: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .controlSize(.mini)
+            .controlSize(.small)
             .fixedSize()
             .accessibilityLabel("Relevance × age presentation")
             .accessibilityIdentifier("insights.scatter.presentation")

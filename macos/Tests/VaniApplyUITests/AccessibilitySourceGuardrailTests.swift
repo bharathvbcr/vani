@@ -254,11 +254,21 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
         XCTAssertTrue(controls.contains("func accessibleHeading("), "AccessibilityControls.swift must define .accessibleHeading(_:)")
         XCTAssertTrue(controls.contains("struct AccessibleSectionCard"), "AccessibilityControls.swift must define AccessibleSectionCard")
 
-        for file in ["HomeView.swift", "JobsView.swift", "InsightsView.swift", "PipelineView.swift", "ResumeStudioPanels.swift"] {
+        for file in ["HomeView.swift", "JobsView.swift", "PipelineView.swift", "ResumeStudioPanels.swift", "ResponsiveLayout.swift"] {
             let source = try String(contentsOf: sourcesDir.appendingPathComponent(file), encoding: .utf8)
             XCTAssertTrue(
                 source.contains("AccessibleSectionCard("),
                 "\(file) must route its section card or panel helper through AccessibleSectionCard"
+            )
+        }
+
+        // Insights cards (and Skills to build) go through ScaledAnalyticsCard, which composes
+        // AccessibleSectionCard in ResponsiveLayout.swift (checked above).
+        for file in ["InsightsView.swift", "SkillsToBuildView.swift"] {
+            let source = try String(contentsOf: sourcesDir.appendingPathComponent(file), encoding: .utf8)
+            XCTAssertTrue(
+                source.contains("ScaledAnalyticsCard("),
+                "\(file) must route its analytics cards through ScaledAnalyticsCard"
             )
         }
     }
