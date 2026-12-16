@@ -67,7 +67,6 @@ import {
   isFoundJobReply,
   normalizeResolvedJobUrl,
 } from "./tabjobresolver";
-import { syncAddedHostPermissions, syncRemovedHostPermissions } from "./hostgrants";
 
 const draft = createDrafter();
 
@@ -1694,13 +1693,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     }
     case "frames": {
       const tabId = ctx.tabId;
-      if (tabId === undefined) return "withOrigins" in msg && msg.withOrigins === true ? { frames: [], origins: [] } : { frames: [] };
-      if ("withOrigins" in msg && msg.withOrigins === true) {
-        const entries = await frameRegistry.entries(tabId);
-        const origins = [...new Set(entries.map(e => e.origin).filter((o): o is string => typeof o === "string" && o !== ""))];
-        return { frames: entries.map(e => e.frameId), origins };
-      }
-      return { frames: await frameRegistry.list(tabId) };
+      return { frames: tabId === undefined ? [] : await frameRegistry.list(tabId) };
     }
     case "ingestJobs":
       // Only the contract's fields go to the host, whatever else the message carried.
@@ -1965,26 +1958,3 @@ chrome.runtime.onMessage.addListener((raw, sender, sendResponse) => {
 chrome.commands.onCommand.addListener(command => {
   if (command === "fill-form") void fillActiveTab().catch(() => undefined);
 });
-
-// Dynamic content-boot.js registration for user-granted optional host permissions.
-// Feature-checked so Safari WebExtension builds fall back cleanly to one-time executeScript injection.
-function staticManifestMatches(): string[] {
-  try {
-    const manifest = typeof chrome.runtime?.getManifest === "function" ? chrome.runtime.getManifest() : undefined;
-    return manifest?.content_scripts?.[0]?.matches ?? manifest?.host_permissions ?? [];
-  } catch {
-    return [];
-  }
-}
-
-if (typeof chrome.permissions?.onAdded?.addListener === "function") {
-  chrome.permissions.onAdded.addListener(added => {
-    void syncAddedHostPermissions(chrome.scripting, added?.origins, staticManifestMatches()).catch(() => undefined);
-  });
-}
-
-if (typeof chrome.permissions?.onRemoved?.addListener === "function") {
-  chrome.permissions.onRemoved.addListener(removed => {
-    void syncRemovedHostPermissions(chrome.scripting, removed?.origins).catch(() => undefined);
-  });
-}

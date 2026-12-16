@@ -11,26 +11,16 @@ const saved = { chrome: g.chrome, browser: g.browser };
 let listener: Listener | undefined;
 let onUpdated: ((tabId: number, info: { status?: string; url?: string }) => void) | undefined;
 let onRemoved: ((tabId: number) => void) | undefined;
-let onPermAdded: ((p: { origins?: string[] }) => void) | undefined;
-let onPermRemoved: ((p: { origins?: string[] }) => void) | undefined;
 let local: Record<string, unknown> = {};
 const executeCalls: Array<{ target: { tabId: number; allFrames?: boolean; frameIds?: number[] }; files?: string[] }> = [];
-const registeredScripts = new Map<string, { id: string; matches?: string[]; js?: string[]; runAt?: string; allFrames?: boolean; persistAcrossSessions?: boolean }>();
 let executeError: ((d: { target: { tabId: number; frameIds?: number[] } }) => Error | null) | undefined;
 
 beforeAll(async () => {
   const on = { addListener() {} };
-  const staticManifest = JSON.parse(readFileSync(join(import.meta.dir, "../static/manifest.json"), "utf8")) as {
-    version: string;
-    host_permissions: string[];
-    optional_host_permissions?: string[];
-    content_scripts: Array<{ matches: string[] }>;
-  };
   g.browser = undefined;
   g.chrome = {
     runtime: {
       onMessage: { addListener(cb: Listener) { listener = cb; } },
-      getManifest: () => staticManifest,
       sendNativeMessage(_app: string, _m: object, cb: (r: unknown) => void) {
         (g.chrome as { runtime: { lastError?: { message: string } } }).runtime.lastError = { message: "host not found" };
         cb(undefined);
@@ -61,22 +51,6 @@ beforeAll(async () => {
         if (err) throw err;
         return [];
       },
-      registerContentScripts: async (scripts: Array<{ id: string; matches?: string[]; js?: string[]; runAt?: string; allFrames?: boolean; persistAcrossSessions?: boolean }>) => {
-        for (const s of scripts) registeredScripts.set(s.id, s);
-      },
-      unregisterContentScripts: async (filter?: { ids?: string[] }) => {
-        for (const id of filter?.ids ?? []) registeredScripts.delete(id);
-      },
-      getRegisteredContentScripts: async (filter?: { ids?: string[] }) => {
-        const all = [...registeredScripts.values()];
-        if (!filter?.ids) return all;
-        const wanted = new Set(filter.ids);
-        return all.filter(s => wanted.has(s.id));
-      },
-    },
-    permissions: {
-      onAdded: { addListener(cb: (p: { origins?: string[] }) => void) { onPermAdded = cb; } },
-      onRemoved: { addListener(cb: (p: { origins?: string[] }) => void) { onPermRemoved = cb; } },
     },
     commands: { onCommand: on },
   };
@@ -91,7 +65,6 @@ afterAll(() => {
 beforeEach(async () => {
   executeError = undefined;
   local = {};
-  registeredScripts.clear();
   await ask({ type: "setSettings", settings: { disabledHosts: [] } }, {});
   executeCalls.length = 0;
 });
@@ -373,63 +346,8 @@ describe("background bootContent handler", () => {
   });
 });
 
-describe("background dynamic content-script registration for optional host grants", () => {
-  test("permissions.onAdded registers content-boot.js for granted custom origins and permissions.onRemoved unregisters them", async () => {
-    expect(onPermAdded).toBeDefined();
-    expect(onPermRemoved).toBeDefined();
-
-    onPermAdded!({
-      origins: [
-        "https://careers.acme.com/*",
-        "https://apply.custom-ats.example/*",
-        "https://acme.taleo.net/*", // already covered by static manifest
-        "https://*/*", // broad wildcard rejected
-      ],
-    });
-    await new Promise(r => setTimeout(r, 20));
-
-    expect([...registeredScripts.values()]).toEqual([
-      {
-        id: "vani-opt-careers.acme.com",
-        matches: ["https://careers.acme.com/*"],
-        js: ["content-boot.js"],
-        runAt: "document_idle",
-        allFrames: true,
-        persistAcrossSessions: true,
-      },
-      {
-        id: "vani-opt-apply.custom-ats.example",
-        matches: ["https://apply.custom-ats.example/*"],
-        js: ["content-boot.js"],
-        runAt: "document_idle",
-        allFrames: true,
-        persistAcrossSessions: true,
-      },
-    ]);
-
-    onPermRemoved!({ origins: ["https://careers.acme.com/*"] });
-    await new Promise(r => setTimeout(r, 20));
-
-    expect([...registeredScripts.keys()]).toEqual(["vani-opt-apply.custom-ats.example"]);
-  });
-
-  test("frames message returns registered frame origins when withOrigins is true and omits origins by default", async () => {
-    await ask({ type: "frameReady" }, { tab: { id: 88 }, frameId: 0, url: "https://careers.acme.com/apply" });
-    await ask({ type: "frameReady" }, { tab: { id: 88 }, frameId: 4, url: "https://boards.greenhouse.io/embed/job_app" });
-
-    const plain = await ask({ type: "frames", tabId: 88 }, {});
-    expect(plain.replies).toEqual([{ frames: [0, 4] }]);
-
-    const detailed = await ask({ type: "frames", tabId: 88, withOrigins: true }, {});
-    expect(detailed.replies).toEqual([{
-      frames: [0, 4],
-      origins: ["https://careers.acme.com", "https://boards.greenhouse.io"],
-    }]);
-  });
-});
-
 describe("manifest bootstrap invariants", () => {
-  test("content_scripts uses content-boot.js, host_permissions matches the exact 23 ATS hosts, and optional_host_permissions enables runtime grants", () => {
+  test("content_scripts uses content-boot.js and host_permissions matches the exact 20 recruiting ATS hosts", () => {
     const manifest = JSON.parse(readFileSync(join(import.meta.dir, "../static/manifest.json"), "utf8")) as {
       host_permissions: string[];
       optional_host_permissions?: string[];
@@ -440,22 +358,23 @@ describe("manifest bootstrap invariants", () => {
     expect(cs.js).toEqual(["content-boot.js"]);
     expect(cs.run_at).toBe("document_idle");
     expect(cs.all_frames).toBe(true);
-    expect(cs.matches.length).toBe(23); // 18 prior ATS hosts plus Taleo, Oracle Cloud, Rippling, and *.myworkday.com
+    expect(cs.matches.length).toBe(20); // 18 prior ATS hosts plus dedicated recruiting hosts (*.taleo.net, *.rippling-ats.com)
     expect(manifest.host_permissions).toEqual(cs.matches);
-    for (const required of [
-      "https://*.taleo.net/*",
-      "https://*.oraclecloud.com/*",
-      "https://*.rippling-ats.com/*",
-      "https://*.rippling.com/*",
-      "https://*.myworkday.com/*",
-    ]) {
+    for (const required of ["https://*.taleo.net/*", "https://*.rippling-ats.com/*"]) {
       expect(manifest.host_permissions).toContain(required);
       expect(cs.matches).toContain(required);
     }
-    expect(manifest.optional_host_permissions).toEqual(["https://*/*"]);
-    for (const broad of ["https://*/*", "<all_urls>", "http://*/*"]) {
-      expect(manifest.host_permissions).not.toContain(broad);
-      expect(cs.matches).not.toContain(broad);
+    expect(manifest.optional_host_permissions).toBeUndefined();
+    for (const disallowed of [
+      "https://*/*",
+      "<all_urls>",
+      "http://*/*",
+      "https://*.myworkday.com/*",
+      "https://*.rippling.com/*",
+      "https://*.oraclecloud.com/*",
+    ]) {
+      expect(manifest.host_permissions).not.toContain(disallowed);
+      expect(cs.matches).not.toContain(disallowed);
     }
   });
 });

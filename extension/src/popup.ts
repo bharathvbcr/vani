@@ -35,7 +35,6 @@ import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, com
 import { type MutationResult, runMutation } from "./mutation";
 import { createModalController } from "./modal";
 import { SUPPORT_URLS, formatExtensionDiagnostics } from "./support";
-import { formatHostGrantPrompt, originToMatchPattern, patternCoveredByStatic, unscriptedIframeOrigins } from "./hostgrants";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
@@ -54,12 +53,6 @@ async function registered(tabId: number): Promise<number[]> {
   return Array.isArray(r?.frames) ? r.frames.filter((f): f is number => typeof f === "number") : [];
 }
 
-/** Registered frame origins for a tab, from the background's frameRegistry. */
-async function registeredOrigins(tabId: number): Promise<string[]> {
-  const r = await bg<{ origins?: unknown }>({ type: "frames", tabId, withOrigins: true }).catch(() => null);
-  return Array.isArray(r?.origins) ? r.origins.filter((o): o is string => typeof o === "string" && o !== "") : [];
-}
-
 export interface TabScanExtended {
   tabCoverage: TabCoverage;
   replies: Array<{ frameId: number; reply: ScanReply }>;
@@ -68,13 +61,11 @@ export interface TabScanExtended {
   portal?: PortalInfo;
   relevance?: RelevanceResult;
   job?: JobInfo;
-  /** Cross-origin https:// iframe origins seen in the top frame that have not registered in frameRegistry. */
-  unscriptedIframeOrigins: string[];
 }
 
 /** Every frame's own coverage and features aggregated across all frames. */
-async function scanTabExtended(tabId?: number): Promise<TabScanExtended> {
-  const r = await toFrames<ScanReply>({ type: "scan" }, { registered, ...(tabId !== undefined ? { tabId } : {}) });
+async function scanTabExtended(): Promise<TabScanExtended> {
+  const r = await toFrames<ScanReply>({ type: "scan" }, { registered });
   const answers: FrameAnswer[] = [
     ...r.answered.map(a => ({ frameId: a.frameId, result: a.reply })),
     ...r.failed.map(f => ({ frameId: f.frameId, result: null })),
@@ -128,17 +119,6 @@ async function scanTabExtended(tabId?: number): Promise<TabScanExtended> {
   };
 
   const primary = r.answered.find(a => a.frameId === 0)?.reply ?? r.answered[0]?.reply;
-  const topIframes = r.answered.find(a => a.frameId === 0)?.reply.iframeOrigins ?? [];
-  let unscripted: string[] = [];
-  if (topIframes.length > 0) {
-    let targetTabId = tabId;
-    if (targetTabId === undefined) {
-      const [active] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
-      targetTabId = active?.id;
-    }
-    const regOrigins = targetTabId !== undefined ? await registeredOrigins(targetTabId) : [];
-    unscripted = unscriptedIframeOrigins(topIframes, regOrigins);
-  }
 
   return {
     tabCoverage: cov,
@@ -148,7 +128,6 @@ async function scanTabExtended(tabId?: number): Promise<TabScanExtended> {
     portal,
     relevance,
     job,
-    unscriptedIframeOrigins: unscripted,
   };
 }
 
@@ -2371,10 +2350,6 @@ async function init(): Promise<void> {
   if (btnEmptyRescan) {
     btnEmptyRescan.onclick = () => void rescanTab(true);
   }
-  const btnHostGrant = $("#host-grant-btn") as HTMLButtonElement | null;
-  if (btnHostGrant) {
-    btnHostGrant.onclick = () => void requestHostGrant();
-  }
 
   // Keyboard shortcut for re-scan: ⌥⇧R
   window.addEventListener("keydown", (e: KeyboardEvent) => {
@@ -2413,102 +2388,6 @@ async function followRow(t: TabScanExtended, input: Parameters<typeof homeState>
   if (next !== view) setHomeView(next);
 }
 
-// Exact origin match patterns (`https://host/*`) awaiting a user click on #host-grant-btn.
-let pendingGrantOrigins: string[] = [];
-let pendingGrantTabId: number | undefined;
-
-function manifestStaticHostPatterns(): string[] {
-  try {
-    const m = typeof chrome.runtime?.getManifest === "function" ? chrome.runtime.getManifest() : undefined;
-    return m?.host_permissions ?? m?.content_scripts?.[0]?.matches ?? [];
-  } catch {
-    return [];
-  }
-}
-
-async function hasOriginPermission(pattern: string): Promise<boolean> {
-  if (typeof chrome.permissions?.contains === "function") {
-    try {
-      return await chrome.permissions.contains({ origins: [pattern] });
-    } catch {
-      // Fall back to static manifest pattern check.
-    }
-  }
-  return patternCoveredByStatic(pattern, manifestStaticHostPatterns());
-}
-
-/** Show or hide the optional runtime host permission banner for unlisted origins and unscripted cross-origin iframes. */
-async function updateHostGrantBanner(tab: chrome.tabs.Tab | undefined, unscriptedIframes: readonly string[], seq: number): Promise<void> {
-  const banner = $("#host-grant");
-  const textEl = $("#host-grant-text");
-  const btn = $("#host-grant-btn") as HTMLButtonElement | null;
-  if (!banner || !textEl || !btn) return;
-  if (typeof chrome.permissions?.request !== "function") {
-    pendingGrantOrigins = [];
-    pendingGrantTabId = undefined;
-    banner.hidden = true;
-    return;
-  }
-
-  const topPattern = originToMatchPattern(tab?.url);
-  const iframePatterns = [...new Set(unscriptedIframes.map(originToMatchPattern).filter((p): p is string => p !== null && p !== topPattern))];
-  const [topPermitted, ...iframePermitted] = await Promise.all([
-    topPattern ? hasOriginPermission(topPattern) : Promise.resolve(true),
-    ...iframePatterns.map(hasOriginPermission),
-  ]);
-  if (closed || seq !== rescanSeq) return;
-
-  const missingTop = topPattern && !topPermitted ? topPattern : null;
-  const missingIframes = iframePatterns.filter((_, i) => !iframePermitted[i]);
-  const origins = [...(missingTop ? [missingTop] : []), ...missingIframes];
-  pendingGrantOrigins = origins;
-  pendingGrantTabId = tab?.id;
-
-  if (origins.length === 0) {
-    banner.hidden = true;
-    return;
-  }
-  const copy = formatHostGrantPrompt(missingTop, missingIframes);
-  textEl.textContent = copy.text;
-  btn.textContent = copy.button;
-  btn.disabled = false;
-  banner.hidden = false;
-}
-
-/** User-gesture click handler: request runtime host access, immediately inject content.js, and rescan. */
-async function requestHostGrant(): Promise<void> {
-  const btn = $("#host-grant-btn") as HTMLButtonElement | null;
-  const origins = [...pendingGrantOrigins];
-  const tabId = pendingGrantTabId;
-  if (!btn || origins.length === 0 || typeof chrome.permissions?.request !== "function") return;
-  const done = busy(btn, "Requesting…", () => pendingGrantOrigins.length === 0);
-  try {
-    const granted = await chrome.permissions.request({ origins });
-    if (!granted) {
-      status("Site access was not granted.", "warn");
-      return;
-    }
-    let targetTabId = tabId;
-    if (targetTabId === undefined) {
-      const [active] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
-      targetTabId = active?.id;
-    }
-    if (targetTabId !== undefined) {
-      try {
-        await chrome.scripting.executeScript({ target: { tabId: targetTabId, allFrames: true }, files: ["content.js"] });
-      } catch {
-        // Some frames may already be closed or restricted; rescanTab reports what answered.
-      }
-    }
-    toast("Site access enabled!");
-    await rescanTab(false);
-  } catch (e) {
-    statusError(e, "Could not enable site access");
-  } finally {
-    done();
-  }
-}
-
 async function rescanTab(notify = false): Promise<void> {
   const seq = ++rescanSeq;
   const rescanBtn = $("#btn-rescan");
@@ -2516,10 +2395,8 @@ async function rescanTab(notify = false): Promise<void> {
   const emptyRescan = $("#btn-empty-rescan") as HTMLButtonElement | null;
   if (emptyRescan) emptyRescan.disabled = true;
 
-  let activeTab: chrome.tabs.Tab | undefined;
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    activeTab = tab;
     if (closed || seq !== rescanSeq) return; // a newer rescan, or a closed popup, owns the shared state and the screen
     host = tab?.url ? new URL(tab.url).hostname : "";
     const hostEl = $("#host");
@@ -2571,7 +2448,7 @@ async function rescanTab(notify = false): Promise<void> {
     if (!bankReady) showBankLoading();
     const bankRead = refresh().then(() => null, (e: unknown) => ({ e }));
     let scan: TabScanExtended | { e: unknown };
-    try { scan = await scanTabExtended(tab?.id); } catch (e) { scan = { e }; }
+    try { scan = await scanTabExtended(); } catch (e) { scan = { e }; }
     const failed = await bankRead;
     if (closed || seq !== rescanSeq) return; // a newer rescan, or a closed popup, owns the screen
     if (failed) {
@@ -2583,7 +2460,6 @@ async function rescanTab(notify = false): Promise<void> {
     // that follows updates the relevance in place (followRow).
     const t = scan;
     activeJob = t.job;
-    void updateHostGrantBanner(tab, t.unscriptedIframeOrigins, seq);
     renderFrames(t.tabCoverage);
     renderPortal(t.portal);
     renderJobDetails(t.job, tab?.url);
@@ -2614,7 +2490,6 @@ async function rescanTab(notify = false): Promise<void> {
     if (closed || seq !== rescanSeq) return;
     statusError(e);
     renderPortal(undefined);
-    void updateHostGrantBanner(activeTab, [], seq);
     setHomeView("error");
     updateMeter({
       found: 0,

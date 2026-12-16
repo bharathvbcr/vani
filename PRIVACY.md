@@ -105,9 +105,9 @@ When you configure boards for `vanid` ingestion, Vani sends read-only HTTP reque
 | `dc` | Dice | `mcp.dice.com/mcp` |
 | `ad` | Adzuna | `api.adzuna.com` |
 
-## Browser Extension Host Permissions (23)
+## Browser Extension Host Permissions (20)
 
-The Chrome and Safari WebExtension requests upfront content-script access only for the following built-in ATS host patterns (plus `activeTab` when you invoke it on another page):
+The Chrome and Safari WebExtension requests content-script access only for the following ATS host patterns (plus `activeTab` when you invoke it on another page):
 
 - `https://boards.greenhouse.io/*`
 - `https://job-boards.greenhouse.io/*`
@@ -118,7 +118,6 @@ The Chrome and Safari WebExtension requests upfront content-script access only f
 - `https://jobs.ashbyhq.com/*`
 - `https://*.myworkdayjobs.com/*`
 - `https://*.myworkdaysite.com/*`
-- `https://*.myworkday.com/*`
 - `https://jobs.smartrecruiters.com/*`
 - `https://apply.workable.com/*`
 - `https://*.icims.com/*`
@@ -129,13 +128,7 @@ The Chrome and Safari WebExtension requests upfront content-script access only f
 - `https://*.sapsf.com/*`
 - `https://*.sapsf.eu/*`
 - `https://*.taleo.net/*`
-- `https://*.oraclecloud.com/*`
 - `https://*.rippling-ats.com/*`
-- `https://*.rippling.com/*`
-
-### Optional Per-Site Runtime Host Grants
-
-The manifest declares `optional_host_permissions` (`https://*/*`) so you can explicitly grant access to a custom company career domain or embedded cross-origin ATS iframe by clicking the permission prompt in the popup. Vani never requests all-sites access upfront or without your click, registers `content-boot.js` only for the exact origins you approve, and you can revoke any granted site in your browser's extension settings.
 
 ## Retention Windows
 

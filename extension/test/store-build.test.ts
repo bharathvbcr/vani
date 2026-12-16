@@ -56,11 +56,17 @@ describe("Chrome Web Store autofill-only build", () => {
     expect(manifest.permissions).not.toContain("unlimitedStorage");
     expect(manifest.permissions).toEqual(["storage", "activeTab", "scripting", "nativeMessaging"]);
     expect(manifest.host_permissions).toEqual(baseManifest.host_permissions);
-    expect(manifest.host_permissions.length).toBe(23);
-    expect(manifest.optional_host_permissions).toEqual(["https://*/*"]);
-    for (const broad of ["https://*/*", "<all_urls>"]) {
-      expect(manifest.host_permissions).not.toContain(broad);
-      expect(manifest.content_scripts?.[0]?.matches ?? []).not.toContain(broad);
+    expect(manifest.host_permissions.length).toBe(20);
+    expect(manifest.optional_host_permissions).toBeUndefined();
+    for (const disallowed of [
+      "https://*/*",
+      "<all_urls>",
+      "https://*.myworkday.com/*",
+      "https://*.rippling.com/*",
+      "https://*.oraclecloud.com/*",
+    ]) {
+      expect(manifest.host_permissions).not.toContain(disallowed);
+      expect(manifest.content_scripts?.[0]?.matches ?? []).not.toContain(disallowed);
     }
     expect(manifest.background?.service_worker).toBe("background.js");
     expect(existsSync(join(storeDir, "chrome-key.json"))).toBe(false);

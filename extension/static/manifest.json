@@ -21,7 +21,6 @@
     "https://jobs.ashbyhq.com/*",
     "https://*.myworkdayjobs.com/*",
     "https://*.myworkdaysite.com/*",
-    "https://*.myworkday.com/*",
     "https://jobs.smartrecruiters.com/*",
     "https://apply.workable.com/*",
     "https://*.icims.com/*",
@@ -32,12 +31,7 @@
     "https://*.sapsf.com/*",
     "https://*.sapsf.eu/*",
     "https://*.taleo.net/*",
-    "https://*.oraclecloud.com/*",
-    "https://*.rippling-ats.com/*",
-    "https://*.rippling.com/*"
-  ],
-  "optional_host_permissions": [
-    "https://*/*"
+    "https://*.rippling-ats.com/*"
   ],
   "action": {
     "default_popup": "popup.html",
@@ -67,7 +61,6 @@
         "https://jobs.ashbyhq.com/*",
         "https://*.myworkdayjobs.com/*",
         "https://*.myworkdaysite.com/*",
-        "https://*.myworkday.com/*",
         "https://jobs.smartrecruiters.com/*",
         "https://apply.workable.com/*",
         "https://*.icims.com/*",
@@ -78,9 +71,7 @@
         "https://*.sapsf.com/*",
         "https://*.sapsf.eu/*",
         "https://*.taleo.net/*",
-        "https://*.oraclecloud.com/*",
-        "https://*.rippling-ats.com/*",
-        "https://*.rippling.com/*"
+        "https://*.rippling-ats.com/*"
       ],
       "js": ["content-boot.js"],
       "run_at": "document_idle",

@@ -90,18 +90,10 @@ export function renderPrivacyMarkdown(manifest) {
     "",
     `## Browser Extension Host Permissions (${manifest.extensionHostPermissions.length})`,
     "",
-    "The Chrome and Safari WebExtension requests upfront content-script access only for the following built-in ATS host patterns (plus `activeTab` when you invoke it on another page):",
+    "The Chrome and Safari WebExtension requests content-script access only for the following ATS host patterns (plus `activeTab` when you invoke it on another page):",
     "",
     ...manifest.extensionHostPermissions.map((pattern) => `- \`${pattern}\``),
     "",
-    ...(Array.isArray(manifest.extensionOptionalHostPermissions) && manifest.extensionOptionalHostPermissions.length > 0
-      ? [
-          "### Optional Per-Site Runtime Host Grants",
-          "",
-          `The manifest declares \`optional_host_permissions\` (${manifest.extensionOptionalHostPermissions.map((p) => `\`${p}\``).join(", ")}) so you can explicitly grant access to a custom company career domain or embedded cross-origin ATS iframe by clicking the permission prompt in the popup. Vani never requests all-sites access upfront or without your click, registers \`content-boot.js\` only for the exact origins you approve, and you can revoke any granted site in your browser's extension settings.`,
-          "",
-        ]
-      : []),
     "## Retention Windows",
     "",
     "| Scope | Retention Window |",
@@ -151,9 +143,6 @@ export function renderPortfolioModule(manifest) {
     "",
     `export const VANI_EXTENSION_HOST_PERMISSIONS = ${json(manifest.extensionHostPermissions)};`,
     "",
-    ...(Array.isArray(manifest.extensionOptionalHostPermissions)
-      ? [`export const VANI_EXTENSION_OPTIONAL_HOST_PERMISSIONS = ${json(manifest.extensionOptionalHostPermissions)};`, ""]
-      : []),
     `export const VANI_ATS_AND_JOB_BOARD_PLATFORMS = ${json(manifest.atsAndJobBoardPlatforms)};`,
     "",
   ].join("\n");

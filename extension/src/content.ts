@@ -58,7 +58,6 @@ import { heldReview, matchField, whyNoMatch } from "./match";
 import { parseCoverGet, type CoverFetch } from "./cover";
 import { askWithin, budgetField } from "./nativewait";
 import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, SUBMIT_PENDING_TTL_MS, decideSubmit, observeSubmitConfirmation, waitForSubmitConfirmation } from "./submit";
-import { collectCrossOriginIframeOrigins } from "./hostgrants";
 import { collectSubmitControls, findSubmitTarget, frameRectInWindow, scopedSubmitDocuments } from "./iframes";
 import { MAX_RESUME_BYTES, RESUME_JOB_TIMEOUT_MS, RESUME_KEYED_TIMEOUT_MS, type ResumeFetch, checkResumeFile, isResumeField, openHeldResume, parseResumeGet, parseResumeRecent, toBase64 } from "./resume";
 import { type OfferAction, type OfferUi, type PickedFile, createResumeOffer } from "./resumeoffer";
@@ -273,7 +272,6 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
   lastRelevance = relevance;
   const repeatApply = shouldLookupRow ? vaniRepeatApply() : undefined;
   const formNote = shouldLookupRow ? vaniFormNote() : undefined;
-  const iframeOrigins = window.top === window ? collectCrossOriginIframeOrigins(document, location.origin) : [];
 
   return {
     bankUnreadable: b === null,
@@ -289,7 +287,6 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
       ...(formNote ? { formNote } : {}),
       portal,
       job,
-      ...(iframeOrigins.length > 0 ? { iframeOrigins } : {}),
     },
   };
 }
