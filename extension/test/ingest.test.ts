@@ -1,7 +1,7 @@
 // Scraped jobs to Vani (docs/EXTENSION_INGEST.md): the message bounds, the page URL scrub, the batch, the words.
 import { describe, expect, test } from "bun:test";
 import { checkToBackground } from "../src/messages";
-import { MAX_INGEST_JOBS, buildIngestBatch, describeIngest, ingestJobsProblem, prepareIngest } from "../src/ingest";
+import { MAX_INGEST_JOBS, buildIngestBatch, describeIngest, ingestJobsProblem, isSensitiveQueryParam, prepareIngest, scrubIngestRequest, scrubIngestUrl } from "../src/ingest";
 import { scrapePageJobs, scrubPageUrl } from "../src/scraper";
 
 const job = (over: Record<string, unknown> = {}) => ({
@@ -137,5 +137,69 @@ describe("batch and reply", () => {
     expect(describeIngest({ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }).text).toContain("not reachable");
     expect(describeIngest({ error: "too many", code: "bad_request" })).toEqual({ ok: false, text: "Vani refused the jobs: too many" });
     for (const r of [undefined, null, "ok", {}, { queued: "3" }]) expect(describeIngest(r).ok).toBe(false);
+  });
+});
+
+describe("URL and ingest request privacy scrubbing", () => {
+  test("isSensitiveQueryParam drops tracking, credentials, and personal params while keeping search filters", () => {
+    for (const bad of [
+      "utm_source", "gclid", "fbclid", "trackingId",
+      "token", "access_token", "session_id", "jsessionid", "auth", "api_key", "key", "jwt", "csrf",
+      "email", "user_email", "phone", "mobile", "user", "username", "user_id",
+      "name", "first_name", "firstName", "lastName", "full_name", "applicant_id", "candidate_name",
+    ]) {
+      expect([bad, isSensitiveQueryParam(bad)]).toEqual([bad, true]);
+    }
+    for (const keep of ["q", "query", "location", "department", "keywords", "jobKey", "companyName", "teamName", "page", "sort"]) {
+      expect([keep, isSensitiveQueryParam(keep)]).toEqual([keep, false]);
+    }
+  });
+
+  test("scrubIngestUrl drops sensitive and leaking query params and rejects leaking host/path", () => {
+    const idents = ["zephyrine quicksilver", "zephyrine", "quicksilver"];
+    expect(scrubIngestUrl("https://careers.acme.com/jobs/1?q=go&location=NYC&email=x@y.com&filter=zephyrine&session_id=abc#top", idents))
+      .toBe("https://careers.acme.com/jobs/1?q=go&location=NYC");
+    expect(scrubIngestUrl("https://careers.acme.com/candidates/zephyrine/jobs/1", idents)).toBeNull();
+    expect(scrubIngestUrl("https://careers.acme.com/candidates/zephyrine%20quicksilver/jobs/1", idents)).toBeNull();
+    expect(scrubIngestUrl("https://careers.acme.com/u/test@example.com/jobs/1", idents)).toBeNull();
+    expect(scrubIngestUrl("https://zephyrine.careers.acme.com/jobs/1", idents)).toBeNull();
+    expect(scrubIngestUrl("https://careers.acme.com/jobs/1?department=eng", idents))
+      .toBe("https://careers.acme.com/jobs/1?department=eng");
+  });
+
+  test("scrubIngestRequest scrubs fields, URLs, and rejects leaking page or all-leaking jobs", () => {
+    const idents = ["zephyrine"];
+    const res = scrubIngestRequest({
+      type: "ingestJobs",
+      page: { url: "https://careers.acme.com/search?q=go&email=a@b.com", title: "Zephyrine's search" },
+      saveSearch: true,
+      jobs: [
+        job({ title: "Staff Engineer", url: "https://careers.acme.com/jobs/1?department=eng&token=t1", snippet: "Line 1\nHi Zephyrine\nLine 2" }),
+        job({ title: "Leaking URL role", url: "https://careers.acme.com/u/zephyrine/jobs/2" }),
+        job({ title: "Role for Zephyrine", url: "https://careers.acme.com/jobs/3" }),
+      ],
+    }, idents);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.req.page).toEqual({ url: "https://careers.acme.com/search?q=go", title: "" });
+      expect(res.req.jobs).toHaveLength(2);
+      expect(res.req.jobs[0]!.url).toBe("https://careers.acme.com/jobs/1?department=eng");
+      expect(res.req.jobs[0]!.snippet).toBe("Line 1\nLine 2");
+      expect(res.req.jobs[1]!.title).toBe("[redacted]");
+    }
+
+    expect(scrubIngestRequest({
+      type: "ingestJobs",
+      page: { url: "https://careers.acme.com/u/zephyrine/search", title: "Search" },
+      saveSearch: false,
+      jobs: [job()],
+    }, idents).ok).toBe(false);
+
+    expect(scrubIngestRequest({
+      type: "ingestJobs",
+      page: { url: "https://careers.acme.com/search", title: "Search" },
+      saveSearch: false,
+      jobs: [job({ url: "https://careers.acme.com/u/zephyrine/jobs/1" })],
+    }, idents).ok).toBe(false);
   });
 });

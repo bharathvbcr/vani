@@ -900,15 +900,24 @@ describe("ingestJobs", () => {
   const job = { title: "Staff Engineer", company: "Acme", location: "Remote", url: "https://careers.acme.com/jobs/1", snippet: "Build things" };
 
   test("is forwarded to the host as jobsIngest, with only the contract's fields", async () => {
-    const r = await ask({ type: "ingestJobs", page: { ...page, extra: 1 }, saveSearch: true, jobs: [{ ...job, relevance: { score: 9 }, posted: "2026-10-01T00:00:00Z" }, job] });
-    expect(nativeSent.at(-1)).toEqual({
-      op: "jobsIngest",
-      page,
-      save_search: true,
-      jobs: [{ ...job, posted: "2026-10-01T00:00:00Z" }, job],
-    });
-    // No Mac app here: the unreachable host is a coded reply, shown to the user rather than swallowed.
-    expect(r.replies).toEqual([{ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }]);
+    nativeReply = m => {
+      const op = (m as { op?: string }).op;
+      if (op === "contacts") return { code: "unsupported", error: "no jarvis", jarvis_owns_contacts: false };
+      if (op === "get") return { bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } }, rev: 1 };
+      return { queued: 2 };
+    };
+    try {
+      const r = await ask({ type: "ingestJobs", page: { ...page, extra: 1 }, saveSearch: true, jobs: [{ ...job, relevance: { score: 9 }, posted: "2026-10-01T00:00:00Z" }, job] });
+      expect(nativeSent.at(-1)).toEqual({
+        op: "jobsIngest",
+        page,
+        save_search: true,
+        jobs: [{ ...job, posted: "2026-10-01T00:00:00Z" }, job],
+      });
+      expect(r.replies).toEqual([{ queued: 2 }]);
+    } finally {
+      nativeReply = undefined;
+    }
   });
 
   test("a batch over a bound never reaches the host", async () => {
@@ -1434,7 +1443,12 @@ describe("sender context: no page message steers a native call", () => {
   });
 
   test("[101] ingestJobs from a page must name a page on the sender's origin; saveSearch for another site is refused and reaches no host", async () => {
-    nativeReply = () => ({ ok: true });
+    nativeReply = m => {
+      const op = (m as { op?: string }).op;
+      if (op === "contacts") return { code: "unsupported", error: "no jarvis", jarvis_owns_contacts: false };
+      if (op === "get") return { bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } }, rev: 1 };
+      return { ok: true };
+    };
     try {
       for (const kind of ["topFrame", "subframe"] as const) {
         for (const saveSearch of [true, false]) {
@@ -1454,7 +1468,7 @@ describe("sender context: no page message steers a native call", () => {
       expect((await ask({ type: "ingestJobs", page: { url: A, title: "Jobs" }, saveSearch: true, jobs: [job] }, noOrigin)).replies[0]).toMatchObject({ code: "bad_request" });
       const natives = nativeSent.length;
       await ask({ type: "ingestJobs", page: { url: "https://a.example/search?q=eng", title: "Jobs" }, saveSearch: true, jobs: [job] }, senders.topFrame);
-      expect(nativeSent.slice(natives).map(m => (m as { op?: string; save_search?: boolean }))).toMatchObject([{ op: "jobsIngest", save_search: true }]);
+      expect(nativeSent.slice(natives).filter(m => (m as { op?: string }).op === "jobsIngest")).toMatchObject([{ op: "jobsIngest", save_search: true }]);
       // The popup is in no page: it names the page it means.
       await ask({ type: "ingestJobs", page: { url: B, title: "Jobs" }, saveSearch: true, jobs: [job] }, senders.popup);
       expect(nativeSent.at(-1)).toMatchObject({ op: "jobsIngest" });

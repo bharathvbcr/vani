@@ -181,7 +181,12 @@ describe("a person's own action", () => {
   });
 
   test("an ingest drops what was kept", async () => {
-    nativeReply = () => TRACKED;
+    nativeReply = m => {
+      if (m.op === "ping") return { ok: true, protocol: 1 };
+      if (m.op === "contacts") return { code: "unsupported", error: "no jarvis", jarvis_owns_contacts: false };
+      if (m.op === "get") return { bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } }, rev: 1 };
+      return TRACKED;
+    };
     await ask({ type: "jobRow", url: PAGE });
     const job = { title: "Engineer", company: "Acme", location: "Remote", url: PAGE + "/x", snippet: "s" };
     await ask({ type: "ingestJobs", page: { url: PAGE, title: "Jobs" }, saveSearch: false, jobs: [job] });

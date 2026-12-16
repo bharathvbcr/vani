@@ -56,7 +56,17 @@ beforeAll(async () => {
   await import("../src/background.ts?sender-attack");
 });
 afterAll(() => { g.chrome = saved.chrome; g.browser = saved.browser; });
-beforeEach(() => { nativeSent = []; tabSent = []; ownRoot = EXT; nativeReply = () => ({ ok: true }); tabsById = []; });
+beforeEach(() => {
+  nativeSent = [];
+  tabSent = [];
+  ownRoot = EXT;
+  nativeReply = m => {
+    if (m.op === "contacts") return { code: "unsupported", error: "no jarvis", jarvis_owns_contacts: false };
+    if (m.op === "get") return { bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } }, rev: 1 };
+    return { ok: true };
+  };
+  tabsById = [];
+});
 
 async function ask(msg: unknown, sender: object = {}): Promise<{ async: boolean; replies: unknown[] }> {
   const replies: unknown[] = [];

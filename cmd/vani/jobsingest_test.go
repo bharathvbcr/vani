@@ -1086,3 +1086,114 @@ func TestScrubIngestBatchKeepsCleanTextByteIdentical(t *testing.T) {
 		}
 	}
 }
+
+func TestJobsIngestScrubsURLsAndBankOnlyIdentity(t *testing.T) {
+	storeDir := t.TempDir()
+	t.Setenv("VANI_APPLY_STORE_DIR", storeDir)
+	t.Setenv("VANI_JARVIS_BIN", "")
+	t.Setenv("VANI_JARVIS_BANK", "")
+	writeBankIdentFile(t, storeDir, []byte(`{"v":1,"overflow":false,"words":["zephyrine quicksilver","zephyrine"]}`))
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	stateDir := filepath.Join(dir, "state")
+
+	body := `{
+		"page": {
+			"url": "https://careers.acme.example/search?q=staff+engineer&location=Remote&email=owner@home.example&token=tok123&applicant_name=Zephyrine&filter=zephyrine#frag",
+			"title": "Jobs for Zephyrine"
+		},
+		"save_search": false,
+		"jobs": [
+			{
+				"title": "Staff Engineer",
+				"company": "Acme Corp",
+				"location": "Remote",
+				"url": "https://careers.acme.example/jobs/42?department=eng&session_id=sess999&phone=555-1234",
+				"snippet": "Great Go role.\nWelcome back Zephyrine!\nBuild distributed systems."
+			},
+			{
+				"title": "Staff Engineer",
+				"company": "Acme Corp",
+				"location": "Remote",
+				"url": "https://careers.acme.example/jobs/42?department=eng&utm_source=email&email=dup@home.example",
+				"snippet": "Duplicate after URL scrub"
+			},
+			{
+				"title": "Leaking Path Role",
+				"company": "Acme Corp",
+				"location": "Remote",
+				"url": "https://careers.acme.example/candidates/zephyrine/jobs/99",
+				"snippet": "Should be rejected"
+			}
+		]
+	}`
+
+	oldInput := ingestInput
+	ingestInput = strings.NewReader(body)
+	t.Cleanup(func() { ingestInput = oldInput })
+
+	var stdout, stderr strings.Builder
+	e := &env{configPath: cfgPath, stateDir: stateDir, stdout: &stdout, stderr: &stderr}
+	if err := e.jobsIngest([]string{"--json"}); err != nil {
+		t.Fatalf("jobsIngest failed: %v (stdout=%s stderr=%s)", err, stdout.String(), stderr.String())
+	}
+
+	var rep ingestJSON
+	if err := json.Unmarshal([]byte(stdout.String()), &rep); err != nil {
+		t.Fatalf("decode reply: %v (%s)", err, stdout.String())
+	}
+	if rep.Queued != 1 {
+		t.Errorf("queued = %d, want 1", rep.Queued)
+	}
+	if rep.Duplicates != 1 {
+		t.Errorf("duplicates = %d, want 1", rep.Duplicates)
+	}
+	if len(rep.Rejected) != 1 || rep.Rejected[0].Reason != "url contains personal information" {
+		t.Errorf("rejected = %+v, want 1 personal URL rejection", rep.Rejected)
+	}
+
+	led, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatalf("open ledger: %v", err)
+	}
+	defer led.Close()
+	recs := led.All()
+	if len(recs) != 1 {
+		t.Fatalf("ledger records = %d, want 1", len(recs))
+	}
+	gotURL := recs[0].Posting.URL
+	if gotURL != "https://careers.acme.example/jobs/42?department=eng" {
+		t.Errorf("stored job URL = %q, want department=eng preserved and sensitive params dropped", gotURL)
+	}
+	if strings.Contains(recs[0].Posting.Description, "Zephyrine") {
+		t.Errorf("stored description leaked bank-only term: %q", recs[0].Posting.Description)
+	}
+	if !strings.Contains(recs[0].Posting.Description, "Build distributed systems.") {
+		t.Errorf("stored description lost clean lines: %q", recs[0].Posting.Description)
+	}
+}
+
+func TestJobsIngestRefusesLeakingPageURL(t *testing.T) {
+	storeDir := t.TempDir()
+	t.Setenv("VANI_APPLY_STORE_DIR", storeDir)
+	t.Setenv("VANI_JARVIS_BIN", "")
+	t.Setenv("VANI_JARVIS_BANK", "")
+	writeBankIdentFile(t, storeDir, []byte(`{"v":1,"overflow":false,"words":["zephyrine"]}`))
+
+	dir := t.TempDir()
+	body := `{
+		"page": {"url": "https://careers.acme.example/u/zephyrine/saved", "title": "Saved"},
+		"save_search": false,
+		"jobs": [{"title": "Engineer", "company": "Acme", "location": "Remote", "url": "https://careers.acme.example/jobs/1", "snippet": "Clean"}]
+	}`
+	oldInput := ingestInput
+	ingestInput = strings.NewReader(body)
+	t.Cleanup(func() { ingestInput = oldInput })
+
+	var stdout, stderr strings.Builder
+	e := &env{configPath: filepath.Join(dir, "config.yaml"), stateDir: filepath.Join(dir, "state"), stdout: &stdout, stderr: &stderr}
+	if err := e.jobsIngest([]string{"--json"}); err == nil {
+		t.Fatalf("expected error for leaking page.url, got stdout=%s", stdout.String())
+	}
+}

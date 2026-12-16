@@ -147,6 +147,19 @@ func (e *env) ingest() (*ingestJSON, error) {
 	if ident.Scrubber().Overflow() {
 		return nil, fmt.Errorf("jobs ingest: %w", llmbackend.ErrScrubberOverflow)
 	}
+	var scrubDups int
+	var scrubRejected []inbox.Rejection
+	req.Page, jobs, scrubDups, scrubRejected, err = scrubIngestBatchURLs(req.Page, jobs, ident)
+	if err != nil {
+		out.Queued = 0
+		out.Error, out.Code = err.Error(), codeUsage
+		return out, usagef("jobs ingest: %s", err.Error())
+	}
+	out.Queued = len(jobs)
+	out.Duplicates += scrubDups
+	if len(scrubRejected) > 0 {
+		out.Rejected = append(out.Rejected, scrubRejected...)
+	}
 	req.Page, jobs = scrubIngestBatch(req.Page, jobs, ident)
 	company := ingestCompany(req.Page, jobs)
 	// A batch folds under a token no board can have, unless its own page is the
@@ -244,6 +257,81 @@ func scrubIngestSnippet(snippet string, ident *ownerIdentity, sc *llmbackend.Scr
 		return snippet
 	}
 	return strings.TrimRight(b.String(), "\r\n")
+}
+
+// scrubIngestURL strips credentials, fragments, tracking/credential/personal
+// query parameters, and any query parameter whose value leaks owner identity or
+// a contact shape. It returns ("", false) when the URL is not http(s) or its
+// host or path leaks owner identity or a contact shape.
+func scrubIngestURL(raw string, ident *ownerIdentity, sc *llmbackend.Scrubber) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", false
+	}
+	u.Fragment, u.RawFragment, u.User = "", "", nil
+	if ingestTextLeaks(u.Hostname(), ident, sc) {
+		return "", false
+	}
+	if ident.HasIdentifying(u.Path) || ident.HasIdentifying(u.EscapedPath()) {
+		return "", false
+	}
+	for _, p := range []string{u.Path, u.EscapedPath()} {
+		for _, seg := range strings.Split(p, "/") {
+			if seg != "" && sc.Scrub(seg) != seg {
+				return "", false
+			}
+		}
+	}
+	q := u.Query()
+	for k, vals := range q {
+		if trackingParam(k) {
+			q.Del(k)
+			continue
+		}
+		for _, v := range vals {
+			if ingestTextLeaks(v, ident, sc) {
+				q.Del(k)
+				break
+			}
+		}
+	}
+	u.RawQuery = q.Encode()
+	return u.String(), true
+}
+
+func scrubIngestBatchURLs(p inbox.Page, jobs []inbox.Job, ident *ownerIdentity) (inbox.Page, []inbox.Job, int, []inbox.Rejection, error) {
+	sc := ident.Scrubber()
+	if strings.TrimSpace(p.URL) != "" {
+		cleanPageURL, ok := scrubIngestURL(p.URL, ident, sc)
+		if !ok {
+			return inbox.Page{}, nil, 0, nil, errors.New("page.url contains personal information")
+		}
+		p.URL = cleanPageURL
+	}
+	out := make([]inbox.Job, 0, len(jobs))
+	seen := make(map[string]bool, len(jobs))
+	dups := 0
+	var rejected []inbox.Rejection
+	for i, j := range jobs {
+		cleanURL, ok := scrubIngestURL(j.URL, ident, sc)
+		if !ok {
+			rejected = append(rejected, inbox.Rejection{Index: i, Reason: "url contains personal information"})
+			continue
+		}
+		canon, err := posting.CanonicalURL(cleanURL)
+		if err != nil {
+			rejected = append(rejected, inbox.Rejection{Index: i, Reason: "url is not http(s)"})
+			continue
+		}
+		if seen[canon] {
+			dups++
+			continue
+		}
+		seen[canon] = true
+		j.URL = canon
+		out = append(out, j)
+	}
+	return p, out, dups, rejected, nil
 }
 
 func scrubIngestBatch(p inbox.Page, jobs []inbox.Job, ident *ownerIdentity) (inbox.Page, []inbox.Job) {
@@ -643,7 +731,11 @@ func trackingParam(k string) bool {
 		switch w {
 		case "token", "auth", "authorization", "secret", "email", "session", "sid", "jsessionid",
 			"password", "passwd", "pwd", "jwt", "bearer", "signature", "sig", "csrf", "xsrf", "otp",
-			"apikey", "accesskey", "secretkey", "privatekey":
+			"apikey", "accesskey", "secretkey", "privatekey",
+			"phone", "telephone", "tel", "mobile", "cellphone",
+			"user", "username", "userid",
+			"fname", "lname", "firstname", "lastname", "fullname", "givenname", "familyname", "surname",
+			"applicant", "candidate":
 			return true
 		case "key":
 			if i == 0 && len(words) == 1 {
@@ -652,6 +744,17 @@ func trackingParam(k string) bool {
 			if i > 0 {
 				switch words[i-1] {
 				case "api", "access", "secret", "private":
+					return true
+				}
+			}
+		case "name":
+			if i == 0 && len(words) == 1 {
+				return true
+			}
+			if i > 0 {
+				switch words[i-1] {
+				case "first", "last", "full", "given", "family", "middle", "legal", "preferred",
+					"user", "your", "my", "applicant", "candidate":
 					return true
 				}
 			}

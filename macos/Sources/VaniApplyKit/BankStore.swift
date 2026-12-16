@@ -96,6 +96,7 @@ public enum PathProbe {
 public final class BankStore: @unchecked Sendable {
     public let directory: URL
     var bankURL: URL { directory.appendingPathComponent("bank.json") }
+    public var identifyingWordsURL: URL { directory.appendingPathComponent(BankIdentifyingWords.fileName) }
     public var preImportBackupURL: URL { directory.appendingPathComponent("bank.pre-import.json") }
     var lockURL: URL { directory.appendingPathComponent("bank.lock") }
     var activityURL: URL { directory.appendingPathComponent("activity.jsonl") }
@@ -177,6 +178,7 @@ public final class BankStore: @unchecked Sendable {
             if current.rev != baseRev { return .conflict(current) }
             let rev = current.rev + 1
             try writeUnlocked(StoredFile(rev: rev, bank: checked.bank))
+            try syncIdentifyingWordsUnlocked(checked.bank)
             mirror(Snapshot(rev: rev, bank: checked.bank))
             return .stored(rev: rev, droppedSecret: checked.droppedSecret)
         }
@@ -196,6 +198,7 @@ public final class BankStore: @unchecked Sendable {
             let checked = try BankValidator.validate(bank)
             let next = StoredFile(rev: current.rev + 1, bank: checked.bank)
             try writeUnlocked(next)
+            try syncIdentifyingWordsUnlocked(next.bank)
             mirror(Snapshot(rev: next.rev, bank: next.bank))
             return Snapshot(rev: next.rev, bank: next.bank)
         }
@@ -237,6 +240,7 @@ public final class BankStore: @unchecked Sendable {
             empty.settings = current.bank.settings
             let next = StoredFile(rev: current.rev + 1, bank: empty)
             try writeUnlocked(next)
+            removeIdentifyingWordsUnlocked()
             let snap = Snapshot(rev: next.rev, bank: next.bank)
             mirror(snap)
             try removePreImportBackupUnlocked(after: snap)
@@ -293,6 +297,7 @@ public final class BankStore: @unchecked Sendable {
             try writeFileUnlocked(StoredFile(rev: current.rev, bank: current.bank), to: preImportBackupURL, what: "the pre-import bank backup")
             let next = StoredFile(rev: current.rev + 1, bank: checked.bank)
             try writeUnlocked(next)
+            try syncIdentifyingWordsUnlocked(next.bank)
             let snap = Snapshot(rev: next.rev, bank: next.bank)
             mirror(snap)
             return .stored(snap, droppedSecret: checked.droppedSecret)
@@ -308,6 +313,7 @@ public final class BankStore: @unchecked Sendable {
             let current = try readUnlocked()
             let next = StoredFile(rev: current.rev + 1, bank: backup.bank)
             try writeUnlocked(next)
+            try syncIdentifyingWordsUnlocked(next.bank)
             let snap = Snapshot(rev: next.rev, bank: next.bank)
             mirror(snap)
             let removal = Result { try removePreImportBackupUnlocked(after: snap) }
@@ -339,6 +345,7 @@ public final class BankStore: @unchecked Sendable {
             let checked = try BankValidator.validate(bank)
             let next = Snapshot(rev: current.rev + 1, bank: checked.bank)
             try writeUnlocked(StoredFile(rev: next.rev, bank: next.bank))
+            try syncIdentifyingWordsUnlocked(next.bank)
             mirror(next)
             return SQLiteBankStore.PatchResult(rev: next.rev, droppedSecret: droppedSecret)
         }
@@ -365,6 +372,7 @@ public final class BankStore: @unchecked Sendable {
                 let stamp = isoNow().replacingOccurrences(of: ":", with: "-")
                 let dest = directory.appendingPathComponent("bank.corrupt-\(stamp).json")
                 try FileManager.default.moveItem(at: bankURL, to: dest)
+                _ = try? FileManager.default.removeItem(at: identifyingWordsURL)
                 let dirFd = open(directory.path, O_RDONLY | O_CLOEXEC)
                 if dirFd >= 0 {
                     if fcntl(dirFd, F_FULLFSYNC) != 0 { _ = fsync(dirFd) }
@@ -522,6 +530,23 @@ public final class BankStore: @unchecked Sendable {
 
     private func writeUnlocked(_ file: StoredFile) throws {
         try writeFileUnlocked(file, to: bankURL, what: "the answer bank")
+    }
+
+    private func syncIdentifyingWordsUnlocked(_ bank: Bank) throws {
+        try ensureDirectory()
+        let artifact = BankIdentifyingWords.derive(from: bank)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        try atomicWrite(try enc.encode(artifact), to: identifyingWordsURL, what: "the derived bank identity file")
+    }
+
+    private func removeIdentifyingWordsUnlocked() {
+        _ = try? FileManager.default.removeItem(at: identifyingWordsURL)
+        let dirFd = open(directory.path, O_RDONLY | O_CLOEXEC)
+        if dirFd >= 0 {
+            if fcntl(dirFd, F_FULLFSYNC) != 0 { _ = fsync(dirFd) }
+            close(dirFd)
+        }
     }
 
     private func ensureDirectory() throws {

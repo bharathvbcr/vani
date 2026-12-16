@@ -167,6 +167,7 @@ func (w *wired) reload(cfg config.Config) {
 	defer w.mu.Unlock()
 	w.cfg = cfg
 	w.ownerIdent = nil
+	w.ownerIdentBankStamp = bankIdentStamp{}
 	w.jarvisLoaded = false
 	w.jarvisStrings = nil
 }
@@ -210,9 +211,12 @@ type wired struct {
 
 	// ownerIdent holds the unified owner identity loaded for this command or run
 	// (guarded by mu), so every cloud provider and decision backend shares one
-	// load. ownerIdentLoad serialises concurrent first callers.
-	ownerIdentLoad sync.Mutex
-	ownerIdent     *ownerIdentity
+	// load. ownerIdentBankStamp tracks bank-identifying-words.json so edits from
+	// the Mac app invalidate the cached identity. ownerIdentLoad serialises
+	// concurrent loads.
+	ownerIdentLoad      sync.Mutex
+	ownerIdent          *ownerIdentity
+	ownerIdentBankStamp bankIdentStamp
 
 	// backendErrs collects the current run's decision-backend errors; runOnce
 	// replaces it at the start of every run. boards and advance are the last
@@ -264,23 +268,27 @@ type wired struct {
 }
 
 // ownerIdentity returns the unified owner identity for this wired instance,
-// loading it once on demand and caching it under w.mu until reload. Failures
-// are not cached so every caller fails closed until the underlying files or
-// Jarvis store can be read.
+// loading it on demand and caching it under w.mu until reload or until
+// bank-identifying-words.json changes on disk. Failures are not cached so every
+// caller fails closed until the underlying files or Jarvis store can be read.
 func (w *wired) ownerIdentity(ctx context.Context) (*ownerIdentity, error) {
-	w.mu.Lock()
-	if w.ownerIdent != nil {
-		ident := w.ownerIdent
+	curStamp, stampErr := bankIdentFileStamp()
+	if stampErr == nil {
+		w.mu.Lock()
+		if w.ownerIdent != nil && w.ownerIdentBankStamp.equal(curStamp) {
+			ident := w.ownerIdent
+			w.mu.Unlock()
+			return ident, nil
+		}
 		w.mu.Unlock()
-		return ident, nil
 	}
-	w.mu.Unlock()
 
 	w.ownerIdentLoad.Lock()
 	defer w.ownerIdentLoad.Unlock()
 
+	curStamp, stampErr = bankIdentFileStamp()
 	w.mu.Lock()
-	if w.ownerIdent != nil {
+	if stampErr == nil && w.ownerIdent != nil && w.ownerIdentBankStamp.equal(curStamp) {
 		ident := w.ownerIdent
 		w.mu.Unlock()
 		return ident, nil
@@ -303,10 +311,15 @@ func (w *wired) ownerIdentity(ctx context.Context) (*ownerIdentity, error) {
 		ident, err = loadOwnerIdentity(jctx, cfg, stateDir, store)
 	}
 	if err != nil {
+		w.mu.Lock()
+		w.ownerIdent = nil
+		w.ownerIdentBankStamp = bankIdentStamp{}
+		w.mu.Unlock()
 		return nil, err
 	}
 	w.mu.Lock()
 	w.ownerIdent = ident
+	w.ownerIdentBankStamp = curStamp
 	w.mu.Unlock()
 	return ident, nil
 }

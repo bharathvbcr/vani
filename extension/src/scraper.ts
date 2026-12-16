@@ -3,6 +3,8 @@
 // Extracts listings and immediately computes real-time relevance scores for each.
 
 import { clean } from "./guards";
+import { isSensitiveQueryParam, scrubPageUrl } from "./ingest";
+export { isSensitiveQueryParam, scrubPageUrl };
 import { cardRest, readCard, withoutGluedLabel } from "./card";
 import {
   type RelevanceResult,
@@ -1159,26 +1161,6 @@ function dedupeKey(j: ScrapedJob): string {
   const liId = !wd && classifyHost(host) === "linkedin" ? linkedInJobId(j.url) : null;
   const folded = wd ?? (liId ? canonicalLinkedInJobUrl(liId) : null);
   return (folded ?? (j.url ? j.url.replace(/\/$/, "") : `${j.title}|${j.company}`)).toLowerCase();
-}
-
-const TRACKING_PARAM =/^(utm_.*|gclid|fbclid|msclkid|ref|refid|trk|trackingid)$/i;
-
-/** A listing page's URL without credentials, fragment and tracking parameters (search parameters stay); "" unless http(s). */
-export function scrubPageUrl(href: string): string {
-  let u: URL;
-  try {
-    u = new URL(href);
-  } catch {
-    return "";
-  }
-  if (u.protocol !== "http:" && u.protocol !== "https:") return "";
-  u.username = "";
-  u.password = "";
-  u.hash = "";
-  for (const k of [...new Set(u.searchParams.keys())]) {
-    if (TRACKING_PARAM.test(k)) u.searchParams.delete(k);
-  }
-  return u.href;
 }
 
 /**

@@ -111,7 +111,7 @@ func Wipe(ctx context.Context, env Env, opts WipeOptions) (WipeReport, error) {
 		switch sc {
 		case ScopeBank:
 			err = wipeNamed(ctx, env.AppGroupDir, groupOK, "bank.lock", opts.DryRun, timeout, &report,
-				"bank.json", "bank.pre-import.json", "bank.sqlite", "bank.sqlite-wal", "bank.sqlite-shm", "contacts-copied")
+				"bank.json", "bank.pre-import.json", "bank-identifying-words.json", "bank.sqlite", "bank.sqlite-wal", "bank.sqlite-shm", "contacts-copied")
 		case ScopeActivity:
 			err = wipeNamed(ctx, env.AppGroupDir, groupOK, "bank.lock", opts.DryRun, timeout, &report,
 				"activity.jsonl", "activity.1.jsonl")

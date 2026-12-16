@@ -3,6 +3,132 @@
 // side refuses a batch over a bound and never cuts a field to fit.
 
 import { isRecord } from "./guards";
+import { contactToken } from "./legal";
+import { holdsIdentifying, leaks, scrubPostingLines } from "./privacy";
+
+const TRACKING_PARAM = /^(utm_.*|gclid|fbclid|msclkid|ref|refid|trk|trackingid)$/i;
+
+const SENSITIVE_PARAM_WORDS: ReadonlySet<string> = new Set([
+  // Credentials & session tokens (mirrors Go cmd/vani/jobsingest.go trackingParam)
+  "token", "auth", "authorization", "secret", "email", "session", "sid", "jsessionid",
+  "password", "passwd", "pwd", "jwt", "bearer", "signature", "sig", "csrf", "xsrf", "otp",
+  "apikey", "accesskey", "secretkey", "privatekey",
+  // Personal contact / identity parameter names
+  "phone", "telephone", "tel", "mobile", "cellphone",
+  "user", "username", "userid",
+  "fname", "lname", "firstname", "lastname", "fullname", "givenname", "familyname", "surname",
+  "applicant", "candidate",
+]);
+
+const SENSITIVE_KEY_QUALIFIERS: ReadonlySet<string> = new Set(["api", "access", "secret", "private"]);
+
+const PERSONAL_NAME_QUALIFIERS: ReadonlySet<string> = new Set([
+  "first", "last", "full", "given", "family", "middle", "legal", "preferred",
+  "user", "your", "my", "applicant", "candidate",
+]);
+
+/** Lowercase words of a query parameter name split on non-alphanumerics and camelCase humps. */
+function queryParamWords(k: string): string[] {
+  return k
+    .replace(/([\p{Ll}\p{Nd}])(\p{Lu})/gu, "$1 $2")
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(w => w !== "");
+}
+
+/**
+ * Whether a query parameter name is a click tracker, credential/session token, or personal
+ * identity parameter that must be dropped from scraped listing and job URLs. Search filters
+ * (`q`, `location`, `department`, `keywords`, `jobKey`, `companyName`, etc.) return false.
+ */
+export function isSensitiveQueryParam(k: string): boolean {
+  if (TRACKING_PARAM.test(k)) return true;
+  const words = queryParamWords(k);
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!;
+    if (SENSITIVE_PARAM_WORDS.has(w)) return true;
+    if (w === "key") {
+      if (words.length === 1) return true;
+      if (i > 0 && SENSITIVE_KEY_QUALIFIERS.has(words[i - 1]!)) return true;
+    }
+    if (w === "name") {
+      if (words.length === 1) return true;
+      if (i > 0 && PERSONAL_NAME_QUALIFIERS.has(words[i - 1]!)) return true;
+    }
+    if (
+      w.startsWith("session") || w.startsWith("email") ||
+      w.startsWith("password") || w.startsWith("credential") ||
+      w.includes("sessid") ||
+      w.endsWith("token") || w.endsWith("secret") || w.endsWith("jwt")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** A listing or job URL without credentials, fragment and tracking/credential/personal parameters (search parameters stay); "" unless http(s). */
+export function scrubPageUrl(href: string): string {
+  let u: URL;
+  try {
+    u = new URL(href);
+  } catch {
+    return "";
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+  u.username = "";
+  u.password = "";
+  u.hash = "";
+  for (const k of [...new Set(u.searchParams.keys())]) {
+    if (isSensitiveQueryParam(k)) u.searchParams.delete(k);
+  }
+  return u.href;
+}
+
+function decodePathForCheck(pathname: string): string {
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    return pathname;
+  }
+}
+
+/**
+ * Scrub an ingest URL against owner identifying words and contact tokens:
+ * drops userinfo, fragment, sensitive query params, and any query param whose value leaks;
+ * returns null if the URL is not http(s) or its host/path leaks personal data.
+ */
+export function scrubIngestUrl(href: string, idents: readonly string[]): string | null {
+  let u: URL;
+  try {
+    u = new URL(href);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+  u.username = "";
+  u.password = "";
+  u.hash = "";
+  const decodedPath = decodePathForCheck(u.pathname);
+  const pathLeaks = holdsIdentifying(u.pathname, idents) ||
+    holdsIdentifying(decodedPath, idents) ||
+    u.pathname.split("/").some(seg => seg !== "" && contactToken(seg)) ||
+    decodedPath.split("/").some(seg => seg !== "" && contactToken(seg));
+  if (leaks(u.hostname, idents) || pathLeaks) {
+    return null;
+  }
+  for (const k of [...new Set(u.searchParams.keys())]) {
+    if (isSensitiveQueryParam(k)) {
+      u.searchParams.delete(k);
+      continue;
+    }
+    const vals = u.searchParams.getAll(k);
+    if (vals.some(v => leaks(v, idents))) {
+      u.searchParams.delete(k);
+    }
+  }
+  return u.href;
+}
 
 export interface IngestJob {
   title: string;
@@ -104,7 +230,8 @@ export function buildIngestBatch(scraped: readonly IngestSource[]): IngestBatch 
   let skipped = 0;
   let overLimit = 0;
   for (const s of scraped) {
-    const j: IngestJob = { title: s.title, company: s.company, location: s.location, url: s.url, snippet: s.description || s.snippet };
+    const cleanUrl = scrubPageUrl(s.url);
+    const j: IngestJob = { title: s.title, company: s.company, location: s.location, url: cleanUrl, snippet: s.description || s.snippet };
     if (s.posted !== undefined && s.posted !== "") j.posted = s.posted;
     if (ingestJobProblem(j) !== null) { skipped++; continue; }
     if (jobs.length >= MAX_INGEST_JOBS) { overLimit++; continue; }
@@ -144,18 +271,67 @@ export function prepareIngest(
   const batch = buildIngestBatch(scrape.jobs);
   const leftOut = leftOutText(batch);
   if (batch.jobs.length === 0) return { error: `Nothing to send${leftOut ? `: ${leftOut}` : ""}.` };
-  if (saveSearch && !scrape.pageUrl.startsWith("https://")) {
+  const cleanPageUrl = scrape.pageUrl ? scrubPageUrl(scrape.pageUrl) : "";
+  if (saveSearch && !cleanPageUrl.startsWith("https://")) {
     return { error: "This page cannot be saved as a daily search (it is not an https page). Untick the box to send the jobs only." };
   }
   const title = bytes(scrape.pageTitle) <= MAX_PAGE_TITLE ? scrape.pageTitle : "";
   const req: IngestRequest = {
     type: "ingestJobs",
-    page: { url: scrape.pageUrl || batch.jobs[0]!.url, title },
+    page: { url: cleanPageUrl || batch.jobs[0]!.url, title },
     saveSearch,
     jobs: batch.jobs,
   };
   const problem = ingestJobsProblem(req as unknown as Record<string, unknown>);
   return problem === null ? { req, leftOut } : { error: `Cannot send: ${problem}.` };
+}
+
+const REDACTED_MASK = "[redacted]";
+
+/**
+ * Trust-boundary scrubbing for an `ingestJobs` request before crossing the native boundary.
+ * Scrubs `page.url` and every `jobs[].url` (dropping tracking, credential, personal, and leaking
+ * query parameters; refusing URLs whose host or path leaks owner identity or contact tokens),
+ * blanks leaking page/company/location/posted fields, redacts leaking job titles, and drops
+ * leaking snippet lines via `scrubPostingLines`.
+ */
+export function scrubIngestRequest(
+  req: IngestRequest,
+  idents: readonly string[],
+): { ok: true; req: IngestRequest } | { ok: false; code: "bad_request"; error: string } {
+  const pageUrl = scrubIngestUrl(req.page.url, idents);
+  if (pageUrl === null) {
+    return { ok: false, code: "bad_request", error: "Ingest cancelled: page URL contains personal information." };
+  }
+  const pageTitle = leaks(req.page.title, idents) ? "" : req.page.title;
+  const jobs: IngestJob[] = [];
+  for (const j of req.jobs) {
+    const jobUrl = scrubIngestUrl(j.url, idents);
+    if (jobUrl === null) continue;
+    const scrubbed: IngestJob = {
+      title: leaks(j.title, idents) ? REDACTED_MASK : j.title,
+      company: leaks(j.company, idents) ? "" : j.company,
+      location: leaks(j.location, idents) ? "" : j.location,
+      url: jobUrl,
+      snippet: scrubPostingLines(j.snippet, idents, MAX_SNIPPET),
+    };
+    if (j.posted !== undefined && !leaks(j.posted, idents)) {
+      scrubbed.posted = j.posted;
+    }
+    jobs.push(scrubbed);
+  }
+  if (jobs.length === 0) {
+    return { ok: false, code: "bad_request", error: "Ingest cancelled: no jobs remained after removing personal URLs." };
+  }
+  return {
+    ok: true,
+    req: {
+      type: "ingestJobs",
+      page: { url: pageUrl, title: pageTitle },
+      saveSearch: req.saveSearch,
+      jobs,
+    },
+  };
 }
 
 export interface IngestReply {

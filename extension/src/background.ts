@@ -27,6 +27,7 @@ import {
 } from "./store";
 import { type AttachResumeReply, type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
+import { scrubIngestRequest } from "./ingest";
 import { bankIdentifyingWords } from "./privacy";
 import { ACCEPT, type CheckConfirmReply, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
@@ -1695,17 +1696,31 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       const tabId = ctx.tabId;
       return { frames: tabId === undefined ? [] : await frameRegistry.list(tabId) };
     }
-    case "ingestJobs":
+    case "ingestJobs": {
+      let held: Bank;
+      try {
+        held = await loadBank();
+      } catch {
+        return { error: "Ingest cancelled: could not read your saved answers.", code: "unavailable" };
+      }
+      const loadedContacts = await loadBackgroundContacts();
+      if (!loadedContacts.ok) {
+        return { error: `Ingest cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`, code: "unavailable" };
+      }
+      const idents = bankIdentifyingWords(held, loadedContacts.contacts);
+      const scrubbed = scrubIngestRequest(msg, idents);
+      if (!scrubbed.ok) return { error: scrubbed.error, code: scrubbed.code };
       // Only the contract's fields go to the host, whatever else the message carried.
       return ingested(await native({
         op: "jobsIngest",
-        page: { url: msg.page.url, title: msg.page.title },
-        save_search: msg.saveSearch,
-        jobs: msg.jobs.map(j => ({
+        page: { url: scrubbed.req.page.url, title: scrubbed.req.page.title },
+        save_search: scrubbed.req.saveSearch,
+        jobs: scrubbed.req.jobs.map(j => ({
           title: j.title, company: j.company, location: j.location, url: j.url, snippet: j.snippet,
           ...(j.posted === undefined ? {} : { posted: j.posted }),
         })),
       }, NATIVE_OP_BUDGET_MS.jobsIngest));
+    }
     case "coverGet":
     case "coverInfo":
     case "coverOpen": {

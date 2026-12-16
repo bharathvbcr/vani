@@ -1,9 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,10 +22,161 @@ import (
 	"github.com/bharathvbcr/Vani/internal/track"
 )
 
-const jarvisIdentityTimeout = 5 * time.Second
+const (
+	jarvisIdentityTimeout = 5 * time.Second
+
+	bankIdentFileName = "bank-identifying-words.json"
+	bankIdentVersion  = 1
+	maxBankIdentBytes = 512 * 1024
+	maxBankIdentWords = 2000
+)
+
+type bankIdentFile struct {
+	V        int      `json:"v"`
+	Overflow bool     `json:"overflow"`
+	Words    []string `json:"words"`
+}
+
+// bankIdentStamp captures the on-disk identity of bank-identifying-words.json
+// so long-lived callers (like the daemon's wired.ownerIdentity) detect writes,
+// replacements, or deletions without reading the file on every call.
+type bankIdentStamp struct {
+	present bool
+	path    string
+	info    os.FileInfo
+}
+
+func (a bankIdentStamp) equal(b bankIdentStamp) bool {
+	if a.present != b.present {
+		return false
+	}
+	if !a.present {
+		return true
+	}
+	return a.path == b.path &&
+		a.info != nil && b.info != nil &&
+		os.SameFile(a.info, b.info) &&
+		a.info.Size() == b.info.Size() &&
+		a.info.ModTime().Equal(b.info.ModTime())
+}
+
+func bankIdentDirs() ([]string, error) {
+	if envDir := strings.TrimSpace(os.Getenv("VANI_APPLY_STORE_DIR")); envDir != "" {
+		if !filepath.IsAbs(envDir) {
+			return nil, errors.New("owner identity: bank identity store directory must be absolute")
+		}
+		return []string{filepath.Clean(envDir)}, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" || !filepath.IsAbs(home) {
+		return nil, nil
+	}
+	dirs := []string{
+		filepath.Join(home, "Library", "Group Containers", config.AppGroup(), "apply"),
+	}
+	if runtime.GOOS == "darwin" {
+		dirs = append(dirs, filepath.Join(home, "Library", "Application Support", "Vani", "apply"))
+	}
+	return dirs, nil
+}
+
+func bankIdentFileStamp() (bankIdentStamp, error) {
+	dirs, err := bankIdentDirs()
+	if err != nil {
+		return bankIdentStamp{}, err
+	}
+	for _, dir := range dirs {
+		p := filepath.Join(dir, bankIdentFileName)
+		fi, err := os.Stat(p)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return bankIdentStamp{}, errors.New("owner identity: bank identity file unreadable")
+		}
+		return bankIdentStamp{present: true, path: p, info: fi}, nil
+	}
+	return bankIdentStamp{}, nil
+}
+
+// loadBankIdentityWords reads the derived bank-identifying-words.json artifact
+// exported by the Mac app's BankStore when present. Missing directories or a
+// missing file return (nil, false, nil); any unreadable, non-regular, corrupt,
+// oversized, or invalid file fails closed with a generic error that never logs
+// the path or contents.
+func loadBankIdentityWords() ([]string, bool, error) {
+	dirs, err := bankIdentDirs()
+	if err != nil {
+		return nil, false, err
+	}
+	for _, dir := range dirs {
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, false, errors.New("owner identity: bank identity store unreadable")
+		}
+		f, err := root.Open(bankIdentFileName)
+		if err != nil {
+			root.Close()
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, false, errors.New("owner identity: bank identity file unreadable")
+		}
+		fi, statErr := f.Stat()
+		if statErr != nil || !fi.Mode().IsRegular() {
+			f.Close()
+			root.Close()
+			return nil, false, errors.New("owner identity: bank identity file must be a regular file")
+		}
+		if fi.Size() > maxBankIdentBytes {
+			f.Close()
+			root.Close()
+			return nil, false, errors.New("owner identity: bank identity file exceeds size limit")
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(f, maxBankIdentBytes+1))
+		f.Close()
+		root.Close()
+		if readErr != nil {
+			return nil, false, errors.New("owner identity: bank identity file unreadable")
+		}
+		if len(raw) > maxBankIdentBytes {
+			return nil, false, errors.New("owner identity: bank identity file exceeds size limit")
+		}
+		var doc bankIdentFile
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&doc); err != nil {
+			return nil, false, errors.New("owner identity: bank identity file is corrupt")
+		}
+		var trailing struct{}
+		if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+			return nil, false, errors.New("owner identity: bank identity file is corrupt")
+		}
+		if doc.V != bankIdentVersion {
+			return nil, false, errors.New("owner identity: bank identity file has unsupported version")
+		}
+		if doc.Overflow {
+			return nil, true, nil
+		}
+		if len(doc.Words) > maxBankIdentWords {
+			return nil, true, nil
+		}
+		for _, w := range doc.Words {
+			if !utf8.ValidString(w) || strings.ContainsRune(w, 0) {
+				return nil, false, errors.New("owner identity: bank identity file contains invalid text")
+			}
+		}
+		return doc.Words, false, nil
+	}
+	return nil, false, nil
+}
 
 // ownerIdentity unifies owner-identifying terms across track.WordsFile,
-// resume letterhead terms (cover.LetterheadScrubTermsStrict), and Jarvis catalog values.
+// resume letterhead terms (cover.LetterheadScrubTermsStrict), Jarvis catalog
+// values, and the Mac app's derived bank-identifying-words.json artifact.
 // Raw values collected here must never be logged, printed, or persisted.
 type ownerIdentity struct {
 	trackOwner track.Words
@@ -28,11 +185,10 @@ type ownerIdentity struct {
 }
 
 // loadOwnerIdentity collects owner terms from track.LoadWords,
-// cover.LetterheadScrubTermsStrict, and Jarvis catalog values when Jarvis is
-// installed. A missing track.WordsFile, unconfigured letterhead, or absent
-// Jarvis installation is not an error; unreadable/malformed configured
-// letterhead, corrupt/oversized track.WordsFile, or Jarvis read failures
-// return an error so callers can refuse or fail closed.
+// cover.LetterheadScrubTermsStrict, Jarvis catalog values when Jarvis is
+// installed, and bank-identifying-words.json when present. Missing optional
+// files are not an error; unreadable/corrupt/oversized files or identity
+// overflow return an error so callers fail closed.
 func loadOwnerIdentity(ctx context.Context, cfg config.Config, stateDir string, cat contacts.Store) (*ownerIdentity, error) {
 	var jterms []string
 	if cat != nil {
@@ -46,9 +202,9 @@ func loadOwnerIdentity(ctx context.Context, cfg config.Config, stateDir string, 
 }
 
 // loadOwnerIdentityWithJarvisStrings builds an ownerIdentity from
-// track.LoadWords, cover.LetterheadScrubTermsStrict, and already-loaded Jarvis
-// contact strings, avoiding a second Jarvis read when a command already
-// loaded contacts.
+// track.LoadWords, cover.LetterheadScrubTermsStrict, bank-identifying-words.json,
+// and already-loaded Jarvis contact strings, avoiding a second Jarvis read when
+// a command already loaded contacts.
 func loadOwnerIdentityWithJarvisStrings(cfg config.Config, stateDir string, jarvisTerms []string) (*ownerIdentity, error) {
 	words, err := track.LoadWords(track.Dir(cfg, stateDir))
 	if err != nil {
@@ -58,13 +214,25 @@ func loadOwnerIdentityWithJarvisStrings(cfg config.Config, stateDir string, jarv
 	if err != nil {
 		return nil, err
 	}
+	bankWords, bankOverflow, err := loadBankIdentityWords()
+	if err != nil {
+		return nil, err
+	}
+	if bankOverflow {
+		return nil, fmt.Errorf("owner identity: %w", llmbackend.ErrScrubberOverflow)
+	}
 	var terms []string
 	terms = append(terms, words.OwnerTerms()...)
 	terms = append(terms, letterhead...)
 	terms = append(terms, jarvisTerms...)
+	terms = append(terms, bankWords...)
+	sc := llmbackend.NewScrubber(terms)
+	if sc.Overflow() {
+		return nil, fmt.Errorf("owner identity: %w", llmbackend.ErrScrubberOverflow)
+	}
 	return &ownerIdentity{
 		trackOwner: words.OwnerOnly(),
-		scrubber:   llmbackend.NewScrubber(terms),
+		scrubber:   sc,
 	}, nil
 }
 
