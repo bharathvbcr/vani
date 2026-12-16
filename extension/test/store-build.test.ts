@@ -10,8 +10,10 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 const root = join(import.meta.dir, "..");
+const repo = join(root, "..");
 const storeDir = join(root, "dist-chrome-store");
 const storeZip = join(root, "dist-chrome-store.zip");
+const complianceScript = join(repo, "scripts", "compliance.sh");
 
 const FORBIDDEN_MARKERS = [
   "scrapeLinkedInPage",
@@ -83,6 +85,26 @@ describe("Chrome Web Store autofill-only build", () => {
     expect(html).not.toContain("Crawl all");
     // Everything else the popup needs is still there (fill, answers, settings).
     expect(html).toContain('id="tab-btn-answers"');
+  });
+
+  test("store build and zip ship byte-identical LICENSE and NOTICE files", () => {
+    for (const noticeFile of ["LICENSE", "NOTICE"]) {
+      const expected = readFileSync(join(repo, noticeFile));
+      const inDir = readFileSync(join(storeDir, noticeFile));
+      expect(inDir.equals(expected)).toBe(true);
+
+      const unzipped = spawnSync("unzip", ["-p", storeZip, noticeFile], { timeout: 30_000 });
+      expect(unzipped.error).toBeUndefined();
+      expect(unzipped.status).toBe(0);
+      expect(Buffer.from(unzipped.stdout).equals(expected)).toBe(true);
+    }
+
+    const check = spawnSync("bash", [complianceScript, "verify-store-extension"], {
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect(check.error).toBeUndefined();
+    expect(check.status, `${check.stdout}${check.stderr}`).toBe(0);
   });
 
   // The default build's side of this (dist-chrome keeps crawler.js, the key and unlimitedStorage) is asserted in

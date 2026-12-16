@@ -5,7 +5,9 @@
 #   compliance.sh stage  <target> <dir>   copy LICENSE and NOTICE into the target's places under <dir>, then verify
 #   compliance.sh verify <target> <dir>   each place holds byte-identical LICENSE and NOTICE whose line 1 is the
 #                                         Required Notice
-#   compliance.sh verify-extension        verify extension/dist-chrome and extension/dist-safari (after build.ts)
+#   compliance.sh verify-extension        verify dist-chrome, dist-safari, dist-chrome-store and dist-chrome-store.zip
+#   compliance.sh verify-store-extension  verify dist-chrome-store and dist-chrome-store.zip (after build.ts --store)
+#   compliance.sh verify-zip <file>       verify byte-identical LICENSE and NOTICE entries inside <file>
 #   compliance.sh required-notices        print line 1 of each notice file (for release notes)
 #   compliance.sh verify-notes <file>     every Required Notice line appears verbatim in <file>
 #   compliance.sh license-url             the license URL named in LICENSE
@@ -58,6 +60,16 @@ verify_dir() {
   done
 }
 
+verify_zip() {
+  local z="$1" f
+  [ -f "$z" ] || die "no archive $z"
+  command -v unzip >/dev/null 2>&1 || die "unzip is required to verify $z"
+  for f in "${NOTICE_FILES[@]}"; do
+    unzip -Z1 "$z" "$f" >/dev/null 2>&1 || die "missing $f in $z"
+    cmp -s "$ROOT/$f" <(unzip -p "$z" "$f") || die "$f in $z differs from $ROOT/$f"
+  done
+}
+
 stage() {
   local target="$1" dir="$2" d f
   check_sources
@@ -94,7 +106,17 @@ case "${1:-}" in
   verify-extension)
     [ $# -eq 1 ] || die "usage: compliance.sh verify-extension"
     verify extension "$ROOT/extension/dist-chrome"
-    verify extension "$ROOT/extension/dist-safari" ;;
+    verify extension "$ROOT/extension/dist-safari"
+    verify extension "$ROOT/extension/dist-chrome-store"
+    verify_zip "$ROOT/extension/dist-chrome-store.zip" ;;
+  verify-store-extension)
+    [ $# -eq 1 ] || die "usage: compliance.sh verify-store-extension"
+    verify extension "$ROOT/extension/dist-chrome-store"
+    verify_zip "$ROOT/extension/dist-chrome-store.zip" ;;
+  verify-zip)
+    [ $# -eq 2 ] || die "usage: compliance.sh verify-zip <file>"
+    check_sources
+    verify_zip "$2" ;;
   required-notices) [ $# -eq 1 ] || die "usage: compliance.sh required-notices"; required_notices ;;
   verify-notes)
     [ $# -eq 2 ] || die "usage: compliance.sh verify-notes <file>"
@@ -111,5 +133,5 @@ case "${1:-}" in
     url="$(grep -oE 'https://polyformproject\.org/licenses/[a-z-]+/[0-9.]+' "$ROOT/LICENSE" | head -n 1 || true)"
     [ -n "$url" ] || die "LICENSE names no polyformproject.org license URL"
     printf '%s\n' "$url" ;;
-  *) die "usage: compliance.sh stage|verify <target> <dir> | verify-extension | required-notices | verify-notes <file> | license-url" ;;
+  *) die "usage: compliance.sh stage|verify <target> <dir> | verify-extension | verify-store-extension | verify-zip <file> | required-notices | verify-notes <file> | license-url" ;;
 esac
