@@ -102,7 +102,8 @@ func assertDupMatchesBitIdentical(t *testing.T, label string, got, want []dupMat
 			math.Float64bits(got[k].score) != math.Float64bits(want[k].score) ||
 			got[k].exactRescue != want[k].exactRescue ||
 			got[k].widen != want[k].widen ||
-			got[k].excerpt != want[k].excerpt {
+			got[k].excerpt != want[k].excerpt ||
+			got[k].twoSided != want[k].twoSided {
 			t.Fatalf("%s[%d]: got %+v (score bits %x), want %+v (score bits %x)",
 				label, k, got[k], math.Float64bits(got[k].score), want[k], math.Float64bits(want[k].score))
 		}

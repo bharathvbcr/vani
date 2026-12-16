@@ -10,10 +10,13 @@ import (
 // (neardup_repair.go), and AnnotateNearDuplicates (neardup.go).
 //
 // It separates owner-work protection (Protected marks and non-carryover
-// WorkedOn digested postings) from Digested status alone:
-//   - Protected job-board records (any open status) and Digested job-board
+// WorkedOn browsable postings, posting.Status.Browsable) from Digested status
+// alone:
+//   - Protected job-board records (any open status) and browsable job-board
 //     records that WorkedOn protects without CanCarryOver retain survivor status
-//     across every stage fail-closed.
+//     across every stage fail-closed. The owner can work on a posting the Jobs
+//     views list before it is digested, so the protection covers every
+//     browsable status, not Digested alone.
 //   - Unworked Digested job-board records, and Digested job-board records whose
 //     only owner work is carryover-eligible (CanCarryOver returns true), do not
 //     retain survivor status over an employer posting: Reconcile lets the
@@ -38,7 +41,7 @@ func (p survivorPolicy) isProtected(k posting.Key) bool {
 // empKey across reconciliation and wrong-way fold repair.
 //
 // Owner-work protections fail closed: Protected records of any status and
-// Digested records where WorkedOn reports non-carryover owner work retain
+// browsable records where WorkedOn reports non-carryover owner work retain
 // survivor status. Unworked Digested job-board records, and Digested job-board
 // records where CanCarryOver reports that the owner work is carryover-eligible,
 // return false so employer postings stay live (or reopen) for the digested
@@ -50,8 +53,13 @@ func (p survivorPolicy) jobBoardRetainsSurvivor(jbKey posting.Key, jbStatus post
 	if p.isProtected(jbKey) {
 		return true
 	}
-	if jbStatus == posting.Digested && p.WorkedOn != nil && p.WorkedOn(jbKey, empKey) {
-		if p.CanCarryOver != nil && p.CanCarryOver(jbKey, empKey) {
+	if jbStatus.Browsable() && p.WorkedOn != nil && p.WorkedOn(jbKey, empKey) {
+		// Only a Digested record is left untouched by exact identity
+		// (Terminal) while it waits for the handoff, so only it may release
+		// survivor status for CarryOver: an earlier browsable record that
+		// released it would be demoted in Reconcile, which has no CarryOver,
+		// stranding the owner's work.
+		if jbStatus == posting.Digested && p.CanCarryOver != nil && p.CanCarryOver(jbKey, empKey) {
 			return false
 		}
 		return true
@@ -82,14 +90,16 @@ func (p survivorPolicy) blocksExactDemotion(r ledger.Record, rival posting.Key) 
 }
 
 // canDemote evaluates whether copyRec may be demoted onto survivorKey during
-// AnnotateNearDuplicates. When Protected or WorkedOn guards the copy,
-// CarryOver is attempted only for non-Protected Digested job-board copies;
+// AnnotateNearDuplicates. WorkedOn is asked about browsable copies (the owner
+// can work on any posting the Jobs views list); when Protected or WorkedOn
+// guards the copy, CarryOver is attempted only for non-Protected job-board
+// copies;
 // failing or absent CarryOver keeps the copy fail-closed.
 func (p survivorPolicy) canDemote(copyRec ledger.Record, survivorKey posting.Key) (demote, carriedOver bool) {
 	if p.isProtected(copyRec.Key) {
 		return false, false
 	}
-	if copyRec.Status == posting.Digested && p.WorkedOn != nil && p.WorkedOn(copyRec.Key, survivorKey) {
+	if copyRec.Status.Browsable() && p.WorkedOn != nil && p.WorkedOn(copyRec.Key, survivorKey) {
 		if tierOfPosting(copyRec.Key, copyRec.Posting.SourceHost) == tierJobBoard && p.CarryOver != nil && p.CarryOver(copyRec.Key, survivorKey) {
 			return true, true
 		}

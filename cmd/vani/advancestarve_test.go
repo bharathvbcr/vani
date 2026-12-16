@@ -315,3 +315,64 @@ func TestStarvationGuardAppliesUnderUSFirst(t *testing.T) {
 		t.Errorf("order %v: the starved non-US posting should lead the run", starveKeys(todo)[:3])
 	}
 }
+
+// A note deferred because paid notes were paused waited on one run's explainer
+// outage: once aged it competes for a starved slot like any posting, while
+// notes waiting on the budget or on an unknown relevance (no call this run)
+// stay out. Adapted from #657, which also promoted unknown relevance.
+func TestOrderAdvanceStarvationPromotesAgedPausedNotes(t *testing.T) {
+	pinStarveClock(t)
+	var todo []ledger.Record
+	for i := 0; i < 8; i++ {
+		todo = append(todo, freshRec(i))
+	}
+	deferred := func(i int, age time.Duration, reason string) ledger.Record {
+		r := starvedRec(i, age)
+		r.Status = posting.Scored
+		r.Annotations = map[string]string{pipeline.AnnNotesDeferred: reason}
+		return r
+	}
+	paused := deferred(1, 5*24*time.Hour, pipeline.DeferPaused)
+	unknown := deferred(2, 9*24*time.Hour, pipeline.DeferUnknownRelevance)
+	budget := deferred(3, 10*24*time.Hour, pipeline.DeferBudget)
+	todo = append(todo, paused, unknown, budget)
+	orderAdvance(todo, slices.Clone(todo), nil, withSlots(8))
+	front := starveKeys(todo)[:8]
+	if !slices.Contains(front, paused.Key) {
+		t.Errorf("aged notes-paused posting not promoted: %v", front)
+	}
+	if slices.Contains(front, unknown.Key) || slices.Contains(front, budget.Key) {
+		t.Errorf("a note waiting on the budget or an unknown relevance took a starved slot: %v", front)
+	}
+}
+
+// When this run's notes are already paused (a failed pre-advance drain paused
+// the gate), a DeferPaused posting's note cannot run now either: it waits
+// like a budget-deferred one and takes no starved slot from a fresh posting.
+// Promotion holds when only an earlier run was paused.
+func TestOrderAdvanceStarvationSkipsPausedNotesWhileThisRunIsPaused(t *testing.T) {
+	pinStarveClock(t)
+	for _, tc := range []struct {
+		name        string
+		pausedNow   bool
+		wantPromote bool
+	}{
+		{"paused now", true, false},
+		{"paused only before", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var todo []ledger.Record
+			for i := 0; i < 8; i++ {
+				todo = append(todo, freshRec(i))
+			}
+			aged := starvedRec(1, 5*24*time.Hour)
+			aged.Status = posting.Scored
+			aged.Annotations = map[string]string{pipeline.AnnNotesDeferred: pipeline.DeferPaused}
+			todo = append(todo, aged)
+			orderAdvance(todo, slices.Clone(todo), nil, withSlots(8), withNotesPaused(func() bool { return tc.pausedNow }))
+			if got := slices.Contains(starveKeys(todo)[:8], aged.Key); got != tc.wantPromote {
+				t.Errorf("aged DeferPaused posting promoted = %v, want %v: %v", got, tc.wantPromote, starveKeys(todo))
+			}
+		})
+	}
+}

@@ -19,6 +19,7 @@ on:
       - "scripts/test.sh"
       - "scripts/sync-aggregator-hosts.mjs"
       - "extension/test/vectors/aggregator-hosts.json"
+      - "internal/eval/testdata/**"
       - ".github/workflows/go-quality.yml"
   schedule:
     - cron: "0 7 * * *"

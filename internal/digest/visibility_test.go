@@ -410,3 +410,82 @@ func TestDeferredStaleScrapeDoesNotAdvanceOrSurfaceInDigest(t *testing.T) {
 		t.Fatalf("day 32 ExpireScrapes = %+v, want Expired=2 Deferred=0", rep)
 	}
 }
+
+// Explore's two pools take Top open's age cap: a role older than it is likely
+// filled, and p_select counts only the roles inside the cap. Adapted from #658
+// (its separate ExploreMaxAge option and dropped-liveness sidecar were not
+// taken).
+func TestExploreAgeCapAndPSelect(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	mk := func(key posting.Key, status posting.Status, rank string, ageDays int) ledger.Record {
+		at := now.Add(-time.Duration(ageDays) * 24 * time.Hour)
+		return ledger.Record{
+			Key: key, Status: status, FirstSeen: at, LastEvent: at,
+			Annotations: map[string]string{
+				ledger.AnnRank: rank, ledger.AnnCoverage: rank,
+				"triage.role_fit": "strong_fit", "triage.backend": "title",
+			},
+			Posting: posting.Posting{
+				Key: key, Company: "Co-" + string(key), Title: "Role " + string(key),
+				URL: "https://example.com/" + string(key), Description: "Distributed Go services", PostedAt: at,
+			},
+		}
+	}
+	recs := []ledger.Record{
+		mk("gh:a:top1", posting.Digested, "95", 5),
+		mk("gh:a:fresh1", posting.Digested, "70", 10),
+		mk("gh:a:fresh2", posting.Digested, "60", 20),
+		mk("gh:a:old1", posting.Digested, "99", 35),
+		mk("gh:a:old2", posting.Digested, "50", 60),
+		mk("gh:a:drop-fresh1", posting.Dropped, "40", 5),
+		mk("gh:a:drop-fresh2", posting.Dropped, "40", 15),
+		mk("gh:a:drop-old1", posting.Dropped, "40", 40),
+		mk("gh:a:drop-old2", posting.Dropped, "40", 90),
+	}
+	for _, tc := range []struct {
+		name   string
+		maxAge time.Duration
+	}{{"explicit 30 days", 30 * 24 * time.Hour}, {"zero is the 30-day default", 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			md, _, shown := RenderShown(recs, nil, now, Counts{}, Options{
+				TopOpen: 1, ExploreBelowFold: 1, ExploreDropped: 1, TopOpenMaxAge: tc.maxAge,
+			})
+			var top []posting.Key
+			var fold, drop []Shown
+			for _, s := range shown {
+				switch {
+				case s.Section == SectionTopOpen:
+					top = append(top, s.Key)
+				case s.Section == SectionExplore && s.Source == ExploreSourceBelowFold:
+					fold = append(fold, s)
+				case s.Section == SectionExplore && s.Source == ExploreSourceDropped:
+					drop = append(drop, s)
+				}
+			}
+			if len(top) != 1 || top[0] != "gh:a:top1" {
+				t.Fatalf("top open = %v, want [gh:a:top1]", top)
+			}
+			if len(fold) != 1 || (fold[0].Key != "gh:a:fresh1" && fold[0].Key != "gh:a:fresh2") || fold[0].PSelect != 0.5 {
+				t.Fatalf("explore below fold = %+v, want one of fresh1/fresh2 at p_select 0.5", fold)
+			}
+			if len(drop) != 1 || (drop[0].Key != "gh:a:drop-fresh1" && drop[0].Key != "gh:a:drop-fresh2") || drop[0].PSelect != 0.5 {
+				t.Fatalf("explore dropped = %+v, want one of drop-fresh1/drop-fresh2 at p_select 0.5", drop)
+			}
+			if !strings.Contains(md, "p_select 0.5") {
+				t.Fatalf("markdown missing p_select 0.5:\n%s", md)
+			}
+		})
+	}
+	_, _, shown := RenderShown(recs, nil, now, Counts{}, Options{
+		TopOpen: 1, ExploreBelowFold: 10, ExploreDropped: 10, TopOpenMaxAge: -time.Second,
+	})
+	n := 0
+	for _, s := range shown {
+		if s.Section == SectionExplore {
+			n++
+		}
+	}
+	if n != 8 {
+		t.Fatalf("a negative cap (disabled) listed %d Explore rows, want 8", n)
+	}
+}

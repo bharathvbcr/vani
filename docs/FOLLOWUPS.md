@@ -3006,3 +3006,19 @@ CodeRabbit reviewed #637 against the pre-#636 base, so it re-read #636's code. S
 - Multi-step harness: Review's applied answers are saved to the bank used by the next step's embedding-only Fill, so a later step can credit Stage 2 for a result that depended on Review. This is a measurement issue only.
 - The bridge trusts the local machine, not the harness process: any local process can call it while it runs. It is test-only and loopback-bound.
 - The stale manual reading taken over by a repaired employer survivor (PR #636 late review) is still open.
+
+### PR #660 review (batch 19, Stitch #639-#659): not fixed
+
+- **Reading store vs ledger ordering during revival carryover.** In cmd/vani/neardupworked.go, Reconcile copies the reading to the survivor under the store lock (with `manualtriage.TransferIfSourceUnchanged`), but commits the ledger fold afterwards. Between those two steps the owner can save a new reading on the folded posting's key, and it would stay there while the survivor ranks on the older copy. Closing this needs a pending-transfer marker in the manual-triage store (a schema change), holding the store lock across the ledger commit, or making `vani triage` refuse or redirect writes to a folded key. Owner decision needed.
+- **#647's location parser half** (country/state prefixes in `internal/location.Parse`) was not ported, because Parse feeds the digest, exclude rules, pay and jobview. It should come as its own PR with tests for those callers.
+- **Long shared preamble in `containment()`** on the board-onto-employer and related-company paths. #652's full-text confirm covers only the near-dup similarity path. A board copy of employer posting A can still fold onto B when both share a preamble over 4 KiB. Fixing it costs true folds where boards truncate long text, so it needs live-ledger evidence first.
+
+### PR #660 review round 3 (bot-loop stop; not fixed)
+
+- **expyears: a company-history figure with "+" counts as a requirement.** In "20+ years in business. 5+ years of Go.", `requirementShape` treats "20+" as a requirement, so it skips the experience-word check and keeps 20, and `BelowStaff` loses the senior reading. Exempting "in business" wholesale is wrong, because the same cue appears in real asks ("5+ years in business analysis"). The fix needs a narrower longevity grammar (CodeRabbit 4940002269).
+- **expyears: a range with tabs around "to".** `figure` accepts "8\tto\t10 years", but the range-shape check only matches spaces, so the longevity filter drops 8. Normalise whitespace before the shape check, or reuse `figure`'s range grammar; add paired tests (CodeRabbit 4940002276).
+
+### PR #672 review (batch 20): owner decisions
+
+- **Regional ZipRecruiter URLs** (ziprecruiter.ca and similar) map to a board with no country filter, as ported from #662 and pinned by tests. The options are to carry the country, refuse those URLs, or keep the mapping (CodeRabbit 4940530931).
+- **ZipRecruiter quarantine on a search 403/429.** Since #666, a 403 or 429 from search quarantines the adapter until a verify passes, the same as an error on the opening handshake. A transient 429 can therefore stop ZipRecruiter until someone runs `vani source verify`. The choice is between keeping this, or a timed cooldown for 429 only (CodeRabbit review architecture finding).

@@ -251,6 +251,25 @@ var twoPartPublicSuffixes = map[string]bool{
 	"co.ke":  true,
 }
 
+// oracleHCMVanityTenant returns the registrable tenant label and public suffix
+// for a bare lower-case Oracle HCM vanity host. It returns ok=false when host
+// is not a valid vanity host or is a bare two-part country suffix (such as
+// "co.uk").
+func oracleHCMVanityTenant(host string) (tenant, suffix string, ok bool) {
+	if len(host) > 253 || !vanityHost.MatchString(host) {
+		return "", "", false
+	}
+	labels := strings.Split(host, ".")
+	lastTwo := labels[len(labels)-2] + "." + labels[len(labels)-1]
+	if twoPartPublicSuffixes[lastTwo] {
+		if len(labels) < 3 {
+			return "", lastTwo, false
+		}
+		return labels[len(labels)-3], lastTwo, true
+	}
+	return labels[len(labels)-2], "{tld}", true
+}
+
 // OracleHCMHostProblem says why host cannot serve tenant's Oracle Recruiting
 // site, or "" when it can. Two layouts are accepted, each tied to the tenant so
 // a board cannot send its requests to a host its token does not name:
@@ -283,16 +302,9 @@ func OracleHCMHostProblem(host, tenant string) string {
 	if len(host) > 253 || !vanityHost.MatchString(host) {
 		return "is not a bare host name"
 	}
-	labels := strings.Split(host, ".")
-	lastTwo := labels[len(labels)-2] + "." + labels[len(labels)-1]
-	if twoPartPublicSuffixes[lastTwo] {
-		if len(labels) < 3 || labels[len(labels)-3] != tenant {
-			return fmt.Sprintf("is not on the domain %s.%s of tenant %q", tenant, lastTwo, tenant)
-		}
-		return ""
-	}
-	if labels[len(labels)-2] != tenant {
-		return fmt.Sprintf("is not on the domain %s.{tld} of tenant %q", tenant, tenant)
+	got, suffix, ok := oracleHCMVanityTenant(host)
+	if !ok || got != tenant {
+		return fmt.Sprintf("is not on the domain %s.%s of tenant %q", tenant, suffix, tenant)
 	}
 	return ""
 }

@@ -6,21 +6,57 @@
       "file": "ashby-acme-2026-12.html",
       "host": "jobs.ashbyhq.com",
       "capturedAt": "2026-12-11",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Application",
+          "file": "ashby-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Additional Questions & Legal",
+          "file": "ashby-acme-2026-12-step2.html"
+        }
+      ]
     },
     {
       "portal": "bamboohr",
       "file": "bamboohr-acme-2026-12.html",
       "host": "acme.bamboohr.com",
       "capturedAt": "2026-12-14",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Application",
+          "file": "bamboohr-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Additional Questions & Legal",
+          "file": "bamboohr-acme-2026-12-step2.html"
+        }
+      ]
     },
     {
       "portal": "greenhouse",
       "file": "greenhouse-anthropic-2026-10.html",
       "host": "job-boards.greenhouse.io",
       "capturedAt": "2026-10-19",
-      "sanitizedBy": "manual"
+      "sanitizedBy": "manual",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Application",
+          "file": "greenhouse-anthropic-2026-10.html"
+        },
+        {
+          "step": 2,
+          "name": "Additional Disclosures",
+          "file": "greenhouse-anthropic-2026-10-step2.html"
+        }
+      ]
     },
     {
       "portal": "icims",
@@ -46,21 +82,57 @@
       "file": "lever-acme-2026-12.html",
       "host": "jobs.lever.co",
       "capturedAt": "2026-12-11",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Application",
+          "file": "lever-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Additional Questions & Legal",
+          "file": "lever-acme-2026-12-step2.html"
+        }
+      ]
     },
     {
       "portal": "rippling",
       "file": "rippling-acme-2026-12.html",
       "host": "ats.rippling.com",
       "capturedAt": "2026-12-14",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Application",
+          "file": "rippling-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Additional Questions & Legal",
+          "file": "rippling-acme-2026-12-step2.html"
+        }
+      ]
     },
     {
       "portal": "smartrecruiters",
       "file": "smartrecruiters-acme-2026-12.html",
       "host": "jobs.smartrecruiters.com",
       "capturedAt": "2026-12-14",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Application",
+          "file": "smartrecruiters-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Additional Questions & Legal",
+          "file": "smartrecruiters-acme-2026-12-step2.html"
+        }
+      ]
     },
     {
       "portal": "successfactors",
@@ -86,7 +158,19 @@
       "file": "taleo-acme-2026-12.html",
       "host": "acme.taleo.net",
       "capturedAt": "2026-12-14",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Application",
+          "file": "taleo-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Additional Questions & Legal",
+          "file": "taleo-acme-2026-12-step2.html"
+        }
+      ]
     },
     {
       "portal": "workday",

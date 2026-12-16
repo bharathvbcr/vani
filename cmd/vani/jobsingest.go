@@ -964,7 +964,7 @@ func ingestLabelDirs(configPath string) ([]string, error) {
 func drainInbox(ctx context.Context, led ledger.Ledger, stateDir string, labelDirs []string, protect func(posting.Key) bool) (drainResult, error) {
 	var res drainResult
 	rec := pipeline.NewReconciler(led)
-	res.WorkedOnNote = protectReconciler(rec, led, stateDir, labelDirs, protect)
+	workedNote := protectReconciler(rec, led, stateDir, labelDirs, protect)
 	seen := map[posting.Key]bool{}
 	var keys []posting.Key
 	rep, err := inbox.Drain(ctx, filepath.Join(stateDir, inbox.Dir), inboxDrainLimit, func(b inbox.Batch) error {
@@ -990,6 +990,7 @@ func drainInbox(ctx context.Context, led ledger.Ledger, stateDir string, labelDi
 		return nil
 	})
 	res.Report = rep
+	res.WorkedOnNote = workedNote()
 	for _, k := range keys {
 		if r, ok := led.Get(k); ok && r.Status == posting.Live {
 			res.Live = append(res.Live, k)

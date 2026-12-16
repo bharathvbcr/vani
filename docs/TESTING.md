@@ -127,17 +127,17 @@ trusted for accessibility, so they skip, and `release.sh` now runs them (`--ui`)
 
 ## Deduplication replay evaluation
 
-`TestNearDupLedgerReplayEval` (`internal/pipeline/neardup_eval_test.go`) replays a hand-written,
-synthetic multi-day ledger (`internal/pipeline/testdata/dedup_replay/archive.json`: made-up companies,
-keys and token text, no real posting) day by day through `RepairWrongWayFolds` and
-`AnnotateNearDuplicates` with the production `NearDupOptions` callbacks, scores the folds against
-the archive's ground-truth clusters, and fails when precision, recall, F1 or the false-merge rate moves
-past the tolerances in `baseline.json`. A day the stage's deadline cuts (`Partial`) fails the
-replay instead of reporting metrics. The harness lives in `_test.go` files only.
+Two decoupled, offline, synthetic evaluation suites run under `go test ./internal/pipeline` (both live in `_test.go` files and `testdata/` only, with no production binary impact and no network calls):
 
-Never build or refresh the archive from the owner's ledger, sanitized or not: add synthetic events by
-hand. After an intended change to the metrics, rewrite the baseline and review its diff:
+1. **Directional ledger & lifecycle replay (`TestNearDupLedgerReplayEval`)** (`internal/pipeline/neardup_eval_test.go`): replays a hand-written, synthetic multi-day ledger (`internal/pipeline/testdata/dedup_replay/archive.json`: made-up companies, keys and token text, no real posting) day by day through `RepairWrongWayFolds` and `AnnotateNearDuplicates` with the production `NearDupOptions` callbacks. It covers lexical, widened, `exact-identity`, and lifecycle policy cases, scores pairwise cluster metrics, directional `SurvivorAccuracy` (overall and per-category), and per-posting lifecycle expectations (`kept`, `carried_over`, `waiting`, `repaired`), and fails when any metric moves past the tolerances in `internal/pipeline/testdata/dedup_replay/baseline.json`. A day the stage's deadline cuts (`Partial`) fails the replay instead of reporting metrics.
+2. **Semantic similarity replay (`TestNearDupSemanticReplayEval`)** (`internal/pipeline/dedup_semantic_eval_test.go`): replays a dedicated hand-written synthetic corpus (`internal/pipeline/testdata/dedup_semantic/corpus.json`) using a deterministic offline embedder to evaluate `semantic.NewSimilarity`, `semantic.NewTitledSimilarity`, `semantic.TitleIndex` disambiguation and ambiguity handling, `semantic.NewCachedDupVectorLookup`, contrast vetoes (`AnnDupVeto`), circuit-breaker limits (`NearDupSimilarityBreaker`), and strict Rule 7 non-demotion invariants against its own baseline (`internal/pipeline/testdata/dedup_semantic/baseline.json`). Updating semantic fixtures never churns the ledger replay baseline.
+
+Never build or refresh either archive/corpus from the owner's ledger, sanitized or not: add synthetic events by hand. After an intended change to either suite's metrics, rewrite its baseline independently and review the diff:
 
 ```sh
+# Refresh ledger replay baseline:
 VANI_UPDATE_DEDUP_BASELINE=1 go -C <repo> test -count=1 -run '^TestNearDupLedgerReplayEval$' ./internal/pipeline/
+
+# Refresh semantic replay baseline:
+VANI_UPDATE_SEMANTIC_DEDUP_BASELINE=1 go -C <repo> test -count=1 -run '^TestNearDupSemanticReplayEval$' ./internal/pipeline/
 ```

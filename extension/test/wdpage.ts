@@ -4,7 +4,9 @@
 import { FDocument, FElement, FInput, userEvent } from "./wddom";
 
 /** How the widget takes a value. events: typing inserts and fires input (today's model). keys: the widget handles keydown itself
- * (preventDefault, sets .value from script, no input event: H2). inert: neither keys nor input events change its state. */
+ * (preventDefault, sets .value from script, no input event: H2). inert: no key and no script's input event changes its state; a
+ * person's (trusted) input event is taken and shown in the display box, as a person typing on the real page is (added with #648, whose
+ * reads trust the display box over input.value). */
 export type Behaviour = "events" | "keys" | "inert";
 /** How the real input is laid out. visible; overlay: transparent (opacity 0) under/over the display box; offscreen: 0 px wide,
  * parked outside the viewport. The display box and the wrapper stay visible in all three (H1). */
@@ -28,8 +30,9 @@ export interface DateWidget { field: FElement; wrapper: FElement; parts: FInput[
  * a keys widget takes no key at all. yearResetsMonth: a keys widget clears its month when the year's last digit lands.
  * replacesMonthDisplay: the same, by putting a new month display node (showing its mask) in place of the old one, which keeps its
  * digits off the page. monthSetsYear: a keys widget sets its year to this whenever a month digit lands and the month reads 1-12 (a later part's write
- * moving a part already written). All INFERRED failure shapes for the write and put-back paths, not read live. */
-export interface PageOpts { behaviour: Behaviour; layout: Layout; naming: Naming; counters: number[]; eduCounters: number[]; host: string; prefill?: Record<string, string>; keysOnly?: boolean; yearIgnores?: boolean; monthSetsYear?: string; noFieldset?: boolean; fullIgnores?: boolean; yearResetsMonth?: boolean; replacesMonthDisplay?: boolean }
+ * moving a part already written). displayOnly: a keys widget updates displays[i].textContent while keeping p.value empty.
+ * All INFERRED failure shapes for the write and put-back paths, not read live. */
+export interface PageOpts { behaviour: Behaviour; layout: Layout; naming: Naming; counters: number[]; eduCounters: number[]; host: string; prefill?: Record<string, string>; keysOnly?: boolean; yearIgnores?: boolean; monthSetsYear?: string; noFieldset?: boolean; fullIgnores?: boolean; yearResetsMonth?: boolean; replacesMonthDisplay?: boolean; displayOnly?: boolean }
 export interface Page { doc: FDocument; we: Array<{ from: DateWidget; to: DateWidget }>; edu: Array<{ from: DateWidget; to: DateWidget }>; next: FElement }
 
 export const MASK: Record<"month" | "year", string> = { month: "MM", year: "YYYY" };
@@ -37,20 +40,20 @@ export const MAXLEN: Record<"month" | "year", number> = { month: 2, year: 4 };
 let uid = 0;
 
 /** The announcement as the real page words it: "current value is 6/2020" (month not padded), the mask where empty ("current value is YYYY"). */
-export function announce(w: DateWidget): string {
-  const parts = w.roles.map((r, i) => { const v = w.parts[i]!.value; return v ? String(Number(v)) : MASK[r]; });
+export function announce(w: DateWidget, displayOnly = false): string {
+  const parts = w.roles.map((r, i) => { const v = displayOnly ? held(r, w.typed[i]!) : w.parts[i]!.value; return v ? String(Number(v)) : MASK[r]; });
   return `current value is ${parts.join("/")}`;
 }
 
 /** What the real page shows and holds: the display box zero-pads the month ("06") while the input's value is unpadded ("6"). */
-export function sync(w: DateWidget, doc: FDocument): void {
+export function sync(w: DateWidget, doc: FDocument, displayOnly = false): void {
   w.roles.forEach((r, i) => {
-    const v = w.parts[i]!.value;
+    const v = displayOnly ? held(r, w.typed[i]!) : w.parts[i]!.value;
     w.displays[i]!.textContent = v === "" ? MASK[r] : r === "month" && /^\d+$/.test(v) ? v.padStart(2, "0") : v;
     w.parts[i]!.setAttribute("aria-valuetext", v === "" ? MASK[r] : v);
     if (v === "") w.parts[i]!.removeAttribute("aria-valuenow"); else w.parts[i]!.setAttribute("aria-valuenow", v);
   });
-  w.ann.textContent = announce(w);
+  w.ann.textContent = announce(w, displayOnly);
   void doc;
 }
 
@@ -105,17 +108,17 @@ export function dateWidget(doc: FDocument, o: PageOpts, field: string, prefix: s
     if (o.behaviour === "keys" && !(o.yearIgnores === true && role === "year")) {
       p.addEventListener("keydown", e => {
         // Backspace deletes the last digit (a spinbutton segment's usual key; INFERRED for Workday, not read live).
-        if (e.key === "Backspace" && o.keysOnly !== true) { e.preventDefault(); typed[i] = typed[i]!.slice(0, -1); p.value = held(role, typed[i]!); sync(w, doc); return; }
+        if (e.key === "Backspace" && o.keysOnly !== true) { e.preventDefault(); typed[i] = typed[i]!.slice(0, -1); if (o.displayOnly !== true) p.value = held(role, typed[i]!); sync(w, doc, o.displayOnly === true); return; }
         if (!/^\d$/.test(e.key ?? "")) return;
         e.preventDefault();
         // fullIgnores: a segment that already holds all its digits takes no more until cleared (INFERRED, not read live).
         if (o.fullIgnores === true && typed[i]!.length >= MAXLEN[role]) return;
         typed[i] = (typed[i]! + e.key).slice(-MAXLEN[role]);
-        p.value = held(role, typed[i]!); // from script: no input event follows
+        if (o.displayOnly !== true) p.value = held(role, typed[i]!); // from script: no input event follows
         const mi = roles.indexOf("month");
         const yi = roles.indexOf("year");
-        if (o.monthSetsYear !== undefined && role === "month" && Number(typed[i]) >= 1 && Number(typed[i]) <= 12 && yi >= 0) { typed[yi] = o.monthSetsYear; parts[yi]!.value = held("year", o.monthSetsYear); }
-        if (o.yearResetsMonth === true && role === "year" && typed[i]!.length === MAXLEN.year && mi >= 0) { typed[mi] = ""; parts[mi]!.value = held("month", ""); }
+        if (o.monthSetsYear !== undefined && role === "month" && Number(typed[i]) >= 1 && Number(typed[i]) <= 12 && yi >= 0) { typed[yi] = o.monthSetsYear; if (o.displayOnly !== true) parts[yi]!.value = held("year", o.monthSetsYear); }
+        if (o.yearResetsMonth === true && role === "year" && typed[i]!.length === MAXLEN.year && mi >= 0) { typed[mi] = ""; if (o.displayOnly !== true) parts[mi]!.value = held("month", ""); }
         if (o.replacesMonthDisplay === true && role === "year" && typed[i]!.length === MAXLEN.year && mi >= 0) {
           const old = displays[mi]!, parent = old.parentElement!;
           const fresh = doc.el("div", { "aria-hidden": "true", "data-automation-id": "dateSectionMonth-display" }, MASK.month);
@@ -123,12 +126,13 @@ export function dateWidget(doc: FDocument, o: PageOpts, field: string, prefix: s
           fresh.parentNode = parent;
           old.parentNode = null;
           displays[mi] = fresh;
-          typed[mi] = ""; parts[mi]!.value = held("month", "");
+          typed[mi] = ""; if (o.displayOnly !== true) parts[mi]!.value = held("month", "");
         }
-        sync(w, doc);
+        sync(w, doc, o.displayOnly === true);
       });
     }
     if (o.behaviour === "events") p.addEventListener("input", () => { typed[i] = p.value; sync(w, doc); });
+    if (o.behaviour === "inert") p.addEventListener("input", e => { if (!e.trusted) return; typed[i] = p.value; sync(w, doc); });
   });
   // The calendar (H3, INFERRED): a trusted click on the icon opens a popup appended to the body, outside the field; a click on a day
   // sets every part from script, with no input event.
@@ -139,16 +143,16 @@ export function dateWidget(doc: FDocument, o: PageOpts, field: string, prefix: s
     day.addEventListener("click", () => {
       const iso = pop.getAttribute("data-test-pick") ?? "";
       const [y = "", m = ""] = iso.split("-");
-      roles.forEach((r, k) => { typed[k] = r === "year" ? y : m; parts[k]!.value = held(r, typed[k]!); });
-      sync(w, doc);
+      roles.forEach((r, k) => { typed[k] = r === "year" ? y : m; if (o.displayOnly !== true) parts[k]!.value = held(r, typed[k]!); });
+      sync(w, doc, o.displayOnly === true);
       pop.remove();
     });
     pop.append(day);
     doc.body.append(pop);
   });
   const pre = o.prefill?.[id];
-  if (pre) { const [y = "", m = ""] = pre.split("-"); roles.forEach((r, k) => { typed[k] = r === "year" ? y : m; parts[k]!.value = held(r, typed[k]!); }); }
-  sync(w, doc);
+  if (pre) { const [y = "", m = ""] = pre.split("-"); roles.forEach((r, k) => { typed[k] = r === "year" ? y : m; if (o.displayOnly !== true) parts[k]!.value = held(r, typed[k]!); }); }
+  sync(w, doc, o.displayOnly === true);
   return w;
 }
 

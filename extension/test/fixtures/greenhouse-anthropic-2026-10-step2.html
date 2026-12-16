@@ -1,0 +1,36 @@
+<!-- Synthetic greenhouse Step-2 fixture (job-boards.greenhouse.io), created 2026-12-15. Scripts, remote URLs, CSRF tokens, and personal data omitted. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Application — Additional Disclosures (Step 2)</title>
+</head>
+<body>
+  <div class="application--form">
+    <h1>Additional Disclosures — Step 2</h1>
+    <form id="greenhouse-step2-form" action="#" method="post">
+      <div class="field">
+        <label for="gh-notice">Required transition notice window</label>
+        <input id="gh-notice" name="noticeWindow" type="text" value="">
+      </div>
+      <div class="field">
+        <label for="gh-arb">Arbitration Agreement<span aria-hidden="true">*</span></label>
+        <select id="gh-arb" name="arbitrationAgreement" required>
+          <option value="">Select...</option>
+          <option value="I agree">I agree</option>
+          <option value="I do not agree">I do not agree</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="gh-ai-policy">AI policy for applications<span aria-hidden="true">*</span></label>
+        <select id="gh-ai-policy" name="aiPolicyConsent" required>
+          <option value="">Select...</option>
+          <option value="Yes">Yes</option>
+          <option value="No">No</option>
+        </select>
+      </div>
+      <button type="submit" id="gh-submit-step2">Submit Application</button>
+    </form>
+  </div>
+</body>
+</html>

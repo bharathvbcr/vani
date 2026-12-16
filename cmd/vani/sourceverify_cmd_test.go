@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,6 +63,40 @@ func TestVerifySourceReportsAReadinessWriteFailure(t *testing.T) {
 	}
 }
 
+// A quarantine that could not be saved changes nothing the scheduler reads:
+// the result reports the tier still on disk, with both errors kept.
+func TestVerifySourceReportsPersistedTierWhenQuarantineIsNotSaved(t *testing.T) {
+	stateDir := t.TempDir()
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	if err := saveBoardReadiness(stateDir, posting.ZipRecruiter, sources.ReadinessVerified, "earlier probe", at); err != nil {
+		t.Fatal(err)
+	}
+	// A directory where the lock file goes makes the next save fail at once.
+	lockPath := readinessPath(stateDir) + ".lock"
+	if err := os.Remove(lockPath); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(lockPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	blocked := funcDoer(func(*http.Request) (*http.Response, error) {
+		return jsonResp(403, `{"error":"blocked"}`), nil
+	})
+	res := verifySourceWith(context.Background(), posting.ZipRecruiter, blocked, verifyOptions{StateDir: stateDir})
+	if res.OK {
+		t.Fatalf("expected failure on 403: %+v", res)
+	}
+	if !strings.Contains(res.Error, "refused") || !strings.Contains(res.Error, "readiness was not saved") {
+		t.Errorf("error = %q, want the probe failure and the save error", res.Error)
+	}
+	if got, _ := readinessOf(stateDir, posting.ZipRecruiter); got.Tier != sources.ReadinessVerified {
+		t.Fatalf("persisted tier = %q, want verified (the save failed)", got.Tier)
+	}
+	if res.Tier != sources.ReadinessVerified {
+		t.Errorf("tier = %q, want the persisted verified tier", res.Tier)
+	}
+}
+
 // Two commands saving different boards at once both keep their decision.
 func TestSaveBoardReadinessKeepsConcurrentDecisions(t *testing.T) {
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
@@ -93,9 +128,9 @@ func TestSaveBoardReadinessKeepsConcurrentDecisions(t *testing.T) {
 // failing, say) still shows which check failed: the text lists the checks and
 // the JSON reply is the result itself, checks included, with a nonzero exit.
 func TestReplyVerifyKeepsFailedChecks(t *testing.T) {
-	res := verifyResult{
+	res := sources.VerifyResult{
 		ATS: posting.Dice, Name: "Dice", Tier: sources.ReadinessUnverified,
-		Checks: []verifyCheck{
+		Checks: []sources.VerifyCheck{
 			{Name: "payload_shape", OK: true, Detail: "ok"},
 			{Name: "paging", OK: false, Detail: "page 2 timed out"},
 		},
@@ -114,7 +149,7 @@ func TestReplyVerifyKeepsFailedChecks(t *testing.T) {
 	if err == nil {
 		t.Fatal("json: a failed verification returned no error")
 	}
-	var got verifyResult
+	var got sources.VerifyResult
 	if jerr := json.Unmarshal(out.Bytes(), &got); jerr != nil {
 		t.Fatalf("json reply %q: %v", out.String(), jerr)
 	}

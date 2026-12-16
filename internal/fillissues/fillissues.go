@@ -16,10 +16,13 @@ import (
 	"io"
 	"math"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
 const (
@@ -626,6 +629,91 @@ type hostAcc struct {
 	submitPostMissed int
 }
 
+// workdaySharedHostRE mirrors extension/src/applied.ts WORKDAY_SHARED_HOST.
+var workdaySharedHostRE = regexp.MustCompile(`^wd[0-9]{1,3}\.myworkdaysite\.com$`)
+
+// atsPortalDomains mirrors ATS_DOMAINS in extension/src/jobsites.ts.
+// Parity with TypeScript is verified against extension/test/vectors/portal-hosts.json.
+var atsPortalDomains = []struct {
+	portal  string
+	domains []string
+}{
+	{"workday", []string{"myworkdayjobs.com", "workday.com", "myworkday.com"}},
+	{"greenhouse", []string{"greenhouse.io"}},
+	{"lever", []string{"lever.co"}},
+	{"ashby", []string{"ashbyhq.com"}},
+	{"smartrecruiters", []string{"smartrecruiters.com"}},
+	{"taleo", []string{"taleo.net", "oraclecloud.com"}},
+	{"icims", []string{"icims.com"}},
+	{"bamboohr", []string{"bamboohr.com"}},
+	{"rippling", []string{"rippling-ats.com", "rippling.com"}},
+	{"successfactors", []string{"successfactors.com", "successfactors.eu", "sapsf.com", "sapsf.eu"}},
+}
+
+func normHost(host string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+}
+
+func matchesDomain(host, domain string) bool {
+	return host == domain || strings.HasSuffix(host, "."+domain)
+}
+
+// classifyHost mirrors classifyHost in extension/src/jobsites.ts for the 10 ATS portals
+// and 4 job boards (backed by internal/posting's synced aggregator table). Returns ""
+// when host does not match any known portal.
+func classifyHost(host string) string {
+	h := normHost(host)
+	if h == "" {
+		return ""
+	}
+	if workdaySharedHostRE.MatchString(h) {
+		return "workday"
+	}
+	for _, entry := range atsPortalDomains {
+		for _, d := range entry.domains {
+			if matchesDomain(h, d) {
+				return entry.portal
+			}
+		}
+	}
+	switch posting.AggregatorSourceOfHost(h).Name {
+	case "LinkedIn":
+		return "linkedin"
+	case "Glassdoor":
+		return "glassdoor"
+	case "Naukri":
+		return "naukri"
+	case "Indeed":
+		// jobsites.ts matches Indeed against the once-normalized host, while
+		// LinkedIn, Glassdoor and Naukri go through jobSiteOf, which trims
+		// a second trailing dot; posting's lookup trims that second dot for
+		// all four, so a host still ending in "." here is not Indeed in TS.
+		if strings.HasSuffix(h, ".") {
+			return ""
+		}
+		return "indeed"
+	default:
+		return ""
+	}
+}
+
+// effectivePortal returns the portal used for filtering and grouping ln without mutating
+// ln or the log on disk. Stored non-"other" portals (including content-script values like
+// "generic_ats" and "general") are preserved verbatim; historical "other" rows fall back
+// to classifying ln.Host first and ln.TopHost second.
+func effectivePortal(ln *Line) string {
+	if ln.Report.Portal != "other" {
+		return ln.Report.Portal
+	}
+	if p := classifyHost(ln.Host); p != "" {
+		return p
+	}
+	if p := classifyHost(ln.TopHost); p != "" {
+		return p
+	}
+	return "other"
+}
+
 // Aggregate groups the log. Issues sort by count, then most recent, and a row is marked PossiblyFixed when its host
 // has a later release (build, or version when a build is missing) with the same trigger whose report lacks it and
 // looked at the form (examinedForm).
@@ -641,14 +729,15 @@ func Aggregate(l *Log, opt Options) Result {
 		if last.IsZero() || !ln.when.Before(last) {
 			last, res.LastAt = ln.when, ln.At
 		}
-		if opt.Portal != "" && ln.Report.Portal != opt.Portal {
+		portal := effectivePortal(ln)
+		if opt.Portal != "" && portal != opt.Portal {
 			continue
 		}
 		if opt.Host != "" && ln.Host != opt.Host && ln.TopHost != opt.Host {
 			continue
 		}
 		res.Matched++
-		k := [2]string{ln.Report.Portal, ln.Host}
+		k := [2]string{portal, ln.Host}
 		a := accs[k]
 		if a == nil {
 			a = &hostAcc{host: Host{Host: ln.Host, Exits: map[string]int{}, Triggers: map[string]int{}}, issues: map[issueKey]*Issue{}, errs: map[errKey]*ErrorGroup{}}

@@ -47,6 +47,37 @@ var (
 	ErrRobotsTooLarge = errors.New("page: robots.txt exceeds the size limit")
 )
 
+// OffHostRedirectError is returned (possibly wrapped) when a fetch on Domain
+// is redirected to Target on a different host: a robots.txt read whose
+// redirect the egress doer refused (Err wraps egress.ErrNotAllowed), or a
+// same-host fetch (package site) that refuses to follow the redirect (Err is
+// nil). Target is the validated redirect target; it was not requested. The
+// one type serves page, site and resolve, so a caller matches it once.
+type OffHostRedirectError struct {
+	Domain string
+	Target *url.URL
+	Err    error
+	// Robots is true when the redirect came from Domain's robots.txt read:
+	// Target is then a policy file (any path, "/static/robots.txt" too), never
+	// the page the caller asked for, so a retry keeps the caller's own path.
+	Robots bool
+}
+
+func (e *OffHostRedirectError) Error() string {
+	host := ""
+	if e.Target != nil {
+		host = e.Target.Hostname()
+	}
+	if e.Err != nil {
+		return fmt.Sprintf("redirected off %s to %s: %v", e.Domain, host, e.Err)
+	}
+	return fmt.Sprintf("redirected off %s to %s", e.Domain, host)
+}
+
+func (e *OffHostRedirectError) Unwrap() error {
+	return e.Err
+}
+
 // crawlDelay fetches https://host/robots.txt through d and returns the
 // Crawl-delay it sets for Vani, in seconds (0 when it sets none).
 //
@@ -184,6 +215,9 @@ func readRobotsUncached(ctx context.Context, d egress.Doer, host string, timeout
 				if !errors.Is(err, srcutil.ErrRateLimited) {
 					return fail(fmt.Errorf("status %d, so %s: %w", se.Code, unknown, err))
 				}
+			}
+			if errors.Is(err, egress.ErrNotAllowed) && !strings.EqualFold(current.Hostname(), host) {
+				return fail(&OffHostRedirectError{Domain: host, Target: current, Err: err, Robots: true})
 			}
 			return fail(err)
 		}

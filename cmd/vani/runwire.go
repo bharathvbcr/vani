@@ -77,7 +77,10 @@ func baseAdvancePlan(kind advanceKind, limit, workers int, warn func(string, ...
 //	            US first: the tuned --us-first   US first: advance_us_first
 //	            or advance_us_first
 //	FillFunnel  yes (the run record + warnings)    yes (warnings; it keeps no record)
-func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy, protect func(posting.Key) bool) pipeline.AdvancePlan {
+//
+// extra joins a run's order options (kindRun only): the run passes
+// withNotesPaused so the starvation guard sees its notes gate.
+func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy, protect func(posting.Key) bool, extra ...orderOption) pipeline.AdvancePlan {
 	w.mu.Lock()
 	limit, workers := w.cfg.AdvanceLimit(), w.cfg.AdvanceWorkers()
 	capOverride, workersOverride, listOnly := w.tuned.Advance, w.tuned.Workers, w.tuned.ListOnly
@@ -102,7 +105,9 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy, protec
 		// The semantic order reads the cache the warm before the advance phase
 		// fills, so it is resolved when the phase orders, not when it is planned.
 		slots := withSlots(p.Limit)
-		p.Order = func(todo, all []ledger.Record) { orderAdvance(todo, all, rank, w.advanceOrder(), usFirst, slots) }
+		p.Order = func(todo, all []ledger.Record) {
+			orderAdvance(todo, all, rank, append([]orderOption{w.advanceOrder(), usFirst, slots}, extra...)...)
+		}
 		scopeAdvance(&p, tuned, w.warnf)
 	case kindInbox:
 		// An inbox poll is not a run and takes no run options; the config's
@@ -368,7 +373,11 @@ func (w *wired) runOnce(ctx context.Context) error {
 			w.noteLive(runProgress{Stage: progressLogos})
 			w.refreshLogos(ctx)
 		},
-		Plan: func() pipeline.AdvancePlan { return w.advancePlan(kindRun, runner.Policy, protect) },
+		// The starvation guard reads whether this run's notes are paused when
+		// it orders, after the pre-advance drain that may pause them.
+		Plan: func() pipeline.AdvancePlan {
+			return w.advancePlan(kindRun, runner.Policy, protect, withNotesPaused(runner.Notes.Paused))
+		},
 		Warm: func(ctx context.Context) {
 			w.noteLive(runProgress{Stage: progressWarm})
 			w.warmBeforeAdvance(ctx, w.led.All(), runner.Policy.PrefilterDropperProtected(protect))

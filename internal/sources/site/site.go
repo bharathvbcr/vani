@@ -61,6 +61,10 @@ var (
 	errBodyTooLarge = errors.New("site: response body exceeds size limit")
 )
 
+// OffHostRedirectError is page.OffHostRedirectError: a fetch on Domain was
+// redirected to Target on another host, which site never requests.
+type OffHostRedirectError = page.OffHostRedirectError
+
 // Options tunes bounded site discovery. Zero fields use the package's exported
 // bounds; positive fields above those bounds are capped at them.
 type Options struct {
@@ -91,6 +95,9 @@ type Result struct {
 	Capped           bool
 	Candidates       []Candidate
 	Notes            []string
+	// RedirectTarget is set when the homepage redirected off-host and discovery
+	// found no candidates, pages, or sitemaps on Domain.
+	RedirectTarget *url.URL
 }
 
 type resolvedOptions struct {
@@ -255,6 +262,9 @@ func discover(
 	if capped {
 		res.Capped = true
 	}
+	if len(res.Candidates) == 0 && res.PagesRead == 0 && res.SitemapsRead == 0 && scanRes.homepageRedirect != nil {
+		res.RedirectTarget = scanRes.homepageRedirect
+	}
 	res.Notes = append(res.Notes, candNotes...)
 
 	return res, nil
@@ -348,7 +358,7 @@ func resolveSameHostRedirect(base *url.URL, rawLoc, domain string) (*url.URL, er
 		return nil, err
 	}
 	if !strings.EqualFold(next.Hostname(), domain) {
-		return nil, fmt.Errorf("redirected off %s to %s", domain, next.Hostname())
+		return nil, &OffHostRedirectError{Domain: domain, Target: next}
 	}
 	return next, nil
 }
@@ -432,7 +442,7 @@ func fetchSameHost(
 		}
 
 		if x.FinalURL != nil && !strings.EqualFold(x.FinalURL.Hostname(), domain) {
-			return fetchResponse{}, fmt.Errorf("site: %s redirected off %s to %s", currentURL, domain, x.FinalURL.Hostname())
+			return fetchResponse{}, fmt.Errorf("site: %s: %w", currentURL, &OffHostRedirectError{Domain: domain, Target: x.FinalURL})
 		}
 
 		if page.IsRedirectStatus(x.Status) {
@@ -575,6 +585,35 @@ func resolveCandidates(
 	return cands, capped, notes
 }
 
+// MatchStructuredBoard deterministically matches u to a supported structured
+// ATS board (Greenhouse embed, sources.BoardFromURL, TalentBrew on domain,
+// Avature, or Eightfold) with zero network requests.
+func MatchStructuredBoard(u *url.URL, domain string) (sources.Board, bool) {
+	return matchStructuredBoard(u, domain)
+}
+
+// MatchAuthoritativeBoard is MatchStructuredBoard limited to URLs on the ATS
+// vendor's own host (sources.BoardFromURL, a Greenhouse embed, *.avature.net,
+// *.eightfold.ai), where the URL alone names the board. The path-shape matches
+// on any other host (TalentBrew and Avature paths on domain, Eightfold's
+// careers.* /careers?domain= form) are guesses only the page can confirm, so
+// they are not returned here.
+func MatchAuthoritativeBoard(u *url.URL, domain string) (sources.Board, bool) {
+	b, ok := matchStructuredBoard(u, domain)
+	if !ok {
+		return sources.Board{}, false
+	}
+	host := strings.ToLower(u.Hostname())
+	if _, known, err := sources.BoardFromURL(u); known && err == nil {
+		return b, true
+	}
+	if host == "boards.greenhouse.io" || host == "job-boards.greenhouse.io" ||
+		strings.HasSuffix(host, ".avature.net") || strings.HasSuffix(host, ".eightfold.ai") {
+		return b, true
+	}
+	return sources.Board{}, false
+}
+
 func matchStructuredBoard(u *url.URL, domain string) (sources.Board, bool) {
 	if u == nil {
 		return sources.Board{}, false
@@ -685,8 +724,10 @@ func matchEightfoldURL(u *url.URL, host string, segs []string, domain string) (s
 		}
 		if hostRE.MatchString(queryDomain) {
 			token = queryDomain
+		} else if ld := strings.ToLower(strings.TrimSpace(domain)); hostRE.MatchString(ld) && !strings.HasSuffix(ld, ".eightfold.ai") && ld != "eightfold.ai" {
+			token = ld
 		} else {
-			token = domain
+			return sources.Board{}, false
 		}
 	case strings.HasPrefix(host, "careers.") && len(segs) > 0 && strings.EqualFold(segs[0], "careers"):
 		if !hostRE.MatchString(queryDomain) {

@@ -1197,8 +1197,8 @@ func TestNearDupAgencyFullTextProbeIgnoresIneligiblePreambleHits(t *testing.T) {
 	if len(preamble) <= textsim.DefaultMaxBytes {
 		t.Fatalf("preamble is %d bytes, want > %d", len(preamble), textsim.DefaultMaxBytes)
 	}
-	decoyFPs := streamBottomKShingles(decoyDesc, textsim.DefaultMaxBytes, nearDupAgencyFingerprints, nil)
-	queryFPs := agencyQueryFingerprints(preamble+jd, textsim.DefaultMaxBytes)
+	decoyFPs := streamBottomKShingles("", decoyDesc, textsim.DefaultMaxBytes, nearDupAgencyFingerprints, nil)
+	queryFPs := agencyQueryFingerprints("", preamble+jd, textsim.DefaultMaxBytes)
 	sharedFP := false
 	for _, h := range decoyFPs {
 		for _, q := range queryFPs {

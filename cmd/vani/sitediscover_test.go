@@ -646,3 +646,193 @@ type siteFuncDoer func(context.Context, *http.Request) (*http.Response, error)
 func (f siteFuncDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
 	return f(ctx, req)
 }
+
+func TestCanonicalWWWSiblingHelper(t *testing.T) {
+	cases := []struct {
+		from, to string
+		want     bool
+	}{
+		{"acme.com", "www.acme.com", true},
+		{"www.acme.com", "acme.com", true},
+		{"ACME.COM", "WWW.ACME.COM", true},
+		{"sub.acme.com", "www.sub.acme.com", true},
+		{"acme.com", "acme.com", false},
+		{"acme.com", "careers.acme.com", false},
+		{"acme.com", "other.example", false},
+		{"acme.com", "www.other.com", false},
+		{"www.acme.com", "www.www.acme.com", false},
+		{"www.www.acme.com", "www.acme.com", false},
+		{"com", "www.com", false},
+		{"127.0.0.1", "www.127.0.0.1", false},
+		{"", "www.acme.com", false},
+	}
+	for _, tc := range cases {
+		if got := isCanonicalWWWSibling(tc.from, tc.to); got != tc.want {
+			t.Errorf("isCanonicalWWWSibling(%q, %q) = %v, want %v", tc.from, tc.to, got, tc.want)
+		}
+	}
+}
+
+func TestSiteDiscoverCanonicalWWWRedirect(t *testing.T) {
+	t.Run("re-roots once from apex to www with --allow-host", func(t *testing.T) {
+		cfgPath, _ := setup(t)
+		mustCode(t, 0, "init")
+
+		var hostsRequested []string
+		old := newSiteDiscoverDoer
+		newSiteDiscoverDoer = func(domain string) (egress.Doer, error) {
+			return srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+				u, _ := url.Parse(r.URL)
+				hostsRequested = append(hostsRequested, u.Hostname())
+				if !strings.EqualFold(u.Hostname(), domain) {
+					return srctest.Reply{Err: egress.ErrNotAllowed}, true
+				}
+				switch r.URL {
+				case "https://acme.com/robots.txt":
+					return srctest.Reply{
+						Status: http.StatusMovedPermanently,
+						Header: http.Header{"Location": {"https://www.acme.com/robots.txt"}},
+					}, true
+				case "https://www.acme.com/robots.txt":
+					return srctest.Reply{Status: http.StatusOK, Body: []byte("User-agent: *\nAllow: /\n")}, true
+				case "https://www.acme.com/sitemap.xml":
+					return srctest.Reply{Status: http.StatusNotFound}, true
+				case "https://www.acme.com/":
+					return siteHTML(`<title>Acme</title><a href="/careers">Careers</a>`), true
+				case "https://www.acme.com/careers":
+					return srctest.Reply{
+						Status: http.StatusFound,
+						Header: http.Header{"Location": {"https://boards.greenhouse.io/acme"}},
+					}, true
+				default:
+					return srctest.Reply{Status: http.StatusNotFound}, true
+				}
+			}), nil
+		}
+		t.Cleanup(func() { newSiteDiscoverDoer = old })
+
+		o, e := mustCode(t, 0, "watchlist", "discover", "--site", "acme.com", "--allow-host", "--json")
+		if !strings.Contains(e, "added www.acme.com to allowed_hosts") {
+			t.Errorf("stderr = %q, want added www.acme.com notice", e)
+		}
+		doc := siteDiscoverJSONOf(t, o)
+		if doc.Domain != "www.acme.com" {
+			t.Fatalf("doc.Domain = %q, want www.acme.com", doc.Domain)
+		}
+		if len(doc.Candidates) != 1 || doc.Candidates[0].ATS != "gh" || doc.Candidates[0].Token != "acme" || doc.Candidates[0].Domain != "www.acme.com" {
+			t.Fatalf("candidates = %+v, want gh/acme domain=www.acme.com", doc.Candidates)
+		}
+		cfg := watchlistOf(t, cfgPath)
+		if !slices.Contains(cfg.AllowedHosts, "www.acme.com") {
+			t.Errorf("allowed_hosts = %v, want www.acme.com persisted", cfg.AllowedHosts)
+		}
+		if slices.Contains(hostsRequested, "boards.greenhouse.io") {
+			t.Errorf("contacted ATS host: %v", hostsRequested)
+		}
+	})
+
+	t.Run("refuses unallowed www redirect without --allow-host", func(t *testing.T) {
+		cfgPath, _ := setup(t)
+		mustCode(t, 0, "init")
+		cfg := watchlistOf(t, cfgPath)
+		cfg.AllowedHosts = append(cfg.AllowedHosts, "acme.com")
+		writeConfig(t, cfgPath, cfg)
+
+		var hostsRequested []string
+		old := newSiteDiscoverDoer
+		newSiteDiscoverDoer = func(domain string) (egress.Doer, error) {
+			return srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+				u, _ := url.Parse(r.URL)
+				hostsRequested = append(hostsRequested, u.Hostname())
+				if r.URL == "https://acme.com/robots.txt" {
+					return srctest.Reply{
+						Status: http.StatusMovedPermanently,
+						Header: http.Header{"Location": {"https://www.acme.com/robots.txt"}},
+					}, true
+				}
+				return srctest.Reply{Status: http.StatusNotFound}, true
+			}), nil
+		}
+		t.Cleanup(func() { newSiteDiscoverDoer = old })
+
+		_, stderr := mustCode(t, 1, "watchlist", "discover", "--site", "acme.com")
+		if !strings.Contains(stderr, "www.acme.com") || !strings.Contains(stderr, "--allow-host") {
+			t.Errorf("stderr = %q, want www.acme.com and --allow-host", stderr)
+		}
+		if slices.Contains(hostsRequested, "www.acme.com") {
+			t.Errorf("contacted unallowed www.acme.com: %v", hostsRequested)
+		}
+		after := watchlistOf(t, cfgPath)
+		if slices.Contains(after.AllowedHosts, "www.acme.com") {
+			t.Errorf("modified allowed_hosts without --allow-host: %v", after.AllowedHosts)
+		}
+	})
+
+	t.Run("never auto-allows non-www off-host redirects", func(t *testing.T) {
+		for _, target := range []string{"careers.acme.com", "other.example"} {
+			t.Run(target, func(t *testing.T) {
+				cfgPath, _ := setup(t)
+				mustCode(t, 0, "init")
+
+				var hostsRequested []string
+				old := newSiteDiscoverDoer
+				newSiteDiscoverDoer = func(domain string) (egress.Doer, error) {
+					return srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+						u, _ := url.Parse(r.URL)
+						hostsRequested = append(hostsRequested, u.Hostname())
+						if r.URL == "https://acme.com/robots.txt" {
+							return srctest.Reply{
+								Status: http.StatusMovedPermanently,
+								Header: http.Header{"Location": {"https://" + target + "/robots.txt"}},
+							}, true
+						}
+						return srctest.Reply{Status: http.StatusNotFound}, true
+					}), nil
+				}
+				t.Cleanup(func() { newSiteDiscoverDoer = old })
+
+				_, _ = mustCode(t, 1, "watchlist", "discover", "--site", "acme.com", "--allow-host")
+				if slices.Contains(hostsRequested, target) {
+					t.Errorf("contacted non-www redirect target %s: %v", target, hostsRequested)
+				}
+				after := watchlistOf(t, cfgPath)
+				if slices.Contains(after.AllowedHosts, target) {
+					t.Errorf("auto-allowed non-www target %s: %v", target, after.AllowedHosts)
+				}
+			})
+		}
+	})
+
+	t.Run("limits canonical retry to at most one attempt", func(t *testing.T) {
+		setup(t)
+		mustCode(t, 0, "init")
+
+		doerCalls := 0
+		old := newSiteDiscoverDoer
+		newSiteDiscoverDoer = func(domain string) (egress.Doer, error) {
+			doerCalls++
+			return srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+				switch r.URL {
+				case "https://acme.com/robots.txt":
+					return srctest.Reply{
+						Status: http.StatusMovedPermanently,
+						Header: http.Header{"Location": {"https://www.acme.com/robots.txt"}},
+					}, true
+				case "https://www.acme.com/robots.txt":
+					return srctest.Reply{
+						Status: http.StatusMovedPermanently,
+						Header: http.Header{"Location": {"https://acme.com/robots.txt"}},
+					}, true
+				default:
+					return srctest.Reply{Status: http.StatusNotFound}, true
+				}
+			}), nil
+		}
+		t.Cleanup(func() { newSiteDiscoverDoer = old })
+
+		_, _ = mustCode(t, 1, "watchlist", "discover", "--site", "acme.com", "--allow-host")
+		if doerCalls != 2 {
+			t.Errorf("doerCalls = %d, want 2 (initial + 1 canonical retry)", doerCalls)
+		}
+	})
+}

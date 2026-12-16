@@ -270,11 +270,10 @@ func matchOracleHCMURL(u *url.URL) (Board, bool, error) {
 	// Vanity hosts in front of Oracle Recruiting Cloud (e.g.
 	// enterpriseplatform.dell.com/hcmUI/CandidateExperience/en/sites/CX/jobs).
 	// Reject hosts that mimic {tenant}.fa[.{region}].oraclecloud.com.
-	if isCandidatePath && len(host) <= 253 && vanityHost.MatchString(host) && !strings.Contains(host, "oraclecloud.") {
-		labels := strings.Split(host, ".")
-		if len(labels) < 3 || labels[1] != "fa" {
-			tenant := labels[len(labels)-2]
-			if OracleHCMHostProblem(host, tenant) == "" {
+	if isCandidatePath && !strings.Contains(host, "oraclecloud.") {
+		if tenant, _, ok := oracleHCMVanityTenant(host); ok {
+			labels := strings.Split(host, ".")
+			if (len(labels) < 3 || labels[1] != "fa") && OracleHCMHostProblem(host, tenant) == "" {
 				return Board{ATS: posting.OracleHCM, Token: tenant + "/" + segs[4], Host: host,
 					Search: strings.TrimSpace(u.Query().Get("keyword"))}, true, nil
 			}
@@ -833,8 +832,8 @@ var adapterSpecs = []AdapterSpec{
 		Name: "ZipRecruiter",
 		Host: fixedHost("api.ziprecruiter.com"),
 		MatchURL: func(u *url.URL) (Board, bool, error) {
-			host := strings.ToLower(u.Hostname())
-			if host != "ziprecruiter.com" && host != "www.ziprecruiter.com" {
+			host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+			if !zipRecruiterHosts[host] {
 				return Board{}, false, nil
 			}
 			return Board{ATS: posting.ZipRecruiter, Token: "ziprecruiter"}, true, nil
@@ -847,8 +846,8 @@ var adapterSpecs = []AdapterSpec{
 		Name: "Dice",
 		Host: fixedHost("mcp.dice.com"),
 		MatchURL: func(u *url.URL) (Board, bool, error) {
-			host := strings.ToLower(u.Hostname())
-			if host != "dice.com" && host != "www.dice.com" {
+			host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+			if !diceHosts[host] {
 				return Board{}, false, nil
 			}
 			return Board{ATS: posting.Dice, Token: "dice"}, true, nil

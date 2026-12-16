@@ -178,7 +178,7 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 				}
 				s.Duplicate += n
 			}
-		case rendered && sourceHash(rec.Posting.Description) != sourceHash(p.Description):
+		case rendered && sourceHash(recordATS(rec), rec.Posting.Description) != sourceHash(postingATS(p), p.Description):
 			if score, keep := keepAcrossEdit(rec, p); keep {
 				if err := l.Append(ctx, keptEvent(rec, p, hash, now, score)); err != nil {
 					return s, err

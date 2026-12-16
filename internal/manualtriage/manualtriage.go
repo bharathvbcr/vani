@@ -90,6 +90,9 @@ var (
 	ErrFull = errors.New("manualtriage: store is full")
 	// ErrBusy means another writer held the lock for the whole wait.
 	ErrBusy = errors.New("manualtriage: store is busy")
+	// ErrSourceChanged means a transfer's source reading was cleared or
+	// replaced after the caller read it, so nothing was written.
+	ErrSourceChanged = errors.New("manualtriage: source reading changed")
 )
 
 // lockWait is how long a writer waits for the flock. A variable only so tests
@@ -439,6 +442,41 @@ func SetIfNoCurrent(dir string, rd Reading) (wrote bool, err error) {
 		return false, err
 	}
 	return wrote, nil
+}
+
+// TransferIfSourceUnchanged writes dst as SetIfNoCurrent does, but only while
+// src is still the reading stored for src.Key, checked under the same lock as
+// the write: a reading the owner cleared or replaced after the caller read it
+// is never published under another key. It returns ErrSourceChanged (and
+// writes nothing) when src is gone or different, and wrote=false with no
+// error when dst.Key already holds a current reading.
+func TransferIfSourceUnchanged(dir string, src, dst Reading) (wrote bool, err error) {
+	changed := false
+	err = writeWith(dir, setEvent(dst), func(r replayed) bool {
+		if cur, ok := r.m[src.Key]; !ok || !sameReading(cur, src) {
+			changed = true
+			return false
+		}
+		if cur, ok := r.m[dst.Key]; ok && cur.StateOfText(dst.Text) == Current {
+			return false
+		}
+		wrote = true
+		return true
+	})
+	if err != nil {
+		return false, err
+	}
+	if changed {
+		return false, ErrSourceChanged
+	}
+	return wrote, nil
+}
+
+// sameReading reports whether a and b are the same stored reading.
+func sameReading(a, b Reading) bool {
+	return a.Key == b.Key && a.Model == b.Model && a.At.Equal(b.At) && a.Text == b.Text && a.Prompt == b.Prompt &&
+		a.TextSHA256 == b.TextSHA256 && a.FixtureSHA == b.FixtureSHA && a.PromptHash == b.PromptHash &&
+		maps.Equal(a.Slots, b.Slots)
 }
 
 // Clear removes k's manual reading at now and reports whether there was one.

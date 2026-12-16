@@ -211,7 +211,7 @@ describe("content.ts same-origin iframe wiring pins", () => {
 
   test("uses frameRectInWindow in showFieldTooltip and realm-safe multi-root submit in submitThisPage", () => {
     expect(content).toContain("frameRectInWindow(target, window)");
-    expect(content).toContain("finals: finalLabels(scan.roots)");
+    expect(content).toContain("const finals = finalLabels(scan.roots)");
     expect(content).toContain("findSubmitTarget(scan.roots, decision.label, appliedFinal, controlText)");
     // The clicked control is the one re-found after submitBegin (#334), so the scope follows it.
     expect(content).toContain("scopedSubmitDocuments(document, freshTarget)");

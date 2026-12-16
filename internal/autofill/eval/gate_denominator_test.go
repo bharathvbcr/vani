@@ -38,9 +38,37 @@ func TestGateFloorsFailWhenTheyHaveNothingToMeasure(t *testing.T) {
 	}
 
 	// Turning the floors off (0) still turns the checks off.
-	cfg.MinPortalRecall, cfg.MinHeldOutRecall = 0, 0
+	cfg.MinPortalRecall, cfg.MinPortalEmbeddingRecall, cfg.MinPortalHeldOutRecall, cfg.MinHeldOutRecall = 0, 0, 0, 0
 	if g := eval.EvaluateGate(sc, cfg); !g.Passed {
 		t.Fatalf("floors set to 0 still failed: %v", g.Failures)
+	}
+}
+
+// A portal with zero embedding, rework, or held-out labels must fail positive per-portal
+// floors even when Stage 1 deterministic recall is 100%.
+func TestPerPortalZeroDenominatorFailsEmbeddingReworkAndHeldOutFloors(t *testing.T) {
+	detOnly := eval.PortalScorecard{
+		Portal:        "lever",
+		Deterministic: eval.StageMetrics{Stage: eval.StageDeterministic, Fillable: 10, Filled: 10, Correct: 10, Precision: 1, Recall: 1, StageFillable: 10, StageCorrect: 10, StageRecall: 1},
+		Embedding:     eval.StageMetrics{Stage: eval.StageEmbedding, Fillable: 10, Filled: 10, Correct: 10, Precision: 1, Recall: 1},
+		Rework:        eval.StageMetrics{Stage: eval.StageRework, Fillable: 10, Filled: 10, Correct: 10, Precision: 1, Recall: 1},
+	}
+	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: []eval.PortalScorecard{detOnly}, Aggregate: eval.Aggregate([]eval.PortalScorecard{detOnly})}
+	cfg := eval.DefaultGateConfig()
+	cfg.MinHeldOutRecall = 0 // isolate per-portal zero-denominator failures
+	gate := eval.EvaluateGate(sc, cfg)
+	if gate.Passed {
+		t.Fatalf("gate passed for portal with zero embedding, rework, and held-out labels")
+	}
+	joined := strings.Join(gate.Failures, "\n")
+	for _, want := range []string{
+		"portal=lever stage=embedding has no stage-specific labelled field: min_portal_emb_recall=0.6000 cannot be checked",
+		"portal=lever stage=rework has no stage-specific labelled field: min_portal_recall=0.8500 cannot be checked",
+		"portal=lever stage=rework has no held-out labelled field: min_portal_held_out_recall=0.8500 cannot be checked",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("failures do not mention %q:\n%s", want, joined)
+		}
 	}
 }
 
@@ -57,7 +85,7 @@ func TestStageFloorsFailWhenTheyHaveNothingToMeasure(t *testing.T) {
 	portals := []eval.PortalScorecard{empty}
 	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: portals, Aggregate: eval.Aggregate(portals)}
 	cfg := eval.DefaultGateConfig()
-	cfg.MinRecall, cfg.MinPortalRecall, cfg.MinHeldOutRecall = 0, 0, 0
+	cfg.MinRecall, cfg.MinPortalRecall, cfg.MinPortalEmbeddingRecall, cfg.MinPortalHeldOutRecall, cfg.MinHeldOutRecall = 0, 0, 0, 0, 0
 	cfg.MinDeterministicRecall, cfg.MinEmbeddingRecall = 0.4, 0.6
 	gate := eval.EvaluateGate(sc, cfg)
 	if gate.Passed {
