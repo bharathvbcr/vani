@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Answer, Match } from "../src/types";
-import { comboWrapperOf } from "../src/domwidget";
-import { isComboPart, ownedListbox, readRefValue, readWidgetValue, scanForm } from "../src/extract";
+import { emptyBank } from "../src/types";
+import { COMBO_WRAPPER_DEPTH, comboExpanded, comboWrapperOf } from "../src/domwidget";
+import { hasValueDisplay, isComboPart, isMultiWidget, ownedListbox, readRefValue, readWidgetValue, scanForm } from "../src/extract";
 import { fillRef } from "../src/fill";
 import { signature } from "../src/normalize";
-import { FDocument, FElement, FInput, installGlobals, restoreGlobals } from "./wddom";
+import { createTracker } from "../src/tracker";
+import { FDocument, FElement, FEvent, FInput, installGlobals, restoreGlobals } from "./wddom";
 
 // Fixture tests for wrapper comboboxes (<div role="combobox"><input type="text"></div>)
 // and searchable split phone / split date comboboxes. All values and labels are synthetic.
@@ -570,6 +572,292 @@ describe("a promoted wrapper combobox keeps the wrapper's readback and picker re
       const ref = scanForm(doc as unknown as Document).refs[0]!;
       expect(ref.els).toEqual([input as unknown as HTMLElement]);
       expect(ref.manual).toBe("date or dialog picker");
+    }
+  });
+});
+
+describe("unified promoted wrapper combobox helpers (search, toggles, depth, readback, retry, tracker)", () => {
+  test("Req 1: labeled wrapper with <input type=search aria-label=Search> scans as 1 combobox with wrapper label; unlabeled search wrapper is dropped", () => {
+    const doc = makeDoc();
+    const wrapper = doc.el("div", { role: "combobox", "aria-label": "Country", "aria-controls": "lb-country-search" });
+    const searchInput = doc.el("input", { type: "search", "aria-label": "Search" }) as FInput;
+    wrapper.append(searchInput);
+    doc.body.append(wrapper);
+    doc.body.append(doc.el("div", { role: "listbox", id: "lb-country-search" }));
+
+    const unlabeled = doc.el("div", { role: "combobox" });
+    unlabeled.append(doc.el("input", { type: "search", "aria-label": "Search" }));
+    doc.body.append(unlabeled);
+
+    const refs = scanForm(doc as unknown as Document).refs;
+    expect(refs.length).toBe(1);
+    expect(refs[0]!.widget).toBe("combobox");
+    expect(refs[0]!.els).toEqual([searchInput as unknown as HTMLElement]);
+    expect(refs[0]!.info.label).toBe("Country");
+  });
+
+  test("Req 2 & Req 4: nested listbox toggle buttons are claimed (1 FieldRef), allow valueScope discovery, and do not claim unrelated nested comboboxes", () => {
+    const doc = makeDoc();
+    const wrapper = doc.el("div", { role: "combobox", "aria-label": "Work location", "aria-controls": "lb-loc" });
+    const singleVal = doc.el("span", { class: "single-value" }, "Gamma City");
+    const input = doc.el("input", { type: "text" }) as FInput;
+    const nativeToggle = doc.el("button", { type: "button", "aria-haspopup": "listbox", "aria-label": "Open options" }, "v");
+    const roleToggle = doc.el("span", { role: "button", "aria-haspopup": "listbox", "aria-label": "Toggle" });
+    wrapper.append(singleVal, input, nativeToggle, roleToggle);
+    doc.body.append(wrapper);
+    doc.body.append(doc.el("div", { role: "listbox", id: "lb-loc" }));
+
+    const refs = scanForm(doc as unknown as Document).refs;
+    expect(refs.length).toBe(1);
+    expect(refs[0]!.els).toEqual([input as unknown as HTMLElement]);
+    expect(hasValueDisplay(input as unknown as HTMLElement)).toBe(true);
+    expect(refs[0]!.info.value).toEqual(["Gamma City"]);
+
+    // Unrelated nested [role=combobox] inside a wrapper must not be claimed.
+    const doc2 = makeDoc();
+    const outer = doc2.el("div", { role: "combobox", "aria-label": "Outer question" });
+    const outerInput = doc2.el("input", { type: "text" }) as FInput;
+    const inner = doc2.el("div", { role: "combobox", "aria-label": "Inner question" });
+    const innerToggle = doc2.el("button", { type: "button", "aria-haspopup": "listbox", "aria-label": "Inner toggle" }, "v");
+    inner.append(innerToggle);
+    outer.append(outerInput, inner);
+    doc2.body.append(outer);
+
+    const refs2 = scanForm(doc2 as unknown as Document).refs;
+    expect(refs2.length).toBe(2);
+    expect(refs2.map(r => r.info.label)).toEqual(["Outer question", "Inner question"]);
+  });
+
+  test("Req 3: empty multi-select wrapper 4 to 6 levels above promoted <input> sets isMultiWidget and info.multi and routes to fillMulti", async () => {
+    expect(COMBO_WRAPPER_DEPTH).toBe(6);
+    for (const depth of [4, 5, 6]) {
+      const doc = makeDoc();
+      const wrapper = doc.el("div", {
+        role: "combobox",
+        class: "custom-multi-select",
+        "aria-label": `Skills depth ${depth}`,
+        "aria-controls": `lb-skills-${depth}`,
+      });
+      let cur = wrapper;
+      for (let i = 1; i < depth; i++) {
+        const inner = doc.el("div", { class: `layer-${i}` });
+        cur.append(inner);
+        cur = inner;
+      }
+      const input = doc.el("input", { type: "text" }) as FInput;
+      cur.append(input);
+      doc.body.append(wrapper);
+
+      const list = doc.el("div", { role: "listbox", id: `lb-skills-${depth}` });
+      doc.body.append(list);
+
+      const selected: string[] = [];
+      const renderList = () => {
+        list.childNodes = [];
+        for (const optText of ["TypeScript", "Go", "Rust"]) {
+          const opt = doc.el("div", { role: "option" }, optText);
+          opt.addEventListener("click", () => {
+            if (!selected.includes(optText)) {
+              selected.push(optText);
+              wrapper.append(doc.el("span", { class: "multi-value__label" }, optText));
+            }
+            list.childNodes = [];
+            notifyMutations();
+          });
+          list.append(opt);
+        }
+        notifyMutations();
+      };
+      input.addEventListener("click", renderList);
+
+      const refs = scanForm(doc as unknown as Document).refs;
+      expect(refs.length).toBe(1);
+      const ref = refs[0]!;
+      expect(ref.els).toEqual([input as unknown as HTMLElement]);
+      expect(isMultiWidget(input as unknown as HTMLElement)).toBe(true);
+      expect(ref.info.multi).toBe(true);
+
+      const res = await fillRef(ref, match("skills", ["TypeScript", "Go"]), { typeahead: false });
+      expect(res.filled).toBe(true);
+      expect(selected).toEqual(["TypeScript", "Go"]);
+      expect(readWidgetValue(input as unknown as HTMLElement)).toEqual(["TypeScript", "Go"]);
+    }
+  });
+
+  test("Req 5: readWidgetValue prefers non-placeholder wrapper display text over un-cleared input query, ignores static labels, and driveCombo verifies without kept_not", async () => {
+    const doc = makeDoc();
+    const wrapper = doc.el("div", { role: "combobox", "aria-label": "Country", "aria-controls": "lb-country-rb", "aria-expanded": "false" });
+    const display = doc.el("span", {}, "Select...");
+    const input = doc.el("input", { type: "text" }) as FInput;
+    wrapper.append(display, input);
+    doc.body.append(wrapper);
+    const list = doc.el("div", { role: "listbox", id: "lb-country-rb" });
+    doc.body.append(list);
+
+    const render = (opts: string[]) => {
+      list.childNodes = [];
+      wrapper.setAttribute("aria-expanded", opts.length > 0 ? "true" : "false");
+      for (const o of opts) {
+        const opt = doc.el("div", { role: "option" }, o);
+        opt.addEventListener("click", () => {
+          // Renders chosen option in wrapper without clearing the typed query in input.
+          display.textContent = o;
+          list.childNodes = [];
+          wrapper.setAttribute("aria-expanded", "false");
+          notifyMutations();
+        });
+        list.append(opt);
+      }
+      notifyMutations();
+    };
+    input.addEventListener("click", () => { wrapper.setAttribute("aria-expanded", "true"); notifyMutations(); });
+    input.addEventListener("input", () => {
+      const q = input.value.trim().toLowerCase();
+      setTimeout(() => render(q ? ["United States", "United Kingdom"].filter(x => x.toLowerCase().includes(q) || q === "us") : []), 10);
+    });
+
+    const ref = scanForm(doc as unknown as Document).refs[0]!;
+    expect(ref.info.value).toEqual([]);
+
+    // Pre-verify readWidgetValue with un-cleared query + committed display text.
+    input.value = "US";
+    display.textContent = "United States";
+    expect(readWidgetValue(input as unknown as HTMLElement)).toEqual(["United States"]);
+
+    // Static label inside wrapper must not be mistaken for a chosen value; falls back to input.value.
+    display.textContent = "Country";
+    expect(readWidgetValue(input as unknown as HTMLElement)).toEqual(["US"]);
+
+    // Placeholder text falls back to input.value when non-empty, or [] when empty.
+    display.textContent = "Select...";
+    input.value = "";
+    expect(readWidgetValue(input as unknown as HTMLElement)).toEqual([]);
+
+    // Full driveCombo flow: typeahead types "United States", click sets wrapper text while leaving input query non-matching.
+    const doc2 = makeDoc();
+    const w2 = doc2.el("div", { role: "combobox", "aria-label": "Country", "aria-controls": "lb-country-rb2", "aria-expanded": "false" });
+    const d2 = doc2.el("span", {}, "");
+    const i2 = doc2.el("input", { type: "text" }) as FInput;
+    w2.append(d2, i2);
+    doc2.body.append(w2);
+    const l2 = doc2.el("div", { role: "listbox", id: "lb-country-rb2" });
+    doc2.body.append(l2);
+    i2.addEventListener("click", () => {
+      l2.childNodes = [];
+      w2.setAttribute("aria-expanded", "true");
+      const opt = doc2.el("div", { role: "option" }, "United States");
+      opt.addEventListener("click", () => {
+        i2.value = "US"; // un-cleared query text
+        d2.textContent = "United States";
+        l2.childNodes = [];
+        w2.setAttribute("aria-expanded", "false");
+        notifyMutations();
+      });
+      l2.append(opt);
+      notifyMutations();
+    });
+
+    const ref2 = scanForm(doc2 as unknown as Document).refs[0]!;
+    const out = await fillRef(ref2, match("country", ["United States"]), { typeahead: true });
+    expect(out.filled).toBe(true);
+    expect(out.detail).toBeUndefined();
+    expect(readWidgetValue(i2 as unknown as HTMLElement)).toEqual(["United States"]);
+  });
+
+  test("Req 6: comboExpanded uses ?? precedence so explicit trigger aria-expanded=true prevents spurious retry when wrapper has stale aria-expanded=false", async () => {
+    const doc = makeDoc();
+    const wrapper = doc.el("div", { role: "combobox", "aria-label": "Office", "aria-controls": "lb-office-exp", "aria-expanded": "false" });
+    const input = doc.el("input", { type: "text", "aria-expanded": "true" }) as FInput;
+    wrapper.append(input);
+    doc.body.append(wrapper);
+    doc.body.append(doc.el("div", { role: "listbox", id: "lb-office-exp" }));
+
+    expect(comboExpanded(input as unknown as Element)).toBe("true");
+    input.removeAttribute("aria-expanded");
+    expect(comboExpanded(input as unknown as Element)).toBe("false");
+
+    // Re-set explicit aria-expanded="true" on trigger while wrapper stays "false": driveCombo must not retry-click.
+    input.setAttribute("aria-expanded", "true");
+    let clicks = 0;
+    input.addEventListener("click", () => { clicks++; });
+    const ref = scanForm(doc as unknown as Document).refs[0]!;
+    const out = await fillRef(ref, match("office", ["Remote"]), { typeahead: false });
+    expect(out.filled).toBe(false);
+    expect(clicks).toBe(1);
+  });
+
+  test("Req 7: tracker indexes promoted combobox wrapper so wrapper, toggle, and popup option clicks record pending answers and fire onCorrection", async () => {
+    const fireTrusted = (el: FElement, type: string) => {
+      const ev = new FEvent(type, { bubbles: true, cancelable: true });
+      ev.trusted = true;
+      el.dispatchEvent(ev);
+    };
+
+    const buildTrackerCase = () => {
+      const doc = makeDoc();
+      const wrapper = doc.el("div", { role: "combobox", "aria-label": "Country", "aria-controls": "lb-tr-country" });
+      const display = doc.el("span", {}, "");
+      const input = doc.el("input", { type: "text" }) as FInput;
+      const toggle = doc.el("button", { type: "button", "aria-haspopup": "listbox", "aria-label": "Toggle" }, "v");
+      wrapper.append(display, input, toggle);
+      doc.body.append(wrapper);
+      const list = doc.el("div", { role: "listbox", id: "lb-tr-country" });
+      const opt1 = doc.el("div", { role: "option" }, "Alpha Land");
+      const opt2 = doc.el("div", { role: "option" }, "Beta Republic");
+      for (const opt of [opt1, opt2]) {
+        opt.addEventListener("click", () => {
+          display.textContent = opt.textContent;
+          input.value = opt.textContent;
+        });
+      }
+      list.append(opt1, opt2);
+      doc.body.append(list);
+
+      const corrections: string[] = [];
+      const tracker = createTracker({
+        doc: doc as unknown as Document,
+        host: "boards.example.test",
+        getBank: async () => emptyBank(),
+        send: async () => ({ added: 1, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0 }),
+        isTrusted: (ev) => (ev as unknown as FEvent).trusted === true,
+        commitMs: 10,
+        onCorrection: (ref) => { corrections.push(ref.info.label); },
+      });
+      return { doc, wrapper, display, input, toggle, opt1, opt2, tracker, corrections };
+    };
+
+    // 1. Clicking wrapper + option records selection in pending.
+    {
+      const c = buildTrackerCase();
+      fireTrusted(c.wrapper, "pointerdown");
+      fireTrusted(c.opt1, "click");
+      expect(c.tracker.pendingCount()).toBe(1);
+      c.tracker.dispose();
+    }
+
+    // 2. Clicking toggle button + option records selection in pending.
+    {
+      const c = buildTrackerCase();
+      fireTrusted(c.toggle, "pointerdown");
+      fireTrusted(c.opt1, "click");
+      expect(c.tracker.pendingCount()).toBe(1);
+      c.tracker.dispose();
+    }
+
+    // 3. Clicking popup [role=option] directly (without prior input click) resolves via popupOwner -> wrapper -> FieldRef,
+    //    records pending, and fires onCorrection when the field was filled by Vani.
+    {
+      const c = buildTrackerCase();
+      const ref = scanForm(c.doc as unknown as Document).refs[0]!;
+      const filled = await fillRef(ref, match("country", ["Alpha Land"]), { typeahead: false });
+      expect(filled.filled).toBe(true);
+
+      // User manually opens via toggle and picks a different option in the wrapper-owned popup.
+      fireTrusted(c.toggle, "pointerdown");
+      fireTrusted(c.opt2, "click");
+      expect(c.tracker.pendingCount()).toBe(1);
+      expect(c.corrections).toEqual(["Country"]);
+      c.tracker.dispose();
     }
   });
 });

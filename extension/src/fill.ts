@@ -9,7 +9,7 @@ import { type Answer, type Bank, CHOICE_KINDS, type FieldInfo, type Match } from
 import {
   AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, committedWidgetValue, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, hasValueDisplay, iconSignature, isComboPart, isEditableDialogInput, isMultiWidget, ownedListbox, partDisplay, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, shownDigits, widgetValueIcon,
 } from "./extract";
-import { comboWrapperOf } from "./domwidget";
+import { comboExpanded, comboWrapperOf } from "./domwidget";
 import { type ChoiceMap, mapChoiceFor, matchField, refusalOf, valueChoice } from "./match";
 import { searchWordsFor } from "./optionfamilies";
 import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey, savedCountry } from "./contacts";
@@ -488,7 +488,7 @@ function shown(trigger: HTMLElement, before: ReadonlySet<HTMLElement>, strangers
   // still not its own; but an option first seen within STRANGER_GRACE_MS of the flip to "true" was rendered a mutation
   // batch before the attribute changed, which is this widget's own. `trust` (asked on every read, never remembered) takes them
   // all, for a widget that never keeps aria-expanded current: see watchList.
-  const expanded = trigger.getAttribute("aria-expanded") ?? comboWrapperOf(trigger)?.getAttribute("aria-expanded") ?? null;
+  const expanded = comboExpanded(trigger);
   const now = Date.now();
   if (expanded === "true" && strangers) for (const [o, at] of strangers) if (now - at <= STRANGER_GRACE_MS) strangers.delete(o);
   for (const s of [trigger.getRootNode() as ParentNode, trigger.ownerDocument]) {
@@ -640,8 +640,7 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
     if (showing().length === 0 && strangers.size > 0) allowTrust();
     // One more open, for a widget that ignored the first (it was not ready for a click) and says so: it still reports itself
     // closed and nothing at all has appeared since. Within the budget; a list that is showing is never clicked again.
-    if (showing().length === 0 && strangers.size === 0
-      && (trigger.getAttribute("aria-expanded") === "false" || comboWrapperOf(trigger)?.getAttribute("aria-expanded") === "false")) {
+    if (showing().length === 0 && strangers.size === 0 && comboExpanded(trigger) === "false") {
       if (roomFor(1) <= 0) stop();
       else {
         trigger.focus();
