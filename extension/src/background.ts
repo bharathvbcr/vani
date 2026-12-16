@@ -764,9 +764,13 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
         for (const f of targeted.gone) goneUpdates[f] = false;
         await frameRegistry.setHasForm(tabId, goneUpdates).catch(() => undefined);
       }
-      // Keep the targeted result whenever at least one frame had a live listener (answered, failed, or disconnected mid-flight);
-      // only fall back to the full tab when every targeted frame was explicitly gone with no listener (asked === 0).
-      if (targeted.asked > 0) r = targeted;
+      // Keep the targeted result whenever a targeted frame had a live listener, unless the form flags were stale: every targeted
+      // frame answered that it holds no submit control ("controls") and none began a submit attempt. Only then is the rest of the
+      // tab asked, as it was before targeting; a frame that clicked, blocked on its own gate, failed or timed out is never bypassed.
+      const stale = targeted.failed.length === 0 && targeted.answered.length > 0
+        && targeted.answered.every(a => a.reply.sent !== true && a.reply.code === "controls")
+        && !confirmedBySignal && !(await submitTracker.get(tabId));
+      if (targeted.asked > 0 && !stale) r = targeted;
     }
     if (!r) {
       r = await toFrames<SubmitPageReply>(

@@ -1407,6 +1407,60 @@ describe("submit fan-out routing to recorded form frames", () => {
     expect(submitFramesSent()).toEqual([1]);
   });
 
+  test("a stale form flag (the recorded frame has no submit control) falls back to the whole tab", async () => {
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, topSender(7));
+    await ask({ type: "frameReady" }, atsSender(7, 1));
+
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "fill") {
+        if (frameId === 0) return { outcomes: [], exit: "no_fields", fields: 0 };
+        if (frameId === 1) return { outcomes: [{ label: "Email", filled: true }], exit: "done", fields: 1 };
+      }
+      return undefined;
+    };
+    await ask({ type: "fillRun", tabId: 7 }, {});
+
+    // The submit control now lives in frame 0 (the form moved after Fill); frame 1, still flagged, has none.
+    tabSent = [];
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") return frameId === 0 ? { sent: true } : { sent: false, code: "controls" };
+      return undefined;
+    };
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toEqual({ sent: true });
+    expect(submitFramesSent()[0]).toBe(1);
+    expect(submitFramesSent()).toContain(0);
+  });
+
+  test("a targeted form frame blocked on its own gate is reported, not bypassed", async () => {
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, topSender(7));
+    await ask({ type: "frameReady" }, atsSender(7, 1));
+
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "fill") {
+        if (frameId === 0) return { outcomes: [], exit: "no_fields", fields: 0 };
+        if (frameId === 1) return { outcomes: [{ label: "Email", filled: true }], exit: "done", fields: 1 };
+      }
+      return undefined;
+    };
+    await ask({ type: "fillRun", tabId: 7 }, {});
+
+    tabSent = [];
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") return frameId === 1 ? { sent: false, code: "audit", detail: "1 required field is still missed." } : { sent: true };
+      return undefined;
+    };
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toMatchObject({ sent: false, code: "audit" });
+    expect(submitFramesSent()).toEqual([1]);
+  });
+
   test("top-level navigation resets recorded form-frame flags so stale frame IDs do not carry across postings", async () => {
     tabsById = [{ id: 7, url: WRAPPER_URL }];
     await ask({ type: "frameReady" }, topSender(7));
