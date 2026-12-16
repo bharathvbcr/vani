@@ -15,8 +15,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Vani/internal/agentcli"
+	"github.com/bharathvbcr/Vani/internal/autofill"
 	"github.com/bharathvbcr/Vani/internal/autofill/eval"
+	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 )
+
+const liveReworkMaxTokens = 16000
+
+// buildLiveReworkAsker builds a PortalAsker backed by a real LLM provider for local
+// --mode live --live-rework runs. Tests replace this hook to verify live-rework wiring
+// without invoking external CLI tools.
+var buildLiveReworkAsker = newLiveReworkAsker
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -31,13 +43,19 @@ func run(args []string) error {
 	fixturesDir := fs.String("fixtures", "extension/test/fixtures", "directory containing .labels.json, eval-persona-bank.json, and replay fixtures")
 	mode := fs.String("mode", eval.ModeReplay, "execution mode: replay or live")
 	replayFile := fs.String("replay", "", "path to eval-rework-replay.json (defaults to <fixtures>/eval-rework-replay.json)")
+	liveRework := fs.Bool("live-rework", false, "opt-in: invoke a real LLM provider for Stage 3 rework in local --mode live runs (refused in CI)")
+	reworkProvider := fs.String("rework-provider", "", "LLM provider for --live-rework (claude-code or antigravity; defaults to config autofill.provider)")
+	reworkModel := fs.String("rework-model", "", "optional model override for --live-rework")
+	baselineFile := fs.String("baseline", "", "optional path to baseline scorecard JSON for before/after delta reporting and regression gating")
+	maxRecallDrop := fs.Float64("max-recall-drop", 0.0, "maximum allowed recall drop vs --baseline before failing the gate")
 	outFile := fs.String("out", "", "optional path to write unified JSON scorecard")
 	summaryMD := fs.String("summary-md", "", "optional path to write Markdown stage-attribution summary")
-	runBrowser := fs.Bool("run-browser", false, "run extension/test/eval-runner.ts before Go scoring (live mode serves real local Tessl embeddings; rework stays on the recorded replay, no model is called)")
+	runBrowser := fs.Bool("run-browser", false, "run extension/test/eval-runner.ts before Go scoring (live mode serves real local Tessl embeddings; rework uses replay unless --live-rework is set)")
 	withLive := fs.Bool("with-live", false, "also run the extension functional live.ts browser suite in the same Chromium session (used with --run-browser)")
 	chromePath := fs.String("chrome", "", "path to Chromium/Chrome binary (used with --run-browser)")
 	minPrecision := fs.Float64("min-precision", 1.0, "minimum aggregate precision for the final stage")
 	minRecall := fs.Float64("min-recall", 0.85, "minimum aggregate recall for the final stage")
+	minPortalDetRecall := fs.Float64("min-portal-det-recall", 0.40, "minimum per-portal recall for Stage 1 deterministic fill")
 	minPortalRecall := fs.Float64("min-portal-recall", 0.85, "minimum per-portal recall for the final stage (cumulative and stage-isolated)")
 	minPortalEmbRecall := fs.Float64("min-portal-emb-recall", 0.60, "minimum per-portal recall for Stage 2 embedding fill (cumulative and stage-isolated)")
 	minPortalHeldOutRecall := fs.Float64("min-portal-held-out-recall", 0.85, "minimum per-portal held-out recall for the final stage")
@@ -60,12 +78,14 @@ func run(args []string) error {
 	}{
 		{"min-precision", *minPrecision},
 		{"min-recall", *minRecall},
+		{"min-portal-det-recall", *minPortalDetRecall},
 		{"min-portal-recall", *minPortalRecall},
 		{"min-portal-emb-recall", *minPortalEmbRecall},
 		{"min-portal-held-out-recall", *minPortalHeldOutRecall},
 		{"min-held-out-recall", *minHeldOutRecall},
 		{"min-det-recall", *minDetRecall},
 		{"min-emb-recall", *minEmbRecall},
+		{"max-recall-drop", *maxRecallDrop},
 	} {
 		if math.IsNaN(th.v) || math.IsInf(th.v, 0) || th.v < 0 || th.v > 1 {
 			return fmt.Errorf("--%s=%v: want a finite rate in [0, 1] (0 turns the floor off)", th.name, th.v)
@@ -75,11 +95,33 @@ func run(args []string) error {
 	if *mode != eval.ModeReplay && *mode != eval.ModeLive {
 		return fmt.Errorf("unknown --mode %q (want %q or %q)", *mode, eval.ModeReplay, eval.ModeLive)
 	}
-	if err := refuseLiveInCI(*mode, os.Getenv); err != nil {
+	if err := refuseLiveInCI(*mode, *liveRework, os.Getenv); err != nil {
 		return err
 	}
+	if *liveRework && *mode != eval.ModeLive {
+		return fmt.Errorf("--live-rework requires --mode live")
+	}
+
+	var baselineScorecard *eval.Scorecard
+	if *baselineFile != "" {
+		base, err := eval.LoadBaseline(*baselineFile)
+		if err != nil {
+			return err
+		}
+		baselineScorecard = &base
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
+
+	var reworkAsker eval.PortalAsker
+	if *liveRework {
+		asker, err := buildLiveReworkAsker(ctx, *reworkProvider, *reworkModel)
+		if err != nil {
+			return err
+		}
+		reworkAsker = asker
+	}
 
 	if *runBrowser {
 		var liveSimilarURL string
@@ -97,6 +139,7 @@ func run(args []string) error {
 			Mode:           *mode,
 			ReplayFile:     *replayFile,
 			LiveSimilarURL: liveSimilarURL,
+			ReworkAsker:    reworkAsker,
 		})
 		if err != nil {
 			return err
@@ -129,6 +172,7 @@ func run(args []string) error {
 	gate := eval.DefaultGateConfig()
 	gate.MinPrecision = *minPrecision
 	gate.MinRecall = *minRecall
+	gate.MinPortalDeterministicRecall = *minPortalDetRecall
 	gate.MinPortalRecall = *minPortalRecall
 	gate.MinPortalEmbeddingRecall = *minPortalEmbRecall
 	gate.MinPortalHeldOutRecall = *minPortalHeldOutRecall
@@ -142,10 +186,21 @@ func run(args []string) error {
 		FixturesDir: *fixturesDir,
 		Mode:        *mode,
 		ReplayFile:  *replayFile,
+		Asker:       reworkAsker,
 		Gate:        gate,
 	})
 	if err != nil {
 		return err
+	}
+
+	var diff *eval.BaselineDiff
+	if baselineScorecard != nil {
+		d := eval.CompareBaseline(sc, *baselineScorecard, *maxRecallDrop)
+		diff = &d
+		if len(d.Regressions) > 0 {
+			sc.Gate.Failures = append(sc.Gate.Failures, d.Regressions...)
+			sc.Gate.Passed = false
+		}
 	}
 
 	pretty, err := json.MarshalIndent(sc, "", "  ")
@@ -163,7 +218,7 @@ func run(args []string) error {
 		}
 	}
 
-	md := renderMarkdown(sc)
+	md := renderMarkdown(sc, diff)
 	fmt.Print(md)
 	if *summaryMD != "" {
 		if err := os.MkdirAll(filepath.Dir(*summaryMD), 0o755); err != nil {
@@ -180,35 +235,133 @@ func run(args []string) error {
 	return nil
 }
 
-func renderMarkdown(sc eval.Scorecard) string {
+func newLiveReworkAsker(_ context.Context, providerName, modelOverride string) (eval.PortalAsker, error) {
+	home, _ := os.UserHomeDir()
+	var afCfg config.Autofill
+	if resolved, err := config.ResolveDefault(); err == nil && resolved.ConfigPath != "" {
+		if cfg, err := config.Load(resolved.ConfigPath); err == nil {
+			afCfg = cfg.Autofill
+		}
+	}
+	name := strings.TrimSpace(providerName)
+	if name == "" {
+		name = afCfg.EffectiveProvider()
+	}
+	switch name {
+	case config.AutofillClaudeCode, config.AutofillAntigravity:
+		opt := agentcli.Options{
+			Kind:    name,
+			Home:    home,
+			Timeout: time.Duration(afCfg.EffectiveTimeoutSeconds()) * time.Second,
+		}
+		if name == config.AutofillClaudeCode {
+			opt.Binary = config.ExpandHome(afCfg.ClaudePath, home)
+			opt.ConfigDir = config.ExpandHome(afCfg.ClaudeConfigDir, home)
+			opt.Model = afCfg.EffectiveClaudeModel()
+		} else {
+			opt.Binary = config.ExpandHome(afCfg.AntigravityPath, home)
+			opt.Model = afCfg.AntigravityModel
+		}
+		if strings.TrimSpace(modelOverride) != "" {
+			opt.Model = strings.TrimSpace(modelOverride)
+		}
+		p, err := agentcli.New(opt)
+		if err != nil {
+			return nil, fmt.Errorf("live-rework provider %q: %w", name, err)
+		}
+		ask := func(ctx context.Context, system, user string, schema json.RawMessage) (string, error) {
+			req := llm.Request{
+				Model:     opt.Model,
+				System:    system,
+				Messages:  []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: user}}}},
+				MaxTokens: liveReworkMaxTokens,
+			}
+			ctx = agentcli.WithJSONSchema(ctx, schema)
+			r, err := llmbackend.TurnReply(ctx, p, req)
+			switch {
+			case err != nil:
+				return "", err
+			case r.Refused():
+				return "", fmt.Errorf("live-rework: %s declined to review the form", p.Name())
+			case r.Truncated():
+				return "", fmt.Errorf("live-rework: %s's reply was cut off at its token limit", p.Name())
+			}
+			return r.Text, nil
+		}
+		return func(_ string) (autofill.Asker, error) { return ask, nil }, nil
+	default:
+		return nil, fmt.Errorf("unsupported --rework-provider %q (want %q or %q)", name, config.AutofillClaudeCode, config.AutofillAntigravity)
+	}
+}
+
+func formatDeltaCell(d eval.StageDelta) string {
+	return fmt.Sprintf("%+.2f / %+d", d.RecallDelta, d.WrongDelta)
+}
+
+func renderMarkdown(sc eval.Scorecard, diff *eval.BaselineDiff) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Vani Autofill Evaluation Scorecard (mode: `%s`)\n\n", sc.Mode)
-	b.WriteString("| Portal | Stage 1 Det (P / R / F1 / Wrong) | Stage 2 Emb (P / R / F1 / Wrong) | Stage 3 Rework (P / R / F1 / Wrong) | Held-Out R | Lift (R) | Withheld | Rejected | Leaks |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
-	for _, p := range sc.Portals {
-		fmt.Fprintf(&b, "| %s | %.2f / %.2f / %.2f / %d | %.2f / %.2f / %.2f / %d | %.2f / %.2f / %.2f / %d | %.2f | %+.2f | %d | %d | %d |\n",
-			p.Portal,
-			p.Deterministic.Precision, p.Deterministic.Recall, p.Deterministic.F1, p.Deterministic.Wrong,
-			p.Embedding.Precision, p.Embedding.Recall, p.Embedding.F1, p.Embedding.Wrong,
-			p.Rework.Precision, p.Rework.Recall, p.Rework.F1, p.Rework.Wrong,
-			p.Rework.HeldOutRecall,
-			p.Attribution.TotalRecallLift,
-			p.Rework.WithheldCount,
-			p.Rework.ProposalRejected,
-			p.Rework.PersonalLeaks,
+	if diff != nil {
+		b.WriteString("| Portal | Stage 1 Det (P / R / F1 / Wrong) | Δ Det (R / W) | Stage 2 Emb (P / R / F1 / Wrong) | Δ Emb (R / W) | Stage 3 Rework (P / R / F1 / Wrong) | Δ Rework (R / W) | Held-Out R | Lift (R) | Withheld | Rejected | Leaks |\n")
+		b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+		for _, p := range sc.Portals {
+			detD, embD, rewD := "new", "new", "new"
+			if pd, ok := diff.Portals[p.Portal]; ok && pd.InBaseline {
+				detD = formatDeltaCell(pd.Deterministic)
+				embD = formatDeltaCell(pd.Embedding)
+				rewD = formatDeltaCell(pd.Rework)
+			}
+			fmt.Fprintf(&b, "| %s | %.2f / %.2f / %.2f / %d | %s | %.2f / %.2f / %.2f / %d | %s | %.2f / %.2f / %.2f / %d | %s | %.2f | %+.2f | %d | %d | %d |\n",
+				p.Portal,
+				p.Deterministic.Precision, p.Deterministic.Recall, p.Deterministic.F1, p.Deterministic.Wrong, detD,
+				p.Embedding.Precision, p.Embedding.Recall, p.Embedding.F1, p.Embedding.Wrong, embD,
+				p.Rework.Precision, p.Rework.Recall, p.Rework.F1, p.Rework.Wrong, rewD,
+				p.Rework.HeldOutRecall,
+				p.Attribution.TotalRecallLift,
+				p.Rework.WithheldCount,
+				p.Rework.ProposalRejected,
+				p.Rework.PersonalLeaks,
+			)
+		}
+		a := sc.Aggregate
+		fmt.Fprintf(&b, "| **Aggregate** | **%.2f / %.2f / %.2f / %d** | **%s** | **%.2f / %.2f / %.2f / %d** | **%s** | **%.2f / %.2f / %.2f / %d** | **%s** | **%.2f** | **%+.2f** | **%d** | **%d** | **%d** |\n\n",
+			a.Deterministic.Precision, a.Deterministic.Recall, a.Deterministic.F1, a.Deterministic.Wrong, formatDeltaCell(diff.Aggregate.Deterministic),
+			a.Embedding.Precision, a.Embedding.Recall, a.Embedding.F1, a.Embedding.Wrong, formatDeltaCell(diff.Aggregate.Embedding),
+			a.Rework.Precision, a.Rework.Recall, a.Rework.F1, a.Rework.Wrong, formatDeltaCell(diff.Aggregate.Rework),
+			a.Rework.HeldOutRecall,
+			a.Attribution.TotalRecallLift,
+			a.Rework.WithheldCount,
+			a.Rework.ProposalRejected,
+			a.Rework.PersonalLeaks,
+		)
+	} else {
+		b.WriteString("| Portal | Stage 1 Det (P / R / F1 / Wrong) | Stage 2 Emb (P / R / F1 / Wrong) | Stage 3 Rework (P / R / F1 / Wrong) | Held-Out R | Lift (R) | Withheld | Rejected | Leaks |\n")
+		b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+		for _, p := range sc.Portals {
+			fmt.Fprintf(&b, "| %s | %.2f / %.2f / %.2f / %d | %.2f / %.2f / %.2f / %d | %.2f / %.2f / %.2f / %d | %.2f | %+.2f | %d | %d | %d |\n",
+				p.Portal,
+				p.Deterministic.Precision, p.Deterministic.Recall, p.Deterministic.F1, p.Deterministic.Wrong,
+				p.Embedding.Precision, p.Embedding.Recall, p.Embedding.F1, p.Embedding.Wrong,
+				p.Rework.Precision, p.Rework.Recall, p.Rework.F1, p.Rework.Wrong,
+				p.Rework.HeldOutRecall,
+				p.Attribution.TotalRecallLift,
+				p.Rework.WithheldCount,
+				p.Rework.ProposalRejected,
+				p.Rework.PersonalLeaks,
+			)
+		}
+		a := sc.Aggregate
+		fmt.Fprintf(&b, "| **Aggregate** | **%.2f / %.2f / %.2f / %d** | **%.2f / %.2f / %.2f / %d** | **%.2f / %.2f / %.2f / %d** | **%.2f** | **%+.2f** | **%d** | **%d** | **%d** |\n\n",
+			a.Deterministic.Precision, a.Deterministic.Recall, a.Deterministic.F1, a.Deterministic.Wrong,
+			a.Embedding.Precision, a.Embedding.Recall, a.Embedding.F1, a.Embedding.Wrong,
+			a.Rework.Precision, a.Rework.Recall, a.Rework.F1, a.Rework.Wrong,
+			a.Rework.HeldOutRecall,
+			a.Attribution.TotalRecallLift,
+			a.Rework.WithheldCount,
+			a.Rework.ProposalRejected,
+			a.Rework.PersonalLeaks,
 		)
 	}
-	a := sc.Aggregate
-	fmt.Fprintf(&b, "| **Aggregate** | **%.2f / %.2f / %.2f / %d** | **%.2f / %.2f / %.2f / %d** | **%.2f / %.2f / %.2f / %d** | **%.2f** | **%+.2f** | **%d** | **%d** | **%d** |\n\n",
-		a.Deterministic.Precision, a.Deterministic.Recall, a.Deterministic.F1, a.Deterministic.Wrong,
-		a.Embedding.Precision, a.Embedding.Recall, a.Embedding.F1, a.Embedding.Wrong,
-		a.Rework.Precision, a.Rework.Recall, a.Rework.F1, a.Rework.Wrong,
-		a.Rework.HeldOutRecall,
-		a.Attribution.TotalRecallLift,
-		a.Rework.WithheldCount,
-		a.Rework.ProposalRejected,
-		a.Rework.PersonalLeaks,
-	)
 	if sc.Gate.Passed {
 		b.WriteString("**Gate:** PASS\n")
 	} else {
@@ -220,14 +373,17 @@ func renderMarkdown(sc eval.Scorecard) string {
 	return b.String()
 }
 
-// refuseLiveInCI keeps CI on the recorded replay: live mode opens the local Tessl model and is an
-// owner's opt-in on a Mac, never something a CI run may reach, whatever the build tags.
-func refuseLiveInCI(mode string, getenv func(string) string) error {
-	if mode != eval.ModeLive {
+// refuseLiveInCI keeps CI on the recorded replay: live mode and --live-rework open local or
+// external models and are owner opt-ins locally, never something a CI run may reach.
+func refuseLiveInCI(mode string, liveRework bool, getenv func(string) string) error {
+	if mode != eval.ModeLive && !liveRework {
 		return nil
 	}
 	for _, name := range []string{"CI", "GITHUB_ACTIONS"} {
 		if v := strings.TrimSpace(getenv(name)); v != "" && !strings.EqualFold(v, "false") && v != "0" {
+			if liveRework {
+				return fmt.Errorf("--live-rework is refused in CI (%s=%s): CI runs --mode replay only", name, v)
+			}
 			return fmt.Errorf("--mode live is refused in CI (%s=%s): CI runs --mode replay only", name, v)
 		}
 	}

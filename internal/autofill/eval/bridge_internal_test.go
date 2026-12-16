@@ -11,7 +11,7 @@ import (
 // The listener binds 127.0.0.1, and the handler checks the caller again: a request that arrives
 // from another address is refused before any endpoint runs.
 func TestBridgeHandlerRefusesNonLoopbackCaller(t *testing.T) {
-	h := newBridgeHandler(map[string]SimilarReplayEntry{}, ReplayReworkFile{}, "", nil)
+	h := newBridgeHandler(map[string]SimilarReplayEntry{}, ReplayReworkFile{}, "", nil, nil)
 	for _, remote := range []string{"203.0.113.5:4242", "[2001:db8::1]:4242", "not-an-addr"} {
 		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/similar", strings.NewReader(`{"texts":[],"split":0}`))
 		req.RemoteAddr = remote
@@ -50,7 +50,7 @@ func TestBridgeSimilarReplayBoundsPairCount(t *testing.T) {
 	lookup := map[string]SimilarReplayEntry{
 		"academic credential\x00highest degree": {A: "Academic credential", B: "Highest degree", Cos: 0.95, Tier: "likely"},
 	}
-	h := newBridgeHandler(lookup, ReplayReworkFile{}, "", nil)
+	h := newBridgeHandler(lookup, ReplayReworkFile{}, "", nil, nil)
 	ask := func(n int) *httptest.ResponseRecorder {
 		texts := make([]string, 0, 2*n)
 		for range n {
@@ -119,7 +119,7 @@ func TestBridgeErrorPathsReturnJSONContract(t *testing.T) {
 			"ok":     json.RawMessage(`{"fields":[]}`),
 		},
 	}
-	h := newBridgeHandler(map[string]SimilarReplayEntry{}, rework, "", nil)
+	h := newBridgeHandler(map[string]SimilarReplayEntry{}, rework, "", nil, nil)
 
 	run := func(method, target, remote, host, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, target, strings.NewReader(body))

@@ -32,9 +32,9 @@ export { FIELDTRIAGE_GUARD, LEGAL, legalWording } from "./legal";
 /** `semantic.LikelyCos`: the label pairs asked for are at least this close; the host's tier (with its lexical veto) decides. */
 export const LIKELY_COS = 0.95;
 /**
- * Option picks (use 3), read off extension/test/vectors/option-picks.json (synthetic: 37 values and option lists) on
- * embeddinggemma-2: the best option needs this cosine and this lead over the second. On that fixture the rule picks
- * 0 wrong options; the cutoffs were chosen on the same fixture, so nothing is held out (TestRealOptionPicks).
+ * Option picks (use 3), calibrated on `cases` (37 values and option lists) and validated on the unseen
+ * `holdout_cases` split in extension/test/vectors/option-picks.json on embeddinggemma-2: the best option
+ * needs this cosine and this lead over the second. On both splits the rule picks 0 wrong options.
  */
 export const OPTION_MIN_COS = 0.85;
 export const OPTION_MARGIN = 0.05;

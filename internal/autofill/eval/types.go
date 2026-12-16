@@ -227,6 +227,7 @@ type PortalScorecard struct {
 type GateConfig struct {
 	MinPrecision                  float64
 	MinRecall                     float64
+	MinPortalDeterministicRecall  float64
 	MinPortalRecall               float64
 	MinPortalEmbeddingRecall      float64
 	MinPortalHeldOutRecall        float64
@@ -247,6 +248,7 @@ func DefaultGateConfig() GateConfig {
 	return GateConfig{
 		MinPrecision:                  1.0,
 		MinRecall:                     0.85,
+		MinPortalDeterministicRecall:  0.40,
 		MinPortalRecall:               0.85,
 		MinPortalEmbeddingRecall:      0.60,
 		MinPortalHeldOutRecall:        0.85,
