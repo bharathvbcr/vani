@@ -72,6 +72,9 @@ struct OnboardingWizardSheet: View {
 
     var body: some View {
         AdaptiveModalSheet(
+            title: "Set up Vani",
+            subtitle: "Go from an empty config to your first verified listing fetch in four steps. Close this sheet and resume any time.",
+            titleFont: .title2.weight(.bold),
             minWidth: 520,
             idealWidth: 680,
             minHeight: 420,
@@ -79,10 +82,6 @@ struct OnboardingWizardSheet: View {
             dismissLabel: "Close",
             error: $problem
         ) {
-            Text("Set up Vani").font(.title2.weight(.bold))
-            Text("Go from an empty config to your first verified listing fetch in four steps. Close this sheet and resume any time.")
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             stepBar
         } content: {
             stepContent
@@ -160,6 +159,7 @@ struct OnboardingWizardSheet: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Starter boards").font(.subheadline.weight(.semibold))
+                    .accessibleHeading(.h2)
                 WrapLayout(spacing: 8) {
                     ForEach(Self.starterBoards) { starter in
                         let exists = boards.contains { $0.ats == starter.ats && $0.token == starter.token }
@@ -177,6 +177,7 @@ struct OnboardingWizardSheet: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("A custom board").font(.subheadline.weight(.semibold))
+                    .accessibleHeading(.h2)
                 AdaptiveMetricGrid(minItemWidth: 180, maxColumns: 2, spacing: 8, rowSpacing: 8) {
                     Picker("ATS", selection: $customATS) {
                         Text("Greenhouse (gh)").tag("gh")
@@ -210,6 +211,7 @@ struct OnboardingWizardSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("Configured boards (\(boards.count))").font(.subheadline.weight(.semibold))
+                        .accessibleHeading(.h2)
                     if boardsLoading { ProgressView().controlSize(.small) }
                 }
                 if boards.isEmpty {
@@ -244,6 +246,7 @@ struct OnboardingWizardSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("Identifying-words guard").font(.subheadline.weight(.semibold))
+                        .accessibleHeading(.h2)
                     Spacer()
                     if let s = savedSummary {
                         Label(s.identifyingWordsOK ? "Ready" : "Needs terms",
@@ -271,6 +274,7 @@ struct OnboardingWizardSheet: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Target summary").font(.subheadline.weight(.semibold))
+                    .accessibleHeading(.h2)
                 AccessibleTextEditor("Target summary", text: $summaryText)
                     .font(.body)
                     .frame(minHeight: 84)
@@ -342,6 +346,7 @@ struct OnboardingWizardSheet: View {
             if let last = pipeline.status?.lastRun, verificationStarted || last.state != .never {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Latest run").font(.subheadline.weight(.semibold))
+                        .accessibleHeading(.h2)
                     Text(HomeOverview.runHeadline(last, now: Date())).font(.callout)
                     if let total = pipeline.status?.ledger.total, total > 0 {
                         Text("\(HomeOverview.count(total)) postings in the ledger").font(.caption).foregroundStyle(.secondary)

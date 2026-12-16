@@ -748,6 +748,7 @@ private struct LocationPopover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Location").font(.headline)
+                .accessibleHeading(.h2)
             Text(jobs.filter.exportCountryNames.isEmpty
                  ? "Tick the countries export should write. Counts are this search, before the location filter, so choosing one country keeps the others."
                  : "Export includes \(listedPlaces(jobs.filter.exportCountryNames)). Counts ignore the location filter, so the other countries stay listed.")
@@ -1869,6 +1870,7 @@ private struct JobDetailContent: View {
                 Text(verbatim: job.title)
                     .font(.title2.bold())
                     .textSelection(.enabled)
+                    .accessibleHeading(.h1)
                 AccessibleCopyButton("Copy job title", text: job.title)
             }
             Text(verbatim: [job.company, job.whereLabel ?? "", job.department ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
@@ -2095,16 +2097,13 @@ private struct JobDetailContent: View {
 
     /// A titled card in the Home style; `caption` sits at the trailing edge.
     private func section<C: View>(_ title: String, caption: String? = nil, @ViewBuilder _ content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(title).font(.headline)
-                Spacer()
-                if let caption { Text(caption).font(.caption).foregroundStyle(.secondary) }
-            }
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardStyle()
+        AccessibleSectionCard(
+            title,
+            headingLevel: .h2,
+            style: .card(padding: 14, cornerRadius: 12, spacing: 10),
+            caption: caption,
+            content: content
+        )
     }
 
     private var reasons: some View {
@@ -2352,6 +2351,7 @@ private struct JobDetailNoteSection: View {
     private var noteEditor: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Private note").font(.headline)
+                .accessibleHeading(.h2)
             VStack(alignment: .leading, spacing: 6) {
                 AccessibleTextEditor("Private note", text: $noteDraft)
                     .focused($noteFocused)

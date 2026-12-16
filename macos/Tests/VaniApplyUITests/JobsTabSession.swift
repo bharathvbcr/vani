@@ -282,6 +282,13 @@ struct AX {
     var value: String { attribute(kAXValueAttribute) as? String ?? "" }
     var isEnabled: Bool { (attribute(kAXEnabledAttribute) as? Bool) ?? true }
     var accessibleName: String { title.isEmpty ? label : title }
+    var isHeading: Bool { role == "AXHeading" }
+    var headingLevel: Int? { (attribute(kAXValueAttribute) as? NSNumber)?.intValue }
+    var headingText: String {
+        if !accessibleName.isEmpty { return accessibleName }
+        if let text = attribute(kAXValueAttribute) as? String, !text.isEmpty { return text }
+        return children.first { $0.role == kAXStaticTextRole }.map { $0.value.isEmpty ? $0.accessibleName : $0.value } ?? ""
+    }
     var isSelected: Bool {
         if let selected = attribute(kAXSelectedAttribute) as? Bool, selected { return true }
         if let value = attribute(kAXValueAttribute) as? NSNumber, value.boolValue { return true }

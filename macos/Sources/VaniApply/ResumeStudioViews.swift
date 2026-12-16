@@ -357,6 +357,7 @@ private struct ResumeSectionBlock: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(verbatim: section.title).font(.headline)
+                    .accessibleHeading(.h2)
                 if section.isEmpty { Text("not on the page").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
                 if editor.reorderable.contains(section.title) {
@@ -422,6 +423,7 @@ private struct ResumeEntryBlock: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: entryTitle).font(.subheadline.weight(.semibold))
+                        .accessibleHeading(.h3)
                     let sub = [entry.overrides.org.isEmpty ? pool?.org ?? "" : entry.overrides.org,
                                entry.overrides.dates.isEmpty ? pool?.dates ?? "" : entry.overrides.dates].filter { !$0.isEmpty }.joined(separator: " · ")
                     if !sub.isEmpty { Text(verbatim: sub).font(.caption).foregroundStyle(.secondary) }
@@ -672,6 +674,7 @@ private struct SwapPopover: View {
         let current = (editor.draft?.rows(in: place) ?? []).filter { $0.included && editor.pool?.follows[$0.id] == nil }
         VStack(alignment: .leading, spacing: 8) {
             Text("Not on the page").font(.headline)
+                .accessibleHeading(.h2)
             if candidates.isEmpty {
                 Text("Your knowledge base offers nothing else for this place.").font(.callout).foregroundStyle(.secondary)
             } else {

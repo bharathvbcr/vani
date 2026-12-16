@@ -24,9 +24,13 @@ struct DraftSheet: View {
     }
 
     var body: some View {
-        AdaptiveSheetContainer(minWidth: 460, idealWidth: 620, minHeight: 360, idealHeight: 500) {
-            Text("Draft an answer with Claude").font(.headline)
-        } content: {
+        AdaptiveSheetContainer(
+            title: "Draft an answer with Claude",
+            minWidth: 460,
+            idealWidth: 620,
+            minHeight: 360,
+            idealHeight: 500
+        ) {
             Form {
                 TextField("Question", text: $question, prompt: Text("Why do you want to work here?"))
                 TextField("Company", text: $company)

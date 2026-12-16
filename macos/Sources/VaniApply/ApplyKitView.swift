@@ -370,18 +370,15 @@ private struct SavedResumesSheet: View {
 
     var body: some View {
         AdaptiveModalSheet(
+            title: "Saved resumes",
+            subtitle: "Each file is the resume chosen for one job. Open it in Preview and check it before you submit.",
+            subtitleFont: .caption,
             minWidth: 420,
             idealWidth: 520,
             minHeight: 280,
             idealHeight: 400,
             dismissLabel: "Done"
         ) {
-            Text("Saved resumes").font(.headline)
-            Text("Each file is the resume chosen for one job. Open it in Preview and check it before you submit.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        } content: {
             // Shown here, but no error scope: this sheet never captured AppModel errors.
             if let message = error {
                 InlineErrorBanner(message: message) { error = nil }

@@ -247,6 +247,8 @@ private struct RunNowSheet: View {
 
     var body: some View {
         AdaptiveSheetContainer(
+            title: "Run the pipeline now",
+            subtitle: "These choices apply to this run only. Your config and the daily run stay as they are.",
             minWidth: 460,
             idealWidth: 580,
             minHeight: 360,
@@ -257,10 +259,6 @@ private struct RunNowSheet: View {
                 Text(banner).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("Run the pipeline now").font(.headline)
-            Text("These choices apply to this run only. Your config and the daily run stay as they are.")
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         } content: {
             Form {
                 Section("Boards") {
@@ -485,6 +483,7 @@ private struct StatusHeader: View {
             HStack(spacing: 8) {
                 Image(systemName: symbol(health)).font(.title2).foregroundStyle(health.tint)
                 Text(title(health)).font(.title2.weight(.semibold))
+                    .accessibleHeading(.h1)
             }
             ForEach(Array(issues.enumerated()), id: \.offset) { _, issue in
                 HStack(alignment: .top, spacing: 8) {
@@ -523,11 +522,12 @@ struct Panel<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.headline)
-            VStack(alignment: .leading, spacing: 6) { content }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .cardStyle(padding: 12)
+        AccessibleSectionCard(
+            title,
+            headingLevel: .h2,
+            style: .panel(padding: 12, cornerRadius: 12, headerSpacing: 8, contentSpacing: 6)
+        ) {
+            content
         }
     }
 }

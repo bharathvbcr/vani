@@ -65,37 +65,49 @@ struct WrapLayout: Layout {
     }
 }
 
-/// Shared resizable modal sheet chrome with a fixed header, vertically scrollable body,
-/// and a pinned footer separated by dividers.
-struct AdaptiveSheetContainer<Header: View, Content: View, Footer: View>: View {
+/// Shared resizable modal sheet chrome with a structured heading header (rendered at `.h1`),
+/// vertically scrollable body, and a pinned footer separated by dividers.
+struct AdaptiveSheetContainer<HeaderAccessory: View, Content: View, Footer: View>: View {
+    let title: String
+    let subtitle: String?
+    let titleFont: Font
+    let subtitleFont: Font
     let minWidth: CGFloat
     let idealWidth: CGFloat
     let minHeight: CGFloat
     let idealHeight: CGFloat
     let contentPadding: EdgeInsets
     let scrollsBody: Bool
-    let header: Header
+    let headerAccessory: HeaderAccessory
     let content: Content
     let footer: Footer
 
     init(
+        title: String,
+        subtitle: String? = nil,
+        titleFont: Font = .headline,
+        subtitleFont: Font = .callout,
         minWidth: CGFloat = 420,
         idealWidth: CGFloat = 560,
         minHeight: CGFloat = 300,
         idealHeight: CGFloat = 460,
         contentPadding: EdgeInsets = EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20),
         scrollsBody: Bool = true,
-        @ViewBuilder header: () -> Header,
+        @ViewBuilder headerAccessory: () -> HeaderAccessory,
         @ViewBuilder content: () -> Content,
         @ViewBuilder footer: () -> Footer
     ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.titleFont = titleFont
+        self.subtitleFont = subtitleFont
         self.minWidth = minWidth
         self.idealWidth = idealWidth
         self.minHeight = minHeight
         self.idealHeight = idealHeight
         self.contentPadding = contentPadding
         self.scrollsBody = scrollsBody
-        self.header = header()
+        self.headerAccessory = headerAccessory()
         self.content = content()
         self.footer = footer()
     }
@@ -103,7 +115,16 @@ struct AdaptiveSheetContainer<Header: View, Content: View, Footer: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
-                header
+                Text(verbatim: title)
+                    .font(titleFont)
+                    .accessibleHeading(.h1)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(verbatim: subtitle)
+                        .font(subtitleFont)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                headerAccessory
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 20)
@@ -137,6 +158,39 @@ struct AdaptiveSheetContainer<Header: View, Content: View, Footer: View>: View {
             .background(.background)
         }
         .frame(minWidth: minWidth, idealWidth: idealWidth, minHeight: minHeight, idealHeight: idealHeight)
+    }
+}
+
+extension AdaptiveSheetContainer where HeaderAccessory == EmptyView {
+    init(
+        title: String,
+        subtitle: String? = nil,
+        titleFont: Font = .headline,
+        subtitleFont: Font = .callout,
+        minWidth: CGFloat = 420,
+        idealWidth: CGFloat = 560,
+        minHeight: CGFloat = 300,
+        idealHeight: CGFloat = 460,
+        contentPadding: EdgeInsets = EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20),
+        scrollsBody: Bool = true,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder footer: () -> Footer
+    ) {
+        self.init(
+            title: title,
+            subtitle: subtitle,
+            titleFont: titleFont,
+            subtitleFont: subtitleFont,
+            minWidth: minWidth,
+            idealWidth: idealWidth,
+            minHeight: minHeight,
+            idealHeight: idealHeight,
+            contentPadding: contentPadding,
+            scrollsBody: scrollsBody,
+            headerAccessory: { EmptyView() },
+            content: content,
+            footer: footer
+        )
     }
 }
 
@@ -287,8 +341,12 @@ struct AdaptiveMetricGrid<Content: View>: View {
 /// Escape-bound dismiss button. Passing `error:` opts the sheet into an inline error slot and a
 /// `.sheetErrorScope` on that binding, so AppModel errors raised while the sheet is up land in it; a
 /// sheet given no binding installs no scope and leaves those errors to the main window's alert.
-struct AdaptiveModalSheet<Header: View, Content: View, FooterLeading: View, PrimaryAction: View>: View {
+struct AdaptiveModalSheet<HeaderAccessory: View, Content: View, FooterLeading: View, PrimaryAction: View>: View {
     @Environment(\.dismiss) private var dismiss
+    let title: String
+    let subtitle: String?
+    let titleFont: Font
+    let subtitleFont: Font
     let minWidth: CGFloat
     let idealWidth: CGFloat
     let minHeight: CGFloat
@@ -300,12 +358,16 @@ struct AdaptiveModalSheet<Header: View, Content: View, FooterLeading: View, Prim
     let dismissAccessibilityIdentifier: String?
     let onDismiss: (() -> Void)?
     let error: Binding<String?>?
-    let header: Header
+    let headerAccessory: HeaderAccessory
     let content: Content
     let footerLeading: FooterLeading
     let primaryAction: PrimaryAction
 
     init(
+        title: String,
+        subtitle: String? = nil,
+        titleFont: Font = .headline,
+        subtitleFont: Font = .callout,
         minWidth: CGFloat = 420,
         idealWidth: CGFloat = 560,
         minHeight: CGFloat = 300,
@@ -317,11 +379,15 @@ struct AdaptiveModalSheet<Header: View, Content: View, FooterLeading: View, Prim
         dismissAccessibilityIdentifier: String? = nil,
         onDismiss: (() -> Void)? = nil,
         error: Binding<String?>? = nil,
-        @ViewBuilder header: () -> Header,
+        @ViewBuilder headerAccessory: () -> HeaderAccessory,
         @ViewBuilder content: () -> Content,
         @ViewBuilder footerLeading: () -> FooterLeading,
         @ViewBuilder primaryAction: () -> PrimaryAction
     ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.titleFont = titleFont
+        self.subtitleFont = subtitleFont
         self.minWidth = minWidth
         self.idealWidth = idealWidth
         self.minHeight = minHeight
@@ -333,7 +399,7 @@ struct AdaptiveModalSheet<Header: View, Content: View, FooterLeading: View, Prim
         self.dismissAccessibilityIdentifier = dismissAccessibilityIdentifier
         self.onDismiss = onDismiss
         self.error = error
-        self.header = header()
+        self.headerAccessory = headerAccessory()
         self.content = content()
         self.footerLeading = footerLeading()
         self.primaryAction = primaryAction()
@@ -341,6 +407,10 @@ struct AdaptiveModalSheet<Header: View, Content: View, FooterLeading: View, Prim
 
     var body: some View {
         AdaptiveSheetContainer(
+            title: title,
+            subtitle: subtitle,
+            titleFont: titleFont,
+            subtitleFont: subtitleFont,
             minWidth: minWidth,
             idealWidth: idealWidth,
             minHeight: minHeight,
@@ -348,7 +418,7 @@ struct AdaptiveModalSheet<Header: View, Content: View, FooterLeading: View, Prim
             contentPadding: contentPadding,
             scrollsBody: scrollsBody
         ) {
-            header
+            headerAccessory
         } content: {
             if scrollsBody {
                 content
@@ -414,6 +484,10 @@ private struct OptionalSheetErrorScope: ViewModifier {
 
 extension AdaptiveModalSheet where FooterLeading == EmptyView {
     init(
+        title: String,
+        subtitle: String? = nil,
+        titleFont: Font = .headline,
+        subtitleFont: Font = .callout,
         minWidth: CGFloat = 420,
         idealWidth: CGFloat = 560,
         minHeight: CGFloat = 300,
@@ -425,11 +499,15 @@ extension AdaptiveModalSheet where FooterLeading == EmptyView {
         dismissAccessibilityIdentifier: String? = nil,
         onDismiss: (() -> Void)? = nil,
         error: Binding<String?>? = nil,
-        @ViewBuilder header: () -> Header,
+        @ViewBuilder headerAccessory: () -> HeaderAccessory,
         @ViewBuilder content: () -> Content,
         @ViewBuilder primaryAction: () -> PrimaryAction
     ) {
         self.init(
+            title: title,
+            subtitle: subtitle,
+            titleFont: titleFont,
+            subtitleFont: subtitleFont,
             minWidth: minWidth,
             idealWidth: idealWidth,
             minHeight: minHeight,
@@ -441,7 +519,7 @@ extension AdaptiveModalSheet where FooterLeading == EmptyView {
             dismissAccessibilityIdentifier: dismissAccessibilityIdentifier,
             onDismiss: onDismiss,
             error: error,
-            header: header,
+            headerAccessory: headerAccessory,
             content: content,
             footerLeading: { EmptyView() },
             primaryAction: primaryAction
@@ -451,6 +529,10 @@ extension AdaptiveModalSheet where FooterLeading == EmptyView {
 
 extension AdaptiveModalSheet where PrimaryAction == EmptyView {
     init(
+        title: String,
+        subtitle: String? = nil,
+        titleFont: Font = .headline,
+        subtitleFont: Font = .callout,
         minWidth: CGFloat = 420,
         idealWidth: CGFloat = 560,
         minHeight: CGFloat = 300,
@@ -462,11 +544,15 @@ extension AdaptiveModalSheet where PrimaryAction == EmptyView {
         dismissAccessibilityIdentifier: String? = nil,
         onDismiss: (() -> Void)? = nil,
         error: Binding<String?>? = nil,
-        @ViewBuilder header: () -> Header,
+        @ViewBuilder headerAccessory: () -> HeaderAccessory,
         @ViewBuilder content: () -> Content,
         @ViewBuilder footerLeading: () -> FooterLeading
     ) {
         self.init(
+            title: title,
+            subtitle: subtitle,
+            titleFont: titleFont,
+            subtitleFont: subtitleFont,
             minWidth: minWidth,
             idealWidth: idealWidth,
             minHeight: minHeight,
@@ -478,7 +564,7 @@ extension AdaptiveModalSheet where PrimaryAction == EmptyView {
             dismissAccessibilityIdentifier: dismissAccessibilityIdentifier,
             onDismiss: onDismiss,
             error: error,
-            header: header,
+            headerAccessory: headerAccessory,
             content: content,
             footerLeading: footerLeading,
             primaryAction: { EmptyView() }
@@ -488,6 +574,10 @@ extension AdaptiveModalSheet where PrimaryAction == EmptyView {
 
 extension AdaptiveModalSheet where FooterLeading == EmptyView, PrimaryAction == EmptyView {
     init(
+        title: String,
+        subtitle: String? = nil,
+        titleFont: Font = .headline,
+        subtitleFont: Font = .callout,
         minWidth: CGFloat = 420,
         idealWidth: CGFloat = 560,
         minHeight: CGFloat = 300,
@@ -499,10 +589,14 @@ extension AdaptiveModalSheet where FooterLeading == EmptyView, PrimaryAction == 
         dismissAccessibilityIdentifier: String? = nil,
         onDismiss: (() -> Void)? = nil,
         error: Binding<String?>? = nil,
-        @ViewBuilder header: () -> Header,
+        @ViewBuilder headerAccessory: () -> HeaderAccessory,
         @ViewBuilder content: () -> Content
     ) {
         self.init(
+            title: title,
+            subtitle: subtitle,
+            titleFont: titleFont,
+            subtitleFont: subtitleFont,
             minWidth: minWidth,
             idealWidth: idealWidth,
             minHeight: minHeight,
@@ -514,7 +608,183 @@ extension AdaptiveModalSheet where FooterLeading == EmptyView, PrimaryAction == 
             dismissAccessibilityIdentifier: dismissAccessibilityIdentifier,
             onDismiss: onDismiss,
             error: error,
-            header: header,
+            headerAccessory: headerAccessory,
+            content: content,
+            footerLeading: { EmptyView() },
+            primaryAction: { EmptyView() }
+        )
+    }
+}
+
+extension AdaptiveModalSheet where HeaderAccessory == EmptyView {
+    init(
+        title: String,
+        subtitle: String? = nil,
+        titleFont: Font = .headline,
+        subtitleFont: Font = .callout,
+        minWidth: CGFloat = 420,
+        idealWidth: CGFloat = 560,
+        minHeight: CGFloat = 300,
+        idealHeight: CGFloat = 460,
+        contentPadding: EdgeInsets = EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20),
+        scrollsBody: Bool = true,
+        dismissLabel: String = "Cancel",
+        dismissRole: ButtonRole? = .cancel,
+        dismissAccessibilityIdentifier: String? = nil,
+        onDismiss: (() -> Void)? = nil,
+        error: Binding<String?>? = nil,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder footerLeading: () -> FooterLeading,
+        @ViewBuilder primaryAction: () -> PrimaryAction
+    ) {
+        self.init(
+            title: title,
+            subtitle: subtitle,
+            titleFont: titleFont,
+            subtitleFont: subtitleFont,
+            minWidth: minWidth,
+            idealWidth: idealWidth,
+            minHeight: minHeight,
+            idealHeight: idealHeight,
+            contentPadding: contentPadding,
+            scrollsBody: scrollsBody,
+            dismissLabel: dismissLabel,
+            dismissRole: dismissRole,
+            dismissAccessibilityIdentifier: dismissAccessibilityIdentifier,
+            onDismiss: onDismiss,
+            error: error,
+            headerAccessory: { EmptyView() },
+            content: content,
+            footerLeading: footerLeading,
+            primaryAction: primaryAction
+        )
+    }
+}
+
+extension AdaptiveModalSheet where HeaderAccessory == EmptyView, FooterLeading == EmptyView {
+    init(
+        title: String,
+        subtitle: String? = nil,
+        titleFont: Font = .headline,
+        subtitleFont: Font = .callout,
+        minWidth: CGFloat = 420,
+        idealWidth: CGFloat = 560,
+        minHeight: CGFloat = 300,
+        idealHeight: CGFloat = 460,
+        contentPadding: EdgeInsets = EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20),
+        scrollsBody: Bool = true,
+        dismissLabel: String = "Cancel",
+        dismissRole: ButtonRole? = .cancel,
+        dismissAccessibilityIdentifier: String? = nil,
+        onDismiss: (() -> Void)? = nil,
+        error: Binding<String?>? = nil,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder primaryAction: () -> PrimaryAction
+    ) {
+        self.init(
+            title: title,
+            subtitle: subtitle,
+            titleFont: titleFont,
+            subtitleFont: subtitleFont,
+            minWidth: minWidth,
+            idealWidth: idealWidth,
+            minHeight: minHeight,
+            idealHeight: idealHeight,
+            contentPadding: contentPadding,
+            scrollsBody: scrollsBody,
+            dismissLabel: dismissLabel,
+            dismissRole: dismissRole,
+            dismissAccessibilityIdentifier: dismissAccessibilityIdentifier,
+            onDismiss: onDismiss,
+            error: error,
+            headerAccessory: { EmptyView() },
+            content: content,
+            footerLeading: { EmptyView() },
+            primaryAction: primaryAction
+        )
+    }
+}
+
+extension AdaptiveModalSheet where HeaderAccessory == EmptyView, PrimaryAction == EmptyView {
+    init(
+        title: String,
+        subtitle: String? = nil,
+        titleFont: Font = .headline,
+        subtitleFont: Font = .callout,
+        minWidth: CGFloat = 420,
+        idealWidth: CGFloat = 560,
+        minHeight: CGFloat = 300,
+        idealHeight: CGFloat = 460,
+        contentPadding: EdgeInsets = EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20),
+        scrollsBody: Bool = true,
+        dismissLabel: String = "Done",
+        dismissRole: ButtonRole? = .cancel,
+        dismissAccessibilityIdentifier: String? = nil,
+        onDismiss: (() -> Void)? = nil,
+        error: Binding<String?>? = nil,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder footerLeading: () -> FooterLeading
+    ) {
+        self.init(
+            title: title,
+            subtitle: subtitle,
+            titleFont: titleFont,
+            subtitleFont: subtitleFont,
+            minWidth: minWidth,
+            idealWidth: idealWidth,
+            minHeight: minHeight,
+            idealHeight: idealHeight,
+            contentPadding: contentPadding,
+            scrollsBody: scrollsBody,
+            dismissLabel: dismissLabel,
+            dismissRole: dismissRole,
+            dismissAccessibilityIdentifier: dismissAccessibilityIdentifier,
+            onDismiss: onDismiss,
+            error: error,
+            headerAccessory: { EmptyView() },
+            content: content,
+            footerLeading: footerLeading,
+            primaryAction: { EmptyView() }
+        )
+    }
+}
+
+extension AdaptiveModalSheet where HeaderAccessory == EmptyView, FooterLeading == EmptyView, PrimaryAction == EmptyView {
+    init(
+        title: String,
+        subtitle: String? = nil,
+        titleFont: Font = .headline,
+        subtitleFont: Font = .callout,
+        minWidth: CGFloat = 420,
+        idealWidth: CGFloat = 560,
+        minHeight: CGFloat = 300,
+        idealHeight: CGFloat = 460,
+        contentPadding: EdgeInsets = EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20),
+        scrollsBody: Bool = true,
+        dismissLabel: String = "Done",
+        dismissRole: ButtonRole? = .cancel,
+        dismissAccessibilityIdentifier: String? = nil,
+        onDismiss: (() -> Void)? = nil,
+        error: Binding<String?>? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.init(
+            title: title,
+            subtitle: subtitle,
+            titleFont: titleFont,
+            subtitleFont: subtitleFont,
+            minWidth: minWidth,
+            idealWidth: idealWidth,
+            minHeight: minHeight,
+            idealHeight: idealHeight,
+            contentPadding: contentPadding,
+            scrollsBody: scrollsBody,
+            dismissLabel: dismissLabel,
+            dismissRole: dismissRole,
+            dismissAccessibilityIdentifier: dismissAccessibilityIdentifier,
+            onDismiss: onDismiss,
+            error: error,
+            headerAccessory: { EmptyView() },
             content: content,
             footerLeading: { EmptyView() },
             primaryAction: { EmptyView() }
