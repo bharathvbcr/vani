@@ -52,18 +52,20 @@ const (
 var figure = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(\d{1,2})\s*(?:\+|plus\b)?\s*(?:(?:-|–|—|\bto\b)\s*\d{1,2}\s*\+?\s*)?(?:years?|yrs?)\b`)
 
 // before and after mark a figure that is a date or an age, not an ask.
-// longevityBefore and longevityAfter mark company-history boilerplate ("for
-// over 15 years, Acme has...", "25 years of innovation"), which is not an ask
-// either, unless an experience ask shares the figure's clause ("8+ years of
-// leadership experience", "experience for more than 5 years"): askBefore and
-// askAfter. Bare "over" is no longevity cue: "over 5 years of experience" asks.
+// longevityBefore, longevityAfter, and longevityAfterBare mark company-history
+// boilerplate ("for over 15 years, Acme has...", "25+ years of innovation",
+// "20 years of leadership"), which is not an ask either, unless an experience
+// ask shares the figure's clause ("8+ years of leadership experience",
+// "experience for more than 5 years"): askBefore and askAfter. Bare "over" is
+// no longevity cue: "over 5 years of experience" asks.
 var (
-	before          = regexp.MustCompile(`(?i)\b(?:within|past|last|next|over\s+the|in\s+the|for\s+the)\s*$`)
-	after           = regexp.MustCompile(`(?i)^\s+(?:ago|old)\b`)
-	longevityBefore = regexp.MustCompile(`(?i)\b(?:for\s+over|for\s+more\s+than|for\s+nearly|for\s+almost|celebrating(?:\s+(?:over|more\s+than|nearly|almost))?)\s*$`)
-	longevityAfter  = regexp.MustCompile(`(?i)^\s+(?:in\s+business|serving|helping|strong|of\s+(?:history|innovation|excellence|leadership|pioneering))\b`)
-	askBefore       = regexp.MustCompile(`(?i)\b(?:experience|exp|requires?|required|minimum|at\s+least|must\s+(?:have|possess|bring)|should\s+have|you\s+(?:have|bring|need)|needs?)\b`)
-	askAfter        = regexp.MustCompile(`(?i)\b(?:experience|exp|required|minimum)\b`)
+	before             = regexp.MustCompile(`(?i)\b(?:within|past|last|next|over\s+the|in\s+the|for\s+the)\s*$`)
+	after              = regexp.MustCompile(`(?i)^\s+(?:ago|old)\b`)
+	longevityBefore    = regexp.MustCompile(`(?i)\b(?:for\s+over|for\s+more\s+than|for\s+nearly|for\s+almost|celebrating(?:\s+(?:over|more\s+than|nearly|almost))?)\s*$`)
+	longevityAfter     = regexp.MustCompile(`(?i)^\s+(?:in\s+business|serving|helping|strong|of\s+(?:history|innovation|excellence|pioneering))\b`)
+	longevityAfterBare = regexp.MustCompile(`(?i)^\s+of\s+leadership\b`)
+	askBefore          = regexp.MustCompile(`(?i)\b(?:experience|exp|requires?|required|minimum|at\s+least|must\s+(?:have|possess|bring)|should\s+have|you\s+(?:have|bring|need)|needs?)\b`)
+	askAfter           = regexp.MustCompile(`(?i)\b(?:experience|exp|required|minimum)\b`)
 	// roleTenure is time spent in a role ("8 years serving as a technical
 	// lead"), which is an ask even where a longevity cue ("serving") matched.
 	roleTenure = regexp.MustCompile(`(?i)^\s+(?:serving|working)\s+as\b`)
@@ -206,11 +208,14 @@ func Required(text string) (years int, ok bool) {
 		if before.MatchString(prev) || after.MatchString(next) {
 			continue
 		}
-		// A longevity cue after the figure is company history only for a bare
-		// count: "8+ years of leadership" and "8-10 years serving as a lead"
-		// are requirement shapes, and "serving as" is role tenure.
-		shaped := requirementShape(text[m[2]:m[1]])
-		histAfter := longevityAfter.MatchString(next) && !shaped && !roleTenure.MatchString(next)
+		// Strict company-history cues ("in business", "of innovation",
+		// "serving") apply to bare and plus forms ("20+ years in business"),
+		// unless the figure is a range ("8-10 years serving enterprise teams
+		// as a lead") or role tenure ("serving as"). "of leadership" is
+		// company history only for a bare count so "8+ years of leadership in
+		// engineering teams" stays an ask.
+		fig := text[m[2]:m[1]]
+		histAfter := !roleTenure.MatchString(next) && ((longevityAfter.MatchString(next) && !rangeShape(fig)) || (longevityAfterBare.MatchString(next) && !requirementShape(fig)))
 		if (longevityBefore.MatchString(prev) || histAfter) && !askIn(text, m[2], m[1]) {
 			continue
 		}
@@ -221,12 +226,18 @@ func Required(text string) (years int, ok bool) {
 	return years, ok
 }
 
+// rangeShape reports whether a figure match (from its digits) is a range
+// ("8-10", "8 to 10"), which company history does not state.
+func rangeShape(fig string) bool {
+	f := strings.ToLower(fig)
+	return strings.ContainsAny(f, "-–—") || strings.Contains(f, " to ")
+}
+
 // requirementShape reports whether a figure match (from its digits) is a
-// minimum or a range ("8+", "8 plus", "8-10", "8 to 10"), which company
-// history does not state.
+// minimum or a range ("8+", "8 plus", "8-10", "8 to 10").
 func requirementShape(fig string) bool {
 	f := strings.ToLower(fig)
-	return strings.ContainsAny(f, "+-–—") || strings.Contains(f, "plus") || strings.Contains(f, " to ")
+	return rangeShape(f) || strings.Contains(f, "+") || strings.Contains(f, "plus")
 }
 
 // BelowStaff reports the seniority text's stated years imply when they are
