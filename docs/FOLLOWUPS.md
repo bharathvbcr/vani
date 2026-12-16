@@ -3032,3 +3032,10 @@ CodeRabbit reviewed #637 against the pre-#636 base, so it re-read #636's code. S
 - **`--live-rework` asks the model twice per portal**: once through the bridge while the browser runs (what Apply writes) and again in Go scoring (`EvaluateAll` with the live asker). The scored proposals can differ from the applied ones and the spend doubles. Record the bridge's replies and score them as a replay.
 - **`--live-rework` and the extension's 60 s loopback deadline**: fixed (PR #687 review, CodeRabbit 4941893119). `cmd/autofill-eval` passes the turn budget to `eval-runner.ts` (`--rework-turn-ms`), which stretches the `/autofill` post deadline (`live-bg.ts`) and the Review-preview wait to cover it (`reviewDeadlines`); replay keeps the defaults.
 - **Nightly live LLM evals (#683)** were not landed: they add a scheduled workflow that spends from provider API keys held as repository secrets. Owner decision.
+
+### PR #687 review (batch 22): owner decisions, not fixed
+
+- **The autofill eval bridge does not authenticate the browser worker.** It is loopback-only, but any local process can post to it during an eval run. Adding a per-run token is a security change and needs owner approval.
+- **Antigravity's web search can send eval content to Google.** This is a provider choice that predates PR #687; owner decision.
+- **Live rework asks the model twice per portal**, and the score is not taken from the reply the browser applied. Fixing it needs a change to the eval payload contract. CI refuses live mode.
+- **Jibe save-search race.** A concurrent save that lands between the conflict check and the config update still reports "exists". A separate "conflict" ingest status would change the ingest wire.
