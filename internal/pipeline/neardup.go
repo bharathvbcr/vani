@@ -546,6 +546,8 @@ type dupRec struct {
 	urls        []string    // urlKeys: normalized identity links
 	reqs        []string    // requisitionIDs: folded, sorted union of requisition IDs
 	reqsAuth    []string    // classifyRequisitions.auth: authoritative employer requisition IDs
+	reqsStrong  []string    // classifyRequisitions.strong: key and req_id requisition IDs
+	reqsLink    []string    // classifyRequisitions.link: job numbers on non-aggregator links
 	reqsBoard   []string    // classifyRequisitions.boardLocal: board-local query-parameter listing IDs
 	fallback    posting.Key // FallbackKey(company, title, location); "" on error
 	srcDesc     string      // sourceDesc: SourceText cached without shingling
@@ -586,10 +588,13 @@ func conflictingModes(a, b *dupRec) bool {
 // conflictingLexicalRequisitions reports whether postings a and b carry
 // disjoint comparable requisition IDs that block a lexical Duplicate fold:
 //
-//   - Disjoint authoritative requisition IDs (reqsAuth) always conflict across
-//     every tier.
-//   - Shared authoritative requisition IDs prove the same employer requisition
-//     and never conflict, even when board-local listing IDs differ.
+//   - Disjoint strong requisition IDs (reqsStrong: a key's requisition or a
+//     req_id parameter) always conflict across every tier.
+//   - Shared authoritative requisition IDs (reqsAuth) prove the same employer
+//     requisition and never conflict, even when board-local listing IDs differ.
+//   - Disjoint careers-site job numbers (reqsLink) conflict with each other,
+//     never with a strong ID: a careers site's ?job_id= is its own number, not
+//     the requisition a key carries.
 //   - For same-source job-board pairs (both tierJobBoard on the same canonical
 //     job board), disjoint board-local query-parameter IDs (reqsBoard) also
 //     conflict.
@@ -603,11 +608,16 @@ func conflictingModes(a, b *dupRec) bool {
 // union (a.reqs, b.reqs) because two records sharing an exact normalized URL
 // with disjoint job-naming parameters are distinct listings.
 func conflictingLexicalRequisitions(a, b *dupRec) bool {
-	if conflictingRequisitions(a.reqsAuth, b.reqsAuth) {
+	if conflictingRequisitions(a.reqsStrong, b.reqsStrong) {
 		return true
 	}
 	if sharesRequisition(a.reqsAuth, b.reqsAuth) {
 		return false
+	}
+	// A careers site's job number is weighed only against another link's
+	// job number, never against a key's or req_id requisition.
+	if conflictingRequisitions(a.reqsLink, b.reqsLink) {
+		return true
 	}
 	if a.tier == tierJobBoard && b.tier == tierJobBoard {
 		ba, bb := a.boardName(), b.boardName()
@@ -806,7 +816,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 			role:  roleTitle(r.Posting.Title), normRole: normRoleTitle(r.Posting.Title),
 			loc: pl.loose, pl: pl,
 			tier: tier, board: board, subj: subjectOf(r.Status, tier),
-			urls: urlKeys(r.Posting), reqs: cr.all, reqsAuth: cr.auth, reqsBoard: cr.boardLocal, fallback: fk,
+			urls: urlKeys(r.Posting), reqs: cr.all, reqsAuth: cr.auth, reqsStrong: cr.strong, reqsLink: cr.link, reqsBoard: cr.boardLocal, fallback: fk,
 		}
 		if lk := cutTitleLookup(r.Key, r.Posting.Title); lk != r.Posting.Title {
 			recs[i].cutTitle = textsim.TokenSet(looseTitleWords(lk))

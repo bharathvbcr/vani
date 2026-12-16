@@ -46,6 +46,12 @@ var reqParams = []string{"req_id", "job_id", "jobid", "jid"}
 //     parameters on third-party job-board hosts (posting.IsAggregatorHost).
 //   - all: union of auth and boardLocal, matching requisitionIDs.
 //
+// auth is further split for lexical folds: strong holds the key's requisition
+// and req_id parameters, the employer's own requisition wherever it is
+// written; link holds job_id/jobid/jid parameters on non-aggregator hosts, a
+// careers site's own job number (keyRequisition), which is compared only with
+// another link's job number, never against a strong id.
+//
 // Exact-URL reconciliation (reconcile_identity.go: urlClaim, markURLTwins) and
 // exact-identity lookups (neardup.go: exactIdentityCandidates) intentionally
 // keep using the full union (all): when two records already share an exact
@@ -55,6 +61,8 @@ var reqParams = []string{"req_id", "job_id", "jobid", "jid"}
 // numeric ?job_id= does not block cross-tier deduplication onto an employer.
 type classifiedRequisitions struct {
 	auth       []string
+	strong     []string
+	link       []string
 	boardLocal []string
 	all        []string
 }
@@ -71,6 +79,7 @@ func classifyRequisitions(key posting.Key, p posting.Posting) classifiedRequisit
 	}
 	if id := keyRequisition(key); id != "" {
 		add(&out.auth, id)
+		add(&out.strong, id)
 		add(&out.all, id)
 	}
 	for _, raw := range []string{p.URL, p.ApplyURL} {
@@ -93,9 +102,14 @@ func classifyRequisitions(key posting.Key, p posting.Posting) classifiedRequisit
 				if id == "" {
 					continue
 				}
-				if name == "req_id" || !boardHost {
+				switch {
+				case name == "req_id":
 					add(&out.auth, id)
-				} else {
+					add(&out.strong, id)
+				case !boardHost:
+					add(&out.auth, id)
+					add(&out.link, id)
+				default:
 					add(&out.boardLocal, id)
 				}
 				add(&out.all, id)
@@ -103,6 +117,8 @@ func classifyRequisitions(key posting.Key, p posting.Posting) classifiedRequisit
 		}
 	}
 	slices.Sort(out.auth)
+	slices.Sort(out.strong)
+	slices.Sort(out.link)
 	slices.Sort(out.boardLocal)
 	slices.Sort(out.all)
 	return out
