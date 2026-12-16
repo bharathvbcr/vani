@@ -38,10 +38,9 @@ const (
 )
 
 var (
-	versionName = regexp.MustCompile(`^v[1-9][0-9]{0,3}$`)
-	hex64       = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	hex12       = regexp.MustCompile(`^[0-9a-f]{12}$`)
-	codeRe      = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
+	hex64  = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	hex12  = regexp.MustCompile(`^[0-9a-f]{12}$`)
+	codeRe = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
 )
 
 // CheckKey validates a posting key: non-empty, at most MaxKeyBytes, valid

@@ -94,13 +94,13 @@ func (e *env) cmdRelevance(args []string) error {
 			out.DropAgreement, out.DropAgreementError = nil, err.Error()
 		}
 		return e.reply(*asJSON, out, nil, func() {
-			fmt.Fprint(e.stdout, rep.Markdown())
-			fmt.Fprint(e.stdout, yield.Markdown())
-			fmt.Fprint(e.stdout, recall.Markdown())
+			_, _ = fmt.Fprint(e.stdout, rep.Markdown())
+			_, _ = fmt.Fprint(e.stdout, yield.Markdown())
+			_, _ = fmt.Fprint(e.stdout, recall.Markdown())
 			if err != nil {
 				fmt.Fprintf(e.stdout, "\n## Drop candidates\n\nnot computed: %v\n", err)
 			} else {
-				fmt.Fprint(e.stdout, agree.Markdown())
+				_, _ = fmt.Fprint(e.stdout, agree.Markdown())
 			}
 		})
 	}
@@ -185,33 +185,33 @@ func (e *env) cmdRelevance(args []string) error {
 		out.SummaryWhatIf = &w
 	}
 	return e.reply(*asJSON, out, nil, func() {
-		fmt.Fprint(e.stdout, rep.Markdown())
-		fmt.Fprint(e.stdout, yield.Markdown())
-		fmt.Fprint(e.stdout, recall.Markdown())
-		fmt.Fprint(e.stdout, proxy.Markdown())
-		fmt.Fprint(e.stdout, agree.Markdown())
-		fmt.Fprint(e.stdout, readers.Markdown())
+		_, _ = fmt.Fprint(e.stdout, rep.Markdown())
+		_, _ = fmt.Fprint(e.stdout, yield.Markdown())
+		_, _ = fmt.Fprint(e.stdout, recall.Markdown())
+		_, _ = fmt.Fprint(e.stdout, proxy.Markdown())
+		_, _ = fmt.Fprint(e.stdout, agree.Markdown())
+		_, _ = fmt.Fprint(e.stdout, readers.Markdown())
 		if out.DoctorSilverError != "" {
 			fmt.Fprintf(e.stdout, "\n## Doctor drop verdicts against the owner\n\nnot computed: %s\n", out.DoctorSilverError)
 		} else {
-			fmt.Fprint(e.stdout, doctor.SilverMarkdown(out.DoctorSilver, silverSkipped))
+			_, _ = fmt.Fprint(e.stdout, doctor.SilverMarkdown(out.DoctorSilver, silverSkipped))
 		}
-		fmt.Fprint(e.stdout, "\n## Score parts against the owner\n")
+		_, _ = fmt.Fprint(e.stdout, "\n## Score parts against the owner\n")
 		if out.PartAUCError != "" {
 			fmt.Fprintf(e.stdout, "\nnot computed: %s\n", out.PartAUCError)
 		}
 		for _, p := range out.PartAUC {
-			fmt.Fprint(e.stdout, p.Markdown())
+			_, _ = fmt.Fprint(e.stdout, p.Markdown())
 		}
 		if out.Taste != nil {
-			fmt.Fprint(e.stdout, out.Taste.Markdown())
+			_, _ = fmt.Fprint(e.stdout, out.Taste.Markdown())
 		}
-		fmt.Fprint(e.stdout, sens.Markdown())
-		fmt.Fprint(e.stdout, shadow.Markdown())
-		fmt.Fprint(e.stdout, dfShadow.Markdown())
-		fmt.Fprint(e.stdout, weights.Markdown())
+		_, _ = fmt.Fprint(e.stdout, sens.Markdown())
+		_, _ = fmt.Fprint(e.stdout, shadow.Markdown())
+		_, _ = fmt.Fprint(e.stdout, dfShadow.Markdown())
+		_, _ = fmt.Fprint(e.stdout, weights.Markdown())
 		if out.SummaryWhatIf != nil {
-			fmt.Fprint(e.stdout, out.SummaryWhatIf.Markdown())
+			_, _ = fmt.Fprint(e.stdout, out.SummaryWhatIf.Markdown())
 		}
 	})
 }

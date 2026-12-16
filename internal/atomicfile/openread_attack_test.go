@@ -85,7 +85,7 @@ func TestAttackOpenReadSymlinkFlipNeverYieldsTarget(t *testing.T) {
 			if errors.As(err, &errno) {
 				raw = fmt.Sprintf("%d (%v)", uintptr(errno), errno)
 			}
-			mode := "unknown"
+			var mode string
 			if st, lerr := os.Lstat(path); lerr != nil {
 				mode = "lstat failed: " + lerr.Error()
 			} else {

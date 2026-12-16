@@ -132,13 +132,13 @@ final class HomeOverviewTests: XCTestCase {
         XCTAssertTrue(top.allSatisfy { $0.priority == 99 })
     }
 
-    func testFitNoteJoinsLabelAndReasonAndBoundsUntrustedText() {
+    func testFitNoteJoinsLabelAndReasonAndBoundsUntrustedText() throws {
         var j = job("a")
         XCTAssertNil(HomeOverview.fitNote(j))
         j.triage = ["role_fit": "strong_fit"]
         XCTAssertEqual(HomeOverview.fitNote(j), "Strong fit")
         j.reasonList = [.init(kind: .gap, text: "no Rust"), .init(kind: .fits, text: "Platform\nwork " + String(repeating: "x", count: 500))]
-        let note = try! XCTUnwrap(HomeOverview.fitNote(j, maxLength: 40))
+        let note = try XCTUnwrap(HomeOverview.fitNote(j, maxLength: 40))
         XCTAssertTrue(note.hasPrefix("Strong fit · Platform work x"), note)
         XCTAssertFalse(note.contains("\n"))
         XCTAssertLessThanOrEqual(note.count, "Strong fit · ".count + 40)

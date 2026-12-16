@@ -185,7 +185,7 @@ func embedLabelled(ctx context.Context, cfg config.Config, stateDir string, recs
 	}
 	docs, hashes, unreadable, more := labelledDocs(recs, labels, has, text)
 	if vr != nil {
-		vr.Close() // the warm appends to the log this reader holds open
+		_ = vr.Close() // the warm appends to the log this reader holds open
 	}
 	var notes []string
 	if err := writeLabelledPins(stateDir, hashes); err != nil {

@@ -196,7 +196,7 @@ func (e *env) ingest() (*ingestJSON, error) {
 	case err != nil:
 		return nil, fmt.Errorf("jobs ingest: the jobs are queued in the inbox, but the ledger could not be opened to fold them: %w", err)
 	}
-	defer led.Close()
+	defer func() { _ = led.Close() }()
 	labelDirs, err := ingestLabelDirs(e.configPath)
 	if err != nil {
 		return nil, fmt.Errorf("jobs ingest: the jobs are queued in the inbox, but the config could not be read to fold them: %w", err)

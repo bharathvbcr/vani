@@ -674,7 +674,7 @@ func (e *env) auditorReport(args []string) error {
 			cmp.Or(out.TeacherModel, "(none)"), which, b.ScoredCurrent, b.Scored)
 		fmt.Fprintf(e.stdout, "- %d would_apply answers (%d from the engineering group), %d marks; %d not in the ledger; %d from the disagreement or yes-neighbour cells left out\n\n", out.Labelled, out.Engineering, out.Marked, out.NotInLedger, out.SelectedOnReading)
 		if out.Agreement != nil {
-			fmt.Fprint(e.stdout, out.Agreement.Markdown())
+			_, _ = fmt.Fprint(e.stdout, out.Agreement.Markdown())
 		}
 		if len(out.MissedReasons) > 0 {
 			fmt.Fprintf(e.stdout, "\nWhen you wanted a posting and the auditor said no, its reason: %s\n", countsLine(out.MissedReasons))

@@ -389,7 +389,7 @@ func (e *env) runsShow(args []string) error {
 	}
 	at := now()
 	return e.reply(asJSON, runShowJSON{Version: runsVersion, ID: ref.ID, Source: ref.Source, Path: ref.Path, State: runState(ref.Rec, at), Record: ref.Rec}, nil, func() {
-		fmt.Fprint(e.stdout, e.runReportOf(ref, at, true).Text)
+		_, _ = fmt.Fprint(e.stdout, e.runReportOf(ref, at, true).Text)
 	})
 }
 
@@ -419,7 +419,7 @@ func (e *env) runsFailures(args []string) error {
 	rep := e.runReportOf(ref, now(), false)
 	return e.reply(asJSON, runFailuresJSON{Version: runsVersion, ID: ref.ID, Source: ref.Source, HasFailures: rep.HasFailures,
 		Text: rep.Text, CutLines: rep.CutLines, ShortenedLines: rep.ShortenedLines}, nil, func() {
-		fmt.Fprint(e.stdout, rep.Text)
+		_, _ = fmt.Fprint(e.stdout, rep.Text)
 	})
 }
 

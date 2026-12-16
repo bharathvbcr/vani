@@ -194,7 +194,7 @@ func statIno(t *testing.T, path string) (uint64, int64) {
 	if err := syscall.Stat(path, &st); err != nil {
 		t.Fatal(err)
 	}
-	return uint64(st.Ino), st.Size
+	return uint64(st.Ino), st.Size //nolint:unconvert // Ino width differs by OS
 }
 
 // A symlink to a directory is not followed. The link is replaced by the new

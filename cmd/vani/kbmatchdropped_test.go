@@ -98,17 +98,16 @@ func TestKBMatchRunSaysWhenTheStoreDroppedAnswers(t *testing.T) {
 
 // A run that fits says nothing about dropping and carries no field for it.
 func TestKBMatchRunSaysNothingWhenNothingWasDropped(t *testing.T) {
-	k := twoPostings(t)
+	twoPostings(t)
 	useFake(t, &fakeKB{answer: byTitle(map[string]string{"Inference Engineer": "core", "Marketing Lead": "unrelated"})})
 	o, errOut := mustCode(t, 0, "kbmatch", "run")
 	if strings.Contains(o+errOut, "dropped") {
 		t.Errorf("unexpected drop line:\n%s\n%s", o, errOut)
 	}
-	k = twoPostings(t)
+	twoPostings(t)
 	useFake(t, &fakeKB{answer: byTitle(map[string]string{"Inference Engineer": "core", "Marketing Lead": "unrelated"})})
 	o, _ = mustCode(t, 0, "--json", "kbmatch", "run")
 	if strings.Contains(o, "dropped") {
 		t.Errorf("json carries a dropped field with nothing dropped: %s", o)
 	}
-	_ = k
 }

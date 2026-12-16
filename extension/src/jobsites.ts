@@ -130,6 +130,7 @@ export function unreadSiteText(site: JobSiteInfo): string {
 
 /** Text with control characters removed and whitespace collapsed, cut to max characters. */
 function tidy(s: string, max: number): string {
+  // eslint-disable-next-line no-control-regex
   return Array.from(s.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim()).slice(0, max).join("").trim();
 }
 

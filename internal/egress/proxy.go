@@ -300,7 +300,7 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), code)
 		return
 	}
-	defer up.Close()
+	defer func() { _ = up.Close() }()
 
 	hj, ok := w.(http.Hijacker)
 	if !ok {
@@ -311,7 +311,7 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	defer cli.Close()
+	defer func() { _ = cli.Close() }()
 	_ = cli.SetDeadline(time.Time{})
 	release, ok := p.trackPair(cli, up)
 	if !ok {

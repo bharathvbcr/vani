@@ -81,7 +81,7 @@ func (k RKB) Claims(ctx context.Context) (Claims, error) {
 	if err != nil {
 		return Claims{}, fmt.Errorf("%w: temp dir: %v", ErrResolve, err)
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	out := filepath.Join(dir, "claims.json")
 	env := childenv.Minimal()
 	if k.CodeRoot != "" {

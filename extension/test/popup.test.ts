@@ -23,8 +23,8 @@ describe("popup.html home page UI and UX structure", () => {
   // From #441: one baseline select rule; no select carries its own inline style.
   test("defines a unified base select rule and no <select> has an inline style", () => {
     const style = html.slice(html.indexOf("<style>"), html.indexOf("</style>"));
-    expect(style).toMatch(/\n  select\s*\{[^}]*font-size:\s*12px;[^}]*padding:\s*5px 8px;[^}]*border-radius:\s*6px;/);
-    expect(style).toMatch(/\n  select:focus\s*\{[^}]*border-color:\s*var\(--accent-text\)/);
+    expect(style).toMatch(/\n {2}select\s*\{[^}]*font-size:\s*12px;[^}]*padding:\s*5px 8px;[^}]*border-radius:\s*6px;/);
+    expect(style).toMatch(/\n {2}select:focus\s*\{[^}]*border-color:\s*var\(--accent-text\)/);
     const tags = [...html.matchAll(/<select\b[^>]*>/gi)].map(m => m[0]);
     expect(tags.length).toBeGreaterThanOrEqual(2);
     for (const tag of tags) expect(tag).not.toMatch(/\bstyle\s*=/i);

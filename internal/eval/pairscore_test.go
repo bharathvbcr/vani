@@ -1,14 +1,11 @@
 package eval
 
 import (
-	"math"
 	"testing"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
-
-func closeTo(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 
 func TestScorePairsIsAShrunkWinRate(t *testing.T) {
 	// k:1 beats k:2 and k:3 (it is shown A, then B); k:4 and k:5 say neither.

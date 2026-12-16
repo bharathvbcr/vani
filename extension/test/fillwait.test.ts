@@ -6,7 +6,7 @@ import { KEPT_NOT, beginFill, clearMarks, fillAll, fillRef, insertDraft, undoCou
 import { runRounds } from "../src/rounds";
 import { coverageOf } from "../src/coverage";
 import { DRAFT_VALUE_ATTR, evaluateWrites, noteDraftUserEdit } from "../src/readback";
-import { FEvent, FakeDoc, FakeEl, FakeInput, FakeMO, later, mutate } from "./fakedom";
+import { FakeDoc, FakeEl, FakeInput, FakeMO, later, mutate } from "./fakedom";
 
 // bun test has no DOM. These tests drive fill.ts against a small fake just big enough for it: elements
 // with attributes, text and children, a document, a tree walker, events, and a MutationObserver whose

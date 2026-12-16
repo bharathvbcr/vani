@@ -143,7 +143,7 @@ func openClock(dir string, clock func() time.Time) (*File, error) {
 	}
 	f := &File{events: ev, lock: lock, recs: map[posting.Key]*slot{}, clock: clock}
 	if err := f.replay(); err != nil {
-		f.Close()
+		_ = f.Close()
 		return nil, err
 	}
 	return f, nil

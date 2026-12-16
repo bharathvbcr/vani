@@ -569,7 +569,7 @@ describe("picker.ts import mode", () => {
 describe("picker.ts focus management and dropzone interactions", () => {
   test("moves focus to #choose-pdf-btn when removing a resume or preview hides #attachment-row", async () => {
     const { doc, get } = makeFakeDoc();
-    let previewResp: unknown = { found: false };
+    const previewResp: unknown = { found: false };
     let infoResp: unknown = { found: true, name: "Resume.pdf", bytes: PDF_BYTES.length, pickedAt: "2026-12-09T00:00:00Z" };
 
     await initPicker({

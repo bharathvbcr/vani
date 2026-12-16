@@ -115,7 +115,7 @@ const TAG_BODY = `(?:[^>"']|"[^"]*"|'[^']*')*`;
 function tagAttrs(tag: string): Map<string, string> {
   const out = new Map<string, string>();
   const body = tag.replace(/^<[^\s/>]+/, "").replace(/\/?>$/, "");
-  const re = /([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  const re = /([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
   for (let m = re.exec(body); m; m = re.exec(body)) {
     const name = m[1]!.toLowerCase();
     if (!out.has(name)) out.set(name, m[2] ?? m[3] ?? m[4] ?? "");

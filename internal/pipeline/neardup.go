@@ -787,7 +787,6 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 		wg.Wait()
 	}
 	markCutTitles(recs, closedRecs)
-	closedRecs = nil
 	slices.SortFunc(recs, nearDupRank)
 	rep.Records = len(recs)
 	order := decideOrder(recs)

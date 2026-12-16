@@ -70,8 +70,8 @@ func Run() {
 		// Deterministic: v2 does not sort map keys, and a test that reads a
 		// reply's text must see the same text every run.
 		b, _ := json.Marshal(v, json.Deterministic(true))
-		out.Write(append(b, '\n'))
-		out.Flush()
+		_, _ = out.Write(append(b, '\n'))
+		_ = out.Flush()
 	}
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 0, 1<<20), 16<<20)
@@ -79,7 +79,7 @@ func Run() {
 	for sc.Scan() {
 		line := sc.Bytes()
 		if logf != nil {
-			logf.Write(append(append([]byte{}, line...), '\n'))
+			_, _ = logf.Write(append(append([]byte{}, line...), '\n'))
 		}
 		var req struct {
 			ID     jsontext.Value `json:"id"`

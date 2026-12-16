@@ -387,7 +387,7 @@ const MAX_RENDERED_NODES = 10_000;
 /** The confirmation phrases looksConfirmed matches; renderedConfirmationPhrases counts the same ones. */
 const CONFIRMED_SOURCE = "thank you for (?:your |the )?application|application (?:has been |was )?(?:submitted|received)|we(?:'ve| have) received your application|your application (?:has been |was )?submitted";
 const CONFIRMED_RE = new RegExp(CONFIRMED_SOURCE, "i");
-const CONFIRMED_ROUTE_RE = /(?:^|[\/_-])(confirmation|confirmed|thank-?you|thanks|submitted|application-?(?:received|submitted|complete|completed))(?:$|[\/_.-])/;
+const CONFIRMED_ROUTE_RE = /(?:^|[/_-])(confirmation|confirmed|thank-?you|thanks|submitted|application-?(?:received|submitted|complete|completed))(?:$|[/_.-])/;
 
 /** Visible confirmation text. A page that does not say this is unconfirmed, not sent. */
 export function looksConfirmed(text: string): boolean {
@@ -858,6 +858,7 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
 
   return new Promise<SubmitConfirmationResult>(resolve => {
     let settled = false;
+    // eslint-disable-next-line prefer-const
     let timer: ReturnType<typeof setTimeout> | undefined;
     let pollTimer: ReturnType<typeof setInterval> | undefined;
     let coalesceTimer: ReturnType<typeof setTimeout> | undefined;

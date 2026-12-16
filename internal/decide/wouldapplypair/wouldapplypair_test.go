@@ -188,7 +188,8 @@ func TestHashesMoveWithWhatTheyCover(t *testing.T) {
 	if _, err := PromptHash("summary", Exemplars{}); err == nil {
 		t.Error("a prompt hash was made with no exemplars")
 	}
-	if len(Fixture()) != 64 || Fixture() != Fixture() {
+	first, second := Fixture(), Fixture()
+	if len(first) != 64 || first != second {
 		t.Error("the fixture hash is not a stable sha256")
 	}
 }

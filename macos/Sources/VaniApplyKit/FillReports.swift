@@ -60,8 +60,8 @@ public enum FillReports {
     }
 
     // ASCII classes, as the TypeScript patterns have them.
-    private static let email = try! NSRegularExpression(pattern: "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
-    private static let numberish = try! NSRegularExpression(pattern: "\\+?[0-9][0-9 ().-]{5,}[0-9]")
+    private static let email = pattern("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
+    private static let numberish = pattern("\\+?[0-9][0-9 ().-]{5,}[0-9]")
 
     /// Page text made safe to keep: control, zero-width and bidi characters and every kind of space become one space
     /// (runs collapse, ends trimmed), emails become "[email]", a run holding 7 or more digits becomes "[number]",
@@ -95,7 +95,7 @@ public enum FillReports {
         return result
     }
 
-    private static let ident = try! NSRegularExpression(pattern: "^[A-Za-z0-9_.:\\[\\]-]*\\z")
+    private static let ident = pattern("^[A-Za-z0-9_.:\\[\\]-]*\\z")
 
     /// A field attribute (name, automation id, autocomplete) cleaned, or "" when it holds anything an attribute id does not.
     static func cleanIdent(_ s: String) -> String {
@@ -109,7 +109,13 @@ public enum FillReports {
         re.firstMatch(in: s, range: NSRange(location: 0, length: (s as NSString).length)) != nil
     }
 
-    private static func pattern(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p) }
+    private static func pattern(_ p: String) -> NSRegularExpression {
+        do {
+            return try NSRegularExpression(pattern: p)
+        } catch {
+            preconditionFailure("invalid FillReports regex pattern \(p): \(error)")
+        }
+    }
     private static let kindRE = pattern("^[a-z-]{0,32}\\z")
     private static let portalRE = pattern("^[a-z0-9_-]{1,32}\\z")
     private static let frameRE = pattern("^[A-Za-z0-9_.-]{1,80}:[0-9]{1,7}:[0-9]{1,7}\\z")

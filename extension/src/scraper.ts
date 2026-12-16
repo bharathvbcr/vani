@@ -441,7 +441,7 @@ function scrapeJsonLd(doc: Document, profile: Partial<UserTargetProfile> | undef
           });
         }
       }
-    } catch {}
+    } catch { /* ignore malformed JSON-LD script block */ }
   }
   return { jobs, unread: budget.over };
 }
@@ -1210,7 +1210,7 @@ export function scrapePageJobs(
   const docHref = live && typeof location !== "undefined" ? location.href : (pageUrl ?? (typeof location !== "undefined" ? location.href : ""));
   const base = baseOn(docHref, host);
   const ctx: JobReadContext = { href: docHref, loadedHref: loadedHref ?? (live ? navigationHref() : undefined) };
-  let jobs: ScrapedJob[] = [];
+  const jobs: ScrapedJob[] = [];
   let unread = 0;
 
   // Try JSON-LD first

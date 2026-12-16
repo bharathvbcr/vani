@@ -1,6 +1,6 @@
 // Popup: act on the current page and manage saved answers.
 import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, TYPE_CITY_KEY, ownAnswer, parseTypeCity, parseTypeahead } from "./types";
-import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
+import { BANK_FULL, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
 import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, type ContactGet, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, mergeContactsForExport, noJarvisHere, omitContactAnswers, putStored, readGet, readImport } from "./contacts";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
 import { type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
@@ -483,7 +483,7 @@ function createAnswerRow(a: Answer): AnswerRowElements {
 function render(): void {
   if (!current) return;
   const q = ($("#filter") as HTMLInputElement).value.toLowerCase();
-  let rows = Object.values(current.answers).filter(a => {
+  const rows = Object.values(current.answers).filter(a => {
     if (q && !a.key.includes(q) && !a.value.join(" ").toLowerCase().includes(q)) return false;
     if (activeFilter === "all") return true;
     if (activeFilter === "review") return a.review === true;
@@ -1526,7 +1526,7 @@ let scrapedHost = "";
 async function sendToTopFrame<T>(msg: ToContent, valid?: (x: T) => boolean): Promise<T | null> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab?.id === undefined) return null;
-  let r = await chrome.tabs.sendMessage<T>(tab.id, msg, { frameId: 0 }).catch(() => null);
+  const r = await chrome.tabs.sendMessage<T>(tab.id, msg, { frameId: 0 }).catch(() => null);
   if (r === null || r === undefined || (valid && !valid(r))) {
     const fan = await toFrames<T>(msg, { tabId: tab.id, registered }).catch(() => null);
     const hit = fan?.answered.find(a => a.frameId === 0)?.reply ?? fan?.answered[0]?.reply ?? null;
@@ -2215,9 +2215,10 @@ function initScraper(): void {
           status(r.ok ? `Vani: ${r.text}.` : r.text, r.ok ? "ok" : "error");
         }
       } finally {
-        if (gen !== scrapeGen) return;
-        delete saveBtn.dataset.sending;
-        renderScraper();
+        if (gen === scrapeGen) {
+          delete saveBtn.dataset.sending;
+          renderScraper();
+        }
       }
     };
   }

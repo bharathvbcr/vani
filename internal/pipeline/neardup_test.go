@@ -525,7 +525,8 @@ func TestLooseNames(t *testing.T) {
 	if loc("New York, NY", false) != loc("new  york, NY", false) || loc("New York, NY", false) == loc("San Francisco, CA", false) {
 		t.Error("places compare wrongly")
 	}
-	if loc("", false) != loc("", false) || loc("", false) == loc("Austin, TX", false) {
+	empty1, empty2 := loc("", false), loc("", false)
+	if empty1 != empty2 || empty1 == loc("Austin, TX", false) {
 		t.Error("an unplaced posting must equal only another unplaced one")
 	}
 	// Remote scopes distinguish otherwise identical cities, and equivalent

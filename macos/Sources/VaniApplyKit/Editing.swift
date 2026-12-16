@@ -84,7 +84,13 @@ public enum Editing {
         return best
     }
 
-    private static let entryMarkRE = try! NSRegularExpression(pattern: #"(?:^| )vani section (\d{1,2})$"#)
+    private static let entryMarkRE: NSRegularExpression = {
+        do {
+            return try NSRegularExpression(pattern: #"(?:^| )vani section (\d{1,2})$"#)
+        } catch {
+            preconditionFailure("invalid entryMarkRE pattern: \(error)")
+        }
+    }()
 
     /// The question and the entry number a normalized label ends in ("degree vani section 2"), or nil: extension/src/sections.ts MARK.
     static func entryMark(in normalized: String) -> (base: String, n: Int)? {

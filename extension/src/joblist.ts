@@ -2,9 +2,9 @@
 // pill live here so both screens say the same thing: a page-text score is an
 // estimate, and Vani's own row is relevance (jobrow.ts scoreWord).
 
-import { type RelevanceResult, extractWorkplaceType } from "./relevance";
+import { extractWorkplaceType } from "./relevance";
 import type { ScrapedJob } from "./scraper";
-import { scorePillText, scoreTone, scoreWord } from "./jobrow";
+import { scorePillText, scoreTone } from "./jobrow";
 export { scorePillText, scoreTone };
 
 /** How many listings the in-page drawer previews; the popup lists the rest. */

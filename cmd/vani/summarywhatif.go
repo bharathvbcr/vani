@@ -286,7 +286,7 @@ func (e *env) whatIfSemanticArms(ctx context.Context, cfg config.Config, draft s
 	if err != nil {
 		return notRun("no temporary directory", err)
 	}
-	defer os.RemoveAll(tmp)
+	defer func() { _ = os.RemoveAll(tmp) }()
 	copied := 0
 	for _, name := range whatIfCopied {
 		ok, err := copyIfPresent(filepath.Join(semanticDir(e.stateDir), name), filepath.Join(tmp, name))

@@ -16,7 +16,11 @@ final class OnDeviceDeciderTests: XCTestCase {
             "options": options,
         ]
         patch(&o)
-        return try! JSONSerialization.data(withJSONObject: o)
+        do {
+            return try JSONSerialization.data(withJSONObject: o)
+        } catch {
+            preconditionFailure("failed to encode test request JSON: \(error)")
+        }
     }
 
     func rejected(_ data: Data, _ detail: String, file: StaticString = #filePath, line: UInt = #line) {
@@ -123,7 +127,7 @@ final class OnDeviceDeciderTests: XCTestCase {
         }
     }
 
-    func testEveryFailureAndUnavailabilityMapsToAClosedCode() {
+    func testEveryFailureAndUnavailabilityMapsToAClosedCode() throws {
         let allowed = Set(["refusal", "guardrail", "context_size", "unsupported_locale", "rate_limited", "timeout",
                            "model_not_ready", "decode", "error", "os_too_old", "device_not_eligible",
                            "apple_intelligence_not_enabled", "unavailable"])
@@ -132,7 +136,7 @@ final class OnDeviceDeciderTests: XCTestCase {
         for r in replies {
             XCTAssertNil(r.value)
             XCTAssertNotEqual(r.reading, .answered)
-            XCTAssertTrue(allowed.contains(try! XCTUnwrap(r.detail)), "\(r)")
+            XCTAssertTrue(allowed.contains(try XCTUnwrap(r.detail)), "\(r)")
         }
         XCTAssertEqual(D.reply(failure: .refusal).reading, .refused)
         XCTAssertEqual(D.reply(failure: .timeout).reading, .unavailable)

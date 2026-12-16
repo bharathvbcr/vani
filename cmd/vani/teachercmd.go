@@ -622,7 +622,7 @@ func (e *env) teacherSummary(res eval.TeacherResult, already, planned int, befor
 	case res.Stopped != "":
 		fmt.Fprintf(e.stdout, "teacher: stopped: %s; %d of the %d planned postings were not asked", res.Stopped, max(remaining, 0), planned)
 		if remaining > 0 {
-			fmt.Fprint(e.stdout, "; run again to resume")
+			_, _ = fmt.Fprint(e.stdout, "; run again to resume")
 		}
 		fmt.Fprintln(e.stdout)
 	case remaining > 0:

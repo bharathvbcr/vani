@@ -24,7 +24,7 @@ function page(initial: FakeRef[]) {
   };
   const deps = {
     scan: () => p.fields.slice(),
-    fill: async (refs: FakeRef[], round: number): Promise<FakeOutcome[]> => {
+    fill: async (refs: FakeRef[], _round: number): Promise<FakeOutcome[]> => {
       p.rounds.push(refs.map(r => r.id));
       p.clock += p.cost;
       return refs.map(r => {

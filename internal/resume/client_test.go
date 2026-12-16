@@ -80,14 +80,14 @@ func runFakeServer() {
 			send(map[string]any{"jsonrpc": "2.0", "method": "notifications/message", "params": map[string]any{}})
 			send(map[string]any{"jsonrpc": "2.0", "id": 99, "method": "ping"})
 			send(map[string]any{"jsonrpc": "2.0", "id": 9999, "result": map[string]any{"stale": true}})
-			send(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(req.ID), "result": result})
+			send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 		}
 		switch req.Method {
 		case "initialize":
 			if os.Getenv("VANI_FAKE_INIT") == "ok" {
 				reply(map[string]any{"protocolVersion": "x"})
 			} else {
-				send(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(req.ID),
+				send(map[string]any{"jsonrpc": "2.0", "id": req.ID,
 					"error": map[string]any{"code": -32601, "message": "Method not found: initialize"}})
 			}
 		case "tools/list":
@@ -126,7 +126,7 @@ func runFakeServer() {
 				reply(map[string]any{"isError": true, "content": []any{map[string]any{"type": "text", "text": strings.Repeat("boom ", 400)}}})
 				continue
 			case "RPCERR":
-				send(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(req.ID),
+				send(map[string]any{"jsonrpc": "2.0", "id": req.ID,
 					"error": map[string]any{"code": -32602, "message": "Missing required 'jd_text'"}})
 				continue
 			case "ENV":

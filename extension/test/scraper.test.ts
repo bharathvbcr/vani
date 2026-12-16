@@ -437,6 +437,7 @@ describe("job scraper & live relevance checks", () => {
   });
 
   test("exportJobsAsCSV sanitizes formula characters (=, +, -, @, \\t, \\r)", () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const maliciousJobs: any[] = [
       {
         id: "job-1",

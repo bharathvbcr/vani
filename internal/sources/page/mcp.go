@@ -715,7 +715,7 @@ func (p *mcpProc) send(ctx context.Context, msg any) error {
 			_ = p.cmd.Process.Kill()
 			_ = p.stdin.Close()
 			select {
-			case <-written:
+			case <-written: //nolint:errcheck // process already killed; draining write goroutine
 			case <-time.After(stopWait):
 			}
 			return ctx.Err()

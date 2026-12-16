@@ -170,7 +170,7 @@ func (e *env) findOnce(page string) (findView, jobFindJSON, []ledger.Record, err
 	if err != nil {
 		return findView{}, jobFindJSON{}, nil, fmt.Errorf("jobs: read the ledger: %w", err)
 	}
-	defer rd.Close()
+	defer func() { _ = rd.Close() }()
 	v := newFindView(rd.Snapshot(), 0)
 	out, rows, _, err := v.match(rd, page, nil, nil, false)
 	return v, out, rows, err

@@ -42,7 +42,7 @@ func NewFakeEmbedder(dim int, synonyms [][]string) Embedder {
 				canon[w] = strings.ToLower(g[0])
 			}
 		}
-		fmt.Fprint(h, "\x01")
+		_, _ = fmt.Fprint(h, "\x01")
 	}
 	return &fakeEmbedder{dim: dim, canon: canon, name: fmt.Sprintf("fake-bow/dim=%d/syn=%08x", dim, h.Sum32())}
 }

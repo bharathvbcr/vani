@@ -1199,7 +1199,7 @@ func clipRunes(s string, max int) string {
 func askDedupVerdict(sc *bufio.Scanner, out io.Writer) (verdict string, quit bool, err error) {
 	fmt.Fprintln(out, "Verdict: 1/d) duplicate   2/n) distinct   3/b) sibling   s) skip   q) quit")
 	for {
-		fmt.Fprint(out, "verdict> ")
+		_, _ = fmt.Fprint(out, "verdict> ")
 		if !sc.Scan() {
 			if e := sc.Err(); e != nil {
 				return "", false, fmt.Errorf("eval: read dedup verdict: %w", e)

@@ -163,7 +163,7 @@ func (e *env) jobsServe(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer res.Close()
+	defer func() { _ = res.Close() }()
 	s := newJobsServer(e, res, e.stdout)
 	s.limit = serveLimitFunc(os.Getenv)
 	return s.serve(serveStdin)
@@ -505,11 +505,11 @@ func (s *jobsServer) write(resp serveResponse) {
 	var b bytes.Buffer
 	if err := writeJSON(&b, resp); err != nil {
 		b.Reset()
-		writeJSON(&b, serveResponse{ID: resp.ID, Error: &serveError{Code: serveErrInternal, Message: "response did not encode: " + err.Error()}})
+		_ = writeJSON(&b, serveResponse{ID: resp.ID, Error: &serveError{Code: serveErrInternal, Message: "response did not encode: " + err.Error()}})
 	}
 	s.outMu.Lock()
 	defer s.outMu.Unlock()
-	s.out.Write(b.Bytes())
+	_, _ = s.out.Write(b.Bytes())
 	if err := s.out.Flush(); err != nil {
 		fmt.Fprintf(s.errw, "vani: jobs serve: write a response: %v\n", err)
 	}

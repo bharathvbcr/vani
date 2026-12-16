@@ -149,7 +149,7 @@ func (e *env) resumeRenderPreview(ctx context.Context, rawKey string) (resumeRen
 	}
 	res, err := rkbresume.Render(ctx, w.RC, job.req, edit, false)
 	if res.BuildDir != "" {
-		defer os.RemoveAll(res.BuildDir) // the page in it holds the owner's header
+		defer func() { _ = os.RemoveAll(res.BuildDir) }() // the page in it holds the owner's header
 	}
 	if err != nil {
 		return resumeRendered{}, err

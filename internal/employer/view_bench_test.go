@@ -134,7 +134,7 @@ func TestLoadCostInterleaved(t *testing.T) {
 			if !ok {
 				t.Fatal("no rusage for the child")
 			}
-			maxrss := int64(ru.Maxrss)
+			maxrss := int64(ru.Maxrss)    //nolint:unconvert // Maxrss width differs by OS/arch
 			if runtime.GOOS != "darwin" { // darwin reports bytes, the others KiB
 				maxrss *= 1024
 			}

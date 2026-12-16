@@ -35,8 +35,8 @@ func TestAdvUnixIdentityIsStatDevIno(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id.Dev != uint64(st.Dev) || id.Ino != uint64(st.Ino) {
-		t.Fatalf("fileid.Stat dev %#x ino %#x, os.Stat dev %#x ino %#x", id.Dev, id.Ino, uint64(st.Dev), uint64(st.Ino))
+	if id.Dev != uint64(st.Dev) || id.Ino != uint64(st.Ino) { //nolint:unconvert // Dev/Ino widths differ by OS
+		t.Fatalf("fileid.Stat dev %#x ino %#x, os.Stat dev %#x ino %#x", id.Dev, id.Ino, uint64(st.Dev), uint64(st.Ino)) //nolint:unconvert // Dev/Ino widths differ by OS
 	}
 	oldPath := executablePath
 	t.Cleanup(func() { executablePath = oldPath })
@@ -122,8 +122,8 @@ func TestAdvFIFOIsNotAReplacementAndDoesNotBlock(t *testing.T) {
 	if r.idErr != nil {
 		t.Fatalf("unix fileid.Stat: %v", r.idErr)
 	}
-	if r.id.Dev != uint64(st.Dev) || r.id.Ino != uint64(st.Ino) {
-		t.Fatalf("FIFO fileid.Stat dev %#x ino %#x, stat dev %#x ino %#x", r.id.Dev, r.id.Ino, uint64(st.Dev), uint64(st.Ino))
+	if r.id.Dev != uint64(st.Dev) || r.id.Ino != uint64(st.Ino) { //nolint:unconvert // Dev/Ino widths differ by OS
+		t.Fatalf("FIFO fileid.Stat dev %#x ino %#x, stat dev %#x ino %#x", r.id.Dev, r.id.Ino, uint64(st.Dev), uint64(st.Ino)) //nolint:unconvert // Dev/Ino widths differ by OS
 	}
 	if r.statErr == nil || !strings.Contains(r.statErr.Error(), "not a regular file") {
 		t.Fatalf("FIFO statExecutable: %v, want not a regular file before any open", r.statErr)

@@ -582,7 +582,7 @@ func exportRKB(ctx context.Context, w *archiveWriter, env Env, rkbRoot, rkbBin s
 		w.manifest.Warnings = append(w.manifest.Warnings, "rkb: could not create a temporary directory for rkb data export")
 		return finish()
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 	tmpPath := filepath.Join(tmpDir, "rkb.tar.gz")
 
 	rctx, cancel := context.WithTimeout(ctx, timeout)
@@ -631,7 +631,7 @@ func readTarGz(path string, maxFile, maxTotal int64) ([]tarFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer gr.Close()
+	defer func() { _ = gr.Close() }()
 	tr := tar.NewReader(gr)
 	var out []tarFile
 	var total int64

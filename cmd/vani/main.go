@@ -578,7 +578,7 @@ type env struct {
 // process-lifetime config change.
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprint(stderr, usageText)
+		_, _ = fmt.Fprint(stderr, usageText)
 		return exitUsage
 	}
 	paths, err := config.ResolveDefault()
@@ -616,7 +616,7 @@ func runEnv(e *env, args []string) int {
 			_ = writeJSON(stdout, errorReply{"expected a command after --json (vani --json help lists them)", codeUsage})
 			return exitUsage
 		}
-		fmt.Fprint(stderr, usageText)
+		_, _ = fmt.Fprint(stderr, usageText)
 		return exitUsage
 	}
 	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
@@ -627,7 +627,7 @@ func runEnv(e *env, args []string) int {
 			}
 			return exitOK
 		}
-		fmt.Fprint(stdout, usageText)
+		_, _ = fmt.Fprint(stdout, usageText)
 		return exitOK
 	}
 

@@ -87,6 +87,7 @@ beforeEach(async () => {
   nativeSent = [];
 });
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function ask(msg: unknown, sender: object): Promise<any> {
   let reply: unknown;
   let done: () => void = () => undefined;

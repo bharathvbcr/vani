@@ -90,6 +90,7 @@ beforeEach(async () => {
   localSets = [];
 });
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function ask(msg: unknown, sender: object): Promise<any> {
   let reply: unknown;
   let done: () => void = () => undefined;
@@ -103,6 +104,7 @@ const until = async (cond: () => boolean, ms = 1000): Promise<void> => {
   const end = Date.now() + ms;
   while (!cond() && Date.now() < end) await new Promise(r => setTimeout(r, 5));
 };
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const reports = (): Array<Record<string, any>> => nativeSent.filter(m => m.op === "fillReport");
 const page = { tab: { id: 3, url: "https://jobs.example/apply" }, frameId: 0, url: "https://jobs.example/apply" };
 const popup = {};

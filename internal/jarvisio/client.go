@@ -240,7 +240,7 @@ func (c Client) call(ctx context.Context, op string, params any, dest any, secre
 	// the failure: serve did not start.
 	noReply := func() error {
 		cancel()
-		<-errCh
+		<-errCh //nolint:errcheck // process already canceled; draining wait goroutine
 		if writeErr != nil {
 			return &Error{Code: CodeUnavailable, Message: "jarvis serve did not start"}
 		}
@@ -254,7 +254,7 @@ func (c Client) call(ctx context.Context, op string, params any, dest any, secre
 	}
 	if !hello.OK {
 		cancel()
-		<-errCh
+		<-errCh //nolint:errcheck // process already canceled; draining wait goroutine
 		return jarvisError(hello, secret)
 	}
 	if err := dec.Decode(&call); err != nil || call.ID != "c" {
@@ -262,7 +262,7 @@ func (c Client) call(ctx context.Context, op string, params any, dest any, secre
 	}
 	// The reply is in hand. Stop the process rather than waiting out its shutdown.
 	cancel()
-	<-errCh
+	<-errCh //nolint:errcheck // process already canceled; draining wait goroutine
 	if !call.OK {
 		return jarvisError(call, secret)
 	}

@@ -23,7 +23,7 @@ export interface Suggestion {
   question: string;
 }
 
-export function suggest(field: FieldInfo, bank: Bank, host: string, limit = MAX_SUGGESTIONS): Suggestion[] {
+export function suggest(field: FieldInfo, bank: Bank, _host: string, limit = MAX_SUGGESTIONS): Suggestion[] {
   if (untouchable(field.kind)) return [];
   const sens = classify(field);
   if (sens === "secret" || (sens === "self_id" && !bank.settings.captureSelfId)) return [];

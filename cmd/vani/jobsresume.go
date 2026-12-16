@@ -493,7 +493,7 @@ func (e *env) jobsResumeBuild(args []string) error {
 func printSaved(e *env, v resumeSaved) {
 	fmt.Fprintf(e.stdout, "%s: saved v%d (%s, fit %s, %d pages)", v.Key, v.Version, v.Source, v.Checks.Fit, v.Pages)
 	if v.CurrentMoved {
-		fmt.Fprint(e.stdout, "; now current")
+		_, _ = fmt.Fprint(e.stdout, "; now current")
 	} else if v.CurrentNote != "" {
 		fmt.Fprintf(e.stdout, "; %s", v.CurrentNote)
 	}

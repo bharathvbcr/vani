@@ -116,14 +116,14 @@ func (e *env) exportPooledVectors(outDir string, maxRows int) (pooledExportReply
 	if err != nil {
 		return rep, fmt.Errorf("export pooled-vectors: %w", err)
 	}
-	defer vr.Close()
+	defer func() { _ = vr.Close() }()
 	// A reader with no checkpoint save: SaveAfter 0 never saves, and the file is
 	// only read if it is there.
 	rd, err := ledger.OpenReader(filepath.Join(e.stateDir, "ledger"), ledger.ReaderOptions{Checkpoint: filepath.Join(e.stateDir, "readmodel", "ledger.ckpt")})
 	if err != nil {
 		return rep, fmt.Errorf("export pooled-vectors: read the ledger: %w", err)
 	}
-	defer rd.Close()
+	defer func() { _ = rd.Close() }()
 	snap := rd.Snapshot()
 	rep.Ledger, rep.Model, rep.LogRecords, rep.LogTornBytes = len(snap.Records), vr.Model(), vr.Records(), vr.TornBytes()
 	rep.Pooling = "mean of the posting's chunk vectors, then L2-normalised"
@@ -307,7 +307,7 @@ func (e *env) cmdStrataCompare(args []string) error {
 		return usagef("strata compare: --model must be a model name")
 	}
 	reply, err := e.strataCompare(*keysPath, *summary, *model, *resamples, *seed)
-	return e.reply(*asJSON, reply, err, func() { fmt.Fprint(e.stdout, reply.markdown()) })
+	return e.reply(*asJSON, reply, err, func() { _, _ = fmt.Fprint(e.stdout, reply.markdown()) })
 }
 
 func (e *env) strataCompare(keysPath, summaryPath, model string, resamples int, seed uint64) (*strataReply, error) {

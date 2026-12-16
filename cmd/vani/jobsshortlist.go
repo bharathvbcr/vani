@@ -485,7 +485,7 @@ func (e *env) printShortlist(out shortlistReply) {
 	for _, c := range out.Companies {
 		fmt.Fprintf(e.stdout, "%s  (%d role(s) here; applied %d", c.Company, c.RolesInSelection, c.Applications)
 		if c.Full {
-			fmt.Fprint(e.stdout, "; FULL")
+			_, _ = fmt.Fprint(e.stdout, "; FULL")
 			if !c.FullUntil.IsZero() {
 				fmt.Fprintf(e.stdout, " until %s", c.FullUntil.Format(time.DateOnly))
 			}

@@ -1,0 +1,52 @@
+version: "2"
+
+run:
+  timeout: 10m
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - gosec
+    - govet
+    - ineffassign
+    - nolintlint
+    - staticcheck
+    - unconvert
+    - unused
+
+  settings:
+    errcheck:
+      exclude-functions:
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - (io.Closer).Close
+        - (*os.File).Close
+        - (net.Listener).Close
+        - (*net/http.Server).Close
+        - (*strings.Builder).WriteString
+        - (*bytes.Buffer).WriteString
+        - (*bufio.Writer).WriteString
+        - io.WriteString
+        - (*github.com/bharathvbcr/Vani/internal/filelock.Lock).Release
+    gosec:
+      includes:
+        - G402
+    nolintlint:
+      allow-unused: false
+      require-specific: true
+    staticcheck:
+      checks:
+        - all
+        - "-QF*"
+        - "-SA1019"
+        - "-ST*"
+
+  exclusions:
+    paths:
+      - ^\.deps/
+      - ^extension/node_modules/
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck

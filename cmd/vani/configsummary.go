@@ -200,7 +200,7 @@ func checkWordsBody(body string) error {
 	if err != nil {
 		return fmt.Errorf("identifying-words: check the list: %w", err)
 	}
-	defer os.RemoveAll(tmp)
+	defer func() { _ = os.RemoveAll(tmp) }()
 	if err := os.WriteFile(filepath.Join(tmp, track.WordsFile), []byte(body), 0o600); err != nil {
 		return fmt.Errorf("identifying-words: check the list: %w", err)
 	}

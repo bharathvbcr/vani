@@ -494,10 +494,9 @@ func ReplaySemanticCorpus(ctx context.Context, corpus *SemanticReplayCorpus) (*S
 	}
 	defer cbLed.Close()
 
-	baseDesc := words("circuitbreaker", 100)
 	candDesc := shares(80, 100)
 	// shares(80, 100) uses words("duty", ...), so match baseDesc to words("duty", 100)
-	baseDesc = words("duty", 100)
+	baseDesc := words("duty", 100)
 	for i := range corpus.CircuitBreakerPairs {
 		co := fmt.Sprintf("BreakerCo%02d", i)
 		empSpec := SemanticPostingSpec{

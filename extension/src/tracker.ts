@@ -517,6 +517,7 @@ export function createTracker(d: TrackerDeps): Tracker {
         if (!changed.has(r.els[0]!) && raw === before.get(r.els[0]!)) { pending.delete(k); incomplete.delete(k); return; }
         if (before.has(r.els[0]!)) changed.add(r.els[0]!);
         // A half date is the person's only when they typed in it: one Fill's failed write left is not theirs to finish.
+        // eslint-disable-next-line no-control-regex
         if (value.length === 0 && raw.replace(/\u0000/g, "").trim() !== "" && typedIn.has(r.els[0]!)) incomplete.add(k); else incomplete.delete(k);
       }
       fold(f);

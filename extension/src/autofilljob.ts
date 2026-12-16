@@ -17,7 +17,7 @@ import { personalShape, personalValueText, personalWording } from "./legal";
 import { mapChoiceFor, reviewHeld } from "./match";
 import { autocompleteKey, normalizeLabel } from "./normalize";
 import {
-  CONTACT_KINDS, camelWords, holdsIdentifying, identifyingWording, identifyingWords, jarvisContactAnswers, leaks, leaksNamed, ownNameWording,
+  CONTACT_KINDS, camelWords, holdsIdentifying, identifyingWording, identifyingWords, jarvisContactAnswers, leaksNamed, ownNameWording,
   residenceWording, scrub, scrubPostingLines,
 } from "./privacy";
 export { camelWords, holdsIdentifying, identifyingWording, identifyingWords, ownNameWording, residenceWording };

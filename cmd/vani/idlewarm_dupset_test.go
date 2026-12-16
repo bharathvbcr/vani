@@ -70,7 +70,7 @@ func TestIdleWarmDupVectorsStayWithinTheCacheWorkingSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	lookup := semantic.NewCachedDupVectorLookup(f.emb, vc)
-	for i := 24; i > 24-min(int(st.Last.DupWarmed), idleVectorEntries); i-- {
+	for i := 24; i > 24-min(st.Last.DupWarmed, idleVectorEntries); i-- {
 		if _, ok := lookup(fmt.Sprintf("Role %d", i), fmt.Sprintf("Working set duty %d", i)); !ok {
 			t.Errorf("newest posting %d has no cached vector", i)
 		}

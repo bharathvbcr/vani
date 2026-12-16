@@ -1,5 +1,6 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, expect, test } from "bun:test";
-import { auditForm, hasUploadedPreview, hasValue, isInvalid, jumpToField, noteFileChange, noteVaniAttach, resetUploadedFields, watchUploads } from "../src/formaudit";
+import { auditForm, hasUploadedPreview, hasValue, jumpToField, noteFileChange, noteVaniAttach, resetUploadedFields, watchUploads } from "../src/formaudit";
 import type { FieldRef } from "../src/extract";
 import type { FieldInfo } from "../src/types";
 

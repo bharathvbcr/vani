@@ -143,7 +143,7 @@ func run(args []string) error {
 			if err != nil {
 				return err
 			}
-			defer srv.Close()
+			defer func() { _ = srv.Close() }()
 			liveSimilarURL = srv.URL
 			fmt.Fprintf(os.Stderr, "live Tessl similar bridge listening at %s\n", liveSimilarURL)
 		}
@@ -158,7 +158,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		defer bridge.Close()
+		defer func() { _ = bridge.Close() }()
 		fmt.Fprintf(os.Stderr, "eval loopback bridge listening (similar=%s autofill=%s)\n", bridge.SimilarURL, bridge.AutofillURL)
 
 		bunArgs := evalRunnerArgs(*fixturesDir, *mode, *payloadsDir, bridge.SimilarURL, bridge.AutofillURL, *chromePath, *withLive, reworkTimeout)

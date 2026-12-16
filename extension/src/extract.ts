@@ -15,7 +15,7 @@ import {
 import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
 import { CANDIDATE_SELECTOR, COMBO_WRAPPER_DEPTH, comboWrapperOf, composedContains, isComboTrigger, isListboxValueButton, isWrapperToggle, parentOf, sharedContainer } from "./domwidget";
 import { hasHardInactiveAncestor, hasHiddenOrDisabledAncestor, readsAsApplicationDoc, submitsForm, uploadRoot, uploadWidget } from "./wdupload";
-import { MAX_LABEL, OWN_TEXT_SKIP, byIds, clean, comboOptionText, optionLabel, ownText } from "./optiontext";
+import { MAX_LABEL, OWN_TEXT_SKIP, clean, comboOptionText, optionLabel, ownText } from "./optiontext";
 
 export { MAX_LABEL, OWN_TEXT_SKIP, ownText };
 

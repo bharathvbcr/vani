@@ -11,9 +11,6 @@ import (
 // by search over Score itself, so the test does not pin Score's constants.
 func tieFixture(t *testing.T) (hi, lo jobinsight.Result) {
 	t.Helper()
-	type cand struct {
-		res jobinsight.Result
-	}
 	var all []jobinsight.Result
 	for _, f := range []string{"strong_fit", "partial_fit", "adjacent"} {
 		for age := 0; age < 40; age++ {

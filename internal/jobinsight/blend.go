@@ -109,12 +109,11 @@ func BlendOf(in Inputs, w Weights) Blend {
 	usingDomainFit := false
 	spared := false
 	var fitConf, base float64
-	var ok bool
 	if w.UseDomainFit && in.DomainFit.Answered {
 		if dfBase, dfOK := w.domainFitValue(in.DomainFit.Value); dfOK {
 			fitSlot = in.DomainFit
 			fitConf = w.conf("domain_fit", in.DomainFit)
-			base, ok = dfBase, true
+			base = dfBase
 			usingDomainFit = true
 		}
 	}
@@ -126,6 +125,7 @@ func BlendOf(in Inputs, w Weights) Blend {
 		// fit part's weight is zeroed so the remaining signals renormalize cleanly.
 		spared = w.sparesLevel(in)
 		fitConf = w.conf("role_fit", in.RoleFit)
+		var ok bool
 		base, ok = w.fitValue(in.RoleFit.Value)
 		if !ok || spared {
 			fitConf = 0

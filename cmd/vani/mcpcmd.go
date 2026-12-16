@@ -198,7 +198,7 @@ func (e *env) cmdMCPServers(args []string) error {
 	fs := e.newFlags("mcp servers")
 	fs.Bool("json", true, "accepted for the caller's sake: the reply is always one JSON object")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), `usage: vani mcp servers [--json]
+		_, _ = fmt.Fprint(fs.Output(), `usage: vani mcp servers [--json]
 
 The servers this command can start, and whether each one's binary is installed.
 Nothing is started.
@@ -280,7 +280,7 @@ func (e *env) cmdMCPTools(args []string) error {
 	schema := fs.String("schema", "", "list only this tool, with its input schema")
 	timeout := mcpTimeoutFlag(fs)
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), `usage: vani mcp tools SERVER [--schema TOOL] [--timeout D] [--json]
+		_, _ = fmt.Fprint(fs.Output(), `usage: vani mcp tools SERVER [--schema TOOL] [--timeout D] [--json]
 
 The tools SERVER lists, each with read_only (the server's readOnlyHint): only
 those vani mcp call will run. --schema TOOL replies with that tool alone and
@@ -305,7 +305,7 @@ its input schema.
 	if err != nil {
 		return e.mcpFail(err)
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	list, err := s.ListTools(ctx)
 	if err != nil {
 		return e.mcpFail(fmt.Errorf("mcp %s: %w", pos[0], err))
@@ -317,7 +317,7 @@ its input schema.
 		}
 		row := mcpToolRow{Name: t.Name, ReadOnly: t.ReadOnly, Description: oneLine(t.Description, mcpDescBytes)}
 		if *schema != "" && len(t.InputSchema) > 0 {
-			row.InputSchema = json.RawMessage(t.InputSchema)
+			row.InputSchema = t.InputSchema
 		}
 		out.Tools = append(out.Tools, row)
 		if t.ReadOnly {
@@ -355,7 +355,7 @@ func (e *env) cmdMCPCall(args []string) error {
 	argsFile := fs.String("args-file", "", "read the arguments object from this file, or - for stdin")
 	timeout := mcpTimeoutFlag(fs)
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), `usage: vani mcp call SERVER TOOL [--args JSON | --args-file PATH|-] [--timeout D] [--json]
+		_, _ = fmt.Fprint(fs.Output(), `usage: vani mcp call SERVER TOOL [--args JSON | --args-file PATH|-] [--timeout D] [--json]
 
 Start SERVER, call TOOL once, and print {"server","tool","result_kind","result"}:
 result is the tool's payload as the server sent it. result_kind is structured
@@ -389,7 +389,7 @@ mcp_write_refused before anything is sent to it, and no flag changes that.
 	if err != nil {
 		return e.mcpFail(err)
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	list, err := s.ListTools(ctx)
 	if err != nil {
 		return e.mcpFail(fmt.Errorf("mcp %s: the tool list, read to check %s is read-only: %w", server, oneLine(tool, 80), err))
@@ -405,7 +405,7 @@ mcp_write_refused before anything is sent to it, and no flag changes that.
 	if err != nil {
 		return e.mcpFail(fmt.Errorf("mcp %s %s: %w", server, tool, err))
 	}
-	return e.writeReply(mcpCallReply{Server: server, Tool: tool, ResultKind: res.Kind, Result: json.RawMessage(res.Value)}, nil)
+	return e.writeReply(mcpCallReply{Server: server, Tool: tool, ResultKind: res.Kind, Result: res.Value}, nil)
 }
 
 // mcpCallArgs reads and checks the arguments object: at most mcpMaxArgsBytes,

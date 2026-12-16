@@ -5,7 +5,7 @@
 
 import { excerpt, MAX_DETAIL_DEPTH, MAX_DETAIL_NODES } from "./detail";
 import { clean } from "./guards";
-import { type IngestSource, MAX_SNIPPET } from "./ingest";
+import { MAX_SNIPPET } from "./ingest";
 import {
   type UserTargetProfile,
   evaluateRelevance,

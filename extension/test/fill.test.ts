@@ -180,7 +180,7 @@ describe("cascading native <select> with placeholder options", () => {
     const rounds: string[][] = [];
     const outcomes = await runRounds<FieldRef, FillOutcome>({
       scan: () => [scanSelect(country, "Country"), scanSelect(state, "State")],
-      fill: async (refs, round) => {
+      fill: async (refs, _round) => {
         rounds.push(refs.map(r => r.info.label));
         return fillAll(refs, bank, "jobs.example", { overwrite: false });
       },

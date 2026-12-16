@@ -233,7 +233,7 @@ function notifyCrawlState(status?: string): void {
   if (status !== undefined) lastCrawlStatus = status;
   const active = running !== null;
   for (const fn of listeners) {
-    try { fn(active, lastCrawlStatus); } catch {}
+    try { fn(active, lastCrawlStatus); } catch { /* ignore listener error */ }
   }
 }
 

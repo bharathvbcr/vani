@@ -124,8 +124,7 @@ func TestEveryRecordedStringIsAShortIdentifier(t *testing.T) {
 	}
 	// Structurally: the record types hold numbers, bools and strings, and the
 	// one slice is of FieldOutcome, which holds the same. No map, no interface.
-	var check func(reflect.Type)
-	check = func(ty reflect.Type) {
+	check := func(ty reflect.Type) {
 		for i := range ty.NumField() {
 			switch k := ty.Field(i).Type; k.Kind() {
 			case reflect.String, reflect.Int, reflect.Int64, reflect.Bool:

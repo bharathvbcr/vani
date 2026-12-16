@@ -4,7 +4,9 @@ import { MAX_OFFERS, OFFER_TTL_MS, type OfferStore, type StoredOffer, createBrok
 const job = { found: true, url: "https://x.example/a", matches: 1, job: { key: "gh:acme:1", company: "Acme", title: "Inference Engineer", status: "digested", matchedOn: "url" } };
 const OFFER = { key: "gh:acme:1", company: "Acme", title: "Inference Engineer" };
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 function setup(reply: (m: any) => unknown = () => job, store?: OfferStore, startAt = 1_000_000) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const calls: any[] = [];
   let t = startAt;
   const broker = createBroker({ native: async m => { calls.push(m); return reply(m); }, now: () => t, store });

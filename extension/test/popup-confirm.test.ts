@@ -5,7 +5,6 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Answer, type Bank, emptyBank } from "../src/types";
-import { MAX_BANK_BYTES, exportBank } from "../src/bank";
 import { createFakePage } from "./fakepage";
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any

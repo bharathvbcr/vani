@@ -77,7 +77,8 @@ while [ $# -gt 0 ]; do
   shift
 done
 case "$KEEP" in ''|*[!0-9]*) die "--keep needs a number" ;; esac
-for s in ${SUITES//,/ }; do
+IFS=',' read -r -a SUITE_LIST <<< "$SUITES"
+for s in "${SUITE_LIST[@]}"; do
   case "$s" in go|swift|bun|types|specs) ;; *) die "unknown suite '$s' (go, swift, bun, types, specs)" ;; esac
 done
 
@@ -104,7 +105,10 @@ if [ -z "$RUN_DIR" ]; then
   ln -sfn "$RUN_DIR" "$RUNS/latest"
   # prune: keep the newest $KEEP run directories
   # (newest first by modification time: two runs in one second share a name prefix, so names do not order them)
-  ls -1dt "$RUNS"/[0-9]*/ 2>/dev/null | tail -n +"$((KEEP + 1))" | while read -r old; do rm -rf "$old"; done
+  find "$RUNS" -maxdepth 1 -mindepth 1 -type d -name '[0-9]*' 2>/dev/null | while IFS= read -r d; do
+    mtime=$(stat -f '%m' "$d" 2>/dev/null || stat -c '%Y' "$d" 2>/dev/null || echo 0)
+    printf '%s\t%s\n' "$mtime" "$d"
+  done | sort -rn | tail -n +"$((KEEP + 1))" | cut -f2- | while IFS= read -r old; do rm -rf "$old"; done
   if [ "$BG" = 1 ]; then
     args=(--suite "$SUITES" --keep "$KEEP" --run-dir "$RUN_DIR")
     [ "$STRICT" = 1 ] && args+=(--strict)
@@ -151,13 +155,16 @@ run_bun() {
   local t0 log="$RUN_DIR/bun.log" ext="$ROOT/extension"; t0=$(now)
   bun test --parallel --cwd "$ext" > "$log" 2>&1
   local rc=$?
-  if [ $rc -ne 0 ]; then
+  if [ "$rc" -ne 0 ]; then
     # Files that failed under N workers get one serial re-run: a failure there is real, one that vanishes is
     # a load-dependent timing edge, and both are reported (never retried into a pass in silence).
-    local failed; failed=$(grep -E '^\(fail\)' "$log" | wc -l | tr -d ' ')
-    local files; files=$(grep -E '^test/.*\.ts:$' "$log" | tr -d ':' | sort -u)
+    local failed; failed=$(grep -Ec '^\(fail\)' "$log" || true)
+    local files=() f
+    while IFS= read -r f; do
+      [ -n "$f" ] && files+=("$f")
+    done < <(grep -E '^test/.*\.ts:$' "$log" | tr -d ':' | sort -u)
     echo "--- serial re-run of files with output ---" >> "$log"
-    bun test --cwd "$ext" $files >> "$log" 2>&1 && \
+    bun test --cwd "$ext" "${files[@]}" >> "$log" 2>&1 && \
       { echo "$failed" > "$RUN_DIR/bun.rerun"; finish bun "pass after serial re-run: $failed failure(s) under --parallel did not reproduce serially (load-dependent; see bun.log)" 0 "$t0"; return; }
     finish bun "FAIL ($failed failing under --parallel; serial re-run also failed; see bun.log)" 1 "$t0"
     return
@@ -179,10 +186,12 @@ run_bun() {
 # the host prevented it (see JobsTabHost.start). So a default run never launches it: those tests are reported as
 # NOT RUN, and `--ui` opts in (scripts/release.sh does, at your terminal).
 count_window_tests() { # <Tests dir>: how many tests the window classes hold
-  local n=0 c
-  for c in ${WINDOW_TESTS//|/ }; do
+  local n=0 c count win_classes=()
+  IFS='|' read -r -a win_classes <<< "$WINDOW_TESTS"
+  for c in "${win_classes[@]}"; do
     case "$c" in JobsTabHost|ResumeStudioHost) continue ;; esac   # the host entry points, not tests
-    n=$((n + $(grep -h 'func test' "$1/VaniApplyUITests/$c.swift" 2>/dev/null | wc -l)))
+    count=$(grep -hc 'func test' "$1/VaniApplyUITests/$c.swift" 2>/dev/null || echo 0)
+    n=$((n + count))
   done
   echo "$n"
 }
@@ -205,7 +214,7 @@ run_swift() {
   local why=""
   [ "$skipped" -gt 0 ] && why="${skipped} tests SKIPPED (reasons in swift-skips.txt: $(head -3 "$RUN_DIR/swift-skips.txt" | sed -E 's/^ *([0-9]+) /\1x /' | paste -sd';' -))"
   [ "$notrun" -gt 0 ] && why="${why:+$why; }${notrun} UI tests NOT RUN (they launch a host process macOS makes the active app, so they take the keyboard; run with --ui)"
-  if [ $rc1 -ne 0 ] || [ $rc2 -ne 0 ]; then
+  if [ "$rc1" -ne 0 ] || [ "$rc2" -ne 0 ]; then
     finish swift "FAIL (parallel rc=$rc1, serial rc=$rc2; see swift.log, swift-serial.log)" 1 "$t0"
   elif [ -n "$why" ]; then
     finish swift "pass, but $why" 0 "$t0"
@@ -264,15 +273,17 @@ run_go() {
     local p
     while read -r p; do wait "$p" || rc_cmd=1; done < "$RUN_DIR/go-cmd.pids"
     # every listed test must be reported by some shard: a shard that ran nothing is not a pass
-    local ran; ran=$(cat "$RUN_DIR"/go-cmd-[0-9]*.log | grep -Ec '^--- (PASS|FAIL|SKIP): ' || true)
+    local ran; ran=$(grep -Ehc '^--- (PASS|FAIL|SKIP): ' "$RUN_DIR"/go-cmd-[0-9]*.log 2>/dev/null | awk '{s+=$1} END {print s+0}')
     echo "cmd/vani: $total tests listed, $ran reported by $GO_SHARDS shards" >> "$log"
     [ "$ran" -ge "$total" ] || { echo "cmd/vani: only $ran of $total tests reported" >> "$log"; rc_cmd=1; }
   fi
   wait "$others_pid"; local rc_others=$?
   # Nested modules in this repo (stdlib only) are outside the root module's ./..., so each is tested on its
   # own, without the workspace. A missing one is a failure, not a skip.
-  local rc_nested=0 m
-  for m in $GO_NESTED; do
+  local rc_nested=0 m nested_mods=()
+  IFS=' ' read -r -a nested_mods <<< "$GO_NESTED"
+  for m in "${nested_mods[@]}"; do
+    [ -n "$m" ] || continue
     if [ ! -f "$ROOT/$m/go.mod" ]; then
       echo "$m: no go.mod" >> "$log"; rc_nested=1; continue
     fi
@@ -283,7 +294,8 @@ run_go() {
   # windows/amd64 catches it. The unix-only test belongs in a *_unix_test.go file (//go:build unix).
   local rc_winvet=0
   GOOS=windows GOARCH=amd64 go -C "$ROOT" vet ./... >> "$log" 2>&1 || rc_winvet=1
-  for m in $GO_NESTED; do
+  for m in "${nested_mods[@]}"; do
+    [ -n "$m" ] || continue
     [ -f "$ROOT/$m/go.mod" ] || continue
     GOWORK=off GOOS=windows GOARCH=amd64 go -C "$ROOT/$m" vet ./... >> "$log" 2>&1 || rc_winvet=1
   done
@@ -295,14 +307,20 @@ run_go() {
 }
 
 pids=()
-for s in ${SUITES//,/ }; do
-  "run_$s" &
+for s in "${SUITE_LIST[@]}"; do
+  case "$s" in
+    go) run_go & ;;
+    swift) run_swift & ;;
+    bun) run_bun & ;;
+    types) run_types & ;;
+    specs) run_specs & ;;
+  esac
   pids+=($!)
 done
 for p in "${pids[@]}"; do wait "$p" || true; done
 
 rc=0
-for s in ${SUITES//,/ }; do
+for s in "${SUITE_LIST[@]}"; do
   [ "$(cat "$RUN_DIR/$s.rc" 2>/dev/null || echo 1)" = 0 ] || rc=1
   [ -f "$RUN_DIR/$s.result" ] || echo "did not finish" > "$RUN_DIR/$s.result"
 done

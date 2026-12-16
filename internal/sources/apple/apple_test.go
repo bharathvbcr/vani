@@ -419,7 +419,7 @@ func TestUnsuffixedDetailLink(t *testing.T) {
 	page := func(rows string, n string) string {
 		return `<html><body><p id="search-result-count">` + n + ` Result(s)</p><ul>` + rows + `</ul></body></html>`
 	}
-	s, d := newSource(map[string]string{
+	s, _ := newSource(map[string]string{
 		pageURL("MLX", nil, 1):                                       page(link(suffixed)+link(bareHref), "2"),
 		detailURL(pos, "3401", slugS):                                detailsPage(t, with(jd, "positionId", pos, "jobNumber", pos+"-3401", "postingTitle", "Suffixed")),
 		"https://jobs.apple.com/en-us/details/" + bare + "/" + slugB: detailsPage(t, with(jd, "positionId", bare, "jobNumber", bare, "postingTitle", "Bare")),
@@ -428,7 +428,7 @@ func TestUnsuffixedDetailLink(t *testing.T) {
 	if err != nil || len(got) != 2 {
 		t.Fatalf("two positions: got %d err %v", len(got), err)
 	}
-	s, d = newSource(map[string]string{
+	s, d := newSource(map[string]string{
 		pageURL("MLX", nil, 1):        page(link(suffixed)+link(aliasHref), "2"),
 		detailURL(pos, "3401", slugS): detailsPage(t, with(jd, "positionId", pos, "jobNumber", pos+"-3401", "postingTitle", "Suffixed")),
 	})

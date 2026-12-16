@@ -87,7 +87,7 @@ type ReaderInfo struct {
 func OpenReader(dir string, opts ReaderOptions) (*Reader, error) {
 	r := &Reader{path: filepath.Join(dir, eventsName), opts: opts}
 	if err := r.refold(true); err != nil {
-		r.closeFile()
+		_ = r.closeFile()
 		return nil, err
 	}
 	r.maybeSave()
@@ -97,7 +97,7 @@ func OpenReader(dir string, opts ReaderOptions) (*Reader, error) {
 // refold opens the events file again and folds it from the checkpoint (when
 // allowed and valid) or from its first byte.
 func (r *Reader) refold(useCheckpoint bool) error {
-	r.closeFile()
+	_ = r.closeFile()
 	ev, err := atomicfile.Open(r.path)
 	if err != nil {
 		return fmt.Errorf("ledger: %w", err)

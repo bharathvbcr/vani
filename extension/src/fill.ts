@@ -85,8 +85,10 @@ const FALLBACK_TICK_MS = 100;
 export function waitFor(cond: () => boolean, timeout = 600, root?: Node | readonly Node[]): Promise<boolean> {
   if (cond()) return Promise.resolve(true);
   return new Promise<boolean>((resolve, reject) => {
+    // eslint-disable-next-line prefer-const
     let stopObserving: (() => void) | undefined;
     let tick: ReturnType<typeof setTimeout> | undefined;
+    // eslint-disable-next-line prefer-const
     let ceiling: ReturnType<typeof setTimeout> | undefined;
     let done = false;
     const end = (settle: () => void): void => {

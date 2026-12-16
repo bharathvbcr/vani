@@ -123,7 +123,7 @@ func newMember(window string, e Entry) windowMember {
 func registeredWindows() []windowReg {
 	out := make([]windowReg, len(Windows))
 	for i, w := range Windows {
-		out[i] = windowReg{w.Name, w.Size}
+		out[i] = windowReg(w)
 	}
 	return out
 }

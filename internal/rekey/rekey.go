@@ -134,7 +134,7 @@ func Run(stateDir string, dryRun bool, now time.Time) (Report, error) {
 	if err != nil {
 		return Report{DryRun: dryRun}, fmt.Errorf("rekey: %w", err)
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	if l.Recovered {
 		return Report{DryRun: dryRun}, errors.New("rekey: the ledger ends in a torn line; let Vani cut it (any append does) before migrating")
 	}

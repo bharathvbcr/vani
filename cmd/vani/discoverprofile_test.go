@@ -264,7 +264,7 @@ func TestDiscoverProfileMergesAndKeepsOnlyOnProfileTitles(t *testing.T) {
 		t.Errorf("unreadable %+v", doc.Unreadable)
 	}
 	// The text form says the same.
-	f = fakeProfileFreehire(t, profileResults)
+	fakeProfileFreehire(t, profileResults)
 	o, _ = mustCode(t, 0, "watchlist", "discover", "--profile")
 	for _, want := range []string{
 		"role     Inference  read 6 of 900, 4 on-profile",
@@ -527,7 +527,7 @@ func TestDiscoverProfileFoldsMirrorBoards(t *testing.T) {
 		}
 		return srctest.Reply{Status: 200, Body: fhBody(0)}
 	}
-	cfgPath := profileSetup(t, func(c *config.Config) { c.TitleSignals.Include = []string{"Inference", "LLM"} })
+	profileSetup(t, func(c *config.Config) { c.TitleSignals.Include = []string{"Inference", "LLM"} })
 	fakeStacks(t, nil, nil)
 	fakeProfileFreehire(t, answer)
 	o, _ := mustCode(t, 0, "watchlist", "discover", "--profile", "--allow-host", "--add", "5", "--json")
@@ -554,7 +554,7 @@ func TestDiscoverProfileFoldsMirrorBoards(t *testing.T) {
 
 	// The owner watches the mirror: the keeper is shown watched through it and
 	// --add leaves the group alone.
-	cfgPath = profileSetup(t, func(c *config.Config) { c.TitleSignals.Include = []string{"Inference", "LLM"} })
+	cfgPath := profileSetup(t, func(c *config.Config) { c.TitleSignals.Include = []string{"Inference", "LLM"} })
 	mustCode(t, 0, "watchlist", "add", "--ats", "gh", "--token", "jornada", "--company", "Jornada Stone")
 	mustCode(t, 0, "watchlist", "add", "--ats", "gh", "--token", "other", "--company", "Other")
 	fakeProfileFreehire(t, answer)

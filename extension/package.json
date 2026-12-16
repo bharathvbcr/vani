@@ -4,9 +4,14 @@
   "scripts": {
     "build": "bun run build.ts",
     "build:store": "bun run build.ts --store",
+    "lint": "./node_modules/.bin/eslint --max-warnings 0 src test",
     "typecheck": "sh scripts/typecheck.sh"
   },
   "devDependencies": {
-    "typescript": "7.0.2"
+    "@eslint/js": "10.0.1",
+    "eslint": "10.17.0",
+    "typescript": "7.0.2",
+    "typescript-eslint": "8.76.0",
+    "typescript-ts6": "npm:typescript@6.0.3"
   }
 }

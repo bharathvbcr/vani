@@ -171,7 +171,7 @@ describe("a missing or lying total", () => {
   });
 
   test("pin: totals of every wrong kind never loop or fetch more than the three real pages", async () => {
-    const lies: unknown[] = [0, -5, "500", null, 1e9, 2000, 1e999 as number, [], {}, true, 2999.9];
+    const lies: unknown[] = [0, -5, "500", null, 1e9, 2000, Number.POSITIVE_INFINITY, [], {}, true, 2999.9];
     for (const lie of lies) {
       const http = server({ jobs: mk(45), total: () => lie });
       const r = await crawlWorkday(board, { ...ALL, maxDetails: 0 }, http);

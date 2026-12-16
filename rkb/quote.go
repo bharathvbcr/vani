@@ -115,12 +115,6 @@ func quoteHasFigure(quote, found string) bool {
 	return true
 }
 
-// figureIn reports whether q holds f: the same quantity, with f's unit when f
-// names one.
-func figureIn(f figure, q []figure) bool {
-	return len(figuresHeld(f, q)) > 0
-}
-
 // figuresHeld returns the figures of q that are f: the same quantity, with f's
 // unit when f names one. An unsigned percentage reduction ("23.6%") matches a
 // signed reduction in a source table ("-23.6%").

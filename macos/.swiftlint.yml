@@ -1,0 +1,19 @@
+# SwiftLint configuration for Vani Apply (macos/Sources and macos/Tests).
+# Enforced via `swiftlint lint --strict --config macos/.swiftlint.yml` in .github/workflows/lint.yml.
+included:
+  - Sources
+  - Tests
+
+excluded:
+  - .build
+
+only_rules:
+  - class_delegate_protocol
+  - duplicate_enum_cases
+  - duplicate_imports
+  - force_try
+  - legacy_constant
+  - legacy_constructor
+  - nsobject_prefer_isequal
+  - superfluous_disable_command
+  - unneeded_break_in_switch

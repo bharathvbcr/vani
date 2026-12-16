@@ -39,7 +39,7 @@ import { createFindCache } from "./jobfind";
 import { checkResumeFile, checkResumeName, legacyResumeInfo, resumeKey, reuseLegacyResume, runResume } from "./resume";
 import { coverKey, runCover } from "./cover";
 import { askWithin, budgeted } from "./nativewait";
-import { type Exit, type FillReport, type FillReportMeta, type FillReportRow, MAX_MS, type SubmitOutcome, type SubmitReport, validateFillReport, validateFillReportMeta } from "./fillreportwire";
+import { type Exit, type FillReport, type FillReportRow, MAX_MS, type SubmitReport, validateFillReport, validateFillReportMeta } from "./fillreportwire";
 import {
   CONFIRM_WAIT_MS,
   POST_REDIRECT_CONFIRM_WAIT_MS,

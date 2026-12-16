@@ -21,7 +21,7 @@ func TestFailedCreateSyncNeverLosesAnAcknowledgedMark(t *testing.T) {
 	for round := range 20 {
 		dir := Dir(t.TempDir())
 		var calls atomic.Int32
-		log := synctest.Record(t, string(dir))
+		log := synctest.Record(t, dir)
 		log.Fail(func(_ string, d bool) error {
 			if d && calls.Add(1) <= 2 { // the first two creations fail
 				return errors.New("injected dir sync failure")
@@ -63,7 +63,7 @@ func TestFailedCreateSyncNeverLosesAnAcknowledgedMark(t *testing.T) {
 
 func TestFailedCreateSyncLeavesNoFileAndNextWriteRetriesTheSync(t *testing.T) {
 	dir := Dir(t.TempDir())
-	log := synctest.Record(t, string(dir))
+	log := synctest.Record(t, dir)
 	log.Fail(func(_ string, d bool) error {
 		if d {
 			return errors.New("boom")

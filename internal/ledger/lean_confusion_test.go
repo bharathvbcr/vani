@@ -190,8 +190,7 @@ func TestScopedFoldKeepNoneLeaksOrCorruptsOnConfusion(t *testing.T) {
 // ErrCorrupt for ReadSnapshot; the scan cuts the bad bytes out and accepts it.
 func TestScopedAcceptsCorruptLineReadSnapshotRefuses(t *testing.T) {
 	bad := hdr + `"posting":{"key":"gh:a:1","description":"bad\qescape"}}`
-	ok := hdr + `"posting":{"key":"gh:a:2","description":"fine"}}`
-	ok = `{"v":1,"at":"2026-10-01T12:00:00Z","key":"gh:a:2","status":"triaged","posting":{"key":"gh:a:2","description":"fine"}}`
+	ok := `{"v":1,"at":"2026-10-01T12:00:00Z","key":"gh:a:2","status":"triaged","posting":{"key":"gh:a:2","description":"fine"}}`
 	dir := t.TempDir()
 	writeEventsFile(t, dir, bad+"\n"+ok+"\n")
 	if _, err := ReadSnapshot(dir); err == nil {

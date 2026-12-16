@@ -238,19 +238,6 @@ func (x *ledgerIndex) dupRoot(k posting.Key) (posting.Key, bool) {
 	return "", false
 }
 
-// atsFor is the ATS-keyed record a weak posting with this tuple repeats: the
-// first in key order that is not Dead, as a scan of l.All() finds it. A dead
-// record is a job its board no longer lists, so a posting found now is not its
-// duplicate: it would be hidden for good.
-func (x *ledgerIndex) atsFor(tuple posting.Key) (posting.Key, bool) {
-	for _, k := range x.ats[tuple] {
-		if x.info[k].status != posting.Dead {
-			return k, true
-		}
-	}
-	return "", false
-}
-
 // board returns the records under prefix with their status, in key order.
 func (x *ledgerIndex) board(prefix string) []posting.Key {
 	i, _ := slices.BinarySearch(x.keys, posting.Key(prefix))

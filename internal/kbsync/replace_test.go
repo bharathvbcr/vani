@@ -165,9 +165,9 @@ func TestPlanReplaceRefusesKeepThatIsNotAnOrphan(t *testing.T) {
 }
 
 func TestPlanReplaceSparesWhatItCannotRead(t *testing.T) {
-	_, plan, st := replaceSetup(t)
+	_, _, st := replaceSetup(t)
 	st.Blocks["junk"] = json.RawMessage(`"not an object"`)
-	plan = Plan(fixtureResolved(t), st, *NewSyncState(""), fixedNow)
+	plan := Plan(fixtureResolved(t), st, *NewSyncState(""), fixedNow)
 	rp, err := PlanReplace(plan, st, ReplaceOptions{AllKinds: true})
 	if err != nil {
 		t.Fatal(err)

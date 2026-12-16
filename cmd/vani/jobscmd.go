@@ -165,7 +165,7 @@ func (e *env) jobsStatsCmd(args []string) error {
 	return e.reply(*asJSON, out, err, func() {
 		fmt.Fprintf(e.stdout, "%s: %d jobs\n", out.View, out.Total)
 		e.printPending(out.Pending, out.Query)
-		fmt.Fprint(e.stdout, "role fit:")
+		_, _ = fmt.Fprint(e.stdout, "role fit:")
 		for _, v := range roleFitOrder {
 			fmt.Fprintf(e.stdout, " %s %d,", v, out.Fit[v])
 		}

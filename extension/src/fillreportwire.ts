@@ -184,7 +184,7 @@ const blank = (cp: number): boolean =>
   || cp === 0x202f || cp === 0x205f || cp === 0x3000;
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const NUMBERISH = /\+?[0-9][0-9 ().-]{5,}[0-9]/g;
-const IDENT = /^[A-Za-z0-9_.:\[\]-]*$/;
+const IDENT = /^[A-Za-z0-9_.:[\]-]*$/;
 
 /**
  * Page text made safe to keep: control, zero-width and bidi characters and every kind of space become one space

@@ -359,7 +359,7 @@ func (e *env) kbSyncRun(o kbSyncOpts, jr *kbSyncReply) error {
 	if err != nil {
 		return fmt.Errorf("devprism: %w", err)
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	current, err := kbsync.FetchState(ctx, c)
 	if err != nil {
 		return err

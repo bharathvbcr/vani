@@ -695,8 +695,7 @@ func TestAllCloudDecisionPathsScrubUnifiedOwnerIdentity(t *testing.T) {
 // to llmbackend.WrapScrubbing (which omits identifying-words.txt).
 func checkScrubASTViolations(filename string, f *ast.File, fset *token.FileSet) []string {
 	var violations []string
-	var inspectNode func(funcName string, node ast.Node)
-	inspectNode = func(funcName string, node ast.Node) {
+	inspectNode := func(funcName string, node ast.Node) {
 		ast.Inspect(node, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok {

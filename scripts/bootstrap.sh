@@ -178,7 +178,9 @@ LISTED=$("$GO" -C "$ROOT" list -m -f '{{.Path}} {{.Dir}}' $MODS 2>&1) || { echo 
 TESSL_GO=""
 for mod in $MODS; do
   dir=$(printf '%s\n' "$LISTED" | awk -v m="$mod" '$1 == m { print substr($0, length(m) + 2); exit }')
-  [ -n "$dir" ] && [ -d "$dir" ] || die "$mod resolved to no directory ('$dir'); go.work or a checkout is wrong"
+  if [ -z "$dir" ] || [ ! -d "$dir" ]; then
+    die "$mod resolved to no directory ('$dir'); go.work or a checkout is wrong"
+  fi
   echo "  $mod -> $dir"
   [ "$mod" = github.com/bharathvbcr/tessl/go ] && TESSL_GO="$dir"
   # decide lives in this repo. A go.work that still `use`s an outside copy wins over go.mod's replace, so

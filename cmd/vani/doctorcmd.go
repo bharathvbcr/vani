@@ -308,7 +308,7 @@ func (e *env) doctor(ctx context.Context, o doctorOpts, plan *doctorPlanJSON) er
 		return err
 	}
 	plan.Report = path
-	fmt.Fprint(out, doctor.Markdown(rep, in.Drops))
+	_, _ = fmt.Fprint(out, doctor.Markdown(rep, in.Drops))
 	fmt.Fprintf(out, "\ndoctor: report written to %s (and .json)\n", path)
 	// A part that could not run, or that judged only some of what it was
 	// sent, is a failed command, not a clean report.

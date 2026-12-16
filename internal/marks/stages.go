@@ -273,7 +273,7 @@ func SetStage(dir string, k posting.Key, stage Stage, now time.Time) (Entry, err
 	if l == nil {
 		return Entry{}, notApplied(k, None)
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	m, err := loadMarks(dir)
 	if err != nil {
 		return Entry{}, err

@@ -121,6 +121,7 @@ describe("TabJobResolver", () => {
   });
 
   test("tabJobStore fallback returns cached result on non-fresh lookup and re-validates entry.pageKey on fresh lookup", async () => {
+    // eslint-disable-next-line prefer-const
     let mark: string | undefined;
     const { resolver, calls } = setup(url =>
       url === POSTING ? TRACKED(POSTING, mark ? { mark } : {}) : { found: false },

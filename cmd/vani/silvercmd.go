@@ -701,7 +701,7 @@ func (e *env) cmdTeacherReport(args []string) error {
 			p := a.Pairs
 			fmt.Fprintf(e.stdout, "%d answers: %d usable, %d abstained, %d unusable; %.0f%% of the decisive ones said A (0.5 means position carried nothing; %d decisive), %.0f%% said neither; %d of %d pairs asked in both orders chose the same posting; %d postings have enough comparisons to score (%d games at least)\n",
 				p.Rows, p.Usable, p.Abstained, p.Unusable, 100*p.ShareA, p.Decisive, 100*p.NeitherShare, p.Consistent, p.BothOrders, a.Scored, eval.MinPostingGames)
-			fmt.Fprint(e.stdout, a.AUC.Markdown())
+			_, _ = fmt.Fprint(e.stdout, a.AUC.Markdown())
 		}
 	})
 }

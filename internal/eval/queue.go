@@ -210,7 +210,7 @@ func isNilTeacher(t TeacherReadings) bool {
 		return true
 	}
 	switch v := reflect.ValueOf(t); v.Kind() {
-	case reflect.Ptr, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
 		return v.IsNil()
 	}
 	return false

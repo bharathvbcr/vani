@@ -43,7 +43,7 @@ func (e *env) markYesNeighbours(cands []eval.AuditCandidate, done map[posting.Ke
 	if err != nil {
 		return fmt.Errorf("audit --yes-neighbours: the vector store could not be read: %w", err)
 	}
-	defer vr.Close()
+	defer func() { _ = vr.Close() }()
 	// Dropped candidates and anchors keep their description out of the
 	// snapshot; postingVectors reads it back, or their vectors are never found.
 	pv := e.newPostingVectors(vr, nil)

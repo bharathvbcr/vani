@@ -34,7 +34,7 @@ func (e *env) tasteOf(items []rankfit.Item, snap ledger.Snapshot) rankfit.Taste 
 		}
 		return t
 	}
-	defer vr.Close()
+	defer func() { _ = vr.Close() }()
 	pv := e.newPostingVectors(vr, nil)
 	defer pv.Close()
 	return e.tasteWith(pv, items, snap)

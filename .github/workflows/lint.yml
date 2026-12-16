@@ -1,0 +1,122 @@
+# Standalone strict static analysis gate across all four repository languages:
+# 1. Go (golangci-lint across root, decide/, and rkb/, excluding .deps/)
+# 2. TypeScript (extension typecheck + ESLint with zero-warning enforcement)
+# 3. Shell (shellcheck across all tracked .sh files)
+# 4. Swift (swiftlint --strict across macos/Sources and macos/Tests)
+name: lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VANI_NO_KEYCHAIN: "1"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Bootstrap Go workspace siblings
+        run: scripts/bootstrap.sh --no-init --no-build
+
+      - name: Run golangci-lint (root module)
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.16.0
+          args: ./...
+
+      - name: Run golangci-lint (decide module)
+        working-directory: decide
+        env:
+          GOWORK: "off"
+        run: golangci-lint run --config "$GITHUB_WORKSPACE/.golangci.yml" ./...
+
+      - name: Run golangci-lint (rkb module)
+        working-directory: rkb
+        env:
+          GOWORK: "off"
+        run: golangci-lint run --config "$GITHUB_WORKSPACE/.golangci.yml" ./...
+
+  ts-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - name: Install extension dependencies
+        working-directory: extension
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck extension
+        run: sh extension/scripts/typecheck.sh
+
+      - name: Lint extension (ESLint)
+        working-directory: extension
+        run: bun run lint
+
+  shell-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Ensure shellcheck is available
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck
+          fi
+          shellcheck --version
+
+      - name: Run shellcheck across tracked shell scripts
+        run: |
+          mapfile -t sh_files < <(git ls-files '*.sh')
+          if [ "${#sh_files[@]}" -eq 0 ]; then
+            echo "No tracked .sh files found."
+            exit 0
+          fi
+          shellcheck "${sh_files[@]}"
+          echo "All ${#sh_files[@]} tracked shell scripts are shellcheck-clean."
+
+  swift-lint:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Ensure SwiftLint is available
+        run: |
+          if ! command -v swiftlint >/dev/null 2>&1; then
+            brew install swiftlint
+          fi
+          swiftlint version
+
+      - name: Run SwiftLint (--strict)
+        run: swiftlint lint --strict --config macos/.swiftlint.yml macos/Sources macos/Tests

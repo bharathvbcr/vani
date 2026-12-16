@@ -279,7 +279,8 @@ func TestHeldOutSplitIsByKey(t *testing.T) {
 	if in < 2800 || in > 3200 {
 		t.Errorf("30%% split held out %d of 10000", in)
 	}
-	if heldOut("gh:x:1", 1, 30) != heldOut("gh:x:1", 1, 30) {
+	h1, h2 := heldOut("gh:x:1", 1, 30), heldOut("gh:x:1", 1, 30)
+	if h1 != h2 {
 		t.Error("split is not a function of the key")
 	}
 }

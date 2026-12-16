@@ -119,12 +119,21 @@ describe("typecheck gate", () => {
     expect(code).toContain("./node_modules/.bin/tsc");
   });
 
-  test("typescript is an exact-pinned devDependency and not a runtime dependency", async () => {
+  test("typescript and lint devDependencies are exact-pinned and not runtime dependencies", async () => {
     const pkg = JSON.parse(await Bun.file(join(import.meta.dir, "../package.json")).text()) as Record<string, unknown>;
     expect(pkg.private).toBe(true);
     expect(pkg.dependencies).toBeUndefined();
     const dev = pkg.devDependencies as Record<string, string>;
-    expect(Object.keys(dev)).toEqual(["typescript"]);
+    expect(Object.keys(dev).sort()).toEqual([
+      "@eslint/js",
+      "eslint",
+      "typescript",
+      "typescript-eslint",
+      "typescript-ts6",
+    ]);
     expect(dev.typescript).toMatch(/^\d+\.\d+\.\d+$/); // no caret, tilde or range
+    for (const [name, ver] of Object.entries(dev)) {
+      expect(ver, name).toMatch(/^(?:npm:[^@]+@)?\d+\.\d+\.\d+$/); // no caret, tilde or range
+    }
   });
 });

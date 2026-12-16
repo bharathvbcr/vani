@@ -284,7 +284,7 @@ func (e *env) cmdEval(args []string) error {
 		if out.Windows != nil {
 			md += out.Windows.Markdown()
 		}
-		fmt.Fprint(e.stdout, md)
+		_, _ = fmt.Fprint(e.stdout, md)
 	})
 }
 
@@ -419,6 +419,6 @@ func (e *env) cmdEvalDedupScore(args []string) error {
 		return err
 	}
 	return e.reply(*asJSON, rep, nil, func() {
-		fmt.Fprint(e.stdout, eval.FormatDedupScoreReport(rep))
+		_, _ = fmt.Fprint(e.stdout, eval.FormatDedupScoreReport(rep))
 	})
 }

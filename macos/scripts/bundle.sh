@@ -50,10 +50,14 @@ esac
 case "$OUT" in /*) ;; *) echo "VANI_BUNDLE_OUT must be an absolute path: $OUT" >&2; exit 1 ;; esac
 
 if [ "$DISTRIBUTION" = "mas" ] && [ "${VANI_ALLOW_UNSIGNED_PROFILES:-0}" != "1" ]; then
-  [ -n "${VANI_APP_PROVISIONPROFILE:-}" ] && [ -f "$VANI_APP_PROVISIONPROFILE" ] \
-    || { echo "bundle.sh: mas build requires VANI_APP_PROVISIONPROFILE pointing to a .provisionprofile file" >&2; exit 1; }
-  [ -n "${VANI_EXTENSION_PROVISIONPROFILE:-}" ] && [ -f "$VANI_EXTENSION_PROVISIONPROFILE" ] \
-    || { echo "bundle.sh: mas build requires VANI_EXTENSION_PROVISIONPROFILE pointing to a .provisionprofile file" >&2; exit 1; }
+  if [ -z "${VANI_APP_PROVISIONPROFILE:-}" ] || [ ! -f "$VANI_APP_PROVISIONPROFILE" ]; then
+    echo "bundle.sh: mas build requires VANI_APP_PROVISIONPROFILE pointing to a .provisionprofile file" >&2
+    exit 1
+  fi
+  if [ -z "${VANI_EXTENSION_PROVISIONPROFILE:-}" ] || [ ! -f "$VANI_EXTENSION_PROVISIONPROFILE" ]; then
+    echo "bundle.sh: mas build requires VANI_EXTENSION_PROVISIONPROFILE pointing to a .provisionprofile file" >&2
+    exit 1
+  fi
 fi
 
 SWIFT_FLAGS=()
@@ -147,7 +151,11 @@ else
   if [ -n "${VANI_VERSION:-}" ]; then
     GO_LDFLAGS="-X main.version=$VANI_VERSION $GO_LDFLAGS"
   fi
-  CGO_CFLAGS="${TESSL_CFLAGS:+$TESSL_CFLAGS }${CGO_CFLAGS:-}" go -C "$VANI" build ${GO_TAGS:+-tags "$GO_TAGS"} -ldflags "$GO_LDFLAGS" -trimpath -o "$APP/Contents/Helpers/vani" ./cmd/vani
+  GO_TAG_FLAGS=()
+  if [ -n "$GO_TAGS" ]; then
+    GO_TAG_FLAGS=(-tags "$GO_TAGS")
+  fi
+  CGO_CFLAGS="${TESSL_CFLAGS:+$TESSL_CFLAGS }${CGO_CFLAGS:-}" go -C "$VANI" build ${GO_TAG_FLAGS[@]+"${GO_TAG_FLAGS[@]}"} -ldflags "$GO_LDFLAGS" -trimpath -o "$APP/Contents/Helpers/vani" ./cmd/vani
 fi
 
 cp "$MACOS/Support/Extension-Info.plist" "$APPEX/Contents/Info.plist"
@@ -215,7 +223,10 @@ fi
 
 # vani finds the on-device helper as ../MacOS/vani-fm from the folder it runs in
 # (internal/decide/fmbackend): refuse a bundle where that path is not an executable file.
-[ -f "$APP/Contents/Helpers/../MacOS/vani-fm" ] && [ -x "$APP/Contents/Helpers/../MacOS/vani-fm" ] || { echo "bundle.sh: vani-fm is not at Contents/MacOS/vani-fm" >&2; exit 1; }
+if [ ! -f "$APP/Contents/Helpers/../MacOS/vani-fm" ] || [ ! -x "$APP/Contents/Helpers/../MacOS/vani-fm" ]; then
+  echo "bundle.sh: vani-fm is not at Contents/MacOS/vani-fm" >&2
+  exit 1
+fi
 rm -rf "$FINAL"
 mv "$APP" "$FINAL"
 echo "built and signed ($DISTRIBUTION, team $TEAM_ID): $FINAL"

@@ -63,7 +63,7 @@ func wireDaemon(t *testing.T, l *brokenLedger, run func(context.Context) error) 
 func shiftDaemonIdentity(t *testing.T, frozen time.Time) {
 	t.Helper()
 	prev := daemonIdentity
-	skew := time.Now().Sub(frozen)
+	skew := time.Since(frozen)
 	daemonIdentity = func(pid int) procIdentity {
 		id := prev(pid)
 		if !id.Started.IsZero() {

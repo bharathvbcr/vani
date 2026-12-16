@@ -522,7 +522,7 @@ func (e *env) openJobsResident() (*jobsResident, error) {
 	}
 	v, err := jobinsight.Default()
 	if err != nil {
-		rd.Close()
+		_ = rd.Close()
 		return nil, err
 	}
 	res := &jobsResident{
@@ -626,7 +626,7 @@ func (e *env) jobsReader() (*ledger.Reader, ledger.Snapshot, uint64, func(), err
 	if err != nil {
 		return nil, ledger.Snapshot{}, 0, nil, fmt.Errorf("jobs: read the ledger: %w", err)
 	}
-	return rd, rd.Snapshot(), 0, func() { rd.Close() }, nil
+	return rd, rd.Snapshot(), 0, func() { _ = rd.Close() }, nil
 }
 
 // jobsFactsStore is the facts store for one Jobs read: the resident one, or

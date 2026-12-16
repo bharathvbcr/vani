@@ -1152,7 +1152,7 @@ func writeFile(dir, stem, md string, keys []posting.Key) (string, []posting.Key,
 	// Link (not rename) so an existing digest is never overwritten: a second
 	// run on the same day, whose earlier roles are already Digested, gets
 	// YYYY-MM-DD-2.md instead of erasing the first file.
-	defer os.Remove(name)
+	defer func() { _ = os.Remove(name) }()
 	for n := 1; n <= maxSameDay; n++ {
 		target := filepath.Join(dir, stem+".md")
 		if n > 1 {

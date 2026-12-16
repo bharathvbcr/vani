@@ -29,6 +29,7 @@ export const MAX_OFFERS = 32;
 /** After "Not now", the same job is not asked about again for this long. */
 export const DISMISS_QUIET_MS = 10_000;
 
+// eslint-disable-next-line no-control-regex
 const REFUSED = /[\s<>\\\u0000-\u001f\u007f-\u009f]/;
 const HTTP_WITH_HOST = /^https?:\/\/[^/?#\s]/i;
 
@@ -295,6 +296,7 @@ export type FindOutcome =
   | { ok: false; error: string; code: string };
 
 function clip(x: unknown): string {
+  // eslint-disable-next-line no-control-regex
   return typeof x === "string" ? x.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").trim().slice(0, MAX_TEXT) : "";
 }
 

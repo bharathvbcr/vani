@@ -230,7 +230,7 @@ func TestAuditYesNeighboursAnchorBeforeTheWeek(t *testing.T) {
 // store. Asked for explicitly, either missing is an error; at its default
 // quota the cell is skipped by name and the rest of the draw goes ahead.
 func TestAuditYesNeighboursRefusedWithoutTheTasteGate(t *testing.T) {
-	state := overlayState(t, false)
+	overlayState(t, false)
 	_, e := mustCode(t, 1, "audit", "--list", "--seed", overlaySeed, "--yes-neighbours", "5")
 	if !strings.Contains(e, "there is no vector store yet") {
 		t.Fatalf("no store, explicit: stderr %q", e)
@@ -243,7 +243,7 @@ func TestAuditYesNeighboursRefusedWithoutTheTasteGate(t *testing.T) {
 
 	// Vectors in place, but four yes answers: the taste column is
 	// insufficient below five, so it does not pass.
-	state = overlayState(t, true)
+	state := overlayState(t, true)
 	labelsDir, textDir := filepath.Join(state, "eval", "labels"), filepath.Join(state, "eval", "text")
 	if err := os.RemoveAll(labelsDir); err != nil {
 		t.Fatal(err)

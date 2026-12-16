@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 // Unit tests for content.ts writesOf, coverGate, and SPA route-change uploadedFields reset.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { emptyBank } from "../src/types";

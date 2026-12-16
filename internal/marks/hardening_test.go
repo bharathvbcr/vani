@@ -28,7 +28,7 @@ func TestFirstWriteSyncsParentDirOnceThenNever(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The sync targets the resolved directory (t.TempDir is under a symlink on macOS).
-	want, err := filepath.EvalSymlinks(string(dir))
+	want, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

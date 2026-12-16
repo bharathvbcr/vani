@@ -155,6 +155,7 @@ describe("relevance engine", () => {
         captureSelfId: false,
         disabledHosts: [],
       },
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any;
 
     const profile = targetProfileFromBank(mockBank);
@@ -188,6 +189,7 @@ describe("relevance engine", () => {
   });
 
   test("targetProfileFromBank keeps the default when the sponsorship answer says nothing", () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const bank = { version: 1, answers: { a: { key: "basics:visa-sponsorship", value: ["unknown"], kind: "text", labels: ["Visa sponsorship"], uses: 1, fills: 1, savedAt: 1 } }, settings: { captureSelfId: false, disabledHosts: [] } } as any;
     expect(targetProfileFromBank(bank).requiresSponsorship).toBe(DEFAULT_PROFILE.requiresSponsorship);
     bank.answers.a.value = ["No, I will not require sponsorship"];

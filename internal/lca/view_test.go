@@ -190,11 +190,11 @@ func TestViewEmptyIndex(t *testing.T) {
 	if err := NewIndex().Save(path); err != nil {
 		t.Fatal(err)
 	}
-	v, info, err := LoadView(path)
+	_, info, err := LoadView(path)
 	if err != nil || !info.Rebuilt {
 		t.Fatalf("%+v %v", info, err)
 	}
-	v, info, err = LoadView(path)
+	v, info, err := LoadView(path)
 	if err != nil || info.Rebuilt || v.Len() != 0 {
 		t.Fatalf("second load: %+v %v", info, err)
 	}

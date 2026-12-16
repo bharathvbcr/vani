@@ -355,7 +355,7 @@ describe("createSubmitTracker review fixes (#195)", () => {
   });
 
   test("CAS enforces attemptId and frameId on confirm, markUnconfirmed, and abort clear; markUnconfirmed never recreates cleared locks", async () => {
-    let clock = 20_000;
+    const clock = 20_000;
     const t = createSubmitTracker({ now: () => clock });
 
     // markUnconfirmed on an empty slot is a no-op and never creates a 15 s lock.

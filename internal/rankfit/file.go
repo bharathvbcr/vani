@@ -547,8 +547,9 @@ func Update(ctx context.Context, path string, fn func(cur *File, exists bool) er
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("rankfit: %w", err)
 	}
-	cur, exists := File{}, true
-	if cur, err = Load(path); errors.Is(err, fs.ErrNotExist) {
+	exists := true
+	cur, err := Load(path)
+	if errors.Is(err, fs.ErrNotExist) {
 		cur, exists = File{}, false
 	} else if err != nil {
 		return fmt.Errorf("rankfit: %s exists and cannot be read, so it is left as it is: %w", path, err)

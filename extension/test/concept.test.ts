@@ -45,7 +45,7 @@ describe("one concept, one row", () => {
   });
 
   test("basics 'LinkedIn' absorbs a later 'LinkedIn Profile URL' (the reported case)", () => {
-    let b = capture(emptyBank(), [field("LinkedIn", "https://l/in/a")], "vani-basics");
+    const b = capture(emptyBank(), [field("LinkedIn", "https://l/in/a")], "vani-basics");
     const r = mergeCapture(b, [field("LinkedIn Profile URL", "https://l/in/b", { automationId: "li_url" })], "greenhouse.io", T1);
     expect(Object.keys(r.bank.answers)).toEqual(["linkedin"]);
     expect(r.added).toBe(0);

@@ -551,7 +551,7 @@ func (s *Session) writeLocked(ctx context.Context, method string, v any) error {
 	p.terminate()
 	s.p = nil
 	select {
-	case <-written:
+	case <-written: //nolint:errcheck // process already terminated; draining write goroutine
 	case <-time.After(closeGrace):
 	}
 	return ctxErr(ctx, method)

@@ -9,7 +9,7 @@ import (
 )
 
 // hubModelDir is embeddinggemma-2's folder in the Hugging Face hub cache under home.
-func hubModelDir(home string) string {
+func hubModelDir(home string) string { //nolint:unused // used under -tags tessl
 	return filepath.Join(home, ".cache", "huggingface", "hub", "models--google--embeddinggemma-2")
 }
 

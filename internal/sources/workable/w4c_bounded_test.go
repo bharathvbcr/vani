@@ -78,7 +78,7 @@ func TestW4cDetailRequestsAreCappedPerRun(t *testing.T) {
 	}
 
 	// Exactly at the cap is fine for either shape.
-	s, d = newSource(replies(w4cIDs(MaxDetails)...))
+	s, _ = newSource(replies(w4cIDs(MaxDetails)...))
 	if got, err = s.List(context.Background(), board); err != nil || len(got) != MaxDetails {
 		t.Fatalf("exactly MaxDetails jobs: %d postings, err %v", len(got), err)
 	}

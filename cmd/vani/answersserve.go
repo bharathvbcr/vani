@@ -489,9 +489,9 @@ func (s *answersServer) write(resp answersResponse) {
 	var b bytes.Buffer
 	if err := writeJSON(&b, resp); err != nil {
 		b.Reset()
-		writeJSON(&b, answersResponse{ID: resp.ID, Error: &serveError{Code: serveErrInternal, Message: "response did not encode: " + err.Error()}})
+		_ = writeJSON(&b, answersResponse{ID: resp.ID, Error: &serveError{Code: serveErrInternal, Message: "response did not encode: " + err.Error()}})
 	}
-	s.out.Write(b.Bytes())
+	_, _ = s.out.Write(b.Bytes())
 	if err := s.out.Flush(); err != nil {
 		fmt.Fprintf(s.errw, "vani: answers serve: write a response: %v\n", err)
 	}

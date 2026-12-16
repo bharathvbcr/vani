@@ -69,7 +69,7 @@ describe("createFillLeaseStore", () => {
   });
 
   test("falls back cleanly to in-memory storage when no session store is provided", async () => {
-    let t = 1_000;
+    const t = 1_000;
     const leases = createFillLeaseStore({ now: () => t });
     const c1 = await leases.claim(7);
     expect(c1.ok).toBe(true);
@@ -116,7 +116,7 @@ describe("createFillLeaseStore", () => {
   });
 
   test("stale fillSettled with old fillId cannot clear a newer fill lease on the same tab", async () => {
-    let t = 5_000;
+    const t = 5_000;
     const { backing } = memoryBacking();
     const leases = createFillLeaseStore({ store: backing, now: () => t });
 

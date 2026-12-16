@@ -66,13 +66,6 @@ func promptBlock(t *testing.T, prompt, from string) string {
 	return rest
 }
 
-func nothingSpent(t *testing.T, f *fixture) {
-	t.Helper()
-	if len(f.provider.reqs) != 0 || len(f.rkb.calls) != 0 {
-		t.Fatalf("a refused redraft spent: %d model turns, %d rkb calls", len(f.provider.reqs), len(f.rkb.calls))
-	}
-}
-
 // ---- whole redraft: the previous choice, by ids
 
 func TestWholeRedraftShowsThePreviousChoiceByIdsAndNoText(t *testing.T) {

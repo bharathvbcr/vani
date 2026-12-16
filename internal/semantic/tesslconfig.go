@@ -54,14 +54,14 @@ func (c TesslConfig) check() error {
 	return nil
 }
 
-func (c TesslConfig) loadTimeout() time.Duration {
+func (c TesslConfig) loadTimeout() time.Duration { //nolint:unused // used under -tags tessl
 	if c.LoadTimeout == 0 {
 		return DefaultTesslLoadTimeout
 	}
 	return c.LoadTimeout
 }
 
-func (c TesslConfig) callTimeout() time.Duration {
+func (c TesslConfig) callTimeout() time.Duration { //nolint:unused // used under -tags tessl
 	if c.CallTimeout == 0 {
 		return DefaultTesslCallTimeout
 	}

@@ -72,18 +72,18 @@ func TestPendingReopenExpiryCountsOnlyReadTime(t *testing.T) {
 	if _, err := ApplyExclusions(ctx, l, at, loosened, nil, nil, &sc); err != nil {
 		t.Fatal(err)
 	}
-	so := leaveOut(t, l, s, loosened, at.Add(24*time.Hour), 3, other)
+	leaveOut(t, l, s, loosened, at.Add(24*time.Hour), 3, other)
 	// No reads for 30 days, then daily ones.
 	resume := at.Add(30 * 24 * time.Hour)
-	if so = leaveOut(t, l, s, loosened, resume, 1, other); so.Expired != 0 || s.Len() != 1 {
+	if so := leaveOut(t, l, s, loosened, resume, 1, other); so.Expired != 0 || s.Len() != 1 {
 		t.Fatalf("after a 30-day outage: %+v, %d pending", so, s.Len())
 	}
-	if so = leaveOut(t, l, s, loosened, resume.Add(24*time.Hour), 8, other); so.Expired != 0 {
+	if so := leaveOut(t, l, s, loosened, resume.Add(24*time.Hour), 8, other); so.Expired != 0 {
 		t.Fatalf("expired with about 13 days of read time: %+v", so)
 	}
 	var expired int
 	for d := 9; d < 20 && s.Len() == 1; d++ {
-		_, so = sighting(t, l, s, loosened, resume.Add(time.Duration(d)*24*time.Hour), true, other)
+		_, so := sighting(t, l, s, loosened, resume.Add(time.Duration(d)*24*time.Hour), true, other)
 		expired += so.Expired
 	}
 	if expired != 1 || s.Len() != 0 {

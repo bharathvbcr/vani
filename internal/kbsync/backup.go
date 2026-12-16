@@ -40,8 +40,6 @@ const (
 	BackupTimeout = 2 * time.Minute
 	// KeepBackups is how many dated backups the backup directory keeps.
 	KeepBackups = 10
-	// maxBackupOutput caps what a verification read may print.
-	maxBackupOutput = 1 << 20
 )
 
 var backupNameRe = regexp.MustCompile(`^career-\d{8}-\d{6}\.db$`)
@@ -116,18 +114,18 @@ func (b Backuper) Backup(ctx context.Context, db, dir string, now time.Time) (Ba
 	}
 	// mode=rw never creates a missing database; a bare path would.
 	if _, err := runSQLite(ctx, sqlite, "-batch", "-bail", sqliteURI(db, "mode=rw"), ".backup '"+dest+"'"); err != nil {
-		os.Remove(dest)
+		_ = os.Remove(dest)
 		return BackupInfo{}, err
 	}
 	// A copy that cannot be shown good is removed: a half-checked file named
 	// like a backup is how a deletion gets run against nothing.
 	if err := os.Chmod(dest, 0o600); err != nil {
-		os.Remove(dest)
+		_ = os.Remove(dest)
 		return BackupInfo{}, fmt.Errorf("%w: %v", ErrBackup, err)
 	}
 	info, err := verifyBackup(ctx, sqlite, dest)
 	if err != nil {
-		os.Remove(dest)
+		_ = os.Remove(dest)
 		return BackupInfo{}, err
 	}
 	info.Pruned, info.PruneErr = pruneBackups(dir, KeepBackups)

@@ -317,7 +317,7 @@ func newOwnerTerm(raw string) (t *term, ok bool) {
 			pending = true
 			continue
 		}
-		g := uint8(gapNone)
+		g := gapNone
 		if pending && len(t.items) > 0 {
 			g = gapJoin
 		}

@@ -3,7 +3,6 @@ package smartrecruiters
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -629,7 +628,7 @@ func TestOneListingPageIsOneRequestAndDetailsFollowInOrder(t *testing.T) {
 			kinds = append(kinds, "detail")
 		}
 	}
-	if got := strings.Join(kinds, ","); got != fmt.Sprint("list,detail,detail,detail,detail") {
+	if got := strings.Join(kinds, ","); got != "list,detail,detail,detail,detail" {
 		t.Fatalf("request order %s", got)
 	}
 }

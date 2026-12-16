@@ -281,7 +281,7 @@ export function isInvalid(ref: FieldRef): boolean {
   } else if ("checkValidity" in el && typeof (el as HTMLInputElement).checkValidity === "function") {
     try {
       if (hasValue(ref) && !(el as HTMLInputElement).checkValidity()) return true;
-    } catch {}
+    } catch { /* ignore checkValidity error on detached or custom control */ }
   }
   return false;
 }

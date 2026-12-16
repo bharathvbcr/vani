@@ -718,7 +718,7 @@ describe("contacts timeout margins with Fill budgetMs", () => {
     await budgeted(mockNative, undefined)({ op: "contacts", request: { op: "get", key: "email" } }, 15_000);
     await budgeted(mockNative, undefined)({ op: "contacts", request: { op: "choose", label: "Hobby", kind: "text" } }, 55_000);
     // Budgeted Fill calls clamp to remaining budgetMs.
-    let t = 1_000;
+    const t = 1_000;
     await budgeted(mockNative, 4_000, () => t)({ op: "contacts", request: { op: "get", key: "email" } }, 15_000);
     await budgeted(mockNative, 12_000, () => t)({ op: "contacts", request: { op: "choose", label: "Hobby", kind: "text" } }, 55_000);
     expect(calls).toEqual([

@@ -589,7 +589,7 @@ func (e *env) printDiscover(doc discoverJSON) {
 	if len(doc.Providers) <= 1 && (len(doc.Providers) == 0 || doc.Providers[0].Name == freehire.ProviderName) {
 		fmt.Fprintf(e.stdout, "%s: read %d of %d matches for %q (%d page", freehire.Host, m.Fetched, m.Total, doc.Search.Search, m.Pages)
 		if m.Pages != 1 {
-			fmt.Fprint(e.stdout, "s")
+			_, _ = fmt.Fprint(e.stdout, "s")
 		}
 		fmt.Fprintln(e.stdout, ")")
 		if m.Capped {
@@ -649,7 +649,7 @@ func (e *env) printDiscover(doc discoverJSON) {
 	for _, u := range doc.Unreadable {
 		fmt.Fprintf(tw, "%4d\t%s\t%s\n", u.Count, u.Source, u.Reason)
 	}
-	tw.Flush()
+	_ = tw.Flush()
 }
 
 // discoverURL is `watchlist discover --url URL [--resolve]`: it resolves a

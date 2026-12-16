@@ -9,7 +9,6 @@ import type { Coverage } from "./coverage";
 import { MAX_ATTEMPT, MAX_COMPANY_CHARS, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, type DraftReply, type JobInfo } from "./draft";
 import { isPersonalOption, isPersonalQuestion, scrubJobInfo } from "./privacy";
 
-import type { ScrapeResult, ScrapedJob } from "./scraper";
 import type { RelevanceResult } from "./relevance";
 import type { PortalInfo } from "./portal";
 import type { RepeatApply } from "./repeatapplywire";

@@ -53,9 +53,6 @@ function extractDescriptionText(el: Element | null, doc: Document): string {
   return extractVisibleElement(el, doc, { maxChars: MAX_RENDERED_CHARS });
 }
 
-function findDescriptionBody(doc: Document): Element | null {
-  return doc.querySelector(SPECIFIC_DESCRIPTION_BODY) ?? doc.querySelector(GENERIC_DESCRIPTION_BODY);
-}
 /** Rendered text read from one element, so a huge page cannot stall a scan. */
 const MAX_RENDERED_CHARS = 200_000;
 

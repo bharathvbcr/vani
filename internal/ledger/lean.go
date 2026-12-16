@@ -290,7 +290,7 @@ func ReadSnapshotScopedWithOptions(dir string, opts ReaderOptions, scope func(le
 	if err != nil {
 		return Snapshot{}, err
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	snap := r.Snapshot()
 	if scope == nil {
 		return snap, nil

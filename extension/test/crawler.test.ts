@@ -989,7 +989,7 @@ describe("crawlPages: same-origin detail fetching", () => {
       url: "https://apply.workable.com/acme/j/ABCDEFGH/",
       snippet: "Short snippet",
     };
-    let fetchedUrls: string[] = [];
+    const fetchedUrls: string[] = [];
     const r = await crawlPages(
       fakeDoc(() => []),
       workablePage,
@@ -1599,13 +1599,12 @@ describe("crawlLinkedIn split-pane poll race (PR #384)", () => {
   });
 
   test("pre-click shortcut does not reuse URL-fallback detail without clicking the card", async () => {
-    const id1 = "4488000011";
     const id2 = "4488000012";
     const desc1 = "Card One Description: Distributed systems engineering on global storage clusters.";
     const desc2 = "Card Two Description: Frontend design systems and accessibility engineering.";
 
     // URL already points at id2 before clicking, while detail DOM (without DOM ID markers) still holds desc1.
-    let currentUrl = `https://www.linkedin.com/jobs/search-results/?keywords=engineer&currentJobId=${id2}`;
+    const currentUrl = `https://www.linkedin.com/jobs/search-results/?keywords=engineer&currentJobId=${id2}`;
     let card2Clicks = 0;
 
     const detailPane = mk("div", { "data-sdui-screen": "com.linkedin.sdui.flagshipnav.jobs.SemanticJobDetails" });

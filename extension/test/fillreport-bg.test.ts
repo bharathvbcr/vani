@@ -109,6 +109,7 @@ const until = async (cond: () => boolean, ms = 1000): Promise<void> => {
   const end = Date.now() + ms;
   while (!cond() && Date.now() < end) await new Promise(r => setTimeout(r, 5));
 };
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const reports = (): Array<Record<string, any>> => nativeSent.filter(m => m.op === "fillReport");
 const settle = (): Promise<void> => new Promise(r => setTimeout(r, 60));
 

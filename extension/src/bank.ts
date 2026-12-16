@@ -657,6 +657,7 @@ export function parseBank(json: string): { bank: Bank; droppedSecret: number } {
       fills: Number.isSafeInteger(a.fills) && (a.fills as number) >= 0 ? (a.fills as number) : 0,
       updatedAt: typeof a.updatedAt === "string" ? a.updatedAt.slice(0, 40) : new Date(0).toISOString(),
       review: a.review === true,
+      // eslint-disable-next-line no-control-regex
       ...(typeof a.postingKey === "string" && a.postingKey.length > 0 && a.postingKey.length <= 2048 && !/[\u0000-\u001f]/.test(a.postingKey) ? { postingKey: a.postingKey } : {}),
     };
   }

@@ -150,7 +150,6 @@ let lastBank: Bank | null = null;
 let lastUnknown: FieldRef[] = [];
 let lastRefs: FieldRef[] = [];
 let lastAudit: FormAuditReport | undefined;
-let lastRelevance: RelevanceResult | undefined;
 let lastPortal: PortalInfo | undefined;
 
 // The matches the last scan computed, with the bank they came from, for fill to reuse (see fill()).
@@ -269,7 +268,6 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
   const shouldLookupRow = !disabled && (Boolean(estimate) || portal.isATS || coverage.found >= MIN_FORM_FIELDS);
   if (shouldLookupRow) void requestVaniRow(); // no scan waits for the row: the popup follows it with getRelevance
   const relevance = estimate ? vaniRelevance(estimate) : undefined;
-  lastRelevance = relevance;
   const repeatApply = shouldLookupRow ? vaniRepeatApply() : undefined;
   const formNote = shouldLookupRow ? vaniFormNote() : undefined;
 

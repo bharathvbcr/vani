@@ -305,7 +305,7 @@ func (e *env) jobsResumeDiff(args []string) error {
 			out.Key, out.From.Version, out.To.Version, len(out.Bullets.Added), len(out.Bullets.Removed), len(out.Bullets.Moved),
 			len(out.Overrides), len(out.Keywords.Added), len(out.Keywords.Removed))
 		if out.SectionOrder != nil {
-			fmt.Fprint(e.stdout, ", sections reordered")
+			_, _ = fmt.Fprint(e.stdout, ", sections reordered")
 		}
 		fmt.Fprintln(e.stdout)
 	})

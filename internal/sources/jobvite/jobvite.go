@@ -67,7 +67,6 @@ var ErrShape = errors.New("jobvite: unexpected response")
 
 var (
 	tokenRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
-	idRE    = regexp.MustCompile(`^[A-Za-z0-9]{1,20}$`)
 	// rowRE is one list row: the job's link and title cell, then its place
 	// cell. The cells are what Jobvite writes; their text is untrusted.
 	rowRE = regexp.MustCompile(`(?s)<td class="jv-job-list-name">\s*<a href="/([a-z0-9-]{1,63})/job/([A-Za-z0-9]{1,20})"[^>]{0,200}>(.{0,1000}?)</a>\s*</td>\s*<td class="jv-job-list-location">(.{0,1000}?)</td>`)

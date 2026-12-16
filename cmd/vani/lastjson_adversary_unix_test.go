@@ -35,7 +35,7 @@ func fileIdentOf(t *testing.T, path string) fileIdent {
 	if !ok {
 		t.Fatalf("lstat %s: stat type %T", path, info.Sys())
 	}
-	return fileIdent{dev: uint64(st.Dev), ino: uint64(st.Ino), mode: info.Mode()}
+	return fileIdent{dev: uint64(st.Dev), ino: uint64(st.Ino), mode: info.Mode()} //nolint:unconvert // Dev/Ino widths differ by OS
 }
 
 func sameIdent(t *testing.T, path string, before fileIdent) {

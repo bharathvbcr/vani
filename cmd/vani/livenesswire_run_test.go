@@ -103,7 +103,6 @@ func TestRunReconcilerHasTheConfigsLivenessAndThePendingReopens(t *testing.T) {
 		live = append(live, k)
 	}
 	dropped := live[2]
-	live = live[:2]
 	if err := l.Append(context.Background(), ledger.Event{V: ledger.SchemaVersion, At: t0, Key: dropped, Status: posting.Dropped, Reason: "test"}); err != nil {
 		t.Fatal(err)
 	}

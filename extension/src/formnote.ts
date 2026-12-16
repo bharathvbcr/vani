@@ -14,6 +14,7 @@ export function parseFindFormNote(reply: unknown): string | null {
   if (r.found !== true || typeof r.job !== "object" || r.job === null) return null;
   const x = (r.job as Record<string, unknown>).applyFormNote;
   if (typeof x !== "string") return null;
+  // eslint-disable-next-line no-control-regex
   const text = x.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim().slice(0, MAX_TEXT);
   return text === "" ? null : text;
 }

@@ -22,7 +22,7 @@ import {
 import { fillAll, fillRef } from "../src/fill";
 import { matchField } from "../src/match";
 import { MAX_PROMPT_LABEL, promptLabel } from "../src/workdayprompt";
-import { FDocument, FElement, FInput, installGlobals, restoreGlobals } from "./wddom";
+import { FDocument, FInput, installGlobals, restoreGlobals } from "./wddom";
 
 class LiveMO {
   static live = new Set<LiveMO>();

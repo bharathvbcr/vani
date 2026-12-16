@@ -57,7 +57,7 @@ func (e *env) newPostingVectors(vr *semantic.VectorReader, rd *ledger.Reader) *p
 // Close closes the ledger reader if it was opened here.
 func (p *postingVectors) Close() {
 	if p.own && p.rd != nil {
-		p.rd.Close()
+		_ = p.rd.Close()
 	}
 }
 

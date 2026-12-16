@@ -345,7 +345,7 @@ export function uploadWidget(el: Element): HTMLElement | null {
       try {
         const esc = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(el.id) : el.id.replace(/["\\]/g, "\\$&");
         for (const l of Array.from(el.ownerDocument.querySelectorAll(`label[for="${esc}"]`))) if (!labels.includes(l)) labels.push(l);
-      } catch {}
+      } catch { /* ignore invalid selector for non-standard element id */ }
     }
   }
   const visibleLabel = labels.find(isTriggerVisible);

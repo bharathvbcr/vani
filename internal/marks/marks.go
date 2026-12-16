@@ -451,7 +451,7 @@ func read(dir string, withStages bool) (map[posting.Key]Entry, error) {
 			return nil, fmt.Errorf("%w: %s exists without its lock file", ErrCorrupt, fileName)
 		}
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	m, err := loadMarks(dir)
 	if err != nil || !withStages {
 		return m, err
@@ -537,7 +537,7 @@ func write(dir string, e event) (Entry, error) {
 	if err != nil {
 		return Entry{}, err
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	path := filepath.Join(dir, fileName)
 	f, created, err := atomicfile.OpenAppend(path, 0)
 	if err != nil {
@@ -678,7 +678,7 @@ func Compact(dir string) error {
 	if l == nil {
 		return nil
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	path := filepath.Join(dir, fileName)
 	f, err := atomicfile.OpenRead(path)
 	if errors.Is(err, os.ErrNotExist) {

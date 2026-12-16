@@ -215,10 +215,7 @@ func realGit(t *testing.T) string {
 }
 
 func (r *releaseRepo) cleanEnv(extra ...string) []string {
-	var env []string
-	for _, kv := range r.env {
-		env = append(env, kv)
-	}
+	env := append([]string(nil), r.env...)
 	return append(env, extra...)
 }
 

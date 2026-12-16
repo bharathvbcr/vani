@@ -796,6 +796,7 @@ function submits(el: HTMLElement): boolean {
 }
 
 const UNSAFE_SCHEME = /^(javascript|vbscript|data):/i;
+// eslint-disable-next-line no-control-regex
 const hasUnsafeScheme = (href: string): boolean => UNSAFE_SCHEME.test(href.replace(/[\s\u0000-\u001f\u007f]+/g, ""));
 
 /** The listing's own control for its next page, or why there is none to take. */
@@ -1185,7 +1186,7 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
         detailFailed++;
         failedInRow++;
         complete = false;
-        try { options.onProgress?.({ phase: "details", done, of: picked.length, jobs: filled }); } catch {}
+        try { options.onProgress?.({ phase: "details", done, of: picked.length, jobs: filled }); } catch { /* ignore progress callback error */ }
         if (failedInRow >= MAX_PAGE_DETAIL_FAILS_IN_ROW) {
           stoppedByFails = true;
           break;
@@ -1203,7 +1204,7 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
       if (!updated.location && detail.location) updated.location = detail.location;
       if (!updated.posted && detail.posted) updated.posted = detail.posted;
       seen.set(item.key, updated);
-      try { options.onProgress?.({ phase: "details", done, of: picked.length, jobs: filled }); } catch {}
+      try { options.onProgress?.({ phase: "details", done, of: picked.length, jobs: filled }); } catch { /* ignore progress callback error */ }
     }
     if (detailFailed > 0) {
       complete = false;
@@ -1252,7 +1253,7 @@ function mergePageJob(map: Map<string, PageJob>, key: string, incoming: PageJob)
 
 function dispatchScroll(el: HTMLElement): void {
   if (typeof el.dispatchEvent !== "function" || typeof Event !== "function") return;
-  try { el.dispatchEvent(new Event("scroll")); } catch {}
+  try { el.dispatchEvent(new Event("scroll")); } catch { /* ignore synthetic scroll error */ }
 }
 
 /**
@@ -1429,7 +1430,7 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
             filled++;
             detailsUsed++;
             failedInRow = 0;
-            try { options.onProgress?.({ phase: "details", done: detailsUsed, of: detailTotal, jobs: filled }); } catch {}
+            try { options.onProgress?.({ phase: "details", done: detailsUsed, of: detailTotal, jobs: filled }); } catch { /* ignore progress callback error */ }
             continue;
           }
 
@@ -1468,7 +1469,7 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
           if (budgetHit(true)) break;
 
           const prevDesc = readLinkedInDetail(doc, curLiveUrl(), { allowUrlFallback: false })?.description ?? "";
-          try { btn.scrollIntoView?.({ block: "nearest" }); } catch {}
+          try { btn.scrollIntoView?.({ block: "nearest" }); } catch { /* ignore scrollIntoView error */ }
           ops++;
           btn.click();
 
@@ -1515,7 +1516,7 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
             detailFailed++;
             failedInRow++;
           }
-          try { options.onProgress?.({ phase: "details", done: detailsUsed, of: detailTotal, jobs: filled }); } catch {}
+          try { options.onProgress?.({ phase: "details", done: detailsUsed, of: detailTotal, jobs: filled }); } catch { /* ignore progress callback error */ }
           if (failedInRow >= MAX_PAGE_DETAIL_FAILS_IN_ROW) { stoppedByFails = true; break; }
         }
       }

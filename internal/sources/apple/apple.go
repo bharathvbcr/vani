@@ -594,7 +594,7 @@ func description(jd jobsData) string {
 		// Only the first footer's text: the others differ only in the pay,
 		// which payLine carries, and adding them would change every stored
 		// multi-location posting's board text and so re-triage it.
-		break
+		break //nolint:staticcheck // SA4004: intentionally take only the first footer's text
 	}
 	text := html.UnescapeString(strings.Join(parts, "\n\n"))
 	if len(text) > srcutil.MaxDescription {

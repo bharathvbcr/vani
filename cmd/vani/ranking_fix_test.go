@@ -8,7 +8,6 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/ledger"
-	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
 // The jobs list shapes its default order for reading as the digest does: three
@@ -86,7 +85,7 @@ func TestOrderAdvanceUsesRankConfig(t *testing.T) {
 	}
 	for i := range recs {
 		recs[i].Posting.Company = "Acme"
-		recs[i].Posting.Key = posting.Key(recs[i].Key)
+		recs[i].Posting.Key = recs[i].Key
 	}
 	semantic := func(ledger.Record) (float64, bool) { return 0.5, true }
 	todo := slices.Clone(recs)

@@ -329,7 +329,7 @@ func TestRetryOnRateLimit(t *testing.T) {
 		if len(d.Requests()) != 2 || len(*waits) != 1 || (*waits)[0] != backoffBase {
 			t.Errorf("status %d: %d requests, waits %v", code, len(d.Requests()), *waits)
 		}
-		waits = noWait(t)
+		noWait(t)
 		replies := make([]srctest.Reply, maxAttempts)
 		for i := range replies {
 			replies[i] = srctest.Reply{Status: code}

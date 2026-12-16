@@ -16,6 +16,7 @@ export interface RepeatApply {
 }
 
 function clip(x: unknown, max: number): string {
+  // eslint-disable-next-line no-control-regex
   return typeof x === "string" ? x.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max) : "";
 }
 
