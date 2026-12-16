@@ -16,6 +16,8 @@ import (
 type PortalAsker func(portal string) (autofill.Asker, error)
 
 // ReplayPortalAsker builds a deterministic PortalAsker from eval-rework-replay.json.
+// It enforces the Stage 3 prompt contract on every call so missing directives,
+// malformed <page> payloads, missing field IDs/bank keys, or schema drift fail replay.
 func ReplayPortalAsker(replay ReplayReworkFile) PortalAsker {
 	return func(portal string) (autofill.Asker, error) {
 		raw, ok := replay.Portals[portal]
@@ -23,7 +25,10 @@ func ReplayPortalAsker(replay ReplayReworkFile) PortalAsker {
 			return nil, fmt.Errorf("eval: no recorded rework reply for portal %q", portal)
 		}
 		reply := string(raw)
-		return func(_ context.Context, _, _ string, _ json.RawMessage) (string, error) {
+		return func(_ context.Context, system, user string, schema json.RawMessage) (string, error) {
+			if err := ValidateReworkPromptContract(system, user, schema, reply, nil); err != nil {
+				return "", fmt.Errorf("eval: portal %q %w", portal, err)
+			}
 			return reply, nil
 		}, nil
 	}
@@ -85,9 +90,13 @@ func EvaluatePortal(
 	}
 
 	reworkByWire := observedByWire(payload.Rework.Observed)
-	// The embedding stage read the same loaded page just before Review, so it is the
-	// pre-Apply state of every field the request carried.
-	beforeByWire := observedByWire(payload.Embedding.Observed)
+	// Prefer Pass 3's own pre-Apply DOM snapshot on the same loaded page; fall back to
+	// payload.Embedding.Observed when PreApplyObserved is omitted.
+	beforeObserved := payload.Rework.PreApplyObserved
+	if len(beforeObserved) == 0 {
+		beforeObserved = payload.Embedding.Observed
+	}
+	beforeByWire := observedByWire(beforeObserved)
 	applied, flagged := 0, 0
 	for _, prop := range res.Fields {
 		switch prop.Action {
@@ -183,6 +192,21 @@ func stepReviewDiagnostics(payload PortalPayload, truth GroundTruthFile) []Diagn
 	for _, s := range payload.Steps {
 		reasons[s.Step] = s.RequestError
 	}
+	reviewableByStep := map[int][]string{}
+	for _, l := range truth.Fields {
+		if l.Personal || l.Abstain || l.Category == CategoryPersonal || l.Category == CategoryAbstain {
+			continue
+		}
+		targetStep := l.Step
+		if targetStep == 0 {
+			obs, found := matchObserved(l, payload.Embedding.Observed)
+			if !found || obs.Step <= 0 {
+				continue
+			}
+			targetStep = obs.Step
+		}
+		reviewableByStep[targetStep] = append(reviewableByStep[targetStep], l.MatchLabel)
+	}
 	var diags []Diagnostic
 	for _, step := range steps {
 		if sent[step] {
@@ -192,12 +216,7 @@ func stepReviewDiagnostics(payload PortalPayload, truth GroundTruthFile) []Diagn
 		if reason == "" {
 			reason = "no review request carried this step"
 		}
-		var reviewable []string
-		for _, l := range truth.Fields {
-			if l.Step == step && !l.Personal && !l.Abstain && l.Category != CategoryPersonal && l.Category != CategoryAbstain {
-				reviewable = append(reviewable, l.MatchLabel)
-			}
-		}
+		reviewable := reviewableByStep[step]
 		d := Diagnostic{Portal: payload.Portal, Stage: StageRework, Step: step, FieldID: "request", Label: "AutofillRequest", Category: CategoryStandard}
 		if len(reviewable) > 0 {
 			d.Kind = "step_request_missing"

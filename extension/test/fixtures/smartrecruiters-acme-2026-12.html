@@ -13,17 +13,24 @@
       <section class="sr-section">
         <h2>Personal Information</h2>
         <div class="sr-field">
+          <label for="sr-autofill">Easy Apply - Autofill with Resume</label>
+          <div class="sr-upload-widget" id="sr-autofill-box">
+            <button type="button">Autofill with Resume</button>
+            <input id="sr-autofill" name="autofillResume" type="file" style="display:none" aria-hidden="true" tabindex="-1" data-eval-widget='{"kind":"dropzone","previewMode":"preview","clearInput":false,"isParser":true}'>
+          </div>
+        </div>
+        <div class="sr-field">
           <label for="sr-resume">Resume / CV<span aria-hidden="true">*</span></label>
           <div class="sr-upload-widget" id="sr-resume-box">
             <button type="button">Upload Resume</button>
-            <input id="sr-resume" name="resume" type="file" required style="display:none" aria-hidden="true" tabindex="-1">
+            <input id="sr-resume" name="resume" type="file" accept=".pdf,.doc,.docx" required style="display:none" aria-hidden="true" tabindex="-1" data-eval-widget='{"kind":"dropzone","previewMode":"preview","clearInput":false}'>
           </div>
         </div>
         <div class="sr-field">
           <label for="sr-cover-letter">Cover Letter (Optional)</label>
           <div class="sr-upload-widget" id="sr-cover-box">
             <button type="button">Upload Cover Letter</button>
-            <input id="sr-cover-letter" name="coverLetter" type="file" style="display:none" aria-hidden="true" tabindex="-1">
+            <input id="sr-cover-letter" name="coverLetter" type="file" accept=".pdf,.doc,.docx" style="display:none" aria-hidden="true" tabindex="-1" data-eval-widget='{"kind":"dropzone","previewMode":"preview","clearInput":false}'>
           </div>
         </div>
         <div class="sr-field">

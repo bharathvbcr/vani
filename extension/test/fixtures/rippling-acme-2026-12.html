@@ -11,10 +11,17 @@
     <form id="rippling-application-form" class="rippling-form" action="#" method="post">
       <input type="hidden" id="rippling-posting-slug" name="postingSlug" value="acme-infra-1234">
       <div class="rippling-field">
+        <label for="rippling-autofill">Autofill from resume</label>
+        <div class="rippling-upload" id="rippling-autofill-box">
+          <button type="button">Autofill from Resume</button>
+          <input id="rippling-autofill" name="autofillResume" type="file" style="display:none" aria-hidden="true" tabindex="-1" data-eval-widget='{"kind":"dropzone","previewMode":"preview","clearInput":false,"isParser":true}'>
+        </div>
+      </div>
+      <div class="rippling-field">
         <label for="rippling-resume">Resume / CV<span aria-hidden="true">*</span></label>
         <div class="rippling-upload" id="rippling-resume-box">
           <button type="button">Upload Resume</button>
-          <input id="rippling-resume" name="resume" type="file" required style="display:none" aria-hidden="true" tabindex="-1">
+          <input id="rippling-resume" name="resume" type="file" accept=".pdf,.doc,.docx" required style="display:none" aria-hidden="true" tabindex="-1" data-eval-widget='{"kind":"dropzone","previewMode":"preview","clearInput":false}'>
         </div>
       </div>
       <div class="rippling-field">
@@ -73,6 +80,15 @@
           <option value="Yes">Yes</option>
           <option value="No">No</option>
         </select>
+      </div>
+      <div class="rippling-field">
+        <label id="rippling-skills-label" for="rippling-skills">Technical skills</label>
+        <div class="select__control">
+          <div class="select__value-container">
+            <input id="rippling-skills" name="technicalSkills" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-multiselectable="true" aria-controls="rippling-skills-list" aria-labelledby="rippling-skills-label" value="" data-eval-widget='{"kind":"combobox","multi":true,"options":["Go","TypeScript","Rust","Python","SQL"],"listboxId":"rippling-skills-list"}'>
+          </div>
+        </div>
+        <div id="rippling-skills-list" role="listbox" hidden></div>
       </div>
       <div class="rippling-field">
         <label for="rippling-why">Why do you want to work at Acme?</label>
