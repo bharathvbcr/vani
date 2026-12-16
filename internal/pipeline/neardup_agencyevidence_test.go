@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -305,4 +306,50 @@ func TestAgencyIndexAmbiguousBucketPromotesToWidePastCap(t *testing.T) {
 	if !ok || len(got) != 0 {
 		t.Fatalf("agencyMatches after wide promotion = %v, ok %v; want empty, true", got, ok)
 	}
+}
+
+func TestIsStaffingCompanyQualifiedSingleWordBrands(t *testing.T) {
+	for _, tc := range []struct {
+		company string
+		want    bool
+	}{
+		// Qualified distinctive single-word brands.
+		{"TEKsystems Global Services", true},
+		{"Randstad Digital", true},
+		{"Adecco USA", true},
+		{"Eliassen Group", true},
+		// Qualified ambiguous single-word brands.
+		{"Kelly Services", true},
+		{"Kelly Engineering", true},
+		{"Hays Technology", true},
+		{"Kelly Staffing", true},
+		// Negative controls: ambiguous without qualifier or non-leading brand token.
+		{"Kelly Blue Book", false},
+		{"Kelly Tractor", false},
+		{"Hays County", false},
+		{"Mondo Media", false},
+		{"John Kelly Services", false},
+		{"Fort Hays State", false},
+	} {
+		if got := isStaffingCompany(looseCompany(tc.company)); got != tc.want {
+			t.Errorf("isStaffingCompany(looseCompany(%q)) = %v, want %v", tc.company, got, tc.want)
+		}
+	}
+}
+
+func TestNearDupFoldsQualifiedSingleWordStaffingBrand(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Hour)
+	jd := words("platformservice", 120)
+
+	l := openLedger(t)
+	own := ndPut(t, l, boardKey(t, "gh", "101"), "Acme", "Senior Software Engineer", "Austin, TX", jd, t0, posting.Digested)
+	repost := ndPut(t, l, boardKey(t, "dc", "202"), "TEKsystems Global Services", "Senior Software Engineer", "Austin, TX", jd, t1, posting.Digested)
+
+	rep := annotate(t, l, t1, NearDupOptions{})
+	if rep.Duplicates != 1 || rep.AgencyFolds != 1 {
+		t.Fatalf("report %+v, want Duplicates=1 AgencyFolds=1", rep)
+	}
+	wantDuplicate(t, l, repost, own)
+	rerunWritesNothing(t, l, NearDupOptions{})
 }

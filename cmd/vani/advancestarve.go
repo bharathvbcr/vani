@@ -37,11 +37,20 @@ const (
 // posting keeps its first sighting, so it reads as having waited from then.)
 //
 // Left alone: a posting already inside the cap (it takes no slot, so it does
-// not use up the share), one whose note is deferred (it costs no call and waits
-// behind every posting that can move, notes budget or not), one with no
+// not use up the share), one whose note is deferred by the notes budget or an
+// unknown relevance (it costs no call and waits behind every posting that can
+// move), one with no
 // first-seen time or one in the future (a clock fault is not a wait), and a run
-// whose slots give the share none (under 4) or that fits everything.
-func promoteStarved(todo []ledger.Record, slots int, at time.Time) {
+// whose slots give the share none (under 4) or that fits everything. A note
+// deferred because paid notes were paused (pipeline.DeferPaused) waited on one
+// run's explainer outage, not on anything that is still true: it asks for the
+// note this run, so it competes for a starved slot like any other posting,
+// unless notesPausedNow says this run's notes are paused too, when its note
+// cannot run either and it waits like the rest.
+func promoteStarved(todo []ledger.Record, slots int, at time.Time, notesPausedNow bool) {
+	notesWaiting := func(r ledger.Record) bool {
+		return pipeline.NotesDeferred(r) && (notesPausedNow || r.Annotations[pipeline.AnnNotesDeferred] != pipeline.DeferPaused)
+	}
 	share := slots / starvedShare
 	if share < 1 || len(todo) <= slots {
 		return
@@ -53,7 +62,7 @@ func promoteStarved(todo []ledger.Record, slots int, at time.Time) {
 	var waiting []waiter
 	for i := slots; i < len(todo); i++ {
 		r := todo[i]
-		if r.FirstSeen.IsZero() || at.Sub(r.FirstSeen) < starvedAfter || pipeline.NotesDeferred(r) {
+		if r.FirstSeen.IsZero() || at.Sub(r.FirstSeen) < starvedAfter || notesWaiting(r) {
 			continue
 		}
 		waiting = append(waiting, waiter{i, r.FirstSeen})

@@ -36,7 +36,7 @@ func TestWorkedOnStoreWithoutReadPermission(t *testing.T) {
 		if !w.protects("dc:dice:anything", noSurvivor) || !w.protects("gh:acme:2", noSurvivor) {
 			t.Fatal("an unreadable store let a posting through")
 		}
-		if n := w.note(); !strings.Contains(n, "no digested job-board posting demoted: manual triage") {
+		if n := w.note(); !strings.Contains(n, "no browsable posting demoted: manual triage") {
 			t.Fatalf("note %q", n)
 		}
 	})
@@ -72,7 +72,7 @@ func TestWorkedOnStoreWithoutReadPermission(t *testing.T) {
 		if !w.protects("dc:dice:anything", noSurvivor) || !w.protects("gh:acme:2", noSurvivor) {
 			t.Fatal("an unreadable configured labels file let a posting through")
 		}
-		if n := w.note(); !strings.Contains(n, "no digested job-board posting demoted: eval_labels_dirs[0]") {
+		if n := w.note(); !strings.Contains(n, "no browsable posting demoted: eval_labels_dirs[0]") {
 			t.Fatalf("note %q", n)
 		}
 	})
@@ -117,7 +117,7 @@ func TestWorkedOnLabelsPathNotARegularFile(t *testing.T) {
 		if !w.protects("dc:dice:anything", noSurvivor) || !w.protects("gh:acme:2", noSurvivor) {
 			t.Fatal("a labels FIFO let a posting through")
 		}
-		if n := w.note(); !strings.Contains(n, "no digested job-board posting demoted: labels") {
+		if n := w.note(); !strings.Contains(n, "no browsable posting demoted: labels") {
 			t.Fatalf("note %q", n)
 		}
 	})
@@ -134,7 +134,7 @@ func TestWorkedOnLabelsPathNotARegularFile(t *testing.T) {
 		if !w.protects("dc:dice:anything", noSurvivor) || !w.protects("gh:acme:2", noSurvivor) {
 			t.Fatal("a labels symlink let a posting through")
 		}
-		if n := w.note(); !strings.Contains(n, "no digested job-board posting demoted: labels") {
+		if n := w.note(); !strings.Contains(n, "no browsable posting demoted: labels") {
 			t.Fatalf("note %q", n)
 		}
 	})

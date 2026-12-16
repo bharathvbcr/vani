@@ -687,3 +687,183 @@ func TestReviveWeakCopySkipsDroppedATSRecordSortingBeforeOpenDigestedATS(t *test
 		})
 	}
 }
+
+// reviveDuplicate gates direct retargeting of a worked-on Digested job-board
+// copy onto an open Digested employer twin with policy.canDemote (running
+// CarryOver): returning true folds the copy in one event, returning false or
+// leaving CarryOver nil keeps the copy open as Digested fail-closed, and
+// failing any retarget precondition (non-Digested twin, unkept text edit, or
+// non-Digested remembered status) never invokes CarryOver.
+func TestReviveCarryOverOnDigestedEmployerTwin(t *testing.T) {
+	dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+	const u = "https://boards.greenhouse.io/acme/jobs/5560001"
+	jbKey, err := posting.DiceKey("dice", "d-carry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empKey, err := posting.GreenhouseKey("acme", "5560001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	origDesc := "Senior Staff Engineer role working on distributed systems and data pipelines in Go."
+	jb := posting.Posting{
+		Key: jbKey, ATS: posting.Dice, Company: "Acme", Title: "Staff Engineer", Location: "Austin, TX",
+		URL: "https://www.dice.com/job-detail/d-carry", ApplyURL: u, Description: origDesc,
+	}
+	emp := posting.Posting{
+		Key: empKey, ATS: posting.Greenhouse, Company: "Acme", Title: "Staff Engineer", Location: "Austin, TX",
+		URL: u, Description: origDesc,
+	}
+
+	type testCase struct {
+		name           string
+		dupFrom        posting.Status
+		twinStatus     posting.Status
+		listedDesc     string
+		carryOverSet   bool
+		carryOverRet   bool
+		wantCarryCalls int
+		wantStatus     posting.Status
+		wantDupOf      posting.Key
+	}
+	cases := []testCase{
+		{
+			name:           "carryover_succeeds_folds_copy",
+			dupFrom:        posting.Digested,
+			twinStatus:     posting.Digested,
+			listedDesc:     origDesc,
+			carryOverSet:   true,
+			carryOverRet:   true,
+			wantCarryCalls: 1,
+			wantStatus:     posting.Duplicate,
+			wantDupOf:      empKey,
+		},
+		{
+			name:           "carryover_false_keeps_open",
+			dupFrom:        posting.Digested,
+			twinStatus:     posting.Digested,
+			listedDesc:     origDesc,
+			carryOverSet:   true,
+			carryOverRet:   false,
+			wantCarryCalls: 1,
+			wantStatus:     posting.Digested,
+		},
+		{
+			name:           "carryover_nil_keeps_open",
+			dupFrom:        posting.Digested,
+			twinStatus:     posting.Digested,
+			listedDesc:     origDesc,
+			carryOverSet:   false,
+			wantCarryCalls: 0,
+			wantStatus:     posting.Digested,
+		},
+		{
+			name:           "twin_not_digested_skips_carryover",
+			dupFrom:        posting.Digested,
+			twinStatus:     posting.Live,
+			listedDesc:     origDesc,
+			carryOverSet:   true,
+			carryOverRet:   true,
+			wantCarryCalls: 0,
+			wantStatus:     posting.Digested,
+		},
+		{
+			name:           "unkept_text_edit_skips_carryover",
+			dupFrom:        posting.Digested,
+			twinStatus:     posting.Digested,
+			listedDesc:     "Completely rewritten product management role with zero overlapping text.",
+			carryOverSet:   true,
+			carryOverRet:   true,
+			wantCarryCalls: 0,
+			wantStatus:     posting.Duplicate,
+			wantDupOf:      empKey,
+		},
+		// The owner's work protects every browsable status (#659), not
+		// Digested alone, so a worked-on copy revived as Triaged is carried
+		// over before it folds, and kept when the carryover fails.
+		{
+			name:           "non_digested_remembered_status_carries_over",
+			dupFrom:        posting.Triaged,
+			twinStatus:     posting.Digested,
+			listedDesc:     origDesc,
+			carryOverSet:   true,
+			carryOverRet:   true,
+			wantCarryCalls: 1,
+			wantStatus:     posting.Duplicate,
+			wantDupOf:      empKey,
+		},
+		{
+			name:           "non_digested_remembered_status_carryover_false_keeps_open",
+			dupFrom:        posting.Triaged,
+			twinStatus:     posting.Digested,
+			listedDesc:     origDesc,
+			carryOverSet:   true,
+			carryOverRet:   false,
+			wantCarryCalls: 1,
+			wantStatus:     posting.Triaged,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			reconcileOne(t, l, dcBoard, t0, jb)
+			for _, ev := range []ledger.Event{
+				{V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: jbKey, Status: tc.dupFrom, Reason: "prior status"},
+				{
+					V: ledger.SchemaVersion, At: t0.Add(2 * time.Minute), Key: jbKey, Status: posting.Duplicate,
+					Annotations: map[string]string{
+						DuplicateOfKey:   "greenhouse:acme:404",
+						DuplicateFromKey: string(tc.dupFrom),
+					},
+					Reason: "duplicate of greenhouse:acme:404",
+				},
+				{V: ledger.SchemaVersion, At: t1, Key: empKey, Status: posting.Live, Posting: &emp},
+				{V: ledger.SchemaVersion, At: t1.Add(time.Second), Key: empKey, Status: tc.twinStatus, Reason: "twin status"},
+			} {
+				if err := l.Append(ctx, ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var carryCalls int
+			var carryCopy, carrySurv posting.Key
+			rc := NewReconciler(l)
+			rc.WorkedOn(func(copyKey, _ posting.Key) bool { return copyKey == jbKey })
+			rc.CanCarryOver(func(copyKey, _ posting.Key) bool { return copyKey == jbKey })
+			if tc.carryOverSet {
+				rc.CarryOver(func(copyKey, survKey posting.Key) bool {
+					carryCalls++
+					carryCopy, carrySurv = copyKey, survKey
+					// Verify CarryOver runs BEFORE the ledger retargets jbKey.
+					if cur := rec(t, l, jbKey); cur.Annotations[DuplicateOfKey] == string(empKey) {
+						t.Errorf("CarryOver invoked after jbKey was already retargeted to %s", empKey)
+					}
+					return tc.carryOverRet
+				})
+			}
+
+			listed := jb
+			listed.Description = tc.listedDesc
+			s, err := rc.Reconcile(ctx, dcBoard, []posting.Posting{listed}, reviveDay(2))
+			if err != nil || s.Revived != 1 {
+				t.Fatalf("Reconcile = %+v, err=%v; want Revived=1", s, err)
+			}
+			if carryCalls != tc.wantCarryCalls {
+				t.Fatalf("CarryOver calls = %d, want %d", carryCalls, tc.wantCarryCalls)
+			}
+			if tc.wantCarryCalls > 0 && (carryCopy != jbKey || carrySurv != empKey) {
+				t.Fatalf("CarryOver(%s, %s), want (%s, %s)", carryCopy, carrySurv, jbKey, empKey)
+			}
+			got := rec(t, l, jbKey)
+			if got.Status != tc.wantStatus {
+				t.Fatalf("jbKey status = %s, want %s (ann=%v)", got.Status, tc.wantStatus, got.Annotations)
+			}
+			if tc.wantDupOf != "" {
+				wantDuplicate(t, l, jbKey, tc.wantDupOf)
+			} else if got.Annotations[DuplicateOfKey] != "" {
+				t.Fatalf("jbKey still has duplicate_of=%q", got.Annotations[DuplicateOfKey])
+			}
+		})
+	}
+}

@@ -141,8 +141,8 @@ func reparentEvents(l ledger.Ledger, idx *ledgerIndex, demoted, root posting.Key
 // instead becomes that record's duplicate in the same event, unless the user
 // marked it (protected), rec carries a remembered status and the twin is not
 // yet Digested (so triage cannot later drop the twin and hide a shown copy), or
-// rec is a job-board copy remembering Digested that the owner worked on
-// (survivorPolicy.jobBoardRetainsSurvivor, canDemote's rule without CarryOver).
+// rec's effective revived status is Digested and policy.canDemote refuses to
+// fold it (running CarryOver fail-closed for worked-on job-board copies).
 // A record that comes back open, Live or restored to the status it remembers,
 // then does what a newly written one does (markTwins): it stands for the role
 // again, so the open records it outranks become its duplicates in this run.
@@ -158,13 +158,17 @@ func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p 
 	var why string
 	if !policy.isProtected(rec.Key) {
 		if k, w, ok := twinOf(p, rec.FirstSeen, idx, policy); ok && k != of && !chain[k] {
-			// A copy remembering Digested that the owner worked on keeps its
-			// survivor status as canDemote keeps it in AnnotateNearDuplicates:
-			// Reconcile has no CarryOver, so folding it would strand its work.
-			fs, _ := rememberedStatus(rec)
-			if r, found := l.Get(k); found && !closed(r.Status) && (!shown || r.Status == posting.Digested) &&
-				!policy.jobBoardRetainsSurvivor(rec.Key, fs, p.SourceHost, k) {
-				twin, why = k, w
+			if r, found := l.Get(k); found && !closed(r.Status) && (!shown || r.Status == posting.Digested) {
+				// Invoke policy.canDemote (which may run CarryOver) only after
+				// all other retarget preconditions pass, using the effective
+				// revived status so an unkept text edit never carries over a
+				// stale reading.
+				copyRec := rec
+				copyRec.Status = revivedStatus(rec, hash, p)
+				copyRec.Posting = p
+				if demote, _ := policy.canDemote(copyRec, k); demote {
+					twin, why = k, w
+				}
 			}
 		}
 	}
@@ -189,6 +193,22 @@ func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p 
 	}
 	marked, err = markTwins(ctx, l, p, rec.FirstSeen, now, idx, twinned, policy)
 	return true, marked, err
+}
+
+// revivedStatus is the status a revive gives rec when listed as p: the status
+// it remembers (rememberedStatus) when its text is unchanged or the edit is
+// kept (keepAcrossEdit), else Live. reviveEvent writes the same status.
+func revivedStatus(rec ledger.Record, hash string, p posting.Posting) posting.Status {
+	fs, ok := rememberedStatus(rec)
+	if !ok {
+		return posting.Live
+	}
+	if _, changed, _ := textChange(rec, hash, p); changed {
+		if _, keep := keepAcrossEdit(rec, p); !keep {
+			return posting.Live
+		}
+	}
+	return fs
 }
 
 // reviveEvent is the event that takes rec back from its gone survivor: Live,

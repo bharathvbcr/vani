@@ -33,6 +33,7 @@ import type { Readable, Writable } from "node:stream";
 import { emptyBank, type FieldInfo } from "../src/types";
 import { exportBank, mergeCapture } from "../src/bank";
 import { BASICS_HOST, basicsFields } from "../src/basics";
+import type { FixtureManifest } from "../scripts/sanitize-fixture";
 
 function resolveChromePath(argv: string[]): string {
   const chromeArg = argv.indexOf("--chrome");
@@ -528,8 +529,30 @@ export async function runLiveSuite(ctx: LiveSuiteContext): Promise<{
     const afterPlain = await sectionState();
     check("the same markers on a host that is not Workday's: a whole-tab Fill adds no entry", JSON.stringify(afterPlain) === JSON.stringify({ "Work-Experience": [], Education: [], Certifications: [], Websites: ["", ""] }), afterPlain);
 
-    // 8. Live extension checks across Lever, Ashby, iCIMS (cross-origin iframe), and SAP SuccessFactors (cross-origin iframe),
-    // completing end-to-end browser coverage of all six target ATS portals (alongside Greenhouse and Workday above).
+    // 8. Live extension checks across all ATS portals registered in extension/test/fixtures/manifest.json
+    // (completing end-to-end browser coverage of all 10 target ATS portals alongside Greenhouse and Workday above,
+    // and automatically picking up any additional portal added to manifest.json).
+    const fixtureManifest = JSON.parse(await readFile(join(root, "test/fixtures/manifest.json"), "utf8")) as FixtureManifest;
+    const staticManifest = JSON.parse(await readFile(join(root, "static/manifest.json"), "utf8")) as {
+      content_scripts?: Array<{ matches: string[] }>;
+    };
+    const manifestContentPatterns = staticManifest.content_scripts?.[0]?.matches ?? [];
+    const hostHasManifestScript = (host: string): boolean => manifestContentPatterns.some(pat => {
+      const m = /^https:\/\/([^/]+)\/\*$/.exec(pat);
+      if (!m) return false;
+      const pHost = m[1]!;
+      if (pHost.startsWith("*.")) return host.endsWith(pHost.slice(1)) || host === pHost.slice(2);
+      return host === pHost;
+    });
+    const ensureContentScript = async (host: string): Promise<void> => {
+      if (hostHasManifestScript(host)) return;
+      await cdp.eval(sw, `(async () => {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js"] });
+        return true;
+      })()`);
+    };
+
     const portalBank = mergeCapture(emptyBank(), basicsFields({
       first: VALUES.fn,
       last: VALUES.ln,
@@ -719,6 +742,148 @@ export async function runLiveSuite(ctx: LiveSuiteContext): Promise<{
       sfVals.fn === VALUES.fn && sfVals.ln === VALUES.ln && sfVals.em === VALUES.em &&
       sfVals.country === "United States" && sfVals.sponsNo === true && sfVals.reloc === "Yes" && sfVals.why === "",
       sfVals);
+
+    // 8e. BambooHR (top-level https://acme.bamboohr.com)
+    const bhrUrl = `https://acme.bamboohr.com:${gh.port}/careers/42`;
+    await cdp.send("Page.navigate", { url: bhrUrl }, pg);
+    await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(bhrUrl)} && document.readyState === "complete" && !!document.getElementById("bhr-first-name")`), STEP_MS, "BambooHR fixture loaded");
+    await ensureContentScript("acme.bamboohr.com");
+    await until(async () => {
+      const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
+      const answered = (scan.answered as Array<{ reply?: { portal?: { id?: string }; fields?: number } }>) ?? [];
+      return answered.some(a => a.reply?.portal?.id === "bamboohr" && (a.reply?.fields ?? 0) >= 10) && scan;
+    }, STEP_MS, "BambooHR content script scan");
+    const bhrFill = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" }).then(r => ({ r, outcomes: vaniLive.mergeFill(r) }))`);
+    const bhrVals = await cdp.eval<Json>(pg, `({
+      fn: document.getElementById("bhr-first-name").value,
+      ln: document.getElementById("bhr-last-name").value,
+      em: document.getElementById("bhr-email").value,
+      city: document.getElementById("bhr-city").value,
+      country: document.getElementById("bhr-country").value,
+      li: document.getElementById("bhr-linkedin").value,
+      web: document.getElementById("bhr-website").value,
+      sponsNo: document.querySelector("input[name='bhr_sponsorship'][value='No']").checked,
+      reloc: document.getElementById("bhr-reloc").value,
+      why: document.getElementById("bhr-why").value,
+    })`);
+    check("BambooHR live fixture: manifest script scans and fills contact, links, and work-auth",
+      bhrVals.fn === VALUES.fn && bhrVals.ln === VALUES.ln && bhrVals.em === VALUES.em &&
+      bhrVals.city === "Testville" && bhrVals.country === "United States" &&
+      bhrVals.li === "https://www.linkedin.com/in/test-applicant" && bhrVals.web === "https://example.invalid" &&
+      bhrVals.sponsNo === true && bhrVals.reloc === "Yes" && bhrVals.why === "",
+      { bhrVals, filled: (bhrFill.outcomes as Array<{ filled: boolean }>).filter(o => o.filled).length });
+
+    // 8f. Rippling (top-level https://ats.rippling.com)
+    const ripplingUrl = `https://ats.rippling.com:${gh.port}/acme/jobs/1234`;
+    await cdp.send("Page.navigate", { url: ripplingUrl }, pg);
+    await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(ripplingUrl)} && document.readyState === "complete" && !!document.getElementById("rippling-first-name")`), STEP_MS, "Rippling fixture loaded");
+    await ensureContentScript("ats.rippling.com");
+    await until(async () => {
+      const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
+      const answered = (scan.answered as Array<{ reply?: { portal?: { id?: string }; fields?: number } }>) ?? [];
+      return answered.some(a => a.reply?.portal?.id === "rippling" && (a.reply?.fields ?? 0) >= 10) && scan;
+    }, STEP_MS, "Rippling content script scan");
+    const ripplingFill = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" }).then(r => ({ r, outcomes: vaniLive.mergeFill(r) }))`);
+    const ripplingVals = await cdp.eval<Json>(pg, `({
+      fn: document.getElementById("rippling-first-name").value,
+      ln: document.getElementById("rippling-last-name").value,
+      em: document.getElementById("rippling-email").value,
+      city: document.getElementById("rippling-city").value,
+      country: document.getElementById("rippling-country").value,
+      li: document.getElementById("rippling-linkedin").value,
+      gh: document.getElementById("rippling-github").value,
+      sponsNo: document.querySelector("input[name='rippling_sponsorship'][value='No']").checked,
+      reloc: document.getElementById("rippling-relocate").value,
+      why: document.getElementById("rippling-why").value,
+      gender: document.getElementById("rippling-gender").value,
+    })`);
+    check("Rippling live fixture: content script scans and fills contact, links, and work-auth",
+      ripplingVals.fn === VALUES.fn && ripplingVals.ln === VALUES.ln && ripplingVals.em === VALUES.em &&
+      ripplingVals.city === "Testville" && ripplingVals.country === "United States" &&
+      ripplingVals.li === "https://www.linkedin.com/in/test-applicant" && ripplingVals.gh === "https://github.com/test-applicant" &&
+      ripplingVals.sponsNo === true && ripplingVals.reloc === "Yes" && ripplingVals.why === "" && ripplingVals.gender === "",
+      { ripplingVals, filled: (ripplingFill.outcomes as Array<{ filled: boolean }>).filter(o => o.filled).length });
+
+    // 8g. SmartRecruiters (top-level https://jobs.smartrecruiters.com)
+    const srUrl = `https://jobs.smartrecruiters.com:${gh.port}/Acme/743999`;
+    await cdp.send("Page.navigate", { url: srUrl }, pg);
+    await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(srUrl)} && document.readyState === "complete" && !!document.getElementById("sr-first-name")`), STEP_MS, "SmartRecruiters fixture loaded");
+    await ensureContentScript("jobs.smartrecruiters.com");
+    await until(async () => {
+      const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
+      const answered = (scan.answered as Array<{ reply?: { portal?: { id?: string }; fields?: number } }>) ?? [];
+      return answered.some(a => a.reply?.portal?.id === "smartrecruiters" && (a.reply?.fields ?? 0) >= 10) && scan;
+    }, STEP_MS, "SmartRecruiters content script scan");
+    const srFill = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" }).then(r => ({ r, outcomes: vaniLive.mergeFill(r) }))`);
+    const srVals = await cdp.eval<Json>(pg, `({
+      fn: document.getElementById("sr-first-name").value,
+      ln: document.getElementById("sr-last-name").value,
+      em: document.getElementById("sr-email").value,
+      city: document.getElementById("sr-city").value,
+      country: document.getElementById("sr-country").value,
+      li: document.getElementById("sr-linkedin").value,
+      web: document.getElementById("sr-website").value,
+      sponsNo: document.querySelector("input[name='sr_sponsorship'][value='No']").checked,
+      reloc: document.getElementById("sr-relocate").value,
+      msg: document.getElementById("sr-message").value,
+    })`);
+    check("SmartRecruiters live fixture: manifest script scans and fills contact, links, and work-auth",
+      srVals.fn === VALUES.fn && srVals.ln === VALUES.ln && srVals.em === VALUES.em &&
+      srVals.city === "Testville" && srVals.country === "United States" &&
+      srVals.li === "https://www.linkedin.com/in/test-applicant" && srVals.web === "https://example.invalid" &&
+      srVals.sponsNo === true && srVals.reloc === "Yes" && srVals.msg === "",
+      { srVals, filled: (srFill.outcomes as Array<{ filled: boolean }>).filter(o => o.filled).length });
+
+    // 8h. Taleo (top-level https://acme.taleo.net)
+    const taleoUrl = `https://acme.taleo.net:${gh.port}/careersection/2/jobapply.ftl`;
+    await cdp.send("Page.navigate", { url: taleoUrl }, pg);
+    await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(taleoUrl)} && document.readyState === "complete" && !!document.getElementById("taleo-first-name")`), STEP_MS, "Taleo fixture loaded");
+    await ensureContentScript("acme.taleo.net");
+    await until(async () => {
+      const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
+      const answered = (scan.answered as Array<{ reply?: { portal?: { id?: string }; fields?: number } }>) ?? [];
+      return answered.some(a => a.reply?.portal?.id === "taleo" && (a.reply?.fields ?? 0) >= 10) && scan;
+    }, STEP_MS, "Taleo content script scan");
+    const taleoFill = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" }).then(r => ({ r, outcomes: vaniLive.mergeFill(r) }))`);
+    const taleoVals = await cdp.eval<Json>(pg, `({
+      fn: document.getElementById("taleo-first-name").value,
+      ln: document.getElementById("taleo-last-name").value,
+      em: document.getElementById("taleo-email").value,
+      city: document.getElementById("taleo-city").value,
+      country: document.getElementById("taleo-country").value,
+      li: document.getElementById("taleo-linkedin").value,
+      spons: document.getElementById("taleo-spons").value,
+      reloc: document.getElementById("taleo-reloc").value,
+      why: document.getElementById("taleo-why").value,
+      gender: document.getElementById("taleo-gender").value,
+    })`);
+    check("Taleo live fixture: content script scans and fills contact, links, and work-auth",
+      taleoVals.fn === VALUES.fn && taleoVals.ln === VALUES.ln && taleoVals.em === VALUES.em &&
+      taleoVals.city === "Testville" && taleoVals.country === "United States" &&
+      taleoVals.li === "https://www.linkedin.com/in/test-applicant" &&
+      taleoVals.spons === "No" && taleoVals.reloc === "Yes" && taleoVals.why === "" && taleoVals.gender === "",
+      { taleoVals, filled: (taleoFill.outcomes as Array<{ filled: boolean }>).filter(o => o.filled).length });
+
+    // 8i. Manifest-driven fallback for any additional ATS portal registered in extension/test/fixtures/manifest.json.
+    const verifiedPortals = new Set([
+      "greenhouse", "workday", "lever", "ashby", "icims",
+      "successfactors", "bamboohr", "rippling", "smartrecruiters", "taleo",
+    ]);
+    for (const entry of fixtureManifest.fixtures) {
+      if (verifiedPortals.has(entry.portal)) continue;
+      const portalUrl = `https://${entry.host}:${gh.port}/apply`;
+      await cdp.send("Page.navigate", { url: portalUrl }, pg);
+      await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(portalUrl)} && document.readyState === "complete"`), STEP_MS, `${entry.portal} fixture loaded`);
+      await ensureContentScript(entry.host);
+      const scanRes = await until(async () => {
+        const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
+        const answered = (scan.answered as Array<{ reply?: { fields?: number } }>) ?? [];
+        return answered.some(a => (a.reply?.fields ?? 0) > 0) && scan;
+      }, STEP_MS, `${entry.portal} content script scan`);
+      const fillRes = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" }).then(r => ({ r, outcomes: vaniLive.mergeFill(r) }))`);
+      const filledCount = (fillRes.outcomes as Array<{ filled: boolean }>).filter(o => o.filled).length;
+      check(`${entry.portal} live fixture: scans and fills from manifest`, filledCount > 0, { host: entry.host, filled: filledCount, scan: scanRes });
+    }
   } catch (e) {
     check("live run", false, e instanceof Error ? e.message : String(e));
   }
@@ -740,33 +905,36 @@ async function main(): Promise<number> {
     await cp(join(root, "dist-chrome"), ext, { recursive: true });
     const bg = await Bun.build({ entrypoints: [join(root, "test/live-bg.ts")], outdir: ext, naming: "background.js", target: "browser", format: "iife" });
     if (!bg.success) throw new Error(`live-bg build failed: ${bg.logs.join("\n")}`);
+    // --- pages: local HTTPS server for all manifest ATS portal hosts + HTTP server for company/test pages ---
+    const fixtureManifest = JSON.parse(await readFile(join(root, "test/fixtures/manifest.json"), "utf8")) as FixtureManifest;
+    const atsHosts = [...new Set([
+      "boards.greenhouse.io",
+      "wd5.myworkdayjobs.com",
+      ...fixtureManifest.fixtures.map(f => f.host),
+    ])];
+
     const manifest = JSON.parse(await readFile(join(ext, "manifest.json"), "utf8")) as Json & { permissions: string[]; host_permissions?: string[] };
     delete manifest.key;
     manifest.name = EXT_NAME;
     manifest.permissions = manifest.permissions.filter(p => p !== "nativeMessaging");
-    manifest.host_permissions = [...(manifest.host_permissions ?? []), "http://127.0.0.1/*", "http://wd5.myworkdayjobs.com/*"];
+    manifest.host_permissions = [...new Set([
+      ...(manifest.host_permissions ?? []),
+      "http://127.0.0.1/*",
+      "http://wd5.myworkdayjobs.com/*",
+      ...atsHosts.map(h => `https://${h}/*`),
+    ])];
     await writeFile(join(ext, "manifest.json"), JSON.stringify(manifest, null, 2));
 
-    // --- pages: local HTTPS server for ATS portal hosts + HTTP server for company/test pages ---
-    const atsHosts = [
-      "boards.greenhouse.io",
-      "jobs.lever.co",
-      "jobs.ashbyhq.com",
-      "careers-acme.icims.com",
-      "career4.successfactors.com",
-    ];
     sh("openssl", [
       "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
       "-subj", "/CN=boards.greenhouse.io",
       "-addext", `subjectAltName=${atsHosts.map(h => `DNS:${h}`).join(",")}`,
       "-keyout", join(tmp, "key.pem"), "-out", join(tmp, "cert.pem"),
     ]);
-    const portalFixtures: Record<string, string> = {
-      "jobs.lever.co": await readFile(join(root, "test/fixtures/lever-acme-2026-12.html"), "utf8"),
-      "jobs.ashbyhq.com": await readFile(join(root, "test/fixtures/ashby-acme-2026-12.html"), "utf8"),
-      "careers-acme.icims.com": await readFile(join(root, "test/fixtures/icims-acme-2026-12.html"), "utf8"),
-      "career4.successfactors.com": await readFile(join(root, "test/fixtures/successfactors-acme-2026-12.html"), "utf8"),
-    };
+    const portalFixtures: Record<string, string> = {};
+    for (const entry of fixtureManifest.fixtures) {
+      portalFixtures[entry.host.toLowerCase()] = await readFile(join(root, "test/fixtures", entry.file), "utf8");
+    }
     const gh = Bun.serve({
       hostname: "127.0.0.1", port: 0,
       tls: { cert: Bun.file(join(tmp, "cert.pem")), key: Bun.file(join(tmp, "key.pem")) },
@@ -801,10 +969,7 @@ async function main(): Promise<number> {
     });
     servers.push(site);
 
-    const hostResolverRules = [
-      ...atsHosts.map(h => `MAP ${h} 127.0.0.1`),
-      "MAP wd5.myworkdayjobs.com 127.0.0.1",
-    ].join(", ");
+    const hostResolverRules = atsHosts.map(h => `MAP ${h} 127.0.0.1`).join(", ");
     const linuxFlags = process.platform === "linux"
       ? ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
       : [];

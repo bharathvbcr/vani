@@ -64,6 +64,8 @@ func KeepAcrossEdit(old, cur posting.Posting) (score string, keep bool) {
 	if roleTitle(old.Title) != roleTitle(cur.Title) || looseLocation(old) != looseLocation(cur) {
 		return "", false
 	}
+	// SourceText, not SourceTextFor: a changed Dice Skills line is a changed
+	// qualification (sensitiveShingles must see it), not a re-render.
 	oldText, curText := srcutil.SourceText(old.Description), srcutil.SourceText(cur.Description)
 	if len(oldText) > EditKeepMaxBytes || len(curText) > EditKeepMaxBytes {
 		return "", false

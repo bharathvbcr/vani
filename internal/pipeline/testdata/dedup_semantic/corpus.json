@@ -1,0 +1,230 @@
+{
+  "version": "dedup-semantic-replay.v1",
+  "description": "Hand-written synthetic semantic similarity evaluation corpus (no real postings or personal data).",
+  "embedder_dim": 64,
+  "synonyms": [
+    ["payments", "billing", "settlement", "ledger"],
+    ["engineer", "developer", "builder"],
+    ["distributed", "replicated", "clustered"],
+    ["services", "microservices", "backends"],
+    ["pipeline", "ingestion", "streaming"],
+    ["analytics", "warehouse", "telemetry"],
+    ["kubernetes", "containers", "orchestration"],
+    ["inference", "training", "models"],
+    ["security", "cryptography", "hardening"],
+    ["storage", "persistence", "volumes"]
+  ],
+  "open_pairs": [
+    {
+      "name": "open_lexical_candidate_high_cos",
+      "expect_candidate": true,
+      "expect_cosine": true,
+      "expect_veto": "",
+      "employer": {
+        "key": "gh:semopen01:e1",
+        "ats": "gh",
+        "company": "Solstice",
+        "title": "Platform Storage Engineer",
+        "location": "Remote",
+        "remote": true,
+        "description": "Build distributed storage services for payments telemetry and kubernetes orchestration. semopen001 semopen002 semopen003 semopen004 semopen005 semopen006 semopen007 semopen008 semopen009 semopen010 semopen011 semopen012 semopen013 semopen014 semopen015 semopen016 semopen017 semopen018 semopen019 semopen020 semopen021 semopen022 semopen023 semopen024 semopen025 semopen026 semopen027 semopen028 semopen029 semopen030 semopen031 semopen032 semopen033 semopen034 semopen035 semopen036 semopen037 semopen038 semopen039 semopen040 semopen041 semopen042 semopen043 semopen044 semopen045 semopen046 semopen047 semopen048 semopen049 semopen050 semopen051 semopen052 semopen053 semopen054 semopen055 semopen056 semopen057 semopen058 semopen059 semopen060 semopen061 semopen062 semopen063 semopen064 semopen065 semopen066 semopen067 semopen068 semopen069 semopen070"
+      },
+      "candidate": {
+        "key": "dc:dice:semopen01",
+        "ats": "dc",
+        "company": "Solstice",
+        "title": "Platform Storage Engineer",
+        "location": "Remote",
+        "remote": true,
+        "description": "Build replicated persistence microservices for billing analytics and containers orchestration. semopen001 semopen002 semopen003 semopen004 semopen005 semopen006 semopen007 semopen008 semopen009 semopen010 semopen011 semopen012 semopen013 semopen014 semopen015 semopen016 semopen017 semopen018 semopen019 semopen020 semopen021 semopen022 semopen023 semopen024 semopen025 semopen026 semopen027 semopen028 semopen029 semopen030 semopen031 semopen032 semopen033 semopen034 semopen035 semopen036 semopen037 semopen038 semopen039 semopen040 semopen041 semopen042 semopen043 semopen044 semopen045 semopen046 semopen047 semopen048 semopen049 semopen050 semopen051 semopen052 semopen053 semopen054 semopen055 semopen056 semopen057 semopen058 semopen059 semopen060 altend001 altend002 altend003 altend004 altend005 altend006 altend007 altend008 altend009 altend010"
+      }
+    },
+    {
+      "name": "open_lexical_candidate_low_overlap_neg",
+      "expect_candidate": false,
+      "expect_cosine": false,
+      "expect_veto": "",
+      "employer": {
+        "key": "gh:semopen02:e1",
+        "ats": "gh",
+        "company": "Vortex",
+        "title": "Platform Storage Engineer",
+        "location": "Austin, TX",
+        "description": "unrelA001 unrelA002 unrelA003 unrelA004 unrelA005 unrelA006 unrelA007 unrelA008 unrelA009 unrelA010 unrelA011 unrelA012 unrelA013 unrelA014 unrelA015 unrelA016 unrelA017 unrelA018 unrelA019 unrelA020 unrelA021 unrelA022 unrelA023 unrelA024 unrelA025 unrelA026 unrelA027 unrelA028 unrelA029 unrelA030 unrelA031 unrelA032 unrelA033 unrelA034 unrelA035 unrelA036 unrelA037 unrelA038 unrelA039 unrelA040"
+      },
+      "candidate": {
+        "key": "dc:dice:semopen02",
+        "ats": "dc",
+        "company": "Vortex",
+        "title": "Platform Storage Engineer",
+        "location": "Austin, TX",
+        "description": "unrelB001 unrelB002 unrelB003 unrelB004 unrelB005 unrelB006 unrelB007 unrelB008 unrelB009 unrelB010 unrelB011 unrelB012 unrelB013 unrelB014 unrelB015 unrelB016 unrelB017 unrelB018 unrelB019 unrelB020 unrelB021 unrelB022 unrelB023 unrelB024 unrelB025 unrelB026 unrelB027 unrelB028 unrelB029 unrelB030 unrelB031 unrelB032 unrelB033 unrelB034 unrelB035 unrelB036 unrelB037 unrelB038 unrelB039 unrelB040"
+      }
+    }
+  ],
+  "title_index_cases": {
+    "shared_intro_prefix": "Welcome to Solstice Engineering where teams build reliable cloud infrastructure and developer tooling across global regions. ",
+    "shared_intro_repeats": 12,
+    "distinct_title_a": "Backend Payments Engineer",
+    "distinct_tail_a": "Design distributed settlement ledgers and high throughput payment pipelines.",
+    "distinct_title_b": "Frontend Design Systems Engineer",
+    "distinct_tail_b": "Craft accessible component libraries and responsive browser interfaces.",
+    "ambiguous_title_a": "Core Payments Engineer",
+    "ambiguous_title_b": "Fraud Detection Engineer",
+    "ambiguous_description": "Shared boilerplate description used identically by two distinct roles for ambiguity testing."
+  },
+  "digested_pairs": [
+    {
+      "name": "digested_agency_paraphrase_match",
+      "expect_candidate": true,
+      "expect_veto": "",
+      "employer": {
+        "key": "gh:semdig01:emp",
+        "ats": "gh",
+        "company": "Solstice",
+        "title": "Software Engineer, Payments",
+        "location": "Seattle, WA, USA",
+        "description": "Design distributed payments services and reliable settlement pipelines using kubernetes orchestration and storage persistence for global ledger analytics."
+      },
+      "board": {
+        "key": "dc:dice:semdig01",
+        "ats": "dc",
+        "company": "Apex Talent Partners",
+        "title": "Software Developer, Billing",
+        "location": "United States",
+        "description": "Design replicated billing microservices and reliable payments streaming using containers orchestration and volumes persistence for global settlement warehouse."
+      }
+    },
+    {
+      "name": "digested_veto_seniority",
+      "expect_candidate": true,
+      "expect_veto": "seniority",
+      "employer": {
+        "key": "gh:semdig02:emp",
+        "ats": "gh",
+        "company": "Cinderwood",
+        "title": "Staff Data Engineer",
+        "location": "Remote - US",
+        "remote": true,
+        "description": "Lead distributed pipeline analytics and warehouse storage services for high volume telemetry ingestion on kubernetes clusters."
+      },
+      "board": {
+        "key": "dc:dice:semdig02",
+        "ats": "dc",
+        "company": "Meridian Recruiting",
+        "title": "Senior Data Developer",
+        "location": "Remote - US",
+        "remote": true,
+        "description": "Lead replicated streaming warehouse and analytics persistence microservices for high volume analytics pipeline on containers clusters."
+      }
+    },
+    {
+      "name": "digested_veto_season",
+      "expect_candidate": true,
+      "expect_veto": "season",
+      "employer": {
+        "key": "gh:semdig03:emp",
+        "ats": "gh",
+        "company": "Cobalt",
+        "title": "ML Research Intern (Summer 2027)",
+        "location": "Austin, TX, USA",
+        "description": "Build distributed inference models and training pipelines with storage persistence and telemetry analytics on kubernetes."
+      },
+      "board": {
+        "key": "dc:dice:semdig03",
+        "ats": "dc",
+        "company": "Beacon Staffing",
+        "title": "ML Research Intern (Winter 2027)",
+        "location": "Austin, TX, USA",
+        "description": "Build replicated training inference and models streaming with volumes persistence and warehouse analytics on containers."
+      }
+    },
+    {
+      "name": "digested_veto_track",
+      "expect_candidate": true,
+      "expect_veto": "track",
+      "employer": {
+        "key": "gh:semdig04:emp",
+        "ats": "gh",
+        "company": "Nimbus",
+        "title": "Senior Backend Engineer",
+        "location": "San Francisco, CA, USA",
+        "description": "Architect distributed security services and cryptography hardening for payments ledger persistence and kubernetes orchestration."
+      },
+      "board": {
+        "key": "dc:dice:semdig04",
+        "ats": "dc",
+        "company": "Vertex Staffing",
+        "title": "Senior Frontend Developer",
+        "location": "San Francisco, CA, USA",
+        "description": "Architect replicated hardening microservices and security cryptography for billing settlement storage and containers orchestration."
+      }
+    },
+    {
+      "name": "digested_veto_all_three",
+      "expect_candidate": true,
+      "expect_veto": "seniority,season,track",
+      "employer": {
+        "key": "gh:semdig05:emp",
+        "ats": "gh",
+        "company": "Granite",
+        "title": "Staff Backend Engineer (Summer 2027)",
+        "location": "Remote",
+        "remote": true,
+        "description": "Develop distributed storage services and telemetry pipelines for payments analytics and kubernetes security hardening across regional clusters. Own schema migrations, latency budgets, canary rollouts, observability dashboards, alerting playbooks, capacity forecasts, incident response, and reliability benchmarks."
+      },
+      "board": {
+        "key": "dc:dice:semdig05",
+        "ats": "dc",
+        "company": "Summit Recruiting",
+        "title": "Senior Frontend Developer (Winter 2027)",
+        "location": "Remote",
+        "remote": true,
+        "description": "Develop replicated persistence microservices and warehouse streaming for billing telemetry and containers cryptography hardening across regional clusters. Own schema migrations, latency budgets, canary rollouts, observability dashboards, alerting playbooks, capacity forecasts, incident response, and reliability benchmarks."
+      }
+    },
+    {
+      "name": "digested_neg_cross_country",
+      "expect_candidate": false,
+      "expect_veto": "",
+      "employer": {
+        "key": "gh:semdig06:emp",
+        "ats": "gh",
+        "company": "Harbor",
+        "title": "Cloud Security Engineer",
+        "location": "London, United Kingdom",
+        "description": "Implement distributed security hardening and cryptography services across kubernetes clusters and storage volumes."
+      },
+      "board": {
+        "key": "dc:dice:semdig06",
+        "ats": "dc",
+        "company": "Atlas Staffing",
+        "title": "Cloud Security Developer",
+        "location": "Austin, TX, USA",
+        "description": "Implement replicated cryptography hardening and security microservices across containers clusters and persistence storage."
+      }
+    },
+    {
+      "name": "digested_neg_unrelated_low_cos",
+      "expect_candidate": false,
+      "expect_veto": "",
+      "employer": {
+        "key": "gh:semdig07:emp",
+        "ats": "gh",
+        "company": "Wayfinder",
+        "title": "Embedded Firmware Engineer",
+        "location": "Seattle, WA, USA",
+        "description": "Write baremetal microcontroller drivers interrupts timers spi i2c uart bootloader registers pcb oscilloscope jtag."
+      },
+      "board": {
+        "key": "dc:dice:semdig07",
+        "ats": "dc",
+        "company": "Northstar Staffing",
+        "title": "Corporate Tax Accountant",
+        "location": "Seattle, WA, USA",
+        "description": "Prepare quarterly municipal payroll audits invoices depreciation schedules compliance filings tax returns bookkeeping."
+      }
+    }
+  ],
+  "circuit_breaker_pairs": 5
+}

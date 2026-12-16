@@ -581,3 +581,63 @@ func TestProposalAppliedIgnoresFieldApplyLeftUnchanged(t *testing.T) {
 		t.Fatalf("ProposalApplied=%d, want 1: a3 kept its pre-Apply value and must not count as written", ps.Rework.ProposalApplied)
 	}
 }
+
+func TestGateFailsOnSinglePortalEmbeddingAndHeldOutRegressions(t *testing.T) {
+	healthy := eval.PortalScorecard{
+		Portal: "greenhouse",
+		Deterministic: eval.StageMetrics{
+			Stage: eval.StageDeterministic, Fillable: 10, Filled: 8, Correct: 8, Precision: 1, Recall: 0.8,
+			StageFillable: 8, StageCorrect: 8, StageRecall: 1.0,
+		},
+		Embedding: eval.StageMetrics{
+			Stage: eval.StageEmbedding, Fillable: 10, Filled: 9, Correct: 9, Precision: 1, Recall: 0.9,
+			StageFillable: 1, StageCorrect: 1, StageRecall: 1.0,
+		},
+		Rework: eval.StageMetrics{
+			Stage: eval.StageRework, Fillable: 10, Filled: 10, Correct: 10, Precision: 1, Recall: 1.0,
+			StageFillable: 1, StageCorrect: 1, StageRecall: 1.0,
+			HeldOutFillable: 2, HeldOutCorrect: 2, HeldOutRecall: 1.0,
+		},
+	}
+
+	// Stage 1 fills 10/12 (0.8333) so cumulative embedding recall passes 0.60, and Stage 1+2
+	// fills 11/12 (0.9167) so cumulative rework recall passes 0.85 — yet Stage 2 and Stage 3
+	// each have 0 stage-isolated recall and 0 held-out recall on this single portal.
+	masked := eval.PortalScorecard{
+		Portal: "bamboohr",
+		Deterministic: eval.StageMetrics{
+			Stage: eval.StageDeterministic, Fillable: 12, Filled: 10, Correct: 10, Precision: 1, Recall: 0.8333,
+			StageFillable: 10, StageCorrect: 10, StageRecall: 1.0,
+		},
+		Embedding: eval.StageMetrics{
+			Stage: eval.StageEmbedding, Fillable: 12, Filled: 10, Correct: 10, Precision: 1, Recall: 0.8333,
+			StageFillable: 1, StageCorrect: 0, StageRecall: 0.0,
+		},
+		Rework: eval.StageMetrics{
+			Stage: eval.StageRework, Fillable: 12, Filled: 11, Correct: 11, Precision: 1, Recall: 0.9167,
+			StageFillable: 1, StageCorrect: 0, StageRecall: 0.0,
+			HeldOutFillable: 2, HeldOutCorrect: 0, HeldOutRecall: 0.0,
+		},
+	}
+
+	portals := []eval.PortalScorecard{healthy, masked}
+	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: portals, Aggregate: eval.Aggregate(portals)}
+	cfg := eval.DefaultGateConfig()
+	// Relax aggregate held-out floor so only per-portal checks fail here.
+	cfg.MinHeldOutRecall = 0.40
+
+	gate := eval.EvaluateGate(sc, cfg)
+	if gate.Passed {
+		t.Fatalf("expected gate to reject single portal with masked Stage 2/3 and held-out regressions")
+	}
+	joined := strings.Join(gate.Failures, "\n")
+	for _, want := range []string{
+		"portal=bamboohr stage=embedding stage_recall=0.0000 < min_portal_emb_recall=0.6000",
+		"portal=bamboohr stage=rework stage_recall=0.0000 < min_portal_recall=0.8500",
+		"portal=bamboohr stage=rework held_out_recall=0.0000 < min_portal_held_out_recall=0.8500",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("expected failure containing %q, got:\n%s", want, joined)
+		}
+	}
+}
