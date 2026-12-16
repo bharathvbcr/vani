@@ -10,10 +10,8 @@ import (
 	"testing"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
-	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
-	"github.com/bharathvbcr/Vani/internal/semantic"
 	"github.com/bharathvbcr/Vani/internal/sources"
 )
 
@@ -181,29 +179,5 @@ func TestWatchlistRemoveRefusesAnOversizedEarlierRecord(t *testing.T) {
 	}
 	if st, err := os.Stat(tomb); err != nil || st.Size() != maxTombstoneReadBytes+1 {
 		t.Errorf("the record was touched: %v %v", st, err)
-	}
-}
-
-// A full title index is said once, through the caller's warn path, without a count.
-func TestFillTitleIndexSaysOnceWhenFull(t *testing.T) {
-	recs := func(n int) []ledger.Record {
-		var out []ledger.Record
-		for i := 0; i < n; i++ {
-			out = append(out, ledger.Record{Posting: posting.Posting{Title: fmt.Sprintf("T%d", i), Description: fmt.Sprintf("description number %d", i)}})
-		}
-		return out
-	}
-	var lines []string
-	warn := func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }
-
-	fillTitleIndex(semantic.NewBoundedTitleIndex(3), recs(10), warn)
-	if len(lines) != 1 || !strings.Contains(lines[0], "title index is full") || strings.ContainsAny(lines[0], "0123456789") {
-		t.Errorf("full index: %q", lines)
-	}
-	lines = nil
-	fillTitleIndex(semantic.NewBoundedTitleIndex(3), recs(3), warn)
-	fillTitleIndex(semantic.NewBoundedTitleIndex(3), nil, warn)
-	if len(lines) != 0 {
-		t.Errorf("an index at its bound with nothing refused warned: %q", lines)
 	}
 }

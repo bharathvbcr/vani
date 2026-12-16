@@ -147,16 +147,17 @@ type NearDupOptions struct {
 	// under DigestedBoardKept.
 	CarryOver func(copy, survivor posting.Key) bool
 	// Similarity is an optional second opinion on a candidate pair (an embedding
-	// cosine over the two descriptions). It only annotates (AnnDupCosine): no
-	// status depends on it. Nil means not configured, and the report says so. An
-	// error or ok=false leaves the pair without a reading and is counted.
+	// cosine over the two postings' titles and normalized descriptions). It only
+	// annotates (AnnDupCosine): no status depends on it. Nil means not
+	// configured, and the report says so. An error or ok=false leaves the pair
+	// without a reading and is counted.
 	//
 	// Its readings have their own budget, NearDupSimilarityShare of the
 	// deadline, which each call's ctx carries. Once the budget is spent, or
 	// NearDupSimilarityBreaker errors come in a row, the remaining pairs are not
 	// read (SimilaritySkipped) and the shingle pass goes on. A Similarity that
 	// ignores ctx can still outrun the stage's deadline.
-	Similarity func(ctx context.Context, a, b string) (cos float64, ok bool, err error)
+	Similarity func(ctx context.Context, titleA, descA, titleB, descB string) (cos float64, ok bool, err error)
 	// CachedVector returns the cached unit embedding vector for a posting's
 	// title and description without calling the embedder, or nil, false on a
 	// cache miss. When set, digested job-board postings that matched no lexical
@@ -580,14 +581,23 @@ func conflictingModes(a, b *dupRec) bool {
 	return workModesConflict(a.workModes(), b.workModes())
 }
 
-// sourceDesc returns srcutil.SourceTextFor(ats, d.rec.Posting.Description)
-// without shingling or marking d.read. Only called from the decide phase.
+// NearDupDescription returns the canonical description text used for
+// near-duplicate matching, vector warming, and similarity scoring:
+// srcutil.SourceTextFor(recordATS(r), r.Posting.Description), which strips
+// adapter-synthesized boilerplate such as Dice's trailing Skills line without
+// mutating the stored posting description.
+func NearDupDescription(r ledger.Record) string {
+	return srcutil.SourceTextFor(recordATS(r), r.Posting.Description)
+}
+
+// sourceDesc returns NearDupDescription(d.rec) without shingling or marking
+// d.read. Only called from the decide phase.
 func (d *dupRec) sourceDesc() string {
 	if d.read {
 		return d.desc
 	}
 	if !d.srcDescDone {
-		d.srcDesc = srcutil.SourceTextFor(recordATS(d.rec), d.rec.Posting.Description)
+		d.srcDesc = NearDupDescription(d.rec)
 		d.srcDescDone = true
 	}
 	return d.srcDesc
@@ -606,7 +616,7 @@ func (d *dupRec) place() *placeParse {
 func (d *dupRec) text() {
 	d.once.Do(func() {
 		d.read = true
-		d.desc = srcutil.SourceTextFor(recordATS(d.rec), d.rec.Posting.Description)
+		d.desc = NearDupDescription(d.rec)
 		ws := textsim.Words(d.desc, textsim.DefaultMaxBytes)
 		d.words = len(ws)
 		if d.words >= NearDupMinWords {
@@ -1903,7 +1913,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				want[AnnDupVeto] = a.rec.Annotations[AnnDupVeto]
 			}
 		case d.opt.Similarity != nil:
-			cos, read, ok := d.cosine(a.sourceDesc(), d.recs[cand.j].sourceDesc(), newest)
+			cos, read, ok := d.cosine(a.rec.Posting.Title, a.sourceDesc(), d.recs[cand.j].rec.Posting.Title, d.recs[cand.j].sourceDesc(), newest)
 			if !ok {
 				return false
 			}
@@ -2278,7 +2288,7 @@ func crossCountryConflict(a, b *placeParse) bool {
 // counted: an error in SimilarityErrors, no data in SimilarityNoData, a pair
 // not read (budget spent, breaker open) or cut off by the budget in
 // SimilaritySkipped.
-func (d *nearDup) cosine(a, b string, newest bool) (cos float64, read, ok bool) {
+func (d *nearDup) cosine(titleA, descA, titleB, descB string, newest bool) (cos float64, read, ok bool) {
 	rep := d.rep
 	if d.simOpen || d.simSpent >= d.simBudget {
 		rep.SimilaritySkipped++
@@ -2291,7 +2301,7 @@ func (d *nearDup) cosine(a, b string, newest bool) (cos float64, read, ok bool) 
 	}
 	cctx, cancel := context.WithTimeout(base, d.simBudget-d.simSpent)
 	start := d.opt.now()
-	cos, has, err := d.opt.Similarity(cctx, a, b)
+	cos, has, err := d.opt.Similarity(cctx, titleA, descA, titleB, descB)
 	d.simSpent += d.opt.now().Sub(start)
 	budgetCut := cctx.Err() != nil
 	cancel()
@@ -2376,7 +2386,7 @@ func (d *nearDup) annotateDigestedSimilarity(i int) bool {
 		if d.opt.Similarity == nil {
 			return true
 		}
-		cos, read, ok, skipped := d.digestedCosine(a.sourceDesc(), d.recs[dc.candJ].sourceDesc())
+		cos, read, ok, skipped := d.digestedCosine(a.rec.Posting.Title, a.sourceDesc(), d.recs[dc.candJ].rec.Posting.Title, d.recs[dc.candJ].sourceDesc())
 		if !ok {
 			return false
 		}
@@ -2439,7 +2449,7 @@ func (d *nearDup) annotateDigestedSimilarity(i int) bool {
 // digestedCosine takes a similarity reading for a digested job-board lexical
 // candidate within d.digestedSimBudget, sharing the circuit breaker with open
 // postings but counting skips separately in DigestedSimilaritySkipped.
-func (d *nearDup) digestedCosine(a, b string) (cos float64, read, ok, skipped bool) {
+func (d *nearDup) digestedCosine(titleA, descA, titleB, descB string) (cos float64, read, ok, skipped bool) {
 	rep := d.rep
 	if d.simOpen || d.digestedSimSpent >= d.digestedSimBudget {
 		rep.DigestedSimilaritySkipped++
@@ -2447,7 +2457,7 @@ func (d *nearDup) digestedCosine(a, b string) (cos float64, read, ok, skipped bo
 	}
 	cctx, cancel := context.WithTimeout(d.sctx, d.digestedSimBudget-d.digestedSimSpent)
 	start := d.opt.now()
-	cos, has, err := d.opt.Similarity(cctx, a, b)
+	cos, has, err := d.opt.Similarity(cctx, titleA, descA, titleB, descB)
 	elapsed := d.opt.now().Sub(start)
 	d.digestedSimSpent += elapsed
 	d.simSpent += elapsed
