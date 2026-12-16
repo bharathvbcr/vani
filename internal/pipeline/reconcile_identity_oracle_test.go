@@ -50,6 +50,9 @@ func bruteURLClaim(p posting.Posting, existing []ledger.Record) (ledger.Record, 
 	if conflictingRequisitions(requisitionIDs(p.Key, p), requisitionIDs(found.Key, found.Posting)) {
 		return ledger.Record{}, false
 	}
+	if conflictingCountries(postingCountries(p), postingCountries(found.Posting)) {
+		return ledger.Record{}, false
+	}
 	return found, true
 }
 
@@ -191,6 +194,7 @@ func oracleMarkURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting,
 	var cands []posting.Key
 	added := map[posting.Key]bool{}
 	pReqs := requisitionIDs(p.Key, p)
+	pCountries := postingCountries(p)
 	for _, u := range urlKeys(p) {
 		var urlCands []posting.Key
 		blocked := false
@@ -205,7 +209,7 @@ func oracleMarkURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting,
 				blocked = true
 				break
 			}
-			if conflictingRequisitions(pReqs, requisitionIDs(r.Key, r.Posting)) {
+			if conflictingRequisitions(pReqs, requisitionIDs(r.Key, r.Posting)) || conflictingCountries(pCountries, postingCountries(r.Posting)) {
 				continue
 			}
 			urlCands = append(urlCands, r.Key)

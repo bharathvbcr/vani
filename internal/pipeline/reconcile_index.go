@@ -31,6 +31,9 @@ type recInfo struct {
 	dupOf posting.Key
 	// sourceHost is Posting.SourceHost for scraped Page postings.
 	sourceHost string
+	// countries are the canonical countries named by the posting's location
+	// (postingCountries).
+	countries []string
 }
 
 // ledgerIndex is the ledger as reconcile reads it at the start of a board:
@@ -57,7 +60,7 @@ type ledgerIndex struct {
 }
 
 func infoOf(r ledger.Record) recInfo {
-	in := recInfo{status: r.Status, weak: weakKey(r.Key), firstSeen: r.FirstSeen, urls: urlKeys(r.Posting), last: r.LastEvent, reqs: requisitionIDs(r.Key, r.Posting), sourceHost: r.Posting.SourceHost}
+	in := recInfo{status: r.Status, weak: weakKey(r.Key), firstSeen: r.FirstSeen, urls: urlKeys(r.Posting), last: r.LastEvent, reqs: requisitionIDs(r.Key, r.Posting), sourceHost: r.Posting.SourceHost, countries: postingCountries(r.Posting)}
 	if r.Status == posting.Duplicate {
 		in.dupOf = posting.Key(r.Annotations[DuplicateOfKey])
 	}

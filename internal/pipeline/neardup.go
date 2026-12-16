@@ -2274,11 +2274,22 @@ func reqTitleAgrees(a, b *dupRec) bool {
 	return sim >= NearDupTitleMin
 }
 
+// postingCountries returns the canonical countries named by p's location and
+// remote flag, matching readPlaceSide.
+func postingCountries(p posting.Posting) []string {
+	return location.Countries(location.Parse(p.Location, p.Remote))
+}
+
+// conflictingCountries reports whether both country slices are non-empty and
+// share no canonical country.
+func conflictingCountries(a, b []string) bool {
+	return len(a) > 0 && len(b) > 0 && !sharesCountry(a, b)
+}
+
 // crossCountryConflict reports whether both parsed locations specify canonical
 // countries and share none.
 func crossCountryConflict(a, b *placeParse) bool {
-	sa, sb := a.side, b.side
-	return len(sa.countries) > 0 && len(sb.countries) > 0 && !sharesCountry(sa.countries, sb.countries)
+	return conflictingCountries(a.side.countries, b.side.countries)
 }
 
 // cosine takes the optional similarity's reading of one candidate pair inside
