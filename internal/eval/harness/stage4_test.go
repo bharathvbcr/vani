@@ -107,6 +107,9 @@ func TestValidateRejectsInvalidStage4AndSignalFields(t *testing.T) {
 				"role_fit": {Reading: "failed"},
 			}
 		},
+		"top_open_max_age_days overflows": func(s *Suite) { s.DigestAssembly.TopOpenMaxAgeDays = 106752 },
+		"top_open_max_age_days over max":  func(s *Suite) { s.DigestAssembly.TopOpenMaxAgeDays = 366 },
+		"partial ttl overflows":           func(s *Suite) { s.DigestAssembly.PartialFreshnessTTLDays = 106752 },
 		"escalate answered without value": func(s *Suite) {
 			s.GoldenPostings = slices.Clone(s.GoldenPostings)
 			s.GoldenPostings[0].Escalate = map[string]EscalateSlotSpec{
@@ -170,6 +173,12 @@ func TestStage4ExercisesStaleBoardsExpiredAndExplorePools(t *testing.T) {
 		}
 		if s.Section == digest.SectionExplore {
 			exploreSources[s.Source]++
+			// The golden ledger evicts a dropped record's body (ledger.All), as
+			// production's does; production hydrates the draw (Options.Hydrate),
+			// so a draw left unscored would skip the parity check.
+			if s.NotScored {
+				t.Errorf("Explore draw %s (%s) was not scored: its body was not hydrated", s.Key, s.Source)
+			}
 			if topOpenKeys[s.Key] {
 				t.Errorf("Explore posting %s overlaps with SectionTopOpen", s.Key)
 			}

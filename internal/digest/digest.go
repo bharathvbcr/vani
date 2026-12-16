@@ -764,7 +764,7 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 		fmt.Fprintf(&b, "\n%s\n", line)
 	}
 	if staleWithheld > 0 {
-		fmt.Fprintf(&b, "\nStale new roles withheld: %d role(s) older than %s (still active in `vani jobs`)\n", staleWithheld, formatAgeCap(newMaxAge))
+		fmt.Fprintf(&b, "\nStale new roles withheld: %d role(s) older than %s (still in the ledger; saved and applied ones included: `vani jobs list --view all`)\n", staleWithheld, formatAgeCap(newMaxAge))
 	}
 	if c.BoardAttention != "" {
 		fmt.Fprintf(&b, "\n%s\n", Escape(c.BoardAttention, 4*maxFieldRunes))

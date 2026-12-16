@@ -316,10 +316,14 @@ func TestDigestSuppressesDeferredScrapes(t *testing.T) {
 		t.Fatalf("day 31 ExpireScrapes = %+v, want Deferred=2 Expired=0", rep)
 	}
 
+	// Age caps off: only the scrape TTL may keep the deferred scrapes out, so a
+	// regression that read the deferral as a new sighting would surface them.
 	md, keys, shown := RenderShown(l.All(), nil, day31, Counts{}, Options{
 		TopOpen:             5,
 		ExploreBelowFold:    5,
 		PartialFreshnessTTL: pipeline.DefaultPartialFreshnessTTL,
+		NewRolesMaxAge:      -time.Second,
+		TopOpenMaxAge:       -time.Second,
 	})
 	if len(keys) != 1 || keys[0] != freshATS.Key {
 		t.Fatalf("new keys = %v, want [%s]", keys, freshATS.Key)

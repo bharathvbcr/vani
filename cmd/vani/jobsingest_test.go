@@ -839,6 +839,47 @@ func TestDeriveBoardJibeVendorHostOnly(t *testing.T) {
 	}
 }
 
+// A second saved search for the same Jibe client with different filters must
+// not collide with the first (both would be jb/amd and the second would be
+// reported as already saved while the daily run kept the first's filters): it
+// keeps the page-board route it had before Jibe URLs were matched natively.
+// The identical search still resolves to the saved board (reported "exists").
+func TestDeriveBoardJibeConflictingSearchKeepsPageBoard(t *testing.T) {
+	saved := sources.Board{ATS: posting.Jibe, Token: "amd", Host: "amd.jibeapply.com", Search: "gpu",
+		Filters: map[string][]string{"location": {"Austin"}}}
+	jobs := []inbox.Job{
+		{URL: "https://amd.jibeapply.com/jobs/1001"},
+		{URL: "https://amd.jibeapply.com/jobs/1002"},
+	}
+	wl := []sources.Board{saved}
+
+	b, res := deriveBoard("https://amd.jibeapply.com/jobs?keywords=gpu&location=Austin", jobs, "AMD", wl)
+	if res.Status != "" || b.ATS != posting.Jibe || !sameBoard(b, saved) {
+		t.Fatalf("identical search = %+v %+v, want the saved jb/amd board", b, res)
+	}
+	for _, u := range []string{
+		"https://amd.jibeapply.com/jobs?keywords=gpu&location=Toronto",
+		"https://amd.jibeapply.com/jobs?keywords=cpu&location=Austin",
+		"https://amd.jibeapply.com/jobs?keywords=gpu",
+	} {
+		b, res := deriveBoard(u, jobs, "AMD", wl)
+		if res.Status != "" {
+			t.Fatalf("%s: %+v", u, res)
+		}
+		if b.ATS != posting.Page || slices.ContainsFunc(wl, func(x sources.Board) bool { return sameBoard(x, b) }) {
+			t.Errorf("%s: board = %s/%s, want a distinct page board", u, b.ATS, b.Token)
+		}
+	}
+	// A manually added Jibe board with no search conflicts with a search URL too.
+	manual := []sources.Board{{ATS: posting.Jibe, Token: "amd", Host: "amd.jibeapply.com"}}
+	if b, _ := deriveBoard("https://amd.jibeapply.com/jobs?keywords=gpu", jobs, "AMD", manual); b.ATS != posting.Page {
+		t.Errorf("search URL over a manual jb/amd board = %s/%s, want a page board", b.ATS, b.Token)
+	}
+	if b, _ := deriveBoard("https://amd.jibeapply.com/jobs", jobs, "AMD", manual); b.ATS != posting.Jibe {
+		t.Errorf("plain URL over a manual jb/amd board = %s/%s, want jb/amd", b.ATS, b.Token)
+	}
+}
+
 func TestIngestScrubsOwnerIdentityAndContactsBeforeSpoolAndLedger(t *testing.T) {
 	cfgPath, stateDir := setup(t)
 	mustCode(t, 0, "init")

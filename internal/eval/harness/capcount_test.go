@@ -28,7 +28,7 @@ func TestMaxCanonicalCompanyCountSkipsUnavoidableSurplus(t *testing.T) {
 	// head = B B O B P (5 rows under cap), then the deferred Birch surplus.
 	keys, recs := capRecs("Birch", "Birch", "Other", "Birch", "Pine", "Birch", "Birch", "Birch")
 	co := samecompany.NewCompanies(nil)
-	got, top, unavoidable := maxCanonicalCompanyCount(keys, recs, co, jobinsight.DiversityWindow, 3)
+	got, top, unavoidable := maxCanonicalCompanyCount(keys, nil, recs, co, jobinsight.DiversityWindow, 3)
 	if got != 3 || unavoidable != 3 {
 		t.Fatalf("max=%d (company %s) unavoidable=%d, want max 3 and 3 unavoidable surplus rows", got, top, unavoidable)
 	}
@@ -39,7 +39,7 @@ func TestMaxCanonicalCompanyCountSkipsUnavoidableSurplus(t *testing.T) {
 func TestMaxCanonicalCompanyCountCountsAvoidableSurplus(t *testing.T) {
 	keys, recs := capRecs("Birch", "Birch", "Birch", "Birch", "Birch", "Other")
 	co := samecompany.NewCompanies(nil)
-	got, _, unavoidable := maxCanonicalCompanyCount(keys, recs, co, jobinsight.DiversityWindow, 3)
+	got, _, unavoidable := maxCanonicalCompanyCount(keys, nil, recs, co, jobinsight.DiversityWindow, 3)
 	if got != 5 || unavoidable != 0 {
 		t.Fatalf("max=%d unavoidable=%d, want 5 and 0", got, unavoidable)
 	}
@@ -47,12 +47,12 @@ func TestMaxCanonicalCompanyCountCountsAvoidableSurplus(t *testing.T) {
 
 func TestMaxCanonicalCompanyCountEmptyAndWindow(t *testing.T) {
 	co := samecompany.NewCompanies(nil)
-	if got, top, u := maxCanonicalCompanyCount(nil, nil, co, jobinsight.DiversityWindow, 3); got != 0 || top != "" || u != 0 {
+	if got, top, u := maxCanonicalCompanyCount(nil, nil, nil, co, jobinsight.DiversityWindow, 3); got != 0 || top != "" || u != 0 {
 		t.Fatalf("empty: %d %q %d", got, top, u)
 	}
 	// Rows beyond the window are not counted even when over the cap.
 	keys, recs := capRecs("Other", "Birch", "Birch", "Birch", "Birch")
-	if got, _, _ := maxCanonicalCompanyCount(keys, recs, co, 2, 3); got != 1 {
+	if got, _, _ := maxCanonicalCompanyCount(keys, nil, recs, co, 2, 3); got != 1 {
 		t.Fatalf("window 2: max=%d, want 1", got)
 	}
 }

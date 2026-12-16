@@ -47,6 +47,10 @@ func TestNewRolesStalenessCapDefaultExcludesStalePostings(t *testing.T) {
 		mk("gh:acme:stale-90d-unsure", posting.Unsure, "", 90, 1),
 	}
 
+	statusBefore := make(map[posting.Key]posting.Status, len(recs))
+	for _, r := range recs {
+		statusBefore[r.Key] = r.Status
+	}
 	md, keys, shown := RenderShown(recs, nil, now, Counts{}, Options{
 		WatchedBoards: map[string]bool{"gh:acme:": true},
 	})
@@ -83,11 +87,33 @@ func TestNewRolesStalenessCapDefaultExcludesStalePostings(t *testing.T) {
 	if wantFooter := "Stale new roles withheld: 4 role(s) older than 30 days"; !strings.Contains(md, wantFooter) {
 		t.Fatalf("digest footer missing %q:\n%s", wantFooter, md)
 	}
-	// Verify ledger records were not mutated.
+	// Verify ledger records were not mutated: each keeps the status it had.
 	for _, r := range recs {
-		if r.Status != posting.Explained && r.Status != posting.Unsure {
-			t.Errorf("record %s status mutated to %s", r.Key, r.Status)
+		if r.Status != statusBefore[r.Key] {
+			t.Errorf("record %s status mutated from %s to %s", r.Key, statusBefore[r.Key], r.Status)
 		}
+	}
+}
+
+// The withheld count includes Saved and Applied roles (Listable excludes only
+// Hidden), which the default Jobs view ("new") leaves out, so the footer
+// points to the view that lists them.
+func TestNewRolesStaleFooterPointsToAViewWithMarkedRoles(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	at := now.Add(-90 * 24 * time.Hour)
+	k := posting.Key("gh:acme:applied-90d")
+	recs := []ledger.Record{{
+		Key: k, Status: posting.Explained, FirstSeen: at, LastEvent: at,
+		Annotations: map[string]string{ledger.AnnRank: "80", ledger.AnnCoverage: "80"},
+		Posting: posting.Posting{Key: k, Company: "Acme", Title: "Role",
+			URL: "https://boards.greenhouse.io/acme/jobs/1", PostedAt: at},
+	}}
+	md, _, _ := RenderShown(recs, map[posting.Key]marks.Mark{k: marks.Applied}, now, Counts{}, Options{})
+	if want := "Stale new roles withheld: 1 role(s) older than 30 days"; !strings.Contains(md, want) {
+		t.Fatalf("footer missing %q:\n%s", want, md)
+	}
+	if want := "vani jobs list --view all"; !strings.Contains(md, want) {
+		t.Fatalf("footer does not point to %q, which lists marked roles:\n%s", want, md)
 	}
 }
 

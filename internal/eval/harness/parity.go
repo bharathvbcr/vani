@@ -106,6 +106,7 @@ func buildProductionDigestOptions(suite Suite, g *goldenCorpus, now time.Time, w
 		PartialFreshnessTTL: partialTTL,
 		TopOpenMaxAge:       topOpenMaxAge,
 		Companies:           companies,
+		Hydrate:             g.hydrate,
 	}
 }
 

@@ -283,6 +283,16 @@ func (s Suite) Validate() error {
 	if s.EscalateBelowP < 0 || s.EscalateBelowP > 1 {
 		return fmt.Errorf("escalate_below_p = %g, want in [0, 1]", s.EscalateBelowP)
 	}
+	// Day counts become durations (buildProductionDigestOptions): bound them by
+	// the production config's maxima so a large count cannot overflow into a
+	// negative duration, which reads as "disabled". Zero (default) and a
+	// negative (disable) stay allowed.
+	if n := s.DigestAssembly.TopOpenMaxAgeDays; n > config.MaxDigestTopOpenMaxAgeDays {
+		return fmt.Errorf("digest_assembly.top_open_max_age_days = %d, want at most %d (0 default, negative disables)", n, config.MaxDigestTopOpenMaxAgeDays)
+	}
+	if n := s.DigestAssembly.PartialFreshnessTTLDays; n > config.MaxPartialFreshnessDays {
+		return fmt.Errorf("digest_assembly.partial_freshness_ttl_days = %d, want at most %d (0 default, negative disables)", n, config.MaxPartialFreshnessDays)
+	}
 	for i, b := range s.Watchlist {
 		if b.ATS == "" || strings.TrimSpace(b.Token) == "" {
 			return fmt.Errorf("watchlist[%d] missing valid ats/token", i)

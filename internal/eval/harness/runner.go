@@ -473,6 +473,8 @@ type goldenCorpus struct {
 	kbMatchFn func(ledger.Record) (jobinsight.Slot, bool)
 	manualFn  func(ledger.Record, string) (string, bool)
 	matcher   *jobinsight.TargetMatcher
+	// hydrated holds the full text of records ledger.All returned evicted.
+	hydrated map[posting.Key]ledger.Record
 }
 
 func buildGoldenCorpus(ctx context.Context, suite Suite, now time.Time) (*goldenCorpus, error) {
@@ -648,8 +650,18 @@ func buildGoldenCorpus(ctx context.Context, suite Suite, now time.Time) (*golden
 
 	recs := l.All()
 	recByKey := make(map[posting.Key]ledger.Record, len(recs))
+	// ledger.All evicts a Dead, Dropped or Duplicate record's body, as in
+	// production; production's digest reads an Explore draw's text back
+	// (Options.Hydrate, cmd/vani/app.go), so the harness keeps the text to do
+	// the same (ledger.File.Get reads it back).
+	hydrated := make(map[posting.Key]ledger.Record)
 	for _, r := range recs {
 		recByKey[r.Key] = r
+		if r.BodyEvicted {
+			if full, ok := l.Get(r.Key); ok && !full.BodyEvicted {
+				hydrated[r.Key] = full
+			}
+		}
 	}
 	matcher, err := jobinsight.NewTargetMatcher(nil, suite.TargetSummary, recs, nil)
 	if err != nil {
@@ -685,8 +697,19 @@ func buildGoldenCorpus(ctx context.Context, suite Suite, now time.Time) (*golden
 			}
 			return 0, false
 		},
-		matcher: matcher,
+		matcher:  matcher,
+		hydrated: hydrated,
 	}, nil
+}
+
+// hydrate is digest.Options.Hydrate over the golden ledger: the record with
+// its text read back, or false when there is none.
+func (g *goldenCorpus) hydrate(r ledger.Record) (ledger.Record, bool) {
+	if !r.BodyEvicted {
+		return r, true
+	}
+	full, ok := g.hydrated[r.Key]
+	return full, ok
 }
 
 // runStage2CalibrationRelevance evaluates eval.BuildRelevance across both
@@ -919,21 +942,22 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	)
 
 	// 2. SectionTopOpen fit-only ordering via jobinsight.CompareRelevance.
-	orderPairs, orderOK := 0, 0
-	for i := 1; i < len(topOpenShown); i++ {
-		orderPairs++
-		a, b := topOpenShown[i-1], topOpenShown[i]
-		if jobinsight.CompareRelevance(a.Result, b.Result, string(a.Key), string(b.Key)) <= 0 {
-			orderOK++
-		}
+	// The expected list is production's: the eligible pool by CompareRelevance,
+	// diversified, cut to Top open's length.
+	fitPool, _ := topOpenPoolOrder(g.recs, g.marksMap, rc, opts.Companies, vis, opts.TopOpenMaxAge, jobinsight.CompareRelevance)
+	fitPoolKeys := make([]posting.Key, len(fitPool))
+	for i, r := range fitPool {
+		fitPoolKeys[i] = r.Key
 	}
+	expectedTop := fitPoolKeys[:min(opts.TopOpen, digest.MaxTopOpen, len(fitPoolKeys))]
+	orderOK, orderPairs := topOpenFitOrder(topOpenShown, expectedTop)
 	fitOrderRate := 1.0
 	if orderPairs > 0 {
 		fitOrderRate = float64(orderOK) / float64(orderPairs)
 	}
 	st.Metrics = append(st.Metrics, NewFloorMetric(
 		stageName, "top_open_fit_order_compliance", fitOrderRate, 1.0,
-		fmt.Sprintf("%d/%d adjacent pairs ordered by CompareRelevance", orderOK, orderPairs),
+		fmt.Sprintf("%d/%d positions match the diversified CompareRelevance order", orderOK, orderPairs),
 	))
 
 	// 3. SectionTopOpen max-age filtering via TopOpenMaxAge.
@@ -955,8 +979,15 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	if maxCap <= 0 {
 		maxCap = jobinsight.DiversityPerCompany
 	}
-	newMaxCount, newTopCo, newUnavoidable := maxCanonicalCompanyCount(renderedKeys, g.recByKey, canonicalCo, jobinsight.DiversityWindow, maxCap)
-	topMaxCount, topTopCo, topUnavoidable := maxCanonicalCompanyCount(topOpenKeys, g.recByKey, canonicalCo, jobinsight.DiversityWindow, maxCap)
+	newMaxCount, newTopCo, newUnavoidable := 0, "", 0
+	for _, bucket := range newRolesBuckets(shown, renderedKeys) {
+		c, co, u := maxCanonicalCompanyCount(bucket, nil, g.recByKey, canonicalCo, jobinsight.DiversityWindow, maxCap)
+		newUnavoidable += u
+		if c > newMaxCount || (c == newMaxCount && co < newTopCo) {
+			newMaxCount, newTopCo = c, co
+		}
+	}
+	topMaxCount, topTopCo, topUnavoidable := maxCanonicalCompanyCount(topOpenKeys, fitPoolKeys, g.recByKey, canonicalCo, jobinsight.DiversityWindow, maxCap)
 	st.Metrics = append(st.Metrics,
 		NewCeilingMetric(stageName, "new_roles_max_canonical_company", float64(newMaxCount), float64(maxCap),
 			fmt.Sprintf("company=%s count=%d window=%d unavoidable_surplus=%d rows=%d", newTopCo, newMaxCount, jobinsight.DiversityWindow, newUnavoidable, len(renderedKeys))),
@@ -968,18 +999,12 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	exploreBelowFold, exploreDropped, exploreValid := 0, 0, 0
 	for _, s := range exploreShown {
 		rec, ok := g.recByKey[s.Key]
-		valid := ok &&
-			!topOpenSet[s.Key] &&
-			g.marksMap[s.Key] == marks.None &&
-			s.PSelect > 0 && s.PSelect <= 1 &&
-			!exceedsMaxAge(rec, stage2FixedNow, opts.TopOpenMaxAge)
-		switch {
-		case s.Source == digest.ExploreSourceBelowFold && s.Status == posting.Digested:
+		stratum, valid := exploreRowValid(s, rec, ok, topOpenSet, g.marksMap, vis, opts.TopOpenMaxAge)
+		switch stratum {
+		case digest.ExploreSourceBelowFold:
 			exploreBelowFold++
-		case s.Source == digest.ExploreSourceDropped && s.Status == posting.Dropped:
+		case digest.ExploreSourceDropped:
 			exploreDropped++
-		default:
-			valid = false
 		}
 		if valid {
 			exploreValid++
@@ -1031,6 +1056,10 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 		if !ok {
 			continue
 		}
+		// Score the record the digest scored: an Explore draw is hydrated.
+		if full, ok := g.hydrate(rec); ok {
+			rec = full
+		}
 		parityChecked++
 		got := rc.ScoreOf(rec)
 		if math.Abs(got.Score-s.Result.Score) <= 1e-9 && math.Abs(got.Relevance-s.Result.Relevance) <= 1e-9 {
@@ -1047,6 +1076,63 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	))
 
 	return st, nil
+}
+
+// topOpenFitOrder counts the Top open positions that hold the row production
+// would put there: expected is the eligible pool sorted by CompareRelevance,
+// diversified (topOpen in internal/digest) and cut to Top open's length.
+// Comparing adjacent rows instead would fail a correct list, because Diversify
+// moves a company's surplus row below a less relevant row of another company.
+// A list longer or shorter than expected counts its missing positions as wrong.
+func topOpenFitOrder(shown []digest.Shown, expected []posting.Key) (ok, total int) {
+	total = max(len(shown), len(expected))
+	for i := 0; i < min(len(shown), len(expected)); i++ {
+		if shown[i].Key == expected[i] {
+			ok++
+		}
+	}
+	return ok, total
+}
+
+// newRolesBuckets splits the rendered New-role keys into the lists the digest
+// diversifies separately: Ranked (with its unsure and coverage_unknown rows)
+// and Not ranked. renderedKeys is the New list in render order.
+func newRolesBuckets(shown []digest.Shown, renderedKeys []posting.Key) [][]posting.Key {
+	unranked := make(map[posting.Key]bool)
+	for _, s := range shown {
+		if s.Section == digest.SectionUnranked {
+			unranked[s.Key] = true
+		}
+	}
+	var ranked, notRanked []posting.Key
+	for _, k := range renderedKeys {
+		if unranked[k] {
+			notRanked = append(notRanked, k)
+		} else {
+			ranked = append(ranked, k)
+		}
+	}
+	return [][]posting.Key{ranked, notRanked}
+}
+
+// exploreRowValid reports an Explore row's stratum and whether it is a draw
+// production's explore could make: the source record is unmarked, not in Top
+// open, active for surfacing (pipeline.IsActiveForSurface), within the max age,
+// and in the stratum its own status names (not only the row's copy of it).
+func exploreRowValid(s digest.Shown, rec ledger.Record, ok bool, topOpenSet map[posting.Key]bool, m map[posting.Key]marks.Mark, vis pipeline.VisibilityOptions, maxAge time.Duration) (string, bool) {
+	valid := ok &&
+		!topOpenSet[s.Key] &&
+		m[s.Key] == marks.None &&
+		s.PSelect > 0 && s.PSelect <= 1 &&
+		pipeline.IsActiveForSurface(rec, vis) &&
+		!exceedsMaxAge(rec, vis.Now, maxAge)
+	switch {
+	case s.Source == digest.ExploreSourceBelowFold && s.Status == posting.Digested:
+		return digest.ExploreSourceBelowFold, valid && rec.Status == posting.Digested
+	case s.Source == digest.ExploreSourceDropped && s.Status == posting.Dropped:
+		return digest.ExploreSourceDropped, valid && rec.Status == posting.Dropped
+	}
+	return "", false
 }
 
 func exceedsMaxAge(r ledger.Record, now time.Time, maxAge time.Duration) bool {
@@ -1067,40 +1153,41 @@ func exceedsMaxAge(r ledger.Record, now time.Time, maxAge time.Duration) bool {
 // first window keys, leaving out over-cap rows Diversify could not avoid.
 // jobinsight.Diversify never drops a row: when a list runs out of rows from
 // companies still under perCompany, its deferred surplus fills the rest of the
-// window. Such a surplus row is unavoidable when no row of a company still
-// under the cap comes after it; it is counted in unavoidable instead. A surplus
-// row followed by an under-cap row is a capping failure and is counted.
-func maxCanonicalCompanyCount(keys []posting.Key, recByKey map[posting.Key]ledger.Record, co *samecompany.Companies, window, perCompany int) (maxCount int, topCo string, unavoidable int) {
-	ids := make([]string, len(keys))
-	surplus := make([]bool, len(keys))
-	running := make(map[string]int, len(keys))
-	lastUnderCap := -1
-	for i, k := range keys {
+// window. A surplus row is unavoidable when no row of the eligible pool that is
+// not already shown above it belongs to a company still under the cap (or to
+// no company, which is never capped); it is counted in unavoidable instead.
+// Otherwise it is a capping failure and is counted. pool is the list keys was
+// cut from (Top open shows a prefix of its eligible pool); nil means keys
+// itself, for a list rendered in full.
+func maxCanonicalCompanyCount(keys, pool []posting.Key, recByKey map[posting.Key]ledger.Record, co *samecompany.Companies, window, perCompany int) (maxCount int, topCo string, unavoidable int) {
+	if pool == nil {
+		pool = keys
+	}
+	idOf := func(k posting.Key) (string, bool) {
 		r, ok := recByKey[k]
 		if !ok {
-			continue
+			return "", false
 		}
-		id := co.ID(r.Key, r.Posting.Company)
-		if id == "" {
-			continue
-		}
-		ids[i] = id
-		if running[id] >= perCompany {
-			surplus[i] = true
-		} else {
-			lastUnderCap = i
-		}
-		running[id]++
+		return co.ID(r.Key, r.Posting.Company), true
 	}
 	limit := min(len(keys), window)
+	running := make(map[string]int, limit)
+	above := make(map[posting.Key]bool, limit)
 	counts := make(map[string]int, limit)
 	for i := 0; i < limit; i++ {
-		id := ids[i]
-		if id == "" {
+		k := keys[i]
+		id, ok := idOf(k)
+		surplus := ok && id != "" && running[id] >= perCompany
+		if ok && id != "" {
+			running[id]++
+		}
+		if surplus && !replacementBelow(pool, above, running, idOf, perCompany) {
+			above[k] = true
+			unavoidable++
 			continue
 		}
-		if surplus[i] && i > lastUnderCap {
-			unavoidable++
+		above[k] = true
+		if !ok || id == "" {
 			continue
 		}
 		counts[id]++
@@ -1110,6 +1197,25 @@ func maxCanonicalCompanyCount(keys []posting.Key, recByKey map[posting.Key]ledge
 		}
 	}
 	return maxCount, topCo, unavoidable
+}
+
+// replacementBelow reports whether pool holds a row not yet shown (above)
+// whose company is under perCompany in the rows shown so far (running), or
+// that has no company: a row Diversify would have placed first.
+func replacementBelow(pool []posting.Key, above map[posting.Key]bool, running map[string]int, idOf func(posting.Key) (string, bool), perCompany int) bool {
+	for _, p := range pool {
+		if above[p] {
+			continue
+		}
+		id, ok := idOf(p)
+		if !ok {
+			continue
+		}
+		if id == "" || running[id] < perCompany {
+			return true
+		}
+	}
+	return false
 }
 
 func precisionAt5And10(rel eval.Relevance, orderingName string) (float64, float64, error) {
@@ -1142,25 +1248,10 @@ func buildAgeDecayedTopOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, 
 	if n <= 0 {
 		return nil
 	}
-	var pool []ledger.Record
-	scores := make(map[posting.Key]jobinsight.Result)
-	for _, r := range recs {
-		if r.Status == posting.Digested && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !exceedsMaxAge(r, vis.Now, maxAge) {
-			pool = append(pool, r)
-			scores[r.Key] = rc.ScoreOf(r)
-		}
-	}
-	slices.SortStableFunc(pool, func(a, b ledger.Record) int {
-		return jobinsight.ComparePriority(scores[a.Key], scores[b.Key], string(a.Key), string(b.Key))
-	})
-	rows := jobinsight.Diversify(len(pool),
-		func(i int) string { return co.ID(pool[i].Key, pool[i].Posting.Company) },
-		nil,
-		jobinsight.DiversityPerCompany, jobinsight.DiversityWindow)
-	limit := min(n, len(rows))
+	pool, scores := topOpenPoolOrder(recs, m, rc, co, vis, maxAge, jobinsight.ComparePriority)
+	limit := min(n, len(pool))
 	out := make([]digest.Shown, 0, limit)
-	for i, row := range rows[:limit] {
-		r := pool[row.Index]
+	for i, r := range pool[:limit] {
 		out = append(out, digest.Shown{
 			Key:      r.Key,
 			Section:  digest.SectionTopOpen,
@@ -1170,6 +1261,32 @@ func buildAgeDecayedTopOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, 
 		})
 	}
 	return out
+}
+
+// topOpenPoolOrder is the eligible Top open pool (as internal/digest topOpen
+// filters it) sorted by cmp and diversified, with each record's score: Top
+// open is its first n rows.
+func topOpenPoolOrder(recs []ledger.Record, m map[posting.Key]marks.Mark, rc jobinsight.RankContext, co *samecompany.Companies, vis pipeline.VisibilityOptions, maxAge time.Duration, cmp func(a, b jobinsight.Result, ka, kb string) int) ([]ledger.Record, map[posting.Key]jobinsight.Result) {
+	var pool []ledger.Record
+	scores := make(map[posting.Key]jobinsight.Result)
+	for _, r := range recs {
+		if r.Status == posting.Digested && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !exceedsMaxAge(r, vis.Now, maxAge) {
+			pool = append(pool, r)
+			scores[r.Key] = rc.ScoreOf(r)
+		}
+	}
+	slices.SortStableFunc(pool, func(a, b ledger.Record) int {
+		return cmp(scores[a.Key], scores[b.Key], string(a.Key), string(b.Key))
+	})
+	rows := jobinsight.Diversify(len(pool),
+		func(i int) string { return co.ID(pool[i].Key, pool[i].Posting.Company) },
+		nil,
+		jobinsight.DiversityPerCompany, jobinsight.DiversityWindow)
+	out := make([]ledger.Record, len(rows))
+	for i, row := range rows {
+		out[i] = pool[row.Index]
+	}
+	return out, scores
 }
 
 // installAcceptedPlatt puts into f only the Platt fits that passed their
