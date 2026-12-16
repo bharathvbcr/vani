@@ -903,3 +903,206 @@ func TestSubmitReportThatDidNotExamineTheFormIsNotEvidenceOfAFix(t *testing.T) {
 		})
 	}
 }
+
+func TestClassifyHostMatchesSharedVectors(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "extension", "test", "vectors", "portal-hosts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vectors struct {
+		Cases []struct {
+			Host   string  `json:"host"`
+			Portal *string `json:"portal"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &vectors); err != nil {
+		t.Fatal(err)
+	}
+	if len(vectors.Cases) == 0 {
+		t.Fatal("portal-hosts.json has no cases")
+	}
+	for _, c := range vectors.Cases {
+		want := ""
+		if c.Portal != nil {
+			want = *c.Portal
+		}
+		if got := classifyHost(c.Host); got != want {
+			t.Errorf("classifyHost(%q) = %q, want %q", c.Host, got, want)
+		}
+	}
+
+	// Verify full parity with the 4 classified job boards in aggregator-hosts.json and that
+	// all other aggregators stay unclassified (matching extension/src/jobsites.ts classifyHost).
+	aggRaw, err := os.ReadFile(filepath.Join("..", "..", "extension", "test", "vectors", "aggregator-hosts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Sites []struct {
+			ID      string   `json:"id"`
+			Domains []string `json:"domains"`
+		} `json:"sites"`
+		Reject []string `json:"reject"`
+	}
+	if err := json.Unmarshal(aggRaw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	classifiedBoards := map[string]bool{"linkedin": true, "glassdoor": true, "naukri": true, "indeed": true}
+	for _, site := range manifest.Sites {
+		want := ""
+		if classifiedBoards[site.ID] {
+			want = site.ID
+		}
+		for _, domain := range site.Domains {
+			for _, candidate := range []string{domain, "www." + domain, "JOBS." + strings.ToUpper(domain) + "."} {
+				if got := classifyHost(candidate); got != want {
+					t.Errorf("classifyHost(%q) for site %q = %q, want %q", candidate, site.ID, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestEffectivePortalHistoricalGreenhouseRepro(t *testing.T) {
+	// Reproduces the 3-report boards.greenhouse.io log:
+	// 1 content-script fill report stamped "greenhouse" + 2 historical background reports stamped "other".
+	fillLine := variant(t, "2026-12-03T20:00:00Z", "20261203-a3cfb9c8", "boards.greenhouse.io", func(line, rep map[string]any) {
+		line["topHost"] = "boards.greenhouse.io"
+		rep["portal"] = "greenhouse"
+		rep["trigger"] = "fill"
+	})
+	framesLine := variant(t, "2026-12-03T20:00:01Z", "20261203-a3cfb9c8", "boards.greenhouse.io", func(line, rep map[string]any) {
+		line["topHost"] = "boards.greenhouse.io"
+		rep["portal"] = "other"
+		rep["trigger"] = "frames"
+		rep["exit"] = "timeout"
+		rep["scan"].(map[string]any)["fields"] = 0
+		rep["rows"] = []any{map[string]any{
+			"reason": "frame_no_answer", "kind": "", "widget": "", "cls": "standard",
+			"label": "", "name": "", "automationId": "", "autocomplete": "", "required": false, "options": 0,
+		}}
+		delete(rep, "ms")
+		delete(rep, "err")
+	})
+	submitLine := variant(t, "2026-12-03T20:00:05Z", "20261203-a3cfb9c8", "boards.greenhouse.io", func(line, rep map[string]any) {
+		line["topHost"] = "boards.greenhouse.io"
+		rep["portal"] = "other"
+		rep["trigger"] = "submit"
+		rep["exit"] = "done"
+		rep["scan"].(map[string]any)["fields"] = 0
+		rep["rows"] = []any{}
+		rep["submit"] = map[string]any{"outcome": "confirmed", "confirmVia": "redirect", "confirmMs": 250}
+		delete(rep, "ms")
+		delete(rep, "err")
+	})
+
+	path := writeLog(t, "fill-reports.jsonl", fillLine, framesLine, submitLine)
+	beforeBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := Read([]string{path})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Unfiltered query merges all 3 reports into a single "greenhouse" portal bucket.
+	unfiltered := Aggregate(l, Options{Limit: 50})
+	if unfiltered.Matched != 3 || len(unfiltered.Portals) != 1 || unfiltered.Portals[0].Portal != "greenhouse" {
+		t.Fatalf("unfiltered = %+v, want 1 portal 'greenhouse' with 3 matched", unfiltered)
+	}
+	h := onlyHost(t, unfiltered)
+	if h.Host != "boards.greenhouse.io" || h.Reports != 3 || h.Triggers["fill"] != 1 || h.Triggers["frames"] != 1 || h.Triggers["submit"] != 1 {
+		t.Errorf("unfiltered host = %+v", h)
+	}
+	if h.Submit == nil || h.Submit.Reports != 1 || h.Submit.Outcomes["confirmed"] != 1 {
+		t.Errorf("unfiltered submit = %+v", h.Submit)
+	}
+
+	// Filtered --portal greenhouse matches all 3 reports.
+	filtered := Aggregate(l, Options{Portal: "greenhouse", Limit: 50})
+	if filtered.Matched != 3 || len(filtered.Portals) != 1 || filtered.Portals[0].Portal != "greenhouse" || filtered.Portals[0].Reports != 3 {
+		t.Fatalf("filtered greenhouse = %+v, want 3 reports under greenhouse", filtered)
+	}
+
+	// Filtered --portal other matches 0 reports since both historical rows resolved to greenhouse.
+	otherOnly := Aggregate(l, Options{Portal: "other", Limit: 50})
+	if otherOnly.Matched != 0 || len(otherOnly.Portals) != 0 {
+		t.Errorf("filtered other = %+v, want 0 matches", otherOnly)
+	}
+
+	// Read-time fallback must not mutate in-memory Line structs or the file on disk.
+	if l.Lines[1].Report.Portal != "other" || l.Lines[2].Report.Portal != "other" {
+		t.Errorf("in-memory Report.Portal mutated: %q, %q", l.Lines[1].Report.Portal, l.Lines[2].Report.Portal)
+	}
+	afterBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterBytes) != string(beforeBytes) {
+		t.Errorf("log file on disk was mutated")
+	}
+}
+
+func TestEffectivePortalFallbackPrecedenceAndPreservation(t *testing.T) {
+	lines := []string{
+		// Historical "other" with custom host and Greenhouse topHost -> resolves via topHost to "greenhouse".
+		variant(t, "2026-12-03T20:00:00Z", "b1", "apply.acme.com", func(line, rep map[string]any) {
+			line["topHost"] = "boards.greenhouse.io"
+			rep["portal"] = "other"
+		}),
+		// Historical "other" with Lever host and Greenhouse topHost -> host wins ("lever").
+		variant(t, "2026-12-03T20:00:01Z", "b1", "jobs.lever.co", func(line, rep map[string]any) {
+			line["topHost"] = "boards.greenhouse.io"
+			rep["portal"] = "other"
+		}),
+		// Historical "other" with unknown host and unknown topHost -> stays "other".
+		variant(t, "2026-12-03T20:00:02Z", "b1", "careers.acme.com", func(line, rep map[string]any) {
+			line["topHost"] = "acme.com"
+			rep["portal"] = "other"
+		}),
+		// Content-script non-"other" portal "generic_ats" on Greenhouse host -> preserved verbatim.
+		variant(t, "2026-12-03T20:00:03Z", "b1", "boards.greenhouse.io", func(line, rep map[string]any) {
+			line["topHost"] = "boards.greenhouse.io"
+			rep["portal"] = "generic_ats"
+		}),
+		// Content-script non-"other" portal "general" on Ashby host -> preserved verbatim.
+		variant(t, "2026-12-03T20:00:04Z", "b1", "jobs.ashbyhq.com", func(line, rep map[string]any) {
+			line["topHost"] = "jobs.ashbyhq.com"
+			rep["portal"] = "general"
+		}),
+		// Historical "other" on Workday shared host -> resolves to "workday".
+		variant(t, "2026-12-03T20:00:05Z", "b1", "wd5.myworkdaysite.com", func(line, rep map[string]any) {
+			line["topHost"] = "wd5.myworkdaysite.com"
+			rep["portal"] = "other"
+		}),
+	}
+
+	l, err := Read([]string{writeLog(t, "fill-reports.jsonl", lines...)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := Aggregate(l, Options{Limit: 50})
+	got := map[string][]string{}
+	for _, p := range res.Portals {
+		for _, h := range p.Hosts {
+			got[p.Portal] = append(got[p.Portal], h.Host)
+		}
+	}
+	want := map[string][]string{
+		"greenhouse":  {"apply.acme.com"},
+		"lever":       {"jobs.lever.co"},
+		"other":       {"careers.acme.com"},
+		"generic_ats": {"boards.greenhouse.io"},
+		"general":     {"jobs.ashbyhq.com"},
+		"workday":     {"wd5.myworkdaysite.com"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("portals = %v, want %v", got, want)
+	}
+	for portal, wantHosts := range want {
+		if len(got[portal]) != len(wantHosts) || got[portal][0] != wantHosts[0] {
+			t.Errorf("portal %q hosts = %v, want %v", portal, got[portal], wantHosts)
+		}
+	}
+}

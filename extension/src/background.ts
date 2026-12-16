@@ -33,6 +33,7 @@ import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
 import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey, postingKey } from "./applied";
+import { classifyHost } from "./jobsites";
 import { parseFindRow } from "./jobrow";
 import { createFindCache } from "./jobfind";
 import { checkResumeFile, checkResumeName, legacyResumeInfo, resumeKey, reuseLegacyResume, runResume } from "./resume";
@@ -84,9 +85,17 @@ const FRAME_NO_ANSWER_ROW: FillReportRow = {
   reason: "frame_no_answer", kind: "", widget: "", cls: "standard", label: "", name: "", automationId: "", autocomplete: "", required: false, options: 0,
 };
 
-function bgReport(trigger: "frames" | "submit", exit: Exit, rows: FillReportRow[], submit?: SubmitReport): FillReport | null {
+function bgReport(
+  trigger: "frames" | "submit",
+  exit: Exit,
+  rows: FillReportRow[],
+  host: string,
+  topHost: string,
+  submit?: SubmitReport,
+): FillReport | null {
+  const portal = classifyHost(host) ?? classifyHost(topHost) ?? "other";
   const raw: Record<string, unknown> = {
-    v: 1, trigger, exit, portal: "other",
+    v: 1, trigger, exit, portal,
     scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 },
     filled: 0, rowsDropped: 0, rows,
   };
@@ -129,9 +138,10 @@ async function emitBackgroundSubmitReport(
       : (await chrome.tabs.query({ active: true, currentWindow: true }))[0])?.url;
     const th = hostOfURL(tu), h = hostOfURL(url) ?? th;
     if (!h) return;
+    const topHost = th ?? h;
     if (submit.confirmMs !== undefined) submit.confirmMs = Math.min(MAX_MS, Math.max(0, submit.confirmMs | 0));
-    const report = bgReport("submit", exit, rows, submit);
-    if (report) await sendFillReport(report, h, th ?? h);
+    const report = bgReport("submit", exit, rows, h, topHost, submit);
+    if (report) await sendFillReport(report, h, topHost);
   } catch { /* a report is never worth failing a submit */ }
 }
 
@@ -996,8 +1006,9 @@ async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["fail
       }
       const host = frameHosts.get(f.frameId) || tabHost;
       if (!host) continue;
-      const report = bgReport("frames", timedOutSet.has(f.frameId) || /no answer in/.test(f.error) ? "timeout" : "done", [FRAME_NO_ANSWER_ROW]);
-      if (report !== null) await sendFillReport(report, host, tabHost || host, held);
+      const topHost = tabHost || host;
+      const report = bgReport("frames", timedOutSet.has(f.frameId) || /no answer in/.test(f.error) ? "timeout" : "done", [FRAME_NO_ANSWER_ROW], host, topHost);
+      if (report !== null) await sendFillReport(report, host, topHost, held);
     }
   } catch { /* a report is never worth failing a fill */ }
 }

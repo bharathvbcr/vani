@@ -265,6 +265,44 @@ describe("fill fan-out frames that did not answer", () => {
     expect(reports()).toHaveLength(10);
     expect(nativeSent.filter(m => m.op === "get").length).toBe(1);
   });
+
+  test("classifies portal from frame host first, then topHost, falling back to other", async () => {
+    // 1. Frame host is Greenhouse inside a company careers tab -> greenhouse.
+    await ask({ type: "frameReady" }, { tab: { id: 43 }, frameId: 0, url: "https://careers.acme.com/apply" });
+    await ask({ type: "frameReady" }, { tab: { id: 43 }, frameId: 2, url: "https://boards.greenhouse.io/embed/job_app?for=acme&token=1" });
+    tabsById = [{ id: 43, url: "https://careers.acme.com/apply" }];
+    tabReply = (_t, frameId) => (frameId === 0 ? { outcomes: [] } : undefined);
+    await ask({ type: "fillRun", tabId: 43 }, {});
+    await until(() => reports().length === 1);
+    await settle();
+    expect(reports()[0]!.meta).toMatchObject({ host: "boards.greenhouse.io", topHost: "careers.acme.com" });
+    expect(reports()[0]!.report).toMatchObject({ trigger: "frames", portal: "greenhouse" });
+    expect(validateFillReport(reports()[0]!.report)).toEqual(reports()[0]!.report);
+
+    // 2. Unknown frame host inside a Greenhouse tab -> falls back to topHost (greenhouse).
+    nativeSent = [];
+    await ask({ type: "frameReady" }, { tab: { id: 44 }, frameId: 0, url: "https://boards.greenhouse.io/acme/jobs/1" });
+    await ask({ type: "frameReady" }, { tab: { id: 44 }, frameId: 3, url: "https://widget.example/subform" });
+    tabsById = [{ id: 44, url: "https://boards.greenhouse.io/acme/jobs/1" }];
+    tabReply = (_t, frameId) => (frameId === 0 ? { outcomes: [] } : undefined);
+    await ask({ type: "fillRun", tabId: 44 }, {});
+    await until(() => reports().length === 1);
+    await settle();
+    expect(reports()[0]!.meta).toMatchObject({ host: "widget.example", topHost: "boards.greenhouse.io" });
+    expect(reports()[0]!.report).toMatchObject({ trigger: "frames", portal: "greenhouse" });
+
+    // 3. Both frame host and tab host are known ATS -> frame host takes precedence.
+    nativeSent = [];
+    await ask({ type: "frameReady" }, { tab: { id: 45 }, frameId: 0, url: "https://boards.greenhouse.io/acme/jobs/1" });
+    await ask({ type: "frameReady" }, { tab: { id: 45 }, frameId: 4, url: "https://jobs.lever.co/acme/123" });
+    tabsById = [{ id: 45, url: "https://boards.greenhouse.io/acme/jobs/1" }];
+    tabReply = (_t, frameId) => (frameId === 0 ? { outcomes: [] } : undefined);
+    await ask({ type: "fillRun", tabId: 45 }, {});
+    await until(() => reports().length === 1);
+    await settle();
+    expect(reports()[0]!.meta).toMatchObject({ host: "jobs.lever.co", topHost: "boards.greenhouse.io" });
+    expect(reports()[0]!.report).toMatchObject({ trigger: "frames", portal: "lever" });
+  });
 });
 
 describe("the meaning check's native timing", () => {
