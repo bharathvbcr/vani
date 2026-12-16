@@ -201,9 +201,9 @@ private final class HostController {
         case "show-inline-error":
             overlay.inlineError = UserFacingError(
                 message: "Could not record job view.",
-                recoveryHint: "Try again in a moment.",
                 technicalDetail: "impressions log exited with status 1",
-                canRetry: true
+                canRetry: true,
+                recoveryHint: "Try again in a moment."
             )
             print("OK")
         default:
