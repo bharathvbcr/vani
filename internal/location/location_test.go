@@ -350,3 +350,30 @@ func TestParseReversedUSCountryStateCity(t *testing.T) {
 		t.Errorf("multi-city merged into single city: %+v", got.Places)
 	}
 }
+
+func TestParseDistributed(t *testing.T) {
+	got := Parse("Distributed", false)
+	if !got.Remote || !got.StandaloneRemote || len(got.Places) != 0 || got.RemoteScope != "" {
+		t.Errorf(`Parse("Distributed", false) = %+v, want Remote=true StandaloneRemote=true Places=nil RemoteScope=""`, got)
+	}
+
+	scoped := Parse("Distributed - US", false)
+	if !scoped.Remote || len(scoped.Places) != 0 || scoped.RemoteScope != "US" {
+		t.Errorf(`Parse("Distributed - US", false) = %+v, want Remote=true Places=nil RemoteScope="US"`, scoped)
+	}
+
+	multi := Parse("Denver, CO; Distributed", false)
+	if !multi.Remote || !multi.StandaloneRemote || len(multi.Places) != 1 || multi.Places[0].State != "CO" {
+		t.Errorf(`Parse("Denver, CO; Distributed", false) = %+v, want Denver CO + StandaloneRemote`, multi)
+	}
+
+	neg := Parse("Non-distributed", false)
+	if neg.Remote || len(neg.Places) != 0 {
+		t.Errorf(`Parse("Non-distributed", false) = %+v, want Remote=false Places=nil`, neg)
+	}
+
+	hyb := Parse("Hybrid - Distributed", false)
+	if hyb.Remote || len(hyb.Places) != 0 {
+		t.Errorf(`Parse("Hybrid - Distributed", false) = %+v, want Remote=false Places=nil`, hyb)
+	}
+}
