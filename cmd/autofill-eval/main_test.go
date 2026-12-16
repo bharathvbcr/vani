@@ -198,6 +198,11 @@ func TestRunLiveReworkInvokesConfiguredAskerLocally(t *testing.T) {
 		"--rework-model", "test-model",
 		"--min-det-recall", "0.30",
 		"--min-portal-det-recall", "0.30",
+		// The minimal fixture has no file_upload or complex_widget field; the
+		// slice floors (#686) fail closed when there is nothing to measure, so
+		// this test of the live asker turns them off explicitly.
+		"--min-file-attach-recall", "0",
+		"--min-complex-widget-accuracy", "0",
 	})
 	if err != nil {
 		t.Fatalf("live-rework run failed: %v", err)
