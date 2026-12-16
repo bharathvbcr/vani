@@ -633,16 +633,32 @@ func currencyOf(country string) string {
 	return ""
 }
 
-// posting is the row as a posting.
-func (r row) posting(b sources.Board, currency string, seen time.Time) (posting.Posting, error) {
-	lk := strings.TrimSpace(r.ListingKey)
+// checkListingKey validates a row's listing_key length, posting key format,
+// and derived job page URL, returning the trimmed key, posting key, and page
+// URL. Shared by row.posting and Verify so live verification accepts no key
+// the adapter refuses.
+func checkListingKey(boardToken, raw string) (lk string, key posting.Key, page string, err error) {
+	lk = strings.TrimSpace(raw)
 	if lk == "" {
-		return posting.Posting{}, fmt.Errorf("%w: row has no listing_key", ErrShape)
+		return "", "", "", fmt.Errorf("%w: row has no listing_key", ErrShape)
 	}
 	if len(lk) > maxListingKey {
-		return posting.Posting{}, fmt.Errorf("%w: listing_key is %d bytes", ErrShape, len(lk))
+		return "", "", "", fmt.Errorf("%w: listing_key is %d bytes", ErrShape, len(lk))
 	}
-	key, err := posting.ZipRecruiterKey(b.Token, lk)
+	key, err = posting.ZipRecruiterKey(boardToken, lk)
+	if err != nil {
+		return "", "", "", err
+	}
+	page = JobPage + url.QueryEscape(lk)
+	if err := srcutil.CheckURL("job page", page); err != nil {
+		return "", "", "", err
+	}
+	return lk, key, page, nil
+}
+
+// posting is the row as a posting.
+func (r row) posting(b sources.Board, currency string, seen time.Time) (posting.Posting, error) {
+	lk, key, page, err := checkListingKey(b.Token, r.ListingKey)
 	if err != nil {
 		return posting.Posting{}, err
 	}
@@ -656,10 +672,6 @@ func (r row) posting(b sources.Board, currency string, seen time.Time) (posting.
 	company := fold(r.Company)
 	if company == "" {
 		return posting.Posting{}, fmt.Errorf("%w: listing %q", errNoCompany, lk)
-	}
-	page := JobPage + url.QueryEscape(lk)
-	if err := srcutil.CheckURL("job page", page); err != nil {
-		return posting.Posting{}, err
 	}
 	return posting.Posting{
 		Key:         key,

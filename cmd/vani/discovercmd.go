@@ -166,6 +166,7 @@ type urlDiscoverBoardJSON struct {
 	Region     string `json:"region,omitempty"`
 	Search     string `json:"search,omitempty"`
 	URL        string `json:"url,omitempty"`
+	Domain     string `json:"domain,omitempty"`
 	Watched    bool   `json:"watched"`
 	AddCommand string `json:"add_command,omitempty"`
 }
@@ -684,11 +685,35 @@ func (e *env) discoverURL(rawURL string, active, allow, asJSON bool) error {
 		}
 		resolveCtx, saveThrottle := e.withHostThrottle(ctx)
 		defer saveThrottle()
-		resolveCtx = page.WithRobotsCache(resolveCtx, page.NewRobotsCache(page.DefaultMaxRobotsCacheHosts, page.DefaultMaxRobotsCacheBytes))
-		res, err = resolve.Resolve(resolveCtx, doer, rawURL, resolve.Options{
-			Active:         true,
-			RequestTimeout: resolve.RequestTimeout,
-		})
+		runResolve := func(d egress.Doer, targetURL string) (resolve.Result, error) {
+			rctx := page.WithRobotsCache(resolveCtx, page.NewRobotsCache(page.DefaultMaxRobotsCacheHosts, page.DefaultMaxRobotsCacheBytes))
+			return resolve.Resolve(rctx, d, targetURL, resolve.Options{
+				Active:         true,
+				RequestTimeout: resolve.RequestTimeout,
+			})
+		}
+		res, err = runResolve(doer, rawURL)
+		var offHost *site.OffHostRedirectError
+		if err != nil && errors.As(err, &offHost) && offHost.Target != nil {
+			targetHost := strings.ToLower(offHost.Target.Hostname())
+			if isCanonicalWWWSibling(host, targetHost) {
+				if !allow && !egress.AllowsHost(cfg.AllowedHosts, targetHost) {
+					return fmt.Errorf("%s redirected to %s, which is not in allowed_hosts; re-run with --allow-host to allow it", host, targetHost)
+				}
+				if err := e.ensureResolveHost(&cfg, targetHost, allow); err != nil {
+					return err
+				}
+				doer, err = newResolveDoer(cfg.AllowedHosts)
+				if err != nil {
+					return err
+				}
+				retryURL := canonicalRetryURL(u, offHost.Target, targetHost)
+				res, err = runResolve(doer, retryURL)
+				if err == nil {
+					res.URL = rawURL
+				}
+			}
+		}
 		if errors.Is(err, resolve.ErrRobotsDisallowed) {
 			robotsBlocked = true
 			res.URL = rawURL
@@ -720,6 +745,7 @@ func (e *env) discoverURL(rawURL string, active, allow, asJSON bool) error {
 			Region:    b.Region,
 			Search:    b.Search,
 			URL:       b.URL,
+			Domain:    b.Domain,
 			Watched:   watched,
 		}
 		if !watched {
@@ -815,6 +841,31 @@ func (e *env) discoverSite(domain string, allow, asJSON bool) error {
 	ctx, saveThrottle := e.withHostThrottle(ctx)
 	defer saveThrottle()
 	res, err := site.Discover(ctx, doer, domain, site.Options{})
+	var redirectTarget *url.URL
+	if err != nil {
+		var offHost *site.OffHostRedirectError
+		if errors.As(err, &offHost) && offHost.Target != nil {
+			redirectTarget = offHost.Target
+		}
+	} else if res.RedirectTarget != nil {
+		redirectTarget = res.RedirectTarget
+	}
+	if redirectTarget != nil {
+		targetHost := strings.ToLower(redirectTarget.Hostname())
+		if isCanonicalWWWSibling(domain, targetHost) {
+			if !allow && !egress.AllowsHost(cfg.AllowedHosts, targetHost) {
+				return fmt.Errorf("%s redirected to %s, which is not in allowed_hosts; re-run with --allow-host to inspect it", domain, targetHost)
+			}
+			if err := e.ensureSiteHost(&cfg, targetHost, allow); err != nil {
+				return err
+			}
+			doer, err = newSiteDiscoverDoer(targetHost)
+			if err != nil {
+				return err
+			}
+			res, err = site.Discover(ctx, doer, targetHost, site.Options{})
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -885,6 +936,42 @@ func validSiteDomain(domain string) error {
 		return fmt.Errorf("--site: %w", err)
 	}
 	return nil
+}
+
+// isCanonicalWWWSibling reports whether from and to are an exact apex <-> www
+// sibling pair (e.g. "acme.com" <-> "www.acme.com"). Both must be valid
+// multi-label hostnames, and stacked "www.www." prefixes are rejected.
+func isCanonicalWWWSibling(from, to string) bool {
+	from = strings.ToLower(strings.TrimSpace(from))
+	to = strings.ToLower(strings.TrimSpace(to))
+	if from == "" || to == "" || from == to {
+		return false
+	}
+	if validSiteDomain(from) != nil || validSiteDomain(to) != nil {
+		return false
+	}
+	if strings.HasPrefix(from, "www.") {
+		apex := strings.TrimPrefix(from, "www.")
+		return !strings.HasPrefix(apex, "www.") && apex == to
+	}
+	if strings.HasPrefix(to, "www.") {
+		apex := strings.TrimPrefix(to, "www.")
+		return !strings.HasPrefix(apex, "www.") && apex == from
+	}
+	return false
+}
+
+// canonicalRetryURL builds the URL to retry active resolution on targetHost:
+// when the redirect came from /robots.txt, it preserves the original URL's
+// path and query on targetHost; otherwise it uses the redirected target URL.
+func canonicalRetryURL(orig, target *url.URL, targetHost string) string {
+	if target != nil && target.Path != "/robots.txt" {
+		return target.String()
+	}
+	cloned := *orig
+	cloned.Scheme = "https"
+	cloned.Host = targetHost
+	return cloned.String()
 }
 
 // ensureSiteHost makes sure domain is in allowed_hosts, adding it only with

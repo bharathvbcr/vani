@@ -93,9 +93,9 @@ func TestSaveBoardReadinessKeepsConcurrentDecisions(t *testing.T) {
 // failing, say) still shows which check failed: the text lists the checks and
 // the JSON reply is the result itself, checks included, with a nonzero exit.
 func TestReplyVerifyKeepsFailedChecks(t *testing.T) {
-	res := verifyResult{
+	res := sources.VerifyResult{
 		ATS: posting.Dice, Name: "Dice", Tier: sources.ReadinessUnverified,
-		Checks: []verifyCheck{
+		Checks: []sources.VerifyCheck{
 			{Name: "payload_shape", OK: true, Detail: "ok"},
 			{Name: "paging", OK: false, Detail: "page 2 timed out"},
 		},
@@ -114,7 +114,7 @@ func TestReplyVerifyKeepsFailedChecks(t *testing.T) {
 	if err == nil {
 		t.Fatal("json: a failed verification returned no error")
 	}
-	var got verifyResult
+	var got sources.VerifyResult
 	if jerr := json.Unmarshal(out.Bytes(), &got); jerr != nil {
 		t.Fatalf("json reply %q: %v", out.String(), jerr)
 	}

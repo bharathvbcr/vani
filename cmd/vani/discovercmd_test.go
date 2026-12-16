@@ -1065,3 +1065,172 @@ func TestDiscoverSearchSendsHimalayasBearerTokenAndWarnsOnUnsupportedFilters(t *
 		t.Errorf("keyless authHeaders = %v, want empty", authHeaders)
 	}
 }
+
+func TestDiscoverURLCanonicalWWWAndATSRedirect(t *testing.T) {
+	makeAllowlistDoer := func(allowed []string, replies map[string]srctest.Reply, requested *[]string) egress.Doer {
+		return srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			host := strings.ToLower(u.Hostname())
+			if !egress.AllowsHost(allowed, host) {
+				return srctest.Reply{Err: egress.ErrNotAllowed}, true
+			}
+			*requested = append(*requested, r.URL)
+			rep, ok := replies[r.URL]
+			return rep, ok
+		})
+	}
+
+	t.Run("apex to www to ATS with --allow-host persists www and sets Domain", func(t *testing.T) {
+		cfgPath, _ := setup(t)
+		mustCode(t, 0, "init")
+
+		replies := map[string]srctest.Reply{
+			"https://acme.com/robots.txt":     {Status: 200, Body: []byte("User-agent: *\nAllow: /\n")},
+			"https://www.acme.com/robots.txt": {Status: 200, Body: []byte("User-agent: *\nAllow: /\n")},
+			"https://acme.com/careers": {
+				Status: http.StatusMovedPermanently,
+				Header: http.Header{"Location": {"https://www.acme.com/careers"}},
+			},
+			"https://www.acme.com/careers": {
+				Status: http.StatusFound,
+				Header: http.Header{"Location": {"https://boards.greenhouse.io/acme"}},
+			},
+		}
+		var requested []string
+		oldResolve := newResolveDoer
+		newResolveDoer = func(allowed []string) (egress.Doer, error) {
+			return makeAllowlistDoer(allowed, replies, &requested), nil
+		}
+		t.Cleanup(func() { newResolveDoer = oldResolve })
+
+		out, stderr := mustCode(t, 0, "watchlist", "discover", "--url", "https://acme.com/careers", "--resolve", "--allow-host", "--json")
+		if !strings.Contains(stderr, "added www.acme.com to allowed_hosts") {
+			t.Errorf("stderr = %q, want added www.acme.com notice", stderr)
+		}
+		var doc urlDiscoverJSON
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatalf("decode json: %v\n%s", err, out)
+		}
+		if doc.InputURL != "https://acme.com/careers" || doc.FinalURL != "https://boards.greenhouse.io/acme" {
+			t.Fatalf("unexpected URLs: %+v", doc)
+		}
+		if len(doc.Boards) != 1 || doc.Boards[0].ATS != "gh" || doc.Boards[0].Token != "acme" || doc.Boards[0].Domain != "www.acme.com" {
+			t.Fatalf("unexpected boards: %+v", doc.Boards)
+		}
+		if !strings.Contains(doc.Boards[0].AddCommand, "--domain www.acme.com") {
+			t.Errorf("AddCommand = %q, want --domain www.acme.com", doc.Boards[0].AddCommand)
+		}
+		cfg := watchlistOf(t, cfgPath)
+		if !slices.Contains(cfg.AllowedHosts, "www.acme.com") {
+			t.Errorf("allowed_hosts = %v, want www.acme.com persisted", cfg.AllowedHosts)
+		}
+		for _, u := range requested {
+			if strings.Contains(u, "greenhouse.io") {
+				t.Errorf("contacted ATS host: %v", requested)
+			}
+		}
+	})
+
+	t.Run("robots.txt apex to www redirect with --allow-host re-roots and resolves", func(t *testing.T) {
+		cfgPath, _ := setup(t)
+		mustCode(t, 0, "init")
+
+		replies := map[string]srctest.Reply{
+			"https://acme.com/robots.txt": {
+				Status: http.StatusMovedPermanently,
+				Header: http.Header{"Location": {"https://www.acme.com/robots.txt"}},
+			},
+			"https://www.acme.com/robots.txt": {Status: 200, Body: []byte("User-agent: *\nAllow: /\n")},
+			"https://www.acme.com/careers": {
+				Status: http.StatusFound,
+				Header: http.Header{"Location": {"https://jobs.lever.co/acme"}},
+			},
+		}
+		var requested []string
+		oldResolve := newResolveDoer
+		newResolveDoer = func(allowed []string) (egress.Doer, error) {
+			return makeAllowlistDoer(allowed, replies, &requested), nil
+		}
+		t.Cleanup(func() { newResolveDoer = oldResolve })
+
+		out, _ := mustCode(t, 0, "watchlist", "discover", "--url", "https://acme.com/careers", "--resolve", "--allow-host", "--json")
+		var doc urlDiscoverJSON
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatalf("decode json: %v\n%s", err, out)
+		}
+		if len(doc.Boards) != 1 || doc.Boards[0].ATS != "lv" || doc.Boards[0].Token != "acme" || doc.Boards[0].Domain != "www.acme.com" {
+			t.Fatalf("unexpected boards: %+v", doc.Boards)
+		}
+		if !slices.Contains(watchlistOf(t, cfgPath).AllowedHosts, "www.acme.com") {
+			t.Errorf("allowed_hosts missing www.acme.com")
+		}
+	})
+
+	t.Run("without --allow-host fails closed on unallowed www redirect", func(t *testing.T) {
+		cfgPath, _ := setup(t)
+		mustCode(t, 0, "init")
+		cfg := watchlistOf(t, cfgPath)
+		cfg.AllowedHosts = append(cfg.AllowedHosts, "acme.com")
+		writeConfig(t, cfgPath, cfg)
+
+		replies := map[string]srctest.Reply{
+			"https://acme.com/robots.txt": {Status: 404},
+			"https://acme.com/careers": {
+				Status: http.StatusMovedPermanently,
+				Header: http.Header{"Location": {"https://www.acme.com/careers"}},
+			},
+		}
+		var requested []string
+		oldResolve := newResolveDoer
+		newResolveDoer = func(allowed []string) (egress.Doer, error) {
+			return makeAllowlistDoer(allowed, replies, &requested), nil
+		}
+		t.Cleanup(func() { newResolveDoer = oldResolve })
+
+		_, stderr := mustCode(t, 1, "watchlist", "discover", "--url", "https://acme.com/careers", "--resolve")
+		if !strings.Contains(stderr, "www.acme.com") || !strings.Contains(stderr, "--allow-host") {
+			t.Errorf("stderr = %q, want www.acme.com and --allow-host", stderr)
+		}
+		for _, u := range requested {
+			if strings.Contains(u, "www.acme.com") {
+				t.Errorf("contacted unallowed www.acme.com: %v", requested)
+			}
+		}
+		if slices.Contains(watchlistOf(t, cfgPath).AllowedHosts, "www.acme.com") {
+			t.Errorf("modified allowed_hosts without --allow-host")
+		}
+	})
+
+	t.Run("never auto-allows non-www off-host redirects", func(t *testing.T) {
+		for _, target := range []string{"careers.acme.com", "other.example"} {
+			t.Run(target, func(t *testing.T) {
+				cfgPath, _ := setup(t)
+				mustCode(t, 0, "init")
+
+				replies := map[string]srctest.Reply{
+					"https://acme.com/robots.txt": {Status: 404},
+					"https://acme.com/careers": {
+						Status: http.StatusMovedPermanently,
+						Header: http.Header{"Location": {"https://" + target + "/careers"}},
+					},
+				}
+				var requested []string
+				oldResolve := newResolveDoer
+				newResolveDoer = func(allowed []string) (egress.Doer, error) {
+					return makeAllowlistDoer(allowed, replies, &requested), nil
+				}
+				t.Cleanup(func() { newResolveDoer = oldResolve })
+
+				_, _ = mustCode(t, 1, "watchlist", "discover", "--url", "https://acme.com/careers", "--resolve", "--allow-host")
+				for _, u := range requested {
+					if strings.Contains(u, target) {
+						t.Errorf("contacted non-www target %s: %v", target, requested)
+					}
+				}
+				if slices.Contains(watchlistOf(t, cfgPath).AllowedHosts, target) {
+					t.Errorf("auto-allowed non-www target %s", target)
+				}
+			})
+		}
+	})
+}
