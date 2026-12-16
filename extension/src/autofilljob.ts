@@ -17,7 +17,7 @@ import { personalShape, personalValueText, personalWording } from "./legal";
 import { mapChoiceFor, reviewHeld } from "./match";
 import { autocompleteKey, normalizeLabel } from "./normalize";
 import {
-  CONTACT_KINDS, camelWords, holdsIdentifying, identifyingWording, identifyingWords, jarvisContactAnswers, leaks, leaksNamed, ownNameWording,
+  CONTACT_KINDS, camelWords, credentialIdentifyingWords, holdsIdentifying, holdsSecret, identifyingWording, identifyingWords, jarvisContactAnswers, leaks, leaksNamed, loginWording, ownNameWording,
   residenceWording, scrub, scrubPostingLines,
 } from "./privacy";
 export { camelWords, holdsIdentifying, identifyingWording, identifyingWords, ownNameWording, residenceWording };
@@ -190,9 +190,9 @@ const MIN_HELD_CHARS = 4;
 
 /** Whether a wording names personal data, read as written and, for an autocomplete token, as the meaning it names. */
 function personalToken(s: string): boolean {
-  if (personalWording(s) || residenceWording(s)) return true;
+  if (personalWording(s) || residenceWording(s) || loginWording(s)) return true;
   const meaning = autocompleteKey(s);
-  return meaning !== "" && personalWording(meaning);
+  return meaning !== "" && (personalWording(meaning) || loginWording(meaning));
 }
 
 /**
@@ -230,7 +230,7 @@ export function personalField(
   personalKeys: ReadonlySet<string>, heldValues: ReadonlySet<string>,
 ): boolean {
   if (CONTACT_KINDS.has(info.kind)) return true;
-  if (personalWording(info.label) || residenceWording(info.label) || personalWording(info.name) || personalWording(camelWords(info.name)) || residenceWording(info.name) || (info.autocomplete !== "" && personalToken(info.autocomplete))) return true;
+  if (personalWording(info.label) || residenceWording(info.label) || loginWording(info.label) || personalWording(info.name) || personalWording(camelWords(info.name)) || residenceWording(info.name) || loginWording(info.name) || (info.autocomplete !== "" && personalToken(info.autocomplete))) return true;
   if (fillKey !== undefined && fillKey !== "" && (personalKeys.has(fillKey) || personalToken(fillKey))) return true;
   return value.some(v => personalValueText(v) || heldValues.has(norm(v)));
 }
@@ -287,14 +287,14 @@ function wireValues(vs: readonly string[]): string[] {
   return vs.filter(v => typeof v === "string" && v.trim() !== "").slice(0, MAX_VALUES).map(v => clip(v, MAX_VALUE_CHARS));
 }
 
-function wireAnswer(a: Answer, withheld: boolean, idents: readonly string[]): WireAnswer | null {
+function wireAnswer(a: Answer, withheld: boolean, idents: readonly string[], secrets: readonly string[] = []): WireAnswer | null {
   if (typeof a.key !== "string" || a.key === "" || utf8.encode(a.key).length > MAX_KEY_BYTES) return null;
   if (!Array.isArray(a.value)) return null;
   const value = a.value.filter(v => typeof v === "string" && v.trim() !== "");
   // A saved answer is sent whole or not at all: a cut value would be a different answer, and "basis: bank" means a copy.
   if (value.length === 0 || value.length > MAX_VALUES || value.some(v => v.length > MAX_VALUE_CHARS)) return null;
   // A wording with the shape of a contact value, or holding a saved identifying value, is dropped; the answer still goes with its key.
-  const labels = (Array.isArray(a.labels) ? a.labels : []).filter(l => typeof l === "string" && l !== "" && l.length <= MAX_LABEL_CHARS && !leaksNamed(l, idents)).slice(-MAX_LABELS_PER_ANSWER);
+  const labels = (Array.isArray(a.labels) ? a.labels : []).filter(l => typeof l === "string" && l !== "" && l.length <= MAX_LABEL_CHARS && !leaksNamed(l, idents, secrets)).slice(-MAX_LABELS_PER_ANSWER);
   return {
     key: a.key,
     ...(withheld ? { value_withheld: true as const } : { value }),
@@ -347,6 +347,10 @@ export interface BuildOptions {
   pageKey?: string | null;
   /** Jarvis-stored contact values keyed by Jarvis catalog key; used only for local PII containment and never emitted on the wire. */
   contacts?: Readonly<Record<string, string>>;
+  /** Optional unlocked credential passwords for defense-in-depth scrubbing; never read from storage here and never emitted on the wire. */
+  credentialSecrets?: readonly string[];
+  /** Optional unlocked credential usernames/login emails for defense-in-depth scrubbing; never read from storage here and never emitted on the wire. */
+  credentialUsernames?: readonly string[];
 }
 
 /** The largest n in [0, max] for which fits(n) holds, given fits is monotone (true then false). */
@@ -376,8 +380,11 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
   const all = Object.values(o.bank.answers ?? {}).filter((a): a is Answer => typeof a === "object" && a !== null);
   trimmed.excludedAnswers += Object.values(o.bank.answers ?? {}).length - all.length;
   const jarvisAnswers = jarvisContactAnswers(o.contacts);
+  const secrets = o.credentialSecrets ?? [];
+  const credIdents = credentialIdentifyingWords(o.credentialUsernames);
   // A name or contact detail is looked for inside every other value, question and option, wherever it is saved (bank or Jarvis).
-  const idents = identifyingWords([...all, ...jarvisAnswers].filter(a => personalAnswer(a)));
+  const bankIdents = identifyingWords([...all, ...jarvisAnswers].filter(a => personalAnswer(a)));
+  const idents = credIdents.length === 0 ? bankIdents : [...new Set([...bankIdents, ...credIdents])].sort((x, y) => y.length - x.length);
   for (const a of jarvisAnswers) {
     personalKeys.add(a.key);
     for (const v of a.value) {
@@ -399,10 +406,10 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
     if (reviewHeld(a, o.pageKey ?? null)) { trimmed.excludedAnswers++; continue; }
     // A key that names a person or a contact detail would carry it into the request: the answer is left out whole (the provider
     // cannot name it; Fill still fills it by its own match).
-    if (typeof a.key === "string" && leaksNamed(a.key, idents)) { leftOut.add(a.key); continue; }
-    const w = wireAnswer(a, personal, idents);
+    if (typeof a.key === "string" && leaksNamed(a.key, idents, secrets)) { leftOut.add(a.key); continue; }
+    const w = wireAnswer(a, personal, idents, secrets);
     if (!w) { trimmed.excludedAnswers++; continue; }
-    answers.push(scrub(w, idents));
+    answers.push(scrub(w, idents, secrets));
     local.set(a.key, a.value.filter(v => typeof v === "string" && v.trim() !== ""));
   }
   // Newest first, so trimming drops the oldest answers.
@@ -420,7 +427,7 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
     const info = src.info;
     if (fieldExcluded(info, selfId)) { trimmed.excludedFields++; return; }
     // A question, name attribute or option that holds the person's name or contact detail is not sent at all.
-    if ([info.label, info.name, info.autocomplete, ...(Array.isArray(info.options) ? info.options : [])].some(t => typeof t === "string" && holdsIdentifying(t, idents))) {
+    if ([info.label, info.name, info.autocomplete, ...(Array.isArray(info.options) ? info.options : [])].some(t => typeof t === "string" && (holdsIdentifying(t, idents) || holdsSecret(t, secrets)))) {
       trimmed.excludedFields++;
       omitted++;
       return;
@@ -436,7 +443,7 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
     const held = src.value.map(v => (typeof v === "string" ? clip(v, MAX_VALUE_CHARS) : v));
     const fillKey = src.filledBy?.key ?? src.match?.answer.key;
     const withheld = personalField(info, held, fillKey, personalKeys, heldValues) || (fillKey !== undefined && leftOut.has(fillKey))
-      || held.some(v => typeof v === "string" && holdsIdentifying(v, idents));
+      || held.some(v => typeof v === "string" && (holdsIdentifying(v, idents) || holdsSecret(v, secrets)));
     const options = single ? ["yes", "no"] : choice ? sendOptions(info.options ?? [], withheld ? [] : held, wanted) : [];
     const value = withheld ? [] : wireValues(held);
     const max = info.maxChars;
@@ -457,7 +464,7 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
       fill,
       ...(autocomplete ? { autocomplete } : {}),
       ...(name ? { name } : {}),
-    }, idents));
+    }, idents, secrets));
     // Every option the page lists, not only those sent: a withheld answer the reply names is matched against these.
     if (choice && !single) localOptions.set(`a${fields.length - 1}`, pageOptions(info.options ?? []));
     at.push(i);
@@ -469,9 +476,9 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
   const job = scrub({
     company: clip(clean(o.job.company), 200),
     title: clip(clean(o.job.title), 300),
-    description: scrubPostingLines(o.job.description, idents, MAX_DESCRIPTION_CHARS),
+    description: scrubPostingLines(o.job.description, idents, MAX_DESCRIPTION_CHARS, secrets),
     url: pageUrl(o.href),
-  }, idents);
+  }, idents, secrets);
   const make = (nf: number, nb: number): AutofillRequest => ({
     v: 1,
     ...(o.provider ? { provider: o.provider } : {}),

@@ -98,6 +98,9 @@ describe("adversarial: sender shapes", () => {
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
+    credentialsStatus: {}, credentialsSetup: { passphrase: "correct horse battery staple" }, credentialsUnlock: { passphrase: "correct horse battery staple" },
+    credentialsLock: {}, credentialsSave: { username: "user@example.test", password: "synthetic-password-1" }, credentialsList: {},
+    credentialsGet: {}, credentialsDelete: { origin: "https://boards.greenhouse.io" }, credentialsReset: {},
   };
 
   test("the manifest has one tabless context (the popup): no options page, offscreen document, side panel, devtools page or externally_connectable, in either build", () => {

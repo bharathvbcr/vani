@@ -83,8 +83,21 @@ const CONTACT_DETAIL = /^(?:(?:your|my|primary|secondary|personal|home|current|m
 /** The bracketed parts of a wording ("Street address (optional)"); vani's asides. */
 const ASIDES = /\([^)]*\)|\[[^\]]*\]/g;
 
+/**
+ * Login-identifier field labels ("Username", "User name", "Login", "Login email", "User ID", "Portal login", etc.).
+ * Screened separately from ownNameWording so own_names parity with vani's Go vectors stays intact while removing
+ * "user", "username", and "login" blind spots for identifying values and personal question checks.
+ */
+const LOGIN_WORDING = /^(?:(?:your|my|account|portal|site|workday|company|candidate|applicant|primary|sign ?in|log ?in|user|login) )*(?:user ?name|user ?id|login(?: ?(?:name|first name|last name|id|e ?mail|user ?name|account|handle))?|sign ?in(?: ?(?:name|id|e ?mail|user ?name|account))?|user (?:first|last|full) name)(?: (?:optional|required))?$/;
+
+/** Whether a wording names a portal login or username identifier. */
+export function loginWording(w: string): boolean {
+  return LOGIN_WORDING.test(words(camelWords(w.replace(ASIDES, " "))));
+}
+
 /** Whether one wording of an answer makes its value searchable inside other text (vani's identifyingWording). */
 export function identifyingWording(w: string): boolean {
+  if (loginWording(w)) return true;
   if (wordsOf(w).some(p => NAME_WORDS.includes(p) || OWN_NAME_WORDS.includes(p))) return ownNameWording(w);
   return CONTACT_DETAIL.test(words(w.replace(ASIDES, " ")));
 }
@@ -164,58 +177,82 @@ export function jarvisContactAnswers(contacts?: Readonly<Record<string, string>>
   return out;
 }
 
-/** Identifying words extracted from a bank and optional Jarvis contacts, or an empty list when neither is loaded. */
+/** Whether text holds any non-empty unlocked credential password as an exact substring. */
+export function holdsSecret(text: string, secrets: readonly string[]): boolean {
+  if (secrets.length === 0 || text.length === 0) return false;
+  for (const s of secrets) {
+    if (s.length > 0 && text.includes(s)) return true;
+  }
+  return false;
+}
+
+/** Local-only identifying words synthesized from unlocked credential usernames/login emails; never sent to a model. */
+export function credentialIdentifyingWords(usernames?: readonly string[]): string[] {
+  if (!usernames || usernames.length === 0) return [];
+  const answers: Answer[] = [];
+  for (const raw of usernames) {
+    if (typeof raw !== "string" || raw.trim() === "") continue;
+    answers.push({ key: "username", labels: ["username"], kind: "text", value: [raw], sensitivity: "standard", signatures: [], uses: 0, fills: 0, updatedAt: "", review: false });
+  }
+  return answers.length === 0 ? [] : identifyingWords(answers);
+}
+
+/** Identifying words extracted from a bank, optional Jarvis contacts, and optional unlocked credential usernames. */
 export function bankIdentifyingWords(
   bank?: Pick<Bank, "answers"> | null,
   contacts?: Readonly<Record<string, string>>,
+  credentialUsernames?: readonly string[],
 ): string[] {
   const bankAnswers = bank && typeof bank.answers === "object" && bank.answers !== null
     ? Object.values(bank.answers)
     : [];
   const jarvisAnswers = jarvisContactAnswers(contacts);
-  if (bankAnswers.length === 0 && jarvisAnswers.length === 0) return [];
-  return identifyingWords([...bankAnswers, ...jarvisAnswers]);
+  const credAnswers: Answer[] = (credentialUsernames ?? [])
+    .filter((u): u is string => typeof u === "string" && u.trim() !== "")
+    .map(u => ({ key: "username", labels: ["username"], kind: "text", value: [u], sensitivity: "standard", signatures: [], uses: 0, fills: 0, updatedAt: "", review: false }));
+  if (bankAnswers.length === 0 && jarvisAnswers.length === 0 && credAnswers.length === 0) return [];
+  return identifyingWords([...bankAnswers, ...jarvisAnswers, ...credAnswers]);
 }
 
 /** Whether a key or wording leaks: it has the shape of a contact value or holds an identifying word (vani's PersonalShape and holds). */
-export function leaksNamed(s: string, idents: readonly string[]): boolean {
-  return personalShape(s) || holdsIdentifying(s, idents);
+export function leaksNamed(s: string, idents: readonly string[], secrets: readonly string[] = []): boolean {
+  return personalShape(s) || holdsIdentifying(s, idents) || holdsSecret(s, secrets);
 }
 
-/** Whether any string leaks: a saved identifying word as whole words, or an email- or phone-shaped token (vani's withholding.leaks). */
-export function leaks(s: string, idents: readonly string[]): boolean {
-  return holdsIdentifying(s, idents) || contactToken(s);
+/** Whether any string leaks: a saved identifying word as whole words, an email/phone contact token, or an unlocked credential password (exact substring). */
+export function leaks(s: string, idents: readonly string[], secrets: readonly string[] = []): boolean {
+  return holdsSecret(s, secrets) || holdsIdentifying(s, idents) || contactToken(s);
 }
 
 /**
  * The one place every string of a request passes before it is sent: any string that still leaks is blanked, whichever
  * input it came from (vani's withholding.scrub).
  */
-export function scrub<T>(x: T, idents: readonly string[]): T {
-  if (typeof x === "string") return (leaks(x, idents) ? "" : x) as T;
-  if (Array.isArray(x)) return x.map(v => scrub(v, idents)) as T;
-  if (typeof x === "object" && x !== null) return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, scrub(v, idents)])) as T;
+export function scrub<T>(x: T, idents: readonly string[], secrets: readonly string[] = []): T {
+  if (typeof x === "string") return (leaks(x, idents, secrets) ? "" : x) as T;
+  if (Array.isArray(x)) return x.map(v => scrub(v, idents, secrets)) as T;
+  if (typeof x === "object" && x !== null) return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, scrub(v, idents, secrets)])) as T;
   return x;
 }
 
-/** Whether a question label (or autocomplete token) names personal/residence data, has a contact shape, or holds a saved identifying word. */
-export function isPersonalQuestion(label: string, idents: readonly string[] = [], autocomplete = ""): boolean {
-  if (personalWording(label) || residenceWording(label) || personalShape(label) || holdsIdentifying(label, idents)) return true;
+/** Whether a question label (or autocomplete token) names personal/residence/login data, has a contact shape, or holds a saved identifying word or secret. */
+export function isPersonalQuestion(label: string, idents: readonly string[] = [], autocomplete = "", secrets: readonly string[] = []): boolean {
+  if (personalWording(label) || residenceWording(label) || loginWording(label) || personalShape(label) || holdsIdentifying(label, idents) || holdsSecret(label, secrets)) return true;
   if (autocomplete !== "") {
     const meaning = autocompleteKey(autocomplete);
-    if (meaning !== "" && (personalWording(meaning) || residenceWording(meaning))) return true;
+    if (meaning !== "" && (personalWording(meaning) || residenceWording(meaning) || loginWording(meaning))) return true;
   }
   return false;
 }
 
-/** Whether a choice option is sensitive, has a contact shape, or holds a saved identifying word. */
-export function isPersonalOption(option: string, idents: readonly string[] = []): boolean {
-  return sensitiveWording(option) || personalShape(option) || holdsIdentifying(option, idents);
+/** Whether a choice option is sensitive, has a contact shape, or holds a saved identifying word or secret. */
+export function isPersonalOption(option: string, idents: readonly string[] = [], secrets: readonly string[] = []): boolean {
+  return sensitiveWording(option) || personalShape(option) || holdsIdentifying(option, idents) || holdsSecret(option, secrets);
 }
 
-/** Whether a posting line (up to maxChars) leaks an identifying word or email/phone contact token. */
-function leaksPostingLine(line: string, idents: readonly string[], maxChars: number): boolean {
-  if (holdsIdentifying(line, idents)) return true;
+/** Whether a posting line (up to maxChars) leaks an identifying word, unlocked password, or email/phone contact token. */
+function leaksPostingLine(line: string, idents: readonly string[], maxChars: number, secrets: readonly string[] = []): boolean {
+  if (holdsSecret(line, secrets) || holdsIdentifying(line, idents)) return true;
   const r = [...line];
   if (r.length <= MAX_LINE_READ_RUNES) return contactToken(line);
   if (r.length > maxChars) return true;
@@ -228,24 +265,24 @@ function leaksPostingLine(line: string, idents: readonly string[], maxChars: num
 }
 
 /**
- * Scrub posting description line by line: drops lines holding saved identifying words or email/phone shapes
- * (contactToken), while keeping ordinary company URLs inside job descriptions.
+ * Scrub posting description line by line: drops lines holding saved identifying words, unlocked credential passwords,
+ * or email/phone shapes (contactToken), while keeping ordinary company URLs inside job descriptions.
  */
-export function scrubPostingLines(description: string, idents: readonly string[], maxChars: number): string {
+export function scrubPostingLines(description: string, idents: readonly string[], maxChars: number, secrets: readonly string[] = []): string {
   return clip(description.trim(), maxChars)
     .replace(/\r\n?/g, "\n")
     .split("\n")
-    .filter(line => !leaksPostingLine(line, idents, maxChars))
+    .filter(line => !leaksPostingLine(line, idents, maxChars, secrets))
     .join("\n");
 }
 
-/** Scrub a JobInfo's company, title, and description lines against saved identifying words and contact tokens. */
-export function scrubJobInfo(job: JobInfo, idents: readonly string[], maxCompany: number, maxTitle: number, maxDescription: number): JobInfo {
+/** Scrub a JobInfo's company, title, and description lines against saved identifying words, unlocked passwords, and contact tokens. */
+export function scrubJobInfo(job: JobInfo, idents: readonly string[], maxCompany: number, maxTitle: number, maxDescription: number, secrets: readonly string[] = []): JobInfo {
   const company = clip(clean(job.company), maxCompany);
   const title = clip(clean(job.title), maxTitle);
   return {
-    company: leaks(company, idents) ? "" : company,
-    title: leaks(title, idents) ? "" : title,
-    description: scrubPostingLines(job.description, idents, maxDescription),
+    company: leaks(company, idents, secrets) ? "" : company,
+    title: leaks(title, idents, secrets) ? "" : title,
+    description: scrubPostingLines(job.description, idents, maxDescription, secrets),
   };
 }
