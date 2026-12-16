@@ -3061,3 +3061,15 @@ CodeRabbit reviewed #637 against the pre-#636 base, so it re-read #636's code. S
 - **Resolved: an unmarked posting stored before the ingest URL scrub can no longer get a twin.** Round 2 removed the class. A job link whose scrub would change its canonical URL (a credential-named parameter, or one whose value names the owner or holds a contact) is refused at its index with a reason. It is never rewritten, so every queued job is keyed by its link as sent. The marks re-key guard (`refuseRekeyedMarked`) is deleted. Its races (the marks read before publication, other session values, the saved-board token) cannot happen now.
 - **Cost, accepted:** a link that carries such a parameter is no longer ingested. A posting folded before PR #708 from that link does not get its last-seen time refreshed by a re-sighting through the extension. Its board's own listing still refreshes it.
 - **Watch:** the ZipRecruiter API's `job-redirect?match_token=...` links carry a credential-named parameter. `match_token` changes on every call, so it is not a stable posting id (internal/sources/ziprecruiter/ziprecruiter.go:28). Browser ingest of such a link is refused. Before PR #708 it was keyed by the token and split on every sighting. Round 1 dropped the token, which collapsed every redirect into one key. No extension fixture or test vector carries one. Its browser job links were not checked live.
+
+### PR #708 review round 4 (after the review stop rule; not fixed)
+
+All seven are in `cmd/vani/jobsingest.go` (the ingest URL scrub and the raw-page board lookup) and its tests. They are minor; none leaks owner data.
+
+- `TestIngest…` ambiguous-board refusal asserts the ledger, not the inbox: compare `spooled()` before and after, as the oversized-page test does. (CodeRabbit 4952580330)
+- The saved-board lookup from the raw page URL reads the watchlist before owner-identity load; a concurrent `watchlist remove --keep-postings` can still be matched. Resolve from a fresh watchlist and keep that decision valid through inbox publication. (CodeRabbit 4952580342)
+- A legacy board saved with a credential param (`?q=engineer&user_id=7`) plus a clean board (`?q=engineer`): a repeat of the legacy URL should count all raw matches and refuse when more than one board qualifies, instead of folding under the clean board. (CodeRabbit 4952580349)
+- Board matching compares decoded paths, so `/search/a%2Fb` and `/search/a/b` match; compare escaped paths (the pg adapter keeps the distinction). (CodeRabbit 4952580354)
+- Board matching tests query-value membership, so repeated values in a different order or count match; compare ordered value slices for non-tracking keys. (CodeRabbit 4952580367)
+- A malformed second pair for the same key can mark a clean pair (`team=eng`) for removal and reject the job; apply raw owner checks only to pairs the query parser accepts. (CodeRabbit 4952580386)
+- Save-search refusal on a scrub cut should depend on what the selected adapter keeps (Workday ignores `location`), not on any cut parameter. (CodeRabbit 4952580409)
