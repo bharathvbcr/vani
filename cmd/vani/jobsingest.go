@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -465,7 +467,15 @@ func deriveBoard(pageURL string, jobs []inbox.Job, company string, wl []sources.
 	if known {
 		if sources.SupportsSavedSearch(b.ATS) {
 			b.Company = company
-			return b, ingestSearchJSON{}
+			// Every search of one Jibe client shares the token (jb/<client>), so a
+			// second search with other keywords or filters would match the saved
+			// board and be reported as already saved while daily runs keep the
+			// first search. Such a search keeps the careers-page route it had
+			// before Jibe URLs were matched natively; the same search is the
+			// saved board.
+			if b.ATS != posting.Jibe || !conflictsWithSavedSearch(wl, b) {
+				return b, ingestSearchJSON{}
+			}
 		}
 	}
 
@@ -503,6 +513,21 @@ func deriveBoard(pageURL string, jobs []inbox.Job, company string, wl []sources.
 		}
 	}
 	return sources.Board{ATS: posting.Page, Token: token, Company: company, URL: scrubbed, LinkPattern: pattern}, ingestSearchJSON{}
+}
+
+// conflictsWithSavedSearch reports whether wl holds b's board (sameBoard) with
+// a different search or filters.
+func conflictsWithSavedSearch(wl []sources.Board, b sources.Board) bool {
+	for _, x := range wl {
+		if !sameBoard(x, b) {
+			continue
+		}
+		if strings.TrimSpace(x.Search) != strings.TrimSpace(b.Search) ||
+			!maps.EqualFunc(x.Filters, b.Filters, slices.Equal[[]string]) {
+			return true
+		}
+	}
+	return false
 }
 
 func slicesContainsBoard(wl []sources.Board, ats posting.ATS, token string) bool {

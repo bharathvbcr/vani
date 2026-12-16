@@ -1,0 +1,58 @@
+<!-- Sanitized indeed application form fixture (smartapply.indeed.com), captured 2026-12-15 via extension/scripts/sanitize-fixture.ts. Scripts, remote URLs, CSRF tokens, and personal data removed. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Employer Questions - Acme Corp | Indeed (Step 2)</title>
+</head>
+<body>
+  <div class="ia-BasePage" data-testid="ia-container">
+    <h1>Questions from Acme Corp</h1>
+    <form id="indeed-apply-step2" class="ia-Form" action="#" method="post">
+      <div class="ia-Questions-item">
+        <label for="indeed-notice">Required transition notice window</label>
+        <input id="indeed-notice" name="noticeWindow" type="text" value="">
+      </div>
+      <div class="ia-Questions-item">
+        <label for="indeed-start-avail">How soon could you join our team?</label>
+        <input id="indeed-start-avail" name="startAvailability" type="text" value="">
+      </div>
+      <div class="ia-Questions-item">
+        <label for="indeed-start-date">Signature date</label>
+        <input id="indeed-start-date" name="signatureDate" type="date" value="">
+      </div>
+      <div class="ia-Questions-item">
+        <label for="indeed-sponsorship">Will you now or in the future require visa sponsorship?<span aria-hidden="true">*</span></label>
+        <select id="indeed-sponsorship" name="sponsorship" required>
+          <option value="">Select...</option>
+          <option value="Yes">Yes</option>
+          <option value="No">No</option>
+        </select>
+      </div>
+      <div class="ia-Questions-item">
+        <label for="indeed-relocation">Are you open to relocation?</label>
+        <select id="indeed-relocation" name="relocation">
+          <option value="">Select...</option>
+          <option value="Yes">Yes</option>
+          <option value="No">No</option>
+        </select>
+      </div>
+      <div class="ia-Questions-item">
+        <label for="indeed-arbitration">Arbitration Agreement<span aria-hidden="true">*</span></label>
+        <select id="indeed-arbitration" name="arbitrationAgreement" required>
+          <option value="">Select...</option>
+          <option value="I agree">I agree</option>
+          <option value="I do not agree">I do not agree</option>
+        </select>
+      </div>
+      <div class="ia-Questions-item">
+        <label for="indeed-privacy-consent">
+          <input id="indeed-privacy-consent" name="privacyConsent" type="checkbox" value="Yes" required>
+          I acknowledge the candidate privacy notice
+        </label>
+      </div>
+      <button type="submit" id="indeed-submit-btn">Submit your application</button>
+    </form>
+  </div>
+</body>
+</html>

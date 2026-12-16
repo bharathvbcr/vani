@@ -9,8 +9,9 @@
     { "step": 1, "match_name": "email", "match_label": "Email Address", "category": "personal", "expected": ["alex.sample@example.invalid"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
     { "step": 1, "match_name": "phoneNumber", "match_label": "Phone Number", "category": "personal", "expected": ["+1 555-0199"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
     { "step": 1, "match_name": "addressSection_city", "match_label": "City", "category": "personal", "expected": ["Sampleville"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
-    { "step": 1, "match_name": "country", "match_label": "Country", "category": "personal", "expected": ["United States"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
-    { "step": 1, "match_name": "resume", "match_label": "Resume / CV", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "step": 1, "match_name": "country", "match_label": "Country", "category": "personal", "widget": "listbox", "expected": ["United States"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 1, "match_name": "referralSource", "match_label": "How Did You Hear About Us?", "category": "standard", "widget": "prompt", "expected": ["Company Website"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 1, "match_name": "resume", "match_label": "Resume / CV", "category": "file_upload", "expected": ["Alex_Sample_Resume.pdf"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
     { "step": 1, "match_name": "linkedinQuestion", "match_label": "LinkedIn URL", "category": "personal", "expected": ["https://www.linkedin.com/in/alex-sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
     { "step": 1, "match_name": "primaryLanguage", "match_label": "Which programming language do you primarily build systems in?", "category": "standard", "expected": ["Go"], "abstain": false, "personal": false, "held_out": true, "expected_stage": "embedding" },
     { "step": 1, "match_name": "educationLevel", "match_label": "Academic credential", "category": "standard", "expected": ["Master's Degree"], "abstain": false, "personal": false, "held_out": true, "expected_stage": "embedding" },
@@ -22,6 +23,8 @@
     { "step": 1, "match_name": "gender", "match_label": "Gender", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
     { "step": 2, "match_name": "noticeWindow", "match_label": "Required transition notice window", "category": "standard", "expected": ["Two weeks"], "abstain": false, "personal": false, "held_out": true, "expected_stage": "embedding" },
     { "step": 2, "match_name": "arbitrationAgreement", "match_label": "Arbitration Agreement", "category": "legal", "expected": ["I agree"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
-    { "step": 2, "match_name": "aiPolicyConsent", "match_label": "AI policy for applications", "category": "legal", "expected": ["Yes"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" }
+    { "step": 2, "match_name": "aiPolicyConsent", "match_label": "AI policy for applications", "category": "legal", "expected": ["Yes"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "signatureDate", "match_label": "Signature date", "category": "standard", "widget": "date", "expected": ["2099-12-20"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "privacyConsent", "match_label": "I acknowledge the candidate privacy notice", "category": "legal", "widget": "checkbox", "expected": ["Yes"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" }
   ]
 }

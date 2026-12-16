@@ -141,8 +141,9 @@ func TestDigestRolesSurviveAFailedDigestedMark(t *testing.T) {
 	_, stateDir := setup(t)
 	mustCode(t, 0, "init")
 	l := fixture()
-	old := buildApp
-	t.Cleanup(func() { buildApp = old })
+	old, oldNow := buildApp, now
+	t.Cleanup(func() { buildApp, now = old, oldNow })
+	now = func() time.Time { return time.Date(2026, 10, 18, 16, 0, 0, 0, time.UTC) }
 	buildApp = func(config.Config, string, io.Writer) (*App, error) {
 		return &App{Ledger: l, Notifier: &fakeNotifier{}, RunOnce: func(context.Context) error {
 			l.mu.Lock()

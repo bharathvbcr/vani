@@ -209,7 +209,30 @@ func TestEvalBridgeLiveProxyRefusesOversizedReply(t *testing.T) {
 	}))
 	defer up.Close()
 	bridge := startReplayBridge(t, eval.BridgeOptions{Mode: eval.ModeLive, LiveSimilarURL: up.URL + "/similar"})
-	if got := postStatus(t, bridge.SimilarURL, "", `{"texts":["a","b"],"split":1}`); got != http.StatusBadGateway {
-		t.Errorf("oversized live reply: status=%d, want 502", got)
+	req, err := http.NewRequest(http.MethodPost, bridge.SimilarURL, strings.NewReader(`{"texts":["a","b"],"split":1}`))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("POST /similar: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("oversized live reply: status=%d, want 502", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("oversized live reply: Content-Type=%q, want application/json", ct)
+	}
+	var errBody struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&errBody); err != nil {
+		t.Fatalf("decode 502 JSON error: %v", err)
+	}
+	if errBody.Code != "bad_gateway" || errBody.Error == "" {
+		t.Fatalf("unexpected 502 JSON error body: %+v", errBody)
 	}
 }

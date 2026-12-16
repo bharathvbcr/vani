@@ -13,7 +13,7 @@ import {
   type DatePart, type PanelCtx, assignSections, composeDate, composePhone, datePartRole, isPhoneCode, isPhoneNumber, stripEntryMark,
 } from "./sections";
 import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
-import { CANDIDATE_SELECTOR, comboWrapperOf, composedContains, isComboTrigger, isListboxValueButton, parentOf, sharedContainer } from "./domwidget";
+import { CANDIDATE_SELECTOR, COMBO_WRAPPER_DEPTH, comboWrapperOf, composedContains, isComboTrigger, isListboxValueButton, isWrapperToggle, parentOf, sharedContainer } from "./domwidget";
 import { hasHardInactiveAncestor, hasHiddenOrDisabledAncestor, readsAsApplicationDoc, submitsForm, uploadRoot, uploadWidget } from "./wdupload";
 import { MAX_LABEL, OWN_TEXT_SKIP, byIds, clean, comboOptionText, optionLabel, ownText } from "./optiontext";
 
@@ -371,10 +371,10 @@ export interface ScanOptions {
  * phone picker's country search on job-boards.greenhouse.io), or one inside a site search. A
  * search-type combobox labelled with a question (a location typeahead) is still a field.
  */
-function searchCombo(el: HTMLElement): boolean {
+function searchCombo(el: HTMLElement, label?: string): boolean {
   if (el.closest("[role=search], search") !== null) return true;
   const searchy = (el as HTMLInputElement).type === "search" || el.getAttribute("role") === "searchbox";
-  return searchy && /^(search|find|filter)\b/.test(normalizeLabel(widgetLabel(el)));
+  return searchy && /^(search|find|filter)\b/.test(normalizeLabel(label ?? widgetLabel(el)));
 }
 
 /** A site or page search box: what it holds is a query, not an answer to keep. */
@@ -718,13 +718,25 @@ function isWidgetButton(c: Element): boolean {
  * the widget's own clear or toggle buttons are part of this widget, not
  * another control.
  */
+/** Ancestor levels (self included) read as a widget's own wrapper: within OWN_WRAPPER_LEVELS of it, or inside its promoted [role=combobox] wrapper. */
+const OWN_WRAPPER_LEVELS = 4;
+
+/**
+ * Whether `n`, `d` levels above a widget, is still the widget's own: the first OWN_WRAPPER_LEVELS levels always are, and a
+ * promoted input's enclosing [role=combobox] wrapper (at most COMBO_WRAPPER_DEPTH hops up) and what lies between are too. A
+ * page-level container further up is not, so a "multi-select" section around a single widget does not make it multi.
+ */
+function ownLevel(n: Element, d: number, wrap: Element | null): boolean {
+  return d < OWN_WRAPPER_LEVELS || (wrap !== null && composedContains(wrap, n));
+}
+
 function valueScope(el: HTMLElement): HTMLElement | null {
   const has = (n: HTMLElement) => n.querySelector(`${SINGLE}, ${MULTI}`) !== null;
   if (el.localName !== "input") return has(el) ? el : null;
   const wrap = comboWrapperOf(el);
-  const other = (c: Element) => c !== el && c !== wrap && !isWidgetButton(c);
+  const other = (c: Element) => c !== el && c !== wrap && !isWidgetButton(c) && !isWrapperToggle(c, wrap);
   let n: HTMLElement | null = el;
-  for (let d = 0; n && d < 4; d++, n = parentOf(n)) {
+  for (let d = 0; n && ownLevel(n, d, wrap); d++, n = parentOf(n)) {
     if (Array.from(n.querySelectorAll("input:not([type=hidden]), select, textarea, button, [role=combobox]")).filter(other).length > 0) return null;
     if (has(n)) return n;
   }
@@ -786,6 +798,38 @@ export function committedWidgetValue(el: HTMLElement): string[] {
   return owned ? selectedOptions(owned) : [];
 }
 
+/**
+ * The text a promoted wrapper combobox shows as its value: the wrapper's own text without the parts that name it (a
+ * <label>, an element its or the input's aria-labelledby points to, or a part whose text is the label) and without
+ * controls or toggle buttons (OWN_TEXT_SKIP, role=button). A part holding both the label and more is read part by part.
+ */
+function wrapperShownText(wrap: HTMLElement, el: HTMLElement, label: string): string {
+  const norm = normalizeLabel(label);
+  const labelIds = new Set(`${wrap.getAttribute("aria-labelledby") ?? ""} ${el.getAttribute("aria-labelledby") ?? ""}`.split(/\s+/).filter(Boolean));
+  const parts: string[] = [];
+  const keep = (t: string) => {
+    const c = clean(t);
+    if (c && !(norm && normalizeLabel(c) === norm)) parts.push(c);
+  };
+  const visit = (n: Element, depth: number) => {
+    for (const c of Array.from(n.childNodes)) {
+      if (c.nodeType === Node.TEXT_NODE) { keep((c as CharacterData).data); continue; }
+      if (c.nodeType !== Node.ELEMENT_NODE) continue;
+      const e = c as Element;
+      if (e.matches(OWN_TEXT_SKIP) || e.localName === "label" || e.getAttribute("role") === "button" || (e.id && labelIds.has(e.id))) continue;
+      const t = ownText(e);
+      if (!t) continue;
+      if (norm && depth < COMBO_WRAPPER_DEPTH && e.children.length > 0 && normalizeLabel(t) !== norm && normalizeLabel(t).includes(norm)) {
+        visit(e, depth + 1);
+        continue;
+      }
+      keep(t);
+    }
+  };
+  visit(wrap, 0);
+  return clean(parts.join(" "));
+}
+
 /** What a combobox/listbox/button dropdown currently shows as chosen; placeholder text is not a value. */
 export function readWidgetValue(el: HTMLElement): string[] {
   // A Workday prompt's answer is its chips; the text in its search box is a query and is never a value.
@@ -796,14 +840,18 @@ export function readWidgetValue(el: HTMLElement): string[] {
   const committed = committedWidgetValue(el);
   if (committed.length) return committed;
   if (t === "input" || t === "textarea") {
-    const v = clean((el as HTMLInputElement).value);
-    if (v) return [v];
     // A promoted wrapper-combobox input ("<div role=combobox><span>Canada</span><input></div>") shows its chosen value
-    // in the wrapper's text, which a scan of the wrapper read before promotion.
+    // in the wrapper's text, which takes precedence over an un-cleared search query in the input.
     const wrap = comboWrapperOf(el);
-    if (!wrap || wrap.localName === "input") return [];
-    const shown = ownText(wrap);
-    return shown && !PLACEHOLDER_TEXT.test(shown) ? [shown] : [];
+    if (wrap && wrap.localName !== "input") {
+      const wrapLabel = widgetLabel(wrap) || widgetLabel(el);
+      const shown = wrapperShownText(wrap, el, wrapLabel);
+      if (shown && !PLACEHOLDER_TEXT.test(shown) && (!wrapLabel || normalizeLabel(shown) !== normalizeLabel(wrapLabel))) {
+        return [shown];
+      }
+    }
+    const v = clean((el as HTMLInputElement).value);
+    return v ? [v] : [];
   }
   const own = ownText(el);
   return own && !PLACEHOLDER_TEXT.test(own) ? [own] : [];
@@ -878,8 +926,9 @@ function comboManual(el: HTMLElement): string {
 export function isMultiWidget(el: HTMLElement): boolean {
   const lb = el.getAttribute("role") === "listbox" ? el : ownedListbox(el);
   if (lb?.getAttribute("aria-multiselectable") === "true") return true;
+  const wrap = comboWrapperOf(el);
   let n: HTMLElement | null = el;
-  for (let d = 0; n && d < 4; d++, n = parentOf(n)) if (n.matches(MULTI_WRAPPER)) return true; // the widget's own wrapper, not a page-level container
+  for (let d = 0; n && ownLevel(n, d, wrap); d++, n = parentOf(n)) if (n.matches(MULTI_WRAPPER)) return true; // the widget's own wrapper, not a page-level container
   return valueScope(el)?.querySelector(MULTI) != null;
 }
 
@@ -1016,12 +1065,17 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         if (!visible(el)) continue;
         if (searchCombo(el)) continue;
         const target = unwrappedComboInput(el, visible) ?? el;
-        if (target !== el && searchCombo(target)) continue;
+        const info = base(target, "select", widgetLabel(target));
+        if (target !== el) keepWrapperIdentity(info, base(el, "select", widgetLabel(el)));
+        if (target !== el && searchCombo(target, info.label)) continue;
         if (full()) continue;
         claimed.add(el);
         el.querySelectorAll("input, textarea, [role=textbox]").forEach(n => claimed.add(n));
-        const info = base(target, "select", widgetLabel(target));
-        if (target !== el) keepWrapperIdentity(info, base(el, "select", widgetLabel(el)));
+        if (el.getAttribute("role") === "combobox") {
+          el.querySelectorAll("button[aria-haspopup=listbox], [role=button][aria-haspopup=listbox]").forEach(n => {
+            if (isWrapperToggle(n, el)) claimed.add(n);
+          });
+        }
         info.options = comboOptions(target);
         info.value = readWidgetValue(target);
         if (isMultiWidget(target)) info.multi = true;

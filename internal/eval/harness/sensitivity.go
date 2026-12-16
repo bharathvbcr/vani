@@ -21,6 +21,9 @@ func RunSensitivityChecks(ctx context.Context, suite Suite) []SensitivityResult 
 		checkMalformedJSONReplies(ctx, suite),
 		checkPromptInjectionPayload(ctx, suite),
 		checkSlotMisclassification(ctx, suite),
+		checkBrokenCanonicalCompanyCapping(ctx, suite),
+		checkTopOpenAgeDecayRegression(ctx, suite),
+		checkDisabledProductionSignals(ctx, suite),
 	}
 }
 
@@ -237,6 +240,74 @@ func checkSlotMisclassification(ctx context.Context, base Suite) SensitivityResu
 	hasDropBreach := slices.Contains(res.BreachedMetrics, "drop_recall")
 	hasSlotBreach := slices.Contains(res.BreachedMetrics, "slot_accuracy_role_fit")
 	res.Passed = !sc.Passed && hasDropBreach && hasSlotBreach
+	res.Detail = fmt.Sprintf("breached=%v", res.BreachedMetrics)
+	return res
+}
+
+// 6. Broken canonical company capping: omit samecompany.Companies from
+// digest.Options so multi-board aliases of one employer exceed
+// jobinsight.DiversityPerCompany inside the top window.
+func checkBrokenCanonicalCompanyCapping(ctx context.Context, base Suite) SensitivityResult {
+	res := SensitivityResult{
+		Name:           "broken_canonical_company_capping",
+		ExpectedBreach: "top_open_max_canonical_company",
+		Rule7Preserved: true,
+	}
+	mut := cloneSuite(base)
+	sc, err := Run(ctx, mut, RunOptions{DisableCompanies: true})
+	if err != nil {
+		res.Detail = fmt.Sprintf("unexpected error: %v", err)
+		return res
+	}
+	res.BreachedMetrics = breachedNames(sc)
+	hasTopOpenCap := slices.Contains(res.BreachedMetrics, "top_open_max_canonical_company")
+	hasNewRolesCap := slices.Contains(res.BreachedMetrics, "new_roles_max_canonical_company")
+	res.Passed = !sc.Passed && hasTopOpenCap && hasNewRolesCap
+	res.Detail = fmt.Sprintf("breached=%v", res.BreachedMetrics)
+	return res
+}
+
+// 7. TopOpen age-decay regression: sort SectionTopOpen with ComparePriority
+// (which includes age decay) instead of CompareRelevance (fit-only), verifying
+// that Stage 4 detects both the ordering breach and degraded TopOpen precision.
+func checkTopOpenAgeDecayRegression(ctx context.Context, base Suite) SensitivityResult {
+	res := SensitivityResult{
+		Name:           "top_open_age_decay_regression",
+		ExpectedBreach: "top_open_fit_order_compliance",
+		Rule7Preserved: true,
+	}
+	mut := cloneSuite(base)
+	sc, err := Run(ctx, mut, RunOptions{SimulateTopOpenAgeDecay: true})
+	if err != nil {
+		res.Detail = fmt.Sprintf("unexpected error: %v", err)
+		return res
+	}
+	res.BreachedMetrics = breachedNames(sc)
+	hasOrderBreach := slices.Contains(res.BreachedMetrics, "top_open_fit_order_compliance")
+	hasPrecisionBreach := slices.Contains(res.BreachedMetrics, "top_open_precision_at_5")
+	res.Passed = !sc.Passed && hasOrderBreach && hasPrecisionBreach
+	res.Detail = fmt.Sprintf("breached=%v", res.BreachedMetrics)
+	return res
+}
+
+// 8. Disabled production signals: zero out KBMatch, AgeNeutral,
+// EscalateBelowP, and Manual in RankContext and digest.Options, verifying that
+// Stage 4 SectionTopOpen relevance breaches when production signals drop out.
+func checkDisabledProductionSignals(ctx context.Context, base Suite) SensitivityResult {
+	res := SensitivityResult{
+		Name:           "disabled_production_signals",
+		ExpectedBreach: "top_open_precision_at_5",
+		Rule7Preserved: true,
+	}
+	mut := cloneSuite(base)
+	sc, err := Run(ctx, mut, RunOptions{DisableProductionSignals: true})
+	if err != nil {
+		res.Detail = fmt.Sprintf("unexpected error: %v", err)
+		return res
+	}
+	res.BreachedMetrics = breachedNames(sc)
+	hasP5Breach := slices.Contains(res.BreachedMetrics, "top_open_precision_at_5")
+	res.Passed = !sc.Passed && hasP5Breach
 	res.Detail = fmt.Sprintf("breached=%v", res.BreachedMetrics)
 	return res
 }

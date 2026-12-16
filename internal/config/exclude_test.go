@@ -634,3 +634,42 @@ func TestExcludeMultiOptionRemote(t *testing.T) {
 		t.Error(`"Cambridge; Remote" under only_locations ["United States"] is kept only because Cambridge is ambiguous`)
 	}
 }
+
+func TestExcludeDistributedAndExpandedUSSuburbs(t *testing.T) {
+	onlyUS := Exclude{OnlyLocations: []string{"United States"}}
+
+	// Standalone "Distributed" parses as unscoped remote work and is kept unchecked.
+	dist := posting.Posting{Title: "Software Engineer", Location: "Distributed"}
+	if why, dropped := onlyUS.Match(dist); dropped {
+		t.Errorf(`only_locations ["United States"] dropped "Distributed": %q`, why)
+	}
+	if !onlyUS.LocationUnreadable(dist) {
+		t.Error(`"Distributed" should be kept unchecked (LocationUnreadable == true) under only_locations ["United States"]`)
+	}
+
+	// Expanded bare US tech suburbs pass only_locations ["United States"].
+	for _, suburb := range []string{
+		"San Ramon", "Walnut Creek", "Naperville", "La Jolla", "Draper", "Issaquah",
+		"Los Altos", "Burbank", "Carlsbad", "Renton", "Evanston", "Oak Brook",
+		"Addison", "Needham", "Parsippany", "Morristown", "Marietta", "Sandy Springs",
+		"Eden Prairie", "Minnetonka", "Bentonville", "Madison", "Tysons Corner", "Falls Church",
+	} {
+		p := posting.Posting{Title: "Software Engineer", Location: suburb}
+		if why, dropped := onlyUS.Match(p); dropped {
+			t.Errorf("only_locations [United States] dropped bare US suburb %q: %q", suburb, why)
+		}
+	}
+
+	// Unknown names still drop as unrecognised, at listing time (zero caps)
+	// exactly as after detail: the table, not deferral, is what keeps a US place.
+	for _, unknown := range []string{"Zzyzxville", "Quuxton", "Frobisher Hollow"} {
+		p := posting.Posting{Title: "Software Engineer", Location: unknown}
+		why, dropped := onlyUS.Match(p)
+		if !dropped || !strings.Contains(why, UnrecognisedLocationMark) {
+			t.Errorf("Match(%q) = (%q, %v), want drop with %q", unknown, why, dropped, UnrecognisedLocationMark)
+		}
+		if lwhy, ldropped := onlyUS.MatchListed(p, ListedLocationCaps{}); lwhy != why || ldropped != dropped {
+			t.Errorf("MatchListed(%q, zero caps) = (%q, %v), want parity with Match (%q, %v)", unknown, lwhy, ldropped, why, dropped)
+		}
+	}
+}

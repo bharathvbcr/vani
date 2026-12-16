@@ -1,0 +1,64 @@
+<!-- Sanitized indeed application form fixture (smartapply.indeed.com), captured 2026-12-15 via extension/scripts/sanitize-fixture.ts. Scripts, remote URLs, CSRF tokens, and personal data removed. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Apply for Staff Software Engineer at Acme Corp | Indeed</title>
+</head>
+<body>
+  <div class="ia-BasePage" data-testid="ia-container">
+    <header class="ia-JobHeader">
+      <h1>Staff Software Engineer</h1>
+      <div class="ia-JobHeader-company">Acme Corp</div>
+    </header>
+    <form id="indeed-apply-form" class="ia-Form" action="#" method="post">
+      <div class="ia-Questions-item">
+        <label for="indeed-first-name">First Name<span aria-hidden="true">*</span></label>
+        <input id="indeed-first-name" name="firstName" type="text" autocomplete="given-name" required value="">
+      </div>
+      <div class="ia-Questions-item">
+        <label for="indeed-last-name">Last Name<span aria-hidden="true">*</span></label>
+        <input id="indeed-last-name" name="lastName" type="text" autocomplete="family-name" required value="">
+      </div>
+      <div class="ia-Questions-item">
+        <label for="indeed-email">Email<span aria-hidden="true">*</span></label>
+        <input id="indeed-email" name="email" type="email" autocomplete="email" required value="">
+      </div>
+      <div class="ia-Questions-item">
+        <label for="indeed-phone">Phone number</label>
+        <input id="indeed-phone" name="phoneNumber" type="tel" autocomplete="tel" value="">
+      </div>
+      <div class="ia-Questions-item">
+        <label for="indeed-city">City</label>
+        <input id="indeed-city" name="city" type="text" autocomplete="address-level2" value="">
+      </div>
+      <div class="ia-Questions-item">
+        <label id="indeed-country-label" for="indeed-country">Country</label>
+        <div class="select__control">
+          <div class="select__value-container">
+            <div class="select__single-value" id="indeed-country-value"></div>
+            <input id="indeed-country" name="country" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="indeed-country-list" aria-labelledby="indeed-country-label" value="" data-eval-widget='{"kind":"combobox","options":["United States","Canada","United Kingdom","Germany","India","Australia"],"listboxId":"indeed-country-list"}'>
+          </div>
+        </div>
+        <div id="indeed-country-list" role="listbox" hidden></div>
+      </div>
+      <div class="ia-Questions-item">
+        <label for="indeed-resume">Upload a resume<span aria-hidden="true">*</span></label>
+        <div class="ia-FilePicker" id="indeed-resume-box">
+          <button type="button">Upload resume</button>
+          <input id="indeed-resume" name="resume" type="file" accept=".pdf,.doc,.docx" required style="display:none" aria-hidden="true" tabindex="-1" data-eval-widget='{"kind":"dropzone","previewMode":"preview","clearInput":false}'>
+        </div>
+      </div>
+      <div class="ia-Questions-item">
+        <label for="indeed-linkedin">LinkedIn Profile</label>
+        <input id="indeed-linkedin" name="linkedinUrl" type="url" value="">
+      </div>
+      <div class="ia-Questions-item">
+        <label for="indeed-why">Why do you want to work at Acme?</label>
+        <textarea id="indeed-why" name="whyAcme"></textarea>
+      </div>
+      <button type="submit" id="indeed-continue-btn">Continue</button>
+    </form>
+  </div>
+</body>
+</html>

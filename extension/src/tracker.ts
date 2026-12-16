@@ -16,6 +16,7 @@ import { type FieldRef, type FormScan, WD_DATE_WRAPPER, fillActing, fillTouched,
 import { fieldDigest, pendingDiff } from "./capture";
 import type { CaptureReply } from "./messages";
 import { isFinalSubmit } from "./applied";
+import { comboWrapperOf, composedContains } from "./domwidget";
 import { PROMPT_POPUP, isPromptInput, popupInput } from "./workdayprompt";
 
 /**
@@ -264,6 +265,22 @@ export function createTracker(d: TrackerDeps): Tracker {
       const r = rs[0]!;
       if (rs.length === 1 && r.widget === "split-date" && r.els.every(e => w.contains(e)) && !index.has(w)) index.set(w, r);
     }
+    // A promoted wrapper combobox stores only its inner <input> in FieldRef.els, while clicks often land on the
+    // enclosing [role=combobox] wrapper, its toggle button, or a popup [role=option] owned by the wrapper.
+    // Index the wrapper when it owns exactly one field, matching the WD_DATE_WRAPPER pattern.
+    const comboOwners = new Map<Element, Set<FieldRef>>();
+    for (const r of scan.refs) {
+      for (const e of r.els) {
+        const w = comboWrapperOf(e);
+        if (!w) continue;
+        let set = comboOwners.get(w);
+        if (!set) { set = new Set(); comboOwners.set(w, set); }
+        set.add(r);
+      }
+    }
+    for (const [w, rs] of comboOwners) {
+      if (rs.size === 1 && !index.has(w)) index.set(w, rs.values().next().value!);
+    }
     indexStale = false;
     return scan;
   }
@@ -338,7 +355,11 @@ export function createTracker(d: TrackerDeps): Tracker {
       if (ancestorsOf(o).includes(popup)) continue;
       owners.push(o);
     }
-    return owners.length === 1 ? owners[0] : undefined; // several claim it: the user's own touch on the field decides
+    if (owners.length === 1) return owners[0];
+    // Both a wrapper and its own inner control/toggle may declare aria-controls for the same listbox:
+    // if the outermost claimant contains all others, they belong to one widget.
+    const root = owners[0];
+    return root && owners.every(o => composedContains(root, o)) ? root : undefined; // several distinct widgets claim it: the user's own touch decides
   }
 
   /**

@@ -22,6 +22,7 @@ func TestExtractBoardHandlesAllTenDiscoverSearchAdapters(t *testing.T) {
 		{"apple", "https://jobs.apple.com/en-us/details/200555/ml-engineer", posting.Apple, "apple"},
 		{"ibm", "https://careers.ibm.com/job/12345/ml-engineer", posting.IBM, "ibm"},
 		{"oracle", "https://jpmc.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001/job/123", posting.OracleHCM, "jpmc/CX_1001"},
+		{"jibe", "https://amd.jibeapply.com/jobs/12345", posting.Jibe, "amd"},
 		{"himalayas", "https://himalayas.app/companies/acme/jobs/ml-engineer", posting.Himalayas, "himalayas"},
 		{"ziprecruiter", "https://www.ziprecruiter.com/jobs/acme-123/ml-engineer", posting.ZipRecruiter, "ziprecruiter"},
 		{"dice", "https://www.dice.com/job-detail/12345-abcd", posting.Dice, "dice"},

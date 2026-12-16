@@ -17,6 +17,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import { type MultiStepCaptureInput, annotateEvalWidgets, upsertManifestSteps } from "../test/eval-capture";
 
 export const ALL_ATS_PORTALS = [
   "greenhouse",
@@ -52,6 +53,10 @@ export interface SanitizeOptions {
   rejectViolations?: boolean;
   /** Optional allowlist of exact email addresses (e.g. corporate legal contact in a fixture). */
   allowedEmails?: string[];
+  /** If true, strip unrelated marketing chrome (<header>, <footer>, <nav>, <aside>) that holds no form controls. */
+  pruneChrome?: boolean;
+  /** If true, attach declarative `data-eval-widget` descriptors to interactive widgets for offline hydration. */
+  annotateWidgets?: boolean;
 }
 
 export interface SanitizeResult {
@@ -63,6 +68,8 @@ export interface SanitizeResult {
     csrfTokensRemoved: number;
     valuesCleared: number;
     stateBlocksRemoved: number;
+    chromePruned: number;
+    widgetsAnnotated: number;
   };
   violations: FixtureViolation[];
 }
@@ -233,6 +240,51 @@ function isRemoteAssetUrl(rawVal: string, allowEmbedded = false): boolean {
   return allowEmbedded && /https?:\/\//i.test(decoded);
 }
 
+/** Page chrome --prune-chrome may drop: a block of these holding no application control. */
+const CHROME_TAGS = "header|footer|nav|aside";
+/** A start or end tag of a chrome element; quote-aware, so a > inside an attribute value does not end the tag. */
+const CHROME_TAG_RE = new RegExp(`<(/?)(${CHROME_TAGS})\\b(?:[^>"']|"[^"]*"|'[^']*')*>`, "gi");
+/**
+ * What makes a chrome block part of the application: a native control or form, a button, an editable region, or an ARIA
+ * widget the extension fills (the eval hydrator supports radiogroups, comboboxes, listboxes and their parts).
+ */
+const APPLICATION_CONTROL =
+  /<(?:form|input|select|textarea|button)\b|\bcontenteditable\s*=\s*(?:"(?:true|plaintext-only|)"|'(?:true|plaintext-only|)'|true|plaintext-only)|\brole\s*=\s*["']?(?:radiogroup|radio|combobox|listbox|option|checkbox|switch|textbox|searchbox|spinbutton|slider|button|menuitemcheckbox|menuitemradio)\b/i;
+
+/**
+ * Removes chrome elements (header, footer, nav, aside) that hold no application control. Each element is read whole,
+ * nesting included, so an inner <aside> does not end its outer one; an element kept for its controls may still lose a
+ * nested chrome element holding none. An element with no closing tag is left as it is.
+ */
+function pruneChromeBlocks(html: string): { html: string; removed: number } {
+  let out = html;
+  let removed = 0;
+  let from = 0;
+  for (;;) {
+    CHROME_TAG_RE.lastIndex = from;
+    let open: RegExpExecArray | null = null;
+    for (let m = CHROME_TAG_RE.exec(out); m; m = CHROME_TAG_RE.exec(out)) {
+      if (m[1] === "") { open = m; break; }
+    }
+    if (!open) break;
+    const name = open[2]!.toLowerCase();
+    let depth = 1;
+    let end = -1;
+    for (let m = CHROME_TAG_RE.exec(out); m; m = CHROME_TAG_RE.exec(out)) {
+      if (m[2]!.toLowerCase() !== name) continue;
+      depth += m[1] === "/" ? -1 : 1;
+      if (depth === 0) { end = m.index + m[0].length; break; }
+    }
+    const afterOpen = open.index + open[0].length;
+    if (end < 0) { from = afterOpen; continue; }
+    if (APPLICATION_CONTROL.test(out.slice(open.index, end))) { from = afterOpen; continue; }
+    out = out.slice(0, open.index) + out.slice(end);
+    removed++;
+    from = open.index;
+  }
+  return { html: out, removed };
+}
+
 /**
  * Strip scripts, active content, remote asset URLs, CSRF/captcha tokens, and prefilled
  * personal values from raw saved ATS HTML.
@@ -245,9 +297,19 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): Sa
     csrfTokensRemoved: 0,
     valuesCleared: 0,
     stateBlocksRemoved: 0,
+    chromePruned: 0,
+    widgetsAnnotated: 0,
   };
 
   let html = rawHtml;
+
+  // 0. Optionally prune unrelated marketing chrome (<header>, <footer>, <nav>, <aside>)
+  // that does not contain any form controls, keeping committed fixtures compact and fast to load.
+  if (options.pruneChrome) {
+    const pruned = pruneChromeBlocks(html);
+    html = pruned.html;
+    stats.chromePruned += pruned.removed;
+  }
 
   // 1. Remove <script>, <noscript>, <object>, <embed>, <applet>, <base> blocks/tags,
   // plus vendor-specific embedded JSON state containers (<template data-state>, #__NEXT_DATA__, etc.).
@@ -452,6 +514,13 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): Sa
   // 10. Strip pre-existing HTML comments (which may contain PII/tokens) before prepending provenance header.
   html = html.replace(/<!--[\s\S]*?-->/g, "");
 
+  // 10b. Optionally attach declarative `data-eval-widget` descriptors to interactive widgets.
+  if (options.annotateWidgets) {
+    const annotated = annotateEvalWidgets(html);
+    html = annotated.html;
+    stats.widgetsAnnotated = annotated.annotated;
+  }
+
   // 11. Prepend provenance comment header when portal metadata is provided.
   if (options.portal) {
     const hostPart = options.host ? ` (${options.host})` : "";
@@ -651,7 +720,11 @@ async function acquireLock(lockPath: string, timeoutMs = 5000): Promise<void> {
 }
 
 /** Read, update, and atomically write the fixture manifest JSON file with file-lock serialization. */
-export async function updateFixtureManifest(manifestPath: string, entry: FixtureManifestEntry): Promise<FixtureManifest> {
+export async function updateFixtureManifest(
+  manifestPath: string,
+  entry: FixtureManifestEntry,
+  opts: { addStep?: MultiStepCaptureInput } = {},
+): Promise<FixtureManifest> {
   await mkdir(dirname(manifestPath), { recursive: true });
   const lockPath = `${manifestPath}.lock`;
   await acquireLock(lockPath);
@@ -667,6 +740,11 @@ export async function updateFixtureManifest(manifestPath: string, entry: Fixture
     }
 
     const idx = manifest.fixtures.findIndex(f => f.file === entry.file);
+    if (opts.addStep) {
+      // A captured step joins the steps this fixture holds now, read under the lock, so two captures running together
+      // both stay recorded. The fixture is the one whose file is entry.file, never another of the same portal.
+      entry = { ...entry, steps: upsertManifestSteps(idx >= 0 ? manifest.fixtures[idx]!.steps : undefined, opts.addStep) };
+    }
     if (idx >= 0) {
       // A recapture that names no steps (the CLI's) keeps the fixture's step definitions; steps given replace them.
       const prevSteps = manifest.fixtures[idx]!.steps;
@@ -693,6 +771,10 @@ function parseArgs(argv: string[]): Record<string, string | boolean> {
       out.help = true;
     } else if (arg === "--check") {
       out.check = true;
+    } else if (arg === "--prune-chrome") {
+      out["prune-chrome"] = true;
+    } else if (arg === "--annotate-widgets") {
+      out["annotate-widgets"] = true;
     } else if (arg.startsWith("--")) {
       const key = arg.slice(2);
       const val = argv[i + 1];
@@ -714,7 +796,7 @@ export async function runCli(argv: string[]): Promise<number> {
   const args = parseArgs(argv);
   if (args.help || !args.input) {
     console.log(
-      "Usage: bun run extension/scripts/sanitize-fixture.ts --input <file.html> --portal <portal> --out <dest.html> [--host <hostname>] [--captured-at YYYY-MM-DD] [--manifest <manifest.json>] [--check]",
+      "Usage: bun run extension/scripts/sanitize-fixture.ts --input <file.html> --portal <portal> --out <dest.html> [--host <hostname>] [--captured-at YYYY-MM-DD] [--manifest <manifest.json>] [--step <N> --step-name <Name> [--base-file <step1.html>]] [--prune-chrome] [--annotate-widgets] [--check]",
     );
     return args.help ? 0 : 2;
   }
@@ -751,7 +833,26 @@ export async function runCli(argv: string[]): Promise<number> {
   const host = String(args.host ?? "");
   const manifestPath = resolve(args.manifest ? String(args.manifest) : join(dirname(outPath), "manifest.json"));
 
-  const result = sanitizeHtml(rawHtml, { portal, host, capturedAt, rejectViolations: true, allowedEmails });
+  // --step is checked whole before anything is written: "2.5" or "2junk" is refused, not read as 2.
+  let stepNum: number | undefined;
+  if (args.step !== undefined) {
+    const raw = String(args.step).trim();
+    const n = Number(raw);
+    if (!/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(n)) {
+      throw new Error(`Invalid --step value: ${String(args.step)} (must be a whole number >= 1)`);
+    }
+    stepNum = n;
+  }
+
+  const result = sanitizeHtml(rawHtml, {
+    portal,
+    host,
+    capturedAt,
+    rejectViolations: true,
+    allowedEmails,
+    pruneChrome: args["prune-chrome"] === true,
+    annotateWidgets: args["annotate-widgets"] === true,
+  });
 
   await mkdir(dirname(outPath), { recursive: true });
   await writeFile(outPath, result.html, "utf8");
@@ -759,18 +860,30 @@ export async function runCli(argv: string[]): Promise<number> {
   const relFile = relative(dirname(manifestPath), outPath).replaceAll("\\", "/");
   const sourceKind = (args["source-kind"] === "synthetic" ? "synthetic" : "real_capture") as FixtureSourceKind;
   const domFingerprint = computeDomFingerprint(result.html);
+
+  const stepName = args["step-name"] ? String(args["step-name"]).trim() : undefined;
+
+  let entryFile = relFile;
+  let addStep: MultiStepCaptureInput | undefined;
+  if (stepNum !== undefined) {
+    const baseFile = args["base-file"] ? String(args["base-file"]) : relFile;
+    entryFile = stepNum === 1 ? relFile : baseFile;
+    // The step is merged into the fixture's stored steps inside updateFixtureManifest's lock.
+    addStep = { step: stepNum, name: stepName || (stepNum === 1 ? "Application" : `Step ${stepNum}`), file: relFile };
+  }
+
   await updateFixtureManifest(manifestPath, {
     portal,
-    file: relFile,
+    file: entryFile,
     host,
     capturedAt,
     sanitizedBy: "extension/scripts/sanitize-fixture.ts",
     sourceKind,
     domFingerprint,
-  });
+  }, { addStep });
 
   console.log(
-    `sanitized ${basename(inputPath)} -> ${outPath} (scripts=${result.stats.scriptsRemoved}, handlers=${result.stats.eventHandlersRemoved}, urls=${result.stats.remoteUrlsStripped}, csrf=${result.stats.csrfTokensRemoved}, state=${result.stats.stateBlocksRemoved}, valuesCleared=${result.stats.valuesCleared}, fingerprint=${domFingerprint})`,
+    `sanitized ${basename(inputPath)} -> ${outPath} (scripts=${result.stats.scriptsRemoved}, handlers=${result.stats.eventHandlersRemoved}, urls=${result.stats.remoteUrlsStripped}, csrf=${result.stats.csrfTokensRemoved}, state=${result.stats.stateBlocksRemoved}, chrome=${result.stats.chromePruned}, widgets=${result.stats.widgetsAnnotated}, valuesCleared=${result.stats.valuesCleared}, fingerprint=${domFingerprint})`,
   );
   return 0;
 }

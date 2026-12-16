@@ -79,7 +79,7 @@ func BoardFromURL(u *url.URL) (b Board, known bool, err error) {
 		b, known, err = spec.MatchURL(u)
 		if known {
 			if err == nil && b.Search != "" {
-				if serr := validateBoardSearch(b.Search); serr != nil {
+				if serr := validateBoardParam("search", b.Search); serr != nil {
 					return Board{}, true, serr
 				}
 			}
@@ -111,9 +111,11 @@ func validateBoardURL(u *url.URL) error {
 	return nil
 }
 
-func validateBoardSearch(s string) error {
+// validateBoardParam bounds a query value a URL matcher keeps on a Board (the
+// search, or a filter such as Jibe's location).
+func validateBoardParam(name, s string) error {
 	if len(s) > MaxSearchLen || !utf8.ValidString(s) || strings.ContainsFunc(s, unicode.IsControl) {
-		return fmt.Errorf("%w: search parameter must be at most %d bytes with no control characters", ErrInvalidBoardURL, MaxSearchLen)
+		return fmt.Errorf("%w: %s parameter must be at most %d bytes with no control characters", ErrInvalidBoardURL, name, MaxSearchLen)
 	}
 	return nil
 }

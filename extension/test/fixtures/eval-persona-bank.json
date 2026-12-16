@@ -22,6 +22,16 @@
     "where-youll-work-from": "Sampleville, CA",
     "arbitration-agreement": "I agree"
   },
+  "documents": {
+    "resume": {
+      "name": "Alex_Sample_Resume.pdf",
+      "body": "Alex Sample - Staff Software Engineer - Go, TypeScript, Distributed Systems"
+    },
+    "cover": {
+      "name": "Alex_Sample_Cover_Letter.pdf",
+      "body": "Dear Hiring Team, I am excited to apply for this engineering role. Best regards, Alex Sample"
+    }
+  },
   "extra_answers": [
     {
       "key": "work authorization",
@@ -46,6 +56,52 @@
       "labels": ["Notice period", "How much notice do you need to give?"],
       "kind": "text",
       "value": ["Two weeks"]
+    },
+    {
+      "key": "privacy consent",
+      "labels": [
+        "I acknowledge the candidate privacy notice",
+        "Candidate privacy policy acknowledgement",
+        "I consent to processing my application data"
+      ],
+      "kind": "checkbox",
+      "value": ["Yes"]
+    },
+    {
+      "key": "technical skills",
+      "labels": ["Technical skills", "Core skills", "Skills"],
+      "kind": "select",
+      "value": ["Go", "TypeScript"]
+    },
+    {
+      "key": "signature date",
+      "labels": ["Signature date", "Date signed"],
+      "kind": "date",
+      "value": ["2099-12-20"]
+    },
+    {
+      "key": "how did you hear about us",
+      "labels": ["How Did You Hear About Us?", "Referral source"],
+      "kind": "select",
+      "value": ["Company Website"]
+    },
+    {
+      "key": "job title",
+      "labels": ["Job Title", "Work Experience Job Title"],
+      "kind": "text",
+      "value": ["Senior Software Engineer"]
+    },
+    {
+      "key": "company",
+      "labels": ["Company", "Work Experience Company"],
+      "kind": "text",
+      "value": ["Example Systems"]
+    },
+    {
+      "key": "work experience from",
+      "labels": ["Work Experience From", "From"],
+      "kind": "date",
+      "value": ["03/2021"]
     }
   ],
   "personal_values": [

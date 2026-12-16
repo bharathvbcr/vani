@@ -433,3 +433,149 @@ describe("sanitize-fixture prefilled user values", () => {
     expect(res.html).not.toContain("Jane");
   });
 });
+
+describe("sanitize-fixture chrome pruning, widget descriptors, and multi-step CLI", () => {
+  test("pruneChrome removes unrelated header/nav/footer/aside chrome while preserving application forms", () => {
+    const raw = `<!doctype html><html><body>
+      <header><nav><a href="#">Careers</a><a href="#">About</a></nav></header>
+      <aside class="sidebar-promo"><p>Join our newsletter!</p></aside>
+      <main><form><label for="fn">First Name</label><input id="fn" name="first_name" type="text"></form></main>
+      <footer><p>Copyright Acme</p></footer>
+    </body></html>`;
+    const res = sanitizeHtml(raw, { pruneChrome: true });
+    expect(res.violations).toEqual([]);
+    expect(res.stats.chromePruned).toBeGreaterThanOrEqual(3);
+    expect(res.html).not.toContain("Join our newsletter!");
+    expect(res.html).not.toContain("Copyright Acme");
+    expect(res.html).toContain('id="fn"');
+  });
+
+  test("annotateWidgets emits declarative data-eval-widget descriptors without triggering violations", () => {
+    const raw = `<!doctype html><html><body><form>
+      <div class="select__control"><input id="loc" role="combobox" aria-autocomplete="list" name="location"></div>
+      <div data-automation-id="file-upload-drop-zone"><input id="res" type="file" name="resume"></div>
+    </form></body></html>`;
+    const res = sanitizeHtml(raw, { annotateWidgets: true });
+    expect(res.violations).toEqual([]);
+    expect(res.stats.widgetsAnnotated).toBeGreaterThanOrEqual(2);
+    expect(res.html).toContain('"kind":"combobox"');
+    expect(res.html).toContain('"kind":"dropzone"');
+  });
+
+  test("CLI supports multi-step capture via --step, --step-name, and --base-file", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vani-multistep-cli-"));
+    try {
+      const s1In = join(dir, "s1.html");
+      const s2In = join(dir, "s2.html");
+      const s1Out = join(dir, "linkedin-test.html");
+      const s2Out = join(dir, "linkedin-test-step2.html");
+      const manifestFile = join(dir, "manifest.json");
+      await writeFile(s1In, `<form><label for="fn">First Name</label><input id="fn" name="first_name"></form>`);
+      await writeFile(s2In, `<form><label for="q1">Work Authorization</label><select id="q1" name="auth"><option>Yes</option></select></form>`);
+
+      expect(await runCli([
+        "--input", s1In, "--portal", "linkedin", "--out", s1Out,
+        "--host", "www.linkedin.com", "--captured-at", "2026-12-15",
+        "--step", "1", "--step-name", "Contact Info", "--manifest", manifestFile,
+      ])).toBe(0);
+
+      expect(await runCli([
+        "--input", s2In, "--portal", "linkedin", "--out", s2Out,
+        "--host", "www.linkedin.com", "--captured-at", "2026-12-15",
+        "--step", "2", "--step-name", "Screening Questions", "--base-file", "linkedin-test.html",
+        "--manifest", manifestFile,
+      ])).toBe(0);
+
+      const manifest = JSON.parse(await readFile(manifestFile, "utf8")) as {
+        fixtures: Array<{ portal: string; file: string; steps?: Array<{ step: number; name: string; file: string }> }>;
+      };
+      expect(manifest.fixtures).toHaveLength(1);
+      expect(manifest.fixtures[0]!.file).toBe("linkedin-test.html");
+      expect(manifest.fixtures[0]!.steps).toEqual([
+        { step: 1, name: "Contact Info", file: "linkedin-test.html" },
+        { step: 2, name: "Screening Questions", file: "linkedin-test-step2.html" },
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("sanitize-fixture review fixes (PR #687)", () => {
+  test("pruneChrome reads a nested chrome element whole and keeps the controls in it", () => {
+    const raw = `<form><aside><label for="name">Name</label><aside>Help</aside><input id="name" name="nm"></aside></form>`;
+    const res = sanitizeHtml(raw, { pruneChrome: true });
+    expect(res.html).toContain('<label for="name">Name</label>');
+    expect(res.html).toContain('id="name"');
+    expect(res.html.match(/<aside\b/g)?.length ?? 0).toBe(res.html.match(/<\/aside>/g)?.length ?? 0);
+  });
+
+  test("pruneChrome keeps chrome holding an ARIA control, a button or an editable region, and still prunes plain chrome", () => {
+    const raw = `<form>
+      <aside><div role="radiogroup" aria-label="Relocate"><div role="radio" aria-checked="false">Yes</div></div></aside>
+      <nav><button type="button">Next</button></nav>
+      <aside><div contenteditable="true">notes</div></aside>
+      <footer><p>Copyright Acme</p></footer>
+    </form>`;
+    const res = sanitizeHtml(raw, { pruneChrome: true });
+    expect(res.html).toContain('role="radiogroup"');
+    expect(res.html).toContain(">Next</button>");
+    expect(res.html).toContain('contenteditable="true"');
+    expect(res.html).not.toContain("Copyright Acme");
+    expect(res.stats.chromePruned).toBe(1);
+  });
+
+  test("an invalid --step is refused before the destination or manifest is written", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vani-step-validate-"));
+    try {
+      const input = join(dir, "in.html");
+      const out = join(dir, "out.html");
+      const manifestFile = join(dir, "manifest.json");
+      await writeFile(input, `<form><input id="fn" name="first_name"></form>`);
+      await writeFile(out, "previous fixture");
+      for (const bad of ["0", "2.5", "2junk", "-1", "9007199254740993"]) {
+        await expect(runCli(["--input", input, "--portal", "lever", "--out", out, "--manifest", manifestFile, "--step", bad])).rejects.toThrow(/--step/);
+        expect(await readFile(out, "utf8")).toBe("previous fixture");
+        await expect(readFile(manifestFile, "utf8")).rejects.toThrow();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a later step joins the --base-file fixture's steps, not another fixture of the same portal", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vani-base-file-"));
+    try {
+      const manifestFile = join(dir, "manifest.json");
+      const common = { portal: "linkedin", host: "www.linkedin.com", capturedAt: "2026-12-11", sanitizedBy: "cli" };
+      await updateFixtureManifest(manifestFile, { ...common, file: "a.html", steps: [{ step: 1, name: "One", file: "a.html" }, { step: 2, name: "Two", file: "a-step2.html" }] });
+      await updateFixtureManifest(manifestFile, { ...common, file: "b.html", steps: [{ step: 1, name: "One", file: "b.html" }] });
+      const input = join(dir, "in.html");
+      await writeFile(input, `<form><input id="q" name="q"></form>`);
+      expect(await runCli(["--input", input, "--portal", "linkedin", "--out", join(dir, "b-step2.html"), "--host", "www.linkedin.com",
+        "--captured-at", "2026-12-15", "--step", "2", "--step-name", "Two", "--base-file", "b.html", "--manifest", manifestFile])).toBe(0);
+      const m = JSON.parse(await readFile(manifestFile, "utf8")) as { fixtures: Array<{ file: string; steps?: Array<{ step: number; file: string }> }> };
+      expect(m.fixtures.find(f => f.file === "a.html")?.steps?.map(s => s.file)).toEqual(["a.html", "a-step2.html"]);
+      expect(m.fixtures.find(f => f.file === "b.html")?.steps?.map(s => s.file)).toEqual(["b.html", "b-step2.html"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("two step captures for one fixture running together both stay recorded", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vani-step-race-"));
+    try {
+      const manifestFile = join(dir, "manifest.json");
+      const input = join(dir, "in.html");
+      await writeFile(input, `<form><input id="q" name="q"></form>`);
+      const cap = (step: number, out: string) => runCli(["--input", input, "--portal", "lever", "--out", join(dir, out), "--host", "jobs.lever.co",
+        "--captured-at", "2026-12-15", "--step", String(step), "--base-file", "lever-x.html", "--manifest", manifestFile]);
+      expect(await cap(1, "lever-x.html")).toBe(0);
+      expect(await Promise.all([cap(2, "lever-x-step2.html"), cap(3, "lever-x-step3.html")])).toEqual([0, 0]);
+      const m = JSON.parse(await readFile(manifestFile, "utf8")) as { fixtures: Array<{ file: string; steps?: Array<{ step: number }> }> };
+      expect(m.fixtures.find(f => f.file === "lever-x.html")?.steps?.map(s => s.step)).toEqual([1, 2, 3]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

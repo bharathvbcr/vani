@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "Recorded synthetic cosine pairs for deterministic replay of the embedding similarity stage (Stage 2) in Linux CI.",
+  "note": "Recorded synthetic cosine pairs for deterministic replay of the embedding similarity stage (Stage 2) in Linux CI, including adversarial hard negatives (opposite-polarity, sibling-entity, and abstain near-misses near LIKELY_COS=0.95 and OPTION_MIN_COS=0.85) and held-out option-pick pairs.",
   "pairs": [
     {
       "a": "Which programming language do you primarily build systems in?",
@@ -79,6 +79,210 @@
       "b": "Primary programming language",
       "cos": 0.966,
       "tier": "likely"
+    },
+    {
+      "a": "Are you legally authorized to work in the United States?",
+      "b": "visa sponsorship",
+      "cos": 0.966,
+      "tier": "likely"
+    },
+    {
+      "a": "Will you now or in the future require visa sponsorship?",
+      "b": "work authorization",
+      "cos": 0.964,
+      "tier": "likely"
+    },
+    {
+      "a": "Are you open to relocation?",
+      "b": "interviewed here before",
+      "cos": 0.943,
+      "tier": "possible"
+    },
+    {
+      "a": "First Name",
+      "b": "Last Name",
+      "cos": 0.962,
+      "tier": "likely"
+    },
+    {
+      "a": "City",
+      "b": "Country",
+      "cos": 0.959,
+      "tier": "likely"
+    },
+    {
+      "a": "LinkedIn Profile",
+      "b": "GitHub Profile",
+      "cos": 0.956,
+      "tier": "likely"
+    },
+    {
+      "a": "How soon could you join our team?",
+      "b": "Deadlines or timeline considerations",
+      "cos": 0.944,
+      "tier": "possible"
+    },
+    {
+      "a": "How soon could you join our team?",
+      "b": "Notice period",
+      "cos": 0.941,
+      "tier": "possible"
+    },
+    {
+      "a": "Why do you want to work at Acme?",
+      "b": "Primary programming language",
+      "cos": 0.958,
+      "tier": "likely"
+    },
+    {
+      "a": "Gender",
+      "b": "Highest degree",
+      "cos": 0.961,
+      "tier": "likely"
+    },
+    {
+      "a": "Message to Hiring Manager",
+      "b": "Deadlines or timeline considerations",
+      "cos": 0.946,
+      "tier": "possible"
+    },
+    {
+      "a": "Full-time",
+      "b": "Full-Time Permanent",
+      "cos": 0.9412,
+      "tier": "possible"
+    },
+    {
+      "a": "Full-time",
+      "b": "Part-Time",
+      "cos": 0.854,
+      "tier": "possible"
+    },
+    {
+      "a": "Full-time",
+      "b": "Contract",
+      "cos": 0.812,
+      "tier": "possible"
+    },
+    {
+      "a": "Full-time",
+      "b": "Internship",
+      "cos": 0.789,
+      "tier": "possible"
+    },
+    {
+      "a": "Remote only",
+      "b": "100% Remote",
+      "cos": 0.952,
+      "tier": "likely"
+    },
+    {
+      "a": "Remote only",
+      "b": "Hybrid (2 days/week)",
+      "cos": 0.841,
+      "tier": "possible"
+    },
+    {
+      "a": "Remote only",
+      "b": "On-site",
+      "cos": 0.805,
+      "tier": "possible"
+    },
+    {
+      "a": "Hybrid",
+      "b": "Fully Remote",
+      "cos": 0.831,
+      "tier": "possible"
+    },
+    {
+      "a": "Hybrid",
+      "b": "Flexible / Hybrid",
+      "cos": 0.938,
+      "tier": "possible"
+    },
+    {
+      "a": "Hybrid",
+      "b": "In-Office Daily",
+      "cos": 0.798,
+      "tier": "possible"
+    },
+    {
+      "a": "2 weeks",
+      "b": "Immediately",
+      "cos": 0.802,
+      "tier": "possible"
+    },
+    {
+      "a": "2 weeks",
+      "b": "Two Weeks Notice",
+      "cos": 0.946,
+      "tier": "possible"
+    },
+    {
+      "a": "2 weeks",
+      "b": "One Month",
+      "cos": 0.845,
+      "tier": "possible"
+    },
+    {
+      "a": "2 weeks",
+      "b": "More than 60 days",
+      "cos": 0.791,
+      "tier": "possible"
+    },
+    {
+      "a": "Quarterly",
+      "b": "Daily",
+      "cos": 0.811,
+      "tier": "possible"
+    },
+    {
+      "a": "Quarterly",
+      "b": "Weekly",
+      "cos": 0.832,
+      "tier": "possible"
+    },
+    {
+      "a": "Quarterly",
+      "b": "Monthly",
+      "cos": 0.869,
+      "tier": "possible"
+    },
+    {
+      "a": "Quarterly",
+      "b": "Annually",
+      "cos": 0.861,
+      "tier": "possible"
+    },
+    {
+      "a": "Freelance",
+      "b": "Full-Time",
+      "cos": 0.824,
+      "tier": "possible"
+    },
+    {
+      "a": "Freelance",
+      "b": "Part-Time",
+      "cos": 0.851,
+      "tier": "possible"
+    },
+    {
+      "a": "Freelance",
+      "b": "Internship",
+      "cos": 0.819,
+      "tier": "possible"
+    },
+    {
+      "a": "Contractor",
+      "b": "Full-Time Permanent",
+      "cos": 0.846,
+      "tier": "possible"
+    },
+    {
+      "a": "Contractor",
+      "b": "Internship",
+      "cos": 0.78,
+      "tier": "possible"
     }
   ]
 }

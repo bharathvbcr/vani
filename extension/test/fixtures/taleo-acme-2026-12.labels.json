@@ -4,7 +4,7 @@
   "fixture": "taleo-acme-2026-12.html",
   "host": "acme.taleo.net",
   "fields": [
-    { "step": 1, "match_name": "resumeFile", "match_label": "Resume", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "step": 1, "match_name": "resumeFile", "match_label": "Resume", "category": "file_upload", "expected": ["Alex_Sample_Resume.pdf"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
     { "step": 1, "match_name": "transcriptFile", "match_label": "Transcript (Optional)", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
     { "step": 1, "match_name": "et-ef-content-ftf-gp-j_id_id16pc9-page_0-cpi-cfrmsub-frm-dv_cs_candidate_personal_info_FirstName", "match_label": "First Name", "category": "personal", "expected": ["Alex"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
     { "step": 1, "match_name": "et-ef-content-ftf-gp-j_id_id16pc9-page_0-cpi-cfrmsub-frm-dv_cs_candidate_personal_info_LastName", "match_label": "Last Name", "category": "personal", "expected": ["Sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
@@ -19,6 +19,8 @@
     { "step": 1, "match_name": "eeo_gender", "match_label": "Gender", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
     { "step": 2, "match_name": "noticeWindow", "match_label": "Required transition notice window", "category": "standard", "expected": ["Two weeks"], "abstain": false, "personal": false, "held_out": true, "expected_stage": "embedding" },
     { "step": 2, "match_name": "startAvailability", "match_label": "How soon could you join our team?", "category": "standard", "expected": ["Two weeks"], "abstain": false, "personal": false, "held_out": true, "expected_stage": "rework" },
-    { "step": 2, "match_name": "arbitrationAgreement", "match_label": "Arbitration Agreement", "category": "legal", "expected": ["I agree"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" }
+    { "step": 2, "match_name": "arbitrationAgreement", "match_label": "Arbitration Agreement", "category": "legal", "expected": ["I agree"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "signatureDate", "match_label": "Signature date", "category": "standard", "widget": "date", "expected": ["2099-12-20"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "privacyConsent", "match_label": "I acknowledge the candidate privacy notice", "category": "legal", "widget": "checkbox", "expected": ["Yes"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" }
   ]
 }

@@ -32,20 +32,22 @@
           <input id="wd-city" data-automation-id="addressSection_city" name="addressSection_city" type="text" autocomplete="address-level2" value="">
         </div>
         <div class="field" data-automation-id="formField-countryDropdown">
-          <label for="wd-country">Country</label>
-          <select id="wd-country" data-automation-id="countryDropdown" name="country" autocomplete="country-name">
-            <option value="">Select...</option>
-            <option value="United States">United States</option>
-            <option value="Canada">Canada</option>
-            <option value="United Kingdom">United Kingdom</option>
-          </select>
+          <label id="wd-country-label" for="wd-country">Country</label>
+          <button id="wd-country" type="button" data-automation-id="countryDropdown" name="country" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="wd-country-label" data-eval-widget='{"kind":"listbox","options":["United States","Canada","United Kingdom","Germany","India","Australia"]}'>Select One</button>
         </div>
       </section>
       <section data-automation-id="myExperienceSection">
         <h2>My Experience</h2>
-        <div class="field" data-automation-id="formField-resume">
+        <div class="field" data-automation-id="attachments-FileUpload">
           <label for="wd-resume">Resume / CV<span aria-hidden="true">*</span></label>
-          <input id="wd-resume" data-automation-id="file-upload-input-ref" name="resume" type="file" required>
+          <div data-automation-id="file-upload-drop-zone">
+            <button type="button" data-automation-id="select-files">Select files</button>
+            <input id="wd-resume" data-automation-id="file-upload-input-ref" name="resume" type="file" accept=".pdf,.doc,.docx" required data-eval-widget='{"kind":"dropzone","previewMode":"workday","clearInput":true}'>
+          </div>
+        </div>
+        <div data-automation-id="Work-Experience" role="group" aria-labelledby="wd-work-exp-heading">
+          <h3 id="wd-work-exp-heading">Work Experience</h3>
+          <button type="button" data-automation-id="add-button" data-eval-widget='{"kind":"repeater","sectionSlug":"Work-Experience","sectionName":"Work Experience","entryPrefix":"workExperience","fields":[{"name":"jobTitle","label":"Job Title*","tag":"input","type":"text","required":true},{"name":"companyName","label":"Company*","tag":"input","type":"text","required":true},{"name":"startDate","label":"From*","tag":"split-date","month":true,"required":true}]}'>Add</button>
         </div>
         <div class="field" data-automation-id="formField-linkedinQuestion">
           <label for="wd-linkedin">LinkedIn URL</label>
@@ -95,6 +97,17 @@
             <option value="Yes">Yes</option>
             <option value="No">No</option>
           </select>
+        </div>
+        <div class="field" data-automation-id="formField-sourcePrompt">
+          <label id="wd-source-label" for="wd-source-input">How Did You Hear About Us?</label>
+          <div data-automation-id="multiSelectContainer" id="wd-source" data-wd="source" data-uxi-widget-type="multiselect" data-eval-widget='{"kind":"prompt","multi":false,"catalog":[{"label":"Company Website","kind":"leaf"},{"label":"Job Board","kind":"leaf"},{"label":"Social Media","kind":"category"}]}'>
+            <div data-automation-id="multiselectInputContainer">
+              <input id="wd-source-input" name="referralSource" type="text" autocomplete="off" data-uxi-widget-type="selectinput" data-uxi-multiselect-id="wd-source" aria-labelledby="wd-source-label" placeholder="Search" value="">
+              <div data-automation-id="promptAriaInstruction" aria-hidden="true">0 items selected</div>
+            </div>
+            <ul role="listbox" data-automation-id="selectedItemList" data-uxi-widget-type="selectinputlist"></ul>
+            <span data-automation-id="promptIcon" data-uxi-widget-type="selectinputicon"></span>
+          </div>
         </div>
         <div class="field" data-automation-id="formField-whyAcme">
           <label for="wd-why">Why do you want to work at Acme?</label>

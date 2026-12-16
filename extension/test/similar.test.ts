@@ -619,3 +619,152 @@ describe("the guard words are fieldtriage's own", () => {
     for (const [k, v] of Object.entries(FIELDTRIAGE_GUARD)) expect([k, lits[k]]).toEqual([k, v]);
   });
 });
+
+describe("eval-similar-replay.json: adversarial hard negatives and held-out option-pick replay", async () => {
+  const replay = await Bun.file(new URL("./fixtures/eval-similar-replay.json", import.meta.url)).json() as {
+    version: number;
+    pairs: Array<{ a: string; b: string; cos: number; tier: "likely" | "possible" }>;
+  };
+
+  function replayHost(likelyCutoff = LIKELY_COS) {
+    const lookup = new Map<string, { cos: number; tier: "likely" | "possible" }>();
+    for (const p of replay.pairs) {
+      lookup.set(`${p.a.toLowerCase()}\0${p.b.toLowerCase()}`, { cos: p.cos, tier: p.tier });
+      lookup.set(`${p.b.toLowerCase()}\0${p.a.toLowerCase()}`, { cos: p.cos, tier: p.tier });
+    }
+    return async (req: SimilarRequest): Promise<unknown> => {
+      const pairs: Array<{ a: number; b: number; cos: number; tier: "likely" | "possible" }> = [];
+      for (let a = 0; a < req.split; a++) {
+        for (let b = req.split; b < req.texts.length; b++) {
+          const hit = lookup.get(`${req.texts[a]!.toLowerCase()}\0${req.texts[b]!.toLowerCase()}`);
+          if (hit && hit.cos >= req.minCos) {
+            const tier = hit.cos >= likelyCutoff ? "likely" : "possible";
+            pairs.push({ a, b, cos: hit.cos, tier });
+          }
+        }
+      }
+      return { available: true, split: req.split, private: req.private, pairs };
+    };
+  }
+
+  test("contains adversarial hard negatives for opposite-polarity, sibling-entity, and abstain near-miss pairs", () => {
+    const hasPair = (a: string, b: string) => replay.pairs.some(
+      p => (p.a.toLowerCase() === a.toLowerCase() && p.b.toLowerCase() === b.toLowerCase()) ||
+        (p.a.toLowerCase() === b.toLowerCase() && p.b.toLowerCase() === a.toLowerCase()),
+    );
+    // Opposite-polarity
+    expect(hasPair("Are you legally authorized to work in the United States?", "visa sponsorship")).toBe(true);
+    expect(hasPair("Will you now or in the future require visa sponsorship?", "work authorization")).toBe(true);
+    // Sibling entities
+    expect(hasPair("First Name", "Last Name")).toBe(true);
+    expect(hasPair("How soon could you join our team?", "Deadlines or timeline considerations")).toBe(true);
+    // Abstain near-misses near LIKELY_COS (0.95) and OPTION_MIN_COS (0.85)
+    expect(hasPair("Why do you want to work at Acme?", "Primary programming language")).toBe(true);
+    expect(hasPair("Message to Hiring Manager", "Deadlines or timeline considerations")).toBe(true);
+    expect(hasPair("Freelance", "Part-Time")).toBe(true);
+    expect(hasPair("Contractor", "Full-Time Permanent")).toBe(true);
+  });
+
+  test("production guards and LIKELY_COS keep all adversarial hard negatives unfilled", async () => {
+    const bank = bankOf(
+      answer("primary programming language", ["Go"], { labels: ["Primary programming language"] }),
+      answer("highest degree", ["Master's"], { labels: ["Highest degree"] }),
+      answer("notice period", ["Two weeks"], { labels: ["Notice period"] }),
+      answer("deadlines or timeline considerations", ["None"], { labels: ["Deadlines or timeline considerations"] }),
+      answer("visa sponsorship", ["No"], { labels: ["visa sponsorship"] }),
+      answer("work authorization", ["Yes"], { labels: ["work authorization"] }),
+      answer("last name", ["Sample"], { labels: ["Last Name"] }),
+      answer("country", ["United States"], { labels: ["Country"] }),
+      answer("github profile", ["https://github.com/alex-sample"], { labels: ["GitHub Profile"] }),
+    );
+    const rs = [
+      field("auth", "Are you legally authorized to work in the United States?"),
+      field("spon", "Will you now or in the future require visa sponsorship?"),
+      field("fn", "First Name"),
+      field("city", "City"),
+      field("li", "LinkedIn Profile"),
+      field("join", "How soon could you join our team?"),
+      field("why", "Why do you want to work at Acme?", { kind: "textarea" }),
+      field("gen", "Gender"),
+      field("msg", "Message to Hiring Manager", { kind: "textarea" }),
+    ];
+    const matches = matchAll(rs, bank, HOST);
+    const before = rs.map(r => matches.get(r));
+    const report = await settleBySimilarity(rs, matches, replayHost(LIKELY_COS), { bank, host: HOST });
+    expect(rs.map(r => matches.get(r))).toEqual(before);
+    expect(report).toMatchObject({ matched: 0, same: 0, picked: 0 });
+  });
+
+  test("loosening LIKELY_COS causes near-miss sibling-entity and abstain pairs to falsely fill", async () => {
+    const bank = bankOf(
+      answer("deadlines or timeline considerations", ["None"], { labels: ["Deadlines or timeline considerations"] }),
+    );
+    const rs = [
+      field("join", "How soon could you join our team?"),
+      field("msg", "Message to Hiring Manager", { kind: "textarea" }),
+    ];
+    // Simulate loosening LIKELY_COS from 0.95 to 0.94: host returns near-miss pairs as "likely" even when minCos is 0.94.
+    const loosenedCutoff = 0.94;
+    const loosenedHost = async (req: SimilarRequest) => replayHost(loosenedCutoff)({ ...req, minCos: loosenedCutoff });
+    const matches = matchAll(rs, bank, HOST);
+    await settleBySimilarity(rs, matches, loosenedHost, { bank, host: HOST });
+    // Both near-misses now falsely fill "None", proving loosening LIKELY_COS fails the gate.
+    expect(matches.get(rs[0]!)).toMatchObject({ value: ["None"] });
+    expect(matches.get(rs[1]!)).toMatchObject({ value: ["None"] });
+  });
+
+  test("disabling similarAllowed exposes opposite-polarity, personal-sibling, and guarded-abstain pairs to false fills", () => {
+    const guardedCases: Array<[FieldInfo, string]> = [
+      [field("auth", "Are you legally authorized to work in the United States?").info, "visa sponsorship"],
+      [field("spon", "Will you now or in the future require visa sponsorship?").info, "work authorization"],
+      [field("fn", "First Name").info, "Last Name"],
+      [field("city", "City").info, "Country"],
+      [field("why", "Why do you want to work at Acme?", { kind: "textarea" }).info, "Primary programming language"],
+      [field("gen", "Gender").info, "Highest degree"],
+    ];
+    for (const [info, bankWording] of guardedCases) {
+      // Production guard blocks all of them.
+      expect(similarAllowed(info)).toBe(false);
+      // Every one of them has a >= LIKELY_COS "likely" adversarial pair in eval-similar-replay.json,
+      // so disabling similarAllowed immediately causes a false fill.
+      const hit = replay.pairs.find(
+        p => p.a.toLowerCase() === info.label.toLowerCase() && p.b.toLowerCase() === bankWording.toLowerCase(),
+      );
+      expect(hit).toBeDefined();
+      expect(hit!.cos).toBeGreaterThanOrEqual(LIKELY_COS);
+      expect(hit!.tier).toBe("likely");
+    }
+  });
+
+  test("held-out option-pick replay through settleBySimilarity and optionPicker picks right options and abstains on near-misses", async () => {
+    const positiveCases: Array<{ label: string; key: string; saved: string; options: string[]; want: string; stage2Only: boolean }> = [
+      { label: "Employment Type", key: "employment type", saved: "Full-time", options: ["Full-Time Permanent", "Part-Time", "Contract", "Internship"], want: "Full-Time Permanent", stage2Only: false },
+      { label: "Work Mode", key: "work mode", saved: "Remote only", options: ["100% Remote", "Hybrid (2 days/week)", "On-site"], want: "100% Remote", stage2Only: true },
+      { label: "Office Preference", key: "office preference", saved: "Hybrid", options: ["Fully Remote", "Flexible / Hybrid", "In-Office Daily"], want: "Flexible / Hybrid", stage2Only: false },
+      { label: "Notice Period", key: "notice period", saved: "2 weeks", options: ["Immediately", "Two Weeks Notice", "One Month", "More than 60 days"], want: "Two Weeks Notice", stage2Only: true },
+    ];
+    for (const c of positiveCases) {
+      const pick = optionPicker(replayHost(), emptyReport());
+      expect(await pick(c.saved, c.options, field(c.key, c.label, { kind: "select", options: c.options }).info)).toBe(c.want);
+      if (c.stage2Only) {
+        const bank = bankOf(answer(c.key, [c.saved], { kind: "select", labels: [c.label], updatedAt: new Date().toISOString() }));
+        const r = field(c.key, c.label, { kind: "select", options: c.options });
+        const matches = matchAll([r], bank, HOST);
+        expect(matches.get(r)).toBeNull();
+        const report = await settleBySimilarity([r], matches, replayHost(), { bank, host: HOST });
+        expect(matches.get(r)).toMatchObject({ value: [c.want], review: true, meaning: true });
+        expect(report.picked).toBe(1);
+      }
+    }
+
+    const abstainCases: Array<{ label: string; saved: string; options: string[] }> = [
+      { label: "Billing Cadence", saved: "Quarterly", options: ["Daily", "Weekly", "Monthly", "Annually"] },
+      { label: "Work Arrangement", saved: "Freelance", options: ["Full-Time", "Part-Time", "Internship"] },
+      { label: "Engagement Type", saved: "Contractor", options: ["Full-Time Permanent", "Internship"] },
+    ];
+    for (const c of abstainCases) {
+      const pick = optionPicker(replayHost(), emptyReport());
+      expect(await pick(c.saved, c.options, field("opt", c.label, { kind: "select", options: c.options }).info)).toBeNull();
+    }
+  });
+});

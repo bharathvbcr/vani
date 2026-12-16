@@ -6,6 +6,8 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type FixtureManifest, scanFixtureViolations } from "../scripts/sanitize-fixture";
+import { ageOf } from "../src/match";
+import type { Answer, FieldInfo } from "../src/types";
 
 const FIXTURES_DIR = join(import.meta.dir, "fixtures");
 
@@ -28,6 +30,8 @@ const REQUIRED_PORTALS = [
   "taleo",
   "bamboohr",
   "rippling",
+  "linkedin",
+  "indeed",
 ] as const;
 
 // Portals whose fixture is an ordered multi-step flow (manifest "steps"); the eval runner carries the bank across steps and
@@ -50,8 +54,8 @@ describe("extension/test/fixtures/ guardrail", () => {
     .filter(f => f.endsWith(".labels.json") || f.startsWith("eval-") && f.endsWith(".json"))
     .sort();
 
-  test("fixtures directory contains sanitized HTML fixtures and .labels.json for all ten target ATS portals", () => {
-    expect(htmlFiles.length).toBeGreaterThanOrEqual(10);
+  test("fixtures directory contains sanitized HTML fixtures and .labels.json for all twelve target ATS portals", () => {
+    expect(htmlFiles.length).toBeGreaterThanOrEqual(24);
     const manifestPath = join(FIXTURES_DIR, "manifest.json");
     expect(existsSync(manifestPath)).toBe(true);
 
@@ -79,11 +83,13 @@ describe("extension/test/fixtures/ guardrail", () => {
       const reworkCount = fillable.filter(f => f.expected_stage === "rework").length;
       const heldOutCount = fillable.filter(f => f.held_out === true).length;
       const legalCount = labels.fields.filter(f => f.category === "legal").length;
+      const fileUploadCount = labels.fields.filter(f => f.category === "file_upload").length;
       expect(deterministicCount, `${entry.portal}: missing deterministic label`).toBeGreaterThan(0);
       expect(embeddingCount, `${entry.portal}: missing embedding label`).toBeGreaterThan(0);
       expect(reworkCount, `${entry.portal}: missing rework label`).toBeGreaterThan(0);
       expect(heldOutCount, `${entry.portal}: missing held_out label`).toBeGreaterThan(0);
       expect(legalCount, `${entry.portal}: missing legal label`).toBeGreaterThan(0);
+      expect(fileUploadCount, `${entry.portal}: missing file_upload label`).toBeGreaterThan(0);
 
       const steps = entry.steps ?? [];
       if (steps.length <= 1) {
@@ -129,4 +135,28 @@ describe("extension/test/fixtures/ guardrail", () => {
       expect(violations).toEqual([]);
     });
   }
+});
+
+// Fill refuses a saved date that has gone by for a question that wants today's or a later date (match.ts ageOf). A
+// fixture date close to the real calendar is a time bomb: once the day passes, every portal's eval loses the field and
+// the gate fails. Every dated eval answer must stay current for at least a year from the day the tests run.
+describe("eval persona dates do not expire with the calendar", () => {
+  test("no dated answer reads as past within a year", () => {
+    const bank = JSON.parse(readFileSync(join(FIXTURES_DIR, "eval-persona-bank.json"), "utf8")) as {
+      extra_answers: Array<{ key: string; labels: string[]; kind: FieldInfo["kind"]; value: string[] }>;
+    };
+    const yearAhead = Date.now() + 366 * 86_400_000;
+    const dated = bank.extra_answers.filter(a => a.kind === "date");
+    expect(dated.length).toBeGreaterThan(0);
+    for (const a of dated) {
+      const answer: Answer = {
+        key: a.key, labels: a.labels, kind: a.kind, value: a.value, sensitivity: "standard", signatures: [],
+        uses: 1, fills: 0, updatedAt: "2026-12-12T12:00:00.000Z", review: false,
+      };
+      for (const label of a.labels) {
+        const field: FieldInfo = { kind: "date", label, name: "", autocomplete: "", automationId: "", options: [], required: false, value: [] };
+        expect({ label, age: ageOf(field, "", undefined, answer, a.value, yearAhead) }).not.toEqual({ label, age: "past" });
+      }
+    }
+  });
 });

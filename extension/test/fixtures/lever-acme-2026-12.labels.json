@@ -4,7 +4,7 @@
   "fixture": "lever-acme-2026-12.html",
   "host": "jobs.lever.co",
   "fields": [
-    { "step": 1, "match_name": "resume", "match_label": "Resume/CV✱ ATTACH RESUME/CV", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "step": 1, "match_name": "resume", "match_label": "Resume/CV✱ ATTACH RESUME/CV", "category": "file_upload", "expected": ["Alex_Sample_Resume.pdf"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
     { "step": 1, "match_name": "firstName", "match_label": "First name✱", "category": "personal", "expected": ["Alex"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
     { "step": 1, "match_name": "lastName", "match_label": "Last name✱", "category": "personal", "expected": ["Sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
     { "step": 1, "match_name": "email", "match_label": "Email✱", "category": "personal", "expected": ["alex.sample@example.invalid"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
@@ -19,6 +19,8 @@
     { "step": 1, "match_name": "eeo[gender]", "match_label": "Gender", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
     { "step": 2, "match_name": "educationLevel", "match_label": "What is your highest completed academic degree?", "category": "standard", "expected": ["Master's Degree"], "abstain": false, "personal": false, "held_out": true, "expected_stage": "embedding" },
     { "step": 2, "match_name": "startAvailability", "match_label": "How soon could you join our team?", "category": "standard", "expected": ["Two weeks"], "abstain": false, "personal": false, "held_out": true, "expected_stage": "rework" },
-    { "step": 2, "match_name": "arbitrationAgreement", "match_label": "Arbitration Agreement", "category": "legal", "expected": ["I agree"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" }
+    { "step": 2, "match_name": "arbitrationAgreement", "match_label": "Arbitration Agreement", "category": "legal", "expected": ["I agree"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "signatureDate", "match_label": "Signature date", "category": "standard", "widget": "date", "expected": ["2099-12-20"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "privacyConsent", "match_label": "I acknowledge the candidate privacy notice", "category": "legal", "widget": "checkbox", "expected": ["Yes"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" }
   ]
 }

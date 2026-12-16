@@ -28,6 +28,8 @@ const (
 	// encoded pair takes under 64 bytes, so a reply inside this count stays inside the byte cap.
 	maxSimilarPairs    = maxSimilarReplyBytes / 64
 	bridgeProxyTimeout = 30 * time.Second
+	// maxReworkTimeout bounds one live rework turn (BridgeOptions.ReworkTimeout).
+	maxReworkTimeout = 10 * time.Minute
 )
 
 // errTooManyPairs reports a replay /similar request whose matches exceed maxSimilarPairs.
@@ -54,6 +56,12 @@ type BridgeOptions struct {
 	ReplayFile        string
 	SimilarReplayFile string
 	LiveSimilarURL    string
+	// ReworkAsker, in ModeLive, answers /autofill with a real model instead of the replay.
+	ReworkAsker PortalAsker
+	// ReworkTimeout is the longest one live rework turn may take. It is required with
+	// ReworkAsker: the server's write deadline is raised to cover it, or a slow model turn
+	// would be cut off mid-reply and read by the extension as an unreachable bridge.
+	ReworkTimeout time.Duration
 }
 
 // EvalBridgeServer serves deterministic /similar and /autofill loopback endpoints for
@@ -211,13 +219,28 @@ func StartEvalBridgeServer(ctx context.Context, opts BridgeOptions) (*EvalBridge
 		}
 	}
 
-	handler := newBridgeHandler(similarLookup, reworkReplay, opts.LiveSimilarURL, proxy)
+	var liveReworkAsker PortalAsker
+	if opts.ReworkAsker != nil {
+		if opts.Mode != ModeLive {
+			return nil, fmt.Errorf("eval bridge: a live rework asker needs --mode %s, not %q", ModeLive, opts.Mode)
+		}
+		if opts.ReworkTimeout <= 0 || opts.ReworkTimeout > maxReworkTimeout {
+			return nil, fmt.Errorf("eval bridge: live rework timeout %s outside (0, %s]", opts.ReworkTimeout, maxReworkTimeout)
+		}
+		liveReworkAsker = opts.ReworkAsker
+	}
+
+	handler := newBridgeHandler(similarLookup, reworkReplay, opts.LiveSimilarURL, proxy, liveReworkAsker)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("eval bridge: listen: %w", err)
 	}
 	srv := newBridgeHTTPServer(handler)
+	if liveReworkAsker != nil {
+		// The /autofill reply is written only after the model turn ends.
+		srv.WriteTimeout = max(srv.WriteTimeout, opts.ReworkTimeout+30*time.Second)
+	}
 	go func() {
 		_ = srv.Serve(ln)
 	}()
@@ -248,6 +271,16 @@ func newBridgeHTTPServer(h http.Handler) *http.Server {
 	}
 }
 
+// writeBridgeError writes a JSON {error, code} response for every bridge error path.
+func writeBridgeError(w http.ResponseWriter, status int, code, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"error": msg,
+		"code":  code,
+	})
+}
+
 // loopbackOnly refuses a caller that is not on this machine, and a request whose Host is not a
 // loopback name or literal (a page that rebinds its own name to 127.0.0.1 still sends its own
 // name as Host). The listener binds 127.0.0.1 already; this is the second, request-level check.
@@ -255,7 +288,7 @@ func loopbackOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		remote, _, err := net.SplitHostPort(r.RemoteAddr)
 		if err != nil || !egress.IsLoopbackHost(remote) {
-			http.Error(w, "eval bridge answers loopback callers only", http.StatusForbidden)
+			writeBridgeError(w, http.StatusForbidden, "forbidden", "eval bridge answers loopback callers only")
 			return
 		}
 		host := r.Host
@@ -263,7 +296,7 @@ func loopbackOnly(next http.Handler) http.Handler {
 			host = h
 		}
 		if !egress.IsLoopbackHost(host) {
-			http.Error(w, "eval bridge answers loopback hosts only", http.StatusMisdirectedRequest)
+			writeBridgeError(w, http.StatusMisdirectedRequest, "misdirected_request", "eval bridge answers loopback hosts only")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -282,42 +315,42 @@ func readBounded(body io.Reader, limit int64) ([]byte, bool, error) {
 	return raw, false, nil
 }
 
-func newBridgeHandler(similarLookup map[string]SimilarReplayEntry, reworkReplay ReplayReworkFile, liveSimilarURL string, proxy *egress.Loopback) http.Handler {
+func newBridgeHandler(similarLookup map[string]SimilarReplayEntry, reworkReplay ReplayReworkFile, liveSimilarURL string, proxy *egress.Loopback, liveReworkAsker PortalAsker) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/similar", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			writeBridgeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 			return
 		}
 		body, tooLarge, err := readBounded(r.Body, maxSimilarBodyBytes)
 		if err != nil {
-			http.Error(w, "read body failed", http.StatusBadRequest)
+			writeBridgeError(w, http.StatusBadRequest, "bad_request", "read body failed")
 			return
 		}
 		if tooLarge {
-			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+			writeBridgeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request too large")
 			return
 		}
 		var req similarReq
 		if err := json.Unmarshal(body, &req); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
+			writeBridgeError(w, http.StatusBadRequest, "bad_request", "invalid json")
 			return
 		}
 		if err := validSimilarReq(req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeBridgeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
 		if proxy != nil {
 			upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, liveSimilarURL, bytes.NewReader(body))
 			if err != nil {
-				http.Error(w, "build live similar request failed", http.StatusInternalServerError)
+				writeBridgeError(w, http.StatusInternalServerError, "internal_error", "build live similar request failed")
 				return
 			}
 			upReq.Header.Set("Content-Type", "application/json")
 			upResp, err := proxy.Do(r.Context(), upReq)
 			if err != nil {
-				http.Error(w, "live similar server unreachable", http.StatusBadGateway)
+				writeBridgeError(w, http.StatusBadGateway, "bad_gateway", "live similar server unreachable")
 				return
 			}
 			defer upResp.Body.Close()
@@ -325,7 +358,7 @@ func newBridgeHandler(similarLookup map[string]SimilarReplayEntry, reworkReplay 
 			// truncated 200 the extension would try to parse.
 			reply, err := io.ReadAll(upResp.Body)
 			if err != nil {
-				http.Error(w, "live similar reply unreadable or too large", http.StatusBadGateway)
+				writeBridgeError(w, http.StatusBadGateway, "bad_gateway", "live similar reply unreadable or too large")
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -335,7 +368,7 @@ func newBridgeHandler(similarLookup map[string]SimilarReplayEntry, reworkReplay 
 		}
 		resp, err := answerSimilarReplay(similarLookup, req)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+			writeBridgeError(w, http.StatusRequestEntityTooLarge, "request_too_large", err.Error())
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -344,59 +377,66 @@ func newBridgeHandler(similarLookup map[string]SimilarReplayEntry, reworkReplay 
 
 	mux.HandleFunc("/autofill", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			writeBridgeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 			return
 		}
 		portal := strings.TrimSpace(r.URL.Query().Get("portal"))
-		rawReplay, ok := reworkReplay.Portals[portal]
-		if !ok {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"error": fmt.Sprintf("no recorded rework reply for portal %q", portal),
-				"code":  "bad_request",
-			})
-			return
+		var rawReplay json.RawMessage
+		if liveReworkAsker == nil {
+			var ok bool
+			rawReplay, ok = reworkReplay.Portals[portal]
+			if !ok {
+				writeBridgeError(w, http.StatusNotFound, "bad_request", fmt.Sprintf("no recorded rework reply for portal %q", portal))
+				return
+			}
 		}
 		step := 0
 		if s := strings.TrimSpace(r.URL.Query().Get("step")); s != "" {
 			n, err := strconv.Atoi(s)
 			if err != nil || n < 0 {
-				http.Error(w, "invalid step parameter", http.StatusBadRequest)
+				writeBridgeError(w, http.StatusBadRequest, "bad_request", "invalid step parameter")
 				return
 			}
 			step = n
 		}
 		body, err := io.ReadAll(io.LimitReader(r.Body, autofill.MaxRequestBytes+1))
 		if err != nil {
-			http.Error(w, "read body failed", http.StatusBadRequest)
+			writeBridgeError(w, http.StatusBadRequest, "bad_request", "read body failed")
 			return
 		}
 		if len(body) > autofill.MaxRequestBytes {
-			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+			writeBridgeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request too large")
 			return
 		}
 		var req autofill.Request
 		if err := json.Unmarshal(body, &req); err != nil {
-			http.Error(w, "invalid autofill request json", http.StatusBadRequest)
+			writeBridgeError(w, http.StatusBadRequest, "bad_request", "invalid autofill request json")
 			return
 		}
-		reply, err := stepReplayReply(rawReplay, step)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		ask := func(_ context.Context, _, _ string, _ json.RawMessage) (string, error) {
-			return reply, nil
+		var ask autofill.Asker
+		if liveReworkAsker != nil {
+			ask, err = liveReworkAsker(portal)
+			if err != nil {
+				writeBridgeError(w, http.StatusBadRequest, "bad_request", err.Error())
+				return
+			}
+		} else {
+			reply, err := stepReplayReply(rawReplay, step)
+			if err != nil {
+				writeBridgeError(w, http.StatusInternalServerError, "internal_error", err.Error())
+				return
+			}
+			reqCopy := req
+			ask = func(_ context.Context, system, user string, schema json.RawMessage) (string, error) {
+				if err := ValidateReworkPromptContract(system, user, schema, reply, &reqCopy); err != nil {
+					return "", fmt.Errorf("eval bridge: portal %q %w", portal, err)
+				}
+				return reply, nil
+			}
 		}
 		res, err := autofill.Run(r.Context(), req, ask)
 		if err != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"error": err.Error(),
-				"code":  "bad_request",
-			})
+			writeBridgeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

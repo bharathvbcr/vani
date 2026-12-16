@@ -31,8 +31,8 @@ func TestOfflineEvalHarnessGate(t *testing.T) {
 	if sc.Wire.DoerRequests == 0 || sc.Wire.OpenRouterRequests == 0 || sc.Wire.ManviLLMRequests == 0 {
 		t.Errorf("expected non-zero loopback wire requests through egress.Doer, got %+v", sc.Wire)
 	}
-	if len(sc.Stages) != 3 {
-		t.Fatalf("len(Stages) = %d, want 3", len(sc.Stages))
+	if len(sc.Stages) != 4 {
+		t.Fatalf("len(Stages) = %d, want 4", len(sc.Stages))
 	}
 	if !sc.Passed {
 		for _, b := range sc.Breached() {
@@ -62,8 +62,8 @@ func TestOfflineEvalHarnessSensitivity(t *testing.T) {
 	}
 
 	results := harness.RunSensitivityChecks(context.Background(), suite)
-	if len(results) < 5 {
-		t.Fatalf("len(RunSensitivityChecks) = %d, want at least 5", len(results))
+	if len(results) < 8 {
+		t.Fatalf("len(RunSensitivityChecks) = %d, want at least 8", len(results))
 	}
 	for _, r := range results {
 		t.Logf("sensitivity %-28s passed=%v rule7=%v detail=%s", r.Name, r.Passed, r.Rule7Preserved, r.Detail)

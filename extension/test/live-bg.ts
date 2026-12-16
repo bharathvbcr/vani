@@ -9,7 +9,15 @@ import { similarCache, toTabFrames } from "../src/background";
 import { mergeFill, sumCaptures } from "../src/frames";
 import { postLoopbackJson } from "./loopback-post";
 
-interface SimilarCall { startedAt: number; resolvedAt: number; texts: number; split: number }
+interface SimilarCall {
+  startedAt: number;
+  resolvedAt: number;
+  texts: number;
+  split: number;
+  status?: number;
+  available?: boolean;
+  reason?: string;
+}
 interface SimilarStub {
   enabled: boolean;
   delayMs: number;
@@ -29,6 +37,26 @@ interface AutofillStub {
   calls: number;
   lastRequest: unknown;
   lastReply: unknown;
+  lastStatus: number | null;
+  lastError: string | null;
+  /** The /autofill post deadline in ms; null keeps LOOPBACK_POST_MS. eval-runner.ts sets it per step to cover a live rework turn. */
+  timeoutMs: number | null;
+  reset(): void;
+}
+
+interface SyntheticPdfDoc {
+  name: string;
+  pdf: string;
+  bytes: number;
+  pickedAt: string;
+  body?: string;
+}
+
+interface DocumentsStub {
+  enabled: boolean;
+  resume: SyntheticPdfDoc | null;
+  cover: SyntheticPdfDoc | null;
+  calls: Array<{ op: string; key?: string }>;
   reset(): void;
 }
 
@@ -42,11 +70,30 @@ const autofill: AutofillStub = {
   calls: 0,
   lastRequest: null,
   lastReply: null,
+  lastStatus: null,
+  lastError: null,
+  timeoutMs: null,
   reset() {
+    this.timeoutMs = null;
     this.calls = 0;
     this.lastRequest = null;
     this.lastReply = null;
+    this.lastStatus = null;
+    this.lastError = null;
     autofillJobs.clear();
+  },
+};
+
+const documents: DocumentsStub = {
+  enabled: false,
+  resume: null,
+  cover: null,
+  calls: [],
+  reset() {
+    this.enabled = false;
+    this.resume = null;
+    this.cover = null;
+    this.calls = [];
   },
 };
 
@@ -73,7 +120,35 @@ function pairsFor(texts: string[], split: number): Array<{ a: number; b: number;
 const stubBrowserObj = {
   runtime: {
     async sendNativeMessage(_host: string, msg: unknown): Promise<unknown> {
-      const m = msg as { op?: unknown; kind?: unknown; request?: unknown; job?: unknown; texts?: unknown; split?: unknown; private?: unknown; min_cos?: unknown };
+      const m = msg as { op?: unknown; key?: unknown; kind?: unknown; request?: unknown; job?: unknown; texts?: unknown; split?: unknown; private?: unknown; min_cos?: unknown };
+
+      if (documents.enabled && (m.op === "resumeGet" || m.op === "resumeInfo" || m.op === "coverGet" || m.op === "coverInfo")) {
+        documents.calls.push({ op: m.op, ...(typeof m.key === "string" ? { key: m.key } : {}) });
+        if (m.op === "resumeGet") {
+          const doc = documents.resume;
+          return doc
+            ? { found: true, name: doc.name, pdf: doc.pdf, bytes: doc.bytes, pickedAt: doc.pickedAt }
+            : { found: false };
+        }
+        if (m.op === "resumeInfo") {
+          const doc = documents.resume;
+          return doc
+            ? { found: true, name: doc.name, bytes: doc.bytes, pickedAt: doc.pickedAt }
+            : { found: false };
+        }
+        if (m.op === "coverGet") {
+          const doc = documents.cover;
+          return doc
+            ? { found: true, name: doc.name, pdf: doc.pdf, bytes: doc.bytes, body: doc.body ?? "", pickedAt: doc.pickedAt }
+            : { found: false };
+        }
+        if (m.op === "coverInfo") {
+          const doc = documents.cover;
+          return doc
+            ? { found: true, name: doc.name, bytes: doc.bytes, pickedAt: doc.pickedAt }
+            : { found: false };
+        }
+      }
 
       if (m.op === "similar") {
         if (!similar.enabled || !Array.isArray(m.texts) || typeof m.split !== "number") {
@@ -83,18 +158,45 @@ const stubBrowserObj = {
         const call: SimilarCall = { startedAt: Date.now(), resolvedAt: 0, texts: m.texts.length, split: m.split };
         similar.calls.push(call);
         if (isLoopbackUrl(similar.url)) {
-          const res = await postLoopbackJson(similar.url, {
-            texts: m.texts,
-            split: m.split,
-            private: m.private === true,
-            minCos: typeof m.min_cos === "number" ? m.min_cos : 0,
-          });
-          const reply = res.ok ? res.json : { available: false, reason: `HTTP ${res.status}` };
-          call.resolvedAt = Date.now();
-          return reply;
+          try {
+            const res = await postLoopbackJson(similar.url, {
+              texts: m.texts,
+              split: m.split,
+              private: m.private === true,
+              minCos: typeof m.min_cos === "number" ? m.min_cos : 0,
+            }, undefined, { parseErrorBody: true });
+            const body = (typeof res.json === "object" && res.json !== null ? res.json : null) as {
+              available?: unknown;
+              reason?: unknown;
+              error?: unknown;
+              code?: unknown;
+            } | null;
+            call.status = res.status;
+            if (res.ok && body && body.available === true) {
+              call.available = true;
+              call.resolvedAt = Date.now();
+              return res.json;
+            }
+            const errDetail = body && typeof body.error === "string" && body.error
+              ? (typeof body.code === "string" && body.code ? `${body.code}: ${body.error}` : body.error)
+              : (body && typeof body.reason === "string" && body.reason ? body.reason : (res.rawText ? res.rawText.trim() : ""));
+            const reason = !res.ok
+              ? (errDetail ? `HTTP ${res.status} (${errDetail})` : `HTTP ${res.status}`)
+              : (errDetail || "similar response reported available: false");
+            call.available = false;
+            call.reason = reason;
+            call.resolvedAt = Date.now();
+            return res.ok && body ? res.json : { available: false, reason };
+          } catch (e) {
+            call.available = false;
+            call.reason = e instanceof Error ? e.message : String(e);
+            call.resolvedAt = Date.now();
+            throw e;
+          }
         }
         await new Promise(r => setTimeout(r, similar.delayMs));
         const reply = { available: true, split: m.split, private: m.private === true, pairs: pairsFor(m.texts as string[], m.split) };
+        call.available = true;
         call.resolvedAt = Date.now();
         return reply;
       }
@@ -108,13 +210,35 @@ const stubBrowserObj = {
         if (m.op === "jobStart" && m.kind === "autofill") {
           autofill.calls++;
           autofill.lastRequest = m.request;
-          // A non-2xx bridge reply carries {error, code} as JSON; parse it like a 2xx one so the job reports it.
-          const res = await postLoopbackJson(autofill.url, m.request, undefined, { parseErrorBody: true });
-          const reply = res.json;
-          autofill.lastReply = reply;
-          const id = `eval-job-${++nextJobId}`;
-          autofillJobs.set(id, reply);
-          return { job: id };
+          autofill.lastStatus = null;
+          autofill.lastError = null;
+          try {
+            // A non-2xx bridge reply carries {error, code} as JSON (or rawText if non-JSON);
+            // preserve status and message so the runner can propagate it into requestError.
+            const res = await postLoopbackJson(autofill.url, m.request, autofill.timeoutMs ?? undefined, { parseErrorBody: true });
+            autofill.lastStatus = res.status;
+            let reply: unknown;
+            if (res.ok) {
+              reply = res.json;
+            } else {
+              const obj = (typeof res.json === "object" && res.json !== null ? res.json : null) as { error?: unknown; code?: unknown } | null;
+              const errMsg = obj && typeof obj.error === "string" && obj.error
+                ? obj.error
+                : (res.rawText?.trim() || `HTTP ${res.status}`);
+              const errCode = obj && typeof obj.code === "string" && obj.code
+                ? obj.code
+                : `http_${res.status}`;
+              autofill.lastError = `HTTP ${res.status} (${errCode}): ${errMsg}`;
+              reply = { ...(obj ?? {}), error: errMsg, code: errCode, status: res.status };
+            }
+            autofill.lastReply = reply;
+            const id = `eval-job-${++nextJobId}`;
+            autofillJobs.set(id, reply);
+            return { job: id };
+          } catch (e) {
+            autofill.lastError = e instanceof Error ? e.message : String(e);
+            throw e;
+          }
         }
         if (m.op === "jobResult" && typeof m.job === "string") {
           if (!autofillJobs.has(m.job)) {
@@ -141,5 +265,6 @@ Object.defineProperty(globalThis, "browser", { configurable: false, writable: fa
   sumCaptures,
   similar,
   autofill,
+  documents,
   clearSimilarCache: () => similarCache.clear(),
 };

@@ -51,3 +51,65 @@ func TestCityTableSet(t *testing.T) {
 		t.Fatalf("%d rows; want at least 50", n)
 	}
 }
+
+// TestUSCityNamesNoCollisions ensures no bare US city name in usCityNames
+// collides with foreignCities, ambiguousNames, countryAliases, foreignRegions,
+// scopes, workModeWords, weakWords, or negWords.
+func TestUSCityNamesNoCollisions(t *testing.T) {
+	for name := range usCityNames {
+		if country, ok := foreignCities[name]; ok {
+			t.Errorf("usCityNames entry %q collides with foreignCities (%s)", name, country)
+		}
+		if ambiguousNames[name] {
+			t.Errorf("usCityNames entry %q collides with ambiguousNames", name)
+		}
+		if country, ok := countryAliases[name]; ok {
+			t.Errorf("usCityNames entry %q collides with countryAliases (%s)", name, country)
+		}
+		if country, ok := foreignRegions[name]; ok {
+			t.Errorf("usCityNames entry %q collides with foreignRegions (%s)", name, country)
+		}
+		if scope, ok := scopes[name]; ok {
+			t.Errorf("usCityNames entry %q collides with scopes (%s)", name, scope)
+		}
+		if workModeWords[name] {
+			t.Errorf("usCityNames entry %q collides with workModeWords", name)
+		}
+		if weakWords[name] {
+			t.Errorf("usCityNames entry %q collides with weakWords", name)
+		}
+		if negWords[name] {
+			t.Errorf("usCityNames entry %q collides with negWords", name)
+		}
+	}
+}
+
+// TestExpandedUSTechSuburbs verifies that high-frequency bare US tech suburbs
+// resolve as VerdictUS without being marked Unrecognised.
+func TestExpandedUSTechSuburbs(t *testing.T) {
+	suburbs := []string{
+		"San Ramon", "Walnut Creek", "Naperville", "La Jolla", "Draper", "Issaquah",
+		"Los Altos", "San Rafael", "Burbank", "Glendale", "Torrance", "Carlsbad",
+		"Sorrento Valley", "Newport Beach", "Santa Barbara", "Goleta", "Renton",
+		"Sammamish", "South Jordan", "Orem", "Evanston", "Oak Brook", "Downers Grove",
+		"Deerfield", "Addison", "Carrollton", "McKinney", "Sugar Land", "Watertown",
+		"Needham", "Wellesley", "Natick", "Woburn", "Brookline", "Hopkinton",
+		"Tysons Corner", "Falls Church", "Manassas", "Parsippany", "Morristown",
+		"Basking Ridge", "Short Hills", "Greenwood Village", "Marietta", "Sandy Springs",
+		"Eden Prairie", "Minnetonka", "Coral Gables", "Bentonville", "Madison",
+	}
+	for _, s := range suburbs {
+		l := Parse(s, false)
+		if !InUS(l) {
+			t.Errorf("InUS(Parse(%q, false)) = false, want true", s)
+		}
+		if len(l.Places) != 1 {
+			t.Errorf("Parse(%q, false).Places = %+v, want 1 place", s, l.Places)
+			continue
+		}
+		opts := PlaceOptions(l.Places[0])
+		if len(opts) != 1 || opts[0].Verdict != VerdictUS || opts[0].Unrecognised {
+			t.Errorf("PlaceOptions(%q) = %+v, want single VerdictUS with Unrecognised=false", s, opts)
+		}
+	}
+}

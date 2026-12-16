@@ -80,6 +80,16 @@ type DedupPolicyCounts struct {
 	ExcerptFolds             int `json:"excerpt_folds"`
 }
 
+// DedupStageMetrics holds stage-checkpointed pairwise cluster and survivor
+// metrics (such as the ingest-only Reconcile checkpoint before
+// RepairWrongWayFolds and AnnotateNearDuplicates run).
+type DedupStageMetrics struct {
+	Postings         int                             `json:"postings"`
+	Overall          DedupCategoryMetrics            `json:"overall"`
+	Categories       map[string]DedupCategoryMetrics `json:"categories"`
+	SurvivorAccuracy float64                         `json:"survivor_accuracy"`
+}
+
 // DedupEvalMetrics is the structured metrics payload emitted as
 // `DEDUP_EVAL_METRICS <json>` by the replay harness.
 type DedupEvalMetrics struct {
@@ -91,6 +101,7 @@ type DedupEvalMetrics struct {
 	Categories        map[string]DedupCategoryMetrics `json:"categories"`
 	SurvivorAccuracy  float64                         `json:"survivor_accuracy"`
 	LifecycleAccuracy float64                         `json:"lifecycle_accuracy"`
+	Ingest            *DedupStageMetrics              `json:"ingest,omitempty"`
 	DupMethods        map[string]int                  `json:"dup_methods"`
 	WidenedGates      map[string]int                  `json:"widened_gates"`
 	PolicyCounts      DedupPolicyCounts               `json:"policy_counts"`
@@ -315,6 +326,165 @@ func CompareDedupBaseline(baseline DedupEvalBaseline, current DedupEvalMetrics) 
 		diff.Rows = append(diff.Rows, checkRow(c, baseCM, currCM))
 	}
 
+	compareStage := func(prefix string, baseStage, currStage *DedupStageMetrics) {
+		switch {
+		case baseStage == nil && currStage == nil:
+			return
+		case baseStage != nil && currStage == nil:
+			msg := fmt.Sprintf("%s stage metrics missing from current metrics", prefix)
+			diff.Passed = false
+			diff.Regressions = append(diff.Regressions, msg)
+			baseOv := baseStage.Overall
+			if baseOv.SurvivorAccuracy == 0 && baseStage.SurvivorAccuracy > 0 {
+				baseOv.SurvivorAccuracy = baseStage.SurvivorAccuracy
+			}
+			diff.Rows = append(diff.Rows, DedupMetricRow{
+				Scope:                 prefix + ":overall",
+				BasePrecision:         baseOv.Precision,
+				BaseRecall:            baseOv.Recall,
+				BaseF1:                baseOv.F1,
+				BaseFalseMerge:        baseOv.FalseMergeRate,
+				BaseSurvivorAccuracy:  baseOv.SurvivorAccuracy,
+				BaseLifecycleAccuracy: baseOv.LifecycleAccuracy,
+				DeltaPrecision:        -baseOv.Precision,
+				DeltaRecall:           -baseOv.Recall,
+				DeltaF1:               -baseOv.F1,
+				DeltaFalseMerge:       -baseOv.FalseMergeRate,
+				DeltaSurvivorAccuracy: -baseOv.SurvivorAccuracy,
+				DeltaLifecycleAcc:     -baseOv.LifecycleAccuracy,
+				Regressed:             true,
+				RegressionReasons:     []string{msg},
+			})
+			return
+		case baseStage == nil && currStage != nil:
+			currOv := currStage.Overall
+			if currOv.SurvivorAccuracy == 0 && currStage.SurvivorAccuracy > 0 {
+				currOv.SurvivorAccuracy = currStage.SurvivorAccuracy
+			}
+			diff.Rows = append(diff.Rows, DedupMetricRow{
+				Scope:                 prefix + ":overall (new)",
+				CurrPrecision:         currOv.Precision,
+				DeltaPrecision:        currOv.Precision,
+				CurrRecall:            currOv.Recall,
+				DeltaRecall:           currOv.Recall,
+				CurrF1:                currOv.F1,
+				DeltaF1:               currOv.F1,
+				CurrFalseMerge:        currOv.FalseMergeRate,
+				DeltaFalseMerge:       currOv.FalseMergeRate,
+				CurrSurvivorAccuracy:  currOv.SurvivorAccuracy,
+				DeltaSurvivorAccuracy: currOv.SurvivorAccuracy,
+				CurrLifecycleAccuracy: currOv.LifecycleAccuracy,
+				DeltaLifecycleAcc:     currOv.LifecycleAccuracy,
+			})
+			newCats := make([]string, 0, len(currStage.Categories))
+			for c := range currStage.Categories {
+				newCats = append(newCats, c)
+			}
+			slices.Sort(newCats)
+			for _, c := range newCats {
+				currCM := currStage.Categories[c]
+				diff.Rows = append(diff.Rows, DedupMetricRow{
+					Scope:                 prefix + ":" + c + " (new)",
+					CurrPrecision:         currCM.Precision,
+					DeltaPrecision:        currCM.Precision,
+					CurrRecall:            currCM.Recall,
+					DeltaRecall:           currCM.Recall,
+					CurrF1:                currCM.F1,
+					DeltaF1:               currCM.F1,
+					CurrFalseMerge:        currCM.FalseMergeRate,
+					DeltaFalseMerge:       currCM.FalseMergeRate,
+					CurrSurvivorAccuracy:  currCM.SurvivorAccuracy,
+					DeltaSurvivorAccuracy: currCM.SurvivorAccuracy,
+					CurrLifecycleAccuracy: currCM.LifecycleAccuracy,
+					DeltaLifecycleAcc:     currCM.LifecycleAccuracy,
+				})
+			}
+			return
+		}
+
+		baseOv := baseStage.Overall
+		if baseOv.SurvivorAccuracy == 0 && baseStage.SurvivorAccuracy > 0 {
+			baseOv.SurvivorAccuracy = baseStage.SurvivorAccuracy
+		}
+		currOv := currStage.Overall
+		if currOv.SurvivorAccuracy == 0 && currStage.SurvivorAccuracy > 0 {
+			currOv.SurvivorAccuracy = currStage.SurvivorAccuracy
+		}
+		diff.Rows = append(diff.Rows, checkRow(prefix+":overall", baseOv, currOv))
+		// Perfect rates over fewer labels pass every rate check: the scored
+		// cohort must not shrink. An intended corpus change refreshes the
+		// baseline (docs/TESTING.md).
+		if currStage.Postings < baseStage.Postings || currOv.TP+currOv.FN < baseOv.TP+baseOv.FN {
+			msg := fmt.Sprintf("%s cohort shrank: %d postings and %d true-merge pairs, baseline %d and %d",
+				prefix, currStage.Postings, currOv.TP+currOv.FN, baseStage.Postings, baseOv.TP+baseOv.FN)
+			diff.Passed = false
+			diff.Regressions = append(diff.Regressions, msg)
+		}
+
+		stageCatSet := map[string]bool{}
+		for c := range baseStage.Categories {
+			stageCatSet[c] = true
+		}
+		for c := range currStage.Categories {
+			stageCatSet[c] = true
+		}
+		stageCats := make([]string, 0, len(stageCatSet))
+		for c := range stageCatSet {
+			stageCats = append(stageCats, c)
+		}
+		slices.Sort(stageCats)
+
+		for _, c := range stageCats {
+			baseCM, inBase := baseStage.Categories[c]
+			currCM, inCurr := currStage.Categories[c]
+			scope := prefix + ":" + c
+			if inBase && !inCurr {
+				msg := fmt.Sprintf("%s category %s missing from current metrics", prefix, c)
+				diff.Passed = false
+				diff.Regressions = append(diff.Regressions, msg)
+				diff.Rows = append(diff.Rows, DedupMetricRow{
+					Scope:                 scope,
+					BasePrecision:         baseCM.Precision,
+					BaseRecall:            baseCM.Recall,
+					BaseF1:                baseCM.F1,
+					BaseFalseMerge:        baseCM.FalseMergeRate,
+					BaseSurvivorAccuracy:  baseCM.SurvivorAccuracy,
+					BaseLifecycleAccuracy: baseCM.LifecycleAccuracy,
+					DeltaPrecision:        -baseCM.Precision,
+					DeltaRecall:           -baseCM.Recall,
+					DeltaF1:               -baseCM.F1,
+					DeltaFalseMerge:       -baseCM.FalseMergeRate,
+					DeltaSurvivorAccuracy: -baseCM.SurvivorAccuracy,
+					DeltaLifecycleAcc:     -baseCM.LifecycleAccuracy,
+					Regressed:             true,
+					RegressionReasons:     []string{msg},
+				})
+				continue
+			}
+			if !inBase {
+				diff.Rows = append(diff.Rows, DedupMetricRow{
+					Scope:                 scope + " (new)",
+					CurrPrecision:         currCM.Precision,
+					DeltaPrecision:        currCM.Precision,
+					CurrRecall:            currCM.Recall,
+					DeltaRecall:           currCM.Recall,
+					CurrF1:                currCM.F1,
+					DeltaF1:               currCM.F1,
+					CurrFalseMerge:        currCM.FalseMergeRate,
+					DeltaFalseMerge:       currCM.FalseMergeRate,
+					CurrSurvivorAccuracy:  currCM.SurvivorAccuracy,
+					DeltaSurvivorAccuracy: currCM.SurvivorAccuracy,
+					CurrLifecycleAccuracy: currCM.LifecycleAccuracy,
+					DeltaLifecycleAcc:     currCM.LifecycleAccuracy,
+				})
+				continue
+			}
+			diff.Rows = append(diff.Rows, checkRow(scope, baseCM, currCM))
+		}
+	}
+
+	compareStage("ingest", baseline.Metrics.Ingest, current.Ingest)
+
 	return diff
 }
 
@@ -336,7 +506,7 @@ func FormatDedupDiffMarkdown(diff DedupBaselineDiff) string {
 	fmt.Fprintf(&b, "## Deduplication Ledger Replay Evaluation — %s\n\n", status)
 	fmt.Fprintf(&b, "- **Archive**: `%s` (%d days, %d postings)\n",
 		diff.Current.ArchiveVersion, diff.Current.Days, diff.Current.Postings)
-	fmt.Fprintf(&b, "- **Overall**: Precision `%.4f` (%s), Recall `%.4f` (%s), F1 `%.4f` (%s), False-Merge Rate `%.4f` (%s), Survivor Accuracy `%.4f` (%s), Lifecycle Accuracy `%.4f` (%s)\n\n",
+	fmt.Fprintf(&b, "- **Overall**: Precision `%.4f` (%s), Recall `%.4f` (%s), F1 `%.4f` (%s), False-Merge Rate `%.4f` (%s), Survivor Accuracy `%.4f` (%s), Lifecycle Accuracy `%.4f` (%s)\n",
 		diff.Current.Overall.Precision, fmtDelta(diff.Current.Overall.Precision-diff.Baseline.Overall.Precision),
 		diff.Current.Overall.Recall, fmtDelta(diff.Current.Overall.Recall-diff.Baseline.Overall.Recall),
 		diff.Current.Overall.F1, fmtDelta(diff.Current.Overall.F1-diff.Baseline.Overall.F1),
@@ -344,6 +514,21 @@ func FormatDedupDiffMarkdown(diff DedupBaselineDiff) string {
 		diff.Current.SurvivorAccuracy, fmtDelta(diff.Current.SurvivorAccuracy-diff.Baseline.SurvivorAccuracy),
 		diff.Current.LifecycleAccuracy, fmtDelta(diff.Current.LifecycleAccuracy-diff.Baseline.LifecycleAccuracy),
 	)
+	if diff.Current.Ingest != nil {
+		var baseIngest DedupStageMetrics
+		if diff.Baseline.Ingest != nil {
+			baseIngest = *diff.Baseline.Ingest
+		}
+		fmt.Fprintf(&b, "- **Ingest (`Reconcile`)**: (%d postings) Precision `%.4f` (%s), Recall `%.4f` (%s), F1 `%.4f` (%s), False-Merge Rate `%.4f` (%s), Survivor Accuracy `%.4f` (%s)\n",
+			diff.Current.Ingest.Postings,
+			diff.Current.Ingest.Overall.Precision, fmtDelta(diff.Current.Ingest.Overall.Precision-baseIngest.Overall.Precision),
+			diff.Current.Ingest.Overall.Recall, fmtDelta(diff.Current.Ingest.Overall.Recall-baseIngest.Overall.Recall),
+			diff.Current.Ingest.Overall.F1, fmtDelta(diff.Current.Ingest.Overall.F1-baseIngest.Overall.F1),
+			diff.Current.Ingest.Overall.FalseMergeRate, fmtDelta(diff.Current.Ingest.Overall.FalseMergeRate-baseIngest.Overall.FalseMergeRate),
+			diff.Current.Ingest.SurvivorAccuracy, fmtDelta(diff.Current.Ingest.SurvivorAccuracy-baseIngest.SurvivorAccuracy),
+		)
+	}
+	b.WriteString("\n")
 
 	b.WriteString("| Scope | Precision (Δ) | Recall (Δ) | F1 (Δ) | False-Merge Rate (Δ) | Survivor Acc (Δ) | Lifecycle Acc (Δ) | Status |\n")
 	b.WriteString("|---|---:|---:|---:|---:|---:|---:|---|\n")

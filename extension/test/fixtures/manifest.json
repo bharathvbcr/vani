@@ -18,7 +18,8 @@
           "name": "Additional Questions & Legal",
           "file": "ashby-acme-2026-12-step2.html"
         }
-      ]
+      ],
+      "domFingerprint": "9f74c370288576b7"
     },
     {
       "portal": "bamboohr",
@@ -37,7 +38,8 @@
           "name": "Additional Questions & Legal",
           "file": "bamboohr-acme-2026-12-step2.html"
         }
-      ]
+      ],
+      "domFingerprint": "d39abc28a47bd391"
     },
     {
       "portal": "greenhouse",
@@ -56,7 +58,8 @@
           "name": "Additional Disclosures",
           "file": "greenhouse-anthropic-2026-10-step2.html"
         }
-      ]
+      ],
+      "domFingerprint": "6807746c190080f1"
     },
     {
       "portal": "icims",
@@ -75,7 +78,28 @@
           "name": "Additional Questions & Legal",
           "file": "icims-acme-2026-12-step2.html"
         }
-      ]
+      ],
+      "domFingerprint": "e00bfbfbc3c4db05"
+    },
+    {
+      "portal": "indeed",
+      "file": "indeed-acme-2026-12.html",
+      "host": "smartapply.indeed.com",
+      "capturedAt": "2026-12-15",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Contact Info & Resume",
+          "file": "indeed-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Employer Questions & Legal",
+          "file": "indeed-acme-2026-12-step2.html"
+        }
+      ],
+      "domFingerprint": "ba38fe18030c92a8"
     },
     {
       "portal": "lever",
@@ -94,7 +118,28 @@
           "name": "Additional Questions & Legal",
           "file": "lever-acme-2026-12-step2.html"
         }
-      ]
+      ],
+      "domFingerprint": "1bd54568dac4c4ba"
+    },
+    {
+      "portal": "linkedin",
+      "file": "linkedin-acme-2026-12.html",
+      "host": "www.linkedin.com",
+      "capturedAt": "2026-12-15",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Contact Info & Resume",
+          "file": "linkedin-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Screening Questions & Legal",
+          "file": "linkedin-acme-2026-12-step2.html"
+        }
+      ],
+      "domFingerprint": "74ad00176a038ee3"
     },
     {
       "portal": "rippling",
@@ -113,7 +158,8 @@
           "name": "Additional Questions & Legal",
           "file": "rippling-acme-2026-12-step2.html"
         }
-      ]
+      ],
+      "domFingerprint": "cfbf5805140da577"
     },
     {
       "portal": "smartrecruiters",
@@ -132,7 +178,8 @@
           "name": "Additional Questions & Legal",
           "file": "smartrecruiters-acme-2026-12-step2.html"
         }
-      ]
+      ],
+      "domFingerprint": "c6a2e5cdcac2c7bd"
     },
     {
       "portal": "successfactors",
@@ -151,7 +198,8 @@
           "name": "Qualifications & Compliance",
           "file": "successfactors-acme-2026-12-step2.html"
         }
-      ]
+      ],
+      "domFingerprint": "a82634e3cafc83fb"
     },
     {
       "portal": "taleo",
@@ -170,7 +218,8 @@
           "name": "Additional Questions & Legal",
           "file": "taleo-acme-2026-12-step2.html"
         }
-      ]
+      ],
+      "domFingerprint": "eff6ede326638bbd"
     },
     {
       "portal": "workday",
@@ -189,7 +238,8 @@
           "name": "Legal Disclosures & Availability",
           "file": "workday-acme-2026-12-step2.html"
         }
-      ]
+      ],
+      "domFingerprint": "2ddc9e7c57c4e3b9"
     }
   ]
 }

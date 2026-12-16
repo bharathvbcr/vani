@@ -475,11 +475,12 @@ func TestDigestRelevanceGate(t *testing.T) {
 			}
 			return 0, false
 		},
-		Rules:     fx.DropRules,
-		TitleRank: fx.TitleSignals.Rank,
-		Target:    matcher.HasTarget(),
-		Hits:      matcher.Hits,
-		Weights:   &defWeights,
+		Rules:          fx.DropRules,
+		TitleRank:      fx.TitleSignals.Rank,
+		Target:         matcher.HasTarget(),
+		Hits:           matcher.Hits,
+		Weights:        &defWeights,
+		NewRolesMaxAge: -time.Second,
 	}
 
 	// digest.Select measures posting ages against time.Now(). Anchor a copy of
