@@ -718,13 +718,25 @@ function isWidgetButton(c: Element): boolean {
  * the widget's own clear or toggle buttons are part of this widget, not
  * another control.
  */
+/** Ancestor levels (self included) read as a widget's own wrapper: within OWN_WRAPPER_LEVELS of it, or inside its promoted [role=combobox] wrapper. */
+const OWN_WRAPPER_LEVELS = 4;
+
+/**
+ * Whether `n`, `d` levels above a widget, is still the widget's own: the first OWN_WRAPPER_LEVELS levels always are, and a
+ * promoted input's enclosing [role=combobox] wrapper (at most COMBO_WRAPPER_DEPTH hops up) and what lies between are too. A
+ * page-level container further up is not, so a "multi-select" section around a single widget does not make it multi.
+ */
+function ownLevel(n: Element, d: number, wrap: Element | null): boolean {
+  return d < OWN_WRAPPER_LEVELS || (wrap !== null && composedContains(wrap, n));
+}
+
 function valueScope(el: HTMLElement): HTMLElement | null {
   const has = (n: HTMLElement) => n.querySelector(`${SINGLE}, ${MULTI}`) !== null;
   if (el.localName !== "input") return has(el) ? el : null;
   const wrap = comboWrapperOf(el);
   const other = (c: Element) => c !== el && c !== wrap && !isWidgetButton(c) && !isWrapperToggle(c, wrap);
   let n: HTMLElement | null = el;
-  for (let d = 0; n && d <= COMBO_WRAPPER_DEPTH; d++, n = parentOf(n)) {
+  for (let d = 0; n && ownLevel(n, d, wrap); d++, n = parentOf(n)) {
     if (Array.from(n.querySelectorAll("input:not([type=hidden]), select, textarea, button, [role=combobox]")).filter(other).length > 0) return null;
     if (has(n)) return n;
   }
@@ -882,8 +894,9 @@ function comboManual(el: HTMLElement): string {
 export function isMultiWidget(el: HTMLElement): boolean {
   const lb = el.getAttribute("role") === "listbox" ? el : ownedListbox(el);
   if (lb?.getAttribute("aria-multiselectable") === "true") return true;
+  const wrap = comboWrapperOf(el);
   let n: HTMLElement | null = el;
-  for (let d = 0; n && d <= COMBO_WRAPPER_DEPTH; d++, n = parentOf(n)) if (n.matches(MULTI_WRAPPER)) return true; // the widget's own wrapper, not a page-level container
+  for (let d = 0; n && ownLevel(n, d, wrap); d++, n = parentOf(n)) if (n.matches(MULTI_WRAPPER)) return true; // the widget's own wrapper, not a page-level container
   return valueScope(el)?.querySelector(MULTI) != null;
 }
 

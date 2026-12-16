@@ -861,3 +861,39 @@ describe("unified promoted wrapper combobox helpers (search, toggles, depth, rea
     }
   });
 });
+
+describe("multi-select detection stays on the widget's own wrapper", () => {
+  test("a page-level multi-select container 5 to 7 levels up does not make a single widget multi", () => {
+    for (const depth of [5, 6, 7]) {
+      const doc = makeDoc();
+      const section = doc.el("section", { class: "multi-select-questions" });
+      let cur = section;
+      for (let i = 1; i < depth; i++) {
+        const inner = doc.el("div", { class: `row-${i}` });
+        cur.append(inner);
+        cur = inner;
+      }
+      const text = doc.el("input", { type: "text", "aria-label": "Preferred name" }) as FInput;
+      const trigger = doc.el("div", { role: "combobox", "aria-label": "Office", tabindex: "0" });
+      cur.append(text, trigger);
+      doc.body.append(section);
+      expect(isMultiWidget(text as unknown as HTMLElement)).toBe(false);
+      expect(isMultiWidget(trigger as unknown as HTMLElement)).toBe(false);
+    }
+  });
+
+  test("a promoted input still finds its own multi wrapper up to COMBO_WRAPPER_DEPTH levels up", () => {
+    const doc = makeDoc();
+    const wrapper = doc.el("div", { role: "combobox", class: "custom-multi-select", "aria-label": "Skills" });
+    let cur = wrapper;
+    for (let i = 1; i < COMBO_WRAPPER_DEPTH; i++) {
+      const inner = doc.el("div", { class: `layer-${i}` });
+      cur.append(inner);
+      cur = inner;
+    }
+    const input = doc.el("input", { type: "text" }) as FInput;
+    cur.append(input);
+    doc.body.append(wrapper);
+    expect(isMultiWidget(input as unknown as HTMLElement)).toBe(true);
+  });
+});
