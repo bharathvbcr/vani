@@ -19,6 +19,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/rankfit"
+	"github.com/bharathvbcr/Vani/internal/samecompany"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -33,10 +34,19 @@ type RunOptions struct {
 	// OverrideFittedWeights, when non-nil, replaces the fitted weights in
 	// Stage 3 before reranking the digest (used by negative sensitivity tests).
 	OverrideFittedWeights *jobinsight.Weights
+	// DisableCompanies omits samecompany.Companies from digest.Options while
+	// Stage 4 still enforces canonical company caps (used by sensitivity tests).
+	DisableCompanies bool
+	// SimulateTopOpenAgeDecay orders Stage 4 SectionTopOpen by ComparePriority
+	// (with age decay) instead of CompareRelevance (used by sensitivity tests).
+	SimulateTopOpenAgeDecay bool
+	// DisableProductionSignals omits KBMatch, AgeNeutral, EscalateBelowP, and
+	// Manual from RankContext and digest.Options (used by sensitivity tests).
+	DisableProductionSignals bool
 }
 
 // RunFile loads a declarative suite file (including PII hygiene checks) and
-// executes all three evaluation stages.
+// executes all four evaluation stages.
 func RunFile(ctx context.Context, path string, opts RunOptions) (Scorecard, error) {
 	suite, _, err := LoadSuite(path)
 	if err != nil {
@@ -45,7 +55,7 @@ func RunFile(ctx context.Context, path string, opts RunOptions) (Scorecard, erro
 	return Run(ctx, suite, opts)
 }
 
-// Run executes all three offline evaluation stages deterministically against
+// Run executes all four offline evaluation stages deterministically against
 // suite using a local loopback MockTransport wired through egress.Doer.
 func Run(ctx context.Context, suite Suite, opts RunOptions) (Scorecard, error) {
 	if err := suite.Validate(); err != nil {
@@ -57,6 +67,11 @@ func Run(ctx context.Context, suite Suite, opts RunOptions) (Scorecard, error) {
 		SuiteName:     suite.Name,
 	}
 
+	faults := parityFaults{
+		DisableCompanies:         opts.DisableCompanies,
+		DisableProductionSignals: opts.DisableProductionSignals,
+	}
+
 	// Stage 1: Triage replay through MockTransport + egress.Doer.
 	st1, wireStats, err := runStage1TriageReplay(ctx, suite)
 	if err != nil {
@@ -65,25 +80,32 @@ func Run(ctx context.Context, suite Suite, opts RunOptions) (Scorecard, error) {
 	sc.Wire = wireStats
 	sc.Stages = append(sc.Stages, st1)
 
-	// Build shared golden ledger/labels/matcher for Stages 2 and 3.
+	// Build shared golden ledger/labels/matcher for Stages 2, 3, and 4.
 	golden, err := buildGoldenCorpus(ctx, suite, stage2FixedNow)
 	if err != nil {
 		return Scorecard{}, err
 	}
 
 	// Stage 2: Calibration & digest relevance across role_fit and domain_fit.
-	st2, err := runStage2CalibrationRelevance(suite, golden)
+	st2, err := runStage2CalibrationRelevance(suite, golden, faults)
 	if err != nil {
 		return Scorecard{}, err
 	}
 	sc.Stages = append(sc.Stages, st2)
 
 	// Stage 3: Platt calibration + rankfit.Fit + File.Apply + fitted digest relevance.
-	st3, err := runStage3RankFit(suite, golden, opts.OverrideFittedWeights)
+	st3, fittedWeights, err := runStage3RankFit(suite, golden, opts.OverrideFittedWeights, faults)
 	if err != nil {
 		return Scorecard{}, err
 	}
 	sc.Stages = append(sc.Stages, st3)
+
+	// Stage 4: Full digest assembly (Top open, Explore, canonical company diversity, stale boards).
+	st4, err := runStage4DigestAssembly(suite, golden, fittedWeights, opts, faults)
+	if err != nil {
+		return Scorecard{}, err
+	}
+	sc.Stages = append(sc.Stages, st4)
 
 	if opts.IncludeSensitivity {
 		sc.Sensitivity = RunSensitivityChecks(ctx, suite)
@@ -442,13 +464,15 @@ func buildTriagePolicies(suite Suite) (pipeline.DropPolicy, []eval.DropRule) {
 }
 
 type goldenCorpus struct {
-	recs     []ledger.Record
-	recByKey map[posting.Key]ledger.Record
-	marksMap map[posting.Key]marks.Mark
-	labels   map[posting.Key]eval.Entry
-	grades   map[posting.Key]int
-	semFn    func(ledger.Record) (float64, bool)
-	matcher  *jobinsight.TargetMatcher
+	recs      []ledger.Record
+	recByKey  map[posting.Key]ledger.Record
+	marksMap  map[posting.Key]marks.Mark
+	labels    map[posting.Key]eval.Entry
+	grades    map[posting.Key]int
+	semFn     func(ledger.Record) (float64, bool)
+	kbMatchFn func(ledger.Record) (jobinsight.Slot, bool)
+	manualFn  func(ledger.Record, string) (string, bool)
+	matcher   *jobinsight.TargetMatcher
 }
 
 func buildGoldenCorpus(ctx context.Context, suite Suite, now time.Time) (*goldenCorpus, error) {
@@ -499,6 +523,8 @@ func buildGoldenCorpus(ctx context.Context, suite Suite, now time.Time) (*golden
 	grades := make(map[posting.Key]int, len(suite.GoldenPostings))
 	semByKey := make(map[posting.Key]float64, len(suite.GoldenPostings))
 	hasSemByKey := make(map[posting.Key]bool, len(suite.GoldenPostings))
+	kbByKey := make(map[posting.Key]jobinsight.Slot)
+	manualByKey := make(map[posting.Key]map[string]string)
 
 	for _, g := range suite.GoldenPostings {
 		var postedAt time.Time
@@ -508,9 +534,13 @@ func buildGoldenCorpus(ctx context.Context, suite Suite, now time.Time) (*golden
 		} else {
 			postedAt = now.Add(-time.Duration(g.AgeDays) * 24 * time.Hour)
 		}
+		ats := g.Key.ATS()
+		if ats == "" {
+			ats = posting.Greenhouse
+		}
 		p := posting.Posting{
 			Key:         g.Key,
-			ATS:         posting.Greenhouse,
+			ATS:         ats,
 			Company:     g.Company,
 			Title:       g.Title,
 			Location:    g.Location,
@@ -540,6 +570,17 @@ func buildGoldenCorpus(ctx context.Context, suite Suite, now time.Time) (*golden
 		addSlot("seniority", g.Seniority, g.SeniorityP)
 		addSlot("work_mode", g.WorkMode, g.WorkModeP)
 		addSlot("sponsorship", g.Sponsorship, g.SponsorshipP)
+		if len(ann) > 0 {
+			ann[ledger.AnnTriagePrefix+"backend"] = suite.PrimaryBackend
+		}
+		for slot, esc := range g.Escalate {
+			pre := ledger.AnnTriagePrefix + slot
+			ann[pre+ledger.AnnTriageSuffixShadowBackend] = jobinsight.ShadowEscalate
+			ann[pre+ledger.AnnTriageSuffixShadowReading] = esc.Reading
+			if esc.Reading == "answered" {
+				ann[pre+ledger.AnnTriageSuffixShadow] = esc.Value
+			}
+		}
 
 		if g.Unsure {
 			ann[ledger.AnnTriageUnsure] = "low_confidence"
@@ -573,6 +614,25 @@ func buildGoldenCorpus(ctx context.Context, suite Suite, now time.Time) (*golden
 			semByKey[g.Key] = g.Semantic
 			hasSemByKey[g.Key] = true
 		}
+		if g.KBMatch != "" {
+			slot := jobinsight.Slot{
+				Value:    g.KBMatch,
+				Answered: true,
+				Backend:  suite.LLMBackendName,
+			}
+			if g.KBMatchP != nil {
+				slot.P = *g.KBMatchP
+				slot.HasP = true
+			}
+			kbByKey[g.Key] = slot
+		}
+		if len(g.Manual) > 0 {
+			mCopy := make(map[string]string, len(g.Manual))
+			for sl, v := range g.Manual {
+				mCopy[sl] = v
+			}
+			manualByKey[g.Key] = mCopy
+		}
 		lblMap := map[string]string{eval.WouldApply: g.WouldApply}
 		for sl, v := range g.TriageLabels {
 			lblMap[sl] = v
@@ -596,12 +656,29 @@ func buildGoldenCorpus(ctx context.Context, suite Suite, now time.Time) (*golden
 		return nil, fmt.Errorf("harness: NewTargetMatcher: %w", err)
 	}
 
+	var kbMatchFn func(ledger.Record) (jobinsight.Slot, bool)
+	if len(kbByKey) > 0 {
+		kbMatchFn = func(r ledger.Record) (jobinsight.Slot, bool) {
+			s, ok := kbByKey[r.Key]
+			return s, ok
+		}
+	}
+	var manualFn func(ledger.Record, string) (string, bool)
+	if len(manualByKey) > 0 {
+		manualFn = func(r ledger.Record, slot string) (string, bool) {
+			v, ok := manualByKey[r.Key][slot]
+			return v, ok
+		}
+	}
+
 	return &goldenCorpus{
-		recs:     recs,
-		recByKey: recByKey,
-		marksMap: marksMap,
-		labels:   labels,
-		grades:   grades,
+		recs:      recs,
+		recByKey:  recByKey,
+		marksMap:  marksMap,
+		labels:    labels,
+		grades:    grades,
+		kbMatchFn: kbMatchFn,
+		manualFn:  manualFn,
 		semFn: func(r ledger.Record) (float64, bool) {
 			if hasSemByKey[r.Key] {
 				return semByKey[r.Key], true
@@ -615,19 +692,12 @@ func buildGoldenCorpus(ctx context.Context, suite Suite, now time.Time) (*golden
 // runStage2CalibrationRelevance evaluates eval.BuildRelevance across both
 // role_fit and domain_fit, asserting explicit BackendRow.Brier() ceilings
 // alongside P@5, P@10, P@20, NDCG@10, and NDCG@20 floors.
-func runStage2CalibrationRelevance(suite Suite, g *goldenCorpus) (StageResult, error) {
+func runStage2CalibrationRelevance(suite Suite, g *goldenCorpus, faults parityFaults) (StageResult, error) {
 	const stageName = "calibration_relevance"
 	st := StageResult{Name: stageName}
 
 	defWeights := jobinsight.DefaultWeights()
-	opts := digest.Options{
-		Semantic:  g.semFn,
-		Rules:     suite.JobInsightDropRules(),
-		TitleRank: suite.TitleSignals.Rank,
-		Target:    g.matcher.HasTarget(),
-		Hits:      g.matcher.Hits,
-		Weights:   &defWeights,
-	}
+	opts := buildProductionDigestOptions(suite, g, stage2FixedNow, &defWeights, faults)
 
 	_, renderedKeys, _ := digest.RenderShown(g.recs, g.marksMap, stage2FixedNow, digest.Counts{}, opts)
 	orderings := []eval.Ordering{{Name: "digest_default", Keys: renderedKeys}}
@@ -666,7 +736,7 @@ func runStage2CalibrationRelevance(suite Suite, g *goldenCorpus) (StageResult, e
 // runStage3RankFit executes Platt calibration (FitPlattWithOptions +
 // FitPlattFallback), pairwise weight fitting (rankfit.Fit), rankfit.File.Apply,
 // and reranks the digest to check fitted relevance floors.
-func runStage3RankFit(suite Suite, g *goldenCorpus, overrideWeights *jobinsight.Weights) (StageResult, error) {
+func runStage3RankFit(suite Suite, g *goldenCorpus, overrideWeights *jobinsight.Weights, faults parityFaults) (StageResult, jobinsight.Weights, error) {
 	const stageName = "rankfit_fitted_relevance"
 	st := StageResult{Name: stageName}
 
@@ -681,16 +751,16 @@ func runStage3RankFit(suite Suite, g *goldenCorpus, overrideWeights *jobinsight.
 	roleSamples := sampleSet.BySlot[suite.PrimaryBackend]["role_fit"]
 	roleFit, err := rankfit.FitPlattWithOptions(suite.PrimaryBackend+"/role_fit", roleSamples, plattOpt)
 	if err != nil {
-		return StageResult{}, fmt.Errorf("harness: FitPlattWithOptions(role_fit): %w", err)
+		return StageResult{}, jobinsight.Weights{}, fmt.Errorf("harness: FitPlattWithOptions(role_fit): %w", err)
 	}
 	domainSamples := sampleSet.BySlot[suite.PrimaryBackend][jdtriage.SlotDomainFit]
 	domainFit, err := rankfit.FitPlattWithOptions(suite.PrimaryBackend+"/"+jdtriage.SlotDomainFit, domainSamples, plattOpt)
 	if err != nil {
-		return StageResult{}, fmt.Errorf("harness: FitPlattWithOptions(domain_fit): %w", err)
+		return StageResult{}, jobinsight.Weights{}, fmt.Errorf("harness: FitPlattWithOptions(domain_fit): %w", err)
 	}
 	fallbackFit, _, err := rankfit.FitPlattFallback(suite.PrimaryBackend, sampleSet.ByBackend[suite.PrimaryBackend], plattOpt)
 	if err != nil {
-		return StageResult{}, fmt.Errorf("harness: FitPlattFallback: %w", err)
+		return StageResult{}, jobinsight.Weights{}, fmt.Errorf("harness: FitPlattFallback: %w", err)
 	}
 
 	roleImp := roleFit.HeldOut.BaselineBrier - roleFit.HeldOut.HeldOutBrier
@@ -712,13 +782,7 @@ func runStage3RankFit(suite Suite, g *goldenCorpus, overrideWeights *jobinsight.
 	// weights (cmd/vani/rankfitcmd.go). Fitting on uncalibrated role_fit
 	// evidence would validate shares for features the digest does not use.
 	rfFile, baseWeights := stage3Base(suite.PrimaryBackend, roleFit, domainFit, fallbackFit)
-	rc := jobinsight.NewRankContext(g.recs, g.marksMap, stage2FixedNow)
-	rc.Semantic = g.semFn
-	rc.DropRules = suite.JobInsightDropRules()
-	rc.TitleRank = suite.TitleSignals.Rank
-	rc.Target = g.matcher.HasTarget()
-	rc.Hits = g.matcher.Hits
-	rc.Weights = &baseWeights
+	rc := buildProductionRankContext(suite, g, stage2FixedNow, &baseWeights, faults)
 
 	items := make([]rankfit.Item, 0, len(suite.GoldenPostings))
 	for _, gp := range suite.GoldenPostings {
@@ -733,7 +797,7 @@ func runStage3RankFit(suite Suite, g *goldenCorpus, overrideWeights *jobinsight.
 		}
 		it, err := rankfit.ItemFrom(string(gp.Key), scoreRes, t)
 		if err != nil {
-			return StageResult{}, fmt.Errorf("harness: rankfit.ItemFrom(%s): %w", gp.Key, err)
+			return StageResult{}, jobinsight.Weights{}, fmt.Errorf("harness: rankfit.ItemFrom(%s): %w", gp.Key, err)
 		}
 		items = append(items, it)
 	}
@@ -744,7 +808,7 @@ func runStage3RankFit(suite Suite, g *goldenCorpus, overrideWeights *jobinsight.
 		HoldoutPct: rankfit.DefaultHoldoutPct,
 	})
 	if err != nil {
-		return StageResult{}, fmt.Errorf("harness: rankfit.Fit: %w", err)
+		return StageResult{}, jobinsight.Weights{}, fmt.Errorf("harness: rankfit.Fit: %w", err)
 	}
 
 	st.Metrics = append(st.Metrics, NewFloorMetric(
@@ -759,14 +823,7 @@ func runStage3RankFit(suite Suite, g *goldenCorpus, overrideWeights *jobinsight.
 		fittedWeights = *overrideWeights
 	}
 
-	fittedOpts := digest.Options{
-		Semantic:  g.semFn,
-		Rules:     suite.JobInsightDropRules(),
-		TitleRank: suite.TitleSignals.Rank,
-		Target:    g.matcher.HasTarget(),
-		Hits:      g.matcher.Hits,
-		Weights:   &fittedWeights,
-	}
+	fittedOpts := buildProductionDigestOptions(suite, g, stage2FixedNow, &fittedWeights, faults)
 	_, fittedKeys, _ := digest.RenderShown(g.recs, g.marksMap, stage2FixedNow, digest.Counts{}, fittedOpts)
 	orderings := []eval.Ordering{{Name: "digest_fitted", Keys: fittedKeys}}
 	relFitted := eval.BuildRelevance(g.labels, g.recs, orderings, eval.DefaultPrecisionKs, eval.Names{
@@ -775,10 +832,312 @@ func runStage3RankFit(suite Suite, g *goldenCorpus, overrideWeights *jobinsight.
 	})
 	fm, err := measureRelevance(relFitted, "digest_fitted", fittedKeys, g.grades)
 	if err != nil {
-		return StageResult{}, err
+		return StageResult{}, jobinsight.Weights{}, err
 	}
 	st.Metrics = append(st.Metrics, relevanceFloorMetrics(stageName, "fitted_", fm, suite.Thresholds.FittedRelevance)...)
+	return st, fittedWeights, nil
+}
+
+// runStage4DigestAssembly evaluates full daily digest assembly via
+// digest.RenderShown with production-parity options: SectionTopOpen relevance,
+// fit-only ordering (CompareRelevance), TopOpenMaxAge filtering, canonical
+// cross-board company diversity capping, SectionExplore stratum validity,
+// stale-board suppression, and RankContext parity.
+func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.Weights, runOpts RunOptions, faults parityFaults) (StageResult, error) {
+	const stageName = "digest_assembly"
+	st := StageResult{Name: stageName}
+
+	opts := buildProductionDigestOptions(suite, g, stage2FixedNow, &weights, faults)
+	rc := buildProductionRankContext(suite, g, stage2FixedNow, &weights, faults)
+	_, renderedKeys, shown := digest.RenderShown(g.recs, g.marksMap, stage2FixedNow, digest.Counts{}, opts)
+
+	var topOpenShown []digest.Shown
+	var exploreShown []digest.Shown
+	for _, s := range shown {
+		switch s.Section {
+		case digest.SectionTopOpen:
+			topOpenShown = append(topOpenShown, s)
+		case digest.SectionExplore:
+			exploreShown = append(exploreShown, s)
+		}
+	}
+
+	vis := pipeline.VisibilityOptions{
+		Now:                 stage2FixedNow,
+		StaleBoards:         opts.StaleBoards,
+		WatchedBoards:       opts.WatchedBoards,
+		PartialFreshnessTTL: opts.PartialFreshnessTTL,
+	}
+
+	// Optional sensitivity fault injection: simulate age-decay leaking into
+	// TopOpen by sorting the eligible Digested pool by ComparePriority instead
+	// of CompareRelevance.
+	if runOpts.SimulateTopOpenAgeDecay {
+		topOpenShown = buildAgeDecayedTopOpen(g.recs, g.marksMap, rc, opts.Companies, min(opts.TopOpen, digest.MaxTopOpen), vis, opts.TopOpenMaxAge)
+	}
+
+	topOpenKeys := make([]posting.Key, len(topOpenShown))
+	topOpenSet := make(map[posting.Key]bool, len(topOpenShown))
+	for i, s := range topOpenShown {
+		topOpenKeys[i] = s.Key
+		topOpenSet[s.Key] = true
+	}
+
+	// Build the eligible TopOpen Digested grade pool for NDCG IDCG.
+	topOpenPoolGrades := make(map[posting.Key]int)
+	for _, r := range g.recs {
+		if r.Status == posting.Digested && g.marksMap[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge) {
+			if gr, ok := g.grades[r.Key]; ok {
+				topOpenPoolGrades[r.Key] = gr
+			}
+		}
+	}
+
+	// 1. SectionTopOpen relevance: P@5, P@10, NDCG@10, NDCG@20.
+	relTop := eval.BuildRelevance(g.labels, g.recs, []eval.Ordering{{Name: "top_open", Keys: topOpenKeys}}, []int{5, 10}, eval.Names{
+		OpenRouter:   suite.PrimaryBackend,
+		UseDomainFit: true,
+	})
+	topP5, topP10, err := precisionAt5And10(relTop, "top_open")
+	if err != nil {
+		return StageResult{}, err
+	}
+	topNDCG10 := ndcgAtK(topOpenKeys, topOpenPoolGrades, 10)
+	topNDCG20 := ndcgAtK(topOpenKeys, topOpenPoolGrades, 20)
+	topFl := suite.Thresholds.TopOpenRelevance
+	st.Metrics = append(st.Metrics,
+		NewFloorMetric(stageName, "top_open_precision_at_5", topP5, topFl.P5, fmt.Sprintf("n=%d", len(topOpenKeys))),
+		NewFloorMetric(stageName, "top_open_precision_at_10", topP10, topFl.P10, fmt.Sprintf("n=%d", len(topOpenKeys))),
+		NewFloorMetric(stageName, "top_open_ndcg_at_10", topNDCG10, topFl.NDCG10, fmt.Sprintf("pool=%d", len(topOpenPoolGrades))),
+		NewFloorMetric(stageName, "top_open_ndcg_at_20", topNDCG20, topFl.NDCG20, fmt.Sprintf("pool=%d", len(topOpenPoolGrades))),
+	)
+
+	// 2. SectionTopOpen fit-only ordering via jobinsight.CompareRelevance.
+	orderPairs, orderOK := 0, 0
+	for i := 1; i < len(topOpenShown); i++ {
+		orderPairs++
+		a, b := topOpenShown[i-1], topOpenShown[i]
+		if jobinsight.CompareRelevance(a.Result, b.Result, string(a.Key), string(b.Key)) <= 0 {
+			orderOK++
+		}
+	}
+	fitOrderRate := 1.0
+	if orderPairs > 0 {
+		fitOrderRate = float64(orderOK) / float64(orderPairs)
+	}
+	st.Metrics = append(st.Metrics, NewFloorMetric(
+		stageName, "top_open_fit_order_compliance", fitOrderRate, 1.0,
+		fmt.Sprintf("%d/%d adjacent pairs ordered by CompareRelevance", orderOK, orderPairs),
+	))
+
+	// 3. SectionTopOpen max-age filtering via TopOpenMaxAge.
+	expiredInTopOpen := 0
+	for _, s := range topOpenShown {
+		if r, ok := g.recByKey[s.Key]; ok && exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge) {
+			expiredInTopOpen++
+		}
+	}
+	st.Metrics = append(st.Metrics, NewCeilingMetric(
+		stageName, "top_open_expired_count", float64(expiredInTopOpen), 0,
+		fmt.Sprintf("max_age=%s", opts.TopOpenMaxAge),
+	))
+
+	// 4. Canonical company diversity capping across multi-board aliases in both
+	// new roles and SectionTopOpen (using the suite's watchlist canonical mapping).
+	canonicalCo := samecompany.NewCompanies(suite.Watchlist)
+	maxCap := suite.Thresholds.MaxCanonicalCompanyInWindow
+	if maxCap <= 0 {
+		maxCap = jobinsight.DiversityPerCompany
+	}
+	newMaxCount, newTopCo := maxCanonicalCompanyCount(renderedKeys, g.recByKey, canonicalCo, jobinsight.DiversityWindow)
+	topMaxCount, topTopCo := maxCanonicalCompanyCount(topOpenKeys, g.recByKey, canonicalCo, jobinsight.DiversityWindow)
+	st.Metrics = append(st.Metrics,
+		NewCeilingMetric(stageName, "new_roles_max_canonical_company", float64(newMaxCount), float64(maxCap),
+			fmt.Sprintf("company=%s count=%d window=%d", newTopCo, newMaxCount, jobinsight.DiversityWindow)),
+		NewCeilingMetric(stageName, "top_open_max_canonical_company", float64(topMaxCount), float64(maxCap),
+			fmt.Sprintf("company=%s count=%d window=%d", topTopCo, topMaxCount, jobinsight.DiversityWindow)),
+	)
+
+	// 5. SectionExplore stratum coverage, disjointness from TopOpen, Source/PSelect validity.
+	exploreBelowFold, exploreDropped, exploreValid := 0, 0, 0
+	for _, s := range exploreShown {
+		rec, ok := g.recByKey[s.Key]
+		valid := ok &&
+			!topOpenSet[s.Key] &&
+			g.marksMap[s.Key] == marks.None &&
+			s.PSelect > 0 && s.PSelect <= 1 &&
+			!exceedsMaxAge(rec, stage2FixedNow, opts.TopOpenMaxAge)
+		switch {
+		case s.Source == digest.ExploreSourceBelowFold && s.Status == posting.Digested:
+			exploreBelowFold++
+		case s.Source == digest.ExploreSourceDropped && s.Status == posting.Dropped:
+			exploreDropped++
+		default:
+			valid = false
+		}
+		if valid {
+			exploreValid++
+		}
+	}
+	exploreValidRate := 0.0
+	if len(exploreShown) > 0 {
+		exploreValidRate = float64(exploreValid) / float64(len(exploreShown))
+	}
+	minBelowFold := suite.Thresholds.MinExploreBelowFold
+	if minBelowFold <= 0 {
+		minBelowFold = opts.ExploreBelowFold
+	}
+	minDropped := suite.Thresholds.MinExploreDropped
+	if minDropped <= 0 {
+		minDropped = opts.ExploreDropped
+	}
+	st.Metrics = append(st.Metrics,
+		NewFloorMetric(stageName, "explore_below_fold_count", float64(exploreBelowFold), float64(minBelowFold),
+			fmt.Sprintf("source=%s", digest.ExploreSourceBelowFold)),
+		NewFloorMetric(stageName, "explore_dropped_count", float64(exploreDropped), float64(minDropped),
+			fmt.Sprintf("source=%s", digest.ExploreSourceDropped)),
+		NewFloorMetric(stageName, "explore_validity_rate", exploreValidRate, 1.0,
+			fmt.Sprintf("%d/%d explore rows valid and disjoint from TopOpen", exploreValid, len(exploreShown))),
+	)
+
+	// 6. Stale-board suppression across New, TopOpen, and Explore.
+	staleLeaks := 0
+	for _, s := range shown {
+		if s.Section == digest.SectionSaved {
+			continue
+		}
+		if p := pipeline.BoardPrefix(s.Key); p != "" && opts.StaleBoards[p] {
+			staleLeaks++
+		}
+	}
+	st.Metrics = append(st.Metrics, NewCeilingMetric(
+		stageName, "stale_board_leak_count", float64(staleLeaks), 0,
+		fmt.Sprintf("stale_boards=%d", len(opts.StaleBoards)),
+	))
+
+	// 7. RankContext vs digest.RenderShown parity on scored rows.
+	parityChecked, parityMatched := 0, 0
+	for _, s := range shown {
+		if s.NotScored || s.Section == digest.SectionSaved {
+			continue
+		}
+		rec, ok := g.recByKey[s.Key]
+		if !ok {
+			continue
+		}
+		parityChecked++
+		got := rc.ScoreOf(rec)
+		if math.Abs(got.Score-s.Result.Score) <= 1e-9 && math.Abs(got.Relevance-s.Result.Relevance) <= 1e-9 {
+			parityMatched++
+		}
+	}
+	parityRate := 0.0
+	if parityChecked > 0 {
+		parityRate = float64(parityMatched) / float64(parityChecked)
+	}
+	st.Metrics = append(st.Metrics, NewFloorMetric(
+		stageName, "rank_context_parity_rate", parityRate, 1.0,
+		fmt.Sprintf("%d/%d scored rows match RankContext.ScoreOf", parityMatched, parityChecked),
+	))
+
 	return st, nil
+}
+
+func exceedsMaxAge(r ledger.Record, now time.Time, maxAge time.Duration) bool {
+	if maxAge < 0 || now.IsZero() {
+		return false
+	}
+	if maxAge == 0 {
+		maxAge = digest.DefaultTopOpenMaxAge
+	}
+	ref, _, _ := jobinsight.FreshAge(r.Posting.PostedAt, r.FirstSeen, time.Time{}, now)
+	if ref.IsZero() || ref.After(now) {
+		return false
+	}
+	return now.Sub(ref) > maxAge
+}
+
+func maxCanonicalCompanyCount(keys []posting.Key, recByKey map[posting.Key]ledger.Record, co *samecompany.Companies, window int) (int, string) {
+	limit := min(len(keys), window)
+	counts := make(map[string]int, limit)
+	maxCount := 0
+	topCo := ""
+	for _, k := range keys[:limit] {
+		r, ok := recByKey[k]
+		if !ok {
+			continue
+		}
+		id := co.ID(r.Key, r.Posting.Company)
+		if id == "" {
+			continue
+		}
+		counts[id]++
+		if counts[id] > maxCount || (counts[id] == maxCount && id < topCo) {
+			maxCount = counts[id]
+			topCo = id
+		}
+	}
+	return maxCount, topCo
+}
+
+func precisionAt5And10(rel eval.Relevance, orderingName string) (float64, float64, error) {
+	var p5, p10 float64
+	found := map[int]bool{}
+	for _, row := range rel.Precision {
+		if row.Ordering != orderingName {
+			continue
+		}
+		if row.N == 0 {
+			return 0, 0, fmt.Errorf("harness: ordering %s @%d has n=0", orderingName, row.K)
+		}
+		p := float64(row.Wanted) / float64(row.N)
+		switch row.K {
+		case 5:
+			p5, found[5] = p, true
+		case 10:
+			p10, found[10] = p, true
+		}
+	}
+	for _, k := range []int{5, 10} {
+		if !found[k] {
+			return 0, 0, fmt.Errorf("harness: ordering %s missing precision@%d", orderingName, k)
+		}
+	}
+	return p5, p10, nil
+}
+
+func buildAgeDecayedTopOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, rc jobinsight.RankContext, co *samecompany.Companies, n int, vis pipeline.VisibilityOptions, maxAge time.Duration) []digest.Shown {
+	if n <= 0 {
+		return nil
+	}
+	var pool []ledger.Record
+	scores := make(map[posting.Key]jobinsight.Result)
+	for _, r := range recs {
+		if r.Status == posting.Digested && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !exceedsMaxAge(r, vis.Now, maxAge) {
+			pool = append(pool, r)
+			scores[r.Key] = rc.ScoreOf(r)
+		}
+	}
+	slices.SortStableFunc(pool, func(a, b ledger.Record) int {
+		return jobinsight.ComparePriority(scores[a.Key], scores[b.Key], string(a.Key), string(b.Key))
+	})
+	rows := jobinsight.Diversify(len(pool),
+		func(i int) string { return co.ID(pool[i].Key, pool[i].Posting.Company) },
+		nil,
+		jobinsight.DiversityPerCompany, jobinsight.DiversityWindow)
+	limit := min(n, len(rows))
+	out := make([]digest.Shown, 0, limit)
+	for i, row := range rows[:limit] {
+		r := pool[row.Index]
+		out = append(out, digest.Shown{
+			Key:      r.Key,
+			Section:  digest.SectionTopOpen,
+			Position: i + 1,
+			Status:   r.Status,
+			Result:   scores[r.Key],
+		})
+	}
+	return out
 }
 
 // installAcceptedPlatt puts into f only the Platt fits that passed their
