@@ -735,26 +735,35 @@ func confirmFullText(a, b *dupRec, winScore, threshold float64, stop func() bool
 	return sortedJaccard(fa, fb), true
 }
 
-// containment is the larger share of one side's window shingles found in the
-// other side's whole text, for a job board's copy (board) of an employer's
-// posting (emp): 1 when the employer's text sits whole inside a board's
-// wrapper, or the board's inside the employer's after a prefix. Each direction
-// has its own guard: the employer's window counts with NearDupContainMinWords
-// words and NearDupContainMinShingles distinct shingles or more; the board's
-// window counts with NearDupContainMinWords words, NearDupContainMinShingles
-// distinct shingles or more, and a board text of at least
-// NearDupContainMinRatio of the employer's, in words. A direction that fails
-// its guard reads 0. Both windows must be shingled (text()).
+// containment is the larger share of one side's shingles found in the other
+// side's whole text, for a job board's copy (board) of an employer's posting
+// (emp): 1 when the employer's text sits whole inside a board's wrapper, or the
+// board's inside the employer's after a prefix. When a needle description
+// exceeds textsim.DefaultMaxBytes (or full-text shingles are already computed
+// for ratio checks), containment scores full-text shingles instead of the
+// 4 KiB window so long shared preambles cannot hide distinct role bodies. Each
+// direction keeps its window guards: the employer's window counts with
+// NearDupContainMinWords words and NearDupContainMinShingles distinct shingles
+// or more; the board's window counts with NearDupContainMinWords words,
+// NearDupContainMinShingles distinct shingles or more, and a board text of at
+// least NearDupContainMinRatio of the employer's, in words. A direction that
+// fails its guard reads 0. Both windows must be shingled (text()).
 func containment(board, emp *dupRec) float64 {
 	c := 0.0
 	if emp.words >= NearDupContainMinWords && len(emp.shingle) >= NearDupContainMinShingles {
-		c = shareIn(emp.shingle, board.fullText())
+		if len(emp.desc) > textsim.DefaultMaxBytes {
+			if fe := emp.fullText(); len(fe) >= NearDupContainMinShingles {
+				c = sortedShareIn(fe, board.fullText())
+			}
+		} else {
+			c = shareIn(emp.shingle, board.fullText())
+		}
 	}
 	if board.words >= NearDupContainMinWords && len(board.shingle) >= NearDupContainMinShingles {
 		fe := emp.fullText()
-		board.fullText() // sets board.fullWords
-		if emp.fullWords > 0 && float64(board.fullWords) >= NearDupContainMinRatio*float64(emp.fullWords) {
-			c = max(c, shareIn(board.shingle, fe))
+		fb := board.fullText()
+		if emp.fullWords > 0 && float64(board.fullWords) >= NearDupContainMinRatio*float64(emp.fullWords) && len(fb) >= NearDupContainMinShingles {
+			c = max(c, sortedShareIn(fb, fe))
 		}
 	}
 	return c
@@ -762,24 +771,24 @@ func containment(board, emp *dupRec) float64 {
 
 // crossBoardContainment is containment for two job-board postings: both
 // directions require NearDupContainMinWords words and NearDupContainMinShingles
-// distinct shingles on the window and at least
-// NearDupContainMinRatio of the other side's full word count, since neither
-// board is the canonical employer posting. Both windows must be shingled
-// (text()).
+// distinct shingles on the window, at least NearDupContainMinShingles distinct
+// full-text shingles on the needle side, and at least NearDupContainMinRatio of
+// the other side's full word count, since neither board is the canonical
+// employer posting. Both windows must be shingled (text()).
 func crossBoardContainment(a, b *dupRec) float64 {
 	c := 0.0
 	if a.words >= NearDupContainMinWords && len(a.shingle) >= NearDupContainMinShingles {
 		fb := b.fullText()
-		a.fullText() // sets a.fullWords
-		if b.fullWords > 0 && float64(a.fullWords) >= NearDupContainMinRatio*float64(b.fullWords) {
-			c = shareIn(a.shingle, fb)
+		fa := a.fullText()
+		if b.fullWords > 0 && float64(a.fullWords) >= NearDupContainMinRatio*float64(b.fullWords) && len(fa) >= NearDupContainMinShingles {
+			c = sortedShareIn(fa, fb)
 		}
 	}
 	if b.words >= NearDupContainMinWords && len(b.shingle) >= NearDupContainMinShingles {
 		fa := a.fullText()
-		b.fullText() // sets b.fullWords
-		if a.fullWords > 0 && float64(b.fullWords) >= NearDupContainMinRatio*float64(a.fullWords) {
-			c = max(c, shareIn(b.shingle, fa))
+		fb := b.fullText()
+		if a.fullWords > 0 && float64(b.fullWords) >= NearDupContainMinRatio*float64(a.fullWords) && len(fb) >= NearDupContainMinShingles {
+			c = max(c, sortedShareIn(fb, fa))
 		}
 	}
 	return c
@@ -788,7 +797,8 @@ func crossBoardContainment(a, b *dupRec) float64 {
 // excerptContainment checks whether a short board excerpt below
 // NearDupContainMinRatio is contained in the employer's full text AND covers
 // non-opening body text. It requires at least NearDupContainMinWords (100)
-// distinct 5-word shingles in the board's window, at least NearDupDuplicate
+// distinct 5-word shingles on the board side (scoring full-text shingles when
+// len(board.desc) > textsim.DefaultMaxBytes), at least NearDupDuplicate
 // containment in the employer's full text, and at least
 // NearDupExcerptBodyShare of those shingles in the employer's non-opening body.
 // Callers must additionally enforce exact company, exact role, and exact place.
@@ -799,6 +809,21 @@ func excerptContainment(board, emp *dupRec) float64 {
 	fe := emp.fullText()
 	if len(fe) == 0 {
 		return 0
+	}
+	if len(board.desc) > textsim.DefaultMaxBytes {
+		fb := board.fullText()
+		if len(fb) < NearDupContainMinWords {
+			return 0
+		}
+		fullShare := sortedShareIn(fb, fe)
+		if fullShare < NearDupDuplicate {
+			return 0
+		}
+		body := emp.bodyShingles()
+		if len(body) == 0 || sortedShareIn(fb, body) < NearDupExcerptBodyShare {
+			return 0
+		}
+		return fullShare
 	}
 	fullShare := shareIn(board.shingle, fe)
 	if fullShare < NearDupDuplicate {
