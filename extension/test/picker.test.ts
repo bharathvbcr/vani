@@ -692,6 +692,47 @@ describe("picker.ts focus management and dropzone interactions", () => {
     disabled.get("resume-dropzone").dispatch("click", { target: disabled.get("resume-dropzone") });
     expect(disabled.get("resume-file").clicked).toBe(0);
   });
+  test("announces banner messages through #live-announcer including repeated identical errors", async () => {
+    const { doc, get } = makeFakeDoc();
+    const ctrl = await initPicker({
+      doc,
+      search: `?mode=resume&url=${encodeURIComponent(JOB_URL)}`,
+      send: async msg => {
+        if (msg.type === "resumeInfo") return { found: false };
+        return {};
+      },
+      closeTab: () => {},
+    });
+
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCancelRaf = globalThis.cancelAnimationFrame;
+    const queued: FrameRequestCallback[] = [];
+    globalThis.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      queued.push(cb);
+      return queued.length;
+    };
+    globalThis.cancelAnimationFrame = () => {};
+
+    try {
+      const oversized = {
+        name: "BigResume.pdf",
+        size: MAX_RESUME_BYTES + 1,
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+      await ctrl.handleResumeFile(oversized);
+      expect(get("live-announcer").textContent).toBe("BigResume.pdf is over 512 KB; not attached.");
+
+      // Dropping the same oversized file a second time clears and re-inserts on the next animation frame.
+      await ctrl.handleResumeFile(oversized);
+      expect(get("live-announcer").textContent).toBe("");
+      expect(queued.length).toBe(1);
+      queued.shift()!(0);
+      expect(get("live-announcer").textContent).toBe("BigResume.pdf is over 512 KB; not attached.");
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCancelRaf;
+    }
+  });
 });
 
 describe("picker.html static checks", () => {
@@ -703,9 +744,23 @@ describe("picker.html static checks", () => {
     expect(html).not.toMatch(/\son(click|change|load|error)=/i);
   });
 
-  test("uses status live regions for upload and import banners", () => {
-    expect(html).toContain('id="resume-banner" class="banner" role="status" aria-live="polite"');
-    expect(html).toContain('id="import-banner" class="banner" role="status" aria-live="polite"');
+  test("mounts one permanent .sr-only live announcer and omits live roles on hidden-toggled banners", () => {
+    expect(html).toMatch(/\.sr-only\s*\{[^}]*\bposition\s*:\s*absolute\s*;/);
+    const announcerMatch = html.match(/<[^>]+id="live-announcer"[^>]*>/);
+    expect(announcerMatch).not.toBeNull();
+    const announcer = announcerMatch![0];
+    expect(announcer).toContain('class="sr-only"');
+    expect(announcer).toContain('role="status"');
+    expect(announcer).toContain('aria-live="polite"');
+    expect(announcer).toContain('aria-atomic="true"');
+    expect(announcer).not.toMatch(/\bhidden\b/);
+
+    for (const id of ["resume-banner", "import-banner"]) {
+      const m = html.match(new RegExp(`<[^>]+\\bid="${id}"[^>]*>`));
+      expect(m, `missing #${id}`).not.toBeNull();
+      expect(m![0]).not.toContain('role="status"');
+      expect(m![0]).not.toContain("aria-live=");
+    }
   });
 
   test("includes @vani-tokens markers and stays synced with extension/src/tokens.ts", () => {

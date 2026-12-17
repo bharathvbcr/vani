@@ -417,4 +417,23 @@ describe("popup ARIA and keyboard accessibility", () => {
     expect(cardSrc).toContain('trackBtn.setAttribute("aria-label", `Track ${jobContext}`)');
     expect(cardSrc).toContain("openButton(document, j.url, (u, t, f) => window.open(u, t, f), jobContext)");
   });
+
+  test("updateMeter sets dynamic aria-label on .meter-bar-track, renderRelevance updates aria-valuenow, and banners announce via shared announcer", () => {
+    expect(html).toContain('id="live-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"');
+
+    const meterSrc = script.slice(script.indexOf("function updateMeter("), script.indexOf("interface AnswerRowElements"));
+    expect(meterSrc).toContain('document.querySelector<HTMLElement>(".meter-bar-track")');
+    expect(meterSrc).toContain('meterTrack.setAttribute(');
+    expect(meterSrc).toContain('"aria-label"');
+
+    const relSrc = script.slice(script.indexOf("function renderRelevance("), script.indexOf("let submitReady ="));
+    expect(relSrc).toContain('document.querySelector<HTMLElement>(".rel-score-bar-track")');
+    expect(relSrc).toContain('scoreTrack.setAttribute("aria-valuenow", String(clampedScore))');
+
+    const renderSrc = script.slice(script.indexOf("const browserOnly = mode === \"browser\";"), script.indexOf("const storageActions = $(\"#storage-connect-actions\");"));
+    expect(renderSrc).toContain("announce(bannerAnnouncement)");
+
+    const exportSrc = script.slice(script.indexOf('$("#export").onclick = async () =>'), script.indexOf('$("#import-btn").onclick ='));
+    expect(exportSrc).toContain("announce(warning)");
+  });
 });
