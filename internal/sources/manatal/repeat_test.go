@@ -91,3 +91,66 @@ func TestRepeatsPastTheBoundFail(t *testing.T) {
 		t.Fatalf("3 repeats of 6 rows read as %d postings", len(got))
 	}
 }
+
+func TestBoundedDriftAndEmptyFinalPage(t *testing.T) {
+	const page3URL = "https://api.manatal.com/open/v3/career-page/performacentric/jobs/?page=3&page_size=100"
+
+	t.Run("1-row count increase raises floor and finishes cleanly", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			page1URL: {Status: 200, Body: []byte(pageOf(2, true, row("A1", "One")))},
+			page2URL: {Status: 200, Body: []byte(pageOf(3, true, row("B2", "Two")))},
+			page3URL: {Status: 200, Body: []byte(pageOf(3, false, row("C3", "Three")))},
+		})
+		var s sink
+		got, err := New(d).List(s.ctx(), board())
+		if err != nil || len(got) != 3 || len(s.n) != 0 {
+			t.Fatalf("got %d postings, err=%v, sink=%v; want 3, nil, none", len(got), err, s.n)
+		}
+	})
+
+	t.Run("1-row count decrease finishes and holds shortfall", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			page1URL: {Status: 200, Body: []byte(pageOf(3, true, row("A1", "One")))},
+			page2URL: {Status: 200, Body: []byte(pageOf(2, false, row("B2", "Two")))},
+		})
+		var s sink
+		got, err := New(d).List(s.ctx(), board())
+		if err != nil || len(got) != 2 || len(s.n) != 1 || s.n[0] != 1 {
+			t.Fatalf("got %d postings, err=%v, sink=%v; want 2, nil, [1]", len(got), err, s.n)
+		}
+	})
+
+	t.Run("empty final page within shortfall succeeds and holds shortfall", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			page1URL: {Status: 200, Body: []byte(pageOf(3, true, row("A1", "One"), row("B2", "Two")))},
+			page2URL: {Status: 200, Body: []byte(pageOf(2, false))},
+		})
+		var s sink
+		got, err := New(d).List(s.ctx(), board())
+		if err != nil || len(got) != 2 || len(s.n) != 1 || s.n[0] != 1 {
+			t.Fatalf("got %d postings, err=%v, sink=%v; want 2, nil, [1]", len(got), err, s.n)
+		}
+	})
+
+	t.Run("zero-growth final page within shortfall succeeds and holds repeat", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			page1URL: {Status: 200, Body: []byte(pageOf(3, true, row("A1", "One"), row("B2", "Two")))},
+			page2URL: {Status: 200, Body: []byte(pageOf(3, false, row("B2", "Two")))},
+		})
+		var s sink
+		got, err := New(d).List(s.ctx(), board())
+		if err != nil || len(got) != 2 || len(s.n) != 1 || s.n[0] != 1 {
+			t.Fatalf("got %d postings, err=%v, sink=%v; want 2, nil, [1]", len(got), err, s.n)
+		}
+	})
+
+	t.Run("count drop past shortfall fails", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			page1URL: {Status: 200, Body: []byte(pageOf(10, true, row("A1", "One"), row("B2", "Two")))},
+			page2URL: {Status: 200, Body: []byte(pageOf(4, false, row("C3", "Three"), row("D4", "Four")))},
+		})
+		if got, err := New(d).List(context.Background(), board()); err == nil || len(got) != 0 {
+			t.Fatalf("got %d postings, err=%v; want error", len(got), err)
+		}
+	})
+}
