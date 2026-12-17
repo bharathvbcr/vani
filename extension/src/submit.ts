@@ -348,6 +348,8 @@ export interface SubmitGate {
   armed: boolean;
   /** null when auditForm did not run. That is not a pass. */
   missed: number | null;
+  /** Visible portal-level validation error banners detected on the page. */
+  errorBanners?: readonly string[];
   /** Labels of controls that match isFinalSubmit. Next, Continue, Save and Review are not in this list. */
   finals: string[];
   /** Fields the extension wrote. held false means the page no longer has that value. */
@@ -367,6 +369,13 @@ export function decideSubmit(g: SubmitGate): SubmitDecision {
   if (g.unconfirmed) return { click: false, code: "unconfirmed", detail: "The last submit was not confirmed, so it will not be clicked again." };
   if (g.missed === null) return { click: false, code: "audit", detail: "The form was not checked, so it was not submitted." };
   if (g.missed > 0) return { click: false, code: "audit", detail: `${g.missed} required field${g.missed === 1 ? " is" : "s are"} still missed.` };
+  if (g.errorBanners && g.errorBanners.length > 0) {
+    return {
+      click: false,
+      code: "audit",
+      detail: `${g.errorBanners.length} validation error banner${g.errorBanners.length === 1 ? " is" : "s are"} visible on the page.`,
+    };
+  }
   if (g.finals.length !== 1) {
     const which = g.finals.length === 0 ? "none" : g.finals.join(", ");
     return { click: false, code: "controls", detail: `Expected one submit control, found ${which}.` };
