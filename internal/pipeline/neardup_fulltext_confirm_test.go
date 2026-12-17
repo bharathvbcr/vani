@@ -353,7 +353,7 @@ func TestNearDupFullTextAdversarialCases(t *testing.T) {
 }
 
 // TestNearDupContainmentFullTextShingles verifies that all confirmFullText
-// fallback paths (onto, crossBoard, related, scoreRelatedRecovery,
+// fallback paths (onto, crossBoard, related, scoreRelatedRecovery, scoreAgency,
 // exactIdentityCandidates) and excerptContainment score full-text shingles
 // rather than 4 KiB window shingles when descriptions exceed DefaultMaxBytes.
 func TestNearDupContainmentFullTextShingles(t *testing.T) {
@@ -519,5 +519,97 @@ func TestNearDupContainmentFullTextShingles(t *testing.T) {
 		wantStatus(t, l, emp, posting.Digested)
 		wantStatus(t, l, board, posting.Digested)
 		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("scoreAgency distinct bodies past 4.5 KiB preamble stay open", func(t *testing.T) {
+		// ~4.5 KiB (~670-word) shared preamble mentioning Acme plus disjoint
+		// 160-word employer and 400-word agency role tails: window Jaccard is
+		// 1.00 and agencyBodyShareOK passes (~0.74 >= 0.70), while full-text
+		// Jaccard (~0.54) and full-text containment (~0.80) stay below 0.90.
+		agencyPreamble := "About Acme: " + words("pre", 670)
+		if len(agencyPreamble) <= textsim.DefaultMaxBytes {
+			t.Fatalf("agencyPreamble len %d <= DefaultMaxBytes", len(agencyPreamble))
+		}
+		empDesc := agencyPreamble + words("pay", 160)
+		agencyDesc := agencyPreamble + words("srch", 400)
+
+		l := openLedger(t)
+		emp := ndPut(t, l, boardKey(t, "gh", "7001"), "Acme", "Software Engineer", "Austin, TX", empDesc, t0, posting.Digested)
+		board := ndPut(t, l, boardKey(t, "dc", "7002"), "Insight Global", "Software Engineer", "Austin, TX", agencyDesc, t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 0 || rep.AgencyFolds != 0 || rep.Partial {
+			t.Fatalf("scoreAgency distinct roles folded: %+v", rep)
+		}
+		wantStatus(t, l, emp, posting.Digested)
+		wantStatus(t, l, board, posting.Digested)
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("scoreAgency true wrapped duplicate past 4 KiB folds", func(t *testing.T) {
+		// Short agency header keeps 4 KiB window Jaccard >= 0.90 so
+		// confirmFullText runs; longer agency footer drops full-text Jaccard
+		// below 0.90 so scoreAgency falls through to containment(a, b) and
+		// folds with widenAgency and widenText.
+		agencyPreamble := "About Acme: " + words("pre", 670)
+		empDesc := agencyPreamble + words("pay", 160)
+		wrappedDesc := words("hdr", 10) + empDesc + words("ftr", 150)
+
+		l := openLedger(t)
+		emp := ndPut(t, l, boardKey(t, "gh", "7003"), "Acme", "Software Engineer", "Austin, TX", empDesc, t0, posting.Digested)
+		board := ndPut(t, l, boardKey(t, "dc", "7004"), "Insight Global", "Software Engineer", "Austin, TX", wrappedDesc, t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 1 || rep.AgencyFolds != 1 || rep.TextWidened != 1 || rep.Partial {
+			t.Fatalf("scoreAgency wrapped duplicate > 4 KiB report %+v, want Duplicates=1 AgencyFolds=1 TextWidened=1 Partial=false", rep)
+		}
+		wantDuplicate(t, l, board, emp)
+		r := rec(t, l, board)
+		if r.Annotations[AnnDupMethod] != DupMethodBoardTextFit || r.Annotations[AnnDupWidened] != "text,agency" {
+			t.Fatalf("annotations %v, want method=%q widened=%q", r.Annotations, DupMethodBoardTextFit, "text,agency")
+		}
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("scoreAgency expired deadline during confirmation returns Partial=true and demotes nothing", func(t *testing.T) {
+		agencyPreamble := "About Acme: " + words("pre", 670)
+		jd := agencyPreamble + words("pay", 160)
+
+		base := time.Now()
+		hitConfirmation := false
+		for expireAt := int64(2); expireAt <= 128; expireAt++ {
+			l := openLedger(t)
+			emp := ndPut(t, l, boardKey(t, "gh", "7005"), "Acme", "Software Engineer", "Austin, TX", jd, t0, posting.Digested)
+			board := ndPut(t, l, boardKey(t, "dc", "7006"), "Insight Global", "Software Engineer", "Austin, TX", jd, t1, posting.Digested)
+
+			var calls atomic.Int64
+			clk := func() time.Time {
+				if calls.Add(1) >= expireAt {
+					return base.Add(time.Minute)
+				}
+				return base
+			}
+			rep := annotate(t, l, t1, NearDupOptions{Deadline: time.Second, clock: clk})
+			if rep.Partial {
+				if rep.Duplicates != 0 || rep.AgencyFolds != 0 || rep.Written != 0 {
+					t.Fatalf("expireAt=%d demoted on Partial run: %+v", expireAt, rep)
+				}
+				wantStatus(t, l, emp, posting.Digested)
+				wantStatus(t, l, board, posting.Digested)
+				if rep.Examined == 1 && rep.Shingled == 2 {
+					hitConfirmation = true
+					full := annotate(t, l, t1, NearDupOptions{})
+					if full.Partial || full.Duplicates != 1 || full.AgencyFolds != 1 {
+						t.Fatalf("follow-up run report %+v, want Partial=false Duplicates=1 AgencyFolds=1", full)
+					}
+					wantDuplicate(t, l, board, emp)
+					rerunWritesNothing(t, l, NearDupOptions{})
+					break
+				}
+			}
+		}
+		if !hitConfirmation {
+			t.Fatal("failed to trigger Partial=true during scoreAgency confirmFullText (Examined=1 Shingled=2)")
+		}
 	})
 }
