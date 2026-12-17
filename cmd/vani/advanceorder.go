@@ -57,6 +57,9 @@ type orderSettings struct {
 	// notesPaused reports whether this run's paid notes are paused now
 	// (withNotesPaused); nil reads as not paused.
 	notesPaused func() bool
+	// starveExclude reports postings excluded from starvation promotion
+	// (e.g. below the calibrated semantic screening floor).
+	starveExclude func(ledger.Record) bool
 }
 
 func settingsOf(opts []orderOption) orderSettings {
@@ -251,7 +254,7 @@ func orderAdvance(todo, all []ledger.Record, rank func(posting.Posting) int, opt
 	slices.SortStableFunc(todo, func(a, b ledger.Record) int {
 		return cmp.Compare(boolInt(pipeline.NotesDeferred(a)), boolInt(pipeline.NotesDeferred(b)))
 	})
-	promoteStarved(todo, set.slots, at, set.notesPaused != nil && set.notesPaused())
+	promoteStarved(todo, set.slots, at, set.notesPaused != nil && set.notesPaused(), set.starveExclude)
 	return scores
 }
 
@@ -267,6 +270,12 @@ func withSlots(n int) orderOption {
 // that failed pauses them before the main advance orders.
 func withNotesPaused(paused func() bool) orderOption {
 	return func(s *orderSettings) { s.notesPaused = paused }
+}
+
+// withStarveExclude tells promoteStarved which postings to skip when selecting
+// starved waiters (e.g. postings below the calibrated semantic screening floor).
+func withStarveExclude(fn func(ledger.Record) bool) orderOption {
+	return func(s *orderSettings) { s.starveExclude = fn }
 }
 
 func boolInt(b bool) int {

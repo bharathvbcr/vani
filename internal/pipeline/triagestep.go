@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"unicode/utf8"
 
@@ -32,6 +33,9 @@ type Funnel struct {
 	// is never a gate: a failed score does not stop triage, and a low or zero
 	// coverage does not drop or skip anything.
 	ScoreFirst bool
+	// SemanticGate is the opt-in Stage 1 semantic screening gate run before
+	// paid triage. nil or Enabled == false disables it.
+	SemanticGate *SemanticGate
 }
 
 // readResult is the outcome of the triage step for one live posting.
@@ -149,6 +153,11 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 		return readResult{ans: ans, status: posting.Dropped, reason: reason, ann: triageAnnotations(ans)}, nil
 	}
 
+	gate := r.SemanticGate.evaluate(key, rec, r.Protect, r.FailOpen)
+	if gate.skip {
+		return readResult{status: posting.Unsure, reason: gate.reason, semanticUnsure: false, ann: gate.ann}, nil
+	}
+
 	var (
 		k      string
 		leader bool
@@ -167,6 +176,7 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 			// would now call unsure or partial-outage is asked afresh.
 			if st, reason, _ := r.Policy.evaluate(cached, p.Description); st != posting.Unsure && len(partialOutageSlots(cached)) == 0 {
 				ann := triageAnnotations(cached)
+				maps.Copy(ann, gate.ann)
 				ann[AnnTriageInheritedFrom] = string(from)
 				ann[AnnTriageModel] = r.ModelID
 				var pre map[string]string
@@ -200,6 +210,7 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	st, reason, semantic := r.Policy.evaluate(ans, p.Description)
 	ok = st != posting.Unsure && len(partialOutageSlots(ans)) == 0
 	ann := triageAnnotations(ans)
+	maps.Copy(ann, gate.ann)
 	if r.ModelID != "" {
 		ann[AnnTriageModel] = r.ModelID
 	}

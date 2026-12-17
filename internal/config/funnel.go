@@ -34,7 +34,48 @@ const (
 	// about $0.05 at the measured rate and $0.09 at twice it. 0.15 leaves
 	// headroom over both.
 	DefaultNotesDailyUSD = 0.15
+	// DefaultSemanticGateFloor is the calibrated [0,1] semantic.Match.Score
+	// floor below which non-thin postings skip paid triage when the opt-in
+	// semantic screening gate is enabled.
+	DefaultSemanticGateFloor = 0.25
+	// DefaultSemanticGateHoldoutPct is the deterministic percentage (0..100)
+	// of below-floor postings still routed to normal triage for recall auditing.
+	DefaultSemanticGateHoldoutPct = 5.0
 )
+
+// SemanticGate configures the opt-in Stage 1 semantic screening gate in front
+// of paid triage. Disabled by default (Enabled == false).
+type SemanticGate struct {
+	// Enabled turns on Stage 1 semantic screening before paid triage.
+	Enabled bool `json:"enabled,omitempty"`
+	// Floor is the calibrated [0,1] semantic.Match.Score floor below which
+	// non-thin postings skip paid triage (unless bypassed or in holdout).
+	// nil means DefaultSemanticGateFloor.
+	Floor *float64 `json:"floor,omitempty"`
+	// HoldoutPct is the deterministic percentage (0..100) of below-floor
+	// postings still routed to normal triage so weekly audits measure
+	// false-negative recall. nil means DefaultSemanticGateHoldoutPct.
+	HoldoutPct *float64 `json:"holdout_pct,omitempty"`
+	// Shadow annotates would-screen decisions without skipping triage so
+	// threshold calibration can be verified before enforcement.
+	Shadow bool `json:"shadow,omitempty"`
+}
+
+// ScoreFloor is Floor with unset read as DefaultSemanticGateFloor.
+func (g SemanticGate) ScoreFloor() float64 {
+	if g.Floor == nil {
+		return DefaultSemanticGateFloor
+	}
+	return *g.Floor
+}
+
+// HoldoutPercent is HoldoutPct with unset read as DefaultSemanticGateHoldoutPct.
+func (g SemanticGate) HoldoutPercent() float64 {
+	if g.HoldoutPct == nil {
+		return DefaultSemanticGateHoldoutPct
+	}
+	return *g.HoldoutPct
+}
 
 // Funnel tunes the triage funnel's spend. Every field is optional; the zero
 // value means the documented default.
@@ -54,6 +95,8 @@ type Funnel struct {
 	// runs before triage, so coverage is known when a posting is triaged;
 	// coverage is never a gate either way.
 	ScoreAfterTriage bool `json:"score_after_triage,omitempty"`
+	// SemanticGate configures the opt-in Stage 1 semantic screening gate.
+	SemanticGate SemanticGate `json:"semantic_gate,omitzero"`
 }
 
 // DescriptionMin is MinDescriptionRunes with zero read as the default.
@@ -89,5 +132,11 @@ func (f Funnel) validate(add func(string, ...any)) {
 	}
 	if v := f.NotesCapUSD(); math.IsNaN(v) || v <= 0 || v > MaxDailyUSD {
 		add("funnel.notes_daily_usd %v must be above 0 and at most %v", v, MaxDailyUSD)
+	}
+	if v := f.SemanticGate.ScoreFloor(); math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+		add("funnel.semantic_gate.floor %v must be within 0..1", v)
+	}
+	if v := f.SemanticGate.HoldoutPercent(); math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100 {
+		add("funnel.semantic_gate.holdout_pct %v must be within 0..100", v)
 	}
 }

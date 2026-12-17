@@ -106,7 +106,11 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy, protec
 		// fills, so it is resolved when the phase orders, not when it is planned.
 		slots := withSlots(p.Limit)
 		p.Order = func(todo, all []ledger.Record) {
-			orderAdvance(todo, all, rank, append([]orderOption{w.advanceOrder(), usFirst, slots}, extra...)...)
+			opts := []orderOption{w.advanceOrder(), usFirst, slots}
+			if excl := semanticStarveExclude(w.cfg, w.stateDir, protect); excl != nil {
+				opts = append(opts, withStarveExclude(excl))
+			}
+			orderAdvance(todo, all, rank, append(opts, extra...)...)
 		}
 		scopeAdvance(&p, tuned, w.warnf)
 	case kindInbox:

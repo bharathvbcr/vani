@@ -39,15 +39,16 @@ const (
 // Left alone: a posting already inside the cap (it takes no slot, so it does
 // not use up the share), one whose note is deferred by the notes budget or an
 // unknown relevance (it costs no call and waits behind every posting that can
-// move), one with no
-// first-seen time or one in the future (a clock fault is not a wait), and a run
-// whose slots give the share none (under 4) or that fits everything. A note
-// deferred because paid notes were paused (pipeline.DeferPaused) waited on one
-// run's explainer outage, not on anything that is still true: it asks for the
-// note this run, so it competes for a starved slot like any other posting,
-// unless notesPausedNow says this run's notes are paused too, when its note
-// cannot run either and it waits like the rest.
-func promoteStarved(todo []ledger.Record, slots int, at time.Time, notesPausedNow bool) {
+// move), one excluded by exclude (e.g. below the calibrated semantic screening
+// floor when Stage 1 enforcement is enabled), one with no first-seen time or
+// one in the future (a clock fault is not a wait), and a run whose slots give
+// the share none (under 4) or that fits everything. A note deferred because
+// paid notes were paused (pipeline.DeferPaused) waited on one run's explainer
+// outage, not on anything that is still true: it asks for the note this run,
+// so it competes for a starved slot like any other posting, unless
+// notesPausedNow says this run's notes are paused too, when its note cannot
+// run either and it waits like the rest.
+func promoteStarved(todo []ledger.Record, slots int, at time.Time, notesPausedNow bool, exclude func(ledger.Record) bool) {
 	notesWaiting := func(r ledger.Record) bool {
 		return pipeline.NotesDeferred(r) && (notesPausedNow || r.Annotations[pipeline.AnnNotesDeferred] != pipeline.DeferPaused)
 	}
@@ -62,7 +63,7 @@ func promoteStarved(todo []ledger.Record, slots int, at time.Time, notesPausedNo
 	var waiting []waiter
 	for i := slots; i < len(todo); i++ {
 		r := todo[i]
-		if r.FirstSeen.IsZero() || at.Sub(r.FirstSeen) < starvedAfter || notesWaiting(r) {
+		if r.FirstSeen.IsZero() || at.Sub(r.FirstSeen) < starvedAfter || notesWaiting(r) || (exclude != nil && exclude(r)) {
 			continue
 		}
 		waiting = append(waiting, waiter{i, r.FirstSeen})

@@ -102,6 +102,11 @@ func uncheckedCauses(c pipeline.FailOpenCounts) []digest.Unchecked {
 		{Cause: "title unread", N: c.TitleUnread},
 		{Cause: "location unreadable", N: c.LocationUnreadable},
 		{Cause: "prescore failed", N: c.PrescoreFailed},
+		{Cause: "semantic unavailable", N: c.SemanticUnavailable},
+		{Cause: "semantic cache unreadable", N: c.SemanticCacheUnreadable},
+		{Cause: "semantic generic target", N: c.SemanticGenericTarget},
+		{Cause: "semantic thin", N: c.SemanticThin},
+		{Cause: "semantic uncached", N: c.SemanticUncached},
 		{Cause: "other", N: c.Other},
 	}
 }
