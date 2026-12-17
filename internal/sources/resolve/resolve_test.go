@@ -1109,3 +1109,149 @@ func TestResolveHeuristicVanityMatchIsInspectedNotTrusted(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveScriptEmbedsAndHTML5EdgeCases(t *testing.T) {
+	allow := srctest.Reply{Status: http.StatusOK, Body: []byte("User-agent: *\nAllow: /\n")}
+
+	t.Run("script src ATS embeds", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			scriptSrc string
+			wantATS   posting.ATS
+			wantToken string
+		}{
+			{
+				name:      "greenhouse US embed script",
+				scriptSrc: "https://boards.greenhouse.io/embed/job_board/js?for=acme",
+				wantATS:   posting.Greenhouse,
+				wantToken: "acme",
+			},
+			{
+				name:      "greenhouse EU embed script",
+				scriptSrc: "https://job-boards.eu.greenhouse.io/embed/job_board/js?for=acme-eu",
+				wantATS:   posting.Greenhouse,
+				wantToken: "acme-eu",
+			},
+			{
+				name:      "ashby embed script",
+				scriptSrc: "https://jobs.ashbyhq.com/acme-ai/embed",
+				wantATS:   posting.Ashby,
+				wantToken: "acme-ai",
+			},
+			{
+				name:      "tenant subdomain breezy embed script",
+				scriptSrc: "https://acme.breezy.hr/embed/js",
+				wantATS:   posting.Breezy,
+				wantToken: "acme",
+			},
+			{
+				name:      "tenant subdomain bamboohr embed script",
+				scriptSrc: "https://acme.bamboohr.com/js/jobs2.php",
+				wantATS:   posting.BambooHR,
+				wantToken: "acme",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				d := srctest.New(map[string]srctest.Reply{
+					"https://acme.example/robots.txt": allow,
+					"https://acme.example/careers": {
+						Status: http.StatusOK,
+						Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}},
+						Body: []byte(fmt.Sprintf(`<!doctype html><html><head>
+							<meta property="og:site_name" content="Acme">
+						</head><body>
+							<script src="%s"></script>
+							<a href="https://jobs.lever.co/untrusted-jd-link/1">ignore body link</a>
+						</body></html>`, tc.scriptSrc)),
+					},
+				})
+				res, err := Resolve(context.Background(), d, "https://acme.example/careers", Options{Active: true})
+				if err != nil {
+					t.Fatalf("Resolve: %v", err)
+				}
+				if res.Method != "active" || len(res.Boards) != 1 {
+					t.Fatalf("got %+v, want 1 active board", res)
+				}
+				c := res.Boards[0]
+				if c.Board.ATS != tc.wantATS || c.Board.Token != tc.wantToken {
+					t.Errorf("board = %+v, want %s/%s", c.Board, tc.wantATS, tc.wantToken)
+				}
+				if c.Source != "script" {
+					t.Errorf("Source = %q, want %q", c.Source, "script")
+				}
+			})
+		}
+	})
+
+	t.Run("commented-out canonical link is ignored", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			"https://apply.workable.com/robots.txt": allow,
+			"https://apply.workable.com/j/ABC123": {
+				Status: http.StatusOK,
+				Header: http.Header{"Content-Type": {"text/html"}},
+				Body: []byte(`<!doctype html><html><head>
+					<!-- <link rel="canonical" href="https://apply.workable.com/decoy-commented/j/ABC123/"> -->
+					<link rel="canonical" href="https://apply.workable.com/real-acme/j/ABC123/">
+				</head><body></body></html>`),
+			},
+		})
+		res, err := Resolve(context.Background(), d, "https://apply.workable.com/j/ABC123", Options{Active: true})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if len(res.Boards) != 1 || res.Boards[0].Board.Token != "real-acme" {
+			t.Fatalf("boards = %+v, want only real-acme", res.Boards)
+		}
+	})
+
+	t.Run("quoted angle bracket in attribute does not truncate iframe src", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.example/robots.txt": allow,
+			"https://acme.example/careers": {
+				Status: http.StatusOK,
+				Header: http.Header{"Content-Type": {"text/html"}},
+				Body: []byte(`<!doctype html><html><head><title>Acme</title></head><body>
+					<iframe data-title="Careers > Engineering" src="https://boards.greenhouse.io/embed/job_board?for=acme-quoted"></iframe>
+				</body></html>`),
+			},
+		})
+		res, err := Resolve(context.Background(), d, "https://acme.example/careers", Options{Active: true})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if len(res.Boards) != 1 || res.Boards[0].Board.ATS != posting.Greenhouse || res.Boards[0].Board.Token != "acme-quoted" {
+			t.Fatalf("boards = %+v, want gh/acme-quoted", res.Boards)
+		}
+		if res.Boards[0].Source != "iframe" {
+			t.Errorf("Source = %q, want iframe", res.Boards[0].Source)
+		}
+	})
+
+	t.Run("tags after more than 512 earlier meta tags are still extracted", func(t *testing.T) {
+		var sb strings.Builder
+		sb.WriteString("<!doctype html><html><head>")
+		for i := range 600 {
+			fmt.Fprintf(&sb, `<meta name="k%d" content="v%d">`, i, i)
+		}
+		sb.WriteString(`<link rel="canonical" href="https://apply.workable.com/acme-late/j/ABC123/">`)
+		sb.WriteString(`</head><body></body></html>`)
+
+		d := srctest.New(map[string]srctest.Reply{
+			"https://apply.workable.com/robots.txt": allow,
+			"https://apply.workable.com/j/ABC123": {
+				Status: http.StatusOK,
+				Header: http.Header{"Content-Type": {"text/html"}},
+				Body:   []byte(sb.String()),
+			},
+		})
+		res, err := Resolve(context.Background(), d, "https://apply.workable.com/j/ABC123", Options{Active: true})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if len(res.Boards) != 1 || res.Boards[0].Board.Token != "acme-late" {
+			t.Fatalf("boards = %+v, want wk/acme-late", res.Boards)
+		}
+	})
+}

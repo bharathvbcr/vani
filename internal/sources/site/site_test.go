@@ -1795,3 +1795,100 @@ func TestDiscoverOffHostRedirectCaptureAndTypedError(t *testing.T) {
 		assertOnlyHostRequested(t, d.URLs(), "careers.acme.example")
 	})
 }
+
+func TestDiscoverScriptEmbeds(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		scriptSrc string
+		wantATS   posting.ATS
+		wantToken string
+	}{
+		{
+			name:      "greenhouse US embed script",
+			scriptSrc: "https://boards.greenhouse.io/embed/job_board/js?for=acme",
+			wantATS:   posting.Greenhouse,
+			wantToken: "acme",
+		},
+		{
+			name:      "greenhouse EU embed script",
+			scriptSrc: "https://job-boards.eu.greenhouse.io/embed/job_board/js?for=acme-eu",
+			wantATS:   posting.Greenhouse,
+			wantToken: "acme-eu",
+		},
+		{
+			name:      "ashby embed script",
+			scriptSrc: "https://jobs.ashbyhq.com/acme-ai/embed",
+			wantATS:   posting.Ashby,
+			wantToken: "acme-ai",
+		},
+		{
+			name:      "tenant subdomain breezy embed script",
+			scriptSrc: "https://acme.breezy.hr/embed/js",
+			wantATS:   posting.Breezy,
+			wantToken: "acme",
+		},
+		{
+			name:      "tenant subdomain bamboohr embed script",
+			scriptSrc: "https://acme.bamboohr.com/js/jobs2.php",
+			wantATS:   posting.BambooHR,
+			wantToken: "acme",
+		},
+		{
+			name:      "tenant subdomain recruitee embed script",
+			scriptSrc: "https://acme.recruitee.com/widget.js",
+			wantATS:   posting.Recruitee,
+			wantToken: "acme",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := srctest.New(map[string]srctest.Reply{
+				"https://acme.example/robots.txt":  {Status: http.StatusNotFound},
+				"https://acme.example/sitemap.xml": {Status: http.StatusNotFound},
+				"https://acme.example/": htmlReply(`<!doctype html><html><head><title>Acme</title></head>
+<body><a href="/careers">Careers</a></body></html>`),
+				"https://acme.example/careers": htmlReply(fmt.Sprintf(`<!doctype html><html><head><title>Acme Careers</title></head>
+<body><div id="grnhse_app"></div><script src="%s"></script></body></html>`, tc.scriptSrc)),
+			})
+			res, err := Discover(context.Background(), d, "acme.example", Options{})
+			if err != nil {
+				t.Fatalf("Discover: %v", err)
+			}
+			if len(res.Candidates) != 1 {
+				t.Fatalf("candidates = %+v, want 1 structured board (no pg fallback)", res.Candidates)
+			}
+			c := res.Candidates[0]
+			if c.Board.ATS != tc.wantATS || c.Board.Token != tc.wantToken {
+				t.Errorf("board = %+v, want %s/%s", c.Board, tc.wantATS, tc.wantToken)
+			}
+			if c.Source != "script" {
+				t.Errorf("Source = %q, want %q", c.Source, "script")
+			}
+		})
+	}
+
+	t.Run("same-host scripts do not synthesize pg board", func(t *testing.T) {
+		t.Parallel()
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.example/robots.txt":  {Status: http.StatusNotFound},
+			"https://acme.example/sitemap.xml": {Status: http.StatusNotFound},
+			"https://acme.example/": htmlReply(`<!doctype html><html><head><title>Acme</title></head>
+<body>
+  <script src="/careers/widget-1"></script>
+  <script src="/careers/widget-2"></script>
+  <script src="/careers/widget-3"></script>
+</body></html>`),
+		})
+		res, err := Discover(context.Background(), d, "acme.example", Options{})
+		if err != nil {
+			t.Fatalf("Discover: %v", err)
+		}
+		if len(res.Candidates) != 0 {
+			t.Fatalf("candidates = %+v, want none for same-host script URLs", res.Candidates)
+		}
+	})
+}
