@@ -1806,6 +1806,14 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					if fit == placeUnnamed || a.place().side.nothing() || b.place().side.nothing() {
 						continue
 					}
+					if m.score >= NearDupDuplicate {
+						score, ok := confirmFullText(a, b, m.score, NearDupDuplicate, stop)
+						if !ok {
+							d.cut = true
+							return false
+						}
+						m.score = score
+					}
 					if m.score < NearDupDuplicate {
 						if m.contain = containment(a, b); m.contain < NearDupDuplicate {
 							continue
