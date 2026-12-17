@@ -99,7 +99,7 @@ struct InsightsPanel: View {
                 }
                 .foregroundStyle(.secondary)
             } else {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 120)
+                AccessibleSpinner("Loading insights").frame(maxWidth: .infinity, minHeight: 120)
             }
         }
         .padding(.horizontal, 12)

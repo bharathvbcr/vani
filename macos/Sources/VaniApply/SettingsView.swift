@@ -94,7 +94,7 @@ struct SettingsView: View {
                             .multilineTextAlignment(.trailing)
                             .monospacedDigit()
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 72)
+                            .scaledNumericFieldWidth(72)
                             .accessibilityLabel("Freshness half-life, days")
                         Text("days")
                         Stepper("Freshness half-life", value: $draftHalfLife, in: 1...JobsClient.maxHalfLifeDays, step: 1)
@@ -189,8 +189,7 @@ struct SettingsView: View {
                 .disabled(exclusions.saved == nil)
                 HStack {
                     if exclusions.busy {
-                        ProgressView().controlSize(.small)
-                        Text("Saving…").font(.caption).foregroundStyle(.secondary)
+                        InlineLoadingStatus("Saving…", font: .caption)
                     } else if exclusions.unsaved {
                         Label("Not saved", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.red)
                     } else if exclusions.saved != nil {

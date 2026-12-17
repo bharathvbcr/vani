@@ -53,11 +53,8 @@ struct ResumeCoveragePanel: View {
         VStack(alignment: .leading, spacing: 12) {
             switch editor.coverage {
             case .idle, .loading:
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Measuring which keywords this version covers…").font(.callout).foregroundStyle(.secondary)
-                }
-                .accessibilityIdentifier("studio.coverage.loading")
+                InlineLoadingStatus("Measuring which keywords this version covers…", font: .callout)
+                    .accessibilityIdentifier("studio.coverage.loading")
             case let .failed(f):
                 failure(f)
             case .loaded:
@@ -201,7 +198,7 @@ private struct HandOffBlock: View {
                 Text("The terms your knowledge base has no bullet for, so your career session can work them into the bank.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             case .asking:
-                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Asking Vani which terms…").font(.callout) }
+                InlineLoadingStatus("Asking Vani which terms…", font: .callout, secondary: false)
             case let .confirming(g):
                 if g.terms.isEmpty {
                     Text(verbatim: ResumeWords.handOff(g)).font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -221,7 +218,7 @@ private struct HandOffBlock: View {
                     }
                 }
             case .sending:
-                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Writing the hand-off…").font(.callout) }
+                InlineLoadingStatus("Writing the hand-off…", font: .callout, secondary: false)
             case let .done(g):
                 Label { Text(verbatim: ResumeWords.handOff(g)).fixedSize(horizontal: false, vertical: true) } icon: {
                     Image(systemName: g.written ? "paperplane.fill" : "info.circle").foregroundStyle(g.written ? Color.green : Color.orange)
@@ -294,7 +291,7 @@ struct ResumeVersionsPanel: View {
         case nil:
             EmptyView()
         case let .loading(from, to):
-            HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Comparing v\(from) with v\(to)…").font(.callout) }
+            InlineLoadingStatus("Comparing v\(from) with v\(to)…", font: .callout, secondary: false)
         case let .failed(from, to, f):
             if let text = ResumeWords.failure(f) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -494,8 +491,7 @@ struct RedraftFormView: View {
         } footer: {
             HStack {
                 if case .estimating = phase {
-                    ProgressView().controlSize(.small)
-                    Text("Asking Vani what this would cost…").font(.caption).foregroundStyle(.secondary)
+                    InlineLoadingStatus("Asking Vani what this would cost…", font: .caption)
                 }
                 Spacer()
                 Button("Cancel", role: .cancel) { editor.closeRedraft() }

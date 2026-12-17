@@ -301,7 +301,7 @@ private struct Tile: View {
     @ViewBuilder private var valueView: some View {
         switch value {
         case .loading:
-            ProgressView().controlSize(.small).frame(minHeight: minValueHeight, alignment: .leading)
+            AccessibleSpinner("Loading \(title)").frame(minHeight: minValueHeight, alignment: .leading)
         case let .unavailable(why):
             Label(why, systemImage: "exclamationmark.triangle.fill")
                 .font(.headline)
@@ -462,7 +462,7 @@ private struct TopRolesCard: View {
             Placeholder(symbol: "exclamationmark.triangle.fill", text: "Could not load roles: \(HomeOverview.oneLine(err, max: 160))", tint: .orange)
             Button("Try again") { jobs.reload() }
         } else if jobs.page == nil {
-            HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Loading roles…").foregroundStyle(.secondary) }
+            InlineLoadingStatus("Loading roles…")
         } else if jobs.view != .new {
             Placeholder(symbol: "line.3.horizontal.decrease.circle", text: "Jobs is showing “\(jobs.view.title)”, so the new roles are not loaded.")
             Button("Show new roles", action: showNew)
@@ -556,7 +556,7 @@ private struct PipelineCard: View {
         }, content: {
             switch reading {
             case .pending:
-                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading status…").foregroundStyle(.secondary) }
+                InlineLoadingStatus("Reading status…")
             case let .failed(why):
                 Placeholder(symbol: "xmark.octagon.fill", text: "vani could not report its status: \(HomeOverview.oneLine(why, max: 200))", tint: .red)
                 Button("Try again", action: refresh)

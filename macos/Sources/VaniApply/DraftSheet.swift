@@ -42,7 +42,7 @@ struct DraftSheet: View {
                             .multilineTextAlignment(.trailing)
                             .monospacedDigit()
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 72)
+                            .scaledNumericFieldWidth(72)
                             .accessibilityLabel("Maximum words")
                         Text("words")
                         Stepper("Length", value: $words, in: 40...400, step: 20)
@@ -63,7 +63,7 @@ struct DraftSheet: View {
             HStack {
                 Button(running ? "Drafting…" : "Draft") { Task { await run() } }
                     .disabled(running || question.trimmingCharacters(in: .whitespaces).isEmpty)
-                if running { ProgressView().controlSize(.small) }
+                if running { AccessibleSpinner("Drafting answer") }
                 Spacer()
             }
             if let status {
