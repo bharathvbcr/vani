@@ -102,6 +102,8 @@ func uncheckedCauses(c pipeline.FailOpenCounts) []digest.Unchecked {
 		{Cause: "title unread", N: c.TitleUnread},
 		{Cause: "location unreadable", N: c.LocationUnreadable},
 		{Cause: "prescore failed", N: c.PrescoreFailed},
+		{Cause: "screen tier1a unavailable", N: c.ScreenTier1AUnavailable},
+		{Cause: "screen tier1b unavailable", N: c.ScreenTier1BUnavailable},
 		{Cause: "other", N: c.Other},
 	}
 }

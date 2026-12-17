@@ -48,3 +48,52 @@ func TestDefaultConfigValidatesWithFunnel(t *testing.T) {
 		t.Fatalf("Validate did not reach the funnel: %v", err)
 	}
 }
+
+func TestStage1ScreenDefaultsAndValidation(t *testing.T) {
+	var s Stage1Screen
+	if s.EffectiveMode() != ScreenModeShadow {
+		t.Fatalf("default mode = %q, want %q", s.EffectiveMode(), ScreenModeShadow)
+	}
+	if s.Tier1A() != DefaultScreenTier1AFloor ||
+		s.Tier1AConservative() != DefaultScreenTier1AConservativeFloor ||
+		s.Tier1B() != DefaultScreenTier1BFloor ||
+		s.Holdout() != DefaultScreenHoldoutRate ||
+		s.Seed() != DefaultScreenHoldoutSeed {
+		t.Fatalf("unexpected defaults: %+v", s)
+	}
+	neg, over, nan, zero, high, low := -0.1, 1.5, math.NaN(), 0.0, 0.3, 0.1
+	for _, tc := range []struct {
+		name string
+		s    Stage1Screen
+		want string
+	}{
+		{"bad mode", Stage1Screen{Mode: "strict"}, "funnel.screen.mode"},
+		{"neg tier1a", Stage1Screen{Tier1AFloor: &neg}, "tier1a_floor"},
+		{"over tier1a", Stage1Screen{Tier1AFloor: &over}, "tier1a_floor"},
+		{"nan tier1a", Stage1Screen{Tier1AFloor: &nan}, "tier1a_floor"},
+		{"neg conservative", Stage1Screen{Tier1AConservativeFloor: &neg}, "tier1a_conservative_floor"},
+		{"conservative above tier1a", Stage1Screen{Tier1AFloor: &low, Tier1AConservativeFloor: &high}, "must not exceed"},
+		{"over tier1b", Stage1Screen{Tier1BFloor: &over}, "tier1b_floor"},
+		{"nan holdout", Stage1Screen{HoldoutRate: &nan}, "holdout_rate"},
+		{"over holdout", Stage1Screen{HoldoutRate: &over}, "holdout_rate"},
+	} {
+		var got []string
+		tc.s.validate(func(format string, a ...any) { got = append(got, format) })
+		if len(got) == 0 || !strings.Contains(strings.Join(got, "; "), tc.want) {
+			t.Errorf("%s: got %v, want %q", tc.name, got, tc.want)
+		}
+	}
+	// Explicit zero floors and holdout rate are valid.
+	valid := Stage1Screen{
+		Mode:                    ScreenModeEnforce,
+		Tier1AFloor:             &zero,
+		Tier1AConservativeFloor: &zero,
+		Tier1BFloor:             &zero,
+		HoldoutRate:             &zero,
+	}
+	var errs []string
+	valid.validate(func(format string, a ...any) { errs = append(errs, format) })
+	if len(errs) != 0 {
+		t.Fatalf("explicit zero screen config failed validation: %v", errs)
+	}
+}
