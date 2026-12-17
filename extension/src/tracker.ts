@@ -12,7 +12,8 @@ import type { Bank, FieldInfo } from "./types";
 import { emptyBank } from "./types";
 import { BANK_FULL, answerKey, hostDisabled, mergeCapture, providerWrote } from "./bank";
 import { classify } from "./classify";
-import { type FieldRef, type FormScan, WD_DATE_WRAPPER, fillActing, fillTouched, fillWriting, filledBy, inWorkdayDate, onFillPassEnd, onPutBack, partDisplay, readRefValue, scanForm, shownDigits, withReviewTags, workdayDate, writeStatus } from "./extract";
+import { type FieldRef, type FormScan, WD_DATE_WRAPPER, fillActing, fillTouched, fillWriting, filledBy, inWorkdayDate, onFillPassEnd, onPutBack, partDisplay, readRefValue, shownDigits, withReviewTags, workdayDate, writeStatus } from "./extract";
+import { getScanCoordinator } from "./scancache";
 import { fieldDigest, pendingDiff } from "./capture";
 import type { CaptureReply } from "./messages";
 import { isFinalSubmit } from "./applied";
@@ -31,7 +32,6 @@ const MAX_PAGE_FILLED = 40;
 const MAX_PENDING = 1000;
 /** The background refuses a capture message with more fields than this. */
 const MAX_SEND = 500;
-const MAX_OBSERVED_ROOTS = 64;
 /** How far up from a touched element the search for its field climbs. */
 const TOUCH_DEPTH = 64;
 /**
@@ -187,7 +187,8 @@ export function createTracker(d: TrackerDeps): Tracker {
   const domMaxWait = d.domMaxWaitMs ?? 3000;
   const pending = new Map<string, FieldInfo>();
   const wired = new WeakSet<object>();
-  const observers = new Map<Document | ShadowRoot, MutationObserver>();
+  const scanCache = getScanCoordinator(d.doc);
+  scanCache.acquire();
   const rootCleanups = new Map<Document | ShadowRoot, Array<() => void>>();
   const cleanups: Array<() => void> = [];
   const seen = new WeakSet<Event>();
@@ -249,7 +250,7 @@ export function createTracker(d: TrackerDeps): Tracker {
       clock.clearTimer(indexRefreshTimer);
       indexRefreshTimer = null;
     }
-    const scan = scanForm(d.doc, { strict: true });
+    const scan = scanCache.scan({ strict: true });
     wireRoots(scan.roots);
     index = new Map();
     for (const r of scan.refs) for (const e of r.els) index.set(e, r);
@@ -605,7 +606,7 @@ export function createTracker(d: TrackerDeps): Tracker {
       const scan = rescan();
       // Whether this is a form must not depend on which questions are visible enough to capture.
       peak = Math.max(peak, scan.refs.length);
-      if (peak < MIN_FORM_FIELDS) peak = Math.max(peak, scanForm(d.doc).refs.length);
+      if (peak < MIN_FORM_FIELDS) peak = Math.max(peak, scanCache.scan().refs.length);
       let pageFilled = 0;
       for (const r of scan.refs) {
         const f = withReviewTags(r.info, r.els[0]);
@@ -824,9 +825,11 @@ export function createTracker(d: TrackerDeps): Tracker {
     const next = splitUrl(href);
     if (next.route !== lastUrl.route) {
       lastUrl = next;
+      scanCache.invalidate();
       routeChanged("route change");
     } else if (next.hash !== lastUrl.hash) {
       lastUrl = next;
+      scanCache.invalidate();
       routeChanged("hash change");
     }
   }
@@ -882,24 +885,17 @@ export function createTracker(d: TrackerDeps): Tracker {
     if (ARIA_CHOICE_KEYS.has(k.key) && t?.closest?.(ARIA_CHOICE_SELECTOR)) commitSoon(150, true);
   }
 
-  function isStaleRoot(root: Document | ShadowRoot): boolean {
-    if (root.nodeType === 9) return (root as Document).defaultView === null;
-    const sr = root as ShadowRoot;
-    return sr.isConnected === false || sr.host?.isConnected === false || sr.ownerDocument?.defaultView === null;
-  }
+  const offPrune = scanCache.onRootPruned(r => {
+    wired.delete(r);
+    const offs = rootCleanups.get(r);
+    if (offs) {
+      for (const c of offs) c();
+      rootCleanups.delete(r);
+    }
+  });
 
   function pruneObservers(): void {
-    for (const [r, mo] of observers) {
-      if (!isStaleRoot(r)) continue;
-      mo.disconnect();
-      observers.delete(r);
-      wired.delete(r);
-      const offs = rootCleanups.get(r);
-      if (offs) {
-        for (const c of offs) c();
-        rootCleanups.delete(r);
-      }
-    }
+    scanCache.pruneObservers();
   }
 
   function wireRoot(root: Document | ShadowRoot): void {
@@ -931,41 +927,42 @@ export function createTracker(d: TrackerDeps): Tracker {
       markDom();
       commitSoon(50);
     }); // a frame finished loading: invalidate index, rescan, wire it
-    pruneObservers();
-    if (!observers.has(root) && observers.size < MAX_OBSERVED_ROOTS) {
-      const mo = new MutationObserver((records?: MutationRecord[]) => {
-        let domChanged = !records || records.length === 0;
-        let seenFields: Set<FieldRef> | undefined;
-        if (records) {
-          for (const rec of records) {
-            if (rec.type === "childList") {
-              domChanged = true;
-            } else if (rec.type === "attributes" && !fillActing() && !fillWriting()) {
-              const target = rec.target as Element | null;
-              if (target && target.nodeType === 1 && operated.has(target)) {
-                const r = fieldOf(target);
-                // Only while the person's own interaction is live (TRUST_WINDOW_MS): a later rewrite is the page's, and waits for
-                // their next trusted flush, which re-reads operated widgets ("operated"), never for an untrusted pagehide.
-                if (r && (r.widget === "aria-radio" || r.widget === "aria-checkbox") && live(r)) {
-                  if (!seenFields) seenFields = new Set();
-                  if (!seenFields.has(r)) {
-                    seenFields.add(r);
-                    absorb(r);
-                  }
+    const offMo = scanCache.observeRoot(root, (records?: MutationRecord[]) => {
+      let domChanged = !records || records.length === 0;
+      let seenFields: Set<FieldRef> | undefined;
+      if (records) {
+        for (const rec of records) {
+          if (rec.type === "childList") {
+            domChanged = true;
+          } else if (
+            rec.type === "attributes"
+            && (!rec.attributeName || rec.attributeName === "aria-pressed" || rec.attributeName === "aria-checked")
+            && !fillActing()
+            && !fillWriting()
+          ) {
+            const target = rec.target as Element | null;
+            if (target && target.nodeType === 1 && operated.has(target)) {
+              const r = fieldOf(target);
+              // Only while the person's own interaction is live (TRUST_WINDOW_MS): a later rewrite is the page's, and waits for
+              // their next trusted flush, which re-reads operated widgets ("operated"), never for an untrusted pagehide.
+              if (r && (r.widget === "aria-radio" || r.widget === "aria-checkbox") && live(r)) {
+                if (!seenFields) seenFields = new Set();
+                if (!seenFields.has(r)) {
+                  seenFields.add(r);
+                  absorb(r);
                 }
               }
             }
           }
         }
-        if (domChanged) {
-          indexStale = true;
-          missed = new WeakSet();
-          markDom();
-        }
-      });
-      mo.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-pressed", "aria-checked"] });
-      observers.set(root, mo);
-    }
+      }
+      if (domChanged) {
+        indexStale = true;
+        missed = new WeakSet();
+        markDom();
+      }
+    });
+    rootOff.push(offMo);
     try {
       d.onRoot?.(root);
     } catch { /* a root hook failure must not stop tracking */ }
@@ -1007,11 +1004,12 @@ export function createTracker(d: TrackerDeps): Tracker {
     commit(field) { fold(forCapture(field)); },
     retract(field) { pending.delete(keyOf(field)); },
     pendingCount: () => pending.size,
-    observedRoots: () => observers.size,
+    observedRoots: () => scanCache.observedRoots(),
     dispose() {
       disposed = true;
       offPass();
       offPutBack();
+      offPrune();
       deferred.clear();
       clearTimeout(commitTimer);
       clock.clearTimer(domTimer);
@@ -1019,11 +1017,10 @@ export function createTracker(d: TrackerDeps): Tracker {
         clock.clearTimer(indexRefreshTimer);
         indexRefreshTimer = null;
       }
-      for (const o of observers.values()) o.disconnect();
-      observers.clear();
       for (const offs of rootCleanups.values()) for (const c of offs) c();
       rootCleanups.clear();
       for (const c of cleanups) c();
+      scanCache.release();
     },
   };
 }
