@@ -87,14 +87,14 @@ struct SettingsView: View {
                 if let accountsProblem {
                     Text(accountsProblem).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }
-                LabeledContent("Freshness half-life") {
+                AdaptiveFormRow("Freshness half-life", style: .form) {
                     HStack(spacing: 8) {
                         TextField("Days", value: $draftHalfLife, format: .number)
                             .labelsHidden()
                             .multilineTextAlignment(.trailing)
                             .monospacedDigit()
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 72)
+                            .scaledFrame(width: 72)
                             .accessibilityLabel("Freshness half-life, days")
                         Text("days")
                         Stepper("Freshness half-life", value: $draftHalfLife, in: 1...JobsClient.maxHalfLifeDays, step: 1)
@@ -189,8 +189,7 @@ struct SettingsView: View {
                 .disabled(exclusions.saved == nil)
                 HStack {
                     if exclusions.busy {
-                        ProgressView().controlSize(.small)
-                        Text("Saving…").font(.caption).foregroundStyle(.secondary)
+                        LiveStatusPresenter("Saving…", announcement: "Saving exclusions…", font: .caption, foregroundStyle: .secondary)
                     } else if exclusions.unsaved {
                         Label("Not saved", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.red)
                     } else if exclusions.saved != nil {
@@ -204,6 +203,7 @@ struct SettingsView: View {
                         Button("Try Again") { Task { await exclusions.load() } }
                     }
                 }
+                .liveStatusAnnouncement(exclusionsCompletionAnnouncement, isCompletion: !exclusions.busy)
                 if let problem = exclusions.problem {
                     Text(problem).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                 }
@@ -448,6 +448,13 @@ struct SettingsView: View {
         }
     }
 
+
+    private var exclusionsCompletionAnnouncement: String? {
+        guard !exclusions.busy else { return nil }
+        if exclusions.unsaved { return "Exclusions not saved" }
+        if exclusions.saved != nil { return "Exclusions saved" }
+        return nil
+    }
 
     /// The size Vani measures: whitespace runs collapsed to one space.
     private func collapsedBytes(_ s: String) -> Int {

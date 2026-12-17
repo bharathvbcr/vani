@@ -40,6 +40,10 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
                 #"\.controlSize\s*\(\s*\.mini\s*\)"#,
                 "avoid .controlSize(.mini) on interactive controls (below 24x24pt target size); use .controlSize(.small) with .accessibleHitTarget(minWidth: 24, minHeight: 24)"
             ),
+            (
+                #"\bProgressView\s*\(\s*\)"#,
+                "use AccessibleStatusSpinner or LiveStatusPresenter instead of bare ProgressView()"
+            ),
         ]
 
         let compiledRules = try rules.map { rule in
@@ -271,6 +275,100 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
                 "\(file) must route its analytics cards through ScaledAnalyticsCard"
             )
         }
+
+        let responsive = try String(contentsOf: sourcesDir.appendingPathComponent("ResponsiveLayout.swift"), encoding: .utf8)
+        XCTAssertTrue(responsive.contains("struct AdaptiveFormRow"), "ResponsiveLayout.swift must define AdaptiveFormRow")
+        XCTAssertTrue(responsive.contains("struct ScaledPopoverContainer"), "ResponsiveLayout.swift must define ScaledPopoverContainer")
+        XCTAssertTrue(controls.contains("struct AccessibleStatusSpinner"), "AccessibilityControls.swift must define AccessibleStatusSpinner")
+        XCTAssertTrue(controls.contains("struct LiveStatusPresenter"), "AccessibilityControls.swift must define LiveStatusPresenter")
+
+        for file in ["PipelineView.swift", "DraftSheet.swift", "SettingsView.swift", "DoctorViews.swift"] {
+            let source = try String(contentsOf: sourcesDir.appendingPathComponent(file), encoding: .utf8)
+            XCTAssertTrue(
+                source.contains("AdaptiveFormRow("),
+                "\(file) must route its form rows through AdaptiveFormRow"
+            )
+        }
+
+        for file in ["JobsView.swift", "ResumeStudioViews.swift", "AuditView.swift"] {
+            let source = try String(contentsOf: sourcesDir.appendingPathComponent(file), encoding: .utf8)
+            XCTAssertTrue(
+                source.contains("ScaledPopoverContainer("),
+                "\(file) must route its popovers through ScaledPopoverContainer"
+            )
+        }
+    }
+
+    func testBareProgressViewGuardrailRejectsRawSpinnerAndAllowsAccessibleWrappers() throws {
+        let rule = try NSRegularExpression(pattern: #"\bProgressView\s*\(\s*\)"#)
+        let badSnippet = """
+        struct S: View {
+            var body: some View {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Loading…")
+                }
+            }
+        }
+        """
+        let goodSnippet = """
+        struct S: View {
+            var body: some View {
+                VStack {
+                    AccessibleStatusSpinner("Loading…")
+                    LiveStatusPresenter("Reading status…")
+                    ProgressView(value: 0.5, total: 1.0)
+                    ProgressView("Loading jobs…")
+                }
+            }
+        }
+        """
+
+        XCTAssertEqual(
+            Self.scanSource(badSnippet, fileName: "BadSpinner.swift", regexRules: [(regex: rule, message: "spinner")]).count,
+            1
+        )
+        XCTAssertTrue(
+            Self.scanSource(goodSnippet, fileName: "GoodSpinner.swift", regexRules: [(regex: rule, message: "spinner")]).isEmpty
+        )
+    }
+
+    func testUnscaledFixedFrameGuardrailRejectsLiteralsAndAllowsScaledMetrics() {
+        let badSnippet = """
+        struct S: View {
+            var body: some View {
+                VStack {
+                    Text("Label").frame(width: 196, alignment: .leading)
+                    TextField("Words", text: $text).frame(width: 72)
+                    ScrollView { Text("List") }.frame(height: 360)
+                }
+                .frame(width: 340)
+            }
+        }
+        """
+        let goodSnippet = """
+        struct S: View {
+            @ScaledMetric(relativeTo: .body) private var labelWidth: CGFloat = 104
+            var body: some View {
+                ScaledPopoverContainer(width: 340, maxHeight: 640) {
+                    VStack {
+                        Text("Label").frame(width: labelWidth, alignment: .leading)
+                        TextField("Words", text: $text).scaledFrame(width: 72)
+                        Image(systemName: "star").frame(width: 18)
+                        Color.clear.frame(width: 1, height: 1)
+                    }
+                }
+            }
+        }
+        """
+
+        XCTAssertEqual(
+            Self.unscaledFixedFrameViolations(in: badSnippet, fileName: "BadFrames.swift").count,
+            4
+        )
+        XCTAssertTrue(
+            Self.unscaledFixedFrameViolations(in: goodSnippet, fileName: "GoodFrames.swift").isEmpty
+        )
     }
 
     func testFocusableWithoutFocusRingGuardrailRejectsMissingRingAndAllowsAccessibleFocusRing() {
@@ -371,7 +469,179 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
         if analyticsViewFiles.contains(fileName) {
             violations.append(contentsOf: analyticsPlainButtonWithoutHitTargetViolations(in: stripped, fileName: fileName))
         }
+        if fileName != "AccessibilityControls.swift" && fileName != "ResponsiveLayout.swift" {
+            violations.append(contentsOf: unscaledFixedFrameViolations(in: stripped, fileName: fileName))
+        }
         return violations
+    }
+
+    private static let textBearingViewKeywords: [String] = [
+        "TextField",
+        "SecureField",
+        "LabeledContent",
+        "ScrollView",
+        "Label",
+        "Button",
+        "Toggle",
+        "Picker",
+        "VStack",
+        "HStack",
+        "Form",
+        "Group",
+        "Text",
+    ]
+
+    /// Rejects unscaled fixed `.frame(width:)` or `.frame(height:)` calls on text-bearing controls
+    /// and containers outside `AccessibilityControls.swift` and `ResponsiveLayout.swift`.
+    private static func unscaledFixedFrameViolations(in stripped: String, fileName: String) -> [String] {
+        var scaledMetricNames: Set<String> = []
+        if let metricRegex = try? NSRegularExpression(
+            pattern: #"@ScaledMetric(?:\s*\([^)]*\))?\s+(?:(?:private|fileprivate|internal)\s+)?var\s+([A-Za-z_][A-Za-z0-9_]*)"#
+        ) {
+            let ns = stripped as NSString
+            for match in metricRegex.matches(in: stripped, range: NSRange(location: 0, length: ns.length)) {
+                if match.numberOfRanges > 1 {
+                    scaledMetricNames.insert(ns.substring(with: match.range(at: 1)))
+                }
+            }
+        }
+
+        let chars = Array(stripped)
+        let inString = stringLiteralMask(for: chars)
+        var violations: [String] = []
+        var i = 0
+
+        while i < chars.count {
+            if inString[i] {
+                i += 1
+                continue
+            }
+            guard let keyword = matchKeyword(in: chars, at: i, candidates: textBearingViewKeywords) else {
+                i += 1
+                continue
+            }
+            var cursor = skipWhitespaceForward(in: chars, from: i + keyword.count)
+            guard cursor < chars.count, chars[cursor] == "(" || chars[cursor] == "{" else {
+                i += keyword.count
+                continue
+            }
+
+            if chars[cursor] == "(" {
+                guard let closeParen = matchForward(in: chars, openIndex: cursor, open: "(", close: ")", inString: inString) else {
+                    i += keyword.count
+                    continue
+                }
+                cursor = skipWhitespaceForward(in: chars, from: closeParen + 1)
+            }
+
+            // Consume optional trailing closures (including labeled closures such as `label: { ... }`).
+            while cursor < chars.count {
+                if chars[cursor] == "{" {
+                    guard let closeBrace = matchForward(in: chars, openIndex: cursor, open: "{", close: "}", inString: inString) else {
+                        break
+                    }
+                    cursor = skipWhitespaceForward(in: chars, from: closeBrace + 1)
+                } else if isIdentifierStart(chars[cursor]) {
+                    var labelEnd = cursor
+                    while labelEnd < chars.count, isIdentifierContinue(chars[labelEnd]) {
+                        labelEnd += 1
+                    }
+                    let afterLabel = skipWhitespaceForward(in: chars, from: labelEnd)
+                    if afterLabel < chars.count, chars[afterLabel] == ":" {
+                        let braceStart = skipWhitespaceForward(in: chars, from: afterLabel + 1)
+                        if braceStart < chars.count, chars[braceStart] == "{",
+                           let closeBrace = matchForward(in: chars, openIndex: braceStart, open: "{", close: "}", inString: inString) {
+                            cursor = skipWhitespaceForward(in: chars, from: closeBrace + 1)
+                            continue
+                        }
+                    }
+                    break
+                } else {
+                    break
+                }
+            }
+
+            // Inspect each modifier in this view's chain for unscaled `.frame(width:)` or `.frame(height:)`.
+            while cursor < chars.count, chars[cursor] == "." {
+                let modDot = cursor
+                cursor += 1
+                let nameStart = cursor
+                guard cursor < chars.count, isIdentifierStart(chars[cursor]) else { break }
+                while cursor < chars.count, isIdentifierContinue(chars[cursor]) {
+                    cursor += 1
+                }
+                let modName = String(chars[nameStart..<cursor])
+                let afterName = skipWhitespaceForward(in: chars, from: cursor)
+                if afterName < chars.count, chars[afterName] == "(" {
+                    guard let modClose = matchForward(in: chars, openIndex: afterName, open: "(", close: ")", inString: inString) else {
+                        break
+                    }
+                    if modName == "frame", modClose > afterName + 1 {
+                        let args = String(chars[(afterName + 1)..<modClose])
+                        if hasUnscaledFixedFrameArgument(args, scaledMetricNames: scaledMetricNames) {
+                            let lineNumber = lineNumberAt(index: modDot, in: chars)
+                            violations.append(
+                                "\(fileName):\(lineNumber): avoid unscaled fixed .frame(width:/height:) on \(keyword); use AdaptiveFormRow, ScaledPopoverContainer, .scaledFrame(...), or @ScaledMetric"
+                            )
+                        }
+                    }
+                    cursor = modClose + 1
+                }
+                let afterArgs = skipWhitespaceForward(in: chars, from: cursor)
+                if afterArgs < chars.count, chars[afterArgs] == "{" {
+                    guard let modBraceClose = matchForward(in: chars, openIndex: afterArgs, open: "{", close: "}", inString: inString) else {
+                        break
+                    }
+                    cursor = modBraceClose + 1
+                }
+                cursor = skipWhitespaceForward(in: chars, from: cursor)
+            }
+
+            i += keyword.count
+        }
+        return violations
+    }
+
+    private static func hasUnscaledFixedFrameArgument(_ args: String, scaledMetricNames: Set<String>) -> Bool {
+        guard let regex = try? NSRegularExpression(pattern: #"(?<![A-Za-z0-9_])(width|height)\s*:\s*([^,)]+)"#) else {
+            return false
+        }
+        let ns = args as NSString
+        let matches = regex.matches(in: args, range: NSRange(location: 0, length: ns.length))
+        for match in matches {
+            guard match.numberOfRanges > 2 else { continue }
+            let rawValue = ns.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if rawValue == "nil" || rawValue.contains(".infinity") || rawValue.contains("geo.size") {
+                continue
+            }
+            if scaledMetricNames.contains(rawValue) {
+                continue
+            }
+            if rawValue.range(of: #"^[0-9]+(\.[0-9]+)?$"#, options: .regularExpression) != nil {
+                return true
+            }
+            if rawValue.range(of: #"^[A-Z][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*$"#, options: .regularExpression) != nil {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func matchKeyword(in chars: [Character], at index: Int, candidates: [String]) -> String? {
+        if index > 0, isIdentifierContinue(chars[index - 1]) || chars[index - 1] == "." {
+            return nil
+        }
+        for keyword in candidates {
+            let kChars = Array(keyword)
+            if index + kChars.count <= chars.count,
+               Array(chars[index..<(index + kChars.count)]) == kChars {
+                let end = index + kChars.count
+                if end == chars.count || !isIdentifierContinue(chars[end]) {
+                    return keyword
+                }
+            }
+        }
+        return nil
     }
 
     /// Rejects raw `Button(...) { Image(systemName: "xmark...") } ... .buttonStyle(.plain)` without `.accessibleHitTarget(`.

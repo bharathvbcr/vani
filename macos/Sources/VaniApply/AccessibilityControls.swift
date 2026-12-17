@@ -55,6 +55,236 @@ extension EnvironmentValues {
     }
 }
 
+/// Deduplicates and throttles VoiceOver live-status announcements backed by `AccessibilityAnnouncer`
+/// so rapid progress ticks never flood speech while distinct completion transitions still announce.
+@MainActor
+final class LiveStatusAnnouncementGate {
+    private let announcer: AccessibilityAnnouncer
+    private let minimumInterval: TimeInterval
+    private let now: () -> TimeInterval
+    private(set) var lastMessage: String?
+    private(set) var lastAnnouncedAt: TimeInterval?
+
+    init(
+        announcer: AccessibilityAnnouncer = .live,
+        minimumInterval: TimeInterval = 0.75,
+        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    ) {
+        self.announcer = announcer
+        self.minimumInterval = max(0, minimumInterval)
+        self.now = now
+    }
+
+    @discardableResult
+    func post(
+        _ message: String?,
+        isCompletion: Bool = false,
+        element: Any? = nil,
+        using overrideAnnouncer: AccessibilityAnnouncer? = nil
+    ) -> Bool {
+        guard let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return false
+        }
+        if trimmed == lastMessage {
+            return false
+        }
+        let timestamp = now()
+        if !isCompletion, let lastAnnouncedAt, timestamp - lastAnnouncedAt < minimumInterval {
+            return false
+        }
+        lastMessage = trimmed
+        lastAnnouncedAt = timestamp
+        (overrideAnnouncer ?? announcer).announce(trimmed, element: element)
+        return true
+    }
+
+    func reset() {
+        lastMessage = nil
+        lastAnnouncedAt = nil
+    }
+}
+
+/// Standardized progress spinner wrapper that enforces either an explicit VoiceOver label
+/// (standalone mode) or `.accessibilityHidden(true)` (decorative mode beside sibling status text).
+struct AccessibleStatusSpinner: View {
+    private let label: String?
+    let controlSize: ControlSize
+    let announces: Bool
+
+    /// Standalone loading spinner with a required non-empty accessibility label (WCAG 2.2 SC 4.1.2).
+    init(_ label: String, controlSize: ControlSize = .small, announces: Bool = false) {
+        precondition(
+            !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            "AccessibleStatusSpinner requires a non-empty accessibility label"
+        )
+        self.label = label
+        self.controlSize = controlSize
+        self.announces = announces
+    }
+
+    private init(decorativeWithControlSize controlSize: ControlSize) {
+        self.label = nil
+        self.controlSize = controlSize
+        self.announces = false
+    }
+
+    /// Decorative spinner hidden from VoiceOver when sibling text already describes the status.
+    static func decorative(controlSize: ControlSize = .small) -> AccessibleStatusSpinner {
+        AccessibleStatusSpinner(decorativeWithControlSize: controlSize)
+    }
+
+    var body: some View {
+        if let label {
+            ProgressView()
+                .controlSize(controlSize)
+                .accessibilityLabel(label)
+                .liveStatusAnnouncement(announces ? label : nil)
+        } else {
+            ProgressView()
+                .controlSize(controlSize)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Inline loading status row pairing a hidden decorative spinner with visible status text,
+/// optional trailing controls (e.g. Cancel/Stop), and debounced VoiceOver announcements
+/// via `AccessibilityAnnouncer` (WCAG 2.2 SC 4.1.2 & SC 4.1.3).
+struct LiveStatusPresenter<Trailing: View>: View {
+    let title: String
+    let detail: String?
+    let announcement: String?
+    let font: Font
+    let foregroundStyle: Color?
+    let controlSize: ControlSize
+    let alignment: VerticalAlignment
+    let spacing: CGFloat
+    let trailing: Trailing
+
+    init(
+        _ title: String,
+        detail: String? = nil,
+        announcement: String? = nil,
+        font: Font = .body,
+        foregroundStyle: Color? = nil,
+        controlSize: ControlSize = .small,
+        alignment: VerticalAlignment? = nil,
+        spacing: CGFloat? = nil,
+        @ViewBuilder trailing: () -> Trailing
+    ) {
+        self.title = title
+        self.detail = detail
+        self.announcement = announcement
+        self.font = font
+        self.foregroundStyle = foregroundStyle
+        self.controlSize = controlSize
+        self.alignment = alignment ?? (detail != nil ? .firstTextBaseline : .center)
+        self.spacing = spacing ?? (detail != nil ? 10 : 8)
+        self.trailing = trailing()
+    }
+
+    var body: some View {
+        if Trailing.self == EmptyView.self {
+            statusRow
+                .accessibilityElement(children: .combine)
+                .liveStatusAnnouncement(announcement ?? title)
+        } else {
+            statusRow
+                .accessibleInteractiveBanner()
+                .liveStatusAnnouncement(announcement ?? title)
+        }
+    }
+
+    private var statusRow: some View {
+        HStack(alignment: alignment, spacing: spacing) {
+            AccessibleStatusSpinner.decorative(controlSize: controlSize)
+            if let detail, !detail.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    titleText
+                    Text(verbatim: detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                titleText
+            }
+            if Trailing.self != EmptyView.self {
+                Spacer(minLength: 8)
+                trailing
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var titleText: some View {
+        if let foregroundStyle {
+            Text(verbatim: title)
+                .font(font)
+                .foregroundStyle(foregroundStyle)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text(verbatim: title)
+                .font(font)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+extension LiveStatusPresenter where Trailing == EmptyView {
+    init(
+        _ title: String,
+        detail: String? = nil,
+        announcement: String? = nil,
+        font: Font = .body,
+        foregroundStyle: Color? = nil,
+        controlSize: ControlSize = .small,
+        alignment: VerticalAlignment? = nil,
+        spacing: CGFloat? = nil
+    ) {
+        self.init(
+            title,
+            detail: detail,
+            announcement: announcement,
+            font: font,
+            foregroundStyle: foregroundStyle,
+            controlSize: controlSize,
+            alignment: alignment,
+            spacing: spacing,
+            trailing: { EmptyView() }
+        )
+    }
+}
+
+private struct LiveStatusAnnouncementModifier: ViewModifier {
+    @Environment(\.accessibilityAnnouncer) private var announcer
+    @State private var gate: LiveStatusAnnouncementGate
+    let message: String?
+    let isCompletion: Bool
+
+    init(message: String?, isCompletion: Bool, minimumInterval: TimeInterval) {
+        self.message = message
+        self.isCompletion = isCompletion
+        _gate = State(initialValue: LiveStatusAnnouncementGate(minimumInterval: minimumInterval))
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                if let message {
+                    gate.post(message, isCompletion: isCompletion, using: announcer)
+                }
+            }
+            .onChange(of: message) { _, newValue in
+                if let newValue {
+                    gate.post(newValue, isCompletion: isCompletion, using: announcer)
+                } else {
+                    gate.reset()
+                }
+            }
+    }
+}
+
 /// An icon-only button that requires an explicit accessibility label and applies
 /// both `.accessibilityLabel` and `.help` so VoiceOver and hover tooltips stay in sync.
 struct AccessibleIconButton: View {
@@ -186,9 +416,7 @@ struct AccessibleBusyButton: View {
     var body: some View {
         Button(action: action) {
             if isBusy {
-                ProgressView()
-                    .controlSize(.small)
-                    .accessibilityHidden(true)
+                AccessibleStatusSpinner.decorative()
             } else {
                 Label(title, systemImage: systemImage)
             }
@@ -293,6 +521,20 @@ extension View {
     func accessibleInteractiveBanner() -> some View {
         accessibilityElement(children: .contain)
     }
+
+    /// Announces non-empty status changes through `AccessibilityAnnouncer` with deduplication
+    /// and throttling, without moving keyboard or VoiceOver focus (WCAG 2.2 SC 4.1.3).
+    func liveStatusAnnouncement(
+        _ message: String?,
+        isCompletion: Bool = false,
+        minimumInterval: TimeInterval = 0.75
+    ) -> some View {
+        modifier(LiveStatusAnnouncementModifier(
+            message: message,
+            isCompletion: isCompletion,
+            minimumInterval: minimumInterval
+        ))
+    }
 }
 
 /// A text field paired with a visible label that always attaches `.accessibilityLabel(label)`
@@ -330,11 +572,17 @@ struct AccessibleLabeledField<TrailingLabel: View>: View {
     var body: some View {
         switch axis {
         case let .horizontal(labelWidth):
-            HStack {
+            AdaptiveFormRow(
+                labelWidth: labelWidth,
+                relativeTo: .caption,
+                horizontalAlignment: .center,
+                horizontalSpacing: 8,
+                verticalSpacing: 4
+            ) {
                 Text(verbatim: label)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .frame(width: labelWidth, alignment: .leading)
+            } content: {
                 field
             }
         case .vertical:

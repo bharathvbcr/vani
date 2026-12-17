@@ -48,8 +48,10 @@ struct AuditView: View {
                 }
                 .help("Configure disagreement, near-yes, and engineering picks for the next draw")
                 .popover(isPresented: $showDrawOptions, arrowEdge: .bottom) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Draw options").font(.headline)
+                    ScaledPopoverContainer(width: 300, maxHeight: 420, padding: 16) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Draw options").font(.headline)
+                                .accessibleHeading(.h2)
                         Stepper("Disagreement picks: \(model.disagree)", value: $model.disagree, in: 0...model.maxDisagree)
                             .help("Postings a teacher model wants that the engine dropped or ranked low, added to the next draw. Vani skips them, and says why, until the teacher has read the postings. Their answers stay out of every estimate.")
                             .disabled(model.loading)
@@ -67,8 +69,7 @@ struct AuditView: View {
                                 .disabled(model.loading || model.chosen.isEmpty)
                         }
                     }
-                    .padding(16)
-                    .frame(minWidth: 280)
+                    }
                 }
             }
         }
@@ -108,7 +109,7 @@ struct AuditView: View {
                 Cards(session: s, seed: model.seed)
             }
         } else {
-            ProgressView().paneColumn(maxWidth: 760)
+            AccessibleStatusSpinner("Loading audit…", controlSize: .regular).paneColumn(maxWidth: 760)
         }
     }
 }
@@ -177,8 +178,7 @@ private struct Cards: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                ProgressView()
-                    .accessibilityLabel("Loading posting")
+                AccessibleStatusSpinner("Loading posting", controlSize: .regular)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             HStack(spacing: 10) {

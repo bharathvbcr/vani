@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Lays items out in rows, wrapping at the proposed width and vertically centering items within each row.
@@ -892,5 +893,276 @@ extension AdaptiveModalSheet where HeaderAccessory == EmptyView, FooterLeading =
             footerLeading: { EmptyView() },
             primaryAction: { EmptyView() }
         )
+    }
+}
+
+/// Layout style for `AdaptiveFormRow` at standard (non-accessibility) Dynamic Type sizes.
+enum AdaptiveFormRowStyle: Equatable, Sendable {
+    /// Horizontal `HStack` pairing the label and control inline.
+    case inline
+    /// Native macOS `Form` `LabeledContent` row at standard sizes, stacking vertically at accessibility sizes.
+    case form
+}
+
+/// Shared form row that scales any fixed label column width with `@ScaledMetric` at standard
+/// Dynamic Type sizes and automatically reflows to a vertical stack at accessibility text sizes
+/// (WCAG 2.2 SC 1.4.4).
+struct AdaptiveFormRow<Label: View, Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric private var scaledLabelWidth: CGFloat
+
+    let hasLabelWidth: Bool
+    let isEmptyLabel: Bool
+    let style: AdaptiveFormRowStyle
+    let horizontalAlignment: VerticalAlignment
+    let horizontalSpacing: CGFloat
+    let verticalSpacing: CGFloat
+    let label: Label
+    let content: Content
+
+    /// Returns true when `AdaptiveFormRow` switches from horizontal columns to a vertical stack.
+    nonisolated static func usesVerticalStack(for dynamicTypeSize: DynamicTypeSize) -> Bool {
+        dynamicTypeSize.isAccessibilitySize
+    }
+
+    init(
+        labelWidth: CGFloat? = nil,
+        relativeTo textStyle: Font.TextStyle = .body,
+        isEmptyLabel: Bool = false,
+        style: AdaptiveFormRowStyle = .inline,
+        horizontalAlignment: VerticalAlignment = .firstTextBaseline,
+        horizontalSpacing: CGFloat = 8,
+        verticalSpacing: CGFloat = 4,
+        @ViewBuilder label: () -> Label,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.hasLabelWidth = labelWidth != nil
+        self.isEmptyLabel = isEmptyLabel
+        self.style = style
+        self.horizontalAlignment = horizontalAlignment
+        self.horizontalSpacing = horizontalSpacing
+        self.verticalSpacing = verticalSpacing
+        _scaledLabelWidth = ScaledMetric(wrappedValue: labelWidth ?? 0, relativeTo: textStyle)
+        self.label = label()
+        self.content = content()
+    }
+
+    var body: some View {
+        if Self.usesVerticalStack(for: dynamicTypeSize) {
+            VStack(alignment: .leading, spacing: verticalSpacing) {
+                if !isEmptyLabel {
+                    label
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                content
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if style == .form, !hasLabelWidth, !isEmptyLabel {
+            LabeledContent {
+                content
+            } label: {
+                label
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            HStack(alignment: horizontalAlignment, spacing: horizontalSpacing) {
+                if isEmptyLabel {
+                    if hasLabelWidth {
+                        Color.clear
+                            .frame(width: scaledLabelWidth, height: 1)
+                            .accessibilityHidden(true)
+                    }
+                } else if hasLabelWidth {
+                    label
+                        .frame(width: scaledLabelWidth, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    label
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                content
+            }
+        }
+    }
+}
+
+extension AdaptiveFormRow where Label == Text {
+    init(
+        _ title: String,
+        labelWidth: CGFloat? = nil,
+        relativeTo textStyle: Font.TextStyle = .body,
+        style: AdaptiveFormRowStyle = .inline,
+        horizontalAlignment: VerticalAlignment = .firstTextBaseline,
+        horizontalSpacing: CGFloat = 8,
+        verticalSpacing: CGFloat = 4,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.init(
+            labelWidth: labelWidth,
+            relativeTo: textStyle,
+            isEmptyLabel: title.isEmpty,
+            style: style,
+            horizontalAlignment: horizontalAlignment,
+            horizontalSpacing: horizontalSpacing,
+            verticalSpacing: verticalSpacing,
+            label: { Text(verbatim: title) },
+            content: content
+        )
+    }
+}
+
+extension AdaptiveFormRow where Label == EmptyView {
+    /// Indented continuation row aligned under a `labelWidth` column at standard sizes,
+    /// collapsing to leading alignment at accessibility text sizes.
+    init(
+        indentWidth: CGFloat,
+        relativeTo textStyle: Font.TextStyle = .body,
+        horizontalAlignment: VerticalAlignment = .firstTextBaseline,
+        horizontalSpacing: CGFloat = 8,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.init(
+            labelWidth: indentWidth,
+            relativeTo: textStyle,
+            isEmptyLabel: true,
+            style: .inline,
+            horizontalAlignment: horizontalAlignment,
+            horizontalSpacing: horizontalSpacing,
+            verticalSpacing: 4,
+            label: { EmptyView() },
+            content: content
+        )
+    }
+}
+
+/// Shared popover container that scales width and max height with `@ScaledMetric` and clamps
+/// dimensions cleanly within visible screen bounds so popovers never clip at accessibility sizes.
+struct ScaledPopoverContainer<Content: View>: View {
+    struct ClampedDimensions: Equatable, Sendable {
+        let width: CGFloat
+        let maxHeight: CGFloat?
+    }
+
+    @ScaledMetric private var scaledWidth: CGFloat
+    @ScaledMetric private var scaledMaxHeight: CGFloat
+
+    let hasMaxHeight: Bool
+    let padding: CGFloat
+    let content: Content
+
+    /// Clamps scaled popover dimensions to positive, non-overflowing bounds within `visibleFrame`.
+    nonisolated static func clampedDimensions(
+        scaledWidth: CGFloat,
+        scaledMaxHeight: CGFloat?,
+        visibleFrame: CGRect?
+    ) -> ClampedDimensions {
+        let safeScreenWidth: CGFloat
+        let safeScreenHeight: CGFloat
+        if let frame = visibleFrame, frame.width.isFinite, frame.width > 0, frame.height.isFinite, frame.height > 0 {
+            safeScreenWidth = max(240, frame.width - 48)
+            safeScreenHeight = max(240, frame.height - 64)
+        } else {
+            safeScreenWidth = 720
+            safeScreenHeight = 760
+        }
+
+        let finiteWidth = scaledWidth.isFinite ? scaledWidth : 340
+        let width = max(160, min(finiteWidth, safeScreenWidth))
+
+        let clampedMaxHeight: CGFloat?
+        if let rawHeight = scaledMaxHeight {
+            let finiteHeight = rawHeight.isFinite ? rawHeight : safeScreenHeight
+            clampedMaxHeight = max(180, min(finiteHeight, safeScreenHeight))
+        } else {
+            clampedMaxHeight = nil
+        }
+
+        return ClampedDimensions(width: width, maxHeight: clampedMaxHeight)
+    }
+
+    init(
+        width: CGFloat,
+        maxHeight: CGFloat? = nil,
+        padding: CGFloat = 14,
+        relativeTo textStyle: Font.TextStyle = .body,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.hasMaxHeight = maxHeight != nil
+        self.padding = padding
+        _scaledWidth = ScaledMetric(wrappedValue: width, relativeTo: textStyle)
+        _scaledMaxHeight = ScaledMetric(wrappedValue: maxHeight ?? 0, relativeTo: textStyle)
+        self.content = content()
+    }
+
+    var body: some View {
+        let dimensions = Self.clampedDimensions(
+            scaledWidth: scaledWidth,
+            scaledMaxHeight: hasMaxHeight ? scaledMaxHeight : nil,
+            visibleFrame: NSScreen.main?.visibleFrame
+        )
+        content
+            .padding(padding)
+            .frame(width: dimensions.width)
+            .frame(maxHeight: dimensions.maxHeight)
+    }
+}
+
+private struct ScaledFrameModifier: ViewModifier {
+    let hasWidth: Bool
+    let hasHeight: Bool
+    let alignment: Alignment
+    @ScaledMetric private var scaledWidth: CGFloat
+    @ScaledMetric private var scaledHeight: CGFloat
+
+    init(width: CGFloat?, height: CGFloat?, alignment: Alignment, relativeTo textStyle: Font.TextStyle) {
+        self.hasWidth = width != nil
+        self.hasHeight = height != nil
+        self.alignment = alignment
+        _scaledWidth = ScaledMetric(wrappedValue: width ?? 0, relativeTo: textStyle)
+        _scaledHeight = ScaledMetric(wrappedValue: height ?? 0, relativeTo: textStyle)
+    }
+
+    func body(content: Content) -> some View {
+        content.frame(
+            width: hasWidth ? scaledWidth : nil,
+            height: hasHeight ? scaledHeight : nil,
+            alignment: alignment
+        )
+    }
+}
+
+private struct ScaledMaxHeightModifier: ViewModifier {
+    let alignment: Alignment
+    @ScaledMetric private var scaledMaxHeight: CGFloat
+
+    init(maxHeight: CGFloat, alignment: Alignment, relativeTo textStyle: Font.TextStyle) {
+        self.alignment = alignment
+        _scaledMaxHeight = ScaledMetric(wrappedValue: maxHeight, relativeTo: textStyle)
+    }
+
+    func body(content: Content) -> some View {
+        content.frame(maxHeight: scaledMaxHeight, alignment: alignment)
+    }
+}
+
+extension View {
+    /// Applies `@ScaledMetric`-scaled fixed width and/or height so text-bearing inputs and containers
+    /// grow proportionally with Dynamic Type (WCAG 2.2 SC 1.4.4).
+    func scaledFrame(
+        width: CGFloat? = nil,
+        height: CGFloat? = nil,
+        alignment: Alignment = .center,
+        relativeTo textStyle: Font.TextStyle = .body
+    ) -> some View {
+        modifier(ScaledFrameModifier(width: width, height: height, alignment: alignment, relativeTo: textStyle))
+    }
+
+    /// Applies a `@ScaledMetric`-scaled `maxHeight` bound to scrollable regions and popovers.
+    func scaledMaxHeight(
+        _ maxHeight: CGFloat,
+        alignment: Alignment = .center,
+        relativeTo textStyle: Font.TextStyle = .body
+    ) -> some View {
+        modifier(ScaledMaxHeightModifier(maxHeight: maxHeight, alignment: alignment, relativeTo: textStyle))
     }
 }

@@ -83,7 +83,7 @@ struct ModelSettingsSection: View {
                     }
                 )
             } else {
-                ProgressView().controlSize(.small)
+                AccessibleStatusSpinner("Loading model settings…")
             }
         }
         .task(id: client.configPath) { load() }
