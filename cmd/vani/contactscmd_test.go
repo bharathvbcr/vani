@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -360,6 +362,118 @@ func TestContactsChooseEmitsFailureScope(t *testing.T) {
 			got := decode(t, out)
 			if code != 0 || got.Status != string(contacts.NotRun) || got.Detail != tc.detail || got.FailureScope != string(contacts.FailureStore) {
 				t.Fatalf("code=%d got=%+v want detail=%q scope=store", code, got, tc.detail)
+			}
+		})
+	}
+}
+
+func TestContactModelsClaudeFallbackAllowsNoneOption(t *testing.T) {
+	cases := []struct {
+		name       string
+		keys       []string
+		reply      string
+		wantStatus contacts.Status
+		wantKey    string
+		wantDetail string
+		wantOpts   string
+	}{
+		{
+			name:       "single_key_hit",
+			keys:       []string{"email"},
+			reply:      `{"key":"email"}`,
+			wantStatus: contacts.Filled,
+			wantKey:    "email",
+			wantDetail: "key",
+			wantOpts:   `["email"]`,
+		},
+		{
+			name:       "single_key_none",
+			keys:       []string{"email"},
+			reply:      `{"key":"none"}`,
+			wantStatus: contacts.NoneHit,
+			wantDetail: "none",
+			wantOpts:   `["email"]`,
+		},
+		{
+			name:       "multi_key_hit",
+			keys:       []string{"email", "website"},
+			reply:      `{"key":"website"}`,
+			wantStatus: contacts.Filled,
+			wantKey:    "website",
+			wantDetail: "key",
+			wantOpts:   `["email","website"]`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("VANI_NO_KEYCHAIN", "1")
+			cfg := anthropicConfig(t)
+			cfg.LLM.TriageModel = "claude-haiku-5-5"
+			claudeURL, bodies := sseMessages(t, tc.reply)
+			t.Setenv("ANTHROPIC_BASE_URL", claudeURL)
+
+			dir := t.TempDir()
+			cfgPath := filepath.Join(dir, "config.json")
+			rawCfg, err := json.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(cfgPath, rawCfg, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			cat := &fakeCatalog{
+				keys: tc.keys,
+				text: map[string]string{
+					"email":   contactSecret,
+					"website": contactSecret,
+				},
+			}
+			prevCat := openCatalog
+			openCatalog = func() catalog { return cat }
+			t.Cleanup(func() { openCatalog = prevCat })
+
+			var out, errb bytes.Buffer
+			e := &env{stdout: &out, stderr: &errb, configPath: cfgPath, stateDir: t.TempDir()}
+			_, claude, err := e.contactModels(context.Background())
+			if err != nil {
+				t.Fatalf("contactModels: %v (stderr: %s)", err, errb.String())
+			}
+			if claude == nil {
+				t.Fatalf("contactModels returned nil claude asker (stderr: %s)", errb.String())
+			}
+
+			route := &scriptAsk{rd: decide.SlotReading{Reading: decide.Abstained}}
+			got := contacts.Choose(context.Background(), contacts.Field{Label: "Portfolio URL", Kind: "text"}, cat, route, claude)
+			if got.Status != tc.wantStatus || got.Key != tc.wantKey || got.Detail != tc.wantDetail {
+				t.Fatalf("got=%+v want status=%q key=%q detail=%q (stderr: %s)", got, tc.wantStatus, tc.wantKey, tc.wantDetail, errb.String())
+			}
+			if len(*bodies) != 1 {
+				t.Fatalf("claude requests = %d, want 1", len(*bodies))
+			}
+			var req struct {
+				Messages []struct {
+					Content []struct {
+						Text string `json:"text"`
+					} `json:"content"`
+				} `json:"messages"`
+			}
+			if err := json.Unmarshal([]byte((*bodies)[0]), &req); err != nil {
+				t.Fatalf("unmarshal request body: %v", err)
+			}
+			if len(req.Messages) != 1 || len(req.Messages[0].Content) != 1 {
+				t.Fatalf("unexpected request messages: %+v", req.Messages)
+			}
+			userText := req.Messages[0].Content[0].Text
+			if !strings.Contains(userText, tc.wantOpts) {
+				t.Errorf("user message missing stripped options %s:\n%s", tc.wantOpts, userText)
+			}
+			if strings.Contains(userText, `"none"`) {
+				t.Errorf("user message should not list none as an option:\n%s", userText)
+			}
+			if tc.wantStatus == contacts.Filled && got.Text != contactSecret {
+				t.Fatalf("filled text = %q, want secret", got.Text)
 			}
 		})
 	}
