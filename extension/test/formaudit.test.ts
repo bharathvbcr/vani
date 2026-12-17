@@ -658,3 +658,144 @@ describe("form audit: aria-pressed toggle buttons", () => {
   });
 });
 
+describe("multi-element isInvalid and portal validation banner audit", () => {
+  test("isInvalid inspects secondary controls at ref.els[1+] for split-date, split-phone, radio, and checkbox groups", () => {
+    // Split-date: valid month at els[0], invalid year (aria-invalid) at els[1]
+    const monthEl = createMockEl("input");
+    monthEl.value = "05";
+    const yearEl = createMockEl("input");
+    yearEl.value = "99";
+    yearEl.setAttribute("aria-invalid", "true");
+    const splitDateRef: FieldRef = {
+      ...mockRef({ kind: "date", label: "Start Date", required: true, value: ["2024-05-01"] }, monthEl),
+      els: [monthEl, yearEl],
+      widget: "split-date",
+      parts: ["month", "year"],
+    };
+    expect(isInvalid(splitDateRef)).toBe(true);
+    const dateAudit = auditForm([splitDateRef]);
+    expect(dateAudit.isReadyToSubmit).toBe(false);
+    expect(dateAudit.missed[0]?.reason).toBe("invalid");
+
+    // Split-phone: valid country code at els[0], invalid number (HTML5 patternMismatch) at els[1]
+    const codeEl = createMockEl("input");
+    codeEl.value = "+1";
+    const numEl = createMockEl("input");
+    numEl.value = "abc";
+    numEl.validity = { patternMismatch: true };
+    const splitPhoneRef: FieldRef = {
+      ...mockRef({ kind: "tel", label: "Phone", required: true, value: ["+1abc"] }, codeEl),
+      els: [codeEl, numEl],
+      widget: "split-phone",
+      parts: ["code", "number"],
+    };
+    expect(isInvalid(splitPhoneRef)).toBe(true);
+    expect(auditForm([splitPhoneRef]).isReadyToSubmit).toBe(false);
+
+    // Radio group: second radio has error class
+    const r1 = createMockEl("input");
+    r1.type = "radio";
+    r1.checked = true;
+    const r2 = createMockEl("input");
+    r2.type = "radio";
+    r2.classList.add("is-invalid");
+    const radioRef: FieldRef = {
+      ...mockRef({ kind: "radio", label: "Work Auth", required: true }, r1),
+      els: [r1, r2],
+      widget: "native",
+    };
+    expect(isInvalid(radioRef)).toBe(true);
+    expect(auditForm([radioRef]).isReadyToSubmit).toBe(false);
+
+    // Checkbox group: third checkbox fails checkValidity
+    const c1 = createMockEl("input");
+    c1.type = "checkbox";
+    c1.checked = true;
+    const c2 = createMockEl("input");
+    c2.type = "checkbox";
+    const c3 = createMockEl("input");
+    c3.type = "checkbox";
+    c3.checkValidity = () => false;
+    const cbRef: FieldRef = {
+      ...mockRef({ kind: "checkbox", label: "Agreements", required: true }, c1),
+      els: [c1, c2, c3],
+      widget: "native",
+    };
+    expect(isInvalid(cbRef)).toBe(true);
+    expect(auditForm([cbRef]).isReadyToSubmit).toBe(false);
+  });
+
+  test("auditForm blocks readiness when visible [role='alert'], Workday errorMessage, or ATS error banners exist", () => {
+    const filled = createMockEl("input");
+    filled.value = "Jane";
+    const ref = mockRef({ label: "First Name", required: true }, filled);
+
+    const makeBanner = (text: string, attrs: Record<string, string> = {}, extra: Record<string, unknown> = {}) => {
+      const el = createMockEl("div");
+      el.textContent = text;
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+      Object.assign(el, extra);
+      return el;
+    };
+
+    const alertBanner = makeBanner("Please correct the highlighted fields before continuing.", { role: "alert" });
+    const wdBanner = makeBanner("Error: Start Date must be before End Date.", { "data-automation-id": "errorMessage" });
+    const root = { querySelectorAll: () => [alertBanner, wdBanner] };
+
+    const report = auditForm([ref], [root]);
+    expect(report.missedCount).toBe(0);
+    expect(report.errorBanners).toEqual([
+      "Please correct the highlighted fields before continuing.",
+      "Error: Start Date must be before End Date.",
+    ]);
+    expect(report.isReadyToSubmit).toBe(false);
+  });
+
+  test("auditForm ignores hidden templates, zero-size containers, and confirmation phrases", () => {
+    const filled = createMockEl("input");
+    filled.value = "Jane";
+    const ref = mockRef({ label: "First Name", required: true }, filled);
+
+    const hiddenAttr = createMockEl("div");
+    hiddenAttr.setAttribute("role", "alert");
+    hiddenAttr.setAttribute("hidden", "");
+    hiddenAttr.textContent = "Hidden template error";
+
+    const hiddenStyle = createMockEl("div");
+    hiddenStyle.setAttribute("role", "alert");
+    hiddenStyle.setAttribute("style", "display: none");
+    hiddenStyle.textContent = "Display none error";
+
+    const ariaHidden = createMockEl("div");
+    ariaHidden.setAttribute("role", "alert");
+    ariaHidden.setAttribute("aria-hidden", "true");
+    ariaHidden.textContent = "Aria hidden error";
+
+    const zeroSize = createMockEl("div");
+    zeroSize.setAttribute("role", "alert");
+    zeroSize.offsetWidth = 0;
+    zeroSize.offsetHeight = 0;
+    zeroSize.textContent = "Zero size alert";
+
+    const insideTemplate = createMockEl("div");
+    insideTemplate.setAttribute("role", "alert");
+    insideTemplate.textContent = "Template child error";
+    const templateParent = createMockEl("template");
+    insideTemplate.parentElement = templateParent;
+
+    const confirmationAlert = createMockEl("div");
+    confirmationAlert.setAttribute("role", "alert");
+    confirmationAlert.textContent = "Thank you for your application! Your application has been submitted.";
+
+    const root = {
+      querySelectorAll: () => [hiddenAttr, hiddenStyle, ariaHidden, zeroSize, insideTemplate, confirmationAlert],
+    };
+
+    const report = auditForm([ref], [root]);
+    expect(report.missedCount).toBe(0);
+    expect(report.errorBanners).toBeUndefined();
+    expect(report.isReadyToSubmit).toBe(true);
+  });
+});
+
+

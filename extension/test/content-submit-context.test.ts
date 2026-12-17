@@ -586,4 +586,95 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
       submitBeginReply = prevBegin;
     }
   });
+
+  test("blocks pre-click on visible error banner and detects post-click validation_stall without leaking banner PII", async () => {
+    const prevBegin = submitBeginReply;
+    const doc = page.doc as {
+      body: { innerText: string; textContent: string } | null;
+      querySelectorAll: (sel: string) => unknown[];
+    };
+    const makeBanner = (text: string, role = "alert") => {
+      const attrs: Record<string, string> = { role };
+      return {
+        nodeType: 1,
+        tagName: "DIV",
+        localName: "div",
+        isConnected: true,
+        textContent: text,
+        innerText: text,
+        parentElement: null,
+        ownerDocument: doc,
+        style: {},
+        classList: { contains: () => false },
+        getAttribute: (k: string) => attrs[k] ?? null,
+        hasAttribute: (k: string) => k in attrs,
+        getBoundingClientRect: () => ({ width: 320, height: 36 }),
+        closest: () => null,
+        querySelectorAll: () => [],
+      };
+    };
+    const fillReports = () => sent.filter(m => m.type === "fillReport") as Array<{ type: string; report?: FillReport }>;
+
+    try {
+      // 1. Pre-click visible error banner blocks submit with code: "audit" and zero banner PII in FillReport.
+      sent.length = 0;
+      const preBanner = makeBanner("Invalid phone 555-0199 for alice@example.com");
+      await withDom([], async submit => {
+        const origQsa = doc.querySelectorAll;
+        const submitBtn = new FakeButton("Submit application", () => {
+          throw new Error("must not click when error banner is visible");
+        });
+        doc.querySelectorAll = (sel: string) => {
+          if (sel.includes("button")) return [submitBtn];
+          if (sel.includes('[role="alert"]')) return [preBanner];
+          return origQsa(sel);
+        };
+        const res = await submit();
+        expect(res.sent).toBe(false);
+        expect(res.code).toBe("audit");
+        expect(res.detail).not.toContain("555-0199");
+        expect(res.detail).not.toContain("alice@example.com");
+      });
+      await settle();
+      expect(fillReports()).toHaveLength(1);
+      const preRep = fillReports()[0]!.report!;
+      expect(validateFillReport(preRep)).toEqual(preRep);
+      expect(preRep.submit).toEqual({ outcome: "blocked", gate: "audit", controls: 1 });
+      const preJson = JSON.stringify(preRep);
+      expect(preJson).not.toContain("555-0199");
+      expect(preJson).not.toContain("alice@example.com");
+
+      // 2. Post-click validation banner appears with no confirmation -> code: "validation_stall", FillReport stays PII-free.
+      sent.length = 0;
+      submitBeginReply = () => ({ ok: true, attemptId: "att-stall-1" });
+      let postBanners: unknown[] = [];
+      await withDom([], async submit => {
+        const origQsa = doc.querySelectorAll;
+        const submitBtn = new FakeButton("Submit application", () => {
+          postBanners = [makeBanner("Server rejected SSN 123-45-6789 for bob@example.com")];
+        });
+        doc.querySelectorAll = (sel: string) => {
+          if (sel.includes("button")) return [submitBtn];
+          if (sel.includes('[role="alert"]')) return postBanners;
+          return origQsa(sel);
+        };
+        const res = await submit();
+        expect(res.sent).toBe(false);
+        expect(res.code).toBe("validation_stall");
+        expect(res.detail).toContain("validation error banner");
+        expect(res.detail).not.toContain("123-45-6789");
+        expect(res.detail).not.toContain("bob@example.com");
+      });
+      await settle();
+      expect(fillReports()).toHaveLength(1);
+      const stallRep = fillReports()[0]!.report!;
+      expect(validateFillReport(stallRep)).toEqual(stallRep);
+      expect(stallRep.submit?.outcome).toBe("unconfirmed");
+      const stallJson = JSON.stringify(stallRep);
+      expect(stallJson).not.toContain("123-45-6789");
+      expect(stallJson).not.toContain("bob@example.com");
+    } finally {
+      submitBeginReply = prevBegin;
+    }
+  });
 });

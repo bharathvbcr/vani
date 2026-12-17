@@ -22,6 +22,8 @@ import {
   checkToContent, isCaptureReply, isFillReply, isScanReply,
 } from "./messages";
 import type { FillOutcome } from "./fill";
+import type { FormAuditReport } from "./formaudit";
+import type { PortalInfo } from "./portal";
 import { checkResumeFile, checkResumeName } from "./resume";
 import { createSessionMapStore } from "./sessionstore";
 
@@ -551,6 +553,121 @@ export function sumCaptures(r: FanOut<CaptureReply>): Required<Omit<CaptureReply
     s.skippedSelfId += c.skippedSelfId; s.skippedEmpty += c.skippedEmpty; s.skippedFull += c.skippedFull ?? 0; s.unchanged += c.unchanged ?? 0;
   }
   return s;
+}
+
+/** Bounded timeout for read-only tab-wide readiness audits so responsive tabs never stall. */
+export const AUDIT_TAB_TIMEOUT_MS = 3_000;
+
+export interface TabAuditResult {
+  ready: boolean;
+  audit: FormAuditReport;
+  portal?: PortalInfo;
+  failed: FanOut<ScanReply>["failed"];
+  blockedFrames: number[];
+  reason?: string;
+}
+
+/**
+ * Aggregate per-frame ScanReply audit reports and portal metadata into a single tab-wide readiness verdict.
+ * Fails closed whenever any frame reports missed fields, visible error banners, `isReadyToSubmit === false`,
+ * or appears in `r.failed`. Prefers frames that provide `portal.stepInfo`.
+ */
+export function aggregateTabAudit(r: FanOut<ScanReply>): TabAuditResult {
+  let totalFields = 0;
+  let missedCount = 0;
+  let fileMissing = false;
+  let allAnsweredReady = true;
+  const missed: Array<FormAuditReport["missed"][number] & { frameId?: number }> = [];
+  const errorBanners: string[] = [];
+  const seenBanners = new Set<string>();
+  const blockedFrames = new Set<number>();
+
+  for (const f of r.failed) {
+    blockedFrames.add(f.frameId);
+  }
+
+  for (const a of r.answered) {
+    const audit = a.reply.audit;
+    if (!audit) continue;
+    totalFields += audit.totalFields;
+    missedCount += audit.missedCount;
+    fileMissing = fileMissing || audit.fileMissing;
+    const frameBanners = Array.isArray(audit.errorBanners) ? audit.errorBanners : [];
+    for (const b of frameBanners) {
+      if (typeof b !== "string") continue;
+      const trimmed = b.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seenBanners.has(key)) continue;
+      seenBanners.add(key);
+      errorBanners.push(trimmed);
+    }
+    const frameBlocked = audit.missedCount > 0 || frameBanners.length > 0 || audit.isReadyToSubmit === false;
+    if (frameBlocked) {
+      allAnsweredReady = false;
+      blockedFrames.add(a.frameId);
+    }
+    for (const m of audit.missed) {
+      missed.push({ ...m, frameId: a.frameId });
+    }
+  }
+
+  // Prefer frames that provide stepInfo, then explicit ATS/job board over general, then top frame.
+  const portalReply =
+    r.answered.find(a => a.reply.portal?.stepInfo)?.reply ??
+    r.answered.find(a => a.reply.portal && a.reply.portal.id !== "general")?.reply ??
+    r.answered.find(a => a.frameId === 0)?.reply ??
+    r.answered[0]?.reply;
+
+  const failedFrames = r.failed.length;
+  const ready = r.answered.length > 0 && failedFrames === 0 && missedCount === 0 && errorBanners.length === 0 && allAnsweredReady;
+
+  let reason: string | undefined;
+  if (!ready) {
+    if (failedFrames > 0) {
+      reason = `${failedFrames} frame${failedFrames === 1 ? "" : "s"} did not answer the readiness check; cannot verify the page is ready.`;
+    } else if (missedCount > 0) {
+      reason = `${missedCount} required field${missedCount === 1 ? " is" : "s are"} still missed.`;
+    } else if (errorBanners.length > 0) {
+      reason = `${errorBanners.length} validation error banner${errorBanners.length === 1 ? " is" : "s are"} visible on the page.`;
+    } else if (r.answered.length === 0) {
+      reason = "No frame answered the readiness check.";
+    } else {
+      reason = "One or more frames reported that the form is not ready.";
+    }
+  }
+
+  const audit: FormAuditReport = {
+    totalFields,
+    missedCount,
+    missed,
+    fileMissing,
+    ...(errorBanners.length > 0 ? { errorBanners } : {}),
+    ...(failedFrames > 0 ? { failedFrames } : {}),
+    isReadyToSubmit: ready,
+  };
+
+  return {
+    ready,
+    audit,
+    ...(portalReply?.portal ? { portal: portalReply.portal } : {}),
+    failed: r.failed,
+    blockedFrames: [...blockedFrames].sort((a, b) => a - b),
+    ...(reason ? { reason } : {}),
+  };
+}
+
+/**
+ * Read-only, bounded tab-wide readiness audit across every active frame in `tabId`.
+ * Never triggers clicks or mutates page state; fails closed on any missed field, visible error banner, or frame RPC failure.
+ */
+export async function auditTab(
+  tabId: number,
+  opts: { registered: (tabId: number) => Promise<number[]>; timeoutMs?: number },
+): Promise<TabAuditResult> {
+  const timeoutMs = opts.timeoutMs ?? AUDIT_TAB_TIMEOUT_MS;
+  const r = await toFrames<ScanReply>({ type: "scan" }, { registered: opts.registered, tabId, timeoutMs });
+  return aggregateTabAudit(r);
 }
 
 /** A sentence for the status line when any frame gave no usable answer; empty when all did. */

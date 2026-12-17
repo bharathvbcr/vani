@@ -433,9 +433,10 @@ export function createFillTelemetry(now: () => number) {
 
 export type FillTelemetry = ReturnType<typeof createFillTelemetry>;
 
-/** The form audit at a flush finds nothing the page would refuse the submit for: no invalid field and no empty required one. Anything else, or a malformed audit, is not learnable. */
+/** The form audit at a flush finds nothing the page would refuse the submit for: no invalid field, no empty required one, and no visible error banners. Anything else, or a malformed audit, is not learnable. */
 export function learnableSubmit(audit: FormAuditReport): boolean {
   if (!audit || !Array.isArray(audit.missed)) return false;
+  if (Array.isArray(audit.errorBanners) && audit.errorBanners.length > 0) return false;
   return audit.missed.every(m => m.reason !== "invalid" && m.reason !== "empty_required");
 }
 

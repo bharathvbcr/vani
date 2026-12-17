@@ -353,4 +353,49 @@ describe("portal detection & adaptation", () => {
     expect(detectPortal(makeDoc(""), "https://www.linkedin.com/jobs/search/?keywords=golang").isJobBoard).toBe(true);
     expect(detectPortal(makeDoc(""), "https://www.indeed.com/jobs?q=software+engineer").isJobBoard).toBe(true);
   });
+
+  test("extracts stepInfo across SmartRecruiters, Taleo, iCIMS, SuccessFactors, and LinkedIn Easy Apply", () => {
+    const sr = detectPortal(
+      makeDoc('<div><div class="step-indicator-item">Personal Info</div><div class="step-indicator-item active">Experience</div><div class="step-indicator-item">Review</div></div>'),
+      "https://jobs.smartrecruiters.com/Acme/12345",
+    );
+    expect(sr.id).toBe("smartrecruiters");
+    expect(sr.isMultiStep).toBe(true);
+    expect(sr.stepInfo).toEqual({ currentStep: 2, totalSteps: 3, stepName: "Experience" });
+
+    const taleo = detectPortal(
+      makeDoc('<div id="taleoContent"><div class="wizard-step">Profile</div><div class="wizard-step">Questions</div><div class="wizard-step current">Submit</div></div>'),
+      "https://acme.taleo.net/careersection/ext/jobapply.ftl",
+    );
+    expect(taleo.id).toBe("taleo");
+    expect(taleo.stepInfo).toEqual({ currentStep: 3, totalSteps: 3, stepName: "Submit" });
+
+    const icims = detectPortal(
+      makeDoc('<div><span class="iCIMS_Step">Upload</span><span class="iCIMS_Step iCIMS_ActiveStep">Questions</span></div>'),
+      "https://careers-acme.icims.com/jobs/123/apply",
+    );
+    expect(icims.id).toBe("icims");
+    expect(icims.stepInfo).toEqual({ currentStep: 2, totalSteps: 2, stepName: "Questions" });
+
+    const sf = detectPortal(
+      makeDoc('<div class="rcmApplication"><div class="rcmProgressStep">Contact</div><div class="rcmProgressStep" aria-current="step">Background</div><div class="rcmProgressStep">Review</div></div>'),
+      "https://career4.successfactors.com/career?company=acme&career_ns=job_application",
+    );
+    expect(sf.id).toBe("successfactors");
+    expect(sf.stepInfo).toEqual({ currentStep: 2, totalSteps: 3, stepName: "Background" });
+
+    const liProgress = detectPortal(
+      makeDoc('<div class="jobs-easy-apply-modal"><progress value="2" max="4" aria-label="Application progress"></progress></div>'),
+      "https://www.linkedin.com/jobs/view/12345/",
+    );
+    expect(liProgress.id).toBe("linkedin");
+    expect(liProgress.isMultiStep).toBe(true);
+    expect(liProgress.stepInfo).toEqual({ currentStep: 2, totalSteps: 4, stepName: "Application progress" });
+
+    const liText = detectPortal(
+      makeDoc('<div class="jobs-easy-apply-modal"><span class="step-header">Step 3 of 5</span></div>'),
+      "https://www.linkedin.com/jobs/view/12345/",
+    );
+    expect(liText.stepInfo).toEqual({ currentStep: 3, totalSteps: 5, stepName: "Step 3 of 5" });
+  });
 });

@@ -28,7 +28,7 @@ import {
 import { type AttachResumeReply, type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
 import { bankIdentifyingWords } from "./privacy";
-import { ACCEPT, type CheckConfirmReply, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
+import { ACCEPT, AUDIT_TAB_TIMEOUT_MS, type CheckConfirmReply, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, auditTab, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
@@ -725,6 +725,38 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
         : "The last submit was not confirmed, so it will not be clicked again.",
     };
   }
+  // Read-only, bounded tab-wide readiness gate before dispatching any submitPage click across frames.
+  // Fails closed if any frame reports missed fields, visible validation banners, or fails to reply.
+  try {
+    const tabAudit = await auditTab(tabId, {
+      registered: id => frameRegistry.list(id),
+      timeoutMs: AUDIT_TAB_TIMEOUT_MS,
+    });
+    if (!tabAudit.ready) {
+      const timedOut = tabAudit.failed.some(f => /no answer in/.test(f.error));
+      void emitBackgroundSubmitReport(
+        tabId,
+        { outcome: "blocked", gate: "audit" },
+        timedOut ? "timeout" : "done",
+        undefined,
+        undefined,
+        tabAudit.failed.length > 0 ? [FRAME_NO_ANSWER_ROW] : [],
+      );
+      return {
+        sent: false,
+        code: "audit",
+        detail: tabAudit.reason ?? "The page did not pass the tab-wide readiness check.",
+      };
+    }
+  } catch (e) {
+    void emitBackgroundSubmitReport(tabId, { outcome: "blocked", gate: "audit" }, "threw");
+    return {
+      sent: false,
+      code: "audit",
+      detail: e instanceof Error ? e.message : String(e),
+    };
+  }
+
   // Register a waiter before fanning out so a fast redirect completing during toFrames still wakes us.
   // Require a post-submit "loading" event before "complete" marks the redirect finished.
   let sawLoading = false;
