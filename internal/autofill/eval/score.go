@@ -110,13 +110,53 @@ func stageRank(stage string) int {
 	}
 }
 
+func matchesScope(lbl FieldLabel, f ObservedField) bool {
+	if lbl.Step > 0 && f.Step != lbl.Step {
+		return false
+	}
+	if lbl.Section != "" && f.Section != lbl.Section {
+		return false
+	}
+	if lbl.Entry > 0 && f.Entry != lbl.Entry {
+		return false
+	}
+	return true
+}
+
+func nameMatches(lbl FieldLabel, obsName string) bool {
+	if obsName == lbl.MatchName {
+		return true
+	}
+	if lbl.Entry >= 2 {
+		suffix := fmt.Sprintf("@%d", lbl.Entry)
+		if strings.TrimSuffix(obsName, suffix) == lbl.MatchName {
+			return true
+		}
+	}
+	return false
+}
+
+func labelMatches(lbl FieldLabel, obsLabel, wantNorm string) bool {
+	got := normValue(obsLabel)
+	if got == wantNorm {
+		return true
+	}
+	if lbl.Entry >= 2 {
+		marker := fmt.Sprintf(" (vani section %d)", lbl.Entry)
+		if strings.TrimSuffix(got, marker) == wantNorm {
+			return true
+		}
+	}
+	return false
+}
+
 func matchObserved(lbl FieldLabel, observed []ObservedField) (ObservedField, bool) {
 	if lbl.MatchName != "" {
 		for _, f := range observed {
-			if lbl.Step > 0 && f.Step != lbl.Step {
+			if !matchesScope(lbl, f) {
 				continue
 			}
-			if f.Name == lbl.MatchName {
+			if nameMatches(lbl, f.Name) {
 				return f, true
 			}
 		}
@@ -124,10 +164,10 @@ func matchObserved(lbl FieldLabel, observed []ObservedField) (ObservedField, boo
 	if lbl.MatchLabel != "" {
 		want := normValue(lbl.MatchLabel)
 		for _, f := range observed {
-			if lbl.Step > 0 && f.Step != lbl.Step {
+			if !matchesScope(lbl, f) {
 				continue
 			}
-			if normValue(f.Label) == want {
+			if labelMatches(lbl, f.Label, want) {
 				return f, true
 			}
 		}
@@ -139,6 +179,73 @@ func isComplexWidget(lbl FieldLabel) bool {
 	return strings.TrimSpace(lbl.Widget) != ""
 }
 
+func isRepeaterField(lbl FieldLabel) bool {
+	return strings.TrimSpace(lbl.Section) != "" || lbl.Entry > 0
+}
+
+func expectedRepeaterSections(truth GroundTruthFile) map[string]int {
+	bySection := map[string]map[int]struct{}{}
+	for _, lbl := range truth.Fields {
+		sec := strings.TrimSpace(lbl.Section)
+		if sec == "" || lbl.Entry <= 0 {
+			continue
+		}
+		entries, ok := bySection[sec]
+		if !ok {
+			entries = map[int]struct{}{}
+			bySection[sec] = entries
+		}
+		entries[lbl.Entry] = struct{}{}
+	}
+	if len(bySection) == 0 {
+		return nil
+	}
+	out := make(map[string]int, len(bySection))
+	for sec, entries := range bySection {
+		out[sec] = len(entries)
+	}
+	return out
+}
+
+func applyRepeaterPanels(m *StageMetrics, diags *[]Diagnostic, portal, stage string, panels map[string]int, truth GroundTruthFile) {
+	expected := expectedRepeaterSections(truth)
+	if len(expected) == 0 {
+		return
+	}
+	sections := make([]string, 0, len(expected))
+	for sec := range expected {
+		sections = append(sections, sec)
+	}
+	slices.Sort(sections)
+
+	totalExpected := 0
+	totalExpanded := 0
+	for _, sec := range sections {
+		want := expected[sec]
+		totalExpected += want
+		if len(panels) > 0 {
+			got := panels[sec]
+			totalExpanded += got
+			if got < want {
+				*diags = append(*diags, Diagnostic{
+					Portal:   portal,
+					Stage:    stage,
+					Section:  sec,
+					FieldID:  sec,
+					Label:    sec,
+					Category: CategoryStandard,
+					Kind:     "repeater_expansion_miss",
+					Reason:   fmt.Sprintf("repeater section %q expanded %d panel(s), expected %d", sec, got, want),
+				})
+			}
+		}
+	}
+	m.RepeaterEntriesExpected = totalExpected
+	if len(panels) > 0 {
+		m.RepeaterEntriesExpanded = totalExpanded
+	}
+}
+
 // ScoreStage scores observed DOM field states for one portal and stage against ground truth.
 func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTruthFile) (StageMetrics, []Diagnostic) {
 	m := StageMetrics{
@@ -146,6 +253,29 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 		TotalLabeled: len(truth.Fields),
 	}
 	var diags []Diagnostic
+
+	expectedSections := expectedRepeaterSections(truth)
+	if len(expectedSections) > 0 {
+		seenEntries := map[string]map[int]struct{}{}
+		for _, f := range observed {
+			if f.Section == "" || f.Entry <= 0 {
+				continue
+			}
+			if _, ok := expectedSections[f.Section]; !ok {
+				continue
+			}
+			entries, ok := seenEntries[f.Section]
+			if !ok {
+				entries = map[int]struct{}{}
+				seenEntries[f.Section] = entries
+			}
+			entries[f.Entry] = struct{}{}
+		}
+		for sec, want := range expectedSections {
+			m.RepeaterEntriesExpected += want
+			m.RepeaterEntriesExpanded += len(seenEntries[sec])
+		}
+	}
 
 	for _, lbl := range truth.Fields {
 		obs, found := matchObserved(lbl, observed)
@@ -172,6 +302,9 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 				if isComplexWidget(lbl) {
 					m.ComplexWidgetFillable++
 				}
+				if isRepeaterField(lbl) {
+					m.RepeaterFillable++
+				}
 			} else {
 				m.AbstainTotal++
 				if lbl.Category == CategoryParserDropzone {
@@ -182,6 +315,8 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 				Portal:   portal,
 				Stage:    stage,
 				Step:     lbl.Step,
+				Section:  lbl.Section,
+				Entry:    lbl.Entry,
 				FieldID:  fieldID,
 				Label:    lbl.MatchLabel,
 				Category: lbl.Category,
@@ -215,6 +350,8 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 					Portal:   portal,
 					Stage:    stage,
 					Step:     obs.Step,
+					Section:  lbl.Section,
+					Entry:    lbl.Entry,
 					FieldID:  fieldID,
 					Label:    obs.Label,
 					Category: lbl.Category,
@@ -240,6 +377,9 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 		if isComplexWidget(lbl) {
 			m.ComplexWidgetFillable++
 		}
+		if isRepeaterField(lbl) {
+			m.RepeaterFillable++
+		}
 		if !isFilled {
 			if wantRank := stageRank(lbl.ExpectedStage); wantRank > 0 && stageRank(stage) >= wantRank {
 				m.StageRegressions++
@@ -247,6 +387,8 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 					Portal:   portal,
 					Stage:    stage,
 					Step:     obs.Step,
+					Section:  lbl.Section,
+					Entry:    lbl.Entry,
 					FieldID:  fieldID,
 					Label:    obs.Label,
 					Category: lbl.Category,
@@ -272,6 +414,9 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 			if isComplexWidget(lbl) {
 				m.ComplexWidgetCorrect++
 			}
+			if isRepeaterField(lbl) {
+				m.RepeaterCorrect++
+			}
 		} else {
 			m.Wrong++
 			kind := "wrong_fill"
@@ -285,6 +430,8 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 				Portal:   portal,
 				Stage:    stage,
 				Step:     obs.Step,
+				Section:  lbl.Section,
+				Entry:    lbl.Entry,
 				FieldID:  fieldID,
 				Label:    obs.Label,
 				Category: lbl.Category,
@@ -341,6 +488,9 @@ func finalizeRates(m *StageMetrics) {
 	if m.ComplexWidgetFillable > 0 {
 		m.ComplexWidgetAccuracy = round4(float64(m.ComplexWidgetCorrect) / float64(m.ComplexWidgetFillable))
 	}
+	if m.RepeaterFillable > 0 {
+		m.RepeaterAccuracy = round4(float64(m.RepeaterCorrect) / float64(m.RepeaterFillable))
+	}
 }
 
 func computeAttribution(det, emb, rew StageMetrics) StageAttribution {
@@ -383,6 +533,10 @@ func addMetrics(dst *StageMetrics, src StageMetrics) {
 	dst.ParserDropzoneFilled += src.ParserDropzoneFilled
 	dst.ComplexWidgetFillable += src.ComplexWidgetFillable
 	dst.ComplexWidgetCorrect += src.ComplexWidgetCorrect
+	dst.RepeaterEntriesExpected += src.RepeaterEntriesExpected
+	dst.RepeaterEntriesExpanded += src.RepeaterEntriesExpanded
+	dst.RepeaterFillable += src.RepeaterFillable
+	dst.RepeaterCorrect += src.RepeaterCorrect
 }
 
 // Aggregate computes rolled-up metrics across all portals.
@@ -436,6 +590,9 @@ func EvaluateGate(sc Scorecard, cfg GateConfig) GateResult {
 			}
 			if cfg.FailOnLegalWrong && st.LegalWrong > 0 {
 				failures = append(failures, fmt.Sprintf("portal=%s stage=%s invariant=no_guessing: %d wrong fill(s) on legal/work_authorization field(s)", p.Portal, st.Stage, st.LegalWrong))
+			}
+			if cfg.FailOnRepeaterExpansionMiss && st.RepeaterEntriesExpected > 0 && st.RepeaterEntriesExpanded < st.RepeaterEntriesExpected {
+				failures = append(failures, fmt.Sprintf("portal=%s stage=%s invariant=repeater_expansion: expanded %d/%d repeater panel(s)", p.Portal, st.Stage, st.RepeaterEntriesExpanded, st.RepeaterEntriesExpected))
 			}
 		}
 		if cfg.FailOnPersonalLeak {
@@ -498,13 +655,22 @@ func EvaluateGate(sc Scorecard, cfg GateConfig) GateResult {
 				d.Kind == "proposal_rejected" ||
 				d.Kind == "step_request_missing" ||
 				(cfg.FailOnMissingField && d.Kind == "missing_field") ||
-				(cfg.FailOnExpectedStageRegression && d.Kind == "expected_stage_regression")
+				(cfg.FailOnExpectedStageRegression && d.Kind == "expected_stage_regression") ||
+				(cfg.FailOnRepeaterExpansionMiss && d.Kind == "repeater_expansion_miss")
 			if isBlocking {
+				var loc strings.Builder
+				fmt.Fprintf(&loc, "diagnostic portal=%s stage=%s", d.Portal, d.Stage)
 				if d.Step > 0 {
-					failures = append(failures, fmt.Sprintf("diagnostic portal=%s stage=%s step=%d field=%s label=%q kind=%s: %s", d.Portal, d.Stage, d.Step, d.FieldID, d.Label, d.Kind, d.Reason))
-				} else {
-					failures = append(failures, fmt.Sprintf("diagnostic portal=%s stage=%s field=%s label=%q kind=%s: %s", d.Portal, d.Stage, d.FieldID, d.Label, d.Kind, d.Reason))
+					fmt.Fprintf(&loc, " step=%d", d.Step)
 				}
+				if d.Section != "" {
+					fmt.Fprintf(&loc, " section=%s", d.Section)
+				}
+				if d.Entry > 0 {
+					fmt.Fprintf(&loc, " entry=%d", d.Entry)
+				}
+				fmt.Fprintf(&loc, " field=%s label=%q kind=%s: %s", d.FieldID, d.Label, d.Kind, d.Reason)
+				failures = append(failures, loc.String())
 			}
 		}
 	}
@@ -540,6 +706,13 @@ func EvaluateGate(sc Scorecard, cfg GateConfig) GateResult {
 		failures = append(failures, fmt.Sprintf("aggregate stage=rework has no complex_widget labelled field: min_complex_widget_accuracy=%.4f cannot be checked", cfg.MinComplexWidgetAccuracy))
 	case final.ComplexWidgetAccuracy < cfg.MinComplexWidgetAccuracy:
 		failures = append(failures, fmt.Sprintf("aggregate stage=rework complex_widget_accuracy=%.4f < min_complex_widget_accuracy=%.4f", final.ComplexWidgetAccuracy, cfg.MinComplexWidgetAccuracy))
+	}
+	switch {
+	case cfg.MinRepeaterAccuracy <= 0:
+	case final.RepeaterFillable == 0:
+		failures = append(failures, fmt.Sprintf("aggregate stage=rework has no repeater labelled field: min_repeater_accuracy=%.4f cannot be checked", cfg.MinRepeaterAccuracy))
+	case final.RepeaterAccuracy < cfg.MinRepeaterAccuracy:
+		failures = append(failures, fmt.Sprintf("aggregate stage=rework repeater_accuracy=%.4f < min_repeater_accuracy=%.4f", final.RepeaterAccuracy, cfg.MinRepeaterAccuracy))
 	}
 	if final.Wrong > cfg.MaxWrongFills {
 		failures = append(failures, fmt.Sprintf("aggregate stage=rework wrong_fills=%d > max_wrong_fills=%d", final.Wrong, cfg.MaxWrongFills))

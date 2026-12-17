@@ -102,6 +102,24 @@
       "labels": ["Work Experience From", "From"],
       "kind": "date",
       "value": ["03/2021"]
+    },
+    {
+      "key": "job title (vani section 2)",
+      "labels": ["Job Title (vani section 2)", "Work Experience Job Title (vani section 2)"],
+      "kind": "text",
+      "value": ["Software Engineer"]
+    },
+    {
+      "key": "company (vani section 2)",
+      "labels": ["Company (vani section 2)", "Work Experience Company (vani section 2)"],
+      "kind": "text",
+      "value": ["Sample Labs"]
+    },
+    {
+      "key": "work experience from (vani section 2)",
+      "labels": ["Work Experience From (vani section 2)", "From (vani section 2)"],
+      "kind": "date",
+      "value": ["06/2018"]
     }
   ],
   "personal_values": [

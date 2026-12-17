@@ -23,6 +23,7 @@ import type { Readable, Writable } from "node:stream";
 import type { AutofillRequest } from "../src/autofilljob";
 import { BASICS_HOST, mergeCapture } from "../src/bank";
 import { basicsFields } from "../src/basics";
+import { normalizeLabel } from "../src/normalize";
 import { type Bank, type FieldInfo, emptyBank } from "../src/types";
 import type { FixtureManifest } from "../scripts/sanitize-fixture";
 import type { FrameProbeResult, ObservedField } from "./eval-probe";
@@ -74,6 +75,7 @@ interface EvalStageOutput {
   request: AutofillRequest | null;
   request_error?: string;
   audit?: AuditSummary;
+  repeater_panels?: Record<string, number>;
   local_bank: Record<string, string[]>;
 }
 
@@ -756,8 +758,9 @@ function buildBankFromPersona(persona: PersonaBankFixture): Bank {
   const baseFields = basicsFields(persona.basics);
   const bank = mergeCapture(emptyBank(), baseFields, BASICS_HOST, FIXED_NOW).bank;
   for (const extra of persona.extra_answers ?? []) {
-    bank.answers[extra.key] = {
-      key: extra.key,
+    const key = normalizeLabel(extra.key) || extra.key;
+    bank.answers[key] = {
+      key,
       labels: extra.labels,
       kind: extra.kind,
       value: extra.value,
@@ -1275,14 +1278,22 @@ async function main(): Promise<void> {
       return { targetSession: pg, frameSessions: [pg], isIframe: false, expectedUrl: navUrl };
     };
 
+    const mergeRepeaterPanels = (dst: Record<string, number>, src?: Record<string, number>): void => {
+      if (!src) return;
+      for (const [slug, count] of Object.entries(src)) {
+        dst[slug] = (dst[slug] ?? 0) + count;
+      }
+    };
+
     const probeAllFrames = async (
       frameSessions: string[],
       step?: number,
       stepName?: string,
-    ): Promise<{ observed: ObservedField[]; submitAttempted: boolean; audit: AuditSummary }> => {
+    ): Promise<{ observed: ObservedField[]; submitAttempted: boolean; audit: AuditSummary; repeaterPanels: Record<string, number> }> => {
       const observed: ObservedField[] = [];
       let submitAttempted = false;
       const audit: AuditSummary = { total_fields: 0, missed_count: 0, file_missing: false, is_ready_to_submit: true };
+      const repeaterPanels: Record<string, number> = {};
       for (const s of frameSessions) {
         const res = await cdp.eval<FrameProbeResult>(s, `window.__vaniEvalProbe()`);
         submitAttempted = submitAttempted || res.submit_attempted;
@@ -1290,6 +1301,7 @@ async function main(): Promise<void> {
         audit.missed_count += res.audit.missed_count;
         audit.file_missing = audit.file_missing || res.audit.file_missing;
         audit.is_ready_to_submit = audit.is_ready_to_submit && res.audit.is_ready_to_submit;
+        mergeRepeaterPanels(repeaterPanels, res.repeater_panels);
         for (const f of res.fields) {
           observed.push({
             ...f,
@@ -1299,7 +1311,7 @@ async function main(): Promise<void> {
           });
         }
       }
-      return { observed, submitAttempted, audit };
+      return { observed, submitAttempted, audit, repeaterPanels };
     };
 
     const runReviewAndApply = async (
@@ -1414,6 +1426,7 @@ async function main(): Promise<void> {
       const detPerStepCounts: number[] = [];
       let detSubmit = false;
       const detAudit: AuditSummary = { total_fields: 0, missed_count: 0, file_missing: false, is_ready_to_submit: true };
+      const detRepeaterPanels: Record<string, number> = {};
       let portalFrameCount = 1;
       let portalIsIframe = false;
 
@@ -1443,6 +1456,7 @@ async function main(): Promise<void> {
         detAudit.missed_count += probed.audit.missed_count;
         detAudit.file_missing = detAudit.file_missing || probed.audit.file_missing;
         detAudit.is_ready_to_submit = detAudit.is_ready_to_submit && probed.audit.is_ready_to_submit;
+        mergeRepeaterPanels(detRepeaterPanels, probed.repeaterPanels);
         for (const obs of probed.observed) {
           detAllObserved.push({ ...obs, index: detAllObserved.length });
         }
@@ -1461,6 +1475,7 @@ async function main(): Promise<void> {
       const stepFieldCounts: number[] = [];
       let embSubmit = false;
       const embAudit: AuditSummary = { total_fields: 0, missed_count: 0, file_missing: false, is_ready_to_submit: true };
+      const embRepeaterPanels: Record<string, number> = {};
 
       for (const st of stepDefs) {
         await cdp.eval(sw, `(async () => {
@@ -1489,6 +1504,7 @@ async function main(): Promise<void> {
         embAudit.missed_count += embProbed.audit.missed_count;
         embAudit.file_missing = embAudit.file_missing || embProbed.audit.file_missing;
         embAudit.is_ready_to_submit = embAudit.is_ready_to_submit && embProbed.audit.is_ready_to_submit;
+        mergeRepeaterPanels(embRepeaterPanels, embProbed.repeaterPanels);
         embObservedByStep.push(embProbed.observed);
 
         if (isMultiStep) {
@@ -1507,6 +1523,7 @@ async function main(): Promise<void> {
       const stepReqErrors: Array<string | undefined> = [];
       let rewSubmit = false;
       const rewAudit: AuditSummary = { total_fields: 0, missed_count: 0, file_missing: false, is_ready_to_submit: true };
+      const rewRepeaterPanels: Record<string, number> = {};
       let mergedRequest: AutofillRequest | null = null;
       let requestError: string | undefined;
       const seenBankKeys = new Set<string>();
@@ -1546,6 +1563,7 @@ async function main(): Promise<void> {
         rewAudit.missed_count += rewProbed.audit.missed_count;
         rewAudit.file_missing = rewAudit.file_missing || rewProbed.audit.file_missing;
         rewAudit.is_ready_to_submit = rewAudit.is_ready_to_submit && rewProbed.audit.is_ready_to_submit;
+        mergeRepeaterPanels(rewRepeaterPanels, rewProbed.repeaterPanels);
 
         const stepEmbObserved = embObservedByStep[stepIdx]!;
         attachWireIds(stepEmbObserved, rev.request, prefix);
@@ -1622,6 +1640,7 @@ async function main(): Promise<void> {
           observed: detAllObserved,
           request: null,
           audit: detAudit,
+          ...(Object.keys(detRepeaterPanels).length > 0 ? { repeater_panels: detRepeaterPanels } : {}),
           local_bank: bankToLocalMap(detBank),
         },
         embedding: {
@@ -1631,6 +1650,7 @@ async function main(): Promise<void> {
           request: mergedRequest,
           ...(requestError && !mergedRequest ? { request_error: requestError } : {}),
           audit: embAudit,
+          ...(Object.keys(embRepeaterPanels).length > 0 ? { repeater_panels: embRepeaterPanels } : {}),
           local_bank: embLocalBankMap,
         },
         rework: {
@@ -1640,6 +1660,7 @@ async function main(): Promise<void> {
           pre_apply_observed: rewPreApplyAllObserved,
           request: null,
           audit: rewAudit,
+          ...(Object.keys(rewRepeaterPanels).length > 0 ? { repeater_panels: rewRepeaterPanels } : {}),
           local_bank: rewLocalBankMap,
         },
       };

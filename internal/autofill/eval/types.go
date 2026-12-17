@@ -93,6 +93,7 @@ type StageOutput struct {
 	Request          *autofill.Request   `json:"request"`
 	RequestError     string              `json:"request_error,omitempty"`
 	Audit            *AuditSummary       `json:"audit,omitempty"`
+	RepeaterPanels   map[string]int      `json:"repeater_panels,omitempty"`
 	LocalBank        map[string][]string `json:"local_bank"`
 }
 
@@ -101,6 +102,8 @@ type ObservedField struct {
 	Index     int      `json:"index"`
 	Step      int      `json:"step,omitempty"`
 	StepName  string   `json:"step_name,omitempty"`
+	Section   string   `json:"section,omitempty"`
+	Entry     int      `json:"entry,omitempty"`
 	WireID    string   `json:"wire_id,omitempty"`
 	Label     string   `json:"label"`
 	Name      string   `json:"name"`
@@ -127,6 +130,8 @@ type GroundTruthFile struct {
 // FieldLabel defines ground-truth expectations for one portal field.
 type FieldLabel struct {
 	Step          int      `json:"step,omitempty"`
+	Section       string   `json:"section,omitempty"`
+	Entry         int      `json:"entry,omitempty"`
 	MatchName     string   `json:"match_name"`
 	MatchLabel    string   `json:"match_label"`
 	Category      string   `json:"category"`
@@ -195,6 +200,11 @@ type StageMetrics struct {
 	ComplexWidgetFillable          int     `json:"complex_widget_fillable,omitempty"`
 	ComplexWidgetCorrect           int     `json:"complex_widget_correct,omitempty"`
 	ComplexWidgetAccuracy          float64 `json:"complex_widget_accuracy,omitempty"`
+	RepeaterEntriesExpected        int     `json:"repeater_entries_expected,omitempty"`
+	RepeaterEntriesExpanded        int     `json:"repeater_entries_expanded,omitempty"`
+	RepeaterFillable               int     `json:"repeater_fillable,omitempty"`
+	RepeaterCorrect                int     `json:"repeater_correct,omitempty"`
+	RepeaterAccuracy               float64 `json:"repeater_accuracy,omitempty"`
 }
 
 // StageAttribution records net lift and wrong-fill deltas across pipeline stages.
@@ -212,6 +222,8 @@ type Diagnostic struct {
 	Portal   string   `json:"portal"`
 	Stage    string   `json:"stage"`
 	Step     int      `json:"step,omitempty"`
+	Section  string   `json:"section,omitempty"`
+	Entry    int      `json:"entry,omitempty"`
 	FieldID  string   `json:"field_id"`
 	Label    string   `json:"label"`
 	Category string   `json:"category"`
@@ -248,6 +260,7 @@ type GateConfig struct {
 	MinEmbeddingRecall            float64
 	MinFileAttachRecall           float64
 	MinComplexWidgetAccuracy      float64
+	MinRepeaterAccuracy           float64
 	MaxWrongFills                 int
 	FailOnAbstainFill             bool
 	FailOnParserDropzoneAttach    bool
@@ -256,6 +269,7 @@ type GateConfig struct {
 	FailOnAutoSubmit              bool
 	FailOnMissingField            bool
 	FailOnExpectedStageRegression bool
+	FailOnRepeaterExpansionMiss   bool
 }
 
 // DefaultGateConfig returns the standard PR CI gate enforcing Vani's invariants.
@@ -272,6 +286,7 @@ func DefaultGateConfig() GateConfig {
 		MinEmbeddingRecall:            0.60,
 		MinFileAttachRecall:           0.90,
 		MinComplexWidgetAccuracy:      0.85,
+		MinRepeaterAccuracy:           0.90,
 		MaxWrongFills:                 0,
 		FailOnAbstainFill:             true,
 		FailOnParserDropzoneAttach:    true,
@@ -280,6 +295,7 @@ func DefaultGateConfig() GateConfig {
 		FailOnAutoSubmit:              true,
 		FailOnMissingField:            true,
 		FailOnExpectedStageRegression: true,
+		FailOnRepeaterExpansionMiss:   true,
 	}
 }
 
