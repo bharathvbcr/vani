@@ -1,8 +1,8 @@
 # Hosted CI Go quality gates on ubuntu-latest:
 # 1. gofmt check over all tracked .go files (excluding .deps/) across root, decide, and rkb modules.
-# 2. Go race detector: targeted concurrent packages + decide/... + rkb/... on pull requests
-#    (skipping slow internal/rankfit under -race), and full `scripts/test.sh --suite go --fresh --race`
-#    on main pushes, nightly schedule, and manual dispatch.
+# 2. Full Go race detector suite across root (sharded cmd/vani + sharded remaining packages), decide,
+#    rkb, and Windows cross-vet, running identically on pull requests, main pushes, nightly schedule,
+#    and manual dispatch, gated by the stable `go-race` aggregator job.
 name: go-quality
 
 on:
@@ -68,13 +68,25 @@ jobs:
       - name: Check aggregator host tables are in sync
         run: node scripts/sync-aggregator-hosts.mjs --check
 
-  go-race:
+  go-race-shard:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - cmd-0
+          - cmd-1
+          - cmd-2
+          - cmd-3
+          - root-0
+          - root-1
+          - nested
     env:
       VANI_NO_KEYCHAIN: "1"
       GOTOOLCHAIN: local
       VANI_TEST_GO_P: "6"
+      GO_RACE_SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,26 +102,70 @@ jobs:
           export VANI_CONFIG="$RUNNER_TEMP/vani/config.json" VANI_STATE_DIR="$RUNNER_TEMP/vani/state"
           scripts/bootstrap.sh
 
-      - name: Run targeted Go race tests (pull request)
-        if: github.event_name == 'pull_request'
+      - name: Run Go race shard (${{ matrix.shard }})
         run: |
-          go test -p "$VANI_TEST_GO_P" -timeout 15m -count=1 -race \
-            ./internal/daemon \
-            ./internal/pipeline \
-            ./internal/localserver \
-            ./internal/kbsync \
-            ./internal/filelock \
-            ./internal/decide/... \
-            ./internal/mcpstdio
-          GOWORK=off go -C decide test -p "$VANI_TEST_GO_P" -timeout 15m -count=1 -race ./...
-          GOWORK=off go -C rkb test -p "$VANI_TEST_GO_P" -timeout 15m -count=1 -race ./...
+          set -euo pipefail
+          case "$GO_RACE_SHARD" in
+            cmd-[0-3])
+              k="${GO_RACE_SHARD#cmd-}"
+              names=$(go test -list '.*' ./cmd/vani | grep -E '^(Test|Example|Fuzz)')
+              total=$(printf '%s\n' "$names" | grep -c .)
+              if [ "$total" -eq 0 ]; then
+                echo "cmd/vani: listed no tests" >&2
+                exit 1
+              fi
+              re=$(printf '%s\n' "$names" | awk -v n=4 -v k="$k" 'NR % n == k { printf "%s%s", sep, $0; sep = "|" }')
+              want=$(printf '%s\n' "$names" | awk -v n=4 -v k="$k" 'NR % n == k' | wc -l | tr -d ' ')
+              if [ -z "$re" ] || [ "$want" -eq 0 ]; then
+                echo "cmd/vani shard $GO_RACE_SHARD selected no tests" >&2
+                exit 1
+              fi
+              log="$RUNNER_TEMP/go-race-${GO_RACE_SHARD}.log"
+              go test -v -timeout 15m -count=1 -race -run "^($re)\$" ./cmd/vani 2>&1 | tee "$log"
+              ran=$(grep -Ec '^--- (PASS|FAIL|SKIP): ' "$log" || true)
+              echo "cmd/vani shard $GO_RACE_SHARD: $ran of $want tests reported"
+              if [ "$ran" -lt "$want" ]; then
+                echo "cmd/vani shard $GO_RACE_SHARD: only $ran of $want tests reported" >&2
+                exit 1
+              fi
+              ;;
+            root-[0-1])
+              k="${GO_RACE_SHARD#root-}"
+              mapfile -t pkgs < <(go list ./... | grep -v '/cmd/vani$' | awk -v n=2 -v k="$k" 'NR % n == k')
+              if [ "${#pkgs[@]}" -eq 0 ]; then
+                echo "root shard $GO_RACE_SHARD selected no packages" >&2
+                exit 1
+              fi
+              echo "Running ${#pkgs[@]} packages in shard $GO_RACE_SHARD (VANI_TEST_GO_P=$VANI_TEST_GO_P)"
+              go test -p "$VANI_TEST_GO_P" -timeout 15m -count=1 -race "${pkgs[@]}"
+              ;;
+            nested)
+              decide_dir=$(go list -m -f '{{.Dir}}' github.com/bharathvbcr/decide)
+              if [ "$(cd "$decide_dir" && pwd -P)" != "$(cd ./decide && pwd -P)" ]; then
+                echo "decide resolves to $decide_dir, not ./decide" >&2
+                exit 1
+              fi
+              GOWORK=off go -C decide test -p "$VANI_TEST_GO_P" -timeout 15m -count=1 -race ./...
+              GOWORK=off go -C rkb test -p "$VANI_TEST_GO_P" -timeout 15m -count=1 -race ./...
+              GOOS=windows GOARCH=amd64 go vet ./...
+              GOWORK=off GOOS=windows GOARCH=amd64 go -C decide vet ./...
+              GOWORK=off GOOS=windows GOARCH=amd64 go -C rkb vet ./...
+              ;;
+            *)
+              echo "Unknown go-race shard: $GO_RACE_SHARD" >&2
+              exit 1
+              ;;
+          esac
 
-      - name: Run full Go race suite (main / nightly / dispatch)
-        if: github.event_name != 'pull_request'
-        run: scripts/test.sh --suite go --fresh --race
-
-      - name: Show failing tests from full race suite
-        if: failure() && github.event_name != 'pull_request'
+  go-race:
+    needs: [go-race-shard]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify all go-race shards passed
         run: |
-          grep -h -B 25 -A 5 -E '^\s*--- FAIL|^panic:|WARNING: DATA RACE' tmp/test-runs/latest/go*.log || true
-          tail -n 20 tmp/test-runs/latest/go*.log || true
+          if [ "${{ needs.go-race-shard.result }}" != "success" ]; then
+            echo "go-race-shard result: ${{ needs.go-race-shard.result }}" >&2
+            exit 1
+          fi

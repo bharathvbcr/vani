@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  fresh-install:
+  fresh-install-os:
     strategy:
       fail-fast: false
       matrix:
@@ -75,3 +75,16 @@ jobs:
           # go test -v prints a test's messages above its --- FAIL line, so show both sides.
           grep -h -B 25 -A 5 -E '^\s*--- FAIL|^panic:' tmp/test-runs/latest/go*.log || true
           tail -n 20 tmp/test-runs/latest/go*.log || true
+
+  fresh-install:
+    needs: [fresh-install-os]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify all fresh-install OS jobs passed
+        run: |
+          if [ "${{ needs.fresh-install-os.result }}" != "success" ]; then
+            echo "fresh-install-os result: ${{ needs.fresh-install-os.result }}" >&2
+            exit 1
+          fi

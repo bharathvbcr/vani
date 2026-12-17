@@ -54,6 +54,7 @@ concurrency:
 
 jobs:
   extension-browser-and-eval-gate:
+    name: extension-ci
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:

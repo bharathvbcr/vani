@@ -855,14 +855,25 @@ func TestStatusJSONSlowLedgerReadIsBoundedAndUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
+	entered := make(chan struct{})
+	exited := make(chan struct{})
 	oldRead, oldTimeout := statusLedgerRead, statusTimeout
 	statusLedgerRead = func(string) (ledger.Snapshot, error) {
+		close(entered)
+		defer close(exited)
 		<-release
 		return ledger.Snapshot{}, nil
 	}
 	statusTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { statusLedgerRead, statusTimeout = oldRead, oldTimeout })
+	t.Cleanup(func() {
+		close(release)
+		select {
+		case <-entered:
+			<-exited
+		default:
+		}
+		statusLedgerRead, statusTimeout = oldRead, oldTimeout
+	})
 
 	started := time.Now()
 	s := statusOf(t)

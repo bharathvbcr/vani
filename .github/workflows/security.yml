@@ -42,9 +42,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  govulncheck:
+  govulncheck-module:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [root, decide, rkb]
     env:
       VANI_NO_KEYCHAIN: "1"
       GOTOOLCHAIN: local
@@ -59,16 +63,36 @@ jobs:
           cache: false
 
       - name: Bootstrap the pinned siblings (no build, no config)
+        if: matrix.module == 'root'
         run: scripts/bootstrap.sh --no-build --no-init
 
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
-      - name: Scan the root, decide and rkb modules
+      - name: Scan ${{ matrix.module }} module
         run: |
-          govulncheck ./...
-          GOWORK=off govulncheck -C decide ./...
-          GOWORK=off govulncheck -C rkb ./...
+          case "${{ matrix.module }}" in
+            root)   govulncheck ./... ;;
+            decide) GOWORK=off govulncheck -C decide ./... ;;
+            rkb)    GOWORK=off govulncheck -C rkb ./... ;;
+            *)
+              echo "Unknown govulncheck module: ${{ matrix.module }}" >&2
+              exit 1
+              ;;
+          esac
+
+  govulncheck:
+    needs: [govulncheck-module]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify all govulncheck module scans passed
+        run: |
+          if [ "${{ needs.govulncheck-module.result }}" != "success" ]; then
+            echo "govulncheck-module result: ${{ needs.govulncheck-module.result }}" >&2
+            exit 1
+          fi
 
   bun-audit:
     runs-on: ubuntu-latest

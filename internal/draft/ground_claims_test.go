@@ -510,22 +510,28 @@ func TestGuardAtTheReplyCap(t *testing.T) {
 // adversarialRun times the guard over every adversarial input, each repeated
 // k times (k=4 is the full-size set).
 func adversarialRun(k int) time.Duration {
+	unit := 1250
+	if raceEnabled {
+		// Under -race, memory instrumentation adds ~5x-10x CPU overhead; 1/5 scale
+		// (1,000-4,000 repeats) still cleanly separates O(n) 4x from O(n^2) 16x.
+		unit = 250
+	}
 	start := time.Now()
-	g := seekerOnly(strings.Repeat("five ", 5000*k), strings.Repeat("PhD AWS ", 1250*k))
+	g := seekerOnly(strings.Repeat("five ", 4*unit*k), strings.Repeat("PhD AWS ", unit*k))
 	for _, in := range []string{
-		strings.Repeat("five ", 5000*k),
-		strings.Repeat("thousand ", 5000*k),
-		strings.Repeat("a hundred ", 2500*k),
-		strings.Repeat("one hundred and ", 2500*k),
-		strings.Repeat("twenty-", 5000*k),
-		strings.Repeat("AWS ", 5000*k),
-		strings.Repeat("Ph.D. ", 5000*k),
-		strings.Repeat("aws ", 1250*k) + strings.Repeat("certified ", 1250*k),
-		strings.Repeat("AWS as a ", 5000*k) + "associate",
-		strings.Repeat("AWS as a developer associate. ", 1250*k),
-		strings.Repeat("MS ", 5000*k) + strings.Repeat("MS Teams ", 5000*k),
-		strings.Repeat("GPUs ", 5000*k),
-		strings.Repeat("5+ years ", 5000*k),
+		strings.Repeat("five ", 4*unit*k),
+		strings.Repeat("thousand ", 4*unit*k),
+		strings.Repeat("a hundred ", 2*unit*k),
+		strings.Repeat("one hundred and ", 2*unit*k),
+		strings.Repeat("twenty-", 4*unit*k),
+		strings.Repeat("AWS ", 4*unit*k),
+		strings.Repeat("Ph.D. ", 4*unit*k),
+		strings.Repeat("aws ", unit*k) + strings.Repeat("certified ", unit*k),
+		strings.Repeat("AWS as a ", 4*unit*k) + "associate",
+		strings.Repeat("AWS as a developer associate. ", unit*k),
+		strings.Repeat("MS ", 4*unit*k) + strings.Repeat("MS Teams ", 4*unit*k),
+		strings.Repeat("GPUs ", 4*unit*k),
+		strings.Repeat("5+ years ", 4*unit*k),
 	} {
 		g.ungrounded(in)
 	}
@@ -609,7 +615,11 @@ func medianDuration(ds []time.Duration) time.Duration {
 // 1-minute ceiling for a catastrophic blowup. This is the only test here that
 // measures real time; the others feed growthError synthetic durations.
 func TestGuardIsBoundedOnAdversarialText(t *testing.T) {
-	if msg := growthError(adversarialRun, 5, 8, time.Minute); msg != "" {
+	ceiling := time.Minute
+	if raceEnabled {
+		ceiling = 3 * time.Minute
+	}
+	if msg := growthError(adversarialRun, 5, 8, ceiling); msg != "" {
 		t.Error(msg)
 	}
 	if f, n := seekerOnly().ungrounded(strings.Repeat("five ", 5000)); n != 1 || f.String() != "5" {
