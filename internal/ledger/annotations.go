@@ -36,6 +36,13 @@ const (
 	AnnTriageSuffixP = ".p"
 	// AnnTriageSuffixLappiScore is Lappi's top-two probability margin.
 	AnnTriageSuffixLappiScore = ".lappi_score"
+	// AnnTriageSuffixLappiVersion is the Lappi checkpoint version reported for
+	// the slot reading ("triage.<slot>.lappi_version").
+	AnnTriageSuffixLappiVersion = ".lappi_version"
+	// AnnTriageLappiVersion is the Lappi checkpoint version reported on the
+	// triage answer ("triage.lappi_version"). Starts with AnnTriagePrefix, so
+	// re-triage and reopenEvent forget it automatically.
+	AnnTriageLappiVersion = AnnTriagePrefix + "lappi_version"
 	// AnnTriageSuffixShadow is the shadow backend's value when it answered.
 	AnnTriageSuffixShadow = ".shadow"
 	// AnnTriageSuffixShadowReading and AnnTriageSuffixShadowBackend are the

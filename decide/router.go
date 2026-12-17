@@ -155,8 +155,9 @@ func sanitize(s Slot, rd SlotReading, present bool) SlotReading {
 				clonedSet = append([]string(nil), rd.Lappi.ConformalSet...)
 			}
 			out.Lappi = &LappiCalib{
-				Score:        rd.Lappi.Score,
-				ConformalSet: clonedSet,
+				Score:             rd.Lappi.Score,
+				ConformalSet:      clonedSet,
+				CheckpointVersion: rd.Lappi.CheckpointVersion,
 			}
 		}
 		if rd.Jev != nil {
@@ -211,6 +212,7 @@ func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 	pending := append([]Slot(nil), q.Slots...)
 	var cost float64
 	var answeredBy []string
+	var checkpointVersion string
 
 	for i, b := range r.backends {
 		if len(pending) == 0 || ctx.Err() != nil {
@@ -276,6 +278,9 @@ func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 		}
 		if got {
 			answeredBy = append(answeredBy, b.Name())
+			if ans.CheckpointVersion != "" && checkpointVersion == "" {
+				checkpointVersion = ans.CheckpointVersion
+			}
 		}
 		pending = still
 	}
@@ -294,7 +299,7 @@ func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 	}
 
 	out := RouterAnswer{
-		Answer:      Answer{Backend: "router", Slots: final, CostUSD: cost},
+		Answer:      Answer{Backend: "router", CheckpointVersion: checkpointVersion, Slots: final, CostUSD: cost},
 		SlotBackend: owner,
 	}
 	if len(answeredBy) > 0 {

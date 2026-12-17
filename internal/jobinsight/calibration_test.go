@@ -159,3 +159,66 @@ func TestCalibrationSlotPrecedenceAndKBMatchIsolation(t *testing.T) {
 	wantGate := (1 - w.PenaltyStrength*0.6) * (1 - w.PenaltyStrength*0.8)
 	near("BlendOf Penalties gate", res.Gate, wantGate)
 }
+
+func TestCalibrationResolverKBMatchAndAllowlist(t *testing.T) {
+	w := DefaultWeights()
+	w.Calibration = map[string]Calibration{
+		"d1-ultra": {B: math.Log(0.6 / 0.4)}, // backend fallback: 0.6
+	}
+	w.SlotCalibration = map[CalibrationKey]Calibration{
+		{Backend: "d1-ultra", Slot: "role_fit"}:   {A: 0.5, B: 0, UsesP: true},
+		{Backend: "d1-ultra", Slot: "domain_fit"}: {B: math.Log(0.85 / 0.15)},
+		{Backend: "d1-ultra", Slot: SlotKBMatch}:  {B: math.Log(0.75 / 0.25)},
+		// Even if a non-allowlisted slot is injected directly into the map,
+		// CalibrationResolver must refuse it.
+		{Backend: "d1-ultra", Slot: "category"}: {B: math.Log(0.99 / 0.01)},
+	}
+	r := w.CalibrationResolver()
+
+	near := func(name string, got, want float64) {
+		t.Helper()
+		if math.Abs(got-want) > 1e-12 {
+			t.Errorf("%s: got %.15f, want %.15f", name, got, want)
+		}
+	}
+
+	// Slot-specific curve for kb_match works through CalibrationResolver and Weights.
+	if c, ok := r.Resolve("d1-ultra", SlotKBMatch, 0.95, true); !ok {
+		t.Fatal("Resolve(kb_match) = false, want true")
+	} else {
+		near("Resolve kb_match", c, 0.75)
+	}
+	kbSlot := Slot{Value: "core", Answered: true, HasP: true, P: 0.95, Backend: "d1-ultra"}
+	near("Weights.conf kb_match uses explicit slot curve", w.conf(SlotKBMatch, kbSlot), 0.75)
+
+	// kb_match still never reads backend-level fallback when no kb_match slot curve exists.
+	rNoKB := NewCalibrationResolver(w.Calibration, map[CalibrationKey]Calibration{
+		{Backend: "d1-ultra", Slot: "role_fit"}: {B: math.Log(0.9 / 0.1)},
+	})
+	if c, ok := rNoKB.Resolve("d1-ultra", SlotKBMatch, 0.95, true); ok || c != 0 {
+		t.Fatalf("kb_match must not read backend fallback: got (%v, %v)", c, ok)
+	}
+	// Triage slots fall back to backend-level calibration.
+	if c, ok := rNoKB.Resolve("d1-ultra", "work_mode", 0.95, true); !ok {
+		t.Fatal("Resolve(work_mode) fallback = false, want true")
+	} else {
+		near("Resolve work_mode fallback", c, 0.6)
+	}
+	// domain_fit resolves via slot curve.
+	if c, ok := r.Resolve("d1-ultra", "domain_fit", 0.5, true); !ok {
+		t.Fatal("Resolve(domain_fit) = false, want true")
+	} else {
+		near("Resolve domain_fit", c, 0.85)
+	}
+	// Non-allowlisted slots and empty backend are rejected.
+	for _, tc := range []struct{ backend, slot string }{
+		{"d1-ultra", "category"},
+		{"d1-ultra", "unknown_slot"},
+		{"d1-ultra", ""},
+		{"", "role_fit"},
+	} {
+		if c, ok := r.Resolve(tc.backend, tc.slot, 0.9, true); ok || c != 0 {
+			t.Errorf("Resolve(%q, %q) = (%v, %v), want (0, false)", tc.backend, tc.slot, c, ok)
+		}
+	}
+}

@@ -256,7 +256,7 @@ func writeLeftDropped(e *env, got pipeline.PolicyReopen, dry bool) {
 // and the boards still on the watchlist.
 func reopenScope(cfg config.Config) pipeline.ReopenScope {
 	opts := jdtriage.SlotValues()
-	for _, extra := range triageExtraSlots(cfg.Decide) {
+	for _, extra := range NewDecisionProfile(cfg.Decide).ExtraSlots() {
 		opts[extra.Name] = extra.Options
 	}
 	return pipeline.ReopenScope{ModelID: triageModelID(cfg), Options: opts, Watched: pipeline.WatchedBy(cfg.Watchlist)}

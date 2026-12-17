@@ -23,17 +23,18 @@ const notesBudgetFile = "jev-notes.json"
 // posting: the backends that may answer, and the question they are asked (the
 // shared fixture and the target summary). A reading is inherited only under
 // the same id, so changing a model, a backend order or the summary re-asks.
-//
-// It does not name the Lappi model's version, and cannot: the config locates
-// Lappi only by its socket, and neither the decide contract's Answer nor its
-// LappiCalib carries a version, so nothing at the call site knows which
-// checkpoint answered. After a Lappi retrain a stored Lappi score is judged
-// against the current min_lappi_score as if the same model had made it (the
-// read cache has the same blind spot). Naming a version needs the decide
-// contract to carry one; adding a placeholder here would change every id and
-// discard every cached reading for no information. Lappi serves no slot live
-// today.
 func triageModelID(cfg config.Config) string {
+	return triageModelIDWithLappiVersion(cfg, "")
+}
+
+// triageModelIDWithLappiVersion is triageModelID with an optional live Lappi
+// checkpoint version reported by the daemon at startup. When Lappi is
+// configured with VersionInModelID enabled and lappiVersion is non-empty, the
+// version is folded into the lappi= segment so checkpoint retrains invalidate
+// cached Lappi readings automatically. Older daemons returning an empty
+// version (or configs that have not opted in via VersionInModelID) fall back
+// to the prior routing-only lappi= key.
+func triageModelIDWithLappiVersion(cfg config.Config, lappiVersion string) string {
 	h := sha256.New()
 	h.Write(jdtriage.FixtureJSON)
 	h.Write([]byte{0})
@@ -69,6 +70,9 @@ func triageModelID(cfg config.Config) string {
 		// every cached reading would be discarded.
 		if ps := l.PromotedSlots(); len(ps) > 0 && !l.Primary {
 			lappi = "slots:" + strings.Join(ps, "+")
+		}
+		if ver := strings.TrimSpace(lappiVersion); l.VersionInModelID && ver != "" {
+			lappi += "@" + ver
 		}
 	}
 	// OpenRouter keeps the bare model, byte-identical with every cached id;

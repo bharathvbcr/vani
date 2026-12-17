@@ -559,6 +559,11 @@ type Lappi struct {
 	// other slots keep the arrangement they have (shadow, or the chain alone).
 	// Exclusive with Primary; every name must be a triage slot.
 	PrimarySlots []string `json:"primary_slots,omitempty"`
+	// VersionInModelID opts in to folding the Lappi daemon's live checkpoint
+	// version into triageModelID so checkpoint retrains invalidate cached
+	// Lappi readings automatically. Staged opt-in so operators can enable it
+	// without immediately invalidating existing cached readings.
+	VersionInModelID bool `json:"version_in_model_id,omitempty"`
 }
 
 // PromotedSlots returns the slots routed to Lappi first under PrimarySlots, in

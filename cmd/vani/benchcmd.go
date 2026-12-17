@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
-	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/digest"
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/ledger"
@@ -167,9 +166,10 @@ func (e *env) cmdBench(args []string) error {
 	if track.Blank(cfg.TargetSummary) {
 		return errors.New("bench local: the config has no target_summary; the run's request includes it, so the bench needs it too")
 	}
+	profile := NewDecisionProfile(cfg.Decide)
 	if *endpoint != "" {
 		return e.runBench(*asJSON, *n, func(ctx context.Context, cases []benchCase) []benchModel {
-			return []benchModel{e.benchServer(ctx, *name, *endpoint, *endpoint, *questions, time.Duration(*timeoutMS)*time.Millisecond, cfg.TargetSummary, cases)}
+			return []benchModel{e.benchServer(ctx, *name, *endpoint, *endpoint, *questions, time.Duration(*timeoutMS)*time.Millisecond, cfg.TargetSummary, profile, cases)}
 		})
 	}
 	srv := localserver.Config{BatchSize: *batch, Parallel: *parallel, ContextSize: *ctxSize}
@@ -215,7 +215,7 @@ func (e *env) cmdBench(args []string) error {
 	return e.runBench(*asJSON, *n, func(ctx context.Context, cases []benchCase) []benchModel {
 		var out []benchModel
 		for _, path := range models {
-			out = append(out, e.benchModel(ctx, srv, path, *questions, time.Duration(*timeoutMS)*time.Millisecond, cfg.TargetSummary, cases))
+			out = append(out, e.benchModel(ctx, srv, path, *questions, time.Duration(*timeoutMS)*time.Millisecond, cfg.TargetSummary, profile, cases))
 			if ctx.Err() != nil {
 				break
 			}
@@ -371,7 +371,7 @@ func newBenchModel(name, path, questions string) benchModel {
 }
 
 // benchModel starts llama-server on the GGUF at path, measures it and stops it.
-func (e *env) benchModel(ctx context.Context, srvCfg localserver.Config, path, questions string, timeout time.Duration, summary string, cases []benchCase) benchModel {
+func (e *env) benchModel(ctx context.Context, srvCfg localserver.Config, path, questions string, timeout time.Duration, summary string, profile DecisionProfile, cases []benchCase) benchModel {
 	name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	srvCfg.Model = path
 	t0 := time.Now()
@@ -385,23 +385,23 @@ func (e *env) benchModel(ctx context.Context, srvCfg localserver.Config, path, q
 		return m
 	}
 	defer srv.Stop()
-	m := e.benchServer(ctx, name, path, srv.Endpoint, questions, timeout, summary, cases)
+	m := e.benchServer(ctx, name, path, srv.Endpoint, questions, timeout, summary, profile, cases)
 	m.StartMS = startMS
 	return m
 }
 
 // benchServer asks the decision server at endpoint every case, with the run's
 // shadow request, and tallies agreement with the primary.
-func (e *env) benchServer(ctx context.Context, name, path, endpoint, questions string, timeout time.Duration, summary string, cases []benchCase) benchModel {
+func (e *env) benchServer(ctx context.Context, name, path, endpoint, questions string, timeout time.Duration, summary string, profile DecisionProfile, cases []benchCase) benchModel {
 	m := newBenchModel(name, path, questions)
 	// The backend's name never reaches the ledger here, so a long model file
 	// name must not stop a bench that the shadow's 32-byte name limit would.
-	lb, err := localBackendNamed(&config.Local{Model: name, Questions: questions, TimeoutMS: int(timeout / time.Millisecond)}, endpoint, "local-bench")
+	lb, err := localBackendNamed(&config.Local{Model: name, Questions: questions, TimeoutMS: int(timeout / time.Millisecond)}, endpoint, "local-bench", profile)
 	if err != nil {
 		m.Error = err.Error()
 		return m
 	}
-	tr := jdtriage.Triager{D: lb, TargetSummary: summary}
+	tr := profile.Triager(lb, summary)
 	var lat []float64
 	streak := 0
 	for i, c := range cases {
