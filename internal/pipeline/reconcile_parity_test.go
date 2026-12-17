@@ -388,6 +388,101 @@ func TestReconcilerJobBoardIdentityParity(t *testing.T) {
 	}
 }
 
+// TestReconcilerEmployerPageJobBoardParity verifies Reconciler matches the
+// brute-force oracle when an employer careers page (pg:*, tierEmployer),
+// aggregator page scrapes (pg:*, tierJobBoard), job-board ATSes (Dice,
+// Himalayas), and an employer ATS (Greenhouse) compete on shared URLs,
+// including digested job-board records.
+func TestReconcilerEmployerPageJobBoardParity(t *testing.T) {
+	boards := []sources.Board{
+		{ATS: posting.Dice, Token: "dice", Company: "Dice"},
+		{ATS: posting.Himalayas, Token: "ml", Company: "Himalayas"},
+		{ATS: posting.Page, Token: "careers-acme-com", Company: "Acme", URL: "https://careers.acme.test/jobs"},
+		{ATS: posting.Page, Token: "www-linkedin-com-scrape", Company: "LinkedIn", URL: "https://www.linkedin.com/jobs"},
+		{ATS: posting.Greenhouse, Token: "acme", Company: "Acme"},
+	}
+	mkPost := func(t *testing.T, b sources.Board, n int, title, loc, url, sourceHost string) posting.Posting {
+		t.Helper()
+		var k posting.Key
+		var err error
+		switch b.ATS {
+		case posting.Dice:
+			k, err = posting.DiceKey(b.Token, fmt.Sprintf("guid-%d", n))
+		case posting.Himalayas:
+			k, err = posting.HimalayasKey(b.Token, "acme", fmt.Sprintf("job-%d", n))
+		case posting.Page:
+			k, err = posting.PageKey(b.Token, url)
+		case posting.Greenhouse:
+			k, err = posting.GreenhouseKey(b.Token, fmt.Sprint(n))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return posting.Posting{
+			Key: k, ATS: b.ATS, SourceHost: sourceHost,
+			Company: "Acme", Title: title, Location: loc, URL: url, Description: "desc",
+		}
+	}
+
+	url1 := "https://careers.acme.test/jobs/1001"
+	url2 := "https://boards.greenhouse.io/acme/jobs/2002"
+	world := []parityPosting{
+		// Role 1: Dice + Himalayas + employer pg: + aggregator pg: sharing url1 (no employer ATS).
+		{board: 0, p: mkPost(t, boards[0], 1, "Platform Lead", "Berlin", url1, "")},
+		{board: 1, p: mkPost(t, boards[1], 1, "Senior Platform", "Remote", url1, "")},
+		{board: 2, p: mkPost(t, boards[2], 1, "Staff Engineer", "Remote", url1, "careers.acme.test")},
+		{board: 3, p: mkPost(t, boards[3], 1, "Staff Engineer", "Remote", url1, "www.linkedin.com")},
+		// Role 2: Dice + employer pg: + employer Greenhouse ATS sharing url2 (ATS beats pg:).
+		{board: 0, p: mkPost(t, boards[0], 2, "Backend Lead", "Remote", url2, "")},
+		{board: 2, p: mkPost(t, boards[2], 2, "Backend Engineer", "Austin", url2, "careers.acme.test")},
+		{board: 4, p: mkPost(t, boards[4], 2, "Backend Engineer", "Remote", url2, "")},
+	}
+
+	for seed := uint64(1); seed <= 8; seed++ {
+		t.Run(fmt.Sprintf("seed_%d", seed), func(t *testing.T) {
+			rng := rand.New(rand.NewPCG(seed, seed*13))
+			subject, oracle := openLedger(t), openLedger(t)
+			rc := NewReconciler(subject)
+			now := t0
+			for run := range 6 {
+				now = now.Add(24 * time.Hour)
+				if run == 2 {
+					for _, r := range subject.All() {
+						if r.Status == posting.Live && tierOfPosting(r.Key, r.Posting.SourceHost) == tierJobBoard && rng.IntN(2) == 0 {
+							ev := ledger.Event{V: ledger.SchemaVersion, At: now.Add(-time.Hour), Key: r.Key, Status: posting.Digested}
+							if err := subject.Append(ctx, ev); err != nil {
+								t.Fatal(err)
+							}
+							if err := oracle.Append(ctx, ev); err != nil {
+								t.Fatal(err)
+							}
+							rc = NewReconciler(subject)
+						}
+					}
+				}
+				order := rng.Perm(len(boards))
+				for _, bi := range order {
+					var listed []posting.Posting
+					for _, pp := range world {
+						if pp.board == bi && rng.IntN(3) != 0 {
+							listed = append(listed, pp.p)
+						}
+					}
+					got, gerr := rc.Reconcile(ctx, boards[bi], listed, now)
+					want, werr := oracleReconcile(ctx, oracle, boards[bi], listed, now, 0)
+					if (werr == nil) != (gerr == nil) || got != want {
+						t.Fatalf("run %d board %s: summary %+v %v, oracle %+v %v", run, boards[bi].Token, got, gerr, want, werr)
+					}
+					if g, w := subject.All(), oracle.All(); !reflect.DeepEqual(g, w) {
+						t.Fatalf("run %d board %s: ledgers differ\ngot  %+v\nwant %+v", run, boards[bi].Token, g, w)
+					}
+					indexEqual(t, rc.index(), buildIndex(subject))
+				}
+			}
+		})
+	}
+}
+
 // TestLedgerIndexRefreshBatchEdgeCases verifies batched key and event updates
 // in ledgerIndex.refresh against buildIndex across edge cases: empty touched
 // set, duplicate timestamps, zero timestamps, unchanged instants with differing

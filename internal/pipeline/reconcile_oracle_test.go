@@ -134,6 +134,12 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 						return s, err
 					}
 					s.Duplicate += n
+				} else if canClaimURL(p.Key, p.SourceHost) {
+					n, err := oracleMarkURLTwins(ctx, l, p, now, existing)
+					if err != nil {
+						return s, err
+					}
+					s.Duplicate += n
 				}
 			}
 		case rec.Status == posting.Duplicate:
@@ -161,22 +167,30 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 				}
 			}
 			s.Revived++
-			if twin == "" && !weakKey(p.Key) {
-				n, err := oracleMarkWeakTwins(ctx, l, p, weakByTuple, existing, now)
-				if err != nil {
-					return s, err
+			if twin == "" {
+				if !weakKey(p.Key) {
+					n, err := oracleMarkWeakTwins(ctx, l, p, weakByTuple, existing, now)
+					if err != nil {
+						return s, err
+					}
+					s.Duplicate += n
+					n, err = oracleMarkURLTwins(ctx, l, p, now, existing)
+					if err != nil {
+						return s, err
+					}
+					s.Duplicate += n
+					n, err = oracleMarkCrossTwins(ctx, l, p, rec.FirstSeen, now, existing)
+					if err != nil {
+						return s, err
+					}
+					s.Duplicate += n
+				} else if canClaimURL(p.Key, p.SourceHost) {
+					n, err := oracleMarkURLTwins(ctx, l, p, now, existing)
+					if err != nil {
+						return s, err
+					}
+					s.Duplicate += n
 				}
-				s.Duplicate += n
-				n, err = oracleMarkURLTwins(ctx, l, p, now, existing)
-				if err != nil {
-					return s, err
-				}
-				s.Duplicate += n
-				n, err = oracleMarkCrossTwins(ctx, l, p, rec.FirstSeen, now, existing)
-				if err != nil {
-					return s, err
-				}
-				s.Duplicate += n
 			}
 		case rendered && sourceHash(recordATS(rec), rec.Posting.Description) != sourceHash(postingATS(p), p.Description):
 			if score, keep := keepAcrossEdit(rec, p); keep {
