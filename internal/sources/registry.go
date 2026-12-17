@@ -62,6 +62,43 @@ var icimsHostReserved = map[string]bool{
 // /job/{city}/{title}/{company_id}/{job_id}.
 var talentBrewDiscoverPath = regexp.MustCompile(`^/job/([A-Za-z0-9%._~-]{1,1000})/([A-Za-z0-9%._~-]{1,1000})/([0-9]{1,10})/([0-9]{1,20})/?$`)
 
+// successFactorsCSBDiscoverPath matches a SAP SuccessFactors Career Site
+// Builder (CSB) job URL path: /job/{slug}/{id}/.
+var successFactorsCSBDiscoverPath = regexp.MustCompile(`^/job/([A-Za-z0-9%._~-]{1,1000})/([A-Za-z0-9._-]{1,64})/?$`)
+
+// successFactorsCompanyToken matches a hosted RCM ?company= parameter.
+var successFactorsCompanyToken = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+func matchSuccessFactorsURL(u *url.URL) (Board, bool, error) {
+	host := strings.ToLower(u.Hostname())
+	if !SuccessFactorsVendorHost(host) {
+		return Board{}, false, nil
+	}
+	q := u.Query()
+	company := strings.TrimSpace(q.Get("company"))
+	if company == "" {
+		for k, vs := range q {
+			if strings.EqualFold(k, "company") && len(vs) > 0 {
+				company = strings.TrimSpace(vs[0])
+				break
+			}
+		}
+	}
+	if company == "" || !successFactorsCompanyToken.MatchString(company) || strings.Contains(company, "..") {
+		return Board{ATS: posting.SuccessFactors}, true, fmt.Errorf("the page URL names no SAP SuccessFactors company")
+	}
+	return Board{ATS: posting.SuccessFactors, Token: company, Host: host}, true, nil
+}
+
+func hasASCIIDigit(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			return true
+		}
+	}
+	return false
+}
+
 func fixedHost(h string) func(Board) (string, bool) {
 	return func(Board) (string, bool) { return h, true }
 }
@@ -640,6 +677,29 @@ var adapterSpecs = []AdapterSpec{
 				return Board{}, false
 			}
 			return Board{ATS: posting.TalentBrew, Token: tok, Host: host}, true
+		},
+	},
+	{
+		ATS:             posting.SuccessFactors,
+		Name:            "SAP SuccessFactors",
+		Host:            boardHostField,
+		MatchURL:        matchSuccessFactorsURL,
+		SavedSearch:     true,
+		DiscoverSources: []string{"successfactors"},
+		DiscoverFromURL: func(u *url.URL) (Board, bool) {
+			host := strings.ToLower(u.Hostname())
+			if host == "" || len(host) > 253 || !vanityHost.MatchString(host) {
+				return Board{}, false
+			}
+			m := successFactorsCSBDiscoverPath.FindStringSubmatch(u.EscapedPath())
+			if m == nil || strings.Trim(m[1], ".") == "" || strings.Trim(m[2], ".") == "" || !hasASCIIDigit(m[2]) {
+				return Board{}, false
+			}
+			tok := discoverHostSlug(host)
+			if tok == "" {
+				return Board{}, false
+			}
+			return Board{ATS: posting.SuccessFactors, Token: tok, Host: host}, true
 		},
 	},
 	{

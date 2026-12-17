@@ -378,6 +378,11 @@
       "endpoint": "Radancy TalentBrew career sites"
     },
     {
+      "code": "sf",
+      "name": "SAP SuccessFactors",
+      "endpoint": "*.successfactors.com / *.successfactors.eu / *.sapsf.com / *.sapsf.eu / employer CSB career sites"
+    },
+    {
       "code": "hm",
       "name": "Himalayas",
       "endpoint": "himalayas.app/jobs/api/search"

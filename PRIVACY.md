@@ -60,7 +60,7 @@ The browser extension requires no account and sends nothing to a Vani server. Ne
 | **38 Built-in ATS & Job-Board Platforms** | Job Ingestion | When vanid runs scheduled or manual job-listing ingestion for boards you configure | Public career pages, ATS JSON APIs, and job-search APIs/MCP servers across the 38 built-in platforms listed below (plus optional user-configured XML feeds, career pages, and freehire.me board suggestions) | Read-only HTTP requests identifying as 'Vani/0.1 (+personal job-listing reader)' and search parameters (no user profile, resume, cookies, or account logins; Adzuna uses your own free API key when configured). | Stateless read-only HTTP fetches; governed by each board operator's server logs |
 | **Browser extension listing crawl ('Crawl all pages')** | Job Ingestion (browser) | Only when you start a crawl from the scraper on a job-listing page | The job board you are on: same-origin requests (the board's own listing API or its next-page links); links to other sites are never followed | Ordinary page and listing-API requests made with your browser's session for that board; the listings read are handed to the local vani daemon. No saved answers are sent. | Governed by that job board's server logs |
 
-## Supported ATS & Job-Board Platforms (38)
+## Supported ATS & Job-Board Platforms (39)
 
 When you configure boards for `vanid` ingestion, Vani sends read-only HTTP requests to public career pages, ATS APIs, or job-search endpoints across these built-in platforms:
 
@@ -99,6 +99,7 @@ When you configure boards for `vanid` ingestion, Vani sends read-only HTTP reque
 | `ic` | iCIMS | `*.icims.com` |
 | `tt` | TikTok | `lifeattiktok.com` |
 | `tb` | TalentBrew | `Radancy TalentBrew career sites` |
+| `sf` | SAP SuccessFactors | `*.successfactors.com / *.successfactors.eu / *.sapsf.com / *.sapsf.eu / employer CSB career sites` |
 | `hm` | Himalayas | `himalayas.app/jobs/api/search` |
 | `ro` | Remote OK | `remoteok.com/api` |
 | `zr` | ZipRecruiter | `api.ziprecruiter.com/mcp` |
