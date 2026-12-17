@@ -61,10 +61,10 @@ export interface FormScan {
 const SKIP_TYPES = new Set(["hidden", "submit", "button", "reset", "image"]);
 const QUESTION_CONTAINER = /(question|field|form-group|formgroup|form-item|input-wrapper|application-|custom-question)/i;
 export const MAX_FIELDS = 500;
-export const MAX_SCAN_NODES = 40_000;
 const MAX_SCAN_MS = 1500;
 const MAX_DEPTH = 6;
 const CANDIDATE = CANDIDATE_SELECTOR;
+const WALK_SELECTOR = `${CANDIDATE_SELECTOR}, iframe, frame`;
 const PLACEHOLDER_TEXT = /^(select|choose|please select|pick|none selected|search|type to search|-+)\b/i;
 const SINGLE = "[class*=single-value i], [class*=singlevalue i]";
 // Chips of a multi-select: react-select's multi-value, MUI's chip label, or an element whose class is exactly chip/pill/tag/token.
@@ -364,6 +364,15 @@ export const visibleForCapture = (el: HTMLElement): boolean => visibleEl(el, tru
 export interface ScanOptions {
   /** Capture's visibility test instead of fill's: a control must be seen, sized and on the page to count. */
   strict?: boolean;
+  /** Bypass any scan cache (used by ScanCoordinator callers that require a fresh live scan). */
+  fresh?: boolean;
+  /**
+   * Optional per-root lookup of known open shadow hosts maintained by a ScanCoordinator.
+   * Returning `undefined` falls back to discovering shadow hosts under `root`.
+   */
+  shadowHosts?: (root: ParentNode) => readonly Element[] | undefined;
+  /** Optional callback receiving shadow hosts discovered under `root` during a cold walk. */
+  onShadowHosts?: (root: ParentNode, hosts: readonly Element[]) => void;
 }
 
 /**
@@ -934,27 +943,182 @@ export function isMultiWidget(el: HTMLElement): boolean {
 
 // --- the walk ----------------------------------------------------------------------
 
-interface Walk { cands: HTMLElement[]; roots: ParentNode[]; scanned: number; capped: boolean; t0: number }
+interface Walk {
+  cands: HTMLElement[];
+  roots: ParentNode[];
+  checked: number;
+  capped: boolean;
+  t0: number;
+  shadowHosts?: (root: ParentNode) => readonly Element[] | undefined;
+  onShadowHosts?: (root: ParentNode, hosts: readonly Element[]) => void;
+}
 
 function frameDoc(el: Element): Document | null {
   try { return (el as HTMLIFrameElement).contentDocument; } catch { return null; }
 }
 
+function timeBudgetExpired(w: Walk): boolean {
+  if (w.capped) return true;
+  if ((++w.checked & 255) === 0 && performance.now() - w.t0 > MAX_SCAN_MS) {
+    w.capped = true;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Discover elements with an open `shadowRoot` strictly inside `root`, in document order,
+ * without allocating `querySelectorAll("*")` or running CSS selectors per node.
+ */
+export function collectShadowHosts(root: ParentNode, isExpired?: () => boolean): Element[] {
+  const hosts: Element[] = [];
+  // Real DOM fast path: iterative pre-order traversal via firstElementChild / nextElementSibling.
+  if ("firstElementChild" in root) {
+    let cur = (root as Document | ShadowRoot | Element).firstElementChild;
+    while (cur) {
+      if (isExpired?.()) return hosts;
+      if (cur.shadowRoot) hosts.push(cur);
+      if (cur.firstElementChild) {
+        cur = cur.firstElementChild;
+      } else {
+        while (cur && cur !== (root as unknown as Element) && !cur.nextElementSibling) {
+          cur = cur.parentElement;
+        }
+        cur = cur && cur !== (root as unknown as Element) ? cur.nextElementSibling : null;
+      }
+    }
+    return hosts;
+  }
+  // Minimal fake-DOM fallback (e.g. wddom.ts / fakedom.ts using `.children` arrays).
+  const rootObj = root as { children?: ArrayLike<Element>; documentElement?: Element | null; body?: Element | null };
+  const initial: Element[] = rootObj.children
+    ? Array.from(rootObj.children)
+    : rootObj.documentElement
+      ? [rootObj.documentElement]
+      : rootObj.body
+        ? [rootObj.body]
+        : [];
+  const stack: Element[] = [];
+  for (let i = initial.length - 1; i >= 0; i--) stack.push(initial[i]!);
+  while (stack.length > 0) {
+    if (isExpired?.()) return hosts;
+    const el = stack.pop()!;
+    if (el.shadowRoot) hosts.push(el);
+    const kids = (el as { children?: ArrayLike<Element> }).children;
+    if (kids) {
+      for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]!);
+    }
+  }
+  return hosts;
+}
+
+/** Compare two nodes in the same tree in pre-order document order (< 0 if a precedes b). */
+function compareDocOrder(a: Element, b: Element): number {
+  if (a === b) return 0;
+  if (typeof a.compareDocumentPosition === "function") {
+    const pos = a.compareDocumentPosition(b);
+    if (pos & 4) return -1; // DOCUMENT_POSITION_FOLLOWING
+    if (pos & 2) return 1;  // DOCUMENT_POSITION_PRECEDING
+    return 0;
+  }
+  // Fake-DOM fallback without compareDocumentPosition: compare paths from root.
+  const pathOf = (node: Element): Element[] => {
+    const p: Element[] = [];
+    for (let cur: Element | null = node; cur; cur = cur.parentElement) p.push(cur);
+    p.reverse();
+    return p;
+  };
+  const pa = pathOf(a), pb = pathOf(b);
+  const len = Math.min(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    if (pa[i] !== pb[i]) {
+      const parent = i > 0 ? pa[i - 1]! : null;
+      const kids = parent ? Array.from((parent as { children?: ArrayLike<Element> }).children ?? []) : [];
+      return kids.indexOf(pa[i]!) - kids.indexOf(pb[i]!);
+    }
+  }
+  return pa.length - pb.length;
+}
+
+function hostBelongsToRoot(host: Element, root: ParentNode): boolean {
+  if (host === (root as unknown as Element)) return false;
+  if (host.isConnected === false || !host.shadowRoot) return false;
+  const nt = (root as { nodeType?: number }).nodeType;
+  if (nt === 9 || nt === 11) {
+    return typeof host.getRootNode === "function" ? host.getRootNode() === root : true;
+  }
+  return typeof (root as Element).contains === "function" ? (root as Element).contains(host) : true;
+}
+
+function visitMatched(el: HTMLElement, w: Walk, depth: number, alsoShadow: boolean): void {
+  const isFrame = el.localName === "iframe" || el.localName === "frame";
+  if (!isFrame || el.matches(CANDIDATE)) w.cands.push(el);
+  if (depth >= MAX_DEPTH) return;
+  if (alsoShadow && el.shadowRoot) {
+    walk(el.shadowRoot, w, depth + 1);
+  } else if (isFrame) {
+    const d = frameDoc(el);
+    if (d) walk(d, w, depth + 1);
+  }
+}
+
 /** Candidates in document order, descending into open shadow roots and same-origin frames. */
 function walk(root: ParentNode, w: Walk, depth: number): void {
+  if (w.capped) return;
   w.roots.push(root);
   const own = (root as Element).shadowRoot; // scanning from a shadow host itself
   if (own && depth < MAX_DEPTH) walk(own, w, depth + 1);
-  for (const el of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
-    if (w.capped) return;
-    if (++w.scanned > MAX_SCAN_NODES || ((w.scanned & 255) === 0 && performance.now() - w.t0 > MAX_SCAN_MS)) { w.capped = true; return; }
-    if (el.matches(CANDIDATE)) w.cands.push(el);
-    if (depth >= MAX_DEPTH) continue;
-    if (el.shadowRoot) walk(el.shadowRoot, w, depth + 1);
-    else if (el.localName === "iframe" || el.localName === "frame") {
-      const d = frameDoc(el);
-      if (d) walk(d, w, depth + 1);
+  if (w.capped) return;
+
+  const matched = Array.from(root.querySelectorAll<HTMLElement>(WALK_SELECTOR));
+  let hosts: Element[] = [];
+  if (depth < MAX_DEPTH) {
+    const known = w.shadowHosts?.(root);
+    if (known !== undefined) {
+      for (const h of known) if (hostBelongsToRoot(h, root)) hosts.push(h);
+      if (hosts.length > 1) hosts.sort(compareDocOrder);
+    } else {
+      hosts = collectShadowHosts(root, () => timeBudgetExpired(w));
+      if (w.capped) return;
+      w.onShadowHosts?.(root, hosts);
     }
+  }
+
+  if (hosts.length === 0) {
+    for (const el of matched) {
+      if (timeBudgetExpired(w)) return;
+      visitMatched(el, w, depth, false);
+      if (w.capped) return;
+    }
+    return;
+  }
+
+  // Two-pointer merge of matched controls/frames and open shadow hosts in exact pre-order document order.
+  let mi = 0, hi = 0;
+  while (mi < matched.length || hi < hosts.length) {
+    if (timeBudgetExpired(w)) return;
+    if (hi >= hosts.length) {
+      visitMatched(matched[mi++]!, w, depth, false);
+    } else if (mi >= matched.length) {
+      const h = hosts[hi++]!;
+      if (h.shadowRoot) walk(h.shadowRoot, w, depth + 1);
+    } else {
+      const el = matched[mi]!;
+      const h = hosts[hi]!;
+      const cmp = el === h ? 0 : compareDocOrder(el, h);
+      if (cmp < 0) {
+        mi++;
+        visitMatched(el, w, depth, false);
+      } else if (cmp === 0) {
+        mi++;
+        hi++;
+        visitMatched(el, w, depth, true);
+      } else {
+        hi++;
+        if (h.shadowRoot) walk(h.shadowRoot, w, depth + 1);
+      }
+    }
+    if (w.capped) return;
   }
 }
 
@@ -970,7 +1134,15 @@ function scopeId(o: object, s: Scopes): number {
 export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): FormScan {
   const memo = opts.strict === true ? createVisibilityMemo() : undefined;
   const visible = (el: HTMLElement): boolean => visibleEl(el, opts.strict === true, memo);
-  const w: Walk = { cands: [], roots: [], scanned: 0, capped: false, t0: performance.now() };
+  const w: Walk = {
+    cands: [],
+    roots: [],
+    checked: 0,
+    capped: false,
+    t0: performance.now(),
+    ...(opts.shadowHosts ? { shadowHosts: opts.shadowHosts } : {}),
+    ...(opts.onShadowHosts ? { onShadowHosts: opts.onShadowHosts } : {}),
+  };
   walk(root, w, 0);
 
   const owned = new Set<string>();
@@ -1654,9 +1826,23 @@ let fillPasses = 0;
 /** Controls the running Fill pass has started on (fillTouching): forgotten when the last pass ends. */
 let passTouched = new WeakSet<Element>();
 
+/** Told whenever Fill writes, touches, forgets, or puts back a field so scan caches can invalidate. */
+const fillMutationListeners = new Set<() => void>();
+
+/** Subscribe to explicit fill write/undo mutations; returns the unsubscribe callback. */
+export function onFillMutation(fn: () => void): () => void {
+  fillMutationListeners.add(fn);
+  return () => { fillMutationListeners.delete(fn); };
+}
+
+function notifyFillMutation(): void {
+  for (const fn of [...fillMutationListeners]) { try { fn(); } catch { /* listener failure is its own */ } }
+}
+
 /** A Fill pass is about to write `ref` (or put it back): from now until the pass ends, what it reads may be Fill's half-done work. */
 export function fillTouching(ref: FieldRef): void {
   for (const e of ref.els) passTouched.add(e);
+  notifyFillMutation();
 }
 
 /** Whether a running Fill pass has started on `el`. */
@@ -1710,6 +1896,7 @@ export function onPutBack(fn: (ref: FieldRef, settled: boolean) => void): () => 
  * date that Fill's failed write or put-back, or Undo's, left in a state that is neither (a mix such as Fill's month over the old year).
  */
 export function putBackDone(ref: FieldRef, settled = true): void {
+  notifyFillMutation();
   for (const fn of [...putBackListeners]) { try { fn(ref, settled); } catch { /* one listener's failure is its own */ } }
 }
 
@@ -1720,6 +1907,7 @@ export async function asFillPass<T>(pass: () => Promise<T>): Promise<T> {
     fillPasses--;
     if (fillPasses === 0) {
       passTouched = new WeakSet();
+      notifyFillMutation();
       for (const fn of [...passEndListeners]) { try { fn(); } catch { /* one listener's failure is its own */ } }
     }
   }
@@ -1731,17 +1919,20 @@ export async function asFillPass<T>(pass: () => Promise<T>): Promise<T> {
  */
 export function recordFill(ref: FieldRef, key: string, review: boolean, meaning = false, value: string[] = readRefValue(ref)): string[] {
   fills.set(ref.els[0]!, { key, review, meaning, value });
+  notifyFillMutation();
   return value;
 }
 
 /** Forget what Fill wrote into `ref` (its fill was undone). */
 export function forgetFill(ref: FieldRef): void {
   fills.delete(ref.els[0]!);
+  notifyFillMutation();
 }
 
 /** Forget every record (the person cleared the marks). */
 export function forgetFills(): void {
   fills = new WeakMap();
+  notifyFillMutation();
 }
 
 /** `{key, review, meaning?}` when `el` was filled by Fill and `value` is still exactly what Fill left in it. */

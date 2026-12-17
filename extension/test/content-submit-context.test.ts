@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { byFill } from "../src/extract";
 import { validateFillReport, type FillReport } from "../src/fillreportwire";
 import { noteVaniAttach, resetUploadedFields } from "../src/formaudit";
+import { getScanCoordinator } from "../src/scancache";
 import { DRAFT_VALUE_ATTR, clearDraftUserEdit } from "../src/readback";
 import { toBase64 } from "../src/resume";
 import { emptyBank } from "../src/types";
@@ -204,13 +205,14 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
       get textContent() { return bodyText; },
     };
     doc.querySelectorAll = (sel: string) => {
-      if (sel === "*") return elements;
+      if (sel === "*" || sel.includes("contenteditable")) return elements;
       if (sel.includes("button")) return [submitBtn];
       if (sel.includes("ld+json")) return prevQsa(sel);
       return [];
     };
     const submit = () => {
       bodyText = "Application form";
+      getScanCoordinator(doc).invalidate();
       return sendToContent<{ sent: boolean; code?: string; detail?: string; empty?: boolean }>({ type: "submitPage", armed: true });
     };
     return run(submit).finally(() => {
@@ -518,7 +520,7 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
       );
       await withDom([filledNameInput], async submit => {
         const origQsa = doc.querySelectorAll;
-        doc.querySelectorAll = (sel: string) => (sel.includes("button") ? [] : origQsa(sel));
+        doc.querySelectorAll = (sel: string) => (sel.includes("button") && !sel.includes("contenteditable") ? [] : origQsa(sel));
         const res = await submit();
         expect(res.sent).toBe(false);
         expect(res.code).toBe("controls");

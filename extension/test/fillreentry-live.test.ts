@@ -68,7 +68,7 @@ class Doc {
   createElement(): InputEl { return new InputEl(this); }
   querySelector(): null { return null; }
   querySelectorAll(sel: string): unknown[] {
-    if (sel === "*") return [this.input];
+    if (sel === "*" || sel.includes("contenteditable")) return [this.input];
     return [];
   }
 }
@@ -307,7 +307,7 @@ describe("real content fill reentrancy", () => {
     breakStar = false;
     const orig = doc.querySelectorAll.bind(doc);
     doc.querySelectorAll = (sel: string) => {
-      if (breakStar && sel === "*") throw new Error("scan broke");
+      if (breakStar && (sel === "*" || sel.includes("contenteditable"))) throw new Error("scan broke");
       return orig(sel);
     };
     const heldAt = heldBanks;

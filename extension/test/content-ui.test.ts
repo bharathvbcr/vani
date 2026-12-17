@@ -222,7 +222,7 @@ describe("what a report or a learn may carry", () => {
     const send = between("send: async (fields, ctx)", "bankMemo.invalidate()");
     expect(send).toContain("ctx?.final && learnableNow()");
     expect(send).toContain("submitted: true");
-    expect(between("function learnableNow(", "\n}\n")).toContain("learnableSubmit(auditForm(scanForm(document).refs))");
+    expect(between("function learnableNow(", "\n}\n")).toContain("learnableSubmit(auditForm(scanDoc().refs))");
     // A check that cannot run is not a yes.
     expect(between("function learnableNow(", "\n}\n")).toContain("catch { return false; }");
   });

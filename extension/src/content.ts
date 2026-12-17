@@ -11,7 +11,8 @@
 // match, the extension cannot enter a cross-origin frame at all. The popup asks
 // each frame that runs a copy on its own and adds the answers up (frames.ts).
 import type { Bank, FieldInfo } from "./types";
-import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, fillActing, fillWriting, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
+import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, type ScanOptions, fillActing, fillWriting, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
+import { getScanCoordinator } from "./scancache";
 import { DRAFT_VALUE_ATTR, clearDraftUserEdit, evaluateCoverGate, evaluateWrites, noteDraftUserEdit, requiredCoverRefs } from "./readback";
 import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
@@ -240,10 +241,12 @@ async function scan(cached = false): Promise<ScanReply> {
 /** The text the panel and Fill's toast give when the saved answers could not be read (Fill: "Fill stopped: " + this). */
 const BANK_UNREADABLE = "Vani could not read your saved answers.";
 
+const scanDoc = (opts?: ScanOptions) => getScanCoordinator(document).scan(opts);
+
 /** A scan, and whether its bank read failed: with no bank nothing was matched, so its unknown list is not a finding. */
 async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promise<{ reply: ScanReply; bankUnreadable: boolean }> {
   const b = await (cached ? scanBank() : bank());
-  const s = scanForm(document);
+  const s = scanDoc();
   wireDocuments(s.roots);
   lastBank = b;
   lastRefs = s.refs;
@@ -456,7 +459,7 @@ function reportStep(trigger: "step" | "submit", routeChange = false): void {
       try { return writeStatus(ref.els[0], readRefValue(ref)) === "held"; } catch { return false; }
     };
     if (routeChange) return rowsReport(trigger, rowsFromAudit(lastRefs, lastAudit!, personalNow(), { held }));
-    const s = scanForm(document);
+    const s = scanDoc();
     return rowsReport(trigger, rowsFromAudit(s.refs, auditForm(s.refs), personalNow(), { held }), statsOf(s));
   });
 }
@@ -466,7 +469,7 @@ function reportStep(trigger: "step" | "submit", routeChange = false): void {
  * Learn-on-submit is told "submitted" only then; a check that cannot run is not a yes.
  */
 function learnableNow(): boolean {
-  try { return learnableSubmit(auditForm(scanForm(document).refs)); } catch { return false; }
+  try { return learnableSubmit(auditForm(scanDoc().refs)); } catch { return false; }
 }
 
 /**
@@ -579,7 +582,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     // Taken now: filling fires input events, whose scans replace lastScan while this runs.
     const prior = lastScan?.bank === bk ? lastScan : undefined;
     const endScan = tel.span("scan");
-    const first = scanForm(document);
+    const first = scanDoc();
     endScan();
     scanned = first;
     lastStats = statsOf(first);
@@ -631,7 +634,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
       ...(fresh ? { initial: fresh } : {}),
       scan: () => {
         const end = tel.span("scan");
-        const s = scanForm(document);
+        const s = scanDoc();
         end();
         roots = s.roots;
         return s.refs;
@@ -749,7 +752,7 @@ function syncUndo(): void {
 
 /** The page and the pointer sequence the entries phase works through (entries.ts). */
 function entryOps(until?: number): EntryOps {
-  return { root: document, host: location.hostname, where: location.origin + location.pathname, scan: root => scanForm(root).refs, read: readRefValue, click: realClick, ...(until !== undefined ? { until } : {}) };
+  return { root: document, host: location.hostname, where: location.origin + location.pathname, scan: root => (root === document ? scanDoc() : scanForm(root)).refs, read: readRefValue, click: realClick, ...(until !== undefined ? { until } : {}) };
 }
 
 /** The saved answers as far as the entries phase can tell they changed: how many, and the newest save. */
@@ -1656,7 +1659,7 @@ async function reviewAll(): Promise<void> {
   const b = await bank();
   if (!b) { toast("Review needs your saved answers, and they could not be read."); return; }
   if (disabledHere(b)) { toast("Vani is turned off on this site."); return; }
-  const refs = scanForm(document).refs;
+  const refs = scanDoc().refs;
   const page = applicationKey(location.href);
   reviewing = true;
   if (button) button.disabled = true;
@@ -2956,7 +2959,7 @@ const resumeOffer = createResumeOffer({
     { close: closeResumeOverlay, show: showResumeOverlay },
   ),
   attach: async (r): Promise<AttachResumeReply> => {
-    const localRefs = scanForm(document).refs.filter(x => x.info.kind === "file" && isResumeField(x.info));
+    const localRefs = scanDoc().refs.filter(x => x.info.kind === "file" && isResumeField(x.info));
     if (localRefs.length > 0) {
       return { outcomes: await fillAll(localRefs, emptyBank(), location.hostname, { resume: async () => r, overwrite: true }) };
     }
@@ -3069,7 +3072,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       clearSubmitUnconfirmed();
     }
     const startHref = location.href;
-    const scan = scanForm(document);
+    const scan = scanDoc();
     const scanStats = statsOf(scan);
     const refs = scan.refs;
     const audit = auditForm(refs);
@@ -3134,7 +3137,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       reportSubmit({ outcome: "aborted", gate: "controls", controls: 0 }, { scan: scanStats });
       return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
     }
-    const freshScan = scanForm(document);
+    const freshScan = scanDoc();
     const freshStats = statsOf(freshScan);
     const freshAudit = auditForm(freshScan.refs);
     const freshFinals = finalLabels(freshScan.roots);
@@ -3199,7 +3202,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       return { sent: true };
     }
     setSubmitUnconfirmed(location.href);
-    const postScan = scanForm(document);
+    const postScan = scanDoc({ fresh: true });
     const postAudit = auditForm(postScan.refs);
     reportSubmit(
       { outcome: "unconfirmed", controls: freshFinals.length, confirmVia: "none", confirmMs, postClickMissed: postAudit.missedCount },
@@ -3224,6 +3227,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
 
 if (!window.__vaniApply && !coveredByParent()) {
   window.__vaniApply = true;
+  getScanCoordinator(document).acquire();
   tracker = createTracker({
     doc: document,
     host: location.hostname,
@@ -3342,7 +3346,7 @@ if (!window.__vaniApply && !coveredByParent()) {
       const file = checkResumeFile(name, pdf);
       if ("error" in file) return { error: file.error };
       const bytes = file.bytes;
-      const refs = scanForm(document).refs.filter(x => x.info.kind === "file" && isResumeField(x.info));
+      const refs = scanDoc().refs.filter(x => x.info.kind === "file" && isResumeField(x.info));
       if (refs.length === 0) return { outcomes: [] };
       const outcomes = await fillAll(refs, emptyBank(), location.hostname, {
         resume: async () => ({ ok: true, name: file.name, bytes, pickedAt }),
