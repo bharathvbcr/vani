@@ -601,3 +601,154 @@ func TestReasonThenObjectOnTheLastLineIsRead(t *testing.T) {
 		t.Errorf("cut-off trailing object = %+v", a.Slots)
 	}
 }
+
+func TestAllowNoneOptionStripsNoneAndParsesReplies(t *testing.T) {
+	t.Run("multi_key_key_hit_and_caller_unchanged", func(t *testing.T) {
+		p := &fakeProvider{text: `{"key":"website"}`}
+		b, err := New(p, Config{Model: "m", AllowNoneOption: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		origOpts := []string{"email", "website", None}
+		q := decide.Question{
+			Task:    "career.contact_key",
+			Prompt:  "Pick the key.",
+			Context: []byte("Portfolio URL"),
+			Slots:   []decide.Slot{{Name: "key", Options: origOpts}},
+		}
+		a, err := b.Decide(context.Background(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(p.reqs) != 1 {
+			t.Fatalf("reqs = %d, want 1", len(p.reqs))
+		}
+		if got := a.Slots["key"]; got.Reading != decide.Answered || got.Value != "website" {
+			t.Errorf("key = %+v, want answered/website", got)
+		}
+		user := p.reqs[0].Messages[0].Text()
+		if !strings.Contains(user, `["email","website"]`) {
+			t.Errorf("prompt missing stripped options:\n%s", user)
+		}
+		if strings.Contains(user, `"none"`) {
+			t.Errorf("prompt still contains none option:\n%s", user)
+		}
+		if len(q.Slots[0].Options) != 3 || q.Slots[0].Options[2] != None {
+			t.Errorf("caller options mutated: %v", q.Slots[0].Options)
+		}
+	})
+
+	t.Run("multi_key_none_reply_abstains", func(t *testing.T) {
+		p := &fakeProvider{text: `{"key":"none"}`}
+		b, err := New(p, Config{Model: "m", AllowNoneOption: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := decide.Question{
+			Task:    "career.contact_key",
+			Prompt:  "Pick the key.",
+			Context: []byte("Favorite color"),
+			Slots:   []decide.Slot{{Name: "key", Options: []string{"email", "website", None}}},
+		}
+		a, err := b.Decide(context.Background(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := a.Slots["key"]; got.Reading != decide.Abstained || got.Value != "" {
+			t.Errorf("key = %+v, want abstained", got)
+		}
+	})
+
+	t.Run("multi_key_invalid_value_fails", func(t *testing.T) {
+		p := &fakeProvider{text: `{"key":"phone"}`}
+		b, err := New(p, Config{Model: "m", AllowNoneOption: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := decide.Question{
+			Task:    "career.contact_key",
+			Prompt:  "Pick the key.",
+			Context: []byte("Phone number"),
+			Slots:   []decide.Slot{{Name: "key", Options: []string{"email", "website", None}}},
+		}
+		a, err := b.Decide(context.Background(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := a.Slots["key"]; got.Reading != decide.Failed || got.Detail != "invalid_value" {
+			t.Errorf("key = %+v, want failed/invalid_value", got)
+		}
+	})
+
+	t.Run("single_key_catalog_hit_and_none", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			reply   string
+			reading decide.Reading
+			value   string
+		}{
+			{name: "hit", reply: `{"key":"email"}`, reading: decide.Answered, value: "email"},
+			{name: "none", reply: `{"key":"none"}`, reading: decide.Abstained, value: ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				p := &fakeProvider{text: tc.reply}
+				b, err := New(p, Config{Model: "m", AllowNoneOption: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				q := decide.Question{
+					Task:    "career.contact_key",
+					Prompt:  "Pick the key.",
+					Context: []byte("Email"),
+					Slots:   []decide.Slot{{Name: "key", Options: []string{"email", None}}},
+				}
+				a, err := b.Decide(context.Background(), q)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(p.reqs) != 1 {
+					t.Fatalf("reqs = %d, want 1", len(p.reqs))
+				}
+				user := p.reqs[0].Messages[0].Text()
+				if !strings.Contains(user, `["email"]`) || strings.Contains(user, `"none"`) {
+					t.Errorf("unexpected prompt options:\n%s", user)
+				}
+				if got := a.Slots["key"]; got.Reading != tc.reading || got.Value != tc.value {
+					t.Errorf("key = %+v, want %v/%q", got, tc.reading, tc.value)
+				}
+			})
+		}
+	})
+
+	t.Run("default_false_still_refuses_single_key_with_none", func(t *testing.T) {
+		p := &fakeProvider{text: `{"key":"email"}`}
+		b, err := New(p, Config{Model: "m"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := decide.Question{
+			Task:    "career.contact_key",
+			Prompt:  "Pick the key.",
+			Context: []byte("Email"),
+			Slots:   []decide.Slot{{Name: "key", Options: []string{"email", None}}},
+		}
+		a, err := b.Decide(context.Background(), q)
+		if err != nil || len(p.reqs) != 0 {
+			t.Fatalf("err=%v reqs=%d", err, len(p.reqs))
+		}
+		if got := a.Slots["key"]; got.Reading != decide.Refused || got.Detail != "option_none_reserved" {
+			t.Errorf("key = %+v, want refused/option_none_reserved", got)
+		}
+	})
+
+	t.Run("only_none_refused_by_strip_helper", func(t *testing.T) {
+		q := decide.Question{
+			Task:   "t",
+			Prompt: "Pick.",
+			Slots:  []decide.Slot{{Name: "key", Options: []string{None}}},
+		}
+		if _, ok := stripNoneOptions(q, true); ok {
+			t.Fatal("stripNoneOptions accepted a slot with only none")
+		}
+	})
+}

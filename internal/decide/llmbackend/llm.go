@@ -43,6 +43,11 @@ type Config struct {
 	// Claude backends on different models are told apart. Empty means DefaultName;
 	// otherwise 1..MaxNameBytes of [a-z0-9_-], and not one another backend uses.
 	Name string
+	// AllowNoneOption permits incoming questions whose slots include None ("none")
+	// as an explicit option. When true, None is stripped from each slot after
+	// decide.ValidateQuestion before prompting the provider; a "none" reply still
+	// parses as decide.Abstained.
+	AllowNoneOption bool
 }
 
 // DefaultName is the backend name when Config.Name is empty.
@@ -77,11 +82,12 @@ func checkName(n string) error {
 
 // Backend asks a provider to choose among options.
 type Backend struct {
-	p       llm.Provider
-	name    string
-	model   string
-	max     int
-	timeout time.Duration
+	p               llm.Provider
+	name            string
+	model           string
+	max             int
+	timeout         time.Duration
+	allowNoneOption bool
 }
 
 var _ decide.Backend = (*Backend)(nil)
@@ -119,7 +125,14 @@ func New(p llm.Provider, cfg Config) (*Backend, error) {
 	if err := capab.Validate(llm.Request{Model: cfg.Model, MaxTokens: cfg.MaxTokens}); err != nil {
 		return nil, fmt.Errorf("llmbackend: %w", err)
 	}
-	return &Backend{p: p, name: cfg.Name, model: cfg.Model, max: cfg.MaxTokens, timeout: cfg.Timeout}, nil
+	return &Backend{
+		p:               p,
+		name:            cfg.Name,
+		model:           cfg.Model,
+		max:             cfg.MaxTokens,
+		timeout:         cfg.Timeout,
+		allowNoneOption: cfg.AllowNoneOption,
+	}, nil
 }
 
 func (b *Backend) Name() string { return b.name }
@@ -165,18 +178,47 @@ func allSlots(name string, q decide.Question, rd decide.SlotReading) decide.Answ
 	return a
 }
 
+// stripNoneOptions enforces llmbackend's reserved "none" option rule. When
+// allowNone is false, any slot containing None is refused (ok=false). When
+// allowNone is true, None is stripped from copied slots; if stripping leaves
+// any slot with zero options, it is refused (ok=false).
+func stripNoneOptions(q decide.Question, allowNone bool) (decide.Question, bool) {
+	if !allowNone {
+		for _, s := range q.Slots {
+			if slices.Contains(s.Options, None) {
+				return decide.Question{}, false
+			}
+		}
+		return q, true
+	}
+	slots := make([]decide.Slot, len(q.Slots))
+	for i, s := range q.Slots {
+		kept := make([]string, 0, len(s.Options))
+		for _, o := range s.Options {
+			if o != None {
+				kept = append(kept, o)
+			}
+		}
+		if len(kept) == 0 {
+			return decide.Question{}, false
+		}
+		s.Options = kept
+		slots[i] = s
+	}
+	q.Slots = slots
+	return q, true
+}
+
 // Decide makes one provider turn for every slot of q.
 func (b *Backend) Decide(ctx context.Context, q decide.Question) (decide.Answer, error) {
 	if err := decide.ValidateQuestion(q); err != nil {
 		return decide.Answer{}, err
 	}
-	for _, s := range q.Slots {
-		for _, o := range s.Options {
-			if o == None {
-				return allSlots(b.name, q, decide.SlotReading{Reading: decide.Refused, Detail: "option_none_reserved"}), nil
-			}
-		}
+	stripped, ok := stripNoneOptions(q, b.allowNoneOption)
+	if !ok {
+		return allSlots(b.name, q, decide.SlotReading{Reading: decide.Refused, Detail: "option_none_reserved"}), nil
 	}
+	q = stripped
 	ctx, cancel := context.WithTimeout(ctx, b.timeout)
 	defer cancel()
 

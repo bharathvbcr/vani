@@ -3,9 +3,12 @@ package contacts
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
+	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/decide"
 )
@@ -345,4 +348,160 @@ func TestChooseFailureScope(t *testing.T) {
 			t.Fatalf("got %+v, want NotRun/deadline/store", got)
 		}
 	})
+}
+
+type fakeLLMStream struct {
+	text      string
+	delivered bool
+}
+
+func (s *fakeLLMStream) Next() (llm.Chunk, error) {
+	if !s.delivered {
+		s.delivered = true
+		return llm.Chunk{Kind: llm.ChunkText, Text: s.text}, nil
+	}
+	return llm.Chunk{}, io.EOF
+}
+
+func (s *fakeLLMStream) Response() (llm.Response, error) {
+	return llm.Response{
+		Message:    llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock{Text: s.text}}},
+		StopReason: llm.StopEndTurn,
+	}, nil
+}
+
+func (s *fakeLLMStream) Close() error { return nil }
+
+type fakeLLMProvider struct {
+	reply string
+	reqs  []llm.Request
+}
+
+func (p *fakeLLMProvider) Name() string { return "fake" }
+
+func (p *fakeLLMProvider) Capability(model string) (llm.Capability, bool) {
+	return llm.Capability{Provider: "fake", Model: model, MaxOutputTokens: 2048}, true
+}
+
+func (p *fakeLLMProvider) Stream(_ context.Context, req llm.Request) (llm.Stream, error) {
+	p.reqs = append(p.reqs, req)
+	return &fakeLLMStream{text: p.reply}, nil
+}
+
+type backendSlotAsker struct{ d decide.Decider }
+
+func (a backendSlotAsker) Ask(ctx context.Context, q decide.Question) (decide.SlotReading, error) {
+	ans, err := a.d.Decide(ctx, q)
+	if err != nil {
+		return decide.SlotReading{}, err
+	}
+	rd, ok := ans.Slots[Slot]
+	if !ok {
+		return decide.SlotReading{Reading: decide.NotAsked, Detail: "missing_slot"}, nil
+	}
+	return rd, nil
+}
+
+func TestChooseClaudeFallbackWithLLMBackend(t *testing.T) {
+	cases := []struct {
+		name        string
+		keys        []string
+		reply       string
+		allowNone   bool
+		wantStatus  Status
+		wantKey     string
+		wantDetail  string
+		wantGets    int
+		wantReqs    int
+		wantOptions string
+	}{
+		{
+			name:        "multi_key_hit",
+			keys:        []string{"email", "website"},
+			reply:       `{"key":"website"}`,
+			allowNone:   true,
+			wantStatus:  Filled,
+			wantKey:     "website",
+			wantDetail:  "key",
+			wantGets:    1,
+			wantReqs:    1,
+			wantOptions: `["email","website"]`,
+		},
+		{
+			name:        "multi_key_none",
+			keys:        []string{"email", "website"},
+			reply:       `{"key":"none"}`,
+			allowNone:   true,
+			wantStatus:  NoneHit,
+			wantDetail:  "none",
+			wantGets:    0,
+			wantReqs:    1,
+			wantOptions: `["email","website"]`,
+		},
+		{
+			name:        "single_key_hit",
+			keys:        []string{"email"},
+			reply:       `{"key":"email"}`,
+			allowNone:   true,
+			wantStatus:  Filled,
+			wantKey:     "email",
+			wantDetail:  "key",
+			wantGets:    1,
+			wantReqs:    1,
+			wantOptions: `["email"]`,
+		},
+		{
+			name:        "single_key_none",
+			keys:        []string{"email"},
+			reply:       `{"key":"none"}`,
+			allowNone:   true,
+			wantStatus:  NoneHit,
+			wantDetail:  "none",
+			wantGets:    0,
+			wantReqs:    1,
+			wantOptions: `["email"]`,
+		},
+		{
+			name:       "allow_none_false_refuses_without_calling_provider",
+			keys:       []string{"email", "website"},
+			reply:      `{"key":"website"}`,
+			allowNone:  false,
+			wantStatus: Refused,
+			wantDetail: "not_a_key",
+			wantGets:   0,
+			wantReqs:   0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			text := map[string]string{"email": secret, "website": secret}
+			store := &mem{keys: tc.keys, text: text}
+			route := &ask{rd: decide.SlotReading{Reading: decide.Abstained}}
+			prov := &fakeLLMProvider{reply: tc.reply}
+			lb, err := llmbackend.New(prov, llmbackend.Config{Model: "m", AllowNoneOption: tc.allowNone})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := Choose(context.Background(), field(), store, route, backendSlotAsker{lb})
+			if got.Status != tc.wantStatus || got.Key != tc.wantKey || got.Detail != tc.wantDetail {
+				t.Fatalf("got %+v, want status=%q key=%q detail=%q", got, tc.wantStatus, tc.wantKey, tc.wantDetail)
+			}
+			if store.gets != tc.wantGets || len(prov.reqs) != tc.wantReqs {
+				t.Fatalf("gets=%d reqs=%d, want gets=%d reqs=%d", store.gets, len(prov.reqs), tc.wantGets, tc.wantReqs)
+			}
+			if tc.wantStatus == Filled && got.Text != secret {
+				t.Fatalf("filled text = %q, want secret", got.Text)
+			}
+			if tc.wantStatus != Filled && got.Text != "" {
+				t.Fatalf("unexpected text on %s: %q", got.Status, got.Text)
+			}
+			if tc.wantReqs == 1 {
+				user := prov.reqs[0].Messages[0].Text()
+				if !strings.Contains(user, tc.wantOptions) || strings.Contains(user, `"none"`) {
+					t.Errorf("prompt options mismatch; want %s without none:\n%s", tc.wantOptions, user)
+				}
+			}
+		})
+	}
 }

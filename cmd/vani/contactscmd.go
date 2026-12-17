@@ -311,7 +311,7 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 	p, err := w.provider(ctx)
 	if err != nil {
 		w.warnf("contacts: claude is not available: %v", err)
-	} else if lb, err := llmbackend.New(p, llmbackend.Config{Model: w.cfg.LLM.EffectiveTriageModel()}); err != nil {
+	} else if lb, err := llmbackend.New(p, llmbackend.Config{Model: w.cfg.LLM.EffectiveTriageModel(), AllowNoneOption: true}); err != nil {
 		w.warnf("contacts: claude is not available: %v", err)
 	} else {
 		claude = slotAsker{llmbackend.WrapBackendWithScrubber(lb, sc, llmbackend.ScrubModeAuto)}
