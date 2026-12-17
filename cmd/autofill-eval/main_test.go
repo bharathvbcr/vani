@@ -19,7 +19,7 @@ import (
 // portal with zero recall pass.
 func TestRunRejectsNonFiniteOrOutOfRangeThresholds(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-payloads")
-	flags := []string{"min-precision", "min-recall", "min-portal-det-recall", "min-portal-recall", "min-portal-emb-recall", "min-portal-held-out-recall", "min-held-out-recall", "min-det-recall", "min-emb-recall", "max-recall-drop", "min-file-attach-recall", "min-complex-widget-accuracy"}
+	flags := []string{"min-precision", "min-recall", "min-portal-det-recall", "min-portal-recall", "min-portal-emb-recall", "min-portal-held-out-recall", "min-held-out-recall", "min-det-recall", "min-emb-recall", "max-recall-drop", "min-file-attach-recall", "min-complex-widget-accuracy", "min-repeater-accuracy"}
 	for _, name := range flags {
 		for _, bad := range []string{"NaN", "nan", "+Inf", "-Inf", "-0.1", "1.5"} {
 			err := run([]string{"--payloads", missing, "--fixtures", missing, "--" + name + "=" + bad})
@@ -204,6 +204,7 @@ func TestRunLiveReworkInvokesConfiguredAskerLocally(t *testing.T) {
 		// this test of the live asker turns them off explicitly.
 		"--min-file-attach-recall", "0",
 		"--min-complex-widget-accuracy", "0",
+		"--min-repeater-accuracy", "0",
 	})
 	if err != nil {
 		t.Fatalf("live-rework run failed: %v", err)
@@ -291,7 +292,7 @@ func TestRenderMarkdownSliceWithNothingToMeasureIsNA(t *testing.T) {
 	if len(cells) < 9 {
 		t.Fatalf("lever row has %d cells: %q", len(cells), row)
 	}
-	// Portal, Det, Emb, Rework, Held-Out R, Files R, Dropzone P, Widget Acc, ...
+	// Portal, Det, Emb, Rework, Held-Out R, Files R, Dropzone P, Widget Acc, Repeater, ...
 	if got := cells[5]; got != "0.50" {
 		t.Errorf("Files R=%q, want 0.50", got)
 	}
@@ -300,6 +301,31 @@ func TestRenderMarkdownSliceWithNothingToMeasureIsNA(t *testing.T) {
 	}
 	if got := cells[7]; got != "n/a" {
 		t.Errorf("Widget Acc=%q, want n/a for a portal with no complex widget", got)
+	}
+	if got := cells[8]; got != "n/a" {
+		t.Errorf("Repeater=%q, want n/a for a portal with no repeater", got)
+	}
+
+	wd := eval.PortalScorecard{
+		Portal: "workday",
+		Rework: eval.StageMetrics{
+			Stage:                   eval.StageRework,
+			RepeaterEntriesExpected: 2,
+			RepeaterEntriesExpanded: 2,
+			RepeaterFillable:        6,
+			RepeaterCorrect:         6,
+			RepeaterAccuracy:        1.0,
+		},
+	}
+	sc2 := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: []eval.PortalScorecard{p, wd}, Aggregate: eval.Aggregate([]eval.PortalScorecard{p, wd})}
+	md2 := renderMarkdown(sc2, nil)
+	if !strings.Contains(md2, "| Repeater |") {
+		t.Fatalf("summary markdown missing Repeater header:\n%s", md2)
+	}
+	for _, want := range []string{"| workday |", "| 2/2 (1.00) |", "| **2/2 (1.00)** |"} {
+		if !strings.Contains(md2, want) {
+			t.Errorf("summary markdown missing %q:\n%s", want, md2)
+		}
 	}
 }
 

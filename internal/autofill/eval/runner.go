@@ -52,11 +52,13 @@ func EvaluatePortal(
 
 	// Stage 1: Deterministic extension fill.
 	detMetrics, detDiags := ScoreStage(payload.Portal, StageDeterministic, payload.Deterministic.Observed, truth)
+	applyRepeaterPanels(&detMetrics, &detDiags, payload.Portal, StageDeterministic, payload.Deterministic.RepeaterPanels, truth)
 	sc.Deterministic = detMetrics
 	sc.Diagnostics = append(sc.Diagnostics, detDiags...)
 
 	// Stage 2: Embedding similarity fill.
 	embMetrics, embDiags := ScoreStage(payload.Portal, StageEmbedding, payload.Embedding.Observed, truth)
+	applyRepeaterPanels(&embMetrics, &embDiags, payload.Portal, StageEmbedding, payload.Embedding.RepeaterPanels, truth)
 	sc.Embedding = embMetrics
 	sc.Diagnostics = append(sc.Diagnostics, embDiags...)
 
@@ -110,6 +112,7 @@ func EvaluatePortal(
 	}
 
 	rewMetrics, rewDiags := ScoreStage(payload.Portal, StageRework, payload.Rework.Observed, truth)
+	applyRepeaterPanels(&rewMetrics, &rewDiags, payload.Portal, StageRework, payload.Rework.RepeaterPanels, truth)
 	rewMetrics.ProposalApplied = applied
 	rewMetrics.ProposalKept = res.Kept
 	rewMetrics.ProposalFlagged = flagged

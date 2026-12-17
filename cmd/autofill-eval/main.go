@@ -66,6 +66,7 @@ func run(args []string) error {
 	minEmbRecall := fs.Float64("min-emb-recall", 0.60, "minimum aggregate recall for Stage 2 embedding fill")
 	minFileAttachRecall := fs.Float64("min-file-attach-recall", 0.90, "minimum aggregate file-attachment recall across captured portals")
 	minComplexWidgetAccuracy := fs.Float64("min-complex-widget-accuracy", 0.85, "minimum aggregate accuracy across complex widgets (comboboxes, prompts, checkboxes, dates, repeaters)")
+	minRepeaterAccuracy := fs.Float64("min-repeater-accuracy", 0.90, "minimum aggregate accuracy across repeater section fields")
 	maxWrongFills := fs.Int("max-wrong-fills", 0, "maximum wrong fills allowed in the final stage")
 	failOnGate := fs.Bool("fail-on-gate", true, "exit non-zero when accuracy or invariant gates fail")
 	timeout := fs.Duration("timeout", 10*time.Minute, "overall evaluation timeout")
@@ -92,6 +93,7 @@ func run(args []string) error {
 		{"max-recall-drop", *maxRecallDrop},
 		{"min-file-attach-recall", *minFileAttachRecall},
 		{"min-complex-widget-accuracy", *minComplexWidgetAccuracy},
+		{"min-repeater-accuracy", *minRepeaterAccuracy},
 	} {
 		if math.IsNaN(th.v) || math.IsInf(th.v, 0) || th.v < 0 || th.v > 1 {
 			return fmt.Errorf("--%s=%v: want a finite rate in [0, 1] (0 turns the floor off)", th.name, th.v)
@@ -182,6 +184,7 @@ func run(args []string) error {
 	gate.MinEmbeddingRecall = *minEmbRecall
 	gate.MinFileAttachRecall = *minFileAttachRecall
 	gate.MinComplexWidgetAccuracy = *minComplexWidgetAccuracy
+	gate.MinRepeaterAccuracy = *minRepeaterAccuracy
 	gate.MaxWrongFills = *maxWrongFills
 
 	sc, err := eval.EvaluateAll(ctx, eval.Options{
@@ -329,6 +332,13 @@ func sliceCell(n int, rate float64) string {
 	return fmt.Sprintf("%.2f", rate)
 }
 
+func repeaterCell(m eval.StageMetrics) string {
+	if m.RepeaterEntriesExpected == 0 && m.RepeaterFillable == 0 {
+		return "n/a"
+	}
+	return fmt.Sprintf("%d/%d (%.2f)", m.RepeaterEntriesExpanded, m.RepeaterEntriesExpected, m.RepeaterAccuracy)
+}
+
 func formatDeltaCell(d eval.StageDelta) string {
 	return fmt.Sprintf("%+.2f / %+d", d.RecallDelta, d.WrongDelta)
 }
@@ -351,7 +361,7 @@ func renderMarkdown(sc eval.Scorecard, diff *eval.BaselineDiff) string {
 	if withDelta {
 		addCol("Δ Rework (R / W)")
 	}
-	for _, c := range []string{"Held-Out R", "Files R", "Dropzone P", "Widget Acc", "Lift (R)", "Withheld", "Rejected", "Leaks"} {
+	for _, c := range []string{"Held-Out R", "Files R", "Dropzone P", "Widget Acc", "Repeater", "Lift (R)", "Withheld", "Rejected", "Leaks"} {
 		addCol(c)
 	}
 	b.WriteString(head + "\n" + sep + "\n")
@@ -373,6 +383,7 @@ func renderMarkdown(sc eval.Scorecard, diff *eval.BaselineDiff) string {
 			sliceCell(rew.FileUploadFillable, rew.FileUploadRecall),
 			sliceCell(rew.ParserDropzoneTotal, rew.ParserDropzoneAbstainPrecision),
 			sliceCell(rew.ComplexWidgetFillable, rew.ComplexWidgetAccuracy),
+			repeaterCell(rew),
 			fmt.Sprintf("%+.2f", lift),
 			fmt.Sprintf("%d", rew.WithheldCount),
 			fmt.Sprintf("%d", rew.ProposalRejected),

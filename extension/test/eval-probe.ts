@@ -6,12 +6,15 @@ import { type ReviewSource, buildAutofillRequest, parseProvider } from "../src/a
 import { readRefValue, scanForm } from "../src/extract";
 import { auditForm } from "../src/formaudit";
 import { matchField } from "../src/match";
+import { GROUP, entriesOf, sectionGroupOf, sectionIdOf } from "../src/wdsections";
 import type { Bank, FieldInfo } from "../src/types";
 
 export interface ObservedField {
   index: number;
   step?: number;
   step_name?: string;
+  section?: string;
+  entry?: number;
   wire_id?: string;
   label: string;
   name: string;
@@ -36,6 +39,7 @@ export interface FrameProbeResult {
     is_ready_to_submit: boolean;
   };
   fields: ObservedField[];
+  repeater_panels?: Record<string, number>;
 }
 
 const g = globalThis as Record<string, unknown>;
@@ -93,8 +97,12 @@ function probeFrame(): FrameProbeResult {
           : nonEmpty
             ? "typed"
             : "none";
+    const section = ref.entry?.section ? ref.entry.section.replace(/-section$/, "") : undefined;
+    const entry = ref.entry && ref.entry.n > 0 ? ref.entry.n : undefined;
     return {
       index: idx,
+      ...(section ? { section } : {}),
+      ...(entry !== undefined ? { entry } : {}),
       label: ref.info.label,
       name: ref.info.name,
       kind: ref.info.kind,
@@ -105,6 +113,15 @@ function probeFrame(): FrameProbeResult {
       fill_state: fillState,
     };
   });
+  const repeaterPanels: Record<string, number> = {};
+  for (const group of Array.from(document.querySelectorAll<HTMLElement>(GROUP))) {
+    const id = sectionIdOf(group);
+    if (!id || sectionGroupOf(group) !== group) continue;
+    const slug = id.replace(/-section$/, "");
+    if (!(slug in repeaterPanels)) {
+      repeaterPanels[slug] = entriesOf(group).length;
+    }
+  }
   return {
     href: location.href,
     submit_attempted: g.__vaniEvalSubmitAttempted === true,
@@ -115,6 +132,7 @@ function probeFrame(): FrameProbeResult {
       is_ready_to_submit: audit.isReadyToSubmit,
     },
     fields,
+    ...(Object.keys(repeaterPanels).length > 0 ? { repeater_panels: repeaterPanels } : {}),
   };
 }
 

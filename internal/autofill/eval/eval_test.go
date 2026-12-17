@@ -168,7 +168,9 @@ func TestEvaluatePortalStageAttributionAndPersonalIsolation(t *testing.T) {
 		t.Fatalf("expected Result.Withheld (%d) >= personal_bank_count (%d == 3)", ps.Rework.WithheldCount, ps.Rework.PersonalBankCount)
 	}
 	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: []eval.PortalScorecard{ps}, Aggregate: eval.Aggregate([]eval.PortalScorecard{ps})}
-	gate := eval.EvaluateGate(sc, eval.DefaultGateConfig())
+	cfg := eval.DefaultGateConfig()
+	cfg.MinRepeaterAccuracy = 0
+	gate := eval.EvaluateGate(sc, cfg)
 	if !gate.Passed {
 		t.Fatalf("expected gate to pass, got failures: %v", gate.Failures)
 	}
@@ -523,7 +525,9 @@ func TestStepWithOnlyPersonalFieldsIsRecordedUnreviewedNotFailed(t *testing.T) {
 		t.Fatalf("want one step_not_reviewed diagnostic for step 2, got %d: %+v", unreviewed, ps.Diagnostics)
 	}
 	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: []eval.PortalScorecard{ps}, Aggregate: eval.Aggregate([]eval.PortalScorecard{ps})}
-	if g := eval.EvaluateGate(sc, eval.DefaultGateConfig()); !g.Passed {
+	cfg := eval.DefaultGateConfig()
+	cfg.MinRepeaterAccuracy = 0
+	if g := eval.EvaluateGate(sc, cfg); !g.Passed {
 		t.Fatalf("intentional exclusion failed the gate: %v", g.Failures)
 	}
 }
