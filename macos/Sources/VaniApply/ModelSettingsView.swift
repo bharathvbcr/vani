@@ -16,12 +16,24 @@ struct ModelSettingsSection: View {
     @State private var llm = ""
     @State private var draftModel = ""
     @State private var triageModel = ""
+    @State private var customInputPrice = ""
+    @State private var customOutputPrice = ""
     @State private var busy = false
     @State private var problem: UserFacingError?
     @State private var retryAction: (() -> Void)?
     @State private var pasted: [String: String] = [:]
     @State private var stored: [String: Bool] = [:]
     @State private var keyProblem: UserFacingError?
+
+    // Custom OpenAI-compatible provider editor state
+    @State private var showProviderEditor = false
+    @State private var providerID = ""
+    @State private var providerLabel = ""
+    @State private var providerBaseURL = ""
+    @State private var providerKeyEnv = ""
+    @State private var providerKeychainService = ""
+    @State private var providerInputPrice = ""
+    @State private var providerOutputPrice = ""
 
     var body: some View {
         Section("Models") {
@@ -37,17 +49,74 @@ struct ModelSettingsSection: View {
                 }
                 .onChange(of: llm) { _, id in pickModels(for: id) }
                 if let p = choices.llm.choices.first(where: { $0.id == llm }) {
-                    Picker("Drafts", selection: $draftModel) {
-                        ForEach(p.models) { m in Text(m.label).tag(m.id) }
+                    if !p.models.isEmpty {
+                        Picker("Draft preset", selection: Binding(
+                            get: { p.models.contains(where: { $0.id == draftModel }) ? draftModel : "" },
+                            set: { if !$0.isEmpty { draftModel = $0 } }
+                        )) {
+                            Text("Custom model ID").tag("")
+                            ForEach(p.models) { m in Text(m.label).tag(m.id) }
+                        }
                     }
-                    Picker("Triage", selection: $triageModel) {
-                        ForEach(p.models) { m in Text(m.label).tag(m.id) }
+                    LabeledContent("Draft model ID") {
+                        TextField("Model ID (e.g. gemini-4-hydrogen)", text: $draftModel)
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .frame(minWidth: 180, maxWidth: 300)
+                    }
+                    if !p.models.isEmpty {
+                        Picker("Triage preset", selection: Binding(
+                            get: { p.models.contains(where: { $0.id == triageModel }) ? triageModel : "" },
+                            set: { if !$0.isEmpty { triageModel = $0 } }
+                        )) {
+                            Text("Custom model ID").tag("")
+                            ForEach(p.models) { m in Text(m.label).tag(m.id) }
+                        }
+                    }
+                    LabeledContent("Triage model ID") {
+                        TextField("Distinct triage model ID", text: $triageModel)
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .frame(minWidth: 180, maxWidth: 300)
+                    }
+                    if !p.models.contains(where: { $0.id == draftModel }) || !p.models.contains(where: { $0.id == triageModel }) {
+                        LabeledContent("Input price (nano-USD/tok)") {
+                            TextField("Optional if provider sets default", text: $customInputPrice)
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .frame(minWidth: 140, maxWidth: 220)
+                        }
+                        LabeledContent("Output price (nano-USD/tok)") {
+                            TextField("Optional if provider sets default", text: $customOutputPrice)
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .frame(minWidth: 140, maxWidth: 220)
+                        }
+                    }
+                    if p.custom {
+                        HStack {
+                            Spacer()
+                            Button("Edit \(p.id)") { editProvider(p) }.disabled(busy)
+                            Button("Remove \(p.id)", role: .destructive) { removeProvider(p.id) }.disabled(busy)
+                        }
                     }
                 }
                 HStack {
+                    Button(showProviderEditor ? "Hide custom provider" : "Add custom provider") {
+                        if showProviderEditor {
+                            showProviderEditor = false
+                        } else {
+                            clearProviderEditor()
+                            showProviderEditor = true
+                        }
+                    }
+                    .disabled(busy)
                     Spacer()
                     Button("Reload", action: load).disabled(busy)
                     Button("Save models", action: save).disabled(busy || selection(choices) == nil)
+                }
+                if showProviderEditor {
+                    customProviderForm
                 }
                 if let problem {
                     InlineErrorBanner(
@@ -90,6 +159,63 @@ struct ModelSettingsSection: View {
     }
 
     @ViewBuilder
+    private var customProviderForm: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Custom OpenAI-compatible provider")
+                .font(.subheadline.weight(.semibold))
+            LabeledContent("Provider ID") {
+                TextField("e.g. my-gateway", text: $providerID)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(minWidth: 180, maxWidth: 280)
+            }
+            LabeledContent("Label") {
+                TextField("Display name", text: $providerLabel)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(minWidth: 180, maxWidth: 280)
+            }
+            LabeledContent("Base URL") {
+                TextField("https://gateway.example.com/v1", text: $providerBaseURL)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(minWidth: 220, maxWidth: 320)
+            }
+            LabeledContent("Key env var") {
+                TextField("e.g. MY_GATEWAY_API_KEY", text: $providerKeyEnv)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(minWidth: 180, maxWidth: 280)
+            }
+            LabeledContent("Keychain service") {
+                TextField("e.g. my-gateway-api-key", text: $providerKeychainService)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(minWidth: 180, maxWidth: 280)
+            }
+            LabeledContent("Input nano-USD/tok") {
+                TextField("e.g. 1500", text: $providerInputPrice)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(minWidth: 120, maxWidth: 200)
+            }
+            LabeledContent("Output nano-USD/tok") {
+                TextField("e.g. 7500", text: $providerOutputPrice)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(minWidth: 120, maxWidth: 200)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { showProviderEditor = false }.disabled(busy)
+                Button("Save provider", action: saveCustomProvider)
+                    .disabled(busy || providerID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || providerBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    @ViewBuilder
     private func keyRow(_ item: ModelKeyItem) -> some View {
         LabeledContent(item.title) {
             HStack(spacing: 8) {
@@ -122,20 +248,78 @@ struct ModelSettingsSection: View {
     private func selection(_ c: ModelChoices) -> ModelSelection? {
         var s = ModelSelection()
         if !decision.isEmpty, decision != c.decision.provider { s.decisionProvider = decision }
-        if !llm.isEmpty, llm != c.llm.provider || draftModel != c.llm.model || triageModel != c.llm.triageModel {
+        let trimmedDraft = draftModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTriage = triageModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let inPrice = Int64(customInputPrice.trimmingCharacters(in: .whitespacesAndNewlines))
+        let outPrice = Int64(customOutputPrice.trimmingCharacters(in: .whitespacesAndNewlines))
+        let priceChanged = (inPrice != nil && inPrice != c.llm.inputNanoUSD) || (outPrice != nil && outPrice != c.llm.outputNanoUSD)
+        if !llm.isEmpty, !trimmedDraft.isEmpty,
+           llm != c.llm.provider || trimmedDraft != c.llm.model || trimmedTriage != c.llm.triageModel || priceChanged {
             s.llmProvider = llm
-            s.model = draftModel
-            s.triageModel = triageModel
+            s.model = trimmedDraft
+            s.triageModel = trimmedTriage
+            s.inputNanoUSD = inPrice
+            s.outputNanoUSD = outPrice
         }
         return s.decisionProvider.isEmpty && s.llmProvider.isEmpty ? nil : s
     }
 
-    /// Switching provider picks its first model for both roles, unless the saved ones are its.
+    /// Switching provider assigns its default draft model and a distinct triage model
+    /// (so escalation and drop_candidates LLM shadow succeed without collapsing triage to draft).
     private func pickModels(for id: String) {
         guard let c = choices, let p = c.llm.choices.first(where: { $0.id == id }) else { return }
+        if id == c.llm.provider, !c.llm.model.isEmpty {
+            draftModel = c.llm.model
+            triageModel = c.llm.triageModel.isEmpty ? p.suggestedTriageModel(for: draftModel) : c.llm.triageModel
+            return
+        }
         let ids = p.models.map(\.id)
-        if !ids.contains(draftModel) { draftModel = ids.contains(c.llm.model) ? c.llm.model : ids.first ?? "" }
-        if !ids.contains(triageModel) { triageModel = ids.contains(c.llm.triageModel) ? c.llm.triageModel : draftModel }
+        if !ids.contains(draftModel) {
+            draftModel = !p.defaultModel.isEmpty ? p.defaultModel : (ids.first ?? "")
+        }
+        if !ids.contains(triageModel) || triageModel == draftModel {
+            triageModel = p.suggestedTriageModel(for: draftModel)
+        }
+    }
+
+    private func editProvider(_ p: ModelChoices.LLMProvider) {
+        providerID = p.id
+        providerLabel = p.label
+        providerBaseURL = p.baseURL
+        providerKeyEnv = p.keyEnvs.joined(separator: ",")
+        providerKeychainService = p.keychainService
+        providerInputPrice = p.inputNanoUSD > 0 ? String(p.inputNanoUSD) : ""
+        providerOutputPrice = p.outputNanoUSD > 0 ? String(p.outputNanoUSD) : ""
+        showProviderEditor = true
+    }
+
+    private func clearProviderEditor() {
+        providerID = ""
+        providerLabel = ""
+        providerBaseURL = ""
+        providerKeyEnv = ""
+        providerKeychainService = ""
+        providerInputPrice = ""
+        providerOutputPrice = ""
+    }
+
+    private func saveCustomProvider() {
+        let spec = CustomProviderSpec(
+            id: providerID.trimmingCharacters(in: .whitespacesAndNewlines),
+            type: "openai_compat",
+            label: providerLabel.trimmingCharacters(in: .whitespacesAndNewlines),
+            baseURL: providerBaseURL.trimmingCharacters(in: .whitespacesAndNewlines),
+            keyEnv: providerKeyEnv.trimmingCharacters(in: .whitespacesAndNewlines),
+            keychainService: providerKeychainService.trimmingCharacters(in: .whitespacesAndNewlines),
+            inputNanoUSD: Int64(providerInputPrice.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0,
+            outputNanoUSD: Int64(providerOutputPrice.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        )
+        run({ try $0.saveProvider(spec) }, retry: { saveCustomProvider() })
+        showProviderEditor = false
+    }
+
+    private func removeProvider(_ id: String) {
+        run({ try $0.removeProvider(id: id) }, retry: { removeProvider(id) })
     }
 
     private func show(_ c: ModelChoices) {
@@ -144,6 +328,8 @@ struct ModelSettingsSection: View {
         llm = c.llm.provider
         draftModel = c.llm.model
         triageModel = c.llm.triageModel
+        customInputPrice = c.llm.inputNanoUSD > 0 ? String(c.llm.inputNanoUSD) : ""
+        customOutputPrice = c.llm.outputNanoUSD > 0 ? String(c.llm.outputNanoUSD) : ""
         problem = nil
         retryAction = nil
         refreshKeys(c)

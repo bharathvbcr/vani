@@ -49,14 +49,15 @@ const (
 
 // Config is the whole on-disk configuration.
 type Config struct {
-	Version      int             `json:"version"`
-	Watchlist    []sources.Board `json:"watchlist"`
-	AllowedHosts []string        `json:"allowed_hosts"`
-	Schedule     Schedule        `json:"schedule"`
-	Decide       Decide          `json:"decide"`
-	LLM          LLM             `json:"llm"`
-	DevPrism     DevPrism        `json:"devprism"`
-	DropRules    []DropRule      `json:"drop_rules"`
+	Version      int                       `json:"version"`
+	Watchlist    []sources.Board           `json:"watchlist"`
+	AllowedHosts []string                  `json:"allowed_hosts"`
+	Schedule     Schedule                  `json:"schedule"`
+	Providers    map[string]ProviderConfig `json:"providers,omitempty"`
+	Decide       Decide                    `json:"decide"`
+	LLM          LLM                       `json:"llm"`
+	DevPrism     DevPrism                  `json:"devprism"`
+	DropRules    []DropRule                `json:"drop_rules"`
 	// RankPenalties demote, never drop: a kept posting whose triage slot reads
 	// one of Values ranks lower in Jobs and the digest, in proportion to how
 	// sure the reading is (Rule 7: an ordering preference, not an engine rule).
@@ -1015,8 +1016,15 @@ func (c Config) RequiredHosts() []string {
 		}
 	}
 	if c.DecisionConfigured() {
-		if p, ok := c.Decide.DecisionProvider(); ok {
+		if p, ok := c.LookupDecisionProvider(c.Decide.Provider); ok && p.Host != "" {
 			set[p.Host] = true
+		}
+	}
+	if c.LLM.Provider != "" {
+		if p, ok := c.LookupProvider(c.LLM.Provider); ok {
+			if h := ProviderHost(p); h != "" {
+				set[h] = true
+			}
 		}
 	}
 	out := make([]string, 0, len(set))
@@ -1545,13 +1553,14 @@ func (c Config) Validate() error {
 	if badUSD(c.Decide.DailyUSD.LLM) {
 		add("decide.daily_usd.llm %v must be within 0..%v", c.Decide.DailyUSD.LLM, MaxDailyUSD)
 	}
-	c.Decide.validateDecision(add)
+	c.validateProviders(add)
+	c.validateDecision(add)
 	if c.DecisionConfigured() {
 		if c.Decide.ProviderID() == DecisionOpenRouter && c.Decide.OpenRouterKeyEnv == "" {
 			add("decide.openrouter_key_env is required when decide.openrouter_model is set")
 		}
-		if err := checkBackendName(c.Decide.DecisionName()); err != nil {
-			add("decide model %q (decide.provider %s): %v", c.Decide.DecisionModel(), c.Decide.ProviderID(), err)
+		if err := checkBackendName(c.DecisionName()); err != nil {
+			add("decide model %q (decide.provider %s): %v", c.DecisionModel(), c.Decide.ProviderID(), err)
 		}
 	}
 	for name, p := range map[string]string{"kb.bank": c.KB.Bank, "kb.rkb": c.KB.RKB, "kb.code_root": c.KB.CodeRoot, "kb.vm_report": c.KB.VMReport,
@@ -1811,16 +1820,25 @@ func (c Config) Validate() error {
 		add("decide.daily_usd.llm must be above 0 when llm.provider is set")
 	}
 
-	switch c.LLM.Provider {
-	case "", "gemini", "anthropic":
-	default:
-		add("llm.provider %q is not gemini or anthropic", c.LLM.Provider)
+	if c.LLM.Provider != "" {
+		p, ok := c.LookupProvider(c.LLM.Provider)
+		switch {
+		case !ok:
+			add("llm.provider %q is not a configured provider", c.LLM.Provider)
+		case p.Type == ProviderTypeDecisions:
+			add("llm.provider %q has type %q, which cannot serve language-model requests", c.LLM.Provider, p.Type)
+		}
 	}
 	if c.LLM.Provider != "" && c.LLM.Model == "" {
 		add("llm.model is required when llm.provider is set")
 	}
+	if c.LLM.Model != "" {
+		if err := checkModelID(c.LLM.Model); err != nil {
+			add("llm.model %q: %v", c.LLM.Model, err)
+		}
+	}
 	if c.LLM.Provider != "" {
-		if _, _, err := c.LLM.Prices(); err != nil {
+		if _, _, err := c.LLMPrices(); err != nil {
 			add("%v", err)
 		}
 	}
@@ -1832,11 +1850,15 @@ func (c Config) Validate() error {
 			add("llm.triage_model %q must be a model id of at most %d bytes with no whitespace", m, MaxModelName)
 		}
 	}
-	// A Claude model under gemini (or the reverse) is refused by Manvi when the
-	// provider is built, after the run has started; say so here instead.
-	for _, f := range []struct{ key, model string }{{"llm.model", c.LLM.Model}, {"llm.triage_model", c.LLM.TriageModel}} {
-		if owner := modelFamilyProvider(f.model); owner != "" && c.LLM.Provider != "" && owner != c.LLM.Provider {
-			add("%s %q belongs to the %s provider, but llm.provider is %s", f.key, f.model, owner, c.LLM.Provider)
+	// A Claude model under direct gemini (or the reverse) is refused by Manvi
+	// when the provider is built, after the run has started; say so here
+	// instead. Cross-provider gateways (openrouter, openai_compat, or custom
+	// base_url) are never restricted by model prefix.
+	if directProvider, direct := c.IsDirectFirstPartyProvider(c.LLM.Provider); direct {
+		for _, f := range []struct{ key, model string }{{"llm.model", c.LLM.Model}, {"llm.triage_model", c.LLM.TriageModel}} {
+			if owner := modelFamilyProvider(f.model); owner != "" && owner != directProvider {
+				add("%s %q belongs to the %s provider, but llm.provider is %s", f.key, f.model, owner, c.LLM.Provider)
+			}
 		}
 	}
 	validateAutofill(c.Autofill, add)

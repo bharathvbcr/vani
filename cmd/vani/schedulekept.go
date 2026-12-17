@@ -140,12 +140,12 @@ func keepHint(cfg config.Config) string {
 		"Without the app, `vani launchd plist` prints an agent for the daemon (vani installs nothing)")
 	if cfg.DecisionConfigured() {
 		service := config.KeychainOpenRouter
-		if p, ok := cfg.Decide.DecisionProvider(); ok {
+		if p, ok := cfg.LookupDecisionProvider(cfg.Decide.Provider); ok {
 			service = p.KeychainService
 		}
 		fmt.Fprintf(&b, "; that agent carries no model key (%s is not in its environment), so the daemon reads the login Keychain item "+
 			"%s itself when it starts (macOS may ask once to let vani read it; VANI_NO_KEYCHAIN=1 turns that off), "+
-			"and without a key it triages nothing (`vani status` says so)", strings.Join(cfg.Decide.DecisionKeyEnvs(), " or "), service)
+			"and without a key it triages nothing (`vani status` says so)", strings.Join(cfg.DecisionKeyEnvs(), " or "), service)
 	}
 	return b.String()
 }

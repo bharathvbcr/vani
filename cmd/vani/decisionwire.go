@@ -37,11 +37,11 @@ var errNoDecisionKey = errors.New("no API key for the decision model")
 // at all to another host without Config.Key.
 func (w *wired) decisionJev(c jev.Config, endpoint string) (jev.Config, error) {
 	d := w.cfg.Decide
-	p, ok := d.DecisionProvider()
+	p, ok := w.cfg.LookupDecisionProvider(d.Provider)
 	if !ok {
 		return c, fmt.Errorf("decide.provider %q is not a decision provider", d.Provider)
 	}
-	c.Name, c.Model = d.DecisionName(), d.DecisionModel()
+	c.Name, c.Model = w.cfg.DecisionName(), w.cfg.DecisionModel()
 	c.Endpoint = p.Endpoint
 	if endpoint != "" {
 		c.Endpoint = endpoint
@@ -136,11 +136,14 @@ func decisionWhere(d config.Decide) string {
 // else the provider's variables and then its Keychain item. Never logged.
 func (w *wired) decisionKey() (key, from, why string) {
 	d := w.cfg.Decide
-	p, ok := d.DecisionProvider()
+	p, ok := w.cfg.LookupDecisionProvider(d.Provider)
 	switch {
 	case !ok:
 		return "", "", ""
 	case p.ID == config.DecisionOpenRouter:
+		if len(p.KeyEnvs) > 0 {
+			return w.modelKey(p.ID, p.KeyEnvs, p.KeychainService)
+		}
 		return w.openRouterKey(d.OpenRouterKeyEnv)
 	}
 	return w.modelKey(p.ID, p.KeyEnvs, p.KeychainService)

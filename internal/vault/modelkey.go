@@ -55,6 +55,38 @@ var (
 	ErrKeychainDenied = errors.New("vault: the Keychain refused the read")
 )
 
+// ValidProviderKeychainService reports whether service is a built-in model-key
+// service or a valid custom provider Keychain service name (<slug>-api-key,
+// never anthropic-api-key).
+func ValidProviderKeychainService(service string) bool {
+	if slices.Contains(modelServices, service) {
+		return true
+	}
+	if service == "" || service == "anthropic-api-key" || len(service) > 128 || !strings.HasSuffix(service, "-api-key") {
+		return false
+	}
+	prefix := strings.TrimSuffix(service, "-api-key")
+	if prefix == "" || !((prefix[0] >= 'a' && prefix[0] <= 'z') || (prefix[0] >= '0' && prefix[0] <= '9')) {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		c := prefix[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// ProviderKey reads a built-in or custom provider model key from the login
+// Keychain after validating the service name. Errors never carry values.
+func (v *Vault) ProviderKey(ctx context.Context, service, account string) (string, error) {
+	if !ValidProviderKeychainService(service) {
+		return "", fmt.Errorf("vault: %q is not a valid provider key service", truncate(service))
+	}
+	return v.readGenericPassword(ctx, service, account)
+}
+
 // ModelKey reads a model key the Mac app keeps in the login Keychain. Errors:
 // ErrNoKeychain off macOS, ErrNotFound (exit 44), ErrKeychainTimeout,
 // ErrKeychainDenied (another exit status, named), or a refusal of a service
@@ -63,6 +95,10 @@ func (v *Vault) ModelKey(ctx context.Context, service, account string) (string, 
 	if !slices.Contains(modelServices, service) {
 		return "", fmt.Errorf("vault: %q is not a model-key service", truncate(service))
 	}
+	return v.readGenericPassword(ctx, service, account)
+}
+
+func (v *Vault) readGenericPassword(ctx context.Context, service, account string) (string, error) {
 	if account == "" {
 		return "", errors.New("vault: model key needs an account")
 	}

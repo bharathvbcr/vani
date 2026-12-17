@@ -284,11 +284,28 @@ public enum Keychain {
         return key
     }
 
+    /// Reports whether `service` is a built-in model-key service or a valid custom provider
+    /// Keychain service name (`<lowercase-slug>-api-key`, never `anthropic-api-key`).
+    public static func isAllowedModelKeyService(_ service: String) -> Bool {
+        if modelKeyServices.contains(service) { return true }
+        guard service != anthropicService, service.utf8.count <= 128, service.hasSuffix("-api-key") else {
+            return false
+        }
+        let prefix = service.dropLast("-api-key".count)
+        guard let first = prefix.unicodeScalars.first,
+              (first.value >= 0x61 && first.value <= 0x7A) || (first.value >= 0x30 && first.value <= 0x39) else {
+            return false
+        }
+        return prefix.unicodeScalars.allSatisfy { s in
+            (s.value >= 0x61 && s.value <= 0x7A) || (s.value >= 0x30 && s.value <= 0x39) || s.value == 0x2D
+        }
+    }
+
     /// Saves a model key for (service, current user), replacing any earlier one. Only the
     /// model-key services may be written. The value goes to the Keychain only: never to a file,
     /// an argument or a log.
     public static func setModelKey(_ raw: String, service: String, account: String = NSUserName()) throws {
-        guard modelKeyServices.contains(service) else { throw BankError("\(service) is not a model-key item") }
+        guard isAllowedModelKeyService(service) else { throw BankError("\(service) is not a model-key item") }
         let key = try validatedModelKey(raw)
         let match: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -308,7 +325,7 @@ public enum Keychain {
 
     /// Removes the model key for (service, current user); removing an absent one is not an error.
     public static func removeModelKey(service: String, account: String = NSUserName()) throws {
-        guard modelKeyServices.contains(service) else { throw BankError("\(service) is not a model-key item") }
+        guard isAllowedModelKeyService(service) else { throw BankError("\(service) is not a model-key item") }
         let match: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
