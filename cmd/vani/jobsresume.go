@@ -626,7 +626,8 @@ func (e *env) resumeDryRun(ctx context.Context, rawKey string, o resumeBuildOpts
 	if err != nil {
 		return resumeDryReply{}, err
 	}
-	rep := resumeDryReply{Key: string(job.key), DryRun: true, Model: rkbresume.Model, Current: cur,
+	model := resumeModelName(w.Cfg)
+	rep := resumeDryReply{Key: string(job.key), DryRun: true, Model: model, Current: cur,
 		From: from, Scope: tailor.Scope, Lock: tailor.Lock, InstructionRunes: len([]rune(tailor.Instruction))}
 	wd := &wired{cfg: w.Cfg, stateDir: e.stateDir, warn: e.stderr}
 	rep.Budget = readBudget(ctx, wd.budgetLedgerPath(), w.Cfg.Decide.DailyUSD.LLM)
@@ -635,17 +636,17 @@ func (e *env) resumeDryRun(ctx context.Context, rawKey string, o resumeBuildOpts
 		rep.NoModel = w.RC.NoModel
 		return rep, nil
 	}
-	prices, ok := tablePrices(p, rkbresume.Model)
+	prices, priceSource, ok := resumeProviderPrices(p, w.Cfg, model)
 	if !ok { // resumeModel checked this; a provider that changed its mind is not usable
-		rep.NoModel = "the provider has no price for " + rkbresume.Model
+		rep.NoModel = "the provider has no price for " + model
 		return rep, nil
 	}
 	rep.OpusUsable = true
-	req := llm.Request{Model: rkbresume.Model, MaxTokens: rkbresume.TurnMaxTokens}
+	req := llm.Request{Model: model, MaxTokens: rkbresume.TurnMaxTokens}
 	llmbackend.ShapeHigh(p, &req)
 	runes := len([]rune(job.req.Description))
 	est := &resumeEstimate{Turns: rkbresume.MaxTurns}
-	est.MaxOutputTokens, est.PriceSource = int64(req.MaxTokens), "Anthropic's published rates for "+rkbresume.Model
+	est.MaxOutputTokens, est.PriceSource = int64(req.MaxTokens), priceSource
 	var firstMax float64
 	for turn := 1; turn <= est.Turns; turn++ {
 		in := int64(rkbresume.PromptBound(turn, runes)+tailor.PromptBytes()+kbMatchBytesPerTok-1) / kbMatchBytesPerTok

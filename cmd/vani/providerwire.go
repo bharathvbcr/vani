@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -86,6 +87,23 @@ func (w *wired) provider(ctx context.Context) (llm.Provider, error) {
 	}
 	scrubbed := llmbackend.WrapScrubbingWithScrubber(newPricedProvider(inner, w.cfg.LLM.Model, in, out), ident.Scrubber())
 	return &budget.Provider{Inner: scrubbed, Ledger: l}, nil
+}
+
+// metadataProvider returns an unauthenticated adapter for name so callers that
+// only inspect Capability or published prices (pricing.go) never resolve a key
+// or touch the network, while keeping provider construction isolated here.
+func metadataProvider(name string) llm.Provider {
+	noResolve := func() (credentials.Secret, error) {
+		return credentials.Secret{}, errors.New("unauthenticated metadata provider")
+	}
+	switch name {
+	case "gemini":
+		return gemini.New("", noResolve)
+	case "anthropic":
+		return anthropic.New("", noResolve)
+	default:
+		return nil
+	}
 }
 
 // pricedProvider meters the adapter at the configured prices for the configured
