@@ -976,6 +976,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// ones a pass in rank order would reach.
 	d := &nearDup{recs: recs, index: index, roleIndex: roleIndex, normRoleIndex: normRoleIndex, urlIndex: urlIndex, reqIndex: reqIndex, reqWide: reqWide, relIndex: relIndex, agencyIndex: agIndex, opt: opt, policy: policy, now: now, sctx: sctx, pctx: ctx, deadlineAt: deadlineAt, rep: &rep,
 		out:       make([]*nearDupOutcome, len(recs)),
+		visiting:  make([]bool, len(recs)),
 		simBudget: time.Duration(float64(deadline) * NearDupSimilarityShare),
 		openPhase: true,
 		digested:  map[int]digestedCand{}}
@@ -1152,6 +1153,7 @@ type nearDup struct {
 	deadlineAt time.Time
 	rep        *NearDupReport
 	out        []*nearDupOutcome // nil until decided
+	visiting   []bool            // true while decide(i) is on the stack
 	cut        bool              // the deadline stopped the phase
 
 	// The similarity's own budget: time spent in readings, all together.
@@ -1367,6 +1369,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	if d.out[i] != nil {
 		return true
 	}
+	if d.visiting[i] {
+		return true
+	}
 	if d.recs[i].subj == notSubject {
 		// Never demoted nor annotated here, so a survivor in every run: settled
 		// without comparing, whatever the deadline.
@@ -1382,6 +1387,8 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		d.cut = true
 		return false
 	}
+	d.visiting[i] = true
+	defer func() { d.visiting[i] = false }()
 	a := d.recs[i]
 	var dup, shown, sib, cand dupMatch
 	var haveDup, haveShown, haveSib, haveCand bool
@@ -1421,23 +1428,27 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		}
 		return d.expired()
 	}
-	// Exact-identity pass for job-board subjects targeting higher-ranked open
-	// employer survivors: runs before lexical shingling and NearDupMinWords so
-	// short summaries or reworded titles still complete deferred handoffs.
-	if a.tier == tierJobBoard {
+	// Exact-identity pass targeting higher-ranked open employer survivors:
+	// runs before lexical shingling and NearDupMinWords so short summaries or
+	// reworded titles still complete deferred handoffs and exact-URL folds
+	// (including careers-page employers onto ATS employers).
+	if exactURLRankForTier(a.rec.Key, a.tier) > exactURLRankATSEmployer {
 		exactCands, ok := d.exactIdentityCandidates(i, stop)
 		if !ok {
 			d.cut = true
 			return false
 		}
 		for _, m := range exactCands {
+			if d.visiting[m.j] {
+				continue
+			}
 			if !d.decide(m.j, false) {
 				if !newest || d.pctx.Err() != nil || !d.decideLeaf(m.j) {
 					d.cut = true
 					return false
 				}
 			}
-			if d.out[m.j].demoted {
+			if d.out[m.j] == nil || d.out[m.j].demoted {
 				continue
 			}
 			addDup(m)
@@ -1466,6 +1477,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			} else {
 				tm = cands[n]
 			}
+			if sharesSuperiorExactURL(a, d.recs[tm.j]) || d.visiting[tm.j] {
+				continue
+			}
 			if !d.decide(tm.j, false) {
 				// The deadline cut candidate j. Only the newest posting goes on,
 				// and only when j has nothing of its own to be demoted by: then j
@@ -1477,7 +1491,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					return false
 				}
 			}
-			if d.out[tm.j].demoted {
+			if d.out[tm.j] == nil || d.out[tm.j].demoted {
 				continue
 			}
 			b := d.recs[tm.j]
@@ -2102,7 +2116,8 @@ func (d *nearDup) decideLeaf(j int) bool {
 // aborted scanning or description reading.
 func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]dupMatch, bool) {
 	a := d.recs[i]
-	if a.tier != tierJobBoard {
+	subjectRank := exactURLRankForTier(a.rec.Key, a.tier)
+	if subjectRank == exactURLRankATSEmployer {
 		return nil, true
 	}
 	var exactOut, relOut []dupMatch
@@ -2125,48 +2140,49 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]dupMatch, 
 			relOut = append(relOut, m)
 		}
 	}
-	// Exact-URL lookup: a link matches only when a single open employer-tier
-	// record claims it; two of a's links naming different employers name none.
-	urlMatch := -1
-	urlAmbiguous := false
-	for _, u := range a.urls {
-		if stop != nil && stop() {
+	// Exact-URL lookup via the shared three-level exact-URL claimant resolver:
+	// ATS employers outrank careers-page employers even when the careers page
+	// was seen earlier, and country/requisition conflicts and survivorPolicy
+	// protections match Reconcile.
+	if len(a.urls) > 0 {
+		subject := exactURLCandidate{
+			key:        a.rec.Key,
+			status:     a.rec.Status,
+			sourceHost: a.rec.Posting.SourceHost,
+			reqs:       a.reqs,
+			countries:  a.place().side.countries,
+		}
+		claimant, found, ok := resolveExactURLClaimant(
+			subject,
+			a.urls,
+			func(u string, yield func(exactURLCandidate) bool) {
+				for _, j := range d.urlIndex[u] {
+					b := d.recs[j]
+					if !yield(exactURLCandidate{
+						key:        b.rec.Key,
+						status:     b.rec.Status,
+						sourceHost: b.rec.Posting.SourceHost,
+						reqs:       b.reqs,
+						countries:  b.place().side.countries,
+						ref:        j,
+					}) {
+						return
+					}
+				}
+			},
+			d.policy,
+			exactURLResolveOptions{strictlyHigherEmployerOnly: true},
+			stop,
+		)
+		if !ok {
 			return nil, false
 		}
-		claim := -1
-		var claimKey posting.Key
-		n := 0
-		for _, j := range d.urlIndex[u] {
-			b := d.recs[j]
-			if b.tier != tierEmployer {
-				break // recs and urlIndex are sorted by nearDupRank: tierEmployer first
-			}
-			if j >= i || b.rec.Key == a.rec.Key {
-				continue
-			}
-			if n > 0 && b.rec.Key == claimKey {
-				continue
-			}
-			claim, claimKey, n = j, b.rec.Key, n+1
-			if n > 1 {
-				break
-			}
-		}
-		if n != 1 {
-			continue
-		}
-		if urlMatch == -1 {
-			urlMatch = claim
-		} else if d.recs[urlMatch].rec.Key != claimKey {
-			urlAmbiguous = true
-			break
+		if found {
+			addExact(claimant.ref)
 		}
 	}
-	if !urlAmbiguous && urlMatch >= 0 {
-		b := d.recs[urlMatch]
-		if !conflictingRequisitions(a.reqs, b.reqs) && !crossCountryConflict(a.place(), b.place()) {
-			addExact(urlMatch)
-		}
+	if a.tier != tierJobBoard {
+		return exactOut, true
 	}
 	// Shared-requisition lookup: employer postings sharing at least
 	// one requisition ID and matching by FallbackKey, or by the same company

@@ -26,23 +26,69 @@ func tupleOf(p posting.Posting) (posting.Key, bool) {
 func bruteURLClaim(p posting.Posting, existing []ledger.Record) (ledger.Record, bool) {
 	var found ledger.Record
 	has := false
+	pCountries := postingCountries(p)
 	for _, u := range urlKeys(p) {
-		var claim []ledger.Record
+		var open []ledger.Record
 		for _, r := range existing {
-			if r.Key == p.Key || weakKey(r.Key) || closed(r.Status) {
+			if r.Key == p.Key || !canClaimURL(r.Key, r.Posting.SourceHost) || closed(r.Status) {
+				continue
+			}
+			if conflictingCountries(pCountries, postingCountries(r.Posting)) {
 				continue
 			}
 			if slices.Contains(urlKeys(r.Posting), u) {
-				claim = append(claim, r)
+				open = append(open, r)
 			}
 		}
-		if len(claim) != 1 {
+		var claim ledger.Record
+		hasClaim := false
+		switch len(open) {
+		case 0:
+			continue
+		case 1:
+			claim, hasClaim = open[0], true
+		default:
+			bestIdx := -1
+			bestRank := exactURLRankOther + 1
+			bestCount := 0
+			for i, r := range open {
+				rk := effectiveExactURLRank(r.Key, r.Status, r.Posting.SourceHost, p.Key, survivorPolicy{})
+				switch {
+				case rk < bestRank:
+					bestIdx, bestRank, bestCount = i, rk, 1
+				case rk == bestRank:
+					bestCount++
+				}
+			}
+			if bestCount != 1 || bestIdx < 0 {
+				continue
+			}
+			best := open[bestIdx]
+			if exactURLRankOf(best.Key, best.Posting.SourceHost) >= exactURLRankOther {
+				continue
+			}
+			ok := true
+			for i, other := range open {
+				if i == bestIdx {
+					continue
+				}
+				if tierOfPosting(other.Key, other.Posting.SourceHost) == tierJobBoard && other.Status != posting.Digested {
+					ok = false
+					break
+				}
+			}
+			if !ok {
+				continue
+			}
+			claim, hasClaim = best, true
+		}
+		if !hasClaim {
 			continue
 		}
-		if has && found.Key != claim[0].Key {
+		if has && found.Key != claim.Key {
 			return ledger.Record{}, false
 		}
-		found, has = claim[0], true
+		found, has = claim, true
 	}
 	if !has {
 		return ledger.Record{}, false
@@ -50,17 +96,14 @@ func bruteURLClaim(p posting.Posting, existing []ledger.Record) (ledger.Record, 
 	if conflictingRequisitions(requisitionIDs(p.Key, p), requisitionIDs(found.Key, found.Posting)) {
 		return ledger.Record{}, false
 	}
-	if conflictingCountries(postingCountries(p), postingCountries(found.Posting)) {
-		return ledger.Record{}, false
-	}
 	return found, true
 }
 
 func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (posting.Key, string, bool) {
-	// Rule 1: a link exactly one live ATS-keyed record carries. An employer-tier
-	// ATS posting beats a non-terminal, unprotected job-board record.
+	// Rule 1: a link claimed by a unique exact-URL claimant under the shared
+	// three-level rank (ATS employer > careers-page employer > job board / Other).
 	if found, ok := bruteURLClaim(p, existing); ok {
-		if tierOfPosting(p.Key, p.SourceHost) >= identityTier(found.Key, found.Status, found.Posting.SourceHost, p.Key, survivorPolicy{}) {
+		if exactURLRankOf(p.Key, p.SourceHost) >= effectiveExactURLRank(found.Key, found.Status, found.Posting.SourceHost, p.Key, survivorPolicy{}) {
 			return found.Key, "same url", true
 		}
 	}
@@ -188,9 +231,10 @@ func bruteSurvivor(p posting.Posting, now time.Time, fk posting.Key, existing []
 }
 
 func oracleMarkURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, existing []ledger.Record) (int, error) {
-	if weakKey(p.Key) || tierOfPosting(p.Key, p.SourceHost) != tierEmployer {
+	if !canDemoteURLTwins(p.Key, p.SourceHost) {
 		return 0, nil
 	}
+	pRank := exactURLRankOf(p.Key, p.SourceHost)
 	var cands []posting.Key
 	added := map[posting.Key]bool{}
 	pReqs := requisitionIDs(p.Key, p)
@@ -205,11 +249,14 @@ func oracleMarkURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting,
 			if !slices.Contains(urlKeys(r.Posting), u) {
 				continue
 			}
-			if !weakKey(r.Key) && identityTier(r.Key, r.Status, r.Posting.SourceHost, p.Key, survivorPolicy{}) <= tierEmployer {
+			if conflictingCountries(pCountries, postingCountries(r.Posting)) {
+				continue
+			}
+			if canClaimURL(r.Key, r.Posting.SourceHost) && effectiveExactURLRank(r.Key, r.Status, r.Posting.SourceHost, p.Key, survivorPolicy{}) <= pRank {
 				blocked = true
 				break
 			}
-			if conflictingRequisitions(pReqs, requisitionIDs(r.Key, r.Posting)) || conflictingCountries(pCountries, postingCountries(r.Posting)) {
+			if conflictingRequisitions(pReqs, requisitionIDs(r.Key, r.Posting)) {
 				continue
 			}
 			urlCands = append(urlCands, r.Key)
