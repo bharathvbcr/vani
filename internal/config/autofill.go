@@ -22,9 +22,11 @@ const (
 	AutofillAnthropic = "anthropic"
 	AutofillGemini    = "gemini"
 	// Dedicated decision-model providers for autofill review (fielddecide).
-	AutofillOpenRouter     = DecisionOpenRouter
-	AutofillSubQ           = DecisionSubQ
-	AutofillGeminiDecision = DecisionGeminiAlias
+	// Literal strings match DecisionOpenRouter, DecisionSubQ, and DecisionGeminiAlias
+	// so static privacy-drift checks can map every Autofill* constant directly.
+	AutofillOpenRouter     = "openrouter"
+	AutofillSubQ           = "subq"
+	AutofillGeminiDecision = "gemini-decision"
 
 	// DefaultAutofillProvider is the provider an empty autofill.provider means.
 	DefaultAutofillProvider = AutofillClaudeCode
