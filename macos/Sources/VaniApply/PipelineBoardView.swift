@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import VaniApplyKit
 
@@ -5,6 +6,7 @@ import VaniApplyKit
 /// outcome bar and the four numbers, without the board list.
 struct PipelineBoardView: View {
     @Environment(PipelineModel.self) private var pipeline
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .body) private var compactTileMinHeight: CGFloat = 52
     @ScaledMetric(relativeTo: .body) private var regularTileMinHeight: CGFloat = 72
@@ -159,23 +161,35 @@ struct PipelineBoardView: View {
     }
 
     private var outcome: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let visibleSegments = board.segments.filter { $0.count > 0 }
+        let dividerWidth = Self.segmentDividerWidth
+        let cornerRadius: CGFloat = compact ? 3 : 4
+        return VStack(alignment: .leading, spacing: 6) {
             GeometryReader { geo in
-                let sum = max(board.segments.reduce(0) { $0 + $1.count }, 1)
-                HStack(spacing: 0) {
-                    ForEach(board.segments) { segment in
+                let sum = max(visibleSegments.reduce(0) { $0 + $1.count }, 1)
+                let totalGap = CGFloat(max(visibleSegments.count - 1, 0)) * dividerWidth
+                let availableWidth = max(geo.size.width - totalGap, 0)
+                HStack(spacing: dividerWidth) {
+                    ForEach(visibleSegments) { segment in
                         Rectangle()
                             .fill(segmentColor(segment.kind))
-                            .frame(width: max(geo.size.width * CGFloat(segment.count) / CGFloat(sum), 0))
+                            .frame(width: max(availableWidth * CGFloat(segment.count) / CGFloat(sum), 0))
                     }
                 }
+                .background(Color(nsColor: .windowBackgroundColor))
             }
             .frame(height: compact ? 8 : 12)
-            .clipShape(RoundedRectangle(cornerRadius: 3))
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+            .overlay {
+                if colorSchemeContrast == .increased {
+                    RoundedRectangle(cornerRadius: cornerRadius)
+                        .strokeBorder(.separator, lineWidth: 1)
+                }
+            }
             .accessibilityHidden(true)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) { legend }
-                VStack(alignment: .leading, spacing: 2) { legend }
+                VStack(alignment: .leading, spacing: 4) { legend }
             }
         }
         .accessibilityElement(children: .combine)
@@ -185,8 +199,14 @@ struct PipelineBoardView: View {
     @ViewBuilder private var legend: some View {
         ForEach(board.segments) { segment in
             HStack(spacing: 4) {
-                Circle().fill(segmentColor(segment.kind)).frame(width: 8, height: 8)
-                Text(segment.caption).font(.caption2).foregroundStyle(.secondary)
+                Image(systemName: Self.segmentSymbol(segment.kind))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(segmentColor(segment.kind))
+                    .accessibilityHidden(true)
+                Text(segment.caption)
+                    .font(.caption2)
+                    .foregroundStyle(colorSchemeContrast == .increased ? .primary : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -240,9 +260,9 @@ struct PipelineBoardView: View {
     private var list: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !board.rows.isEmpty {
-                HStack(spacing: 8) {
-                    chip("All", selected: !problems) { problemsOnly = false }
-                    chip("Problems", selected: problems) { problemsOnly = true }
+                WrapLayout(spacing: 8) {
+                    AccessibleSelectionChip("All", isSelected: !problems) { problemsOnly = false }
+                    AccessibleSelectionChip("Problems", isSelected: problems) { problemsOnly = true }
                 }
                 if visibleRows.isEmpty {
                     Text("No boards in this filter.")
@@ -314,19 +334,6 @@ struct PipelineBoardView: View {
         }
     }
 
-    private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.medium))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(selected ? Color.accentColor.opacity(0.18) : Color.clear, in: Capsule())
-                .overlay(Capsule().strokeBorder(selected ? Color.accentColor : Color.secondary.opacity(0.45)))
-        }
-        .buttonStyle(.plain)
-        .accessibilitySelectable(selected)
-    }
-
     private var updatedNote: String? {
         guard let at = board.updatedAt else { return nil }
         return PipelineStatus.LastRun.Progress(ok: true, updatedAt: at).updatedText(at: Date())
@@ -374,6 +381,18 @@ struct PipelineBoardView: View {
         case .current: "\(step.title), current"
         case .later: "\(step.title), not yet"
         case .failed: "\(step.title), failed"
+        }
+    }
+
+    static let segmentDividerWidth: CGFloat = 2
+
+    static func segmentSymbol(_ kind: PipelineBoard.Segment.Kind) -> String {
+        switch kind {
+        case .scraped: "checkmark.circle.fill"
+        case .broken: "xmark.circle.fill"
+        case .limited: "exclamationmark.triangle.fill"
+        case .skipped: "forward.fill"
+        case .left: "clock.fill"
         }
     }
 

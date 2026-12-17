@@ -873,7 +873,70 @@ private struct BackendErrorRows: View {
     }
 }
 
-private struct SpendSection: View {
+/// Threshold classification for daily backend spend caps (WCAG 2.2 SC 1.4.1, 4.1.2).
+enum SpendCapStatus: Equatable, Sendable {
+    case normal
+    case nearCap
+    case capReached
+
+    static func status(for backend: PipelineStatus.Backend) -> SpendCapStatus {
+        guard backend.ok else { return .normal }
+        if backend.exhausted == true {
+            return .capReached
+        }
+        guard let fraction = backend.fractionSpent else { return .normal }
+        if fraction >= 1.0 {
+            return .capReached
+        }
+        if fraction >= 0.8 {
+            return .nearCap
+        }
+        return .normal
+    }
+
+    var badgeTitle: String? {
+        switch self {
+        case .normal: nil
+        case .nearCap: "Near cap"
+        case .capReached: "Cap reached"
+        }
+    }
+
+    var badgeTone: AccessibleStatusTone? {
+        switch self {
+        case .normal: nil
+        case .nearCap: .warning
+        case .capReached: .error
+        }
+    }
+
+    var badgeSymbol: String? {
+        switch self {
+        case .normal: nil
+        case .nearCap: "exclamationmark.triangle.fill"
+        case .capReached: "exclamationmark.octagon.fill"
+        }
+    }
+
+    static func accessibilityValue(
+        for backend: PipelineStatus.Backend,
+        fraction: Double,
+        amountText: String
+    ) -> String {
+        let percent = Int((min(max(fraction, 0), 1) * 100).rounded())
+        switch status(for: backend) {
+        case .normal:
+            return "\(percent)%, \(amountText)"
+        case .nearCap:
+            return "Near cap, \(percent)%, \(amountText)"
+        case .capReached:
+            return "Cap reached, \(percent)%, \(amountText)"
+        }
+    }
+}
+
+struct SpendSection: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let backends: PipelineStatus.Backends
 
     var body: some View {
@@ -884,15 +947,43 @@ private struct SpendSection: View {
                 Text("No paid backend is configured.").foregroundStyle(.secondary)
             }
             ForEach(backends.items) { b in
+                let status = SpendCapStatus.status(for: b)
+                let amountText = amount(b)
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(b.name).fontWeight(.medium)
-                        Text(b.kindLabel).font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Text(amount(b)).monospacedDigit().foregroundStyle(b.ok ? Color.primary : Color.secondary)
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(b.name).fontWeight(.medium)
+                                Text(b.kindLabel).font(.caption).foregroundStyle(.secondary)
+                            }
+                            if let title = status.badgeTitle, let tone = status.badgeTone {
+                                AccessibleStatusBadge(title, tone: tone, systemImage: status.badgeSymbol)
+                                    .accessibilityIdentifier("pipeline.spend.badge.\(b.id)")
+                            }
+                            Text(amountText)
+                                .monospacedDigit()
+                                .foregroundStyle(b.ok ? Color.primary : Color.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            Text(b.name).fontWeight(.medium)
+                            Text(b.kindLabel).font(.caption).foregroundStyle(.secondary)
+                            Spacer(minLength: 8)
+                            if let title = status.badgeTitle, let tone = status.badgeTone {
+                                AccessibleStatusBadge(title, tone: tone, systemImage: status.badgeSymbol)
+                                    .accessibilityIdentifier("pipeline.spend.badge.\(b.id)")
+                            }
+                            Text(amountText)
+                                .monospacedDigit()
+                                .foregroundStyle(b.ok ? Color.primary : Color.secondary)
+                        }
                     }
                     if let f = b.fractionSpent {
-                        ProgressView(value: f).tint(f >= 1 ? .red : f >= 0.8 ? .orange : .accentColor)
+                        ProgressView(value: f)
+                            .tint(status == .capReached ? .red : status == .nearCap ? .orange : .accentColor)
+                            .accessibilityLabel("\(b.name) spend")
+                            .accessibilityValue(SpendCapStatus.accessibilityValue(for: b, fraction: f, amountText: amountText))
                     } else if let r = b.reason {
                         Text("Unknown: \(r)").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     }

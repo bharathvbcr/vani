@@ -644,3 +644,164 @@ extension AccessibleSectionCard where Trailing == EmptyView {
         )
     }
 }
+
+/// Semantic visual tone for `AccessibleStatusBadge` and status borders, pairing a distinct
+/// default SF Symbol with appearance- and contrast-aware colors that maintain at least 3:1
+/// non-text contrast in Light, Dark, and Increased Contrast modes (WCAG 2.2 SC 1.4.1, 1.4.11).
+enum AccessibleStatusTone: Equatable, Sendable {
+    case neutral
+    case info
+    case success
+    case warning
+    case error
+
+    var defaultSymbol: String {
+        switch self {
+        case .neutral: "circle.fill"
+        case .info: "info.circle.fill"
+        case .success: "checkmark.circle.fill"
+        case .warning: "exclamationmark.triangle.fill"
+        case .error: "exclamationmark.circle.fill"
+        }
+    }
+
+    func borderColor(for colorScheme: ColorScheme, contrast: ColorSchemeContrast) -> Color {
+        switch (self, colorScheme) {
+        case (.neutral, _):
+            return contrast == .increased ? Color.primary : Color.secondary
+        case (.info, .light):
+            return Color(red: 0.0, green: 0.35, blue: 0.74)
+        case (.info, .dark):
+            return Color(red: 0.42, green: 0.70, blue: 1.0)
+        case (.success, .light):
+            return Color(red: 0.08, green: 0.47, blue: 0.20)
+        case (.success, .dark):
+            return Color(red: 0.30, green: 0.85, blue: 0.48)
+        case (.warning, .light):
+            return Color(red: 0.65, green: 0.32, blue: 0.0)
+        case (.warning, .dark):
+            return Color(red: 1.0, green: 0.70, blue: 0.25)
+        case (.error, .light):
+            return Color(red: 0.75, green: 0.08, blue: 0.10)
+        case (.error, .dark):
+            return Color(red: 1.0, green: 0.41, blue: 0.38)
+        @unknown default:
+            return Color.primary
+        }
+    }
+
+    func symbolColor(for colorScheme: ColorScheme, contrast: ColorSchemeContrast) -> Color {
+        borderColor(for: colorScheme, contrast: contrast)
+    }
+
+    func fillColor(for colorScheme: ColorScheme, contrast: ColorSchemeContrast) -> Color {
+        let opacity: Double = contrast == .increased ? 0.22 : 0.14
+        return borderColor(for: colorScheme, contrast: contrast).opacity(opacity)
+    }
+}
+
+/// A selectable capsule filter chip that pairs color with a leading checkmark icon,
+/// semibold label weight, and contrast-aware border when selected (WCAG 2.2 SC 1.4.1, 1.4.11),
+/// while preserving `.isSelected` via `.accessibilitySelectable(_:)` (WCAG 2.2 SC 4.1.2).
+struct AccessibleSelectionChip: View {
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    let title: String
+    let isSelected: Bool
+    let tint: Color
+    let action: () -> Void
+
+    init(
+        _ title: String,
+        isSelected: Bool,
+        tint: Color = .accentColor,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.isSelected = isSelected
+        self.tint = tint
+        self.action = action
+    }
+
+    var body: some View {
+        let increased = colorSchemeContrast == .increased
+        let borderWidth: CGFloat = isSelected ? (increased ? 2.5 : 2) : (increased ? 1.5 : 1)
+        let borderColor: Color = isSelected ? tint : Color.secondary.opacity(increased ? 0.85 : 0.5)
+        let fillColor: Color = isSelected ? tint.opacity(increased ? 0.24 : 0.16) : Color.clear
+
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(tint)
+                        .accessibilityHidden(true)
+                }
+                Text(verbatim: title)
+                    .font(.caption.weight(isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected || increased ? Color.primary : Color.secondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(fillColor, in: Capsule())
+            .overlay(Capsule().strokeBorder(borderColor, lineWidth: borderWidth))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibleHitTarget(minWidth: 24, minHeight: 24)
+        .accessibilitySelectable(isSelected)
+    }
+}
+
+/// A compact status pill that pairs a semantic SF Symbol with short status text and
+/// a contrast-aware border and fill (WCAG 2.2 SC 1.4.1, 1.4.11).
+struct AccessibleStatusBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    let title: String
+    let tone: AccessibleStatusTone
+    let systemImage: String
+
+    init(
+        _ title: String,
+        tone: AccessibleStatusTone,
+        systemImage: String? = nil
+    ) {
+        self.title = title
+        self.tone = tone
+        self.systemImage = systemImage ?? tone.defaultSymbol
+    }
+
+    var body: some View {
+        let borderColor = tone.borderColor(for: colorScheme, contrast: colorSchemeContrast)
+        let symbolColor = tone.symbolColor(for: colorScheme, contrast: colorSchemeContrast)
+        let fillColor = tone.fillColor(for: colorScheme, contrast: colorSchemeContrast)
+
+        HStack(spacing: 4) {
+            Image(systemName: systemImage)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(symbolColor)
+                .accessibilityHidden(true)
+            Text(verbatim: title)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Color.primary)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(fillColor, in: Capsule())
+        .overlay(
+            Capsule().strokeBorder(
+                borderColor,
+                lineWidth: colorSchemeContrast == .increased ? 2 : 1.25
+            )
+        )
+        .accessibilityElement(children: .combine)
+    }
+}
