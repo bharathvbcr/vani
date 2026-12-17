@@ -169,10 +169,10 @@
     },
     {
       "id": "ats_and_job_boards",
-      "name": "38 Built-in ATS & Job-Board Platforms",
+      "name": "39 Built-in ATS & Job-Board Platforms",
       "category": "Job Ingestion",
       "defaultState": "When vanid runs scheduled or manual job-listing ingestion for boards you configure",
-      "destination": "Public career pages, ATS JSON APIs, and job-search APIs/MCP servers across the 38 built-in platforms listed below (plus optional user-configured XML feeds, career pages, and freehire.me board suggestions)",
+      "destination": "Public career pages, ATS JSON APIs, and job-search APIs/MCP servers across the 39 built-in platforms listed below (plus optional user-configured XML feeds, career pages, and freehire.me board suggestions)",
       "dataLeavingDevice": "Read-only HTTP requests identifying as 'Vani/0.1 (+personal job-listing reader)' and search parameters (no user profile, resume, cookies, or account logins; Adzuna uses your own free API key when configured).",
       "retentionWindow": "Stateless read-only HTTP fetches; governed by each board operator's server logs"
     },
