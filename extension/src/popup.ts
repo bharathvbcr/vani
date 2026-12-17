@@ -1650,6 +1650,26 @@ function syncCrawlButtons(active: boolean): void {
   }
 }
 
+/** Arm a one-shot saveSearch grant in the background for the active tab before starting `crawlToVani`. */
+async function armPopupSaveSearch(): Promise<{ ok: true } | { ok: false; error: string }> {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (tab?.id === undefined) return { ok: false, error: "No active tab to save a search for." };
+  let origin: string | undefined;
+  if (typeof tab.url === "string") {
+    try {
+      const u = new URL(tab.url);
+      if (u.protocol === "https:") origin = u.origin;
+    } catch { /* handled by background */ }
+  }
+  const reply = await bg<{ ok?: boolean; error?: string }>({
+    type: "armSaveSearch",
+    tabId: tab.id,
+    ...(origin === undefined ? {} : { origin }),
+  });
+  if (reply?.ok === true) return { ok: true };
+  return { ok: false, error: reply?.error ?? "Could not authorize saving this search." };
+}
+
 /**
  * Send jobs to Vani, every one, in bounded batches (crawler.ts sendScrape), and say what Vani answered, or
  * why nothing was sent; a failure is shown, never swallowed. `onBatch` names the jobs in flight.
@@ -2305,6 +2325,14 @@ function initScraper(): void {
       try {
         const again = ($("#scraper-save-search") as HTMLInputElement | null)?.checked ?? false;
         if (isLinkedInHost(scrapedHost || host) && jobs.some(j => !j.description)) {
+          if (again) {
+            const armed = await armPopupSaveSearch();
+            if (!armed.ok) {
+              if (out) out.textContent = armed.error;
+              status(armed.error, "error");
+              return;
+            }
+          }
           // TO_CONTENT.crawlToVani caps each message at 200 URLs (messages.ts), so saves above 200 jobs
           // run in sequential 200-URL chunks driven by the popup. UX tradeoff: closing the popup during a
           // multi-chunk save stops remaining chunks after the active 200-URL batch completes.
@@ -2359,6 +2387,16 @@ function initScraper(): void {
       const done = busy(crawlBtn, "Starting…");
       try {
         const again = ($("#scraper-save-search") as HTMLInputElement | null)?.checked ?? false;
+        if (again) {
+          const armed = await armPopupSaveSearch();
+          if (!armed.ok) {
+            if (out) out.textContent = armed.error;
+            status(armed.error, "error");
+            toast(armed.error);
+            done();
+            return;
+          }
+        }
         const reply = await sendToTopFrame<{ ok?: boolean; started?: boolean; text?: string; error?: string }>({
           type: "crawlToVani",
           saveSearch: again,

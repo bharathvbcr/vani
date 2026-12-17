@@ -28,12 +28,12 @@ describe("crawler.js failed to load", () => {
 });
 
 describe("on-demand crawler bundle contract", () => {
-  test("bootCrawler message shape and page-frame sender policy", () => {
+  test("bootCrawler message shape and top-frame sender policy", () => {
     expect(checkToBackground({ type: "bootCrawler" })).toEqual({ msg: { type: "bootCrawler" } });
-    expect(SENDER_POLICY.bootCrawler).toEqual(["topFrame", "subframe"]);
+    expect(SENDER_POLICY.bootCrawler).toEqual(["topFrame"]);
 
     expect(checkSender({ type: "bootCrawler" }, { kind: "topFrame", tabId: 1, frameId: 0, url: "https://www.linkedin.com/jobs/" })).toBeNull();
-    expect(checkSender({ type: "bootCrawler" }, { kind: "subframe", tabId: 1, frameId: 2, url: "https://boards.greenhouse.io/embed/job_board" })).toBeNull();
+    expect(checkSender({ type: "bootCrawler" }, { kind: "subframe", tabId: 1, frameId: 2, url: "https://boards.greenhouse.io/embed/job_board" })).toMatchObject({ code: "bad_request" });
     expect(checkSender({ type: "bootCrawler" }, { kind: "subframe", tabId: 1, url: "https://boards.greenhouse.io/embed/job_board" })).toMatchObject({ code: "bad_request" });
     expect(checkSender({ type: "bootCrawler" }, { kind: "popup" })).toMatchObject({ code: "bad_request" });
   });

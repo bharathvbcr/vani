@@ -527,6 +527,68 @@ const submitStore: SubmitStore | undefined = chrome.storage.session
 
 export const submitTracker = createSubmitTracker({ store: submitStore });
 
+// Single-use, short-lived grants armed by the toolbar popup when starting `crawlToVani` with
+// `saveSearch: true`. Persisted in chrome.storage.session so a multi-page crawl survives the
+// popup closing or an MV3 worker restart, and consumed atomically on batch 0 for the exact
+// `(tabId, pageOrigin)`.
+const SAVE_SEARCH_GRANTS_KEY = "vani.saveSearchGrants";
+const SAVE_SEARCH_GRANT_TTL_MS = 15 * 60 * 1000;
+const MAX_SAVE_SEARCH_GRANTS = 32;
+
+interface SaveSearchGrant {
+  origin: string;
+  expires: number;
+}
+
+const saveSearchGrantStore = createSessionMapStore<SaveSearchGrant>({
+  store: chromeSessionBacking<SaveSearchGrant>(SAVE_SEARCH_GRANTS_KEY),
+  maxEntries: MAX_SAVE_SEARCH_GRANTS,
+  sanitize: raw => {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+    const r = raw as Record<string, unknown>;
+    if (typeof r.origin !== "string" || !r.origin.startsWith("https://")) return null;
+    if (typeof r.expires !== "number" || !Number.isFinite(r.expires) || r.expires <= Date.now()) return null;
+    return { origin: r.origin, expires: r.expires };
+  },
+  sortKey: e => e.expires,
+});
+
+async function armSaveSearchGrant(tabId: number, origin: string): Promise<void> {
+  const key = String(tabId);
+  const expires = Date.now() + SAVE_SEARCH_GRANT_TTL_MS;
+  await saveSearchGrantStore.withLock(async io => {
+    const live = await io.read();
+    live[key] = { origin, expires };
+    await io.write(live);
+  });
+}
+
+async function consumeSaveSearchGrant(tabId: number, origin: string): Promise<boolean> {
+  const key = String(tabId);
+  return saveSearchGrantStore.withLock(async io => {
+    const live = await io.read();
+    const entry = live[key];
+    if (!entry || entry.origin !== origin || entry.expires <= Date.now()) return false;
+    delete live[key];
+    await io.write(live);
+    return true;
+  });
+}
+
+async function clearSaveSearchGrant(tabId?: number): Promise<void> {
+  if (tabId === undefined) {
+    await saveSearchGrantStore.clear();
+    return;
+  }
+  const key = String(tabId);
+  await saveSearchGrantStore.withLock(async io => {
+    const live = await io.read();
+    if (!(key in live)) return;
+    delete live[key];
+    await io.write(live);
+  });
+}
+
 interface SubmitWaiter {
   onLoading(): void;
   onComplete(): void;
@@ -1279,6 +1341,7 @@ chrome.tabs.onRemoved.addListener(tabId => {
   void deferredBoot.forget(tabId);
   void submitTracker.clear(tabId);
   void clearTabJobContext(tabId);
+  void clearSaveSearchGrant(tabId);
 });
 
 /**
@@ -1695,7 +1758,37 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       const tabId = ctx.tabId;
       return { frames: tabId === undefined ? [] : await frameRegistry.list(tabId) };
     }
-    case "ingestJobs":
+    case "armSaveSearch": {
+      if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) return { error: "Job scraping is not part of this build.", code: "unavailable" };
+      let tabId = ctx.tabId;
+      let tabUrl: string | undefined;
+      if (tabId === undefined) {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        tabId = tab?.id;
+        tabUrl = tab?.url;
+      } else {
+        try { tabUrl = (await chrome.tabs.get(tabId)).url; } catch { /* tab may not exist */ }
+      }
+      if (tabId === undefined || !Number.isSafeInteger(tabId) || tabId < 0) return { error: "no active tab", code: "bad_request" };
+      let origin = msg.origin;
+      if (origin === undefined && typeof tabUrl === "string") {
+        try {
+          const u = new URL(tabUrl);
+          if (u.protocol === "https:") origin = u.origin;
+        } catch { /* refused below */ }
+      }
+      if (origin === undefined || !origin.startsWith("https://")) {
+        return { error: "saveSearch requires an https page origin", code: "bad_request" };
+      }
+      await armSaveSearchGrant(tabId, origin);
+      return { ok: true };
+    }
+    case "ingestJobs": {
+      if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) return { error: "Job scraping is not part of this build.", code: "unavailable" };
+      if (ctx.kind === "topFrame" && msg.saveSearch) {
+        const granted = ctx.tabId !== undefined && ctx.origin !== null && await consumeSaveSearchGrant(ctx.tabId, ctx.origin);
+        if (!granted) return { error: "saveSearch from a page requires popup authorization", code: "bad_request" };
+      }
       // Only the contract's fields go to the host, whatever else the message carried.
       return ingested(await native({
         op: "jobsIngest",
@@ -1706,6 +1799,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
           ...(j.posted === undefined ? {} : { posted: j.posted }),
         })),
       }, NATIVE_OP_BUDGET_MS.jobsIngest));
+    }
     case "coverGet":
     case "coverInfo":
     case "coverOpen": {

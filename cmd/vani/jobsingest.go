@@ -863,7 +863,7 @@ func deriveBoard(pageURL string, jobs []inbox.Job, company string, wl []sources.
 	if len(jobs) > page.MaxLinks {
 		return fail(searchInvalid, "this page lists %d jobs, over the %d limit for a saved careers page; narrow the search on the page and save it again", len(jobs), page.MaxLinks)
 	}
-	pattern, reason := linkPattern(jobs)
+	pattern, reason := linkPattern(pageURL, jobs)
 	if reason != "" {
 		return fail(searchInvalid, "%s", reason)
 	}
@@ -921,26 +921,34 @@ func pathSegments(p string) []string {
 
 // linkPattern derives a page board's link_pattern from the scraped job URLs:
 // ^https://{host}/{longest common leading directory path}. Every job URL must
-// match it and there must be at least two, on one host. The prefix ends at a
-// whole path segment, so /jobs/123 and /jobs/124 give /jobs/, never /jobs/12.
-func linkPattern(jobs []inbox.Job) (pattern, reason string) {
+// match it and there must be at least two, on one host that is either same-site
+// with pageURL or a recognized ATS host. The prefix ends at a whole path
+// segment, so /jobs/123 and /jobs/124 give /jobs/, never /jobs/12.
+func linkPattern(pageURL string, jobs []inbox.Job) (pattern, reason string) {
 	if len(jobs) < 2 {
 		return "", "need at least two different job links to derive a link pattern"
 	}
+	pu, err := url.Parse(strings.TrimSpace(pageURL))
+	if err != nil || pu.Scheme != "https" || pu.Hostname() == "" {
+		return "", "the page URL is not a valid https URL"
+	}
+	pageHost := pu.Hostname()
 	var host string
+	var hostName string
 	var common []string
 	for i, j := range jobs {
 		u, err := url.Parse(j.URL)
-		if err != nil || u.Scheme != "https" {
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" {
 			return "", "job links are not all https"
 		}
 		h := strings.ToLower(u.Host)
+		hn := strings.ToLower(u.Hostname())
 		dirs := pathSegments(u.Path)
 		if len(dirs) > 0 {
 			dirs = dirs[:len(dirs)-1] // the last segment is the job itself
 		}
 		if i == 0 {
-			host, common = h, dirs
+			host, hostName, common = h, hn, dirs
 			continue
 		}
 		if h != host {
@@ -951,6 +959,9 @@ func linkPattern(jobs []inbox.Job) (pattern, reason string) {
 			n++
 		}
 		common = common[:n]
+	}
+	if !inbox.AllowedJobHost(hostName, pageHost) {
+		return "", "job links point to a host outside this listing site and recognized ATS domains"
 	}
 	if len(common) == 0 {
 		return "", fmt.Sprintf("the job links share no path on %s; add the board with `vani watchlist add --ats pg` and a link pattern", host)

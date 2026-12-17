@@ -3,6 +3,7 @@
 // side refuses a batch over a bound and never cuts a field to fit.
 
 import { isRecord } from "./guards";
+import { isAllowedJobUrl } from "./jobsites";
 
 export interface IngestJob {
   title: string;
@@ -75,6 +76,9 @@ export function ingestJobsProblem(m: Record<string, unknown>): string | null {
   for (let i = 0; i < m.jobs.length; i++) {
     const p = ingestJobProblem(m.jobs[i]);
     if (p) return `job ${i}: ${p}`;
+    if (!isAllowedJobUrl((m.jobs[i] as IngestJob).url, m.page.url as string)) {
+      return `job ${i}: url host is not allowed for page`;
+    }
   }
   return null;
 }
