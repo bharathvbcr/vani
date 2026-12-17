@@ -4,7 +4,7 @@
 // split dates and split phone numbers each become one field. Everything here
 // is realm-safe (tag names, not instanceof) because iframe elements belong to
 // another window's constructors.
-import type { FieldInfo, FieldKind } from "./types";
+import type { FieldInfo, FieldKind, MatchVia } from "./types";
 import { normalizeLabel } from "./normalize";
 import { classify } from "./classify";
 import { maxLengthOf } from "./guards";
@@ -1634,7 +1634,8 @@ export function sameValues(a: readonly string[], b: readonly string[]): boolean 
   return a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
-interface FillRecord { key: string; review: boolean; meaning: boolean; value: string[] }
+export interface FillMatch { via?: MatchVia; score?: number }
+interface FillRecord { key: string; review: boolean; meaning: boolean; value: string[]; via?: MatchVia; score?: number }
 
 /**
  * What Fill last wrote into each control: the answer's key, whether it was a review fill, and the
@@ -1729,8 +1730,12 @@ export async function asFillPass<T>(pass: () => Promise<T>): Promise<T> {
  * Remember that Fill wrote `value` into `ref` for answer `key` (`meaning`: an embedding chose it); by default the field's current
  * value. Returns the value recorded.
  */
-export function recordFill(ref: FieldRef, key: string, review: boolean, meaning = false, value: string[] = readRefValue(ref)): string[] {
-  fills.set(ref.els[0]!, { key, review, meaning, value });
+export function recordFill(ref: FieldRef, key: string, review: boolean, meaning = false, value: string[] = readRefValue(ref), match?: FillMatch): string[] {
+  fills.set(ref.els[0]!, {
+    key, review, meaning, value,
+    ...(match?.via !== undefined ? { via: match.via } : {}),
+    ...(match?.score !== undefined && Number.isFinite(match.score) ? { score: match.score } : {}),
+  });
   return value;
 }
 
@@ -1755,4 +1760,14 @@ export function writeStatus(el: Element | undefined, value: readonly string[]): 
   const rec = el ? fills.get(el) : undefined;
   if (!rec) return "none";
   return sameValues(rec.value, value) ? "held" : "changed";
+}
+
+/** Match metadata (`via`, `score`) recorded when Fill last wrote `el`, if any. Kept separate from `filledBy` so form scans carry no telemetry. */
+export function fillMatch(el: Element | undefined): FillMatch | undefined {
+  const rec = el ? fills.get(el) : undefined;
+  if (!rec || (rec.via === undefined && rec.score === undefined)) return undefined;
+  return {
+    ...(rec.via !== undefined ? { via: rec.via } : {}),
+    ...(rec.score !== undefined ? { score: rec.score } : {}),
+  };
 }
