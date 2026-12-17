@@ -38,6 +38,7 @@ import { createModalController } from "./modal";
 import { addDescribedBy, clearFieldError, clearOnInput, removeDescribedBy, setFieldError, validateFields } from "./formvalidation";
 import { handoffFocus, hasFocusWithin, observeOverflowTabindex, type OverflowTabindexController } from "./reconcile";
 import { SUPPORT_URLS, formatExtensionDiagnostics } from "./support";
+import { announce } from "./announce";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
@@ -153,6 +154,7 @@ let activeJob: JobInfo | undefined;
 let host = "";
 let mode: "mac-app" | "browser" = "browser";
 let note: string | null = null;
+let lastNativeBannerAnnouncement = "";
 let activeFilter = "all";
 let activeSort = "recent";
 
@@ -393,6 +395,15 @@ function updateMeter(c: Coverage): void {
   $("#stat-ok").textContent = m.ok;
   $("#stat-rev").textContent = m.review;
   $("#stat-unk").textContent = m.fresh;
+  const meterTrack = document.querySelector<HTMLElement>(".meter-bar-track");
+  if (meterTrack) {
+    meterTrack.setAttribute(
+      "aria-label",
+      c.found > 0
+        ? `Form readiness: ${m.badge} ready (${m.ok} ready, ${m.review} to review, ${m.fresh} new)`
+        : "Form readiness: no form fields detected",
+    );
+  }
   formFound = c.found > 0;
   const fillBtn = $("#fill") as HTMLButtonElement;
   fillBtn.disabled = !formFound || !bankReady || working.has(fillBtn);
@@ -582,11 +593,22 @@ function render(): void {
   $("#storage").textContent = (mode === "mac-app" ? "Stored by the Vani Apply Mac app." : "Stored in this browser only.") + (note ? ` ${note}` : "");
   const browserOnly = mode === "browser";
   const nativeBanner = $("#native-host-banner");
+  const wasHidden = nativeBanner?.hidden ?? true;
   if (nativeBanner) nativeBanner.hidden = !browserOnly;
   const nativeNote = $("#native-host-note");
+  const baseNote = "Answers are saved in this browser only. Open Vani Apply or follow the setup guide to sync your answer bank, tracked jobs, and tailored review.";
+  const fullNote = note ? `${baseNote} ${note}` : baseNote;
   if (nativeNote) {
-    const baseNote = "Answers are saved in this browser only. Open Vani Apply or follow the setup guide to sync your answer bank, tracked jobs, and tailored review.";
-    nativeNote.textContent = note ? `${baseNote} ${note}` : baseNote;
+    nativeNote.textContent = fullNote;
+  }
+  if (browserOnly) {
+    const bannerAnnouncement = `Not connected to Vani Apply Mac app. ${fullNote}`;
+    if (wasHidden || bannerAnnouncement !== lastNativeBannerAnnouncement) {
+      lastNativeBannerAnnouncement = bannerAnnouncement;
+      announce(bannerAnnouncement);
+    }
+  } else {
+    lastNativeBannerAnnouncement = "";
   }
   const storageActions = $("#storage-connect-actions");
   if (storageActions) storageActions.hidden = !browserOnly;
@@ -1842,6 +1864,11 @@ function renderRelevance(rel?: RelevanceResult): void {
   scoreBadge.textContent = `${rel.score}% ${scoreWord(rel).toLowerCase()}`;
   scoreBadge.className = `badge ${rel.score >= 80 ? "badge-ok" : rel.score >= 60 ? "badge-rev" : "badge-muted"}`;
 
+  const clampedScore = Math.min(100, Math.max(0, Math.round(rel.score)));
+  const scoreTrack = document.querySelector<HTMLElement>(".rel-score-bar-track");
+  if (scoreTrack) {
+    scoreTrack.setAttribute("aria-valuenow", String(clampedScore));
+  }
   const scoreBar = $("#rel-score-bar-fill");
   if (scoreBar) {
     scoreBar.style.width = `${Math.min(100, Math.max(0, rel.score))}%`;
@@ -2909,6 +2936,7 @@ $("#export").onclick = async () => {
   if (warning && warnEl) {
     warnEl.textContent = warning;
     warnEl.hidden = false;
+    announce(warning);
   }
   const url = URL.createObjectURL(new Blob([body], { type: "application/json" }));
   const a = document.createElement("a");
