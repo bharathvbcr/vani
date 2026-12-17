@@ -513,47 +513,49 @@ func truncateBytes(s string, n int) string {
 }
 
 type dupRec struct {
-	rec         ledger.Record
-	company     string
-	title       textsim.Set
-	cutTitle    textsim.Set // a cut title's words without its open bracket (cutTitleLookup), for employer postings only; nil when the same as title
-	role        string      // roleTitle: equal only for the same role, seniority and bracketed qualifier
-	normRole    string      // normRoleTitle: deterministically normalized role for job-board-to-employer title widening
-	loc         string
-	desc        string // the board's text (srcutil.SourceText), for the optional similarity
-	read        bool   // text() ran: the description was read (and shingled, if long enough)
-	shingle     textsim.Set
-	words       int
-	once        sync.Once
-	cands       []dupMatch
-	capped      bool
-	rels        []dupMatch // relatedMatches, with cands
-	relCapped   bool
-	candsReady  bool
-	full        []uint64 // fullText: the whole text's shingles, sorted
-	fullWords   int      // fullText: the whole text's length in words
-	fullDone    bool
-	body        []uint64 // bodyShingles: non-opening body shingles, sorted
-	bodyDone    bool
-	relSkipped  bool // relatedMatches: the guard left some of the lookup out
-	relSqWide   bool // relatedScan: a crowded key passed over after a squash hit
-	cutOK       bool // markCutTitles: a cut title the cut-title rule may read as one
-	plOnce      sync.Once
-	pl          *placeParse // place: the location parsed once, for boardPlaceFit
-	tier        int8        // tierEmployer or tierJobBoard (boardOfPosting)
-	board       string      // canonical job-board name (boardOfPosting); "" for tierEmployer
-	subj        subjKind    // what the stage may do to it (subjectOf)
-	urls        []string    // urlKeys: normalized identity links
-	reqs        []string    // requisitionIDs: folded, sorted union of requisition IDs
-	reqsAuth    []string    // classifyRequisitions.auth: authoritative employer requisition IDs
-	reqsStrong  []string    // classifyRequisitions.strong: key and req_id requisition IDs
-	reqsLink    []string    // classifyRequisitions.link: job numbers on non-aggregator links
-	reqsBoard   []string    // classifyRequisitions.boardLocal: board-local query-parameter listing IDs
-	fallback    posting.Key // FallbackKey(company, title, location); "" on error
-	srcDesc     string      // sourceDesc: SourceText cached without shingling
-	srcDescDone bool
-	modes       uint8 // workModes: the title's explicit work-mode bits
-	modesDone   bool
+	rec            ledger.Record
+	company        string
+	title          textsim.Set
+	cutTitle       textsim.Set // a cut title's words without its open bracket (cutTitleLookup), for employer postings only; nil when the same as title
+	role           string      // roleTitle: equal only for the same role, seniority and bracketed qualifier
+	normRole       string      // normRoleTitle: deterministically normalized role for job-board-to-employer title widening
+	loc            string
+	desc           string // the board's text (srcutil.SourceText), for the optional similarity
+	read           bool   // text() ran: the description was read (and shingled, if long enough)
+	shingle        textsim.Set
+	words          int
+	once           sync.Once
+	cands          []dupMatch
+	capped         bool
+	rels           []dupMatch // relatedMatches, with cands
+	relCapped      bool
+	candsReady     bool
+	full           []uint64 // fullText: the whole text's shingles, sorted
+	fullWords      int      // fullText: the whole text's length in words
+	fullDone       bool
+	body           []uint64 // bodyShingles: non-opening body shingles, sorted
+	bodyDone       bool
+	agencyTail     []uint64 // agencyTailShingles: trailing-half shingles for long employer agency guards, sorted
+	agencyTailDone bool
+	relSkipped     bool // relatedMatches: the guard left some of the lookup out
+	relSqWide      bool // relatedScan: a crowded key passed over after a squash hit
+	cutOK          bool // markCutTitles: a cut title the cut-title rule may read as one
+	plOnce         sync.Once
+	pl             *placeParse // place: the location parsed once, for boardPlaceFit
+	tier           int8        // tierEmployer or tierJobBoard (boardOfPosting)
+	board          string      // canonical job-board name (boardOfPosting); "" for tierEmployer
+	subj           subjKind    // what the stage may do to it (subjectOf)
+	urls           []string    // urlKeys: normalized identity links
+	reqs           []string    // requisitionIDs: folded, sorted union of requisition IDs
+	reqsAuth       []string    // classifyRequisitions.auth: authoritative employer requisition IDs
+	reqsStrong     []string    // classifyRequisitions.strong: key and req_id requisition IDs
+	reqsLink       []string    // classifyRequisitions.link: job numbers on non-aggregator links
+	reqsBoard      []string    // classifyRequisitions.boardLocal: board-local query-parameter listing IDs
+	fallback       posting.Key // FallbackKey(company, title, location); "" on error
+	srcDesc        string      // sourceDesc: SourceText cached without shingling
+	srcDescDone    bool
+	modes          uint8 // workModes: the title's explicit work-mode bits
+	modesDone      bool
 }
 
 // boardName returns the canonical job-board name for d, using the cached field
@@ -1805,6 +1807,14 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					// window score (#396).
 					if fit == placeUnnamed || a.place().side.nothing() || b.place().side.nothing() {
 						continue
+					}
+					if m.score >= NearDupDuplicate {
+						score, ok := confirmFullText(a, b, m.score, NearDupDuplicate, stop)
+						if !ok {
+							d.cut = true
+							return false
+						}
+						m.score = score
 					}
 					if m.score < NearDupDuplicate {
 						if m.contain = containment(a, b); m.contain < NearDupDuplicate {
