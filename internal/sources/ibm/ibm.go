@@ -230,6 +230,9 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 				b.Token, srcutil.ErrTooManyPostings, MaxPostings)
 		}
 	}
+	if short > 0 {
+		rows.Hold(short, shortfallWhy)
+	}
 	if err := rows.Done(); err != nil {
 		return nil, fmt.Errorf("ibm %q: %w", b.Token, err)
 	}
@@ -238,6 +241,10 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	}
 	return out, nil
 }
+
+// shortfallWhy is the shortfall's reason when pagination ends within
+// ApproxShortfall or drops shifted cross-page repeats.
+const shortfallWhy = "the listing shifted or ended short within the approximate-count allowance; stored postings are held"
 
 // confluentTitle reports whether a title names Confluent: one of its words,
 // split where the API's tokenizer splits (anything but letters, digits,
@@ -254,21 +261,15 @@ func confluentTitle(title string) bool {
 	return false
 }
 
-// shortfall is how many counted jobs a listing may fall short of its total:
-// a posting closing mid-walk moves later ones up a page, so one is skipped. A
-// hundredth, at least one; more is the listing failing.
-func shortfall(total int) int { return max(1, total/100) }
-
-// search pages one term to its total. The total counts every hit of the
-// query, so it is the stop: paging ends when from reaches it, a page with no
-// hits or no new ones before that is an incomplete listing, and a listing over
-// MaxPostings fails before any paging. It never returns a short list as if it
-// were whole.
+// search pages one term to its total using srcutil.ApproxPager. A listing over
+// MaxPostings fails before any paging; empty or zero-growth final pages within
+// ApproxShortfall finish cleanly and return the tolerated shortfall count.
 func (s *source) search(ctx context.Context, term string) (jobs []srcutil.DecodedRow[job], short int, err error) {
 	var out []srcutil.DecodedRow[job]
 	ids := map[string]bool{}
-	total, from := -1, 0
-	for page := 0; page < maxPages; page++ {
+	pager := srcutil.ApproxPager{Limit: MaxPostings}
+	from := 0
+	for page := 1; page <= maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
 		}
@@ -280,11 +281,9 @@ func (s *source) search(ctx context.Context, term string) (jobs []srcutil.Decode
 		if err != nil {
 			return nil, 0, err
 		}
-		if total < 0 {
-			if total = t; total > MaxPostings {
-				return nil, 0, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term",
-					srcutil.ErrTooManyPostings, total, MaxPostings)
-			}
+		if t > MaxPostings {
+			return nil, 0, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term",
+				srcutil.ErrTooManyPostings, t, MaxPostings)
 		}
 		rows := resp.Hits.Hits
 		added := 0
@@ -308,27 +307,21 @@ func (s *source) search(ctx context.Context, term string) (jobs []srcutil.Decode
 			out = append(out, srcutil.DecodedRow[job]{Value: *h.Value.Source})
 			added++
 		}
-		if page == 0 {
-			// A page cannot list more hits than the search counts.
-			if err := srcutil.TotalCoversRows(total, len(out)); err != nil {
-				return nil, 0, fmt.Errorf("%w: %w", ErrShape, err)
-			}
-		}
-		if total == 0 {
-			return nil, 0, nil
-		}
-		if len(rows) == 0 {
-			return nil, 0, fmt.Errorf("%w: no hits at from=%d, with %d of %d read", ErrShape, from, from, total)
-		}
 		from += len(rows)
-		if from >= total {
-			if len(out) < total-shortfall(total) {
-				return nil, 0, fmt.Errorf("%w: listed %d of the %d postings it counts", ErrShape, len(out), total)
+		dec, err := pager.Step(srcutil.PageStep{
+			Page:    page,
+			Total:   t,
+			RawRows: len(rows),
+			Added:   added,
+		})
+		if err != nil {
+			if errors.Is(err, srcutil.ErrTooManyPostings) {
+				return nil, 0, fmt.Errorf("%w; use a narrower term", err)
 			}
-			return out, max(0, total-len(out)), nil
+			return nil, 0, fmt.Errorf("%w: %w", ErrShape, err)
 		}
-		if added == 0 {
-			return nil, 0, fmt.Errorf("%w: the page at from=%d added nothing, with %d of %d read", ErrShape, from-len(rows), len(out), total)
+		if dec == srcutil.PageDone {
+			return out, pager.Tolerated(), nil
 		}
 	}
 	return nil, 0, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)

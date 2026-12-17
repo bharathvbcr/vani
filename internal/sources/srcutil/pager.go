@@ -47,24 +47,29 @@ const (
 
 // PageStep describes one fetched page for ApproxPager.
 type PageStep struct {
-	Page       int // 1-based page number
-	Total      int // total reported by this page
-	TotalPages int // 1-based total pages reported by this page (used when HasTotalPages)
-	RawRows    int // rows returned on this page before dedupe
-	Added      int // distinct new rows added from this page
+	Page       int  // 1-based page number
+	Total      int  // total reported by this page
+	TotalPages int  // 1-based total pages reported by this page (used when HasTotalPages)
+	RawRows    int  // rows returned on this page before dedupe
+	Added      int  // distinct new rows added from this page
+	FinalPage  bool // true when the API signals no next page (used when HasFinalPage)
 }
 
 // ApproxPager tracks approximate-count pagination across search-backed job
-// boards (Himalayas, Dice, Adzuna). The highest total reported so far (page
-// 1's at first) is a floor so a drifting lower total on a later page cannot
-// truncate the walk, while a higher total extends it and stays. Zero-growth or empty final pages within ApproxShortfall
-// finish cleanly without triggering a shape error.
+// boards (Himalayas, Dice, Adzuna, TikTok, Manatal, HireHive, Amazon, Jibe,
+// IBM). The highest total reported so far (page 1's at first) is a floor so a
+// drifting lower total on a later page cannot truncate the walk, while a higher
+// total extends it and stays. Zero-growth or empty final pages within
+// ApproxShortfall finish cleanly without triggering a shape error.
 type ApproxPager struct {
 	// Limit is the maximum total postings allowed before ErrTooManyPostings.
 	// Zero disables the limit check.
 	Limit int
 	// HasTotalPages indicates the API reports a 1-based TotalPages count.
 	HasTotalPages bool
+	// HasFinalPage indicates the API explicitly signals the final page via
+	// PageStep.FinalPage (e.g. has_next_page == false or next == null).
+	HasFinalPage bool
 	// AllowMidWalkRepeatPages allows a non-empty page of repeats only to
 	// continue (up to the caller's maxPages) when still outside shortfall.
 	AllowMidWalkRepeatPages bool
@@ -115,12 +120,35 @@ func (p *ApproxPager) Step(st PageStep) (PageDecision, error) {
 	if p.HasTotalPages {
 		p.lastPage = max(p.lastPage, p.wantPages, st.TotalPages)
 	}
-	if p.read >= p.target {
-		return PageDone, nil
-	}
 	sf := ApproxShortfall
 	if p.Shortfall != nil {
 		sf = p.Shortfall
+	}
+	if p.HasFinalPage {
+		if st.FinalPage {
+			if p.read >= p.target {
+				return PageDone, nil
+			}
+			short := p.target - p.read
+			if st.Page == 1 || short > sf(p.target) {
+				return PageContinue, fmt.Errorf("%w: the listing counts %d postings and ended on page %d with %d read",
+					ErrPageIncomplete, p.target, st.Page, p.read)
+			}
+			p.tolerated = short
+			return PageDone, nil
+		}
+		if p.read >= p.target {
+			return PageContinue, fmt.Errorf("%w: page %d has %d of %d read while reporting more pages",
+				ErrPageIncomplete, st.Page, p.read, p.target)
+		}
+		if st.RawRows == 0 || st.Added == 0 {
+			return PageContinue, fmt.Errorf("%w: page %d added nothing with %d of %d read",
+				ErrPageStalled, st.Page, p.read, p.target)
+		}
+		return PageContinue, nil
+	}
+	if p.read >= p.target {
+		return PageDone, nil
 	}
 	short := p.target - p.read
 	if p.HasTotalPages {
