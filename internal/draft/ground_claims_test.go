@@ -508,24 +508,33 @@ func TestGuardAtTheReplyCap(t *testing.T) {
 
 // Adversarial inputs stay linear and bounded.
 // adversarialRun times the guard over every adversarial input, each repeated
-// k times (k=4 is the full-size set).
+// k times (k=4 is the full-size set). Under the race detector, inputs are
+// scaled down by 5x so the 5 interleaved runs stay well within the wall-clock
+// ceiling while preserving the 4x growth step and 8x linear-growth check.
 func adversarialRun(k int) time.Duration {
+	div := 1
+	if raceEnabled {
+		div = 5
+	}
+	n5000 := (5000 / div) * k
+	n2500 := (2500 / div) * k
+	n1250 := (1250 / div) * k
 	start := time.Now()
-	g := seekerOnly(strings.Repeat("five ", 5000*k), strings.Repeat("PhD AWS ", 1250*k))
+	g := seekerOnly(strings.Repeat("five ", n5000), strings.Repeat("PhD AWS ", n1250))
 	for _, in := range []string{
-		strings.Repeat("five ", 5000*k),
-		strings.Repeat("thousand ", 5000*k),
-		strings.Repeat("a hundred ", 2500*k),
-		strings.Repeat("one hundred and ", 2500*k),
-		strings.Repeat("twenty-", 5000*k),
-		strings.Repeat("AWS ", 5000*k),
-		strings.Repeat("Ph.D. ", 5000*k),
-		strings.Repeat("aws ", 1250*k) + strings.Repeat("certified ", 1250*k),
-		strings.Repeat("AWS as a ", 5000*k) + "associate",
-		strings.Repeat("AWS as a developer associate. ", 1250*k),
-		strings.Repeat("MS ", 5000*k) + strings.Repeat("MS Teams ", 5000*k),
-		strings.Repeat("GPUs ", 5000*k),
-		strings.Repeat("5+ years ", 5000*k),
+		strings.Repeat("five ", n5000),
+		strings.Repeat("thousand ", n5000),
+		strings.Repeat("a hundred ", n2500),
+		strings.Repeat("one hundred and ", n2500),
+		strings.Repeat("twenty-", n5000),
+		strings.Repeat("AWS ", n5000),
+		strings.Repeat("Ph.D. ", n5000),
+		strings.Repeat("aws ", n1250) + strings.Repeat("certified ", n1250),
+		strings.Repeat("AWS as a ", n5000) + "associate",
+		strings.Repeat("AWS as a developer associate. ", n1250),
+		strings.Repeat("MS ", n5000) + strings.Repeat("MS Teams ", n5000),
+		strings.Repeat("GPUs ", n5000),
+		strings.Repeat("5+ years ", n5000),
 	} {
 		g.ungrounded(in)
 	}

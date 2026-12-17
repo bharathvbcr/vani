@@ -66,9 +66,14 @@ jobs:
 
       - name: Scan the root, decide and rkb modules
         run: |
-          govulncheck ./...
-          GOWORK=off govulncheck -C decide ./...
-          GOWORK=off govulncheck -C rkb ./...
+          status=0
+          echo "=== Scanning root module ==="
+          govulncheck ./... || status=$?
+          echo "=== Scanning decide module ==="
+          GOWORK=off govulncheck -C decide ./... || status=$?
+          echo "=== Scanning rkb module ==="
+          GOWORK=off govulncheck -C rkb ./... || status=$?
+          exit "$status"
 
   bun-audit:
     runs-on: ubuntu-latest

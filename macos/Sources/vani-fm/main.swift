@@ -59,18 +59,6 @@ func classify(_ error: Error) -> Decider.Failure {
         @unknown default: return .other
         }
     }
-    if #available(macOS 27.0, *), let e = error as? LanguageModelError {
-        switch e {
-        case .refusal: return .refusal
-        case .guardrailViolation: return .guardrail
-        case .contextSizeExceeded: return .contextSize
-        case .unsupportedLanguageOrLocale: return .unsupportedLocale
-        case .rateLimited: return .rateLimited
-        case .timeout: return .timeout
-        case .unsupportedCapability, .unsupportedTranscriptContent, .unsupportedGenerationGuide: return .decoding
-        @unknown default: return .other
-        }
-    }
     return .other
 }
 
@@ -93,7 +81,7 @@ func ask(_ req: Decider.Request) async -> Decider.Reply {
         let session = LanguageModelSession(model: model, instructions: Decider.sessionInstructions(for: req))
         let response = try await session.respond(
             to: Decider.prompt(for: req), schema: schema,
-            options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 48))
+            options: GenerationOptions(sampling: .greedy, maximumResponseTokens: 48))
         let picked = try? response.content.value(String.self, forProperty: "kind")
         return Decider.reply(choice: picked, options: req.options)
     } catch {
