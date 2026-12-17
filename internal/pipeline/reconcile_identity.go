@@ -329,8 +329,18 @@ func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorP
 	return "", "", false
 }
 
-// urlClaim finds the unique live ATS-keyed record claiming p's identity links.
-// When multiple open ATS-keyed records share a link, it resolves to the unique
+// canClaimURL reports whether a posting with key k and optional sourceHost is
+// eligible to claim or demote exact-URL matches during reconciliation.
+// Non-weak (ATS-keyed) postings are always eligible; weakly keyed postings are
+// eligible only when they are employer careers pages (posting.Page with
+// tierEmployer), keeping aggregator scrapes and fallback keys guarded.
+func canClaimURL(k posting.Key, sourceHost string) bool {
+	return !weakKey(k) || (k.ATS() == posting.Page && tierOfPosting(k, sourceHost) == tierEmployer)
+}
+
+// urlClaim finds the unique live URL-eligible record claiming p's identity
+// links (any ATS-keyed record, or an employer careers page pg:*). When
+// multiple open URL-eligible records share a link, it resolves to the unique
 // open tierEmployer claimant if every other open claimant on that link is an
 // unworked Digested tierJobBoard record waiting for handoff under policy. Two
 // of p's links naming different records name none, and two records carrying
@@ -344,14 +354,15 @@ func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posti
 	for _, u := range urlKeys(p) {
 		var open []posting.Key
 		for _, k := range idx.byURL[u] {
-			if k == p.Key || weakKey(k) || closed(idx.info[k].status) {
+			in := idx.info[k]
+			if k == p.Key || !canClaimURL(k, in.sourceHost) || closed(in.status) {
 				continue
 			}
 			// A record in another country is another job at the link: it
 			// is neither p's claimant nor a rival that makes the link
 			// ambiguous (a Canadian copy left Live beside the US employer
 			// must not keep a later US copy from folding onto it).
-			if conflictingCountries(pCountries, idx.info[k].countries) {
+			if conflictingCountries(pCountries, in.countries) {
 				continue
 			}
 			open = append(open, k)
@@ -411,15 +422,19 @@ func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posti
 }
 
 // urlTwin is rule 1. Two of p's links naming different records name none.
-// An employer-tier posting beats a job-board record that does not retain
-// immutable survivor status under policy (markURLTwins demotes non-terminal
-// job-board records when an ATS-keyed p is written live; unworked Digested
-// job-board records wait for handoff in AnnotateNearDuplicates). That holds for
-// a weakly keyed employer careers page too: it stays live beside such a record
-// rather than folding onto it, as wrong-way repair would reopen it (PR #379).
+// An employer-tier posting (ATS-keyed or an employer careers page pg:*) beats
+// a job-board record that does not retain immutable survivor status under
+// policy (markURLTwins demotes non-terminal job-board records when p is
+// written live; unworked Digested job-board records wait for handoff in
+// AnnotateNearDuplicates). An arriving non-weak employer ATS posting never
+// folds onto a weak employer careers page (pg:*), preserving ATS-over-Page
+// employer precedence so markURLTwins can demote the page instead.
 func urlTwin(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
 	found, ok := urlClaim(p, idx, policy)
 	if !ok {
+		return "", false
+	}
+	if !weakKey(p.Key) && weakKey(found) && tierOfPosting(p.Key, p.SourceHost) == tierEmployer {
 		return "", false
 	}
 	if tierOfPosting(p.Key, p.SourceHost) < identityTier(found, idx.info[found].status, idx.info[found].sourceHost, p.Key, policy) {
@@ -428,23 +443,27 @@ func urlTwin(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (postin
 	return found, true
 }
 
-// markURLTwins is rule 1 from the other side: an employer-tier ATS posting p
-// written live beats every non-terminal, unprotected job-board record and
-// weakly keyed copy that shares one of its identity links, demoting those
-// records to p's duplicates with their children reparented in the same batch.
-// A link that another open non-weak employer-tier record (or a non-weak
-// job-board record that retains survivor status under policy) also claims
-// identifies no one and demotes nothing, as in urlClaim. Unlike urlClaim,
-// several job-board or weak copies claiming one link do not make it ambiguous
-// here: p is the employer's own posting at that link, so each of them is a
-// copy of it, unless its requisition ids and p's are both non-empty and
-// disjoint (conflictingRequisitions) or their canonical countries are both
-// non-empty and disjoint (conflictingCountries), which names another job (two
-// job-board copies left split by earlier runs are the common case: one listing
-// never sees its own writes). Digested records are left untouched
+// markURLTwins is rule 1 from the other side: a URL-eligible employer-tier
+// posting p (ATS-keyed or an employer careers page pg:*) written live beats
+// every non-terminal, unprotected job-board record and weakly keyed copy that
+// shares one of its identity links, demoting those records to p's duplicates
+// with their children reparented in the same batch. A link that another open
+// non-weak employer-tier record (or a non-weak job-board record that retains
+// survivor status under policy) also claims identifies no one and demotes
+// nothing, as in urlClaim; when p itself is a weak employer careers page,
+// another open employer careers page on the same link also blocks demotion,
+// whereas a non-weak employer ATS posting still demotes an unprotected
+// employer careers page. Unlike urlClaim, several job-board or weak copies
+// claiming one link do not make it ambiguous here: p is the employer's own
+// posting at that link, so each of them is a copy of it, unless its
+// requisition ids and p's are both non-empty and disjoint
+// (conflictingRequisitions) or their canonical countries are both non-empty
+// and disjoint (conflictingCountries), which names another job (two job-board
+// copies left split by earlier runs are the common case: one listing never
+// sees its own writes). Digested records are left untouched
 // (blocksExactDemotion) so handoff waits until p is Digested.
 func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorPolicy) (int, error) {
-	if weakKey(p.Key) || tierOfPosting(p.Key, p.SourceHost) != tierEmployer {
+	if !canClaimURL(p.Key, p.SourceHost) || tierOfPosting(p.Key, p.SourceHost) != tierEmployer {
 		return 0, nil
 	}
 	var cands []posting.Key
@@ -465,7 +484,7 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 			if conflictingCountries(pCountries, in.countries) {
 				continue
 			}
-			if !weakKey(k) && identityTier(k, in.status, in.sourceHost, p.Key, policy) <= tierEmployer {
+			if canClaimURL(k, in.sourceHost) && (!weakKey(k) || weakKey(p.Key)) && identityTier(k, in.status, in.sourceHost, p.Key, policy) <= tierEmployer {
 				blocked = true // another employer-tier claim: the link identifies no one
 				break
 			}

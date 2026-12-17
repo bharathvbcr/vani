@@ -556,10 +556,10 @@ func TestEmployerATSBeatsNonTerminalUnprotectedJobBoard(t *testing.T) {
 			})
 		}
 	})
-	// From PR #362: a job-board posting that arrives after a weakly keyed
-	// employer page with the same tuple and link does not demote that page
-	// (markWeakTwins); wrong-way repair would only reopen it.
-	t.Run("live_job_board_arriving_after_weak_employer_page_does_not_demote_it", func(t *testing.T) {
+	// An employer careers page (pg:*, tierEmployer) claims its exact URL in
+	// urlClaim, so a job-board copy arriving afterward folds onto it as a
+	// Duplicate during Reconcile without waiting for AnnotateNearDuplicates.
+	t.Run("live_job_board_arriving_after_weak_employer_page_folds_onto_it", func(t *testing.T) {
 		l := openLedger(t)
 		acmePageBoard := sources.Board{ATS: posting.Page, Token: "acme", Company: "Acme"}
 		pg := posting.Posting{
@@ -570,10 +570,11 @@ func TestEmployerATSBeatsNonTerminalUnprotectedJobBoard(t *testing.T) {
 		jb := dcJob(t, "100", "Staff Engineer", "Remote", sharedURL)
 		reconcileOne(t, l, acmePageBoard, t0, pg)
 		s := reconcileOne(t, l, dcBoard, t0.Add(time.Hour), jb)
-		if s.New != 1 || s.Duplicate != 0 {
-			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		if s.New != 0 || s.Duplicate != 1 || s.ListedDuplicate != 1 {
+			t.Fatalf("summary %+v, want New=0 Duplicate=1 ListedDuplicate=1", s)
 		}
-		wantLive(t, l, pg.Key, jb.Key)
+		wantLive(t, l, pg.Key)
+		wantDuplicate(t, l, jb.Key, pg.Key)
 	})
 
 	t.Run("live_job_board_arriving_after_weak_job_board_scrape_still_demotes_it", func(t *testing.T) {
@@ -981,19 +982,20 @@ func TestWeakKeyEmployerURLTwinRespectsJobBoardPrecedence(t *testing.T) {
 		}
 	}
 
-	t.Run("pg employer does not fold onto Live unprotected job-board copy (same url and tuple)", func(t *testing.T) {
+	t.Run("pg employer demotes Live unprotected job-board copy (same url and tuple)", func(t *testing.T) {
 		l := openLedger(t)
 		jb := dcJob(t, "100", "Staff Engineer", "Remote")
 		reconcileOne(t, l, dcBoard, t0, jb)
 
 		pg := pgJob(t, "Staff Engineer", "Remote", words("duty", 100))
 		s := reconcileOne(t, l, pageBoard, t0.Add(time.Hour), pg)
-		if s.New != 1 || s.Duplicate != 0 {
-			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		if s.New != 1 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
 		}
-		wantLive(t, l, pg.Key, jb.Key)
+		wantLive(t, l, pg.Key)
+		wantDuplicate(t, l, jb.Key, pg.Key)
 
-		// NearDupStage reports zero wrong-way repairs and folds the job-board copy onto pg.
+		// NearDupStage reports zero wrong-way repairs and keeps pg Live with jb Duplicate.
 		rep := annotate(t, l, t0.Add(2*time.Hour), NearDupOptions{})
 		if rep.WrongWayRepaired != 0 {
 			t.Fatalf("report %+v, want WrongWayRepaired=0", rep)
@@ -1114,6 +1116,165 @@ func TestWeakKeyEmployerURLTwinRespectsJobBoardPrecedence(t *testing.T) {
 		}
 		wantLive(t, l, jb.Key)
 		wantDuplicate(t, l, li.Key, jb.Key)
+	})
+
+	t.Run("pg employer demotes Live job-board copy and reparents duplicate children", func(t *testing.T) {
+		l := openLedger(t)
+		hmBoard := sources.Board{ATS: posting.Himalayas, Token: "ml", Company: "Himalayas"}
+		jb := dcJob(t, "100", "Staff Engineer", "Remote")
+		reconcileOne(t, l, dcBoard, t0, jb)
+
+		// Child folded onto jb via shared URL.
+		childKey := boardKey(t, "hm", "h1")
+		child := posting.Posting{
+			Key: childKey, ATS: posting.Himalayas, Company: "Acme",
+			Title: "Platform Lead", Location: "Berlin", URL: sharedURL, Description: "d",
+		}
+		reconcileOne(t, l, hmBoard, t0.Add(time.Minute), child)
+		wantDuplicate(t, l, childKey, jb.Key)
+
+		// Transitive grandchild pointing at child.
+		grandKey := posting.Key("pg:www-indeed-com-scrape:9")
+		grand := posting.Posting{
+			Key: grandKey, ATS: posting.Page, Company: "Acme",
+			Title: "Staff Engineer", Location: "Remote", URL: "https://indeed.example/9", Description: "d",
+		}
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t0.Add(2 * time.Minute), Key: grandKey, Status: posting.Duplicate, Posting: &grand,
+			Annotations: map[string]string{DuplicateOfKey: string(childKey)},
+			Reason:      "legacy child",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Employer careers page arrives with the same URL: markURLTwins demotes jb
+		// and reparents both child and grandchild directly onto pg.
+		pg := pgJob(t, "Staff Engineer", "Remote", "d")
+		s := reconcileOne(t, l, pageBoard, t0.Add(time.Hour), pg)
+		if s.New != 1 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
+		}
+		wantLive(t, l, pg.Key)
+		wantDuplicate(t, l, jb.Key, pg.Key)
+		wantDuplicate(t, l, childKey, pg.Key)
+		wantDuplicate(t, l, grandKey, pg.Key)
+	})
+
+	t.Run("ReconcilePartial folds exact-URL job-board copy onto arriving pg employer", func(t *testing.T) {
+		l := openLedger(t)
+		jb := dcJob(t, "100", "Staff Engineer", "Remote")
+		reconcileOne(t, l, dcBoard, t0, jb)
+
+		pg := pgJob(t, "Staff Engineer", "Remote", "d")
+		rc := NewReconciler(l)
+		s, err := rc.ReconcilePartial(ctx, pageBoard, []posting.Posting{pg}, t0.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.New != 1 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
+		}
+		wantLive(t, l, pg.Key)
+		wantDuplicate(t, l, jb.Key, pg.Key)
+	})
+
+	t.Run("rival open pg employer blocks markURLTwins on shared URL", func(t *testing.T) {
+		l := openLedger(t)
+		jb := dcJob(t, "100", "Staff Engineer", "Remote")
+		reconcileOne(t, l, dcBoard, t0, jb)
+
+		// Seed a rival open pg: employer page already on the same URL (e.g. from
+		// an earlier run or protected state) so two employer pages claim the URL.
+		rivalKey := posting.Key("pg:careers-acme-com:rival-1")
+		rival := posting.Posting{
+			Key: rivalKey, ATS: posting.Page, SourceHost: "careers.acme.com",
+			Company: "Acme", Title: "Staff Engineer", Location: "Remote",
+			URL: sharedURL, Description: "d",
+		}
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: rivalKey,
+			Status: posting.Live, Posting: &rival,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// A second pg: employer page arrives on the same URL. Because jb (Live)
+		// and rival (Live) are both open on sharedURL, urlClaim sees len(open)==2
+		// with a non-Digested job board -> ambiguous -> pg2 is written Live, and
+		// markURLTwins sees rival (another open tierEmployer pg:) -> blocked,
+		// leaving jb untouched.
+		pg2 := pgJob(t, "Staff Engineer", "Remote", "d")
+		s := reconcileOne(t, l, pageBoard, t0.Add(time.Hour), pg2)
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, pg2.Key, rivalKey, jb.Key)
+	})
+
+	t.Run("pg employer respects disjoint requisitions and conflicting countries", func(t *testing.T) {
+		t.Run("disjoint_requisitions", func(t *testing.T) {
+			l := openLedger(t)
+			reqURL := "https://acme.example/careers/jobs/12345"
+			jbKey, err := posting.DiceKey("dice", "req-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			jb := posting.Posting{
+				Key: jbKey, ATS: posting.Dice, Company: "Acme", Title: "Staff Engineer", Location: "Remote",
+				URL: reqURL + "?req_id=REQ-1001", Description: "d",
+			}
+			reconcileOne(t, l, dcBoard, t0, jb)
+
+			pgKey, err := posting.PageKey(pageBoard.Token, reqURL+"?req_id=REQ-2002")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pg := posting.Posting{
+				Key: pgKey, ATS: posting.Page, Company: "Acme",
+				Title: "Staff Engineer", Location: "Remote",
+				URL: reqURL + "?req_id=REQ-2002", Description: "d",
+			}
+			s := reconcileOne(t, l, pageBoard, t0.Add(time.Hour), pg)
+			if s.New != 1 || s.Duplicate != 0 {
+				t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+			}
+			wantLive(t, l, jb.Key, pg.Key)
+		})
+
+		t.Run("conflicting_countries", func(t *testing.T) {
+			l := openLedger(t)
+			jb := dcJob(t, "100", "Staff Engineer", "Toronto, Canada")
+			reconcileOne(t, l, dcBoard, t0, jb)
+
+			pg := pgJob(t, "Staff Engineer", "Austin, TX, USA", "d")
+			s := reconcileOne(t, l, pageBoard, t0.Add(time.Hour), pg)
+			if s.New != 1 || s.Duplicate != 0 {
+				t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+			}
+			wantLive(t, l, jb.Key, pg.Key)
+		})
+	})
+
+	t.Run("posting.Other fallback key does not claim or demote job-board copy by URL", func(t *testing.T) {
+		l := openLedger(t)
+		otherBoard := sources.Board{ATS: posting.Other, Token: "acme-other", Company: "Acme"}
+		fk, err := posting.FallbackKey("Acme", "Staff Engineer", "Remote")
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := posting.Posting{
+			Key: fk, ATS: posting.Other, Company: "Acme", Title: "Staff Engineer", Location: "Remote",
+			URL: sharedURL, Description: "d",
+		}
+		reconcileOne(t, l, otherBoard, t0, other)
+
+		// Arriving job-board copy with different tuple does not fold onto posting.Other via URL.
+		jb := dcJob(t, "100", "Platform Lead", "Berlin")
+		s := reconcileOne(t, l, dcBoard, t0.Add(time.Hour), jb)
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, other.Key, jb.Key)
 	})
 }
 
