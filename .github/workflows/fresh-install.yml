@@ -10,6 +10,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 permissions:
@@ -17,14 +18,90 @@ permissions:
 
 concurrency:
   group: fresh-install-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_ubuntu: ${{ steps.filter.outputs.run_ubuntu }}
+      run_macos: ${{ steps.filter.outputs.run_macos }}
+      matrix_os: ${{ steps.filter.outputs.matrix_os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Detect Go changes and macOS label override
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HAS_MACOS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'run-macos-ci') }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "Non-PR event ($EVENT_NAME): running fresh-install on ubuntu-latest and macos-latest."
+            echo "run_ubuntu=true" >> "$GITHUB_OUTPUT"
+            echo "run_macos=true" >> "$GITHUB_OUTPUT"
+            echo 'matrix_os=["ubuntu-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -z "$BASE_SHA" ]; then
+            echo "Missing pull_request.base.sha" >&2
+            exit 1
+          fi
+
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            if [ -n "${GITHUB_TOKEN:-}" ]; then
+              AUTH_B64="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+              git -c "http.${GITHUB_SERVER_URL:-https://github.com}/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" \
+                fetch --no-tags --depth=1 origin "$BASE_SHA"
+            else
+              git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            fi
+          fi
+
+          CHANGED_FILES="$(git diff --no-renames --name-only "$BASE_SHA" HEAD)"
+          if printf '%s\n' "$CHANGED_FILES" | grep -Eq '(^|/)[^/]+\.go$|^(cmd/|internal/|decide/|rkb/|go\.(mod|sum)$|scripts/(bootstrap\.sh|deps\.lock|test\.sh|sync-aggregator-hosts\.mjs)$|extension/test/vectors/|\.github/workflows/fresh-install\.yml$)'; then
+            RUN_UBUNTU="true"
+          else
+            RUN_UBUNTU="false"
+          fi
+
+          if [ "$HAS_MACOS_LABEL" = "true" ]; then
+            RUN_MACOS="true"
+          else
+            RUN_MACOS="false"
+          fi
+
+          if [ "$RUN_UBUNTU" = "true" ] && [ "$RUN_MACOS" = "true" ]; then
+            MATRIX_OS='["ubuntu-latest","macos-latest"]'
+          elif [ "$RUN_UBUNTU" = "true" ]; then
+            MATRIX_OS='["ubuntu-latest"]'
+          elif [ "$RUN_MACOS" = "true" ]; then
+            MATRIX_OS='["macos-latest"]'
+          else
+            MATRIX_OS='[]'
+          fi
+
+          echo "run_ubuntu=${RUN_UBUNTU} run_macos=${RUN_MACOS} matrix_os=${MATRIX_OS}"
+          echo "run_ubuntu=${RUN_UBUNTU}" >> "$GITHUB_OUTPUT"
+          echo "run_macos=${RUN_MACOS}" >> "$GITHUB_OUTPUT"
+          echo "matrix_os=${MATRIX_OS}" >> "$GITHUB_OUTPUT"
+
   fresh-install:
+    needs: [changes]
+    if: needs.changes.outputs.run_ubuntu == 'true' || needs.changes.outputs.run_macos == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.matrix_os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -75,3 +152,30 @@ jobs:
           # go test -v prints a test's messages above its --- FAIL line, so show both sides.
           grep -h -B 25 -A 5 -E '^\s*--- FAIL|^panic:' tmp/test-runs/latest/go*.log || true
           tail -n 20 tmp/test-runs/latest/go*.log || true
+
+  fresh-install-gate:
+    needs: [changes, fresh-install]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify fresh-install gate result
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          FRESH_INSTALL_RESULT: ${{ needs.fresh-install.result }}
+        run: |
+          set -euo pipefail
+          echo "changes=${CHANGES_RESULT} fresh-install=${FRESH_INSTALL_RESULT}"
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "changes job did not succeed (result: ${CHANGES_RESULT})" >&2
+            exit 1
+          fi
+          case "$FRESH_INSTALL_RESULT" in
+            success|skipped)
+              exit 0
+              ;;
+            *)
+              echo "fresh-install job did not pass (result: ${FRESH_INSTALL_RESULT})" >&2
+              exit 1
+              ;;
+          esac
