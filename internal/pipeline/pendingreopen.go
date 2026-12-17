@@ -346,7 +346,7 @@ func (s *SightingReopen) event(l ledger.Ledger, rec ledger.Record, listed postin
 	sc.TitleOnly = e.Class == reopenClassTitle
 	sc.RefreshUnjudged = e.Class == reopenClassRefresh
 	var ev ledger.Event
-	switch c := planPolicyDrop(l, r, s.Policy, sc); c {
+	switch c, _ := planPolicyDrop(l, r, s.Policy, sc); c {
 	case dropTitle:
 		ev = reopenEvent(r, now, reasonTitleDrop+", listed again")
 	case dropFresh:

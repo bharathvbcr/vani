@@ -187,6 +187,10 @@ type ReopenScope struct {
 	// still drop on its value stays dropped and counted. At most
 	// MaxRefreshUnjudged per call.
 	RefreshUnjudged bool
+	// Protect resolves mark protection (user-marked or fail-open when marks
+	// are unreadable) so policy retriage does not keep protected postings
+	// dropped on deterministic exclusions or title rules. Nil protects nothing.
+	Protect ProtectionResolver
 }
 
 // reachable reports whether a reopened k would be in a listing's care: on a
@@ -251,6 +255,15 @@ func WatchedBy(boards []sources.Board) func(posting.Key) bool {
 	}
 }
 
+// PolicyBypass records a protected posting that policy retriage let back while
+// bypassing a deterministic exclusion or title rule.
+type PolicyBypass struct {
+	Key        posting.Key    `json:"key"`
+	Protection ProtectionMode `json:"protection"`
+	Backend    string         `json:"backend"`
+	Reason     string         `json:"reason"`
+}
+
 // PolicyReopen is what RetriagePolicyDrops returned (or, in a dry run, would
 // return), by the class of the drop, and what it left dropped and why. The
 // class lists hold every posting let back, reopened now or deferred (see
@@ -296,6 +309,10 @@ type PolicyReopen struct {
 	// (and an exclusion may read it), so they stay dropped; they do not stop
 	// the others.
 	Unreadable int
+	// Bypassed lists the returned postings whose deterministic exclusion or
+	// title rule match was bypassed because the posting was protected (marked,
+	// or unreadable marks failing open).
+	Bypassed []PolicyBypass
 }
 
 // Returned is how many postings were let back, now or deferred (or would
@@ -322,6 +339,7 @@ func RetriagePolicyDrops(ctx context.Context, l ledger.Ledger, now time.Time, p 
 		return out, errors.New("pipeline: a deferring reopen needs somewhere to keep its pending reopens")
 	}
 	class := map[posting.Key]dropClass{}
+	bypassed := map[posting.Key]PolicyBypass{}
 	refreshLeft := MaxRefreshUnjudged
 	added := 0 // pending reopens this call adds (a dry run adds none to Pending)
 	add := func(k posting.Key, c dropClass) {
@@ -337,7 +355,7 @@ func RetriagePolicyDrops(ctx context.Context, l ledger.Ledger, now time.Time, p 
 		}
 	}
 	keys, unreadable, err := reopenEach(ctx, l, dryRun, func(r ledger.Record) (ledger.Event, bool) {
-		c := planPolicyDrop(l, r, p, sc)
+		c, evalOut := planPolicyDrop(l, r, p, sc)
 		switch c {
 		case dropTitle, dropModel, dropFresh, dropRefresh:
 		case dropUnjudged:
@@ -370,6 +388,14 @@ func RetriagePolicyDrops(ctx context.Context, l ledger.Ledger, now time.Time, p 
 				refreshLeft--
 			}
 			add(r.Key, c)
+			if evalOut.Bypassed {
+				out.Bypassed = append(out.Bypassed, PolicyBypass{
+					Key:        r.Key,
+					Protection: evalOut.Protection,
+					Backend:    evalOut.BypassedBackend,
+					Reason:     evalOut.BypassedReason,
+				})
+			}
 			out.Deferred = append(out.Deferred, r.Key)
 			if dryRun {
 				added++
@@ -386,6 +412,14 @@ func RetriagePolicyDrops(ctx context.Context, l ledger.Ledger, now time.Time, p 
 			refreshLeft--
 		}
 		class[r.Key] = c
+		if evalOut.Bypassed {
+			bypassed[r.Key] = PolicyBypass{
+				Key:        r.Key,
+				Protection: evalOut.Protection,
+				Backend:    evalOut.BypassedBackend,
+				Reason:     evalOut.BypassedReason,
+			}
+		}
 		switch c {
 		case dropModel:
 			return keepReadingEvent(l, r, p, now), true
@@ -396,6 +430,9 @@ func RetriagePolicyDrops(ctx context.Context, l ledger.Ledger, now time.Time, p 
 	out.Unreadable += unreadable
 	for _, k := range keys {
 		add(k, class[k])
+		if b, ok := bypassed[k]; ok {
+			out.Bypassed = append(out.Bypassed, b)
+		}
 	}
 	return out, err
 }
@@ -429,33 +466,36 @@ const (
 
 // planPolicyDrop classifies r under p and sc. It is the one selector for both
 // kinds of drop, for a dry run and a real one alike.
-func planPolicyDrop(l ledger.Ledger, r ledger.Record, p DropPolicy, sc ReopenScope) dropClass {
+func planPolicyDrop(l ledger.Ledger, r ledger.Record, p DropPolicy, sc ReopenScope) (dropClass, PolicyEvalOutcome) {
 	if r.Status != posting.Dropped {
-		return dropStays
+		return dropStays, PolicyEvalOutcome{}
 	}
+	mode := sc.Protect.Mode(r.Key)
 	backend := r.Annotations[ledger.AnnTriagePrefix+"backend"]
 	var c dropClass
 	switch {
 	case backend == TitleBackend:
-		// l.All() hands a dropped record back without its body, and a staff
-		// reading is set aside when the description states fewer than staff
-		// years: judged on an empty description it would stay dropped for
-		// ever. Read the body (one bounded read) only when the verdict can
-		// depend on it; one that cannot be read back is not judged.
-		tr := r
-		if r.BodyEvicted && p.titleReadsStaff(r.Posting.Title) {
-			if tr = ledger.Full(l, r); tr.BodyEvicted {
-				return dropStays
+		if !mode.Protected() {
+			// l.All() hands a dropped record back without its body, and a staff
+			// reading is set aside when the description states fewer than staff
+			// years: judged on an empty description it would stay dropped for
+			// ever. Read the body (one bounded read) only when the verdict can
+			// depend on it; one that cannot be read back is not judged.
+			tr := r
+			if r.BodyEvicted && p.titleReadsStaff(r.Posting.Title) {
+				if tr = ledger.Full(l, r); tr.BodyEvicted {
+					return dropStays, PolicyEvalOutcome{}
+				}
 			}
-		}
-		if _, _, still := p.EvaluateTitle(tr.Posting.Title, tr.Posting.Description); still {
-			return dropStays
+			if _, _, still := p.EvaluateTitle(tr.Posting.Title, tr.Posting.Description); still {
+				return dropStays, PolicyEvalOutcome{}
+			}
 		}
 		c = dropTitle
 	case backend == ExcludeBackend || r.Annotations[AnnExcluded] != "":
-		return dropStays // ApplyExclusions owns these
+		return dropStays, PolicyEvalOutcome{} // ApplyExclusions owns these
 	case sc.TitleOnly:
-		return dropStays
+		return dropStays, PolicyEvalOutcome{}
 	default:
 		switch {
 		case sc.judged(p, r.Annotations):
@@ -472,19 +512,19 @@ func planPolicyDrop(l ledger.Ledger, r ledger.Record, p DropPolicy, sc ReopenSco
 				switch {
 				case tr.BodyEvicted && st == posting.Dropped:
 					// Its text cannot be read back: never judged on an empty one.
-					return dropStays
+					return dropStays, PolicyEvalOutcome{}
 				case !tr.BodyEvicted:
 					st, _ = p.EvaluateForDescription(ans, tr.Posting.Description)
 				}
 			}
 			if st == posting.Dropped {
-				return dropStays
+				return dropStays, PolicyEvalOutcome{}
 			}
 			c = dropModel
 		case sc.RefreshUnjudged && !p.namesAValueOf(answerFromAnnotations(r.Annotations)):
 			c = dropRefresh
 		default:
-			return dropUnjudged
+			return dropUnjudged, PolicyEvalOutcome{}
 		}
 	}
 	// Reopening to a status that keeps its body needs the body back, and an
@@ -496,26 +536,29 @@ func planPolicyDrop(l ledger.Ledger, r ledger.Record, p DropPolicy, sc ReopenSco
 	if full.BodyEvicted {
 		switch {
 		case !sc.reachable(r.Key):
-			return dropStale
+			return dropStale, PolicyEvalOutcome{}
 		case sc.deferred(r.Key):
-			return c
+			return c, p.EvaluatePostingWithProtection(r.Posting, mode)
 		}
-		return dropUnreadable
+		return dropUnreadable, PolicyEvalOutcome{}
 	}
 	// A fresh triage applies the exclusions and title rules before any
-	// backend: what they drop now stays dropped, title drops included.
-	if _, _, dropped := p.EvaluatePosting(full.Posting); dropped {
-		return dropStays
+	// backend: what they drop now stays dropped for unprotected postings,
+	// while protected postings (marked, or unreadable marks failing open)
+	// bypass deterministic drops and record bypass metadata.
+	evalOut := p.EvaluatePostingWithProtection(full.Posting, mode)
+	if evalOut.Dropped {
+		return dropStays, PolicyEvalOutcome{}
 	}
 	// Only now, with the rules agreed it may come back, does its board count:
 	// a drop the rules still hold is not stale.
 	if !sc.reachable(r.Key) {
-		return dropStale
+		return dropStale, PolicyEvalOutcome{}
 	}
 	if c == dropModel && textMoved(full.Posting, r.Annotations) {
 		c = dropFresh
 	}
-	return c
+	return c, evalOut
 }
 
 // textMoved reports whether a reading's bound text (triage.*_sha256, written

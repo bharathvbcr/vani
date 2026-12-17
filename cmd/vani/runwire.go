@@ -375,7 +375,9 @@ func (w *wired) runOnce(ctx context.Context) error {
 			_, _ = w.drainSpool(ctx)
 		},
 		Boards: func(ctx context.Context) (pipeline.BoardCounts, error) {
-			protect = w.markProtector()
+			protectMode := w.markProtection()
+			protect = protectMode.Bool()
+			runner.ProtectMode = protectMode
 			runner.Protect = protect
 			deps, err := w.defaultSourceDeps(d)
 			if err != nil {
@@ -854,7 +856,9 @@ func (w *wired) pollInbox(ctx context.Context) (err error) {
 		return nil
 	}
 	defer stop()
-	protect := w.markProtector()
+	protectMode := w.markProtection()
+	protect := protectMode.Bool()
+	runner.ProtectMode = protectMode
 	runner.Protect = protect
 	_, err = pipeline.Advance(ctx, w.advancePlan(kindInbox, runner.Policy, protect), pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
 	w.warnShadowNotes(runner)
@@ -919,9 +923,15 @@ func (w *wired) restoreReport(s reportState) {
 // with a function that receives the records it would have advanced.
 var testHookAdvanceNew func(ctx context.Context, recs []ledger.Record) error
 
+// markProtection resolves each posting's mark protection mode (marked,
+// fail-open on unreadable marks, or none).
+func (w *wired) markProtection() pipeline.ProtectionResolver {
+	return protectMarkedMode(w.stateDir, w.warnf)
+}
+
 // markProtector says which postings the user marked, which dedupe must never
 // demote to Duplicate (protectMarked).
-func (w *wired) markProtector() func(posting.Key) bool { return protectMarked(w.stateDir, w.warnf) }
+func (w *wired) markProtector() func(posting.Key) bool { return w.markProtection().Bool() }
 
 // storedFor is every posting the ledger holds under b, whatever its status:
 // what an adapter may reuse instead of fetching again.

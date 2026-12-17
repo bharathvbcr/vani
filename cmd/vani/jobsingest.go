@@ -1363,15 +1363,29 @@ func drainInbox(ctx context.Context, led ledger.Ledger, stateDir string, labelDi
 	return res, err
 }
 
+// protectMarkedMode says why each posting is protected from dedupe demotion
+// and deterministic prefilter drops: ProtectionMarked for user-marked keys,
+// ProtectionFailOpen for every key when marks cannot be read (so no marked
+// posting is demoted or dropped during an outage), and ProtectionNone
+// otherwise. Only the marks are read, never the notes.
+func protectMarkedMode(stateDir string, warnf func(string, ...any)) pipeline.ProtectionResolver {
+	m, err := marks.ReadMarks(marks.Dir(stateDir))
+	if err != nil {
+		warnf("marks unreadable; dedupe will not demote, and prefilter rules will not drop, any existing posting: %v", err)
+		return func(posting.Key) pipeline.ProtectionMode { return pipeline.ProtectionFailOpen }
+	}
+	return func(k posting.Key) pipeline.ProtectionMode {
+		if _, ok := m[k]; ok {
+			return pipeline.ProtectionMarked
+		}
+		return pipeline.ProtectionNone
+	}
+}
+
 // protectMarked says which postings the user marked, which dedupe must never
 // demote to Duplicate. Only the marks are read, never the notes. If the marks
 // cannot be read every posting counts as marked: a check that could not run
 // must not let a mark be demoted.
 func protectMarked(stateDir string, warnf func(string, ...any)) func(posting.Key) bool {
-	m, err := marks.ReadMarks(marks.Dir(stateDir))
-	if err != nil {
-		warnf("marks unreadable; dedupe will not demote, and exclusions will not drop, any existing posting: %v", err)
-		return func(posting.Key) bool { return true }
-	}
-	return func(k posting.Key) bool { _, ok := m[k]; return ok }
+	return protectMarkedMode(stateDir, warnf).Bool()
 }

@@ -430,7 +430,8 @@ func (e *env) doctorHistory(cfg config.Config, n int, redact func(string) string
 			fo := a.FailOpen
 			s.FailOpen = map[string]int{"empty_description": fo.EmptyDescription, "title_unread": fo.TitleUnread,
 				"location_unreadable": fo.LocationUnreadable, "prescore_failed": fo.PrescoreFailed,
-				"coverage_unknown": fo.CoverageUnknown, "other": fo.Other}
+				"coverage_unknown": fo.CoverageUnknown, "marks_unreadable_exclude": fo.MarksUnreadableExclude,
+				"marks_unreadable_title": fo.MarksUnreadableTitle, "other": fo.Other}
 		}
 		summaries = append(summaries, s)
 		runs = append(runs, doctorRun{id: f.ID, at: r.StartedAt, unrecorded: s.Unrecorded, named: named})

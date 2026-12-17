@@ -102,6 +102,8 @@ func uncheckedCauses(c pipeline.FailOpenCounts) []digest.Unchecked {
 		{Cause: "title unread", N: c.TitleUnread},
 		{Cause: "location unreadable", N: c.LocationUnreadable},
 		{Cause: "prescore failed", N: c.PrescoreFailed},
+		{Cause: "marks unreadable (exclude bypassed)", N: c.MarksUnreadableExclude},
+		{Cause: "marks unreadable (title bypassed)", N: c.MarksUnreadableTitle},
 		{Cause: "other", N: c.Other},
 	}
 }

@@ -398,8 +398,8 @@ func TestPrefilterDropperProtectedMatchesRunnerAndOutageAccounting(t *testing.T)
 	if !drop(unmarkedRec) {
 		t.Error("unprotected Live posting matching an exclusion must be dropped")
 	}
-	if !drop(bothRec) {
-		t.Error("protected Live posting matching a title rule must still be dropped")
+	if drop(bothRec) {
+		t.Error("protected Live posting matching a title rule must not be dropped")
 	}
 	if drop(scoredRec) {
 		t.Error("non-Live record must not be dropped")
