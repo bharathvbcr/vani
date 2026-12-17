@@ -328,7 +328,7 @@ final class ResumeRedraftWordsTests: XCTestCase {
         let scope = try text("scope", "the reply changed Summary", cost: ResumeCost(usd: 0.2, complete: true, turns: 2), recorded: true)
         XCTAssertTrue(scope.message.contains("changed a part you asked to keep"))
         XCTAssertTrue(scope.message.contains("nothing was saved"))
-        XCTAssertEqual(scope.costNote, "Opus 5.5 was asked and charged $0.200, but nothing was saved; Vani recorded the attempt.", "a paid refusal says it cost money")
+        XCTAssertEqual(scope.costNote, "The tailoring model was asked and charged $0.200, but nothing was saved; Vani recorded the attempt.", "a paid refusal says it cost money")
         let redraft = try text("redraft", "no valid page")
         XCTAssertTrue(redraft.message.contains("base selection is not built in its place"))
         for code in ["bad_instruction", "bad_scope", "scope", "redraft"] {

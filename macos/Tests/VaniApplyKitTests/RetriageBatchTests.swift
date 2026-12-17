@@ -419,7 +419,7 @@ final class RetriageBatchPresentationTests: XCTestCase {
 
     func testAStopForAFullStoreIsSaidInWords() {
         let s = RetriageBatchSummary(kept: 1, notAsked: 2, stopped: "store_full", message: "raw")
-        XCTAssertTrue(RetriageBatchPresentation.summaryDetails(s).contains { $0.contains("store of manual readings is full") })
+        XCTAssertTrue(RetriageBatchPresentation.summaryDetails(s).contains { $0.contains("store of manual triage readings is full") })
     }
 
     func testNothingLeftToAskIsBlockedAndSaysHow() throws {
@@ -442,7 +442,7 @@ final class RetriageBatchPresentationTests: XCTestCase {
         waiting.untriaged = true
         let s = RetriageBatchPresentation.selection([read, stale, waiting])
         XCTAssertEqual(s, .init(total: 3, untriaged: 1, alreadyRead: 1))
-        XCTAssertEqual(RetriageBatchPresentation.selectionLine(s), "3 roles selected · 1 not triaged · 1 already read")
+        XCTAssertEqual(RetriageBatchPresentation.selectionLine(s), "3 roles selected · 1 not triaged · 1 already re-triaged")
         XCTAssertEqual(RetriageBatchPresentation.actionTitle(s), "Re-triage 2 roles…")
         XCTAssertEqual(RetriageBatchPresentation.actionTitle(s, model: "gemini-4-hydrogen"), "Re-triage 2 roles with gemini-4-hydrogen…")
         XCTAssertNil(RetriageBatchPresentation.blockedReason(s, busy: false))
@@ -490,7 +490,7 @@ final class RetriageBatchPresentationTests: XCTestCase {
 
     func testTheSummarySaysWhatChangedFailedAndWhyItStopped() {
         let s = RetriageBatchSummary(kept: 9, failed: 1, notAsked: 2, skipped: 3, changed: 4, usd: 0.04, stopped: "cap_reached")
-        XCTAssertEqual(RetriageBatchPresentation.summaryLine(s), "Read 9 of 12 roles · role fit changed on 4")
+        XCTAssertEqual(RetriageBatchPresentation.summaryLine(s), "The triage model read 9 of 12 roles · role fit changed on 4")
         XCTAssertEqual(RetriageBatchPresentation.summaryLine(s, model: "gemini-4-hydrogen"), "gemini-4-hydrogen read 9 of 12 roles · role fit changed on 4")
         let d = RetriageBatchPresentation.summaryDetails(s)
         XCTAssertEqual(d[0], "1 role could not be read; nothing was saved for it.")
@@ -498,7 +498,7 @@ final class RetriageBatchPresentationTests: XCTestCase {
         XCTAssertEqual(d[2], "3 roles skipped before asking.")
         XCTAssertEqual(d[3], "Charged about $0.040 in all.")
         XCTAssertEqual(d.last, RetriageWords.ruleSeven)
-        XCTAssertEqual(RetriageBatchPresentation.summaryLine(RetriageBatchSummary(kept: 2, changed: 0)), "Read 2 of 2 roles · no role fit changed")
+        XCTAssertEqual(RetriageBatchPresentation.summaryLine(RetriageBatchSummary(kept: 2, changed: 0)), "The triage model read 2 of 2 roles · no role fit changed")
         XCTAssertEqual(RetriageBatchPresentation.summaryDetails(RetriageBatchSummary(kept: 1))[0], "Vani did not report the cost.")
     }
 
