@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -855,15 +856,25 @@ func TestStatusJSONSlowLedgerReadIsBoundedAndUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
+	done := make(chan struct{})
+	var doneOnce sync.Once
 	oldRead, oldTimeout := statusLedgerRead, statusTimeout
 	statusLedgerRead = func(string) (ledger.Snapshot, error) {
+		defer doneOnce.Do(func() { close(done) })
 		<-release
 		return ledger.Snapshot{}, nil
 	}
 	statusTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { statusLedgerRead, statusTimeout = oldRead, oldTimeout })
+	var startedRead bool
+	t.Cleanup(func() {
+		close(release)
+		if startedRead {
+			<-done
+		}
+		statusLedgerRead, statusTimeout = oldRead, oldTimeout
+	})
 
+	startedRead = true
 	started := time.Now()
 	s := statusOf(t)
 	if took := time.Since(started); took > 3*time.Second {
