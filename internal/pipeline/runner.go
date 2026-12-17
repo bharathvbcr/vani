@@ -798,6 +798,16 @@ func (p DropPolicy) evaluate(a decide.Answer, description string) (status postin
 		}
 		return posting.Unsure, outage[0], false
 	}
+	var unruled []string
+	for name, sr := range a.Slots {
+		if sr.Reading != decide.Answered && sr.Reading != decide.Abstained && !outageReading(sr.Reading) {
+			unruled = append(unruled, fmt.Sprintf("slot %q %s", name, sr.Reading))
+		}
+	}
+	if len(unruled) > 0 {
+		slices.Sort(unruled)
+		return posting.Unsure, unruled[0], true
+	}
 	return posting.Triaged, "triaged", false
 }
 

@@ -165,7 +165,7 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 			// The drop rule runs again on the copied reading under today's
 			// policy (the description guarding a staff_plus reading); an answer it
 			// would now call unsure or partial-outage is asked afresh.
-			if st, reason, _ := r.Policy.evaluate(cached, p.Description); st != posting.Unsure && len(partialOutageSlots(cached)) == 0 {
+			if st, reason, _ := r.Policy.evaluate(cached, p.Description); st != posting.Unsure && len(partialOutageSlots(cached)) == 0 && !hasFailedSlot(cached) {
 				ann := triageAnnotations(cached)
 				ann[AnnTriageInheritedFrom] = string(from)
 				ann[AnnTriageModel] = r.ModelID
@@ -198,7 +198,7 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 		return readResult{}, fmt.Errorf("%w: %s", ErrTriageUnavailable, key)
 	}
 	st, reason, semantic := r.Policy.evaluate(ans, p.Description)
-	ok = st != posting.Unsure && len(partialOutageSlots(ans)) == 0
+	ok = st != posting.Unsure && len(partialOutageSlots(ans)) == 0 && !hasFailedSlot(ans)
 	ann := triageAnnotations(ans)
 	if r.ModelID != "" {
 		ann[AnnTriageModel] = r.ModelID

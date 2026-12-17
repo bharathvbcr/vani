@@ -119,6 +119,59 @@ func RetriagePartial(ctx context.Context, l ledger.Ledger, now time.Time, includ
 	})
 }
 
+// failedReading reports whether rd is an unusable or refused backend reading
+// (Failed or Refused).
+func failedReading(rd decide.Reading) bool {
+	return rd == decide.Failed || rd == decide.Refused
+}
+
+// hasFailedSlot reports whether any primary slot in a has a Failed or Refused
+// reading. Shadow readings are ignored.
+func hasFailedSlot(a decide.Answer) bool {
+	for _, sr := range a.Slots {
+		if failedReading(sr.Reading) {
+			return true
+		}
+	}
+	return false
+}
+
+// FailedReading reports whether r carries any primary slot reading
+// ("triage.<slot>.reading") that failed ("failed") or was refused ("refused").
+// Shadow readings are ignored.
+func FailedReading(r ledger.Record) bool {
+	for k, v := range r.Annotations {
+		slot, ok := strings.CutPrefix(k, ledger.AnnTriagePrefix)
+		if !ok {
+			continue
+		}
+		slot, ok = strings.CutSuffix(slot, ledger.AnnTriageSuffixReading)
+		if !ok || slot == "" || strings.Contains(slot, ".") {
+			continue
+		}
+		if failedReading(decide.Reading(strings.TrimSpace(v))) {
+			return true
+		}
+	}
+	return false
+}
+
+// RetriageFailed returns every record with a failed or refused primary slot
+// reading to Live, so the next run triages it again once the prompt or backend
+// is fixed. By default only undigested pipeline records (Unsure, Triaged,
+// Scored, Explained) are reopened; with includeDigested, Digested records are
+// included too. It forgets the triage, scoring and explanation annotations
+// while keeping badges and description hash. With dryRun it only reports. Keys
+// are in ledger order.
+func RetriageFailed(ctx context.Context, l ledger.Ledger, now time.Time, includeDigested, dryRun bool) ([]posting.Key, error) {
+	return reopen(ctx, l, now, dryRun, "retriage: failed or refused triage reading", func(r ledger.Record) bool {
+		if !retriageable[r.Status] && !(includeDigested && r.Status == posting.Digested) {
+			return false
+		}
+		return FailedReading(r)
+	})
+}
+
 // TitleDropped reports whether r was dropped on its title alone, with no
 // decision backend asked (DropPolicy.EvaluateTitle).
 func TitleDropped(r ledger.Record) bool {

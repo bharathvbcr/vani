@@ -81,7 +81,7 @@ func inheritable(rec ledger.Record, modelID string) bool {
 	backend := a[ledger.AnnTriagePrefix+"backend"]
 	return a[AnnTriageModel] == modelID && backend != "" && backend != TitleBackend &&
 		a[AnnTriageSkipped] == "" && a[ledger.AnnTriageUnsure] == "" &&
-		a[ledger.AnnTriagePartialOutage] == "" && !Unread(rec) && !PartialOutage(rec)
+		a[ledger.AnnTriagePartialOutage] == "" && !Unread(rec) && !PartialOutage(rec) && !FailedReading(rec)
 }
 
 // escalateShadowBackend is the shadow_backend name of the escalation tier
@@ -236,7 +236,7 @@ func (c *ReadCache) finish(key string, self posting.Key, ans decide.Answer, ok b
 		return // already finished (a seeded entry)
 	default:
 	}
-	if ok {
+	if ok && !hasFailedSlot(ans) {
 		var esc map[string]decide.SlotReading
 		for slot, sh := range ans.Shadow {
 			if slotBackend(decide.Answer{}, sh) == escalateShadowBackend && sh.Reading != "" && !outageReading(sh.Reading) {
