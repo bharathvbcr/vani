@@ -353,7 +353,7 @@ func TestNearDupFullTextAdversarialCases(t *testing.T) {
 }
 
 // TestNearDupContainmentFullTextShingles verifies that all confirmFullText
-// fallback paths (onto, crossBoard, related, scoreRelatedRecovery,
+// fallback paths (onto, crossBoard, related, scoreRelatedRecovery, scoreAgency,
 // exactIdentityCandidates) and excerptContainment score full-text shingles
 // rather than 4 KiB window shingles when descriptions exceed DefaultMaxBytes.
 func TestNearDupContainmentFullTextShingles(t *testing.T) {
@@ -519,5 +519,81 @@ func TestNearDupContainmentFullTextShingles(t *testing.T) {
 		wantStatus(t, l, emp, posting.Digested)
 		wantStatus(t, l, board, posting.Digested)
 		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("scoreAgency distinct bodies past 4 KiB preamble stay open", func(t *testing.T) {
+		l := openLedger(t)
+		emp := ndPut(t, l, boardKey(t, "gh", "7001"), "Acme", "Senior Software Engineer", "Austin, TX", payments, t0, posting.Digested)
+		board := ndPut(t, l, boardKey(t, "dc", "7002"), "Insight Global", "Senior Software Engineer", "Austin, TX", infra, t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 0 || rep.AgencyFolds != 0 || rep.TextWidened != 0 || rep.Partial {
+			t.Fatalf("scoreAgency distinct roles folded: %+v", rep)
+		}
+		wantStatus(t, l, emp, posting.Digested)
+		wantStatus(t, l, board, posting.Digested)
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("scoreAgency true wrapped duplicate past 4 KiB folds", func(t *testing.T) {
+		l := openLedger(t)
+		emp := ndPut(t, l, boardKey(t, "gh", "7003"), "Acme", "Senior Software Engineer", "Austin, TX", payments, t0, posting.Digested)
+		board := ndPut(t, l, boardKey(t, "dc", "7004"), "Insight Global", "Senior Software Engineer", "Austin, TX", words("recruiterheader", 120)+payments+words("recruiterfooter", 80), t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 1 || rep.AgencyFolds != 1 || rep.TextWidened != 1 || rep.Partial {
+			t.Fatalf("scoreAgency wrapped duplicate > 4 KiB report %+v, want Duplicates=1 AgencyFolds=1 TextWidened=1", rep)
+		}
+		wantDuplicate(t, l, board, emp)
+		if a := rec(t, l, board).Annotations; a[AnnDupMethod] != DupMethodBoardTextFit || !strings.Contains(a[AnnDupWidened], "agency") || !strings.Contains(a[AnnDupWidened], "text") {
+			t.Fatalf("annotations %v, want method=%q widened containing agency,text", a, DupMethodBoardTextFit)
+		}
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("scoreAgency confirmFullText fails closed when stop expires", func(t *testing.T) {
+		// Sweep the fake clock's expiration tick until both descriptions are
+		// shingled (Shingled=2) inside scoreAgency and expiration lands in
+		// confirmFullText's stop() check. Use two Digested postings (same as
+		// TestNearDupFullTextAdversarialCases) so the board posting is not the
+		// newest live posting and honors the comparing deadline.
+		base := time.Now()
+		hitConfirmation := false
+		for expireAt := int64(2); expireAt <= 96; expireAt++ {
+			l := openLedger(t)
+			emp := ndPut(t, l, boardKey(t, "gh", "7005"), "Acme", "Senior Software Engineer", "Austin, TX", payments, t0, posting.Digested)
+			board := ndPut(t, l, boardKey(t, "dc", "7006"), "Insight Global", "Senior Software Engineer", "Austin, TX", payments, t1, posting.Digested)
+
+			var calls atomic.Int64
+			rep := annotate(t, l, t1, NearDupOptions{
+				Deadline: time.Second,
+				clock: func() time.Time {
+					if calls.Add(1) >= expireAt {
+						return base.Add(time.Minute)
+					}
+					return base
+				},
+			})
+			if rep.Partial {
+				if rep.Duplicates != 0 || rep.AgencyFolds != 0 || rep.Written != 0 {
+					t.Fatalf("expireAt=%d demoted on Partial run: %+v", expireAt, rep)
+				}
+				wantStatus(t, l, emp, posting.Digested)
+				wantStatus(t, l, board, posting.Digested)
+				if rep.Shingled == 2 {
+					hitConfirmation = true
+					full := annotate(t, l, t1, NearDupOptions{})
+					if full.Partial || full.Duplicates != 1 || full.AgencyFolds != 1 {
+						t.Fatalf("follow-up run report %+v, want Partial=false Duplicates=1 AgencyFolds=1", full)
+					}
+					wantDuplicate(t, l, board, emp)
+					rerunWritesNothing(t, l, NearDupOptions{})
+					break
+				}
+			}
+		}
+		if !hitConfirmation {
+			t.Fatal("clock sweep never triggered Partial=true during scoreAgency confirmFullText (Shingled=2)")
+		}
 	})
 }

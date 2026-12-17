@@ -654,15 +654,63 @@ const NearDupTwoSidedMinFullShare = 0.75
 // text for an agency match to pass.
 const NearDupAgencyBodyShare = 0.70
 
+// NearDupAgencyReverseBodyShare is the minimum fraction of an unrelated-company
+// board posting's non-opening body shingles that must appear in a long
+// (> textsim.DefaultMaxBytes) employer posting's full text for an agency match
+// to pass. Chosen conservatively at 0.60 so legitimate staffing-agency reposts
+// wrapping a >4 KiB employer description with typical recruiter headers and
+// footers still fold, while distinct board roles sharing an extreme (>90%)
+// employer preamble and adding a long divergent role tail stay open.
+const NearDupAgencyReverseBodyShare = 0.60
+
+// agencyTailShingles is the sorted distinct 5-word shingles from the trailing
+// half of the record's bounded full text (past len(ws)/2), computed lazily once
+// for agency body-share checks on descriptions exceeding textsim.DefaultMaxBytes.
+func (d *dupRec) agencyTailShingles() []uint64 {
+	if !d.agencyTailDone {
+		d.agencyTailDone = true
+		ws := textsim.Words(d.desc, NearDupFullTextMaxBytes)
+		cut := len(ws) / 2
+		if len(ws) >= cut+NearDupShingleWords {
+			set := textsim.Shingles(ws[cut:], NearDupShingleWords)
+			d.agencyTail = make([]uint64, 0, len(set))
+			for h := range set {
+				d.agencyTail = append(d.agencyTail, h)
+			}
+			slices.Sort(d.agencyTail)
+		}
+	}
+	return d.agencyTail
+}
+
 // agencyBodyShareOK reports whether emp has a non-opening body and at least
 // NearDupAgencyBodyShare of its body shingles appear in board's full text so
-// short opening templates cannot hide distinct openings.
+// short opening templates cannot hide distinct openings. When emp exceeds
+// textsim.DefaultMaxBytes (where a shared company preamble can outrun
+// openingCutoffWords's 200-word cap), it also requires at least
+// NearDupAgencyBodyShare of emp's trailing half of words to appear in board's
+// full text and at least NearDupAgencyReverseBodyShare of board's non-opening
+// body shingles to appear in emp's full text.
 func agencyBodyShareOK(board, emp *dupRec) bool {
 	empBody := emp.bodyShingles()
 	if len(empBody) == 0 {
 		return false
 	}
-	return sortedShareIn(empBody, board.fullText()) >= NearDupAgencyBodyShare
+	boardFull := board.fullText()
+	if sortedShareIn(empBody, boardFull) < NearDupAgencyBodyShare {
+		return false
+	}
+	if len(emp.desc) > textsim.DefaultMaxBytes {
+		empTail := emp.agencyTailShingles()
+		if len(empTail) == 0 || sortedShareIn(empTail, boardFull) < NearDupAgencyBodyShare {
+			return false
+		}
+		boardBody := board.bodyShingles()
+		if len(boardBody) == 0 || sortedShareIn(boardBody, emp.fullText()) < NearDupAgencyReverseBodyShare {
+			return false
+		}
+	}
+	return true
 }
 
 // sortedShareIn returns the fraction of sorted unique needles found in sorted
