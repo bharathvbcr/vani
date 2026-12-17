@@ -363,3 +363,65 @@ func TestStage3FitsOnTheScoredBase(t *testing.T) {
 		t.Errorf("fitted weights score other evidence than the fit base:\nbase   %+v\nfitted %+v", base, fitted)
 	}
 }
+
+func TestValidateRejectsInvalidPrefilterListings(t *testing.T) {
+	cases := map[string]func(*Suite){
+		"expected_rule_without_expected_drop": func(s *Suite) {
+			s.PrefilterListings = append(slices.Clone(s.PrefilterListings), PrefilterListingSpec{
+				Key:          "gh:syn:pf-orphan-rule",
+				Company:      "Alder Cloud",
+				Title:        "Backend Engineer",
+				Location:     "Seattle, WA",
+				WouldApply:   "yes",
+				ExpectedRule: "exclude_title",
+			})
+		},
+		"duplicate_prefilter_key": func(s *Suite) {
+			s.PrefilterListings = append(slices.Clone(s.PrefilterListings), s.PrefilterListings[0])
+		},
+		"expected_drop_threshold_without_cases": func(s *Suite) {
+			s.PrefilterListings = nil
+			s.Thresholds.MinPrefilterExpectedDrop = 1.0
+		},
+	}
+	for name, mut := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := cloneSuite(loadReviewSuite(t))
+			mut(&s)
+			if err := s.Validate(); err == nil {
+				t.Fatalf("Validate accepted %s", name)
+			}
+		})
+	}
+}
+
+// Projecting TriagePostings into listing-only rows (empty Description) must
+// catch over-broad rules even when PrefilterListings is empty, while ignoring
+// description-only exclusions at listing time.
+func TestStage1ProjectsTriagePostingsForPrefilterGate(t *testing.T) {
+	t.Setenv("VANI_NO_KEYCHAIN", "1")
+	s := cloneSuite(loadReviewSuite(t))
+	s.PrefilterListings = nil
+	s.Thresholds.MinPrefilterExpectedDrop = 0
+	s.Exclude.Titles = append(s.Exclude.Titles, "backend")
+
+	sc, err := Run(context.Background(), s, RunOptions{})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if sc.Passed {
+		t.Fatal("gate passed despite over-broad title rule dropping wanted TriagePostings at listing time")
+	}
+	found := false
+	for _, b := range sc.Breached() {
+		if b.Name == "prefilter_wanted_recall" {
+			found = true
+			if !strings.Contains(b.Detail, "exclude_title") {
+				t.Errorf("prefilter_wanted_recall detail = %q, want rule name exclude_title", b.Detail)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("breaches %+v do not name prefilter_wanted_recall", sc.Breached())
+	}
+}

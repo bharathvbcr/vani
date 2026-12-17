@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/digest"
 	"github.com/bharathvbcr/Vani/internal/eval"
@@ -159,6 +160,102 @@ func runStage1TriageReplay(ctx context.Context, suite Suite) (StageResult, WireS
 
 	policy, evalRules := buildTriagePolicies(suite)
 
+	// Run listing-time prefiltering (empty Description) via DropPolicy.ListedDropsFor
+	// before ledger ingest, recording drops in PrefilterSample without mixing
+	// prefilter:* rows into eval.BuildDropRecall's ledger cells.
+	pfSample := pipeline.NewPrefilterSample(pipeline.MaxPrefilterSamplePerWeek)
+	pfWeek := eval.WeekSeed(stage1FixedNow)
+	prefilterWantedTotal := 0
+	prefilterWantedKept := 0
+	prefilterExpectedDrops := 0
+	prefilterExpectedDropped := 0
+	var prefilterFalseDrops []string
+	var prefilterDropMisses []string
+
+	evalListed := func(p posting.Posting, caps pipeline.ListedLocationCaps) (dropped bool, rule string) {
+		dropFn := policy.ListedDropsFor(caps, func(post posting.Posting, r string) {
+			rule = r
+			pfSample.Note(post, r, pfWeek, stage1FixedNow)
+		})
+		if dropFn == nil {
+			return false, ""
+		}
+		return dropFn(p), rule
+	}
+
+	for _, pl := range suite.PrefilterListings {
+		ats := pl.ATS
+		if ats == "" {
+			ats = pl.Key.ATS()
+		}
+		if ats == "" {
+			ats = posting.Greenhouse
+		}
+		listed := posting.Posting{
+			Key:      pl.Key,
+			ATS:      ats,
+			Company:  pl.Company,
+			Title:    pl.Title,
+			Location: pl.Location,
+			Remote:   pl.Remote,
+		}
+		var caps pipeline.ListedLocationCaps
+		if pl.LocationCaps != nil {
+			caps = pipeline.ListedLocationCaps{
+				MissingCountry:        pl.LocationCaps.MissingCountry,
+				MayHaveExtraLocations: pl.LocationCaps.MayHaveExtraLocations,
+				MayBeRemote:           pl.LocationCaps.MayBeRemote,
+			}
+		}
+		dropped, rule := evalListed(listed, caps)
+		if pl.WouldApply == "yes" || pl.WouldApply == "maybe" {
+			prefilterWantedTotal++
+			if !dropped {
+				prefilterWantedKept++
+			} else {
+				prefilterFalseDrops = append(prefilterFalseDrops, fmt.Sprintf("%s(%s)", pl.Key, rule))
+			}
+		}
+		if pl.ExpectedDrop {
+			prefilterExpectedDrops++
+			if dropped && (pl.ExpectedRule == "" || rule == pl.ExpectedRule) {
+				prefilterExpectedDropped++
+			} else if !dropped {
+				prefilterDropMisses = append(prefilterDropMisses, fmt.Sprintf("%s(kept)", pl.Key))
+			} else {
+				prefilterDropMisses = append(prefilterDropMisses, fmt.Sprintf("%s(rule=%s,want=%s)", pl.Key, rule, pl.ExpectedRule))
+			}
+		}
+	}
+
+	// Project TriagePostings into listing-only rows (empty Description) before
+	// ledger ingest so wanted triage postings also fail the gate if dropped at
+	// listing time.
+	for _, g := range suite.TriagePostings {
+		ats := g.Key.ATS()
+		if ats == "" {
+			ats = posting.Greenhouse
+		}
+		listed := posting.Posting{
+			Key:      g.Key,
+			ATS:      ats,
+			Company:  g.Company,
+			Title:    g.Title,
+			Location: g.Location,
+			Remote:   g.Remote,
+		}
+		dropped, rule := evalListed(listed, pipeline.ListedLocationCaps{})
+		if g.WouldApply == "yes" || g.WouldApply == "maybe" {
+			prefilterWantedTotal++
+			if !dropped {
+				prefilterWantedKept++
+			} else {
+				prefilterFalseDrops = append(prefilterFalseDrops, fmt.Sprintf("%s(%s)", g.Key, rule))
+			}
+		}
+	}
+	pfRows, pfSeen := pfSample.Week(pfWeek)
+
 	tmpDir, err := os.MkdirTemp("", "vani-harness-stage1-*")
 	if err != nil {
 		return StageResult{}, mt.Stats(), fmt.Errorf("harness: temp dir: %w", err)
@@ -294,6 +391,38 @@ func runStage1TriageReplay(ctx context.Context, suite Suite) (StageResult, WireS
 	st.Metrics = append(st.Metrics, NewFloorMetric(
 		stageName, "drop_recall", dropRecall, suite.Thresholds.MinDropRecall, drDetail,
 	))
+
+	if prefilterWantedTotal > 0 {
+		pfWantedRecall := float64(prefilterWantedKept) / float64(prefilterWantedTotal)
+		floor := suite.Thresholds.MinPrefilterWantedRecall
+		if floor == 0 {
+			floor = 1.0
+		}
+		detail := fmt.Sprintf("%d/%d wanted listings survived prefilter (sampled=%d seen=%d)",
+			prefilterWantedKept, prefilterWantedTotal, len(pfRows), pfSeen)
+		if len(prefilterFalseDrops) > 0 {
+			detail += fmt.Sprintf(" false_drops=[%s]", strings.Join(prefilterFalseDrops, ", "))
+		}
+		st.Metrics = append(st.Metrics, NewFloorMetric(
+			stageName, "prefilter_wanted_recall", pfWantedRecall, floor, detail,
+		))
+	}
+
+	if prefilterExpectedDrops > 0 {
+		pfExpectedRecall := float64(prefilterExpectedDropped) / float64(prefilterExpectedDrops)
+		floor := suite.Thresholds.MinPrefilterExpectedDrop
+		if floor == 0 {
+			floor = 1.0
+		}
+		detail := fmt.Sprintf("%d/%d expected-drop listings dropped at listing time (sampled=%d seen=%d)",
+			prefilterExpectedDropped, prefilterExpectedDrops, len(pfRows), pfSeen)
+		if len(prefilterDropMisses) > 0 {
+			detail += fmt.Sprintf(" misses=[%s]", strings.Join(prefilterDropMisses, ", "))
+		}
+		st.Metrics = append(st.Metrics, NewFloorMetric(
+			stageName, "prefilter_expected_drop_recall", pfExpectedRecall, floor, detail,
+		))
+	}
 
 	if rule7Checks > 0 {
 		rate := float64(rule7Pass) / float64(rule7Checks)
@@ -445,6 +574,7 @@ func buildTriagePolicies(suite Suite) (pipeline.DropPolicy, []eval.DropRule) {
 			Values: slices.Clone(r.Values),
 		}
 	}
+	x := suite.Exclude.Clone()
 	policy := pipeline.DropPolicy{
 		Rules:      pRules,
 		OpenRouter: suite.PrimaryBackend,
@@ -456,9 +586,16 @@ func buildTriagePolicies(suite Suite) (pipeline.DropPolicy, []eval.DropRule) {
 			}
 			return out
 		},
-		Exclude:                  suite.Exclude.Match,
-		ExcludeUnreadable:        suite.Exclude.LocationUnreadable,
-		ExcludeReadsDescriptions: suite.Exclude.ReadsDescriptions,
+		Exclude: x.Match,
+		ExcludeListed: func(post posting.Posting, caps pipeline.ListedLocationCaps) (string, bool) {
+			return x.MatchListed(post, config.ListedLocationCaps{
+				MissingCountry:        caps.MissingCountry,
+				MayHaveExtraLocations: caps.MayHaveExtraLocations,
+				MayBeRemote:           caps.MayBeRemote,
+			})
+		},
+		ExcludeUnreadable:        x.LocationUnreadable,
+		ExcludeReadsDescriptions: x.ReadsDescriptions,
 	}
 	return policy, eRules
 }

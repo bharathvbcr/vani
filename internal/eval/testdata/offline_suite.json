@@ -20,6 +20,9 @@
     "locations": [
       "London"
     ],
+    "only_locations": [
+      "United States"
+    ],
     "descriptions": [
       "active top secret clearance"
     ]
@@ -38,6 +41,18 @@
       "technical recruiter",
       "sales representative",
       "bookkeeper"
+    ],
+    "read": [
+      {
+        "slot": "role_fit",
+        "value": "mismatch_domain",
+        "match": [
+          "account executive",
+          "technical recruiter",
+          "sales representative",
+          "bookkeeper"
+        ]
+      }
     ]
   },
   "drop_rules": [
@@ -68,6 +83,8 @@
   ],
   "thresholds": {
     "min_drop_recall": 1,
+    "min_prefilter_wanted_recall": 1,
+    "min_prefilter_expected_drop": 1,
     "min_slot_accuracy": {
       "domain_fit": 0.85,
       "role_fit": 0.85,
@@ -104,6 +121,161 @@
     "min_explore_below_fold": 2,
     "min_explore_dropped": 1
   },
+  "prefilter_listings": [
+    {
+      "key": "gh:syn:pf-drop-title-intern",
+      "company": "Northwind Systems",
+      "title": "Summer Software Intern",
+      "location": "Seattle, WA",
+      "would_apply": "no",
+      "expected_drop": true,
+      "expected_rule": "exclude_title"
+    },
+    {
+      "key": "gh:syn:pf-drop-title-internship",
+      "company": "Alder Cloud",
+      "title": "Backend Engineering Internship",
+      "location": "Remote, US",
+      "remote": true,
+      "would_apply": "no",
+      "expected_drop": true,
+      "expected_rule": "exclude_title"
+    },
+    {
+      "key": "gh:syn:pf-keep-title-unless",
+      "company": "Alder Cloud",
+      "title": "Internal Tools Intern Platform Engineer",
+      "location": "Seattle, WA",
+      "would_apply": "yes"
+    },
+    {
+      "key": "gh:syn:pf-keep-title-internal",
+      "company": "Cedar Mesh",
+      "title": "Internal Developer Platform Engineer",
+      "location": "Remote, US",
+      "remote": true,
+      "would_apply": "maybe"
+    },
+    {
+      "key": "gh:syn:pf-drop-company",
+      "company": "Apex Staffing Group",
+      "title": "Senior Backend Engineer",
+      "location": "Austin, TX",
+      "would_apply": "no",
+      "expected_drop": true,
+      "expected_rule": "exclude_company"
+    },
+    {
+      "key": "gh:syn:pf-drop-loc-london",
+      "company": "Birch Compute",
+      "title": "Backend Systems Engineer",
+      "location": "London, UK",
+      "would_apply": "no",
+      "expected_drop": true,
+      "expected_rule": "exclude_location"
+    },
+    {
+      "key": "gh:syn:pf-drop-loc-outside-us",
+      "company": "Fir Data",
+      "title": "Applied ML Engineer",
+      "location": "Berlin, Germany",
+      "would_apply": "no",
+      "expected_drop": true,
+      "expected_rule": "exclude_location"
+    },
+    {
+      "key": "gh:syn:pf-keep-loc-us-multi",
+      "company": "Birch Compute",
+      "title": "Distributed Systems Engineer",
+      "location": "London, UK; Seattle, WA",
+      "would_apply": "yes"
+    },
+    {
+      "key": "gh:syn:pf-keep-loc-remote-us",
+      "company": "Alder Cloud",
+      "title": "Applied AI Infrastructure Engineer",
+      "location": "Remote, US",
+      "remote": true,
+      "would_apply": "yes"
+    },
+    {
+      "key": "gh:syn:pf-keep-loc-ambiguous",
+      "company": "Elm Systems",
+      "title": "Platform Reliability Engineer",
+      "location": "Cambridge",
+      "would_apply": "maybe"
+    },
+    {
+      "key": "gh:syn:pf-drop-loc-unrecognised",
+      "company": "Silverpine Networks",
+      "title": "Backend Engineer",
+      "location": "Blarghtown",
+      "would_apply": "no",
+      "expected_drop": true,
+      "expected_rule": "exclude_location_unrecognised"
+    },
+    {
+      "key": "gh:syn:pf-keep-caps-missing-country",
+      "company": "Maple Labs",
+      "title": "Senior ML Systems Engineer",
+      "location": "London",
+      "location_caps": {
+        "missing_country": true
+      },
+      "would_apply": "yes"
+    },
+    {
+      "key": "gh:syn:pf-keep-caps-extra-locs",
+      "company": "Cedar Mesh",
+      "title": "Backend Storage Engineer",
+      "location": "Berlin, Germany",
+      "location_caps": {
+        "may_have_extra_locations": true
+      },
+      "would_apply": "maybe"
+    },
+    {
+      "key": "gh:syn:pf-keep-caps-may-be-remote",
+      "company": "Fir Data",
+      "title": "ML Inference Engineer",
+      "location": "Toronto, Canada",
+      "location_caps": {
+        "may_be_remote": true
+      },
+      "would_apply": "maybe"
+    },
+    {
+      "key": "gh:syn:pf-drop-caps-still-drops-title",
+      "company": "Maple Labs",
+      "title": "Summer ML Intern",
+      "location": "London",
+      "location_caps": {
+        "missing_country": true
+      },
+      "would_apply": "no",
+      "expected_drop": true,
+      "expected_rule": "exclude_title"
+    },
+    {
+      "key": "gh:syn:pf-drop-read-role-fit-ae",
+      "company": "Bluepine Labs",
+      "title": "Enterprise Account Executive",
+      "location": "Austin, TX",
+      "would_apply": "no",
+      "expected_drop": true,
+      "expected_rule": "read_role_fit"
+    },
+    {
+      "key": "gh:syn:pf-drop-read-role-fit-rec",
+      "company": "Redwood Fabric",
+      "title": "Senior Technical Recruiter",
+      "location": "Remote, US",
+      "remote": true,
+      "would_apply": "no",
+      "expected_drop": true,
+      "expected_rule": "read_role_fit"
+    }
+  ],
   "triage_postings": [
     {
       "key": "gh:syn:tr-drop-rf-01",
