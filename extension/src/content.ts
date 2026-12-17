@@ -11,7 +11,7 @@
 // match, the extension cannot enter a cross-origin frame at all. The popup asks
 // each frame that runs a copy on its own and adds the answers up (frames.ts).
 import type { Bank, FieldInfo } from "./types";
-import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, fillActing, fillWriting, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
+import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, type FillMatch, fillActing, fillMatch, fillWriting, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
 import { DRAFT_VALUE_ATTR, clearDraftUserEdit, evaluateCoverGate, evaluateWrites, noteDraftUserEdit, requiredCoverRefs } from "./readback";
 import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
@@ -455,9 +455,10 @@ function reportStep(trigger: "step" | "submit", routeChange = false): void {
     const held = (ref: FieldRef): boolean => {
       try { return writeStatus(ref.els[0], readRefValue(ref)) === "held"; } catch { return false; }
     };
-    if (routeChange) return rowsReport(trigger, rowsFromAudit(lastRefs, lastAudit!, personalNow(), { held }));
+    const match = (ref: FieldRef): FillMatch | undefined => fillMatch(ref.els[0]);
+    if (routeChange) return rowsReport(trigger, rowsFromAudit(lastRefs, lastAudit!, personalNow(), { held, match }));
     const s = scanForm(document);
-    return rowsReport(trigger, rowsFromAudit(s.refs, auditForm(s.refs), personalNow(), { held }), statsOf(s));
+    return rowsReport(trigger, rowsFromAudit(s.refs, auditForm(s.refs), personalNow(), { held, match }), statsOf(s));
   });
 }
 
@@ -487,17 +488,17 @@ function reportLearned(fields: readonly { info: FieldInfo; widget?: string }[]):
 
 const CORRECTION_DEBOUNCE_MS = 2000;
 const MAX_CORRECTIONS = 80;
-let corrections: FieldRef[] = [];
+let corrections: Array<{ ref: FieldRef; meta?: FillMatch }> = [];
 const correctedEls = new WeakSet<Element>();
 let correctionTimer: ReturnType<typeof setTimeout> | undefined;
 
 function flushCorrections(): void {
   clearTimeout(correctionTimer);
   correctionTimer = undefined;
-  const refs = corrections;
+  const items = corrections;
   corrections = [];
-  if (refs.length === 0) return;
-  sendReport(() => rowsReport("correction", refs.map(r => rowOf(r, "corrected", {}, personalNow()))));
+  if (items.length === 0) return;
+  sendReport(() => rowsReport("correction", items.map(({ ref, meta }) => rowOf(ref, "corrected", meta ?? {}, personalNow()))));
 }
 
 /** The owner changed a value Fill wrote: batched per page for 2 s (each wait restarts it; 80 send at once), once per element. */
@@ -505,7 +506,8 @@ function noteCorrection(ref: FieldRef): void {
   const el = ref.els[0];
   if (!el || correctedEls.has(el) || corrections.length >= MAX_CORRECTIONS) return;
   correctedEls.add(el);
-  corrections.push(ref);
+  const meta = fillMatch(el);
+  corrections.push({ ref, ...(meta ? { meta } : {}) });
   if (corrections.length >= MAX_CORRECTIONS) { flushCorrections(); return; }
   clearTimeout(correctionTimer);
   correctionTimer = setTimeout(flushCorrections, CORRECTION_DEBOUNCE_MS);
@@ -763,11 +765,11 @@ function bankKeyOf(b: Bank): string {
 /** Put back what the last fill wrote, keeping anything the person has changed since, and say what happened. */
 async function undoLastFill(): Promise<void> {
   // A field Review's Apply wrote was committed for saving (tracker.commit): put back, it is no longer the owner's answer.
-  const restored: FieldRef[] = [];
+  const restored: Array<{ ref: FieldRef; meta?: FillMatch }> = [];
   const wrote = filledElements(); // before the undo spends the list: what Fill wrote, as against what the person typed
   const edited = new Set<Element>();
-  const r = await undoFill(ref => {
-    restored.push(ref);
+  const r = await undoFill((ref, meta) => {
+    restored.push({ ref, ...(meta ? { meta } : {}) });
     if (!reviewCommitted.has(ref)) return;
     reviewCommitted.delete(ref);
     tracker.retract({ ...ref.info });
@@ -775,7 +777,7 @@ async function undoLastFill(): Promise<void> {
   // The entries Fill made go after their fields are put back (entries.ts undoEntries): only those still on the page, and not one the person has put something into.
   const gone = await undoEntries(entryOps(), wrote, edited).catch(() => ({ deleted: 0, kept: 0, stuck: 0 }));
   syncUndo();
-  if (restored.length > 0) sendReport(() => rowsReport("undo", restored.slice(0, MAX_CORRECTIONS).map(ref => rowOf(ref, "undone", {}, personalNow()))));
+  if (restored.length > 0) sendReport(() => rowsReport("undo", restored.slice(0, MAX_CORRECTIONS).map(({ ref, meta }) => rowOf(ref, "undone", meta ?? {}, personalNow()))));
   const parts = [`Undid ${r.restored} filled field${r.restored === 1 ? "" : "s"}`];
   if (r.edited) parts.push(`${r.edited} you have changed since were kept`);
   if (r.manual) parts.push(`${r.manual} could not be put back (clear ${r.manual === 1 ? "it" : "them"} by hand)`);
@@ -3038,8 +3040,9 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
   const heldByFill = (ref: FieldRef): boolean => {
     try { return writeStatus(ref.els[0], readRefValue(ref)) === "held"; } catch { return false; }
   };
+  const matchByFill = (ref: FieldRef): FillMatch | undefined => fillMatch(ref.els[0]);
   const auditRowsFor = (refs: readonly FieldRef[], audit: FormAuditReport): FillReportRow[] =>
-    rowsFromAudit(refs, audit, personalNow(), { held: heldByFill });
+    rowsFromAudit(refs, audit, personalNow(), { held: heldByFill, match: matchByFill });
   const reportSubmit = (
     submit: SubmitReport,
     opts: { exit?: Exit; scan?: ScanStats; rows?: readonly FillReportRow[]; error?: FillReport["error"] } = {},

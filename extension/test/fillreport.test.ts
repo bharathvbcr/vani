@@ -259,6 +259,36 @@ describe("rowsFromAudit", () => {
     const rows = rowsFromAudit(refs, audit([missed("invalid", 0), missed("invalid", 1), missed("empty_required", 0)]), [], { held: r => r === refs[0] });
     expect(rows.map(r => r.reason)).toEqual(["rejected_value", "invalid", "empty_required"]);
   });
+  test("rejected_value carries via and band from match; non-held invalid and non-invalid omit them", () => {
+    const rows = rowsFromAudit(
+      refs,
+      audit([missed("invalid", 0), missed("invalid", 1), missed("empty_required", 0)]),
+      [],
+      {
+        held: r => r === refs[0],
+        match: r => r === refs[0] ? { via: "fuzzy", score: 0.78 } : { via: "signature", score: 1 },
+      },
+    );
+    expect(rows[0]).toMatchObject({ reason: "rejected_value", via: "fuzzy", band: "mid" });
+    expect(rows[1]?.reason).toBe("invalid");
+    expect(rows[1]?.via).toBeUndefined();
+    expect(rows[1]?.band).toBeUndefined();
+    expect(rows[2]?.reason).toBe("empty_required");
+    expect(rows[2]?.via).toBeUndefined();
+    expect(rows[2]?.band).toBeUndefined();
+    expect(validateFillReport(buildFillReport(input(rows)))).not.toBeNull();
+  });
+  test("rejected_value from a contact fill without a score emits via and omits band", () => {
+    const rows = rowsFromAudit(
+      refs,
+      audit([missed("invalid", 0)]),
+      [],
+      { held: () => true, match: () => ({ via: "autocomplete" }) },
+    );
+    expect(rows[0]).toMatchObject({ reason: "rejected_value", via: "autocomplete" });
+    expect(rows[0]?.band).toBeUndefined();
+    expect(validateFillReport(buildFillReport(input(rows)))).not.toBeNull();
+  });
   test("a stale refIndex falls back to the audit's own label and never throws", () => {
     const rows = rowsFromAudit(refs, audit([missed("empty_required", 9), missed("invalid", -1)]), [], { held: () => true });
     expect(rows.map(r => [r.reason, r.label, r.kind])).toEqual([["empty_required", "audit label", ""], ["invalid", "audit label", ""]]);
