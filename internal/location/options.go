@@ -847,9 +847,10 @@ func classifyScope(q *part, s string) {
 // the same country ("Halifax, Nova Scotia, CA", "Halifax, NS, CA (HQ)",
 // "Adelaide, SA, Australia").
 //
-// The Australian evidence for "SA" and "WA" is read from the place the code
-// belongs to (ownPlaceSpan), not from the whole list: in "Riyadh, SA,
-// Adelaide, Australia" the SA is Riyadh's, and Adelaide is a place of its own.
+// The disambiguation evidence for "SA", "WA", and collidingCountry codes is
+// read from the place the code belongs to (ownPlaceSpan), not from the whole
+// list: in "Riyadh, SA, Adelaide, Australia" the SA is Riyadh's, and in "San
+// Francisco, CA, Toronto, Canada" the CA is San Francisco's.
 func resolveCollisions(ps []part) {
 	hasUS := false
 	for _, q := range ps {
@@ -899,16 +900,28 @@ func resolveCollisions(ps []part) {
 		if c == "" {
 			continue
 		}
-		for j := range ps {
+		lo, hi := ownPlaceSpan(ps, i)
+		spanHasUS := false
+		for j := lo; j < hi; j++ {
+			if ps[j].kind == kindUS {
+				spanHasUS = true
+				break
+			}
+		}
+		end := hi
+		if ps[lo].kind != kindHead && hi < len(ps) {
+			end = hi + 1
+		}
+		for j := lo; j < end; j++ {
 			if j == i {
 				continue
 			}
 			// "Georgia (Country)": the board says which.
-			if isCountryCity(ps[i].state, ps[i].text, ps[j].text) || ps[i].strong && NormArea(ps[j].text) == "country" {
+			if !afterUSCity && !spanHasUS && isCountryCity(ps[i].state, ps[i].text, ps[j].text) || ps[i].strong && NormArea(ps[j].text) == "country" {
 				ps[i].kind, ps[i].country, ps[i].state = kindCountry, c, ""
 				break
 			}
-			if code && j > 0 && !afterUSCity && (isCountryRegion(ps[j].text, c) || ps[j].kind == kindCountry && ps[j].country == c && !ps[j].note) {
+			if code && j > 0 && !afterUSCity && !spanHasUS && (isCountryRegion(ps[j].text, c) || ps[j].kind == kindCountry && ps[j].country == c && !ps[j].note) {
 				ps[i].kind, ps[i].country, ps[i].state = kindCountry, c, ""
 				break
 			}
