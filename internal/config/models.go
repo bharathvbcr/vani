@@ -20,49 +20,104 @@ type LLMModelChoice struct {
 type LLMProviderChoice struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
+	// Type is the provider protocol ("anthropic", "gemini", "openai_compat").
+	Type string `json:"type,omitempty"`
+	// BaseURL is the configured API root when non-default or openai_compat.
+	BaseURL string `json:"base_url,omitempty"`
 	// KeychainService is the login Keychain item the app passes the key from;
 	// empty for anthropic, whose key anthropic-account supplies.
-	KeychainService string           `json:"keychain_service,omitempty"`
-	KeyEnvs         []string         `json:"key_envs,omitempty"`
-	Models          []LLMModelChoice `json:"models"`
+	KeychainService    string           `json:"keychain_service,omitempty"`
+	KeyEnvs            []string         `json:"key_envs,omitempty"`
+	DefaultModel       string           `json:"default_model,omitempty"`
+	DefaultTriageModel string           `json:"default_triage_model,omitempty"`
+	InputNanoUSD       int64            `json:"input_nano_usd_per_token,omitempty"`
+	OutputNanoUSD      int64            `json:"output_nano_usd_per_token,omitempty"`
+	Custom             bool             `json:"custom,omitempty"`
+	Models             []LLMModelChoice `json:"models"`
 }
 
-// llmProviders is the switch's table. Prices are list prices, in nano-USD
-// per token ($1 per million tokens = 1000):
+// llmProviders is the built-in LLM switch table, derived from builtinProviders.
+// Prices are list prices, in nano-USD per token ($1 per million tokens = 1000):
 //   - Claude: Anthropic's model table (claude-api skill, cached 2026-11-03).
 //     Haiku 5.5 is $0.10/$0.50 up to 100K-token prompts and $0.50/$2.50
 //     beyond; the higher rate is used, since over-stating only refuses early.
 //   - Gemini 4 Hydrogen: $1.50/$7.50 paid tier, thinking included
 //     (aistudio.google.com/docs/pricing, read 2026-11-17), which are also the
 //     conservative Gemini defaults (GeminiInputNanoUSD).
-var llmProviders = []LLMProviderChoice{
-	{ID: "anthropic", Label: "Claude (Manvi)", Models: []LLMModelChoice{
-		{ID: "claude-opus-5-5", Label: "Claude Opus 5.5", InputNanoUSD: 4000, OutputNanoUSD: 20000},
-		{ID: "claude-sonnet-5-5", Label: "Claude Sonnet 5.5", InputNanoUSD: 2000, OutputNanoUSD: 10000},
-		{ID: "claude-haiku-5-5", Label: "Claude Haiku 5.5", InputNanoUSD: 500, OutputNanoUSD: 2500},
-	}},
-	{ID: "gemini", Label: "Google AI Studio", KeychainService: KeychainGemini, KeyEnvs: GeminiKeyEnvs, Models: []LLMModelChoice{
-		{ID: "gemini-4-hydrogen", Label: "Gemini 4 Hydrogen", InputNanoUSD: 1500, OutputNanoUSD: 7500},
-	}},
+//   - Gemini 3.8 Flash: distinct cheaper triage tier for Google AI Studio so
+//     decide.escalate and drop_candidates LLM shadow do not collide with
+//     llm.model.
+var llmProviders = func() []LLMProviderChoice {
+	return (Config{}).LLMProviders()
+}()
+
+func providerChoiceFromConfig(id string, p ProviderConfig, custom bool) LLMProviderChoice {
+	label := p.Label
+	if label == "" {
+		label = id
+	}
+	models := slices.Clone(p.Models)
+	if models == nil {
+		models = []LLMModelChoice{}
+	}
+	return LLMProviderChoice{
+		ID:                 id,
+		Label:              label,
+		Type:               p.Type,
+		BaseURL:            p.BaseURL,
+		KeychainService:    p.KeychainService,
+		KeyEnvs:            slices.Clone(p.KeyEnvs),
+		DefaultModel:       p.DefaultModel,
+		DefaultTriageModel: p.DefaultTriageModel,
+		InputNanoUSD:       p.InputNanoUSDPerToken,
+		OutputNanoUSD:      p.OutputNanoUSDPerToken,
+		Custom:             custom,
+		Models:             models,
+	}
 }
 
-// LLMProviders is a copy of the switch's table.
+// LLMProviders is a copy of the built-in LLM provider table.
 func LLMProviders() []LLMProviderChoice {
-	out := slices.Clone(llmProviders)
-	for i := range out {
-		out[i].KeyEnvs = slices.Clone(out[i].KeyEnvs)
-		out[i].Models = slices.Clone(out[i].Models)
+	return (Config{}).LLMProviders()
+}
+
+// LLMProviders returns all LLM-capable providers from the unified registry
+// (built-in anthropic, gemini, openrouter in canonical order, followed by any
+// custom providers sorted by ID).
+func (c Config) LLMProviders() []LLMProviderChoice {
+	eff := c.EffectiveProviders()
+	var out []LLMProviderChoice
+	for _, id := range builtinProviderIDs {
+		p, ok := eff[id]
+		if !ok || p.Type == ProviderTypeDecisions {
+			continue
+		}
+		out = append(out, providerChoiceFromConfig(id, p, false))
+	}
+	var customIDs []string
+	for id, p := range eff {
+		if IsBuiltinProvider(id) || p.Type == ProviderTypeDecisions {
+			continue
+		}
+		customIDs = append(customIDs, id)
+	}
+	slices.Sort(customIDs)
+	for _, id := range customIDs {
+		out = append(out, providerChoiceFromConfig(id, eff[id], true))
 	}
 	return out
 }
 
-func lookupLLMProvider(id string) (LLMProviderChoice, bool) {
-	for _, p := range llmProviders {
-		if p.ID == id {
-			return p, true
-		}
+// LookupLLMProvider returns the LLMProviderChoice for id from c's registry.
+func (c Config) LookupLLMProvider(id string) (LLMProviderChoice, bool) {
+	if id == "" {
+		return LLMProviderChoice{}, false
 	}
-	return LLMProviderChoice{}, false
+	p, ok := c.LookupProvider(id)
+	if !ok || p.Type == ProviderTypeDecisions {
+		return LLMProviderChoice{}, false
+	}
+	return providerChoiceFromConfig(id, p, !IsBuiltinProvider(id)), true
 }
 
 func (p LLMProviderChoice) model(id string) (LLMModelChoice, bool) {
@@ -74,35 +129,53 @@ func (p LLMProviderChoice) model(id string) (LLMModelChoice, bool) {
 	return LLMModelChoice{}, false
 }
 
+// distinctTriagePreset returns a preset model ID on p that differs from model,
+// preferring p.DefaultTriageModel, or "" when no distinct preset exists.
+func (p LLMProviderChoice) distinctTriagePreset(model string) string {
+	if p.DefaultTriageModel != "" && p.DefaultTriageModel != model {
+		return p.DefaultTriageModel
+	}
+	for _, m := range p.Models {
+		if m.ID != "" && m.ID != model {
+			return m.ID
+		}
+	}
+	return ""
+}
+
 // ModelSelection is what the Mac app's model switch sets (`vani config models
 // --set`). An empty field leaves that part of the config as it is.
 type ModelSelection struct {
 	// DecisionProvider is a DecisionProviders id.
 	DecisionProvider string
-	// LLMProvider is an LLMProviders id; Model and TriageModel are models of
-	// that provider (TriageModel empty means Model). Setting a provider sets
-	// all three and both prices together, so no model is left metered at
-	// another provider's prices or named under the wrong provider.
+	// LLMProvider is an LLMProviders id; Model and TriageModel are any valid
+	// model IDs served by that provider (TriageModel empty means Model, or a
+	// distinct triage preset when decide.escalate / drop_candidates llm shadow
+	// is enabled).
 	LLMProvider string
 	Model       string
 	TriageModel string
+	// InputNanoUSD and OutputNanoUSD optionally set explicit per-token prices
+	// (nano-USD) for custom model IDs not listed in the provider's preset table.
+	InputNanoUSD  int64
+	OutputNanoUSD int64
 }
 
 // ErrNoSelection is a ModelSelection that names nothing to change.
 var ErrNoSelection = errors.New("config models: nothing to set")
 
 // ApplyModelSelection applies s to c. The caller validates the result
-// (Update does). A decision provider's host is added to allowed_hosts, so
-// choosing it is one step; its other settings, and the other providers',
-// are kept.
+// (Update does). Any configured provider's non-loopback host is added to
+// allowed_hosts, so choosing it is one step; its other settings, and the other
+// providers', are kept.
 func (c *Config) ApplyModelSelection(s ModelSelection) error {
 	if s.DecisionProvider == "" && s.LLMProvider == "" {
 		return ErrNoSelection
 	}
 	if s.DecisionProvider != "" {
-		p, ok := LookupDecisionProvider(s.DecisionProvider)
+		p, ok := c.LookupDecisionProvider(s.DecisionProvider)
 		if !ok {
-			return fmt.Errorf("config models: decision provider %q is not one of %s", s.DecisionProvider, decisionIDs())
+			return fmt.Errorf("config models: decision provider %q is not one of %s", s.DecisionProvider, c.decisionIDs())
 		}
 		c.Decide.Provider = p.ID
 		if p.ID == DecisionOpenRouter {
@@ -116,7 +189,7 @@ func (c *Config) ApplyModelSelection(s ModelSelection) error {
 				c.Decide.OpenRouterKeyEnv = "OPENROUTER_API_KEY"
 			}
 		}
-		if !slices.Contains(c.AllowedHosts, p.Host) {
+		if p.Host != "" && !slices.Contains(c.AllowedHosts, p.Host) {
 			c.AllowedHosts = append(c.AllowedHosts, p.Host)
 		}
 	}
@@ -126,30 +199,85 @@ func (c *Config) ApplyModelSelection(s ModelSelection) error {
 		}
 		return nil
 	}
-	p, ok := lookupLLMProvider(s.LLMProvider)
+	p, ok := c.LookupLLMProvider(s.LLMProvider)
 	if !ok {
-		return fmt.Errorf("config models: llm provider %q is not one of %s", s.LLMProvider, llmIDs())
+		return fmt.Errorf("config models: llm provider %q is not one of %s", s.LLMProvider, c.llmIDs())
 	}
-	m, ok := p.model(s.Model)
-	if !ok {
-		return fmt.Errorf("config models: %q is not a %s model this switch offers (%s)", s.Model, p.ID, modelIDs(p))
+	if s.Model == "" {
+		return fmt.Errorf("config models: llm provider %q requires a non-empty model id", p.ID)
 	}
-	t := m
-	if s.TriageModel != "" {
-		if t, ok = p.model(s.TriageModel); !ok {
-			return fmt.Errorf("config models: triage model %q is not a %s model this switch offers (%s)", s.TriageModel, p.ID, modelIDs(p))
+	if err := checkModelID(s.Model); err != nil {
+		return fmt.Errorf("config models: model %q: %w", s.Model, err)
+	}
+	if err := checkModelID(s.TriageModel); err != nil {
+		return fmt.Errorf("config models: triage model %q: %w", s.TriageModel, err)
+	}
+	if directProvider, direct := c.IsDirectFirstPartyProvider(p.ID); direct {
+		if owner := modelFamilyProvider(s.Model); owner != "" && owner != directProvider {
+			return fmt.Errorf("config models: model %q belongs to the %s provider, not %s", s.Model, owner, p.ID)
+		}
+		if owner := modelFamilyProvider(s.TriageModel); owner != "" && owner != directProvider {
+			return fmt.Errorf("config models: triage model %q belongs to the %s provider, not %s", s.TriageModel, owner, p.ID)
 		}
 	}
-	c.LLM.Provider, c.LLM.Model = p.ID, m.ID
-	c.LLM.TriageModel = ""
-	if t.ID != m.ID {
-		c.LLM.TriageModel = t.ID
+
+	triageModel := s.TriageModel
+	needsDistinctTriage := c.Decide.EscalateEnabled() || (c.Decide.Shadow == "llm" && c.Decide.ShadowOnDropCandidates())
+	if triageModel == "" && needsDistinctTriage {
+		triageModel = p.distinctTriagePreset(s.Model)
 	}
-	// The configured prices meter llm.model, and any model the provider's own
-	// table does not price (Gemini publishes none to Manvi): the higher of the
-	// two models' rates, so the triage tier is never under-metered.
-	c.LLM.InputNanoUSDPerToken = max(m.InputNanoUSD, t.InputNanoUSD)
-	c.LLM.OutputNanoUSDPerToken = max(m.OutputNanoUSD, t.OutputNanoUSD)
+
+	// Resolve conservative per-token pricing: explicit selection prices win;
+	// otherwise preset table (higher of draft & triage tiers); otherwise
+	// provider defaults; otherwise preserve existing positive config prices.
+	inPrice, outPrice := s.InputNanoUSD, s.OutputNanoUSD
+	if inPrice < 0 || outPrice < 0 || inPrice > MaxNanoUSDPerToken || outPrice > MaxNanoUSDPerToken {
+		return fmt.Errorf("config models: per-token prices must be within 0..%d nano-USD", MaxNanoUSDPerToken)
+	}
+	mPreset, hasM := p.model(s.Model)
+	tPreset, hasT := p.model(triageModel)
+	if inPrice == 0 {
+		switch {
+		case hasM && hasT:
+			inPrice = max(mPreset.InputNanoUSD, tPreset.InputNanoUSD)
+		case hasM:
+			inPrice = mPreset.InputNanoUSD
+		case hasT:
+			inPrice = tPreset.InputNanoUSD
+		case p.InputNanoUSD > 0:
+			inPrice = p.InputNanoUSD
+		case c.LLM.InputNanoUSDPerToken > 0:
+			inPrice = c.LLM.InputNanoUSDPerToken
+		}
+	}
+	if outPrice == 0 {
+		switch {
+		case hasM && hasT:
+			outPrice = max(mPreset.OutputNanoUSD, tPreset.OutputNanoUSD)
+		case hasM:
+			outPrice = mPreset.OutputNanoUSD
+		case hasT:
+			outPrice = tPreset.OutputNanoUSD
+		case p.OutputNanoUSD > 0:
+			outPrice = p.OutputNanoUSD
+		case c.LLM.OutputNanoUSDPerToken > 0:
+			outPrice = c.LLM.OutputNanoUSDPerToken
+		}
+	}
+
+	c.LLM.Provider, c.LLM.Model = p.ID, s.Model
+	c.LLM.TriageModel = ""
+	if triageModel != "" && triageModel != s.Model {
+		c.LLM.TriageModel = triageModel
+	}
+	c.LLM.InputNanoUSDPerToken = inPrice
+	c.LLM.OutputNanoUSDPerToken = outPrice
+
+	if raw, ok := c.LookupProvider(p.ID); ok {
+		if host := ProviderHost(raw); host != "" && !slices.Contains(c.AllowedHosts, host) {
+			c.AllowedHosts = append(c.AllowedHosts, host)
+		}
+	}
 	return nil
 }
 
@@ -166,26 +294,18 @@ func modelFamilyProvider(model string) string {
 	return ""
 }
 
-func decisionIDs() string {
+func (c Config) decisionIDs() string {
 	var ids []string
-	for _, p := range decisionProviders {
+	for _, p := range c.DecisionProviders() {
 		ids = append(ids, p.ID)
 	}
 	return fmt.Sprint(ids)
 }
 
-func llmIDs() string {
+func (c Config) llmIDs() string {
 	var ids []string
-	for _, p := range llmProviders {
+	for _, p := range c.LLMProviders() {
 		ids = append(ids, p.ID)
-	}
-	return fmt.Sprint(ids)
-}
-
-func modelIDs(p LLMProviderChoice) string {
-	var ids []string
-	for _, m := range p.Models {
-		ids = append(ids, m.ID)
 	}
 	return fmt.Sprint(ids)
 }
