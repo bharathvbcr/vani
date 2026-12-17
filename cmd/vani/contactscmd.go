@@ -44,7 +44,7 @@ var contactModels = func(ctx context.Context, e *env) (route, claude contacts.As
 var (
 	contactsDecisionEndpoint string
 	contactsDecisionDoer     = func(cfg config.Config) (egress.Doer, error) {
-		return egress.New(egress.Config{AllowedHosts: cfg.AllowedHosts})
+		return egress.New(decisionEgressConfig(cfg.AllowedHosts))
 	}
 )
 

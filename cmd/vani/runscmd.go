@@ -458,15 +458,19 @@ func (b *reportBuilder) add(s string) {
 // defence for text that is about to be pasted somewhere else: a header or
 // token-looking value, and a key-looking string, are replaced.
 var (
-	secretKV     = regexp.MustCompile(`(?i)\b(authorization|x-api-key|api[-_ ]?key|apikey|access[-_ ]?token|secret|password|passwd)(["']?\s*[:=]\s*["']?)(?:bearer\s+|basic\s+)?[^\s"',;&]+`)
-	secretBearer = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
-	secretKey    = regexp.MustCompile(`\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}`)
+	secretKV        = regexp.MustCompile(`(?i)\b(authorization|x-api-key|api[-_ ]?key|apikey|access[-_ ]?token|secret|password|passwd)(["']?\s*[:=]\s*["']?)(?:bearer\s+|basic\s+)?[^\s"',;&]+`)
+	secretQueryKey  = regexp.MustCompile(`(?i)([?&]key=)[^&\s"']+`)
+	secretBearer    = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
+	secretKey       = regexp.MustCompile(`\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}`)
+	secretGoogleKey = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)
 )
 
 func redactSecrets(s string) string {
 	s = secretKV.ReplaceAllString(s, "${1}${2}[redacted]")
+	s = secretQueryKey.ReplaceAllString(s, "${1}[redacted]")
 	s = secretBearer.ReplaceAllString(s, "${1} [redacted]")
-	return secretKey.ReplaceAllString(s, "[redacted]")
+	s = secretKey.ReplaceAllString(s, "[redacted]")
+	return secretGoogleKey.ReplaceAllString(s, "[redacted]")
 }
 
 // reportLogs are the logs a run may have written, as they exist now. runs/

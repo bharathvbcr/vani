@@ -742,6 +742,10 @@ func (w *wired) startRun(ctx context.Context, advance bool) (*egress.Client, *pi
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("egress: %w", err)
 	}
+	decisionDoer, err := egress.New(decisionEgressConfig(w.cfg.AllowedHosts))
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("decision egress: %w", err)
+	}
 	stop := func() {}
 	if l := w.cfg.Decide.Local; advance && l != nil && l.Server != nil {
 		srv, err := localserver.Start(ctx, localserver.Config{
@@ -759,7 +763,7 @@ func (w *wired) startRun(ctx context.Context, advance bool) (*egress.Client, *pi
 			w.localEndpoint = srv.Endpoint
 		}
 	}
-	runner, err := w.runnerFor(ctx, d, advance)
+	runner, err := w.runnerFor(ctx, decisionDoer, advance)
 	if err != nil {
 		stop()
 		return nil, nil, nil, err

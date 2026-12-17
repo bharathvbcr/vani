@@ -127,7 +127,7 @@ func defaultOpenWhatIfTriager(ctx context.Context, cfg config.Config, stateDir s
 		return nil, errors.New("no decision model is configured (set decide.openrouter_model)")
 	}
 	w := &wired{cfg: cfg, stateDir: stateDir, warn: io.Discard}
-	d, err := egress.New(egress.Config{AllowedHosts: cfg.AllowedHosts})
+	d, err := egress.New(decisionEgressConfig(cfg.AllowedHosts))
 	if err != nil {
 		return nil, fmt.Errorf("egress: %w", err)
 	}

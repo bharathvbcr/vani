@@ -70,7 +70,7 @@ var (
 	kbmatchAfterOpen = func() {}
 	// kbmatchDoer is the egress client the decision model's backend uses.
 	kbmatchDoer = func(cfg config.Config) (egress.Doer, error) {
-		return egress.New(egress.Config{AllowedHosts: cfg.AllowedHosts})
+		return egress.New(decisionEgressConfig(cfg.AllowedHosts))
 	}
 	// kbmatchDecider builds the decision chain for backend (config.KBMatchLLM or
 	// config.KBMatchOpenRouter).

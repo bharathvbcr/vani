@@ -70,6 +70,13 @@ func runEgressConfig(allowed []string) egress.Config {
 	return egress.Config{AllowedHosts: allowed, MaxBodyBytes: maxBoardBytes}
 }
 
+// decisionEgressConfig is the client AI decision backends talk through: the
+// configured allowlist with automatic redirects disabled so auth headers
+// (Authorization, x-goog-api-key) are never forwarded to another host.
+func decisionEgressConfig(allowed []string) egress.Config {
+	return egress.Config{AllowedHosts: allowed, NoRedirects: true}
+}
+
 // appleTimeout bounds one request of Apple's source. Its details pages are
 // rendered slowly: over one reused HTTP/2 connection on 2026-11-16, 10 of 36
 // took longer than egress's 30s default to send headers, 6 longer than 60s, the
