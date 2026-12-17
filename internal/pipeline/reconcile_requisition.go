@@ -191,19 +191,19 @@ func sharesIdentity(p posting.Posting, in recInfo) bool {
 // employer-tier weak-keyed posting never folds onto a job-board record that
 // does not retain survivor status under policy, matching urlTwin and wrong-way
 // repair.
-func (x *ledgerIndex) atsTwinSharing(p posting.Posting, tuple posting.Key, policy survivorPolicy) (posting.Key, bool) {
-	for _, k := range x.ats[tuple] {
-		in := x.info[k]
+func (v *boardIndexView) atsTwinSharing(p posting.Posting, tuple posting.Key, policy survivorPolicy) (posting.Key, bool) {
+	for _, k := range v.ats(tuple) {
+		in, _ := v.infoOf(k)
 		if in.status == posting.Dead || in.status == posting.Dropped || !sharesIdentity(p, in) {
 			continue
 		}
 		target, status, host := k, in.status, in.sourceHost
 		if in.status == posting.Duplicate {
-			root, ok := x.dupRoot(k)
+			root, ok := v.dupRoot(k)
 			if !ok {
 				continue
 			}
-			r, exists := x.info[root]
+			r, exists := v.infoOf(root)
 			if !exists || closed(r.status) {
 				continue
 			}

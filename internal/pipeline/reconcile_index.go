@@ -221,10 +221,203 @@ func dropSorted[T any](s, drop []T, compare func(a, b T) int) []T {
 	return s[:w]
 }
 
+// boardIndexView layers a small per-board write overlay on top of an immutable
+// board-start ledgerIndex. Intra-board identity and reparenting helpers read
+// through it so writes earlier in one board listing are immediately visible,
+// while the base ledgerIndex (other than touched) remains untouched for
+// post-loop absence aging and board-boundary refresh.
+type boardIndexView struct {
+	base *ledgerIndex
+	over struct {
+		info        map[posting.Key]recInfo
+		ats         map[posting.Key][]posting.Key
+		weak        map[posting.Key][]posting.Key
+		byURL       map[string][]posting.Key
+		dupChildren map[posting.Key][]posting.Key
+	}
+}
+
+func newBoardIndexView(base *ledgerIndex) *boardIndexView {
+	return &boardIndexView{base: base}
+}
+
+func (v *boardIndexView) update(l ledger.Ledger, k posting.Key) {
+	if v == nil {
+		return
+	}
+	r, ok := l.Get(k)
+	if !ok {
+		return
+	}
+	v.record(k, infoOf(r))
+}
+
+func (v *boardIndexView) record(k posting.Key, in recInfo) {
+	if v == nil {
+		return
+	}
+	if old, had := v.over.info[k]; had {
+		for _, u := range old.urls {
+			dropKey(v.over.byURL, u, k)
+		}
+		if old.dupOf != "" {
+			dropKey(v.over.dupChildren, old.dupOf, k)
+		}
+		if old.tuple != "" {
+			dropKey(v.over.ats, old.tuple, k)
+			dropKey(v.over.weak, old.tuple, k)
+		}
+	}
+	if v.over.info == nil {
+		v.over.info = map[posting.Key]recInfo{}
+	}
+	v.over.info[k] = in
+	if len(in.urls) > 0 {
+		if v.over.byURL == nil {
+			v.over.byURL = map[string][]posting.Key{}
+		}
+		for _, u := range in.urls {
+			v.over.byURL[u] = insertSorted(v.over.byURL[u], k)
+		}
+	}
+	if in.dupOf != "" {
+		if v.over.dupChildren == nil {
+			v.over.dupChildren = map[posting.Key][]posting.Key{}
+		}
+		v.over.dupChildren[in.dupOf] = insertSorted(v.over.dupChildren[in.dupOf], k)
+	}
+	if in.tuple == "" {
+		return
+	}
+	switch {
+	case !in.weak:
+		if v.over.ats == nil {
+			v.over.ats = map[posting.Key][]posting.Key{}
+		}
+		v.over.ats[in.tuple] = insertSorted(v.over.ats[in.tuple], k)
+	case !in.status.Terminal():
+		if v.over.weak == nil {
+			v.over.weak = map[posting.Key][]posting.Key{}
+		}
+		v.over.weak[in.tuple] = insertSorted(v.over.weak[in.tuple], k)
+	}
+}
+
+func (v *boardIndexView) infoOf(k posting.Key) (recInfo, bool) {
+	if v == nil {
+		return recInfo{}, false
+	}
+	if in, ok := v.over.info[k]; ok {
+		return in, true
+	}
+	if v.base == nil {
+		return recInfo{}, false
+	}
+	in, ok := v.base.info[k]
+	return in, ok
+}
+
+func (v *boardIndexView) byURL(u string) []posting.Key {
+	if v == nil {
+		return nil
+	}
+	var base []posting.Key
+	if v.base != nil {
+		base = v.base.byURL[u]
+	}
+	return v.mergeKeys(base, v.over.byURL[u])
+}
+
+func (v *boardIndexView) ats(tuple posting.Key) []posting.Key {
+	if v == nil {
+		return nil
+	}
+	var base []posting.Key
+	if v.base != nil {
+		base = v.base.ats[tuple]
+	}
+	return v.mergeKeys(base, v.over.ats[tuple])
+}
+
+func (v *boardIndexView) weak(tuple posting.Key) []posting.Key {
+	if v == nil {
+		return nil
+	}
+	var base []posting.Key
+	if v.base != nil {
+		base = v.base.weak[tuple]
+	}
+	return v.mergeKeys(base, v.over.weak[tuple])
+}
+
+func (v *boardIndexView) dupChildren(parent posting.Key) []posting.Key {
+	if v == nil {
+		return nil
+	}
+	var base []posting.Key
+	if v.base != nil {
+		base = v.base.dupChildren[parent]
+	}
+	return v.mergeKeys(base, v.over.dupChildren[parent])
+}
+
+// mergeKeys merges a sorted base bucket and a sorted overlay bucket into a
+// deterministic sorted slice, skipping any base key shadowed in v.over.info so
+// mutated keys are neither duplicated nor returned under buckets they left.
+func (v *boardIndexView) mergeKeys(base, over []posting.Key) []posting.Key {
+	if len(v.over.info) == 0 {
+		return base
+	}
+	if len(base) == 0 {
+		return over
+	}
+	if len(over) == 0 {
+		hasShadow := false
+		for _, k := range base {
+			if _, ok := v.over.info[k]; ok {
+				hasShadow = true
+				break
+			}
+		}
+		if !hasShadow {
+			return base
+		}
+		out := make([]posting.Key, 0, len(base))
+		for _, k := range base {
+			if _, ok := v.over.info[k]; !ok {
+				out = append(out, k)
+			}
+		}
+		return out
+	}
+	out := make([]posting.Key, 0, len(base)+len(over))
+	i, j := 0, 0
+	for i < len(base) && j < len(over) {
+		if _, shadowed := v.over.info[base[i]]; shadowed {
+			i++
+			continue
+		}
+		if base[i] < over[j] {
+			out = append(out, base[i])
+			i++
+		} else {
+			out = append(out, over[j])
+			j++
+		}
+	}
+	for ; i < len(base); i++ {
+		if _, shadowed := v.over.info[base[i]]; !shadowed {
+			out = append(out, base[i])
+		}
+	}
+	out = append(out, over[j:]...)
+	return out
+}
+
 // dupRoot follows duplicate_of hops from k while each target is Duplicate in
-// the index, returning the non-Duplicate root key. ok is false on a cycle or
+// the view, returning the non-Duplicate root key. ok is false on a cycle or
 // a Duplicate with an empty duplicate_of.
-func (x *ledgerIndex) dupRoot(k posting.Key) (posting.Key, bool) {
+func (v *boardIndexView) dupRoot(k posting.Key) (posting.Key, bool) {
 	visited := map[posting.Key]bool{}
 	cur := k
 	for cur != "" {
@@ -232,7 +425,7 @@ func (x *ledgerIndex) dupRoot(k posting.Key) (posting.Key, bool) {
 			return "", false
 		}
 		visited[cur] = true
-		in, ok := x.info[cur]
+		in, ok := v.infoOf(cur)
 		if !ok || in.status != posting.Duplicate {
 			return cur, true
 		}
@@ -260,15 +453,21 @@ func insertSorted(ks []posting.Key, k posting.Key) []posting.Key {
 }
 
 // touching notes every key written through it, so the index can refresh
-// exactly those.
+// exactly those, and keeps the active boardIndexView overlay current after
+// each successful write.
 type touching struct {
 	ledger.Ledger
 	touched map[posting.Key]bool
+	overlay *boardIndexView
 }
 
 func (t touching) Append(ctx context.Context, e ledger.Event) error {
 	t.touched[e.Key] = true
-	return t.Ledger.Append(ctx, e)
+	if err := t.Ledger.Append(ctx, e); err != nil {
+		return err
+	}
+	t.overlay.update(t.Ledger, e.Key)
+	return nil
 }
 
 // AppendBatch marks every key touched before delegating, so a batch refreshes
@@ -278,7 +477,23 @@ func (t touching) AppendBatch(ctx context.Context, evs []ledger.Event) error {
 	for _, e := range evs {
 		t.touched[e.Key] = true
 	}
-	return t.Ledger.AppendBatch(ctx, evs)
+	if err := t.Ledger.AppendBatch(ctx, evs); err != nil {
+		return err
+	}
+	if t.overlay != nil {
+		if len(evs) == 1 {
+			t.overlay.update(t.Ledger, evs[0].Key)
+		} else if len(evs) > 1 {
+			seen := make(map[posting.Key]bool, len(evs))
+			for _, e := range evs {
+				if !seen[e.Key] {
+					seen[e.Key] = true
+					t.overlay.update(t.Ledger, e.Key)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // Reconciler reconciles the boards of one run against one ledger, indexing

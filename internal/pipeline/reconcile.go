@@ -132,9 +132,9 @@ func Reconcile(ctx context.Context, l ledger.Ledger, b sources.Board, listed []p
 	return NewReconciler(l).Reconcile(ctx, b, listed, now)
 }
 
-// Reconcile folds one board's full listing into the ledger. It sees the
-// ledger as it stands when the board starts, as a fresh scan would: the
-// boards before it included, this board's own writes not.
+// Reconcile folds one board's full listing into the ledger. Intra-board
+// identity and reparenting see this board's own writes through a per-board
+// overlay, while absence aging reads the board-start snapshot untouched.
 func (rc *Reconciler) Reconcile(ctx context.Context, b sources.Board, listed []posting.Posting, now time.Time) (Summary, error) {
 	return rc.reconcile(ctx, b, listed, now, true, shortNone)
 }
@@ -248,7 +248,8 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 	var s Summary
 	prefix := b.KeyPrefix()
 	idx := rc.index()
-	l := touching{Ledger: g, touched: idx.touched}
+	view := newBoardIndexView(idx)
+	l := touching{Ledger: g, touched: idx.touched, overlay: view}
 
 	// Company|title|location tuples, for cross-source dedupe (see
 	// ledgerIndex). A weakly keyed posting (fallback or careers page) that
@@ -293,7 +294,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				Annotations: map[string]string{DescHashKey: hash}, Reason: "new"}
 			var orig posting.Key
 			policy := rc.survivorPolicy()
-			if o, why, ok := twinOf(p, now, idx, policy); ok {
+			if o, why, ok := twinOf(p, now, view, policy); ok {
 				orig = o
 				e.Status = posting.Duplicate
 				e.Annotations[DuplicateOfKey] = string(orig)
@@ -305,7 +306,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				s.ListedDuplicate++
 			}
 			if orig != "" {
-				if reparents := reparentEvents(l, idx, p.Key, orig, now, nil); len(reparents) > 0 {
+				if reparents := reparentEvents(l, view, p.Key, orig, now, nil); len(reparents) > 0 {
 					evs := make([]ledger.Event, 0, 1+len(reparents))
 					evs = append(evs, e)
 					evs = append(evs, reparents...)
@@ -322,14 +323,14 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				s.New++
 				// An ATS posting may repeat a fallback record, or the same role
 				// under another ATS, seen earlier.
-				n, err := markTwins(ctx, l, p, now, now, idx, twinned, policy)
+				n, err := markTwins(ctx, l, p, now, now, view, twinned, policy)
 				if err != nil {
 					return s, err
 				}
 				s.Duplicate += n
 			}
 		case rec.Status == posting.Duplicate:
-			revived, n, err := reviveDuplicate(ctx, l, rec, p, hash, now, full, idx, twinned, rc.survivorPolicy())
+			revived, n, err := reviveDuplicate(ctx, l, rec, p, hash, now, full, view, twinned, rc.survivorPolicy())
 			if err != nil {
 				return s, err
 			}
@@ -505,6 +506,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 	if !full {
 		return s, nil
 	}
+	l.overlay = nil
 	// Pending reopens of this board that the listing left out for
 	// PendingReopenExpiry, or whose record is no longer dropped, are cleared
 	// (pendingreopen.go). Dropped records are closed: the absence pass below
@@ -748,39 +750,40 @@ func weakKey(k posting.Key) bool {
 // sharing its identity link (markURLTwins), and, when it ranks first, its
 // cross-ATS twins become its duplicates. rank is when p was first seen (see
 // markCrossTwins).
-func markTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, idx *ledgerIndex, twinned map[posting.Key]bool, policy survivorPolicy) (int, error) {
+func markTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, view *boardIndexView, twinned map[posting.Key]bool, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) {
 		return 0, nil
 	}
-	n, err := markWeakTwins(ctx, l, p, idx, twinned, now, policy)
+	n, err := markWeakTwins(ctx, l, p, view, twinned, now, policy)
 	if err != nil {
 		return n, err
 	}
-	u, err := markURLTwins(ctx, l, p, now, idx, policy)
+	u, err := markURLTwins(ctx, l, p, now, view, policy)
 	if err != nil {
 		return n + u, err
 	}
-	m, err := markCrossTwins(ctx, l, p, rank, now, idx, policy)
+	m, err := markCrossTwins(ctx, l, p, rank, now, view, policy)
 	return n + u + m, err
 }
 
 // markWeakTwins marks live weakly keyed records that repeat the ATS posting p
 // as duplicates of it, so arrival order does not matter. A tuple is marked
 // once per board (twinned).
-func markWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, idx *ledgerIndex, twinned map[posting.Key]bool, now time.Time, policy survivorPolicy) (int, error) {
+func markWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, view *boardIndexView, twinned map[posting.Key]bool, now time.Time, policy survivorPolicy) (int, error) {
 	fk, err := posting.FallbackKey(p.Company, p.Title, p.Location)
 	if err != nil || twinned[fk] {
 		return 0, nil
 	}
 	var evs, reparents []ledger.Event
 	seen := map[posting.Key]bool{}
-	for _, k := range idx.weak[fk] {
-		if tierOfPosting(k, idx.info[k].sourceHost) < tierOfPosting(p.Key, p.SourceHost) {
+	for _, k := range view.weak(fk) {
+		in, _ := view.infoOf(k)
+		if tierOfPosting(k, in.sourceHost) < tierOfPosting(p.Key, p.SourceHost) {
 			// An employer page is not demoted onto a job-board posting: that
 			// would be a wrong-way fold, which NearDupStage reopens (PR #362).
 			continue
 		}
-		if !sharesIdentity(p, idx.info[k]) {
+		if !sharesIdentity(p, in) {
 			continue // the tuple alone is not proof (reconcile_requisition.go)
 		}
 		r, ok := l.Get(k)
@@ -789,7 +792,7 @@ func markWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, idx 
 		}
 		evs = append(evs, ledger.Event{V: ledger.SchemaVersion, At: now, Key: k, Status: posting.Duplicate,
 			Annotations: map[string]string{DuplicateOfKey: string(p.Key)}, Reason: "duplicate of " + string(p.Key)})
-		reparents = append(reparents, reparentEvents(l, idx, k, p.Key, now, seen)...)
+		reparents = append(reparents, reparentEvents(l, view, k, p.Key, now, seen)...)
 	}
 	demoted := len(evs)
 	evs = append(evs, reparents...)
