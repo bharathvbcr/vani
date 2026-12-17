@@ -45,26 +45,27 @@ const SuiteSchemaVersion = 1
 
 // Suite is the declarative offline evaluation suite loaded from JSON.
 type Suite struct {
-	SchemaVersion       int                   `json:"schema_version"`
-	Name                string                `json:"name"`
-	Description         string                `json:"description"`
-	PrimaryBackend      string                `json:"primary_backend"`
-	LLMBackendName      string                `json:"llm_backend_name"`
-	LLMModel            string                `json:"llm_model"`
-	TargetSummary       string                `json:"target_summary"`
-	Exclude             config.Exclude        `json:"exclude"`
-	TitleSignals        config.TitleSignals   `json:"title_signals"`
-	DropRules           []DropRuleSpec        `json:"drop_rules"`
-	Watchlist           []sources.Board       `json:"watchlist,omitempty"`
-	StaleBoards         []string              `json:"stale_boards,omitempty"`
-	AgeNeutralCompanies []string              `json:"age_neutral_companies,omitempty"`
-	EscalateBelowP      float64               `json:"escalate_below_p,omitempty"`
-	DigestAssembly      DigestAssemblyConfig  `json:"digest_assembly,omitempty"`
-	Thresholds          Thresholds            `json:"thresholds"`
-	TriagePostings      []TriagePostingSpec   `json:"triage_postings"`
-	WireLLMCases        []WireLLMCase         `json:"wire_llm_cases"`
-	AuxiliaryMarked     []AuxiliaryMarkedSpec `json:"auxiliary_marked"`
-	GoldenPostings      []GoldenPostingSpec   `json:"golden_postings"`
+	SchemaVersion       int                    `json:"schema_version"`
+	Name                string                 `json:"name"`
+	Description         string                 `json:"description"`
+	PrimaryBackend      string                 `json:"primary_backend"`
+	LLMBackendName      string                 `json:"llm_backend_name"`
+	LLMModel            string                 `json:"llm_model"`
+	TargetSummary       string                 `json:"target_summary"`
+	Exclude             config.Exclude         `json:"exclude"`
+	TitleSignals        config.TitleSignals    `json:"title_signals"`
+	DropRules           []DropRuleSpec         `json:"drop_rules"`
+	Watchlist           []sources.Board        `json:"watchlist,omitempty"`
+	StaleBoards         []string               `json:"stale_boards,omitempty"`
+	AgeNeutralCompanies []string               `json:"age_neutral_companies,omitempty"`
+	EscalateBelowP      float64                `json:"escalate_below_p,omitempty"`
+	DigestAssembly      DigestAssemblyConfig   `json:"digest_assembly,omitempty"`
+	Thresholds          Thresholds             `json:"thresholds"`
+	PrefilterListings   []PrefilterListingSpec `json:"prefilter_listings,omitempty"`
+	TriagePostings      []TriagePostingSpec    `json:"triage_postings"`
+	WireLLMCases        []WireLLMCase          `json:"wire_llm_cases"`
+	AuxiliaryMarked     []AuxiliaryMarkedSpec  `json:"auxiliary_marked"`
+	GoldenPostings      []GoldenPostingSpec    `json:"golden_postings"`
 }
 
 // DigestAssemblyConfig configures production-parity digest assembly options
@@ -95,9 +96,11 @@ type DropRuleSpec struct {
 // Thresholds defines the pass/fail floors and ceilings for all four stages.
 type Thresholds struct {
 	// Stage 1: Triage replay.
-	MinDropRecall          float64            `json:"min_drop_recall"`
-	MinSlotAccuracy        map[string]float64 `json:"min_slot_accuracy"`
-	MinWireLLMCasePassRate float64            `json:"min_wire_llm_case_pass_rate"`
+	MinDropRecall            float64            `json:"min_drop_recall"`
+	MinPrefilterWantedRecall float64            `json:"min_prefilter_wanted_recall,omitempty"`
+	MinPrefilterExpectedDrop float64            `json:"min_prefilter_expected_drop,omitempty"`
+	MinSlotAccuracy          map[string]float64 `json:"min_slot_accuracy"`
+	MinWireLLMCasePassRate   float64            `json:"min_wire_llm_case_pass_rate"`
 
 	// Stage 2: Calibration and relevance under DefaultWeights().
 	MaxRoleFitBrier   float64        `json:"max_role_fit_brier"`
@@ -131,6 +134,29 @@ type RelevanceFloor struct {
 	P20    float64 `json:"p20"`
 	NDCG10 float64 `json:"ndcg10"`
 	NDCG20 float64 `json:"ndcg20"`
+}
+
+// ListedLocationCapsSpec mirrors pipeline.ListedLocationCaps for declarative
+// listing-only prefilter test cases.
+type ListedLocationCapsSpec struct {
+	MissingCountry        bool `json:"missing_country,omitempty"`
+	MayHaveExtraLocations bool `json:"may_have_extra_locations,omitempty"`
+	MayBeRemote           bool `json:"may_be_remote,omitempty"`
+}
+
+// PrefilterListingSpec is one synthetic listing-only row (empty Description)
+// evaluated through DropPolicy.ListedDropsFor before detail fetch in Stage 1.
+type PrefilterListingSpec struct {
+	Key          posting.Key             `json:"key"`
+	ATS          posting.ATS             `json:"ats,omitempty"`
+	Company      string                  `json:"company"`
+	Title        string                  `json:"title"`
+	Location     string                  `json:"location"`
+	Remote       bool                    `json:"remote,omitempty"`
+	LocationCaps *ListedLocationCapsSpec `json:"location_caps,omitempty"`
+	WouldApply   string                  `json:"would_apply"`
+	ExpectedDrop bool                    `json:"expected_drop,omitempty"`
+	ExpectedRule string                  `json:"expected_rule,omitempty"`
 }
 
 // TriagePostingSpec is one synthetic labeled posting replayed through the
@@ -312,6 +338,30 @@ func (s Suite) Validate() error {
 	if len(s.GoldenPostings) < rankfit.MinPlattPostings {
 		return fmt.Errorf("golden_postings has %d items, need at least %d (rankfit.MinPlattPostings)", len(s.GoldenPostings), rankfit.MinPlattPostings)
 	}
+	seenPrefilter := make(map[posting.Key]bool, len(s.PrefilterListings))
+	wantedListings := 0
+	expectedPrefilterDrops := 0
+	for i, pl := range s.PrefilterListings {
+		if pl.Key == "" || strings.TrimSpace(pl.Title) == "" {
+			return fmt.Errorf("prefilter_listings[%d] missing key or title", i)
+		}
+		if seenPrefilter[pl.Key] {
+			return fmt.Errorf("duplicate prefilter_listings key %q", pl.Key)
+		}
+		seenPrefilter[pl.Key] = true
+		if !slices.Contains([]string{"yes", "maybe", "no"}, pl.WouldApply) {
+			return fmt.Errorf("prefilter_listings[%d] (%s) invalid would_apply %q", i, pl.Key, pl.WouldApply)
+		}
+		if pl.ExpectedRule != "" && !pl.ExpectedDrop {
+			return fmt.Errorf("prefilter_listings[%d] (%s) sets expected_rule %q without expected_drop", i, pl.Key, pl.ExpectedRule)
+		}
+		if pl.WouldApply == "yes" || pl.WouldApply == "maybe" {
+			wantedListings++
+		}
+		if pl.ExpectedDrop {
+			expectedPrefilterDrops++
+		}
+	}
 	seenTriage := make(map[posting.Key]bool, len(s.TriagePostings))
 	seenTitle := make(map[string]bool, len(s.TriagePostings)+len(s.WireLLMCases))
 	for i, p := range s.TriagePostings {
@@ -332,6 +382,15 @@ func (s Suite) Validate() error {
 		if !slices.Contains([]string{"yes", "maybe", "no"}, p.WouldApply) {
 			return fmt.Errorf("triage_postings[%d] (%s) invalid would_apply %q", i, p.Key, p.WouldApply)
 		}
+		if p.WouldApply == "yes" || p.WouldApply == "maybe" {
+			wantedListings++
+		}
+	}
+	if s.Thresholds.MinPrefilterWantedRecall > 0 && wantedListings == 0 {
+		return errors.New("min_prefilter_wanted_recall is set but no wanted listings exist: the gate would not run")
+	}
+	if s.Thresholds.MinPrefilterExpectedDrop > 0 && expectedPrefilterDrops == 0 {
+		return errors.New("min_prefilter_expected_drop is set but no prefilter_listings have expected_drop: the gate would not run")
 	}
 	for i, c := range s.WireLLMCases {
 		if c.Name == "" || c.Key == "" || strings.TrimSpace(c.Title) == "" {

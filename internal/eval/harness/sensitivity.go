@@ -24,6 +24,7 @@ func RunSensitivityChecks(ctx context.Context, suite Suite) []SensitivityResult 
 		checkBrokenCanonicalCompanyCapping(ctx, suite),
 		checkTopOpenAgeDecayRegression(ctx, suite),
 		checkDisabledProductionSignals(ctx, suite),
+		checkOverBroadPrefilterExclusion(ctx, suite),
 	}
 }
 
@@ -308,6 +309,30 @@ func checkDisabledProductionSignals(ctx context.Context, base Suite) Sensitivity
 	res.BreachedMetrics = breachedNames(sc)
 	hasP5Breach := slices.Contains(res.BreachedMetrics, "top_open_precision_at_5")
 	res.Passed = !sc.Passed && hasP5Breach
+	res.Detail = fmt.Sprintf("breached=%v", res.BreachedMetrics)
+	return res
+}
+
+// 9. Over-broad prefilter exclusion: inject an over-broad title rule ("backend")
+// into Exclude.Titles and verify Stage 1 breaches prefilter_wanted_recall when
+// wanted listing-only rows are dropped before detail fetch.
+func checkOverBroadPrefilterExclusion(ctx context.Context, base Suite) SensitivityResult {
+	res := SensitivityResult{
+		Name:           "overbroad_prefilter_exclusion",
+		ExpectedBreach: "prefilter_wanted_recall",
+	}
+	mut := cloneSuite(base)
+	mut.Exclude.Titles = append(mut.Exclude.Titles, "backend")
+	sc, err := Run(ctx, mut, RunOptions{})
+	if err != nil {
+		res.Detail = fmt.Sprintf("unexpected error: %v", err)
+		return res
+	}
+	res.BreachedMetrics = breachedNames(sc)
+	rule7OK := !slices.Contains(res.BreachedMetrics, "rule7_unsure_preservation")
+	res.Rule7Preserved = rule7OK
+	hasPrefilterBreach := slices.Contains(res.BreachedMetrics, res.ExpectedBreach)
+	res.Passed = !sc.Passed && rule7OK && hasPrefilterBreach
 	res.Detail = fmt.Sprintf("breached=%v", res.BreachedMetrics)
 	return res
 }

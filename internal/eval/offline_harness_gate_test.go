@@ -40,6 +40,17 @@ func TestOfflineEvalHarnessGate(t *testing.T) {
 				b.Stage, b.Name, b.Value, b.Op, b.Threshold, b.Delta, b.Detail)
 		}
 	}
+	seenPrefilterMetrics := map[string]bool{}
+	for _, m := range sc.Stages[0].Metrics {
+		if m.Name == "prefilter_wanted_recall" || m.Name == "prefilter_expected_drop_recall" {
+			seenPrefilterMetrics[m.Name] = m.Passed
+		}
+	}
+	for _, want := range []string{"prefilter_wanted_recall", "prefilter_expected_drop_recall"} {
+		if !seenPrefilterMetrics[want] {
+			t.Errorf("Stage 1 missing passing metric %q", want)
+		}
+	}
 
 	// Verify determinism across repeated runs (ignoring ephemeral loopback port).
 	sc2, err := harness.RunFile(ctx, offlineSuitePath, harness.RunOptions{})
@@ -62,8 +73,8 @@ func TestOfflineEvalHarnessSensitivity(t *testing.T) {
 	}
 
 	results := harness.RunSensitivityChecks(context.Background(), suite)
-	if len(results) < 8 {
-		t.Fatalf("len(RunSensitivityChecks) = %d, want at least 8", len(results))
+	if len(results) < 9 {
+		t.Fatalf("len(RunSensitivityChecks) = %d, want at least 9", len(results))
 	}
 	for _, r := range results {
 		t.Logf("sensitivity %-28s passed=%v rule7=%v detail=%s", r.Name, r.Passed, r.Rule7Preserved, r.Detail)
@@ -102,5 +113,29 @@ func TestOfflineEvalHarnessBreachFails(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("breaches %+v do not name role_fit_brier", sc.Breached())
+	}
+
+	// Raising the prefilter wanted recall floor above observed performance must
+	// also fail the scorecard and name prefilter_wanted_recall.
+	pfSuite, _, err := harness.LoadSuite(offlineSuitePath)
+	if err != nil {
+		t.Fatalf("harness.LoadSuite: %v", err)
+	}
+	pfSuite.Thresholds.MinPrefilterWantedRecall = 1.01
+	pfSC, err := harness.Run(context.Background(), pfSuite, harness.RunOptions{})
+	if err != nil {
+		t.Fatalf("harness.Run(prefilter floor): %v", err)
+	}
+	if pfSC.Passed {
+		t.Fatal("gate passed with an impossible prefilter_wanted_recall floor")
+	}
+	foundPF := false
+	for _, b := range pfSC.Breached() {
+		if b.Name == "prefilter_wanted_recall" {
+			foundPF = true
+		}
+	}
+	if !foundPF {
+		t.Errorf("breaches %+v do not name prefilter_wanted_recall", pfSC.Breached())
 	}
 }
