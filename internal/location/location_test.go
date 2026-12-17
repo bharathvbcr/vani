@@ -377,3 +377,26 @@ func TestParseDistributed(t *testing.T) {
 		t.Errorf(`Parse("Hybrid - Distributed", false) = %+v, want Remote=false Places=nil`, hyb)
 	}
 }
+
+func TestParseCollidingTrailingStateMultiOffice(t *testing.T) {
+	for _, tc := range []struct {
+		raw    string
+		places []Place
+	}{
+		{"Toronto, San Francisco, CA", []Place{{Area: "Toronto, San Francisco", State: "CA"}}},
+		{"Toronto, ON, San Francisco, CA", []Place{{Area: "Toronto, ON, San Francisco", State: "CA"}}},
+		{"Pune, MH, IN", []Place{{Area: "Pune", Region: "MH, IN"}}},
+		{"Munich, Bavaria, DE", []Place{{Area: "Munich", Region: "Bavaria, DE"}}},
+		{"Halifax, Nova Scotia, CA", []Place{{Area: "Halifax", Region: "Nova Scotia, CA"}}},
+		{"Ontario, CA", []Place{{Area: "Ontario", State: "CA"}}},
+		{"Downtown, San Jose, CA", []Place{{Area: "Downtown, San Jose", State: "CA"}}},
+		{"Berlin, DE, USA", []Place{{Area: "Berlin", State: "DE"}}},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			got := Parse(tc.raw, false)
+			if !reflect.DeepEqual(got.Places, tc.places) {
+				t.Errorf("Parse(%q).Places = %+v, want %+v", tc.raw, got.Places, tc.places)
+			}
+		})
+	}
+}
