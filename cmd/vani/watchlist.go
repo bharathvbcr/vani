@@ -242,7 +242,7 @@ func (e *env) setBoardField(args []string, label, field, help string, set func(*
 
 func (e *env) watchlistRemove(args []string) error {
 	fs := e.newFlags("watchlist remove")
-	ats := fs.String("ats", "", "ATS: gh, lv, ab, wd, az, gg, ap, ef, jb, gm, sr, ib, av, ds, at, oc, rp, wk, rc, pp, bh, ps, tt, tb, hm, ro, zr, dc, ad, fd, bz, tm, hv, hb or pg")
+	ats := fs.String("ats", "", "ATS: gh, lv, ab, wd, az, gg, ap, ef, jb, gm, sr, ib, av, ds, at, oc, rp, wk, rc, pp, bh, ps, tt, tb, sf, hm, ro, zr, dc, ad, fd, bz, tm, hv, hb or pg")
 	token := fs.String("token", "", "board token")
 	keep := fs.Bool("keep-postings", false, "leave the board's open postings open (by default the next run closes them, and adding the board back reopens them)")
 	closeAbsent := fs.Bool("close-postings", false, "close the board's open postings at the next run even when it is no longer on the watchlist (a board removed before removal closed them)")
