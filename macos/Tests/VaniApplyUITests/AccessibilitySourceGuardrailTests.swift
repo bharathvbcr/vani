@@ -342,6 +342,91 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
         XCTAssertTrue(Self.analyticsPlainButtonWithoutHitTargetViolations(in: standardButton, fileName: "InsightsView.swift").isEmpty)
     }
 
+    func testBorderlessIconButtonGuardrailRejectsUnpaddedBorderlessIconAndAllowsAccessibleIconButton() {
+        let badRawIcon = """
+        struct Row: View {
+            var body: some View {
+                Button {
+                    refresh()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        """
+        let badSharedOverride = """
+        struct Row: View {
+            var body: some View {
+                AccessibleIconButton("Refresh", systemImage: "arrow.clockwise", action: refresh)
+                    .buttonStyle(.borderless)
+            }
+        }
+        """
+        let goodTextBorderless = """
+        struct Row: View {
+            var body: some View {
+                Button("Swap") { swap() }
+                    .buttonStyle(.borderless)
+            }
+        }
+        """
+        let goodLabelBorderless = """
+        struct Row: View {
+            var body: some View {
+                Button {
+                    copy()
+                } label: {
+                    Label("Copy", systemImage: "doc.on.doc")
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        """
+        let goodAccessibleIcon = """
+        struct Row: View {
+            var body: some View {
+                AccessibleIconButton("Refresh", systemImage: "arrow.clockwise", action: refresh)
+            }
+        }
+        """
+        let goodPaddedBorderless = """
+        struct Row: View {
+            var body: some View {
+                Button {
+                    refresh()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .accessibleHitTarget(minWidth: 28, minHeight: 28)
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        """
+
+        XCTAssertEqual(Self.unpaddedBorderlessIconButtonViolations(in: badRawIcon, fileName: "BadRaw.swift").count, 1)
+        XCTAssertEqual(Self.unpaddedBorderlessIconButtonViolations(in: badSharedOverride, fileName: "BadOverride.swift").count, 1)
+        XCTAssertTrue(Self.unpaddedBorderlessIconButtonViolations(in: goodTextBorderless, fileName: "GoodText.swift").isEmpty)
+        XCTAssertTrue(Self.unpaddedBorderlessIconButtonViolations(in: goodLabelBorderless, fileName: "GoodLabel.swift").isEmpty)
+        XCTAssertTrue(Self.unpaddedBorderlessIconButtonViolations(in: goodAccessibleIcon, fileName: "GoodIcon.swift").isEmpty)
+        XCTAssertTrue(Self.unpaddedBorderlessIconButtonViolations(in: goodPaddedBorderless, fileName: "GoodPadded.swift").isEmpty)
+    }
+
+    func testSharedIconControlsAdopt28ptStyleAndCopyAnnouncer() throws {
+        let sourcesDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/VaniApply")
+
+        let controls = try String(contentsOf: sourcesDir.appendingPathComponent("AccessibilityControls.swift"), encoding: .utf8)
+        XCTAssertTrue(controls.contains("struct AccessibleIconButtonStyle: ButtonStyle"), "AccessibilityControls.swift must define AccessibleIconButtonStyle")
+        XCTAssertTrue(controls.contains("CGSize(width: 28, height: 28)"), "AccessibleIconButton must default to a 28x28pt hit target")
+        XCTAssertTrue(controls.contains(".accessibleHitTarget(minWidth: 28, minHeight: 28)"), "AccessibleCopyButton must enforce a 28x28pt hit target")
+        XCTAssertTrue(controls.contains("@Environment(\\.accessibilityAnnouncer)"), "AccessibleCopyButton must announce copy confirmations via accessibilityAnnouncer")
+        XCTAssertTrue(controls.contains("HStack(spacing: 4)"), "ReorderControlPair must group move buttons inside a spaced container")
+    }
+
     private static let analyticsViewFiles: Set<String> = [
         "InsightsView.swift",
         "SkillsToBuildView.swift",
@@ -367,10 +452,174 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
         violations.append(contentsOf: hiddenLabelControlViolations(in: stripped, fileName: fileName))
         violations.append(contentsOf: combinedInteractiveContainerViolations(in: stripped, fileName: fileName))
         violations.append(contentsOf: unpaddedPlainDismissButtonViolations(in: stripped, fileName: fileName))
+        violations.append(contentsOf: unpaddedBorderlessIconButtonViolations(in: stripped, fileName: fileName))
         violations.append(contentsOf: focusableWithoutFocusRingViolations(in: stripped, fileName: fileName))
         if analyticsViewFiles.contains(fileName) {
             violations.append(contentsOf: analyticsPlainButtonWithoutHitTargetViolations(in: stripped, fileName: fileName))
         }
+        return violations
+    }
+
+    /// Rejects raw icon-only `Button` controls styled with `.buttonStyle(.borderless)` that omit
+    /// `.accessibleHitTarget(...)` / `AccessibleIconButtonStyle`, and rejects overriding shared
+    /// icon controls (`AccessibleIconButton`, `AccessibleDisclosureButton`, `ReorderControlPair`,
+    /// `AccessibleCopyButton`) with `.buttonStyle(.borderless)`.
+    private static func unpaddedBorderlessIconButtonViolations(in stripped: String, fileName: String) -> [String] {
+        let chars = Array(stripped)
+        let inString = stringLiteralMask(for: chars)
+        let borderlessPattern = #"\.buttonStyle\s*\(\s*(\.borderless|BorderlessButtonStyle\s*\(\s*\))\s*\)"#
+        var violations: [String] = []
+
+        func consumeModifierChain(from start: Int) -> Int {
+            var cursor = start
+            while cursor < chars.count, chars[cursor] == "." {
+                cursor += 1
+                guard cursor < chars.count, isIdentifierStart(chars[cursor]) else { break }
+                while cursor < chars.count, isIdentifierContinue(chars[cursor]) {
+                    cursor += 1
+                }
+                let afterName = skipWhitespaceForward(in: chars, from: cursor)
+                if afterName < chars.count, chars[afterName] == "(" {
+                    guard let modClose = matchForward(in: chars, openIndex: afterName, open: "(", close: ")", inString: inString) else {
+                        break
+                    }
+                    cursor = modClose + 1
+                }
+                let afterArgs = skipWhitespaceForward(in: chars, from: cursor)
+                if afterArgs < chars.count, chars[afterArgs] == "{" {
+                    guard let modBraceClose = matchForward(in: chars, openIndex: afterArgs, open: "{", close: "}", inString: inString) else {
+                        break
+                    }
+                    cursor = modBraceClose + 1
+                }
+                cursor = skipWhitespaceForward(in: chars, from: cursor)
+            }
+            return cursor
+        }
+
+        func consumeTrailingClosures(from start: Int) -> Int {
+            var cursor = start
+            while cursor < chars.count {
+                if chars[cursor] == "{" {
+                    guard let closeBrace = matchForward(in: chars, openIndex: cursor, open: "{", close: "}", inString: inString) else {
+                        break
+                    }
+                    cursor = skipWhitespaceForward(in: chars, from: closeBrace + 1)
+                } else if isIdentifierStart(chars[cursor]) {
+                    var labelEnd = cursor
+                    while labelEnd < chars.count, isIdentifierContinue(chars[labelEnd]) {
+                        labelEnd += 1
+                    }
+                    let afterLabel = skipWhitespaceForward(in: chars, from: labelEnd)
+                    if afterLabel < chars.count, chars[afterLabel] == ":" {
+                        let braceStart = skipWhitespaceForward(in: chars, from: afterLabel + 1)
+                        if braceStart < chars.count, chars[braceStart] == "{",
+                           let closeBrace = matchForward(in: chars, openIndex: braceStart, open: "{", close: "}", inString: inString) {
+                            cursor = skipWhitespaceForward(in: chars, from: closeBrace + 1)
+                            continue
+                        }
+                    }
+                    break
+                } else {
+                    break
+                }
+            }
+            return cursor
+        }
+
+        // 1. Raw icon-only Button with .buttonStyle(.borderless) and no hit target.
+        let buttonTarget: [Character] = Array("Button")
+        var i = 0
+        while i + buttonTarget.count <= chars.count {
+            if inString[i]
+                || (i > 0 && (isIdentifierContinue(chars[i - 1]) || chars[i - 1] == "."))
+                || Array(chars[i..<(i + buttonTarget.count)]) != buttonTarget {
+                i += 1
+                continue
+            }
+            let afterKeyword = i + buttonTarget.count
+            if afterKeyword < chars.count, isIdentifierContinue(chars[afterKeyword]) {
+                i += buttonTarget.count
+                continue
+            }
+
+            var cursor = skipWhitespaceForward(in: chars, from: afterKeyword)
+            if cursor < chars.count, chars[cursor] == "(" {
+                guard let closeParen = matchForward(in: chars, openIndex: cursor, open: "(", close: ")", inString: inString) else {
+                    i += buttonTarget.count
+                    continue
+                }
+                cursor = skipWhitespaceForward(in: chars, from: closeParen + 1)
+            }
+
+            let closuresStart = cursor
+            let closuresEnd = consumeTrailingClosures(from: closuresStart)
+            let chainStart = closuresEnd
+            let chainEnd = consumeModifierChain(from: chainStart)
+
+            if closuresEnd > closuresStart, chainEnd > chainStart {
+                let bodyText = String(chars[closuresStart..<closuresEnd])
+                let chainText = String(chars[chainStart..<chainEnd])
+                let hasImage = bodyText.range(of: #"\bImage\s*\(\s*systemName\s*:"#, options: .regularExpression) != nil
+                let hasTextOrLabel = bodyText.range(of: #"\b(Label|Text)\s*\("#, options: .regularExpression) != nil
+                let isBorderless = chainText.range(of: borderlessPattern, options: .regularExpression) != nil
+                let hasHitTarget = bodyText.range(of: #"\.accessibleHitTarget\s*\("#, options: .regularExpression) != nil
+                    || chainText.range(of: #"\.accessibleHitTarget\s*\("#, options: .regularExpression) != nil
+                    || chainText.range(of: #"AccessibleIconButtonStyle|\.accessibleIcon"#, options: .regularExpression) != nil
+                if hasImage, !hasTextOrLabel, isBorderless, !hasHitTarget {
+                    let lineNumber = lineNumberAt(index: i, in: chars)
+                    violations.append("\(fileName):\(lineNumber): borderless icon Button must use AccessibleIconButton or attach .accessibleHitTarget(minWidth: 28, minHeight: 28)")
+                }
+            }
+            i += buttonTarget.count
+        }
+
+        // 2. Shared icon controls should not be stripped back to .buttonStyle(.borderless).
+        let sharedControls = [
+            "AccessibleIconButton",
+            "AccessibleDisclosureButton",
+            "ReorderControlPair",
+            "AccessibleCopyButton",
+        ]
+        for controlName in sharedControls {
+            let target = Array(controlName)
+            var idx = 0
+            while idx + target.count <= chars.count {
+                if inString[idx]
+                    || (idx > 0 && (isIdentifierContinue(chars[idx - 1]) || chars[idx - 1] == "."))
+                    || Array(chars[idx..<(idx + target.count)]) != target {
+                    idx += 1
+                    continue
+                }
+                let afterKeyword = idx + target.count
+                if afterKeyword < chars.count, isIdentifierContinue(chars[afterKeyword]) {
+                    idx += target.count
+                    continue
+                }
+                var cursor = skipWhitespaceForward(in: chars, from: afterKeyword)
+                guard cursor < chars.count, chars[cursor] == "(" else {
+                    idx += target.count
+                    continue
+                }
+                guard let closeParen = matchForward(in: chars, openIndex: cursor, open: "(", close: ")", inString: inString) else {
+                    idx += target.count
+                    continue
+                }
+                cursor = skipWhitespaceForward(in: chars, from: closeParen + 1)
+                cursor = consumeTrailingClosures(from: cursor)
+                let chainStart = cursor
+                let chainEnd = consumeModifierChain(from: chainStart)
+                if chainEnd > chainStart {
+                    let chainText = String(chars[chainStart..<chainEnd])
+                    if chainText.range(of: borderlessPattern, options: .regularExpression) != nil {
+                        let lineNumber = lineNumberAt(index: idx, in: chars)
+                        violations.append("\(fileName):\(lineNumber): do not override \(controlName) with .buttonStyle(.borderless); it already applies AccessibleIconButtonStyle (28x28pt)")
+                    }
+                }
+                idx += target.count
+            }
+        }
+
         return violations
     }
 
