@@ -401,10 +401,10 @@ func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posti
 	if found == "" {
 		return "", false
 	}
-	// Exact-URL matching intentionally checks the full requisitionIDs union
-	// rather than provenance-filtered lexical requisitions: on a shared
-	// normalized URL, any disjoint job-naming parameter names a distinct listing.
-	if conflictingRequisitions(requisitionIDs(p.Key, p), idx.info[found].reqs) {
+	// Exact-URL matching checks authoritative requisition IDs so board-local
+	// query parameters do not veto exact-URL matches onto employer postings,
+	// while disjoint authoritative IDs still keep distinct postings separate.
+	if conflictingRequisitions(classifyRequisitions(p.Key, p).auth, idx.info[found].authReqs) {
 		return "", false
 	}
 	return found, true
@@ -449,7 +449,7 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 	}
 	var cands []posting.Key
 	added := map[posting.Key]bool{}
-	pReqs := requisitionIDs(p.Key, p)
+	pAuthReqs := classifyRequisitions(p.Key, p).auth
 	pCountries := postingCountries(p)
 	for _, u := range urlKeys(p) {
 		var urlCands []posting.Key
@@ -469,11 +469,9 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 				blocked = true // another employer-tier claim: the link identifies no one
 				break
 			}
-			// A record naming a different requisition is another job at
-			// the same link, as in urlClaim: it is never p's copy. Like
-			// urlClaim, this exact-URL check intentionally compares the full
-			// requisitionIDs union rather than lexical provenance.
-			if conflictingRequisitions(pReqs, in.reqs) {
+			// A record naming a different authoritative requisition is another
+			// job at the same link, as in urlClaim: it is never p's copy.
+			if conflictingRequisitions(pAuthReqs, in.authReqs) {
 				continue
 			}
 			urlCands = append(urlCands, k)

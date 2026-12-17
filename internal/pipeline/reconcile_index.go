@@ -27,6 +27,10 @@ type recInfo struct {
 	// reqs are the record's requisition ids (requisitionIDs): what a record
 	// under another ATS must share with it to be the same job.
 	reqs []string
+	// authReqs are the record's authoritative employer requisition ids
+	// (classifyRequisitions.auth), used for exact-URL conflict checks so
+	// board-local query ids do not veto exact-URL matches.
+	authReqs []string
 	// dupOf is the survivor key when status is Duplicate, else "".
 	dupOf posting.Key
 	// sourceHost is Posting.SourceHost for scraped Page postings.
@@ -60,7 +64,8 @@ type ledgerIndex struct {
 }
 
 func infoOf(r ledger.Record) recInfo {
-	in := recInfo{status: r.Status, weak: weakKey(r.Key), firstSeen: r.FirstSeen, urls: urlKeys(r.Posting), last: r.LastEvent, reqs: requisitionIDs(r.Key, r.Posting), sourceHost: r.Posting.SourceHost, countries: postingCountries(r.Posting)}
+	cr := classifyRequisitions(r.Key, r.Posting)
+	in := recInfo{status: r.Status, weak: weakKey(r.Key), firstSeen: r.FirstSeen, urls: urlKeys(r.Posting), last: r.LastEvent, reqs: cr.all, authReqs: cr.auth, sourceHost: r.Posting.SourceHost, countries: postingCountries(r.Posting)}
 	if r.Status == posting.Duplicate {
 		in.dupOf = posting.Key(r.Annotations[DuplicateOfKey])
 	}
