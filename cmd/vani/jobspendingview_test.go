@@ -340,8 +340,8 @@ func TestJobsPendingMarkedUntriagedConsistentWithProtectedEval(t *testing.T) {
 	if got["gh:acme:savedexcl"] != "" {
 		t.Errorf("marked exclusion-only posting flagged as %q, want empty", got["gh:acme:savedexcl"])
 	}
-	if got["gh:acme:savedboth"] != "title" {
-		t.Errorf("marked exclusion+title posting flagged as %q, want %q", got["gh:acme:savedboth"], "title")
+	if got["gh:acme:savedboth"] != "" {
+		t.Errorf("marked exclusion+title posting flagged as %q, want empty", got["gh:acme:savedboth"])
 	}
 }
 

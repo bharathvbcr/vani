@@ -54,7 +54,7 @@ func TestTriageModelIDAndWiringIsolateDomainFit(t *testing.T) {
 		t.Fatalf("OpenRouter triageInstructions should stay nil, got %v", instr)
 	}
 
-	scope := reopenScope(on)
+	scope := reopenScope(on, "", nil)
 	if len(scope.Options[jdtriage.SlotDomainFit]) != 4 {
 		t.Fatalf("reopenScope missing domain_fit options: %v", scope.Options)
 	}
