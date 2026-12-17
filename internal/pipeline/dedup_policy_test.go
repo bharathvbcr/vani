@@ -327,7 +327,7 @@ func TestCrossStageCarryOverEligibleDigestedHandoff(t *testing.T) {
 					Company: "Acme", Title: "Staff Engineer", Location: "Remote", URL: sharedURL,
 				}
 				policy := survivorPolicy{Protected: protectFn, WorkedOn: workedFn, CanCarryOver: canCarryFn}
-				claim, ok := urlClaim(third, idx, policy)
+				claim, ok := urlClaim(third, newBoardIndexView(idx), policy)
 				if !ok || claim != empKey {
 					t.Fatalf("urlClaim = (%q, %v), want (%q, true)", claim, ok, empKey)
 				}

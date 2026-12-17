@@ -311,19 +311,19 @@ func identityTier(k posting.Key, status posting.Status, sourceHost string, rival
 // ok is false when p repeats nothing. It decides p alone; markURLTwins and
 // markCrossTwins are its mirror for the record that arrives second but ranks
 // first.
-func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorPolicy) (orig posting.Key, reason string, ok bool) {
-	if k, found := urlTwin(p, idx, policy); found {
+func twinOf(p posting.Posting, now time.Time, view *boardIndexView, policy survivorPolicy) (orig posting.Key, reason string, ok bool) {
+	if k, found := urlTwin(p, view, policy); found {
 		return k, "same url", true
 	}
 	if weakKey(p.Key) {
 		if fk, err := posting.FallbackKey(p.Company, p.Title, p.Location); err == nil {
-			if k, found := idx.atsTwinSharing(p, fk, policy); found {
+			if k, found := view.atsTwinSharing(p, fk, policy); found {
 				return k, "", true
 			}
 		}
 		return "", "", false
 	}
-	if survivor, found := crossSurvivor(p, now, idx, policy); found && survivor != p.Key {
+	if survivor, found := crossSurvivor(p, now, view, policy); found && survivor != p.Key {
 		return survivor, "same role on another ats", true
 	}
 	return "", "", false
@@ -338,20 +338,21 @@ func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorP
 // never claim each other by URL. A record in another country is left out
 // before the claimant is chosen, so it neither claims p nor makes the link
 // ambiguous.
-func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
+func urlClaim(p posting.Posting, view *boardIndexView, policy survivorPolicy) (posting.Key, bool) {
 	var found posting.Key
 	pCountries := postingCountries(p)
 	for _, u := range urlKeys(p) {
 		var open []posting.Key
-		for _, k := range idx.byURL[u] {
-			if k == p.Key || weakKey(k) || closed(idx.info[k].status) {
+		for _, k := range view.byURL(u) {
+			in, _ := view.infoOf(k)
+			if k == p.Key || weakKey(k) || closed(in.status) {
 				continue
 			}
 			// A record in another country is another job at the link: it
 			// is neither p's claimant nor a rival that makes the link
 			// ambiguous (a Canadian copy left Live beside the US employer
 			// must not keep a later US copy from folding onto it).
-			if conflictingCountries(pCountries, idx.info[k].countries) {
+			if conflictingCountries(pCountries, in.countries) {
 				continue
 			}
 			open = append(open, k)
@@ -366,7 +367,8 @@ func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posti
 			var emp posting.Key
 			empCount := 0
 			for _, k := range open {
-				if tierOfPosting(k, idx.info[k].sourceHost) == tierEmployer {
+				in, _ := view.infoOf(k)
+				if tierOfPosting(k, in.sourceHost) == tierEmployer {
 					emp, empCount = k, empCount+1
 				}
 			}
@@ -378,7 +380,7 @@ func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posti
 				if k == emp {
 					continue
 				}
-				in := idx.info[k]
+				in, _ := view.infoOf(k)
 				if tierOfPosting(k, in.sourceHost) != tierJobBoard ||
 					in.status != posting.Digested ||
 					policy.jobBoardRetainsSurvivor(k, in.status, in.sourceHost, emp) {
@@ -404,7 +406,8 @@ func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posti
 	// Exact-URL matching intentionally checks the full requisitionIDs union
 	// rather than provenance-filtered lexical requisitions: on a shared
 	// normalized URL, any disjoint job-naming parameter names a distinct listing.
-	if conflictingRequisitions(requisitionIDs(p.Key, p), idx.info[found].reqs) {
+	foundInfo, _ := view.infoOf(found)
+	if conflictingRequisitions(requisitionIDs(p.Key, p), foundInfo.reqs) {
 		return "", false
 	}
 	return found, true
@@ -417,12 +420,13 @@ func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posti
 // job-board records wait for handoff in AnnotateNearDuplicates). That holds for
 // a weakly keyed employer careers page too: it stays live beside such a record
 // rather than folding onto it, as wrong-way repair would reopen it (PR #379).
-func urlTwin(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
-	found, ok := urlClaim(p, idx, policy)
+func urlTwin(p posting.Posting, view *boardIndexView, policy survivorPolicy) (posting.Key, bool) {
+	found, ok := urlClaim(p, view, policy)
 	if !ok {
 		return "", false
 	}
-	if tierOfPosting(p.Key, p.SourceHost) < identityTier(found, idx.info[found].status, idx.info[found].sourceHost, p.Key, policy) {
+	foundInfo, _ := view.infoOf(found)
+	if tierOfPosting(p.Key, p.SourceHost) < identityTier(found, foundInfo.status, foundInfo.sourceHost, p.Key, policy) {
 		return "", false
 	}
 	return found, true
@@ -439,11 +443,12 @@ func urlTwin(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (postin
 // here: p is the employer's own posting at that link, so each of them is a
 // copy of it, unless its requisition ids and p's are both non-empty and
 // disjoint (conflictingRequisitions) or their canonical countries are both
-// non-empty and disjoint (conflictingCountries), which names another job (two
-// job-board copies left split by earlier runs are the common case: one listing
-// never sees its own writes). Digested records are left untouched
-// (blocksExactDemotion) so handoff waits until p is Digested.
-func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorPolicy) (int, error) {
+// non-empty and disjoint (conflictingCountries), which names another job
+// (intra-board writes are visible through the per-board overlay, while
+// multiple job-board copies from different boards or earlier runs can still
+// share one link). Digested records are left untouched (blocksExactDemotion)
+// so handoff waits until p is Digested.
+func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, view *boardIndexView, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) || tierOfPosting(p.Key, p.SourceHost) != tierEmployer {
 		return 0, nil
 	}
@@ -454,8 +459,8 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 	for _, u := range urlKeys(p) {
 		var urlCands []posting.Key
 		blocked := false
-		for _, k := range idx.byURL[u] {
-			in := idx.info[k]
+		for _, k := range view.byURL(u) {
+			in, _ := view.infoOf(k)
 			if k == p.Key || closed(in.status) {
 				continue
 			}
@@ -500,7 +505,7 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 			Annotations: map[string]string{DuplicateOfKey: string(p.Key)},
 			Reason:      "duplicate of " + string(p.Key) + " (same url)",
 		})
-		reparents = append(reparents, reparentEvents(l, idx, k, p.Key, now, seen)...)
+		reparents = append(reparents, reparentEvents(l, view, k, p.Key, now, seen)...)
 	}
 	if len(evs) == 0 {
 		return 0, nil
@@ -515,7 +520,7 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 // that also share a requisition id with p (requisitionIDs). The tuple alone is
 // not proof: a company reuses a title across requisitions, and one role opened
 // twice is two jobs. A posting with no requisition id has no candidate.
-func crossCandidates(p posting.Posting, idx *ledgerIndex) []posting.Key {
+func crossCandidates(p posting.Posting, view *boardIndexView) []posting.Key {
 	fk, err := posting.FallbackKey(p.Company, p.Title, p.Location)
 	if err != nil {
 		return nil
@@ -525,8 +530,9 @@ func crossCandidates(p posting.Posting, idx *ledgerIndex) []posting.Key {
 		return nil
 	}
 	var out []posting.Key
-	for _, k := range idx.ats[fk] {
-		if k != p.Key && k.ATS() != p.Key.ATS() && !closed(idx.info[k].status) && sharesRequisition(reqs, idx.info[k].reqs) {
+	for _, k := range view.ats(fk) {
+		in, _ := view.infoOf(k)
+		if k != p.Key && k.ATS() != p.Key.ATS() && !closed(in.status) && sharesRequisition(reqs, in.reqs) {
 			out = append(out, k)
 		}
 	}
@@ -537,14 +543,14 @@ func crossCandidates(p posting.Posting, idx *ledgerIndex) []posting.Key {
 // (and immutable owner-protected/worked-on job-board records) before other
 // job-board records, then earliest first seen, ties by key. ok is false when p
 // has no candidate.
-func crossSurvivor(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
-	cands := crossCandidates(p, idx)
+func crossSurvivor(p posting.Posting, now time.Time, view *boardIndexView, policy survivorPolicy) (posting.Key, bool) {
+	cands := crossCandidates(p, view)
 	if len(cands) == 0 {
 		return "", false
 	}
 	best, bestTier, bestAt := p.Key, tierOfPosting(p.Key, p.SourceHost), now
 	for _, k := range cands {
-		in := idx.info[k]
+		in, _ := view.infoOf(k)
 		tier := identityTier(k, in.status, in.sourceHost, p.Key, policy)
 		if cmp.Or(cmp.Compare(tier, bestTier), in.firstSeen.Compare(bestAt), cmp.Compare(k, best)) < 0 {
 			best, bestTier, bestAt = k, tier, in.firstSeen
@@ -559,23 +565,23 @@ func crossSurvivor(p posting.Posting, now time.Time, idx *ledgerIndex, policy su
 // that is terminal now or that policy protects is left alone. rank is when p
 // was first seen, which orders it against the candidates: now for a record
 // written this run, its own first sighting for a revived one.
-func markCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, idx *ledgerIndex, policy survivorPolicy) (int, error) {
+func markCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, view *boardIndexView, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) {
 		return 0, nil
 	}
-	if survivor, ok := crossSurvivor(p, rank, idx, policy); !ok || survivor != p.Key {
+	if survivor, ok := crossSurvivor(p, rank, view, policy); !ok || survivor != p.Key {
 		return 0, nil
 	}
 	var evs, reparents []ledger.Event
 	seen := map[posting.Key]bool{}
-	for _, k := range crossCandidates(p, idx) {
+	for _, k := range crossCandidates(p, view) {
 		r, ok := l.Get(k)
 		if !ok || policy.blocksExactDemotion(r, p.Key) {
 			continue
 		}
 		evs = append(evs, ledger.Event{V: ledger.SchemaVersion, At: now, Key: k, Status: posting.Duplicate,
 			Annotations: map[string]string{DuplicateOfKey: string(p.Key)}, Reason: "duplicate of " + string(p.Key) + " (same role on another ats)"})
-		reparents = append(reparents, reparentEvents(l, idx, k, p.Key, now, seen)...)
+		reparents = append(reparents, reparentEvents(l, view, k, p.Key, now, seen)...)
 	}
 	demoted := len(evs)
 	evs = append(evs, reparents...)
