@@ -241,5 +241,34 @@
       ],
       "domFingerprint": "2ddc9e7c57c4e3b9"
     }
+  ],
+  "gates": [
+    {
+      "id": "signin",
+      "kind": "signin",
+      "file": "gate-signin-acme-2026-12.html",
+      "host": "wd5.myworkdayjobs.com",
+      "capturedAt": "2026-12-16",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "sourceKind": "synthetic"
+    },
+    {
+      "id": "mfa",
+      "kind": "mfa",
+      "file": "gate-mfa-acme-2026-12.html",
+      "host": "smartapply.indeed.com",
+      "capturedAt": "2026-12-16",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "sourceKind": "synthetic"
+    },
+    {
+      "id": "captcha",
+      "kind": "captcha",
+      "file": "gate-captcha-acme-2026-12.html",
+      "host": "job-boards.greenhouse.io",
+      "capturedAt": "2026-12-16",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "sourceKind": "synthetic"
+    }
   ]
 }
