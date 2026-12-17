@@ -233,23 +233,26 @@ func TestEvaluatePostingProtected(t *testing.T) {
 	if a, why, ok := p.EvaluatePostingProtected(key, posting.Posting{Title: "Engineer Intern"}, protectOne); ok {
 		t.Errorf("protected exclusion-only dropped: (%v, %q, %v)", a, why, ok)
 	}
-	// Protected key skips exclusion but falls through to EvaluateTitle (a
-	// staff_plus title reading drops only on description text, #94).
+	// Protected key skips both exclusion and title rules.
 	staffDesc := "Requires 10+ years of engineering experience."
-	if a, why, ok := p.EvaluatePostingProtected(key, posting.Posting{Title: "Staff Intern", Description: staffDesc}, protectOne); !ok || a.Backend != TitleBackend || strings.HasPrefix(why, "excluded: ") {
-		t.Errorf("protected exclusion+title: (%v, %q, %v)", a, why, ok)
+	if a, why, ok := p.EvaluatePostingProtected(key, posting.Posting{Title: "Staff Intern", Description: staffDesc}, protectOne); ok {
+		t.Errorf("protected exclusion+title dropped: (%v, %q, %v)", a, why, ok)
 	}
-	// Fail-open protect (all keys true) skips exclusions for every key, while EvaluateTitle still runs.
+	// Unprotected key matching only a title rule still drops via TitleBackend.
+	if a, _, ok := p.EvaluatePostingProtected(other, posting.Posting{Title: "Staff Engineer", Description: staffDesc}, protectOne); !ok || a.Backend != TitleBackend {
+		t.Errorf("unprotected title-only: (%v, %v)", a, ok)
+	}
+	// Fail-open protect (all keys true) skips both exclusions and title rules for every key.
 	if _, _, ok := p.EvaluatePostingProtected(other, posting.Posting{Title: "Engineer Intern"}, protectAll); ok {
 		t.Error("fail-open protect dropped exclusion-only posting")
 	}
-	if a, _, ok := p.EvaluatePostingProtected(other, posting.Posting{Title: "Staff Intern", Description: staffDesc}, protectAll); !ok || a.Backend != TitleBackend {
-		t.Errorf("fail-open protect did not run EvaluateTitle: (%v, %v)", a, ok)
+	if a, why, ok := p.EvaluatePostingProtected(other, posting.Posting{Title: "Staff Intern", Description: staffDesc}, protectAll); ok {
+		t.Errorf("fail-open protect dropped exclusion+title posting: (%v, %q, %v)", a, why, ok)
 	}
 }
 
 func TestAdvanceRespectsProtect(t *testing.T) {
-	t.Run("marked posting skips exclusion and advances to triage while title rules still drop", func(t *testing.T) {
+	t.Run("marked posting skips exclusion and title drops and advances to triage", func(t *testing.T) {
 		r, ft, l, keys := excludeRunner(t, "Engineer Intern", "Marked Engineer Intern", "Marked Staff Intern")
 		r.Policy.Rules = titleRules
 		r.Policy.ReadTitle = readsOn(map[string]TitleReading{"Staff": {Slot: "seniority", Value: "staff_plus"}})
@@ -270,17 +273,17 @@ func TestAdvanceRespectsProtect(t *testing.T) {
 		if marked.Status != posting.Explained || Excluded(marked) || marked.Annotations[AnnExcluded] != "" {
 			t.Errorf("marked exclusion-only: status=%s ann=%v", marked.Status, marked.Annotations)
 		}
-		// Marked posting matching both exclusion and title rule drops via TitleBackend, never AnnExcluded.
+		// Marked posting matching both exclusion and title rule advances through triage backends without dropping.
 		both := rec(t, l, keys[2])
-		if both.Status != posting.Dropped || Excluded(both) || both.Annotations["triage.backend"] != TitleBackend || both.Annotations[AnnExcluded] != "" {
+		if both.Status != posting.Explained || Excluded(both) || both.Annotations["triage.backend"] == TitleBackend || both.Annotations[AnnExcluded] != "" {
 			t.Errorf("marked exclusion+title: status=%s ann=%v", both.Status, both.Annotations)
 		}
-		if ft.calls != 1 {
-			t.Errorf("backend calls = %d, want 1 (only marked exclusion-only posting)", ft.calls)
+		if ft.calls != 2 {
+			t.Errorf("backend calls = %d, want 2 (both marked postings)", ft.calls)
 		}
 	})
 
-	t.Run("fail-open protect drops zero postings with AnnExcluded while title rules still drop", func(t *testing.T) {
+	t.Run("fail-open protect drops zero postings with AnnExcluded or TitleBackend", func(t *testing.T) {
 		r, ft, l, keys := excludeRunner(t, "Engineer Intern", "Staff Intern", "Staff Engineer")
 		r.Policy.Rules = titleRules
 		r.Policy.ReadTitle = readsOn(map[string]TitleReading{"Staff": {Slot: "seniority", Value: "staff_plus"}})
@@ -293,21 +296,68 @@ func TestAdvanceRespectsProtect(t *testing.T) {
 		}
 		for _, k := range keys {
 			got := rec(t, l, k)
-			if Excluded(got) || got.Annotations[AnnExcluded] != "" {
-				t.Errorf("%s dropped with AnnExcluded under fail-open protect: %v", k, got.Annotations)
+			if Excluded(got) || got.Annotations[AnnExcluded] != "" || got.Status != posting.Explained {
+				t.Errorf("%s under fail-open protect: status=%s ann=%v, want Explained without AnnExcluded", k, got.Status, got.Annotations)
 			}
 		}
-		if got := rec(t, l, keys[0]); got.Status != posting.Explained {
-			t.Errorf("exclusion-only status = %s, want Explained", got.Status)
+		if ft.calls != 3 {
+			t.Errorf("backend calls = %d, want 3", ft.calls)
 		}
-		for _, k := range keys[1:] {
-			got := rec(t, l, k)
-			if got.Status != posting.Dropped || got.Annotations["triage.backend"] != TitleBackend {
-				t.Errorf("%s: status=%s backend=%q, want Dropped via TitleBackend", k, got.Status, got.Annotations["triage.backend"])
+	})
+
+	t.Run("short description protected posting skips exclusion and title drops and routes to Unsure", func(t *testing.T) {
+		l := openLedger(t)
+		ft := &fakeTriager{ans: decide.Answer{Backend: "d1-ultra", Slots: map[string]decide.SlotReading{"role_fit": jev("strong_fit", 0.95)}}}
+		managerRules := []DropRule{{Slot: "seniority", Values: []string{"manager"}, MinOpenRouterProb: 0.9}}
+		r := &Runner{
+			Ledger:              l,
+			Triager:             ft,
+			Scorer:              fakeScorer{},
+			Explainer:           fakeExplainer{text: "good fit"},
+			MinDescriptionRunes: 40,
+			Policy: DropPolicy{
+				Rules:     managerRules,
+				ReadTitle: readsOn(map[string]TitleReading{"Manager": {Slot: "seniority", Value: "manager"}}),
+				Exclude:   excludeTitle("Intern"),
+			},
+			Now: func() time.Time { return t0 },
+		}
+		protectedMgr := posting.Key("gh:acme:short-prot-mgr")
+		protectedExcl := posting.Key("gh:acme:short-prot-excl")
+		unprotectedMgr := posting.Key("gh:acme:short-unprot-mgr")
+		for _, item := range []struct {
+			key   posting.Key
+			title string
+		}{
+			{protectedMgr, "Engineering Manager"},
+			{protectedExcl, "Software Intern"},
+			{unprotectedMgr, "Engineering Manager"},
+		} {
+			p := posting.Posting{Key: item.key, ATS: posting.Greenhouse, Company: "Acme", Title: item.title, Description: "Short."}
+			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: p.Key, Status: posting.Live, Reason: "new", Posting: &p}); err != nil {
+				t.Fatal(err)
 			}
 		}
-		if ft.calls != 1 {
-			t.Errorf("backend calls = %d, want 1", ft.calls)
+		r.Protect = func(k posting.Key) bool { return k == protectedMgr || k == protectedExcl }
+
+		for _, k := range []posting.Key{protectedMgr, protectedExcl} {
+			res, err := r.read(ctx, k, rec(t, l, k))
+			if err != nil {
+				t.Fatalf("read %s: %v", k, err)
+			}
+			if res.status != posting.Unsure || res.ann[AnnTriageSkipped] != CauseEmptyDescription {
+				t.Errorf("protected short-desc %s: status=%s ann=%v, want Unsure with %s", k, res.status, res.ann, CauseEmptyDescription)
+			}
+		}
+		res, err := r.read(ctx, unprotectedMgr, rec(t, l, unprotectedMgr))
+		if err != nil {
+			t.Fatalf("read %s: %v", unprotectedMgr, err)
+		}
+		if res.status != posting.Dropped || res.ans.Backend != TitleBackend {
+			t.Errorf("unprotected short-desc %s: status=%s backend=%q, want Dropped via TitleBackend", unprotectedMgr, res.status, res.ans.Backend)
+		}
+		if ft.calls != 0 {
+			t.Errorf("backend calls = %d, want 0", ft.calls)
 		}
 	})
 }

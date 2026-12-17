@@ -656,12 +656,14 @@ func (p DropPolicy) EvaluatePosting(post posting.Posting) (a decide.Answer, reas
 
 // EvaluatePostingProtected is EvaluatePosting for an existing ledger record:
 // when protect reports key as protected (marked by the owner, or unreadable
-// marks failing open), exclusions are skipped and EvaluateTitle still runs.
+// marks failing open), both exclusions and title drops are skipped so the
+// posting advances to decision backends.
 func (p DropPolicy) EvaluatePostingProtected(key posting.Key, post posting.Posting, protect func(posting.Key) bool) (a decide.Answer, reason string, dropped bool) {
-	if protect == nil || !protect(key) {
-		if why, ok := p.excluded(post); ok {
-			return decide.Answer{Backend: ExcludeBackend}, why, true
-		}
+	if protect != nil && protect(key) {
+		return decide.Answer{}, "", false
+	}
+	if why, ok := p.excluded(post); ok {
+		return decide.Answer{Backend: ExcludeBackend}, why, true
 	}
 	return p.EvaluateTitle(post.Title, post.Description)
 }

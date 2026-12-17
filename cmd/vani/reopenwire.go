@@ -38,7 +38,7 @@ func (w *wired) reopenOnSighting(rec *pipeline.Reconciler, at time.Time) (finish
 	}
 	// Always attached, even with nothing pending: a full listing that shows an
 	// exclusion drop moved is judged by it too (SightingReopen.movedExclusion).
-	sc := reopenScope(w.cfg)
+	sc := reopenScope(w.cfg, w.stateDir, w.warnf)
 	sc.Watched = pipeline.WatchedBy(whole)
 	so := &pipeline.SightingReopen{Policy: dropPolicy(w.cfg, w.cfg.Decide.DecisionName()), Scope: sc, Pending: pending}
 	rec.ReopenOnSighting(so)

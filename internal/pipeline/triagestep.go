@@ -131,14 +131,17 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	// the backends read the posting as before. When the description is too
 	// short to read, exclusions and non-staff title drops still run, while a
 	// staff_plus title reading abstains so the posting fails open as Unsure.
-	// A protected posting (marked, or marks unreadable) skips exclusions.
+	// A protected posting (marked, or marks unreadable) skips exclusions and
+	// title drops.
 	if r.descriptionTooShort(p) {
-		if why, ok := r.Policy.excluded(p); ok && (r.Protect == nil || !r.Protect(key)) {
-			ans := decide.Answer{Backend: ExcludeBackend}
-			return readResult{ans: ans, status: posting.Dropped, reason: why, ann: triageAnnotations(ans)}, nil
-		}
-		if ans, reason, dropped := r.Policy.EvaluateTitle(p.Title, ""); dropped {
-			return readResult{ans: ans, status: posting.Dropped, reason: reason, ann: triageAnnotations(ans)}, nil
+		if r.Protect == nil || !r.Protect(key) {
+			if why, ok := r.Policy.excluded(p); ok {
+				ans := decide.Answer{Backend: ExcludeBackend}
+				return readResult{ans: ans, status: posting.Dropped, reason: why, ann: triageAnnotations(ans)}, nil
+			}
+			if ans, reason, dropped := r.Policy.EvaluateTitle(p.Title, ""); dropped {
+				return readResult{ans: ans, status: posting.Dropped, reason: reason, ann: triageAnnotations(ans)}, nil
+			}
 		}
 		r.FailOpen.Note(CauseEmptyDescription)
 		reason := "description empty or too short to read; triage skipped, kept unread"

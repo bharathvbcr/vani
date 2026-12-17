@@ -155,7 +155,7 @@ func (e *env) retriageDrops(ctx context.Context, l ledger.Ledger, cfg config.Con
 		// overwritten.
 		return fmt.Errorf("retriage: %w", err)
 	}
-	sc := reopenScope(cfg)
+	sc := reopenScope(cfg, e.stateDir, func(f string, a ...any) { fmt.Fprintf(e.stderr, "vani: retriage: "+f+"\n", a...) })
 	sc.Defer, sc.Pending = sc.Watched, pending
 	sc.TitleOnly, sc.RefreshUnjudged = titleOnly, refresh
 	// Each drop's class as it stands before the reopen (eval.DropClass, the
@@ -253,13 +253,25 @@ func writeLeftDropped(e *env, got pipeline.PolicyReopen, dry bool) {
 // reopenScope is what bounds a drop reopen besides the drop policy: the model
 // id fresh triage records readings under (triageModelID), the slot options
 // today's question offers (the shared fixture's and the job-category slot's),
-// and the boards still on the watchlist.
-func reopenScope(cfg config.Config) pipeline.ReopenScope {
+// the boards still on the watchlist, and mark protection (protectMarked).
+func reopenScope(cfg config.Config, stateDir string, warnf func(string, ...any)) pipeline.ReopenScope {
 	opts := jdtriage.SlotValues()
 	for _, extra := range triageExtraSlots(cfg.Decide) {
 		opts[extra.Name] = extra.Options
 	}
-	return pipeline.ReopenScope{ModelID: triageModelID(cfg), Options: opts, Watched: pipeline.WatchedBy(cfg.Watchlist)}
+	var protect func(posting.Key) bool
+	if stateDir != "" {
+		if warnf == nil {
+			warnf = func(string, ...any) {}
+		}
+		protect = protectMarked(stateDir, warnf)
+	}
+	return pipeline.ReopenScope{
+		ModelID: triageModelID(cfg),
+		Options: opts,
+		Watched: pipeline.WatchedBy(cfg.Watchlist),
+		Protect: protect,
+	}
 }
 
 // retriageRunReply is `vani retriage --json`: the postings let back (or that
