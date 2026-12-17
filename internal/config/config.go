@@ -1085,9 +1085,13 @@ var (
 )
 
 // avatureToken matches an Avature board's token, the owner's slug for it;
-// talentBrewToken a TalentBrew board's (talentbrew.tokenRE).
+// talentBrewToken a TalentBrew board's (talentbrew.tokenRE);
+// successFactorsCSBToken a CSB custom-domain board's slug and
+// successFactorsRCMToken a hosted RCM portal's ?company= parameter.
 var avatureToken = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 var talentBrewToken = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+var successFactorsCSBToken = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+var successFactorsRCMToken = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // SingleBoardATS are systems with one tenant: two boards of one would key the
 // same posting twice, so a watchlist holds at most one of each.
@@ -1212,7 +1216,7 @@ func validPageOptions(b sources.Board) error {
 // ValidBoard checks a single watchlist entry.
 func ValidBoard(b sources.Board) error {
 	if _, ok := sources.LookupSpec(b.ATS); !ok {
-		return fmt.Errorf("board ats %q is not one of gh, lv, ab, wd, az, gg, ap, ef, jb, gm, sr, ib, av, ds, at, oc, rp, wk, rc, pp, bh, ps, tt, tb, fd, pg, bz, tm, hv, hb, mt, jv, mn, jz, ic, hm, ro, zr, ad, dc", b.ATS)
+		return fmt.Errorf("board ats %q is not one of gh, lv, ab, wd, az, gg, ap, ef, jb, gm, sr, ib, av, ds, at, oc, rp, wk, rc, pp, bh, ps, tt, tb, sf, fd, pg, bz, tm, hv, hb, mt, jv, mn, jz, ic, hm, ro, zr, ad, dc", b.ATS)
 	}
 	if strings.TrimSpace(b.Token) == "" {
 		return fmt.Errorf("board (%s) has an empty token", b.ATS)
@@ -1292,6 +1296,20 @@ func ValidBoard(b sources.Board) error {
 		if !hostname.MatchString(strings.ToLower(strings.TrimSpace(b.Host))) {
 			return fmt.Errorf("talentbrew board %s needs host, its careers site, e.g. jobs.intuit.com; got %q", b.Token, b.Host)
 		}
+	} else if b.ATS == posting.SuccessFactors {
+		// Host is required for both CSB custom domains (seagatecareers.com)
+		// and vendor-hosted RCM portals (*.successfactors.com, *.sapsf.com, ...).
+		host := strings.ToLower(strings.TrimSpace(b.Host))
+		if !hostname.MatchString(host) {
+			return fmt.Errorf("successfactors board %s needs host, its careers site or RCM portal, e.g. seagatecareers.com or career4.successfactors.com; got %q", b.Token, b.Host)
+		}
+		if sources.SuccessFactorsVendorHost(host) {
+			if !successFactorsRCMToken.MatchString(b.Token) {
+				return fmt.Errorf("successfactors token %q must be the company parameter (letters, digits, '.', '_' and '-'), e.g. AcmeCorp", b.Token)
+			}
+		} else if !successFactorsCSBToken.MatchString(b.Token) {
+			return fmt.Errorf("successfactors token %q must be a lower-case slug of letters, digits and '-', e.g. seagate", b.Token)
+		}
 	} else if b.ATS == posting.SmartRecruiters {
 		// The token is the company identifier, sent in the request path. The
 		// API answers zero postings for any country but one lower-case
@@ -1300,7 +1318,7 @@ func ValidBoard(b sources.Board) error {
 			return fmt.Errorf("smartrecruiters token %q must be the company identifier (letters, digits, '-' and '_'), e.g. servicenow", b.Token)
 		}
 		if b.Host != "" {
-			return fmt.Errorf("board %s/%s: host applies to wd, oc, ef, jb, av and tb only", b.ATS, b.Token)
+			return fmt.Errorf("board %s/%s: host applies to wd, oc, ef, jb, av, tb and sf only", b.ATS, b.Token)
 		}
 		for _, cc := range b.Filters["country"] {
 			if !srCountry.MatchString(cc) {
@@ -1320,7 +1338,7 @@ func ValidBoard(b sources.Board) error {
 			return fmt.Errorf("avature board %s: %w", b.Token, err)
 		}
 	} else if b.ATS != posting.Workday && b.ATS != posting.OracleHCM && b.Host != "" {
-		return fmt.Errorf("board %s/%s: host applies to wd, oc, ef, jb, av and tb only", b.ATS, b.Token)
+		return fmt.Errorf("board %s/%s: host applies to wd, oc, ef, jb, av, tb and sf only", b.ATS, b.Token)
 	}
 	if _, perTenant := sources.TenantHostSuffix[b.ATS]; perTenant {
 		// The token is the host's first label, which is what BoardHost allows.

@@ -15,6 +15,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/oraclehcm"
 	"github.com/bharathvbcr/Vani/internal/sources/rippling"
 	"github.com/bharathvbcr/Vani/internal/sources/smartrecruiters"
+	"github.com/bharathvbcr/Vani/internal/sources/successfactors"
 	"github.com/bharathvbcr/Vani/internal/sources/talentbrew"
 	"github.com/bharathvbcr/Vani/internal/sources/workday"
 )
@@ -30,6 +31,7 @@ func TestEveryDetailAdapterCarriesUnanswered(t *testing.T) {
 		"oraclehcm":       oracleFetch(oraclehcm.Stats{Unanswered: 4}),
 		"rippling":        ripplingFetch(rippling.Stats{Unanswered: 4}),
 		"talentbrew":      talentBrewFetch(talentbrew.Stats{Unanswered: 4}),
+		"successfactors":  successFactorsFetch(successfactors.Stats{Unanswered: 4}),
 		"eightfold":       eightfoldFetch(eightfold.Stats{Unanswered: 4}),
 		"avature":         avatureFetch(avature.Stats{Unanswered: 4}),
 		"apple":           appleFetch(apple.Stats{Unanswered: 4}),

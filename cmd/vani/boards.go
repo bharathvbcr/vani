@@ -317,7 +317,7 @@ func listOneBoard(ctx context.Context, src sources.Source, b sources.Board) (lis
 var failsBoardOnBadRow = map[posting.ATS]bool{
 	posting.Workable: true, posting.BambooHR: true, posting.Apple: true, posting.Eightfold: true,
 	posting.Avature: true, posting.Workday: true, posting.SmartRecruiters: true, posting.OracleHCM: true,
-	posting.Rippling: true, posting.TalentBrew: true, posting.Meta: true, posting.Jobvite: true,
+	posting.Rippling: true, posting.TalentBrew: true, posting.SuccessFactors: true, posting.Meta: true, posting.Jobvite: true,
 	posting.ICIMS: true, posting.JazzHR: true, posting.Page: true,
 }
 

@@ -204,6 +204,31 @@ func OracleHCMHostTenant(host string) (tenant string, ok bool) {
 	return m[1], true
 }
 
+// successFactorsVendorHost matches vendor-hosted SAP SuccessFactors Recruiting
+// Management hosts across the four SAP SuccessFactors host families:
+// *.successfactors.com, *.successfactors.eu, *.sapsf.com, and *.sapsf.eu.
+var successFactorsVendorHost = regexp.MustCompile(`^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*)\.(?:successfactors|sapsf)\.(?:com|eu)$`)
+
+var successFactorsReservedSubdomains = map[string]bool{
+	"www": true, "login": true, "help": true, "support": true, "status": true,
+	"community": true, "developer": true, "partner": true,
+}
+
+// SuccessFactorsVendorHost reports whether host, as written (a bare host name,
+// any case), is a vendor-hosted SAP SuccessFactors RCM portal host under
+// *.successfactors.com, *.successfactors.eu, *.sapsf.com, or *.sapsf.eu.
+func SuccessFactorsVendorHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	m := successFactorsVendorHost.FindStringSubmatch(h)
+	if m == nil {
+		return false
+	}
+	return !successFactorsReservedSubdomains[m[1]]
+}
+
 // vanityHost is a bare lower-case host name of two or more labels: no IP
 // literal (the last label starts with a letter), port, path or userinfo.
 var vanityHost = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
