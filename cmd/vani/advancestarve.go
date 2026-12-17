@@ -39,17 +39,26 @@ const (
 // Left alone: a posting already inside the cap (it takes no slot, so it does
 // not use up the share), one whose note is deferred by the notes budget or an
 // unknown relevance (it costs no call and waits behind every posting that can
-// move), one with no
+// move), one lexically screened below the Stage 1 floor (annotated
+// pipeline.CauseLexicalScreened or reported by lexicalScreened), one with no
 // first-seen time or one in the future (a clock fault is not a wait), and a run
-// whose slots give the share none (under 4) or that fits everything. A note
-// deferred because paid notes were paused (pipeline.DeferPaused) waited on one
-// run's explainer outage, not on anything that is still true: it asks for the
-// note this run, so it competes for a starved slot like any other posting,
-// unless notesPausedNow says this run's notes are paused too, when its note
-// cannot run either and it waits like the rest.
-func promoteStarved(todo []ledger.Record, slots int, at time.Time, notesPausedNow bool) {
+// whose slots give the share none (under 4) or that fits everything. Surviving,
+// unscreened, protected, and explicitly included postings retain starvation
+// protection. A note deferred because paid notes were paused
+// (pipeline.DeferPaused) waited on one run's explainer outage, not on anything
+// that is still true: it asks for the note this run, so it competes for a
+// starved slot like any other posting, unless notesPausedNow says this run's
+// notes are paused too, when its note cannot run either and it waits like the
+// rest.
+func promoteStarved(todo []ledger.Record, slots int, at time.Time, notesPausedNow bool, lexicalScreened func(ledger.Record) bool) {
 	notesWaiting := func(r ledger.Record) bool {
 		return pipeline.NotesDeferred(r) && (notesPausedNow || r.Annotations[pipeline.AnnNotesDeferred] != pipeline.DeferPaused)
+	}
+	screened := func(r ledger.Record) bool {
+		if r.Annotations[pipeline.AnnTriageSkipped] == pipeline.CauseLexicalScreened {
+			return true
+		}
+		return lexicalScreened != nil && lexicalScreened(r)
 	}
 	share := slots / starvedShare
 	if share < 1 || len(todo) <= slots {
@@ -62,7 +71,7 @@ func promoteStarved(todo []ledger.Record, slots int, at time.Time, notesPausedNo
 	var waiting []waiter
 	for i := slots; i < len(todo); i++ {
 		r := todo[i]
-		if r.FirstSeen.IsZero() || at.Sub(r.FirstSeen) < starvedAfter || notesWaiting(r) {
+		if r.FirstSeen.IsZero() || at.Sub(r.FirstSeen) < starvedAfter || notesWaiting(r) || screened(r) {
 			continue
 		}
 		waiting = append(waiting, waiter{i, r.FirstSeen})
