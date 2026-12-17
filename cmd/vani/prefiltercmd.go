@@ -24,6 +24,13 @@ type prefilterReport struct {
 	Dropped  int            `json:"dropped"`
 	ByReason map[string]int `json:"by_reason"`
 	Rows     []prefilterRow `json:"rows,omitempty"` // the live postings it would drop, in ledger order
+	// Bypassed counts live protected postings that matched an exclusion or
+	// title rule and were spared by mark protection (marked, or fail-open when
+	// marks are unreadable). BypassedByReason splits them by rule reason, and
+	// BypassedRows (with --list) lists each bypassed posting.
+	Bypassed         int            `json:"bypassed,omitempty"`
+	BypassedByReason map[string]int `json:"bypassed_by_reason,omitempty"`
+	BypassedRows     []prefilterRow `json:"bypassed_rows,omitempty"`
 	// Kept are the triaged, scored, explained or digested postings the
 	// exclusions would drop at the next run (marked ones never are); Reopen
 	// are the excluded postings they no longer match, which come back to live:
@@ -64,6 +71,10 @@ type prefilterRow struct {
 	Location string      `json:"location,omitempty"` // an unrecognised-location row's place, as the board wrote it
 	// Fate is set on the postings in Reopen: fateStays, fateWaits or fateNow.
 	Fate string `json:"fate,omitempty"`
+	// Protection and Backend are set on BypassedRows: protection is "marked" or
+	// "fail_open", backend is "exclude" or "title".
+	Protection string `json:"protection,omitempty"`
+	Backend    string `json:"backend,omitempty"`
 }
 
 const (
@@ -88,8 +99,17 @@ const usTownList = "internal/location/us.go (usCityNames)"
 // prefilterOf applies p's exclusions and title reading to every record;
 // protect says which postings are marked. It reads only.
 func prefilterOf(recs []ledger.Record, p pipeline.DropPolicy, protect func(posting.Key) bool, sc pipeline.ReopenScope) prefilterReport {
+	return prefilterOfWithMode(recs, p, pipeline.ProtectFunc(protect, pipeline.ProtectionMarked), sc)
+}
+
+// prefilterOfWithMode applies p's exclusions and title reading to every record
+// using protectMode to distinguish user-marked postings from fail-open
+// unreadable marks. Live protected postings that match a rule are reported in
+// Bypassed rather than Dropped, while non-live precision reporting stays
+// unchanged. It reads only.
+func prefilterOfWithMode(recs []ledger.Record, p pipeline.DropPolicy, protectMode pipeline.ProtectionResolver, sc pipeline.ReopenScope) prefilterReport {
 	rep := prefilterReport{ByReason: map[string]int{}, RoleFit: map[string]int{}}
-	ch := pipeline.ExclusionChanges(recs, p, protect)
+	ch := pipeline.ExclusionChanges(recs, p, protectMode.Bool())
 	places := map[string]int{}
 	unrecognised := func(r ledger.Record, reason string) {
 		if !pipeline.UnrecognisedLocationReason(reason) {
@@ -129,7 +149,24 @@ func prefilterOf(recs []ledger.Record, p pipeline.DropPolicy, protect func(posti
 		)
 		if r.Status == posting.Live {
 			rep.Live++
-			_, reason, drop = p.EvaluatePostingProtected(r.Key, r.Posting, protect)
+			out := p.EvaluatePostingWithProtection(r.Posting, protectMode.Mode(r.Key))
+			if out.Bypassed {
+				rep.Bypassed++
+				if rep.BypassedByReason == nil {
+					rep.BypassedByReason = map[string]int{}
+				}
+				rep.BypassedByReason[out.BypassedReason]++
+				rep.BypassedRows = append(rep.BypassedRows, prefilterRow{
+					Key:        r.Key,
+					Title:      r.Posting.Title,
+					Reason:     out.BypassedReason,
+					Stage:      string(r.Status),
+					Protection: string(out.Protection),
+					Backend:    out.BypassedBackend,
+				})
+				continue
+			}
+			reason, drop = out.Reason, out.Dropped
 		} else {
 			_, reason, drop = p.EvaluatePosting(r.Posting)
 		}
@@ -197,14 +234,15 @@ func (e *env) cmdPrefilter(args []string) error {
 	if snap.Torn {
 		fmt.Fprintln(e.stderr, "vani: prefilter: the ledger ends in a torn line; it was left out")
 	}
-	protect := protectMarked(e.stateDir, func(f string, a ...any) { fmt.Fprintf(e.stderr, "vani: prefilter: "+f+"\n", a...) })
+	protectMode := protectMarkedMode(e.stateDir, func(f string, a ...any) { fmt.Fprintf(e.stderr, "vani: prefilter: "+f+"\n", a...) })
 	sc := reopenScope(cfg)
+	sc.Protect = protectMode
 	sc.Defer = sc.Watched // as the run's exclusion pass has it (applyExclusions)
-	rep := prefilterOf(snap.Records, p, protect, sc)
+	rep := prefilterOfWithMode(snap.Records, p, protectMode, sc)
 	jr := rep
 	jr.Fits = nonNil(jr.Fits)
 	if !*list {
-		jr.Rows, jr.Kept, jr.Reopen, jr.UnrecognisedRows = nil, nil, nil, nil
+		jr.Rows, jr.BypassedRows, jr.Kept, jr.Reopen, jr.UnrecognisedRows = nil, nil, nil, nil, nil
 	}
 	out := prefilterReply{Total: len(snap.Records), KeptCount: len(rep.Kept), ReopenCount: len(rep.Reopen), Report: &jr}
 	return e.reply(*asJSON, out, nil, func() { writePrefilter(e.stdout, rep, len(snap.Records), *list) })
@@ -236,6 +274,19 @@ func writePrefilter(w io.Writer, rep prefilterReport, total int, list bool) {
 	for _, r := range reasons {
 		fmt.Fprintf(w, "  %5d  %s\n", rep.ByReason[r], r)
 	}
+	if rep.Bypassed > 0 {
+		fmt.Fprintf(w, "protected bypasses: %d live protected posting(s) matched a prefilter rule and were kept\n", rep.Bypassed)
+		bypassReasons := make([]string, 0, len(rep.BypassedByReason))
+		for r := range rep.BypassedByReason {
+			bypassReasons = append(bypassReasons, r)
+		}
+		slices.SortFunc(bypassReasons, func(a, b string) int {
+			return cmp.Or(cmp.Compare(rep.BypassedByReason[b], rep.BypassedByReason[a]), cmp.Compare(a, b))
+		})
+		for _, r := range bypassReasons {
+			fmt.Fprintf(w, "  %5d  %s\n", rep.BypassedByReason[r], r)
+		}
+	}
 	vals := make([]string, 0, len(rep.RoleFit))
 	for v := range rep.RoleFit {
 		vals = append(vals, fmt.Sprintf("%s %d", v, rep.RoleFit[v]))
@@ -265,6 +316,9 @@ func writePrefilter(w io.Writer, rep prefilterReport, total int, list bool) {
 		}
 		for _, r := range rep.Rows {
 			fmt.Fprintf(w, "%s\t%s\t%s\n", r.Key, jobview.CleanText(r.Title, 120, false), r.Reason)
+		}
+		for _, r := range rep.BypassedRows {
+			fmt.Fprintf(w, "%s\t%s\tbypassed (%s, %s): %s\n", r.Key, jobview.CleanText(r.Title, 120, false), r.Protection, r.Backend, r.Reason)
 		}
 		for _, r := range rep.Kept {
 			fmt.Fprintf(w, "%s\t%s\t%s (now %s)\n", r.Key, jobview.CleanText(r.Title, 120, false), r.Reason, r.Stage)

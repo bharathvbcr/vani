@@ -44,8 +44,8 @@ func (p DropPolicy) PrefilterDropper() func(ledger.Record) bool {
 }
 
 // PrefilterDropperProtected is PrefilterDropper with mark protection:
-// exclusions are skipped for live records where protect(r.Key) is true,
-// matching Runner.Advance.
+// both exclusions and title rules are bypassed for live records where
+// protect(r.Key) is true, matching Runner.Advance.
 func (p DropPolicy) PrefilterDropperProtected(protect func(posting.Key) bool) func(ledger.Record) bool {
 	if !p.Prefilters() {
 		return nil

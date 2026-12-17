@@ -118,6 +118,37 @@ func (h *preScoreHandle) abort() {
 	(<-h.done).get()
 }
 
+func (r *Runner) protectionMode(key posting.Key) ProtectionMode {
+	if r.ProtectMode != nil {
+		return r.ProtectMode(key)
+	}
+	if r.Protect != nil && r.Protect(key) {
+		return ProtectionMarked
+	}
+	return ProtectionNone
+}
+
+func (r *Runner) noteBypass(out PolicyEvalOutcome) {
+	if !out.Bypassed || out.Protection != ProtectionFailOpen {
+		return
+	}
+	switch out.BypassedBackend {
+	case ExcludeBackend:
+		r.FailOpen.Note(CauseMarksUnreadableExclude)
+	case TitleBackend:
+		r.FailOpen.Note(CauseMarksUnreadableTitle)
+	}
+}
+
+func attachBypassAnnotations(ann map[string]string, out PolicyEvalOutcome) {
+	if !out.Bypassed || ann == nil {
+		return
+	}
+	ann[AnnPrefilterBypassed] = string(out.Protection)
+	ann[AnnPrefilterBypassedBackend] = out.BypassedBackend
+	ann[AnnPrefilterBypassedReason] = out.BypassedReason
+}
+
 // read decides what triage says about a live posting, in order: a title read
 // that a rule drops, a description too short to read (kept, no paid call), a
 // reading inherited from a matching posting, then the backends.
@@ -126,28 +157,32 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	if r.Policy.ReadTitle != nil && strings.TrimSpace(p.Title) == "" {
 		r.FailOpen.Note(CauseTitleUnread)
 	}
+	mode := r.protectionMode(key)
 	// An exclusion, or a title reading that a drop rule drops, ends triage
 	// before any backend is asked; every other title reading is discarded and
 	// the backends read the posting as before. When the description is too
-	// short to read, exclusions and non-staff title drops still run, while a
-	// staff_plus title reading abstains so the posting fails open as Unsure.
-	// A protected posting (marked, or marks unreadable) skips exclusions.
+	// short to read, exclusions and non-staff title drops still run for
+	// unprotected postings, while a staff_plus title reading abstains so the
+	// posting fails open as Unsure. A protected posting (marked, or marks
+	// unreadable) bypasses both exclusions and title drops and records bypass
+	// telemetry.
 	if r.descriptionTooShort(p) {
-		if why, ok := r.Policy.excluded(p); ok && (r.Protect == nil || !r.Protect(key)) {
-			ans := decide.Answer{Backend: ExcludeBackend}
-			return readResult{ans: ans, status: posting.Dropped, reason: why, ann: triageAnnotations(ans)}, nil
+		out := r.Policy.evaluatePostingWithProtection(p, "", mode)
+		if out.Dropped {
+			return readResult{ans: out.Answer, status: posting.Dropped, reason: out.Reason, ann: triageAnnotations(out.Answer)}, nil
 		}
-		if ans, reason, dropped := r.Policy.EvaluateTitle(p.Title, ""); dropped {
-			return readResult{ans: ans, status: posting.Dropped, reason: reason, ann: triageAnnotations(ans)}, nil
-		}
+		r.noteBypass(out)
 		r.FailOpen.Note(CauseEmptyDescription)
 		reason := "description empty or too short to read; triage skipped, kept unread"
-		return readResult{status: posting.Unsure, reason: reason, semanticUnsure: false,
-			ann: map[string]string{AnnTriageSkipped: CauseEmptyDescription}}, nil
+		ann := map[string]string{AnnTriageSkipped: CauseEmptyDescription}
+		attachBypassAnnotations(ann, out)
+		return readResult{status: posting.Unsure, reason: reason, semanticUnsure: false, ann: ann}, nil
 	}
-	if ans, reason, dropped := r.Policy.EvaluatePostingProtected(key, p, r.Protect); dropped {
-		return readResult{ans: ans, status: posting.Dropped, reason: reason, ann: triageAnnotations(ans)}, nil
+	out := r.Policy.EvaluatePostingWithProtection(p, mode)
+	if out.Dropped {
+		return readResult{ans: out.Answer, status: posting.Dropped, reason: out.Reason, ann: triageAnnotations(out.Answer)}, nil
 	}
+	r.noteBypass(out)
 
 	var (
 		k      string
@@ -171,6 +206,7 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 				ann[AnnTriageModel] = r.ModelID
 				var pre map[string]string
 				if st != posting.Dropped {
+					attachBypassAnnotations(ann, out)
 					pre = r.preScore(ctx, rec)
 				}
 				return readResult{ans: cached, status: st, reason: reason, ann: ann, pre: pre}, nil
@@ -210,6 +246,7 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	if st == posting.Dropped {
 		return readResult{ans: ans, status: st, reason: reason, ann: ann}, nil
 	}
+	attachBypassAnnotations(ann, out)
 	return readResult{ans: ans, status: st, reason: reason, semanticUnsure: semantic, ann: ann, pre: pre.wait()}, nil
 }
 

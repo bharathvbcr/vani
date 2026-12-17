@@ -21,16 +21,24 @@ const (
 	// CauseCoverageUnknown: DevPrism extracted no must-have from the JD, so its
 	// 0% coverage is 0 of 0 and is recorded as unknown, not as zero.
 	CauseCoverageUnknown = "coverage_unknown"
+	// CauseMarksUnreadableExclude: marks could not be read, so a posting that
+	// matched an exclusion rule bypassed the drop in fail-open mode.
+	CauseMarksUnreadableExclude = "marks_unreadable_exclude"
+	// CauseMarksUnreadableTitle: marks could not be read, so a posting that
+	// matched a title drop rule bypassed the drop in fail-open mode.
+	CauseMarksUnreadableTitle = "marks_unreadable_title"
 )
 
 // FailOpenCounts is a run's fail-open tally, one counter per cause. It is
 // comparable so it can sit inside a report struct.
 type FailOpenCounts struct {
-	EmptyDescription   int `json:"empty_description,omitempty"`
-	TitleUnread        int `json:"title_unread,omitempty"`
-	LocationUnreadable int `json:"location_unreadable,omitempty"`
-	PrescoreFailed     int `json:"prescore_failed,omitempty"`
-	CoverageUnknown    int `json:"coverage_unknown,omitempty"`
+	EmptyDescription       int `json:"empty_description,omitempty"`
+	TitleUnread            int `json:"title_unread,omitempty"`
+	LocationUnreadable     int `json:"location_unreadable,omitempty"`
+	PrescoreFailed         int `json:"prescore_failed,omitempty"`
+	CoverageUnknown        int `json:"coverage_unknown,omitempty"`
+	MarksUnreadableExclude int `json:"marks_unreadable_exclude,omitempty"`
+	MarksUnreadableTitle   int `json:"marks_unreadable_title,omitempty"`
 	// Other counts a cause this build has no counter for, so an unknown
 	// cause is never dropped silently.
 	Other int `json:"other,omitempty"`
@@ -38,7 +46,7 @@ type FailOpenCounts struct {
 
 // Total is every kept-unchecked posting.
 func (c FailOpenCounts) Total() int {
-	return c.EmptyDescription + c.TitleUnread + c.LocationUnreadable + c.PrescoreFailed + c.CoverageUnknown + c.Other
+	return c.EmptyDescription + c.TitleUnread + c.LocationUnreadable + c.PrescoreFailed + c.CoverageUnknown + c.MarksUnreadableExclude + c.MarksUnreadableTitle + c.Other
 }
 
 // FailOpen counts fail-open keeps by cause. Safe for concurrent use; a nil
@@ -66,6 +74,10 @@ func (f *FailOpen) Note(cause string) {
 		f.c.PrescoreFailed++
 	case CauseCoverageUnknown:
 		f.c.CoverageUnknown++
+	case CauseMarksUnreadableExclude:
+		f.c.MarksUnreadableExclude++
+	case CauseMarksUnreadableTitle:
+		f.c.MarksUnreadableTitle++
 	default:
 		f.c.Other++
 	}

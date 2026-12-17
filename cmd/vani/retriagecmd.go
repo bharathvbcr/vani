@@ -66,7 +66,7 @@ func (e *env) cmdRetriage(args []string) error {
 	minScore := flags.Float64("min-score", defaultSilverMinScore, "with --silver-drops: the auditor's score (0.5-1) a drop needs")
 	minGames := flags.Int("min-games", defaultSilverMinGames, fmt.Sprintf("with --silver-drops: the fewest comparisons (at least %d)", pipeline.MinSilverRescueGames))
 	maxPerDay := flags.Int("max-per-day", defaultSilverMaxPerDay, fmt.Sprintf("with --silver-drops --rescue: the most rescues per UTC day (1-%d)", pipeline.MaxSilverRescuePerDay))
-	asJSON := e.jsonFlag(flags, `{"dry_run","title_drops","policy_drops","returned","keys","title_returned","model_returned","fresh_returned","refresh_returned","deferred","reopened","already_pending","over_cap","unjudged","stale","unreadable","unreadable_checked","classes"} on stdout`)
+	asJSON := e.jsonFlag(flags, `{"dry_run","title_drops","policy_drops","returned","keys","title_returned","model_returned","fresh_returned","refresh_returned","deferred","reopened","already_pending","over_cap","unjudged","stale","unreadable","unreadable_checked","bypassed_count","bypassed","classes"} on stdout`)
 	if err := parse(flags, args); err != nil {
 		return err
 	}
@@ -155,7 +155,7 @@ func (e *env) retriageDrops(ctx context.Context, l ledger.Ledger, cfg config.Con
 		// overwritten.
 		return fmt.Errorf("retriage: %w", err)
 	}
-	sc := reopenScope(cfg)
+	sc := reopenScopeProtected(cfg, e.stateDir, func(f string, a ...any) { fmt.Fprintf(e.stderr, "vani: retriage: "+f+"\n", a...) })
 	sc.Defer, sc.Pending = sc.Watched, pending
 	sc.TitleOnly, sc.RefreshUnjudged = titleOnly, refresh
 	// Each drop's class as it stands before the reopen (eval.DropClass, the
@@ -182,7 +182,8 @@ func (e *env) retriageDrops(ctx context.Context, l ledger.Ledger, cfg config.Con
 		r := &retriageRunReply{DryRun: dry, TitleDrops: titleOnly, PolicyDrops: !titleOnly, Returned: len(keys), Keys: keys, Classes: classes,
 			TitleReturned: len(got.Title), ModelReturned: len(got.Model), FreshReturned: len(got.Fresh), RefreshReturned: len(got.Refresh),
 			Deferred: new(len(got.Deferred)), Reopened: new(got.Reopened()), AlreadyPending: &got.AlreadyPending, OverCap: &got.OverCap,
-			Stale: &got.Stale, Unreadable: &got.Unreadable, UnreadableChecked: new(!dry)}
+			Stale: &got.Stale, Unreadable: &got.Unreadable, UnreadableChecked: new(!dry),
+			BypassedCount: new(len(got.Bypassed)), Bypassed: got.Bypassed}
 		if !titleOnly {
 			r.Unjudged = &got.Unjudged
 		}
@@ -214,6 +215,12 @@ func (e *env) retriageDrops(ctx context.Context, l ledger.Ledger, cfg config.Con
 	}
 	if got.OverCap > 0 {
 		fmt.Fprintf(e.stdout, "  left out, over a bound (%d pending at most, %d fresh reads a run): %d\n", pipeline.MaxPendingReopens, pipeline.MaxRefreshUnjudged, got.OverCap)
+	}
+	if len(got.Bypassed) > 0 {
+		fmt.Fprintf(e.stdout, "  protected postings bypassing prefilter rules: %d\n", len(got.Bypassed))
+		for _, b := range got.Bypassed {
+			fmt.Fprintf(e.stdout, "    %s [%s, %s] %s\n", b.Key, b.Protection, b.Backend, b.Reason)
+		}
 	}
 	writeLeftDropped(e, got, dry)
 	if len(classes) > 0 {
@@ -262,6 +269,14 @@ func reopenScope(cfg config.Config) pipeline.ReopenScope {
 	return pipeline.ReopenScope{ModelID: triageModelID(cfg), Options: opts, Watched: pipeline.WatchedBy(cfg.Watchlist)}
 }
 
+// reopenScopeProtected is reopenScope with mark protection wired from stateDir
+// (distinguishing user-marked postings from fail-open unreadable marks).
+func reopenScopeProtected(cfg config.Config, stateDir string, warnf func(string, ...any)) pipeline.ReopenScope {
+	sc := reopenScope(cfg)
+	sc.Protect = protectMarkedMode(stateDir, warnf)
+	return sc
+}
+
 // retriageRunReply is `vani retriage --json`: the postings let back (or that
 // would be, in a dry run). A failure part way keeps the ones it let back.
 // The class counts split returned: title_returned, model_returned,
@@ -278,25 +293,27 @@ func reopenScope(cfg config.Config) pipeline.ReopenScope {
 // Every count is present whenever the mode reports it, zero included, so a 0
 // is told apart from a binary that does not count it.
 type retriageRunReply struct {
-	DryRun            bool          `json:"dry_run"`
-	Partial           bool          `json:"partial,omitempty"`
-	IncludeDigested   bool          `json:"include_digested,omitempty"`
-	TitleDrops        bool          `json:"title_drops"`
-	PolicyDrops       bool          `json:"policy_drops"`
-	Returned          int           `json:"returned"`
-	Keys              []posting.Key `json:"keys"`
-	TitleReturned     int           `json:"title_returned"`
-	ModelReturned     int           `json:"model_returned"`
-	FreshReturned     int           `json:"fresh_returned"`
-	RefreshReturned   int           `json:"refresh_returned"`
-	Deferred          *int          `json:"deferred,omitempty"`
-	Reopened          *int          `json:"reopened,omitempty"`
-	AlreadyPending    *int          `json:"already_pending,omitempty"`
-	OverCap           *int          `json:"over_cap,omitempty"`
-	Unjudged          *int          `json:"unjudged,omitempty"`
-	Stale             *int          `json:"stale,omitempty"`
-	Unreadable        *int          `json:"unreadable,omitempty"`
-	UnreadableChecked *bool         `json:"unreadable_checked,omitempty"`
+	DryRun            bool                    `json:"dry_run"`
+	Partial           bool                    `json:"partial,omitempty"`
+	IncludeDigested   bool                    `json:"include_digested,omitempty"`
+	TitleDrops        bool                    `json:"title_drops"`
+	PolicyDrops       bool                    `json:"policy_drops"`
+	Returned          int                     `json:"returned"`
+	Keys              []posting.Key           `json:"keys"`
+	TitleReturned     int                     `json:"title_returned"`
+	ModelReturned     int                     `json:"model_returned"`
+	FreshReturned     int                     `json:"fresh_returned"`
+	RefreshReturned   int                     `json:"refresh_returned"`
+	Deferred          *int                    `json:"deferred,omitempty"`
+	Reopened          *int                    `json:"reopened,omitempty"`
+	AlreadyPending    *int                    `json:"already_pending,omitempty"`
+	OverCap           *int                    `json:"over_cap,omitempty"`
+	Unjudged          *int                    `json:"unjudged,omitempty"`
+	Stale             *int                    `json:"stale,omitempty"`
+	Unreadable        *int                    `json:"unreadable,omitempty"`
+	UnreadableChecked *bool                   `json:"unreadable_checked,omitempty"`
+	BypassedCount     *int                    `json:"bypassed_count,omitempty"`
+	Bypassed          []pipeline.PolicyBypass `json:"bypassed,omitempty"`
 	// Classes counts the returned postings by their drop class
 	// (eval.DropClass) as it stood before the reopen.
 	Classes map[string]int `json:"classes,omitempty"`

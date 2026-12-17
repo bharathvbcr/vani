@@ -754,17 +754,16 @@ func (in *insight) enrichUntriaged(j *jobview.Job, r ledger.Record) {
 	if in.drop == nil || (r.BodyEvicted && in.dropReadsText) {
 		return
 	}
-	// Marked postings are never dropped by exclusions (hideExcluded, protectMarked),
-	// though deterministic title rules still run at triage.
-	var protect func(posting.Key) bool
+	// Marked postings are never dropped by exclusions or deterministic title rules.
+	mode := pipeline.ProtectionNone
 	if j.Mark != marks.None {
-		protect = func(posting.Key) bool { return true }
+		mode = pipeline.ProtectionMarked
 	}
 	// The kind is the backend the policy names, not its reason text, which
 	// carries the rule.
-	if a, _, dropped := in.drop.EvaluatePostingProtected(r.Key, r.Posting, protect); dropped {
+	if out := in.drop.EvaluatePostingWithProtection(r.Posting, mode); out.Dropped {
 		j.PrefilterDrop = "title"
-		if a.Backend == pipeline.ExcludeBackend {
+		if out.Answer.Backend == pipeline.ExcludeBackend {
 			j.PrefilterDrop = "excluded"
 		}
 	}

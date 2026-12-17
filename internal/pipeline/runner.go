@@ -123,10 +123,13 @@ type Runner struct {
 	PreferEmployers []string
 	// Funnel holds the spend and fail-open hooks (see triagestep.go).
 	Funnel
-	// Protect reports postings that exclusions must never drop (marked by the
-	// owner, or every posting when the marks directory is unreadable). Nil
-	// protects nothing.
+	// Protect reports postings that deterministic prefilter rules (exclusions
+	// and title rules) must never drop (marked by the owner, or every posting
+	// when the marks directory is unreadable). Nil protects nothing.
 	Protect func(posting.Key) bool
+	// ProtectMode resolves why a posting is protected (marked vs fail-open when
+	// marks are unreadable). When non-nil, it takes precedence over Protect.
+	ProtectMode ProtectionResolver
 }
 
 // Badger returns a short sponsorship-history badge for a company.
@@ -595,6 +598,100 @@ const ExcludeBackend = "exclude"
 // or by ApplyExclusions; it is cleared when the posting is reopened.
 const AnnExcluded = "exclude.matched"
 
+// Bypass annotations record when a protected posting (user-marked, or every
+// posting during a fail-open marks outage) matched a deterministic exclusion
+// or title rule and was kept instead of dropped. They start with
+// ledger.AnnTriagePrefix so a clean re-triage or reopen forgets them
+// automatically, and do not end in .reading or .backend so slot parsers ignore
+// them.
+const (
+	AnnPrefilterBypassed        = ledger.AnnTriagePrefix + "prefilter_bypassed"
+	AnnPrefilterBypassedBackend = ledger.AnnTriagePrefix + "prefilter_bypassed_backend"
+	AnnPrefilterBypassedReason  = ledger.AnnTriagePrefix + "prefilter_bypassed_reason"
+)
+
+// ProtectionMode classifies why (if at all) a posting is protected from
+// deterministic prefilter drops (exclusions and title rules).
+type ProtectionMode string
+
+const (
+	// ProtectionNone means the posting is unprotected and subject to all
+	// deterministic prefilter drops.
+	ProtectionNone ProtectionMode = ""
+	// ProtectionMarked means the user explicitly marked the posting.
+	ProtectionMarked ProtectionMode = "marked"
+	// ProtectionFailOpen means the marks directory could not be read, so every
+	// posting is conservatively protected to avoid dropping a marked role.
+	ProtectionFailOpen ProtectionMode = "fail_open"
+)
+
+// Protected reports whether m protects a posting from deterministic drops.
+func (m ProtectionMode) Protected() bool {
+	return m == ProtectionMarked || m == ProtectionFailOpen
+}
+
+// ProtectionResolver resolves the protection mode for a posting key.
+type ProtectionResolver func(posting.Key) ProtectionMode
+
+// Mode resolves k's protection mode, returning ProtectionNone when r is nil.
+func (r ProtectionResolver) Mode(k posting.Key) ProtectionMode {
+	if r == nil {
+		return ProtectionNone
+	}
+	return r(k)
+}
+
+// Bool adapts r to a legacy boolean protection predicate.
+func (r ProtectionResolver) Bool() func(posting.Key) bool {
+	if r == nil {
+		return nil
+	}
+	return func(k posting.Key) bool {
+		return r(k).Protected()
+	}
+}
+
+// ProtectFunc adapts a legacy boolean protect predicate into a
+// ProtectionResolver. If protect is nil, it returns nil. When protect(k) is
+// true it returns mode (defaulting to ProtectionMarked if mode is unprotected).
+func ProtectFunc(protect func(posting.Key) bool, mode ProtectionMode) ProtectionResolver {
+	if protect == nil {
+		return nil
+	}
+	if !mode.Protected() {
+		mode = ProtectionMarked
+	}
+	return func(k posting.Key) ProtectionMode {
+		if protect(k) {
+			return mode
+		}
+		return ProtectionNone
+	}
+}
+
+// PolicyEvalOutcome is the structured result of evaluating deterministic
+// prefilter rules (exclusions and title rules) against a posting under a
+// protection mode.
+type PolicyEvalOutcome struct {
+	// Answer is the deterministic Answer produced when Dropped is true.
+	Answer decide.Answer
+	// Reason is the drop reason when Dropped is true.
+	Reason string
+	// Dropped is true when an unprotected posting matched an exclusion or
+	// title rule. Always false when Protection.Protected() is true.
+	Dropped bool
+	// Protection is the protection mode that applied to this evaluation.
+	Protection ProtectionMode
+	// Bypassed is true when Protection.Protected() prevented a deterministic
+	// drop that otherwise would have occurred.
+	Bypassed bool
+	// BypassedBackend is the backend that matched (ExcludeBackend or
+	// TitleBackend) when Bypassed is true.
+	BypassedBackend string
+	// BypassedReason is the rule reason that matched when Bypassed is true.
+	BypassedReason string
+}
+
 // excludeReadsDescriptions reports whether p's exclusions need
 // Posting.Description. When Exclude is nil, nothing is excluded so descriptions
 // are not read; when Exclude is set and ExcludeReadsDescriptions is nil, it
@@ -656,14 +753,52 @@ func (p DropPolicy) EvaluatePosting(post posting.Posting) (a decide.Answer, reas
 
 // EvaluatePostingProtected is EvaluatePosting for an existing ledger record:
 // when protect reports key as protected (marked by the owner, or unreadable
-// marks failing open), exclusions are skipped and EvaluateTitle still runs.
+// marks failing open), both exclusions and title rules are bypassed and the
+// posting is never dropped.
 func (p DropPolicy) EvaluatePostingProtected(key posting.Key, post posting.Posting, protect func(posting.Key) bool) (a decide.Answer, reason string, dropped bool) {
-	if protect == nil || !protect(key) {
-		if why, ok := p.excluded(post); ok {
-			return decide.Answer{Backend: ExcludeBackend}, why, true
-		}
+	mode := ProtectionNone
+	if protect != nil && protect(key) {
+		mode = ProtectionMarked
 	}
-	return p.EvaluateTitle(post.Title, post.Description)
+	out := p.EvaluatePostingWithProtection(post, mode)
+	return out.Answer, out.Reason, out.Dropped
+}
+
+// EvaluatePostingWithProtection evaluates exclusions and title rules against
+// post under mode. When mode.Protected() is true, the posting is never dropped;
+// if an exclusion or title rule would have dropped it, the returned outcome
+// reports Dropped=false, Bypassed=true, and the bypassed backend and reason.
+func (p DropPolicy) EvaluatePostingWithProtection(post posting.Posting, mode ProtectionMode) PolicyEvalOutcome {
+	return p.evaluatePostingWithProtection(post, post.Description, mode)
+}
+
+func (p DropPolicy) evaluatePostingWithProtection(post posting.Posting, titleDesc string, mode ProtectionMode) PolicyEvalOutcome {
+	out := PolicyEvalOutcome{Protection: mode}
+	if why, ok := p.excluded(post); ok {
+		if mode.Protected() {
+			out.Bypassed = true
+			out.BypassedBackend = ExcludeBackend
+			out.BypassedReason = why
+			return out
+		}
+		out.Answer = decide.Answer{Backend: ExcludeBackend}
+		out.Reason = why
+		out.Dropped = true
+		return out
+	}
+	if a, why, dropped := p.EvaluateTitle(post.Title, titleDesc); dropped {
+		if mode.Protected() {
+			out.Bypassed = true
+			out.BypassedBackend = TitleBackend
+			out.BypassedReason = why
+			return out
+		}
+		out.Answer = a
+		out.Reason = why
+		out.Dropped = true
+		return out
+	}
+	return out
 }
 
 // TitleReading is one slot value read from a title, and the phrase matched.

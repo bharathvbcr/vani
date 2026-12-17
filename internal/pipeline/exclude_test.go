@@ -220,40 +220,93 @@ func TestEvaluatePostingProtected(t *testing.T) {
 	const other = posting.Key("gh:acme:2")
 	protectOne := func(k posting.Key) bool { return k == key }
 	protectAll := func(posting.Key) bool { return true }
+	staffDesc := "Requires 10+ years of engineering experience."
 
 	// Nil protect matches EvaluatePosting: exclusion wins over title reading.
 	if a, why, ok := p.EvaluatePostingProtected(key, posting.Posting{Title: "Staff Intern"}, nil); !ok || a.Backend != ExcludeBackend || !strings.HasPrefix(why, "excluded: ") {
 		t.Errorf("nil protect: (%v, %q, %v)", a, why, ok)
 	}
-	// Non-matching protect still drops by exclusion.
+	// Non-matching protect still drops by exclusion and by title rule.
 	if a, _, ok := p.EvaluatePostingProtected(other, posting.Posting{Title: "Engineer Intern"}, protectOne); !ok || a.Backend != ExcludeBackend {
-		t.Errorf("unprotected key: (%v, %v)", a, ok)
+		t.Errorf("unprotected exclusion: (%v, %v)", a, ok)
 	}
-	// Protected key skips exclusion when no title rule matches.
+	if a, _, ok := p.EvaluatePostingProtected(other, posting.Posting{Title: "Staff Engineer", Description: staffDesc}, protectOne); !ok || a.Backend != TitleBackend {
+		t.Errorf("unprotected title: (%v, %v)", a, ok)
+	}
+	// Protected key bypasses exclusion, title rule, and combined matches.
 	if a, why, ok := p.EvaluatePostingProtected(key, posting.Posting{Title: "Engineer Intern"}, protectOne); ok {
 		t.Errorf("protected exclusion-only dropped: (%v, %q, %v)", a, why, ok)
 	}
-	// Protected key skips exclusion but falls through to EvaluateTitle (a
-	// staff_plus title reading drops only on description text, #94).
-	staffDesc := "Requires 10+ years of engineering experience."
-	if a, why, ok := p.EvaluatePostingProtected(key, posting.Posting{Title: "Staff Intern", Description: staffDesc}, protectOne); !ok || a.Backend != TitleBackend || strings.HasPrefix(why, "excluded: ") {
-		t.Errorf("protected exclusion+title: (%v, %q, %v)", a, why, ok)
+	if a, why, ok := p.EvaluatePostingProtected(key, posting.Posting{Title: "Staff Engineer", Description: staffDesc}, protectOne); ok {
+		t.Errorf("protected title-only dropped: (%v, %q, %v)", a, why, ok)
 	}
-	// Fail-open protect (all keys true) skips exclusions for every key, while EvaluateTitle still runs.
+	if a, why, ok := p.EvaluatePostingProtected(key, posting.Posting{Title: "Staff Intern", Description: staffDesc}, protectOne); ok {
+		t.Errorf("protected exclusion+title dropped: (%v, %q, %v)", a, why, ok)
+	}
+	// Fail-open protect (all keys true) never drops any key on exclusions or title rules.
 	if _, _, ok := p.EvaluatePostingProtected(other, posting.Posting{Title: "Engineer Intern"}, protectAll); ok {
 		t.Error("fail-open protect dropped exclusion-only posting")
 	}
-	if a, _, ok := p.EvaluatePostingProtected(other, posting.Posting{Title: "Staff Intern", Description: staffDesc}, protectAll); !ok || a.Backend != TitleBackend {
-		t.Errorf("fail-open protect did not run EvaluateTitle: (%v, %v)", a, ok)
+	if _, _, ok := p.EvaluatePostingProtected(other, posting.Posting{Title: "Staff Intern", Description: staffDesc}, protectAll); ok {
+		t.Error("fail-open protect dropped exclusion+title posting")
+	}
+	if _, _, ok := p.EvaluatePostingProtected(other, posting.Posting{Title: "Staff Engineer", Description: staffDesc}, protectAll); ok {
+		t.Error("fail-open protect dropped title-only posting")
+	}
+}
+
+func TestEvaluatePostingWithProtection(t *testing.T) {
+	p := DropPolicy{
+		Rules:     titleRules,
+		ReadTitle: readsOn(map[string]TitleReading{"Staff": {Slot: "seniority", Value: "staff_plus"}}),
+		Exclude:   excludeTitle("Intern"),
+	}
+	staffDesc := "Requires 10+ years of engineering experience."
+
+	// Unprotected exclusion drop.
+	out := p.EvaluatePostingWithProtection(posting.Posting{Title: "Engineer Intern"}, ProtectionNone)
+	if !out.Dropped || out.Bypassed || out.Answer.Backend != ExcludeBackend || !strings.HasPrefix(out.Reason, "excluded: ") {
+		t.Fatalf("unprotected exclude = %+v", out)
+	}
+	// Unprotected title drop.
+	out = p.EvaluatePostingWithProtection(posting.Posting{Title: "Staff Engineer", Description: staffDesc}, ProtectionNone)
+	if !out.Dropped || out.Bypassed || out.Answer.Backend != TitleBackend || out.Reason == "" {
+		t.Fatalf("unprotected title = %+v", out)
+	}
+	// Marked exclusion bypass.
+	out = p.EvaluatePostingWithProtection(posting.Posting{Title: "Engineer Intern"}, ProtectionMarked)
+	if out.Dropped || !out.Bypassed || out.Protection != ProtectionMarked || out.BypassedBackend != ExcludeBackend || !strings.HasPrefix(out.BypassedReason, "excluded: ") {
+		t.Fatalf("marked exclude bypass = %+v", out)
+	}
+	// Marked title bypass.
+	out = p.EvaluatePostingWithProtection(posting.Posting{Title: "Staff Engineer", Description: staffDesc}, ProtectionMarked)
+	if out.Dropped || !out.Bypassed || out.Protection != ProtectionMarked || out.BypassedBackend != TitleBackend || out.BypassedReason == "" {
+		t.Fatalf("marked title bypass = %+v", out)
+	}
+	// Fail-open title bypass.
+	out = p.EvaluatePostingWithProtection(posting.Posting{Title: "Staff Engineer", Description: staffDesc}, ProtectionFailOpen)
+	if out.Dropped || !out.Bypassed || out.Protection != ProtectionFailOpen || out.BypassedBackend != TitleBackend || out.BypassedReason == "" {
+		t.Fatalf("fail-open title bypass = %+v", out)
+	}
+	// Protected posting matching no rule reports neither dropped nor bypassed.
+	out = p.EvaluatePostingWithProtection(posting.Posting{Title: "Software Engineer", Description: staffDesc}, ProtectionMarked)
+	if out.Dropped || out.Bypassed || out.Protection != ProtectionMarked {
+		t.Fatalf("marked clean posting = %+v", out)
 	}
 }
 
 func TestAdvanceRespectsProtect(t *testing.T) {
-	t.Run("marked posting skips exclusion and advances to triage while title rules still drop", func(t *testing.T) {
-		r, ft, l, keys := excludeRunner(t, "Engineer Intern", "Marked Engineer Intern", "Marked Staff Intern")
+	t.Run("marked posting bypasses both exclusions and title rules with bypass annotations", func(t *testing.T) {
+		r, ft, l, keys := excludeRunner(t, "Engineer Intern", "Marked Engineer Intern", "Marked Staff Engineer")
 		r.Policy.Rules = titleRules
 		r.Policy.ReadTitle = readsOn(map[string]TitleReading{"Staff": {Slot: "seniority", Value: "staff_plus"}})
-		r.Protect = func(k posting.Key) bool { return k == keys[1] || k == keys[2] }
+		r.Funnel.FailOpen = &FailOpen{}
+		r.ProtectMode = func(k posting.Key) ProtectionMode {
+			if k == keys[1] || k == keys[2] {
+				return ProtectionMarked
+			}
+			return ProtectionNone
+		}
 
 		for _, k := range keys {
 			if err := r.Advance(ctx, k); err != nil {
@@ -265,26 +318,40 @@ func TestAdvanceRespectsProtect(t *testing.T) {
 		if unmarked.Status != posting.Dropped || !Excluded(unmarked) || unmarked.Annotations["triage.backend"] != ExcludeBackend {
 			t.Errorf("unmarked excluded: status=%s ann=%v", unmarked.Status, unmarked.Annotations)
 		}
-		// Marked exclusion-only posting advances through triage backends without AnnExcluded.
+		// Marked exclusion-only posting advances through triage backends with exclude bypass annotations.
 		marked := rec(t, l, keys[1])
 		if marked.Status != posting.Explained || Excluded(marked) || marked.Annotations[AnnExcluded] != "" {
 			t.Errorf("marked exclusion-only: status=%s ann=%v", marked.Status, marked.Annotations)
 		}
-		// Marked posting matching both exclusion and title rule drops via TitleBackend, never AnnExcluded.
-		both := rec(t, l, keys[2])
-		if both.Status != posting.Dropped || Excluded(both) || both.Annotations["triage.backend"] != TitleBackend || both.Annotations[AnnExcluded] != "" {
-			t.Errorf("marked exclusion+title: status=%s ann=%v", both.Status, both.Annotations)
+		if marked.Annotations[AnnPrefilterBypassed] != string(ProtectionMarked) ||
+			marked.Annotations[AnnPrefilterBypassedBackend] != ExcludeBackend ||
+			!strings.HasPrefix(marked.Annotations[AnnPrefilterBypassedReason], "excluded: ") {
+			t.Errorf("marked exclusion bypass annotations missing: %v", marked.Annotations)
 		}
-		if ft.calls != 1 {
-			t.Errorf("backend calls = %d, want 1 (only marked exclusion-only posting)", ft.calls)
+		// Marked title-matching posting also advances through triage backends with title bypass annotations.
+		markedTitle := rec(t, l, keys[2])
+		if markedTitle.Status != posting.Explained || Excluded(markedTitle) || markedTitle.Annotations[AnnExcluded] != "" {
+			t.Errorf("marked title: status=%s ann=%v", markedTitle.Status, markedTitle.Annotations)
+		}
+		if markedTitle.Annotations[AnnPrefilterBypassed] != string(ProtectionMarked) ||
+			markedTitle.Annotations[AnnPrefilterBypassedBackend] != TitleBackend ||
+			markedTitle.Annotations[AnnPrefilterBypassedReason] == "" {
+			t.Errorf("marked title bypass annotations missing: %v", markedTitle.Annotations)
+		}
+		if ft.calls != 2 {
+			t.Errorf("backend calls = %d, want 2 (both marked postings)", ft.calls)
+		}
+		if fo := r.Funnel.FailOpen.Counts(); fo.MarksUnreadableExclude != 0 || fo.MarksUnreadableTitle != 0 {
+			t.Errorf("marked bypass must not increment fail-open counters: %+v", fo)
 		}
 	})
 
-	t.Run("fail-open protect drops zero postings with AnnExcluded while title rules still drop", func(t *testing.T) {
+	t.Run("fail-open protect drops zero postings and records fail-open bypass counters", func(t *testing.T) {
 		r, ft, l, keys := excludeRunner(t, "Engineer Intern", "Staff Intern", "Staff Engineer")
 		r.Policy.Rules = titleRules
 		r.Policy.ReadTitle = readsOn(map[string]TitleReading{"Staff": {Slot: "seniority", Value: "staff_plus"}})
-		r.Protect = func(posting.Key) bool { return true }
+		r.Funnel.FailOpen = &FailOpen{}
+		r.ProtectMode = func(posting.Key) ProtectionMode { return ProtectionFailOpen }
 
 		for _, k := range keys {
 			if err := r.Advance(ctx, k); err != nil {
@@ -293,21 +360,95 @@ func TestAdvanceRespectsProtect(t *testing.T) {
 		}
 		for _, k := range keys {
 			got := rec(t, l, k)
-			if Excluded(got) || got.Annotations[AnnExcluded] != "" {
-				t.Errorf("%s dropped with AnnExcluded under fail-open protect: %v", k, got.Annotations)
+			if got.Status != posting.Explained || Excluded(got) || got.Annotations[AnnExcluded] != "" {
+				t.Errorf("%s: status=%s ann=%v, want Explained without AnnExcluded", k, got.Status, got.Annotations)
+			}
+			if got.Annotations[AnnPrefilterBypassed] != string(ProtectionFailOpen) {
+				t.Errorf("%s: bypass mode = %q, want fail_open", k, got.Annotations[AnnPrefilterBypassed])
 			}
 		}
-		if got := rec(t, l, keys[0]); got.Status != posting.Explained {
-			t.Errorf("exclusion-only status = %s, want Explained", got.Status)
+		if got := rec(t, l, keys[0]); got.Annotations[AnnPrefilterBypassedBackend] != ExcludeBackend {
+			t.Errorf("keys[0] bypass backend = %q, want %q", got.Annotations[AnnPrefilterBypassedBackend], ExcludeBackend)
 		}
-		for _, k := range keys[1:] {
-			got := rec(t, l, k)
-			if got.Status != posting.Dropped || got.Annotations["triage.backend"] != TitleBackend {
-				t.Errorf("%s: status=%s backend=%q, want Dropped via TitleBackend", k, got.Status, got.Annotations["triage.backend"])
-			}
+		if got := rec(t, l, keys[2]); got.Annotations[AnnPrefilterBypassedBackend] != TitleBackend {
+			t.Errorf("keys[2] bypass backend = %q, want %q", got.Annotations[AnnPrefilterBypassedBackend], TitleBackend)
 		}
-		if ft.calls != 1 {
-			t.Errorf("backend calls = %d, want 1", ft.calls)
+		if ft.calls != 3 {
+			t.Errorf("backend calls = %d, want 3", ft.calls)
+		}
+		fo := r.Funnel.FailOpen.Counts()
+		if fo.MarksUnreadableExclude != 2 || fo.MarksUnreadableTitle != 1 {
+			t.Errorf("fail-open counts = %+v, want MarksUnreadableExclude=2 MarksUnreadableTitle=1", fo)
 		}
 	})
+}
+
+func TestAdvanceShortDescriptionRespectsProtect(t *testing.T) {
+	l := openLedger(t)
+	mgrRules := []DropRule{{Slot: "seniority", Values: []string{"manager"}, MinOpenRouterProb: 0.9}}
+	keys := []posting.Key{"gh:acme:1", "gh:acme:2", "gh:acme:3"}
+	titles := []string{"Engineering Manager", "Engineering Manager", "Engineering Manager"}
+	for i, k := range keys {
+		p := posting.Posting{Key: k, ATS: posting.Greenhouse, Company: "Acme", Title: titles[i], Description: ""}
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: k, Status: posting.Live, Posting: &p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ft := &fakeTriager{ans: decide.Answer{Backend: "d1-ultra", Slots: map[string]decide.SlotReading{"role_fit": jev("strong_fit", 0.95)}}}
+	fo := &FailOpen{}
+	r := &Runner{
+		Ledger:      l,
+		Triager:     ft,
+		SkipScoring: true,
+		SkipExplain: true,
+		Now:         func() time.Time { return t0 },
+		Policy: DropPolicy{
+			Rules:     mgrRules,
+			ReadTitle: readsOn(map[string]TitleReading{"Manager": {Slot: "seniority", Value: "manager"}}),
+		},
+		Funnel: Funnel{FailOpen: fo},
+		ProtectMode: func(k posting.Key) ProtectionMode {
+			switch k {
+			case keys[1]:
+				return ProtectionMarked
+			case keys[2]:
+				return ProtectionFailOpen
+			default:
+				return ProtectionNone
+			}
+		},
+	}
+
+	for _, k := range keys {
+		if err := r.Advance(ctx, k); err != nil {
+			t.Fatalf("advance %s: %v", k, err)
+		}
+	}
+	// Unprotected short-description title match drops without calling backends.
+	if got := rec(t, l, keys[0]); got.Status != posting.Dropped || got.Annotations["triage.backend"] != TitleBackend {
+		t.Errorf("unprotected short-desc title: status=%s ann=%v", got.Status, got.Annotations)
+	}
+	// Marked short-description title match is kept (Unsure -> Explained with SkipScoring/SkipExplain) with bypass annotations.
+	marked := rec(t, l, keys[1])
+	if marked.Status == posting.Dropped ||
+		marked.Annotations[AnnTriageSkipped] != CauseEmptyDescription ||
+		marked.Annotations[AnnPrefilterBypassed] != string(ProtectionMarked) ||
+		marked.Annotations[AnnPrefilterBypassedBackend] != TitleBackend {
+		t.Errorf("marked short-desc title: status=%s ann=%v", marked.Status, marked.Annotations)
+	}
+	// Fail-open short-description title match is kept with fail_open bypass annotations and FailOpen counter.
+	failOpen := rec(t, l, keys[2])
+	if failOpen.Status == posting.Dropped ||
+		failOpen.Annotations[AnnTriageSkipped] != CauseEmptyDescription ||
+		failOpen.Annotations[AnnPrefilterBypassed] != string(ProtectionFailOpen) ||
+		failOpen.Annotations[AnnPrefilterBypassedBackend] != TitleBackend {
+		t.Errorf("fail-open short-desc title: status=%s ann=%v", failOpen.Status, failOpen.Annotations)
+	}
+	if ft.calls != 0 {
+		t.Errorf("short description must not call triager backends, got %d", ft.calls)
+	}
+	gotFO := fo.Counts()
+	if gotFO.EmptyDescription != 2 || gotFO.MarksUnreadableTitle != 1 {
+		t.Errorf("fail-open counts = %+v, want EmptyDescription=2 MarksUnreadableTitle=1", gotFO)
+	}
 }
