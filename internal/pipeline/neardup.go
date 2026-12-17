@@ -554,6 +554,8 @@ type dupRec struct {
 	srcDescDone bool
 	modes       uint8 // workModes: the title's explicit work-mode bits
 	modesDone   bool
+	fpOnce      sync.Once
+	fp          []uint64 // bottomKFP: sorted bottom-K 5-word shingle hashes, lazily cached
 }
 
 // boardName returns the canonical job-board name for d, using the cached field
@@ -657,6 +659,25 @@ func (d *dupRec) place() *placeParse {
 		d.pl = parsePlace(d.rec.Posting)
 	})
 	return d.pl
+}
+
+// bottomKShinglesStream is streamBottomKShingles; tests may swap it to verify
+// zero fingerprinting on uncapped lookups.
+var bottomKShinglesStream = streamBottomKShingles
+
+// bottomKFP returns the record's sorted bottom-K 5-word description shingle
+// hashes, computed once via streamBottomKShingles. Safe for concurrent calls
+// from pre-warm workers and the decide phase.
+func (d *dupRec) bottomKFP() []uint64 {
+	d.fpOnce.Do(func() {
+		var buf [nearDupAgencyFingerprints]uint64
+		got := bottomKShinglesStream(recordATS(d.rec), d.rec.Posting.Description, textsim.DefaultMaxBytes, nearDupAgencyFingerprints, buf[:0])
+		if len(got) > 0 {
+			d.fp = slices.Clone(got)
+			slices.Sort(d.fp)
+		}
+	})
+	return d.fp
 }
 
 // text computes the description side of a record once.
