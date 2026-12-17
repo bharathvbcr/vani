@@ -65,8 +65,14 @@ const (
 // not read (the app reaches it through anthropic-account, which picks the
 // workspace). The value is never logged or put in an error.
 func (w *wired) openRouterGetenv(name string) string {
-	key, _, _ := w.openRouterKey(name)
-	return key
+	return w.openRouterGetenvCtx(context.Background())(name)
+}
+
+func (w *wired) openRouterGetenvCtx(ctx context.Context) func(string) string {
+	return func(name string) string {
+		key, _, _ := w.openRouterKey(ctx, name)
+		return key
+	}
 }
 
 // openRouterKey is openRouterGetenv with where the key came from
@@ -75,7 +81,7 @@ func (w *wired) openRouterGetenv(name string) string {
 // name is not the OpenRouter key variable). The phrase never carries a value.
 // The daemon announces it (daemon.model), so a status that says the model is
 // off says the truth about the Keychain too.
-func (w *wired) openRouterKey(name string) (key, from, why string) {
+func (w *wired) openRouterKey(ctx context.Context, name string) (key, from, why string) {
 	w.mu.Lock()
 	keyEnv := w.cfg.Decide.OpenRouterKeyEnv
 	w.mu.Unlock()
@@ -85,15 +91,18 @@ func (w *wired) openRouterKey(name string) (key, from, why string) {
 	if name != keyEnv {
 		return "", "", ""
 	}
-	return w.modelKey("openrouter", []string{name}, vault.OpenRouterService)
+	return w.modelKey(ctx, "openrouter", []string{name}, vault.OpenRouterService)
 }
 
 // modelKey is a model key: the first of envs that holds a value, else, unless
 // VANI_NO_KEYCHAIN is set, the login Keychain item service, cached as
 // keychainCache says. what names the key in a warning ("subq", "gemini").
 // It returns where the key came from, or why there is none; never a value in
-// a message. Only services vault.ModelKey's table holds can be read.
-func (w *wired) modelKey(what string, envs []string, service string) (key, from, why string) {
+// a message. Only services passing vault.IsValidModelService can be read.
+func (w *wired) modelKey(ctx context.Context, what string, envs []string, service string) (key, from, why string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	for _, name := range envs {
 		if v := strings.TrimSpace(os.Getenv(name)); v != "" {
 			return v, keyFromEnvironment, ""
@@ -121,8 +130,11 @@ func (w *wired) modelKey(what string, envs []string, service string) (key, from,
 	if c.failed && c.failRun == run {
 		return "", "", c.why
 	}
-	k, err := keychainRead(context.Background(), service)
+	k, err := keychainRead(ctx, service)
 	if err != nil || k == "" {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return "", "", fmt.Sprintf("the login Keychain item %q could not be read: %s", service, keychainFailure(context.Canceled))
+		}
 		c.failed, c.failRun = true, run
 		if errors.Is(err, vault.ErrNoKeychain) {
 			c.why = "there is no Keychain on this platform"
@@ -149,6 +161,8 @@ func keychainFailure(err error) string {
 	switch {
 	case err == nil:
 		return "it is empty"
+	case errors.Is(err, context.Canceled):
+		return "the read was canceled"
 	case errors.Is(err, vault.ErrNotFound):
 		return "there is no such item"
 	case errors.Is(err, vault.ErrKeychainTimeout):

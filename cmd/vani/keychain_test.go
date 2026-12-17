@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/egress"
@@ -236,5 +237,42 @@ func TestKeychainServiceMatchesTheApp(t *testing.T) {
 	}
 	if want := `openRouterService = "` + vault.OpenRouterService + `"`; !strings.Contains(string(src), want) {
 		t.Fatalf("Drafting.swift does not declare %s", want)
+	}
+}
+
+func TestModelKeyContextCancellationAbortsBlockedRead(t *testing.T) {
+	w, _ := keyWired(t)
+	t.Setenv(noKeychainEnv, "")
+	started := make(chan struct{})
+	old := keychainRead
+	keychainRead = func(ctx context.Context, service string) (string, error) {
+		close(started)
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	t.Cleanup(func() { keychainRead = old })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	var key, from, why string
+	start := time.Now()
+	go func() {
+		defer close(done)
+		key, from, why = w.openRouterKey(ctx, w.cfg.Decide.OpenRouterKeyEnv)
+	}()
+
+	<-started
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("openRouterKey did not abort promptly when caller context was canceled")
+	}
+	if elapsed := time.Since(start); elapsed >= 2*time.Second {
+		t.Fatalf("elapsed %v, want immediate cancellation", elapsed)
+	}
+	if key != "" || from != "" || !strings.Contains(why, "canceled") {
+		t.Fatalf("got key=%q from=%q why=%q", key, from, why)
 	}
 }

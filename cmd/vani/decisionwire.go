@@ -36,6 +36,10 @@ var errNoDecisionKey = errors.New("no API key for the decision model")
 // sends an environment key to openrouter.ai only, and sends no Authorization
 // at all to another host without Config.Key.
 func (w *wired) decisionJev(c jev.Config, endpoint string) (jev.Config, error) {
+	return w.decisionJevCtx(context.Background(), c, endpoint)
+}
+
+func (w *wired) decisionJevCtx(ctx context.Context, c jev.Config, endpoint string) (jev.Config, error) {
 	d := w.cfg.Decide
 	p, ok := d.DecisionProvider()
 	if !ok {
@@ -51,10 +55,10 @@ func (w *wired) decisionJev(c jev.Config, endpoint string) (jev.Config, error) {
 		c.Wire = jev.WireGemini
 	}
 	if p.ID == config.DecisionOpenRouter {
-		c.KeyEnv, c.Getenv = d.OpenRouterKeyEnv, w.openRouterGetenv
+		c.KeyEnv, c.Getenv = d.OpenRouterKeyEnv, w.openRouterGetenvCtx(ctx)
 		return c, nil
 	}
-	key, _, why := w.decisionKey()
+	key, _, why := w.decisionKeyCtx(ctx)
 	if key == "" {
 		msg := fmt.Sprintf("%s is not set", strings.Join(p.KeyEnvs, " or "))
 		if why != "" {
@@ -74,7 +78,7 @@ func (w *wired) decisionBackend(ctx context.Context, c jev.Config, endpoint stri
 	if err != nil {
 		return nil, err
 	}
-	jc, err := w.decisionJev(c, endpoint)
+	jc, err := w.decisionJevCtx(ctx, c, endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -135,13 +139,17 @@ func decisionWhere(d config.Decide) string {
 // when there is none, why the Keychain gave none: openRouterKey for OpenRouter,
 // else the provider's variables and then its Keychain item. Never logged.
 func (w *wired) decisionKey() (key, from, why string) {
+	return w.decisionKeyCtx(context.Background())
+}
+
+func (w *wired) decisionKeyCtx(ctx context.Context) (key, from, why string) {
 	d := w.cfg.Decide
 	p, ok := d.DecisionProvider()
 	switch {
 	case !ok:
 		return "", "", ""
 	case p.ID == config.DecisionOpenRouter:
-		return w.openRouterKey(d.OpenRouterKeyEnv)
+		return w.openRouterKey(ctx, d.OpenRouterKeyEnv)
 	}
-	return w.modelKey(p.ID, p.KeyEnvs, p.KeychainService)
+	return w.modelKey(ctx, p.ID, p.KeyEnvs, p.KeychainService)
 }

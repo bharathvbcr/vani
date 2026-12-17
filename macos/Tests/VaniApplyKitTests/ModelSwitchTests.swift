@@ -1,3 +1,4 @@
+import Security
 import XCTest
 @testable import VaniApplyKit
 
@@ -56,9 +57,33 @@ final class ModelSwitchTests: XCTestCase {
                 if bad.count > 3 { XCTAssertFalse(String(describing: err).contains(bad), "an error repeats the key") }
             }
         }
-        // Only the model-key items may be written or removed; nothing reaches the Keychain.
-        XCTAssertThrowsError(try Keychain.setModelKey("sk-x", service: Keychain.anthropicService))
-        XCTAssertThrowsError(try Keychain.removeModelKey(service: "anything-else"))
+        let maxValid = String(repeating: "a", count: Keychain.maxModelServiceBytes - "-api-key".utf8.count) + "-api-key"
+        let oversized = String(repeating: "a", count: Keychain.maxModelServiceBytes - "-api-key".utf8.count + 1) + "-api-key"
+        for good in [Keychain.openRouterService, Keychain.subqService, Keychain.geminiService,
+                     Keychain.anthropicService, "custom-provider-api-key", "my-provider-2-api-key", maxValid] {
+            XCTAssertTrue(Keychain.isValidModelService(good), good)
+            var savedService: String?
+            try Keychain.setModelKey("sk-x", service: good, account: "owner",
+                                     update: { _, _ in errSecItemNotFound },
+                                     add: { item in savedService = item[kSecAttrService as String] as? String; return errSecSuccess })
+            XCTAssertEqual(savedService, good)
+            var removedService: String?
+            try Keychain.removeModelKey(service: good, account: "owner",
+                                        delete: { match in removedService = match[kSecAttrService as String] as? String; return errSecSuccess })
+            XCTAssertEqual(removedService, good)
+            // Public entry point accepts the service name and reaches key validation without touching Keychain.
+            XCTAssertThrowsError(try Keychain.setModelKey("", service: good)) { err in
+                XCTAssertTrue(String(describing: err).contains("empty"), "\(good): \(err)")
+            }
+        }
+        // Invalid service names are rejected before reaching the Keychain.
+        for bad in ["", "anything-else", "-api-key", "-leading-api-key", "trailing--api-key",
+                    "empty--segment-api-key", "Gemini-api-key", "subq-api-key ", " subq-api-key",
+                    "foo/bar-api-key", "foo\\bar-api-key", "café-api-key", oversized] {
+            XCTAssertFalse(Keychain.isValidModelService(bad), bad)
+            XCTAssertThrowsError(try Keychain.setModelKey("sk-x", service: bad))
+            XCTAssertThrowsError(try Keychain.removeModelKey(service: bad))
+        }
     }
 
     // MARK: the key a launch carries
@@ -67,6 +92,12 @@ final class ModelSwitchTests: XCTestCase {
         XCTAssertEqual(VaniConfig.decisionKeyRoute(configPath: "/nonexistent/vani/config.json"),
                        ModelKeyRoute(service: Keychain.openRouterService, envVar: "OPENROUTER_API_KEY"))
         XCTAssertEqual(VaniConfig.decisionKeyRoute(configPath: try config(#"{"decide":{"openrouter_model":"liquid/d1.2-ultra"}}"#)).envVar, "OPENROUTER_API_KEY")
+        XCTAssertEqual(VaniConfig.decisionKeyRoute(configPath: try config(#"{"decide":{"openrouter_key_env":"CUSTOM_DECIDE_KEY"}}"#)),
+                       ModelKeyRoute(service: Keychain.openRouterService, envVar: "CUSTOM_DECIDE_KEY"))
+        XCTAssertEqual(VaniConfig.decisionKeyRoute(configPath: try config(#"{"decide":{"provider":"openrouter","openrouter_key_env":"  ALT_OR_KEY  "}}"#)),
+                       ModelKeyRoute(service: Keychain.openRouterService, envVar: "ALT_OR_KEY"))
+        XCTAssertEqual(VaniConfig.decisionKeyRoute(configPath: try config(#"{"decide":{"openrouter_key_env":"   "}}"#)).envVar, "OPENROUTER_API_KEY")
+        XCTAssertEqual(VaniConfig.decisionKeyRoute(configPath: try config(#"{"decide":{"openrouter_key_env":"BAD KEY=1"}}"#)).envVar, "OPENROUTER_API_KEY")
         XCTAssertEqual(VaniConfig.decisionKeyRoute(configPath: try config(#"{"decide":{"provider":"subq"}}"#)),
                        ModelKeyRoute(service: Keychain.subqService, envVar: "SUBQ_API_KEY"))
         XCTAssertEqual(VaniConfig.decisionKeyRoute(configPath: try config(#"{"decide":{"provider":"gemini"}}"#)), .aiStudio)
