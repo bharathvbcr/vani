@@ -66,6 +66,30 @@ interface AuditSummary {
   is_ready_to_submit: boolean;
 }
 
+export interface EvalAutofillProposal {
+  id: string;
+  action: string;
+  text?: string;
+  values?: string[];
+  from?: string[];
+  basis?: string;
+  confidence?: string;
+  reason?: string;
+  value_withheld?: boolean;
+}
+
+export interface EvalAutofillRejected {
+  id: string;
+  why: string;
+}
+
+export interface EvalAutofillResult {
+  fields: EvalAutofillProposal[];
+  kept: number;
+  rejected?: EvalAutofillRejected[];
+  withheld?: number;
+}
+
 interface EvalStageOutput {
   stage: "deterministic" | "embedding" | "rework";
   submit_attempted: boolean;
@@ -73,6 +97,7 @@ interface EvalStageOutput {
   pre_apply_observed?: ObservedField[];
   request: AutofillRequest | null;
   request_error?: string;
+  result?: EvalAutofillResult;
   audit?: AuditSummary;
   local_bank: Record<string, string[]>;
 }
@@ -931,11 +956,91 @@ export interface AutofillBridgeState {
 }
 
 /**
- * Resolve the Review bridge outcome into either the captured AutofillRequest or a requestError.
- * Non-2xx /autofill HTTP replies (or transport errors) propagate into requestError instead of
- * being treated as a successful review.
+ * Parse and normalize the validated autofill.Result JSON returned by EvalBridgeServer (/autofill).
+ * Returns undefined if raw is not a valid result object.
  */
-export function resolveReviewOutcome(state: AutofillBridgeState): { request: AutofillRequest | null; requestError?: string } {
+export function parseAutofillResult(raw: unknown): EvalAutofillResult | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (obj.fields !== undefined && obj.fields !== null && !Array.isArray(obj.fields)) return undefined;
+  const rawFields = Array.isArray(obj.fields) ? obj.fields : [];
+  const fields: EvalAutofillProposal[] = [];
+  for (const item of rawFields) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+    const p = item as Record<string, unknown>;
+    if (typeof p.id !== "string" || typeof p.action !== "string") continue;
+    const prop: EvalAutofillProposal = { id: p.id, action: p.action };
+    if (typeof p.text === "string" && p.text !== "") prop.text = p.text;
+    if (Array.isArray(p.values) && p.values.length > 0) prop.values = p.values.filter((v): v is string => typeof v === "string");
+    if (Array.isArray(p.from) && p.from.length > 0) prop.from = p.from.filter((v): v is string => typeof v === "string");
+    if (typeof p.basis === "string" && p.basis !== "") prop.basis = p.basis;
+    if (typeof p.confidence === "string" && p.confidence !== "") prop.confidence = p.confidence;
+    if (typeof p.reason === "string" && p.reason !== "") prop.reason = p.reason;
+    if (p.value_withheld === true) prop.value_withheld = true;
+    fields.push(prop);
+  }
+  const kept = typeof obj.kept === "number" && Number.isFinite(obj.kept) ? obj.kept : 0;
+  const rawRejected = Array.isArray(obj.rejected) ? obj.rejected : [];
+  const rejected: EvalAutofillRejected[] = [];
+  for (const item of rawRejected) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+    const r = item as Record<string, unknown>;
+    if (typeof r.id !== "string" || typeof r.why !== "string") continue;
+    rejected.push({ id: r.id, why: r.why });
+  }
+  const withheld = typeof obj.withheld === "number" && Number.isFinite(obj.withheld) ? obj.withheld : 0;
+  return {
+    fields,
+    kept,
+    ...(rejected.length > 0 ? { rejected } : {}),
+    ...(withheld > 0 ? { withheld } : {}),
+  };
+}
+
+/**
+ * Merge a single step's autofill.Result into the portal-level merged result, prefixing
+ * fields[].id and rejected[].id with `prefix` (e.g. "s1_") for multi-step portals and
+ * summing `kept` and `withheld` counts.
+ */
+export function mergeAutofillResult(
+  merged: EvalAutofillResult | null,
+  stepResult: EvalAutofillResult,
+  prefix: string,
+): EvalAutofillResult {
+  const prefixedFields: EvalAutofillProposal[] = stepResult.fields.map(f => ({
+    ...f,
+    id: prefix ? `${prefix}${f.id}` : f.id,
+  }));
+  const prefixedRejected: EvalAutofillRejected[] = (stepResult.rejected ?? []).map(r => ({
+    ...r,
+    id: prefix ? `${prefix}${r.id}` : r.id,
+  }));
+  if (!merged) {
+    return {
+      fields: prefixedFields,
+      kept: stepResult.kept,
+      ...(prefixedRejected.length > 0 ? { rejected: prefixedRejected } : {}),
+      ...((stepResult.withheld ?? 0) > 0 ? { withheld: stepResult.withheld } : {}),
+    };
+  }
+  const combinedRejected = [...(merged.rejected ?? []), ...prefixedRejected];
+  const combinedWithheld = (merged.withheld ?? 0) + (stepResult.withheld ?? 0);
+  return {
+    fields: [...merged.fields, ...prefixedFields],
+    kept: merged.kept + stepResult.kept,
+    ...(combinedRejected.length > 0 ? { rejected: combinedRejected } : {}),
+    ...(combinedWithheld > 0 ? { withheld: combinedWithheld } : {}),
+  };
+}
+
+/**
+ * Resolve the Review bridge outcome into either the captured AutofillRequest (+ validated Result)
+ * or a requestError. Non-2xx /autofill HTTP replies (or transport errors) propagate into
+ * requestError instead of being treated as a successful review.
+ */
+export function resolveReviewOutcome(
+  state: AutofillBridgeState,
+): { request: AutofillRequest | null; result?: EvalAutofillResult; requestError?: string } {
   if (state.lastError) {
     return { request: null, requestError: state.lastError };
   }
@@ -948,7 +1053,8 @@ export function resolveReviewOutcome(state: AutofillBridgeState): { request: Aut
   if (!state.lastRequest) {
     return { request: null, requestError: "Review built no request for this page" };
   }
-  return { request: state.lastRequest };
+  const result = parseAutofillResult(state.lastReply);
+  return result ? { request: state.lastRequest, result } : { request: state.lastRequest };
 }
 
 async function main(): Promise<void> {
@@ -1309,7 +1415,7 @@ async function main(): Promise<void> {
       isMultiStep: boolean,
       fieldCount: number,
       stepBank: Bank,
-    ): Promise<{ request: AutofillRequest | null; requestError?: string }> => {
+    ): Promise<{ request: AutofillRequest | null; result?: EvalAutofillResult; requestError?: string }> => {
       // Production content.ts intentionally omits the floating panel when a frame has fewer
       // than MIN_FORM_FIELDS (3) fields and is not a job posting. For such 1-2 field steps,
       // build the read-only wire request directly via production buildAutofillRequest.
@@ -1508,6 +1614,7 @@ async function main(): Promise<void> {
       let rewSubmit = false;
       const rewAudit: AuditSummary = { total_fields: 0, missed_count: 0, file_missing: false, is_ready_to_submit: true };
       let mergedRequest: AutofillRequest | null = null;
+      let mergedResult: EvalAutofillResult | null = null;
       let requestError: string | undefined;
       const seenBankKeys = new Set<string>();
 
@@ -1579,6 +1686,9 @@ async function main(): Promise<void> {
         } else if (rev.requestError && !requestError) {
           requestError = rev.requestError;
         }
+        if (rev.result) {
+          mergedResult = mergeAutofillResult(mergedResult, rev.result, prefix);
+        }
 
         if (isMultiStep) {
           requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "capture" })`), `${entry.portal} step ${st.step} Stage 3 Save`);
@@ -1639,6 +1749,7 @@ async function main(): Promise<void> {
           observed: rewAllObserved,
           pre_apply_observed: rewPreApplyAllObserved,
           request: null,
+          ...(mergedResult ? { result: mergedResult } : {}),
           audit: rewAudit,
           local_bank: rewLocalBankMap,
         },

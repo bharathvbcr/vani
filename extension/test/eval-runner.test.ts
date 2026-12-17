@@ -2,7 +2,16 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AutofillRequest } from "../src/autofilljob";
-import { WIDGET_SHIM_JS, parseTurnMs, requireFrameReplies, requireSimilarCallsOk, resolveReviewOutcome, reviewDeadlines } from "./eval-runner";
+import {
+  WIDGET_SHIM_JS,
+  mergeAutofillResult,
+  parseAutofillResult,
+  parseTurnMs,
+  requireFrameReplies,
+  requireSimilarCallsOk,
+  resolveReviewOutcome,
+  reviewDeadlines,
+} from "./eval-runner";
 import { FDocument, FElement, FEvent, FInput, installGlobals, restoreGlobals } from "./wddom";
 
 // The eval runner scores the DOM after asking the page's frames to Fill (or Save). A frame that
@@ -70,14 +79,27 @@ describe("requireSimilarCallsOk", () => {
 describe("resolveReviewOutcome", () => {
   const sampleReq = { v: 1, job: { company: "Acme", title: "SWE", description: "", url: "https://example.com" }, fields: [], bank: [] } as unknown as AutofillRequest;
 
-  test("returns the captured request when /autofill succeeded", () => {
+  test("returns the captured request and parsed result when /autofill succeeded", () => {
     expect(resolveReviewOutcome({
       calls: 1,
       lastRequest: sampleReq,
       lastStatus: 200,
       lastError: null,
-      lastReply: { fields: [] },
-    })).toEqual({ request: sampleReq });
+      lastReply: {
+        fields: [{ id: "a2", action: "set", text: "Two weeks", from: ["earliest start date"], basis: "bank", confidence: "high", reason: "from bank" }],
+        kept: 2,
+        rejected: [{ id: "a9", why: "fabricated" }],
+        withheld: 3,
+      },
+    })).toEqual({
+      request: sampleReq,
+      result: {
+        fields: [{ id: "a2", action: "set", text: "Two weeks", from: ["earliest start date"], basis: "bank", confidence: "high", reason: "from bank" }],
+        kept: 2,
+        rejected: [{ id: "a9", why: "fabricated" }],
+        withheld: 3,
+      },
+    });
   });
 
   test("propagates /autofill HTTP errors from lastError into requestError", () => {
@@ -195,5 +217,67 @@ describe("dropzone hydrator: Delete clears the attachment", () => {
       g.document = prevDoc;
       if (!hadAppendChild) delete proto.appendChild;
     }
+  });
+});
+
+describe("parseAutofillResult and mergeAutofillResult", () => {
+  test("normalizes Go autofill.Result JSON including nil fields and omitted counts", () => {
+    expect(parseAutofillResult({ fields: null, kept: 3 })).toEqual({ fields: [], kept: 3 });
+    expect(parseAutofillResult({ fields: [{ id: "a0", action: "flag", reason: "ambiguous" }], kept: 1, withheld: 2 })).toEqual({
+      fields: [{ id: "a0", action: "flag", reason: "ambiguous" }],
+      kept: 1,
+      withheld: 2,
+    });
+    expect(parseAutofillResult(null)).toBeUndefined();
+    expect(parseAutofillResult("not-an-object")).toBeUndefined();
+    expect(parseAutofillResult({ fields: "bad" })).toBeUndefined();
+  });
+
+  test("merges multi-step autofill results with s<step>_ ID prefixes and sums kept and withheld", () => {
+    const step1 = {
+      fields: [
+        { id: "a0", action: "set", text: "Go", from: ["lang"], basis: "bank", confidence: "high" },
+        { id: "a1", action: "flag", reason: "needs review" },
+      ],
+      kept: 2,
+      rejected: [{ id: "a2", why: "invalid option" }],
+      withheld: 3,
+    };
+    const step2 = {
+      fields: [
+        { id: "a0", action: "set", from: ["work authorization"], basis: "bank", value_withheld: true },
+      ],
+      kept: 4,
+      rejected: [{ id: "a5", why: "unknown field" }],
+      withheld: 2,
+    };
+
+    const afterStep1 = mergeAutofillResult(null, step1, "s1_");
+    const merged = mergeAutofillResult(afterStep1, step2, "s2_");
+
+    expect(merged).toEqual({
+      fields: [
+        { id: "s1_a0", action: "set", text: "Go", from: ["lang"], basis: "bank", confidence: "high" },
+        { id: "s1_a1", action: "flag", reason: "needs review" },
+        { id: "s2_a0", action: "set", from: ["work authorization"], basis: "bank", value_withheld: true },
+      ],
+      kept: 6,
+      rejected: [
+        { id: "s1_a2", why: "invalid option" },
+        { id: "s2_a5", why: "unknown field" },
+      ],
+      withheld: 5,
+    });
+    // Inputs are not mutated.
+    expect(step1.fields[0]!.id).toBe("a0");
+    expect(step1.rejected[0]!.id).toBe("a2");
+    expect(step2.fields[0]!.id).toBe("a0");
+  });
+
+  test("preserves unprefixed IDs for single-step portals and omits empty rejected/withheld", () => {
+    const single = mergeAutofillResult(null, { fields: [{ id: "a3", action: "set", text: "Yes" }], kept: 1 }, "");
+    expect(single).toEqual({ fields: [{ id: "a3", action: "set", text: "Yes" }], kept: 1 });
+    expect("rejected" in single).toBe(false);
+    expect("withheld" in single).toBe(false);
   });
 });

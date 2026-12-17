@@ -92,6 +92,7 @@ type StageOutput struct {
 	PreApplyObserved []ObservedField     `json:"pre_apply_observed,omitempty"`
 	Request          *autofill.Request   `json:"request"`
 	RequestError     string              `json:"request_error,omitempty"`
+	Result           *autofill.Result    `json:"result,omitempty"`
 	Audit            *AuditSummary       `json:"audit,omitempty"`
 	LocalBank        map[string][]string `json:"local_bank"`
 }

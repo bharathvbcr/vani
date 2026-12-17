@@ -316,3 +316,84 @@ func TestEvalRunnerArgsCarryTheLiveTurnBudget(t *testing.T) {
 		t.Fatalf("replay args = %v, want no turn budget", replay)
 	}
 }
+
+func TestRunSkipsLiveAskerWhenPayloadsCarryRecordedReworkResult(t *testing.T) {
+	t.Setenv("CI", "")
+	t.Setenv("GITHUB_ACTIONS", "")
+	payloadsDir, fixturesDir := writeMinimalEvalFixture(t)
+
+	// Patch workday.json to include a recorded Rework.Result matching what EvalBridgeServer returned.
+	payloadPath := filepath.Join(payloadsDir, "workday.json")
+	raw, err := os.ReadFile(payloadPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload eval.PortalPayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload.Mode = eval.ModeLive
+	payload.Rework.Result = &autofill.Result{
+		Fields: []autofill.Proposal{
+			{ID: "a2", Action: autofill.ActionSet, Text: "Two weeks", From: []string{"earliest start date"}, Basis: "bank", Confidence: "high", Reason: "recorded"},
+		},
+		Kept:     2,
+		Withheld: 1,
+	}
+	updated, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(payloadPath, updated, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	prev := buildLiveReworkAsker
+	t.Cleanup(func() { buildLiveReworkAsker = prev })
+	buildLiveReworkAsker = func(_ context.Context, _, _ string) (eval.PortalAsker, time.Duration, error) {
+		t.Fatal("buildLiveReworkAsker must not be called when offline payloads already carry Rework.Result")
+		return nil, 0, nil
+	}
+
+	outWithLiveRework := filepath.Join(t.TempDir(), "with-live-rework.json")
+	if err := run([]string{
+		"--payloads", payloadsDir,
+		"--fixtures", fixturesDir,
+		"--mode", "live",
+		"--live-rework",
+		"--min-det-recall", "0.30",
+		"--min-portal-det-recall", "0.30",
+		"--min-file-attach-recall", "0",
+		"--min-complex-widget-accuracy", "0",
+		"--out", outWithLiveRework,
+	}); err != nil {
+		t.Fatalf("offline --live-rework run failed: %v", err)
+	}
+
+	// Offline --mode live without --live-rework reproduces the exact same scorecard.
+	outOffline := filepath.Join(t.TempDir(), "offline.json")
+	if err := run([]string{
+		"--payloads", payloadsDir,
+		"--fixtures", fixturesDir,
+		"--mode", "live",
+		"--min-det-recall", "0.30",
+		"--min-portal-det-recall", "0.30",
+		"--min-file-attach-recall", "0",
+		"--min-complex-widget-accuracy", "0",
+		"--out", outOffline,
+	}); err != nil {
+		t.Fatalf("offline --mode live run failed: %v", err)
+	}
+
+	b1, err := os.ReadFile(outWithLiveRework)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, err := os.ReadFile(outOffline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b1) != string(b2) {
+		t.Fatalf("expected identical offline scorecards:\n--- with --live-rework ---\n%s\n--- offline --mode live ---\n%s", b1, b2)
+	}
+}

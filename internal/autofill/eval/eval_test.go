@@ -768,3 +768,140 @@ func TestGateFailsOnFileAttachRecallAndComplexWidgetAccuracyDrops(t *testing.T) 
 		}
 	}
 }
+
+func TestEvaluatePortalUsesRecordedReworkResultWithoutCallingAsker(t *testing.T) {
+	payload, truth := samplePayloadAndTruth()
+	payload.Rework.Result = &autofill.Result{
+		Fields: []autofill.Proposal{
+			{ID: "a3", Action: autofill.ActionSet, Text: "Two weeks", From: []string{"earliest start date"}, Basis: "bank", Confidence: "high"},
+			{ID: "a4", Action: autofill.ActionSet, From: []string{"work authorization"}, Basis: "bank", Confidence: "high", ValueWithheld: true},
+			{ID: "a2", Action: autofill.ActionFlag, Reason: "double check"},
+		},
+		Kept:     3,
+		Rejected: []autofill.Rejected{{ID: "a9", Why: "unknown field"}},
+		Withheld: 4,
+	}
+
+	askerCalled := false
+	failAsk := func(_ context.Context, _, _ string, _ json.RawMessage) (string, error) {
+		askerCalled = true
+		t.Error("EvaluatePortal must not invoke ask when payload.Rework.Result is non-nil")
+		return "", nil
+	}
+
+	ps, err := eval.EvaluatePortal(context.Background(), payload, truth, samplePersona(), failAsk)
+	if err != nil {
+		t.Fatalf("EvaluatePortal failed: %v", err)
+	}
+	if askerCalled {
+		t.Fatal("expected ask not to be called")
+	}
+	if ps.Rework.ProposalApplied != 2 || ps.Rework.ProposalKept != 3 || ps.Rework.ProposalFlagged != 1 || ps.Rework.ProposalRejected != 1 {
+		t.Fatalf("unexpected proposal attribution: applied=%d kept=%d flagged=%d rejected=%d",
+			ps.Rework.ProposalApplied, ps.Rework.ProposalKept, ps.Rework.ProposalFlagged, ps.Rework.ProposalRejected)
+	}
+	if ps.Rework.ProposalTotal != 7 {
+		t.Fatalf("expected ProposalTotal=7 (3 fields + 3 kept + 1 rejected), got %d", ps.Rework.ProposalTotal)
+	}
+	if ps.Rework.WithheldCount != 4 || ps.Rework.PersonalBankCount != 3 || ps.Rework.PersonalLeaks != 0 {
+		t.Fatalf("unexpected personal isolation metrics: withheld=%d personal_bank=%d leaks=%d",
+			ps.Rework.WithheldCount, ps.Rework.PersonalBankCount, ps.Rework.PersonalLeaks)
+	}
+
+	// CheckPersonalIsolation must still run unconditionally even when Rework.Result is present.
+	payloadWithLeak, _ := samplePayloadAndTruth()
+	payloadWithLeak.Embedding.Request.Fields[2].Value = []string{"Alex"}
+	payloadWithLeak.Rework.Result = &autofill.Result{Fields: []autofill.Proposal{}, Kept: 1, Withheld: 3}
+
+	psLeak, err := eval.EvaluatePortal(context.Background(), payloadWithLeak, truth, samplePersona(), nil)
+	if err != nil {
+		t.Fatalf("EvaluatePortal with leak failed: %v", err)
+	}
+	if psLeak.Rework.PersonalLeaks == 0 {
+		t.Fatal("expected CheckPersonalIsolation to report personal leak even with recorded Rework.Result")
+	}
+}
+
+func TestEvaluatePortalFallsBackToAskerWhenResultOmitted(t *testing.T) {
+	payload, truth := samplePayloadAndTruth()
+	if payload.Rework.Result != nil {
+		t.Fatal("expected sample payload to omit Rework.Result")
+	}
+	if _, err := eval.EvaluatePortal(context.Background(), payload, truth, samplePersona(), nil); err == nil {
+		t.Fatal("expected error when both Rework.Result and ask are nil")
+	}
+	called := 0
+	ask := func(_ context.Context, _, _ string, _ json.RawMessage) (string, error) {
+		called++
+		return `{"fields":[{"id":"a3","action":"set","text":"Two weeks","from":["earliest start date"],"basis":"bank","confidence":"high","reason":"fallback"}]}`, nil
+	}
+	ps, err := eval.EvaluatePortal(context.Background(), payload, truth, samplePersona(), ask)
+	if err != nil {
+		t.Fatalf("EvaluatePortal fallback failed: %v", err)
+	}
+	if called != 1 || ps.Rework.ProposalApplied != 1 {
+		t.Fatalf("expected fallback asker called once with 1 applied proposal, got called=%d applied=%d", called, ps.Rework.ProposalApplied)
+	}
+}
+
+func TestEvaluateAllOfflineUsesRecordedResultWithoutReplayOrAsker(t *testing.T) {
+	dir := t.TempDir()
+	payloadsDir := filepath.Join(dir, "payloads")
+	fixturesDir := filepath.Join(dir, "fixtures")
+	if err := os.MkdirAll(payloadsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(fixturesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	payload, truth := samplePayloadAndTruth()
+	payload.Mode = eval.ModeLive
+	payload.Rework.Result = &autofill.Result{
+		Fields: []autofill.Proposal{
+			{ID: "a3", Action: autofill.ActionSet, Text: "Two weeks", From: []string{"earliest start date"}, Basis: "bank", Confidence: "high"},
+			{ID: "a4", Action: autofill.ActionSet, From: []string{"work authorization"}, Basis: "bank", Confidence: "high", ValueWithheld: true},
+		},
+		Kept:     3,
+		Withheld: 3,
+	}
+
+	writeJSON := func(path string, v any) {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeJSON(filepath.Join(payloadsDir, "index.json"), eval.PayloadIndex{
+		Version: 1,
+		Mode:    eval.ModeLive,
+		Portals: []eval.PayloadIndexEntry{{Portal: "workday", PayloadFile: "workday.json", LabelsFile: "workday.labels.json"}},
+	})
+	writeJSON(filepath.Join(payloadsDir, "workday.json"), payload)
+	writeJSON(filepath.Join(fixturesDir, "workday.labels.json"), truth)
+	writeJSON(filepath.Join(fixturesDir, "eval-persona-bank.json"), samplePersona())
+	// Intentionally omit eval-rework-replay.json to prove EvaluateAll does not require it.
+
+	sc, err := eval.EvaluateAll(context.Background(), eval.Options{
+		PayloadsDir: payloadsDir,
+		FixturesDir: fixturesDir,
+		Mode:        eval.ModeLive,
+		Asker: func(portal string) (autofill.Asker, error) {
+			t.Fatalf("EvaluateAll must not invoke PortalAsker for portal %q with recorded Rework.Result", portal)
+			return nil, nil
+		},
+		Gate: eval.DefaultGateConfig(),
+	})
+	if err != nil {
+		t.Fatalf("EvaluateAll failed: %v", err)
+	}
+	if !sc.Gate.Passed {
+		t.Fatalf("expected gate to pass, got failures: %v", sc.Gate.Failures)
+	}
+	if sc.Portals[0].Rework.ProposalApplied != 2 || sc.Portals[0].Rework.ProposalKept != 3 {
+		t.Fatalf("unexpected recorded proposal metrics: %+v", sc.Portals[0].Rework)
+	}
+}

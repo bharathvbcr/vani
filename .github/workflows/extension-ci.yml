@@ -120,6 +120,7 @@ jobs:
             --chrome "${{ steps.chrome.outputs.path }}" \
             --fixtures extension/test/fixtures \
             --mode replay \
+            --baseline extension/test/fixtures/eval-baseline-scorecard.json \
             --payloads /tmp/autofill-eval-payloads \
             --out /tmp/autofill-eval-scorecard.json \
             --summary-md /tmp/autofill-eval-summary.md 2>&1 | tee /tmp/vani-live.log
