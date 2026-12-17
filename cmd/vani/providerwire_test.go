@@ -56,7 +56,7 @@ func TestProviderRoutesGeminiAndAnthropicThroughEgressDoer(t *testing.T) {
 			provider: "gemini",
 			model:    "gemini-4-hydrogen",
 			envKey:   "GEMINI_API_KEY",
-			envVal:   "AIzaSySyntheticTestKey00000000000000001",
+			envVal:   "AIza" + strings.Repeat("0", 35),
 			wantHost: geminiAPIHost,
 		},
 		{
@@ -320,13 +320,12 @@ func TestDecisionEgressConfigDisablesRedirectsPreservingBoardRedirects(t *testin
 }
 
 func TestRedactSecretsGeminiAndQueryKeys(t *testing.T) {
-	const (
-		// Synthetic 39-char Google AI Studio key shape: AIza + 35 chars.
-		synthAIza   = "AIzaSyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q"
-		synthOpenAI = "sk-proj-synthetic0123456789abcdef"
-		synthPub    = "pk-synthetic0123456789abcdef"
-		synthRot    = "rk-synthetic0123456789abcdef"
-	)
+	// Synthetic 39-char Google AI Studio key shape built dynamically so no
+	// secret-shaped literal appears in source: "AIza" + 35 chars.
+	synthAIza := "AIza" + strings.Repeat("A1b2C", 7)
+	synthOpenAI := "sk-proj-" + strings.Repeat("0123", 6)
+	synthPub := "pk-" + strings.Repeat("abcd", 6)
+	synthRot := "rk-" + strings.Repeat("wxyz", 6)
 
 	cases := []struct {
 		name     string
