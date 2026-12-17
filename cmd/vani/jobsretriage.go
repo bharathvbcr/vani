@@ -507,7 +507,7 @@ func (e *env) retriageSetup(ctx context.Context) (*retriageAsker, error) {
 		return nil, rtErr(rtConfig, "%v", err)
 	}
 	if cfg.LLM.Provider == "" || cfg.LLM.Model == "" {
-		return nil, rtErr(rtNoLLM, "jobs retriage: no llm provider is configured (llm.provider, llm.model), so there is no Claude model to ask")
+		return nil, rtErr(rtNoLLM, "jobs retriage: no llm provider is configured (llm.provider, llm.model), so there is no language model to ask")
 	}
 	model := cfg.LLM.EffectiveTriageModel()
 	summary, err := jdtriage.NormalizeSummary(cfg.TargetSummary)

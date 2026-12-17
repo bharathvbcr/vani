@@ -77,18 +77,24 @@ public struct ResumeConfirmation: Equatable, Sendable {
 }
 
 public enum ResumeWords {
-    /// What the app calls the tailoring model.
-    public static let modelName = "Opus 5.5"
+    /// What the app calls the tailoring model when no model id is known.
+    public static let modelName = "the tailoring model"
 
     /// The sentence on the card and the confirmation: what is sent, and what never is.
     public static func sentLine(model: String?) -> String {
         "Sent to \(displayModel(model)): the posting's text and the bullets your knowledge base offers for it. Never your name, contact details or work authorization."
     }
 
-    /// "claude-opus-5-5" reads as "Opus 5.5"; any other id is shown as it is.
+    /// Shows the active model id when present, falling back to `modelName`.
     public static func displayModel(_ id: String?) -> String {
         guard let id = id?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return modelName }
-        return id == "claude-opus-5-5" ? modelName : id
+        return id
+    }
+
+    /// Sentence-initial form of `displayModel(_:)`.
+    public static func sentenceModel(_ id: String? = nil) -> String {
+        let m = displayModel(id)
+        return m == modelName ? "The tailoring model" : m
     }
 
     // MARK: Check states
@@ -158,7 +164,7 @@ public enum ResumeWords {
         }
     }
 
-    /// "Tailored by Opus", "Base selection", "Edited by hand", "Revalidated".
+    /// "Tailored", "Base selection", "Edited by hand", "Revalidated".
     public static func source(_ source: String?) -> String {
         switch source {
         case "tailored": return "tailored"
@@ -187,6 +193,7 @@ public enum ResumeWords {
     /// worded, so the owner confirms what vani will do and not only what the app meant to send.
     public static func confirmation(for dry: ResumeDryRun, redraft: ResumeRedraft? = nil, locale: Locale = .current) -> ResumeConfirmation {
         let model = displayModel(dry.model)
+        let leadingModel = sentenceModel(dry.model)
         let isRedraft = redraft != nil || dry.from != nil
         let from = dry.from ?? redraft?.from ?? dry.current
         let madeFrom: String?
@@ -198,10 +205,10 @@ public enum ResumeWords {
         let redraftText = isRedraft ? redraftSentence(dry: dry, redraft: redraft) : nil
         guard dry.opusUsable, let e = dry.estimate else {
             let why = dry.noModel.map { clipped($0, 200) } ?? "no reason was given"
-            // A redraft is Opus's job: the base selection is not a redraft and would not keep what was kept.
+            // A redraft needs the tailoring model: the base selection is not a redraft and would not keep what was kept.
             return ResumeConfirmation(
                 costText: nil, sentText: sentLine(model: dry.model), priceSource: nil, canConfirm: false,
-                blockedReason: "\(model) cannot run right now (\(why)), so \(isRedraft ? "no redraft can be made" : "a tailored resume cannot be built") and nothing can be spent.",
+                blockedReason: "\(leadingModel) cannot run right now (\(why)), so \(isRedraft ? "no redraft can be made" : "a tailored resume cannot be built") and nothing can be spent.",
                 offersBase: !isRedraft,
                 baseNote: isRedraft ? nil : "Build base selection anyway uses your base choice of bullets, with no model and no cost. It is a fallback, not tailored to this posting, and it does not replace a current version this job already has.",
                 madeFromText: madeFrom, redraftText: redraftText)
@@ -299,8 +306,9 @@ public enum ResumeWords {
     ]
 
     /// Plain words for a failure; nil for a `cancelled` that cost nothing (the owner stopped it).
-    public static func failure(_ f: ResumeFailure) -> ResumeFailureText? {
+    public static func failure(_ f: ResumeFailure, model: String? = nil) -> ResumeFailureText? {
         let detail = detailText(f.message)
+        let leadingModel = sentenceModel(model)
         var message: String
         var retry = false
         var offer: ResumeOffer?
@@ -316,7 +324,7 @@ public enum ResumeWords {
             offer = .buildAgain
             retry = true
         case "no_model":
-            message = "\(modelName) cannot run right now (\(detail)), so no tailored resume was built and nothing was spent."
+            message = "\(leadingModel) cannot run right now (\(detail)), so no tailored resume was built and nothing was spent."
             offer = .buildBase
         case "stale":
             let what = f.eligibility?.summary.map { " (\($0))" } ?? ""
@@ -335,9 +343,9 @@ public enum ResumeWords {
         case "bad_scope":
             message = "Vani cannot re-pick or keep what you chose: \(stop(detail)) Nothing was spent."
         case "scope":
-            message = "\(modelName) changed a part you asked to keep, even after one retry, so no page was built and nothing was saved. \(detail)"
+            message = "\(leadingModel) changed a part you asked to keep, even after one retry, so no page was built and nothing was saved. \(detail)"
         case "redraft":
-            message = "\(modelName)'s choices did not make a page that keeps what you asked to keep, so nothing was saved. Your base selection is not built in its place. \(detail)"
+            message = "\(leadingModel)'s choices did not make a page that keeps what you asked to keep, so nothing was saved. Your base selection is not built in its place. \(detail)"
         case "not_stale":
             message = "Your knowledge base still vouches for this version, so there is nothing to revalidate. If it cannot be used for another reason (its layout was never measured, or it was recorded unchecked), build again."
             offer = .buildAgain
@@ -367,9 +375,9 @@ public enum ResumeWords {
         case "full": message = "Vani's resume store is full (20 versions for a job, 200 jobs): \(detail)"
         case "failed": message = "Vani could not finish this resume step: \(detail)"
         case "budget", "budget_exhausted", "cap_reached":
-            message = "Today's Claude spending cap is spent (decide.daily_usd.llm in Vani's config). Try again tomorrow."
+            message = "Today's daily language-model cap is spent (decide.daily_usd.llm in Vani's config). Try again tomorrow."
         case "provider":
-            message = "\(modelName) could not be reached, or did not answer in time. Nothing was saved."
+            message = "\(leadingModel) could not be reached, or did not answer in time. Nothing was saved."
             retry = true
         case "account":
             message = "anthropic-account could not start Vani with an Anthropic key: \(detail). Check the Anthropic account in Settings, or run `anthropic-account doctor`."
@@ -389,7 +397,7 @@ public enum ResumeWords {
         }
         var note: String?
         if let cost = f.cost, let phrase = costPhrase(cost) {
-            note = "\(modelName) was asked and charged \(phrase), but nothing was saved"
+            note = "\(leadingModel) was asked and charged \(phrase), but nothing was saved"
                 + (f.attemptRecorded ? "; Vani recorded the attempt." : "; Vani could not record the attempt.")
         }
         return ResumeFailureText(message: message, costNote: note, canRetry: retry, offer: offer)

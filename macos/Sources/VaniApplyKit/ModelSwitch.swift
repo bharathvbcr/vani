@@ -43,13 +43,15 @@ public struct ModelChoices: Decodable, Equatable, Sendable {
     public struct LLMProvider: Decodable, Equatable, Sendable, Identifiable {
         public var id: String
         public var label: String
-        /// Empty for Claude, whose key anthropic-account supplies.
+        /// Empty for providers whose key comes from an external launcher (e.g. anthropic-account).
         public var keychainService: String
+        public var keyEnvs: [String]
         public var models: [LLMModel]
 
         enum CodingKeys: String, CodingKey {
             case id, label, models
             case keychainService = "keychain_service"
+            case keyEnvs = "key_envs"
         }
 
         public init(from decoder: Decoder) throws {
@@ -57,6 +59,7 @@ public struct ModelChoices: Decodable, Equatable, Sendable {
             id = try c.decode(String.self, forKey: .id)
             label = try c.decode(String.self, forKey: .label)
             keychainService = try c.decodeIfPresent(String.self, forKey: .keychainService) ?? ""
+            keyEnvs = try c.decodeIfPresent([String].self, forKey: .keyEnvs) ?? []
             models = try c.decode([LLMModel].self, forKey: .models)
         }
     }
@@ -80,6 +83,36 @@ public struct ModelChoices: Decodable, Equatable, Sendable {
         for d in decision.choices { add(d.keychainService, d.label) }
         for l in llm.choices { add(l.keychainService, l.label) }
         return out
+    }
+
+    /// The configured decision provider entry from `vani config models`, if listed.
+    public var activeDecisionChoice: DecisionChoice? {
+        decision.choices.first { $0.id == decision.provider }
+    }
+
+    /// The configured LLM provider entry from `vani config models`, if listed.
+    public var activeLLMProvider: LLMProvider? {
+        llm.choices.first { $0.id == llm.provider }
+    }
+
+    /// Keychain item and environment variable for the active decision provider, falling back
+    /// to OpenRouter when the provider is unknown so `vani` can report its own config error.
+    public var decisionKeyRoute: ModelKeyRoute {
+        if let choice = activeDecisionChoice, !choice.keychainService.isEmpty,
+           let envVar = choice.keyEnvs.first, !envVar.isEmpty {
+            return ModelKeyRoute(service: choice.keychainService, envVar: envVar)
+        }
+        return ModelSwitchClient.fallbackDecisionKeyRoute
+    }
+
+    /// Keychain item and environment variable for the active LLM provider, or nil when the
+    /// provider does not read a login Keychain item directly (e.g. anthropic-account or unset).
+    public var llmKeyRoute: ModelKeyRoute? {
+        guard let provider = activeLLMProvider, !provider.keychainService.isEmpty,
+              let envVar = provider.keyEnvs.first, !envVar.isEmpty else {
+            return nil
+        }
+        return ModelKeyRoute(service: provider.keychainService, envVar: envVar)
     }
 }
 
@@ -130,6 +163,8 @@ public struct ModelSelection: Equatable, Sendable {
 public struct ModelSwitchClient: Sendable {
     public static let timeout: TimeInterval = 15
     static let maxOutputBytes = 64 << 10
+    /// Fallback decision key route used when `vani config models` is unavailable or times out.
+    public static let fallbackDecisionKeyRoute = ModelKeyRoute(service: Keychain.openRouterService, envVar: "OPENROUTER_API_KEY")
 
     public let vaniBinary: URL
     public let configPath: String?

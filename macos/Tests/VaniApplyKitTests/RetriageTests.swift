@@ -28,6 +28,7 @@ private func retriageFake(_ t: XCTestCase, reply: String = "{}", status: Int32 =
     let url = dir.appendingPathComponent("vani")
     let script = """
     #!/bin/sh
+    \(fakeConfigModelsShell)
     d='\(dir.path)'
     : > "$d/argv"
     for a in "$@"; do printf '%s\\n' "$a" >> "$d/argv"; done
@@ -183,7 +184,7 @@ final class RetriageDecodingTests: XCTestCase {
         let items = try XCTUnwrap(j.scoreFactors).items
         XCTAssertEqual(items[0].backend, "manual")
         XCTAssertEqual(items[0].reading, "strong_fit")
-        XCTAssertEqual(items[0].sourceNote, "read by Sonnet (manual)")
+        XCTAssertEqual(items[0].sourceNote, "read by Manual triage")
         XCTAssertNil(items[1].backend, "a mistyped backend is dropped, the factor stays")
         XCTAssertNil(items[1].sourceNote)
         XCTAssertEqual(ScoreFactor(name: "fit", value: 1, backend: "escalate").sourceNote, "read by the escalation model")
@@ -322,8 +323,8 @@ final class RetriageClientTests: XCTestCase {
         XCTAssertEqual(f.code, "cancelled")
         XCTAssertEqual(f.cost, RetriageCost(inputTokens: 1790, outputTokens: 212, usd: 0.0072))
         let text = try XCTUnwrap(RetriagePresentation.errorText(for: f))
-        XCTAssertEqual(text.message, "Stopped after Sonnet answered.")
-        XCTAssertEqual(text.costNote, "Sonnet was asked and charged $0.007 before you stopped it.")
+        XCTAssertEqual(text.message, "Stopped after the triage model answered.")
+        XCTAssertEqual(text.costNote, "The triage model was asked and charged $0.007 before you stopped it.")
         XCTAssertFalse(text.canRetry)
     }
 
@@ -353,7 +354,7 @@ final class RetriageClientTests: XCTestCase {
         // A price with a junk token count still reads as the price.
         let priced = try retriageFake(self, reply: #"{"error":"cancelled","code":"cancelled","cost":{"usd":0.004,"input_tokens":"many"}}"#, status: 1)
         let g = try XCTUnwrap(RetriageClient(runner: runner(priced)).run("k").fail)
-        XCTAssertEqual(RetriagePresentation.errorText(for: g)?.costNote, "Sonnet was asked and charged $0.004 before you stopped it.")
+        XCTAssertEqual(RetriagePresentation.errorText(for: g)?.costNote, "The triage model was asked and charged $0.004 before you stopped it.")
     }
 
     func testACostOnAnyOtherCodeIsStillCarried() throws {
@@ -548,7 +549,7 @@ final class RetriageStopReplyTests: XCTestCase {
         XCTAssertEqual(f.code, "cancelled")
         XCTAssertEqual(f.cost, RetriageCost(inputTokens: 1790, outputTokens: 212, usd: 0.0072))
         let text = try XCTUnwrap(RetriagePresentation.errorText(for: f))
-        XCTAssertEqual(text.costNote, "Sonnet was asked and charged $0.007 before you stopped it.")
+        XCTAssertEqual(text.costNote, "The triage model was asked and charged $0.007 before you stopped it.")
     }
 
     func testAStopWithAnUnpaidCancelReplyIsAPlainCancel() throws {
@@ -716,10 +717,12 @@ final class RetriagePresentationTests: XCTestCase {
 
     func testHeaderAndRelativeTime() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        XCTAssertEqual(RetriagePresentation.header(at: now.addingTimeInterval(-120), now: now, locale: en), "Sonnet (manual) · 2 minutes ago")
-        XCTAssertEqual(RetriagePresentation.header(at: now.addingTimeInterval(-2), now: now, locale: en), "Sonnet (manual) · just now")
-        XCTAssertEqual(RetriagePresentation.header(at: nil, now: now, locale: en), "Sonnet (manual)")
-        XCTAssertEqual(RetriagePresentation.header(at: now.addingTimeInterval(-3 * 86_400), now: now, locale: en), "Sonnet (manual) · 3 days ago")
+        XCTAssertEqual(RetriagePresentation.header(at: now.addingTimeInterval(-120), now: now, locale: en), "Manual triage · 2 minutes ago")
+        XCTAssertEqual(RetriagePresentation.header(at: now.addingTimeInterval(-2), now: now, locale: en), "Manual triage · just now")
+        XCTAssertEqual(RetriagePresentation.header(at: nil, now: now, locale: en), "Manual triage")
+        XCTAssertEqual(RetriagePresentation.header(at: now.addingTimeInterval(-3 * 86_400), now: now, locale: en), "Manual triage · 3 days ago")
+        XCTAssertEqual(RetriagePresentation.header(at: now.addingTimeInterval(-120), model: "gemini-4-hydrogen", now: now, locale: en),
+                       "gemini-4-hydrogen (manual) · 2 minutes ago")
     }
 
     func testScoreLinesAndTheOrderNote() {
@@ -737,7 +740,10 @@ final class RetriagePresentationTests: XCTestCase {
     func testStaleWordingNeverPresentsAnOldReadingAsCurrent() {
         let stale = ManualTriage(slots: ["role_fit": "adjacent"], current: false, staleReason: "text_changed")
         XCTAssertEqual(RetriagePresentation.staleNote(stale),
-                       "This reading is out of date: the posting text changed since Sonnet read it. Ranking ignores it.")
+                       "This reading is out of date: the posting text changed since the triage model read it. Ranking ignores it.")
+        let staleGemini = ManualTriage(slots: ["role_fit": "adjacent"], model: "gemini-4-hydrogen", current: false, staleReason: "text_changed")
+        XCTAssertEqual(RetriagePresentation.staleNote(staleGemini),
+                       "This reading is out of date: the posting text changed since gemini-4-hydrogen read it. Ranking ignores it.")
         XCTAssertTrue(RetriagePresentation.staleNote(ManualTriage(slots: ["role_fit": "adjacent"], current: false, staleReason: "text_gone"))?.contains("text is gone") == true)
         XCTAssertEqual(RetriagePresentation.staleNote(ManualTriage(slots: ["role_fit": "adjacent"], current: false)),
                        "This reading is out of date. Ranking ignores it.")
@@ -773,25 +779,27 @@ final class RetriagePresentationTests: XCTestCase {
 
     func testEveryCodeHasPlainWordsExceptCancelled() throws {
         let expected: [String: String] = [
-            "no_key": "No Anthropic key is available. Add it in Settings, then try again.",
-            "cap_reached": "Today's Claude spending cap is spent (decide.daily_usd.llm in Vani's config). Try again tomorrow.",
-            "provider": "Sonnet could not be reached, or did not answer in time. Nothing was saved.",
-            "refused": "Sonnet declined to read this posting. Nothing was saved.",
-            "unsure": "Sonnet could not tell on at least one of the four readings, so nothing was saved.",
-            "unreadable": "Sonnet's reply could not be used. Nothing was saved.",
+            "no_key": "No API key is available. Add it in Settings, then try again.",
+            "cap_reached": "Today's daily language-model cap is spent (decide.daily_usd.llm in Vani's config). Try again tomorrow.",
+            "provider": "The triage model could not be reached, or did not answer in time. Nothing was saved.",
+            "refused": "The triage model declined to read this posting. Nothing was saved.",
+            "unsure": "The triage model could not tell on at least one of the four readings, so nothing was saved.",
+            "unreadable": "The triage model's reply could not be used. Nothing was saved.",
             "busy": "Another re-triage is already running. Wait for it to finish, then try again.",
-            "text_gone": "The posting's text was cleared after the role closed, so there is nothing to send to Sonnet.",
+            "text_gone": "The posting's text was cleared after the role closed, so there is nothing to send to the triage model.",
             "untriaged": "No run has triaged this posting yet. Let a run read it first, then re-triage it.",
             "unknown_key": "Vani no longer has this posting in its ledger. Refresh the list.",
             "no_llm": "No language-model provider is configured. Set llm.provider in Vani's config, then try again.",
             // Was "Sonnet answered, but the reading could not be saved.", which was wrong for a store
             // found unreadable before any model was asked; vani's own words now say which it was.
             "store_full": RetriageWords.storeFullReason,
-            "timeout": "Sonnet did not answer within 90 s. Nothing was saved.",
+            "timeout": "The triage model did not answer within 90 s. Nothing was saved.",
         ]
         for (code, words) in expected {
             XCTAssertEqual(RetriagePresentation.errorText(for: RetriageFailure(code: code, message: "raw vani text"))?.message, words, code)
         }
+        XCTAssertEqual(RetriagePresentation.errorText(for: RetriageFailure(code: "provider", message: "raw"), model: "gemini-4-hydrogen")?.message,
+                       "gemini-4-hydrogen could not be reached, or did not answer in time. Nothing was saved.")
         for code in ["bad_request", "config", "account", "keychain", "settings", "too_large", "no_reply", "unreadable_reply", "store"] {
             let text = try XCTUnwrap(RetriagePresentation.errorText(for: RetriageFailure(code: code, message: "raw vani text")), code)
             XCTAssertTrue(text.message.contains("raw vani text"), "\(code): \(text.message)")
@@ -833,7 +841,7 @@ final class RetriagePresentationTests: XCTestCase {
 
     func testAPaidButUnusableFailureShowsWhatWasCharged() throws {
         let paid = RetriageFailure(code: "unreadable", message: "m", cost: RetriageCost(inputTokens: 1790, outputTokens: 9, usd: 0.0072))
-        XCTAssertEqual(RetriagePresentation.errorText(for: paid)?.costNote, "Sonnet was asked and charged $0.007 but the reply could not be used.")
+        XCTAssertEqual(RetriagePresentation.errorText(for: paid)?.costNote, "The triage model was asked and charged $0.007 but the reply could not be used.")
         for code in ["refused", "unsure", "unreadable", "store"] {
             var f = paid
             f.code = code

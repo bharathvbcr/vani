@@ -8,6 +8,7 @@ func fakeVani(_ t: XCTestCase, body: String? = nil) throws -> URL {
     let url = dir.appendingPathComponent("vani")
     let script = body ?? """
     #!/bin/sh
+    \(fakeConfigModelsShell)
     [ "$1" = "draft" ] || { echo '{"error":"wrong subcommand","code":"bad_request"}'; exit 1; }
     input=$(cat)
     case "$input" in *slow*) sleep 5 ;; esac
@@ -134,7 +135,7 @@ final class DraftingTests: XCTestCase {
             XCTAssertEqual(reply.draft, "key=unset cfg=\(cfg) state=none ws=none inherited=none", cfg)
             XCTAssertNil(launcher.recordedArguments, "\(cfg): the launcher must not run")
         }
-        XCTAssertEqual(VaniConfig.llmProvider(configPath: try vaniConfig(self, provider: "anthropic")), "anthropic")
+        XCTAssertEqual(try ModelSwitchClient(vaniBinary: vani, configPath: try vaniConfig(self, provider: "anthropic")).load().llm.provider, "anthropic")
     }
 
     /// A code the app has never heard of (vani's `ungrounded`, a draft refused for a
@@ -215,6 +216,7 @@ final class DraftingTests: XCTestCase {
     func testAResumeJobGetsTheModelKeyLikeADraft() throws {
         let vani = try fakeVani(self, body: """
         #!/bin/sh
+        \(fakeConfigModelsShell)
         [ "$1" = "resume" ] || { echo '{"error":"wrong subcommand","code":"bad_request"}'; exit 1; }
         cat > /dev/null
         printf '{"pdf":"JVBERi0=","name":"Resume_Acme.pdf","bytes":5,"key":"%s"}\\n' "${ANTHROPIC_API_KEY:-unset}"
@@ -268,7 +270,7 @@ final class DraftingTests: XCTestCase {
         XCTAssertNil(reply.draft)
 
         // vani's own failure after the launcher handed over stays vani's.
-        let crashing = try fakeVani(self, body: "#!/bin/sh\ncat >/dev/null\necho 'panic: boom' >&2\nexit 2\n")
+        let crashing = try fakeVani(self, body: "#!/bin/sh\n\(fakeConfigModelsShell)\ncat >/dev/null\necho 'panic: boom' >&2\nexit 2\n")
         XCTAssertEqual(DraftRunner(vaniBinary: crashing, configPath: cfg, keys: .anthropicAccount(try fakeLauncher(self).url))
             .run(DraftRequest(question: "q")).code, "provider")
         // So is the coded reply vani writes after the launcher handed over.

@@ -29,6 +29,10 @@ final class ModelSwitchTests: XCTestCase {
         XCTAssertEqual(c.decision.choices.map(\.id), ["openrouter", "subq", "gemini"])
         XCTAssertEqual(c.llm.choices.map(\.id), ["anthropic", "gemini"])
         XCTAssertEqual(c.llm.choices[0].keychainService, "", "Claude's key stays with anthropic-account")
+        XCTAssertEqual(c.llm.choices[0].keyEnvs, [])
+        XCTAssertEqual(c.llm.choices[1].keyEnvs, ["GEMINI_API_KEY", "GOOGLE_API_KEY"])
+        XCTAssertEqual(c.decisionKeyRoute, .aiStudio)
+        XCTAssertEqual(c.llmKeyRoute, .aiStudio)
         XCTAssertEqual(c.llm.triageModel, "gemini-4-hydrogen")
         let items = c.keyItems
         XCTAssertEqual(items.map(\.service), [Keychain.openRouterService, Keychain.subqService, Keychain.geminiService])
@@ -64,18 +68,50 @@ final class ModelSwitchTests: XCTestCase {
     // MARK: the key a launch carries
 
     func testDecisionKeyRouteFollowsTheConfiguredProvider() throws {
-        XCTAssertEqual(VaniConfig.decisionKeyRoute(configPath: "/nonexistent/vani/config.json"),
+        let fake = try fakeConfigModelsVani(self)
+        XCTAssertThrowsError(try ModelSwitchClient(vaniBinary: fake, configPath: "/nonexistent/vani/config.json").load())
+        XCTAssertEqual(ModelSwitchClient.fallbackDecisionKeyRoute,
                        ModelKeyRoute(service: Keychain.openRouterService, envVar: "OPENROUTER_API_KEY"))
-        XCTAssertEqual(VaniConfig.decisionKeyRoute(configPath: try config(#"{"decide":{"openrouter_model":"liquid/d1.2-ultra"}}"#)).envVar, "OPENROUTER_API_KEY")
-        XCTAssertEqual(VaniConfig.decisionKeyRoute(configPath: try config(#"{"decide":{"provider":"subq"}}"#)),
+        XCTAssertEqual(try ModelSwitchClient(vaniBinary: fake, configPath: try config(#"{"decide":{"openrouter_model":"liquid/d1.2-ultra"}}"#)).load().decisionKeyRoute.envVar,
+                       "OPENROUTER_API_KEY")
+        XCTAssertEqual(try ModelSwitchClient(vaniBinary: fake, configPath: try config(#"{"decide":{"provider":"subq"}}"#)).load().decisionKeyRoute,
                        ModelKeyRoute(service: Keychain.subqService, envVar: "SUBQ_API_KEY"))
-        XCTAssertEqual(VaniConfig.decisionKeyRoute(configPath: try config(#"{"decide":{"provider":"gemini"}}"#)), .aiStudio)
-        XCTAssertEqual(VaniConfig.decisionProvider(configPath: try config("not json")), "openrouter")
+        XCTAssertEqual(try ModelSwitchClient(vaniBinary: fake, configPath: try config(#"{"decide":{"provider":"gemini"}}"#)).load().decisionKeyRoute,
+                       .aiStudio)
+        XCTAssertThrowsError(try ModelSwitchClient(vaniBinary: fake, configPath: try config("not json")).load())
+    }
+
+    func testMalformedOrFailingConfigModelsFallsBackSafely() throws {
+        let dir = try tempDir(self)
+        let badJSON = dir.appendingPathComponent("vani-bad-json")
+        try Data("#!/bin/sh\necho 'not-json'\nexit 0\n".utf8).write(to: badJSON)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: badJSON.path)
+
+        let failing = dir.appendingPathComponent("vani-fail")
+        try Data("#!/bin/sh\necho 'boom' >&2\nexit 2\n".utf8).write(to: failing)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: failing.path)
+
+        let slow = dir.appendingPathComponent("vani-slow")
+        try Data("#!/bin/sh\nexec sleep 5\n".utf8).write(to: slow)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: slow.path)
+
+        let missing = URL(fileURLWithPath: "/nonexistent/vani")
+        for bin in [badJSON, failing, missing] {
+            XCTAssertThrowsError(try ModelSwitchClient(vaniBinary: bin).load(), bin.lastPathComponent)
+            let r = DraftRunner(vaniBinary: bin, keys: .noKey, key: { nil }, decisionKey: { ModelSwitchTests.sentinel })
+            guard case let .launch(l) = r.prepare(["run-once"], withDecisionKey: true) else {
+                return XCTFail("fallback launch refused for \(bin.lastPathComponent)")
+            }
+            XCTAssertEqual(l.environment["OPENROUTER_API_KEY"], sentinel)
+            XCTAssertEqual(l.decisionKey, .present)
+        }
+        XCTAssertThrowsError(try ModelSwitchClient(vaniBinary: slow, timeout: 0.3).load())
     }
 
     func testASubQLaunchCarriesTheSubQKeyOnly() throws {
+        let fake = try fakeConfigModelsVani(self)
         let path = try config(#"{"decide":{"provider":"subq"},"llm":{"provider":"anthropic","model":"claude-opus-5-5"}}"#)
-        let r = DraftRunner(vaniBinary: vani, configPath: path, keys: .noKey, key: { nil }, decisionKey: { ModelSwitchTests.sentinel })
+        let r = DraftRunner(vaniBinary: fake, configPath: path, keys: .noKey, key: { nil }, decisionKey: { ModelSwitchTests.sentinel })
         guard case let .launch(l) = r.prepare(["run-once"], withDecisionKey: true) else { return XCTFail("refused") }
         XCTAssertEqual(l.environment["SUBQ_API_KEY"], sentinel)
         XCTAssertNil(l.environment["OPENROUTER_API_KEY"])
@@ -84,6 +120,7 @@ final class ModelSwitchTests: XCTestCase {
     }
 
     func testAGeminiLLMLaunchCarriesTheAIStudioKey() throws {
+        let fake = try fakeConfigModelsVani(self)
         let path = try config(#"{"llm":{"provider":"gemini","model":"gemini-4-hydrogen"},"decide":{"provider":"gemini"}}"#)
         final class Reads: @unchecked Sendable {
             private let lock = NSLock()
@@ -92,11 +129,11 @@ final class ModelSwitchTests: XCTestCase {
             var count: Int { lock.lock(); defer { lock.unlock() }; return n }
         }
         let reads = Reads()
-        let r = DraftRunner(vaniBinary: vani, configPath: path, keys: .anthropicAccount(nil), key: { nil },
+        let r = DraftRunner(vaniBinary: fake, configPath: path, keys: .anthropicAccount(nil), key: { nil },
                             decisionKey: { XCTFail("the decision model shares the AI Studio key just read"); return nil },
                             aiStudioKey: { reads.hit(); return ModelSwitchTests.sentinel })
         guard case let .launch(l) = r.prepare(["run-once"], withDecisionKey: true) else { return XCTFail("refused") }
-        XCTAssertEqual(l.program, vani, "a gemini config starts vani itself, not anthropic-account")
+        XCTAssertEqual(l.program, fake, "a gemini config starts vani itself, not anthropic-account")
         XCTAssertEqual(l.environment["GEMINI_API_KEY"], sentinel)
         XCTAssertEqual(l.environment["VANI_NO_KEYCHAIN"], "1")
         XCTAssertEqual(l.decisionKey, .present)
@@ -104,9 +141,10 @@ final class ModelSwitchTests: XCTestCase {
     }
 
     func testAGeminiLLMLaunchWithoutAKeyIsRefusedWithTheFix() throws {
+        let fake = try fakeConfigModelsVani(self)
         let path = try config(#"{"llm":{"provider":"gemini","model":"gemini-4-hydrogen"}}"#)
         for lookup in [{ nil }, { "  " }] as [KeyLookup] {
-            let r = DraftRunner(vaniBinary: vani, configPath: path, keys: .anthropicAccount(nil), key: { nil },
+            let r = DraftRunner(vaniBinary: fake, configPath: path, keys: .anthropicAccount(nil), key: { nil },
                                 decisionKey: { nil }, aiStudioKey: lookup)
             guard case let .refused(reply) = r.prepare(["draft"]) else { return XCTFail("launched keyless") }
             XCTAssertEqual(reply.code, "keychain")
@@ -114,11 +152,11 @@ final class ModelSwitchTests: XCTestCase {
             XCTAssertTrue(reply.error?.contains("Settings") == true)
         }
         // A job that calls no model never reads it.
-        let r = DraftRunner(vaniBinary: vani, configPath: path, keys: .anthropicAccount(nil), key: { nil },
+        let r = DraftRunner(vaniBinary: fake, configPath: path, keys: .anthropicAccount(nil), key: { nil },
                             decisionKey: { nil }, aiStudioKey: { XCTFail("read for a modelless job"); return nil })
         guard case .launch = r.prepare(["jobs"], usesModel: false) else { return XCTFail("refused") }
         // The host's --no-keychain reads no Keychain item for the llm.
-        let host = DraftRunner(vaniBinary: vani, configPath: path, keys: .noKey, key: { nil },
+        let host = DraftRunner(vaniBinary: fake, configPath: path, keys: .noKey, key: { nil },
                                decisionKey: { nil }, aiStudioKey: { XCTFail("read under --no-keychain"); return nil })
         guard case .launch = host.prepare(["draft"]) else { return XCTFail("refused") }
     }

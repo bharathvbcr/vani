@@ -227,7 +227,7 @@ func (e *env) chooseContact(ctx context.Context, f contacts.Field) contacts.Resu
 			return nil, modelErr
 		}
 		if claudeAsk == nil {
-			return nil, errors.New("claude is not available")
+			return nil, errors.New("llm provider is not available")
 		}
 		return claudeAsk, nil
 	}}
@@ -285,9 +285,9 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 	if w.cfg.DecisionConfigured() {
 		spend, err := decide.NewDailyCap(filepath.Join(w.stateDir, "budget", openRouterBudgetFile), w.cfg.Decide.DailyUSD.OpenRouter)
 		if err != nil {
-			// A spend file is not required for the on-device model. Liquid is
-			// left off rather than failing the whole check closed as a pass.
-			w.warnf("contacts: openrouter budget: %v", err)
+			// A spend file is not required for the on-device model. The decision
+			// model is left off rather than failing the whole check closed as a pass.
+			w.warnf("contacts: %s budget: %v", w.cfg.Decide.ProviderID(), err)
 		} else {
 			d, err := contactsDecisionDoer(w.cfg)
 			if err != nil {
@@ -310,9 +310,9 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 	var claude contacts.Asker
 	p, err := w.provider(ctx)
 	if err != nil {
-		w.warnf("contacts: claude is not available: %v", err)
+		w.warnf("contacts: llm provider is not available: %v", err)
 	} else if lb, err := llmbackend.New(p, llmbackend.Config{Model: w.cfg.LLM.EffectiveTriageModel()}); err != nil {
-		w.warnf("contacts: claude is not available: %v", err)
+		w.warnf("contacts: llm provider is not available: %v", err)
 	} else {
 		claude = slotAsker{llmbackend.WrapBackendWithScrubber(lb, sc, llmbackend.ScrubModeAuto)}
 	}

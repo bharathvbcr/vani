@@ -165,7 +165,7 @@ final class ResumeVersionsTests: XCTestCase {
         XCTAssertEqual(v.scopeLine, "Measured on your base selection: this job has no saved version yet.")
         XCTAssertEqual(v.sourceLine, "No keywords were available to judge.")
         XCTAssertTrue(v.notes.first?.contains("could not be read") ?? false, "a read that failed is a note, not a silence")
-        XCTAssertTrue(ResumeCoveragePresentation.sourceLine("posting+jd_keywords").contains("and the ones Opus took"))
+        XCTAssertTrue(ResumeCoveragePresentation.sourceLine("posting+jd_keywords").contains("and the ones the tailoring model took"))
         XCTAssertTrue(ResumeCoveragePresentation.sourceLine("future").contains("does not recognise"))
     }
 

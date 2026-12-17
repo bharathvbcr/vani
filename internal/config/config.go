@@ -606,10 +606,12 @@ const MaxModelName = 128
 const (
 	// KBMatchLLM asks the Manvi llm provider (llm.provider).
 	KBMatchLLM = "llm"
-	// KBMatchOpenRouter asks the decision model (decide.openrouter_model,
-	// Liquid D) over OpenRouter, from the OpenRouter daily cap. It was "jev"
-	// until 2026-10-20, which still loads (legacy.go).
+	// KBMatchOpenRouter asks the configured decision model (decide.openrouter_model
+	// or another decide.provider), from the decision daily cap. It was "jev"
+	// until 2026-10-20, which still loads (legacy.go). KBMatchDecision is its
+	// vendor-neutral alias.
 	KBMatchOpenRouter = "openrouter"
+	KBMatchDecision   = "decision"
 )
 
 // KBMatch configures `vani kbmatch`. The zero value asks the llm on
@@ -629,13 +631,13 @@ type KBMatch struct {
 	RecordReadings bool `json:"record_readings,omitempty"`
 }
 
-// EffectiveBackend is Backend with empty read as KBMatchLLM and the old
-// "jev" read as KBMatchOpenRouter.
+// EffectiveBackend is Backend with empty read as KBMatchLLM and "decision"
+// or the old "jev" read as KBMatchOpenRouter.
 func (k KBMatch) EffectiveBackend() string {
 	switch k.Backend {
 	case "":
 		return KBMatchLLM
-	case legacyKBMatchBackend:
+	case legacyKBMatchBackend, KBMatchDecision:
 		return KBMatchOpenRouter
 	}
 	return k.Backend
@@ -1670,9 +1672,9 @@ func (c Config) Validate() error {
 			// the shadow would spend the llm daily cap on llm.model's expensive tier.
 			add("decide.shadow llm with shadow_mode %s needs llm.triage_model set to a model other than llm.model (%q): it would read every drop candidate on the expensive tier", ShadowModeDropCandidates, c.LLM.Model)
 		}
-	case ShadowOpenRouter:
+	case ShadowOpenRouter, ShadowDecision:
 		if !c.DecisionConfigured() {
-			add("decide.shadow openrouter needs decide.openrouter_model")
+			add("decide.shadow %s needs decide.openrouter_model", c.Decide.Shadow)
 		}
 	case "lappi":
 		if c.Decide.Lappi == nil {
@@ -1683,7 +1685,7 @@ func (c Config) Validate() error {
 			add("decide.shadow local needs decide.local")
 		}
 	default:
-		add("decide.shadow %q is not llm, openrouter, lappi or local", c.Decide.Shadow)
+		add("decide.shadow %q is not llm, decision, openrouter, lappi or local", c.Decide.Shadow)
 	}
 	if l := c.Decide.Local; l != nil && l.Server != nil {
 		s := l.Server

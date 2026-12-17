@@ -99,6 +99,10 @@ describe("parseDraftReply", () => {
     if (!other.ok) expect(draftHelp(other)).toBe(DRAFT_HELP.timeout);
     expect(DRAFT_HELP.ungrounded).not.toMatch(/cited a figure/);
     expect(DRAFT_HELP.ungrounded).toMatch(/credential/);
+    expect(DRAFT_HELP.config).toContain("model API key");
+    expect(DRAFT_HELP.config).not.toMatch(/Anthropic|Claude/i);
+    expect(DRAFT_HELP.budget_exhausted).toContain("Today's drafting budget is spent");
+    expect(DRAFT_HELP.budget_exhausted).not.toMatch(/Anthropic|Claude/i);
   });
 
   test("anything that is not a draft is a failure, never an empty or partial draft", () => {

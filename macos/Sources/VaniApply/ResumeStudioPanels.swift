@@ -478,7 +478,7 @@ struct RedraftFormView: View {
             minHeight: 340,
             idealHeight: 480
         ) {
-            Text("\(ResumeWords.modelName) picks the bullets again, starting from this version as saved. The cost is shown next; nothing is spent until you confirm it.")
+            Text("\(ResumeWords.sentenceModel()) picks the bullets again, starting from this version as saved. The cost is shown next; nothing is spent until you confirm it.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         } content: {
             if let targets = editor.redraftTargets {
