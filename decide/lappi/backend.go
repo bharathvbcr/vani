@@ -64,8 +64,9 @@ type Backend struct {
 	tasks  map[string]bool
 	routes map[string]map[string]Route // question task -> slot -> route
 
-	mu         sync.Mutex
-	notTrained map[string]bool // keyed by the family asked
+	mu                sync.Mutex
+	notTrained        map[string]bool // keyed by the family asked
+	checkpointVersion string          // active checkpoint version from handshake or reply
 }
 
 // NewBackend validates cfg and builds the backend. It does not dial: an
@@ -181,7 +182,11 @@ func (b *Backend) Decide(ctx context.Context, q decide.Question) (decide.Answer,
 		}
 		sub := q
 		sub.Slots = []decide.Slot{s}
-		rd := b.ask(ctx, r.Family, r.Question, sub).Slots[s.Name]
+		subAns := b.ask(ctx, r.Family, r.Question, sub)
+		if subAns.CheckpointVersion != "" && out.CheckpointVersion == "" {
+			out.CheckpointVersion = subAns.CheckpointVersion
+		}
+		rd := subAns.Slots[s.Name]
 		out.Slots[s.Name] = rd
 		// Absent, refusing or hung: the rest of this question would wait the
 		// same way, so one exchange timeout bounds the whole question.
@@ -203,7 +208,7 @@ func (b *Backend) ask(ctx context.Context, family, question string, q decide.Que
 	res := b.client.Ask(ctx, NewRequest(b.app, family, question, q.Context, slots, exampleID(q.RecordID)))
 	switch res.Reading {
 	case ModelAnswered, ModelAbstained:
-		return answer(q, res)
+		return b.answer(q, res)
 	case RequestRefused:
 		if res.Kind == KindTaskNotTrained {
 			b.mu.Lock()
@@ -224,7 +229,15 @@ func (b *Backend) ask(ctx context.Context, family, question string, q decide.Que
 // an abstention for every slot; a noul slot is an abstention; a value outside
 // the caller's options is Failed, never passed on.
 func answer(q decide.Question, res Result) decide.Answer {
-	out := decide.Answer{Backend: "lappi", Slots: make(map[string]decide.SlotReading, len(q.Slots))}
+	return answerWithVersion(q, res, res.Backend)
+}
+
+func (b *Backend) answer(q decide.Question, res Result) decide.Answer {
+	return answerWithVersion(q, res, b.resolveVersion(res.Backend))
+}
+
+func answerWithVersion(q decide.Question, res Result, ver string) decide.Answer {
+	out := decide.Answer{Backend: "lappi", CheckpointVersion: ver, Slots: make(map[string]decide.SlotReading, len(q.Slots))}
 	for _, s := range q.Slots {
 		sa, ok := res.Slots[s.Name]
 		switch {
@@ -243,11 +256,24 @@ func answer(q decide.Question, res Result) decide.Answer {
 			out.Slots[s.Name] = decide.SlotReading{
 				Reading: decide.Answered,
 				Value:   v,
-				Lappi:   &decide.LappiCalib{Score: sa.Score, ConformalSet: append([]string(nil), sa.ConformalSet...)},
+				Lappi:   &decide.LappiCalib{Score: sa.Score, ConformalSet: append([]string(nil), sa.ConformalSet...), CheckpointVersion: ver},
 			}
 		}
 	}
 	return out
+}
+
+func (b *Backend) resolveVersion(replyBackend string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.checkpointVersion != "" {
+		return b.checkpointVersion
+	}
+	if replyBackend != "" {
+		b.checkpointVersion = replyBackend
+		return replyBackend
+	}
+	return ""
 }
 
 func all(q decide.Question, rd decide.SlotReading) decide.Answer {

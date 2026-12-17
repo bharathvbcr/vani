@@ -14,6 +14,9 @@ func dropPolicy(cfg config.Config, openRouter string) pipeline.DropPolicy {
 		rules = append(rules, pipeline.DropRule{Slot: r.Slot, Values: r.Values, MinOpenRouterProb: r.MinOpenRouterProb, MinLappiScore: r.MinLappiScore})
 	}
 	p := pipeline.DropPolicy{Rules: rules, OpenRouter: openRouter}
+	if w, _, _ := rankWeights(cfg); w != nil {
+		p.Calibration = w.CalibrationResolver()
+	}
 	if x := cfg.Exclude.Clone(); !x.Empty() {
 		p.Exclude, p.ExcludeUnreadable, p.ExcludeReadsDescriptions = x.Match, x.LocationUnreadable, x.ReadsDescriptions
 		p.ExcludeListed = func(post posting.Posting, caps pipeline.ListedLocationCaps) (string, bool) {

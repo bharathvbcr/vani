@@ -7,10 +7,8 @@ import (
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/config"
-	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/egress"
-	"github.com/bharathvbcr/Vani/internal/jobcategory"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
 )
@@ -86,40 +84,22 @@ func (w *wired) decisionBackend(ctx context.Context, c jev.Config, endpoint stri
 }
 
 // triageExtraSlots returns the additive slots appended to triage questions via
-// jdtriage.Triager.ExtraSlots: always category, plus domain_fit when enabled.
+// DecisionProfile: always category, plus domain_fit when enabled.
 func triageExtraSlots(d config.Decide) []decide.Slot {
-	slots := []decide.Slot{jobcategory.DecideSlot()}
-	if d.DomainFit {
-		slots = append(slots, jdtriage.DomainFitSlot())
-	}
-	return slots
+	return NewDecisionProfile(d).ExtraSlots()
 }
 
 // triageDescriptions returns the slot -> option -> description map for
-// decision-model backends: unified triage + category, plus domain_fit when
-// enabled.
+// decision-model backends via DecisionProfile.
 func triageDescriptions(d config.Decide) map[string]map[string]string {
-	desc := jobcategory.UnifiedDescriptions()
-	if d.DomainFit {
-		desc[jdtriage.SlotDomainFit] = jdtriage.DomainFitDescriptions()
-	}
-	return desc
+	return NewDecisionProfile(d).Descriptions()
 }
 
 // triageInstructions is the per-slot question map for the run's unified
-// triage question: nil for OpenRouter, whose Liquid model was validated on the
-// combined prompt (its requests stay byte-identical), and every slot's own
-// question for SubQ and Gemini, which answer each named question on its own and
-// never show the model the key (Google's docs say so; SubQ's do not say).
+// triage question via DecisionProfile: nil for OpenRouter, per-slot for SubQ
+// and Gemini.
 func triageInstructions(d config.Decide) map[string]string {
-	if d.ProviderID() == config.DecisionOpenRouter {
-		return nil
-	}
-	instr := jobcategory.UnifiedInstructions()
-	if d.DomainFit {
-		instr[jdtriage.SlotDomainFit] = jdtriage.DomainFitPrompt
-	}
-	return instr
+	return NewDecisionProfile(d).Instructions()
 }
 
 // decisionWhere names where the decision model is asked, for a dry run's

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
-	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
@@ -131,9 +130,10 @@ func defaultOpenWhatIfTriager(ctx context.Context, cfg config.Config, stateDir s
 	if err != nil {
 		return nil, fmt.Errorf("egress: %w", err)
 	}
+	profile := NewDecisionProfile(cfg.Decide)
 	jb, err := w.decisionBackend(ctx, jev.Config{
-		Descriptions: jdtriage.Descriptions(),
-		Instructions: triageInstructions(cfg.Decide),
+		Descriptions: profile.Descriptions(),
+		Instructions: profile.Instructions(),
 		Spend:        spend,
 		SpendKey:     openRouterSpendKey,
 	}, "", d)
@@ -218,7 +218,8 @@ func (e *env) runWhatIfTriage(ctx context.Context, cfg config.Config, draft stri
 	}
 	out.Sampled = len(cands)
 
-	triager := jdtriage.Triager{D: decider, TargetSummary: draft}
+	profile := NewDecisionProfile(cfg.Decide)
+	triager := profile.Triager(decider, draft)
 	overrides := make(map[posting.Key]decide.Answer, len(cands))
 
 	for _, c := range cands {
@@ -293,7 +294,7 @@ func (e *env) runWhatIfTriage(ctx context.Context, cfg config.Config, draft stri
 			baseIn := jobinsight.InputsFor(r, in.rc)
 			baseRel[i] = jobinsight.ScoreWith(baseIn, w).Relevance
 			if ans, ok := overrides[r.Key]; ok {
-				afterIn := applyTriageAnswer(baseIn, ans)
+				afterIn := profile.ApplyAnswer(baseIn, ans)
 				afterRel[i] = jobinsight.ScoreWith(afterIn, w).Relevance
 			} else {
 				afterRel[i] = baseRel[i]
@@ -340,13 +341,7 @@ func slotFromReading(d decide.SlotReading, backend string) jobinsight.Slot {
 }
 
 func applyTriageAnswer(in jobinsight.Inputs, ans decide.Answer) jobinsight.Inputs {
-	if d, ok := ans.Slots["role_fit"]; ok {
-		in.RoleFit = slotFromReading(d, ans.Backend)
-	}
-	if d, ok := ans.Slots["seniority"]; ok {
-		in.Seniority = slotFromReading(d, ans.Backend)
-	}
-	return in
+	return NewDecisionProfile(config.Decide{}).ApplyAnswer(in, ans)
 }
 
 func (t *whatIfTriage) Markdown() string {

@@ -30,15 +30,26 @@ func TestFileValidateAcceptsDomainFitSlotCalibration(t *testing.T) {
 		t.Fatalf("Apply did not preserve domain_fit SlotCalibration: %+v", w.SlotCalibration)
 	}
 
-	// Non-triage slots must still be rejected.
+	// kb_match is in the explicit slot-calibration allowlist.
+	kb := f
+	kb.SlotCalibration = map[string]map[string]jobinsight.Calibration{
+		"d1.3-ultra": {
+			jobinsight.SlotKBMatch: {A: 0.75, B: -0.2},
+		},
+	}
+	if err := kb.Validate(); err != nil {
+		t.Fatalf("Validate rejected allowlisted slot kb_match: %v", err)
+	}
+
+	// Non-allowlisted slots must still be rejected.
 	bad := f
 	bad.SlotCalibration = map[string]map[string]jobinsight.Calibration{
 		"d1.3-ultra": {
-			"kb_match": {A: 0.75, B: -0.2},
+			"category": {A: 0.75, B: -0.2},
 		},
 	}
 	if err := bad.Validate(); err == nil {
-		t.Fatal("Validate must reject non-triage slot kb_match")
+		t.Fatal("Validate must reject non-allowlisted slot category")
 	}
 }
 

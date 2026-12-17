@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/bharathvbcr/Vani/internal/expyears"
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/resume"
@@ -417,6 +418,9 @@ func MarkDigested(ctx context.Context, l ledger.Ledger, keys []posting.Key, at t
 
 func triageAnnotations(a decide.Answer) map[string]string {
 	ann := map[string]string{ledger.AnnTriagePrefix + "backend": a.Backend}
+	if a.CheckpointVersion != "" {
+		ann[ledger.AnnTriageLappiVersion] = a.CheckpointVersion
+	}
 	for name, sr := range a.Slots {
 		if sr.Value != "" {
 			ann[ledger.AnnTriagePrefix+name] = sr.Value
@@ -440,6 +444,9 @@ func triageAnnotations(a decide.Answer) map[string]string {
 		}
 		if sr.Lappi != nil {
 			ann[ledger.AnnTriagePrefix+name+ledger.AnnTriageSuffixLappiScore] = strconv.FormatFloat(sr.Lappi.Score, 'g', -1, 64)
+			if sr.Lappi.CheckpointVersion != "" {
+				ann[ledger.AnnTriagePrefix+name+ledger.AnnTriageSuffixLappiVersion] = sr.Lappi.CheckpointVersion
+			}
 		}
 		// A NotAsked shadow reading (a slot-filtered shadow, or a slot the
 		// shadow never ran) is not a shadow reading: record nothing for it.
@@ -561,6 +568,11 @@ type DropPolicy struct {
 	// probability. The name is matched exactly, so another backend speaking
 	// the same wire shape (the local shadow) never drops.
 	OpenRouter string
+	// Calibration, when populated, resolves fitted Platt probabilities for
+	// (backend, rule.Slot) via the same CalibrationResolver that
+	// jobinsight.Weights uses. When no valid curve applies, calibrated falls
+	// back to the backend's raw probability or score.
+	Calibration jobinsight.CalibrationResolver
 	// ReadTitle reads triage slot values from a posting's title alone
 	// (config.TitleSignals.Reads); nil reads nothing.
 	ReadTitle func(title string) []TitleReading
@@ -801,18 +813,32 @@ func (p DropPolicy) evaluate(a decide.Answer, description string) (status postin
 	return posting.Triaged, "triaged", false
 }
 
-// calibrated reports whether the backend's own calibration clears the rule.
-// Only the configured OpenRouter model and Lappi can; an LLM answer carries
-// none and never drops, and neither does any backend not named here.
+// calibrated reports whether the backend's calibration clears the rule.
+// When Calibration resolves a fitted Platt curve for (backend, rule.Slot),
+// the calibrated probability is compared against the rule threshold; otherwise
+// the raw probability / score is used. Only the configured OpenRouter model
+// and Lappi can clear a rule; an LLM answer carries none and never drops.
 func (p DropPolicy) calibrated(backend string, sr decide.SlotReading, rule DropRule) (string, bool) {
 	switch {
 	case p.OpenRouter != "" && backend == p.OpenRouter:
-		if sr.Jev != nil && rule.MinOpenRouterProb > 0 && sr.Jev.Probability >= rule.MinOpenRouterProb {
-			return fmt.Sprintf("%s p=%.3f >= %.3f", backend, sr.Jev.Probability, rule.MinOpenRouterProb), true
+		if sr.Jev != nil && rule.MinOpenRouterProb > 0 {
+			prob := sr.Jev.Probability
+			if cal, ok := p.Calibration.Resolve(backend, rule.Slot, sr.Jev.Probability, true); ok {
+				prob = cal
+			}
+			if prob >= rule.MinOpenRouterProb {
+				return fmt.Sprintf("%s p=%.3f >= %.3f", backend, prob, rule.MinOpenRouterProb), true
+			}
 		}
 	case backend == "lappi":
-		if sr.Lappi != nil && rule.MinLappiScore > 0 && sr.Lappi.Score >= rule.MinLappiScore {
-			return fmt.Sprintf("lappi score=%.3f >= %.3f", sr.Lappi.Score, rule.MinLappiScore), true
+		if sr.Lappi != nil && rule.MinLappiScore > 0 {
+			score := sr.Lappi.Score
+			if cal, ok := p.Calibration.Resolve(backend, rule.Slot, sr.Lappi.Score, true); ok {
+				score = cal
+			}
+			if score >= rule.MinLappiScore {
+				return fmt.Sprintf("lappi score=%.3f >= %.3f", score, rule.MinLappiScore), true
+			}
 		}
 	}
 	return "", false

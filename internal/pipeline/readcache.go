@@ -93,7 +93,11 @@ const escalateShadowBackend = "escalate"
 // describe, with the calibration fields DropPolicy reads and any non-outage
 // escalation shadow readings. Evaluation shadows and outages are left out.
 func answerFromAnnotations(a map[string]string) decide.Answer {
-	ans := decide.Answer{Backend: a[ledger.AnnTriagePrefix+"backend"], Slots: map[string]decide.SlotReading{}}
+	ans := decide.Answer{
+		Backend:           a[ledger.AnnTriagePrefix+"backend"],
+		CheckpointVersion: strings.TrimSpace(a[ledger.AnnTriageLappiVersion]),
+		Slots:             map[string]decide.SlotReading{},
+	}
 	for k, v := range a {
 		slot, ok := strings.CutPrefix(k, ledger.AnnTriagePrefix)
 		if !ok {
@@ -120,7 +124,10 @@ func answerFromAnnotations(a map[string]string) decide.Answer {
 			sr.Jev = &decide.JevCalib{Probability: p}
 		}
 		if s, err := strconv.ParseFloat(a[pre+ledger.AnnTriageSuffixLappiScore], 64); err == nil {
-			sr.Lappi = &decide.LappiCalib{Score: s}
+			sr.Lappi = &decide.LappiCalib{
+				Score:             s,
+				CheckpointVersion: strings.TrimSpace(a[pre+ledger.AnnTriageSuffixLappiVersion]),
+			}
 		}
 		ans.Slots[slot] = sr
 		shBackend := strings.TrimSpace(a[pre+ledger.AnnTriageSuffixShadowBackend])

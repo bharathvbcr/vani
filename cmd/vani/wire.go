@@ -14,7 +14,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/egress"
-	"github.com/bharathvbcr/Vani/internal/jobcategory"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/notify"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
@@ -362,13 +361,13 @@ func (w *wired) warnf(format string, a ...any) {
 // The backend is named after the model and the question mode
 // (config.Local.BackendName), so two candidate models are two shadow backends in
 // the ledger and `vani eval` and never pool.
-func localBackend(l *config.Local, endpoint string) (decide.Backend, error) {
-	return localBackendNamed(l, endpoint, l.BackendName())
+func localBackend(l *config.Local, endpoint string, profile DecisionProfile) (decide.Backend, error) {
+	return localBackendNamed(l, endpoint, l.BackendName(), profile)
 }
 
 // localBackendNamed is localBackend under an explicit backend name, for callers
 // (`vani bench`) whose backend name never reaches the ledger.
-func localBackendNamed(l *config.Local, endpoint, name string) (decide.Backend, error) {
+func localBackendNamed(l *config.Local, endpoint, name string, profile DecisionProfile) (decide.Backend, error) {
 	if name == "" {
 		return nil, errors.New("the local model leaves no shadow backend name")
 	}
@@ -383,13 +382,6 @@ func localBackendNamed(l *config.Local, endpoint, name string) (decide.Backend, 
 	if err != nil {
 		return nil, err
 	}
-	var instr map[string]string
-	if l.Questions == "per_slot" {
-		instr = make(map[string]string, len(jdtriage.Families))
-		for _, f := range jdtriage.Families {
-			instr[f.Slot.Name] = f.Question
-		}
-	}
 	return jev.New(jev.Config{
 		Name:         name,
 		Endpoint:     endpoint,
@@ -397,8 +389,8 @@ func localBackendNamed(l *config.Local, endpoint, name string) (decide.Backend, 
 		Timeout:      timeout,
 		MaxAttempts:  1, // a local server that failed once will fail again this second
 		State:        func(q decide.Question) any { return string(q.Context) },
-		Descriptions: jobcategory.UnifiedDescriptions(),
-		Instructions: instr,
+		Descriptions: profile.Descriptions(),
+		Instructions: profile.LocalInstructions(l.Questions),
 	}, d)
 }
 
@@ -420,6 +412,7 @@ var errNoBackend = errors.New("no decision backend is available (configure decid
 // asked about would read unsure and stay Live. A pass that advances still fails here, before any board
 // is read, when no backend can be built.
 func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pipeline.Runner, error) {
+	profile := NewDecisionProfile(w.cfg.Decide)
 	var backends []decide.Backend
 	// One cap for every OpenRouter client this run (triage and notes): two
 	// DailyCaps on one file would each lock only themselves. The spend key keeps its
@@ -433,8 +426,8 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 			return nil, fmt.Errorf("openrouter budget: %w", err)
 		}
 		jb, err := w.decisionBackend(ctx, jev.Config{
-			Descriptions: triageDescriptions(w.cfg.Decide),
-			Instructions: triageInstructions(w.cfg.Decide),
+			Descriptions: profile.Descriptions(),
+			Instructions: profile.Instructions(),
 			Spend:        spend,
 			SpendKey:     openRouterSpendKey,
 		}, "", d)
@@ -469,6 +462,7 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 	// abstained on. Per slot (primary_slots), a promoted slot goes to Lappi first
 	// and the OpenRouter model stops answering it; the other slots keep the shadow.
 	var lappiShadow decide.Backend
+	var lappiVersion string
 	promoted := w.cfg.Decide.Lappi.PromotedSlots()
 	if l := w.cfg.Decide.Lappi; l != nil {
 		// Lappi trains one slot per family, so each triage slot goes to its
@@ -492,25 +486,30 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 			if advance {
 				w.noteShadow(msg)
 			}
-		} else if len(promoted) > 0 {
-			backends = append([]decide.Backend{onlySlots(logFallback(lb, w.warnf, w.backendErrs), promoted)}, backends...)
-			if w.cfg.Decide.Shadow == "lappi" {
-				// The shadow is its own client over the slots not yet promoted:
-				// one backend cannot be both in the chain and the shadow.
-				if sb, err := newLappi(); err != nil {
-					msg := fmt.Sprintf("lappi shadow disabled: %v", err)
-					w.warnf("%s", msg)
-					if advance {
-						w.noteShadow(msg)
-					}
-				} else {
-					lappiShadow = exceptSlots(logErrors(sb, w.warnf, w.backendErrs), promoted)
-				}
-			}
-		} else if l.Primary {
-			backends = append([]decide.Backend{logFallback(lb, w.warnf, w.backendErrs)}, backends...)
 		} else {
-			backends = append(backends, logErrors(lb, w.warnf, w.backendErrs))
+			if l.VersionInModelID {
+				lappiVersion = lb.CheckpointVersion(ctx)
+			}
+			if len(promoted) > 0 {
+				backends = append([]decide.Backend{onlySlots(logFallback(lb, w.warnf, w.backendErrs), promoted)}, backends...)
+				if w.cfg.Decide.Shadow == "lappi" {
+					// The shadow is its own client over the slots not yet promoted:
+					// one backend cannot be both in the chain and the shadow.
+					if sb, err := newLappi(); err != nil {
+						msg := fmt.Sprintf("lappi shadow disabled: %v", err)
+						w.warnf("%s", msg)
+						if advance {
+							w.noteShadow(msg)
+						}
+					} else {
+						lappiShadow = exceptSlots(logErrors(sb, w.warnf, w.backendErrs), promoted)
+					}
+				}
+			} else if l.Primary {
+				backends = append([]decide.Backend{logFallback(lb, w.warnf, w.backendErrs)}, backends...)
+			} else {
+				backends = append(backends, logErrors(lb, w.warnf, w.backendErrs))
+			}
 		}
 	}
 
@@ -522,7 +521,7 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		if l.Server != nil {
 			endpoint = w.localEndpoint // set by startRun when it started the server
 		}
-		lb, err := localBackend(l, endpoint)
+		lb, err := localBackend(l, endpoint, profile)
 		switch {
 		case err != nil && l.Server != nil && !advance:
 			// A pass that asks nothing starts no server (startRun): no endpoint
@@ -585,9 +584,10 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		return nil, err
 	}
 	explainer, skipExplain := w.notes(d, nspend)
+	triager := profile.Triager(triage, w.cfg.TargetSummary)
 	r := &pipeline.Runner{
 		Ledger:      w.led,
-		Triager:     &jdtriage.Triager{D: triage, TargetSummary: w.cfg.TargetSummary, ExtraSlots: triageExtraSlots(w.cfg.Decide)},
+		Triager:     &triager,
 		Explainer:   explainer,
 		Policy:      dropPolicy(w.cfg, w.openRouterName()),
 		SkipExplain: skipExplain,
@@ -603,6 +603,7 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		return nil, err
 	}
 	r.Funnel = buildFunnel(w.cfg, !r.SkipScoring, nspend, notesRelevance(w.cfg, w.stateDir, w.led.All, w.warnf))
+	r.Funnel.ModelID = triageModelIDWithLappiVersion(w.cfg, lappiVersion)
 	if r.Funnel.Notes != nil {
 		r.Funnel.Notes.OnPause = func(reason string) {
 			w.warnf("%s", reason)

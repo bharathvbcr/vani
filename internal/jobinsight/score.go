@@ -55,11 +55,65 @@ const MaxCalibrationCoef = 50.0
 // calibrationPClamp keeps logit(p) finite for a reading of p 0 or 1.
 const calibrationPClamp = 1e-6
 
-// CalibrationKey identifies a slot-specific calibration by backend and triage
-// slot name (one of jdtriage.Slots).
+// CalibrationKey identifies a slot-specific calibration by backend and
+// calibratable slot name (triage slots or kb_match).
 type CalibrationKey struct {
 	Backend string
 	Slot    string
+}
+
+// SlotKBMatch is the kb_match slot name, allowed in SlotCalibration alongside
+// triage slots (jdtriage.IsTriageSlot), while never reading backend-level
+// triage fallback Calibration.
+const SlotKBMatch = "kb_match"
+
+// IsCalibratableSlot reports whether slot is in the explicit slot-calibration
+// allowlist covering known triage slots (jdtriage.IsTriageSlot) and kb_match.
+func IsCalibratableSlot(slot string) bool {
+	return isTriageSlot(slot) || slot == SlotKBMatch
+}
+
+// CalibrationResolver resolves Platt-calibrated probabilities for (backend, slot)
+// readings. It is shared by jobinsight.Weights (ranking) and pipeline.DropPolicy
+// (drop checks) so both evaluate identical calibrated probabilities.
+//
+// Slot-specific curves (Slots) are consulted for any allowlisted slot (triage
+// slots and kb_match). Backend-level fallback curves (Fallback) are restricted
+// to known triage slots only so kb_match never inherits triage fallback curves.
+type CalibrationResolver struct {
+	// Fallback holds backend-level triage fallback calibrations.
+	Fallback map[string]Calibration
+	// Slots holds slot-specific calibrations keyed by (Backend, Slot).
+	Slots map[CalibrationKey]Calibration
+}
+
+// NewCalibrationResolver constructs a CalibrationResolver from backend-level
+// fallback and slot-specific calibration maps.
+func NewCalibrationResolver(fallback map[string]Calibration, slots map[CalibrationKey]Calibration) CalibrationResolver {
+	return CalibrationResolver{
+		Fallback: fallback,
+		Slots:    slots,
+	}
+}
+
+// Resolve returns the Platt-calibrated probability for an answered reading on
+// (backend, slot) with raw probability/score p (when hasP). It returns (0, false)
+// when backend is empty, slot is not allowlisted, or no valid curve applies.
+func (r CalibrationResolver) Resolve(backend, slot string, p float64, hasP bool) (float64, bool) {
+	if backend == "" || !IsCalibratableSlot(slot) {
+		return 0, false
+	}
+	if cal, ok := r.Slots[CalibrationKey{Backend: backend, Slot: slot}]; ok {
+		return cal.Conf(p, hasP)
+	}
+	if !isTriageSlot(slot) {
+		return 0, false
+	}
+	cal, ok := r.Fallback[backend]
+	if !ok {
+		return 0, false
+	}
+	return cal.Conf(p, hasP)
 }
 
 // Valid reports whether c can be used: both coefficients finite, A non-negative
@@ -495,20 +549,20 @@ func (w Weights) conf(slot string, s Slot) float64 {
 	return c
 }
 
-// calibrated is s's confidence under its (backend, slot) Calibration, falling
-// back to the backend-level triage Calibration only for known triage slots
-// (jdtriage.IsTriageSlot). At most two map lookups run on the scoring path;
-// KBMatch and other non-triage slots never read triage calibration.
+// CalibrationResolver returns the shared CalibrationResolver backed by w's
+// Calibration and SlotCalibration maps.
+func (w Weights) CalibrationResolver() CalibrationResolver {
+	return NewCalibrationResolver(w.Calibration, w.SlotCalibration)
+}
+
+// calibrated is s's confidence under its (backend, slot) Calibration via
+// CalibrationResolver, falling back to the backend-level triage Calibration
+// only for known triage slots (jdtriage.IsTriageSlot). At most two map lookups
+// run on the scoring path; kb_match may use an explicit SlotCalibration curve
+// but never reads triage fallback Calibration.
 func (w Weights) calibrated(slot string, s Slot) (float64, bool) {
-	if !s.Answered || s.Backend == "" || !isTriageSlot(slot) {
+	if !s.Answered {
 		return 0, false
 	}
-	if cal, ok := w.SlotCalibration[CalibrationKey{Backend: s.Backend, Slot: slot}]; ok {
-		return cal.Conf(s.P, s.HasP)
-	}
-	cal, ok := w.Calibration[s.Backend]
-	if !ok {
-		return 0, false
-	}
-	return cal.Conf(s.P, s.HasP)
+	return w.CalibrationResolver().Resolve(s.Backend, slot, s.P, s.HasP)
 }

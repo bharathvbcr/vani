@@ -47,10 +47,12 @@ const (
 )
 
 // LappiCalib is Lappi's calibration: Score is the top-two probability margin,
-// ConformalSet the split-conformal prediction set.
+// ConformalSet the split-conformal prediction set, and CheckpointVersion the
+// active Lappi checkpoint identifier reported by the daemon when available.
 type LappiCalib struct {
-	Score        float64  `json:"score"`
-	ConformalSet []string `json:"conformal_set"`
+	Score             float64  `json:"score"`
+	ConformalSet      []string `json:"conformal_set"`
+	CheckpointVersion string   `json:"checkpoint_version,omitempty"`
 }
 
 // JevCalib is Jev's calibration: the probability of the chosen label.
@@ -108,9 +110,10 @@ func (sr SlotReading) IsStructuralNotAsked() bool {
 
 // Answer is a backend's reply to a whole Question.
 type Answer struct {
-	Backend string                 `json:"backend"` // "lappi" | "jev" | "llm"
-	Slots   map[string]SlotReading `json:"slots"`
-	CostUSD float64                `json:"cost_usd,omitzero"`
+	Backend           string                 `json:"backend"` // "lappi" | "jev" | "llm"
+	CheckpointVersion string                 `json:"checkpoint_version,omitempty"`
+	Slots             map[string]SlotReading `json:"slots"`
+	CostUSD           float64                `json:"cost_usd,omitzero"`
 	// Shadow holds the shadow backend's per-slot readings when a Router has one
 	// and asked it. A shadow that errored or timed out is recorded too, as
 	// Unavailable on every slot, so Shadow non-nil means "was asked", not
