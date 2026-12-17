@@ -44,7 +44,7 @@ func TestRankEscalateBelowPFollowsTheConfig(t *testing.T) {
 			t.Errorf("%s: warm order %v, want %v", c.name, got, c.want)
 		}
 		w := &wired{cfg: cfg, stateDir: t.TempDir()}
-		if got := settingsOf([]orderOption{w.advanceOrder()}).escalateBelowP; got != c.want {
+		if got := settingsOf([]orderOption{w.advanceOrder(nil)}).escalateBelowP; got != c.want {
 			t.Errorf("%s: advance order %v, want %v", c.name, got, c.want)
 		}
 	}

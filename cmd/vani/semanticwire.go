@@ -665,14 +665,15 @@ func notRun(rep semanticReport, why string, err error) semanticReport {
 // scored first), freshness as the tiebreak. Order only (Rule 7): a warm that
 // the budget cuts short leaves the lowest-ranked postings for the next one.
 func warmOrder(cfg config.Config) []orderOption {
-	return warmOrderFor(cfg, "", nil, nil)
+	return warmOrderFor(cfg, "", nil, nil, nil)
 }
 
 // warmOrderFor is warmOrder backed by the shared RankContext factory so warm
 // ordering and vector-log eviction priorities apply fitted weights, calibration,
-// user marks, kbmatch, and manual readings alongside config rules.
-func warmOrderFor(cfg config.Config, stateDir string, mk map[posting.Key]marks.Mark, warnf func(string, ...any)) []orderOption {
-	built := newRankContext(cfg, stateDir, nil, mk, rankContextOpts{IncludeSemantic: false})
+// user marks, kbmatch, manual readings, target keyword hits, and BelowStaff
+// alongside config rules.
+func warmOrderFor(cfg config.Config, stateDir string, all []ledger.Record, mk map[posting.Key]marks.Mark, warnf func(string, ...any)) []orderOption {
+	built := newRankContext(cfg, stateDir, all, mk, rankContextOpts{IncludeSemantic: false})
 	if warn := built.warningString(); warn != "" && warnf != nil {
 		warnf("warm order: %s", warn)
 	}
@@ -713,7 +714,7 @@ func warmRanked(recs []ledger.Record, mk map[posting.Key]marks.Mark, cfg config.
 
 // warmRankedIn is warmRanked using stateDir for kbmatch and manual lookups.
 func warmRankedIn(recs []ledger.Record, mk map[posting.Key]marks.Mark, cfg config.Config, stateDir string, warnf func(string, ...any)) ([]semantic.Doc, map[string]float64) {
-	todo, scores := warmRecords(recs, mk, warmOrderFor(cfg, stateDir, mk, warnf)...)
+	todo, scores := warmRecords(recs, mk, warmOrderFor(cfg, stateDir, recs, mk, warnf)...)
 	return recordDocs(todo), vectorRanks(todo, scores)
 }
 
@@ -888,7 +889,7 @@ func (w *wired) warmBeforeAdvance(ctx context.Context, recs []ledger.Record, dro
 		w.warnf("before advance: marks could not be read: %s", oneLine(merr.Error(), maxStageNote))
 		mk = nil
 	}
-	warmOpts := warmOrderFor(w.cfg, w.stateDir, mk, w.warnf)
+	warmOpts := warmOrderFor(w.cfg, w.stateDir, recs, mk, w.warnf)
 	var ranks map[string]float64
 	if merr == nil {
 		todo, scores := warmRecords(recs, mk, warmOpts...)
@@ -906,11 +907,12 @@ func (w *wired) warmBeforeAdvance(ctx context.Context, recs []ledger.Record, dro
 
 // advanceOrder is the order option that ranks the advance phase with the shared
 // RankContext (fitted weights, calibration, marks, kbmatch, manual readings,
-// and employer/title rules), including knowledge-base similarity when semantic
-// matching is on and cached (otherwise using the semantic prior).
-func (w *wired) advanceOrder() orderOption {
+// target keyword hits, BelowStaff, and employer/title rules), including
+// knowledge-base similarity when semantic matching is on and cached (otherwise
+// using the semantic prior).
+func (w *wired) advanceOrder(all []ledger.Record) orderOption {
 	mk := readMarksForRanking(w.stateDir, w.warnf)
-	built := newRankContext(w.cfg, w.stateDir, nil, mk, rankContextOpts{IncludeSemantic: true})
+	built := newRankContext(w.cfg, w.stateDir, all, mk, rankContextOpts{IncludeSemantic: true})
 	if warn := built.warningString(); warn != "" {
 		w.warnf("advance order: %s", warn)
 	}
@@ -1061,6 +1063,7 @@ func digestOptions(cfg config.Config, stateDir string) (digest.Options, string) 
 		Semantic:            built.rc.Semantic,
 		Rules:               built.rc.DropRules,
 		TitleRank:           built.rc.TitleRank,
+		BelowStaff:          built.rc.BelowStaff,
 		KBMatch:             built.rc.KBMatch,
 		AgeNeutral:          built.rc.AgeNeutral,
 		HalfLifeDays:        built.rc.HalfLifeDays,

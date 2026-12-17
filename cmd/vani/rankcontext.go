@@ -1,14 +1,20 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/expyears"
+	"github.com/bharathvbcr/Vani/internal/jobfacts"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
+	"github.com/bharathvbcr/Vani/internal/jobview"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/track"
 )
 
 // rankContextOpts configures optional inputs and resident/memoized lookup
@@ -70,9 +76,23 @@ func newRankContext(cfg config.Config, stateDir string, all []ledger.Record, mk 
 	}
 	out.rc.HalfLifeDays = halfLife
 	out.rc.Target, out.rc.Hits = opts.Target, opts.Hits
-	out.rc.BelowStaff = opts.BelowStaff
+	if opts.BelowStaff != nil {
+		out.rc.BelowStaff = opts.BelowStaff
+	} else {
+		out.rc.BelowStaff = belowStaffLookup(stateDir)
+	}
 
 	if opts.ConfigErr == nil {
+		if opts.Hits == nil && !track.Blank(cfg.TargetSummary) {
+			tm, err := jobinsight.NewTargetMatcher(nil, cfg.TargetSummary, all, func(r ledger.Record) bool {
+				return !r.BodyEvicted && (jobview.InView("all", r, mk[r.Key]) || r.Status == posting.Live)
+			})
+			if err != nil {
+				out.addWarning("target keywords: " + oneLine(err.Error(), 200))
+			} else {
+				out.rc.Target, out.rc.Hits = tm.HasTarget(), tm.Hits
+			}
+		}
 		profile := opts.Profile
 		if profile == nil {
 			profile = onceProfile(cfg)
@@ -119,6 +139,60 @@ func newRankContext(cfg config.Config, stateDir string, all []ledger.Record, mk 
 	}
 
 	return out
+}
+
+// belowStaffLookup returns the default jobinsight.RankContext.BelowStaff
+// callback when a caller does not supply a resident-memoized override: it
+// evaluates expyears.BelowStaff directly on resident descriptions, and for
+// evicted-body records lazily consults the stored jobfacts cache using body
+// fingerprints from the ledger reader (closing the events file handle
+// immediately after folding).
+func belowStaffLookup(stateDir string) func(ledger.Record) (string, bool) {
+	var (
+		once  sync.Once
+		store *jobfacts.Store
+		rd    *ledger.Reader
+	)
+	load := func() {
+		if stateDir == "" {
+			return
+		}
+		v, err := jobinsight.Default()
+		if err != nil {
+			return
+		}
+		s := jobfacts.Open(filepath.Join(stateDir, "readmodel", "jobfacts"), jobfacts.Version(v))
+		if s.Len() == 0 {
+			return
+		}
+		r, err := ledger.OpenReader(filepath.Join(stateDir, "ledger"), ledger.ReaderOptions{
+			Checkpoint: filepath.Join(stateDir, "readmodel", "ledger.checkpoint"),
+		})
+		if err != nil {
+			return
+		}
+		_ = r.Close() // keep only in-memory body fingerprints; release file handle
+		store = s
+		rd = r
+	}
+	return func(r ledger.Record) (string, bool) {
+		if !r.BodyEvicted {
+			return expyears.BelowStaff(r.Posting.Description)
+		}
+		once.Do(load)
+		if store == nil || rd == nil {
+			return "", false
+		}
+		fp, ok := rd.BodyFP(r.Key)
+		if !ok {
+			return "", false
+		}
+		f, ok := store.Get(r.Key, jobfacts.InputOf(r.Posting, fp))
+		if !ok {
+			return "", false
+		}
+		return f.StaffLevel, f.StaffLevel != ""
+	}
 }
 
 // readMarksForRanking loads the owner's marks once for a pipeline ranking
