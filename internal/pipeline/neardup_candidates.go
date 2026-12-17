@@ -14,12 +14,36 @@ const (
 	candPriNormRole    = 3
 	candPriExactLoc    = 2
 	candPriCompatPlace = 1
+
+	// nearDupOverflowRerankCap bounds how many boundary-tier candidates a
+	// single candidateCollector.finish() call fingerprints so mega-employers
+	// with thousands of tied roles cannot exhaust NearDupDeadline.
+	nearDupOverflowRerankCap = 512
 )
 
 type rankedCandidate struct {
-	m        dupMatch
-	priority int
-	exact    bool
+	m         dupMatch
+	priority  int
+	fpOverlap int
+	exact     bool
+}
+
+// fingerprintOverlap counts shared hashes between two sorted fingerprint slices.
+func fingerprintOverlap(a, b []uint64) int {
+	n := 0
+	for i, j := 0, 0; i < len(a) && j < len(b); {
+		switch {
+		case a[i] < b[j]:
+			i++
+		case a[i] > b[j]:
+			j++
+		default:
+			n++
+			i++
+			j++
+		}
+	}
+	return n
 }
 
 // candidateCollector bounds and ranks near-duplicate candidates for both
@@ -171,6 +195,43 @@ func (c *candidateCollector) finish() (out []dupMatch, capped bool, ok bool) {
 	slices.SortFunc(c.items, func(x, y rankedCandidate) int {
 		return cmp.Or(cmp.Compare(y.priority, x.priority), cmp.Compare(y.m.score, x.m.score), cmp.Compare(x.m.j, y.m.j))
 	})
+
+	// When a single (priority, score) tier straddles the truncation boundary
+	// c.limit-1 .. c.limit, break ties within that boundary group by cached
+	// bottom-K description shingle overlap against c.subject so true twins
+	// are not discarded behind earlier same-title postings.
+	if c.limit > 0 && c.subject != nil {
+		bPri := c.items[c.limit-1].priority
+		bScore := c.items[c.limit-1].m.score
+		if c.items[c.limit].priority == bPri && c.items[c.limit].m.score == bScore {
+			lo := c.limit - 1
+			for lo > 0 && c.items[lo-1].priority == bPri && c.items[lo-1].m.score == bScore {
+				lo--
+			}
+			hi := c.limit + 1
+			for hi < len(c.items) && c.items[hi].priority == bPri && c.items[hi].m.score == bScore {
+				hi++
+			}
+			if c.stop != nil && c.stop() {
+				c.aborted = true
+				return nil, false, false
+			}
+			if subjFP := c.subject.bottomKFP(); len(subjFP) > 0 {
+				end := min(hi, lo+max(nearDupOverflowRerankCap, c.limit))
+				for idx := lo; idx < end; idx++ {
+					if c.stop != nil && c.stop() {
+						c.aborted = true
+						return nil, false, false
+					}
+					c.items[idx].fpOverlap = fingerprintOverlap(subjFP, c.recs[c.items[idx].m.j].bottomKFP())
+				}
+				slices.SortFunc(c.items[lo:hi], func(x, y rankedCandidate) int {
+					return cmp.Or(cmp.Compare(y.fpOverlap, x.fpOverlap), cmp.Compare(x.m.j, y.m.j))
+				})
+			}
+		}
+	}
+
 	out = make([]dupMatch, c.limit)
 	for idx := range c.limit {
 		out[idx] = c.items[idx].m
