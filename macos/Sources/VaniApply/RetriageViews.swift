@@ -25,7 +25,7 @@ struct RetriageSection: View {
         if retriage.isAvailable, !job.isUntriaged {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("Sonnet re-triage").font(.headline)
+                    Text("Manual re-triage").font(.headline)
                     Spacer()
                     Text("manual: you confirm the cost first").font(.caption).foregroundStyle(.secondary)
                 }
@@ -35,7 +35,7 @@ struct RetriageSection: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .cardStyle()
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Re-triage with Sonnet")
+            .accessibilityLabel("Manual re-triage")
         }
     }
 
@@ -51,8 +51,8 @@ struct RetriageSection: View {
         case .confirming:
             progress("Waiting for your confirmation…", detail: "Nothing is spent until you confirm.", stoppable: false, stopLabel: "Cancel")
         case let .running(_, cancelling):
-            progress(cancelling ? "Stopping…" : "Asking Sonnet…",
-                     detail: cancelling ? "Vani is being stopped. If Sonnet had already answered, its reading appears here."
+            progress(cancelling ? "Stopping…" : "Asking the triage model…",
+                     detail: cancelling ? "Vani is being stopped. If the triage model had already answered, its reading appears here."
                                         : "This can take up to \(Int(RetriageClient.runTimeout)) s.",
                      stoppable: !cancelling, stopLabel: "Cancel")
         case let .succeeded(_, result, at):
@@ -61,7 +61,7 @@ struct RetriageSection: View {
             failureView(failure)
             if let m = job.manualTriage { storedReading(m) }
         case .clearing:
-            progress("Clearing Sonnet's reading…", detail: "Nothing is spent.", stoppable: false, stopLabel: "Cancel")
+            progress("Clearing manual reading…", detail: "Nothing is spent.", stoppable: false, stopLabel: "Cancel")
         case let .cleared(_, result, before):
             clearedNote(result, before: before)
         }
@@ -91,14 +91,14 @@ struct RetriageSection: View {
         let stale = RetriagePresentation.staleNote(m)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Label(RetriagePresentation.header(at: m.at), systemImage: "sparkles")
+                Label(RetriagePresentation.header(at: m.at, model: m.model), systemImage: "sparkles")
                     .font(.subheadline.weight(.semibold))
                 if stale != nil { Chip(text: "out of date", tint: .orange) }
                 Spacer()
                 Button("Clear", systemImage: "xmark.circle") {
                     let request = DestructiveActionRequest(
-                        title: "Clear Sonnet\u{2019}s reading?",
-                        message: "This removes the stored Sonnet reading for this posting and returns ranking to the earlier readings. Running Sonnet again later will spend from your daily budget.",
+                        title: "Clear manual reading?",
+                        message: "This removes the stored manual reading for this posting and returns ranking to the earlier readings. Running manual triage again later will spend from your daily budget.",
                         confirmLabel: "Clear Reading"
                     ) {
                         retriage.clear(job)
@@ -112,7 +112,7 @@ struct RetriageSection: View {
                     .buttonStyle(.borderless)
                     .disabled(retriage.isBusy || retriage.otherBusy())
                     .accessibilityIdentifier("retriage.clear")
-                    .help("Remove Sonnet's reading. Ranking goes back to the readings it used before. Spends nothing.")
+                    .help("Remove the stored manual reading. Ranking goes back to the readings it used before. Spends nothing.")
             }
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 4) {
                 ForEach(RetriagePresentation.valueRows(m)) { row in
@@ -149,7 +149,7 @@ struct RetriageSection: View {
             .compactMap { $0 }
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Label(RetriagePresentation.header(at: result.after.at ?? at), systemImage: "sparkles")
+                Label(RetriagePresentation.header(at: result.after.at ?? at, model: result.after.model ?? result.model), systemImage: "sparkles")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 Button("Done") { retriage.dismiss() }
@@ -194,7 +194,7 @@ struct RetriageSection: View {
     private func clearedNote(_ result: RetriageCleared, before: Double?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
-                Label(result.hadManual == false ? "There was no manual reading to clear." : "Sonnet's reading was cleared.",
+                Label(result.hadManual == false ? "There was no manual reading to clear." : "The manual reading was cleared.",
                       systemImage: "checkmark.circle")
                 Spacer()
                 Button("Done") { retriage.dismiss() }
@@ -244,13 +244,13 @@ struct RetriageSection: View {
         let again = job.manualTriage != nil
         return VStack(alignment: .leading, spacing: 4) {
             Button { jobs.startRetriage(job) } label: {
-                Label(again ? "Re-run with Sonnet" : "Re-triage with Sonnet", systemImage: "sparkles")
+                Label(again ? "Re-run manual triage" : "Re-triage posting", systemImage: "sparkles")
             }
             .buttonStyle(.bordered)
             .controlSize(.large)
             .keyboardShortcut(shortcutEnabled ? RetriageShortcut.keyboardShortcut : nil)
             .disabled(reason != nil)
-            .help(reason ?? "Ask Sonnet to read this posting again, with the same four questions (\(RetriageShortcut.label)). It shows the cost first; nothing is spent until you confirm.")
+            .help(reason ?? "Ask the triage model to read this posting again, with the same four questions (\(RetriageShortcut.label)). It shows the cost first; nothing is spent until you confirm.")
             .accessibilityIdentifier("retriage.start")
             if let reason {
                 Text(reason).font(.caption).foregroundStyle(.secondary)
@@ -280,7 +280,7 @@ struct RetriageConfirmSheet: View {
         let job = jobs.jobs.first { $0.key == key }
         let subtitle = job.map { [$0.title, $0.company].filter { !$0.isEmpty }.joined(separator: " · ") }
         return AdaptiveModalSheet(
-            title: "Re-triage with Sonnet",
+            title: "Manual re-triage",
             subtitle: subtitle,
             minWidth: 420,
             idealWidth: 460,
@@ -311,7 +311,7 @@ struct RetriageConfirmSheet: View {
                     .accessibilityIdentifier("retriage.blocked")
             }
         } primaryAction: {
-            Button("Ask Sonnet") { jobs.retriage.confirm() }
+            Button("Ask \(RetriageWords.displayModel(dry.model))") { jobs.retriage.confirm() }
                 .keyboardShortcut(.defaultAction)
                 .disabled(!confirmation.canConfirm)
                 .accessibilityIdentifier("retriage.confirm")

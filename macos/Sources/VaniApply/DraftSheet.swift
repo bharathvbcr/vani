@@ -25,7 +25,7 @@ struct DraftSheet: View {
 
     var body: some View {
         AdaptiveSheetContainer(
-            title: "Draft an answer with Claude",
+            title: "Draft an answer",
             minWidth: 460,
             idealWidth: 620,
             minHeight: 360,
@@ -57,7 +57,7 @@ struct DraftSheet: View {
             }
             Text("Job posting (paste the description)").font(.caption).foregroundStyle(.secondary)
             AccessibleTextEditor("Job posting", text: $posting).frame(minHeight: 90).border(.separator)
-            Text("Claude sees the question, the posting and matching knowledge-base bullets. Never your name, contact details or work authorization.")
+            Text("The configured language model sees the question, the posting and matching knowledge-base bullets. Never your name, contact details or work authorization.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
@@ -105,7 +105,7 @@ struct DraftSheet: View {
         let reply = await model.draft(DraftRequest(question: question, job: job, maxWords: words))
         if let text = reply.draft {
             draft = text
-            status = "Drafted with \(reply.model ?? "Claude") from \(reply.evidence_items ?? 0) knowledge-base entries."
+            status = "Drafted with \(reply.model ?? "the configured language model") from \(reply.evidence_items ?? 0) knowledge-base entries."
         } else {
             errorMessage = message(for: reply)
         }
@@ -113,10 +113,10 @@ struct DraftSheet: View {
 
     private func message(for r: DraftReply) -> String {
         switch r.code {
-        case "budget_exhausted": "Today's Claude budget is spent (decide.daily_usd.llm in Vani's config). Try again tomorrow."
+        case "budget_exhausted": "Today's drafting budget is spent (decide.daily_usd.llm in Vani's config). Try again tomorrow."
         case "account": "anthropic-account could not start Vani with an Anthropic key: \(r.error ?? ""). Check the Anthropic account in Settings, or run `anthropic-account doctor`."
-        case "config": "Vani is not set up for drafting: \(r.error ?? ""). Check Settings ▸ Claude drafting."
-        case "timeout": "Claude did not answer in time. Try again."
+        case "config": "Vani is not set up for drafting: \(r.error ?? ""). Check Settings ▸ Vani (Jobs and drafting)."
+        case "timeout": "The configured language model did not answer in time. Try again."
         case "ungrounded": r.ungroundedText ?? "Drafting failed."
         default: r.error ?? "Drafting failed."
         }

@@ -32,6 +32,7 @@ private func resumeFake(_ t: XCTestCase, reply: String = "{}", status: Int32 = 0
     let url = dir.appendingPathComponent("vani")
     let script = """
     #!/bin/sh
+    \(fakeConfigModelsShell)
     d='\(dir.path)'
     : > "$d/argv"
     for a in "$@"; do printf '%s\\n' "$a" >> "$d/argv"; done
@@ -405,9 +406,10 @@ final class ResumeStudioClientTests: XCTestCase {
         XCTAssertEqual(f.cost, ResumeCost(usd: 0.31, complete: false, turns: 2))
         XCTAssertTrue(f.attemptRecorded)
         let text = try XCTUnwrap(ResumeWords.failure(f))
-        XCTAssertEqual(text.costNote, "Opus 5.5 was asked and charged at least $0.310, but nothing was saved; Vani recorded the attempt.")
+        XCTAssertEqual(text.costNote, "The tailoring model was asked and charged at least $0.310, but nothing was saved; Vani recorded the attempt.")
         let lost = ResumeFailure(code: "fit", message: "m", cost: ResumeCost(usd: 0.2, complete: true, turns: 1), attemptRecorded: false)
-        XCTAssertEqual(ResumeWords.failure(lost)?.costNote, "Opus 5.5 was asked and charged $0.200, but nothing was saved; Vani could not record the attempt.")
+        XCTAssertEqual(ResumeWords.failure(lost)?.costNote, "The tailoring model was asked and charged $0.200, but nothing was saved; Vani could not record the attempt.")
+        XCTAssertEqual(ResumeWords.failure(lost, model: "gemini-4-hydrogen")?.costNote, "gemini-4-hydrogen was asked and charged $0.200, but nothing was saved; Vani could not record the attempt.")
     }
 
     func testACancelIsTheOwnersStopUnlessMoneyWasSpent() throws {
@@ -571,8 +573,11 @@ final class ResumeWordsTests: XCTestCase {
         XCTAssertTrue(c.canConfirm)
         XCTAssertFalse(c.offersBase)
         XCTAssertEqual(c.priceSource, "rates")
-        XCTAssertTrue(c.sentText.hasPrefix("Sent to Opus 5.5"))
+        XCTAssertTrue(c.sentText.hasPrefix("Sent to claude-opus-5-5"))
         XCTAssertTrue(c.sentText.contains("Never your name"))
+        var unnamed = usable
+        unnamed.model = nil
+        XCTAssertTrue(ResumeWords.confirmation(for: unnamed, locale: en).sentText.hasPrefix("Sent to the tailoring model"))
         XCTAssertTrue(c.madeFromText?.contains("v2") ?? false)
 
         var unread = usable

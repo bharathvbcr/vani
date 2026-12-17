@@ -53,6 +53,7 @@ final class ResumeJobTests: XCTestCase {
         try put("use.json", use)
         let script = """
         #!/bin/sh
+        \(fakeConfigModelsShell)
         echo "$@" >> '\(f.log.path)'
         [ "$1 $2" = "jobs resume" ] || { echo '{"error":"wrong subcommand","code":"bad_request"}'; exit 1; }
         case "$3" in

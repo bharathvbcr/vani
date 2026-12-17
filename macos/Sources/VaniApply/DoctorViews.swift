@@ -13,7 +13,7 @@ struct DoctorSection: View {
     var body: some View {
         @Bindable var doctor = doctor
         Panel(title: "Pipeline doctor") {
-            Text("Opus reads the last 30 runs' records and logs for boards that read nothing without failing, and a sample of 40 dropped postings for drops made for the wrong reason. It only reports: no posting, rule or board changes.")
+            Text("The language model reads the last 30 runs' records and logs for boards that read nothing without failing, and a sample of 40 dropped postings for drops made for the wrong reason. It only reports: no posting, rule or board changes.")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             phaseView
@@ -66,7 +66,7 @@ struct DoctorSection: View {
         case let .running(cancelling):
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(cancelling ? "Stopping…" : "Opus is reading the boards and drops. This can take up to 20 minutes.")
+                Text(cancelling ? "Stopping…" : "The language model is reading the boards and drops. This can take up to 20 minutes.")
                 Spacer()
                 Button("Stop", role: .destructive) { doctor.cancel() }.disabled(cancelling)
             }

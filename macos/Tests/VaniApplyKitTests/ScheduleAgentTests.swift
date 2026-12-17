@@ -120,11 +120,12 @@ final class ScheduleAgentTests: XCTestCase {
     }
 
     func testAnAnthropicConfigWithoutTheLauncherRefusesRatherThanStartKeyless() throws {
+        let fake = try fakeConfigModelsVani(self)
         let dir = try tempDir(self)
         let cfg = dir.appendingPathComponent("config.json")
         try Data(#"{"llm":{"provider":"anthropic"}}"#.utf8).write(to: cfg)
         let settings = try settingsDir(config: cfg.path, state: dir.appendingPathComponent("state").path)
-        guard case let .cannotStart(why, log) = attempt(settings, keys: .anthropicAccount(nil), key: { nil }) else {
+        guard case let .cannotStart(why, log) = ScheduleAgent.attempt(settingsDir: settings, vaniBinary: fake, keys: .anthropicAccount(nil), keychainTimeout: 5, decisionKey: { nil }) else {
             return XCTFail("started an anthropic config with no anthropic-account")
         }
         XCTAssertTrue(why.contains("anthropic-account is not installed"), why)
@@ -134,12 +135,13 @@ final class ScheduleAgentTests: XCTestCase {
     /// Switching the decision or llm provider in Settings rewrites the config, not the settings;
     /// the daemon must still restart, because it holds the old provider's key.
     func testTheFingerprintTracksTheProvidersKeys() throws {
+        let fake = try fakeConfigModelsVani(self)
         let cfgDir = try tempDir(self)
         let cfg = cfgDir.appendingPathComponent("config.json")
         let dir = try settingsDir(config: cfg.path, state: cfgDir.appendingPathComponent("state").path)
         func fp(_ json: String) throws -> String {
             try Data(json.utf8).write(to: cfg)
-            return try XCTUnwrap(ScheduleAgent.currentFingerprint(settingsDir: dir))
+            return try XCTUnwrap(ScheduleAgent.currentFingerprint(settingsDir: dir, vaniBinary: fake))
         }
         let liquid = try fp(#"{"decide":{"openrouter_model":"liquid/d1.2-ultra"},"llm":{"provider":"anthropic"}}"#)
         let subq = try fp(#"{"decide":{"provider":"subq"},"llm":{"provider":"anthropic"}}"#)

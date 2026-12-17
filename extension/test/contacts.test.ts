@@ -863,6 +863,7 @@ describe("per-Fill contacts short-circuiting (createFillContacts)", () => {
   test("readChoice: an explicit failure_scope wins over detail; a host that names no scope is read from its model-only detail", () => {
     expect(readChoice({ status: "not_run", note: NOT_RUN_NOTE, detail: "decision", failure_scope: "store" }).failure_scope).toBe("store");
     expect(readChoice({ status: "not_run", note: NOT_RUN_NOTE, detail: "jarvis", failure_scope: "model" }).failure_scope).toBe("model");
+    expect(readChoice({ status: "not_run", note: NOT_RUN_NOTE, detail: "llm" }).failure_scope).toBe("model");
     expect(readChoice({ status: "not_run", note: NOT_RUN_NOTE, detail: "claude" }).failure_scope).toBe("model");
     expect(readChoice({ status: "not_run", note: NOT_RUN_NOTE, detail: "jarvis" }).failure_scope).toBe("store");
     expect(readChoice({ status: "not_run", note: NOT_RUN_NOTE, detail: "decision", failure_scope: "bogus" }).failure_scope).toBe("store");
@@ -953,8 +954,8 @@ describe("per-Fill contacts short-circuiting (createFillContacts)", () => {
     expect(values).toEqual(["zqfill@example.invalid"]);
   });
 
-  test("when choose returns model-only not_run (decision or claude), later choose short-circuits while later get still queries Jarvis", async () => {
-    for (const detail of ["decision", "claude"] as const) {
+  test("when choose returns model-only not_run (decision, llm, or claude), later choose short-circuits while later get still queries Jarvis", async () => {
+    for (const detail of ["decision", "llm", "claude"] as const) {
       const calls: string[] = [];
       const values: string[] = [];
       const client = createFillContacts(

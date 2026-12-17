@@ -97,7 +97,7 @@ export const DRAFT_HELP: Record<DraftCode, string> = {
   provider: "The model provider returned an error. Try again later.",
   empty_reply: "The model returned an empty draft. Try again.",
   ungrounded: ungroundedHelp(),
-  config: "Drafting isn't set up: Vani has no model or no Anthropic key configured.",
+  config: "Drafting isn't set up: Vani has no model or no model API key configured.",
   kb: "Vani couldn't read your knowledge base for evidence.",
   account: "anthropic-account couldn't start Vani with an Anthropic key. Pick an account in the Vani Apply app's Settings, or run anthropic-account doctor.",
   unsupported: "Drafting isn't available in Safari yet. Use Draft in the Vani Apply app.",

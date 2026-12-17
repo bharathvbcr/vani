@@ -82,7 +82,7 @@ struct ActivityView: View {
         case .import: "Imported a bank"
         case .export: "Exported the bank"
         case .settings: "Changed settings"
-        case .draft: "Drafted an answer with Claude"
+        case .draft: "Drafted an answer"
         case .resume: "Chose a resume for a job"
         case .cover: "Chose a cover letter for a job"
         }

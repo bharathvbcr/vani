@@ -99,6 +99,10 @@ describe("parseSuggestReply", () => {
   });
 
   test("errors and junk are failures, never suggestions", () => {
+    expect(JOB_HELP.config).toContain("model API key");
+    expect(JOB_HELP.config).not.toMatch(/Anthropic|Claude/i);
+    expect(JOB_HELP.budget_exhausted).toContain("Today's drafting budget is spent");
+    expect(JOB_HELP.budget_exhausted).not.toMatch(/Anthropic|Claude/i);
     expect(parseSuggestReply({ error: "spent", code: "budget_exhausted" }, asked)).toEqual({ ok: false, code: "budget_exhausted", error: JOB_HELP.budget_exhausted! });
     expect(parseSuggestReply({ error: "x".repeat(900), code: "weird" }, asked)).toMatchObject({ ok: false, code: "weird" });
     expect(parseSuggestReply({ error: "draft: the draft says \"73%\"", code: "ungrounded" }, asked)).toEqual({ ok: false, code: "ungrounded", error: JOB_HELP.ungrounded! });

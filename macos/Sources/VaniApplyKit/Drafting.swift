@@ -174,43 +174,12 @@ public enum AnthropicAccount {
     }
 }
 
-/// Which LLM provider Vani's config names (`llm.provider`), read leniently:
-/// only that key matters here, and judging the rest is vani's job. Nil when
-/// the file is missing, unreadable, oversized or names none, so vani runs
-/// without the launcher and reports its own config error.
+/// Minimal watchlist inspection for Adzuna board detection. Provider and key routing
+/// come from `vani config models` (`ModelSwitchClient.load()`), never duplicated here.
 public enum VaniConfig {
     static let maxBytes = 1 << 20
 
-    public static func llmProvider(configPath: String?) -> String? {
-        providers(configPath: configPath)?.llm?.provider
-    }
-
-    /// `decide.provider`: "openrouter" (also for an absent key or an unreadable config, as
-    /// vani reads it), "subq" or "gemini".
-    public static func decisionProvider(configPath: String?) -> String {
-        guard let p = providers(configPath: configPath)?.decide?.provider, !p.isEmpty else { return "openrouter" }
-        return p
-    }
-
-    /// The Keychain item and variable that carry the configured decision model's key into a
-    /// vani the app starts (cmd/vani decisionwire.go reads the same variables). An unknown
-    /// provider gets OpenRouter's, and vani then refuses the config with its own message.
-    public static func decisionKeyRoute(configPath: String?) -> ModelKeyRoute {
-        switch decisionProvider(configPath: configPath) {
-        case "subq": ModelKeyRoute(service: Keychain.subqService, envVar: "SUBQ_API_KEY")
-        case "gemini": ModelKeyRoute.aiStudio
-        default: ModelKeyRoute(service: Keychain.openRouterService, envVar: "OPENROUTER_API_KEY")
-        }
-    }
-
-    private struct ProvidersFile: Decodable {
-        struct Named: Decodable { let provider: String? }
-        let llm: Named?
-        let decide: Named?
-    }
-
-    /// The watchlist's board kinds, decoded on their own so a watchlist this reader cannot
-    /// parse never changes what `providers` says.
+    /// The watchlist's board kinds, decoded on their own so an unrelated field never breaks it.
     private struct WatchlistFile: Decodable {
         struct Board: Decodable { let ats: String? }
         let watchlist: [Board]?
@@ -223,11 +192,6 @@ public enum VaniConfig {
         guard let data = configData(configPath: configPath),
               let file = try? JSONDecoder().decode(WatchlistFile.self, from: data) else { return false }
         return file.watchlist?.contains { $0.ats == "ad" } ?? false
-    }
-
-    private static func providers(configPath: String?) -> ProvidersFile? {
-        guard let data = configData(configPath: configPath) else { return nil }
-        return try? JSONDecoder().decode(ProvidersFile.self, from: data)
     }
 
     /// The config file's bytes, at most `maxBytes`; nil when missing, unreadable or larger.
@@ -376,7 +340,7 @@ public struct DraftRunner: Sendable {
     /// Jarvis contact store state, enforced and forwarded to model-backed invocations in `prepare`.
     public let jarvis: JarvisLocation.State
     let key: KeyLookup
-    let decisionKey: KeyLookup
+    let decisionKey: KeyLookup?
     /// The Google AI Studio key, read when the config's llm.provider is gemini.
     let aiStudioKey: KeyLookup
     /// The Adzuna item ("APP_ID:APP_KEY"), read for a run when the watchlist has an Adzuna board.
@@ -421,11 +385,9 @@ public struct DraftRunner: Sendable {
         self.timeout = timeout
         self.keychainTimeout = keychainTimeout
         self.key = key
-        // nil reads the configured provider's item (VaniConfig.decisionKeyRoute), so switching
+        // nil reads the configured provider's item from `vani config models`, so switching
         // decide.provider in Settings switches the key every launch carries.
-        self.decisionKey = decisionKey ?? { [configPath] in
-            try Keychain.genericPassword(service: VaniConfig.decisionKeyRoute(configPath: configPath).service)
-        }
+        self.decisionKey = decisionKey
         self.aiStudioKey = aiStudioKey
         self.adzunaKey = adzunaKey
     }
@@ -509,13 +471,20 @@ public struct DraftRunner: Sendable {
         case refused(DraftReply)
     }
 
+    /// Queries `vani config models` once to discover active provider and key routing.
+    /// Returns nil when `vani` is missing, times out, or returns an unreadable reply so
+    /// the subsequent `vani` invocation can still run and surface its own config error.
+    private func loadModels() -> ModelChoices? {
+        try? ModelSwitchClient(vaniBinary: vaniBinary, configPath: configPath, stateDir: stateDir).load()
+    }
+
     /// The program and argv that start `vani <arguments>`: through
     /// anthropic-account when Vani's config names the anthropic provider, else
     /// vani itself. Both paths are absolute, because the child's PATH is only
     /// the system folders.
-    func command(_ arguments: [String], usesModel: Bool = true) -> Command {
+    func command(_ arguments: [String], usesModel: Bool = true, models: ModelChoices? = nil) -> Command {
         guard usesModel, case let .anthropicAccount(launcher) = keys,
-              VaniConfig.llmProvider(configPath: configPath) == "anthropic" else {
+              models?.llm.provider == "anthropic" else {
             return .run(vaniBinary, arguments)
         }
         guard let launcher, FileManager.default.isExecutableFile(atPath: launcher.path) else {
@@ -565,8 +534,10 @@ public struct DraftRunner: Sendable {
         // Jarvis PII containment.
         let needsJarvisGuard = usesModel || arguments.first == JobKind.autofill.rawValue
         if needsJarvisGuard, let broken = brokenJarvisRefusal { return .refused(broken) }
+        let needsModels = usesModel && (keys != .noKey || withDecisionKey)
+        let models = needsModels ? loadModels() : nil
         let program: URL, argv: [String]
-        switch command(arguments, usesModel: usesModel) {
+        switch command(arguments, usesModel: usesModel, models: models) {
         case let .refused(f): return .refused(f)
         case let .run(p, a): (program, argv) = (p, a)
         }
@@ -578,7 +549,7 @@ public struct DraftRunner: Sendable {
         }
         // A job that calls no model gets no model key, workspace or decision key.
         var outcome = KeyOutcome.notRequested
-        if usesModel, let failure = addKeys(to: &env, withDecisionKey: withDecisionKey, outcome: &outcome) { return .refused(failure) }
+        if usesModel, let failure = addKeys(to: &env, withDecisionKey: withDecisionKey, models: models, outcome: &outcome) { return .refused(failure) }
         addAdzunaKey(to: &env, arguments: arguments)
         return .launch(Launch(program: program, arguments: argv, environment: env, decisionKey: outcome))
     }
@@ -652,7 +623,7 @@ public struct DraftRunner: Sendable {
     }
 
     /// The model keys a job that spends budget is given; a reply when the Keychain read failed.
-    private func addKeys(to env: inout [String: String], withDecisionKey: Bool, outcome: inout KeyOutcome) -> DraftReply? {
+    private func addKeys(to env: inout [String: String], withDecisionKey: Bool, models: ModelChoices?, outcome: inout KeyOutcome) -> DraftReply? {
         if keys == .noKey {
             do {
                 if let k = try Self.bounded(key, seconds: keychainTimeout), !k.isEmpty {
@@ -663,18 +634,22 @@ public struct DraftRunner: Sendable {
             }
         }
         if let workspace, !workspace.isEmpty { env["ANTHROPIC_WORKSPACE_ID"] = workspace }
-        // A gemini llm needs the AI Studio key: without it every model call fails, so the launch
-        // is refused here with the fix rather than started keyless. The app is its one reader,
-        // as for the decision key below. `.noKey` (the host's --no-keychain) reads no Keychain
-        // item for the llm, as it reads none for Anthropic.
-        if keys != .noKey, VaniConfig.llmProvider(configPath: configPath) == "gemini" {
+        // An LLM provider backed by a login Keychain item (such as Google AI Studio) needs its
+        // key before starting: without it every model call fails, so the launch is refused here
+        // with the fix rather than started keyless. `.noKey` (the host's --no-keychain) reads no
+        // Keychain item for the llm.
+        if keys != .noKey, let llmRoute = models?.llmKeyRoute {
             env["VANI_NO_KEYCHAIN"] = "1"
+            let lookup: KeyLookup = llmRoute.service == Keychain.geminiService
+                ? aiStudioKey
+                : { try Keychain.genericPassword(service: llmRoute.service) }
+            let providerLabel = models?.activeLLMProvider?.label ?? models?.llm.provider ?? "the configured language model"
             do {
-                guard let k = try Self.bounded(aiStudioKey, seconds: keychainTimeout),
+                guard let k = try Self.bounded(lookup, seconds: keychainTimeout),
                       !k.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    return .failure("keychain", "Vani's config uses Google AI Studio (llm.provider gemini), and there is no AI Studio key in the login Keychain (\(Keychain.geminiService)). Paste one in Settings.")
+                    return .failure("keychain", "Vani's config uses \(providerLabel) (llm.provider \(models?.llm.provider ?? "")), and there is no API key in the login Keychain (\(llmRoute.service)). Paste one in Settings.")
                 }
-                env[ModelKeyRoute.aiStudio.envVar] = k
+                env[llmRoute.envVar] = k
             } catch {
                 return .failure("keychain", String(describing: error))
             }
@@ -687,12 +662,13 @@ public struct DraftRunner: Sendable {
             // ask the Keychain again behind it (a second prompt, from another binary, after a
             // refusal; cmd/vani/keychain.go honours the variable).
             env["VANI_NO_KEYCHAIN"] = "1"
-            let route = VaniConfig.decisionKeyRoute(configPath: configPath)
+            let route = models?.decisionKeyRoute ?? ModelSwitchClient.fallbackDecisionKeyRoute
+            let lookup: KeyLookup = decisionKey ?? { try Keychain.genericPassword(service: route.service) }
             do {
                 if let held = env[route.envVar], !held.isEmpty {
-                    // The Gemini decision model shares the AI Studio key just read for the llm.
+                    // A decision provider that shares a key with the llm (e.g. Gemini) reuses it.
                     outcome = .present
-                } else if let k = try Self.bounded(decisionKey, seconds: keychainTimeout),
+                } else if let k = try Self.bounded(lookup, seconds: keychainTimeout),
                    !k.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     env[route.envVar] = k
                     outcome = .present

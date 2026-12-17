@@ -134,10 +134,10 @@ struct ApplyKitView: View {
             } else if case let .ready(c) = answers {
                 Text(c.line).font(.caption).foregroundStyle(.secondary)
             }
-            Button("Draft an answer with Claude…") { drafting = true }
+            Button("Draft an answer…") { drafting = true }
                 .controlSize(.small)
                 .disabled(model == nil || model?.storeError != nil)
-                .help("Draft a long free-text answer with Claude from this posting, then save it as a review-flagged answer")
+                .help("Draft a long free-text answer from this posting, then save it as a review-flagged answer")
         case 2:
             Text(ApplyKit.resumeNote).font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

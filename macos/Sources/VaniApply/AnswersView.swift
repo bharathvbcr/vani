@@ -77,7 +77,7 @@ struct AnswersView: View {
             ToolbarItemGroup {
                 Text("\(model.answers.count) answers · \(model.bankBytes / 1000) KB")
                     .foregroundStyle(.secondary).font(.callout)
-                Button { drafting = true } label: { Label("Draft with Claude", systemImage: "sparkles") }
+                Button { drafting = true } label: { Label("Draft an answer", systemImage: "sparkles") }
                     .disabled(model.storeError != nil)
                 Button { adding = true } label: { Label("Add Answer", systemImage: "plus") }
                     .disabled(model.storeError != nil)
