@@ -19,8 +19,10 @@
 //     most 30 rows. The reach can be smaller: on 2026-11-25 "machine learning
 //     engineer" in Austin, TX, posted within 7 days (meta.total 82), served
 //     new rows at offsets 0 and 5 and repeated offset 5's rows at every offset
-//     from 10 to 25, so that search reached 10 rows. A page that adds fewer
-//     than 5 new rows ends the term, which covers both. meta.total is an estimate that drifts between calls (920,
+//     from 10 to 25, so that search reached 10 rows. An empty page, a short
+//     page, or a page with zero new rows ends the term, which covers both
+//     without stopping on a shifted full page. meta.total is an estimate that
+//     drifts between calls (920,
 //     921, 919) and some filters raised it (845 to 1,054 with FULL_TIME,
 //     although every row served did match the filter), so it is read for
 //     Stats.Matched only, never to decide whether the listing is complete.
@@ -381,10 +383,10 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 }
 
 // search reads one term's window: offsets 0, 5, ..., MaxOffset, ending early
-// at a page with no rows, a page that adds fewer than PageSize new rows (a
-// short page, or one that repeats rows already read, which is how an offset
-// past the window answers), or NO_RESULTS. total is the first call's
-// meta.total. requests counts the calls made.
+// at an empty page, a short page (fewer than PageSize rows), a page with zero
+// new rows (which is how an offset past the window answers), or NO_RESULTS. A
+// full page that overlaps earlier rows still advances to the next offset.
+// total is the first call's meta.total. requests counts the calls made.
 func search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, q query, term string, requests *int) ([]srcutil.DecodedRow[row], int, error) {
 	var out []srcutil.DecodedRow[row]
 	seen := map[string]bool{}
@@ -422,7 +424,7 @@ func search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, q query
 			out = append(out, r)
 			added++
 		}
-		if added < PageSize {
+		if len(rep.Results) < PageSize || added == 0 {
 			break
 		}
 	}
