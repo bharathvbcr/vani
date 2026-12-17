@@ -24,15 +24,10 @@ const notesBudgetFile = "jev-notes.json"
 // shared fixture and the target summary). A reading is inherited only under
 // the same id, so changing a model, a backend order or the summary re-asks.
 //
-// It does not name the Lappi model's version, and cannot: the config locates
-// Lappi only by its socket, and neither the decide contract's Answer nor its
-// LappiCalib carries a version, so nothing at the call site knows which
-// checkpoint answered. After a Lappi retrain a stored Lappi score is judged
-// against the current min_lappi_score as if the same model had made it (the
-// read cache has the same blind spot). Naming a version needs the decide
-// contract to carry one; adding a placeholder here would change every id and
-// discard every cached reading for no information. Lappi serves no slot live
-// today.
+// When decide.lappi.model_version is set, it is appended to the lappi= token
+// so retrains invalidate cached Lappi readings without changing the decide
+// wire contract. Leaving model_version empty keeps the legacy id byte-identical
+// so live caches are not invalidated on upgrade.
 func triageModelID(cfg config.Config) string {
 	h := sha256.New()
 	h.Write(jdtriage.FixtureJSON)
@@ -69,6 +64,9 @@ func triageModelID(cfg config.Config) string {
 		// every cached reading would be discarded.
 		if ps := l.PromotedSlots(); len(ps) > 0 && !l.Primary {
 			lappi = "slots:" + strings.Join(ps, "+")
+		}
+		if v := strings.TrimSpace(l.ModelVersion); v != "" {
+			lappi += "@" + v
 		}
 	}
 	// OpenRouter keeps the bare model, byte-identical with every cached id;

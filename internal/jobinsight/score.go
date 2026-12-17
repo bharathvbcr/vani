@@ -498,13 +498,17 @@ func (w Weights) conf(slot string, s Slot) float64 {
 // calibrated is s's confidence under its (backend, slot) Calibration, falling
 // back to the backend-level triage Calibration only for known triage slots
 // (jdtriage.IsTriageSlot). At most two map lookups run on the scoring path;
-// KBMatch and other non-triage slots never read triage calibration.
+// KBMatch and other non-triage slots may use an explicit SlotCalibration entry
+// but never inherit triage-wide backend Calibration.
 func (w Weights) calibrated(slot string, s Slot) (float64, bool) {
-	if !s.Answered || s.Backend == "" || !isTriageSlot(slot) {
+	if !s.Answered || s.Backend == "" {
 		return 0, false
 	}
 	if cal, ok := w.SlotCalibration[CalibrationKey{Backend: s.Backend, Slot: slot}]; ok {
 		return cal.Conf(s.P, s.HasP)
+	}
+	if !isTriageSlot(slot) {
+		return 0, false
 	}
 	cal, ok := w.Calibration[s.Backend]
 	if !ok {

@@ -3,10 +3,12 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/resume"
@@ -658,5 +660,127 @@ func TestAdvanceUnknownKeyAndCancel(t *testing.T) {
 	cancel()
 	if err := r.Advance(c, k); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestDropPolicyPlattCalibration(t *testing.T) {
+	lappi := func(v string, score float64) decide.SlotReading {
+		return decide.SlotReading{Reading: decide.Answered, Value: v, Lappi: &decide.LappiCalib{Score: score}}
+	}
+
+	// Overconfident raw p=0.95 calibrated down to ~0.73 (A=1, B=-1.9459 -> logit(0.95)-1.9459 ≈ 1.0 -> sigmoid ≈ 0.731)
+	// Underconfident raw p=0.80 calibrated up to ~0.95 (A=1, B=+1.558 -> logit(0.80)+1.558 ≈ 2.944 -> sigmoid ≈ 0.950)
+	overconf := jobinsight.Calibration{A: 1.0, B: -2.0, UsesP: true}
+	boost := jobinsight.Calibration{A: 1.0, B: 2.0, UsesP: true}
+	invalidCal := jobinsight.Calibration{A: -1.0, B: 0, UsesP: true}
+
+	pol := DropPolicy{
+		OpenRouter: "d1-ultra",
+		Rules: []DropRule{
+			{Slot: "remote", Values: []string{"onsite"}, MinOpenRouterProb: 0.9, MinLappiScore: 0.8},
+			{Slot: "seniority", Values: []string{"staff_plus"}, MinOpenRouterProb: 0.9, MinLappiScore: 0.8},
+		},
+		Calibration: map[string]jobinsight.Calibration{
+			"d1-ultra": boost,    // backend fallback boosts 0.80 -> >0.95
+			"lappi":    overconf, // backend fallback suppresses 0.90 -> <0.80
+			"llm":      boost,    // llm must still never drop
+			"local":    boost,    // local shadow must still never drop
+		},
+		SlotCalibration: map[jobinsight.CalibrationKey]jobinsight.Calibration{
+			{Backend: "d1-ultra", Slot: "remote"}: overconf, // overrides backend boost for remote
+			{Backend: "lappi", Slot: "seniority"}: boost,    // overrides backend suppression for seniority
+		},
+	}
+
+	// OpenRouter: slot calibration suppresses overconfident raw p=0.95 below 0.90 -> Triaged (not dropped).
+	if st, reason := pol.Evaluate(decide.Answer{
+		Backend: "d1-ultra",
+		Slots: map[string]decide.SlotReading{
+			"remote":    jev("onsite", 0.95),
+			"seniority": jev("mid", 0.95),
+		},
+	}); st != posting.Triaged {
+		t.Errorf("openrouter slot cal suppression: got %s (%s), want Triaged", st, reason)
+	}
+
+	// OpenRouter: seniority has no slot calibration, falls back to backend boost (raw p=0.80 -> cal>0.95 >= 0.90 -> Dropped).
+	if st, reason := pol.Evaluate(decide.Answer{
+		Backend: "d1-ultra",
+		Slots: map[string]decide.SlotReading{
+			"remote":    jev("remote", 0.95),
+			"seniority": jev("staff_plus", 0.80),
+		},
+	}); st != posting.Dropped || !strings.Contains(reason, "cal=") {
+		t.Errorf("openrouter backend fallback boost: got %s (%s), want Dropped with cal=", st, reason)
+	}
+
+	// Lappi: remote falls back to backend suppression (raw score=0.90 -> cal<0.80 -> Triaged).
+	if st, reason := pol.Evaluate(decide.Answer{
+		Backend: "lappi",
+		Slots: map[string]decide.SlotReading{
+			"remote":    lappi("onsite", 0.90),
+			"seniority": lappi("mid", 0.90),
+		},
+	}); st != posting.Triaged {
+		t.Errorf("lappi backend fallback suppression: got %s (%s), want Triaged", st, reason)
+	}
+
+	// Lappi: seniority uses slot calibration boost (raw score=0.60 -> cal>0.80 -> Dropped).
+	if st, reason := pol.Evaluate(decide.Answer{
+		Backend: "lappi",
+		Slots: map[string]decide.SlotReading{
+			"remote":    lappi("remote", 0.90),
+			"seniority": lappi("staff_plus", 0.60),
+		},
+	}); st != posting.Dropped || !strings.Contains(reason, "lappi cal=") {
+		t.Errorf("lappi slot cal boost: got %s (%s), want Dropped with lappi cal=", st, reason)
+	}
+
+	// Rule 7: llm and local never drop even when Calibration entries exist for them.
+	for _, b := range []string{"llm", "local"} {
+		if st, reason := pol.Evaluate(decide.Answer{
+			Backend: b,
+			Slots: map[string]decide.SlotReading{
+				"remote":    jev("onsite", 0.99),
+				"seniority": jev("staff_plus", 0.99),
+			},
+		}); st != posting.Triaged {
+			t.Errorf("backend %s dropped despite Rule 7: %s (%s)", b, st, reason)
+		}
+	}
+
+	// Rule 7: missing or outaged ruled slot stays Unsure even with calibration configured.
+	if st, _ := pol.Evaluate(decide.Answer{
+		Backend: "d1-ultra",
+		Slots: map[string]decide.SlotReading{
+			"remote": {Reading: decide.Unavailable},
+		},
+	}); st != posting.Unsure {
+		t.Errorf("unavailable ruled slot with calibration: got %s, want Unsure", st)
+	}
+
+	// Invalid calibration falls back to raw probability comparison.
+	rawFallback := DropPolicy{
+		OpenRouter: "d1-ultra",
+		Rules:      []DropRule{{Slot: "remote", Values: []string{"onsite"}, MinOpenRouterProb: 0.9, MinLappiScore: 0.8}},
+		Calibration: map[string]jobinsight.Calibration{
+			"d1-ultra": invalidCal,
+			"lappi":    {A: 1, B: math.NaN(), UsesP: true},
+		},
+		SlotCalibration: map[jobinsight.CalibrationKey]jobinsight.Calibration{
+			{Backend: "d1-ultra", Slot: "remote"}: invalidCal,
+		},
+	}
+	if st, reason := rawFallback.Evaluate(decide.Answer{
+		Backend: "d1-ultra",
+		Slots:   map[string]decide.SlotReading{"remote": jev("onsite", 0.95)},
+	}); st != posting.Dropped || !strings.Contains(reason, "d1-ultra p=0.950") {
+		t.Errorf("invalid cal raw fallback (openrouter): got %s (%s), want Dropped with raw p", st, reason)
+	}
+	if st, reason := rawFallback.Evaluate(decide.Answer{
+		Backend: "lappi",
+		Slots:   map[string]decide.SlotReading{"remote": lappi("onsite", 0.85)},
+	}); st != posting.Dropped || !strings.Contains(reason, "lappi score=0.850") {
+		t.Errorf("invalid cal raw fallback (lappi): got %s (%s), want Dropped with raw score", st, reason)
 	}
 }

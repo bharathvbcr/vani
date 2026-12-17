@@ -159,3 +159,52 @@ func TestCalibrationSlotPrecedenceAndKBMatchIsolation(t *testing.T) {
 	wantGate := (1 - w.PenaltyStrength*0.6) * (1 - w.PenaltyStrength*0.8)
 	near("BlendOf Penalties gate", res.Gate, wantGate)
 }
+
+func TestCalibrationKBMatchSlotOnly(t *testing.T) {
+	w := DefaultWeights()
+	w.Calibration = map[string]Calibration{
+		"d1-ultra": {B: math.Log(0.6 / 0.4)}, // triage-wide backend fallback: 0.6
+	}
+	w.SlotCalibration = map[CalibrationKey]Calibration{
+		{Backend: "d1-ultra", Slot: "kb_match"}: {B: math.Log(0.85 / 0.15)}, // explicit kb_match slot curve: 0.85
+	}
+
+	near := func(name string, got, want float64) {
+		t.Helper()
+		if math.Abs(got-want) > 1e-12 {
+			t.Errorf("%s: got %.15f, want %.15f", name, got, want)
+		}
+	}
+
+	s := Slot{Value: "core", Answered: true, HasP: true, P: 0.95, Backend: "d1-ultra"}
+	if got, ok := w.calibrated("kb_match", s); !ok || math.Abs(got-0.85) > 1e-12 {
+		t.Fatalf("calibrated(kb_match) = (%v, %v), want (0.85, true)", got, ok)
+	}
+	near("kb_match conf uses SlotCalibration", w.conf("kb_match", s), 0.85)
+
+	// Through ScoreWith: kb_match factor receives the calibrated confidence (0.85).
+	in := Inputs{
+		RoleFit:  Slot{Value: "strong_fit", Answered: true, HasP: true, P: 0.95, Backend: "d1-ultra"},
+		KBMatch:  s,
+		AgeKnown: true,
+	}
+	res := ScoreWith(in, w)
+	var kbC float64
+	for _, f := range res.Factors {
+		if f.Name == "kb_match" {
+			kbC = f.Conf
+		}
+	}
+	near("ScoreWith kb_match conf", kbC, 0.85)
+
+	// Invalid SlotCalibration for kb_match must NOT fall back to triage-wide Calibration.
+	wBad := DefaultWeights()
+	wBad.Calibration = w.Calibration
+	wBad.SlotCalibration = map[CalibrationKey]Calibration{
+		{Backend: "d1-ultra", Slot: "kb_match"}: {A: -1, B: 0, UsesP: true},
+	}
+	if _, ok := wBad.calibrated("kb_match", s); ok {
+		t.Fatal("invalid kb_match SlotCalibration should return ok=false")
+	}
+	near("invalid kb_match SlotCalibration falls back to raw P", wBad.conf("kb_match", s), 0.95)
+}

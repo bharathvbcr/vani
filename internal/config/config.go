@@ -559,6 +559,10 @@ type Lappi struct {
 	// other slots keep the arrangement they have (shadow, or the chain alone).
 	// Exclusive with Primary; every name must be a triage slot.
 	PrimarySlots []string `json:"primary_slots,omitempty"`
+	// ModelVersion optionally tags the Lappi checkpoint version (for example
+	// "v2" or a checkpoint hash) so triageModelID isolates cached readings
+	// across retrains. Empty keeps the legacy cache key byte-identical.
+	ModelVersion string `json:"model_version,omitempty"`
 }
 
 // PromotedSlots returns the slots routed to Lappi first under PrimarySlots, in
@@ -1751,6 +1755,13 @@ func (c Config) Validate() error {
 		}
 		if l.TimeoutMS < 0 || l.TimeoutMS > MaxLappiTimeoutMS {
 			add("decide.lappi.timeout_ms %d must be within 0..%d", l.TimeoutMS, MaxLappiTimeoutMS)
+		}
+		if l.ModelVersion != "" {
+			if len(l.ModelVersion) > 128 || strings.ContainsFunc(l.ModelVersion, func(r rune) bool {
+				return unicode.IsControl(r) || unicode.IsSpace(r) || r == ';'
+			}) {
+				add("decide.lappi.model_version %.64q must be at most 128 bytes with no spaces, semicolons, or control characters", l.ModelVersion)
+			}
 		}
 		slotsOK := true
 		if len(l.PrimarySlots) > 0 {

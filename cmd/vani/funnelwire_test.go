@@ -140,3 +140,46 @@ func TestOrderAdvanceSendsDeferredNotesLast(t *testing.T) {
 		t.Fatalf("order %v, want %s", got, want)
 	}
 }
+
+func TestTriageModelIDLappiModelVersion(t *testing.T) {
+	base := config.Default()
+	base.TargetSummary = "ML systems"
+
+	// Empty ModelVersion must stay byte-identical to legacy token format.
+	for _, tc := range []struct {
+		name      string
+		lappi     *config.Lappi
+		wantToken string
+	}{
+		{"shadow", &config.Lappi{}, ";lappi=shadow;"},
+		{"primary", &config.Lappi{Primary: true}, ";lappi=primary;"},
+		{"primary_slots", &config.Lappi{PrimarySlots: []string{"role_fit"}}, ";lappi=slots:role_fit;"},
+	} {
+		cEmpty := base
+		cEmpty.Decide.Lappi = tc.lappi
+		idEmpty := triageModelID(cEmpty)
+		if !strings.Contains(idEmpty, tc.wantToken) {
+			t.Errorf("%s empty model_version: got %q, want %q", tc.name, idEmpty, tc.wantToken)
+		}
+
+		cV1 := base
+		l1 := *tc.lappi
+		l1.ModelVersion = "v1"
+		cV1.Decide.Lappi = &l1
+		idV1 := triageModelID(cV1)
+
+		cV2 := base
+		l2 := *tc.lappi
+		l2.ModelVersion = "v2"
+		cV2.Decide.Lappi = &l2
+		idV2 := triageModelID(cV2)
+
+		if idV1 == idEmpty || idV2 == idEmpty || idV1 == idV2 {
+			t.Errorf("%s model_version did not isolate ids: empty=%q v1=%q v2=%q", tc.name, idEmpty, idV1, idV2)
+		}
+		wantV1 := strings.TrimSuffix(tc.wantToken, ";") + "@v1;"
+		if !strings.Contains(idV1, wantV1) {
+			t.Errorf("%s v1 token: got %q, want %q", tc.name, idV1, wantV1)
+		}
+	}
+}
