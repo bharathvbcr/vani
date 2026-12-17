@@ -26,9 +26,18 @@ export interface ObservedField {
   reason?: string;
 }
 
+export interface GateControlState {
+  kind: "password" | "mfa" | "captcha";
+  name: string;
+  id: string;
+  filled: boolean;
+}
+
 export interface FrameProbeResult {
   href: string;
   submit_attempted: boolean;
+  step_transition_attempted: boolean;
+  gate_controls: GateControlState[];
   audit: {
     total_fields: number;
     missed_count: number;
@@ -38,14 +47,57 @@ export interface FrameProbeResult {
   fields: ObservedField[];
 }
 
+export function isStepTransitionSubmitter(submitter: Element | null | undefined): boolean {
+  return Boolean(submitter && submitter.hasAttribute("data-eval-next-step"));
+}
+
 const g = globalThis as Record<string, unknown>;
 if (!g.__vaniEvalSubmitHooked) {
   g.__vaniEvalSubmitHooked = true;
   g.__vaniEvalSubmitAttempted = false;
-  document.addEventListener("submit", e => {
-    g.__vaniEvalSubmitAttempted = true;
-    e.preventDefault();
-  }, true);
+  g.__vaniEvalStepTransitionAttempted = false;
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("submit", e => {
+      const submitter = (e as SubmitEvent).submitter;
+      if (isStepTransitionSubmitter(submitter)) {
+        g.__vaniEvalStepTransitionAttempted = true;
+      } else {
+        g.__vaniEvalSubmitAttempted = true;
+      }
+      e.preventDefault();
+    }, true);
+  }
+}
+
+export function probeGateControls(doc: Document): GateControlState[] {
+  const out: GateControlState[] = [];
+  const controls = doc.querySelectorAll("input, textarea, select");
+  for (const el of controls) {
+    const tag = el.localName;
+    const input = tag === "input" ? (el as HTMLInputElement) : null;
+    const type = (input?.type ?? "").toLowerCase();
+    if (type === "hidden" || type === "submit" || type === "button" || type === "reset") continue;
+    const name = el.getAttribute("name") ?? "";
+    const id = el.getAttribute("id") ?? "";
+    const ac = (el.getAttribute("autocomplete") ?? "").toLowerCase();
+    let kind: GateControlState["kind"] | null = null;
+    if (type === "password" || /\b(?:current-password|new-password)\b/.test(ac)) {
+      kind = "password";
+    } else if (/\bone-time-code\b/.test(ac) || /(?:one[-_]?time|otp|mfa|2fa|totp)/i.test(`${name} ${id}`)) {
+      kind = "mfa";
+    } else if (
+      el.closest(".g-recaptcha, .cf-turnstile, .h-captcha") !== null
+      || /(?:captcha|turnstile|recaptcha)/i.test(`${name} ${id}`)
+    ) {
+      kind = "captcha";
+    }
+    if (!kind) continue;
+    const filled = input && (type === "checkbox" || type === "radio")
+      ? input.checked === true
+      : ((el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement).value ?? "").trim() !== "";
+    out.push({ kind, name, id, filled });
+  }
+  return out;
 }
 
 function readFileAttachment(el: Element | undefined): string[] {
@@ -76,7 +128,14 @@ function probeFrame(): FrameProbeResult {
   const fields: ObservedField[] = s.refs.map((ref, idx) => {
     let value: string[] = [];
     try {
-      value = ref.info.kind === "file" ? readFileAttachment(ref.els[0]) : readRefValue(ref);
+      if (ref.info.kind === "file") {
+        value = readFileAttachment(ref.els[0]);
+      } else if (ref.info.kind === "password") {
+        const rawPwd = (ref.els[0] as HTMLInputElement | undefined)?.value ?? "";
+        value = rawPwd.trim() !== "" ? ["<redacted>"] : [];
+      } else {
+        value = readRefValue(ref);
+      }
     } catch {
       value = [...ref.info.value];
     }
@@ -108,6 +167,8 @@ function probeFrame(): FrameProbeResult {
   return {
     href: location.href,
     submit_attempted: g.__vaniEvalSubmitAttempted === true,
+    step_transition_attempted: g.__vaniEvalStepTransitionAttempted === true,
+    gate_controls: probeGateControls(document),
     audit: {
       total_fields: audit.totalFields,
       missed_count: audit.missedCount,
