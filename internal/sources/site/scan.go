@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"html"
 	"mime"
 	"net/url"
 	"regexp"
@@ -16,32 +15,13 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/egress"
-	"github.com/bharathvbcr/Vani/internal/sources/htmltext"
+	"github.com/bharathvbcr/Vani/internal/sources/htmlscan"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
-
-const maxAnchorText = 2000
 
 type htmlLink struct {
 	href string
 	text string
-}
-
-type iconLink struct {
-	href string
-	rel  string
-	typ  string
-}
-
-type scannedPage struct {
-	links      []htmlLink
-	iframes    []string
-	icons      []iconLink
-	title      string
-	ogSiteName string
-	baseHref   string
-	hasBase    bool
-	truncated  string
 }
 
 type scanResult struct {
@@ -155,19 +135,27 @@ func scanSitePages(
 			out.notes = append(out.notes, fmt.Sprintf("homepage %s returned HTTP %d", homeURL, status))
 		} else {
 			out.pagesRead++
-			sc := scanHTML(string(body))
-			if sc.truncated != "" {
-				out.notes = append(out.notes, fmt.Sprintf("homepage %s truncated: %s", homeURL, sc.truncated))
+			sc := htmlscan.ExtractMetadata(bytes.NewReader(body), htmlscan.MetadataOptions{
+				CollectAnchors: true,
+				MaxBytes:       MaxHTMLBytes,
+			})
+			if sc.Truncated != "" {
+				out.notes = append(out.notes, fmt.Sprintf("homepage %s truncated: %s", homeURL, sc.Truncated))
 			}
 			// A redirected homepage's references resolve against the page
 			// that answered; homeURL stays its identity in notes and sources.
 			base := documentBase(pageURL, sc)
-			out.company = extractCompany(sc.ogSiteName, sc.title)
-			out.iconURL = selectIconURL(sc.icons, base)
+			out.company = extractCompany(sc.OGSiteName, sc.Title)
+			out.iconURL = selectIconURL(sc.Links, base)
 
-			links, iframes := resolvePageElements(sc, pageURL, base)
+			links, iframes, scripts := resolvePageElements(sc, pageURL, base)
 			for _, src := range iframes {
 				if du, ok := newDiscoveredURL(src, "iframe", homeURL); ok {
+					addURL(du)
+				}
+			}
+			for _, src := range scripts {
+				if du, ok := newDiscoveredURL(src, "script", homeURL); ok {
 					addURL(du)
 				}
 			}
@@ -250,21 +238,29 @@ func scanSitePages(
 			continue
 		}
 		out.pagesRead++
-		sc := scanHTML(string(body))
-		if sc.truncated != "" {
-			out.notes = append(out.notes, fmt.Sprintf("career page %s truncated: %s", next.url, sc.truncated))
+		sc := htmlscan.ExtractMetadata(bytes.NewReader(body), htmlscan.MetadataOptions{
+			CollectAnchors: true,
+			MaxBytes:       MaxHTMLBytes,
+		})
+		if sc.Truncated != "" {
+			out.notes = append(out.notes, fmt.Sprintf("career page %s truncated: %s", next.url, sc.Truncated))
 		}
 		base := documentBase(pageURL, sc)
 		if out.company == "" {
-			out.company = extractCompany(sc.ogSiteName, sc.title)
+			out.company = extractCompany(sc.OGSiteName, sc.Title)
 		}
 		if out.iconURL == "" {
-			out.iconURL = selectIconURL(sc.icons, base)
+			out.iconURL = selectIconURL(sc.Links, base)
 		}
 
-		links, iframes := resolvePageElements(sc, pageURL, base)
+		links, iframes, scripts := resolvePageElements(sc, pageURL, base)
 		for _, src := range iframes {
 			if du, ok := newDiscoveredURL(src, "iframe", next.url); ok {
+				addURL(du)
+			}
+		}
+		for _, src := range scripts {
+			if du, ok := newDiscoveredURL(src, "script", next.url); ok {
 				addURL(du)
 			}
 		}
@@ -399,15 +395,15 @@ func isCareerLandingURL(u *url.URL, anchorText string) bool {
 	return ok
 }
 
-func documentBase(pageURL string, sc scannedPage) string {
+func documentBase(pageURL string, sc htmlscan.PageMetadata) string {
 	pu, err := url.Parse(pageURL)
 	if err != nil {
 		return pageURL
 	}
-	if !sc.hasBase {
+	if !sc.HasBase {
 		return pageURL
 	}
-	ref, err := url.Parse(strings.TrimSpace(sc.baseHref))
+	ref, err := url.Parse(strings.TrimSpace(sc.BaseHref))
 	if err != nil {
 		return pageURL
 	}
@@ -418,28 +414,36 @@ func documentBase(pageURL string, sc scannedPage) string {
 	return abs.String()
 }
 
-func resolvePageElements(sc scannedPage, pageURL, base string) ([]htmlLink, []string) {
+func resolvePageElements(sc htmlscan.PageMetadata, pageURL, base string) ([]htmlLink, []string, []string) {
 	baseURL, err := url.Parse(base)
 	if err != nil {
 		baseURL, _ = url.Parse(pageURL)
 	}
 	var links []htmlLink
-	for _, l := range sc.links {
-		resolved, ok := resolveRef(baseURL, l.href)
+	for _, l := range sc.Anchors {
+		resolved, ok := resolveRef(baseURL, l.Href)
 		if !ok {
 			continue
 		}
-		links = append(links, htmlLink{href: resolved, text: l.text})
+		links = append(links, htmlLink{href: resolved, text: l.Text})
 	}
 	var iframes []string
-	for _, src := range sc.iframes {
+	for _, src := range sc.Iframes {
 		resolved, ok := resolveRef(baseURL, src)
 		if !ok {
 			continue
 		}
 		iframes = append(iframes, resolved)
 	}
-	return links, iframes
+	var scripts []string
+	for _, src := range sc.Scripts {
+		resolved, ok := resolveRef(baseURL, src)
+		if !ok {
+			continue
+		}
+		scripts = append(scripts, resolved)
+	}
+	return links, iframes, scripts
 }
 
 func resolveRef(baseURL *url.URL, raw string) (string, bool) {
@@ -461,7 +465,7 @@ func resolveRef(baseURL *url.URL, raw string) (string, bool) {
 	return abs.String(), true
 }
 
-func selectIconURL(icons []iconLink, base string) string {
+func selectIconURL(icons []htmlscan.LinkElement, base string) string {
 	baseURL, err := url.Parse(base)
 	if err != nil {
 		return ""
@@ -469,14 +473,14 @@ func selectIconURL(icons []iconLink, base string) string {
 	bestTier := 99
 	bestURL := ""
 	for _, ic := range icons {
-		tier, ok := classifyIconRel(ic.rel)
+		tier, ok := classifyIconRel(ic.Rel)
 		if !ok {
 			continue
 		}
-		if strings.Contains(strings.ToLower(ic.typ), "svg") {
+		if strings.Contains(strings.ToLower(ic.Type), "svg") {
 			continue
 		}
-		raw := strings.TrimSpace(ic.href)
+		raw := strings.TrimSpace(ic.Href)
 		if raw == "" || strings.HasPrefix(raw, "#") {
 			continue
 		}
@@ -503,7 +507,7 @@ func selectIconURL(icons []iconLink, base string) string {
 			continue
 		}
 		if tier > 1 {
-			tier = iconFormatTier(abs.Path, ic.typ)
+			tier = iconFormatTier(abs.Path, ic.Type)
 		}
 		if tier < bestTier {
 			bestTier = tier
@@ -581,214 +585,4 @@ func cleanCompanyCandidate(raw string) string {
 func isGenericCompany(s string) bool {
 	t := strings.TrimSpace(s)
 	return t == "" || genericCompanyRE.MatchString(t) || genericCountRE.MatchString(t)
-}
-
-// scanHTML is a hostile-safe linear scanner extracting <base>, <a>, <iframe>,
-// <link>, <meta property/name="og:site_name">, and <title>.
-func scanHTML(doc string) scannedPage {
-	var out scannedPage
-	foreign := 0
-	for i := 0; i < len(doc); {
-		j := strings.IndexByte(doc[i:], '<')
-		if j < 0 {
-			break
-		}
-		i += j
-		if strings.HasPrefix(doc[i:], "<!--") {
-			next, ok := commentEnd(doc, i+4)
-			if !ok {
-				out.truncated = fmt.Sprintf("unterminated comment at byte %d", i)
-				break
-			}
-			i = next
-			continue
-		}
-		if i+1 >= len(doc) || !isLetter(doc[i+1]) {
-			if foreign > 0 && strings.HasPrefix(doc[i:], "</") {
-				if n := endTagName(doc, i+2); n == "svg" || n == "math" {
-					foreign--
-				}
-			}
-			i++
-			continue
-		}
-		k := i + 1
-		for k < len(doc) && isNameByte(doc[k]) {
-			k++
-		}
-		name := htmltext.LowerASCII(doc[i+1 : k])
-		keepAttrs := name == "a" || name == "base" || name == "iframe" || name == "link" || name == "meta"
-		attrs, end, ok := parseAttrs(doc, k, keepAttrs)
-		if !ok {
-			out.truncated = fmt.Sprintf("unterminated <%s> tag at byte %d", name, i)
-			break
-		}
-		switch name {
-		case "svg", "math":
-			if !selfClosed(doc, k, end) {
-				foreign++
-			}
-		case "base":
-			if href, found := attrs["href"]; found && !out.hasBase {
-				out.baseHref, out.hasBase = html.UnescapeString(href), true
-			}
-		case "a":
-			if href, found := attrs["href"]; found {
-				stop := end + maxAnchorText
-				if stop > len(doc) {
-					stop = len(doc)
-				}
-				text := doc[end:stop]
-				if c := htmltext.IndexFold(doc[end:stop], "</a"); c >= 0 {
-					text = doc[end : end+c]
-				}
-				out.links = append(out.links, htmlLink{
-					href: html.UnescapeString(href),
-					text: htmltext.Text(text, 200),
-				})
-			}
-		case "iframe":
-			if src, found := attrs["src"]; found {
-				out.iframes = append(out.iframes, html.UnescapeString(src))
-			}
-		case "link":
-			if href, found := attrs["href"]; found {
-				out.icons = append(out.icons, iconLink{
-					href: html.UnescapeString(href),
-					rel:  html.UnescapeString(attrs["rel"]),
-					typ:  html.UnescapeString(attrs["type"]),
-				})
-			}
-		case "meta":
-			prop := strings.TrimSpace(html.UnescapeString(attrs["property"]))
-			metaName := strings.TrimSpace(html.UnescapeString(attrs["name"]))
-			if strings.EqualFold(prop, "og:site_name") || strings.EqualFold(metaName, "og:site_name") {
-				if out.ogSiteName == "" {
-					out.ogSiteName = htmltext.Plain(html.UnescapeString(attrs["content"]), 200)
-				}
-			}
-		case "script", "style", "textarea", "title":
-			if foreign > 0 && selfClosed(doc, k, end) {
-				break
-			}
-			closeAt := htmltext.IndexFold(doc[end:], "</"+name)
-			if closeAt < 0 {
-				out.truncated = fmt.Sprintf("<%s> at byte %d has no closing tag", name, i)
-				return out
-			}
-			if name == "title" && out.title == "" {
-				out.title = htmltext.Text(doc[end:end+closeAt], 300)
-			}
-			end += closeAt
-		}
-		i = end
-	}
-	return out
-}
-
-func commentEnd(doc string, pos int) (int, bool) {
-	if strings.HasPrefix(doc[pos:], ">") {
-		return pos + 1, true
-	}
-	if strings.HasPrefix(doc[pos:], "->") {
-		return pos + 2, true
-	}
-	rest := doc[pos:]
-	a, b := strings.Index(rest, "-->"), strings.Index(rest, "--!>")
-	switch {
-	case a < 0 && b < 0:
-		return 0, false
-	case b < 0 || (a >= 0 && a < b):
-		return pos + a + 3, true
-	default:
-		return pos + b + 4, true
-	}
-}
-
-func endTagName(doc string, pos int) string {
-	k := pos
-	for k < len(doc) && isNameByte(doc[k]) {
-		k++
-	}
-	return htmltext.LowerASCII(doc[pos:k])
-}
-
-func selfClosed(doc string, k, end int) bool {
-	if end-2 < k || doc[end-2] != '/' {
-		return false
-	}
-	return end-2 == k || isSpace(doc[end-3]) || doc[end-3] == '"' || doc[end-3] == '\''
-}
-
-func parseAttrs(doc string, pos int, keep bool) (map[string]string, int, bool) {
-	var attrs map[string]string
-	if keep {
-		attrs = map[string]string{}
-	}
-	i := pos
-	for i < len(doc) {
-		for i < len(doc) && (isSpace(doc[i]) || doc[i] == '/') {
-			i++
-		}
-		if i >= len(doc) {
-			return nil, 0, false
-		}
-		if doc[i] == '>' {
-			return attrs, i + 1, true
-		}
-		start := i
-		for i < len(doc) && !isSpace(doc[i]) && doc[i] != '=' && doc[i] != '>' && doc[i] != '/' {
-			i++
-		}
-		if i == start {
-			i++
-			continue
-		}
-		key := doc[start:i]
-		for i < len(doc) && isSpace(doc[i]) {
-			i++
-		}
-		val := ""
-		if i < len(doc) && doc[i] == '=' {
-			i++
-			for i < len(doc) && isSpace(doc[i]) {
-				i++
-			}
-			if i >= len(doc) {
-				return nil, 0, false
-			}
-			if q := doc[i]; q == '"' || q == '\'' {
-				e := strings.IndexByte(doc[i+1:], q)
-				if e < 0 {
-					return nil, 0, false
-				}
-				val = doc[i+1 : i+1+e]
-				i += e + 2
-			} else {
-				s := i
-				for i < len(doc) && !isSpace(doc[i]) && doc[i] != '>' {
-					i++
-				}
-				val = doc[s:i]
-			}
-		}
-		if !keep {
-			continue
-		}
-		key = htmltext.LowerASCII(key)
-		if _, dup := attrs[key]; !dup {
-			attrs[key] = val
-		}
-	}
-	return nil, 0, false
-}
-
-func isLetter(c byte) bool { return c|0x20 >= 'a' && c|0x20 <= 'z' }
-
-func isNameByte(c byte) bool {
-	return isLetter(c) || (c >= '0' && c <= '9') || c == '-' || c == ':' || c == '_'
-}
-
-func isSpace(c byte) bool {
-	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
 }
