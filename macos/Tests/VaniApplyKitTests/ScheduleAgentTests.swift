@@ -345,11 +345,12 @@ final class ScheduleAgentTests: XCTestCase {
 
     private func supervise(_ rig: Rig, attempt: @escaping @Sendable () -> ScheduleAttempt,
                            fingerprint: @escaping @Sendable () -> String? = { nil },
-                           keyExists: @escaping @Sendable () -> Bool? = { nil },
+                           keyExists: (@Sendable () -> Bool?)? = nil,
+                           keyMetadata: (@Sendable () -> Keychain.ItemMetadata?)? = nil,
                            policy: RelaunchPolicy = RelaunchPolicy(base: 0.05, cap: 0.1, stableAfter: 60),
                            watch: TimeInterval = 0.1, grace: TimeInterval = 5,
                            watchBound: TimeInterval = ScheduleAgentConstants.watchBound) -> (ScheduleSupervisor, DispatchSemaphore) {
-        let s = ScheduleSupervisor(attempt: attempt, currentFingerprint: fingerprint, keyExists: keyExists, policy: policy,
+        let s = ScheduleSupervisor(attempt: attempt, currentFingerprint: fingerprint, keyExists: keyExists, keyMetadata: keyMetadata, policy: policy,
                                    fallbackLog: rig.log, watchInterval: watch, stopGrace: grace, watchBound: watchBound)
         let done = DispatchSemaphore(value: 0)
         let ended = Box("running")
@@ -626,6 +627,91 @@ final class ScheduleAgentTests: XCTestCase {
         XCTAssertEqual(s.starts, 1)
         s.stop()
         XCTAssertEqual(done.wait(timeout: .now() + 10), .success)
+    }
+
+    func testAKeyRotatedInKeychainRestartsTheDaemonOnce() throws {
+        let r = try rig()
+        let program = try r.script("exec sleep 30")
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_120)
+        let meta = MetadataBox(.present(modificationDate: t1))
+        let (s, done) = supervise(r, attempt: { r.start(program, key: .present) },
+                                  keyMetadata: { meta.get() })
+        XCTAssertTrue(waitUntil { s.starts >= 1 })
+        Thread.sleep(forTimeInterval: 0.35)
+        XCTAssertEqual(s.starts, 1, "unchanged modification date: left running")
+        meta.set(.present(modificationDate: t2))
+        XCTAssertTrue(waitUntil { s.starts >= 2 }, r.logText)
+        Thread.sleep(forTimeInterval: 0.35)
+        XCTAssertEqual(s.starts, 2, "restarted once for the rotated key")
+        XCTAssertTrue(r.logText.contains("the decision key changed in the Keychain"), r.logText)
+        s.stop()
+        XCTAssertEqual(done.wait(timeout: .now() + 10), .success)
+    }
+
+    func testAKeyRemovedFromKeychainRestartsTheDaemonOnce() throws {
+        let r = try rig()
+        let program = try r.script("exec sleep 30")
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let meta = MetadataBox(.present(modificationDate: t1))
+        let (s, done) = supervise(r, attempt: {
+            let outcome: DraftRunner.KeyOutcome = meta.get() == .missing ? .notFound : .present
+            return r.start(program, key: outcome)
+        }, keyMetadata: { meta.get() })
+        XCTAssertTrue(waitUntil { s.starts >= 1 })
+        Thread.sleep(forTimeInterval: 0.35)
+        XCTAssertEqual(s.starts, 1, "present key unchanged: left running")
+        meta.set(.missing)
+        XCTAssertTrue(waitUntil { s.starts >= 2 }, r.logText)
+        Thread.sleep(forTimeInterval: 0.35)
+        XCTAssertEqual(s.starts, 2, "restarted once after removal and stays running keyless")
+        XCTAssertTrue(r.logText.contains("the decision key was removed from the Keychain"), r.logText)
+        s.stop()
+        XCTAssertEqual(done.wait(timeout: .now() + 10), .success)
+    }
+
+    func testATimedOutKeyMetadataCheckDoesNotRestartTheDaemon() throws {
+        let r = try rig()
+        let program = try r.script("exec sleep 30")
+        let (s, done) = supervise(r, attempt: { r.start(program, key: .present) },
+                                  keyMetadata: { Thread.sleep(forTimeInterval: 1.2); return .missing },
+                                  watch: 0.05, watchBound: 0.2)
+        XCTAssertTrue(waitUntil { s.starts >= 1 })
+        Thread.sleep(forTimeInterval: 1.6)
+        XCTAssertEqual(s.starts, 1, r.logText)
+        XCTAssertFalse(r.logText.contains("the decision key was removed from the Keychain"), r.logText)
+        s.stop()
+        XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
+    }
+
+    func testRestartReasonDetectsKeyAddRotateRemoveAndIgnoresTimeout() throws {
+        let r = try rig()
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_060)
+        let meta = MetadataBox(.missing)
+        let s = ScheduleSupervisor(attempt: { .cannotStart("unused", log: r.log) },
+                                   currentFingerprint: { "fp" },
+                                   keyMetadata: { meta.get() },
+                                   fallbackLog: r.log,
+                                   watchBound: 0.2)
+        // Added
+        meta.set(.present(modificationDate: t1))
+        XCTAssertNotNil(s.restartReason(.notFound, "fp", startedKey: .missing))
+        // Unchanged
+        XCTAssertNil(s.restartReason(.present, "fp", startedKey: .present(modificationDate: t1)))
+        // Rotated
+        meta.set(.present(modificationDate: t2))
+        XCTAssertNotNil(s.restartReason(.present, "fp", startedKey: .present(modificationDate: t1)))
+        // Removed
+        meta.set(.missing)
+        XCTAssertNotNil(s.restartReason(.present, "fp", startedKey: .present(modificationDate: t2)))
+        // Timed-out check returns nil
+        let hanging = ScheduleSupervisor(attempt: { .cannotStart("unused", log: r.log) },
+                                         currentFingerprint: { "fp" },
+                                         keyMetadata: { Thread.sleep(forTimeInterval: 0.8); return .missing },
+                                         fallbackLog: r.log,
+                                         watchBound: 0.1)
+        XCTAssertNil(hanging.restartReason(.present, "fp", startedKey: .present(modificationDate: t1)))
     }
 
     func testStopSignalsTheChildWhileAWatchCheckIsStuck() throws {
@@ -1031,4 +1117,12 @@ private final class Box: @unchecked Sendable {
     init(_ v: String) { self.v = v }
     func get() -> String { lock.lock(); defer { lock.unlock() }; return v }
     func set(_ new: String) { lock.lock(); v = new; lock.unlock() }
+}
+
+private final class MetadataBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var v: Keychain.ItemMetadata?
+    init(_ v: Keychain.ItemMetadata?) { self.v = v }
+    func get() -> Keychain.ItemMetadata? { lock.lock(); defer { lock.unlock() }; return v }
+    func set(_ new: Keychain.ItemMetadata?) { lock.lock(); v = new; lock.unlock() }
 }

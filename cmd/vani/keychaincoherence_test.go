@@ -28,20 +28,20 @@ func TestOpenRouterKeyProvenance(t *testing.T) {
 	w, _ := keyWired(t)
 	n := fakeKeychain(t, keychainSentinel, nil)
 	t.Setenv(envName, "from-env")
-	if k, from, why := w.openRouterKey(envName); k != "from-env" || from != keyFromEnvironment || why != "" || n.Load() != 0 {
+	if k, from, why := w.openRouterKey(context.Background(), envName); k != "from-env" || from != keyFromEnvironment || why != "" || n.Load() != 0 {
 		t.Errorf("environment: %q %q %q after %d reads", k, from, why, n.Load())
 	}
 
 	w, _ = keyWired(t)
 	n = fakeKeychain(t, keychainSentinel, nil)
-	if k, from, why := w.openRouterKey(envName); k != keychainSentinel || from != keyFromKeychain || why != "" || n.Load() != 1 {
+	if k, from, why := w.openRouterKey(context.Background(), envName); k != keychainSentinel || from != keyFromKeychain || why != "" || n.Load() != 1 {
 		t.Errorf("keychain: %q %q %q after %d reads", k, from, why, n.Load())
 	}
 
 	w, _ = keyWired(t)
 	n = fakeKeychain(t, keychainSentinel, nil)
 	t.Setenv(noKeychainEnv, "1")
-	k, from, why := w.openRouterKey(envName)
+	k, from, why := w.openRouterKey(context.Background(), envName)
 	if k != "" || from != "" || !strings.Contains(why, noKeychainEnv) || n.Load() != 0 {
 		t.Errorf("opted out: %q %q %q after %d reads", k, from, why, n.Load())
 	}
@@ -57,7 +57,7 @@ func TestOpenRouterKeyProvenance(t *testing.T) {
 	} {
 		w, _ := keyWired(t)
 		fakeKeychain(t, "", c.err)
-		k, from, why := w.openRouterKey(envName)
+		k, from, why := w.openRouterKey(context.Background(), envName)
 		if k != "" || from != "" || !strings.Contains(why, c.want) {
 			t.Errorf("%s: %q %q %q, want a reason with %q", name, k, from, why, c.want)
 		}

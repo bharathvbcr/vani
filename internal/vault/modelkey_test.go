@@ -77,7 +77,8 @@ func TestModelKeyReadsEachProviderService(t *testing.T) {
 	if !reflect.DeepEqual(modelServices, []string{"openrouter-api-key", "subq-api-key", "gemini-api-key", "adzuna-api-key", "himalayas-api-key"}) {
 		t.Fatalf("modelServices = %v", modelServices)
 	}
-	for _, svc := range []string{SubQService, GeminiService, AdzunaService, HimalayasService} {
+	maxValid := strings.Repeat("a", MaxModelServiceBytes-len(modelServiceSuffix)) + modelServiceSuffix
+	for _, svc := range []string{SubQService, GeminiService, AdzunaService, HimalayasService, AnthropicService, "custom-provider-api-key", "my-provider-2-api-key", "a-api-key", maxValid} {
 		f := &keyRunner{out: "k\n"}
 		if got, err := NewWithRunner(f).ModelKey(context.Background(), svc, "owner"); err != nil || got != "k" {
 			t.Errorf("%s: %q %v", svc, got, err)
@@ -91,7 +92,26 @@ func TestModelKeyReadsEachProviderService(t *testing.T) {
 func TestModelKeyRefusals(t *testing.T) {
 	f := &keyRunner{out: "x"}
 	v := NewWithRunner(f)
-	for _, svc := range []string{"anthropic-api-key", "vani", "", "openrouter-api-key-other", "subq-api-key ", "Gemini-api-key"} {
+	oversized := strings.Repeat("a", MaxModelServiceBytes-len(modelServiceSuffix)+1) + modelServiceSuffix
+	for _, svc := range []string{
+		"",
+		"vani",
+		"-api-key",
+		"-leading-api-key",
+		"trailing--api-key",
+		"empty--segment-api-key",
+		"openrouter-api-key-other",
+		"subq-api-key ",
+		" subq-api-key",
+		"sub q-api-key",
+		"Gemini-api-key",
+		"ANTHROPIC-api-key",
+		"foo/bar-api-key",
+		"foo\\bar-api-key",
+		"café-api-key",
+		"under_score-api-key",
+		oversized,
+	} {
 		if _, err := v.ModelKey(context.Background(), svc, "owner"); err == nil {
 			t.Errorf("service %q read", svc)
 		}

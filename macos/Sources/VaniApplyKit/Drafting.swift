@@ -196,17 +196,40 @@ public enum VaniConfig {
     /// vani the app starts (cmd/vani decisionwire.go reads the same variables). An unknown
     /// provider gets OpenRouter's, and vani then refuses the config with its own message.
     public static func decisionKeyRoute(configPath: String?) -> ModelKeyRoute {
-        switch decisionProvider(configPath: configPath) {
-        case "subq": ModelKeyRoute(service: Keychain.subqService, envVar: "SUBQ_API_KEY")
-        case "gemini": ModelKeyRoute.aiStudio
-        default: ModelKeyRoute(service: Keychain.openRouterService, envVar: "OPENROUTER_API_KEY")
+        let decide = providers(configPath: configPath)?.decide
+        let provider = decide?.provider.flatMap { $0.isEmpty ? nil : $0 } ?? "openrouter"
+        switch provider {
+        case "subq": return ModelKeyRoute(service: Keychain.subqService, envVar: "SUBQ_API_KEY")
+        case "gemini": return ModelKeyRoute.aiStudio
+        default:
+            let custom = decide?.openrouter_key_env?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let envVar = custom.flatMap { isValidEnvVarName($0) ? $0 : nil } ?? "OPENROUTER_API_KEY"
+            return ModelKeyRoute(service: Keychain.openRouterService, envVar: envVar)
         }
+    }
+
+    private static func isValidEnvVarName(_ name: String) -> Bool {
+        guard !name.isEmpty, name.utf8.count <= 128 else { return false }
+        var bytes = name.utf8.makeIterator()
+        guard let first = bytes.next(),
+              (first >= 0x41 && first <= 0x5A) || (first >= 0x61 && first <= 0x7A) || first == 0x5F else {
+            return false
+        }
+        while let b = bytes.next() {
+            let ok = (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || (b >= 0x30 && b <= 0x39) || b == 0x5F
+            if !ok { return false }
+        }
+        return true
     }
 
     private struct ProvidersFile: Decodable {
         struct Named: Decodable { let provider: String? }
+        struct Decide: Decodable {
+            let provider: String?
+            let openrouter_key_env: String?
+        }
         let llm: Named?
-        let decide: Named?
+        let decide: Decide?
     }
 
     /// The watchlist's board kinds, decoded on their own so a watchlist this reader cannot
@@ -266,11 +289,36 @@ public enum Keychain {
     /// VANI_ADZUNA_APP_ID and VANI_ADZUNA_APP_KEY when the watchlist has an Adzuna board
     /// (docs/SETUP.md). Not a model key, so not in `modelKeyServices`: Settings does not edit it.
     public static let adzunaService = "adzuna-api-key"
-    /// The items Settings may write or remove: the model keys vani's vault.ModelKey reads.
-    /// The Anthropic key stays with anthropic-account.
+    /// Known built-in default model-key items shown by Settings.
     public static let modelKeyServices = [openRouterService, subqService, geminiService]
+    /// Maximum byte length of a validated `{provider}-api-key` Keychain service name.
+    public static let maxModelServiceBytes = 64
+    private static let modelServiceSuffix = "-api-key"
     /// A pasted key longer than this is not a key.
     public static let maxModelKeyBytes = 4096
+
+    /// Whether `service` is a valid provider-keyed Keychain service name matching
+    /// `^[a-z0-9-]+-api-key$` up to 64 bytes, rejecting empty segments, leading or
+    /// trailing hyphens in the provider slug, uppercase letters, whitespace, non-ASCII,
+    /// and path separators.
+    public static func isValidModelService(_ service: String) -> Bool {
+        guard !service.isEmpty, service.utf8.count <= maxModelServiceBytes,
+              service.hasSuffix(modelServiceSuffix) else { return false }
+        let slug = service.dropLast(modelServiceSuffix.count)
+        guard !slug.isEmpty, slug.first != "-", slug.last != "-" else { return false }
+        var prevHyphen = false
+        for b in slug.utf8 {
+            if (b >= 0x61 && b <= 0x7A) || (b >= 0x30 && b <= 0x39) {
+                prevHyphen = false
+            } else if b == 0x2D {
+                if prevHyphen { return false }
+                prevHyphen = true
+            } else {
+                return false
+            }
+        }
+        return true
+    }
 
     /// A pasted key as it will be stored: trimmed, one line, printable ASCII, bounded. The
     /// error never repeats the value.
@@ -284,11 +332,19 @@ public enum Keychain {
         return key
     }
 
-    /// Saves a model key for (service, current user), replacing any earlier one. Only the
-    /// model-key services may be written. The value goes to the Keychain only: never to a file,
-    /// an argument or a log.
+    /// Saves a model key for (service, current user), replacing any earlier one. Only valid
+    /// `{provider}-api-key` services may be written. The value goes to the Keychain only: never
+    /// to a file, an argument or a log.
     public static func setModelKey(_ raw: String, service: String, account: String = NSUserName()) throws {
-        guard modelKeyServices.contains(service) else { throw BankError("\(service) is not a model-key item") }
+        try setModelKey(raw, service: service, account: account,
+                        update: { SecItemUpdate($0 as CFDictionary, $1 as CFDictionary) },
+                        add: { SecItemAdd($0 as CFDictionary, nil) })
+    }
+
+    static func setModelKey(_ raw: String, service: String, account: String = NSUserName(),
+                            update: ([String: Any], [String: Any]) -> OSStatus,
+                            add: ([String: Any]) -> OSStatus) throws {
+        guard isValidModelService(service) else { throw BankError("\(service) is not a model-key item") }
         let key = try validatedModelKey(raw)
         let match: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -296,33 +352,46 @@ public enum Keychain {
             kSecAttrAccount as String: account,
         ]
         let data = Data(key.utf8)
-        var status = SecItemUpdate(match as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        var status = update(match, [kSecValueData as String: data])
         if status == errSecItemNotFound {
-            var add = match
-            add[kSecValueData as String] = data
-            add[kSecAttrLabel as String] = service
-            status = SecItemAdd(add as CFDictionary, nil)
+            var addItem = match
+            addItem[kSecValueData as String] = data
+            addItem[kSecAttrLabel as String] = service
+            status = add(addItem)
         }
         guard status == errSecSuccess else { throw BankError("The Keychain refused to save \(service) (status \(status))") }
     }
 
     /// Removes the model key for (service, current user); removing an absent one is not an error.
     public static func removeModelKey(service: String, account: String = NSUserName()) throws {
-        guard modelKeyServices.contains(service) else { throw BankError("\(service) is not a model-key item") }
+        try removeModelKey(service: service, account: account,
+                           delete: { SecItemDelete($0 as CFDictionary) })
+    }
+
+    static func removeModelKey(service: String, account: String = NSUserName(),
+                               delete: ([String: Any]) -> OSStatus) throws {
+        guard isValidModelService(service) else { throw BankError("\(service) is not a model-key item") }
         let match: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        let status = SecItemDelete(match as CFDictionary)
+        let status = delete(match)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw BankError("The Keychain refused to remove \(service) (status \(status))")
         }
     }
 
-    /// Whether an item for (service, current user) exists, without reading its value: an
-    /// attributes-only query is never an access prompt. Nil when the Keychain cannot say.
-    public static func itemExists(service: String, account: String = NSUserName()) -> Bool? {
+    /// Attributes-only metadata for a Keychain item, read without `kSecReturnData` so polling
+    /// never triggers a macOS Keychain access prompt.
+    public enum ItemMetadata: Equatable, Sendable {
+        case missing
+        case present(modificationDate: Date?)
+    }
+
+    /// Attributes-only metadata for (service, current user), without reading its secret value.
+    /// Returns nil when the Keychain cannot answer.
+    public static func itemMetadata(service: String, account: String = NSUserName()) -> ItemMetadata? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -332,9 +401,24 @@ public enum Keychain {
         ]
         var out: CFTypeRef?
         switch SecItemCopyMatching(query as CFDictionary, &out) {
-        case errSecSuccess: return true
-        case errSecItemNotFound: return false
-        default: return nil
+        case errSecSuccess:
+            let attrs = out as? [String: Any]
+            let modified = attrs?[kSecAttrModificationDate as String] as? Date
+            return .present(modificationDate: modified)
+        case errSecItemNotFound:
+            return .missing
+        default:
+            return nil
+        }
+    }
+
+    /// Whether an item for (service, current user) exists, without reading its value: an
+    /// attributes-only query is never an access prompt. Nil when the Keychain cannot say.
+    public static func itemExists(service: String, account: String = NSUserName()) -> Bool? {
+        switch itemMetadata(service: service, account: account) {
+        case .present: return true
+        case .missing: return false
+        case nil: return nil
         }
     }
 
