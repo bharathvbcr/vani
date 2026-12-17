@@ -4,15 +4,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/decide/fielddecide"
+	"github.com/bharathvbcr/Vani/internal/decide/fmbackend"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
+	"github.com/bharathvbcr/Vani/internal/decide/skillpick"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/jobcategory"
+	"github.com/bharathvbcr/Vani/internal/semantic"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
+	"github.com/bharathvbcr/decide/lappi"
 )
 
 // errNoDecisionKey is decisionJev's error for a SubQ or Gemini decision model
@@ -144,4 +153,498 @@ func (w *wired) decisionKey() (key, from, why string) {
 		return w.openRouterKey(d.OpenRouterKeyEnv)
 	}
 	return w.modelKey(p.ID, p.KeyEnvs, p.KeychainService)
+}
+
+// decisionTier identifies a backend tier that a workflow profile may include.
+type decisionTier string
+
+const (
+	tierLappi    decisionTier = "lappi"
+	tierFM       decisionTier = "fm"
+	tierDecision decisionTier = "decision"
+	tierLLM      decisionTier = "llm"
+	tierLocal    decisionTier = "local"
+)
+
+// errLocalOnlyViolation is returned when a LocalOnly workflow profile attempts
+// to configure a cloud backend, shadow hook, escalation wrapper, or remote endpoint.
+var errLocalOnlyViolation = errors.New("decision router: local-only profile forbids cloud backends, shadow, and escalation")
+
+// decisionProfile declaratively describes how a CLI workflow constructs its
+// decide.Router through the central factory.
+type decisionProfile struct {
+	// Name identifies the workflow for diagnostics and tests.
+	Name string
+	// Tiers lists the allowed backend tiers in fallback order.
+	Tiers []decisionTier
+	// Descriptions maps slot -> option -> description for decision-model and FM tiers.
+	Descriptions map[string]map[string]string
+	// Instructions maps slot -> per-slot question for SubQ / Gemini decision models.
+	Instructions map[string]string
+	// Spend overrides the default shared per-process decide.DailyCap for tierDecision.
+	Spend decide.Spend
+	// SpendKey overrides openRouterSpendKey when non-empty.
+	SpendKey string
+	// LocalOnly enforces on-device privacy: cloud tiers (tierDecision, tierLLM),
+	// shadow hooks, escalation wrappers, cloud providers, egress doers, and
+	// remote endpoints are rejected at construction time.
+	LocalOnly bool
+	// AllowShadow / Shadow / AllowEscalate declare shadow or escalation wiring.
+	// Any of these is rejected when LocalOnly is true.
+	AllowShadow   bool
+	Shadow        decide.Backend
+	AllowEscalate bool
+	// Timeout, when positive, is assigned to Router.Timeout.
+	Timeout time.Duration
+	// Endpoint overrides the decision model URL (test seams).
+	Endpoint string
+	// Doer or DoerFunc supplies the egress client for tierDecision.
+	Doer     egress.Doer
+	DoerFunc func(config.Config) (egress.Doer, error)
+	// Provider or ProviderFunc supplies the metered llm.Provider for tierLLM.
+	// When both are nil, w.sharedProvider(ctx) is used.
+	Provider     llm.Provider
+	ProviderFunc func(context.Context, *wired) (llm.Provider, error)
+	// LLMModel overrides w.cfg.LLM.EffectiveTriageModel() when non-empty.
+	LLMModel string
+	// LLMName overrides the llmbackend backend name when non-empty.
+	LLMName string
+	// TagLLMModel wraps the LLM backend in modelTagged.
+	TagLLMModel bool
+	// LappiTasks / LappiRoutes configure the tasks or per-slot routes for tierLappi.
+	LappiTasks  []string
+	LappiRoutes []lappi.Route
+	// LogErrors wraps each constructed backend in logErrors.
+	LogErrors bool
+	// RecordBackendErrs forwards w.backendErrs to logErrors when LogErrors is true.
+	RecordBackendErrs bool
+	// OptionalDecision warns and skips tierDecision on budget/key/build errors
+	// instead of returning an error.
+	OptionalDecision bool
+	// OptionalLLM warns and skips tierLLM when the provider/backend cannot be built.
+	OptionalLLM bool
+	// WarnPrefix prepends a prefix (e.g. "contacts: ") to optional-tier warnings.
+	WarnPrefix string
+	// OnBackendError observes raw backend errors before Router converts them to
+	// Unavailable readings (e.g. jobs retriage mapping budget.ErrExhausted).
+	OnBackendError func(backend string, err error)
+	// RequireBackend returns errNoBackend when no backend could be built.
+	RequireBackend bool
+	// Advance records shadow/local warnings into w.noteShadow when true.
+	Advance bool
+}
+
+// onBuildDecisionRouter is an optional test hook called whenever
+// buildDecisionRouter constructs a router. Nil in production.
+var onBuildDecisionRouter func(profileName string)
+
+// validateDecisionProfile enforces declarative profile invariants, including
+// the strict LocalOnly privacy guard.
+func validateDecisionProfile(prof decisionProfile) error {
+	if prof.LocalOnly {
+		if prof.AllowShadow || prof.Shadow != nil || prof.AllowEscalate {
+			return fmt.Errorf("%w (profile %q: shadow/escalation not permitted)", errLocalOnlyViolation, prof.Name)
+		}
+		if prof.Provider != nil || prof.ProviderFunc != nil || prof.Doer != nil || prof.DoerFunc != nil || prof.Endpoint != "" {
+			return fmt.Errorf("%w (profile %q: cloud transport/provider not permitted)", errLocalOnlyViolation, prof.Name)
+		}
+		for _, t := range prof.Tiers {
+			if t == tierDecision || t == tierLLM {
+				return fmt.Errorf("%w (profile %q: cloud tier %q not permitted)", errLocalOnlyViolation, prof.Name, t)
+			}
+		}
+	}
+	for _, t := range prof.Tiers {
+		switch t {
+		case tierLappi, tierFM, tierDecision, tierLLM, tierLocal:
+		default:
+			return fmt.Errorf("decision router: unknown tier %q in profile %q", t, prof.Name)
+		}
+	}
+	return nil
+}
+
+// decisionCapEntry caches one *decide.DailyCap per cleaned budget file path
+// and cap amount so parallel callers in the same process share one lock and
+// ledger instead of double-spending.
+type decisionCapEntry struct {
+	capUSD float64
+	cap    *decide.DailyCap
+}
+
+var (
+	decisionCapsMu sync.Mutex
+	decisionCaps   = map[string]decisionCapEntry{}
+)
+
+// sharedDecisionCap returns the process-wide *decide.DailyCap for stateDir's
+// OpenRouter/SubQ/Gemini budget file at capUSD.
+func sharedDecisionCap(stateDir string, capUSD float64) (*decide.DailyCap, error) {
+	path := filepath.Clean(filepath.Join(stateDir, "budget", openRouterBudgetFile))
+	decisionCapsMu.Lock()
+	defer decisionCapsMu.Unlock()
+	if e, ok := decisionCaps[path]; ok && e.capUSD == capUSD && e.cap != nil {
+		return e.cap, nil
+	}
+	c, err := decide.NewDailyCap(path, capUSD)
+	if err != nil {
+		return nil, err
+	}
+	decisionCaps[path] = decisionCapEntry{capUSD: capUSD, cap: c}
+	return c, nil
+}
+
+func (w *wired) sharedDecisionDailyCap() (*decide.DailyCap, error) {
+	return sharedDecisionCap(w.stateDir, w.cfg.Decide.DailyUSD.OpenRouter)
+}
+
+// errHookBackend observes raw errors returned by inner.Decide before
+// decide.Router converts them into Unavailable readings.
+type errHookBackend struct {
+	decide.Backend
+	onErr func(backend string, err error)
+}
+
+func (e errHookBackend) Decide(ctx context.Context, q decide.Question) (decide.Answer, error) {
+	ans, err := e.Backend.Decide(ctx, q)
+	if err != nil && e.onErr != nil {
+		e.onErr(e.Backend.Name(), err)
+	}
+	return ans, err
+}
+
+func (w *wired) wrapFactoryBackend(b decide.Backend, prof decisionProfile) decide.Backend {
+	if prof.OnBackendError != nil {
+		b = errHookBackend{Backend: b, onErr: prof.OnBackendError}
+	}
+	if prof.LogErrors {
+		var sink *backendErrors
+		if prof.RecordBackendErrs {
+			sink = w.backendErrs
+		}
+		b = logErrors(b, w.warnf, sink)
+	}
+	return b
+}
+
+// buildDecisionBackends constructs the ordered backend chain for prof,
+// enforcing LocalOnly privacy, shared spend caps, owner-identity scrubbing in
+// ScrubModeAuto (fail-closed), and uniform error logging.
+func (w *wired) buildDecisionBackends(ctx context.Context, prof decisionProfile) ([]decide.Backend, error) {
+	if err := validateDecisionProfile(prof); err != nil {
+		return nil, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var ident *ownerIdentity
+	loadIdent := func() (*ownerIdentity, error) {
+		if ident != nil {
+			return ident, nil
+		}
+		var err error
+		ident, err = w.ownerIdentity(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return ident, nil
+	}
+
+	var backends []decide.Backend
+	for _, tier := range prof.Tiers {
+		switch tier {
+		case tierFM:
+			id, err := loadIdent()
+			if err != nil {
+				return nil, err
+			}
+			fb := llmbackend.WrapBackendWithScrubber(
+				fmbackend.New(fmbackend.Config{Descriptions: prof.Descriptions}),
+				id.Scrubber(),
+				llmbackend.ScrubModeAuto,
+			)
+			backends = append(backends, w.wrapFactoryBackend(fb, prof))
+
+		case tierDecision:
+			if !w.cfg.DecisionConfigured() {
+				if prof.OptionalDecision {
+					continue
+				}
+				return nil, errors.New("no decision model is configured (set decide.openrouter_model)")
+			}
+			spend := prof.Spend
+			if spend == nil {
+				dc, err := w.sharedDecisionDailyCap()
+				if err != nil {
+					if prof.OptionalDecision {
+						w.warnf("%sopenrouter budget: %v", prof.WarnPrefix, err)
+						continue
+					}
+					return nil, fmt.Errorf("openrouter budget: %w", err)
+				}
+				spend = dc
+			}
+			doer := prof.Doer
+			if doer == nil {
+				var err error
+				if prof.DoerFunc != nil {
+					doer, err = prof.DoerFunc(w.cfg)
+				} else {
+					doer, err = egress.New(egress.Config{AllowedHosts: w.cfg.AllowedHosts})
+				}
+				if err != nil {
+					return nil, fmt.Errorf("egress: %w", err)
+				}
+			}
+			spendKey := prof.SpendKey
+			if spendKey == "" {
+				spendKey = openRouterSpendKey
+			}
+			jb, err := w.decisionBackend(ctx, jev.Config{
+				Descriptions: prof.Descriptions,
+				Instructions: prof.Instructions,
+				Spend:        spend,
+				SpendKey:     spendKey,
+			}, prof.Endpoint, doer)
+			if err != nil {
+				if prof.OptionalDecision {
+					w.warnf("%s%s (%s) disabled: %v", prof.WarnPrefix, w.cfg.Decide.ProviderID(), w.cfg.Decide.DecisionModel(), err)
+					continue
+				}
+				return nil, fmt.Errorf("decision model: %w", err)
+			}
+			backends = append(backends, w.wrapFactoryBackend(jb, prof))
+
+		case tierLLM:
+			if prof.Provider == nil && prof.ProviderFunc == nil && w.cfg.LLM.Provider == "" {
+				if prof.OptionalLLM {
+					continue
+				}
+				return nil, errors.New("llm: no provider is configured")
+			}
+			id, err := loadIdent()
+			if err != nil {
+				return nil, err
+			}
+			p := prof.Provider
+			if p == nil {
+				if prof.ProviderFunc != nil {
+					p, err = prof.ProviderFunc(ctx, w)
+				} else {
+					p, err = w.sharedProvider(ctx)
+				}
+				if err != nil {
+					if prof.OptionalLLM {
+						w.warnf("%sllm disabled: %v", prof.WarnPrefix, err)
+						continue
+					}
+					return nil, err
+				}
+			}
+			model := prof.LLMModel
+			if model == "" {
+				model = w.cfg.LLM.EffectiveTriageModel()
+			}
+			lb, err := llmbackend.New(p, llmbackend.Config{Model: model, Name: prof.LLMName})
+			if err != nil {
+				if prof.OptionalLLM {
+					w.warnf("%sllm disabled: %v", prof.WarnPrefix, err)
+					continue
+				}
+				return nil, fmt.Errorf("llm backend: %w", err)
+			}
+			var b decide.Backend = llmbackend.WrapBackendWithScrubber(lb, id.Scrubber(), llmbackend.ScrubModeAuto)
+			if prof.TagLLMModel {
+				b = modelTagged{Backend: b, model: model}
+			}
+			backends = append(backends, w.wrapFactoryBackend(b, prof))
+
+		case tierLappi:
+			if w.cfg.Decide.Lappi == nil {
+				continue
+			}
+			lb, err := lappi.NewBackend(lappi.BackendConfig{
+				App:     "vani",
+				Tasks:   prof.LappiTasks,
+				Routes:  prof.LappiRoutes,
+				Socket:  w.cfg.Decide.Lappi.Socket,
+				Timeout: time.Duration(w.cfg.Decide.Lappi.TimeoutMS) * time.Millisecond,
+			})
+			if err != nil {
+				msg := fmt.Sprintf("lappi disabled: %v", err)
+				w.warnf("%s%s", prof.WarnPrefix, msg)
+				if prof.Advance {
+					w.noteShadow(msg)
+				}
+				continue
+			}
+			backends = append(backends, w.wrapFactoryBackend(lb, prof))
+
+		case tierLocal:
+			l := w.cfg.Decide.Local
+			if l == nil {
+				continue
+			}
+			endpoint := l.Endpoint
+			if l.Server != nil {
+				endpoint = w.localEndpoint
+			}
+			lb, err := localBackend(l, endpoint)
+			switch {
+			case err != nil && l.Server != nil && !prof.Advance:
+				// A pass that asks nothing starts no server (startRun).
+			case err != nil:
+				msg := fmt.Sprintf("local decision model disabled: %v", err)
+				w.warnf("%s%s", prof.WarnPrefix, msg)
+				if prof.Advance {
+					w.noteShadow(msg)
+				}
+			default:
+				backends = append(backends, w.wrapFactoryBackend(lb, prof))
+			}
+		}
+	}
+
+	if prof.RequireBackend && len(backends) == 0 {
+		return nil, errNoBackend
+	}
+	return backends, nil
+}
+
+// buildDecisionRouter is the central router factory for all discrete CLI
+// decision workflows.
+func (w *wired) buildDecisionRouter(ctx context.Context, prof decisionProfile) (*decide.Router, error) {
+	backends, err := w.buildDecisionBackends(ctx, prof)
+	if err != nil {
+		return nil, err
+	}
+	return w.newRouterForProfile(prof, backends...), nil
+}
+
+// newRouterForProfile wraps already-built backends into a *decide.Router,
+// recording the profile in onBuildDecisionRouter and applying Timeout/Shadow.
+func (w *wired) newRouterForProfile(prof decisionProfile, backends ...decide.Backend) *decide.Router {
+	if onBuildDecisionRouter != nil {
+		onBuildDecisionRouter(prof.Name)
+	}
+	rt := decide.NewRouter(backends...)
+	if prof.Timeout > 0 {
+		rt.Timeout = prof.Timeout
+	}
+	if !prof.LocalOnly && prof.Shadow != nil {
+		rt.Shadow = prof.Shadow
+	}
+	return rt
+}
+
+// buildLocalLappiBackend builds a *lappi.Backend for a strict LocalOnly
+// workflow profile (fielddecide, skillpick). It rejects any non-LocalOnly
+// profile or any cloud/shadow/escalation setting at construction time, and
+// returns (nil, nil) when Lappi is not configured so the asker abstains cleanly.
+func (w *wired) buildLocalLappiBackend(prof decisionProfile) (*lappi.Backend, error) {
+	if !prof.LocalOnly {
+		return nil, fmt.Errorf("%w (profile %q: must set LocalOnly)", errLocalOnlyViolation, prof.Name)
+	}
+	if err := validateDecisionProfile(prof); err != nil {
+		return nil, err
+	}
+	for _, t := range prof.Tiers {
+		if t != tierLappi {
+			return nil, fmt.Errorf("%w (profile %q: local Lappi builder accepts only tierLappi, got %q)", errLocalOnlyViolation, prof.Name, t)
+		}
+	}
+	if onBuildDecisionRouter != nil {
+		onBuildDecisionRouter(prof.Name)
+	}
+	l := w.cfg.Decide.Lappi
+	if l == nil {
+		return nil, nil
+	}
+	lb, err := lappi.NewBackend(lappi.BackendConfig{
+		App:     "vani",
+		Tasks:   prof.LappiTasks,
+		Routes:  prof.LappiRoutes,
+		Socket:  l.Socket,
+		Timeout: time.Duration(l.TimeoutMS) * time.Millisecond,
+	})
+	if err != nil {
+		w.warnf("%s: lappi unavailable: %v", prof.Name, err)
+		return nil, nil
+	}
+	return lb, nil
+}
+
+// fieldDecideProfile is the strict LocalOnly profile for form-field decisions.
+func (w *wired) fieldDecideProfile() decisionProfile {
+	return decisionProfile{
+		Name:       "fielddecide",
+		LocalOnly:  true,
+		Tiers:      []decisionTier{tierLappi},
+		LappiTasks: []string{fielddecide.TaskSelect, fielddecide.TaskInput},
+	}
+}
+
+// skillPickProfile is the strict LocalOnly profile for resume skill picking.
+func (w *wired) skillPickProfile() decisionProfile {
+	return decisionProfile{
+		Name:       "skillpick",
+		LocalOnly:  true,
+		Tiers:      []decisionTier{tierLappi},
+		LappiTasks: []string{skillpick.Task},
+	}
+}
+
+// localRerank builds the on-device embedding reranker when decide.embed_rerank
+// is enabled. When disabled or unavailable, it returns (nil, nil) so callers
+// keep deterministic word-overlap ordering without opening the embedder.
+func (w *wired) localRerank(ctx context.Context) (*fielddecide.Rerank, func() error) {
+	if !w.cfg.Decide.EmbedRerank {
+		return nil, nil
+	}
+	emb, closeEmb, err := openEmbedderForExit(ctx, w.cfg)
+	if err != nil || emb == nil {
+		return nil, nil
+	}
+	cacheDir := filepath.Join(w.stateDir, "semantic", "rerank")
+	ranker := semantic.NewRanker(emb, cacheDir, semantic.KindQuery, semantic.KindDocument)
+	return fielddecide.NewRerank(true, ranker), closeEmb
+}
+
+// fieldDecideAsker constructs the local-only fielddecide.Asker gated by
+// decide.field_decisions and optional decide.embed_rerank.
+func (w *wired) fieldDecideAsker(ctx context.Context) (*fielddecide.Asker, func() error) {
+	if !w.cfg.Decide.FieldDecisions {
+		return fielddecide.New(false, nil, w.stateDir), nil
+	}
+	lb, err := w.buildLocalLappiBackend(w.fieldDecideProfile())
+	if err != nil {
+		w.warnf("fielddecide: %v", err)
+		return fielddecide.New(true, nil, w.stateDir), nil
+	}
+	a := fielddecide.New(true, lb, w.stateDir)
+	rr, closeEmb := w.localRerank(ctx)
+	if rr != nil {
+		a = a.WithRerank(rr)
+	}
+	return a, closeEmb
+}
+
+// skillPickAsker constructs the local-only skillpick.Asker gated by
+// decide.skill_pick and optional decide.embed_rerank.
+func (w *wired) skillPickAsker(ctx context.Context) (*skillpick.Asker, func() error) {
+	if !w.cfg.Decide.SkillPick {
+		return skillpick.New(false, nil), nil
+	}
+	lb, err := w.buildLocalLappiBackend(w.skillPickProfile())
+	if err != nil {
+		w.warnf("skillpick: %v", err)
+		return skillpick.New(true, nil), nil
+	}
+	a := skillpick.New(true, lb)
+	rr, closeEmb := w.localRerank(ctx)
+	if rr != nil {
+		a = a.WithRerank(rr)
+	}
+	return a, closeEmb
 }

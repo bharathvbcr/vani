@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
-	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/jobcategory"
 	"github.com/bharathvbcr/Vani/internal/ledger"
@@ -169,6 +169,8 @@ func (w *wired) reload(cfg config.Config) {
 	w.ownerIdent = nil
 	w.jarvisLoaded = false
 	w.jarvisStrings = nil
+	w.providerPath = ""
+	w.meteredProvider = nil
 }
 
 // tune keeps the next run's options for its advance phase (App.Tune; dailyJob
@@ -213,6 +215,12 @@ type wired struct {
 	// load. ownerIdentLoad serialises concurrent first callers.
 	ownerIdentLoad sync.Mutex
 	ownerIdent     *ownerIdentity
+
+	// providerLoad serialises first callers to sharedProvider so parallel
+	// workflows in one run share one metered llm.Provider for the day's ledger.
+	providerLoad    sync.Mutex
+	providerPath    string
+	meteredProvider llm.Provider
 
 	// backendErrs collects the current run's decision-backend errors; runOnce
 	// replaces it at the start of every run. boards and advance are the last
@@ -420,50 +428,64 @@ var errNoBackend = errors.New("no decision backend is available (configure decid
 // asked about would read unsure and stay Live. A pass that advances still fails here, before any board
 // is read, when no backend can be built.
 func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pipeline.Runner, error) {
-	var backends []decide.Backend
 	// One cap for every OpenRouter client this run (triage and notes): two
 	// DailyCaps on one file would each lock only themselves. The spend key keeps its
-	// pre-rename name "jev" (jev.Config's default
-	// SpendKey), so renaming the backend did not reset a day's spend.
+	// pre-rename name "jev" (jev.Config's default SpendKey), so renaming the
+	// backend did not reset a day's spend.
 	var spend *decide.DailyCap
 	if w.cfg.DecisionConfigured() {
 		var err error
-		spend, err = decide.NewDailyCap(filepath.Join(w.stateDir, "budget", openRouterBudgetFile), w.cfg.Decide.DailyUSD.OpenRouter)
+		spend, err = w.sharedDecisionDailyCap()
 		if err != nil {
 			return nil, fmt.Errorf("openrouter budget: %w", err)
 		}
-		jb, err := w.decisionBackend(ctx, jev.Config{
-			Descriptions: triageDescriptions(w.cfg.Decide),
-			Instructions: triageInstructions(w.cfg.Decide),
-			Spend:        spend,
-			SpendKey:     openRouterSpendKey,
-		}, "", d)
-		if err != nil {
-			w.warnf("%s (%s) disabled: %v", w.cfg.Decide.ProviderID(), w.cfg.Decide.DecisionModel(), err)
-		} else {
-			backends = append(backends, logErrors(jb, w.warnf, w.backendErrs))
-		}
 	}
 
-	// esc is the escalation tier (decide.escalate): a second backend on the same
-	// metered provider, so one daily cap bounds all LLM spend.
-	var esc decide.Backend
+	// Build the shared metered LLM provider once so triage fallback and
+	// escalation share one daily budget ledger.
+	var sharedLLM llm.Provider
+	var esc decide.Decider
 	if w.cfg.LLM.Provider != "" {
-		p, err := w.provider(ctx)
+		p, err := w.sharedProvider(ctx)
 		if err != nil {
 			w.warnf("llm disabled: %v", err)
 		} else {
-			model := w.cfg.LLM.EffectiveTriageModel()
-			lb, err := llmbackend.New(p, llmbackend.Config{Model: model})
-			if err != nil {
-				return nil, fmt.Errorf("llm backend: %w", err)
-			}
-			backends = append(backends, logErrors(modelTagged{Backend: lb, model: model}, w.warnf, w.backendErrs))
-			if esc, err = w.escalateBackend(p); err != nil {
+			sharedLLM = p
+			if esc, err = w.escalateRouter(ctx, p, d); err != nil {
 				return nil, err
 			}
 		}
 	}
+
+	triageProf := decisionProfile{
+		Name:              "triage",
+		Tiers:             []decisionTier{tierDecision, tierLLM, tierLocal},
+		Descriptions:      triageDescriptions(w.cfg.Decide),
+		Instructions:      triageInstructions(w.cfg.Decide),
+		Spend:             spend,
+		SpendKey:          openRouterSpendKey,
+		Doer:              d,
+		Provider:          sharedLLM,
+		LLMModel:          w.cfg.LLM.EffectiveTriageModel(),
+		TagLLMModel:       true,
+		LogErrors:         true,
+		RecordBackendErrs: true,
+		OptionalDecision:  true,
+		OptionalLLM:       true,
+		AllowShadow:       true,
+		AllowEscalate:     true,
+		Advance:           advance,
+	}
+	// If LLM was configured but failed to build above, omit tierLLM so we do not
+	// retry and double-warn.
+	if sharedLLM == nil {
+		triageProf.Tiers = []decisionTier{tierDecision, tierLocal}
+	}
+	backends, err := w.buildDecisionBackends(ctx, triageProf)
+	if err != nil {
+		return nil, err
+	}
+
 	// Lappi is local and free. It is the shadow until `vani eval` reports it
 	// promotable; promoted, it goes first so the OpenRouter model and the LLM only see what it
 	// abstained on. Per slot (primary_slots), a promoted slot goes to Lappi first
@@ -514,30 +536,6 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		}
 	}
 
-	// A local decision model (llama.cpp /v1/systemone) speaks the decide/jev wire shape,
-	// so it is a second decide/jev client under its own name, reaching only this Mac.
-	// It is only ever the shadow (config enforces it): measured, never deciding.
-	if l := w.cfg.Decide.Local; l != nil {
-		endpoint := l.Endpoint
-		if l.Server != nil {
-			endpoint = w.localEndpoint // set by startRun when it started the server
-		}
-		lb, err := localBackend(l, endpoint)
-		switch {
-		case err != nil && l.Server != nil && !advance:
-			// A pass that asks nothing starts no server (startRun): no endpoint
-			// is expected, and saying the model is disabled would be noise.
-		case err != nil:
-			msg := fmt.Sprintf("local decision model disabled: %v", err)
-			w.warnf("%s", msg)
-			if advance {
-				w.noteShadow(msg)
-			}
-		default:
-			backends = append(backends, logErrors(lb, w.warnf, w.backendErrs))
-		}
-	}
-
 	// The shadow backend is asked alongside the chain and never decides, so it
 	// leaves the chain: asking it twice would pay twice for one answer.
 	var shadow decide.Backend
@@ -570,7 +568,7 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 	if len(backends) == 0 && advance {
 		return nil, errNoBackend
 	}
-	router := decide.NewRouter(backends...)
+	router := w.newRouterForProfile(triageProf, backends...)
 	var base decide.Decider = router
 	if w.cfg.Decide.ShadowOnDropCandidates() {
 		base = w.dropShadowing(router, shadow) // the shadow reads drop candidates, not a sample
