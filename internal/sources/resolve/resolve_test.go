@@ -1109,3 +1109,172 @@ func TestResolveHeuristicVanityMatchIsInspectedNotTrusted(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveScriptEmbeds(t *testing.T) {
+	cases := []struct {
+		name      string
+		body      string
+		wantATS   posting.ATS
+		wantToken string
+	}{
+		{
+			name:      "greenhouse US script embed",
+			body:      `<html><head><title>Acme</title><script src="https://boards.greenhouse.io/embed/job_board/js?for=acme"></script></head><body></body></html>`,
+			wantATS:   posting.Greenhouse,
+			wantToken: "acme",
+		},
+		{
+			name:      "greenhouse EU script embed",
+			body:      `<html><head><title>Acme EU</title><script src="https://job-boards.eu.greenhouse.io/embed/job_board/js?for=acmeeu"></script></head><body></body></html>`,
+			wantATS:   posting.Greenhouse,
+			wantToken: "acmeeu",
+		},
+		{
+			name:      "ashby script embed",
+			body:      `<html><head><title>Acme</title><script src="https://jobs.ashbyhq.com/acme-ai/embed"></script></head><body></body></html>`,
+			wantATS:   posting.Ashby,
+			wantToken: "acme-ai",
+		},
+		{
+			name:      "tenant subdomain script embed",
+			body:      `<html><head><title>Acme</title><script src="https://acme.pinpointhq.com/embed.js"></script></head><body></body></html>`,
+			wantATS:   posting.Pinpoint,
+			wantToken: "acme",
+		},
+		{
+			name:      "relative script src resolved against base href",
+			body:      `<html><head><base href="https://boards.greenhouse.io/"><title>Acme</title><script src="embed/job_board/js?for=baseco"></script></head><body></body></html>`,
+			wantATS:   posting.Greenhouse,
+			wantToken: "baseco",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := srctest.New(map[string]srctest.Reply{
+				"https://acme.example/robots.txt": {Status: http.StatusNotFound},
+				"https://acme.example/careers": {
+					Status: http.StatusOK,
+					Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}},
+					Body:   []byte(tc.body),
+				},
+			})
+			res, err := Resolve(context.Background(), d, "https://acme.example/careers", Options{Active: true})
+			if err != nil {
+				t.Fatalf("Resolve failed: %v", err)
+			}
+			if res.Method != "active" || len(res.Boards) != 1 {
+				t.Fatalf("got %+v, want 1 active board", res)
+			}
+			got := res.Boards[0]
+			if got.Board.ATS != tc.wantATS || got.Board.Token != tc.wantToken {
+				t.Errorf("board = %+v, want %s/%s", got.Board, tc.wantATS, tc.wantToken)
+			}
+			if got.Source != "script" {
+				t.Errorf("source = %q, want %q", got.Source, "script")
+			}
+		})
+	}
+}
+
+func TestResolveHTMLScanRegexRegressions(t *testing.T) {
+	t.Run("commented-out canonical tag is ignored", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.example/robots.txt": {Status: http.StatusNotFound},
+			"https://acme.example/careers": {
+				Status: http.StatusOK,
+				Header: http.Header{"Content-Type": {"text/html"}},
+				Body: []byte(`<html><head>
+					<!-- <link rel="canonical" href="https://jobs.lever.co/commented-out"> -->
+					<link rel="canonical" href="https://jobs.ashbyhq.com/real-board">
+				</head><body>
+					<a href="https://boards.greenhouse.io/untrusted-body-link">Apply</a>
+				</body></html>`),
+			},
+		})
+		res, err := Resolve(context.Background(), d, "https://acme.example/careers", Options{Active: true})
+		if err != nil {
+			t.Fatalf("Resolve failed: %v", err)
+		}
+		if len(res.Boards) != 1 || res.Boards[0].Board.ATS != posting.Ashby || res.Boards[0].Board.Token != "real-board" {
+			t.Fatalf("boards = %+v, want only ab/real-board", res.Boards)
+		}
+	})
+
+	t.Run("quoted angle bracket in attribute does not truncate src", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.example/robots.txt": {Status: http.StatusNotFound},
+			"https://acme.example/careers": {
+				Status: http.StatusOK,
+				Header: http.Header{"Content-Type": {"text/html"}},
+				Body: []byte(`<html><body>
+					<iframe data-expr="a>b" title='c>d' src="https://boards.greenhouse.io/embed/job_board?for=quoted-co"></iframe>
+				</body></html>`),
+			},
+		})
+		res, err := Resolve(context.Background(), d, "https://acme.example/careers", Options{Active: true})
+		if err != nil {
+			t.Fatalf("Resolve failed: %v", err)
+		}
+		if len(res.Boards) != 1 || res.Boards[0].Board.ATS != posting.Greenhouse || res.Boards[0].Board.Token != "quoted-co" {
+			t.Fatalf("boards = %+v, want gh/quoted-co", res.Boards)
+		}
+		if res.Boards[0].Source != "iframe" {
+			t.Errorf("source = %q, want iframe", res.Boards[0].Source)
+		}
+	})
+
+	t.Run("tags after 512 matches are still extracted", func(t *testing.T) {
+		manyMeta := strings.Repeat(`<meta name="x" content="y">`, 600)
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.example/robots.txt": {Status: http.StatusNotFound},
+			"https://acme.example/careers": {
+				Status: http.StatusOK,
+				Header: http.Header{"Content-Type": {"text/html"}},
+				Body: []byte(`<html><head>` + manyMeta +
+					`<script src="https://jobs.ashbyhq.com/after-512/embed"></script>` +
+					`</head><body></body></html>`),
+			},
+		})
+		res, err := Resolve(context.Background(), d, "https://acme.example/careers", Options{Active: true})
+		if err != nil {
+			t.Fatalf("Resolve failed: %v", err)
+		}
+		if len(res.Boards) != 1 || res.Boards[0].Board.ATS != posting.Ashby || res.Boards[0].Board.Token != "after-512" {
+			t.Fatalf("boards = %+v, want ab/after-512", res.Boards)
+		}
+		if res.Boards[0].Source != "script" {
+			t.Errorf("source = %q, want script", res.Boards[0].Source)
+		}
+	})
+
+	t.Run("truncated HTML records note", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.example/robots.txt": {Status: http.StatusNotFound},
+			"https://acme.example/careers": {
+				Status: http.StatusOK,
+				Header: http.Header{"Content-Type": {"text/html"}},
+				Body: []byte(`<html><head>
+					<link rel="canonical" href="https://jobs.ashbyhq.com/partial-board">
+					<!-- unterminated comment`),
+			},
+		})
+		res, err := Resolve(context.Background(), d, "https://acme.example/careers", Options{Active: true})
+		if err != nil {
+			t.Fatalf("Resolve failed: %v", err)
+		}
+		if len(res.Boards) != 1 || res.Boards[0].Board.Token != "partial-board" {
+			t.Fatalf("boards = %+v, want partial-board", res.Boards)
+		}
+		foundNote := false
+		for _, n := range res.Notes {
+			if strings.Contains(n, "truncated:") && strings.Contains(n, "unterminated comment") {
+				foundNote = true
+				break
+			}
+		}
+		if !foundNote {
+			t.Errorf("notes = %v, want truncation note for unterminated comment", res.Notes)
+		}
+	})
+}
