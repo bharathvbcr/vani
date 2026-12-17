@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/decide/skillpick"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/rkbcoverage"
@@ -51,6 +53,10 @@ type resumeCoverageReply struct {
 	// GapMissing are the vocabulary terms DevPrism found missing or weak for this
 	// posting (the ledger's gap.missing annotation), sorted.
 	GapMissing []string `json:"gap_missing"`
+	// SkillPicks holds local Lappi skill-picker proposals (indexes and closed
+	// tokens only) for missing terms when decide.skill_pick is enabled. Omitted
+	// when disabled.
+	SkillPicks []skillpick.Proposal `json:"skill_picks,omitempty"`
 
 	pool []rkbcoverage.Bullet // every eligible bullet, for `gaps`
 }
@@ -189,8 +195,41 @@ func (e *env) resumeCoverage(ctx context.Context, rawKey, rawVersion string) (re
 		return fail(jrErr(jrDamaged, "jobs resume: v%d's stored choice could not be read: %s", want, oneLine(err.Error(), 200)))
 	}
 	out.GapMissing = gapMissingTerms(job.rec)
+	if w.Cfg.Decide.SkillPick && len(out.Miss) > 0 {
+		out.SkillPicks = e.coverageSkillPicks(ctx, w.Cfg, out.Miss)
+	}
 	out.pool = in.Pool
 	return out, job, nil
+}
+
+// coverageSkillPicks evaluates missing requirement terms through the local-only
+// skillpick.Asker backed by *lappi.Backend. When decide.skill_pick is disabled,
+// every term reads not_asked ("disabled") without reading the bank or calling Lappi.
+func (e *env) coverageSkillPicks(ctx context.Context, cfg config.Config, terms []string) []skillpick.Proposal {
+	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
+	asker, closeEmb := w.skillPickAsker(ctx)
+	if closeEmb != nil {
+		defer closeEmb()
+	}
+	out := make([]skillpick.Proposal, 0, len(terms))
+	if !cfg.Decide.SkillPick {
+		for _, term := range terms {
+			out = append(out, asker.Pick(ctx, term, nil))
+		}
+		return out
+	}
+	bank, _, el, err := eligibleBank(ctx, cfg)
+	if err != nil {
+		w.warnf("skillpick: eligible bank unavailable: %v", err)
+		for _, term := range terms {
+			out = append(out, asker.Pick(ctx, term, nil))
+		}
+		return out
+	}
+	for _, term := range terms {
+		out = append(out, asker.PickFrom(ctx, term, el, bank).Proposal)
+	}
+	return out
 }
 
 // gapMissingTerms are the vocabulary terms in a record's gap.missing annotation,

@@ -15,6 +15,8 @@ import (
 	"github.com/bharathvbcr/Vani/internal/agentcli"
 	"github.com/bharathvbcr/Vani/internal/autofill"
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/decide/fielddecide"
+	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/jarvisio"
@@ -45,10 +47,13 @@ type autofillReply struct {
 	Kept     int                  `json:"kept"`
 	Rejected []autofill.Rejected  `json:"rejected,omitempty"`
 	// Withheld counts the personal values kept out of the prompt: a count, never a value or label.
-	Withheld int    `json:"withheld,omitempty"`
-	Ms       int64  `json:"ms,omitempty"`
-	Error    string `json:"error,omitempty"`
-	Code     string `json:"code,omitempty"`
+	Withheld int `json:"withheld,omitempty"`
+	// FieldDecisions holds local Lappi field proposals (indexes and closed tokens
+	// only) when decide.field_decisions is enabled. Omitted when disabled.
+	FieldDecisions []fielddecide.Proposal `json:"field_decisions,omitempty"`
+	Ms             int64                  `json:"ms,omitempty"`
+	Error          string                 `json:"error,omitempty"`
+	Code           string                 `json:"code,omitempty"`
 }
 
 // cmdAutofill reads one filled form (JSON) on stdin and writes the model's
@@ -127,7 +132,45 @@ func (e *env) autofillOnce() (autofillReply, string, error) {
 		res.Fields = []autofill.Proposal{}
 	}
 	out.Fields, out.Kept, out.Rejected, out.Withheld = &res.Fields, res.Kept, res.Rejected, res.Withheld
+	if cfg.Decide.FieldDecisions {
+		out.FieldDecisions = e.autofillFieldDecisions(ctx, cfg, req)
+	}
 	return out, "", nil
+}
+
+// autofillFieldDecisions evaluates form fields through the local-only
+// fielddecide.Asker backed by *lappi.Backend. When decide.field_decisions is
+// disabled, every field reads not_asked ("disabled") without contacting Lappi.
+func (e *env) autofillFieldDecisions(ctx context.Context, cfg config.Config, req autofill.Request) []fielddecide.Proposal {
+	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
+	asker, closeEmb := w.fieldDecideAsker(ctx)
+	if closeEmb != nil {
+		defer closeEmb()
+	}
+	out := make([]fielddecide.Proposal, 0, len(req.Fields))
+	for _, f := range req.Fields {
+		if f.IsChoice() {
+			out = append(out, asker.Select(ctx, fieldtriage.Field{
+				Label:   f.Label,
+				Kind:    fieldtriage.KindChoice,
+				Options: f.Options,
+			}))
+			continue
+		}
+		kind := f.Kind
+		switch f.Kind {
+		case "textarea":
+			kind = fieldtriage.KindLong
+		case "text":
+			kind = fieldtriage.KindText
+		}
+		res := asker.Input(ctx, fieldtriage.Field{
+			Label: f.Label,
+			Kind:  kind,
+		}, req.Bank)
+		out = append(out, res.Proposal)
+	}
+	return out
 }
 
 // autofillCode is the reply code for a failed run.
