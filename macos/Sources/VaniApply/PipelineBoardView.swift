@@ -121,7 +121,9 @@ struct PipelineBoardView: View {
                 VStack(spacing: 4) {
                     ZStack {
                         if step.spinner {
-                            ProgressView().controlSize(.small)
+                            ProgressView()
+                                .controlSize(.small)
+                                .accessibilityHidden(true)
                         } else {
                             Image(systemName: stepSymbol(step))
                                 .foregroundStyle(stepColor(step))
