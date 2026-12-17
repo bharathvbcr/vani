@@ -42,11 +42,23 @@ describe("provider preference", () => {
     expect(providerName("claude-code")).toBe("Claude Code");
     expect(providerName("antigravity")).toBe("Antigravity");
     expect(providerName("manvi")).toBe("Manvi");
+    expect(providerName("anthropic")).toBe("Claude (Manvi)");
+    expect(providerName("gemini")).toBe("Google AI Studio (Gemini)");
+    expect(providerName("subq")).toBe("SubQ Snap");
+    expect(providerName("openrouter")).toBe("Liquid (OpenRouter)");
+    expect(providerName("gemini-decision")).toBe("Gemini Decision");
     expect(providerName("")).toBe("Vani's default provider");
     expect(reviewTitle("claude-code")).toBe("Ask Claude Code to check this form against your saved answers and fix what Fill got wrong");
     expect(PROVIDER_OPTIONS).toEqual({
-      "": "Vani's default", "claude-code": "Claude Code (your Claude login)", antigravity: "Antigravity (your Google login)",
+      "": "Vani's configured autofill route",
+      "claude-code": "Claude Code (your Claude login)",
+      antigravity: "Antigravity (your Google login)",
       manvi: "Manvi (Vani's configured model, metered)",
+      anthropic: "Claude via Manvi (Anthropic, metered)",
+      gemini: "Gemini via Manvi (Google AI Studio, metered)",
+      subq: "SubQ Snap (dedicated decision model, metered)",
+      openrouter: "Liquid via OpenRouter (dedicated decision model, metered)",
+      "gemini-decision": "Gemini Decision (dedicated decision model, metered)",
     });
     expect(AUTOFILL_TIMEOUT_MS).toBe(215_000);
   });

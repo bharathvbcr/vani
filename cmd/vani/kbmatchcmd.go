@@ -59,7 +59,9 @@ const (
 // The seams tests replace.
 var (
 	// kbmatchProvider builds the metered llm provider.
-	kbmatchProvider = func(ctx context.Context, w *wired) (llm.Provider, error) { return w.provider(ctx) }
+	kbmatchProvider = func(ctx context.Context, w *wired) (llm.Provider, error) {
+		return w.providerFor(ctx, config.WorkflowKBMatch)
+	}
 	// kbmatchEndpoint points the decision model's client at a test server; empty is OpenRouter.
 	kbmatchEndpoint string
 	// kbmatchLockWait is how long a run waits for another run's lock before it
@@ -81,7 +83,11 @@ var (
 			if err != nil {
 				return nil, err
 			}
-			lb, err := llmbackend.New(p, llmbackend.Config{Model: w.cfg.KBMatchModel()})
+			kbModel := w.cfg.ResolveLLMWorkflow(config.WorkflowKBMatch).Model
+			if kbModel == "" {
+				kbModel = w.cfg.KBMatchModel()
+			}
+			lb, err := llmbackend.New(p, llmbackend.Config{Model: kbModel})
 			if err != nil {
 				return nil, fmt.Errorf("llm backend: %w", err)
 			}
@@ -95,7 +101,7 @@ var (
 			if err != nil {
 				return nil, err
 			}
-			jb, err := w.decisionBackend(ctx, jev.Config{
+			jb, err := w.decisionBackendFor(ctx, config.WorkflowKBMatch, jev.Config{
 				Descriptions: kbmatch.Descriptions(),
 				Instructions: kbmatch.Instructions(),
 				Spend:        spend,
@@ -421,14 +427,28 @@ func (e *env) kbmatchRunBody(jr *kbmatchRunReply, top int, dry bool, backendFlag
 		return fmt.Errorf("kbmatch: %w", err)
 	}
 	backend, model := cfg.KBMatch.EffectiveBackend(), ""
+	if backendFlag == "" {
+		if wf := cfg.ResolveWorkflow(config.WorkflowKBMatch); wf.Overridden {
+			switch wf.BackendKind {
+			case config.BackendKindDecision:
+				backend = config.KBMatchOpenRouter
+			case config.BackendKindLLM:
+				backend = config.KBMatchLLM
+			}
+		}
+	}
 	switch backend {
 	case config.KBMatchLLM:
-		if cfg.LLM.Provider == "" || cfg.LLM.Model == "" {
+		kbLLM := cfg.ResolveLLMWorkflow(config.WorkflowKBMatch)
+		if !kbLLM.Configured() {
 			return errors.New("kbmatch: no llm provider is configured (or use --backend openrouter)")
 		}
-		model = cfg.KBMatchModel()
+		model = kbLLM.Model
+		if modelFlag != "" {
+			model = modelFlag
+		}
 	case config.KBMatchOpenRouter:
-		model = cfg.Decide.DecisionModel()
+		model = cfg.ResolveDecisionWorkflow(config.WorkflowKBMatch).Model
 	}
 
 	snap, m, err := e.jobsState()

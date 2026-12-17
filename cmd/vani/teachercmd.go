@@ -90,7 +90,7 @@ func teacherWorstNano(p budget.Prices, q decide.Question) int64 {
 var (
 	// teacherDecider builds the decider that asks the model.
 	teacherDecider = func(ctx context.Context, w *wired, model string) (decide.Decider, error) {
-		p, err := w.provider(ctx)
+		p, err := w.providerFor(ctx, cmp.Or(w.workflow, config.WorkflowTeacher))
 		if err != nil {
 			return nil, err
 		}
@@ -388,11 +388,12 @@ func (e *env) teacherRun(o teacherOpts, jr *teacherReply) error {
 	if err != nil {
 		return err
 	}
+	tLLM := cfg.ResolveLLMWorkflow(config.WorkflowTeacher)
 	model := o.model
 	if model == "" {
-		model = cfg.LLM.EffectiveTriageModel()
+		model = tLLM.Model
 	}
-	if cfg.LLM.Provider == "" || model == "" {
+	if tLLM.Provider == "" || model == "" {
 		return errors.New("teacher: no llm provider and model are configured")
 	}
 	first := o.of

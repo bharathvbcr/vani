@@ -168,6 +168,56 @@
       "retentionWindow": "Governed by your configured LLM provider terms"
     },
     {
+      "id": "review_anthropic",
+      "name": "Anthropic via Manvi (AI form review provider: anthropic)",
+      "category": "Cloud AI Review",
+      "providerId": "anthropic",
+      "defaultState": "On demand (only when you press Review with provider 'anthropic' or configure workflows.autofill_review)",
+      "destination": "Anthropic API (api.anthropic.com) via Manvi using your configured key or account (metered by your daily LLM cap)",
+      "dataLeavingDevice": "Page question labels, field options, non-personal current form values, and non-personal saved answers (secrets and personal name/contact/work-auth values withheld; self-ID only if enabled).",
+      "retentionWindow": "Governed by your Anthropic account/API terms"
+    },
+    {
+      "id": "review_gemini",
+      "name": "Google AI Studio / Gemini via Manvi (AI form review provider: gemini)",
+      "category": "Cloud AI Review",
+      "providerId": "gemini",
+      "defaultState": "On demand (only when you press Review with provider 'gemini' or configure workflows.autofill_review)",
+      "destination": "Google AI Studio / Gemini API (generativelanguage.googleapis.com) via Manvi using your configured key (metered by your daily LLM cap)",
+      "dataLeavingDevice": "Page question labels, field options, non-personal current form values, and non-personal saved answers (secrets and personal name/contact/work-auth values withheld; self-ID only if enabled).",
+      "retentionWindow": "Governed by your Google AI Studio / Gemini API terms"
+    },
+    {
+      "id": "review_subq",
+      "name": "SubQ Snap Decision Model (AI form review provider: subq)",
+      "category": "Cloud AI Review",
+      "providerId": "subq",
+      "defaultState": "On demand (only when you press Review with provider 'subq' or configure workflows.autofill_review)",
+      "destination": "api.subq.ai (SubQ Snap decision model via fielddecide, metered by your daily decision cap)",
+      "dataLeavingDevice": "Page question labels, choice options, and non-personal candidate answer labels/values for unmatched fields (secrets and personal values scrubbed/withheld; typed and confident fields are skipped).",
+      "retentionWindow": "Governed by your SubQ account/API terms"
+    },
+    {
+      "id": "review_openrouter",
+      "name": "OpenRouter Liquid Decision Model (AI form review provider: openrouter)",
+      "category": "Cloud AI Review",
+      "providerId": "openrouter",
+      "defaultState": "On demand (only when you press Review with provider 'openrouter' or configure workflows.autofill_review)",
+      "destination": "openrouter.ai (Liquid decision model via fielddecide, metered by your daily decision cap)",
+      "dataLeavingDevice": "Page question labels, choice options, and non-personal candidate answer labels/values for unmatched fields (secrets and personal values scrubbed/withheld; typed and confident fields are skipped).",
+      "retentionWindow": "Governed by your OpenRouter account terms"
+    },
+    {
+      "id": "review_gemini_decision",
+      "name": "Gemini Decision Model (AI form review provider: gemini-decision)",
+      "category": "Cloud AI Review",
+      "providerId": "gemini-decision",
+      "defaultState": "On demand (only when you press Review with provider 'gemini-decision' or configure workflows.autofill_review)",
+      "destination": "generativelanguage.googleapis.com (Gemini Decisions API via fielddecide, metered by your daily decision cap)",
+      "dataLeavingDevice": "Page question labels, choice options, and non-personal candidate answer labels/values for unmatched fields (secrets and personal values scrubbed/withheld; typed and confident fields are skipped).",
+      "retentionWindow": "Governed by your Google AI Studio / Gemini API terms"
+    },
+    {
       "id": "ats_and_job_boards",
       "name": "38 Built-in ATS & Job-Board Platforms",
       "category": "Job Ingestion",
@@ -189,7 +239,12 @@
   "autofillReviewProviders": [
     "claude-code",
     "antigravity",
-    "manvi"
+    "manvi",
+    "anthropic",
+    "gemini",
+    "subq",
+    "openrouter",
+    "gemini-decision"
   ],
   "extensionHostPermissions": [
     "https://boards.greenhouse.io/*",

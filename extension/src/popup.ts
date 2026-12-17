@@ -2831,7 +2831,7 @@ if (providerSelect) {
     const p = parseProvider(providerSelect.value);
     try {
       await chrome.storage.local.set({ [PROVIDER_KEY]: p });
-      toast(`AI review provider: ${providerSelect.selectedOptions[0]?.text ?? "Vani's default"}`);
+      toast(`AI review provider: ${providerSelect.selectedOptions[0]?.text ?? "Vani's configured autofill route"}`);
     } catch (e) {
       toast(`Could not save the AI review provider: ${e instanceof Error ? e.message : String(e)}`);
     }

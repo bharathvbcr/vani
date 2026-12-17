@@ -18,6 +18,15 @@ const (
 	// AutofillManvi asks the configured Manvi provider (llm.provider and
 	// llm.model), metered by the llm daily cap like `vani draft`.
 	AutofillManvi = "manvi"
+	// Explicit Manvi LLM providers for autofill review.
+	AutofillAnthropic = "anthropic"
+	AutofillGemini    = "gemini"
+	// Dedicated decision-model providers for autofill review (fielddecide).
+	// Literal strings match DecisionOpenRouter, DecisionSubQ, and DecisionGeminiAlias
+	// so static privacy-drift checks can map every Autofill* constant directly.
+	AutofillOpenRouter     = "openrouter"
+	AutofillSubQ           = "subq"
+	AutofillGeminiDecision = "gemini-decision"
 
 	// DefaultAutofillProvider is the provider an empty autofill.provider means.
 	DefaultAutofillProvider = AutofillClaudeCode
@@ -34,7 +43,16 @@ const (
 
 // AutofillProviders lists every provider `vani autofill` accepts, in display order.
 func AutofillProviders() []string {
-	return []string{AutofillClaudeCode, AutofillAntigravity, AutofillManvi}
+	return []string{
+		AutofillClaudeCode,
+		AutofillAntigravity,
+		AutofillManvi,
+		AutofillAnthropic,
+		AutofillGemini,
+		AutofillSubQ,
+		AutofillOpenRouter,
+		AutofillGeminiDecision,
+	}
 }
 
 // Autofill configures `vani autofill`, the model pass that reviews and
@@ -97,7 +115,9 @@ var autofillModelRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
 // validateAutofill reports each problem in a through add.
 func validateAutofill(a Autofill, add func(string, ...any)) {
 	switch a.Provider {
-	case "", AutofillClaudeCode, AutofillAntigravity, AutofillManvi:
+	case "", AutofillClaudeCode, AutofillAntigravity, AutofillManvi,
+		AutofillAnthropic, AutofillGemini,
+		AutofillOpenRouter, AutofillSubQ, AutofillGeminiDecision:
 	default:
 		add("autofill.provider %q must be one of %v", a.Provider, AutofillProviders())
 	}
@@ -125,6 +145,16 @@ func AutofillProviderLabel(name string) string {
 		return "Antigravity"
 	case AutofillManvi:
 		return "Manvi"
+	case AutofillAnthropic:
+		return "Claude (Manvi)"
+	case AutofillGemini:
+		return "Google AI Studio (Gemini)"
+	case AutofillSubQ:
+		return "SubQ Snap (Decision)"
+	case AutofillOpenRouter:
+		return "Liquid (OpenRouter Decision)"
+	case AutofillGeminiDecision:
+		return "Gemini Decision (AI Studio)"
 	}
 	return fmt.Sprintf("%q", name)
 }

@@ -242,17 +242,19 @@ func reasonSuffix(reason string) string {
 
 // resumeModel is the provider for the tailoring turn, or why there is none: a
 // resume is then built from the base selection. The model is always
-// rkbresume.Model (the owner's decision), never llm.model; llm.provider must be
-// anthropic, and the provider must serve and price that model, checked before
-// any turn is spent. Nothing about the owner reaches the reason.
+// rkbresume.Model (the owner's decision), never llm.model; the resolved resume
+// workflow provider (workflows.resume, else llm.provider) must be anthropic,
+// and the provider must serve and price that model, checked before any turn is
+// spent. Nothing about the owner reaches the reason.
 func (e *env) resumeModel(ctx context.Context, cfg config.Config, jarvisStrings []string) (llm.Provider, string) {
-	if cfg.LLM.Provider == "" || cfg.LLM.Model == "" {
+	rl := cfg.ResolveLLMWorkflow(config.WorkflowResume)
+	if !rl.Configured() {
 		return nil, "no llm provider is configured"
 	}
-	if cfg.LLM.Provider != "anthropic" {
+	if rl.Provider != "anthropic" {
 		return nil, "resumes use " + rkbresume.Model + ", which needs llm.provider anthropic"
 	}
-	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, jarvisLoaded: true, jarvisStrings: jarvisStrings}
+	w := &wired{cfg: cfg, workflow: config.WorkflowResume, stateDir: e.stateDir, warn: e.stderr, jarvisLoaded: true, jarvisStrings: jarvisStrings}
 	p, err := resumeProvider(ctx, w)
 	if err != nil {
 		fmt.Fprintf(e.stderr, "vani: resume: no model: %v\n", err)
