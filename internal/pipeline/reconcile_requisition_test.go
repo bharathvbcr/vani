@@ -635,3 +635,237 @@ func TestWeakKeyedPostingConflictingRequisitionsDoNotFoldOnSharedURL(t *testing.
 		})
 	}
 }
+
+func TestClassifyRequisitionsIDParamsAndCasing(t *testing.T) {
+	ghKey, _ := posting.GreenhouseKey("acme", "4012345")
+	dcKey := boardKey(t, "dc", "abc")
+
+	for _, tc := range []struct {
+		name       string
+		key        posting.Key
+		p          posting.Posting
+		wantAuth   []string
+		wantStrong []string
+		wantLink   []string
+		wantBoard  []string
+		wantAll    []string
+	}{
+		{
+			name:     "camelCase jobId on employer host populates auth and link",
+			key:      ghKey,
+			p:        posting.Posting{ApplyURL: "https://careers.ibm.com/careers/JobDetail?jobId=135407"},
+			wantAuth: []string{"135407"},
+			wantLink: []string{"135407"},
+			wantAll:  []string{"135407"},
+		},
+		{
+			name:     "uppercase JOBID on employer host populates auth and link",
+			key:      ghKey,
+			p:        posting.Posting{ApplyURL: "https://careers.ibm.com/careers/JobDetail?JOBID=135407"},
+			wantAuth: []string{"135407"},
+			wantLink: []string{"135407"},
+			wantAll:  []string{"135407"},
+		},
+		{
+			name:      "camelCase jobId on aggregator host is boardLocal",
+			key:       dcKey,
+			p:         posting.Posting{URL: "https://www.dice.com/job-detail/abc?jobId=987654321"},
+			wantBoard: []string{"987654321"},
+			wantAll:   []string{"987654321"},
+		},
+		{
+			name:       "career_job_req_id on employer host populates strong and auth",
+			key:        ghKey,
+			p:          posting.Posting{ApplyURL: "https://careers.acme.test/apply?career_job_req_id=JR-2002"},
+			wantAuth:   []string{"jr2002"},
+			wantStrong: []string{"jr2002"},
+			wantAll:    []string{"jr2002"},
+		},
+		{
+			name:       "uppercase CAREER_JOB_REQ_ID on aggregator host populates strong and auth",
+			key:        dcKey,
+			p:          posting.Posting{URL: "https://www.dice.com/job-detail/abc?CAREER_JOB_REQ_ID=JR-2002"},
+			wantAuth:   []string{"jr2002"},
+			wantStrong: []string{"jr2002"},
+			wantAll:    []string{"jr2002"},
+		},
+		{
+			name:       "uppercase REQ_ID on aggregator host populates strong and auth",
+			key:        dcKey,
+			p:          posting.Posting{URL: "https://www.dice.com/job-detail/abc?REQ_ID=JR-3003"},
+			wantAuth:   []string{"jr3003"},
+			wantStrong: []string{"jr3003"},
+			wantAll:    []string{"jr3003"},
+		},
+		{
+			name: "gh_jid and currentJobId remain excluded",
+			key:  ghKey,
+			p:    posting.Posting{URL: "https://careers.acme.test/jobs?gh_jid=4012345&currentJobId=999888"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyRequisitions(tc.key, tc.p)
+			if !slices.Equal(got.auth, tc.wantAuth) {
+				t.Errorf("auth = %v, want %v", got.auth, tc.wantAuth)
+			}
+			if !slices.Equal(got.strong, tc.wantStrong) {
+				t.Errorf("strong = %v, want %v", got.strong, tc.wantStrong)
+			}
+			if !slices.Equal(got.link, tc.wantLink) {
+				t.Errorf("link = %v, want %v", got.link, tc.wantLink)
+			}
+			if !slices.Equal(got.boardLocal, tc.wantBoard) {
+				t.Errorf("boardLocal = %v, want %v", got.boardLocal, tc.wantBoard)
+			}
+			if !slices.Equal(got.all, tc.wantAll) {
+				t.Errorf("all = %v, want %v", got.all, tc.wantAll)
+			}
+		})
+	}
+}
+
+func TestExactURLProvenanceConflictChecks(t *testing.T) {
+	wdKey, err := posting.WorkdayKey("acme", "careers", "jr-1001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ibmKey, err := posting.IBMKey("ibm", "135407")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wdBoard := sources.Board{ATS: posting.Workday, Token: "acme/careers", Company: "Acme"}
+	ibmBoard := sources.Board{ATS: posting.IBM, Token: "ibm", Company: "IBM"}
+	diceBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+
+	t.Run("dice copy with board-local job_id folds onto workday on exact ApplyURL in both orders", func(t *testing.T) {
+		const wdURL = "https://acme.wd5.myworkdayjobs.com/careers/job/staff-engineer_JR-1001"
+		wd := posting.Posting{
+			Key: wdKey, ATS: posting.Workday, Company: "Acme", Title: "Staff Engineer",
+			Location: "Remote", URL: wdURL, Description: "d",
+		}
+		dc := posting.Posting{
+			Key: boardKey(t, "dc", "1"), ATS: posting.Dice, Company: "Acme", Title: "Staff Engineer",
+			Location: "Remote", URL: "https://www.dice.com/job-detail?job_id=987654321",
+			ApplyURL: wdURL, Description: "d",
+		}
+		t.Run("workday then dice (urlClaim)", func(t *testing.T) {
+			l := openLedger(t)
+			reconcileOne(t, l, wdBoard, t0, wd)
+			if got, _, ok := bruteTwinOf(dc, t0.Add(time.Hour), l.All()); !ok || got != wd.Key {
+				t.Fatalf("bruteTwinOf = (%s, %v), want (%s, true)", got, ok, wd.Key)
+			}
+			reconcileOne(t, l, diceBoard, t0.Add(time.Hour), dc)
+			wantDuplicate(t, l, dc.Key, wd.Key)
+			wantLive(t, l, wd.Key)
+		})
+		t.Run("dice then workday (markURLTwins)", func(t *testing.T) {
+			l := openLedger(t)
+			reconcileOne(t, l, diceBoard, t0, dc)
+			reconcileOne(t, l, wdBoard, t0.Add(time.Hour), wd)
+			wantDuplicate(t, l, dc.Key, wd.Key)
+			wantLive(t, l, wd.Key)
+		})
+		t.Run("weak-keyed dice copy sharesIdentity with workday", func(t *testing.T) {
+			pgKey, err := posting.PageKey("dice-scrape", "https://www.dice.com/job-detail?job_id=987654321")
+			if err != nil {
+				t.Fatal(err)
+			}
+			weakDice := posting.Posting{
+				Key: pgKey, ATS: posting.Page, SourceHost: "www.dice.com",
+				Company: "Acme", Title: "Staff Engineer", Location: "Remote",
+				URL: "https://www.dice.com/job-detail?job_id=987654321", ApplyURL: wdURL, Description: "d",
+			}
+			in := infoOf(ledger.Record{Key: wd.Key, Status: posting.Live, Posting: wd})
+			if !sharesIdentity(weakDice, in) {
+				t.Fatalf("sharesIdentity returned false for weak Dice copy with board-local job_id")
+			}
+			if !bruteShares(weakDice, wd, wd.Key) {
+				t.Fatalf("bruteShares returned false for weak Dice copy with board-local job_id")
+			}
+		})
+	})
+
+	t.Run("dice copy with IBM camelCase jobId ApplyURL folds onto IBM posting in both orders", func(t *testing.T) {
+		const ibmURL = "https://careers.ibm.com/careers/JobDetail?jobId=135407"
+		ibm := posting.Posting{
+			Key: ibmKey, ATS: posting.IBM, Company: "IBM", Title: "Staff Engineer",
+			Location: "Remote", URL: ibmURL, Description: "d",
+		}
+		dc := posting.Posting{
+			Key: boardKey(t, "dc", "ibm1"), ATS: posting.Dice, Company: "IBM", Title: "Staff Engineer",
+			Location: "Remote", URL: "https://www.dice.com/job-detail?job_id=987654321",
+			ApplyURL: ibmURL, Description: "d",
+		}
+		t.Run("ibm then dice", func(t *testing.T) {
+			l := openLedger(t)
+			reconcileOne(t, l, ibmBoard, t0, ibm)
+			reconcileOne(t, l, diceBoard, t0.Add(time.Hour), dc)
+			wantDuplicate(t, l, dc.Key, ibm.Key)
+			wantLive(t, l, ibm.Key)
+		})
+		t.Run("dice then ibm", func(t *testing.T) {
+			l := openLedger(t)
+			reconcileOne(t, l, diceBoard, t0, dc)
+			reconcileOne(t, l, ibmBoard, t0.Add(time.Hour), ibm)
+			wantDuplicate(t, l, dc.Key, ibm.Key)
+			wantLive(t, l, ibm.Key)
+		})
+	})
+
+	t.Run("disjoint req_id or career_job_req_id blocks exact-URL fold", func(t *testing.T) {
+		const sharedPortal = "https://careers.acme.test/apply/777"
+		for _, tc := range []struct {
+			name    string
+			copyURL string
+			copyKey posting.Key
+			copyBd  sources.Board
+			copyATS posting.ATS
+		}{
+			{"job-board req_id conflict", "https://www.dice.com/job-detail/1?req_id=JR-2002", boardKey(t, "dc", "c1"), diceBoard, posting.Dice},
+			{"job-board career_job_req_id conflict", "https://www.dice.com/job-detail/2?career_job_req_id=JR-2002", boardKey(t, "dc", "c2"), diceBoard, posting.Dice},
+			{"employer career_job_req_id conflict", "https://boards.greenhouse.io/acme/jobs/1?career_job_req_id=JR-2002", ghBare(t, "1", "Staff Engineer", "Remote").Key, board, posting.Greenhouse},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				wd := posting.Posting{
+					Key: wdKey, ATS: posting.Workday, Company: "Acme", Title: "Staff Engineer",
+					Location: "Remote", URL: "https://acme.wd5.myworkdayjobs.com/careers/job/staff-engineer_JR-1001",
+					ApplyURL: sharedPortal, Description: "d",
+				}
+				other := posting.Posting{
+					Key: tc.copyKey, ATS: tc.copyATS, Company: "Acme", Title: "Staff Engineer",
+					Location: "Remote", URL: tc.copyURL, ApplyURL: sharedPortal, Description: "d",
+				}
+				l1 := openLedger(t)
+				reconcileOne(t, l1, wdBoard, t0, wd)
+				reconcileOne(t, l1, tc.copyBd, t0.Add(time.Hour), other)
+				wantLive(t, l1, wd.Key, other.Key)
+
+				l2 := openLedger(t)
+				reconcileOne(t, l2, tc.copyBd, t0, other)
+				reconcileOne(t, l2, wdBoard, t0.Add(time.Hour), wd)
+				wantLive(t, l2, wd.Key, other.Key)
+			})
+		}
+	})
+
+	t.Run("same-board disjoint boardLocal query IDs remain separate on exact URL match", func(t *testing.T) {
+		const sharedApply = "https://careers.acme.test/apply/777"
+		dc1 := posting.Posting{
+			Key: boardKey(t, "dc", "same1"), ATS: posting.Dice, Company: "Acme", Title: "Staff Engineer",
+			Location: "Remote", URL: "https://www.dice.com/job-detail/1?job_id=11111",
+			ApplyURL: sharedApply, Description: "d",
+		}
+		dc2 := posting.Posting{
+			Key: boardKey(t, "dc", "same2"), ATS: posting.Dice, Company: "Acme", Title: "Staff Engineer",
+			Location: "Remote", URL: "https://www.dice.com/job-detail/2?job_id=22222",
+			ApplyURL: sharedApply, Description: "d",
+		}
+		l := openLedger(t)
+		reconcileOne(t, l, diceBoard, t0, dc1)
+		if got, _, ok := bruteTwinOf(dc2, t0.Add(time.Hour), l.All()); ok {
+			t.Fatalf("bruteTwinOf returned %s, want no twin for same-board disjoint boardLocal IDs", got)
+		}
+		reconcileOne(t, l, diceBoard, t0.Add(time.Hour), dc2)
+		wantLive(t, l, dc1.Key, dc2.Key)
+	})
+}
