@@ -299,8 +299,10 @@ func segments(s string) [][]string {
 
 // shareTail gives the bare areas of one slash group the state or region of
 // the group's last place, when it has one: "Dallas/Fort Worth, TX" is two
-// Texas places. A group that ends on a bare area ("Austin, TX/Berlin") or
-// with no place lends nothing.
+// Texas places. A group that ends on a bare area ("Austin, TX/Berlin"), a
+// state- or region-only place ("San Francisco / Canada"), or no place lends
+// nothing, and bare country names or cities whose resolved country differs
+// from the tail's keep their own country.
 func shareTail(ps []Place) []Place {
 	if len(ps) < 2 {
 		return ps
@@ -309,21 +311,37 @@ func shareTail(ps []Place) []Place {
 	if last.State == "" && last.Region == "" {
 		return ps
 	}
-	// A bare "New York" (the city, read with its state) or "Georgia" wrote no
-	// tail to share: "Toronto / New York" is Toronto and New York, not
-	// Toronto, NY.
-	if last.State != "" && (last.Area == "" || NormArea(last.Area) == NormArea(stateNames[last.State])) {
+	// A state- or region-only tail ("Georgia", "Canada") or a bare "New York"
+	// (the city, read with its state) wrote no tail to share: "Toronto / New
+	// York" is Toronto and New York, not Toronto, NY, and "San Francisco /
+	// Canada" is San Francisco and Canada, not San Francisco, Canada.
+	if last.Area == "" || (last.State != "" && NormArea(last.Area) == NormArea(stateNames[last.State])) {
 		return ps
 	}
+	lastCountries := placeCountries(last)
 	for i := range ps[:len(ps)-1] {
-		// A foreign city of the lists keeps its own country: "Toronto/Austin,
-		// TX" is not Toronto, TX.
-		if _, foreign := foreignCities[NormArea(ps[i].Area)]; foreign && last.State != "" {
+		if ps[i].Area == "" || ps[i].State != "" || ps[i].Region != "" {
 			continue
 		}
-		if ps[i].Area != "" && ps[i].State == "" && ps[i].Region == "" {
-			ps[i].State, ps[i].Region = last.State, last.Region
+		// A bare country name ("Germany", "India") never inherits a trailing
+		// state or region.
+		if _, isCountry := namedCountry(ps[i].Area); isCountry {
+			continue
 		}
+		// A city whose resolved country differs from the tail's keeps its own
+		// country: "San Francisco / Toronto, Canada" is not San Francisco,
+		// Canada, and "London / Berlin, Germany" is not London, Germany.
+		skip := false
+		for _, c := range placeCountries(ps[i]) {
+			if !slices.Contains(lastCountries, c) {
+				skip = true
+				break
+			}
+		}
+		if skip {
+			continue
+		}
+		ps[i].State, ps[i].Region = last.State, last.Region
 	}
 	return ps
 }
