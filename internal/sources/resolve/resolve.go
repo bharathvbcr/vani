@@ -7,9 +7,9 @@
 // Options.Active does Resolve fetch the URL through egress.Doer while enforcing
 // robots.txt (fail-closed, Crawl-delay <= 10s), strict timeout and body-size
 // bounds, and https-only rules. It inspects HTTP redirects, Link headers, HTML
-// <head> canonical/og:url metadata, and <iframe> src attributes—never following
-// links from untrusted job description text—and falls back to site.Discover for
-// vanity career domains.
+// <head> canonical/og:url metadata, <iframe> src, and <script src> attributes—
+// never following links from untrusted job description text—and falls back to
+// site.Discover for vanity career domains.
 package resolve
 
 import (
@@ -32,6 +32,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/htmlscan"
 	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/site"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
@@ -64,9 +65,6 @@ var (
 
 var (
 	hostRE       = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
-	tagRE        = regexp.MustCompile(`(?is)<(link|meta|iframe|title|base)\b([^>]{0,1000})>`)
-	titleRE      = regexp.MustCompile(`(?is)<title\b[^>]{0,256}>([^<]{0,512})</title>`)
-	attrRE       = regexp.MustCompile(`(?is)([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
 	linkHeaderRE = regexp.MustCompile(`<([^>\s]{1,1000})>([^,]*)`)
 	// resolveSleep waits for a host's Crawl-delay; tests may replace it.
 	resolveSleep = srcutil.Sleep
@@ -85,7 +83,7 @@ type Options struct {
 // Candidate is one validated board resolved from a URL.
 type Candidate struct {
 	Board     sources.Board
-	Source    string // "url", "redirect", "canonical", "og:url", "iframe", "site"
+	Source    string // "url", "redirect", "canonical", "og:url", "iframe", "script", "site"
 	SampleURL string
 }
 
@@ -233,10 +231,13 @@ func Resolve(ctx context.Context, d egress.Doer, rawURL string, opts Options) (R
 			}
 		}
 
-		// Check 3: HTML <head> canonical/og:url metadata and <iframe> src attributes.
+		// Check 3: HTML <head> canonical/og:url metadata, <iframe> src, and <script src>.
 		// Never inspect or follow links from untrusted job description body text.
 		if isHTMLContentType(resp.header.Get("Content-Type")) {
 			meta := scanPageMetadata(resp.body, finalURL)
+			if meta.truncated != "" {
+				notes = append(notes, fmt.Sprintf("page %s truncated: %s", finalURLStr, meta.truncated))
+			}
 			if meta.company != "" {
 				company = meta.company
 				for k, c := range byKey {
@@ -545,8 +546,9 @@ type metaURL struct {
 }
 
 type pageMetadata struct {
-	company string
-	urls    []metaURL
+	company   string
+	urls      []metaURL
+	truncated string
 }
 
 func extractLinkHeaderCanonicals(hdr http.Header, base *url.URL) []*url.URL {
@@ -569,11 +571,8 @@ func scanPageMetadata(body []byte, pageURL *url.URL) pageMetadata {
 	var out pageMetadata
 	text := string(body)
 	base := pageURL
+	hasBase := false
 	var ogSiteName, title string
-
-	if tm := titleRE.FindStringSubmatch(text); tm != nil {
-		title = cleanName(html.UnescapeString(tm[1]))
-	}
 
 	seen := map[string]bool{}
 	addURL := func(raw, source string) {
@@ -589,25 +588,32 @@ func scanPageMetadata(body []byte, pageURL *url.URL) pageMetadata {
 		out.urls = append(out.urls, metaURL{parsed: u, source: source})
 	}
 
-	for _, m := range tagRE.FindAllStringSubmatch(text, 512) {
-		tag := strings.ToLower(m[1])
-		attrs := parseAttrs(m[2])
-		switch tag {
+	keepAttrs := func(name string) bool {
+		return name == "base" || name == "link" || name == "meta" || name == "iframe" || name == "script"
+	}
+
+	out.truncated = htmlscan.Walk(text, keepAttrs, func(tag htmlscan.Tag) {
+		switch tag.Name {
 		case "base":
-			if href := attrs["href"]; href != "" {
-				if bu := resolveCandidateURL(href, pageURL); bu != nil {
+			if href, found := tag.Attrs["href"]; found && !hasBase {
+				hasBase = true
+				if bu := resolveCandidateURL(html.UnescapeString(href), pageURL); bu != nil {
 					base = bu
 				}
 			}
+		case "title":
+			if title == "" && tag.Body != "" {
+				title = cleanName(html.UnescapeString(tag.Body))
+			}
 		case "link":
-			rel := strings.ToLower(attrs["rel"])
+			rel := strings.ToLower(html.UnescapeString(tag.Attrs["rel"]))
 			if slices.Contains(strings.Fields(rel), "canonical") {
-				addURL(attrs["href"], "canonical")
+				addURL(html.UnescapeString(tag.Attrs["href"]), "canonical")
 			}
 		case "meta":
-			prop := strings.ToLower(attrs["property"])
-			name := strings.ToLower(attrs["name"])
-			content := attrs["content"]
+			prop := strings.ToLower(strings.TrimSpace(html.UnescapeString(tag.Attrs["property"])))
+			name := strings.ToLower(strings.TrimSpace(html.UnescapeString(tag.Attrs["name"])))
+			content := html.UnescapeString(tag.Attrs["content"])
 			switch {
 			case prop == "og:url" || name == "og:url":
 				addURL(content, "og:url")
@@ -617,30 +623,20 @@ func scanPageMetadata(body []byte, pageURL *url.URL) pageMetadata {
 				}
 			}
 		case "iframe":
-			addURL(attrs["src"], "iframe")
+			if src, found := tag.Attrs["src"]; found {
+				addURL(html.UnescapeString(src), "iframe")
+			}
+		case "script":
+			if src, found := tag.Attrs["src"]; found {
+				addURL(html.UnescapeString(src), "script")
+			}
 		}
-	}
+	})
 
 	if ogSiteName != "" {
 		out.company = ogSiteName
 	} else {
 		out.company = title
-	}
-	return out
-}
-
-func parseAttrs(raw string) map[string]string {
-	out := map[string]string{}
-	for _, m := range attrRE.FindAllStringSubmatch(raw, 32) {
-		k := strings.ToLower(m[1])
-		v := m[2]
-		if v == "" {
-			v = m[3]
-		}
-		if v == "" {
-			v = m[4]
-		}
-		out[k] = strings.TrimSpace(html.UnescapeString(v))
 	}
 	return out
 }

@@ -1795,3 +1795,115 @@ func TestDiscoverOffHostRedirectCaptureAndTypedError(t *testing.T) {
 		assertOnlyHostRequested(t, d.URLs(), "careers.acme.example")
 	})
 }
+
+func TestDiscoverScriptEmbeds(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		onHome    bool
+		scriptTag string
+		baseTag   string
+		wantATS   posting.ATS
+		wantToken string
+	}{
+		{
+			name:      "career page greenhouse US script embed avoids pg fallback",
+			onHome:    false,
+			scriptTag: `<script src="https://boards.greenhouse.io/embed/job_board/js?for=acme"></script>`,
+			wantATS:   posting.Greenhouse,
+			wantToken: "acme",
+		},
+		{
+			name:      "career page greenhouse EU script embed",
+			onHome:    false,
+			scriptTag: `<script src="https://job-boards.eu.greenhouse.io/embed/job_board/js?for=acmeeu"></script>`,
+			wantATS:   posting.Greenhouse,
+			wantToken: "acmeeu",
+		},
+		{
+			name:      "homepage ashby script embed",
+			onHome:    true,
+			scriptTag: `<script src="https://jobs.ashbyhq.com/acme-ai/embed"></script>`,
+			wantATS:   posting.Ashby,
+			wantToken: "acme-ai",
+		},
+		{
+			name:      "career page breezy tenant subdomain script embed",
+			onHome:    false,
+			scriptTag: `<script src="https://acme-corp.breezy.hr/embed/js?inline=true"></script>`,
+			wantATS:   posting.Breezy,
+			wantToken: "acme-corp",
+		},
+		{
+			name:      "homepage recruitee tenant subdomain script embed",
+			onHome:    true,
+			scriptTag: `<script src="https://acme.recruitee.com/widget.js"></script>`,
+			wantATS:   posting.Recruitee,
+			wantToken: "acme",
+		},
+		{
+			name:      "career page relative script resolved against base href",
+			onHome:    false,
+			baseTag:   `<base href="https://boards.greenhouse.io/">`,
+			scriptTag: `<script src="embed/job_board/js?for=baseco"></script>`,
+			wantATS:   posting.Greenhouse,
+			wantToken: "baseco",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// Include same-host job-like links so that if script discovery failed,
+			// site.Discover would synthesize a pg fallback board instead.
+			pgNoise := `<a href="https://acme.example/careers/eng-1">Eng 1</a><a href="https://acme.example/careers/eng-2">Eng 2</a><a href="https://acme.example/careers/eng-3">Eng 3</a>`
+			homeHTML := `<title>Acme</title><a href="/careers">Careers</a>`
+			careerHTML := `<title>Acme Careers</title>` + pgNoise
+			if tc.onHome {
+				homeHTML = tc.baseTag + `<title>Acme</title>` + tc.scriptTag + pgNoise
+			} else {
+				careerHTML = tc.baseTag + `<title>Acme Careers</title>` + tc.scriptTag + pgNoise
+			}
+			d := srctest.New(map[string]srctest.Reply{
+				"https://acme.example/robots.txt":  {Status: http.StatusNotFound},
+				"https://acme.example/sitemap.xml": {Status: http.StatusNotFound},
+				"https://acme.example/":            htmlReply(homeHTML),
+				"https://acme.example/careers":     htmlReply(careerHTML),
+			})
+			res, err := Discover(context.Background(), d, "acme.example", Options{})
+			if err != nil {
+				t.Fatalf("Discover failed: %v", err)
+			}
+			if len(res.Candidates) != 1 {
+				t.Fatalf("candidates = %+v, want 1 native board (no pg fallback)", res.Candidates)
+			}
+			c := res.Candidates[0]
+			if c.Board.ATS != tc.wantATS || c.Board.Token != tc.wantToken {
+				t.Errorf("board = %+v, want %s/%s", c.Board, tc.wantATS, tc.wantToken)
+			}
+			if c.Source != "script" {
+				t.Errorf("source = %q, want %q", c.Source, "script")
+			}
+			assertOnlyHostRequested(t, d.URLs(), "acme.example")
+		})
+	}
+}
+
+func TestScanHTMLLinearOverManyComments(t *testing.T) {
+	t.Parallel()
+	unit := "<!--c-->"
+	doc := strings.Repeat(unit, (1<<20)/len(unit)) +
+		`<script src="https://boards.greenhouse.io/embed/job_board/js?for=acme"></script>`
+	start := time.Now()
+	sc := scanHTML(doc)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("scanHTML over 1 MiB comments took %v; want linear time", took)
+	}
+	if sc.truncated != "" {
+		t.Fatalf("sc.truncated = %q, want empty", sc.truncated)
+	}
+	if len(sc.scripts) != 1 || sc.scripts[0] != "https://boards.greenhouse.io/embed/job_board/js?for=acme" {
+		t.Fatalf("sc.scripts = %v, want greenhouse script URL", sc.scripts)
+	}
+}

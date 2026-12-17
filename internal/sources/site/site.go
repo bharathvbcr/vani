@@ -109,7 +109,7 @@ type resolvedOptions struct {
 type discoveredURL struct {
 	raw        string
 	parsed     *url.URL
-	source     string // "sitemap", "homepage", "careers", "iframe"
+	source     string // "sitemap", "homepage", "careers", "iframe", "script"
 	listingURL string // page URL where this link was found, if HTML
 }
 
