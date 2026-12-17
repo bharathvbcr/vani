@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import XCTest
 import VaniApplyKit
@@ -240,5 +241,221 @@ final class ResponsiveLayoutTests: XCTestCase {
         XCTAssertTrue(seenLabel.contains("relevance 42"), seenLabel)
         XCTAssertTrue(seenLabel.contains("today"), seenLabel)
         XCTAssertTrue(seenLabel.contains("dated by first sight"), seenLabel)
+    }
+
+    // MARK: - AdaptiveFormRow & ScaledPopoverContainer
+
+    func testAdaptiveFormRowSwitchesToVerticalStackAtAccessibilitySizes() {
+        XCTAssertFalse(AdaptiveFormRow<Text, Text>.usesVerticalStack(for: .small))
+        XCTAssertFalse(AdaptiveFormRow<Text, Text>.usesVerticalStack(for: .large))
+        XCTAssertFalse(AdaptiveFormRow<Text, Text>.usesVerticalStack(for: .xxxLarge))
+        XCTAssertTrue(AdaptiveFormRow<Text, Text>.usesVerticalStack(for: .accessibility1))
+        XCTAssertTrue(AdaptiveFormRow<Text, Text>.usesVerticalStack(for: .accessibility3))
+        XCTAssertTrue(AdaptiveFormRow<Text, Text>.usesVerticalStack(for: .accessibility5))
+    }
+
+    func testScaledPopoverContainerClampsDimensionsWithinVisibleScreenBounds() {
+        let laptopFrame = CGRect(x: 0, y: 0, width: 1280, height: 800)
+
+        let normal = ScaledPopoverContainer<EmptyView>.clampedDimensions(
+            scaledWidth: 340,
+            scaledMaxHeight: 640,
+            visibleFrame: laptopFrame
+        )
+        XCTAssertEqual(normal.width, 340)
+        XCTAssertEqual(normal.maxHeight, 640)
+
+        // Accessibility scale-up stays bounded inside visible screen frame.
+        let oversized = ScaledPopoverContainer<EmptyView>.clampedDimensions(
+            scaledWidth: 1600,
+            scaledMaxHeight: 1400,
+            visibleFrame: laptopFrame
+        )
+        XCTAssertEqual(oversized.width, 1280 - 48)
+        XCTAssertEqual(oversized.maxHeight, 800 - 64)
+
+        // Adversarial / non-finite / negative values clamp safely to positive minimums.
+        let adversarial = ScaledPopoverContainer<EmptyView>.clampedDimensions(
+            scaledWidth: -20,
+            scaledMaxHeight: .nan,
+            visibleFrame: .zero
+        )
+        XCTAssertGreaterThanOrEqual(adversarial.width, 160)
+        XCTAssertGreaterThanOrEqual(adversarial.maxHeight ?? 0, 180)
+    }
+
+    // MARK: - LiveStatusAnnouncementGate
+
+    @MainActor
+    func testLiveStatusAnnouncementGateDeduplicatesThrottlesAndAnnouncesCompletions() {
+        var now: TimeInterval = 10.0
+        var announced: [String] = []
+        let announcer = AccessibilityAnnouncer { message, _ in
+            announced.append(message)
+        }
+        let gate = LiveStatusAnnouncementGate(
+            announcer: announcer,
+            minimumInterval: 0.75,
+            now: { now }
+        )
+
+        // Empty or whitespace messages are ignored.
+        XCTAssertFalse(gate.post(nil))
+        XCTAssertFalse(gate.post("   \n  "))
+        XCTAssertEqual(announced, [])
+
+        // Initial start announcement passes.
+        XCTAssertTrue(gate.post("Drafting answer…"))
+        XCTAssertEqual(announced, ["Drafting answer…"])
+
+        // Identical duplicate is suppressed even after the throttle interval.
+        now += 5.0
+        XCTAssertFalse(gate.post("Drafting answer…"))
+        XCTAssertEqual(announced, ["Drafting answer…"])
+
+        // Rapid non-completion tick within minimumInterval is throttled.
+        now += 0.2
+        XCTAssertFalse(gate.post("Still drafting…"))
+        XCTAssertEqual(announced, ["Drafting answer…"])
+
+        // Distinct completion transition announces immediately even within minimumInterval.
+        XCTAssertTrue(gate.post("Drafted with Claude.", isCompletion: true))
+        XCTAssertEqual(announced, ["Drafting answer…", "Drafted with Claude."])
+
+        // After reset, the same message can announce again in a new cycle.
+        gate.reset()
+        XCTAssertTrue(gate.post("Drafting answer…"))
+        XCTAssertEqual(announced, ["Drafting answer…", "Drafted with Claude.", "Drafting answer…"])
+    }
+
+    // MARK: - ImageRenderer Dynamic Type verification
+
+    @MainActor
+    private func renderDynamicType<V: View>(
+        _ name: String,
+        view: V,
+        size: DynamicTypeSize,
+        width: CGFloat? = nil,
+        height: CGFloat? = nil
+    ) throws -> CGSize {
+        let sized = view
+            .environment(\.dynamicTypeSize, size)
+            .frame(width: width, height: height)
+            .background(Color(nsColor: .windowBackgroundColor))
+        let renderer = ImageRenderer(content: sized)
+        renderer.scale = 1
+        let image = try XCTUnwrap(renderer.nsImage, "\(name) at \(size) should produce an image")
+        XCTAssertTrue(image.size.width.isFinite && image.size.width > 0, "\(name) at \(size) must have positive width")
+        XCTAssertTrue(image.size.height.isFinite && image.size.height > 0, "\(name) at \(size) must have positive height")
+        if let width {
+            XCTAssertLessThanOrEqual(image.size.width, width + 1, "\(name) at \(size) should not clip beyond \(width)pt")
+        }
+        return image.size
+    }
+
+    @MainActor
+    func testAdaptiveFormRowReflowsTallerAtAccessibilitySize() throws {
+        let row = AdaptiveFormRow(labelWidth: 196) {
+            Text("Semantic, before advance")
+                .foregroundStyle(.secondary)
+        } content: {
+            Text("42 postings evaluated cleanly")
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(8)
+
+        let defaultSize = try renderDynamicType("AdaptiveFormRow-default", view: row, size: .large, width: 420)
+        let ax3Size = try renderDynamicType("AdaptiveFormRow-ax3", view: row, size: .accessibility3, width: 420)
+        XCTAssertGreaterThan(
+            ax3Size.height,
+            defaultSize.height,
+            "AdaptiveFormRow should stack vertically and grow taller at AX3 than at default size"
+        )
+    }
+
+    @MainActor
+    func testKeyPopoversAndFormsRenderCleanlyAtDefaultAndAX3() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vani-dynamic-type-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: tempDir) }
+
+        let fakeVani = tempDir.appendingPathComponent("vani")
+        let store = BankStore(directory: tempDir)
+        let appModel = AppModel(store: store, autoRegisterAgent: false, autoStartTimer: false)
+        let jobs = JobsModel(client: { JobsClient(vaniBinary: fakeVani, timeout: 1) })
+        let pipeline = PipelineModel(client: { PipelineClient(vaniBinary: fakeVani, timeout: 1) })
+        let doctor = DoctorModel(client: nil)
+        let exclusions = ExclusionsEditor(client: { ExclusionsClient(vaniBinary: fakeVani) })
+        let studioEditor = ResumeStudioEditor(key: "fx:1", resume: jobs.resume, job: nil)
+
+        let doctorPlanJSON = """
+        {"model":"claude-opus-5-5","runs_read":30,"boards_signaled":7,"drops_sampled":40,"seed":"2026-W46",\
+        "worst_case_usd":1.22,"requests":{"boards":"b","drops":"d"},"sent":false}
+        """
+        let doctorPlan = try JSONDecoder().decode(DoctorReply.self, from: Data(doctorPlanJSON.utf8))
+
+        for size in [DynamicTypeSize.large, DynamicTypeSize.accessibility3] {
+            _ = try renderDynamicType(
+                "PipelineView",
+                view: PipelineView()
+                    .environment(pipeline)
+                    .environment(appModel)
+                    .environment(doctor),
+                size: size,
+                width: 720,
+                height: 640
+            )
+
+            _ = try renderDynamicType(
+                "LocationFilterPopover",
+                view: LocationFilterPopover(search: .constant(""))
+                    .environment(jobs),
+                size: size
+            )
+
+            _ = try renderDynamicType(
+                "SwapPopover",
+                view: SwapPopover(editor: studioEditor, place: .summary, close: {}),
+                size: size
+            )
+
+            _ = try renderDynamicType(
+                "DraftSheet",
+                view: DraftSheet(company: "Acme", title: "Staff Engineer")
+                    .environment(appModel),
+                size: size,
+                width: 620,
+                height: 540
+            )
+
+            _ = try renderDynamicType(
+                "SettingsView",
+                view: SettingsView()
+                    .environment(appModel)
+                    .environment(jobs)
+                    .environment(exclusions),
+                size: size,
+                width: 680,
+                height: 640
+            )
+
+            _ = try renderDynamicType(
+                "DoctorConfirmSheet",
+                view: DoctorConfirmSheet(plan: doctorPlan)
+                    .environment(doctor),
+                size: size,
+                width: 560,
+                height: 480
+            )
+
+            _ = try renderDynamicType(
+                "DoctorSection",
+                view: DoctorSection()
+                    .environment(doctor),
+                size: size,
+                width: 560
+            )
+        }
     }
 }

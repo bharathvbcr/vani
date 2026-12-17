@@ -121,7 +121,7 @@ struct ApplyKitView: View {
                     .accessibilityLabel("Step \(step.number)")
             }
         }
-        .frame(width: 18)
+        .scaledFrame(width: 18)
     }
 
     @ViewBuilder

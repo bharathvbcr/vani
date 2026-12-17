@@ -213,7 +213,7 @@ private struct SavedSearchesSection: View {
                 Button("Retry") { jobs.reloadSearches() }.controlSize(.small)
             }
         } else if jobs.searchesLoading && jobs.searches.isEmpty {
-            ProgressView().controlSize(.small)
+            AccessibleStatusSpinner("Loading saved searches…")
         } else if jobs.searches.isEmpty {
             HStack(spacing: 8) {
                 Text("Nothing saved yet. Add a board in guided setup, save a listing page from the browser extension, or run `vani watchlist add`.")
@@ -661,55 +661,56 @@ private struct LocationMenu: View {
     }
 }
 
-private struct LocationPopover: View {
+typealias LocationFilterPopover = LocationPopover
+
+struct LocationPopover: View {
     @Environment(JobsModel.self) private var jobs
     @Binding var search: String
     @FocusState private var searchFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Location").font(.headline)
-                .accessibleHeading(.h2)
-            Text(jobs.filter.exportCountryNames.isEmpty
-                 ? "Tick the countries export should write. Counts are this search, before the location filter, so choosing one country keeps the others."
-                 : "Export includes \(listedPlaces(jobs.filter.exportCountryNames)). Counts ignore the location filter, so the other countries stay listed.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            TextField("Search countries, states, areas", text: $search)
-                .textFieldStyle(.roundedBorder)
-                .autocorrectionDisabled()
-                .focused($searchFocused)
-            Toggle("Listed as remote", isOn: Binding(get: { jobs.filter.remoteOnly }, set: { jobs.filter.setRemoteOnly($0) }))
-                .toggleStyle(.checkbox)
-            Text("Only roles the posting lists as remote.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            // Widens the chosen countries, states and areas: remote, or in these places.
-            Toggle("Or remote anywhere", isOn: Binding(get: { jobs.filter.orRemote && !jobs.filter.remoteOnly }, set: { jobs.filter.setOrRemote($0) }))
-                .toggleStyle(.checkbox)
-                .disabled(jobs.filter.states.isEmpty && jobs.filter.areas.isEmpty && jobs.filter.countries.isEmpty)
-            Text("The places you tick, plus remote roles wherever they are. Choose a country, state or area first. A remote role counts when its scope names a country. A region such as Europe does not.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Divider()
-            // The short list is shown whole. A long census scrolls, so the popover stays on screen.
-            ViewThatFits(in: .vertical) {
-                placeLists
-                ScrollView { placeLists }
-                    .frame(height: 360)
-            }
-            HStack {
-                Spacer()
-                Button("Clear Location") { clearLocation() }
-                    .buttonStyle(.borderless)
-                    .disabled(locationIsClear)
+        ScaledPopoverContainer(width: 340, maxHeight: 640) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Location").font(.headline)
+                    .accessibleHeading(.h2)
+                Text(jobs.filter.exportCountryNames.isEmpty
+                     ? "Tick the countries export should write. Counts are this search, before the location filter, so choosing one country keeps the others."
+                     : "Export includes \(listedPlaces(jobs.filter.exportCountryNames)). Counts ignore the location filter, so the other countries stay listed.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                TextField("Search countries, states, areas", text: $search)
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                    .focused($searchFocused)
+                Toggle("Listed as remote", isOn: Binding(get: { jobs.filter.remoteOnly }, set: { jobs.filter.setRemoteOnly($0) }))
+                    .toggleStyle(.checkbox)
+                Text("Only roles the posting lists as remote.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                // Widens the chosen countries, states and areas: remote, or in these places.
+                Toggle("Or remote anywhere", isOn: Binding(get: { jobs.filter.orRemote && !jobs.filter.remoteOnly }, set: { jobs.filter.setOrRemote($0) }))
+                    .toggleStyle(.checkbox)
+                    .disabled(jobs.filter.states.isEmpty && jobs.filter.areas.isEmpty && jobs.filter.countries.isEmpty)
+                Text("The places you tick, plus remote roles wherever they are. Choose a country, state or area first. A remote role counts when its scope names a country. A region such as Europe does not.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Divider()
+                // The short list is shown whole. A long census scrolls, so the popover stays on screen.
+                ViewThatFits(in: .vertical) {
+                    placeLists
+                    ScrollView { placeLists }
+                        .scaledFrame(height: 360)
+                }
+                HStack {
+                    Spacer()
+                    Button("Clear Location") { clearLocation() }
+                        .buttonStyle(.borderless)
+                        .disabled(locationIsClear)
+                }
             }
         }
-        .padding(14)
-        .frame(width: 340)
-        .frame(maxHeight: 640)
         .onAppear { searchFocused = true }
     }
 
@@ -1315,7 +1316,7 @@ private struct JobList: View {
         Divider()
         SourceAttributionFooter(notes: SourceAttribution.deduplicatedNotes(for: shown))
         HStack(spacing: 6) {
-            if jobs.loading { ProgressView().controlSize(.small) }
+            if jobs.loading { AccessibleStatusSpinner("Refreshing roles…") }
             if page.shown < page.total {
                 Text("\(page.shown) of \(page.total) roles")
             } else {
@@ -2336,7 +2337,7 @@ private struct JobDetailDescriptionSection: View {
             } else if let err = detailError {
                 Text(verbatim: err).foregroundStyle(.red)
             } else {
-                ProgressView().controlSize(.small)
+                AccessibleStatusSpinner("Loading job description…")
             }
         } label: {
             HStack {

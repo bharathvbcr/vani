@@ -44,6 +44,20 @@ struct DoctorSection: View {
                 DoctorReportSheet(report: shown.report, path: shown.path)
             }
         }
+        .liveStatusAnnouncement(doctorCompletionAnnouncement, isCompletion: true)
+    }
+
+    private var doctorCompletionAnnouncement: String? {
+        switch doctor.phase {
+        case let .finished(reply):
+            reply.result == nil ? "Pipeline doctor finished. Nothing to ask." : "Pipeline doctor review finished."
+        case let .failed(f):
+            "Pipeline doctor failed: \(f.title)"
+        case .stopped:
+            "Pipeline doctor review stopped."
+        case .idle, .estimating, .confirming, .running:
+            nil
+        }
     }
 
     @ViewBuilder private var phaseView: some View {
@@ -57,17 +71,11 @@ struct DoctorSection: View {
                 Spacer()
             }
         case .estimating:
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("Reading the run history and pricing a review…")
-                Spacer()
+            LiveStatusPresenter("Reading the run history and pricing a review…") {
                 Button("Cancel") { doctor.cancel() }
             }
         case let .running(cancelling):
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text(cancelling ? "Stopping…" : "Opus is reading the boards and drops. This can take up to 20 minutes.")
-                Spacer()
+            LiveStatusPresenter(cancelling ? "Stopping…" : "Opus is reading the boards and drops. This can take up to 20 minutes.") {
                 Button("Stop", role: .destructive) { doctor.cancel() }.disabled(cancelling)
             }
         case let .finished(reply):
@@ -191,14 +199,16 @@ struct DoctorConfirmSheet: View {
                 }
             }
             if !plan.nothingToAsk, DoctorPresentation.suggestedBudget(worstUSD: plan.worstCaseUSD) != nil {
-                HStack {
-                    Text("Spend at most")
-                    TextField("Budget", value: $doctor.budget, format: .currency(code: "USD").locale(Locale(identifier: "en_US")))
-                        .frame(width: 100).monospacedDigit()
-                        .accessibilityIdentifier("pipeline.doctor.budget")
-                    Stepper("Adjust maximum budget", value: $doctor.budget, in: 0.25...DoctorClient.maxBudgetUSD, step: 0.25)
-                        .labelsHidden()
-                        .accessibilityLabel("Adjust maximum budget")
+                AdaptiveFormRow("Spend at most", horizontalAlignment: .center) {
+                    HStack(spacing: 8) {
+                        TextField("Budget", value: $doctor.budget, format: .currency(code: "USD").locale(Locale(identifier: "en_US")))
+                            .scaledFrame(width: 100)
+                            .monospacedDigit()
+                            .accessibilityIdentifier("pipeline.doctor.budget")
+                        Stepper("Adjust maximum budget", value: $doctor.budget, in: 0.25...DoctorClient.maxBudgetUSD, step: 0.25)
+                            .labelsHidden()
+                            .accessibilityLabel("Adjust maximum budget")
+                    }
                 }
                 Text("Vani refuses before sending anything when the worst case is over this or over what is left of today's LLM cap. It sends board ids, counts and log lines with secrets, your home folder and identifying words removed, and the sampled postings' titles and descriptions. Nothing about sponsorship is sent.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

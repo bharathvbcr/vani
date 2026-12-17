@@ -17,7 +17,7 @@ struct ResumeStudioWindow: View {
             if let editor {
                 ResumeStudioContent(editor: editor, closer: closer)
             } else {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                AccessibleStatusSpinner("Loading Resume Studio…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(minWidth: 960, minHeight: 620)
@@ -273,14 +273,8 @@ struct ResumeStudioStatus: View {
         case let .fitting(cancelling): (cancelling ? "Stopping…" : "Fitting the page in Chrome…",
                                          "This can take up to \(Int(ResumeStudioClient.Timeouts.standard.renderFit / 60)) minutes. Your draft is kept if you stop.")
         }
-        return HStack(alignment: .firstTextBaseline, spacing: 10) {
-            ProgressView().controlSize(.small)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(detail).font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityIdentifier("studio.progress")
+        return LiveStatusPresenter(title, detail: detail)
+            .accessibilityIdentifier("studio.progress")
     }
 
     @ViewBuilder
@@ -336,7 +330,7 @@ struct ResumeOutline: View {
                     ResumeSectionBlock(editor: editor, section: section)
                 }
             } else if editor.loading == .loading {
-                ProgressView().controlSize(.small)
+                AccessibleStatusSpinner("Loading resume outline…")
             } else {
                 Text(verbatim: editor.editBlockedReason ?? "There is nothing to edit yet.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -664,7 +658,7 @@ private struct SwapButton: View {
     }
 }
 
-private struct SwapPopover: View {
+struct SwapPopover: View {
     let editor: ResumeStudioEditor
     let place: ResumeDraft.Place
     let close: () -> Void
@@ -672,44 +666,44 @@ private struct SwapPopover: View {
     var body: some View {
         let candidates = editor.candidates(in: place)
         let current = (editor.draft?.rows(in: place) ?? []).filter { $0.included && editor.pool?.follows[$0.id] == nil }
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Not on the page").font(.headline)
-                .accessibleHeading(.h2)
-            if candidates.isEmpty {
-                Text("Your knowledge base offers nothing else for this place.").font(.callout).foregroundStyle(.secondary)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(candidates, id: \.bullet.id) { c in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HighlightedText(text: c.bullet.text, terms: editor.keywordTerms).font(.callout).fixedSize(horizontal: false, vertical: true)
-                                HStack {
-                                    if !c.hits.isEmpty { Text(verbatim: c.hits.joined(separator: ", ")).font(.caption).foregroundStyle(.orange) }
-                                    Spacer()
-                                    if c.bullet.follows != nil { Text("continues another bullet").font(.caption2).foregroundStyle(.secondary) }
-                                    Button("Add") { editor.addBullet(c.bullet.id, to: place); close() }
-                                    if c.bullet.follows == nil, !current.isEmpty {
-                                        Menu("Replace…") {
-                                            ForEach(current) { r in
-                                                Button(editor.pool?.bullet(r.id, in: place)?.text.prefix(60).description ?? r.id) {
-                                                    editor.swapBullet(r.id, for: c.bullet.id, in: place)
-                                                    close()
+        ScaledPopoverContainer(width: 440, maxHeight: 520) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Not on the page").font(.headline)
+                    .accessibleHeading(.h2)
+                if candidates.isEmpty {
+                    Text("Your knowledge base offers nothing else for this place.").font(.callout).foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(candidates, id: \.bullet.id) { c in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HighlightedText(text: c.bullet.text, terms: editor.keywordTerms).font(.callout).fixedSize(horizontal: false, vertical: true)
+                                    HStack {
+                                        if !c.hits.isEmpty { Text(verbatim: c.hits.joined(separator: ", ")).font(.caption).foregroundStyle(.orange) }
+                                        Spacer()
+                                        if c.bullet.follows != nil { Text("continues another bullet").font(.caption2).foregroundStyle(.secondary) }
+                                        Button("Add") { editor.addBullet(c.bullet.id, to: place); close() }
+                                        if c.bullet.follows == nil, !current.isEmpty {
+                                            Menu("Replace…") {
+                                                ForEach(current) { r in
+                                                    Button(editor.pool?.bullet(r.id, in: place)?.text.prefix(60).description ?? r.id) {
+                                                        editor.swapBullet(r.id, for: c.bullet.id, in: place)
+                                                        close()
+                                                    }
                                                 }
                                             }
+                                            .menuStyle(.borderlessButton).fixedSize()
                                         }
-                                        .menuStyle(.borderlessButton).fixedSize()
                                     }
                                 }
+                                Divider()
                             }
-                            Divider()
                         }
                     }
+                    .scaledMaxHeight(360)
                 }
-                .frame(maxHeight: 360)
             }
         }
-        .padding(14)
-        .frame(width: 440)
     }
 }
 

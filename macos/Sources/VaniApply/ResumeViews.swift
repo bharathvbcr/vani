@@ -49,11 +49,8 @@ struct ResumeSection: View {
                         summaryView
                         actionRow
                     case .loading:
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("Checking this job's resumes…").font(.callout).foregroundStyle(.secondary)
-                        }
-                        .accessibilityIdentifier("resume.loading")
+                        LiveStatusPresenter("Checking this job's resumes…", font: .callout, foregroundStyle: .secondary)
+                            .accessibilityIdentifier("resume.loading")
                     case .failed:
                         Label("This job's details could not be read, so its tailored resumes are not known. Select another role and come back to try again.",
                               systemImage: "exclamationmark.triangle.fill")

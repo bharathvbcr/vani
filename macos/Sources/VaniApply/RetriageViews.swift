@@ -68,20 +68,13 @@ struct RetriageSection: View {
     }
 
     private func progress(_ title: String, detail: String, stoppable: Bool, stopLabel: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            ProgressView().controlSize(.small)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(detail).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
+        LiveStatusPresenter(title, detail: detail) {
             if stoppable {
                 Button(stopLabel) { retriage.cancel() }
                     .accessibilityIdentifier("retriage.cancel")
                     .help("Stop. Nothing more is asked or spent.")
             }
         }
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("retriage.progress")
     }
 

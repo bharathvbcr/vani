@@ -175,11 +175,10 @@ struct RetriageBatchBanner: View {
             EmptyView()
         case let .estimating(count):
             banner(tint: .secondary) {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Asking Vani what reading \(count) \(count == 1 ? "role" : "roles") would cost… Nothing is spent yet.")
-                        .font(.callout)
-                    Spacer()
+                LiveStatusPresenter(
+                    "Asking Vani what reading \(count) \(count == 1 ? "role" : "roles") would cost… Nothing is spent yet.",
+                    font: .callout
+                ) {
                     Button("Cancel") { b.cancel() }
                 }
             }

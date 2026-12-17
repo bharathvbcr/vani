@@ -79,7 +79,7 @@ private struct RunningBanner: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 if liveProgress?.meter == nil {
-                    ProgressView().controlSize(.small).padding(.top, 2)
+                    AccessibleStatusSpinner.decorative().padding(.top, 2)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).fontWeight(.semibold)
@@ -137,6 +137,7 @@ private struct RunningBanner: View {
         .background(wash, in: RoundedRectangle(cornerRadius: 8))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("pipeline.running")
+        .liveStatusAnnouncement(title)
     }
 
     /// The snapshot of a run that is already going. Hidden while this app is
@@ -346,7 +347,7 @@ private struct RunNowSheet: View {
 
     @ViewBuilder private var boardPicker: some View {
         if loadingBoards {
-            ProgressView().controlSize(.small)
+            AccessibleStatusSpinner("Loading watchlist boards…")
         } else if let boardsError {
             InlineErrorBanner(
                 error: boardsError,
@@ -429,14 +430,14 @@ private struct RunCount: View {
     let range: ClosedRange<Int>
 
     var body: some View {
-        LabeledContent {
+        AdaptiveFormRow(label, style: .form) {
             HStack(spacing: 8) {
                 TextField(label, value: $value, format: .number)
                     .labelsHidden()
                     .multilineTextAlignment(.trailing)
                     .monospacedDigit()
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 88)
+                    .scaledFrame(width: 88)
                     .accessibilityLabel(label)
                 Stepper(label, value: $value, in: range, step: step)
                     .labelsHidden()
@@ -444,10 +445,6 @@ private struct RunCount: View {
                     .accessibilityLabel(label)
             }
             .fixedSize(horizontal: true, vertical: false)
-        } label: {
-            Text(label)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
         }
     }
 }
@@ -546,11 +543,15 @@ private struct Row: View {
     var verbatim = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(label).foregroundStyle(.secondary)
-                .frame(width: PipelineMetrics.labelWidth, alignment: .leading)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+        AdaptiveFormRow(
+            labelWidth: PipelineMetrics.labelWidth,
+            isEmptyLabel: label.isEmpty,
+            horizontalAlignment: .firstTextBaseline
+        ) {
+            Text(label)
+                .foregroundStyle(.secondary)
+                .lineLimit(3)
+        } content: {
             Group {
                 if verbatim {
                     Text(verbatim: value)
@@ -560,7 +561,7 @@ private struct Row: View {
             }
             .foregroundStyle(secondary ? .secondary : .primary)
             .textSelection(.enabled)
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
@@ -854,17 +855,14 @@ private struct BackendErrorRows: View {
     var body: some View {
         Row(label: "Backend errors", value: errors.summary)
         ForEach(Array(errors.lines().enumerated()), id: \.offset) { _, line in
-            HStack(alignment: .firstTextBaseline) {
-                // Not a Spacer: the stack drops its spacing next to one, which
-                // would put the causes left of the other rows' values.
-                Color.clear.frame(width: PipelineMetrics.labelWidth, height: 1)
+            AdaptiveFormRow(indentWidth: PipelineMetrics.labelWidth, horizontalAlignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: "\(line.backend): \(line.count) call\(line.count == 1 ? "" : "s")").fontWeight(.medium)
                     Text(verbatim: line.example)
                         .font(.callout.monospaced()).foregroundStyle(.secondary)
                         .lineLimit(3).textSelection(.enabled)
                 }
-                Spacer(minLength: 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         if let more = errors.moreNote() {

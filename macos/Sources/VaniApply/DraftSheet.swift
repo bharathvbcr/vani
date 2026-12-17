@@ -35,14 +35,14 @@ struct DraftSheet: View {
                 TextField("Question", text: $question, prompt: Text("Why do you want to work here?"))
                 TextField("Company", text: $company)
                 TextField("Job title", text: $title)
-                LabeledContent("Length") {
+                AdaptiveFormRow("Length", style: .form) {
                     HStack(spacing: 8) {
                         TextField("Words", value: $words, format: .number)
                             .labelsHidden()
                             .multilineTextAlignment(.trailing)
                             .monospacedDigit()
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 72)
+                            .scaledFrame(width: 72)
                             .accessibilityLabel("Maximum words")
                         Text("words")
                         Stepper("Length", value: $words, in: 40...400, step: 20)
@@ -63,7 +63,7 @@ struct DraftSheet: View {
             HStack {
                 Button(running ? "Drafting…" : "Draft") { Task { await run() } }
                     .disabled(running || question.trimmingCharacters(in: .whitespaces).isEmpty)
-                if running { ProgressView().controlSize(.small) }
+                if running { AccessibleStatusSpinner.decorative() }
                 Spacer()
             }
             if let status {
@@ -92,6 +92,14 @@ struct DraftSheet: View {
             }
         }
         .sheetErrorScope($errorMessage)
+        .liveStatusAnnouncement(draftStatusAnnouncement, isCompletion: !running)
+    }
+
+    private var draftStatusAnnouncement: String? {
+        if running { return "Drafting answer…" }
+        if let status { return status }
+        if let errorMessage { return errorMessage }
+        return nil
     }
 
     private func run() async {
