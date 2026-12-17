@@ -36,7 +36,7 @@ var suggestDecider = func(w *wired, p llm.Provider) (decide.Decider, error) { re
 var (
 	suggestDecisionEndpoint string
 	suggestDecisionDoer     = func(cfg config.Config) (egress.Doer, error) {
-		return egress.New(egress.Config{AllowedHosts: cfg.AllowedHosts})
+		return egress.New(decisionEgressConfig(cfg.AllowedHosts))
 	}
 )
 
