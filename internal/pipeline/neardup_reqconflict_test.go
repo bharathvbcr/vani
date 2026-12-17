@@ -479,3 +479,84 @@ func TestNearDupProvenanceBoardLocalIDs(t *testing.T) {
 		wantDuplicate(t, l, k2, k1)
 	})
 }
+
+// exactIdentityCandidates checks authoritative requisition IDs (reqsAuth) on
+// exact-URL matches so board-local query IDs do not veto folding onto an
+// employer posting, while disjoint authoritative requisition IDs stay separate.
+func TestNearDupExactIdentityCandidatesAuthoritativeReqs(t *testing.T) {
+	wdKey, err := posting.WorkdayKey("acme", "careers", "jr-1001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ibmKey, err := posting.IBMKey("ibm", "135407")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("Dice copy with board-local job_id and exact Workday ApplyURL folds via exactIdentityCandidates", func(t *testing.T) {
+		const wdURL = "https://acme.wd5.myworkdayjobs.com/careers/job/staff-engineer_JR-1001"
+		l := openLedger(t)
+		own := putReqConflictPosting(t, l, posting.Posting{
+			Key: wdKey, Company: "Acme", Title: "Staff Engineer",
+			Location: "Austin, TX", URL: wdURL, Description: words("workdaydesc", 20),
+		}, t0, posting.Live)
+		copyK := putReqConflictPosting(t, l, posting.Posting{
+			Key: boardKey(t, "dc", "987654321"), Company: "Acme", Title: "Staff Engineer",
+			Location:    "Austin, TX",
+			URL:         "https://www.dice.com/job-detail?job_id=987654321",
+			ApplyURL:    wdURL,
+			Description: words("completelydifferentshorttext", 20),
+		}, t1, posting.Live)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 1 {
+			t.Fatalf("board-local job_id blocked exactIdentityCandidates fold: %+v", rep)
+		}
+		wantDuplicate(t, l, copyK, own)
+	})
+
+	t.Run("Dice copy with board-local job_id and IBM camelCase jobId ApplyURL folds via exactIdentityCandidates", func(t *testing.T) {
+		const ibmURL = "https://careers.ibm.com/careers/JobDetail?jobId=135407"
+		l := openLedger(t)
+		own := putReqConflictPosting(t, l, posting.Posting{
+			Key: ibmKey, Company: "IBM", Title: "Staff Engineer",
+			Location: "Austin, TX", URL: ibmURL, Description: words("ibmdesc", 20),
+		}, t0, posting.Live)
+		copyK := putReqConflictPosting(t, l, posting.Posting{
+			Key: boardKey(t, "dc", "ibm-1"), Company: "IBM", Title: "Staff Engineer",
+			Location:    "Austin, TX",
+			URL:         "https://www.dice.com/job-detail?job_id=987654321",
+			ApplyURL:    ibmURL,
+			Description: words("completelydifferentibmshorttext", 20),
+		}, t1, posting.Live)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 1 {
+			t.Fatalf("IBM camelCase jobId copy did not fold via exactIdentityCandidates: %+v", rep)
+		}
+		wantDuplicate(t, l, copyK, own)
+	})
+
+	t.Run("disjoint authoritative req_ids on shared link stay separate in exactIdentityCandidates", func(t *testing.T) {
+		const sharedPortal = "https://careers.acme.test/apply/777"
+		l := openLedger(t)
+		own := putReqConflictPosting(t, l, posting.Posting{
+			Key: wdKey, Company: "Acme", Title: "Staff Engineer",
+			Location:    "Austin, TX",
+			URL:         "https://acme.wd5.myworkdayjobs.com/careers/job/staff-engineer?req_id=JR-1001",
+			ApplyURL:    sharedPortal,
+			Description: words("empdesc", 20),
+		}, t0, posting.Live)
+		copyK := putReqConflictPosting(t, l, posting.Posting{
+			Key: boardKey(t, "dc", "2002"), Company: "Acme", Title: "Staff Engineer",
+			Location:    "Austin, TX",
+			URL:         "https://www.dice.com/job-detail?req_id=JR-2002",
+			ApplyURL:    sharedPortal,
+			Description: words("boarddesc", 20),
+		}, t1, posting.Live)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 0 {
+			t.Fatalf("disjoint authoritative req_ids folded via exactIdentityCandidates: %+v", rep)
+		}
+		wantStatus(t, l, own, posting.Live)
+		wantStatus(t, l, copyK, posting.Live)
+	})
+}

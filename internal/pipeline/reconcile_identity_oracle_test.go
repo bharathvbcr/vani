@@ -47,7 +47,7 @@ func bruteURLClaim(p posting.Posting, existing []ledger.Record) (ledger.Record, 
 	if !has {
 		return ledger.Record{}, false
 	}
-	if conflictingRequisitions(requisitionIDs(p.Key, p), requisitionIDs(found.Key, found.Posting)) {
+	if conflictingRequisitions(classifyRequisitions(p.Key, p).auth, classifyRequisitions(found.Key, found.Posting).auth) {
 		return ledger.Record{}, false
 	}
 	if conflictingCountries(postingCountries(p), postingCountries(found.Posting)) {
@@ -125,9 +125,9 @@ func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (po
 // requisition id, by plain scans of both lists. Disjoint non-empty requisition
 // ids prevent a shared link match.
 func bruteShares(p, other posting.Posting, otherKey posting.Key) bool {
-	pReqs := requisitionIDs(p.Key, p)
-	otherReqs := requisitionIDs(otherKey, other)
-	if conflictingRequisitions(pReqs, otherReqs) {
+	pCR := classifyRequisitions(p.Key, p)
+	otherCR := classifyRequisitions(otherKey, other)
+	if conflictingRequisitions(pCR.auth, otherCR.auth) {
 		return false
 	}
 	for _, a := range urlKeys(p) {
@@ -135,8 +135,8 @@ func bruteShares(p, other posting.Posting, otherKey posting.Key) bool {
 			return true
 		}
 	}
-	for _, a := range pReqs {
-		if slices.Contains(otherReqs, a) {
+	for _, a := range pCR.all {
+		if slices.Contains(otherCR.all, a) {
 			return true
 		}
 	}
@@ -193,7 +193,7 @@ func oracleMarkURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting,
 	}
 	var cands []posting.Key
 	added := map[posting.Key]bool{}
-	pReqs := requisitionIDs(p.Key, p)
+	pAuthReqs := classifyRequisitions(p.Key, p).auth
 	pCountries := postingCountries(p)
 	for _, u := range urlKeys(p) {
 		var urlCands []posting.Key
@@ -209,7 +209,7 @@ func oracleMarkURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting,
 				blocked = true
 				break
 			}
-			if conflictingRequisitions(pReqs, requisitionIDs(r.Key, r.Posting)) || conflictingCountries(pCountries, postingCountries(r.Posting)) {
+			if conflictingRequisitions(pAuthReqs, classifyRequisitions(r.Key, r.Posting).auth) || conflictingCountries(pCountries, postingCountries(r.Posting)) {
 				continue
 			}
 			urlCands = append(urlCands, r.Key)

@@ -602,11 +602,10 @@ func conflictingModes(a, b *dupRec) bool {
 //     board-local query-parameter IDs are ignored so board-internal job numbers
 //     do not block valid deduplication.
 //
-// This intentionally differs from exact-URL conflict checks in
-// reconcile_identity.go (urlClaim, markURLTwins) and exactIdentityCandidates,
-// which continue to run conflictingRequisitions over the full requisitionIDs
-// union (a.reqs, b.reqs) because two records sharing an exact normalized URL
-// with disjoint job-naming parameters are distinct listings.
+// Exact-URL conflict checks in reconcile_identity.go (urlClaim, markURLTwins),
+// sharesIdentity, and exactIdentityCandidates compare authoritative requisition
+// IDs (reqsAuth), leaving out board-local query IDs while still keeping
+// disjoint employer requisitions separate.
 func conflictingLexicalRequisitions(a, b *dupRec) bool {
 	if conflictingRequisitions(a.reqsStrong, b.reqsStrong) {
 		return true
@@ -2164,7 +2163,7 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]dupMatch, 
 	}
 	if !urlAmbiguous && urlMatch >= 0 {
 		b := d.recs[urlMatch]
-		if !conflictingRequisitions(a.reqs, b.reqs) && !crossCountryConflict(a.place(), b.place()) {
+		if !conflictingRequisitions(a.reqsAuth, b.reqsAuth) && !crossCountryConflict(a.place(), b.place()) {
 			addExact(urlMatch)
 		}
 	}
