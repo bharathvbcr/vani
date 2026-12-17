@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -100,13 +102,37 @@ func TestFullRunWithoutBackendStillRefusedAfterListOnly(t *testing.T) {
 			spoolBatch(t, w.stateDir, "careers-beta-com", "ML Engineer")
 			w.tune(runOptions{})
 			err := w.runOnce(context.Background())
-			if err == nil || !strings.Contains(err.Error(), "no decision backend is available (configure decide.openrouter_model or llm)") {
+			if err == nil || !strings.Contains(err.Error(), "no decision backend is available (configure decide.openrouter_model or decide.lappi)") {
 				t.Fatalf("full run err = %v, want the no-backend refusal", err)
 			}
 			if n := len(w.led.All()); n != before {
 				t.Errorf("a refused full run changed the ledger: %d -> %d records", before, n)
 			}
 		})
+	}
+}
+
+// An advancing run with only llm.provider configured (no decision model and no
+// Lappi) is refused with errNoBackend before reading any job board.
+func TestAdvancingRunRefusesLLMOnlyConfigBeforeReadingBoards(t *testing.T) {
+	cfg := anthropicConfig(t)
+	cfg.Watchlist = []sources.Board{{ATS: posting.Greenhouse, Token: "acme", Company: "Acme"}}
+	cfg.AllowedHosts = append(cfg.AllowedHosts, "boards-api.greenhouse.io")
+	var warn bytes.Buffer
+	app, err := wireApp(cfg, t.TempDir(), &warn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.close()
+	err = app.RunOnce(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "no decision backend is available (configure decide.openrouter_model or decide.lappi)") {
+		t.Fatalf("err = %v, want errNoBackend", err)
+	}
+	if n := len(app.Ledger.All()); n != 0 {
+		t.Fatalf("%d postings recorded before failing", n)
+	}
+	if strings.Contains(warn.String(), "board gh/acme") {
+		t.Fatalf("a board was read: %s", warn.String())
 	}
 }
 

@@ -156,10 +156,7 @@ func TestPollInboxMovesCorruptFilesAside(t *testing.T) {
 // invalid on purpose (a config that skipped Validate), so the run ends in
 // advanceAll's own refusal after the drain, before any model is asked.
 func TestRunOnceDrainsTheInboxBeforeTheBoards(t *testing.T) {
-	clearKeys(t)
-	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
-	cfg := defaultWithLLM()
-	cfg.Decide.OpenRouterModel = ""
+	cfg := charConfig(t)
 	cfg.AdvancePerRun = -1
 	w, warn := openWired(t, cfg)
 	spoolBatch(t, w.stateDir, "careers-acme-com", "Data Engineer", "Platform Engineer")

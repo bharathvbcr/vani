@@ -117,12 +117,9 @@ func TestEmployerLookupAdapterOnlyConfidentAttributes(t *testing.T) {
 // The pipeline loads the view too: a missing view is rebuilt with a warning
 // in the run's log, and ranking still gets confident attributes.
 func TestRunnerLoadsEmployerViewAndWarnsOnRebuild(t *testing.T) {
-	clearKeys(t)
-	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
 	_, stateDir := setup(t)
 	mustCode(t, 0, "employer", "import", writeCSV(t, "hd.csv", testIPEDS))
-	cfg := defaultWithLLM()
-	cfg.Decide.OpenRouterModel = ""
+	cfg := charConfig(t)
 	cfg.EmployerPreferences = []string{"cap_exempt_likely"}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)

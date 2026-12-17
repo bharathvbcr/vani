@@ -11,6 +11,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 )
 
 // Characterization of the three advance callers (the daily run, the inbox
@@ -21,10 +22,10 @@ import (
 func charConfig(t *testing.T) config.Config {
 	t.Helper()
 	clearKeys(t)
-	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
 	cfg := config.Default()
 	cfg.Decide.OpenRouterModel = ""
-	cfg.LLM = config.LLM{Provider: "gemini", Model: "gemini-3.8-flash"}
+	cfg.Decide.Lappi = &config.Lappi{Socket: fakepath.Abs("/tmp/vani-test-no-agent.sock"), Primary: true}
+	cfg.LLM = config.LLM{}
 	return cfg
 }
 
