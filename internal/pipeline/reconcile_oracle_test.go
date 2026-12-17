@@ -21,25 +21,33 @@ import (
 func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, listed []posting.Posting, now time.Time, kind int) (Summary, error) {
 	var s Summary
 	prefix := b.KeyPrefix()
-	existing := l.All()
+	preBoard := l.All()
 
 	// Company|title|location tuple -> weak records, for cross-source dedupe. A
 	// weakly keyed posting (fallback or careers page) that repeats an
 	// ATS-keyed one is the duplicate, never the other way round. What a new
-	// posting repeats is bruteTwinOf's scan of existing.
-	weakByTuple := map[posting.Key][]posting.Key{}
-	for _, r := range existing {
-		if r.Posting.Company == "" || r.Posting.Title == "" {
-			continue
-		}
-		fk, err := posting.FallbackKey(r.Posting.Company, r.Posting.Title, r.Posting.Location)
-		if err != nil {
-			continue
-		}
-		if weakKey(r.Key) && !r.Status.Terminal() {
-			weakByTuple[fk] = append(weakByTuple[fk], r.Key)
+	// posting repeats is bruteTwinOf's scan of existing, refreshed after each
+	// intra-board write to match Reconciler's live index updates while
+	// oracleAbsence still reads preBoard.
+	var existing []ledger.Record
+	var weakByTuple map[posting.Key][]posting.Key
+	refreshOracle := func() {
+		existing = l.All()
+		weakByTuple = map[posting.Key][]posting.Key{}
+		for _, r := range existing {
+			if r.Posting.Company == "" || r.Posting.Title == "" {
+				continue
+			}
+			fk, err := posting.FallbackKey(r.Posting.Company, r.Posting.Title, r.Posting.Location)
+			if err != nil {
+				continue
+			}
+			if weakKey(r.Key) && !r.Status.Terminal() {
+				weakByTuple[fk] = append(weakByTuple[fk], r.Key)
+			}
 		}
 	}
+	refreshOracle()
 
 	seen := map[posting.Key]bool{}
 	for _, p := range listed {
@@ -114,6 +122,7 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 					return s, err
 				}
 			}
+			refreshOracle()
 			if e.Status == posting.Live {
 				s.New++
 				// An ATS posting may repeat a fallback record, or the same role
@@ -124,16 +133,25 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 						return s, err
 					}
 					s.Duplicate += n
+					if n > 0 {
+						refreshOracle()
+					}
 					n, err = oracleMarkURLTwins(ctx, l, p, now, existing)
 					if err != nil {
 						return s, err
 					}
 					s.Duplicate += n
+					if n > 0 {
+						refreshOracle()
+					}
 					n, err = oracleMarkCrossTwins(ctx, l, p, now, now, existing)
 					if err != nil {
 						return s, err
 					}
 					s.Duplicate += n
+					if n > 0 {
+						refreshOracle()
+					}
 				}
 			}
 		case rec.Status == posting.Duplicate:
@@ -160,6 +178,7 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 					return s, err
 				}
 			}
+			refreshOracle()
 			s.Revived++
 			if twin == "" && !weakKey(p.Key) {
 				n, err := oracleMarkWeakTwins(ctx, l, p, weakByTuple, existing, now)
@@ -167,22 +186,32 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 					return s, err
 				}
 				s.Duplicate += n
+				if n > 0 {
+					refreshOracle()
+				}
 				n, err = oracleMarkURLTwins(ctx, l, p, now, existing)
 				if err != nil {
 					return s, err
 				}
 				s.Duplicate += n
+				if n > 0 {
+					refreshOracle()
+				}
 				n, err = oracleMarkCrossTwins(ctx, l, p, rec.FirstSeen, now, existing)
 				if err != nil {
 					return s, err
 				}
 				s.Duplicate += n
+				if n > 0 {
+					refreshOracle()
+				}
 			}
 		case rendered && sourceHash(recordATS(rec), rec.Posting.Description) != sourceHash(postingATS(p), p.Description):
 			if score, keep := keepAcrossEdit(rec, p); keep {
 				if err := l.Append(ctx, keptEvent(rec, p, hash, now, score)); err != nil {
 					return s, err
 				}
+				refreshOracle()
 				s.Kept++
 				break
 			}
@@ -194,6 +223,7 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
+			refreshOracle()
 			s.Changed++
 		case rec.Status == posting.Dead:
 			// Same content, listed again: its annotations still hold, so it goes
@@ -208,6 +238,7 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
+			refreshOracle()
 			s.Reappeared++
 		case rec.MissedRuns > 0:
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status, Posting: &relist,
@@ -218,6 +249,7 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
+			refreshOracle()
 			s.Reappeared++
 		case rendered && rec.Status != posting.Dropped:
 			// Same board text in a new rendering: the stored posting takes it
@@ -229,6 +261,7 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
+			refreshOracle()
 			s.Rerendered++
 		case rec.Status != posting.Dropped && rec.Posting.PostedAt.IsZero() && !p.PostedAt.IsZero():
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status, Posting: &relist,
@@ -236,6 +269,7 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
+			refreshOracle()
 			s.Redated++
 		case rec.Status != posting.Dropped && moved:
 			relist.Title = rec.Posting.Title
@@ -244,13 +278,14 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
+			refreshOracle()
 			s.Refreshed++
 		default:
 			s.Unchanged++
 		}
 	}
 
-	return oracleAbsence(ctx, l, existing, prefix, seen, now, s, kind)
+	return oracleAbsence(ctx, l, preBoard, prefix, seen, now, s, kind)
 }
 
 // oracleForgetMisses adds the forgetting of every miss mark to ann (a listing
