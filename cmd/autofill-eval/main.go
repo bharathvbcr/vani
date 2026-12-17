@@ -136,6 +136,7 @@ func run(args []string) error {
 		reworkAsker, reworkTimeout = eval.GuardPersonalValues(asker, persona), turn
 	}
 
+	evalAsker := reworkAsker
 	if *runBrowser {
 		var liveSimilarURL string
 		if *mode == eval.ModeLive {
@@ -168,6 +169,9 @@ func run(args []string) error {
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("browser stage runner failed: %w", err)
 		}
+		if *liveRework {
+			evalAsker = bridge.RecordedReworkAsker()
+		}
 	}
 
 	gate := eval.DefaultGateConfig()
@@ -189,7 +193,7 @@ func run(args []string) error {
 		FixturesDir: *fixturesDir,
 		Mode:        *mode,
 		ReplayFile:  *replayFile,
-		Asker:       reworkAsker,
+		Asker:       evalAsker,
 		Gate:        gate,
 	})
 	if err != nil {
