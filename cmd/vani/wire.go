@@ -14,7 +14,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/egress"
-	"github.com/bharathvbcr/Vani/internal/jobcategory"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/notify"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
@@ -362,13 +361,13 @@ func (w *wired) warnf(format string, a ...any) {
 // The backend is named after the model and the question mode
 // (config.Local.BackendName), so two candidate models are two shadow backends in
 // the ledger and `vani eval` and never pool.
-func localBackend(l *config.Local, endpoint string) (decide.Backend, error) {
-	return localBackendNamed(l, endpoint, l.BackendName())
+func localBackend(d config.Decide, l *config.Local, endpoint string) (decide.Backend, error) {
+	return localBackendNamed(d, l, endpoint, l.BackendName())
 }
 
 // localBackendNamed is localBackend under an explicit backend name, for callers
 // (`vani bench`) whose backend name never reaches the ledger.
-func localBackendNamed(l *config.Local, endpoint, name string) (decide.Backend, error) {
+func localBackendNamed(decideCfg config.Decide, l *config.Local, endpoint, name string) (decide.Backend, error) {
 	if name == "" {
 		return nil, errors.New("the local model leaves no shadow backend name")
 	}
@@ -385,10 +384,7 @@ func localBackendNamed(l *config.Local, endpoint, name string) (decide.Backend, 
 	}
 	var instr map[string]string
 	if l.Questions == "per_slot" {
-		instr = make(map[string]string, len(jdtriage.Families))
-		for _, f := range jdtriage.Families {
-			instr[f.Slot.Name] = f.Question
-		}
+		instr = triagePerSlotInstructions(decideCfg)
 	}
 	return jev.New(jev.Config{
 		Name:         name,
@@ -397,7 +393,7 @@ func localBackendNamed(l *config.Local, endpoint, name string) (decide.Backend, 
 		Timeout:      timeout,
 		MaxAttempts:  1, // a local server that failed once will fail again this second
 		State:        func(q decide.Question) any { return string(q.Context) },
-		Descriptions: jobcategory.UnifiedDescriptions(),
+		Descriptions: triageDescriptions(decideCfg),
 		Instructions: instr,
 	}, d)
 }
@@ -522,7 +518,7 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		if l.Server != nil {
 			endpoint = w.localEndpoint // set by startRun when it started the server
 		}
-		lb, err := localBackend(l, endpoint)
+		lb, err := localBackend(w.cfg.Decide, l, endpoint)
 		switch {
 		case err != nil && l.Server != nil && !advance:
 			// A pass that asks nothing starts no server (startRun): no endpoint

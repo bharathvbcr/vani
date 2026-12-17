@@ -132,7 +132,7 @@ func defaultOpenWhatIfTriager(ctx context.Context, cfg config.Config, stateDir s
 		return nil, fmt.Errorf("egress: %w", err)
 	}
 	jb, err := w.decisionBackend(ctx, jev.Config{
-		Descriptions: jdtriage.Descriptions(),
+		Descriptions: triageDescriptions(cfg.Decide),
 		Instructions: triageInstructions(cfg.Decide),
 		Spend:        spend,
 		SpendKey:     openRouterSpendKey,
@@ -218,7 +218,7 @@ func (e *env) runWhatIfTriage(ctx context.Context, cfg config.Config, draft stri
 	}
 	out.Sampled = len(cands)
 
-	triager := jdtriage.Triager{D: decider, TargetSummary: draft}
+	triager := jdtriage.Triager{D: decider, TargetSummary: draft, ExtraSlots: triageExtraSlots(cfg.Decide)}
 	overrides := make(map[posting.Key]decide.Answer, len(cands))
 
 	for _, c := range cands {
@@ -345,6 +345,9 @@ func applyTriageAnswer(in jobinsight.Inputs, ans decide.Answer) jobinsight.Input
 	}
 	if d, ok := ans.Slots["seniority"]; ok {
 		in.Seniority = slotFromReading(d, ans.Backend)
+	}
+	if d, ok := ans.Slots[jdtriage.SlotDomainFit]; ok {
+		in.DomainFit = slotFromReading(d, ans.Backend)
 	}
 	return in
 }

@@ -203,8 +203,8 @@ func (f File) Validate() error {
 			return partErr("slot_calibration", fmt.Errorf("rankfit: slot calibration for %q is empty", name))
 		}
 		for slot, c := range slots {
-			if !isTriageSlotName(slot) {
-				return partErr("slot_calibration", fmt.Errorf("rankfit: slot calibration for %q names unknown or non-triage slot %q", name, slot))
+			if !isCalibratableSlotName(slot) {
+				return partErr("slot_calibration", fmt.Errorf("rankfit: slot calibration for %q names unknown or non-calibratable slot %q", name, slot))
 			}
 			if !c.Valid() {
 				return partErr("slot_calibration", fmt.Errorf("rankfit: slot calibration for %q/%q has invalid coefficients (need finite, 0 <= A <= %g, |B| <= %g)", name, slot, jobinsight.MaxCalibrationCoef, jobinsight.MaxCalibrationCoef))
@@ -221,8 +221,8 @@ func validateBackendName(name string) error {
 	return nil
 }
 
-func isTriageSlotName(slot string) bool {
-	return jdtriage.IsTriageSlot(slot)
+func isCalibratableSlotName(slot string) bool {
+	return jdtriage.IsTriageSlot(slot) || slot == "kb_match"
 }
 
 // Load reads and validates a rank weights file. Any defect is an error: the
