@@ -12,6 +12,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/decide"
 )
 
 // One builder turns a ledger record into Score's Inputs, so the Jobs list, the
@@ -254,9 +255,32 @@ func IsPartialOutage(r ledger.Record) bool {
 	return strings.TrimSpace(r.Annotations[ledger.AnnTriagePartialOutage]) != ""
 }
 
+// hasFailedPrimaryReading reports whether ann carries any primary slot reading
+// ("triage.<slot>.reading") equal to decide.Failed or decide.Refused. Shadow
+// readings are ignored.
+func hasFailedPrimaryReading(ann map[string]string) bool {
+	for k, v := range ann {
+		slot, ok := strings.CutPrefix(k, ledger.AnnTriagePrefix)
+		if !ok {
+			continue
+		}
+		slot, ok = strings.CutSuffix(slot, ledger.AnnTriageSuffixReading)
+		if !ok || slot == "" || strings.Contains(slot, ".") {
+			continue
+		}
+		rd := decide.Reading(strings.TrimSpace(v))
+		if rd == decide.Failed || rd == decide.Refused {
+			return true
+		}
+	}
+	return false
+}
+
 // IsUnsure reports whether triage could not semantically decide this posting.
 // The pipeline keeps scoring unsure postings, so after scoring their status is
 // Scored or Explained and the flag lives on as the "triage.unsure" annotation.
+// Historical records without "triage.unsure" that carry a Failed or Refused
+// primary slot reading are also treated as unsure.
 // An outage-only partial triage (status Unsure with triage.partial_outage and
 // no triage.unsure) is not semantically unsure, nor is a fail-open skip for an
 // empty or too-short description (triage.skipped == "empty_description",
@@ -266,6 +290,9 @@ func IsUnsure(r ledger.Record) bool {
 		return false
 	}
 	if strings.TrimSpace(r.Annotations[ledger.AnnTriageUnsure]) != "" {
+		return true
+	}
+	if hasFailedPrimaryReading(r.Annotations) {
 		return true
 	}
 	return r.Status == posting.Unsure && !IsPartialOutage(r)
@@ -404,10 +431,15 @@ func (c RankContext) SlotFor(r ledger.Record, slot string) Slot {
 	}
 	ann := r.Annotations
 	s := SlotOf(ann, slot)
-	if !(c.EscalateBelowP > 0 && c.EscalateBelowP <= 1) || !s.Answered || !s.HasP || !(s.P < c.EscalateBelowP) {
+	if !(c.EscalateBelowP > 0 && c.EscalateBelowP <= 1) {
 		return s
 	}
 	pre := ledger.AnnTriagePrefix + slot
+	primaryRD := decide.Reading(strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixReading]))
+	escalatable := (s.Answered && s.HasP && s.P < c.EscalateBelowP) || primaryRD == decide.Failed || primaryRD == decide.Refused
+	if !escalatable {
+		return s
+	}
 	if strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadowBackend]) != ShadowEscalate {
 		return s
 	}

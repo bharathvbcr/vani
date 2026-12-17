@@ -536,6 +536,10 @@ func TestDropPolicy(t *testing.T) {
 		{"not asked unsure", decide.Answer{Backend: "d1-ultra", Slots: map[string]decide.SlotReading{"remote": {Reading: decide.NotAsked}}}, posting.Unsure, ""},
 		{"missing slot unsure", decide.Answer{Backend: "d1-ultra"}, posting.Unsure, "missing"},
 		{"abstain on unruled slot is fine", decide.Answer{Backend: "d1-ultra", Slots: map[string]decide.SlotReading{"remote": jev("remote", 0.99), "seniority": {Reading: decide.Abstained}}}, posting.Triaged, ""},
+		{"failed on unruled slot is unsure", decide.Answer{Backend: "d1-ultra", Slots: map[string]decide.SlotReading{"remote": jev("remote", 0.99), "role_fit": {Reading: decide.Failed}}}, posting.Unsure, `"role_fit" failed`},
+		{"refused on unruled slot is unsure", decide.Answer{Backend: "d1-ultra", Slots: map[string]decide.SlotReading{"remote": jev("remote", 0.99), "role_fit": {Reading: decide.Refused}}}, posting.Unsure, `"role_fit" refused`},
+		{"unknown reading on unruled slot is unsure", decide.Answer{Backend: "d1-ultra", Slots: map[string]decide.SlotReading{"remote": jev("remote", 0.99), "role_fit": {Reading: decide.Reading("mystery")}}}, posting.Unsure, `"role_fit" mystery`},
+		{"confident drop wins over failed unruled slot", decide.Answer{Backend: "d1-ultra", Slots: map[string]decide.SlotReading{"remote": jev("onsite", 0.99), "role_fit": {Reading: decide.Failed}}}, posting.Dropped, `"remote" = "onsite"`},
 		// Router-merged answers: Backend is "d1-ultra+llm", each slot carries its own tag.
 		{"merged answer: d1-ultra-tagged slot drops", decide.Answer{Backend: "d1-ultra+llm", Slots: map[string]decide.SlotReading{"remote": tagged(jev("onsite", 0.95), "d1-ultra")}}, posting.Dropped, "d1-ultra"},
 		{"merged answer: llm-tagged slot with d1-ultra calibration never drops", decide.Answer{Backend: "d1-ultra+llm", Slots: map[string]decide.SlotReading{"remote": tagged(jev("onsite", 1), "llm")}}, posting.Triaged, ""},
