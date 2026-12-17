@@ -118,7 +118,7 @@ func TestExplorePicksBothPoolsDeterministically(t *testing.T) {
 		m[posting.Key(fmt.Sprintf("gh:d:%02d", i))] = marks.Saved
 	}
 	m["gh:d:29"] = marks.None
-	o := Options{Rules: rules, ExploreBelowFold: 2, ExploreDropped: 1}
+	o := Options{RankContext: &jobinsight.RankContext{DropRules: rules}, ExploreBelowFold: 2, ExploreDropped: 1}
 	md, keys, shown := RenderShown(recs, m, day, Counts{}, o)
 	ex := sectionKeys(shown, SectionExplore)
 	if len(keys) != 0 || len(ex) != 3 {
@@ -175,7 +175,7 @@ func TestExploreRowsCarrySelectionProbability(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		recs = append(recs, dropped(fmt.Sprintf("gh:d:%02d", i), "title", "role_fit", "mismatch_domain"))
 	}
-	md, _, shown := RenderShown(recs, nil, day, Counts{}, Options{Rules: rules, ExploreBelowFold: 2, ExploreDropped: 1})
+	md, _, shown := RenderShown(recs, nil, day, Counts{}, Options{RankContext: &jobinsight.RankContext{DropRules: rules}, ExploreBelowFold: 2, ExploreDropped: 1})
 	n := 0
 	for _, s := range shown {
 		if s.Section != SectionExplore {

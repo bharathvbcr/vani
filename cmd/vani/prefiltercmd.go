@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/jobview"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
@@ -39,11 +41,15 @@ type prefilterReport struct {
 	ReopenWaits int `json:"reopen_waits"`
 	ReopenNow   int `json:"reopen_now"`
 	// Read counts the postings it would drop whose role_fit a decision
-	// backend (not the title) answered; RoleFit is how, and Fits lists the
-	// ones read strong_fit or partial_fit: the prefilter's false drops.
-	Read    int            `json:"read"`
-	RoleFit map[string]int `json:"role_fit"`
-	Fits    []prefilterRow `json:"fits"`
+	// backend (not the title) answered; RoleFit, DomainFit, and KBMatch break
+	// down the effective readings via the shared RankContext signal reader, and
+	// Fits lists the ones read strong_fit/partial_fit (role_fit or domain_fit)
+	// or core/partial (kb_match): the prefilter's false drops.
+	Read      int            `json:"read"`
+	RoleFit   map[string]int `json:"role_fit"`
+	DomainFit map[string]int `json:"domain_fit,omitempty"`
+	KBMatch   map[string]int `json:"kb_match,omitempty"`
+	Fits      []prefilterRow `json:"fits"`
 	// Unrecognised counts the postings only_locations drops (or already
 	// dropped) because a place of their location is one the location tables do
 	// not know: they read as outside the list, but may be US towns the tables
@@ -56,12 +62,14 @@ type prefilterReport struct {
 }
 
 type prefilterRow struct {
-	Key      posting.Key `json:"key"`
-	Title    string      `json:"title"`
-	Reason   string      `json:"reason"`
-	RoleFit  string      `json:"role_fit,omitempty"`
-	Stage    string      `json:"stage"`
-	Location string      `json:"location,omitempty"` // an unrecognised-location row's place, as the board wrote it
+	Key       posting.Key `json:"key"`
+	Title     string      `json:"title"`
+	Reason    string      `json:"reason"`
+	RoleFit   string      `json:"role_fit,omitempty"`
+	DomainFit string      `json:"domain_fit,omitempty"`
+	KBMatch   string      `json:"kb_match,omitempty"`
+	Stage     string      `json:"stage"`
+	Location  string      `json:"location,omitempty"` // an unrecognised-location row's place, as the board wrote it
 	// Fate is set on the postings in Reopen: fateStays, fateWaits or fateNow.
 	Fate string `json:"fate,omitempty"`
 }
@@ -86,8 +94,15 @@ const maxUnrecognisedPlaces = 20
 const usTownList = "internal/location/us.go (usCityNames)"
 
 // prefilterOf applies p's exclusions and title reading to every record;
-// protect says which postings are marked. It reads only.
-func prefilterOf(recs []ledger.Record, p pipeline.DropPolicy, protect func(posting.Key) bool, sc pipeline.ReopenScope) prefilterReport {
+// protect says which postings are marked. rc is the shared RankContext used to
+// evaluate role_fit, domain_fit, kb_match, and manual/escalation overrides for
+// false-drop reporting (a nil rc falls back to a zero RankContext reading raw
+// annotations). It reads only.
+func prefilterOf(recs []ledger.Record, p pipeline.DropPolicy, protect func(posting.Key) bool, sc pipeline.ReopenScope, rc *jobinsight.RankContext) prefilterReport {
+	var ctx jobinsight.RankContext
+	if rc != nil {
+		ctx = *rc
+	}
 	rep := prefilterReport{ByReason: map[string]int{}, RoleFit: map[string]int{}}
 	ch := pipeline.ExclusionChanges(recs, p, protect)
 	places := map[string]int{}
@@ -121,7 +136,6 @@ func prefilterOf(recs []ledger.Record, p pipeline.DropPolicy, protect func(posti
 		}
 		rep.Reopen = append(rep.Reopen, row)
 	}
-	const rf = ledger.AnnTriagePrefix + "role_fit"
 	for _, r := range recs {
 		var (
 			reason string
@@ -147,14 +161,38 @@ func prefilterOf(recs []ledger.Record, p pipeline.DropPolicy, protect func(posti
 			rep.ByReason[reason]++
 			rep.Rows = append(rep.Rows, row)
 		}
-		a := r.Annotations
-		if a[rf+ledger.AnnTriageSuffixReading] != "answered" || a[rf] == "" || a[rf+ledger.AnnTriageSuffixBackend] == pipeline.TitleBackend {
-			continue
+		isFit := false
+		if s := ctx.SlotFor(r, "role_fit"); s.Answered && s.Value != "" && s.Backend != pipeline.TitleBackend {
+			rep.Read++
+			rep.RoleFit[s.Value]++
+			if s.Value == "strong_fit" || s.Value == "partial_fit" {
+				row.RoleFit = s.Value
+				isFit = true
+			}
 		}
-		rep.Read++
-		rep.RoleFit[a[rf]]++
-		if v := a[rf]; v == "strong_fit" || v == "partial_fit" {
-			row.RoleFit = v
+		if s := ctx.SlotFor(r, jdtriage.SlotDomainFit); s.Answered && s.Value != "" && s.Backend != pipeline.TitleBackend {
+			if rep.DomainFit == nil {
+				rep.DomainFit = map[string]int{}
+			}
+			rep.DomainFit[s.Value]++
+			if s.Value == "strong_fit" || s.Value == "partial_fit" {
+				row.DomainFit = s.Value
+				isFit = true
+			}
+		}
+		if ctx.KBMatch != nil {
+			if s, ok := ctx.KBMatch(r); ok && s.Answered && s.Value != "" {
+				if rep.KBMatch == nil {
+					rep.KBMatch = map[string]int{}
+				}
+				rep.KBMatch[s.Value]++
+				if s.Value == "core" || s.Value == "partial" {
+					row.KBMatch = s.Value
+					isFit = true
+				}
+			}
+		}
+		if isFit {
 			rep.Fits = append(rep.Fits, row)
 		}
 	}
@@ -197,10 +235,16 @@ func (e *env) cmdPrefilter(args []string) error {
 	if snap.Torn {
 		fmt.Fprintln(e.stderr, "vani: prefilter: the ledger ends in a torn line; it was left out")
 	}
-	protect := protectMarked(e.stateDir, func(f string, a ...any) { fmt.Fprintf(e.stderr, "vani: prefilter: "+f+"\n", a...) })
+	warnf := func(f string, a ...any) { fmt.Fprintf(e.stderr, "vani: prefilter: "+f+"\n", a...) }
+	protect := protectMarked(e.stateDir, warnf)
+	mk := readMarksForRanking(e.stateDir, warnf)
+	built := newScoringService(cfg, e.stateDir).rankContext(snap.Records, mk, rankContextOpts{IncludeSemantic: false})
+	if warn := built.warningString(); warn != "" {
+		warnf("%s", warn)
+	}
 	sc := reopenScope(cfg)
 	sc.Defer = sc.Watched // as the run's exclusion pass has it (applyExclusions)
-	rep := prefilterOf(snap.Records, p, protect, sc)
+	rep := prefilterOf(snap.Records, p, protect, sc, &built.rc)
 	jr := rep
 	jr.Fits = nonNil(jr.Fits)
 	if !*list {
@@ -242,11 +286,38 @@ func writePrefilter(w io.Writer, rep prefilterReport, total int, list bool) {
 	}
 	slices.Sort(vals)
 	fmt.Fprintf(w, "precision: a decision model read role_fit on %d posting(s) it would drop (any status): %s\n", rep.Read, strings.Join(vals, ", "))
+	if len(rep.DomainFit) > 0 {
+		dvals := make([]string, 0, len(rep.DomainFit))
+		for v := range rep.DomainFit {
+			dvals = append(dvals, fmt.Sprintf("%s %d", v, rep.DomainFit[v]))
+		}
+		slices.Sort(dvals)
+		fmt.Fprintf(w, "  domain_fit: %s\n", strings.Join(dvals, ", "))
+	}
+	if len(rep.KBMatch) > 0 {
+		kvals := make([]string, 0, len(rep.KBMatch))
+		for v := range rep.KBMatch {
+			kvals = append(kvals, fmt.Sprintf("%s %d", v, rep.KBMatch[v]))
+		}
+		slices.Sort(kvals)
+		fmt.Fprintf(w, "  kb_match: %s\n", strings.Join(kvals, ", "))
+	}
 	fmt.Fprintf(w, "  read strong_fit or partial_fit (false drops): %d\n", len(rep.Fits))
 	for _, f := range rep.Fits {
-		fmt.Fprintf(w, "    %s  %s [%s, %s] %s\n", f.Key, jobview.CleanText(f.Title, 120, false), f.RoleFit, f.Stage, f.Reason)
+		var sigs []string
+		if f.RoleFit != "" {
+			sigs = append(sigs, f.RoleFit)
+		}
+		if f.DomainFit != "" {
+			sigs = append(sigs, "domain_fit:"+f.DomainFit)
+		}
+		if f.KBMatch != "" {
+			sigs = append(sigs, "kb_match:"+f.KBMatch)
+		}
+		sigs = append(sigs, f.Stage)
+		fmt.Fprintf(w, "    %s  %s [%s] %s\n", f.Key, jobview.CleanText(f.Title, 120, false), strings.Join(sigs, ", "), f.Reason)
 	}
-	if rep.Read == 0 {
+	if rep.Read == 0 && len(rep.DomainFit) == 0 && len(rep.KBMatch) == 0 {
 		fmt.Fprintln(w, "  no model reading to compare against: precision is unmeasured, not perfect")
 	}
 	if rep.Unrecognised > 0 {

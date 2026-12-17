@@ -78,15 +78,15 @@ func TestDigestUsesGivenHalfLife(t *testing.T) {
 	if got := first(Options{}); got != "gh:a:fresh" {
 		t.Fatalf("default half-life: %s leads, want the fresh one", got)
 	}
-	if got := first(Options{HalfLifeDays: 365}); got != "gh:a:old" {
+	if got := first(Options{RankContext: &jobinsight.RankContext{HalfLifeDays: 365}}); got != "gh:a:old" {
 		t.Errorf("half-life 365: %s leads, want the excellent older one", got)
 	}
-	if got := first(Options{HalfLifeDays: 2}); got != "gh:a:fresh" {
+	if got := first(Options{RankContext: &jobinsight.RankContext{HalfLifeDays: 2}}); got != "gh:a:fresh" {
 		t.Errorf("half-life 2: %s leads, want the fresh one", got)
 	}
 	// An unusable half-life falls back to the default rather than ranking by NaN.
 	for _, h := range []float64{-5, 0, 1e9} {
-		if got := first(Options{HalfLifeDays: h}); got != "gh:a:fresh" {
+		if got := first(Options{RankContext: &jobinsight.RankContext{HalfLifeDays: h}}); got != "gh:a:fresh" {
 			t.Errorf("half-life %v: %s leads, want the default order", h, got)
 		}
 	}

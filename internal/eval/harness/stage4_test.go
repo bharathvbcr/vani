@@ -23,31 +23,34 @@ func TestProductionParityBuilderPopulatesAllDigestOptions(t *testing.T) {
 	opts := buildProductionDigestOptions(suite, g, stage2FixedNow, &w, parityFaults{})
 	rc := buildProductionRankContext(suite, g, stage2FixedNow, &w, parityFaults{})
 
-	if opts.Semantic == nil || rc.Semantic == nil {
+	if opts.RankContext == nil {
+		t.Fatal("opts.RankContext is nil")
+	}
+	if opts.RankContext.Semantic == nil || rc.Semantic == nil {
 		t.Error("Semantic callback is nil")
 	}
-	if len(opts.Rules) == 0 || len(rc.DropRules) == 0 {
-		t.Error("DropRules/Rules not populated")
+	if len(opts.RankContext.DropRules) == 0 || len(rc.DropRules) == 0 {
+		t.Error("DropRules not populated")
 	}
-	if opts.TitleRank == nil || rc.TitleRank == nil {
+	if opts.RankContext.TitleRank == nil || rc.TitleRank == nil {
 		t.Error("TitleRank callback is nil")
 	}
-	if !opts.Target || opts.Hits == nil || !rc.Target || rc.Hits == nil {
+	if !opts.RankContext.Target || opts.RankContext.Hits == nil || !rc.Target || rc.Hits == nil {
 		t.Error("Target/Hits not populated")
 	}
-	if opts.KBMatch == nil || rc.KBMatch == nil {
+	if opts.RankContext.KBMatch == nil || rc.KBMatch == nil {
 		t.Error("KBMatch callback is nil")
 	}
-	if len(opts.AgeNeutral) == 0 || len(rc.AgeNeutral) == 0 {
+	if len(opts.RankContext.AgeNeutral) == 0 || len(rc.AgeNeutral) == 0 {
 		t.Error("AgeNeutral set is empty")
 	}
-	if opts.EscalateBelowP <= 0 || rc.EscalateBelowP <= 0 {
-		t.Errorf("EscalateBelowP = %g / %g, want > 0", opts.EscalateBelowP, rc.EscalateBelowP)
+	if opts.RankContext.EscalateBelowP <= 0 || rc.EscalateBelowP <= 0 {
+		t.Errorf("EscalateBelowP = %g / %g, want > 0", opts.RankContext.EscalateBelowP, rc.EscalateBelowP)
 	}
-	if opts.Manual == nil || rc.Manual == nil {
+	if opts.RankContext.Manual == nil || rc.Manual == nil {
 		t.Error("Manual callback is nil")
 	}
-	if opts.Weights == nil || rc.Weights == nil {
+	if opts.RankContext.Weights == nil || rc.Weights == nil {
 		t.Error("Weights is nil")
 	}
 	if opts.TopOpen <= 0 {
@@ -206,8 +209,8 @@ func TestProductionParityHalfLifeDefaultsLikeProduction(t *testing.T) {
 	w.HalfLifeDays = 3
 	rc := buildProductionRankContext(suite, g, stage2FixedNow, &w, parityFaults{})
 	opts := buildProductionDigestOptions(suite, g, stage2FixedNow, &w, parityFaults{})
-	if rc.HalfLifeDays != jobinsight.DefaultScoreHalfLifeDays || opts.HalfLifeDays != jobinsight.DefaultScoreHalfLifeDays {
-		t.Fatalf("HalfLifeDays = %g / %g, want production default %g", rc.HalfLifeDays, opts.HalfLifeDays, jobinsight.DefaultScoreHalfLifeDays)
+	if rc.HalfLifeDays != jobinsight.DefaultScoreHalfLifeDays || opts.RankContext == nil || opts.RankContext.HalfLifeDays != jobinsight.DefaultScoreHalfLifeDays {
+		t.Fatalf("HalfLifeDays = %g / %+v, want production default %g", rc.HalfLifeDays, opts.RankContext, jobinsight.DefaultScoreHalfLifeDays)
 	}
 	suite.DigestAssembly.HalfLifeDays = 21
 	if rc := buildProductionRankContext(suite, g, stage2FixedNow, &w, parityFaults{}); rc.HalfLifeDays != 21 {

@@ -8,7 +8,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/jobview"
 	"github.com/bharathvbcr/Vani/internal/ledger"
-	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -17,37 +16,22 @@ import (
 type orderOption func(*orderSettings)
 
 type orderSettings struct {
-	semantic func(ledger.Record) (float64, bool)
-	// scoreOrder sorts postings of the same title rank by RankContext.OrderOf.
-	// withRankContext turns it on unconditionally (using the semantic prior when
-	// rc.Semantic is nil); withSemantic turns it on with a semantic reading;
-	// withWarmPriority turns it on with none for semantic warm.
+	// rc is the shared RankContext injected by withRankContext (or lazily
+	// allocated by legacy option helpers withSemantic/withAgeNeutral/withRank).
+	rc *jobinsight.RankContext
+	// hasRankContext is true when withRankContext attached a shared RankContext.
+	// In that mode TitleSignals are counted once through rc.OrderOf(r).Score and
+	// orderAdvance partitions only excluded titles (rank < 0) and usFirst.
+	hasRankContext bool
+	// scoreOrder sorts postings by RankContext.OrderOf. withRankContext turns it
+	// on unconditionally (using the semantic prior when rc.Semantic is nil);
+	// withSemantic turns it on with a semantic reading; withWarmPriority turns it
+	// on with none for semantic warm.
 	scoreOrder bool
 	// warm is the order a semantic warm embeds in. It is the Score order
 	// without the advance phase's demotion of postings whose note is deferred:
 	// a posting with an unknown relevance is the one a warm is for.
 	warm bool
-	// ageNeutral is jobinsight.RankContext.AgeNeutral for the Score order, so
-	// advance ages an age-neutral employer's undated postings no more than
-	// `vani jobs` and the digest do.
-	ageNeutral map[string]bool
-	// rules and titleRank are the config's drop rules and title signals
-	// (rankRules), so the Score order reads them as `vani jobs` and the digest do.
-	rules     []jobinsight.DropRule
-	titleRank func(string) int
-	// escalateBelowP is jobinsight.RankContext.EscalateBelowP.
-	escalateBelowP float64
-	// marks, weights, kbmatch, manual, target/hits, belowStaff, and halfLifeDays
-	// carry the remaining RankContext fields from newRankContext so advance and
-	// warm ordering match `vani jobs` and the digest.
-	marks        map[posting.Key]marks.Mark
-	weights      *jobinsight.Weights
-	kbmatch      func(ledger.Record) (jobinsight.Slot, bool)
-	manual       func(ledger.Record, string) (string, bool)
-	target       bool
-	hits         func(ledger.Record) (int, int)
-	belowStaff   func(ledger.Record) (string, bool)
-	halfLifeDays float64
 	// usFirst puts postings in the US (jobview.InUS) before the rest
 	// (withUSFirst).
 	usFirst bool
@@ -57,6 +41,13 @@ type orderSettings struct {
 	// notesPaused reports whether this run's paid notes are paused now
 	// (withNotesPaused); nil reads as not paused.
 	notesPaused func() bool
+}
+
+func (s *orderSettings) ensureRC() *jobinsight.RankContext {
+	if s.rc == nil {
+		s.rc = &jobinsight.RankContext{}
+	}
+	return s.rc
 }
 
 func settingsOf(opts []orderOption) orderSettings {
@@ -74,7 +65,8 @@ func settingsOf(opts []orderOption) orderSettings {
 func withSemantic(f func(ledger.Record) (float64, bool)) orderOption {
 	return func(s *orderSettings) {
 		if f != nil {
-			s.semantic, s.scoreOrder = f, true
+			s.ensureRC().Semantic = f
+			s.scoreOrder = true
 		}
 	}
 }
@@ -90,38 +82,37 @@ func withWarmPriority() orderOption {
 // jobinsight.AgeNeutralSet) to the Score order; it changes nothing without
 // withSemantic or withWarmPriority, the only orders that read age through Score.
 func withAgeNeutral(set map[string]bool) orderOption {
-	return func(s *orderSettings) { s.ageNeutral = set }
+	return func(s *orderSettings) { s.ensureRC().AgeNeutral = set }
 }
 
 // withRank passes the config's drop rules and title signals (rankRules) to the
 // Score order; like withAgeNeutral it changes nothing without a Score order.
 func withRank(rules []jobinsight.DropRule, titleRank func(string) int) orderOption {
-	return func(s *orderSettings) { s.rules, s.titleRank = rules, titleRank }
+	return func(s *orderSettings) {
+		rc := s.ensureRC()
+		rc.DropRules, rc.TitleRank = rules, titleRank
+	}
 }
 
-// withRankContext copies a shared RankContext built by newRankContext into
-// orderSettings and enables scoreOrder unconditionally so advance and warm
-// ordering share the same fitted weights, calibration, marks, kbmatch, manual,
-// drop rules, title signals, escalation, and age-neutral employers as
-// `vani jobs` and the digest even when rc.Semantic is nil.
+// withRankContext attaches a shared RankContext built by newRankContext /
+// scoringService to orderSettings and enables scoreOrder unconditionally so
+// advance and warm ordering share the same fitted weights, calibration, marks,
+// target keywords, below-staff checks, kbmatch, manual, drop rules, title
+// signals, escalation, and age-neutral employers as `vani jobs` and the digest
+// even when rc.Semantic is nil.
 func withRankContext(rc jobinsight.RankContext) orderOption {
 	return func(s *orderSettings) {
-		s.scoreOrder = true
-		s.marks = rc.Marks
-		s.ageNeutral = rc.AgeNeutral
-		s.rules = rc.DropRules
-		s.titleRank = rc.TitleRank
-		s.escalateBelowP = rc.EscalateBelowP
-		s.weights = rc.Weights
-		s.kbmatch = rc.KBMatch
-		s.manual = rc.Manual
-		s.target = rc.Target
-		s.hits = rc.Hits
-		s.belowStaff = rc.BelowStaff
-		s.halfLifeDays = rc.HalfLifeDays
-		if rc.Semantic != nil {
-			s.semantic = rc.Semantic
+		var prevSemantic func(ledger.Record) (float64, bool)
+		if s.rc != nil {
+			prevSemantic = s.rc.Semantic
 		}
+		cp := rc
+		if cp.Semantic == nil && prevSemantic != nil {
+			cp.Semantic = prevSemantic
+		}
+		s.rc = &cp
+		s.scoreOrder = true
+		s.hasRankContext = true
 	}
 }
 
@@ -146,16 +137,17 @@ func withUSFirst(on bool) orderOption {
 // sorts after every posting whose freshness is known, in ledger order.
 // UpdatedAt is not used: Greenhouse moves it on every edit.
 //
-// With withRankContext or withSemantic, postings of the same title rank go in
-// the order of jobinsight.RankContext.OrderOf (the one ranking owner), so
-// fitted weights, calibration, marks, employer/title rules, and (when cached)
-// knowledge-base similarity order the queue, and freshness still counts through
-// Score's own age term. A live posting has no triage readings: fit and coverage
-// are Score's unknown priors (and semantic uses its prior when unset). Ties
-// fall back to the freshness and ledger-order rules above. Without scoreOrder
-// the order is exactly the freshness rule above. withWarmPriority is the same
-// Score order with no semantic reading, for a warm (semanticwire.go warmOrder).
-// Either way this only orders (Rule 7): no posting is dropped or skipped.
+// With withRankContext, excluded titles (rank < 0) stay partitioned behind
+// non-excluded roles and usFirst (when on) partitions US postings first, then
+// postings go in the canonical order of jobinsight.RankContext.OrderOf (the one
+// ranking owner) so TitleSignals are counted once inside Score alongside fitted
+// weights, calibration, marks, target keywords, employer/title rules, and (when
+// cached) knowledge-base similarity; freshness still counts through Score's own
+// age term. Ties fall back to the freshness and ledger-order rules above.
+// Without scoreOrder the order is exactly the title-rank + freshness rule above.
+// withWarmPriority is the same Score order with no semantic reading, for a warm
+// (semanticwire.go warmOrder). Either way this only orders (Rule 7): no posting
+// is dropped or skipped.
 //
 // It returns the Score each posting of todo was ordered by (nil when the order
 // reads no Score), so a caller that needs the Score too (the chunk-vector log's
@@ -167,16 +159,20 @@ func orderAdvance(todo, all []ledger.Record, rank func(posting.Posting) int, opt
 	var rc jobinsight.RankContext
 	var firstCrawl map[string]time.Time
 	if set.scoreOrder {
-		rc = jobinsight.NewRankContext(all, set.marks, at)
-		rc.Semantic, rc.AgeNeutral = set.semantic, set.ageNeutral
-		rc.DropRules, rc.TitleRank = set.rules, set.titleRank
-		rc.EscalateBelowP = set.escalateBelowP
-		rc.Weights = set.weights
-		rc.KBMatch = set.kbmatch
-		rc.Manual = set.manual
-		rc.Target, rc.Hits = set.target, set.hits
-		rc.BelowStaff = set.belowStaff
-		rc.HalfLifeDays = set.halfLifeDays
+		if set.rc != nil {
+			rc = *set.rc
+			if rc.Now.IsZero() {
+				rc.Now = at
+			}
+			if len(rc.FirstCrawl) == 0 && len(all) > 0 {
+				base := jobinsight.NewRankContext(all, rc.Marks, rc.Now)
+				rc.FirstCrawl = base.FirstCrawl
+				rc.UndatedBoard = base.UndatedBoard
+				rc.Company = base.Company
+			}
+		} else {
+			rc = jobinsight.NewRankContext(all, nil, at)
+		}
 		firstCrawl = rc.FirstCrawl
 	} else {
 		firstCrawl = map[string]time.Time{}
@@ -219,16 +215,27 @@ func orderAdvance(todo, all []ledger.Record, rank func(posting.Posting) int, opt
 	}
 	slices.SortStableFunc(todo, func(a, b ledger.Record) int {
 		x, y := keys[a.Key], keys[b.Key]
-		if set.usFirst {
+		if set.hasRankContext {
 			if c := cmp.Compare(boolInt(x.rank < 0), boolInt(y.rank < 0)); c != 0 {
 				return c
 			}
-			if c := cmp.Compare(boolInt(!x.us), boolInt(!y.us)); c != 0 {
+			if set.usFirst {
+				if c := cmp.Compare(boolInt(!x.us), boolInt(!y.us)); c != 0 {
+					return c
+				}
+			}
+		} else {
+			if set.usFirst {
+				if c := cmp.Compare(boolInt(x.rank < 0), boolInt(y.rank < 0)); c != 0 {
+					return c
+				}
+				if c := cmp.Compare(boolInt(!x.us), boolInt(!y.us)); c != 0 {
+					return c
+				}
+			}
+			if c := cmp.Compare(y.rank, x.rank); c != 0 {
 				return c
 			}
-		}
-		if c := cmp.Compare(y.rank, x.rank); c != 0 {
-			return c
 		}
 		if c := cmp.Compare(y.score, x.score); c != 0 { // all 0 without scoreOrder
 			return c
