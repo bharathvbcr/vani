@@ -156,4 +156,3 @@ func TestCommittedBaselineScorecardLoadsAllPortals(t *testing.T) {
 		t.Fatalf("committed baseline gate did not pass: %v", sc.Gate.Failures)
 	}
 }
-
