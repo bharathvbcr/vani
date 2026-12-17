@@ -58,8 +58,10 @@ const (
 
 // Seams tests replace.
 var (
-	doctorProvider = func(ctx context.Context, w *wired) (llm.Provider, error) { return w.provider(ctx) }
-	doctorSpent    = func(ctx context.Context, path string) (int64, error) { return teacherSpent(ctx, path) }
+	doctorProvider = func(ctx context.Context, w *wired) (llm.Provider, error) {
+		return w.providerFor(ctx, config.WorkflowDoctor)
+	}
+	doctorSpent = func(ctx context.Context, path string) (int64, error) { return teacherSpent(ctx, path) }
 )
 
 type doctorOpts struct {
@@ -172,7 +174,8 @@ func (e *env) doctor(ctx context.Context, o doctorOpts, plan *doctorPlanJSON) er
 	if err != nil {
 		return err
 	}
-	model := cmp.Or(o.model, cfg.LLM.Model)
+	docLLM := cfg.ResolveLLMWorkflow(config.WorkflowDoctor)
+	model := cmp.Or(o.model, docLLM.Model)
 	if model == "" {
 		return errors.New("doctor: no model: set llm.model or pass --model")
 	}
@@ -283,7 +286,7 @@ func (e *env) doctor(ctx context.Context, o doctorOpts, plan *doctorPlanJSON) er
 	if worst > limit {
 		return fmt.Errorf("doctor: the worst case %s is over --budget-usd %s; nothing was sent", usd(worst), usd(limit))
 	}
-	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
+	w := &wired{cfg: cfg, workflow: config.WorkflowDoctor, stateDir: e.stateDir, warn: e.stderr}
 	ledgerPath := w.budgetLedgerPath()
 	committed, err := doctorSpent(ctx, ledgerPath)
 	if err != nil {

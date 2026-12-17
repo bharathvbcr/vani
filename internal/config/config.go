@@ -55,8 +55,12 @@ type Config struct {
 	Schedule     Schedule        `json:"schedule"`
 	Decide       Decide          `json:"decide"`
 	LLM          LLM             `json:"llm"`
-	DevPrism     DevPrism        `json:"devprism"`
-	DropRules    []DropRule      `json:"drop_rules"`
+	// Workflows optionally assigns an independent provider, model, and
+	// credential source to individual workflows (workflows.go). Absent or
+	// empty preserves global decide/llm/kbmatch/autofill defaults.
+	Workflows map[string]WorkflowModel `json:"workflows,omitempty"`
+	DevPrism  DevPrism                 `json:"devprism"`
+	DropRules []DropRule               `json:"drop_rules"`
 	// RankPenalties demote, never drop: a kept posting whose triage slot reads
 	// one of Values ranks lower in Jobs and the digest, in proportion to how
 	// sure the reading is (Rule 7: an ordering preference, not an engine rule).
@@ -1804,11 +1808,11 @@ func (c Config) Validate() error {
 	}
 	// A configured backend with a zero cap refuses every call, which would
 	// stall postings silently instead of failing where it can be seen.
-	if c.DecisionConfigured() && c.Decide.DailyUSD.OpenRouter == 0 {
+	if (c.DecisionConfigured() || c.anyWorkflowDecision()) && c.Decide.DailyUSD.OpenRouter == 0 {
 		add("decide.daily_usd.openrouter must be above 0 when a decision model is set (it caps every decide.provider)")
 	}
-	if c.LLM.Provider != "" && c.Decide.DailyUSD.LLM == 0 {
-		add("decide.daily_usd.llm must be above 0 when llm.provider is set")
+	if (c.LLM.Provider != "" || c.anyWorkflowLLM()) && c.Decide.DailyUSD.LLM == 0 {
+		add("decide.daily_usd.llm must be above 0 when llm.provider or an llm workflow is set")
 	}
 
 	switch c.LLM.Provider {
@@ -1840,6 +1844,7 @@ func (c Config) Validate() error {
 		}
 	}
 	validateAutofill(c.Autofill, add)
+	c.validateWorkflows(add)
 	switch c.KBMatch.EffectiveBackend() {
 	case KBMatchLLM:
 		if m := c.KBMatch.Model; m != "" {
@@ -1868,13 +1873,15 @@ func (c Config) Validate() error {
 			add("decide.escalate.max_per_run %d must be within 1..%d (absent means %d)", *e.MaxPerRun, MaxEscalatePerRun, DefaultEscalateMaxPerRun)
 		}
 		if e.Enabled {
-			if c.LLM.Provider == "" {
+			escLLM := c.ResolveLLMWorkflow(WorkflowEscalate)
+			if !escLLM.Configured() {
 				add("decide.escalate needs llm.provider")
 			}
 			// Escalation re-asks every low-confidence slot (up to max_per_run a
-			// run) on llm.triage_model. Without a cheaper model of its own it would
-			// do that on llm.model, spending the llm daily cap on the expensive tier.
-			if c.LLM.Provider != "" && (c.LLM.TriageModel == "" || c.LLM.TriageModel == c.LLM.Model) {
+			// run) on llm.triage_model (or workflows.escalate). Without a cheaper
+			// model of its own it would do that on llm.model, spending the llm
+			// daily cap on the expensive tier.
+			if escLLM.Configured() && !escLLM.Overridden && (c.LLM.TriageModel == "" || c.LLM.TriageModel == c.LLM.Model) {
 				add("decide.escalate needs llm.triage_model set to a model other than llm.model (%q): it would escalate on the expensive tier", c.LLM.Model)
 			}
 			if c.Decide.Shadow != "" && !c.Decide.ShadowOnDropCandidates() {

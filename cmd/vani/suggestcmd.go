@@ -13,6 +13,7 @@ import (
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/decide/fielddecide"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/fmbackend"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
@@ -21,6 +22,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/suggest"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
+	"github.com/bharathvbcr/decide/lappi"
 )
 
 // maxSuggestInput caps the request read from stdin: 60 labels and a posting.
@@ -88,7 +90,9 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	if err != nil {
 		return nil, codeConfig, err
 	}
-	if cfg.LLM.Provider == "" || cfg.LLM.Model == "" {
+	draftLLM := cfg.ResolveLLMWorkflow(config.WorkflowDraft)
+	ftLLM := cfg.ResolveLLMWorkflow(config.WorkflowFieldTriage)
+	if !draftLLM.Configured() && !ftLLM.Configured() {
 		return nil, codeConfig, errors.New("suggest: no llm provider is configured")
 	}
 	ctx, cancel := signalContext()
@@ -98,8 +102,8 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	if err != nil {
 		return nil, codeConfig, fmt.Errorf("suggest: %w", err)
 	}
-	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, ownerIdent: ident}
-	// One metered provider for triage and drafts: one budget ledger per process.
+	w := &wired{cfg: cfg, workflow: config.WorkflowDraft, stateDir: e.stateDir, warn: e.stderr, ownerIdent: ident}
+	// One metered provider for triage and drafts when they share a provider.
 	p, err := draftProvider(ctx, w)
 	if err != nil {
 		return nil, codeConfig, err
@@ -163,9 +167,9 @@ func (k kbFailedDrafter) Answer(context.Context, draft.AnswerRequest) (draft.Ans
 
 // fieldRouter is the decision chain for career.form_field: the on-device Apple
 // model (labels only; free, and absent or refusing on a Mac without Apple
-// Intelligence, so the next backend answers), the OpenRouter decision model
-// when configured, then the LLM. Lappi is not trained on this
-// task and the local model is only ever a shadow, so neither is asked.
+// Intelligence, so the next backend answers), the fieldtriage/autofill_decision
+// cloud decision model when configured (falling back to global decide), then
+// the fieldtriage LLM fallback (falling back to llm.triage_model).
 func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
 	ctx := context.Background()
 	ident, err := w.ownerIdentity(ctx)
@@ -175,7 +179,8 @@ func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
 	sc := ident.Scrubber()
 	var backends []decide.Backend
 	backends = append(backends, logErrors(llmbackend.WrapBackendWithScrubber(fmbackend.New(fmbackend.Config{Descriptions: fieldtriage.Descriptions()}), sc, llmbackend.ScrubModeAuto), w.warnf, nil))
-	if w.cfg.DecisionConfigured() {
+	ftDec := w.cfg.ResolveDecisionWorkflow(config.WorkflowFieldTriage)
+	if ftDec.Configured() {
 		spend, err := decide.NewDailyCap(filepath.Join(w.stateDir, "budget", openRouterBudgetFile), w.cfg.Decide.DailyUSD.OpenRouter)
 		if err != nil {
 			return nil, fmt.Errorf("openrouter budget: %w", err)
@@ -184,21 +189,79 @@ func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
 		if err != nil {
 			return nil, err
 		}
-		jb, err := w.decisionBackend(ctx, jev.Config{
+		jb, err := w.decisionBackendFor(ctx, config.WorkflowFieldTriage, jev.Config{
 			Descriptions: fieldtriage.Descriptions(),
 			Spend:        spend,
 			SpendKey:     openRouterSpendKey,
 		}, suggestDecisionEndpoint, d)
 		if err != nil {
-			w.warnf("%s (%s) disabled: %v", w.cfg.Decide.ProviderID(), w.cfg.Decide.DecisionModel(), err)
+			w.warnf("%s (%s) disabled: %v", ftDec.Provider, ftDec.Model, err)
 		} else {
 			backends = append(backends, logErrors(jb, w.warnf, nil))
 		}
 	}
-	lb, err := llmbackend.New(p, llmbackend.Config{Model: w.cfg.LLM.EffectiveTriageModel()})
-	if err != nil {
-		return nil, fmt.Errorf("llm backend: %w", err)
+	ftLLM := w.cfg.ResolveLLMWorkflow(config.WorkflowFieldTriage)
+	draftLLM := w.cfg.ResolveLLMWorkflow(config.WorkflowDraft)
+	llmProv := p
+	if ftLLM.Overridden && (llmProv == nil || ftLLM.Provider != draftLLM.Provider || ftLLM.KeyEnv != draftLLM.KeyEnv || ftLLM.KeychainService != draftLLM.KeychainService) {
+		fp, err := w.providerFor(ctx, config.WorkflowFieldTriage)
+		if err != nil {
+			w.warnf("fieldtriage llm (%s/%s) disabled: %v", ftLLM.Provider, ftLLM.Model, err)
+		} else {
+			llmProv = fp
+		}
 	}
-	backends = append(backends, logErrors(llmbackend.WrapBackendWithScrubber(lb, sc, llmbackend.ScrubModeAuto), w.warnf, nil))
+	if llmProv != nil && ftLLM.Model != "" {
+		lb, err := llmbackend.New(llmProv, llmbackend.Config{Model: ftLLM.Model})
+		if err != nil {
+			return nil, fmt.Errorf("llm backend: %w", err)
+		}
+		backends = append(backends, logErrors(llmbackend.WrapBackendWithScrubber(lb, sc, llmbackend.ScrubModeAuto), w.warnf, nil))
+	}
 	return decide.NewRouter(backends...), nil
+}
+
+// fieldDecider builds a provider-agnostic fielddecide.Asker when
+// workflows.autofill_decision is configured (to a cloud decision provider or
+// lappi), or when decide.field_decisions is enabled with lappi.
+func (w *wired) fieldDecider(ctx context.Context, d egress.Doer) (*fielddecide.Asker, error) {
+	rd := w.cfg.ResolveDecisionWorkflow(config.WorkflowAutofillDecision)
+	if !rd.Overridden && !w.cfg.Decide.FieldDecisions {
+		return fielddecide.New(false, nil, w.stateDir), nil
+	}
+	if rd.Provider == config.WorkflowLappi {
+		if w.cfg.Decide.Lappi == nil {
+			return fielddecide.New(true, nil, w.stateDir), nil
+		}
+		lb, err := lappi.NewBackend(lappi.BackendConfig{
+			App:     "vani",
+			Socket:  w.cfg.Decide.Lappi.Socket,
+			Timeout: time.Duration(w.cfg.Decide.Lappi.TimeoutMS) * time.Millisecond,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("autofill_decision lappi: %w", err)
+		}
+		return fielddecide.New(true, lb, w.stateDir), nil
+	}
+	if !rd.Configured() {
+		return fielddecide.New(false, nil, w.stateDir), nil
+	}
+	spend, err := decide.NewDailyCap(filepath.Join(w.stateDir, "budget", openRouterBudgetFile), w.cfg.Decide.DailyUSD.OpenRouter)
+	if err != nil {
+		return nil, fmt.Errorf("autofill_decision budget: %w", err)
+	}
+	if d == nil {
+		d, err = suggestDecisionDoer(w.cfg)
+		if err != nil {
+			return nil, err
+		}
+	}
+	jb, err := w.decisionBackendFor(ctx, config.WorkflowAutofillDecision, jev.Config{
+		Spend:    spend,
+		SpendKey: openRouterSpendKey,
+	}, suggestDecisionEndpoint, d)
+	if err != nil {
+		return nil, err
+	}
+	return fielddecide.New(true, jb, w.stateDir), nil
 }

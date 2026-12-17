@@ -16,6 +16,9 @@ struct ModelSettingsSection: View {
     @State private var llm = ""
     @State private var draftModel = ""
     @State private var triageModel = ""
+    @State private var workflowProviders: [String: String] = [:]
+    @State private var workflowModels: [String: String] = [:]
+    @State private var showAllWorkflows = false
     @State private var busy = false
     @State private var problem: UserFacingError?
     @State private var retryAction: (() -> Void)?
@@ -44,6 +47,25 @@ struct ModelSettingsSection: View {
                         ForEach(p.models) { m in Text(m.label).tag(m.id) }
                     }
                 }
+
+                let primaryWorkflows = choices.workflows.filter(\.primary)
+                if !primaryWorkflows.isEmpty {
+                    Divider()
+                    Text("Autofill models").font(.subheadline.weight(.semibold))
+                    ForEach(primaryWorkflows) { wf in
+                        workflowRow(wf)
+                    }
+                }
+
+                let otherWorkflows = choices.workflows.filter { !$0.primary }
+                if !otherWorkflows.isEmpty {
+                    DisclosureGroup("Per-workflow overrides", isExpanded: $showAllWorkflows) {
+                        ForEach(otherWorkflows) { wf in
+                            workflowRow(wf)
+                        }
+                    }
+                }
+
                 HStack {
                     Spacer()
                     Button("Reload", action: load).disabled(busy)
@@ -90,6 +112,45 @@ struct ModelSettingsSection: View {
     }
 
     @ViewBuilder
+    private func workflowRow(_ wf: ModelChoices.WorkflowStatus) -> some View {
+        let provBinding = Binding<String>(
+            get: { workflowProviders[wf.workflow] ?? "" },
+            set: { newProv in
+                workflowProviders[wf.workflow] = newProv
+                if let ch = wf.choices.first(where: { $0.provider == newProv }) {
+                    if !ch.models.contains(workflowModels[wf.workflow] ?? "") {
+                        workflowModels[wf.workflow] = ch.defaultModel
+                    }
+                } else {
+                    workflowModels[wf.workflow] = ""
+                }
+            }
+        )
+        let selectedProv = workflowProviders[wf.workflow] ?? ""
+        Picker(wf.label, selection: provBinding) {
+            let defLabel = wf.provider.isEmpty ? "Default (not set)" : "Default (\(wf.provider))"
+            Text(defLabel).tag("")
+            ForEach(wf.choices) { ch in
+                let label = ch.defaultModel.isEmpty ? ch.label : "\(ch.label) \u{00B7} \(ch.defaultModel)"
+                Text(verbatim: label).tag(ch.provider)
+            }
+        }
+        if !selectedProv.isEmpty,
+           let ch = wf.choices.first(where: { $0.provider == selectedProv }),
+           ch.models.count > 1 {
+            let modelBinding = Binding<String>(
+                get: { workflowModels[wf.workflow] ?? ch.defaultModel },
+                set: { workflowModels[wf.workflow] = $0 }
+            )
+            Picker("\(wf.label) model", selection: modelBinding) {
+                ForEach(ch.models, id: \.self) { m in
+                    Text(verbatim: m).tag(m)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
     private func keyRow(_ item: ModelKeyItem) -> some View {
         LabeledContent(item.title) {
             HStack(spacing: 8) {
@@ -127,7 +188,20 @@ struct ModelSettingsSection: View {
             s.model = draftModel
             s.triageModel = triageModel
         }
-        return s.decisionProvider.isEmpty && s.llmProvider.isEmpty ? nil : s
+        for wf in c.workflows {
+            let savedProv = wf.overridden ? wf.provider : ""
+            let savedModel = wf.overridden ? wf.model : ""
+            let curProv = workflowProviders[wf.workflow] ?? ""
+            let curModel = workflowModels[wf.workflow] ?? ""
+            if curProv != savedProv || (!curProv.isEmpty && curModel != savedModel) {
+                if curProv.isEmpty {
+                    s.workflows.append(WorkflowSelection(workflow: wf.workflow, clear: true))
+                } else {
+                    s.workflows.append(WorkflowSelection(workflow: wf.workflow, provider: curProv, model: curModel))
+                }
+            }
+        }
+        return s.isEmpty ? nil : s
     }
 
     /// Switching provider picks its first model for both roles, unless the saved ones are its.
@@ -144,6 +218,14 @@ struct ModelSettingsSection: View {
         llm = c.llm.provider
         draftModel = c.llm.model
         triageModel = c.llm.triageModel
+        var provs: [String: String] = [:]
+        var mods: [String: String] = [:]
+        for wf in c.workflows {
+            provs[wf.workflow] = wf.overridden ? wf.provider : ""
+            mods[wf.workflow] = wf.overridden ? wf.model : ""
+        }
+        workflowProviders = provs
+        workflowModels = mods
         problem = nil
         retryAction = nil
         refreshKeys(c)

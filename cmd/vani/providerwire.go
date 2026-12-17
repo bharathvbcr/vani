@@ -34,29 +34,79 @@ func (w *wired) budgetLedgerPath() string {
 	return filepath.Join(w.stateDir, "budget", "llm-"+w.day+".json")
 }
 
-// provider builds the configured Manvi adapter, metered by a budget ledger
-// that is one file per UTC day, so decide.daily_usd.llm is a daily cap.
+// provider builds the configured global Manvi adapter, metered by a budget
+// ledger that is one file per UTC day, so decide.daily_usd.llm is a daily cap.
 func (w *wired) provider(ctx context.Context) (llm.Provider, error) {
 	in, out, err := w.cfg.LLM.Prices()
 	if err != nil {
 		return nil, err
 	}
-	name := w.cfg.LLM.Provider
+	spec := config.ResolvedLLM{
+		Workflow:      "llm",
+		Provider:      w.cfg.LLM.Provider,
+		Model:         w.cfg.LLM.Model,
+		InputNanoUSD:  in,
+		OutputNanoUSD: out,
+	}
+	if spec.Provider == "gemini" {
+		spec.KeychainService = config.KeychainGemini
+	}
+	return w.providerForSpec(ctx, spec)
+}
+
+// providerFor builds the Manvi adapter resolved for workflow (e.g. "draft",
+// "resume", "fieldtriage"), metered into the shared daily LLM budget ledger
+// and wrapped with owner-identity PII scrubbing.
+func (w *wired) providerFor(ctx context.Context, workflow string) (llm.Provider, error) {
+	spec := w.cfg.ResolveLLMWorkflow(workflow)
+	if !spec.Configured() {
+		return nil, fmt.Errorf("workflow %s: no llm provider is configured", workflow)
+	}
+	return w.providerForSpec(ctx, spec)
+}
+
+// providerForSpec builds a Manvi adapter for an explicit ResolvedLLM spec,
+// supporting per-workflow key_env and keychain_service overrides, per-provider
+// pricing, PII scrubbing, and the shared daily budget ledger.
+func (w *wired) providerForSpec(ctx context.Context, spec config.ResolvedLLM) (llm.Provider, error) {
+	in, out, err := spec.Prices()
+	if err != nil {
+		return nil, err
+	}
+	name := spec.Provider
 	resolver := credentials.NewResolver()
-	resolve := func() (credentials.Secret, error) { return resolver.Resolve(name) }
-	if _, err := resolver.Resolve(name); err != nil {
-		if name != "gemini" {
-			return nil, err
+	var resolve func() (credentials.Secret, error)
+	if spec.KeyEnv != "" {
+		if v := os.Getenv(spec.KeyEnv); v != "" {
+			resolve = func() (credentials.Secret, error) {
+				return credentials.NewSecret(v, "env "+spec.KeyEnv), nil
+			}
 		}
-		// The AI Studio key the Mac app keeps in the login Keychain, the one
-		// the Gemini decision model reads too, under the same rules: the
-		// environment first (Manvi just looked), VANI_NO_KEYCHAIN opts out.
-		key, _, why := w.modelKey("gemini", config.GeminiKeyEnvs, config.KeychainGemini)
-		if key == "" {
-			return nil, fmt.Errorf("%w; %s", err, why)
-		}
-		resolve = func() (credentials.Secret, error) {
-			return credentials.NewSecret(key, "login Keychain item "+config.KeychainGemini), nil
+	}
+	if resolve == nil {
+		resolve = func() (credentials.Secret, error) { return resolver.Resolve(name) }
+		if _, err := resolver.Resolve(name); err != nil {
+			kcService := spec.KeychainService
+			if kcService == "" && name == "gemini" {
+				kcService = config.KeychainGemini
+			}
+			if kcService == "" {
+				return nil, err
+			}
+			var envs []string
+			if spec.KeyEnv != "" {
+				envs = append(envs, spec.KeyEnv)
+			}
+			if name == "gemini" {
+				envs = append(envs, config.GeminiKeyEnvs...)
+			}
+			key, _, why := w.modelKey(name, envs, kcService)
+			if key == "" {
+				return nil, fmt.Errorf("%w; %s", err, why)
+			}
+			resolve = func() (credentials.Secret, error) {
+				return credentials.NewSecret(key, "login Keychain item "+kcService), nil
+			}
 		}
 	}
 	var inner llm.Provider
@@ -84,7 +134,11 @@ func (w *wired) provider(ctx context.Context) (llm.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	scrubbed := llmbackend.WrapScrubbingWithScrubber(newPricedProvider(inner, w.cfg.LLM.Model, in, out), ident.Scrubber())
+	pricedModel := spec.Model
+	if !spec.Overridden && w.cfg.LLM.Model != "" {
+		pricedModel = w.cfg.LLM.Model
+	}
+	scrubbed := llmbackend.WrapScrubbingWithScrubber(newPricedProvider(inner, pricedModel, in, out), ident.Scrubber())
 	return &budget.Provider{Inner: scrubbed, Ledger: l}, nil
 }
 

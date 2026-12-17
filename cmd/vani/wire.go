@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
@@ -180,7 +181,8 @@ func (w *wired) tune(opts runOptions) {
 }
 
 type wired struct {
-	cfg config.Config
+	cfg      config.Config
+	workflow string
 	// watched is the config file's whole watchlist (watch); cfg.Watchlist may
 	// be a run's cut of it. Read under mu.
 	watched []sources.Board
@@ -426,40 +428,61 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 	// pre-rename name "jev" (jev.Config's default
 	// SpendKey), so renaming the backend did not reset a day's spend.
 	var spend *decide.DailyCap
-	if w.cfg.DecisionConfigured() {
+	triageDec := w.cfg.ResolveDecisionWorkflow(config.WorkflowTriage)
+	if triageDec.Configured() {
 		var err error
 		spend, err = decide.NewDailyCap(filepath.Join(w.stateDir, "budget", openRouterBudgetFile), w.cfg.Decide.DailyUSD.OpenRouter)
 		if err != nil {
 			return nil, fmt.Errorf("openrouter budget: %w", err)
 		}
-		jb, err := w.decisionBackend(ctx, jev.Config{
+		jb, err := w.decisionBackendFor(ctx, config.WorkflowTriage, jev.Config{
 			Descriptions: triageDescriptions(w.cfg.Decide),
-			Instructions: triageInstructions(w.cfg.Decide),
+			Instructions: triageInstructionsFor(triageDec.Provider, w.cfg.Decide),
 			Spend:        spend,
 			SpendKey:     openRouterSpendKey,
 		}, "", d)
 		if err != nil {
-			w.warnf("%s (%s) disabled: %v", w.cfg.Decide.ProviderID(), w.cfg.Decide.DecisionModel(), err)
+			w.warnf("%s (%s) disabled: %v", triageDec.Provider, triageDec.Model, err)
 		} else {
 			backends = append(backends, logErrors(jb, w.warnf, w.backendErrs))
 		}
 	}
 
-	// esc is the escalation tier (decide.escalate): a second backend on the same
-	// metered provider, so one daily cap bounds all LLM spend.
+	// esc is the escalation tier (decide.escalate): when it uses the same
+	// provider as triage, share the metered provider instance; when
+	// workflows.escalate routes to a different provider, build its own
+	// provider sharing the same daily budget ledger file.
 	var esc decide.Backend
-	if w.cfg.LLM.Provider != "" {
-		p, err := w.provider(ctx)
+	triageLLM := w.cfg.ResolveLLMWorkflow(config.WorkflowTriage)
+	escLLM := w.cfg.ResolveLLMWorkflow(config.WorkflowEscalate)
+	var triageProv llm.Provider
+	if triageLLM.Configured() {
+		p, err := w.providerFor(ctx, config.WorkflowTriage)
 		if err != nil {
 			w.warnf("llm disabled: %v", err)
 		} else {
-			model := w.cfg.LLM.EffectiveTriageModel()
+			triageProv = p
+			model := triageLLM.Model
 			lb, err := llmbackend.New(p, llmbackend.Config{Model: model})
 			if err != nil {
 				return nil, fmt.Errorf("llm backend: %w", err)
 			}
 			backends = append(backends, logErrors(modelTagged{Backend: lb, model: model}, w.warnf, w.backendErrs))
-			if esc, err = w.escalateBackend(p); err != nil {
+		}
+	}
+	if w.cfg.Decide.EscalateEnabled() && escLLM.Configured() {
+		escProv := triageProv
+		if escProv == nil || escLLM.Provider != triageLLM.Provider || escLLM.KeyEnv != triageLLM.KeyEnv || escLLM.KeychainService != triageLLM.KeychainService {
+			p, err := w.providerFor(ctx, config.WorkflowEscalate)
+			if err != nil {
+				w.warnf("escalate llm disabled: %v", err)
+			} else {
+				escProv = p
+			}
+		}
+		if escProv != nil {
+			var err error
+			if esc, err = w.escalateBackend(escProv); err != nil {
 				return nil, err
 			}
 		}

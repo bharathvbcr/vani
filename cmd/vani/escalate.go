@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
@@ -57,10 +58,11 @@ func (w *wired) escalating(router decide.Decider, esc decide.Backend) decide.Dec
 	return newEscalator(router, decide.NewRouter(esc), w.escalateModel(), w.cfg.Decide.EscalateBelowP(), w.cfg.Decide.EscalateMaxPerRun(), w.warnf)
 }
 
-// escalateModel is the model the escalation tier asks: llm.triage_model, or
-// llm.model when that is empty. One definition, so the backend asks the model
-// the readings are tagged with.
-func (w *wired) escalateModel() string { return w.cfg.LLM.EffectiveTriageModel() }
+// escalateModel is the model the escalation tier asks: workflows.escalate
+// when configured, else llm.triage_model, or llm.model when that is empty.
+func (w *wired) escalateModel() string {
+	return w.cfg.ResolveLLMWorkflow(config.WorkflowEscalate).Model
+}
 
 // escalator is the decide.Decider that measures a cheaper Claude tier against
 // the primary's low-confidence readings (decide.escalate). MEASURE MODE: it only
