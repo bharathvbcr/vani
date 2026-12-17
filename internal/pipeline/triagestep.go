@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"unicode/utf8"
 
@@ -32,6 +33,10 @@ type Funnel struct {
 	// is never a gate: a failed score does not stop triage, and a low or zero
 	// coverage does not drop or skip anything.
 	ScoreFirst bool
+	// Screen is the deterministic two-tier Stage 1 screening gate (Tier 1A
+	// pure-Go BM25 + jobveto signals, Tier 1B cached calibrated semantic.Match)
+	// with shadow calibration and holdout sampling. nil disables screening.
+	Screen *Stage1Gate
 }
 
 // readResult is the outcome of the triage step for one live posting.
@@ -150,6 +155,23 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	}
 
 	var (
+		screenActive bool
+		screenDec    ScreenDecision
+	)
+	if r.Screen != nil && r.Screen.EffectiveMode() != ScreenOff {
+		screenActive = true
+		screenDec = r.Screen.Evaluate(key, p, r.Protect)
+		for _, cause := range screenDec.FailOpenCauses {
+			r.FailOpen.Note(cause)
+		}
+		if r.Screen.Enforcing() && screenDec.Verdict == VerdictScreenOut {
+			ans := decide.Answer{Backend: ScreenBackend}
+			ann := r.Screen.RecordScreenedOut(screenDec)
+			return readResult{ans: ans, status: posting.Dropped, reason: screenDec.Reason, ann: ann}, nil
+		}
+	}
+
+	var (
 		k      string
 		leader bool
 		ans    decide.Answer
@@ -169,6 +191,9 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 				ann := triageAnnotations(cached)
 				ann[AnnTriageInheritedFrom] = string(from)
 				ann[AnnTriageModel] = r.ModelID
+				if screenActive {
+					maps.Copy(ann, r.Screen.RecordOutcome(screenDec, st))
+				}
 				var pre map[string]string
 				if st != posting.Dropped {
 					pre = r.preScore(ctx, rec)
@@ -202,6 +227,9 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	ann := triageAnnotations(ans)
 	if r.ModelID != "" {
 		ann[AnnTriageModel] = r.ModelID
+	}
+	if screenActive {
+		maps.Copy(ann, r.Screen.RecordOutcome(screenDec, st))
 	}
 	// The backends (and any in-line shadow) were asked about p itself: bind the
 	// reading to that exact text. A copied reading above is not bound here, and

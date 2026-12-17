@@ -57,6 +57,9 @@ type orderSettings struct {
 	// notesPaused reports whether this run's paid notes are paused now
 	// (withNotesPaused); nil reads as not paused.
 	notesPaused func() bool
+	// screenOut reports whether a posting fails the enforced Stage 1 gate and
+	// must be excluded from starvation promotion (withScreenGate).
+	screenOut func(ledger.Record) bool
 }
 
 func settingsOf(opts []orderOption) orderSettings {
@@ -251,7 +254,7 @@ func orderAdvance(todo, all []ledger.Record, rank func(posting.Posting) int, opt
 	slices.SortStableFunc(todo, func(a, b ledger.Record) int {
 		return cmp.Compare(boolInt(pipeline.NotesDeferred(a)), boolInt(pipeline.NotesDeferred(b)))
 	})
-	promoteStarved(todo, set.slots, at, set.notesPaused != nil && set.notesPaused())
+	promoteStarved(todo, set.slots, at, set.notesPaused != nil && set.notesPaused(), set.screenOut)
 	return scores
 }
 
@@ -267,6 +270,19 @@ func withSlots(n int) orderOption {
 // that failed pauses them before the main advance orders.
 func withNotesPaused(paused func() bool) orderOption {
 	return func(s *orderSettings) { s.notesPaused = paused }
+}
+
+// withScreenGate excludes postings that fail an enforced Stage 1 screening
+// gate from starvation promotion. A nil or non-enforcing gate changes nothing.
+func withScreenGate(gate *pipeline.Stage1Gate, protect func(posting.Key) bool) orderOption {
+	return func(s *orderSettings) {
+		if gate == nil || !gate.Enforcing() {
+			return
+		}
+		s.screenOut = func(r ledger.Record) bool {
+			return gate.WouldScreenOut(r.Key, r.Posting, protect)
+		}
+	}
 }
 
 func boolInt(b bool) int {

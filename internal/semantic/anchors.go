@@ -106,3 +106,13 @@ var offDomainAnchors = []anchor{
 	{"Physical Therapy Assistant", "Guide patients through stretching and strengthening exercises after surgery.\nRecord progress notes and set up treatment equipment.\nHelp patients regain mobility under a licensed therapist."},
 	{"Insurance Claims Adjuster", "Investigate auto and property damage claims and inspect vehicles.\nNegotiate settlements with policyholders and repair shops.\nWrite estimates and approve payments within company authority."},
 }
+
+// OffDomainAnchorDocs returns the fixed off-domain calibration anchors as Docs
+// so lexical and dense calibration share the same off-domain reference set.
+func OffDomainAnchorDocs() []Doc {
+	out := make([]Doc, len(offDomainAnchors))
+	for i, a := range offDomainAnchors {
+		out[i] = Doc{Title: a.title, Description: a.desc}
+	}
+	return out
+}

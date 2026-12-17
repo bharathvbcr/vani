@@ -33,6 +33,27 @@ func JobLexicalVeto(titleA, titleB string) string {
 	return strings.Join(reasons, ",")
 }
 
+// JobTitleSignals holds the deterministic normalized form and contrast tokens
+// extracted from a job title by jobveto.go (seniority, season/cohort, track).
+type JobTitleSignals struct {
+	Norm      string
+	Seniority map[string]bool
+	Season    map[string]bool
+	Track     map[string]bool
+}
+
+// ExtractTitleSignals returns the canonical seniority, season, and track
+// signals extracted from a job title. It is pure Go and deterministic.
+func ExtractTitleSignals(title string) JobTitleSignals {
+	p := prepareJobTitle(title)
+	return JobTitleSignals{
+		Norm:      p.norm,
+		Seniority: p.seniority,
+		Season:    p.season,
+		Track:     p.track,
+	}
+}
+
 type preparedJobTitle struct {
 	norm      string
 	seniority map[string]bool
