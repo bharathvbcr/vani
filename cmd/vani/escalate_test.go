@@ -9,9 +9,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
+	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/decide"
@@ -425,8 +427,10 @@ func TestDropPolicyIgnoresEscalatedReadings(t *testing.T) {
 	})
 }
 
-// With decide.escalate off the triager's Decider is the plain router itself,
-// not a wrapper; with it on it is the escalator over that router.
+// Stage 1 triage always uses the plain *decide.Router (never wrapped in an
+// inline escalator). With decide.escalate off w.escalator is nil; with it on
+// w.escalator is built for Stage 2 post-screening backfill with the configured
+// thresholds.
 func TestEscalatorIsInstalledOnlyWhenEnabled(t *testing.T) {
 	cfg := reasonsConfig(t)
 	cfg.LLM = config.LLM{Provider: "anthropic", Model: "claude-opus-5-5", InputNanoUSDPerToken: 4000, OutputNanoUSDPerToken: 20000}
@@ -435,15 +439,34 @@ func TestEscalatorIsInstalledOnlyWhenEnabled(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	r, _ := runnerFor(t, cfg, t.TempDir())
+	build := func(cfg config.Config) (*wired, *pipeline.Runner) {
+		t.Helper()
+		d, err := egress.NewLoopback(5*time.Second, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := &wired{cfg: cfg, stateDir: t.TempDir(), warn: &bytes.Buffer{}}
+		r, err := w.runner(context.Background(), d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w, r
+	}
+	w, r := build(cfg)
 	if _, ok := r.Triager.(*jdtriage.Triager).D.(*decide.Router); !ok {
 		t.Fatalf("disabled: decider is %T, want the plain *decide.Router", r.Triager.(*jdtriage.Triager).D)
 	}
+	if w.runEscalator() != nil {
+		t.Fatal("disabled: w.escalator was built")
+	}
 
 	cfg.Decide.Escalate = &config.Escalate{Enabled: false}
-	r, _ = runnerFor(t, cfg, t.TempDir())
+	w, r = build(cfg)
 	if _, ok := r.Triager.(*jdtriage.Triager).D.(*decide.Router); !ok {
 		t.Fatal("escalate.enabled=false installed a wrapper")
+	}
+	if w.runEscalator() != nil {
+		t.Fatal("escalate.enabled=false built w.escalator")
 	}
 
 	cfg.Decide.Escalate = &config.Escalate{Enabled: true}
@@ -454,23 +477,26 @@ func TestEscalatorIsInstalledOnlyWhenEnabled(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	r, _ = runnerFor(t, cfg, t.TempDir())
-	esc, ok := r.Triager.(*jdtriage.Triager).D.(*escalator)
-	if !ok {
-		t.Fatalf("enabled: decider is %T, want *escalator", r.Triager.(*jdtriage.Triager).D)
+	w, r = build(cfg)
+	if _, ok := r.Triager.(*jdtriage.Triager).D.(*decide.Router); !ok {
+		t.Fatalf("enabled: Stage 1 decider is %T, want the plain *decide.Router", r.Triager.(*jdtriage.Triager).D)
 	}
-	if _, ok := esc.primary.(*decide.Router); !ok {
-		t.Fatalf("the escalator wraps %T, want the router", esc.primary)
+	esc := w.runEscalator()
+	if esc == nil {
+		t.Fatal("enabled: w.escalator is nil")
 	}
 	if esc.belowP != config.DefaultEscalateBelowP || esc.maxRun != config.DefaultEscalateMaxPerRun {
 		t.Fatalf("defaults: below_p %v max %d", esc.belowP, esc.maxRun)
 	}
 	below, max := 0.3, 7
 	cfg.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &below, MaxPerRun: &max}
-	r, _ = runnerFor(t, cfg, t.TempDir())
-	esc = r.Triager.(*jdtriage.Triager).D.(*escalator)
-	if esc.belowP != 0.3 || esc.maxRun != 7 {
-		t.Fatalf("configured: below_p %v max %d", esc.belowP, esc.maxRun)
+	w, r = build(cfg)
+	if _, ok := r.Triager.(*jdtriage.Triager).D.(*decide.Router); !ok {
+		t.Fatalf("configured: Stage 1 decider is %T, want the plain *decide.Router", r.Triager.(*jdtriage.Triager).D)
+	}
+	esc = w.runEscalator()
+	if esc == nil || esc.belowP != 0.3 || esc.maxRun != 7 {
+		t.Fatalf("configured: esc %+v", esc)
 	}
 }
 

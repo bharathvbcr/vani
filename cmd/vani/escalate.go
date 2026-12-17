@@ -21,15 +21,15 @@ import (
 // gives an escalation's disagreement on it, so the two cannot drift.
 const escalateName = jobinsight.ShadowEscalate
 
-// escalateBackend is the escalation tier's backend: the Claude model
+// escalateBackend is the Stage 2 escalation tier's backend: the Claude model
 // llm.triage_model (llm.model when empty) behind errorLogged, so its calls,
 // readings and errors land in the run's backend_stats under "escalate" and a
 // dead tier trips the same breaker as any backend.
 //
-// It is built on p, the metered provider the triage fallback already uses, never
-// a second w.provider(): that opens the day's budget ledger again, and two
-// ledgers on one file would each bound only themselves. With one provider the
-// llm daily_usd cap bounds every LLM token this run spends. It returns nil when
+// It is built on p, the run's single metered provider, never a second
+// w.provider(): that opens the day's budget ledger again, and two ledgers on
+// one file would each bound only themselves. With one provider the llm
+// daily_usd cap bounds every LLM token this run spends. It returns nil when
 // decide.escalate is off.
 func (w *wired) escalateBackend(p llm.Provider) (decide.Backend, error) {
 	if !w.cfg.Decide.EscalateEnabled() {
@@ -40,21 +40,6 @@ func (w *wired) escalateBackend(p llm.Provider) (decide.Backend, error) {
 		return nil, fmt.Errorf("escalate backend: %w", err)
 	}
 	return logErrors(lb, w.warnf, w.backendErrs), nil
-}
-
-// escalating is the Decider the triager asks: router itself unless
-// decide.escalate is on, so a disabled run is exactly the plain router.
-func (w *wired) escalating(router decide.Decider, esc decide.Backend) decide.Decider {
-	if !w.cfg.Decide.EscalateEnabled() {
-		return router
-	}
-	if esc == nil {
-		msg := "decide.escalate is on but the llm is disabled this run; no slot is escalated"
-		w.warnf("%s", msg)
-		w.noteShadow(msg)
-		return router
-	}
-	return newEscalator(router, decide.NewRouter(esc), w.escalateModel(), w.cfg.Decide.EscalateBelowP(), w.cfg.Decide.EscalateMaxPerRun(), w.warnf)
 }
 
 // escalateModel is the model the escalation tier asks: llm.triage_model, or

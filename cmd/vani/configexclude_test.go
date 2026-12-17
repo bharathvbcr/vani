@@ -247,10 +247,7 @@ func TestPrefilterReportsExclusions(t *testing.T) {
 // A run drops what the exclusions match before advancing anything. The
 // advance limit is invalid on purpose so the run stops right after.
 func TestRunOnceAppliesExclusionsBeforeAdvancing(t *testing.T) {
-	clearKeys(t)
-	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
-	cfg := defaultWithLLM()
-	cfg.Decide.OpenRouterModel = ""
+	cfg := charConfig(t)
 	cfg.AdvancePerRun = -1
 	cfg.Exclude = config.Exclude{Titles: []string{"data engineer"}}
 	w, warn := openWired(t, cfg)

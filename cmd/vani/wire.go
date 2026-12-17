@@ -226,6 +226,10 @@ type wired struct {
 	// backfill is the last run's escalation backfill (escalatebackfill.go); nil
 	// when it did not run.
 	backfill *escalateBackfillReport
+	// escalator is the current run's Stage 2 escalation tier for
+	// runEscalateBackfill (escalatebackfill.go); nil when decide.escalate is
+	// off or the LLM provider could not be built. Guarded by mu.
+	escalator *escalator
 	// nearDup, exclusions, logos and shadow are the current run's stage
 	// summaries. startRun clears them. nil means that stage has not run.
 	nearDup    *nearDupSummary
@@ -409,8 +413,8 @@ func (w *wired) runner(ctx context.Context, d egress.Doer) (*pipeline.Runner, er
 }
 
 // errNoBackend is runnerFor's error when a pass that advances has no decision
-// backend (no OpenRouter model or key, no llm).
-var errNoBackend = errors.New("no decision backend is available (configure decide.openrouter_model or llm)")
+// backend (no decision model or key, no Lappi).
+var errNoBackend = errors.New("no decision backend is available (configure decide.openrouter_model or decide.lappi)")
 
 // runnerFor is runner, where advance says whether the pass will ask a decision
 // backend anything. A pass that will not (a --list-only run, which skips the
@@ -420,6 +424,10 @@ var errNoBackend = errors.New("no decision backend is available (configure decid
 // asked about would read unsure and stay Live. A pass that advances still fails here, before any board
 // is read, when no backend can be built.
 func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pipeline.Runner, error) {
+	w.mu.Lock()
+	w.escalator = nil
+	w.mu.Unlock()
+
 	var backends []decide.Backend
 	// One cap for every OpenRouter client this run (triage and notes): two
 	// DailyCaps on one file would each lock only themselves. The spend key keeps its
@@ -445,29 +453,48 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		}
 	}
 
-	// esc is the escalation tier (decide.escalate): a second backend on the same
-	// metered provider, so one daily cap bounds all LLM spend.
-	var esc decide.Backend
-	if w.cfg.LLM.Provider != "" {
+	// Stage 1 triage never routes through llmbackend: paid LLM inference is
+	// reserved for explicit LLM shadow evaluation (decide.shadow "llm") and
+	// Stage 2 post-screening escalation backfill (decide.escalate). Both share
+	// one metered provider so one daily cap bounds all LLM spend this run.
+	var llmShadow decide.Backend
+	var runEsc *escalator
+	needLLMShadow := w.cfg.Decide.Shadow == "llm"
+	needEscalate := w.cfg.Decide.EscalateEnabled()
+	if w.cfg.LLM.Provider != "" && (needLLMShadow || needEscalate) {
 		p, err := w.provider(ctx)
 		if err != nil {
 			w.warnf("llm disabled: %v", err)
 		} else {
-			model := w.cfg.LLM.EffectiveTriageModel()
-			lb, err := llmbackend.New(p, llmbackend.Config{Model: model})
-			if err != nil {
-				return nil, fmt.Errorf("llm backend: %w", err)
+			if needLLMShadow {
+				model := w.cfg.LLM.EffectiveTriageModel()
+				lb, err := llmbackend.New(p, llmbackend.Config{Model: model})
+				if err != nil {
+					return nil, fmt.Errorf("llm backend: %w", err)
+				}
+				llmShadow = logErrors(modelTagged{Backend: lb, model: model}, w.warnf, w.backendErrs)
 			}
-			backends = append(backends, logErrors(modelTagged{Backend: lb, model: model}, w.warnf, w.backendErrs))
-			if esc, err = w.escalateBackend(p); err != nil {
-				return nil, err
+			if needEscalate {
+				esc, err := w.escalateBackend(p)
+				if err != nil {
+					return nil, err
+				}
+				if esc != nil {
+					runEsc = newEscalator(nil, decide.NewRouter(esc), w.escalateModel(), w.cfg.Decide.EscalateBelowP(), w.cfg.Decide.EscalateMaxPerRun(), w.warnf)
+				}
 			}
 		}
 	}
+	if needEscalate && runEsc == nil && advance {
+		msg := "decide.escalate is on but the llm is disabled this run; no slot is escalated"
+		w.warnf("%s", msg)
+		w.noteShadow(msg)
+	}
 	// Lappi is local and free. It is the shadow until `vani eval` reports it
-	// promotable; promoted, it goes first so the OpenRouter model and the LLM only see what it
+	// promotable; promoted, it goes first so the OpenRouter model only sees what it
 	// abstained on. Per slot (primary_slots), a promoted slot goes to Lappi first
-	// and the OpenRouter model stops answering it; the other slots keep the shadow.
+	// and the OpenRouter model stops answering it (an abstention or outage reads
+	// Unsure under Rule 7); the other slots keep the shadow.
 	var lappiShadow decide.Backend
 	promoted := w.cfg.Decide.Lappi.PromotedSlots()
 	if l := w.cfg.Decide.Lappi; l != nil {
@@ -543,6 +570,8 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 	var shadow decide.Backend
 	if lappiShadow != nil {
 		shadow = lappiShadow
+	} else if llmShadow != nil {
+		shadow = llmShadow
 	} else if name := w.shadowName(); name != "" && !(len(promoted) > 0 && name == "lappi") {
 		for i, b := range backends {
 			if b.Name() == name {
@@ -558,8 +587,9 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		}
 	}
 	// d1-ultra is retired per promoted slot: the OpenRouter model no longer
-	// answers them (Lappi does; if Lappi is down the slot falls to the LLM or
-	// reads unsure, never to d1-ultra). As the shadow it keeps reading them.
+	// answers them (Lappi does; if Lappi abstains or is down the slot stays
+	// unanswered and reads Unsure under Rule 7, never falling back to d1-ultra
+	// or an LLM). As the shadow it keeps reading them.
 	if on := w.openRouterName(); len(promoted) > 0 && on != "" {
 		for i, b := range backends {
 			if b.Name() == on {
@@ -570,6 +600,9 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 	if len(backends) == 0 && advance {
 		return nil, errNoBackend
 	}
+	w.mu.Lock()
+	w.escalator = runEsc
+	w.mu.Unlock()
 	router := decide.NewRouter(backends...)
 	var base decide.Decider = router
 	if w.cfg.Decide.ShadowOnDropCandidates() {
@@ -578,7 +611,7 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		router.Shadow = shadow
 		gateShadow(router, w.cfg.Decide.ShadowSampleEvery(), shadowInFlight(w.cfg.Decide))
 	}
-	triage := w.escalating(base, esc)
+	triage := base
 
 	nspend, err := notesSpend(w.stateDir, w.cfg, spend)
 	if err != nil {
