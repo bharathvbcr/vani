@@ -117,44 +117,12 @@ func Select(recs []ledger.Record, m map[posting.Key]marks.Mark) []ledger.Record 
 
 // Options carry what the digest cannot compute itself.
 type Options struct {
-	// Semantic returns a role's calibrated 0-1 similarity to the knowledge
-	// base, or false when none is cached for it (the ranker then takes its
-	// prior: unknown is never scored as 0). Nil means no embeddings.
-	Semantic func(r ledger.Record) (float64, bool)
-	// Rules demote a kept role whose triage reading matches one (drop rules
-	// it passed under their threshold, and rank penalties); TitleRank is the
-	// title signals' Rank, nil for none. The same as `vani jobs` applies.
-	Rules     []jobinsight.DropRule
-	TitleRank func(title string) int
-	// Target and Hits are jobinsight.RankContext.Target and Hits: whether a
-	// target summary is configured and the distinct boilerplate-stripped target
-	// terms a posting's title and further body name. Zero values leave the
-	// keyword part unknown (its prior).
-	Target bool
-	Hits   func(r ledger.Record) (title, body int)
-	// AgeNeutral is jobinsight.RankContext.AgeNeutral: employers whose undated
-	// postings are not aged.
-	AgeNeutral map[string]bool
-	// KBMatch is jobinsight.RankContext.KBMatch: the language model's read of a
-	// role's work, where it was asked.
-	KBMatch func(r ledger.Record) (jobinsight.Slot, bool)
-
-	// Manual is jobinsight.RankContext.Manual: the owner's current manual
-	// readings, which outrank the primary's and the escalation's.
-	Manual func(r ledger.Record, slot string) (string, bool)
-
-	// EscalateBelowP is jobinsight.RankContext.EscalateBelowP: the escalation
-	// threshold under which a slot is ranked on the escalation tier's reading; 0
-	// ranks on the primary's alone.
-	EscalateBelowP float64
-
-	// HalfLifeDays is jobinsight.RankContext.HalfLifeDays: the age that halves
-	// the freshness bonus, as `vani jobs --half-life`. Outside (0, MaxHalfLifeDays]
-	// means the default.
-	HalfLifeDays float64
-	// Weights is jobinsight.RankContext.Weights: the fitted rank weights, nil
-	// for the hand weights.
-	Weights *jobinsight.Weights
+	// RankContext carries the shared ranking context (Semantic, DropRules,
+	// TitleRank, Target, Hits, AgeNeutral, KBMatch, Manual, BelowStaff,
+	// EscalateBelowP, HalfLifeDays, Weights, etc.) constructed by the caller's
+	// scoring service. When nil, newScorer builds a default RankContext from
+	// the ledger records, marks, and digest date.
+	RankContext *jobinsight.RankContext
 
 	// Quiet is the marks history the "Quiet since applied" section reads; nil
 	// leaves the section out. It is not a ranking input.
@@ -267,9 +235,15 @@ type scorer struct {
 
 func newScorer(all []ledger.Record, m map[posting.Key]marks.Mark, now time.Time, o Options) *scorer {
 	c := jobinsight.NewRankContext(all, m, now)
-	c.Semantic, c.DropRules, c.TitleRank, c.AgeNeutral, c.KBMatch = o.Semantic, o.Rules, o.TitleRank, o.AgeNeutral, o.KBMatch
-	c.Target, c.Hits = o.Target, o.Hits
-	c.HalfLifeDays, c.Weights, c.EscalateBelowP, c.Manual = o.HalfLifeDays, o.Weights, o.EscalateBelowP, o.Manual
+	if o.RankContext != nil {
+		rc := *o.RankContext
+		rc.Now = c.Now
+		rc.FirstCrawl = c.FirstCrawl
+		rc.UndatedBoard = c.UndatedBoard
+		rc.Company = c.Company
+		rc.Marks = c.Marks
+		c = rc
+	}
 	return &scorer{c: c, memo: map[posting.Key]jobinsight.Result{}}
 }
 
@@ -283,7 +257,8 @@ func (s *scorer) score(r ledger.Record) jobinsight.Result {
 }
 
 func selectAt(recs []ledger.Record, m map[posting.Key]marks.Mark, now time.Time, o Options) []ledger.Record {
-	out, _ := selectWith(recs, m, newScorer(recs, m, now, o), o.visibility(now), o.newRolesMaxAge(), o.AgeNeutral)
+	sc := newScorer(recs, m, now, o)
+	out, _ := selectWith(recs, m, sc, o.visibility(now), o.newRolesMaxAge(), sc.c.AgeNeutral)
 	return out
 }
 
@@ -607,14 +582,14 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 	sc := newScorer(recs, m, date, o)
 	vis := o.visibility(date)
 	newMaxAge := o.newRolesMaxAge()
-	sel, staleWithheld := selectWith(recs, m, sc, vis, newMaxAge, o.AgeNeutral)
+	sel, staleWithheld := selectWith(recs, m, sc, vis, newMaxAge, sc.c.AgeNeutral)
 	var shown []Shown
 	show := func(r ledger.Record, section string) {
 		// A record still without its text (a saved closed role whose body could
 		// not be read back) is listed, but its score would be one computed on an
 		// empty description, so none is recorded.
 		s := Shown{Key: r.Key, Section: section, Position: len(shown) + 1, Status: r.Status,
-			DropClass: DropClass(r, o.Rules), NotScored: r.BodyEvicted}
+			DropClass: DropClass(r, sc.c.DropRules), NotScored: r.BodyEvicted}
 		if !r.BodyEvicted {
 			s.Result = sc.score(r)
 		}
@@ -685,18 +660,18 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 			if r.BodyEvicted {
 				full, ok := o.hydrate(r)
 				if !ok {
-					writeUnscored(&b, r, DropClass(r, o.Rules))
+					writeUnscored(&b, r, DropClass(r, sc.c.DropRules))
 					fmt.Fprintf(&b, "  - Drawn: stratum `%s` · p_select %s\n", x.source, strconv.FormatFloat(x.p, 'g', 6, 64))
 					shown = append(shown, Shown{Key: r.Key, Section: SectionExplore, Position: len(shown) + 1, Status: r.Status,
-						DropClass: DropClass(r, o.Rules), Source: x.source, PSelect: x.p, NotScored: true})
+						DropClass: DropClass(r, sc.c.DropRules), Source: x.source, PSelect: x.p, NotScored: true})
 					continue
 				}
 				r = full
 			}
-			writeBrief(&b, r, sc.score(r), DropClass(r, o.Rules))
+			writeBrief(&b, r, sc.score(r), DropClass(r, sc.c.DropRules))
 			fmt.Fprintf(&b, "  - Drawn: stratum `%s` · p_select %s\n", x.source, strconv.FormatFloat(x.p, 'g', 6, 64))
 			shown = append(shown, Shown{Key: r.Key, Section: SectionExplore, Position: len(shown) + 1, Status: r.Status,
-				DropClass: DropClass(r, o.Rules), Result: sc.score(r), Source: x.source, PSelect: x.p})
+				DropClass: DropClass(r, sc.c.DropRules), Result: sc.score(r), Source: x.source, PSelect: x.p})
 		}
 		b.WriteString("\n")
 	}

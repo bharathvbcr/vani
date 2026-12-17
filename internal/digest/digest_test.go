@@ -95,7 +95,7 @@ func TestRulesAndTitleRankReorder(t *testing.T) {
 		t.Fatalf("no rules: %s, want the key order of a tie", got)
 	}
 	rules := []jobinsight.DropRule{{Slot: "seniority", Values: []string{"senior"}}}
-	if got := order(Options{Rules: rules}); got != "gh:a:2 gh:a:1" {
+	if got := order(Options{RankContext: &jobinsight.RankContext{DropRules: rules}}); got != "gh:a:2 gh:a:1" {
 		t.Fatalf("seniority penalty: %s, want the senior role second and still listed", got)
 	}
 	title := func(s string) int {
@@ -104,10 +104,10 @@ func TestRulesAndTitleRankReorder(t *testing.T) {
 		}
 		return 0
 	}
-	if got := order(Options{TitleRank: title}); got != "gh:a:1 gh:a:2" {
+	if got := order(Options{RankContext: &jobinsight.RankContext{TitleRank: title}}); got != "gh:a:1 gh:a:2" {
 		t.Fatalf("title rank: %s", got)
 	}
-	if got := order(Options{TitleRank: func(s string) int { return map[bool]int{true: 1}[s == "Engineer"] }}); got != "gh:a:2 gh:a:1" {
+	if got := order(Options{RankContext: &jobinsight.RankContext{TitleRank: func(s string) int { return map[bool]int{true: 1}[s == "Engineer"] }}}); got != "gh:a:2 gh:a:1" {
 		t.Fatalf("title rank on the second role: %s, want it first", got)
 	}
 }

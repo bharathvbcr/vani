@@ -93,8 +93,10 @@ func TestDigestOptionsTargetAndHits(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, keysKw, shownKw := RenderShown(recs, nil, day, Counts{}, Options{
-		Target: tm.HasTarget(),
-		Hits:   tm.Hits,
+		RankContext: &jobinsight.RankContext{
+			Target: tm.HasTarget(),
+			Hits:   tm.Hits,
+		},
 	})
 	if len(keysKw) != 2 || keysKw[0] != "gh:a:2" || keysKw[1] != "gh:a:1" {
 		t.Fatalf("keyword options keys = %v, want [gh:a:2 gh:a:1]", keysKw)

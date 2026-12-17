@@ -87,17 +87,7 @@ func buildProductionDigestOptions(suite Suite, g *goldenCorpus, now time.Time, w
 	}
 
 	return digest.Options{
-		Semantic:            rc.Semantic,
-		Rules:               rc.DropRules,
-		TitleRank:           rc.TitleRank,
-		Target:              rc.Target,
-		Hits:                rc.Hits,
-		KBMatch:             rc.KBMatch,
-		AgeNeutral:          rc.AgeNeutral,
-		HalfLifeDays:        rc.HalfLifeDays,
-		Weights:             rc.Weights,
-		EscalateBelowP:      rc.EscalateBelowP,
-		Manual:              rc.Manual,
+		RankContext:         &rc,
 		TopOpen:             topOpen,
 		ExploreBelowFold:    exploreBelowFold,
 		ExploreDropped:      exploreDropped,

@@ -162,7 +162,7 @@ func TestWarmBeforeAdvanceOffRecordsNothing(t *testing.T) {
 	if !set.scoreOrder {
 		t.Error("expected scoreOrder enabled with semantic matching off")
 	}
-	if set.semantic != nil {
+	if set.rc == nil || set.rc.Semantic != nil {
 		t.Error("expected semantic unset with semantic matching off")
 	}
 	if warn.Len() != 0 {

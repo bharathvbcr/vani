@@ -3,6 +3,7 @@ package digest
 import (
 	"testing"
 
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -27,10 +28,10 @@ func TestDigestUsesSemanticLookup(t *testing.T) {
 	}
 
 	scores := map[posting.Key]float64{"gh:a:1": 0.05, "gh:a:2": 0.95}
-	o := Options{Semantic: func(r ledger.Record) (float64, bool) {
+	o := Options{RankContext: &jobinsight.RankContext{Semantic: func(r ledger.Record) (float64, bool) {
 		s, ok := scores[r.Key]
 		return s, ok
-	}}
+	}}}
 	_, keys := RenderWith(recs, nil, day, Counts{}, o)
 	if len(keys) != 3 || keys[0] != "gh:a:2" {
 		t.Fatalf("the high-similarity role should lead, got %v", keys)

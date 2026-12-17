@@ -5,11 +5,44 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/expyears"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
+	"github.com/bharathvbcr/Vani/internal/jobview"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/track"
 )
+
+// scoringService constructs a complete, snapshot-scoped jobinsight.RankContext
+// for a single workflow pass over a ledger snapshot. Every matching workflow
+// (run-once, inbox, warm, digest, jobs list, notes drain, and prefilter) obtains
+// its RankContext through this service so Target, Hits, BelowStaff, Semantic,
+// KBMatch, Manual, DropRules, TitleRank, AgeNeutral, EscalateBelowP,
+// HalfLifeDays, and Weights are populated from one place.
+type scoringService struct {
+	cfg      config.Config
+	stateDir string
+}
+
+// newScoringService returns a scoring service bound to cfg and stateDir.
+func newScoringService(cfg config.Config, stateDir string) *scoringService {
+	return &scoringService{cfg: cfg, stateDir: stateDir}
+}
+
+// rankContext builds one complete jobinsight.RankContext over all and mk.
+func (s *scoringService) rankContext(all []ledger.Record, mk map[posting.Key]marks.Mark, opts rankContextOpts) builtRankContext {
+	return newRankContext(s.cfg, s.stateDir, all, mk, opts)
+}
+
+// defaultBelowStaff derives the implied seniority level from r's description
+// when its body is resident, returning false for evicted records.
+func defaultBelowStaff(r ledger.Record) (string, bool) {
+	if r.BodyEvicted {
+		return "", false
+	}
+	return expyears.BelowStaff(r.Posting.Description)
+}
 
 // rankContextOpts configures optional inputs and resident/memoized lookup
 // overrides for newRankContext.
@@ -70,9 +103,24 @@ func newRankContext(cfg config.Config, stateDir string, all []ledger.Record, mk 
 	}
 	out.rc.HalfLifeDays = halfLife
 	out.rc.Target, out.rc.Hits = opts.Target, opts.Hits
-	out.rc.BelowStaff = opts.BelowStaff
+	if opts.BelowStaff != nil {
+		out.rc.BelowStaff = opts.BelowStaff
+	} else {
+		out.rc.BelowStaff = defaultBelowStaff
+	}
 
 	if opts.ConfigErr == nil {
+		if out.rc.Hits == nil && !track.Blank(cfg.TargetSummary) {
+			tm, err := jobinsight.NewTargetMatcher(nil, cfg.TargetSummary, all, func(r ledger.Record) bool {
+				return jobview.InView("all", r, mk[r.Key])
+			})
+			if err != nil {
+				out.addWarning("target keywords unavailable: " + oneLine(err.Error(), 200))
+			} else {
+				out.rc.Target = tm.HasTarget()
+				out.rc.Hits = tm.Hits
+			}
+		}
 		profile := opts.Profile
 		if profile == nil {
 			profile = onceProfile(cfg)
