@@ -84,9 +84,17 @@ func EvaluatePortal(
 		})
 	}
 
-	res, err := autofill.Run(ctx, req, ask)
-	if err != nil {
-		return sc, fmt.Errorf("eval: portal %q autofill.Run: %w", payload.Portal, err)
+	var res autofill.Result
+	if payload.Rework.Result != nil {
+		res = *payload.Rework.Result
+	} else {
+		if ask == nil {
+			return sc, fmt.Errorf("eval: portal %q has no recorded rework result and no asker", payload.Portal)
+		}
+		res, err = autofill.Run(ctx, req, ask)
+		if err != nil {
+			return sc, fmt.Errorf("eval: portal %q autofill.Run: %w", payload.Portal, err)
+		}
 	}
 
 	reworkByWire := observedByWire(payload.Rework.Observed)
@@ -275,10 +283,14 @@ func EvaluateAll(ctx context.Context, opts Options) (Scorecard, error) {
 		return Scorecard{}, fmt.Errorf("eval: read persona bank: %w", err)
 	}
 
+	if opts.Mode != ModeReplay && opts.Mode != ModeLive {
+		return Scorecard{}, fmt.Errorf("eval: unknown mode %q (want %q or %q)", opts.Mode, ModeReplay, ModeLive)
+	}
+
 	portalAsker := opts.Asker
-	if portalAsker == nil {
-		if opts.Mode != ModeReplay && opts.Mode != ModeLive {
-			return Scorecard{}, fmt.Errorf("eval: unknown mode %q (want %q or %q)", opts.Mode, ModeReplay, ModeLive)
+	getPortalAsker := func() (PortalAsker, error) {
+		if portalAsker != nil {
+			return portalAsker, nil
 		}
 		replayPath := opts.ReplayFile
 		if replayPath == "" {
@@ -286,9 +298,10 @@ func EvaluateAll(ctx context.Context, opts Options) (Scorecard, error) {
 		}
 		replay, err := readJSON[ReplayReworkFile](replayPath)
 		if err != nil {
-			return Scorecard{}, fmt.Errorf("eval: read rework replay: %w", err)
+			return nil, fmt.Errorf("eval: read rework replay: %w", err)
 		}
 		portalAsker = ReplayPortalAsker(replay)
+		return portalAsker, nil
 	}
 
 	portals := make([]PortalScorecard, 0, len(index.Portals))
@@ -301,9 +314,16 @@ func EvaluateAll(ctx context.Context, opts Options) (Scorecard, error) {
 		if err != nil {
 			return Scorecard{}, fmt.Errorf("eval: read labels %s: %w", entry.Portal, err)
 		}
-		ask, err := portalAsker(entry.Portal)
-		if err != nil {
-			return Scorecard{}, err
+		var ask autofill.Asker
+		if payload.Rework.Result == nil {
+			pa, err := getPortalAsker()
+			if err != nil {
+				return Scorecard{}, err
+			}
+			ask, err = pa(entry.Portal)
+			if err != nil {
+				return Scorecard{}, err
+			}
 		}
 		ps, err := EvaluatePortal(ctx, payload, truth, persona, ask)
 		if err != nil {

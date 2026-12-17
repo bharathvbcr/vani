@@ -124,7 +124,7 @@ func run(args []string) error {
 		reworkAsker   eval.PortalAsker
 		reworkTimeout time.Duration
 	)
-	if *liveRework {
+	if *liveRework && (*runBrowser || !payloadsHaveReworkResults(*payloadsDir)) {
 		persona, err := eval.LoadPersonaBank(filepath.Join(*fixturesDir, "eval-persona-bank.json"))
 		if err != nil {
 			return err
@@ -184,12 +184,17 @@ func run(args []string) error {
 	gate.MinComplexWidgetAccuracy = *minComplexWidgetAccuracy
 	gate.MaxWrongFills = *maxWrongFills
 
+	evalAsker := reworkAsker
+	if payloadsHaveReworkResults(*payloadsDir) {
+		evalAsker = nil
+	}
+
 	sc, err := eval.EvaluateAll(ctx, eval.Options{
 		PayloadsDir: *payloadsDir,
 		FixturesDir: *fixturesDir,
 		Mode:        *mode,
 		ReplayFile:  *replayFile,
-		Asker:       reworkAsker,
+		Asker:       evalAsker,
 		Gate:        gate,
 	})
 	if err != nil {
@@ -236,6 +241,31 @@ func run(args []string) error {
 		return fmt.Errorf("gate failed (%d failure(s)):\n  - %s", len(sc.Gate.Failures), strings.Join(sc.Gate.Failures, "\n  - "))
 	}
 	return nil
+}
+
+// payloadsHaveReworkResults reports whether payloadsDir contains a valid index.json whose
+// listed portal payloads all carry a recorded Rework.Result. When true, EvaluateAll scores
+// directly from disk without needing a live or replay rework asker.
+func payloadsHaveReworkResults(payloadsDir string) bool {
+	rawIndex, err := os.ReadFile(filepath.Join(payloadsDir, "index.json"))
+	if err != nil {
+		return false
+	}
+	var index eval.PayloadIndex
+	if err := json.Unmarshal(rawIndex, &index); err != nil || len(index.Portals) == 0 {
+		return false
+	}
+	for _, entry := range index.Portals {
+		rawPayload, err := os.ReadFile(filepath.Join(payloadsDir, entry.PayloadFile))
+		if err != nil {
+			return false
+		}
+		var payload eval.PortalPayload
+		if err := json.Unmarshal(rawPayload, &payload); err != nil || payload.Rework.Result == nil {
+			return false
+		}
+	}
+	return true
 }
 
 // newLiveReworkAsker builds the configured review provider and returns the longest one turn
