@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/contacts"
 	"github.com/bharathvbcr/Vani/internal/inbox"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
@@ -1694,10 +1695,19 @@ func TestIngestSaveSearchKeepsTheRawPagesBoard(t *testing.T) {
 		t.Fatal(err)
 	}
 	n0 := len(ledgerRecords(t, stateDir))
+	heldLed, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s0 := spooled(t, stateDir)
 	_, stdout, _ = ingestCLI(t, 2, ingestPayload(t, "https://careers.acme.com/search?q=engineer&user_id=1&session_id=9", true, ingestJobs("careers.acme.com", 3)))
 	if !strings.Contains(stdout, "more than one saved") {
 		t.Errorf("reply does not say why:\n%s", stdout)
 	}
+	if s := spooled(t, stateDir); s != s0 {
+		t.Errorf("%d batches spooled, want %d: an ambiguous page spooled", s, s0)
+	}
+	heldLed.Close()
 	if n := len(ledgerRecords(t, stateDir)); n != n0 {
 		t.Errorf("%d records, want %d: an ambiguous page queued", n, n0)
 	}
@@ -1708,4 +1718,323 @@ func TestIngestSaveSearchKeepsTheRawPagesBoard(t *testing.T) {
 	// A page with no saved board behaves as before: the cut search is not
 	// saved and the jobs queue under the scrape token
 	// (TestIngestSaveSearchRefusesAScrubRewrittenSearch).
+}
+
+// Watchlist reload after loadOwnerIdentity and re-verification before
+// inbox.Write ensure a concurrent `watchlist remove --keep-postings` does not
+// bind jobs to a removed board. A missing config file (first run) still works.
+func TestIngestWatchlistReloadAndReverifyHeldBoard(t *testing.T) {
+	const pageURL = "https://careers.acme.com/search?q=ZqNewOwner&location=Remote"
+
+	// 1. Board removed during loadOwnerIdentity (before heldPageBoard).
+	t.Run("removed during owner identity load", func(t *testing.T) {
+		cfgPath, stateDir := setup(t)
+		mustCode(t, 0, "init")
+		stubPageRobots(t, true, nil)
+		ingestCLI(t, 0, ingestPayload(t, pageURL, true, ingestJobs("careers.acme.com", 2)))
+		ingestOwnerWords(t, cfgPath, stateDir, "ZqNewOwner")
+
+		oldLoad := ingestLoadOwnerIdentity
+		t.Cleanup(func() { ingestLoadOwnerIdentity = oldLoad })
+		ingestLoadOwnerIdentity = func(ctx context.Context, cfg config.Config, dir string, cat contacts.Store) (*ownerIdentity, error) {
+			ident, err := oldLoad(ctx, cfg, dir, cat)
+			if err != nil {
+				return nil, err
+			}
+			// Simulate concurrent `watchlist remove --keep-postings`.
+			c, lerr := config.Load(cfgPath)
+			if lerr != nil {
+				return nil, lerr
+			}
+			c.Watchlist = nil
+			if serr := config.Save(cfgPath, c); serr != nil {
+				return nil, serr
+			}
+			return ident, nil
+		}
+
+		out, stdout, _ := ingestCLI(t, 0, ingestPayload(t, pageURL, true, ingestJobs("careers.acme.com", 2)))
+		if out.Search.Status != searchInvalid {
+			t.Fatalf("search %+v, want %s after concurrent removal:\n%s", out.Search, searchInvalid, stdout)
+		}
+		wantPrefix := "pg:" + scrapeToken("careers.acme.com") + ":"
+		foundScrape := false
+		for _, r := range ledgerRecords(t, stateDir) {
+			if strings.HasPrefix(string(r.Key), wantPrefix) {
+				foundScrape = true
+			}
+		}
+		if !foundScrape {
+			t.Errorf("jobs did not fold under scrape token %s after concurrent removal", wantPrefix)
+		}
+	})
+
+	// 2. Board removed after heldPageBoard matched, right before inbox.Write.
+	t.Run("removed before inbox write", func(t *testing.T) {
+		cfgPath, stateDir := setup(t)
+		mustCode(t, 0, "init")
+		stubPageRobots(t, true, nil)
+		ingestCLI(t, 0, ingestPayload(t, pageURL, true, ingestJobs("careers.acme.com", 2)))
+		ingestOwnerWords(t, cfgPath, stateDir, "ZqNewOwner")
+
+		oldHook := ingestBeforeInboxWrite
+		t.Cleanup(func() { ingestBeforeInboxWrite = oldHook })
+		ingestBeforeInboxWrite = func() {
+			c, err := config.Load(cfgPath)
+			if err != nil {
+				t.Errorf("load config in hook: %v", err)
+				return
+			}
+			c.Watchlist = nil
+			if err := config.Save(cfgPath, c); err != nil {
+				t.Errorf("save config in hook: %v", err)
+			}
+		}
+
+		out, stdout, _ := ingestCLI(t, 0, ingestPayload(t, pageURL, true, ingestJobs("careers.acme.com", 2)))
+		if out.Search.Status != searchInvalid {
+			t.Fatalf("search %+v, want %s after pre-write removal:\n%s", out.Search, searchInvalid, stdout)
+		}
+		wantPrefix := "pg:" + scrapeToken("careers.acme.com") + ":"
+		foundScrape := false
+		for _, r := range ledgerRecords(t, stateDir) {
+			if strings.HasPrefix(string(r.Key), wantPrefix) {
+				foundScrape = true
+			}
+		}
+		if !foundScrape {
+			t.Errorf("jobs did not fold under scrape token %s after pre-write removal", wantPrefix)
+		}
+	})
+
+	// 3. Missing config file (os.ErrNotExist) on first run still queues cleanly.
+	t.Run("missing config file", func(t *testing.T) {
+		_, stateDir := setup(t)
+		// Do not call `init`: config file does not exist.
+		out, stdout, _ := ingestCLI(t, 0, ingestPayload(t, "https://careers.acme.com/search?q=engineer", true, ingestJobs("careers.acme.com", 2)))
+		if out.Queued != 2 {
+			t.Fatalf("queued %d, want 2 on missing config:\n%s", out.Queued, stdout)
+		}
+		if len(ledgerRecords(t, stateDir)) != 2 {
+			t.Errorf("got %d ledger records, want 2", len(ledgerRecords(t, stateDir)))
+		}
+	})
+}
+
+// When both a clean board (?q=engineer) and a legacy board (?q=engineer&user_id=7)
+// exist, repeating the legacy URL must count all raw matches and refuse as
+// ambiguous regardless of watchlist order, rather than returning early on the
+// exact scrubbed match.
+func TestIngestHeldPageBoardLegacyPlusCleanAmbiguity(t *testing.T) {
+	for _, cleanFirst := range []bool{true, false} {
+		name := "legacy_first"
+		if cleanFirst {
+			name = "clean_first"
+		}
+		t.Run(name, func(t *testing.T) {
+			cfgPath, stateDir := setup(t)
+			mustCode(t, 0, "init")
+			stubPageRobots(t, true, nil)
+			ingestCLI(t, 0, ingestPayload(t, "https://careers.acme.com/search?q=engineer", true, ingestJobs("careers.acme.com", 2)))
+			ingestCLI(t, 0, ingestPayload(t, "https://careers.acme.com/search?q=designer", true, ingestJobs("careers.acme.com", 2)))
+			cfg, err := config.Load(cfgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cleanFirst {
+				cfg.Watchlist[0].URL = "https://careers.acme.com/search?q=engineer"
+				cfg.Watchlist[1].URL = "https://careers.acme.com/search?q=engineer&user_id=7"
+			} else {
+				cfg.Watchlist[0].URL = "https://careers.acme.com/search?q=engineer&user_id=7"
+				cfg.Watchlist[1].URL = "https://careers.acme.com/search?q=engineer"
+			}
+			if err := config.Save(cfgPath, cfg); err != nil {
+				t.Fatal(err)
+			}
+
+			heldLed, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s0 := spooled(t, stateDir)
+			_, stdout, _ := ingestCLI(t, 2, ingestPayload(t, "https://careers.acme.com/search?q=engineer&user_id=7", true, ingestJobs("careers.acme.com", 3)))
+			if !strings.Contains(stdout, "more than one saved") {
+				t.Errorf("reply does not report ambiguity:\n%s", stdout)
+			}
+			if s := spooled(t, stateDir); s != s0 {
+				t.Errorf("%d batches spooled, want %d", s, s0)
+			}
+			heldLed.Close()
+
+			// Repeating the clean URL itself matches only the clean board and succeeds.
+			out, stdout, _ := ingestCLI(t, 0, ingestPayload(t, "https://careers.acme.com/search?q=engineer", true, ingestJobs("careers.acme.com", 2)))
+			if out.Search.Status != searchExists {
+				t.Errorf("clean URL: search %+v, want %s:\n%s", out.Search, searchExists, stdout)
+			}
+		})
+	}
+}
+
+// pageIsBoard compares escaped paths (so %2F stays distinct from /) and
+// compares ordered query value slices for non-tracking keys (order and
+// multiplicity matter), while still allowing extra trackingParam keys.
+func TestHeldPageBoardEscapedPathAndQueryOrder(t *testing.T) {
+	wl := []sources.Board{
+		{ATS: posting.Page, Token: "escaped", URL: "https://careers.acme.com/search/a%2Fb?q=ZqOwner"},
+		{ATS: posting.Page, Token: "ordered", URL: "https://careers.acme.com/search?tag=a&tag=b&q=ZqOwner"},
+		{ATS: posting.Page, Token: "dup", URL: "https://careers.acme.com/jobs?tag=a&tag=a&q=ZqOwner"},
+	}
+
+	// Decoded path /search/a/b must NOT match escaped /search/a%2Fb.
+	if b, n := heldPageBoard(wl, "https://careers.acme.com/search/a/b?q=ZqOwner", "https://careers.acme.com/search/a/b"); n != 0 {
+		t.Errorf("decoded path matched %+v (n=%d), want 0", b, n)
+	}
+	// Exact escaped path DOES match.
+	if b, n := heldPageBoard(wl, "https://careers.acme.com/search/a%2Fb?q=ZqOwner", "https://careers.acme.com/search/a%2Fb"); n != 1 || b.Token != "escaped" {
+		t.Errorf("escaped path: got (%+v, %d), want (escaped, 1)", b, n)
+	}
+
+	// Reversed repeated query values must NOT match.
+	if b, n := heldPageBoard(wl, "https://careers.acme.com/search?tag=b&tag=a&q=ZqOwner", "https://careers.acme.com/search?tag=b&tag=a"); n != 0 {
+		t.Errorf("reversed query values matched %+v (n=%d), want 0", b, n)
+	}
+	// Same order with extra trackingParam DOES match.
+	if b, n := heldPageBoard(wl, "https://careers.acme.com/search?tag=a&tag=b&q=ZqOwner&utm_source=x", "https://careers.acme.com/search?tag=a&tag=b&utm_source=x"); n != 1 || b.Token != "ordered" {
+		t.Errorf("ordered query with tracker: got (%+v, %d), want (ordered, 1)", b, n)
+	}
+
+	// Different multiplicity (1 vs 2) must NOT match in either direction.
+	if b, n := heldPageBoard(wl, "https://careers.acme.com/jobs?tag=a&q=ZqOwner", "https://careers.acme.com/jobs?tag=a"); n != 0 {
+		t.Errorf("fewer repeated values matched %+v (n=%d), want 0", b, n)
+	}
+	if b, n := heldPageBoard(wl, "https://careers.acme.com/jobs?tag=a&tag=a&tag=a&q=ZqOwner", "https://careers.acme.com/jobs?tag=a&tag=a&tag=a"); n != 0 {
+		t.Errorf("more repeated values matched %+v (n=%d), want 0", b, n)
+	}
+	// Exact multiplicity DOES match.
+	if b, n := heldPageBoard(wl, "https://careers.acme.com/jobs?tag=a&tag=a&q=ZqOwner", "https://careers.acme.com/jobs?tag=a&tag=a"); n != 1 || b.Token != "dup" {
+		t.Errorf("exact multiplicity: got (%+v, %d), want (dup, 1)", b, n)
+	}
+}
+
+// A malformed sibling query pair on a job URL (which url.ParseQuery and
+// posting.CanonicalURL ignore) must not taint a clean pair with the same key
+// and cause false rekeys rejection. A parseable leaking sibling is still
+// rejected, and owner data never reaches the spool or ledger.
+func TestIngestMalformedSiblingQueryPairDoesNotTaintCleanKey(t *testing.T) {
+	cfgPath, stateDir := setup(t)
+	mustCode(t, 0, "init")
+	ingestOwnerWords(t, cfgPath, stateDir, "ZqTrackOwner")
+	held, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+
+	jobs := []ij{
+		{"title": "Engineer 0", "company": "Acme", "url": "https://boards.acme.example/jobs/1?team=eng&team=ZqTrackOwner%zz"},
+		{"title": "Engineer 1", "company": "Acme", "url": "https://boards.acme.example/jobs/2?team=eng&team=ZqTrackOwner;x=1"},
+		{"title": "Engineer 2", "company": "Acme", "url": "https://boards.acme.example/jobs/3?team=eng&team=ZqTrackOwner"},
+	}
+	out, stdout, _ := ingestCLI(t, 0, ingestPayload(t, "", false, jobs))
+	if out.Queued != 2 || len(out.Rejected) != 1 || out.Rejected[0].Index != 2 || out.Rejected[0].Reason != ingestURLLeakReason {
+		t.Fatalf("queued %d rejected %+v, want 2 queued and index 2 refused with leak reason:\n%s", out.Queued, out.Rejected, stdout)
+	}
+	sp := spoolBytes(t, stateDir)
+	if strings.Contains(strings.ToLower(sp+stdout), "zqtrackowner") {
+		t.Errorf("owner word reached the spool or reply:\n%s\n%s", stdout, sp)
+	}
+	for _, want := range []string{
+		"https://boards.acme.example/jobs/1?team=eng",
+		"https://boards.acme.example/jobs/2?team=eng",
+	} {
+		if !strings.Contains(sp, want) {
+			t.Errorf("spool missing clean job URL %s:\n%s", want, sp)
+		}
+	}
+}
+
+// SaveSearch refusal on searchCut depends on whether the selected adapter
+// keeps the cut parameter: Workday ignores location (allowed) but keeps q
+// (refused); Jibe keeps location (refused) but ignores dept (allowed). Raw
+// owner words never reach config, spool, stdout, or stderr.
+func TestIngestSaveSearchCutIsAdapterAware(t *testing.T) {
+	// 1. Workday ignores `location`: cutting it still saves the board.
+	t.Run("workday ignores cut location", func(t *testing.T) {
+		cfgPath, stateDir := setup(t)
+		mustCode(t, 0, "init")
+		ingestOwnerWords(t, cfgPath, stateDir, "ZqTrackOwner")
+		stubWorkdaySize(t, nil)
+		page := "https://acme.wd5.myworkdayjobs.com/en-US/Careers?q=engineer&location=ZqTrackOwner"
+		out, stdout, stderr := ingestCLI(t, 0, ingestPayload(t, page, true, ingestJobs("acme.wd5.myworkdayjobs.com", 2)))
+		if out.Search.Status != searchAdded || out.Search.ATS != posting.Workday {
+			t.Fatalf("workday ignored param: search %+v, want %s (%s):\n%s\n%s", out.Search, searchAdded, posting.Workday, stdout, stderr)
+		}
+		wl := watchlistOf(t, cfgPath).Watchlist
+		if len(wl) != 1 || wl[0].ATS != posting.Workday || wl[0].Search != "engineer" {
+			t.Errorf("saved watchlist %+v, want Workday board with Search=engineer", wl)
+		}
+		cfgBytes, _ := os.ReadFile(cfgPath)
+		if strings.Contains(strings.ToLower(string(cfgBytes)+spoolBytes(t, stateDir)+stdout+stderr), "zqtrackowner") {
+			t.Error("owner word reached config, spool, stdout, or stderr")
+		}
+	})
+
+	// 2. Workday keeps `q`: cutting it refuses SaveSearch.
+	t.Run("workday refuses cut q", func(t *testing.T) {
+		cfgPath, stateDir := setup(t)
+		mustCode(t, 0, "init")
+		ingestOwnerWords(t, cfgPath, stateDir, "ZqTrackOwner")
+		stubWorkdaySize(t, nil)
+		page := "https://acme.wd5.myworkdayjobs.com/en-US/Careers?q=ZqTrackOwner"
+		out, stdout, stderr := ingestCLI(t, 0, ingestPayload(t, page, true, ingestJobs("acme.wd5.myworkdayjobs.com", 2)))
+		if out.Search.Status != searchInvalid {
+			t.Fatalf("workday cut q: search %+v, want %s:\n%s", out.Search, searchInvalid, stdout)
+		}
+		if n := len(watchlistOf(t, cfgPath).Watchlist); n != 0 {
+			t.Errorf("%d boards saved, want 0", n)
+		}
+		cfgBytes, _ := os.ReadFile(cfgPath)
+		if strings.Contains(strings.ToLower(string(cfgBytes)+spoolBytes(t, stateDir)+stdout+stderr), "zqtrackowner") {
+			t.Error("owner word reached config, spool, stdout, or stderr")
+		}
+	})
+
+	// 3. Jibe keeps `location`: cutting it refuses SaveSearch.
+	t.Run("jibe refuses cut location", func(t *testing.T) {
+		cfgPath, stateDir := setup(t)
+		mustCode(t, 0, "init")
+		ingestOwnerWords(t, cfgPath, stateDir, "ZqTrackOwner")
+		page := "https://acme.jibeapply.com/jobs?keywords=engineer&location=ZqTrackOwner"
+		out, stdout, stderr := ingestCLI(t, 0, ingestPayload(t, page, true, ingestJobs("acme.jibeapply.com", 2)))
+		if out.Search.Status != searchInvalid {
+			t.Fatalf("jibe cut location: search %+v, want %s:\n%s", out.Search, searchInvalid, stdout)
+		}
+		if n := len(watchlistOf(t, cfgPath).Watchlist); n != 0 {
+			t.Errorf("%d boards saved, want 0", n)
+		}
+		cfgBytes, _ := os.ReadFile(cfgPath)
+		if strings.Contains(strings.ToLower(string(cfgBytes)+spoolBytes(t, stateDir)+stdout+stderr), "zqtrackowner") {
+			t.Error("owner word reached config, spool, stdout, or stderr")
+		}
+	})
+
+	// 4. Jibe ignores `dept`: cutting it still saves the board.
+	t.Run("jibe ignores cut dept", func(t *testing.T) {
+		cfgPath, stateDir := setup(t)
+		mustCode(t, 0, "init")
+		ingestOwnerWords(t, cfgPath, stateDir, "ZqTrackOwner")
+		page := "https://acme.jibeapply.com/jobs?keywords=engineer&dept=ZqTrackOwner"
+		out, stdout, stderr := ingestCLI(t, 0, ingestPayload(t, page, true, ingestJobs("acme.jibeapply.com", 2)))
+		if out.Search.Status != searchAdded || out.Search.ATS != posting.Jibe {
+			t.Fatalf("jibe ignored dept: search %+v, want %s (%s):\n%s\n%s", out.Search, searchAdded, posting.Jibe, stdout, stderr)
+		}
+		wl := watchlistOf(t, cfgPath).Watchlist
+		if len(wl) != 1 || wl[0].ATS != posting.Jibe || wl[0].Search != "engineer" {
+			t.Errorf("saved watchlist %+v, want Jibe board with Search=engineer", wl)
+		}
+		cfgBytes, _ := os.ReadFile(cfgPath)
+		if strings.Contains(strings.ToLower(string(cfgBytes)+spoolBytes(t, stateDir)+stdout+stderr), "zqtrackowner") {
+			t.Error("owner word reached config, spool, stdout, or stderr")
+		}
+	})
 }
