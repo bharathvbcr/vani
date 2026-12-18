@@ -722,7 +722,7 @@ func auditorGroup(en eval.Entry, status posting.Status) string {
 }
 
 func (e *env) auditorReportBody(out *auditorReportReply, modelFlag, teacherFlag string, currentOnly bool, seed uint64) error {
-	_, model, summary, _, task, err := e.auditorSetup(modelFlag)
+	cfg, model, summary, _, task, err := e.auditorSetup(modelFlag)
 	if err != nil {
 		return err
 	}
@@ -759,8 +759,8 @@ func (e *env) auditorReportBody(out *auditorReportReply, modelFlag, teacherFlag 
 		byKey[r.Key] = r
 	}
 	current := aud.CurrentOf(model, task)
-	curPrompt, curFixture := eval.PromptHash(summary), eval.FixtureSHA()
-	teachCur := teach.Current(teacherModel, summary)
+	teachTask, teachCur := currentTeacherTask(teach, cfg, teacherModel, summary)
+	curPrompt, curFixture := teachTask.Prompt, teachTask.Fixture
 	out.TeacherBaseline.CurrentOnly = currentOnly
 	out.Reasons, out.MissedReasons = map[string]int{}, map[string]int{}
 	score := func(k posting.Key, it *eval.AuditorItem) {

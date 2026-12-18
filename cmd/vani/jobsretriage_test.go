@@ -19,6 +19,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
+	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/jobview"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/manualtriage"
@@ -883,6 +884,32 @@ func TestDigestOptionsCarryTheManualReadings(t *testing.T) {
 
 func TestJobsRetriageDomainFit(t *testing.T) {
 	const rtAnswerDF = `{"role_fit":"strong_fit","domain_fit":"partial_fit","seniority":"mid","sponsorship":"not_stated","work_mode":"remote"}`
+
+	// Default (--slots fixture) keeps the 4-slot J1-bound prompt_hash even when decide.domain_fit is true.
+	pDefault := &retriageLLM{text: rtAnswer, usage: llm.Usage{InputTokens: 200, OutputTokens: 30}}
+	_, stateDefault := rtSetup(t, pDefault, func(c *config.Config) { c.Decide.DomainFit = true })
+	rtSeed(t, stateDefault, rtJob{key: "gh:acme:1", title: "Inference Engineer", fit: "adjacent", p: "0.4", rank: "70"})
+	rtDecode(t, rtRun(t, 0, "gh:acme:1"))
+	var defaultUser string
+	for _, msg := range pDefault.reqs[0].Messages {
+		for _, blk := range msg.Content {
+			if tb, ok := blk.(llm.TextBlock); ok {
+				defaultUser += tb.Text
+			}
+		}
+	}
+	if strings.Contains(defaultUser, `- "domain_fit":`) {
+		t.Fatalf("default retriage prompt must stay 4-slot even when decide.domain_fit=true:\n%s", defaultUser)
+	}
+	storedDefault, err := manualtriage.Read(manualtriage.Dir(stateDefault))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := storedDefault["gh:acme:1"].PromptHash, eval.PromptHash(rtSummary); got != want {
+		t.Fatalf("default retriage prompt_hash = %q, want 4-slot J1-bound %q", got, want)
+	}
+
+	// Explicit --slots with-domain-fit sends DomainFitPrompt + option descriptions and stores 5-slot prompt_hash.
 	p := &retriageLLM{text: rtAnswerDF, usage: llm.Usage{InputTokens: 200, OutputTokens: 30}}
 	_, state := rtSetup(t, p, func(c *config.Config) { c.Decide.DomainFit = true })
 	rtSeed(t, state, rtJob{
@@ -894,11 +921,11 @@ func TestJobsRetriageDomainFit(t *testing.T) {
 		},
 	})
 
-	rep := rtDecode(t, rtRun(t, 0, "gh:acme:1"))
+	rep := rtDecode(t, rtRun(t, 0, "--slots", "with-domain-fit", "gh:acme:1"))
 	if p.calls() != 1 {
 		t.Fatalf("calls = %d, want 1", p.calls())
 	}
-	// The prompt sent to Claude includes domain_fit and never category.
+	// The prompt sent to Claude includes domain_fit rubric + option descriptions and never category.
 	var userText string
 	for _, msg := range p.reqs[0].Messages {
 		for _, blk := range msg.Content {
@@ -907,8 +934,13 @@ func TestJobsRetriageDomainFit(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(userText, `- "domain_fit":`) {
-		t.Fatalf("retriage prompt missing domain_fit:\n%s", userText)
+	if !strings.Contains(userText, `- "domain_fit":`) || !strings.Contains(userText, jdtriage.DomainFitPrompt) {
+		t.Fatalf("retriage prompt missing domain_fit slot or rubric:\n%s", userText)
+	}
+	for _, opt := range jdtriage.DomainFitOptions {
+		if !strings.Contains(userText, opt.Description) {
+			t.Errorf("retriage prompt missing domain_fit description for %q:\n%s", opt.Value, userText)
+		}
 	}
 	if strings.Contains(userText, `- "category":`) {
 		t.Fatalf("retriage prompt must not include category:\n%s", userText)
@@ -926,14 +958,20 @@ func TestJobsRetriageDomainFit(t *testing.T) {
 	if got := stored["gh:acme:1"].Slots[jdtriage.SlotDomainFit]; got != "partial_fit" {
 		t.Fatalf("stored domain_fit = %q, want partial_fit", got)
 	}
+	if got, want := stored["gh:acme:1"].PromptHash, eval.PromptHashWithExtraSlots(rtSummary, jdtriage.DomainFitSlot()); got != want {
+		t.Fatalf("5-slot retriage prompt_hash = %q, want %q", got, want)
+	}
 
-	// Missing domain_fit in model reply when DomainFit is enabled is rejected and leaves store untouched.
+	// Missing domain_fit in model reply under --slots with-domain-fit is rejected and leaves store untouched.
 	p2 := &retriageLLM{text: rtAnswer, usage: llm.Usage{InputTokens: 100, OutputTokens: 20}}
 	_, state2 := rtSetup(t, p2, func(c *config.Config) { c.Decide.UseDomainFit = true })
 	rtSeed(t, state2, rtJob{key: "gh:acme:2", title: "Inference Engineer", fit: "adjacent", p: "0.4", rank: "70"})
-	errRep := rtFail(t, "gh:acme:2")
+	errRep := rtFail(t, "--slots", "with-domain-fit", "gh:acme:2")
 	if errRep.Code != rtUnreadable {
 		t.Fatalf("missing domain_fit code = %q, want %q (%+v)", errRep.Code, rtUnreadable, errRep)
 	}
 	rtNoStore(t, state2)
+
+	// Invalid --slots value is rejected with exit code 2.
+	mustCode(t, 2, "jobs", "retriage", "--slots", "bogus", "gh:acme:2")
 }

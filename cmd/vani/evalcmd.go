@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/ledger"
@@ -192,6 +193,32 @@ func (e *env) openTeacherLog() (store *eval.TeacherStore, status, detail string)
 	return s, eval.TeacherProxyAvailable, ""
 }
 
+// activeTeacherTasks returns the jd_triage TeacherTasks for summary in
+// preference order for cfg: 5-slot (with domain_fit) first when domain_fit is
+// enabled in config, otherwise 4-slot fixture first, with the other mode as
+// fallback when the preferred mode has no stored readings yet.
+func activeTeacherTasks(cfg config.Config, summary string) (primary, fallback eval.TeacherTask) {
+	t4 := eval.JDTriageTask(summary)
+	t5 := eval.JDTriageTaskWithExtraSlots(summary, jdtriage.DomainFitSlot())
+	if cfg.Decide.DomainFit || cfg.Decide.UseDomainFit {
+		return t5, t4
+	}
+	return t4, t5
+}
+
+// currentTeacherTask resolves the active jd_triage TeacherTask and its
+// CurrentReadings for model and summary against store via CurrentOf.
+func currentTeacherTask(store *eval.TeacherStore, cfg config.Config, model, summary string) (eval.TeacherTask, eval.CurrentReadings) {
+	primary, fallback := activeTeacherTasks(cfg, summary)
+	if cur := store.CurrentOf(model, primary); cur.Len() > 0 {
+		return primary, cur
+	}
+	if cur := store.CurrentOf(model, fallback); cur.Len() > 0 {
+		return fallback, cur
+	}
+	return primary, store.CurrentOf(model, primary)
+}
+
 func (e *env) openTeacherReadings() eval.TeacherSource {
 	path := filepath.Join(e.stateDir, eval.TeacherFile)
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
@@ -216,7 +243,7 @@ func (e *env) openTeacherReadings() eval.TeacherSource {
 	if store.Len() == 0 {
 		return eval.TeacherSource{Status: eval.TeacherProxyEmpty}
 	}
-	cur := store.Current(model, summary)
+	_, cur := currentTeacherTask(store, cfg, model, summary)
 	if cur.Len() == 0 {
 		return eval.TeacherSource{Status: eval.TeacherProxyNoCurrent}
 	}

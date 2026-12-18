@@ -71,6 +71,23 @@ func TestTriagerAppendsDomainFitViaExtraSlots(t *testing.T) {
 	if !strings.Contains(string(c.q.Context), "Target roles: ML systems / inference engineering") {
 		t.Errorf("context missing TargetSummary: %q", c.q.Context)
 	}
+	if !strings.Contains(c.q.Prompt, DomainFitPrompt) {
+		t.Errorf("Prompt missing DomainFitPrompt when domain_fit is in ExtraSlots: %q", c.q.Prompt)
+	}
+
+	// Non-domain_fit ExtraSlots (e.g. category) must keep Prompt byte-identical.
+	c2 := &capture{}
+	tr2 := Triager{
+		D:             c2,
+		TargetSummary: "ML systems / inference engineering",
+		ExtraSlots:    []decide.Slot{{Name: "category", Options: []string{"ml", "other"}}},
+	}
+	if _, err := tr2.Triage(context.Background(), p); err != nil {
+		t.Fatalf("Triage with category failed: %v", err)
+	}
+	if c2.q.Prompt != Prompt {
+		t.Errorf("Prompt changed for non-domain_fit ExtraSlots: got %q, want %q", c2.q.Prompt, Prompt)
+	}
 }
 
 func TestTriagerDomainFitWithEmptyTargetSummary(t *testing.T) {
