@@ -12,6 +12,7 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
 	"github.com/bharathvbcr/Manvi/manvi/llm/transport"
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -599,5 +600,49 @@ func TestReasonThenObjectOnTheLastLineIsRead(t *testing.T) {
 	a, _ = b.Decide(context.Background(), question())
 	if a.Slots["mode"].Detail != "truncated" {
 		t.Errorf("cut-off trailing object = %+v", a.Slots)
+	}
+}
+
+func TestMessagesIncludeDomainFitPromptAndDescriptions(t *testing.T) {
+	baseQ := decide.Question{
+		Task: jdtriage.Task, Prompt: jdtriage.Prompt, Context: []byte("Staff ML Engineer"),
+		Slots: []decide.Slot{
+			{Name: "role_fit", Options: []string{"strong_fit", "partial_fit"}},
+		},
+	}
+	_, baseUser := Messages(baseQ)
+	if strings.Contains(baseUser, jdtriage.DomainFitPrompt) {
+		t.Fatalf("4-slot user message unexpectedly contains DomainFitPrompt:\n%s", baseUser)
+	}
+	for _, o := range jdtriage.DomainFitOptions {
+		if strings.Contains(baseUser, o.Description) {
+			t.Fatalf("4-slot user message unexpectedly contains domain_fit description %q:\n%s", o.Description, baseUser)
+		}
+	}
+
+	dfQ := baseQ
+	dfQ.Slots = append(append([]decide.Slot(nil), baseQ.Slots...), jdtriage.DomainFitSlot())
+	_, dfUser := Messages(dfQ)
+	if !strings.Contains(dfUser, jdtriage.DomainFitPrompt) {
+		t.Fatalf("5-slot user message missing DomainFitPrompt:\n%s", dfUser)
+	}
+	for _, o := range jdtriage.DomainFitOptions {
+		if !strings.Contains(dfUser, o.Value) || !strings.Contains(dfUser, o.Description) {
+			t.Fatalf("5-slot user message missing option %q / description %q:\n%s", o.Value, o.Description, dfUser)
+		}
+	}
+
+	// Verify Decide actually sends the rendered domain_fit prompt and descriptions to the provider.
+	p := &fakeProvider{text: `{"role_fit":"strong_fit","domain_fit":"strong_fit"}`}
+	b, err := New(p, Config{Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Decide(context.Background(), dfQ); err != nil {
+		t.Fatal(err)
+	}
+	sent := p.reqs[0].Messages[0].Text()
+	if sent != dfUser {
+		t.Fatalf("sent user message differs from Messages(dfQ):\ngot:\n%s\nwant:\n%s", sent, dfUser)
 	}
 }

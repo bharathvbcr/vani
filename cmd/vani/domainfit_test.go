@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -325,5 +328,162 @@ func TestNamesAndDropRulesAndTeacherViewsGateDomainFit(t *testing.T) {
 	}
 	if cands[0].Teacher != eval.TeacherWants {
 		t.Fatalf("teacherViews(useDomainFit=true) = %v, want TeacherWants", cands[0].Teacher)
+	}
+}
+
+func TestLocalBackendNamedIncludesDomainFitDescriptionsAndPerSlotPrompt(t *testing.T) {
+	for _, mode := range []string{"combined", "per_slot"} {
+		t.Run(mode, func(t *testing.T) {
+			var gotBody map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+					t.Errorf("decode request: %v", err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"decisions":{"role_fit":{"choice":"strong_fit","confidence":0.9},"domain_fit":{"choice":"strong_fit","confidence":0.9}}}`))
+			}))
+			defer srv.Close()
+
+			lb, err := localBackendNamed(&config.Local{Model: "test-model", Questions: mode, TimeoutMS: 5000}, srv.URL, "local-test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := decide.Question{
+				Task:    jdtriage.Task,
+				Prompt:  jdtriage.Prompt,
+				Context: []byte("Staff ML Engineer"),
+				Slots: []decide.Slot{
+					{Name: "role_fit", Options: []string{"strong_fit", "partial_fit"}},
+					jdtriage.DomainFitSlot(),
+				},
+			}
+			if _, err := lb.Decide(context.Background(), q); err != nil {
+				t.Fatal(err)
+			}
+			qs, _ := gotBody["questions"].(map[string]any)
+			dfQ, _ := qs[jdtriage.SlotDomainFit].(map[string]any)
+			if dfQ == nil {
+				t.Fatalf("missing domain_fit question in request: %v", gotBody)
+			}
+			crit, _ := dfQ["criteria"].(map[string]any)
+			for _, o := range jdtriage.DomainFitOptions {
+				if crit[o.Value] != o.Description {
+					t.Errorf("mode=%s criteria[%q] = %q, want %q", mode, o.Value, crit[o.Value], o.Description)
+				}
+			}
+			instr, _ := dfQ["instructions"].(string)
+			if mode == "per_slot" && instr != jdtriage.DomainFitPrompt {
+				t.Errorf("per_slot domain_fit instructions = %q, want %q", instr, jdtriage.DomainFitPrompt)
+			}
+		})
+	}
+}
+
+func TestEvalAndAuditorRecognizeDomainFitTeacherRows(t *testing.T) {
+	// 1. openTeacherReadings (evalcmd.go) recognizes 5-slot rows when Decide.DomainFit is true.
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	stateDir := filepath.Join(dir, "state")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.TargetSummary = "ML systems roles"
+	cfg.LLM.Provider = "anthropic"
+	cfg.LLM.Model = "claude-haiku-test"
+	cfg.LLM.InputNanoUSDPerToken = 1000
+	cfg.LLM.OutputNanoUSDPerToken = 5000
+	cfg.Decide.DomainFit = true
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := jdtriage.NormalizeSummary(cfg.TargetSummary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts, err := eval.OpenTeacherStore(filepath.Join(stateDir, eval.TeacherFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A 4-slot row alone is non-current when DomainFit is enabled.
+	if err := ts.Append(eval.TeacherRow{
+		V: eval.TeacherSchema, Key: "gh:a:1", TextSHA256: "t", Model: "claude-haiku-test",
+		FixtureSHA: eval.FixtureSHA(), PromptHash: eval.PromptHash(summary), At: time.Now().UTC(),
+		Slots: map[string]eval.TeacherSlot{"role_fit": {Reading: string(decide.Answered), Value: "strong_fit"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e := &env{configPath: cfgPath, stateDir: stateDir}
+	if src := e.openTeacherReadings(); src.Status != eval.TeacherProxyNoCurrent {
+		t.Fatalf("openTeacherReadings with only 4-slot row = %q, want %q", src.Status, eval.TeacherProxyNoCurrent)
+	}
+	// Adding a 5-slot domain_fit row makes openTeacherReadings available and returns it.
+	dfTask := eval.JDTriageTaskWithExtraSlots(summary, jdtriage.DomainFitSlot())
+	if err := ts.Append(eval.TeacherRow{
+		V: eval.TeacherSchema, Key: "gh:a:2", TextSHA256: "t", Model: "claude-haiku-test",
+		FixtureSHA: dfTask.Fixture, PromptHash: dfTask.Prompt, At: time.Now().UTC(),
+		Slots: map[string]eval.TeacherSlot{
+			"role_fit":   {Reading: string(decide.Answered), Value: "mismatch_seniority"},
+			"domain_fit": {Reading: string(decide.Answered), Value: "strong_fit"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	src := e.openTeacherReadings()
+	if src.Status != eval.TeacherProxyAvailable || src.Readings == nil {
+		t.Fatalf("openTeacherReadings with 5-slot row = (%q, %v), want available", src.Status, src.Readings)
+	}
+	if rd, ok := src.Readings.Reading("gh:a:2"); !ok || rd[jdtriage.SlotDomainFit] != "strong_fit" {
+		t.Fatalf("openTeacherReadings Reading(gh:a:2) = (%v, %v), want domain_fit=strong_fit", rd, ok)
+	}
+
+	// 2. auditor report recognizes 5-slot teacher rows when Decide.DomainFit is true.
+	ae := auSetup(t)
+	tcNoModel(t)
+	acfg, err := config.Load(ae.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acfg.Decide.DomainFit = true
+	if err := config.Save(ae.cfgPath, acfg); err != nil {
+		t.Fatal(err)
+	}
+	_, aSummary := tkDigest(t, ae)
+	ats, err := eval.OpenTeacherStore(filepath.Join(ae.state, eval.TeacherFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dfPrompt := eval.PromptHashWithExtraSlots(aSummary, jdtriage.DomainFitSlot())
+	for k, prompt := range map[string]string{"gh:a:1": dfPrompt, "gh:a:2": eval.PromptHash(aSummary)} {
+		if err := ats.Append(eval.TeacherRow{
+			Key: posting.Key(k), TextSHA256: "t", Model: tcHaiku,
+			FixtureSHA: eval.FixtureSHA(), PromptHash: prompt,
+			Slots: map[string]eval.TeacherSlot{
+				"role_fit":   {Reading: "answered", Value: "partial_fit"},
+				"domain_fit": {Reading: "answered", Value: "strong_fit"},
+			},
+			At: jobsT0,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readReport := func(args ...string) map[string]any {
+		o, _ := mustCode(t, 0, append([]string{"auditor", "report", "--json"}, args...)...)
+		var r map[string]any
+		if err := json.Unmarshal([]byte(o), &r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	// gh:a:1 has 5-slot prompt (2 scored items: labelled + saved); gh:a:2 has 4-slot prompt (1 scored item, non-current).
+	rep := readReport()
+	base, _ := rep["teacher_baseline"].(map[string]any)
+	if base["scored"] != float64(3) || base["scored_current_prompt"] != float64(2) || base["current_only"] != false {
+		t.Errorf("auditor report with DomainFit=true baseline = %v, want scored=3 scored_current_prompt=2", base)
+	}
+	repCur := readReport("--teacher-current-only")
+	baseCur, _ := repCur["teacher_baseline"].(map[string]any)
+	if baseCur["scored"] != float64(2) || baseCur["scored_current_prompt"] != float64(2) || baseCur["current_only"] != true {
+		t.Errorf("auditor report --teacher-current-only with DomainFit=true baseline = %v, want scored=2 scored_current_prompt=2", baseCur)
 	}
 }
