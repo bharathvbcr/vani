@@ -108,12 +108,11 @@ if (!getCrawlerBridge()) {
     const saveRow = doc.createElement("div");
     saveRow.className = "ssave";
     const canSaveSearch = !isUnsupportedSaveHost(res.host || location.hostname);
-    const again = doc.createElement("label");
-    if (!canSaveSearch) again.title = "Vani does not poll this job site daily; jobs you scrape here are still saved.";
-    const againBox = doc.createElement("input");
-    againBox.type = "checkbox";
-    againBox.checked = canSaveSearch;
-    again.append(againBox, doc.createTextNode("Search this page again daily"));
+    const saveSearchNote = doc.createElement("p");
+    saveSearchNote.className = "muted";
+    saveSearchNote.textContent = canSaveSearch
+      ? "To search this page again daily, save this search from the Vani toolbar popup."
+      : "Vani does not poll this job site daily; jobs you scrape here are still saved.";
     const saveBtn = host.makeBtn("f", "Save to Vani");
     const result = doc.createElement("p");
     result.className = "muted";
@@ -126,7 +125,7 @@ if (!getCrawlerBridge()) {
       saveBtn.disabled = true;
       if (isLinkedInHost(res.host || location.hostname) && res.jobs.some(j => !j.description)) {
         result.textContent = "Reading full JDs...";
-        void runLockedCrawl(crawlDeps(host), againBox.checked, t => { result.textContent = t; host.toast(t); }, { maxPages: 1 })
+        void runLockedCrawl(crawlDeps(host), false, t => { result.textContent = t; host.toast(t); }, { maxPages: 1 })
           .then(r => {
             mergeScrapedDescriptions(res.jobs, r.report.jobs);
             answered(r.text);
@@ -135,7 +134,7 @@ if (!getCrawlerBridge()) {
           .finally(() => { saveBtn.disabled = false; });
       } else {
         result.textContent = "Sending...";
-        void saveScrapeToVani(host, res, againBox.checked, (from, to, total) => {
+        void saveScrapeToVani(host, res, false, (from, to, total) => {
           if (total > to - from + 1) result.textContent = "Sending " + from + "-" + to + " of " + total + "...";
         }).then(answered).finally(() => { saveBtn.disabled = false; });
       }
@@ -149,7 +148,7 @@ if (!getCrawlerBridge()) {
     crawlSlot = { go: crawlGo, note: crawlNote };
     crawlGo.addEventListener("click", () => {
       if (isCrawlRunning()) { crawlNote.textContent = "A crawl is already running on this page."; return; }
-      void runLockedCrawl(crawlDeps(host), againBox.checked, t => { crawlNote.textContent = t; })
+      void runLockedCrawl(crawlDeps(host), false, t => { crawlNote.textContent = t; })
         .then(r => {
           crawlNote.textContent = r.text;
           const ok = isCrawlSendOk(r);
@@ -163,7 +162,7 @@ if (!getCrawlerBridge()) {
     const actions = doc.createElement("div");
     actions.className = "card-actions";
     actions.append(saveBtn, crawlGo, close);
-    saveRow.append(again, actions, result, crawlNote);
+    saveRow.append(saveSearchNote, actions, result, crawlNote);
     card.append(list, saveRow);
     host.setBoardText("Scraped " + ranked.length + (ranked.length === 1 ? " job." : " jobs."));
     host.toast("Scraped " + ranked.length + " " + (ranked.length === 1 ? "job" : "jobs") + ".");

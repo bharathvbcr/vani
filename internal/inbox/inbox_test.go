@@ -122,6 +122,66 @@ func TestValidateCountsCanonicalDuplicatesOnce(t *testing.T) {
 	}
 }
 
+func TestAllowedJobHostAndValidateScope(t *testing.T) {
+	allowed := [][2]string{
+		{"careers.acme.com", "careers.acme.com"},
+		{"jobs.acme.com", "careers.acme.com"},
+		{"acme.com", "careers.acme.com"},
+		{"jobs.acme.co.uk", "careers.acme.co.uk"},
+		{"boards.greenhouse.io", "careers.acme.com"},
+		{"jobs.lever.co", "careers.acme.com"},
+		{"jobs.ashbyhq.com", "careers.acme.com"},
+		{"acme.wd5.myworkdayjobs.com", "careers.acme.com"},
+		{"wd5.myworkdaysite.com", "careers.acme.com"},
+		{"jobs.smartrecruiters.com", "careers.acme.com"},
+		{"acme.fa.oraclecloud.com", "careers.acme.com"},
+		{"careers-acme.icims.com", "careers.acme.com"},
+		{"acme.bamboohr.com", "careers.acme.com"},
+		{"ats.rippling.com", "careers.acme.com"},
+		{"jobs.sapsf.com", "careers.acme.com"},
+	}
+	for _, tc := range allowed {
+		if !AllowedJobHost(tc[0], tc[1]) {
+			t.Errorf("AllowedJobHost(%q, %q) = false, want true", tc[0], tc[1])
+		}
+	}
+	rejected := [][2]string{
+		{"evil.example", "careers.acme.com"},
+		{"evil.co.uk", "careers.acme.co.uk"},
+		{"notgreenhouse.io", "careers.acme.com"},
+		{"boards.greenhouse.io.evil.example", "careers.acme.com"},
+		{"acme.com.evil.example", "careers.acme.com"},
+		{"acme.co.uk", "co.uk"},
+	}
+	for _, tc := range rejected {
+		if AllowedJobHost(tc[0], tc[1]) {
+			t.Errorf("AllowedJobHost(%q, %q) = true, want false", tc[0], tc[1])
+		}
+	}
+
+	req := Request{
+		Page: Page{URL: "https://careers.acme.com/search"},
+		Jobs: []Job{
+			{Title: "Same-site", URL: "https://jobs.acme.com/roles/1"},
+			{Title: "ATS", URL: "https://boards.greenhouse.io/acme/jobs/2"},
+			{Title: "Foreign", URL: "https://evil.example/jobs/3"},
+			{Title: "Lookalike", URL: "https://greenhouse.io.evil.example/jobs/4"},
+		},
+	}
+	got, dups, rej := req.Validate()
+	if len(got) != 2 || dups != 0 || len(rej) != 2 {
+		t.Fatalf("valid=%d dups=%d rej=%+v, want 2/0/2", len(got), dups, rej)
+	}
+	for _, r := range rej {
+		if r.Reason != "url host is not allowed for page" {
+			t.Errorf("rejection %+v: unexpected reason", r)
+		}
+		if strings.Contains(r.Reason, "evil.example") {
+			t.Errorf("rejection quotes host: %q", r.Reason)
+		}
+	}
+}
+
 func TestPostingsKeyAndFields(t *testing.T) {
 	at := time.Date(2026, 10, 19, 9, 0, 0, 0, time.UTC)
 	b := batchOf("careers-acme-com", job(1),

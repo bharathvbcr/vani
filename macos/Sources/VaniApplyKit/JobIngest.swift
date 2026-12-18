@@ -36,7 +36,8 @@ public enum JobIngest {
         }
 
         guard let page = req["page"] as? [String: Any] else { throw Refusal("jobsIngest needs a page object") }
-        guard let pageURL = JobLinks.checkedURL(page["url"]) else {
+        guard let pageURL = JobLinks.checkedURL(page["url"]),
+              let pageHost = URL(string: pageURL)?.host, !pageHost.isEmpty else {
             throw Refusal("page.url must be an http(s) URL of at most \(JobLinks.maxURLBytes) bytes")
         }
         if saveSearch, !pageURL.lowercased().hasPrefix("https://") { throw Refusal("a saved search needs an https page.url") }
@@ -49,7 +50,7 @@ public enum JobIngest {
         outJobs.reserveCapacity(jobs.count)
         for (i, raw) in jobs.enumerated() {
             guard let job = raw as? [String: Any] else { throw Refusal("jobs[\(i)] is not an object") }
-            outJobs.append(try checked(job, index: i))
+            outJobs.append(try checked(job, index: i, pageHost: pageHost))
         }
 
         let body: [String: Any] = ["page": outPage, "save_search": saveSearch, "jobs": outJobs]
@@ -60,14 +61,88 @@ public enum JobIngest {
         return data
     }
 
-    private static func checked(_ job: [String: Any], index i: Int) throws -> [String: Any] {
+    /// Recognized hosted ATS domains permitted as cross-origin job URL targets from a listing page.
+    /// Kept aligned with `extension/src/jobsites.ts` and `internal/inbox/hostscope.go`.
+    public static let recognizedATSDomains: [String] = [
+        "myworkdayjobs.com", "workday.com", "myworkday.com", "myworkdaysite.com",
+        "greenhouse.io",
+        "lever.co",
+        "ashbyhq.com",
+        "smartrecruiters.com",
+        "taleo.net", "oraclecloud.com",
+        "icims.com",
+        "bamboohr.com",
+        "rippling-ats.com", "rippling.com",
+        "successfactors.com", "successfactors.eu", "sapsf.com", "sapsf.eu",
+    ]
+
+    private static let twoPartCCSLDs: Set<String> = [
+        "co", "com", "org", "net", "edu", "gov", "ac", "mil", "ne", "or", "gob", "gv", "go",
+    ]
+
+    private static func normalizedHost(_ host: String) -> String {
+        var h = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while h.hasSuffix(".") { h.removeLast() }
+        if h.hasPrefix("[") && h.hasSuffix("]") {
+            h = String(h.dropFirst().dropLast())
+        }
+        return h
+    }
+
+    private static func matchesDomain(_ host: String, _ domain: String) -> Bool {
+        host == domain || host.hasSuffix("." + domain)
+    }
+
+    private static func isIPv4Host(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        return parts.allSatisfy { !$0.isEmpty && $0.count <= 3 && $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) }
+    }
+
+    private static func registrableDomain(_ host: String) -> String? {
+        let h = normalizedHost(host)
+        if h.isEmpty || h.contains(":") || isIPv4Host(h) { return nil }
+        let labels = h.split(separator: ".", omittingEmptySubsequences: false)
+        if labels.count < 2 || labels.contains(where: \.isEmpty) { return nil }
+        let tld = labels[labels.count - 1]
+        let sld = String(labels[labels.count - 2])
+        if tld.count == 2 && twoPartCCSLDs.contains(sld) {
+            return labels.count >= 3 ? labels.suffix(3).joined(separator: ".") : nil
+        }
+        return labels.suffix(2).joined(separator: ".")
+    }
+
+    public static func isRecognizedATSHost(_ host: String) -> Bool {
+        let h = normalizedHost(host)
+        guard !h.isEmpty else { return false }
+        return recognizedATSDomains.contains { matchesDomain(h, $0) }
+    }
+
+    public static func isSameSiteHost(_ a: String, _ b: String) -> Bool {
+        let ha = normalizedHost(a)
+        let hb = normalizedHost(b)
+        guard !ha.isEmpty, !hb.isEmpty else { return false }
+        if ha == hb { return true }
+        guard let ra = registrableDomain(ha), let rb = registrableDomain(hb) else { return false }
+        return ra == rb
+    }
+
+    public static func isAllowedJobHost(_ jobHost: String, pageHost: String) -> Bool {
+        isSameSiteHost(jobHost, pageHost) || isRecognizedATSHost(jobHost)
+    }
+
+    private static func checked(_ job: [String: Any], index i: Int, pageHost: String) throws -> [String: Any] {
         var out: [String: Any] = [:]
         guard let title = try string(job, "title", max: maxTitleBytes, what: "jobs[\(i)].title"), !title.isEmpty else {
             throw Refusal("jobs[\(i)].title is required")
         }
         out["title"] = title
-        guard let url = JobLinks.checkedURL(job["url"]) else {
+        guard let url = JobLinks.checkedURL(job["url"]),
+              let jobHost = URL(string: url)?.host, !jobHost.isEmpty else {
             throw Refusal("jobs[\(i)].url must be an http(s) URL of at most \(JobLinks.maxURLBytes) bytes")
+        }
+        guard isAllowedJobHost(jobHost, pageHost: pageHost) else {
+            throw Refusal("jobs[\(i)].url host is not allowed for page")
         }
         out["url"] = url
         for (key, max) in [("company", maxCompanyBytes), ("location", maxLocationBytes), ("snippet", maxSnippetBytes), ("posted", maxPostedBytes)] {

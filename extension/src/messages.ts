@@ -17,6 +17,7 @@ import type { FormAuditReport } from "./formaudit";
 import { type FillReport, validateFillReport } from "./fillreportwire";
 import type { JobKind } from "./suggestjob";
 import { type IngestJob, type IngestPage, ingestJobsProblem } from "./ingest";
+import { isAllowedJobUrl } from "./jobsites";
 import { validBudget } from "./nativewait";
 
 /** A contacts message by operation; the sender table is keyed by type.op for it. */
@@ -136,6 +137,8 @@ export type ExtensionToBackground =
   /** The registered frames of a tab; the popup names the active tab. */
   | { type: "frames"; tabId?: number }
   | { type: "ingestJobs"; page: IngestPage; saveSearch: boolean; jobs: IngestJob[] }
+  /** Arm a short-lived, single-use grant allowing `topFrame` on `(tabId, origin)` to send `ingestJobs` with `saveSearch: true` once. */
+  | { type: "armSaveSearch"; tabId?: number; origin?: string }
   // The resume row of the active tab's page. The popup shows, binds and unbinds the resume for the page it names.
   // resumeInfo and resumePreview with a tabId make the background read that tab's URL itself; the reply names the
   // file and has no PDF.
@@ -299,6 +302,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   fillHeartbeat: m => optAttemptId(m.fillId),
   fillSettled: m => optAttemptId(m.fillId),
   fillRun: m => optBool(m.overwrite) && optBool(m.typeahead) && optTabId(m),
+  armSaveSearch: m => optTabId(m) && optOrigin(m.origin),
   submitPage: m => optBool(m.armed) && optTabId(m),
   submitBegin: () => true,
   submitConfirm: m => optAttemptId(m.attemptId),
@@ -415,6 +419,8 @@ export const policyKey = (m: { type: ToBackground["type"]; op?: unknown }): Poli
  * way to drive it), but it is its own kind: it is never a page, and handlers never act for the tab it sits in.
  */
 const POPUP: readonly SenderKind[] = ["popup", "extensionTab"];
+const TOP_FRAME: readonly SenderKind[] = ["topFrame"];
+const POPUP_OR_TOP: readonly SenderKind[] = [...POPUP, ...TOP_FRAME];
 const PAGE: readonly SenderKind[] = ["topFrame", "subframe"];
 const ANY: readonly SenderKind[] = [...POPUP, ...PAGE];
 export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
@@ -447,10 +453,11 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   appliedMark: ANY,
   appliedDismiss: ANY,
   bootContent: PAGE,
-  bootCrawler: PAGE,
+  bootCrawler: TOP_FRAME,
   frameReady: PAGE,
   frames: ANY,
-  ingestJobs: ANY,
+  ingestJobs: POPUP_OR_TOP,
+  armSaveSearch: POPUP,
   coverGet: PAGE,
   coverInfo: POPUP,
   coverOpen: POPUP,
@@ -495,6 +502,13 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
   const key = policyKey(msg);
   const refuse = (error: string) => ({ error, code: "bad_request" as const });
   if (!SENDER_POLICY[key].includes(ctx.kind)) return refuse(`${key} is not accepted from ${KIND_WORDS[ctx.kind]}`);
+  if (msg.type === "ingestJobs") {
+    for (let i = 0; i < msg.jobs.length; i++) {
+      if (!isAllowedJobUrl(msg.jobs[i]!.url, msg.page.url)) {
+        return refuse(`ingestJobs job ${i} url host is not allowed for page`);
+      }
+    }
+  }
   if (!isPageKind(ctx.kind)) return null;
   if (Object.hasOwn(msg, "tabId")) return refuse(`${key} from a page carries no tabId`);
   if (Object.hasOwn(msg, "url")) {
