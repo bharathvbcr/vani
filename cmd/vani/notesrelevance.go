@@ -13,15 +13,20 @@ import (
 // buildFunnel assembles the runner's funnel hooks. scoring is whether DevPrism
 // is on. relevance is the notes gate's reader (notesRelevance). The gate is on
 // either way: relevance leans on triage's role_fit when there is no coverage.
-func buildFunnel(cfg config.Config, scoring bool, notes *decide.DailyCap, relevance func(ledger.Record) (float64, bool)) pipeline.Funnel {
+func buildFunnel(cfg config.Config, scoring bool, notes *decide.DailyCap, relevance func(ledger.Record) (float64, bool), esc ...pipeline.Escalator) pipeline.Funnel {
 	g := &pipeline.NotesGate{MinRelevance: cfg.Funnel.NotesFloor(), Relevance: relevance, SpendKey: openRouterSpendKey}
 	if notes != nil {
 		g.Spend = notes
+	}
+	var escalate pipeline.Escalator
+	if len(esc) > 0 {
+		escalate = esc[0]
 	}
 	return pipeline.Funnel{
 		FailOpen:            &pipeline.FailOpen{},
 		Cache:               pipeline.NewReadCache(),
 		ModelID:             triageModelID(cfg),
+		Escalate:            escalate,
 		MinDescriptionRunes: cfg.Funnel.DescriptionMin(),
 		ScoreFirst:          scoring && !cfg.Funnel.ScoreAfterTriage,
 		Notes:               g,

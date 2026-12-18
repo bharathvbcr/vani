@@ -454,3 +454,230 @@ func TestWiredEscalationDomainFitAndCategory(t *testing.T) {
 		t.Fatalf("escalation asked unexpected slots:\n%s", bodies[0])
 	}
 }
+
+func TestWiredReadCacheHitTriggersPostCacheEscalation(t *testing.T) {
+	cfg := anthropicConfig(t)
+	t.Setenv("OPENROUTER_API_KEY", "test-not-a-real-key")
+	cfg.Decide.OpenRouterModel = "liquid/d1-ultra"
+	cfg.LLM.TriageModel = "claude-haiku-5-5"
+	cfg.DropRules = []config.DropRule{{Slot: "role_fit", Values: []string{"mismatch_domain"}, MinOpenRouterProb: 0.9}}
+
+	var jevCalls atomic.Int64
+	jev := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		jevCalls.Add(1)
+		_, _ = w.Write([]byte(jevAt(map[string]float64{"role_fit": 0.3, "seniority": 0.4})))
+	}))
+	t.Cleanup(jev.Close)
+	claudeURL, bodies := sseMessages(t, triageReply(map[string]string{
+		"role_fit":  "mismatch_domain",
+		"seniority": "staff_plus",
+	}))
+	t.Setenv("ANTHROPIC_BASE_URL", claudeURL)
+
+	stateDir := t.TempDir()
+	l := newEventLedger()
+	for _, key := range []posting.Key{"gh:acme:1", "gh:acme:2", "gh:acme:3"} {
+		if err := l.Append(context.Background(), liveEvent(key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Run 1: escalation off -> primary runs once, no Claude call.
+	cfg1 := cfg
+	cfg1.Decide.Escalate = nil
+	w1 := &wired{cfg: cfg1, stateDir: stateDir, warn: os.Stderr, backendErrs: newBackendErrors()}
+	r1, err := w1.runner(context.Background(), rewriteDoer{jev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1.Ledger = l
+	if err := r1.Advance(context.Background(), "gh:acme:1"); err != nil {
+		t.Fatal(err)
+	}
+	if jevCalls.Load() != 1 || len(*bodies) != 0 {
+		t.Fatalf("run 1: jev=%d claude=%d, want 1 and 0", jevCalls.Load(), len(*bodies))
+	}
+
+	// Run 2: enable escalation with below_p=0.35 -> posting 2 hits ReadCache (no
+	// new primary call) and escalates only role_fit (p=0.3 < 0.35).
+	below1 := 0.35
+	cfg2 := cfg
+	cfg2.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &below1}
+	w2 := &wired{cfg: cfg2, stateDir: stateDir, warn: os.Stderr, backendErrs: newBackendErrors()}
+	r2, err := w2.runner(context.Background(), rewriteDoer{jev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2.Ledger = l
+	if err := r2.Advance(context.Background(), "gh:acme:2"); err != nil {
+		t.Fatal(err)
+	}
+	if jevCalls.Load() != 1 {
+		t.Fatalf("run 2: primary called %d times, want 1 (ReadCache hit)", jevCalls.Load())
+	}
+	if len(*bodies) != 1 {
+		t.Fatalf("run 2: claude called %d times, want 1", len(*bodies))
+	}
+	listed := func(body, slot string) bool { return strings.Contains(body, `- \"`+slot+`\":`) }
+	if !listed((*bodies)[0], "role_fit") || listed((*bodies)[0], "seniority") {
+		t.Fatalf("run 2: expected only role_fit escalated:\n%s", (*bodies)[0])
+	}
+	rec2, _ := l.Get("gh:acme:2")
+	if rec2.Annotations[pipeline.AnnTriageInheritedFrom] != "gh:acme:1" ||
+		rec2.Annotations["triage.role_fit.shadow"] != "mismatch_domain" ||
+		rec2.Annotations["triage.role_fit.shadow_backend"] != "escalate" ||
+		rec2.Annotations["triage.role_fit.shadow_model"] != "claude-haiku-5-5" ||
+		rec2.Status == posting.Dropped {
+		t.Fatalf("run 2 record unexpected: status=%s ann=%v", rec2.Status, rec2.Annotations)
+	}
+
+	// Run 3: raise below_p=0.5 -> posting 3 hits ReadCache, reuses cached
+	// role_fit shadow from posting 2, and escalates only newly qualifying seniority.
+	below2 := 0.5
+	cfg3 := cfg
+	cfg3.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &below2}
+	w3 := &wired{cfg: cfg3, stateDir: stateDir, warn: os.Stderr, backendErrs: newBackendErrors()}
+	r3, err := w3.runner(context.Background(), rewriteDoer{jev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r3.Ledger = l
+	if err := r3.Advance(context.Background(), "gh:acme:3"); err != nil {
+		t.Fatal(err)
+	}
+	if jevCalls.Load() != 1 {
+		t.Fatalf("run 3: primary called %d times, want 1 (ReadCache hit)", jevCalls.Load())
+	}
+	if len(*bodies) != 2 {
+		t.Fatalf("run 3: claude called %d times, want 2", len(*bodies))
+	}
+	if !listed((*bodies)[1], "seniority") || listed((*bodies)[1], "role_fit") {
+		t.Fatalf("run 3: expected only seniority escalated:\n%s", (*bodies)[1])
+	}
+	rec3, _ := l.Get("gh:acme:3")
+	if rec3.Annotations["triage.role_fit.shadow"] != "mismatch_domain" ||
+		rec3.Annotations["triage.seniority.shadow"] != "staff_plus" {
+		t.Fatalf("run 3 missing expected shadows: %v", rec3.Annotations)
+	}
+}
+
+func TestWiredMaxPerRunExhaustionAllowsSubsequentRunEscalation(t *testing.T) {
+	cfg := anthropicConfig(t)
+	t.Setenv("OPENROUTER_API_KEY", "test-not-a-real-key")
+	cfg.Decide.OpenRouterModel = "liquid/d1-ultra"
+	cfg.LLM.TriageModel = "claude-haiku-5-5"
+	maxOne := 1
+	cfg.Decide.Escalate = &config.Escalate{Enabled: true, MaxPerRun: &maxOne}
+
+	var jevCalls atomic.Int64
+	jev := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		jevCalls.Add(1)
+		_, _ = w.Write([]byte(jevAt(map[string]float64{"role_fit": 0.3})))
+	}))
+	t.Cleanup(jev.Close)
+	claudeURL, bodies := sseMessages(t, triageReply(map[string]string{"role_fit": "mismatch_domain"}))
+	t.Setenv("ANTHROPIC_BASE_URL", claudeURL)
+
+	stateDir := t.TempDir()
+	l := newEventLedger()
+	ev1 := liveEvent("gh:acme:1")
+	ev1.Posting.Title = "Different Engineer"
+	ev2 := liveEvent("gh:acme:2")
+	ev3 := liveEvent("gh:acme:3")
+	for _, ev := range []ledger.Event{ev1, ev2, ev3} {
+		if err := l.Append(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Run 1: posting 1 spends max_per_run=1; posting 2 is cap-exhausted but its
+	// primary reading is cached in the ledger.
+	w1 := &wired{cfg: cfg, stateDir: stateDir, warn: os.Stderr, backendErrs: newBackendErrors()}
+	r1, err := w1.runner(context.Background(), rewriteDoer{jev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1.Ledger = l
+	for _, key := range []posting.Key{"gh:acme:1", "gh:acme:2"} {
+		if err := r1.Advance(context.Background(), key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if jevCalls.Load() != 2 || len(*bodies) != 1 {
+		t.Fatalf("run 1: jev=%d claude=%d, want 2 and 1", jevCalls.Load(), len(*bodies))
+	}
+	if rec2, _ := l.Get("gh:acme:2"); rec2.Annotations["triage.role_fit.shadow"] != "" {
+		t.Fatalf("run 1 posting 2 unexpectedly escalated: %v", rec2.Annotations)
+	}
+
+	// Run 2: max_per_run resets; posting 3 matches posting 2, hits ReadCache (no
+	// new primary call), and escalates role_fit.
+	w2 := &wired{cfg: cfg, stateDir: stateDir, warn: os.Stderr, backendErrs: newBackendErrors()}
+	r2, err := w2.runner(context.Background(), rewriteDoer{jev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2.Ledger = l
+	if err := r2.Advance(context.Background(), "gh:acme:3"); err != nil {
+		t.Fatal(err)
+	}
+	if jevCalls.Load() != 2 {
+		t.Fatalf("run 2: primary called %d times, want 2 (ReadCache hit)", jevCalls.Load())
+	}
+	if len(*bodies) != 2 {
+		t.Fatalf("run 2: claude called %d times, want 2", len(*bodies))
+	}
+	rec3, _ := l.Get("gh:acme:3")
+	if rec3.Annotations[pipeline.AnnTriageInheritedFrom] != "gh:acme:2" ||
+		rec3.Annotations["triage.role_fit.shadow"] != "mismatch_domain" {
+		t.Fatalf("run 2 posting 3 unexpected: %v", rec3.Annotations)
+	}
+}
+
+func TestWiredLiveAdvanceAndBackfillShareMaxPerRun(t *testing.T) {
+	maxTwo := 2
+	rig := newEscalationRig(
+		t,
+		func(c *config.Config) {
+			c.Decide.Escalate = &config.Escalate{Enabled: true, MaxPerRun: &maxTwo}
+		},
+		map[string]float64{"role_fit": 0.3},
+		map[string]string{"role_fit": "mismatch_domain", "work_mode": "onsite"},
+	)
+	rig.w.cfg.DropRules = append(rig.w.cfg.DropRules, config.DropRule{Slot: "work_mode", Values: []string{"onsite"}, MinOpenRouterProb: 0.9})
+
+	// Seed an already-triaged kept posting with 2 low-confidence slots for backfill
+	// alongside the live posting in a real *ledger.File shared by advance and backfill.
+	fl := bfLedger(t)
+	if err := fl.Append(context.Background(), liveEvent("gh:acme:1")); err != nil {
+		t.Fatal(err)
+	}
+	bfKey := posting.Key("gh:acme:bf")
+	bfPost := *liveEvent(bfKey).Posting
+	bfPost.Title = "Backfill Engineer"
+	bfAnn := bfPrimary(map[string]float64{"role_fit": 0.3, "work_mode": 0.3})
+	bfAnn[ledger.AnnCoverage] = "80"
+	bfAnn[ledger.AnnRank] = "80"
+	if err := fl.Append(context.Background(), ledger.Event{
+		V: ledger.SchemaVersion, At: time.Date(2026, 10, 19, 1, 0, 0, 0, time.UTC),
+		Key: bfKey, Status: posting.Explained, Posting: &bfPost, Annotations: bfAnn,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rig.w.led = fl
+	rig.r.Ledger = fl
+
+	// Live advance consumes 1 of 2 escalation slots.
+	if err := rig.r.Advance(context.Background(), "gh:acme:1"); err != nil {
+		t.Fatal(err)
+	}
+	// Backfill shares the same escalator and can spend only the 1 remaining slot.
+	rig.w.escalateBackfill(context.Background(), rig.r)
+	rep := rig.w.runReport().EscalateBackfill
+	if rep == nil || rep.Slots != 1 || rep.Deferred != 1 || rep.Stopped != backfillStopCap {
+		t.Fatalf("backfill report = %+v, want 1 slot asked, 1 deferred, stopped=cap", rep)
+	}
+	if esc := escalatorOf(rig.r); esc == nil || esc.Escalated() != 2 {
+		t.Fatalf("shared escalator used = %v, want 2", esc)
+	}
+}

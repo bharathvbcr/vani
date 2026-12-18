@@ -139,6 +139,9 @@ func escalatorOf(r *pipeline.Runner) *escalator {
 	if r == nil {
 		return nil
 	}
+	if e, ok := r.Funnel.Escalate.(*escalator); ok && e != nil {
+		return e
+	}
 	t, ok := r.Triager.(*jdtriage.Triager)
 	if !ok || t == nil {
 		return nil

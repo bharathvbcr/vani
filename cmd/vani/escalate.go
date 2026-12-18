@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
+	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -42,19 +45,22 @@ func (w *wired) escalateBackend(p llm.Provider) (decide.Backend, error) {
 	return logErrors(lb, w.warnf, w.backendErrs), nil
 }
 
-// escalating is the Decider the triager asks: router itself unless
-// decide.escalate is on, so a disabled run is exactly the plain router.
-func (w *wired) escalating(router decide.Decider, esc decide.Backend) decide.Decider {
+// escalating builds the run's post-cache escalator, or nil when decide.escalate
+// is off or the LLM is disabled this run.
+func (w *wired) escalating(esc decide.Backend) pipeline.Escalator {
 	if !w.cfg.Decide.EscalateEnabled() {
-		return router
+		return nil
 	}
 	if esc == nil {
 		msg := "decide.escalate is on but the llm is disabled this run; no slot is escalated"
 		w.warnf("%s", msg)
 		w.noteShadow(msg)
-		return router
+		return nil
 	}
-	return newEscalator(router, decide.NewRouter(esc), w.escalateModel(), w.cfg.Decide.EscalateBelowP(), w.cfg.Decide.EscalateMaxPerRun(), w.warnf)
+	e := newEscalator(nil, decide.NewRouter(esc), w.escalateModel(), w.cfg.Decide.EscalateBelowP(), w.cfg.Decide.EscalateMaxPerRun(), w.warnf)
+	e.targetSummary = w.cfg.TargetSummary
+	e.extraSlots = triageExtraSlots(w.cfg.Decide)
+	return e
 }
 
 // escalateModel is the model the escalation tier asks: llm.triage_model, or
@@ -103,16 +109,21 @@ type escalator struct {
 	// model is the model id ask's backend asks (escalateModel): each reading is
 	// tagged with it (pipeline.TagModel), so the ledger records which model made
 	// every shadow reading as triage.<slot>.shadow_model.
-	model   string
-	belowP  float64
-	maxRun  int64
-	warnf   func(format string, a ...any)
-	used    atomic.Int64 // slots reserved for escalation this run
-	skipped atomic.Int64 // candidate slots not escalated because maxRun was reached
-	once    sync.Once    // prints the exhaustion line once
+	model         string
+	targetSummary string
+	extraSlots    []decide.Slot
+	belowP        float64
+	maxRun        int64
+	warnf         func(format string, a ...any)
+	used          atomic.Int64 // slots reserved for escalation this run
+	skipped       atomic.Int64 // candidate slots not escalated because maxRun was reached
+	once          sync.Once    // prints the exhaustion line once
 }
 
-var _ decide.Decider = (*escalator)(nil)
+var (
+	_ decide.Decider     = (*escalator)(nil)
+	_ pipeline.Escalator = (*escalator)(nil)
+)
 
 func newEscalator(primary, ask decide.Decider, model string, belowP float64, maxPerRun int, warnf func(string, ...any)) *escalator {
 	if warnf == nil {
@@ -130,13 +141,42 @@ func (e *escalator) Skipped() int64 { return e.skipped.Load() }
 
 // Decide implements decide.Decider.
 func (e *escalator) Decide(ctx context.Context, q decide.Question) (decide.Answer, error) {
+	if e.primary == nil {
+		return decide.Answer{}, errors.New("escalator: no primary decider")
+	}
 	a, err := e.primary.Decide(ctx, q)
 	if err != nil || ctx.Err() != nil {
 		return a, err
 	}
+	return e.escalateQuestion(ctx, q, a), nil
+}
+
+// Escalate implements pipeline.Escalator: it runs the escalation tier over an
+// already-obtained primary answer (either from ReadCache or a live triage) for
+// any low-confidence triage slot missing a valid escalate shadow for e.model.
+func (e *escalator) Escalate(ctx context.Context, p posting.Posting, a decide.Answer) decide.Answer {
+	if ctx.Err() != nil {
+		return a
+	}
+	var q decide.Question
+	var built bool
+	d := askFunc(func(_ context.Context, got decide.Question) (decide.Answer, error) {
+		q, built = got, true
+		return decide.Answer{}, nil
+	})
+	if _, err := (jdtriage.Triager{D: d, TargetSummary: e.targetSummary, ExtraSlots: e.extraSlots}).Triage(ctx, p); err != nil || !built {
+		return a
+	}
+	return e.escalateQuestion(ctx, q, a)
+}
+
+func (e *escalator) escalateQuestion(ctx context.Context, q decide.Question, a decide.Answer) decide.Answer {
+	if ctx.Err() != nil {
+		return a
+	}
 	slots := e.reserve(e.candidates(q, a))
 	if len(slots) == 0 {
-		return a, nil
+		return a
 	}
 	got := e.askSlots(ctx, q, slots)
 
@@ -150,7 +190,7 @@ func (e *escalator) Decide(ctx context.Context, q decide.Question) (decide.Answe
 		shadow[name] = rd
 	}
 	a.Shadow = shadow
-	return a, nil
+	return a
 }
 
 // askSlots asks the escalation tier slots of q (already reserved from max_per_run)
@@ -195,12 +235,38 @@ func (e *escalator) candidates(q decide.Question, a decide.Answer) []decide.Slot
 		if !(sr.Jev.Probability < e.belowP) {
 			continue
 		}
-		if _, has := a.Shadow[s.Name]; has {
+		if sh, has := a.Shadow[s.Name]; has && hasValidShadow(sh, e.model) {
 			continue
 		}
 		out = append(out, s)
 	}
 	return out
+}
+
+// hasValidShadow reports whether sh already satisfies a slot's shadow reading
+// and should not be re-escalated: non-escalation shadows are preserved, and an
+// escalate shadow is valid only when it is a non-outage reading tagged with the
+// active escalation model.
+func hasValidShadow(sh decide.SlotReading, model string) bool {
+	if shadowBackend(sh) != escalateName {
+		return true
+	}
+	if sh.Reading == "" || sh.Reading == decide.Unavailable || sh.Reading == decide.NotAsked {
+		return false
+	}
+	if model != "" && pipeline.SlotModel(sh) != model {
+		return false
+	}
+	return true
+}
+
+func shadowBackend(sr decide.SlotReading) string {
+	for _, part := range strings.Split(sr.Detail, ";") {
+		if b, ok := strings.CutPrefix(strings.TrimSpace(part), "backend="); ok {
+			return b
+		}
+	}
+	return ""
 }
 
 // reserve takes up to len(slots) of the run's remaining max_per_run, atomically

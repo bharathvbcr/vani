@@ -148,6 +148,95 @@ func TestRetriagePolicyDropsCommand(t *testing.T) {
 	}
 }
 
+func TestRetriagePolicyDropsStableAcrossEscalateBelowPAndInvalidatedByTriageModel(t *testing.T) {
+	cfgPath, stateDir := setup(t)
+	mustCode(t, 0, "init")
+	watchGreenhouse(t, cfgPath, "d")
+
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.LLM = config.LLM{Provider: "anthropic", Model: "claude-opus-5-5", TriageModel: "claude-haiku-5-5", InputNanoUSDPerToken: 4000, OutputNanoUSDPerToken: 20000}
+	cfg.Decide.DailyUSD.LLM = 1
+	below1 := 0.5
+	cfg.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &below1}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	l, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := posting.Posting{
+		Key:         "gh:d:drop1",
+		ATS:         "gh",
+		Company:     "Acme",
+		Title:       "Staff Engineer",
+		Location:    "Austin, TX",
+		Description: "Build distributed systems.",
+	}
+	backend := cfg.Decide.DecisionName()
+	if err := l.Append(context.Background(), ledger.Event{
+		V: 1, At: jobsT0, Key: p.Key, Status: posting.Dropped, Posting: &p, Reason: "dropped",
+		Annotations: map[string]string{
+			"triage.backend":           backend,
+			"triage.seniority":         "staff_plus",
+			"triage.seniority.reading": "answered",
+			"triage.seniority.backend": backend,
+			"triage.seniority.p":       "0.9500",
+			"triage.role_fit":          "strong_fit",
+			"triage.role_fit.reading":  "answered",
+			"triage.role_fit.backend":  backend,
+			"triage.role_fit.p":        "0.9100",
+			pipeline.AnnTriageModel:    triageModelID(cfg),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Raising decide.escalate.below_p must keep the prior model drop judged.
+	below2 := 0.8
+	cfg.Decide.Escalate.BelowP = &below2
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := mustCode(t, 0, "--json", "retriage", "--dry-run", "--policy-drops")
+	var rt retriageRunReply
+	decodeOne(t, out, &rt)
+	if rt.ModelReturned != 1 || rt.Unjudged == nil || *rt.Unjudged != 0 {
+		t.Fatalf("after below_p change: got %+v, want model_returned=1 unjudged=0", rt)
+	}
+
+	// Changing llm.model under a pinned llm.triage_model must keep it judged.
+	cfg.LLM.Model = "claude-sonnet-5-5"
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	out, _ = mustCode(t, 0, "--json", "retriage", "--dry-run", "--policy-drops")
+	rt = retriageRunReply{}
+	decodeOne(t, out, &rt)
+	if rt.ModelReturned != 1 || rt.Unjudged == nil || *rt.Unjudged != 0 {
+		t.Fatalf("after llm.model change with pinned triage_model: got %+v, want model_returned=1 unjudged=0", rt)
+	}
+
+	// Changing llm.triage_model must mark the prior model drop unjudged.
+	cfg.LLM.TriageModel = "claude-haiku-6-0"
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	out, _ = mustCode(t, 0, "--json", "retriage", "--dry-run", "--policy-drops")
+	rt = retriageRunReply{}
+	decodeOne(t, out, &rt)
+	if rt.ModelReturned != 0 || rt.Unjudged == nil || *rt.Unjudged != 1 {
+		t.Fatalf("after llm.triage_model change: got %+v, want model_returned=0 unjudged=1", rt)
+	}
+}
+
 // readTree returns every regular file under dir by relative path.
 func readTree(t *testing.T, dir string) map[string]string {
 	t.Helper()

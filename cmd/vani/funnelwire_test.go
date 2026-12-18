@@ -43,6 +43,64 @@ func TestTriageModelIDTracksWhatAReadingDependsOn(t *testing.T) {
 	}
 }
 
+func TestTriageModelIDTracksEffectiveTriageModelAndIgnoresEscalate(t *testing.T) {
+	base := config.Default()
+	base.TargetSummary = "ML systems"
+	base.LLM.Provider = "anthropic"
+	base.LLM.Model = "claude-opus-5-5"
+
+	// Explicit triage_model equal to llm.model is identical to leaving it empty.
+	sameAsModel := base
+	sameAsModel.LLM.TriageModel = base.LLM.Model
+	if triageModelID(sameAsModel) != triageModelID(base) {
+		t.Fatalf("triage_model == model changed id: %q vs %q", triageModelID(sameAsModel), triageModelID(base))
+	}
+
+	// Pinning llm.triage_model changes the id and insulates it from llm.model moves.
+	pinned := base
+	pinned.LLM.TriageModel = "claude-haiku-5-5"
+	pinnedID := triageModelID(pinned)
+	if pinnedID == triageModelID(base) {
+		t.Fatalf("setting llm.triage_model did not change id: %q", pinnedID)
+	}
+	if !strings.Contains(pinnedID, ";llm=anthropic/claude-haiku-5-5;") {
+		t.Fatalf("pinned id %q does not name effective triage model", pinnedID)
+	}
+
+	movedMain := pinned
+	movedMain.LLM.Model = "claude-sonnet-5-5"
+	if got := triageModelID(movedMain); got != pinnedID {
+		t.Fatalf("changing llm.model under pinned triage_model changed id: %q vs %q", got, pinnedID)
+	}
+
+	// Changing llm.triage_model invalidates the id.
+	movedTriage := pinned
+	movedTriage.LLM.TriageModel = "claude-haiku-6-0"
+	if got := triageModelID(movedTriage); got == pinnedID {
+		t.Fatalf("changing llm.triage_model did not change id: %q", got)
+	}
+
+	// Escalation settings are excluded so primary cache keys stay stable.
+	belowLow, belowHigh := 0.3, 0.8
+	maxLow, maxHigh := 10, 500
+	escCases := []struct {
+		name string
+		esc  *config.Escalate
+	}{
+		{"enabled defaults", &config.Escalate{Enabled: true}},
+		{"below_p 0.3", &config.Escalate{Enabled: true, BelowP: &belowLow, MaxPerRun: &maxLow}},
+		{"below_p 0.8", &config.Escalate{Enabled: true, BelowP: &belowHigh, MaxPerRun: &maxHigh}},
+		{"disabled", &config.Escalate{Enabled: false}},
+	}
+	for _, tc := range escCases {
+		c := pinned
+		c.Decide.Escalate = tc.esc
+		if got := triageModelID(c); got != pinnedID {
+			t.Errorf("%s: escalation config changed triageModelID: %q vs %q", tc.name, got, pinnedID)
+		}
+	}
+}
+
 func TestNotesSpendIsSeparateFromTriageSpend(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()

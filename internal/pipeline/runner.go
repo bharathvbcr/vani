@@ -511,8 +511,8 @@ func TagModel(detail, model string) string {
 	return detail + modelTag + model
 }
 
-// slotModel is the model a TagModel tag on sr names, or "".
-func slotModel(sr decide.SlotReading) string {
+// SlotModel is the model a TagModel tag on sr names, or "".
+func SlotModel(sr decide.SlotReading) string {
 	for _, part := range strings.Split(sr.Detail, ";") {
 		if m, ok := strings.CutPrefix(strings.TrimSpace(part), modelTag); ok {
 			return m
@@ -520,6 +520,9 @@ func slotModel(sr decide.SlotReading) string {
 	}
 	return ""
 }
+
+// slotModel is the model a TagModel tag on sr names, or "".
+func slotModel(sr decide.SlotReading) string { return SlotModel(sr) }
 
 // bindText writes the text binding of a reading of p into ann under the given
 // description, title and location keys: posting.RawSHA256 of each raw field.

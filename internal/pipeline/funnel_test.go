@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -767,5 +768,109 @@ func TestBlankDescriptionIsNotScored(t *testing.T) {
 	}
 	if got := rec(t, l, p.Key); log.String() != "" || got.Annotations[ledger.AnnRank] != "" {
 		t.Fatalf("calls %q ann %v", log.String(), got.Annotations)
+	}
+}
+
+type fakePostEscalator struct {
+	model     string
+	calls     atomic.Int64
+	started   chan struct{}
+	release   chan struct{}
+	onceStart sync.Once
+}
+
+func (f *fakePostEscalator) Escalate(_ context.Context, _ posting.Posting, ans decide.Answer) decide.Answer {
+	if sh, ok := ans.Shadow["role_fit"]; ok && slotBackend(decide.Answer{}, sh) == escalateShadowBackend && !outageReading(sh.Reading) && SlotModel(sh) == f.model {
+		return ans
+	}
+	f.calls.Add(1)
+	if f.started != nil {
+		f.onceStart.Do(func() { close(f.started) })
+	}
+	if f.release != nil {
+		<-f.release
+	}
+	out := cloneAnswer(ans)
+	if out.Shadow == nil {
+		out.Shadow = map[string]decide.SlotReading{}
+	}
+	out.Shadow["role_fit"] = decide.SlotReading{
+		Reading: decide.Answered,
+		Value:   "mismatch_domain",
+		Detail:  TagModel("backend="+escalateShadowBackend, f.model),
+	}
+	return out
+}
+
+func TestFunnelEscalateRunsOnReadCacheHitAndDeduplicatesConcurrentHits(t *testing.T) {
+	l := openLedger(t)
+	a, b, c := dupPost(t, "1", "Remote", longDesc), dupPost(t, "2", "Remote", longDesc), dupPost(t, "3", "Remote", longDesc)
+	reconcileFunnel(t, l, a, b, c)
+
+	primary := decide.Answer{
+		Backend: "d1-ultra",
+		Slots: map[string]decide.SlotReading{
+			"remote":   jev("remote", 0.95),
+			"role_fit": jev("strong_fit", 0.3),
+		},
+	}
+	tr := &seqTriager{answers: []decide.Answer{primary}}
+
+	// Run 1: escalation off -> primary cached in ledger with no shadow.
+	r1 := newRunner(l, tr, Funnel{Cache: NewReadCache(), ModelID: "m1"})
+	if err := r1.Advance(ctx, a.Key); err != nil {
+		t.Fatal(err)
+	}
+	if tr.calls != 1 {
+		t.Fatalf("run 1: primary calls = %d, want 1", tr.calls)
+	}
+
+	// Run 2: escalation on -> b and c hit ReadCache concurrently; single-flight
+	// must deduplicate post-cache escalation so only 1 escalation call runs.
+	esc := &fakePostEscalator{
+		model:   "claude-haiku-5-5",
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	r2 := newRunner(l, tr, Funnel{Cache: NewReadCache(), ModelID: "m1", Escalate: esc})
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	keys := []posting.Key{b.Key, c.Key}
+	for i, k := range keys {
+		wg.Add(1)
+		go func(idx int, key posting.Key) {
+			defer wg.Done()
+			errs[idx] = r2.Advance(ctx, key)
+		}(i, k)
+	}
+	<-esc.started
+	// Give the second worker time to reach ReadCache.escalate and wait on escBusy.
+	time.Sleep(25 * time.Millisecond)
+	close(esc.release)
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("worker %d: %v", i, err)
+		}
+	}
+	if tr.calls != 1 {
+		t.Fatalf("run 2: primary called %d times, want 1 (ReadCache hit)", tr.calls)
+	}
+	if esc.calls.Load() != 1 {
+		t.Fatalf("run 2: escalation called %d times, want 1 (deduplicated)", esc.calls.Load())
+	}
+	for _, k := range keys {
+		got := rec(t, l, k)
+		if got.Status == posting.Dropped {
+			t.Fatalf("%s: escalation must not drop posting", k)
+		}
+		if got.Annotations[AnnTriageInheritedFrom] != string(a.Key) ||
+			got.Annotations["triage.role_fit.shadow"] != "mismatch_domain" ||
+			got.Annotations["triage.role_fit.shadow_backend"] != "escalate" ||
+			got.Annotations["triage.role_fit.shadow_model"] != "claude-haiku-5-5" {
+			t.Fatalf("%s annotations unexpected: %v", k, got.Annotations)
+		}
 	}
 }

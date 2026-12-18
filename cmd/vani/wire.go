@@ -578,7 +578,7 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		router.Shadow = shadow
 		gateShadow(router, w.cfg.Decide.ShadowSampleEvery(), shadowInFlight(w.cfg.Decide))
 	}
-	triage := w.escalating(base, esc)
+	escHook := w.escalating(esc)
 
 	nspend, err := notesSpend(w.stateDir, w.cfg, spend)
 	if err != nil {
@@ -587,7 +587,7 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 	explainer, skipExplain := w.notes(d, nspend)
 	r := &pipeline.Runner{
 		Ledger:      w.led,
-		Triager:     &jdtriage.Triager{D: triage, TargetSummary: w.cfg.TargetSummary, ExtraSlots: triageExtraSlots(w.cfg.Decide)},
+		Triager:     &jdtriage.Triager{D: base, TargetSummary: w.cfg.TargetSummary, ExtraSlots: triageExtraSlots(w.cfg.Decide)},
 		Explainer:   explainer,
 		Policy:      dropPolicy(w.cfg, w.openRouterName()),
 		SkipExplain: skipExplain,
@@ -602,7 +602,7 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 	if err := w.scoring(r); err != nil {
 		return nil, err
 	}
-	r.Funnel = buildFunnel(w.cfg, !r.SkipScoring, nspend, notesRelevance(w.cfg, w.stateDir, w.led.All, w.warnf))
+	r.Funnel = buildFunnel(w.cfg, !r.SkipScoring, nspend, notesRelevance(w.cfg, w.stateDir, w.led.All, w.warnf), escHook)
 	if r.Funnel.Notes != nil {
 		r.Funnel.Notes.OnPause = func(reason string) {
 			w.warnf("%s", reason)

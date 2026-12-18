@@ -11,6 +11,13 @@ import (
 	"github.com/bharathvbcr/decide"
 )
 
+// Escalator runs the post-cache escalation tier over a posting's primary
+// answer, returning the answer with any newly escalated shadow readings merged
+// in. It must never modify primary Slots or change drop outcomes.
+type Escalator interface {
+	Escalate(ctx context.Context, p posting.Posting, ans decide.Answer) decide.Answer
+}
+
 // Funnel holds the spend and fail-open hooks of the triage funnel. Every
 // field is optional; the zero value is the plain pipeline.
 type Funnel struct {
@@ -22,6 +29,10 @@ type Funnel struct {
 	// ModelID names the model and prompt context a reading is made under
 	// (backends, target summary). A reading is only reused under the same id.
 	ModelID string
+	// Escalate runs the escalation tier after primary reading lookup (both
+	// ReadCache hits and live Triager.Triage results) for low-confidence
+	// primary slots missing a valid escalate shadow for the active model.
+	Escalate Escalator
 	// MinDescriptionRunes: a description with fewer non-space runes skips the
 	// paid triage call and keeps the posting unread. Zero skips only a blank one.
 	MinDescriptionRunes int
@@ -166,6 +177,11 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 			// policy (the description guarding a staff_plus reading); an answer it
 			// would now call unsure or partial-outage is asked afresh.
 			if st, reason, _ := r.Policy.evaluate(cached, p.Description); st != posting.Unsure && len(partialOutageSlots(cached)) == 0 {
+				if r.Escalate != nil {
+					cached = r.Cache.escalate(ctx, k, cached, func(ctx context.Context, ans decide.Answer) decide.Answer {
+						return r.Escalate.Escalate(ctx, p, ans)
+					})
+				}
 				ann := triageAnnotations(cached)
 				ann[AnnTriageInheritedFrom] = string(from)
 				ann[AnnTriageModel] = r.ModelID
@@ -199,6 +215,9 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	}
 	st, reason, semantic := r.Policy.evaluate(ans, p.Description)
 	ok = st != posting.Unsure && len(partialOutageSlots(ans)) == 0
+	if r.Escalate != nil {
+		ans = r.Escalate.Escalate(ctx, p, ans)
+	}
 	ann := triageAnnotations(ans)
 	if r.ModelID != "" {
 		ann[AnnTriageModel] = r.ModelID
