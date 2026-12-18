@@ -1243,6 +1243,9 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
       return undefined;
     }, () => undefined);
     void tabJobResolver.invalidate(tabId, info.url);
+    if (/^https?:\/\//i.test(info.url) && info.url.length <= 2048) {
+      void chrome.tabs.sendMessage(tabId, { type: "tabUrlChanged", url: info.url } satisfies ToContent, { frameId: 0 }).catch(() => undefined);
+    }
   }
   // A top-level navigation ends every document the tab's frames were registered for; the new page registers its own.
   if (info.status === "loading") {

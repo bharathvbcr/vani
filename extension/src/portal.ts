@@ -62,6 +62,96 @@ function isWorkdayBoard(host: string, path: string, qa: (sel: string) => unknown
   return !/\/(job|details|login)(\/|$)/.test(path);
 }
 
+type StepEl = {
+  getAttribute?(name: string): string | null;
+  classList?: { contains(c: string): boolean };
+  textContent?: string | null;
+};
+
+const STEP_OF_RE = /\bstep\s+(\d+)\s*(?:of|\/)\s*(\d+)\b/i;
+
+function isStepActive(el: StepEl): boolean {
+  if (el.getAttribute?.("aria-current") === "step" || el.getAttribute?.("aria-selected") === "true" || el.getAttribute?.("data-active") === "true") return true;
+  if (el.classList && (
+    el.classList.contains("active") ||
+    el.classList.contains("is-active") ||
+    el.classList.contains("current") ||
+    el.classList.contains("selected") ||
+    el.classList.contains("progressBarItemCurrent") ||
+    el.classList.contains("iCIMS_StepActive")
+  )) return true;
+  return (el.getAttribute?.("data-automation-id") ?? "").includes("active");
+}
+
+function cleanStepName(raw: string | null | undefined, fallback = "Application Step"): string {
+  const s = (raw ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+  return s || fallback;
+}
+
+function extractStepInfo(
+  q: (sel: string) => unknown,
+  qa: (sel: string) => unknown[],
+  opts: { itemsSel?: string; progressSel?: string; textSel?: string; headingSel?: string },
+): PortalInfo["stepInfo"] | undefined {
+  const heading = (): string | undefined => {
+    if (!opts.headingSel) return undefined;
+    const h = q(opts.headingSel) as StepEl | null;
+    const t = h?.textContent?.replace(/\s+/g, " ").trim().slice(0, 80);
+    return t || undefined;
+  };
+  if (opts.itemsSel) {
+    const els = qa(opts.itemsSel) as StepEl[];
+    if (els.length > 1) {
+      const idx = els.findIndex(isStepActive);
+      const active = els[idx >= 0 ? idx : 0];
+      return {
+        currentStep: idx >= 0 ? idx + 1 : 1,
+        totalSteps: els.length,
+        stepName: cleanStepName(active?.textContent || heading()),
+      };
+    }
+  }
+  if (opts.textSel) {
+    for (const el of qa(opts.textSel) as StepEl[]) {
+      const txt = (el.getAttribute?.("aria-valuetext") || el.getAttribute?.("aria-label") || el.textContent || "").trim();
+      const m = STEP_OF_RE.exec(txt);
+      if (m) {
+        const cur = Number(m[1]);
+        const tot = Number(m[2]);
+        if (tot > 1 && cur >= 1 && cur <= tot) {
+          return { currentStep: cur, totalSteps: tot, stepName: cleanStepName(heading()) };
+        }
+      }
+    }
+  }
+  if (opts.progressSel) {
+    const bar = q(opts.progressSel) as StepEl | null;
+    if (bar) {
+      const vt = bar.getAttribute?.("aria-valuetext") || bar.getAttribute?.("aria-label") || "";
+      const m = STEP_OF_RE.exec(vt);
+      if (m) {
+        const cur = Number(m[1]);
+        const tot = Number(m[2]);
+        if (tot > 1 && cur >= 1 && cur <= tot) {
+          return { currentStep: cur, totalSteps: tot, stepName: cleanStepName(heading()) };
+        }
+      }
+      const nowRaw = bar.getAttribute?.("aria-valuenow") ?? bar.getAttribute?.("value");
+      const maxRaw = bar.getAttribute?.("aria-valuemax") ?? bar.getAttribute?.("max");
+      const now = nowRaw !== null && nowRaw !== undefined ? Number(nowRaw) : Number.NaN;
+      const max = maxRaw !== null && maxRaw !== undefined ? Number(maxRaw) : Number.NaN;
+      if (Number.isFinite(now) && Number.isFinite(max) && max > 1 && now >= 0 && now <= max) {
+        return {
+          currentStep: Math.max(1, Math.round(now)),
+          totalSteps: Math.round(max),
+          stepName: cleanStepName(heading()),
+        };
+      }
+    }
+  }
+  return undefined;
+}
+
 export function detectPortal(
   doc?: QueryableDoc | null,
   href?: string,
@@ -102,21 +192,9 @@ export function detectPortal(
 
   // 1. Workday
   if (hostKind === "workday") {
-    let stepInfo: PortalInfo["stepInfo"] | undefined;
-    // Workday multi-step indicator
-    const stepEls = qa("[data-automation-id*='progressStep'], [data-automation-id*='stepItem']") as Array<{
-      getAttribute(name: string): string | null;
-      classList?: { contains(c: string): boolean };
-      textContent?: string | null;
-    }>;
-    if (stepEls.length > 1) {
-      const activeIdx = stepEls.findIndex(el => el.getAttribute("aria-current") === "step" || el.classList?.contains("active") || el.getAttribute("data-automation-id")?.includes("active"));
-      stepInfo = {
-        currentStep: activeIdx >= 0 ? activeIdx + 1 : 1,
-        totalSteps: stepEls.length,
-        stepName: stepEls[activeIdx >= 0 ? activeIdx : 0]?.textContent?.trim() || "Application Step",
-      };
-    }
+    const stepInfo = extractStepInfo(q, qa, {
+      itemsSel: "[data-automation-id*='progressStep'], [data-automation-id*='stepItem']",
+    });
     return {
       id: "workday",
       name: "Workday ATS",
@@ -202,6 +280,12 @@ export function detectPortal(
 
   // 5. SmartRecruiters
   if (hostKind === "smartrecruiters" || q("[data-smartrecruiters]") !== null) {
+    const stepInfo = extractStepInfo(q, qa, {
+      itemsSel: "[data-test*='step'], .oc-stepper-step, .step-indicator, [class*='stepper-step'], [class*='step-item'], [role='tab']",
+      progressSel: "[role='progressbar'], progress",
+      textSel: "[class*='step'], [class*='progress']",
+      headingSel: "h1, h2",
+    });
     return {
       id: "smartrecruiters",
       name: "SmartRecruiters",
@@ -210,6 +294,7 @@ export function detectPortal(
       isATS: true,
       isJobBoard: false,
       isMultiStep: true,
+      stepInfo,
       tips: [
         "SmartRecruiters splits Personal Info and Experience. Step through each section to auto-fill.",
       ],
@@ -218,6 +303,12 @@ export function detectPortal(
 
   // 6. Taleo / Oracle Cloud
   if (hostKind === "taleo" || q("#taleoContent, [data-taleo]") !== null) {
+    const stepInfo = extractStepInfo(q, qa, {
+      itemsSel: ".progressBarItem, .stepItem, .tabItem, [class*='step-item'], [role='tab']",
+      progressSel: "[role='progressbar'], progress",
+      textSel: ".progressBar, .stepTitle, [class*='progress'], [class*='step']",
+      headingSel: "h1, h2",
+    });
     return {
       id: "taleo",
       name: "Taleo (Oracle)",
@@ -226,6 +317,7 @@ export function detectPortal(
       isATS: true,
       isJobBoard: false,
       isMultiStep: true,
+      stepInfo,
       tips: [
         "Taleo portals use multiple tabs/steps. Keep Vani's floating panel open to review missed fillings.",
       ],
@@ -234,6 +326,12 @@ export function detectPortal(
 
   // 7. iCIMS
   if (hostKind === "icims" || q("iframe[src*='icims.com']") !== null) {
+    const stepInfo = extractStepInfo(q, qa, {
+      itemsSel: ".iCIMS_Step, .iCIMS_ProgressStep, [class*='iCIMS_Step'], [class*='step-item']",
+      progressSel: "[role='progressbar'], progress",
+      textSel: ".iCIMS_Progress, [class*='progress'], [class*='step']",
+      headingSel: "h1, h2",
+    });
     return {
       id: "icims",
       name: "iCIMS ATS",
@@ -242,6 +340,7 @@ export function detectPortal(
       isATS: true,
       isJobBoard: false,
       isMultiStep: true,
+      stepInfo,
       tips: [
         "iCIMS forms often live inside nested frames; Vani queries each frame and aggregates coverage.",
       ],
@@ -292,6 +391,12 @@ export function detectPortal(
       url.searchParams.has("career_job_req_id") ||
       url.searchParams.has("jobId") ||
       path.includes("/job/");
+    const stepInfo = extractStepInfo(q, qa, {
+      itemsSel: ".rcmProgressStep, .stepItem, [class*='progressStep'], [class*='wizard-step'], [class*='step-item'], [role='tab']",
+      progressSel: "[role='progressbar'], progress",
+      textSel: "[class*='progress'], [class*='step']",
+      headingSel: "h1, h2",
+    });
     return {
       id: "successfactors",
       name: "SAP SuccessFactors",
@@ -301,6 +406,7 @@ export function detectPortal(
       // A single posting is never a board, even when it links to itself or to similar postings.
       isJobBoard: !hasApplyForm && !isSinglePosting && (hasListingLinks || isSuccessFactorsHost),
       isMultiStep: true,
+      stepInfo,
       tips: [
         "SAP SuccessFactors applications span multiple pages and collapsible sections: click Fill on each step as you advance.",
         "Forms inside embedded frames are detected automatically; review required dropdowns and profile fields before clicking Next.",
@@ -310,6 +416,15 @@ export function detectPortal(
 
   // 11. Major Job Boards
   if (hostKind === "linkedin") {
+    const isEasyApply = q(".jobs-easy-apply-modal") !== null;
+    const stepInfo = isEasyApply
+      ? extractStepInfo(q, qa, {
+          itemsSel: "[class*='easy-apply-step'], [class*='step-item']",
+          progressSel: ".artdeco-completeness-meter-linear__progress-element, [role='progressbar'], progress",
+          textSel: "[class*='progress'], [class*='step'], .jobs-easy-apply-modal",
+          headingSel: "h2, h3",
+        })
+      : undefined;
     return {
       id: "linkedin",
       name: "LinkedIn Jobs",
@@ -317,7 +432,8 @@ export function detectPortal(
       icon: "🔗",
       isATS: q(".jobs-easy-apply-modal, .jobs-apply-form") !== null,
       isJobBoard: !store,
-      isMultiStep: q(".jobs-easy-apply-modal") !== null,
+      isMultiStep: isEasyApply,
+      stepInfo,
       tips: store
         ? ["LinkedIn Easy Apply forms are supported across all multi-step review dialogs."]
         : [
@@ -328,14 +444,24 @@ export function detectPortal(
   }
 
   if (hostKind === "indeed") {
+    const isSmartApply = host.startsWith("smartapply.") || q(".ia-BasePage, [data-testid='ia-container']") !== null;
+    const stepInfo = isSmartApply
+      ? extractStepInfo(q, qa, {
+          itemsSel: "[data-testid*='step-item'], [class*='step-item']",
+          progressSel: "[role='progressbar'], progress, .ia-ProgressBar",
+          textSel: "[data-testid*='progress'], [data-testid*='step'], [class*='Progress'], .ia-ProgressBar",
+          headingSel: "h1, h2",
+        })
+      : undefined;
     return {
       id: "indeed",
       name: "Indeed",
       badge: "Indeed",
       icon: "🔍",
-      isATS: q(".ia-BasePage, [data-testid='ia-container']") !== null,
-      isJobBoard: !store,
-      isMultiStep: false,
+      isATS: isSmartApply,
+      isJobBoard: !store && !isSmartApply,
+      isMultiStep: isSmartApply,
+      stepInfo,
       tips: store
         ? ["Open an Indeed application form and click Fill to use your saved answers."]
         : ["Use 'Scrape Jobs' on Indeed search pages to rank and filter postings by relevance score."],

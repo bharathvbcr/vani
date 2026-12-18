@@ -56,6 +56,7 @@ import {
   setButtonHandler, stableElementKey, type OverflowTabindexController,
 } from "./reconcile";
 import { auditForm, jumpToField, pruneUploadedFields, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
+import { computeStepFingerprint, createStepLifecycle } from "./steplifecycle";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
 import { parseCoverGet, type CoverFetch } from "./cover";
@@ -260,10 +261,11 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
   lastUnknown = b
     ? s.refs.filter(r => matches.has(r) && matches.get(r) === null && !r.manual)
     : s.refs.filter(r => bucketOf(r.info, r.manual, b, location.hostname).bucket === "unknown");
-  const audit = auditForm(s.refs);
-  lastAudit = audit;
   const portal = detectPortal(document, location.href);
   lastPortal = portal;
+  stepLifecycle.evaluateScan(computeStepFingerprint(document, s.refs, portal));
+  const audit = auditForm(s.refs);
+  lastAudit = audit;
   // Only a posting actually read from this page is rated: a score for an empty or half-rendered read would look like a verdict.
   const estimate = isReadableJob(job)
     ? evaluateRelevance({ title: job.title, company: job.company, description: job.description, ...(job.location ? { location: job.location } : {}) }, targetProfileFromBank(b))
@@ -3222,9 +3224,12 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
   }
 }
 
+let dispatchStep: (reason: string) => void = () => undefined;
+const stepLifecycle = createStepLifecycle({ onReset: reason => { dispatchStep(reason); } });
+
 if (!window.__vaniApply && !coveredByParent()) {
   window.__vaniApply = true;
-  tracker = createTracker({
+  const trackerOpts: Parameters<typeof createTracker>[0] = {
     doc: document,
     host: location.hostname,
     // A scan's copy (under 2 s old) serves the commit timer's read; an explicit save reads the bank as it is now.
@@ -3240,21 +3245,27 @@ if (!window.__vaniApply && !coveredByParent()) {
     onRoot: root => { if (root.nodeType === 9) wireDocument(root as Document); },
     onResult: r => announce(r),
     onSubmit: () => { void applied?.submitted(); reportStep("submit"); },
+    onAdvanceIntent: label => { stepLifecycle.noteAdvanceIntent(label); },
     onStep: reason => {
-      if (reason === "route change") {
-        panelDismissed = false; // a new page: a panel the owner closed may come back
+      if (reason === "route change") stepLifecycle.noteRouteChange();
+      if (reason === "route change" || reason === "step change") {
+        panelDismissed = false; // a new page or confirmed step: a panel the owner closed may come back
         if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
         clearSubmitUnconfirmed();
+        heldUntil = 0;
+        if (statusMain.startsWith("Filled") || statusMain.startsWith("Saved")) setStatus("");
         resetUploadedFields();
         resumeOffer.resetForRoute(location.href);
       } else if (reason === "hash change") {
         pruneUploadedFields();
       }
-      reportStep("step", reason === "route change");
+      reportStep("step", reason === "route change" || reason === "step change");
     },
     onCorrection: noteCorrection,
     onLearned: fields => reportLearned(fields.map(info => ({ info }))),
-  });
+  };
+  dispatchStep = trackerOpts.onStep!;
+  tracker = createTracker(trackerOpts);
   applied = createAppliedFlow({ send, ui: appliedUi, href: () => location.href });
   if (window.top === window) void applied.resume();
   // Every frame running this answers every message, an empty result included: the
@@ -3285,6 +3296,11 @@ if (!window.__vaniApply && !coveredByParent()) {
     },
     capture: () => capture("saved"),
     clearMarks: () => clearMarks(document),
+    tabUrlChanged: url => {
+      try {
+        if (new URL(url).origin === location.origin) tracker?.notifyUrl(url);
+      } catch { /* ignore malformed url */ }
+    },
     appliedShow: window.top === window ? () => flow.resume() : null,
     scrapeJobs: async () => {
       const crawler = await ensureCrawler();

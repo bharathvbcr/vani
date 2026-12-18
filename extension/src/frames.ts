@@ -218,6 +218,7 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
     ((r as { ok?: unknown }).ok === true || typeof (r as { error?: unknown }).error === "string"),
   attachResume: isFillReply,
   resumeNoted: r => typeof r === "object" && r !== null && "shown" in r,
+  tabUrlChanged: r => typeof r === "object" && r !== null && "ok" in r,
 };
 
 export interface ToFramesOptions {
@@ -590,6 +591,8 @@ export interface ContentHandlers {
   attachResume?(name: string, pdf: string, pickedAt: string): Promise<unknown> | unknown;
   /** The Mac app opened this file in Preview. The name is already checked. */
   resumeNoted?(name: string): void;
+  /** Background tabs.onUpdated URL notification for Safari pushState/replaceState route detection. */
+  tabUrlChanged?(url: string): void;
   /** The fill that held the lock has returned or thrown. Not called when a second fill is rejected. */
   fillSettled?(fillId?: string): void;
   /** Periodic liveness heartbeat while this frame's fill holds `fillClaimed`. */
@@ -690,6 +693,11 @@ export function contentListener(h: ContentHandlers): Listener {
       if (!name || !h.resumeNoted) { sendResponse({ shown: false }); return false; }
       h.resumeNoted(name);
       sendResponse({ shown: true });
+      return false;
+    }
+    if (msg.type === "tabUrlChanged") {
+      try { h.tabUrlChanged?.(msg.url); } catch { /* a route check failure never breaks messaging */ }
+      sendResponse({ ok: true });
       return false;
     }
     if (msg.type === "submitPage") {

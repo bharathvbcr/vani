@@ -66,6 +66,11 @@ export interface TrackerDeps {
    */
   onStep?: (reason: string) => void;
   /**
+   * A non-final advance control (Next, Continue, Save & Continue, Review) was clicked by the user.
+   * Records pending advance intent without triggering an immediate step reset.
+   */
+  onAdvanceIntent?: (label: string) => void;
+  /**
    * Whether an event came from the user. Defaults to `ev.isTrusted === true`; only the DOM test page, which
    * can dispatch nothing but script events, replaces it. The content script never passes it, and a page script
    * cannot reach a content script's arguments, so a page cannot turn it on.
@@ -151,6 +156,8 @@ export interface Tracker {
   retract(field: FieldInfo): void;
   pendingCount(): number;
   observedRoots(): number;
+  /** Notify the tracker of a tab URL update (e.g. from background tabs.onUpdated in Safari where window.navigation is absent). */
+  notifyUrl(href?: string): void;
   dispose(): void;
 }
 
@@ -862,7 +869,10 @@ export function createTracker(d: TrackerDeps): Tracker {
       const label = (adv.textContent || "advance").trim().toLowerCase().slice(0, 40);
       void flushByUser(label, final);
       if (final) d.onSubmit?.();
-      else try { d.onStep?.(label); } catch { /* a reporting failure must not stop the capture */ }
+      else {
+        try { d.onAdvanceIntent?.(label); } catch { /* a reporting failure must not stop the capture */ }
+        try { d.onStep?.(label); } catch { /* a reporting failure must not stop the capture */ }
+      }
       return;
     }
     if (t.closest("[role=option], [role=radio], [role=checkbox], [role=switch], [aria-pressed], input[type=radio], input[type=checkbox], label")) commitSoon(150, true);
@@ -1008,6 +1018,10 @@ export function createTracker(d: TrackerDeps): Tracker {
     retract(field) { pending.delete(keyOf(field)); },
     pendingCount: () => pending.size,
     observedRoots: () => observers.size,
+    notifyUrl(href?: string) {
+      if (disposed) return;
+      checkRoute(href ?? win.location.href);
+    },
     dispose() {
       disposed = true;
       offPass();
