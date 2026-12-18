@@ -83,6 +83,12 @@ func TestKeepAcrossEdit(t *testing.T) {
 			func() posting.Posting { p := editPost(plain); p.Title = "Software Engineer (NET)"; return p }(), false},
 		{"title Staff+ to Staff kept", func() posting.Posting { p := editPost(plain); p.Title = "Staff+ Software Engineer"; return p }(),
 			func() posting.Posting { p := editPost(plain); p.Title = "Staff Software Engineer"; return p }(), true},
+		{"title work-mode changed remote to onsite", func() posting.Posting { p := editPost(plain); p.Title = "Software Engineer (Remote)"; return p }(),
+			func() posting.Posting { p := editPost(plain); p.Title = "Software Engineer (On-Site)"; return p }(), false},
+		{"title work-mode tag added", func() posting.Posting { p := editPost(plain); p.Title = "Software Engineer"; return p }(),
+			func() posting.Posting { p := editPost(plain); p.Title = "Software Engineer - Hybrid"; return p }(), false},
+		{"title work-mode tag formatting kept", func() posting.Posting { p := editPost(plain); p.Title = "Software Engineer (Remote)"; return p }(),
+			func() posting.Posting { p := editPost(plain); p.Title = "Software Engineer - Remote"; return p }(), true},
 		{"location changed", editPost(plain), func() posting.Posting { p := editPost(plain); p.Location = "Austin, TX"; return p }(), false},
 		{"pay line is not board text", editPost(replaced), editPost("Pay range: USD 1 – 2 per year\n\n" + plain), true},
 	}

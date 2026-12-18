@@ -120,6 +120,15 @@ func staleAnnotations(a map[string]string) map[string]string {
 	return out
 }
 
+// sameContentInvalidates reports whether a same-content relisting changes a
+// triage-relevant field (triageInputsChanged) on a non-dropped record that
+// carries derived triage or scoring annotations.
+func sameContentInvalidates(rec ledger.Record, relist posting.Posting) bool {
+	return rec.Status != posting.Dropped &&
+		len(staleAnnotations(rec.Annotations)) > 0 &&
+		triageInputsChanged(rec.Posting, relist)
+}
+
 // hasPendingReopen reports whether k waits for a sighting.
 func (rc *Reconciler) hasPendingReopen(k posting.Key) bool {
 	_, ok := rc.reopen.pending(k)
@@ -398,6 +407,22 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				break
 			}
 			s.Reopened++
+		case sameContentInvalidates(rec, relist):
+			// Same description text, but a triage-relevant field (role title,
+			// title work-mode tag, location or remote flag) changed on a
+			// non-dropped record carrying derived annotations: invalidate stale
+			// triage/scoring results and return to Live across all same-content
+			// paths (Dead, MissedRuns, restore, rendered, re-dated, refreshed).
+			ann := clearMissMarks(staleAnnotations(rec.Annotations))
+			ann[DescHashKey] = hash
+			ann[DiedFromKey] = ""
+			e := ledger.Event{V: ledger.SchemaVersion, At: now, SeenAt: now, Key: p.Key, Status: posting.Live, Posting: &relist,
+				Annotations: ann, Reason: "changed"}
+			clearLegacyScrapeSeenAt(&e, rec)
+			if err := l.Append(ctx, e); err != nil {
+				return s, err
+			}
+			s.Changed++
 		case rec.Status == posting.Dead:
 			// Same content, listed again: its annotations still hold, so it goes
 			// back to the status it died in (a digested posting is not triaged or
@@ -466,12 +491,10 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			}
 			s.Redated++
 		case rec.Status != posting.Dropped && refreshFields(rec.Posting, relist):
-			// Same content with other display fields (an adapter that learned
-			// a posting's other places or its remote flag): the stored posting
-			// takes them and keeps its status and annotations, as a re-render
-			// does. The title stays, being what triage and the title rules
-			// read; a title-only change waits for the text to change.
-			relist.Title = rec.Posting.Title
+			// Same content with updated display fields (or cosmetic title or
+			// location formatting that leaves triageInputsChanged false, or any
+			// field update on a record with no derived annotations yet): the
+			// stored posting takes them and keeps its status and annotations.
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, SeenAt: now, Key: p.Key, Status: rec.Status, Posting: &relist,
 				Reason: "refreshed"}
 			clearLegacyScrapeSeenAt(&e, rec)
@@ -642,15 +665,12 @@ func relisted(stored, listed posting.Posting, full bool) posting.Posting {
 }
 
 // refreshFields reports whether relist, a same-content relisting, changes a
-// display field of stored: where the posting is (Location, Remote), how it is
-// filed and reached (Department, URL, ApplyURL) and whose it is (Company, a
-// board's configured name), and what its application form asks (Form: a form
-// read for the first time, or one that changed). Not compared: Title (triage
-// and the title drop rules read it), PostedAt (never moved), UpdatedAt and
-// SeenAt (they move on every re-save and run, and would write an event each
-// time).
+// display or metadata field of stored: Title, Location, Remote, Department,
+// URL, ApplyURL, Company, or Form (a form read for the first time, or one that
+// changed). Not compared: PostedAt (never moved), UpdatedAt and SeenAt (they
+// move on every re-save and run, and would write an event each time).
 func refreshFields(stored, relist posting.Posting) bool {
-	return stored.Location != relist.Location || stored.Remote != relist.Remote ||
+	return stored.Title != relist.Title || stored.Location != relist.Location || stored.Remote != relist.Remote ||
 		stored.Department != relist.Department || stored.URL != relist.URL ||
 		stored.ApplyURL != relist.ApplyURL || stored.Company != relist.Company ||
 		!stored.Form.Equal(relist.Form)
