@@ -48,10 +48,50 @@ func readKey(p posting.Posting, modelID string) string {
 }
 
 type readEntry struct {
-	done chan struct{}
-	ok   bool
-	ans  decide.Answer
-	from posting.Key
+	done    chan struct{}
+	ok      bool
+	ans     decide.Answer
+	from    posting.Key
+	escBusy chan struct{} // non-nil while a worker runs post-cache escalation for this key
+}
+
+// cloneAnswer returns a copy of a with independent Slots and Shadow maps so
+// ReadCache entries are never mutated or raced on by callers.
+func cloneAnswer(a decide.Answer) decide.Answer {
+	out := a
+	if a.Slots != nil {
+		out.Slots = make(map[string]decide.SlotReading, len(a.Slots))
+		for k, v := range a.Slots {
+			out.Slots[k] = v
+		}
+	}
+	if a.Shadow != nil {
+		out.Shadow = make(map[string]decide.SlotReading, len(a.Shadow))
+		for k, v := range a.Shadow {
+			out.Shadow[k] = v
+		}
+	}
+	return out
+}
+
+// mergeEscalateShadows copies non-outage escalate shadow readings from src
+// into dst.Shadow. When overwrite is false, existing slots in dst.Shadow are
+// preserved; when true, fresher readings from src replace them.
+func mergeEscalateShadows(dst *decide.Answer, src decide.Answer, overwrite bool) {
+	for slot, sh := range src.Shadow {
+		if slotBackend(decide.Answer{}, sh) != escalateShadowBackend || sh.Reading == "" || outageReading(sh.Reading) {
+			continue
+		}
+		if !overwrite && dst.Shadow != nil {
+			if _, exists := dst.Shadow[slot]; exists {
+				continue
+			}
+		}
+		if dst.Shadow == nil {
+			dst.Shadow = make(map[string]decide.SlotReading, len(src.Shadow))
+		}
+		dst.Shadow[slot] = sh
+	}
 }
 
 // ReadCache lets a posting reuse the triage reading of one that matches it on
@@ -167,7 +207,12 @@ func (c *ReadCache) seed(l ledger.Ledger, modelID string) {
 				descHash = rec.Posting.DescriptionHash()
 			}
 			k := readKeyFromHash(descHash, rec.Posting.Title, rec.Posting.Location, modelID)
-			if _, dup := staged[k]; dup {
+			if prev, dup := staged[k]; dup {
+				// Keep the first matching record's primary reading and from key,
+				// while inheriting any non-outage escalate shadows recorded on
+				// later matching postings (e.g. after escalation was enabled or
+				// max_per_run reset in a later run).
+				mergeEscalateShadows(&prev.ans, answerFromAnnotations(rec.Annotations), false)
 				continue
 			}
 			done := make(chan struct{})
@@ -213,12 +258,66 @@ func (c *ReadCache) lookup(ctx context.Context, l ledger.Ledger, self posting.Ke
 		case <-ctx.Done():
 			return decide.Answer{}, "", false, false, ctx.Err()
 		}
-		if e.ok {
-			if e.from == self {
+		c.mu.Lock()
+		okEntry, from, ans := e.ok, e.from, decide.Answer{}
+		if okEntry && from != self {
+			ans = cloneAnswer(e.ans)
+		}
+		c.mu.Unlock()
+		if okEntry {
+			if from == self {
 				return decide.Answer{}, "", false, false, nil
 			}
-			return e.ans, e.from, true, false, nil
+			return ans, from, true, false, nil
 		}
+	}
+}
+
+// escalate serializes post-cache escalation per cache key so identical postings
+// hitting ReadCache concurrently do not issue duplicate escalation calls. Any
+// non-outage escalate shadow readings produced by fn are merged back into the
+// cached entry for subsequent waiters and hits in the same run.
+func (c *ReadCache) escalate(ctx context.Context, key string, base decide.Answer, fn func(context.Context, decide.Answer) decide.Answer) decide.Answer {
+	for {
+		c.mu.Lock()
+		e := c.entries[key]
+		if e == nil || !e.ok {
+			c.mu.Unlock()
+			return fn(ctx, base)
+		}
+		if e.escBusy != nil {
+			wait := e.escBusy
+			c.mu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return cloneAnswer(base)
+			}
+		}
+		cur := cloneAnswer(e.ans)
+		busy := make(chan struct{})
+		e.escBusy = busy
+		c.mu.Unlock()
+
+		var (
+			got  decide.Answer
+			done bool
+		)
+		func() {
+			defer func() {
+				c.mu.Lock()
+				if done {
+					mergeEscalateShadows(&e.ans, got, true)
+				}
+				e.escBusy = nil
+				close(busy)
+				c.mu.Unlock()
+			}()
+			got = fn(ctx, cur)
+			done = true
+		}()
+		return got
 	}
 }
 
@@ -237,17 +336,10 @@ func (c *ReadCache) finish(key string, self posting.Key, ans decide.Answer, ok b
 	default:
 	}
 	if ok {
-		var esc map[string]decide.SlotReading
-		for slot, sh := range ans.Shadow {
-			if slotBackend(decide.Answer{}, sh) == escalateShadowBackend && sh.Reading != "" && !outageReading(sh.Reading) {
-				if esc == nil {
-					esc = map[string]decide.SlotReading{}
-				}
-				esc[slot] = sh
-			}
-		}
-		ans.Shadow = esc
-		e.ok, e.ans, e.from = true, ans, self
+		stored := cloneAnswer(ans)
+		stored.Shadow = nil
+		mergeEscalateShadows(&stored, ans, true)
+		e.ok, e.ans, e.from = true, stored, self
 	} else {
 		delete(c.entries, key)
 	}

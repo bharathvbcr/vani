@@ -425,8 +425,9 @@ func TestDropPolicyIgnoresEscalatedReadings(t *testing.T) {
 	})
 }
 
-// With decide.escalate off the triager's Decider is the plain router itself,
-// not a wrapper; with it on it is the escalator over that router.
+// With decide.escalate off no post-cache escalator is installed and the
+// triager's Decider is the plain router; with it on the triager's Decider stays
+// the plain router while Funnel.Escalate carries the post-cache *escalator.
 func TestEscalatorIsInstalledOnlyWhenEnabled(t *testing.T) {
 	cfg := reasonsConfig(t)
 	cfg.LLM = config.LLM{Provider: "anthropic", Model: "claude-opus-5-5", InputNanoUSDPerToken: 4000, OutputNanoUSDPerToken: 20000}
@@ -439,11 +440,17 @@ func TestEscalatorIsInstalledOnlyWhenEnabled(t *testing.T) {
 	if _, ok := r.Triager.(*jdtriage.Triager).D.(*decide.Router); !ok {
 		t.Fatalf("disabled: decider is %T, want the plain *decide.Router", r.Triager.(*jdtriage.Triager).D)
 	}
+	if r.Funnel.Escalate != nil || escalatorOf(r) != nil {
+		t.Fatalf("disabled: Funnel.Escalate = %T, want nil", r.Funnel.Escalate)
+	}
 
 	cfg.Decide.Escalate = &config.Escalate{Enabled: false}
 	r, _ = runnerFor(t, cfg, t.TempDir())
 	if _, ok := r.Triager.(*jdtriage.Triager).D.(*decide.Router); !ok {
-		t.Fatal("escalate.enabled=false installed a wrapper")
+		t.Fatal("escalate.enabled=false installed a wrapper on Triager.D")
+	}
+	if r.Funnel.Escalate != nil || escalatorOf(r) != nil {
+		t.Fatalf("escalate.enabled=false installed Funnel.Escalate %T", r.Funnel.Escalate)
 	}
 
 	cfg.Decide.Escalate = &config.Escalate{Enabled: true}
@@ -455,12 +462,15 @@ func TestEscalatorIsInstalledOnlyWhenEnabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, _ = runnerFor(t, cfg, t.TempDir())
-	esc, ok := r.Triager.(*jdtriage.Triager).D.(*escalator)
-	if !ok {
-		t.Fatalf("enabled: decider is %T, want *escalator", r.Triager.(*jdtriage.Triager).D)
+	if _, ok := r.Triager.(*jdtriage.Triager).D.(*decide.Router); !ok {
+		t.Fatalf("enabled: Triager.D is %T, want plain *decide.Router (decoupled from escalation)", r.Triager.(*jdtriage.Triager).D)
 	}
-	if _, ok := esc.primary.(*decide.Router); !ok {
-		t.Fatalf("the escalator wraps %T, want the router", esc.primary)
+	esc, ok := r.Funnel.Escalate.(*escalator)
+	if !ok || esc == nil {
+		t.Fatalf("enabled: Funnel.Escalate is %T, want *escalator", r.Funnel.Escalate)
+	}
+	if escalatorOf(r) != esc {
+		t.Fatalf("escalatorOf(r) = %p, want %p", escalatorOf(r), esc)
 	}
 	if esc.belowP != config.DefaultEscalateBelowP || esc.maxRun != config.DefaultEscalateMaxPerRun {
 		t.Fatalf("defaults: below_p %v max %d", esc.belowP, esc.maxRun)
@@ -468,7 +478,7 @@ func TestEscalatorIsInstalledOnlyWhenEnabled(t *testing.T) {
 	below, max := 0.3, 7
 	cfg.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &below, MaxPerRun: &max}
 	r, _ = runnerFor(t, cfg, t.TempDir())
-	esc = r.Triager.(*jdtriage.Triager).D.(*escalator)
+	esc = r.Funnel.Escalate.(*escalator)
 	if esc.belowP != 0.3 || esc.maxRun != 7 {
 		t.Fatalf("configured: below_p %v max %d", esc.belowP, esc.maxRun)
 	}
@@ -501,5 +511,60 @@ func TestEscalatesDomainFitAndSkipsCategory(t *testing.T) {
 	}
 	if _, hasCat := got.Shadow["category"]; hasCat {
 		t.Fatalf("category must not be escalated: %+v", got.Shadow)
+	}
+}
+
+func TestEscalateValidatesCachedShadowByModel(t *testing.T) {
+	p := posting.Posting{Key: "k1", Title: "Engineer", Description: "Build inference systems. Fully remote."}
+	q := jdtriage.Question(p)
+	base := primaryFor(q, map[string]float64{
+		"role_fit":    0.2,
+		"sponsorship": 0.2,
+		"work_mode":   0.2,
+		"seniority":   0.2,
+	})
+	base.Shadow = map[string]decide.SlotReading{
+		// Matching active model -> skip.
+		"role_fit": {
+			Reading: decide.Answered,
+			Value:   "adjacent",
+			Detail:  pipeline.TagModel("backend="+escalateName, testTierModel),
+		},
+		// Stale model -> must re-escalate.
+		"sponsorship": {
+			Reading: decide.Answered,
+			Value:   "sponsors",
+			Detail:  pipeline.TagModel("backend="+escalateName, "claude-haiku-old"),
+		},
+		// Outage reading -> must re-escalate.
+		"work_mode": {
+			Reading: decide.Unavailable,
+			Detail:  pipeline.TagModel("backend="+escalateName, testTierModel),
+		},
+		// Non-escalation shadow -> preserve.
+		"seniority": {
+			Reading: decide.Answered,
+			Value:   "senior",
+			Detail:  "backend=lappi",
+		},
+	}
+
+	f := &escFake{}
+	e, _, _ := testEscalator(t, nil, f, 0.5, 200)
+	got := e.Escalate(context.Background(), p, base)
+
+	if f.calls.Load() != 1 || !reflect.DeepEqual(f.asked, [][]string{{"sponsorship", "work_mode"}}) {
+		t.Fatalf("asked %v in %d call(s), want [sponsorship work_mode] once", f.asked, f.calls.Load())
+	}
+	if got.Shadow["role_fit"].Value != "adjacent" {
+		t.Fatalf("valid matching-model shadow was overwritten: %+v", got.Shadow["role_fit"])
+	}
+	if got.Shadow["seniority"].Detail != "backend=lappi" {
+		t.Fatalf("non-escalation shadow was overwritten: %+v", got.Shadow["seniority"])
+	}
+	for _, slot := range []string{"sponsorship", "work_mode"} {
+		if gotModel := pipeline.SlotModel(got.Shadow[slot]); gotModel != testTierModel || got.Shadow[slot].Reading != decide.Answered {
+			t.Fatalf("%s shadow = %+v, want answered under %s", slot, got.Shadow[slot], testTierModel)
+		}
 	}
 }
