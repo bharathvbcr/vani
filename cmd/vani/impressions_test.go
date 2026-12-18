@@ -14,7 +14,9 @@ import (
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/feedback"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
+	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -118,6 +120,39 @@ func TestRecordImpressions(t *testing.T) {
 	}
 	if err := recordImpressions(ctx, blocked, time.Now(), "2026-10-20", shown[:1]); err == nil {
 		t.Fatal("an unwritable log reported success")
+	}
+}
+
+// A saved role later dropped by ApplyExclusions keeps prior model triage
+// annotations, yet both digest.RenderShown and recordImpressions must persist
+// exclude:<field> as DropReason instead of blaming the prior model.
+func TestRecordImpressionsPersistsExclusionDropReason(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
+	rec := ledger.Record{
+		Key:       "gh:a:excluded-saved",
+		Status:    posting.Dropped,
+		FirstSeen: at.Add(-24 * time.Hour),
+		Posting:   posting.Posting{Key: "gh:a:excluded-saved", Title: "Staff Engineer", Company: "Initech", PostedAt: at.Add(-24 * time.Hour)},
+		Annotations: map[string]string{
+			"triage.backend":          "liquid/d1-ultra",
+			"triage.role_fit":         "mismatch_domain",
+			"triage.role_fit.backend": "liquid/d1-ultra",
+			pipeline.AnnExcluded:      `excluded: company is "Initech"`,
+		},
+	}
+	m := map[posting.Key]marks.Mark{rec.Key: marks.Saved}
+	rules := []jobinsight.DropRule{{Slot: "role_fit", Values: []string{"mismatch_domain"}}}
+	_, _, shown := digest.RenderShown([]ledger.Record{rec}, m, at, digest.Counts{}, digest.Options{Rules: rules})
+	if len(shown) != 1 || shown[0].DropClass != "exclude:company" {
+		t.Fatalf("shown = %+v, want 1 row with DropClass exclude:company", shown)
+	}
+	if err := recordImpressions(context.Background(), dir, at, "2026-10-20", shown); err != nil {
+		t.Fatal(err)
+	}
+	got := readImpressions(t, dir)
+	if len(got.Rows) != 1 || got.Rows[0].DropReason != "exclude:company" {
+		t.Fatalf("impressions = %+v, want DropReason exclude:company", got.Rows)
 	}
 }
 
