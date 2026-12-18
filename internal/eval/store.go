@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,11 +41,12 @@ const (
 
 // Entry is one labels.jsonl line: the human's reading of one posting.
 type Entry struct {
-	V          int               `json:"v"`
-	Key        posting.Key       `json:"key"`
-	Labels     map[string]string `json:"labels"`
-	TextSHA256 string            `json:"text_sha256,omitempty"`
-	LabeledAt  time.Time         `json:"labeled_at"`
+	V              int               `json:"v"`
+	Key            posting.Key       `json:"key"`
+	Labels         map[string]string `json:"labels"`
+	TextSHA256     string            `json:"text_sha256,omitempty"`
+	LabeledAt      time.Time         `json:"labeled_at"`
+	FirstLabeledAt time.Time         `json:"first_labeled_at,omitzero"`
 	// Source and PSelect belong to a would_apply label (see WouldApply): the
 	// sampling stratum the posting was drawn from ("decile:10",
 	// "dropped:title:role_fit") or SourceManual, and the posting's inclusion
@@ -307,6 +309,13 @@ func Merge(prev, next Entry) Entry {
 	if out.TextSHA256 == "" || keptSlots {
 		out.TextSHA256 = prev.TextSHA256
 	}
+	first := prev.FirstLabeledAt
+	if first.IsZero() {
+		first = prev.LabeledAt
+	}
+	if !first.IsZero() {
+		out.FirstLabeledAt = first
+	}
 	return out
 }
 
@@ -397,6 +406,18 @@ func (s *Store) update(key posting.Key, fn func(prev Entry, exists bool) (Entry,
 	if l.LabeledAt.IsZero() {
 		l.LabeledAt = s.now().UTC()
 	}
+	if exists {
+		first := prev.FirstLabeledAt
+		if first.IsZero() {
+			first = prev.LabeledAt
+		}
+		if !first.IsZero() {
+			l.FirstLabeledAt = first
+		}
+	}
+	if l.FirstLabeledAt.IsZero() {
+		l.FirstLabeledAt = l.LabeledAt
+	}
 	if err := l.Validate(); err != nil {
 		return err
 	}
@@ -442,24 +463,34 @@ func (s *Store) appendJSONLLine(path string, line []byte) error {
 	return f.Close()
 }
 
-// Labels reads labels.jsonl; the latest line per key wins. Lines that are not
-// valid labels (a torn tail, a hand edit) are skipped and counted, never
-// silently merged. A missing file is an empty set; a missing store is an
-// error, so a report built without one says its labels could not be read
-// rather than showing an empty, valid-looking table.
-func (s *Store) Labels() (map[posting.Key]Entry, int, error) {
+// LabelHistory is the folded view of one posting key across every valid line
+// in labels.jsonl: the latest Entry, the earliest effective first-labeled
+// timestamp (FirstLabeledAt when set, else LabeledAt), and every distinct
+// non-empty TextSHA256 seen for the key in sorted order.
+type LabelHistory struct {
+	Latest         Entry
+	FirstLabeledAt time.Time
+	TextSHA256s    []string
+}
+
+// LabelHistories reads labels.jsonl and folds each key across all valid lines,
+// returning its latest Entry, earliest first-labeled timestamp, and distinct
+// labelled text_sha256 values. Malformed lines are skipped and counted, as in
+// Labels.
+func (s *Store) LabelHistories() (map[posting.Key]LabelHistory, int, error) {
 	if s == nil {
 		return nil, 0, errors.New("eval: no label store")
 	}
 	f, err := atomicfile.Open(s.labelsPath())
 	if errors.Is(err, os.ErrNotExist) {
-		return map[posting.Key]Entry{}, 0, nil
+		return map[posting.Key]LabelHistory{}, 0, nil
 	}
 	if err != nil {
 		return nil, 0, fmt.Errorf("eval: open labels: %w", err)
 	}
 	defer f.Close()
-	out := map[posting.Key]Entry{}
+	out := map[posting.Key]LabelHistory{}
+	hashes := map[posting.Key]map[string]struct{}{}
 	bad := 0
 	br := bufio.NewReaderSize(f, 64<<10)
 	for {
@@ -469,16 +500,68 @@ func (s *Store) Labels() (map[posting.Key]Entry, int, error) {
 			if tooLong || json.Unmarshal([]byte(line), &l) != nil || l.V != SchemaVersion || l.Validate() != nil {
 				bad++
 			} else {
-				out[l.Key] = l
+				h := out[l.Key]
+				h.Latest = l
+				cand := l.FirstLabeledAt
+				if cand.IsZero() {
+					cand = l.LabeledAt
+				}
+				if !cand.IsZero() {
+					cand = cand.UTC()
+					if h.FirstLabeledAt.IsZero() || cand.Before(h.FirstLabeledAt) {
+						h.FirstLabeledAt = cand
+					}
+				}
+				out[l.Key] = h
+				if l.TextSHA256 != "" {
+					set := hashes[l.Key]
+					if set == nil {
+						set = map[string]struct{}{}
+						hashes[l.Key] = set
+					}
+					set[l.TextSHA256] = struct{}{}
+				}
 			}
 		}
 		if err == io.EOF {
+			for k, set := range hashes {
+				h := out[k]
+				list := make([]string, 0, len(set))
+				for sha := range set {
+					list = append(list, sha)
+				}
+				slices.Sort(list)
+				h.TextSHA256s = list
+				out[k] = h
+			}
 			return out, bad, nil
 		}
 		if err != nil {
 			return nil, bad, fmt.Errorf("eval: read labels: %w", err)
 		}
 	}
+}
+
+// Labels reads labels.jsonl; the latest line per key wins, while FirstLabeledAt
+// carries the earliest effective label timestamp across the key's history.
+// Lines that are not valid labels (a torn tail, a hand edit) are skipped and
+// counted, never silently merged. A missing file is an empty set; a missing
+// store is an error, so a report built without one says its labels could not
+// be read rather than showing an empty, valid-looking table.
+func (s *Store) Labels() (map[posting.Key]Entry, int, error) {
+	hist, bad, err := s.LabelHistories()
+	if err != nil {
+		return nil, bad, err
+	}
+	out := make(map[posting.Key]Entry, len(hist))
+	for k, h := range hist {
+		e := h.Latest
+		if !h.FirstLabeledAt.IsZero() && (e.FirstLabeledAt.IsZero() || h.FirstLabeledAt.Before(e.FirstLabeledAt)) {
+			e.FirstLabeledAt = h.FirstLabeledAt
+		}
+		out[k] = e
+	}
+	return out, bad, nil
 }
 
 // LabelsAt reads the labels in labelDir as Labels does, for a caller that must
