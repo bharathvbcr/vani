@@ -404,14 +404,16 @@ func diverse(recs []ledger.Record, co *samecompany.Companies) []jobinsight.Diver
 // under Saved), verified active, within maxAge (Top open's cap, read the same
 // way: a role older than that is likely filled, and its p_select counts only
 // the roles inside it), and none in skip, each pool ordered by a hash of the
-// date and the key: random to the ranking, the same for a given day.
+// date and the key: random to the ranking, the same for a given day. Roles
+// dropped by deterministic user exclusion rules are never sampled into
+// explore:dropped so recall auditing focuses on title and model drops.
 func explore(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.Time, skip map[posting.Key]bool, belowFold, dropped int, vis pipeline.VisibilityOptions, maxAge time.Duration) []explored {
 	var fold, drop []ledger.Record
 	for _, r := range recs {
 		switch {
 		case r.Status == posting.Digested && m[r.Key] == marks.None && !skip[r.Key] && pipeline.IsActiveForSurface(r, vis) && !topOpenTooOld(r, vis.Now, maxAge):
 			fold = append(fold, r)
-		case r.Status == posting.Dropped && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !topOpenTooOld(r, vis.Now, maxAge):
+		case r.Status == posting.Dropped && m[r.Key] == marks.None && !pipeline.Excluded(r) && strings.TrimSpace(r.Annotations[ledger.AnnTriagePrefix+"backend"]) != pipeline.ExcludeBackend && pipeline.IsActiveForSurface(r, vis) && !topOpenTooOld(r, vis.Now, maxAge):
 			drop = append(drop, r)
 		}
 	}
@@ -447,15 +449,20 @@ type explored struct {
 }
 
 // DropClass names why a dropped record was dropped, from its triage
-// annotations (the folded record keeps no event reason): the backend that read
-// it ("title" for a title reading) and the slot of the first drop rule its
-// readings match, as "title:role_fit". It never names the rule's value: rule
-// values can reveal the owner's work authorization (rankconfig.go), and the
-// class reaches the digest and the feedback log. "" for a record that is not
-// dropped.
+// annotations (the folded record keeps no event reason): an exclusion drop
+// (at triage or by ApplyExclusions) is "exclude:<field>" via
+// eval.ExclusionDropClass, checked first so earlier model readings are not
+// blamed; otherwise the backend that read it ("title" for a title reading) and
+// the slot of the first drop rule its readings match, as "title:role_fit". It
+// never names the rule's value: rule values can reveal the owner's work
+// authorization (rankconfig.go), and the class reaches the digest and the
+// feedback log. "" for a record that is not dropped.
 func DropClass(r ledger.Record, rules []jobinsight.DropRule) string {
 	if r.Status != posting.Dropped {
 		return ""
+	}
+	if cls, ok := eval.ExclusionDropClass(r); ok {
+		return cls
 	}
 	backend := token(r.Annotations[ledger.AnnTriagePrefix+"backend"])
 	if backend == "" {

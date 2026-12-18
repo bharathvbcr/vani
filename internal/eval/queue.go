@@ -67,16 +67,35 @@ func ResolveAuditCell(source, currentCell, legacyCell string) (cell string, rena
 	return source, false
 }
 
+// ExclusionDropClass names why an exclusion dropped r ("exclude:<field>",
+// including "exclude:location_unrecognised" and "exclude:other") and reports
+// whether r was dropped by an exclusion (at triage or by ApplyExclusions).
+// It returns ("", false) when r is not dropped or not an exclusion drop.
+// The matched rule value is never kept in the returned class.
+func ExclusionDropClass(r ledger.Record) (string, bool) {
+	if r.Status != posting.Dropped {
+		return "", false
+	}
+	why := strings.TrimSpace(r.Annotations[AnnExcludeMatched])
+	backend := strings.TrimSpace(r.Annotations[ledger.AnnTriagePrefix+"backend"])
+	if why == "" && backend != ExcludeBackend {
+		return "", false
+	}
+	return "exclude:" + excludeField(why), true
+}
+
 func dropClass(r ledger.Record, rules []DropRule, exclusions bool) string {
 	if r.Status != posting.Dropped {
 		return ""
 	}
-	backend := r.Annotations[ledger.AnnTriagePrefix+"backend"]
 	// An exclusion is checked first: ApplyExclusions keeps the readings a
 	// model made before it, and those must not be credited with its drop.
-	if why := strings.TrimSpace(r.Annotations[AnnExcludeMatched]); exclusions && (why != "" || strings.TrimSpace(backend) == ExcludeBackend) {
-		return "exclude:" + excludeField(why)
+	if exclusions {
+		if cls, ok := ExclusionDropClass(r); ok {
+			return cls
+		}
 	}
+	backend := r.Annotations[ledger.AnnTriagePrefix+"backend"]
 	for _, rule := range rules {
 		v := strings.TrimSpace(r.Annotations[ledger.AnnTriagePrefix+rule.Slot])
 		if v == "" {
