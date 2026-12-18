@@ -213,26 +213,16 @@ struct RetriageSection: View {
     @ViewBuilder
     private func failureView(_ failure: RetriageFailure) -> some View {
         if let text = RetriagePresentation.errorText(for: failure) {
-            VStack(alignment: .leading, spacing: 6) {
-                Label {
-                    Text(verbatim: text.message).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                }
-                if let cost = text.costNote {
-                    Text(verbatim: cost).font(.callout).fixedSize(horizontal: false, vertical: true)
-                }
-                HStack {
-                    if text.canRetry {
-                        Button("Retry") { retriage.retry() }
-                            .accessibilityIdentifier("retriage.retry")
-                            .help("Ask for the cost again. You confirm before anything is spent.")
-                    }
-                    Button("Dismiss") { retriage.dismiss() }
-                        .accessibilityIdentifier("retriage.dismiss")
-                }
-            }
-            .accessibilityElement(children: .contain)
+            InlineErrorBanner(
+                error: UserFacingError(
+                    message: text.message,
+                    canRetry: text.canRetry,
+                    recoveryHint: text.costNote
+                ),
+                announce: false,
+                onRetry: text.canRetry ? { retriage.retry() } : nil,
+                onDismiss: { retriage.dismiss() }
+            )
             .accessibilityIdentifier("retriage.error")
         }
     }

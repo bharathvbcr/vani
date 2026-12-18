@@ -566,4 +566,30 @@ final class PipelineModelUnverifiedAttackTests: XCTestCase {
         XCTAssertNil(m.runError)
         XCTAssertFalse(m.runInProgress)
     }
+
+    func testPipelineModelGatesBackgroundRefreshAndAnnouncesInteractiveAndRunErrorTransitions() async throws {
+        var announcements: [String] = []
+        let coordinator = FeedbackCoordinator(
+            announcer: AccessibilityAnnouncer { message, _ in announcements.append(message) },
+            isVoiceOverEnabled: { false },
+            observesVoiceOverChanges: false
+        )
+        let f = try PipelineFixture(self, mode: "refused", lastRun: oldRun)
+        let m = try model(f)
+        m.feedback = coordinator
+
+        // Non-interactive background polling must stay silent.
+        await m.refresh(interactive: false)
+        XCTAssertTrue(announcements.isEmpty, "non-interactive refresh must not interrupt VoiceOver: \(announcements)")
+
+        // Interactive refresh announces completion.
+        await m.refresh(interactive: true)
+        XCTAssertEqual(announcements, ["Pipeline status refreshed."])
+
+        // Refused manual run announces runError once.
+        announcements.removeAll()
+        await m.startRun(ManualRunOptions(noDigest: true))
+        try await eventually("the refused exit") { m.manualRun == nil && !m.startingRun && m.runError != nil }
+        XCTAssertTrue(announcements.contains { $0.contains("another vani holds it") }, "expected runError announcement, got \(announcements)")
+    }
 }

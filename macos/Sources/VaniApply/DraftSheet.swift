@@ -5,6 +5,7 @@ import VaniApplyKit
 /// save it as a review-flagged answer.
 struct DraftSheet: View {
     @Environment(AppModel.self) private var model
+    @Environment(FeedbackCoordinator.self) private var feedback: FeedbackCoordinator?
     @Environment(\.dismiss) private var dismiss
     @State private var question = ""
     @State private var company = ""
@@ -105,7 +106,9 @@ struct DraftSheet: View {
         let reply = await model.draft(DraftRequest(question: question, job: job, maxWords: words))
         if let text = reply.draft {
             draft = text
-            status = "Drafted with \(reply.model ?? "Claude") from \(reply.evidence_items ?? 0) knowledge-base entries."
+            let draftStatus = "Drafted with \(reply.model ?? "Claude") from \(reply.evidence_items ?? 0) knowledge-base entries."
+            status = draftStatus
+            feedback?.announceStatus(draftStatus)
         } else {
             errorMessage = message(for: reply)
         }

@@ -72,6 +72,7 @@ final class PipelineModel {
     private let launcher: () -> ManualRunLauncher?
     /// Announces each finished run once (RunNotice); nil posts nothing.
     private let announcer: RunAnnouncer?
+    @ObservationIgnored var feedback: FeedbackCoordinator?
     private let defaults: UserDefaults
     private var generation = 0
     /// Callers whose read was superseded, waiting for the newer read that owns the result.
@@ -86,11 +87,12 @@ final class PipelineModel {
     private var exitingRun: LaunchedJob?
 
     init(client: @escaping () -> PipelineClient, launcher: @escaping () -> ManualRunLauncher? = { nil },
-         announcer: RunAnnouncer? = nil, defaults: UserDefaults = .standard) {
+         announcer: RunAnnouncer? = nil, defaults: UserDefaults = .standard, feedback: FeedbackCoordinator? = nil) {
         self.client = client
         self.launcher = launcher
         self.announcer = announcer
         self.defaults = defaults
+        self.feedback = feedback
     }
 
     /// The overall state for the sidebar: a vani that cannot answer is a problem.
@@ -138,7 +140,7 @@ final class PipelineModel {
         let c = client()
         let result = await BlockingWork.run { try c.status() }
         guard gen == generation else { return .superseded } // a newer read superseded this one
-        let outcome = apply(result)
+        let outcome = apply(result, interactive: interactive)
         let waiting = settleWaiters
         settleWaiters = []
         for w in waiting { w.resume(returning: outcome) }
@@ -151,7 +153,7 @@ final class PipelineModel {
         await withCheckedContinuation { settleWaiters.append($0) }
     }
 
-    private func apply(_ result: Result<PipelineStatus, Error>) -> ReadOutcome {
+    private func apply(_ result: Result<PipelineStatus, Error>, interactive: Bool) -> ReadOutcome {
         loading = false
         checkedAt = Date()
         switch result {
@@ -164,12 +166,18 @@ final class PipelineModel {
                 runUnverifiedSince = nil
             }
             announcer?.consider(s.lastRun, stateDir: s.stateDir)
+            if interactive {
+                feedback?.announceStatus("Pipeline status refreshed.")
+            }
             return .applied
         case let .failure(err):
             // Keep the last good status on screen, marked stale by the error banner.
             let mapped = UserFacingErrorMapper.map(err)
             error = mapped.message
             announcer?.unreadable(mapped.message)
+            if interactive {
+                feedback?.announceStatus(mapped.message)
+            }
             return .failed
         }
     }
@@ -191,8 +199,11 @@ final class PipelineModel {
         case let .success(report):
             write(report.text)
             failureCopy = .copied
+            feedback?.announceStatus("Copied failure report.")
         case let .failure(err):
-            failureCopy = .failed("Could not copy the failures: \(UserFacingErrorMapper.map(err).message)")
+            let message = "Could not copy the failures: \(UserFacingErrorMapper.map(err).message)"
+            failureCopy = .failed(message)
+            feedback?.announceStatus(message)
         }
     }
 
@@ -238,11 +249,11 @@ final class PipelineModel {
     /// leaves the options Run Now will offer next time.
     func startRun(_ options: ManualRunOptions, remember: Bool = true) async {
         if let blocker = runBlocker {
-            runError = blocker
+            setRunError(blocker)
             return
         }
         guard let stateDir = status?.stateDir, !stateDir.isEmpty else {
-            runError = "Vani has not reported its state folder yet."
+            setRunError("Vani has not reported its state folder yet.")
             return
         }
         runError = nil
@@ -258,7 +269,7 @@ final class PipelineModel {
         if await refresh(interactive: false) == .superseded { _ = await newestRead() }
         startingRun = false
         if let blocker = runBlocker {
-            runError = blocker
+            setRunError(blocker)
             return
         }
         if daemonRunning {
@@ -266,7 +277,7 @@ final class PipelineModel {
             return
         }
         guard let launcher = launcher() else {
-            runError = "This copy of the app cannot start vani."
+            setRunError("This copy of the app cannot start vani.")
             return
         }
         startingRun = true
@@ -289,10 +300,11 @@ final class PipelineModel {
             if let code = job.exitStatus {
                 await runExited(code, job: job)
             } else {
+                feedback?.announceStatus("Manual pipeline run started.")
                 follow()
             }
         case let .failure(err):
-            runError = UserFacingErrorMapper.map(err).message
+            setRunError(UserFacingErrorMapper.map(err).message)
         }
     }
 
@@ -320,9 +332,10 @@ final class PipelineModel {
         switch result {
         case let .success(reply):
             requestedAt = reply.requestedAt
+            feedback?.announceStatus("Requested a pipeline run from the daemon.")
             follow()
         case let .failure(err):
-            runError = UserFacingErrorMapper.map(err).message
+            setRunError(UserFacingErrorMapper.map(err).message)
         }
     }
 
@@ -352,12 +365,12 @@ final class PipelineModel {
         }
         if r?.pending == true, mine(r?.requestedAt) {
             if r?.stale == true {
-                runError = "The daemon did not pick up your run within an hour, so it will not run. Ask again."
+                setRunError("The daemon did not pick up your run within an hour, so it will not run. Ask again.")
                 requestedAt = nil
             }
             return
         }
-        runError = "The daemon dropped your run request without running it; its log (vani.err.log) says why."
+        setRunError("The daemon dropped your run request without running it; its log (vani.err.log) says why.")
         requestedAt = nil
     }
 
@@ -392,7 +405,7 @@ final class PipelineModel {
         exitingRun = job
         // Re-read before letting go of the job, so the tab never shows the
         // record from before the run as this run's outcome.
-        var read = await refresh()
+        var read = await refresh(interactive: false)
         // A read a newer one superseded left the old status in place. That is not a failed read:
         // a newer read is in flight, so take its result rather than give up or start another.
         while read == .superseded { read = await newestRead() }
@@ -400,15 +413,25 @@ final class PipelineModel {
         if code != 0 && !recorded {
             let why = VaniProcess.lastVaniLine(inLog: job.log) ?? "vani run-once exited \(code); see \(job.log.path)"
             if read == .applied {
-                runError = why
+                setRunError(why)
             } else {
                 // The old status says nothing about this run: it may have been recorded after
                 // it. Do not call it a run that could not start.
                 runUnverified = why
                 runUnverifiedSince = job.startedAt
+                feedback?.announceStatus(why)
             }
+        } else if status?.lastRun.state == .cancelled {
+            feedback?.announceStatus("Manual pipeline run cancelled.")
+        } else {
+            feedback?.announceStatus("Manual pipeline run finished.")
         }
         manualRun = nil
         exitingRun = nil
+    }
+
+    private func setRunError(_ message: String) {
+        runError = message
+        feedback?.announceStatus(message)
     }
 }
