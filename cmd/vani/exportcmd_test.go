@@ -167,6 +167,60 @@ func TestExportPostingFingerprints(t *testing.T) {
 	}
 }
 
+func TestExportPostingFingerprintsSkipsShortAndOversized(t *testing.T) {
+	_, state := setup(t)
+	mustCode(t, 0, "init")
+	long := "Senior engineer in Montréal and Zürich reviewing résumé drafts for ΟΔΟΣ and ΣΥΣΤΗΜΑ teams"
+	oversized := strings.Repeat("word ", eval.DoorMaxPostingBytes/5+10)
+	seedExportLedger(t, state, map[string]string{
+		"gh:valid": long,
+		"gh:short": "only four words here",
+	})
+	hugeHash := eval.HashText(oversized)
+	textDir := filepath.Join(state, "eval", "text")
+	if err := os.MkdirAll(textDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(textDir, hugeHash), []byte(oversized), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	putEntry(t, state, eval.Entry{Key: "gh:valid", Labels: map[string]string{"role_fit": "strong_fit"}})
+	putEntry(t, state, eval.Entry{Key: "gh:short", Labels: map[string]string{"role_fit": "strong_fit"}})
+	putEntry(t, state, eval.Entry{Key: "gh:huge", TextSHA256: hugeHash, Labels: map[string]string{"role_fit": "strong_fit"}})
+	path := filepath.Join(state, "export", "heldout", "signatures.json")
+
+	// Text mode: exits 0, writes valid entry, reports skipped postings on stderr.
+	o, e := mustCode(t, 0, "export", "posting-fingerprints")
+	if !strings.Contains(o, "exported 1 posting fingerprint(s) to "+path) {
+		t.Fatalf("stdout %q", o)
+	}
+	if !strings.Contains(e, "gh:short") || !strings.Contains(e, "gh:huge") {
+		t.Fatalf("expected skipped postings on stderr, got %q", e)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Entries []struct {
+			Key string `json:"key"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil || len(doc.Entries) != 1 || doc.Entries[0].Key != "gh:valid" {
+		t.Fatalf("export (%v):\n%s", err, b)
+	}
+
+	// JSON mode: exits 0, includes skipped keys in reply.
+	o, _ = mustCode(t, 0, "export", "posting-fingerprints", "--json")
+	var r heldoutReply
+	dec := json.NewDecoder(strings.NewReader(o))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&r); err != nil || r.Path != path || r.Exported != 1 || len(r.Missing) != 0 ||
+		len(r.Skipped) != 2 || r.Skipped[0] != "gh:huge" || r.Skipped[1] != "gh:short" || r.Error != "" || dec.More() {
+		t.Fatalf("reply %+v (%v): %s", r, err, o)
+	}
+}
+
 func TestExportUsage(t *testing.T) {
 	setup(t)
 	mustCode(t, 2, "export")
@@ -175,16 +229,21 @@ func TestExportUsage(t *testing.T) {
 }
 
 // The export follows a newly written label through the store hook that every
-// label path (label session, audit answer) shares.
+// label path (label session, audit answer) shares, updating both
+// owner_labels.jsonl and signatures.json.
 func TestReexportOnNewLabel(t *testing.T) {
 	_, state := setup(t)
 	mustCode(t, 0, "init")
-	seedExportLedger(t, state, map[string]string{"gh:1": "one", "gh:2": "two"})
+	long1 := "The senior platform engineer builds reliable systems for the team in the city office every week"
+	long2 := "Senior engineer in Montréal and Zürich reviewing résumé drafts for ΟΔΟΣ and ΣΥΣΤΗΜΑ teams"
+	seedExportLedger(t, state, map[string]string{"gh:1": long1, "gh:2": long2})
 	e := &env{stateDir: state, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
 	s, err := e.openEvalStore("")
 	if err != nil {
 		t.Fatal(err)
 	}
+	sigPath := filepath.Join(state, "export", "heldout", "signatures.json")
+
 	if err := s.Put(eval.Entry{Key: "gh:1", Labels: map[string]string{"role_fit": "strong_fit"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -192,6 +251,11 @@ func TestReexportOnNewLabel(t *testing.T) {
 	if err != nil || strings.Count(string(b1), "\n") != 1 {
 		t.Fatalf("after first label: %q %v", b1, err)
 	}
+	sig1, err := os.ReadFile(sigPath)
+	if err != nil || !strings.Contains(string(sig1), `"key":"gh:1"`) {
+		t.Fatalf("signatures after first label: %q %v", sig1, err)
+	}
+
 	if err := s.Put(eval.Entry{Key: "gh:2", Labels: map[string]string{"role_fit": "strong_fit"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -199,11 +263,55 @@ func TestReexportOnNewLabel(t *testing.T) {
 	if strings.Count(string(b2), "\n") != 2 || !strings.Contains(string(b2), "gh:2") {
 		t.Fatalf("after second label: %q", b2)
 	}
-	// Relabelling the same posting changes no byte.
+	sig2, err := os.ReadFile(sigPath)
+	if err != nil || !strings.Contains(string(sig2), `"key":"gh:1"`) || !strings.Contains(string(sig2), `"key":"gh:2"`) {
+		t.Fatalf("signatures after second label: %q %v", sig2, err)
+	}
+
+	// Relabelling the same posting changes no byte in either export.
 	if err := s.Put(eval.Entry{Key: "gh:2", Labels: map[string]string{"role_fit": "mismatch_domain"}}); err != nil {
 		t.Fatal(err)
 	}
 	if b3, _ := os.ReadFile(exportFile(state)); !bytes.Equal(b2, b3) {
-		t.Fatalf("relabel changed the export")
+		t.Fatalf("relabel changed owner_labels.jsonl")
+	}
+	if sig3, _ := os.ReadFile(sigPath); !bytes.Equal(sig2, sig3) {
+		t.Fatalf("relabel changed signatures.json")
+	}
+}
+
+// Early label sessions with only short (< 8 words) postings must still save the
+// label and update owner_labels.jsonl, log a non-fatal warning, and leave any
+// prior valid signatures.json untouched.
+func TestReexportOnShortOnlyLabelsPreservesPriorSignatures(t *testing.T) {
+	_, state := setup(t)
+	mustCode(t, 0, "init")
+	seedExportLedger(t, state, map[string]string{"gh:short": "too short"})
+	sigPath := filepath.Join(state, "export", "heldout", "signatures.json")
+	if err := os.MkdirAll(filepath.Dir(sigPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const prior = `{"format":"qd-posting-heldout.v1","prior":true}` + "\n"
+	if err := os.WriteFile(sigPath, []byte(prior), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stderr := &bytes.Buffer{}
+	e := &env{stateDir: state, stdout: &bytes.Buffer{}, stderr: stderr}
+	s, err := e.openEvalStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(eval.Entry{Key: "gh:short", Labels: map[string]string{"role_fit": "strong_fit"}}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(exportFile(state)); err != nil || !strings.Contains(string(b), "gh:short") {
+		t.Fatalf("owner_labels.jsonl not updated: %q %v", b, err)
+	}
+	if got, err := os.ReadFile(sigPath); err != nil || string(got) != prior {
+		t.Fatalf("prior signatures.json was overwritten: %q %v", got, err)
+	}
+	if !strings.Contains(stderr.String(), "posting fingerprints not updated") {
+		t.Fatalf("expected non-fatal warning on stderr, got %q", stderr.String())
 	}
 }
