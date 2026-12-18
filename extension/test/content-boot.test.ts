@@ -347,9 +347,11 @@ describe("background bootContent handler", () => {
 });
 
 describe("manifest bootstrap invariants", () => {
-  test("content_scripts uses content-boot.js and host_permissions matches the exact ATS hosts", () => {
+  test("content_scripts uses content-boot.js and host_permissions matches the canonical ATS hosts", async () => {
+    const { OPTIONAL_HOST_PATTERNS, STATIC_HOST_PATTERNS } = await import("../src/hostregistry");
     const manifest = JSON.parse(readFileSync(join(import.meta.dir, "../static/manifest.json"), "utf8")) as {
       host_permissions: string[];
+      optional_host_permissions?: string[];
       content_scripts: Array<{ matches: string[]; js: string[]; run_at: string; all_frames: boolean }>;
     };
     expect(manifest.content_scripts.length).toBe(1);
@@ -357,7 +359,8 @@ describe("manifest bootstrap invariants", () => {
     expect(cs.js).toEqual(["content-boot.js"]);
     expect(cs.run_at).toBe("document_idle");
     expect(cs.all_frames).toBe(true);
-    expect(cs.matches.length).toBe(18); // the 12 original ATS hosts plus EU Greenhouse and SuccessFactors (#147)
+    expect(cs.matches).toEqual([...STATIC_HOST_PATTERNS]);
     expect(manifest.host_permissions).toEqual(cs.matches);
+    expect(manifest.optional_host_permissions).toEqual([...OPTIONAL_HOST_PATTERNS]);
   });
 });
