@@ -212,6 +212,72 @@ func TestBuildHeldoutExportRefusesMalformedLabels(t *testing.T) {
 	}
 }
 
+func TestBuildHeldoutExportSnapshotFirstAndDualEntry(t *testing.T) {
+	s := exportStore(t)
+	snapChanged, err := s.PutText("original owner reviewed posting text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapSame, err := s.PutText("same   text\xff here")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []Entry{
+		{Key: "gh:changed", Labels: map[string]string{"role_fit": "strong_fit"}, TextSHA256: snapChanged},
+		{Key: "gh:same", Labels: map[string]string{"role_fit": "strong_fit"}, TextSHA256: snapSame},
+	} {
+		if err := s.Put(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ledger := map[posting.Key]string{
+		"gh:changed": "edited ledger posting text after labelling",
+		"gh:same":    "same text\nhere",
+	}
+	lookup := func(k posting.Key) (string, bool) { v, ok := ledger[k]; return v, ok }
+	x, err := BuildHeldoutExport(s, lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x.Rows != 3 || len(x.Missing) != 0 {
+		t.Fatalf("rows %d missing %v, want 3 rows and 0 missing\n%s", x.Rows, x.Missing, x.Data)
+	}
+	lines := strings.Split(strings.TrimSpace(string(x.Data)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("got %d lines, want 3", len(lines))
+	}
+	var rows []HeldoutRow
+	for _, ln := range lines {
+		var r HeldoutRow
+		if err := json.Unmarshal([]byte(ln), &r); err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, r)
+	}
+	wantSnap, _ := NormalizedTextSHA256("original owner reviewed posting text")
+	wantEdited, _ := NormalizedTextSHA256("edited ledger posting text after labelling")
+	wantSame, _ := NormalizedTextSHA256("same text here")
+	// Snapshot must come first for gh:changed, followed by the edited ledger version.
+	if rows[0].Key != "gh:changed" || rows[0].TextSHA256 != wantSnap {
+		t.Errorf("row 0 = %+v, want gh:changed snapshot %s", rows[0], wantSnap)
+	}
+	if rows[1].Key != "gh:changed" || rows[1].TextSHA256 != wantEdited {
+		t.Errorf("row 1 = %+v, want gh:changed ledger %s", rows[1], wantEdited)
+	}
+	// Identical after NormalizeText must emit only one row.
+	if rows[2].Key != "gh:same" || rows[2].TextSHA256 != wantSame {
+		t.Errorf("row 2 = %+v, want gh:same %s", rows[2], wantSame)
+	}
+	// Deterministic bytes on repeated export.
+	x2, err := BuildHeldoutExport(s, lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(x.Data) != string(x2.Data) {
+		t.Fatalf("repeated export differs:\n%s\n---\n%s", x.Data, x2.Data)
+	}
+}
+
 func TestAfterWriteRunsAfterLabelWrite(t *testing.T) {
 	s := exportStore(t)
 	n := 0
