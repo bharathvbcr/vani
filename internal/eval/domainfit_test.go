@@ -3,6 +3,10 @@ package eval
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -10,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/decide"
@@ -528,5 +533,48 @@ func TestPromptHashAndTeacherTaskIsolateDomainFit(t *testing.T) {
 	}
 	if store.Has(p.Key, task.Ident(p, "claude-haiku")) {
 		t.Fatal("domain_fit task ident must not match a stored row from base task")
+	}
+
+	// Verify PromptHashWithExtraSlots hashes ONLY llmbackend.Messages(q) and summary.
+	q := jdtriage.Question(posting.Posting{})
+	q.Context = nil
+	q.Slots = append(append([]decide.Slot(nil), q.Slots...), jdtriage.DomainFitSlot())
+	sys, user := llmbackend.Messages(q)
+	h := sha256.New()
+	for _, s := range []string{sys, user, summary} {
+		fmt.Fprintf(h, "%d:", len(s))
+		io.WriteString(h, s)
+	}
+	wantHash := hex.EncodeToString(h.Sum(nil))
+	if dfHash != wantHash {
+		t.Fatalf("PromptHashWithExtraSlots = %q, want sha256 of Messages(q)+summary %q", dfHash, wantHash)
+	}
+
+	// Verify TeacherStore.Current / CurrentOf recognizes 5-slot rows when domain_fit is passed.
+	if err := store.Append(TeacherRow{
+		V: TeacherSchema, Key: p.Key, TextSHA256: HashText(p.Description), Model: "claude-haiku",
+		FixtureSHA: task.Fixture, PromptHash: task.Prompt,
+		Slots: map[string]TeacherSlot{
+			"role_fit":   {Reading: string(decide.Answered), Value: "mismatch_seniority"},
+			"domain_fit": {Reading: string(decide.Answered), Value: "strong_fit"},
+		},
+		At: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	curDF := store.Current("claude-haiku", summary, jdtriage.DomainFitSlot())
+	if curDF.Len() != 1 {
+		t.Fatalf("Current with DomainFitSlot Len() = %d, want 1", curDF.Len())
+	}
+	rd, ok := curDF.Reading(string(p.Key))
+	if !ok || rd[jdtriage.SlotDomainFit] != "strong_fit" {
+		t.Fatalf("Current with DomainFitSlot Reading = (%v, %v), want domain_fit=strong_fit", rd, ok)
+	}
+	curBase := store.Current("claude-haiku", summary)
+	if curBase.Len() != 1 {
+		t.Fatalf("base Current Len() = %d, want 1", curBase.Len())
+	}
+	if baseRd, ok := curBase.Reading(string(p.Key)); !ok || baseRd[jdtriage.SlotDomainFit] != "" {
+		t.Fatalf("base Current Reading = (%v, %v), should not include domain_fit row", baseRd, ok)
 	}
 }

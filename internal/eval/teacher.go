@@ -201,15 +201,6 @@ func PromptHashWithExtraSlots(summary string, extra ...decide.Slot) string {
 		fmt.Fprintf(h, "%d:", len(s))
 		io.WriteString(h, s)
 	}
-	for _, s := range extra {
-		if s.Name == jdtriage.SlotDomainFit {
-			fmt.Fprintf(h, "%d:", len(jdtriage.DomainFitPrompt))
-			io.WriteString(h, jdtriage.DomainFitPrompt)
-			for _, o := range jdtriage.DomainFitOptions {
-				fmt.Fprintf(h, "%d:%s%d:%s", len(o.Value), o.Value, len(o.Description), o.Description)
-			}
-		}
-	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -399,8 +390,8 @@ func (s *TeacherStore) CurrentOf(model string, t TeacherTask) CurrentReadings {
 // not decide what a person labels first. The posting text hash is not part of
 // the match (the queue holds the key, and bodies may be evicted), so an edited
 // description keeps its reading; it only reorders the queue, never a label.
-func (s *TeacherStore) Current(model, summary string) CurrentReadings {
-	return s.CurrentOf(model, TeacherTask{Fixture: FixtureSHA(), Prompt: PromptHash(summary)})
+func (s *TeacherStore) Current(model, summary string, extra ...decide.Slot) CurrentReadings {
+	return s.CurrentOf(model, JDTriageTaskWithExtraSlots(summary, extra...))
 }
 
 // Len is how many rows of the store have the current identity (model, task,

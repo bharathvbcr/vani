@@ -383,12 +383,15 @@ func localBackendNamed(l *config.Local, endpoint, name string) (decide.Backend, 
 	if err != nil {
 		return nil, err
 	}
+	descs := jobcategory.UnifiedDescriptions()
+	descs[jdtriage.SlotDomainFit] = jdtriage.DomainFitDescriptions()
 	var instr map[string]string
 	if l.Questions == "per_slot" {
-		instr = make(map[string]string, len(jdtriage.Families))
+		instr = make(map[string]string, len(jdtriage.Families)+1)
 		for _, f := range jdtriage.Families {
 			instr[f.Slot.Name] = f.Question
 		}
+		instr[jdtriage.SlotDomainFit] = jdtriage.DomainFitPrompt
 	}
 	return jev.New(jev.Config{
 		Name:         name,
@@ -397,7 +400,7 @@ func localBackendNamed(l *config.Local, endpoint, name string) (decide.Backend, 
 		Timeout:      timeout,
 		MaxAttempts:  1, // a local server that failed once will fail again this second
 		State:        func(q decide.Question) any { return string(q.Context) },
-		Descriptions: jobcategory.UnifiedDescriptions(),
+		Descriptions: descs,
 		Instructions: instr,
 	}, d)
 }

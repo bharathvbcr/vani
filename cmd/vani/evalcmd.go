@@ -216,7 +216,11 @@ func (e *env) openTeacherReadings() eval.TeacherSource {
 	if store.Len() == 0 {
 		return eval.TeacherSource{Status: eval.TeacherProxyEmpty}
 	}
-	cur := store.Current(model, summary)
+	task := eval.JDTriageTask(summary)
+	if cfg.Decide.DomainFit {
+		task = eval.JDTriageTaskWithExtraSlots(summary, jdtriage.DomainFitSlot())
+	}
+	cur := store.CurrentOf(model, task)
 	if cur.Len() == 0 {
 		return eval.TeacherSource{Status: eval.TeacherProxyNoCurrent}
 	}
