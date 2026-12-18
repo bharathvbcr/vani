@@ -15,6 +15,14 @@ import { sendScrape } from "./crawler";
 import { type CrawlSendStatus, isCrawlSendOk, sendCrawlUrlChunks } from "./crawlrun";
 import { type RelevanceResult, targetProfileFromBank } from "./relevance";
 import { JOB_SITES, isUnsupportedSaveHost, searchDefaults, searchUrl } from "./jobsites";
+import {
+  type CustomOriginInfo,
+  hasCustomOriginPermission,
+  isCustomOriginEligible,
+  listGrantedCustomOrigins,
+  requestAndRegisterCustomOrigin,
+  revokeCustomOrigin,
+} from "./customhosts";
 import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin-host";
 import { scoreWord } from "./jobrow";
 import { deduplicatedSourceNotes, renderSourceAttributionElement, renderSourceAttributionFooter, sourceNoteOf } from "./attribution";
@@ -2534,6 +2542,7 @@ async function rescanTab(notify = false): Promise<void> {
     host = tab?.url ? new URL(tab.url).hostname : "";
     const hostEl = $("#host");
     if (hostEl) hostEl.textContent = host || "(no page)";
+    void refreshCustomHostBanner(tab?.url, seq);
     if (scrapedJobs.length === 0) {
       const saveSearchBox = $("#scraper-save-search") as HTMLInputElement | null;
       if (saveSearchBox) saveSearchBox.checked = !isUnsupportedSaveHost(host);
@@ -3213,8 +3222,130 @@ function wireVaultControls(): void {
   };
 }
 
+// --- Custom site permissions (opt-in dynamic host registration) ----------------------------
+
+let activeCustomOrigin: CustomOriginInfo | null = null;
+let customOriginSeq = 0;
+
+function hideCustomHostBanner(): void {
+  activeCustomOrigin = null;
+  const banner = $("#custom-host-banner");
+  if (banner) banner.hidden = true;
+}
+
+async function refreshCustomHostBanner(tabUrl: string | undefined, seq: number): Promise<void> {
+  const banner = $("#custom-host-banner");
+  if (!banner) return;
+  const info = tabUrl ? isCustomOriginEligible(tabUrl) : null;
+  if (!info || typeof chrome === "undefined" || typeof chrome.permissions?.request !== "function") {
+    hideCustomHostBanner();
+    return;
+  }
+  const granted = await hasCustomOriginPermission(info.pattern).catch(() => false);
+  if (closed || seq !== rescanSeq) return;
+  if (granted) {
+    hideCustomHostBanner();
+    return;
+  }
+  activeCustomOrigin = info;
+  const title = $("#custom-host-title");
+  if (title) title.textContent = `Auto-attach on ${info.host}`;
+  banner.hidden = false;
+}
+
+function setCustomOriginsError(msg: string | null): void {
+  const box = $("#custom-origins-error");
+  const text = $("#custom-origins-error-text");
+  if (!box || !text) return;
+  if (!msg) {
+    box.hidden = true;
+    text.textContent = "";
+    return;
+  }
+  text.textContent = msg;
+  box.hidden = false;
+}
+
+async function refreshCustomOrigins(): Promise<void> {
+  const list = $("#custom-origins-list");
+  const empty = $("#custom-origins-empty");
+  if (!list || !empty) return;
+  const mySeq = ++customOriginSeq;
+  setCustomOriginsError(null);
+  let patterns: string[];
+  try {
+    patterns = await listGrantedCustomOrigins();
+  } catch (e) {
+    if (closed || mySeq !== customOriginSeq) return;
+    setCustomOriginsError(friendlyError(e, "Could not load custom site permissions.").line);
+    return;
+  }
+  if (closed || mySeq !== customOriginSeq) return;
+  list.textContent = "";
+  empty.hidden = patterns.length > 0;
+  for (const pattern of patterns) {
+    const displayOrigin = pattern.endsWith("/*") ? pattern.slice(0, -2) : pattern;
+    const li = document.createElement("li");
+    const label = document.createElement("span");
+    label.className = "custom-origin-label";
+    label.textContent = displayOrigin;
+    label.title = displayOrigin;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "sm danger";
+    btn.textContent = "Revoke";
+    btn.setAttribute("aria-label", `Revoke access for ${displayOrigin}`);
+    btn.onclick = async () => {
+      btn.disabled = true;
+      setCustomOriginsError(null);
+      try {
+        await revokeCustomOrigin(pattern);
+        toast(`Revoked access for ${displayOrigin}.`);
+        await refreshCustomOrigins();
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+        await refreshCustomHostBanner(tab?.url, rescanSeq);
+      } catch (e) {
+        btn.disabled = false;
+        setCustomOriginsError(friendlyError(e, "Could not revoke site permission.").line);
+      }
+    };
+    li.append(label, btn);
+    list.append(li);
+  }
+}
+
+function wireCustomHostControls(): void {
+  const enableBtn = $("#custom-host-enable") as HTMLButtonElement | null;
+  if (!enableBtn) return;
+  enableBtn.onclick = () => {
+    const info = activeCustomOrigin;
+    if (!info || enableBtn.disabled) return;
+    enableBtn.disabled = true;
+    // Call chrome.permissions.request synchronously inside the click handler to preserve the user gesture.
+    void requestAndRegisterCustomOrigin(info.pattern).then(
+      async res => {
+        enableBtn.disabled = false;
+        if (!res.granted) {
+          toast("Permission not granted; Vani still works on demand when you open the popup.");
+          return;
+        }
+        hideCustomHostBanner();
+        toast(`Auto-attach enabled for ${info.host}.`);
+        await refreshCustomOrigins();
+        await rescanTab(false);
+      },
+      e => {
+        enableBtn.disabled = false;
+        statusError(e, "Could not enable auto-attach");
+      },
+    );
+  };
+}
+
 buildBasics();
 wireVaultControls();
+wireCustomHostControls();
 syncBankControls();
 void init();
 void refreshVault();
+void refreshCustomOrigins();

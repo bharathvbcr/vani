@@ -1020,7 +1020,6 @@ async function main(): Promise<void> {
     const extraHostPerms = [
       "http://127.0.0.1/*",
       "http://wd5.myworkdayjobs.com/*",
-      ...[...allHosts].map(h => `https://${h}/*`),
     ];
     extManifest.host_permissions = [...new Set([...(extManifest.host_permissions ?? []), ...extraHostPerms])];
     await writeFile(join(ext, "manifest.json"), JSON.stringify(extManifest, null, 2));
@@ -1261,11 +1260,7 @@ async function main(): Promise<void> {
 
       await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(navUrl)} && document.readyState === "complete" && typeof window.__vaniEvalProbe === "function"`), STEP_MS, `${portal} step ${step} page ready`);
       if (!hostHasManifestScript(host)) {
-        await cdp.eval(sw, `(async () => {
-          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-          await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js"] });
-          return true;
-        })()`);
+        throw new Error(`fixture host ${host} (${portal}) is not matched by manifest content_scripts`);
       }
       await until(async () => {
         const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);

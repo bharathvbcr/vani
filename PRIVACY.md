@@ -105,9 +105,9 @@ When you configure boards for `vanid` ingestion, Vani sends read-only HTTP reque
 | `dc` | Dice | `mcp.dice.com/mcp` |
 | `ad` | Adzuna | `api.adzuna.com` |
 
-## Browser Extension Host Permissions (18)
+## Browser Extension Host Permissions (26)
 
-The Chrome and Safari WebExtension requests content-script access only for the following ATS host patterns (plus `activeTab` when you invoke it on another page):
+The Chrome and Safari WebExtension requests static content-script access only for the following built-in ATS, auth, and apply host patterns (plus `activeTab` when you invoke it on another page):
 
 - `https://boards.greenhouse.io/*`
 - `https://job-boards.greenhouse.io/*`
@@ -118,7 +118,9 @@ The Chrome and Safari WebExtension requests content-script access only for the f
 - `https://jobs.ashbyhq.com/*`
 - `https://*.myworkdayjobs.com/*`
 - `https://*.myworkdaysite.com/*`
-- `https://jobs.smartrecruiters.com/*`
+- `https://*.workday.com/*`
+- `https://*.myworkday.com/*`
+- `https://*.smartrecruiters.com/*`
 - `https://apply.workable.com/*`
 - `https://*.icims.com/*`
 - `https://*.bamboohr.com/*`
@@ -127,6 +129,18 @@ The Chrome and Safari WebExtension requests content-script access only for the f
 - `https://*.successfactors.eu/*`
 - `https://*.sapsf.com/*`
 - `https://*.sapsf.eu/*`
+- `https://*.taleo.net/*`
+- `https://*.oraclecloud.com/*`
+- `https://*.rippling-ats.com/*`
+- `https://ats.rippling.com/*`
+- `https://www.linkedin.com/*`
+- `https://smartapply.indeed.com/*`
+
+### Opt-In Optional Host Permissions (1)
+
+For custom employer career sites and third-party SSO hosts not listed above, the extension declares the following optional host permission scope. Access is never granted by default; it is requested per origin only when you click **Enable on this site** in the popup, and can be revoked at any time in **Settings** or browser extension settings:
+
+- `https://*/*`
 
 ## Retention Windows
 
