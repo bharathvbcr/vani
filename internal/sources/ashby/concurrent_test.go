@@ -199,6 +199,10 @@ func newSlowAshbyServer(delay time.Duration, ids []string, jobBoardMode bool) *h
 
 func TestAshbySlowHTTPSpeedup(t *testing.T) {
 	const delay = 25 * time.Millisecond
+	minSpeedup := 3.0
+	if raceEnabled {
+		minSpeedup = 2.0
+	}
 	ids := make([]string, 12)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("j%d", i)
@@ -223,8 +227,8 @@ func TestAshbySlowHTTPSpeedup(t *testing.T) {
 		}
 		seq := run(1)
 		par := run(4)
-		if speedup := float64(seq) / float64(par); speedup < 3.0 {
-			t.Fatalf("listJobBoard speedup %.2fx < 3.0x (seq=%v, par=%v)", speedup, seq, par)
+		if speedup := float64(seq) / float64(par); speedup < minSpeedup {
+			t.Fatalf("listJobBoard speedup %.2fx < %.1fx (seq=%v, par=%v)", speedup, minSpeedup, seq, par)
 		}
 	})
 
@@ -247,8 +251,8 @@ func TestAshbySlowHTTPSpeedup(t *testing.T) {
 		}
 		seq := run(1)
 		par := run(4)
-		if speedup := float64(seq) / float64(par); speedup < 3.0 {
-			t.Fatalf("formReader speedup %.2fx < 3.0x (seq=%v, par=%v)", speedup, seq, par)
+		if speedup := float64(seq) / float64(par); speedup < minSpeedup {
+			t.Fatalf("formReader speedup %.2fx < %.1fx (seq=%v, par=%v)", speedup, minSpeedup, seq, par)
 		}
 	})
 }

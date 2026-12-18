@@ -456,10 +456,15 @@ func TestDigestedEmployerFastPathSkipsTokenIndexAndRespectsStop(t *testing.T) {
 
 // TestNearDupLargeEmployerCompletesUnderDeadline verifies that a single large
 // employer with thousands of open and digested postings completes with
-// Partial: false under NearDupDeadline.
+// Partial: false under NearDupDeadline (scaled under -race to account for race
+// detector instrumentation and parallel shard contention).
 func TestNearDupLargeEmployerCompletesUnderDeadline(t *testing.T) {
 	l := nearDupLargeEmployerLedger(t)
-	rep, err := AnnotateNearDuplicates(ctx, l, time.Now(), NearDupOptions{Deadline: NearDupDeadline})
+	deadline := NearDupDeadline
+	if raceEnabled {
+		deadline = 8 * NearDupDeadline
+	}
+	rep, err := AnnotateNearDuplicates(ctx, l, time.Now(), NearDupOptions{Deadline: deadline})
 	if err != nil {
 		t.Fatalf("AnnotateNearDuplicates: %v", err)
 	}

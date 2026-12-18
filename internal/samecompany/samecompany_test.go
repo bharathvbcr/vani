@@ -655,8 +655,12 @@ func TestRepostLookupIsBoundedAtScale(t *testing.T) {
 			flagged++
 		}
 	}
-	if d := time.Since(start); d > 15*time.Second {
-		t.Fatalf("%d lookups took %v", n, d)
+	limit := 15 * time.Second
+	if raceEnabled {
+		limit = 90 * time.Second
+	}
+	if d := time.Since(start); d > limit {
+		t.Fatalf("%d lookups took %v (limit %v)", n, d, limit)
 	}
 	// Everything is first seen within 60000 minutes (~41 days) of the rest, so
 	// the postings more than 14 days after another of their city are flagged.
