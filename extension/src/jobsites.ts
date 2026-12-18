@@ -94,7 +94,7 @@ const TWO_PART_CC_SLDS: ReadonlySet<string> = new Set([
 const IPV4_HOST = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
 function normHost(host: string): string {
-  return host.trim().toLowerCase().replace(/\.+$/, "");
+  return host.trim().toLowerCase().replace(/\.$/, "");
 }
 
 export function matchesDomain(host: string, domain: string): boolean {

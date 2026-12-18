@@ -64,13 +64,17 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // dist-chrome and dist-safari identical: content.js 456,469 B (445.8 KB), popup.js 192,663 B (188.1 KB),
   // background.js 177,572 B (173.4 KB), crawler.js 160,677 B (156.9 KB), total of the four 987,381 B (964.2 KB).
   // Only popup.js was over (by 151 B), so only it moved.
+  // Measured after enforcing ingest sender, store-build, popup-armed saveSearch, and job URL host boundaries (#776),
+  // dist-chrome and dist-safari identical: content.js 456,711 B (446.0 KB), popup.js 194,864 B (190.3 KB),
+  // background.js 180,837 B (176.6 KB), crawler.js 161,746 B (158.0 KB), total of the four 994,158 B (970.9 KB).
+  // Only the total was over, so only it moved.
   // Each ceiling is the measurement plus ~8 KB, rounded up to a whole KB; the total is the measured total plus ~10 KB.
   "content.js": 450 * KB,
   "popup.js": 197 * KB,
   "background.js": 177 * KB,
   "crawler.js": 165 * KB,
 };
-const TOTAL_BUDGET_BYTES = 968 * KB;
+const TOTAL_BUDGET_BYTES = 981 * KB;
 
 /** Distinctive markers from src/store.ts and src/nativeport.ts (must stay in background.js only). */
 const STORE_NATIVE_MARKERS = [
