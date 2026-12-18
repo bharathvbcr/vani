@@ -53,6 +53,7 @@ func protectReconciler(rec *pipeline.Reconciler, led ledger.Ledger, stateDir str
 	rec.WorkedOn(worked.protects)
 	rec.CanCarryOver(worked.canCarryOver)
 	rec.CarryOver(worked.carryOver)
+	rec.Reanchor(worked.reanchor)
 	return worked.note
 }
 
