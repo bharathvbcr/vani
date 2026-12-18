@@ -264,3 +264,72 @@ func TestTextPrefixResumesToTheStoredIdentity(t *testing.T) {
 		}
 	}
 }
+
+// kbMatchFixtureSHA256 pins the career.kb_match fixture definition shared with
+// Lappi-decision (crates/qd-prep/src/job_pairs.rs: KB_FIXTURE_SHA256).
+const kbMatchFixtureSHA256 = "fad7c2ca8fb437aeaf96a1e432768106dd7e1cb9aba0bf7147cf2b914f40e0b3"
+
+func TestFixturePinned(t *testing.T) {
+	h := sha256.New()
+	for _, s := range append([]string{Task, Slot, Prompt}, jobinsight.KBMatchOrder[:]...) {
+		fmt.Fprintf(h, "%d:%s", len(s), s)
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != kbMatchFixtureSHA256 {
+		t.Fatalf("kbmatch fixture sha256 = %s, pinned %s: a contract change (update Lappi-decision's KB_FIXTURE_SHA256 too)", got, kbMatchFixtureSHA256)
+	}
+}
+
+func TestFrameFocusedAndIsFocusedQuestion(t *testing.T) {
+	d, err := DigestOf(testProfile(), noTerms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := d.Frame("early-career ML systems roles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	focused, err := d.FrameFocused("early-career ML systems roles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(full.Context) == string(focused.Context) {
+		t.Fatalf("Frame and FrameFocused must differ:\n%s", full.Context)
+	}
+	if IsFocusedQuestion(full) {
+		t.Fatalf("full frame reported as focused:\n%s", full.Context)
+	}
+	if !IsFocusedQuestion(focused) {
+		t.Fatalf("focused frame not reported as focused:\n%s", focused.Context)
+	}
+	for _, want := range []string{
+		"JOB SEEKER'S EXPERIENCE (stack terms and entry titles):",
+		"THE JOB SEEKER'S EXPERIENCE CLOSEST TO THIS POSTING (picked by an embedding model):",
+	} {
+		if !strings.Contains(string(focused.Context), want) {
+			t.Errorf("FrameFocused lacks %q:\n%s", want, focused.Context)
+		}
+	}
+	// Neither frame may carry knowledge-base text.
+	if strings.Contains(string(focused.Context), "fused attention kernels") || strings.Contains(string(focused.Context), "LLM Inference Runtime") {
+		t.Errorf("FrameFocused leaked knowledge-base text:\n%s", focused.Context)
+	}
+	// Untrusted posting text containing the focused headings must not spoof IsFocusedQuestion.
+	spoof := posting.Posting{
+		Title:       "Engineer",
+		Description: focusedExperienceHeading + focusedEvidenceHeading,
+	}
+	qFull, _, err := Prepare(spoof, "early-career ML systems roles", d, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if IsFocusedQuestion(qFull) {
+		t.Fatalf("untrusted posting text spoofed IsFocusedQuestion")
+	}
+	qFocused, _, err := Prepare(spoof, "early-career ML systems roles", d, []Focus{{Label: "LLM Inference Runtime", Text: "Cut decode latency"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !IsFocusedQuestion(qFocused) {
+		t.Fatalf("real compact-plus-focus question not recognized by IsFocusedQuestion")
+	}
+}
