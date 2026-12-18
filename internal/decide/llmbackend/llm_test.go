@@ -601,3 +601,102 @@ func TestReasonThenObjectOnTheLastLineIsRead(t *testing.T) {
 		t.Errorf("cut-off trailing object = %+v", a.Slots)
 	}
 }
+
+func TestStopRefusalReturnsRefused(t *testing.T) {
+	for name, text := range map[string]string{
+		"empty":     "",
+		"apology":   "I cannot evaluate this posting.",
+		"json-like": `{"mode":"remote","level":"senior"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, _ := New(&fakeProvider{text: text, stop: llm.StopRefusal}, Config{Model: "m", Name: "llm-escalate"})
+			a, err := b.Decide(context.Background(), question())
+			if err != nil {
+				t.Fatalf("err = %v, want nil", err)
+			}
+			if a.Backend != "llm-escalate" {
+				t.Errorf("backend = %q, want llm-escalate", a.Backend)
+			}
+			for _, s := range []string{"mode", "level"} {
+				if rd := a.Slots[s]; rd.Reading != decide.Refused || rd.Detail != "refusal" || rd.Value != "" {
+					t.Errorf("%s = %+v, want Refused/refusal", s, rd)
+				}
+			}
+		})
+	}
+}
+
+func TestReasonThenTrailingFencedJSON(t *testing.T) {
+	read := map[string]string{
+		"json fence":       "The posting is remote and asks for 6+ years.\n\n```json\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```",
+		"bare fence":       "Remote, senior.\n```\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```",
+		"pretty in fence":  "Remote, senior.\n\n```json\n{\n  \"mode\": \"remote\",\n  \"level\": \"senior\"\n}\n```",
+		"CRLF fenced":      "Remote, senior.\r\n\r\n```json\r\n{\"mode\":\"remote\",\"level\":\"senior\"}\r\n```\r\n",
+		"earlier non-json": "Excerpt:\n```\n5+ years Go\n```\nVerdict:\n```json\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```",
+		"uppercase JSON":   "Verdict:\n```JSON\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```",
+	}
+	for name, text := range read {
+		t.Run("accept/"+name, func(t *testing.T) {
+			b, _ := New(&fakeProvider{text: text}, Config{Model: "m"})
+			a, err := b.Decide(context.Background(), question())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a.Slots["mode"].Reading != decide.Answered || a.Slots["mode"].Value != "remote" ||
+				a.Slots["level"].Reading != decide.Answered || a.Slots["level"].Value != "senior" {
+				t.Errorf("%s: %+v", name, a.Slots)
+			}
+		})
+	}
+	reject := map[string]struct {
+		text string
+		want string
+	}{
+		"earlier bare object": {
+			text: "First guess:\n{\"mode\":\"onsite\",\"level\":\"junior\"}\nFinal:\n```json\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```",
+			want: "ambiguous_reply",
+		},
+		"two fenced objects": {
+			text: "First:\n```json\n{\"mode\":\"onsite\",\"level\":\"junior\"}\n```\nFinal:\n```json\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```",
+			want: "ambiguous_reply",
+		},
+		"two objects in one fence": {
+			text: "Final:\n```json\n{\"mode\":\"onsite\",\"level\":\"junior\"}\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```",
+			want: "ambiguous_reply",
+		},
+		"text after closing fence": {
+			text: "Reason.\n```json\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```\nHope this helps.",
+			want: "trailing_data",
+		},
+		"stray closing fence": {
+			text: "Reason.\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```",
+			want: "trailing_data",
+		},
+		"broken json in fence": {
+			text: "Reason.\n```json\n{\"mode\":\"remote\",\"level\":}\n```",
+			want: "unparseable",
+		},
+		"empty fence": {
+			text: "Reason.\n```json\n```",
+			want: "not_json",
+		},
+		"too many candidate lines": {
+			text: "Reason.\n" + strings.Repeat("{x}\n", maxTrailingCandidates) + "```json\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```",
+			want: "ambiguous_reply",
+		},
+	}
+	for name, tc := range reject {
+		t.Run("reject/"+name, func(t *testing.T) {
+			b, _ := New(&fakeProvider{text: tc.text}, Config{Model: "m"})
+			a, err := b.Decide(context.Background(), question())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range []string{"mode", "level"} {
+				if rd := a.Slots[s]; rd.Reading != decide.Failed || rd.Detail != tc.want {
+					t.Errorf("%s: %s = %+v, want Failed/%s", name, s, rd, tc.want)
+				}
+			}
+		})
+	}
+}
