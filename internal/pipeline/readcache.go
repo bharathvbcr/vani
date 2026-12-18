@@ -68,9 +68,32 @@ type ReadCache struct {
 // NewReadCache returns an empty cache.
 func NewReadCache() *ReadCache { return &ReadCache{entries: map[string]*readEntry{}} }
 
+// boundTextMoved reports whether any bound triage text hash on rec disagrees
+// with rec's in-memory posting fields. Title and Location are always checked;
+// Description is checked only when the body is resident (!rec.BodyEvicted) so
+// ReadCache.seed never hydrates evicted bodies from disk solely to check
+// AnnTriageDescSHA256. Absent bindings (legacy records or copied readings) are
+// not treated as drift.
+func boundTextMoved(rec ledger.Record) bool {
+	a := rec.Annotations
+	if h := a[ledger.AnnTriageTitleSHA256]; h != "" && h != posting.RawSHA256(rec.Posting.Title) {
+		return true
+	}
+	if h := a[ledger.AnnTriageLocationSHA256]; h != "" && h != posting.RawSHA256(rec.Posting.Location) {
+		return true
+	}
+	if !rec.BodyEvicted {
+		if h := a[ledger.AnnTriageDescSHA256]; h != "" && h != posting.RawSHA256(rec.Posting.Description) {
+			return true
+		}
+	}
+	return false
+}
+
 // inheritable reports whether rec holds a real backend reading made under
 // modelID that may be copied: not a title read, not an outage, not skipped,
-// not unsure.
+// not unsure, and its bound triage text hashes (when present) still match the
+// record's current fields.
 func inheritable(rec ledger.Record, modelID string) bool {
 	a := rec.Annotations
 	switch rec.Status {
@@ -81,7 +104,8 @@ func inheritable(rec ledger.Record, modelID string) bool {
 	backend := a[ledger.AnnTriagePrefix+"backend"]
 	return a[AnnTriageModel] == modelID && backend != "" && backend != TitleBackend &&
 		a[AnnTriageSkipped] == "" && a[ledger.AnnTriageUnsure] == "" &&
-		a[ledger.AnnTriagePartialOutage] == "" && !Unread(rec) && !PartialOutage(rec)
+		a[ledger.AnnTriagePartialOutage] == "" && !Unread(rec) && !PartialOutage(rec) &&
+		!boundTextMoved(rec)
 }
 
 // escalateShadowBackend is the shadow_backend name of the escalation tier
@@ -158,7 +182,7 @@ func (c *ReadCache) seed(l ledger.Ledger, modelID string) {
 					// the reading under the hash of empty text, so a posting
 					// with no text would inherit it: skip it.
 					rec = ledger.Full(l, rec)
-					if rec.BodyEvicted {
+					if rec.BodyEvicted || boundTextMoved(rec) {
 						continue
 					}
 					descHash = rec.Posting.DescriptionHash()
