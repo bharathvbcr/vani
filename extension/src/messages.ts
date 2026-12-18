@@ -208,7 +208,9 @@ export type ToContent =
   /** Attach a resume PDF to the resume file input across frames */
   | { type: "attachResume"; name: string; pdf: string; pickedAt: string }
   /** The Mac app opened this file in Preview. `name` is the file name, never a page URL. */
-  | { type: "resumeNoted"; name: string };
+  | { type: "resumeNoted"; name: string }
+  /** Background notification when chrome.tabs.onUpdated reports a URL change (Safari pushState/replaceState fallback). */
+  | { type: "tabUrlChanged"; url: string };
 
 // Messages arrive as `unknown` (a buggy or stale script can send anything): each
 // receiver checks the shape here before acting, and answers anything else with
@@ -543,6 +545,7 @@ export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>
   draftField: m => typeof m.label === "string" && m.label.length > 0 && m.label.length <= 1000 && optOrdinal(m.ordinal),
   attachResume: m => typeof m.name === "string" && typeof m.pdf === "string" && typeof m.pickedAt === "string",
   resumeNoted: m => typeof m.name === "string" && m.name.length > 0 && m.name.length <= 200,
+  tabUrlChanged: m => typeof m.url === "string" && /^https?:\/\//i.test(m.url) && m.url.length <= 2048,
 };
 
 function check<M>(table: Record<string, (m: Record<string, unknown>) => boolean>, m: unknown): { msg: M } | { error: string } {

@@ -6,7 +6,7 @@ import { LIGHT_TOKENS } from "./tokens";
 import { overLimit } from "./guards";
 import { visibleText } from "./iframes";
 import { isHiddenLive, isHiddenStatic } from "./visibility";
-import { clearUploadState, pruneDisconnectedUploads, resetUploadsSent } from "./wdupload";
+import { clearUploadState, getUploadStepGeneration, pruneDisconnectedUploads, resetUploadsSent } from "./wdupload";
 
 export type MissedReason = "empty_required" | "invalid" | "unattached_file" | "manual_action" | "too_long";
 
@@ -34,7 +34,7 @@ export interface FormAuditReport {
 // attach, are remembered per page: by the element, and by the field's name and automation id for a widget that
 // re-renders its input. A change with no file forgets the field, as the owner removing it does.
 const MAX_UPLOAD_FIELDS = 128;
-let uploadedEls = new WeakSet<Element>();
+let uploadedEls = new WeakMap<Element, number>();
 const uploadedFields = new Map<string, Element>();
 const watchedDocs = new WeakSet<Document>();
 
@@ -58,7 +58,7 @@ function fieldIdentity(name: string, automationId: string): string | null {
 }
 
 function pageFieldKey(el: Element | undefined, id: string): string {
-  return `${currentPage(el)}\t${id}`;
+  return `${currentPage(el)}\t${getUploadStepGeneration()}\t${id}`;
 }
 
 function inputIdentity(el: Element): string | null {
@@ -71,7 +71,7 @@ function fileInput(t: unknown): HTMLInputElement | null {
 }
 
 function remember(el: Element): void {
-  uploadedEls.add(el);
+  uploadedEls.set(el, getUploadStepGeneration());
   const id = inputIdentity(el);
   if (id === null) return;
   const key = pageFieldKey(el, id);
@@ -80,10 +80,10 @@ function remember(el: Element): void {
   if (uploadedFields.size > MAX_UPLOAD_FIELDS) uploadedFields.delete(uploadedFields.keys().next().value as string);
 }
 
-/** Clear remembered file uploads (e.g. on SPA route change or between tests). */
+/** Clear remembered file uploads (e.g. on SPA route change, confirmed step change, or between tests). */
 export function resetUploadedFields(): void {
   uploadedFields.clear();
-  uploadedEls = new WeakSet<Element>();
+  uploadedEls = new WeakMap<Element, number>();
   resetUploadsSent();
 }
 
@@ -98,9 +98,9 @@ export function pruneUploadedFields(): void {
   pruneDisconnectedUploads();
 }
 
-/** Whether `el` (or its field identity on the current page) has a tracked upload that has not been cleared or reset. */
+/** Whether `el` (or its field identity on the current page and step) has a tracked upload that has not been cleared or reset. */
 export function isTrackedUpload(el: Element, info?: Pick<FieldInfo, "name" | "automationId">): boolean {
-  if (uploadedEls.has(el)) return true;
+  if (uploadedEls.get(el) === getUploadStepGeneration()) return true;
   const id = info ? fieldIdentity(info.name, info.automationId) : inputIdentity(el);
   return id !== null && uploadedFields.has(pageFieldKey(el, id));
 }

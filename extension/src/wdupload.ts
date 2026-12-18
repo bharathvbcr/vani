@@ -67,17 +67,29 @@ export type UploadState = "pending" | "confirmed" | "unconfirmed" | "refused";
 
 interface UploadRecord {
   page: string;
+  step: number;
   state: UploadState;
   saw: boolean;
   el: Element;
 }
 
 // Unified upload lifecycle tracker for both Workday widgets and non-Workday file inputs.
-// Keyed by origin + pathname plus widget or input identity (matching formaudit.ts), with a
-// WeakMap fallback for anonymous inputs that lack name/id/automation attributes.
+// Keyed by origin + pathname + step generation plus widget or input identity (matching formaudit.ts),
+// with a WeakMap fallback for anonymous inputs that lack name/id/automation attributes.
 const MAX_UPLOAD_RECORDS = 128;
+let uploadStepGeneration = 0;
 const uploads = new Map<string, UploadRecord>();
 let anonUploads = new WeakMap<Element, UploadRecord>();
+
+export function getUploadStepGeneration(): number {
+  return uploadStepGeneration;
+}
+
+/** Advance the upload step generation so re-mounted file inputs on later same-URL steps are never treated as already attached. */
+export function advanceUploadStepGeneration(): number {
+  uploadStepGeneration++;
+  return uploadStepGeneration;
+}
 
 function uploadPage(el: Element): string {
   const loc = el.ownerDocument?.location;
@@ -90,29 +102,30 @@ function uploadInputId(el: Element): string | null {
   return name || auto ? `${name}\t${auto}` : null;
 }
 
-function uploadEntryKey(el: Element): { page: string; key: string | null } {
+function uploadEntryKey(el: Element): { page: string; step: number; key: string | null } {
   const page = uploadPage(el);
+  const step = uploadStepGeneration;
   const root = uploadRoot(el);
   if (root) {
     const id = root.getAttribute("aria-labelledby") ?? root.getAttribute("data-automation-id") ?? "";
-    return { page, key: `${page}|wd|${id}` };
+    return { page, step, key: `${page}|s${step}|wd|${id}` };
   }
   const id = uploadInputId(el);
-  return { page, key: id !== null ? `${page}|in|${id}` : null };
+  return { page, step, key: id !== null ? `${page}|s${step}|in|${id}` : null };
 }
 
 function readUploadRecord(el: Element): { key: string | null; rec: UploadRecord } | null {
-  const { page, key } = uploadEntryKey(el);
+  const { page, step, key } = uploadEntryKey(el);
   const rec = key !== null ? uploads.get(key) : anonUploads.get(el);
-  if (!rec || rec.page !== page) return null;
+  if (!rec || rec.page !== page || rec.step !== step) return null;
   return { key, rec };
 }
 
 function writeUploadRecord(el: Element, state: UploadState, saw: boolean): void {
-  const { page, key } = uploadEntryKey(el);
-  const rec: UploadRecord = { page, state, saw, el };
+  const { page, step, key } = uploadEntryKey(el);
+  const rec: UploadRecord = { page, step, state, saw, el };
   if (key !== null) {
-    for (const [k, v] of uploads) if (v.page !== page) uploads.delete(k);
+    for (const [k, v] of uploads) if (v.page !== page || v.step !== step) uploads.delete(k);
     uploads.delete(key);
     uploads.set(key, rec);
     if (uploads.size > MAX_UPLOAD_RECORDS) uploads.delete(uploads.keys().next().value as string);
@@ -154,10 +167,11 @@ export function noteUploadSent(el: Element): void {
   noteUploadPending(el);
 }
 
-/** Forget every record (a route change or a test starting a new page). */
+/** Forget every record (a route change, confirmed step change, or a test starting a new page). */
 export function resetUploadsSent(): void {
   uploads.clear();
   anonUploads = new WeakMap<Element, UploadRecord>();
+  uploadStepGeneration++;
 }
 
 export function forgetUploadSent(el: Element): void {
