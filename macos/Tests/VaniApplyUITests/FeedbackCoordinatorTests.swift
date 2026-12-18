@@ -414,6 +414,261 @@ final class FeedbackCoordinatorTests: XCTestCase {
         XCTAssertTrue(silentAnnounced.isEmpty)
     }
 
+    func testAccessibleStatusMessageAnnouncesOnAppearAndChangeAndSupportsOptOut() {
+        var announced: [String] = []
+        let announcer = AccessibilityAnnouncer { message, _ in
+            announced.append(message)
+        }
+
+        let host = NSHostingView(
+            rootView: AnyView(
+                AccessibleStatusMessage("Saved target_summary.", systemImage: "checkmark.circle.fill", tint: .green)
+                    .environment(\.accessibilityAnnouncer, announcer)
+                    .frame(width: 420)
+            )
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 100),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(announced, ["Saved target_summary."])
+
+        host.rootView = AnyView(
+            AccessibleStatusMessage("Drafted with Claude from 4 knowledge-base entries.", font: .callout, selectable: true)
+                .environment(\.accessibilityAnnouncer, announcer)
+                .frame(width: 420)
+        )
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(
+            announced,
+            [
+                "Saved target_summary.",
+                "Drafted with Claude from 4 knowledge-base entries.",
+            ]
+        )
+
+        var silentAnnounced: [String] = []
+        let silentHost = NSHostingView(
+            rootView: AccessibleStatusMessage(
+                "Silent status",
+                announce: false,
+                announcer: AccessibilityAnnouncer { message, _ in silentAnnounced.append(message) }
+            )
+            .frame(width: 420)
+        )
+        window.contentView = silentHost
+        silentHost.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertTrue(silentAnnounced.isEmpty)
+    }
+
+    func testAccessibleLimitCounterAnnouncesOnlyOnExceededTransitions() {
+        XCTAssertEqual(
+            AccessibleLimitCounter.countText(count: 120, limit: 500, unitPlural: "bytes"),
+            "120 of 500 bytes"
+        )
+        XCTAssertEqual(
+            AccessibleLimitCounter.countText(count: 12, limit: 50, unitPlural: "entries", showUnitInCount: false),
+            "12 of 50"
+        )
+        XCTAssertEqual(
+            AccessibleLimitCounter.overLimitText(excess: 1, unitSingular: "byte", unitPlural: "bytes"),
+            "Over limit by 1 byte"
+        )
+        XCTAssertEqual(
+            AccessibleLimitCounter.overLimitText(excess: 3, unitSingular: "entry", unitPlural: "entries"),
+            "Over limit by 3 entries"
+        )
+        XCTAssertNil(
+            AccessibleLimitCounter.transitionAnnouncement(
+                wasExceeded: nil,
+                isExceeded: false,
+                count: 10,
+                limit: 100,
+                unitSingular: "byte",
+                unitPlural: "bytes"
+            )
+        )
+        XCTAssertNil(
+            AccessibleLimitCounter.transitionAnnouncement(
+                wasExceeded: true,
+                isExceeded: true,
+                count: 112,
+                limit: 100,
+                unitSingular: "byte",
+                unitPlural: "bytes"
+            ),
+            "staying over limit must not spam VoiceOver on every keystroke"
+        )
+
+        var announced: [String] = []
+        let announcer = AccessibilityAnnouncer { message, _ in
+            announced.append(message)
+        }
+
+        let host = NSHostingView(
+            rootView: AccessibleLimitCounter(
+                count: 50,
+                limit: 100,
+                unitSingular: "byte",
+                unitPlural: "bytes",
+                announcer: announcer
+            )
+            .frame(width: 320)
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 80),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertTrue(announced.isEmpty, "initial under-limit render must not announce")
+
+        // Still under limit: no announcement.
+        host.rootView = AccessibleLimitCounter(
+            count: 85,
+            limit: 100,
+            unitSingular: "byte",
+            unitPlural: "bytes",
+            announcer: announcer
+        )
+        .frame(width: 320)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertTrue(announced.isEmpty)
+
+        // Crossing over limit announces once.
+        host.rootView = AccessibleLimitCounter(
+            count: 105,
+            limit: 100,
+            unitSingular: "byte",
+            unitPlural: "bytes",
+            announcer: announcer
+        )
+        .frame(width: 320)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(announced, ["Over limit by 5 bytes"])
+
+        // Typing further while over limit does not repeat announcements.
+        host.rootView = AccessibleLimitCounter(
+            count: 112,
+            limit: 100,
+            unitSingular: "byte",
+            unitPlural: "bytes",
+            announcer: announcer
+        )
+        .frame(width: 320)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(announced, ["Over limit by 5 bytes"])
+
+        // Returning within limit announces recovery once.
+        host.rootView = AccessibleLimitCounter(
+            count: 95,
+            limit: 100,
+            unitSingular: "byte",
+            unitPlural: "bytes",
+            announcer: announcer
+        )
+        .frame(width: 320)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(
+            announced,
+            [
+                "Over limit by 5 bytes",
+                "Within limit, 95 of 100 bytes",
+            ]
+        )
+    }
+
+    func testRetriageAndBatchPhaseAnnouncementsAndSaveLimitGuards() {
+        // Single-job retriage phase announcements
+        XCTAssertNil(RetriageSection.phaseAnnouncement(for: .idle))
+        XCTAssertEqual(
+            RetriageSection.phaseAnnouncement(for: .estimating(key: "fx:1")),
+            "Asking Vani what this would cost. Nothing is spent yet."
+        )
+        XCTAssertEqual(
+            RetriageSection.phaseAnnouncement(for: .running(key: "fx:1", cancelling: false)),
+            "Asking Sonnet."
+        )
+        XCTAssertEqual(
+            RetriageSection.phaseAnnouncement(for: .running(key: "fx:1", cancelling: true)),
+            "Stopping Sonnet re-triage."
+        )
+        let result = RetriageResult(
+            key: "fx:1",
+            before: RetriageRanking(),
+            after: RetriageRanking()
+        )
+        XCTAssertEqual(
+            RetriageSection.phaseAnnouncement(for: .succeeded(key: "fx:1", result: result, at: Date())),
+            "Sonnet re-triage finished. No readings changed."
+        )
+        XCTAssertNil(
+            RetriageSection.phaseAnnouncement(
+                for: .failed(key: "fx:1", failure: RetriageFailure(code: "provider", message: "offline"))
+            ),
+            "InlineErrorBanner announces single-job retriage failures without duplication"
+        )
+        XCTAssertEqual(
+            RetriageSection.phaseAnnouncement(
+                for: .cleared(key: "fx:1", result: RetriageCleared(key: "fx:1", hadManual: true), relevanceBefore: nil)
+            ),
+            "Sonnet's reading was cleared."
+        )
+
+        // Batch retriage phase announcements
+        XCTAssertNil(RetriageBatchBanner.phaseAnnouncement(for: .idle))
+        XCTAssertEqual(
+            RetriageBatchBanner.phaseAnnouncement(for: .estimating(count: 3)),
+            "Asking Vani what reading 3 roles would cost. Nothing is spent yet."
+        )
+        XCTAssertEqual(
+            RetriageBatchBanner.phaseAnnouncement(for: .running(total: 3, cancelling: false)),
+            "Starting Sonnet re-triage for 3 roles."
+        )
+        XCTAssertEqual(
+            RetriageBatchBanner.phaseAnnouncement(for: .running(total: 3, cancelling: true)),
+            "Stopping batch Sonnet re-triage."
+        )
+        let summary = RetriageBatchSummary(kept: 3, failed: 0, notAsked: 0, skipped: 0, changed: 1)
+        XCTAssertEqual(
+            RetriageBatchBanner.phaseAnnouncement(for: .finished(summary)),
+            RetriageBatchPresentation.summaryLine(summary)
+        )
+        let failedAnnouncement = RetriageBatchBanner.phaseAnnouncement(
+            for: .failed(RetriageFailure(code: "provider", message: "offline")),
+            keptBeforeFailure: 2
+        )
+        XCTAssertNotNil(failedAnnouncement)
+        XCTAssertTrue(failedAnnouncement?.contains("2 readings were kept before it failed.") == true)
+
+        // Onboarding step announcements and byte-limit Save guards
+        XCTAssertEqual(OnboardingWizardSheet.stepAnnouncement(for: .targetSummary), "2. Target summary")
+        XCTAssertTrue(OnboardingWizardSheet.canSaveTargetSummary(byteCount: 100, maxBytes: 100, busy: false))
+        XCTAssertFalse(OnboardingWizardSheet.canSaveTargetSummary(byteCount: 101, maxBytes: 100, busy: false))
+        XCTAssertFalse(OnboardingWizardSheet.canSaveTargetSummary(byteCount: 50, maxBytes: 100, busy: true))
+
+        XCTAssertTrue(
+            SettingsView.canSaveMotivationNotes(byteCount: 100, maxBytes: 100, busy: false, hasLoaded: true, isUnchanged: false)
+        )
+        XCTAssertFalse(
+            SettingsView.canSaveMotivationNotes(byteCount: 101, maxBytes: 100, busy: false, hasLoaded: true, isUnchanged: false)
+        )
+    }
+
     // MARK: - SheetErrorScope push/pop routing
 
     func testSheetErrorScopeRoutesToTopmostAndFallsBackAfterPop() {

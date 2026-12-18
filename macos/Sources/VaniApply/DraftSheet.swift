@@ -67,7 +67,12 @@ struct DraftSheet: View {
                 Spacer()
             }
             if let status {
-                Text(status).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                AccessibleStatusMessage(
+                    status,
+                    font: .callout,
+                    tint: .secondary,
+                    selectable: true
+                )
             }
             if let message = errorMessage {
                 InlineErrorBanner(message: message) { errorMessage = nil }

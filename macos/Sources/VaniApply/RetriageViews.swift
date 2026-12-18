@@ -7,9 +7,11 @@ import VaniApplyKit
 struct RetriageSection: View {
     @Environment(JobsModel.self) private var jobs
     @Environment(FeedbackCoordinator.self) private var feedback: FeedbackCoordinator?
+    @Environment(\.accessibilityAnnouncer) private var accessibilityAnnouncer
     let job: Job
     /// False while the note has focus: the shortcut then belongs to the note, as ⌘S and ⌘⌫ do.
     let shortcutEnabled: Bool
+    @State private var lastAnnouncedPhase: RetriageModel.Phase?
 
     private var retriage: RetriageModel { jobs.retriage }
     /// This posting's state; another posting's is not shown here.
@@ -34,8 +36,46 @@ struct RetriageSection: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .cardStyle()
-            .accessibilityElement(children: .contain)
+            .accessibleInteractiveBanner()
             .accessibilityLabel("Re-triage with Sonnet")
+            .onAppear {
+                announcePhaseIfNeeded(phase)
+            }
+            .onChange(of: phase) { _, newPhase in
+                announcePhaseIfNeeded(newPhase)
+            }
+        }
+    }
+
+    static func phaseAnnouncement(for phase: RetriageModel.Phase) -> String? {
+        switch phase {
+        case .idle, .confirming, .clearing:
+            return nil
+        case .estimating:
+            return "Asking Vani what this would cost. Nothing is spent yet."
+        case let .running(_, cancelling):
+            return cancelling ? "Stopping Sonnet re-triage." : "Asking Sonnet."
+        case let .succeeded(_, result, _):
+            let changed = RetriagePresentation.diffRows(before: result.before, after: result.after).filter(\.changed).count
+            if changed == 0 {
+                return "Sonnet re-triage finished. No readings changed."
+            }
+            return "Sonnet re-triage finished. \(changed) \(changed == 1 ? "reading" : "readings") changed."
+        case .failed:
+            // Announced by `InlineErrorBanner` inside `failureView(_:)` so failures are not announced twice.
+            return nil
+        case let .cleared(_, result, _):
+            return result.hadManual == false
+                ? "There was no manual reading to clear."
+                : "Sonnet's reading was cleared."
+        }
+    }
+
+    private func announcePhaseIfNeeded(_ phase: RetriageModel.Phase) {
+        guard lastAnnouncedPhase != phase else { return }
+        lastAnnouncedPhase = phase
+        if let message = Self.phaseAnnouncement(for: phase) {
+            accessibilityAnnouncer.announce(message)
         }
     }
 
@@ -213,26 +253,15 @@ struct RetriageSection: View {
     @ViewBuilder
     private func failureView(_ failure: RetriageFailure) -> some View {
         if let text = RetriagePresentation.errorText(for: failure) {
-            VStack(alignment: .leading, spacing: 6) {
-                Label {
-                    Text(verbatim: text.message).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                }
-                if let cost = text.costNote {
-                    Text(verbatim: cost).font(.callout).fixedSize(horizontal: false, vertical: true)
-                }
-                HStack {
-                    if text.canRetry {
-                        Button("Retry") { retriage.retry() }
-                            .accessibilityIdentifier("retriage.retry")
-                            .help("Ask for the cost again. You confirm before anything is spent.")
-                    }
-                    Button("Dismiss") { retriage.dismiss() }
-                        .accessibilityIdentifier("retriage.dismiss")
-                }
-            }
-            .accessibilityElement(children: .contain)
+            InlineErrorBanner(
+                error: UserFacingError(
+                    message: text.message,
+                    canRetry: text.canRetry,
+                    recoveryHint: text.costNote
+                ),
+                onRetry: text.canRetry ? { retriage.retry() } : nil,
+                onDismiss: { retriage.dismiss() }
+            )
             .accessibilityIdentifier("retriage.error")
         }
     }

@@ -342,9 +342,110 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
         XCTAssertTrue(Self.analyticsPlainButtonWithoutHitTargetViolations(in: standardButton, fileName: "InsightsView.swift").isEmpty)
     }
 
+    func testSharedStatusAndLimitPrimitivesAreAdopted() throws {
+        let sourcesDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/VaniApply")
+
+        let controls = try String(contentsOf: sourcesDir.appendingPathComponent("AccessibilityControls.swift"), encoding: .utf8)
+        XCTAssertTrue(controls.contains("struct AccessibleStatusMessage"), "AccessibilityControls.swift must define AccessibleStatusMessage")
+        XCTAssertTrue(controls.contains("struct AccessibleLimitCounter"), "AccessibilityControls.swift must define AccessibleLimitCounter")
+
+        for file in ["OnboardingWizardSheet.swift", "SettingsView.swift", "DraftSheet.swift", "ResumeViews.swift"] {
+            let source = try String(contentsOf: sourcesDir.appendingPathComponent(file), encoding: .utf8)
+            XCTAssertTrue(
+                source.contains("AccessibleStatusMessage("),
+                "\(file) must route status notices through AccessibleStatusMessage"
+            )
+        }
+
+        for file in ["OnboardingWizardSheet.swift", "SettingsView.swift"] {
+            let source = try String(contentsOf: sourcesDir.appendingPathComponent(file), encoding: .utf8)
+            XCTAssertTrue(
+                source.contains("AccessibleLimitCounter("),
+                "\(file) must route byte/entry limit counters through AccessibleLimitCounter"
+            )
+        }
+
+        for file in ["OnboardingWizardSheet.swift", "SettingsView.swift", "ResumeViews.swift", "RetriageViews.swift"] {
+            let source = try String(contentsOf: sourcesDir.appendingPathComponent(file), encoding: .utf8)
+            XCTAssertTrue(
+                source.contains("InlineErrorBanner("),
+                "\(file) must route inline errors through InlineErrorBanner"
+            )
+        }
+
+        for file in ["OnboardingWizardSheet.swift", "RetriageViews.swift", "RetriageBatchViews.swift"] {
+            let source = try String(contentsOf: sourcesDir.appendingPathComponent(file), encoding: .utf8)
+            XCTAssertTrue(
+                source.contains(#"\.accessibilityAnnouncer"#),
+                "\(file) must read @Environment(\\.accessibilityAnnouncer) for announcements"
+            )
+        }
+
+        let onboarding = try String(contentsOf: sourcesDir.appendingPathComponent("OnboardingWizardSheet.swift"), encoding: .utf8)
+        XCTAssertTrue(
+            onboarding.contains("@AccessibilityFocusState"),
+            "OnboardingWizardSheet.swift must move @AccessibilityFocusState to the step heading on navigation"
+        )
+    }
+
+    func testRedOnlyCounterAndUnannouncedErrorGuardrailsRejectBadAndAllowGood() {
+        let badCounter = """
+        struct S: View {
+            var body: some View {
+                Text("\\(bytes) of \\(maxBytes) bytes")
+                    .font(.caption)
+                    .foregroundStyle(bytes > maxBytes ? .red : .secondary)
+            }
+        }
+        """
+        let badError = """
+        struct S: View {
+            var body: some View {
+                if let problem {
+                    Text(problem)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        """
+        let goodViews = """
+        struct S: View {
+            var body: some View {
+                AccessibleLimitCounter(count: bytes, limit: maxBytes, unitSingular: "byte", unitPlural: "bytes")
+                if let problem {
+                    InlineErrorBanner(message: problem)
+                }
+                if let notice {
+                    AccessibleStatusMessage(notice, font: .caption, tint: .green)
+                }
+            }
+        }
+        """
+
+        XCTAssertEqual(Self.redOnlyLimitCounterViolations(in: badCounter, fileName: "SettingsView.swift").count, 1)
+        XCTAssertEqual(Self.unannouncedInlineErrorTextViolations(in: badError, fileName: "SettingsView.swift").count, 1)
+        XCTAssertTrue(Self.redOnlyLimitCounterViolations(in: goodViews, fileName: "SettingsView.swift").isEmpty)
+        XCTAssertTrue(Self.unannouncedInlineErrorTextViolations(in: goodViews, fileName: "SettingsView.swift").isEmpty)
+    }
+
     private static let analyticsViewFiles: Set<String> = [
         "InsightsView.swift",
         "SkillsToBuildView.swift",
+    ]
+
+    private static let statusAndLimitAuditedFiles: Set<String> = [
+        "OnboardingWizardSheet.swift",
+        "SettingsView.swift",
+        "DraftSheet.swift",
+        "ResumeViews.swift",
+        "RetriageViews.swift",
+        "RetriageBatchViews.swift",
     ]
 
     private static func scanSource(
@@ -370,6 +471,99 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
         violations.append(contentsOf: focusableWithoutFocusRingViolations(in: stripped, fileName: fileName))
         if analyticsViewFiles.contains(fileName) {
             violations.append(contentsOf: analyticsPlainButtonWithoutHitTargetViolations(in: stripped, fileName: fileName))
+        }
+        if statusAndLimitAuditedFiles.contains(fileName) {
+            violations.append(contentsOf: redOnlyLimitCounterViolations(in: stripped, fileName: fileName))
+            violations.append(contentsOf: unannouncedInlineErrorTextViolations(in: stripped, fileName: fileName))
+        }
+        return violations
+    }
+
+    /// Rejects color-only over-limit styling such as `.foregroundStyle(count > limit ? .red : .secondary)`
+    /// in audited views; callers should use `AccessibleLimitCounter`.
+    private static func redOnlyLimitCounterViolations(in stripped: String, fileName: String) -> [String] {
+        guard let regex = try? NSRegularExpression(
+            pattern: #"\.foregroundStyle\s*\([^)]*>\s*[^?]*\?\s*(?:Color)?\.red\s*:"#
+        ) else {
+            return []
+        }
+        let nsStripped = stripped as NSString
+        let fullRange = NSRange(location: 0, length: nsStripped.length)
+        var violations: [String] = []
+        for match in regex.matches(in: stripped, range: fullRange) {
+            let prefix = nsStripped.substring(to: match.range.location)
+            let lineNumber = prefix.components(separatedBy: "\n").count
+            violations.append("\(fileName):\(lineNumber): do not use red-only limit counters; use AccessibleLimitCounter")
+        }
+        return violations
+    }
+
+    /// Rejects plain red error `Text(...)` chains in audited views; callers should use
+    /// `InlineErrorBanner` or `AccessibleStatusMessage`.
+    private static func unannouncedInlineErrorTextViolations(in stripped: String, fileName: String) -> [String] {
+        let chars = Array(stripped)
+        let inString = stringLiteralMask(for: chars)
+        let target: [Character] = Array("Text")
+        var violations: [String] = []
+        var i = 0
+
+        while i + target.count <= chars.count {
+            if inString[i]
+                || (i > 0 && (isIdentifierContinue(chars[i - 1]) || chars[i - 1] == "."))
+                || Array(chars[i..<(i + target.count)]) != target {
+                i += 1
+                continue
+            }
+            let afterName = i + target.count
+            if afterName < chars.count, isIdentifierContinue(chars[afterName]) {
+                i += target.count
+                continue
+            }
+
+            var cursor = skipWhitespaceForward(in: chars, from: afterName)
+            guard cursor < chars.count, chars[cursor] == "(" else {
+                i += target.count
+                continue
+            }
+            guard let closeParen = matchForward(in: chars, openIndex: cursor, open: "(", close: ")", inString: inString) else {
+                i += target.count
+                continue
+            }
+            cursor = skipWhitespaceForward(in: chars, from: closeParen + 1)
+
+            let chainStart = cursor
+            while cursor < chars.count, chars[cursor] == "." {
+                cursor += 1
+                guard cursor < chars.count, isIdentifierStart(chars[cursor]) else { break }
+                while cursor < chars.count, isIdentifierContinue(chars[cursor]) {
+                    cursor += 1
+                }
+                let afterMod = skipWhitespaceForward(in: chars, from: cursor)
+                if afterMod < chars.count, chars[afterMod] == "(" {
+                    guard let modClose = matchForward(in: chars, openIndex: afterMod, open: "(", close: ")", inString: inString) else {
+                        break
+                    }
+                    cursor = modClose + 1
+                }
+                let afterArgs = skipWhitespaceForward(in: chars, from: cursor)
+                if afterArgs < chars.count, chars[afterArgs] == "{" {
+                    guard let modBraceClose = matchForward(in: chars, openIndex: afterArgs, open: "{", close: "}", inString: inString) else {
+                        break
+                    }
+                    cursor = modBraceClose + 1
+                }
+                cursor = skipWhitespaceForward(in: chars, from: cursor)
+            }
+
+            if cursor > chainStart {
+                let chain = String(chars[chainStart..<cursor])
+                if chain.range(of: #"\.foregroundStyle\s*\(\s*(?:Color)?\.red\s*\)"#, options: .regularExpression) != nil {
+                    let lineNumber = lineNumberAt(index: i, in: chars)
+                    violations.append("\(fileName):\(lineNumber): do not render plain red error Text; use InlineErrorBanner or AccessibleStatusMessage")
+                }
+            }
+
+            i += target.count
         }
         return violations
     }

@@ -167,6 +167,8 @@ struct RetriageBatchProgress: View {
 /// Above the list, whatever is selected: a batch being estimated, running, finished or failed.
 struct RetriageBatchBanner: View {
     @Environment(JobsModel.self) private var jobs
+    @Environment(\.accessibilityAnnouncer) private var accessibilityAnnouncer
+    @State private var lastAnnouncedPhase: RetriageBatchModel.Phase?
 
     var body: some View {
         let b = jobs.batch
@@ -246,6 +248,43 @@ struct RetriageBatchBanner: View {
         }
     }
 
+    static func phaseAnnouncement(
+        for phase: RetriageBatchModel.Phase,
+        keptBeforeFailure: Int = 0
+    ) -> String? {
+        switch phase {
+        case .idle, .confirming:
+            return nil
+        case let .estimating(count):
+            return "Asking Vani what reading \(count) \(count == 1 ? "role" : "roles") would cost. Nothing is spent yet."
+        case let .running(total, cancelling):
+            if cancelling {
+                return "Stopping batch Sonnet re-triage."
+            }
+            return "Starting Sonnet re-triage for \(total) \(total == 1 ? "role" : "roles")."
+        case let .finished(summary):
+            return RetriageBatchPresentation.summaryLine(summary)
+        case let .failed(failure):
+            let text = RetriagePresentation.errorText(for: failure)
+            var parts = [text?.message ?? failure.message]
+            if let cost = text?.costNote {
+                parts.append(cost)
+            }
+            if keptBeforeFailure > 0 {
+                parts.append("\(keptBeforeFailure) \(keptBeforeFailure == 1 ? "reading was" : "readings were") kept before it failed.")
+            }
+            return parts.joined(separator: " ")
+        }
+    }
+
+    private func announcePhaseIfNeeded(_ phase: RetriageBatchModel.Phase) {
+        guard lastAnnouncedPhase != phase else { return }
+        lastAnnouncedPhase = phase
+        if let message = Self.phaseAnnouncement(for: phase, keptBeforeFailure: jobs.batch.kept) {
+            accessibilityAnnouncer.announce(message)
+        }
+    }
+
     private func banner(tint: Color, @ViewBuilder _ content: () -> some View) -> some View {
         VStack(spacing: 0) {
             content()
@@ -255,8 +294,22 @@ struct RetriageBatchBanner: View {
                 .background(tint.opacity(0.08))
             Divider()
         }
-        .accessibilityElement(children: .contain)
+        .accessibleInteractiveBanner()
         .accessibilityIdentifier("batch.banner")
+        .onAppear {
+            announcePhaseIfNeeded(jobs.batch.phase)
+        }
+        .onChange(of: jobs.batch.phase) { _, newPhase in
+            announcePhaseIfNeeded(newPhase)
+        }
+        .onDisappear {
+            switch jobs.batch.phase {
+            case .idle, .confirming:
+                lastAnnouncedPhase = nil
+            default:
+                break
+            }
+        }
     }
 }
 

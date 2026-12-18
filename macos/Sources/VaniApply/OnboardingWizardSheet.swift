@@ -16,6 +16,8 @@ struct OnboardingWizardSheet: View {
     @Environment(JobsModel.self) private var jobs
     @Environment(PipelineModel.self) private var pipeline
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityAnnouncer) private var accessibilityAnnouncer
+    @AccessibilityFocusState private var stepHeadingFocused: Bool
 
     enum Step: Int, CaseIterable, Identifiable {
         case watchlist = 0
@@ -84,9 +86,19 @@ struct OnboardingWizardSheet: View {
         ) {
             stepBar
         } content: {
+            Text(verbatim: currentStep.title)
+                .font(.headline)
+                .accessibleHeading(.h2)
+                .accessibilityFocused($stepHeadingFocused)
+                .accessibilityIdentifier("onboarding.stepHeading")
             stepContent
             if let notice {
-                Text(notice).font(.caption).foregroundStyle(.green)
+                AccessibleStatusMessage(
+                    notice,
+                    systemImage: "checkmark.circle.fill",
+                    font: .caption,
+                    tint: .green
+                )
             }
         } footerLeading: {
             if currentStep.rawValue > 0 {
@@ -112,10 +124,27 @@ struct OnboardingWizardSheet: View {
         }
     }
 
+    static func stepAnnouncement(for step: Step) -> String {
+        step.title
+    }
+
+    static func canSaveTargetSummary(byteCount: Int, maxBytes: Int?, busy: Bool) -> Bool {
+        guard !busy else { return false }
+        if let maxBytes, byteCount > maxBytes { return false }
+        return true
+    }
+
     private func go(to step: Int) {
+        let clamped = max(0, min(Step.allCases.count - 1, step))
+        let targetStep = Step(rawValue: clamped) ?? .watchlist
+        let changed = model.onboardingStep != clamped
         problem = nil
         notice = nil
-        model.onboardingStep = max(0, min(Step.allCases.count - 1, step))
+        model.onboardingStep = clamped
+        if changed {
+            accessibilityAnnouncer.announce(Self.stepAnnouncement(for: targetStep))
+            stepHeadingFocused = true
+        }
     }
 
     // MARK: - Chrome
@@ -281,13 +310,20 @@ struct OnboardingWizardSheet: View {
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
                 HStack {
                     if let maxBytes = savedSummary?.maxBytes {
-                        Text("\(summaryText.utf8.count) of \(maxBytes) bytes")
-                            .font(.caption)
-                            .foregroundStyle(summaryText.utf8.count > maxBytes ? .red : .secondary)
+                        AccessibleLimitCounter(
+                            count: summaryText.utf8.count,
+                            limit: maxBytes,
+                            unitSingular: "byte",
+                            unitPlural: "bytes"
+                        )
                     }
                     Spacer()
                     Button("Save target summary") { Task { await saveTargetSummary() } }
-                        .disabled(summaryBusy)
+                        .disabled(!Self.canSaveTargetSummary(
+                            byteCount: summaryText.utf8.count,
+                            maxBytes: savedSummary?.maxBytes,
+                            busy: summaryBusy
+                        ))
                 }
             }
         }
@@ -340,7 +376,7 @@ struct OnboardingWizardSheet: View {
                 Text(blocker).font(.caption).foregroundStyle(.secondary)
             }
             if let err = pipeline.runError {
-                Text(err).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                InlineErrorBanner(message: err)
             }
 
             if let last = pipeline.status?.lastRun, verificationStarted || last.state != .never {
