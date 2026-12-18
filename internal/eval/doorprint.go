@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"math/bits"
 	"slices"
 	"strings"
 
@@ -200,7 +201,11 @@ func asciiWords(text string) []string {
 }
 
 func wordGrams(text string) []uint64 {
-	words := asciiWords(text)
+	norm, err := NormalizeText(text)
+	if err != nil {
+		return nil
+	}
+	words := asciiWords(norm)
 	if len(words) < DoorNgramN {
 		return nil
 	}
@@ -226,7 +231,13 @@ func mersenne() *big.Int {
 	return p.Sub(p, big.NewInt(1))
 }
 
-func minhash(seed uint64, grams []uint64) []uint64 {
+type doorSigner struct {
+	a         []uint64
+	b         []uint64
+	sigHasher blake2bKeyed
+}
+
+func newDoorSigner(seed uint64) doorSigner {
 	material := fmt.Sprintf("qd_data.minhash.v1|%d", seed)
 	key := newBlake2b(nil, 32).digest([]byte(material))
 	keyed := newBlake2b(key, 32)
@@ -246,7 +257,16 @@ func minhash(seed uint64, grams []uint64) []uint64 {
 		a[i] = ai.Uint64()
 		b[i] = bi.Uint64()
 	}
-	sigHasher := newBlake2b(key, 8)
+	return doorSigner{
+		a:         a,
+		b:         b,
+		sigHasher: newBlake2b(key, 8),
+	}
+}
+
+const mersennePrime uint64 = (1 << 61) - 1
+
+func (ds doorSigner) sign(grams []uint64) []uint64 {
 	sig := make([]uint64, DoorNumPerm)
 	for i := range sig {
 		sig[i] = ^uint64(0)
@@ -254,18 +274,30 @@ func minhash(seed uint64, grams []uint64) []uint64 {
 	var gram [8]byte
 	for _, g := range grams {
 		binary.BigEndian.PutUint64(gram[:], g)
-		h := new(big.Int).SetUint64(sigHasher.u64BE(gram[:]))
+		h := ds.sigHasher.u64BE(gram[:])
+		h = (h & mersennePrime) + (h >> 61)
+		if h >= mersennePrime {
+			h -= mersennePrime
+		}
 		for i := 0; i < DoorNumPerm; i++ {
-			v := new(big.Int).SetUint64(a[i])
-			v.Mul(v, h)
-			v.Add(v, new(big.Int).SetUint64(b[i]))
-			v.Mod(v, p)
-			if got := v.Uint64(); got < sig[i] {
-				sig[i] = got
+			hi, lo := bits.Mul64(ds.a[i], h)
+			lo, carry := bits.Add64(lo, ds.b[i], 0)
+			hi += carry
+			sum := (lo & mersennePrime) + ((hi << 3) | (lo >> 61))
+			sum = (sum & mersennePrime) + (sum >> 61)
+			if sum >= mersennePrime {
+				sum -= mersennePrime
+			}
+			if sum < sig[i] {
+				sig[i] = sum
 			}
 		}
 	}
 	return sig
+}
+
+func minhash(seed uint64, grams []uint64) []uint64 {
+	return newDoorSigner(seed).sign(grams)
 }
 
 type doorFile struct {
@@ -297,30 +329,15 @@ func doorDigest(seed uint64, entries []doorEntry, sigs [][]uint64) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// ExportDoorFingerprints writes a qd-posting-heldout.v1 document. An empty
-// list, or a posting with no 8-gram, is an error and writes nothing.
-func ExportDoorFingerprints(postings []DoorPosting, seed uint64) ([]byte, error) {
-	if len(postings) == 0 {
-		return nil, fmt.Errorf("eval: no held-out posting to fingerprint")
+func hexSignature(sig []uint64) []string {
+	hexSig := make([]string, len(sig))
+	for i, v := range sig {
+		hexSig[i] = fmt.Sprintf("%016x", v)
 	}
-	entries := make([]doorEntry, 0, len(postings))
-	sigs := make([][]uint64, 0, len(postings))
-	for _, p := range postings {
-		if strings.TrimSpace(p.Key) == "" {
-			return nil, fmt.Errorf("eval: a held-out posting has an empty key")
-		}
-		grams := wordGrams(p.Text)
-		if len(grams) == 0 {
-			return nil, fmt.Errorf("eval: held-out posting %s has no 8-gram", p.Key)
-		}
-		sig := minhash(seed, grams)
-		hexSig := make([]string, len(sig))
-		for i, v := range sig {
-			hexSig[i] = fmt.Sprintf("%016x", v)
-		}
-		entries = append(entries, doorEntry{Key: p.Key, Ngrams: uint64(len(grams)), Signature: hexSig})
-		sigs = append(sigs, sig)
-	}
+	return hexSig
+}
+
+func marshalDoorFile(seed uint64, entries []doorEntry, sigs [][]uint64) ([]byte, error) {
 	doc := doorFile{
 		Format:  DoorFormat,
 		NgramN:  DoorNgramN,
@@ -337,13 +354,44 @@ func ExportDoorFingerprints(postings []DoorPosting, seed uint64) ([]byte, error)
 	return raw, nil
 }
 
+// ExportDoorFingerprints writes a qd-posting-heldout.v1 document. An empty
+// list, or a posting with no 8-gram, is an error and writes nothing.
+func ExportDoorFingerprints(postings []DoorPosting, seed uint64) ([]byte, error) {
+	if len(postings) == 0 {
+		return nil, fmt.Errorf("eval: no held-out posting to fingerprint")
+	}
+	signer := newDoorSigner(seed)
+	entries := make([]doorEntry, 0, len(postings))
+	sigs := make([][]uint64, 0, len(postings))
+	for _, p := range postings {
+		if strings.TrimSpace(p.Key) == "" {
+			return nil, fmt.Errorf("eval: a held-out posting has an empty key")
+		}
+		grams := wordGrams(p.Text)
+		if len(grams) == 0 {
+			return nil, fmt.Errorf("eval: held-out posting %s has no 8-gram", p.Key)
+		}
+		sig := signer.sign(grams)
+		entries = append(entries, doorEntry{Key: p.Key, Ngrams: uint64(len(grams)), Signature: hexSignature(sig)})
+		sigs = append(sigs, sig)
+	}
+	return marshalDoorFile(seed, entries, sigs)
+}
+
 // WriteDoorExport replaces path with a fingerprint document.
 func WriteDoorExport(path string, data []byte) error {
 	return atomicfile.Write(path, data)
 }
 
-// ExportLabelledFingerprints signs the labelled postings' text. Missing text
-// is reported and left out. No usable posting is an error.
+// ExportLabelledFingerprints signs the labelled postings' text snapshot-first.
+// For each posting, the cached labelled snapshot (Entry.TextSHA256) is signed
+// first; when ledgerText also returns text that differs after NormalizeText
+// and yields a distinct MinHash signature, a second entry (keyed with
+// "<key>#ledger") is emitted so both versions stay blocked while keeping every
+// entry key unique for Lappi-decision's PostingDoor reader. Missing, empty, or
+// short (< 8 ASCII words) postings are reported in missing and skipped rather
+// than aborting the export. An error is returned only when zero postings
+// produce valid 8-grams.
 func ExportLabelledFingerprints(s *Store, ledgerText func(posting.Key) (string, bool), seed uint64) ([]byte, []posting.Key, error) {
 	all, bad, err := s.Labels()
 	if err != nil {
@@ -353,33 +401,95 @@ func ExportLabelledFingerprints(s *Store, ledgerText func(posting.Key) (string, 
 		return nil, nil, fmt.Errorf("eval: %d malformed label lines; refusing to export a partial held-out set", bad)
 	}
 	keys := make([]posting.Key, 0, len(all))
+	usedKeys := make(map[string]bool, len(all)*2)
 	for k := range all {
 		keys = append(keys, k)
+		usedKeys[string(k)] = true
 	}
 	slices.Sort(keys)
-	var posts []DoorPosting
+	signer := newDoorSigner(seed)
+	var entries []doorEntry
+	var sigs [][]uint64
 	var missing []posting.Key
 	for _, k := range keys {
-		text, ok := "", false
-		if ledgerText != nil {
-			text, ok = ledgerText(k)
-		}
-		if !ok || strings.TrimSpace(text) == "" {
-			if h := all[k].TextSHA256; h != "" {
-				if t, err := s.Text(h); err == nil {
-					text, ok = t, true
+		var candidates []string
+		if h := all[k].TextSHA256; h != "" {
+			if t, err := s.Text(h); err == nil {
+				if norm, err := NormalizeText(t); err == nil {
+					candidates = append(candidates, norm)
 				}
 			}
 		}
-		if !ok || strings.TrimSpace(text) == "" {
+		if ledgerText != nil {
+			if t, ok := ledgerText(k); ok {
+				if norm, err := NormalizeText(t); err == nil {
+					if len(candidates) == 0 || candidates[0] != norm {
+						candidates = append(candidates, norm)
+					}
+				}
+			}
+		}
+		if len(candidates) == 0 {
 			missing = append(missing, k)
 			continue
 		}
-		posts = append(posts, DoorPosting{Key: string(k), Text: text})
+		var firstNgrams uint64
+		var firstSig []uint64
+		emitted := 0
+		for _, text := range candidates {
+			grams := wordGrams(text)
+			if len(grams) == 0 {
+				continue
+			}
+			sig := signer.sign(grams)
+			ngrams := uint64(len(grams))
+			if emitted > 0 && ngrams == firstNgrams && slices.Equal(sig, firstSig) {
+				continue
+			}
+			entryKey := string(k)
+			if emitted > 0 {
+				entryKey = string(k) + "#ledger"
+				for suffix := 2; usedKeys[entryKey]; suffix++ {
+					entryKey = fmt.Sprintf("%s#ledger%d", k, suffix)
+				}
+				usedKeys[entryKey] = true
+			}
+			entries = append(entries, doorEntry{Key: entryKey, Ngrams: ngrams, Signature: hexSignature(sig)})
+			sigs = append(sigs, sig)
+			if emitted == 0 {
+				firstNgrams = ngrams
+				firstSig = sig
+			}
+			emitted++
+		}
+		if emitted == 0 {
+			missing = append(missing, k)
+		}
 	}
-	if len(posts) == 0 {
+	if len(entries) == 0 {
 		return nil, missing, fmt.Errorf("eval: no held-out posting text to fingerprint")
 	}
-	raw, err := ExportDoorFingerprints(posts, seed)
+	raw, err := marshalDoorFile(seed, entries, sigs)
 	return raw, missing, err
+}
+
+// ExportLabelledFingerprintsLocked builds the fingerprint export from s and
+// replaces path atomically, serialising concurrent writers on an flock beside
+// the output (target+".lock"). The label snapshot and ledgerText are read
+// inside the lock so an older snapshot can never overwrite a newer one.
+func ExportLabelledFingerprintsLocked(path string, s *Store, ledgerText func(posting.Key) (string, bool), seed uint64) ([]byte, []posting.Key, error) {
+	var raw []byte
+	var missing []posting.Key
+	err := withExportLock(path, func(target string) error {
+		var err error
+		raw, missing, err = ExportLabelledFingerprints(s, ledgerText, seed)
+		if err != nil {
+			return err
+		}
+		return WriteDoorExport(target, raw)
+	})
+	if err != nil {
+		return nil, missing, err
+	}
+	return raw, missing, nil
 }

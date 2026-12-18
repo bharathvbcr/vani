@@ -132,9 +132,11 @@ type HeldoutExport struct {
 // weekly audit (Source is the stratum, RANKING_PLAN Phase 1) or by hand
 // (SourceManual), so audit-drawn labels count, and so does an entry whose
 // slots are all "skip" (the owner saw the posting; keeping it out of
-// training is the safe side). ledgerText returns the posting's description
-// from the ledger; when it has none the label's cached copy (Entry.TextSHA256)
-// is used.
+// training is the safe side). For each posting, the label's cached snapshot
+// (Entry.TextSHA256) is hashed first; when ledgerText also returns usable text
+// that differs after NormalizeText, a second row is emitted for the edited
+// ledger text so both versions stay blocked. When no cached snapshot exists,
+// ledgerText is used as fallback.
 func BuildHeldoutExport(s *Store, ledgerText func(posting.Key) (string, bool)) (HeldoutExport, error) {
 	all, bad, err := s.Labels()
 	if err != nil {
@@ -151,29 +153,36 @@ func BuildHeldoutExport(s *Store, ledgerText func(posting.Key) (string, bool)) (
 	var out HeldoutExport
 	var buf bytes.Buffer
 	for _, k := range keys {
-		text, ok := "", false
-		if ledgerText != nil {
-			text, ok = ledgerText(k)
-		}
-		if !ok || strings.TrimSpace(text) == "" {
-			if h := all[k].TextSHA256; h != "" {
-				if t, err := s.Text(h); err == nil {
-					text, ok = t, true
+		var hashes []string
+		if h := all[k].TextSHA256; h != "" {
+			if t, err := s.Text(h); err == nil {
+				if nh, err := NormalizedTextSHA256(t); err == nil {
+					hashes = append(hashes, nh)
 				}
 			}
 		}
-		h, err := NormalizedTextSHA256(text)
-		if !ok || err != nil {
+		if ledgerText != nil {
+			if t, ok := ledgerText(k); ok {
+				if nh, err := NormalizedTextSHA256(t); err == nil {
+					if len(hashes) == 0 || hashes[0] != nh {
+						hashes = append(hashes, nh)
+					}
+				}
+			}
+		}
+		if len(hashes) == 0 {
 			out.Missing = append(out.Missing, k)
 			continue
 		}
-		line, err := json.Marshal(HeldoutRow{V: HeldoutExportVersion, Key: k, TextSHA256: h})
-		if err != nil {
-			return HeldoutExport{}, err
+		for _, nh := range hashes {
+			line, err := json.Marshal(HeldoutRow{V: HeldoutExportVersion, Key: k, TextSHA256: nh})
+			if err != nil {
+				return HeldoutExport{}, err
+			}
+			buf.Write(line)
+			buf.WriteByte('\n')
+			out.Rows++
 		}
-		buf.Write(line)
-		buf.WriteByte('\n')
-		out.Rows++
 	}
 	out.Data = buf.Bytes()
 	return out, nil
@@ -194,24 +203,20 @@ var exportLockWait = 30 * time.Second
 // whole of exportLockWait.
 var ErrExportBusy = errors.New("eval: another held-out export is running")
 
-// ExportHeldoutLocked builds the export from s and replaces path with it,
-// with exports serialised on an flock beside the output (the resolved path
-// plus ".lock", the repo's convention: the file itself is replaced by rename,
-// so a lock on it would be lost). The label snapshot is read inside the lock,
-// so of two racing exports whichever writes last has read the freshest labels
-// and no older snapshot can land over a newer one. ledgerText is as in
-// BuildHeldoutExport and is called inside the lock.
-func ExportHeldoutLocked(path string, s *Store, ledgerText func(posting.Key) (string, bool)) (HeldoutExport, error) {
+// withExportLock resolves path's parent directory, acquires an exclusive flock
+// on target+".lock" (bounded by exportLockWait), and runs fn(target) while
+// holding the lock.
+func withExportLock(path string, fn func(target string) error) error {
 	target, err := atomicfile.ResolveLeaf(path)
 	if err != nil {
-		return HeldoutExport{}, fmt.Errorf("eval: export path: %w", err)
+		return fmt.Errorf("eval: export path: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-		return HeldoutExport{}, fmt.Errorf("eval: export dir: %w", err)
+		return fmt.Errorf("eval: export dir: %w", err)
 	}
 	f, err := atomicfile.OpenFile(target+".lock", os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
-		return HeldoutExport{}, fmt.Errorf("eval: open export lock: %w", err)
+		return fmt.Errorf("eval: open export lock: %w", err)
 	}
 	defer f.Close()
 	deadline := time.Now().Add(exportLockWait)
@@ -221,20 +226,39 @@ func ExportHeldoutLocked(path string, s *Store, ledgerText func(posting.Key) (st
 			break
 		}
 		if !errors.Is(err, filelock.ErrWouldBlock) {
-			return HeldoutExport{}, fmt.Errorf("eval: lock export: %w", err)
+			return fmt.Errorf("eval: lock export: %w", err)
 		}
 		if !time.Now().Before(deadline) {
-			return HeldoutExport{}, ErrExportBusy
+			return ErrExportBusy
 		}
 		time.Sleep(lockRetry)
 	}
 	defer func() { _ = filelock.Unlock(f) }()
-	x, err := BuildHeldoutExport(s, ledgerText)
+	return fn(target)
+}
+
+// ExportHeldoutLocked builds the export from s and replaces path with it,
+// with exports serialised on an flock beside the output (the resolved path
+// plus ".lock", the repo's convention: the file itself is replaced by rename,
+// so a lock on it would be lost). The label snapshot is read inside the lock,
+// so of two racing exports whichever writes last has read the freshest labels
+// and no older snapshot can land over a newer one. ledgerText is as in
+// BuildHeldoutExport and is called inside the lock.
+func ExportHeldoutLocked(path string, s *Store, ledgerText func(posting.Key) (string, bool)) (HeldoutExport, error) {
+	var out HeldoutExport
+	err := withExportLock(path, func(target string) error {
+		x, err := BuildHeldoutExport(s, ledgerText)
+		if err != nil {
+			return err
+		}
+		if err := WriteHeldoutExport(target, x); err != nil {
+			return err
+		}
+		out = x
+		return nil
+	})
 	if err != nil {
 		return HeldoutExport{}, err
 	}
-	if err := WriteHeldoutExport(target, x); err != nil {
-		return HeldoutExport{}, err
-	}
-	return x, nil
+	return out, nil
 }

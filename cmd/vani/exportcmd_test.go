@@ -207,3 +207,127 @@ func TestReexportOnNewLabel(t *testing.T) {
 		t.Fatalf("relabel changed the export")
 	}
 }
+
+func signaturesFile(state string) string {
+	return filepath.Join(state, "export", "heldout", "signatures.json")
+}
+
+func TestReexportOnNewLabelUpdatesBothOwnerLabelsAndSignatures(t *testing.T) {
+	_, state := setup(t)
+	mustCode(t, 0, "init")
+	long1 := "build reliable distributed inference systems for production teams every single week"
+	long2 := "design scalable storage engines for analytical workloads across cloud clusters daily"
+	seedExportLedger(t, state, map[string]string{
+		"gh:1":     long1,
+		"gh:2":     long2,
+		"gh:short": "too short",
+	})
+	e, stderr := newExportEnv(t, state)
+	s, err := e.openEvalStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(eval.Entry{Key: "gh:1", Labels: map[string]string{"role_fit": "strong_fit"}}); err != nil {
+		t.Fatal(err)
+	}
+	owner1, err := os.ReadFile(exportFile(state))
+	if err != nil || strings.Count(string(owner1), "\n") != 1 {
+		t.Fatalf("owner_labels.jsonl after first label: %q %v", owner1, err)
+	}
+	sig1, err := os.ReadFile(signaturesFile(state))
+	if err != nil {
+		t.Fatalf("signatures.json not created after first label: %v (stderr: %s)", err, stderr.String())
+	}
+	var doc1 struct {
+		Format  string `json:"format"`
+		Entries []struct {
+			Key string `json:"key"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(sig1, &doc1); err != nil || doc1.Format != eval.DoorFormat || len(doc1.Entries) != 1 || doc1.Entries[0].Key != "gh:1" {
+		t.Fatalf("signatures.json after first label (%v):\n%s", err, sig1)
+	}
+
+	// Adding a second valid posting updates both files.
+	if err := s.Put(eval.Entry{Key: "gh:2", Labels: map[string]string{"role_fit": "strong_fit"}}); err != nil {
+		t.Fatal(err)
+	}
+	sig2, err := os.ReadFile(signaturesFile(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc2 struct {
+		Entries []struct {
+			Key string `json:"key"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(sig2, &doc2); err != nil || len(doc2.Entries) != 2 {
+		t.Fatalf("signatures.json after second label (%v):\n%s", err, sig2)
+	}
+
+	// Relabelling changes no byte in either file.
+	owner2, _ := os.ReadFile(exportFile(state))
+	if err := s.Put(eval.Entry{Key: "gh:2", Labels: map[string]string{"role_fit": "mismatch_domain"}}); err != nil {
+		t.Fatal(err)
+	}
+	if owner3, _ := os.ReadFile(exportFile(state)); !bytes.Equal(owner2, owner3) {
+		t.Fatalf("relabel changed owner_labels.jsonl")
+	}
+	if sig3, _ := os.ReadFile(signaturesFile(state)); !bytes.Equal(sig2, sig3) {
+		t.Fatalf("relabel changed signatures.json")
+	}
+
+	// Adding a short posting (< 8 words) does not break signatures.json and reports the short key to stderr.
+	stderr.Reset()
+	if err := s.Put(eval.Entry{Key: "gh:short", Labels: map[string]string{"role_fit": "strong_fit"}}); err != nil {
+		t.Fatal(err)
+	}
+	if owner4, _ := os.ReadFile(exportFile(state)); strings.Count(string(owner4), "\n") != 3 {
+		t.Fatalf("owner_labels.jsonl should include short posting: %s", owner4)
+	}
+	sig4, _ := os.ReadFile(signaturesFile(state))
+	var doc4 struct {
+		Entries []struct {
+			Key string `json:"key"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(sig4, &doc4); err != nil || len(doc4.Entries) != 2 {
+		t.Fatalf("signatures.json should keep 2 valid entries (%v):\n%s", err, sig4)
+	}
+	if !strings.Contains(stderr.String(), "gh:short") {
+		t.Errorf("stderr did not report short key: %q", stderr.String())
+	}
+	for _, leak := range []string{"distributed", "analytical", "strong_fit", "mismatch_domain", "FAKE-PERSONAL", "Jane"} {
+		if strings.Contains(string(sig4), leak) || strings.Contains(stderr.String(), leak) {
+			t.Errorf("leaked %q in signatures or stderr", leak)
+		}
+	}
+}
+
+func TestExportPostingFingerprintsCustomOutLockedAndNoFollow(t *testing.T) {
+	_, state := setup(t)
+	mustCode(t, 0, "init")
+	long := "build the inference stack for large language models on gpus at scale"
+	seedExportLedger(t, state, map[string]string{"gh:1": long})
+	putEntry(t, state, eval.Entry{Key: "gh:1", Labels: map[string]string{"role_fit": "strong_fit"}})
+
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "sigs.json")
+	if err := os.Symlink(victim, out); err != nil {
+		t.Fatal(err)
+	}
+	mustCode(t, 0, "export", "posting-fingerprints", "--out", out)
+	if b, _ := os.ReadFile(victim); string(b) != "keep" {
+		t.Fatalf("export wrote through a symlink: %q", b)
+	}
+	if fi, err := os.Lstat(out); err != nil || !fi.Mode().IsRegular() {
+		t.Fatalf("out is not a regular file: %v", err)
+	}
+	if _, err := os.Stat(out + ".lock"); err != nil {
+		t.Fatalf("expected lock file beside output: %v", err)
+	}
+}
