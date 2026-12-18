@@ -134,7 +134,11 @@ func (e *escalator) Decide(ctx context.Context, q decide.Question) (decide.Answe
 	if err != nil || ctx.Err() != nil {
 		return a, err
 	}
-	slots := e.reserve(e.candidates(q, a))
+	cands := e.candidates(q, a)
+	slots := e.reserve(cands)
+	if len(slots) < len(cands) {
+		a.EscalationCapped = true
+	}
 	if len(slots) == 0 {
 		return a, nil
 	}

@@ -117,6 +117,11 @@ type Answer struct {
 	// "answered". They are informational and never authoritative: nothing may
 	// act on them, and DropPolicy must ignore them.
 	Shadow map[string]SlotReading `json:"shadow,omitempty"`
+	// EscalationCapped reports that an escalation wrapper skipped one or more
+	// candidate slots because its per-run cap was exhausted. Informational only:
+	// DropPolicy ignores it, and ReadCache refuses to cache or inherit capped
+	// answers so later runs can escalate matching postings.
+	EscalationCapped bool `json:"escalation_capped,omitempty"`
 }
 
 // Backend is one decision model.

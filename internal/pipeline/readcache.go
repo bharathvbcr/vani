@@ -70,7 +70,7 @@ func NewReadCache() *ReadCache { return &ReadCache{entries: map[string]*readEntr
 
 // inheritable reports whether rec holds a real backend reading made under
 // modelID that may be copied: not a title read, not an outage, not skipped,
-// not unsure.
+// not unsure, and not escalation-capped.
 func inheritable(rec ledger.Record, modelID string) bool {
 	a := rec.Annotations
 	switch rec.Status {
@@ -81,7 +81,8 @@ func inheritable(rec ledger.Record, modelID string) bool {
 	backend := a[ledger.AnnTriagePrefix+"backend"]
 	return a[AnnTriageModel] == modelID && backend != "" && backend != TitleBackend &&
 		a[AnnTriageSkipped] == "" && a[ledger.AnnTriageUnsure] == "" &&
-		a[ledger.AnnTriagePartialOutage] == "" && !Unread(rec) && !PartialOutage(rec)
+		a[ledger.AnnTriagePartialOutage] == "" && a[ledger.AnnTriageEscalationCapped] == "" &&
+		!Unread(rec) && !PartialOutage(rec)
 }
 
 // escalateShadowBackend is the shadow_backend name of the escalation tier

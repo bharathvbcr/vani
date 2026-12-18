@@ -198,8 +198,11 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 		return readResult{}, fmt.Errorf("%w: %s", ErrTriageUnavailable, key)
 	}
 	st, reason, semantic := r.Policy.evaluate(ans, p.Description)
-	ok = st != posting.Unsure && len(partialOutageSlots(ans)) == 0
+	ok = st != posting.Unsure && len(partialOutageSlots(ans)) == 0 && !ans.EscalationCapped
 	ann := triageAnnotations(ans)
+	if ans.EscalationCapped {
+		ann[ledger.AnnTriageEscalationCapped] = "true"
+	}
 	if r.ModelID != "" {
 		ann[AnnTriageModel] = r.ModelID
 	}
