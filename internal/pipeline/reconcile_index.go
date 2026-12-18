@@ -304,6 +304,12 @@ type Reconciler struct {
 	// revived Digested job-board duplicate onto an open Digested employer twin
 	// before direct retargeting (reviveDuplicate).
 	carryOver func(copy, survivor posting.Key) bool
+	// reanchor, when set, is called after a board's ledger group commits and
+	// fsyncs for each posting whose stored fields updated while its triage stood
+	// (keepAcrossEdit, rendered, refreshFields, re-dated, and triage-preserving
+	// reappeared). It receives the posting key with its prior and updated
+	// posting structs.
+	reanchor func(key posting.Key, old, cur posting.Posting)
 	// live tunes the mass-absence rule (liveness.go); zero is the defaults.
 	live Liveness
 	// reopen, when set, applies pending reopens as full listings show their
@@ -340,6 +346,11 @@ func (r *Reconciler) CanCarryOver(f func(copy, survivor posting.Key) bool) { r.c
 // Digested employer twin (reviveDuplicate). When unset or returning false,
 // revival keeps the copy open as Digested fail-closed.
 func (r *Reconciler) CarryOver(f func(copy, survivor posting.Key) bool) { r.carryOver = f }
+
+// Reanchor sets the callback Reconcile invokes after a board's ledger group
+// commits and fsyncs without error, for each posting whose stored fields
+// updated while its ledger triage stood.
+func (r *Reconciler) Reanchor(f func(key posting.Key, old, cur posting.Posting)) { r.reanchor = f }
 
 func (r *Reconciler) survivorPolicy() survivorPolicy {
 	return survivorPolicy{
