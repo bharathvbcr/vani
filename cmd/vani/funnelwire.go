@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/config"
@@ -77,8 +78,12 @@ func triageModelID(cfg config.Config) string {
 	if p := cfg.Decide.ProviderID(); p != config.DecisionOpenRouter {
 		dm = p + ":" + cfg.Decide.DecisionModel()
 	}
-	return fmt.Sprintf("or=%s;llm=%s/%s;lappi=%s;ctx=%s", dm, cfg.LLM.Provider, cfg.LLM.Model, lappi,
+	id := fmt.Sprintf("or=%s;llm=%s/%s;lappi=%s;ctx=%s", dm, cfg.LLM.Provider, cfg.LLM.EffectiveTriageModel(), lappi,
 		hex.EncodeToString(h.Sum(nil))[:12])
+	if cfg.Decide.EscalateEnabled() {
+		id += ";escalate=" + strconv.FormatFloat(cfg.Decide.EscalateBelowP(), 'g', -1, 64)
+	}
+	return id
 }
 
 // notesSpend is the notes' own daily cap, or nil when OpenRouter is not in use

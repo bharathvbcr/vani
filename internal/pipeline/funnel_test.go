@@ -489,6 +489,76 @@ func TestReadCachePreservesEscalationShadowsOnly(t *testing.T) {
 	checkInherited(t, "cross-run", rec(t, l, c.Key), a.Key)
 }
 
+func TestReadCacheSkipsEscalationCappedAnswersInRunAndAcrossRuns(t *testing.T) {
+	capped := decide.Answer{
+		Backend:          "d1-ultra",
+		Slots:            map[string]decide.SlotReading{"remote": jev("remote", 0.95), "role_fit": jev("strong_fit", 0.35)},
+		EscalationCapped: true,
+	}
+	escalated := decide.Answer{
+		Backend: "d1-ultra",
+		Slots:   map[string]decide.SlotReading{"remote": jev("remote", 0.95), "role_fit": jev("strong_fit", 0.35)},
+		Shadow: map[string]decide.SlotReading{
+			"role_fit": {
+				Reading: decide.Answered,
+				Value:   "mismatch_domain",
+				Detail:  TagModel("backend=escalate", "claude-haiku-5-5"),
+			},
+		},
+	}
+
+	l := openLedger(t)
+	a, b, c, d := dupPost(t, "1", "Remote", longDesc), dupPost(t, "2", "Remote", longDesc), dupPost(t, "3", "Remote", longDesc), dupPost(t, "4", "Remote", longDesc)
+	reconcileFunnel(t, l, a, b, c, d)
+
+	// Run 1: a and b both receive cap-suppressed answers; b must not inherit a in-run.
+	tr1 := &seqTriager{answers: []decide.Answer{capped, capped}}
+	r1 := newRunner(l, tr1, Funnel{Cache: NewReadCache(), ModelID: "m1;escalate=0.5"})
+	for _, k := range []posting.Key{a.Key, b.Key} {
+		if err := r1.Advance(ctx, k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tr1.calls != 2 {
+		t.Fatalf("in-run capped: %d triage calls, want 2", tr1.calls)
+	}
+	for _, k := range []posting.Key{a.Key, b.Key} {
+		got := rec(t, l, k)
+		if got.Annotations[ledger.AnnTriageEscalationCapped] != "true" {
+			t.Fatalf("%s missing %s: %v", k, ledger.AnnTriageEscalationCapped, got.Annotations)
+		}
+		if got.Annotations[AnnTriageInheritedFrom] != "" {
+			t.Fatalf("%s unexpectedly inherited: %v", k, got.Annotations)
+		}
+	}
+
+	// Run 2: ReadCache.seed must skip capped records a and b so c asks live and gets escalated.
+	tr2 := &seqTriager{answers: []decide.Answer{escalated}}
+	r2 := newRunner(l, tr2, Funnel{Cache: NewReadCache(), ModelID: "m1;escalate=0.5"})
+	if err := r2.Advance(ctx, c.Key); err != nil {
+		t.Fatal(err)
+	}
+	if tr2.calls != 1 {
+		t.Fatalf("cross-run after cap: %d triage calls, want 1", tr2.calls)
+	}
+	if got := rec(t, l, c.Key); got.Annotations[ledger.AnnTriageEscalationCapped] != "" || got.Annotations["triage.role_fit.shadow"] != "mismatch_domain" {
+		t.Fatalf("run 2 record unexpected: %v", got.Annotations)
+	}
+
+	// Run 3: ReadCache.seed inherits from clean record c (skipping capped a and b).
+	tr3 := &seqTriager{answers: []decide.Answer{capped}}
+	r3 := newRunner(l, tr3, Funnel{Cache: NewReadCache(), ModelID: "m1;escalate=0.5"})
+	if err := r3.Advance(ctx, d.Key); err != nil {
+		t.Fatal(err)
+	}
+	if tr3.calls != 0 {
+		t.Fatalf("cross-run clean inherit: %d triage calls, want 0", tr3.calls)
+	}
+	if got := rec(t, l, d.Key); got.Annotations[AnnTriageInheritedFrom] != string(c.Key) || got.Annotations["triage.role_fit.shadow"] != "mismatch_domain" {
+		t.Fatalf("run 3 did not inherit from c: %v", got.Annotations)
+	}
+}
+
 func TestReadCachePreservesNearThresholdScorePrecision(t *testing.T) {
 	cases := []struct {
 		name   string
