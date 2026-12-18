@@ -2,7 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +15,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
@@ -325,5 +330,257 @@ func TestNamesAndDropRulesAndTeacherViewsGateDomainFit(t *testing.T) {
 	}
 	if cands[0].Teacher != eval.TeacherWants {
 		t.Fatalf("teacherViews(useDomainFit=true) = %v, want TeacherWants", cands[0].Teacher)
+	}
+}
+
+func TestLocalBackendNamedDomainFitDescriptionsAndPerSlotInstructions(t *testing.T) {
+	type capturedReq struct {
+		Questions map[string]struct {
+			Instructions string            `json:"instructions"`
+			Criteria     map[string]string `json:"criteria"`
+		} `json:"questions"`
+	}
+	var last capturedReq
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		last = capturedReq{}
+		_ = json.Unmarshal(body, &last)
+		ans := map[string]any{}
+		for name, q := range last.Questions {
+			for opt := range q.Criteria {
+				ans[name] = map[string]any{"choice": opt}
+				break
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"answers": ans})
+	}))
+	defer srv.Close()
+
+	p := posting.Posting{Key: "gh:acme:lb1", Title: "Staff ML Engineer", Description: "Inference."}
+
+	// 1. per_slot mode with 5-slot question attaches DomainFitDescriptions and DomainFitPrompt.
+	lbPerSlot, err := localBackendNamed(&config.Local{Model: "local-test", Questions: "per_slot"}, srv.URL, "local-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (jdtriage.Triager{D: lbPerSlot, ExtraSlots: []decide.Slot{jdtriage.DomainFitSlot()}}).Triage(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	dfQ, ok := last.Questions[jdtriage.SlotDomainFit]
+	if !ok {
+		t.Fatalf("per_slot 5-slot request missing domain_fit: %+v", last.Questions)
+	}
+	if dfQ.Instructions != jdtriage.DomainFitPrompt {
+		t.Errorf("per_slot domain_fit instructions = %q, want %q", dfQ.Instructions, jdtriage.DomainFitPrompt)
+	}
+	for k, want := range jdtriage.DomainFitDescriptions() {
+		if dfQ.Criteria[k] != want {
+			t.Errorf("per_slot domain_fit criteria[%q] = %q, want %q", k, dfQ.Criteria[k], want)
+		}
+	}
+
+	// 2. 4-slot question on the same per_slot localBackendNamed stays 4-slot without domain_fit.
+	if _, err := (jdtriage.Triager{D: lbPerSlot}).Triage(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasDF := last.Questions[jdtriage.SlotDomainFit]; hasDF {
+		t.Fatalf("4-slot request must not include domain_fit: %+v", last.Questions)
+	}
+	if len(last.Questions) != len(jdtriage.Slots) {
+		t.Fatalf("4-slot request has %d questions, want %d", len(last.Questions), len(jdtriage.Slots))
+	}
+
+	// 3. Combined mode with 5-slot question also attaches DomainFitDescriptions.
+	lbCombined, err := localBackendNamed(&config.Local{Model: "local-test"}, srv.URL, "local-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (jdtriage.Triager{D: lbCombined, ExtraSlots: []decide.Slot{jdtriage.DomainFitSlot()}}).Triage(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	dfCombined, ok := last.Questions[jdtriage.SlotDomainFit]
+	if !ok {
+		t.Fatalf("combined 5-slot request missing domain_fit: %+v", last.Questions)
+	}
+	for k, want := range jdtriage.DomainFitDescriptions() {
+		if dfCombined.Criteria[k] != want {
+			t.Errorf("combined domain_fit criteria[%q] = %q, want %q", k, dfCombined.Criteria[k], want)
+		}
+	}
+}
+
+func TestTeacherSlotsModeFlag(t *testing.T) {
+	e := tcSetup(t)
+	cfg, err := config.Load(e.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Decide.DomainFit = true
+	if err := config.Save(e.cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := jdtriage.NormalizeSummary(cfg.TargetSummary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var captured []decide.Question
+	origDecider, origSpent, origResolved := teacherDecider, teacherSpent, teacherResolved
+	t.Cleanup(func() { teacherDecider, teacherSpent, teacherResolved = origDecider, origSpent, origResolved })
+	teacherSpent = func(context.Context, string) (int64, error) { return 0, nil }
+	teacherResolved = func(context.Context, string) (int64, error) { return 0, nil }
+	teacherDecider = func(context.Context, *wired, string) (decide.Decider, error) {
+		return deciderFunc(func(_ context.Context, q decide.Question) (decide.Answer, error) {
+			captured = append(captured, q)
+			a := decide.Answer{Backend: "llm", Slots: map[string]decide.SlotReading{}}
+			for _, s := range q.Slots {
+				a.Slots[s.Name] = decide.SlotReading{Reading: decide.Answered, Value: s.Options[0]}
+			}
+			return a, nil
+		}), nil
+	}
+
+	// Default (--slots fixture): produces 4-slot J1-bound prompt_hash even with decide.domain_fit=true.
+	mustCode(t, 0, "teacher", "--of", "d1-ultra", "--budget-usd", "1", "--max", "1", "--concurrency", "1")
+	if len(captured) != 1 {
+		t.Fatalf("default teacher captured %d questions, want 1", len(captured))
+	}
+	if len(captured[0].Slots) != len(jdtriage.Slots) {
+		t.Fatalf("default teacher asked %d slots, want %d", len(captured[0].Slots), len(jdtriage.Slots))
+	}
+	store, err := eval.OpenTeacherStore(filepath.Join(e.state, eval.TeacherFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	row4, ok := store.Latest("gh:a:1", "", tcHaiku)
+	if !ok {
+		t.Fatal("default teacher stored no row for gh:a:1")
+	}
+	if want4 := eval.PromptHash(summary); row4.PromptHash != want4 {
+		t.Fatalf("default teacher prompt_hash = %q, want 4-slot %q", row4.PromptHash, want4)
+	}
+
+	// Explicit --slots with-domain-fit: sends DomainFitPrompt + option descriptions and stores 5-slot prompt_hash.
+	captured = nil
+	mustCode(t, 0, "teacher", "--of", "d1-ultra", "--slots", "with-domain-fit", "--budget-usd", "1", "--max", "1", "--concurrency", "1")
+	if len(captured) != 1 {
+		t.Fatalf("with-domain-fit teacher captured %d questions, want 1", len(captured))
+	}
+	if len(captured[0].Slots) != len(jdtriage.Slots)+1 {
+		t.Fatalf("with-domain-fit teacher asked %d slots, want %d", len(captured[0].Slots), len(jdtriage.Slots)+1)
+	}
+	_, user5 := llmbackend.Messages(captured[0])
+	if !strings.Contains(user5, jdtriage.DomainFitPrompt) {
+		t.Fatalf("5-slot teacher user message missing DomainFitPrompt:\n%s", user5)
+	}
+	for _, opt := range jdtriage.DomainFitOptions {
+		if !strings.Contains(user5, opt.Description) {
+			t.Errorf("5-slot teacher user message missing description for %q", opt.Value)
+		}
+	}
+	store, err = eval.OpenTeacherStore(filepath.Join(e.state, eval.TeacherFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	row5, ok := store.Latest("gh:a:1", "", tcHaiku)
+	if !ok {
+		t.Fatal("5-slot teacher stored no row for gh:a:1")
+	}
+	if want5 := eval.PromptHashWithExtraSlots(summary, jdtriage.DomainFitSlot()); row5.PromptHash != want5 {
+		t.Fatalf("5-slot teacher prompt_hash = %q, want %q", row5.PromptHash, want5)
+	}
+
+	// Invalid --slots and --slots with non-jd_triage task return usage error.
+	mustCode(t, 2, "teacher", "--dry-run", "--slots", "bogus")
+	mustCode(t, 2, "teacher", "--dry-run", "--task", "kb_match", "--slots", "with-domain-fit")
+}
+
+func TestEvalAndAuditorResolveCurrentTeacherReadingsForBothSlotModes(t *testing.T) {
+	// 1. Relevance / openTeacherReadings matches both 4-slot and 5-slot teacher readings.
+	for _, tc := range []struct {
+		name      string
+		domainFit bool
+		fiveSlot  bool
+	}{
+		{"4slot_config_off", false, false},
+		{"4slot_config_on", true, false},
+		{"5slot_config_on", true, true},
+		{"5slot_config_off", false, true},
+	} {
+		t.Run("relevance_"+tc.name, func(t *testing.T) {
+			state := tpSetup(t)
+			if tc.domainFit {
+				cfgPath := os.Getenv("VANI_CONFIG")
+				cfg, err := config.Load(cfgPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.Decide.DomainFit = true
+				if err := config.Save(cfgPath, cfg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ph := eval.PromptHash(ltSummary)
+			if tc.fiveSlot {
+				ph = eval.PromptHashWithExtraSlots(ltSummary, jdtriage.DomainFitSlot())
+			}
+			ltStore(t, state, ltRow("gh:dr:000", ph, "strong_fit"))
+			p, _, _ := tpRelevance(t)
+			if !p.Available || p.Status != eval.TeacherProxyAvailable {
+				t.Fatalf("%s: teacher proxy = %+v, want available", tc.name, p)
+			}
+		})
+	}
+
+	// 2. Auditor report matches current teacher baselines under both 4-slot and 5-slot modes.
+	for _, tc := range []struct {
+		name      string
+		domainFit bool
+		fiveSlot  bool
+	}{
+		{"4slot_config_on", true, false},
+		{"5slot_config_on", true, true},
+		{"5slot_config_off", false, true},
+	} {
+		t.Run("auditor_"+tc.name, func(t *testing.T) {
+			e := auSetup(t)
+			tcNoModel(t)
+			if tc.domainFit {
+				cfg, err := config.Load(e.cfgPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.Decide.DomainFit = true
+				if err := config.Save(e.cfgPath, cfg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, summary := tkDigest(t, e)
+			ph := eval.PromptHash(summary)
+			if tc.fiveSlot {
+				ph = eval.PromptHashWithExtraSlots(summary, jdtriage.DomainFitSlot())
+			}
+			ts, err := eval.OpenTeacherStore(filepath.Join(e.state, eval.TeacherFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for k, prompt := range map[string]string{"gh:a:1": ph, "gh:a:2": "older"} {
+				if err := ts.Append(eval.TeacherRow{
+					Key: posting.Key(k), TextSHA256: "t", Model: tcHaiku, FixtureSHA: eval.FixtureSHA(), PromptHash: prompt,
+					Slots: map[string]eval.TeacherSlot{"role_fit": {Reading: "answered", Value: "partial_fit"}}, At: jobsT0,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			o, _ := mustCode(t, 0, "auditor", "report", "--json", "--teacher-current-only")
+			var r map[string]any
+			if err := json.Unmarshal([]byte(o), &r); err != nil {
+				t.Fatal(err)
+			}
+			b, _ := r["teacher_baseline"].(map[string]any)
+			if b["scored"] != float64(2) || b["scored_current_prompt"] != float64(2) {
+				t.Fatalf("%s: --teacher-current-only baseline = %v, want scored=2 scored_current_prompt=2", tc.name, b)
+			}
+		})
 	}
 }

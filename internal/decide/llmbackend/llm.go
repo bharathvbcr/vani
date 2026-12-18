@@ -17,6 +17,7 @@ import (
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Manvi/manvi/llm/transport"
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -143,6 +144,14 @@ func userMessage(q decide.Question) string {
 	for _, s := range q.Slots {
 		enc, _ := json.Marshal(s.Options) // []string always marshals
 		fmt.Fprintf(&sb, "- %q: %s\n", s.Name, enc)
+		if s.Name == jdtriage.SlotDomainFit {
+			if !strings.Contains(q.Prompt, jdtriage.DomainFitPrompt) {
+				fmt.Fprintf(&sb, "  Instruction: %s\n", jdtriage.DomainFitPrompt)
+			}
+			for _, opt := range jdtriage.DomainFitOptions {
+				fmt.Fprintf(&sb, "  - %q: %s\n", opt.Value, opt.Description)
+			}
+		}
 	}
 	sb.WriteString("\n" + BeginMarker + "\n")
 	sb.WriteString(frame(q.Context))

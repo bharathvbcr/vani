@@ -273,6 +273,7 @@ func (t Triager) Triage(ctx context.Context, p posting.Posting) (decide.Answer, 
 	}
 	q := build(p, s)
 	if len(t.ExtraSlots) > 0 {
+		q.Prompt = PromptWithExtraSlots(t.ExtraSlots...)
 		q.Slots = append(append([]decide.Slot(nil), q.Slots...), t.ExtraSlots...)
 	}
 	return t.D.Decide(ctx, q)

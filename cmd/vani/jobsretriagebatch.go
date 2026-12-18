@@ -127,21 +127,21 @@ type retriageBatchEvent struct {
 // same way.
 var retriageBatchFatal = map[string]bool{rtNoKey: true, rtCapReached: true, rtConfig: true, rtStore: true, rtStoreFull: true, rtLedger: true, rtBusy: true}
 
-func (e *env) jobsRetriageBatch(ctx context.Context, raw []string, dry, skipRead bool, parallel int, asJSON bool) error {
+func (e *env) jobsRetriageBatch(ctx context.Context, raw []string, dry, skipRead bool, parallel int, asJSON bool, slots string) error {
 	out := &batchOut{w: e.stdout, json: asJSON}
 	keys, err := batchKeys(raw, parallel)
 	if err != nil {
 		return out.fail(err)
 	}
 	if dry {
-		plan, err := e.retriageBatchPlan(ctx, keys)
+		plan, err := e.retriageBatchPlan(ctx, keys, slots)
 		if err != nil {
 			return out.fail(err)
 		}
 		out.plan(plan)
 		return out.err
 	}
-	sum, err := e.retriageBatchRun(ctx, keys, skipRead, parallel, out)
+	sum, err := e.retriageBatchRun(ctx, keys, skipRead, parallel, out, slots)
 	if err != nil {
 		return out.fail(err)
 	}
@@ -253,12 +253,12 @@ func batchScope(keys []posting.Key) func(ledger.Snapshot) func(ledger.Record) bo
 	}
 }
 
-func (e *env) retriageBatchPlan(ctx context.Context, keys []posting.Key) (retriageBatchPlan, error) {
+func (e *env) retriageBatchPlan(ctx context.Context, keys []posting.Key, slots string) (retriageBatchPlan, error) {
 	st, err := e.retriageBatchState(keys)
 	if err != nil {
 		return retriageBatchPlan{}, err
 	}
-	ask, err := e.retriageSetup(ctx)
+	ask, err := e.retriageSetup(ctx, slots)
 	if err != nil {
 		return retriageBatchPlan{}, err
 	}
@@ -287,12 +287,12 @@ func (e *env) retriageBatchPlan(ctx context.Context, keys []posting.Key) (retria
 	return plan, nil
 }
 
-func (e *env) retriageBatchRun(ctx context.Context, keys []posting.Key, skipRead bool, parallel int, out *batchOut) (retriageBatchSummary, error) {
+func (e *env) retriageBatchRun(ctx context.Context, keys []posting.Key, skipRead bool, parallel int, out *batchOut, slots string) (retriageBatchSummary, error) {
 	st, err := e.retriageBatchState(keys)
 	if err != nil {
 		return retriageBatchSummary{}, err
 	}
-	ask, err := e.retriageSetup(ctx)
+	ask, err := e.retriageSetup(ctx, slots)
 	if err != nil {
 		return retriageBatchSummary{}, err
 	}
