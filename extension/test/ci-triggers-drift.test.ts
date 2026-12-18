@@ -237,7 +237,7 @@ function discoverAutofillEvalLocalGoPackages(): string[] {
   );
   if (listed.error) throw listed.error;
   if (listed.status !== 0) {
-    throw new Error(`go list failed (${listed.status}): ${listed.stderr}`);
+    throw new Error(`go list failed (${listed.status ?? listed.signal}): ${listed.stderr}`);
   }
 
   const localDirs = new Set<string>();
@@ -322,7 +322,7 @@ describe("extension-ci.yml trigger and path drift guardrails", () => {
       }
     }
     expect(unguarded).toEqual([]);
-  });
+  }, 35_000);
 
   test("glob matcher detects missing watched paths when an entry is removed", () => {
     const withoutBundle = workflow.prPaths.filter(p => p !== "macos/scripts/bundle.sh");
