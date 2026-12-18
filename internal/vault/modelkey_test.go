@@ -120,3 +120,56 @@ func TestModelKeyOffMacOS(t *testing.T) {
 		t.Fatal("security ran off macOS")
 	}
 }
+
+func TestModelKeyExistsMetadataOnly(t *testing.T) {
+	f := &keyRunner{out: "keychain: \"/Users/owner/Library/Keychains/login.keychain-db\"\n"}
+	ok, err := NewWithRunner(f).ModelKeyExists(context.Background(), OpenRouterService, "owner")
+	if err != nil || !ok {
+		t.Fatalf("ModelKeyExists = %v, %v, want true, nil", ok, err)
+	}
+	want := call{"/usr/bin/security", []string{"find-generic-password", "-s", "openrouter-api-key", "-a", "owner"}}
+	if !reflect.DeepEqual(f.calls, []call{want}) {
+		t.Fatalf("calls = %+v, want metadata-only call without -w", f.calls)
+	}
+}
+
+func TestModelKeyExistsStatesAndRefusals(t *testing.T) {
+	// Not found (exit 44) returns (false, nil).
+	ok, err := NewWithRunner(&keyRunner{err: exitErr{44}}).ModelKeyExists(context.Background(), SubQService, "owner")
+	if err != nil || ok {
+		t.Fatalf("not found = %v, %v, want false, nil", ok, err)
+	}
+	// Denied / no interaction allowed returns ErrKeychainDenied.
+	for _, code := range []int{36, 51} {
+		ok, err := NewWithRunner(&keyRunner{err: exitErr{code}}).ModelKeyExists(context.Background(), GeminiService, "owner")
+		if ok || !errors.Is(err, ErrKeychainDenied) {
+			t.Errorf("exit %d: %v, %v, want false, ErrKeychainDenied", code, ok, err)
+		}
+	}
+	// Timeout returns ErrKeychainTimeout.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	ok, err = NewWithRunner(&keyRunner{wait: true}).ModelKeyExists(ctx, OpenRouterService, "owner")
+	if ok || !errors.Is(err, ErrKeychainTimeout) {
+		t.Fatalf("timeout = %v, %v, want false, ErrKeychainTimeout", ok, err)
+	}
+	// Off macOS returns ErrNoKeychain without running security.
+	f := &keyRunner{}
+	v := &Vault{r: f, err: noKeychain("linux")}
+	ok, err = v.ModelKeyExists(context.Background(), OpenRouterService, "owner")
+	if ok || !errors.Is(err, ErrNoKeychain) || len(f.calls) != 0 {
+		t.Fatalf("off macOS = %v, %v, calls=%d", ok, err, len(f.calls))
+	}
+	// Refused service and empty account do not invoke security.
+	f = &keyRunner{}
+	v = NewWithRunner(f)
+	if _, err := v.ModelKeyExists(context.Background(), "anthropic-api-key", "owner"); err == nil {
+		t.Error("anthropic-api-key should be refused")
+	}
+	if _, err := v.ModelKeyExists(context.Background(), OpenRouterService, ""); err == nil {
+		t.Error("empty account should be refused")
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("security ran for refused call: %+v", f.calls)
+	}
+}
