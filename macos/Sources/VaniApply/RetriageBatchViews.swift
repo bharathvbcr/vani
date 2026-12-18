@@ -15,15 +15,16 @@ struct SelectionPane: View {
         let s = RetriageBatchPresentation.selection(picked)
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(verbatim: RetriageBatchPresentation.selectionLine(s)).font(.title3.weight(.semibold))
-                    Text("⌘A asks how many of the top roles to re-triage. ⌘-click or ⇧-click rows to change the selection.")
-                        .font(.caption).foregroundStyle(.secondary)
+                AccessibleSectionCard(
+                    RetriageBatchPresentation.selectionLine(s),
+                    headingLevel: .h1,
+                    style: .card(spacing: 6),
+                    titleFont: .title3.weight(.semibold),
+                    note: "⌘A asks how many of the top roles to re-triage. ⌘-click or ⇧-click rows to change the selection."
+                ) {
                     Button("Clear Selection") { jobs.selectedKeys = [] }
                         .accessibilityIdentifier("selection.clear")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .cardStyle()
                 if jobs.batch.isAvailable { batchCard(picked, s) }
                 rolesCard(picked)
             }
@@ -34,12 +35,12 @@ struct SelectionPane: View {
 
     private func batchCard(_ picked: [Job], _ s: RetriageBatchPresentation.Selection) -> some View {
         let reason = jobs.batch.blockedReason(for: picked)
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Sonnet re-triage").font(.headline)
-                Spacer()
-                Text("manual: you confirm the cost first").font(.caption).foregroundStyle(.secondary)
-            }
+        return AccessibleSectionCard(
+            "Sonnet re-triage",
+            headingLevel: .h2,
+            style: .card(spacing: 10),
+            caption: "manual: you confirm the cost first"
+        ) {
             Text("Sonnet reads each role with the same four questions triage asks, a few at a time. You see the total cost first; nothing is spent until you confirm, and you can stop at any point and keep what was read.")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -62,13 +63,14 @@ struct SelectionPane: View {
             Text(RetriageWords.ruleSeven).font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardStyle()
     }
 
     private func rolesCard(_ picked: [Job]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Selected roles").font(.headline)
+        AccessibleSectionCard(
+            "Selected roles",
+            headingLevel: .h2,
+            style: .card(spacing: 6)
+        ) {
             ForEach(picked.prefix(Self.shownRoles)) { job in
                 Button { jobs.selection = job.key } label: {
                     HStack(spacing: 8) {
@@ -96,8 +98,6 @@ struct SelectionPane: View {
                 Text("and \(picked.count - Self.shownRoles) more").font(.caption).foregroundStyle(.secondary)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardStyle()
     }
 }
 

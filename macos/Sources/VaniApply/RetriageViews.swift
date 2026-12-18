@@ -23,17 +23,15 @@ struct RetriageSection: View {
 
     var body: some View {
         if retriage.isAvailable, !job.isUntriaged {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Sonnet re-triage").font(.headline)
-                    Spacer()
-                    Text("manual: you confirm the cost first").font(.caption).foregroundStyle(.secondary)
-                }
+            AccessibleSectionCard(
+                "Sonnet re-triage",
+                headingLevel: .h2,
+                style: .card(spacing: 12),
+                caption: "manual: you confirm the cost first"
+            ) {
                 state
                 if !workingOnThis { actionRow }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .cardStyle()
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Re-triage with Sonnet")
         }

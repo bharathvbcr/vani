@@ -36,12 +36,12 @@ struct ResumeSection: View {
 
     var body: some View {
         if resume.isAvailable {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Tailored resume").font(.headline)
-                    Spacer()
-                    Text("\(ResumeWords.modelName): you confirm the cost first").font(.caption).foregroundStyle(.secondary)
-                }
+            AccessibleSectionCard(
+                "Tailored resume",
+                headingLevel: .h2,
+                style: .card(spacing: 10),
+                caption: "\(ResumeWords.modelName): you confirm the cost first"
+            ) {
                 ResumePhaseView(job: job)
                 if !workingOnThis {
                     switch known {
@@ -63,8 +63,6 @@ struct ResumeSection: View {
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .cardStyle()
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Tailored resume")
             .accessibilityIdentifier("resume.card")
