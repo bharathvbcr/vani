@@ -170,17 +170,21 @@ struct ResumeSection: View {
                     .accessibilityIdentifier("resume.openStudio")
             }
             if let previewError {
-                Text(verbatim: previewError).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                InlineErrorBanner(message: previewError) {
+                    self.previewError = nil
+                }
             }
             if let shownReason {
                 Text(shownReason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if !jobs.cover.status.isEmpty && (jobs.cover.statusKey == nil || jobs.cover.statusKey == job.key) {
-                Text(jobs.cover.status)
-                    .font(.caption)
-                    .foregroundStyle(jobs.cover.statusIsWarning ? Color.orange : Color.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("cover.status")
+                AccessibleStatusMessage(
+                    jobs.cover.status,
+                    systemImage: jobs.cover.statusIsWarning ? "exclamationmark.triangle.fill" : nil,
+                    font: .caption,
+                    tint: jobs.cover.statusIsWarning ? Color.orange : Color.secondary
+                )
+                .accessibilityIdentifier("cover.status")
             }
         }
     }

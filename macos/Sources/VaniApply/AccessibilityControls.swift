@@ -55,6 +55,225 @@ extension EnvironmentValues {
     }
 }
 
+/// Inline status notice, save state, or async completion message that automatically
+/// posts VoiceOver announcements through `AccessibilityAnnouncer` on appear and message
+/// change without moving keyboard focus (WCAG 2.2 SC 4.1.3).
+struct AccessibleStatusMessage: View {
+    @Environment(\.accessibilityAnnouncer) private var environmentAnnouncer
+
+    let message: String
+    let announcement: String?
+    let systemImage: String?
+    let font: Font
+    let tint: Color
+    let selectable: Bool
+    let announce: Bool
+    let announcer: AccessibilityAnnouncer?
+
+    init(
+        _ message: String,
+        announcement: String? = nil,
+        systemImage: String? = nil,
+        font: Font = .caption,
+        tint: Color = .secondary,
+        selectable: Bool = false,
+        announce: Bool = true,
+        announcer: AccessibilityAnnouncer? = nil
+    ) {
+        self.message = message
+        self.announcement = announcement
+        self.systemImage = systemImage
+        self.font = font
+        self.tint = tint
+        self.selectable = selectable
+        self.announce = announce
+        self.announcer = announcer
+    }
+
+    private var currentAnnouncement: String {
+        (announcement ?? message).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        content
+            .font(font)
+            .foregroundStyle(tint)
+            .fixedSize(horizontal: false, vertical: true)
+            .onAppear {
+                guard announce else { return }
+                (announcer ?? environmentAnnouncer).announce(currentAnnouncement)
+            }
+            .onChange(of: currentAnnouncement) { _, newAnnouncement in
+                guard announce else { return }
+                (announcer ?? environmentAnnouncer).announce(newAnnouncement)
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if let systemImage {
+            if selectable {
+                Label {
+                    Text(verbatim: message).textSelection(.enabled)
+                } icon: {
+                    Image(systemName: systemImage)
+                        .accessibilityHidden(true)
+                }
+            } else {
+                Label {
+                    Text(verbatim: message)
+                } icon: {
+                    Image(systemName: systemImage)
+                        .accessibilityHidden(true)
+                }
+            }
+        } else if selectable {
+            Text(verbatim: message).textSelection(.enabled)
+        } else {
+            Text(verbatim: message)
+        }
+    }
+}
+
+/// Byte or entry limit counter that adds a warning icon and explicit error text when
+/// exceeded (WCAG 2.2 SC 3.3.1, SC 1.4.1) and announces only transitions into or out of
+/// the exceeded state so VoiceOver is not spammed on every keystroke.
+struct AccessibleLimitCounter: View {
+    @Environment(\.accessibilityAnnouncer) private var environmentAnnouncer
+
+    let count: Int
+    let limit: Int
+    let unitSingular: String
+    let unitPlural: String
+    let showUnitInCount: Bool
+    let announcer: AccessibilityAnnouncer?
+
+    @State private var wasExceeded: Bool?
+
+    init(
+        count: Int,
+        limit: Int,
+        unitSingular: String,
+        unitPlural: String,
+        showUnitInCount: Bool = true,
+        announcer: AccessibilityAnnouncer? = nil
+    ) {
+        self.count = count
+        self.limit = limit
+        self.unitSingular = unitSingular
+        self.unitPlural = unitPlural
+        self.showUnitInCount = showUnitInCount
+        self.announcer = announcer
+    }
+
+    var isExceeded: Bool { count > limit }
+    var excess: Int { max(0, count - limit) }
+
+    static func countText(
+        count: Int,
+        limit: Int,
+        unitPlural: String,
+        showUnitInCount: Bool = true
+    ) -> String {
+        showUnitInCount ? "\(count) of \(limit) \(unitPlural)" : "\(count) of \(limit)"
+    }
+
+    static func overLimitText(
+        excess: Int,
+        unitSingular: String,
+        unitPlural: String
+    ) -> String {
+        let unit = excess == 1 ? unitSingular : unitPlural
+        return "Over limit by \(excess) \(unit)"
+    }
+
+    static func transitionAnnouncement(
+        wasExceeded: Bool?,
+        isExceeded: Bool,
+        count: Int,
+        limit: Int,
+        unitSingular: String,
+        unitPlural: String
+    ) -> String? {
+        switch (wasExceeded, isExceeded) {
+        case (nil, true), (false, true):
+            return overLimitText(
+                excess: max(1, count - limit),
+                unitSingular: unitSingular,
+                unitPlural: unitPlural
+            )
+        case (true, false):
+            return "Within limit, \(count) of \(limit) \(unitPlural)"
+        default:
+            return nil
+        }
+    }
+
+    private var formattedCount: String {
+        Self.countText(count: count, limit: limit, unitPlural: unitPlural, showUnitInCount: showUnitInCount)
+    }
+
+    private var formattedOverLimit: String? {
+        guard isExceeded else { return nil }
+        return Self.overLimitText(excess: excess, unitSingular: unitSingular, unitPlural: unitPlural)
+    }
+
+    private var accessibilityLabelText: String {
+        if let over = formattedOverLimit {
+            return "\(count) of \(limit) \(unitPlural), \(over)"
+        }
+        return "\(count) of \(limit) \(unitPlural)"
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            if let over = formattedOverLimit {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.red)
+                    .accessibilityHidden(true)
+                Text(verbatim: "\(formattedCount) · \(over)")
+                    .monospacedDigit()
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(verbatim: formattedCount)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.caption)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityLabelText)
+        .onAppear {
+            if let announcement = Self.transitionAnnouncement(
+                wasExceeded: wasExceeded,
+                isExceeded: isExceeded,
+                count: count,
+                limit: limit,
+                unitSingular: unitSingular,
+                unitPlural: unitPlural
+            ) {
+                (announcer ?? environmentAnnouncer).announce(announcement)
+            }
+            wasExceeded = isExceeded
+        }
+        .onChange(of: isExceeded) { _, newExceeded in
+            let previous = wasExceeded ?? !newExceeded
+            if let announcement = Self.transitionAnnouncement(
+                wasExceeded: previous,
+                isExceeded: newExceeded,
+                count: count,
+                limit: limit,
+                unitSingular: unitSingular,
+                unitPlural: unitPlural
+            ) {
+                (announcer ?? environmentAnnouncer).announce(announcement)
+            }
+            wasExceeded = newExceeded
+        }
+    }
+}
+
 /// An icon-only button that requires an explicit accessibility label and applies
 /// both `.accessibilityLabel` and `.help` so VoiceOver and hover tooltips stay in sync.
 struct AccessibleIconButton: View {

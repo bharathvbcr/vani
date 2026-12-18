@@ -134,15 +134,26 @@ struct SettingsView: View {
                     .font(.body)
                     .frame(minHeight: 90)
                     .disabled(notesBusy || savedNotes == nil)
+                let notesByteCount = collapsedBytes(notes)
                 HStack {
                     if let savedNotes {
-                        Text("\(collapsedBytes(notes)) of \(savedNotes.maxBytes) bytes")
-                            .font(.caption).foregroundStyle(collapsedBytes(notes) > savedNotes.maxBytes ? .red : .secondary)
+                        AccessibleLimitCounter(
+                            count: notesByteCount,
+                            limit: savedNotes.maxBytes,
+                            unitSingular: "byte",
+                            unitPlural: "bytes"
+                        )
                     }
                     Spacer()
                     Button("Reload", action: loadNotes).disabled(notesBusy)
                     Button("Save", action: saveNotes)
-                        .disabled(notesBusy || savedNotes == nil || notes.trimmingCharacters(in: .whitespacesAndNewlines) == savedNotes?.text)
+                        .disabled(!Self.canSaveMotivationNotes(
+                            byteCount: notesByteCount,
+                            maxBytes: savedNotes?.maxBytes,
+                            busy: notesBusy,
+                            hasLoaded: savedNotes != nil,
+                            isUnchanged: notes.trimmingCharacters(in: .whitespacesAndNewlines) == savedNotes?.text
+                        ))
                 }
                 if let notesProblem {
                     InlineErrorBanner(
@@ -190,11 +201,21 @@ struct SettingsView: View {
                 HStack {
                     if exclusions.busy {
                         ProgressView().controlSize(.small)
-                        Text("Saving…").font(.caption).foregroundStyle(.secondary)
+                        AccessibleStatusMessage("Saving…", font: .caption, tint: .secondary)
                     } else if exclusions.unsaved {
-                        Label("Not saved", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.red)
+                        AccessibleStatusMessage(
+                            "Not saved",
+                            systemImage: "exclamationmark.triangle",
+                            font: .caption,
+                            tint: .red
+                        )
                     } else if exclusions.saved != nil {
-                        Label("Saved", systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary)
+                        AccessibleStatusMessage(
+                            "Saved",
+                            systemImage: "checkmark.circle",
+                            font: .caption,
+                            tint: .secondary
+                        )
                     }
                     Spacer()
                     if exclusions.unsaved, !exclusions.busy {
@@ -205,7 +226,7 @@ struct SettingsView: View {
                     }
                 }
                 if let problem = exclusions.problem {
-                    Text(problem).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                    InlineErrorBanner(message: problem)
                 }
                 Text("Type an entry and press Return; paste several lines to add each. Any case. Each change is saved at once, and Jobs hides the roles it matches; the next run drops them, and removing an entry brings its roles back. Roles you saved, applied to or hid are never dropped. The line under each list says how it matches. `vani prefilter --list` shows what the next run will do. Saved as exclude in the Vani config above.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -404,12 +425,22 @@ struct SettingsView: View {
                         Button("Add", action: add)
                             .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         if let cap {
-                            Text("\(entries.count) of \(cap)").font(.caption).monospacedDigit()
-                                .foregroundStyle(entries.count > cap ? .red : .secondary)
+                            AccessibleLimitCounter(
+                                count: entries.count,
+                                limit: cap,
+                                unitSingular: "entry",
+                                unitPlural: "entries",
+                                showUnitInCount: false
+                            )
                         }
                     }
                     if let refused {
-                        Text(refused).font(.caption).foregroundStyle(.red)
+                        AccessibleStatusMessage(
+                            refused,
+                            systemImage: "exclamationmark.triangle.fill",
+                            font: .caption,
+                            tint: .red
+                        )
                     }
                     Text(help)
                         .font(.caption)
@@ -448,6 +479,18 @@ struct SettingsView: View {
         }
     }
 
+
+    static func canSaveMotivationNotes(
+        byteCount: Int,
+        maxBytes: Int?,
+        busy: Bool,
+        hasLoaded: Bool,
+        isUnchanged: Bool
+    ) -> Bool {
+        guard !busy, hasLoaded, !isUnchanged else { return false }
+        if let maxBytes, byteCount > maxBytes { return false }
+        return true
+    }
 
     /// The size Vani measures: whitespace runs collapsed to one space.
     private func collapsedBytes(_ s: String) -> Int {
