@@ -112,6 +112,7 @@ final class FeedbackCoordinator {
     @ObservationIgnored private var toastTimer: Task<Void, Never>?
     @ObservationIgnored private var lastExecutedConfirmationID: UUID?
     @ObservationIgnored private var lastRetriedAlertID: UUID?
+    @ObservationIgnored private var lastStatusAnnouncement: String?
     @ObservationIgnored private var errorScopes: [ErrorScopeEntry] = []
     @ObservationIgnored private var voiceOverObservation: NSKeyValueObservation?
 
@@ -369,6 +370,18 @@ final class FeedbackCoordinator {
         guard let top = errorScopes.last else { return false }
         top.sink(message)
         return true
+    }
+
+    // MARK: - Status announcements
+
+    /// Announces a workflow status update or error to VoiceOver, deduplicating back-to-back
+    /// identical messages (after trimming surrounding whitespace) so rapid state refreshes
+    /// or view re-renders do not repeat the same utterance.
+    func announceStatus(_ message: String) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != lastStatusAnnouncement else { return }
+        lastStatusAnnouncement = trimmed
+        announcer.announce(trimmed)
     }
 
     // MARK: - Alert & notice queue

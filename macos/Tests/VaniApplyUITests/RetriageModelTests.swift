@@ -256,4 +256,48 @@ final class RetriageModelTests: XCTestCase {
         XCTAssertEqual(result.relevance, 71.2)
         XCTAssertEqual(relevanceBefore, job.relevance)
     }
+
+    func testRetriageModelAnnouncesLifecycleTransitionsAndErrorsThroughFeedbackCoordinator() async throws {
+        var announcements: [String] = []
+        let coordinator = FeedbackCoordinator(
+            announcer: AccessibilityAnnouncer { message, _ in announcements.append(message) },
+            isVoiceOverEnabled: { false },
+            observesVoiceOverChanges: false
+        )
+        let jobs = try JobsFixture(self), f = try fake()
+        let m = model(jobs, f)
+        m.feedback = coordinator
+        await m.refresh()
+        let job = try XCTUnwrap(m.jobs.first)
+
+        // Estimating -> running -> succeeded
+        m.startRetriage(job)
+        try await eventually("the confirmation") { m.retriage.confirming != nil }
+        m.retriage.confirm()
+        try await eventually("the answer") { if case .succeeded = m.retriage.phase { true } else { false } }
+        XCTAssertEqual(announcements.count, 3)
+        XCTAssertEqual(announcements[0], "Asking Vani what re-triaging this posting would cost.")
+        XCTAssertEqual(announcements[1], "Asking Sonnet to re-triage this posting.")
+        XCTAssertTrue(announcements[2].hasPrefix("Sonnet re-triage complete."), announcements[2])
+
+        // Clearing -> cleared
+        announcements.removeAll()
+        m.retriage.clear(job)
+        try await eventually("the clear") { if case .cleared = m.retriage.phase { true } else { false } }
+        XCTAssertEqual(announcements, [
+            "Clearing Sonnet's reading…",
+            "Sonnet's reading was cleared.",
+        ])
+
+        // Failure announces user-facing error text once
+        announcements.removeAll()
+        try f.put("run.json", #"{"error":"the model refused","code":"unreadable","cost":{"usd":0.0072}}"#)
+        try f.put("run.fail", "")
+        m.startRetriage(job)
+        try await eventually("the confirmation") { m.retriage.confirming != nil }
+        m.retriage.confirm()
+        try await eventually("the failure") { if case .failed = m.retriage.phase { true } else { false } }
+        XCTAssertEqual(announcements.count, 3)
+        XCTAssertTrue(announcements[2].contains("Sonnet's reply could not be used."), announcements[2])
+    }
 }

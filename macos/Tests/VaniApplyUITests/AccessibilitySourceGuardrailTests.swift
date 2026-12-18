@@ -342,6 +342,37 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
         XCTAssertTrue(Self.analyticsPlainButtonWithoutHitTargetViolations(in: standardButton, fileName: "InsightsView.swift").isEmpty)
     }
 
+    func testWorkflowStatusAnnouncementsAndNonColorLimitCountersAreEnforced() throws {
+        let sourcesDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/VaniApply")
+
+        let coordinator = try String(contentsOf: sourcesDir.appendingPathComponent("FeedbackCoordinator.swift"), encoding: .utf8)
+        XCTAssertTrue(coordinator.contains("func announceStatus("), "FeedbackCoordinator must expose announceStatus(_:)")
+
+        let onboarding = try String(contentsOf: sourcesDir.appendingPathComponent("OnboardingWizardSheet.swift"), encoding: .utf8)
+        XCTAssertTrue(onboarding.contains("feedback?.announceStatus("), "OnboardingWizardSheet must announce notices and step transitions via FeedbackCoordinator")
+        XCTAssertTrue(onboarding.contains("InlineErrorBanner(message: err, announce: false)"), "OnboardingWizardSheet must render pipeline.runError via InlineErrorBanner without double-announcing")
+        XCTAssertTrue(onboarding.contains("over limit by"), "OnboardingWizardSheet target summary counter must show non-color error text when over limit")
+        XCTAssertTrue(onboarding.contains(".disabled(summaryBusy || overLimit)"), "OnboardingWizardSheet must disable Save when target summary exceeds maxBytes")
+
+        let settings = try String(contentsOf: sourcesDir.appendingPathComponent("SettingsView.swift"), encoding: .utf8)
+        XCTAssertTrue(settings.contains("InlineErrorBanner(message: problem, announce: false)"), "SettingsView must render exclusions.problem via InlineErrorBanner without double-announcing")
+        XCTAssertTrue(settings.contains("InlineErrorBanner(message: refused)"), "SettingsView ExclusionField must render refused errors via InlineErrorBanner")
+        XCTAssertTrue(settings.contains("notesOverLimit"), "SettingsView motivation notes must disable Save and show non-color error text over maxBytes")
+
+        let draft = try String(contentsOf: sourcesDir.appendingPathComponent("DraftSheet.swift"), encoding: .utf8)
+        XCTAssertTrue(draft.contains("feedback?.announceStatus("), "DraftSheet must announce async draft completion status")
+
+        let resume = try String(contentsOf: sourcesDir.appendingPathComponent("ResumeViews.swift"), encoding: .utf8)
+        XCTAssertTrue(resume.contains("InlineErrorBanner(message: previewError)"), "ResumeViews must render previewError via InlineErrorBanner")
+
+        let retriage = try String(contentsOf: sourcesDir.appendingPathComponent("RetriageViews.swift"), encoding: .utf8)
+        XCTAssertTrue(retriage.contains("InlineErrorBanner(") && retriage.contains("announce: false"), "RetriageViews failureView must render via InlineErrorBanner with announce: false")
+    }
+
     private static let analyticsViewFiles: Set<String> = [
         "InsightsView.swift",
         "SkillsToBuildView.swift",

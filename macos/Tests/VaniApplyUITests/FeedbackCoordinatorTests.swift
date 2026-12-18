@@ -609,4 +609,40 @@ final class FeedbackCoordinatorTests: XCTestCase {
         let raised = (coordinator.currentAlert.map { [$0] } ?? []) + coordinator.pendingAlerts
         XCTAssertEqual(raised.count, 1, "reload() re-sets the same draft settings problem; it must not stack alerts: \(raised.map(\.message))")
     }
+
+    // MARK: - Status announcements
+
+    func testAnnounceStatusDeduplicatesConsecutiveIdenticalMessagesAndIgnoresEmpty() {
+        var announcements: [String] = []
+        let coordinator = FeedbackCoordinator(
+            announcer: AccessibilityAnnouncer { message, _ in
+                announcements.append(message)
+            },
+            isVoiceOverEnabled: { false },
+            observesVoiceOverChanges: false
+        )
+
+        coordinator.announceStatus("")
+        coordinator.announceStatus("   \n\t  ")
+        XCTAssertTrue(announcements.isEmpty)
+
+        coordinator.announceStatus("Saved target_summary.")
+        coordinator.announceStatus("Saved target_summary.")
+        coordinator.announceStatus("  Saved target_summary.\n")
+        XCTAssertEqual(announcements, ["Saved target_summary."])
+
+        // Empty strings must not reset deduplication state.
+        coordinator.announceStatus("   ")
+        coordinator.announceStatus("Saved target_summary.")
+        XCTAssertEqual(announcements, ["Saved target_summary."])
+
+        // A distinct message speaks, and a later repeat of the first message speaks again.
+        coordinator.announceStatus("Step 2 of 4: Target summary")
+        coordinator.announceStatus("Saved target_summary.")
+        XCTAssertEqual(announcements, [
+            "Saved target_summary.",
+            "Step 2 of 4: Target summary",
+            "Saved target_summary.",
+        ])
+    }
 }
