@@ -497,9 +497,10 @@ type env struct {
 	stateDir   string
 	// paths is how configPath and stateDir were resolved (status shows it);
 	// zero when the env was built some other way.
-	paths  config.Resolved
-	stdout io.Writer
-	stderr io.Writer
+	paths    config.Resolved
+	stdout   io.Writer
+	stderr   io.Writer
+	stderrMu sync.Mutex
 
 	// noCheckpoint makes the jobs reads (jobsReaderOptions) keep no ledger
 	// checkpoint, for a dry run that promises to write nothing.
