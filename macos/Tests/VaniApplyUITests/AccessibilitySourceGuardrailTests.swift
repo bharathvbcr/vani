@@ -254,7 +254,17 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
         XCTAssertTrue(controls.contains("func accessibleHeading("), "AccessibilityControls.swift must define .accessibleHeading(_:)")
         XCTAssertTrue(controls.contains("struct AccessibleSectionCard"), "AccessibilityControls.swift must define AccessibleSectionCard")
 
-        for file in ["HomeView.swift", "JobsView.swift", "PipelineView.swift", "ResumeStudioPanels.swift", "ResponsiveLayout.swift"] {
+        for file in [
+            "HomeView.swift",
+            "JobsView.swift",
+            "PipelineView.swift",
+            "ResumeStudioPanels.swift",
+            "ResponsiveLayout.swift",
+            "ApplyKitView.swift",
+            "ResumeViews.swift",
+            "RetriageViews.swift",
+            "RetriageBatchViews.swift",
+        ] {
             let source = try String(contentsOf: sourcesDir.appendingPathComponent(file), encoding: .utf8)
             XCTAssertTrue(
                 source.contains("AccessibleSectionCard("),
@@ -269,6 +279,30 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
             XCTAssertTrue(
                 source.contains("ScaledAnalyticsCard("),
                 "\(file) must route its analytics cards through ScaledAnalyticsCard"
+            )
+        }
+
+        let auditSource = Self.stripSwiftComments(
+            from: try String(contentsOf: sourcesDir.appendingPathComponent("AuditView.swift"), encoding: .utf8)
+        )
+        let auditHeadingChecks: [(label: String, pattern: String)] = [
+            (
+                "Draw options popover title",
+                #"Text\("Draw options"\)[^\n]*\s*\.accessibleHeading\(\s*\.h2\s*\)"#
+            ),
+            (
+                "Message status title",
+                #"Text\(title\)[^\n]*\s*\.accessibleHeading\(\s*\.h1\s*\)"#
+            ),
+            (
+                "Done status title",
+                #"Text\("Audit done"\)[^\n]*\s*\.accessibleHeading\(\s*\.h1\s*\)"#
+            ),
+        ]
+        for check in auditHeadingChecks {
+            XCTAssertNotNil(
+                auditSource.range(of: check.pattern, options: .regularExpression),
+                "AuditView.swift must attach .accessibleHeading(_:) to the \(check.label)"
             )
         }
     }

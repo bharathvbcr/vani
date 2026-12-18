@@ -50,14 +50,16 @@ struct ApplyKitView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Apply kit", systemImage: "paperplane").font(.headline)
+        AccessibleSectionCard(
+            "Apply kit",
+            headingLevel: .h2,
+            style: .card(spacing: 10),
+            symbol: "paperplane"
+        ) {
             ForEach(ApplyKit.steps(job: job, answers: answers, resume: resumePresence)) { step in
                 row(step)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardStyle()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Apply kit for \(job.shareSubject)")
         .sheet(isPresented: $drafting) {
