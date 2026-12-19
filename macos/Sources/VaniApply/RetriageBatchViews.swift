@@ -79,13 +79,13 @@ struct SelectionPane: View {
                         Spacer(minLength: 8)
                         if let state = jobs.batch.rows[job.key] {
                             let label = RetriageBatchPresentation.rowLabel(state)
-                            Chip(text: label.text, tint: batchTint(state)).help(label.help)
+                            Chip(text: label.text, tone: batchTone(state)).help(label.help)
                         } else if job.isUntriaged {
-                            Chip(text: "Not triaged yet", tint: .orange)
+                            Chip(text: "Not triaged yet", tone: .warning)
                         } else if job.manualTriage?.current == true {
-                            Chip(text: "Sonnet", tint: .purple)
+                            Chip(text: "Sonnet", tone: .accent)
                         }
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                     }
                     .contentShape(Rectangle())
                 }
@@ -174,7 +174,7 @@ struct RetriageBatchBanner: View {
         case .idle, .confirming:
             EmptyView()
         case let .estimating(count):
-            banner(tint: .secondary) {
+            banner(tone: .neutral) {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text("Asking Vani what reading \(count) \(count == 1 ? "role" : "roles") would cost… Nothing is spent yet.")
@@ -184,7 +184,7 @@ struct RetriageBatchBanner: View {
                 }
             }
         case .running:
-            banner(tint: .purple) {
+            banner(tone: .accent) {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Sonnet re-triage", systemImage: "sparkles").font(.subheadline.weight(.semibold))
                     RetriageBatchProgress()
@@ -193,7 +193,7 @@ struct RetriageBatchBanner: View {
                 }
             }
         case let .finished(summary):
-            banner(tint: summary.stopped == nil && summary.failed == 0 ? .green : .orange) {
+            banner(tone: summary.stopped == nil && summary.failed == 0 ? .healthy : .warning) {
                 VStack(alignment: .leading, spacing: 6) {
                     Label(RetriageBatchPresentation.summaryLine(summary),
                           systemImage: summary.stopped == nil && summary.failed == 0 ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
@@ -221,13 +221,13 @@ struct RetriageBatchBanner: View {
             }
         case let .failed(failure):
             let text = RetriagePresentation.errorText(for: failure)
-            banner(tint: .orange) {
+            banner(tone: .warning) {
                 VStack(alignment: .leading, spacing: 6) {
                     Label {
                         Text(verbatim: text?.message ?? failure.message).textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                     }
                     if let cost = text?.costNote {
                         Text(verbatim: cost).font(.caption)
@@ -246,13 +246,13 @@ struct RetriageBatchBanner: View {
         }
     }
 
-    private func banner(tint: Color, @ViewBuilder _ content: () -> some View) -> some View {
+    private func banner(tone: SemanticTone, @ViewBuilder _ content: () -> some View) -> some View {
         VStack(spacing: 0) {
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(tint.opacity(0.08))
+                .semanticSurface(tone, in: Rectangle())
             Divider()
         }
         .accessibilityElement(children: .contain)
@@ -292,7 +292,7 @@ struct RetriageBatchConfirmSheet: View {
             if let warning = c.capWarning {
                 Label(warning, systemImage: "gauge.with.dots.needle.67percent")
                     .font(.callout)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let read = c.alreadyReadText {
@@ -315,7 +315,7 @@ struct RetriageBatchConfirmSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             if let blocked = c.blockedReason {
                 Label(blocked, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.warning)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("batch.blocked")
             }
