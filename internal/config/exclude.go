@@ -327,14 +327,15 @@ func (x Exclude) onlyUnjudged(o locationOptions) bool {
 
 // optionMatch returns the first entry that matches one option of a place, or
 // "". A state entry ("TX", "Washington") compares with a US option's state
-// code only, so "Washington" is not Washington, DC; on an option with no
-// state (a foreign one) it is read as words like any other entry. "remote"
-// never matches a place. An entry naming a country matches an option of that
-// country whether or not the board wrote it: "United States" matches every
-// option location.PlaceOptions reads as the US ("San Francisco", "US, CA,
-// Santa Clara"), "Canada" matches "Toronto, Ontario". An option that is not
-// the US never matches the US, whatever words it holds ("Remote - outside
-// US" is not the US).
+// code only, so "Washington" is not Washington, DC and two-letter codes like
+// "DE" or "CA" never fall through to word matching on foreign places; on a
+// non-US option it matches only when the entry is the option's full country
+// name (e.g. "Georgia" on "Tbilisi, Georgia"). "remote" never matches a place.
+// An entry naming a country matches an option of that country whether or not
+// the board wrote it: "United States" matches every option location.PlaceOptions
+// reads as the US ("San Francisco", "US, CA, Santa Clara"), "Canada" matches
+// "Toronto, Ontario". An option that is not the US never matches the US,
+// whatever words it holds ("Remote - outside US" is not the US).
 func optionMatch(entries []string, o location.Option) string {
 	text := location.NormArea(o.Text)
 	country := location.NormArea(o.Country)
@@ -346,8 +347,11 @@ func optionMatch(entries []string, o location.Option) string {
 		if n == remoteEntry {
 			continue
 		}
-		if code, ok := location.StateCode(e); ok && o.State != "" {
-			if code == o.State {
+		if code, ok := location.StateCode(e); ok {
+			if o.State != "" && code == o.State {
+				return e
+			}
+			if o.Verdict != location.VerdictUS && country != "" && country == n {
 				return e
 			}
 			continue
