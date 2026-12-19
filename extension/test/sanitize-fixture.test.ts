@@ -521,6 +521,7 @@ describe("sanitize-fixture review fixes (PR #687)", () => {
     expect(res.html).toContain('role="radiogroup"');
     expect(res.html).toContain(">Next</button>");
     expect(res.html).toContain('contenteditable="true"');
+    expect(res.html).not.toContain("notes");
     expect(res.html).not.toContain("Copyright Acme");
     expect(res.stats.chromePruned).toBe(1);
   });
@@ -578,4 +579,259 @@ describe("sanitize-fixture review fixes (PR #687)", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe("sanitize-fixture HTMLRewriter hardening", () => {
+  test("strips checked on radio/checkbox and resets aria-checked, aria-selected, and aria-pressed to false", () => {
+    const raw = `<form>
+      <label><input type="radio" name="spons" value="Yes" checked> Yes</label>
+      <label><input type="checkbox" name="terms" value="1" CHECKED="checked"> Agree</label>
+      <div role="radio" aria-checked="true">Option A</div>
+      <div role="checkbox" aria-checked="mixed">Option B</div>
+      <div role="option" aria-selected="true">San Francisco</div>
+      <button type="button" aria-pressed="true">Remote</button>
+    </form>`;
+
+    const beforeViolations = scanFixtureViolations(raw);
+    expect(beforeViolations.some(v => v.kind === "pii" && /checked radio/i.test(v.detail))).toBe(true);
+    expect(beforeViolations.some(v => v.kind === "pii" && /checked checkbox/i.test(v.detail))).toBe(true);
+    expect(beforeViolations.some(v => v.kind === "pii" && /aria-checked/i.test(v.detail))).toBe(true);
+    expect(beforeViolations.some(v => v.kind === "pii" && /aria-selected/i.test(v.detail))).toBe(true);
+    expect(beforeViolations.some(v => v.kind === "pii" && /aria-pressed/i.test(v.detail))).toBe(true);
+
+    const res = sanitizeHtml(raw);
+    expect(res.violations).toEqual([]);
+    expect(res.html).not.toMatch(/<input\b[^>]*\bchecked\b/i);
+    expect(res.html).toContain('value="Yes"');
+    expect(res.html).toContain('value="1"');
+    expect(res.html).not.toContain('aria-checked="true"');
+    expect(res.html).not.toContain('aria-checked="mixed"');
+    expect(res.html).not.toContain('aria-selected="true"');
+    expect(res.html).not.toContain('aria-pressed="true"');
+    expect(res.html).toContain('aria-checked="false"');
+    expect(res.html).toContain('aria-selected="false"');
+    expect(res.html).toContain('aria-pressed="false"');
+  });
+
+  test("clears contenteditable inner text and child markup while preserving host element and fingerprint", () => {
+    const raw = `<form>
+      <div id="cover-ed" contenteditable="true" aria-label="Cover note"><p>Dear team, my name is <b>Jane Doe</b>.</p></div>
+      <div id="plain-ed" contenteditable="plaintext-only">Plaintext draft</div>
+      <div id="bare-ed" contenteditable>Bare editable draft</div>
+      <div id="ro-ed" contenteditable="false">Static helper copy</div>
+    </form>`;
+
+    const beforeViolations = scanFixtureViolations(raw);
+    expect(beforeViolations.filter(v => v.kind === "pii" && /contenteditable/i.test(v.detail))).toHaveLength(3);
+
+    const res = sanitizeHtml(raw);
+    expect(res.violations).toEqual([]);
+    expect(res.html).toContain('id="cover-ed"');
+    expect(res.html).toContain('id="plain-ed"');
+    expect(res.html).toContain('id="bare-ed"');
+    expect(res.html).not.toContain("Jane Doe");
+    expect(res.html).not.toContain("Plaintext draft");
+    expect(res.html).not.toContain("Bare editable draft");
+    expect(res.html).toContain("Static helper copy");
+    expect(computeDomFingerprint(res.html)).toBe(computeDomFingerprint(raw));
+  });
+
+  test("clears non-CSRF hidden input values and flags personal hidden inputs in scanFixtureViolations", () => {
+    const raw = `<form>
+      <input type="hidden" name="applicant_email" value="jane@private.invalid">
+      <input type="hidden" name="candidate_name" value="Jane Candidate">
+      <input type="hidden" name="jobOpeningId" value="job-42">
+    </form>`;
+
+    const beforeViolations = scanFixtureViolations(raw);
+    expect(beforeViolations.some(v => v.kind === "pii" && /personal hidden input.*applicant_email/i.test(v.detail))).toBe(true);
+    expect(beforeViolations.some(v => v.kind === "pii" && /personal hidden input.*candidate_name/i.test(v.detail))).toBe(true);
+
+    // Non-personal hidden ID alone does not trigger a false positive in scanFixtureViolations.
+    expect(scanFixtureViolations(`<form><input type="hidden" name="jobOpeningId" value="job-42"></form>`)).toEqual([]);
+
+    const res = sanitizeHtml(raw);
+    expect(res.violations).toEqual([]);
+    expect(res.html).not.toContain("jane@private.invalid");
+    expect(res.html).not.toContain("Jane Candidate");
+    expect(res.html).not.toContain("job-42");
+    expect(res.html).toContain('name="jobOpeningId"');
+  });
+
+  test("handles quoted > characters in attributes without truncating input/textarea sanitization or scanning", () => {
+    const raw = `<form>
+      <input title="a > b" name="full_name" value="Jane Doe">
+      <textarea data-hint="click > submit" name="essay">My private essay by Jane Doe</textarea>
+      <input title="x > y" type="radio" name="relocate" value="Yes" checked>
+    </form>`;
+
+    const beforeViolations = scanFixtureViolations(raw);
+    expect(beforeViolations.some(v => v.kind === "pii" && /full_name/i.test(v.detail))).toBe(true);
+    expect(beforeViolations.some(v => v.kind === "pii" && /checked radio/i.test(v.detail))).toBe(true);
+
+    const res = sanitizeHtml(raw);
+    expect(res.violations).toEqual([]);
+    expect(res.html).not.toContain("Jane Doe");
+    expect(res.html).not.toContain("My private essay");
+    expect(res.html).not.toMatch(/\bchecked\b/i);
+    expect(res.html).toContain('title="a > b"');
+    expect(res.html).toContain('data-hint="click > submit"');
+    expect(res.html).toContain('value="Yes"');
+  });
+
+  test("detects international E.164 and multi-country phone numbers while preserving 555-01xx and avoiding false positives", () => {
+    for (const phone of [
+      "+44 20 7946 0958",
+      "+91 98765 43210",
+      "+33 1 42 68 53 00",
+      "+49 30 12345678",
+      "+44 (0) 20 7946 0958",
+      "+442079460958",
+      "+919876543210",
+    ]) {
+      const violations = scanFixtureViolations(`<p>Phone: ${phone}</p>`);
+      expect(violations.some(v => v.kind === "pii" && /phone/i.test(v.detail)), `expected violation for ${phone}`).toBe(true);
+    }
+
+    // Synthetic RFC 555-01xx, dates, floats, and plain numeric IDs must not trigger phone violations.
+    for (const safe of [
+      "<p>Synthetic: (415) 555-0199 and +1 415-555-0142</p>",
+      "<p>Date: 2026-10-15T12:00:00Z</p>",
+      "<p>Metric: +1.2345678 and ID 1234567890</p>",
+      "<p>Req: REQ-2026-1001</p>",
+    ]) {
+      expect(scanFixtureViolations(safe), `unexpected violation for ${safe}`).toEqual([]);
+    }
+  });
+
+  test("supports redactTerms in sanitizeHtml, scanFixtureViolations, and repeatable --redact-term CLI flag", async () => {
+    const raw = `<form>
+      <header><h2>Welcome back, Jane Doe</h2></header>
+      <div aria-label="Uploaded file Jane_Doe_Resume_2026.pdf">File: Jane_Doe_Resume_2026.pdf</div>
+      <p>Annual review stays intact.</p>
+      <input name="first_name" type="text">
+    </form>`;
+
+    const beforeViolations = scanFixtureViolations(raw, {
+      redactTerms: ["Jane Doe", "Jane_Doe_Resume_2026.pdf"],
+    });
+    expect(beforeViolations.filter(v => v.kind === "pii" && /redacted term/i.test(v.detail))).toHaveLength(2);
+
+    const res = sanitizeHtml(raw, {
+      redactTerms: ["Jane Doe", "Jane_Doe_Resume_2026.pdf", "Ann"],
+    });
+    expect(res.violations).toEqual([]);
+    expect(res.html).not.toContain("Jane Doe");
+    expect(res.html).not.toContain("Jane_Doe_Resume_2026.pdf");
+    // Word boundary protection: "Ann" must not corrupt "Annual".
+    expect(res.html).toContain("Annual review stays intact.");
+
+    const dir = await mkdtemp(join(tmpdir(), "vani-redact-cli-"));
+    try {
+      const inFile = join(dir, "raw.html");
+      const outFile = join(dir, "clean.html");
+      const manifestFile = join(dir, "manifest.json");
+      await writeFile(inFile, raw, "utf8");
+
+      // --check fails when --redact-term matches raw file
+      expect(
+        await runCli(["--check", inFile, "--redact-term", "Jane Doe", "--redact-term", "Jane_Doe_Resume_2026.pdf"]),
+      ).toBe(1);
+
+      // Sanitize with repeatable --redact-term strips both terms and passes --check
+      expect(
+        await runCli([
+          "--input", inFile,
+          "--portal", "lever",
+          "--out", outFile,
+          "--manifest", manifestFile,
+          "--captured-at", "2026-12-19",
+          "--redact-term", "Jane Doe",
+          "--redact-term", "Jane_Doe_Resume_2026.pdf",
+        ]),
+      ).toBe(0);
+
+      const written = await readFile(outFile, "utf8");
+      expect(written).not.toContain("Jane Doe");
+      expect(written).not.toContain("Jane_Doe_Resume_2026.pdf");
+      expect(
+        await runCli(["--check", outFile, "--redact-term", "Jane Doe", "--redact-term", "Jane_Doe_Resume_2026.pdf"]),
+      ).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("sanitize-fixture real-capture PII injection", () => {
+  const realCaptures: Array<{ file: string; portal: string; allowedEmails?: string[] }> = [
+    { file: "greenhouse-anthropic-2026-10.html", portal: "greenhouse", allowedEmails: ["arbdemands@anthropic.com"] },
+    { file: "revolutpeople-biorce-2026-10.html", portal: "revolutpeople" },
+  ];
+
+  for (const capture of realCaptures) {
+    test(`strips all injected PII, choice states, ARIA states, contenteditable prose, hidden values, and quoted > markup from ${capture.file}`, async () => {
+      const fixturePath = join(import.meta.dir, "fixtures", capture.file);
+      const baseHtml = await readFile(fixturePath, "utf8");
+
+      const injectedPayload = `
+        <section id="injected-pii-test">
+          <div class="applicant-banner">Applying as Priya Sharma (priya_sharma_cv_2026.pdf)</div>
+          <input title="step 1 > step 2" type="text" name="first_name" value="Priya">
+          <input title="contact > phone" type="tel" name="phone" value="+44 20 7946 0958">
+          <input type="email" name="email" value="priya.sharma@private-applicant.invalid">
+          <input type="hidden" name="candidate_email" value="priya.sharma@private-applicant.invalid">
+          <input type="hidden" name="applicant_phone" value="+91 98765 43210">
+          <input type="radio" name="work_auth" value="Yes" checked>
+          <input type="checkbox" name="consent" value="agreed" checked="checked">
+          <div role="radio" aria-checked="true">Yes</div>
+          <div role="option" aria-selected="true">London</div>
+          <button type="button" aria-pressed="true">Hybrid</button>
+          <textarea title="notes > essay" name="cover_letter">Hi, call me at +44 20 7946 0958 or +91 98765 43210.</textarea>
+          <div id="rich-bio" contenteditable="true"><p>Priya Sharma lives in London. <span>priya.sharma@private-applicant.invalid</span></p></div>
+        </section>
+      `;
+
+      const dirtyHtml = baseHtml.includes("</form>")
+        ? baseHtml.replace("</form>", `${injectedPayload}</form>`)
+        : baseHtml.includes("</body>")
+          ? baseHtml.replace("</body>", `${injectedPayload}</body>`)
+          : `${baseHtml}\n${injectedPayload}`;
+
+      const redactTerms = ["Priya Sharma", "priya_sharma_cv_2026.pdf"];
+      const preViolations = scanFixtureViolations(dirtyHtml, {
+        allowedEmails: capture.allowedEmails,
+        redactTerms,
+      });
+      expect(preViolations.length).toBeGreaterThanOrEqual(8);
+
+      const res = sanitizeHtml(dirtyHtml, {
+        portal: capture.portal,
+        capturedAt: "2026-12-19",
+        allowedEmails: capture.allowedEmails,
+        redactTerms,
+      });
+
+      expect(res.violations).toEqual([]);
+      for (const leaked of [
+        "Priya",
+        "Priya Sharma",
+        "priya_sharma_cv_2026.pdf",
+        "priya.sharma@private-applicant.invalid",
+        "+44 20 7946 0958",
+        "+91 98765 43210",
+        "lives in London",
+      ]) {
+        expect(res.html).not.toContain(leaked);
+      }
+      expect(res.html).not.toMatch(/<input\b[^>]*\bchecked\b/i);
+      expect(res.html).not.toContain('aria-checked="true"');
+      expect(res.html).not.toContain('aria-selected="true"');
+      expect(res.html).not.toContain('aria-pressed="true"');
+      // Structural controls remain intact.
+      expect(res.html).toContain('id="rich-bio"');
+      expect(res.html).toContain('value="Yes"');
+      expect(res.html).toContain('value="agreed"');
+    });
+  }
 });
