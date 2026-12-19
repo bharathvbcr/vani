@@ -361,3 +361,155 @@ func TestRoutedHungAgentCostsOneTimeout(t *testing.T) {
 		t.Fatalf("question took %v", d)
 	}
 }
+
+func TestBatchRoutedSendsAllEligibleSlotsInOneExchange(t *testing.T) {
+	agent := startAgent(t, reply(okReply("remote", "senior", false)))
+	b, err := NewBackend(BackendConfig{
+		App:         "vani",
+		Routes:      triageRoutes(),
+		Socket:      agent.path,
+		Timeout:     2 * time.Second,
+		BatchRouted: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ans, err := b.Decide(context.Background(), triageQuestion())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wm := ans.Slots["work_mode"]; wm.Reading != decide.Answered || wm.Value != "remote" {
+		t.Fatalf("work_mode = %+v", wm)
+	}
+	if s := ans.Slots["seniority"]; s.Reading != decide.Answered || s.Value != "senior" {
+		t.Fatalf("seniority = %+v", s)
+	}
+	if n := agent.accepts.Load(); n != 1 {
+		t.Fatalf("agent saw %d connections, want 1 batched exchange", n)
+	}
+	var req Request
+	if err := json.Unmarshal(<-agent.lines, &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.Task != triageTask || len(req.Slots) != 2 {
+		t.Fatalf("batched request = %+v", req)
+	}
+}
+
+func TestBatchRoutedFallsBackToPerSlotOnTaskNotTrained(t *testing.T) {
+	path := filepath.Join(shortDir(t), "batch-fallback.sock")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+
+	var mu sync.Mutex
+	var asked []string
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = c.Close() }()
+				line, err := bufio.NewReader(c).ReadBytes('\n')
+				if err != nil {
+					return
+				}
+				var req Request
+				if err := json.Unmarshal(line, &req); err != nil {
+					return
+				}
+				mu.Lock()
+				asked = append(asked, req.Task)
+				mu.Unlock()
+				switch req.Task {
+				case triageTask:
+					_, _ = c.Write([]byte(notTrainedReply + "\n"))
+				case "career.jd_work_mode":
+					_, _ = c.Write([]byte(`{"status":"ok","schema_version":1,"backend":"qd-metal/test","degraded":false,"slots":{"work_mode":{"value":"hybrid","conformal_set":["hybrid"],"score":0.9,"noul":false,"degraded":false}}}` + "\n"))
+				case "career.jd_seniority":
+					_, _ = c.Write([]byte(`{"status":"ok","schema_version":1,"backend":"qd-metal/test","degraded":false,"slots":{"seniority":{"value":"mid","conformal_set":["mid"],"score":0.85,"noul":false,"degraded":false}}}` + "\n"))
+				}
+			}()
+		}
+	}()
+
+	b, err := NewBackend(BackendConfig{
+		App:         "vani",
+		Routes:      triageRoutes(),
+		Socket:      path,
+		Timeout:     2 * time.Second,
+		BatchRouted: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// First call: 1 batched probe (task_not_trained) + 2 single-slot fallback calls = 3 exchanges.
+	ans, err := b.Decide(context.Background(), triageQuestion())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wm := ans.Slots["work_mode"]; wm.Reading != decide.Answered || wm.Value != "hybrid" {
+		t.Fatalf("work_mode = %+v", wm)
+	}
+	if s := ans.Slots["seniority"]; s.Reading != decide.Answered || s.Value != "mid" {
+		t.Fatalf("seniority = %+v", s)
+	}
+	mu.Lock()
+	firstCount := len(asked)
+	mu.Unlock()
+	if firstCount != 3 {
+		t.Fatalf("first call saw %d connections (%v), want 3 (1 batch probe + 2 single-slot)", firstCount, asked)
+	}
+	if !b.Serves(triageTask) {
+		t.Fatal("routed task must still be served via per-slot families after batch fallback")
+	}
+
+	// Second call: remembers triageTask is untrained and goes straight to 2 single-slot calls.
+	ans2, err := b.Decide(context.Background(), triageQuestion())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ans2.Slots["work_mode"].Value != "hybrid" || ans2.Slots["seniority"].Value != "mid" {
+		t.Fatalf("second call = %+v", ans2.Slots)
+	}
+	mu.Lock()
+	totalCount := len(asked)
+	mu.Unlock()
+	if totalCount != 5 {
+		t.Fatalf("after second call saw %d connections (%v), want 5 (no repeated batch probe)", totalCount, asked)
+	}
+}
+
+func TestBatchRoutedPreservesUnroutedSlots(t *testing.T) {
+	agent := startAgent(t, reply(okReply("remote", "senior", false)))
+	b, err := NewBackend(BackendConfig{
+		App:         "vani",
+		Routes:      triageRoutes(),
+		Socket:      agent.path,
+		Timeout:     2 * time.Second,
+		BatchRouted: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := triageQuestion()
+	q.Slots = append(q.Slots, decide.Slot{Name: "unrouted_slot", Options: []string{"a", "b"}})
+	ans, err := b.Decide(context.Background(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ans.Slots["work_mode"].Value != "remote" || ans.Slots["seniority"].Value != "senior" {
+		t.Fatalf("routed slots = %+v", ans.Slots)
+	}
+	if u := ans.Slots["unrouted_slot"]; u.Reading != decide.NotAsked || u.NotAskedReason != decide.ReasonNoRoute {
+		t.Fatalf("unrouted_slot = %+v", u)
+	}
+	if n := agent.accepts.Load(); n != 1 {
+		t.Fatalf("agent saw %d connections, want 1", n)
+	}
+}
