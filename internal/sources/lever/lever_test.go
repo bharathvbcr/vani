@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
@@ -279,5 +280,49 @@ func TestNewAndATS(t *testing.T) {
 	}
 	if _, err := src.List(context.Background(), board); err == nil {
 		t.Fatal("nil doer must error, not panic")
+	}
+}
+
+func TestAllLocations(t *testing.T) {
+	body := `[{
+		"id":"multi",
+		"text":"Backend Engineer",
+		"hostedUrl":"https://x.test/multi",
+		"categories":{
+			"location":"  London,  UK ",
+			"allLocations":["london, uk", "", "   ", "San Francisco, CA", "New  York, NY", "SAN FRANCISCO, CA"]
+		}
+	}]`
+	s, _ := newSource(us(200, body))
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got %d, %v", len(got), err)
+	}
+	want := "London, UK; San Francisco, CA; New York, NY"
+	if got[0].Location != want {
+		t.Fatalf("Location = %q, want %q", got[0].Location, want)
+	}
+	onlyUS := config.Exclude{OnlyLocations: []string{"United States"}}
+	if why, dropped := onlyUS.Match(got[0]); dropped {
+		t.Fatalf("US secondary location behind foreign primary was dropped: %q", why)
+	}
+
+	// Cap at maxLocations (20) distinct locations.
+	var sb strings.Builder
+	sb.WriteString(`[{"id":"cap","text":"T","hostedUrl":"https://x.test/cap","categories":{"location":"City 0","allLocations":[`)
+	for i := 1; i <= 25; i++ {
+		if i > 1 {
+			sb.WriteByte(',')
+		}
+		fmt.Fprintf(&sb, `"City %d"`, i)
+	}
+	sb.WriteString(`]}}]`)
+	s, _ = newSource(us(200, sb.String()))
+	got, err = s.List(context.Background(), board)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("cap: got %d, %v", len(got), err)
+	}
+	if n := strings.Count(got[0].Location, "; ") + 1; n != 20 {
+		t.Fatalf("joined %d locations, want 20: %q", n, got[0].Location)
 	}
 }
