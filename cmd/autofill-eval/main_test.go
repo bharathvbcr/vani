@@ -19,7 +19,7 @@ import (
 // portal with zero recall pass.
 func TestRunRejectsNonFiniteOrOutOfRangeThresholds(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-payloads")
-	flags := []string{"min-precision", "min-recall", "min-portal-det-recall", "min-portal-recall", "min-portal-emb-recall", "min-portal-held-out-recall", "min-held-out-recall", "min-det-recall", "min-emb-recall", "max-recall-drop", "min-file-attach-recall", "min-complex-widget-accuracy"}
+	flags := []string{"min-precision", "min-recall", "min-portal-det-recall", "min-portal-recall", "min-portal-emb-recall", "min-portal-held-out-recall", "min-held-out-recall", "min-det-recall", "min-emb-recall", "max-recall-drop", "max-recall-spread", "min-file-attach-recall", "min-complex-widget-accuracy"}
 	for _, name := range flags {
 		for _, bad := range []string{"NaN", "nan", "+Inf", "-Inf", "-0.1", "1.5"} {
 			err := run([]string{"--payloads", missing, "--fixtures", missing, "--" + name + "=" + bad})
@@ -314,5 +314,74 @@ func TestEvalRunnerArgsCarryTheLiveTurnBudget(t *testing.T) {
 	replay := evalRunnerArgs("fx", "replay", "out", "http://127.0.0.1:1/similar", "http://127.0.0.1:1/autofill", "", false, 0)
 	if slices.Contains(replay, "--rework-turn-ms") {
 		t.Fatalf("replay args = %v, want no turn budget", replay)
+	}
+}
+
+func TestRunAggregateDirComputesSpreadAndEnforcesGate(t *testing.T) {
+	dir := t.TempDir()
+	scorecardsDir := filepath.Join(dir, "runs")
+	if err := os.MkdirAll(scorecardsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeCard := func(name string, rewRecall float64) {
+		correct := int(rewRecall * 10)
+		p := eval.PortalScorecard{
+			Portal:        "workday",
+			Mode:          eval.ModeReplay,
+			Deterministic: eval.StageMetrics{Stage: eval.StageDeterministic, Fillable: 10, Filled: 8, Correct: 8, Verified: 8, Precision: 1, Recall: 0.80},
+			Embedding:     eval.StageMetrics{Stage: eval.StageEmbedding, Fillable: 10, Filled: 9, Correct: 9, Verified: 9, Precision: 1, Recall: 0.90},
+			Rework:        eval.StageMetrics{Stage: eval.StageRework, Fillable: 10, Filled: correct, Correct: correct, Verified: correct, Precision: 1, Recall: rewRecall},
+		}
+		sc := eval.Scorecard{
+			Version:   1,
+			Mode:      eval.ModeReplay,
+			Portals:   []eval.PortalScorecard{p},
+			Aggregate: eval.Aggregate([]eval.PortalScorecard{p}),
+			Gate:      eval.GateResult{Passed: true},
+		}
+		b, err := json.Marshal(sc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(scorecardsDir, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeCard("run-1.json", 1.00)
+	writeCard("run-2.json", 0.90)
+
+	// Incompatible flag combination must be refused.
+	if err := run([]string{"--aggregate-dir", scorecardsDir, "--run-browser"}); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+		t.Fatalf("want --aggregate-dir + --run-browser rejected, got %v", err)
+	}
+
+	// Range 0.10 exceeds --max-recall-spread 0.05 -> fails gate and writes spread JSON + Markdown.
+	outJSON := filepath.Join(dir, "spread.json")
+	outMD := filepath.Join(dir, "spread.md")
+	err := run([]string{
+		"--aggregate-dir", scorecardsDir,
+		"--max-recall-spread", "0.05",
+		"--out", outJSON,
+		"--summary-md", outMD,
+	})
+	if err == nil || !strings.Contains(err.Error(), "spread gate failed") {
+		t.Fatalf("want spread gate failure, got %v", err)
+	}
+	rawMD, err := os.ReadFile(outMD)
+	if err != nil {
+		t.Fatalf("read spread md: %v", err)
+	}
+	md := string(rawMD)
+	for _, want := range []string{"Spread Scorecard", "Rework Spread", "Verified", "Mis-mapped", "0.90..1.00 (Δ0.10"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("spread markdown missing %q:\n%s", want, md)
+		}
+	}
+
+	// Raising --max-recall-spread to 0.10 passes.
+	if err := run([]string{"--aggregate-dir", scorecardsDir, "--max-recall-spread", "0.10"}); err != nil {
+		t.Fatalf("want spread gate pass at 0.10, got %v", err)
 	}
 }

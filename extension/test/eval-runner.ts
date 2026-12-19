@@ -66,12 +66,38 @@ interface AuditSummary {
   is_ready_to_submit: boolean;
 }
 
+export interface AutofillProposal {
+  id: string;
+  action: string;
+  option_indexes?: number[];
+  values?: string[];
+  text?: string;
+  from?: string[];
+  basis?: string;
+  confidence?: string;
+  reason?: string;
+  value_withheld?: boolean;
+}
+
+export interface AutofillRejected {
+  id: string;
+  why: string;
+}
+
+export interface AutofillResponse {
+  fields: AutofillProposal[];
+  kept: number;
+  rejected?: AutofillRejected[];
+  withheld?: number;
+}
+
 interface EvalStageOutput {
   stage: "deterministic" | "embedding" | "rework";
   submit_attempted: boolean;
   observed: ObservedField[];
   pre_apply_observed?: ObservedField[];
   request: AutofillRequest | null;
+  response?: AutofillResponse | null;
   request_error?: string;
   audit?: AuditSummary;
   local_bank: Record<string, string[]>;
@@ -931,11 +957,91 @@ export interface AutofillBridgeState {
 }
 
 /**
- * Resolve the Review bridge outcome into either the captured AutofillRequest or a requestError.
- * Non-2xx /autofill HTTP replies (or transport errors) propagate into requestError instead of
- * being treated as a successful review.
+ * Parse a raw 2xx /autofill HTTP reply into a typed AutofillResponse matching Go autofill.Result.
+ * Returns null if the reply is not a valid response object with a fields array.
  */
-export function resolveReviewOutcome(state: AutofillBridgeState): { request: AutofillRequest | null; requestError?: string } {
+export function parseAutofillResponse(raw: unknown): AutofillResponse | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.fields)) return null;
+  const fields: AutofillProposal[] = [];
+  for (const item of obj.fields) {
+    if (typeof item !== "object" || item === null) continue;
+    const p = item as Record<string, unknown>;
+    if (typeof p.id !== "string" || typeof p.action !== "string") continue;
+    const prop: AutofillProposal = { id: p.id, action: p.action };
+    if (Array.isArray(p.option_indexes)) prop.option_indexes = p.option_indexes.filter((n): n is number => typeof n === "number");
+    if (Array.isArray(p.values)) prop.values = p.values.filter((v): v is string => typeof v === "string");
+    if (typeof p.text === "string" && p.text !== "") prop.text = p.text;
+    if (Array.isArray(p.from)) prop.from = p.from.filter((v): v is string => typeof v === "string");
+    if (typeof p.basis === "string" && p.basis !== "") prop.basis = p.basis;
+    if (typeof p.confidence === "string" && p.confidence !== "") prop.confidence = p.confidence;
+    if (typeof p.reason === "string" && p.reason !== "") prop.reason = p.reason;
+    if (p.value_withheld === true) prop.value_withheld = true;
+    fields.push(prop);
+  }
+  const kept = typeof obj.kept === "number" && Number.isFinite(obj.kept) ? obj.kept : 0;
+  const out: AutofillResponse = { fields, kept };
+  if (Array.isArray(obj.rejected)) {
+    const rejected: AutofillRejected[] = [];
+    for (const item of obj.rejected) {
+      if (typeof item !== "object" || item === null) continue;
+      const r = item as Record<string, unknown>;
+      if (typeof r.id === "string" && typeof r.why === "string") {
+        rejected.push({ id: r.id, why: r.why });
+      }
+    }
+    if (rejected.length > 0) out.rejected = rejected;
+  }
+  if (typeof obj.withheld === "number" && Number.isFinite(obj.withheld) && obj.withheld > 0) {
+    out.withheld = obj.withheld;
+  }
+  return out;
+}
+
+/**
+ * Merge one step's AutofillResponse into the portal-level merged response, applying the same
+ * step wire-ID prefix (`s<step>_` for multi-step portals, `""` for single-step) as mergedRequest.
+ */
+export function mergeAutofillResponse(
+  merged: AutofillResponse | null,
+  stepResp: AutofillResponse,
+  prefix: string,
+): AutofillResponse {
+  const prefixedFields = stepResp.fields.map(f => ({
+    ...f,
+    id: prefix ? `${prefix}${f.id}` : f.id,
+  }));
+  const prefixedRejected = (stepResp.rejected ?? []).map(r => ({
+    ...r,
+    id: prefix ? `${prefix}${r.id}` : r.id,
+  }));
+  const base: AutofillResponse = merged
+    ? {
+        fields: [...merged.fields, ...prefixedFields],
+        kept: merged.kept + (stepResp.kept ?? 0),
+      }
+    : {
+        fields: prefixedFields,
+        kept: stepResp.kept ?? 0,
+      };
+  const allRejected = [...(merged?.rejected ?? []), ...prefixedRejected];
+  if (allRejected.length > 0) base.rejected = allRejected;
+  const totalWithheld = (merged?.withheld ?? 0) + (stepResp.withheld ?? 0);
+  if (totalWithheld > 0) base.withheld = totalWithheld;
+  return base;
+}
+
+/**
+ * Resolve the Review bridge outcome into either the captured AutofillRequest + AutofillResponse
+ * or a requestError. Non-2xx /autofill HTTP replies (or transport errors) propagate into
+ * requestError instead of being treated as a successful review.
+ */
+export function resolveReviewOutcome(state: AutofillBridgeState): {
+  request: AutofillRequest | null;
+  response?: AutofillResponse | null;
+  requestError?: string;
+} {
   if (state.lastError) {
     return { request: null, requestError: state.lastError };
   }
@@ -948,7 +1054,8 @@ export function resolveReviewOutcome(state: AutofillBridgeState): { request: Aut
   if (!state.lastRequest) {
     return { request: null, requestError: "Review built no request for this page" };
   }
-  return { request: state.lastRequest };
+  const response = parseAutofillResponse(state.lastReply);
+  return response ? { request: state.lastRequest, response } : { request: state.lastRequest };
 }
 
 async function main(): Promise<void> {
@@ -1309,7 +1416,7 @@ async function main(): Promise<void> {
       isMultiStep: boolean,
       fieldCount: number,
       stepBank: Bank,
-    ): Promise<{ request: AutofillRequest | null; requestError?: string }> => {
+    ): Promise<{ request: AutofillRequest | null; response?: AutofillResponse | null; requestError?: string }> => {
       // Production content.ts intentionally omits the floating panel when a frame has fewer
       // than MIN_FORM_FIELDS (3) fields and is not a job posting. For such 1-2 field steps,
       // build the read-only wire request directly via production buildAutofillRequest.
@@ -1508,6 +1615,7 @@ async function main(): Promise<void> {
       let rewSubmit = false;
       const rewAudit: AuditSummary = { total_fields: 0, missed_count: 0, file_missing: false, is_ready_to_submit: true };
       let mergedRequest: AutofillRequest | null = null;
+      let mergedResponse: AutofillResponse | null = null;
       let requestError: string | undefined;
       const seenBankKeys = new Set<string>();
 
@@ -1576,6 +1684,9 @@ async function main(): Promise<void> {
               mergedRequest.bank.push(b);
             }
           }
+          if (rev.response) {
+            mergedResponse = mergeAutofillResponse(mergedResponse, rev.response, prefix);
+          }
         } else if (rev.requestError && !requestError) {
           requestError = rev.requestError;
         }
@@ -1639,6 +1750,7 @@ async function main(): Promise<void> {
           observed: rewAllObserved,
           pre_apply_observed: rewPreApplyAllObserved,
           request: null,
+          ...(mergedResponse ? { response: mergedResponse } : {}),
           audit: rewAudit,
           local_bank: rewLocalBankMap,
         },

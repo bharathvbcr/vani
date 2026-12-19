@@ -3,7 +3,7 @@
 # to external ATS domains: typecheck, Bun unit/guardrail tests, compliance verification, and a
 # single unpacked-extension headless Chromium run validating both functional browser checks
 # (extension/test/live.ts) and 3-stage autofill accuracy + PII isolation scorecards across all
-# 10 target ATS portals and cross-origin iframes.
+# 12 target ATS portals and cross-origin iframes.
 name: extension-ci
 
 on:
@@ -98,7 +98,7 @@ jobs:
       - name: Extension typecheck
         run: sh extension/scripts/typecheck.sh
 
-      - name: Extension Bun unit and 10-portal fixture guardrail tests
+      - name: Extension Bun unit and 12-portal fixture guardrail tests
         working-directory: extension
         run: bun test --parallel
 
@@ -111,7 +111,7 @@ jobs:
       - name: Bootstrap Go workspace siblings
         run: scripts/bootstrap.sh --no-init --no-build
 
-      - name: Unified 10-portal unpacked-extension CDP functional checks and 3-stage accuracy gate
+      - name: Unified 12-portal unpacked-extension CDP functional checks and 3-stage accuracy gate
         run: |
           set -o pipefail
           go run ./cmd/autofill-eval \
@@ -120,6 +120,8 @@ jobs:
             --chrome "${{ steps.chrome.outputs.path }}" \
             --fixtures extension/test/fixtures \
             --mode replay \
+            --baseline extension/test/fixtures/eval-replay-baseline.json \
+            --max-recall-drop 0.0 \
             --payloads /tmp/autofill-eval-payloads \
             --out /tmp/autofill-eval-scorecard.json \
             --summary-md /tmp/autofill-eval-summary.md 2>&1 | tee /tmp/vani-live.log
@@ -146,5 +148,127 @@ jobs:
         with:
           name: autofill-eval-scorecard
           path: /tmp/autofill-eval-scorecard.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  eval-spread-shard:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
+    env:
+      VANI_NO_KEYCHAIN: "1"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Locate or install Chromium
+        id: chrome
+        run: |
+          CHROME_BIN=""
+          for candidate in /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser; do
+            if [ -x "$candidate" ]; then
+              CHROME_BIN="$candidate"
+              break
+            fi
+          done
+          if [ -z "$CHROME_BIN" ]; then
+            sudo apt-get update
+            sudo apt-get install -y chromium-browser || sudo apt-get install -y chromium
+            CHROME_BIN="$(command -v chromium-browser || command -v chromium)"
+          fi
+          if [ -z "$CHROME_BIN" ] || [ ! -x "$CHROME_BIN" ]; then
+            echo "No Chromium/Chrome binary available" >&2
+            exit 1
+          fi
+          "$CHROME_BIN" --version
+          echo "path=$CHROME_BIN" >> "$GITHUB_OUTPUT"
+
+      - name: Bootstrap Go workspace siblings
+        run: scripts/bootstrap.sh --no-init --no-build
+
+      - name: Run 12-portal replay shard ${{ matrix.run }}
+        run: |
+          go run ./cmd/autofill-eval \
+            --run-browser \
+            --chrome "${{ steps.chrome.outputs.path }}" \
+            --fixtures extension/test/fixtures \
+            --mode replay \
+            --baseline extension/test/fixtures/eval-replay-baseline.json \
+            --max-recall-drop 0.0 \
+            --payloads "/tmp/autofill-eval-payloads-run-${{ matrix.run }}" \
+            --out "/tmp/autofill-eval-scorecard-run-${{ matrix.run }}.json" \
+            --summary-md "/tmp/autofill-eval-summary-run-${{ matrix.run }}.md"
+
+      - name: Upload shard ${{ matrix.run }} scorecard
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: autofill-eval-spread-run-${{ matrix.run }}
+          path: /tmp/autofill-eval-scorecard-run-${{ matrix.run }}.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  eval-spread-aggregate:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: [eval-spread-shard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VANI_NO_KEYCHAIN: "1"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Bootstrap Go workspace siblings
+        run: scripts/bootstrap.sh --no-init --no-build
+
+      - name: Download shard scorecards
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: autofill-eval-spread-run-*
+          path: /tmp/spread-scorecards
+          merge-multiple: true
+
+      - name: Aggregate multi-run spread scorecard and enforce spread gate
+        run: |
+          go run ./cmd/autofill-eval \
+            --aggregate-dir /tmp/spread-scorecards \
+            --max-recall-spread 0.05 \
+            --baseline extension/test/fixtures/eval-replay-baseline.json \
+            --max-recall-drop 0.0 \
+            --out /tmp/autofill-eval-spread-scorecard.json \
+            --summary-md /tmp/autofill-eval-spread-summary.md
+
+      - name: Publish spread scorecard summary
+        if: always()
+        run: |
+          if [ -f /tmp/autofill-eval-spread-summary.md ]; then
+            cat /tmp/autofill-eval-spread-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload aggregated spread scorecard artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: autofill-eval-spread-scorecard
+          path: /tmp/autofill-eval-spread-scorecard.json
           if-no-files-found: ignore
           retention-days: 14

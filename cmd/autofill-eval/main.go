@@ -50,6 +50,8 @@ func run(args []string) error {
 	reworkModel := fs.String("rework-model", "", "optional model override for --live-rework")
 	baselineFile := fs.String("baseline", "", "optional path to baseline scorecard JSON for before/after delta reporting and regression gating")
 	maxRecallDrop := fs.Float64("max-recall-drop", 0.0, "maximum allowed recall drop vs --baseline before failing the gate")
+	aggregateDir := fs.String("aggregate-dir", "", "optional directory of single-run scorecard JSON files to aggregate into a spread-gated scorecard")
+	maxRecallSpread := fs.Float64("max-recall-spread", 0.05, "maximum allowed run-to-run recall range (max - min) in --aggregate-dir mode before failing the gate")
 	outFile := fs.String("out", "", "optional path to write unified JSON scorecard")
 	summaryMD := fs.String("summary-md", "", "optional path to write Markdown stage-attribution summary")
 	runBrowser := fs.Bool("run-browser", false, "run extension/test/eval-runner.ts before Go scoring (live mode serves real local Tessl embeddings; rework uses replay unless --live-rework is set)")
@@ -90,6 +92,7 @@ func run(args []string) error {
 		{"min-det-recall", *minDetRecall},
 		{"min-emb-recall", *minEmbRecall},
 		{"max-recall-drop", *maxRecallDrop},
+		{"max-recall-spread", *maxRecallSpread},
 		{"min-file-attach-recall", *minFileAttachRecall},
 		{"min-complex-widget-accuracy", *minComplexWidgetAccuracy},
 	} {
@@ -115,6 +118,33 @@ func run(args []string) error {
 			return err
 		}
 		baselineScorecard = &base
+	}
+
+	if *aggregateDir != "" {
+		if *runBrowser {
+			return fmt.Errorf("--aggregate-dir cannot be combined with --run-browser")
+		}
+		if *liveRework {
+			return fmt.Errorf("--aggregate-dir cannot be combined with --live-rework")
+		}
+		runs, sources, err := eval.LoadScorecardsDir(*aggregateDir)
+		if err != nil {
+			return err
+		}
+		sc, err := eval.AggregateScorecards(runs, sources, *maxRecallSpread)
+		if err != nil {
+			return err
+		}
+		var diff *eval.BaselineDiff
+		if baselineScorecard != nil {
+			d := eval.CompareBaseline(sc, *baselineScorecard, *maxRecallDrop)
+			diff = &d
+			if len(d.Regressions) > 0 {
+				sc.Gate.Failures = append(sc.Gate.Failures, d.Regressions...)
+				sc.Gate.Passed = false
+			}
+		}
+		return emitScorecard(sc, diff, *outFile, *summaryMD, *failOnGate)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
@@ -206,33 +236,37 @@ func run(args []string) error {
 		}
 	}
 
+	return emitScorecard(sc, diff, *outFile, *summaryMD, *failOnGate)
+}
+
+func emitScorecard(sc eval.Scorecard, diff *eval.BaselineDiff, outFile, summaryMD string, failOnGate bool) error {
 	pretty, err := json.MarshalIndent(sc, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal scorecard: %w", err)
 	}
 	pretty = append(pretty, '\n')
 
-	if *outFile != "" {
-		if err := os.MkdirAll(filepath.Dir(*outFile), 0o755); err != nil {
+	if outFile != "" {
+		if err := os.MkdirAll(filepath.Dir(outFile), 0o755); err != nil {
 			return fmt.Errorf("create output dir: %w", err)
 		}
-		if err := os.WriteFile(*outFile, pretty, 0o644); err != nil {
+		if err := os.WriteFile(outFile, pretty, 0o644); err != nil {
 			return fmt.Errorf("write scorecard: %w", err)
 		}
 	}
 
 	md := renderMarkdown(sc, diff)
 	fmt.Print(md)
-	if *summaryMD != "" {
-		if err := os.MkdirAll(filepath.Dir(*summaryMD), 0o755); err != nil {
+	if summaryMD != "" {
+		if err := os.MkdirAll(filepath.Dir(summaryMD), 0o755); err != nil {
 			return fmt.Errorf("create summary dir: %w", err)
 		}
-		if err := os.WriteFile(*summaryMD, []byte(md), 0o644); err != nil {
+		if err := os.WriteFile(summaryMD, []byte(md), 0o644); err != nil {
 			return fmt.Errorf("write summary markdown: %w", err)
 		}
 	}
 
-	if *failOnGate && !sc.Gate.Passed {
+	if failOnGate && !sc.Gate.Passed {
 		return fmt.Errorf("gate failed (%d failure(s)):\n  - %s", len(sc.Gate.Failures), strings.Join(sc.Gate.Failures, "\n  - "))
 	}
 	return nil
@@ -333,25 +367,46 @@ func formatDeltaCell(d eval.StageDelta) string {
 	return fmt.Sprintf("%+.2f / %+d", d.RecallDelta, d.WrongDelta)
 }
 
+func formatSpreadCell(sp *eval.MetricSpread) string {
+	if sp == nil {
+		return "n/a"
+	}
+	return fmt.Sprintf("%.2f..%.2f (Δ%.2f, σ%.3f)", sp.Min, sp.Max, sp.Range, sp.StdDev)
+}
+
 func renderMarkdown(sc eval.Scorecard, diff *eval.BaselineDiff) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "## Vani Autofill Evaluation Scorecard (mode: `%s`)\n\n", sc.Mode)
+	if sc.Spread != nil {
+		fmt.Fprintf(&b, "## Vani Autofill Evaluation Spread Scorecard (mode: `%s`, runs: %d, max recall range: %.4f)\n\n", sc.Mode, sc.Spread.RunCount, sc.Spread.MaxRecallRange)
+	} else {
+		fmt.Fprintf(&b, "## Vani Autofill Evaluation Scorecard (mode: `%s`)\n\n", sc.Mode)
+	}
 	withDelta := diff != nil
+	withSpread := sc.Spread != nil
 	head := "| Portal | Stage 1 Det (P / R / F1 / Wrong) |"
 	sep := "| --- | --- |"
 	addCol := func(name string) { head += " " + name + " |"; sep += " --- |" }
 	if withDelta {
 		addCol("Δ Det (R / W)")
 	}
+	if withSpread {
+		addCol("Det Spread (min..max, Δ, σ)")
+	}
 	addCol("Stage 2 Emb (P / R / F1 / Wrong)")
 	if withDelta {
 		addCol("Δ Emb (R / W)")
+	}
+	if withSpread {
+		addCol("Emb Spread (min..max, Δ, σ)")
 	}
 	addCol("Stage 3 Rework (P / R / F1 / Wrong)")
 	if withDelta {
 		addCol("Δ Rework (R / W)")
 	}
-	for _, c := range []string{"Held-Out R", "Files R", "Dropzone P", "Widget Acc", "Lift (R)", "Withheld", "Rejected", "Leaks"} {
+	if withSpread {
+		addCol("Rework Spread (min..max, Δ, σ)")
+	}
+	for _, c := range []string{"Held-Out R", "Files R", "Dropzone P", "Widget Acc", "Lift (R)", "Verified", "Mis-mapped", "Withheld", "Rejected", "Leaks"} {
 		addCol(c)
 	}
 	b.WriteString(head + "\n" + sep + "\n")
@@ -360,13 +415,22 @@ func renderMarkdown(sc eval.Scorecard, diff *eval.BaselineDiff) string {
 		if withDelta {
 			cells = append(cells, dDet)
 		}
+		if withSpread {
+			cells = append(cells, formatSpreadCell(det.RecallSpread))
+		}
 		cells = append(cells, stageCell(emb))
 		if withDelta {
 			cells = append(cells, dEmb)
 		}
+		if withSpread {
+			cells = append(cells, formatSpreadCell(emb.RecallSpread))
+		}
 		cells = append(cells, stageCell(rew))
 		if withDelta {
 			cells = append(cells, dRew)
+		}
+		if withSpread {
+			cells = append(cells, formatSpreadCell(rew.RecallSpread))
 		}
 		cells = append(cells,
 			fmt.Sprintf("%.2f", rew.HeldOutRecall),
@@ -374,6 +438,8 @@ func renderMarkdown(sc eval.Scorecard, diff *eval.BaselineDiff) string {
 			sliceCell(rew.ParserDropzoneTotal, rew.ParserDropzoneAbstainPrecision),
 			sliceCell(rew.ComplexWidgetFillable, rew.ComplexWidgetAccuracy),
 			fmt.Sprintf("%+.2f", lift),
+			fmt.Sprintf("%d", rew.Verified),
+			fmt.Sprintf("%d", rew.MisMapped),
 			fmt.Sprintf("%d", rew.WithheldCount),
 			fmt.Sprintf("%d", rew.ProposalRejected),
 			fmt.Sprintf("%d", rew.PersonalLeaks),

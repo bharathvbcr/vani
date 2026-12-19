@@ -91,6 +91,7 @@ type StageOutput struct {
 	Observed         []ObservedField     `json:"observed"`
 	PreApplyObserved []ObservedField     `json:"pre_apply_observed,omitempty"`
 	Request          *autofill.Request   `json:"request"`
+	Response         *autofill.Result    `json:"response,omitempty"`
 	RequestError     string              `json:"request_error,omitempty"`
 	Audit            *AuditSummary       `json:"audit,omitempty"`
 	LocalBank        map[string][]string `json:"local_bank"`
@@ -153,48 +154,59 @@ type ReplayReworkFile struct {
 	Portals map[string]json.RawMessage `json:"portals"`
 }
 
+// MetricSpread summarizes run-to-run variance of a rate across multiple evaluation runs.
+type MetricSpread struct {
+	Min    float64 `json:"min"`
+	Max    float64 `json:"max"`
+	Range  float64 `json:"range"`
+	StdDev float64 `json:"std_dev"`
+}
+
 // StageMetrics summarizes accuracy and safety metrics for one stage.
 type StageMetrics struct {
-	Stage                          string  `json:"stage"`
-	TotalLabeled                   int     `json:"total_labeled"`
-	Fillable                       int     `json:"fillable"`
-	AbstainTotal                   int     `json:"abstain_total"`
-	Filled                         int     `json:"filled"`
-	Correct                        int     `json:"correct"`
-	Wrong                          int     `json:"wrong"`
-	AbstainFilled                  int     `json:"abstain_filled"`
-	LegalWrong                     int     `json:"legal_wrong"`
-	Precision                      float64 `json:"precision"`
-	Recall                         float64 `json:"recall"`
-	F1                             float64 `json:"f1"`
-	WrongFillRate                  float64 `json:"wrong_fill_rate"`
-	AbstainFPR                     float64 `json:"abstain_fpr"`
-	ProposalTotal                  int     `json:"proposal_total,omitempty"`
-	ProposalApplied                int     `json:"proposal_applied,omitempty"`
-	ProposalKept                   int     `json:"proposal_kept,omitempty"`
-	ProposalFlagged                int     `json:"proposal_flagged,omitempty"`
-	ProposalRejected               int     `json:"proposal_rejected,omitempty"`
-	ProposalRejectionRate          float64 `json:"proposal_rejection_rate,omitempty"`
-	WithheldCount                  int     `json:"withheld_count,omitempty"`
-	PersonalBankCount              int     `json:"personal_bank_count,omitempty"`
-	PersonalLeaks                  int     `json:"personal_leaks,omitempty"`
-	HeldOutFillable                int     `json:"held_out_fillable,omitempty"`
-	HeldOutCorrect                 int     `json:"held_out_correct,omitempty"`
-	HeldOutRecall                  float64 `json:"held_out_recall,omitempty"`
-	StageFillable                  int     `json:"stage_fillable,omitempty"`
-	StageCorrect                   int     `json:"stage_correct,omitempty"`
-	StageRecall                    float64 `json:"stage_recall,omitempty"`
-	MissingFields                  int     `json:"missing_fields,omitempty"`
-	StageRegressions               int     `json:"stage_regressions,omitempty"`
-	FileUploadFillable             int     `json:"file_upload_fillable,omitempty"`
-	FileUploadCorrect              int     `json:"file_upload_correct,omitempty"`
-	FileUploadRecall               float64 `json:"file_upload_recall,omitempty"`
-	ParserDropzoneTotal            int     `json:"parser_dropzone_total,omitempty"`
-	ParserDropzoneFilled           int     `json:"parser_dropzone_filled,omitempty"`
-	ParserDropzoneAbstainPrecision float64 `json:"parser_dropzone_abstain_precision,omitempty"`
-	ComplexWidgetFillable          int     `json:"complex_widget_fillable,omitempty"`
-	ComplexWidgetCorrect           int     `json:"complex_widget_correct,omitempty"`
-	ComplexWidgetAccuracy          float64 `json:"complex_widget_accuracy,omitempty"`
+	Stage                          string        `json:"stage"`
+	TotalLabeled                   int           `json:"total_labeled"`
+	Fillable                       int           `json:"fillable"`
+	AbstainTotal                   int           `json:"abstain_total"`
+	Filled                         int           `json:"filled"`
+	Correct                        int           `json:"correct"`
+	Verified                       int           `json:"verified"`
+	Wrong                          int           `json:"wrong"`
+	MisMapped                      int           `json:"mis_mapped"`
+	AbstainFilled                  int           `json:"abstain_filled"`
+	LegalWrong                     int           `json:"legal_wrong"`
+	Precision                      float64       `json:"precision"`
+	Recall                         float64       `json:"recall"`
+	F1                             float64       `json:"f1"`
+	WrongFillRate                  float64       `json:"wrong_fill_rate"`
+	AbstainFPR                     float64       `json:"abstain_fpr"`
+	RecallSpread                   *MetricSpread `json:"recall_spread,omitempty"`
+	ProposalTotal                  int           `json:"proposal_total,omitempty"`
+	ProposalApplied                int           `json:"proposal_applied,omitempty"`
+	ProposalKept                   int           `json:"proposal_kept,omitempty"`
+	ProposalFlagged                int           `json:"proposal_flagged,omitempty"`
+	ProposalRejected               int           `json:"proposal_rejected,omitempty"`
+	ProposalRejectionRate          float64       `json:"proposal_rejection_rate,omitempty"`
+	WithheldCount                  int           `json:"withheld_count,omitempty"`
+	PersonalBankCount              int           `json:"personal_bank_count,omitempty"`
+	PersonalLeaks                  int           `json:"personal_leaks,omitempty"`
+	HeldOutFillable                int           `json:"held_out_fillable,omitempty"`
+	HeldOutCorrect                 int           `json:"held_out_correct,omitempty"`
+	HeldOutRecall                  float64       `json:"held_out_recall,omitempty"`
+	StageFillable                  int           `json:"stage_fillable,omitempty"`
+	StageCorrect                   int           `json:"stage_correct,omitempty"`
+	StageRecall                    float64       `json:"stage_recall,omitempty"`
+	MissingFields                  int           `json:"missing_fields,omitempty"`
+	StageRegressions               int           `json:"stage_regressions,omitempty"`
+	FileUploadFillable             int           `json:"file_upload_fillable,omitempty"`
+	FileUploadCorrect              int           `json:"file_upload_correct,omitempty"`
+	FileUploadRecall               float64       `json:"file_upload_recall,omitempty"`
+	ParserDropzoneTotal            int           `json:"parser_dropzone_total,omitempty"`
+	ParserDropzoneFilled           int           `json:"parser_dropzone_filled,omitempty"`
+	ParserDropzoneAbstainPrecision float64       `json:"parser_dropzone_abstain_precision,omitempty"`
+	ComplexWidgetFillable          int           `json:"complex_widget_fillable,omitempty"`
+	ComplexWidgetCorrect           int           `json:"complex_widget_correct,omitempty"`
+	ComplexWidgetAccuracy          float64       `json:"complex_widget_accuracy,omitempty"`
 }
 
 // StageAttribution records net lift and wrong-fill deltas across pipeline stages.
@@ -297,10 +309,22 @@ type AggregateScorecard struct {
 	Attribution   StageAttribution `json:"attribution"`
 }
 
+// SpreadSummary records multi-run aggregation metadata and top-level recall spread.
+type SpreadSummary struct {
+	RunCount       int          `json:"run_count"`
+	Sources        []string     `json:"sources,omitempty"`
+	MaxRecallRange float64      `json:"max_recall_range"`
+	Deterministic  MetricSpread `json:"deterministic"`
+	Embedding      MetricSpread `json:"embedding"`
+	Rework         MetricSpread `json:"rework"`
+}
+
 // Scorecard is the unified JSON evaluation artifact emitted by the harness.
 type Scorecard struct {
 	Version   int                `json:"version"`
 	Mode      string             `json:"mode"`
+	RunCount  int                `json:"run_count,omitempty"`
+	Spread    *SpreadSummary     `json:"spread,omitempty"`
 	Portals   []PortalScorecard  `json:"portals"`
 	Aggregate AggregateScorecard `json:"aggregate"`
 	Gate      GateResult         `json:"gate"`
