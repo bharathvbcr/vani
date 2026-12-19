@@ -1121,3 +1121,36 @@ func TestEffectivePortalFallbackPrecedenceAndPreservation(t *testing.T) {
 		}
 	}
 }
+
+func TestGatePauseSubmitCodesAggregate(t *testing.T) {
+	lines := []string{
+		variant(t, "2026-12-19T10:00:00Z", "b1", "jobs.acme.example", func(_, rep map[string]any) {
+			rep["trigger"] = "submit"
+			rep["exit"] = "done"
+			rep["submit"] = map[string]any{"armed": true, "gate": "captcha"}
+		}),
+		variant(t, "2026-12-19T10:01:00Z", "b1", "jobs.acme.example", func(_, rep map[string]any) {
+			rep["trigger"] = "submit"
+			rep["exit"] = "done"
+			rep["submit"] = map[string]any{"armed": true, "gate": "mfa"}
+		}),
+		variant(t, "2026-12-19T10:02:00Z", "b1", "jobs.acme.example", func(_, rep map[string]any) {
+			rep["trigger"] = "submit"
+			rep["exit"] = "done"
+			rep["submit"] = map[string]any{"armed": true, "gate": "signin"}
+		}),
+	}
+	l, err := Read([]string{writeLog(t, "fill-reports.jsonl", lines...)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Total != 3 || l.Skipped != 0 {
+		t.Fatalf("total=%d skipped=%d, want 3/0", l.Total, l.Skipped)
+	}
+	res := Aggregate(l, Options{Limit: 50})
+	h := onlyHost(t, res)
+	if h.Triggers["submit"] != 3 {
+		t.Fatalf("submit triggers = %d, want 3", h.Triggers["submit"])
+	}
+}
+

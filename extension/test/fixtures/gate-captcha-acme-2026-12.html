@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Careers - Application with CAPTCHA</title>
+</head>
+<body>
+  <main>
+    <h1>Software Engineer Application</h1>
+    <form id="app-form" action="/apply" method="post">
+      <div>
+        <label for="first-name">First Name</label>
+        <input id="first-name" name="first_name" type="text" value="" required>
+      </div>
+      <div>
+        <label for="last-name">Last Name</label>
+        <input id="last-name" name="last_name" type="text" value="" required>
+      </div>
+      <div>
+        <label for="email">Email</label>
+        <input id="email" name="email" type="email" value="" required>
+      </div>
+      <div class="g-recaptcha" data-sitekey="synthetic-test-key">
+        <iframe title="reCAPTCHA" src="about:blank"></iframe>
+        <textarea name="g-recaptcha-response" style="display:none"></textarea>
+      </div>
+      <button type="submit" id="submit-application">Submit Application</button>
+    </form>
+  </main>
+</body>
+</html>

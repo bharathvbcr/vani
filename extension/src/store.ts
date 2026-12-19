@@ -1080,3 +1080,74 @@ export const logFillReport = store.logFillReport;
 export const patchAnswers = store.patchAnswers;
 export const clearLocal = store.clearLocal;
 export const resetHome = store.resetHome;
+
+/** Wait bound for a native macOS Keychain credential lookup (allows OS Touch ID / password prompt). */
+export const CREDENTIAL_TIMEOUT_MS = 30_000;
+
+export type CredentialLookupReply =
+  | { ok: true; found: true; origin: string; username: string; password: string }
+  | { ok: true; found: false; origin: string }
+  | { ok: false; code: "browser_only" | "bad_request" | "user_denied" | "unsupported" | "unavailable"; error: string };
+
+function exactHttpOrigin(raw: string): string | null {
+  if (!raw || raw.length > 256) return null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    return u.origin === raw ? u.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One-shot credential request over `currentNativeTransport()`. Never caches, logs, or writes
+ * credentials to `chrome.storage.local` or `chrome.storage.session`.
+ */
+export async function requestOriginCredential(
+  rawOrigin: string,
+  opts: {
+    mode?: () => Promise<StorageMode>;
+    transport?: Transport;
+    timeoutMs?: number;
+  } = {},
+): Promise<CredentialLookupReply> {
+  const origin = exactHttpOrigin(rawOrigin);
+  if (!origin) {
+    return { ok: false, code: "bad_request", error: "Origin must be an exact http(s) origin." };
+  }
+  const mode = opts.mode ? await opts.mode() : await storageMode();
+  if (mode !== "mac-app") {
+    return { ok: false, code: "browser_only", error: "Mac Keychain broker requires Vani Apply Mac app." };
+  }
+  const transport = opts.transport ?? currentNativeTransport();
+  const timeoutMs = opts.timeoutMs ?? CREDENTIAL_TIMEOUT_MS;
+  let reply: unknown;
+  try {
+    reply = await transport({ op: "credentialGet", origin }, timeoutMs);
+  } catch {
+    return { ok: false, code: "unavailable", error: "Vani Apply Mac app is unreachable." };
+  }
+  if (!isRecord(reply)) {
+    return { ok: false, code: "unavailable", error: "Malformed reply from Vani Apply Mac app." };
+  }
+  if (typeof reply.error === "string") {
+    const code = reply.code === "user_denied" || reply.code === "bad_request" || reply.code === "unsupported"
+      ? reply.code
+      : "unavailable";
+    return { ok: false, code, error: reply.error };
+  }
+  if (reply.found === false) {
+    return { ok: true, found: false, origin };
+  }
+  if (
+    reply.found === true
+    && reply.origin === origin
+    && typeof reply.username === "string"
+    && typeof reply.password === "string"
+  ) {
+    return { ok: true, found: true, origin, username: reply.username, password: reply.password };
+  }
+  return { ok: false, code: "unavailable", error: "Credential reply did not match the requested origin." };
+}
+

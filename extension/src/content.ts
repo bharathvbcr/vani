@@ -49,13 +49,14 @@ import { createRepeatNote } from "./repeatapply";
 import { type ModalController, createModalController } from "./modal";
 import {
   computeTipPosition, fillShortcutLabel,
-  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, badgeClass, clip, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, setHidden, tooltip,
+  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, badgeClass, clip, createNoticeStack, gateNotice, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, setHidden, tooltip,
 } from "./pageui";
 import {
   activeIn, focusLanded, hasFocusWithin, observeOverflowTabindex, patchAttr, patchText, reconcileKeyedChildren,
   setButtonHandler, stableElementKey, type OverflowTabindexController,
 } from "./reconcile";
 import { auditForm, jumpToField, pruneUploadedFields, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
+import { detectGate, findSignInInputs, type GateDetection } from "./gatedetect";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
 import { parseCoverGet, type CoverFetch } from "./cover";
@@ -260,8 +261,11 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
   lastUnknown = b
     ? s.refs.filter(r => matches.has(r) && matches.get(r) === null && !r.manual)
     : s.refs.filter(r => bucketOf(r.info, r.manual, b, location.hostname).bucket === "unknown");
-  const audit = auditForm(s.refs);
+  const gate = detectGate(document, s.roots);
+  const audit = auditForm(s.refs, { blocker: gate?.blocker });
   lastAudit = audit;
+  if (gate) renderGateNotice(gate);
+  else if (notices.has("gate")) putNotice("gate", null);
   const portal = detectPortal(document, location.href);
   lastPortal = portal;
   // Only a posting actually read from this page is rated: a score for an empty or half-rendered read would look like a verdict.
@@ -583,6 +587,12 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     endScan();
     scanned = first;
     lastStats = statsOf(first);
+    const gate = detectGate(document, first.roots);
+    if (gate) {
+      renderGateNotice(gate);
+      toast(gate.detail);
+      return { outcomes: [], exit: "done", fields: 0 };
+    }
     const page = applicationKey(location.href);
     const settled = matchAll(first.refs, bk, location.hostname, prior ? carryMatches(first.refs, prior) : undefined, page);
     // The meaning phase below can take seconds: say what it is about to read, and keep the phase for a second press.
@@ -984,6 +994,76 @@ function putNotice(key: string, card: HTMLElement | null): void {
 
 function noticeCard(text: string, buttons: readonly NoticeButton[] = []): HTMLElement {
   return pageNoticeCard(document, text, buttons);
+}
+
+function setNativeInputValue(input: HTMLInputElement, value: string): void {
+  const proto = input.ownerDocument?.defaultView?.HTMLInputElement?.prototype ?? HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+  if (setter) setter.call(input, value);
+  else input.value = value;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function renderGateNotice(gate: GateDetection, note?: string): void {
+  const origin = location.origin && location.origin !== "null" ? location.origin : "";
+  putNotice("gate", gateNotice(document, {
+    blocker: gate.blocker,
+    origin,
+    ...(note ? { note } : {}),
+    ...(gate.blocker === "signin" ? { onRequestKeychain: () => { void requestKeychainSignIn(gate); } } : {}),
+    onDismiss: () => putNotice("gate", null),
+  }));
+}
+
+async function requestKeychainSignIn(gate: GateDetection): Promise<void> {
+  const origin = location.origin && location.origin !== "null" ? location.origin : "";
+  if (!origin) {
+    renderGateNotice(gate, "Sign in manually: page origin could not be verified.");
+    return;
+  }
+  type CredResp =
+    | { ok: true; found: true; origin: string; username: string; password: string }
+    | { ok: true; found: false; origin: string }
+    | { ok: false; code?: string; error?: string };
+  let res: CredResp;
+  try {
+    res = await send<CredResp>({ type: "credentialGet" });
+  } catch {
+    renderGateNotice(gate, "Sign in manually: could not reach Vani extension.");
+    return;
+  }
+  if (!res || res.ok !== true) {
+    const code = res && "code" in res ? res.code : undefined;
+    const msg = code === "browser_only"
+      ? `Browser-only mode on ${origin}: sign in manually, then resume autofill.`
+      : code === "user_denied"
+        ? "Mac Keychain prompt was canceled. Sign in manually."
+        : "Mac Keychain is unavailable. Sign in manually, then resume autofill.";
+    renderGateNotice(gate, msg);
+    toast(msg);
+    return;
+  }
+  if (!res.found) {
+    const msg = `No Mac Keychain credentials saved for ${origin}. Sign in manually.`;
+    renderGateNotice(gate, msg);
+    toast(msg);
+    return;
+  }
+  if (res.origin !== location.origin) {
+    renderGateNotice(gate, "Origin changed before fill. Sign in manually.");
+    return;
+  }
+  const targets = findSignInInputs(document, res.origin);
+  if (!targets) {
+    renderGateNotice(gate, "No verified same-origin sign-in inputs found. Sign in manually.");
+    return;
+  }
+  if (targets.username && res.username) setNativeInputValue(targets.username, res.username);
+  setNativeInputValue(targets.password, res.password);
+  const doneMsg = "Credentials filled from Mac Keychain. Review and click Sign In manually.";
+  renderGateNotice(gate, doneMsg);
+  toast(doneMsg);
 }
 
 /** Move focus to the first visible, enabled control in the panel when a focused row or card disappears. */
@@ -3072,7 +3152,8 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     const scan = scanForm(document);
     const scanStats = statsOf(scan);
     const refs = scan.refs;
-    const audit = auditForm(refs);
+    const gate = detectGate(document, scan.roots);
+    const audit = auditForm(refs, { blocker: gate?.blocker });
     const cover = await coverGate(refs);
     const finals = finalLabels(scan.roots);
     const decision = decideSubmit({
@@ -3082,8 +3163,10 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       writes: writesOf(refs),
       cover,
       unconfirmed: submitUnconfirmed,
+      blocker: gate?.blocker,
     });
     if (!decision.click) {
+      if (gate) renderGateNotice(gate);
       // `noAttempt`: this frame has no submit control and began no attempt, the one reply the background may
       // read as a stale form flag. A "controls" abort after submitBegin never carries it.
       if (decision.code === "controls" && finals.length === 0 && refs.length === 0) {
@@ -3136,7 +3219,8 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     }
     const freshScan = scanForm(document);
     const freshStats = statsOf(freshScan);
-    const freshAudit = auditForm(freshScan.refs);
+    const freshGate = detectGate(document, freshScan.roots);
+    const freshAudit = auditForm(freshScan.refs, { blocker: freshGate?.blocker });
     const freshFinals = finalLabels(freshScan.roots);
     const freshDecision = decideSubmit({
       armed: true,
@@ -3145,8 +3229,10 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       writes: writesOf(freshScan.refs),
       cover,
       unconfirmed: submitUnconfirmed,
+      blocker: freshGate?.blocker,
     });
     if (!freshDecision.click) {
+      if (freshGate) renderGateNotice(freshGate);
       await releasePending();
       const withAudit = freshDecision.code === "audit" || freshDecision.code === "readback" || freshDecision.code === "unconfirmed";
       reportSubmit(

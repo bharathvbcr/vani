@@ -31,7 +31,7 @@ import Foundation
 // Every request gets exactly one reply.
 public final class NativeLanes: @unchecked Sendable {
     public enum Lane: String, CaseIterable, Sendable {
-        case store, lookup, jobs, similar, ingest, contacts, contactsChoose
+        case store, lookup, jobs, similar, ingest, contacts, contactsChoose, credentials
     }
 
     /// The lane of a request. Anything that is not an object with a known op (malformed, unknown, an op
@@ -46,6 +46,7 @@ public final class NativeLanes: @unchecked Sendable {
         case "contacts":
             let sub = (obj["request"] as? [String: Any])?["op"] as? String
             return sub == "choose" ? .contactsChoose : .contacts
+        case "credentialGet": return .credentials
         default: return .store
         }
     }
@@ -62,7 +63,7 @@ public final class NativeLanes: @unchecked Sendable {
     ///   contactsChoose 16: a Fill asks up to 8 choose calls; refuses only a runaway.
     ///   store          64: the extension's own bound on calls pending on one port (nativeport.ts maxQueued).
     public static let defaultLimits: [Lane: Int] = [
-        .store: 64, .lookup: 4, .jobs: 16, .similar: 2, .ingest: 2, .contacts: 16, .contactsChoose: 16,
+        .store: 64, .lookup: 4, .jobs: 16, .similar: 2, .ingest: 2, .contacts: 16, .contactsChoose: 16, .credentials: 2,
     ]
 
     /// How long a request may wait in its lane before it starts: bounded by the extension's deadline
@@ -70,7 +71,7 @@ public final class NativeLanes: @unchecked Sendable {
     /// similar 10 s, ingest 40 s, contacts short 15 s, contacts choose 45 s). The store lane runs inline
     /// and never waits in a queue of its own.
     public static let defaultMaxWaits: [Lane: TimeInterval] = [
-        .lookup: 10, .jobs: 4, .similar: 10, .ingest: 40, .contacts: 15, .contactsChoose: 45,
+        .lookup: 10, .jobs: 4, .similar: 10, .ingest: 40, .contacts: 15, .contactsChoose: 45, .credentials: 30,
     ]
 
     private final class Queue: @unchecked Sendable {

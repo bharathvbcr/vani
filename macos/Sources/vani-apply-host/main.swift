@@ -108,10 +108,12 @@ while true {
     }
     lastActivity.lock(); lastRequest = Date(); busy = true; lastActivity.unlock()
 
+    let credentials: CredentialBrokering? = args.contains("--no-keychain") ? nil : KeychainCredentialBroker()
     output.write(NativeMessaging.replyFrame(forRequest: request) { obj in
         let contacts = ContactsOp.client(for: store.directory, runner: drafter)
         return NativeProtocol.handle(obj, store: store, source: .chrome, drafter: drafter, agent: XPCAgentClient(), jobs: jobs,
-                                     openResume: { NSWorkspace.shared.open($0) }, similar: similar, contacts: contacts)
+                                     openResume: { NSWorkspace.shared.open($0) }, similar: similar, contacts: contacts,
+                                     credentials: credentials)
     })
     lastActivity.lock(); lastRequest = Date(); busy = false; lastActivity.unlock()
 }

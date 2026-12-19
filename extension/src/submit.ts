@@ -2,6 +2,7 @@
 // turns it on, and it clicks at most one final-submit control. It does not
 // type a password, a captcha, or an agreement.
 import { isFinalSubmit, pageKey, postingKey } from "./applied";
+import type { GateBlocker } from "./gatedetect";
 import { MAX_JOB_URL } from "./messages";
 import { createSessionMapStore } from "./sessionstore";
 import { collectSameOriginDocuments, visibleText } from "./iframes";
@@ -356,15 +357,24 @@ export interface SubmitGate {
   cover: "absent" | "attached" | "missing";
   /** The previous click did not show a confirmation. A second click is refused. */
   unconfirmed: boolean;
+  /** Active page gate (CAPTCHA, MFA, or sign-in wall). When set, decideSubmit always refuses to click. */
+  blocker?: GateBlocker | null;
 }
 
 export type SubmitDecision =
-  | { click: false; code: "off" | "audit" | "controls" | "readback" | "cover" | "unconfirmed"; detail: string }
+  | { click: false; code: "off" | "audit" | "controls" | "readback" | "cover" | "unconfirmed" | GateBlocker; detail: string }
   | { click: true; label: string };
+
+const BLOCKER_DETAILS: Record<GateBlocker, string> = {
+  captcha: "CAPTCHA challenge detected. Complete it manually before submitting.",
+  mfa: "Multi-factor verification detected. Complete it manually before submitting.",
+  signin: "Sign-in wall detected. Sign in manually before continuing.",
+};
 
 export function decideSubmit(g: SubmitGate): SubmitDecision {
   if (!g.armed) return { click: false, code: "off", detail: "Submit this page is off." };
   if (g.unconfirmed) return { click: false, code: "unconfirmed", detail: "The last submit was not confirmed, so it will not be clicked again." };
+  if (g.blocker) return { click: false, code: g.blocker, detail: BLOCKER_DETAILS[g.blocker] };
   if (g.missed === null) return { click: false, code: "audit", detail: "The form was not checked, so it was not submitted." };
   if (g.missed > 0) return { click: false, code: "audit", detail: `${g.missed} required field${g.missed === 1 ? " is" : "s are"} still missed.` };
   if (g.finals.length !== 1) {

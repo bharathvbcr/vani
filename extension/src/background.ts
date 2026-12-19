@@ -20,6 +20,7 @@ import {
   replaceBank,
   resetEncryptedVault,
   resetHome,
+  requestOriginCredential,
   storageMode,
   unlockVault,
   updateBank,
@@ -1897,6 +1898,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
           : { onlyUnconfirmed: true, ...(msg.attemptId ? { attemptId: msg.attemptId } : {}) },
       );
       return { ok };
+    }
+    case "credentialGet": {
+      // One-shot macOS Keychain broker lookup for the browser-verified sender origin only.
+      // Never caches or writes credentials to chrome.storage.local or chrome.storage.session.
+      if (!ctx.origin) return { ok: false, code: "bad_request", error: "Origin is unavailable." };
+      return requestOriginCredential(ctx.origin);
     }
     case "attachResume": {
       // Only a content script sends this (sender policy), and it acts for its own tab: never the active one,

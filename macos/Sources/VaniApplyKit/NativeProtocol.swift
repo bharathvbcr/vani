@@ -125,9 +125,10 @@ public enum NativeProtocol {
                               agent: AgentClient? = nil, jobs: JobsBackend? = nil,
                               openResume: (@Sendable (URL) -> Bool)? = nil,
                               similar: SimilarBackend? = nil,
-                              contacts: ContactsRunning? = nil) -> [String: Any] {
+                              contacts: ContactsRunning? = nil,
+                              credentials: CredentialBrokering? = nil) -> [String: Any] {
         switch prepare(request, store: store, source: source, drafter: drafter, agent: agent, jobs: jobs,
-                       canOpenResume: openResume != nil, similar: similar, contacts: contacts) {
+                       canOpenResume: openResume != nil, similar: similar, contacts: contacts, credentials: credentials) {
         case .reply(let reply):
             return reply
         case .deferredOpen(let prepared):
@@ -144,7 +145,8 @@ public enum NativeProtocol {
                                agent: AgentClient? = nil, jobs: JobsBackend? = nil,
                                canOpenResume: Bool = false,
                                similar: SimilarBackend? = nil,
-                               contacts: ContactsRunning? = nil) -> HandleOutcome {
+                               contacts: ContactsRunning? = nil,
+                               credentials: CredentialBrokering? = nil) -> HandleOutcome {
         if let req = request as? [String: Any], let op = req["op"] as? String {
             switch op {
             case "coverOpen":
@@ -159,7 +161,7 @@ public enum NativeProtocol {
         }
         do {
             return .reply(try dispatch(request, store: store, source: source, drafter: drafter, agent: agent, jobs: jobs,
-                                       similar: similar, contacts: contacts))
+                                       similar: similar, contacts: contacts, credentials: credentials))
         } catch {
             return .reply(["error": String(describing: error)])
         }
@@ -167,7 +169,8 @@ public enum NativeProtocol {
 
     private static func dispatch(_ request: Any, store: BankStore, source: Source, drafter: DraftRunner?,
                                  agent: AgentClient?, jobs: JobsBackend?,
-                                 similar: SimilarBackend?, contacts: ContactsRunning?) throws -> [String: Any] {
+                                 similar: SimilarBackend?, contacts: ContactsRunning?,
+                                 credentials: CredentialBrokering?) throws -> [String: Any] {
         guard let req = request as? [String: Any], let op = req["op"] as? String else {
             throw BankError("request is not an object with an op")
         }
@@ -356,6 +359,27 @@ public enum NativeProtocol {
             // Only an event and a count reach the log: never the question or the draft.
             try? store.log(ActivityEntry(source: source, event: .draft, counts: [reply.error == nil ? "drafted" : "failed": 1]))
             return reply.asJSONObject
+        case "credentialGet":
+            guard let rawOrigin = req["origin"] as? String,
+                  let origin = CanonicalOrigin.parse(rawOrigin) else {
+                return ["error": "credentialGet needs an exact http(s) origin", "code": "bad_request"]
+            }
+            guard let credentials else {
+                return ["error": "credential broker is not available here", "code": "unsupported"]
+            }
+            // One-shot Keychain release gated by OS user presence; nothing is logged.
+            switch credentials.lookupCredential(origin: origin) {
+            case .found(let username, let password):
+                return ["found": true, "origin": origin, "username": username, "password": password]
+            case .notFound:
+                return ["found": false, "origin": origin]
+            case .userDenied:
+                return ["error": "Keychain access was denied", "code": "user_denied"]
+            case .invalidOrigin:
+                return ["error": "credentialGet needs an exact http(s) origin", "code": "bad_request"]
+            case .unavailable:
+                return ["error": "Keychain credential broker is unavailable", "code": "unavailable"]
+            }
         default:
             throw BankError("unknown op \(String(op.prefix(40)))")
         }

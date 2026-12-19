@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Careers - Candidate Sign In</title>
+</head>
+<body>
+  <main>
+    <h1>Sign In to Acme Careers</h1>
+    <form id="signin-form" action="/auth/signin" method="post">
+      <div>
+        <label for="signin-email">Email Address</label>
+        <input id="signin-email" name="email" type="email" autocomplete="username" required>
+      </div>
+      <div>
+        <label for="signin-password">Password</label>
+        <input id="signin-password" name="password" type="password" autocomplete="current-password" required>
+      </div>
+      <button type="submit" id="signin-submit">Sign In</button>
+    </form>
+  </main>
+</body>
+</html>
