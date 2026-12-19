@@ -2674,6 +2674,50 @@ $("#submit-page")?.addEventListener("click", async () => {
   }
 });
 
+function setPopupProgression(active: boolean): void {
+  const startBtn = document.querySelector<HTMLButtonElement>("#fill-steps");
+  const stopBtn = document.querySelector<HTMLButtonElement>("#stop-steps");
+  if (startBtn) startBtn.hidden = active;
+  if (stopBtn) stopBtn.hidden = !active;
+}
+
+document.querySelector("#fill-steps")?.addEventListener("click", async () => {
+  if (!bankReady) return;
+  setPopupProgression(true);
+  status("Multi-step fill running…", "ok");
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const reply = await bg<{ active?: boolean; stepsCompleted?: number; stopReason?: string | null; stopDetail?: string; error?: string }>({
+      type: "progressionStart",
+      overwrite: ($("#overwrite") as HTMLInputElement).checked,
+      typeahead: ($("#typeahead") as HTMLInputElement).checked,
+      ...(typeof tab?.id === "number" ? { tabId: tab.id } : {}),
+    });
+    setPopupProgression(false);
+    if (!reply || typeof reply !== "object" || ("error" in reply && typeof reply.error === "string")) {
+      status((reply && "error" in reply && typeof reply.error === "string" ? reply.error : "Multi-step fill failed"), "error");
+      return;
+    }
+    const doneSteps = reply.stepsCompleted ?? 0;
+    status(reply.stopDetail || `Multi-step fill stopped after ${doneSteps} step${doneSteps === 1 ? "" : "s"}.`, reply.stopReason === "final_submit_reached" ? "ok" : "error");
+    await refresh({ reloadContacts: false });
+  } catch (e) {
+    setPopupProgression(false);
+    statusError(e, "Multi-step fill failed");
+  }
+});
+
+document.querySelector("#stop-steps")?.addEventListener("click", async () => {
+  setPopupProgression(false);
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    await bg({ type: "progressionStop", ...(typeof tab?.id === "number" ? { tabId: tab.id } : {}) });
+    status("Multi-step progression stopped.", "ok");
+  } catch (e) {
+    statusError(e, "Could not stop multi-step progression");
+  }
+});
+
 $("#fill").onclick = async () => {
   if (!bankReady) return;
   const done = busy($("#fill") as HTMLButtonElement | null, "Filling…", () => !formFound || !bankReady);

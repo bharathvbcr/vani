@@ -55,12 +55,21 @@ import {
   activeIn, focusLanded, hasFocusWithin, observeOverflowTabindex, patchAttr, patchText, reconcileKeyedChildren,
   setButtonHandler, stableElementKey, type OverflowTabindexController,
 } from "./reconcile";
-import { auditForm, jumpToField, pruneUploadedFields, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
+import { auditForm, jumpToField, pruneUploadedFields, resetUploadedFields, setUploadStepScope, watchUploads, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
 import { parseCoverGet, type CoverFetch } from "./cover";
 import { askWithin, budgetField } from "./nativewait";
-import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, SUBMIT_PENDING_TTL_MS, decideSubmit, observeSubmitConfirmation, waitForSubmitConfirmation } from "./submit";
+import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, SUBMIT_PENDING_TTL_MS, decideAdvance, decideSubmit, isSafeAdvanceControl, observeSubmitConfirmation, waitForSubmitConfirmation } from "./submit";
+import {
+  STEP_SETTLE_POLL_MS,
+  STEP_SETTLE_TIMEOUT_MS,
+  collectAdvanceLabels,
+  computeStepSignature,
+  detectAuthOrCaptcha,
+  detectValidationErrors,
+  findAdvanceTarget,
+} from "./progression";
 import { collectSubmitControls, findSubmitTarget, frameRectInWindow, scopedSubmitDocuments } from "./iframes";
 import { MAX_RESUME_BYTES, RESUME_JOB_TIMEOUT_MS, RESUME_KEYED_TIMEOUT_MS, type ResumeFetch, checkResumeFile, isResumeField, openHeldResume, parseResumeGet, parseResumeRecent, toBase64 } from "./resume";
 import { type OfferAction, type OfferUi, type PickedFile, createResumeOffer } from "./resumeoffer";
@@ -919,6 +928,8 @@ function ensurePanel(reopen = false): void {
     onSuggest: () => { void suggestAll(); },
     onReview: () => { void reviewAll(); },
     onUndo: () => { void undoLastFill(); },
+    onFillSteps: () => { void startProgression(); },
+    onStopSteps: () => { void stopProgression(); },
     onMinimize: m => { savedMin = m; syncExtras(); },
     onClose: () => dismissPanel(),
     // The store build has no crawler.js: no board card (Scrape, Stop) at all.
@@ -939,6 +950,7 @@ function ensurePanel(reopen = false): void {
   void readProvider().then(p => { if (panelH === h) h.review.title = reviewTitle(p); });
   if (h.board) { setHidden(h.board.el, true); h.board.setRunning(getCrawlerBridge()?.isCrawlRunning() === true); }
   h.setMinimized(savedMin);
+  h.setProgression(progressionActive);
   h.setPortal(portalBadge);
   if (statusMain) h.setStatus(statusMain);
 
@@ -3222,6 +3234,257 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
   }
 }
 
+/** Active tab-scoped multi-step progression UI state and settle cancellation hook. */
+let progressionActive = false;
+let cancelProgressionWait: (() => void) | null = null;
+
+/**
+ * Unified per-step state reset for route changes, hash changes, and same-URL SPA step transitions.
+ * Clears stale statusMain, lastFillReasons, panelDismissed, submitUnconfirmed, resumeOffer,
+ * and scopes/prunes uploadedFields so Step 1 state never leaks into Step 2.
+ */
+function resetForStep(reason: string): void {
+  const isRoute = reason === "route change";
+  const isStep = isRoute || reason === "step change" || reason === "hash change";
+  if (!isStep) return;
+
+  statusMain = "";
+  heldUntil = 0;
+  lastFillReasons.clear();
+
+  if (isRoute || reason === "step change") {
+    if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
+    clearSubmitUnconfirmed();
+    resumeOffer.resetForRoute(location.href);
+  }
+
+  if (isRoute) {
+    resetUploadedFields();
+  } else {
+    try {
+      const snap = computeStepSignature(document, location.href);
+      setUploadStepScope(snap.signature);
+    } catch {
+      pruneUploadedFields();
+    }
+  }
+}
+
+async function startProgression(): Promise<void> {
+  ensurePanel();
+  progressionActive = true;
+  panelH?.setProgression(true);
+  setStatus("Multi-step fill running...");
+  try {
+    const r = await send<{ active?: boolean; stopDetail?: string; error?: string }>({ type: "progressionStart" });
+    if (r && typeof r === "object" && "error" in r && typeof r.error === "string") {
+      progressionActive = false;
+      panelH?.setProgression(false);
+      toast(r.error);
+    }
+  } catch {
+    progressionActive = false;
+    panelH?.setProgression(false);
+    toast("Could not start multi-step fill.");
+  }
+}
+
+async function stopProgression(): Promise<void> {
+  cancelProgressionWait?.();
+  cancelProgressionWait = null;
+  progressionActive = false;
+  panelH?.setProgression(false);
+  try {
+    await send({ type: "progressionStop" });
+  } catch { /* ignore */ }
+  toast("Multi-step progression stopped.");
+}
+
+function handleProgressionState(state: { active: boolean; stepsCompleted: number; stepsRemaining: number; stopReason: string | null; stopDetail: string }): void {
+  progressionActive = state.active;
+  if (!state.active) {
+    cancelProgressionWait?.();
+    cancelProgressionWait = null;
+  }
+  panelH?.setProgression(state.active);
+  if (state.active) {
+    setStatus(`Filling steps (${state.stepsCompleted + 1}, ${state.stepsRemaining} left)...`);
+  } else if (state.stopDetail) {
+    toast(state.stopDetail);
+  }
+}
+
+function waitForStepSettle(
+  beforeSignature: string,
+  timeoutMs: number,
+): Promise<{ changed: boolean; signature: string; authOrCaptcha: boolean; validationError: boolean; cancelled: boolean }> {
+  return new Promise(resolve => {
+    let settled = false;
+    let pollTimer: ReturnType<typeof setInterval> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let observer: MutationObserver | undefined;
+
+    const finish = (res: { changed: boolean; signature: string; authOrCaptcha: boolean; validationError: boolean; cancelled: boolean }): void => {
+      if (settled) return;
+      settled = true;
+      if (pollTimer !== undefined) clearInterval(pollTimer);
+      if (timer !== undefined) clearTimeout(timer);
+      observer?.disconnect();
+      if (cancelProgressionWait === cancel) cancelProgressionWait = null;
+      resolve(res);
+    };
+
+    const cancel = (): void => {
+      finish({ changed: false, signature: beforeSignature, authOrCaptcha: false, validationError: false, cancelled: true });
+    };
+    cancelProgressionWait = cancel;
+
+    const check = (): void => {
+      if (settled) return;
+      if (!progressionActive) { cancel(); return; }
+      if (detectAuthOrCaptcha(document, location.href)) {
+        finish({ changed: false, signature: beforeSignature, authOrCaptcha: true, validationError: false, cancelled: false });
+        return;
+      }
+      const snap = computeStepSignature(document, location.href);
+      if (snap.signature !== beforeSignature) {
+        finish({ changed: true, signature: snap.signature, authOrCaptcha: false, validationError: false, cancelled: false });
+        return;
+      }
+      const scanNow = scanForm(document);
+      if (detectValidationErrors(scanNow.roots)) {
+        finish({ changed: false, signature: snap.signature, authOrCaptcha: false, validationError: true, cancelled: false });
+      }
+    };
+
+    const MO = typeof MutationObserver === "function" ? MutationObserver : undefined;
+    if (MO && document.documentElement) {
+      try {
+        observer = new MO(() => check());
+        observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+      } catch {
+        observer = undefined;
+      }
+    }
+    pollTimer = setInterval(check, STEP_SETTLE_POLL_MS);
+    timer = setTimeout(() => {
+      const snap = computeStepSignature(document, location.href);
+      const scanNow = scanForm(document);
+      finish({
+        changed: snap.signature !== beforeSignature,
+        signature: snap.signature,
+        authOrCaptcha: detectAuthOrCaptcha(document, location.href),
+        validationError: detectValidationErrors(scanNow.roots),
+        cancelled: false,
+      });
+    }, Math.max(50, Math.min(timeoutMs, STEP_SETTLE_TIMEOUT_MS)));
+  });
+}
+
+async function handleProgressionProbe(): Promise<{ signature: string; hasForm: boolean; authOrCaptcha: boolean; finals: string[] }> {
+  const scanNow = scanForm(document);
+  const snap = computeStepSignature(document, location.href);
+  return {
+    signature: snap.signature,
+    hasForm: scanNow.refs.length > 0,
+    authOrCaptcha: detectAuthOrCaptcha(document, location.href),
+    finals: finalLabels(scanNow.roots),
+  };
+}
+
+async function handleProgressionStep(opts: { stepsRemaining: number; previousSignature?: string; settleTimeoutMs?: number }): Promise<{
+  advanced: boolean;
+  via?: "spa" | "navigation";
+  reason?: string;
+  detail?: string;
+  signature: string;
+  previousSignature?: string;
+  hasForm: boolean;
+}> {
+  const snap = computeStepSignature(document, location.href);
+  const scanNow = scanForm(document);
+  const refs = scanNow.refs;
+  const authOrCaptcha = detectAuthOrCaptcha(document, location.href);
+  const finals = finalLabels(scanNow.roots);
+  const advances = collectAdvanceLabels(scanNow.roots);
+
+  if (authOrCaptcha) {
+    return { advanced: false, reason: "auth_or_captcha", detail: "Sign-in, verification, or CAPTCHA detected; handing control to you.", signature: snap.signature, hasForm: refs.length > 0 };
+  }
+  if (finals.length > 0) {
+    return { advanced: false, reason: "final_submit_reached", detail: "Final Submit control reached; review and submit yourself.", signature: snap.signature, hasForm: refs.length > 0 };
+  }
+  if (refs.length === 0 && advances.length === 0) {
+    return { advanced: false, reason: "no_advance_control", detail: "No form controls in this frame.", signature: snap.signature, hasForm: false };
+  }
+
+  const audit = auditForm(refs);
+  const hasValidationError = detectValidationErrors(scanNow.roots);
+  const reviewCount = refs.filter(r => r.manual || r.els[0]?.getAttribute("data-vani-review") === "1").length
+    + Array.from(lastFillReasons.values()).filter(reason => reason === "review" || reason === "manual" || reason === "too_long").length;
+
+  const decision = decideAdvance({
+    active: progressionActive,
+    stepsRemaining: opts.stepsRemaining,
+    missed: audit.missedCount,
+    fileMissing: audit.fileMissing,
+    reviewCount,
+    finals,
+    advances,
+    writes: writesOf(refs),
+    authOrCaptcha,
+    hasValidationError,
+  });
+
+  if (!decision.advance) {
+    return {
+      advanced: false,
+      reason: decision.reason,
+      detail: decision.detail,
+      signature: snap.signature,
+      hasForm: refs.length > 0,
+    };
+  }
+
+  const target = findAdvanceTarget(scanNow.roots, decision.label);
+  if (!target || !target.isConnected || !isSafeAdvanceControl(decision.label) || appliedFinal(decision.label)) {
+    return {
+      advanced: false,
+      reason: "no_advance_control",
+      detail: "The advance control is no longer available on this step.",
+      signature: snap.signature,
+      hasForm: refs.length > 0,
+    };
+  }
+
+  const startHref = location.href;
+  target.click();
+
+  const settled = await waitForStepSettle(snap.signature, opts.settleTimeoutMs ?? STEP_SETTLE_TIMEOUT_MS);
+  if (settled.cancelled) {
+    return { advanced: false, reason: "user_stopped", detail: "Multi-step progression stopped.", signature: snap.signature, hasForm: refs.length > 0 };
+  }
+  if (settled.authOrCaptcha) {
+    return { advanced: false, reason: "auth_or_captcha", detail: "Sign-in, verification, or CAPTCHA detected; handing control to you.", signature: settled.signature, hasForm: refs.length > 0 };
+  }
+  if (settled.validationError) {
+    return { advanced: false, reason: "validation_error", detail: "Validation error detected after clicking Continue; review before continuing.", signature: settled.signature, hasForm: refs.length > 0 };
+  }
+  if (!settled.changed) {
+    return { advanced: false, reason: "signature_unchanged", detail: "Step did not change after clicking Continue; stopping.", signature: settled.signature, hasForm: refs.length > 0 };
+  }
+
+  resetForStep(location.href !== startHref ? "route change" : "step change");
+  void scheduleScan();
+  return {
+    advanced: true,
+    via: "spa",
+    signature: settled.signature,
+    previousSignature: snap.signature,
+    hasForm: true,
+  };
+}
+
 if (!window.__vaniApply && !coveredByParent()) {
   window.__vaniApply = true;
   tracker = createTracker({
@@ -3241,16 +3504,9 @@ if (!window.__vaniApply && !coveredByParent()) {
     onResult: r => announce(r),
     onSubmit: () => { void applied?.submitted(); reportStep("submit"); },
     onStep: reason => {
-      if (reason === "route change") {
-        panelDismissed = false; // a new page: a panel the owner closed may come back
-        if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
-        clearSubmitUnconfirmed();
-        resetUploadedFields();
-        resumeOffer.resetForRoute(location.href);
-      } else if (reason === "hash change") {
-        pruneUploadedFields();
-      }
-      reportStep("step", reason === "route change");
+      if (reason === "route change" || reason === "step change") panelDismissed = false;
+      resetForStep(reason);
+      reportStep("step", reason === "route change" || reason === "step change");
     },
     onCorrection: noteCorrection,
     onLearned: fields => reportLearned(fields.map(info => ({ info }))),
@@ -3264,6 +3520,9 @@ if (!window.__vaniApply && !coveredByParent()) {
     scan,
     fill,
     submitPage: () => submitThisPage(),
+    progressionStep: opts => handleProgressionStep(opts),
+    progressionProbe: () => handleProgressionProbe(),
+    progressionState: state => handleProgressionState(state),
     checkConfirm: async meta => {
       if (meta?.expectedOrigin && location.origin !== meta.expectedOrigin) {
         return { confirmed: false, ...(meta.attemptId ? { attemptId: meta.attemptId } : {}) };

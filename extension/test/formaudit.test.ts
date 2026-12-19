@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { auditForm, hasUploadedPreview, hasValue, isInvalid, jumpToField, noteFileChange, noteVaniAttach, resetUploadedFields, watchUploads } from "../src/formaudit";
+import { auditForm, hasUploadedPreview, hasValue, isInvalid, jumpToField, noteFileChange, noteVaniAttach, resetUploadedFields, setUploadStepScope, watchUploads } from "../src/formaudit";
 import type { FieldRef } from "../src/extract";
 import type { FieldInfo } from "../src/types";
 
@@ -655,6 +655,35 @@ describe("form audit: aria-pressed toggle buttons", () => {
     expect(after.totalFields).toBe(1);
     expect(after.missedCount).toBe(0);
     expect(after.isReadyToSubmit).toBe(true);
+  });
+
+  test("setUploadStepScope isolates uploaded file tracking across same-URL SPA steps", () => {
+    resetUploadedFields();
+    setUploadStepScope("step_aaa111");
+
+    const fileInputStep1 = document.createElement("input");
+    fileInputStep1.type = "file";
+    fileInputStep1.name = "document";
+    fileInputStep1.id = "upload-file";
+    noteVaniAttach(fileInputStep1);
+
+    const refStep1 = mockRef({ label: "Resume", kind: "file", name: "document", required: true }, fileInputStep1);
+    expect(hasValue(refStep1)).toBe(true);
+
+    // Same URL, same field name/id on Step 2 (e.g. Cover Letter upload): changing step scope invalidates Step 1's upload record.
+    setUploadStepScope("step_bbb222");
+    const fileInputStep2 = document.createElement("input");
+    fileInputStep2.type = "file";
+    fileInputStep2.name = "document";
+    fileInputStep2.id = "upload-file";
+    const refStep2 = mockRef({ label: "Cover Letter", kind: "file", name: "document", required: true }, fileInputStep2);
+    expect(hasValue(refStep2)).toBe(false);
+
+    const auditStep2 = auditForm([refStep2]);
+    expect(auditStep2.fileMissing).toBe(true);
+    expect(auditStep2.isReadyToSubmit).toBe(false);
+
+    resetUploadedFields();
   });
 });
 

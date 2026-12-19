@@ -42,6 +42,139 @@ export interface QueryableDoc {
   querySelectorAll(sel: string): ArrayLike<unknown>;
 }
 
+type StepNodeLike = {
+  getAttribute(name: string): string | null;
+  classList?: { contains(c: string): boolean };
+  textContent?: string | null;
+};
+
+const GENERIC_STEP_SELECTORS = [
+  "[data-automation-id*='progressStep']",
+  "[data-automation-id*='stepItem']",
+  "[data-test*='progress-step']",
+  "[data-test*='step-item']",
+  "[data-testid*='progress-step']",
+  "[data-testid*='step-item']",
+  "[class*='progress-step']",
+  "[class*='wizard-step']",
+  "[class*='step-item']",
+  ".iCIMS_Steps li",
+  ".rcmStep",
+  ".rcm-step",
+  ".step-indicator li",
+  ".progress-steps li",
+  "[role='progressbar']",
+];
+
+const STEP_OF_RE = /\b(?:step|page)\s+(\d{1,2})\s*(?:of|\/)\s*(\d{1,2})\b/i;
+
+function isStepNodeActive(el: StepNodeLike): boolean {
+  const ariaCurrent = (el.getAttribute("aria-current") ?? "").toLowerCase();
+  if (ariaCurrent === "step" || ariaCurrent === "page" || ariaCurrent === "true") return true;
+  if ((el.getAttribute("aria-selected") ?? "").toLowerCase() === "true") return true;
+  if ((el.getAttribute("data-active") ?? "").toLowerCase() === "true") return true;
+  const autoId = (el.getAttribute("data-automation-id") ?? "").toLowerCase();
+  if (autoId.includes("active") || autoId.includes("current")) return true;
+  const cls = el.classList;
+  if (cls && (cls.contains("active") || cls.contains("current") || cls.contains("is-active") || cls.contains("is-current") || cls.contains("selected"))) {
+    return true;
+  }
+  const clsAttr = (el.getAttribute("class") ?? "").toLowerCase();
+  return /(?:^|\s)(?:active|current|is-active|is-current|selected|step-active|step--active)(?:\s|$)/.test(clsAttr);
+}
+
+function cleanStepName(raw: string | null | undefined): string | undefined {
+  if (!raw) return undefined;
+  const t = raw.replace(/\s+/g, " ").trim().slice(0, 80);
+  return t.length > 0 ? t : undefined;
+}
+
+function extractStepInfo(
+  qa: (sel: string) => unknown[],
+  q: (sel: string) => unknown,
+  extraSelectors: readonly string[] = [],
+): PortalInfo["stepInfo"] | undefined {
+  const selectors = [...extraSelectors, ...GENERIC_STEP_SELECTORS];
+  for (const sel of selectors) {
+    if (sel === "[role='progressbar']") continue;
+    const els = qa(sel) as StepNodeLike[];
+    if (els.length > 1) {
+      const activeIdx = els.findIndex(isStepNodeActive);
+      const idx = activeIdx >= 0 ? activeIdx : 0;
+      return {
+        currentStep: idx + 1,
+        totalSteps: els.length,
+        stepName: cleanStepName(els[idx]?.textContent) ?? "Application Step",
+      };
+    }
+  }
+
+  // ARIA progressbar / HTML <progress> (common on LinkedIn Easy Apply and React wizards)
+  const bar = (q("progress[max], [role='progressbar'][aria-valuemax]") ?? q("progress, [role='progressbar']")) as StepNodeLike | null;
+  if (bar) {
+    const rawNow = bar.getAttribute("aria-valuenow") ?? bar.getAttribute("value");
+    const rawMax = bar.getAttribute("aria-valuemax") ?? bar.getAttribute("max");
+    const now = rawNow !== null ? Number(rawNow) : NaN;
+    const max = rawMax !== null ? Number(rawMax) : NaN;
+    const label = cleanStepName(bar.getAttribute("aria-label") ?? bar.getAttribute("aria-valuetext") ?? bar.textContent);
+    if (label) {
+      const m = STEP_OF_RE.exec(label);
+      if (m) {
+        const cur = Number(m[1]);
+        const tot = Number(m[2]);
+        if (cur >= 1 && tot >= cur && tot <= 20) {
+          return { currentStep: cur, totalSteps: tot, stepName: label };
+        }
+      }
+    }
+    if (Number.isFinite(now) && Number.isFinite(max) && max > 1 && max <= 20 && now >= 1 && now <= max) {
+      const heading = q("h1, h2, h3") as StepNodeLike | null;
+      return {
+        currentStep: Math.round(now),
+        totalSteps: Math.round(max),
+        stepName: cleanStepName(heading?.textContent) ?? label ?? "Application Step",
+      };
+    }
+    if (Number.isFinite(now) && Number.isFinite(max) && max === 100 && now > 0 && now <= 100) {
+      const heading = q("h1, h2, h3") as StepNodeLike | null;
+      const stepName = cleanStepName(heading?.textContent) ?? label;
+      const m = stepName ? STEP_OF_RE.exec(stepName) : null;
+      if (m) {
+        const cur = Number(m[1]);
+        const tot = Number(m[2]);
+        if (cur >= 1 && tot >= cur && tot <= 20) {
+          return { currentStep: cur, totalSteps: tot, stepName };
+        }
+      }
+      // Represent percentage progress as bounded step index (e.g. 25% -> step 1/4, 50% -> step 2/4)
+      const totalSteps = now === 50 ? 2 : now === 33 || now === 67 ? 3 : 4;
+      const currentStep = Math.max(1, Math.min(totalSteps, Math.round((now / 100) * totalSteps)));
+      return {
+        currentStep,
+        totalSteps,
+        ...(stepName ? { stepName } : {}),
+      };
+    }
+  }
+
+  // Fallback: explicit "Step X of Y" / "Page X of Y" text in headings or step labels
+  const textCandidates = qa("[aria-current='step'], [class*='step'], [class*='progress'], h1, h2, h3") as StepNodeLike[];
+  for (const el of textCandidates.slice(0, 24)) {
+    const txt = cleanStepName(el.textContent);
+    if (!txt) continue;
+    const m = STEP_OF_RE.exec(txt);
+    if (m) {
+      const cur = Number(m[1]);
+      const tot = Number(m[2]);
+      if (cur >= 1 && tot > 1 && cur <= tot && tot <= 20) {
+        return { currentStep: cur, totalSteps: tot, stepName: txt };
+      }
+    }
+  }
+
+  return undefined;
+}
+
 /**
  * Whether a Workday page lists postings. A careers site's name is the tenant's own ("UTstaff",
  * "External_Careers"), so a listing is told by what it is not: on myworkdayjobs.com every path
@@ -102,21 +235,7 @@ export function detectPortal(
 
   // 1. Workday
   if (hostKind === "workday") {
-    let stepInfo: PortalInfo["stepInfo"] | undefined;
-    // Workday multi-step indicator
-    const stepEls = qa("[data-automation-id*='progressStep'], [data-automation-id*='stepItem']") as Array<{
-      getAttribute(name: string): string | null;
-      classList?: { contains(c: string): boolean };
-      textContent?: string | null;
-    }>;
-    if (stepEls.length > 1) {
-      const activeIdx = stepEls.findIndex(el => el.getAttribute("aria-current") === "step" || el.classList?.contains("active") || el.getAttribute("data-automation-id")?.includes("active"));
-      stepInfo = {
-        currentStep: activeIdx >= 0 ? activeIdx + 1 : 1,
-        totalSteps: stepEls.length,
-        stepName: stepEls[activeIdx >= 0 ? activeIdx : 0]?.textContent?.trim() || "Application Step",
-      };
-    }
+    const stepInfo = extractStepInfo(qa, q, ["[data-automation-id*='progressStep'], [data-automation-id*='stepItem']"]);
     return {
       id: "workday",
       name: "Workday ATS",
@@ -202,6 +321,7 @@ export function detectPortal(
 
   // 5. SmartRecruiters
   if (hostKind === "smartrecruiters" || q("[data-smartrecruiters]") !== null) {
+    const stepInfo = extractStepInfo(qa, q, ["[data-test*='step']", ".sr-step", "[class*='step-item']"]);
     return {
       id: "smartrecruiters",
       name: "SmartRecruiters",
@@ -210,6 +330,7 @@ export function detectPortal(
       isATS: true,
       isJobBoard: false,
       isMultiStep: true,
+      ...(stepInfo ? { stepInfo } : {}),
       tips: [
         "SmartRecruiters splits Personal Info and Experience. Step through each section to auto-fill.",
       ],
@@ -218,6 +339,7 @@ export function detectPortal(
 
   // 6. Taleo / Oracle Cloud
   if (hostKind === "taleo" || q("#taleoContent, [data-taleo]") !== null) {
+    const stepInfo = extractStepInfo(qa, q, [".step", ".wizard-step", "[class*='train-stop']"]);
     return {
       id: "taleo",
       name: "Taleo (Oracle)",
@@ -226,6 +348,7 @@ export function detectPortal(
       isATS: true,
       isJobBoard: false,
       isMultiStep: true,
+      ...(stepInfo ? { stepInfo } : {}),
       tips: [
         "Taleo portals use multiple tabs/steps. Keep Vani's floating panel open to review missed fillings.",
       ],
@@ -234,6 +357,7 @@ export function detectPortal(
 
   // 7. iCIMS
   if (hostKind === "icims" || q("iframe[src*='icims.com']") !== null) {
+    const stepInfo = extractStepInfo(qa, q, [".iCIMS_Steps li", "[class*='iCIMS_Step']"]);
     return {
       id: "icims",
       name: "iCIMS ATS",
@@ -242,6 +366,7 @@ export function detectPortal(
       isATS: true,
       isJobBoard: false,
       isMultiStep: true,
+      ...(stepInfo ? { stepInfo } : {}),
       tips: [
         "iCIMS forms often live inside nested frames; Vani queries each frame and aggregates coverage.",
       ],
@@ -292,6 +417,7 @@ export function detectPortal(
       url.searchParams.has("career_job_req_id") ||
       url.searchParams.has("jobId") ||
       path.includes("/job/");
+    const stepInfo = extractStepInfo(qa, q, [".rcmStep", ".rcm-step", "[role='tab']"]);
     return {
       id: "successfactors",
       name: "SAP SuccessFactors",
@@ -301,6 +427,7 @@ export function detectPortal(
       // A single posting is never a board, even when it links to itself or to similar postings.
       isJobBoard: !hasApplyForm && !isSinglePosting && (hasListingLinks || isSuccessFactorsHost),
       isMultiStep: true,
+      ...(stepInfo ? { stepInfo } : {}),
       tips: [
         "SAP SuccessFactors applications span multiple pages and collapsible sections: click Fill on each step as you advance.",
         "Forms inside embedded frames are detected automatically; review required dropdowns and profile fields before clicking Next.",
@@ -310,6 +437,8 @@ export function detectPortal(
 
   // 11. Major Job Boards
   if (hostKind === "linkedin") {
+    const isEasyApply = q(".jobs-easy-apply-modal") !== null;
+    const stepInfo = isEasyApply ? extractStepInfo(qa, q, [".jobs-easy-apply-modal progress", ".jobs-easy-apply-modal [role='progressbar']"]) : undefined;
     return {
       id: "linkedin",
       name: "LinkedIn Jobs",
@@ -317,7 +446,8 @@ export function detectPortal(
       icon: "🔗",
       isATS: q(".jobs-easy-apply-modal, .jobs-apply-form") !== null,
       isJobBoard: !store,
-      isMultiStep: q(".jobs-easy-apply-modal") !== null,
+      isMultiStep: isEasyApply,
+      ...(stepInfo ? { stepInfo } : {}),
       tips: store
         ? ["LinkedIn Easy Apply forms are supported across all multi-step review dialogs."]
         : [
@@ -366,6 +496,8 @@ export function detectPortal(
   const hasForm = q("form") !== null;
   const hasInputs = qa("input, select, textarea").length >= 3;
   if (hasForm && hasInputs) {
+    const stepInfo = extractStepInfo(qa, q);
+    const isMultiStep = Boolean(stepInfo) || qa("[class*='step'], [class*='wizard'], [class*='progress']").length > 0;
     return {
       id: "generic_ats",
       name: "Career Application",
@@ -373,7 +505,8 @@ export function detectPortal(
       icon: "📝",
       isATS: true,
       isJobBoard: false,
-      isMultiStep: qa("[class*='step'], [class*='wizard'], [class*='progress']").length > 0,
+      isMultiStep,
+      ...(stepInfo ? { stepInfo } : {}),
       tips: [
         "Custom career portal detected: Vani will automatically map form fields, highlight review items, and track missed fillings.",
       ],

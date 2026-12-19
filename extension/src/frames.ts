@@ -218,6 +218,9 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
     ((r as { ok?: unknown }).ok === true || typeof (r as { error?: unknown }).error === "string"),
   attachResume: isFillReply,
   resumeNoted: r => typeof r === "object" && r !== null && "shown" in r,
+  progressionStep: r => typeof r === "object" && r !== null && typeof (r as { advanced?: unknown }).advanced === "boolean",
+  progressionProbe: r => typeof r === "object" && r !== null && typeof (r as { signature?: unknown }).signature === "string",
+  progressionState: r => typeof r === "object" && r !== null && "ok" in r,
 };
 
 export interface ToFramesOptions {
@@ -600,6 +603,12 @@ export interface ContentHandlers {
   fillBusy?(): void;
   /** A press was refused elsewhere while a fill runs: true when this frame is filling and said so. */
   stillFilling?(): boolean;
+  /** Evaluate checkpoints and advance one step via a verified non-submit control. */
+  progressionStep?(opts: { stepsRemaining: number; previousSignature?: string; settleTimeoutMs?: number }): Promise<unknown> | unknown;
+  /** Read-only probe of current step signature and checkpoint walls. */
+  progressionProbe?(): Promise<unknown> | unknown;
+  /** Update panel UI and abort any local settle wait when tab progression state changes. */
+  progressionState?(state: { active: boolean; stepsCompleted: number; stepsRemaining: number; stopReason: string | null; stopDetail: string }): void;
 }
 
 type Listener = (msg: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void) => boolean;
@@ -702,6 +711,35 @@ export function contentListener(h: ContentHandlers): Listener {
       void Promise.resolve().then(() => h.checkConfirm?.(msg) ?? fallback)
         .then(sendResponse, () => sendResponse(fallback));
       return true;
+    }
+    if (msg.type === "progressionStep") {
+      void Promise.resolve()
+        .then(() => h.progressionStep?.({
+          stepsRemaining: msg.stepsRemaining,
+          ...(msg.previousSignature !== undefined ? { previousSignature: msg.previousSignature } : {}),
+          ...(msg.settleTimeoutMs !== undefined ? { settleTimeoutMs: msg.settleTimeoutMs } : {}),
+        }) ?? { advanced: false, reason: "no_advance_control", detail: "This frame does not support step progression.", signature: "", hasForm: false })
+        .then(sendResponse, (e: unknown) => sendResponse({ advanced: false, reason: "frame_error", detail: e instanceof Error ? e.message : String(e), signature: "", hasForm: false }));
+      return true;
+    }
+    if (msg.type === "progressionProbe") {
+      void Promise.resolve()
+        .then(() => h.progressionProbe?.() ?? { signature: "", hasForm: false, authOrCaptcha: false, finals: [] })
+        .then(sendResponse, () => sendResponse({ signature: "", hasForm: false, authOrCaptcha: false, finals: [] }));
+      return true;
+    }
+    if (msg.type === "progressionState") {
+      try {
+        h.progressionState?.({
+          active: msg.active,
+          stepsCompleted: msg.stepsCompleted,
+          stepsRemaining: msg.stepsRemaining,
+          stopReason: msg.stopReason,
+          stopDetail: msg.stopDetail,
+        });
+      } catch { /* UI notification errors never fail the reply */ }
+      sendResponse({ ok: true });
+      return false;
     }
     if (msg.type === "fill") {
       // Synchronous: a second message in this realm is rejected before h.fill, including before its first await.

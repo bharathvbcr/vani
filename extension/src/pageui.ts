@@ -1204,6 +1204,8 @@ export interface PanelOptions {
   onSuggest: () => void;
   onReview: () => void;
   onUndo: () => void;
+  onFillSteps?: () => void;
+  onStopSteps?: () => void;
   onMinimize?: (minimized: boolean) => void;
   onClose: () => void;
   board?: BoardOptions;
@@ -1231,12 +1233,15 @@ export interface PanelHandle {
   suggest: HTMLButtonElement;
   review: HTMLButtonElement;
   undo: HTMLButtonElement;
+  fillSteps: HTMLButtonElement;
+  stopSteps: HTMLButtonElement;
   minimize: HTMLButtonElement;
   close: HTMLButtonElement;
   board: BoardHandle | null;
   /** Two lines, in the role=status region; the title never carries status. */
   setStatus(main: string, sub?: string): void;
   setUndo(visible: boolean): void;
+  setProgression(active: boolean): void;
   setMinimized(min: boolean): void;
   setBusy(busy: boolean): void;
   setPortal(portal: { text: string; tone?: BadgeTone } | null): void;
@@ -1315,15 +1320,21 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   row1.append(fill, save, clear);
   const suggest = button(doc, "sm accent", "Suggest", o.onSuggest);
   const review = button(doc, "sm", "Review", o.onReview);
+  const fillSteps = button(doc, "sm", "Fill steps", o.onFillSteps, trusted);
+  fillSteps.setAttribute("title", "Opt-in: fill intermediate wizard steps and halt before final Submit or any checkpoint");
+  if (!o.onFillSteps) setHidden(fillSteps, true);
+  const stopSteps = button(doc, "sm danger", "Stop", o.onStopSteps);
+  stopSteps.setAttribute("title", "Stop multi-step progression immediately");
+  setHidden(stopSteps, true);
   const row2 = make(doc, "div", "row");
-  row2.append(suggest, review);
+  row2.append(suggest, review, fillSteps, stopSteps);
   body.append(status, row1, row2);
 
   const board = o.board ? boardCard(doc, o.board) : null;
   if (board) body.append(board.el);
   el.append(head, body);
 
-  const actionButtons = [fill, quickFill, save, clear, suggest, review];
+  const actionButtons = [fill, quickFill, save, clear, suggest, review, fillSteps];
   let minimized = false;
   const setMinimized = (m: boolean): void => {
     minimized = m;
@@ -1358,12 +1369,16 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   });
 
   const handle: PanelHandle = {
-    el, dragHandle, move, fill, quickFill, save, clear, suggest, review, undo, minimize: min, close, board,
+    el, dragHandle, move, fill, quickFill, save, clear, suggest, review, undo, fillSteps, stopSteps, minimize: min, close, board,
     setStatus(m, s) {
       main.textContent = clip(m);
       subText.textContent = clip(s ?? "");
     },
     setUndo(visible) { setHidden(undo, !visible); },
+    setProgression(active) {
+      setHidden(fillSteps, active || !o.onFillSteps);
+      setHidden(stopSteps, !active);
+    },
     setMinimized,
     setBusy(busy) {
       for (const b of actionButtons) {

@@ -15,6 +15,7 @@ import type { PortalInfo } from "./portal";
 import type { RepeatApply } from "./repeatapplywire";
 import type { FormAuditReport } from "./formaudit";
 import { type FillReport, validateFillReport } from "./fillreportwire";
+import type { AdvanceStopReason } from "./submit";
 import type { JobKind } from "./suggestjob";
 import { type IngestJob, type IngestPage, ingestJobsProblem } from "./ingest";
 import { validBudget } from "./nativewait";
@@ -108,7 +109,13 @@ export type PageToBackground =
   /** Explicit submit did not show confirmation within the wait window; keep the tab locked until cleared or expired. */
   | { type: "submitUnconfirmed"; attemptId?: string }
   /** Clear an unconfirmed submit lock for the sender's tab (applicant edited a field or navigated), or release a pending lock on pre-click abort. */
-  | { type: "submitClear"; abort?: boolean; attemptId?: string };
+  | { type: "submitClear"; abort?: boolean; attemptId?: string }
+  /** Start opt-in bounded multi-step progression for the sender's tab (never standard Fill). */
+  | { type: "progressionStart"; maxSteps?: number; overwrite?: boolean; typeahead?: boolean }
+  /** Cancel active multi-step progression immediately for the sender's tab. */
+  | { type: "progressionStop" }
+  /** Read current bounded, non-PII progression status for the sender's tab. */
+  | { type: "progressionStatus" };
 
 /**
  * What the popup, or an extension page opened in a tab, sends. Only these senders may name a page (a URL) or a
@@ -154,6 +161,10 @@ export type ExtensionToBackground =
   | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean; tabId?: number }
   /** Explicit Submit this page from the popup, coordinated by the background across redirects. */
   | { type: "submitPage"; armed: true; tabId?: number }
+  /** Opt-in bounded multi-step progression controls from the popup. */
+  | { type: "progressionStart"; maxSteps?: number; overwrite?: boolean; typeahead?: boolean; tabId?: number }
+  | { type: "progressionStop"; tabId?: number }
+  | { type: "progressionStatus"; tabId?: number }
   /** Browser-only AES-GCM vault status and lifecycle controls (extension popup only). */
   | { type: "vaultStatus" }
   | { type: "vaultEnable"; passphrase: string }
@@ -208,7 +219,13 @@ export type ToContent =
   /** Attach a resume PDF to the resume file input across frames */
   | { type: "attachResume"; name: string; pdf: string; pickedAt: string }
   /** The Mac app opened this file in Preview. `name` is the file name, never a page URL. */
-  | { type: "resumeNoted"; name: string };
+  | { type: "resumeNoted"; name: string }
+  /** Evaluate checkpoints and, if all gates pass, click the single verified non-submit advance control and wait for settle. */
+  | { type: "progressionStep"; stepsRemaining: number; previousSignature?: string; settleTimeoutMs?: number }
+  /** Read-only probe of current step signature, auth/CAPTCHA status, and final submit controls after navigation or iframe reload. */
+  | { type: "progressionProbe" }
+  /** Broadcast tab progression status to frames so the panel shows/hides Stop and checkpoint reasons. */
+  | { type: "progressionState"; active: boolean; stepsCompleted: number; stepsRemaining: number; stopReason: AdvanceStopReason | null; stopDetail: string };
 
 // Messages arrive as `unknown` (a buggy or stale script can send anything): each
 // receiver checks the shape here before acting, and answers anything else with
@@ -304,6 +321,10 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   submitConfirm: m => optAttemptId(m.attemptId),
   submitUnconfirmed: m => optAttemptId(m.attemptId),
   submitClear: m => optBool(m.abort) && optAttemptId(m.attemptId),
+  progressionStart: m => optBool(m.overwrite) && optBool(m.typeahead) && optTabId(m)
+    && (m.maxSteps === undefined || (typeof m.maxSteps === "number" && Number.isInteger(m.maxSteps) && m.maxSteps >= 1 && m.maxSteps <= 10)),
+  progressionStop: optTabId,
+  progressionStatus: optTabId,
   vaultStatus: () => true,
   vaultEnable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
   vaultUnlock: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
@@ -474,6 +495,9 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   submitConfirm: PAGE,
   submitUnconfirmed: PAGE,
   submitClear: PAGE,
+  progressionStart: ANY,
+  progressionStop: ANY,
+  progressionStatus: ANY,
   vaultStatus: POPUP,
   vaultEnable: POPUP,
   vaultUnlock: POPUP,
@@ -543,6 +567,15 @@ export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>
   draftField: m => typeof m.label === "string" && m.label.length > 0 && m.label.length <= 1000 && optOrdinal(m.ordinal),
   attachResume: m => typeof m.name === "string" && typeof m.pdf === "string" && typeof m.pickedAt === "string",
   resumeNoted: m => typeof m.name === "string" && m.name.length > 0 && m.name.length <= 200,
+  progressionStep: m => typeof m.stepsRemaining === "number" && Number.isInteger(m.stepsRemaining) && m.stepsRemaining >= 0 && m.stepsRemaining <= 10
+    && (m.previousSignature === undefined || (typeof m.previousSignature === "string" && m.previousSignature.length <= 64))
+    && (m.settleTimeoutMs === undefined || (typeof m.settleTimeoutMs === "number" && Number.isFinite(m.settleTimeoutMs) && m.settleTimeoutMs >= 50 && m.settleTimeoutMs <= 15_000)),
+  progressionProbe: () => true,
+  progressionState: m => typeof m.active === "boolean"
+    && typeof m.stepsCompleted === "number" && Number.isInteger(m.stepsCompleted) && m.stepsCompleted >= 0 && m.stepsCompleted <= 10
+    && typeof m.stepsRemaining === "number" && Number.isInteger(m.stepsRemaining) && m.stepsRemaining >= 0 && m.stepsRemaining <= 10
+    && (m.stopReason === null || (typeof m.stopReason === "string" && m.stopReason.length <= 64))
+    && typeof m.stopDetail === "string" && m.stopDetail.length <= 240,
 };
 
 function check<M>(table: Record<string, (m: Record<string, unknown>) => boolean>, m: unknown): { msg: M } | { error: string } {

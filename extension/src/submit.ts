@@ -942,3 +942,92 @@ export function isNotASubmit(label: string): boolean {
   const t = label.replace(/\s+/g, " ").trim();
   return /^(next|continue|save|review)\b/i.test(t) && !isFinalSubmit(t);
 }
+
+/** Ambiguous submit/apply/exit/back labels that multi-step progression must never click. */
+const UNSAFE_ADVANCE_RE = /\b(submit|apply|send\s+(?:my\s+|your\s+|the\s+)?application|exit|later|draft|cancel|back|previous)\b|^save$/i;
+
+/**
+ * Strict non-submit advance control check used by the opt-in multi-step progression controller.
+ * Requires `isNotASubmit(label)` and `!isFinalSubmit(label)`, and rejects ambiguous Apply,
+ * Review-and-Submit, Save-and-Exit, or Back controls.
+ */
+export function isSafeAdvanceControl(label: string): boolean {
+  const t = label.replace(/\s+/g, " ").trim();
+  if (t.length === 0 || t.length > 60) return false;
+  return isNotASubmit(t) && !isFinalSubmit(t) && !UNSAFE_ADVANCE_RE.test(t);
+}
+
+export type AdvanceStopReason =
+  | "inactive"
+  | "step_cap"
+  | "final_submit_reached"
+  | "auth_or_captcha"
+  | "validation_error"
+  | "missed_required"
+  | "file_missing"
+  | "needs_review"
+  | "readback_failed"
+  | "ambiguous_advance"
+  | "no_advance_control"
+  | "signature_unchanged"
+  | "origin_changed"
+  | "user_stopped"
+  | "frame_error";
+
+export interface AdvanceGate {
+  /** Opt-in multi-step progression is currently active. */
+  active: boolean;
+  /** Remaining step budget (> 0 required to advance). */
+  stepsRemaining: number;
+  /** null when auditForm did not run. That is not a pass. */
+  missed: number | null;
+  /** Required file input is missing an attachment. */
+  fileMissing: boolean;
+  /** Number of fields requiring human review or manual action. */
+  reviewCount: number;
+  /** Labels of controls matching isFinalSubmit. Any final submit control halts immediately. */
+  finals: string[];
+  /** Candidate advance control labels found on this step. */
+  advances: string[];
+  /** Fields the extension wrote. held false means readback did not hold. */
+  writes: { label: string; held: boolean }[];
+  /** Whether a sign-in, MFA, or CAPTCHA wall is present. */
+  authOrCaptcha: boolean;
+  /** Whether a visible form validation error is present. */
+  hasValidationError: boolean;
+}
+
+export type AdvanceDecision =
+  | { advance: false; reason: AdvanceStopReason; detail: string }
+  | { advance: true; label: string };
+
+/**
+ * Gate every automatic step advance through a strict non-submit check and mandatory checkpoints.
+ * Never returns `{ advance: true }` if any final Submit control exists, if any required field
+ * or file is missed, if any field requires review, if write readback failed, or if the advance
+ * control is missing or ambiguous.
+ */
+export function decideAdvance(g: AdvanceGate): AdvanceDecision {
+  if (!g.active) return { advance: false, reason: "inactive", detail: "Multi-step progression is not active." };
+  if (g.authOrCaptcha) return { advance: false, reason: "auth_or_captcha", detail: "Sign-in, verification, or CAPTCHA detected; handing control to you." };
+  if (g.finals.length > 0) return { advance: false, reason: "final_submit_reached", detail: "Final Submit control reached; review and submit yourself." };
+  if (g.stepsRemaining <= 0) return { advance: false, reason: "step_cap", detail: "Step limit reached; continue manually." };
+  if (g.hasValidationError) return { advance: false, reason: "validation_error", detail: "Validation error detected on this step; review before continuing." };
+  if (g.missed === null) return { advance: false, reason: "missed_required", detail: "The form was not checked, so Vani did not advance." };
+  if (g.missed > 0) return { advance: false, reason: "missed_required", detail: `${g.missed} required field${g.missed === 1 ? " is" : "s are"} still missed.` };
+  if (g.fileMissing) return { advance: false, reason: "file_missing", detail: "A required file attachment is still missing." };
+  if (g.reviewCount > 0) return { advance: false, reason: "needs_review", detail: `${g.reviewCount} field${g.reviewCount === 1 ? " needs" : "s need"} your review before advancing.` };
+  const bad = g.writes.find(w => !w.held);
+  if (bad) return { advance: false, reason: "readback_failed", detail: `A value Vani wrote is no longer in "${bad.label}".` };
+
+  const safeAdvances = g.advances
+    .map(l => l.replace(/\s+/g, " ").trim())
+    .filter(isSafeAdvanceControl);
+  if (safeAdvances.length === 0) {
+    return { advance: false, reason: "no_advance_control", detail: "No safe non-submit Next/Continue control found on this step." };
+  }
+  if (safeAdvances.length > 1) {
+    return { advance: false, reason: "ambiguous_advance", detail: `Expected one advance control, found ${safeAdvances.join(", ")}.` };
+  }
+  return { advance: true, label: safeAdvances[0]! };
+}

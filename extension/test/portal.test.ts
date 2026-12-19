@@ -353,4 +353,79 @@ describe("portal detection & adaptation", () => {
     expect(detectPortal(makeDoc(""), "https://www.linkedin.com/jobs/search/?keywords=golang").isJobBoard).toBe(true);
     expect(detectPortal(makeDoc(""), "https://www.indeed.com/jobs?q=software+engineer").isJobBoard).toBe(true);
   });
+
+  test("extracts stepInfo across SmartRecruiters, Taleo, iCIMS, SuccessFactors, LinkedIn Easy Apply, and generic_ats", () => {
+    const srDoc = makeDoc(`
+      <div class="application-wizard">
+        <div role="progressbar" aria-valuenow="2" aria-valuemax="4"></div>
+        <h2>Experience</h2>
+        <input type="text" name="company">
+      </div>
+    `);
+    const sr = detectPortal(srDoc, "https://jobs.smartrecruiters.com/Acme/123");
+    expect(sr.id).toBe("smartrecruiters");
+    expect(sr.stepInfo).toEqual({ currentStep: 2, totalSteps: 4, stepName: "Experience" });
+
+    const taleoDoc = makeDoc(`
+      <div id="requisitionDescriptionInterface">
+        <ol class="stepper">
+          <li class="step">Personal Info</li>
+          <li class="step active" aria-current="step">Work History</li>
+          <li class="step">Review</li>
+        </ol>
+      </div>
+    `);
+    const taleo = detectPortal(taleoDoc, "https://acme.taleo.net/careersection/ex/jobapply.ftl");
+    expect(taleo.id).toBe("taleo");
+    expect(taleo.stepInfo).toEqual({ currentStep: 2, totalSteps: 3, stepName: "Work History" });
+
+    const icimsDoc = makeDoc(`
+      <div class="iCIMS_MainWrapper">
+        <span class="iCIMS_stepIndicator">Step 3 of 5</span>
+        <h2>Questions</h2>
+      </div>
+    `);
+    const icims = detectPortal(icimsDoc, "https://careers-acme.icims.com/jobs/1234/apply");
+    expect(icims.id).toBe("icims");
+    expect(icims.stepInfo).toEqual({ currentStep: 3, totalSteps: 5, stepName: "Step 3 of 5" });
+
+    const sfDoc = makeDoc(`
+      <div id="career_ns" class="rcmApplication">
+        <div class="rcm-step">Profile</div>
+        <div class="rcm-step current">Attachments</div>
+        <div class="rcm-step">Submit</div>
+      </div>
+    `);
+    const sf = detectPortal(sfDoc, "https://careers.company.com/jobs/apply");
+    expect(sf.id).toBe("successfactors");
+    expect(sf.stepInfo).toEqual({ currentStep: 2, totalSteps: 3, stepName: "Attachments" });
+
+    const liDoc = makeDoc(`
+      <div class="jobs-easy-apply-modal">
+        <progress value="2" max="4"></progress>
+        <h3>Additional Questions</h3>
+      </div>
+    `);
+    const li = detectPortal(liDoc, "https://www.linkedin.com/jobs/view/123456/");
+    expect(li.id).toBe("linkedin");
+    expect(li.isMultiStep).toBe(true);
+    expect(li.stepInfo).toEqual({ currentStep: 2, totalSteps: 4, stepName: "Additional Questions" });
+
+    const genericDoc = makeDoc(`
+      <form class="career-apply">
+        <nav aria-label="Progress">
+          <span class="wizard-step">Contact</span>
+          <span class="wizard-step" aria-current="step">Background</span>
+          <span class="wizard-step">Confirm</span>
+        </nav>
+        <input type="text" name="first_name">
+        <input type="email" name="email">
+        <input type="file" name="resume">
+      </form>
+    `);
+    const gen = detectPortal(genericDoc, "https://careers.acme.example/apply");
+    expect(gen.id).toBe("generic_ats");
+    expect(gen.isMultiStep).toBe(true);
+    expect(gen.stepInfo).toEqual({ currentStep: 2, totalSteps: 3, stepName: "Background" });
+  });
 });
