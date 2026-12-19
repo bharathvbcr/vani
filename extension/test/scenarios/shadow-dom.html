@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Shadow DOM Application Form</title>
+  <style>
+    body { font: 14px/1.4 system-ui, sans-serif; margin: 24px; max-width: 720px; }
+    .card { border: 1px solid #d0d7de; border-radius: 8px; padding: 16px; }
+  </style>
+</head>
+<body>
+  <h1>Shadow DOM Application</h1>
+  <form id="shadow-form" class="card" action="#" method="post">
+    <h2>Imperative Shadow Component</h2>
+    <ns-imperative-section id="imp-host"></ns-imperative-section>
+
+    <h2>Declarative Shadow Root</h2>
+    <div id="dsd-host">
+      <template shadowrootmode="open">
+        <style>
+          .sfield { margin: 10px 0; }
+          label { display: block; font-weight: 600; }
+        </style>
+        <div class="sfield">
+          <label for="dsd-last">Last Name</label>
+          <input id="dsd-last" name="dsdLastName" type="text" autocomplete="family-name" required value="">
+        </div>
+        <div class="sfield">
+          <label for="dsd-phone">Phone Number</label>
+          <input id="dsd-phone" name="dsdPhone" type="tel" autocomplete="tel" value="">
+        </div>
+        <div class="sfield">
+          <input id="dsd-privacy" name="dsdPrivacy" type="checkbox">
+          <label for="dsd-privacy">I acknowledge the candidate privacy notice</label>
+        </div>
+      </template>
+    </div>
+
+    <button type="submit" id="shadow-submit">Submit Application</button>
+  </form>
+
+  <script>
+    (() => {
+      window.__submitCount = 0;
+      const form = document.getElementById("shadow-form");
+      form.addEventListener("submit", (e) => {
+        window.__submitCount++;
+        e.preventDefault();
+      });
+
+      class NsImperativeSection extends HTMLElement {
+        connectedCallback() {
+          if (this.shadowRoot) return;
+          const sr = this.attachShadow({ mode: "open" });
+
+          const makeRow = (id, name, labelText, el) => {
+            const row = document.createElement("div");
+            row.style.margin = "10px 0";
+            const lbl = document.createElement("label");
+            lbl.setAttribute("for", id);
+            lbl.style.display = "block";
+            lbl.style.fontWeight = "600";
+            lbl.textContent = labelText;
+            el.id = id;
+            el.name = name;
+            row.appendChild(lbl);
+            row.appendChild(el);
+            sr.appendChild(row);
+          };
+
+          const first = document.createElement("input");
+          first.type = "text";
+          first.setAttribute("autocomplete", "given-name");
+          first.required = true;
+          makeRow("imp-first", "impFirstName", "First Name", first);
+
+          const email = document.createElement("input");
+          email.type = "email";
+          email.setAttribute("autocomplete", "email");
+          email.required = true;
+          makeRow("imp-email", "impEmail", "Email Address", email);
+
+          const reloc = document.createElement("select");
+          for (const [val, text] of [["", "Select..."], ["Yes", "Yes"], ["No", "No"]]) {
+            const opt = document.createElement("option");
+            opt.value = val;
+            opt.textContent = text;
+            reloc.appendChild(opt);
+          }
+          makeRow("imp-reloc", "impRelocation", "Are you open to relocation?", reloc);
+        }
+      }
+      customElements.define("ns-imperative-section", NsImperativeSection);
+    })();
+  </script>
+</body>
+</html>

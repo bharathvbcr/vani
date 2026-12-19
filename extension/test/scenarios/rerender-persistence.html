@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Controlled-Input SPA (Re-Render Persistence)</title>
+  <style>
+    body { font: 14px/1.4 system-ui, sans-serif; margin: 24px; max-width: 720px; }
+    .card { border: 1px solid #d0d7de; border-radius: 8px; padding: 16px; }
+    .field { margin: 12px 0; }
+    .field label { display: block; font-weight: 600; margin-bottom: 4px; }
+  </style>
+</head>
+<body>
+  <h1>Controlled SPA Application</h1>
+  <form id="rerender-form" class="card" action="#" method="post">
+    <div id="rerender-root"></div>
+    <button type="submit" id="rerender-submit">Submit Application</button>
+  </form>
+
+  <script>
+    (() => {
+      window.__submitCount = 0;
+      window.__rerenderCount = 0;
+      const state = {
+        firstName: "",
+        lastName: "",
+        email: "",
+        city: "",
+        relocation: "",
+      };
+      window.__spaState = state;
+
+      const form = document.getElementById("rerender-form");
+      const root = document.getElementById("rerender-root");
+      form.addEventListener("submit", (e) => {
+        window.__submitCount++;
+        e.preventDefault();
+      });
+
+      let rerenderTimer = null;
+      function scheduleRerender() {
+        if (rerenderTimer !== null) clearTimeout(rerenderTimer);
+        rerenderTimer = setTimeout(() => {
+          rerenderTimer = null;
+          window.__rerenderCount++;
+          render();
+        }, 200);
+      }
+
+      const fields = [
+        { key: "firstName", id: "rr-first", label: "First Name", type: "text", autocomplete: "given-name" },
+        { key: "lastName", id: "rr-last", label: "Last Name", type: "text", autocomplete: "family-name" },
+        { key: "email", id: "rr-email", label: "Email Address", type: "email", autocomplete: "email" },
+        { key: "city", id: "rr-city", label: "City", type: "text", autocomplete: "address-level2" },
+        { key: "relocation", id: "rr-reloc", label: "Are you open to relocation?", tag: "select", options: ["", "Yes", "No"] },
+      ];
+
+      function render() {
+        const frag = document.createDocumentFragment();
+        for (const f of fields) {
+          const wrap = document.createElement("div");
+          wrap.className = "field";
+          const lbl = document.createElement("label");
+          lbl.setAttribute("for", f.id);
+          lbl.textContent = f.label;
+          wrap.appendChild(lbl);
+
+          if (f.tag === "select") {
+            const sel = document.createElement("select");
+            sel.id = f.id;
+            sel.name = f.key;
+            for (const optVal of f.options) {
+              const opt = document.createElement("option");
+              opt.value = optVal;
+              opt.textContent = optVal || "Select...";
+              sel.appendChild(opt);
+            }
+            sel.value = state[f.key];
+            const onChange = (e) => {
+              state[f.key] = e.target.value;
+              scheduleRerender();
+            };
+            sel.addEventListener("input", onChange);
+            sel.addEventListener("change", onChange);
+            wrap.appendChild(sel);
+          } else {
+            const inp = document.createElement("input");
+            inp.id = f.id;
+            inp.name = f.key;
+            inp.type = f.type;
+            if (f.autocomplete) inp.setAttribute("autocomplete", f.autocomplete);
+            inp.value = state[f.key];
+            const onInput = (e) => {
+              state[f.key] = e.target.value;
+              scheduleRerender();
+            };
+            inp.addEventListener("input", onInput);
+            inp.addEventListener("change", onInput);
+            wrap.appendChild(inp);
+          }
+          frag.appendChild(wrap);
+        }
+        root.replaceChildren(frag);
+      }
+
+      render();
+    })();
+  </script>
+</body>
+</html>
