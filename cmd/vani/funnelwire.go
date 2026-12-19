@@ -77,7 +77,7 @@ func triageModelID(cfg config.Config) string {
 	if p := cfg.Decide.ProviderID(); p != config.DecisionOpenRouter {
 		dm = p + ":" + cfg.Decide.DecisionModel()
 	}
-	return fmt.Sprintf("or=%s;llm=%s/%s;lappi=%s;ctx=%s", dm, cfg.LLM.Provider, cfg.LLM.Model, lappi,
+	return fmt.Sprintf("or=%s;llm=%s/%s;lappi=%s;ctx=%s", dm, cfg.LLM.Provider, cfg.LLM.EffectiveTriageModel(), lappi,
 		hex.EncodeToString(h.Sum(nil))[:12])
 }
 

@@ -84,14 +84,9 @@ func inheritable(rec ledger.Record, modelID string) bool {
 		a[ledger.AnnTriagePartialOutage] == "" && !Unread(rec) && !PartialOutage(rec)
 }
 
-// escalateShadowBackend is the shadow_backend name of the escalation tier
-// (matching jobinsight.ShadowEscalate). Only non-outage readings from this
-// tier are carried across ReadCache hits; evaluation shadows are never copied.
-const escalateShadowBackend = "escalate"
-
-// answerFromAnnotations rebuilds the answer a record's triage annotations
-// describe, with the calibration fields DropPolicy reads and any non-outage
-// escalation shadow readings. Evaluation shadows and outages are left out.
+// answerFromAnnotations rebuilds the primary answer a record's triage
+// annotations describe, with the calibration fields DropPolicy reads. Shadow
+// readings are never copied; escalation runs independently on cache hits.
 func answerFromAnnotations(a map[string]string) decide.Answer {
 	ans := decide.Answer{Backend: a[ledger.AnnTriagePrefix+"backend"], Slots: map[string]decide.SlotReading{}}
 	for k, v := range a {
@@ -123,20 +118,27 @@ func answerFromAnnotations(a map[string]string) decide.Answer {
 			sr.Lappi = &decide.LappiCalib{Score: s}
 		}
 		ans.Slots[slot] = sr
-		shBackend := strings.TrimSpace(a[pre+ledger.AnnTriageSuffixShadowBackend])
-		shReading := decide.Reading(strings.TrimSpace(a[pre+ledger.AnnTriageSuffixShadowReading]))
-		if shBackend == escalateShadowBackend && shReading != "" && !outageReading(shReading) {
-			if ans.Shadow == nil {
-				ans.Shadow = map[string]decide.SlotReading{}
-			}
-			ans.Shadow[slot] = decide.SlotReading{
-				Reading: shReading,
-				Value:   a[pre+ledger.AnnTriageSuffixShadow],
-				Detail:  TagModel("backend="+shBackend, a[pre+ledger.AnnTriageSuffixShadowModel]),
-			}
-		}
 	}
 	return ans
+}
+
+// recordTextMoved reports whether rec's stored fields differ from the
+// triage.*_sha256 bindings recorded when it was triaged. When rec.BodyEvicted
+// is true, only Title and Location are checked so seeding does not hydrate
+// evicted descriptions from disk.
+func recordTextMoved(rec ledger.Record) bool {
+	if !rec.BodyEvicted {
+		return textMoved(rec.Posting, rec.Annotations)
+	}
+	for k, v := range map[string]string{
+		ledger.AnnTriageTitleSHA256:    rec.Posting.Title,
+		ledger.AnnTriageLocationSHA256: rec.Posting.Location,
+	} {
+		if h := rec.Annotations[k]; h != "" && h != posting.RawSHA256(v) {
+			return true
+		}
+	}
+	return false
 }
 
 // seed loads earlier readings from the ledger once; the first record in
@@ -165,6 +167,9 @@ func (c *ReadCache) seed(l ledger.Ledger, modelID string) {
 				}
 			} else {
 				descHash = rec.Posting.DescriptionHash()
+			}
+			if recordTextMoved(rec) {
+				continue
 			}
 			k := readKeyFromHash(descHash, rec.Posting.Title, rec.Posting.Location, modelID)
 			if _, dup := staged[k]; dup {
@@ -237,16 +242,7 @@ func (c *ReadCache) finish(key string, self posting.Key, ans decide.Answer, ok b
 	default:
 	}
 	if ok {
-		var esc map[string]decide.SlotReading
-		for slot, sh := range ans.Shadow {
-			if slotBackend(decide.Answer{}, sh) == escalateShadowBackend && sh.Reading != "" && !outageReading(sh.Reading) {
-				if esc == nil {
-					esc = map[string]decide.SlotReading{}
-				}
-				esc[slot] = sh
-			}
-		}
-		ans.Shadow = esc
+		ans.Shadow = nil
 		e.ok, e.ans, e.from = true, ans, self
 	} else {
 		delete(c.entries, key)

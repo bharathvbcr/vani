@@ -262,18 +262,27 @@ type Triager struct {
 	ExtraSlots []decide.Slot
 }
 
+// Question builds the triage question for p with t's TargetSummary and ExtraSlots.
+func (t Triager) Question(p posting.Posting) (decide.Question, error) {
+	s, err := NormalizeSummary(t.TargetSummary)
+	if err != nil {
+		return decide.Question{}, err
+	}
+	q := build(p, s)
+	if len(t.ExtraSlots) > 0 {
+		q.Slots = append(append([]decide.Slot(nil), q.Slots...), t.ExtraSlots...)
+	}
+	return q, nil
+}
+
 // Triage asks D about p.
 func (t Triager) Triage(ctx context.Context, p posting.Posting) (decide.Answer, error) {
 	if t.D == nil {
 		return decide.Answer{}, errors.New("jdtriage: no Decider")
 	}
-	s, err := NormalizeSummary(t.TargetSummary)
+	q, err := t.Question(p)
 	if err != nil {
 		return decide.Answer{}, err
-	}
-	q := build(p, s)
-	if len(t.ExtraSlots) > 0 {
-		q.Slots = append(append([]decide.Slot(nil), q.Slots...), t.ExtraSlots...)
 	}
 	return t.D.Decide(ctx, q)
 }

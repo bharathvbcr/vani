@@ -43,6 +43,30 @@ func TestTriageModelIDTracksWhatAReadingDependsOn(t *testing.T) {
 	}
 }
 
+func TestTriageModelIDUsesEffectiveTriageModel(t *testing.T) {
+	base := config.Default()
+	base.TargetSummary = "ML systems"
+	base.LLM.Provider = "anthropic"
+	base.LLM.Model = "claude-opus-5-5"
+	base.LLM.TriageModel = "claude-haiku-5-5"
+
+	idBase := triageModelID(base)
+
+	// Changing llm.triage_model must change triageModelID.
+	changedTriage := base
+	changedTriage.LLM.TriageModel = "claude-sonnet-5-5"
+	if got := triageModelID(changedTriage); got == idBase {
+		t.Fatalf("triageModelID did not change when llm.triage_model changed: %s", got)
+	}
+
+	// Changing only llm.model with a fixed llm.triage_model must NOT change triageModelID.
+	changedMain := base
+	changedMain.LLM.Model = "claude-sonnet-5-5"
+	if got := triageModelID(changedMain); got != idBase {
+		t.Fatalf("triageModelID changed when only llm.model changed with fixed llm.triage_model: got %s, want %s", got, idBase)
+	}
+}
+
 func TestNotesSpendIsSeparateFromTriageSpend(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()
