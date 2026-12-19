@@ -44,7 +44,7 @@ public enum FillReports {
     static let meaningStates: Set<String> = ["none", "ran", "down", "timeout"]
     static let vias: Set<String> = ["signature", "autocomplete", "label", "intent", "fuzzy"]
     static let submitOutcomes: Set<String> = ["confirmed", "blocked", "unconfirmed", "aborted", "error"]
-    static let submitGates: Set<String> = ["off", "audit", "controls", "readback", "cover", "unconfirmed", "pending"]
+    static let submitGates: Set<String> = ["off", "audit", "controls", "readback", "cover", "unconfirmed", "pending", "captcha", "mfa", "signin"]
     static let confirmVias: Set<String> = ["mutation", "poll", "url", "redirect", "none"]
 
     // MARK: cleaning

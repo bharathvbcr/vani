@@ -18,6 +18,7 @@ import { type FillReport, validateFillReport } from "./fillreportwire";
 import type { JobKind } from "./suggestjob";
 import { type IngestJob, type IngestPage, ingestJobsProblem } from "./ingest";
 import { validBudget } from "./nativewait";
+import { MAX_CREDENTIAL_FIELD_CHARS, normalizeCredentialOrigin } from "./credorigin";
 
 /** A contacts message by operation; the sender table is keyed by type.op for it. */
 type ContactsMessage =
@@ -108,7 +109,13 @@ export type PageToBackground =
   /** Explicit submit did not show confirmation within the wait window; keep the tab locked until cleared or expired. */
   | { type: "submitUnconfirmed"; attemptId?: string }
   /** Clear an unconfirmed submit lock for the sender's tab (applicant edited a field or navigated), or release a pending lock on pre-click abort. */
-  | { type: "submitClear"; abort?: boolean; attemptId?: string };
+  | { type: "submitClear"; abort?: boolean; attemptId?: string }
+  /** Metadata-only probe for whether an isolated credential exists for the sender's exact browser-verified origin (never returns secrets). */
+  | { type: "credProbe" }
+  /** Unlock the isolated browser credential vault from the in-page panel when a sign-in wall is detected. */
+  | { type: "credUnlock"; passphrase: string }
+  /** Exact-origin credential lookup after explicit user approval in the in-page panel. Origin is derived strictly from browser sender context; cross-origin iframes are refused. */
+  | { type: "credGet" };
 
 /**
  * What the popup, or an extension page opened in a tab, sends. Only these senders may name a page (a URL) or a
@@ -161,7 +168,16 @@ export type ExtensionToBackground =
   | { type: "vaultLock" }
   | { type: "vaultDisable"; passphrase: string }
   | { type: "vaultKeepOsDisk" }
-  | { type: "vaultReset"; orphanOnly?: boolean };
+  | { type: "vaultReset"; orphanOnly?: boolean }
+  /** Isolated browser credential vault management (extension popup only; credUnlock is also allowed from in-page panel). */
+  | { type: "credStatus" }
+  | { type: "credSetup"; passphrase: string }
+  | { type: "credUnlock"; passphrase: string }
+  | { type: "credLock" }
+  | { type: "credReset" }
+  | { type: "credSave"; origin: string; username: string; password: string }
+  | { type: "credDelete"; origin: string }
+  | { type: "credList" };
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
@@ -311,6 +327,19 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   vaultDisable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
   vaultKeepOsDisk: () => true,
   vaultReset: m => optBool(m.orphanOnly),
+  credProbe: () => true,
+  credGet: () => true,
+  credStatus: () => true,
+  credSetup: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  credUnlock: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  credLock: () => true,
+  credReset: () => true,
+  credSave: m =>
+    normalizeCredentialOrigin(m.origin) !== null &&
+    typeof m.username === "string" && m.username.trim().length > 0 && m.username.length <= MAX_CREDENTIAL_FIELD_CHARS &&
+    typeof m.password === "string" && m.password.length > 0 && m.password.length <= MAX_CREDENTIAL_FIELD_CHARS,
+  credDelete: m => normalizeCredentialOrigin(m.origin) !== null,
+  credList: () => true,
 };
 
 /**
@@ -481,7 +510,39 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   vaultDisable: POPUP,
   vaultKeepOsDisk: POPUP,
   vaultReset: POPUP,
+  credProbe: PAGE,
+  credGet: PAGE,
+  credStatus: POPUP,
+  credSetup: POPUP,
+  credUnlock: ANY,
+  credLock: POPUP,
+  credReset: POPUP,
+  credSave: POPUP,
+  credDelete: POPUP,
+  credList: POPUP,
 };
+
+/**
+ * Exact browser-verified origin (`scheme://host[:port]`) allowed to access credentials for `ctx`,
+ * or null when the sender is not a verified top-level or same-origin http(s) frame.
+ * Never allows wildcard matching or cross-origin iframe credential lookups.
+ */
+export function verifiedCredentialOrigin(ctx: SenderContext): string | null {
+  if (!isPageKind(ctx.kind)) return null;
+  const senderOrigin = normalizeCredentialOrigin(ctx.origin);
+  if (!senderOrigin) return null;
+  if (ctx.kind === "subframe") {
+    if (typeof ctx.tabURL !== "string" || ctx.tabURL.length === 0) return null;
+    let tabOrigin: string | null = null;
+    try {
+      tabOrigin = normalizeCredentialOrigin(new URL(ctx.tabURL).origin);
+    } catch {
+      return null;
+    }
+    if (tabOrigin === null || tabOrigin !== senderOrigin) return null;
+  }
+  return senderOrigin;
+}
 
 const KIND_WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
 
@@ -514,6 +575,14 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
   }
   if (msg.type === "capture" && Object.hasOwn(msg, "host")) return refuse("capture from a page carries no host");
   if (msg.type === "resumePreview" && Object.hasOwn(msg, "key")) return refuse("resumePreview from a page carries no key");
+  if (msg.type === "credProbe" || msg.type === "credGet") {
+    if (Object.hasOwn(msg, "origin") || Object.hasOwn(msg, "host")) {
+      return refuse(`${key} from a page carries no origin or host`);
+    }
+    if (verifiedCredentialOrigin(ctx) === null) {
+      return refuse(`${key} requires an exact verified same-origin http(s) frame; cross-origin iframes are refused`);
+    }
+  }
   if (msg.type === "ingestJobs") {
     let pageOrigin: string | null = null;
     try { pageOrigin = new URL(msg.page.url).origin; } catch { /* refused below */ }

@@ -49,8 +49,10 @@ import { createRepeatNote } from "./repeatapply";
 import { type ModalController, createModalController } from "./modal";
 import {
   computeTipPosition, fillShortcutLabel,
-  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, badgeClass, clip, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, setHidden, tooltip,
+  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, badgeClass, clip, createNoticeStack, gateCard, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, setHidden, tooltip,
 } from "./pageui";
+import { detectGate, type GateBlocker } from "./gatedetect";
+import { fillCredentialsExplicitly } from "./credfill";
 import {
   activeIn, focusLanded, hasFocusWithin, observeOverflowTabindex, patchAttr, patchText, reconcileKeyedChildren,
   setButtonHandler, stableElementKey, type OverflowTabindexController,
@@ -260,8 +262,10 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
   lastUnknown = b
     ? s.refs.filter(r => matches.has(r) && matches.get(r) === null && !r.manual)
     : s.refs.filter(r => bucketOf(r.info, r.manual, b, location.hostname).bucket === "unknown");
-  const audit = auditForm(s.refs);
+  const gate = detectGate(document, s.roots);
+  const audit = auditForm(s.refs, { blocker: gate.blocker });
   lastAudit = audit;
+  void syncGateNotice(gate.blocker);
   const portal = detectPortal(document, location.href);
   lastPortal = portal;
   // Only a posting actually read from this page is rated: a score for an empty or half-rendered read would look like a verdict.
@@ -583,6 +587,17 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     endScan();
     scanned = first;
     lastStats = statsOf(first);
+    const gate = detectGate(document, first.roots);
+    if (gate.blocker) {
+      void syncGateNotice(gate.blocker);
+      const gateMsg = gate.blocker === "captcha"
+        ? "Fill paused: complete the CAPTCHA manually first."
+        : gate.blocker === "mfa"
+          ? "Fill paused: complete multi-factor verification first."
+          : "Fill paused on sign-in wall: review credentials in the Vani panel or sign in manually.";
+      toast(gateMsg);
+      return { outcomes: [], exit: "done", fields: first.refs.length };
+    }
     const page = applicationKey(location.href);
     const settled = matchAll(first.refs, bk, location.hostname, prior ? carryMatches(first.refs, prior) : undefined, page);
     // The meaning phase below can take seconds: say what it is about to read, and keep the phase for a second press.
@@ -3033,6 +3048,81 @@ async function coverGate(refs: FieldRef[]): Promise<"absent" | "attached" | "mis
   return evaluateCoverGate(refs, expected);
 }
 
+/** Show or clear the in-page gate handoff / origin-scoped credential review card. */
+let lastGateBlocker: GateBlocker | null = null;
+let gateDismissedFor: GateBlocker | null = null;
+
+async function syncGateNotice(blocker: GateBlocker | null, note?: string): Promise<void> {
+  if (!blocker) {
+    lastGateBlocker = null;
+    gateDismissedFor = null;
+    if (notices.has("gate")) putNotice("gate", null);
+    return;
+  }
+  if (gateDismissedFor === blocker && !note) return;
+  lastGateBlocker = blocker;
+  const onDismiss = (): void => {
+    gateDismissedFor = blocker;
+    putNotice("gate", null);
+  };
+  if (blocker !== "signin") {
+    putNotice("gate", gateCard(document, { blocker, note, onDismiss }));
+    return;
+  }
+  let credState: "locked" | "ready" | "missing" = "missing";
+  let origin: string | null = location.origin;
+  try {
+    const probe = await send<{ ok?: boolean; initialized?: boolean; locked?: boolean; hasCredential?: boolean; origin?: string | null }>({ type: "credProbe" });
+    if (probe?.ok) {
+      origin = probe.origin ?? location.origin;
+      if (probe.initialized && probe.locked) credState = "locked";
+      else if (probe.hasCredential) credState = "ready";
+      else credState = "missing";
+    }
+  } catch { /* fail closed: show manual sign-in handoff */ }
+  if (lastGateBlocker !== "signin") return;
+  putNotice("gate", gateCard(document, {
+    blocker: "signin",
+    origin,
+    credState,
+    note,
+    onDismiss,
+    onUnlock: passphrase => {
+      void (async () => {
+        try {
+          const r = await send<{ ok?: boolean; error?: string }>({ type: "credUnlock", passphrase });
+          if (r?.ok) {
+            await syncGateNotice("signin", "Credential vault unlocked.");
+          } else {
+            await syncGateNotice("signin", r?.error ?? "Could not unlock credential vault.");
+          }
+        } catch {
+          await syncGateNotice("signin", "Could not unlock credential vault.");
+        }
+      })();
+    },
+    onApproveFill: () => {
+      void (async () => {
+        try {
+          const r = await send<{ ok?: boolean; found?: boolean; credential?: { origin: string; username: string; password: string }; error?: string }>({ type: "credGet" });
+          if (!r?.ok || !r.found || !r.credential) {
+            await syncGateNotice("signin", r?.error ?? "No saved credentials for this exact origin.");
+            return;
+          }
+          const res = fillCredentialsExplicitly(document, location.origin, r.credential, { userApproved: true });
+          if (res.filled) {
+            await syncGateNotice("signin", "Credentials filled. Review the fields and click Sign In manually.");
+          } else {
+            await syncGateNotice("signin", "Could not fill credentials on this page. Sign in manually.");
+          }
+        } catch {
+          await syncGateNotice("signin", "Could not retrieve saved credentials.");
+        }
+      })();
+    },
+  }));
+}
+
 /** The explicit Submit this page action. Fill, Draft and scan do not call it, and it does not mark a job. */
 async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?: string; empty?: boolean; noAttempt?: boolean }> {
   const heldByFill = (ref: FieldRef): boolean => {
@@ -3072,7 +3162,8 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     const scan = scanForm(document);
     const scanStats = statsOf(scan);
     const refs = scan.refs;
-    const audit = auditForm(refs);
+    const gate = detectGate(document, scan.roots);
+    const audit = auditForm(refs, { blocker: gate.blocker });
     const cover = await coverGate(refs);
     const finals = finalLabels(scan.roots);
     const decision = decideSubmit({
@@ -3082,8 +3173,10 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       writes: writesOf(refs),
       cover,
       unconfirmed: submitUnconfirmed,
+      blocker: gate.blocker,
     });
     if (!decision.click) {
+      if (gate.blocker) void syncGateNotice(gate.blocker);
       // `noAttempt`: this frame has no submit control and began no attempt, the one reply the background may
       // read as a stale form flag. A "controls" abort after submitBegin never carries it.
       if (decision.code === "controls" && finals.length === 0 && refs.length === 0) {
@@ -3136,7 +3229,8 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     }
     const freshScan = scanForm(document);
     const freshStats = statsOf(freshScan);
-    const freshAudit = auditForm(freshScan.refs);
+    const freshGate = detectGate(document, freshScan.roots);
+    const freshAudit = auditForm(freshScan.refs, { blocker: freshGate.blocker });
     const freshFinals = finalLabels(freshScan.roots);
     const freshDecision = decideSubmit({
       armed: true,
@@ -3145,6 +3239,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       writes: writesOf(freshScan.refs),
       cover,
       unconfirmed: submitUnconfirmed,
+      blocker: freshGate.blocker,
     });
     if (!freshDecision.click) {
       await releasePending();

@@ -357,6 +357,9 @@ describe("sender policy", () => {
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
+    credProbe: {}, credGet: {}, credStatus: {}, credSetup: { passphrase: "correct horse battery staple" },
+    credUnlock: { passphrase: "correct horse battery staple" }, credLock: {}, credReset: {},
+    credSave: { origin: "https://a.example", username: "u", password: "p" }, credDelete: { origin: "https://a.example" }, credList: {},
   };
 
   test("the policy table and the shape table name exactly the same message types, each with a valid policy", () => {
@@ -1355,6 +1358,9 @@ describe("sender context: no page message steers a native call", () => {
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
+    credProbe: {}, credGet: {}, credStatus: {}, credSetup: { passphrase: "correct horse battery staple" },
+    credUnlock: { passphrase: "correct horse battery staple" }, credLock: {}, credReset: {},
+    credSave: { origin: "https://a.example", username: "u", password: "p" }, credDelete: { origin: "https://a.example" }, credList: {},
   };
   const WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
 
@@ -1374,7 +1380,7 @@ describe("sender context: no page message steers a native call", () => {
         }
       }
     }
-  });
+  }, 15_000);
 
   test("a page message that carries a URL or a tab id is refused for every type and both frame kinds, and no native call or frame ask follows", async () => {
     const natives0 = nativeSent.length;

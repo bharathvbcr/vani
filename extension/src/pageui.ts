@@ -136,7 +136,12 @@ export const PAGE_CSS = [
   "dialog.rv-back::backdrop { background: var(--scrim); }",
   ".rv-box { display: flex; flex-direction: column; gap: var(--s2); width: min(920px, calc(100% - 48px)); height: min(90vh, calc(100% - 48px)); overflow: hidden; }",
   ".rv-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }",
-  ".rv-pdf { flex: 1; width: 100%; border: 0; background: var(--pdf-bg); }"
+  ".rv-pdf { flex: 1; width: 100%; border: 0; background: var(--pdf-bg); }",
+  ".gate-card { display: flex; flex-direction: column; gap: var(--s2); }",
+  ".gate-origin { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-xs); padding: 2px 6px; overflow-wrap: anywhere; }",
+  ".gate-form { display: flex; gap: var(--s1); align-items: center; }",
+  ".gate-input { flex: 1; min-width: 0; font: inherit; font-size: 12px; padding: 5px 8px; border-radius: var(--radius-sm); border: 1px solid var(--border-control); background: var(--bg); color: var(--text); }",
+  ".gate-input:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 1px; }"
 ].join("\n");
 
 /** Text from the page or a model, bounded and stripped of control characters. */
@@ -1471,5 +1476,105 @@ export function tooltip(doc: Document, badgeText: string, text: string, tone: Ba
   const el = make(doc, "div", "tip");
   el.setAttribute("role", "tooltip");
   el.append(badge(doc, badgeText, tone), make(doc, "p", "", text));
+  return el;
+}
+
+// ---- gate handoff & origin-scoped credential review card ----
+
+export type GateCardKind = "captcha" | "mfa" | "signin";
+
+export interface GateCardOptions {
+  blocker: GateCardKind;
+  /** Exact normalized origin (scheme + host) shown on sign-in prompts. */
+  origin?: string | null;
+  /** Sign-in vault state: "locked" asks for passphrase; "ready" offers explicit Fill credentials; "missing" shows manual handoff. */
+  credState?: "locked" | "ready" | "missing";
+  /** Optional status/error note (never contains credential values). */
+  note?: string;
+  /** Trusted-click handler to unlock the credential vault with the entered passphrase. */
+  onUnlock?: (passphrase: string) => void;
+  /** Trusted-click handler to approve filling username and password on the exact origin. */
+  onApproveFill?: () => void;
+  /** Dismiss this gate card. */
+  onDismiss?: () => void;
+  /** Override trusted-click check in unit tests (defaults to ev.isTrusted === true). */
+  isTrusted?: (ev: Event) => boolean;
+}
+
+/**
+ * In-page handoff card for CAPTCHA, MFA, and ATS sign-in walls.
+ * - For CAPTCHA and MFA: pauses automation and instructs human handoff.
+ * - For sign-in: displays the exact matched origin and requires an explicit trusted click
+ *   to unlock the credential vault or approve filling username and password. Never clicks Sign In.
+ */
+export function gateCard(doc: Document, o: GateCardOptions): HTMLElement {
+  const trusted = o.isTrusted ?? ((ev: Event) => ev.isTrusted === true);
+  const el = make(doc, "div", "card notice gate-card");
+  el.setAttribute("role", "region");
+  el.setAttribute("data-vani-gate", o.blocker);
+
+  const head = make(doc, "div", "card-head");
+  const titleText = o.blocker === "captcha"
+    ? "CAPTCHA detected"
+    : o.blocker === "mfa"
+      ? "Verification code required"
+      : "Sign-in required";
+  const badgeText = o.blocker === "captcha"
+    ? "Paused"
+    : o.blocker === "mfa"
+      ? "MFA"
+      : "Sign in";
+  const tone: BadgeTone = o.blocker === "signin" ? "rev" : "danger";
+  head.append(make(doc, "h3", "card-title", titleText), badge(doc, badgeText, tone));
+  el.append(head);
+
+  if (o.blocker === "captcha") {
+    el.append(make(doc, "p", "", "Autofill and submit are paused because an unsolved CAPTCHA is on this page. Complete the CAPTCHA manually, then resume."));
+  } else if (o.blocker === "mfa") {
+    el.append(make(doc, "p", "", "Autofill and submit are paused for multi-factor verification. Enter your one-time code manually, then resume on the next step."));
+  } else {
+    const originText = o.origin ? clip(o.origin, 160) : "";
+    if (originText) {
+      const originLine = make(doc, "p", "", "Matched origin: ");
+      originLine.append(make(doc, "span", "gate-origin", originText));
+      el.append(originLine);
+    }
+    if (o.credState === "locked") {
+      el.append(make(doc, "p", "", "Standard autofill is paused on this sign-in wall. Unlock your local credential vault to review saved credentials for this exact origin."));
+      const form = make(doc, "div", "gate-form");
+      const input = doc.createElement("input");
+      input.type = "password";
+      input.setAttribute("class", "gate-input");
+      input.setAttribute("placeholder", "Credential vault passphrase");
+      input.setAttribute("aria-label", "Credential vault passphrase");
+      input.setAttribute("autocomplete", "off");
+      const unlockBtn = button(doc, "primary sm", "Unlock vault", () => {
+        const pass = input.value;
+        input.value = "";
+        o.onUnlock?.(pass);
+      }, trusted);
+      form.append(input, unlockBtn);
+      el.append(form);
+    } else if (o.credState === "ready") {
+      el.append(make(doc, "p", "", "Approve filling your saved username and password for this exact origin. Review the fields and click Sign In manually."));
+    } else {
+      el.append(make(doc, "p", "", "Standard autofill is paused on this sign-in wall. No saved credentials exist for this origin. Sign in manually to continue."));
+    }
+  }
+
+  if (o.note) {
+    el.append(make(doc, "p", "card-note", o.note));
+  }
+
+  const actions = make(doc, "div", "card-actions");
+  if (o.blocker === "signin" && o.credState === "ready" && o.onApproveFill) {
+    actions.append(button(doc, "primary sm", "Fill credentials", o.onApproveFill, trusted));
+  }
+  if (o.onDismiss) {
+    actions.append(button(doc, "sm", "Dismiss", o.onDismiss));
+  }
+  if (actions.childNodes.length > 0) {
+    el.append(actions);
+  }
   return el;
 }

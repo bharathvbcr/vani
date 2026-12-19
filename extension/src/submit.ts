@@ -356,14 +356,23 @@ export interface SubmitGate {
   cover: "absent" | "attached" | "missing";
   /** The previous click did not show a confirmation. A second click is refused. */
   unconfirmed: boolean;
+  /** Active human-handoff gate (CAPTCHA, MFA, or sign-in wall). Any active blocker refuses submission. */
+  blocker?: "captcha" | "mfa" | "signin" | null;
 }
 
 export type SubmitDecision =
-  | { click: false; code: "off" | "audit" | "controls" | "readback" | "cover" | "unconfirmed"; detail: string }
+  | { click: false; code: "off" | "audit" | "controls" | "readback" | "cover" | "unconfirmed" | "captcha" | "mfa" | "signin"; detail: string }
   | { click: true; label: string };
+
+const BLOCKER_DETAILS: Record<"captcha" | "mfa" | "signin", string> = {
+  captcha: "An unsolved CAPTCHA is on this page. Complete it manually before submitting.",
+  mfa: "A multi-factor verification prompt is on this page. Complete it manually before submitting.",
+  signin: "A sign-in wall is on this page. Sign in manually before continuing.",
+};
 
 export function decideSubmit(g: SubmitGate): SubmitDecision {
   if (!g.armed) return { click: false, code: "off", detail: "Submit this page is off." };
+  if (g.blocker) return { click: false, code: g.blocker, detail: BLOCKER_DETAILS[g.blocker] };
   if (g.unconfirmed) return { click: false, code: "unconfirmed", detail: "The last submit was not confirmed, so it will not be clicked again." };
   if (g.missed === null) return { click: false, code: "audit", detail: "The form was not checked, so it was not submitted." };
   if (g.missed > 0) return { click: false, code: "audit", detail: `${g.missed} required field${g.missed === 1 ? " is" : "s are"} still missed.` };

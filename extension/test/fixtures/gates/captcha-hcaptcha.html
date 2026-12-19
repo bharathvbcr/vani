@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Careers — Application (hCaptcha)</title>
+</head>
+<body>
+  <main>
+    <h1>Software Engineer Application</h1>
+    <form id="app-form" method="post">
+      <label for="full_name">Full Name</label>
+      <input id="full_name" name="full_name" type="text" value="Alex Sample" required>
+      <div class="h-captcha" data-sitekey="synthetic-hcaptcha-key">
+        <iframe title="Widget containing checkbox for hCaptcha security challenge" src="https://newassets.hcaptcha.com/captcha/v1/synthetic/static/hcaptcha.html" width="303" height="78"></iframe>
+      </div>
+      <button type="submit">Submit Application</button>
+    </form>
+  </main>
+</body>
+</html>

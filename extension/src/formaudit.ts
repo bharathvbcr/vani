@@ -7,6 +7,7 @@ import { overLimit } from "./guards";
 import { visibleText } from "./iframes";
 import { isHiddenLive, isHiddenStatic } from "./visibility";
 import { clearUploadState, pruneDisconnectedUploads, resetUploadsSent } from "./wdupload";
+import type { GateBlocker } from "./gatedetect";
 
 export type MissedReason = "empty_required" | "invalid" | "unattached_file" | "manual_action" | "too_long";
 
@@ -26,6 +27,7 @@ export interface FormAuditReport {
   missed: MissedFilling[];
   fileMissing: boolean;
   isReadyToSubmit: boolean;
+  blocker?: GateBlocker;
 }
 
 // Uploads the page took and then cleared. A widget that sends the file itself (Ashby's submit rows) empties the input
@@ -301,7 +303,7 @@ function overValue(ref: FieldRef): { limit: number; length: number } | null {
 }
 
 /** Audit all fields from a form scan and compile a missed fillings report. */
-export function auditForm(refs: FieldRef[]): FormAuditReport {
+export function auditForm(refs: FieldRef[], opts?: { blocker?: GateBlocker | null }): FormAuditReport {
   const missed: MissedFilling[] = [];
   let fileMissing = false;
 
@@ -376,12 +378,14 @@ export function auditForm(refs: FieldRef[]): FormAuditReport {
     }
   });
 
+  const blocker = opts?.blocker ?? null;
   return {
     totalFields: refs.length,
     missedCount: missed.length,
     missed,
     fileMissing,
-    isReadyToSubmit: missed.length === 0,
+    isReadyToSubmit: missed.length === 0 && blocker === null,
+    ...(blocker ? { blocker } : {}),
   };
 }
 
