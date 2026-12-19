@@ -90,6 +90,11 @@ func (e *env) cmdRelevance(args []string) error {
 		agree, err := e.dropAgreement(done)
 		recall := eval.InsufficientDropRecall("no judged would_apply labels yet (run `vani audit`)")
 		out := relevanceReply{Relevance: rep, DropAgreement: agree, DropRecall: &recall, YesYield: &yield}
+		if recs, rerr := e.ledgerRecords(); rerr == nil {
+			if rd, rderr := e.buildReadiness(recs, done); rderr == nil {
+				out.Readiness = &rd
+			}
+		}
 		if err != nil {
 			out.DropAgreement, out.DropAgreementError = nil, err.Error()
 		}
@@ -101,6 +106,9 @@ func (e *env) cmdRelevance(args []string) error {
 				fmt.Fprintf(e.stdout, "\n## Drop candidates\n\nnot computed: %v\n", err)
 			} else {
 				fmt.Fprint(e.stdout, agree.Markdown())
+			}
+			if out.Readiness != nil {
+				fmt.Fprint(e.stdout, out.Readiness.Markdown())
 			}
 		})
 	}
@@ -144,6 +152,9 @@ func (e *env) cmdRelevance(args []string) error {
 	readers := eval.BuildReaderAgreement(done, b.snap.Records, store, status, names)
 	readers.TeacherDetail = detail
 	out := relevanceReply{Relevance: rep, DropAgreement: &agree, DropRecall: &recall, TeacherProxy: &proxy, Readers: &readers, YesYield: &yield}
+	if rd, rderr := e.buildReadiness(b.snap.Records, done); rderr == nil {
+		out.Readiness = &rd
+	}
 	// The doctor's drop verdicts against the owner's answers: a log that cannot
 	// be read is said, never an empty comparison.
 	silverSkipped := 0
@@ -212,6 +223,9 @@ func (e *env) cmdRelevance(args []string) error {
 		fmt.Fprint(e.stdout, weights.Markdown())
 		if out.SummaryWhatIf != nil {
 			fmt.Fprint(e.stdout, out.SummaryWhatIf.Markdown())
+		}
+		if out.Readiness != nil {
+			fmt.Fprint(e.stdout, out.Readiness.Markdown())
 		}
 	})
 }
@@ -324,6 +338,8 @@ type relevanceReply struct {
 	WeightShadow *weightShadow `json:"weight_shadow,omitempty"`
 	// SummaryWhatIf is present with --what-if-summary only.
 	SummaryWhatIf *summaryWhatIf `json:"summary_what_if,omitempty"`
+	// Readiness is the shared per-backend, per-slot, and weight-fit readiness summary.
+	Readiness *rankfit.Readiness `json:"readiness,omitempty"`
 }
 
 // dropAgreement is the drop-candidate agreement for a run that has not read

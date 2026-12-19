@@ -35,7 +35,7 @@ func TestPlattSamples(t *testing.T) {
 		"gh:a:gone": {Labels: map[string]string{"role_fit": "strong_fit"}},
 		"gh:a:skip": {Labels: map[string]string{"role_fit": eval.Skip}},
 	}
-	got := PlattSamples(recs, labels)
+	got := PlattSamples(recs, labels, eval.Names{})
 	if got.Missing != 2 {
 		t.Errorf("missing %d, want 2 (gone, skip)", got.Missing)
 	}
@@ -80,7 +80,7 @@ func TestPlattSamplesExcludesInheritedAndPartitionsSlots(t *testing.T) {
 		"gh:a:2": {Labels: map[string]string{"role_fit": "strong_fit", "sponsorship": "ok"}},
 		"gh:a:3": {Labels: map[string]string{"work_mode": "remote"}},
 	}
-	got := PlattSamples(recs, labels)
+	got := PlattSamples(recs, labels, eval.Names{})
 	if got.Inherited != 2 {
 		t.Fatalf("inherited %d, want 2", got.Inherited)
 	}
