@@ -174,10 +174,10 @@ func (h HeldOut) Insufficiency(p Promotion) string {
 	case p.Asked < floor:
 		return fmt.Sprintf("%d asked, needs %d (the split holds out %d and allows %d skips); label or record readings for %d more held-out postings, %s",
 			p.Asked, floor, h.Split.Size, HeldOutAllowedSkips, floor-p.Asked, smallerSplitAdvice(p.Asked, "asked"))
-	case p.ShadowAnswered > 0 && p.PrimaryAnswered > 0 && p.ShadowAnswered >= p.PrimaryAnswered && p.Paired < floor:
+	case p.ShadowAnswered > 0 && p.PrimaryAnswered > 0 && p.coverageFailure() == "" && p.Paired < floor:
 		return fmt.Sprintf("%d paired, needs %d; %d more held-out postings both answered, %s",
 			p.Paired, floor, floor-p.Paired, smallerSplitAdvice(p.Paired, "paired"))
-	case p.PrimaryAnswered > 0 && p.ShadowAnswered >= p.PrimaryAnswered && p.Paired >= floor && p.Discordant() < MinDiscordant:
+	case p.ShadowAnswered > 0 && p.PrimaryAnswered > 0 && p.coverageFailure() == "" && p.Paired >= floor && p.Discordant() < MinDiscordant && !p.meetsHighAgreementGate():
 		why := fmt.Sprintf("%d discordant, needs %d; no split size lowers that threshold", p.Discordant(), MinDiscordant)
 		if d := p.Discordant(); d > 0 && len(h.HeldOut) > 0 {
 			// At the rate seen here (d per held-out posting) this many held-out

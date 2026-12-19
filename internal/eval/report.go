@@ -87,6 +87,14 @@ type Promotion struct {
 	// as unavailable (it errored or timed out). Rows recorded before the router
 	// wrote that reading cannot show their failures.
 	ShadowUnavailable int `json:"shadow_unavailable"`
+	// ShadowAbstained counts postings where the shadow was asked and recorded as
+	// abstained (calibrated noul). Unlike ShadowUnavailable and ShadowFailed,
+	// calibrated abstentions are evaluated under the selective-accuracy coverage
+	// floor rather than hard-failing no-worse-coverage.
+	ShadowAbstained int `json:"shadow_abstained,omitempty"`
+	// ShadowFailed counts postings where the shadow was asked and recorded as
+	// failed or refused. Like ShadowUnavailable, these penalize coverage.
+	ShadowFailed int `json:"shadow_failed,omitempty"`
 	// Paired counts postings where both the primary and the shadow answered.
 	// PrimaryOnly and ShadowOnly split the paired postings where exactly one of
 	// them matched the label: the only postings that separate the two.
@@ -106,6 +114,24 @@ const (
 	PromotionBound = 0.4
 	// promotionAlpha is the one-sided error rate of that bound.
 	promotionAlpha = 0.05
+	// MinSelectiveCoverage is the minimum fraction of primary-answered postings
+	// a shadow using calibrated abstentions (decide.Abstained) must answer to
+	// qualify for selective-accuracy promotion.
+	MinSelectiveCoverage = 0.70
+	// HighAgreementMinPaired is the fewest paired answered postings required
+	// before the Wilson lower-bound high-agreement gate can resolve a slot with
+	// fewer than MinDiscordant disagreements (e.g., 100-posting sponsorship
+	// windows), without relaxing smaller 30-posting splits.
+	HighAgreementMinPaired = 60
+	// HighAgreementAccuracyFloor is the minimum one-sided 95% Wilson lower bound
+	// on shadow accuracy required by the high-agreement gate.
+	HighAgreementAccuracyFloor = 0.85
+	// HighAgreementMargin is the maximum allowed gap between the primary's
+	// accuracy and the shadow's one-sided 95% Wilson accuracy lower bound under
+	// the high-agreement gate.
+	HighAgreementMargin = 0.05
+	// wilsonZOneSided95 is Phi^{-1}(0.95), matching promotionAlpha = 0.05.
+	wilsonZOneSided95 = 1.6448536269514722
 )
 
 // Discordant is the number of paired postings where exactly one of the primary
@@ -118,11 +144,61 @@ func (p Promotion) ShadowLowerBound() float64 {
 	return lowerBound(p.ShadowOnly, p.Discordant(), promotionAlpha)
 }
 
+// ShadowAccuracyLowerBound is the one-sided 95% Wilson score lower bound of the
+// shadow's selective accuracy (ShadowCorrect / ShadowAnswered).
+func (p Promotion) ShadowAccuracyLowerBound() float64 {
+	return wilsonLowerBound(p.ShadowCorrect, p.ShadowAnswered, wilsonZOneSided95)
+}
+
+// coverageFailure checks coverage and selective accuracy. Runtime failures
+// (ShadowUnavailable, ShadowFailed) or any non-abstention deficit below
+// PrimaryAnswered fail no-worse-coverage. Pure calibrated abstentions
+// (ShadowAbstained) are evaluated against MinSelectiveCoverage and must meet or
+// exceed the primary's accuracy on answered postings.
+func (p Promotion) coverageFailure() string {
+	if p.ShadowAnswered+p.ShadowAbstained < p.PrimaryAnswered {
+		return fmt.Sprintf("not promotable: coverage %d/%d < primary %d/%d", p.ShadowAnswered, p.Asked, p.PrimaryAnswered, p.Asked)
+	}
+	if p.ShadowAnswered < p.PrimaryAnswered {
+		cov := float64(p.ShadowAnswered) / float64(p.PrimaryAnswered)
+		if cov < MinSelectiveCoverage {
+			return fmt.Sprintf("not promotable: selective coverage %d/%d (%.1f%%) < floor %.0f%%",
+				p.ShadowAnswered, p.PrimaryAnswered, cov*100, MinSelectiveCoverage*100)
+		}
+		if p.ShadowCorrect*p.PrimaryAnswered < p.PrimaryCorrect*p.ShadowAnswered {
+			return fmt.Sprintf("not promotable: selective accuracy %.1f%% (%d/%d) < primary %.1f%% (%d/%d)",
+				float64(p.ShadowCorrect)*100/float64(p.ShadowAnswered), p.ShadowCorrect, p.ShadowAnswered,
+				float64(p.PrimaryCorrect)*100/float64(p.PrimaryAnswered), p.PrimaryCorrect, p.PrimaryAnswered)
+		}
+	}
+	return ""
+}
+
+// meetsHighAgreementGate reports whether a high-agreement slot with fewer than
+// MinDiscordant disagreements has enough paired evidence and high enough Wilson
+// lower-bound accuracy relative to the primary to resolve cleanly inside a
+// 100-posting window.
+func (p Promotion) meetsHighAgreementGate() bool {
+	if p.Paired < HighAgreementMinPaired || p.ShadowAnswered <= 0 || p.PrimaryAnswered <= 0 {
+		return false
+	}
+	if p.ShadowOnly < p.PrimaryOnly {
+		return false
+	}
+	if p.ShadowCorrect*p.PrimaryAnswered < p.PrimaryCorrect*p.ShadowAnswered {
+		return false
+	}
+	primaryAcc := float64(p.PrimaryCorrect) / float64(p.PrimaryAnswered)
+	shadowLB := p.ShadowAccuracyLowerBound()
+	return shadowLB >= HighAgreementAccuracyFloor && shadowLB >= primaryAcc-HighAgreementMargin
+}
+
 // Verdict is the promotion decision and its reason, with counts. It needs the
-// 30-label floor, the existing no-worse-coverage rule, and then a paired
-// comparison on the postings both answered: at least MinDiscordant of them where
-// exactly one was right, and a lower bound on the shadow's share of those of at
-// least PromotionBound. Never "promotable" on too few disagreements.
+// 30-label floor, coverage (allowing calibrated abstentions above
+// MinSelectiveCoverage when selective accuracy meets or beats the primary, while
+// runtime failures still fail coverage), and then a paired comparison on the
+// postings both answered: either at least MinDiscordant disagreements clearing
+// PromotionBound, or a high-agreement Wilson lower-bound pass on large windows.
 func (p Promotion) Verdict() string { return p.verdict(MinPromotionLabels) }
 
 // verdict is Verdict with the asked and paired floor given: MinPromotionLabels
@@ -137,11 +213,17 @@ func (p Promotion) verdict(floor int) string {
 		return "no primary baseline (the chain answered none of these)"
 	case p.ShadowAnswered == 0:
 		return "not promotable: the shadow answered none of these"
-	case p.ShadowAnswered < p.PrimaryAnswered:
-		return fmt.Sprintf("not promotable: coverage %d/%d < primary %d/%d", p.ShadowAnswered, p.Asked, p.PrimaryAnswered, p.Asked)
-	case p.Paired < floor:
+	}
+	if why := p.coverageFailure(); why != "" {
+		return why
+	}
+	if p.Paired < floor {
 		return fmt.Sprintf("insufficient paired labels (%d/%d)", p.Paired, floor)
-	case p.Discordant() < MinDiscordant:
+	}
+	if p.Discordant() < MinDiscordant {
+		if p.meetsHighAgreementGate() {
+			return "promotable"
+		}
 		return fmt.Sprintf("insufficient disagreements (%d/%d)", p.Discordant(), MinDiscordant)
 	}
 	if lb := p.ShadowLowerBound(); lb < PromotionBound {
@@ -149,6 +231,24 @@ func (p Promotion) verdict(floor int) string {
 			p.ShadowOnly, p.Discordant(), lb, PromotionBound)
 	}
 	return "promotable"
+}
+
+// wilsonLowerBound is the one-sided Wilson score lower bound for k successes in
+// n trials at normal quantile z.
+func wilsonLowerBound(k, n int, z float64) float64 {
+	if k <= 0 || n <= 0 || k > n {
+		return 0
+	}
+	nf := float64(n)
+	p := float64(k) / nf
+	z2 := z * z
+	den := 1 + z2/nf
+	center := (p + z2/(2*nf)) / den
+	half := z * math.Sqrt(p*(1-p)/nf+z2/(4*nf*nf)) / den
+	if lo := center - half; lo > 0 {
+		return lo
+	}
+	return 0
 }
 
 // lowerBound is the one-sided exact (Clopper-Pearson) lower confidence bound at
@@ -348,8 +448,13 @@ func buildReport(recs []ledger.Record, labels map[posting.Key]Entry, bad int, er
 						p.PrimaryCorrect++
 					}
 				}
-				if shReading == "unavailable" {
+				switch shReading {
+				case "unavailable":
 					p.ShadowUnavailable++
+				case "abstained":
+					p.ShadowAbstained++
+				case "failed", "refused":
+					p.ShadowFailed++
 				}
 				if shReading == "answered" {
 					p.ShadowAnswered++

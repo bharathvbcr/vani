@@ -35,7 +35,7 @@ func TestWindowReportSaysLabelsChangedAfterFiling(t *testing.T) {
 func TestWindowReportCannotPromoteNamesTheCount(t *testing.T) {
 	s, _, _ := newStore(t)
 	tick(s)
-	recs := labelRange(t, s, "a", 100, 5, 0)
+	recs := labelRange(t, s, "a", 100, 2, 3)
 	recs = append(recs, labelRange(t, s, "b", 100, 20, 0)...)
 	v := windowVerdict(t, s, recs)
 	if v.Promotable || !v.Final || !strings.Contains(v.Why, "cannot promote: window closed with 5 discordant (needs 10)") {
