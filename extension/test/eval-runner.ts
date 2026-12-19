@@ -26,6 +26,7 @@ import { basicsFields } from "../src/basics";
 import { type Bank, type FieldInfo, emptyBank } from "../src/types";
 import type { FixtureManifest } from "../scripts/sanitize-fixture";
 import type { FrameProbeResult, ObservedField } from "./eval-probe";
+import { SCENARIO_DEFINITIONS, SCENARIO_HOSTS, runStatefulScenarios } from "./eval-scenarios";
 import { Cdp, EXT_NAME, FORM, type Json, bounded, runLiveSuite, sh, until } from "./live";
 import { LOOPBACK_POST_MS } from "./loopback-post";
 
@@ -577,6 +578,13 @@ export const WIDGET_SHIM_JS = `(() => {
     const sectionName = desc.sectionName || "Work Experience";
     const entryPrefix = desc.entryPrefix || "workExperience";
     const fields = Array.isArray(desc.fields) ? desc.fields : [];
+    const headingId = group.getAttribute("aria-labelledby") || "";
+    if (!headingId.endsWith("-section")) {
+      const targetId = slug + "-section";
+      const heading = (headingId && document.getElementById(headingId)) || group.querySelector("h1, h2, h3, h4, h5, h6");
+      if (heading) heading.id = targetId;
+      group.setAttribute("aria-labelledby", targetId);
+    }
     let count = group.querySelectorAll('[role="group"][aria-labelledby$="-panel"]').length;
 
     addBtn.addEventListener("click", () => {
@@ -960,6 +968,7 @@ async function main(): Promise<void> {
   const similarUrl = args["similar-url"];
   const autofillUrl = args["autofill-url"];
   const withLive = args["with-live"] === "true" || args["with-live"] === "1";
+  const withScenarios = args["with-scenarios"] === "true" || args["with-scenarios"] === "1";
   const deadlines = reviewDeadlines(parseTurnMs(args["rework-turn-ms"]));
   const chromePath = resolveChromePath(args.chrome);
 
@@ -1007,6 +1016,9 @@ async function main(): Promise<void> {
       "wd5.myworkdayjobs.com",
     ]);
     for (const entry of manifest.fixtures) allHosts.add(entry.host);
+    if (withScenarios) {
+      for (const h of SCENARIO_HOSTS) allHosts.add(h);
+    }
 
     const extManifest = JSON.parse(await readFile(join(ext, "manifest.json"), "utf8")) as Json & {
       permissions: string[];
@@ -1053,9 +1065,22 @@ async function main(): Promise<void> {
       livePortalFixtures[entry.host.toLowerCase()] = await readFile(join(fixturesDir, entry.file), "utf8");
     }
 
+    const scenariosById = new Map<string, string>();
+    if (withScenarios) {
+      const scenariosDir = join(root, "test/scenarios");
+      for (const def of SCENARIO_DEFINITIONS) {
+        scenariosById.set(def.id, await readFile(join(scenariosDir, def.file), "utf8"));
+      }
+    }
+
     const injectEvalScripts = (html: string): string => {
       const tags = `<script src="/__eval-widgets.js"></script><script src="/__eval-probe.js"></script>`;
       return html.includes("</body>") ? html.replace("</body>", `${tags}</body>`) : `${html}\n${tags}`;
+    };
+
+    const injectProbeOnly = (html: string): string => {
+      const tag = `<script src="/__eval-probe.js"></script>`;
+      return html.includes("</body>") ? html.replace("</body>", `${tag}</body>`) : `${html}\n${tag}`;
     };
 
     const gh = Bun.serve({
@@ -1069,6 +1094,12 @@ async function main(): Promise<void> {
         }
         if (url.pathname === "/__eval-widgets.js") {
           return new Response(WIDGET_SHIM_JS, { headers: { "content-type": "application/javascript; charset=utf-8" } });
+        }
+        const mScenario = /^\/scenarios\/([a-z0-9_-]+)$/.exec(url.pathname);
+        if (mScenario) {
+          const html = scenariosById.get(mScenario[1]!);
+          if (!html) return new Response("not found", { status: 404 });
+          return new Response(injectProbeOnly(html), { headers: { "content-type": "text/html; charset=utf-8" } });
         }
         const mStep = /^\/eval\/([a-z0-9_-]+)\/step\/(\d+)$/.exec(url.pathname);
         const mSingle = /^\/eval\/([a-z0-9_-]+)$/.exec(url.pathname);
@@ -1653,9 +1684,25 @@ async function main(): Promise<void> {
       );
     }
 
+    let scenariosFile: string | undefined;
+    if (withScenarios) {
+      const scenarioReport = await runStatefulScenarios({
+        cdp,
+        pg,
+        sw,
+        ghPort: gh.port ?? 0,
+        similarUrl,
+        basePersonaBank,
+        requireFrameReplies,
+      });
+      scenariosFile = "scenarios.json";
+      await writeFile(join(outDir, scenariosFile), JSON.stringify(scenarioReport, null, 2) + "\n", "utf8");
+      console.log(`wrote ${scenarioReport.total} scenario results (${scenarioReport.passed} passed, ${scenarioReport.failed} failed) to ${join(outDir, scenariosFile)}`);
+    }
+
     await writeFile(
       join(outDir, "index.json"),
-      JSON.stringify({ version: 1, mode, portals: exportedFiles }, null, 2) + "\n",
+      JSON.stringify({ version: 1, mode, portals: exportedFiles, ...(scenariosFile ? { scenarios_file: scenariosFile } : {}) }, null, 2) + "\n",
       "utf8",
     );
     console.log(`wrote ${exportedFiles.length} portal payloads to ${outDir}`);
