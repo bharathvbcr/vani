@@ -240,6 +240,26 @@
         }
       ],
       "domFingerprint": "2ddc9e7c57c4e3b9"
+    },
+    {
+      "portal": "dynamic-spa",
+      "file": "dynamic-spa-acme-2026-12.html",
+      "host": "dynamic.ashbyhq.com",
+      "capturedAt": "2026-12-19",
+      "sanitizedBy": "manual",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Application",
+          "file": "dynamic-spa-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Additional Questions & Legal",
+          "file": "dynamic-spa-acme-2026-12-step2.html"
+        }
+      ],
+      "domFingerprint": "d4a7c2e19b308f12"
     }
   ]
 }

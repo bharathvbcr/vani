@@ -1942,6 +1942,26 @@ function unmark(el: HTMLElement): void {
   el.removeAttribute?.("data-vani-why");
 }
 
+/** Remove the fill outline from a single field ref (used when a portal wipe persists after reconciliation). */
+export function unmarkField(ref: FieldRef): void {
+  const target = markTarget(ref);
+  unmark(target);
+  marked.delete(target);
+}
+
+/** Teardown listeners notified synchronously on beginFill, undoFill, and clearMarks. */
+const teardownListeners = new Set<() => void>();
+
+/** Register a listener invoked synchronously when a fill begins, is undone, or marks are cleared. */
+export function onFillTeardown(fn: () => void): () => void {
+  teardownListeners.add(fn);
+  return () => { teardownListeners.delete(fn); };
+}
+
+function notifyFillTeardown(): void {
+  for (const fn of [...teardownListeners]) { try { fn(); } catch { /* one listener's failure must not stop others */ } }
+}
+
 /**
  * Take the outlines off. When the person clears them (the default) they have looked at what Fill wrote, so it is
  * no longer "still exactly what Fill wrote": the record of that goes too (extract.recordFill). A new Fill clears
@@ -1949,6 +1969,7 @@ function unmark(el: HTMLElement): void {
  * and must still read as Vani's when the form is saved.
  */
 export function clearMarks(root: ParentNode = document, opts: { forget?: boolean } = {}): void {
+  notifyFillTeardown();
   const prev = [...marked];
   marked.clear();
   for (const el of prev) unmark(el);
@@ -2327,8 +2348,43 @@ interface Written {
   draft0?: number;
   /** The person edited the field while Fill was writing it: it is theirs (stampWrite, remember). */
   during?: true;
+  /** The person edited the field after its write returned, before remember() ran. */
+  userEdited?: true;
+  /** The Match used to fill this field, so the post-fill guard can re-apply it once if a portal wipes it. */
+  match?: Match;
   /** Set for a write made in a hidden tab, whose "kept" is provisional until confirmLate has read it again. */
   recheck?: () => boolean;
+}
+
+const hasNonBlank = (vals: readonly string[]): boolean => vals.some(v => v.trim() !== "");
+
+/** Snapshot of a non-user-edited filled field for the post-fill reconciliation guard. */
+export interface GuardedWrite {
+  ref: FieldRef;
+  key: string;
+  review: boolean;
+  meaning?: true;
+  expected: readonly string[];
+  match: Match;
+}
+
+/** Snapshot of fields written in the current fill that are eligible for post-fill reconciliation. */
+export function recentGuardedWrites(): GuardedWrite[] {
+  const out: GuardedWrite[] = [];
+  for (const w of lastFill) {
+    if (w.during || w.userEdited || !w.match) continue;
+    const expected = w.wrote && hasNonBlank(w.wrote.value) ? w.wrote.value : w.after;
+    if (!hasNonBlank(expected)) continue;
+    out.push({
+      ref: w.ref,
+      key: w.key,
+      review: w.review,
+      ...(w.meaning ? { meaning: true as const } : {}),
+      expected: [...expected],
+      match: w.match,
+    });
+  }
+  return out;
 }
 
 /** Drafts inserted so far, and the count and field at each element's latest one (insertDraft): the test for a draft newer than Fill's write. */
@@ -2365,6 +2421,7 @@ const MAX_UNDO = 500;
  */
 export function beginFill(): void {
   if (fillAlreadyRecording()) return;
+  notifyFillTeardown();
   noteFillRecording();
   lastFill = [];
 }
@@ -2486,7 +2543,10 @@ function remember(ws: Written[]): void {
     try {
       const now = readRefValue(w.ref);
       const theirs = w.wrote !== undefined && personSince(w.ref, w.wrote.seq) && !sameValues(now, w.wrote.value);
-      w.after = recordFill(w.ref, w.key, w.review, w.meaning === true, theirs && w.wrote ? w.wrote.value : now);
+      if (theirs) w.userEdited = true;
+      const stamped = w.wrote !== undefined && hasNonBlank(w.wrote.value) ? w.wrote.value : undefined;
+      const toRecord = stamped && (theirs || !hasNonBlank(now)) ? stamped : now;
+      w.after = recordFill(w.ref, w.key, w.review, w.meaning === true, toRecord);
     } catch { continue; } // an unreadable field is a field never claimed as Vani's own
     // Fill's value replaced whatever draft the field held: it is Fill's now, so the draft tags and the person's edit of the draft
     // go (as Undo does), or readback would judge Fill's value as that draft. Suggest's fillChoice re-tags its own draft after this.
@@ -2515,6 +2575,7 @@ export interface UndoReport {
  * a caller that committed that write for saving (Review's Apply) can take the commit back.
  */
 export function undoFill(onRestored?: (ref: FieldRef) => void, onEdited?: (ref: FieldRef) => void): Promise<UndoReport> {
+  notifyFillTeardown();
   // One pass, as Fill's own: a Workday date goes back by focusing its parts, and those focus moves are not the person's.
   return asFillPass(() => undoPass(onRestored, onEdited));
 }
@@ -2618,7 +2679,7 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
     // not already yellow): the answer behind it is not demoted when the fill comes back unchanged (bank.mergeCapture).
     const meaning = m.meaning === true || (r.meaning === true && !m.review);
     mark(ref, review, r.detail ?? `${m.via} ${m.score.toFixed(2)}: ${key}` + (m.note ? `. ${m.note}` : "")); // a part left out for its limit, or why an answer needs a look, says so on the page
-    return { outcome: { label, filled: true, via: m.via, score: m.score, review, key, ...(r.review === true ? { check: true } : {}), ...(r.options !== undefined ? { options: r.options } : {}) }, written: { ref, key, review, ...(meaning ? { meaning: true as const } : {}), before, restore, after: [], seq0, draft0, ...(r.recheck ? { recheck: r.recheck } : {}) } };
+    return { outcome: { label, filled: true, via: m.via, score: m.score, review, key, ...(r.review === true ? { check: true } : {}), ...(r.options !== undefined ? { options: r.options } : {}) }, written: { ref, key, review, ...(meaning ? { meaning: true as const } : {}), before, restore, after: [], seq0, draft0, match: m, ...(r.recheck ? { recheck: r.recheck } : {}) } };
   } catch {
     // An exception anywhere in the drive: the field is left as it was, and the report says so (never the page's own message).
     return no({ label, filled: false, reason: "manual", code: "fill_error", key });
@@ -2902,9 +2963,16 @@ async function writeSupplied(ref: FieldRef, text: string, review: boolean, key: 
   }
   if (!kept.ok) return no({ label, filled: false, reason: kept.reason ?? "manual", ...(kept.detail ? { detail: kept.detail } : {}), ...(kept.mutated ? { mutated: true } : {}), key });
   mark(ref, review, review ? "a model chose this contact key" : "contact");
+  const suppliedMatch: Match = {
+    answer: { key, labels: [label], kind: ref.info.kind, value: [text], sensitivity: "standard", signatures: [], uses: 1, fills: 0, updatedAt: "", review },
+    value: [text],
+    via: "autocomplete",
+    score: 1,
+    review,
+  };
   return {
     outcome: { label, filled: true, via: "autocomplete", review, key },
-    written: { ref, key, review, before, restore, after: [], seq0, draft0, ...(kept.recheck ? { recheck: kept.recheck } : {}) },
+    written: { ref, key, review, before, restore, after: [], seq0, draft0, match: suppliedMatch, ...(kept.recheck ? { recheck: kept.recheck } : {}) },
   };
 }
 

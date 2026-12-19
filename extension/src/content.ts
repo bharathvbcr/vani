@@ -13,7 +13,7 @@
 import type { Bank, FieldInfo } from "./types";
 import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, fillActing, fillWriting, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
 import { DRAFT_VALUE_ATTR, clearDraftUserEdit, evaluateCoverGate, evaluateWrites, noteDraftUserEdit, requiredCoverRefs } from "./readback";
-import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
+import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, onFillTeardown, peekLazyOptions, realClick, recentGuardedWrites, undoCount, undoFill, unmarkField } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
 import { MAX_CONTACT_ASKS, NOT_RUN_NOTE, createFillContacts, jarvisKeyOf, loadReviewContacts, readGet } from "./contacts";
 import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
@@ -71,7 +71,8 @@ import {
   changeText, proposedValue, settleApply,
 } from "./autofilljob";
 import { createBankMemo } from "./bankcache";
-import { QUIET_MS, carryMatches, createPausableClock, observeRoots, runRounds, waitForQuiet } from "./rounds";
+import { DEFAULT_OBSERVE_INIT, QUIET_MS, carryMatches, createPausableClock, observeRoots, runRounds, waitForQuiet } from "./rounds";
+import { type PostFillGuard, createPostFillGuard } from "./postfillguard";
 import { type SimilarRequest, awaitsMeaning, emptyReport, matchAll, optionPicker, settleBySimilarity, similarLine } from "./similar";
 
 const PANEL_LIST = 8;
@@ -294,10 +295,21 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
   };
 }
 
-/** Watches the page, and every open shadow root the last scan walked, for elements being added or removed (not attributes, which marks and widgets churn constantly). */
+/** Watches the page, and every open shadow root the last scan walked, for elements added/removed and filtered visibility/enablement attributes. */
 function observeDom(roots: readonly Node[]): (onChange: () => void) => () => void {
-  return onChange => observeRoots(roots.length ? roots : [document], onChange);
+  return onChange => observeRoots(roots.length ? roots : [document], onChange, DEFAULT_OBSERVE_INIT);
 }
+
+/** Active post-fill reconciliation guard for the most recent performFill, if any. */
+let activeGuard: PostFillGuard | null = null;
+
+function stopPostFillGuard(): void {
+  const g = activeGuard;
+  activeGuard = null;
+  g?.stop();
+}
+
+onFillTeardown(stopPostFillGuard);
 
 /**
  * The cover letter and the resume chosen for this page's job, from the Mac app (through the background); a reason when there
@@ -535,6 +547,7 @@ async function readTypeCity(): Promise<boolean> {
 }
 
 async function performFill(overwrite = false, typeahead = false): Promise<FillReply> {
+  stopPostFillGuard();
   const tel = createFillTelemetry(() => performance.now());
   // The one deadline of this Fill (fill.ts FILL_SOFT_MS): the entries phase, the prompts, the rounds and the sweep all draw from it.
   const deadline = newFillDeadline();
@@ -626,9 +639,11 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     // the rounds scan again, and the matches carry over to the fields provably unchanged (carryMatches below).
     const fresh = initialIfFresh(first.refs);
     const emptyLists = createEmptyListCollector();
+    const attempted = new WeakSet<Element>();
     let roundsCut = false;
     const outcomes = await runRounds<FieldRef, FillOutcome>({
       ...(fresh ? { initial: fresh } : {}),
+      attempted,
       scan: () => {
         const end = tel.span("scan");
         const s = scanForm(document);
@@ -726,6 +741,55 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
       meaning: { state: meaning.state, omitted: meaning.omitted }, personal: personalValues({ bank: bk, contacts: lastContactTexts }),
     }));
     syncUndo();
+    if (reply.exit === "done") {
+      const guarded = recentGuardedWrites();
+      const guardRoots = roots.length ? roots : [document];
+      activeGuard = createPostFillGuard({
+        entries: guarded,
+        roots: guardRoots,
+        attempted,
+        win: window,
+        reapply: async entry => {
+          if (!entry.match) return false;
+          const o = await fillRef(entry.ref, entry.match, {
+            overwrite: true,
+            typeahead,
+            typeCity,
+            host: location.hostname,
+            pageKey: page,
+            pickOption,
+          });
+          syncUndo();
+          return o.filled;
+        },
+        onLost: entry => { unmarkField(entry.ref); },
+        scan: () => {
+          const s = scanForm(document);
+          roots = s.roots;
+          return s;
+        },
+        fillFollowUp: async freshRefs => {
+          const beforeCount = undoCount();
+          const followDeadline = newFillDeadline();
+          const followOutcomes = await fillAll(freshRefs, bk, location.hostname, {
+            overwrite: false,
+            typeahead,
+            typeCity,
+            resume: () => resumeForThisJob(followDeadline.hard),
+            cover: () => coverForThisJob(followDeadline.hard),
+            pageKey: page,
+            pickOption,
+            until: followDeadline.soft,
+          });
+          const addedKeys = followOutcomes.filter(o => o.filled && o.key).map(o => o.key!);
+          if (addedKeys.length) void send({ type: "filled", keys: addedKeys }).catch(() => undefined);
+          syncUndo();
+          const allRecent = recentGuardedWrites();
+          const added = allRecent.slice(Math.min(beforeCount, allRecent.length));
+          return { outcomes: followOutcomes, added };
+        },
+      });
+    }
     return reply;
   } catch (e) {
     await sweepEmptyEntries(entryOps(deadline.hard)).catch(() => undefined);
@@ -762,6 +826,7 @@ function bankKeyOf(b: Bank): string {
 
 /** Put back what the last fill wrote, keeping anything the person has changed since, and say what happened. */
 async function undoLastFill(): Promise<void> {
+  stopPostFillGuard();
   // A field Review's Apply wrote was committed for saving (tracker.commit): put back, it is no longer the owner's answer.
   const restored: FieldRef[] = [];
   const wrote = filledElements(); // before the undo spends the list: what Fill wrote, as against what the person typed
@@ -3059,6 +3124,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     reportSubmit({ outcome: "blocked", gate: "pending" }, { exit: "busy" });
     return { sent: false, code: "pending", detail: "A submit is already in progress." };
   }
+  stopPostFillGuard();
   submitInFlight = true;
   let observer: ReturnType<typeof observeSubmitConfirmation> | undefined;
   try {
@@ -3239,15 +3305,17 @@ if (!window.__vaniApply && !coveredByParent()) {
     onDom: () => { void scheduleScan(); },
     onRoot: root => { if (root.nodeType === 9) wireDocument(root as Document); },
     onResult: r => announce(r),
-    onSubmit: () => { void applied?.submitted(); reportStep("submit"); },
+    onSubmit: () => { stopPostFillGuard(); void applied?.submitted(); reportStep("submit"); },
     onStep: reason => {
       if (reason === "route change") {
+        stopPostFillGuard();
         panelDismissed = false; // a new page: a panel the owner closed may come back
         if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
         clearSubmitUnconfirmed();
         resetUploadedFields();
         resumeOffer.resetForRoute(location.href);
       } else if (reason === "hash change") {
+        stopPostFillGuard();
         pruneUploadedFields();
       }
       reportStep("step", reason === "route change");

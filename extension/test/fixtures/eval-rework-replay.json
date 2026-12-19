@@ -202,6 +202,24 @@
         { "id": "s2_a1", "action": "keep", "reason": "Arbitration agreement already filled on step 2" },
         { "id": "s2_a2", "action": "keep", "reason": "AI policy already filled on step 2" }
       ]
+    },
+    "dynamic-spa": {
+      "fields": [
+        { "id": "s1_a0", "action": "keep", "reason": "First name already filled from bank" },
+        { "id": "s1_a1", "action": "keep", "reason": "Last name already filled from bank" },
+        { "id": "s1_a2", "action": "keep", "reason": "Email already filled from bank" },
+        { "id": "s1_a3", "action": "keep", "reason": "Phone reconciled after in-pass wipe" },
+        { "id": "s1_a4", "action": "keep", "reason": "City reconciled after post-pass wipe" },
+        { "id": "s1_a5", "action": "keep", "reason": "LinkedIn filled after in-pass attribute reveal" },
+        { "id": "s1_a6", "action": "keep", "reason": "Website filled after post-pass attribute reveal" },
+        { "id": "s1_a7", "action": "set", "from": ["country"], "basis": "bank", "confidence": "high", "reason": "Fill country from withheld saved answer" },
+        { "id": "s1_a8", "action": "set", "from": ["visa sponsorship"], "basis": "bank", "confidence": "high", "reason": "Fill visa sponsorship from withheld saved answer" },
+        { "id": "s2_a0", "action": "keep", "reason": "Primary programming language already filled on step 2" },
+        { "id": "s2_a1", "action": "keep", "reason": "Arbitration agreement already filled on step 2" },
+        { "id": "s2_a2", "action": "keep", "reason": "AI policy already filled on step 2" },
+        { "id": "s2_a3", "action": "keep", "reason": "Signature date already filled on step 2" },
+        { "id": "s2_a4", "action": "keep", "reason": "Privacy consent already checked on step 2" }
+      ]
     }
   }
 }
