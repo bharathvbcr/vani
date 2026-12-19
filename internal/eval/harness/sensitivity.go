@@ -24,6 +24,9 @@ func RunSensitivityChecks(ctx context.Context, suite Suite) []SensitivityResult 
 		checkBrokenCanonicalCompanyCapping(ctx, suite),
 		checkTopOpenAgeDecayRegression(ctx, suite),
 		checkDisabledProductionSignals(ctx, suite),
+		checkPrefilterFalseDrop(ctx, suite),
+		checkTailOverconfidence(ctx, suite),
+		checkSmallSampleBoundBreach(ctx, suite),
 	}
 }
 
@@ -309,5 +312,125 @@ func checkDisabledProductionSignals(ctx context.Context, base Suite) Sensitivity
 	hasP5Breach := slices.Contains(res.BreachedMetrics, "top_open_precision_at_5")
 	res.Passed = !sc.Passed && hasP5Breach
 	res.Detail = fmt.Sprintf("breached=%v", res.BreachedMetrics)
+	return res
+}
+
+// 9. Prefilter false drop: add a listing-time exclusion that falsely drops
+// wanted triage postings before ledger ingestion, verifying that Stage 1's
+// unified prefilter-to-ledger drop_recall catches it while preserving Rule 7.
+func checkPrefilterFalseDrop(ctx context.Context, base Suite) SensitivityResult {
+	res := SensitivityResult{
+		Name:           "prefilter_false_drop",
+		ExpectedBreach: "drop_recall",
+	}
+	mut := cloneSuite(base)
+	mut.Exclude.Titles = append(mut.Exclude.Titles, "backend ml systems")
+	sc, err := Run(ctx, mut, RunOptions{})
+	if err != nil {
+		res.Detail = fmt.Sprintf("unexpected error: %v", err)
+		return res
+	}
+	res.BreachedMetrics = breachedNames(sc)
+	rule7OK := !slices.Contains(res.BreachedMetrics, "rule7_unsure_preservation")
+	res.Rule7Preserved = rule7OK
+	hasDropBreach := slices.Contains(res.BreachedMetrics, "drop_recall")
+	res.Passed = !sc.Passed && rule7OK && hasDropBreach
+	res.Detail = fmt.Sprintf("openrouter_reqs=%d breached=%v", sc.Wire.OpenRouterRequests, res.BreachedMetrics)
+	return res
+}
+
+// 10. Tail overconfidence: plant extreme wrong probabilities (p=0.9999) on a
+// small subset of unwanted golden postings with positive readings so Brier
+// stays below ceiling while binary log-loss explodes and breaches its gate.
+func checkTailOverconfidence(ctx context.Context, base Suite) SensitivityResult {
+	res := SensitivityResult{
+		Name:           "tail_overconfidence",
+		ExpectedBreach: "role_fit_log_loss",
+		Rule7Preserved: true,
+	}
+	mut := cloneSuite(base)
+	planted := 0
+	for i := range mut.GoldenPostings {
+		g := &mut.GoldenPostings[i]
+		if g.WouldApply == "no" && (g.RoleFit == "strong_fit" || g.RoleFit == "partial_fit") && g.RoleFitP != nil {
+			extreme := 0.9999
+			g.RoleFitP = &extreme
+			if g.DomainFit == "strong_fit" || g.DomainFit == "partial_fit" {
+				g.DomainFitP = &extreme
+			}
+			planted++
+			if planted >= 14 {
+				break
+			}
+		}
+	}
+	sc, err := Run(ctx, mut, RunOptions{})
+	if err != nil {
+		res.Detail = fmt.Sprintf("unexpected error: %v", err)
+		return res
+	}
+	res.BreachedMetrics = breachedNames(sc)
+	hasRoleLL := slices.Contains(res.BreachedMetrics, "role_fit_log_loss")
+	hasDomainLL := slices.Contains(res.BreachedMetrics, "domain_fit_log_loss")
+	res.Passed = !sc.Passed && planted > 0 && hasRoleLL && hasDomainLL
+	res.Detail = fmt.Sprintf("planted=%d breached=%v", planted, res.BreachedMetrics)
+	return res
+}
+
+// 11. Small-sample bound breach: restrict role_fit triage labels to 8 surviving
+// postings with 7/8 = 0.875 >= 0.85 (point estimate passes!), verifying that
+// ci_bound gating rejects the metric because Wilson 95% lower bound (~0.529)
+// breaches the 0.85 floor while preserving Rule 7.
+func checkSmallSampleBoundBreach(ctx context.Context, base Suite) SensitivityResult {
+	res := SensitivityResult{
+		Name:           "small_sample_bound_breach",
+		ExpectedBreach: "slot_accuracy_role_fit",
+	}
+	mut := cloneSuite(base)
+	keptLabels := 0
+	wrongPlanted := false
+	for i := range mut.TriagePostings {
+		p := &mut.TriagePostings[i]
+		if p.TriageLabels == nil {
+			continue
+		}
+		if _, ok := p.TriageLabels["role_fit"]; !ok {
+			continue
+		}
+		if p.ExpectedDrop || p.ExpectedStatus == posting.Unsure {
+			delete(p.TriageLabels, "role_fit")
+			continue
+		}
+		if keptLabels < 8 {
+			keptLabels++
+			if !wrongPlanted && p.OpenRouterWire != nil && p.OpenRouterWire.Answers != nil && p.TriageLabels["role_fit"] == "strong_fit" {
+				p.OpenRouterWire.Answers["role_fit"] = OpenRouterSlotWire{
+					Choice:        "partial_fit",
+					Probabilities: map[string]float64{"partial_fit": 0.92, "strong_fit": 0.08},
+				}
+				wrongPlanted = true
+			}
+		} else {
+			delete(p.TriageLabels, "role_fit")
+		}
+	}
+	sc, err := Run(ctx, mut, RunOptions{})
+	if err != nil {
+		res.Detail = fmt.Sprintf("unexpected error: %v", err)
+		return res
+	}
+	res.BreachedMetrics = breachedNames(sc)
+	rule7OK := !slices.Contains(res.BreachedMetrics, "rule7_unsure_preservation")
+	res.Rule7Preserved = rule7OK
+	pointPassedBoundFailed := false
+	for _, st := range sc.Stages {
+		for _, m := range st.Metrics {
+			if m.Name == "slot_accuracy_role_fit" && m.GateMode == GateModeCIBound && m.Value >= m.Threshold && !m.Passed {
+				pointPassedBoundFailed = true
+			}
+		}
+	}
+	res.Passed = !sc.Passed && keptLabels == 8 && wrongPlanted && rule7OK && pointPassedBoundFailed && slices.Contains(res.BreachedMetrics, res.ExpectedBreach)
+	res.Detail = fmt.Sprintf("n=%d point_passed_bound_failed=%v breached=%v", keptLabels, pointPassedBoundFailed, res.BreachedMetrics)
 	return res
 }

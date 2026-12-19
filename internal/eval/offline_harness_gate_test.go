@@ -34,6 +34,9 @@ func TestOfflineEvalHarnessGate(t *testing.T) {
 	if len(sc.Stages) != 4 {
 		t.Fatalf("len(Stages) = %d, want 4", len(sc.Stages))
 	}
+	if sc.SchemaVersion != harness.ScorecardSchemaVersion {
+		t.Errorf("SchemaVersion = %d, want %d", sc.SchemaVersion, harness.ScorecardSchemaVersion)
+	}
 	if !sc.Passed {
 		for _, b := range sc.Breached() {
 			t.Errorf("BREACH %s.%s: got %.4f, want %s %.4f (delta %+.4f) %s",
@@ -62,10 +65,12 @@ func TestOfflineEvalHarnessSensitivity(t *testing.T) {
 	}
 
 	results := harness.RunSensitivityChecks(context.Background(), suite)
-	if len(results) < 8 {
-		t.Fatalf("len(RunSensitivityChecks) = %d, want at least 8", len(results))
+	if len(results) < 11 {
+		t.Fatalf("len(RunSensitivityChecks) = %d, want at least 11", len(results))
 	}
+	seen := make(map[string]bool, len(results))
 	for _, r := range results {
+		seen[r.Name] = true
 		t.Logf("sensitivity %-28s passed=%v rule7=%v detail=%s", r.Name, r.Passed, r.Rule7Preserved, r.Detail)
 		if !r.Passed {
 			t.Errorf("sensitivity check %q failed: expected breach %q, got %v (%s)",
@@ -73,6 +78,11 @@ func TestOfflineEvalHarnessSensitivity(t *testing.T) {
 		}
 		if !r.Rule7Preserved {
 			t.Errorf("sensitivity check %q violated Rule 7 (Unsure preservation)", r.Name)
+		}
+	}
+	for _, want := range []string{"prefilter_false_drop", "tail_overconfidence", "small_sample_bound_breach"} {
+		if !seen[want] {
+			t.Errorf("missing required sensitivity check %q", want)
 		}
 	}
 }
