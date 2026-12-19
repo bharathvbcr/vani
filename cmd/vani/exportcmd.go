@@ -16,6 +16,12 @@ func (e *env) heldoutExportPath() string {
 	return filepath.Join(e.stateDir, "export", "heldout", "owner_labels.jsonl")
 }
 
+// heldoutFingerprintsPath is where the posting-door MinHash signatures go by
+// default: beside owner_labels.jsonl under Vani's state dir.
+func (e *env) heldoutFingerprintsPath() string {
+	return filepath.Join(e.stateDir, "export", "heldout", "signatures.json")
+}
+
 // cmdExport is `vani export heldout` or `vani export posting-fingerprints`.
 func (e *env) cmdExport(args []string) error {
 	const want = "export: want `export heldout`, `export posting-fingerprints` or `export pooled-vectors`"
@@ -92,14 +98,14 @@ func (e *env) cmdExportPostingFingerprints(args []string) error {
 	}
 	path := *out
 	if path == "" {
-		path = filepath.Join(e.stateDir, "export", "heldout", "signatures.json")
+		path = e.heldoutFingerprintsPath()
 	}
 	recs, err := e.ledgerRecords()
 	if err != nil {
 		return err
 	}
 	snap := ledger.Snapshot{Records: recs}
-	raw, missing, err := eval.ExportLabelledFingerprints(s, func(k posting.Key) (string, bool) {
+	raw, missing, skipped, err := eval.ExportLabelledFingerprintsLocked(path, s, func(k posting.Key) (string, bool) {
 		r, ok := findRecord(snap, k)
 		return r.Posting.Description, ok
 	}, *seed)
@@ -114,17 +120,17 @@ func (e *env) cmdExportPostingFingerprints(args []string) error {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return fmt.Errorf("export posting-fingerprints: the export is not readable back: %w", err)
 	}
-	if err := eval.WriteDoorExport(path, raw); err != nil {
-		return err
-	}
 	var missingErr error
 	if len(missing) > 0 {
 		missingErr = fmt.Errorf("export posting-fingerprints: %d labelled posting(s) have no text and are not in the export", len(missing))
 	}
 	if *asJSON {
-		return e.reply(true, &heldoutReply{Path: path, Exported: len(doc.Entries), Missing: nonNil(missing)}, missingErr, nil)
+		return e.reply(true, &heldoutReply{Path: path, Exported: len(doc.Entries), Missing: nonNil(missing), Skipped: skipped}, missingErr, nil)
 	}
 	fmt.Fprintf(e.stdout, "exported %d posting fingerprint(s) to %s\n", len(doc.Entries), path)
+	for _, k := range skipped {
+		fmt.Fprintf(e.stderr, "vani: held-out posting %s has fewer than %d words; skipped from fingerprints\n", k, eval.DoorNgramN)
+	}
 	for _, k := range missing {
 		fmt.Fprintf(e.stderr, "vani: no text for labelled posting %s; left out of the export\n", k)
 	}
@@ -137,6 +143,7 @@ type heldoutReply struct {
 	Path     string        `json:"path"`
 	Exported int           `json:"exported"`
 	Missing  []posting.Key `json:"missing"`
+	Skipped  []string      `json:"skipped,omitempty"`
 	failure
 }
 
@@ -158,9 +165,10 @@ func (e *env) exportHeldout(s *eval.Store, path string) (int, []posting.Key, err
 	return x.Rows, x.Missing, nil
 }
 
-// reexportHeldout is the label store's AfterWrite hook: the export follows
-// every newly written label. A failure is reported, never fatal, because the
-// label itself has been saved; `vani export heldout` repeats it.
+// reexportHeldout is the label store's AfterWrite hook: both owner_labels.jsonl
+// and signatures.json follow every newly written label. A failure is reported,
+// never fatal, because the label itself has been saved; `vani export heldout`
+// and `vani export posting-fingerprints` repeat them.
 func (e *env) reexportHeldout(s *eval.Store) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -168,12 +176,30 @@ func (e *env) reexportHeldout(s *eval.Store) {
 			fmt.Fprintln(e.stderr, "vani: held-out export panicked and was not updated; the label was saved")
 		}
 	}()
-	_, missing, err := e.exportHeldout(s, e.heldoutExportPath())
+	recs, err := e.ledgerRecords()
 	if err != nil {
 		fmt.Fprintf(e.stderr, "vani: held-out export not updated: %v\n", err)
 		return
 	}
-	for _, k := range missing {
-		fmt.Fprintf(e.stderr, "vani: no text for labelled posting %s; left out of the held-out export\n", k)
+	snap := ledger.Snapshot{Records: recs}
+	ledgerText := func(k posting.Key) (string, bool) {
+		r, ok := findRecord(snap, k)
+		return r.Posting.Description, ok
+	}
+	x, err := eval.ExportHeldoutLocked(e.heldoutExportPath(), s, ledgerText)
+	if err != nil {
+		fmt.Fprintf(e.stderr, "vani: held-out export not updated: %v\n", err)
+	} else {
+		for _, k := range x.Missing {
+			fmt.Fprintf(e.stderr, "vani: no text for labelled posting %s; left out of the held-out export\n", k)
+		}
+	}
+	_, _, skipped, err := eval.ExportLabelledFingerprintsLocked(e.heldoutFingerprintsPath(), s, ledgerText, eval.DoorSeed)
+	if err != nil {
+		fmt.Fprintf(e.stderr, "vani: posting fingerprints not updated: %v\n", err)
+		return
+	}
+	for _, k := range skipped {
+		fmt.Fprintf(e.stderr, "vani: held-out posting %s has fewer than %d words; skipped from fingerprints\n", k, eval.DoorNgramN)
 	}
 }

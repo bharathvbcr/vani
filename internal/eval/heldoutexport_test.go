@@ -196,6 +196,47 @@ func TestBuildHeldoutExportFallsBackToCachedText(t *testing.T) {
 	}
 }
 
+func TestBuildHeldoutExportDualSnapshotOnEdit(t *testing.T) {
+	s := exportStore(t)
+	hOrig, err := s.PutText("original  description")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hSame, err := s.PutText("same   description")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(Entry{Key: "gh:edited", Labels: map[string]string{"role_fit": "strong_fit"}, TextSHA256: hOrig}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(Entry{Key: "gh:same", Labels: map[string]string{"role_fit": "strong_fit"}, TextSHA256: hSame}); err != nil {
+		t.Fatal(err)
+	}
+	x, err := BuildHeldoutExport(s, func(k posting.Key) (string, bool) {
+		switch k {
+		case "gh:edited":
+			return "edited description", true
+		case "gh:same":
+			return "same description\n", true
+		}
+		return "", false
+	})
+	if err != nil || len(x.Missing) != 0 {
+		t.Fatalf("err=%v missing=%v", err, x.Missing)
+	}
+	if x.Rows != 3 {
+		t.Fatalf("rows = %d, want 3 (2 for edited, 1 for same):\n%s", x.Rows, x.Data)
+	}
+	wantCur, _ := NormalizedTextSHA256("edited description")
+	wantOrig, _ := NormalizedTextSHA256("original description")
+	wantSame, _ := NormalizedTextSHA256("same description")
+	for _, want := range []string{wantCur, wantOrig, wantSame} {
+		if !strings.Contains(string(x.Data), want) {
+			t.Errorf("export missing hash %s:\n%s", want, x.Data)
+		}
+	}
+}
+
 func TestBuildHeldoutExportRefusesMalformedLabels(t *testing.T) {
 	s := exportStore(t)
 	if err := s.Put(Entry{Key: "gh:a", Labels: map[string]string{"role_fit": "strong_fit"}}); err != nil {

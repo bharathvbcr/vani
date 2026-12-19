@@ -151,29 +151,36 @@ func BuildHeldoutExport(s *Store, ledgerText func(posting.Key) (string, bool)) (
 	var out HeldoutExport
 	var buf bytes.Buffer
 	for _, k := range keys {
-		text, ok := "", false
+		var hashes []string
 		if ledgerText != nil {
-			text, ok = ledgerText(k)
-		}
-		if !ok || strings.TrimSpace(text) == "" {
-			if h := all[k].TextSHA256; h != "" {
-				if t, err := s.Text(h); err == nil {
-					text, ok = t, true
+			if text, ok := ledgerText(k); ok {
+				if h, err := NormalizedTextSHA256(text); err == nil {
+					hashes = append(hashes, h)
 				}
 			}
 		}
-		h, err := NormalizedTextSHA256(text)
-		if !ok || err != nil {
+		if h := all[k].TextSHA256; h != "" {
+			if t, err := s.Text(h); err == nil {
+				if origHash, err := NormalizedTextSHA256(t); err == nil {
+					if len(hashes) == 0 || hashes[0] != origHash {
+						hashes = append(hashes, origHash)
+					}
+				}
+			}
+		}
+		if len(hashes) == 0 {
 			out.Missing = append(out.Missing, k)
 			continue
 		}
-		line, err := json.Marshal(HeldoutRow{V: HeldoutExportVersion, Key: k, TextSHA256: h})
-		if err != nil {
-			return HeldoutExport{}, err
+		for _, h := range hashes {
+			line, err := json.Marshal(HeldoutRow{V: HeldoutExportVersion, Key: k, TextSHA256: h})
+			if err != nil {
+				return HeldoutExport{}, err
+			}
+			buf.Write(line)
+			buf.WriteByte('\n')
+			out.Rows++
 		}
-		buf.Write(line)
-		buf.WriteByte('\n')
-		out.Rows++
 	}
 	out.Data = buf.Bytes()
 	return out, nil
