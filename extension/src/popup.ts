@@ -3,7 +3,7 @@ import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, TYPE_CITY_KEY, o
 import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
 import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, type ContactGet, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, mergeContactsForExport, noJarvisHere, omitContactAnswers, putStored, readGet, readImport } from "./contacts";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
-import { type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
+import { type BlockedFrame, type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
 import { type Coverage, type FrameAnswer, type PageQuestion, type TabCoverage, coverageLine, noteLines, questionRows, tabCoverage } from "./coverage";
 import { type Offer, offerSubject } from "./applied";
 import { BASICS, BASICS_HOST, basicsFields, basicsSaveOutcome, basicsValues } from "./basics";
@@ -64,6 +64,7 @@ export interface TabScanExtended {
   portal?: PortalInfo;
   relevance?: RelevanceResult;
   job?: JobInfo;
+  blockedFrames?: BlockedFrame[];
 }
 
 /** Every frame's own coverage and features aggregated across all frames. */
@@ -131,6 +132,7 @@ async function scanTabExtended(): Promise<TabScanExtended> {
     portal,
     relevance,
     job,
+    ...(r.blockedFrames && r.blockedFrames.length > 0 ? { blockedFrames: r.blockedFrames } : {}),
   };
 }
 
@@ -1464,6 +1466,53 @@ function renderCoverage(c: Coverage): void {
   updateMeter(c);
 }
 
+/** Notice and one-click open button when zero fields are found and an unscripted cross-origin iframe exists. */
+function renderBlockedFrames(blocked: readonly BlockedFrame[] | undefined, found: number): void {
+  const card = document.getElementById("blocked-frames");
+  if (!card) return;
+  const text = document.getElementById("blocked-frames-text");
+  const actions = document.getElementById("blocked-frames-actions");
+  if (found > 0 || !blocked || blocked.length === 0) {
+    card.hidden = true;
+    if (text) text.textContent = "";
+    if (actions) actions.textContent = "";
+    return;
+  }
+  const items = blocked
+    .map(f => {
+      try {
+        const u = new URL(f.url);
+        if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+        return { host: u.hostname, url: u.href };
+      } catch {
+        return null;
+      }
+    })
+    .filter((x): x is { host: string; url: string } => x !== null);
+  if (items.length === 0) {
+    card.hidden = true;
+    return;
+  }
+  if (text) {
+    const hosts = items.map(i => i.host).join(", ");
+    text.textContent = `This page embeds a cross-origin frame from ${hosts} that Vani cannot script in place. Open it in a new tab to autofill.`;
+  }
+  if (actions) {
+    actions.textContent = "";
+    for (const item of items) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "primary sm";
+      btn.textContent = `Open ${item.host} in new tab`;
+      btn.onclick = () => {
+        void chrome.tabs.create({ url: item.url });
+      };
+      actions.append(btn);
+    }
+  }
+  card.hidden = false;
+}
+
 /** Which frame found what, when the form is not all in the top frame. */
 function renderFrames(t: TabCoverage): void {
   const list = $("#frames");
@@ -2600,6 +2649,7 @@ async function rescanTab(notify = false): Promise<void> {
     renderMissedChecklist(t.audit);
     // The scan only reports "disabled" for frames that found fields; the saved setting says it for the host outright.
     const off = t.tabCoverage.disabled || (host !== "" && current !== null && current !== undefined && hostDisabled(current, host));
+    renderBlockedFrames(off ? undefined : t.blockedFrames, t.tabCoverage.total.found);
     const homeInput = {
       found: off ? 0 : t.tabCoverage.total.found,
       disabled: off,
@@ -2623,6 +2673,7 @@ async function rescanTab(notify = false): Promise<void> {
     if (closed || seq !== rescanSeq) return;
     statusError(e);
     renderPortal(undefined);
+    renderBlockedFrames(undefined, 0);
     setHomeView("error");
     updateMeter({
       found: 0,

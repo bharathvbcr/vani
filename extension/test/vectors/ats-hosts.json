@@ -1,0 +1,114 @@
+{
+  "_comment": "Canonical ATS host registry shared by extension/static/manifest.json, extension/src/jobsites.ts, extension/src/entries.ts, and docs/privacy-data-flows.json. Run `node extension/scripts/sync-ats-hosts.mjs` after editing (`--check` fails on drift). Never add wildcard host permissions (`https://*/*` or `<all_urls>`).",
+  "platforms": [
+    {
+      "id": "greenhouse",
+      "classifiedHost": "greenhouse",
+      "domains": ["greenhouse.io"],
+      "manifestPatterns": [
+        "https://boards.greenhouse.io/*",
+        "https://job-boards.greenhouse.io/*",
+        "https://boards.eu.greenhouse.io/*",
+        "https://job-boards.eu.greenhouse.io/*"
+      ]
+    },
+    {
+      "id": "lever",
+      "classifiedHost": "lever",
+      "domains": ["lever.co"],
+      "manifestPatterns": [
+        "https://jobs.lever.co/*",
+        "https://jobs.eu.lever.co/*"
+      ]
+    },
+    {
+      "id": "ashby",
+      "classifiedHost": "ashby",
+      "domains": ["ashbyhq.com"],
+      "manifestPatterns": [
+        "https://jobs.ashbyhq.com/*"
+      ]
+    },
+    {
+      "id": "workday",
+      "classifiedHost": "workday",
+      "domains": ["myworkdayjobs.com", "workday.com", "myworkday.com"],
+      "workdayEntryHosts": ["myworkdayjobs.com", "myworkdaysite.com", "workday.com", "myworkday.com"],
+      "manifestPatterns": [
+        "https://*.myworkdayjobs.com/*",
+        "https://*.myworkdaysite.com/*",
+        "https://*.myworkday.com/*",
+        "https://*.workday.com/*"
+      ]
+    },
+    {
+      "id": "smartrecruiters",
+      "classifiedHost": "smartrecruiters",
+      "domains": ["smartrecruiters.com"],
+      "manifestPatterns": [
+        "https://jobs.smartrecruiters.com/*"
+      ]
+    },
+    {
+      "id": "workable",
+      "classifiedHost": null,
+      "domains": ["workable.com"],
+      "manifestPatterns": [
+        "https://apply.workable.com/*"
+      ]
+    },
+    {
+      "id": "icims",
+      "classifiedHost": "icims",
+      "domains": ["icims.com"],
+      "manifestPatterns": [
+        "https://*.icims.com/*"
+      ]
+    },
+    {
+      "id": "bamboohr",
+      "classifiedHost": "bamboohr",
+      "domains": ["bamboohr.com"],
+      "manifestPatterns": [
+        "https://*.bamboohr.com/*"
+      ]
+    },
+    {
+      "id": "jobvite",
+      "classifiedHost": null,
+      "domains": ["jobvite.com"],
+      "manifestPatterns": [
+        "https://jobs.jobvite.com/*"
+      ]
+    },
+    {
+      "id": "taleo",
+      "classifiedHost": "taleo",
+      "domains": ["taleo.net", "oraclecloud.com"],
+      "manifestPatterns": [
+        "https://*.taleo.net/*",
+        "https://*.oraclecloud.com/*"
+      ]
+    },
+    {
+      "id": "rippling",
+      "classifiedHost": "rippling",
+      "domains": ["rippling-ats.com", "rippling.com"],
+      "manifestPatterns": [
+        "https://*.rippling-ats.com/*",
+        "https://*.rippling.com/*"
+      ]
+    },
+    {
+      "id": "successfactors",
+      "classifiedHost": "successfactors",
+      "domains": ["successfactors.com", "successfactors.eu", "sapsf.com", "sapsf.eu"],
+      "manifestPatterns": [
+        "https://*.successfactors.com/*",
+        "https://*.successfactors.eu/*",
+        "https://*.sapsf.com/*",
+        "https://*.sapsf.eu/*"
+      ]
+    }
+  ]
+}

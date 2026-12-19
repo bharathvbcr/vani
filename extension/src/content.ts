@@ -35,7 +35,7 @@ import {
   buildSuggestRequest, runJob, runSuggest,
 } from "./suggestjob";
 import type { AttachResumeReply, CaptureReply, DraftResponse, FillReply, ScanReply, PageToBackground } from "./messages";
-import { FILL_BUSY, contentListener, fillClaimHeld, fillInvokedByHolder } from "./frames";
+import { FILL_BUSY, contentListener, fillClaimHeld, fillInvokedByHolder, findVisibleCrossOriginIframes } from "./frames";
 import { FILLING, NO_FIELDS_TEXT, type OwnFill, createFillPhase, createPanelFill, ownOf, replyOf, stillFilling, totalsOf, totalsText } from "./fillpanel";
 import { unreadSite } from "./jobsites";
 import { getLinkedInDetailReader, isLinkedInJobPage } from "./linkedin-host";
@@ -275,6 +275,7 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
   lastRelevance = relevance;
   const repeatApply = shouldLookupRow ? vaniRepeatApply() : undefined;
   const formNote = shouldLookupRow ? vaniFormNote() : undefined;
+  const crossOriginIframes = window.top === window ? findVisibleCrossOriginIframes(document, location.href) : [];
 
   return {
     bankUnreadable: b === null,
@@ -282,12 +283,14 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
       fields: coverage.found,
       matched: coverage.known,
       host: location.hostname,
+      origin: location.origin,
       disabled,
       coverage,
       audit,
       relevance,
       ...(repeatApply ? { repeatApply } : {}),
       ...(formNote ? { formNote } : {}),
+      ...(crossOriginIframes.length > 0 ? { crossOriginIframes } : {}),
       portal,
       job,
     },

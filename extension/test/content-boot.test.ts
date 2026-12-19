@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { ATS_MANIFEST_PATTERNS } from "../src/ats_hosts_gen";
 import { BOOT_ATTEMPTS, type BootWindow, bootContent, coveredByParent } from "../src/content-boot";
 import { checkSender, checkToBackground, senderContext } from "../src/messages";
 
@@ -357,7 +358,8 @@ describe("manifest bootstrap invariants", () => {
     expect(cs.js).toEqual(["content-boot.js"]);
     expect(cs.run_at).toBe("document_idle");
     expect(cs.all_frames).toBe(true);
-    expect(cs.matches.length).toBe(18); // the 12 original ATS hosts plus EU Greenhouse and SuccessFactors (#147)
+    expect(cs.matches.length).toBe(ATS_MANIFEST_PATTERNS.length);
     expect(manifest.host_permissions).toEqual(cs.matches);
+    expect(manifest.host_permissions).toEqual([...ATS_MANIFEST_PATTERNS]);
   });
 });

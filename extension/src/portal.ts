@@ -42,6 +42,57 @@ export interface QueryableDoc {
   querySelectorAll(sel: string): ArrayLike<unknown>;
 }
 
+const MAX_PORTAL_NODES = 2000;
+const MAX_PORTAL_DEPTH = 6;
+const INTERACTIVE_SEL = 'input, select, textarea, [role="textbox"], [role="combobox"], [role="listbox"], [contenteditable="true"]';
+const NON_TEXT_INPUT_TYPES = new Set(["hidden", "submit", "button", "reset", "image"]);
+
+interface PortalNode {
+  localName?: string;
+  tagName?: string;
+  tag?: string;
+  shadowRoot?: QueryableDoc | null;
+  getAttribute?(name: string): string | null;
+  matches?(sel: string): boolean;
+}
+
+function isInteractiveControl(el: PortalNode): boolean {
+  const tag = (el.localName ?? el.tagName ?? el.tag ?? "").toLowerCase();
+  if (tag === "input") {
+    const t = (el.getAttribute?.("type") ?? "text").toLowerCase();
+    return !NON_TEXT_INPUT_TYPES.has(t);
+  }
+  return true;
+}
+
+/**
+ * Bounded light-DOM + open shadow-DOM inspection for application controls.
+ * Never called on `unreadSite` domains (step 0 in `detectPortal` returns first).
+ */
+function scanPortalControls(root: QueryableDoc | null): { interactive: number; hasFile: boolean; hasSubmit: boolean; hasForm: boolean } {
+  const stats = { interactive: 0, hasFile: false, hasSubmit: false, hasForm: false };
+  if (!root?.querySelectorAll) return stats;
+  let scanned = 0;
+
+  const inspectRoot = (r: QueryableDoc, depth: number): void => {
+    if (r.querySelector?.("form") !== null) stats.hasForm = true;
+    if (r.querySelector?.("input[type=file]") !== null) stats.hasFile = true;
+    if (r.querySelector?.("form button[type=submit]") !== null) stats.hasSubmit = true;
+    for (const el of Array.from(r.querySelectorAll(INTERACTIVE_SEL)) as PortalNode[]) {
+      if (isInteractiveControl(el)) stats.interactive++;
+    }
+    if (depth >= MAX_PORTAL_DEPTH) return;
+    const all = Array.from(r.querySelectorAll("*")) as PortalNode[];
+    for (const el of all) {
+      if (++scanned > MAX_PORTAL_NODES) return;
+      if (el.shadowRoot) inspectRoot(el.shadowRoot, depth + 1);
+    }
+  };
+
+  inspectRoot(root, 0);
+  return stats;
+}
+
 /**
  * Whether a Workday page lists postings. A careers site's name is the tenant's own ("UTstaff",
  * "External_Careers"), so a listing is told by what it is not: on myworkdayjobs.com every path
@@ -342,12 +393,14 @@ export function detectPortal(
     };
   }
 
-  // Generic Job Board detection
+  // Generic Job Board vs Form-less SPA / Shadow DOM ATS detection
+  const listingLinks = qa("a[href*='/job/'], a[href*='/careers/'], a[href*='/position/'], [class*='job-card'], [class*='job-listing']").length;
   const isLikelyBoard =
-    path.includes("/jobs") || path.includes("/careers") || path.includes("/search") ||
-    qa("a[href*='/job/'], a[href*='/careers/'], a[href*='/position/'], [class*='job-card'], [class*='job-listing']").length >= 3;
+    path.includes("/jobs") || path.includes("/careers") || path.includes("/search") || listingLinks >= 3;
+  const controls = scanPortalControls(currentDoc);
+  const hasAppControls = controls.hasFile || controls.hasSubmit || (controls.interactive >= 3 && listingLinks < 3);
 
-  if (isLikelyBoard && !q("input[type=file], form button[type=submit]")) {
+  if (isLikelyBoard && !hasAppControls) {
     return {
       id: "job_board",
       name: "Job Listings Board",
@@ -362,10 +415,8 @@ export function detectPortal(
     };
   }
 
-  // Generic ATS detection
-  const hasForm = q("form") !== null;
-  const hasInputs = qa("input, select, textarea").length >= 3;
-  if (hasForm && hasInputs) {
+  // Generic ATS detection (including form-less SPAs and open shadow DOM portals)
+  if (controls.interactive >= 3) {
     return {
       id: "generic_ats",
       name: "Career Application",

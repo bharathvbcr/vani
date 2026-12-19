@@ -105,7 +105,7 @@ When you configure boards for `vanid` ingestion, Vani sends read-only HTTP reque
 | `dc` | Dice | `mcp.dice.com/mcp` |
 | `ad` | Adzuna | `api.adzuna.com` |
 
-## Browser Extension Host Permissions (18)
+## Browser Extension Host Permissions (24)
 
 The Chrome and Safari WebExtension requests content-script access only for the following ATS host patterns (plus `activeTab` when you invoke it on another page):
 
@@ -118,11 +118,17 @@ The Chrome and Safari WebExtension requests content-script access only for the f
 - `https://jobs.ashbyhq.com/*`
 - `https://*.myworkdayjobs.com/*`
 - `https://*.myworkdaysite.com/*`
+- `https://*.myworkday.com/*`
+- `https://*.workday.com/*`
 - `https://jobs.smartrecruiters.com/*`
 - `https://apply.workable.com/*`
 - `https://*.icims.com/*`
 - `https://*.bamboohr.com/*`
 - `https://jobs.jobvite.com/*`
+- `https://*.taleo.net/*`
+- `https://*.oraclecloud.com/*`
+- `https://*.rippling-ats.com/*`
+- `https://*.rippling.com/*`
 - `https://*.successfactors.com/*`
 - `https://*.successfactors.eu/*`
 - `https://*.sapsf.com/*`

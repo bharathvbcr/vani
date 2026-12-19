@@ -558,11 +558,18 @@ export function checkToContent(m: unknown): { msg: ToContent } | { error: string
   return check<ToContent>(TO_CONTENT, m);
 }
 
+/** Visible cross-origin http(s) iframe found in a top document (for blocked-frame diagnostics). */
+export interface CrossOriginIframe {
+  origin: string;
+  url: string;
+}
+
 /** `fields`/`matched` are kept for older callers; `coverage` is the full breakdown. */
 export interface ScanReply {
   fields: number;
   matched: number;
   host: string;
+  origin?: string;
   disabled: boolean;
   coverage?: Coverage;
   audit?: FormAuditReport;
@@ -573,6 +580,7 @@ export interface ScanReply {
   formNote?: string;
   portal?: PortalInfo;
   job?: JobInfo;
+  crossOriginIframes?: CrossOriginIframe[];
 }
 /**
  * Why a frame's fill ended: it filled (or found nothing to), it had no form field at all, it could not read the saved answers, or
@@ -619,9 +627,25 @@ export function isCaptureReply(r: unknown): r is CaptureReply {
   return isRecord(r) && COUNTS.every(k => isCount(r[k])) && (r.unchanged === undefined || isCount(r.unchanged)) && (r.skippedFull === undefined || isCount(r.skippedFull)) && (r.stored === undefined || isStoredRows(r.stored)) && (r.refused === undefined || (typeof r.refused === "string" && r.refused.length <= 500));
 }
 
+const isHttpUrl = (x: unknown): x is string => {
+  if (typeof x !== "string" || x.length === 0 || x.length > 2048) return false;
+  try {
+    const u = new URL(x);
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch {
+    return false;
+  }
+};
+
+const isCrossOriginIframes = (x: unknown): x is CrossOriginIframe[] =>
+  Array.isArray(x) && x.length <= 32 &&
+  x.every(item => isRecord(item) && optOrigin(item.origin) && typeof item.origin === "string" && isHttpUrl(item.url));
+
 export function isScanReply(r: unknown): r is ScanReply {
   return isRecord(r) && isCount(r.fields) && isCount(r.matched) && typeof r.host === "string" && typeof r.disabled === "boolean" &&
-    (r.coverage === undefined || isRecord(r.coverage));
+    optOrigin(r.origin) &&
+    (r.coverage === undefined || isRecord(r.coverage)) &&
+    (r.crossOriginIframes === undefined || isCrossOriginIframes(r.crossOriginIframes));
 }
 
 /** Structural keys whose values are identifiers, metadata, or URLs rather than free-text page content. */

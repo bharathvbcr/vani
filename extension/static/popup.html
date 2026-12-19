@@ -834,6 +834,8 @@
   #applied[hidden] { display: none; }
   #applied-text { font-weight: 600; font-size: 12px; flex: 1; color: var(--text); }
   .banner-actions { display: flex; gap: 6px; flex: none; }
+  .blocked-frames { background: var(--rev-bg); border-color: var(--rev-border); margin-bottom: var(--s3); }
+  .blocked-frames-actions { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s2); }
   .native-host-banner {
     display: flex;
     flex-direction: column;
@@ -1677,6 +1679,13 @@
         <button id="applied-yes" class="primary sm">Mark applied</button>
         <button id="applied-no" class="sm">Not now</button>
       </div>
+    </div>
+
+    <!-- Blocked Cross-Origin Iframe Notice -->
+    <div id="blocked-frames" class="card blocked-frames" hidden>
+      <h2 class="card-title">Embedded application frame</h2>
+      <p id="blocked-frames-text" class="card-note"></p>
+      <div id="blocked-frames-actions" class="blocked-frames-actions"></div>
     </div>
 
     <!-- Portal Adaptation Banner -->

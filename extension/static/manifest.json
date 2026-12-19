@@ -10,7 +10,12 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
-  "permissions": ["storage", "unlimitedStorage", "activeTab", "scripting"],
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "activeTab",
+    "scripting"
+  ],
   "host_permissions": [
     "https://boards.greenhouse.io/*",
     "https://job-boards.greenhouse.io/*",
@@ -21,11 +26,17 @@
     "https://jobs.ashbyhq.com/*",
     "https://*.myworkdayjobs.com/*",
     "https://*.myworkdaysite.com/*",
+    "https://*.myworkday.com/*",
+    "https://*.workday.com/*",
     "https://jobs.smartrecruiters.com/*",
     "https://apply.workable.com/*",
     "https://*.icims.com/*",
     "https://*.bamboohr.com/*",
     "https://jobs.jobvite.com/*",
+    "https://*.taleo.net/*",
+    "https://*.oraclecloud.com/*",
+    "https://*.rippling-ats.com/*",
+    "https://*.rippling.com/*",
     "https://*.successfactors.com/*",
     "https://*.successfactors.eu/*",
     "https://*.sapsf.com/*",
@@ -43,7 +54,9 @@
   },
   "commands": {
     "fill-form": {
-      "suggested_key": { "default": "Alt+Shift+F" },
+      "suggested_key": {
+        "default": "Alt+Shift+F"
+      },
       "description": "Fill this application form from saved answers"
     }
   },
@@ -59,17 +72,25 @@
         "https://jobs.ashbyhq.com/*",
         "https://*.myworkdayjobs.com/*",
         "https://*.myworkdaysite.com/*",
+        "https://*.myworkday.com/*",
+        "https://*.workday.com/*",
         "https://jobs.smartrecruiters.com/*",
         "https://apply.workable.com/*",
         "https://*.icims.com/*",
         "https://*.bamboohr.com/*",
         "https://jobs.jobvite.com/*",
+        "https://*.taleo.net/*",
+        "https://*.oraclecloud.com/*",
+        "https://*.rippling-ats.com/*",
+        "https://*.rippling.com/*",
         "https://*.successfactors.com/*",
         "https://*.successfactors.eu/*",
         "https://*.sapsf.com/*",
         "https://*.sapsf.eu/*"
       ],
-      "js": ["content-boot.js"],
+      "js": [
+        "content-boot.js"
+      ],
       "run_at": "document_idle",
       "all_frames": true
     }
