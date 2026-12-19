@@ -223,10 +223,10 @@ func TestDropClass(t *testing.T) {
 		want string
 	}{
 		{dropped("k", "title", "role_fit", "mismatch_domain"), "title:role_fit"},
-		{dropped("k", "liquid/d1-ultra", "seniority", "staff_plus"), "liquid/d1-ultra:seniority"},
+		{dropped("k", "liquid/d1-ultra", "seniority", "staff_plus"), "model:seniority"},
 		{dropped("k", "", "seniority", "manager"), "unknown:seniority"},
 		{dropped("k", "title", "work_mode", "onsite"), "title:other"},
-		{dropped("k", "x`y\n<b>", "role_fit", "mismatch_domain"), "xyb:role_fit"},
+		{dropped("k", "x`y\n<b>", "role_fit", "mismatch_domain"), "model:role_fit"},
 		{rec("k", posting.Digested, "Kept", fit("mismatch_domain")), ""},
 	}
 	for _, c := range cases {

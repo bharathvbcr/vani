@@ -51,6 +51,10 @@ type VisibilityOptions struct {
 	// without a new sighting. Zero means DefaultPartialFreshnessTTL; negative
 	// disables the partial freshness check.
 	PartialFreshnessTTL time.Duration
+	// AbsentDropped is the set of dropped posting keys whose board's clean full
+	// listings have omitted them across their hold window (DroppedLiveness).
+	// SurfaceVisibility returns VisibilityAbsent for a Dropped record in this set.
+	AbsentDropped map[posting.Key]bool
 }
 
 // BoardPrefix extracts the board key prefix (matching sources.Board.KeyPrefix)
@@ -141,6 +145,9 @@ func SurfaceVisibility(r ledger.Record, opts VisibilityOptions) VisibilityReason
 		return VisibilityHeld
 	}
 	if r.MissedRuns > 0 {
+		return VisibilityAbsent
+	}
+	if r.Status == posting.Dropped && len(opts.AbsentDropped) > 0 && opts.AbsentDropped[r.Key] {
 		return VisibilityAbsent
 	}
 	if len(opts.StaleBoards) > 0 {
