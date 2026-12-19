@@ -45,12 +45,15 @@ type Entry struct {
 	Labels     map[string]string `json:"labels"`
 	TextSHA256 string            `json:"text_sha256,omitempty"`
 	LabeledAt  time.Time         `json:"labeled_at"`
-	// Source and PSelect belong to a would_apply label (see WouldApply): the
-	// sampling stratum the posting was drawn from ("decile:10",
-	// "dropped:title:role_fit") or SourceManual, and the posting's inclusion
-	// probability in that draw. A triage-slot label carries neither.
-	Source  string  `json:"source,omitempty"`
-	PSelect float64 `json:"p_select,omitempty"`
+	// Source, PSelect, and DrawPool belong to a would_apply label (see
+	// WouldApply): the sampling stratum the posting was drawn from
+	// ("decile:10", "dropped:title:role_fit") or SourceManual, the posting's
+	// inclusion probability in that draw, and the stratum's unlabelled pool
+	// size at draw time (0 for manual or historical labels written before
+	// DrawPool was recorded). A triage-slot label carries none of them.
+	Source   string  `json:"source,omitempty"`
+	PSelect  float64 `json:"p_select,omitempty"`
+	DrawPool int     `json:"draw_pool,omitempty"`
 }
 
 const (
@@ -188,8 +191,8 @@ func validSource(s string) bool {
 func (l Entry) checkSampling() error {
 	_, wa := l.Labels[WouldApply]
 	if !wa {
-		if l.Source != "" || l.PSelect != 0 {
-			return errors.New("eval: source and p_select belong to a would_apply label")
+		if l.Source != "" || l.PSelect != 0 || l.DrawPool != 0 {
+			return errors.New("eval: source, p_select, and draw_pool belong to a would_apply label")
 		}
 		return nil
 	}
@@ -197,13 +200,16 @@ func (l Entry) checkSampling() error {
 		return fmt.Errorf("eval: would_apply label needs a source of at most %d characters from a-z 0-9 _ : - .", maxSourceBytes)
 	}
 	if l.Source == SourceManual {
-		if l.PSelect != 0 {
-			return errors.New("eval: a manual would_apply label has no p_select")
+		if l.PSelect != 0 || l.DrawPool != 0 {
+			return errors.New("eval: a manual would_apply label has no p_select or draw_pool")
 		}
 		return nil
 	}
 	if !(l.PSelect >= MinInclusionProbability && l.PSelect <= 1) { // false for NaN
 		return fmt.Errorf("eval: p_select %v must be in [%g, 1]", l.PSelect, MinInclusionProbability)
+	}
+	if l.DrawPool < 0 {
+		return fmt.Errorf("eval: draw_pool %d must be >= 0", l.DrawPool)
 	}
 	return nil
 }
@@ -295,7 +301,7 @@ func Merge(prev, next Entry) Entry {
 	}
 	if !nextWA {
 		if _, ok := prev.Labels[WouldApply]; ok {
-			out.Source, out.PSelect = prev.Source, prev.PSelect
+			out.Source, out.PSelect, out.DrawPool = prev.Source, prev.PSelect, prev.DrawPool
 		}
 	}
 	keptSlots := false

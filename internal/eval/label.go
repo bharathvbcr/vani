@@ -117,7 +117,7 @@ func LabelAudit(in io.Reader, out io.Writer, picks []AuditPick, recs []ledger.Re
 		if err != nil {
 			return written, err
 		}
-		e := Entry{Key: r.Key, Labels: map[string]string{WouldApply: choice}, TextSHA256: hash, Source: picks[i].Source, PSelect: picks[i].PSelect}
+		e := Entry{Key: r.Key, Labels: map[string]string{WouldApply: choice}, TextSHA256: hash, Source: picks[i].Source, PSelect: picks[i].PSelect, DrawPool: picks[i].DrawPool}
 		if err := s.Put(e); err != nil {
 			return written, err
 		}

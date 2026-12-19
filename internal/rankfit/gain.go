@@ -3,6 +3,7 @@ package rankfit
 import (
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -38,8 +39,29 @@ const (
 type StratumAccuracy struct {
 	Stratum      string  `json:"stratum"`
 	Pairs        int     `json:"pairs"`
+	Items        int     `json:"items,omitempty"`
 	FitAccuracy  float64 `json:"fit_accuracy"`
 	HandAccuracy float64 `json:"hand_accuracy"`
+	GainLo       float64 `json:"gain_lo,omitempty"`
+	GainHi       float64 `json:"gain_hi,omitempty"`
+}
+
+func stratumBootstrapStream(name string) uint64 {
+	switch name {
+	case StratumScored:
+		return 0x73636f726564 // "scored"
+	case StratumDropped:
+		return 0x64726f70706564 // "dropped"
+	case pairMixed:
+		return 0x6d69786564 // "mixed"
+	case pairUnstratified:
+		return 0x756e7374726174 // "unstrat"
+	default:
+		h := fnv.New64a()
+		h.Write([]byte("stratum:"))
+		h.Write([]byte(name))
+		return h.Sum64()
+	}
 }
 
 const (
@@ -115,21 +137,29 @@ func evaluateHeldOut(items []Item, testItems []int, test []pair, weights []float
 	}
 	pos := make(map[int]int, len(testItems))
 	scoredPos := make(map[int]int)
+	droppedPos := make(map[int]int)
+	unstratPos := make(map[int]int)
 	for p, i := range testItems {
 		pos[i] = p
 		if Sampled(items[i].Source) {
 			ev.stratified = true
 		}
-		if items[i].stratum() == StratumScored {
+		switch items[i].stratum() {
+		case StratumScored:
 			scoredPos[i] = ev.scoredItems
 			ev.scoredItems++
+		case StratumDropped:
+			droppedPos[i] = len(droppedPos)
+		case "":
+			unstratPos[i] = len(unstratPos)
 		}
 	}
 	names := map[string]int{}
 	var strata []StratumAccuracy
 	var sw, sf, sh []float64 // per stratum: weight, fit credit, hand credit
 	hp := make([]heldPair, 0, len(test))
-	var scoredHP []heldPair
+	stratumPairs := map[string][]pair{}
+	stratumHP := map[string][]heldPair{}
 	var totW, totF, totH float64
 	for _, p := range test {
 		wi, li := &items[p.win], &items[p.lose]
@@ -166,9 +196,10 @@ func evaluateHeldOut(items []Item, testItems []int, test []pair, weights []float
 		totW += h.w
 		totF += h.w * h.fit
 		totH += h.w * h.hand
+		stratumPairs[name] = append(stratumPairs[name], p)
+		stratumHP[name] = append(stratumHP[name], h)
 		if name == StratumScored {
 			ev.scoredPairs++
-			scoredHP = append(scoredHP, heldPair{a: scoredPos[p.win], b: scoredPos[p.lose], w: h.w, fit: h.fit, hand: h.hand})
 		}
 	}
 	if !(totW > 0) || !finiteAll(totW, totF, totH) {
@@ -193,19 +224,59 @@ func evaluateHeldOut(items []Item, testItems []int, test []pair, weights []float
 		}
 		return 0
 	})
-	ev.strata = strata
 
 	var err error
 	ev.gainLo, ev.gainHi, err = bootstrapGain(len(testItems), hp, seed, 0x626f6f747374) // "bootst"
 	if err != nil {
 		return heldOutEval{}, err
 	}
-	if ev.stratified && ev.scoredPairs > 0 {
-		ev.scoredGainLo, ev.scoredGainHi, err = bootstrapGain(ev.scoredItems, scoredHP, seed, 0x73636f726564) // "scored"
+	for i := range strata {
+		name := strata[i].Stratum
+		rawPairs := stratumPairs[name]
+		rawHP := stratumHP[name]
+		var itemPos map[int]int
+		switch name {
+		case StratumScored:
+			itemPos = scoredPos
+		case StratumDropped:
+			itemPos = droppedPos
+		case pairUnstratified:
+			itemPos = unstratPos
+		default:
+			present := make(map[int]bool, len(testItems))
+			for _, p := range rawPairs {
+				present[p.win] = true
+				present[p.lose] = true
+			}
+			itemPos = make(map[int]int, len(present))
+			for _, itemIdx := range testItems {
+				if present[itemIdx] {
+					itemPos[itemIdx] = len(itemPos)
+				}
+			}
+		}
+		nItems := len(itemPos)
+		strata[i].Items = nItems
+		remapped := make([]heldPair, len(rawPairs))
+		for j, p := range rawPairs {
+			remapped[j] = heldPair{
+				a:    itemPos[p.win],
+				b:    itemPos[p.lose],
+				w:    rawHP[j].w,
+				fit:  rawHP[j].fit,
+				hand: rawHP[j].hand,
+			}
+		}
+		lo, hi, err := bootstrapGain(nItems, remapped, seed, stratumBootstrapStream(name))
 		if err != nil {
 			return heldOutEval{}, err
 		}
+		strata[i].GainLo, strata[i].GainHi = lo, hi
+		if name == StratumScored && ev.stratified && ev.scoredPairs > 0 {
+			ev.scoredGainLo, ev.scoredGainHi = lo, hi
+		}
 	}
+	ev.strata = strata
 	ev.bootstrapSamples = BootstrapResamples
 	return ev, nil
 }

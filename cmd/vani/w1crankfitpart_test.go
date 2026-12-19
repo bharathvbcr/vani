@@ -31,7 +31,7 @@ func TestW1cRankfitPlattKeepsSharesAndSpared(t *testing.T) {
 	_, stateDir := setup(t)
 	fixedNow(t)
 	mustCode(t, 0, "init")
-	seedEval(t, stateDir, 220)
+	seedEvalPlatt(t, stateDir, 600)
 	old := w1cHandSet(t, stateDir)
 
 	mustCode(t, 0, "rankfit", "--part", "platt")
