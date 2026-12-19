@@ -108,7 +108,9 @@ export type PageToBackground =
   /** Explicit submit did not show confirmation within the wait window; keep the tab locked until cleared or expired. */
   | { type: "submitUnconfirmed"; attemptId?: string }
   /** Clear an unconfirmed submit lock for the sender's tab (applicant edited a field or navigated), or release a pending lock on pre-click abort. */
-  | { type: "submitClear"; abort?: boolean; attemptId?: string };
+  | { type: "submitClear"; abort?: boolean; attemptId?: string }
+  /** One-shot ATS credential request from macOS Keychain for the sender's verified exact origin; never cached in browser storage. */
+  | { type: "credentialGet" };
 
 /**
  * What the popup, or an extension page opened in a tab, sends. Only these senders may name a page (a URL) or a
@@ -304,6 +306,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   submitConfirm: m => optAttemptId(m.attemptId),
   submitUnconfirmed: m => optAttemptId(m.attemptId),
   submitClear: m => optBool(m.abort) && optAttemptId(m.attemptId),
+  credentialGet: () => true,
   vaultStatus: () => true,
   vaultEnable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
   vaultUnlock: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
@@ -474,6 +477,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   submitConfirm: PAGE,
   submitUnconfirmed: PAGE,
   submitClear: PAGE,
+  credentialGet: PAGE,
   vaultStatus: POPUP,
   vaultEnable: POPUP,
   vaultUnlock: POPUP,
@@ -518,6 +522,19 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
     let pageOrigin: string | null = null;
     try { pageOrigin = new URL(msg.page.url).origin; } catch { /* refused below */ }
     if (pageOrigin === null || ctx.origin === null || pageOrigin !== ctx.origin) return refuse("ingestJobs page.url is not on the sender's origin");
+  }
+  if (msg.type === "credentialGet") {
+    if (ctx.origin === null) return refuse("credentialGet requires an http(s) origin");
+    let u: URL;
+    try { u = new URL(ctx.origin); } catch { return refuse("credentialGet requires an http(s) origin"); }
+    if (u.protocol !== "http:" && u.protocol !== "https:") return refuse("credentialGet requires an http(s) origin");
+    if (ctx.kind === "subframe") {
+      let topOrigin: string | null = null;
+      try { topOrigin = new URL(ctx.tabURL ?? "").origin; } catch { /* refused below */ }
+      if (topOrigin === null || topOrigin !== ctx.origin) {
+        return refuse("credentialGet is refused for cross-origin subframes");
+      }
+    }
   }
   return null;
 }

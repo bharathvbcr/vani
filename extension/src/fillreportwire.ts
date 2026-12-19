@@ -89,7 +89,7 @@ export const BANDS = ["high", "mid", "low"] as const;
 export const MEANING_STATES = ["none", "ran", "down", "timeout"] as const;
 export const VIAS: readonly MatchVia[] = ["signature", "autocomplete", "label", "intent", "fuzzy"];
 export const SUBMIT_OUTCOMES = ["confirmed", "blocked", "unconfirmed", "aborted", "error"] as const;
-export const SUBMIT_GATES = ["off", "audit", "controls", "readback", "cover", "unconfirmed", "pending"] as const;
+export const SUBMIT_GATES = ["off", "audit", "controls", "readback", "cover", "unconfirmed", "pending", "captcha", "mfa", "signin"] as const;
 export const CONFIRM_VIAS = ["mutation", "poll", "url", "redirect", "none"] as const;
 
 export type Trigger = typeof TRIGGERS[number];

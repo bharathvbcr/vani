@@ -1473,3 +1473,50 @@ export function tooltip(doc: Document, badgeText: string, text: string, tone: Ba
   el.append(badge(doc, badgeText, tone), make(doc, "p", "", text));
   return el;
 }
+
+export interface GateNoticeOptions {
+  blocker: "captcha" | "mfa" | "signin";
+  origin?: string;
+  note?: string;
+  onRequestKeychain?: () => void;
+  onDismiss?: () => void;
+  isTrusted?: (ev: Event) => boolean;
+}
+
+/**
+ * In-page handoff card shown when a CAPTCHA, MFA prompt, or ATS sign-in wall pauses autofill.
+ * For sign-in walls, displays the exact page origin and requires a trusted user click before
+ * requesting credentials from the Mac Keychain broker. Never clicks Sign In or Submit.
+ */
+export function gateNotice(doc: Document, o: GateNoticeOptions): HTMLElement {
+  const origin = o.origin ? clip(o.origin, 128) : "";
+  const title = o.blocker === "captcha"
+    ? "CAPTCHA gate"
+    : o.blocker === "mfa"
+      ? "MFA verification"
+      : "Sign-in wall";
+  const body = o.note
+    ? clip(o.note)
+    : o.blocker === "captcha"
+      ? "Autofill paused: complete the CAPTCHA manually, then resume."
+      : o.blocker === "mfa"
+        ? "Autofill paused: complete multi-factor verification manually, then resume."
+        : origin
+          ? `Autofill paused on ${origin}. Request saved credentials from Mac Keychain or sign in manually.`
+          : "Autofill paused: sign in manually, then resume autofill.";
+  const el = make(doc, "div", "card notice");
+  const head = make(doc, "div", "card-head");
+  head.append(make(doc, "h3", "card-title", title), badge(doc, o.blocker, "rev"));
+  el.append(head, make(doc, "p", "", body));
+  const trusted = o.isTrusted ?? ((ev: Event) => ev.isTrusted === true);
+  const actions = make(doc, "div", "card-actions");
+  if (o.blocker === "signin" && o.onRequestKeychain) {
+    actions.append(button(doc, "primary sm", "Fill from Mac Keychain", o.onRequestKeychain, trusted));
+  }
+  if (o.onDismiss) {
+    actions.append(button(doc, "sm", "Dismiss", o.onDismiss));
+  }
+  if (actions.childNodes.length > 0) el.append(actions);
+  return el;
+}
+

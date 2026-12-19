@@ -2,6 +2,7 @@
 // Allows applicants to immediately spot what is missing before submitting and jump to it.
 import type { FieldRef } from "./extract";
 import type { FieldInfo } from "./types";
+import type { GateBlocker } from "./gatedetect";
 import { LIGHT_TOKENS } from "./tokens";
 import { overLimit } from "./guards";
 import { visibleText } from "./iframes";
@@ -26,6 +27,8 @@ export interface FormAuditReport {
   missed: MissedFilling[];
   fileMissing: boolean;
   isReadyToSubmit: boolean;
+  /** Active page gate (CAPTCHA, MFA, or sign-in wall) blocking submission. */
+  blocker?: GateBlocker;
 }
 
 // Uploads the page took and then cleared. A widget that sends the file itself (Ashby's submit rows) empties the input
@@ -301,7 +304,7 @@ function overValue(ref: FieldRef): { limit: number; length: number } | null {
 }
 
 /** Audit all fields from a form scan and compile a missed fillings report. */
-export function auditForm(refs: FieldRef[]): FormAuditReport {
+export function auditForm(refs: FieldRef[], opts?: { blocker?: GateBlocker | null }): FormAuditReport {
   const missed: MissedFilling[] = [];
   let fileMissing = false;
 
@@ -376,12 +379,14 @@ export function auditForm(refs: FieldRef[]): FormAuditReport {
     }
   });
 
+  const blocker = opts?.blocker ?? undefined;
   return {
     totalFields: refs.length,
     missedCount: missed.length,
     missed,
     fileMissing,
-    isReadyToSubmit: missed.length === 0,
+    isReadyToSubmit: missed.length === 0 && !blocker,
+    ...(blocker ? { blocker } : {}),
   };
 }
 

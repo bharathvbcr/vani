@@ -37,7 +37,8 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
                 let agent = XPCAgentClient()
                 return NativeProtocol.prepare(message, store: try BankStore.shared(), source: .safari,
                                               agent: agent, jobs: agent, canOpenResume: true,
-                                              similar: agent, contacts: agent)
+                                              similar: agent, contacts: agent,
+                                              credentials: KeychainCredentialBroker())
             } catch {
                 return .reply(["error": String(describing: error)])
             }
