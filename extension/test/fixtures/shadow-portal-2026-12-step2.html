@@ -1,0 +1,63 @@
+<!-- Synthetic declarative open shadow DOM Step-2 fixture (careers.shadow-ui.example), created 2026-12-19. Scripts, remote URLs, CSRF tokens, and personal data omitted. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>ShadowUI Careers - Principal Frontend Engineer (Step 2)</title>
+</head>
+<body>
+  <main class="shadow-host-page">
+    <h1>Additional Questions &amp; Disclosures</h1>
+    <div id="shadow-step2-host">
+      <template shadowrootmode="open">
+        <form id="shadow-step2-form" action="#" method="post" data-eval-widget='{"kind":"rerender-check"}'>
+          <div class="field">
+            <label for="sh-notice">Required transition notice window</label>
+            <input id="sh-notice" name="noticeWindow" type="text" value="">
+          </div>
+          <div class="field">
+            <label for="sh-start-availability">How soon could you join our team?</label>
+            <input id="sh-start-availability" name="startAvailability" type="text" value="">
+          </div>
+          <div class="field">
+            <label for="sh-arb">Arbitration Agreement<span aria-hidden="true">*</span></label>
+            <select id="sh-arb" name="arbitrationAgreement" required>
+              <option value="">Select...</option>
+              <option value="I agree">I agree</option>
+              <option value="I do not agree">I do not agree</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="sh-ai-policy">AI policy for applications<span aria-hidden="true">*</span></label>
+            <select id="sh-ai-policy" name="aiPolicyConsent" required>
+              <option value="">Select...</option>
+              <option value="Yes">Yes</option>
+              <option value="No">No</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="sh-sig-date">Signature date</label>
+            <input id="sh-sig-date" name="signatureDate" type="date" value="">
+          </div>
+          <div class="field">
+            <label for="sh-privacy-consent">
+              <input id="sh-privacy-consent" name="privacyConsent" type="checkbox" value="Yes" required>
+              I acknowledge the candidate privacy notice
+            </label>
+          </div>
+          <div class="field">
+            <label for="sh-gender">Gender</label>
+            <select id="sh-gender" name="gender">
+              <option value="">Select...</option>
+              <option value="Female">Female</option>
+              <option value="Male">Male</option>
+              <option value="Decline to self-identify">Decline to self-identify</option>
+            </select>
+          </div>
+          <button type="submit" id="sh-submit-btn">Submit Application</button>
+        </form>
+      </template>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,0 +1,59 @@
+<!-- Synthetic unknown corporate career site Step-2 fixture (careers.acme-corp.example), created 2026-12-19. Scripts, remote URLs, CSRF tokens, and personal data omitted. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Corp Careers - Staff Platform Engineer (Step 2)</title>
+</head>
+<body>
+  <main class="career-application">
+    <h1>Additional Questions &amp; Disclosures</h1>
+    <form id="generic-careers-step2-form" action="#" method="post" data-eval-widget='{"kind":"rerender-check"}'>
+      <div class="field">
+        <label for="gc-lang">Which programming language do you primarily build systems in?</label>
+        <input id="gc-lang" name="primaryLanguage" type="text" value="">
+      </div>
+      <div class="field">
+        <label for="gc-start-availability">How soon could you join our team?</label>
+        <input id="gc-start-availability" name="startAvailability" type="text" value="">
+      </div>
+      <div class="field">
+        <label for="gc-arb">Arbitration Agreement<span aria-hidden="true">*</span></label>
+        <select id="gc-arb" name="arbitrationAgreement" required>
+          <option value="">Select...</option>
+          <option value="I agree">I agree</option>
+          <option value="I do not agree">I do not agree</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="gc-ai-policy">AI policy for applications<span aria-hidden="true">*</span></label>
+        <select id="gc-ai-policy" name="aiPolicyConsent" required>
+          <option value="">Select...</option>
+          <option value="Yes">Yes</option>
+          <option value="No">No</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="gc-sig-date">Signature date</label>
+        <input id="gc-sig-date" name="signatureDate" type="date" value="">
+      </div>
+      <div class="field">
+        <label for="gc-privacy-consent">
+          <input id="gc-privacy-consent" name="privacyConsent" type="checkbox" value="Yes" required>
+          I acknowledge the candidate privacy notice
+        </label>
+      </div>
+      <div class="field">
+        <label for="gc-gender">Gender</label>
+        <select id="gc-gender" name="gender">
+          <option value="">Select...</option>
+          <option value="Female">Female</option>
+          <option value="Male">Male</option>
+          <option value="Decline to self-identify">Decline to self-identify</option>
+        </select>
+      </div>
+      <button type="submit" id="gc-submit-btn">Submit Application</button>
+    </form>
+  </main>
+</body>
+</html>

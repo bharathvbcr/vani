@@ -197,3 +197,107 @@ describe("dropzone hydrator: Delete clears the attachment", () => {
     }
   });
 });
+
+describe("declarative widget shim: rerender-check, conditional-reveal, and step-next", () => {
+  beforeAll(() => installGlobals());
+  afterAll(() => restoreGlobals());
+
+  test("rerender-check clears transient DOM writes that omit input/change events while preserving committed writes", () => {
+    const doc = new FDocument();
+    const form = doc.el("form", { "data-eval-widget": JSON.stringify({ kind: "rerender-check" }) });
+    const transient = doc.el("input", { id: "t1", name: "transientField", type: "text" }) as FInput;
+    const committed = doc.el("input", { id: "c1", name: "committedField", type: "text" }) as FInput;
+    form.append(transient, committed);
+    doc.body.append(form);
+    const g = globalThis as Record<string, unknown>;
+    const prevDoc = g.document;
+    const prevWin = g.window;
+    const win: Record<string, unknown> = {};
+    g.document = doc;
+    g.window = win;
+    try {
+      new Function(WIDGET_SHIM_JS)();
+      // Transient mutation without events: should be wiped by simulated framework re-render.
+      transient.value = "TransientVal";
+      // Proper mutation with input + change events: should survive re-render.
+      committed.value = "CommittedVal";
+      committed.dispatchEvent(new FEvent("input", { bubbles: true }));
+      committed.dispatchEvent(new FEvent("change", { bubbles: true }));
+
+      const runCheck = win.__vaniEvalRerenderCheck as () => { checked: number; cleared: number; clearedFields: string[] };
+      expect(typeof runCheck).toBe("function");
+      const summary = runCheck();
+      expect(summary.checked).toBe(2);
+      expect(summary.cleared).toBe(1);
+      expect(summary.clearedFields).toEqual(["transientField"]);
+      expect(transient.value).toBe("");
+      expect(committed.value).toBe("CommittedVal");
+    } finally {
+      g.document = prevDoc;
+      g.window = prevWin;
+    }
+  });
+
+  test("conditional-reveal unhides and re-hides dependent container when controlling select changes", () => {
+    const doc = new FDocument();
+    const sel = doc.el("select", {
+      id: "reloc",
+      "data-eval-widget": JSON.stringify({ kind: "conditional-reveal", targetId: "dep-wrap", whenValues: ["Yes"] }),
+    }) as FInput;
+    const dep = doc.el("div", { id: "dep-wrap", hidden: "" });
+    dep.hidden = true;
+    doc.body.append(sel, dep);
+    const g = globalThis as Record<string, unknown>;
+    const prevDoc = g.document;
+    const prevWin = g.window;
+    g.document = doc;
+    g.window = {};
+    try {
+      new Function(WIDGET_SHIM_JS)();
+      expect(dep.hidden).toBe(true);
+      sel.value = "Yes";
+      sel.dispatchEvent(new FEvent("change", { bubbles: true }));
+      expect(dep.hidden).toBe(false);
+      sel.value = "No";
+      sel.dispatchEvent(new FEvent("change", { bubbles: true }));
+      expect(dep.hidden).toBe(true);
+    } finally {
+      g.document = prevDoc;
+      g.window = prevWin;
+    }
+  });
+
+  test("step-next navigates via location.assign or reveals targetPanel without firing submit", () => {
+    const doc = new FDocument();
+    const panel1 = doc.el("div", { id: "step-1-panel" });
+    const panel2 = doc.el("div", { id: "step-2-panel", hidden: "" });
+    panel2.hidden = true;
+    const btnPanel = doc.el("button", {
+      type: "button",
+      "data-eval-widget": JSON.stringify({ kind: "step-next", targetPanel: "step-2-panel", hidePanel: "step-1-panel" }),
+    });
+    const btnHref = doc.el("button", {
+      type: "button",
+      "data-eval-widget": JSON.stringify({ kind: "step-next", href: "/eval/demo/step/2" }),
+    });
+    panel1.append(btnPanel, btnHref);
+    doc.body.append(panel1, panel2);
+    const assigned: string[] = [];
+    const g = globalThis as Record<string, unknown>;
+    const prevDoc = g.document;
+    const prevWin = g.window;
+    g.document = doc;
+    g.window = { location: { assign: (u: string) => assigned.push(u) } };
+    try {
+      new Function(WIDGET_SHIM_JS)();
+      btnPanel.dispatchEvent(new FEvent("click", { bubbles: true }));
+      expect(panel1.hidden).toBe(true);
+      expect(panel2.hidden).toBe(false);
+      btnHref.dispatchEvent(new FEvent("click", { bubbles: true }));
+      expect(assigned).toEqual(["/eval/demo/step/2"]);
+    } finally {
+      g.document = prevDoc;
+      g.window = prevWin;
+    }
+  });
+});
