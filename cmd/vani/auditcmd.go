@@ -20,6 +20,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/rankfit"
 )
 
 // maxAuditQuota bounds each quota of one audit draw.
@@ -682,6 +683,9 @@ type auditJSON struct {
 	// prefilter, draw) and its wall time: a draw near the app's timeout says
 	// where the time went. A failed draw replies {"error"} alone.
 	Timings []auditPhaseJSON `json:"timings"`
+	// Readiness is the shared per-backend, per-slot, and weight-fit readiness
+	// summary. When Blind is true, backend and stratum details are omitted.
+	Readiness *rankfit.Readiness `json:"readiness,omitempty"`
 }
 
 type auditPickJSON struct {
@@ -743,8 +747,17 @@ func (e *env) cmdAudit(args []string) error {
 		return err
 	}
 	d, err := e.drawAudit(o, *seed, *labels)
+	var readiness *rankfit.Readiness
+	if err == nil {
+		if rd, rderr := e.buildReadiness(d.b.snap.Records, d.done); rderr == nil {
+			if *blind {
+				rd = rd.BlindView()
+			}
+			readiness = &rd
+		}
+	}
 	if *asJSON { // a failure is {"error"} on stdout, as every --json command reports it
-		out := auditJSON{Seed: *seed, Blind: *blind, Picks: []auditPickJSON{}, Strata: []auditStratumJSON{}, Skipped: []string{}, Timings: []auditPhaseJSON{}}
+		out := auditJSON{Seed: *seed, Blind: *blind, Picks: []auditPickJSON{}, Strata: []auditStratumJSON{}, Skipped: []string{}, Timings: []auditPhaseJSON{}, Readiness: readiness}
 		if err == nil {
 			out.Seed = d.seed
 			out.Timings = append(out.Timings, d.timings...)
@@ -780,6 +793,9 @@ func (e *env) cmdAudit(args []string) error {
 	}
 	if len(d.picks) == 0 {
 		fmt.Fprintln(e.stdout, "nothing to audit: no unlabelled postings in the scored, dropped, closed, engineering, disagreement or yes-neighbour pools")
+		if readiness != nil {
+			fmt.Fprint(e.stdout, readiness.SummaryLines())
+		}
 		return nil
 	}
 	q := d.q
@@ -796,6 +812,9 @@ func (e *env) cmdAudit(args []string) error {
 	if d.pfSeen > 0 { // a capped sample: say how much it stands for
 		fmt.Fprintf(e.stdout, "  pre-ledger drops this week: %d kept in the sample of the %d the runs reported (cap %d a week)\n",
 			d.pfWeek, d.pfSeen, pipeline.DefaultPrefilterSamplePerWeek)
+	}
+	if readiness != nil {
+		fmt.Fprint(e.stdout, readiness.SummaryLines())
 	}
 	if *list {
 		for _, p := range d.picks {

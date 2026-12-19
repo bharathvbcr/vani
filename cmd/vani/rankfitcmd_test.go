@@ -33,7 +33,7 @@ func TestRankfitRefusesBelowThresholds(t *testing.T) {
 
 	o, e := mustCode(t, 1, "rankfit")
 	for _, want := range []string{
-		"could not run: platt needs 100 judged postings for at least one backend, has 23",
+		"could not run: platt needs 100 judged postings for at least one backend, has 45",
 		"could not run: weight fit needs 150 usable audit judgments, has 0",
 		"nothing written",
 	} {
@@ -62,9 +62,11 @@ func TestRankfitDryRunPrintsCounts(t *testing.T) {
 	seedEval(t, stateDir, 45)
 	o, _ := mustCode(t, 0, "rankfit", "--dry-run")
 	for _, want := range []string{
-		"platt d1-ultra: 22 judged postings (would refuse: 22 of 100)",
-		"platt jev: 23 judged postings (would refuse: 23 of 100)",
-		"weight fit: 0 usable audit judgments (would refuse: 0 of 150)",
+		"legacy primary readings normalized (jev -> d1-ultra): 23",
+		"platt d1-3-ultra: 0 judged postings (would refuse: 0 of 100, deficit 100)",
+		"platt d1-ultra: 45 judged postings (would refuse: 45 of 100, deficit 55)",
+		"slot work_mode: 45/100 judged postings (would refuse: 45/100, deficit 55)",
+		"weight fit: 0 usable audit judgments (would refuse: 0 of 150, deficit 150)",
 		"dry run: nothing fitted or written",
 	} {
 		if !strings.Contains(o, want) {
@@ -104,10 +106,10 @@ func TestRankfitPlattWritesACalibrationAndJobsUsesIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.Shares != nil || len(f.Calibration) != 2 {
-		t.Fatalf("file %+v, want two calibrations and no shares", f)
+	if f.Shares != nil || len(f.Calibration) != 1 {
+		t.Fatalf("file %+v, want one merged calibration (d1-ultra) and no shares", f)
 	}
-	for _, b := range []string{"d1-ultra", "jev"} {
+	for _, b := range []string{"d1-ultra"} {
 		if f.Calibration[b].UsesP {
 			t.Errorf("%s: every p is .9, yet the fit claims a slope on p", b)
 		}

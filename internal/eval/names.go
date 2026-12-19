@@ -64,13 +64,19 @@ func sparedLevel(levels []string, v string) bool {
 	return false
 }
 
-// primary returns the name a slot's recorded primary backend is reported
+// Primary returns the name a slot's recorded primary backend is reported
 // under, and whether it was mapped from the legacy name.
-func (n Names) primary(recorded string) (string, bool) {
+func (n Names) Primary(recorded string) (string, bool) {
 	if recorded == LegacyOpenRouterName && n.OpenRouter != "" && n.OpenRouter != LegacyOpenRouterName {
 		return LegacyOpenRouterModel, true
 	}
 	return recorded, false
+}
+
+// primary returns the name a slot's recorded primary backend is reported
+// under, and whether it was mapped from the legacy name.
+func (n Names) primary(recorded string) (string, bool) {
+	return n.Primary(recorded)
 }
 
 // probability names the backend whose recorded probabilities the threshold
