@@ -117,6 +117,10 @@ type Answer struct {
 	// "answered". They are informational and never authoritative: nothing may
 	// act on them, and DropPolicy must ignore them.
 	Shadow map[string]SlotReading `json:"shadow,omitempty"`
+	// Uncacheable marks an answer that must not be stored in ReadCache (for
+	// example when escalation hit max_per_run and returned an un-escalated
+	// primary answer). Transient in-process signal only; never serialized.
+	Uncacheable bool `json:"-"`
 }
 
 // Backend is one decision model.

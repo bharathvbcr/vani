@@ -61,9 +61,9 @@ func TestRelevanceReportsDropCandidateAgreementWithoutLabels(t *testing.T) {
 	}
 }
 
-// A cloud shadow is labelled by its backend and the model it ran on, from the
-// config (the ledger records only the backend name "llm"); a local shadow keeps
-// its own model-bearing name and no "d3-mini" is ever invented.
+// Legacy "llm" rows without triage.<slot>.shadow_model are never stamped with
+// the currently configured llm.triage_model (they show as legacy unattributed),
+// while rows with a recorded shadow_model display that recorded model.
 func TestRelevanceLabelsTheCloudShadowByBackendAndModel(t *testing.T) {
 	cfgPath, state := setup(t)
 	mustCode(t, 0, "init")
@@ -79,8 +79,11 @@ func TestRelevanceLabelsTheCloudShadowByBackendAndModel(t *testing.T) {
 	seedDropCandidateBy(t, state, "gh:a:1", "mismatch_domain", cfg.Decide.DecisionName(), "llm")
 	seedDropCandidateBy(t, state, "gh:a:2", "strong_fit", cfg.Decide.DecisionName(), "llm")
 	o, _ := mustCode(t, 0, "relevance")
-	if !strings.Contains(o, "| role_fit | llm (claude-haiku-5-5) | 2 | 0 | 2 | 1/2 = 50%") {
-		t.Errorf("shadow not labelled by backend and model:\n%s", o)
+	if !strings.Contains(o, "| role_fit | llm (legacy unattributed) | 2 | 0 | 2 | 1/2 = 50%") {
+		t.Errorf("legacy unattributed llm row not labelled as legacy unattributed:\n%s", o)
+	}
+	if strings.Contains(o, "llm (claude-haiku-5-5)") {
+		t.Errorf("legacy row without shadow_model must not be stamped with current llm.triage_model:\n%s", o)
 	}
 	if strings.Contains(o, "d3-mini") {
 		t.Errorf("report names a local model that did not run:\n%s", o)

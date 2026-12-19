@@ -415,6 +415,9 @@ func (w *wired) runOnce(ctx context.Context) error {
 			w.mu.Lock()
 			w.advance = &rep
 			w.mu.Unlock()
+			if runner.DrainShadow != nil {
+				runner.DrainShadow(ctx)
+			}
 			w.warnShadowNotes(runner)
 		},
 		Backfill: func(ctx context.Context) {
@@ -764,6 +767,13 @@ func (w *wired) startRun(ctx context.Context, advance bool) (*egress.Client, *pi
 		stop()
 		return nil, nil, nil, err
 	}
+	prevStop := stop
+	stop = func() {
+		if runner.DrainShadow != nil {
+			runner.DrainShadow(context.Background())
+		}
+		prevStop()
+	}
 	return d, runner, stop, nil
 }
 
@@ -857,6 +867,9 @@ func (w *wired) pollInbox(ctx context.Context) (err error) {
 	protect := w.markProtector()
 	runner.Protect = protect
 	_, err = pipeline.Advance(ctx, w.advancePlan(kindInbox, runner.Policy, protect), pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
+	if runner.DrainShadow != nil {
+		runner.DrainShadow(ctx)
+	}
 	w.warnShadowNotes(runner)
 	if err != nil {
 		st.Error = err.Error()

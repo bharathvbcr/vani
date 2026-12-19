@@ -311,6 +311,9 @@ func (e *env) evalNames() (eval.Names, error) {
 	if live, _, _ := rankWeights(cfg); live != nil {
 		n.UseDomainFit = live.UseDomainFit
 	}
+	for _, r := range cfg.DropRules {
+		n.DropRules = append(n.DropRules, eval.DropRuleSpec{Slot: r.Slot, Values: r.Values, MinP: r.MinOpenRouterProb})
+	}
 	return n, nil
 }
 

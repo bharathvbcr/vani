@@ -23,13 +23,32 @@ func TestTriageModelIDTracksWhatAReadingDependsOn(t *testing.T) {
 	if id != triageModelID(base) {
 		t.Fatal("model id is not stable")
 	}
+	ggufPath := t.TempDir() + "/model.gguf"
+	if err := os.WriteFile(ggufPath, []byte("gguf-v1-weights"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	belowA, belowB := 0.5, 0.35
+	maxA, maxB := 200, 50
 	changes := map[string]func(c *config.Config){
 		"openrouter model": func(c *config.Config) { c.Decide.OpenRouterModel = "other/model" },
 		"llm model":        func(c *config.Config) { c.LLM.Model = "other" },
+		"llm triage model": func(c *config.Config) { c.LLM.TriageModel = "haiku-triage" },
 		"llm provider":     func(c *config.Config) { c.LLM.Provider = "anthropic" },
 		"target summary":   func(c *config.Config) { c.TargetSummary = "data engineering" },
 		"lappi shadow":     func(c *config.Config) { c.Decide.Lappi = &config.Lappi{} },
 		"lappi primary":    func(c *config.Config) { c.Decide.Lappi = &config.Lappi{Primary: true} },
+		"escalate enabled": func(c *config.Config) {
+			c.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &belowA, MaxPerRun: &maxA}
+		},
+		"escalate below_p": func(c *config.Config) {
+			c.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &belowB, MaxPerRun: &maxA}
+		},
+		"escalate max_run": func(c *config.Config) {
+			c.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &belowA, MaxPerRun: &maxB}
+		},
+		"local gguf server": func(c *config.Config) {
+			c.Decide.Local = &config.Local{Model: "d3", Server: &config.LocalServer{ModelPath: ggufPath}}
+		},
 	}
 	seen := map[string]string{id: "base"}
 	for name, mut := range changes {
@@ -40,6 +59,17 @@ func TestTriageModelIDTracksWhatAReadingDependsOn(t *testing.T) {
 			t.Errorf("%s gives the same model id as %s: %s", name, prev, got)
 		}
 		seen[got] = name
+	}
+	// Updating the GGUF checkpoint bytes at the same model_path must change triageModelID.
+	cLocal := base
+	cLocal.Decide.Local = &config.Local{Model: "d3", Server: &config.LocalServer{ModelPath: ggufPath}}
+	idV1 := triageModelID(cLocal)
+	if err := os.WriteFile(ggufPath, []byte("gguf-v2-retrained-weights"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	idV2 := triageModelID(cLocal)
+	if idV1 == idV2 {
+		t.Fatalf("modifying local GGUF checkpoint did not change triageModelID: %s", idV1)
 	}
 }
 

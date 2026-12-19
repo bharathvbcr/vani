@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/decide"
@@ -66,9 +67,19 @@ func (d *dropShadower) Decide(ctx context.Context, q decide.Question) (decide.An
 	if err != nil || ctx.Err() != nil {
 		return a, err
 	}
+	return d.ShadowAnswer(ctx, q, a), nil
+}
+
+// ShadowAnswer asks the shadow about every drop-candidate slot in an already
+// obtained primary answer a (used both by Decide and on ReadCache hits). It
+// only ever adds to Answer.Shadow and never alters primary Slots or the drop.
+func (d *dropShadower) ShadowAnswer(ctx context.Context, q decide.Question, a decide.Answer) decide.Answer {
+	if ctx.Err() != nil {
+		return a
+	}
 	slots := d.candidates(q, a)
 	if len(slots) == 0 {
-		return a, nil
+		return a
 	}
 	d.cands.Add(int64(len(slots)))
 	sub := q
@@ -84,13 +95,14 @@ func (d *dropShadower) Decide(ctx context.Context, q decide.Question) (decide.An
 		if !ok {
 			rd = decide.SlotReading{Reading: decide.Unavailable, Detail: "missing_slot;backend=" + d.name}
 		}
+		rd.Detail = pipeline.TagShadowMode(rd.Detail, config.ShadowModeDropCandidates)
 		if rd.Reading == decide.Answered {
 			d.answered.Add(1)
 		}
 		shadow[s.Name] = rd
 	}
 	a.Shadow = shadow
-	return a, nil
+	return a
 }
 
 // candidates are q's triage slots the policy would drop on given a, with no
