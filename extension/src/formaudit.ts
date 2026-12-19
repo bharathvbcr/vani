@@ -37,6 +37,7 @@ const MAX_UPLOAD_FIELDS = 128;
 let uploadedEls = new WeakSet<Element>();
 const uploadedFields = new Map<string, Element>();
 const watchedDocs = new WeakSet<Document>();
+let activeUploadStep = "";
 
 const UPLOAD_CONTAINER_SEL = ".file-upload, [data-automation-id*='file'], [class*='upload'], [class*='dropzone'], fieldset, [role='group']";
 const UPLOAD_PREVIEW_SEL = ".attached-document, .file-name, [data-automation-id*='file-upload-item'], [class*='uploaded'], [class*='file-preview']";
@@ -58,7 +59,7 @@ function fieldIdentity(name: string, automationId: string): string | null {
 }
 
 function pageFieldKey(el: Element | undefined, id: string): string {
-  return `${currentPage(el)}\t${id}`;
+  return activeUploadStep ? `${currentPage(el)}\t${activeUploadStep}\t${id}` : `${currentPage(el)}\t${id}`;
 }
 
 function inputIdentity(el: Element): string | null {
@@ -80,10 +81,16 @@ function remember(el: Element): void {
   if (uploadedFields.size > MAX_UPLOAD_FIELDS) uploadedFields.delete(uploadedFields.keys().next().value as string);
 }
 
+/** Update the active step identifier used to scope remembered file uploads on same-URL SPAs. */
+export function setUploadStep(stepId: string): void {
+  activeUploadStep = stepId.slice(0, 128);
+}
+
 /** Clear remembered file uploads (e.g. on SPA route change or between tests). */
 export function resetUploadedFields(): void {
   uploadedFields.clear();
   uploadedEls = new WeakSet<Element>();
+  activeUploadStep = "";
   resetUploadsSent();
 }
 
@@ -96,6 +103,12 @@ export function pruneUploadedFields(): void {
     }
   }
   pruneDisconnectedUploads();
+}
+
+/** Prune disconnected uploads and scope subsequent uploads to the new step on a confirmed same-URL step transition. */
+export function onStepUploadTransition(stepId?: string): void {
+  pruneUploadedFields();
+  if (stepId !== undefined) setUploadStep(stepId);
 }
 
 /** Whether `el` (or its field identity on the current page) has a tracked upload that has not been cleared or reset. */

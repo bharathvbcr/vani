@@ -17,6 +17,7 @@ import { fieldDigest, pendingDiff } from "./capture";
 import type { CaptureReply } from "./messages";
 import { isFinalSubmit } from "./applied";
 import { comboWrapperOf, composedContains } from "./domwidget";
+import { detectPortal } from "./portal";
 import { PROMPT_POPUP, isPromptInput, popupInput } from "./workdayprompt";
 
 /**
@@ -151,7 +152,110 @@ export interface Tracker {
   retract(field: FieldInfo): void;
   pendingCount(): number;
   observedRoots(): number;
+  /** Lightweight, PII-free signature of the current portal step and form structure. */
+  stepSignature(): string;
+  /** Re-evaluate whether the DOM has transitioned to a new step on the same URL. */
+  checkStep(): boolean;
   dispose(): void;
+}
+
+const MAX_STEP_SIG_FIELDS = 64;
+const STEP_SIG_SEL = "input:not([type='hidden']), select, textarea, [role='radiogroup']";
+
+export interface StepSnapshot {
+  portalId: string;
+  stepKey: string;
+  fieldKeys: ReadonlySet<string>;
+  signature: string;
+}
+
+function fnv1a32(input: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+function fieldStructuralKey(el: Element): string {
+  const tag = (el.localName || el.tagName || "").toLowerCase();
+  const type = tag === "input" ? ((el as HTMLInputElement).type || el.getAttribute?.("type") || "text").toLowerCase() : "";
+  const name = ((el as HTMLInputElement).name || el.getAttribute?.("name") || "").trim().slice(0, 40);
+  const id = (el.id || el.getAttribute?.("id") || "").trim().slice(0, 40);
+  const auto = (
+    el.getAttribute?.("data-automation-id")
+    ?? el.getAttribute?.("data-qa")
+    ?? el.getAttribute?.("data-testid")
+    ?? ""
+  ).trim().slice(0, 40);
+  const aria = (el.getAttribute?.("aria-label") ?? "").replace(/\s+/g, " ").trim().slice(0, 32);
+  return `${tag}:${type}|${name}|${id}|${auto}|${aria}`;
+}
+
+/**
+ * Capture a bounded, local-first, PII-free snapshot of the current step from portal metadata
+ * and structural form field identities (never reading field values).
+ */
+export function captureStepSnapshot(doc: Document | null | undefined, href?: string): StepSnapshot {
+  let portalId = "general";
+  let stepKey = "";
+  try {
+    const portal = detectPortal(doc ?? null, href);
+    portalId = portal.id;
+    if (portal.stepInfo) {
+      stepKey = `${portal.stepInfo.currentStep}/${portal.stepInfo.totalSteps}:${(portal.stepInfo.stepName ?? "").slice(0, 48)}`;
+    }
+  } catch {
+    // Minimal mock documents may not support every query; keep safe defaults.
+  }
+
+  const keys = new Set<string>();
+  try {
+    if (doc && typeof doc.querySelectorAll === "function") {
+      const nodes = Array.from(doc.querySelectorAll(STEP_SIG_SEL)).slice(0, MAX_STEP_SIG_FIELDS);
+      for (const el of nodes) {
+        if (!el || typeof el !== "object") continue;
+        const k = fieldStructuralKey(el);
+        if (k) keys.add(k);
+      }
+    }
+  } catch {
+    // Ignore selector errors in minimal test mocks.
+  }
+
+  const sorted = [...keys].sort();
+  const digest = sorted.length > 0 ? fnv1a32(sorted.join("\n")) : "empty";
+  return {
+    portalId,
+    stepKey,
+    fieldKeys: keys,
+    signature: `${portalId}|${stepKey}|${digest}`,
+  };
+}
+
+/** Lightweight, PII-free step signature for scoping per-step state on same-URL SPAs. */
+export function computeStepSignature(doc: Document | null | undefined, href?: string): string {
+  return captureStepSnapshot(doc, href).signature;
+}
+
+/**
+ * Decide whether two same-URL step snapshots represent a confirmed step transition.
+ * Triggers when portal step metadata changes, or when the active form control set swaps out
+ * (Jaccard overlap < 0.5) so adding a conditional field or repeater row does not false-trigger.
+ */
+export function isStepTransition(prev: StepSnapshot, next: StepSnapshot): boolean {
+  if (prev.signature === next.signature) return false;
+  if (prev.stepKey !== next.stepKey && (prev.stepKey !== "" || next.stepKey !== "")) {
+    return true;
+  }
+  if (prev.fieldKeys.size === 0 || next.fieldKeys.size === 0) return false;
+  let shared = 0;
+  for (const k of prev.fieldKeys) {
+    if (next.fieldKeys.has(k)) shared++;
+  }
+  const union = prev.fieldKeys.size + next.fieldKeys.size - shared;
+  return union > 0 && shared / union < 0.5;
 }
 
 function controlLabel(t: Element): string {
@@ -202,6 +306,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     }
   };
   let lastUrl = splitUrl(win.location.href);
+  let lastStep = captureStepSnapshot(d.doc, win.location.href);
   let chain: Promise<unknown> = Promise.resolve();
   const clock = d.clock ?? REAL_CLOCK;
   let commitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -801,8 +906,8 @@ export function createTracker(d: TrackerDeps): Tracker {
   let lastGesture = Number.NEGATIVE_INFINITY;
   const GESTURE_MS = 1000;
   const gestured = (): boolean => clock.now() - lastGesture <= GESTURE_MS;
-  /** A route or hash change: saved as before, and reported as a step with its classified transition reason. */
-  const routeChanged = (reason: "route change" | "hash change" = "route change"): void => {
+  /** A route, hash, or same-URL step change: saved as before, and reported as a step with its classified transition reason. */
+  const routeChanged = (reason: "route change" | "hash change" | "step change" = "route change"): void => {
     void flush(reason);
     try { d.onStep?.(reason); } catch { /* a reporting failure must not stop the capture */ }
   };
@@ -820,21 +925,41 @@ export function createTracker(d: TrackerDeps): Tracker {
     }, ms);
   }
 
-  function checkRoute(href = win.location.href): void {
+  function checkRoute(href = win.location.href): boolean {
     const next = splitUrl(href);
     if (next.route !== lastUrl.route) {
       lastUrl = next;
+      lastStep = captureStepSnapshot(d.doc, href);
       routeChanged("route change");
+      return true;
     } else if (next.hash !== lastUrl.hash) {
       lastUrl = next;
+      lastStep = captureStepSnapshot(d.doc, href);
       routeChanged("hash change");
+      return true;
     }
+    return false;
+  }
+
+  function checkStep(href = win.location.href): boolean {
+    const next = captureStepSnapshot(d.doc, href);
+    if (isStepTransition(lastStep, next)) {
+      lastStep = next;
+      routeChanged("step change");
+      return true;
+    }
+    // Keep lastStep current for non-transition incremental additions (e.g. repeater rows)
+    // only when stepKey is unchanged and the field set grew from empty.
+    if (lastStep.fieldKeys.size === 0 && next.fieldKeys.size > 0) {
+      lastStep = next;
+    }
+    return false;
   }
 
   function fireDom(): void {
     clock.clearTimer(domTimer);
     domFirst = null;
-    checkRoute();
+    if (!checkRoute()) checkStep();
     d.onDom?.();
   }
 
@@ -1008,6 +1133,8 @@ export function createTracker(d: TrackerDeps): Tracker {
     retract(field) { pending.delete(keyOf(field)); },
     pendingCount: () => pending.size,
     observedRoots: () => observers.size,
+    stepSignature: () => lastStep.signature,
+    checkStep: () => checkStep(),
     dispose() {
       disposed = true;
       offPass();
