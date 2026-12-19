@@ -3255,18 +3255,23 @@ function resetForStep(reason: string): void {
   if (isRoute || reason === "step change") {
     if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
     clearSubmitUnconfirmed();
-    resumeOffer.resetForRoute(location.href);
   }
 
   if (isRoute) {
     resetUploadedFields();
-  } else {
+  } else if (reason === "step change") {
     try {
       const snap = computeStepSignature(document, location.href);
       setUploadStepScope(snap.signature);
     } catch {
       pruneUploadedFields();
     }
+  } else {
+    pruneUploadedFields();
+  }
+
+  if (isRoute || reason === "step change") {
+    resumeOffer.resetForRoute(location.href);
   }
 }
 

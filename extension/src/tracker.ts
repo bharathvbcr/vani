@@ -205,9 +205,10 @@ export function createTracker(d: TrackerDeps): Tracker {
   let lastUrl = splitUrl(win.location.href);
   let lastStepSnapshot: StepSnapshot | null = null;
   const readStepSnapshot = (href: string): StepSnapshot | null => {
+    if (!d.onStep) return null;
     try { return computeStepSignature(d.doc, href); } catch { return null; }
   };
-  lastStepSnapshot = readStepSnapshot(win.location.href);
+  if (d.onStep) lastStepSnapshot = readStepSnapshot(win.location.href);
   let chain: Promise<unknown> = Promise.resolve();
   const clock = d.clock ?? REAL_CLOCK;
   let commitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -826,7 +827,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     }, ms);
   }
 
-  function checkRoute(href = win.location.href): void {
+  function checkRoute(href = win.location.href, checkStep = false): void {
     const next = splitUrl(href);
     if (next.route !== lastUrl.route) {
       lastUrl = next;
@@ -840,6 +841,7 @@ export function createTracker(d: TrackerDeps): Tracker {
       routeChanged("hash change");
       return;
     }
+    if (!checkStep || !d.onStep) return;
     const nextSnap = readStepSnapshot(href);
     if (nextSnap) {
       if (isStepTransition(lastStepSnapshot, nextSnap)) {
@@ -854,7 +856,7 @@ export function createTracker(d: TrackerDeps): Tracker {
   function fireDom(): void {
     clock.clearTimer(domTimer);
     domFirst = null;
-    checkRoute();
+    checkRoute(win.location.href, true);
     d.onDom?.();
   }
 
