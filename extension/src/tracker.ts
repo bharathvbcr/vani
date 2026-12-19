@@ -306,7 +306,11 @@ export function createTracker(d: TrackerDeps): Tracker {
     }
   };
   let lastUrl = splitUrl(win.location.href);
-  let lastStep = captureStepSnapshot(d.doc, win.location.href);
+  let lastStep: StepSnapshot | null = d.onStep ? captureStepSnapshot(d.doc, win.location.href) : null;
+  const ensureStep = (href = win.location.href): StepSnapshot => {
+    if (!lastStep) lastStep = captureStepSnapshot(d.doc, href);
+    return lastStep;
+  };
   let chain: Promise<unknown> = Promise.resolve();
   const clock = d.clock ?? REAL_CLOCK;
   let commitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -929,12 +933,12 @@ export function createTracker(d: TrackerDeps): Tracker {
     const next = splitUrl(href);
     if (next.route !== lastUrl.route) {
       lastUrl = next;
-      lastStep = captureStepSnapshot(d.doc, href);
+      if (d.onStep || lastStep) lastStep = captureStepSnapshot(d.doc, href);
       routeChanged("route change");
       return true;
     } else if (next.hash !== lastUrl.hash) {
       lastUrl = next;
-      lastStep = captureStepSnapshot(d.doc, href);
+      if (d.onStep || lastStep) lastStep = captureStepSnapshot(d.doc, href);
       routeChanged("hash change");
       return true;
     }
@@ -943,6 +947,10 @@ export function createTracker(d: TrackerDeps): Tracker {
 
   function checkStep(href = win.location.href): boolean {
     const next = captureStepSnapshot(d.doc, href);
+    if (!lastStep) {
+      lastStep = next;
+      return false;
+    }
     if (isStepTransition(lastStep, next)) {
       lastStep = next;
       routeChanged("step change");
@@ -959,7 +967,7 @@ export function createTracker(d: TrackerDeps): Tracker {
   function fireDom(): void {
     clock.clearTimer(domTimer);
     domFirst = null;
-    if (!checkRoute()) checkStep();
+    if (!checkRoute() && d.onStep) checkStep();
     d.onDom?.();
   }
 
@@ -1133,7 +1141,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     retract(field) { pending.delete(keyOf(field)); },
     pendingCount: () => pending.size,
     observedRoots: () => observers.size,
-    stepSignature: () => lastStep.signature,
+    stepSignature: () => ensureStep().signature,
     checkStep: () => checkStep(),
     dispose() {
       disposed = true;
