@@ -135,8 +135,25 @@ func matchObserved(lbl FieldLabel, observed []ObservedField) (ObservedField, boo
 	return ObservedField{}, false
 }
 
+func widgetKind(lbl FieldLabel) string {
+	return strings.ToLower(strings.TrimSpace(lbl.Widget))
+}
+
 func isComplexWidget(lbl FieldLabel) bool {
-	return strings.TrimSpace(lbl.Widget) != ""
+	return widgetKind(lbl) != ""
+}
+
+func recordWidgetKind(m *StageMetrics, kind string, fillableDelta, correctDelta int) {
+	if kind == "" {
+		return
+	}
+	if m.ComplexWidgetsByKind == nil {
+		m.ComplexWidgetsByKind = make(map[string]WidgetKindMetrics)
+	}
+	cur := m.ComplexWidgetsByKind[kind]
+	cur.Fillable += fillableDelta
+	cur.Correct += correctDelta
+	m.ComplexWidgetsByKind[kind] = cur
 }
 
 // ScoreStage scores observed DOM field states for one portal and stage against ground truth.
@@ -169,8 +186,9 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 				if lbl.Category == CategoryFileUpload {
 					m.FileUploadFillable++
 				}
-				if isComplexWidget(lbl) {
+				if kind := widgetKind(lbl); kind != "" {
 					m.ComplexWidgetFillable++
+					recordWidgetKind(&m, kind, 1, 0)
 				}
 			} else {
 				m.AbstainTotal++
@@ -237,8 +255,9 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 		if lbl.Category == CategoryFileUpload {
 			m.FileUploadFillable++
 		}
-		if isComplexWidget(lbl) {
+		if kind := widgetKind(lbl); kind != "" {
 			m.ComplexWidgetFillable++
+			recordWidgetKind(&m, kind, 1, 0)
 		}
 		if !isFilled {
 			if wantRank := stageRank(lbl.ExpectedStage); wantRank > 0 && stageRank(stage) >= wantRank {
@@ -269,8 +288,9 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 			if lbl.Category == CategoryFileUpload {
 				m.FileUploadCorrect++
 			}
-			if isComplexWidget(lbl) {
+			if kind := widgetKind(lbl); kind != "" {
 				m.ComplexWidgetCorrect++
+				recordWidgetKind(&m, kind, 0, 1)
 			}
 		} else {
 			m.Wrong++
@@ -341,6 +361,12 @@ func finalizeRates(m *StageMetrics) {
 	if m.ComplexWidgetFillable > 0 {
 		m.ComplexWidgetAccuracy = round4(float64(m.ComplexWidgetCorrect) / float64(m.ComplexWidgetFillable))
 	}
+	for kind, wm := range m.ComplexWidgetsByKind {
+		if wm.Fillable > 0 {
+			wm.Accuracy = round4(float64(wm.Correct) / float64(wm.Fillable))
+			m.ComplexWidgetsByKind[kind] = wm
+		}
+	}
 }
 
 func computeAttribution(det, emb, rew StageMetrics) StageAttribution {
@@ -383,6 +409,9 @@ func addMetrics(dst *StageMetrics, src StageMetrics) {
 	dst.ParserDropzoneFilled += src.ParserDropzoneFilled
 	dst.ComplexWidgetFillable += src.ComplexWidgetFillable
 	dst.ComplexWidgetCorrect += src.ComplexWidgetCorrect
+	for kind, wm := range src.ComplexWidgetsByKind {
+		recordWidgetKind(dst, kind, wm.Fillable, wm.Correct)
+	}
 }
 
 // Aggregate computes rolled-up metrics across all portals.

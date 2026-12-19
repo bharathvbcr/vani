@@ -1,0 +1,92 @@
+<!-- Synthetic post-sign-in application Step-2 fixture (apply.northstar-jobs.example), created 2026-12-19. Scripts, remote URLs, CSRF tokens, and personal data omitted. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Northstar Careers - Staff Systems Engineer (Step 2)</title>
+</head>
+<body>
+  <main class="application-flow">
+    <h1>Staff Systems Engineer — Application</h1>
+    <form id="signin-step2-form" action="#" method="post" data-eval-widget='{"kind":"rerender-check"}'>
+      <div class="field">
+        <label for="si-first-name">First Name<span aria-hidden="true">*</span></label>
+        <input id="si-first-name" name="firstName" type="text" autocomplete="given-name" required value="">
+      </div>
+      <div class="field">
+        <label for="si-last-name">Last Name<span aria-hidden="true">*</span></label>
+        <input id="si-last-name" name="lastName" type="text" autocomplete="family-name" required value="">
+      </div>
+      <div class="field">
+        <label for="si-phone">Phone Number</label>
+        <input id="si-phone" name="phone" type="tel" autocomplete="tel" value="">
+      </div>
+      <div class="field">
+        <label id="si-country-label" for="si-country">Country</label>
+        <button id="si-country" type="button" name="country" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="si-country-label" data-eval-widget='{"kind":"listbox","options":["United States","Canada","United Kingdom","Germany","India","Australia"]}'>Select One</button>
+      </div>
+      <div class="field">
+        <label for="si-resume">Resume / CV<span aria-hidden="true">*</span></label>
+        <input id="si-resume" name="resume" type="file" accept=".pdf,.doc,.docx" required data-eval-widget='{"kind":"dropzone","previewMode":"preview","clearInput":false}'>
+      </div>
+      <div class="field">
+        <div role="radiogroup" aria-labelledby="si-spons-label" data-eval-widget='{"kind":"radiogroup"}'>
+          <div id="si-spons-label">Will you now or in the future require visa sponsorship?</div>
+          <div role="radio" aria-checked="false" tabindex="0">Yes</div>
+          <div role="radio" aria-checked="false" tabindex="0">No</div>
+        </div>
+      </div>
+      <div class="field" data-automation-id="formField-startDate">
+        <fieldset>
+          <legend>From<span aria-hidden="true">*</span></legend>
+          <div>
+            <div data-automation-id="dateInputWrapper" role="group" data-eval-widget='{"kind":"split-date"}'>
+              <input id="si-start-month" type="text" role="spinbutton" data-automation-id="dateSectionMonth-input" aria-label="Month" value="">
+              <input id="si-start-year" type="text" role="spinbutton" data-automation-id="dateSectionYear-input" aria-label="Year" value="">
+            </div>
+          </div>
+        </fieldset>
+      </div>
+      <div class="field">
+        <label for="si-lang">Which programming language do you primarily build systems in?</label>
+        <input id="si-lang" name="primaryLanguage" type="text" value="">
+      </div>
+      <div class="field">
+        <label for="si-start-availability">How soon could you join our team?</label>
+        <input id="si-start-availability" name="startAvailability" type="text" value="">
+      </div>
+      <div class="field">
+        <label for="si-arb">Arbitration Agreement<span aria-hidden="true">*</span></label>
+        <select id="si-arb" name="arbitrationAgreement" required>
+          <option value="">Select...</option>
+          <option value="I agree">I agree</option>
+          <option value="I do not agree">I do not agree</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="si-ai-policy">AI policy for applications<span aria-hidden="true">*</span></label>
+        <select id="si-ai-policy" name="aiPolicyConsent" required>
+          <option value="">Select...</option>
+          <option value="Yes">Yes</option>
+          <option value="No">No</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="si-sig-date">Signature date</label>
+        <input id="si-sig-date" name="signatureDate" type="date" value="">
+      </div>
+      <div class="field">
+        <label for="si-privacy-consent">
+          <input id="si-privacy-consent" name="privacyConsent" type="checkbox" value="Yes" required>
+          I acknowledge the candidate privacy notice
+        </label>
+      </div>
+      <div class="field">
+        <label for="si-why">Why Northstar?</label>
+        <textarea id="si-why" name="whyNorthstar"></textarea>
+      </div>
+      <button type="submit" id="si-submit-btn">Submit Application</button>
+    </form>
+  </main>
+</body>
+</html>

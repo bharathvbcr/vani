@@ -145,6 +145,17 @@ export const WIDGET_SHIM_JS = `(() => {
     }
   }
 
+  function getRootFor(el) {
+    const r = el && el.getRootNode ? el.getRootNode() : document;
+    return r && typeof r.getElementById === "function" ? r : document;
+  }
+
+  function findById(el, id) {
+    if (!id) return null;
+    const r = getRootFor(el);
+    return (r.getElementById && r.getElementById(id)) || document.getElementById(id);
+  }
+
   function hydrateRadiogroup(group) {
     if (HYDRATED.has(group)) return;
     HYDRATED.add(group);
@@ -154,6 +165,7 @@ export const WIDGET_SHIM_JS = `(() => {
         for (const other of radios) {
           other.setAttribute("aria-checked", other === r ? "true" : "false");
         }
+        group.dispatchEvent(new Event("change", { bubbles: true }));
       });
     }
   }
@@ -171,7 +183,7 @@ export const WIDGET_SHIM_JS = `(() => {
       input.parentElement;
 
     const listId = desc.listboxId || input.getAttribute("aria-controls") || ("eval-listbox-" + (++seq));
-    let listEl = document.getElementById(listId);
+    let listEl = findById(input, listId);
     if (!listEl && shell) {
       listEl = document.createElement("div");
       listEl.id = listId;
@@ -444,14 +456,16 @@ export const WIDGET_SHIM_JS = `(() => {
     HYDRATED.add(btn);
     const options = Array.isArray(desc.options) ? desc.options : [];
     const listId = desc.listboxId || btn.getAttribute("aria-controls") || ("eval-btn-lb-" + (++seq));
+    const rootNode = getRootFor(btn);
+    const hostContainer = rootNode !== document ? rootNode : document.body;
     const close = () => {
-      const existing = document.getElementById(listId);
+      const existing = findById(btn, listId);
       if (existing) existing.remove();
       btn.setAttribute("aria-expanded", "false");
     };
     btn.addEventListener("click", (e) => {
       e.preventDefault();
-      const existing = document.getElementById(listId);
+      const existing = findById(btn, listId);
       if (existing) {
         close();
         return;
@@ -475,7 +489,7 @@ export const WIDGET_SHIM_JS = `(() => {
         li.addEventListener("click", pick);
         lb.appendChild(li);
       }
-      document.body.appendChild(lb);
+      hostContainer.appendChild(lb);
       btn.setAttribute("aria-controls", listId);
       btn.setAttribute("aria-expanded", "true");
     });
@@ -669,7 +683,157 @@ export const WIDGET_SHIM_JS = `(() => {
     });
   }
 
+  function hydrateStepNext(btn, desc) {
+    if (HYDRATED.has(btn)) return;
+    HYDRATED.add(btn);
+    btn.addEventListener("click", (e) => {
+      if ((btn.getAttribute("type") || "").toLowerCase() !== "submit") {
+        e.preventDefault();
+      }
+      if (typeof desc.href === "string" && desc.href) {
+        window.location.assign(desc.href);
+        return;
+      }
+      if (typeof desc.targetPanel === "string" && desc.targetPanel) {
+        const nextPanel = findById(btn, desc.targetPanel);
+        if (nextPanel) {
+          nextPanel.hidden = false;
+          nextPanel.removeAttribute("aria-hidden");
+          hydrateAll(nextPanel);
+        }
+        if (typeof desc.hidePanel === "string" && desc.hidePanel) {
+          const prevPanel = findById(btn, desc.hidePanel);
+          if (prevPanel) prevPanel.hidden = true;
+        }
+      }
+    });
+  }
+
+  function hydrateConditionalReveal(ctrl, desc) {
+    if (HYDRATED.has(ctrl)) return;
+    HYDRATED.add(ctrl);
+    const targetId = typeof desc.targetId === "string" ? desc.targetId : "";
+    if (!targetId) return;
+    const whenValues = Array.isArray(desc.whenValues)
+      ? desc.whenValues.map((v) => String(v).trim().toLowerCase())
+      : [];
+    const readCurrent = () => {
+      if (ctrl.getAttribute("role") === "radiogroup") {
+        const checked = ctrl.querySelector('[role="radio"][aria-checked="true"]');
+        return checked ? (checked.textContent || "").trim().toLowerCase() : "";
+      }
+      if ("value" in ctrl && typeof ctrl.value === "string") {
+        return ctrl.value.trim().toLowerCase();
+      }
+      return (ctrl.textContent || "").trim().toLowerCase();
+    };
+    const sync = () => {
+      const target = findById(ctrl, targetId);
+      if (!target) return;
+      const cur = readCurrent();
+      const show = whenValues.length > 0 ? whenValues.includes(cur) : cur !== "";
+      target.hidden = !show;
+      if (show) {
+        target.removeAttribute("aria-hidden");
+        hydrateAll(target);
+      }
+    };
+    ctrl.addEventListener("change", sync);
+    ctrl.addEventListener("input", sync);
+    if (ctrl.getAttribute("role") === "radiogroup") {
+      ctrl.addEventListener("click", () => setTimeout(sync, 0));
+    }
+    sync();
+  }
+
+  const RERENDER_CONTAINERS = [];
+  const RERENDER_STATE = new WeakMap();
+
+  function trackRerenderControls(root) {
+    if (!root || !root.querySelectorAll) return;
+    const controls = root.querySelectorAll("input, textarea, select");
+    for (const el of controls) {
+      const tag = el.tagName.toLowerCase();
+      if (tag === "input") {
+        const t = (el.type || "text").toLowerCase();
+        if (t === "file" || t === "hidden" || t === "submit" || t === "button" || t === "reset" || t === "image") {
+          continue;
+        }
+        if (el.getAttribute("role") === "combobox") continue;
+      }
+      if (RERENDER_STATE.has(el)) continue;
+      const isCheckable = tag === "input" && (el.type === "checkbox" || el.type === "radio");
+      const entry = {
+        el,
+        isCheckable,
+        committedValue: el.value || "",
+        committedChecked: isCheckable ? Boolean(el.checked) : false,
+      };
+      RERENDER_STATE.set(el, entry);
+      const record = () => {
+        entry.committedValue = el.value || "";
+        if (isCheckable) entry.committedChecked = Boolean(el.checked);
+      };
+      el.addEventListener("input", record);
+      el.addEventListener("change", record);
+    }
+    for (const host of root.querySelectorAll("*")) {
+      if (host.shadowRoot) trackRerenderControls(host.shadowRoot);
+    }
+  }
+
+  function hydrateRerenderCheck(container) {
+    if (HYDRATED.has(container)) return;
+    HYDRATED.add(container);
+    RERENDER_CONTAINERS.push(container);
+    trackRerenderControls(container);
+  }
+
+  function runRerenderCheck() {
+    let checked = 0;
+    let cleared = 0;
+    const clearedFields = [];
+    const visited = new Set();
+    const walk = (root) => {
+      if (!root || !root.querySelectorAll) return;
+      for (const el of root.querySelectorAll("input, textarea, select")) {
+        if (visited.has(el)) continue;
+        visited.add(el);
+        const state = RERENDER_STATE.get(el);
+        if (!state) continue;
+        checked++;
+        if (state.isCheckable) {
+          if (Boolean(el.checked) !== state.committedChecked) {
+            el.checked = state.committedChecked;
+            cleared++;
+            clearedFields.push(el.name || el.id || "checkbox");
+          }
+        } else if ((el.value || "") !== state.committedValue) {
+          el.value = state.committedValue;
+          cleared++;
+          clearedFields.push(el.name || el.id || "input");
+        }
+      }
+      for (const host of root.querySelectorAll("*")) {
+        if (host.shadowRoot) walk(host.shadowRoot);
+      }
+    };
+    for (const container of RERENDER_CONTAINERS) {
+      if (container && container.isConnected) {
+        trackRerenderControls(container);
+        walk(container);
+      }
+    }
+    const summary = { checked, cleared, clearedFields };
+    const scope = typeof window !== "undefined" ? window : globalThis;
+    scope.__vaniEvalRerenderStats = summary;
+    return summary;
+  }
+
+  (typeof window !== "undefined" ? window : globalThis).__vaniEvalRerenderCheck = runRerenderCheck;
+
   function hydrateAll(root) {
+    if (!root || !root.querySelectorAll) return;
     for (const el of root.querySelectorAll("[data-eval-widget]")) {
       const desc = parseDesc(el);
       if (!desc) continue;
@@ -680,10 +844,17 @@ export const WIDGET_SHIM_JS = `(() => {
       else if (desc.kind === "split-date") hydrateSplitDate(el);
       else if (desc.kind === "repeater") hydrateRepeater(el, desc);
       else if (desc.kind === "dropzone") hydrateDropzone(el, desc);
+      else if (desc.kind === "step-next") hydrateStepNext(el, desc);
+      else if (desc.kind === "conditional-reveal") hydrateConditionalReveal(el, desc);
+      else if (desc.kind === "rerender-check") hydrateRerenderCheck(el);
     }
     // Also activate any standard ARIA radiogroup that did not carry an explicit descriptor.
     for (const group of root.querySelectorAll('[role="radiogroup"]')) {
       hydrateRadiogroup(group);
+    }
+    // Recurse into declarative or open shadow roots.
+    for (const host of root.querySelectorAll("*")) {
+      if (host.shadowRoot) hydrateAll(host.shadowRoot);
     }
   }
 
@@ -821,6 +992,35 @@ function hasAttr(node: FlatNode, attr: string): boolean {
     if (attrs[i] === attr) return true;
   }
   return false;
+}
+
+function getAttr(node: FlatNode, attr: string): string | undefined {
+  const attrs = node.attributes ?? [];
+  for (let i = 0; i < attrs.length; i += 2) {
+    if (attrs[i] === attr) return attrs[i + 1];
+  }
+  return undefined;
+}
+
+async function findStepNextControl(
+  cdp: Cdp,
+  session: string,
+): Promise<{ backendNodeId: number; desc: { href?: string; targetPanel?: string } } | null> {
+  const { nodes } = await cdp.send("DOM.getFlattenedDocument", { depth: -1, pierce: true }, session) as { nodes: FlatNode[] };
+  for (const n of nodes) {
+    if (n.nodeType !== 1 || hasAttr(n, "hidden")) continue;
+    const raw = getAttr(n, "data-eval-widget");
+    if (!raw || !raw.includes("step-next")) continue;
+    try {
+      const parsed = JSON.parse(raw) as { kind?: string; href?: string; targetPanel?: string };
+      if (parsed.kind === "step-next") {
+        return { backendNodeId: n.backendNodeId, desc: { href: parsed.href, targetPanel: parsed.targetPanel } };
+      }
+    } catch {
+      // Ignore malformed descriptor.
+    }
+  }
+  return null;
 }
 
 async function findPanelButton(cdp: Cdp, session: string, label: string): Promise<FlatNode | null> {
@@ -1275,6 +1475,68 @@ async function main(): Promise<void> {
       return { targetSession: pg, frameSessions: [pg], isIframe: false, expectedUrl: navUrl };
     };
 
+    const advanceToStep = async (
+      prevNav: { targetSession: string; frameSessions: string[]; isIframe: boolean; expectedUrl: string } | null,
+      portal: string,
+      host: string,
+      step: number,
+      isMultiStep: boolean,
+    ): Promise<{ targetSession: string; frameSessions: string[]; isIframe: boolean; expectedUrl: string; submitAttemptedOnTransition: boolean }> => {
+      if (prevNav && step > 1) {
+        const nextCtrl = await findStepNextControl(cdp, prevNav.targetSession);
+        if (nextCtrl) {
+          const isIframe = prevNav.isIframe;
+          const expectedUrl = isIframe
+            ? `https://${host}:${gh.port}/eval/${portal}/step/${step}`
+            : `https://${host}:${gh.port}/eval/${portal}/step/${step}`;
+          await clickBackendNode(cdp, prevNav.targetSession, nextCtrl.backendNodeId);
+
+          if (nextCtrl.desc.href) {
+            // Wait for URL navigation OR detect an accidental form submit event immediately.
+            let submitTriggered = false;
+            await until(async () => {
+              const st = await cdp.eval<{ href: string; ready: boolean; probed: boolean; submitted: boolean }>(
+                prevNav.targetSession,
+                `({ href: location.href, ready: document.readyState === "complete", probed: typeof window.__vaniEvalProbe === "function", submitted: globalThis.__vaniEvalSubmitAttempted === true })`,
+              ).catch(() => null);
+              if (!st) return false;
+              if (st.submitted) {
+                submitTriggered = true;
+                return true;
+              }
+              return st.href === expectedUrl && st.ready && st.probed;
+            }, STEP_MS, `${portal} step ${step} click-driven navigation`);
+            if (submitTriggered) {
+              return { ...prevNav, submitAttemptedOnTransition: true };
+            }
+            if (!isIframe && !hostHasManifestScript(host)) {
+              await cdp.eval(sw, `(async () => {
+                const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+                await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js"] });
+                return true;
+              })()`);
+            }
+            await until(async () => {
+              const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
+              const answered = (scan.answered as Array<{ reply?: { fields?: number } }>) ?? [];
+              return answered.some(a => (a.reply?.fields ?? 0) > 0) && scan;
+            }, STEP_MS, `${portal} step ${step} content script scan after click`);
+            return { targetSession: prevNav.targetSession, frameSessions: prevNav.frameSessions, isIframe, expectedUrl, submitAttemptedOnTransition: false };
+          }
+
+          // In-page panel transition (targetPanel).
+          const submitted = await cdp.eval<boolean>(prevNav.targetSession, `globalThis.__vaniEvalSubmitAttempted === true`);
+          if (submitted) {
+            return { ...prevNav, submitAttemptedOnTransition: true };
+          }
+          await Bun.sleep(100);
+          return { ...prevNav, submitAttemptedOnTransition: false };
+        }
+      }
+      const nav = await navigateAndBoot(portal, host, step, isMultiStep);
+      return { ...nav, submitAttemptedOnTransition: false };
+    };
+
     const probeAllFrames = async (
       frameSessions: string[],
       step?: number,
@@ -1417,6 +1679,7 @@ async function main(): Promise<void> {
       let portalFrameCount = 1;
       let portalIsIframe = false;
 
+      let detPrevNav: { targetSession: string; frameSessions: string[]; isIframe: boolean; expectedUrl: string } | null = null;
       for (const st of stepDefs) {
         await cdp.eval(sw, `(async () => {
           await chrome.storage.local.set({ vaniBank: ${JSON.stringify(detBank)}, vaniBankMerged: "" });
@@ -1431,7 +1694,9 @@ async function main(): Promise<void> {
           await vaniLive.clearSimilarCache();
           return true;
         })()`);
-        const nav = await navigateAndBoot(entry.portal, entry.host, st.step, isMultiStep);
+        const nav = await advanceToStep(detPrevNav, entry.portal, entry.host, st.step, isMultiStep);
+        detPrevNav = nav;
+        detSubmit = detSubmit || nav.submitAttemptedOnTransition;
         portalFrameCount = nav.frameSessions.length;
         portalIsIframe = nav.isIframe;
         requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`), `${entry.portal} step ${st.step} Stage 1 Fill`);
@@ -1461,6 +1726,7 @@ async function main(): Promise<void> {
       const stepFieldCounts: number[] = [];
       let embSubmit = false;
       const embAudit: AuditSummary = { total_fields: 0, missed_count: 0, file_missing: false, is_ready_to_submit: true };
+      let embPrevNav: { targetSession: string; frameSessions: string[]; isIframe: boolean; expectedUrl: string } | null = null;
 
       for (const st of stepDefs) {
         await cdp.eval(sw, `(async () => {
@@ -1476,7 +1742,9 @@ async function main(): Promise<void> {
           await vaniLive.clearSimilarCache();
           return true;
         })()`);
-        const nav = await navigateAndBoot(entry.portal, entry.host, st.step, isMultiStep);
+        const nav = await advanceToStep(embPrevNav, entry.portal, entry.host, st.step, isMultiStep);
+        embPrevNav = nav;
+        embSubmit = embSubmit || nav.submitAttemptedOnTransition;
         requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`), `${entry.portal} step ${st.step} Stage 2 Fill`);
         requireSimilarCallsOk(await cdp.eval<unknown>(sw, `vaniLive.similar.calls`), `${entry.portal} step ${st.step} Stage 2 Fill`);
         await Bun.sleep(150);
@@ -1510,6 +1778,7 @@ async function main(): Promise<void> {
       let mergedRequest: AutofillRequest | null = null;
       let requestError: string | undefined;
       const seenBankKeys = new Set<string>();
+      let rewPrevNav: { targetSession: string; frameSessions: string[]; isIframe: boolean; expectedUrl: string } | null = null;
 
       for (let stepIdx = 0; stepIdx < stepDefs.length; stepIdx++) {
         const st = stepDefs[stepIdx]!;
@@ -1528,7 +1797,9 @@ async function main(): Promise<void> {
           await vaniLive.clearSimilarCache();
           return true;
         })()`);
-        const nav = await navigateAndBoot(entry.portal, entry.host, st.step, isMultiStep);
+        const nav = await advanceToStep(rewPrevNav, entry.portal, entry.host, st.step, isMultiStep);
+        rewPrevNav = nav;
+        rewSubmit = rewSubmit || nav.submitAttemptedOnTransition;
         requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`), `${entry.portal} step ${st.step} Stage 3 Fill`);
         requireSimilarCallsOk(await cdp.eval<unknown>(sw, `vaniLive.similar.calls`), `${entry.portal} step ${st.step} Stage 3 Fill`);
         await Bun.sleep(150);
