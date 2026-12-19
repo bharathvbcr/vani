@@ -45,7 +45,7 @@ const MAX_IDENT = 2000;
  * Stands alone in identifyingWords' list when the bank held more identifying words than MAX_IDENT: nothing can then be
  * checked against all of them, so every non-empty text holds one (holdsIdentifying fails closed). vani's identOverflow.
  */
-const IDENT_OVERFLOW = "\u0000overflow";
+export const IDENT_OVERFLOW = "\u0000overflow";
 const MAX_IDENT_CHARS = 200;
 const MIN_IDENT_CHARS = 3;
 

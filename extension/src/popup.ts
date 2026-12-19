@@ -3032,6 +3032,24 @@ if (supportCopyDiagBtn) {
   };
 }
 
+const supportExportDiagBtn = $("#support-export-diag") as HTMLButtonElement | null;
+if (supportExportDiagBtn) {
+  supportExportDiagBtn.onclick = async () => {
+    supportExportDiagBtn.disabled = true;
+    try {
+      const [t] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const res = await bg<{ ok?: boolean; error?: string; bundle?: { meta?: { portal?: string } } }>({ type: "exportDiagBundle", ...(t?.id !== undefined ? { tabId: t.id } : {}) });
+      if (!res?.ok || !res.bundle) { toast(res?.error || "Could not export diagnostic bundle."); return; }
+      const p = (res.bundle.meta?.portal || "page").replace(/[^a-z0-9_-]/gi, "") || "page";
+      const u = URL.createObjectURL(new Blob([JSON.stringify(res.bundle, null, 2) + "\n"], { type: "application/json" }));
+      const a = document.createElement("a");
+      a.href = u; a.download = `vani-diag-${p}-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+      setTimeout(() => URL.revokeObjectURL(u), 1000);
+      toast("Diagnostic bundle exported locally.");
+    } catch (e) { statusError(e, "Diagnostic export failed"); } finally { supportExportDiagBtn.disabled = false; }
+  };
+}
+
 let retryingNativeHost = false;
 async function retryNativeHostConnection(triggerBtn?: HTMLButtonElement | null): Promise<void> {
   if (retryingNativeHost) return;

@@ -61,6 +61,8 @@ describe("popup.html Support & Feedback card", () => {
     expect(html).toContain("Report a Bug");
     expect(html).toContain('id="support-copy-diag"');
     expect(html).toContain("Copy diagnostics");
+    expect(html).toContain('id="support-export-diag"');
+    expect(html).toContain("Export diagnostic bundle");
     expect(html).toContain("Copies extension version, browser, and active host only.");
     expect(html).toContain('id="support-guide-link"');
     expect(html).toContain(SUPPORT_URLS.supportGuide);
@@ -74,6 +76,7 @@ describe("popup.html Support & Feedback card", () => {
     const list = bankControlsMatch![1]!;
     expect(list).not.toContain("support-bug");
     expect(list).not.toContain("support-copy-diag");
+    expect(list).not.toContain("support-export-diag");
     expect(list).not.toContain("support-guide-link");
     expect(list).not.toContain("support-security-link");
   });
