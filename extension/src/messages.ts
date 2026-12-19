@@ -18,6 +18,7 @@ import { type FillReport, validateFillReport } from "./fillreportwire";
 import type { JobKind } from "./suggestjob";
 import { type IngestJob, type IngestPage, ingestJobsProblem } from "./ingest";
 import { validBudget } from "./nativewait";
+import type { BlockedFrame } from "./optionalhosts";
 
 /** A contacts message by operation; the sender table is keyed by type.op for it. */
 type ContactsMessage =
@@ -161,7 +162,11 @@ export type ExtensionToBackground =
   | { type: "vaultLock" }
   | { type: "vaultDisable"; passphrase: string }
   | { type: "vaultKeepOsDisk" }
-  | { type: "vaultReset"; orphanOnly?: boolean };
+  | { type: "vaultReset"; orphanOnly?: boolean }
+  /** On-demand optional host permissions and dynamic content-script rules (extension popup only). */
+  | { type: "optionalHostList" }
+  | { type: "optionalHostRegister"; origin: string }
+  | { type: "optionalHostRevoke"; origin: string };
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
@@ -311,6 +316,9 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   vaultDisable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
   vaultKeepOsDisk: () => true,
   vaultReset: m => optBool(m.orphanOnly),
+  optionalHostList: () => true,
+  optionalHostRegister: m => typeof m.origin === "string" && m.origin.length > 0 && m.origin.length <= 256,
+  optionalHostRevoke: m => typeof m.origin === "string" && m.origin.length > 0 && m.origin.length <= 256,
 };
 
 /**
@@ -481,6 +489,9 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   vaultDisable: POPUP,
   vaultKeepOsDisk: POPUP,
   vaultReset: POPUP,
+  optionalHostList: POPUP,
+  optionalHostRegister: POPUP,
+  optionalHostRevoke: POPUP,
 };
 
 const KIND_WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
@@ -573,6 +584,8 @@ export interface ScanReply {
   formNote?: string;
   portal?: PortalInfo;
   job?: JobInfo;
+  /** Visible cross-origin HTTPS iframes found in this frame (for detecting unscripted embedded ATS frames). */
+  crossOriginFrames?: BlockedFrame[];
 }
 /**
  * Why a frame's fill ended: it filled (or found nothing to), it had no form field at all, it could not read the saved answers, or
@@ -619,9 +632,15 @@ export function isCaptureReply(r: unknown): r is CaptureReply {
   return isRecord(r) && COUNTS.every(k => isCount(r[k])) && (r.unchanged === undefined || isCount(r.unchanged)) && (r.skippedFull === undefined || isCount(r.skippedFull)) && (r.stored === undefined || isStoredRows(r.stored)) && (r.refused === undefined || (typeof r.refused === "string" && r.refused.length <= 500));
 }
 
+const isBlockedFrame = (x: unknown): x is BlockedFrame =>
+  isRecord(x) && typeof x.origin === "string" && x.origin.length > 0 && x.origin.length <= 256 &&
+  typeof x.src === "string" && x.src.length > 0 && x.src.length <= 2048 &&
+  typeof x.host === "string" && x.host.length > 0 && x.host.length <= 253;
+
 export function isScanReply(r: unknown): r is ScanReply {
   return isRecord(r) && isCount(r.fields) && isCount(r.matched) && typeof r.host === "string" && typeof r.disabled === "boolean" &&
-    (r.coverage === undefined || isRecord(r.coverage));
+    (r.coverage === undefined || isRecord(r.coverage)) &&
+    (r.crossOriginFrames === undefined || (Array.isArray(r.crossOriginFrames) && r.crossOriginFrames.length <= 16 && r.crossOriginFrames.every(isBlockedFrame)));
 }
 
 /** Structural keys whose values are identifiers, metadata, or URLs rather than free-text page content. */

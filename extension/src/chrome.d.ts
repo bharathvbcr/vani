@@ -66,11 +66,32 @@ declare namespace chrome {
     /** The badge text on one tab, so a temporary "PDF" is not cleared over a question that is waiting. */
     getBadgeText(d: { tabId: number }): Promise<string>;
   } | undefined;
+  namespace permissions {
+    interface Permissions {
+      origins?: string[];
+      permissions?: string[];
+    }
+    function request(permissions: Permissions): Promise<boolean>;
+    function contains(permissions: Permissions): Promise<boolean>;
+    function remove(permissions: Permissions): Promise<boolean>;
+    function getAll(): Promise<Permissions>;
+  }
   namespace scripting {
     /** One entry per frame the script ran in; `result` is the function's return value (a returned promise is awaited). */
     interface InjectionResult<T> { frameId: number; result?: T }
+    interface RegisteredContentScript {
+      id: string;
+      matches?: string[];
+      js?: string[];
+      runAt?: "document_start" | "document_end" | "document_idle";
+      allFrames?: boolean;
+      persistAcrossSessions?: boolean;
+    }
     function executeScript(d: { target: { tabId: number; allFrames?: boolean; frameIds?: number[] }; files: string[] }): Promise<InjectionResult<unknown>[]>;
     function executeScript<T>(d: { target: { tabId: number; allFrames?: boolean; frameIds?: number[] }; func: () => T | Promise<T> }): Promise<InjectionResult<T>[]>;
+    function registerContentScripts(scripts: RegisteredContentScript[]): Promise<void>;
+    function unregisterContentScripts(filter?: { ids?: string[] }): Promise<void>;
+    function getRegisteredContentScripts(filter?: { ids?: string[] }): Promise<RegisteredContentScript[]>;
   }
   namespace commands {
     const onCommand: { addListener(cb: (command: string) => void): void };

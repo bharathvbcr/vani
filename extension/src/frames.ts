@@ -22,6 +22,7 @@ import {
   checkToContent, isCaptureReply, isFillReply, isScanReply,
 } from "./messages";
 import type { FillOutcome } from "./fill";
+import type { BlockedFrame } from "./optionalhosts";
 import { checkResumeFile, checkResumeName } from "./resume";
 import { createSessionMapStore } from "./sessionstore";
 
@@ -113,6 +114,33 @@ export interface FanOut<T> {
   busy: number[];
   /** Subset of `failed` that hit the `bounded` reply timeout. */
   timedOut: number[];
+  /** Visible cross-origin HTTPS iframes reported by answered frames that have no live content script in this tab. */
+  blockedFrames?: BlockedFrame[];
+}
+
+/** Collect visible cross-origin iframes from answered ScanReply payloads whose host has no live answering frame. */
+export function collectBlockedFrames<T>(answered: ReadonlyArray<{ frameId: number; reply: T }>): BlockedFrame[] {
+  const liveHosts = new Set<string>();
+  const candidates: BlockedFrame[] = [];
+  for (const { reply } of answered) {
+    if (typeof reply !== "object" || reply === null) continue;
+    const r = reply as Partial<ScanReply>;
+    if (typeof r.host === "string" && r.host.trim() !== "") {
+      liveHosts.add(r.host.trim().toLowerCase().replace(/\.$/, ""));
+    }
+    if (Array.isArray(r.crossOriginFrames)) {
+      for (const bf of r.crossOriginFrames) candidates.push(bf);
+    }
+  }
+  const out: BlockedFrame[] = [];
+  const seen = new Set<string>();
+  for (const bf of candidates) {
+    if (liveHosts.has(bf.host.toLowerCase())) continue;
+    if (seen.has(bf.origin)) continue;
+    seen.add(bf.origin);
+    out.push(bf);
+  }
+  return out;
 }
 
 /** Mid-flight port/channel disconnects (Chrome <102 and Chrome 102+): a listener existed, so never re-inject. */
@@ -304,15 +332,20 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
     const result = await fanOut(await askIds([...probed, ...registered]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
     return { result, probedCount: probed.length };
   };
+  const attachBlocked = (r: FanOut<T>): FanOut<T> => {
+    const blocked = collectBlockedFrames(r.answered);
+    if (blocked.length > 0) r.blockedFrames = blocked;
+    return r;
+  };
   const first = await ask();
-  if (first.result.asked > 0 || excluded.size > 0) return first.result;
+  if (first.result.asked > 0 || excluded.size > 0) return attachBlocked(first.result);
   // A non-idempotent request that a live frame may have taken is never resent; with no frame answering, that is a failure,
   // not an empty success (a Save would otherwise report "Saved 0 answers").
   if (opts.idempotent === false && first.probedCount > 0) throw new Error("the page's frame went away before answering; not resent");
   await bounded(chrome.scripting.executeScript({ target: { tabId: target, allFrames: true }, files: ["content.js"] }), timeoutMs, "starting Vani on the page");
   const second = await ask();
   if (second.result.asked === 0) throw new Error("Vani could not start on this page");
-  return second.result;
+  return attachBlocked(second.result);
 }
 
 // --- the background's per-tab frame list ---------------------------------------------

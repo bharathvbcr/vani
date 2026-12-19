@@ -1598,6 +1598,45 @@
   .support-link:hover {
     text-decoration: underline;
   }
+  .blocked-frame-item {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s2);
+    padding: var(--s2) 0;
+    border-top: 1px solid var(--border);
+  }
+  .blocked-frame-item:first-child {
+    border-top: none;
+    padding-top: 0;
+  }
+  .blocked-frame-host {
+    font-weight: 600;
+    font-size: 12px;
+    word-break: break-all;
+  }
+  .blocked-frame-actions {
+    display: flex;
+    gap: var(--s2);
+    flex-wrap: wrap;
+    margin-top: var(--s1);
+  }
+  .setting-block {
+    padding-top: var(--s2);
+    border-top: 1px solid var(--border);
+  }
+  .granted-site-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s2);
+    padding: 5px 0;
+    font-size: 12px;
+  }
+  .granted-site-origin {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 </style>
 </head>
 <body>
@@ -1688,6 +1727,16 @@
         <span class="badge badge-muted" id="portal-step" style="display:none;"></span>
       </div>
       <div id="portal-tips" class="muted" style="margin-top:5px;font-size:11px;line-height:1.4;"></div>
+    </div>
+
+    <!-- On-demand optional host permission banner for unlisted cross-origin iframes or custom career sites -->
+    <div id="blocked-frames-card" class="card" hidden>
+      <h2 class="card-title">Embedded form access</h2>
+      <p id="blocked-frames-note" class="card-note" role="status" aria-live="polite"></p>
+      <ul id="blocked-frames-list" class="item-list"></ul>
+      <div id="custom-site-grant-row" class="blocked-frame-actions" hidden>
+        <button type="button" id="btn-grant-site" class="sm primary">Always enable on this site</button>
+      </div>
     </div>
 
     <!-- Application form on this page -->
@@ -2093,6 +2142,12 @@
           <div id="selfid-desc" class="setting-desc">Save and fill demographic questions (gender, race, veteran, disability).</div>
         </div>
         <input type="checkbox" id="selfid" aria-describedby="selfid-desc">
+      </div>
+      <div id="granted-sites-section" class="setting-block">
+        <div class="setting-title">Allowed custom sites</div>
+        <div class="setting-desc">Custom career domains and embedded ATS frames you granted optional autofill access to.</div>
+        <ul id="granted-sites-list" class="item-list"></ul>
+        <div id="granted-sites-empty" class="setting-desc">No custom sites granted yet.</div>
       </div>
       <div id="settings-error" class="inline-error" role="alert" hidden>
         <span id="settings-error-text" class="inline-error-text"></span>

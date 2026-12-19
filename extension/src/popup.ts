@@ -4,6 +4,7 @@ import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabl
 import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, type ContactGet, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, mergeContactsForExport, noJarvisHere, omitContactAnswers, putStored, readGet, readImport } from "./contacts";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
 import { type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
+import { type BlockedFrame, normalizeOptionalOrigin, requestAndInjectOptionalOrigin } from "./optionalhosts";
 import { type Coverage, type FrameAnswer, type PageQuestion, type TabCoverage, coverageLine, noteLines, questionRows, tabCoverage } from "./coverage";
 import { type Offer, offerSubject } from "./applied";
 import { BASICS, BASICS_HOST, basicsFields, basicsSaveOutcome, basicsValues } from "./basics";
@@ -64,6 +65,7 @@ export interface TabScanExtended {
   portal?: PortalInfo;
   relevance?: RelevanceResult;
   job?: JobInfo;
+  blockedFrames?: BlockedFrame[];
 }
 
 /** Every frame's own coverage and features aggregated across all frames. */
@@ -131,6 +133,7 @@ async function scanTabExtended(): Promise<TabScanExtended> {
     portal,
     relevance,
     job,
+    ...(r.blockedFrames && r.blockedFrames.length > 0 ? { blockedFrames: r.blockedFrames } : {}),
   };
 }
 
@@ -151,6 +154,7 @@ window.addEventListener("pagehide", () => {
 });
 let activeJob: JobInfo | undefined;
 let host = "";
+let grantedOrigins: string[] = [];
 let mode: "mac-app" | "browser" = "browser";
 let note: string | null = null;
 let activeFilter = "all";
@@ -1484,6 +1488,157 @@ function renderFrames(t: TabCoverage): void {
   $("#framebox").hidden = list.childElementCount === 0;
 }
 
+function renderBlockedFrames(
+  frames: readonly BlockedFrame[] | undefined,
+  tabId: number | undefined,
+  tabUrl: string | undefined,
+  hasFormOrAts: boolean,
+): void {
+  const card = document.getElementById("blocked-frames-card");
+  const list = document.getElementById("blocked-frames-list");
+  const noteEl = document.getElementById("blocked-frames-note");
+  const customRow = document.getElementById("custom-site-grant-row");
+  const grantSiteBtn = document.getElementById("btn-grant-site") as HTMLButtonElement | null;
+  if (!card || !list || !noteEl || !customRow || !grantSiteBtn) return;
+
+  list.textContent = "";
+  noteEl.textContent = "";
+
+  const requestPermission = typeof chrome !== "undefined" && typeof chrome.permissions?.request === "function"
+    ? (pattern: string) => chrome.permissions.request({ origins: [pattern] })
+    : undefined;
+
+  const blocked = frames ?? [];
+  if (blocked.length > 0) {
+    noteEl.textContent = "This page embeds a cross-origin application frame. Grant access to autofill it in place, or open it in a new tab.";
+    for (const bf of blocked) {
+      const li = document.createElement("li");
+      li.className = "blocked-frame-item";
+
+      const hostSpan = document.createElement("span");
+      hostSpan.className = "blocked-frame-host";
+      hostSpan.textContent = bf.host;
+
+      const actions = document.createElement("div");
+      actions.className = "blocked-frame-actions";
+
+      const enableBtn = document.createElement("button");
+      enableBtn.type = "button";
+      enableBtn.className = "sm primary";
+      enableBtn.textContent = "Enable autofill on this frame";
+      enableBtn.onclick = async () => {
+        if (tabId === undefined) return;
+        enableBtn.disabled = true;
+        const res = await requestAndInjectOptionalOrigin(bf.origin, tabId, {
+          requestPermission,
+          registerHost: origin => bg({ type: "optionalHostRegister", origin }),
+          injectContent: id => chrome.scripting.executeScript({ target: { tabId: id, allFrames: true }, files: ["content.js"] }),
+          rescan: () => rescanTab(false),
+        });
+        enableBtn.disabled = false;
+        if (res.ok) {
+          toast(`Autofill enabled on ${bf.host}`);
+          void refreshGrantedSites();
+        } else {
+          noteEl.textContent = res.error;
+        }
+      };
+
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "sm";
+      openBtn.textContent = "Open form in new tab";
+      openBtn.onclick = () => {
+        if (typeof chrome !== "undefined" && chrome.tabs?.create) {
+          void chrome.tabs.create({ url: bf.src });
+        }
+      };
+
+      actions.append(enableBtn, openBtn);
+      li.append(hostSpan, actions);
+      list.append(li);
+    }
+  }
+
+  let showCustomSite = false;
+  if (hasFormOrAts && tabId !== undefined && tabUrl) {
+    const norm = normalizeOptionalOrigin(tabUrl);
+    if (norm.ok && !grantedOrigins.includes(norm.origin)) {
+      const staticHosts = (typeof chrome !== "undefined" && typeof chrome.runtime?.getManifest === "function")
+        ? ((chrome.runtime.getManifest() as { host_permissions?: string[] }).host_permissions ?? [])
+        : [];
+      const alreadyStatic = staticHosts.some(p => {
+        const m = /^https:\/\/(\*\.)?([^/*]+)\/\*$/.exec(p);
+        if (!m) return false;
+        const base = m[2]!.toLowerCase();
+        return m[1] ? (norm.host === base || norm.host.endsWith("." + base)) : norm.host === base;
+      });
+      if (!alreadyStatic) {
+        showCustomSite = true;
+        if (!noteEl.textContent) {
+          noteEl.textContent = `Enable automatic autofill on ${norm.host} without clicking the extension icon on each page.`;
+        }
+        grantSiteBtn.onclick = async () => {
+          grantSiteBtn.disabled = true;
+          const res = await requestAndInjectOptionalOrigin(norm.origin, tabId, {
+            requestPermission,
+            registerHost: origin => bg({ type: "optionalHostRegister", origin }),
+            injectContent: id => chrome.scripting.executeScript({ target: { tabId: id, allFrames: true }, files: ["content.js"] }),
+            rescan: () => rescanTab(false),
+          });
+          grantSiteBtn.disabled = false;
+          if (res.ok) {
+            toast(`Always enabled on ${norm.host}`);
+            void refreshGrantedSites();
+          } else {
+            noteEl.textContent = res.error;
+          }
+        };
+      }
+    }
+  }
+  customRow.hidden = !showCustomSite;
+  card.hidden = list.childElementCount === 0 && !showCustomSite;
+}
+
+function renderGrantedSites(origins: readonly string[]): void {
+  grantedOrigins = [...origins];
+  const list = document.getElementById("granted-sites-list");
+  const empty = document.getElementById("granted-sites-empty");
+  if (!list || !empty) return;
+  list.textContent = "";
+  for (const origin of origins) {
+    const li = document.createElement("li");
+    li.className = "granted-site-item";
+    const span = document.createElement("span");
+    span.className = "granted-site-origin";
+    span.textContent = origin;
+    span.title = origin;
+    const revokeBtn = document.createElement("button");
+    revokeBtn.type = "button";
+    revokeBtn.className = "sm danger";
+    revokeBtn.textContent = "Revoke";
+    revokeBtn.onclick = async () => {
+      revokeBtn.disabled = true;
+      const res = await bgMutate<{ ok?: boolean }>({ type: "optionalHostRevoke", origin }, "Could not revoke site permission.");
+      revokeBtn.disabled = false;
+      if (!res.ok) { toast(res.error.line); return; }
+      toast(`Revoked access for ${origin}`);
+      await refreshGrantedSites();
+    };
+    li.append(span, revokeBtn);
+    list.append(li);
+  }
+  empty.hidden = origins.length > 0;
+}
+
+async function refreshGrantedSites(): Promise<void> {
+  try {
+    const r = await bg<{ origins?: string[] }>({ type: "optionalHostList" });
+    if (Array.isArray(r?.origins)) renderGrantedSites(r.origins);
+  } catch { /* ignore when unavailable */ }
+}
+
 function hideAppliedRow(row: HTMLElement): void {
   handoffFocus(row, homeFocusFallbacks(), { preventScroll: true });
   row.hidden = true;
@@ -2594,6 +2749,7 @@ async function rescanTab(notify = false): Promise<void> {
     const t = scan;
     activeJob = t.job;
     renderFrames(t.tabCoverage);
+    renderBlockedFrames(t.blockedFrames, tab?.id, tab?.url, t.tabCoverage.total.found > 0 || t.portal?.isATS === true);
     renderPortal(t.portal);
     renderJobDetails(t.job, tab?.url);
     renderRelevance(t.relevance);
@@ -3218,3 +3374,4 @@ wireVaultControls();
 syncBankControls();
 void init();
 void refreshVault();
+void refreshGrantedSites();

@@ -34,6 +34,7 @@ import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimil
 import { createDrafter, draftHelp } from "./draft";
 import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey, postingKey } from "./applied";
 import { classifyHost } from "./jobsites";
+import { listOptionalHosts, registerOptionalHost, revokeOptionalHost } from "./optionalhosts";
 import { parseFindRow } from "./jobrow";
 import { createFindCache } from "./jobfind";
 import { checkResumeFile, checkResumeName, legacyResumeInfo, resumeKey, reuseLegacyResume, runResume } from "./resume";
@@ -1650,6 +1651,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "vaultReset":
       await locked(() => resetEncryptedVault({ orphanOnly: msg.orphanOnly === true }));
       return { ok: true, vault: await vaultStatus() };
+    case "optionalHostList":
+      return { ok: true, origins: await listOptionalHosts() };
+    case "optionalHostRegister":
+      return await registerOptionalHost(msg.origin);
+    case "optionalHostRevoke":
+      return await revokeOptionalHost(msg.origin);
     case "bootContent": {
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       if (ctx.hosts !== null) {

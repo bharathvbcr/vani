@@ -38,6 +38,7 @@ import type { AttachResumeReply, CaptureReply, DraftResponse, FillReply, ScanRep
 import { FILL_BUSY, contentListener, fillClaimHeld, fillInvokedByHolder } from "./frames";
 import { FILLING, NO_FIELDS_TEXT, type OwnFill, createFillPhase, createPanelFill, ownOf, replyOf, stillFilling, totalsOf, totalsText } from "./fillpanel";
 import { unreadSite } from "./jobsites";
+import { collectCrossOriginIframes } from "./optionalhosts";
 import { getLinkedInDetailReader, isLinkedInJobPage } from "./linkedin-host";
 import { CRAWLER_LOAD_FAILED, type CrawlerBridge, type CrawlerUiHost, crawlerBootDue, getCrawlerBridge, scrapeLoadFailure } from "./crawler-bridge";
 import { detectPortal, type PortalInfo } from "./portal";
@@ -275,6 +276,7 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
   lastRelevance = relevance;
   const repeatApply = shouldLookupRow ? vaniRepeatApply() : undefined;
   const formNote = shouldLookupRow ? vaniFormNote() : undefined;
+  const crossOriginFrames = collectCrossOriginIframes(s.roots, location.origin, location.href);
 
   return {
     bankUnreadable: b === null,
@@ -290,6 +292,7 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
       ...(formNote ? { formNote } : {}),
       portal,
       job,
+      ...(crossOriginFrames.length > 0 ? { crossOriginFrames } : {}),
     },
   };
 }
