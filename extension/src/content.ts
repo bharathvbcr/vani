@@ -55,12 +55,13 @@ import {
   activeIn, focusLanded, hasFocusWithin, observeOverflowTabindex, patchAttr, patchText, reconcileKeyedChildren,
   setButtonHandler, stableElementKey, type OverflowTabindexController,
 } from "./reconcile";
-import { auditForm, jumpToField, pruneUploadedFields, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
+import { auditForm, jumpToField, onStepUploadTransition, pruneUploadedFields, resetUploadedFields, setUploadStep, watchUploads, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
 import { parseCoverGet, type CoverFetch } from "./cover";
 import { askWithin, budgetField } from "./nativewait";
-import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, SUBMIT_PENDING_TTL_MS, decideSubmit, observeSubmitConfirmation, waitForSubmitConfirmation } from "./submit";
+import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, SUBMIT_PENDING_TTL_MS, decideAdvance, decideSubmit, hasAuthOrCaptchaGate, isNotASubmit, observeSubmitConfirmation, waitForSubmitConfirmation } from "./submit";
+import { isHiddenStatic } from "./visibility";
 import { collectSubmitControls, findSubmitTarget, frameRectInWindow, scopedSubmitDocuments } from "./iframes";
 import { MAX_RESUME_BYTES, RESUME_JOB_TIMEOUT_MS, RESUME_KEYED_TIMEOUT_MS, type ResumeFetch, checkResumeFile, isResumeField, openHeldResume, parseResumeGet, parseResumeRecent, toBase64 } from "./resume";
 import { type OfferAction, type OfferUi, type PickedFile, createResumeOffer } from "./resumeoffer";
@@ -918,6 +919,7 @@ function ensurePanel(reopen = false): void {
     onClear: () => { clearMarks(document); toast("Highlights cleared."); },
     onSuggest: () => { void suggestAll(); },
     onReview: () => { void reviewAll(); },
+    onAdvance: () => { void advanceStep(); },
     onUndo: () => { void undoLastFill(); },
     onMinimize: m => { savedMin = m; syncExtras(); },
     onClose: () => dismissPanel(),
@@ -2501,8 +2503,19 @@ async function scheduleScan(opts?: { liveInput?: boolean }): Promise<void> {
     setHidden(h.board.el, !(isBoard && !unreadSite(location.hostname)));
   }
 
+  // Show the explicit Next step action only on non-final steps with one unambiguous advance control
+  // and no auth/CAPTCHA gate. Final Submit pages never offer Next step.
+  const scanRoots = lastRefs.length > 0
+    ? Array.from(new Set([document as ParentNode, ...lastRefs.map(r => r.els[0]?.ownerDocument).filter((d): d is Document => !!d)]))
+    : [document as ParentNode];
+  const authGate = hasAuthOrCaptchaGate(scanRoots);
+  const finals = finalLabels(scanRoots);
+  const advances = finals.length === 0 && !authGate ? advanceLabels(scanRoots) : [];
+  h.setAdvance(!authGate && finals.length === 0 && advances.length === 1);
+
   if (Date.now() >= heldUntil && !statusMain.startsWith("Filled") && !statusMain.startsWith("Saved")) {
-    if (bankUnreadable) setStatus(BANK_UNREADABLE);
+    if (authGate) setStatus("Sign-in or verification required. Complete it manually.");
+    else if (bankUnreadable) setStatus(BANK_UNREADABLE);
     else if (c && c.found >= MIN_FORM_FIELDS) setStatus(coverageLine(c));
     else if (isJobPage) setStatus(s.relevance ? s.relevance.fitLabel : "Job page");
   }
@@ -2992,6 +3005,7 @@ let submitUnconfirmed = false;
 let submitUnconfirmedUrl: string | null = null;
 let submitUnconfirmedExpires = 0;
 let submitInFlight = false;
+let advanceInFlight = false;
 
 function setSubmitUnconfirmed(url: string, expires?: number): void {
   const maxExpires = Date.now() + SUBMIT_PENDING_TTL_MS;
@@ -3013,13 +3027,80 @@ function controlText(el: Element): string {
   return (el.textContent || input.value || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 80);
 }
 
+function isUsableControl(el: Element): boolean {
+  if (ui?.host && (el === ui.host || ui.host.contains(el))) return false;
+  if (typeof el.hasAttribute === "function" && el.hasAttribute("disabled")) return false;
+  if (typeof el.getAttribute === "function" && el.getAttribute("aria-disabled") === "true") return false;
+  if (isHiddenStatic(el)) return false;
+  return true;
+}
+
 function finalLabels(roots: readonly ParentNode[]): string[] {
   const out: string[] = [];
   for (const el of collectSubmitControls(roots)) {
+    if (!isUsableControl(el)) continue;
     const label = controlText(el);
     if (appliedFinal(label)) out.push(label);
   }
   return out;
+}
+
+function advanceLabels(roots: readonly ParentNode[]): string[] {
+  const out: string[] = [];
+  for (const el of collectSubmitControls(roots)) {
+    if (!isUsableControl(el)) continue;
+    const label = controlText(el);
+    if (isNotASubmit(label) && !appliedFinal(label)) out.push(label);
+  }
+  return out;
+}
+
+/**
+ * Explicit user-triggered single-step non-submit advance action.
+ * Strictly separate from fill() and submitThisPage(): clicks at most one verified non-submit
+ * control per explicit user click, never chains, and never clicks any final Submit control.
+ */
+async function advanceStep(): Promise<{ advanced: boolean; code?: string; detail?: string; label?: string }> {
+  if (advanceInFlight || submitInFlight) {
+    return { advanced: false, code: "busy", detail: "An action is already in progress." };
+  }
+  advanceInFlight = true;
+  try {
+    const scan = scanForm(document);
+    const refs = scan.refs;
+    const audit = auditForm(refs);
+    const authOrCaptcha = hasAuthOrCaptchaGate(scan.roots);
+    const finals = finalLabels(scan.roots);
+    const advances = advanceLabels(scan.roots);
+    const decision = decideAdvance({
+      missed: audit.missedCount,
+      advances,
+      finals,
+      writes: writesOf(refs),
+      authOrCaptcha,
+    });
+    if (!decision.click) {
+      toast(decision.detail);
+      return { advanced: false, code: decision.code, detail: decision.detail };
+    }
+    const target = findSubmitTarget(
+      scan.roots,
+      decision.label,
+      t => isNotASubmit(t) && !appliedFinal(t),
+      el => (isUsableControl(el) ? controlText(el) : ""),
+    );
+    if (!target || !isUsableControl(target) || appliedFinal(controlText(target))) {
+      const detail = "The step-advance control is no longer available.";
+      toast(detail);
+      return { advanced: false, code: "controls", detail };
+    }
+    target.click();
+    // Re-check immediately in case the click synchronously swapped a same-URL SPA step.
+    tracker?.checkStep();
+    return { advanced: true, label: decision.label };
+  } finally {
+    advanceInFlight = false;
+  }
 }
 
 function writesOf(refs: FieldRef[]): { label: string; held: boolean }[] {
@@ -3241,20 +3322,32 @@ if (!window.__vaniApply && !coveredByParent()) {
     onResult: r => announce(r),
     onSubmit: () => { void applied?.submitted(); reportStep("submit"); },
     onStep: reason => {
-      if (reason === "route change") {
-        panelDismissed = false; // a new page: a panel the owner closed may come back
+      const isConfirmedTransition = reason === "route change" || reason === "step change";
+      if (isConfirmedTransition) {
+        panelDismissed = false; // a new page or step: a panel the owner closed may come back
+        statusMain = "";
+        heldUntil = 0;
+        panelH?.setStatus("");
+        lastFillReasons = new Map();
         if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
         clearSubmitUnconfirmed();
-        resetUploadedFields();
+        if (reason === "route change") {
+          resetUploadedFields();
+          setUploadStep(tracker.stepSignature());
+        } else {
+          onStepUploadTransition(tracker.stepSignature());
+        }
         resumeOffer.resetForRoute(location.href);
+        void scheduleScan();
       } else if (reason === "hash change") {
         pruneUploadedFields();
       }
-      reportStep("step", reason === "route change");
+      reportStep("step", isConfirmedTransition);
     },
     onCorrection: noteCorrection,
     onLearned: fields => reportLearned(fields.map(info => ({ info }))),
   });
+  setUploadStep(tracker.stepSignature());
   applied = createAppliedFlow({ send, ui: appliedUi, href: () => location.href });
   if (window.top === window) void applied.resume();
   // Every frame running this answers every message, an empty result included: the
