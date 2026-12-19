@@ -38,6 +38,7 @@ import { parseFindRow } from "./jobrow";
 import { createFindCache } from "./jobfind";
 import { checkResumeFile, checkResumeName, legacyResumeInfo, resumeKey, reuseLegacyResume, runResume } from "./resume";
 import { coverKey, runCover } from "./cover";
+import { createBrowserAttachmentStore } from "./browserattachments";
 import { askWithin, budgeted } from "./nativewait";
 import { type Exit, type FillReport, type FillReportMeta, type FillReportRow, MAX_MS, type SubmitOutcome, type SubmitReport, validateFillReport, validateFillReportMeta } from "./fillreportwire";
 import {
@@ -294,6 +295,11 @@ function withResumeKey(info: unknown, key: string): unknown {
   return withoutResumeBytes({ ...o, key });
 }
 
+const browserAttachments = createBrowserAttachmentStore();
+async function isBrowserMode(): Promise<boolean> {
+  try { return (await storageMode()) === "browser"; } catch { return false; }
+}
+
 /**
  * Resumes saved for frames of this tab other than the top page. The top page wins when it has one,
  * so this runs only after the top page's own lookup said there is none. One hit is that frame.
@@ -317,8 +323,9 @@ async function probeOtherFrames(tabId: number, topKey: string | null): Promise<
     if (candidates.length > MAX_FRAME_PROBES) return { kind: "several" };
   }
   const hits: { url: string; key: string; info: unknown }[] = [];
+  const browser = await isBrowserMode();
   for (const c of candidates) {
-    const info = await runResume({ type: "resumeInfo", url: c.url }, m => native(m, FRAME_PROBE_MS));
+    const info = await runResume({ type: "resumeInfo", url: c.url }, browser ? browserAttachments.resumeOp : (m => native(m, FRAME_PROBE_MS)));
     if (isHostError(info)) return { kind: "error", reply: info };
     if (!replyRecord(info)) return { kind: "error", reply: { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" } };
     if (isFoundResume(info)) {
@@ -376,10 +383,11 @@ async function pdfBadge(tabId: number): Promise<void> {
  * a tab that moved on, or is gone, is not probed and only `expectedUrl` itself is looked up.
  */
 async function popupResumeInfo(tabId: number, expectedUrl?: string): Promise<unknown> {
+  const infoRunner = (await isBrowserMode()) ? browserAttachments.resumeOp : native;
   const expectedKey = expectedUrl !== undefined ? resumeKey(expectedUrl) : null;
   const pinned = async (): Promise<unknown> => {
     if (expectedUrl === undefined) return { found: false };
-    const info = await runResume({ type: "resumeInfo", url: expectedUrl }, native);
+    const info = await runResume({ type: "resumeInfo", url: expectedUrl }, infoRunner);
     return expectedKey && isFoundResume(info) ? withResumeKey(info, expectedKey) : withoutResumeBytes(info);
   };
   const tab = await namedTab(tabId);
@@ -396,7 +404,7 @@ async function popupResumeInfo(tabId: number, expectedUrl?: string): Promise<unk
     if (!verified) return pinned();
   }
   if (topKey) {
-    const info = await runResume({ type: "resumeInfo", url: tab.url }, native);
+    const info = await runResume({ type: "resumeInfo", url: tab.url }, infoRunner);
     if (isFoundResume(info)) return withResumeKey(info, topKey);
     if (!isMissingResume(info)) return withoutResumeBytes(info);
   }
@@ -1712,10 +1720,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
       const call = budgeted(native, msg.type === "coverGet" ? msg.budgetMs : undefined);
-      const nativeOp = (op: object): Promise<unknown> => call(op, NATIVE_OP_BUDGET_MS.default);
-      const r = await runCover({ type: msg.type, url }, nativeOp);
+      const opRunner = (msg.type === "coverGet" || msg.type === "coverInfo") && await isBrowserMode()
+        ? browserAttachments.coverOp
+        : (op: object): Promise<unknown> => call(op, NATIVE_OP_BUDGET_MS.default);
+      const r = await runCover({ type: msg.type, url }, opRunner);
       if (msg.type === "coverGet" && ctx.kind === "subframe" && ctx.tabURL && (r as { found?: unknown } | null)?.found === false && coverKey(ctx.tabURL)) {
-        return runCover({ type: "coverGet", url: ctx.tabURL }, nativeOp);
+        return runCover({ type: "coverGet", url: ctx.tabURL }, opRunner);
       }
       return r;
     }
@@ -1745,13 +1755,14 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // The popup is in no tab and names the page in the message (Choose and Remove).
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
-      // A Fill's resumeGet carries the time the Fill has left: its legacy-key lookup and the tab's lookup below draw on the same budget.
       const call = budgeted(native, msg.type === "resumeGet" ? msg.budgetMs : undefined);
-      const nativeOp = (op: object): Promise<unknown> => call(op, NATIVE_OP_BUDGET_MS.default);
-      const r = await runResume({ ...msg, url }, nativeOp);
+      const opRunner = msg.type !== "resumeUseRecent" && await isBrowserMode()
+        ? browserAttachments.resumeOp
+        : (op: object): Promise<unknown> => call(op, NATIVE_OP_BUDGET_MS.default);
+      const r = await runResume({ ...msg, url }, opRunner);
       // A form in a frame has a URL of its own; the resume may be bound to the page around it (as for appliedSignal).
       if (msg.type === "resumeGet" && ctx.kind === "subframe" && ctx.tabURL && (r as { found?: unknown } | null)?.found === false && resumeKey(ctx.tabURL)) {
-        return runResume({ type: "resumeGet", url: ctx.tabURL }, nativeOp);
+        return runResume({ type: "resumeGet", url: ctx.tabURL }, opRunner);
       }
       return r;
     }
@@ -1761,7 +1772,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // pinned to one job: its URL is only a claim that popupResumeInfo checks against the live tab before probing
       // frames. With no tab id the popup still names the page, which is how the row worked before frames were recorded.
       if (ctx.tabId !== undefined) return popupResumeInfo(ctx.tabId, ctx.kind === "extensionTab" ? msg.url : undefined);
-      return runResume({ type: "resumeInfo", url: msg.url }, native);
+      return runResume({ type: "resumeInfo", url: msg.url }, (await isBrowserMode()) ? browserAttachments.resumeOp : native);
     }
     case "resumePreview": {
       // A content script is its own frame. A key or tab id it sends is ignored, so it cannot name
