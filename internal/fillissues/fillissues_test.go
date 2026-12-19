@@ -217,7 +217,7 @@ func TestMalformedAndOverlongLinesAreCounted(t *testing.T) {
 		"[]",
 		`{"at":"yesterday","host":"h.example","report":{"v":1,"trigger":"fill"}}`,
 		`{"at":"2026-12-03T10:00:00Z","host":"","report":{"v":1,"trigger":"fill"}}`,
-		`{"at":"2026-12-03T10:00:00Z","host":"h.example","report":{"v":2,"trigger":"fill"}}`,
+		`{"at":"2026-12-03T10:00:00Z","host":"h.example","report":{"v":3,"trigger":"fill"}}`,
 		strings.Repeat("x", MaxLineBytes+1),
 		good[:len(good)/2], // a torn write
 	}
@@ -1118,6 +1118,90 @@ func TestEffectivePortalFallbackPrecedenceAndPreservation(t *testing.T) {
 	for portal, wantHosts := range want {
 		if len(got[portal]) != len(wantHosts) || got[portal][0] != wantHosts[0] {
 			t.Errorf("portal %q hosts = %v, want %v", portal, got[portal], wantHosts)
+		}
+	}
+}
+
+func TestV2MixedLogKeepsDefaultIssuesAndSupportsInventoryAndAttempt(t *testing.T) {
+	v1Line := variant(t, "2026-12-03T10:00:00Z", "b1", "jobs.example", func(_, rep map[string]any) {
+		rep["v"] = 1
+		rep["portal"] = "greenhouse"
+		rep["rows"] = []any{
+			map[string]any{"reason": "no_option", "kind": "select", "widget": "combobox", "cls": "standard", "label": "Country", "name": "country", "automationId": "country", "autocomplete": "", "required": true, "options": 10},
+		}
+	})
+	v2Fill := variant(t, "2026-12-03T10:05:00Z", "b2", "jobs.example", func(_, rep map[string]any) {
+		rep["v"] = 2
+		rep["portal"] = "greenhouse"
+		rep["attemptId"] = "att-workday-42"
+		rep["roundsDetail"] = []any{
+			map[string]any{"scanned": 3, "untried": 3, "filled": 1, "mutated": true, "fillMs": 120, "settleMs": 40},
+			map[string]any{"scanned": 3, "untried": 1, "filled": 0, "mutated": false, "stop": "quiet", "fillMs": 30, "settleMs": 0},
+		}
+		rep["frameTopology"] = map[string]any{"frames": 2, "crossOrigin": 1, "shadowRoots": 3}
+		rep["rows"] = []any{
+			map[string]any{"reason": "filled", "kind": "text", "widget": "native", "cls": "standard", "label": "Company", "name": "company", "automationId": "", "autocomplete": "", "required": true, "options": 0, "round": 1, "section": "Work Experience", "entryIndex": 1, "fieldIndex": 0},
+			map[string]any{"reason": "has_value", "kind": "text", "widget": "native", "cls": "standard", "label": "Title", "name": "title", "automationId": "", "autocomplete": "", "required": false, "options": 0, "round": 1, "section": "Work Experience", "entryIndex": 1, "fieldIndex": 1},
+			map[string]any{"reason": "no_option", "kind": "select", "widget": "combobox", "cls": "standard", "label": "Country", "name": "country", "automationId": "country", "autocomplete": "", "required": true, "options": 10, "round": 1, "section": "Work Experience", "entryIndex": 2, "fieldIndex": 2},
+			map[string]any{"reason": "filled", "kind": "radio", "widget": "native", "cls": "self_id", "label": "ShouldBeBlanked", "name": "gender", "automationId": "g1", "autocomplete": "", "required": false, "options": 3, "section": "SecretSection"},
+		}
+	})
+	v2Submit := variant(t, "2026-12-03T10:06:00Z", "b2", "jobs.example", func(_, rep map[string]any) {
+		rep["v"] = 2
+		rep["portal"] = "greenhouse"
+		rep["trigger"] = "submit"
+		rep["attemptId"] = "att-workday-42"
+		rep["rows"] = []any{}
+		rep["submit"] = map[string]any{"outcome": "confirmed", "controls": 1, "confirmVia": "url", "confirmMs": 200}
+	})
+
+	l, err := Read([]string{writeLog(t, "fill-reports.jsonl", v1Line, v2Fill, v2Submit)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Skipped != 0 || len(l.Lines) != 3 {
+		t.Fatalf("total=%d skipped=%d lines=%d, want 3/0/3", l.Total, l.Skipped, len(l.Lines))
+	}
+
+	// Default aggregation ignores filled and has_value rows, keeping failure aggregation unchanged.
+	defRes := Aggregate(l, Options{Limit: 50})
+	h := onlyHost(t, defRes)
+	if h.IssuesTotal != 1 || h.Issues[0].Reason != "no_option" || h.Issues[0].Count != 2 {
+		t.Fatalf("default issues = %+v, want 1 no_option issue with count 2", h.Issues)
+	}
+	if len(h.Inventory) != 0 || h.InventoryTotal != 0 {
+		t.Fatalf("default aggregation must not populate Inventory: %+v", h.Inventory)
+	}
+
+	// Inventory mode includes filled, has_value, and failure rows, with self_id section/label blanked.
+	invRes := Aggregate(l, Options{Limit: 50, Inventory: true})
+	ih := onlyHost(t, invRes)
+	if ih.InventoryTotal != 5 {
+		t.Fatalf("inventory total = %d, want 5: %+v", ih.InventoryTotal, ih.Inventory)
+	}
+	for _, ie := range ih.Inventory {
+		if ie.Cls == "self_id" && (ie.Label != "" || ie.Name != "" || ie.Section != "") {
+			t.Fatalf("self_id inventory entry leaked metadata: %+v", ie)
+		}
+	}
+
+	// InspectAttempt groups fill and submit events chronologically with roundsDetail and frameTopology.
+	att := InspectAttempt(l, "att-workday-42", Options{})
+	if att.Matched != 2 || len(att.Events) != 2 {
+		t.Fatalf("attempt matched = %d, want 2", att.Matched)
+	}
+	if att.Events[0].Trigger != "fill" || att.Events[1].Trigger != "submit" {
+		t.Fatalf("attempt event triggers = [%s, %s], want [fill, submit]", att.Events[0].Trigger, att.Events[1].Trigger)
+	}
+	if len(att.Events[0].RoundsDetail) != 2 || att.Events[0].RoundsDetail[1].Stop != "quiet" {
+		t.Fatalf("roundsDetail = %+v", att.Events[0].RoundsDetail)
+	}
+	if att.Events[0].FrameTopology == nil || att.Events[0].FrameTopology.CrossOrigin != 1 || att.Events[0].FrameTopology.ShadowRoots != 3 {
+		t.Fatalf("frameTopology = %+v", att.Events[0].FrameTopology)
+	}
+	for _, row := range att.Events[0].Rows {
+		if row.Cls == "self_id" && (row.Label != "" || row.Section != "") {
+			t.Fatalf("self_id attempt row leaked metadata: %+v", row)
 		}
 	}
 }

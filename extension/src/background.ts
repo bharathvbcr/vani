@@ -10,6 +10,7 @@ import {
   enableVault,
   lockVault,
   clearLocal,
+  exportFillReportsJsonl,
   logActivity,
   logFillReport,
   loadBank,
@@ -92,15 +93,34 @@ function bgReport(
   host: string,
   topHost: string,
   submit?: SubmitReport,
+  attemptId?: string,
 ): FillReport | null {
   const portal = classifyHost(host) ?? classifyHost(topHost) ?? "other";
   const raw: Record<string, unknown> = {
-    v: 1, trigger, exit, portal,
+    v: 2, trigger, exit, portal,
     scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 },
     filled: 0, rowsDropped: 0, rows,
   };
   if (submit) raw.submit = submit;
+  if (attemptId) raw.attemptId = attemptId;
   return validateFillReport(raw);
+}
+
+/** Opaque correlation id per tab issued on fillRun; cleared on tab close or cross-origin navigation. */
+const tabAttemptIds = new Map<number, { id: string; origin?: string }>();
+const MAX_TAB_ATTEMPTS = 128;
+
+function setTabAttemptId(tabId: number, id: string, origin?: string): void {
+  tabAttemptIds.delete(tabId);
+  tabAttemptIds.set(tabId, { id, origin });
+  if (tabAttemptIds.size > MAX_TAB_ATTEMPTS) {
+    const oldest = tabAttemptIds.keys().next().value;
+    if (oldest !== undefined) tabAttemptIds.delete(oldest);
+  }
+}
+
+function getTabAttemptId(tabId: number | undefined): string | undefined {
+  return tabId === undefined ? undefined : tabAttemptIds.get(tabId)?.id;
 }
 
 /**
@@ -140,7 +160,7 @@ async function emitBackgroundSubmitReport(
     if (!h) return;
     const topHost = th ?? h;
     if (submit.confirmMs !== undefined) submit.confirmMs = Math.min(MAX_MS, Math.max(0, submit.confirmMs | 0));
-    const report = bgReport("submit", exit, rows, h, topHost, submit);
+    const report = bgReport("submit", exit, rows, h, topHost, submit, getTabAttemptId(tabId));
     if (report) await sendFillReport(report, h, topHost);
   } catch { /* a report is never worth failing a submit */ }
 }
@@ -1032,7 +1052,7 @@ async function probeFillLease(tabId: number, lease: FillLeaseRecord): Promise<vo
  * not known, only the frame. The frame's host is the browser-reported URL the frame registry kept for it (matched to
  * the frame by position, and only when the registry holds a URL for every listed frame), else the tab's own URL.
  */
-async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["failed"], timedOut: readonly number[] = []): Promise<void> {
+async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["failed"], timedOut: readonly number[] = [], attemptId?: string): Promise<void> {
   try {
     if (failed.length === 0) return;
     const timedOutSet = new Set(timedOut);
@@ -1057,7 +1077,7 @@ async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["fail
       const host = frameHosts.get(f.frameId) || tabHost;
       if (!host) continue;
       const topHost = tabHost || host;
-      const report = bgReport("frames", timedOutSet.has(f.frameId) || /no answer in/.test(f.error) ? "timeout" : "done", [FRAME_NO_ANSWER_ROW], host, topHost);
+      const report = bgReport("frames", timedOutSet.has(f.frameId) || /no answer in/.test(f.error) ? "timeout" : "done", [FRAME_NO_ANSWER_ROW], host, topHost, undefined, attemptId);
       if (report !== null) await sendFillReport(report, host, topHost, held);
     }
   } catch { /* a report is never worth failing a fill */ }
@@ -1152,7 +1172,7 @@ async function dispatchFill(tabId: number, fillId: string, msg: FillMessage, tim
     // `r.busy` (FILL_BUSY) and `r.timedOut` stay leased until fillSettled, frameReady, navigation, or a liveness probe clears them.
     await fillLeases.settleMany(tabId, [...r.answered.map(a => a.frameId), ...r.gone, ...r.transportFailed, ...r.replyFailed], fillId);
     await recordFillFormFrames(tabId, r, gens);
-    void reportSilentFrames(tabId, r.failed, r.timedOut);
+    void reportSilentFrames(tabId, r.failed, r.timedOut, fillId);
     await noticeNoFields(tabId, r);
     return r;
   } catch (e) {
@@ -1174,6 +1194,8 @@ async function runTabFill(tabId: number, msg: FillMessage, timeoutMs?: number, r
     if (!claimed.ok) return { error: FILL_BUSY };
   }
   const { fillId } = claimed;
+  const tabOrigin = await namedTab(tabId).then(t => originOfURL(t?.url), () => undefined);
+  setTabAttemptId(tabId, fillId, tabOrigin ?? undefined);
   try {
     return await dispatchFill(tabId, fillId, msg, timeoutMs, reopenFrame);
   } catch (e) {
@@ -1234,6 +1256,9 @@ async function askTopToShow(tabId: number): Promise<boolean> {
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   // Clear an unconfirmed submit lock when the applicant navigates to a different posting.
   if (typeof info.url === "string" && info.url !== "") {
+    const prevAttempt = tabAttemptIds.get(tabId);
+    const nextOrigin = originOfURL(info.url);
+    if (prevAttempt?.origin && nextOrigin && prevAttempt.origin !== nextOrigin) tabAttemptIds.delete(tabId);
     const nextKey = postingKey(info.url);
     void submitTracker.get(tabId).then(rec => {
       const recKey = rec?.appKey ?? (rec ? postingKey(rec.tabURL ?? rec.url) : null);
@@ -1274,6 +1299,7 @@ chrome.tabs.onRemoved.addListener(tabId => {
   const waiter = pendingSubmitWaiters.get(tabId);
   if (waiter) { pendingSubmitWaiters.delete(tabId); waiter.onRemoved(); }
   noFieldsTabs.delete(tabId);
+  tabAttemptIds.delete(tabId);
   void applied.dismiss(tabId);
   void frameRegistry.forget(tabId);
   void deferredBoot.forget(tabId);
@@ -1799,13 +1825,35 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // The meaning check's calls are this background's to report: a page-supplied ms.similar is dropped, and a fill
       // report with timing takes the calls its frame made during it (simcache.ts withSimilarCalls).
       const key = frameKey(ctx);
-      const report = withSimilarCalls(checked, key !== null && checked.trigger === "fill" && checked.ms ? similarTimings.take(key, checked.ms.total) : []);
+      let report = withSimilarCalls(checked, key !== null && checked.trigger === "fill" && checked.ms ? similarTimings.take(key, checked.ms.total) : []);
       const hosts = ctx.hosts;
       if (hosts === null) return { error: "fill report refused: the page's host could not be determined", code: "bad_request" };
       const [own, tabHost] = hosts;
       if (own === undefined) return { error: "fill report refused: the page's host could not be determined", code: "bad_request" };
+      if (report.v === 2) {
+        const { attemptId: _pageAttempt, ...restReport } = report;
+        const attemptId = getTabAttemptId(ctx.tabId);
+        let frameTopology = report.frameTopology;
+        if (report.trigger === "fill" && ctx.tabId !== undefined) {
+          try {
+            const [ids, pages] = await Promise.all([frameRegistry.list(ctx.tabId), frameRegistry.pages(ctx.tabId)]);
+            const frames = Math.max(1, ids.length);
+            const topOrigin = originOfURL(ctx.tabURL) ?? ctx.origin;
+            let crossOrigin = 0;
+            if (topOrigin && ids.length === pages.length) {
+              for (const p of pages) { const o = originOfURL(p); if (o && o !== topOrigin) crossOrigin++; }
+            }
+            frameTopology = { frames, crossOrigin, shadowRoots: frameTopology?.shadowRoots ?? 0 };
+          } catch { /* keep page shadowRoots */ }
+        }
+        const enriched = validateFillReport({ ...restReport, ...(attemptId ? { attemptId } : {}), ...(frameTopology ? { frameTopology } : {}) });
+        if (enriched !== null) report = enriched;
+      }
       await sendFillReport(report, own, tabHost ?? own);
       return { ok: true };
+    }
+    case "exportFillReports": {
+      return exportFillReportsJsonl();
     }
     case "fillHeartbeat": {
       const tabId = ctx.tabId;

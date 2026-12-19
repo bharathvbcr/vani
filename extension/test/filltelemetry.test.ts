@@ -45,7 +45,12 @@ describe("createFillTelemetry", () => {
       contacts: 15, choose: 9, rounds: [{ fill: 60, settle: 250 }, { fill: 8, settle: 0 }],
     });
     expect(r.calls).toEqual({ contacts: 2, choose: 1, similar: 2 });
-    expect(r.rows.map(x => [x.reason, x.round])).toEqual([["no_match", 1], ["no_option", 2]]);
+    expect(r.v).toBe(2);
+    expect(r.rows.map(x => [x.reason, x.round])).toEqual([["no_match", 1], ["filled", 1], ["no_option", 2]]);
+    expect(r.roundsDetail).toEqual([
+      { scanned: 0, untried: 0, filled: 1, mutated: false, fillMs: 60, settleMs: 250 },
+      { scanned: 0, untried: 0, filled: 0, mutated: false, stop: "quiet", fillMs: 8, settleMs: 0 },
+    ]);
     expect(r.slow?.[0]).toEqual({ widget: "native", kind: "text", ms: 40, reason: "filled" });
     expect(validateFillReport(r)).not.toBeNull();
   });

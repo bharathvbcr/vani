@@ -458,3 +458,52 @@ func TestAutofillIssuesShowsSubmitSummary(t *testing.T) {
 		}
 	}
 }
+
+func TestAutofillIssuesInventoryAndAttemptFlags(t *testing.T) {
+	home := issuesHome(t)
+	v2Fill := issuesLine(t, "2026-12-03T20:00:01Z", "b2", "wd5.myworkdayjobs.com", func(_, rep map[string]any) {
+		rep["v"] = 2
+		rep["portal"] = "workday"
+		rep["attemptId"] = "att-cli-99"
+		rep["roundsDetail"] = []any{
+			map[string]any{"scanned": 2, "untried": 2, "filled": 1, "mutated": false, "stop": "quiet", "fillMs": 55, "settleMs": 10},
+		}
+		rep["frameTopology"] = map[string]any{"frames": 2, "crossOrigin": 1, "shadowRoots": 2}
+		rep["rows"] = []any{
+			map[string]any{"reason": "filled", "kind": "text", "widget": "native", "cls": "standard", "label": "Employer", "name": "emp", "automationId": "", "autocomplete": "", "required": true, "options": 0, "round": 1, "section": "Work Experience", "entryIndex": 1, "fieldIndex": 0},
+			map[string]any{"reason": "no_option", "kind": "select", "widget": "combobox", "cls": "standard", "label": "Country", "name": "country", "automationId": "country", "autocomplete": "", "required": true, "options": 5, "round": 1, "section": "Work Experience", "entryIndex": 1, "fieldIndex": 1},
+		}
+	})
+	v2Submit := issuesLine(t, "2026-12-03T20:00:05Z", "b2", "wd5.myworkdayjobs.com", func(_, rep map[string]any) {
+		rep["v"] = 2
+		rep["portal"] = "workday"
+		rep["trigger"] = "submit"
+		rep["attemptId"] = "att-cli-99"
+		rep["rows"] = []any{}
+		rep["submit"] = map[string]any{"outcome": "confirmed", "controls": 1, "confirmVia": "url", "confirmMs": 120}
+	})
+	writeIssuesLog(t, home, v2Fill, v2Submit)
+
+	x := newIsoEnv(t)
+	invText, _ := x.mustCode(t, exitOK, "autofill", "issues", "--inventory")
+	for _, want := range []string{`inventory: showing 2 of 2`, `reason="filled"`, `label="Employer"`, `section="Work Experience"`, `entry=1`} {
+		if !strings.Contains(invText, want) {
+			t.Errorf("--inventory text lacks %q:\n%s", want, invText)
+		}
+	}
+	invJSON, _ := x.mustCode(t, exitOK, "autofill", "issues", "--inventory", "--json")
+	if !strings.Contains(invJSON, `"inventory":[`) || !strings.Contains(invJSON, `"reason":"filled"`) {
+		t.Errorf("--inventory JSON lacks inventory:\n%s", invJSON)
+	}
+
+	attText, _ := x.mustCode(t, exitOK, "autofill", "issues", "--attempt", "att-cli-99")
+	for _, want := range []string{`attempt "att-cli-99": 2 matching events`, `topology: frames=2 crossOrigin=1 shadowRoots=2`, `round 1: scanned=2 untried=2 filled=1 mutated=false`, `trigger="fill"`, `trigger="submit"`, `section="Work Experience"`} {
+		if !strings.Contains(attText, want) {
+			t.Errorf("--attempt text lacks %q:\n%s", want, attText)
+		}
+	}
+	attJSON, _ := x.mustCode(t, exitOK, "autofill", "issues", "--attempt", "att-cli-99", "--json")
+	if !strings.Contains(attJSON, `"attempt_id":"att-cli-99"`) || !strings.Contains(attJSON, `"rounds_detail":[`) || !strings.Contains(attJSON, `"frame_topology":{`) {
+		t.Errorf("--attempt JSON lacks expected fields:\n%s", attJSON)
+	}
+}

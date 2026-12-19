@@ -161,7 +161,9 @@ export type ExtensionToBackground =
   | { type: "vaultLock" }
   | { type: "vaultDisable"; passphrase: string }
   | { type: "vaultKeepOsDisk" }
-  | { type: "vaultReset"; orphanOnly?: boolean };
+  | { type: "vaultReset"; orphanOnly?: boolean }
+  /** Export buffered browser-only redacted fill reports as JSONL (extension popup only). */
+  | { type: "exportFillReports" };
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
@@ -254,6 +256,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   capture: m => Array.isArray(m.fields) && (m.host === undefined || (typeof m.host === "string" && m.host.length > 0 && m.host.length <= 255)) && (m.postingKey === undefined || (typeof m.postingKey === "string" && m.postingKey.length <= 2048)) && (m.submitted === undefined || typeof m.submitted === "boolean"),
   filled: m => Array.isArray(m.keys) && m.keys.every(k => typeof k === "string"),
   fillReport: m => validateFillReport(m.report) !== null,
+  exportFillReports: () => true,
   setSettings: m => isRecord(m.settings),
   deleteAnswer: m => typeof m.key === "string",
   editAnswer: m => typeof m.key === "string" && Array.isArray(m.value) && (m.review === undefined || typeof m.review === "boolean"),
@@ -422,6 +425,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   capture: ANY,
   filled: PAGE,
   fillReport: PAGE,
+  exportFillReports: POPUP,
   setSettings: POPUP,
   deleteAnswer: POPUP,
   editAnswer: POPUP,
