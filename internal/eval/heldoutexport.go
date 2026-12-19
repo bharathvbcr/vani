@@ -156,9 +156,13 @@ func BuildHeldoutExport(s *Store, ledgerText func(posting.Key) (string, bool)) (
 			text, ok = ledgerText(k)
 		}
 		if !ok || strings.TrimSpace(text) == "" {
-			if h := all[k].TextSHA256; h != "" {
+			for _, h := range []string{all[k].TextSHA256, all[k].WouldApplyTextSHA256} {
+				if h == "" {
+					continue
+				}
 				if t, err := s.Text(h); err == nil {
 					text, ok = t, true
+					break
 				}
 			}
 		}

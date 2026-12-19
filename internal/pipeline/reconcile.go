@@ -348,6 +348,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				if err := l.Append(ctx, e); err != nil {
 					return s, err
 				}
+				rc.reanchorReading(rec.Posting, p)
 				s.Kept++
 				break
 			}
@@ -452,6 +453,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
+			rc.reanchorReading(rec.Posting, relist)
 			s.Rerendered++
 		case rec.Status != posting.Dropped && rec.Posting.PostedAt.IsZero() && !p.PostedAt.IsZero():
 			// Same content, stored undated, now listed with a posted date: the
@@ -478,6 +480,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
+			rc.reanchorReading(rec.Posting, relist)
 			s.Refreshed++
 		case !full && !closed(rec.Status) && (p.Key.ATS() == posting.Page || p.Key.ATS() == posting.Other):
 			// A re-sighted open partial-ingest posting with unchanged text and

@@ -479,6 +479,57 @@ func sameReading(a, b Reading) bool {
 		maps.Equal(a.Slots, b.Slots)
 }
 
+// Reanchor updates the stored reading for prev.Key to match next when the
+// stored reading is currently anchored to prev (cur.Text == TextSHA256(prev)).
+// It preserves Slots, Model, At, Prompt, FixtureSHA, and PromptHash, updates
+// Text to TextSHA256(next), and updates TextSHA256 to posting.RawSHA256(next.Description)
+// when the stored reading already carried TextSHA256.
+//
+// When prev and next have the same rendered and raw description hashes, or the
+// store does not exist, or no reading for prev.Key is anchored to prev, nothing
+// is written and (false, nil) is returned. Corrupt stores fail closed with
+// ErrCorrupt and lock contention returns ErrBusy, preserving writeWith's lock
+// ordering.
+func Reanchor(dir string, prev, next posting.Posting) (wrote bool, err error) {
+	if err := marks.CheckKey(prev.Key); err != nil {
+		return false, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if next.Key != prev.Key {
+		return false, fmt.Errorf("%w: reanchor keys differ (%q vs %q)", ErrInvalid, prev.Key, next.Key)
+	}
+	prevText := TextSHA256(prev)
+	nextText := TextSHA256(next)
+	nextDesc := posting.RawSHA256(next.Description)
+	if prevText == nextText && posting.RawSHA256(prev.Description) == nextDesc {
+		return false, nil
+	}
+	if _, err := os.Lstat(filepath.Join(dir, fileName)); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("manualtriage: stat: %w", err)
+	}
+	err = writeDynamic(dir, func(r replayed) (event, bool, error) {
+		cur, ok := r.m[prev.Key]
+		if !ok || cur.Text != prevText {
+			return event{}, false, nil
+		}
+		updated := cur
+		updated.Text = nextText
+		if updated.TextSHA256 != "" {
+			updated.TextSHA256 = nextDesc
+		}
+		if updated.Text == cur.Text && updated.TextSHA256 == cur.TextSHA256 {
+			return event{}, false, nil
+		}
+		wrote = true
+		return setEvent(updated), true, nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return wrote, nil
+}
+
 // Clear removes k's manual reading at now and reports whether there was one.
 // Clearing a posting with no reading writes nothing.
 func Clear(dir string, k posting.Key, now time.Time) (had bool, err error) {
@@ -553,17 +604,50 @@ var afterCompact = func(string) {}
 // writeWith appends e under the lock. needed, when set, is asked once the store
 // has been read and says whether e changes anything; false writes nothing.
 func writeWith(dir string, e event, needed func(replayed) bool) error {
-	if err := validate(e); err != nil {
+	line, err := encodeEvent(e)
+	if err != nil {
 		return err
+	}
+	return writeEncoded(dir, func(r replayed) (event, []byte, bool, error) {
+		if needed != nil && !needed(r) {
+			return event{}, nil, false, nil
+		}
+		return e, line, true, nil
+	})
+}
+
+// writeDynamic builds and appends an event derived from the replayed store
+// under the same lock and fail-closed replay checks as writeWith.
+func writeDynamic(dir string, build func(replayed) (event, bool, error)) error {
+	return writeEncoded(dir, func(r replayed) (event, []byte, bool, error) {
+		e, ok, err := build(r)
+		if err != nil || !ok {
+			return event{}, nil, false, err
+		}
+		line, err := encodeEvent(e)
+		if err != nil {
+			return event{}, nil, false, err
+		}
+		return e, line, true, nil
+	})
+}
+
+func encodeEvent(e event) ([]byte, error) {
+	if err := validate(e); err != nil {
+		return nil, err
 	}
 	line, err := json.Marshal(e)
 	if err != nil {
-		return fmt.Errorf("manualtriage: marshal: %w", err)
+		return nil, fmt.Errorf("manualtriage: marshal: %w", err)
 	}
 	line = append(line, '\n')
 	if len(line) > maxLineBytes {
-		return fmt.Errorf("%w: line is over %d bytes", ErrInvalid, maxLineBytes)
+		return nil, fmt.Errorf("%w: line is over %d bytes", ErrInvalid, maxLineBytes)
 	}
+	return line, nil
+}
+
+func writeEncoded(dir string, build func(replayed) (event, []byte, bool, error)) error {
 	unlock, err := lock(dir)
 	if err != nil {
 		return err
@@ -592,8 +676,9 @@ func writeWith(dir string, e event, needed func(replayed) bool) error {
 	if err != nil {
 		return err
 	}
-	if needed != nil && !needed(r) {
-		return nil
+	e, line, ok, err := build(r)
+	if err != nil || !ok {
+		return err
 	}
 	if _, has := r.m[e.Key]; e.Op == opSet && !has && len(r.m) >= MaxEntries {
 		return fmt.Errorf("%w: %d readings kept", ErrFull, MaxEntries)

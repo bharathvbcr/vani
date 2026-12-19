@@ -44,13 +44,65 @@ type Entry struct {
 	Key        posting.Key       `json:"key"`
 	Labels     map[string]string `json:"labels"`
 	TextSHA256 string            `json:"text_sha256,omitempty"`
-	LabeledAt  time.Time         `json:"labeled_at"`
+	// TriageTextSHA256 and WouldApplyTextSHA256 track text-hash provenance
+	// independently for triage slots and would_apply verdicts. Existing v: 1
+	// lines that predate these fields fall back to TextSHA256 via TriageHash
+	// and WouldApplyHash.
+	TriageTextSHA256     string    `json:"triage_text_sha256,omitempty"`
+	WouldApplyTextSHA256 string    `json:"would_apply_text_sha256,omitempty"`
+	LabeledAt            time.Time `json:"labeled_at"`
 	// Source and PSelect belong to a would_apply label (see WouldApply): the
 	// sampling stratum the posting was drawn from ("decile:10",
 	// "dropped:title:role_fit") or SourceManual, and the posting's inclusion
 	// probability in that draw. A triage-slot label carries neither.
 	Source  string  `json:"source,omitempty"`
 	PSelect float64 `json:"p_select,omitempty"`
+}
+
+func (l Entry) hasTriageSlots() bool {
+	for slot := range l.Labels {
+		if !auditSlot(slot) {
+			return true
+		}
+	}
+	return false
+}
+
+func (l Entry) hasWouldApply() bool {
+	_, ok := l.Labels[WouldApply]
+	return ok
+}
+
+// TriageHash returns the text SHA-256 the entry's triage slot labels were
+// recorded against, falling back to TextSHA256 for legacy v: 1 entries that
+// predate per-kind provenance fields.
+func (l Entry) TriageHash() string {
+	if !l.hasTriageSlots() {
+		return ""
+	}
+	if l.TriageTextSHA256 != "" {
+		return l.TriageTextSHA256
+	}
+	if l.WouldApplyTextSHA256 != "" {
+		return ""
+	}
+	return l.TextSHA256
+}
+
+// WouldApplyHash returns the text SHA-256 the entry's would_apply verdict was
+// recorded against, falling back to TextSHA256 for legacy v: 1 entries that
+// predate per-kind provenance fields.
+func (l Entry) WouldApplyHash() string {
+	if !l.hasWouldApply() {
+		return ""
+	}
+	if l.WouldApplyTextSHA256 != "" {
+		return l.WouldApplyTextSHA256
+	}
+	if l.TriageTextSHA256 != "" {
+		return ""
+	}
+	return l.TextSHA256
 }
 
 const (
@@ -238,6 +290,22 @@ func (l Entry) Validate() error {
 	if l.TextSHA256 != "" && !validHash(l.TextSHA256) {
 		return fmt.Errorf("eval: malformed text_sha256 %q", l.TextSHA256)
 	}
+	if l.TriageTextSHA256 != "" {
+		if !l.hasTriageSlots() {
+			return errors.New("eval: triage_text_sha256 belongs to a triage-slot label")
+		}
+		if !validHash(l.TriageTextSHA256) {
+			return fmt.Errorf("eval: malformed triage_text_sha256 %q", l.TriageTextSHA256)
+		}
+	}
+	if l.WouldApplyTextSHA256 != "" {
+		if !l.hasWouldApply() {
+			return errors.New("eval: would_apply_text_sha256 belongs to a would_apply label")
+		}
+		if !validHash(l.WouldApplyTextSHA256) {
+			return fmt.Errorf("eval: malformed would_apply_text_sha256 %q", l.WouldApplyTextSHA256)
+		}
+	}
 	return l.checkSampling()
 }
 
@@ -270,21 +338,18 @@ func (s *Store) Put(l Entry) error {
 // would_apply, whose reason, Source and PSelect travel with it (a new answer
 // without a reason drops the old one's). A next with no triage slot keeps
 // prev's; a next with no would_apply keeps prev's, with its reason and
-// sampling fields. TextSHA256 is next's when it has one, except that a next
-// with no triage slot (the audit's would_apply answer) never replaces the hash
-// of triage labels it leaves in place: the hash says which text those labels
-// were given on, and an audit on today's text must not vouch for them. next's
-// V and LabeledAt are kept as given, so Update stamps them.
+// sampling fields. TriageTextSHA256 and WouldApplyTextSHA256 are preserved
+// independently per label kind so writing one kind on newer text never rebinds
+// the other's provenance. TextSHA256 carries the triage hash when triage slots
+// are present, else the would_apply hash, for backward compatibility with v: 1
+// readers. next's V and LabeledAt are kept as given, so Update stamps them.
 func Merge(prev, next Entry) Entry {
 	out := next
 	out.Labels = make(map[string]string, len(prev.Labels)+len(next.Labels))
-	_, nextWA := next.Labels[WouldApply]
-	nextSlots := false
-	for slot := range next.Labels {
-		if !auditSlot(slot) {
-			nextSlots = true
-		}
-	}
+	nextWA := next.hasWouldApply()
+	nextSlots := next.hasTriageSlots()
+	prevWA := prev.hasWouldApply()
+	prevSlots := prev.hasTriageSlots()
 	for slot, v := range prev.Labels {
 		if (auditSlot(slot) && !nextWA) || (!auditSlot(slot) && !nextSlots) {
 			out.Labels[slot] = v
@@ -293,19 +358,27 @@ func Merge(prev, next Entry) Entry {
 	for slot, v := range next.Labels {
 		out.Labels[slot] = v
 	}
-	if !nextWA {
-		if _, ok := prev.Labels[WouldApply]; ok {
-			out.Source, out.PSelect = prev.Source, prev.PSelect
-		}
+	if !nextWA && prevWA {
+		out.Source, out.PSelect = prev.Source, prev.PSelect
 	}
-	keptSlots := false
-	for slot := range prev.Labels {
-		if !auditSlot(slot) && !nextSlots {
-			keptSlots = true
-		}
+	var triageHash string
+	if nextSlots {
+		triageHash = next.TriageHash()
+	} else if prevSlots {
+		triageHash = prev.TriageHash()
 	}
-	if out.TextSHA256 == "" || keptSlots {
-		out.TextSHA256 = prev.TextSHA256
+	var waHash string
+	if nextWA {
+		waHash = next.WouldApplyHash()
+	} else if prevWA {
+		waHash = prev.WouldApplyHash()
+	}
+	out.TriageTextSHA256 = triageHash
+	out.WouldApplyTextSHA256 = waHash
+	if nextSlots || prevSlots {
+		out.TextSHA256 = triageHash
+	} else {
+		out.TextSHA256 = waHash
 	}
 	return out
 }
@@ -379,9 +452,12 @@ func (s *Store) update(key posting.Key, fn func(prev Entry, exists bool) (Entry,
 		return err
 	}
 	defer unlock()
-	all, _, err := s.Labels()
+	all, bad, err := s.Labels()
 	if err != nil {
 		return err
+	}
+	if bad > 0 {
+		return fmt.Errorf("eval: %d malformed label lines in %s; refusing to append over corrupt log", bad, LabelsFile)
 	}
 	prev, exists := all[key]
 	l, err := fn(prev, exists)
