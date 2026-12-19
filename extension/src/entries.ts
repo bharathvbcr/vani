@@ -12,12 +12,22 @@
 import type { FieldRef } from "./extract";
 import type { Trigger } from "./fillreportwire";
 import { type PromptBudget, PROMPT_TIMING, waitFor } from "./fill";
+import { classifyHost } from "./jobsites";
 import { normalizeLabel } from "./normalize";
+import {
+  type SectionAdapter,
+  type SectionEntry,
+  type SectionInfo,
+  adapterForHost,
+  workdayAdapter,
+} from "./sectionadapters";
 import { entryAs, stripEntryMark } from "./sections";
-import { GROUP, type WdEntry, byId, entriesOf, sectionGroupOf, sectionIdOf } from "./wdsections";
 import type { FieldInfo } from "./types";
 
-export { type WdEntry, entriesOf };
+export type WdEntry = SectionEntry;
+export type WdSection = SectionInfo;
+export { type SectionAdapter, adapterForHost };
+export const entriesOf = (sec: Element): WdEntry[] => workdayAdapter.entriesOf(sec);
 
 /** The limits of the phase. An object so a test can shorten the waits. */
 export const ENTRY_LIMITS = {
@@ -38,63 +48,23 @@ export const ENTRY_LIMITS = {
   capMs: 6000,
 };
 
-/** The most a page's heading is quoted back in a note. */
-const MAX_NAME = 40;
-const clean = (s: string | null | undefined, max: number): string => (s ?? "").replace(/\s+/g, " ").trim().slice(0, max);
-
-export interface WdSection {
-  el: HTMLElement;
-  /** The id its heading carries (aria-labelledby), the key to find it again after the page re-renders. */
-  id: string;
-  name: string;
-}
-
-const WORKDAY_HOSTS = ["myworkdayjobs.com", "myworkdaysite.com", "workday.com"];
 /**
- * Whether a host is Workday's: the domain itself or a subdomain of it (a suffix match on label boundaries, so
- * "myworkdayjobs.com.example.net" is not). portal.ts tells the same pages by `host.includes`, which is looser than a page
- * that gets buttons pressed should be.
+ * Whether a host is classified as Workday by jobsites.classifyHost (includes myworkdayjobs.com,
+ * myworkday.com, workday.com, and wdN.myworkdaysite.com).
  */
 export function isWorkdayHost(host: string): boolean {
-  const h = host.toLowerCase().replace(/\.$/, "");
-  return WORKDAY_HOSTS.some(d => h === d || h.endsWith("." + d));
+  return classifyHost(host) === "workday";
 }
 
-const buttonText = (b: Element): string => (b.textContent ?? "").replace(/\s+/g, " ").trim().toLowerCase();
-
-/** The add button of a section: its own (not a nested section's), and the page's data-automation-id. */
-function addButton(sec: Element): HTMLButtonElement | null {
-  for (const b of Array.from(sec.querySelectorAll<HTMLButtonElement>("button"))) {
-    if (b.getAttribute("data-automation-id") === "add-button" && sectionGroupOf(b) === sec) return b;
-  }
-  return null;
+/** Every repeating section on the page for `host` (defaults to Workday when omitted), in document order. */
+export function findSections(root: ParentNode, host?: string): WdSection[] {
+  const adapter = host === undefined ? workdayAdapter : adapterForHost(host);
+  return adapter ? adapter.findSections(root) : [];
 }
 
-/** Every section of the page, in document order. */
-export function findSections(root: ParentNode): WdSection[] {
-  const out: WdSection[] = [];
-  const seen = new Set<string>();
-  for (const g of Array.from(root.querySelectorAll<HTMLElement>(GROUP))) {
-    const id = sectionIdOf(g);
-    if (!id || seen.has(id) || sectionGroupOf(g) !== g || !addButton(g)) continue;
-    seen.add(id);
-    out.push({ el: g, id, name: clean(byId(g, id)?.textContent, MAX_NAME) });
-  }
-  return out;
-}
-
-/** The section with this heading id now on the page, or null (the page may have re-rendered it). */
-function refind(root: ParentNode, id: string): WdSection | null {
-  return findSections(root).find(s => s.id === id) ?? null;
-}
-
-/** The Delete button in an entry's heading row, or null: no other button is ever pressed to remove an entry. */
-function deleteButton(entry: HTMLElement): HTMLButtonElement | null {
-  const head = byId(entry, entry.getAttribute("aria-labelledby") ?? "");
-  const row = head?.parentElement;
-  if (!row) return null;
-  for (const b of Array.from(row.querySelectorAll<HTMLButtonElement>("button"))) if (buttonText(b) === "delete") return b;
-  return null;
+/** The section with this id now on the page, or null (the page may have re-rendered it). */
+function refind(adapter: SectionAdapter, root: ParentNode, id: string): WdSection | null {
+  return adapter.findSections(root).find(s => s.id === id) ?? null;
 }
 
 const pressable = (b: Element | null): b is HTMLButtonElement =>
@@ -114,6 +84,7 @@ interface Snapshot { fields: FieldState[]; /** Uploaded-file items shown inside 
  */
 interface Created {
   root: ParentNode;
+  adapter: SectionAdapter;
   sectionId: string;
   panelId: string;
   n: number;
@@ -145,8 +116,8 @@ function snapshotOf(ops: Pick<EntryOps, "scan" | "read">, entry: HTMLElement): S
 }
 
 const findEntry = (c: Created): WdEntry | null => {
-  const sec = refind(c.root, c.sectionId);
-  return sec ? entriesOf(sec.el).find(e => e.id === c.panelId) ?? null : null;
+  const sec = refind(c.adapter, c.root, c.sectionId);
+  return sec ? c.adapter.entriesOf(sec.el).find(e => e.id === c.panelId) ?? null : null;
 };
 
 /**
@@ -182,8 +153,10 @@ export function resetEntryMemo(): void {
 
 export interface EntryOps {
   root: ParentNode;
-  /** The page's host: Add and Delete are pressed on a Workday host only (isWorkdayHost). */
+  /** The page's host: Add and Delete are pressed only when classifyHost(host) maps to a registered SectionAdapter. */
   host: string;
+  /** Optional explicit adapter override (primarily for unit tests); defaults to adapterForHost(host). */
+  adapter?: SectionAdapter;
   /** The fields under a node (scanForm): a scan of one entry numbers its fields as a scan of the page does (by the entry's position in its section). */
   scan(root: ParentNode): FieldRef[];
   /** What a control holds now (extract.readRefValue). */
@@ -253,8 +226,9 @@ interface Deciding { keys: ReadonlySet<string>; need: number }
  * no such field needs two fields. A label repeated inside one entry (identifying()) is left out. Worked out once per Fill from
  * the page with every probe on it, and kept: a probe deleted afterwards does not make its fields unshared again.
  */
-function deciding(first: readonly FieldRef[], page: readonly FieldRef[], sec: Element): Deciding {
-  const outside = new Set(page.filter(r => r.els.some(x => { const g = sectionGroupOf(x); return g !== null && g !== sec; })).map(keyOf));
+function deciding(first: readonly FieldRef[], page: readonly FieldRef[], sec: Element, adapter: SectionAdapter): Deciding {
+  const cache = new Map<Element, SectionEntry[]>();
+  const outside = new Set(page.filter(r => r.els.some(x => { const g = adapter.panelOf(x, cache)?.section ?? null; return g !== null && g !== sec; })).map(keyOf));
   const fields = first.filter(r => writable(r) && identifying(r));
   const unique = fields.filter(r => !outside.has(keyOf(r)));
   return unique.length > 0 ? { keys: new Set(unique.map(keyOf)), need: 1 } : { keys: new Set(fields.map(keyOf)), need: 2 };
@@ -284,7 +258,8 @@ function wanted(pool: readonly FieldRef[], need: number, usable: (i: FieldInfo) 
 async function removeEntry(ops: EntryOps, c: Created): Promise<boolean> {
   const e = findEntry(c);
   if (!e) return true;
-  const del = isWorkdayHost(ops.host) ? deleteButton(e.el) : null;
+  const adapter = ops.adapter ?? adapterForHost(ops.host);
+  const del = adapter && adapter === c.adapter ? adapter.deleteButton(e.el) : null;
   if (!pressable(del)) return false;
   ops.click(del);
   return waitFor(() => findEntry(c) === null, ENTRY_LIMITS.goneMs, ops.root as unknown as Node);
@@ -325,7 +300,8 @@ function sameAsBaseline(c: Created, now: Snapshot): boolean {
  */
 export async function runEntries(deps: EntriesDeps, trigger: Trigger): Promise<EntriesResult> {
   const result: EntriesResult = { added: 0, notes: [] };
-  if (trigger !== "fill" || !isWorkdayHost(deps.host)) return result;
+  const adapter = deps.adapter ?? adapterForHost(deps.host);
+  if (trigger !== "fill" || !adapter) return result;
   onPage(deps.where);
   adoptLeftovers(deps);
   const start = Date.now();
@@ -338,22 +314,22 @@ export async function runEntries(deps: EntriesDeps, trigger: Trigger): Promise<E
     fresh.map(e => {
       let baseline: Snapshot | null = null;
       try { baseline = snapshotOf(deps, e.el); } catch { /* unread: never taken for untouched */ }
-      const c: Created = { root: deps.root, sectionId: sec.id, panelId: e.id, n: e.n, name: sec.name, baseline, ...(deps.where !== undefined ? { where: deps.where } : {}) };
+      const c: Created = { root: deps.root, adapter, sectionId: sec.id, panelId: e.id, n: e.n, name: sec.name, baseline, ...(deps.where !== undefined ? { where: deps.where } : {}) };
       created.push(c);
       return c;
     });
 
   /** Press Add once and wait for the new entries and their fields: the entries (tracked), or why there are none. */
   const press = async (id: string): Promise<{ entries: Created[] } | { why: string }> => {
-    const s = refind(deps.root, id);
-    const add = s ? addButton(s.el) : null;
+    const s = refind(adapter, deps.root, id);
+    const add = s ? adapter.addButton(s.el) : null;
     if (!s || !pressable(add)) return { why: "the page's Add button is not available" };
     if (adds >= ENTRY_LIMITS.adds) return { why: "stopped at the limit of entries added in one Fill: press Fill again" };
     if (left() <= 0) return { why: "ran out of time adding entries: press Fill again" };
-    const before = new Set(entriesOf(s.el).map(e => e.id));
+    const before = new Set(adapter.entriesOf(s.el).map(e => e.id));
     const fresh = (): WdEntry[] => {
-      const now = refind(deps.root, id);
-      return now ? entriesOf(now.el).filter(e => !before.has(e.id)) : [];
+      const now = refind(adapter, deps.root, id);
+      return now ? adapter.entriesOf(now.el).filter(e => !before.has(e.id)) : [];
     };
     adds++;
     deps.click(add);
@@ -367,7 +343,7 @@ export async function runEntries(deps: EntriesDeps, trigger: Trigger): Promise<E
       for (const x of claim(s, fresh())) await dropEntry(deps, x); // an error must not leave the entry just made
       throw e;
     }
-    const sec = refind(deps.root, id) ?? s;
+    const sec = refind(adapter, deps.root, id) ?? s;
     const got = claim(sec, fresh());
     if (got.length === 0) return { why: "the page did not show a new entry: press Fill again" };
     if (shown) return { entries: got };
@@ -384,7 +360,7 @@ export async function runEntries(deps: EntriesDeps, trigger: Trigger): Promise<E
   const made = new Map<string, number>();
   const say = (id: string, text: string): void => { parts.set(id, [...(parts.get(id) ?? []), text]); };
   const kept = (id: string, n: number): void => { made.set(id, (made.get(id) ?? 0) + n); result.added += n; };
-  const count = (id: string, fallback: Element): number => entriesOf(refind(deps.root, id)?.el ?? fallback).length;
+  const count = (id: string, fallback: Element): number => adapter.entriesOf(refind(adapter, deps.root, id)?.el ?? fallback).length;
 
   const pending = new Map<string, Created[]>(); // probes pressed, not yet judged
   const dropPending = async (): Promise<void> => {
@@ -396,10 +372,12 @@ export async function runEntries(deps: EntriesDeps, trigger: Trigger): Promise<E
    * First pass, one section at a time: a section with no entry gets one press of Add. Every empty section is probed before any
    * is judged or topped up, so the judgement sees which fields the sections share (a "Description" asked by Work Experience and by
    * Education is the same question at the same entry number, and must not keep an Education entry, or count entries, for either).
+   * Portals without a verified Delete button skip probing empty sections so no unremovable empty entry is ever left behind.
    */
   const probe = async (first: WdSection): Promise<void> => {
-    const sec = refind(deps.root, first.id);
-    if (!sec || entriesOf(sec.el).length > 0) return;
+    if (!adapter.canDelete) return;
+    const sec = refind(adapter, deps.root, first.id);
+    if (!sec || adapter.entriesOf(sec.el).length > 0) return;
     const memoKey = deps.page === undefined || deps.bankKey === undefined ? "" : deps.page + "\u0000" + first.id;
     if (memoKey && noAnswers.get(memoKey) === deps.bankKey) { say(first.id, "no saved entries (not looked for again on this page: save more answers or reload the page to check again)"); return; }
     const r = await press(first.id);
@@ -430,13 +408,13 @@ export async function runEntries(deps: EntriesDeps, trigger: Trigger): Promise<E
 
   /** Second pass: a section with entries (the person's, an earlier Fill's, the probe) is brought up to the count wanted() says. */
   const topUp = async (first: WdSection): Promise<void> => {
-    const sec = refind(deps.root, first.id);
+    const sec = refind(adapter, deps.root, first.id);
     if (!sec) return;
-    let k = entriesOf(sec.el).length;
+    let k = adapter.entriesOf(sec.el).length;
     if (k === 0) return;
     const pageRefs = deps.scan(deps.root);
-    const first1 = inside(pageRefs, entriesOf(sec.el)[0]!.el);
-    const d = plan.get(first.id) ?? deciding(first1, pageRefs, sec.el);
+    const first1 = inside(pageRefs, adapter.entriesOf(sec.el)[0]!.el);
+    const d = plan.get(first.id) ?? deciding(first1, pageRefs, sec.el, adapter);
     const want = wanted(poolOf(first1, d), d.need, deps.usable);
     while (k < want) {
       const r = await press(first.id);
@@ -447,14 +425,14 @@ export async function runEntries(deps: EntriesDeps, trigger: Trigger): Promise<E
   };
 
   const run = async (): Promise<void> => {
-    const sections = findSections(deps.root);
+    const sections = adapter.findSections(deps.root);
     try {
       for (const first of sections) await probe(first);
       const pageRefs = deps.scan(deps.root);
       for (const first of sections) {
-        const sec = refind(deps.root, first.id);
-        const entries = sec ? entriesOf(sec.el) : [];
-        if (sec && entries.length > 0) plan.set(first.id, deciding(inside(pageRefs, entries[0]!.el), pageRefs, sec.el));
+        const sec = refind(adapter, deps.root, first.id);
+        const entries = sec ? adapter.entriesOf(sec.el) : [];
+        if (sec && entries.length > 0) plan.set(first.id, deciding(inside(pageRefs, entries[0]!.el), pageRefs, sec.el, adapter));
       }
       for (const first of sections) await judge(first, pageRefs);
       for (const first of sections) await topUp(first);

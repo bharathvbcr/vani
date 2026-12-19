@@ -1,0 +1,39 @@
+<!-- Synthetic multi-section Workday myworkday.com application form fixture (tenant.myworkday.com). Script-free, zero personal data. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Corp - Systems Engineer - Workday</title>
+</head>
+<body>
+  <div data-automation-id="jobApplicationPage">
+    <h1 data-automation-id="jobPostingHeader">Systems Engineer</h1>
+    <form id="workday-application-form" data-automation-id="applyFlowForm" action="#" method="post">
+      <div class="field">
+        <label for="wd-first">First Name</label>
+        <input id="wd-first" name="firstName" type="text" autocomplete="given-name" value="">
+      </div>
+      <div class="field">
+        <label for="wd-last">Last Name</label>
+        <input id="wd-last" name="lastName" type="text" autocomplete="family-name" value="">
+      </div>
+      <div class="field">
+        <label for="wd-email">Email</label>
+        <input id="wd-email" name="email" type="email" autocomplete="email" value="">
+      </div>
+
+      <div role="group" aria-labelledby="Work-Experience-section">
+        <h3 id="Work-Experience-section">Work Experience</h3>
+        <button type="button" data-automation-id="add-button" data-eval-widget='{"kind":"repeater","sectionSlug":"Work-Experience","sectionName":"Work Experience","entryPrefix":"work","uniqueNames":true,"fields":[{"name":"jobTitle","label":"Job Title","tag":"input","type":"text"},{"name":"location","label":"Location","tag":"input","type":"text"},{"name":"description","label":"Description","tag":"textarea"}]}'>Add</button>
+      </div>
+
+      <div role="group" aria-labelledby="Education-section">
+        <h3 id="Education-section">Education</h3>
+        <button type="button" data-automation-id="add-button" data-eval-widget='{"kind":"repeater","sectionSlug":"Education","sectionName":"Education","entryPrefix":"edu","uniqueNames":true,"fields":[{"name":"school","label":"School","tag":"input","type":"text"},{"name":"location","label":"Location","tag":"input","type":"text"},{"name":"description","label":"Description","tag":"textarea"}]}'>Add</button>
+      </div>
+
+      <button type="submit" id="wd-submit">Submit Application</button>
+    </form>
+  </div>
+</body>
+</html>

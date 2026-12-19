@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "note": "Synthetic RFC 2606 persona bank for multi-section repeating-section evaluation. Zero real user data.",
+  "basics": {
+    "first": "Alex",
+    "last": "Sample",
+    "email": "alex.sample@example.invalid"
+  },
+  "extra_answers": [
+    { "key": "work experience job title", "labels": ["Work Experience Job Title"], "kind": "text", "value": ["Staff Software Engineer"] },
+    { "key": "work experience location", "labels": ["Work Experience Location"], "kind": "text", "value": ["Austin, TX"] },
+    { "key": "work experience description", "labels": ["Work Experience Description"], "kind": "textarea", "value": ["Distributed systems engineering"] },
+    { "key": "work experience job title vani section 2", "labels": ["Work Experience Job Title (vani section 2)"], "kind": "text", "value": ["Senior Software Engineer"] },
+    { "key": "work experience location vani section 2", "labels": ["Work Experience Location (vani section 2)"], "kind": "text", "value": ["Seattle, WA"] },
+    { "key": "work experience description vani section 2", "labels": ["Work Experience Description (vani section 2)"], "kind": "textarea", "value": ["Backend platform services"] },
+    { "key": "education school", "labels": ["Education School"], "kind": "text", "value": ["Example State University"] },
+    { "key": "education location", "labels": ["Education Location"], "kind": "text", "value": ["Boston, MA"] },
+    { "key": "education description", "labels": ["Education Description"], "kind": "textarea", "value": ["M.S. Computer Science"] },
+    { "key": "education school vani section 2", "labels": ["Education School (vani section 2)"], "kind": "text", "value": ["Sample Institute of Technology"] },
+    { "key": "education location vani section 2", "labels": ["Education Location (vani section 2)"], "kind": "text", "value": ["Cambridge, MA"] },
+    { "key": "education description vani section 2", "labels": ["Education Description (vani section 2)"], "kind": "textarea", "value": ["B.S. Computer Engineering"] }
+  ],
+  "personal_values": [
+    "Alex",
+    "Sample",
+    "alex.sample@example.invalid"
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "note": "Empty replay pairs for deterministic multi-section repeating evaluation.",
+  "pairs": []
+}

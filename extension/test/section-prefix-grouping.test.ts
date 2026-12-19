@@ -399,6 +399,123 @@ describe("read-only DOM heuristic grouping on non-Workday portals", () => {
       "Degree (vani section 2)",
     ]);
   });
+
+  test("non-Workday Work Experience and Education sections sharing Location, Description, From, and To get distinct prefixed keys and zero cross-section green matches", () => {
+    const body = el("body");
+    const form = body.append(el("form"));
+
+    const workSec = form.append(el("section"));
+    workSec.append(el("h3", {}, "Work Experience"));
+    for (let i = 1; i <= 2; i++) {
+      const card = workSec.append(el("div", { class: "entry-card" }));
+      card.append(el("input", { "data-label": "Location", name: `work_${i}_loc` }));
+      card.append(el("textarea", { "data-label": "Description", "data-kind": "textarea", name: `work_${i}_desc` }));
+      card.append(el("input", { "data-label": "From", "data-kind": "date", name: `work_${i}_from` }));
+      card.append(el("input", { "data-label": "To", "data-kind": "date", name: `work_${i}_to` }));
+    }
+
+    const eduSec = form.append(el("section"));
+    eduSec.append(el("h3", {}, "Education"));
+    for (let i = 1; i <= 2; i++) {
+      const card = eduSec.append(el("div", { class: "entry-card" }));
+      card.append(el("input", { "data-label": "Location", name: `edu_${i}_loc` }));
+      card.append(el("textarea", { "data-label": "Description", "data-kind": "textarea", name: `edu_${i}_desc` }));
+      card.append(el("input", { "data-label": "From", "data-kind": "date", name: `edu_${i}_from` }));
+      card.append(el("input", { "data-label": "To", "data-kind": "date", name: `edu_${i}_to` }));
+    }
+
+    const refs = makeRefs(body);
+    const labels = refs.map(r => r.info.label);
+    const keys = refs.map(r => answerKey(r.info));
+
+    expect(labels).toEqual([
+      "Work Experience Location",
+      "Work Experience Description",
+      "Work Experience From",
+      "Work Experience To",
+      "Work Experience Location (vani section 2)",
+      "Work Experience Description (vani section 2)",
+      "Work Experience From (vani section 2)",
+      "Work Experience To (vani section 2)",
+      "Education Location",
+      "Education Description",
+      "Education From",
+      "Education To",
+      "Education Location (vani section 2)",
+      "Education Description (vani section 2)",
+      "Education From (vani section 2)",
+      "Education To (vani section 2)",
+    ]);
+    expect(new Set(keys).size).toBe(16);
+    expect(refs[0]!.info.sectionPrefix).toBe("Work Experience");
+    expect(refs[8]!.info.sectionPrefix).toBe("Education");
+
+    const workOnlyBank = bankOf(
+      ans("work experience location", "Austin, TX"),
+      ans("work experience description", "Distributed systems"),
+      ans("work experience from", "2021-03", { kind: "date" }),
+      ans("work experience to", "2024-06", { kind: "date" }),
+    );
+    // Work Experience entry 1 fields match at green 0.9.
+    for (let i = 0; i < 4; i++) {
+      const m = matchField(refs[i]!.info, workOnlyBank, "boards.greenhouse.io", NOW);
+      expect(m).not.toBeNull();
+      expect(m!.score).toBe(0.9);
+      expect(m!.review).toBe(false);
+    }
+    // Education entry 1 fields must have zero green cross-section matches.
+    for (let i = 8; i < 12; i++) {
+      const m = matchField(refs[i]!.info, workOnlyBank, "boards.greenhouse.io", NOW);
+      expect(m === null || m.score < CONFIDENT).toBe(true);
+    }
+
+    // Legacy unprefixed bank answer falls back at yellow review confidence.
+    const legacyBank = bankOf(ans("location", "Denver, CO"));
+    const legacyMatch = matchField(refs[8]!.info, legacyBank, "boards.greenhouse.io", NOW);
+    expect(legacyMatch).not.toBeNull();
+    expect(legacyMatch!.value).toEqual(["Denver, CO"]);
+    expect(legacyMatch!.review).toBe(true);
+    expect(legacyMatch!.score).toBeLessThan(CONFIDENT);
+  });
+
+  test("resolves headings from legend, aria-labelledby, aria-label, and caps at 40 chars", () => {
+    const body = el("body");
+    const form = body.append(el("form"));
+
+    // 1. fieldset > legend
+    const fs = form.append(el("fieldset"));
+    fs.append(el("legend", {}, "Employment History"));
+    for (let i = 0; i < 2; i++) {
+      const row = fs.append(el("div", { class: "row" }));
+      row.append(el("input", { "data-label": "Location" }));
+      row.append(el("input", { "data-label": "Role" }));
+    }
+
+    // 2. aria-labelledby
+    form.append(el("h4", { id: "edu-heading" }, "Academic Background"));
+    const eduWrap = form.append(el("div", { "aria-labelledby": "edu-heading" }));
+    for (let i = 0; i < 2; i++) {
+      const row = eduWrap.append(el("div", { class: "row" }));
+      row.append(el("input", { "data-label": "Location" }));
+      row.append(el("input", { "data-label": "Degree" }));
+    }
+
+    // 3. aria-label with > 40 chars
+    const longName = "Professional Work Experience And Leadership History Details";
+    const longWrap = form.append(el("div", { "aria-label": longName }));
+    for (let i = 0; i < 2; i++) {
+      const row = longWrap.append(el("div", { class: "row" }));
+      row.append(el("input", { "data-label": "Description" }));
+    }
+
+    const refs = makeRefs(body);
+    expect(refs[0]!.info.label).toBe("Employment History Location");
+    expect(refs[0]!.info.sectionPrefix).toBe("Employment History");
+    expect(refs[4]!.info.label).toBe("Academic Background Location");
+    expect(refs[4]!.info.sectionPrefix).toBe("Academic Background");
+    expect(refs[8]!.info.sectionPrefix!.length).toBeLessThanOrEqual(40);
+    expect(normalizeLabel(refs[9]!.info.label)).toEndWith("vani section 2");
+  });
 });
 
 describe("runEntries Workday host restriction", () => {

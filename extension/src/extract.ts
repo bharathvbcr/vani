@@ -12,7 +12,8 @@ import { inPromptPopup, isPromptInput, promptBox, promptIsMulti, promptValue } f
 import {
   type DatePart, type PanelCtx, assignSections, composeDate, composePhone, datePartRole, isPhoneCode, isPhoneNumber, stripEntryMark,
 } from "./sections";
-import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
+import { type WdEntry, panelOf } from "./wdsections";
+import { cleanHeading, labelledByText, panelOfAny } from "./sectionadapters";
 import { CANDIDATE_SELECTOR, COMBO_WRAPPER_DEPTH, comboWrapperOf, composedContains, isComboTrigger, isListboxValueButton, isWrapperToggle, parentOf, sharedContainer } from "./domwidget";
 import { hasHardInactiveAncestor, hasHiddenOrDisabledAncestor, readsAsApplicationDoc, submitsForm, uploadRoot, uploadWidget } from "./wdupload";
 import { MAX_LABEL, OWN_TEXT_SKIP, byIds, clean, comboOptionText, optionLabel, ownText } from "./optiontext";
@@ -1198,17 +1199,56 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
  * The name of the section a Workday entry is in, from its heading (the element whose id is the section's aria-labelledby),
  * else from that id ("Work-Experience-section" is "Work Experience").
  */
-/** Longest section name put in a label: a long heading would push the legend past normalizeLabel's cut and make From and To one key. */
-const MAX_SECTION_NAME = 40;
-
-function sectionName(section: Element): string {
-  const id = sectionIdOf(section);
-  return clean(byId(section, id)?.textContent).slice(0, MAX_SECTION_NAME).trim() || id.replace(/-section$/, "").replace(/-+/g, " ").slice(0, MAX_SECTION_NAME).trim();
-}
-
 const CONTAINER_STOP = new Set(["body", "html", "form", "main"]);
 const MAX_CONTAINER_DEPTH = 8;
 const MIN_CONTAINER_SIMILARITY = 0.5;
+const CLUSTER_HEADING_SEL = "legend,h2,h3,h4,h5,h6";
+const CONTROL_SEL = "input,select,textarea";
+
+function applySectionPrefix(info: FieldInfo, secName: string): void {
+  const trimmed = cleanHeading(secName);
+  const secNorm = normalizeLabel(trimmed);
+  const rawNorm = normalizeLabel(stripEntryMark(info.label));
+  if (secNorm && rawNorm) {
+    if (rawNorm !== secNorm && !rawNorm.startsWith(secNorm + " ")) info.label = `${trimmed} ${info.label}`;
+    info.sectionPrefix = trimmed;
+  }
+}
+
+function precedingHeading(parent: Element, beforeEl: Element, stopEls: ReadonlySet<Element>): string {
+  const kids = Array.from(parent.children);
+  for (let i = kids.indexOf(beforeEl) - 1; i >= 0; i--) {
+    const sib = kids[i]!;
+    if (stopEls.has(sib)) break;
+    if (sib.matches(CLUSTER_HEADING_SEL)) { const t = cleanHeading(sib.textContent); if (t) return t; }
+    if (sib.matches(CONTROL_SEL) || sib.querySelectorAll(CONTROL_SEL).length > 0) break;
+    const nested = Array.from(sib.querySelectorAll(CLUSTER_HEADING_SEL));
+    for (let j = nested.length - 1; j >= 0; j--) { const t = cleanHeading(nested[j]!.textContent); if (t) return t; }
+  }
+  return "";
+}
+
+function clusterHeading(parent: Element, members: readonly Element[], allMembers: ReadonlySet<Element>, multi: boolean): string {
+  const first = members[0];
+  if (!first) return "";
+  const sib = precedingHeading(parent, first, allMembers);
+  if (sib) return sib;
+  if (!multi && !CONTAINER_STOP.has(parent.localName)) {
+    const pLbl = labelledByText(parent, parent) || cleanHeading(parent.getAttribute("aria-label"));
+    if (pLbl) return pLbl;
+    let cur: Element = parent;
+    for (let d = 0; d < 2 && cur.parentElement; d++) {
+      const anc = cur.parentElement;
+      const aSib = precedingHeading(anc, cur, allMembers);
+      if (aSib) return aSib;
+      if (CONTAINER_STOP.has(anc.localName)) break;
+      const aLbl = labelledByText(anc, anc) || cleanHeading(anc.getAttribute("aria-label"));
+      if (aLbl) return aLbl;
+      cur = anc;
+    }
+  }
+  return "";
+}
 
 function setJaccard(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
   if (a.size === 0 || b.size === 0) return 0;
@@ -1218,13 +1258,16 @@ function setJaccard(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
 }
 
 /**
- * Read-only heuristic grouping for non-Workday forms (when `panelOf` returns null): finds repeated sibling containers
- * (fieldsets, list items, or cards with the same tag and similar field sets) and returns each grouped ref's container
- * and 1-based ordinal in document order. Single-section forms without repeated sibling containers return an empty map
- * so flat numbering is preserved.
+ * Read-only heuristic grouping for non-Workday forms (when `panelOfAny` returns null): finds repeated sibling containers
+ * (fieldsets, list items, or cards with the same tag and similar field sets) and returns each grouped ref's container,
+ * 1-based ordinal in document order, and resolved nearest section heading (empty when heading-less). Single-section forms
+ * without repeated sibling containers return an empty map so flat numbering is preserved.
  */
-function siblingContainerOrdinals(refs: readonly FieldRef[], ungrouped: readonly number[]): Map<number, { container: Element; n: number }> {
-  const result = new Map<number, { container: Element; n: number }>();
+function siblingContainerOrdinals(
+  refs: readonly FieldRef[],
+  ungrouped: readonly number[],
+): Map<number, { container: Element; n: number; heading: string }> {
+  const result = new Map<number, { container: Element; n: number; heading: string }>();
   if (ungrouped.length < 2) return result;
 
   // Map each candidate container to the field keys (kind|normalizedLabel) inside it, and each parent to its candidate children.
@@ -1262,40 +1305,59 @@ function siblingContainerOrdinals(refs: readonly FieldRef[], ungrouped: readonly
     if (chain.length > 0) ancestorsOf.set(idx, chain.reverse()); // outermost first
   }
 
-  // Cluster sibling containers under each parent by tag name and field-set Jaccard similarity.
-  const ordinalOf = new Map<Element, number>();
-  for (const siblings of childrenOf.values()) {
+  // Cluster sibling containers under each parent by heading epoch, tag name, and field-set Jaccard similarity.
+  const metaOf = new Map<Element, { n: number; heading: string }>();
+  const allMembers = new Set<Element>();
+  const sectionParents = new Set<Element>();
+  const qualified: Array<{ parent: Element; members: Element[]; multi: boolean }> = [];
+  for (const [parent, siblings] of childrenOf) {
     if (siblings.length < 2) continue;
-    const clusters: Array<{ tag: string; members: Element[] }> = [];
+    const epochOf = new Map<Element, number>();
+    let epoch = 0;
+    for (const kid of Array.from(parent.children)) {
+      if (kid.matches(CLUSTER_HEADING_SEL) || (kid.querySelectorAll(CLUSTER_HEADING_SEL).length > 0 && kid.querySelectorAll(CONTROL_SEL).length === 0)) {
+        epoch++;
+      }
+      epochOf.set(kid, epoch);
+    }
+    const clusters: Array<{ tag: string; epoch: number; members: Element[] }> = [];
     for (const c of siblings) {
       const fset = fieldsIn.get(c);
       if (!fset || fset.size === 0) continue;
+      const ep = epochOf.get(c) ?? 0;
       let joined = false;
       for (const cl of clusters) {
-        if (cl.tag !== c.localName) continue;
+        if (cl.tag !== c.localName || cl.epoch !== ep) continue;
         if (cl.members.some(m => setJaccard(fieldsIn.get(m)!, fset) >= MIN_CONTAINER_SIMILARITY)) {
           cl.members.push(c);
           joined = true;
           break;
         }
       }
-      if (!joined) clusters.push({ tag: c.localName, members: [c] });
+      if (!joined) clusters.push({ tag: c.localName, epoch: ep, members: [c] });
     }
-    for (const cl of clusters) {
-      if (cl.members.length < 2) continue;
-      cl.members.forEach((c, i) => ordinalOf.set(c, i + 1));
+    const good = clusters.filter(cl => cl.members.length >= 2);
+    if (good.length > 0) sectionParents.add(parent);
+    for (const cl of good) {
+      for (const m of cl.members) allMembers.add(m);
+      qualified.push({ parent, members: cl.members, multi: good.length > 1 });
     }
   }
+  for (const q of qualified) {
+    if (q.members.some(m => sectionParents.has(m))) continue;
+    const heading = clusterHeading(q.parent, q.members, allMembers, q.multi);
+    q.members.forEach((c, i) => metaOf.set(c, { n: i + 1, heading }));
+  }
 
-  if (ordinalOf.size === 0) return result;
+  if (metaOf.size === 0) return result;
   for (const idx of ungrouped) {
     const chain = ancestorsOf.get(idx);
     if (!chain) continue;
     // Outermost qualifying repeated sibling container gives the entry boundary (so duplicate fields inside one entry stay together).
     for (const c of chain) {
-      const n = ordinalOf.get(c);
-      if (n !== undefined) {
-        result.set(idx, { container: c, n });
+      const meta = metaOf.get(c);
+      if (meta !== undefined) {
+        result.set(idx, { container: c, n: meta.n, heading: meta.heading });
         break;
       }
     }
@@ -1306,12 +1368,13 @@ function siblingContainerOrdinals(refs: readonly FieldRef[], ungrouped: readonly
 /**
  * Number the fields of a scan by entry (sections.assignSections), given the fields in document order.
  *
- * A field inside one of Workday's repeatable-section entries is entry n of that section, n being the entry's position among
- * its section's entries (wdsections.panelOf, found from the field up, so a scan of one entry numbers it as a scan of the page
- * does). Its label is prefixed with the section's name ("Work Experience Location", "Education From") so shared labels across
- * sections get distinct bank keys, and a label that appears more than once in one entry takes its occurrence ("Description 2")
- * and is marked `repeated`. Outside Workday, repeated sibling containers with similar field sets supply entry ordinals via
- * `PanelCtx`; every other field is counted over the page, as before. `cache` is panelOf's, shared with the scan.
+ * A field inside a Workday or registered ATS repeatable-section entry is entry n of that section, n being the entry's
+ * position among its section's entries (sectionadapters.panelOfAny, found from the field up, so a scan of one entry
+ * numbers it as a scan of the page does). Its label is prefixed with the section's name ("Work Experience Location",
+ * "Education From") so shared labels across sections get distinct bank keys, and a label that appears more than once in
+ * one entry takes its occurrence ("Description 2") and is marked `repeated`. Outside registered adapters, repeated sibling
+ * containers with similar field sets supply entry ordinals and heading-based `sectionPrefix` via `PanelCtx`; every other
+ * field is counted over the page, as before. `cache` is panelOfAny's, shared with the scan.
  */
 export function numberRefs(refs: FieldRef[], cache: Map<Element, WdEntry[]> = new Map()): void {
   const ctx: Array<PanelCtx | undefined> = new Array(refs.length);
@@ -1319,18 +1382,10 @@ export function numberRefs(refs: FieldRef[], cache: Map<Element, WdEntry[]> = ne
   const ungrouped: number[] = [];
   for (let i = 0; i < refs.length; i++) {
     const r = refs[i]!;
-    const p = r.els[0] ? panelOf(r.els[0], cache) : null;
+    const p = r.els[0] ? panelOfAny(r.els[0], cache) : null;
     if (!p) { ungrouped.push(i); continue; }
-    const secName = sectionName(p.section);
-    const secNorm = normalizeLabel(secName);
-    const rawNorm = normalizeLabel(stripEntryMark(r.info.label));
-    if (secNorm && rawNorm) {
-      if (rawNorm !== secNorm && !rawNorm.startsWith(secNorm + " ")) {
-        r.info.label = `${secName} ${r.info.label}`;
-      }
-      r.info.sectionPrefix = secName;
-    }
-    r.entry = { section: sectionIdOf(p.section), n: p.ordinal };
+    applySectionPrefix(r.info, p.name);
+    r.entry = { section: p.sectionId, n: p.ordinal };
     ctx[i] = { n: p.ordinal };
     const key = r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
     const group = inEntry.get(p.entry) ?? new Map<string, FieldRef[]>();
@@ -1342,6 +1397,7 @@ export function numberRefs(refs: FieldRef[], cache: Map<Element, WdEntry[]> = ne
     for (const [i, g] of grouped) {
       ctx[i] = { n: g.n };
       const r = refs[i]!;
+      if (g.heading) applySectionPrefix(r.info, g.heading);
       const key = r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
       const group = inEntry.get(g.container) ?? new Map<string, FieldRef[]>();
       inEntry.set(g.container, group);
