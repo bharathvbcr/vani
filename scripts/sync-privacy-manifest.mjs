@@ -94,6 +94,21 @@ export function renderPrivacyMarkdown(manifest) {
     "",
     ...manifest.extensionHostPermissions.map((pattern) => `- \`${pattern}\``),
     "",
+    ...(Array.isArray(manifest.extensionOptionalHostPermissions) && manifest.extensionOptionalHostPermissions.length > 0
+      ? [
+        "### Optional Host Permissions (On-Demand, User-Revocable)",
+        "",
+        ...manifest.extensionOptionalHostPermissions.map((pattern) => `- Declared optional pattern: \`${pattern}\``),
+        ...(manifest.extensionOptionalHostPolicy
+          ? [
+            `- **How it is requested:** ${manifest.extensionOptionalHostPolicy.requestModel}`,
+            `- **Guardrails:** ${manifest.extensionOptionalHostPolicy.restrictions}`,
+            `- **Revocation:** ${manifest.extensionOptionalHostPolicy.revocation}`,
+          ]
+          : []),
+        "",
+      ]
+      : []),
     "## Retention Windows",
     "",
     "| Scope | Retention Window |",

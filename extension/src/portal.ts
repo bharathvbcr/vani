@@ -342,12 +342,40 @@ export function detectPortal(
     };
   }
 
-  // Generic Job Board detection
+  // Generic Job Board & ATS detection (with bounded open shadow DOM + form-less SPA support)
+  const roots = collectPortalRoots(currentDoc);
+  const qAny = (sel: string): unknown => {
+    for (const r of roots) {
+      const hit = r.querySelector?.(sel);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const qaAny = (sel: string): PortalNodeLike[] => {
+    const out: PortalNodeLike[] = [];
+    for (const r of roots) {
+      if (r.querySelectorAll) out.push(...(Array.from(r.querySelectorAll(sel)) as PortalNodeLike[]));
+    }
+    return out;
+  };
+
+  const hasFileInput = qAny("input[type=file]") !== null;
+  const hasFormSubmit = qAny("form button[type=submit], form input[type=submit]") !== null;
+  const hasFormContainer = qAny("form, [role='form']") !== null;
+  const controlCount = countInteractiveControls(qaAny);
+  const hasPersonalAppField = hasApplicationFieldHint(qaAny);
+  const hasSubmitAction = hasFormSubmit || hasApplicationSubmitButton(qaAny);
+
   const isLikelyBoard =
     path.includes("/jobs") || path.includes("/careers") || path.includes("/search") ||
-    qa("a[href*='/job/'], a[href*='/careers/'], a[href*='/position/'], [class*='job-card'], [class*='job-listing']").length >= 3;
+    qaAny("a[href*='/job/'], a[href*='/careers/'], a[href*='/position/'], [class*='job-card'], [class*='job-listing']").length >= 3;
 
-  if (isLikelyBoard && !q("input[type=file], form button[type=submit]")) {
+  const hasFormlessSpaOrShadowApp =
+    controlCount >= 3 && (hasFileInput || hasPersonalAppField || hasSubmitAction);
+  const hasGenericFormApp =
+    hasFormlessSpaOrShadowApp || (hasFormContainer && controlCount >= 3 && !isLikelyBoard);
+
+  if (isLikelyBoard && !hasFileInput && !hasFormSubmit && !hasFormlessSpaOrShadowApp) {
     return {
       id: "job_board",
       name: "Job Listings Board",
@@ -363,9 +391,7 @@ export function detectPortal(
   }
 
   // Generic ATS detection
-  const hasForm = q("form") !== null;
-  const hasInputs = qa("input, select, textarea").length >= 3;
-  if (hasForm && hasInputs) {
+  if (hasGenericFormApp || (hasFormContainer && controlCount >= 3)) {
     return {
       id: "generic_ats",
       name: "Career Application",
@@ -373,7 +399,7 @@ export function detectPortal(
       icon: "📝",
       isATS: true,
       isJobBoard: false,
-      isMultiStep: qa("[class*='step'], [class*='wizard'], [class*='progress']").length > 0,
+      isMultiStep: qaAny("[class*='step'], [class*='wizard'], [class*='progress']").length > 0,
       tips: [
         "Custom career portal detected: Vani will automatically map form fields, highlight review items, and track missed fillings.",
       ],
@@ -392,4 +418,69 @@ export function detectPortal(
       ? "Vani is ready: open an application form to auto-fill it."
       : "Vani is ready: open an application form to auto-fill or a careers page to scrape listings."],
   };
+}
+
+const PORTAL_MAX_DEPTH = 8;
+const PORTAL_MAX_NODES = 4000;
+const SKIP_INPUT_TYPES = new Set(["hidden", "submit", "button", "reset", "image", "search"]);
+const APP_FIELD_HINT = /\b(first[_\s-]?name|last[_\s-]?name|full[_\s-]?name|email|phone|mobile|resume|cv|linkedin|portfolio|cover[_\s-]?letter|work[_\s-]?auth|sponsorship)\b/i;
+const APP_SUBMIT_TEXT = /\b(submit|apply|send\s+application|submit\s+application|continue\s+application|next\s+step)\b/i;
+
+interface PortalNodeLike {
+  getAttribute?(name: string): string | null;
+  textContent?: string | null;
+  shadowRoot?: QueryableDoc | null;
+}
+
+/** Walk `doc` and open `shadowRoot` trees with bounded depth and node count (matching extract.ts). */
+function collectPortalRoots(doc: QueryableDoc | null): QueryableDoc[] {
+  if (!doc) return [];
+  const roots: QueryableDoc[] = [];
+  const seen = new Set<QueryableDoc>();
+  let scanned = 0;
+  const walk = (root: QueryableDoc, depth: number): void => {
+    if (seen.has(root)) return;
+    seen.add(root);
+    roots.push(root);
+    if (depth >= PORTAL_MAX_DEPTH || scanned >= PORTAL_MAX_NODES || typeof root.querySelectorAll !== "function") return;
+    const own = (root as unknown as PortalNodeLike).shadowRoot;
+    if (own) walk(own, depth + 1);
+    for (const raw of Array.from(root.querySelectorAll("*"))) {
+      if (++scanned > PORTAL_MAX_NODES) return;
+      const sr = (raw as PortalNodeLike | null)?.shadowRoot;
+      if (sr) walk(sr, depth + 1);
+    }
+  };
+  walk(doc, 0);
+  return roots;
+}
+
+function countInteractiveControls(qaAny: (sel: string) => PortalNodeLike[]): number {
+  const seen = new Set<PortalNodeLike>();
+  for (const el of qaAny("input, select, textarea, [role='textbox'], [role='combobox'], [role='listbox'], [role='radiogroup'], [role='checkbox'], [role='switch'], [contenteditable='true']")) {
+    const type = (el.getAttribute?.("type") ?? "").trim().toLowerCase();
+    if (type && SKIP_INPUT_TYPES.has(type)) continue;
+    seen.add(el);
+  }
+  return seen.size;
+}
+
+function hasApplicationFieldHint(qaAny: (sel: string) => PortalNodeLike[]): boolean {
+  for (const el of qaAny("input, textarea, [role='textbox'], [role='combobox']")) {
+    const type = (el.getAttribute?.("type") ?? "").trim().toLowerCase();
+    if (type === "email" || type === "tel") return true;
+    for (const attr of ["name", "id", "autocomplete", "aria-label", "placeholder"]) {
+      const val = el.getAttribute?.(attr);
+      if (val && APP_FIELD_HINT.test(val)) return true;
+    }
+  }
+  return false;
+}
+
+function hasApplicationSubmitButton(qaAny: (sel: string) => PortalNodeLike[]): boolean {
+  for (const el of qaAny("button, input[type='submit'], [role='button']")) {
+    const text = (el.textContent ?? el.getAttribute?.("value") ?? el.getAttribute?.("aria-label") ?? "").trim();
+    if (text && text.length <= 80 && APP_SUBMIT_TEXT.test(text)) return true;
+  }
+  return false;
 }

@@ -49,7 +49,7 @@ export interface WdSection {
   name: string;
 }
 
-const WORKDAY_HOSTS = ["myworkdayjobs.com", "myworkdaysite.com", "workday.com"];
+export const WORKDAY_HOSTS = ["myworkdayjobs.com", "myworkdaysite.com", "workday.com", "myworkday.com"] as const;
 /**
  * Whether a host is Workday's: the domain itself or a subdomain of it (a suffix match on label boundaries, so
  * "myworkdayjobs.com.example.net" is not). portal.ts tells the same pages by `host.includes`, which is looser than a page

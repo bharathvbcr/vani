@@ -144,9 +144,10 @@ describe("privacy manifest and disclosure drift checks", () => {
     }
   });
 
-  test("all host_permissions in extension/static/manifest.json appear in docs/privacy-data-flows.json", () => {
+  test("all host_permissions and optional_host_permissions in extension/static/manifest.json appear in docs/privacy-data-flows.json", () => {
     const extManifest = JSON.parse(readRepoFile("extension/static/manifest.json")) as {
       host_permissions: string[];
+      optional_host_permissions?: string[];
     };
     const declaredHosts = new Set<string>(manifest.extensionHostPermissions);
     const manifestHosts = new Set<string>(extManifest.host_permissions);
@@ -157,6 +158,14 @@ describe("privacy manifest and disclosure drift checks", () => {
     for (const host of declaredHosts) {
       expect(manifestHosts.has(host), `Stale host permission "${host}" in docs/privacy-data-flows.json`).toBe(true);
     }
+
+    const declaredOpt = new Set<string>(manifest.extensionOptionalHostPermissions ?? []);
+    const manifestOpt = new Set<string>(extManifest.optional_host_permissions ?? []);
+    expect(manifestOpt.has("https://*/*")).toBe(true);
+    expect([...declaredOpt].sort()).toEqual([...manifestOpt].sort());
+    const optPolicyText = JSON.stringify(manifest.extensionOptionalHostPolicy ?? {});
+    expect(optPolicyText).toContain("explicit user click");
+    expect(optPolicyText).toContain("revoke");
   });
 
   test("all 38 built-in ATS and job-board platforms in internal/posting/posting.go appear in docs/privacy-data-flows.json", () => {

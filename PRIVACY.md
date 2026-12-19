@@ -105,7 +105,7 @@ When you configure boards for `vanid` ingestion, Vani sends read-only HTTP reque
 | `dc` | Dice | `mcp.dice.com/mcp` |
 | `ad` | Adzuna | `api.adzuna.com` |
 
-## Browser Extension Host Permissions (18)
+## Browser Extension Host Permissions (24)
 
 The Chrome and Safari WebExtension requests content-script access only for the following ATS host patterns (plus `activeTab` when you invoke it on another page):
 
@@ -118,15 +118,28 @@ The Chrome and Safari WebExtension requests content-script access only for the f
 - `https://jobs.ashbyhq.com/*`
 - `https://*.myworkdayjobs.com/*`
 - `https://*.myworkdaysite.com/*`
+- `https://*.myworkday.com/*`
+- `https://*.workday.com/*`
 - `https://jobs.smartrecruiters.com/*`
+- `https://*.taleo.net/*`
+- `https://*.oraclecloud.com/*`
 - `https://apply.workable.com/*`
 - `https://*.icims.com/*`
 - `https://*.bamboohr.com/*`
+- `https://*.rippling-ats.com/*`
+- `https://*.rippling.com/*`
 - `https://jobs.jobvite.com/*`
 - `https://*.successfactors.com/*`
 - `https://*.successfactors.eu/*`
 - `https://*.sapsf.com/*`
 - `https://*.sapsf.eu/*`
+
+### Optional Host Permissions (On-Demand, User-Revocable)
+
+- Declared optional pattern: `https://*/*`
+- **How it is requested:** Never requested silently or for wildcard origins at runtime. Requested only on an explicit user click in the extension popup for the exact HTTPS origin (https://<origin>/*) of an unlisted custom career site or embedded cross-origin ATS iframe.
+- **Guardrails:** Refuses non-HTTPS schemes and unread job boards (Glassdoor, Naukri). Degrades gracefully to an 'Open form in new tab' fallback if optional host permission is denied or unavailable.
+- **Revocation:** Users can inspect and revoke any previously granted custom origin at any time in the extension popup under Settings -> Allowed custom sites, which removes the browser host permission and unregisters its dynamic content script.
 
 ## Retention Windows
 

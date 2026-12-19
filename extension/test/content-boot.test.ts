@@ -350,6 +350,7 @@ describe("manifest bootstrap invariants", () => {
   test("content_scripts uses content-boot.js and host_permissions matches the exact ATS hosts", () => {
     const manifest = JSON.parse(readFileSync(join(import.meta.dir, "../static/manifest.json"), "utf8")) as {
       host_permissions: string[];
+      optional_host_permissions?: string[];
       content_scripts: Array<{ matches: string[]; js: string[]; run_at: string; all_frames: boolean }>;
     };
     expect(manifest.content_scripts.length).toBe(1);
@@ -357,7 +358,8 @@ describe("manifest bootstrap invariants", () => {
     expect(cs.js).toEqual(["content-boot.js"]);
     expect(cs.run_at).toBe("document_idle");
     expect(cs.all_frames).toBe(true);
-    expect(cs.matches.length).toBe(18); // the 12 original ATS hosts plus EU Greenhouse and SuccessFactors (#147)
+    expect(cs.matches.length).toBe(24); // 18 prior ATS hosts + myworkday.com, workday.com, taleo.net, oraclecloud.com, rippling-ats.com, rippling.com
     expect(manifest.host_permissions).toEqual(cs.matches);
+    expect(manifest.optional_host_permissions).toEqual(["https://*/*"]);
   });
 });
