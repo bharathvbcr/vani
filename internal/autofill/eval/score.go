@@ -260,6 +260,7 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 		m.Filled++
 		if valuesMatch(actual, lbl.Expected) {
 			m.Correct++
+			m.Verified++
 			if lbl.HeldOut {
 				m.HeldOutCorrect++
 			}
@@ -274,6 +275,7 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 			}
 		} else {
 			m.Wrong++
+			m.MisMapped++
 			kind := "wrong_fill"
 			reason := fmt.Sprintf("filled %v, expected %v", actual, lbl.Expected)
 			if lbl.Category == CategoryLegal || lbl.Category == CategoryWorkAuthorization {
@@ -361,6 +363,8 @@ func addMetrics(dst *StageMetrics, src StageMetrics) {
 	dst.Filled += src.Filled
 	dst.Correct += src.Correct
 	dst.Wrong += src.Wrong
+	dst.Verified += src.Verified
+	dst.MisMapped += src.MisMapped
 	dst.AbstainFilled += src.AbstainFilled
 	dst.LegalWrong += src.LegalWrong
 	dst.ProposalTotal += src.ProposalTotal

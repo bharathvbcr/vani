@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/autofill"
@@ -71,6 +73,99 @@ type EvalBridgeServer struct {
 	AutofillURL string
 	srv         *http.Server
 	ln          net.Listener
+	rework      *reworkRecorder
+}
+
+type reworkRecorder struct {
+	mu      sync.Mutex
+	results map[string]map[int]autofill.Result
+}
+
+func newReworkRecorder() *reworkRecorder {
+	return &reworkRecorder{
+		results: make(map[string]map[int]autofill.Result),
+	}
+}
+
+func cloneAutofillResult(r autofill.Result) autofill.Result {
+	cp := autofill.Result{
+		Kept:     r.Kept,
+		Withheld: r.Withheld,
+	}
+	if len(r.Fields) > 0 {
+		cp.Fields = make([]autofill.Proposal, len(r.Fields))
+		for i, f := range r.Fields {
+			pf := f
+			pf.OptionIndexes = slices.Clone(f.OptionIndexes)
+			pf.Values = slices.Clone(f.Values)
+			pf.From = slices.Clone(f.From)
+			cp.Fields[i] = pf
+		}
+	}
+	if len(r.Rejected) > 0 {
+		cp.Rejected = slices.Clone(r.Rejected)
+	}
+	return cp
+}
+
+func (r *reworkRecorder) record(portal string, step int, res autofill.Result) {
+	if r == nil || portal == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	byStep, ok := r.results[portal]
+	if !ok {
+		byStep = make(map[int]autofill.Result)
+		r.results[portal] = byStep
+	}
+	byStep[step] = cloneAutofillResult(res)
+}
+
+func (r *reworkRecorder) snapshot() map[string]map[int]autofill.Result {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.results) == 0 {
+		return nil
+	}
+	out := make(map[string]map[int]autofill.Result, len(r.results))
+	for portal, byStep := range r.results {
+		stepCopy := make(map[int]autofill.Result, len(byStep))
+		for step, res := range byStep {
+			stepCopy[step] = cloneAutofillResult(res)
+		}
+		out[portal] = stepCopy
+	}
+	return out
+}
+
+func (r *reworkRecorder) reset() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.results = make(map[string]map[int]autofill.Result)
+}
+
+// RecordedRework returns a snapshot of every /autofill response returned by autofill.Run,
+// keyed by portal and step (step 0 for single-step portals, 1..N for multi-step portals).
+func (s *EvalBridgeServer) RecordedRework() map[string]map[int]autofill.Result {
+	if s == nil {
+		return nil
+	}
+	return s.rework.snapshot()
+}
+
+// ResetRecordedRework clears recorded /autofill responses between repeated evaluation runs.
+func (s *EvalBridgeServer) ResetRecordedRework() {
+	if s == nil {
+		return
+	}
+	s.rework.reset()
 }
 
 // Close shuts down the loopback bridge server.
@@ -230,7 +325,8 @@ func StartEvalBridgeServer(ctx context.Context, opts BridgeOptions) (*EvalBridge
 		liveReworkAsker = opts.ReworkAsker
 	}
 
-	handler := newBridgeHandler(similarLookup, reworkReplay, opts.LiveSimilarURL, proxy, liveReworkAsker)
+	rec := newReworkRecorder()
+	handler := newBridgeHandler(similarLookup, reworkReplay, opts.LiveSimilarURL, proxy, liveReworkAsker, rec)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -254,6 +350,7 @@ func StartEvalBridgeServer(ctx context.Context, opts BridgeOptions) (*EvalBridge
 		AutofillURL: base + "/autofill",
 		srv:         srv,
 		ln:          ln,
+		rework:      rec,
 	}, nil
 }
 
@@ -315,7 +412,7 @@ func readBounded(body io.Reader, limit int64) ([]byte, bool, error) {
 	return raw, false, nil
 }
 
-func newBridgeHandler(similarLookup map[string]SimilarReplayEntry, reworkReplay ReplayReworkFile, liveSimilarURL string, proxy *egress.Loopback, liveReworkAsker PortalAsker) http.Handler {
+func newBridgeHandler(similarLookup map[string]SimilarReplayEntry, reworkReplay ReplayReworkFile, liveSimilarURL string, proxy *egress.Loopback, liveReworkAsker PortalAsker, rec *reworkRecorder) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/similar", func(w http.ResponseWriter, r *http.Request) {
@@ -439,6 +536,7 @@ func newBridgeHandler(similarLookup map[string]SimilarReplayEntry, reworkReplay 
 			writeBridgeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
+		rec.record(portal, step, res)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(res)
 	})

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -234,5 +235,192 @@ func TestEvalBridgeLiveProxyRefusesOversizedReply(t *testing.T) {
 	}
 	if errBody.Code != "bad_gateway" || errBody.Error == "" {
 		t.Fatalf("unexpected 502 JSON error body: %+v", errBody)
+	}
+}
+
+// In --run-browser mode, EvalBridgeServer records each /autofill response keyed by portal and step,
+// and EvaluateAll reuses those exact responses without calling autofill.Run again. A counting
+// PortalAsker verifies autofill.Run is called once per step total and proposal counters match.
+func TestEvalBridgeRecordsReworkAndEvaluateAllSkipsSecondRun(t *testing.T) {
+	fixturesDir := filepath.Join("..", "..", "..", "extension", "test", "fixtures")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	calls := 0
+	countingAsker := func(portal string) (autofill.Asker, error) {
+		return func(_ context.Context, _, user string, _ json.RawMessage) (string, error) {
+			calls++
+			if strings.Contains(user, "How soon could you join our team?") {
+				return `{"fields":[
+					{"id":"a0","action":"keep","reason":"already filled"},
+					{"id":"a1","action":"set","text":"Two weeks","from":["earliest start date"],"basis":"bank","confidence":"high","reason":"from bank"}
+				]}`, nil
+			}
+			return `{"fields":[
+				{"id":"a0","action":"flag","reason":"needs review"},
+				{"id":"a1","action":"set","text":"Fabricated","from":["earliest start date"],"basis":"bank","confidence":"high","reason":"invalid"}
+			]}`, nil
+		}, nil
+	}
+
+	bridge, err := eval.StartEvalBridgeServer(ctx, eval.BridgeOptions{
+		FixturesDir:   fixturesDir,
+		Mode:          eval.ModeLive,
+		ReworkAsker:   countingAsker,
+		ReworkTimeout: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("StartEvalBridgeServer: %v", err)
+	}
+	defer bridge.Close()
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	postStep := func(step int, req autofill.Request) {
+		t.Helper()
+		raw, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Post(fmt.Sprintf("%s?portal=workday&step=%d", bridge.AutofillURL, step), "application/json", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("POST /autofill step %d: %v", step, err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST /autofill step %d status=%d, want 200", step, resp.StatusCode)
+		}
+	}
+
+	bank := []autofill.Answer{
+		{Key: "first name", Labels: []string{"First Name"}, Kind: "text", ValueWithheld: true},
+		{Key: "earliest start date", Labels: []string{"Earliest start date"}, Kind: "text", Value: []string{"Two weeks"}},
+	}
+	step1Req := autofill.Request{
+		V:   1,
+		Job: autofill.Job{Company: "Acme", Title: "Engineer", URL: "https://wd5.myworkdayjobs.com/apply"},
+		Fields: []autofill.Field{
+			{ID: "a0", Label: "First Name", Kind: "text", ValueWithheld: true, Fill: autofill.Fill{State: autofill.StateConfident, Via: "autocomplete", Key: "first name"}},
+			{ID: "a1", Label: "How soon could you join our team?", Kind: "text", Fill: autofill.Fill{State: autofill.StateNone}},
+		},
+		Bank: bank,
+	}
+	step2Req := autofill.Request{
+		V:   1,
+		Job: autofill.Job{Company: "Acme", Title: "Engineer", URL: "https://wd5.myworkdayjobs.com/apply"},
+		Fields: []autofill.Field{
+			{ID: "a0", Label: "Relocation preference", Kind: "text", Fill: autofill.Fill{State: autofill.StateNone}},
+			{ID: "a1", Label: "Secondary note", Kind: "text", Fill: autofill.Fill{State: autofill.StateNone}},
+		},
+		Bank: bank,
+	}
+
+	postStep(1, step1Req)
+	postStep(2, step2Req)
+	if calls != 2 {
+		t.Fatalf("bridge invoked asker %d times for 2 steps, want 2", calls)
+	}
+
+	recorded := bridge.RecordedRework()
+	if len(recorded["workday"]) != 2 {
+		t.Fatalf("RecordedRework()[workday] has %d steps, want 2", len(recorded["workday"]))
+	}
+
+	// Build a minimal multi-step payload and score it with EvaluateAll using RecordedRework.
+	dir := t.TempDir()
+	payloadsDir := filepath.Join(dir, "payloads")
+	fxDir := filepath.Join(dir, "fixtures")
+	if err := os.MkdirAll(payloadsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(fxDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeJSON := func(p string, v any) {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mergedReq := &autofill.Request{
+		V:   1,
+		Job: step1Req.Job,
+		Fields: []autofill.Field{
+			{ID: "s1_a0", Label: "First Name", Kind: "text", ValueWithheld: true, Fill: autofill.Fill{State: autofill.StateConfident, Via: "autocomplete", Key: "first name"}},
+			{ID: "s1_a1", Label: "How soon could you join our team?", Kind: "text", Fill: autofill.Fill{State: autofill.StateNone}},
+			{ID: "s2_a0", Label: "Relocation preference", Kind: "text", Fill: autofill.Fill{State: autofill.StateNone}},
+			{ID: "s2_a1", Label: "Secondary note", Kind: "text", Fill: autofill.Fill{State: autofill.StateNone}},
+		},
+		Bank: bank,
+	}
+	localBank := map[string][]string{"first name": {"Alex"}, "earliest start date": {"Two weeks"}}
+	embObs := []eval.ObservedField{
+		{Index: 0, Step: 1, WireID: "s1_a0", Label: "First Name", Name: "firstName", Kind: "text", Value: []string{"Alex"}, Filled: true},
+		{Index: 1, Step: 1, WireID: "s1_a1", Label: "How soon could you join our team?", Name: "join", Kind: "text"},
+		{Index: 2, Step: 2, WireID: "s2_a0", Label: "Relocation preference", Name: "reloc", Kind: "text"},
+		{Index: 3, Step: 2, WireID: "s2_a1", Label: "Secondary note", Name: "note", Kind: "text"},
+	}
+	rewObs := []eval.ObservedField{
+		embObs[0],
+		{Index: 1, Step: 1, WireID: "s1_a1", Label: "How soon could you join our team?", Name: "join", Kind: "text", Value: []string{"Two weeks"}, Filled: true},
+		embObs[2],
+		embObs[3],
+	}
+
+	writeJSON(filepath.Join(payloadsDir, "index.json"), eval.PayloadIndex{
+		Version: 1,
+		Mode:    eval.ModeLive,
+		Portals: []eval.PayloadIndexEntry{{Portal: "workday", PayloadFile: "workday.json", LabelsFile: "workday.labels.json"}},
+	})
+	writeJSON(filepath.Join(payloadsDir, "workday.json"), eval.PortalPayload{
+		Version:       1,
+		Portal:        "workday",
+		Mode:          eval.ModeLive,
+		Deterministic: eval.StageOutput{Stage: eval.StageDeterministic, Observed: embObs, Request: mergedReq, LocalBank: localBank},
+		Embedding:     eval.StageOutput{Stage: eval.StageEmbedding, Observed: embObs, Request: mergedReq, LocalBank: localBank},
+		Rework:        eval.StageOutput{Stage: eval.StageRework, Observed: rewObs, PreApplyObserved: embObs, LocalBank: localBank},
+	})
+	writeJSON(filepath.Join(fxDir, "workday.labels.json"), eval.GroundTruthFile{
+		Version: 1,
+		Portal:  "workday",
+		Fields: []eval.FieldLabel{
+			{Step: 1, MatchName: "firstName", MatchLabel: "First Name", Category: eval.CategoryPersonal, Expected: []string{"Alex"}, Personal: true, ExpectedStage: eval.StageDeterministic},
+			{Step: 1, MatchName: "join", MatchLabel: "How soon could you join our team?", Category: eval.CategoryStandard, Expected: []string{"Two weeks"}, ExpectedStage: eval.StageRework},
+		},
+	})
+	writeJSON(filepath.Join(fxDir, "eval-persona-bank.json"), eval.PersonaBankFile{
+		Version:        1,
+		PersonalValues: []string{"Alex"},
+	})
+
+	sc, err := eval.EvaluateAll(ctx, eval.Options{
+		PayloadsDir:    payloadsDir,
+		FixturesDir:    fxDir,
+		Mode:           eval.ModeLive,
+		Asker:          countingAsker,
+		RecordedRework: recorded,
+		Gate:           eval.DefaultGateConfig(),
+	})
+	if err != nil {
+		t.Fatalf("EvaluateAll: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("EvaluateAll invoked asker again: total calls=%d, want 2 (1 per step)", calls)
+	}
+	rew := sc.Portals[0].Rework
+	if rew.ProposalApplied != 1 || rew.ProposalKept != 1 || rew.ProposalFlagged != 1 || rew.ProposalRejected != 1 {
+		t.Fatalf("proposal counters = applied:%d kept:%d flagged:%d rejected:%d, want 1/1/1/1",
+			rew.ProposalApplied, rew.ProposalKept, rew.ProposalFlagged, rew.ProposalRejected)
+	}
+	if rew.Verified != 2 || rew.MisMapped != 0 {
+		t.Fatalf("verified=%d mis_mapped=%d, want 2/0", rew.Verified, rew.MisMapped)
+	}
+
+	bridge.ResetRecordedRework()
+	if got := bridge.RecordedRework(); len(got) != 0 {
+		t.Fatalf("after ResetRecordedRework, got %v, want empty", got)
 	}
 }

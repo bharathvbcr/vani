@@ -187,6 +187,10 @@ func TestGateFailsOnWrongFieldMappingWithExactDiagnostics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EvaluatePortal failed: %v", err)
 	}
+	if ps.Deterministic.Verified != ps.Deterministic.Correct || ps.Deterministic.MisMapped != 1 {
+		t.Fatalf("expected deterministic verified=%d mis_mapped=1, got verified=%d mis_mapped=%d",
+			ps.Deterministic.Correct, ps.Deterministic.Verified, ps.Deterministic.MisMapped)
+	}
 	sc := eval.Scorecard{Version: 1, Mode: eval.ModeReplay, Portals: []eval.PortalScorecard{ps}, Aggregate: eval.Aggregate([]eval.PortalScorecard{ps})}
 	gate := eval.EvaluateGate(sc, eval.DefaultGateConfig())
 	if gate.Passed {

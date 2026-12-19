@@ -50,6 +50,8 @@ func run(args []string) error {
 	reworkModel := fs.String("rework-model", "", "optional model override for --live-rework")
 	baselineFile := fs.String("baseline", "", "optional path to baseline scorecard JSON for before/after delta reporting and regression gating")
 	maxRecallDrop := fs.Float64("max-recall-drop", 0.0, "maximum allowed recall drop vs --baseline before failing the gate")
+	runs := fs.Int("runs", 1, "number of evaluation runs to execute for run-to-run recall spread measurement")
+	maxRecallSpread := fs.Float64("max-recall-spread", 0.0, "maximum allowed recall spread (max - min) across --runs before failing the gate (0 turns the check off unless explicitly set)")
 	outFile := fs.String("out", "", "optional path to write unified JSON scorecard")
 	summaryMD := fs.String("summary-md", "", "optional path to write Markdown stage-attribution summary")
 	runBrowser := fs.Bool("run-browser", false, "run extension/test/eval-runner.ts before Go scoring (live mode serves real local Tessl embeddings; rework uses replay unless --live-rework is set)")
@@ -74,6 +76,16 @@ func run(args []string) error {
 		return err
 	}
 
+	if *runs < 1 {
+		return fmt.Errorf("--runs=%d: want >= 1", *runs)
+	}
+	explicitMaxSpread := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "max-recall-spread" {
+			explicitMaxSpread = true
+		}
+	})
+
 	// Each floor is a rate. NaN makes every comparison false (a NaN floor passes zero recall), so
 	// a non-finite or out-of-range value is refused before anything runs; 0 stays the off switch.
 	for _, th := range []struct {
@@ -90,6 +102,7 @@ func run(args []string) error {
 		{"min-det-recall", *minDetRecall},
 		{"min-emb-recall", *minEmbRecall},
 		{"max-recall-drop", *maxRecallDrop},
+		{"max-recall-spread", *maxRecallSpread},
 		{"min-file-attach-recall", *minFileAttachRecall},
 		{"min-complex-widget-accuracy", *minComplexWidgetAccuracy},
 	} {
@@ -136,6 +149,7 @@ func run(args []string) error {
 		reworkAsker, reworkTimeout = eval.GuardPersonalValues(asker, persona), turn
 	}
 
+	var bridge *eval.EvalBridgeServer
 	if *runBrowser {
 		var liveSimilarURL string
 		if *mode == eval.ModeLive {
@@ -147,7 +161,8 @@ func run(args []string) error {
 			liveSimilarURL = srv.URL
 			fmt.Fprintf(os.Stderr, "live Tessl similar bridge listening at %s\n", liveSimilarURL)
 		}
-		bridge, err := eval.StartEvalBridgeServer(ctx, eval.BridgeOptions{
+		var err error
+		bridge, err = eval.StartEvalBridgeServer(ctx, eval.BridgeOptions{
 			FixturesDir:    *fixturesDir,
 			Mode:           *mode,
 			ReplayFile:     *replayFile,
@@ -160,14 +175,6 @@ func run(args []string) error {
 		}
 		defer bridge.Close()
 		fmt.Fprintf(os.Stderr, "eval loopback bridge listening (similar=%s autofill=%s)\n", bridge.SimilarURL, bridge.AutofillURL)
-
-		bunArgs := evalRunnerArgs(*fixturesDir, *mode, *payloadsDir, bridge.SimilarURL, bridge.AutofillURL, *chromePath, *withLive, reworkTimeout)
-		cmd := exec.CommandContext(ctx, "bun", bunArgs...)
-		cmd.Stdout = os.Stderr
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("browser stage runner failed: %w", err)
-		}
 	}
 
 	gate := eval.DefaultGateConfig()
@@ -184,16 +191,56 @@ func run(args []string) error {
 	gate.MinComplexWidgetAccuracy = *minComplexWidgetAccuracy
 	gate.MaxWrongFills = *maxWrongFills
 
-	sc, err := eval.EvaluateAll(ctx, eval.Options{
-		PayloadsDir: *payloadsDir,
-		FixturesDir: *fixturesDir,
-		Mode:        *mode,
-		ReplayFile:  *replayFile,
-		Asker:       reworkAsker,
-		Gate:        gate,
-	})
-	if err != nil {
-		return err
+	runScorecards := make([]eval.Scorecard, 0, *runs)
+	for runIdx := 0; runIdx < *runs; runIdx++ {
+		runPayloadsDir := *payloadsDir
+		if *runs > 1 {
+			candidate := filepath.Join(*payloadsDir, fmt.Sprintf("run-%d", runIdx+1))
+			if *runBrowser {
+				runPayloadsDir = candidate
+			} else if _, statErr := os.Stat(filepath.Join(candidate, "index.json")); statErr == nil {
+				runPayloadsDir = candidate
+			}
+		}
+
+		var recorded map[string]map[int]autofill.Result
+		if *runBrowser {
+			bridge.ResetRecordedRework()
+			bunArgs := evalRunnerArgs(*fixturesDir, *mode, runPayloadsDir, bridge.SimilarURL, bridge.AutofillURL, *chromePath, *withLive && runIdx == 0, reworkTimeout)
+			cmd := exec.CommandContext(ctx, "bun", bunArgs...)
+			cmd.Stdout = os.Stderr
+			cmd.Stderr = os.Stderr
+			if err := cmd.Run(); err != nil {
+				return fmt.Errorf("browser stage runner failed (run %d/%d): %w", runIdx+1, *runs, err)
+			}
+			recorded = bridge.RecordedRework()
+		}
+
+		runSC, err := eval.EvaluateAll(ctx, eval.Options{
+			PayloadsDir:    runPayloadsDir,
+			FixturesDir:    *fixturesDir,
+			Mode:           *mode,
+			ReplayFile:     *replayFile,
+			Asker:          reworkAsker,
+			RecordedRework: recorded,
+			Gate:           gate,
+		})
+		if err != nil {
+			return err
+		}
+		runScorecards = append(runScorecards, runSC)
+	}
+
+	var sc eval.Scorecard
+	if len(runScorecards) == 1 {
+		sc = runScorecards[0]
+	} else {
+		var err error
+		checkSpread := *maxRecallSpread > 0 || explicitMaxSpread
+		sc, err = eval.AggregateRuns(runScorecards, *maxRecallSpread, checkSpread)
+		if err != nil {
+			return err
+		}
 	}
 
 	var diff *eval.BaselineDiff
@@ -333,9 +380,20 @@ func formatDeltaCell(d eval.StageDelta) string {
 	return fmt.Sprintf("%+.2f / %+d", d.RecallDelta, d.WrongDelta)
 }
 
+func formatSpreadCell(sp *eval.MetricSpread) string {
+	if sp == nil {
+		return "n/a"
+	}
+	return fmt.Sprintf("%.2f–%.2f / %.2f / %.2f", sp.Min, sp.Max, sp.Range, sp.StdDev)
+}
+
 func renderMarkdown(sc eval.Scorecard, diff *eval.BaselineDiff) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "## Vani Autofill Evaluation Scorecard (mode: `%s`)\n\n", sc.Mode)
+	if sc.Runs > 1 {
+		fmt.Fprintf(&b, "## Vani Autofill Evaluation Scorecard (mode: `%s`, runs: %d)\n\n", sc.Mode, sc.Runs)
+	} else {
+		fmt.Fprintf(&b, "## Vani Autofill Evaluation Scorecard (mode: `%s`)\n\n", sc.Mode)
+	}
 	withDelta := diff != nil
 	head := "| Portal | Stage 1 Det (P / R / F1 / Wrong) |"
 	sep := "| --- | --- |"
@@ -400,6 +458,24 @@ func renderMarkdown(sc eval.Scorecard, diff *eval.BaselineDiff) string {
 		aDet, aEmb, aRew = formatDeltaCell(diff.Aggregate.Deterministic), formatDeltaCell(diff.Aggregate.Embedding), formatDeltaCell(diff.Aggregate.Rework)
 	}
 	row("Aggregate", true, a.Deterministic, a.Embedding, a.Rework, a.Attribution.TotalRecallLift, aDet, aEmb, aRew)
+	if sc.Runs > 1 {
+		fmt.Fprintf(&b, "\n### Run-to-Run Recall Spread (%d runs, max range: %.4f)\n\n", sc.Runs, sc.MaxRecallSpread)
+		b.WriteString("| Portal | Stage 1 Det (min–max / range / σ) | Stage 2 Emb (min–max / range / σ) | Stage 3 Rework (min–max / range / σ) |\n")
+		b.WriteString("| --- | --- | --- | --- |\n")
+		for _, p := range sc.Portals {
+			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n",
+				p.Portal,
+				formatSpreadCell(p.Deterministic.RecallSpread),
+				formatSpreadCell(p.Embedding.RecallSpread),
+				formatSpreadCell(p.Rework.RecallSpread),
+			)
+		}
+		fmt.Fprintf(&b, "| **Aggregate** | **%s** | **%s** | **%s** |\n",
+			formatSpreadCell(a.Deterministic.RecallSpread),
+			formatSpreadCell(a.Embedding.RecallSpread),
+			formatSpreadCell(a.Rework.RecallSpread),
+		)
+	}
 	b.WriteString("\n")
 	if sc.Gate.Passed {
 		b.WriteString("**Gate:** PASS\n")

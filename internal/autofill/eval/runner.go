@@ -34,6 +34,46 @@ func ReplayPortalAsker(replay ReplayReworkFile) PortalAsker {
 	}
 }
 
+// MergeStepResults merges per-step autofill.Run responses recorded by EvalBridgeServer
+// into one portal-level Result whose wire IDs match the merged PortalPayload ("s<step>_"
+// prefixed for multi-step portals where step > 0, unprefixed for single-step step == 0).
+func MergeStepResults(stepResults map[int]autofill.Result) autofill.Result {
+	steps := make([]int, 0, len(stepResults))
+	for step := range stepResults {
+		steps = append(steps, step)
+	}
+	slices.Sort(steps)
+
+	var merged autofill.Result
+	for _, step := range steps {
+		r := stepResults[step]
+		prefix := ""
+		if step > 0 {
+			prefix = fmt.Sprintf("s%d_", step)
+		}
+		for _, f := range r.Fields {
+			cp := f
+			cp.OptionIndexes = slices.Clone(f.OptionIndexes)
+			cp.Values = slices.Clone(f.Values)
+			cp.From = slices.Clone(f.From)
+			if prefix != "" {
+				cp.ID = prefix + cp.ID
+			}
+			merged.Fields = append(merged.Fields, cp)
+		}
+		merged.Kept += r.Kept
+		for _, rej := range r.Rejected {
+			cp := rej
+			if prefix != "" {
+				cp.ID = prefix + cp.ID
+			}
+			merged.Rejected = append(merged.Rejected, cp)
+		}
+		merged.Withheld += r.Withheld
+	}
+	return merged
+}
+
 // EvaluatePortal runs all three stages on one portal payload and ground-truth file.
 func EvaluatePortal(
 	ctx context.Context,
@@ -41,6 +81,21 @@ func EvaluatePortal(
 	truth GroundTruthFile,
 	persona PersonaBankFile,
 	ask autofill.Asker,
+) (PortalScorecard, error) {
+	return EvaluatePortalWithRework(ctx, payload, truth, persona, ask, nil)
+}
+
+// EvaluatePortalWithRework runs all three stages on one portal payload and ground-truth file.
+// When recorded contains bridge-recorded /autofill responses for the portal's steps, those
+// exact browser-applied responses are merged and scored without calling autofill.Run again;
+// otherwise it falls back to invoking autofill.Run with ask.
+func EvaluatePortalWithRework(
+	ctx context.Context,
+	payload PortalPayload,
+	truth GroundTruthFile,
+	persona PersonaBankFile,
+	ask autofill.Asker,
+	recorded map[int]autofill.Result,
 ) (PortalScorecard, error) {
 	sc := PortalScorecard{
 		Portal:          payload.Portal,
@@ -84,9 +139,14 @@ func EvaluatePortal(
 		})
 	}
 
-	res, err := autofill.Run(ctx, req, ask)
-	if err != nil {
-		return sc, fmt.Errorf("eval: portal %q autofill.Run: %w", payload.Portal, err)
+	var res autofill.Result
+	if len(recorded) > 0 {
+		res = MergeStepResults(recorded)
+	} else {
+		res, err = autofill.Run(ctx, req, ask)
+		if err != nil {
+			return sc, fmt.Errorf("eval: portal %q autofill.Run: %w", payload.Portal, err)
+		}
 	}
 
 	reworkByWire := observedByWire(payload.Rework.Observed)
@@ -232,13 +292,14 @@ func stepReviewDiagnostics(payload PortalPayload, truth GroundTruthFile) []Diagn
 
 // Options configures an EvaluateAll run.
 type Options struct {
-	PayloadsDir string
-	FixturesDir string
-	Mode        string
-	ReplayFile  string
-	PersonaFile string
-	Asker       PortalAsker
-	Gate        GateConfig
+	PayloadsDir    string
+	FixturesDir    string
+	Mode           string
+	ReplayFile     string
+	PersonaFile    string
+	Asker          PortalAsker
+	RecordedRework map[string]map[int]autofill.Result
+	Gate           GateConfig
 }
 
 func readJSON[T any](path string) (T, error) {
@@ -275,10 +336,13 @@ func EvaluateAll(ctx context.Context, opts Options) (Scorecard, error) {
 		return Scorecard{}, fmt.Errorf("eval: read persona bank: %w", err)
 	}
 
+	if opts.Asker == nil && opts.Mode != ModeReplay && opts.Mode != ModeLive {
+		return Scorecard{}, fmt.Errorf("eval: unknown mode %q (want %q or %q)", opts.Mode, ModeReplay, ModeLive)
+	}
 	portalAsker := opts.Asker
-	if portalAsker == nil {
-		if opts.Mode != ModeReplay && opts.Mode != ModeLive {
-			return Scorecard{}, fmt.Errorf("eval: unknown mode %q (want %q or %q)", opts.Mode, ModeReplay, ModeLive)
+	loadReplayAsker := func() (PortalAsker, error) {
+		if portalAsker != nil {
+			return portalAsker, nil
 		}
 		replayPath := opts.ReplayFile
 		if replayPath == "" {
@@ -286,9 +350,10 @@ func EvaluateAll(ctx context.Context, opts Options) (Scorecard, error) {
 		}
 		replay, err := readJSON[ReplayReworkFile](replayPath)
 		if err != nil {
-			return Scorecard{}, fmt.Errorf("eval: read rework replay: %w", err)
+			return nil, fmt.Errorf("eval: read rework replay: %w", err)
 		}
 		portalAsker = ReplayPortalAsker(replay)
+		return portalAsker, nil
 	}
 
 	portals := make([]PortalScorecard, 0, len(index.Portals))
@@ -301,11 +366,19 @@ func EvaluateAll(ctx context.Context, opts Options) (Scorecard, error) {
 		if err != nil {
 			return Scorecard{}, fmt.Errorf("eval: read labels %s: %w", entry.Portal, err)
 		}
-		ask, err := portalAsker(entry.Portal)
-		if err != nil {
-			return Scorecard{}, err
+		recorded := opts.RecordedRework[entry.Portal]
+		var ask autofill.Asker
+		if len(recorded) == 0 {
+			pa, err := loadReplayAsker()
+			if err != nil {
+				return Scorecard{}, err
+			}
+			ask, err = pa(entry.Portal)
+			if err != nil {
+				return Scorecard{}, err
+			}
 		}
-		ps, err := EvaluatePortal(ctx, payload, truth, persona, ask)
+		ps, err := EvaluatePortalWithRework(ctx, payload, truth, persona, ask, recorded)
 		if err != nil {
 			return Scorecard{}, err
 		}

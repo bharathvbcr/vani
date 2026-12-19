@@ -19,7 +19,7 @@ import (
 // portal with zero recall pass.
 func TestRunRejectsNonFiniteOrOutOfRangeThresholds(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-payloads")
-	flags := []string{"min-precision", "min-recall", "min-portal-det-recall", "min-portal-recall", "min-portal-emb-recall", "min-portal-held-out-recall", "min-held-out-recall", "min-det-recall", "min-emb-recall", "max-recall-drop", "min-file-attach-recall", "min-complex-widget-accuracy"}
+	flags := []string{"min-precision", "min-recall", "min-portal-det-recall", "min-portal-recall", "min-portal-emb-recall", "min-portal-held-out-recall", "min-held-out-recall", "min-det-recall", "min-emb-recall", "max-recall-drop", "max-recall-spread", "min-file-attach-recall", "min-complex-widget-accuracy"}
 	for _, name := range flags {
 		for _, bad := range []string{"NaN", "nan", "+Inf", "-Inf", "-0.1", "1.5"} {
 			err := run([]string{"--payloads", missing, "--fixtures", missing, "--" + name + "=" + bad})
@@ -314,5 +314,108 @@ func TestEvalRunnerArgsCarryTheLiveTurnBudget(t *testing.T) {
 	replay := evalRunnerArgs("fx", "replay", "out", "http://127.0.0.1:1/similar", "http://127.0.0.1:1/autofill", "", false, 0)
 	if slices.Contains(replay, "--rework-turn-ms") {
 		t.Fatalf("replay args = %v, want no turn budget", replay)
+	}
+}
+
+func TestRunRejectsInvalidRuns(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "no-payloads")
+	for _, bad := range []string{"0", "-1"} {
+		err := run([]string{"--payloads", missing, "--fixtures", missing, "--runs", bad})
+		if err == nil || !strings.Contains(err.Error(), "--runs") {
+			t.Errorf("--runs=%s: want error naming --runs, got %v", bad, err)
+		}
+	}
+}
+
+func TestRunMultiRunSpreadMetricsAndGate(t *testing.T) {
+	basePayloads, fixturesDir := writeMinimalEvalFixture(t)
+	root := t.TempDir()
+	multiPayloads := filepath.Join(root, "payloads")
+
+	// Create 3 isolated run directories (run-1, run-2, run-3) where Stage 1 recall varies:
+	// run-1: 1/3 (0.3333), run-2: 2/3 (0.6667), run-3: 1/3 (0.3333) -> range = 0.3333.
+	rawIndex, err := os.ReadFile(filepath.Join(basePayloads, "index.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawPayload, err := os.ReadFile(filepath.Join(basePayloads, "workday.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 3; i++ {
+		runDir := filepath.Join(multiPayloads, "run-"+string(rune('0'+i)))
+		if err := os.MkdirAll(runDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(runDir, "index.json"), rawIndex, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var payload eval.PortalPayload
+		if err := json.Unmarshal(rawPayload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if i == 2 {
+			// Fill field 1 deterministically in run-2 to create measurable recall spread.
+			payload.Deterministic.Observed[1].Value = []string{"Go"}
+			payload.Deterministic.Observed[1].Filled = true
+		}
+		enc, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(runDir, "workday.json"), enc, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	outPath := filepath.Join(root, "scorecard.json")
+	mdPath := filepath.Join(root, "summary.md")
+	commonArgs := []string{
+		"--payloads", multiPayloads,
+		"--fixtures", fixturesDir,
+		"--runs", "3",
+		"--min-det-recall", "0.30",
+		"--min-portal-det-recall", "0.30",
+		"--min-file-attach-recall", "0",
+		"--min-complex-widget-accuracy", "0",
+		"--out", outPath,
+		"--summary-md", mdPath,
+	}
+
+	// Spread is 0.3334 > 0.05 -> must fail gate and still emit JSON and Markdown spread metrics.
+	err = run(append(slices.Clone(commonArgs), "--max-recall-spread", "0.05"))
+	if err == nil || !strings.Contains(err.Error(), "recall spread") {
+		t.Fatalf("want recall spread gate failure, got %v", err)
+	}
+
+	rawSC, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read scorecard json: %v", err)
+	}
+	var sc eval.Scorecard
+	if err := json.Unmarshal(rawSC, &sc); err != nil {
+		t.Fatalf("unmarshal scorecard json: %v", err)
+	}
+	if sc.Runs != 3 || sc.MaxRecallSpread < 0.33 {
+		t.Fatalf("scorecard runs=%d max_recall_spread=%.4f, want runs=3 and spread>=0.33", sc.Runs, sc.MaxRecallSpread)
+	}
+	if sc.Aggregate.Deterministic.RecallSpread == nil || sc.Portals[0].Deterministic.RecallSpread == nil {
+		t.Fatalf("expected RecallSpread populated on aggregate and portal deterministic stages")
+	}
+
+	rawMD, err := os.ReadFile(mdPath)
+	if err != nil {
+		t.Fatalf("read summary md: %v", err)
+	}
+	md := string(rawMD)
+	for _, want := range []string{"runs: 3", "### Run-to-Run Recall Spread (3 runs", "0.33–0.67 / 0.33"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("summary markdown missing %q:\n%s", want, md)
+		}
+	}
+
+	// Raising --max-recall-spread above observed spread passes the gate.
+	if err := run(append(slices.Clone(commonArgs), "--max-recall-spread", "0.40")); err != nil {
+		t.Fatalf("expected run to pass with --max-recall-spread 0.40, got %v", err)
 	}
 }
