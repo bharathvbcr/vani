@@ -20,6 +20,7 @@ import {
   replaceBank,
   resetEncryptedVault,
   resetHome,
+  isMacAppLinked,
   storageMode,
   unlockVault,
   updateBank,
@@ -296,9 +297,23 @@ function withResumeKey(info: unknown, key: string): unknown {
 }
 
 const browserAttachments = createBrowserAttachmentStore();
-async function isBrowserMode(): Promise<boolean> {
-  try { return (await storageMode()) === "browser"; } catch { return false; }
+/**
+ * Try the native host first (preserving per-call budgets and avoiding extra ping round-trips).
+ * Fall back to browser-local attachment storage only when the native host is unreachable AND
+ * this install is not linked to the Mac app (`!await isMacAppLinked()`).
+ */
+function withBrowserFallback(
+  nativeOp: (op: object) => Promise<unknown>,
+  browserOp: (op: object) => Promise<unknown>,
+): (op: object) => Promise<unknown> {
+  return async op => {
+    const r = await nativeOp(op);
+    if (replyRecord(r)?.code !== "unreachable") return r;
+    try { if (await isMacAppLinked()) return r; } catch { return r; }
+    return browserOp(op);
+  };
 }
+const resumeFallback = (op: (m: object) => Promise<unknown>) => withBrowserFallback(op, browserAttachments.resumeOp);
 
 /**
  * Resumes saved for frames of this tab other than the top page. The top page wins when it has one,
@@ -323,9 +338,9 @@ async function probeOtherFrames(tabId: number, topKey: string | null): Promise<
     if (candidates.length > MAX_FRAME_PROBES) return { kind: "several" };
   }
   const hits: { url: string; key: string; info: unknown }[] = [];
-  const browser = await isBrowserMode();
+  const probeRunner = resumeFallback(m => native(m, FRAME_PROBE_MS));
   for (const c of candidates) {
-    const info = await runResume({ type: "resumeInfo", url: c.url }, browser ? browserAttachments.resumeOp : (m => native(m, FRAME_PROBE_MS)));
+    const info = await runResume({ type: "resumeInfo", url: c.url }, probeRunner);
     if (isHostError(info)) return { kind: "error", reply: info };
     if (!replyRecord(info)) return { kind: "error", reply: { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" } };
     if (isFoundResume(info)) {
@@ -383,7 +398,7 @@ async function pdfBadge(tabId: number): Promise<void> {
  * a tab that moved on, or is gone, is not probed and only `expectedUrl` itself is looked up.
  */
 async function popupResumeInfo(tabId: number, expectedUrl?: string): Promise<unknown> {
-  const infoRunner = (await isBrowserMode()) ? browserAttachments.resumeOp : native;
+  const infoRunner = resumeFallback(native);
   const expectedKey = expectedUrl !== undefined ? resumeKey(expectedUrl) : null;
   const pinned = async (): Promise<unknown> => {
     if (expectedUrl === undefined) return { found: false };
@@ -1720,9 +1735,10 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
       const call = budgeted(native, msg.type === "coverGet" ? msg.budgetMs : undefined);
-      const opRunner = (msg.type === "coverGet" || msg.type === "coverInfo") && await isBrowserMode()
-        ? browserAttachments.coverOp
-        : (op: object): Promise<unknown> => call(op, NATIVE_OP_BUDGET_MS.default);
+      const nativeOp = (op: object): Promise<unknown> => call(op, NATIVE_OP_BUDGET_MS.default);
+      const opRunner = (msg.type === "coverGet" || msg.type === "coverInfo")
+        ? withBrowserFallback(nativeOp, browserAttachments.coverOp)
+        : nativeOp;
       const r = await runCover({ type: msg.type, url }, opRunner);
       if (msg.type === "coverGet" && ctx.kind === "subframe" && ctx.tabURL && (r as { found?: unknown } | null)?.found === false && coverKey(ctx.tabURL)) {
         return runCover({ type: "coverGet", url: ctx.tabURL }, opRunner);
@@ -1756,9 +1772,8 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
       const call = budgeted(native, msg.type === "resumeGet" ? msg.budgetMs : undefined);
-      const opRunner = msg.type !== "resumeUseRecent" && await isBrowserMode()
-        ? browserAttachments.resumeOp
-        : (op: object): Promise<unknown> => call(op, NATIVE_OP_BUDGET_MS.default);
+      const nativeOp = (op: object): Promise<unknown> => call(op, NATIVE_OP_BUDGET_MS.default);
+      const opRunner = msg.type !== "resumeUseRecent" ? resumeFallback(nativeOp) : nativeOp;
       const r = await runResume({ ...msg, url }, opRunner);
       // A form in a frame has a URL of its own; the resume may be bound to the page around it (as for appliedSignal).
       if (msg.type === "resumeGet" && ctx.kind === "subframe" && ctx.tabURL && (r as { found?: unknown } | null)?.found === false && resumeKey(ctx.tabURL)) {
@@ -1772,7 +1787,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // pinned to one job: its URL is only a claim that popupResumeInfo checks against the live tab before probing
       // frames. With no tab id the popup still names the page, which is how the row worked before frames were recorded.
       if (ctx.tabId !== undefined) return popupResumeInfo(ctx.tabId, ctx.kind === "extensionTab" ? msg.url : undefined);
-      return runResume({ type: "resumeInfo", url: msg.url }, (await isBrowserMode()) ? browserAttachments.resumeOp : native);
+      return runResume({ type: "resumeInfo", url: msg.url }, resumeFallback(native));
     }
     case "resumePreview": {
       // A content script is its own frame. A key or tab id it sends is ignored, so it cannot name

@@ -52,7 +52,7 @@ beforeAll(async () => {
     scripting: { executeScript: async () => [] },
     commands: { onCommand: on },
   };
-  await import("../src/background");
+  await import("../src/background.ts?browserattach");
 });
 
 afterAll(() => {
@@ -120,8 +120,8 @@ describe("background browser-only attachments", () => {
     expect(await ask({ type: "resumeDelete", url: jobUrl }, {})).toEqual({ ok: true });
     expect(await ask({ type: "resumeGet" }, pageSender)).toEqual({ found: false });
 
-    // Never sent resumeGet/resumePut/resumeDelete/resumeInfo to native host (only ping probes).
-    expect(nativeOps.filter(m => (m as { op?: string }).op !== "ping")).toEqual([]);
+    // Never sent unbudgeted ping probes before attachment ops.
+    expect(nativeOps.filter(m => (m as { op?: string }).op === "ping")).toEqual([]);
   });
 
   test("coverGet serves browser-local cover letter text and optional PDF without cover_unavailable", async () => {
@@ -143,6 +143,18 @@ describe("background browser-only attachments", () => {
       expect(parsed.hasPDF).toBe(true);
       expect(parsed.bytes.length).toBe(pdf.length);
     }
-    expect(nativeOps.filter(m => (m as { op?: string }).op !== "ping")).toEqual([]);
+    expect(nativeOps.filter(m => (m as { op?: string }).op === "ping")).toEqual([]);
+  });
+
+  test("Mac-app linked install does not fall back to browser-local attachments when native host is unreachable", async () => {
+    local = {
+      vaniBankHome: "mac-app",
+      [BROWSER_COVERS_KEY]: {
+        [jobUrl]: { name: "Cover_Solo.pdf", body: "Local cover", pickedAt: "2026-12-19T00:00:00Z" },
+      },
+    };
+    expect(await ask({ type: "resumeGet" }, pageSender)).toMatchObject({ code: "unreachable" });
+    expect(await ask({ type: "coverGet" }, pageSender)).toMatchObject({ code: "unreachable" });
+    expect(nativeOps.filter(m => (m as { op?: string }).op === "ping")).toEqual([]);
   });
 });

@@ -61,6 +61,14 @@ export function createBrowserAttachmentStore(area?: BrowserLocalArea, now: () =>
     await a.set({ [k]: map });
   };
 
+  const del = async (k: string, key: string) => {
+    if (key) {
+      const map = await load(k);
+      if (key in map) { delete map[key]; await save(k, map); }
+    }
+    return { ok: true };
+  };
+
   async function resumeOp(op: object): Promise<unknown> {
     const rec = isRecord(op) ? op : null;
     const kind = typeof rec?.op === "string" ? rec.op : "";
@@ -81,13 +89,7 @@ export function createBrowserAttachmentStore(area?: BrowserLocalArea, now: () =>
         await save(BROWSER_RESUMES_KEY, putBounded(await load<StoredBrowserResume>(BROWSER_RESUMES_KEY), key, entry));
         return { ok: true, name: entry.name, bytes: entry.bytes, pickedAt };
       }
-      if (kind === "resumeDelete") {
-        if (key) {
-          const map = await load<StoredBrowserResume>(BROWSER_RESUMES_KEY);
-          if (key in map) { delete map[key]; await save(BROWSER_RESUMES_KEY, map); }
-        }
-        return { ok: true };
-      }
+      if (kind === "resumeDelete") return del(BROWSER_RESUMES_KEY, key);
       return { error: "unknown op", code: "bad_request" };
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
   }
@@ -121,13 +123,7 @@ export function createBrowserAttachmentStore(area?: BrowserLocalArea, now: () =>
         await save(BROWSER_COVERS_KEY, putBounded(await load<StoredBrowserCover>(BROWSER_COVERS_KEY), key, entry));
         return { ok: true, name, ...(bytes !== undefined ? { bytes } : {}), pickedAt };
       }
-      if (kind === "coverDelete") {
-        if (key) {
-          const map = await load<StoredBrowserCover>(BROWSER_COVERS_KEY);
-          if (key in map) { delete map[key]; await save(BROWSER_COVERS_KEY, map); }
-        }
-        return { ok: true };
-      }
+      if (kind === "coverDelete") return del(BROWSER_COVERS_KEY, key);
       return { error: "unknown op", code: "bad_request" };
     } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
   }
