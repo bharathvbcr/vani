@@ -81,7 +81,7 @@ func inheritable(rec ledger.Record, modelID string) bool {
 	backend := a[ledger.AnnTriagePrefix+"backend"]
 	return a[AnnTriageModel] == modelID && backend != "" && backend != TitleBackend &&
 		a[AnnTriageSkipped] == "" && a[ledger.AnnTriageUnsure] == "" &&
-		a[ledger.AnnTriagePartialOutage] == "" && !Unread(rec) && !PartialOutage(rec)
+		a[ledger.AnnTriagePartialOutage] == "" && !Unread(rec) && !PartialOutage(rec) && !HasFailedSlot(rec)
 }
 
 // escalateShadowBackend is the shadow_backend name of the escalation tier

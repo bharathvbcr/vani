@@ -2,6 +2,8 @@ package main
 
 import (
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
+	"github.com/bharathvbcr/Vani/internal/jobcategory"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -13,7 +15,11 @@ func dropPolicy(cfg config.Config, openRouter string) pipeline.DropPolicy {
 	for _, r := range cfg.DropRules {
 		rules = append(rules, pipeline.DropRule{Slot: r.Slot, Values: r.Values, MinOpenRouterProb: r.MinOpenRouterProb, MinLappiScore: r.MinLappiScore})
 	}
-	p := pipeline.DropPolicy{Rules: rules, OpenRouter: openRouter}
+	required := []string{"role_fit", jobcategory.Slot}
+	if cfg.Decide.DomainFit {
+		required = append(required, jdtriage.SlotDomainFit)
+	}
+	p := pipeline.DropPolicy{Rules: rules, RequiredSlots: required, OpenRouter: openRouter}
 	if x := cfg.Exclude.Clone(); !x.Empty() {
 		p.Exclude, p.ExcludeUnreadable, p.ExcludeReadsDescriptions = x.Match, x.LocationUnreadable, x.ReadsDescriptions
 		p.ExcludeListed = func(post posting.Posting, caps pipeline.ListedLocationCaps) (string, bool) {
