@@ -193,17 +193,17 @@ private struct RunningBanner: View {
 
     private var wash: Color {
         switch liveProgress?.attention {
-        case .caution: Color.orange.opacity(0.12)
-        case .problem: Color.red.opacity(0.10)
-        default: Color.blue.opacity(0.08)
+        case .caution: SemanticTone.warning.surfaceFill
+        case .problem: SemanticTone.problem.surfaceFill
+        default: SemanticTone.info.surfaceFill
         }
     }
 
     private func tint(_ attention: PipelineStatus.LastRun.Progress.Attention) -> Color {
         switch attention {
-        case .calm: .accentColor
-        case .caution: .orange
-        case .problem: .red
+        case .calm: SemanticTone.accent.foreground
+        case .caution: SemanticTone.warning.foreground
+        case .problem: SemanticTone.problem.foreground
         }
     }
 }
@@ -302,7 +302,7 @@ private struct RunNowSheet: View {
             .formStyle(.grouped)
         } footer: {
             if let problem {
-                Text(problem).font(.callout).foregroundStyle(.red)
+                Text(problem).font(.callout).foregroundStyle(.problem)
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(alignment: .center) {
@@ -459,7 +459,7 @@ private struct ErrorBanner: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "exclamationmark.octagon.fill").foregroundStyle(.red)
+            Image(systemName: "exclamationmark.octagon.fill").semanticForeground(.problem)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).fontWeight(.semibold)
                 Text(message).textSelection(.enabled)
@@ -469,7 +469,7 @@ private struct ErrorBanner: View {
             AccessibleCopyButton("Copy error details", help: "Copy error details to clipboard", text: "\(title)\n\(message)")
         }
         .padding(10)
-        .background(.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+        .semanticSurface(.problem, in: RoundedRectangle(cornerRadius: 8), alwaysBordered: true)
     }
 }
 
@@ -488,7 +488,7 @@ private struct StatusHeader: View {
             ForEach(Array(issues.enumerated()), id: \.offset) { _, issue in
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: issue.severity == .problem ? "xmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(issue.severity == .problem ? .red : .orange)
+                        .foregroundStyle(issue.severity == .problem ? Color.problem : Color.warning)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(issue.title)
                         if let d = issue.detail, !d.isEmpty {
@@ -604,8 +604,8 @@ private struct ScheduleSection: View {
     private func tone(_ t: ScheduleToggle.Tone) -> Color {
         switch t {
         case .normal: .primary
-        case .warning: .orange
-        case .problem: .red
+        case .warning: SemanticTone.warning.foreground
+        case .problem: SemanticTone.problem.foreground
         }
     }
 }
@@ -768,7 +768,7 @@ private struct RunToolsRow: View {
                 }
                 if case let .failed(message) = pipeline.failureCopy {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(message).foregroundStyle(.red).textSelection(.enabled)
+                        Text(message).foregroundStyle(.problem).textSelection(.enabled)
                         Button("Dismiss") { pipeline.resetFailureCopy() }.buttonStyle(.link)
                     }
                     .font(.callout)
@@ -892,7 +892,7 @@ private struct SpendSection: View {
                         Text(amount(b)).monospacedDigit().foregroundStyle(b.ok ? Color.primary : Color.secondary)
                     }
                     if let f = b.fractionSpent {
-                        ProgressView(value: f).tint(f >= 1 ? .red : f >= 0.8 ? .orange : .accentColor)
+                        ProgressView(value: f).tint(f >= 1 ? SemanticTone.problem.foreground : f >= 0.8 ? SemanticTone.warning.foreground : Color.accentColor)
                     } else if let r = b.reason {
                         Text("Unknown: \(r)").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     }

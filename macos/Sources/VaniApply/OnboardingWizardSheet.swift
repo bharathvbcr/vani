@@ -86,7 +86,7 @@ struct OnboardingWizardSheet: View {
         } content: {
             stepContent
             if let notice {
-                Text(notice).font(.caption).foregroundStyle(.green)
+                Text(notice).font(.caption).foregroundStyle(.healthy)
             }
         } footerLeading: {
             if currentStep.rawValue > 0 {
@@ -252,7 +252,7 @@ struct OnboardingWizardSheet: View {
                         Label(s.identifyingWordsOK ? "Ready" : "Needs terms",
                               systemImage: s.identifyingWordsOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                             .font(.caption)
-                            .foregroundStyle(s.identifyingWordsOK ? .green : .orange)
+                            .foregroundStyle(s.identifyingWordsOK ? Color.healthy : Color.warning)
                     }
                 }
                 if let path = savedSummary?.identifyingWordsPath, !path.isEmpty {
@@ -283,7 +283,7 @@ struct OnboardingWizardSheet: View {
                     if let maxBytes = savedSummary?.maxBytes {
                         Text("\(summaryText.utf8.count) of \(maxBytes) bytes")
                             .font(.caption)
-                            .foregroundStyle(summaryText.utf8.count > maxBytes ? .red : .secondary)
+                            .foregroundStyle(summaryText.utf8.count > maxBytes ? Color.problem : Color.secondary)
                     }
                     Spacer()
                     Button("Save target summary") { Task { await saveTargetSummary() } }
@@ -335,12 +335,12 @@ struct OnboardingWizardSheet: View {
 
             if boards.isEmpty {
                 Text("Add at least one board in step 1 before running a verification fetch.")
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(.caption).foregroundStyle(.warning)
             } else if let blocker = pipeline.runBlocker {
                 Text(blocker).font(.caption).foregroundStyle(.secondary)
             }
             if let err = pipeline.runError {
-                Text(err).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                Text(err).font(.caption).foregroundStyle(.problem).textSelection(.enabled)
             }
 
             if let last = pipeline.status?.lastRun, verificationStarted || last.state != .never {

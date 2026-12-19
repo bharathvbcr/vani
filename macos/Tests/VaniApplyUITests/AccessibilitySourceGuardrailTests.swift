@@ -58,6 +58,40 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
         )
     }
 
+    func testSemanticContrastGuardrailRejectsRawColorsAndAllowsSemanticTokens() {
+        let badSource = """
+        struct StatusView: View {
+            var body: some View {
+                VStack {
+                    Text("Warning").foregroundStyle(.orange)
+                    Text("Saved").foregroundStyle(.green)
+                    Text("Error").foregroundColor(.red)
+                    Text("Meta").foregroundStyle(.tertiary)
+                    Text("Badge").foregroundStyle(ok ? Color.teal : Color.red)
+                }
+            }
+        }
+        """
+        let goodSource = """
+        struct StatusView: View {
+            var body: some View {
+                VStack {
+                    Text("Warning").foregroundStyle(.warning)
+                    Text("Saved").foregroundStyle(.healthy)
+                    Text("Error").foregroundStyle(.problem)
+                    Text("Meta").foregroundStyle(.secondary)
+                    Text("Badge").semanticForeground(.info)
+                }
+            }
+        }
+        """
+
+        let badViolations = Self.semanticContrastViolations(in: badSource, fileName: "BadStatusView.swift")
+        XCTAssertGreaterThanOrEqual(badViolations.count, 5, "expected violations for raw .orange/.green/.red/.teal/.tertiary foregrounds")
+        XCTAssertTrue(Self.semanticContrastViolations(in: goodSource, fileName: "GoodStatusView.swift").isEmpty)
+        XCTAssertTrue(Self.semanticContrastViolations(in: badSource, fileName: "VaniChrome.swift").isEmpty)
+    }
+
     func testHiddenLabelPickerAndStepperGuardrailRejectsUnlabeledAndAllowsLabeled() {
         let badPicker = """
         struct S: View {
@@ -370,6 +404,42 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
         violations.append(contentsOf: focusableWithoutFocusRingViolations(in: stripped, fileName: fileName))
         if analyticsViewFiles.contains(fileName) {
             violations.append(contentsOf: analyticsPlainButtonWithoutHitTargetViolations(in: stripped, fileName: fileName))
+        }
+        violations.append(contentsOf: semanticContrastViolations(in: stripped, fileName: fileName))
+        return violations
+    }
+
+    /// Rejects raw uncalibrated `.orange`, `.green`, `.red`, `.teal`, or `.tertiary` text/icon foregrounds
+    /// outside the token layer (`VaniChrome.swift`, `AccessibilityControls.swift`).
+    private static func semanticContrastViolations(in stripped: String, fileName: String) -> [String] {
+        guard fileName != "VaniChrome.swift" && fileName != "AccessibilityControls.swift" else {
+            return []
+        }
+        let patterns: [(pattern: String, message: String)] = [
+            (
+                #"\.(foregroundStyle|foregroundColor)\s*\([^)]*\.(orange|green|red|teal)\b"#,
+                "use SemanticTone or VaniChrome semantic tokens (.healthy, .warning, .problem, .semanticInfo) instead of raw .orange/.green/.red/.teal foregrounds"
+            ),
+            (
+                #"\.(foregroundStyle|foregroundColor)\s*\([^)]*\.tertiary\b"#,
+                "avoid .tertiary foregrounds (fails WCAG 2.2 4.5:1 contrast); use .secondary or SemanticTone.neutral"
+            ),
+            (
+                #"\bColor\.(orange|green|red|teal)\b"#,
+                "use SemanticTone or VaniChrome semantic tokens (Color.healthy, Color.warning, Color.problem, Color.semanticInfo) instead of raw Color.orange/green/red/teal"
+            ),
+        ]
+
+        let nsStripped = stripped as NSString
+        let fullRange = NSRange(location: 0, length: nsStripped.length)
+        var violations: [String] = []
+        for entry in patterns {
+            guard let regex = try? NSRegularExpression(pattern: entry.pattern) else { continue }
+            for match in regex.matches(in: stripped, range: fullRange) {
+                let prefix = nsStripped.substring(to: match.range.location)
+                let lineNumber = prefix.components(separatedBy: "\n").count
+                violations.append("\(fileName):\(lineNumber): \(entry.message)")
+            }
         }
         return violations
     }

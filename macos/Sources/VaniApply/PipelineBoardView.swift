@@ -131,7 +131,7 @@ struct PipelineBoardView: View {
                     Text(step.title)
                         .font(compact ? .caption2 : .caption)
                         .fontWeight(step.phase == .current || step.phase == .failed ? .semibold : .regular)
-                        .foregroundStyle(step.phase == .later ? .tertiary : .primary)
+                        .foregroundStyle(step.phase == .later ? .secondary : .primary)
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity)
@@ -269,7 +269,7 @@ struct PipelineBoardView: View {
     private func boardLine(_ row: PipelineBoard.BoardRow, prominent: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: row.symbol)
-                .foregroundStyle(row.problem ? Color.red : Color.secondary)
+                .foregroundStyle(row.problem ? Color.problem : Color.secondary)
                 .frame(width: 16)
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.title).fontWeight(prominent ? .semibold : .medium).lineLimit(1)
@@ -292,7 +292,7 @@ struct PipelineBoardView: View {
 
     private func labeledCount(_ label: String, _ value: PipelineBoard.CountValue) -> some View {
         VStack(alignment: .trailing, spacing: 0) {
-            Text(label).font(.caption2).foregroundStyle(.tertiary)
+            Text(label).font(.caption2).foregroundStyle(.secondary)
             countValue(value, large: false)
         }
         .frame(minWidth: labeledCountMinWidth, alignment: .trailing)
@@ -306,7 +306,7 @@ struct PipelineBoardView: View {
         case .unavailable:
             Label("Not reported", systemImage: "questionmark.circle")
                 .font(large ? (compact ? .caption2 : .caption) : .caption2)
-                .foregroundStyle(.orange)
+                .foregroundStyle(.warning)
                 .labelStyle(.titleAndIcon)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 .minimumScaleFactor(0.75)
@@ -332,22 +332,21 @@ struct PipelineBoardView: View {
         return PipelineStatus.LastRun.Progress(ok: true, updatedAt: at).updatedText(at: Date())
     }
 
-    private var toneColor: Color {
+    private var markTone: SemanticTone {
         switch board.mark.tone {
-        case .running: .accentColor
-        case .succeeded: .green
-        case .cancelled: .orange
-        case .failed: .red
+        case .running: .accent
+        case .succeeded: .healthy
+        case .cancelled: .warning
+        case .failed: .problem
         }
     }
 
+    private var toneColor: Color {
+        markTone.foreground
+    }
+
     private var wash: Color {
-        switch board.mark.tone {
-        case .running: Color.accentColor.opacity(0.12)
-        case .succeeded: Color.green.opacity(0.12)
-        case .cancelled: Color.orange.opacity(0.14)
-        case .failed: Color.red.opacity(0.10)
-        }
+        markTone.surfaceFill
     }
 
     private func stepSymbol(_ step: PipelineBoard.Step) -> String {
@@ -361,10 +360,10 @@ struct PipelineBoardView: View {
 
     private func stepColor(_ step: PipelineBoard.Step) -> Color {
         switch step.phase {
-        case .done: .green
-        case .current: .accentColor
-        case .later: .secondary.opacity(0.45)
-        case .failed: .red
+        case .done: SemanticTone.healthy.foreground
+        case .current: SemanticTone.accent.foreground
+        case .later: Color.secondary
+        case .failed: SemanticTone.problem.foreground
         }
     }
 
@@ -379,21 +378,21 @@ struct PipelineBoardView: View {
 
     private func segmentColor(_ kind: PipelineBoard.Segment.Kind) -> Color {
         switch kind {
-        case .scraped: .accentColor
-        case .broken: .red
-        case .limited: .orange
-        case .skipped: .secondary
-        case .left: .indigo
+        case .scraped: SemanticTone.accent.foreground
+        case .broken: SemanticTone.problem.foreground
+        case .limited: SemanticTone.warning.foreground
+        case .skipped: Color.secondary
+        case .left: SemanticTone.info.foreground
         }
     }
 
     private func countColor(_ id: String) -> Color {
         switch id {
-        case "scraped": .accentColor
-        case "left": .indigo
-        case "listed": .teal
-        case "added": .green
-        default: .secondary
+        case "scraped": SemanticTone.accent.foreground
+        case "left": SemanticTone.accent.foreground
+        case "listed": SemanticTone.info.foreground
+        case "added": SemanticTone.healthy.foreground
+        default: Color.secondary
         }
     }
 }
