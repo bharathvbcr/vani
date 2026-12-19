@@ -2322,9 +2322,9 @@
       "out": null
     },
     {
-      "name": "version 2 refused",
+      "name": "version 3 refused",
       "in": {
-        "v": 2,
+        "v": 3,
         "trigger": "fill",
         "exit": "done",
         "portal": "workday",
@@ -6623,6 +6623,446 @@
         "rowsDropped": 0,
         "rows": [],
         "submit": "confirmed"
+      },
+      "out": null
+    },
+    {
+      "name": "v2 full inventory report with attemptId, roundsDetail and frameTopology",
+      "in": {
+        "v": 2,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 3,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 1,
+        "rowsDropped": 0,
+        "attemptId": "att_abc-123",
+        "roundsDetail": [
+          {
+            "scanned": 3,
+            "untried": 3,
+            "filled": 1,
+            "mutated": true,
+            "fillMs": 120,
+            "settleMs": 35
+          },
+          {
+            "scanned": 3,
+            "untried": 1,
+            "filled": 0,
+            "mutated": false,
+            "stop": "quiet",
+            "fillMs": 20,
+            "settleMs": 0
+          }
+        ],
+        "frameTopology": {
+          "frames": 2,
+          "crossOrigin": 1,
+          "shadowRoots": 3
+        },
+        "rows": [
+          {
+            "reason": "filled",
+            "kind": "text",
+            "widget": "native",
+            "cls": "standard",
+            "label": "Company",
+            "name": "company",
+            "automationId": "",
+            "autocomplete": "",
+            "required": true,
+            "options": 0,
+            "via": "label",
+            "band": "high",
+            "round": 1,
+            "ms": 12,
+            "section": "Work Experience",
+            "entryIndex": 1,
+            "fieldIndex": 0
+          },
+          {
+            "reason": "has_value",
+            "kind": "text",
+            "widget": "native",
+            "cls": "standard",
+            "label": "Title",
+            "name": "title",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "round": 1,
+            "section": "Work Experience",
+            "entryIndex": 1,
+            "fieldIndex": 1
+          },
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Country",
+            "name": "country",
+            "automationId": "countryDD",
+            "autocomplete": "",
+            "required": true,
+            "options": 10,
+            "round": 1,
+            "section": "Work Experience",
+            "entryIndex": 2,
+            "fieldIndex": 2
+          }
+        ]
+      },
+      "out": {
+        "v": 2,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 3,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 1,
+        "rowsDropped": 0,
+        "attemptId": "att_abc-123",
+        "roundsDetail": [
+          {
+            "scanned": 3,
+            "untried": 3,
+            "filled": 1,
+            "mutated": true,
+            "fillMs": 120,
+            "settleMs": 35
+          },
+          {
+            "scanned": 3,
+            "untried": 1,
+            "filled": 0,
+            "mutated": false,
+            "stop": "quiet",
+            "fillMs": 20,
+            "settleMs": 0
+          }
+        ],
+        "frameTopology": {
+          "frames": 2,
+          "crossOrigin": 1,
+          "shadowRoots": 3
+        },
+        "rows": [
+          {
+            "reason": "filled",
+            "kind": "text",
+            "widget": "native",
+            "cls": "standard",
+            "label": "Company",
+            "name": "company",
+            "automationId": "",
+            "autocomplete": "",
+            "required": true,
+            "options": 0,
+            "via": "label",
+            "band": "high",
+            "round": 1,
+            "ms": 12,
+            "section": "Work Experience",
+            "entryIndex": 1,
+            "fieldIndex": 0
+          },
+          {
+            "reason": "has_value",
+            "kind": "text",
+            "widget": "native",
+            "cls": "standard",
+            "label": "Title",
+            "name": "title",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "round": 1,
+            "section": "Work Experience",
+            "entryIndex": 1,
+            "fieldIndex": 1
+          },
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Country",
+            "name": "country",
+            "automationId": "countryDD",
+            "autocomplete": "",
+            "required": true,
+            "options": 10,
+            "round": 1,
+            "section": "Work Experience",
+            "entryIndex": 2,
+            "fieldIndex": 2
+          }
+        ]
+      }
+    },
+    {
+      "name": "v2 section text is cleaned and scrubbed",
+      "in": {
+        "v": 2,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 1,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "filled",
+            "kind": "text",
+            "widget": "native",
+            "cls": "standard",
+            "label": "Company",
+            "name": "company",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "section": "  Work\u00a0for ada@example.com 555-123-4567  "
+          }
+        ]
+      },
+      "out": {
+        "v": 2,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 1,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "filled",
+            "kind": "text",
+            "widget": "native",
+            "cls": "standard",
+            "label": "Company",
+            "name": "company",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "section": "Work for [email] [number]"
+          }
+        ]
+      }
+    },
+    {
+      "name": "v2 self_id row with non-empty section refused",
+      "in": {
+        "v": 2,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 1,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "filled",
+            "kind": "radio",
+            "widget": "native",
+            "cls": "self_id",
+            "label": "",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 2,
+            "section": "Self Identification"
+          }
+        ]
+      },
+      "out": null
+    },
+    {
+      "name": "v2 invalid attemptId refused",
+      "in": {
+        "v": 2,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "attemptId": "bad id with spaces",
+        "rows": []
+      },
+      "out": null
+    },
+    {
+      "name": "v2 invalid roundsDetail stop refused",
+      "in": {
+        "v": 2,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "roundsDetail": [
+          {
+            "scanned": 1,
+            "untried": 1,
+            "filled": 0,
+            "mutated": false,
+            "stop": "unknown_stop",
+            "fillMs": 10,
+            "settleMs": 0
+          }
+        ],
+        "rows": []
+      },
+      "out": null
+    },
+    {
+      "name": "v2 frameTopology negative count refused",
+      "in": {
+        "v": 2,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "frameTopology": {
+          "frames": 1,
+          "crossOrigin": -1,
+          "shadowRoots": 0
+        },
+        "rows": []
+      },
+      "out": null
+    },
+    {
+      "name": "v1 with v2-only attemptId refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "attemptId": "att_1",
+        "rows": []
+      },
+      "out": null
+    },
+    {
+      "name": "v1 with v2-only filled reason refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 1,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "filled",
+            "kind": "text",
+            "widget": "native",
+            "cls": "standard",
+            "label": "Company",
+            "name": "company",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0
+          }
+        ]
+      },
+      "out": null
+    },
+    {
+      "name": "v1 with v2-only section field refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_match",
+            "kind": "text",
+            "widget": "native",
+            "cls": "standard",
+            "label": "Company",
+            "name": "company",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "section": "Work Experience"
+          }
+        ]
       },
       "out": null
     }
