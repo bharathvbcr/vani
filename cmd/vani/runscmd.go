@@ -1061,6 +1061,7 @@ func failOpenUncheckedSummary(c pipeline.FailOpenCounts) string {
 func notesGateSummary(n pipeline.NotesCounts) string {
 	return joinCounts([]countPart{
 		{n.Below, "below the floor"},
+		{n.NoSignals, "no relevance signals"},
 		{n.UnknownRelevance, "relevance unknown"},
 		{n.BudgetSpent, "notes budget spent"},
 		{n.Paused, "notes paused"},
