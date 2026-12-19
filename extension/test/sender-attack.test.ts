@@ -341,6 +341,7 @@ describe("attack: rights", () => {
     "contacts.import": { type: "contacts", op: "import", items: [{ key: "email", text: "x" }] }, contactsCopied: { type: "contactsCopied", set: true },
     coverInfo: { type: "coverInfo", url: "https://a.example/" }, coverOpen: { type: "coverOpen", url: "https://a.example/" }, resumeInfo: { type: "resumeInfo", url: "https://a.example/" },
     resumeDelete: { type: "resumeDelete", url: "https://a.example/" },
+    exportFillReports: { type: "exportFillReports" },
     submitPage: { type: "submitPage", armed: true },
     vaultStatus: { type: "vaultStatus" },
     vaultEnable: { type: "vaultEnable", passphrase: "correct horse battery staple" },
