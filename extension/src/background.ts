@@ -4,10 +4,17 @@ import { createLock } from "./guards";
 import { type Answer, type Bank, emptyBank, ownAnswer } from "./types";
 import { BASICS_HOST, type CaptureResult, MAX_OPTIONS, MAX_VALUE_CHARS, hostDisabled, mergeCapture, mergeCaptureDelta, parseBank } from "./bank";
 import {
+  VaultDecryptionError,
   VaultLockedError,
   acknowledgeOsDiskProtection,
+  credentialVaultStatus,
+  deleteCredential,
   disableVault,
   enableVault,
+  getCredentialForOrigin,
+  hasCredentialForOrigin,
+  listCredentialOrigins,
+  lockCredentialVault,
   lockVault,
   clearLocal,
   logActivity,
@@ -18,14 +25,18 @@ import {
   currentNativeTransport,
   patchAnswers,
   replaceBank,
+  resetCredentialVault,
   resetEncryptedVault,
   resetHome,
+  saveCredential,
+  setupCredentialVault,
   storageMode,
+  unlockCredentialVault,
   unlockVault,
   updateBank,
   vaultStatus,
 } from "./store";
-import { type AttachResumeReply, type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
+import { type AttachResumeReply, type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext, verifiedCredentialOrigin } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
 import { bankIdentifyingWords } from "./privacy";
 import { ACCEPT, type CheckConfirmReply, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
@@ -1650,6 +1661,48 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "vaultReset":
       await locked(() => resetEncryptedVault({ orphanOnly: msg.orphanOnly === true }));
       return { ok: true, vault: await vaultStatus() };
+    case "credStatus":
+      return { ok: true, status: await credentialVaultStatus() };
+    case "credSetup":
+      await setupCredentialVault(msg.passphrase);
+      return { ok: true, status: await credentialVaultStatus() };
+    case "credUnlock":
+      await unlockCredentialVault(msg.passphrase);
+      return { ok: true, status: await credentialVaultStatus() };
+    case "credLock":
+      await lockCredentialVault();
+      return { ok: true, status: await credentialVaultStatus() };
+    case "credReset":
+      await resetCredentialVault();
+      return { ok: true, status: await credentialVaultStatus() };
+    case "credSave":
+      await saveCredential(msg.origin, msg.username, msg.password);
+      return { ok: true, status: await credentialVaultStatus() };
+    case "credDelete": {
+      const deleted = await deleteCredential(msg.origin);
+      return { ok: true, deleted, status: await credentialVaultStatus() };
+    }
+    case "credList":
+      return { ok: true, origins: await listCredentialOrigins() };
+    case "credProbe": {
+      const origin = verifiedCredentialOrigin(ctx);
+      if (!origin) return { error: "exact verified same-origin frame required", code: "bad_request" };
+      const probe = await hasCredentialForOrigin(origin);
+      return { ok: true, ...probe };
+    }
+    case "credGet": {
+      const origin = verifiedCredentialOrigin(ctx);
+      if (!origin) return { error: "exact verified same-origin frame required", code: "bad_request" };
+      try {
+        const cred = await getCredentialForOrigin(origin);
+        if (!cred) return { ok: true, found: false, origin };
+        return { ok: true, found: true, credential: { origin: cred.origin, username: cred.username, password: cred.password } };
+      } catch (e) {
+        if (e instanceof VaultLockedError) return { error: e.message, code: e.code };
+        if (e instanceof VaultDecryptionError) return { error: e.message, code: e.code };
+        throw e;
+      }
+    }
     case "bootContent": {
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       if (ctx.hosts !== null) {

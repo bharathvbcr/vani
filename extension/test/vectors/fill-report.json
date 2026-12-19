@@ -6223,6 +6223,135 @@
       }
     },
     {
+      "name": "submit blocked by captcha gate",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 6,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "blocked",
+          "gate": "captcha",
+          "controls": 1
+        }
+      },
+      "out": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 6,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "blocked",
+          "gate": "captcha",
+          "controls": 1
+        }
+      }
+    },
+    {
+      "name": "submit blocked by mfa gate",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "icims",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "blocked",
+          "gate": "mfa",
+          "controls": 1
+        }
+      },
+      "out": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "icims",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "blocked",
+          "gate": "mfa",
+          "controls": 1
+        }
+      }
+    },
+    {
+      "name": "submit blocked by signin gate",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 2,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "blocked",
+          "gate": "signin",
+          "controls": 1
+        }
+      },
+      "out": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 2,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [],
+        "submit": {
+          "outcome": "blocked",
+          "gate": "signin",
+          "controls": 1
+        }
+      }
+    },
+    {
       "name": "submit unconfirmed with postClickMissed",
       "in": {
         "v": 1,
@@ -6413,7 +6542,7 @@
         "rows": [],
         "submit": {
           "outcome": "blocked",
-          "gate": "captcha"
+          "gate": "unknown_gate"
         }
       },
       "out": null

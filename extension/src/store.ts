@@ -11,19 +11,29 @@ import { createPortTransport } from "./nativeport";
 import type { FillReport, FillReportMeta } from "./fillreportwire";
 import { NATIVE_HOST, type Transport, type TransportSettlement, runAbortableTransport } from "./nativehost";
 import {
+  type CredentialRecord,
+  type CredentialVaultData,
+  MAX_CREDENTIAL_FIELD_CHARS,
+  MAX_CREDENTIAL_ORIGINS,
   VAULT_DEFAULT_ITERATIONS,
   VaultDecryptionError,
   VaultLockedError,
   base64ToBytes,
   bytesToBase64,
   decryptBank,
+  decryptCredentials,
+  deriveCredentialVaultKey,
   deriveVaultKey,
+  emptyCredentialVault,
   encryptBank,
+  encryptCredentials,
   exportSessionKey,
   generateSalt,
   importSessionKey,
   isEncryptedBankEnvelope,
+  isEncryptedCredentialEnvelope,
   isSessionKeyRecord,
+  normalizeCredentialOrigin,
   validatePassphrase,
 } from "./vault";
 
@@ -47,6 +57,12 @@ const VAULT_PREF_KEY = "vaniVaultPref";
  * that starts later must not restore the key from that leftover record. Cleared only by a new unlock. Holds no key.
  */
 const VAULT_REVOKED_KEY = "vaniVaultKeyRevoked";
+/** Isolated encrypted portal credential vault in chrome.storage.local (separate namespace from vaniBank). */
+const CRED_KEY = "vaniCredentials";
+/** Unlocked credential vault key cached ONLY in chrome.storage.session (never chrome.storage.local). */
+const CRED_SESSION_KEY = "vaniCredVaultSessionKey";
+/** Fail-closed revocation marker for CRED_SESSION_KEY when session removal fails. */
+const CRED_REVOKED_KEY = "vaniCredVaultKeyRevoked";
 /**
  * The count of fill reports not delivered (a non-negative integer, never a report or page text), kept in
  * chrome.storage.session so an MV3 worker restart does not lose it before the next delivered report carries it.
@@ -88,6 +104,19 @@ export interface VaultStatus {
   osDiskAcknowledged: boolean;
   /** True when vaniVaultPref is "encrypted" but no vaniBank exists (e.g. an earlier reset left an orphaned preference). */
   orphanedPref?: boolean;
+}
+
+export interface CredentialVaultStatus {
+  initialized: boolean;
+  locked: boolean;
+  originCount: number;
+}
+
+export interface CredentialProbeResult {
+  initialized: boolean;
+  locked: boolean;
+  hasCredential: boolean;
+  origin: string | null;
 }
 
 /** The slice of chrome.storage.local the store uses. */
@@ -295,7 +324,13 @@ export function createStore(opts: StoreOptions = {}) {
   let keyRevoked = false; // a lock could not remove the session record: never restore the key from it (VAULT_REVOKED_KEY)
   let lockGeneration = 0; // bumped by every clear: a session-key restore that started before it must not make the key active
 
+  // Isolated state for the portal credential vault (never shares keys or storage with vaniBank).
+  let credKeyMem: { key: CryptoKey; salt: Uint8Array<ArrayBuffer>; iterations: number } | null = null;
+  let credKeyRevoked = false;
+  let credLockGeneration = 0;
+
   const serializeWrite = createLock();
+  const serializeCredWrite = createLock();
   // logFillReport: the count a report carries is taken off only once the Mac app accepted it, so a second report must
   // not read the count before the first one settled, or both carry it (two overlapping reports after a restart: [1, 1]).
   const serializeFillReport = createLock();
@@ -401,6 +436,86 @@ export function createStore(opts: StoreOptions = {}) {
     } catch (e) {
       console.error(`Vani: ${what}, but ${msgOf(e)}`);
     }
+  }
+
+  async function loadSessionCredKey(): Promise<{ key: CryptoKey; salt: Uint8Array<ArrayBuffer>; iterations: number } | null> {
+    if (credKeyMem) return credKeyMem;
+    if (!session || credKeyRevoked) return null;
+    const generation = credLockGeneration;
+    try {
+      if ((await local.get(CRED_REVOKED_KEY))[CRED_REVOKED_KEY] === true) { credKeyRevoked = true; return null; }
+      const raw = (await bounded(session.get(CRED_SESSION_KEY), sessionTimeoutMs, "session storage timed out"))[CRED_SESSION_KEY];
+      if (!isSessionKeyRecord(raw)) return null;
+      const key = await importSessionKey(raw.keyB64);
+      const salt = base64ToBytes(raw.saltB64);
+      if (generation !== credLockGeneration) return null;
+      credKeyMem = { key, salt, iterations: raw.iterations };
+      return credKeyMem;
+    } catch {
+      return null;
+    }
+  }
+
+  async function saveSessionCredKey(key: CryptoKey, salt: Uint8Array<ArrayBuffer>, iterations: number): Promise<void> {
+    credKeyMem = { key, salt, iterations };
+    credKeyRevoked = false;
+    try {
+      await local.remove(CRED_REVOKED_KEY);
+    } catch (e) {
+      console.error(`Vani: could not clear the credential vault revocation marker: ${msgOf(e)}`);
+    }
+    if (!session) return;
+    try {
+      const keyB64 = await exportSessionKey(key);
+      await bounded(
+        session.set({ [CRED_SESSION_KEY]: { keyB64, saltB64: bytesToBase64(salt), iterations } }),
+        sessionTimeoutMs,
+        "session storage timed out",
+      );
+    } catch (e) {
+      console.error(`Vani: could not cache unlocked credential vault key in session storage: ${msgOf(e)}`);
+    }
+  }
+
+  async function clearSessionCredKey(): Promise<void> {
+    credLockGeneration++;
+    credKeyMem = null;
+    if (!session) return;
+    try {
+      await sessionClear(CRED_SESSION_KEY);
+    } catch (e) {
+      credKeyRevoked = true;
+      try {
+        await local.set({ [CRED_REVOKED_KEY]: true });
+      } catch (e2) {
+        console.error(`Vani: could not record that the credential vault key is revoked: ${msgOf(e2)}`);
+      }
+      throw new Error(`the credential vault key could not be removed from this browser session (${msgOf(e)}); it will not be used again. Lock again to retry`);
+    }
+  }
+
+  async function loadCredentialsLocked(): Promise<CredentialVaultData> {
+    const raw = (await local.get(CRED_KEY))[CRED_KEY];
+    if (raw === undefined) {
+      throw new VaultLockedError("Credential vault is not initialized.");
+    }
+    if (!isEncryptedCredentialEnvelope(raw)) {
+      throw new VaultDecryptionError("Stored credential vault is malformed or not encrypted.");
+    }
+    const active = await loadSessionCredKey();
+    if (!active) {
+      throw new VaultLockedError("Credential vault is locked. Unlock it to access saved credentials.");
+    }
+    return decryptCredentials(raw, active.key);
+  }
+
+  async function writeCredentialsLocked(data: CredentialVaultData): Promise<void> {
+    const active = await loadSessionCredKey();
+    if (!active) {
+      throw new VaultLockedError("Credential vault is locked. Unlock it before saving credentials.");
+    }
+    const envelope = await encryptCredentials(data, active.key, active.salt, active.iterations);
+    await setLocalBank({ [CRED_KEY]: envelope });
   }
 
   /** One bounded request. Throws TransportError (unreachable) or NativeError (host said no). */
@@ -1058,6 +1173,160 @@ export function createStore(opts: StoreOptions = {}) {
         return { rev: 0, droppedSecret };
       });
     },
+
+    // --- Isolated portal credential vault API ---
+
+    async credentialVaultStatus(): Promise<CredentialVaultStatus> {
+      const raw = (await local.get(CRED_KEY))[CRED_KEY];
+      const initialized = isEncryptedCredentialEnvelope(raw);
+      if (!initialized) return { initialized: false, locked: true, originCount: 0 };
+      const active = await loadSessionCredKey();
+      if (!active) return { initialized: true, locked: true, originCount: 0 };
+      try {
+        const data = await decryptCredentials(raw, active.key);
+        return { initialized: true, locked: false, originCount: Object.keys(data.credentials).length };
+      } catch {
+        return { initialized: true, locked: true, originCount: 0 };
+      }
+    },
+
+    async setupCredentialVault(passphrase: string): Promise<void> {
+      validatePassphrase(passphrase);
+      return serializeCredWrite(async () => {
+        const existing = (await local.get(CRED_KEY))[CRED_KEY];
+        if (isEncryptedCredentialEnvelope(existing)) {
+          throw new Error("Credential vault is already initialized. Unlock or reset it first.");
+        }
+        const salt = generateSalt();
+        const key = await deriveCredentialVaultKey(passphrase, salt, vaultIterations);
+        const envelope = await encryptCredentials(emptyCredentialVault(), key, salt, vaultIterations);
+        await setLocalBank({ [CRED_KEY]: envelope });
+        await saveSessionCredKey(key, salt, vaultIterations);
+      });
+    },
+
+    async unlockCredentialVault(passphrase: string): Promise<void> {
+      if (typeof passphrase !== "string" || passphrase.length === 0) {
+        throw new VaultDecryptionError("Enter your credential vault passphrase.");
+      }
+      return serializeCredWrite(async () => {
+        const raw = (await local.get(CRED_KEY))[CRED_KEY];
+        if (!isEncryptedCredentialEnvelope(raw)) {
+          throw new VaultDecryptionError("Credential vault is not initialized.");
+        }
+        const salt = base64ToBytes(raw.salt);
+        const key = await deriveCredentialVaultKey(passphrase, salt, raw.iterations);
+        await decryptCredentials(raw, key); // verify passphrase before caching
+        await saveSessionCredKey(key, salt, raw.iterations);
+      });
+    },
+
+    async lockCredentialVault(): Promise<void> {
+      await clearSessionCredKey();
+    },
+
+    async resetCredentialVault(): Promise<void> {
+      return serializeCredWrite(async () => {
+        await local.remove(CRED_KEY);
+        try {
+          await clearSessionCredKey();
+        } catch (e) {
+          console.error(`Vani: credential vault was reset, but ${msgOf(e)}`);
+        }
+      });
+    },
+
+    async saveCredential(origin: string, username: string, password: string): Promise<void> {
+      const normOrigin = normalizeCredentialOrigin(origin);
+      if (!normOrigin) {
+        throw new Error("Credential origin must be an exact http(s) scheme and host without wildcards.");
+      }
+      if (typeof username !== "string" || username.trim().length === 0 || username.length > MAX_CREDENTIAL_FIELD_CHARS) {
+        throw new Error("Username must be a non-empty bounded string.");
+      }
+      if (typeof password !== "string" || password.length === 0 || password.length > MAX_CREDENTIAL_FIELD_CHARS) {
+        throw new Error("Password must be a non-empty bounded string.");
+      }
+      return serializeCredWrite(async () => {
+        const data = await loadCredentialsLocked();
+        if (!Object.hasOwn(data.credentials, normOrigin) && Object.keys(data.credentials).length >= MAX_CREDENTIAL_ORIGINS) {
+          throw new Error(`Credential vault limit of ${MAX_CREDENTIAL_ORIGINS} origins reached.`);
+        }
+        const next: CredentialVaultData = {
+          version: 1,
+          credentials: {
+            ...data.credentials,
+            [normOrigin]: {
+              origin: normOrigin,
+              username: username.trim(),
+              password,
+              updatedAt: new Date(now()).toISOString(),
+            },
+          },
+        };
+        await writeCredentialsLocked(next);
+      });
+    },
+
+    async deleteCredential(origin: string): Promise<boolean> {
+      const normOrigin = normalizeCredentialOrigin(origin);
+      if (!normOrigin) return false;
+      return serializeCredWrite(async () => {
+        const data = await loadCredentialsLocked();
+        if (!Object.hasOwn(data.credentials, normOrigin)) return false;
+        const credentials = { ...data.credentials };
+        delete credentials[normOrigin];
+        await writeCredentialsLocked({ version: 1, credentials });
+        return true;
+      });
+    },
+
+    async listCredentialOrigins(): Promise<string[]> {
+      return serializeCredWrite(async () => {
+        const data = await loadCredentialsLocked();
+        return Object.keys(data.credentials).sort();
+      });
+    },
+
+    /** Metadata-only check for an exact origin: never returns username or password. */
+    async hasCredentialForOrigin(exactOrigin: string): Promise<CredentialProbeResult> {
+      const normOrigin = normalizeCredentialOrigin(exactOrigin);
+      const raw = (await local.get(CRED_KEY))[CRED_KEY];
+      if (!isEncryptedCredentialEnvelope(raw)) {
+        return { initialized: false, locked: true, hasCredential: false, origin: normOrigin };
+      }
+      if (!normOrigin) {
+        return { initialized: true, locked: (await loadSessionCredKey()) === null, hasCredential: false, origin: null };
+      }
+      const active = await loadSessionCredKey();
+      if (!active) {
+        return { initialized: true, locked: true, hasCredential: false, origin: normOrigin };
+      }
+      try {
+        const data = await decryptCredentials(raw, active.key);
+        return {
+          initialized: true,
+          locked: false,
+          hasCredential: Object.hasOwn(data.credentials, normOrigin),
+          origin: normOrigin,
+        };
+      } catch {
+        return { initialized: true, locked: true, hasCredential: false, origin: normOrigin };
+      }
+    },
+
+    /** Exact-origin lookup only. Fails closed with VaultLockedError when locked; never allows wildcard or subdomain matches. */
+    async getCredentialForOrigin(exactOrigin: string): Promise<CredentialRecord | null> {
+      const normOrigin = normalizeCredentialOrigin(exactOrigin);
+      if (!normOrigin) return null;
+      return serializeCredWrite(async () => {
+        const data = await loadCredentialsLocked();
+        if (!Object.hasOwn(data.credentials, normOrigin)) return null;
+        const rec = data.credentials[normOrigin]!;
+        if (rec.origin !== normOrigin) return null;
+        return { ...rec };
+      });
+    },
   };
 }
 
@@ -1080,3 +1349,13 @@ export const logFillReport = store.logFillReport;
 export const patchAnswers = store.patchAnswers;
 export const clearLocal = store.clearLocal;
 export const resetHome = store.resetHome;
+export const credentialVaultStatus = store.credentialVaultStatus;
+export const setupCredentialVault = store.setupCredentialVault;
+export const unlockCredentialVault = store.unlockCredentialVault;
+export const lockCredentialVault = store.lockCredentialVault;
+export const resetCredentialVault = store.resetCredentialVault;
+export const saveCredential = store.saveCredential;
+export const deleteCredential = store.deleteCredential;
+export const listCredentialOrigins = store.listCredentialOrigins;
+export const hasCredentialForOrigin = store.hasCredentialForOrigin;
+export const getCredentialForOrigin = store.getCredentialForOrigin;
