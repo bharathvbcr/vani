@@ -64,13 +64,17 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // dist-chrome and dist-safari identical: content.js 456,469 B (445.8 KB), popup.js 192,663 B (188.1 KB),
   // background.js 177,572 B (173.4 KB), crawler.js 160,677 B (156.9 KB), total of the four 987,381 B (964.2 KB).
   // Only popup.js was over (by 151 B), so only it moved.
+  // Measured after adding the unified composed-DOM widget runtime, MAIN-world shadow-hook, upload lifecycle controller,
+  // browser-only IndexedDB attachment store, and two-phase MultiPartCoordinator, dist-chrome and dist-safari identical:
+  // content.js 463,981 B (453.1 KB), popup.js 192,216 B (187.7 KB), background.js 182,336 B (178.1 KB),
+  // crawler.js 160,606 B (156.8 KB), shadow-hook.js 761 B (0.7 KB), total of the four 999,139 B (975.7 KB).
   // Each ceiling is the measurement plus ~8 KB, rounded up to a whole KB; the total is the measured total plus ~10 KB.
-  "content.js": 450 * KB,
+  "content.js": 462 * KB,
   "popup.js": 197 * KB,
-  "background.js": 177 * KB,
+  "background.js": 187 * KB,
   "crawler.js": 165 * KB,
 };
-const TOTAL_BUDGET_BYTES = 968 * KB;
+const TOTAL_BUDGET_BYTES = 986 * KB;
 
 /** Distinctive markers from src/store.ts and src/nativeport.ts (must stay in background.js only). */
 const STORE_NATIVE_MARKERS = [
@@ -129,7 +133,7 @@ describe("built bundles", () => {
     test(`${dist} minified bundles stay under size ceilings`, () => {
       // One owner for the per-bundle ceilings: BUDGET_BYTES above. A second table here drifted (background.js
       // stayed at 160 KB after BUDGET_BYTES moved to 168 KB) and failed CI on #550. Only the boot stub is extra.
-      const limits: Record<string, number> = { ...BUDGET_BYTES, "content-boot.js": 2 * KB };
+      const limits: Record<string, number> = { ...BUDGET_BYTES, "content-boot.js": 2 * KB, "shadow-hook.js": 2 * KB };
       for (const [file, maxBytes] of Object.entries(limits)) {
         const size = readFileSync(join(root, dist, file)).byteLength;
         expect({ dist, file, size, maxBytes, within: size <= maxBytes }).toEqual({ dist, file, size, maxBytes, within: true });

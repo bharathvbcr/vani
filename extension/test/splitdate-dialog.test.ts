@@ -815,7 +815,7 @@ describe("date verification, select matching, Escape re-check, preflight, and re
       expect(yr.single.textContent).toBe("2022");
     }
 
-    // Second-part combobox failure after first-part success: not retryable and first combobox stays populated (no heuristic clear click)
+    // Second-part combobox missing option: two-phase preflight aborts before mutating the first combobox, leaving zero partial date mutation and allowing clean retry
     {
       const doc = new FDocument();
       const row = doc.el("fieldset", {});
@@ -830,8 +830,8 @@ describe("date verification, select matching, Escape re-check, preflight, and re
       expect(out.filled).toBe(false);
       expect(out.reason).toBe("manual");
       expect(out.code).toBe("no_option_matched");
-      expect(out.retryable).toBeUndefined();
-      expect(mo.single.textContent).toBe("March");
+      expect(out.retryable).toBe(true);
+      expect(mo.single.textContent).toBe("");
     }
   });
 });

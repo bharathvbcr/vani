@@ -5,7 +5,7 @@
 // local loopback (127.0.0.1) endpoints. The test build strips `key` and `nativeMessaging`,
 // so it can never reach a developer's local Mac app or real saved answers.
 // Never shipped.
-import { similarCache, toTabFrames } from "../src/background";
+import { browserAttachments, similarCache, toTabFrames } from "../src/background";
 import { mergeFill, sumCaptures } from "../src/frames";
 import { postLoopbackJson } from "./loopback-post";
 
@@ -259,6 +259,18 @@ Object.freeze(stubBrowserObj.runtime);
 Object.freeze(stubBrowserObj);
 Object.defineProperty(globalThis, "browser", { configurable: false, writable: false, value: stubBrowserObj });
 
+const origAttachDispatch = browserAttachments.dispatch.bind(browserAttachments);
+browserAttachments.dispatch = async (op: object): Promise<unknown> => {
+  const res = await origAttachDispatch(op);
+  if (documents.enabled && res && typeof res === "object" && (res as { found?: unknown }).found === false) {
+    const m = op as { op?: string };
+    if (m.op === "resumeGet" || m.op === "resumeInfo" || m.op === "coverGet" || m.op === "coverInfo") {
+      return stubBrowserObj.runtime.sendNativeMessage("vani", op);
+    }
+  }
+  return res;
+};
+
 (globalThis as Record<string, unknown>).vaniLive = {
   toFrames: toTabFrames,
   mergeFill,
@@ -266,5 +278,6 @@ Object.defineProperty(globalThis, "browser", { configurable: false, writable: fa
   similar,
   autofill,
   documents,
+  browserAttachments,
   clearSimilarCache: () => similarCache.clear(),
 };

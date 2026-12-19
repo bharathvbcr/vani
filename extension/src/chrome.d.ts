@@ -75,9 +75,14 @@ declare namespace chrome {
   namespace commands {
     const onCommand: { addListener(cb: (command: string) => void): void };
   }
+  /** Chrome 88+ isolated-world DOM helper for traversing closed shadow roots without extra permissions. */
+  const dom: {
+    openOrClosedShadowRoot?(element: Element): ShadowRoot | null;
+  } | undefined;
 }
 
 /** Present in Safari (and Firefox); absent in Chrome. Promise-based. */
 declare var browser: {
   runtime?: { sendNativeMessage?(application: string, message: object): Promise<unknown> };
+  dom?: { openOrClosedShadowRoot?(element: Element): ShadowRoot | null };
 } | undefined;
