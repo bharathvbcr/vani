@@ -41,6 +41,14 @@ type BackendConfig struct {
 	// Timeout bounds one exchange, in (0, MaxExchangeTimeout]; zero is
 	// DefaultTimeout.
 	Timeout time.Duration
+	// BatchRouted enables an optional multi-slot batch path for routed tasks:
+	// when a routed question has at least two eligible slots and the parent
+	// task has not been refused as task_not_trained, Backend sends one
+	// multi-slot socket exchange under q.Task so Lappi can prefill the shared
+	// context once and batch compatible slots in one forward. If the agent
+	// refuses q.Task with task_not_trained, Backend remembers that refusal
+	// and transparently falls back to per-slot routed socket calls.
+	BatchRouted bool
 }
 
 // Route maps one slot of a caller's question onto a trained family.
@@ -59,10 +67,11 @@ type Route struct {
 // refusal for a task is remembered and that task is not served again for the
 // life of the process. Restarting the caller after a new release re-probes.
 type Backend struct {
-	app    string
-	client *Client
-	tasks  map[string]bool
-	routes map[string]map[string]Route // question task -> slot -> route
+	app         string
+	client      *Client
+	tasks       map[string]bool
+	routes      map[string]map[string]Route // question task -> slot -> route
+	batchRouted bool
 
 	mu         sync.Mutex
 	notTrained map[string]bool // keyed by the family asked
@@ -119,7 +128,7 @@ func NewBackend(cfg BackendConfig) (*Backend, error) {
 		routes[r.Task][r.Slot] = r
 		families[r.Family] = true
 	}
-	return &Backend{app: cfg.App, client: c, tasks: tasks, routes: routes, notTrained: map[string]bool{}}, nil
+	return &Backend{app: cfg.App, client: c, tasks: tasks, routes: routes, batchRouted: cfg.BatchRouted, notTrained: map[string]bool{}}, nil
 }
 
 // Name implements decide.Backend.
@@ -161,10 +170,47 @@ func (b *Backend) Decide(ctx context.Context, q decide.Question) (decide.Answer,
 		return b.ask(ctx, q.Task, q.Prompt, q), nil
 	}
 
-	// Routed: one single-slot request per slot, in the question's order, all
-	// under ctx. An agent that is not there is not dialled again for the
-	// remaining slots.
+	// Routed: optionally try one multi-slot batch exchange when BatchRouted is
+	// enabled, with transparent fallback to per-slot routed calls on
+	// task_not_trained.
 	out := decide.Answer{Backend: "lappi", Slots: make(map[string]decide.SlotReading, len(q.Slots))}
+	if b.batchRouted && b.trained(q.Task) {
+		var eligible []decide.Slot
+		for _, s := range q.Slots {
+			r, ok := b.routes[q.Task][s.Name]
+			switch {
+			case !ok:
+				out.Slots[s.Name] = decide.SlotReading{Reading: decide.NotAsked, NotAskedReason: decide.ReasonNoRoute, Detail: string(decide.ReasonNoRoute)}
+			case !b.trained(r.Family):
+				out.Slots[s.Name] = decide.SlotReading{Reading: decide.NotAsked, NotAskedReason: decide.ReasonTaskNotTrained, Detail: KindTaskNotTrained}
+			default:
+				eligible = append(eligible, s)
+			}
+		}
+		if len(eligible) >= 2 {
+			sub := q
+			sub.Slots = eligible
+			batched := b.ask(ctx, q.Task, q.Prompt, sub)
+			fallback := true
+			for _, s := range eligible {
+				rd := batched.Slots[s.Name]
+				if rd.Reading != decide.Refused || rd.Detail != KindTaskNotTrained {
+					fallback = false
+					break
+				}
+			}
+			if !fallback {
+				for _, s := range eligible {
+					out.Slots[s.Name] = batched.Slots[s.Name]
+				}
+				return out, nil
+			}
+		}
+	}
+
+	// Single-slot routed path: one single-slot request per slot, in the
+	// question's order, all under ctx. An agent that is not there is not
+	// dialled again for the remaining slots.
 	var down *decide.SlotReading
 	for _, s := range q.Slots {
 		r, ok := b.routes[q.Task][s.Name]
