@@ -18,6 +18,7 @@
 // path (`/data-engineer-jobs-in-hyderabad`), with `k` repeating the keyword.
 
 import { AGGREGATOR_JOB_SITE_DOMAINS, INDEED_DOMAINS, UNSUPPORTED_SAVE_DOMAINS } from "./aggregator_hosts_gen";
+import { ATS_DOMAINS as GENERATED_ATS_DOMAINS } from "./ats_hosts_gen";
 import { isWorkdaySharedHost } from "./applied";
 import { DEFAULT_PROFILE, type UserTargetProfile } from "./relevance";
 
@@ -66,18 +67,9 @@ export type ClassifiedHost =
   | "glassdoor"
   | "naukri";
 
-const ATS_DOMAINS: ReadonlyArray<readonly [ClassifiedHost, readonly string[]]> = [
-  ["workday", ["myworkdayjobs.com", "workday.com", "myworkday.com"]],
-  ["greenhouse", ["greenhouse.io"]],
-  ["lever", ["lever.co"]],
-  ["ashby", ["ashbyhq.com"]],
-  ["smartrecruiters", ["smartrecruiters.com"]],
-  ["taleo", ["taleo.net", "oraclecloud.com"]],
-  ["icims", ["icims.com"]],
-  ["bamboohr", ["bamboohr.com"]],
-  ["rippling", ["rippling-ats.com", "rippling.com"]],
-  ["successfactors", ["successfactors.com", "successfactors.eu", "sapsf.com", "sapsf.eu"]],
-];
+// Canonical ATS domains generated from extension/test/vectors/ats-hosts.json
+// by extension/scripts/sync-ats-hosts.mjs.
+const ATS_DOMAINS: ReadonlyArray<readonly [ClassifiedHost, readonly string[]]> = GENERATED_ATS_DOMAINS;
 
 function normHost(host: string): string {
   return host.trim().toLowerCase().replace(/\.$/, "");

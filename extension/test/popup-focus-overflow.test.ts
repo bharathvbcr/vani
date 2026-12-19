@@ -265,6 +265,7 @@ async function boot(initialBank: Bank = emptyBank()): Promise<Env> {
     portal: { id: "general", name: "General", badge: "", isJobBoard: false },
   };
   const handlers = new Map<string, (m: Record<string, unknown>) => Promise<unknown>>();
+  const createdTabs: Array<{ url: string }> = [];
   g.chrome = {
     runtime: {
       sendMessage(m: Record<string, unknown>) {
@@ -283,6 +284,7 @@ async function boot(initialBank: Bank = emptyBank()): Promise<Env> {
     },
     tabs: {
       query: async () => [{ id: 5, url: PAGE }],
+      create: async (p: { url: string }) => { createdTabs.push(p); return { id: 99, url: p.url }; },
       sendMessage: async (_id: number, m: { type: string }) => m.type === "scan" ? scanReply : { ok: true },
     },
     storage: { local: { get: async () => ({}), set: async () => undefined, remove: async () => undefined }, session: undefined },
@@ -304,6 +306,7 @@ async function boot(initialBank: Bank = emptyBank()): Promise<Env> {
     firePagehide: () => { for (const fn of windowListeners.get("pagehide") ?? []) fn({}); },
     setScanReply: r => { scanReply = r; },
     setHandler: (type, fn) => { handlers.set(type, fn); },
+    createdTabs,
   };
 }
 
@@ -520,5 +523,33 @@ describe("static markup, :focus-visible rules, and Shadow DOM relEl observer lif
     const idleStart = contentSrc.indexOf("function destroyIdleUi(");
     const idleEnd = contentSrc.indexOf("function details(", idleStart);
     expect(contentSrc.slice(idleStart, idleEnd)).toContain("disconnectRelOverflow()");
+  });
+
+  test("shows #blocked-frames notice when zero fields are found with unscripted cross-origin iframe and opens tab only on click", async () => {
+    const env = await boot();
+    env.setScanReply({
+      fields: 0,
+      matched: 0,
+      host: "careers.acme.example",
+      origin: "https://careers.acme.example",
+      disabled: false,
+      crossOriginIframes: [{ origin: "https://apply.unlisted-ats.example", url: "https://apply.unlisted-ats.example/form/7" }],
+      coverage: { found: 0, known: 0, fillable: 0, unknown: 0, manual: 0, skipped: 0, capped: false, unread: 0, unknownLabels: [], unknownListed: 0, questions: [], manualLabels: [], manualQuestions: [], held: [] },
+      portal: { id: "general", name: "Web Page", badge: "Web Page", isJobBoard: false, isATS: false, isMultiStep: false, icon: "", tips: [] },
+    });
+    env.el("#btn-rescan").click();
+    await settle();
+
+    expect(env.el("#blocked-frames").hidden).toBe(false);
+    expect(env.el("#blocked-frames-text").textContent).toContain("apply.unlisted-ats.example");
+    // Must never auto-open a tab without an explicit click.
+    expect(env.createdTabs).toEqual([]);
+
+    const actions = env.el("#blocked-frames-actions");
+    expect(actions.children.length).toBe(1);
+    const btn = actions.children[0]!;
+    expect(btn.textContent).toContain("apply.unlisted-ats.example");
+    btn.click();
+    expect(env.createdTabs).toEqual([{ url: "https://apply.unlisted-ats.example/form/7" }]);
   });
 });

@@ -10,6 +10,7 @@
 // and every background path never reach it. This file reads the DOM and presses buttons through injected functions;
 // content.ts wires it to the real page and fill.ts's pointer sequence.
 import type { FieldRef } from "./extract";
+import { WORKDAY_HOSTS } from "./ats_hosts_gen";
 import type { Trigger } from "./fillreportwire";
 import { type PromptBudget, PROMPT_TIMING, waitFor } from "./fill";
 import { normalizeLabel } from "./normalize";
@@ -49,7 +50,7 @@ export interface WdSection {
   name: string;
 }
 
-const WORKDAY_HOSTS = ["myworkdayjobs.com", "myworkdaysite.com", "workday.com"];
+// WORKDAY_HOSTS is imported from ./ats_hosts_gen (generated from extension/test/vectors/ats-hosts.json).
 /**
  * Whether a host is Workday's: the domain itself or a subdomain of it (a suffix match on label boundaries, so
  * "myworkdayjobs.com.example.net" is not). portal.ts tells the same pages by `host.includes`, which is looser than a page

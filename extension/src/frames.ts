@@ -18,10 +18,11 @@
 // The content side answers every message it accepts, empty results included,
 // so no sender is left with an open port.
 import {
-  type CaptureReply, type FillReply, type ScanReply, type ToContent,
+  type CaptureReply, type CrossOriginIframe, type FillReply, type ScanReply, type ToContent,
   checkToContent, isCaptureReply, isFillReply, isScanReply,
 } from "./messages";
 import type { FillOutcome } from "./fill";
+import { unreadSite } from "./jobsites";
 import { checkResumeFile, checkResumeName } from "./resume";
 import { createSessionMapStore } from "./sessionstore";
 
@@ -97,6 +98,8 @@ declare global {
  */
 export const FRAME_REPLY_MS = 20_000;
 
+export type BlockedFrame = CrossOriginIframe;
+
 export interface FanOut<T> {
   /** Frames with a live listener that were asked (answered + failed). */
   asked: number;
@@ -113,6 +116,114 @@ export interface FanOut<T> {
   busy: number[];
   /** Subset of `failed` that hit the `bounded` reply timeout. */
   timedOut: number[];
+  /** Visible cross-origin iframes reported by the top frame whose origin did not answer (no content script). */
+  blockedFrames?: BlockedFrame[];
+}
+
+const MAX_IFRAME_NODES = 2000;
+const MAX_IFRAME_DEPTH = 6;
+const MAX_BLOCKED_IFRAMES = 16;
+
+interface InspectableElement {
+  localName?: string;
+  tagName?: string;
+  shadowRoot?: InspectableRoot | null;
+  getAttribute?(name: string): string | null;
+  hasAttribute?(name: string): boolean;
+  getBoundingClientRect?(): { width: number; height: number };
+}
+
+interface InspectableRoot {
+  querySelectorAll?(sel: string): ArrayLike<unknown>;
+}
+
+function isIframeVisible(el: InspectableElement): boolean {
+  if (el.hasAttribute?.("hidden") || el.getAttribute?.("aria-hidden") === "true") return false;
+  const style = (el.getAttribute?.("style") ?? "").toLowerCase();
+  if (/display\s*:\s*none|visibility\s*:\s*hidden/.test(style)) return false;
+  if (typeof getComputedStyle === "function" && typeof Element !== "undefined" && el instanceof Element) {
+    const cs = getComputedStyle(el);
+    if (cs.display === "none" || cs.visibility === "hidden") return false;
+  }
+  if (typeof el.getBoundingClientRect === "function") {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) return false;
+  }
+  return true;
+}
+
+/**
+ * Visible cross-origin http(s) iframes in the top document (walking open shadow roots within bounds).
+ * Never touches the document on `unreadSite` domains (Glassdoor, Naukri).
+ */
+export function findVisibleCrossOriginIframes(doc: InspectableRoot | null | undefined, pageHref: string): CrossOriginIframe[] {
+  let pageUrl: URL;
+  try { pageUrl = new URL(pageHref); } catch { return []; }
+  if (unreadSite(pageUrl.hostname)) return [];
+  if (!doc?.querySelectorAll) return [];
+
+  const out: CrossOriginIframe[] = [];
+  const seen = new Set<string>();
+  let scanned = 0;
+
+  const record = (el: InspectableElement): void => {
+    if (out.length >= MAX_BLOCKED_IFRAMES) return;
+    const raw = el.getAttribute?.("src")?.trim() ?? "";
+    if (!raw) return;
+    let u: URL;
+    try { u = new URL(raw, pageUrl.href); } catch { return; }
+    if ((u.protocol !== "http:" && u.protocol !== "https:") || u.origin === pageUrl.origin || u.href.length > 2048) return;
+    if (unreadSite(u.hostname) || seen.has(u.origin) || !isIframeVisible(el)) return;
+    seen.add(u.origin);
+    out.push({ origin: u.origin, url: u.href });
+  };
+
+  const walk = (root: InspectableRoot, depth: number): void => {
+    const all = root.querySelectorAll ? Array.from(root.querySelectorAll("*")) as InspectableElement[] : [];
+    if (all.length === 0 && root.querySelectorAll) {
+      for (const el of Array.from(root.querySelectorAll("iframe[src]")) as InspectableElement[]) record(el);
+      return;
+    }
+    for (const el of all) {
+      if (++scanned > MAX_IFRAME_NODES || out.length >= MAX_BLOCKED_IFRAMES) return;
+      const tag = (el.localName ?? el.tagName ?? "").toLowerCase();
+      if (tag === "iframe" && el.getAttribute?.("src")) record(el);
+      if (depth < MAX_IFRAME_DEPTH && el.shadowRoot) walk(el.shadowRoot, depth + 1);
+    }
+  };
+
+  walk(doc, 0);
+  return out;
+}
+
+/** Compare top-frame cross-origin iframes against answered frame origins to find unscripted iframes. */
+export function detectBlockedFrames<T>(answered: ReadonlyArray<{ frameId: number; reply: T }>): BlockedFrame[] {
+  const top = answered.find(a => a.frameId === 0)?.reply as Partial<ScanReply> | undefined;
+  const reported = top?.crossOriginIframes;
+  if (!Array.isArray(reported) || reported.length === 0) return [];
+
+  const answeredOrigins = new Set<string>();
+  const answeredHosts = new Set<string>();
+  for (const a of answered) {
+    const r = a.reply as Partial<ScanReply> | null | undefined;
+    if (typeof r?.origin === "string" && r.origin) answeredOrigins.add(r.origin);
+    else if (typeof r?.host === "string" && r.host) answeredHosts.add(r.host.toLowerCase());
+  }
+
+  const out: BlockedFrame[] = [];
+  const seen = new Set<string>();
+  for (const item of reported) {
+    if (!item || typeof item.origin !== "string" || typeof item.url !== "string" || seen.has(item.origin)) continue;
+    if (answeredOrigins.has(item.origin)) continue;
+    if (answeredHosts.size > 0) {
+      try {
+        if (answeredHosts.has(new URL(item.origin).hostname.toLowerCase())) continue;
+      } catch { continue; }
+    }
+    seen.add(item.origin);
+    out.push({ origin: item.origin, url: item.url });
+  }
+  return out;
 }
 
 /** Mid-flight port/channel disconnects (Chrome <102 and Chrome 102+): a listener existed, so never re-inject. */
@@ -304,15 +415,19 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
     const result = await fanOut(await askIds([...probed, ...registered]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
     return { result, probedCount: probed.length };
   };
+  const withBlocked = (res: FanOut<T>): FanOut<T> => {
+    const blocked = detectBlockedFrames(res.answered);
+    return blocked.length > 0 ? { ...res, blockedFrames: blocked } : res;
+  };
   const first = await ask();
-  if (first.result.asked > 0 || excluded.size > 0) return first.result;
+  if (first.result.asked > 0 || excluded.size > 0) return withBlocked(first.result);
   // A non-idempotent request that a live frame may have taken is never resent; with no frame answering, that is a failure,
   // not an empty success (a Save would otherwise report "Saved 0 answers").
   if (opts.idempotent === false && first.probedCount > 0) throw new Error("the page's frame went away before answering; not resent");
   await bounded(chrome.scripting.executeScript({ target: { tabId: target, allFrames: true }, files: ["content.js"] }), timeoutMs, "starting Vani on the page");
   const second = await ask();
   if (second.result.asked === 0) throw new Error("Vani could not start on this page");
-  return second.result;
+  return withBlocked(second.result);
 }
 
 // --- the background's per-tab frame list ---------------------------------------------

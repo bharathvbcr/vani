@@ -8,6 +8,7 @@ import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { ATS_MANIFEST_PATTERNS } from "../src/ats_hosts_gen";
 
 const root = join(import.meta.dir, "..");
 const repo = join(root, "..");
@@ -55,7 +56,9 @@ describe("Chrome Web Store autofill-only build", () => {
     expect(manifest.permissions).not.toContain("unlimitedStorage");
     expect(manifest.permissions).toEqual(["storage", "activeTab", "scripting", "nativeMessaging"]);
     expect(manifest.host_permissions).toEqual(baseManifest.host_permissions);
-    expect(manifest.host_permissions.length).toBe(18);
+    expect(manifest.host_permissions.length).toBe(ATS_MANIFEST_PATTERNS.length);
+    expect(manifest.host_permissions).not.toContain("https://*/*");
+    expect(manifest.host_permissions).not.toContain("<all_urls>");
     expect(manifest.background?.service_worker).toBe("background.js");
     expect(existsSync(join(storeDir, "chrome-key.json"))).toBe(false);
     expect(existsSync(join(storeDir, "crawler.js"))).toBe(false);
