@@ -3,11 +3,25 @@ package harness
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 )
 
 // ScorecardSchemaVersion is the version of the emitted JSON scorecard.
-const ScorecardSchemaVersion = 1
+const ScorecardSchemaVersion = 2
+
+// Gate modes for MetricResult.
+const (
+	GateModePoint   = "point"
+	GateModeCIBound = "ci_bound"
+)
+
+// Confidence interval methods for MetricResult.
+const (
+	CIMethodWilson            = "wilson"
+	CIMethodJeffreysPosterior = "jeffreys_posterior"
+	CIMethodBootstrap         = "bootstrap"
+)
 
 // MetricOp indicates whether a metric must be >= a floor or <= a ceiling.
 type MetricOp string
@@ -17,15 +31,24 @@ const (
 	OpAtMost  MetricOp = "<="
 )
 
-// MetricResult is one evaluated metric with its threshold, signed delta, and
-// pass status. Delta is always signed so that >= 0 means passing margin and
-// < 0 means breach magnitude:
+// MetricResult is one evaluated metric with its optional 95% confidence
+// interval, threshold, signed delta, and pass status. Delta is always signed
+// so that >= 0 means passing margin and < 0 means breach magnitude:
+//   - when GateMode == "point":
 //   - for ">=": Value - Threshold
 //   - for "<=": Threshold - Value
+//   - when GateMode == "ci_bound":
+//   - for ">=": *CILo - Threshold
+//   - for "<=": Threshold - *CIHi
 type MetricResult struct {
 	Stage     string   `json:"stage"`
 	Name      string   `json:"name"`
 	Value     float64  `json:"value"`
+	CILo      *float64 `json:"ci_lo,omitempty"`
+	CIHi      *float64 `json:"ci_hi,omitempty"`
+	SampleN   int      `json:"sample_n,omitempty"`
+	CIMethod  string   `json:"ci_method,omitempty"`
+	GateMode  string   `json:"gate_mode"`
 	Threshold float64  `json:"threshold"`
 	Op        MetricOp `json:"op"`
 	Delta     float64  `json:"delta"`
@@ -33,12 +56,13 @@ type MetricResult struct {
 	Detail    string   `json:"detail,omitempty"`
 }
 
-// NewFloorMetric constructs a >= floor MetricResult.
+// NewFloorMetric constructs a point-gated >= floor MetricResult.
 func NewFloorMetric(stage, name string, value, floor float64, detail string) MetricResult {
 	return MetricResult{
 		Stage:     stage,
 		Name:      name,
 		Value:     value,
+		GateMode:  GateModePoint,
 		Threshold: floor,
 		Op:        OpAtLeast,
 		Delta:     value - floor,
@@ -47,18 +71,81 @@ func NewFloorMetric(stage, name string, value, floor float64, detail string) Met
 	}
 }
 
-// NewCeilingMetric constructs a <= ceiling MetricResult.
+// NewCeilingMetric constructs a point-gated <= ceiling MetricResult.
 func NewCeilingMetric(stage, name string, value, ceiling float64, detail string) MetricResult {
 	return MetricResult{
 		Stage:     stage,
 		Name:      name,
 		Value:     value,
+		GateMode:  GateModePoint,
 		Threshold: ceiling,
 		Op:        OpAtMost,
 		Delta:     ceiling - value,
 		Passed:    value <= ceiling,
 		Detail:    detail,
 	}
+}
+
+// NewCIBoundFloorMetric constructs a confidence-bound >= floor MetricResult
+// whose Passed and Delta are evaluated against ciLo. When sampleN <= 0 or
+// bounds are non-finite, the gate fails conservatively.
+func NewCIBoundFloorMetric(stage, name string, value, ciLo, ciHi float64, sampleN int, ciMethod string, floor float64, detail string) MetricResult {
+	m := MetricResult{
+		Stage:     stage,
+		Name:      name,
+		Value:     value,
+		SampleN:   sampleN,
+		CIMethod:  ciMethod,
+		GateMode:  GateModeCIBound,
+		Threshold: floor,
+		Op:        OpAtLeast,
+		Detail:    detail,
+	}
+	if sampleN <= 0 || math.IsNaN(ciLo) || math.IsNaN(ciHi) || math.IsInf(ciLo, 0) || math.IsInf(ciHi, 0) {
+		m.Delta = value - floor
+		if m.Delta >= 0 {
+			m.Delta = -1
+		}
+		m.Passed = false
+		return m
+	}
+	lo, hi := ciLo, ciHi
+	m.CILo = &lo
+	m.CIHi = &hi
+	m.Delta = ciLo - floor
+	m.Passed = ciLo >= floor
+	return m
+}
+
+// NewCIBoundCeilingMetric constructs a confidence-bound <= ceiling MetricResult
+// whose Passed and Delta are evaluated against ciHi. When sampleN <= 0 or
+// bounds are non-finite, the gate fails conservatively.
+func NewCIBoundCeilingMetric(stage, name string, value, ciLo, ciHi float64, sampleN int, ciMethod string, ceiling float64, detail string) MetricResult {
+	m := MetricResult{
+		Stage:     stage,
+		Name:      name,
+		Value:     value,
+		SampleN:   sampleN,
+		CIMethod:  ciMethod,
+		GateMode:  GateModeCIBound,
+		Threshold: ceiling,
+		Op:        OpAtMost,
+		Detail:    detail,
+	}
+	if sampleN <= 0 || math.IsNaN(ciLo) || math.IsNaN(ciHi) || math.IsInf(ciLo, 0) || math.IsInf(ciHi, 0) {
+		m.Delta = ceiling - value
+		if m.Delta >= 0 {
+			m.Delta = -1
+		}
+		m.Passed = false
+		return m
+	}
+	lo, hi := ciLo, ciHi
+	m.CILo = &lo
+	m.CIHi = &hi
+	m.Delta = ceiling - ciHi
+	m.Passed = ciHi <= ceiling
+	return m
 }
 
 // StageResult summarizes one stage of the offline evaluation harness.
@@ -162,24 +249,45 @@ func (sc Scorecard) Markdown() string {
 	fmt.Fprintf(&b, "- **Mock HTTP Transport**: loopback `%s` via `egress.Doer` (%d total requests: %d OpenRouter Decisions, %d Manvi LLM SSE, %d external)\n\n",
 		sc.Wire.ListenAddr, sc.Wire.DoerRequests, sc.Wire.OpenRouterRequests, sc.Wire.ManviLLMRequests, sc.Wire.ExternalRequests)
 
-	b.WriteString("| Stage | Metric | Value | Threshold | Delta | Status |\n")
-	b.WriteString("|---|---|---:|---:|---:|---|\n")
+	b.WriteString("| Stage | Metric | Value | 95% CI | SampleN | GateMode | Threshold | Delta | Status |\n")
+	b.WriteString("|---|---|---:|---|---:|---|---:|---:|---|\n")
 	for _, st := range sc.Stages {
 		for _, m := range st.Metrics {
 			stLabel := "PASS"
 			if !m.Passed {
 				stLabel = "FAIL"
 			}
-			fmt.Fprintf(&b, "| `%s` | `%s` | %.4f | %s %.4f | %+.4f | **%s** |\n",
-				st.Name, m.Name, m.Value, m.Op, m.Threshold, m.Delta, stLabel)
+			ciStr := "—"
+			if m.CILo != nil && m.CIHi != nil {
+				ciStr = fmt.Sprintf("[%.4f, %.4f]", *m.CILo, *m.CIHi)
+			}
+			nStr := "—"
+			if m.SampleN > 0 {
+				nStr = fmt.Sprintf("%d", m.SampleN)
+			}
+			mode := m.GateMode
+			if mode == "" {
+				mode = GateModePoint
+			}
+			fmt.Fprintf(&b, "| `%s` | `%s` | %.4f | %s | %s | `%s` | %s %.4f | %+.4f | **%s** |\n",
+				st.Name, m.Name, m.Value, ciStr, nStr, mode, m.Op, m.Threshold, m.Delta, stLabel)
 		}
 	}
 
 	if breached := sc.Breached(); len(breached) > 0 {
 		b.WriteString("\n## Breached Gates\n\n")
 		for _, m := range breached {
-			fmt.Fprintf(&b, "- `%s.%s`: got **%.4f**, want **%s %.4f** (delta `%+.4f`)",
-				m.Stage, m.Name, m.Value, m.Op, m.Threshold, m.Delta)
+			if m.GateMode == GateModeCIBound && m.CILo != nil && m.CIHi != nil {
+				boundName, boundVal := "ci_lo", *m.CILo
+				if m.Op == OpAtMost {
+					boundName, boundVal = "ci_hi", *m.CIHi
+				}
+				fmt.Fprintf(&b, "- `%s.%s` (`%s`, n=%d, %s): value **%.4f**, %s **%.4f** (95%% CI `[%.4f, %.4f]`), want **%s %.4f** (delta `%+.4f`)",
+					m.Stage, m.Name, m.GateMode, m.SampleN, m.CIMethod, m.Value, boundName, boundVal, *m.CILo, *m.CIHi, m.Op, m.Threshold, m.Delta)
+			} else {
+				fmt.Fprintf(&b, "- `%s.%s`: got **%.4f**, want **%s %.4f** (delta `%+.4f`)",
+					m.Stage, m.Name, m.Value, m.Op, m.Threshold, m.Delta)
+			}
 			if m.Detail != "" {
 				fmt.Fprintf(&b, " — %s", m.Detail)
 			}

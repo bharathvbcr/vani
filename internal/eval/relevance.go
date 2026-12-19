@@ -110,7 +110,8 @@ type BackendRow struct {
 	Scored            int                             `json:"scored"`
 	Count                                             // would_apply among Scored
 	SumP              float64                         `json:"sum_p"`
-	SumSq             float64                         `json:"sum_sq"` // sum of (p - wanted)^2
+	SumSq             float64                         `json:"sum_sq"`       // sum of (p - wanted)^2
+	SumLogLoss        float64                         `json:"sum_log_loss"` // sum of clamped binary log-loss
 	Bins              [reliabilityBins]ReliabilityBin `json:"bins"`
 }
 
@@ -121,6 +122,27 @@ func (b BackendRow) Brier() (float64, bool) {
 		return 0, false
 	}
 	return b.SumSq / float64(b.N), true
+}
+
+// LogLoss is the mean clamped binary log-loss of p as a forecast of "wanted";
+// ok is false with nothing scored.
+func (b BackendRow) LogLoss() (float64, bool) {
+	if b.N == 0 {
+		return 0, false
+	}
+	return b.SumLogLoss / float64(b.N), true
+}
+
+const logLossPClamp = 1e-6
+
+// BinaryLogLoss returns the clamped binary cross-entropy for predicted
+// probability p and binary target y (0 or 1), matching rankfit's plattPClamp.
+func BinaryLogLoss(p, y float64) float64 {
+	q := min(max(p, logLossPClamp), 1-logLossPClamp)
+	if y >= 0.5 {
+		return -math.Log(q)
+	}
+	return -math.Log(1 - q)
 }
 
 // Relevance is what the would_apply labels measure, as raw counts.
@@ -316,6 +338,7 @@ func backendRows(judged, hit map[posting.Key]bool, recs []ledger.Record, names N
 		row.Wanted += int(y)
 		row.SumP += p
 		row.SumSq += (p - y) * (p - y)
+		row.SumLogLoss += BinaryLogLoss(p, y)
 		b := &row.Bins[min(int(p*reliabilityBins), reliabilityBins-1)]
 		b.N++
 		b.Wanted += int(y)
@@ -390,16 +413,19 @@ func (r Relevance) Markdown() string {
 		}
 		return row.Backend
 	}
-	b.WriteString("| backend | judged | positive reading | with p | wanted among scored | mean p | Brier |\n|---|---|---|---|---|---|---|\n")
+	b.WriteString("| backend | judged | positive reading | with p | wanted among scored | mean p | Brier | Log-loss |\n|---|---|---|---|---|---|---|---|\n")
 	for _, row := range r.Backends {
-		meanP, brier := "no data", "no data"
+		meanP, brier, logLoss := "no data", "no data", "no data"
 		if row.N > 0 {
 			meanP = fmt.Sprintf("%.2f", row.SumP/float64(row.N))
 		}
 		if v, ok := row.Brier(); ok {
 			brier = fmt.Sprintf("%.3f", v)
 		}
-		fmt.Fprintf(&b, "| %s | %d | %d | %d | %s | %s | %s |\n", rowLabel(row), row.Judged, row.Positive, row.Scored, row.Count, meanP, brier)
+		if v, ok := row.LogLoss(); ok {
+			logLoss = fmt.Sprintf("%.3f", v)
+		}
+		fmt.Fprintf(&b, "| %s | %d | %d | %d | %s | %s | %s | %s |\n", rowLabel(row), row.Judged, row.Positive, row.Scored, row.Count, meanP, brier, logLoss)
 	}
 	hasMismatch := false
 	for _, row := range r.Backends {

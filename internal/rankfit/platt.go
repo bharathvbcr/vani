@@ -327,6 +327,71 @@ func evalPlattMetrics(test []PlattSample, cal jobinsight.Calibration, answeredCo
 	}
 }
 
+// PlattHeldOutDeltas returns the per-sample held-out Brier and log-loss
+// improvements (baseline - calibrated) for the deterministic train/held-out
+// split used by FitPlattWithOptions / FitPlattFallback. Positive values mean
+// the Platt calibration improved over the uncalibrated baseline on that sample.
+func PlattHeldOutDeltas(samples []PlattSample, opt PlattOptions) (brierImp, logLossImp []float64, err error) {
+	opt, err = opt.withDefaults()
+	if err != nil {
+		return nil, nil, err
+	}
+	usable, _, _, _, postings := plattData(samples)
+	if err := needAtLeast("platt", "judged postings", postings, MinPlattPostings); err != nil {
+		return nil, nil, err
+	}
+	var trainSamples, testSamples []PlattSample
+	for _, s := range usable {
+		if heldOut(string(s.Key), opt.Seed, opt.HoldoutPct) {
+			testSamples = append(testSamples, s)
+		} else {
+			trainSamples = append(trainSamples, s)
+		}
+	}
+	if len(trainSamples) == 0 || len(testSamples) == 0 {
+		return nil, nil, &NotRunError{Part: "platt", Why: "no training or held-out samples after split"}
+	}
+	trainCal, err := fitPlattCalibration("platt (train)", trainSamples, opt.Ridge)
+	if err != nil {
+		return nil, nil, err
+	}
+	slices.SortFunc(testSamples, func(a, b PlattSample) int {
+		if a.Key != b.Key {
+			if a.Key < b.Key {
+				return -1
+			}
+			return 1
+		}
+		if a.Slot < b.Slot {
+			return -1
+		}
+		if a.Slot > b.Slot {
+			return 1
+		}
+		return 0
+	})
+	brierImp = make([]float64, len(testSamples))
+	logLossImp = make([]float64, len(testSamples))
+	for i, s := range testSamples {
+		y := 0.0
+		if s.Correct {
+			y = 1.0
+		}
+		baseP := opt.AnsweredConf
+		if s.HasP && s.P >= 0 && s.P <= 1 {
+			baseP = s.P
+		}
+		calP, ok := trainCal.Conf(s.P, s.HasP)
+		if !ok {
+			calP = baseP
+		}
+		dCal, dBase := calP-y, baseP-y
+		brierImp[i] = dBase*dBase - dCal*dCal
+		logLossImp[i] = binaryLogLoss(baseP, y) - binaryLogLoss(calP, y)
+	}
+	return brierImp, logLossImp, nil
+}
+
 func binaryLogLoss(p, y float64) float64 {
 	q := min(max(p, plattPClamp), 1-plattPClamp)
 	if y >= 0.5 {

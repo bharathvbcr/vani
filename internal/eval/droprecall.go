@@ -203,8 +203,22 @@ func InsufficientDropRecall(reason string) DropRecall {
 
 // BuildDropRecall estimates drop recall from the would_apply labels and the
 // pool as it stands now. members lists every kept and dropped posting (closed
-// ones are ignored); a key listed twice counts once.
+// ones are ignored); a key listed twice counts once. Pre-ledger prefilter
+// labels (PrefilterStratumPrefix) are excluded and counted in out.Prefilter
+// because production runs do not know total prefilter stratum populations.
 func BuildDropRecall(labels map[posting.Key]Entry, members []RecallMember) DropRecall {
+	return BuildDropRecallWithPrefilter(labels, members, nil)
+}
+
+// BuildDropRecallWithPrefilter is BuildDropRecall with optional known
+// population totals for pre-ledger prefilter strata (keys starting with
+// PrefilterStratumPrefix, e.g. "dropped:prefilter:exclude_title"). When a
+// prefilter stratum has a positive population in prefilterPop, it is included
+// as a post-stratified drop cell alongside ledger drop classes and participates
+// in posterior recall intervals. When prefilterPop is nil or omits a prefilter
+// stratum, labels for that stratum retain the existing exclusion behavior
+// (counted in out.Prefilter).
+func BuildDropRecallWithPrefilter(labels map[posting.Key]Entry, members []RecallMember, prefilterPop map[string]int) DropRecall {
 	out := InsufficientDropRecall("")
 	// onReading is each judged disagreement-cell label's outcome (wanted or
 	// not): a known outcome, counted as a mark is.
@@ -217,6 +231,12 @@ func BuildDropRecall(labels map[posting.Key]Entry, members []RecallMember) DropR
 		}
 	}
 	cells := map[string]*recallAcc{}
+	for stratum, pop := range prefilterPop {
+		if pop <= 0 || !strings.HasPrefix(stratum, PrefilterStratumPrefix) {
+			continue
+		}
+		cells[stratum] = &recallAcc{RecallCell: RecallCell{Cell: stratum, Pool: pop}}
+	}
 	where := map[posting.Key]RecallMember{}
 	for _, m := range members {
 		if m.Key == "" || !inRecallPool(m.Cell) {
@@ -261,6 +281,7 @@ func BuildDropRecall(labels map[posting.Key]Entry, members []RecallMember) DropR
 			continue
 		}
 		m, in := where[k]
+		cellName := m.Cell
 		switch {
 		case e.Source == SourceManual || e.Source == "":
 			out.Manual++
@@ -275,8 +296,12 @@ func BuildDropRecall(labels map[posting.Key]Entry, members []RecallMember) DropR
 			out.NotAudit++ // Explore or another surface: not a uniform draw of any cell
 			continue
 		case !in && strings.HasPrefix(e.Source, PrefilterStratumPrefix):
-			out.Prefilter++ // a row dropped before the ledger: no cell, no population
-			continue
+			if prefilterPop[e.Source] > 0 {
+				cellName = e.Source
+			} else {
+				out.Prefilter++ // a row dropped before the ledger: no cell, no population
+				continue
+			}
 		case !in:
 			out.OutOfPool++
 			continue
@@ -292,7 +317,7 @@ func BuildDropRecall(labels map[posting.Key]Entry, members []RecallMember) DropR
 			}
 			out.Renamed++ // its cell under an old class name: the same cause
 		}
-		c := cells[m.Cell]
+		c := cells[cellName]
 		c.Judged++
 		if hit {
 			c.nWanted++

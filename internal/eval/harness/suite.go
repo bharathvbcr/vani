@@ -35,6 +35,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/rankfit"
 	"github.com/bharathvbcr/Vani/internal/sources"
@@ -45,26 +46,43 @@ const SuiteSchemaVersion = 1
 
 // Suite is the declarative offline evaluation suite loaded from JSON.
 type Suite struct {
-	SchemaVersion       int                   `json:"schema_version"`
-	Name                string                `json:"name"`
-	Description         string                `json:"description"`
-	PrimaryBackend      string                `json:"primary_backend"`
-	LLMBackendName      string                `json:"llm_backend_name"`
-	LLMModel            string                `json:"llm_model"`
-	TargetSummary       string                `json:"target_summary"`
-	Exclude             config.Exclude        `json:"exclude"`
-	TitleSignals        config.TitleSignals   `json:"title_signals"`
-	DropRules           []DropRuleSpec        `json:"drop_rules"`
-	Watchlist           []sources.Board       `json:"watchlist,omitempty"`
-	StaleBoards         []string              `json:"stale_boards,omitempty"`
-	AgeNeutralCompanies []string              `json:"age_neutral_companies,omitempty"`
-	EscalateBelowP      float64               `json:"escalate_below_p,omitempty"`
-	DigestAssembly      DigestAssemblyConfig  `json:"digest_assembly,omitempty"`
-	Thresholds          Thresholds            `json:"thresholds"`
-	TriagePostings      []TriagePostingSpec   `json:"triage_postings"`
-	WireLLMCases        []WireLLMCase         `json:"wire_llm_cases"`
-	AuxiliaryMarked     []AuxiliaryMarkedSpec `json:"auxiliary_marked"`
-	GoldenPostings      []GoldenPostingSpec   `json:"golden_postings"`
+	SchemaVersion       int                    `json:"schema_version"`
+	Name                string                 `json:"name"`
+	Description         string                 `json:"description"`
+	PrimaryBackend      string                 `json:"primary_backend"`
+	LLMBackendName      string                 `json:"llm_backend_name"`
+	LLMModel            string                 `json:"llm_model"`
+	TargetSummary       string                 `json:"target_summary"`
+	Exclude             config.Exclude         `json:"exclude"`
+	ListedLocationCaps  ListedLocationCapsSpec `json:"listed_location_caps,omitempty"`
+	TitleSignals        config.TitleSignals    `json:"title_signals"`
+	DropRules           []DropRuleSpec         `json:"drop_rules"`
+	Watchlist           []sources.Board        `json:"watchlist,omitempty"`
+	StaleBoards         []string               `json:"stale_boards,omitempty"`
+	AgeNeutralCompanies []string               `json:"age_neutral_companies,omitempty"`
+	EscalateBelowP      float64                `json:"escalate_below_p,omitempty"`
+	DigestAssembly      DigestAssemblyConfig   `json:"digest_assembly,omitempty"`
+	Thresholds          Thresholds             `json:"thresholds"`
+	TriagePostings      []TriagePostingSpec    `json:"triage_postings"`
+	WireLLMCases        []WireLLMCase          `json:"wire_llm_cases"`
+	AuxiliaryMarked     []AuxiliaryMarkedSpec  `json:"auxiliary_marked"`
+	GoldenPostings      []GoldenPostingSpec    `json:"golden_postings"`
+}
+
+// ListedLocationCapsSpec declares board listing-row location capabilities for
+// Stage 1 prefiltering (pipeline.DropPolicy.ListedDropsFor).
+type ListedLocationCapsSpec struct {
+	MissingCountry        bool `json:"missing_country,omitempty"`
+	MayHaveExtraLocations bool `json:"may_have_extra_locations,omitempty"`
+	MayBeRemote           bool `json:"may_be_remote,omitempty"`
+}
+
+func (c ListedLocationCapsSpec) toPipeline() pipeline.ListedLocationCaps {
+	return pipeline.ListedLocationCaps{
+		MissingCountry:        c.MissingCountry,
+		MayHaveExtraLocations: c.MayHaveExtraLocations,
+		MayBeRemote:           c.MayBeRemote,
+	}
 }
 
 // DigestAssemblyConfig configures production-parity digest assembly options
@@ -100,14 +118,17 @@ type Thresholds struct {
 	MinWireLLMCasePassRate float64            `json:"min_wire_llm_case_pass_rate"`
 
 	// Stage 2: Calibration and relevance under DefaultWeights().
-	MaxRoleFitBrier   float64        `json:"max_role_fit_brier"`
-	MaxDomainFitBrier float64        `json:"max_domain_fit_brier"`
-	BaseRelevance     RelevanceFloor `json:"base_relevance"`
+	MaxRoleFitBrier     float64        `json:"max_role_fit_brier"`
+	MaxDomainFitBrier   float64        `json:"max_domain_fit_brier"`
+	MaxRoleFitLogLoss   float64        `json:"max_role_fit_log_loss,omitempty"`
+	MaxDomainFitLogLoss float64        `json:"max_domain_fit_log_loss,omitempty"`
+	BaseRelevance       RelevanceFloor `json:"base_relevance"`
 
 	// Stage 3: Platt calibration and fitted-weight relevance.
-	MinPlattBrierImprovement float64        `json:"min_platt_brier_improvement"`
-	MinRankFitHeldOutAcc     float64        `json:"min_rankfit_heldout_accuracy"`
-	FittedRelevance          RelevanceFloor `json:"fitted_relevance"`
+	MinPlattBrierImprovement   float64        `json:"min_platt_brier_improvement"`
+	MinPlattLogLossImprovement float64        `json:"min_platt_log_loss_improvement,omitempty"`
+	MinRankFitHeldOutAcc       float64        `json:"min_rankfit_heldout_accuracy"`
+	FittedRelevance            RelevanceFloor `json:"fitted_relevance"`
 
 	// Stage 4: Full digest assembly (Top open, Explore, canonical diversity, stale boards).
 	TopOpenRelevance            TopOpenRelevanceFloor `json:"top_open_relevance,omitempty"`
@@ -136,18 +157,19 @@ type RelevanceFloor struct {
 // TriagePostingSpec is one synthetic labeled posting replayed through the
 // mock HTTP transport, jdtriage.Triager, decide.Router, and pipeline.Runner.
 type TriagePostingSpec struct {
-	Key            posting.Key          `json:"key"`
-	Company        string               `json:"company"`
-	Title          string               `json:"title"`
-	Location       string               `json:"location"`
-	Remote         bool                 `json:"remote,omitempty"`
-	Description    string               `json:"description"`
-	WouldApply     string               `json:"would_apply"`
-	ExpectedStatus posting.Status       `json:"expected_status,omitempty"`
-	ExpectedDrop   bool                 `json:"expected_drop,omitempty"`
-	TriageLabels   map[string]string    `json:"triage_labels,omitempty"`
-	OpenRouterWire *OpenRouterWireReply `json:"openrouter_wire,omitempty"`
-	LLMWire        *LLMWireReply        `json:"llm_wire,omitempty"`
+	Key                posting.Key             `json:"key"`
+	Company            string                  `json:"company"`
+	Title              string                  `json:"title"`
+	Location           string                  `json:"location"`
+	Remote             bool                    `json:"remote,omitempty"`
+	Description        string                  `json:"description"`
+	WouldApply         string                  `json:"would_apply"`
+	ExpectedStatus     posting.Status          `json:"expected_status,omitempty"`
+	ExpectedDrop       bool                    `json:"expected_drop,omitempty"`
+	ListedLocationCaps *ListedLocationCapsSpec `json:"listed_location_caps,omitempty"`
+	TriageLabels       map[string]string       `json:"triage_labels,omitempty"`
+	OpenRouterWire     *OpenRouterWireReply    `json:"openrouter_wire,omitempty"`
+	LLMWire            *LLMWireReply           `json:"llm_wire,omitempty"`
 }
 
 // OpenRouterWireReply is the recorded OpenRouter Decisions wire payload served

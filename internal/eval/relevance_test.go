@@ -272,3 +272,38 @@ func TestWouldApplyEntriesDoNotMoveTheTriageReport(t *testing.T) {
 		t.Errorf("held-out ranked %d err %v, want 1", h1.Ranked, err)
 	}
 }
+
+func TestBackendRowLogLossAndMarkdown(t *testing.T) {
+	m := map[posting.Key]Entry{}
+	lab(m, "a", "yes", "decile:10", 0.5)
+	lab(m, "b", "no", "decile:10", 0.5)
+	lab(m, "c", "no", "decile:10", 0.5)
+	recs := []ledger.Record{
+		fitRec("a", "strong_fit", "d1-ultra", "0.9"),
+		fitRec("b", "partial_fit", "d1-ultra", "0.8"),
+		fitRec("c", "strong_fit", "lappi", ""), // no p
+	}
+	r := BuildRelevance(m, recs, nil, nil, Names{})
+	if len(r.Backends) != 2 {
+		t.Fatalf("backends %+v", r.Backends)
+	}
+	d1, lp := r.Backends[0], r.Backends[1]
+	wantLL := (BinaryLogLoss(0.9, 1.0) + BinaryLogLoss(0.8, 0.0)) / 2
+	if ll, ok := d1.LogLoss(); !ok || !near(ll, wantLL) {
+		t.Errorf("LogLoss = %v (%v), want %.6f", ll, ok, wantLL)
+	}
+	if _, ok := lp.LogLoss(); ok {
+		t.Error("a backend with no p must have no LogLoss")
+	}
+	// Clamping extreme probabilities 0 and 1 must stay finite.
+	if v := BinaryLogLoss(1.0, 0.0); v <= 0 || v > 20 {
+		t.Errorf("BinaryLogLoss(1.0, 0.0) = %v, want finite clamped value", v)
+	}
+	if v := BinaryLogLoss(0.0, 1.0); v <= 0 || v > 20 {
+		t.Errorf("BinaryLogLoss(0.0, 1.0) = %v, want finite clamped value", v)
+	}
+	md := r.Markdown()
+	if !strings.Contains(md, "| Brier | Log-loss |") {
+		t.Errorf("Markdown missing Log-loss header:\n%s", md)
+	}
+}

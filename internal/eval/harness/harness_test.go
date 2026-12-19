@@ -124,3 +124,51 @@ func TestScorecardFormattingAndDeltas(t *testing.T) {
 		}
 	}
 }
+
+func TestScorecardCIBoundGatingAndMarkdown(t *testing.T) {
+	sc := harness.Scorecard{
+		SuiteName: "ci-bound-unit",
+		Wire: harness.WireStats{
+			ListenAddr: "127.0.0.1:12345",
+		},
+		Stages: []harness.StageResult{
+			{
+				Name: "stage1",
+				Metrics: []harness.MetricResult{
+					// Point value 0.875 >= 0.85, but ci_lo 0.529 < 0.85 -> FAIL.
+					harness.NewCIBoundFloorMetric("stage1", "slot_accuracy_role_fit", 0.875, 0.5291, 0.9776, 8, harness.CIMethodWilson, 0.85, "7/8 correct"),
+					// Point value 0.18 <= 0.20, but ci_hi 0.24 > 0.20 -> FAIL.
+					harness.NewCIBoundCeilingMetric("stage1", "role_fit_brier", 0.18, 0.12, 0.24, 30, harness.CIMethodBootstrap, 0.20, "high variance"),
+					// Passing CI-bound floor metric.
+					harness.NewCIBoundFloorMetric("stage1", "drop_recall", 1.0, 0.88, 0.99, 56, harness.CIMethodJeffreysPosterior, 0.85, "ok"),
+					// Zero sample size must fail conservatively.
+					harness.NewCIBoundFloorMetric("stage1", "empty_metric", 1.0, 0.9, 1.0, 0, harness.CIMethodWilson, 0.85, "no data"),
+				},
+			},
+		},
+	}
+	sc.Finalize()
+
+	if sc.SchemaVersion != 2 {
+		t.Fatalf("SchemaVersion = %d, want 2", sc.SchemaVersion)
+	}
+	if sc.Passed {
+		t.Fatal("Scorecard.Passed = true, want false when CI bounds breach")
+	}
+	if sc.FailedMetrics != 3 {
+		t.Fatalf("FailedMetrics = %d, want 3", sc.FailedMetrics)
+	}
+	breached := sc.Breached()
+	if len(breached) != 3 {
+		t.Fatalf("len(Breached()) = %d, want 3", len(breached))
+	}
+	if breached[0].Delta >= 0 || breached[1].Delta >= 0 || breached[2].Delta >= 0 {
+		t.Errorf("breached deltas should all be negative: %+v", breached)
+	}
+	md := sc.Markdown()
+	for _, want := range []string{"95% CI", "SampleN", "GateMode", "`ci_bound`", "ci_lo **0.5291**", "ci_hi **0.2400**", "[0.5291, 0.9776]"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("Markdown() missing %q:\n%s", want, md)
+		}
+	}
+}
