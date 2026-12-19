@@ -48,6 +48,15 @@ const (
 	// written when the shadow tier names it (the escalation tier tags each
 	// reading with llm.triage_model as it was that run).
 	AnnTriageSuffixShadowModel = ".shadow_model"
+	// AnnTriageSuffixShadowMode records the conditioning mode under which a
+	// shadow reading was collected (e.g. "drop_candidates"), so eval reports
+	// can separate conditioned subsets from uniform shadow samples on read.
+	AnnTriageSuffixShadowMode = ".shadow_mode"
+	// AnnTriageCacheSkip marks a triage reading that must not be seeded into
+	// ReadCache on future runs (for example when escalate.max_per_run was
+	// exhausted and an un-escalated primary reading was kept). It starts with
+	// AnnTriagePrefix so a fresh triage forgets it automatically.
+	AnnTriageCacheSkip = AnnTriagePrefix + "cache_skip"
 	// AnnTriageSuffixDisagree is "true" when primary and shadow both answered
 	// and chose different values.
 	AnnTriageSuffixDisagree = ".disagree"

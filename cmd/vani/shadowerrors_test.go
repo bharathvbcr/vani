@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
@@ -46,7 +47,7 @@ func shadowRunner(t *testing.T, h http.HandlerFunc, timeoutMS int) (*pipeline.Ru
 	if err != nil {
 		t.Fatal(err)
 	}
-	shadow := wiredRunner.Triager.(*jdtriage.Triager).D.(*decide.Router).Shadow
+	shadow := wiredShadow(wiredRunner)
 	if shadow == nil {
 		t.Fatal("no shadow wired")
 	}
@@ -129,11 +130,9 @@ func TestShadowMissOnANilRunnerRecordsNothing(t *testing.T) {
 
 func TestShadowBusySkipsAreRecorded(t *testing.T) {
 	rt := decide.NewRouter(shadowTestPrimary{})
-	g := newShadowGate(1, 1)
-	g.slots <- struct{}{}
-	g.busy.Add(3)
-	rt.Shadow = gatedShadow{Backend: shadowTestPrimary{}, gate: g}
 	r := &pipeline.Runner{Triager: &jdtriage.Triager{D: rt}}
+	sq := attachShadowQueue(r, shadowTestPrimary{}, 1, 1, 1, time.Second, nil)
+	sq.dropped.Add(3)
 	w := &wired{}
 	w.warnShadowNotes(r)
 	if w.shadow == nil || w.shadow.BusySkips != 3 || w.shadow.Errors != 0 {

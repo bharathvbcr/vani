@@ -43,13 +43,14 @@ type Threshold struct {
 	Rows []ThresholdRow `json:"rows"`
 }
 
-// ShadowRow compares one shadow backend with the primary and the labels for
-// one slot. Labeled counts the labeled postings that backend was asked about,
-// including ones where it was unavailable.
+// ShadowRow compares one shadow backend and model with the primary and the
+// labels for one slot. Labeled counts the labeled postings that backend was
+// asked about, including ones where it was unavailable.
 type ShadowRow struct {
 	Slot           string `json:"slot"`
-	Shadow         string `json:"shadow"`  // shadow backend name
-	Labeled        int    `json:"labeled"` // labeled postings this shadow was asked about for the slot
+	Shadow         string `json:"shadow"`                 // shadow backend name
+	ShadowModel    string `json:"shadow_model,omitempty"` // recorded triage.<slot>.shadow_model, if any
+	Labeled        int    `json:"labeled"`                // labeled postings this shadow was asked about for the slot
 	ShadowAnswered int    `json:"shadow_answered"`
 	ShadowCorrect  int    `json:"shadow_correct"`
 	// ShadowUnavailable counts the asked postings whose shadow reading was
@@ -76,9 +77,10 @@ const MinPromotionLabels = 30
 // each needing its own MinPromotionLabels.
 type Promotion struct {
 	Slot            string `json:"slot"`
-	Shadow          string `json:"shadow"`  // shadow backend name
-	Primary         string `json:"primary"` // the backend that held the slot ("d1-ultra", "llm", ...)
-	Asked           int    `json:"asked"`   // labeled postings the shadow was asked about
+	Shadow          string `json:"shadow"`                 // shadow backend name
+	ShadowModel     string `json:"shadow_model,omitempty"` // recorded triage.<slot>.shadow_model, if any
+	Primary         string `json:"primary"`                // the backend that held the slot ("d1-ultra", "llm", ...)
+	Asked           int    `json:"asked"`                  // labeled postings the shadow was asked about
 	ShadowAnswered  int    `json:"shadow_answered"`
 	ShadowCorrect   int    `json:"shadow_correct"`
 	PrimaryAnswered int    `json:"primary_answered"` // of the same postings, the primary answered
@@ -198,11 +200,100 @@ type Report struct {
 	LegacyPrimary int `json:"legacy_primary"`
 	// ProbabilityBackend is the backend the threshold tables are built from.
 	ProbabilityBackend string `json:"probability_backend"`
+	// SelectedOnReading counts triage label entries excluded because they were
+	// drawn on a model's reading (disagree:* or neighbour:*).
+	SelectedOnReading int `json:"selected_on_reading,omitempty"`
+	// Engineering counts triage label entries excluded because they were drawn
+	// from the engineering stratum.
+	Engineering int `json:"engineering,omitempty"`
 
 	Cells      []Cell      `json:"cells"`
 	Thresholds []Threshold `json:"thresholds"`
+	// Shadow and Promotions hold only uniform (unconditioned) shadow readings.
+	// Conditioned subsets (escalate and drop_candidates) are kept in their own
+	// stratified slices below so they never distort uniform promotion verdicts.
 	Shadow     []ShadowRow `json:"shadow"`
 	Promotions []Promotion `json:"promotions"`
+
+	EscalateShadow          []ShadowRow `json:"escalate_shadow,omitempty"`
+	EscalatePromotions      []Promotion `json:"escalate_promotions,omitempty"`
+	DropCandidateShadow     []ShadowRow `json:"drop_candidate_shadow,omitempty"`
+	DropCandidatePromotions []Promotion `json:"drop_candidate_promotions,omitempty"`
+}
+
+// shadowStratum classifies a shadow reading's sampling regime.
+type shadowStratum int
+
+const (
+	stratumUniform shadowStratum = iota
+	stratumEscalate
+	stratumDropCandidates
+)
+
+const dropCandidatesShadowMode = "drop_candidates"
+
+// unbiasedTriageLabels keeps triage label entries that are neither
+// SelectedOnReading (disagree:*, neighbour:*) nor EngineeringStratum, returning
+// the unbiased subset and the counts excluded for each reason.
+func unbiasedTriageLabels(labels map[posting.Key]Entry) (out map[posting.Key]Entry, selected, engineering int) {
+	triage := triageLabels(labels)
+	out = make(map[posting.Key]Entry, len(triage))
+	for k, e := range triage {
+		if SelectedOnReading(e.Source) {
+			selected++
+			continue
+		}
+		if EngineeringStratum(e.Source) {
+			engineering++
+			continue
+		}
+		out[k] = e
+	}
+	return out, selected, engineering
+}
+
+// classifyShadowStratum determines whether a slot's shadow reading belongs to
+// the uniform sample, the low-p escalate subset, or the drop_candidates subset.
+// Classification is applied strictly on read without rewriting the ledger.
+func classifyShadowStratum(r ledger.Record, slot, pre, primaryBackend, shadowBackend string, dropRulesBySlot map[string][]DropRuleSpec) shadowStratum {
+	mode := strings.TrimSpace(r.Annotations[pre+ledger.AnnTriageSuffixShadowMode])
+	if shadowBackend == escalateShadow || mode == escalateShadow {
+		return stratumEscalate
+	}
+	if mode == dropCandidatesShadowMode {
+		return stratumDropCandidates
+	}
+	// Legacy untagged drop_candidates detection: dropShadower asks only the
+	// drop-candidate slot(s) of a posting, leaving other primary-read triage
+	// slots on the same record without any shadow_reading. Uniform sampling
+	// asks every slot (except lappi per-slot promotion, which skips promoted
+	// slots). Require at least one other primary-read triage slot with no
+	// shadow_reading so single-slot unit-test records stay uniform.
+	if shadowBackend != "lappi" {
+		hasOtherUnshadowed := false
+		for _, other := range jdtriage.AllSlots() {
+			if other.Name == slot {
+				continue
+			}
+			opre := ledger.AnnTriagePrefix + other.Name
+			if r.Annotations[opre+ledger.AnnTriageSuffixReading] != "" && r.Annotations[opre+ledger.AnnTriageSuffixShadowReading] == "" {
+				hasOtherUnshadowed = true
+				break
+			}
+		}
+		if hasOtherUnshadowed {
+			if rules := dropRulesBySlot[slot]; len(rules) > 0 {
+				if p, err := strconv.ParseFloat(r.Annotations[pre+ledger.AnnTriageSuffixP], 64); err == nil && !math.IsNaN(p) {
+					if dropsOn(rules, r.Annotations[pre], p) {
+						return stratumDropCandidates
+					}
+				}
+			} else if r.Status == posting.Dropped {
+				return stratumDropCandidates
+			}
+		}
+	}
+	return stratumUniform
 }
 
 // triageLabels keeps the entries that label at least one triage slot. A
@@ -243,21 +334,33 @@ func BuildReport(recs []ledger.Record, s *Store, names Names) Report {
 // buildReport is BuildReport over an already-read label set. BuildHeldOut
 // calls it with the held-out subset, so both reports share one arithmetic.
 func buildReport(recs []ledger.Record, labels map[posting.Key]Entry, bad int, err error, names Names) Report {
-	labels = triageLabels(labels)
-	rep := Report{Records: len(recs), ProbabilityBackend: names.probability()}
+	labels, selectedOut, engineeringOut := unbiasedTriageLabels(labels)
+	rep := Report{
+		Records:            len(recs),
+		ProbabilityBackend: names.probability(),
+		SelectedOnReading:  selectedOut,
+		Engineering:        engineeringOut,
+	}
 	rep.MalformedLines = bad
 	if err != nil {
 		rep.LoadError = err.Error()
 	}
 	rep.LabelEntries = len(labels)
 
+	dropRulesBySlot := map[string][]DropRuleSpec{}
+	for _, dr := range names.DropRules {
+		if dr.MinP > 0 && dr.MinP <= 1 {
+			dropRulesBySlot[dr.Slot] = append(dropRulesBySlot[dr.Slot], dr)
+		}
+	}
+
 	type ck struct{ slot, backend string }
 	cells := map[ck]*Cell{}
 	thr := map[string][]ThresholdRow{}
-	type sk struct{ slot, shadow string }
-	shadow := map[sk]*ShadowRow{}
-	type pk struct{ slot, shadow, primary string }
-	promo := map[pk]*Promotion{}
+	type sk struct{ slot, shadow, shadowModel string }
+	type pk struct{ slot, shadow, shadowModel, primary string }
+	shadowByStratum := [3]map[sk]*ShadowRow{{}, {}, {}}
+	promoByStratum := [3]map[pk]*Promotion{{}, {}, {}}
 
 	for _, r := range recs {
 		if Inherited(r) {
@@ -330,15 +433,18 @@ func buildReport(recs []ledger.Record, labels map[posting.Key]Entry, bad int, er
 			}
 
 			shReading, asked := shadowAsked(r.Annotations, pre, backend)
+			sb := r.Annotations[pre+ledger.AnnTriageSuffixShadowBackend]
+			if sb == "" {
+				sb = UnknownBackend
+			}
+			sm := strings.TrimSpace(r.Annotations[pre+ledger.AnnTriageSuffixShadowModel])
+			stratum := classifyShadowStratum(r, sl.Name, pre, backend, sb, dropRulesBySlot)
 			if asked {
-				sb := r.Annotations[pre+ledger.AnnTriageSuffixShadowBackend]
-				if sb == "" {
-					sb = UnknownBackend
-				}
-				k := pk{sl.Name, sb, backend}
+				promo := promoByStratum[stratum]
+				k := pk{sl.Name, sb, sm, backend}
 				p := promo[k]
 				if p == nil {
-					p = &Promotion{Slot: sl.Name, Shadow: sb, Primary: backend}
+					p = &Promotion{Slot: sl.Name, Shadow: sb, ShadowModel: sm, Primary: backend}
 					promo[k] = p
 				}
 				p.Asked++
@@ -370,19 +476,17 @@ func buildReport(recs []ledger.Record, labels map[posting.Key]Entry, bad int, er
 				}
 			}
 
-			// One row per shadow backend: two candidate models never pool.
+			// One row per (shadow_backend, shadow_model) and stratum: distinct
+			// candidate models and conditioned subsets never pool.
 			sh, answeredShadow := r.Annotations[pre+ledger.AnnTriageSuffixShadow]
 			if !asked && !answeredShadow {
 				continue
 			}
-			sb := r.Annotations[pre+ledger.AnnTriageSuffixShadowBackend]
-			if sb == "" {
-				sb = UnknownBackend
-			}
-			sr := shadow[sk{sl.Name, sb}]
+			shadow := shadowByStratum[stratum]
+			sr := shadow[sk{sl.Name, sb, sm}]
 			if sr == nil {
-				sr = &ShadowRow{Slot: sl.Name, Shadow: sb}
-				shadow[sk{sl.Name, sb}] = sr
+				sr = &ShadowRow{Slot: sl.Name, Shadow: sb, ShadowModel: sm}
+				shadow[sk{sl.Name, sb, sm}] = sr
 			}
 			sr.Labeled++
 			if r.Annotations[pre+ledger.AnnTriageSuffixShadowReading] == "unavailable" {
@@ -411,6 +515,39 @@ func buildReport(recs []ledger.Record, labels map[posting.Key]Entry, bad int, er
 		}
 	}
 
+	collectShadow := func(m map[sk]*ShadowRow, slot string) []ShadowRow {
+		var keys []sk
+		for k := range m {
+			if k.slot == slot {
+				keys = append(keys, k)
+			}
+		}
+		slices.SortFunc(keys, func(a, b sk) int {
+			return cmp.Or(cmp.Compare(a.shadow, b.shadow), cmp.Compare(a.shadowModel, b.shadowModel))
+		})
+		out := make([]ShadowRow, 0, len(keys))
+		for _, k := range keys {
+			out = append(out, *m[k])
+		}
+		return out
+	}
+	collectPromo := func(m map[pk]*Promotion, slot string) []Promotion {
+		var keys []pk
+		for k := range m {
+			if k.slot == slot {
+				keys = append(keys, k)
+			}
+		}
+		slices.SortFunc(keys, func(a, b pk) int {
+			return cmp.Or(cmp.Compare(a.shadow, b.shadow), cmp.Compare(a.shadowModel, b.shadowModel), cmp.Compare(a.primary, b.primary))
+		})
+		out := make([]Promotion, 0, len(keys))
+		for _, k := range keys {
+			out = append(out, *m[k])
+		}
+		return out
+	}
+
 	for _, sl := range jdtriage.AllSlots() {
 		var backends []string
 		for k := range cells {
@@ -428,28 +565,12 @@ func buildReport(recs []ledger.Record, labels map[posting.Key]Entry, bad int, er
 		// A shadow that was asked but answered nothing keeps its row: dropping
 		// it would hide a backend that is down behind the caption's "including
 		// ones where it was unavailable".
-		var shadows []string
-		for k := range shadow {
-			if k.slot == sl.Name {
-				shadows = append(shadows, k.shadow)
-			}
-		}
-		slices.Sort(shadows)
-		for _, s := range shadows {
-			rep.Shadow = append(rep.Shadow, *shadow[sk{sl.Name, s}])
-		}
-		var rows []pk
-		for k := range promo {
-			if k.slot == sl.Name {
-				rows = append(rows, k)
-			}
-		}
-		slices.SortFunc(rows, func(a, b pk) int {
-			return cmp.Or(cmp.Compare(a.shadow, b.shadow), cmp.Compare(a.primary, b.primary))
-		})
-		for _, k := range rows {
-			rep.Promotions = append(rep.Promotions, *promo[k])
-		}
+		rep.Shadow = append(rep.Shadow, collectShadow(shadowByStratum[stratumUniform], sl.Name)...)
+		rep.Promotions = append(rep.Promotions, collectPromo(promoByStratum[stratumUniform], sl.Name)...)
+		rep.EscalateShadow = append(rep.EscalateShadow, collectShadow(shadowByStratum[stratumEscalate], sl.Name)...)
+		rep.EscalatePromotions = append(rep.EscalatePromotions, collectPromo(promoByStratum[stratumEscalate], sl.Name)...)
+		rep.DropCandidateShadow = append(rep.DropCandidateShadow, collectShadow(shadowByStratum[stratumDropCandidates], sl.Name)...)
+		rep.DropCandidatePromotions = append(rep.DropCandidatePromotions, collectPromo(promoByStratum[stratumDropCandidates], sl.Name)...)
 	}
 	return rep
 }
@@ -483,6 +604,12 @@ func (r Report) Markdown() string {
 		fmt.Fprintf(&b, "- primary readings recorded under the old name %q and counted as %q: %d\n",
 			LegacyOpenRouterName, LegacyOpenRouterModel, r.LegacyPrimary)
 	}
+	if r.SelectedOnReading > 0 {
+		fmt.Fprintf(&b, "- left out: %d label(s) selected on a model's reading (disagree/neighbour)\n", r.SelectedOnReading)
+	}
+	if r.Engineering > 0 {
+		fmt.Fprintf(&b, "- left out: %d label(s) from the engineering stratum\n", r.Engineering)
+	}
 	b.WriteString("- \"skip\" labels are excluded from every denominator; the labeled set is a sample, not the whole ledger\n\n")
 
 	if len(r.Cells) == 0 {
@@ -508,29 +635,57 @@ func (r Report) Markdown() string {
 
 	if len(r.Shadow) > 0 {
 		b.WriteString("\n## Shadow backend\n\n")
-		b.WriteString("One row per shadow backend; \"labeled\" is the labeled postings that backend was asked about, including ones where it was unavailable.\n\n")
-		b.WriteString("| slot | shadow | labeled | shadow answered | shadow precision | both answered | agreement | disagree | primary right | shadow right |\n|---|---|---|---|---|---|---|---|---|---|\n")
-		for _, s := range r.Shadow {
-			answered, precision := strconv.Itoa(s.ShadowAnswered), pct(s.ShadowCorrect, s.ShadowAnswered)
-			if s.ShadowAnswered == 0 {
-				answered, precision = fmt.Sprintf("no answers (%d unavailable)", s.ShadowUnavailable), "n/a"
-			}
-			fmt.Fprintf(&b, "| %s | %s | %d | %s | %s | %d | %s | %d | %d | %d |\n", s.Slot, s.Shadow, s.Labeled, answered,
-				precision, s.BothAnswered, pct(s.Agree, s.BothAnswered),
-				s.Disagree, s.PrimaryRight, s.ShadowRight)
-		}
+		b.WriteString("One row per shadow backend and model (uniform sample only); \"labeled\" is the labeled postings that backend was asked about, including ones where it was unavailable.\n\n")
+		writeShadowRows(&b, r.Shadow)
 	}
 
 	if len(r.Promotions) > 0 {
 		b.WriteString("\n## Promotion\n\n")
-		fmt.Fprintf(&b, "Shadow vs each primary backend on the labeled postings the shadow was asked about and that backend held. A verdict needs at least %d of them per row, a shadow that answers at least as often as the primary, and then a paired comparison on the postings both answered: at least %d where exactly one was right, and a one-sided 95%% exact lower bound on the shadow's share of those of at least %.2f. Promotion is a config change you make (decide.lappi.primary), never automatic.\n\n", MinPromotionLabels, MinDiscordant, PromotionBound)
+		fmt.Fprintf(&b, "Shadow vs each primary backend on the labeled postings the shadow was asked about and that backend held (uniform sample only; conditioned escalate and drop_candidates subsets are reported separately below). A verdict needs at least %d of them per row, a shadow that answers at least as often as the primary, and then a paired comparison on the postings both answered: at least %d where exactly one was right, and a one-sided 95%% exact lower bound on the shadow's share of those of at least %.2f. Promotion is a config change you make (decide.lappi.primary), never automatic.\n\n", MinPromotionLabels, MinDiscordant, PromotionBound)
 		legacy := writePromotions(&b, r.Promotions, MinPromotionLabels)
 		b.WriteString("\n\"primary only\" and \"shadow only\" are paired postings where only that side matched the label. Postings recorded before the router wrote an unavailable shadow reading cannot show shadow failures.\n")
 		if legacy {
 			fmt.Fprintf(&b, "Shadow %q is a row recorded before the model was named in the backend (it pools whichever local model ran then; see docs/FOLLOWUPS.md).\n", LegacyLocalShadow)
 		}
 	}
+
+	if len(r.EscalateShadow) > 0 || len(r.EscalatePromotions) > 0 {
+		b.WriteString("\n## Conditioned shadow: escalate (low-p subset)\n\n")
+		b.WriteString("Readings conditioned on low primary probability (`p < decide.escalate.below_p`); kept separate from uniform promotion verdicts.\n\n")
+		if len(r.EscalateShadow) > 0 {
+			writeShadowRows(&b, r.EscalateShadow)
+			b.WriteString("\n")
+		}
+		if len(r.EscalatePromotions) > 0 {
+			writePromotions(&b, r.EscalatePromotions, MinPromotionLabels)
+		}
+	}
+
+	if len(r.DropCandidateShadow) > 0 || len(r.DropCandidatePromotions) > 0 {
+		b.WriteString("\n## Conditioned shadow: drop_candidates\n\n")
+		b.WriteString("Readings conditioned on drop-candidate slots (`decide.shadow_mode: drop_candidates`); kept separate from uniform promotion verdicts.\n\n")
+		if len(r.DropCandidateShadow) > 0 {
+			writeShadowRows(&b, r.DropCandidateShadow)
+			b.WriteString("\n")
+		}
+		if len(r.DropCandidatePromotions) > 0 {
+			writePromotions(&b, r.DropCandidatePromotions, MinPromotionLabels)
+		}
+	}
 	return b.String()
+}
+
+func writeShadowRows(b *strings.Builder, rows []ShadowRow) {
+	b.WriteString("| slot | shadow | labeled | shadow answered | shadow precision | both answered | agreement | disagree | primary right | shadow right |\n|---|---|---|---|---|---|---|---|---|---|\n")
+	for _, s := range rows {
+		answered, precision := strconv.Itoa(s.ShadowAnswered), pct(s.ShadowCorrect, s.ShadowAnswered)
+		if s.ShadowAnswered == 0 {
+			answered, precision = fmt.Sprintf("no answers (%d unavailable)", s.ShadowUnavailable), "n/a"
+		}
+		fmt.Fprintf(b, "| %s | %s | %d | %s | %s | %d | %s | %d | %d | %d |\n", s.Slot, formatShadowDisplay(s.Shadow, s.ShadowModel), s.Labeled, answered,
+			precision, s.BothAnswered, pct(s.Agree, s.BothAnswered),
+			s.Disagree, s.PrimaryRight, s.ShadowRight)
+	}
 }
 
 // writePromotions writes the Promotion table rows and reports if any row has legacy local shadow.
@@ -542,7 +697,7 @@ func writePromotions(b *strings.Builder, ps []Promotion, floor int) bool {
 		if p.Shadow == LegacyLocalShadow {
 			legacy = true
 		}
-		fmt.Fprintf(b, "| %s | %s | %s | %d | %s | %s | %s | %s | %d | %d | %d | %d | %s |\n", p.Slot, p.Shadow, p.Primary, p.Asked,
+		fmt.Fprintf(b, "| %s | %s | %s | %d | %s | %s | %s | %s | %d | %d | %d | %d | %s |\n", p.Slot, formatShadowDisplay(p.Shadow, p.ShadowModel), p.Primary, p.Asked,
 			pct(p.ShadowCorrect, p.ShadowAnswered), pct(p.ShadowAnswered, p.Asked),
 			pct(p.PrimaryCorrect, p.PrimaryAnswered), pct(p.PrimaryAnswered, p.Asked),
 			p.ShadowUnavailable, p.Paired, p.PrimaryOnly, p.ShadowOnly, p.verdict(floor))

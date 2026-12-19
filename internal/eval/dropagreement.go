@@ -35,6 +35,7 @@ type DropRuleSpec struct {
 type AgreementRow struct {
 	Slot           string `json:"slot"`
 	Shadow         string `json:"shadow"`
+	ShadowModel    string `json:"shadow_model,omitempty"`
 	NotAsked       int    `json:"not_asked"` // candidates with no shadow reading at all
 	Asked          int    `json:"asked"`
 	Answered       int    `json:"answered"`
@@ -52,18 +53,14 @@ type DropAgreement struct {
 	// Skipped names each rule the report could not use (a minimum probability
 	// outside (0, 1]); candidates it would have matched are not counted.
 	Skipped []string `json:"skipped_rules,omitempty"`
-
-	llmModel string // Names.LLMModel, shown beside the "llm" shadow
 }
 
-// shadowLabel is a shadow backend as the report names it: "llm" carries the
-// model it ran on; every other name (an OpenRouter model, a local model and
-// mode) already says what it is.
-func (d DropAgreement) shadowLabel(name string) string {
-	if name == "llm" && d.llmModel != "" {
-		return name + " (" + d.llmModel + ")"
-	}
-	return name
+// shadowLabel formats a (shadow_backend, shadow_model) pair as the report names
+// it. Historical "llm" rows without triage.<slot>.shadow_model are never stamped
+// with the currently configured Names.LLMModel; they render as legacy
+// unattributed rows instead.
+func (d DropAgreement) shadowLabel(name, model string) string {
+	return formatShadowDisplay(name, model)
 }
 
 // BuildDropAgreement counts, over recs, how often each shadow backend agreed
@@ -73,7 +70,7 @@ func (d DropAgreement) shadowLabel(name string) string {
 // copies, not observations, and are left out; so are escalation readings. A
 // slot read by the primary under a rule's threshold is not a candidate.
 func BuildDropAgreement(labels map[posting.Key]Entry, recs []ledger.Record, rules []DropRuleSpec, names Names) DropAgreement {
-	out := DropAgreement{Primary: names.probability(), llmModel: names.LLMModel}
+	out := DropAgreement{Primary: names.probability()}
 	byslot := map[string][]DropRuleSpec{}
 	for _, r := range rules {
 		if r.MinP > 0 && r.MinP <= 1 {
@@ -97,11 +94,11 @@ func BuildDropAgreement(labels map[posting.Key]Entry, recs []ledger.Record, rule
 		h, j := wanted(v)
 		return j, h
 	}
-	rows := map[[2]string]*AgreementRow{}
-	row := func(slot, shadow string) *AgreementRow {
-		k := [2]string{slot, shadow}
+	rows := map[[3]string]*AgreementRow{}
+	row := func(slot, shadow, shadowModel string) *AgreementRow {
+		k := [3]string{slot, shadow, shadowModel}
 		if rows[k] == nil {
-			rows[k] = &AgreementRow{Slot: slot, Shadow: shadow}
+			rows[k] = &AgreementRow{Slot: slot, Shadow: shadow, ShadowModel: shadowModel}
 		}
 		return rows[k]
 	}
@@ -127,10 +124,11 @@ func BuildDropAgreement(labels map[posting.Key]Entry, recs []ledger.Record, rule
 				continue
 			}
 			if shadow == "" {
-				row(slot, "").NotAsked++
+				row(slot, "", "").NotAsked++
 				continue
 			}
-			c := row(slot, shadow)
+			shadowModel := strings.TrimSpace(r.Annotations[pre+ledger.AnnTriageSuffixShadowModel])
+			c := row(slot, shadow, shadowModel)
 			c.Asked++
 			if r.Annotations[pre+ledger.AnnTriageSuffixShadowReading] != "answered" {
 				c.Unavailable++
@@ -154,7 +152,7 @@ func BuildDropAgreement(labels map[posting.Key]Entry, recs []ledger.Record, rule
 		out.Rows = append(out.Rows, *c)
 	}
 	slices.SortFunc(out.Rows, func(a, b AgreementRow) int {
-		return cmp.Or(cmp.Compare(a.Slot, b.Slot), cmp.Compare(a.Shadow, b.Shadow))
+		return cmp.Or(cmp.Compare(a.Slot, b.Slot), cmp.Compare(a.Shadow, b.Shadow), cmp.Compare(a.ShadowModel, b.ShadowModel))
 	})
 	return out
 }
@@ -214,7 +212,7 @@ func (d DropAgreement) Markdown() string {
 		if lo, hi, ok := Wilson(r.Agree, r.Answered); ok {
 			agree = fmt.Sprintf("%d/%d = %.0f%% (95%% CI %.0f-%.0f%%)", r.Agree, r.Answered, 100*float64(r.Agree)/float64(r.Answered), 100*lo, 100*hi)
 		}
-		fmt.Fprintf(&b, "| %s | %s | %d | %d | %d | %s | %d | %d | %d |\n", r.Slot, d.shadowLabel(r.Shadow), r.Asked, r.Unavailable, r.Answered, agree, r.Disagree, r.DisagreeJudged, r.DisagreeWanted)
+		fmt.Fprintf(&b, "| %s | %s | %d | %d | %d | %s | %d | %d | %d |\n", r.Slot, d.shadowLabel(r.Shadow, r.ShadowModel), r.Asked, r.Unavailable, r.Answered, agree, r.Disagree, r.DisagreeJudged, r.DisagreeWanted)
 	}
 	for _, r := range unasked {
 		fmt.Fprintf(&b, "\n- %s: %d candidate(s) with no shadow reading (before the mode was on, or not asked)\n", r.Slot, r.NotAsked)

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -40,32 +41,95 @@ func TestShadowSampleIsAStableOneInEvery(t *testing.T) {
 	}
 }
 
-// A sampled question is skipped, and counted, while the shadow's in-flight
-// limit is full; the slot comes back when the shadow call ends.
-func TestShadowGateSkipsWhileBusy(t *testing.T) {
-	g := newShadowGate(1, 1)
-	q := decide.Question{RecordID: "gh:a:1"}
-	if !g.sample(q) {
-		t.Fatal("first sampled question refused")
+// A sampled posting enters the bounded async queue without blocking or
+// busy-skipping slow postings; only overflow past queueSize is dropped.
+func TestShadowQueueBoundsCapacityAndNeverBlocksPrimary(t *testing.T) {
+	l := benchLedger(t, 4)
+	block := make(chan struct{})
+	slow := &blockingShadow{name: "local-slow", gate: block, started: make(chan struct{})}
+	rt := decide.NewRouter(&sleepBackend{name: "d1-ultra"})
+	r := &pipeline.Runner{Ledger: l, Triager: &jdtriage.Triager{D: rt}, SkipScoring: true, SkipExplain: true}
+	// 1 worker, queue capacity 2: 1st job is picked up by the worker (or sits in
+	// buffer), next jobs fill the buffer, excess is dropped without blocking.
+	sq := attachShadowQueue(r, slow, 1, 1, 2, 50*time.Millisecond, nil)
+	if sq == nil {
+		t.Fatal("attachShadowQueue returned nil")
 	}
-	if g.sample(q) {
-		t.Fatal("second question asked while the one slot was held")
+	// Offer 1st posting and wait until the worker starts running it so the buffer is empty.
+	all := l.All()
+	ans := decide.Answer{Backend: "d1-ultra", Slots: map[string]decide.SlotReading{}}
+	if !sq.Offer(all[0].Posting, ans) {
+		t.Fatal("first sampled posting refused")
 	}
-	g.release()
-	if !g.sample(q) {
-		t.Fatal("slot not returned after the call")
+	<-slow.started
+	// Buffer has capacity 2: next two offers succeed immediately without blocking.
+	if !sq.Offer(all[1].Posting, ans) || !sq.Offer(all[2].Posting, ans) {
+		t.Fatal("queue refused postings while below capacity")
 	}
-	g.release()
-	g.release() // a call that held no slot does not block or free one it lacks
-	if c, a, b := g.considered.Load(), g.asked.Load(), g.busy.Load(); c != 3 || a != 2 || b != 1 {
-		t.Fatalf("considered %d asked %d busy %d", c, a, b)
+	// Buffer is now full (1 in flight + 2 buffered): 4th offer is dropped immediately.
+	if sq.Offer(all[3].Posting, ans) {
+		t.Fatal("queue accepted posting past bounded capacity")
 	}
-	unlimited := newShadowGate(1, 0)
-	for range 100 {
-		if !unlimited.sample(q) {
-			t.Fatal("a shadow with no in-flight limit was refused")
+	if sq.enqueued.Load() != 3 || sq.dropped.Load() != 1 || sq.considered.Load() != 4 {
+		t.Fatalf("enqueued=%d dropped=%d considered=%d, want 3/1/4", sq.enqueued.Load(), sq.dropped.Load(), sq.considered.Load())
+	}
+	close(block)
+	sq.Drain(context.Background())
+	if sq.completed.Load() != 3 || sq.timedOut.Load() != 0 {
+		t.Fatalf("completed=%d timedOut=%d, want 3/0", sq.completed.Load(), sq.timedOut.Load())
+	}
+}
+
+// A stalled shadow server does not hang shutdown: Drain cancels in-flight
+// shadow calls after drainTimeout and returns promptly.
+func TestShadowQueueDrainTimeoutBoundsShutdown(t *testing.T) {
+	l := benchLedger(t, 2)
+	slow := &blockingShadow{name: "local-stalled", gate: make(chan struct{}), started: make(chan struct{})}
+	rt := decide.NewRouter(&sleepBackend{name: "d1-ultra"})
+	r := &pipeline.Runner{Ledger: l, Triager: &jdtriage.Triager{D: rt}, SkipScoring: true, SkipExplain: true}
+	sq := attachShadowQueue(r, slow, 1, 1, 4, 40*time.Millisecond, nil)
+	all := l.All()
+	ans := decide.Answer{Backend: "d1-ultra", Slots: map[string]decide.SlotReading{}}
+	sq.Offer(all[0].Posting, ans)
+	sq.Offer(all[1].Posting, ans)
+	<-slow.started
+
+	start := time.Now()
+	sq.Drain(context.Background())
+	elapsed := time.Since(start)
+	if elapsed > 2*time.Second {
+		t.Fatalf("Drain took %v, want bounded by drainTimeout", elapsed)
+	}
+	if sq.completed.Load() != 0 || sq.timedOut.Load() == 0 {
+		t.Fatalf("completed=%d timedOut=%d, want 0 completed and >=1 timedOut", sq.completed.Load(), sq.timedOut.Load())
+	}
+}
+
+type blockingShadow struct {
+	name    string
+	gate    chan struct{}
+	once    sync.Once
+	started chan struct{}
+}
+
+func (b *blockingShadow) Name() string       { return b.name }
+func (b *blockingShadow) Serves(string) bool { return true }
+func (b *blockingShadow) Decide(ctx context.Context, q decide.Question) (decide.Answer, error) {
+	b.once.Do(func() {
+		if b.started != nil {
+			close(b.started)
 		}
+	})
+	select {
+	case <-b.gate:
+	case <-ctx.Done():
+		return decide.Answer{}, ctx.Err()
 	}
+	a := decide.Answer{Backend: b.name, Slots: map[string]decide.SlotReading{}}
+	for _, s := range q.Slots {
+		a.Slots[s.Name] = decide.SlotReading{Reading: decide.Answered, Value: s.Options[0]}
+	}
+	return a, nil
 }
 
 func TestShadowInFlight(t *testing.T) {
@@ -106,29 +170,32 @@ func triageView(l *eventLedger) map[posting.Key]string {
 	return out
 }
 
-// A run with the gated shadow makes exactly the decisions a run without a
-// shadow makes. Sampled, asked postings carry the shadow's readings tagged
-// with its name; every other posting carries none, which `vani eval` reads as
-// not asked.
-func TestGatedShadowChangesNoDecision(t *testing.T) {
+// A run with the async shadow queue makes exactly the decisions a run without a
+// shadow makes. Every sampled posting completes asynchronously without
+// busy-skipping slow postings and carries the shadow's readings tagged with its
+// name and shadow_mode=sample; every other posting carries none.
+func TestAsyncShadowQueueChangesNoDecisionAndCompletesSlowSampledPostings(t *testing.T) {
 	const n, every = 96, 4
 	run := func(shadow bool) (*eventLedger, *pipeline.Runner) {
 		l := benchLedger(t, n)
 		rt := decide.NewRouter(&sleepBackend{name: "d1-ultra", delay: 200 * time.Microsecond})
+		r := &pipeline.Runner{Ledger: l, Triager: &jdtriage.Triager{D: rt}, SkipScoring: true, SkipExplain: true}
 		if shadow {
 			// The shadow disagrees on every slot, so a leak into the decision shows.
-			rt.Shadow = &disagreeing{sleepBackend{name: "local-vllm-d3-mini-combined", delay: 2 * time.Millisecond, serial: true}}
-			gateShadow(rt, every, 1)
+			sh := &disagreeing{sleepBackend{name: "local-vllm-d3-mini-combined", delay: 2 * time.Millisecond, serial: true}}
+			attachShadowQueue(r, sh, every, 1, defaultShadowQueueSize, 10*time.Second, nil)
 		}
-		r := &pipeline.Runner{Ledger: l, Triager: &jdtriage.Triager{D: rt}, SkipScoring: true, SkipExplain: true}
 		if _, err := advanceAll(context.Background(), l.All(), nil, n, 4, nil, r.Advance, func(string, ...any) {}); err != nil {
 			t.Fatal(err)
+		}
+		if r.Funnel.DrainShadow != nil {
+			r.Funnel.DrainShadow(context.Background())
 		}
 		return l, r
 	}
 	plain, _ := run(false)
-	gated, r := run(true)
-	if a, b := triageView(plain), triageView(gated); !maps.Equal(a, b) {
+	queued, r := run(true)
+	if a, b := triageView(plain), triageView(queued); !maps.Equal(a, b) {
 		for k := range a {
 			if a[k] != b[k] {
 				t.Fatalf("%s decided differently with the shadow:\n without %s\n with    %s", k, a[k], b[k])
@@ -136,9 +203,9 @@ func TestGatedShadowChangesNoDecision(t *testing.T) {
 		}
 		t.Fatal("decisions differ")
 	}
-	g := r.Triager.(*jdtriage.Triager).D.(*decide.Router).Shadow.(gatedShadow).gate
+	sq := shadowQueueOf(r)
 	shadowed := 0
-	for _, rec := range gated.All() {
+	for _, rec := range queued.All() {
 		readings := 0
 		for _, s := range jdtriage.Slots {
 			pre := ledger.AnnTriagePrefix + s.Name
@@ -146,6 +213,9 @@ func TestGatedShadowChangesNoDecision(t *testing.T) {
 				readings++
 				if got := rec.Annotations[pre+ledger.AnnTriageSuffixShadowBackend]; got != "local-vllm-d3-mini-combined" {
 					t.Fatalf("%s shadow backend %q", rec.Key, got)
+				}
+				if got := rec.Annotations[pre+ledger.AnnTriageSuffixShadowMode]; got != config.ShadowModeSample {
+					t.Fatalf("%s shadow mode %q, want %q", rec.Key, got, config.ShadowModeSample)
 				}
 			}
 		}
@@ -159,14 +229,16 @@ func TestGatedShadowChangesNoDecision(t *testing.T) {
 			t.Fatalf("%s has %d of %d shadow readings", rec.Key, readings, len(jdtriage.Slots))
 		}
 	}
-	if int64(shadowed) != g.asked.Load() || g.asked.Load()+g.busy.Load() != int64(countSampled(n, every)) || g.considered.Load() != n {
-		t.Fatalf("shadowed %d, gate considered %d asked %d busy %d, sample %d", shadowed, g.considered.Load(), g.asked.Load(), g.busy.Load(), countSampled(n, every))
+	wantSampled := int64(countSampled(n, every))
+	if int64(shadowed) != wantSampled || sq.completed.Load() != wantSampled || sq.enqueued.Load() != wantSampled || sq.dropped.Load() != 0 || sq.considered.Load() != n {
+		t.Fatalf("shadowed %d, queue considered %d enqueued %d completed %d dropped %d, want sample %d",
+			shadowed, sq.considered.Load(), sq.enqueued.Load(), sq.completed.Load(), sq.dropped.Load(), wantSampled)
 	}
 	if shadowed == 0 {
 		t.Fatal("no posting was shadowed")
 	}
 	note := shadowSampleNote(r)
-	if !strings.Contains(note, fmt.Sprintf("asked about %d of %d posting(s) (one in %d sampled)", shadowed, n, every)) {
+	if !strings.Contains(note, fmt.Sprintf("queued %d of %d posting(s) (one in %d sampled), completed %d", shadowed, n, every, shadowed)) {
 		t.Fatalf("note %q", note)
 	}
 }
@@ -192,20 +264,20 @@ func (d *disagreeing) Decide(ctx context.Context, q decide.Question) (decide.Ans
 	return a, err
 }
 
-func TestShadowSampleNoteWithoutAGate(t *testing.T) {
+func TestShadowSampleNoteWithoutAQueue(t *testing.T) {
 	if shadowSampleNote(nil) != "" || shadowSampleNote(&pipeline.Runner{}) != "" {
 		t.Fatal("note without a router")
 	}
 	rt := decide.NewRouter(shadowTestPrimary{})
-	if shadowSampleNote(&pipeline.Runner{Triager: &jdtriage.Triager{D: rt}}) != "" {
+	r := &pipeline.Runner{Triager: &jdtriage.Triager{D: rt}}
+	if shadowSampleNote(r) != "" {
 		t.Fatal("note without a shadow")
 	}
-	if gateShadow(rt, 12, 1) != nil || rt.ShadowSample != nil {
-		t.Fatal("gated a router with no shadow")
+	if attachShadowQueue(r, nil, 12, 1, 16, time.Second, nil) != nil || shadowQueueOf(r) != nil {
+		t.Fatal("attached a queue with no shadow")
 	}
-	rt.Shadow = shadowTestPrimary{}
-	gateShadow(rt, 12, 1)
-	if shadowSampleNote(&pipeline.Runner{Triager: &jdtriage.Triager{D: rt}}) != "" {
+	attachShadowQueue(r, shadowTestPrimary{}, 12, 1, 16, time.Second, nil)
+	if shadowSampleNote(r) != "" {
 		t.Fatal("note before any posting was offered")
 	}
 }

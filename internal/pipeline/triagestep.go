@@ -32,6 +32,21 @@ type Funnel struct {
 	// is never a gate: a failed score does not stop triage, and a low or zero
 	// coverage does not drop or skip anything.
 	ScoreFirst bool
+	// DropShadow, when set, runs drop-candidate shadow checks on a ReadCache
+	// hit so inherited primary readings still trigger drop_candidates shadow
+	// checks without re-asking the primary backend or altering the drop.
+	DropShadow func(ctx context.Context, p posting.Posting, ans decide.Answer) decide.Answer
+	// OnTriaged, when set, is called after Runner.Advance finishes advancing a
+	// posting that was freshly triaged by a backend, so asynchronous shadow
+	// sampling can enqueue the posting without blocking primary triage or
+	// racing with status transitions.
+	OnTriaged func(p posting.Posting, ans decide.Answer)
+	// DrainShadow, when set, closes and drains the asynchronous shadow worker
+	// queue bounded by its configured shutdown drain timeout.
+	DrainShadow func(ctx context.Context)
+	// ShadowSampler holds the optional asynchronous shadow sampler attached to
+	// this runner (opaque to pipeline; inspected by cmd/vani reporting).
+	ShadowSampler any
 }
 
 // readResult is the outcome of the triage step for one live posting.
@@ -40,6 +55,7 @@ type readResult struct {
 	status         posting.Status
 	reason         string
 	semanticUnsure bool
+	askedBackend   bool
 	ann            map[string]string
 	// pre are the scoring annotations made before triage; kept unless dropped.
 	pre map[string]string
@@ -166,6 +182,9 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 			// policy (the description guarding a staff_plus reading); an answer it
 			// would now call unsure or partial-outage is asked afresh.
 			if st, reason, _ := r.Policy.evaluate(cached, p.Description); st != posting.Unsure && len(partialOutageSlots(cached)) == 0 {
+				if r.DropShadow != nil {
+					cached = r.DropShadow(ctx, p, cached)
+				}
 				ann := triageAnnotations(cached)
 				ann[AnnTriageInheritedFrom] = string(from)
 				ann[AnnTriageModel] = r.ModelID
@@ -198,19 +217,22 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 		return readResult{}, fmt.Errorf("%w: %s", ErrTriageUnavailable, key)
 	}
 	st, reason, semantic := r.Policy.evaluate(ans, p.Description)
-	ok = st != posting.Unsure && len(partialOutageSlots(ans)) == 0
+	ok = st != posting.Unsure && len(partialOutageSlots(ans)) == 0 && !ans.Uncacheable
 	ann := triageAnnotations(ans)
 	if r.ModelID != "" {
 		ann[AnnTriageModel] = r.ModelID
+	}
+	if ans.Uncacheable {
+		ann[ledger.AnnTriageCacheSkip] = "true"
 	}
 	// The backends (and any in-line shadow) were asked about p itself: bind the
 	// reading to that exact text. A copied reading above is not bound here, and
 	// Advance forgets an earlier binding it does not set.
 	bindText(ann, p, ledger.AnnTriageDescSHA256, ledger.AnnTriageTitleSHA256, ledger.AnnTriageLocationSHA256)
 	if st == posting.Dropped {
-		return readResult{ans: ans, status: st, reason: reason, ann: ann}, nil
+		return readResult{ans: ans, status: st, reason: reason, askedBackend: true, ann: ann}, nil
 	}
-	return readResult{ans: ans, status: st, reason: reason, semanticUnsure: semantic, ann: ann, pre: pre.wait()}, nil
+	return readResult{ans: ans, status: st, reason: reason, semanticUnsure: semantic, askedBackend: true, ann: ann, pre: pre.wait()}, nil
 }
 
 // preScore runs DevPrism ahead of or concurrently with triage when ScoreFirst

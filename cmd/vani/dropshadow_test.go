@@ -340,8 +340,8 @@ func TestShadowModeWiring(t *testing.T) {
 	}
 	r, _ := runnerFor(t, cfg, t.TempDir())
 	rt, ok := r.Triager.(*jdtriage.Triager).D.(*decide.Router)
-	if !ok || rt.Shadow == nil || rt.ShadowSample == nil {
-		t.Fatalf("sample mode: decider %T", r.Triager.(*jdtriage.Triager).D)
+	if !ok || rt.Shadow != nil || shadowQueueOf(r) == nil || r.Funnel.OnTriaged == nil || r.Funnel.DrainShadow == nil {
+		t.Fatalf("sample mode: decider %T shadowQueue=%v", r.Triager.(*jdtriage.Triager).D, shadowQueueOf(r))
 	}
 	cfg.Decide.ShadowMode = config.ShadowModeDropCandidates
 	if err := cfg.Validate(); err != nil {
@@ -352,8 +352,8 @@ func TestShadowModeWiring(t *testing.T) {
 	if !ok {
 		t.Fatalf("drop_candidates mode: decider %T", r.Triager.(*jdtriage.Triager).D)
 	}
-	if rt, ok := ds.primary.(*decide.Router); !ok || rt.Shadow != nil || rt.ShadowSample != nil {
-		t.Fatalf("drop_candidates mode left a sampled shadow on the router: %T", ds.primary)
+	if rt, ok := ds.primary.(*decide.Router); !ok || rt.Shadow != nil || rt.ShadowSample != nil || shadowQueueOf(r) != nil || r.Funnel.DropShadow == nil {
+		t.Fatalf("drop_candidates mode left wrong shadow wiring: primary=%T sq=%v dropShadow=%v", ds.primary, shadowQueueOf(r), r.Funnel.DropShadow != nil)
 	}
 	if !strings.HasPrefix(ds.name, "local-") {
 		t.Fatalf("shadow name %q", ds.name)
