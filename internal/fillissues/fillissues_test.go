@@ -1153,4 +1153,3 @@ func TestGatePauseSubmitCodesAggregate(t *testing.T) {
 		t.Fatalf("submit triggers = %d, want 3", h.Triggers["submit"])
 	}
 }
-
