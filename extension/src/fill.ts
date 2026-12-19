@@ -9,7 +9,7 @@ import { type Answer, type Bank, CHOICE_KINDS, type FieldInfo, type Match } from
 import {
   AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, committedWidgetValue, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, hasValueDisplay, iconSignature, isComboPart, isEditableDialogInput, isMultiWidget, ownedListbox, partDisplay, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, shownDigits, widgetValueIcon,
 } from "./extract";
-import { comboExpanded, comboWrapperOf } from "./domwidget";
+import { comboExpanded, comboWrapperOf, parentOf } from "./domwidget";
 import { type ChoiceMap, mapChoiceFor, matchField, refusalOf, valueChoice } from "./match";
 import { searchWordsFor } from "./optionfamilies";
 import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey, savedCountry } from "./contacts";
@@ -506,9 +506,14 @@ function shown(trigger: HTMLElement, before: ReadonlySet<HTMLElement>, strangers
 
 /** Whether a list that appeared beside `trigger` belongs to some other widget: one that says it is open, or one that names it. */
 function foreignList(trigger: HTMLElement, opts: readonly HTMLElement[]): boolean {
-  const doc = trigger.ownerDocument;
+  const roots = widgetRoots(trigger) as ParentNode[];
   const wrap = comboWrapperOf(trigger);
-  for (const el of Array.from(doc.querySelectorAll('[aria-expanded="true"][role=combobox], [aria-expanded="true"][aria-haspopup]'))) if (el !== trigger && el !== wrap) return true;
+  for (const root of roots) {
+    if (typeof root.querySelectorAll !== "function") continue;
+    for (const el of Array.from(root.querySelectorAll('[aria-expanded="true"][role=combobox], [aria-expanded="true"][aria-haspopup]'))) {
+      if (el !== trigger && el !== wrap) return true;
+    }
+  }
   const ids = new Set<string>();
   for (const o of opts) {
     let n: HTMLElement | null = o.parentElement;
@@ -520,9 +525,14 @@ function foreignList(trigger: HTMLElement, opts: readonly HTMLElement[]): boolea
     }
   }
   if (ids.size === 0) return false;
-  for (const el of Array.from(doc.querySelectorAll("[aria-controls],[aria-owns]"))) {
-    if (el === trigger || el === wrap) continue;
-    for (const a of ["aria-controls", "aria-owns"]) for (const id of (el.getAttribute(a) ?? "").split(/\s+/)) if (id && ids.has(id)) return true;
+  for (const root of roots) {
+    if (typeof root.querySelectorAll !== "function") continue;
+    for (const el of Array.from(root.querySelectorAll("[aria-controls],[aria-owns]"))) {
+      if (el === trigger || el === wrap) continue;
+      for (const a of ["aria-controls", "aria-owns"]) {
+        for (const id of (el.getAttribute(a) ?? "").split(/\s+/)) if (id && ids.has(id)) return true;
+      }
+    }
   }
   return false;
 }
@@ -534,7 +544,10 @@ function foreignList(trigger: HTMLElement, opts: readonly HTMLElement[]): boolea
  * no other trigger names the list they sit in. Checked every read, so a later foreign list is never adopted.
  */
 function watchList(trigger: HTMLElement) {
-  const before = new Set(visibleOptions(trigger.ownerDocument)); // options on screen before this widget is opened are not its own
+  const before = new Set<HTMLElement>(); // options on screen before this widget is opened are not its own
+  for (const root of widgetRoots(trigger)) {
+    for (const o of visibleOptions(root as ParentNode)) before.add(o);
+  }
   const strangers = new Map<HTMLElement, number>();
   let allowed = false;
   return {
@@ -1545,10 +1558,44 @@ async function putBackShownPart(el: HTMLInputElement, display: HTMLElement, was:
   return back;
 }
 
+const BLANK_OPTION_RE = /^(?:select(?:\s+one)?|--+|none|month|day|year)$/i;
+const CLEAR_COMBO_SEL = 'button[aria-label*="clear" i],button[aria-label*="reset" i],[role="button"][aria-label*="clear" i],[data-clear]';
+
+async function putBackComboPart(el: HTMLElement, was: string, stop?: () => boolean): Promise<boolean> {
+  const done = (): boolean => (readWidgetValue(el)[0] ?? "") === was;
+  if (!el.isConnected || stop?.()) return false;
+  if (done()) return true;
+  if (was !== "") {
+    const wn = exactLabel(was);
+    await driveCombo(el, opts => opts.find(o => o === was) ?? opts.find(o => exactLabel(o) === wn) ?? null, was, true);
+    return !stop?.() && done();
+  }
+  const clearBtn = (comboWrapperOf(el) ?? parentOf(el))?.querySelector?.<HTMLElement>(CLEAR_COMBO_SEL);
+  if (clearBtn && clearBtn !== el && clearBtn.isConnected) {
+    realClick(clearBtn);
+    await settle(el);
+    if (stop?.()) return false;
+    if (done()) return true;
+  }
+  if (el.localName === "input") {
+    setText(el as HTMLInputElement, "");
+    await settle(el);
+    if (stop?.()) return false;
+    if (done()) return true;
+  }
+  el.focus?.({ preventScroll: true });
+  key(el, "Backspace");
+  await settle(el);
+  if (stop?.()) return false;
+  if (done()) return true;
+  await driveCombo(el, opts => opts.find(o => o.trim() === "" || BLANK_OPTION_RE.test(o.trim())) ?? null, "", false);
+  return !stop?.() && done();
+}
+
 /**
  * Put every part of a multi-part widget back to `was` (its values before Fill), each through its own channel: a Workday part with a display
- * box by putBackShownPart, any other input by the setter, native selects by `.value`, last part first. A part that will not go back (or a
- * combobox that was mutated) stays as it is: the caller never reports it filled or restored. True only when every part reads back as it was.
+ * box by putBackShownPart, combobox parts by putBackComboPart, any other input by the setter, native selects by `.value`, last part first.
+ * A part that will not go back stays as it is: the caller never reports it filled or restored. True only when every part reads back as it was.
  */
 async function putBackParts(ref: FieldRef, was: readonly string[], stop?: () => boolean): Promise<boolean> {
   let all = true;
@@ -1564,7 +1611,9 @@ async function putBackParts(ref: FieldRef, was: readonly string[], stop?: () => 
       continue;
     }
     if (isComboPart(e)) {
-      if ((readWidgetValue(e)[0] ?? "") !== v) all = false;
+      if ((readWidgetValue(e)[0] ?? "") !== v) {
+        if (!await putBackComboPart(e, v, stop)) all = false;
+      }
       continue;
     }
     if (e.localName !== "input") continue;
@@ -1683,15 +1732,25 @@ async function fillSplitDate(
   const p = parseDate(saved);
   if (!p) return { ok: false, reason: "no_option" };
   if (p.m === "" && ref.parts?.includes("month")) return { ok: false, reason: "no_option" }; // a year alone is no month and year: never half a date
-  // Static preflight before mutating any combobox part: fail early on detached controls, prompt inputs, missing <select> options, or
-  // tooLong inputs.
+  // Static preflight before mutating any combobox part: fail early on detached controls, prompt inputs, missing <select> options,
+  // populated ownedListbox combobox parts with no matching option, or tooLong inputs.
   if (ref.els.some(isComboPart)) {
     for (const [k, el] of ref.els.entries()) {
       if (!el.isConnected) return { ok: false, reason: "detached" };
       if (isPromptInput(el)) return { ok: false, reason: "manual", detail: KEPT_NOT };
       const role = ref.parts?.[k] ?? "";
       const want = role === "year" ? p.y : role === "month" ? p.m : p.d;
-      if (!want || isComboPart(el)) continue;
+      if (!want) continue;
+      if (isComboPart(el)) {
+        const lb = ownedListbox(el);
+        if (lb) {
+          const opts = visibleOptions(lb).map(fillOptionText).filter(Boolean);
+          if (opts.length > 0 && !opts.some(o => matchDatePartOption(o, role, want))) {
+            return { ok: false, reason: "no_option" };
+          }
+        }
+        continue;
+      }
       if (el.localName === "select") {
         if (!matchDateSelectOption(Array.from((el as HTMLSelectElement).options), role, want)) {
           return { ok: false, reason: "no_option" };
@@ -2226,7 +2285,7 @@ function shownValues(ref: FieldRef): string[] {
   });
 }
 
-function restoreFor(ref: FieldRef): Restore | null {
+export function restoreFor(ref: FieldRef): Restore | null {
   const els = ref.els;
   const el = els[0]!;
   switch (ref.widget) {
@@ -2264,10 +2323,9 @@ function restoreFor(ref: FieldRef): Restore | null {
       return () => { if (was === "") { el.textContent = ""; fire(el, "input"); } else setEditable(el, was); };
     }
     case "split-date": case "split-phone": {
-      if (els.some(p => isComboPart(p))) return null;
-      // A Workday date whose parts show in display boxes goes back the way it was written, to what its boxes showed, and is judged
-      // by the boxes (undoFill).
-      if (ref.widget === "split-date" && els.some(p => p.localName === "input" && partDisplay(p) !== null)) {
+      // A split widget with combobox parts or Workday display boxes goes back through putBackParts
+      // to what its controls showed before Fill, and is judged by partReads (undoFill).
+      if (els.some(p => isComboPart(p)) || (ref.widget === "split-date" && els.some(p => p.localName === "input" && partDisplay(p) !== null))) {
         const shown = shownValues(ref);
         return async (stop?: () => boolean) => putBackParts(ref, shown, stop);
       }
@@ -2677,12 +2735,23 @@ export function insertDraft(ref: FieldRef, text: string, opts: { overwrite?: boo
   return { label, filled: true, review: true };
 }
 
+/** Bounded async debounce window before confirming a non-Workday upload solely from `el.files`. */
+const NON_WORKDAY_DEBOUNCE_MS = 120;
+
+const canRetryUpload = (el: HTMLInputElement): boolean =>
+  el.isConnected
+  && !el.disabled
+  && !el.hasAttribute("disabled")
+  && el.getAttribute("aria-disabled") !== "true"
+  && !el.hasAttribute("inert")
+  && (el as HTMLElement).inert !== true;
+
 /**
  * Put a file into an input through DataTransfer, the way a drop does, and read it back. "refused": the page dropped it.
- * A Workday upload widget takes the file as a request to its server and may empty the input, so there the input proves nothing: the
- * send is "taken" when the widget shows it (wdupload.uploadChanged, within the wait, which ends by opts.until and is off the rounds'
- * clock), "refused" when the page emptied the input and showed nothing new, and otherwise "unconfirmed": it was sent, so it is for the
- * person to check and is never sent again (wdupload.uploadWasSent).
+ * A non-Workday upload is "taken" when a new visible preview renders or the input retains its FileList past a bounded
+ * async debounce window; a Workday upload widget is watched up to UPLOAD_CONFIRM_MS (capped by the fill's deadline) for
+ * an upload item to appear (wdupload.uploadChanged). If the page empties the input and shows nothing new, it is "refused";
+ * otherwise "unconfirmed": it was sent, so it is for the person to check and is never sent again (wdupload.uploadWasSent).
  */
 async function putFile(el: HTMLInputElement, name: string, bytes: Uint8Array, opts: FillOptions): Promise<"taken" | "unconfirmed" | "refused"> {
   const w = winOf(el);
@@ -2702,15 +2771,28 @@ async function putFile(el: HTMLInputElement, name: string, bytes: Uint8Array, op
   fire(el, "input");
   fire(el, "change");
   const kept = (): number => el.files?.length ?? 0; // read again: the page may have emptied the input since it was set
+  const roots = widgetRoots(el);
   const waitMs = uploadWaitMs(opts.uploadMs ?? UPLOAD_CONFIRM_MS, opts.until, Date.now());
   if (!widget || !before) {
     await settle(el);
     const previews = beforePreviews ?? new Map<Element, string>();
-    if (hasNewUploadedPreview(el, previews) || kept() > 0) {
+    if (hasNewUploadedPreview(el, previews)) {
       setUploadState(el, "confirmed");
       return "taken";
     }
-    const wait = waitFor(() => hasNewUploadedPreview(el, previews), waitMs, el.ownerDocument);
+    let remainingMs = waitMs;
+    if (kept() > 0) {
+      const debounceMs = Math.min(waitMs, NON_WORKDAY_DEBOUNCE_MS);
+      const t0 = Date.now();
+      const debounce = waitFor(() => hasNewUploadedPreview(el, previews) || kept() === 0, debounceMs, roots);
+      await (opts.excluding ? opts.excluding(debounce) : debounce);
+      remainingMs = Math.max(0, waitMs - (Date.now() - t0));
+      if (hasNewUploadedPreview(el, previews) || kept() > 0) {
+        setUploadState(el, "confirmed");
+        return "taken";
+      }
+    }
+    const wait = waitFor(() => hasNewUploadedPreview(el, previews), remainingMs, roots);
     if (await (opts.excluding ? opts.excluding(wait) : wait)) {
       setUploadState(el, "confirmed");
       return "taken";
@@ -2722,7 +2804,7 @@ async function putFile(el: HTMLInputElement, name: string, bytes: Uint8Array, op
     setUploadState(el, "unconfirmed");
     return "unconfirmed";
   }
-  const wait = waitFor(() => { const root = widget.isConnected ? widget : uploadRoot(el); return root !== null && uploadChanged(root, before, el); }, waitMs, el.ownerDocument);
+  const wait = waitFor(() => { const root = widget.isConnected ? widget : uploadRoot(el); return root !== null && uploadChanged(root, before, el); }, waitMs, roots);
   if (await (opts.excluding ? opts.excluding(wait) : wait)) {
     setUploadState(el, "confirmed");
     return "taken";
@@ -2767,13 +2849,15 @@ async function attachResume(ref: FieldRef, get: () => Promise<ResumeFetch>, opts
   if (!el.isConnected) return { label, filled: false, reason: "detached" };
   if (holdsFile(ref, el, opts)) return { label, filled: false, reason: "has_value" }; // one appeared while the file was fetched
   const res = await putFile(el, r.name, r.bytes, opts);
-  if (res === "refused") return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_FILE };
+  if (res === "refused") {
+    return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_FILE, ...(canRetryUpload(el) ? { retryable: true } : {}) };
+  }
   el.setAttribute("data-vani-file", `${r.name}\t${r.bytes.length}`);
   noteVaniAttach(el);
   const when = r.pickedAt ? `, chosen ${r.pickedAt.slice(0, 10)}` : "";
   if (res === "unconfirmed") {
     mark(ref, true, `resume: ${r.name}${when}. Check the upload: the page has not shown the file yet`);
-    return { label, filled: true, review: true, check: true };
+    return { label, filled: true, review: true, check: true, ...(canRetryUpload(el) ? { retryable: true } : {}) };
   }
   mark(ref, true, `resume: ${r.name}${when}. Check it is the version for this job`);
   return { label, filled: true, review: true };
@@ -2792,12 +2876,14 @@ async function attachCover(ref: FieldRef, get: () => Promise<CoverFetch>, opts: 
   if (!el.isConnected) return { label, filled: false, reason: "detached" };
   if (holdsFile(ref, el, opts)) return { label, filled: false, reason: "has_value" };
   const res = await putFile(el, r.name, r.bytes, opts);
-  if (res === "refused") return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_COVER };
+  if (res === "refused") {
+    return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_COVER, ...(canRetryUpload(el) ? { retryable: true } : {}) };
+  }
   el.setAttribute("data-vani-file", `${r.name}\t${r.bytes.length}`);
   noteVaniAttach(el);
   if (res === "unconfirmed") {
     mark(ref, true, `cover letter: ${r.name}. Check the upload: the page has not shown the file yet`);
-    return { label, filled: true, review: true, check: true };
+    return { label, filled: true, review: true, check: true, ...(canRetryUpload(el) ? { retryable: true } : {}) };
   }
   mark(ref, true, `cover letter: ${r.name}. Check it is the letter for this job`);
   return { label, filled: true, review: true };
