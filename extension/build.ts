@@ -136,7 +136,7 @@ async function readJson<T>(rel: string): Promise<T> {
 async function buildTarget(outdir: string, manifest: Manifest, storeBuild = false): Promise<void> {
   await rm(outdir, { recursive: true, force: true });
   await mkdir(outdir, { recursive: true });
-  await bundle(["src/content.ts", "src/content-boot.ts", "src/background.ts", "src/popup.ts", "src/picker.ts"], outdir, !unminified, storeBuild);
+  await bundle(["src/content.ts", "src/content-boot.ts", "src/shadow-hook.ts", "src/background.ts", "src/popup.ts", "src/picker.ts"], outdir, !unminified, storeBuild);
   if (!storeBuild) await bundleEntry("src/crawler-entry.ts", outdir, !unminified, "crawler.js");
   const staticDir = join(root, "static");
   await cp(staticDir, outdir, { recursive: true });
@@ -147,7 +147,19 @@ async function buildTarget(outdir: string, manifest: Manifest, storeBuild = fals
     await Bun.write(htmlPath, storeBuild && name === "popup.html" ? stripStorePopupHtml(html) : html);
   }
   await rm(join(outdir, "chrome-key.json"), { force: true });
-  await Bun.write(join(outdir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+  const contentScripts = Array.isArray(manifest.content_scripts)
+    ? [
+        ...manifest.content_scripts,
+        {
+          matches: Array.isArray(manifest.host_permissions) ? manifest.host_permissions : [],
+          js: ["shadow-hook.js"],
+          run_at: "document_start",
+          world: "MAIN",
+          all_frames: true,
+        },
+      ]
+    : manifest.content_scripts;
+  await Bun.write(join(outdir, "manifest.json"), JSON.stringify({ ...manifest, ...(contentScripts ? { content_scripts: contentScripts } : {}) }, null, 2) + "\n");
   // The license's Required Notice travels with every copy (LICENSE, NOTICE); scripts/compliance.sh verifies them.
   for (const name of NOTICE_FILES) await cp(join(root, "..", name), join(outdir, name));
 }

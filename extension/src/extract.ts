@@ -14,6 +14,7 @@ import {
 } from "./sections";
 import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
 import { CANDIDATE_SELECTOR, COMBO_WRAPPER_DEPTH, comboWrapperOf, composedContains, isComboTrigger, isListboxValueButton, isWrapperToggle, parentOf, sharedContainer } from "./domwidget";
+import { shadowRootOf } from "./composeddom";
 import { hasHardInactiveAncestor, hasHiddenOrDisabledAncestor, readsAsApplicationDoc, submitsForm, uploadRoot, uploadWidget } from "./wdupload";
 import { MAX_LABEL, OWN_TEXT_SKIP, byIds, clean, comboOptionText, optionLabel, ownText } from "./optiontext";
 
@@ -940,17 +941,18 @@ function frameDoc(el: Element): Document | null {
   try { return (el as HTMLIFrameElement).contentDocument; } catch { return null; }
 }
 
-/** Candidates in document order, descending into open shadow roots and same-origin frames. */
+/** Candidates in document order, descending into open and closed shadow roots and same-origin frames. */
 function walk(root: ParentNode, w: Walk, depth: number): void {
   w.roots.push(root);
-  const own = (root as Element).shadowRoot; // scanning from a shadow host itself
+  const own = shadowRootOf(root as Element); // scanning from a shadow host itself (open or closed)
   if (own && depth < MAX_DEPTH) walk(own, w, depth + 1);
   for (const el of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
     if (w.capped) return;
     if (++w.scanned > MAX_SCAN_NODES || ((w.scanned & 255) === 0 && performance.now() - w.t0 > MAX_SCAN_MS)) { w.capped = true; return; }
     if (el.matches(CANDIDATE)) w.cands.push(el);
     if (depth >= MAX_DEPTH) continue;
-    if (el.shadowRoot) walk(el.shadowRoot, w, depth + 1);
+    const sr = shadowRootOf(el);
+    if (sr) walk(sr, w, depth + 1);
     else if (el.localName === "iframe" || el.localName === "frame") {
       const d = frameDoc(el);
       if (d) walk(d, w, depth + 1);

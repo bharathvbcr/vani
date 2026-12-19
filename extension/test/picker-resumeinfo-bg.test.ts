@@ -40,6 +40,9 @@ beforeAll(async () => {
         (g.chrome as { runtime: { lastError?: unknown } }).runtime.lastError = undefined;
         const key = typeof m.key === "string" ? m.key : "";
         switch (m.op) {
+          case "ping":
+            cb({ ok: true, protocol: 1 });
+            return;
           case "resumeInfo": {
             const hit = resumes.get(key);
             cb(hit ? { found: true, name: hit.name, bytes: hit.bytes, pickedAt: hit.pickedAt } : { found: false });
