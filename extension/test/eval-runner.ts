@@ -571,12 +571,36 @@ export const WIDGET_SHIM_JS = `(() => {
   function hydrateRepeater(addBtn, desc) {
     if (HYDRATED.has(addBtn)) return;
     HYDRATED.add(addBtn);
+    const fields = Array.isArray(desc.fields) ? desc.fields : [];
+    const entryPrefix = desc.entryPrefix || "workExperience";
+    if (desc.style === "generic") {
+      const section = addBtn.closest("section, fieldset, [role='group'], [role='region']") || addBtn.parentElement;
+      if (!section) return;
+      const list = section.querySelector(".entries-list") || section;
+      let count = list.querySelectorAll("fieldset.repeater-entry, .repeater-entry").length;
+      addBtn.addEventListener("click", () => {
+        setTimeout(() => {
+          count++;
+          const entry = document.createElement("fieldset");
+          entry.setAttribute("class", "repeater-entry");
+          const prefix = entryPrefix + "-" + count;
+          for (const f of fields) entry.appendChild(buildRepeaterField(prefix, f));
+          const del = document.createElement("button");
+          del.type = "button";
+          del.textContent = desc.removeLabel || "Remove";
+          del.addEventListener("click", () => { setTimeout(() => entry.remove(), 25); });
+          entry.appendChild(del);
+          if (list === section) section.insertBefore(entry, addBtn);
+          else list.appendChild(entry);
+          hydrateAll(entry);
+        }, 40);
+      });
+      return;
+    }
     const group = addBtn.closest('[role="group"]');
     if (!group) return;
     const slug = desc.sectionSlug || "Work-Experience";
     const sectionName = desc.sectionName || "Work Experience";
-    const entryPrefix = desc.entryPrefix || "workExperience";
-    const fields = Array.isArray(desc.fields) ? desc.fields : [];
     let count = group.querySelectorAll('[role="group"][aria-labelledby$="-panel"]').length;
 
     addBtn.addEventListener("click", () => {

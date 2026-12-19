@@ -196,4 +196,50 @@ describe("dropzone hydrator: Delete clears the attachment", () => {
       if (!hadAppendChild) delete proto.appendChild;
     }
   });
+
+  test("generic repeater hydrator adds a removable fieldset entry without Workday markers", async () => {
+    const doc = new FDocument();
+    const sec = doc.el("section", {});
+    sec.append(doc.el("h2", {}, "Work Experience"));
+    const list = doc.el("div", { class: "entries-list" });
+    sec.append(list);
+    const addBtn = doc.el("button", {
+      type: "button",
+      "data-eval-widget": JSON.stringify({
+        kind: "repeater",
+        style: "generic",
+        entryPrefix: "workExp",
+        fields: [
+          { name: "jobTitle", label: "Job Title", tag: "input", type: "text" },
+          { name: "location", label: "Location", tag: "input", type: "text" },
+        ],
+      }),
+    }, "Add Experience");
+    sec.append(addBtn);
+    doc.body.append(sec);
+
+    Object.defineProperty(doc, "createElement", { configurable: true, value: (tag: string) => doc.el(tag, {}) });
+    const proto = FElement.prototype as unknown as Record<string, unknown>;
+    const hadAppendChild = Object.prototype.hasOwnProperty.call(proto, "appendChild");
+    if (!hadAppendChild) proto.appendChild = function (this: FElement, c: FElement) { this.append(c); return c; };
+    const g = globalThis as Record<string, unknown>;
+    const prevDoc = g.document;
+    g.document = doc;
+    try {
+      new Function(WIDGET_SHIM_JS)();
+      addBtn.dispatchEvent(new FEvent("click", { bubbles: true }));
+      await new Promise(r => setTimeout(r, 80));
+      const entries = list.querySelectorAll("fieldset.repeater-entry");
+      expect(entries.length).toBe(1);
+      expect(entries[0]!.querySelectorAll("input").length).toBe(2);
+      const del = entries[0]!.querySelector("button");
+      expect(del?.textContent).toBe("Remove");
+      del!.dispatchEvent(new FEvent("click", { bubbles: true }));
+      await new Promise(r => setTimeout(r, 60));
+      expect(list.querySelectorAll("fieldset.repeater-entry").length).toBe(0);
+    } finally {
+      g.document = prevDoc;
+      if (!hadAppendChild) delete proto.appendChild;
+    }
+  });
 });
