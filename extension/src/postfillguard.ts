@@ -4,7 +4,7 @@
 // never overwrites user edits, and disconnects cleanly on navigation, submit, undo, clearMarks,
 // a new fill pass, or window timeout.
 import { type FieldRef, WD_DATE_WRAPPER, fillActing, readRefValue, sameValues } from "./extract";
-import type { Match } from "./match";
+import type { Match } from "./types";
 import { DEFAULT_OBSERVE_INIT, type RoundOutcome, observeRoots, recordAttempts, untriedRefs } from "./rounds";
 
 export const DEFAULT_GUARD_WINDOW_MS = 4000;
