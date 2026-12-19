@@ -144,7 +144,7 @@ func TestStage4ExercisesStaleBoardsExpiredAndExplorePools(t *testing.T) {
 		if p := pipeline.BoardPrefix(r.Key); p != "" && opts.StaleBoards[p] {
 			staleCount++
 		}
-		if r.Status == posting.Digested && exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge) {
+		if r.Status == posting.Digested && exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge, opts.AgeNeutral) {
 			expiredDigested++
 		}
 		if r.Status == posting.Dropped {
