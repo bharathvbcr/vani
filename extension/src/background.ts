@@ -41,12 +41,19 @@ import { coverKey, runCover } from "./cover";
 import { askWithin, budgeted } from "./nativewait";
 import { type Exit, type FillReport, type FillReportMeta, type FillReportRow, MAX_MS, type SubmitOutcome, type SubmitReport, validateFillReport, validateFillReportMeta } from "./fillreportwire";
 import {
+  type AdvanceStopReason,
   CONFIRM_WAIT_MS,
   POST_REDIRECT_CONFIRM_WAIT_MS,
   type SubmitRecord,
   type SubmitStore,
   createSubmitTracker,
 } from "./submit";
+import {
+  DEFAULT_STEP_BUDGET,
+  STEP_SETTLE_TIMEOUT_MS,
+  type TabProgressionState,
+  createProgressionTracker,
+} from "./progression-state";
 import { type SessionMapBacking, createSessionMapStore } from "./sessionstore";
 import {
   FILL_GATE_TTL_MS,
@@ -526,6 +533,310 @@ const submitStore: SubmitStore | undefined = chrome.storage.session
   : undefined;
 
 export const submitTracker = createSubmitTracker({ store: submitStore });
+
+const progressionStore: SessionMapBacking<TabProgressionState> | undefined = chrome.storage.session
+  ? {
+    load: async () => {
+      const r = (await chrome.storage.session!.get("vani_progression_v1"))["vani_progression_v1"];
+      return typeof r === "object" && r !== null && !Array.isArray(r) ? r as Record<string, TabProgressionState> : {};
+    },
+    save: records => chrome.storage.session!.set({ vani_progression_v1: records }),
+  }
+  : undefined;
+
+export const progressionTracker = createProgressionTracker({ store: progressionStore });
+
+interface ProgressionStepReply {
+  advanced: boolean;
+  via?: "spa" | "navigation";
+  reason?: AdvanceStopReason;
+  detail?: string;
+  signature?: string;
+  previousSignature?: string;
+  hasForm?: boolean;
+}
+
+interface ProgressionProbeReply {
+  signature: string;
+  hasForm?: boolean;
+  authOrCaptcha?: boolean;
+  finals?: string[];
+}
+
+interface ActiveProgressionRun {
+  cancelled: boolean;
+  expectingNav: boolean;
+  cancel(): void;
+  onFrameReady(origin?: string | null): void;
+  onTabComplete(): void;
+  onOrigin(url: string): void;
+  onManualNav(): void;
+}
+
+const activeProgressionRuns = new Map<number, ActiveProgressionRun>();
+
+async function broadcastProgressionState(tabId: number, state: TabProgressionState): Promise<void> {
+  const msg: ToContent = {
+    type: "progressionState",
+    active: state.active,
+    stepsCompleted: state.stepsCompleted,
+    stepsRemaining: state.stepsRemaining,
+    stopReason: state.stopReason,
+    stopDetail: state.stopDetail,
+  };
+  await toFrames<unknown>(msg, {
+    tabId,
+    registered: id => frameRegistry.list(id),
+    timeoutMs: 2_000,
+    idempotent: false,
+  }).catch(() => undefined);
+}
+
+export async function stopTabProgression(
+  tabId: number,
+  reason: AdvanceStopReason = "user_stopped",
+  detail = "Multi-step progression stopped.",
+): Promise<TabProgressionState | null> {
+  const run = activeProgressionRuns.get(tabId);
+  if (run) {
+    activeProgressionRuns.delete(tabId);
+    run.cancel();
+  }
+  const stopped = await progressionTracker.stop(tabId, reason, detail);
+  if (stopped) {
+    await broadcastProgressionState(tabId, stopped);
+  } else {
+    const fallback: TabProgressionState = {
+      active: false,
+      stepsRemaining: 0,
+      stepsCompleted: 0,
+      lastSignature: "",
+      stopReason: reason,
+      stopDetail: detail,
+      origin: "",
+      allowedOrigins: [],
+      updatedAt: Date.now(),
+    };
+    await broadcastProgressionState(tabId, fallback);
+  }
+  return stopped;
+}
+
+export async function runTabProgression(
+  tabId: number,
+  opts: { maxSteps?: number; overwrite?: boolean; typeahead?: boolean } = {},
+): Promise<TabProgressionState> {
+  const existing = activeProgressionRuns.get(tabId);
+  if (existing) {
+    existing.cancel();
+    activeProgressionRuns.delete(tabId);
+  }
+
+  let tabOrigin = "";
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (tab?.url) tabOrigin = originOfURL(tab.url) ?? "";
+  } catch { /* ignore */ }
+  const frameEntries = await frameRegistry.entries(tabId);
+  const allowedOrigins = frameEntries
+    .map(f => f.origin)
+    .filter((o): o is string => typeof o === "string" && o.length > 0);
+
+  let state = await progressionTracker.start(tabId, {
+    maxSteps: opts.maxSteps ?? DEFAULT_STEP_BUDGET,
+    origin: tabOrigin,
+    allowedOrigins,
+  });
+
+  let navWaitResolve: ((ok: boolean) => void) | null = null;
+  let navWaitTimer: ReturnType<typeof setTimeout> | undefined;
+  let originViolation = false;
+
+  const clearNavWait = (ok: boolean): void => {
+    if (navWaitTimer !== undefined) {
+      clearTimeout(navWaitTimer);
+      navWaitTimer = undefined;
+    }
+    const r = navWaitResolve;
+    navWaitResolve = null;
+    r?.(ok);
+  };
+
+  const run: ActiveProgressionRun = {
+    cancelled: false,
+    expectingNav: false,
+    cancel() {
+      this.cancelled = true;
+      this.expectingNav = false;
+      clearNavWait(false);
+    },
+    onFrameReady(origin) {
+      if (this.cancelled) return;
+      if (origin && state.allowedOrigins.length > 0 && !state.allowedOrigins.includes(origin)) {
+        originViolation = true;
+        clearNavWait(false);
+        return;
+      }
+      if (this.expectingNav) clearNavWait(true);
+    },
+    onTabComplete() {
+      if (this.cancelled) return;
+      if (this.expectingNav) clearNavWait(true);
+    },
+    onOrigin(url) {
+      if (this.cancelled) return;
+      const nextOrigin = originOfURL(url);
+      if (nextOrigin && state.allowedOrigins.length > 0 && !state.allowedOrigins.includes(nextOrigin)) {
+        originViolation = true;
+        clearNavWait(false);
+      }
+    },
+    onManualNav() {
+      if (this.cancelled || this.expectingNav) return;
+      this.cancelled = true;
+      clearNavWait(false);
+    },
+  };
+  activeProgressionRuns.set(tabId, run);
+
+  const waitForNextFrame = (ms: number): Promise<boolean> => new Promise(resolve => {
+    if (run.cancelled || originViolation) { resolve(false); return; }
+    navWaitResolve = resolve;
+    navWaitTimer = setTimeout(() => clearNavWait(false), ms);
+  });
+
+  const halt = async (reason: AdvanceStopReason, detail: string): Promise<TabProgressionState> => {
+    run.expectingNav = false;
+    clearNavWait(false);
+    if (activeProgressionRuns.get(tabId) === run) activeProgressionRuns.delete(tabId);
+    const stopped = (await progressionTracker.stop(tabId, reason, detail)) ?? {
+      ...state,
+      active: false,
+      stopReason: reason,
+      stopDetail: detail,
+      updatedAt: Date.now(),
+    };
+    await broadcastProgressionState(tabId, stopped);
+    return stopped;
+  };
+
+  try {
+    await broadcastProgressionState(tabId, state);
+
+    while (!run.cancelled && state.active) {
+      if (originViolation) return halt("origin_changed", "Origin changed; multi-step progression stopped.");
+      if (state.stepsRemaining <= 0) return halt("step_cap", "Step limit reached; continue manually.");
+
+      // Step 1: Fill the current step using the existing tab-wide fill & lease machinery.
+      const fillRes = await runTabFill(tabId, {
+        type: "fill",
+        ...(opts.overwrite !== undefined ? { overwrite: opts.overwrite } : {}),
+        ...(opts.typeahead !== undefined ? { typeahead: opts.typeahead } : {}),
+      });
+      if (run.cancelled) return halt("user_stopped", "Multi-step progression stopped.");
+      if (originViolation) return halt("origin_changed", "Origin changed; multi-step progression stopped.");
+      if ("error" in fillRes) return halt("frame_error", fillRes.error);
+
+      // Step 2: Evaluate checkpoints and click the single verified non-submit advance control.
+      run.expectingNav = true;
+      const stepMsg: ToContent = {
+        type: "progressionStep",
+        stepsRemaining: state.stepsRemaining,
+        ...(state.lastSignature ? { previousSignature: state.lastSignature } : {}),
+        settleTimeoutMs: STEP_SETTLE_TIMEOUT_MS,
+      };
+      const stepRes = await toFrames<ProgressionStepReply>(stepMsg, {
+        tabId,
+        registered: id => frameRegistry.list(id),
+        idempotent: false,
+      });
+      if (run.cancelled) return halt("user_stopped", "Multi-step progression stopped.");
+      if (originViolation) return halt("origin_changed", "Origin changed; multi-step progression stopped.");
+      if ("error" in stepRes) {
+        run.expectingNav = false;
+        return halt("frame_error", String(stepRes.error));
+      }
+
+      // Immediate halt if any frame saw an auth/CAPTCHA wall or a final Submit control.
+      const authHit = stepRes.answered.find(a => a.reply.reason === "auth_or_captcha");
+      if (authHit) {
+        return halt("auth_or_captcha", authHit.reply.detail ?? "Sign-in, verification, or CAPTCHA detected; handing control to you.");
+      }
+      const finalHit = stepRes.answered.find(a => a.reply.reason === "final_submit_reached");
+      if (finalHit) {
+        return halt("final_submit_reached", finalHit.reply.detail ?? "Final Submit control reached; review and submit yourself.");
+      }
+
+      // Case A: Same-URL SPA step transition settled cleanly.
+      const spaAdv = stepRes.answered.find(a => a.reply.advanced && a.reply.via === "spa");
+      if (spaAdv) {
+        run.expectingNav = false;
+        const nextSig = spaAdv.reply.signature ?? "";
+        if (!nextSig || nextSig === state.lastSignature || nextSig === spaAdv.reply.previousSignature) {
+          return halt("signature_unchanged", "Step did not advance after clicking Continue; stopping.");
+        }
+        const nextState = await progressionTracker.recordAdvance(tabId, nextSig);
+        if (!nextState) return halt("user_stopped", "Multi-step progression stopped.");
+        state = nextState;
+        await broadcastProgressionState(tabId, state);
+        continue;
+      }
+
+      // Case B: Multi-page navigation or cross-origin iframe reload triggered by the advance click.
+      const navAdv = stepRes.answered.find(a => a.reply.advanced && a.reply.via === "navigation");
+      const disconnectedDuringAdvance = !navAdv && stepRes.answered.length === 0 && (stepRes.transportFailed.length > 0 || stepRes.gone.length > 0);
+      if (navAdv || disconnectedDuringAdvance) {
+        const prevSig = navAdv?.reply.previousSignature || state.lastSignature;
+        const settled = await waitForNextFrame(STEP_SETTLE_TIMEOUT_MS);
+        run.expectingNav = false;
+        if (run.cancelled) return halt("user_stopped", "Multi-step progression stopped.");
+        if (originViolation) return halt("origin_changed", "Origin changed; multi-step progression stopped.");
+        if (!settled) return halt("signature_unchanged", "Next step did not load within the settle timeout.");
+
+        const probeRes = await toFrames<ProgressionProbeReply>(
+          { type: "progressionProbe" },
+          {
+            tabId,
+            registered: id => frameRegistry.list(id),
+            timeoutMs: STEP_SETTLE_TIMEOUT_MS,
+            idempotent: false,
+          },
+        );
+        if (run.cancelled) return halt("user_stopped", "Multi-step progression stopped.");
+        if ("error" in probeRes) return halt("frame_error", String(probeRes.error));
+        const probeAuth = probeRes.answered.find(a => a.reply.authOrCaptcha);
+        if (probeAuth) return halt("auth_or_captcha", "Sign-in, verification, or CAPTCHA detected; handing control to you.");
+        const probeFinal = probeRes.answered.find(a => Array.isArray(a.reply.finals) && a.reply.finals.length > 0);
+        if (probeFinal) return halt("final_submit_reached", "Final Submit control reached; review and submit yourself.");
+
+        const formFrame = probeRes.answered.find(a => a.reply.hasForm) ?? probeRes.answered[0];
+        const nextSig = formFrame?.reply.signature ?? "";
+        if (!nextSig || (prevSig && nextSig === prevSig)) {
+          return halt("signature_unchanged", "Step did not advance after reload; stopping.");
+        }
+        const nextState = await progressionTracker.recordAdvance(tabId, nextSig);
+        if (!nextState) return halt("user_stopped", "Multi-step progression stopped.");
+        state = nextState;
+        await broadcastProgressionState(tabId, state);
+        continue;
+      }
+
+      // Case C: No frame advanced — halt with the most informative form frame's checkpoint reason.
+      run.expectingNav = false;
+      const blocker = stepRes.answered.find(a => a.reply.hasForm) ?? stepRes.answered[0];
+      const reason: AdvanceStopReason = blocker?.reply.reason ?? "no_advance_control";
+      const detail = blocker?.reply.detail ?? "No safe non-submit Next/Continue control found on this step.";
+      return halt(reason, detail);
+    }
+
+    return halt("user_stopped", "Multi-step progression stopped.");
+  } catch (e) {
+    return halt("frame_error", e instanceof Error ? e.message : String(e));
+  } finally {
+    clearNavWait(false);
+    if (activeProgressionRuns.get(tabId) === run) activeProgressionRuns.delete(tabId);
+  }
+}
 
 interface SubmitWaiter {
   onLoading(): void;
@@ -1243,6 +1554,10 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
       return undefined;
     }, () => undefined);
     void tabJobResolver.invalidate(tabId, info.url);
+    activeProgressionRuns.get(tabId)?.onOrigin(info.url);
+    void progressionTracker.onOriginChange(tabId, info.url).then(stopped => {
+      if (stopped) void broadcastProgressionState(tabId, stopped);
+    }, () => undefined);
   }
   // A top-level navigation ends every document the tab's frames were registered for; the new page registers its own.
   if (info.status === "loading") {
@@ -1252,9 +1567,15 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
     void deferredBoot.forget(tabId);
     noFieldsTabs.delete(tabId);
     pendingSubmitWaiters.get(tabId)?.onLoading();
+    const prog = activeProgressionRuns.get(tabId);
+    if (prog && !prog.expectingNav) {
+      prog.onManualNav();
+      void stopTabProgression(tabId, "user_stopped", "Manual navigation cancelled multi-step progression.");
+    }
   } // the browser clears the tab's badge on a navigation too
   if (info.status === "complete") {
     tabLoading.delete(tabId);
+    activeProgressionRuns.get(tabId)?.onTabComplete();
     void applied.pending(tabId).then(o => { if (o) return badge(tabId, true); }, () => undefined);
     const waiter = pendingSubmitWaiters.get(tabId);
     if (waiter) {
@@ -1279,6 +1600,9 @@ chrome.tabs.onRemoved.addListener(tabId => {
   void deferredBoot.forget(tabId);
   void submitTracker.clear(tabId);
   void clearTabJobContext(tabId);
+  const progRun = activeProgressionRuns.get(tabId);
+  if (progRun) { activeProgressionRuns.delete(tabId); progRun.cancel(); }
+  void progressionTracker.clear(tabId);
 });
 
 /**
@@ -1678,6 +2002,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       await fillLeases.settle(ctx.tabId, ctx.frameId);
       await frameRegistry.add(ctx.tabId, ctx.frameId, ctx.origin ?? undefined, ctx.url);
+      activeProgressionRuns.get(ctx.tabId)?.onFrameReady(ctx.origin);
       // If a submit is pending on this tab (e.g. an embedded ATS iframe reloaded inside a static host page),
       // wake an active waiter or check confirmation directly (e.g. after popup close or MV3 worker restart).
       const pending = await submitTracker.get(ctx.tabId);
@@ -1853,6 +2178,47 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       if (tabId === undefined) return { sent: false, error: "no active tab" };
       if (!Number.isSafeInteger(tabId) || tabId < 0) return { sent: false, error: "no tab" };
       return runTabSubmit(tabId);
+    }
+    case "progressionStart": {
+      const fromPage = isPageKind(ctx.kind);
+      let tabId = ctx.tabId;
+      if (tabId === undefined) {
+        if (fromPage) return { error: "no tab" };
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        tabId = tab?.id;
+      }
+      if (tabId === undefined) return { error: "no active tab" };
+      if (!Number.isSafeInteger(tabId) || tabId < 0) return { error: "no tab" };
+      return runTabProgression(tabId, {
+        ...(msg.maxSteps !== undefined ? { maxSteps: msg.maxSteps } : {}),
+        ...(msg.overwrite !== undefined ? { overwrite: msg.overwrite } : {}),
+        ...(msg.typeahead !== undefined ? { typeahead: msg.typeahead } : {}),
+      });
+    }
+    case "progressionStop": {
+      const fromPage = isPageKind(ctx.kind);
+      let tabId = ctx.tabId;
+      if (tabId === undefined) {
+        if (fromPage) return { error: "no tab" };
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        tabId = tab?.id;
+      }
+      if (tabId === undefined) return { error: "no active tab" };
+      if (!Number.isSafeInteger(tabId) || tabId < 0) return { error: "no tab" };
+      const stopped = await stopTabProgression(tabId, "user_stopped", "Multi-step progression stopped.");
+      return { ok: true, state: stopped };
+    }
+    case "progressionStatus": {
+      const fromPage = isPageKind(ctx.kind);
+      let tabId = ctx.tabId;
+      if (tabId === undefined) {
+        if (fromPage) return { error: "no tab" };
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        tabId = tab?.id;
+      }
+      if (tabId === undefined) return { state: null };
+      if (!Number.isSafeInteger(tabId) || tabId < 0) return { state: null };
+      return { state: await progressionTracker.get(tabId) };
     }
     case "submitBegin": {
       const url = jobPageURL(ctx, msg);

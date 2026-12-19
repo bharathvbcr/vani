@@ -1740,6 +1740,10 @@
             <input type="checkbox" id="submit-arm"><span>Allow submit on this page</span>
           </label>
           <button type="button" id="submit-page" class="sm" disabled title="Off until you allow it, and while a required field is still missed">Submit this page</button>
+          <div class="row" style="margin-top: 6px; display: flex; gap: 6px; align-items: center;">
+            <button type="button" id="fill-steps" class="sm" title="Opt-in: fill clean intermediate wizard steps and halt automatically before final Submit or any checkpoint">Fill steps</button>
+            <button type="button" id="stop-steps" class="sm danger" hidden title="Stop multi-step progression immediately">Stop</button>
+          </div>
         </div>
       </details>
     </section>

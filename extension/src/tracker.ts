@@ -16,6 +16,7 @@ import { type FieldRef, type FormScan, WD_DATE_WRAPPER, fillActing, fillTouched,
 import { fieldDigest, pendingDiff } from "./capture";
 import type { CaptureReply } from "./messages";
 import { isFinalSubmit } from "./applied";
+import { computeStepSignature, isStepTransition, type StepSnapshot } from "./progression";
 import { comboWrapperOf, composedContains } from "./domwidget";
 import { PROMPT_POPUP, isPromptInput, popupInput } from "./workdayprompt";
 
@@ -202,6 +203,11 @@ export function createTracker(d: TrackerDeps): Tracker {
     }
   };
   let lastUrl = splitUrl(win.location.href);
+  let lastStepSnapshot: StepSnapshot | null = null;
+  const readStepSnapshot = (href: string): StepSnapshot | null => {
+    try { return computeStepSignature(d.doc, href); } catch { return null; }
+  };
+  lastStepSnapshot = readStepSnapshot(win.location.href);
   let chain: Promise<unknown> = Promise.resolve();
   const clock = d.clock ?? REAL_CLOCK;
   let commitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -801,8 +807,8 @@ export function createTracker(d: TrackerDeps): Tracker {
   let lastGesture = Number.NEGATIVE_INFINITY;
   const GESTURE_MS = 1000;
   const gestured = (): boolean => clock.now() - lastGesture <= GESTURE_MS;
-  /** A route or hash change: saved as before, and reported as a step with its classified transition reason. */
-  const routeChanged = (reason: "route change" | "hash change" = "route change"): void => {
+  /** A route, hash, or same-URL SPA step change: saved as before, and reported as a step with its classified transition reason. */
+  const routeChanged = (reason: "route change" | "hash change" | "step change" = "route change"): void => {
     void flush(reason);
     try { d.onStep?.(reason); } catch { /* a reporting failure must not stop the capture */ }
   };
@@ -824,10 +830,24 @@ export function createTracker(d: TrackerDeps): Tracker {
     const next = splitUrl(href);
     if (next.route !== lastUrl.route) {
       lastUrl = next;
+      lastStepSnapshot = readStepSnapshot(href);
       routeChanged("route change");
-    } else if (next.hash !== lastUrl.hash) {
+      return;
+    }
+    if (next.hash !== lastUrl.hash) {
       lastUrl = next;
+      lastStepSnapshot = readStepSnapshot(href);
       routeChanged("hash change");
+      return;
+    }
+    const nextSnap = readStepSnapshot(href);
+    if (nextSnap) {
+      if (isStepTransition(lastStepSnapshot, nextSnap)) {
+        lastStepSnapshot = nextSnap;
+        routeChanged("step change");
+      } else if (lastStepSnapshot === null) {
+        lastStepSnapshot = nextSnap;
+      }
     }
   }
 

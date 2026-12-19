@@ -37,6 +37,7 @@ const MAX_UPLOAD_FIELDS = 128;
 let uploadedEls = new WeakSet<Element>();
 const uploadedFields = new Map<string, Element>();
 const watchedDocs = new WeakSet<Document>();
+let uploadStepScope = "";
 
 const UPLOAD_CONTAINER_SEL = ".file-upload, [data-automation-id*='file'], [class*='upload'], [class*='dropzone'], fieldset, [role='group']";
 const UPLOAD_PREVIEW_SEL = ".attached-document, .file-name, [data-automation-id*='file-upload-item'], [class*='uploaded'], [class*='file-preview']";
@@ -58,7 +59,7 @@ function fieldIdentity(name: string, automationId: string): string | null {
 }
 
 function pageFieldKey(el: Element | undefined, id: string): string {
-  return `${currentPage(el)}\t${id}`;
+  return `${currentPage(el)}\t${uploadStepScope}\t${id}`;
 }
 
 function inputIdentity(el: Element): string | null {
@@ -82,12 +83,30 @@ function remember(el: Element): void {
 
 /** Clear remembered file uploads (e.g. on SPA route change or between tests). */
 export function resetUploadedFields(): void {
+  uploadStepScope = "";
   uploadedFields.clear();
   uploadedEls = new WeakSet<Element>();
   resetUploadsSent();
 }
 
-/** Prune only disconnected DOM references on hash-only navigation while retaining connected upload state. */
+/**
+ * Update the active step scope for same-URL SPA wizard transitions and prune disconnected
+ * or prior-step upload records so Step 1's remembered file inputs never leak into Step 2.
+ */
+export function setUploadStepScope(scope: string): void {
+  const next = scope.trim().slice(0, 128);
+  if (next === uploadStepScope) return;
+  uploadStepScope = next;
+  for (const [key, el] of uploadedFields) {
+    if (!el.isConnected || !key.includes(`\t${uploadStepScope}\t`)) {
+      uploadedFields.delete(key);
+      uploadedEls.delete(el);
+    }
+  }
+  pruneDisconnectedUploads();
+}
+
+/** Prune only disconnected DOM references on hash-only or same-URL step navigation while retaining connected upload state. */
 export function pruneUploadedFields(): void {
   for (const [key, el] of uploadedFields) {
     if (!el.isConnected) {
