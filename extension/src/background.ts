@@ -27,7 +27,8 @@ import {
 } from "./store";
 import { type AttachResumeReply, type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
-import { bankIdentifyingWords } from "./privacy";
+import { IDENT_OVERFLOW, bankIdentifyingWords } from "./privacy";
+import { DIAG_BUNDLE_KIND, DIAG_BUNDLE_V, type DiagFrameCapture, type DiagnosticBundle, MAX_DIAG_FRAMES, MAX_DIAG_TOTAL_HTML_BYTES, screenDiagnosticBundle } from "./diagbundle";
 import { ACCEPT, type CheckConfirmReply, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
@@ -1268,7 +1269,79 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
     }
   }
 });
+/** Latest validated FillReport per tab (in-memory only, bounded, cleared on tab close/reload) for opt-in diagnostic export. */
+const lastFillReports = new Map<number, FillReport>();
+const MAX_LAST_FILL_REPORTS = 16;
+function rememberFillReport(tabId: number | undefined, report: FillReport): void {
+  if (tabId === undefined) return;
+  lastFillReports.delete(tabId);
+  lastFillReports.set(tabId, report);
+  if (lastFillReports.size > MAX_LAST_FILL_REPORTS) {
+    const oldest = lastFillReports.keys().next().value;
+    if (oldest !== undefined) lastFillReports.delete(oldest);
+  }
+}
+
+async function exportDiagBundle(reqTabId?: number): Promise<{ ok: true; bundle: DiagnosticBundle } | { ok: false; code: string; error: string }> {
+  const fail = (code: string, error: string) => ({ ok: false as const, code, error });
+  const tabId = reqTabId ?? (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+  if (tabId === undefined || !Number.isSafeInteger(tabId) || tabId < 0) return fail("no_tab", "No active tab.");
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const topHost = hostOfURL(tab?.url);
+  if (!topHost) return fail("unsupported_page", "Export only works on http(s) pages.");
+
+  const hosts = new Set<string>([topHost]), fids = [0];
+  for (const e of await frameRegistry.entries(tabId).catch(() => [])) {
+    const h = hostOfURL(e.url);
+    if (h) hosts.add(h);
+    if (e.frameId > 0 && h && !fids.includes(e.frameId)) fids.push(e.frameId);
+  }
+  let bank: Bank;
+  try { bank = await loadBank({ fresh: true }); } catch { return fail("bank_unreadable", "Export blocked: answer bank unreadable."); }
+  for (const h of hosts) if (hostDisabled(bank, h)) return fail("host_disabled", `Export disabled for ${h}.`);
+
+  const c = await loadBackgroundContacts();
+  if (!c.ok) return fail("jarvis_unreachable", c.note || "Export blocked: Jarvis unreachable.");
+  const idents = bankIdentifyingWords(bank, c.contacts);
+  if (idents.includes(IDENT_OVERFLOW)) return fail("ident_overflow", "Export blocked: identifying-word overflow.");
+
+  const frames: DiagFrameCapture[] = [], enc = new TextEncoder();
+  let truncated = fids.length > MAX_DIAG_FRAMES, total = 0;
+  for (const fid of fids.slice(0, MAX_DIAG_FRAMES)) {
+    try {
+      const target = { tabId, frameIds: [fid] };
+      await chrome.scripting.executeScript({ target, files: ["diag-capture.js"] });
+      const raw = (await chrome.scripting.executeScript({
+        target,
+        func: () => (globalThis as unknown as { __vaniDiagCapture?: () => unknown }).__vaniDiagCapture?.() ?? null,
+      }))?.[0]?.result as (DiagFrameCapture & { violations?: unknown[] }) | null | undefined;
+      if (!raw || typeof raw.html !== "string") continue;
+      if (raw.host && hostDisabled(bank, raw.host)) return fail("host_disabled", `Export disabled for ${raw.host}.`);
+      if (raw.violations?.length) return fail("redaction_blocked", "Export blocked: redaction check failed.");
+      const n = enc.encode(raw.html).length;
+      if (total + n > MAX_DIAG_TOTAL_HTML_BYTES) { truncated = true; break; }
+      total += n;
+      if (raw.htmlTruncated) truncated = true;
+      frames.push({
+        frameId: fid, host: raw.host || topHost, portal: raw.portal || "other", domFingerprint: raw.domFingerprint || "",
+        html: raw.html, htmlTruncated: !!raw.htmlTruncated, nodeCount: raw.nodeCount || 0,
+        fields: Array.isArray(raw.fields) ? raw.fields : [], fieldsDropped: raw.fieldsDropped || 0,
+      });
+    } catch {
+      if (fid === 0) return fail("capture_failed", "Could not capture active page.");
+    }
+  }
+  if (!frames.length) return fail("capture_failed", "Could not capture any frame.");
+  const bundle: DiagnosticBundle = {
+    v: DIAG_BUNDLE_V, kind: DIAG_BUNDLE_KIND, capturedAt: new Date().toISOString(),
+    meta: { version: chrome.runtime?.getManifest?.()?.version || "unknown", build: BUILD, userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "unknown", topHost, portal: frames[0]!.portal, frameCount: frames.length, truncated },
+    domFingerprint: frames[0]!.domFingerprint, frames, trace: lastFillReports.get(tabId) ?? null,
+  };
+  return screenDiagnosticBundle(bundle, idents).ok ? { ok: true, bundle } : fail("redaction_blocked", "Export blocked: personal data or secrets detected.");
+}
+
 chrome.tabs.onRemoved.addListener(tabId => {
+  lastFillReports.delete(tabId);
   void fillLeases.clear(tabId);
   tabLoading.delete(tabId);
   const waiter = pendingSubmitWaiters.get(tabId);
@@ -1677,6 +1750,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // The page URL is the browser's sender.url; a message carries none (checkSender refuses one that does).
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       await fillLeases.settle(ctx.tabId, ctx.frameId);
+      if (ctx.frameId === 0) lastFillReports.delete(ctx.tabId);
       await frameRegistry.add(ctx.tabId, ctx.frameId, ctx.origin ?? undefined, ctx.url);
       // If a submit is pending on this tab (e.g. an embedded ATS iframe reloaded inside a static host page),
       // wake an active waiter or check confirmation directly (e.g. after popup close or MV3 worker restart).
@@ -1804,8 +1878,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       if (hosts === null) return { error: "fill report refused: the page's host could not be determined", code: "bad_request" };
       const [own, tabHost] = hosts;
       if (own === undefined) return { error: "fill report refused: the page's host could not be determined", code: "bad_request" };
+      rememberFillReport(ctx.tabId, report);
       await sendFillReport(report, own, tabHost ?? own);
       return { ok: true };
+    }
+    case "exportDiagBundle": {
+      return exportDiagBundle(msg.tabId);
     }
     case "fillHeartbeat": {
       const tabId = ctx.tabId;

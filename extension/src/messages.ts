@@ -154,6 +154,8 @@ export type ExtensionToBackground =
   | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean; tabId?: number }
   /** Explicit Submit this page from the popup, coordinated by the background across redirects. */
   | { type: "submitPage"; armed: true; tabId?: number }
+  /** On-demand privacy-screened diagnostic bundle export (popup only, explicit user click). */
+  | { type: "exportDiagBundle"; tabId?: number }
   /** Browser-only AES-GCM vault status and lifecycle controls (extension popup only). */
   | { type: "vaultStatus" }
   | { type: "vaultEnable"; passphrase: string }
@@ -300,6 +302,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   fillSettled: m => optAttemptId(m.fillId),
   fillRun: m => optBool(m.overwrite) && optBool(m.typeahead) && optTabId(m),
   submitPage: m => optBool(m.armed) && optTabId(m),
+  exportDiagBundle: optTabId,
   submitBegin: () => true,
   submitConfirm: m => optAttemptId(m.attemptId),
   submitUnconfirmed: m => optAttemptId(m.attemptId),
@@ -470,6 +473,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   // The popup and the shortcut ask for the active tab; a page asks for its own tab, which the browser names (checkSender refuses a tabId from it).
   fillRun: ANY,
   submitPage: POPUP,
+  exportDiagBundle: POPUP,
   submitBegin: PAGE,
   submitConfirm: PAGE,
   submitUnconfirmed: PAGE,

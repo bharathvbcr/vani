@@ -1560,6 +1560,9 @@
     width: 100%;
     padding: 7px 10px;
   }
+  #support-export-diag {
+    grid-column: 1 / -1;
+  }
   button.support-bug-btn {
     background: var(--ok-bg);
     border-color: var(--accent-text);
@@ -2208,8 +2211,11 @@
           <svg class="ico ico-sm" aria-hidden="true"><use href="#i-copy"/></svg>
           <span>Copy diagnostics</span>
         </button>
+        <button type="button" id="support-export-diag" title="Download a local, privacy-screened JSON bundle for offline fixture replay">
+          <span>Export diagnostic bundle</span>
+        </button>
       </div>
-      <p class="support-note">Copies extension version, browser, and active host only.</p>
+      <p class="support-note">Copies extension version, browser, and active host only. Bundle export stays local and strips personal values.</p>
       <div class="support-links">
         <a id="support-guide-link" class="support-link" href="https://github.com/bharathvbcr/vani/blob/main/SUPPORT.md" target="_blank" rel="noopener noreferrer">
           <span>Support Guide</span>

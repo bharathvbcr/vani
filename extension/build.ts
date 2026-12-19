@@ -137,6 +137,7 @@ async function buildTarget(outdir: string, manifest: Manifest, storeBuild = fals
   await rm(outdir, { recursive: true, force: true });
   await mkdir(outdir, { recursive: true });
   await bundle(["src/content.ts", "src/content-boot.ts", "src/background.ts", "src/popup.ts", "src/picker.ts"], outdir, !unminified, storeBuild);
+  await bundleEntry("src/diag-capture-entry.ts", outdir, !unminified, "diag-capture.js", storeBuild);
   if (!storeBuild) await bundleEntry("src/crawler-entry.ts", outdir, !unminified, "crawler.js");
   const staticDir = join(root, "static");
   await cp(staticDir, outdir, { recursive: true });
