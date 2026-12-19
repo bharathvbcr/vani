@@ -21,6 +21,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/rankfit"
 )
@@ -170,10 +171,14 @@ func TestSharedRankContextAppliesFittedWeightsCalibrationAndMarks(t *testing.T) 
 		digRC.EscalateBelowP, digRC.Manual = digOpts.EscalateBelowP, digOpts.Manual
 		for _, r := range recs {
 			wantJobs := in.rc.ScoreOf(r)
-			gotRel, gotOK := relFn(r)
-			if gotRel != wantJobs.Relevance || gotOK != (wantJobs.RelevanceKnown > 0) {
+			gotRel, gotKind := relFn(r)
+			wantKind := pipeline.RelevanceNoSignals
+			if wantJobs.RelevanceKnown > 0 {
+				wantKind = pipeline.RelevanceKnown
+			}
+			if gotRel != wantJobs.Relevance || gotKind != wantKind {
 				t.Errorf("%s: notesRelevance=(%v,%v), jobs ScoreOf=(%v,%v)",
-					r.Key, gotRel, gotOK, wantJobs.Relevance, wantJobs.RelevanceKnown > 0)
+					r.Key, gotRel, gotKind, wantJobs.Relevance, wantJobs.RelevanceKnown > 0)
 			}
 			wantDigest := digRC.ScoreOf(r)
 			if advScores[r.Key] != wantDigest.Score {
@@ -321,10 +326,10 @@ func TestSharedRankContextAppliesFittedWeightsCalibrationAndMarks(t *testing.T) 
 
 		// notesRelevance gives LikedCo higher relevance than UnmarkedCo.
 		relFn := notesRelevance(cfg, state, func() []ledger.Record { return all }, func(string, ...any) {})
-		rLiked, okL := relFn(liked)
-		rUnmarked, okU := relFn(unmarked)
-		if !okL || !okU || !(rLiked > rUnmarked) {
-			t.Errorf("marks notesRelevance: liked=(%v,%v) unmarked=(%v,%v)", rLiked, okL, rUnmarked, okU)
+		rLiked, kindL := relFn(liked)
+		rUnmarked, kindU := relFn(unmarked)
+		if kindL != pipeline.RelevanceKnown || kindU != pipeline.RelevanceKnown || !(rLiked > rUnmarked) {
+			t.Errorf("marks notesRelevance: liked=(%v,%v) unmarked=(%v,%v)", rLiked, kindL, rUnmarked, kindU)
 		}
 	})
 }
@@ -434,8 +439,8 @@ func TestSharedRankContextAdversarial(t *testing.T) {
 		relFn := notesRelevance(cfg, state, func() []ledger.Record { return recs }, func(format string, args ...any) {
 			relWarn.WriteString(format)
 		})
-		if rel, ok := relFn(r1); !ok || rel <= 0 {
-			t.Errorf("notesRelevance fallback = (%v,%v), want positive known relevance", rel, ok)
+		if rel, kind := relFn(r1); kind != pipeline.RelevanceKnown || rel <= 0 {
+			t.Errorf("notesRelevance fallback = (%v,%v), want positive known relevance", rel, kind)
 		}
 		if relWarn.Len() == 0 {
 			t.Error("expected notesRelevance to warn on corrupt marks")
@@ -477,8 +482,8 @@ func TestSharedRankContextAdversarial(t *testing.T) {
 			t.Errorf("preAdvanceDocs(nil) = %d docs", len(docs))
 		}
 		relFn := notesRelevance(cfg, state, func() []ledger.Record { return nil }, func(string, ...any) {})
-		if _, ok := relFn(ledger.Record{}); ok {
-			t.Error("empty record should have unknown relevance")
+		if _, kind := relFn(ledger.Record{}); kind != pipeline.RelevanceNoSignals {
+			t.Errorf("empty record should have RelevanceNoSignals, got %v", kind)
 		}
 	})
 
@@ -512,8 +517,8 @@ func TestSharedRankContextAdversarial(t *testing.T) {
 			t.Errorf("orderNotesDrain with evicted body = %v", got)
 		}
 		relFn := notesRelevance(cfg, state, func() []ledger.Record { return recs }, func(string, ...any) {})
-		if rel, ok := relFn(evicted); !ok || rel <= 0 {
-			t.Errorf("notesRelevance on evicted record = (%v,%v), want known positive", rel, ok)
+		if rel, kind := relFn(evicted); kind != pipeline.RelevanceKnown || rel <= 0 {
+			t.Errorf("notesRelevance on evicted record = (%v,%v), want known positive", rel, kind)
 		}
 	})
 }

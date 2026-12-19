@@ -102,6 +102,8 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy, protec
 		p.Skip = listOnly
 		vis := w.visibilityOptions(now())
 		p.Visibility = &vis
+		p.MaxAge = w.cfg.DigestTopOpenMaxAge()
+		p.AgeNeutral = jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies)
 		// The semantic order reads the cache the warm before the advance phase
 		// fills, so it is resolved when the phase orders, not when it is planned.
 		slots := withSlots(p.Limit)
@@ -114,6 +116,8 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy, protec
 		// advance_us_first orders it all the same.
 		vis := w.visibilityOptions(now())
 		p.Visibility = &vis
+		p.MaxAge = w.cfg.DigestTopOpenMaxAge()
+		p.AgeNeutral = jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies)
 		slots := withSlots(p.Limit)
 		p.Order = func(todo, all []ledger.Record) { orderAdvance(todo, all, rank, inboxUSFirst, slots) }
 	}
@@ -164,6 +168,8 @@ func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
 		Workers:    workers,
 		Select:     sel,
 		Visibility: &vis,
+		MaxAge:     w.cfg.DigestTopOpenMaxAge(),
+		AgeNeutral: jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies),
 		Order:      w.orderNotesDrain,
 		QuietCap:   true,
 		Warn:       w.warnf,
@@ -253,7 +259,7 @@ func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner)
 	recs := w.led.All()
 	hasDeferred := false
 	for _, r := range recs {
-		if plan.Select(r) && (plan.BypassVisibility || pipeline.IsActiveForSurface(r, vis)) {
+		if plan.Select(r) && (plan.BypassVisibility || (pipeline.IsActiveForSurface(r, vis) && !pipeline.NewRoleTooOld(r, vis.Now, plan.MaxAge, plan.AgeNeutral))) {
 			hasDeferred = true
 			break
 		}

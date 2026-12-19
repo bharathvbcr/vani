@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -61,10 +62,11 @@ type AdvanceReport struct {
 	Eligible int `json:"eligible"`
 	// Paused postings were advanceable by status but skipped because they are
 	// currently unverified (absent, held, stale board, or unrefreshed partial
-	// ingest). They remain open in the ledger.
+	// ingest) or older than the age cap. They remain open in the ledger.
 	Paused       int `json:"paused,omitempty"`
 	PausedLive   int `json:"paused_live,omitempty"`
 	PausedScored int `json:"paused_scored,omitempty"`
+	PausedStale  int `json:"paused_stale,omitempty"`
 	// Limit is the per-run cap (config advance_per_run).
 	Limit     int `json:"limit"`
 	Workers   int `json:"workers,omitempty"`
@@ -115,10 +117,20 @@ type AdvancePlan struct {
 	// of Eligible, and stay open in the ledger. When nil, default liveness
 	// checks (MissedRuns == 0 and no MassMissedSinceKey) still apply.
 	Visibility *VisibilityOptions
-	// BypassVisibility explicitly opts out of IsActiveForSurface gating (for
-	// example, offline rescore commands over historical records). Default false
-	// enforces visibility checks for both Select != nil and Select == nil.
+	// BypassVisibility explicitly opts out of IsActiveForSurface and age gating
+	// (for example, offline rescore commands over historical records). Default
+	// false enforces visibility and age checks for both Select != nil and
+	// Select == nil.
 	BypassVisibility bool
+	// MaxAge caps how old (from PostedAt or FirstSeen via jobinsight.FreshAge) a
+	// posting may be to advance when BypassVisibility is false and
+	// Visibility.Now is non-zero. Positive values enforce the cap (for example,
+	// DefaultMaxAge or cfg.DigestTopOpenMaxAge()); zero or negative disables age
+	// gating. Undated postings from AgeNeutral employers are exempt.
+	MaxAge time.Duration
+	// AgeNeutral holds employers (keys from jobinsight.AgeNeutralSet) whose
+	// undated postings are exempt from MaxAge.
+	AgeNeutral map[string]bool
 	// Order sorts the selected records in the order they advance, given every
 	// ledger record (it says when each board was first crawled). Nil keeps
 	// ledger order. It only orders (Rule 7): no posting is dropped. It lives
@@ -250,6 +262,7 @@ func MergeAdvanceReports(drain, main AdvanceReport) AdvanceReport {
 		out.Workers = drain.Workers
 	}
 	out.Notes.Below += drain.Notes.Below
+	out.Notes.NoSignals += drain.Notes.NoSignals
 	out.Notes.UnknownRelevance += drain.Notes.UnknownRelevance
 	out.Notes.BudgetSpent += drain.Notes.BudgetSpent
 	out.Notes.Paused += drain.Notes.Paused
@@ -268,6 +281,12 @@ func FillFunnelReport(rep *AdvanceReport, r *Runner, warnf func(string, ...any))
 	rep.FailOpen, rep.Notes = r.FailOpen.Counts(), r.Notes.Counts()
 	if n := rep.FailOpen.Total(); n > 0 {
 		warnf("%d posting(s) kept because a check could not run: %+v", n, rep.FailOpen)
+	}
+	if rep.PausedStale > 0 {
+		warnf("%d stale posting(s) paused before advance (older than age cap; they stay open in the ledger)", rep.PausedStale)
+	}
+	if rep.Notes.NoSignals > 0 {
+		warnf("%d note(s) skipped (%d below floor, %d no relevance signals); explained without a note", rep.Notes.Below+rep.Notes.NoSignals, rep.Notes.Below, rep.Notes.NoSignals)
 	}
 	if n := rep.Notes.UnknownRelevance + rep.Notes.BudgetSpent + rep.Notes.Paused; n > 0 {
 		if rep.Notes.Paused > 0 {
@@ -291,9 +310,12 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 	}
 	recs := deps.Records
 	var todo []ledger.Record
-	var paused, pausedLive, pausedScored int
-	recordPaused := func(r ledger.Record) {
+	var paused, pausedLive, pausedScored, pausedStale int
+	recordPaused := func(r ledger.Record, stale bool) {
 		paused++
+		if stale {
+			pausedStale++
+		}
 		switch r.Status {
 		case posting.Live:
 			pausedLive++
@@ -315,16 +337,22 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 		if !selected {
 			continue
 		}
-		if !plan.BypassVisibility && !IsActiveForSurface(r, vis) {
-			recordPaused(r)
-			continue
+		if !plan.BypassVisibility {
+			if !IsActiveForSurface(r, vis) {
+				recordPaused(r, false)
+				continue
+			}
+			if plan.MaxAge > 0 && NewRoleTooOld(r, vis.Now, plan.MaxAge, plan.AgeNeutral) {
+				recordPaused(r, true)
+				continue
+			}
 		}
 		todo = append(todo, r)
 	}
 	if plan.Order != nil {
 		plan.Order(todo, recs)
 	}
-	rep := AdvanceReport{Eligible: len(todo), Paused: paused, PausedLive: pausedLive, PausedScored: pausedScored, Limit: limit}
+	rep := AdvanceReport{Eligible: len(todo), Paused: paused, PausedLive: pausedLive, PausedScored: pausedScored, PausedStale: pausedStale, Limit: limit}
 	if plan.Progress != nil {
 		plan.Progress(0, limit, rep.Eligible)
 	}
