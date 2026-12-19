@@ -304,6 +304,10 @@ type Reconciler struct {
 	// revived Digested job-board duplicate onto an open Digested employer twin
 	// before direct retargeting (reviveDuplicate).
 	carryOver func(copy, survivor posting.Key) bool
+	// reanchor, when set, is invoked after non-substantive ledger appends
+	// (keepAcrossEdit, re-rendered, refreshFields) so manual triage readings
+	// anchored to prev can be re-anchored to next without invalidating them.
+	reanchor func(prev, next posting.Posting)
 	// live tunes the mass-absence rule (liveness.go); zero is the defaults.
 	live Liveness
 	// reopen, when set, applies pending reopens as full listings show their
@@ -340,6 +344,18 @@ func (r *Reconciler) CanCarryOver(f func(copy, survivor posting.Key) bool) { r.c
 // Digested employer twin (reviveDuplicate). When unset or returning false,
 // revival keeps the copy open as Digested fail-closed.
 func (r *Reconciler) CarryOver(f func(copy, survivor posting.Key) bool) { r.carryOver = f }
+
+// Reanchor sets the callback Reconcile invokes after non-substantive ledger
+// appends (keepAcrossEdit, re-rendered, refreshFields) so current manual
+// triage readings stay anchored to the refreshed posting. Substantive changed
+// events never call it.
+func (r *Reconciler) Reanchor(f func(prev, next posting.Posting)) { r.reanchor = f }
+
+func (r *Reconciler) reanchorReading(prev, next posting.Posting) {
+	if r.reanchor != nil {
+		r.reanchor(prev, next)
+	}
+}
 
 func (r *Reconciler) survivorPolicy() survivorPolicy {
 	return survivorPolicy{

@@ -186,6 +186,7 @@ type Report struct {
 	LabelEntries int `json:"label_entries"` // distinct keys in the label file
 	Matched      int `json:"matched"`       // label entries that have a ledger record
 	NoTriage     int `json:"no_triage"`     // matched labels whose record has no triage annotations
+	StaleLabels  int `json:"stale_labels"`  // matched triaged labels whose text hash disagrees with the current ledger description
 	// Inherited counts records whose reading was copied from another posting
 	// (triage.inherited_from). They are left out of every other count: a copy
 	// is not a second observation, and counting it would inflate n.
@@ -275,6 +276,12 @@ func buildReport(recs []ledger.Record, labels map[posting.Key]Entry, bad int, er
 		if !hasTriage(r) {
 			rep.NoTriage++
 			continue
+		}
+		if !r.BodyEvicted {
+			if wantHash := e.TriageHash(); wantHash != "" && HashText(r.Posting.Description) != wantHash {
+				rep.StaleLabels++
+				continue
+			}
 		}
 		for _, sl := range jdtriage.AllSlots() {
 			want := e.Labels[sl.Name]
@@ -470,6 +477,9 @@ func (r Report) Markdown() string {
 	fmt.Fprintf(&b, "- ledger records: %d, with triage annotations: %d\n", r.Records, r.WithTriage)
 	fmt.Fprintf(&b, "- labeled postings: %d, matched to a ledger record: %d (%d without triage annotations, not scored)\n",
 		r.LabelEntries, r.Matched, r.NoTriage)
+	if r.StaleLabels > 0 {
+		fmt.Fprintf(&b, "- labeled postings skipped as stale (posting text changed since labeled): %d\n", r.StaleLabels)
+	}
 	if r.Inherited > 0 {
 		fmt.Fprintf(&b, "- records with an inherited reading (copied from an identical posting), left out of every count: %d\n", r.Inherited)
 	}

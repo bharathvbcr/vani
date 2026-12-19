@@ -110,7 +110,8 @@ type HeldOut struct {
 	Fit     int           `json:"fit"`
 	// Promotions is BuildReport's Promotion table computed over the held-out
 	// postings' labels only, with the same arithmetic and the same Names.
-	Promotions []Promotion `json:"promotions"`
+	Promotions  []Promotion `json:"promotions"`
+	StaleLabels int         `json:"stale_labels,omitempty"`
 }
 
 // BuildHeldOut reads the label set in s once and returns both the all-labels
@@ -148,7 +149,7 @@ func BuildHeldOut(recs []ledger.Record, s *Store, names Names, sp Split) (Report
 		sub[k] = labels[k]
 	}
 	rep := buildReport(recs, sub, 0, nil, names)
-	return all, HeldOut{Split: sp, Ranked: len(keys), HeldOut: held, Fit: len(fit), Promotions: rep.Promotions}, nil
+	return all, HeldOut{Split: sp, Ranked: len(keys), HeldOut: held, Fit: len(fit), Promotions: rep.Promotions, StaleLabels: rep.StaleLabels}, nil
 }
 
 // LookupSplit returns the registered split named name.
@@ -209,6 +210,9 @@ func (h HeldOut) Markdown() string {
 	fmt.Fprintf(&b, "- split: every distinct key whose label line has a triage slot (would_apply-only lines are not ranked), ranked by sha256(%q || 0x00 || posting key) ascending; the first %d are held out\n",
 		h.Split.Salt, h.Split.Size)
 	fmt.Fprintf(&b, "- labelled postings ranked: %d, held out: %d, fit: %d\n", h.Ranked, len(h.HeldOut), h.Fit)
+	if h.StaleLabels > 0 {
+		fmt.Fprintf(&b, "- held-out postings skipped as stale (posting text changed since labeled): %d\n", h.StaleLabels)
+	}
 	b.WriteString("- the Promotion table above is over all labelled postings and is in-sample; this table is over the held-out postings only\n\n")
 	if len(h.Promotions) == 0 {
 		b.WriteString("No held-out posting has a shadow reading on a labelled slot: n/a\n")

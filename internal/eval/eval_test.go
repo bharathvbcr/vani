@@ -79,15 +79,26 @@ func TestStoreRefusesInvalidLabels(t *testing.T) {
 func TestStoreSkipsTornAndCorruptLines(t *testing.T) {
 	s, labelDir, _ := newStore(t)
 	path := filepath.Join(labelDir, LabelsFile)
-	if err := os.WriteFile(path, []byte(`{"v":1,"key":"gh:a:0","labels":{"work_mode":"rem`), 0o644); err != nil {
+	torn := `{"v":1,"key":"gh:a:0","labels":{"work_mode":"rem`
+	if err := os.WriteFile(path, []byte(torn), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Put(Entry{Key: "gh:a:1", Labels: map[string]string{"work_mode": "remote"}}); err != nil {
+	// Fail closed: Store.Put must refuse to append over a corrupt log and leave
+	// the file untouched.
+	if err := s.Put(Entry{Key: "gh:a:1", Labels: map[string]string{"work_mode": "remote"}}); err == nil {
+		t.Fatal("Put succeeded over a torn/corrupt labels.jsonl, want error")
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != torn {
+		t.Fatalf("failed Put modified labels.jsonl: err=%v raw=%q", err, string(raw))
+	}
+	// Labels still skips and counts torn, valid, and oversized lines on read.
+	valid := `{"v":1,"key":"gh:a:1","labels":{"work_mode":"remote"},"labeled_at":"2026-01-01T00:00:00Z"}`
+	if err := os.WriteFile(path, []byte(torn+"\n"+valid+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	got, bad, err := s.Labels()
 	if err != nil || bad != 1 || len(got) != 1 || got["gh:a:1"].Labels["work_mode"] != "remote" {
-		t.Fatalf("torn tail glued onto next line: err=%v bad=%d got=%+v", err, bad, got)
+		t.Fatalf("read with torn line: err=%v bad=%d got=%+v", err, bad, got)
 	}
 	// An oversized line is counted, not parsed.
 	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)

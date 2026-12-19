@@ -92,11 +92,12 @@ type workedOn struct {
 	// manualtriage.TransferIfSourceUnchanged.
 	setReading func(dir string, rd manualtriage.Reading) (bool, error)
 
-	mu         sync.Mutex
-	probed     map[posting.Key]bool
-	probeFails map[string]int // store -> postings it could not be asked about
-	hydrated   map[posting.Key]ledger.Record
-	carryFails int // copies whose reading carryover write failed
+	mu            sync.Mutex
+	probed        map[posting.Key]bool
+	probeFails    map[string]int // store -> postings it could not be asked about
+	hydrated      map[posting.Key]ledger.Record
+	carryFails    int // copies whose reading carryover write failed
+	reanchorFails int // refreshed postings whose manual reading re-anchor failed
 }
 
 // storeRead is what reading one line store gave: Keys protected, Tolerated
@@ -618,6 +619,31 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 	return wrote
 }
 
+// reanchor updates a current manual triage reading after a non-substantive
+// ledger refresh (keepAcrossEdit, re-rendered, refreshFields). Errors (such as
+// ErrBusy or ErrCorrupt) are counted in reanchorFails and reported by note()
+// without aborting ledger reconciliation.
+func (w *workedOn) reanchor(prev, next posting.Posting) {
+	wrote, err := manualtriage.Reanchor(manualtriage.Dir(w.stateDir), prev, next)
+	if err != nil {
+		w.mu.Lock()
+		w.reanchorFails++
+		w.mu.Unlock()
+		return
+	}
+	if wrote {
+		w.mu.Lock()
+		if rd, ok := w.readings[prev.Key]; ok {
+			rd.Text = manualtriage.TextSHA256(next)
+			if rd.TextSHA256 != "" {
+				rd.TextSHA256 = posting.RawSHA256(next.Description)
+			}
+			w.readings[prev.Key] = rd
+		}
+		w.mu.Unlock()
+	}
+}
+
 // probedWork reports whether a resume or letter was built for k, or whether
 // that could not be told, probing once per key.
 func (w *workedOn) probedWork(k posting.Key) bool {
@@ -685,6 +711,9 @@ func (w *workedOn) note() string {
 	}
 	if w.carryFails > 0 {
 		parts = append(parts, fmt.Sprintf("manual triage carryover failed for %d posting(s), kept", w.carryFails))
+	}
+	if w.reanchorFails > 0 {
+		parts = append(parts, fmt.Sprintf("manual triage re-anchor failed for %d posting(s)", w.reanchorFails))
 	}
 	return oneLine(strings.Join(parts, "; "), maxStageNote)
 }
