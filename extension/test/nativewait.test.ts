@@ -11,9 +11,9 @@ afterEach(() => { jest.useRealTimers(); });
 
 /** Let promise continuations run, then move the clock. */
 async function advance(ms: number): Promise<void> {
-  for (let i = 0; i < 5; i++) await Promise.resolve();
+  for (let i = 0; i < 32; i++) await Promise.resolve();
   jest.advanceTimersByTime(ms);
-  for (let i = 0; i < 5; i++) await Promise.resolve();
+  for (let i = 0; i < 32; i++) await Promise.resolve();
 }
 const never = (): Promise<unknown> => new Promise(() => undefined);
 const settled = <T>(p: Promise<T>): { done: boolean; value?: T } => {
