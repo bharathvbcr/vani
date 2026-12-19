@@ -74,6 +74,8 @@ export interface RoundsDeps<R extends RoundRef, O extends RoundOutcome> {
   pastDeadline?(): boolean;
   /** The refs of a scan the caller already made; round 1 uses them instead of calling scan() again. */
   initial?: R[];
+  /** Optional shared set of already-attempted elements (populated by runRounds and readable by callers such as the post-fill guard). */
+  attempted?: WeakSet<Element>;
   /** Called once per round, after its fill and the wait and rescan that follow it, with how the round went. */
   onRound?(stats: RoundStats): void;
 }
@@ -123,7 +125,7 @@ export async function runRounds<R extends RoundRef, O extends RoundOutcome>(deps
   const budgetMs = limits.budgetMs ?? ROUNDS_BUDGET_MS;
   const quietCapMs = limits.quietCapMs ?? QUIET_CAP_MS;
   const started = deps.now();
-  const attempted = new WeakSet<Element>();
+  const attempted = deps.attempted ?? new WeakSet<Element>();
   const all: O[] = [];
   let todo = deps.initial ?? deps.scan();
   for (let round = 1; ; round++) {
@@ -158,6 +160,17 @@ export async function runRounds<R extends RoundRef, O extends RoundOutcome>(deps
  */
 export const MAX_OBSERVED_ROOTS = 64;
 
+/** Filtered visibility and enablement attributes that can reveal or activate conditional fields without DOM insertion. */
+export const VISIBILITY_ATTRS = ["hidden", "disabled", "aria-hidden", "inert", "class", "style"] as const;
+
+/** Default MutationObserverInit for observeRoots: watches childList and filtered visibility/enablement attributes. */
+export const DEFAULT_OBSERVE_INIT: MutationObserverInit = {
+  childList: true,
+  subtree: true,
+  attributes: true,
+  attributeFilter: [...VISIBILITY_ATTRS],
+};
+
 /**
  * One MutationObserver per root (the document and every open shadow root the scan walked): a node
  * added inside a shadow root is not reported to an observer on the document. Returns the function
@@ -167,7 +180,7 @@ export const MAX_OBSERVED_ROOTS = 64;
 export function observeRoots(
   roots: readonly Node[],
   onChange: () => void,
-  init: MutationObserverInit = { childList: true, subtree: true },
+  init: MutationObserverInit = DEFAULT_OBSERVE_INIT,
 ): () => void {
   const started: MutationObserver[] = [];
   const stop = (): void => { for (const o of started.splice(0)) o.disconnect(); };

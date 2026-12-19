@@ -669,6 +669,55 @@ export const WIDGET_SHIM_JS = `(() => {
     });
   }
 
+  function hydrateDynamicWipe(el, desc) {
+    if (HYDRATED.has(el)) return;
+    HYDRATED.add(el);
+    const delayMs = typeof desc.delayMs === "number" && desc.delayMs >= 0 ? desc.delayMs : 100;
+    const maxWipes = typeof desc.maxWipes === "number" && desc.maxWipes >= 0 ? desc.maxWipes : 1;
+    let wipes = 0;
+    let scheduled = false;
+    const trigger = () => {
+      if (scheduled || wipes >= maxWipes) return;
+      if (!el.value || el.value.trim() === "") return;
+      scheduled = true;
+      setTimeout(() => {
+        scheduled = false;
+        if (wipes >= maxWipes || !el.value || el.value.trim() === "") return;
+        wipes++;
+        el.value = "";
+      }, delayMs);
+    };
+    el.addEventListener("input", trigger);
+    el.addEventListener("change", trigger);
+  }
+
+  function hydrateDynamicReveal(el, desc) {
+    if (HYDRATED.has(el)) return;
+    HYDRATED.add(el);
+    const triggerEl = desc.triggerId ? document.getElementById(desc.triggerId) : null;
+    if (!triggerEl) return;
+    const delayMs = typeof desc.delayMs === "number" && desc.delayMs >= 0 ? desc.delayMs : 100;
+    let revealed = false;
+    const reveal = () => {
+      if (revealed) return;
+      if (!triggerEl.value || triggerEl.value.trim() === "") return;
+      revealed = true;
+      setTimeout(() => {
+        if (desc.removeHidden) el.removeAttribute("hidden");
+        if (desc.removeAriaHidden) el.removeAttribute("aria-hidden");
+        if (desc.removeInert) el.removeAttribute("inert");
+        if (desc.clearDisplay) el.style.display = "";
+        if (typeof desc.removeClass === "string" && desc.removeClass) el.classList.remove(desc.removeClass);
+        if (desc.enableTarget) {
+          if ("disabled" in el) el.disabled = false;
+          for (const c of el.querySelectorAll("input, select, textarea")) c.disabled = false;
+        }
+      }, delayMs);
+    };
+    triggerEl.addEventListener("input", reveal);
+    triggerEl.addEventListener("change", reveal);
+  }
+
   function hydrateAll(root) {
     for (const el of root.querySelectorAll("[data-eval-widget]")) {
       const desc = parseDesc(el);
@@ -680,6 +729,8 @@ export const WIDGET_SHIM_JS = `(() => {
       else if (desc.kind === "split-date") hydrateSplitDate(el);
       else if (desc.kind === "repeater") hydrateRepeater(el, desc);
       else if (desc.kind === "dropzone") hydrateDropzone(el, desc);
+      else if (desc.kind === "dynamic-wipe") hydrateDynamicWipe(el, desc);
+      else if (desc.kind === "dynamic-reveal") hydrateDynamicReveal(el, desc);
     }
     // Also activate any standard ARIA radiogroup that did not carry an explicit descriptor.
     for (const group of root.querySelectorAll('[role="radiogroup"]')) {
@@ -1050,7 +1101,10 @@ async function main(): Promise<void> {
 
     const livePortalFixtures: Record<string, string> = {};
     for (const entry of manifest.fixtures) {
-      livePortalFixtures[entry.host.toLowerCase()] = await readFile(join(fixturesDir, entry.file), "utf8");
+      const host = entry.host.toLowerCase();
+      if (!(host in livePortalFixtures)) {
+        livePortalFixtures[host] = await readFile(join(fixturesDir, entry.file), "utf8");
+      }
     }
 
     const injectEvalScripts = (html: string): string => {
@@ -1275,6 +1329,24 @@ async function main(): Promise<void> {
       return { targetSession: pg, frameSessions: [pg], isIframe: false, expectedUrl: navUrl };
     };
 
+    const waitForDynamicSettle = async (frameSessions: string[]): Promise<void> => {
+      let maxDelay = 0;
+      for (const s of frameSessions) {
+        const d = await cdp.eval<number>(s, `(() => {
+          let m = 0;
+          for (const el of document.querySelectorAll("[data-eval-widget]")) {
+            try {
+              const p = JSON.parse(el.getAttribute("data-eval-widget") || "");
+              if ((p.kind === "dynamic-wipe" || p.kind === "dynamic-reveal") && typeof p.delayMs === "number" && p.delayMs > m) m = p.delayMs;
+            } catch {}
+          }
+          return m;
+        })()`);
+        if (d > maxDelay) maxDelay = d;
+      }
+      await Bun.sleep(maxDelay > 0 ? maxDelay + 900 : 150);
+    };
+
     const probeAllFrames = async (
       frameSessions: string[],
       step?: number,
@@ -1435,7 +1507,7 @@ async function main(): Promise<void> {
         portalFrameCount = nav.frameSessions.length;
         portalIsIframe = nav.isIframe;
         requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`), `${entry.portal} step ${st.step} Stage 1 Fill`);
-        await Bun.sleep(150);
+        await waitForDynamicSettle(nav.frameSessions);
         const probed = await probeAllFrames(nav.frameSessions, isMultiStep ? st.step : undefined, isMultiStep ? st.name : undefined);
         detSubmit = detSubmit || probed.submitAttempted;
         detPerStepCounts.push(probed.observed.filter(f => f.filled).length);
@@ -1479,7 +1551,7 @@ async function main(): Promise<void> {
         const nav = await navigateAndBoot(entry.portal, entry.host, st.step, isMultiStep);
         requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`), `${entry.portal} step ${st.step} Stage 2 Fill`);
         requireSimilarCallsOk(await cdp.eval<unknown>(sw, `vaniLive.similar.calls`), `${entry.portal} step ${st.step} Stage 2 Fill`);
-        await Bun.sleep(150);
+        await waitForDynamicSettle(nav.frameSessions);
 
         const embProbed = await probeAllFrames(nav.frameSessions, isMultiStep ? st.step : undefined, isMultiStep ? st.name : undefined);
         embSubmit = embSubmit || embProbed.submitAttempted;
@@ -1531,7 +1603,7 @@ async function main(): Promise<void> {
         const nav = await navigateAndBoot(entry.portal, entry.host, st.step, isMultiStep);
         requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`), `${entry.portal} step ${st.step} Stage 3 Fill`);
         requireSimilarCallsOk(await cdp.eval<unknown>(sw, `vaniLive.similar.calls`), `${entry.portal} step ${st.step} Stage 3 Fill`);
-        await Bun.sleep(150);
+        await waitForDynamicSettle(nav.frameSessions);
 
         const preApplyProbed = await probeAllFrames(nav.frameSessions, isMultiStep ? st.step : undefined, isMultiStep ? st.name : undefined);
         rewSubmit = rewSubmit || preApplyProbed.submitAttempted;

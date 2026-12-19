@@ -1,0 +1,92 @@
+<!-- Synthetic dynamic SPA portal fixture (jobs.ashbyhq.com), created 2026-12-19. Scripts, remote URLs, CSRF tokens, and personal data omitted. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme — Staff Distributed Systems Engineer (Dynamic SPA)</title>
+</head>
+<body>
+  <div class="ashby-application-form-container">
+    <h1 class="ashby-job-posting-heading">Staff Distributed Systems Engineer</h1>
+    <form id="dynamic-spa-form" action="#" method="post">
+      <div class="field">
+        <label for="dyn_resume">Resume<span aria-hidden="true">*</span></label>
+        <div class="upload-widget">
+          <button type="button">Upload File</button>
+          <input id="dyn_resume" name="_systemfield_resume" type="file" accept=".pdf,.doc,.docx" required style="display:none" aria-hidden="true" tabindex="-1" data-eval-widget='{"kind":"dropzone","previewMode":"preview","clearInput":false}'>
+        </div>
+      </div>
+      <div class="field">
+        <label for="dyn_cover">Cover Letter</label>
+        <div class="upload-widget">
+          <button type="button">Upload File</button>
+          <input id="dyn_cover" name="_systemfield_cover_letter" type="file" accept=".pdf,.doc,.docx" style="display:none" aria-hidden="true" tabindex="-1" data-eval-widget='{"kind":"dropzone","previewMode":"preview","clearInput":false}'>
+        </div>
+      </div>
+      <div class="field">
+        <label for="dyn_first_name">First Name<span aria-hidden="true">*</span></label>
+        <input id="dyn_first_name" name="first_name" type="text" autocomplete="given-name" required value="">
+      </div>
+      <div class="field">
+        <label for="dyn_last_name">Last Name<span aria-hidden="true">*</span></label>
+        <input id="dyn_last_name" name="last_name" type="text" autocomplete="family-name" required value="">
+      </div>
+      <div class="field">
+        <label for="dyn_email">Email<span aria-hidden="true">*</span></label>
+        <input id="dyn_email" name="email" type="email" autocomplete="email" required value="">
+      </div>
+      <!-- In-pass wipe: cleared 100 ms after fill without a user event. -->
+      <div class="field">
+        <label for="dyn_phone">Phone</label>
+        <input id="dyn_phone" name="phone" type="tel" autocomplete="tel" value="" data-eval-widget='{"kind":"dynamic-wipe","delayMs":100,"maxWipes":1}'>
+      </div>
+      <!-- Post-pass wipe: cleared 1800 ms after fill without a user event. -->
+      <div class="field">
+        <label for="dyn_city">City</label>
+        <input id="dyn_city" name="city" type="text" autocomplete="address-level2" value="" data-eval-widget='{"kind":"dynamic-wipe","delayMs":1800,"maxWipes":1}'>
+      </div>
+      <!-- In-pass attribute reveal: hidden attribute removed 100 ms after email is filled. -->
+      <div class="field" id="dyn_linkedin_wrap" hidden data-eval-widget='{"kind":"dynamic-reveal","triggerId":"dyn_email","delayMs":100,"removeHidden":true}'>
+        <label for="dyn_linkedin">LinkedIn Profile</label>
+        <input id="dyn_linkedin" name="linkedin" type="url" value="">
+      </div>
+      <!-- Post-pass attribute reveal: style display:none + disabled cleared 1800 ms after first name is filled. -->
+      <div class="field" id="dyn_website_wrap" style="display:none" data-eval-widget='{"kind":"dynamic-reveal","triggerId":"dyn_first_name","delayMs":1800,"clearDisplay":true,"enableTarget":true}'>
+        <label for="dyn_website">Website</label>
+        <input id="dyn_website" name="website" type="url" disabled value="">
+      </div>
+      <div class="field">
+        <label id="dyn-country-label" for="dyn-country">Country</label>
+        <div class="select__control ashby-combobox-control">
+          <div class="select__value-container">
+            <div class="select__single-value" id="dyn-country-value"></div>
+            <input id="dyn-country" name="dyn_country" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="dyn-country-list" aria-labelledby="dyn-country-label" value="" data-eval-widget='{"kind":"combobox","options":["United States","Canada","United Kingdom","Germany","India","Australia"],"listboxId":"dyn-country-list"}'>
+          </div>
+        </div>
+        <div id="dyn-country-list" role="listbox" hidden></div>
+      </div>
+      <div class="field">
+        <div role="radiogroup" aria-labelledby="dyn-spons-label" data-eval-widget='{"kind":"radiogroup"}'>
+          <div id="dyn-spons-label">Do you require visa sponsorship?</div>
+          <div role="radio" aria-checked="false" tabindex="0">Yes</div>
+          <div role="radio" aria-checked="false" tabindex="0">No</div>
+        </div>
+      </div>
+      <div class="field">
+        <label for="dyn_why">Why Acme?</label>
+        <textarea id="dyn_why" name="why_acme"></textarea>
+      </div>
+      <div class="field">
+        <label for="dyn_gender">Gender</label>
+        <select id="dyn_gender" name="eeo_gender">
+          <option value="">Select...</option>
+          <option value="Female">Female</option>
+          <option value="Male">Male</option>
+          <option value="Decline to self-identify">Decline to self-identify</option>
+        </select>
+      </div>
+      <button type="submit">Submit Application</button>
+    </form>
+  </div>
+</body>
+</html>

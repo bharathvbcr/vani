@@ -1730,8 +1730,14 @@ export async function asFillPass<T>(pass: () => Promise<T>): Promise<T> {
  * value. Returns the value recorded.
  */
 export function recordFill(ref: FieldRef, key: string, review: boolean, meaning = false, value: string[] = readRefValue(ref)): string[] {
-  fills.set(ref.els[0]!, { key, review, meaning, value });
-  return value;
+  const frozen = Object.freeze([...value]) as string[];
+  fills.set(ref.els[0]!, { key, review, meaning, value: frozen });
+  return [...frozen];
+}
+
+/** Read the immutable value Fill recorded for `el`, or undefined if Fill did not record it. */
+export function recordedFill(el: Element | undefined): readonly string[] | undefined {
+  return el ? fills.get(el)?.value : undefined;
 }
 
 /** Forget what Fill wrote into `ref` (its fill was undone). */
