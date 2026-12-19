@@ -7,7 +7,7 @@
 // that cannot be driven is reported "manual", never "filled".
 import { type Answer, type Bank, CHOICE_KINDS, type FieldInfo, type Match } from "./types";
 import {
-  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, committedWidgetValue, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, hasValueDisplay, iconSignature, isComboPart, isEditableDialogInput, isMultiWidget, ownedListbox, partDisplay, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, shownDigits, widgetValueIcon,
+  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, committedWidgetValue, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, hasValueDisplay, iconSignature, isComboPart, isEditableDialogInput, isMultiWidget, ownedListbox, partDisplay, putBackDone, readRefValue, readWidgetValue, recordFill, recordWiped, sameValues, shownDigits, widgetValueIcon,
 } from "./extract";
 import { comboExpanded, comboWrapperOf } from "./domwidget";
 import { type ChoiceMap, mapChoiceFor, matchField, refusalOf, valueChoice } from "./match";
@@ -63,6 +63,8 @@ export interface FillOutcome {
   check?: boolean;
   /** True when the field failed only because its options had not loaded yet, so a later round may retry it. */
   retryable?: boolean;
+  /** True when Fill wrote a non-empty value and the page cleared it without a trusted user edit. */
+  wiped?: boolean;
   /** True when Fill does not own the field, yet a write or takeover during the pass may have changed the page. */
   mutated?: boolean;
 }
@@ -1967,28 +1969,69 @@ function keptResult(w: WriteResult): Result {
   return w.verdict === "lost" ? { ok: false, reason: "manual", detail: KEPT_NOT } : { ok: false, reason: "no_option" };
 }
 
+/** True when `value` represents an empty/unchecked field (matching rounds.ts isEmptyRef). */
+function isBlankValue(ref: FieldRef, value: readonly string[]): boolean {
+  if (value.every(v => v.trim() === "")) return true;
+  return (
+    ref.info.kind === "checkbox" &&
+    ref.info.multi !== true &&
+    (ref.info.options?.length ?? 0) <= 1 &&
+    ref.els.length === 1 &&
+    value.length === 1 &&
+    value[0] === "no"
+  );
+}
+
+/** True when a stamped visible-tab write still holds (not cleared to blank by the page without a user edit). */
+function stampedHeld(w: Written): boolean {
+  if (w.during) return true;
+  if (w.draft0 !== undefined && draftSince(w.ref.els, w.draft0)?.owns === true) return true;
+  if (w.wrote === undefined || isBlankValue(w.ref, w.wrote.value)) return true;
+  let now: string[];
+  try { now = readRefValue(w.ref); } catch { return false; }
+  if (!isBlankValue(w.ref, now)) return true;
+  return personSince(w.ref, w.wrote.seq);
+}
+
 /**
- * Settle the provisional writes of a hidden tab (WriteResult.recheck): one wait of at most SETTLE_MS for the lot
- * (a hidden tab's browser may stretch it, once per fill, not once per field), then each is read again. Returns
- * the ones the page took back; their outline comes off here, and the caller reports them not kept.
+ * Settle provisional hidden-tab writes (`WriteResult.recheck`) and verify stamped visible-tab writes at pass end:
+ * hidden-tab provisional writes share one wait of at most SETTLE_MS for the lot, while visible-tab stamped writes
+ * pay no extra wait and are re-read at pass end. Returns the writes the page took back (`lost`) and the subset
+ * cleared to blank without a user edit (`wiped`); their outlines come off here, wiped fields are recorded for
+ * readback (`recordWiped`), and the caller reports them not kept.
  */
-async function confirmLate(ws: Written[]): Promise<Set<Written>> {
+async function confirmLate(ws: Written[]): Promise<{ lost: Set<Written>; wiped: Set<Written> }> {
   const lost = new Set<Written>();
+  const wiped = new Set<Written>();
   const pending = ws.filter(w => w.recheck);
-  if (pending.length === 0) return lost;
-  await new Promise<void>(resolve => { setTimeout(resolve, SETTLE_MS); });
-  // Every provisional write is read first; the put-backs come after, and wait on the page. A write accepted before such a wait is
+  const stamped = ws.filter(w => !w.recheck && w.wrote !== undefined && !w.during);
+  if (pending.length === 0 && stamped.length === 0) return { lost, wiped };
+  if (pending.length > 0) await new Promise<void>(resolve => { setTimeout(resolve, SETTLE_MS); });
+  const check = [...pending, ...stamped];
+  // Every write is read first; the put-backs come after, and wait on the page. A write accepted before such a wait is
   // read again after it (the page may take it back meanwhile), until a round puts nothing back: at most one round per write.
-  for (let round = 0; round < pending.length; round++) {
+  for (let round = 0; round < check.length; round++) {
     const now: Written[] = [];
-    for (const w of pending) {
+    for (const w of check) {
       if (lost.has(w)) continue;
       let held = false;
-      try { held = w.recheck!(); } catch { /* an unreadable field is not claimed as kept */ }
+      if (w.recheck) {
+        try { held = w.recheck(); } catch { /* an unreadable field is not claimed as kept */ }
+      } else {
+        held = stampedHeld(w);
+      }
       if (held) continue;
       const target = markTarget(w.ref);
       unmark(target);
       marked.delete(target);
+      let isWipe = !w.recheck;
+      if (!isWipe && w.wrote !== undefined && !isBlankValue(w.ref, w.wrote.value) && !personSince(w.ref, w.wrote.seq)) {
+        try { isWipe = isBlankValue(w.ref, readRefValue(w.ref)); } catch { isWipe = true; }
+      }
+      if (isWipe) {
+        recordWiped(w.ref);
+        wiped.add(w);
+      }
       lost.add(w);
       now.push(w);
     }
@@ -2005,11 +2048,18 @@ async function confirmLate(ws: Written[]): Promise<Set<Written>> {
       if (back !== true && !theirs()) putBackDone(w.ref, false); // left as neither Fill's nor as before: nobody's (putBackAfterFail)
     }
   }
-  return lost;
+  return { lost, wiped };
 }
 
 /** A filled outcome the page then reverted. */
-const revertedOutcome = (o: FillOutcome): FillOutcome => ({ label: o.label, filled: false, reason: "manual", detail: KEPT_NOT, ...(o.key ? { key: o.key } : {}) });
+const revertedOutcome = (o: FillOutcome, wiped = false): FillOutcome => ({
+  label: o.label,
+  filled: false,
+  reason: "manual",
+  detail: KEPT_NOT,
+  ...(o.key ? { key: o.key } : {}),
+  ...(wiped ? { mutated: true, wiped: true } : {}),
+});
 
 /** How a combobox is typed into: `city` when only the owner's city is typed (it fills yellow), and what is remembered of search boxes. */
 interface Typing {
@@ -2423,11 +2473,10 @@ export function personWatchers(doc: Document): number {
  * in the same pass then changes, is recorded with Fill's written value rather than its end-of-pass value, so Undo counts it edited
  * rather than restored.
  */
-function watchPerson(refs: readonly FieldRef[]): () => void {
-  const docs = new Set<Document>();
-  // A document that cannot be listened to (no addEventListener) is not watched: its fields keep the end-of-pass read.
-  for (const r of refs) for (const e of r.els) if (typeof e.ownerDocument?.addEventListener === "function") docs.add(e.ownerDocument);
-  for (const d of docs) {
+function watchPersonDocs(docs: Iterable<Document>): () => void {
+  const unique = new Set<Document>();
+  for (const d of docs) if (typeof d?.addEventListener === "function") unique.add(d);
+  for (const d of unique) {
     const n = watchers.get(d) ?? 0;
     if (n === 0) for (const type of PERSON_EVENTS) d.addEventListener(type, notePerson, true);
     watchers.set(d, n + 1);
@@ -2436,11 +2485,31 @@ function watchPerson(refs: readonly FieldRef[]): () => void {
   return () => {
     if (ended) return;
     ended = true;
-    for (const d of docs) {
+    for (const d of unique) {
       const n = (watchers.get(d) ?? 1) - 1;
       if (n <= 0) { watchers.delete(d); for (const type of PERSON_EVENTS) d.removeEventListener(type, notePerson, true); }
       else watchers.set(d, n);
     }
+  };
+}
+
+function watchPerson(refs: readonly FieldRef[]): () => void {
+  const docs = new Set<Document>();
+  // A document that cannot be listened to (no addEventListener) is not watched: its fields keep the end-of-pass read.
+  for (const r of refs) for (const e of r.els) if (typeof e.ownerDocument?.addEventListener === "function") docs.add(e.ownerDocument);
+  return watchPersonDocs(docs);
+}
+
+/**
+ * Watch `docs` for trusted user edits across multi-round fills until `stop()` is called.
+ * `edited(ref)` returns true when a trusted edit event (excluding Fill's own synthetic events) reached `ref`.
+ */
+export function watchUserEdits(docs: readonly Document[]): { edited(ref: FieldRef): boolean; stop(): void } {
+  const seq0 = personSeq;
+  const stop = watchPersonDocs(docs);
+  return {
+    edited: (ref: FieldRef) => personSince(ref, seq0, true),
+    stop,
   };
 }
 /**
@@ -2486,6 +2555,13 @@ function remember(ws: Written[]): void {
     try {
       const now = readRefValue(w.ref);
       const theirs = w.wrote !== undefined && personSince(w.ref, w.wrote.seq) && !sameValues(now, w.wrote.value);
+      if (!theirs && w.wrote !== undefined && !isBlankValue(w.ref, w.wrote.value) && isBlankValue(w.ref, now)) {
+        const target = markTarget(w.ref);
+        unmark(target);
+        marked.delete(target);
+        recordWiped(w.ref);
+        continue;
+      }
       w.after = recordFill(w.ref, w.key, w.review, w.meaning === true, theirs && w.wrote ? w.wrote.value : now);
     } catch { continue; } // an unreadable field is a field never claimed as Vani's own
     // Fill's value replaced whatever draft the field held: it is Fill's now, so the draft tags and the person's edit of the draft
@@ -2632,7 +2708,8 @@ export async function fillRef(ref: FieldRef, m: Match, opts: FillOptions = {}): 
       const { outcome, written } = await fillTracked(ref, m, opts);
       if (!written) return outcome;
       stampWrite(written);
-      if ((await confirmLate([written])).size > 0) return revertedOutcome(outcome);
+      const { lost, wiped } = await confirmLate([written]);
+      if (lost.size > 0) return revertedOutcome(outcome, wiped.has(written));
       remember([written]);
       return outcome;
     } finally { unwatch(); }
@@ -3057,9 +3134,9 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
       try { await hold({ filled: refs.reduce((n, _r, i) => n + (earlyAt[i] && out[i]?.filled ? 1 : 0), 0) }); } catch { /* a wait that failed is a wait that ended */ }
       await pass(i => !earlyAt[i]);
     } else await pass(() => true);
-    // A hidden tab's writes are only provisionally kept: the ones the page took back after all are reported so, and not remembered.
-    const lost = await confirmLate(written);
-    for (const w of lost) out[at.get(w)!] = revertedOutcome(out[at.get(w)!]!);
+    // Hidden-tab provisional writes and visible-tab stamped writes are verified once at pass end: any the page took back are reported not kept and never remembered.
+    const { lost, wiped } = await confirmLate(written);
+    for (const w of lost) out[at.get(w)!] = revertedOutcome(out[at.get(w)!]!, wiped.has(w));
     // Read once the whole pass is done, so a field a later one changed (a country resetting its state) is recorded as it ended up.
     remember(written.filter(w => !lost.has(w)));
   } finally { unwatch(); }

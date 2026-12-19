@@ -1,0 +1,42 @@
+<!-- Synthetic dynamic ATS Step-2 fixture (apply.dynamic-ats.example), created 2026-12-19. Scripts, remote URLs, CSRF tokens, and personal data omitted. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Corp - Backend Engineer | Dynamic ATS (Step 2)</title>
+</head>
+<body>
+  <div class="dyn-application-page">
+    <h1>Backend Engineer — Additional Questions &amp; Legal</h1>
+    <form id="dynamic-step2-form" class="dyn-form" action="#" method="post">
+      <div class="dyn-field">
+        <label for="dyn-lang">What is your main systems programming language?</label>
+        <input id="dyn-lang" name="primaryLanguage" type="text" value="">
+      </div>
+      <div class="dyn-field">
+        <label for="dyn-start">How soon could you join our team?</label>
+        <input id="dyn-start" name="startAvailability" type="text" value="">
+      </div>
+      <div class="dyn-field">
+        <label for="dyn-arb">Arbitration Agreement<span aria-hidden="true">*</span></label>
+        <select id="dyn-arb" name="arbitrationAgreement" required>
+          <option value="">Select...</option>
+          <option value="I agree">I agree</option>
+          <option value="I do not agree">I do not agree</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="dyn-start-date">Signature date</label>
+        <input id="dyn-start-date" name="signatureDate" type="date" value="">
+      </div>
+      <div class="field">
+        <label for="dyn-privacy-consent">
+          <input id="dyn-privacy-consent" name="privacyConsent" type="checkbox" value="Yes" required>
+          I acknowledge the candidate privacy notice
+        </label>
+      </div>
+      <button type="submit" id="dyn-submit-step2">Submit Application</button>
+    </form>
+  </div>
+</body>
+</html>

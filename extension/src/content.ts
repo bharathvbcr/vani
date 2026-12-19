@@ -13,7 +13,7 @@
 import type { Bank, FieldInfo } from "./types";
 import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, fillActing, fillWriting, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
 import { DRAFT_VALUE_ATTR, clearDraftUserEdit, evaluateCoverGate, evaluateWrites, noteDraftUserEdit, requiredCoverRefs } from "./readback";
-import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
+import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill, watchUserEdits } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
 import { MAX_CONTACT_ASKS, NOT_RUN_NOTE, createFillContacts, jarvisKeyOf, loadReviewContacts, readGet } from "./contacts";
 import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
@@ -71,7 +71,7 @@ import {
   changeText, proposedValue, settleApply,
 } from "./autofilljob";
 import { createBankMemo } from "./bankcache";
-import { QUIET_MS, carryMatches, createPausableClock, observeRoots, runRounds, waitForQuiet } from "./rounds";
+import { QUIET_MS, SETTLE_OBSERVER_INIT, carryMatches, createPausableClock, observeRoots, runRounds, waitForQuiet } from "./rounds";
 import { type SimilarRequest, awaitsMeaning, emptyReport, matchAll, optionPicker, settleBySimilarity, similarLine } from "./similar";
 
 const PANEL_LIST = 8;
@@ -294,9 +294,9 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
   };
 }
 
-/** Watches the page, and every open shadow root the last scan walked, for elements being added or removed (not attributes, which marks and widgets churn constantly). */
+/** Watches the page, and every open shadow root the last scan walked, for DOM and visibility/enablement attribute changes (ignoring Vani's own marks and UI). */
 function observeDom(roots: readonly Node[]): (onChange: () => void) => () => void {
-  return onChange => observeRoots(roots.length ? roots : [document], onChange);
+  return onChange => observeRoots(roots.length ? roots : [document], onChange, SETTLE_OBSERVER_INIT);
 }
 
 /**
@@ -627,8 +627,12 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     const fresh = initialIfFresh(first.refs);
     const emptyLists = createEmptyListCollector();
     let roundsCut = false;
-    const outcomes = await runRounds<FieldRef, FillOutcome>({
+    const userEdits = watchUserEdits([document]);
+    let outcomes: FillOutcome[];
+    try {
+      outcomes = await runRounds<FieldRef, FillOutcome>({
       ...(fresh ? { initial: fresh } : {}),
+      userEdited: userEdits.edited,
       scan: () => {
         const end = tel.span("scan");
         const s = scanForm(document);
@@ -691,6 +695,9 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
         }
       },
     });
+    } finally {
+      userEdits.stop();
+    }
     await emptyLists.flush();
     const cut = roundsCut || promptBudget.cut === true; // the deadline ended some of the work above (the entries phase and the sweep say so themselves)
     const swept: Swept = await sweepEmptyEntries(entryOps(deadline.hard)).catch(() => ({ removed: 0, stuck: 0, left: 0 })); // an entry Fill made and could not fill is not left empty

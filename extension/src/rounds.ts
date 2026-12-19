@@ -25,17 +25,59 @@ export interface RoundOutcome {
   retryable?: boolean;
   /** True when the field was not claimed as filled, yet a write or takeover during the pass may have changed the page. */
   mutated?: boolean;
+  /** True when Fill wrote a non-empty value and the page cleared it without a trusted user edit. */
+  wiped?: boolean;
+}
+
+/**
+ * Tracks in-place cleared fields across rounds so each element gets at most one bounded retry
+ * when cleared by the page without a trusted user edit.
+ */
+export interface RoundRetryState {
+  /** Elements filled in an earlier round (eligible for 1 retry if cleared in place and not user-edited). */
+  filled: WeakSet<Element>;
+  /** Elements proven wiped by the page during a fill pass (eligible for 1 retry unless user-edited). */
+  wiped: WeakSet<Element>;
+  /** Elements that have already spent their one bounded retry (or were cleared by a trusted user edit). */
+  retried: WeakSet<Element>;
+}
+
+export function createRetryState(): RoundRetryState {
+  return { filled: new WeakSet<Element>(), wiped: new WeakSet<Element>(), retried: new WeakSet<Element>() };
 }
 
 /**
  * Remember which fields a round tried, so a later round never touches them again: a value the user
  * typed or cleared in between is theirs. A field that failed with "no_option" or `retryable: true`
  * is the exception, since its list may simply not have loaded yet; it stays eligible (while it is still empty).
+ * When `retry` is supplied, previously filled or portal-wiped elements remain eligible for at most one
+ * bounded retry if cleared in place without a trusted user edit.
  */
-export function recordAttempts<R extends RoundRef>(attempted: WeakSet<Element>, refs: R[], outcomes: RoundOutcome[]): void {
+export function recordAttempts<R extends RoundRef>(
+  attempted: WeakSet<Element>,
+  refs: R[],
+  outcomes: RoundOutcome[],
+  retry?: RoundRetryState,
+): void {
   for (let i = 0; i < refs.length; i++) {
-    if (outcomes[i]?.reason === "no_option" || outcomes[i]?.retryable === true) continue;
-    for (const el of refs[i]!.els) attempted.add(el);
+    const o = outcomes[i];
+    if (o?.reason === "no_option" || o?.retryable === true) continue;
+    const els = refs[i]!.els;
+    const alreadyRetried = retry ? els.some(el => retry.retried.has(el)) : false;
+    for (const el of els) {
+      attempted.add(el);
+      if (!retry) continue;
+      if (o?.wiped === true && !alreadyRetried) {
+        retry.wiped.add(el);
+        retry.filled.delete(el);
+      } else if (o?.filled === true && !alreadyRetried) {
+        retry.filled.add(el);
+        retry.wiped.delete(el);
+      } else {
+        retry.filled.delete(el);
+        retry.wiped.delete(el);
+      }
+    }
   }
 }
 
@@ -53,13 +95,51 @@ function isEmptyRef(r: RoundRef): boolean {
   );
 }
 
-/** From a fresh scan: the fields never attempted that are attached to the page and currently empty. */
-export function untriedRefs<R extends RoundRef>(attempted: WeakSet<Element>, refs: R[]): R[] {
-  return refs.filter(r =>
-    r.els.length > 0 &&
-    r.els.every(e => e.isConnected) &&
-    !r.els.some(e => attempted.has(e)) &&
-    isEmptyRef(r));
+export interface UntriedOptions<R extends RoundRef> {
+  retry?: RoundRetryState;
+  /** True when a trusted user edit reached `ref`: cleared fields edited by the user are never retried. */
+  userEdited?: (ref: R) => boolean;
+}
+
+/**
+ * From a fresh scan: the fields never attempted that are attached to the page and currently empty,
+ * plus at most one bounded retry for previously filled or portal-wiped fields cleared in place
+ * without a trusted user edit.
+ */
+export function untriedRefs<R extends RoundRef>(
+  attempted: WeakSet<Element>,
+  refs: R[],
+  opts?: UntriedOptions<R>,
+): R[] {
+  const retry = opts?.retry;
+  const userEdited = opts?.userEdited;
+  const out: R[] = [];
+  for (const r of refs) {
+    if (r.els.length === 0 || !r.els.every(e => e.isConnected) || !isEmptyRef(r)) continue;
+    if (!r.els.some(e => attempted.has(e))) {
+      out.push(r);
+      continue;
+    }
+    if (!retry || r.els.some(e => retry.retried.has(e))) continue;
+    const wasWiped = r.els.every(e => retry.wiped.has(e));
+    const wasFilled = !wasWiped && userEdited !== undefined && r.els.every(e => retry.filled.has(e));
+    if (!wasWiped && !wasFilled) continue;
+    if (userEdited?.(r)) {
+      for (const e of r.els) {
+        retry.filled.delete(e);
+        retry.wiped.delete(e);
+        retry.retried.add(e);
+      }
+      continue;
+    }
+    for (const e of r.els) {
+      retry.filled.delete(e);
+      retry.wiped.delete(e);
+      retry.retried.add(e);
+    }
+    out.push(r);
+  }
+  return out;
 }
 
 export interface RoundsDeps<R extends RoundRef, O extends RoundOutcome> {
@@ -72,6 +152,8 @@ export interface RoundsDeps<R extends RoundRef, O extends RoundOutcome> {
   now(): number;
   /** True once the caller's own wall-clock deadline has passed (the rounds clock leaves prompt and meaning waits out, so it cannot see it): no new round starts. */
   pastDeadline?(): boolean;
+  /** True when a trusted user edit reached `ref` during the fill: fields cleared by the user are never retried. */
+  userEdited?(ref: R): boolean;
   /** The refs of a scan the caller already made; round 1 uses them instead of calling scan() again. */
   initial?: R[];
   /** Called once per round, after its fill and the wait and rescan that follow it, with how the round went. */
@@ -124,16 +206,17 @@ export async function runRounds<R extends RoundRef, O extends RoundOutcome>(deps
   const quietCapMs = limits.quietCapMs ?? QUIET_CAP_MS;
   const started = deps.now();
   const attempted = new WeakSet<Element>();
+  const retry = createRetryState();
   const all: O[] = [];
   let todo = deps.initial ?? deps.scan();
   for (let round = 1; ; round++) {
     const fillStart = deps.now();
     const outcomes = await deps.fill(todo, round);
     const fillMs = Math.max(0, deps.now() - fillStart);
-    recordAttempts(attempted, todo, outcomes);
+    recordAttempts(attempted, todo, outcomes, retry);
     all.push(...outcomes);
     const filled = outcomes.filter(o => o.filled).length;
-    const mutated = outcomes.some(o => o.mutated === true);
+    const mutated = outcomes.some(o => o.mutated === true || o.wiped === true);
     let settleMs = 0;
     const end = (stop: RoundStop): O[] => { deps.onRound?.({ round, fillMs, settleMs, filled, stop }); return all; };
     // A round that neither filled anything nor mutated the page changed nothing, so nothing new can have appeared.
@@ -145,7 +228,7 @@ export async function runRounds<R extends RoundRef, O extends RoundOutcome>(deps
     await deps.settle(Math.min(quietCapMs, left));
     settleMs = Math.max(0, deps.now() - settleStart);
     if (deps.now() - started >= budgetMs || deps.pastDeadline?.()) return end("budget");
-    todo = untriedRefs(attempted, deps.scan());
+    todo = untriedRefs(attempted, deps.scan(), { retry, ...(deps.userEdited ? { userEdited: deps.userEdited } : {}) });
     if (todo.length === 0) return end("nothing_new");
     deps.onRound?.({ round, fillMs, settleMs, filled });
   }
@@ -158,26 +241,86 @@ export async function runRounds<R extends RoundRef, O extends RoundOutcome>(deps
  */
 export const MAX_OBSERVED_ROOTS = 64;
 
+/** Narrow attribute filter for visibility and enablement changes that reveal conditional ATS fields. */
+export const SETTLE_ATTRIBUTES = ["hidden", "disabled", "aria-hidden", "inert", "class", "style"] as const;
+
+/** Default MutationObserver options for settle timing: structural changes plus visibility/enablement attributes. */
+export const SETTLE_OBSERVER_INIT: MutationObserverInit = {
+  childList: true,
+  subtree: true,
+  attributes: true,
+  attributeFilter: [...SETTLE_ATTRIBUTES],
+  attributeOldValue: true,
+};
+
+function stripOutlineStyle(css: string | null | undefined): string {
+  if (!css) return "";
+  return css
+    .split(";")
+    .map(part => part.trim())
+    .filter(part => part !== "" && !/^outline(?:-(?:offset|color|width|style))?\s*:/i.test(part))
+    .join(";");
+}
+
+function isVaniUiElement(node: Node | null | undefined): boolean {
+  if (!node || node.nodeType !== 1) return false;
+  const el = node as Element;
+  return Boolean(el.hasAttribute?.("data-vani-ui") || el.closest?.("[data-vani-ui]"));
+}
+
+function isRelevantMutation(rec: MutationRecord, hasOldValue: boolean): boolean {
+  const targetNode = rec.target as Node | null | undefined;
+  const targetEl = targetNode && targetNode.nodeType === 1
+    ? (targetNode as Element)
+    : targetNode?.parentElement ?? null;
+  if (targetEl && isVaniUiElement(targetEl)) return false;
+
+  if (rec.type === "childList") {
+    const added = rec.addedNodes ? Array.from(rec.addedNodes) : [];
+    const removed = rec.removedNodes ? Array.from(rec.removedNodes) : [];
+    const nodes = [...added, ...removed];
+    if (nodes.length > 0 && nodes.every(isVaniUiElement)) return false;
+    return true;
+  }
+
+  if (rec.type === "attributes") {
+    const attr = rec.attributeName ?? "";
+    if (attr.startsWith("data-vani-")) return false;
+    if (attr === "style" && hasOldValue && targetEl && typeof targetEl.getAttribute === "function") {
+      if (stripOutlineStyle(rec.oldValue) === stripOutlineStyle(targetEl.getAttribute("style"))) return false;
+    }
+    return true;
+  }
+
+  return true;
+}
+
 /**
  * One MutationObserver per root (the document and every open shadow root the scan walked): a node
- * added inside a shadow root is not reported to an observer on the document. Returns the function
- * that disconnects them all. If starting one throws, those already started are disconnected before
- * the error propagates, so nothing is left watching.
+ * added inside a shadow root is not reported to an observer on the document. Ignores mutations
+ * caused by Vani's own marks (data-vani-*, outline-only style changes) and Vani's UI host.
+ * Returns the function that disconnects them all. If starting one throws, those already started
+ * are disconnected before the error propagates, so nothing is left watching.
  */
 export function observeRoots(
   roots: readonly Node[],
   onChange: () => void,
-  init: MutationObserverInit = { childList: true, subtree: true },
+  init: MutationObserverInit = SETTLE_OBSERVER_INIT,
 ): () => void {
   const started: MutationObserver[] = [];
   const stop = (): void => { for (const o of started.splice(0)) o.disconnect(); };
+  const hasOldValue = init.attributeOldValue === true;
   try {
     for (const root of roots.slice(0, MAX_OBSERVED_ROOTS)) {
       const doc = root.nodeType === 9 ? (root as Document) : root.ownerDocument;
       const Observer = (doc?.defaultView as (Window & typeof globalThis) | null | undefined)?.MutationObserver
         ?? (typeof MutationObserver === "undefined" ? undefined : MutationObserver);
       if (!Observer) continue;
-      const o = new Observer(onChange);
+      const o = new Observer((records?: MutationRecord[]) => {
+        if (!Array.isArray(records) || records.length === 0 || records.some(r => isRelevantMutation(r, hasOldValue))) {
+          onChange();
+        }
+      });
       started.push(o);
       o.observe(root, init);
     }

@@ -1643,6 +1643,8 @@ interface FillRecord { key: string; review: boolean; meaning: boolean; value: st
  * small, ends the claim that the value is Vani's own fill coming back.
  */
 let fills = new WeakMap<Element, FillRecord>();
+/** Controls whose fill was wiped by the page (not the person) at pass end: reported as held: false by evaluateWrites. */
+let wipedFills = new WeakSet<Element>();
 
 /**
  * How many Fill passes are writing now (fill.fillAll / fill.fillRef, from their first write to the record of what they wrote).
@@ -1730,18 +1732,34 @@ export async function asFillPass<T>(pass: () => Promise<T>): Promise<T> {
  * value. Returns the value recorded.
  */
 export function recordFill(ref: FieldRef, key: string, review: boolean, meaning = false, value: string[] = readRefValue(ref)): string[] {
-  fills.set(ref.els[0]!, { key, review, meaning, value });
+  const el = ref.els[0]!;
+  wipedFills.delete(el);
+  fills.set(el, { key, review, meaning, value });
   return value;
+}
+
+/** Remember that the page (not the person) cleared Fill's non-empty write, so evaluateWrites reports held: false. */
+export function recordWiped(ref: FieldRef): void {
+  const el = ref.els[0];
+  if (el) wipedFills.add(el);
+}
+
+/** True when Fill's write into `el` was cleared by the page without a trusted user edit. */
+export function wasWiped(el: Element | undefined): boolean {
+  return el !== undefined && wipedFills.has(el);
 }
 
 /** Forget what Fill wrote into `ref` (its fill was undone). */
 export function forgetFill(ref: FieldRef): void {
-  fills.delete(ref.els[0]!);
+  const el = ref.els[0]!;
+  fills.delete(el);
+  wipedFills.delete(el);
 }
 
 /** Forget every record (the person cleared the marks). */
 export function forgetFills(): void {
   fills = new WeakMap();
+  wipedFills = new WeakSet();
 }
 
 /** `{key, review, meaning?}` when `el` was filled by Fill and `value` is still exactly what Fill left in it. */
@@ -1754,5 +1772,6 @@ export function filledBy(el: Element | undefined, value: readonly string[]): Fie
 export function writeStatus(el: Element | undefined, value: readonly string[]): "none" | "held" | "changed" {
   const rec = el ? fills.get(el) : undefined;
   if (!rec) return "none";
+  if (rec.value.every(v => v.trim() === "")) return "changed";
   return sameValues(rec.value, value) ? "held" : "changed";
 }
