@@ -342,6 +342,7 @@ describe("attack: rights", () => {
     coverInfo: { type: "coverInfo", url: "https://a.example/" }, coverOpen: { type: "coverOpen", url: "https://a.example/" }, resumeInfo: { type: "resumeInfo", url: "https://a.example/" },
     resumeDelete: { type: "resumeDelete", url: "https://a.example/" },
     submitPage: { type: "submitPage", armed: true },
+    exportDiagBundle: { type: "exportDiagBundle" },
     vaultStatus: { type: "vaultStatus" },
     vaultEnable: { type: "vaultEnable", passphrase: "correct horse battery staple" },
     vaultUnlock: { type: "vaultUnlock", passphrase: "correct horse battery staple" },
