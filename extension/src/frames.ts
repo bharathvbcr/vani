@@ -218,6 +218,7 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
     ((r as { ok?: unknown }).ok === true || typeof (r as { error?: unknown }).error === "string"),
   attachResume: isFillReply,
   resumeNoted: r => typeof r === "object" && r !== null && "shown" in r,
+  captureDiagnostic: r => typeof r === "object" && r !== null && ("html" in r || "error" in r),
 };
 
 export interface ToFramesOptions {
@@ -600,6 +601,8 @@ export interface ContentHandlers {
   fillBusy?(): void;
   /** A press was refused elsewhere while a fill runs: true when this frame is filling and said so. */
   stillFilling?(): boolean;
+  /** Opt-in diagnostic capture of pre-stripped DOM, field inventory, and last attempt trace. */
+  captureDiagnostic?(): unknown | Promise<unknown>;
 }
 
 type Listener = (msg: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void) => boolean;
@@ -691,6 +694,11 @@ export function contentListener(h: ContentHandlers): Listener {
       h.resumeNoted(name);
       sendResponse({ shown: true });
       return false;
+    }
+    if (msg.type === "captureDiagnostic") {
+      if (!h.captureDiagnostic) { sendResponse({ error: "This frame cannot capture diagnostics." }); return false; }
+      void Promise.resolve().then(() => h.captureDiagnostic?.()).then(sendResponse, (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e) }));
+      return true;
     }
     if (msg.type === "submitPage") {
       void Promise.resolve().then(() => h.submitPage?.() ?? { error: "This frame cannot submit.", code: "off" })

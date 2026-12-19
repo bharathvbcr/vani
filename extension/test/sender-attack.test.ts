@@ -349,6 +349,7 @@ describe("attack: rights", () => {
     vaultDisable: { type: "vaultDisable", passphrase: "correct horse battery staple" },
     vaultKeepOsDisk: { type: "vaultKeepOsDisk" },
     vaultReset: { type: "vaultReset" },
+    exportDiagnosticBundle: { type: "exportDiagnosticBundle" },
   };
   test("every popup-only policy key is refused from top and sub frames, runs nothing, and the table covers them all", async () => {
     const popupOnly = (Object.keys(SENDER_POLICY) as PolicyKey[]).filter(k => SENDER_POLICY[k].every(s => !isPageKind(s)));

@@ -357,6 +357,7 @@ describe("sender policy", () => {
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
+    exportDiagnosticBundle: {},
   };
 
   test("the policy table and the shape table name exactly the same message types, each with a valid policy", () => {
@@ -1508,6 +1509,101 @@ describe("sender context: no page message steers a native call", () => {
       expect((await ask({ type: "appliedPending" }, senders.extensionTab)).replies).toEqual([{ offer: null }]);
     } finally {
       activeTabs = [];
+      tabReply = () => undefined;
+      tabsById = [];
+    }
+  });
+});
+
+describe("exportDiagnosticBundle", () => {
+  test("refuses offline/browser-only mode before touching any frame DOM", async () => {
+    tabsById = [{ id: 42, url: "https://acme.wd5.myworkdayjobs.com/en-US/Careers/apply" }];
+    tabSent.length = 0;
+    nativeReply = undefined;
+    try {
+      const r = await ask({ type: "exportDiagnosticBundle", tabId: 42 });
+      expect(r.replies[0]).toMatchObject({ code: "offline" });
+      expect(tabSent).toEqual([]);
+    } finally {
+      tabsById = [];
+    }
+  });
+
+  test("reloads disabledHosts fresh from Mac app and refuses disabled host without asking frame DOM", async () => {
+    const host = "disabled.wd5.myworkdayjobs.com";
+    tabsById = [{ id: 43, url: `https://${host}/en-US/Careers/apply` }];
+    tabSent.length = 0;
+    let getCount = 0;
+    nativeReply = msg => {
+      const op = (msg as { op?: string }).op;
+      if (op === "ping") return { ok: true, protocol: 1, rev: Math.max(1, getCount) };
+      if (op === "get") {
+        getCount++;
+        return {
+          rev: getCount,
+          bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: getCount === 1 ? [] : [host] } },
+        };
+      }
+      return { ok: true };
+    };
+    try {
+      local = {};
+      await ask({ type: "resetHome" });
+      // Warm cache with empty disabledHosts.
+      await ask({ type: "getBank", fresh: true });
+      const before = getCount;
+      // Export must do a fresh read (getCount -> before + 1) and refuse before calling captureDiagnostic.
+      const r = await ask({ type: "exportDiagnosticBundle", tabId: 43 });
+      expect(getCount).toBe(before + 1);
+      expect(r.replies[0]).toMatchObject({ code: "disabled" });
+      expect(tabSent).toEqual([]);
+    } finally {
+      nativeReply = undefined;
+      tabsById = [];
+    }
+  });
+
+  test("chunks capture payload to native host and returns local bundle path on success", async () => {
+    tabsById = [{ id: 44, url: "https://acme.wd5.myworkdayjobs.com/en-US/Careers/apply" }];
+    tabSent.length = 0;
+    nativeSent.length = 0;
+    const chunksSeen: string[] = [];
+    nativeReply = msg => {
+      const op = (msg as { op?: string }).op;
+      if (op === "ping") return { ok: true, protocol: 1, rev: 1 };
+      if (op === "get") {
+        return { rev: 1, bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } } };
+      }
+      if (op === "diagnosticBundleChunk") {
+        chunksSeen.push(String((msg as { chunk?: string }).chunk ?? ""));
+        return { ok: true };
+      }
+      if (op === "diagnosticBundleFinish") {
+        return { ok: true, dir: "/tmp/support-bundle-20261219T000000Z", files: ["support-bundle.json", "fixture.html"] };
+      }
+      return { ok: true };
+    };
+    tabReply = () => ({
+      version: 1,
+      portal: "workday",
+      host: "acme.wd5.myworkdayjobs.com",
+      captured_at: "2026-12-19T00:00:00Z",
+      html: "<!DOCTYPE html><html><body><label>First Name</label><input id=\"fn\"></body></html>",
+      inventory: [{ kind: "text", widget: "native", cls: "standard", label: "First Name", name: "", automationId: "", autocomplete: "", required: false, options: 0 }],
+    });
+    try {
+      local = {};
+      await ask({ type: "resetHome" });
+      await ask({ type: "frameReady" }, { tab: { id: 44, url: "https://acme.wd5.myworkdayjobs.com/en-US/Careers/apply" }, frameId: 0, url: "https://acme.wd5.myworkdayjobs.com/en-US/Careers/apply" });
+      const r = await ask({ type: "exportDiagnosticBundle", tabId: 44 });
+      expect(r.replies[0]).toMatchObject({ ok: true, dir: "/tmp/support-bundle-20261219T000000Z" });
+      expect(chunksSeen.length).toBe(1);
+      const parsed = JSON.parse(chunksSeen.join(""));
+      expect(parsed.version).toBe(1);
+      expect(parsed.portal).toBe("workday");
+      expect(nativeSent.some(m => (m as { op?: string }).op === "diagnosticBundleFinish")).toBe(true);
+    } finally {
+      nativeReply = undefined;
       tabReply = () => undefined;
       tabsById = [];
     }
