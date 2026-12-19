@@ -235,7 +235,7 @@ func TestPlattHeldOutGateAcceptsAndRefuses(t *testing.T) {
 	// Overconfident backend (claims 0.95, right 60% of the time): calibration
 	// must beat baseline on both held-out Brier and log-loss.
 	var over []PlattSample
-	for i := range 160 {
+	for i := range 240 {
 		over = append(over, PlattSample{
 			Key:     posting.Key(fmt.Sprintf("gh:over:%03d", i)),
 			Slot:    "role_fit",
@@ -323,7 +323,7 @@ func TestPlattFallbackRejectsSlotDegradationAndKeepsPostingSplitTogether(t *test
 	for i := range 140 {
 		k := posting.Key(fmt.Sprintf("gh:ok:%03d", i))
 		aligned = append(aligned, PlattSample{Key: k, Slot: "role_fit", P: 0.95, HasP: true, Correct: i%2 == 0})
-		if i < 60 {
+		if i < 90 {
 			aligned = append(aligned, PlattSample{Key: k, Slot: "sponsorship", P: 0.95, HasP: true, Correct: i%2 == 0})
 		}
 	}
