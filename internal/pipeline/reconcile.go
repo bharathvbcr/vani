@@ -465,13 +465,28 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				return s, err
 			}
 			s.Redated++
-		case rec.Status != posting.Dropped && refreshFields(rec.Posting, relist):
-			// Same content with other display fields (an adapter that learned
-			// a posting's other places or its remote flag): the stored posting
-			// takes them and keeps its status and annotations, as a re-render
-			// does. The title stays, being what triage and the title rules
-			// read; a title-only change waits for the text to change.
+		case rec.Status != posting.Dropped && refreshTriageFields(rec.Posting, relist):
+			// Same content with a changed triage-input field (Location beyond
+			// cosmetic whitespace/case, or Remote): clear stale triage.*
+			// annotations and return the posting to Live so it is re-triaged
+			// under the new location. The title stays, waiting for the text to
+			// change.
 			relist.Title = rec.Posting.Title
+			e := ledger.Event{V: ledger.SchemaVersion, At: now, SeenAt: now, Key: p.Key, Status: posting.Live, Posting: &relist,
+				Annotations: clearTriageAnnotations(rec.Annotations), Reason: "refreshed"}
+			clearLegacyScrapeSeenAt(&e, rec)
+			if err := l.Append(ctx, e); err != nil {
+				return s, err
+			}
+			s.Refreshed++
+		case rec.Status != posting.Dropped && refreshDisplayFields(rec.Posting, relist):
+			// Same content with other display-only fields (Department, URL,
+			// ApplyURL, Company, Form): the stored posting takes them and keeps
+			// its status and annotations, as a re-render does. Title and
+			// Location stay (Location only differed in cosmetic whitespace/case)
+			// so standing triage.*_sha256 bindings stay exact.
+			relist.Title = rec.Posting.Title
+			relist.Location = rec.Posting.Location
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, SeenAt: now, Key: p.Key, Status: rec.Status, Posting: &relist,
 				Reason: "refreshed"}
 			clearLegacyScrapeSeenAt(&e, rec)
@@ -641,17 +656,38 @@ func relisted(stored, listed posting.Posting, full bool) posting.Posting {
 	return out
 }
 
-// refreshFields reports whether relist, a same-content relisting, changes a
-// display field of stored: where the posting is (Location, Remote), how it is
-// filed and reached (Department, URL, ApplyURL) and whose it is (Company, a
-// board's configured name), and what its application form asks (Form: a form
-// read for the first time, or one that changed). Not compared: Title (triage
-// and the title drop rules read it), PostedAt (never moved), UpdatedAt and
-// SeenAt (they move on every re-save and run, and would write an event each
-// time).
-func refreshFields(stored, relist posting.Posting) bool {
-	return stored.Location != relist.Location || stored.Remote != relist.Remote ||
-		stored.Department != relist.Department || stored.URL != relist.URL ||
+// clearTriageAnnotations returns a map that deletes all triage.* annotations
+// from a, or nil when none are present.
+func clearTriageAnnotations(a map[string]string) map[string]string {
+	var out map[string]string
+	for k := range a {
+		if strings.HasPrefix(k, ledger.AnnTriagePrefix) {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[k] = ""
+		}
+	}
+	return out
+}
+
+// refreshTriageFields reports whether relist, a same-content relisting, changes
+// a triage-input field of stored: Location (beyond cosmetic whitespace or case)
+// or Remote.
+func refreshTriageFields(stored, relist posting.Posting) bool {
+	return normText(stored.Location) != normText(relist.Location) || stored.Remote != relist.Remote
+}
+
+// refreshDisplayFields reports whether relist, a same-content relisting, changes
+// a display-only field of stored that triage does not read: how it is filed and
+// reached (Department, URL, ApplyURL), whose it is (Company, a board's
+// configured name), and what its application form asks (Form: a form read for
+// the first time, or one that changed). Not compared: Location and Remote
+// (handled by refreshTriageFields), Title (triage and the title drop rules read
+// it), PostedAt (never moved), UpdatedAt and SeenAt (they move on every re-save
+// and run, and would write an event each time).
+func refreshDisplayFields(stored, relist posting.Posting) bool {
+	return stored.Department != relist.Department || stored.URL != relist.URL ||
 		stored.ApplyURL != relist.ApplyURL || stored.Company != relist.Company ||
 		!stored.Form.Equal(relist.Form)
 }

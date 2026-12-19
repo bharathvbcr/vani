@@ -454,3 +454,184 @@ func TestWiredEscalationDomainFitAndCategory(t *testing.T) {
 		t.Fatalf("escalation asked unexpected slots:\n%s", bodies[0])
 	}
 }
+
+// After an escalation outage or max_per_run cap on posting 1, posting 2 (an
+// identical posting) reuses the primary reading from ReadCache (zero extra
+// primary calls) and still invokes the escalation tier independently.
+func TestWiredEscalationRunsOnReadCacheHitAfterOutageOrCap(t *testing.T) {
+	t.Run("after escalation failure in same run", func(t *testing.T) {
+		cfg := anthropicConfig(t)
+		t.Setenv("OPENROUTER_API_KEY", "test-not-a-real-key")
+		cfg.Decide.OpenRouterModel = "liquid/d1-ultra"
+		cfg.LLM.TriageModel = "claude-haiku-5-5"
+		cfg.Decide.Escalate = &config.Escalate{Enabled: true}
+		cfg.DropRules = []config.DropRule{{Slot: "role_fit", Values: []string{"mismatch_domain"}, MinOpenRouterProb: 0.9}}
+		if err := cfg.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		var jevCalls atomic.Int64
+		jev := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			jevCalls.Add(1)
+			_, _ = w.Write([]byte(jevAt(map[string]float64{"role_fit": 0.3})))
+		}))
+		t.Cleanup(jev.Close)
+
+		// First Claude call fails with a non-retryable 400 so posting 1 records
+		// an Unavailable shadow; second succeeds with mismatch_domain.
+		var claudeCalls atomic.Int64
+		okURL, _ := sseMessages(t, triageReply(map[string]string{"role_fit": "mismatch_domain"}))
+		client := &http.Client{}
+		claudeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if claudeCalls.Add(1) == 1 {
+				http.Error(w, "temporary outage", http.StatusBadRequest)
+				return
+			}
+			req, err := http.NewRequestWithContext(r.Context(), r.Method, okURL+r.URL.RequestURI(), r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			req.Header = r.Header.Clone()
+			resp, err := client.Do(req)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			defer resp.Body.Close()
+			for k, vs := range resp.Header {
+				for _, v := range vs {
+					w.Header().Add(k, v)
+				}
+			}
+			w.WriteHeader(resp.StatusCode)
+			var buf [4096]byte
+			for {
+				n, rerr := resp.Body.Read(buf[:])
+				if n > 0 {
+					_, _ = w.Write(buf[:n])
+				}
+				if rerr != nil {
+					break
+				}
+			}
+		}))
+		t.Cleanup(claudeSrv.Close)
+		t.Setenv("ANTHROPIC_BASE_URL", claudeSrv.URL)
+
+		w := &wired{cfg: cfg, stateDir: t.TempDir(), warn: os.Stderr, backendErrs: newBackendErrors()}
+		r, err := w.runner(context.Background(), rewriteDoer{jev})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := newEventLedger()
+		for _, k := range []posting.Key{"gh:acme:1", "gh:acme:2"} {
+			if err := l.Append(context.Background(), liveEvent(k)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.Ledger = l
+
+		if err := r.Advance(context.Background(), "gh:acme:1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Advance(context.Background(), "gh:acme:2"); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := jevCalls.Load(); got != 1 {
+			t.Fatalf("primary OpenRouter called %d times, want 1 (posting 2 must hit ReadCache)", got)
+		}
+		if got := claudeCalls.Load(); got < 2 {
+			t.Fatalf("escalation Claude called %d times, want >= 2 (posting 2 must still invoke escalation)", got)
+		}
+		rec2, _ := l.Get("gh:acme:2")
+		if rec2.Status == posting.Dropped {
+			t.Fatalf("Rule 7 violated: escalation shadow dropped posting 2: %+v", rec2)
+		}
+		if rec2.Annotations[pipeline.AnnTriageInheritedFrom] != "gh:acme:1" {
+			t.Fatalf("posting 2 did not inherit from gh:acme:1: %v", rec2.Annotations)
+		}
+		if rec2.Annotations["triage.role_fit.shadow"] != "mismatch_domain" ||
+			rec2.Annotations["triage.role_fit.shadow_reading"] != "answered" ||
+			rec2.Annotations["triage.role_fit.shadow_backend"] != "escalate" {
+			t.Fatalf("posting 2 missing escalation shadow: %v", rec2.Annotations)
+		}
+	})
+
+	t.Run("after max_per_run cap on prior run", func(t *testing.T) {
+		// Run 1: max_per_run=1 is spent by gh:acme:0, so gh:acme:1 gets primary only (no shadow).
+		// Run 2 (fresh runner & ReadCache seeded from ledger): gh:acme:2 hits ReadCache for
+		// primary reading and still invokes escalation.
+		cfg := anthropicConfig(t)
+		t.Setenv("OPENROUTER_API_KEY", "test-not-a-real-key")
+		cfg.Decide.OpenRouterModel = "liquid/d1-ultra"
+		cfg.LLM.TriageModel = "claude-haiku-5-5"
+		maxOne := 1
+		cfg.Decide.Escalate = &config.Escalate{Enabled: true, MaxPerRun: &maxOne}
+		if err := cfg.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		var jevCalls atomic.Int64
+		jev := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			jevCalls.Add(1)
+			_, _ = w.Write([]byte(jevAt(map[string]float64{"role_fit": 0.3})))
+		}))
+		t.Cleanup(jev.Close)
+		claudeURL, bodies := sseMessages(t, triageReply(map[string]string{"role_fit": "mismatch_domain"}))
+		t.Setenv("ANTHROPIC_BASE_URL", claudeURL)
+
+		l := newEventLedger()
+		ev0 := liveEvent("gh:acme:0")
+		ev0.Posting.Title = "Different Role"
+		for _, ev := range []ledger.Event{ev0, liveEvent("gh:acme:1"), liveEvent("gh:acme:2")} {
+			if err := l.Append(context.Background(), ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Run 1: gh:acme:0 spends the single escalation slot; gh:acme:1 hits cap.
+		w1 := &wired{cfg: cfg, stateDir: t.TempDir(), warn: os.Stderr, backendErrs: newBackendErrors()}
+		r1, err := w1.runner(context.Background(), rewriteDoer{jev})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r1.Ledger = l
+		if err := r1.Advance(context.Background(), "gh:acme:0"); err != nil {
+			t.Fatal(err)
+		}
+		if err := r1.Advance(context.Background(), "gh:acme:1"); err != nil {
+			t.Fatal(err)
+		}
+		if len(*bodies) != 1 {
+			t.Fatalf("run 1: %d Claude calls, want 1", len(*bodies))
+		}
+		rec1, _ := l.Get("gh:acme:1")
+		if rec1.Annotations["triage.role_fit.shadow"] != "" {
+			t.Fatalf("run 1: gh:acme:1 should have no shadow after cap: %v", rec1.Annotations)
+		}
+
+		// Run 2: fresh runner seeds ReadCache from ledger; gh:acme:2 reuses primary and escalates.
+		w2 := &wired{cfg: cfg, stateDir: t.TempDir(), warn: os.Stderr, backendErrs: newBackendErrors()}
+		r2, err := w2.runner(context.Background(), rewriteDoer{jev})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r2.Ledger = l
+		if err := r2.Advance(context.Background(), "gh:acme:2"); err != nil {
+			t.Fatal(err)
+		}
+		if got := jevCalls.Load(); got != 2 {
+			t.Fatalf("primary OpenRouter called %d times, want 2 (gh:acme:2 must hit ReadCache)", got)
+		}
+		if len(*bodies) != 2 {
+			t.Fatalf("run 2: %d total Claude calls, want 2 (gh:acme:2 must invoke escalation)", len(*bodies))
+		}
+		rec2, _ := l.Get("gh:acme:2")
+		if rec2.Annotations[pipeline.AnnTriageInheritedFrom] != "gh:acme:1" {
+			t.Fatalf("gh:acme:2 did not inherit from gh:acme:1: %v", rec2.Annotations)
+		}
+		if rec2.Annotations["triage.role_fit.shadow"] != "mismatch_domain" {
+			t.Fatalf("gh:acme:2 missing escalation shadow: %v", rec2.Annotations)
+		}
+	})
+}

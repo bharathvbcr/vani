@@ -32,6 +32,10 @@ type Funnel struct {
 	// is never a gate: a failed score does not stop triage, and a low or zero
 	// coverage does not drop or skip anything.
 	ScoreFirst bool
+	// Escalate, when non-nil, runs the escalation tier against a primary
+	// reading served from Cache. It only ever adds to Answer.Shadow and never
+	// alters primary Slots or DropPolicy verdicts (Rule 7).
+	Escalate func(ctx context.Context, p posting.Posting, ans decide.Answer) decide.Answer
 }
 
 // readResult is the outcome of the triage step for one live posting.
@@ -166,6 +170,9 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 			// policy (the description guarding a staff_plus reading); an answer it
 			// would now call unsure or partial-outage is asked afresh.
 			if st, reason, _ := r.Policy.evaluate(cached, p.Description); st != posting.Unsure && len(partialOutageSlots(cached)) == 0 {
+				if r.Escalate != nil {
+					cached = r.Escalate(ctx, p, cached)
+				}
 				ann := triageAnnotations(cached)
 				ann[AnnTriageInheritedFrom] = string(from)
 				ann[AnnTriageModel] = r.ModelID
