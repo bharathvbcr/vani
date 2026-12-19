@@ -1,0 +1,47 @@
+<!-- Synthetic multi-section Greenhouse application form fixture (job-boards.greenhouse.io). Script-free, zero personal data. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Corp - Senior Engineer - Greenhouse</title>
+</head>
+<body>
+  <div id="app_body">
+    <h1>Senior Software Engineer</h1>
+    <form id="application_form" class="application--form" action="#" method="post">
+      <div class="field">
+        <label for="gh-first">First Name</label>
+        <input id="gh-first" name="first_name" type="text" autocomplete="given-name" value="">
+      </div>
+      <div class="field">
+        <label for="gh-last">Last Name</label>
+        <input id="gh-last" name="last_name" type="text" autocomplete="family-name" value="">
+      </div>
+      <div class="field">
+        <label for="gh-email">Email</label>
+        <input id="gh-email" name="email" type="email" autocomplete="email" value="">
+      </div>
+
+      <section class="employment--container" id="gh-work-section">
+        <h3>Work Experience</h3>
+        <div class="employment--form" id="gh-work-entry-1">
+          <div><button type="button" class="remove-employment">Remove</button></div>
+          <div>
+            <div><label for="work_1--jobTitle">Job Title</label><input id="work_1--jobTitle" name="work_1_jobTitle" type="text" value=""></div>
+            <div><label for="work_1--location">Location</label><input id="work_1--location" name="work_1_location" type="text" value=""></div>
+            <div><label for="work_1--description">Description</label><textarea id="work_1--description" name="work_1_description"></textarea></div>
+          </div>
+        </div>
+        <button type="button" class="add-another-button" data-eval-widget='{"kind":"repeater","sectionSelector":".employment--container","entryClass":"employment--form","entryIdPrefix":"gh-work-entry-","deleteClass":"remove-employment","deleteText":"Remove","entryPrefix":"work","uniqueNames":true,"fields":[{"name":"jobTitle","label":"Job Title","tag":"input","type":"text"},{"name":"location","label":"Location","tag":"input","type":"text"},{"name":"description","label":"Description","tag":"textarea"}]}'>Add Another</button>
+      </section>
+
+      <section class="education--container" id="gh-edu-section">
+        <h3>Education</h3>
+        <button type="button" class="add-another-button" data-eval-widget='{"kind":"repeater","sectionSelector":".education--container","entryClass":"education--form","entryIdPrefix":"gh-edu-entry-","deleteClass":"remove-education","deleteText":"Remove","entryPrefix":"edu","uniqueNames":true,"fields":[{"name":"school","label":"School","tag":"input","type":"text"},{"name":"location","label":"Location","tag":"input","type":"text"},{"name":"description","label":"Description","tag":"textarea"}]}'>Add Education</button>
+      </section>
+
+      <button type="submit" id="submit_app">Submit Application</button>
+    </form>
+  </div>
+</body>
+</html>

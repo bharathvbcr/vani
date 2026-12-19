@@ -493,8 +493,9 @@ export const WIDGET_SHIM_JS = `(() => {
     }
   }
 
-  function buildRepeaterField(prefix, f) {
+  function buildRepeaterField(prefix, f, uniqueNames) {
     const fid = prefix + "--" + f.name;
+    const fname = uniqueNames ? (prefix + "_" + f.name) : f.name;
     const tag = f.tag || "input";
     const wrap = document.createElement("div");
     wrap.setAttribute("data-automation-id", "formField-" + f.name);
@@ -529,7 +530,7 @@ export const WIDGET_SHIM_JS = `(() => {
       const inp = document.createElement("input");
       inp.type = "checkbox";
       inp.id = fid;
-      inp.name = f.name;
+      inp.name = fname;
       const lbl = document.createElement("label");
       lbl.setAttribute("for", fid);
       lbl.textContent = f.label;
@@ -546,7 +547,7 @@ export const WIDGET_SHIM_JS = `(() => {
     if (tag === "textarea") {
       const ta = document.createElement("textarea");
       ta.id = fid;
-      ta.name = f.name;
+      ta.name = fname;
       wrap.appendChild(ta);
     } else if (tag === "listbox") {
       const btn = document.createElement("button");
@@ -561,7 +562,7 @@ export const WIDGET_SHIM_JS = `(() => {
       const inp = document.createElement("input");
       inp.type = f.type || "text";
       inp.id = fid;
-      inp.name = f.name;
+      inp.name = fname;
       if (f.required) inp.required = true;
       wrap.appendChild(inp);
     }
@@ -571,34 +572,51 @@ export const WIDGET_SHIM_JS = `(() => {
   function hydrateRepeater(addBtn, desc) {
     if (HYDRATED.has(addBtn)) return;
     HYDRATED.add(addBtn);
-    const group = addBtn.closest('[role="group"]');
+    const secSel = desc.sectionSelector || '[role="group"]';
+    const group = addBtn.closest(secSel);
     if (!group) return;
     const slug = desc.sectionSlug || "Work-Experience";
     const sectionName = desc.sectionName || "Work Experience";
     const entryPrefix = desc.entryPrefix || "workExperience";
     const fields = Array.isArray(desc.fields) ? desc.fields : [];
-    let count = group.querySelectorAll('[role="group"][aria-labelledby$="-panel"]').length;
+    const customEntry = Boolean(desc.entryClass || desc.entryAttrs);
+    const entrySel = desc.entrySelector || (desc.entryClass ? "." + desc.entryClass : '[role="group"][aria-labelledby$="-panel"]');
+    let count = group.querySelectorAll(entrySel).length;
 
     addBtn.addEventListener("click", () => {
       setTimeout(() => {
         count++;
-        const panelId = slug + "-" + count + "-panel";
         const entry = document.createElement("div");
-        entry.setAttribute("role", "group");
-        entry.setAttribute("aria-labelledby", panelId);
         const header = document.createElement("div");
-        const h5 = document.createElement("h5");
-        h5.id = panelId;
-        h5.textContent = sectionName + " " + count;
         const del = document.createElement("button");
         del.type = "button";
-        del.textContent = "Delete";
+        del.textContent = desc.deleteText || "Delete";
         del.addEventListener("click", () => { setTimeout(() => entry.remove(), 25); });
-        header.appendChild(h5);
-        header.appendChild(del);
+        if (customEntry) {
+          if (desc.entryClass) entry.className = desc.entryClass;
+          if (desc.entryAttrs && typeof desc.entryAttrs === "object") {
+            for (const [k, v] of Object.entries(desc.entryAttrs)) entry.setAttribute(k, String(v));
+          }
+          entry.id = (desc.entryIdPrefix || (slug + "-entry-")) + count;
+          if (desc.deleteClass) del.className = desc.deleteClass;
+          if (desc.deleteAttrs && typeof desc.deleteAttrs === "object") {
+            for (const [k, v] of Object.entries(desc.deleteAttrs)) del.setAttribute(k, String(v));
+          }
+          header.appendChild(del);
+        } else {
+          const panelId = slug + "-" + count + "-panel";
+          entry.setAttribute("role", "group");
+          entry.setAttribute("aria-labelledby", panelId);
+          const h5 = document.createElement("h5");
+          h5.id = panelId;
+          h5.textContent = sectionName + " " + count;
+          header.appendChild(h5);
+          header.appendChild(del);
+        }
         const body = document.createElement("div");
-        const prefix = entryPrefix + "-" + count;
-        for (const f of fields) body.appendChild(buildRepeaterField(prefix, f));
+        const prefix = entryPrefix + "_" + count;
+        const fieldPrefix = desc.uniqueNames ? prefix : (entryPrefix + "-" + count);
+        for (const f of fields) body.appendChild(buildRepeaterField(fieldPrefix, f, desc.uniqueNames === true));
         entry.appendChild(header);
         entry.appendChild(body);
         group.insertBefore(entry, addBtn);

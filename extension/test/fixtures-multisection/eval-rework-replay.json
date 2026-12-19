@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "note": "Empty rework replay for deterministic multi-section repeating evaluation.",
+  "portals": {
+    "greenhouse": { "fields": [] },
+    "smartrecruiters": { "fields": [] },
+    "workday": { "fields": [] }
+  }
+}

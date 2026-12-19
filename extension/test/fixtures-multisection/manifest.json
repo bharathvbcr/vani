@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "fixtures": [
+    {
+      "portal": "greenhouse",
+      "file": "greenhouse-multisection.html",
+      "host": "job-boards.greenhouse.io",
+      "capturedAt": "2026-12-19",
+      "sanitizedBy": "synthetic",
+      "domFingerprint": "multisection-greenhouse-v1"
+    },
+    {
+      "portal": "smartrecruiters",
+      "file": "smartrecruiters-multisection.html",
+      "host": "jobs.smartrecruiters.com",
+      "capturedAt": "2026-12-19",
+      "sanitizedBy": "synthetic",
+      "domFingerprint": "multisection-smartrecruiters-v1"
+    },
+    {
+      "portal": "workday",
+      "file": "workday-myworkday-multisection.html",
+      "host": "tenant.myworkday.com",
+      "capturedAt": "2026-12-19",
+      "sanitizedBy": "synthetic",
+      "domFingerprint": "multisection-myworkday-v1"
+    }
+  ]
+}

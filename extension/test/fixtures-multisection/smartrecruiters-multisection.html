@@ -1,0 +1,47 @@
+<!-- Synthetic multi-section SmartRecruiters application form fixture (jobs.smartrecruiters.com). Script-free, zero personal data. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Corp - Platform Engineer - SmartRecruiters</title>
+</head>
+<body>
+  <div class="sr-application-shell" data-smartrecruiters="true">
+    <h1>Platform Engineer</h1>
+    <form id="sr-application-form" class="sr-form" action="#" method="post">
+      <div class="sr-field">
+        <label for="sr-first">First Name</label>
+        <input id="sr-first" name="firstName" type="text" autocomplete="given-name" value="">
+      </div>
+      <div class="sr-field">
+        <label for="sr-last">Last Name</label>
+        <input id="sr-last" name="lastName" type="text" autocomplete="family-name" value="">
+      </div>
+      <div class="sr-field">
+        <label for="sr-email">Email</label>
+        <input id="sr-email" name="email" type="email" autocomplete="email" value="">
+      </div>
+
+      <section data-test="experience-section" id="sr-work-section">
+        <h3>Work Experience</h3>
+        <button type="button" data-test="add-experience" data-eval-widget='{"kind":"repeater","sectionSelector":"[data-test=\"experience-section\"]","entrySelector":"[data-test=\"experience-entry\"]","entryAttrs":{"data-test":"experience-entry"},"entryIdPrefix":"sr-work-entry-","deleteAttrs":{"data-test":"delete-experience"},"deleteText":"Delete","entryPrefix":"work","uniqueNames":true,"fields":[{"name":"jobTitle","label":"Job Title","tag":"input","type":"text"},{"name":"location","label":"Location","tag":"input","type":"text"},{"name":"description","label":"Description","tag":"textarea"}]}'>Add Experience</button>
+      </section>
+
+      <section data-test="education-section" id="sr-edu-section">
+        <h3>Education</h3>
+        <div data-test="education-entry" id="sr-edu-entry-1">
+          <div><button type="button" data-test="delete-education">Delete</button></div>
+          <div>
+            <div><label for="edu_1--school">School</label><input id="edu_1--school" name="edu_1_school" type="text" value=""></div>
+            <div><label for="edu_1--location">Location</label><input id="edu_1--location" name="edu_1_location" type="text" value=""></div>
+            <div><label for="edu_1--description">Description</label><textarea id="edu_1--description" name="edu_1_description"></textarea></div>
+          </div>
+        </div>
+        <button type="button" data-test="add-education" data-eval-widget='{"kind":"repeater","sectionSelector":"[data-test=\"education-section\"]","entrySelector":"[data-test=\"education-entry\"]","entryAttrs":{"data-test":"education-entry"},"entryIdPrefix":"sr-edu-entry-","deleteAttrs":{"data-test":"delete-education"},"deleteText":"Delete","entryPrefix":"edu","uniqueNames":true,"fields":[{"name":"school","label":"School","tag":"input","type":"text"},{"name":"location","label":"Location","tag":"input","type":"text"},{"name":"description","label":"Description","tag":"textarea"}]}'>Add Education</button>
+      </section>
+
+      <button type="submit" id="sr-submit">Submit Application</button>
+    </form>
+  </div>
+</body>
+</html>

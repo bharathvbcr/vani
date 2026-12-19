@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "portal": "smartrecruiters",
+  "fixture": "smartrecruiters-multisection.html",
+  "host": "jobs.smartrecruiters.com",
+  "fields": [
+    { "match_name": "firstName", "match_label": "First Name", "category": "personal", "expected": ["Alex"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "lastName", "match_label": "Last Name", "category": "personal", "expected": ["Sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "email", "match_label": "Email", "category": "personal", "expected": ["alex.sample@example.invalid"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "work_1_jobTitle", "match_label": "Work Experience Job Title", "category": "standard", "expected": ["Staff Software Engineer"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "work_1_location", "match_label": "Work Experience Location", "category": "standard", "expected": ["Austin, TX"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "work_1_description", "match_label": "Work Experience Description", "category": "standard", "expected": ["Distributed systems engineering"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "work_2_jobTitle", "match_label": "Work Experience Job Title (vani section 2)", "category": "standard", "expected": ["Senior Software Engineer"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "work_2_location", "match_label": "Work Experience Location (vani section 2)", "category": "standard", "expected": ["Seattle, WA"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "work_2_description", "match_label": "Work Experience Description (vani section 2)", "category": "standard", "expected": ["Backend platform services"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "edu_1_school", "match_label": "Education School", "category": "standard", "expected": ["Example State University"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "edu_1_location", "match_label": "Education Location", "category": "standard", "expected": ["Boston, MA"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "edu_1_description", "match_label": "Education Description", "category": "standard", "expected": ["M.S. Computer Science"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "edu_2_school", "match_label": "Education School (vani section 2)", "category": "standard", "expected": ["Sample Institute of Technology"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "edu_2_location", "match_label": "Education Location (vani section 2)", "category": "standard", "expected": ["Cambridge, MA"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "match_name": "edu_2_description", "match_label": "Education Description (vani section 2)", "category": "standard", "expected": ["B.S. Computer Engineering"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" }
+  ]
+}
