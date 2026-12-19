@@ -118,9 +118,46 @@ func TestScorecardFormattingAndDeltas(t *testing.T) {
 	}
 
 	md := sc.Markdown()
-	for _, want := range []string{"(FAIL)", "drop_recall", "role_fit_brier", "## Breached Gates", "egress.Doer"} {
+	for _, want := range []string{"(FAIL)", "drop_recall", "role_fit_brier", "## Breached Gates", "egress.Doer", "95% CI", "SampleN"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("Markdown() missing %q:\n%s", want, md)
 		}
+	}
+}
+
+func TestScorecardSchemaV2ConfidenceIntervals(t *testing.T) {
+	if harness.ScorecardSchemaVersion != 2 {
+		t.Fatalf("ScorecardSchemaVersion = %d, want 2", harness.ScorecardSchemaVersion)
+	}
+	lo, hi := 0.5655, 1.0
+	m := harness.NewFloorMetric("listing_prefilter", "prefilter_recall", 1.0, 1.0, "5/5")
+	m.CILo = &lo
+	m.CIHi = &hi
+	m.SampleN = 5
+	m.CIMethod = "wilson"
+
+	sc := harness.Scorecard{
+		SuiteName: "ci-unit-suite",
+		Stages:    []harness.StageResult{{Name: "listing_prefilter", Metrics: []harness.MetricResult{m}}},
+	}
+	sc.Finalize()
+	if !sc.Passed {
+		t.Fatal("Scorecard.Passed = false, want true (gating must remain on scalar Value vs Threshold)")
+	}
+	raw, err := sc.JSON()
+	if err != nil {
+		t.Fatalf("Scorecard.JSON: %v", err)
+	}
+	var decoded harness.Scorecard
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	got := decoded.Stages[0].Metrics[0]
+	if got.CILo == nil || got.CIHi == nil || *got.CILo != lo || *got.CIHi != hi || got.SampleN != 5 || got.CIMethod != "wilson" {
+		t.Fatalf("decoded CI fields = %+v, want [%.4f, %.4f] n=5 method=wilson", got, lo, hi)
+	}
+	md := sc.Markdown()
+	if !strings.Contains(md, "[0.5655, 1.0000]") {
+		t.Errorf("Markdown() missing formatted CI:\n%s", md)
 	}
 }

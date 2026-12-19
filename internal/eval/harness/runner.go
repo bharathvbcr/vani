@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/digest"
 	"github.com/bharathvbcr/Vani/internal/eval"
@@ -72,6 +73,10 @@ func Run(ctx context.Context, suite Suite, opts RunOptions) (Scorecard, error) {
 		DisableProductionSignals: opts.DisableProductionSignals,
 	}
 
+	// Stage 0: Listing-time prefiltering through DropPolicy.ListedDropsFor and PrefilterSample.
+	st0 := runStage0ListingPrefilter(suite)
+	sc.Stages = append(sc.Stages, st0)
+
 	// Stage 1: Triage replay through MockTransport + egress.Doer.
 	st1, wireStats, err := runStage1TriageReplay(ctx, suite)
 	if err != nil {
@@ -113,6 +118,109 @@ func Run(ctx context.Context, suite Suite, opts RunOptions) (Scorecard, error) {
 
 	sc.Finalize()
 	return sc, nil
+}
+
+// runStage0ListingPrefilter evaluates listing-time prefiltering through
+// pipeline.DropPolicy.ListedDropsFor and records dropped rows into an in-memory
+// pipeline.PrefilterSample. Production eval.BuildDropRecall remains unchanged.
+func runStage0ListingPrefilter(suite Suite) StageResult {
+	const stageName = "listing_prefilter"
+	st := StageResult{Name: stageName}
+
+	policy, _ := buildTriagePolicies(suite)
+	perWeek := max(pipeline.DefaultPrefilterSamplePerWeek, len(suite.PrefilterListings))
+	sample := pipeline.NewPrefilterSample(perWeek)
+	week := eval.WeekSeed(stage1FixedNow)
+
+	wantedTotal, wantedKept := 0, 0
+	expectedDropTotal, expectedDropHit := 0, 0
+	droppedKeys := make(map[posting.Key]bool)
+
+	for _, item := range suite.PrefilterListings {
+		ats := item.ATS
+		if ats == "" {
+			ats = posting.Greenhouse
+		}
+		post := posting.Posting{
+			ATS:      ats,
+			Company:  item.Company,
+			Title:    item.Title,
+			Location: item.Location,
+			Remote:   item.Remote,
+		}
+		dropFn := policy.ListedDropsFor(item.Caps, func(p posting.Posting, rule string) {
+			sample.Note(p, rule, week, stage1FixedNow)
+		})
+		dropped := dropFn != nil && dropFn(post)
+
+		if item.WouldApply == "yes" || item.WouldApply == "maybe" {
+			wantedTotal++
+			if !dropped {
+				wantedKept++
+			}
+		}
+		if item.ExpectedDrop {
+			expectedDropTotal++
+			if dropped {
+				expectedDropHit++
+			}
+		}
+		if dropped {
+			droppedKeys[pipeline.PrefilterKey(post)] = true
+		}
+	}
+
+	recallFloor := suite.Thresholds.MinPrefilterRecall
+	if recallFloor == 0 {
+		recallFloor = 1.0
+	}
+	recallVal := 0.0
+	if wantedTotal > 0 {
+		recallVal = float64(wantedKept) / float64(wantedTotal)
+	}
+	st.Metrics = append(st.Metrics, NewFloorMetric(
+		stageName, "prefilter_recall", recallVal, recallFloor,
+		fmt.Sprintf("%d/%d wanted listings kept before ledger", wantedKept, wantedTotal),
+	).WithWilsonCI(wantedKept, wantedTotal))
+
+	dropFloor := suite.Thresholds.MinPrefilterExpectedDrop
+	if dropFloor == 0 {
+		dropFloor = 1.0
+	}
+	dropVal := 0.0
+	if expectedDropTotal > 0 {
+		dropVal = float64(expectedDropHit) / float64(expectedDropTotal)
+	}
+	st.Metrics = append(st.Metrics, NewFloorMetric(
+		stageName, "prefilter_expected_drop_rate", dropVal, dropFloor,
+		fmt.Sprintf("%d/%d expected prefilter drops matched", expectedDropHit, expectedDropTotal),
+	).WithWilsonCI(expectedDropHit, expectedDropTotal))
+
+	rows, seen := sample.Week(week)
+	capturedKeys := make(map[posting.Key]bool, len(rows))
+	for _, r := range rows {
+		capturedKeys[r.Key] = true
+	}
+	capturedCount := 0
+	for k := range droppedKeys {
+		if capturedKeys[k] {
+			capturedCount++
+		}
+	}
+	captureFloor := suite.Thresholds.MinPrefilterAuditCapture
+	if captureFloor == 0 {
+		captureFloor = 1.0
+	}
+	captureVal := 0.0
+	if len(droppedKeys) > 0 {
+		captureVal = float64(capturedCount) / float64(len(droppedKeys))
+	}
+	st.Metrics = append(st.Metrics, NewFloorMetric(
+		stageName, "prefilter_audit_capture_rate", captureVal, captureFloor,
+		fmt.Sprintf("%d/%d dropped listings captured in PrefilterSample (seen=%d)", capturedCount, len(droppedKeys), seen),
+	).WithWilsonCI(capturedCount, len(droppedKeys)))
+
+	return st
 }
 
 // runStage1TriageReplay wires MockTransport -> egress.Doer -> jev.Backend &
@@ -283,6 +391,10 @@ func runStage1TriageReplay(ctx context.Context, suite Suite) (StageResult, WireS
 	dr := eval.BuildDropRecall(auditLabels, members)
 	dropRecall := 0.0
 	drDetail := fmt.Sprintf("status=%s", dr.Status)
+	drJudged := 0
+	for _, c := range dr.Cells {
+		drJudged += c.Judged
+	}
 	if dr.Status == eval.RecallEstimated && dr.Missed != nil {
 		dropRecall = 1.0 - dr.Missed.Observed
 		drDetail = fmt.Sprintf("observed_false_drop=%.4f status=%s", dr.Missed.Observed, dr.Status)
@@ -291,16 +403,22 @@ func runStage1TriageReplay(ctx context.Context, suite Suite) (StageResult, WireS
 	}
 
 	st := StageResult{Name: stageName}
-	st.Metrics = append(st.Metrics, NewFloorMetric(
+	drMetric := NewFloorMetric(
 		stageName, "drop_recall", dropRecall, suite.Thresholds.MinDropRecall, drDetail,
-	))
+	)
+	if dr.Status == eval.RecallEstimated && dr.Missed != nil {
+		drLo := max(0.0, 1.0-dr.Missed.Hi)
+		drHi := min(1.0, 1.0-dr.Missed.Lo)
+		drMetric = drMetric.WithCI(drLo, drHi, drJudged, "posterior")
+	}
+	st.Metrics = append(st.Metrics, drMetric)
 
 	if rule7Checks > 0 {
 		rate := float64(rule7Pass) / float64(rule7Checks)
 		st.Metrics = append(st.Metrics, NewFloorMetric(
 			stageName, "rule7_unsure_preservation", rate, 1.0,
 			fmt.Sprintf("%d/%d uncertain/failed postings preserved as Unsure", rule7Pass, rule7Checks),
-		))
+		).WithWilsonCI(rule7Pass, rule7Checks))
 	}
 
 	// Drop recall counts only wanted postings wrongly dropped; a posting the
@@ -309,7 +427,7 @@ func runStage1TriageReplay(ctx context.Context, suite Suite) (StageResult, WireS
 		st.Metrics = append(st.Metrics, NewFloorMetric(
 			stageName, "expected_drop_recall", float64(expectedDropped)/float64(expectedDrops), 1.0,
 			fmt.Sprintf("%d/%d postings marked expected_drop were dropped", expectedDropped, expectedDrops),
-		))
+		).WithWilsonCI(expectedDropped, expectedDrops))
 	}
 
 	for _, sl := range allSlots {
@@ -322,7 +440,7 @@ func runStage1TriageReplay(ctx context.Context, suite Suite) (StageResult, WireS
 		st.Metrics = append(st.Metrics, NewFloorMetric(
 			stageName, "slot_accuracy_"+sl.Name, acc, floor,
 			fmt.Sprintf("%d/%d correct", slotCorrect[sl.Name], total),
-		))
+		).WithWilsonCI(slotCorrect[sl.Name], total))
 	}
 
 	// Exercise llmbackend.Backend directly over MockTransport SSE for wire edge cases
@@ -350,7 +468,7 @@ func runStage1TriageReplay(ctx context.Context, suite Suite) (StageResult, WireS
 		st.Metrics = append(st.Metrics, NewFloorMetric(
 			stageName, "wire_llm_cases_pass_rate", rate, floor,
 			fmt.Sprintf("%d/%d wire LLM cases passed", passedCases, len(suite.WireLLMCases)),
-		))
+		).WithWilsonCI(passedCases, len(suite.WireLLMCases)))
 		st.Notes = append(st.Notes, caseNotes...)
 	}
 
@@ -456,7 +574,14 @@ func buildTriagePolicies(suite Suite) (pipeline.DropPolicy, []eval.DropRule) {
 			}
 			return out
 		},
-		Exclude:                  suite.Exclude.Match,
+		Exclude: suite.Exclude.Match,
+		ExcludeListed: func(post posting.Posting, caps pipeline.ListedLocationCaps) (string, bool) {
+			return suite.Exclude.MatchListed(post, config.ListedLocationCaps{
+				MissingCountry:        caps.MissingCountry,
+				MayHaveExtraLocations: caps.MayHaveExtraLocations,
+				MayBeRemote:           caps.MayBeRemote,
+			})
+		},
 		ExcludeUnreadable:        suite.Exclude.LocationUnreadable,
 		ExcludeReadsDescriptions: suite.Exclude.ReadsDescriptions,
 	}
@@ -737,25 +862,68 @@ func runStage2CalibrationRelevance(suite Suite, g *goldenCorpus, faults parityFa
 		UseDomainFit: true,
 	})
 
-	roleBrier, roleN, ok := findBackendBrier(relRole.Backends, suite.PrimaryBackend, "role_fit")
+	roleRow, ok := findBackendRow(relRole.Backends, suite.PrimaryBackend, "role_fit")
+	if !ok {
+		return StageResult{}, fmt.Errorf("harness: missing role_fit BackendRow for %s", suite.PrimaryBackend)
+	}
+	roleBrier, ok := roleRow.Brier()
 	if !ok {
 		return StageResult{}, fmt.Errorf("harness: missing role_fit BackendRow.Brier() for %s", suite.PrimaryBackend)
 	}
-	domainBrier, domainN, ok := findBackendBrier(relDomain.Backends, suite.PrimaryBackend, jdtriage.SlotDomainFit)
+	roleLogLoss, ok := roleRow.LogLoss()
+	if !ok {
+		return StageResult{}, fmt.Errorf("harness: missing role_fit BackendRow.LogLoss() for %s", suite.PrimaryBackend)
+	}
+
+	domainRow, ok := findBackendRow(relDomain.Backends, suite.PrimaryBackend, jdtriage.SlotDomainFit)
+	if !ok {
+		return StageResult{}, fmt.Errorf("harness: missing domain_fit BackendRow for %s", suite.PrimaryBackend)
+	}
+	domainBrier, ok := domainRow.Brier()
 	if !ok {
 		return StageResult{}, fmt.Errorf("harness: missing domain_fit BackendRow.Brier() for %s", suite.PrimaryBackend)
 	}
+	domainLogLoss, ok := domainRow.LogLoss()
+	if !ok {
+		return StageResult{}, fmt.Errorf("harness: missing domain_fit BackendRow.LogLoss() for %s", suite.PrimaryBackend)
+	}
 
-	st.Metrics = append(st.Metrics,
-		NewCeilingMetric(stageName, "role_fit_brier", roleBrier, suite.Thresholds.MaxRoleFitBrier, fmt.Sprintf("n=%d scored", roleN)),
-		NewCeilingMetric(stageName, "domain_fit_brier", domainBrier, suite.Thresholds.MaxDomainFitBrier, fmt.Sprintf("n=%d scored", domainN)),
-	)
+	roleSqErrs, roleLLs := backendCalibrationSamples(g.recs, g.labels, suite.PrimaryBackend, false)
+	domainSqErrs, domainLLs := backendCalibrationSamples(g.recs, g.labels, suite.PrimaryBackend, true)
+
+	roleBrierM := NewCeilingMetric(stageName, "role_fit_brier", roleBrier, suite.Thresholds.MaxRoleFitBrier, fmt.Sprintf("n=%d scored", roleRow.N))
+	if lo, hi, ok := bootstrapMeanCI(roleSqErrs, 201); ok {
+		roleBrierM = roleBrierM.WithCI(lo, hi, len(roleSqErrs), "bootstrap")
+	}
+	domainBrierM := NewCeilingMetric(stageName, "domain_fit_brier", domainBrier, suite.Thresholds.MaxDomainFitBrier, fmt.Sprintf("n=%d scored", domainRow.N))
+	if lo, hi, ok := bootstrapMeanCI(domainSqErrs, 202); ok {
+		domainBrierM = domainBrierM.WithCI(lo, hi, len(domainSqErrs), "bootstrap")
+	}
+
+	maxRoleLL := suite.Thresholds.MaxRoleFitLogLoss
+	if maxRoleLL == 0 {
+		maxRoleLL = 0.65
+	}
+	maxDomainLL := suite.Thresholds.MaxDomainFitLogLoss
+	if maxDomainLL == 0 {
+		maxDomainLL = 0.65
+	}
+	roleLLM := NewCeilingMetric(stageName, "role_fit_log_loss", roleLogLoss, maxRoleLL, fmt.Sprintf("n=%d scored", roleRow.N))
+	if lo, hi, ok := bootstrapMeanCI(roleLLs, 203); ok {
+		roleLLM = roleLLM.WithCI(lo, hi, len(roleLLs), "bootstrap")
+	}
+	domainLLM := NewCeilingMetric(stageName, "domain_fit_log_loss", domainLogLoss, maxDomainLL, fmt.Sprintf("n=%d scored", domainRow.N))
+	if lo, hi, ok := bootstrapMeanCI(domainLLs, 204); ok {
+		domainLLM = domainLLM.WithCI(lo, hi, len(domainLLs), "bootstrap")
+	}
+
+	st.Metrics = append(st.Metrics, roleBrierM, domainBrierM, roleLLM, domainLLM)
 
 	m, err := measureRelevance(relRole, "digest_default", renderedKeys, g.grades)
 	if err != nil {
 		return StageResult{}, err
 	}
-	st.Metrics = append(st.Metrics, relevanceFloorMetrics(stageName, "base_", m, suite.Thresholds.BaseRelevance)...)
+	st.Metrics = append(st.Metrics, relevanceFloorMetrics(stageName, "base_", m, suite.Thresholds.BaseRelevance, renderedKeys, nil, g.grades, 210)...)
 	return st, nil
 }
 
@@ -793,13 +961,49 @@ func runStage3RankFit(suite Suite, g *goldenCorpus, overrideWeights *jobinsight.
 	domainImp := domainFit.HeldOut.BaselineBrier - domainFit.HeldOut.HeldOutBrier
 	fallbackImp := fallbackFit.HeldOut.BaselineBrier - fallbackFit.HeldOut.HeldOutBrier
 
+	roleLLImp := roleFit.HeldOut.BaselineLogLoss - roleFit.HeldOut.HeldOutLogLoss
+	domainLLImp := domainFit.HeldOut.BaselineLogLoss - domainFit.HeldOut.HeldOutLogLoss
+	fallbackLLImp := fallbackFit.HeldOut.BaselineLogLoss - fallbackFit.HeldOut.HeldOutLogLoss
+
+	plattLLFloor := suite.Thresholds.MinPlattLogLossImprovement
+	if plattLLFloor == 0 {
+		plattLLFloor = 0.005
+	}
+
+	plattMetric := func(name string, val, floor float64, diffs []float64, seed uint64, detail string) MetricResult {
+		m := NewFloorMetric(stageName, name, val, floor, detail)
+		if lo, hi, ok := bootstrapMeanCI(diffs, seed); ok {
+			m = m.WithCI(lo, hi, len(diffs), "bootstrap")
+		}
+		return m
+	}
+
+	roleBrierDiffs, roleLLDiffs, err := rankfit.PlattHeldOutDiffs(suite.PrimaryBackend+"/role_fit", roleSamples, plattOpt)
+	if err != nil {
+		return StageResult{}, jobinsight.Weights{}, fmt.Errorf("harness: PlattHeldOutDiffs(role_fit): %w", err)
+	}
+	domainBrierDiffs, domainLLDiffs, err := rankfit.PlattHeldOutDiffs(suite.PrimaryBackend+"/"+jdtriage.SlotDomainFit, domainSamples, plattOpt)
+	if err != nil {
+		return StageResult{}, jobinsight.Weights{}, fmt.Errorf("harness: PlattHeldOutDiffs(domain_fit): %w", err)
+	}
+	fallbackBrierDiffs, fallbackLLDiffs, err := rankfit.PlattHeldOutDiffs(suite.PrimaryBackend, sampleSet.ByBackend[suite.PrimaryBackend], plattOpt)
+	if err != nil {
+		return StageResult{}, jobinsight.Weights{}, fmt.Errorf("harness: PlattHeldOutDiffs(fallback): %w", err)
+	}
+
 	st.Metrics = append(st.Metrics,
-		NewFloorMetric(stageName, "platt_role_fit_brier_improvement", roleImp, suite.Thresholds.MinPlattBrierImprovement,
+		plattMetric("platt_role_fit_brier_improvement", roleImp, suite.Thresholds.MinPlattBrierImprovement, roleBrierDiffs, 301,
 			fmt.Sprintf("accepted=%v baseline=%.4f heldout=%.4f", roleFit.Accepted, roleFit.HeldOut.BaselineBrier, roleFit.HeldOut.HeldOutBrier)),
-		NewFloorMetric(stageName, "platt_domain_fit_brier_improvement", domainImp, suite.Thresholds.MinPlattBrierImprovement,
+		plattMetric("platt_domain_fit_brier_improvement", domainImp, suite.Thresholds.MinPlattBrierImprovement, domainBrierDiffs, 302,
 			fmt.Sprintf("accepted=%v baseline=%.4f heldout=%.4f", domainFit.Accepted, domainFit.HeldOut.BaselineBrier, domainFit.HeldOut.HeldOutBrier)),
-		NewFloorMetric(stageName, "platt_fallback_brier_improvement", fallbackImp, suite.Thresholds.MinPlattBrierImprovement,
+		plattMetric("platt_fallback_brier_improvement", fallbackImp, suite.Thresholds.MinPlattBrierImprovement, fallbackBrierDiffs, 303,
 			fmt.Sprintf("accepted=%v baseline=%.4f heldout=%.4f", fallbackFit.Accepted, fallbackFit.HeldOut.BaselineBrier, fallbackFit.HeldOut.HeldOutBrier)),
+		plattMetric("platt_role_fit_log_loss_improvement", roleLLImp, plattLLFloor, roleLLDiffs, 304,
+			fmt.Sprintf("accepted=%v baseline=%.4f heldout=%.4f", roleFit.Accepted, roleFit.HeldOut.BaselineLogLoss, roleFit.HeldOut.HeldOutLogLoss)),
+		plattMetric("platt_domain_fit_log_loss_improvement", domainLLImp, plattLLFloor, domainLLDiffs, 305,
+			fmt.Sprintf("accepted=%v baseline=%.4f heldout=%.4f", domainFit.Accepted, domainFit.HeldOut.BaselineLogLoss, domainFit.HeldOut.HeldOutLogLoss)),
+		plattMetric("platt_fallback_log_loss_improvement", fallbackLLImp, plattLLFloor, fallbackLLDiffs, 306,
+			fmt.Sprintf("accepted=%v baseline=%.4f heldout=%.4f", fallbackFit.Accepted, fallbackFit.HeldOut.BaselineLogLoss, fallbackFit.HeldOut.HeldOutLogLoss)),
 	)
 
 	// 2. Pairwise weight fit via rankfit.Fit, on the base the fitted digest is
@@ -837,10 +1041,11 @@ func runStage3RankFit(suite Suite, g *goldenCorpus, overrideWeights *jobinsight.
 		return StageResult{}, jobinsight.Weights{}, fmt.Errorf("harness: rankfit.Fit: %w", err)
 	}
 
+	heldOutCorrect := int(math.Round(fitRes.FitAccuracy * float64(fitRes.HeldOutPairs)))
 	st.Metrics = append(st.Metrics, NewFloorMetric(
 		stageName, "rankfit_heldout_accuracy", fitRes.FitAccuracy, suite.Thresholds.MinRankFitHeldOutAcc,
 		fmt.Sprintf("hand=%.4f pairs=%d converged=%v", fitRes.HandAccuracy, fitRes.HeldOutPairs, fitRes.Converged),
-	))
+	).WithWilsonCI(heldOutCorrect, fitRes.HeldOutPairs))
 
 	// 3. Apply the fitted shares over that same base and rerank.
 	rfFile.Shares = &fitRes.Shares
@@ -863,7 +1068,7 @@ func runStage3RankFit(suite Suite, g *goldenCorpus, overrideWeights *jobinsight.
 	if err != nil {
 		return StageResult{}, jobinsight.Weights{}, err
 	}
-	st.Metrics = append(st.Metrics, relevanceFloorMetrics(stageName, "fitted_", fm, suite.Thresholds.FittedRelevance)...)
+	st.Metrics = append(st.Metrics, relevanceFloorMetrics(stageName, "fitted_", fm, suite.Thresholds.FittedRelevance, fittedKeys, nil, g.grades, 310)...)
 	return st, fittedWeights, nil
 }
 
@@ -927,18 +1132,30 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 		OpenRouter:   suite.PrimaryBackend,
 		UseDomainFit: true,
 	})
-	topP5, topP10, err := precisionAt5And10(relTop, "top_open")
+	topP5, topP10, topC5, topC10, err := precisionAt5And10(relTop, "top_open")
 	if err != nil {
 		return StageResult{}, err
 	}
 	topNDCG10 := ndcgAtK(topOpenKeys, topOpenPoolGrades, 10)
 	topNDCG20 := ndcgAtK(topOpenKeys, topOpenPoolGrades, 20)
+	topPoolKeys := make([]posting.Key, 0, len(topOpenPoolGrades))
+	for k := range topOpenPoolGrades {
+		topPoolKeys = append(topPoolKeys, k)
+	}
 	topFl := suite.Thresholds.TopOpenRelevance
+	topNDCG10M := NewFloorMetric(stageName, "top_open_ndcg_at_10", topNDCG10, topFl.NDCG10, fmt.Sprintf("pool=%d", len(topOpenPoolGrades)))
+	if lo, hi, ok := bootstrapNDCGCI(topOpenKeys, topPoolKeys, topOpenPoolGrades, 10, 401); ok {
+		topNDCG10M = topNDCG10M.WithCI(lo, hi, min(10, len(topOpenKeys)), "bootstrap")
+	}
+	topNDCG20M := NewFloorMetric(stageName, "top_open_ndcg_at_20", topNDCG20, topFl.NDCG20, fmt.Sprintf("pool=%d", len(topOpenPoolGrades)))
+	if lo, hi, ok := bootstrapNDCGCI(topOpenKeys, topPoolKeys, topOpenPoolGrades, 20, 402); ok {
+		topNDCG20M = topNDCG20M.WithCI(lo, hi, min(20, len(topOpenKeys)), "bootstrap")
+	}
 	st.Metrics = append(st.Metrics,
-		NewFloorMetric(stageName, "top_open_precision_at_5", topP5, topFl.P5, fmt.Sprintf("n=%d", len(topOpenKeys))),
-		NewFloorMetric(stageName, "top_open_precision_at_10", topP10, topFl.P10, fmt.Sprintf("n=%d", len(topOpenKeys))),
-		NewFloorMetric(stageName, "top_open_ndcg_at_10", topNDCG10, topFl.NDCG10, fmt.Sprintf("pool=%d", len(topOpenPoolGrades))),
-		NewFloorMetric(stageName, "top_open_ndcg_at_20", topNDCG20, topFl.NDCG20, fmt.Sprintf("pool=%d", len(topOpenPoolGrades))),
+		NewFloorMetric(stageName, "top_open_precision_at_5", topP5, topFl.P5, fmt.Sprintf("n=%d", len(topOpenKeys))).WithWilsonCI(topC5.Wanted, topC5.N),
+		NewFloorMetric(stageName, "top_open_precision_at_10", topP10, topFl.P10, fmt.Sprintf("n=%d", len(topOpenKeys))).WithWilsonCI(topC10.Wanted, topC10.N),
+		topNDCG10M,
+		topNDCG20M,
 	)
 
 	// 2. SectionTopOpen fit-only ordering via jobinsight.CompareRelevance.
@@ -958,7 +1175,7 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	st.Metrics = append(st.Metrics, NewFloorMetric(
 		stageName, "top_open_fit_order_compliance", fitOrderRate, 1.0,
 		fmt.Sprintf("%d/%d positions match the diversified CompareRelevance order", orderOK, orderPairs),
-	))
+	).WithWilsonCI(orderOK, orderPairs))
 
 	// 3. SectionTopOpen max-age filtering via TopOpenMaxAge.
 	expiredInTopOpen := 0
@@ -1028,7 +1245,7 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 		NewFloorMetric(stageName, "explore_dropped_count", float64(exploreDropped), float64(minDropped),
 			fmt.Sprintf("source=%s", digest.ExploreSourceDropped)),
 		NewFloorMetric(stageName, "explore_validity_rate", exploreValidRate, 1.0,
-			fmt.Sprintf("%d/%d explore rows valid and disjoint from TopOpen", exploreValid, len(exploreShown))),
+			fmt.Sprintf("%d/%d explore rows valid and disjoint from TopOpen", exploreValid, len(exploreShown))).WithWilsonCI(exploreValid, len(exploreShown)),
 	)
 
 	// 6. Stale-board suppression across New, TopOpen, and Explore.
@@ -1073,7 +1290,7 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	st.Metrics = append(st.Metrics, NewFloorMetric(
 		stageName, "rank_context_parity_rate", parityRate, 1.0,
 		fmt.Sprintf("%d/%d scored rows match RankContext.ScoreOf", parityMatched, parityChecked),
-	))
+	).WithWilsonCI(parityMatched, parityChecked))
 
 	return st, nil
 }
@@ -1218,30 +1435,31 @@ func replacementBelow(pool []posting.Key, above map[posting.Key]bool, running ma
 	return false
 }
 
-func precisionAt5And10(rel eval.Relevance, orderingName string) (float64, float64, error) {
+func precisionAt5And10(rel eval.Relevance, orderingName string) (float64, float64, eval.Count, eval.Count, error) {
 	var p5, p10 float64
+	var c5, c10 eval.Count
 	found := map[int]bool{}
 	for _, row := range rel.Precision {
 		if row.Ordering != orderingName {
 			continue
 		}
 		if row.N == 0 {
-			return 0, 0, fmt.Errorf("harness: ordering %s @%d has n=0", orderingName, row.K)
+			return 0, 0, c5, c10, fmt.Errorf("harness: ordering %s @%d has n=0", orderingName, row.K)
 		}
 		p := float64(row.Wanted) / float64(row.N)
 		switch row.K {
 		case 5:
-			p5, found[5] = p, true
+			p5, c5, found[5] = p, row.Count, true
 		case 10:
-			p10, found[10] = p, true
+			p10, c10, found[10] = p, row.Count, true
 		}
 	}
 	for _, k := range []int{5, 10} {
 		if !found[k] {
-			return 0, 0, fmt.Errorf("harness: ordering %s missing precision@%d", orderingName, k)
+			return 0, 0, c5, c10, fmt.Errorf("harness: ordering %s missing precision@%d", orderingName, k)
 		}
 	}
-	return p5, p10, nil
+	return p5, p10, c5, c10, nil
 }
 
 func buildAgeDecayedTopOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, rc jobinsight.RankContext, co *samecompany.Companies, n int, vis pipeline.VisibilityOptions, maxAge time.Duration) []digest.Shown {
@@ -1332,20 +1550,69 @@ func rankfitGrade(wouldApply string) int {
 	}
 }
 
-func findBackendBrier(rows []eval.BackendRow, backend, slot string) (float64, int, bool) {
+func findBackendRow(rows []eval.BackendRow, backend, slot string) (eval.BackendRow, bool) {
 	for _, r := range rows {
 		if r.Backend == backend && r.Slot == slot {
-			v, ok := r.Brier()
-			return v, r.N, ok
+			return r, true
 		}
 	}
-	return 0, 0, false
+	return eval.BackendRow{}, false
+}
+
+// backendCalibrationSamples extracts the per-posting squared errors and binary
+// log-losses scored by eval.BuildRelevance for backend and fit slot, in
+// deterministic ledger record order, for fixed-seed bootstrap CIs.
+func backendCalibrationSamples(recs []ledger.Record, labels map[posting.Key]eval.Entry, backend string, useDomainFit bool) (sqErrs, logLosses []float64) {
+	wantSlot := "role_fit"
+	if useDomainFit {
+		wantSlot = jdtriage.SlotDomainFit
+	}
+	for _, r := range recs {
+		e, ok := labels[r.Key]
+		if !ok || eval.SelectedOnReading(e.Source) {
+			continue
+		}
+		v, ok := e.Labels[eval.WouldApply]
+		if !ok || (v != "yes" && v != "maybe" && v != "no") {
+			continue
+		}
+		slot, pre := "role_fit", ledger.AnnTriagePrefix+"role_fit"
+		if useDomainFit {
+			dfPre := ledger.AnnTriagePrefix + jdtriage.SlotDomainFit
+			if r.Annotations[dfPre+ledger.AnnTriageSuffixReading] == "answered" && jdtriage.ValidDomainFit(r.Annotations[dfPre]) {
+				slot, pre = jdtriage.SlotDomainFit, dfPre
+			}
+		}
+		if slot != wantSlot || r.Annotations[pre+ledger.AnnTriageSuffixReading] != "answered" {
+			continue
+		}
+		if r.Annotations[pre+ledger.AnnTriageSuffixBackend] != backend {
+			continue
+		}
+		if !eval.PositiveReadings[r.Annotations[pre]] {
+			continue
+		}
+		p, err := strconv.ParseFloat(r.Annotations[pre+ledger.AnnTriageSuffixP], 64)
+		if err != nil || math.IsNaN(p) || p < 0 || p > 1 {
+			continue
+		}
+		y := 0.0
+		if v == "yes" || v == "maybe" {
+			y = 1.0
+		}
+		sqErrs = append(sqErrs, (p-y)*(p-y))
+		logLosses = append(logLosses, binaryLogLoss(p, y))
+	}
+	return sqErrs, logLosses
 }
 
 type relMetrics struct {
 	P5     float64
 	P10    float64
 	P20    float64
+	C5     eval.Count
+	C10    eval.Count
+	C20    eval.Count
 	NDCG10 float64
 	NDCG20 float64
 }
@@ -1363,11 +1630,11 @@ func measureRelevance(rel eval.Relevance, orderingName string, keys []posting.Ke
 		p := float64(row.Wanted) / float64(row.N)
 		switch row.K {
 		case 5:
-			m.P5, found[5] = p, true
+			m.P5, m.C5, found[5] = p, row.Count, true
 		case 10:
-			m.P10, found[10] = p, true
+			m.P10, m.C10, found[10] = p, row.Count, true
 		case 20:
-			m.P20, found[20] = p, true
+			m.P20, m.C20, found[20] = p, row.Count, true
 		}
 	}
 	for _, k := range []int{5, 10, 20} {
@@ -1405,12 +1672,20 @@ func ndcgAtK(keys []posting.Key, grades map[posting.Key]int, k int) float64 {
 	return dcg / idcg
 }
 
-func relevanceFloorMetrics(stage, prefix string, got relMetrics, fl RelevanceFloor) []MetricResult {
+func relevanceFloorMetrics(stage, prefix string, got relMetrics, fl RelevanceFloor, keys, poolKeys []posting.Key, grades map[posting.Key]int, seed uint64) []MetricResult {
+	ndcg10M := NewFloorMetric(stage, prefix+"ndcg_at_10", got.NDCG10, fl.NDCG10, "")
+	if lo, hi, ok := bootstrapNDCGCI(keys, poolKeys, grades, 10, seed); ok {
+		ndcg10M = ndcg10M.WithCI(lo, hi, min(10, len(keys)), "bootstrap")
+	}
+	ndcg20M := NewFloorMetric(stage, prefix+"ndcg_at_20", got.NDCG20, fl.NDCG20, "")
+	if lo, hi, ok := bootstrapNDCGCI(keys, poolKeys, grades, 20, seed+1); ok {
+		ndcg20M = ndcg20M.WithCI(lo, hi, min(20, len(keys)), "bootstrap")
+	}
 	return []MetricResult{
-		NewFloorMetric(stage, prefix+"precision_at_5", got.P5, fl.P5, ""),
-		NewFloorMetric(stage, prefix+"precision_at_10", got.P10, fl.P10, ""),
-		NewFloorMetric(stage, prefix+"precision_at_20", got.P20, fl.P20, ""),
-		NewFloorMetric(stage, prefix+"ndcg_at_10", got.NDCG10, fl.NDCG10, ""),
-		NewFloorMetric(stage, prefix+"ndcg_at_20", got.NDCG20, fl.NDCG20, ""),
+		NewFloorMetric(stage, prefix+"precision_at_5", got.P5, fl.P5, "").WithWilsonCI(got.C5.Wanted, got.C5.N),
+		NewFloorMetric(stage, prefix+"precision_at_10", got.P10, fl.P10, "").WithWilsonCI(got.C10.Wanted, got.C10.N),
+		NewFloorMetric(stage, prefix+"precision_at_20", got.P20, fl.P20, "").WithWilsonCI(got.C20.Wanted, got.C20.N),
+		ndcg10M,
+		ndcg20M,
 	}
 }

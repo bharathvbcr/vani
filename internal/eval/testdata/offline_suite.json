@@ -67,6 +67,9 @@
     }
   ],
   "thresholds": {
+    "min_prefilter_recall": 1,
+    "min_prefilter_expected_drop": 1,
+    "min_prefilter_audit_capture": 1,
     "min_drop_recall": 1,
     "min_slot_accuracy": {
       "domain_fit": 0.85,
@@ -78,6 +81,8 @@
     "min_wire_llm_case_pass_rate": 1,
     "max_role_fit_brier": 0.2,
     "max_domain_fit_brier": 0.2,
+    "max_role_fit_log_loss": 0.65,
+    "max_domain_fit_log_loss": 0.65,
     "base_relevance": {
       "p5": 0.8,
       "p10": 0.8,
@@ -86,6 +91,7 @@
       "ndcg20": 0.85
     },
     "min_platt_brier_improvement": 0.002,
+    "min_platt_log_loss_improvement": 0.005,
     "min_rankfit_heldout_accuracy": 0.8,
     "fitted_relevance": {
       "p5": 0.8,
@@ -104,6 +110,116 @@
     "min_explore_below_fold": 2,
     "min_explore_dropped": 1
   },
+  "prefilter_listings": [
+    {
+      "ats": "gh",
+      "company": "Birch Compute",
+      "title": "Backend Systems Engineer",
+      "location": "Remote, US",
+      "remote": true,
+      "would_apply": "yes",
+      "expected_drop": false
+    },
+    {
+      "ats": "gh",
+      "company": "Cedar Inference",
+      "title": "Applied ML Engineer",
+      "location": "San Francisco, CA",
+      "would_apply": "yes",
+      "expected_drop": false
+    },
+    {
+      "ats": "gh",
+      "company": "Spruce Cloud",
+      "title": "Platform Infrastructure Engineer",
+      "location": "Seattle, WA",
+      "would_apply": "yes",
+      "expected_drop": false
+    },
+    {
+      "ats": "gh",
+      "company": "Maple Systems",
+      "title": "Intern, Internal Tools",
+      "location": "New York, NY",
+      "would_apply": "maybe",
+      "expected_drop": false
+    },
+    {
+      "ats": "gh",
+      "company": "Alder Cloud",
+      "title": "Distributed Systems Engineer",
+      "location": "London",
+      "caps": {
+        "may_have_extra_locations": true
+      },
+      "would_apply": "yes",
+      "expected_drop": false
+    },
+    {
+      "ats": "gh",
+      "company": "Willow AI",
+      "title": "ML Evaluation Engineer",
+      "location": "London",
+      "caps": {
+        "may_be_remote": true
+      },
+      "would_apply": "yes",
+      "expected_drop": false
+    },
+    {
+      "ats": "gh",
+      "company": "Aspen Labs",
+      "title": "Search Infrastructure Engineer",
+      "location": "London",
+      "caps": {
+        "missing_country": true
+      },
+      "would_apply": "maybe",
+      "expected_drop": false
+    },
+    {
+      "ats": "gh",
+      "company": "Birch Compute",
+      "title": "Software Engineering Intern",
+      "location": "San Francisco, CA",
+      "would_apply": "no",
+      "expected_drop": true
+    },
+    {
+      "ats": "gh",
+      "company": "Cedar Inference",
+      "title": "Machine Learning Internship",
+      "location": "Remote, US",
+      "remote": true,
+      "would_apply": "no",
+      "expected_drop": true
+    },
+    {
+      "ats": "gh",
+      "company": "Apex Staffing Group",
+      "title": "Backend Software Engineer",
+      "location": "Remote, US",
+      "remote": true,
+      "would_apply": "no",
+      "expected_drop": true
+    },
+    {
+      "ats": "gh",
+      "company": "Spruce Cloud",
+      "title": "Platform Engineer",
+      "location": "London",
+      "would_apply": "no",
+      "expected_drop": true
+    },
+    {
+      "ats": "gh",
+      "company": "Maple Systems",
+      "title": "Systems Engineer",
+      "location": "London, UK",
+      "would_apply": "no",
+      "expected_drop": true
+    }
+  ],
   "triage_postings": [
     {
       "key": "gh:syn:tr-drop-rf-01",

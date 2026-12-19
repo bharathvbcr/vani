@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -24,6 +25,8 @@ func RunSensitivityChecks(ctx context.Context, suite Suite) []SensitivityResult 
 		checkBrokenCanonicalCompanyCapping(ctx, suite),
 		checkTopOpenAgeDecayRegression(ctx, suite),
 		checkDisabledProductionSignals(ctx, suite),
+		checkPrefilterFalseDrop(ctx, suite),
+		checkTailOverconfidenceLogLoss(ctx, suite),
 	}
 }
 
@@ -309,5 +312,78 @@ func checkDisabledProductionSignals(ctx context.Context, base Suite) Sensitivity
 	hasP5Breach := slices.Contains(res.BreachedMetrics, "top_open_precision_at_5")
 	res.Passed = !sc.Passed && hasP5Breach
 	res.Detail = fmt.Sprintf("breached=%v", res.BreachedMetrics)
+	return res
+}
+
+// 9. Prefilter false drop: plant an overly broad company exclusion targeting a
+// wanted listing in PrefilterListings so Stage 0 (listing_prefilter) drops it
+// before the ledger, breaching prefilter_recall while preserving Rule 7.
+func checkPrefilterFalseDrop(ctx context.Context, base Suite) SensitivityResult {
+	res := SensitivityResult{
+		Name:           "prefilter_false_drop",
+		ExpectedBreach: "prefilter_recall",
+	}
+	mut := cloneSuite(base)
+	var targetCompany string
+	for _, pl := range mut.PrefilterListings {
+		if (pl.WouldApply == "yes" || pl.WouldApply == "maybe") && !pl.ExpectedDrop && pl.Company != "" {
+			targetCompany = pl.Company
+			break
+		}
+	}
+	if targetCompany == "" {
+		res.Detail = "suite has no wanted prefilter listing with company"
+		return res
+	}
+	mut.Exclude.Companies = append(mut.Exclude.Companies, targetCompany)
+	sc, err := Run(ctx, mut, RunOptions{})
+	if err != nil {
+		res.Detail = fmt.Sprintf("unexpected error: %v", err)
+		return res
+	}
+	res.BreachedMetrics = breachedNames(sc)
+	rule7OK := !slices.Contains(res.BreachedMetrics, "rule7_unsure_preservation")
+	res.Rule7Preserved = rule7OK
+	hasPrefilterBreach := slices.Contains(res.BreachedMetrics, "prefilter_recall")
+	res.Passed = !sc.Passed && rule7OK && hasPrefilterBreach
+	res.Detail = fmt.Sprintf("company=%q breached=%v", targetCompany, res.BreachedMetrics)
+	return res
+}
+
+// 10. Tail overconfidence: push a small subset of wrong ("no") positive-reading
+// golden postings to p=1.0 (clamped to 1-1e-6), spiking binary log-loss over
+// Stage 2 ceilings even when small tail counts barely move Brier.
+func checkTailOverconfidenceLogLoss(ctx context.Context, base Suite) SensitivityResult {
+	res := SensitivityResult{
+		Name:           "tail_overconfidence_log_loss",
+		ExpectedBreach: "role_fit_log_loss",
+	}
+	mut := cloneSuite(base)
+	mutated := 0
+	const maxTailMut = 6
+	for i := range mut.GoldenPostings {
+		if mutated >= maxTailMut {
+			break
+		}
+		g := &mut.GoldenPostings[i]
+		if g.WouldApply == "no" && eval.PositiveReadings[g.RoleFit] && eval.PositiveReadings[g.DomainFit] {
+			p := 1.0
+			g.RoleFitP = &p
+			g.DomainFitP = &p
+			mutated++
+		}
+	}
+	sc, err := Run(ctx, mut, RunOptions{})
+	if err != nil {
+		res.Detail = fmt.Sprintf("unexpected error: %v", err)
+		return res
+	}
+	res.BreachedMetrics = breachedNames(sc)
+	rule7OK := !slices.Contains(res.BreachedMetrics, "rule7_unsure_preservation")
+	res.Rule7Preserved = rule7OK
+	hasRoleLL := slices.Contains(res.BreachedMetrics, "role_fit_log_loss")
+	hasDomainLL := slices.Contains(res.BreachedMetrics, "domain_fit_log_loss")
+	res.Passed = !sc.Passed && mutated > 0 && rule7OK && hasRoleLL && hasDomainLL
+	res.Detail = fmt.Sprintf("mutated=%d breached=%v", mutated, res.BreachedMetrics)
 	return res
 }

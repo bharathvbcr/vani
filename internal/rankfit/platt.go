@@ -327,6 +327,52 @@ func evalPlattMetrics(test []PlattSample, cal jobinsight.Calibration, answeredCo
 	}
 }
 
+// PlattHeldOutDiffs returns the per-held-out-sample baseline minus calibrated
+// Brier and binary log-loss improvements using the exact same posting-level
+// train/test split and fit as FitPlattWithOptions.
+func PlattHeldOutDiffs(part string, samples []PlattSample, opt PlattOptions) (brierDiffs, logLossDiffs []float64, err error) {
+	opt, err = opt.withDefaults()
+	if err != nil {
+		return nil, nil, err
+	}
+	usable, _, _, _, _ := plattData(samples)
+	var trainSamples, testSamples []PlattSample
+	for _, s := range usable {
+		if heldOut(string(s.Key), opt.Seed, opt.HoldoutPct) {
+			testSamples = append(testSamples, s)
+		} else {
+			trainSamples = append(trainSamples, s)
+		}
+	}
+	if len(trainSamples) == 0 || len(testSamples) == 0 {
+		return nil, nil, &NotRunError{Part: part, Why: "no training or held-out samples after split"}
+	}
+	trainCal, err := fitPlattCalibration(part+" (train)", trainSamples, opt.Ridge)
+	if err != nil {
+		return nil, nil, err
+	}
+	brierDiffs = make([]float64, 0, len(testSamples))
+	logLossDiffs = make([]float64, 0, len(testSamples))
+	for _, s := range testSamples {
+		y := 0.0
+		if s.Correct {
+			y = 1.0
+		}
+		baseP := opt.AnsweredConf
+		if s.HasP && s.P >= 0 && s.P <= 1 {
+			baseP = s.P
+		}
+		calP, ok := trainCal.Conf(s.P, s.HasP)
+		if !ok {
+			calP = baseP
+		}
+		dCal, dBase := calP-y, baseP-y
+		brierDiffs = append(brierDiffs, dBase*dBase-dCal*dCal)
+		logLossDiffs = append(logLossDiffs, binaryLogLoss(baseP, y)-binaryLogLoss(calP, y))
+	}
+	return brierDiffs, logLossDiffs, nil
+}
+
 func binaryLogLoss(p, y float64) float64 {
 	q := min(max(p, plattPClamp), 1-plattPClamp)
 	if y >= 0.5 {
