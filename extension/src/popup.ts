@@ -3032,6 +3032,31 @@ if (supportCopyDiagBtn) {
   };
 }
 
+const supportExportBundleBtn = $("#support-export-bundle") as HTMLButtonElement | null;
+const supportExportStatus = $("#support-export-status") as HTMLElement | null;
+if (supportExportBundleBtn) {
+  supportExportBundleBtn.onclick = async () => {
+    const label = supportExportBundleBtn.querySelector("span");
+    const orig = label?.textContent ?? "Export diagnostic bundle";
+    supportExportBundleBtn.disabled = true;
+    if (label) label.textContent = "Exporting...";
+    const show = (msg: string) => {
+      if (supportExportStatus) { supportExportStatus.textContent = msg; supportExportStatus.hidden = false; }
+      toast(msg);
+    };
+    try {
+      const r = await bg<{ dir?: string; path?: string; error?: string }>({ type: "exportDiagnosticBundle" });
+      const dest = !r?.error ? (r?.dir || r?.path) : undefined;
+      show(dest ? `Saved locally: ${dest}` : (r?.error || "Could not export diagnostic bundle."));
+    } catch (e) {
+      show(e instanceof Error ? e.message : String(e));
+    } finally {
+      supportExportBundleBtn.disabled = false;
+      if (label) label.textContent = orig;
+    }
+  };
+}
+
 let retryingNativeHost = false;
 async function retryNativeHostConnection(triggerBtn?: HTMLButtonElement | null): Promise<void> {
   if (retryingNativeHost) return;

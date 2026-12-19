@@ -69,6 +69,7 @@ let jobs = DraftSettings.jobsBackend(loadingFrom: store.directory, vaniBinary: v
 
 // Fill's similar op runs `vani answers similar` (Tessl embeddings) with the same paths as drafting.
 let similar = DraftSettings.similar(loadingFrom: store.directory, vaniBinary: vaniBinary)
+let diagnosticBundle = DraftSettings.diagnosticBundleBackend(loadingFrom: store.directory, vaniBinary: vaniBinary)
 
 // Exit after 60 s with no request, but never while one is being answered: a
 // draft can take up to DraftRunner.timeout.
@@ -111,7 +112,8 @@ while true {
     output.write(NativeMessaging.replyFrame(forRequest: request) { obj in
         let contacts = ContactsOp.client(for: store.directory, runner: drafter)
         return NativeProtocol.handle(obj, store: store, source: .chrome, drafter: drafter, agent: XPCAgentClient(), jobs: jobs,
-                                     openResume: { NSWorkspace.shared.open($0) }, similar: similar, contacts: contacts)
+                                     openResume: { NSWorkspace.shared.open($0) }, similar: similar, contacts: contacts,
+                                     diagnosticBundle: diagnosticBundle)
     })
     lastActivity.lock(); lastRequest = Date(); busy = false; lastActivity.unlock()
 }

@@ -277,4 +277,19 @@ public struct DraftSettings: Codable, Equatable, Sendable {
             return RefusingJobsBackend(error: BankError(String(describing: error)))
         }
     }
+
+    /// The diagnostic bundle backend (`vani support bundle --diagnostic-stdin --json`) for the
+    /// settings saved in `directory`. With an unreadable settings file every call refuses rather
+    /// than falling back to default config/state.
+    public static func diagnosticBundleBackend(loadingFrom directory: URL, vaniBinary: URL,
+                                               timeout: TimeInterval = DiagnosticBundleClient.timeout) -> DiagnosticBundleBackend {
+        let jarvis = JarvisLocation.load(from: directory)
+        do {
+            let paths = try load(from: directory).jobsPaths
+            return DiagnosticBundleClient(vaniBinary: vaniBinary, configPath: paths.config,
+                                          stateDir: paths.state, timeout: timeout, jarvis: jarvis)
+        } catch {
+            return RefusingDiagnosticBundleBackend(error: BankError(String(describing: error), code: LoadError.code))
+        }
+    }
 }

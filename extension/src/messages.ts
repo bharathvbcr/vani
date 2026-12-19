@@ -161,7 +161,9 @@ export type ExtensionToBackground =
   | { type: "vaultLock" }
   | { type: "vaultDisable"; passphrase: string }
   | { type: "vaultKeepOsDisk" }
-  | { type: "vaultReset"; orphanOnly?: boolean };
+  | { type: "vaultReset"; orphanOnly?: boolean }
+  /** Explicit opt-in local diagnostic bundle export (extension popup only). */
+  | { type: "exportDiagnosticBundle"; tabId?: number };
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
@@ -208,7 +210,9 @@ export type ToContent =
   /** Attach a resume PDF to the resume file input across frames */
   | { type: "attachResume"; name: string; pdf: string; pickedAt: string }
   /** The Mac app opened this file in Preview. `name` is the file name, never a page URL. */
-  | { type: "resumeNoted"; name: string };
+  | { type: "resumeNoted"; name: string }
+  /** Opt-in diagnostic capture of pre-stripped DOM, field inventory, and last attempt trace. */
+  | { type: "captureDiagnostic" };
 
 // Messages arrive as `unknown` (a buggy or stale script can send anything): each
 // receiver checks the shape here before acting, and answers anything else with
@@ -311,6 +315,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   vaultDisable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
   vaultKeepOsDisk: () => true,
   vaultReset: m => optBool(m.orphanOnly),
+  exportDiagnosticBundle: optTabId,
 };
 
 /**
@@ -481,6 +486,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   vaultDisable: POPUP,
   vaultKeepOsDisk: POPUP,
   vaultReset: POPUP,
+  exportDiagnosticBundle: POPUP,
 };
 
 const KIND_WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
@@ -543,6 +549,7 @@ export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>
   draftField: m => typeof m.label === "string" && m.label.length > 0 && m.label.length <= 1000 && optOrdinal(m.ordinal),
   attachResume: m => typeof m.name === "string" && typeof m.pdf === "string" && typeof m.pickedAt === "string",
   resumeNoted: m => typeof m.name === "string" && m.name.length > 0 && m.name.length <= 200,
+  captureDiagnostic: () => true,
 };
 
 function check<M>(table: Record<string, (m: Record<string, unknown>) => boolean>, m: unknown): { msg: M } | { error: string } {

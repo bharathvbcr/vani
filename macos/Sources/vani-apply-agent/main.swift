@@ -126,6 +126,18 @@ final class Service: NSObject, AgentXPC, NSXPCListenerDelegate, @unchecked Senda
         reply(r.reply, r.error)
     }
 
+    // Safari's route to `vani support bundle --diagnostic-stdin --json`. Settings and JarvisLocation
+    // are re-read per call, and diagnostic export does not warm `vani jobs serve`.
+    func exportDiagnosticBundle(payload: Data, reply: @escaping (Data?, String?) -> Void) {
+        touch()
+        let backend = DraftSettings.diagnosticBundleBackend(loadingFrom: storeDir, vaniBinary: vaniBinary)
+        do {
+            reply(try backend.exportDiagnosticBundle(payload: payload), nil)
+        } catch {
+            reply(nil, String(describing: error))
+        }
+    }
+
     // Lets the app see whose copy of `vani` this agent runs, and take the job back.
     func identity(reply: @escaping (String) -> Void) {
         touch()

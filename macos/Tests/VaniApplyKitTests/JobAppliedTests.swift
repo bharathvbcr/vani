@@ -338,6 +338,7 @@ final class JobAppliedTests: XCTestCase {
             reply(r.reply, r.error)
         }
         func contacts(request: Data, reply: @escaping (Data?, String?) -> Void) { reply(nil, "unused") }
+        func exportDiagnosticBundle(payload: Data, reply: @escaping (Data?, String?) -> Void) { reply(nil, "unused") }
         func identity(reply: @escaping (String) -> Void) { reply("/Applications/Vani Apply.app") }
     }
 
