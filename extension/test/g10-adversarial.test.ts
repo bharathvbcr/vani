@@ -98,6 +98,9 @@ describe("adversarial: sender shapes", () => {
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
+    credProbe: {}, credGet: {}, credStatus: {}, credSetup: { passphrase: "correct horse battery staple" },
+    credUnlock: { passphrase: "correct horse battery staple" }, credLock: {}, credReset: {},
+    credSave: { origin: "https://a.example", username: "u", password: "p" }, credDelete: { origin: "https://a.example" }, credList: {},
   };
 
   test("the manifest has one tabless context (the popup): no options page, offscreen document, side panel, devtools page or externally_connectable, in either build", () => {
