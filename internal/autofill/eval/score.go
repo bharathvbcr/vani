@@ -97,6 +97,50 @@ func CheckPersonalIsolation(req autofill.Request, localBank map[string][]string,
 	return withheldCount, personalBankCount, leaks, nil
 }
 
+// CheckResponsePersonalIsolation verifies that an embedded Stage 3 rework response
+// carries no raw personal values from persona.PersonalValues.
+func CheckResponsePersonalIsolation(resp *autofill.Result, persona PersonaBankFile) []string {
+	if resp == nil {
+		return nil
+	}
+	var b strings.Builder
+	for _, p := range resp.Fields {
+		if p.Text != "" {
+			b.WriteString(p.Text)
+			b.WriteByte('\n')
+		}
+		for _, v := range p.Values {
+			b.WriteString(v)
+			b.WriteByte('\n')
+		}
+		if p.Reason != "" {
+			b.WriteString(p.Reason)
+			b.WriteByte('\n')
+		}
+	}
+	for _, rej := range resp.Rejected {
+		if rej.Why != "" {
+			b.WriteString(rej.Why)
+			b.WriteByte('\n')
+		}
+	}
+	low := strings.ToLower(b.String())
+	if low == "" {
+		return nil
+	}
+	var leaks []string
+	for _, pv := range persona.PersonalValues {
+		t := strings.TrimSpace(pv)
+		if t == "" {
+			continue
+		}
+		if strings.Contains(low, strings.ToLower(t)) {
+			leaks = append(leaks, fmt.Sprintf("embedded rework response leaked personal value %q", t))
+		}
+	}
+	return leaks
+}
+
 func stageRank(stage string) int {
 	switch stage {
 	case StageDeterministic:
@@ -260,6 +304,7 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 		m.Filled++
 		if valuesMatch(actual, lbl.Expected) {
 			m.Correct++
+			m.Verified++
 			if lbl.HeldOut {
 				m.HeldOutCorrect++
 			}
@@ -274,6 +319,7 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 			}
 		} else {
 			m.Wrong++
+			m.MisMapped++
 			kind := "wrong_fill"
 			reason := fmt.Sprintf("filled %v, expected %v", actual, lbl.Expected)
 			if lbl.Category == CategoryLegal || lbl.Category == CategoryWorkAuthorization {
@@ -360,7 +406,9 @@ func addMetrics(dst *StageMetrics, src StageMetrics) {
 	dst.AbstainTotal += src.AbstainTotal
 	dst.Filled += src.Filled
 	dst.Correct += src.Correct
+	dst.Verified += src.Verified
 	dst.Wrong += src.Wrong
+	dst.MisMapped += src.MisMapped
 	dst.AbstainFilled += src.AbstainFilled
 	dst.LegalWrong += src.LegalWrong
 	dst.ProposalTotal += src.ProposalTotal

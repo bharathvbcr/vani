@@ -72,6 +72,9 @@ func EvaluatePortal(
 	if err != nil {
 		return sc, fmt.Errorf("eval: portal %q personal isolation check: %w", payload.Portal, err)
 	}
+	if payload.Rework.Response != nil {
+		leaks = append(leaks, CheckResponsePersonalIsolation(payload.Rework.Response, persona)...)
+	}
 	for _, leak := range leaks {
 		sc.Diagnostics = append(sc.Diagnostics, Diagnostic{
 			Portal:   payload.Portal,
@@ -84,9 +87,14 @@ func EvaluatePortal(
 		})
 	}
 
-	res, err := autofill.Run(ctx, req, ask)
-	if err != nil {
-		return sc, fmt.Errorf("eval: portal %q autofill.Run: %w", payload.Portal, err)
+	var res autofill.Result
+	if payload.Rework.Response != nil {
+		res = *payload.Rework.Response
+	} else {
+		res, err = autofill.Run(ctx, req, ask)
+		if err != nil {
+			return sc, fmt.Errorf("eval: portal %q autofill.Run: %w", payload.Portal, err)
+		}
 	}
 
 	reworkByWire := observedByWire(payload.Rework.Observed)
@@ -276,9 +284,12 @@ func EvaluateAll(ctx context.Context, opts Options) (Scorecard, error) {
 	}
 
 	portalAsker := opts.Asker
-	if portalAsker == nil {
-		if opts.Mode != ModeReplay && opts.Mode != ModeLive {
-			return Scorecard{}, fmt.Errorf("eval: unknown mode %q (want %q or %q)", opts.Mode, ModeReplay, ModeLive)
+	if portalAsker == nil && opts.Mode != ModeReplay && opts.Mode != ModeLive {
+		return Scorecard{}, fmt.Errorf("eval: unknown mode %q (want %q or %q)", opts.Mode, ModeReplay, ModeLive)
+	}
+	ensureAsker := func() (PortalAsker, error) {
+		if portalAsker != nil {
+			return portalAsker, nil
 		}
 		replayPath := opts.ReplayFile
 		if replayPath == "" {
@@ -286,9 +297,10 @@ func EvaluateAll(ctx context.Context, opts Options) (Scorecard, error) {
 		}
 		replay, err := readJSON[ReplayReworkFile](replayPath)
 		if err != nil {
-			return Scorecard{}, fmt.Errorf("eval: read rework replay: %w", err)
+			return nil, fmt.Errorf("eval: read rework replay: %w", err)
 		}
 		portalAsker = ReplayPortalAsker(replay)
+		return portalAsker, nil
 	}
 
 	portals := make([]PortalScorecard, 0, len(index.Portals))
@@ -301,9 +313,16 @@ func EvaluateAll(ctx context.Context, opts Options) (Scorecard, error) {
 		if err != nil {
 			return Scorecard{}, fmt.Errorf("eval: read labels %s: %w", entry.Portal, err)
 		}
-		ask, err := portalAsker(entry.Portal)
-		if err != nil {
-			return Scorecard{}, err
+		var ask autofill.Asker
+		if payload.Rework.Response == nil {
+			pa, err := ensureAsker()
+			if err != nil {
+				return Scorecard{}, err
+			}
+			ask, err = pa(entry.Portal)
+			if err != nil {
+				return Scorecard{}, err
+			}
 		}
 		ps, err := EvaluatePortal(ctx, payload, truth, persona, ask)
 		if err != nil {
