@@ -65,6 +65,8 @@ func inputsForOracle(r ledger.Record, c RankContext) Inputs {
 		// Age unknown (or an undated sighting of an age-neutral employer), but
 		// the first sighting bounds it from below (Score).
 		in.SeenDays, in.SeenKnown = AgeDays(at, c.Now), true
+	} else if in.UndatedBoard && !c.FirstCrawl[BoardOf(string(r.Key))].IsZero() {
+		in.SeenDays, in.SeenKnown = AgeDays(c.FirstCrawl[BoardOf(string(r.Key))], c.Now), true
 	}
 
 	seen := map[string]bool{}
