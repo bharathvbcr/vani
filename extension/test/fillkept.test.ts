@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Answer, FieldInfo, Match } from "../src/types";
 import type { FieldRef } from "../src/extract";
-import { KEPT_NOT, MAX_PEEKS, PEEK_BUDGET_MS, TYPE_TO_SEARCH, beginFill, fillAll, fillRef, peekLazyOptions, peekOptions, undoCount } from "../src/fill";
+import { writeStatus } from "../src/extract";
+import { KEPT_NOT, MAX_PEEKS, PEEK_BUDGET_MS, TYPE_TO_SEARCH, beginFill, fillAll, fillRef, peekLazyOptions, peekOptions, undoCount, watchUserEdits } from "../src/fill";
+import { evaluateWrites } from "../src/readback";
+import { runRounds } from "../src/rounds";
 import { emptyBank } from "../src/types";
 import { createSearchMemo } from "../src/searchmemo";
 
@@ -1527,5 +1530,136 @@ describe("split phone disambiguates shared codes and verifies text writes", () =
     expect(s3.sel.value).toBe("");
     expect(s3.num.value).toBe("");
     expect(undoCount()).toBe(0);
+  });
+});
+
+describe("visible-tab confirmLate, wipe-safe readback, and bounded retries", () => {
+  function textRef(el: FakeInput, label: string): FieldRef {
+    return { info: baseInfo(label, "text"), els: [el as unknown as HTMLElement], widget: "native", manual: "" };
+  }
+
+  test("visible-tab confirmLate catches a portal wipe before pass end, unmarks it, leaves no blank recordFill, and evaluateWrites reports held: false", async () => {
+    const doc = new FakeDoc();
+    doc.hidden = false;
+    const email = doc.body.append(new FakeInput(doc)) as FakeInput;
+    email.type = "text";
+    const city = doc.body.append(new FakeInput(doc)) as FakeInput;
+    city.type = "text";
+    // Writing a later field in the same pass triggers a portal re-render that clears Email.
+    city.on("input", () => { email.value = ""; });
+    const emailRef = textRef(email, "Email");
+    const cityRef = textRef(city, "City");
+    const bank = emptyBank();
+    bank.answers["email"] = answer("email", ["alex.sample@example.invalid"]);
+    bank.answers["city"] = answer("city", ["Springfield"]);
+    beginFill();
+    const out = await fillAll([emailRef, cityRef], bank, "jobs.example");
+    expect(out[0]).toMatchObject({ filled: false, reason: "manual", detail: KEPT_NOT, wiped: true, mutated: true });
+    expect(out[1]).toMatchObject({ filled: true });
+    expect(email.value).toBe("");
+    expect(email.getAttribute("data-vani-fill")).toBeNull();
+    expect(email.style["outline"]).toBe("");
+    expect(undoCount()).toBe(1);
+    expect(writeStatus(email as unknown as Element, [])).toBe("none");
+    expect(evaluateWrites([emailRef, cityRef])).toEqual([
+      { label: "Email", held: false },
+      { label: "City", held: true },
+    ]);
+  });
+
+  test("a field cleared again after its bounded retry is unmarked and reported held: false by evaluateWrites", async () => {
+    const doc = new FakeDoc();
+    doc.hidden = false;
+    const email = doc.body.append(new FakeInput(doc)) as FakeInput;
+    email.type = "text";
+    const city = doc.body.append(new FakeInput(doc)) as FakeInput;
+    city.type = "text";
+    // Portal wipes Email whenever a pass runs: first during pass 1 (when City writes), then again on Round 2's retry.
+    city.on("input", () => { email.value = ""; });
+    email.on("input", () => {
+      if (city.value && email.value) {
+        setTimeout(() => { email.value = ""; }, 5);
+      }
+    });
+    const emailRef = textRef(email, "Email");
+    const cityRef = textRef(city, "City");
+    const bank = emptyBank();
+    bank.answers["email"] = answer("email", ["alex.sample@example.invalid"]);
+    bank.answers["city"] = answer("city", ["Springfield"]);
+    let rounds = 0;
+    let clock = 0;
+    beginFill();
+    const outcomes = await runRounds<FieldRef, Awaited<ReturnType<typeof fillAll>>[number]>({
+      scan: () => [
+        { ...emailRef, info: { ...emailRef.info, value: email.value ? [email.value] : [] } },
+        { ...cityRef, info: { ...cityRef.info, value: city.value ? [city.value] : [] } },
+      ],
+      fill: async (refs) => {
+        rounds++;
+        return fillAll(refs, bank, "jobs.example");
+      },
+      settle: async () => {
+        await new Promise(r => setTimeout(r, 25));
+        clock += 50;
+      },
+      now: () => clock,
+    });
+    // Round 1 fills City + wipes Email; Round 2 retries Email once (never Round 3).
+    expect(rounds).toBe(2);
+    expect(outcomes.find(o => o.label === "Email" && o.wiped)).toBeDefined();
+    expect(email.value).toBe("");
+    expect(evaluateWrites([emailRef, cityRef])).toEqual([
+      { label: "Email", held: false },
+      { label: "City", held: true },
+    ]);
+  });
+
+  test("a field cleared by a trusted user event is never retried and never falsely reports held: true", async () => {
+    const doc = new FakeDoc();
+    const docHandlers = new Map<string, Array<(ev: unknown) => void>>();
+    (doc as unknown as {
+      addEventListener: (t: string, h: (ev: unknown) => void) => void;
+      removeEventListener: (t: string, h: (ev: unknown) => void) => void;
+      dispatchTrusted: (t: string, target: FakeEl) => void;
+    }).addEventListener = (t, h) => { docHandlers.set(t, [...(docHandlers.get(t) ?? []), h]); };
+    (doc as unknown as { removeEventListener: (t: string, h: (ev: unknown) => void) => void }).removeEventListener = (t, h) => {
+      docHandlers.set(t, (docHandlers.get(t) ?? []).filter(fn => fn !== h));
+    };
+    const dispatchTrusted = (t: string, target: FakeEl) => {
+      for (const h of docHandlers.get(t) ?? []) h({ type: t, isTrusted: true, composedPath: () => [target] });
+    };
+
+    const inp = doc.body.append(new FakeInput(doc)) as FakeInput;
+    inp.type = "text";
+    const ref = textRef(inp, "First Name");
+    const bank = emptyBank();
+    bank.answers["first name"] = answer("first name", ["Alex"]);
+    let rounds = 0;
+    let clock = 0;
+    beginFill();
+    const userEdits = watchUserEdits([doc as unknown as Document]);
+    try {
+      await runRounds<FieldRef, Awaited<ReturnType<typeof fillAll>>[number]>({
+        userEdited: userEdits.edited,
+        scan: () => [{ ...ref, info: { ...ref.info, value: inp.value ? [inp.value] : [] } }],
+        fill: async (refs) => {
+          rounds++;
+          return fillAll(refs, bank, "jobs.example");
+        },
+        settle: async () => {
+          clock += 50;
+          // User manually clears the field via a trusted input event between rounds.
+          inp.value = "";
+          dispatchTrusted("input", inp);
+        },
+        now: () => clock,
+      });
+    } finally {
+      userEdits.stop();
+    }
+    expect(rounds).toBe(1);
+    expect(inp.value).toBe("");
+    // Fill recorded its original non-blank value ("Alex"), so cleared DOM reads as held: false, never held: true.
+    expect(evaluateWrites([ref])).toEqual([{ label: "First Name", held: false }]);
   });
 });

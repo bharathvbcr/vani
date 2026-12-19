@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { MAX_OBSERVED_ROOTS, carryMatches, observeRoots, recordAttempts, runRounds, untriedRefs, waitForQuiet } from "../src/rounds";
+import { MAX_OBSERVED_ROOTS, SETTLE_ATTRIBUTES, SETTLE_OBSERVER_INIT, carryMatches, createRetryState, observeRoots, recordAttempts, runRounds, untriedRefs, waitForQuiet } from "../src/rounds";
 
 // A fake page: fields appear when another is filled, as a state list does after the country.
 interface FakeEl { id: string; isConnected: boolean }
 interface FakeRef { id: string; els: FakeEl[]; info: { value: string[]; kind: string; label: string; name: string; options: string[]; multi?: boolean }; widget: string; manual: string }
-interface FakeOutcome { filled: boolean; reason?: string; retryable?: boolean; mutated?: boolean }
+interface FakeOutcome { filled: boolean; reason?: string; retryable?: boolean; mutated?: boolean; wiped?: boolean }
 
 const el = (id: string, isConnected = true): FakeEl => ({ id, isConnected });
 const field = (id: string, e: FakeEl = el(id), value: string[] = []): FakeRef =>
@@ -419,6 +419,61 @@ describe("untriedRefs / recordAttempts", () => {
 
     expect(result.map(r => (r as unknown as FakeRef).id)).toEqual(["unchecked_box", "unchecked_switch"]);
   });
+
+  test("allows at most one bounded retry for an in-place cleared field without a user edit, and never retries user-cleared fields", async () => {
+    // 1. Portal clears a filled field between rounds without user edit -> retried once, then locked out if cleared again.
+    const { p, deps } = page([field("country"), field("name")]);
+    let nameWipes = 0;
+    const settle = deps.settle;
+    deps.settle = async ms => {
+      await settle(ms);
+      if (nameWipes < 2) {
+        nameWipes++;
+        for (const f of p.fields) if (f.id === "name") f.info.value = [];
+      }
+    };
+    await runRounds<FakeRef, FakeOutcome>({
+      ...deps,
+      userEdited: () => false,
+    } as never);
+    expect(p.rounds).toEqual([["country", "name"], ["name"]]);
+
+    // 2. Trusted user edit clears a filled field -> never retried in later rounds.
+    const { p: p2, deps: deps2 } = page([field("country"), field("name")]);
+    p2.reveals.country = [field("state")];
+    const settle2 = deps2.settle;
+    deps2.settle = async ms => {
+      await settle2(ms);
+      for (const f of p2.fields) if (f.id === "name") f.info.value = [];
+    };
+    await runRounds<FakeRef, FakeOutcome>({
+      ...deps2,
+      userEdited: (r: FakeRef) => r.id === "name",
+    } as never);
+    expect(p2.rounds).toEqual([["country", "name"], ["state"]]);
+
+    // 3. Portal-wiped field (wiped: true, mutated: true) gets 1 bounded retry even when it is the only field, and stops if wiped again.
+    const { p: p3, deps: deps3 } = page([field("email")]);
+    deps3.fill = async (refs) => {
+      p3.rounds.push(refs.map(r => r.id));
+      for (const r of refs) r.info.value = [];
+      return refs.map(() => ({ filled: false, reason: "manual", mutated: true, wiped: true }));
+    };
+    await runRounds<FakeRef, FakeOutcome>(deps3 as never);
+    expect(p3.rounds).toEqual([["email"], ["email"]]);
+  });
+
+  test("recordAttempts + untriedRefs cap in-place clear retries to once per element", () => {
+    const a = field("a");
+    const seen = new WeakSet<Element>();
+    const retry = createRetryState();
+    recordAttempts(seen, [a] as never, [{ filled: false, reason: "manual", wiped: true }], retry);
+    // First rescan returns a for its one bounded retry.
+    expect(untriedRefs(seen, [a] as never, { retry }).map(r => (r as unknown as FakeRef).id)).toEqual(["a"]);
+    // Even if wiped again, a has spent its one retry and is excluded.
+    recordAttempts(seen, [a] as never, [{ filled: false, reason: "manual", wiped: true }], retry);
+    expect(untriedRefs(seen, [a] as never, { retry })).toEqual([]);
+  });
 });
 
 describe("carryMatches", () => {
@@ -515,21 +570,25 @@ class FakeMO {
   static live = new Set<FakeMO>();
   static created = 0;
   static failOn: unknown = undefined;
+  static lastInit: MutationObserverInit | undefined = undefined;
   target: unknown;
-  constructor(private cb: () => void) { FakeMO.created++; }
-  observe(target: unknown): void {
+  init: MutationObserverInit | undefined;
+  constructor(private cb: (records?: MutationRecord[]) => void) { FakeMO.created++; }
+  observe(target: unknown, init?: MutationObserverInit): void {
     if (target === FakeMO.failOn) throw new Error("cannot observe");
     this.target = target;
+    this.init = init;
+    FakeMO.lastInit = init;
     FakeMO.live.add(this);
   }
   disconnect(): void { FakeMO.live.delete(this); }
   /** A node was added under `root`: only observers of that very root hear it. */
-  static mutate(root: unknown): void { for (const o of [...FakeMO.live]) if (o.target === root) o.cb(); }
+  static mutate(root: unknown, records?: MutationRecord[]): void { for (const o of [...FakeMO.live]) if (o.target === root) o.cb(records); }
 }
 const fakeDoc = { nodeType: 9, defaultView: { MutationObserver: FakeMO } };
 const fakeShadow = (): Node => ({ nodeType: 11, ownerDocument: fakeDoc }) as unknown as Node;
 const docNode = fakeDoc as unknown as Node;
-const resetMO = (): void => { FakeMO.live.clear(); FakeMO.created = 0; FakeMO.failOn = undefined; };
+const resetMO = (): void => { FakeMO.live.clear(); FakeMO.created = 0; FakeMO.failOn = undefined; FakeMO.lastInit = undefined; };
 
 describe("observeRoots / waitForQuiet over shadow roots", () => {
   test("a field inserted into a shadow root during the quiet window delays quiet and is filled in the next round", async () => {
@@ -614,5 +673,69 @@ describe("observeRoots / waitForQuiet over shadow roots", () => {
     expect(MAX_OBSERVED_ROOTS).toBe(64);
     stop();
     expect(FakeMO.live.size).toBe(0);
+  });
+
+  test("defaults to filtered attribute observation for visibility/enablement attributes and ignores Vani marks and UI", async () => {
+    resetMO();
+    let changes = 0;
+    const stop = observeRoots([docNode], () => { changes++; });
+    expect(FakeMO.lastInit).toEqual(SETTLE_OBSERVER_INIT);
+    expect(FakeMO.lastInit?.attributes).toBe(true);
+    expect(FakeMO.lastInit?.attributeOldValue).toBe(true);
+    expect(FakeMO.lastInit?.attributeFilter).toEqual([...SETTLE_ATTRIBUTES]);
+
+    const mkEl = (attrs: Record<string, string>, inVaniUi = false) => ({
+      nodeType: 1,
+      getAttribute: (name: string) => attrs[name] ?? null,
+      hasAttribute: (name: string) => name in attrs,
+      closest: (sel: string) => (sel === "[data-vani-ui]" && inVaniUi ? {} : null),
+    });
+
+    // Ignored: data-vani-* attributes, outline-only style changes, and Vani UI host mutations.
+    const markedEl = mkEl({ "data-vani-fill": "ok", style: "outline: 2px solid green; outline-offset: 2px;" });
+    const uiEl = mkEl({ "data-vani-ui": "1", class: "open" }, true);
+    FakeMO.mutate(docNode, [
+      { type: "attributes", target: markedEl, attributeName: "data-vani-fill", oldValue: null } as unknown as MutationRecord,
+      { type: "attributes", target: markedEl, attributeName: "style", oldValue: "" } as unknown as MutationRecord,
+      { type: "attributes", target: uiEl, attributeName: "class", oldValue: "" } as unknown as MutationRecord,
+      { type: "childList", target: docNode, addedNodes: [uiEl], removedNodes: [] } as unknown as MutationRecord,
+    ]);
+    expect(changes).toBe(0);
+
+    // Ignored: removing outline while keeping other inline styles unchanged.
+    const styledEl = mkEl({ style: "display: block;" });
+    FakeMO.mutate(docNode, [
+      { type: "attributes", target: styledEl, attributeName: "style", oldValue: "display: block; outline: 2px solid green; outline-offset: 2px;" } as unknown as MutationRecord,
+    ]);
+    expect(changes).toBe(0);
+
+    // Relevant: each visibility/enablement attribute change fires onChange.
+    const targetEl = mkEl({ style: "display: block;" });
+    for (const attr of ["hidden", "disabled", "aria-hidden", "inert", "class"] as const) {
+      const before = changes;
+      FakeMO.mutate(docNode, [
+        { type: "attributes", target: targetEl, attributeName: attr, oldValue: "true" } as unknown as MutationRecord,
+      ]);
+      expect(changes).toBe(before + 1);
+    }
+    // Relevant: non-outline style change (e.g. display: none -> display: block).
+    const beforeStyle = changes;
+    FakeMO.mutate(docNode, [
+      { type: "attributes", target: targetEl, attributeName: "style", oldValue: "display: none;" } as unknown as MutationRecord,
+    ]);
+    expect(changes).toBe(beforeStyle + 1);
+    stop();
+
+    // Repeated outline-only style mutations must not stall waitForQuiet until capMs.
+    resetMO();
+    const timer = setInterval(() => {
+      FakeMO.mutate(docNode, [
+        { type: "attributes", target: markedEl, attributeName: "style", oldValue: "" } as unknown as MutationRecord,
+      ]);
+    }, 10);
+    const t0 = performance.now();
+    await waitForQuiet(onChange => observeRoots([docNode], onChange), 50, 300);
+    clearInterval(timer);
+    expect(performance.now() - t0).toBeLessThan(200);
   });
 });

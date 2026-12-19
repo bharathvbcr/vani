@@ -1,0 +1,85 @@
+<!-- Synthetic dynamic ATS application form fixture (apply.dynamic-ats.example), created 2026-12-19. Exercises attribute-toggled conditional reveals (hidden, disabled, aria-hidden, inert, class, style) after 300 ms and a 50 ms visible-tab portal wipe. Scripts, remote URLs, CSRF tokens, and personal data omitted. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Corp - Backend Engineer | Dynamic ATS</title>
+  <style>.is-hidden { display: none; }</style>
+</head>
+<body>
+  <div class="dyn-application-page">
+    <h1>Apply for Backend Engineer</h1>
+    <form id="dynamic-application-form" class="dyn-form" action="#" method="post">
+      <div class="dyn-field">
+        <label for="dyn-first-name">First Name<span aria-hidden="true">*</span></label>
+        <input id="dyn-first-name" name="firstName" type="text" autocomplete="given-name" required value="">
+      </div>
+      <div class="dyn-field">
+        <label for="dyn-last-name">Last Name<span aria-hidden="true">*</span></label>
+        <input id="dyn-last-name" name="lastName" type="text" autocomplete="family-name" required value="">
+      </div>
+      <div class="dyn-field">
+        <label for="dyn-email">Email<span aria-hidden="true">*</span></label>
+        <input id="dyn-email" name="email" type="email" autocomplete="email" required value="" data-eval-widget='{"kind":"delayed-wipe","delayMs":50,"wipeCount":1}'>
+      </div>
+      <div class="dyn-field">
+        <label for="dyn-resume">Resume<span aria-hidden="true">*</span></label>
+        <div class="dyn-upload" id="dyn-resume-box">
+          <button type="button">Upload Resume</button>
+          <input id="dyn-resume" name="resume" type="file" accept=".pdf,.doc,.docx" required style="display:none" aria-hidden="true" tabindex="-1" data-eval-widget='{"kind":"dropzone","previewMode":"preview","clearInput":false}'>
+        </div>
+      </div>
+      <div class="dyn-field">
+        <label for="dyn-cover">Cover Letter</label>
+        <div class="dyn-upload" id="dyn-cover-box">
+          <button type="button">Upload Cover Letter</button>
+          <input id="dyn-cover" name="coverLetter" type="file" accept=".pdf,.doc,.docx" style="display:none" aria-hidden="true" tabindex="-1" data-eval-widget='{"kind":"dropzone","previewMode":"preview","clearInput":false}'>
+        </div>
+      </div>
+      <div class="dyn-field">
+        <label for="dyn-country">Country<span aria-hidden="true">*</span></label>
+        <select id="dyn-country" name="country" autocomplete="country-name" required data-eval-widget='{"kind":"attr-reveal","steps":[{"targetId":"dyn-phone-wrap","attr":"hidden","delayMs":180},{"targetId":"dyn-city","attr":"disabled","delayMs":300},{"targetId":"dyn-linkedin","attr":"aria-hidden","delayMs":420},{"targetId":"dyn-website-wrap","attr":"inert","delayMs":540},{"targetId":"dyn-reloc-wrap","attr":"class","removeClass":"is-hidden","delayMs":660},{"targetId":"dyn-sponsorship-wrap","attr":"style","delayMs":780}]}'>
+          <option value="">Select...</option>
+          <option value="United States">United States</option>
+          <option value="Canada">Canada</option>
+          <option value="United Kingdom">United Kingdom</option>
+        </select>
+      </div>
+      <div id="dyn-phone-wrap" class="dyn-field" hidden>
+        <label for="dyn-phone">Phone</label>
+        <input id="dyn-phone" name="phone" type="tel" autocomplete="tel" value="">
+      </div>
+      <div class="dyn-field">
+        <label for="dyn-city">City</label>
+        <input id="dyn-city" name="city" type="text" autocomplete="address-level2" disabled value="">
+      </div>
+      <div class="dyn-field">
+        <label for="dyn-linkedin">LinkedIn URL</label>
+        <input id="dyn-linkedin" name="linkedinUrl" type="url" aria-hidden="true" tabindex="-1" value="">
+      </div>
+      <div id="dyn-website-wrap" class="dyn-field" inert>
+        <label for="dyn-website">Website, Blog, or Portfolio</label>
+        <input id="dyn-website" name="websiteUrl" type="url" autocomplete="url" value="">
+      </div>
+      <div id="dyn-reloc-wrap" class="dyn-field is-hidden">
+        <label for="dyn-reloc">Are you open to relocation?</label>
+        <select id="dyn-reloc" name="dyn_relocation">
+          <option value="">Select...</option>
+          <option value="Yes">Yes</option>
+          <option value="No">No</option>
+        </select>
+      </div>
+      <fieldset id="dyn-sponsorship-wrap" class="dyn-field" style="display: none">
+        <legend>Will you now or in the future require visa sponsorship?</legend>
+        <label><input type="radio" name="dyn_sponsorship" value="Yes"> Yes</label>
+        <label><input type="radio" name="dyn_sponsorship" value="No"> No</label>
+      </fieldset>
+      <div class="dyn-field">
+        <label for="dyn-why">Why are you interested in working at Acme?</label>
+        <textarea id="dyn-why" name="interestSummary"></textarea>
+      </div>
+      <button type="submit" id="dyn-submit">Submit Application</button>
+    </form>
+  </div>
+</body>
+</html>

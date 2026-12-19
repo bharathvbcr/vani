@@ -669,6 +669,69 @@ export const WIDGET_SHIM_JS = `(() => {
     });
   }
 
+  function hydrateAttrReveal(trigger, desc) {
+    if (HYDRATED.has(trigger)) return;
+    HYDRATED.add(trigger);
+    const steps = Array.isArray(desc.steps) ? desc.steps : [];
+    let fired = false;
+    const onTrigger = () => {
+      if (fired) return;
+      const val = (trigger.value || "").trim();
+      if (!val) return;
+      fired = true;
+      for (const s of steps) {
+        const delay = typeof s.delayMs === "number" ? s.delayMs : 300;
+        setTimeout(() => {
+          const target = s.targetId ? document.getElementById(s.targetId) : null;
+          if (!target) return;
+          if (s.attr === "hidden") {
+            target.removeAttribute("hidden");
+          } else if (s.attr === "disabled") {
+            target.removeAttribute("disabled");
+            if ("disabled" in target) target.disabled = false;
+          } else if (s.attr === "aria-hidden") {
+            target.removeAttribute("aria-hidden");
+            target.removeAttribute("tabindex");
+          } else if (s.attr === "inert") {
+            target.removeAttribute("inert");
+            if ("inert" in target) target.inert = false;
+          } else if (s.attr === "class") {
+            target.classList.remove(s.removeClass || "is-hidden");
+          } else if (s.attr === "style") {
+            target.style.display = "";
+          }
+        }, delay);
+      }
+    };
+    trigger.addEventListener("input", onTrigger);
+    trigger.addEventListener("change", onTrigger);
+  }
+
+  function hydrateDelayedWipe(el, desc) {
+    if (HYDRATED.has(el)) return;
+    HYDRATED.add(el);
+    const delay = typeof desc.delayMs === "number" ? desc.delayMs : 50;
+    const maxWipes = typeof desc.wipeCount === "number" ? desc.wipeCount : 1;
+    let wipes = 0;
+    let timer = null;
+    const onWrite = () => {
+      if (wipes >= maxWipes) return;
+      const val = (el.value || "").trim();
+      if (!val) return;
+      if (timer !== null) return;
+      timer = setTimeout(() => {
+        timer = null;
+        if (wipes >= maxWipes) return;
+        wipes++;
+        el.value = "";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }, delay);
+    };
+    el.addEventListener("input", onWrite);
+    el.addEventListener("change", onWrite);
+  }
+
   function hydrateAll(root) {
     for (const el of root.querySelectorAll("[data-eval-widget]")) {
       const desc = parseDesc(el);
@@ -680,6 +743,8 @@ export const WIDGET_SHIM_JS = `(() => {
       else if (desc.kind === "split-date") hydrateSplitDate(el);
       else if (desc.kind === "repeater") hydrateRepeater(el, desc);
       else if (desc.kind === "dropzone") hydrateDropzone(el, desc);
+      else if (desc.kind === "attr-reveal") hydrateAttrReveal(el, desc);
+      else if (desc.kind === "delayed-wipe") hydrateDelayedWipe(el, desc);
     }
     // Also activate any standard ARIA radiogroup that did not carry an explicit descriptor.
     for (const group of root.querySelectorAll('[role="radiogroup"]')) {

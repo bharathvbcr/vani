@@ -1,4 +1,4 @@
-import { type FieldRef, readRefValue, sameValues, writeStatus } from "./extract";
+import { type FieldRef, readRefValue, sameValues, wasWiped, writeStatus } from "./extract";
 import { hasUploadedPreview } from "./formaudit";
 import { isCoverField } from "./cover";
 import { uploadItems, uploadRoot } from "./wdupload";
@@ -149,7 +149,10 @@ export function evaluateWrites(
       continue;
     }
     const status = writeStatus(el, readRefValue(ref));
-    if (status === "none") continue;
+    if (status === "none") {
+      if (wasWiped(el)) out.push({ label: ref.info.label, held: false });
+      continue;
+    }
     out.push({ label: ref.info.label, held: status === "held" });
   }
   return out;

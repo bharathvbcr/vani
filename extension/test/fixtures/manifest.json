@@ -42,6 +42,26 @@
       "domFingerprint": "d39abc28a47bd391"
     },
     {
+      "portal": "dynamic",
+      "file": "dynamic-acme-2026-12.html",
+      "host": "apply.dynamic-ats.example",
+      "capturedAt": "2026-12-19",
+      "sanitizedBy": "manual",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Application",
+          "file": "dynamic-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Additional Questions & Legal",
+          "file": "dynamic-acme-2026-12-step2.html"
+        }
+      ],
+      "domFingerprint": "dynamic-acme-2026-12"
+    },
+    {
       "portal": "greenhouse",
       "file": "greenhouse-anthropic-2026-10.html",
       "host": "job-boards.greenhouse.io",
