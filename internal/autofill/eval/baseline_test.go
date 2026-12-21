@@ -139,3 +139,20 @@ func TestCompareBaselineReportsMissingBaselinePortals(t *testing.T) {
 		t.Fatalf("regressions = %v, a portal new to the run must not be a regression", d.Regressions)
 	}
 }
+
+func TestCommittedBaselineScorecardLoadsAllPortals(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "extension", "test", "fixtures", "eval-baseline-scorecard.json")
+	sc, err := eval.LoadBaseline(path)
+	if err != nil {
+		t.Fatalf("LoadBaseline(%s): %v", path, err)
+	}
+	if sc.Mode != eval.ModeReplay {
+		t.Fatalf("baseline mode=%q, want %q", sc.Mode, eval.ModeReplay)
+	}
+	if len(sc.Portals) != 12 {
+		t.Fatalf("baseline portals=%d, want 12", len(sc.Portals))
+	}
+	if !sc.Gate.Passed {
+		t.Fatalf("committed baseline gate did not pass: %v", sc.Gate.Failures)
+	}
+}
