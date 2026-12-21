@@ -206,4 +206,40 @@ describe("typecheck gate", () => {
     expect(r.out).not.toContain("ok");
     expect(r.err).toContain(".bun-version is empty");
   });
+
+  /** A scratch repository pinning `pin`, whose stub `bun` reports `active`. */
+  function runWithBun(pin: string, active: string): { code: number; out: string; err: string } {
+    const repoRoot = mkdtempSync(join(tmpdir(), "vani-tc-repo-"));
+    const extRoot = join(repoRoot, "extension");
+    mkdirSync(join(extRoot, "scripts"), { recursive: true });
+    copyFileSync(script, join(extRoot, "scripts/typecheck.sh"));
+    writeFileSync(join(repoRoot, ".bun-version"), `${pin}\n`);
+    writeFileSync(join(extRoot, "package.json"), JSON.stringify({ name: "x", private: true, devDependencies: { typescript: PIN } }));
+    writeFileSync(join(extRoot, "tsconfig.json"), "{}");
+    mkdirSync(join(extRoot, "node_modules/.bin"), { recursive: true });
+    writeFileSync(join(extRoot, "node_modules/.bin/tsc"), compiler(PIN, 0));
+    chmodSync(join(extRoot, "node_modules/.bin/tsc"), 0o755);
+    const stub = join(extRoot, "stub");
+    mkdirSync(stub);
+    writeFileSync(join(stub, "bun"), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "${active}"; fi\nexit 0\n`);
+    chmodSync(join(stub, "bun"), 0o755);
+    return run(extRoot);
+  }
+
+  test("a patch difference from the pinned Bun passes with a warning", () => {
+    for (const active of ["1.5.1", "1.5.27"]) {
+      const r = runWithBun("1.5.0", active);
+      expect([active, r.code, r.out.trim()]).toEqual([active, 0, "typecheck: ok"]);
+      expect(r.err).toContain("patch release");
+    }
+  });
+
+  test("a different major or minor, a pre-release or an unreadable Bun version still fails", () => {
+    for (const active of ["1.4.4", "1.6.0", "2.5.0", "11.5.0", "1.50.0", "1.5", "1.5.", "1.5.x", "1.5.1-canary.3", ""]) {
+      const r = runWithBun("1.5.0", active);
+      expect([active, r.code]).toEqual([active, 1]);
+      expect(r.out).not.toContain("ok");
+      expect(r.err).toContain("version mismatch");
+    }
+  });
 });
