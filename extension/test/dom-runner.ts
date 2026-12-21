@@ -2353,7 +2353,7 @@ async function ariaPressedButtons(): Promise<void> {
       reloc?.widget === "aria-radio" && reloc.info.value.join("|") === "Yes" && sameValues(readRefValue(reloc), reloc.info.value),
       JSON.stringify(reloc?.info));
     check("aria-pressed: standalone button maps to aria-checkbox",
-      solo?.widget === "aria-checkbox" && solo.info.kind === "checkbox" && solo.info.value.join("|") === "no" && sameValues(readRefValue(solo), solo.info.value),
+      solo?.widget === "aria-checkbox" && solo.info.kind === "checkbox" && solo.info.value.length === 0 && sameValues(readRefValue(solo), solo.info.value),
       JSON.stringify(solo?.info));
 
     // Suggest automatically supports unanswered aria-pressed aria-radio groups (non-personal questions).

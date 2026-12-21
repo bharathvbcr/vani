@@ -7,6 +7,7 @@ import { overLimit } from "./guards";
 import { visibleText } from "./iframes";
 import { isHiddenLive, isHiddenStatic } from "./visibility";
 import { clearUploadState, pruneDisconnectedUploads, resetUploadsSent } from "./wdupload";
+import { choiceModeOf, hasChoiceValue } from "./choicegroup";
 
 export type MissedReason = "empty_required" | "invalid" | "unattached_file" | "manual_action" | "too_long";
 
@@ -209,32 +210,16 @@ export function hasValue(ref: FieldRef): boolean {
   const el = ref.els[0];
   if (!el) return false;
 
+  // Choice controls (native radio/checkbox, ARIA radio/checkbox/switch, aria-pressed) share one
+  // checked-state rule with fill.ts, before checking ref.info.value, so an unchecked single toggle
+  // never passes audit regardless of info.value.
+  if (choiceModeOf(ref) !== null) {
+    return hasChoiceValue(ref);
+  }
+
   // If already extracted non-empty values into info (e.g. combobox, split-date, split-phone)
   if (ref.info.value && ref.info.value.length > 0 && ref.info.value.some(v => v.trim() !== "")) {
     return true;
-  }
-
-  if (ref.info.kind === "checkbox") {
-    // If it's a checkbox group or single checkbox, check if at least one is checked
-    return ref.els.some(
-      e =>
-        (e as HTMLInputElement).checked === true ||
-        e.getAttribute("aria-checked") === "true" ||
-        e.getAttribute("aria-pressed") === "true" ||
-        e.getAttribute("data-checked") === "true" ||
-        e.classList?.contains("checked") ||
-        e.classList?.contains("is-checked")
-    );
-  }
-
-  if (ref.info.kind === "radio") {
-    return ref.els.some(
-      e =>
-        (e as HTMLInputElement).checked === true ||
-        e.getAttribute("aria-checked") === "true" ||
-        e.getAttribute("aria-pressed") === "true" ||
-        e.getAttribute("data-checked") === "true"
-    );
   }
 
   if (ref.info.kind === "file") {
@@ -270,7 +255,7 @@ export function isInvalid(ref: FieldRef): boolean {
   const el = ref.els[0];
   if (!el) return false;
   if (el.getAttribute("aria-invalid") === "true") return true;
-  if (el.classList?.contains("invalid") || el.classList?.contains("is-invalid") || el.classList?.contains("error")) {
+  if (typeof el.classList?.contains === "function" && (el.classList.contains("invalid") || el.classList.contains("is-invalid") || el.classList.contains("error"))) {
     return true;
   }
   if ("validity" in el && typeof (el as HTMLInputElement).validity === "object") {

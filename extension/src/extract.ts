@@ -16,6 +16,7 @@ import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
 import { CANDIDATE_SELECTOR, COMBO_WRAPPER_DEPTH, comboWrapperOf, composedContains, isComboTrigger, isListboxValueButton, isWrapperToggle, parentOf, sharedContainer } from "./domwidget";
 import { hasHardInactiveAncestor, hasHiddenOrDisabledAncestor, readsAsApplicationDoc, submitsForm, uploadRoot, uploadWidget } from "./wdupload";
 import { MAX_LABEL, OWN_TEXT_SKIP, byIds, clean, comboOptionText, optionLabel, ownText } from "./optiontext";
+import { type ChoiceFamily, choiceModeOf, isChoiceOn, isPressedMulti, readChoiceValue, resolveChoiceGroup } from "./choicegroup";
 
 export { MAX_LABEL, OWN_TEXT_SKIP, ownText };
 
@@ -503,20 +504,6 @@ function widgetLabel(el: HTMLElement): string {
   return text || labelOf(el) || (wrap ? labelOf(wrap) : "");
 }
 
-const PRESSED = "button[aria-pressed], [role=button][aria-pressed]";
-
-/**
- * The element a pressed button's choice group is keyed by: its fieldset, radiogroup or group when every pressed button in it
- * shares the button's parent (one question), else the parent itself, so a fieldset holding several question rows is not read as one.
- */
-function pressedGroupOf(el: Element): Element {
-  const parent = parentOf(el) ?? el;
-  const container = el.closest("fieldset, [role=radiogroup], [role=group]");
-  if (!container) return parent;
-  const all = Array.from(container.querySelectorAll(PRESSED));
-  return all.every(b => parentOf(b) === parent) ? container : parent;
-}
-
 /** A choice row's own wording: its text outside the member buttons (a [role=button] one included) and other controls. */
 function rowText(row: Element, members: Element[]): string {
   let text = "";
@@ -530,13 +517,6 @@ function rowText(row: Element, members: Element[]): string {
     }
   }
   return withoutAnnouncement(text);
-}
-
-/** Whether an ARIA radio, checkbox, switch, or toggle button is currently selected/pressed. */
-function isAriaOn(el: Element): boolean {
-  return el.getAttribute("aria-pressed") !== null
-    ? el.getAttribute("aria-pressed") === "true"
-    : el.getAttribute("aria-checked") === "true";
 }
 
 /**
@@ -979,13 +959,73 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
   const out: FieldRef[] = [];
   const claimed = new Set<Element>();
   const scopeIds: Scopes = { ids: new WeakMap<object, number>(), next: 1 };
-  const nativeGroups = new Map<string, FieldRef>();
+  const choiceGroups = new Map<string, FieldRef>();
   const panels = new Map<Element, WdEntry[]>(); // the entries of each Workday section met so far (wdsections.panelOf)
-  const ariaGroups = new Map<Element, FieldRef>();
-  const pressedGroups = new Map<Element, FieldRef>();
   const finalize: Array<() => void> = [];
   let unread = 0;
   const full = (): boolean => { if (out.length < MAX_FIELDS) return false; unread++; return true; };
+
+  const addChoice = (el: HTMLElement, family: ChoiceFamily): void => {
+    const isNative = family === "native-radio" || family === "native-checkbox";
+    const scopeRoot = isNative ? ((el as HTMLInputElement).form ?? el.getRootNode()) : el.getRootNode();
+    // Workday gives every entry's box the same name ("currentlyWorkHere"): the entry is part of the group's identity.
+    const panel = panelOf(el, panels);
+    const resolved = resolveChoiceGroup(
+      el,
+      family,
+      scopeId(scopeRoot, scopeIds),
+      panel ? scopeId(panel.entry, scopeIds) : 0,
+      parentOf,
+      o => scopeId(o, scopeIds),
+    );
+    const existing = choiceGroups.get(resolved.key);
+    if (existing) { existing.els.push(el); return; }
+    if (full()) return;
+    const initKind: FieldKind = family === "native-radio" || family === "aria-radio" || family === "aria-pressed" ? "radio" : "checkbox";
+    const initWidget: Widget = isNative ? "native" : initKind === "radio" ? "aria-radio" : "aria-checkbox";
+    const ref: FieldRef = { info: base(el, initKind, ""), els: [el], widget: initWidget, manual: "" };
+    choiceGroups.set(resolved.key, ref);
+    out.push(ref);
+    const group = resolved.container;
+    const splitRow = resolved.splitRow;
+    finalize.push(() => {
+      const members = ref.els;
+      const single = members.length === 1 && family !== "native-radio" && family !== "aria-radio";
+      if (single) {
+        const one = members[0]!;
+        ref.widget = isNative ? "native" : "aria-checkbox";
+        ref.info.kind = "checkbox";
+        ref.info.label = isNative ? labelOf(one) : widgetLabel(one);
+        ref.info.value = isChoiceOn(one) ? ["yes"] : [];
+        if (group?.getAttribute("aria-required") === "true" || one.getAttribute("aria-required") === "true") {
+          ref.info.required = true;
+        }
+        return;
+      }
+      // A row split out of a wider fieldset/group (or a plain row container holding sibling option labels)
+      // asks its own question; reading outside the member controls avoids picking up a sibling option's <label>.
+      const rowQuestion = group && (splitRow || !group.matches("fieldset, [role=radiogroup], [role=group]"))
+        ? rowText(group, members)
+        : "";
+      const label = rowQuestion || groupLabel(members);
+      const multi = family === "native-checkbox"
+        || family === "aria-checkbox"
+        || (family === "aria-pressed" && isPressedMulti(group, members, label));
+      ref.info.label = label;
+      ref.info.kind = multi ? "checkbox" : "radio";
+      ref.widget = isNative ? "native" : multi ? "aria-checkbox" : "aria-radio";
+      if (multi) ref.info.multi = true;
+      if (!isNative && group?.id) ref.info.name = group.id || ref.info.name;
+      ref.info.options = members.map(optionLabel);
+      ref.info.value = members.filter(isChoiceOn).map(optionLabel);
+      if (
+        group?.getAttribute("aria-required") === "true" ||
+        members.some(m => (m as HTMLInputElement).required === true || m.getAttribute("aria-required") === "true")
+      ) {
+        ref.info.required = true;
+      }
+    });
+  };
 
   for (const el of w.cands) {
     try {
@@ -1015,27 +1055,8 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         if (searchBox(el)) continue;
         const kind = kindOf(el);
         if (requiredProxy(el, kind)) continue;
-        if (kind === "radio" || (kind === "checkbox" && t === "input" && i.name)) {
-          // Workday gives every entry's box the same name ("currentlyWorkHere"): the entry is part of the group's identity.
-          const panel = panelOf(el, panels);
-          const key = `${kind}|${scopeId(i.form ?? el.getRootNode(), scopeIds)}|${panel ? scopeId(panel.entry, scopeIds) : 0}|${i.name}`;
-          const g = nativeGroups.get(key);
-          if (g) { g.els.push(el); continue; }
-          if (full()) continue;
-          const ref: FieldRef = { info: base(el, kind, ""), els: [el], widget: "native", manual: "" };
-          nativeGroups.set(key, ref);
-          out.push(ref);
-          finalize.push(() => {
-            const members = ref.els as HTMLInputElement[];
-            if (kind === "checkbox" && members.length === 1) {
-              ref.info.label = labelOf(members[0]!);
-              ref.info.value = [members[0]!.checked ? "yes" : "no"];
-              return;
-            }
-            ref.info.label = groupLabel(members);
-            ref.info.options = members.map(optionLabel);
-            ref.info.value = members.filter(m => m.checked).map(optionLabel);
-          });
+        if (t === "input" && (kind === "radio" || kind === "checkbox")) {
+          addChoice(el, kind === "radio" ? "native-radio" : "native-checkbox");
           continue;
         }
         if (full()) continue;
@@ -1048,8 +1069,6 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
           info.value = s.multiple
             ? Array.from(s.selectedOptions).map(o => clean(o.text))
             : s.value !== "" && s.selectedIndex >= 0 ? [clean(s.options[s.selectedIndex]!.text)] : [];
-        } else if (kind === "checkbox") {
-          info.value = [i.checked ? "yes" : "no"];
         } else if (kind !== "file" && kind !== "password") {
           info.value = i.value ? [i.value] : [];
           const hp = el.getAttribute("aria-haspopup");
@@ -1086,31 +1105,13 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
 
       if (role === "radio") {
         if (!visible(el)) continue;
-        const group = el.closest("[role=radiogroup]") ?? parentOf(el) ?? el;
-        let ref = ariaGroups.get(group);
-        if (!ref) {
-          if (full()) continue;
-          ref = { info: base(el, "radio", ""), els: [], widget: "aria-radio", manual: "" };
-          ariaGroups.set(group, ref);
-          out.push(ref);
-          const r = ref;
-          finalize.push(() => {
-            r.info.label = groupLabel(r.els);
-            r.info.name = group.id || r.info.name;
-            r.info.options = r.els.map(optionLabel);
-            r.info.value = r.els.filter(isAriaOn).map(optionLabel);
-          });
-        }
-        ref.els.push(el);
+        addChoice(el, "aria-radio");
         continue;
       }
 
       if (role === "checkbox" || role === "switch") {
         if (!visible(el)) continue;
-        if (full()) continue;
-        const info = base(el, "checkbox", widgetLabel(el));
-        info.value = [isAriaOn(el) ? "yes" : "no"];
-        out.push({ info, els: [el], widget: "aria-checkbox", manual: "" });
+        addChoice(el, "aria-checkbox");
         continue;
       }
 
@@ -1118,37 +1119,7 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         if (!visible(el)) continue;
         // A <button> with no type (or type submit/reset) in a form submits or resets it when Fill clicks it: never a choice.
         if (t === "button" && submitsForm(el)) continue;
-        const group = pressedGroupOf(el);
-        let ref = pressedGroups.get(group);
-        if (!ref) {
-          if (full()) continue;
-          ref = { info: base(el, "radio", ""), els: [], widget: "aria-radio", manual: "" };
-          pressedGroups.set(group, ref);
-          out.push(ref);
-          const r = ref;
-          finalize.push(() => {
-            if (r.els.length === 1) {
-              const single = r.els[0]!;
-              r.widget = "aria-checkbox";
-              r.info.kind = "checkbox";
-              r.info.label = widgetLabel(single);
-              r.info.value = [isAriaOn(single) ? "yes" : "no"];
-              return;
-            }
-            // A row pressedGroupOf split out of a wider fieldset/group asks its own question; the enclosing legend is the
-            // section heading, which every row would otherwise share (and capture would save each answer under).
-            const enclosing = r.els[0]!.closest("fieldset, [role=radiogroup], [role=group]");
-            const rowQuestion = enclosing && enclosing !== group ? rowText(group, r.els) : "";
-            r.info.label = rowQuestion || groupLabel(r.els);
-            r.info.name = group.id || r.info.name;
-            r.info.options = r.els.map(optionLabel);
-            r.info.value = r.els.filter(isAriaOn).map(optionLabel);
-            if (group.getAttribute("aria-required") === "true" || r.els.some(m => m.getAttribute("aria-required") === "true")) {
-              r.info.required = true;
-            }
-          });
-        }
-        ref.els.push(el);
+        addChoice(el, "aria-pressed");
         continue;
       }
 
@@ -1600,6 +1571,7 @@ function phonePair(a: FieldRef, b: FieldRef): FieldRef | null {
 export function readRefValue(ref: FieldRef): string[] {
   const els = ref.els;
   const first = els[0]!;
+  if (choiceModeOf(ref) !== null) return readChoiceValue(ref, optionLabel);
   switch (ref.widget) {
     case "split-date": return splitDateValue(els, ref.parts ?? []);
     case "split-phone": {
@@ -1609,8 +1581,6 @@ export function readRefValue(ref: FieldRef): string[] {
       return joined ? [joined] : [];
     }
     case "combobox": return readWidgetValue(first);
-    case "aria-radio": return els.filter(isAriaOn).map(optionLabel);
-    case "aria-checkbox": return [isAriaOn(first) ? "yes" : "no"];
     case "contenteditable": {
       const text = (first.innerText || first.textContent || "").trim();
       return text ? [text] : [];
@@ -1623,8 +1593,6 @@ export function readRefValue(ref: FieldRef): string[] {
     return s.value !== "" && s.selectedIndex >= 0 ? [clean(s.options[s.selectedIndex]!.text)] : [];
   }
   const kind = ref.info.kind;
-  if (kind === "radio" || (kind === "checkbox" && els.length > 1)) return (els as HTMLInputElement[]).filter(m => m.checked).map(optionLabel);
-  if (kind === "checkbox") return [(first as HTMLInputElement).checked ? "yes" : "no"];
   if (kind === "file" || kind === "password") return [];
   const v = (first as HTMLInputElement).value;
   return v ? [v] : [];

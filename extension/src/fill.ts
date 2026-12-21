@@ -28,6 +28,7 @@ import { type SearchMemo, createSearchMemo, searchKey } from "./searchmemo";
 import { PROMPT_BOX, chipLabel, isPromptInput, knownPromptMode, notePromptMode, promptBox, promptChips, promptOptions, promptPopup, promptValue } from "./workdayprompt";
 import { DRAFT_VALUE_ATTR, clearDraftUserEdit, draftHeld, pinDraftValue } from "./readback";
 import { comboOptionText, comboOptionTextUpTo, optionLabelUpTo } from "./optiontext";
+import { type ChoiceMode, choiceModeOf, hasChoiceValue, isChoiceOn, isChoiceToggleable } from "./choicegroup";
 
 /** The detail text of the outcomes the cover and file paths report; the fill report maps them to its enum. */
 export const NO_COVER_CHOSEN = "no cover letter chosen for this job";
@@ -430,42 +431,88 @@ function setSelect(el: HTMLSelectElement, values: string[], question: string): {
  */
 const FILL_OPTION_MAX = 4096;
 const fillOptionText = (el: Element): string => comboOptionTextUpTo(el, FILL_OPTION_MAX);
-const fillGroupLabel = (el: HTMLInputElement): string => optionLabelUpTo(el, FILL_OPTION_MAX);
+const fillGroupLabel = (el: HTMLElement): string => optionLabelUpTo(el, FILL_OPTION_MAX);
 
 /**
- * Click radio/checkbox members to reach the wanted state; a click is how sites listen.
- * Success is the checked state afterwards. A click that does not stick, or an empty wanted
- * value, is not a fill.
+ * Unified cardinality-aware choice-group driver for native radios/checkboxes, ARIA radios/checkboxes/switches,
+ * and aria-pressed buttons across single-toggle, single-choice, and multi-choice modes.
  */
-function setGroup(els: HTMLInputElement[], values: string[], single: boolean, question: string): { ok: boolean; partial: boolean } {
-  if (values.every(v => normalizeLabel(v) === "")) return { ok: false, partial: false };
-  if (single) {
-    const box = els[0];
-    if (!box) return { ok: false, partial: false };
-    const want = values[0] === "yes";
-    if (box.checked !== want) byFill(() => box.click());
-    return { ok: box.checked === want, partial: false };
+async function fillChoiceGroup(
+  ref: FieldRef,
+  values: string[],
+  mode: ChoiceMode,
+): Promise<{ ok: boolean; partial: boolean; reason?: "no_option" | "manual" }> {
+  const native = ref.widget === "native";
+  if (values.every(v => normalizeLabel(v) === "")) {
+    return { ok: false, partial: false, reason: native ? "no_option" : "manual" };
   }
+  if (mode === "single-toggle") {
+    const el = ref.els[0];
+    if (!el) return { ok: false, partial: false, reason: native ? "no_option" : "manual" };
+    const want = values[0] === "yes";
+    if (isChoiceOn(el) !== want) {
+      if (native) byFill(() => (el as HTMLInputElement).click());
+      else realClick(el);
+    }
+    const ok = native ? isChoiceOn(el) === want : await waitFor(() => isChoiceOn(el) === want, 400, widgetRoots(el));
+    return { ok, partial: false, reason: ok ? undefined : (native ? "no_option" : "manual") };
+  }
+  const multiple = mode === "multi-choice";
   // Read at fill time with the scan's own reader (optionLabel's rules) at the fill's bound: the scan's copy can be stale when
   // the page re-rendered the group, and its 300-character cut can make two options that share a long prefix read the same.
-  const labels = els.map(fillGroupLabel);
-  const multiple = els.some(el => el.type !== "radio");
-  const { indices, missing, inferred } = resolveChoiceIndices(labels, values, question, multiple);
-  if (indices.length === 0) return { ok: false, partial: false };
+  const labels = ref.els.map((el, i) => fillGroupLabel(el) || (native ? "" : (ref.info.options[i] ?? "")));
+  const { indices, missing, inferred } = resolveChoiceIndices(labels, values, ref.info.label, multiple);
+  if (indices.length === 0) return { ok: false, partial: false, reason: "no_option" };
   const want = new Set(indices);
-  const before = els.map((el, i) => (want.has(i) ? fillGroupLabel(el) : ""));
-  for (let i = 0; i < els.length; i++) {
-    const el = els[i]!;
+  const before = native ? ref.els.map((el, i) => (want.has(i) ? labels[i]! : "")) : null;
+  for (let i = 0; i < ref.els.length; i++) {
+    const el = ref.els[i]!;
     const on = want.has(i);
-    if (el.type === "radio") { if (on && !el.checked) byFill(() => el.click()); }
-    else if (el.checked !== on) byFill(() => el.click());
+    const cur = isChoiceOn(el);
+    if (cur === on) continue;
+    if (!multiple && !on) continue; // single-choice: clicking the wanted option clears the previous one
+    if (!on && !isChoiceToggleable(el)) continue;
+    if (native) byFill(() => (el as HTMLInputElement).click());
+    else realClick(el);
   }
-  for (let i = 0; i < els.length; i++) {
-    const el = els[i]!;
+  const settled = (): boolean => ref.els.every((el, i) => {
     const on = want.has(i);
-    if (el.checked !== on || (on && fillGroupLabel(el) !== before[i])) return { ok: false, partial: false };
+    if (isChoiceOn(el) !== on) return false;
+    if (before && on && fillGroupLabel(el) !== before[i]) return false;
+    return true;
+  });
+  const ok = native ? settled() : await waitFor(settled, 400, widgetRoots(ref.els[0]!));
+  return { ok, partial: (multiple && missing > 0) || inferred, reason: ok ? undefined : "no_option" };
+}
+
+/** Unified choice-group Undo restorer across native, ARIA, and aria-pressed controls. */
+function restoreChoiceGroup(ref: FieldRef): Restore | null {
+  const els = ref.els;
+  const was = els.map(isChoiceOn);
+  if (ref.widget === "native") {
+    const members = els as HTMLInputElement[];
+    return () => {
+      for (let i = 0; i < members.length; i++) {
+        const m = members[i]!;
+        if (!m.isConnected || m.checked === was[i]) continue;
+        if (m.type === "checkbox" || was[i]) byFill(() => m.click()); // a click is how sites listen; a radio cannot be clicked off
+        else { m.checked = false; fire(m, "input"); fire(m, "change"); }
+      }
+    };
   }
-  return { ok: true, partial: (multiple && missing > 0) || inferred };
+  // A [role=radio] group cannot be toggled back to blank by clicking: only restore when a prior option was active
+  // or the group uses toggleable controls (aria-checkbox, aria-switch, aria-pressed).
+  if (!was.some(Boolean) && !els.some(isChoiceToggleable)) return null;
+  return () => {
+    for (let i = 0; i < els.length; i++) {
+      const e = els[i]!;
+      if (e.isConnected && was[i] && !isChoiceOn(e)) realClick(e);
+    }
+    for (let i = 0; i < els.length; i++) {
+      const e = els[i]!;
+      if (e.isConnected && !was[i] && isChoiceOn(e) && isChoiceToggleable(e)) realClick(e);
+    }
+  };
 }
 
 // --- ARIA drivers ---------------------------------------------------------------------
@@ -1313,32 +1360,6 @@ export function isoFor(type: "date" | "month", saved: string): string | null {
   return p.d ? `${p.y}-${p.m}-${p.d}` : null; // a month with no day is not a date
 }
 
-function ariaStateAttr(el: Element): "aria-pressed" | "aria-checked" {
-  return el.getAttribute("aria-pressed") !== null ? "aria-pressed" : "aria-checked";
-}
-
-function isAriaOn(el: Element): boolean {
-  return el.getAttribute(ariaStateAttr(el)) === "true";
-}
-
-async function fillAriaRadio(ref: FieldRef, values: string[]): Promise<{ ok: boolean; inferred: boolean }> {
-  const { indices, inferred } = resolveChoiceIndices(ref.info.options, values, ref.info.label, false);
-  const el = indices.length > 0 ? ref.els[indices[0]!] : undefined;
-  if (!el) return { ok: false, inferred: false };
-  const attr = ariaStateAttr(el);
-  if (el.getAttribute(attr) !== "true") realClick(el);
-  const ok = await waitFor(() => el.getAttribute(attr) === "true", 400, widgetRoots(el));
-  return { ok, inferred };
-}
-
-async function fillAriaCheckbox(el: HTMLElement, values: string[]): Promise<boolean> {
-  const want = values[0] === "yes";
-  const attr = ariaStateAttr(el);
-  const is = () => el.getAttribute(attr) === "true";
-  if (is() !== want) realClick(el);
-  return waitFor(() => is() === want, 400, widgetRoots(el));
-}
-
 /** The roots a widget's changes can land in: its document, plus its shadow root when it has one. */
 export function widgetRoots(el: Element): Node[] {
   const doc = el.ownerDocument;
@@ -1888,6 +1909,7 @@ async function fillSplitPhone(
 
 function hasValue(ref: FieldRef): boolean {
   const first = ref.els[0]!;
+  if (choiceModeOf(ref) !== null) return hasChoiceValue(ref);
   switch (ref.widget) {
     // A Workday part whose display box shows digits holds a value even while its input reads "" (the box is the widget's state).
     case "split-date": return ref.els.some(e => isComboPart(e)
@@ -1896,8 +1918,6 @@ function hasValue(ref: FieldRef): boolean {
     case "split-phone": return (ref.els[1] as HTMLInputElement).value !== "";
     // A multi Workday prompt with chips still takes the values it lacks: drivePrompt decides, one value at a time.
     case "combobox": return readWidgetValue(first).length > 0 && !(ref.info.multi === true && isPromptInput(first));
-    case "aria-radio": return ref.els.some(isAriaOn);
-    case "aria-checkbox": return isAriaOn(first);
     case "contenteditable": return (first.innerText || first.textContent || "").trim() !== "";
     default: break;
   }
@@ -1906,8 +1926,6 @@ function hasValue(ref: FieldRef): boolean {
     return s.multiple ? s.selectedOptions.length > 0 : s.value !== "";
   }
   const k = ref.info.kind;
-  if (k === "radio" || (k === "checkbox" && ref.els.length > 1)) return ref.els.some(e => (e as HTMLInputElement).checked);
-  if (k === "checkbox") return (first as HTMLInputElement).checked;
   // A Workday widget shows its file as an item, and may have emptied the input once it had it.
   if (k === "file") return ((first as HTMLInputElement).files?.length ?? 0) > 0 || uploadItems(first) > 0;
   return ((first as HTMLInputElement).value ?? "") !== "";
@@ -2066,22 +2084,18 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
       const retryable = seen.why === "list_empty" || seen.why === "no_option_matched";
       return { ok: false, reason: "manual", ...(seen.emptyList ? { detail: TYPE_TO_SEARCH } : {}), ...(seen.why ? { code: seen.why } : {}), ...(retryable ? { retryable: true } : {}), ...options };
     }
-    case "aria-radio": {
-      const r = await fillAriaRadio(ref, m.value);
-      return r.ok ? { ok: true, review: r.inferred } : { ok: false, reason: "no_option" };
-    }
-    case "aria-checkbox": return (await fillAriaCheckbox(el, m.value)) ? { ok: true } : { ok: false, reason: "manual" };
     case "contenteditable": return setEditable(el, m.value[0] ?? "") ? { ok: true } : { ok: false, reason: "manual" };
     case "split-date": return fillSplitDate(ref, m.value[0] ?? "", typing, typeahead);
     case "split-phone": return fillSplitPhone(ref, m.value[0] ?? "", typing, typeahead);
     default: break;
   }
+  const choiceMode = choiceModeOf(ref);
+  if (choiceMode !== null) {
+    const r = await fillChoiceGroup(ref, m.value, choiceMode);
+    return r.ok ? { ok: true, review: r.partial } : { ok: false, reason: r.reason ?? "no_option" };
+  }
   if (el.localName === "select") {
     const r = setSelect(el as HTMLSelectElement, m.value, ref.info.label);
-    return r.ok ? { ok: true, review: r.partial } : { ok: false, reason: "no_option" };
-  }
-  if (ref.info.kind === "radio" || ref.info.kind === "checkbox") {
-    const r = setGroup(ref.els as HTMLInputElement[], m.value, ref.info.kind === "checkbox" && ref.info.options.length <= 1, ref.info.label);
     return r.ok ? { ok: true, review: r.partial } : { ok: false, reason: "no_option" };
   }
   const v = m.value[0] ?? "";
@@ -2229,6 +2243,7 @@ function shownValues(ref: FieldRef): string[] {
 function restoreFor(ref: FieldRef): Restore | null {
   const els = ref.els;
   const el = els[0]!;
+  if (choiceModeOf(ref) !== null) return restoreChoiceGroup(ref);
   switch (ref.widget) {
     // A Workday prompt goes back by deleting the chips Fill adds. An editable dialog input goes back via setText.
     // Any other widget Fill drove by clicking its options has no safe way back: clicking again chooses, it does not clear.
@@ -2239,25 +2254,6 @@ function restoreFor(ref: FieldRef): Restore | null {
         return () => { setText(el as HTMLInputElement, was); };
       }
       return null;
-    }
-    case "aria-radio": {
-      const was = els.map(isAriaOn);
-      // A [role=radio] group cannot be toggled back to blank by clicking: only restore when a prior option was active
-      // or the group uses aria-pressed toggle buttons (which can be clicked off).
-      if (!was.some(Boolean) && !els.some(e => e.getAttribute("aria-pressed") !== null)) return null;
-      return () => {
-        for (let i = 0; i < els.length; i++) {
-          if (was[i] && !isAriaOn(els[i]!)) realClick(els[i]!);
-        }
-        for (let i = 0; i < els.length; i++) {
-          if (!was[i] && isAriaOn(els[i]!) && els[i]!.getAttribute("aria-pressed") !== null) realClick(els[i]!);
-        }
-      };
-    }
-    case "aria-checkbox": {
-      const attr = ariaStateAttr(el);
-      const was = el.getAttribute(attr) === "true";
-      return () => { if ((el.getAttribute(attr) === "true") !== was) realClick(el); };
     }
     case "contenteditable": {
       const was = el.textContent ?? "";
@@ -2293,15 +2289,6 @@ function restoreFor(ref: FieldRef): Restore | null {
       else s.selectedIndex = was.indexOf(true);
       fire(s, "input"); fire(s, "change");
     };
-  }
-  if (ref.info.kind === "radio" || ref.info.kind === "checkbox") {
-    const members = els as HTMLInputElement[];
-    const was = members.map(m => m.checked);
-    return () => members.forEach((m, i) => {
-      if (m.checked === was[i]) return;
-      if (m.type === "checkbox" || was[i]) byFill(() => m.click()); // a click is how sites listen; a radio cannot be clicked off
-      else { m.checked = false; fire(m, "input"); fire(m, "change"); }
-    });
   }
   const was = (el as HTMLInputElement).value;
   return () => { setText(el as HTMLInputElement, was); };
