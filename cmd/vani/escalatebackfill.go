@@ -94,9 +94,9 @@ func backfillSlots(cfg config.Config) map[string]bool {
 }
 
 // backfillItems are the postings of ordered (kept, best first) that have a wanted
-// slot the primary read under belowP and the tier has not read (pipeline.ShadowPending).
-// Order is kept; a posting with no such slot is left out.
-func backfillItems(ordered []ledger.Record, belowP float64, want map[string]bool) []backfillItem {
+// slot the primary read under belowP and the tier has not read under model
+// (pipeline.ShadowPending). Order is kept; a posting with no such slot is left out.
+func backfillItems(ordered []ledger.Record, belowP float64, model string, want map[string]bool) []backfillItem {
 	var out []backfillItem
 	for _, r := range ordered {
 		it := backfillItem{key: r.Key, post: r.Posting, asked: map[string]string{}}
@@ -109,7 +109,7 @@ func backfillItems(ordered []ledger.Record, belowP float64, want map[string]bool
 			if !s.Answered || !s.HasP || !(s.P < belowP) || s.Value == "" {
 				continue
 			}
-			if !pipeline.ShadowPending(r.Annotations, spec.Name, escalateName) {
+			if !pipeline.ShadowPending(r.Annotations, spec.Name, escalateName, model) {
 				continue
 			}
 			opts := make([]string, len(spec.Options))
@@ -204,7 +204,7 @@ func (w *wired) runEscalateBackfill(ctx context.Context, runner *pipeline.Runner
 			kept = append(kept, r)
 		}
 	}
-	items := backfillItems(kept, esc.belowP, backfillSlots(cfg))
+	items := backfillItems(kept, esc.belowP, esc.model, backfillSlots(cfg))
 	workers := cfg.AdvanceWorkers()
 	if w.tuned.Workers > 0 {
 		workers = w.tuned.Workers

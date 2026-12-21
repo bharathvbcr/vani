@@ -127,10 +127,16 @@ func itemKeys(items []backfillItem) []string {
 // a candidate; the order is the caller's.
 func TestBackfillItemsPicksOnlyUnsureUnescalatedSlots(t *testing.T) {
 	want := map[string]bool{"role_fit": true, "work_mode": true}
-	withShadow := func(slot, reading, backend string) map[string]string {
+	withShadowModel := func(slot, reading, backend, model string) map[string]string {
 		a := bfPrimary(map[string]float64{"role_fit": 0.3})
 		a["triage."+slot+".shadow_reading"], a["triage."+slot+".shadow_backend"] = reading, backend
+		if model != "" {
+			a["triage."+slot+".shadow_model"] = model
+		}
 		return a
+	}
+	withShadow := func(slot, reading, backend string) map[string]string {
+		return withShadowModel(slot, reading, backend, "claude-haiku-5-5")
 	}
 	nan := bfPrimary(nil)
 	nan["triage.role_fit.p"] = "NaN"
@@ -156,6 +162,8 @@ func TestBackfillItemsPicksOnlyUnsureUnescalatedSlots(t *testing.T) {
 		{"no p (not Liquid D's reading)", noP, ""},
 		{"primary not an answer", unanswered, ""},
 		{"tier already answered", withShadow("role_fit", "answered", "escalate"), ""},
+		{"tier stale model is asked again", withShadowModel("role_fit", "answered", "escalate", "claude-haiku-4-5"), "role_fit"},
+		{"tier missing model is asked again", withShadowModel("role_fit", "answered", "escalate", ""), "role_fit"},
 		{"tier failed", withShadow("role_fit", "failed", "escalate"), ""},
 		{"tier outage is asked again", withShadow("role_fit", "unavailable", "escalate"), "role_fit"},
 		{"another shadow's outage", withShadow("role_fit", "unavailable", "lappi"), ""},
@@ -165,7 +173,7 @@ func TestBackfillItemsPicksOnlyUnsureUnescalatedSlots(t *testing.T) {
 	for i, c := range cases {
 		recs = append(recs, ledger.Record{Key: bfKey(i), Status: posting.Explained, Annotations: c.ann})
 	}
-	items := backfillItems(recs, 0.5, want)
+	items := backfillItems(recs, 0.5, "claude-haiku-5-5", want)
 	got := map[string]string{}
 	for _, it := range items {
 		names := make([]string, len(it.slots))
@@ -199,7 +207,7 @@ func seedUnsure(t *testing.T, l ledger.Ledger, n int) []posting.Key {
 func itemsOf(l ledger.Ledger) []backfillItem {
 	recs := l.All()
 	slices.SortFunc(recs, func(a, b ledger.Record) int { return strings.Compare(string(a.Key), string(b.Key)) })
-	return backfillItems(recs, 0.5, map[string]bool{"role_fit": true})
+	return backfillItems(recs, 0.5, "", map[string]bool{"role_fit": true})
 }
 
 // The pass asks the tier about the unsure slots only, records the readings beside

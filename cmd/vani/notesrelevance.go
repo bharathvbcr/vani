@@ -18,10 +18,23 @@ func buildFunnel(cfg config.Config, scoring bool, notes *decide.DailyCap, releva
 	if notes != nil {
 		g.Spend = notes
 	}
+	escalateEnabled := cfg.Decide.EscalateEnabled()
+	var escalateBelowP float64
+	var escalateModel string
+	if escalateEnabled {
+		escalateBelowP = cfg.Decide.EscalateBelowP()
+		escalateModel = cfg.ResolveLLMWorkflow(config.WorkflowEscalate).Model
+		if escalateModel == "" {
+			escalateModel = cfg.LLM.EffectiveTriageModel()
+		}
+	}
 	return pipeline.Funnel{
 		FailOpen:            &pipeline.FailOpen{},
 		Cache:               pipeline.NewReadCache(),
 		ModelID:             triageModelID(cfg),
+		EscalateEnabled:     escalateEnabled,
+		EscalateBelowP:      escalateBelowP,
+		EscalateModel:       escalateModel,
 		MinDescriptionRunes: cfg.Funnel.DescriptionMin(),
 		ScoreFirst:          scoring && !cfg.Funnel.ScoreAfterTriage,
 		Notes:               g,

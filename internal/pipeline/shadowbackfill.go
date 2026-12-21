@@ -19,19 +19,47 @@ const ReasonShadowBackfilled = "shadow_backfilled"
 const ReasonShadowSampled = "shadow_sampled"
 
 // ShadowPending reports whether slot of a triaged record is still waiting for a
-// reading from the shadow tier named backend: it holds no shadow reading, or only
-// an outage reading of that tier ("unavailable": the tier was asked while it could
-// not answer, as when the daily cap ran out mid-triage), which a later pass may
-// replace. A reading of any other kind, or of another shadow, is not pending.
-func ShadowPending(ann map[string]string, slot, backend string) bool {
+// reading from the shadow tier named backend: it holds no shadow reading, holds
+// an outage reading of that tier ("unavailable": the tier was asked while it
+// could not answer, as when the daily cap ran out mid-triage), or — when model
+// is non-empty — holds a reading of that tier recorded under a different or
+// missing triage.<slot>.shadow_model. A reading of another shadow backend is
+// never pending.
+func ShadowPending(ann map[string]string, slot, backend, model string) bool {
 	pre := ledger.AnnTriagePrefix + slot
-	switch strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadowReading]) {
-	case "":
+	reading := strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadowReading])
+	if reading == "" {
 		return true
-	case string(decide.Unavailable):
-		return strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadowBackend]) == backend
+	}
+	if strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadowBackend]) != backend {
+		return false
+	}
+	if reading == string(decide.Unavailable) {
+		return true
+	}
+	if wantModel := strings.TrimSpace(model); wantModel != "" {
+		return strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadowModel]) != wantModel
 	}
 	return false
+}
+
+// clearStaleShadowKeys writes empty values into dst for any existing shadow
+// annotation keys on pre so ledger event replay forgets stale keys (such as
+// .disagree or .shadow) when a shadow reading is replaced.
+func clearStaleShadowKeys(dst, existing map[string]string, pre string) {
+	for _, suf := range []string{
+		ledger.AnnTriageSuffixShadow,
+		ledger.AnnTriageSuffixShadowReading,
+		ledger.AnnTriageSuffixShadowBackend,
+		ledger.AnnTriageSuffixShadowModel,
+		ledger.AnnTriageSuffixShadowMode,
+		ledger.AnnTriageSuffixDisagree,
+	} {
+		k := pre + suf
+		if _, ok := existing[k]; ok {
+			dst[k] = ""
+		}
+	}
 }
 
 // RecordShadows records the escalation tier's readings of slots of an already
@@ -88,12 +116,13 @@ func (r *Runner) RecordShadows(ctx context.Context, read posting.Posting, backen
 			continue
 		}
 		pre := ledger.AnnTriagePrefix + slot
-		if !ShadowPending(rec.Annotations, slot, backend) {
+		if !ShadowPending(rec.Annotations, slot, backend, slotModel(sh)) {
 			continue
 		}
 		if rec.Annotations[pre+ledger.AnnTriageSuffixReading] != string(decide.Answered) || rec.Annotations[pre] != asked[slot] {
 			continue
 		}
+		clearStaleShadowKeys(ann, rec.Annotations, pre)
 		maps.Copy(ann, shadowAnnotations(slot, true, asked[slot], sh))
 		n++
 	}
@@ -142,7 +171,7 @@ func (r *Runner) RecordAsyncShadow(ctx context.Context, read posting.Posting, ba
 			continue
 		}
 		pre := ledger.AnnTriagePrefix + slot
-		if !ShadowPending(rec.Annotations, slot, backend) {
+		if !ShadowPending(rec.Annotations, slot, backend, "") {
 			continue
 		}
 		pr, hasPrimary := primary.Slots[slot]

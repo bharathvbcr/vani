@@ -22,6 +22,15 @@ type Funnel struct {
 	// ModelID names the model and prompt context a reading is made under
 	// (backends, target summary). A reading is only reused under the same id.
 	ModelID string
+	// EscalateEnabled, EscalateBelowP, and EscalateModel carry the active
+	// escalation shadow cache policy independently of ModelID. When
+	// EscalateEnabled is true, ReadCache copies only non-outage "escalate"
+	// shadows matching EscalateModel whose primary slot probability is below
+	// EscalateBelowP. When EscalateEnabled is false, ReadCache omits all
+	// "escalate" shadows so disabled runs never inherit stale shadows.
+	EscalateEnabled bool
+	EscalateBelowP  float64
+	EscalateModel   string
 	// MinDescriptionRunes: a description with fewer non-space runes skips the
 	// paid triage call and keeps the posting unread. Zero skips only a blank one.
 	MinDescriptionRunes int
@@ -210,7 +219,12 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	)
 	if r.Cache != nil && r.ModelID != "" && !lexicalHoldout {
 		k = readKey(p, r.ModelID)
-		cached, from, hit, lead, err := r.Cache.lookup(ctx, r.Ledger, key, k, r.ModelID)
+		escPolicy := escalateCachePolicy{
+			Enabled: r.EscalateEnabled,
+			BelowP:  r.EscalateBelowP,
+			Model:   r.EscalateModel,
+		}
+		cached, from, hit, lead, err := r.Cache.lookup(ctx, r.Ledger, key, k, r.ModelID, escPolicy)
 		if err != nil {
 			return readResult{}, err
 		}
