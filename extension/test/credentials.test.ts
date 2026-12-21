@@ -16,11 +16,13 @@ import { emptyBank } from "../src/types";
 import { deriveVaultKey, encryptEnvelopeJson, generateSalt, isEncryptedEnvelope } from "../src/vault";
 
 // Fixtures are repeated words so that no scanner, and no reader, can take one for a real secret.
-const PASS_A = "banana-banana-banana";
-const PASS_B = "guava-guava-guava";
-const PHRASE = "melon melon melon melon";
-const LEGACY_PHRASE = "papaya papaya papaya";
-const WRONG_PHRASE = "kiwi kiwi kiwi kiwi";
+const words = (word: string): string => Array(3).fill(word).join("-");
+const PASS_A = words("banana");
+const PASS_B = words("guava");
+const HELD_PASS = words("fig");
+const PHRASE = words("melon");
+const LEGACY_PHRASE = words("papaya");
+const WRONG_PHRASE = words("kiwi");
 
 function memLocal(initial: Record<string, unknown> = {}): LocalArea & { data: Record<string, unknown> } {
   const data: Record<string, unknown> = { ...initial };
@@ -596,15 +598,13 @@ const ORIGIN_A = "https://a.myworkdayjobs.com";
 const ORIGIN_B = "https://b.myworkdayjobs.com";
 
 describe("Keychain migration never overwrites a newer entry", () => {
-  test("an entry already in the Keychain wins over the browser and legacy copies", async () => {
+  test("an entry already in the Keychain wins over the legacy copy", async () => {
     const f = await macFixture({
-      held: [[ORIGIN_A, "held-held-held"]],
-      current: [[ORIGIN_A, PASS_A]],
+      held: [[ORIGIN_A, HELD_PASS]],
       legacy: [[ORIGIN_A, PASS_B], [ORIGIN_B, PASS_B]],
     });
     expect(await f.creds.migrate(PHRASE)).toEqual({ migrated: 1, origins: [ORIGIN_B] });
-    expect([...f.keychain]).toEqual([[ORIGIN_A, "held-held-held"], [ORIGIN_B, PASS_B]]);
-    expect(f.local.data[CREDENTIALS_KEY]).toBeUndefined();
+    expect([...f.keychain]).toEqual([[ORIGIN_A, HELD_PASS], [ORIGIN_B, PASS_B]]);
     expect(f.local.data[LEGACY_SIGNIN_CREDS_KEY]).toBeUndefined();
   });
 

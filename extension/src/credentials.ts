@@ -605,19 +605,22 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
             }
           }
 
-          // What the Keychain holds is the current entry: a browser copy never replaces it, and the
-          // current browser store (first) wins over the legacy one.
-          const held = new Set(parseNativeSummaries(await callNative({ op: "credListOrigins" })).map(item => item.origin));
+          // A legacy entry never replaces one the Keychain already holds, or one the current browser store
+          // brings. Listed before any write, so a list that fails changes nothing.
+          const held = legacyMap === null
+            ? new Set<string>()
+            : new Set(parseNativeSummaries(await callNative({ op: "credListOrigins" })).map(item => item.origin));
           const migratedRecords: CredentialRecord[] = [];
-          for (const map of [currentMap, legacyMap]) {
-            if (!map) continue;
-            for (const origin of Object.keys(map).sort()) {
-              if (held.has(origin)) continue;
-              const rec = map[origin]!;
-              await callNative({ op: "credPut", origin: rec.origin, username: rec.username, password: rec.password });
-              held.add(origin);
-              migratedRecords.push(rec);
-            }
+          const send = async (rec: CredentialRecord): Promise<void> => {
+            await callNative({ op: "credPut", origin: rec.origin, username: rec.username, password: rec.password });
+            migratedRecords.push(rec);
+          };
+          for (const origin of Object.keys(currentMap ?? {}).sort()) {
+            await send(currentMap![origin]!);
+            held.add(origin);
+          }
+          for (const origin of Object.keys(legacyMap ?? {}).sort()) {
+            if (!held.has(origin)) await send(legacyMap![origin]!);
           }
 
           // Only remove browser copies after every Keychain write has succeeded.
