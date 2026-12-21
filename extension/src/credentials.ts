@@ -27,6 +27,9 @@ import {
 
 export const CREDENTIALS_KEY = "vaniCredentials";
 export const CREDENTIALS_SESSION_KEY = "vaniCredentialsSessionKey";
+export const LEGACY_SIGNIN_CREDS_KEY = "vaniSigninCreds";
+const LEGACY_SIGNIN_SESSION_KEY = "vaniSigninSessionKey";
+const LEGACY_SIGNIN_REVOKED_KEY = "vaniSigninRevoked";
 const CREDENTIALS_REVOKED_KEY = "vaniCredentialsKeyRevoked";
 const SESSION_TIMEOUT_MS = 2_000;
 export const MAX_ORIGIN_CHARS = 256;
@@ -40,11 +43,24 @@ export interface CredentialRecord {
   updatedAt: string;
 }
 
+export interface CredentialSummary {
+  origin: string;
+  username: string;
+  updatedAt: string;
+}
+
+export type CredentialOriginCheck =
+  | { state: "unconfigured" }
+  | { state: "locked" }
+  | { state: "none" }
+  | { state: "ready"; username: string };
+
 export interface CredentialStoreStatus {
   mode: StorageMode;
   locked: boolean;
   initialized: boolean;
   migrationPending: boolean;
+  legacyMigrationPending?: boolean;
 }
 
 export interface CredentialMigrationResult {
@@ -125,6 +141,38 @@ function parseCredentialMap(text: string): CredentialMap {
   return out;
 }
 
+function parseLegacySignInMap(text: string): CredentialMap {
+  let raw: unknown;
+  try { raw = JSON.parse(text); } catch {
+    throw new VaultDecryptionError("Decrypted legacy sign-in store is not valid JSON.");
+  }
+  if (!isRecord(raw) || raw.v !== 1 || !isRecord(raw.entries)) {
+    throw new VaultDecryptionError("Decrypted legacy sign-in store has an invalid format.");
+  }
+  const out: CredentialMap = Object.create(null) as CredentialMap;
+  for (const [k, v] of Object.entries(raw.entries)) {
+    const origin = normalizeOrigin(k);
+    if (!origin || !isRecord(v)) continue;
+    if (typeof v.username !== "string" || typeof v.password !== "string" || v.username === "" || v.password === "") continue;
+    out[origin] = {
+      origin,
+      username: v.username.slice(0, MAX_USERNAME_CHARS),
+      password: v.password.slice(0, MAX_PASSWORD_CHARS),
+      updatedAt: typeof v.updatedAt === "string" ? v.updatedAt.slice(0, 40) : new Date(0).toISOString(),
+    };
+  }
+  return out;
+}
+
+function summarizeMap(items: CredentialMap): CredentialSummary[] {
+  return Object.keys(items)
+    .sort()
+    .map(origin => {
+      const rec = items[origin]!;
+      return { origin: rec.origin, username: rec.username, updatedAt: rec.updatedAt };
+    });
+}
+
 function serializeCredentialMap(items: CredentialMap): string {
   const plain: Record<string, CredentialRecord> = {};
   for (const origin of Object.keys(items).sort()) {
@@ -148,11 +196,17 @@ export interface CredentialStore {
   status(): Promise<CredentialStoreStatus>;
   unlock(passphrase: string): Promise<void>;
   lock(): Promise<void>;
+  reset(): Promise<void>;
   put(origin: string, username: string, password: string): Promise<{ origin: string; updatedAt: string }>;
   get(origin: string): Promise<CredentialRecord | null>;
+  checkOrigin(origin: string | null): Promise<CredentialOriginCheck>;
   listOrigins(): Promise<string[]>;
+  listSummaries(): Promise<CredentialSummary[]>;
   delete(origin: string): Promise<{ removed: boolean }>;
+  migrate(passphrase: string): Promise<CredentialMigrationResult>;
   migrateToKeychain(passphrase: string): Promise<CredentialMigrationResult>;
+  /** Hydrate active secrets on demand (e.g. after MV3 service-worker restart) for outbound AI scrubbing. */
+  hydrateActiveSecrets(origin?: string | null): Promise<CredentialRecord[]>;
   /** In-memory active credentials seen in this session, used only to scrub outbound AI requests. */
   activeSecrets(): CredentialRecord[];
 }
@@ -262,7 +316,39 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
     return reply;
   }
 
-  return {
+  function parseNativeSummaries(r: Record<string, unknown>): CredentialSummary[] {
+    if (Array.isArray(r.items)) {
+      const byOrigin = new Map<string, CredentialSummary>();
+      for (const row of r.items) {
+        if (!isRecord(row)) continue;
+        const origin = normalizeOrigin(row.origin);
+        if (!origin) continue;
+        byOrigin.set(origin, {
+          origin,
+          username: typeof row.username === "string" ? row.username.slice(0, MAX_USERNAME_CHARS) : "",
+          updatedAt: typeof row.updatedAt === "string" ? row.updatedAt.slice(0, 40) : "",
+        });
+      }
+      return [...byOrigin.values()].sort((a, b) => a.origin.localeCompare(b.origin));
+    }
+    if (!Array.isArray(r.origins)) return [];
+    return r.origins
+      .filter((o): o is string => normalizeOrigin(o) !== null)
+      .sort()
+      .map(origin => ({ origin, username: "", updatedAt: "" }));
+  }
+
+  async function clearLegacySignInArtifacts(): Promise<void> {
+    await local.remove(LEGACY_SIGNIN_CREDS_KEY).catch(() => undefined);
+    await local.remove(LEGACY_SIGNIN_REVOKED_KEY).catch(() => undefined);
+    if (!session) return;
+    try {
+      if (session.remove) await bounded(session.remove(LEGACY_SIGNIN_SESSION_KEY), sessionTimeoutMs, "session storage timed out");
+      else await bounded(session.set({ [LEGACY_SIGNIN_SESSION_KEY]: null }), sessionTimeoutMs, "session storage timed out");
+    } catch { /* best-effort cleanup of legacy session key */ }
+  }
+
+  const store: CredentialStore = {
     async status(): Promise<CredentialStoreStatus> {
       let mode: StorageMode = "browser";
       try {
@@ -271,13 +357,16 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
         mode = "mac-app";
       }
       const raw = (await local.get(CREDENTIALS_KEY))[CREDENTIALS_KEY];
+      const legacyRaw = (await local.get(LEGACY_SIGNIN_CREDS_KEY))[LEGACY_SIGNIN_CREDS_KEY];
       const initialized = raw !== undefined;
+      const legacyPending = legacyRaw !== undefined;
       if (mode === "mac-app") {
         return {
           mode,
           locked: false,
           initialized,
-          migrationPending: initialized,
+          migrationPending: initialized || legacyPending,
+          ...(legacyPending ? { legacyMigrationPending: true } : {}),
         };
       }
       const active = await loadSessionKey();
@@ -286,6 +375,7 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
         locked: active === null,
         initialized,
         migrationPending: false,
+        ...(legacyPending ? { legacyMigrationPending: true } : {}),
       };
     },
 
@@ -320,6 +410,16 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
 
     async lock(): Promise<void> {
       return serialize(() => clearSessionKey());
+    },
+
+    async reset(): Promise<void> {
+      return serialize(async () => {
+        if ((await storageMode()) === "mac-app") {
+          throw new Error("Browser credential reset applies only when credentials are stored in this browser.");
+        }
+        await local.remove(CREDENTIALS_KEY);
+        await clearSessionKey().catch(() => undefined);
+      });
     },
 
     async put(rawOrigin: string, rawUsername: string, rawPassword: string): Promise<{ origin: string; updatedAt: string }> {
@@ -383,12 +483,35 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
       });
     },
 
-    async listOrigins(): Promise<string[]> {
+    async checkOrigin(rawOrigin: string | null): Promise<CredentialOriginCheck> {
+      const origin = normalizeOrigin(rawOrigin);
+      if (!origin) return { state: "none" };
+
       const mode = await storageMode();
       if (mode === "mac-app") {
         const r = await callNative({ op: "credListOrigins" });
-        if (!Array.isArray(r.origins)) return [];
-        return r.origins.filter((o): o is string => normalizeOrigin(o) !== null).sort();
+        const summaries = parseNativeSummaries(r);
+        const hit = summaries.find(item => item.origin === origin);
+        return hit ? { state: "ready", username: hit.username } : { state: "none" };
+      }
+
+      return serialize(async () => {
+        const raw = (await local.get(CREDENTIALS_KEY))[CREDENTIALS_KEY];
+        if (raw === undefined) return { state: "unconfigured" };
+        const active = await loadSessionKey();
+        if (!active) return { state: "locked" };
+        const map = await loadLocalMap(active);
+        for (const rec of Object.values(map)) activeByOrigin.set(rec.origin, rec);
+        const hit = Object.hasOwn(map, origin) ? map[origin] : undefined;
+        return hit ? { state: "ready", username: hit.username } : { state: "none" };
+      });
+    },
+
+    async listSummaries(): Promise<CredentialSummary[]> {
+      const mode = await storageMode();
+      if (mode === "mac-app") {
+        const r = await callNative({ op: "credListOrigins" });
+        return parseNativeSummaries(r);
       }
 
       return serialize(async () => {
@@ -399,8 +522,13 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
           throw new VaultLockedError("Browser credential store is locked. Unlock with your passphrase first.");
         }
         const map = await loadLocalMap(active);
-        return Object.keys(map).sort();
+        for (const rec of Object.values(map)) activeByOrigin.set(rec.origin, rec);
+        return summarizeMap(map);
       });
+    },
+
+    async listOrigins(): Promise<string[]> {
+      return (await store.listSummaries()).map(item => item.origin);
     },
 
     async delete(rawOrigin: string): Promise<{ removed: boolean }> {
@@ -429,42 +557,170 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
       });
     },
 
-    async migrateToKeychain(passphrase: string): Promise<CredentialMigrationResult> {
+    async migrate(passphrase: string): Promise<CredentialMigrationResult> {
       return serialize(async () => {
-        if ((await storageMode()) !== "mac-app") {
-          throw new Error("Credential migration to macOS Keychain requires the Vani Apply Mac app.");
+        const mode = await storageMode();
+        const rawCurrent = (await local.get(CREDENTIALS_KEY))[CREDENTIALS_KEY];
+        const rawLegacy = (await local.get(LEGACY_SIGNIN_CREDS_KEY))[LEGACY_SIGNIN_CREDS_KEY];
+
+        if (mode === "mac-app") {
+          if (rawCurrent === undefined && rawLegacy === undefined) {
+            return { migrated: 0, origins: [] };
+          }
+          if (typeof passphrase !== "string" || passphrase.length === 0) {
+            throw new VaultDecryptionError("Enter your browser credential passphrase to migrate to macOS Keychain.");
+          }
+          const migratedRecords: CredentialRecord[] = [];
+          let migratedCurrent = false;
+          let migratedLegacy = false;
+
+          if (rawCurrent !== undefined) {
+            const env = assertEnvelope(rawCurrent);
+            const salt = base64ToBytes(env.salt);
+            const key = await deriveVaultKey(passphrase, salt, env.iterations);
+            const map = parseCredentialMap(await decryptEnvelope(env, key));
+            for (const origin of Object.keys(map).sort()) {
+              const rec = map[origin]!;
+              await callNative({ op: "credPut", origin: rec.origin, username: rec.username, password: rec.password });
+              migratedRecords.push(rec);
+            }
+            migratedCurrent = true;
+          }
+
+          if (rawLegacy !== undefined) {
+            if (!isEncryptedEnvelope(rawLegacy)) {
+              throw new VaultDecryptionError("Legacy sign-in store is not a valid AES-256-GCM envelope.");
+            }
+            let legacyMap: CredentialMap | null = null;
+            try {
+              const salt = base64ToBytes(rawLegacy.salt);
+              const key = await deriveVaultKey(passphrase, salt, rawLegacy.iterations);
+              legacyMap = parseLegacySignInMap(await decryptEnvelope(rawLegacy, key));
+            } catch (e) {
+              if (!migratedCurrent) throw e;
+            }
+            if (legacyMap) {
+              for (const origin of Object.keys(legacyMap).sort()) {
+                const rec = legacyMap[origin]!;
+                await callNative({ op: "credPut", origin: rec.origin, username: rec.username, password: rec.password });
+                migratedRecords.push(rec);
+              }
+              migratedLegacy = true;
+            }
+          }
+
+          // Only remove browser copies after every Keychain write has succeeded.
+          if (migratedCurrent) {
+            await local.remove(CREDENTIALS_KEY);
+            await clearSessionKey().catch(() => undefined);
+          }
+          if (migratedLegacy) {
+            await clearLegacySignInArtifacts();
+          }
+          // Restore active secrets for the migrated origins so outbound AI scrubbing stays active.
+          const uniqueOrigins = new Set<string>();
+          for (const rec of migratedRecords) {
+            activeByOrigin.set(rec.origin, rec);
+            uniqueOrigins.add(rec.origin);
+          }
+          const origins = [...uniqueOrigins].sort();
+          return { migrated: origins.length, origins };
         }
-        const raw = (await local.get(CREDENTIALS_KEY))[CREDENTIALS_KEY];
-        if (raw === undefined) {
+
+        // Browser-only mode: migrate legacy vaniSigninCreds -> encrypted vaniCredentials.
+        if (rawLegacy === undefined) {
           return { migrated: 0, origins: [] };
         }
         if (typeof passphrase !== "string" || passphrase.length === 0) {
-          throw new VaultDecryptionError("Enter your browser credential passphrase to migrate to macOS Keychain.");
+          throw new VaultDecryptionError("Enter your legacy sign-in store passphrase to migrate.");
         }
-        const env = assertEnvelope(raw);
-        const salt = base64ToBytes(env.salt);
-        const key = await deriveVaultKey(passphrase, salt, env.iterations);
-        const map = parseCredentialMap(await decryptEnvelope(env, key));
-        const origins = Object.keys(map).sort();
-        for (const origin of origins) {
-          const rec = map[origin]!;
-          await callNative({ op: "credPut", origin: rec.origin, username: rec.username, password: rec.password });
+        if (!isEncryptedEnvelope(rawLegacy)) {
+          throw new VaultDecryptionError("Legacy sign-in store is not a valid AES-256-GCM envelope.");
+        }
+        const legacySalt = base64ToBytes(rawLegacy.salt);
+        const legacyKey = await deriveVaultKey(passphrase, legacySalt, rawLegacy.iterations);
+        const legacyMap = parseLegacySignInMap(await decryptEnvelope(rawLegacy, legacyKey));
+        const legacyOrigins = Object.keys(legacyMap).sort();
+
+        let targetActive: ActiveKey;
+        let targetMap: CredentialMap;
+        if (rawCurrent === undefined) {
+          validatePassphrase(passphrase);
+          const salt = generateSalt();
+          const key = await deriveVaultKey(passphrase, salt, iterations);
+          targetActive = { key, salt, iterations };
+          targetMap = Object.create(null) as CredentialMap;
+        } else {
+          let active = await loadSessionKey();
+          if (!active) {
+            const env = assertEnvelope(rawCurrent);
+            try {
+              const salt = base64ToBytes(env.salt);
+              const key = await deriveVaultKey(passphrase, salt, env.iterations);
+              await decryptEnvelope(env, key);
+              active = { key, salt, iterations: env.iterations };
+            } catch {
+              throw new VaultLockedError("Unlock your browser credential store first before migrating legacy sign-in credentials.");
+            }
+          }
+          targetActive = active;
+          targetMap = await loadLocalMap(targetActive);
+        }
+
+        for (const origin of legacyOrigins) {
+          if (!Object.hasOwn(targetMap, origin)) {
+            targetMap[origin] = legacyMap[origin]!;
+          }
+        }
+        await writeLocalMap(targetMap, targetActive);
+        await saveSessionKey(targetActive.key, targetActive.salt, targetActive.iterations);
+        // Delete legacy vaniSigninCreds only after vaniCredentials is persisted.
+        await clearLegacySignInArtifacts();
+        for (const rec of Object.values(targetMap)) {
           activeByOrigin.set(rec.origin, rec);
         }
-        // Only remove browser copy after every Keychain write has succeeded.
-        await local.remove(CREDENTIALS_KEY);
-        await clearSessionKey().catch(() => undefined);
-        // Restore active secrets for the migrated origins so outbound AI scrubbing stays active.
-        for (const origin of origins) {
-          const rec = map[origin]!;
-          activeByOrigin.set(rec.origin, rec);
-        }
-        return { migrated: origins.length, origins };
+        return { migrated: legacyOrigins.length, origins: legacyOrigins };
       });
+    },
+
+    async migrateToKeychain(passphrase: string): Promise<CredentialMigrationResult> {
+      if ((await storageMode()) !== "mac-app") {
+        throw new Error("Credential migration to macOS Keychain requires the Vani Apply Mac app.");
+      }
+      return store.migrate(passphrase);
+    },
+
+    async hydrateActiveSecrets(origin?: string | null): Promise<CredentialRecord[]> {
+      let mode: StorageMode = "mac-app";
+      try {
+        mode = await storageMode();
+      } catch {
+        mode = "mac-app";
+      }
+      if (mode === "browser") {
+        if (activeByOrigin.size === 0) {
+          try {
+            const active = await loadSessionKey();
+            if (active) {
+              const map = await loadLocalMap(active);
+              for (const rec of Object.values(map)) activeByOrigin.set(rec.origin, rec);
+            }
+          } catch { /* locked or corrupt: nothing to hydrate */ }
+        }
+        return [...activeByOrigin.values()];
+      }
+      const norm = normalizeOrigin(origin);
+      if (norm && !activeByOrigin.has(norm)) {
+        try {
+          await store.get(norm);
+        } catch { /* unreachable or unavailable: keep scrubbing best-effort */ }
+      }
+      return [...activeByOrigin.values()];
     },
 
     activeSecrets(): CredentialRecord[] {
       return [...activeByOrigin.values()];
     },
   };
+  return store;
 }

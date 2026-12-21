@@ -2,7 +2,7 @@
 // every message gets an answer, and one it does not know is an error object, never undefined.
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { MAX_BANK_BYTES } from "../src/bank";
-import { type PolicyKey, SENDER_POLICY, type SenderKind, TO_BACKGROUND, checkToBackground, checkToContent, isPageKind } from "../src/messages";
+import { type PolicyKey, SENDER_POLICY, type SenderKind, TO_BACKGROUND, UNKNOWN_MESSAGE, checkToBackground, checkToContent, isPageKind } from "../src/messages";
 import { MAX_RESUME_BYTES, toBase64 } from "../src/resume";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
@@ -19,6 +19,13 @@ let localSetFails: string | null = null;
 let localGetFails: string | null = null;
 const removed: Array<(tabId: number) => void> = [];
 const updated: Array<(tabId: number, info: { status?: string }) => void> = [];
+const startupListeners: Array<() => void> = [];
+const installedListeners: Array<() => void> = [];
+const permRemovedListeners: Array<() => void> = [];
+const permAddedListeners: Array<() => void> = [];
+let grantedOrigins: string[] = [];
+let registeredScripts: Array<{ id: string; matches?: string[]; js?: string[]; runAt?: string; allFrames?: boolean; persistAcrossSessions?: boolean }> = [];
+const unregisteredScriptIds: string[] = [];
 /** What the background asked the (absent) Mac app, in order. */
 const nativeSent: object[] = [];
 /** When set, sendNativeMessage answers with this instead of "host not found". */
@@ -37,6 +44,8 @@ beforeAll(async () => {
   g.chrome = {
     runtime: {
       onMessage: { addListener(cb: Listener) { listener = cb; } },
+      onStartup: { addListener(cb: () => void) { startupListeners.push(cb); } },
+      onInstalled: { addListener(cb: () => void) { installedListeners.push(cb); } },
       // No Mac app: the store falls back to chrome.storage.local.
       sendNativeMessage(_app: string, m: object, cb: (r: unknown) => void) {
         nativeSent.push(m);
@@ -79,8 +88,23 @@ beforeAll(async () => {
         return tabReply(tabId, opts?.frameId ?? 0);
       },
     },
+    permissions: {
+      getAll: async () => ({ origins: [...grantedOrigins] }),
+      onRemoved: { addListener(cb: () => void) { permRemovedListeners.push(cb); } },
+      onAdded: { addListener(cb: () => void) { permAddedListeners.push(cb); } },
+    },
     action: undefined,
-    scripting: { executeScript: async () => [] },
+    scripting: {
+      executeScript: async () => [],
+      getRegisteredContentScripts: async () => [...registeredScripts],
+      registerContentScripts: async (scripts: typeof registeredScripts) => {
+        for (const s of scripts) registeredScripts.push(s);
+      },
+      unregisterContentScripts: async (opts: { ids: string[] }) => {
+        unregisteredScriptIds.push(...opts.ids);
+        registeredScripts = registeredScripts.filter(s => !opts.ids.includes(s.id));
+      },
+    },
     commands: { onCommand: on },
   };
   await import("../src/background");
@@ -358,23 +382,14 @@ describe("sender policy", () => {
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
-    credGet: {}, credPut: { username: "synthetic@example.test", password: "synthetic-password-123" }, credDelete: {},
-    credStatus: {}, credListOrigins: {}, credUnlock: { passphrase: "correct horse battery staple" }, credLock: {},
+    credCheck: {}, credGet: {}, credPut: { username: "synthetic@example.test", password: "synthetic-password-123" }, credDelete: {},
+    credStatus: {}, credListOrigins: {}, credUnlock: { passphrase: "correct horse battery staple" }, credLock: {}, credReset: {},
     credMigrate: { passphrase: "correct horse battery staple" },
     exportDiagnosticBundle: {},
-    flowStart: { tabId: 1, maxSteps: 5, maxSeconds: 60 },
-    flowStatus: { tabId: 1 },
+    flowStart: { maxSteps: 5 },
+    flowStatus: {},
     flowStepChanged: { stepSignature: "step-2" },
-    flowStop: { tabId: 1 },
-    signInStatus: {},
-    signInFill: {},
-    signInStoreStatus: {},
-    signInStoreEnable: { passphrase: "correct horse battery staple" },
-    signInStoreUnlock: { passphrase: "correct horse battery staple" },
-    signInStoreLock: {},
-    signInStoreReset: {},
-    signInCredPut: { origin: "https://acme.myworkdayjobs.com", username: "synthetic@example.test", password: "synthetic-password-1" },
-    signInCredDelete: { origin: "https://acme.myworkdayjobs.com" },
+    flowStop: {},
 
   };
 
@@ -1400,23 +1415,14 @@ describe("sender context: no page message steers a native call", () => {
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
-    credGet: {}, credPut: { username: "synthetic@example.test", password: "synthetic-password-123" }, credDelete: {},
-    credStatus: {}, credListOrigins: {}, credUnlock: { passphrase: "correct horse battery staple" }, credLock: {},
+    credCheck: {}, credGet: {}, credPut: { username: "synthetic@example.test", password: "synthetic-password-123" }, credDelete: {},
+    credStatus: {}, credListOrigins: {}, credUnlock: { passphrase: "correct horse battery staple" }, credLock: {}, credReset: {},
     credMigrate: { passphrase: "correct horse battery staple" },
     exportDiagnosticBundle: {},
-    flowStart: { tabId: 1, maxSteps: 5, maxSeconds: 60 },
-    flowStatus: { tabId: 1 },
+    flowStart: { maxSteps: 5 },
+    flowStatus: {},
     flowStepChanged: { stepSignature: "step-2" },
-    flowStop: { tabId: 1 },
-    signInStatus: {},
-    signInFill: {},
-    signInStoreStatus: {},
-    signInStoreEnable: { passphrase: "correct horse battery staple" },
-    signInStoreUnlock: { passphrase: "correct horse battery staple" },
-    signInStoreLock: {},
-    signInStoreReset: {},
-    signInCredPut: { origin: "https://acme.myworkdayjobs.com", username: "synthetic@example.test", password: "synthetic-password-1" },
-    signInCredDelete: { origin: "https://acme.myworkdayjobs.com" },
+    flowStop: {},
   };
   const WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
 
@@ -1428,6 +1434,7 @@ describe("sender context: no page message steers a native call", () => {
         const refusal = { error: `${k} is not accepted from ${WORDS[kind]}`, code: "bad_request" };
         if (SENDER_POLICY[k].includes(kind)) {
           expect([k, kind, r]).not.toEqual([k, kind, refusal]);
+          expect([k, kind, r?.error]).not.toEqual([k, kind, UNKNOWN_MESSAGE]);
           // An allowed fillRun leaves a fire-and-forget silent-frame report behind (reportSilentFrames); let it land before the next refusal is measured.
           await new Promise(res => setTimeout(res, 20));
         } else {
@@ -1436,6 +1443,39 @@ describe("sender context: no page message steers a native call", () => {
         }
       }
     }
+  }, 15_000);
+
+  test("reconcileDynamicHostScripts is registered on onStartup, onInstalled, permissions.onRemoved, and permissions.onAdded", async () => {
+    expect(startupListeners.length).toBeGreaterThan(0);
+    expect(installedListeners.length).toBeGreaterThan(0);
+    expect(permRemovedListeners.length).toBeGreaterThan(0);
+    expect(permAddedListeners.length).toBeGreaterThan(0);
+
+    // Simulate a granted custom origin, then trigger permissions.onAdded -> script is registered.
+    grantedOrigins = ["https://careers.acme-custom.example/*"];
+    registeredScripts = [];
+    unregisteredScriptIds.length = 0;
+    for (const cb of permAddedListeners) cb();
+    await new Promise(res => setTimeout(res, 30));
+    expect(registeredScripts.some(s => s.id.startsWith("vani-host-") && s.matches?.includes("https://careers.acme-custom.example/*"))).toBe(true);
+
+    // Revoke the permission and trigger permissions.onRemoved -> stale vani-host-* script is unregistered.
+    grantedOrigins = [];
+    for (const cb of permRemovedListeners) cb();
+    await new Promise(res => setTimeout(res, 30));
+    expect(registeredScripts).toEqual([]);
+    expect(unregisteredScriptIds.some(id => id.startsWith("vani-host-"))).toBe(true);
+
+    // Verify onStartup and onInstalled also reconcile stale scripts.
+    registeredScripts = [{ id: "vani-host-stale-1", matches: ["https://old.acme-custom.example/*"], js: ["content-boot.js"] }];
+    for (const cb of startupListeners) cb();
+    await new Promise(res => setTimeout(res, 30));
+    expect(registeredScripts).toEqual([]);
+
+    registeredScripts = [{ id: "vani-host-stale-2", matches: ["https://old2.acme-custom.example/*"], js: ["content-boot.js"] }];
+    for (const cb of installedListeners) cb();
+    await new Promise(res => setTimeout(res, 30));
+    expect(registeredScripts).toEqual([]);
   });
 
   test("a page message that carries a URL or a tab id is refused for every type and both frame kinds, and no native call or frame ask follows", async () => {

@@ -26,15 +26,41 @@ beforeAll(async () => {
         nativeSent.push(m);
         const runtime = (g.chrome as { runtime: { lastError?: { message: string } | undefined } }).runtime;
         if (nativeReply) {
-          runtime.lastError = undefined;
-          cb(nativeReply(m));
-          return;
+          const reply = nativeReply(m);
+          if (reply !== undefined) {
+            runtime.lastError = undefined;
+            cb(reply);
+            return;
+          }
         }
         runtime.lastError = { message: "host not found" };
         cb(undefined);
         runtime.lastError = undefined;
       },
-      connectNative() { throw new Error("no host"); },
+      connectNative() {
+        const msgListeners: Array<(r: unknown) => void> = [];
+        const discListeners: Array<() => void> = [];
+        return {
+          onMessage: { addListener(cb: (r: unknown) => void) { msgListeners.push(cb); } },
+          onDisconnect: { addListener(cb: () => void) { discListeners.push(cb); } },
+          disconnect() {},
+          postMessage(m: Record<string, unknown>) {
+            nativeSent.push(m);
+            const runtime = (g.chrome as { runtime: { lastError?: { message: string } | undefined } }).runtime;
+            if (nativeReply) {
+              runtime.lastError = undefined;
+              const reply = nativeReply(m);
+              queueMicrotask(() => { for (const cb of msgListeners) cb(reply); });
+              return;
+            }
+            runtime.lastError = { message: "host not found" };
+            queueMicrotask(() => {
+              for (const cb of discListeners) cb();
+              runtime.lastError = undefined;
+            });
+          },
+        };
+      },
       getURL: (p: string) => EXT + p,
       lastError: undefined,
     },
@@ -85,6 +111,7 @@ describe("background credential handlers", () => {
     local = {};
     session = {};
     nativeReply = undefined;
+    await ask({ type: "resetHome" }, popup);
 
     // Initially locked in browser-only mode.
     expect(await ask({ type: "credGet" }, greenhouse)).toMatchObject({ code: "vault_locked" });
@@ -118,7 +145,16 @@ describe("background credential handlers", () => {
     expect(raw).not.toContain("SyntheticPortalPassword!99");
     expect(raw).not.toContain("synthetic.user@example.test");
 
-    // Same origin reads back; different origin gets found: false.
+    // Same origin reads back; different origin gets found: false; credCheck never exposes password.
+    const checked = await ask({ type: "credCheck" }, greenhouse);
+    expect(checked).toEqual({ state: "ready", username: "synthetic.user@example.test" });
+    expect(JSON.stringify(checked)).not.toContain("SyntheticPortalPassword!99");
+    expect(await ask({ type: "credCheck" }, workday)).toEqual({ state: "none" });
+    // Subframe is refused on credCheck and credGet.
+    const subframe = { tab: { id: 10, url: "https://boards.greenhouse.io/acme/jobs/1" }, frameId: 2, url: "https://boards.greenhouse.io/embed", origin: "https://boards.greenhouse.io" };
+    expect(await ask({ type: "credCheck" }, subframe)).toMatchObject({ code: "bad_request" });
+    expect(await ask({ type: "credGet" }, subframe)).toMatchObject({ code: "bad_request" });
+
     expect(await ask({ type: "credGet" }, greenhouse)).toMatchObject({
       found: true,
       origin: "https://boards.greenhouse.io",
@@ -127,12 +163,19 @@ describe("background credential handlers", () => {
     });
     expect(await ask({ type: "credGet" }, workday)).toEqual({ found: false });
 
-    // Popup can list origins.
-    expect(await ask({ type: "credListOrigins" }, popup)).toEqual({ ok: true, origins: ["https://boards.greenhouse.io"] });
+    // Popup can list origins and non-secret summaries.
+    const listed = await ask({ type: "credListOrigins" }, popup);
+    expect(listed).toMatchObject({
+      ok: true,
+      origins: ["https://boards.greenhouse.io"],
+      items: [{ origin: "https://boards.greenhouse.io", username: "synthetic.user@example.test" }],
+    });
+    expect(JSON.stringify(listed)).not.toContain("SyntheticPortalPassword!99");
 
     // Lock clears session key and refuses subsequent reads.
     expect(await ask({ type: "credLock" }, popup)).toMatchObject({ ok: true });
     expect(session[CREDENTIALS_SESSION_KEY]).toBeUndefined();
+    expect(await ask({ type: "credCheck" }, greenhouse)).toEqual({ state: "locked" });
     expect(await ask({ type: "credGet" }, greenhouse)).toMatchObject({ code: "vault_locked" });
   });
 
@@ -153,8 +196,13 @@ describe("background credential handlers", () => {
         const hit = keychain.get(String(m.origin));
         return hit ? { found: true, ...hit } : { found: false };
       }
-      if (m.op === "credListOrigins") return { origins: [...keychain.keys()].sort() };
-      if (m.op === "credDelete") return { ok: true, deleted: keychain.delete(String(m.origin)) };
+      if (m.op === "credListOrigins") {
+        const items = [...keychain.values()]
+          .sort((a, b) => a.origin.localeCompare(b.origin))
+          .map(({ origin, username, updatedAt }) => ({ origin, username, updatedAt }));
+        return { origins: items.map(i => i.origin), items };
+      }
+      if (m.op === "credDelete") return { ok: true, removed: keychain.delete(String(m.origin)) };
       return { ok: true };
     };
 
@@ -173,7 +221,11 @@ describe("background credential handlers", () => {
     expect(local.vaniBank).toBeUndefined();
     expect(keychain.get("https://boards.greenhouse.io")?.password).toBe("SyntheticPortalPassword!99");
 
-    // Page reads from Keychain via exact SenderContext origin.
+    // Page reads from Keychain via exact SenderContext origin, and credCheck uses metadata-only listSummaries.
+    expect(await ask({ type: "credCheck" }, greenhouse)).toEqual({
+      state: "ready",
+      username: "synthetic.user@example.test",
+    });
     expect(await ask({ type: "credGet" }, greenhouse)).toMatchObject({
       found: true,
       origin: "https://boards.greenhouse.io",
@@ -186,5 +238,148 @@ describe("background credential handlers", () => {
     expect(await ask({ type: "credGet" }, greenhouse)).toMatchObject({ code: "unreachable" });
     expect(await ask({ type: "credPut", username: "u@example.test", password: "pw" }, workday)).toMatchObject({ code: "unreachable" });
     expect(local[CREDENTIALS_KEY]).toBeUndefined();
+  });
+
+  test("outbound AI draft and jobStart scrub password and username after simulated service-worker restart", async () => {
+    // Seed unlocked browser credential store, then re-import background.ts to simulate an MV3 worker restart
+    // where in-memory activeByOrigin is empty while chrome.storage.session still holds the derived key.
+    const browserFixtureUser = "restart_user_99";
+    const browserFixturePass = ["synthetic", "browser", "fixture", "77"].join("-");
+    const keychainFixtureUser = "keychain_user_88";
+    const keychainFixturePass = ["synthetic", "keychain", "fixture", "88"].join("-");
+    local = {};
+    session = {};
+    nativeReply = undefined;
+    await ask({ type: "resetHome" }, popup);
+    await ask({ type: "credUnlock", passphrase: "correct horse battery staple" }, popup);
+    await ask({
+      type: "credPut",
+      origin: "https://boards.greenhouse.io",
+      username: browserFixtureUser,
+      password: browserFixturePass,
+    }, popup);
+
+    // Simulate MV3 service-worker restart by importing a fresh instance of background.ts with the same local+session.
+    let restartedListener: Listener | undefined;
+    const prevAdd = (g.chrome as { runtime: { onMessage: { addListener: (cb: Listener) => void } } }).runtime.onMessage.addListener;
+    (g.chrome as { runtime: { onMessage: { addListener: (cb: Listener) => void } } }).runtime.onMessage.addListener = (cb: Listener) => {
+      restartedListener = cb;
+    };
+    await import("../src/background.ts?credentials-bg-restart-browser");
+    (g.chrome as { runtime: { onMessage: { addListener: (cb: Listener) => void } } }).runtime.onMessage.addListener = prevAdd;
+
+    async function askRestarted(msg: unknown, sender: object): Promise<Record<string, unknown>> {
+      const replies: unknown[] = [];
+      let done: () => void = () => undefined;
+      const answered = new Promise<void>(r => { done = r; });
+      restartedListener!(msg, sender, r => { replies.push(r); done(); });
+      await Promise.race([answered, new Promise(r => setTimeout(r, 2000))]);
+      return (replies[0] ?? {}) as Record<string, unknown>;
+    }
+
+    // Intercept outbound native draft and jobStart requests to verify secrets are scrubbed.
+    const outbound: Array<Record<string, unknown>> = [];
+    nativeReply = m => {
+      if (m.op === "ping" || m.op === "get") return undefined;
+      if (m.op === "draft" || m.op === "jobStart") {
+        outbound.push(m);
+        return m.op === "draft" ? { ok: true, draft: "stub", model: "test", evidenceItems: 0 } : { ok: true, job: "j1" };
+      }
+      if (m.op === "contacts") return { code: "unsupported", jarvis_owns_contacts: false };
+      return { ok: true };
+    };
+    // Keep browser mode for storageMode() while native intercepts draft/jobStart.
+    const longDesc = "We are hiring a Staff Software Engineer to build distributed systems, APIs, and developer tools at Acme Corp.";
+    // A question containing a secret is refused before hitting the wire.
+    const rBlocked = await askRestarted({
+      type: "draft",
+      question: `Tell us about ${browserFixturePass}`,
+      job: { company: "Acme", title: "Engineer", description: longDesc },
+    }, greenhouse);
+    expect(rBlocked.ok).toBe(false);
+    expect(outbound.length).toBe(0);
+
+    // Outbound draft with secrets in company/title scrubs them to empty before sending over the wire.
+    const rDraft = await askRestarted({
+      type: "draft",
+      question: "Why do you want to work at Acme?",
+      job: { company: `Acme ${browserFixturePass}`, title: `Engineer ${browserFixtureUser}`, description: longDesc },
+    }, greenhouse);
+    // Outbound jobStart (suggest) with secrets in description lines and a field label scrubs them before sending.
+    const rJob = await askRestarted({
+      type: "jobStart",
+      kind: "suggest",
+      request: {
+        job: { company: "Acme", title: "Engineer", description: `${longDesc}\nLeaked ${browserFixturePass}\nUser ${browserFixtureUser}` },
+        fields: [
+          { label: "Why are you interested in this role?", kind: "textarea" },
+          { label: `Notes with ${browserFixturePass}`, kind: "textarea" },
+        ],
+      },
+    }, greenhouse);
+
+    const browserWire = JSON.stringify(outbound);
+    expect([rDraft, rJob, outbound.length]).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true }), 2]);
+    expect(browserWire).not.toContain(browserFixturePass);
+    expect(browserWire).not.toContain(browserFixtureUser);
+
+    // Now test Mac app mode after a fresh worker restart: activeByOrigin is empty, Keychain holds origin credential.
+    local = { vaniBankHome: "mac-app" };
+    session = {};
+    const macOutbound: Array<Record<string, unknown>> = [];
+    nativeReply = m => {
+      if (m.op === "ping") return { ok: true, protocol: 1 };
+      if (m.op === "get") return { ok: true, rev: 1, bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } } };
+      if (m.op === "contacts") return { code: "unsupported", jarvis_owns_contacts: false };
+      if (m.op === "credGet" && m.origin === "https://boards.greenhouse.io") {
+        return {
+          found: true,
+          origin: "https://boards.greenhouse.io",
+          username: keychainFixtureUser,
+          password: keychainFixturePass,
+          updatedAt: "2026-12-20T00:00:00.000Z",
+        };
+      }
+      if (m.op === "draft" || m.op === "jobStart") {
+        macOutbound.push(m);
+        return m.op === "draft" ? { ok: true, draft: "stub", model: "test", evidenceItems: 0 } : { ok: true, job: "j2" };
+      }
+      return { ok: true };
+    };
+
+    let macRestartedListener: Listener | undefined;
+    (g.chrome as { runtime: { onMessage: { addListener: (cb: Listener) => void } } }).runtime.onMessage.addListener = (cb: Listener) => {
+      macRestartedListener = cb;
+    };
+    await import("../src/background.ts?credentials-bg-restart-mac");
+    (g.chrome as { runtime: { onMessage: { addListener: (cb: Listener) => void } } }).runtime.onMessage.addListener = prevAdd;
+
+    async function askMacRestarted(msg: unknown, sender: object): Promise<Record<string, unknown>> {
+      const replies: unknown[] = [];
+      let done: () => void = () => undefined;
+      const answered = new Promise<void>(r => { done = r; });
+      macRestartedListener!(msg, sender, r => { replies.push(r); done(); });
+      await Promise.race([answered, new Promise(r => setTimeout(r, 2000))]);
+      return (replies[0] ?? {}) as Record<string, unknown>;
+    }
+
+    const rMacDraft = await askMacRestarted({
+      type: "draft",
+      question: "Why do you want to join this engineering team?",
+      job: { company: `Acme ${keychainFixturePass}`, title: `Engineer ${keychainFixtureUser}`, description: longDesc },
+    }, greenhouse);
+    const rMacJob = await askMacRestarted({
+      type: "jobStart",
+      kind: "draft",
+      request: {
+        question: "Why do you want to join this engineering team?",
+        job: { company: "Acme", title: "Engineer", description: `${longDesc}\nSecret ${keychainFixturePass}\nLogin ${keychainFixtureUser}` },
+      },
+    }, greenhouse);
+
+    const macWire = JSON.stringify(macOutbound);
+    expect([rMacDraft, rMacJob, macOutbound.length]).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true }), 2]);
+    expect(macWire).not.toContain(keychainFixturePass);
+    expect(macWire).not.toContain(keychainFixtureUser);
   });
 });
