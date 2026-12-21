@@ -2067,13 +2067,19 @@ export async function asFillPass<T>(pass: () => Promise<T>): Promise<T> {
  * value. Returns the value recorded.
  */
 export function recordFill(ref: FieldRef, key: string, review: boolean, meaning = false, value: string[] = readRefValue(ref), match?: FillMatch): string[] {
+  const frozen = Object.freeze([...value]) as string[];
   fills.set(ref.els[0]!, {
-    key, review, meaning, value,
+    key, review, meaning, value: frozen,
     ...(match?.via !== undefined ? { via: match.via } : {}),
     ...(match?.score !== undefined && Number.isFinite(match.score) ? { score: match.score } : {}),
   });
   notifyFillMutation();
-  return value;
+  return [...frozen];
+}
+
+/** Read the immutable value Fill recorded for `el`, or undefined if Fill did not record it. */
+export function recordedFill(el: Element | undefined): readonly string[] | undefined {
+  return el ? fills.get(el)?.value : undefined;
 }
 
 /** Forget what Fill wrote into `ref` (its fill was undone). */
