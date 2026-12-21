@@ -329,123 +329,78 @@ func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorP
 	return "", "", false
 }
 
-// urlClaim finds the unique live ATS-keyed record claiming p's identity links.
-// When multiple open ATS-keyed records share a link, it resolves to the unique
-// open tierEmployer claimant if every other open claimant on that link is an
-// unworked Digested tierJobBoard record waiting for handoff under policy. Two
-// of p's links naming different records name none, and two records carrying
-// non-empty, disjoint requisition id sets or disjoint canonical country sets
-// never claim each other by URL. A record in another country is left out
-// before the claimant is chosen, so it neither claims p nor makes the link
-// ambiguous.
+// urlClaim finds the unique live exact-URL claimant (ATS-keyed record or
+// employer careers page) claiming p's identity links via the shared
+// resolveExactURLClaimant helper.
 func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
-	var found posting.Key
-	pCountries := postingCountries(p)
-	for _, u := range urlKeys(p) {
-		var open []posting.Key
-		for _, k := range idx.byURL[u] {
-			if k == p.Key || weakKey(k) || closed(idx.info[k].status) {
-				continue
-			}
-			// A record in another country is another job at the link: it
-			// is neither p's claimant nor a rival that makes the link
-			// ambiguous (a Canadian copy left Live beside the US employer
-			// must not keep a later US copy from folding onto it).
-			if conflictingCountries(pCountries, idx.info[k].countries) {
-				continue
-			}
-			open = append(open, k)
-		}
-		var claim posting.Key
-		switch len(open) {
-		case 0:
-			continue
-		case 1:
-			claim = open[0]
-		default:
-			var emp posting.Key
-			empCount := 0
-			for _, k := range open {
-				if tierOfPosting(k, idx.info[k].sourceHost) == tierEmployer {
-					emp, empCount = k, empCount+1
-				}
-			}
-			if empCount != 1 {
-				continue // no unique employer claimant: link is ambiguous
-			}
-			allUnworkedDigestedBoard := true
-			for _, k := range open {
-				if k == emp {
-					continue
-				}
-				in := idx.info[k]
-				if tierOfPosting(k, in.sourceHost) != tierJobBoard ||
-					in.status != posting.Digested ||
-					policy.jobBoardRetainsSurvivor(k, in.status, in.sourceHost, emp) {
-					allUnworkedDigestedBoard = false
-					break
-				}
-			}
-			if !allUnworkedDigestedBoard {
-				continue
-			}
-			claim = emp
-		}
-		switch {
-		case found == "":
-			found = claim
-		case found != claim:
-			return "", false
-		}
+	subject := exactURLCandidate{
+		key:        p.Key,
+		sourceHost: p.SourceHost,
+		reqs:       requisitionIDs(p.Key, p),
+		countries:  postingCountries(p),
 	}
-	if found == "" {
+	claimant, found, _ := resolveExactURLClaimant(
+		subject,
+		urlKeys(p),
+		func(u string, yield func(exactURLCandidate) bool) {
+			for _, k := range idx.byURL[u] {
+				in := idx.info[k]
+				if !yield(exactURLCandidate{
+					key:        k,
+					status:     in.status,
+					sourceHost: in.sourceHost,
+					reqs:       in.reqs,
+					countries:  in.countries,
+				}) {
+					return
+				}
+			}
+		},
+		policy,
+		exactURLResolveOptions{},
+		nil,
+	)
+	if !found {
 		return "", false
 	}
 	_, pBoard := boardOfPosting(p.Key, p.SourceHost)
-	if conflictingClassifiedRequisitions(classifyRequisitions(p.Key, p), pBoard, idx.info[found].reqs, idx.info[found].board) {
+	if conflictingClassifiedRequisitions(classifyRequisitions(p.Key, p), pBoard, idx.info[claimant.key].reqs, idx.info[claimant.key].board) {
 		return "", false
 	}
-	return found, true
+	return claimant.key, true
 }
 
 // urlTwin is rule 1. Two of p's links naming different records name none.
-// An employer-tier posting beats a job-board record that does not retain
-// immutable survivor status under policy (markURLTwins demotes non-terminal
-// job-board records when an ATS-keyed p is written live; unworked Digested
-// job-board records wait for handoff in AnnotateNearDuplicates). That holds for
-// a weakly keyed employer careers page too: it stays live beside such a record
-// rather than folding onto it, as wrong-way repair would reopen it (PR #379).
+// Precedence follows the shared three-level exactURLRank (ATS employer >
+// careers-page employer > job board / Other), with Protected or non-carryover
+// WorkedOn job-board records retaining immutable survivor status under policy.
 func urlTwin(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
 	found, ok := urlClaim(p, idx, policy)
 	if !ok {
 		return "", false
 	}
-	if tierOfPosting(p.Key, p.SourceHost) < identityTier(found, idx.info[found].status, idx.info[found].sourceHost, p.Key, policy) {
+	in := idx.info[found]
+	if exactURLRankOf(p.Key, p.SourceHost) < effectiveExactURLRank(found, in.status, in.sourceHost, p.Key, policy) {
 		return "", false
 	}
 	return found, true
 }
 
-// markURLTwins is rule 1 from the other side: an employer-tier ATS posting p
-// written live beats every non-terminal, unprotected job-board record and
-// weakly keyed copy that shares one of its identity links, demoting those
-// records to p's duplicates with their children reparented in the same batch.
-// A link that another open non-weak employer-tier record (or a non-weak
-// job-board record that retains survivor status under policy) also claims
-// identifies no one and demotes nothing, as in urlClaim. Unlike urlClaim,
-// several job-board or weak copies claiming one link do not make it ambiguous
-// here: p is the employer's own posting at that link, so each of them is a
-// copy of it, unless its requisition ids and p's are both non-empty and
-// disjoint (conflictingRequisitions) or their canonical countries are both
-// non-empty and disjoint (conflictingCountries), which names another job (e.g.,
-// job-board copies left split across different boards or prior runs; within a
-// single board listing, earlier writes are already visible in idx). Digested
-// records are left untouched
-// (blocksExactDemotion) so handoff waits until p is Digested.
+// markURLTwins is rule 1 from the other side: a newly live employer posting
+// (ATS employer or careers-page employer) beats every lower-ranked
+// non-terminal, unprotected record sharing one of its identity links, demoting
+// those records to p's duplicates with their children reparented in the same
+// batch. A link that another open claimant of equal or higher effective
+// exactURLRank also claims identifies no one and demotes nothing, as in
+// urlClaim. Disjoint non-empty requisition ids (conflictingRequisitions) or
+// canonical countries (conflictingCountries) name another job and are skipped.
+// Digested records are left untouched (blocksExactDemotion) so handoff waits
+// until p is Digested.
 func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorPolicy) (int, error) {
-	if weakKey(p.Key) || tierOfPosting(p.Key, p.SourceHost) != tierEmployer {
+	if !canDemoteURLTwins(p.Key, p.SourceHost) {
 		return 0, nil
 	}
+	pRank := exactURLRankOf(p.Key, p.SourceHost)
 	var cands []posting.Key
 	added := map[posting.Key]bool{}
 	pReqs := classifyRequisitions(p.Key, p)
@@ -461,12 +416,12 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 			}
 			// A record in another country is another job at the same link,
 			// as in urlClaim: it is never p's copy, and (checked before the
-			// employer blocker) never a rival claim that blocks the link.
+			// rival-claimant blocker) never a rival claim that blocks the link.
 			if conflictingCountries(pCountries, in.countries) {
 				continue
 			}
-			if !weakKey(k) && identityTier(k, in.status, in.sourceHost, p.Key, policy) <= tierEmployer {
-				blocked = true // another employer-tier claim: the link identifies no one
+			if canClaimURL(k, in.sourceHost) && effectiveExactURLRank(k, in.status, in.sourceHost, p.Key, policy) <= pRank {
+				blocked = true // another equal-or-higher-ranked claimant: the link identifies no one
 				break
 			}
 			// A record naming a different requisition is another job at

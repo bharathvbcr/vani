@@ -126,7 +126,8 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 			if e.Status == posting.Live {
 				s.New++
 				// An ATS posting may repeat a fallback record, or the same role
-				// under another ATS, seen earlier.
+				// under another ATS, seen earlier. Employer careers pages
+				// (posting.Page with tierEmployer) still run oracleMarkURLTwins.
 				if !weakKey(p.Key) {
 					n, err := oracleMarkWeakTwins(ctx, l, p, weakByTuple, existing, now)
 					if err != nil {
@@ -145,6 +146,15 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 						refreshOracle()
 					}
 					n, err = oracleMarkCrossTwins(ctx, l, p, now, now, existing)
+					if err != nil {
+						return s, err
+					}
+					s.Duplicate += n
+					if n > 0 {
+						refreshOracle()
+					}
+				} else {
+					n, err := oracleMarkURLTwins(ctx, l, p, now, existing)
 					if err != nil {
 						return s, err
 					}
@@ -180,30 +190,29 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 			}
 			refreshOracle()
 			s.Revived++
-			if twin == "" && !weakKey(p.Key) {
-				n, err := oracleMarkWeakTwins(ctx, l, p, weakByTuple, existing, now)
-				if err != nil {
-					return s, err
-				}
-				s.Duplicate += n
-				if n > 0 {
-					refreshOracle()
-				}
-				n, err = oracleMarkURLTwins(ctx, l, p, now, existing)
-				if err != nil {
-					return s, err
-				}
-				s.Duplicate += n
-				if n > 0 {
-					refreshOracle()
-				}
-				n, err = oracleMarkCrossTwins(ctx, l, p, rec.FirstSeen, now, existing)
-				if err != nil {
-					return s, err
-				}
-				s.Duplicate += n
-				if n > 0 {
-					refreshOracle()
+			if twin == "" {
+				if !weakKey(p.Key) {
+					n, err := oracleMarkWeakTwins(ctx, l, p, weakByTuple, existing, now)
+					if err != nil {
+						return s, err
+					}
+					s.Duplicate += n
+					n, err = oracleMarkURLTwins(ctx, l, p, now, existing)
+					if err != nil {
+						return s, err
+					}
+					s.Duplicate += n
+					n, err = oracleMarkCrossTwins(ctx, l, p, rec.FirstSeen, now, existing)
+					if err != nil {
+						return s, err
+					}
+					s.Duplicate += n
+				} else {
+					n, err := oracleMarkURLTwins(ctx, l, p, now, existing)
+					if err != nil {
+						return s, err
+					}
+					s.Duplicate += n
 				}
 			}
 		case rendered && sourceHash(recordATS(rec), rec.Posting.Description) != sourceHash(postingATS(p), p.Description):

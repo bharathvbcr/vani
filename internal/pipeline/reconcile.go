@@ -806,14 +806,15 @@ func weakKey(k posting.Key) bool {
 	return a == posting.Other || a == posting.Page
 }
 
-// markTwins is what a record that is live and ATS-keyed does to the records
-// that repeat it: its weak twins, any non-terminal unprotected job-board record
-// sharing its identity link (markURLTwins), and, when it ranks first, its
-// cross-ATS twins become its duplicates. rank is when p was first seen (see
-// markCrossTwins).
+// markTwins is what a newly live record does to the records that repeat it:
+// ATS-keyed records mark their weak twins, exact-URL twins (markURLTwins), and
+// cross-ATS twins when they rank first. Employer careers pages (posting.Page
+// with tierEmployer) are weakly keyed for tuple matching but still run
+// markURLTwins so exact-URL job-board copies fold immediately. rank is when p
+// was first seen (see markCrossTwins).
 func markTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, idx *ledgerIndex, twinned map[posting.Key]bool, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) {
-		return 0, nil
+		return markURLTwins(ctx, l, p, now, idx, policy)
 	}
 	n, err := markWeakTwins(ctx, l, p, idx, twinned, now, policy)
 	if err != nil {
