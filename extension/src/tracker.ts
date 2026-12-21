@@ -19,7 +19,6 @@ import type { CaptureReply } from "./messages";
 import { classifyNavButton, needsPortalContext, type NavButtonContext } from "./navbutton";
 import { detectPortal, type PortalInfo } from "./portal";
 import { comboWrapperOf, composedContains } from "./domwidget";
-import { detectPortal } from "./portal";
 import { PROMPT_POPUP, isPromptInput, popupInput } from "./workdayprompt";
 
 /**

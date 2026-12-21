@@ -1209,7 +1209,7 @@ function advanceCurrentStep(msg: Extract<ToContent, { type: "flowAdvance" }>): {
     return { clicked: false, reason: "ambiguous_advance_buttons", detail: flowHaltMessage("ambiguous_advance_buttons") };
   }
   const target = scan.advanceControls[0]!;
-  if (appliedFinal(target.label)) {
+  if (classifyNavButton(target.label) === "final_submit") {
     return { clicked: false, reason: "final_submit", detail: flowHaltMessage("final_submit") };
   }
   const baseline = msg.lastSignature || evaluateCurrentStep().stepSignature;
@@ -3504,7 +3504,7 @@ function advanceLabels(roots: readonly ParentNode[]): string[] {
   for (const el of collectSubmitControls(roots)) {
     if (!isUsableControl(el)) continue;
     const label = controlText(el);
-    if (isNotASubmit(label) && !appliedFinal(label)) out.push(label);
+    if (isNotASubmit(label) && classifyNavButton(label) !== "final_submit") out.push(label);
   }
   return out;
 }
@@ -3540,10 +3540,10 @@ async function advanceStep(): Promise<{ advanced: boolean; code?: string; detail
     const target = findSubmitTarget(
       scan.roots,
       decision.label,
-      t => isNotASubmit(t) && !appliedFinal(t),
+      t => isNotASubmit(t) && classifyNavButton(t) !== "final_submit",
       el => (isUsableControl(el) ? controlText(el) : ""),
     );
-    if (!target || !isUsableControl(target) || appliedFinal(controlText(target))) {
+    if (!target || !isUsableControl(target) || classifyNavButton(controlText(target)) === "final_submit") {
       const detail = "The step-advance control is no longer available.";
       toast(detail);
       return { advanced: false, code: "controls", detail };

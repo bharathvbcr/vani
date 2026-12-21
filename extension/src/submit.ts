@@ -995,7 +995,7 @@ export function decideAdvance(g: AdvanceGate): AdvanceDecision {
   if (g.missed > 0) {
     return { click: false, code: "audit", detail: `${g.missed} required field${g.missed === 1 ? " is" : "s are"} still missed.` };
   }
-  const valid = g.advances.filter(l => isNotASubmit(l) && classifyNavButton(l).kind !== "final_submit");
+  const valid = g.advances.filter(l => isNotASubmit(l) && classifyNavButton(l) !== "final_submit");
   if (valid.length !== 1) {
     const which = valid.length === 0 ? "none" : valid.join(", ");
     return { click: false, code: "controls", detail: `Expected one step-advance control, found ${which}.` };

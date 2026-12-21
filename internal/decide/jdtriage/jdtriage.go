@@ -357,19 +357,6 @@ func (t Triager) Question(p posting.Posting) (decide.Question, error) {
 	}
 	q := buildForFixture(f, p, s)
 	if len(t.ExtraSlots) > 0 {
-		q.Slots = append(append([]decide.Slot(nil), q.Slots...), t.ExtraSlots...)
-	}
-	return q, nil
-}
-
-// Question builds the decide.Question that Triage asks for p.
-func (t Triager) Question(p posting.Posting) (decide.Question, error) {
-	s, err := NormalizeSummary(t.TargetSummary)
-	if err != nil {
-		return decide.Question{}, err
-	}
-	q := build(p, s)
-	if len(t.ExtraSlots) > 0 {
 		q.Prompt = PromptWithExtraSlots(t.ExtraSlots...)
 		q.Slots = append(append([]decide.Slot(nil), q.Slots...), t.ExtraSlots...)
 	}
