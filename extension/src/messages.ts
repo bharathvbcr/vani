@@ -7,7 +7,7 @@ import { type CaptureResult, MAX_BANK_BYTES, utf8Within } from "./bank";
 import type { FillOutcome } from "./fill";
 import type { Coverage } from "./coverage";
 import { MAX_ATTEMPT, MAX_COMPANY_CHARS, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, type DraftReply, type JobInfo } from "./draft";
-import { isPersonalOption, isPersonalQuestion, scrubJobInfo } from "./privacy";
+import { type SecretFilter, isPersonalOption, isPersonalQuestion, scrub, scrubJobInfo } from "./privacy";
 
 import type { ScrapeResult, ScrapedJob } from "./scraper";
 import type { RelevanceResult } from "./relevance";
@@ -110,7 +110,11 @@ export type PageToBackground =
   /** Explicit submit did not show confirmation within the wait window; keep the tab locked until cleared or expired. */
   | { type: "submitUnconfirmed"; attemptId?: string }
   /** Clear an unconfirmed submit lock for the sender's tab (applicant edited a field or navigated), or release a pending lock on pre-click abort. */
-  | { type: "submitClear"; abort?: boolean; attemptId?: string };
+  | { type: "submitClear"; abort?: boolean; attemptId?: string }
+  /** Origin-scoped portal credentials. Pages never name an origin: background derives it exclusively from SenderContext. */
+  | { type: "credGet" }
+  | { type: "credPut"; username: string; password: string }
+  | { type: "credDelete" };
 
 /**
  * What the popup, or an extension page opened in a tab, sends. Only these senders may name a page (a URL) or a
@@ -165,7 +169,16 @@ export type ExtensionToBackground =
   | { type: "vaultLock" }
   | { type: "vaultDisable"; passphrase: string }
   | { type: "vaultKeepOsDisk" }
-  | { type: "vaultReset"; orphanOnly?: boolean };
+  | { type: "vaultReset"; orphanOnly?: boolean }
+  /** Origin-scoped credential store controls (browser-only AES-GCM vault or macOS Keychain bridge). */
+  | { type: "credStatus" }
+  | { type: "credListOrigins" }
+  | { type: "credUnlock"; passphrase: string }
+  | { type: "credLock" }
+  | { type: "credMigrate"; passphrase: string }
+  | { type: "credGet"; origin?: string }
+  | { type: "credPut"; origin?: string; username: string; password: string }
+  | { type: "credDelete"; origin?: string };
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
@@ -316,6 +329,14 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   vaultDisable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
   vaultKeepOsDisk: () => true,
   vaultReset: m => optBool(m.orphanOnly),
+  credStatus: () => true,
+  credListOrigins: () => true,
+  credUnlock: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  credLock: () => true,
+  credMigrate: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  credGet: m => optOrigin(m.origin),
+  credPut: m => optOrigin(m.origin) && typeof m.username === "string" && m.username.length > 0 && m.username.length <= 512 && typeof m.password === "string" && m.password.length > 0 && m.password.length <= 4096,
+  credDelete: m => optOrigin(m.origin),
 };
 
 /**
@@ -489,6 +510,14 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   vaultDisable: POPUP,
   vaultKeepOsDisk: POPUP,
   vaultReset: POPUP,
+  credStatus: POPUP,
+  credListOrigins: POPUP,
+  credUnlock: POPUP,
+  credLock: POPUP,
+  credMigrate: POPUP,
+  credGet: ANY,
+  credPut: ANY,
+  credDelete: ANY,
 };
 
 const KIND_WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
@@ -529,6 +558,7 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
   }
   if (msg.type === "capture" && Object.hasOwn(msg, "host")) return refuse("capture from a page carries no host");
   if (msg.type === "resumePreview" && Object.hasOwn(msg, "key")) return refuse("resumePreview from a page carries no key");
+  if ((msg.type === "credGet" || msg.type === "credPut" || msg.type === "credDelete") && Object.hasOwn(msg, "origin")) return refuse(`${key} from a page carries no origin`);
   if (msg.type === "ingestJobs") {
     let pageOrigin: string | null = null;
     try { pageOrigin = new URL(msg.page.url).origin; } catch { /* refused below */ }
@@ -693,6 +723,7 @@ export function scrubJobStartIdentifying(
   kind: "draft" | "suggest",
   request: object,
   idents: readonly string[],
+  secrets?: SecretFilter,
 ): { ok: true; request: object } | { ok: false; error: string; code: "bad_request" } {
   const safe = sanitizeJobStartPayload(kind, request);
   if (!isRecord(safe)) return { ok: true, request: safe };
@@ -708,20 +739,21 @@ export function scrubJobStartIdentifying(
       MAX_COMPANY_CHARS,
       MAX_TITLE_CHARS,
       MAX_DESCRIPTION_CHARS,
+      secrets,
     );
   }
   if (kind === "draft") {
-    if (typeof out.question === "string" && isPersonalQuestion(out.question, idents)) {
+    if (typeof out.question === "string" && isPersonalQuestion(out.question, idents, "", secrets)) {
       return { ok: false, error: "Vani does not draft personal or contact questions.", code: "bad_request" };
     }
-    return { ok: true, request: out };
+    return { ok: true, request: secrets ? scrub(out, [], secrets) : out };
   }
   if (Array.isArray(out.fields)) {
     const kept = out.fields.filter(f => {
       if (!isRecord(f) || typeof f.label !== "string") return false;
-      if (isPersonalQuestion(f.label, idents)) return false;
+      if (isPersonalQuestion(f.label, idents, "", secrets)) return false;
       if (f.kind === "choice" && Array.isArray(f.options)) {
-        if (f.options.some(o => typeof o === "string" && isPersonalOption(o, idents))) return false;
+        if (f.options.some(o => typeof o === "string" && isPersonalOption(o, idents, secrets))) return false;
       }
       return true;
     });
@@ -730,5 +762,5 @@ export function scrubJobStartIdentifying(
     }
     out.fields = kept;
   }
-  return { ok: true, request: out };
+  return { ok: true, request: secrets ? scrub(out, [], secrets) : out };
 }

@@ -107,7 +107,8 @@ while true {
         let similar = DraftSettings.similar(loadingFrom: store.directory, vaniBinary: vaniBinary)
         let contacts = ContactsOp.client(for: store.directory, runner: drafter)
         return NativeProtocol.handle(obj, store: store, source: .chrome, drafter: drafter, agent: XPCAgentClient(), jobs: jobs,
-                                     openResume: { NSWorkspace.shared.open($0) }, similar: similar, contacts: contacts)
+                                     openResume: { NSWorkspace.shared.open($0) }, similar: similar, contacts: contacts,
+                                     credentials: KeychainCredentialStore())
     })
     lastActivity.lock(); lastRequest = Date(); busy = false; lastActivity.unlock()
 }

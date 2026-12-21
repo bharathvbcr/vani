@@ -4,6 +4,8 @@ import { createLock } from "./guards";
 import { type Answer, type Bank, emptyBank, ownAnswer } from "./types";
 import { BASICS_HOST, type CaptureResult, MAX_OPTIONS, MAX_VALUE_CHARS, hostDisabled, mergeCapture, mergeCaptureDelta, parseBank } from "./bank";
 import {
+  BankUnreachableError,
+  VaultDecryptionError,
   VaultLockedError,
   acknowledgeOsDiskProtection,
   disableVault,
@@ -25,9 +27,10 @@ import {
   updateBank,
   vaultStatus,
 } from "./store";
+import { CredentialOriginError, createCredentialStore, normalizeOrigin } from "./credentials";
 import { type AttachResumeReply, type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
-import { bankIdentifyingWords } from "./privacy";
+import { bankIdentifyingWords, credentialSecrets, scrub } from "./privacy";
 import { ACCEPT, type CheckConfirmReply, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
@@ -165,7 +168,8 @@ export type NativeOpBudgetKey =
   | "jobsIngest"
   | "similar"
   | "contactsShort"
-  | "contactsChoose";
+  | "contactsChoose"
+  | "credentials";
 
 /**
  * Extension-side native-call deadline budgets (ms). Each budget leaves headroom above the
@@ -177,6 +181,7 @@ export type NativeOpBudgetKey =
  *  - similar:                                      10_000 ms (SimilarOp.xpcCallSeconds = 9 s; SimilarOp.processSeconds = 7 s)
  *  - contactsShort (get, put, list, import):       15_000 ms (ContactsOp.shortXPCSeconds = 13 s; ContactsOp.shortTimeout = 8 s)
  *  - contactsChoose (choose):                      55_000 ms (ContactsOp.chooseXPCSeconds = 50 s; ContactsOp.chooseTimeout = 45 s)
+ *  - credentials (Keychain credPut/Get/List/Del):  10_000 ms
  */
 export const NATIVE_OP_BUDGET_MS: Readonly<Record<NativeOpBudgetKey, number>> = {
   default: 10_000,
@@ -186,11 +191,47 @@ export const NATIVE_OP_BUDGET_MS: Readonly<Record<NativeOpBudgetKey, number>> = 
   similar: 10_000,
   contactsShort: 15_000,
   contactsChoose: 55_000,
+  credentials: 10_000,
 };
 
 export const SIMILAR_MS = NATIVE_OP_BUDGET_MS.similar;
 export const CONTACTS_SHORT_MS = NATIVE_OP_BUDGET_MS.contactsShort;
 export const CONTACTS_CHOOSE_MS = NATIVE_OP_BUDGET_MS.contactsChoose;
+export const CREDENTIALS_MS = NATIVE_OP_BUDGET_MS.credentials;
+
+const credentials = createCredentialStore({
+  storageMode,
+  nativeCall: msg => native(msg, CREDENTIALS_MS),
+  local: {
+    get: k => chrome.storage.local.get(k),
+    set: i => chrome.storage.local.set(i),
+    remove: k => chrome.storage.local.remove(k),
+  },
+  get session() {
+    const s = chrome.storage?.session;
+    return s
+      ? {
+          get: (k: string | string[]) => s.get(k),
+          set: (i: Record<string, unknown>) => s.set(i),
+          ...(typeof s.remove === "function" ? { remove: (k: string | string[]) => s.remove(k) } : {}),
+        }
+      : undefined;
+  },
+});
+
+function credErrorReply(e: unknown): { error: string; code: string } {
+  if (e instanceof VaultLockedError) return { error: e.message, code: "vault_locked" };
+  if (e instanceof VaultDecryptionError) return { error: e.message, code: "vault_decrypt_failed" };
+  if (e instanceof BankUnreachableError) return { error: e.message, code: "unreachable" };
+  if (e instanceof CredentialOriginError) return { error: e.message, code: "bad_request" };
+  return { error: e instanceof Error ? e.message : String(e), code: "error" };
+}
+
+/** Target origin for credential operations: pages derive it exclusively from SenderContext; popup supplies an explicit origin. */
+function credentialOrigin(ctx: SenderContext, msg: { origin?: string }): string | null {
+  if (isPageKind(ctx.kind)) return normalizeOrigin(ctx.origin);
+  return normalizeOrigin(msg.origin);
+}
 
 const SIMILAR_KEY = "vani.similarCache";
 /** Replies of the meaning check, kept in memory only (simcache.ts). Exported for the tests to clear. */
@@ -1592,8 +1633,11 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         return { ok: false, code: "unavailable", error: `Draft cancelled: could not read your Jarvis contacts (${loadedContacts.note}).` };
       }
       const job = typeof msg.job === "object" && msg.job !== null ? msg.job : { company: "", title: "", description: "" };
+      const activeSecrets = credentialSecrets(credentials.activeSecrets());
+      const hasSecrets = activeSecrets.passwords.length > 0 || activeSecrets.logins.length > 0;
       const safe = sanitizeDraftPayload(str(msg.question), { company: str(job.company), title: str(job.title), description: str(job.description) });
-      const r = await draft(safe.question, safe.job,
+      const scrubbedDraft = hasSecrets ? scrub(safe, [], activeSecrets) : safe;
+      const r = await draft(scrubbedDraft.question, scrubbedDraft.job,
         typeof msg.maxWords === "number" ? msg.maxWords : undefined,
         typeof msg.attempt === "number" ? msg.attempt : 0,
         held,
@@ -1605,6 +1649,8 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "jobStart": {
       if (msg.kind !== "suggest" && msg.kind !== "draft" && msg.kind !== "resume" && msg.kind !== "resumeJob" && msg.kind !== "autofill") return { error: "unknown job kind", code: "bad_request" };
       if (typeof msg.request !== "object" || msg.request === null || Array.isArray(msg.request)) return { error: "bad job request", code: "bad_request" };
+      const activeSecrets = credentialSecrets(credentials.activeSecrets());
+      const hasSecrets = activeSecrets.passwords.length > 0 || activeSecrets.logins.length > 0;
       if (msg.kind === "draft" || msg.kind === "suggest") {
         let held: Bank;
         try {
@@ -1617,11 +1663,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
           return { error: `${msg.kind === "draft" ? "Draft" : "Suggest"} cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`, code: "unavailable" };
         }
         const idents = bankIdentifyingWords(held, loadedContacts.contacts);
-        const scrubbed = scrubJobStartIdentifying(msg.kind, msg.request, idents);
+        const scrubbed = scrubJobStartIdentifying(msg.kind, msg.request, idents, hasSecrets ? activeSecrets : undefined);
         if (!scrubbed.ok) return { error: scrubbed.error, code: scrubbed.code };
         return native({ op: "jobStart", kind: msg.kind, request: scrubbed.request }, NATIVE_OP_BUDGET_MS.jobStart);
       }
-      return native({ op: "jobStart", kind: msg.kind, request: sanitizeJobStartPayload(msg.kind, msg.request) }, NATIVE_OP_BUDGET_MS.jobStart);
+      const sanitized = sanitizeJobStartPayload(msg.kind, msg.request);
+      return native({ op: "jobStart", kind: msg.kind, request: hasSecrets && msg.kind !== "resumeJob" ? scrub(sanitized, [], activeSecrets) : sanitized }, NATIVE_OP_BUDGET_MS.jobStart);
     }
     case "jobPoll":
       if (typeof msg.job !== "string" || msg.job.length === 0 || msg.job.length > 64) return { error: "bad job id", code: "bad_request" };
@@ -1713,6 +1760,65 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "vaultReset":
       await locked(() => resetEncryptedVault({ orphanOnly: msg.orphanOnly === true }));
       return { ok: true, vault: await vaultStatus() };
+    case "credStatus":
+      return { ok: true, credentials: await credentials.status() };
+    case "credListOrigins":
+      try {
+        return { ok: true, origins: await credentials.listOrigins() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "credUnlock":
+      try {
+        await credentials.unlock(msg.passphrase);
+        return { ok: true, credentials: await credentials.status() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "credLock":
+      try {
+        await credentials.lock();
+        return { ok: true, credentials: await credentials.status() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "credMigrate":
+      try {
+        const result = await credentials.migrateToKeychain(msg.passphrase);
+        return { ok: true, ...result, credentials: await credentials.status() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "credGet": {
+      const origin = credentialOrigin(ctx, msg as { origin?: string });
+      if (!origin) return { error: "credential origin could not be determined", code: "bad_request" };
+      try {
+        const cred = await credentials.get(origin);
+        return cred ? { found: true, ...cred } : { found: false };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    }
+    case "credPut": {
+      const origin = credentialOrigin(ctx, msg as { origin?: string });
+      if (!origin) return { error: "credential origin could not be determined", code: "bad_request" };
+      try {
+        const saved = await credentials.put(origin, msg.username, msg.password);
+        return { ok: true, ...saved };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    }
+    case "credDelete": {
+      const origin = credentialOrigin(ctx, msg as { origin?: string });
+      if (!origin) return { error: "credential origin could not be determined", code: "bad_request" };
+      try {
+        const deleted = await credentials.delete(origin);
+        return { ok: true, ...deleted };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    }
     case "bootContent": {
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       if (ctx.hosts !== null) {

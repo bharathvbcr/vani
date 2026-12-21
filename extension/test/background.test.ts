@@ -358,6 +358,9 @@ describe("sender policy", () => {
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
+    credGet: {}, credPut: { username: "synthetic@example.test", password: "synthetic-password-123" }, credDelete: {},
+    credStatus: {}, credListOrigins: {}, credUnlock: { passphrase: "correct horse battery staple" }, credLock: {},
+    credMigrate: { passphrase: "correct horse battery staple" },
   };
 
   test("the policy table and the shape table name exactly the same message types, each with a valid policy", () => {
@@ -1370,6 +1373,9 @@ describe("sender context: no page message steers a native call", () => {
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
+    credGet: {}, credPut: { username: "synthetic@example.test", password: "synthetic-password-123" }, credDelete: {},
+    credStatus: {}, credListOrigins: {}, credUnlock: { passphrase: "correct horse battery staple" }, credLock: {},
+    credMigrate: { passphrase: "correct horse battery staple" },
   };
   const WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
 
