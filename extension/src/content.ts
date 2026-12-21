@@ -267,7 +267,7 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
   lastUnknown = b
     ? s.refs.filter(r => matches.has(r) && matches.get(r) === null && !r.manual)
     : s.refs.filter(r => bucketOf(r.info, r.manual, b, location.hostname).bucket === "unknown");
-  const audit = auditForm(s.refs);
+  const audit = auditForm(s.refs, s.roots);
   lastAudit = audit;
   const portal = detectPortal(document, location.href);
   lastPortal = portal;
@@ -476,7 +476,7 @@ function reportStep(trigger: "step" | "submit", routeChange = false): void {
     const match = (ref: FieldRef): FillMatch | undefined => fillMatch(ref.els[0]);
     if (routeChange) return rowsReport(trigger, rowsFromAudit(lastRefs, lastAudit!, personalNow(), { held, match }));
     const s = scanDoc();
-    return rowsReport(trigger, rowsFromAudit(s.refs, auditForm(s.refs), personalNow(), { held, match }), statsOf(s));
+    return rowsReport(trigger, rowsFromAudit(s.refs, auditForm(s.refs, s.roots), personalNow(), { held, match }), statsOf(s));
   });
 }
 
@@ -485,7 +485,10 @@ function reportStep(trigger: "step" | "submit", routeChange = false): void {
  * Learn-on-submit is told "submitted" only then; a check that cannot run is not a yes.
  */
 function learnableNow(): boolean {
-  try { return learnableSubmit(auditForm(scanDoc().refs)); } catch { return false; }
+  try {
+    const s = scanDoc();
+    return learnableSubmit(auditForm(s.refs, s.roots));
+  } catch { return false; }
 }
 
 /**
@@ -3388,7 +3391,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     const scan = scanDoc();
     const scanStats = statsOf(scan);
     const refs = scan.refs;
-    const audit = auditForm(refs);
+    const audit = auditForm(refs, scan.roots);
     const cover = await coverGate(refs);
     const portal = (() => { try { return detectPortal(document, location.href); } catch { return null; } })();
     const hasForm = refs.length > 0 || Boolean(document.querySelector?.("form"));
@@ -3397,6 +3400,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     const decision = decideSubmit({
       armed: true,
       missed: audit.missedCount,
+      errorBanners: audit.errorBanners,
       finals,
       writes: writesOf(refs),
       cover,
@@ -3455,7 +3459,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     }
     const freshScan = scanDoc();
     const freshStats = statsOf(freshScan);
-    const freshAudit = auditForm(freshScan.refs);
+    const freshAudit = auditForm(freshScan.refs, freshScan.roots);
     const freshPortal = (() => { try { return detectPortal(document, location.href); } catch { return null; } })();
     const freshHasForm = freshScan.refs.length > 0 || Boolean(document.querySelector?.("form"));
     const freshFinals = finalLabels(freshScan.roots, freshPortal, freshHasForm);
@@ -3463,6 +3467,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     const freshDecision = decideSubmit({
       armed: true,
       missed: freshAudit.missedCount,
+      errorBanners: freshAudit.errorBanners,
       finals: freshFinals,
       writes: writesOf(freshScan.refs),
       cover,
@@ -3483,6 +3488,10 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       reportSubmit({ outcome: "aborted", gate: "controls", controls: 0 }, { scan: freshStats });
       return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
     }
+
+    const preBanners = new Set((freshAudit.errorBanners ?? []).map(b => b.toLowerCase()));
+    const preMissed = freshAudit.missedCount;
+    const preStep = detectPortal(document, startHref).stepInfo;
 
     // Attach the observers before the click so only post-click mutation deltas on the clicked control's document
     // and its same-origin ancestors (plus SPA route transitions) count, bounded by CONFIRM_WAIT_MS.
@@ -3522,7 +3531,18 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     }
     setSubmitUnconfirmed(location.href);
     const postScan = scanDoc({ fresh: true });
-    const postAudit = auditForm(postScan.refs);
+    const postAudit = auditForm(postScan.refs, postScan.roots);
+    const postStep = detectPortal(document, location.href).stepInfo;
+    const postBanners = postAudit.errorBanners ?? [];
+    const newBanners = postBanners.filter(b => !preBanners.has(b.toLowerCase()));
+    const missedIncreased = postAudit.missedCount > preMissed;
+    const stepStalled = Boolean(
+      preStep && postStep &&
+      preStep.currentStep === postStep.currentStep &&
+      preStep.totalSteps === postStep.totalSteps &&
+      location.href === startHref,
+    );
+    const validationStall = newBanners.length > 0 || missedIncreased || stepStalled;
     reportSubmit(
       { outcome: "unconfirmed", controls: freshFinals.length, confirmVia: "none", confirmMs, postClickMissed: postAudit.missedCount },
       { exit: "timeout", scan: statsOf(postScan), rows: auditRowsFor(postScan.refs, postAudit) },
@@ -3531,6 +3551,14 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       type: "submitUnconfirmed",
       ...(attemptId ? { attemptId } : {}),
     }).catch(() => undefined);
+    if (validationStall) {
+      const detail = newBanners.length > 0
+        ? `Validation stall: ${newBanners.length} new validation error banner${newBanners.length === 1 ? "" : "s"} appeared after clicking.`
+        : missedIncreased
+          ? `Validation stall: ${postAudit.missedCount} required field${postAudit.missedCount === 1 ? " is" : "s are"} now flagged after clicking.`
+          : `Validation stall: step ${postStep!.currentStep} of ${postStep!.totalSteps} did not advance.`;
+      return { sent: false, code: "validation_stall", detail };
+    }
     return { sent: false, code: "unconfirmed", detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again." };
   } catch (e) {
     reportSubmit(

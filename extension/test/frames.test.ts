@@ -8,7 +8,7 @@
 // - a message to a frame with no listener fails "Receiving end does not exist".
 import { afterEach, describe, expect, test } from "bun:test";
 import {
-  ACCEPT, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, contentListener, createFrameRegistry, fanOut, mergeFill, notAnswered, sumCaptures, toFrames,
+  ACCEPT, AUDIT_TAB_TIMEOUT_MS, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, aggregateTabAudit, auditTab, contentListener, createFrameRegistry, fanOut, mergeFill, notAnswered, sumCaptures, toFrames,
 } from "../src/frames";
 import { type CaptureReply, type FillReply, type ScanReply, SENDER_POLICY, TO_BACKGROUND, TO_CONTENT } from "../src/messages";
 import { MAX_RESUME_BYTES, toBase64 } from "../src/resume";
@@ -870,5 +870,122 @@ describe("content script replies", () => {
     expect(await ask(l, { type: "fillProbe", fillId: "attempt-1" })).toEqual({ async: false, replies: [{ active: false }] });
     expect(await ask(l, { type: "fillProbe" })).toEqual({ async: false, replies: [{ active: false }] });
     expect(stillFillingCalls).toBe(0);
+  });
+});
+
+describe("aggregateTabAudit and auditTab", () => {
+  const readyReply = (overrides: Partial<ScanReply> = {}): ScanReply => ({
+    fields: 2,
+    matched: 2,
+    host: "boards.greenhouse.io",
+    disabled: false,
+    audit: { totalFields: 2, missedCount: 0, missed: [], fileMissing: false, isReadyToSubmit: true },
+    ...overrides,
+  });
+
+  test("fails closed when any frame appears in r.failed even if answered frames have 0 missed fields", () => {
+    const res = aggregateTabAudit({
+      asked: 2,
+      answered: [{ frameId: 0, reply: readyReply() }],
+      failed: [{ frameId: 4, error: "frame 4: no answer in 3 s" }],
+      gone: [],
+      transportFailed: [],
+      replyFailed: [],
+      busy: [],
+      timedOut: [4],
+    });
+    expect(res.ready).toBe(false);
+    expect(res.audit.isReadyToSubmit).toBe(false);
+    expect(res.audit.failedFrames).toBe(1);
+    expect(res.blockedFrames).toEqual([4]);
+    expect(res.reason).toContain("did not answer");
+  });
+
+  test("fails closed when any frame reports visible errorBanners or missed fields", () => {
+    const res = aggregateTabAudit({
+      asked: 2,
+      answered: [
+        { frameId: 0, reply: readyReply({ fields: 0, matched: 0, audit: { totalFields: 0, missedCount: 0, missed: [], fileMissing: false, isReadyToSubmit: true } }) },
+        { frameId: 3, reply: readyReply({ audit: { totalFields: 3, missedCount: 0, missed: [], fileMissing: false, errorBanners: ["Please fix your start date"], isReadyToSubmit: false } }) },
+      ],
+      failed: [],
+      gone: [],
+      transportFailed: [],
+      replyFailed: [],
+      busy: [],
+      timedOut: [],
+    });
+    expect(res.ready).toBe(false);
+    expect(res.audit.isReadyToSubmit).toBe(false);
+    expect(res.audit.errorBanners).toEqual(["Please fix your start date"]);
+    expect(res.blockedFrames).toEqual([3]);
+  });
+
+  test("prefers frames that provide portal.stepInfo over frame 0 or non-stepInfo ATS frames", () => {
+    const res = aggregateTabAudit({
+      asked: 2,
+      answered: [
+        {
+          frameId: 0,
+          reply: readyReply({
+            portal: { id: "workday", name: "Workday ATS", badge: "Workday", icon: "🏢", isATS: true, isJobBoard: false, isMultiStep: true, tips: [] },
+          }),
+        },
+        {
+          frameId: 2,
+          reply: readyReply({
+            portal: {
+              id: "workday",
+              name: "Workday ATS",
+              badge: "Workday",
+              icon: "🏢",
+              isATS: true,
+              isJobBoard: false,
+              isMultiStep: true,
+              stepInfo: { currentStep: 2, totalSteps: 4, stepName: "My Experience" },
+              tips: [],
+            },
+          }),
+        },
+      ],
+      failed: [],
+      gone: [],
+      transportFailed: [],
+      replyFailed: [],
+      busy: [],
+      timedOut: [],
+    });
+    expect(res.ready).toBe(true);
+    expect(res.portal?.stepInfo).toEqual({ currentStep: 2, totalSteps: 4, stepName: "My Experience" });
+    expect(AUDIT_TAB_TIMEOUT_MS).toBeGreaterThan(0);
+    expect(AUDIT_TAB_TIMEOUT_MS).toBeLessThanOrEqual(5_000);
+  });
+
+  test("auditTab sends strictly read-only scan messages across frames and fails closed on timeout", async () => {
+    const seenTypes: string[] = [];
+    fakeChrome([
+      {
+        id: 0,
+        script: true,
+        reply: async msg => {
+          seenTypes.push((msg as { type: string }).type);
+          return readyReply();
+        },
+      },
+      {
+        id: 5,
+        script: true,
+        reply: async msg => {
+          seenTypes.push((msg as { type: string }).type);
+          return never();
+        },
+      },
+    ]);
+    const res = await auditTab(42, { timeoutMs: 30, registered: async () => [] });
+    expect(seenTypes).toEqual(["scan", "scan"]);
+    expect(res.ready).toBe(false);
+    expect(res.failed.map(f => f.frameId)).toEqual([5]);
+    expect(res.audit.failedFrames).toBe(1);
+    expect(res.audit.isReadyToSubmit).toBe(false);
   });
 });

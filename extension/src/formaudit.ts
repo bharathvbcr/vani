@@ -8,6 +8,7 @@ import { overLimit } from "./guards";
 import { visibleText } from "./iframes";
 import { isHiddenLive, isHiddenStatic } from "./visibility";
 import { clearUploadState, pruneDisconnectedUploads, resetUploadsSent } from "./wdupload";
+import { looksConfirmed } from "./submit";
 
 export type MissedReason = "empty_required" | "invalid" | "unattached_file" | "manual_action" | "too_long";
 
@@ -26,6 +27,10 @@ export interface FormAuditReport {
   missedCount: number;
   missed: MissedFilling[];
   fileMissing: boolean;
+  /** Visible portal-level validation error banners detected on scanned documents. */
+  errorBanners?: string[];
+  /** Number of frames that failed to reply during tab-wide aggregation. */
+  failedFrames?: number;
   isReadyToSubmit: boolean;
 }
 
@@ -46,6 +51,27 @@ const EMPTY_PREVIEW_RE = /^(?:no\s+(?:files?|documents?|attachments?|resumes?|co
 const MAX_PREVIEW_ANCESTOR_DEPTH = 128;
 /** Preview candidates read per container: each costs an ancestor walk of computed styles. */
 const MAX_PREVIEW_NODES = 64;
+
+const ERROR_BANNER_SEL = [
+  '[role="alert"]',
+  '[data-automation-id="errorMessage"]',
+  '[data-automation-id="errorWidget"]',
+  '[data-automation-id*="errorBanner"]',
+  '[data-automation-id="validationError"]',
+  ".alert-danger",
+  ".alert-error",
+  ".error-banner",
+  ".validation-summary-errors",
+  ".form-errors",
+  ".artdeco-inline-feedback--error",
+  ".ashby-application-form-error",
+  '[data-testid="error-banner"]',
+  '[data-qa="error-banner"]',
+].join(", ");
+const MAX_ERROR_BANNER_NODES = 64;
+const MAX_ERROR_BANNERS = 10;
+const MAX_BANNER_CHARS = 200;
+const NON_RENDERED_TAGS = new Set(["TEMPLATE", "SCRIPT", "STYLE", "NOSCRIPT"]);
 
 /** Current page origin and pathname for scoping remembered file uploads. */
 function currentPage(el?: Element): string {
@@ -288,25 +314,98 @@ export function hasValue(ref: FieldRef): boolean {
   return val.trim().length > 0;
 }
 
-/** Check if the field is flagged invalid by HTML5 or ARIA formatting. */
+/** Check if any control of the field is flagged invalid by HTML5 or ARIA formatting. */
 export function isInvalid(ref: FieldRef): boolean {
-  const el = ref.els[0];
-  if (!el) return false;
-  if (el.getAttribute("aria-invalid") === "true") return true;
-  if (el.classList?.contains("invalid") || el.classList?.contains("is-invalid") || el.classList?.contains("error")) {
-    return true;
-  }
-  if ("validity" in el && typeof (el as HTMLInputElement).validity === "object") {
-    const v = (el as HTMLInputElement).validity;
-    if (v.badInput || v.patternMismatch || v.typeMismatch || v.rangeOverflow || v.rangeUnderflow || v.stepMismatch || v.tooLong || v.tooShort || v.customError) {
+  if (!ref.els || ref.els.length === 0) return false;
+  let filled: boolean | undefined;
+  for (const el of ref.els) {
+    if (!el) continue;
+    if (el.getAttribute("aria-invalid") === "true") return true;
+    if (el.classList?.contains("invalid") || el.classList?.contains("is-invalid") || el.classList?.contains("error")) {
       return true;
     }
-  } else if ("checkValidity" in el && typeof (el as HTMLInputElement).checkValidity === "function") {
-    try {
-      if (hasValue(ref) && !(el as HTMLInputElement).checkValidity()) return true;
-    } catch {}
+    if ("validity" in el && typeof (el as HTMLInputElement).validity === "object" && (el as HTMLInputElement).validity !== null) {
+      const v = (el as HTMLInputElement).validity;
+      if (v.badInput || v.patternMismatch || v.typeMismatch || v.rangeOverflow || v.rangeUnderflow || v.stepMismatch || v.tooLong || v.tooShort || v.customError) {
+        return true;
+      }
+    } else if ("checkValidity" in el && typeof (el as HTMLInputElement).checkValidity === "function") {
+      try {
+        if (filled === undefined) filled = hasValue(ref);
+        if (filled && !(el as HTMLInputElement).checkValidity()) return true;
+      } catch {}
+    }
   }
   return false;
+}
+
+export type AuditRoot = Pick<Document, "querySelectorAll">;
+
+function isZeroSizeElement(node: Element): boolean {
+  const html = node as HTMLElement;
+  if ("offsetWidth" in html && "offsetHeight" in html && typeof html.offsetWidth === "number" && typeof html.offsetHeight === "number") {
+    return html.offsetWidth === 0 && html.offsetHeight === 0;
+  }
+  if (typeof node.getBoundingClientRect === "function") {
+    try {
+      const r = node.getBoundingClientRect();
+      if (r && r.width === 0 && r.height === 0) return true;
+    } catch { /* ignore */ }
+  }
+  return false;
+}
+
+function isBannerVisible(node: Element, styleCache: WeakMap<Element, CSSStyleDeclaration | null>): boolean {
+  const view = node.ownerDocument?.defaultView ?? null;
+  let cur: Element | null = node;
+  let depth = 0;
+  while (cur && depth < MAX_PREVIEW_ANCESTOR_DEPTH) {
+    const tag = typeof cur.tagName === "string" ? cur.tagName.toUpperCase() : "";
+    if (NON_RENDERED_TAGS.has(tag)) return false;
+    if (view ? isHiddenLive(cur, view, styleCache) : isHiddenStatic(cur)) return false;
+    cur = nextAncestor(cur);
+    depth++;
+  }
+  if (isZeroSizeElement(node)) return false;
+  return true;
+}
+
+function bannerText(node: Element): string {
+  const raw = visibleText(node as { innerText?: unknown; textContent?: unknown });
+  return raw.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Scan document and shadow roots for visible portal-level validation error banners.
+ * Ignores hidden templates, invisible/zero-size containers, empty alerts, and confirmation phrases.
+ */
+export function scanErrorBanners(roots?: readonly AuditRoot[]): string[] {
+  if (!roots || roots.length === 0) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const styleCache = new WeakMap<Element, CSSStyleDeclaration | null>();
+  for (const root of roots) {
+    if (!root || typeof root.querySelectorAll !== "function") continue;
+    let nodes: Element[];
+    try {
+      nodes = Array.from(root.querySelectorAll(ERROR_BANNER_SEL)).slice(0, MAX_ERROR_BANNER_NODES);
+    } catch {
+      continue;
+    }
+    for (const node of nodes) {
+      if (out.length >= MAX_ERROR_BANNERS) return out;
+      if (!isBannerVisible(node, styleCache)) continue;
+      const text = bannerText(node);
+      if (!text) continue;
+      if (looksConfirmed(text)) continue;
+      const clipped = text.length > MAX_BANNER_CHARS ? `${text.slice(0, MAX_BANNER_CHARS - 1).trimEnd()}…` : text;
+      const key = clipped.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clipped);
+    }
+  }
+  return out;
 }
 
 /**
@@ -323,8 +422,8 @@ function overValue(ref: FieldRef): { limit: number; length: number } | null {
   return null;
 }
 
-/** Audit all fields from a form scan and compile a missed fillings report. */
-export function auditForm(refs: FieldRef[]): FormAuditReport {
+/** Audit all fields from a form scan (and optional scanned document/shadow roots for error banners) and compile a missed fillings report. */
+export function auditForm(refs: FieldRef[], roots?: readonly AuditRoot[]): FormAuditReport {
   const missed: MissedFilling[] = [];
   let fileMissing = false;
 
@@ -399,12 +498,15 @@ export function auditForm(refs: FieldRef[]): FormAuditReport {
     }
   });
 
+  const errorBanners = scanErrorBanners(roots);
+
   return {
     totalFields: refs.length,
     missedCount: missed.length,
     missed,
     fileMissing,
-    isReadyToSubmit: missed.length === 0,
+    ...(errorBanners.length > 0 ? { errorBanners } : {}),
+    isReadyToSubmit: missed.length === 0 && errorBanners.length === 0,
   };
 }
 

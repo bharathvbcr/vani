@@ -3,7 +3,7 @@ import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, TYPE_CITY_KEY, o
 import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
 import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, type ContactGet, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, mergeContactsForExport, noJarvisHere, omitContactAnswers, putStored, readGet, readImport } from "./contacts";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
-import { type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
+import { type FanOut, aggregateTabAudit, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
 import { type Coverage, type FrameAnswer, type PageQuestion, type TabCoverage, coverageLine, noteLines, questionRows, tabCoverage } from "./coverage";
 import { type Offer, offerSubject } from "./applied";
 import { BASICS, BASICS_HOST, basicsFields, basicsSaveOutcome, basicsValues } from "./basics";
@@ -77,17 +77,18 @@ async function scanTabExtended(): Promise<TabScanExtended> {
   ];
   const cov = tabCoverage(answers);
 
-  // Pick portal: prefer an explicit ATS/Job board over general
-  const portalReply =
-    r.answered.find(a => a.reply.portal && a.reply.portal.id !== "general")?.reply ??
-    r.answered.find(a => a.frameId === 0)?.reply ??
-    r.answered[0]?.reply;
-  const portal = portalReply?.portal;
+  const tabAudit = aggregateTabAudit(r);
+  const portal = tabAudit.portal;
 
   const relReply = ratedFrame(r.answered)?.reply;
   const relevance = relReply?.relevance;
 
   // Pick job description info
+  const portalReply =
+    r.answered.find(a => a.reply.portal?.stepInfo)?.reply ??
+    r.answered.find(a => a.reply.portal && a.reply.portal.id !== "general")?.reply ??
+    r.answered.find(a => a.frameId === 0)?.reply ??
+    r.answered[0]?.reply;
   const jobReply =
     relReply ??
     r.answered.find(a => a.reply.job && a.reply.job.description)?.reply ??
@@ -96,32 +97,7 @@ async function scanTabExtended(): Promise<TabScanExtended> {
     r.answered[0]?.reply;
   const job = jobReply?.job;
 
-  // Aggregate form audit across all frames
-  let totalFields = 0;
-  let missedCount = 0;
-  let fileMissing = false;
-  let isReadyToSubmit = true;
-  const missed: Array<FormAuditReport["missed"][number] & { frameId?: number }> = [];
-
-  for (const a of r.answered) {
-    if (a.reply.audit) {
-      totalFields += a.reply.audit.totalFields;
-      missedCount += a.reply.audit.missedCount;
-      fileMissing = fileMissing || a.reply.audit.fileMissing;
-      isReadyToSubmit = isReadyToSubmit && a.reply.audit.isReadyToSubmit;
-      for (const m of a.reply.audit.missed) {
-        missed.push({ ...m, frameId: a.frameId });
-      }
-    }
-  }
-
-  const audit: FormAuditReport = {
-    totalFields,
-    missedCount,
-    missed,
-    fileMissing,
-    isReadyToSubmit: missedCount === 0,
-  };
+  const audit = tabAudit.audit;
 
   const primary = r.answered.find(a => a.frameId === 0)?.reply ?? r.answered[0]?.reply;
 
@@ -1954,19 +1930,55 @@ function syncSubmit(): void {
 }
 
 function renderMissedChecklist(audit?: FormAuditReport): void {
-  submitReady = !!audit && audit.missedCount === 0;
+  const bannerCount = audit?.errorBanners?.length ?? 0;
+  const failedFrames = audit?.failedFrames ?? 0;
+  submitReady = Boolean(audit && audit.isReadyToSubmit && audit.missedCount === 0 && bannerCount === 0 && failedFrames === 0);
   syncSubmit();
   const card = $("#missed-card");
   if (!card) return;
-  if (!audit || audit.missedCount === 0) {
+  const issueCount = (audit?.missedCount ?? 0) + bannerCount + (failedFrames > 0 ? 1 : 0);
+  if (!audit || issueCount === 0) {
     card.style.display = "none";
     return;
   }
   card.style.display = "block";
-  $("#missed-count-badge").textContent = `${audit.missedCount} Missed`;
+  const badgeParts: string[] = [];
+  if (audit.missedCount > 0) badgeParts.push(`${audit.missedCount} Missed`);
+  if (bannerCount > 0) badgeParts.push(`${bannerCount} Error${bannerCount === 1 ? "" : "s"}`);
+  if (failedFrames > 0) badgeParts.push(`${failedFrames} Unchecked Frame${failedFrames === 1 ? "" : "s"}`);
+  $("#missed-count-badge").textContent = badgeParts.join(" · ");
 
   const list = $("#missed-list");
   list.textContent = "";
+  if (failedFrames > 0) {
+    const li = document.createElement("li");
+    const descWrap = document.createElement("div");
+    descWrap.style.cssText = "display:flex;align-items:center;gap:6px;flex:1;overflow:hidden;";
+    const icon = iconSpan("⚠️");
+    icon.style.cssText = "font-size:12px;flex-shrink:0;";
+    const msg = `${failedFrames} frame${failedFrames === 1 ? "" : "s"} did not answer; readiness is incomplete.`;
+    const desc = document.createElement("span");
+    desc.textContent = msg;
+    desc.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;";
+    desc.title = msg;
+    descWrap.append(icon, desc);
+    li.append(descWrap);
+    list.append(li);
+  }
+  for (const b of audit.errorBanners ?? []) {
+    const li = document.createElement("li");
+    const descWrap = document.createElement("div");
+    descWrap.style.cssText = "display:flex;align-items:center;gap:6px;flex:1;overflow:hidden;";
+    const icon = iconSpan("❌");
+    icon.style.cssText = "font-size:12px;flex-shrink:0;";
+    const desc = document.createElement("span");
+    desc.textContent = b;
+    desc.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;";
+    desc.title = b;
+    descWrap.append(icon, desc);
+    li.append(descWrap);
+    list.append(li);
+  }
   for (const m of audit.missed) {
     const li = document.createElement("li");
 

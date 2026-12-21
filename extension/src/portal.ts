@@ -42,6 +42,81 @@ export interface QueryableDoc {
   querySelectorAll(sel: string): ArrayLike<unknown>;
 }
 
+interface StepNode {
+  getAttribute?(name: string): string | null;
+  classList?: { contains(c: string): boolean };
+  textContent?: string | null;
+}
+
+const STEP_TEXT_RE = /\b(?:step|page)\s+(\d+)\s*(?:of|\/)\s*(\d+)\b/i;
+
+function isActiveStepNode(el: StepNode): boolean {
+  const ariaCurrent = el.getAttribute?.("aria-current");
+  if (ariaCurrent === "step" || ariaCurrent === "true") return true;
+  if (el.getAttribute?.("aria-selected") === "true") return true;
+  if (el.getAttribute?.("data-active") === "true" || el.getAttribute?.("data-current") === "true") return true;
+  if (el.getAttribute?.("data-automation-id")?.includes("active")) return true;
+  const cl = el.classList;
+  if (cl && (cl.contains("active") || cl.contains("current") || cl.contains("is-active") || cl.contains("is-current") || cl.contains("selected") || cl.contains("activeStep") || cl.contains("iCIMS_ActiveStep") || cl.contains("sapMWizardProgressNavStepActive"))) {
+    return true;
+  }
+  return false;
+}
+
+function stepInfoFromNodes(els: StepNode[]): PortalInfo["stepInfo"] | undefined {
+  if (els.length <= 1) return undefined;
+  const activeIdx = els.findIndex(isActiveStepNode);
+  const idx = activeIdx >= 0 ? activeIdx : 0;
+  return {
+    currentStep: idx + 1,
+    totalSteps: els.length,
+    stepName: els[idx]?.textContent?.replace(/\s+/g, " ").trim() || "Application Step",
+  };
+}
+
+function stepInfoFromText(els: StepNode[]): PortalInfo["stepInfo"] | undefined {
+  for (const el of els) {
+    const label = `${el.getAttribute?.("aria-label") ?? ""} ${el.textContent ?? ""}`.replace(/\s+/g, " ").trim();
+    const m = STEP_TEXT_RE.exec(label);
+    if (!m) continue;
+    const currentStep = parseInt(m[1]!, 10);
+    const totalSteps = parseInt(m[2]!, 10);
+    if (Number.isInteger(currentStep) && Number.isInteger(totalSteps) && totalSteps > 1 && currentStep >= 1 && currentStep <= totalSteps) {
+      return { currentStep, totalSteps, stepName: label.slice(0, 80) };
+    }
+  }
+  return undefined;
+}
+
+function stepInfoFromProgress(els: StepNode[]): PortalInfo["stepInfo"] | undefined {
+  for (const el of els) {
+    const rawVal = el.getAttribute?.("value") ?? el.getAttribute?.("aria-valuenow");
+    const rawMax = el.getAttribute?.("max") ?? el.getAttribute?.("aria-valuemax");
+    const val = rawVal !== null && rawVal !== undefined ? Number(rawVal) : NaN;
+    const max = rawMax !== null && rawMax !== undefined ? Number(rawMax) : NaN;
+    if (!Number.isFinite(val) || !Number.isFinite(max) || max <= 0) continue;
+    // Discrete step progress bar (e.g. value=2, max=4)
+    if (Number.isInteger(val) && Number.isInteger(max) && max > 1 && max <= 20 && val >= 1 && val <= max) {
+      return { currentStep: val, totalSteps: max, stepName: el.getAttribute?.("aria-label")?.trim() || `Step ${val} of ${max}` };
+    }
+  }
+  return undefined;
+}
+
+function extractStepInfo(qa: (sel: string) => unknown[], selectors: readonly string[]): PortalInfo["stepInfo"] | undefined {
+  for (const sel of selectors) {
+    const nodes = qa(sel) as StepNode[];
+    const fromList = stepInfoFromNodes(nodes);
+    if (fromList) return fromList;
+  }
+  const textCandidates = qa("[aria-label*='Step'], [aria-label*='step'], [class*='step'], [class*='progress'], [role='progressbar'], progress") as StepNode[];
+  const fromText = stepInfoFromText(textCandidates);
+  if (fromText) return fromText;
+  const fromProgress = stepInfoFromProgress(qa("progress, [role='progressbar']") as StepNode[]);
+  if (fromProgress) return fromProgress;
+  return undefined;
+}
+
 /**
  * Whether a Workday page lists postings. A careers site's name is the tenant's own ("UTstaff",
  * "External_Careers"), so a listing is told by what it is not: on myworkdayjobs.com every path

@@ -436,4 +436,15 @@ describe("popup ARIA and keyboard accessibility", () => {
     const exportSrc = script.slice(script.indexOf('$("#export").onclick = async () =>'), script.indexOf('$("#import-btn").onclick ='));
     expect(exportSrc).toContain("announce(warning)");
   });
+
+  test("scanTabExtended and renderMissedChecklist fail closed on frame RPC failures and visible error banners", () => {
+    expect(script).toContain("aggregateTabAudit(r)");
+    const missedSrc = script.slice(script.indexOf("function renderMissedChecklist("), script.indexOf("function readJobFilter("));
+    expect(missedSrc).toContain("const bannerCount = audit?.errorBanners?.length ?? 0;");
+    expect(missedSrc).toContain("const failedFrames = audit?.failedFrames ?? 0;");
+    expect(missedSrc).toContain("submitReady = Boolean(audit && audit.isReadyToSubmit && audit.missedCount === 0 && bannerCount === 0 && failedFrames === 0);");
+    expect(missedSrc).toContain("did not answer; readiness is incomplete.");
+    expect(missedSrc).toContain("for (const b of audit.errorBanners ?? [])");
+
+  });
 });

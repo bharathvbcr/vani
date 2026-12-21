@@ -222,9 +222,11 @@ describe("what a report or a learn may carry", () => {
     const send = between("send: async (fields, ctx)", "bankMemo.invalidate()");
     expect(send).toContain("ctx?.final && learnableNow()");
     expect(send).toContain("submitted: true");
-    expect(between("function learnableNow(", "\n}\n")).toContain("learnableSubmit(auditForm(scanDoc().refs))");
+    const learnableBody = between("function learnableNow(", "\n}\n");
+    expect(learnableBody).toContain("const s = scanDoc();");
+    expect(learnableBody).toContain("learnableSubmit(auditForm(s.refs, s.roots))");
     // A check that cannot run is not a yes.
-    expect(between("function learnableNow(", "\n}\n")).toContain("catch { return false; }");
+    expect(learnableBody).toContain("catch { return false; }");
   });
 
   test("round 1 uses the first scan only while initialIfFresh says it is whole, and carries the matches either way", () => {

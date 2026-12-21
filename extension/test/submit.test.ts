@@ -56,6 +56,13 @@ describe("submit this page", () => {
     expect(decideSubmit({ ...ready, finals: ["Submit application", "Send application"] }).detail).toContain("Submit application, Send application");
     expect(decideSubmit({ ...ready, writes: [{ label: "City", held: false }] }).code).toBe("readback");
     expect(decideSubmit({ ...ready, cover: "missing" }).code).toBe("cover");
+    const bannerBlock = decideSubmit({ ...ready, errorBanners: ["Invalid SSN for alice@example.com"] });
+    expect(bannerBlock.click).toBe(false);
+    expect(bannerBlock.code).toBe("audit");
+    expect(bannerBlock.detail).toContain("1 validation error banner");
+    expect(bannerBlock.detail).not.toContain("SSN");
+    expect(bannerBlock.detail).not.toContain("alice@example.com");
+    expect(decideSubmit({ ...ready, errorBanners: [] })).toEqual({ click: true, label: "Submit application" });
     expect(decideSubmit(ready)).toEqual({ click: true, label: "Submit application" });
   });
 
