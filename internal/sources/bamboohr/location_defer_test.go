@@ -158,11 +158,12 @@ func TestDropListedRemoteKnownDefersLocationUntilDetailCountryArrives(t *testing
 			wantKeep12: true,
 		},
 		"locations_IN": {
-			// Prefilter abstains on list row "Mysore, IN"; post-detail Match still
-			// sees the literal token "IN" in "Mysore, IN, India".
+			// Prefilter abstains on list row "Mysore, IN"; once detail supplies
+			// addressCountry="India", US state code "IN" (Indiana) does not match
+			// the non-US location "Mysore, IN, India".
 			excl:       config.Exclude{Titles: []string{"intern"}, Locations: []string{"IN"}},
 			wantKeep10: true,
-			wantKeep12: false,
+			wantKeep12: true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

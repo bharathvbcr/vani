@@ -511,3 +511,32 @@ func TestJobBoardGoneBadRowsAndRateLimit(t *testing.T) {
 		t.Fatalf("rate limit: got=%d stats=%+v err=%v", len(gotRL), rlStats, err)
 	}
 }
+
+func TestJobBoardSecondaryLocations(t *testing.T) {
+	list := gqlList(`[{"id":"j1","title":"Eng","locationName":"London, UK","secondaryLocations":[{"locationName":"San Francisco, CA"},{"locationName":"london, uk"}],"workplaceType":"Hybrid"}]`, "")
+	detail := `{"id":"j1","title":"Eng","locationName":"London, UK","secondaryLocations":[{"locationName":"San Francisco, CA"},{"locationName":"New York, NY"}],"workplaceType":"Hybrid","descriptionHtml":"<p>Go</p>","isListed":true}`
+	s, _ := gqlDoer(list, map[string]srctest.Reply{
+		"j1": {Status: 200, Body: []byte(gqlDetail(detail))},
+	})
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got %d, %v", len(got), err)
+	}
+	want := "London, UK; San Francisco, CA; New York, NY"
+	if got[0].Location != want {
+		t.Fatalf("detail Location = %q, want %q", got[0].Location, want)
+	}
+
+	// When detail omits secondaryLocations, fall back to the list row's secondaryLocations.
+	detailNoSec := `{"id":"j1","title":"Eng","locationName":"London, UK","workplaceType":"Hybrid","descriptionHtml":"<p>Go</p>","isListed":true}`
+	s, _ = gqlDoer(list, map[string]srctest.Reply{
+		"j1": {Status: 200, Body: []byte(gqlDetail(detailNoSec))},
+	})
+	got, err = s.List(context.Background(), board)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("fallback: got %d, %v", len(got), err)
+	}
+	if want := "London, UK; San Francisco, CA"; got[0].Location != want {
+		t.Fatalf("fallback Location = %q, want %q", got[0].Location, want)
+	}
+}

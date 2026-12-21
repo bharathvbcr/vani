@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -43,6 +44,9 @@ var ErrBoardNotFound = srcutil.ErrBoardNotFound
 
 // MaxDetails is the most detail requests one job-board fallback spends in one run.
 const MaxDetails = 300
+
+// maxLocations bounds the places a posting's location joins.
+const maxLocations = 20
 
 // errDetailGone is a job-board detail answering 404, 410, or null jobPosting
 // under a board list that answered: the posting closed after it was listed.
@@ -76,22 +80,27 @@ type response struct {
 }
 
 type job struct {
-	ID               string `json:"id"`
-	Title            string `json:"title"`
-	Location         string `json:"location"`
-	Department       string `json:"department"`
-	JobURL           string `json:"jobUrl"`
-	ApplyURL         string `json:"applyUrl"`
-	PublishedAt      string `json:"publishedAt"`
-	IsRemote         bool   `json:"isRemote"`
-	IsListed         *bool  `json:"isListed"`
-	DescriptionPlain string `json:"descriptionPlain"`
-	DescriptionHTML  string `json:"descriptionHtml"`
+	ID                 string              `json:"id"`
+	Title              string              `json:"title"`
+	Location           string              `json:"location"`
+	SecondaryLocations []secondaryLocation `json:"secondaryLocations"`
+	Department         string              `json:"department"`
+	JobURL             string              `json:"jobUrl"`
+	ApplyURL           string              `json:"applyUrl"`
+	PublishedAt        string              `json:"publishedAt"`
+	IsRemote           bool                `json:"isRemote"`
+	IsListed           *bool               `json:"isListed"`
+	DescriptionPlain   string              `json:"descriptionPlain"`
+	DescriptionHTML    string              `json:"descriptionHtml"`
 	// Compensation is present with includeCompensation=true. It is used only
 	// when the company shows it on its postings (an absent flag counts as
 	// shown: the board returned it publicly).
 	Compensation *compensation `json:"compensation"`
 	ShowPay      *bool         `json:"shouldDisplayCompensationOnJobPostings"`
+}
+
+type secondaryLocation struct {
+	Location string `json:"location"`
 }
 
 type compensation struct {
@@ -216,12 +225,16 @@ func (j job) posting(b sources.Board, seen time.Time) (posting.Posting, error) {
 	if line := j.Compensation.payLine(); line != "" && (j.ShowPay == nil || *j.ShowPay) {
 		desc = htmltext.Plain(line+"\n\n"+desc, srcutil.MaxDescription)
 	}
+	var secondary []string
+	for _, sl := range j.SecondaryLocations {
+		secondary = append(secondary, sl.Location)
+	}
 	return posting.Posting{
 		Key:         key,
 		ATS:         posting.Ashby,
 		Company:     b.Company,
 		Title:       srcutil.Title(j.Title),
-		Location:    strings.TrimSpace(j.Location),
+		Location:    joinLocations(j.Location, secondary),
 		Remote:      j.IsRemote,
 		Department:  strings.TrimSpace(j.Department),
 		URL:         j.JobURL,
@@ -290,27 +303,65 @@ type boardPayload struct {
 	Errors []gqlError `json:"errors"`
 }
 
+type gqlSecondaryLocation struct {
+	LocationName string `json:"locationName"`
+	Location     string `json:"location"`
+}
+
+func secondaryLocationNames(locs []gqlSecondaryLocation) []string {
+	if len(locs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(locs))
+	for _, l := range locs {
+		if strings.TrimSpace(l.LocationName) != "" {
+			out = append(out, l.LocationName)
+		} else if strings.TrimSpace(l.Location) != "" {
+			out = append(out, l.Location)
+		}
+	}
+	return out
+}
+
+// joinLocations is the primary location then the other ones, trimmed, without
+// repeats, joined by "; ", at most maxLocations of them.
+func joinLocations(primary string, more []string) string {
+	var out []string
+	for _, l := range append([]string{primary}, more...) {
+		if len(out) == maxLocations {
+			break
+		}
+		l = strings.Join(strings.Fields(l), " ")
+		if l != "" && !slices.ContainsFunc(out, func(o string) bool { return strings.EqualFold(o, l) }) {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "; ")
+}
+
 type boardJob struct {
-	ID            string `json:"id"`
-	Title         string `json:"title"`
-	LocationName  string `json:"locationName"`
-	WorkplaceType string `json:"workplaceType"`
-	TeamID        string `json:"teamId"`
+	ID                 string                 `json:"id"`
+	Title              string                 `json:"title"`
+	LocationName       string                 `json:"locationName"`
+	SecondaryLocations []gqlSecondaryLocation `json:"secondaryLocations"`
+	WorkplaceType      string                 `json:"workplaceType"`
+	TeamID             string                 `json:"teamId"`
 }
 
 type postingPayload struct {
 	Data struct {
 		JobPosting *struct {
-			ID              string `json:"id"`
-			Title           string `json:"title"`
-			DepartmentName  string `json:"departmentName"`
-			DepartmentExt   string `json:"departmentExternalName"`
-			LocationName    string `json:"locationName"`
-			WorkplaceType   string `json:"workplaceType"`
-			DescriptionHTML string `json:"descriptionHtml"`
-			IsListed        *bool  `json:"isListed"`
-			TierSummary     string `json:"compensationTierSummary"`
-			SalarySummary   string `json:"scrapeableCompensationSalarySummary"`
+			ID                 string                 `json:"id"`
+			Title              string                 `json:"title"`
+			DepartmentName     string                 `json:"departmentName"`
+			DepartmentExt      string                 `json:"departmentExternalName"`
+			LocationName       string                 `json:"locationName"`
+			SecondaryLocations []gqlSecondaryLocation `json:"secondaryLocations"`
+			WorkplaceType      string                 `json:"workplaceType"`
+			DescriptionHTML    string                 `json:"descriptionHtml"`
+			IsListed           *bool                  `json:"isListed"`
+			TierSummary        string                 `json:"compensationTierSummary"`
+			SalarySummary      string                 `json:"scrapeableCompensationSalarySummary"`
 			// ApplicationForm stays raw so a form in a shape this reader does
 			// not know cannot fail the posting's own decode (parseForm).
 			ApplicationForm json.RawMessage `json:"applicationForm"`
@@ -453,7 +504,7 @@ func listedPosting(b sources.Board, j boardJob, teams map[string]string) posting
 		ATS:        posting.Ashby,
 		Company:    b.Company,
 		Title:      srcutil.Title(j.Title),
-		Location:   strings.TrimSpace(j.LocationName),
+		Location:   joinLocations(j.LocationName, secondaryLocationNames(j.SecondaryLocations)),
 		Remote:     strings.EqualFold(strings.TrimSpace(j.WorkplaceType), "Remote"),
 		Department: teams[j.TeamID],
 	}
@@ -550,6 +601,11 @@ func (p postingPayload) posting(b sources.Board, list boardJob, teams map[string
 	if loc == "" {
 		loc = strings.TrimSpace(list.LocationName)
 	}
+	more := secondaryLocationNames(j.SecondaryLocations)
+	if len(more) == 0 {
+		more = secondaryLocationNames(list.SecondaryLocations)
+	}
+	loc = joinLocations(loc, more)
 	dept := strings.TrimSpace(j.DepartmentExt)
 	if dept == "" {
 		dept = strings.TrimSpace(j.DepartmentName)

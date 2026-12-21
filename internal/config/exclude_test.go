@@ -673,3 +673,50 @@ func TestExcludeDistributedAndExpandedUSSuburbs(t *testing.T) {
 		}
 	}
 }
+
+func TestExcludeStateCodesDoNotMatchForeignLocations(t *testing.T) {
+	// Two-letter US state codes must never fall through to word matching on
+	// foreign places whose text contains matching tokens (ISO country codes,
+	// Australian states, or prepositions like "de" / "in").
+	for _, tc := range []struct {
+		state string
+		loc   string
+	}{
+		{"DE", "Berlin, DE"},
+		{"DE", "Rio de Janeiro, Brazil"},
+		{"CA", "Toronto, CA"},
+		{"WA", "Perth, WA"},
+		{"IN", "Mumbai, IN"},
+		{"IN", "Bengaluru, IN"},
+		{"CO", "Bogota, CO"},
+		{"GA", "Tbilisi, Georgia"},
+	} {
+		t.Run("locations/"+tc.state+"/"+tc.loc, func(t *testing.T) {
+			x := Exclude{Locations: []string{tc.state}}
+			if why, dropped := x.Match(posting.Posting{Location: tc.loc}); dropped {
+				t.Errorf("Exclude{Locations: [%q]}.Match(%q) = (%q, true), want no match", tc.state, tc.loc, why)
+			}
+		})
+		t.Run("only_locations/"+tc.state+"/"+tc.loc, func(t *testing.T) {
+			x := Exclude{OnlyLocations: []string{tc.state}}
+			if why, dropped := x.Match(posting.Posting{Location: tc.loc}); !dropped {
+				t.Errorf("Exclude{OnlyLocations: [%q]}.Match(%q) = (%q, false), want drop", tc.state, tc.loc, why)
+			}
+		})
+	}
+
+	// Full country name "Georgia" still matches non-US Georgia ("Tbilisi, Georgia")
+	// as well as the US state ("Atlanta, GA"), while bare ambiguous "Georgia"
+	// does not match under exclude.locations.
+	exclGeorgia := Exclude{Locations: []string{"Georgia"}}
+	if why, dropped := exclGeorgia.Match(posting.Posting{Location: "Tbilisi, Georgia"}); !dropped || why != `location matches "Georgia"` {
+		t.Errorf("Exclude{Locations: [Georgia]}.Match(Tbilisi, Georgia) = (%q, %v), want match", why, dropped)
+	}
+	if why, dropped := exclGeorgia.Match(posting.Posting{Location: "Atlanta, GA"}); !dropped || why != `location matches "Georgia"` {
+		t.Errorf("Exclude{Locations: [Georgia]}.Match(Atlanta, GA) = (%q, %v), want match", why, dropped)
+	}
+	onlyGeorgia := Exclude{OnlyLocations: []string{"Georgia"}}
+	if why, dropped := onlyGeorgia.Match(posting.Posting{Location: "Tbilisi, Georgia"}); dropped {
+		t.Errorf("Exclude{OnlyLocations: [Georgia]}.Match(Tbilisi, Georgia) = (%q, true), want keep", why)
+	}
+}
