@@ -19,7 +19,7 @@ export const PAGE_CSS = [
   "[hidden] { display: none !important; }",
   ".stack { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; display: flex; flex-direction: column;",
   "  align-items: flex-end; gap: var(--s2); width: min(380px, calc(100vw - 32px)); max-height: calc(100vh - 32px);",
-  "  overflow-y: auto; overscroll-behavior: contain;",
+  "  overflow-y: auto; overscroll-behavior: contain; container-type: inline-size;",
   "  font: 13px/1.5 -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, system-ui, sans-serif; letter-spacing: -0.005em;",
   "  color: var(--text); pointer-events: none; }",
   ".stack > * { pointer-events: auto; width: 100%; flex-shrink: 0; }",
@@ -100,7 +100,6 @@ export const PAGE_CSS = [
   ".tip { position: fixed; max-width: min(320px, calc(100vw - 16px)); background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius);",
   "  padding: var(--s2) var(--s3); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; gap: var(--s1); align-items: flex-start; }",
   ".tip p { margin: 0; font-size: 12px; overflow-wrap: anywhere; }",
-  "@media (prefers-reduced-motion: reduce) { button, details.card > summary::after, .stack { transition: none; } }",
   // Rules for the rows the panel's lists hold (questions, drafts, review, scraped jobs) and the overlay.
   ".extra { display: flex; flex-direction: column; gap: var(--s2); margin-top: var(--s2); }",
   ".extra > :empty { display: none; }",
@@ -136,7 +135,17 @@ export const PAGE_CSS = [
   "dialog.rv-back::backdrop { background: var(--scrim); }",
   ".rv-box { display: flex; flex-direction: column; gap: var(--s2); width: min(920px, calc(100% - 48px)); height: min(90vh, calc(100% - 48px)); overflow: hidden; }",
   ".rv-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }",
-  ".rv-pdf { flex: 1; width: 100%; border: 0; background: var(--pdf-bg); }"
+  ".rv-pdf { flex: 1; width: 100%; border: 0; background: var(--pdf-bg); }",
+  "@container (max-width: 340px) {",
+  "  .card, .panel { padding: var(--s2); }",
+  "  .card-head { flex-wrap: wrap; }",
+  "  .row { flex-direction: column; align-items: stretch; }",
+  "  .row > button { width: 100%; }",
+  "  .card-actions { flex-direction: column; align-items: stretch; }",
+  "  .card-actions > button { width: 100%; }",
+  "  .sjob { flex-direction: column; align-items: stretch; }",
+  "  .stitle, .ssub { white-space: normal; overflow-wrap: anywhere; }",
+  "}"
 ].join("\n");
 
 /** Text from the page or a model, bounded and stripped of control characters. */

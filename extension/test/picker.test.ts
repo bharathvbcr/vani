@@ -729,7 +729,7 @@ describe("picker.html static checks", () => {
     expect(html).not.toMatch(/\.dropzone:hover,\s*\.dropzone\.drag-over/);
     expect(html).toMatch(/\.dropzone:hover:not\(\.is-disabled\)\s*\{[^}]*border-color:\s*var\(--border-control-hover\)/);
     expect(html).toMatch(/\.dropzone\.drag-over\s*\{[^}]*border-color:\s*var\(--accent\)[^}]*background:\s*var\(--ok-bg\)/);
-    expect(html).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*\.dropzone,\s*button\s*\{[^}]*transition:\s*none;/);
+    expect(html).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*transition:\s*none\s*!important;/);
     expect(pickerTs).not.toContain("window.confirm");
   });
 });

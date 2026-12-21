@@ -700,7 +700,7 @@ describe("the compact pill and the person's keys", () => {
     expect(PAGE_CSS).toContain(".stack[data-yield] .extra, .stack[data-yield] .panel .body { display: none; }");
     expect(PAGE_CSS).toContain('.stack[data-side="left"] .dock { align-items: flex-start; }');
     expect(PAGE_CSS).toContain(".stack[data-drag] { transition: none; }");
-    expect(PAGE_CSS).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[^}]*\.stack \{ transition: none; \}/);
+    expect(PAGE_CSS).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*transition: none !important;/);
     expect(/[^\x00-\x7f]/.test(PAGE_CSS)).toBe(false);
   });
 
@@ -1706,7 +1706,8 @@ describe("accessible tooltips and closed shadow live region", () => {
     expect(PAGE_CSS).toContain(".rv-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }");
     expect(PAGE_CSS).toContain("button.sm { padding: 3px 8px; font-size: 11px; border-radius: var(--radius-sm); }");
     expect(PAGE_CSS).toContain(".kbd { font-size: 10px; padding: 1px 5px; border-radius: var(--radius-xs); background: var(--kbd-bg); border: 1px solid var(--kbd-border);");
-    expect(PAGE_CSS).toContain("details.card > summary::after, .stack { transition: none; }");
+    expect(PAGE_CSS).toContain("animation: none !important; transition: none !important;");
+    expect(PAGE_CSS).toContain("button:active, button:active:not(:disabled) { transform: none !important; }");
   });
 });
 
