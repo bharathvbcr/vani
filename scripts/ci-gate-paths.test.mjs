@@ -349,3 +349,51 @@ describe("changed paths from git", () => {
     }
   });
 });
+
+describe("cancel-closed-pr-runs requests", () => {
+  const yaml = readFileSync(join(REPO_ROOT, ".github/workflows/cancel-closed-pr-runs.yml"), "utf8");
+  const script = yaml
+    .match(/^          node <<'EOF'\n([\s\S]*?)^          EOF$/m)[1]
+    .replace(/^          /gm, "");
+
+  /** Runs the workflow's script with `fetch` replaced; timeouts are shortened to 20ms and their length logged. */
+  function cancel(fakeFetch) {
+    const preload = `
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = ms => (console.log("timeout " + ms), timeout(20));
+      const hang = signal => new Promise((_, reject) => {
+        setInterval(() => {}, 1000);
+        signal?.addEventListener("abort", () => reject(signal.reason));
+      });
+      globalThis.fetch = ${fakeFetch};
+    `;
+    return spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, "--input-type=module"], {
+      input: script,
+      encoding: "utf8",
+      timeout: 10_000,
+      env: { PATH: process.env.PATH, GITHUB_TOKEN: "x", REPO: "o/r", PR_NUMBER: "7", CURRENT_RUN_ID: "1" },
+    });
+  }
+
+  test("a list request that never answers is aborted and fails the job", () => {
+    const res = cancel("(url, init) => hang(init.signal)");
+    assert.equal(res.signal, null, "the script was still waiting when the test killed it");
+    assert.notEqual(res.status, 0);
+    assert.match(res.stdout, /^timeout 15000$/m);
+    assert.match(res.stderr, /TimeoutError/);
+  });
+
+  test("a cancel request that never answers is counted, and the other runs are still cancelled", () => {
+    const res = cancel(`(url, init) => {
+      if (init.method !== "POST") {
+        const runs = [11, 12].map(id => ({ id, event: "pull_request", pull_requests: [{ number: 7 }] }));
+        return Promise.resolve({ ok: true, json: async () => ({ workflow_runs: runs }) });
+      }
+      return url.includes("/11/") ? hang(init.signal) : Promise.resolve({ status: 202 });
+    }`);
+    assert.equal(res.signal, null);
+    assert.equal(res.status, 1, res.stdout + res.stderr);
+    assert.match(res.stderr, /Failed to cancel run 11 .*TimeoutError/);
+    assert.match(res.stdout, /Cancelled run 12 /);
+  });
+});
