@@ -574,12 +574,16 @@ func TestReportPromotion(t *testing.T) {
 		p.PrimaryAnswered != 32 || p.PrimaryCorrect != 30 {
 		t.Fatalf("promotion row: %+v", p)
 	}
-	// Shadow precision 100% beats 93.75%, but it answered 31 of 32 and the
-	// primary 32: no worse coverage fails.
-	if v := p.Verdict(); !strings.HasPrefix(v, "not promotable: coverage") {
+	// Shadow precision 100% beats 93.75% with 1 calibrated abstention (96.9%
+	// coverage >= MinSelectiveCoverage), so it clears coverage and reaches the
+	// disagreement check instead of being disqualified on coverage.
+	if p.ShadowAbstained != 1 {
+		t.Fatalf("expected ShadowAbstained=1, got %+v", p)
+	}
+	if v := p.Verdict(); v != "insufficient disagreements (2/10)" {
 		t.Fatalf("verdict %q", v)
 	}
-	if md := rep.Markdown(); !strings.Contains(md, "| work_mode | lappi | jev | 32 | 100.0% (31/31) | 96.9% (31/32) | 93.8% (30/32) | 100.0% (32/32) | 0 | 31 | 0 | 2 | not promotable: coverage 31/32 < primary 32/32 |") {
+	if md := rep.Markdown(); !strings.Contains(md, "| work_mode | lappi | jev | 32 | 100.0% (31/31) | 96.9% (31/32) | 93.8% (30/32) | 100.0% (32/32) | 0 | 31 | 0 | 2 | insufficient disagreements (2/10) |") {
 		t.Fatalf("markdown lacks the promotion row:\n%s", md)
 	}
 }

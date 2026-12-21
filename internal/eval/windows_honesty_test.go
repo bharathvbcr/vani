@@ -101,7 +101,7 @@ func TestWindowHonestyWindowsDisjointInTime(t *testing.T) {
 func TestWindowHonestyClosedWindowThatCannotPassSaysSo(t *testing.T) {
 	s, _, _ := newStore(t)
 	tick(s)
-	recs := labelRange(t, s, "a", 100, 5, 0)
+	recs := labelRange(t, s, "a", 100, 2, 3)
 	recs = append(recs, labelRange(t, s, "b", 100, 20, 0)...)
 	if _, err := s.SyncWindows(recs); err != nil {
 		t.Fatal(err)
