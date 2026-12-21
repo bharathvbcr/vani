@@ -286,7 +286,8 @@ func (cfg Config) resolve() (Config, error) {
 		return Config{}, fmt.Errorf("jev: name %q must be 1..%d bytes of [a-z0-9_-]", cfg.Name, MaxNameBytes)
 	}
 
-	if cfg.KeyEnv == "" {
+	isOpenRouter := strings.EqualFold(u.Hostname(), openRouterHost)
+	if cfg.KeyEnv == "" && isOpenRouter {
 		cfg.KeyEnv = DefaultKeyEnv
 	}
 	if cfg.Getenv == nil {
@@ -299,8 +300,8 @@ func (cfg Config) resolve() (Config, error) {
 	if cfg.Key != "" {
 		return cfg, nil
 	}
-	if !strings.EqualFold(u.Hostname(), openRouterHost) {
-		return cfg, nil // the env key stays home; send no Authorization header
+	if cfg.KeyEnv == "" {
+		return cfg, nil // no KeyEnv configured for a non-OpenRouter endpoint; send no Authorization header
 	}
 	key := cfg.Getenv(cfg.KeyEnv)
 	if strings.ContainsAny(key, "\r\n") {

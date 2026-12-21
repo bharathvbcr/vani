@@ -31,20 +31,60 @@ const AdzunaService = "adzuna-api-key"
 // cmd/vani himalayasCredentials). It is read the same way as AdzunaService.
 const HimalayasService = "himalayas-api-key"
 
+// AnthropicService holds a direct Anthropic API key in the login Keychain.
+// The anthropic-account Console workspace launcher remains unchanged for users
+// who rely on it; direct anthropic-api-key storage is additive.
+const AnthropicService = "anthropic-api-key"
+
+// MaxModelServiceBytes bounds a validated "{provider}-api-key" Keychain service name.
+const MaxModelServiceBytes = 64
+
+// modelServiceSuffix is the required suffix for every provider-keyed Keychain item.
+const modelServiceSuffix = "-api-key"
+
 // ModelKeyTimeout bounds one model-key read: long enough to answer the
 // Keychain's access prompt, short enough that an unanswered prompt cannot hold
 // a run.
 const ModelKeyTimeout = 60 * time.Second
 
-// modelServices lists the only services ModelKey reads: the model keys and the
-// keyed job-board API credentials. Anthropic's key is not here: the app reaches
-// it through anthropic-account, which picks the Console workspace a direct read
-// would bypass.
+// modelServices lists the known built-in default Keychain services for model
+// and job-board API keys managed by Vani.
 var modelServices = []string{OpenRouterService, SubQService, GeminiService, AdzunaService, HimalayasService}
 
-// ModelServices returns a copy of the Keychain service names for model and
-// job-board API keys managed by Vani.
+// ModelServices returns a copy of the known built-in Keychain service names
+// for model and job-board API keys managed by Vani.
 func ModelServices() []string { return slices.Clone(modelServices) }
+
+// IsValidModelService reports whether service is a valid provider-keyed
+// Keychain service name: a lowercase ASCII slug matching ^[a-z0-9-]+-api-key$
+// up to MaxModelServiceBytes (64) bytes, with no empty segments, leading
+// hyphens, uppercase letters, whitespace, non-ASCII characters, or path
+// separators.
+func IsValidModelService(service string) bool {
+	if len(service) == 0 || len(service) > MaxModelServiceBytes {
+		return false
+	}
+	slug, ok := strings.CutSuffix(service, modelServiceSuffix)
+	if !ok || len(slug) == 0 || slug[0] == '-' || slug[len(slug)-1] == '-' {
+		return false
+	}
+	prevHyphen := false
+	for i := 0; i < len(slug); i++ {
+		b := slug[i]
+		switch {
+		case (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9'):
+			prevHyphen = false
+		case b == '-':
+			if prevHyphen {
+				return false
+			}
+			prevHyphen = true
+		default:
+			return false
+		}
+	}
+	return true
+}
 
 var (
 	// ErrKeychainTimeout means security(1) did not answer in time, usually an
@@ -57,10 +97,10 @@ var (
 
 // ModelKey reads a model key the Mac app keeps in the login Keychain. Errors:
 // ErrNoKeychain off macOS, ErrNotFound (exit 44), ErrKeychainTimeout,
-// ErrKeychainDenied (another exit status, named), or a refusal of a service
-// off the table or a value with a line break. No error carries the value.
+// ErrKeychainDenied (another exit status, named), or a refusal of an invalid
+// service name or a value with a line break. No error carries the value.
 func (v *Vault) ModelKey(ctx context.Context, service, account string) (string, error) {
-	if !slices.Contains(modelServices, service) {
+	if !IsValidModelService(service) {
 		return "", fmt.Errorf("vault: %q is not a model-key service", truncate(service))
 	}
 	if account == "" {
@@ -123,7 +163,7 @@ func (v *Vault) ModelKeyExists(ctx context.Context, service, account string) (bo
 // DeleteModelKey removes a model or job-board API key item for (service, account).
 // A missing item (exit 44) is ErrNotFound, distinct from a removal. Errors never carry values.
 func (v *Vault) DeleteModelKey(ctx context.Context, service, account string) error {
-	if !slices.Contains(modelServices, service) {
+	if !IsValidModelService(service) {
 		return fmt.Errorf("vault: %q is not a model-key service", truncate(service))
 	}
 	if account == "" {

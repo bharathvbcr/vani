@@ -58,17 +58,7 @@ if let i = args.firstIndex(of: "--anthropic-account"), i + 1 < args.count {
     guard args[i + 1].hasPrefix("/") else { fail("--anthropic-account needs an absolute path") }
     launcher = URL(fileURLWithPath: args[i + 1])
 }
-// A draft-settings.json that is present but unreadable is not "defaults": the drafter then refuses
-// every draft with code "settings", and the Jobs backend refuses find/mark/ingest with the reason.
-let drafter = DraftSettings.runner(loadingFrom: store.directory, vaniBinary: vaniBinary,
-                                   keys: args.contains("--no-keychain") ? .noKey : .anthropicAccount(launcher))
-// The extension's find/mark ops read and write the Jobs marks through `vani jobs`.
-// Each is bounded under the extension's own 10 s wait, so a hung vani is a coded
-// error there instead of a host that never answers.
-let jobs = DraftSettings.jobsBackend(loadingFrom: store.directory, vaniBinary: vaniBinary, timeout: 8)
-
-// Fill's similar op runs `vani answers similar` (Tessl embeddings) with the same paths as drafting.
-let similar = DraftSettings.similar(loadingFrom: store.directory, vaniBinary: vaniBinary)
+let keys: DraftRunner.KeySource = args.contains("--no-keychain") ? .noKey : .anthropicAccount(launcher)
 
 // Exit after 60 s with no request, but never while one is being answered: a
 // draft can take up to DraftRunner.timeout.
@@ -109,6 +99,12 @@ while true {
     lastActivity.lock(); lastRequest = Date(); busy = true; lastActivity.unlock()
 
     output.write(NativeMessaging.replyFrame(forRequest: request) { obj in
+        // Reload DraftSettings on each request so changes saved in Vani Apply take effect
+        // immediately without waiting for the 60-second idle exit. A draft-settings.json that is
+        // present but unreadable still refuses drafts and jobs rather than falling back to defaults.
+        let drafter = DraftSettings.runner(loadingFrom: store.directory, vaniBinary: vaniBinary, keys: keys)
+        let jobs = DraftSettings.jobsBackend(loadingFrom: store.directory, vaniBinary: vaniBinary, timeout: 8)
+        let similar = DraftSettings.similar(loadingFrom: store.directory, vaniBinary: vaniBinary)
         let contacts = ContactsOp.client(for: store.directory, runner: drafter)
         return NativeProtocol.handle(obj, store: store, source: .chrome, drafter: drafter, agent: XPCAgentClient(), jobs: jobs,
                                      openResume: { NSWorkspace.shared.open($0) }, similar: similar, contacts: contacts)

@@ -148,6 +148,51 @@ final class HostProcessTests: XCTestCase {
         XCTAssertEqual(launcher.handedKey, "key=unset ws=unset")
     }
 
+    func testDraftSettingsEditsBetweenRequestsApplyWithoutRestartingHost() throws {
+        let store = try tempDir(self)
+        let cfg1 = try vaniConfig(self, provider: "anthropic")
+        let cfg2 = try vaniConfig(self, provider: "anthropic")
+        let state2 = try tempDir(self).path
+        try DraftSettings(vaniConfig: cfg1, anthropicAccount: "org200").save(to: store)
+        let vani = try fakeVani(self), launcher = try fakeLauncher(self)
+
+        let p = Process()
+        p.executableURL = try hostBinary()
+        p.arguments = ["chrome-extension://\(ChromeConnector.defaultExtensionID)/", "--store-dir", store.path,
+                       "--vani", vani.path, "--anthropic-account", launcher.url.path]
+        let inPipe = Pipe(), outPipe = Pipe()
+        p.standardInput = inPipe
+        p.standardOutput = outPipe
+        p.standardError = Pipe()
+        try p.run()
+        let watchdog = DispatchWorkItem { p.terminate() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: watchdog)
+        defer { watchdog.cancel() }
+        _ = fcntl(inPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+
+        // First request uses initial draft-settings.json.
+        try inPipe.fileHandleForWriting.write(contentsOf: try frames([["op": "draft", "request": ["question": "First?"]]]))
+        let m1 = try XCTUnwrap(try NativeMessaging.readMessage(from: outPipe.fileHandleForReading), "no reply for first request")
+        let r1 = try XCTUnwrap(JSONSerialization.jsonObject(with: m1) as? [String: Any])
+        XCTAssertEqual(r1["draft"] as? String, "key=match cfg=\(cfg1) state=none ws=none inherited=none")
+        XCTAssertEqual(launcher.recordedArguments, ["exec", "--account", "org200", "--", vani.path, "draft"])
+        XCTAssertTrue(p.isRunning)
+
+        // Update draft-settings.json while the host process stays running.
+        try DraftSettings(vaniConfig: cfg2, vaniStateDir: state2, anthropicAccount: "org500").save(to: store)
+
+        // Second request on the same process immediately picks up the updated settings.
+        try inPipe.fileHandleForWriting.write(contentsOf: try frames([["op": "draft", "request": ["question": "Second?"]]]))
+        let m2 = try XCTUnwrap(try NativeMessaging.readMessage(from: outPipe.fileHandleForReading), "no reply for second request")
+        let r2 = try XCTUnwrap(JSONSerialization.jsonObject(with: m2) as? [String: Any])
+        XCTAssertEqual(r2["draft"] as? String, "key=match cfg=\(cfg2) state=\(state2) ws=none inherited=none")
+        XCTAssertEqual(launcher.recordedArguments, ["exec", "--account", "org500", "--", vani.path, "draft"])
+
+        try inPipe.fileHandleForWriting.close()
+        p.waitUntilExit()
+        XCTAssertEqual(p.terminationStatus, 0)
+    }
+
     func testNoKeychainStartsVaniWithoutTheLauncher() throws {
         let store = try tempDir(self)
         let cfg = try vaniConfig(self, provider: "anthropic")

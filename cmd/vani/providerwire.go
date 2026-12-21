@@ -51,7 +51,7 @@ func (w *wired) provider(ctx context.Context) (llm.Provider, error) {
 		// The AI Studio key the Mac app keeps in the login Keychain, the one
 		// the Gemini decision model reads too, under the same rules: the
 		// environment first (Manvi just looked), VANI_NO_KEYCHAIN opts out.
-		key, _, why := w.modelKey("gemini", config.GeminiKeyEnvs, config.KeychainGemini)
+		key, _, why := w.modelKey(ctx, "gemini", config.GeminiKeyEnvs, config.KeychainGemini)
 		if key == "" {
 			return nil, fmt.Errorf("%w; %s", err, why)
 		}

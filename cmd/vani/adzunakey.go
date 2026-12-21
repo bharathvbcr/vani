@@ -24,7 +24,7 @@ const (
 // "APP_ID:APP_KEY", read and cached as modelKey reads a model key. Only the
 // adzuna adapter receives them, and it sends them only to api.adzuna.com. No
 // error carries a value.
-func (w *wired) adzunaCredentials(_ context.Context) (appID, appKey string, err error) {
+func (w *wired) adzunaCredentials(ctx context.Context) (appID, appKey string, err error) {
 	appID = strings.TrimSpace(os.Getenv(adzunaAppIDEnv))
 	appKey = strings.TrimSpace(os.Getenv(adzunaAppKeyEnv))
 	switch {
@@ -33,7 +33,7 @@ func (w *wired) adzunaCredentials(_ context.Context) (appID, appKey string, err 
 	case appID != "" || appKey != "":
 		return "", "", fmt.Errorf("adzuna: only one of %s and %s is set; set both", adzunaAppIDEnv, adzunaAppKeyEnv)
 	}
-	v, _, why := w.modelKey("adzuna", []string{adzunaAppIDEnv, adzunaAppKeyEnv}, vault.AdzunaService)
+	v, _, why := w.modelKey(ctx, "adzuna", []string{adzunaAppIDEnv, adzunaAppKeyEnv}, vault.AdzunaService)
 	if v == "" {
 		return "", "", fmt.Errorf("adzuna: no app id and key: set %s and %s, or keep \"APP_ID:APP_KEY\" in the login Keychain item %q (docs/SETUP.md); %s",
 			adzunaAppIDEnv, adzunaAppKeyEnv, vault.AdzunaService, why)
