@@ -292,5 +292,102 @@ final class ResponsiveLayoutTests: XCTestCase {
                 dynamicTypeSize: .large
             )
         )
+    func testAccessibleIconControlDefaultHitTargetIs28pt() {
+        XCTAssertEqual(AccessibleIconButton.defaultHitTarget, CGSize(width: 28, height: 28))
+        let style = AccessibleIconButtonStyle()
+        XCTAssertEqual(style.minWidth, 28)
+        XCTAssertEqual(style.minHeight, 28)
+        XCTAssertEqual(style.cornerRadius, 6)
+    }
+
+    @MainActor
+    func testAccessibleCopyButtonAnnouncesCopyConfirmation() {
+        var announced: [String] = []
+        var copiedStrings: [String] = []
+        let announcer = AccessibilityAnnouncer { message, _ in
+            announced.append(message)
+        }
+
+        let jobTitleAnnouncement = AccessibleCopyButton.defaultAnnouncement(for: "Copy job title")
+        XCTAssertEqual(jobTitleAnnouncement, "Copied job title")
+        AccessibleCopyButton.performCopy(
+            text: "Staff Platform Engineer",
+            announcement: jobTitleAnnouncement,
+            announcer: announcer,
+            writeToPasteboard: { copiedStrings.append($0) }
+        )
+
+        let errorAnnouncement = AccessibleCopyButton.defaultAnnouncement(for: "Copy error details")
+        XCTAssertEqual(errorAnnouncement, "Copied error details")
+        AccessibleCopyButton.performCopy(
+            text: "Sync failed\nConnection reset",
+            announcement: errorAnnouncement,
+            announcer: announcer,
+            writeToPasteboard: { copiedStrings.append($0) }
+        )
+
+        XCTAssertEqual(copiedStrings, ["Staff Platform Engineer", "Sync failed\nConnection reset"])
+        XCTAssertEqual(announced, ["Copied job title", "Copied error details"])
+        XCTAssertEqual(AccessibleCopyButton.defaultAnnouncement(for: "Copy"), "Copied to clipboard")
+    }
+
+    @MainActor
+    func testNarrowResumeStudioActionBarFitsWithinMinimumSplitPaneWidth() throws {
+        // Minimum supported Resume Studio split-pane width is 380pt (332pt inside padded entry card).
+        let narrowWidth: CGFloat = 380
+        let sampleHeader = VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: "Principal Distributed Systems & Infrastructure Reliability Engineer")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text(verbatim: "Very Long Organization Name International · 2021 – Present")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 6) {
+                    Button("Swap") {}
+                        .buttonStyle(.borderless)
+                    AccessibleDisclosureButton(
+                        "Override entry fields",
+                        systemImage: "slider.horizontal.3",
+                        isExpanded: false
+                    ) {}
+                    ReorderControlPair(
+                        itemName: "entry",
+                        canMoveUp: true,
+                        canMoveDown: true,
+                        onMoveUp: {},
+                        onMoveDown: {}
+                    )
+                    AccessibleIconButton("Remove entry", systemImage: "xmark.circle") {}
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            HStack(alignment: .center, spacing: 6) {
+                Text(verbatim: "Principal Distributed Systems Engineer")
+                    .font(.title2.bold())
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                AccessibleCopyButton("Copy job title", text: "Principal Distributed Systems Engineer")
+            }
+        }
+        .padding(10)
+        .frame(width: narrowWidth)
+
+        let renderer = ImageRenderer(content: sampleHeader)
+        renderer.scale = 1
+        let image = try XCTUnwrap(renderer.nsImage, "narrow action bar should render at 380pt")
+        XCTAssertGreaterThan(image.size.width, 0)
+        XCTAssertLessThanOrEqual(
+            image.size.width,
+            narrowWidth + 1,
+            "spaced 28pt action bar must not overflow 380pt minimum split-pane width"
+        )
+        XCTAssertGreaterThanOrEqual(image.size.height, 28)
     }
 }

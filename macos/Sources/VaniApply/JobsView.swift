@@ -1786,7 +1786,7 @@ private struct JobDetailContent: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .center, spacing: 6) {
                 Text(verbatim: job.title)
                     .font(.title2.bold())
                     .textSelection(.enabled)

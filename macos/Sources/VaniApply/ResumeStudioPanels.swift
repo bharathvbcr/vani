@@ -82,14 +82,16 @@ struct ResumeCoveragePanel: View {
     @ViewBuilder
     private func loaded(_ v: ResumeCoverageView) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(verbatim: v.headline).font(.headline).fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .top, spacing: 8) {
+                Text(verbatim: v.headline)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .accessibleHeading(.h2)
-                Spacer()
                 AccessibleIconButton("Refresh coverage", systemImage: "arrow.clockwise", help: "Measure again.") {
                     Task { await editor.loadCoverage(force: true) }
                 }
-                .buttonStyle(.borderless)
+                .fixedSize()
                 .accessibilityIdentifier("studio.coverage.refresh")
             }
             Text(verbatim: v.scopeLine).font(.caption).foregroundStyle(.secondary)

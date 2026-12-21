@@ -354,27 +354,39 @@ private struct ResumeSectionBlock: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(verbatim: section.title).font(.headline)
-                    .accessibleHeading(.h2)
-                if section.isEmpty { Text("not on the page").font(.caption).foregroundStyle(.secondary) }
-                Spacer()
-                if editor.reorderable.contains(section.title) {
-                    let canUp = editor.canMoveSection(section.title, by: -1)
-                    let canDown = editor.canMoveSection(section.title, by: 1)
-                    ReorderControlPair(
-                        itemName: "\(section.title) section",
-                        canMoveUp: canUp,
-                        canMoveDown: canDown,
-                        isEnabled: editor.canEdit,
-                        moveUpHelp: canUp ? "Move this section up among the project sections." : "This section is already first among the reorderable sections.",
-                        moveDownHelp: canDown ? "Move this section down among the project sections." : "This section is already last among the reorderable sections.",
-                        onMoveUp: { editor.moveSection(section.title, by: -1) },
-                        onMoveDown: { editor.moveSection(section.title, by: 1) }
-                    )
+            HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(verbatim: section.title).font(.headline)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .accessibleHeading(.h2)
+                    if section.isEmpty {
+                        Text("not on the page")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
-                if section.kind == .entries { addEntryMenu }
-                if section.kind == .bullets { SwapButton(editor: editor, place: .summary(section.title), title: "Add bullet") }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 8) {
+                    if editor.reorderable.contains(section.title) {
+                        let canUp = editor.canMoveSection(section.title, by: -1)
+                        let canDown = editor.canMoveSection(section.title, by: 1)
+                        ReorderControlPair(
+                            itemName: "\(section.title) section",
+                            canMoveUp: canUp,
+                            canMoveDown: canDown,
+                            isEnabled: editor.canEdit,
+                            moveUpHelp: canUp ? "Move this section up among the project sections." : "This section is already first among the reorderable sections.",
+                            moveDownHelp: canDown ? "Move this section down among the project sections." : "This section is already last among the reorderable sections.",
+                            onMoveUp: { editor.moveSection(section.title, by: -1) },
+                            onMoveDown: { editor.moveSection(section.title, by: 1) }
+                        )
+                    }
+                    if section.kind == .entries { addEntryMenu }
+                    if section.kind == .bullets { SwapButton(editor: editor, place: .summary(section.title), title: "Add bullet") }
+                }
+                .fixedSize(horizontal: true, vertical: false)
             }
             ForEach(editor.issues(for: .section(section.title))) { IssueText(issue: $0) }
             switch section.kind {
@@ -424,52 +436,61 @@ private struct ResumeEntryBlock: View {
         let hasBlockingIssue = entryIssues.contains { $0.blocking }
         VStack(alignment: .leading, spacing: 6) {
             let entryTitle = entry.overrides.title.isEmpty ? (pool?.title ?? entry.id) : entry.overrides.title
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: entryTitle).font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                         .accessibleHeading(.h3)
                     let sub = [entry.overrides.org.isEmpty ? pool?.org ?? "" : entry.overrides.org,
                                entry.overrides.dates.isEmpty ? pool?.dates ?? "" : entry.overrides.dates].filter { !$0.isEmpty }.joined(separator: " · ")
-                    if !sub.isEmpty { Text(verbatim: sub).font(.caption).foregroundStyle(.secondary) }
+                    if !sub.isEmpty {
+                        Text(verbatim: sub)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                     if hasBlockingIssue && dynamicTypeSize.isAccessibilitySize {
                         AccessibleStatusBadge("Blocking", tone: .error, systemImage: "exclamationmark.circle.fill")
                             .accessibilityIdentifier("studio.entry.blocking.\(entry.id)")
                             .padding(.top, 2)
                     }
                 }
-                Spacer()
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 if hasBlockingIssue && !dynamicTypeSize.isAccessibilitySize {
                     AccessibleStatusBadge("Blocking", tone: .error, systemImage: "exclamationmark.circle.fill")
                         .accessibilityIdentifier("studio.entry.blocking.\(entry.id)")
                 }
-                SwapButton(editor: editor, place: .entry(entry.id), title: "Swap")
-                AccessibleDisclosureButton(
-                    "Override \(entryTitle) fields",
-                    systemImage: "slider.horizontal.3",
-                    help: "Override this entry's title, organization, stack, lead line or dates for this resume.",
-                    isExpanded: showOverrides || !entry.overrides.isEmpty
-                ) {
-                    showOverrides.toggle()
+                HStack(spacing: 6) {
+                    SwapButton(editor: editor, place: .entry(entry.id), title: "Swap")
+                    AccessibleDisclosureButton(
+                        "Override \(entryTitle) fields",
+                        systemImage: "slider.horizontal.3",
+                        help: "Override this entry's title, organization, stack, lead line or dates for this resume.",
+                        isExpanded: showOverrides || !entry.overrides.isEmpty
+                    ) {
+                        showOverrides.toggle()
+                    }
+                    .accessibilityIdentifier("studio.overrides.\(entry.id)")
+                    let canUp = editor.canMoveEntry(entry.id, by: -1)
+                    let canDown = editor.canMoveEntry(entry.id, by: 1)
+                    ReorderControlPair(
+                        itemName: entryTitle,
+                        canMoveUp: canUp,
+                        canMoveDown: canDown,
+                        isEnabled: editor.canEdit,
+                        moveUpHelp: canUp ? "Move this entry up." : "This entry is already first in this section.",
+                        moveDownHelp: canDown ? "Move this entry down." : "This entry is already last in this section.",
+                        onMoveUp: { editor.moveEntry(entry.id, by: -1) },
+                        onMoveDown: { editor.moveEntry(entry.id, by: 1) }
+                    )
+                    AccessibleIconButton("Remove \(entryTitle)", systemImage: "xmark.circle", help: "Take this entry off the page.") {
+                        editor.removeEntry(entry.id)
+                    }
+                    .disabled(!editor.canEdit)
                 }
-                .buttonStyle(.borderless)
-                .accessibilityIdentifier("studio.overrides.\(entry.id)")
-                let canUp = editor.canMoveEntry(entry.id, by: -1)
-                let canDown = editor.canMoveEntry(entry.id, by: 1)
-                ReorderControlPair(
-                    itemName: entryTitle,
-                    canMoveUp: canUp,
-                    canMoveDown: canDown,
-                    isEnabled: editor.canEdit,
-                    moveUpHelp: canUp ? "Move this entry up." : "This entry is already first in this section.",
-                    moveDownHelp: canDown ? "Move this entry down." : "This entry is already last in this section.",
-                    onMoveUp: { editor.moveEntry(entry.id, by: -1) },
-                    onMoveDown: { editor.moveEntry(entry.id, by: 1) }
-                )
-                AccessibleIconButton("Remove \(entryTitle)", systemImage: "xmark.circle", help: "Take this entry off the page.") {
-                    editor.removeEntry(entry.id)
-                }
-                .buttonStyle(.borderless)
-                .disabled(!editor.canEdit)
+                .fixedSize(horizontal: true, vertical: false)
             }
             ForEach(entryIssues) { IssueText(issue: $0) }
             if showOverrides || !entry.overrides.isEmpty { overrides }
@@ -545,25 +566,23 @@ private struct BulletGroups: View {
             ForEach(Array(groups.enumerated()), id: \.offset) { index, range in
                 let canUp = index > 0
                 let canDown = index < groups.count - 1
-                HStack(alignment: .top, spacing: 6) {
+                HStack(alignment: .top, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(Array(rows[range].enumerated()), id: \.element.id) { offset, row in
                             BulletRowView(editor: editor, place: place, row: row, attached: offset > 0)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    HStack(spacing: 4) {
-                        ReorderControlPair(
-                            itemName: "bullet group \(index + 1)",
-                            canMoveUp: canUp,
-                            canMoveDown: canDown,
-                            isEnabled: editor.canEdit,
-                            moveUpHelp: canUp ? "Move this bullet group up." : "This bullet group is already first.",
-                            moveDownHelp: canDown ? "Move this bullet group down." : "This bullet group is already last.",
-                            onMoveUp: { editor.moveGroup(in: place, from: index, toOffset: index - 1) },
-                            onMoveDown: { editor.moveGroup(in: place, from: index, toOffset: index + 2) }
-                        )
-                    }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    ReorderControlPair(
+                        itemName: "bullet group \(index + 1)",
+                        canMoveUp: canUp,
+                        canMoveDown: canDown,
+                        isEnabled: editor.canEdit,
+                        moveUpHelp: canUp ? "Move this bullet group up." : "This bullet group is already first.",
+                        moveDownHelp: canDown ? "Move this bullet group down." : "This bullet group is already last.",
+                        onMoveUp: { editor.moveGroup(in: place, from: index, toOffset: index - 1) },
+                        onMoveDown: { editor.moveGroup(in: place, from: index, toOffset: index + 2) }
+                    )
                 }
                 .padding(.vertical, 2)
                 .accessibilityElement(children: .contain)

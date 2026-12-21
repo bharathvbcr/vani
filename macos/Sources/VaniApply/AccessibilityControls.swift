@@ -55,36 +55,130 @@ extension EnvironmentValues {
     }
 }
 
+/// Shared button style for inline and borderless icon controls that enforces
+/// at least a 28x28pt hit target (Apple HIG macOS default, exceeding WCAG 2.2 SC 2.5.8),
+/// a rounded hit shape, contrast-aware hover/pressed chrome, and Reduce Motion-safe transitions.
+struct AccessibleIconButtonStyle: ButtonStyle {
+    var minWidth: CGFloat = 28
+    var minHeight: CGFloat = 28
+    var cornerRadius: CGFloat = 6
+
+    func makeBody(configuration: Configuration) -> some View {
+        AccessibleIconButtonBody(
+            configuration: configuration,
+            minWidth: minWidth,
+            minHeight: minHeight,
+            cornerRadius: cornerRadius
+        )
+    }
+}
+
+private struct AccessibleIconButtonBody: View {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @State private var isHovering = false
+
+    let configuration: ButtonStyleConfiguration
+    let minWidth: CGFloat
+    let minHeight: CGFloat
+    let cornerRadius: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+        configuration.label
+            .frame(minWidth: minWidth, minHeight: minHeight)
+            .background(fillColor, in: shape)
+            .overlay {
+                shape
+                    .strokeBorder(borderColor, lineWidth: colorSchemeContrast == .increased ? 1.5 : 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(shape)
+            .opacity(isEnabled ? 1 : 0.45)
+            .onHover { hovering in
+                isHovering = hovering
+            }
+            .motionSafeAnimation(.easeOut(duration: 0.12), value: isHovering)
+            .motionSafeAnimation(.easeOut(duration: 0.08), value: configuration.isPressed)
+    }
+
+    private var fillColor: Color {
+        guard isEnabled else { return .clear }
+        if configuration.isPressed {
+            return Color.primary.opacity(colorSchemeContrast == .increased ? 0.20 : 0.14)
+        }
+        if isHovering {
+            return Color.primary.opacity(colorSchemeContrast == .increased ? 0.14 : 0.08)
+        }
+        return .clear
+    }
+
+    private var borderColor: Color {
+        guard isEnabled else { return .clear }
+        if configuration.isPressed {
+            return Color.primary.opacity(colorSchemeContrast == .increased ? 0.60 : 0.18)
+        }
+        if isHovering {
+            return Color.primary.opacity(colorSchemeContrast == .increased ? 0.45 : 0.12)
+        }
+        return .clear
+    }
+}
+
+extension ButtonStyle where Self == AccessibleIconButtonStyle {
+    static var accessibleIcon: AccessibleIconButtonStyle { AccessibleIconButtonStyle() }
+
+    static func accessibleIcon(
+        minWidth: CGFloat = 28,
+        minHeight: CGFloat = 28,
+        cornerRadius: CGFloat = 6
+    ) -> AccessibleIconButtonStyle {
+        AccessibleIconButtonStyle(minWidth: minWidth, minHeight: minHeight, cornerRadius: cornerRadius)
+    }
+}
+
 /// An icon-only button that requires an explicit accessibility label and applies
 /// both `.accessibilityLabel` and `.help` so VoiceOver and hover tooltips stay in sync.
 struct AccessibleIconButton: View {
+    nonisolated static let defaultHitTarget = CGSize(width: 28, height: 28)
+
     let label: String
     let systemImage: String
     let help: String
     let minHitTarget: CGSize?
+    let bordered: Bool
     let action: () -> Void
 
     init(
         _ label: String,
         systemImage: String,
         help: String? = nil,
-        minHitTarget: CGSize? = nil,
+        minHitTarget: CGSize? = AccessibleIconButton.defaultHitTarget,
+        bordered: Bool = false,
         action: @escaping () -> Void
     ) {
         self.label = label
         self.systemImage = systemImage
         self.help = help ?? label
         self.minHitTarget = minHitTarget
+        self.bordered = bordered
         self.action = action
     }
 
     var body: some View {
-        Button(action: action) {
-            if let minHitTarget {
-                Image(systemName: systemImage)
-                    .accessibleHitTarget(minWidth: minHitTarget.width, minHeight: minHitTarget.height)
+        let target = minHitTarget ?? Self.defaultHitTarget
+        Group {
+            if bordered {
+                Button(action: action) {
+                    Image(systemName: systemImage)
+                        .accessibleHitTarget(minWidth: target.width, minHeight: target.height)
+                }
             } else {
-                Image(systemName: systemImage)
+                Button(action: action) {
+                    Image(systemName: systemImage)
+                }
+                .buttonStyle(AccessibleIconButtonStyle(minWidth: target.width, minHeight: target.height))
             }
         }
         .accessibilityLabel(label)
@@ -113,50 +207,92 @@ struct AccessibleTextEditor: View {
     }
 }
 
-/// An icon-only clipboard copy button that flashes a green checkmark for 1.5 s
-/// while keeping a stable accessibility label and exposing "Copied" as its value.
+/// An icon-only clipboard copy button that flashes a green checkmark for 1.5 s,
+/// keeps a stable accessibility label, exposes "Copied" as its value, and posts
+/// a VoiceOver confirmation via `accessibilityAnnouncer` without shifting focus.
 struct AccessibleCopyButton: View {
+    @Environment(\.accessibilityAnnouncer) private var accessibilityAnnouncer
+
     let label: String
     let help: String
+    let announcement: String
     let text: () -> String
     @State private var copied = false
+    @State private var resetTask: Task<Void, Never>?
 
     init(
         _ label: String,
         help: String? = nil,
+        announcement: String? = nil,
         text: @escaping () -> String
     ) {
         self.label = label
         self.help = help ?? label
+        self.announcement = announcement ?? Self.defaultAnnouncement(for: label)
         self.text = text
     }
 
     init(
         _ label: String,
         help: String? = nil,
+        announcement: String? = nil,
         text: String
     ) {
-        self.init(label, help: help, text: { text })
+        self.init(label, help: help, announcement: announcement, text: { text })
+    }
+
+    nonisolated static func defaultAnnouncement(for label: String) -> String {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("copy ") {
+            let subject = trimmed.dropFirst(5).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !subject.isEmpty {
+                return "Copied \(subject)"
+            }
+        }
+        return "Copied to clipboard"
+    }
+
+    @MainActor
+    static func performCopy(
+        text: String,
+        announcement: String,
+        announcer: AccessibilityAnnouncer,
+        writeToPasteboard: (String) -> Void = { value in
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(value, forType: .string)
+        }
+    ) {
+        writeToPasteboard(text)
+        announcer.announce(announcement)
     }
 
     var body: some View {
         Button {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text(), forType: .string)
+            Self.performCopy(
+                text: text(),
+                announcement: announcement,
+                announcer: accessibilityAnnouncer
+            )
             copied = true
-            Task {
+            resetTask?.cancel()
+            resetTask = Task {
                 try? await Task.sleep(for: .milliseconds(1500))
+                guard !Task.isCancelled else { return }
                 copied = false
             }
         } label: {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                 .foregroundStyle(copied ? .green : .secondary)
+                .accessibleHitTarget(minWidth: 28, minHeight: 28)
         }
-        .buttonStyle(.borderless)
-        .controlSize(.small)
+        .buttonStyle(AccessibleIconButtonStyle(minWidth: 28, minHeight: 28))
         .accessibilityLabel(label)
         .accessibilityValue(copied ? "Copied" : "")
         .help(help)
+        .onDisappear {
+            resetTask?.cancel()
+            resetTask = nil
+        }
     }
 }
 
@@ -532,13 +668,19 @@ struct AccessibleDisclosureButton: View {
     }
 
     var body: some View {
-        AccessibleIconButton(label, systemImage: systemImage, help: help, action: action)
-            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+        AccessibleIconButton(
+            label,
+            systemImage: systemImage,
+            help: help,
+            minHitTarget: AccessibleIconButton.defaultHitTarget,
+            action: action
+        )
+        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
     }
 }
 
 /// A paired move-up / move-down icon button group that enforces accessible labels,
-/// tooltips, and disabled states at list boundaries.
+/// tooltips, 28x28pt hit targets, spaced grouping, and disabled states at list boundaries.
 struct ReorderControlPair: View {
     let itemName: String
     let canMoveUp: Bool
@@ -570,23 +712,26 @@ struct ReorderControlPair: View {
     }
 
     var body: some View {
-        AccessibleIconButton(
-            "Move \(itemName) up",
-            systemImage: "chevron.up",
-            help: moveUpHelp,
-            action: onMoveUp
-        )
-        .buttonStyle(.borderless)
-        .disabled(!isEnabled || !canMoveUp)
+        HStack(spacing: 4) {
+            AccessibleIconButton(
+                "Move \(itemName) up",
+                systemImage: "chevron.up",
+                help: moveUpHelp,
+                minHitTarget: AccessibleIconButton.defaultHitTarget,
+                action: onMoveUp
+            )
+            .disabled(!isEnabled || !canMoveUp)
 
-        AccessibleIconButton(
-            "Move \(itemName) down",
-            systemImage: "chevron.down",
-            help: moveDownHelp,
-            action: onMoveDown
-        )
-        .buttonStyle(.borderless)
-        .disabled(!isEnabled || !canMoveDown)
+            AccessibleIconButton(
+                "Move \(itemName) down",
+                systemImage: "chevron.down",
+                help: moveDownHelp,
+                minHitTarget: AccessibleIconButton.defaultHitTarget,
+                action: onMoveDown
+            )
+            .disabled(!isEnabled || !canMoveDown)
+        }
+        .fixedSize()
     }
 }
 
