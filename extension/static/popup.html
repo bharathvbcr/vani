@@ -2355,13 +2355,14 @@
         Optional: store per-origin portal email and password locally in an isolated AES-256-GCM encrypted store for one-click sign-in fill. Never auto-captured, exported, or sent to any model. Vani never clicks Sign In automatically.
       </div>
       <div id="signin-passphrase-row" style="margin-bottom: 8px;">
-        <label for="signin-passphrase" class="setting-title" style="display: block; margin-bottom: 4px;">Sign-in store passphrase</label>
+        <label for="signin-passphrase" id="signin-passphrase-label" class="setting-title" style="display: block; margin-bottom: 4px;">Sign-in store passphrase</label>
         <input type="password" id="signin-passphrase" autocomplete="off" aria-describedby="signin-desc" placeholder="At least 8 characters">
       </div>
       <div id="signin-actions" class="row" style="flex-wrap: wrap; gap: 6px; margin-bottom: 8px;">
         <button type="button" id="signin-enable" class="sm">Enable sign-in store</button>
         <button type="button" id="signin-unlock" class="sm" hidden>Unlock</button>
         <button type="button" id="signin-lock" class="sm" hidden>Lock</button>
+        <button type="button" id="signin-migrate" class="sm primary" hidden>Migrate to Keychain</button>
         <button type="button" id="signin-reset" class="sm" hidden>Forgot passphrase: reset</button>
       </div>
       <div id="signin-manager" hidden style="border-top: 1px solid var(--border); padding-top: 8px;">

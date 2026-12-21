@@ -39,7 +39,7 @@ import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
 import type { VaultStatus } from "./store";
-import type { SignInStoreStatus } from "./signin-store";
+import type { CredentialStoreStatus } from "./credentials";
 import { vaultView } from "./vaultview";
 import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
 import { type MutationResult, runMutation } from "./mutation";
@@ -3353,38 +3353,95 @@ function setSignInError(msg: string | FriendlyError | null, target?: HTMLInputEl
   }
 }
 
-function renderSignInStore(state: SignInStoreStatus): void {
+function normalizeSignInOriginInput(raw: string): string | null {
+  try {
+    const u = new URL(raw);
+    if ((u.protocol !== "http:" && u.protocol !== "https:") || u.username !== "" || u.password !== "" || u.origin === "null") {
+      return null;
+    }
+    return u.origin;
+  } catch {
+    return null;
+  }
+}
+
+function renderSignInStore(state: CredentialStoreStatus, origins: string[], listError: string | null = null): void {
   const card = $("#signin-card") as HTMLElement | null;
   if (!card) return;
+  const isMacApp = state.mode === "mac-app";
+  const isUnlockedBrowser = !isMacApp && state.initialized && !state.locked;
+  const canManage = (isMacApp && listError === null) || isUnlockedBrowser;
+
   const badgeEl = $("#signin-status-badge") as HTMLElement | null;
   if (badgeEl) {
-    badgeEl.textContent = !state.enabled ? "Off" : state.locked ? "Locked" : `Unlocked (${state.count})`;
+    if (isMacApp) {
+      badgeEl.textContent = listError ? "Keychain unavailable" : `macOS Keychain (${origins.length})`;
+    } else if (!state.initialized) {
+      badgeEl.textContent = "Off";
+    } else if (state.locked) {
+      badgeEl.textContent = "Locked";
+    } else {
+      badgeEl.textContent = `Unlocked (${origins.length})`;
+    }
   }
+
+  const descEl = $("#signin-desc") as HTMLElement | null;
+  if (descEl) {
+    descEl.textContent = isMacApp
+      ? state.migrationPending
+        ? "Portal credentials are stored in macOS Keychain via Vani Apply. Enter your previous browser passphrase below to migrate existing browser credentials to Keychain."
+        : "Optional: store per-origin portal email and password in macOS Keychain via the Vani Apply Mac app for one-click sign-in fill. Never auto-captured, exported, or sent to any model. Vani never clicks Sign In automatically."
+      : "Optional: store per-origin portal email and password locally in an isolated AES-256-GCM encrypted store for one-click sign-in fill. Never auto-captured, exported, or sent to any model. Vani never clicks Sign In automatically.";
+  }
+
+  const passLabel = $("#signin-passphrase-label") as HTMLElement | null;
+  const passInput = $("#signin-passphrase") as HTMLInputElement | null;
+  if (passLabel) {
+    passLabel.textContent = isMacApp && state.migrationPending
+      ? "Browser passphrase (for Keychain migration)"
+      : "Sign-in store passphrase";
+  }
+  if (passInput) {
+    passInput.placeholder = isMacApp && state.migrationPending
+      ? "Enter browser passphrase"
+      : state.initialized
+        ? "Enter passphrase"
+        : "At least 8 characters";
+  }
+
   const passRow = $("#signin-passphrase-row") as HTMLElement | null;
-  if (passRow) passRow.hidden = state.enabled && !state.locked;
+  if (passRow) passRow.hidden = isMacApp ? !state.migrationPending : isUnlockedBrowser;
+
   const enableBtn = $("#signin-enable") as HTMLButtonElement | null;
   const unlockBtn = $("#signin-unlock") as HTMLButtonElement | null;
   const lockBtn = $("#signin-lock") as HTMLButtonElement | null;
+  const migrateBtn = $("#signin-migrate") as HTMLButtonElement | null;
   const resetBtn = $("#signin-reset") as HTMLButtonElement | null;
+  const actionsRow = $("#signin-actions") as HTMLElement | null;
   const manager = $("#signin-manager") as HTMLElement | null;
-  if (enableBtn) enableBtn.hidden = state.enabled;
-  if (unlockBtn) unlockBtn.hidden = !(state.enabled && state.locked);
-  if (lockBtn) lockBtn.hidden = !(state.enabled && !state.locked);
-  if (resetBtn) resetBtn.hidden = !state.enabled;
-  if (manager) manager.hidden = !(state.enabled && !state.locked);
+
+  if (enableBtn) enableBtn.hidden = isMacApp || state.initialized;
+  if (unlockBtn) unlockBtn.hidden = isMacApp || !(state.initialized && state.locked);
+  if (lockBtn) lockBtn.hidden = isMacApp || !isUnlockedBrowser;
+  if (migrateBtn) migrateBtn.hidden = !(isMacApp && state.migrationPending);
+  if (resetBtn) resetBtn.hidden = isMacApp || !state.initialized;
+  if (actionsRow) actionsRow.hidden = isMacApp && !state.migrationPending;
+  if (manager) manager.hidden = !canManage;
+
+  if (listError) setSignInError(listError);
 
   const list = $("#signin-list") as HTMLElement | null;
   if (!list) return;
   list.replaceChildren();
-  if (!state.enabled || state.locked) return;
-  if (state.origins.length === 0) {
+  if (!canManage) return;
+  if (origins.length === 0) {
     const empty = document.createElement("li");
     empty.className = "muted";
     empty.textContent = "No saved portal credentials yet.";
     list.append(empty);
     return;
   }
-  for (const item of state.origins) {
+  for (const origin of origins) {
     const li = document.createElement("li");
     li.className = "row-between";
     li.style.gap = "6px";
@@ -3393,11 +3450,8 @@ function renderSignInStore(state: SignInStoreStatus): void {
     info.style.flex = "1";
     const orig = document.createElement("div");
     orig.className = "setting-title";
-    orig.textContent = item.origin;
-    const user = document.createElement("div");
-    user.className = "muted";
-    user.textContent = item.username;
-    info.append(orig, user);
+    orig.textContent = origin;
+    info.append(orig);
 
     const actions = document.createElement("div");
     actions.className = "row";
@@ -3411,9 +3465,9 @@ function renderSignInStore(state: SignInStoreStatus): void {
       const userIn = $("#signin-username") as HTMLInputElement | null;
       const passIn = $("#signin-password") as HTMLInputElement | null;
       const cancelBtn = $("#signin-cancel-edit") as HTMLButtonElement | null;
-      if (originIn) originIn.value = item.origin;
-      if (userIn) userIn.value = item.username;
-      if (passIn) { passIn.value = ""; passIn.focus(); }
+      if (originIn) originIn.value = origin;
+      if (userIn) { userIn.value = ""; userIn.focus(); }
+      if (passIn) passIn.value = "";
       if (cancelBtn) cancelBtn.hidden = false;
     };
     const delBtn = document.createElement("button");
@@ -3423,9 +3477,9 @@ function renderSignInStore(state: SignInStoreStatus): void {
     delBtn.onclick = () => {
       void (async () => {
         setSignInError(null);
-        const res = await bgMutate<{ signIn?: SignInStoreStatus }>({ type: "signInCredDelete", origin: item.origin }, "Could not delete credential.");
+        const res = await bgMutate<{ ok?: boolean; removed?: boolean }>({ type: "credDelete", origin }, "Could not delete credential.");
         if (!res.ok) { setSignInError(res.error); return; }
-        if (res.data?.signIn) renderSignInStore(res.data.signIn);
+        await refreshSignInStore();
         toast("Credential deleted.");
       })();
     };
@@ -3529,8 +3583,24 @@ async function refreshCustomOrigins(): Promise<void> {
 
 async function refreshSignInStore(): Promise<void> {
   try {
-    const r = await bg<{ signIn?: SignInStoreStatus }>({ type: "signInStoreStatus" });
-    if (r?.signIn) renderSignInStore(r.signIn);
+    const r = await bg<{ ok?: boolean; credentials?: CredentialStoreStatus; error?: string }>({ type: "credStatus" });
+    if (r?.error) {
+      setSignInError(r.error);
+      return;
+    }
+    const status = r?.credentials;
+    if (!status) return;
+    let origins: string[] = [];
+    let listError: string | null = null;
+    if (status.mode === "mac-app" || (status.initialized && !status.locked)) {
+      const listReply = await bg<{ ok?: boolean; origins?: string[]; error?: string }>({ type: "credListOrigins" });
+      if (listReply?.error) {
+        listError = listReply.error;
+      } else if (Array.isArray(listReply?.origins)) {
+        origins = listReply.origins.filter((o): o is string => typeof o === "string");
+      }
+    }
+    renderSignInStore(status, origins, listError);
   } catch (e) {
     setSignInError(`Could not read sign-in store state: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -3556,17 +3626,22 @@ function wireSignInControls(): void {
   };
 
   let seq = 0;
-  const run = async (msg: ExtensionToBackground, fallback: string, done: string, target?: HTMLInputElement | null): Promise<boolean> => {
+  const run = async <T = { ok?: boolean }>(
+    msg: ExtensionToBackground,
+    fallback: string,
+    done: string | ((data: T | undefined) => string),
+    target?: HTMLInputElement | null,
+  ): Promise<boolean> => {
     const mine = ++seq;
     setSignInError(null, target);
-    const res = await bgMutate<{ signIn?: SignInStoreStatus }>(msg, fallback);
+    const res = await bgMutate<T>(msg, fallback);
     if (!res.ok) {
       await refreshSignInStore();
       if (mine === seq) setSignInError(res.error, target);
       return false;
     }
-    if (res.data?.signIn) renderSignInStore(res.data.signIn);
-    toast(done);
+    await refreshSignInStore();
+    toast(typeof done === "function" ? done(res.data) : done);
     return true;
   };
 
@@ -3577,7 +3652,7 @@ function wireSignInControls(): void {
         setSignInError("The passphrase needs at least 8 characters.", pass);
         return;
       }
-      void run({ type: "signInStoreEnable", passphrase: takePass() }, "Could not enable sign-in store.", "Sign-in store enabled.", pass);
+      void run({ type: "credUnlock", passphrase: takePass() }, "Could not enable sign-in store.", "Sign-in store enabled.", pass);
     };
   }
   const unlockBtn = $("#signin-unlock") as HTMLButtonElement | null;
@@ -3587,14 +3662,32 @@ function wireSignInControls(): void {
         setSignInError("Enter your sign-in store passphrase.", pass);
         return;
       }
-      void run({ type: "signInStoreUnlock", passphrase: takePass() }, "Wrong passphrase.", "Sign-in store unlocked.", pass);
+      void run({ type: "credUnlock", passphrase: takePass() }, "Wrong passphrase.", "Sign-in store unlocked.", pass);
     };
   }
   const lockBtn = $("#signin-lock") as HTMLButtonElement | null;
   if (lockBtn) {
     lockBtn.onclick = () => {
       clearForm();
-      void run({ type: "signInStoreLock" }, "Could not lock sign-in store.", "Sign-in store locked.");
+      void run({ type: "credLock" }, "Could not lock sign-in store.", "Sign-in store locked.");
+    };
+  }
+  const migrateBtn = $("#signin-migrate") as HTMLButtonElement | null;
+  if (migrateBtn) {
+    migrateBtn.onclick = () => {
+      if (!pass.value) {
+        setSignInError("Enter your browser credential passphrase to migrate to macOS Keychain.", pass);
+        return;
+      }
+      void run<{ migrated?: number }>(
+        { type: "credMigrate", passphrase: takePass() },
+        "Could not migrate credentials to macOS Keychain.",
+        data => {
+          const n = typeof data?.migrated === "number" ? data.migrated : 0;
+          return n === 1 ? "Migrated 1 credential to macOS Keychain." : `Migrated ${n} credentials to macOS Keychain.`;
+        },
+        pass,
+      );
     };
   }
   const resetBtn = $("#signin-reset") as HTMLButtonElement | null;
@@ -3609,7 +3702,7 @@ function wireSignInControls(): void {
       });
       if (ok) {
         clearForm();
-        await run({ type: "signInStoreReset" }, "Could not reset sign-in store.", "Sign-in store reset.");
+        await run({ type: "credReset" }, "Could not reset sign-in store.", "Sign-in store reset.");
       }
     };
   }
@@ -3619,8 +3712,8 @@ function wireSignInControls(): void {
       try {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         if (tab?.url && originIn) {
-          const u = new URL(tab.url);
-          if (u.protocol === "http:" || u.protocol === "https:") originIn.value = u.origin;
+          const origin = normalizeSignInOriginInput(tab.url);
+          if (origin) originIn.value = origin;
         }
       } catch { /* ignore */ }
     };
@@ -3628,13 +3721,14 @@ function wireSignInControls(): void {
   const saveBtn = $("#signin-save") as HTMLButtonElement | null;
   if (saveBtn) {
     saveBtn.onclick = async () => {
-      const origin = originIn?.value.trim() ?? "";
+      const rawOrigin = originIn?.value.trim() ?? "";
       const username = userIn?.value.trim() ?? "";
       const password = credPassIn?.value ?? "";
-      if (!origin) { setSignInError("Enter a portal origin (for example https://company.myworkdayjobs.com).", originIn); return; }
+      const origin = normalizeSignInOriginInput(rawOrigin);
+      if (!origin) { setSignInError("Enter a valid http(s) portal origin (for example https://company.myworkdayjobs.com).", originIn); return; }
       if (!username) { setSignInError("Enter an email or username.", userIn); return; }
       if (!password) { setSignInError("Enter a password.", credPassIn); return; }
-      const ok = await run({ type: "signInCredPut", origin, username, password }, "Could not save credential.", "Sign-in credential saved.", originIn);
+      const ok = await run({ type: "credPut", origin, username, password }, "Could not save credential.", "Sign-in credential saved.", originIn);
       if (ok) clearForm();
     };
   }

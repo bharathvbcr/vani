@@ -1561,7 +1561,7 @@ export function tooltip(doc: Document, badgeText: string, text: string, tone: Ba
   return el;
 }
 
-export type SignInPillState = { kind: "ready"; username: string } | { kind: "locked" };
+export type SignInPillState = { kind: "ready"; username?: string } | { kind: "locked" };
 
 export interface SignInPillOptions {
   state: SignInPillState;
@@ -1609,7 +1609,7 @@ export function signInPill(doc: Document, o: SignInPillOptions): SignInPillHandl
   const setState = (state: SignInPillState): void => {
     if (state.kind === "ready") {
       title.textContent = "Vani sign-in";
-      sub.textContent = clip(state.username, 64);
+      sub.textContent = state.username ? clip(state.username, 64) : "Saved credential";
       setHidden(sub, false);
       action.textContent = "Fill sign-in";
       action.className = "sm primary";

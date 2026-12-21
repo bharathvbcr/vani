@@ -86,11 +86,13 @@ describe("background credential handlers", () => {
     session = {};
     nativeReply = undefined;
 
-    // Initially locked in browser-only mode.
+    // Initially unconfigured/locked in browser-only mode.
+    expect(await ask({ type: "credCheckOrigin" }, greenhouse)).toEqual({ state: "unconfigured" });
     expect(await ask({ type: "credGet" }, greenhouse)).toMatchObject({ code: "vault_locked" });
     expect(await ask({ type: "credPut", username: "a@example.test", password: "synthetic-pw-1" }, greenhouse)).toMatchObject({ code: "vault_locked" });
 
     // Page supplying its own origin is rejected before anything runs.
+    expect(await ask({ type: "credCheckOrigin", origin: "https://evil.example" }, greenhouse)).toMatchObject({ code: "bad_request" });
     expect(await ask({ type: "credGet", origin: "https://evil.example" }, greenhouse)).toMatchObject({ code: "bad_request" });
     expect(await ask({ type: "credPut", origin: "https://evil.example", username: "a@example.test", password: "synthetic-pw-1" }, greenhouse)).toMatchObject({ code: "bad_request" });
     expect(await ask({ type: "credDelete", origin: "https://evil.example" }, greenhouse)).toMatchObject({ code: "bad_request" });
@@ -118,6 +120,12 @@ describe("background credential handlers", () => {
     expect(raw).not.toContain("SyntheticPortalPassword!99");
     expect(raw).not.toContain("synthetic.user@example.test");
 
+    // Passive credCheckOrigin returns state + username only, never password.
+    const checked = await ask({ type: "credCheckOrigin" }, greenhouse);
+    expect(checked).toEqual({ state: "ready", username: "synthetic.user@example.test" });
+    expect(JSON.stringify(checked)).not.toContain("SyntheticPortalPassword!99");
+    expect(await ask({ type: "credCheckOrigin" }, workday)).toEqual({ state: "none" });
+
     // Same origin reads back; different origin gets found: false.
     expect(await ask({ type: "credGet" }, greenhouse)).toMatchObject({
       found: true,
@@ -133,6 +141,7 @@ describe("background credential handlers", () => {
     // Lock clears session key and refuses subsequent reads.
     expect(await ask({ type: "credLock" }, popup)).toMatchObject({ ok: true });
     expect(session[CREDENTIALS_SESSION_KEY]).toBeUndefined();
+    expect(await ask({ type: "credCheckOrigin" }, greenhouse)).toEqual({ state: "locked" });
     expect(await ask({ type: "credGet" }, greenhouse)).toMatchObject({ code: "vault_locked" });
   });
 
@@ -173,6 +182,14 @@ describe("background credential handlers", () => {
     expect(local.vaniBank).toBeUndefined();
     expect(keychain.get("https://boards.greenhouse.io")?.password).toBe("SyntheticPortalPassword!99");
 
+    // Passive check in Mac app mode uses credListOrigins and never returns password.
+    nativeSent = [];
+    const macCheck = await ask({ type: "credCheckOrigin" }, greenhouse);
+    expect(macCheck.state).toBe("ready");
+    expect(JSON.stringify(macCheck)).not.toContain("SyntheticPortalPassword!99");
+    expect(nativeSent.some(m => m.op === "credGet")).toBe(false);
+    expect(await ask({ type: "credCheckOrigin" }, workday)).toEqual({ state: "none" });
+
     // Page reads from Keychain via exact SenderContext origin.
     expect(await ask({ type: "credGet" }, greenhouse)).toMatchObject({
       found: true,
@@ -183,6 +200,7 @@ describe("background credential handlers", () => {
 
     // When Mac app becomes unreachable, credential reads/writes fail closed (never fall back to browser).
     nativeReply = undefined;
+    expect(await ask({ type: "credCheckOrigin" }, greenhouse)).toEqual({ state: "unreachable" });
     expect(await ask({ type: "credGet" }, greenhouse)).toMatchObject({ code: "unreachable" });
     expect(await ask({ type: "credPut", username: "u@example.test", password: "pw" }, workday)).toMatchObject({ code: "unreachable" });
     expect(local[CREDENTIALS_KEY]).toBeUndefined();

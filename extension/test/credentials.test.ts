@@ -73,6 +73,7 @@ describe("browser-only mandatory AES-256-GCM credential store", () => {
 
     // Locked before unlock.
     expect(await creds.status()).toEqual({ mode: "browser", locked: true, initialized: false, migrationPending: false });
+    expect(await creds.checkOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "unconfigured" });
     await expect(creds.put("https://acme.myworkdayjobs.com", "alice@example.test", "S3cr3t!Pass")).rejects.toBeInstanceOf(VaultLockedError);
     await expect(creds.get("https://acme.myworkdayjobs.com")).rejects.toBeInstanceOf(VaultLockedError);
 
@@ -96,6 +97,10 @@ describe("browser-only mandatory AES-256-GCM credential store", () => {
     const got = await creds.get("https://acme.myworkdayjobs.com");
     expect(got?.username).toBe("alice@example.test");
     expect(got?.password).toBe("S3cr3t!Pass");
+    const check = await creds.checkOrigin("https://acme.myworkdayjobs.com");
+    expect(check).toEqual({ state: "ready", username: "alice@example.test" });
+    expect(JSON.stringify(check)).not.toContain("S3cr3t!Pass");
+    expect(await creds.checkOrigin("https://other.myworkdayjobs.com")).toEqual({ state: "none" });
     expect(await creds.get("https://other.myworkdayjobs.com")).toBeNull();
     expect(await creds.listOrigins()).toEqual(["https://acme.myworkdayjobs.com"]);
 
@@ -113,6 +118,7 @@ describe("browser-only mandatory AES-256-GCM credential store", () => {
     await restarted.lock();
     expect(session.data[CREDENTIALS_SESSION_KEY]).toBeUndefined();
     expect(restarted.activeSecrets()).toEqual([]);
+    expect(await restarted.checkOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "locked" });
     await expect(restarted.get("https://acme.myworkdayjobs.com")).rejects.toBeInstanceOf(VaultLockedError);
 
     // Wrong passphrase fails closed.
@@ -122,6 +128,15 @@ describe("browser-only mandatory AES-256-GCM credential store", () => {
     await restarted.unlock("correct horse battery staple");
     expect(await restarted.delete("https://acme.myworkdayjobs.com")).toEqual({ removed: true });
     expect(await restarted.listOrigins()).toEqual([]);
+
+    // Reset deletes vaniCredentials, clears session key and revocation state.
+    local.data["vaniCredentialsKeyRevoked"] = true;
+    await restarted.reset();
+    expect(local.data[CREDENTIALS_KEY]).toBeUndefined();
+    expect(session.data[CREDENTIALS_SESSION_KEY]).toBeUndefined();
+    expect(local.data["vaniCredentialsKeyRevoked"]).toBeUndefined();
+    expect(await restarted.status()).toEqual({ mode: "browser", locked: true, initialized: false, migrationPending: false });
+    expect(await restarted.checkOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "unconfigured" });
   });
 
   test("rejects plaintext data placed under vaniCredentials (no plaintext fallback)", async () => {
@@ -219,6 +234,7 @@ describe("Mac app Keychain bridge and fail-closed behavior", () => {
     await expect(creds.put("https://acme.myworkdayjobs.com", "alice", "secret")).rejects.toBeInstanceOf(BankUnreachableError);
     await expect(creds.listOrigins()).rejects.toBeInstanceOf(BankUnreachableError);
     await expect(creds.delete("https://acme.myworkdayjobs.com")).rejects.toBeInstanceOf(BankUnreachableError);
+    expect(await creds.checkOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "unreachable" });
     // Must never silently fall back to browser storage.
     expect(local.data[CREDENTIALS_KEY]).toBeUndefined();
   });
@@ -306,6 +322,7 @@ describe("sender policy, exact-origin enforcement, and privacy/AI isolation", ()
     const popupCtx = senderContext({}, extRoot);
 
     for (const msg of [
+      { type: "credCheckOrigin", origin: "https://evil.example" },
       { type: "credGet", origin: "https://evil.example" },
       { type: "credPut", origin: "https://evil.example", username: "a", password: "b" },
       { type: "credDelete", origin: "https://evil.example" },
@@ -314,12 +331,17 @@ describe("sender policy, exact-origin enforcement, and privacy/AI isolation", ()
       expect("msg" in checked).toBe(true);
       if ("msg" in checked) {
         expect(checkSender(checked.msg, pageCtx)?.code).toBe("bad_request");
-        expect(checkSender(checked.msg, popupCtx)).toBeNull();
+        if (msg.type === "credCheckOrigin") {
+          expect(checkSender(checked.msg, popupCtx)?.code).toBe("bad_request");
+        } else {
+          expect(checkSender(checked.msg, popupCtx)).toBeNull();
+        }
       }
     }
 
     // Without origin, page sender is allowed (background derives origin from SenderContext).
     for (const msg of [
+      { type: "credCheckOrigin" },
       { type: "credGet" },
       { type: "credPut", username: "alice", password: "secret" },
       { type: "credDelete" },
@@ -337,6 +359,7 @@ describe("sender policy, exact-origin enforcement, and privacy/AI isolation", ()
       { type: "credListOrigins" },
       { type: "credUnlock", passphrase: "correct horse battery staple" },
       { type: "credLock" },
+      { type: "credReset" },
       { type: "credMigrate", passphrase: "correct horse battery staple" },
     ]) {
       const checked = checkToBackground(msg);

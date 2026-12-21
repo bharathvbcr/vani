@@ -1,23 +1,107 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { FakeDoc, FakeEl, FakeInput } from "./fakedom";
 import {
-  SIGNIN_CREDS_KEY,
-  SIGNIN_REVOKED_KEY,
-  SIGNIN_SESSION_KEY,
-  type SignInStorageArea,
-  createSignInStore,
+  CREDENTIALS_KEY,
+  CREDENTIALS_SESSION_KEY,
+  createCredentialStore,
   normalizeOrigin,
-} from "../src/signin-store";
+} from "../src/credentials";
 import { detectLoginForm, fillLoginForm } from "../src/login";
 import { mountUi, signInPill } from "../src/pageui";
 import { checkSender, checkToBackground, senderContext } from "../src/messages";
-import { VaultDecryptionError, VaultLockedError, isEncryptedBankEnvelope } from "../src/vault";
+import { isEncryptedEnvelope } from "../src/vault";
 import { mergeCapture, parseBank } from "../src/bank";
 import { classify, untouchable } from "../src/classify";
 import { emptyBank } from "../src/types";
 import { buildAutofillRequest } from "../src/autofilljob";
+import type { LocalArea, SessionArea } from "../src/store";
 
-function makeMemArea(opts?: { failRemove?: boolean }): { area: SignInStorageArea; data: Record<string, unknown> } {
+type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
+
+const g = globalThis as Record<string, unknown>;
+const saved = { chrome: g.chrome, browser: g.browser };
+let listener: Listener | undefined;
+const EXT = "chrome-extension://signintestextensionidxxxxxxxxxx/";
+let local: Record<string, unknown> = {};
+let session: Record<string, unknown> = {};
+let nativeSent: Array<Record<string, unknown>> = [];
+let nativeReply: ((m: Record<string, unknown>) => unknown) | undefined;
+
+beforeAll(async () => {
+  const on = { addListener() {} };
+  g.browser = undefined;
+  g.chrome = {
+    runtime: {
+      onMessage: { addListener(cb: Listener) { listener = cb; } },
+      sendNativeMessage(_app: string, m: Record<string, unknown>, cb: (r: unknown) => void) {
+        nativeSent.push(m);
+        const runtime = (g.chrome as { runtime: { lastError?: { message: string } | undefined } }).runtime;
+        if (nativeReply) {
+          runtime.lastError = undefined;
+          cb(nativeReply(m));
+          return;
+        }
+        runtime.lastError = { message: "host not found" };
+        cb(undefined);
+        runtime.lastError = undefined;
+      },
+      connectNative() { throw new Error("no host"); },
+      getURL: (p: string) => EXT + p,
+      lastError: undefined,
+    },
+    storage: {
+      local: {
+        get: async (k: string | string[]) => Object.fromEntries((Array.isArray(k) ? k : [k]).filter(x => x in local).map(x => [x, local[x]])),
+        set: async (items: Record<string, unknown>) => { local = { ...local, ...items }; },
+        remove: async (k: string | string[]) => { for (const x of Array.isArray(k) ? k : [k]) delete local[x]; },
+      },
+      session: {
+        get: async (k: string | string[]) => Object.fromEntries((Array.isArray(k) ? k : [k]).filter(x => x in session).map(x => [x, session[x]])),
+        set: async (items: Record<string, unknown>) => { session = { ...session, ...items }; },
+        remove: async (k: string | string[]) => { for (const x of Array.isArray(k) ? k : [k]) delete session[x]; },
+      },
+    },
+    tabs: {
+      onUpdated: on,
+      onRemoved: on,
+      query: async () => [],
+      get: async () => { throw new Error("No tab"); },
+      sendMessage: async () => undefined,
+    },
+    action: undefined,
+    scripting: { executeScript: async () => [] },
+    commands: { onCommand: on },
+  };
+  await import("../src/background.ts?signin-e2e");
+});
+
+afterAll(() => { g.chrome = saved.chrome; g.browser = saved.browser; });
+beforeEach(() => { nativeSent = []; });
+
+async function ask(msg: unknown, sender: object = {}): Promise<Record<string, unknown>> {
+  const replies: unknown[] = [];
+  let done: () => void = () => undefined;
+  const answered = new Promise<void>(r => { done = r; });
+  listener!(msg, sender, r => { replies.push(r); done(); });
+  await Promise.race([answered, new Promise(r => setTimeout(r, 2000))]);
+  return (replies[0] ?? {}) as Record<string, unknown>;
+}
+
+const popup = {};
+const acmePage = {
+  tab: { id: 1, url: "https://acme.myworkdayjobs.com/en-US/Careers/login" },
+  frameId: 0,
+  url: "https://acme.myworkdayjobs.com/en-US/Careers/login",
+  origin: "https://acme.myworkdayjobs.com",
+};
+const otherPage = {
+  tab: { id: 2, url: "https://other.myworkdayjobs.com/login" },
+  frameId: 0,
+  url: "https://other.myworkdayjobs.com/login",
+  origin: "https://other.myworkdayjobs.com",
+};
+
+function makeMemArea(opts?: { failRemove?: boolean }): { area: LocalArea & SessionArea; data: Record<string, unknown> } {
   const data: Record<string, unknown> = {};
   return {
     data,
@@ -102,86 +186,151 @@ function makePillDoc(): Document {
   } as unknown as Document;
 }
 
-describe("isolated encrypted sign-in credential store", () => {
-  test("normalizeOrigin keys strictly by exact protocol, host, and port", () => {
-    expect(normalizeOrigin("https://acme.myworkdayjobs.com/en-US/Careers/login")).toBe("https://acme.myworkdayjobs.com");
-    expect(normalizeOrigin("https://acme.myworkdayjobs.com:8443/login")).toBe("https://acme.myworkdayjobs.com:8443");
-    expect(normalizeOrigin("http://localhost:3000/login")).toBe("http://localhost:3000");
-    expect(normalizeOrigin("javascript:alert(1)")).toBeNull();
-    expect(normalizeOrigin("https://user:pass@acme.myworkdayjobs.com/login")).toBeNull();
-    expect(normalizeOrigin("not-a-url")).toBeNull();
-  });
+describe("unified cred* sign-in flow end to end through background.ts", () => {
+  test("browser-only mode: credStatus, credUnlock, credPut, credCheckOrigin (no password), credGet, credLock, credDelete, credReset, and AI scrubbing", async () => {
+    local = {};
+    session = {};
+    nativeReply = undefined;
+    await ask({ type: "resetHome" }, popup);
 
-  test("encrypts credentials at rest with AES-256-GCM, caches key only in session, and enforces exact origin matching", async () => {
-    const local = makeMemArea();
-    const session = makeMemArea();
-    const store = createSignInStore({ local: local.area, session: session.area, iterations: 1_000 });
+    expect(await ask({ type: "credStatus" }, popup)).toEqual({
+      ok: true,
+      credentials: { mode: "browser", locked: true, initialized: false, migrationPending: false },
+    });
+    expect(await ask({ type: "credCheckOrigin" }, acmePage)).toEqual({ state: "unconfigured" });
 
-    expect(await store.status()).toEqual({ enabled: false, locked: false, count: 0, origins: [] });
-    expect(await store.checkOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "unconfigured" });
+    // Short passphrase rejected.
+    expect((await ask({ type: "credUnlock", passphrase: "short" }, popup)).error).toBeDefined();
 
-    await expect(store.enable("short")).rejects.toThrow(/at least 8/);
-    const enabled = await store.enable("correct-horse-battery");
-    expect(enabled).toEqual({ enabled: true, locked: false, count: 0, origins: [] });
+    // Initialize encrypted store under vaniCredentials.
+    expect(await ask({ type: "credUnlock", passphrase: "correct-horse-battery" }, popup)).toEqual({
+      ok: true,
+      credentials: { mode: "browser", locked: false, initialized: true, migrationPending: false },
+    });
 
-    const saved = await store.put("https://acme.myworkdayjobs.com/login", "applicant@example.test", "SuperSecret!42");
-    expect(saved.count).toBe(1);
-    expect(saved.origins[0]?.origin).toBe("https://acme.myworkdayjobs.com");
-    expect(saved.origins[0]?.username).toBe("applicant@example.test");
-    expect(JSON.stringify(saved)).not.toContain("SuperSecret!42");
-    expect(isEncryptedBankEnvelope(local.data[SIGNIN_CREDS_KEY])).toBe(true);
-    expect(JSON.stringify(local.data)).not.toContain("SuperSecret!42");
-    expect(JSON.stringify(local.data)).not.toContain("applicant@example.test");
-    expect(local.data["vaniBank"]).toBeUndefined();
-    expect(session.data[SIGNIN_SESSION_KEY]).toBeDefined();
+    // Save credential from popup for exact origin.
+    const saved = await ask({
+      type: "credPut",
+      origin: "https://acme.myworkdayjobs.com",
+      username: "applicant@example.test",
+      password: "SuperSecret!42",
+    }, popup);
+    expect(saved).toMatchObject({ ok: true, origin: "https://acme.myworkdayjobs.com" });
+    expect(isEncryptedEnvelope(local[CREDENTIALS_KEY])).toBe(true);
+    expect(JSON.stringify(local)).not.toContain("SuperSecret!42");
+    expect(JSON.stringify(local)).not.toContain("applicant@example.test");
+    expect(local.vaniBank).toBeUndefined();
+    expect(session[CREDENTIALS_SESSION_KEY]).toBeDefined();
 
-    // Exact origin match only
-    expect(await store.checkOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "ready", username: "applicant@example.test" });
-    expect(await store.getForOrigin("https://acme.myworkdayjobs.com")).toEqual({
-      state: "ready",
+    // Passive scan via credCheckOrigin returns ready + username, never password.
+    const check = await ask({ type: "credCheckOrigin" }, acmePage);
+    expect(check).toEqual({ state: "ready", username: "applicant@example.test" });
+    expect(JSON.stringify(check)).not.toContain("SuperSecret!42");
+    expect(await ask({ type: "credCheckOrigin" }, otherPage)).toEqual({ state: "none" });
+
+    // Explicit trusted click via credGet returns exact-origin credential.
+    expect(await ask({ type: "credGet" }, acmePage)).toMatchObject({
+      found: true,
+      origin: "https://acme.myworkdayjobs.com",
       username: "applicant@example.test",
       password: "SuperSecret!42",
     });
-    expect(await store.getForOrigin("http://acme.myworkdayjobs.com")).toEqual({ state: "none" });
-    expect(await store.getForOrigin("https://acme.myworkdayjobs.com:8443")).toEqual({ state: "none" });
-    expect(await store.getForOrigin("https://other.myworkdayjobs.com")).toEqual({ state: "none" });
+    expect(await ask({ type: "credGet" }, otherPage)).toEqual({ found: false });
+    expect(await ask({ type: "credListOrigins" }, popup)).toEqual({
+      ok: true,
+      origins: ["https://acme.myworkdayjobs.com"],
+    });
 
-    // Lock clears session key and returns no credential material
-    const locked = await store.lock();
-    expect(locked).toEqual({ enabled: true, locked: true, count: 0, origins: [] });
-    expect(session.data[SIGNIN_SESSION_KEY]).toBeUndefined();
-    expect(await store.checkOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "locked" });
-    expect(await store.getForOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "locked" });
-    await expect(store.put("https://acme.myworkdayjobs.com", "a@b.test", "pw")).rejects.toBeInstanceOf(VaultLockedError);
+    // Outbound AI jobStart scrubs active credential secrets.
+    nativeReply = m => {
+      if (m.op === "contacts") return { code: "unsupported", jarvis_owns_contacts: false };
+      if (m.op === "jobStart") return { job: "j-scrub-1" };
+      return { ok: true };
+    };
+    nativeSent = [];
+    await ask({
+      type: "jobStart",
+      kind: "draft",
+      request: {
+        question: "Why do you want to join?",
+        job: { company: "Acme", title: "Engineer", description: "Note: SuperSecret!42 and applicant@example.test" },
+      },
+    }, acmePage);
+    const jobReq = nativeSent.find(m => m.op === "jobStart");
+    expect(jobReq).toBeDefined();
+    expect(JSON.stringify(jobReq)).not.toContain("SuperSecret!42");
+    expect(JSON.stringify(jobReq)).not.toContain("applicant@example.test");
+    nativeReply = undefined;
 
-    // Wrong passphrase fails closed; right passphrase unlocks
-    await expect(store.unlock("wrong-passphrase")).rejects.toBeInstanceOf(VaultDecryptionError);
-    const unlocked = await store.unlock("correct-horse-battery");
-    expect(unlocked.locked).toBe(false);
-    expect(unlocked.count).toBe(1);
+    // Lock clears session key and returns locked state on passive scan.
+    expect(await ask({ type: "credLock" }, popup)).toMatchObject({
+      ok: true,
+      credentials: { mode: "browser", locked: true, initialized: true, migrationPending: false },
+    });
+    expect(session[CREDENTIALS_SESSION_KEY]).toBeUndefined();
+    expect(await ask({ type: "credCheckOrigin" }, acmePage)).toEqual({ state: "locked" });
+    expect(await ask({ type: "credGet" }, acmePage)).toMatchObject({ code: "vault_locked" });
 
-    // Delete and reset
-    const afterDel = await store.remove("https://acme.myworkdayjobs.com");
-    expect(afterDel.count).toBe(0);
-    const afterReset = await store.reset();
-    expect(afterReset).toEqual({ enabled: false, locked: false, count: 0, origins: [] });
-    expect(local.data[SIGNIN_CREDS_KEY]).toBeUndefined();
+    // Wrong passphrase fails closed; right passphrase unlocks.
+    expect(await ask({ type: "credUnlock", passphrase: "wrong-passphrase" }, popup)).toMatchObject({ code: "vault_decrypt_failed" });
+    expect(await ask({ type: "credUnlock", passphrase: "correct-horse-battery" }, popup)).toMatchObject({
+      ok: true,
+      credentials: { mode: "browser", locked: false, initialized: true, migrationPending: false },
+    });
+
+    // Delete removes origin; reset deletes vaniCredentials and clears session key.
+    expect(await ask({ type: "credDelete", origin: "https://acme.myworkdayjobs.com" }, popup)).toEqual({ ok: true, removed: true });
+    expect(await ask({ type: "credListOrigins" }, popup)).toEqual({ ok: true, origins: [] });
+    expect(await ask({ type: "credReset" }, popup)).toEqual({
+      ok: true,
+      credentials: { mode: "browser", locked: true, initialized: false, migrationPending: false },
+    });
+    expect(local[CREDENTIALS_KEY]).toBeUndefined();
+    expect(session[CREDENTIALS_SESSION_KEY]).toBeUndefined();
+    expect(await ask({ type: "credCheckOrigin" }, acmePage)).toEqual({ state: "unconfigured" });
   });
 
-  test("fail-closed revocation prevents a stale session record from unlocking after a failed session remove", async () => {
-    const local = makeMemArea();
-    const session = makeMemArea({ failRemove: true });
-    const store1 = createSignInStore({ local: local.area, session: session.area, iterations: 1_000 });
-    await store1.enable("correct-horse-battery");
+  test("fail-closed revocation prevents a stale session record from unlocking after a failed session remove, and reset clears revocation", async () => {
+    const localMem = makeMemArea();
+    const sessionMem = makeMemArea({ failRemove: true });
+    const store1 = createCredentialStore({
+      storageMode: async () => "browser",
+      nativeCall: async () => { throw new Error("no native"); },
+      local: localMem.area,
+      session: sessionMem.area,
+      iterations: 1_000,
+    });
+    await store1.unlock("correct-horse-battery");
     await store1.put("https://acme.myworkdayjobs.com", "applicant@example.test", "Secret!99");
 
-    await expect(store1.lock()).rejects.toThrow(/could not be removed/);
-    expect(local.data[SIGNIN_REVOKED_KEY]).toBe(true);
-    expect(await store1.getForOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "locked" });
+    await expect(store1.lock()).rejects.toThrow(/Could not clear credential session key/);
+    expect(localMem.data["vaniCredentialsKeyRevoked"]).toBe(true);
+    expect(await store1.checkOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "locked" });
 
-    // Even a fresh service worker instance seeing the stale session key must stay locked
-    const store2 = createSignInStore({ local: local.area, session: session.area, iterations: 1_000 });
-    expect(await store2.getForOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "locked" });
+    // Even a fresh service worker instance seeing the stale session key must stay locked.
+    const store2 = createCredentialStore({
+      storageMode: async () => "browser",
+      nativeCall: async () => { throw new Error("no native"); },
+      local: localMem.area,
+      session: sessionMem.area,
+      iterations: 1_000,
+    });
+    expect(await store2.checkOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "locked" });
+
+    // Reset clears vaniCredentials and revocation state so the user can start over.
+    await store2.reset();
+    expect(localMem.data[CREDENTIALS_KEY]).toBeUndefined();
+    expect(localMem.data["vaniCredentialsKeyRevoked"]).toBeUndefined();
+    expect(await store2.checkOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "unconfigured" });
+  });
+
+  test("normalizeOrigin accepts canonical http(s) origins only", () => {
+    expect(normalizeOrigin("https://acme.myworkdayjobs.com")).toBe("https://acme.myworkdayjobs.com");
+    expect(normalizeOrigin("https://acme.myworkdayjobs.com:8443")).toBe("https://acme.myworkdayjobs.com:8443");
+    expect(normalizeOrigin("http://localhost:3000")).toBe("http://localhost:3000");
+    expect(normalizeOrigin("javascript:alert(1)")).toBeNull();
+    expect(normalizeOrigin("https://user:pass@acme.myworkdayjobs.com")).toBeNull();
+    expect(normalizeOrigin("not-a-url")).toBeNull();
   });
 });
 
@@ -298,7 +447,7 @@ describe("login form detector and dedicated sign-in writer", () => {
 });
 
 describe("sign-in pill UI and sender-origin verification", () => {
-  test("signInPill renders inside closed shadow root, hides passwords, and requires trusted clicks", () => {
+  test("signInPill renders inside closed shadow root, hides passwords, supports optional username, and requires trusted clicks", () => {
     const doc = makePillDoc();
     const ui = mountUi(doc);
     let clicks = 0;
@@ -317,6 +466,10 @@ describe("sign-in pill UI and sender-origin verification", () => {
     (pill.action as unknown as PillNode).click(true);
     expect(clicks).toBe(1);
 
+    // Keychain passive scan may omit username
+    pill.setState({ kind: "ready" });
+    expect(pill.el.textContent).toContain("Saved credential");
+
     pill.setState({ kind: "locked" });
     expect(pill.el.textContent).toContain("Sign-in locked");
     ui.destroy();
@@ -325,21 +478,25 @@ describe("sign-in pill UI and sender-origin verification", () => {
   test("sender policy enforces browser-verified origin and blocks page access to popup store controls", () => {
     const extBase = "chrome-extension://vani-test/";
     const pageA = senderContext({ tab: { id: 1 }, frameId: 0, url: "https://a.myworkdayjobs.com/login" }, extBase);
-    const popup = senderContext({ url: extBase + "popup.html" }, extBase);
+    const popupCtx = senderContext({ url: extBase + "popup.html" }, extBase);
 
     expect(pageA.origin).toBe("https://a.myworkdayjobs.com");
-    expect(checkSender({ type: "signInStatus" }, pageA)).toBeNull();
-    expect(checkSender({ type: "signInFill" }, pageA)).toBeNull();
-    // Page cannot spoof url or tabId on signInFill
-    expect(checkSender({ type: "signInFill", url: "https://b.myworkdayjobs.com" } as never, pageA)).not.toBeNull();
-    expect(checkSender({ type: "signInFill", tabId: 2 } as never, pageA)).not.toBeNull();
+    expect(checkSender({ type: "credCheckOrigin" }, pageA)).toBeNull();
+    expect(checkSender({ type: "credGet" }, pageA)).toBeNull();
+    // Page cannot spoof origin, url, or tabId on credCheckOrigin or credGet
+    expect(checkSender({ type: "credCheckOrigin", origin: "https://b.myworkdayjobs.com" } as never, pageA)).not.toBeNull();
+    expect(checkSender({ type: "credGet", origin: "https://b.myworkdayjobs.com" } as never, pageA)).not.toBeNull();
+    expect(checkSender({ type: "credGet", url: "https://b.myworkdayjobs.com" } as never, pageA)).not.toBeNull();
+    expect(checkSender({ type: "credGet", tabId: 2 } as never, pageA)).not.toBeNull();
     // Page cannot call popup-only credential store operations
-    expect(checkSender({ type: "signInStoreStatus" }, pageA)).not.toBeNull();
-    expect(checkSender({ type: "signInCredPut", origin: "https://b.myworkdayjobs.com", username: "u", password: "p" }, pageA)).not.toBeNull();
-    // Popup can call store operations, not page-only signInFill
-    expect(checkSender({ type: "signInStoreStatus" }, popup)).toBeNull();
-    expect(checkSender({ type: "signInFill" }, popup)).not.toBeNull();
-    expect(checkToBackground({ type: "signInCredPut", origin: "https://a.example", username: "u", password: "" })).toHaveProperty("error");
+    expect(checkSender({ type: "credStatus" }, pageA)).not.toBeNull();
+    expect(checkSender({ type: "credReset" }, pageA)).not.toBeNull();
+    expect(checkSender({ type: "credPut", origin: "https://b.myworkdayjobs.com", username: "u", password: "p" }, pageA)).not.toBeNull();
+    // Popup can call store operations, not page-only credCheckOrigin
+    expect(checkSender({ type: "credStatus" }, popupCtx)).toBeNull();
+    expect(checkSender({ type: "credReset" }, popupCtx)).toBeNull();
+    expect(checkSender({ type: "credCheckOrigin" }, popupCtx)).not.toBeNull();
+    expect(checkToBackground({ type: "credPut", origin: "https://a.example", username: "u", password: "" })).toHaveProperty("error");
   });
 });
 

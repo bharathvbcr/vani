@@ -131,6 +131,8 @@ const pageBodies: Record<string, Record<string, unknown>> = {
   appliedSignal: { type: "appliedSignal" }, appliedPending: { type: "appliedPending" }, appliedMark: { type: "appliedMark" }, appliedDismiss: { type: "appliedDismiss" },
   frames: { type: "frames" }, resumePut: { type: "resumePut", name: "R.pdf", pdf: "JVBERi0=" }, resumePreview: { type: "resumePreview" },
   resumeGet: { type: "resumeGet" }, coverGet: { type: "coverGet" }, jobRow: { type: "jobRow" }, jobKey: { type: "jobKey" },
+  credCheckOrigin: { type: "credCheckOrigin" }, credGet: { type: "credGet" },
+  credPut: { type: "credPut", username: "u@example.test", password: "synthetic-password-1" }, credDelete: { type: "credDelete" },
   ingestJobs: ingest("https://a.example/jobs"),
 };
 
@@ -416,17 +418,11 @@ describe("attack: rights", () => {
     vaultDisable: { type: "vaultDisable", passphrase: "correct horse battery staple" },
     vaultKeepOsDisk: { type: "vaultKeepOsDisk" },
     vaultReset: { type: "vaultReset" },
-    signInStoreStatus: { type: "signInStoreStatus" },
-    signInStoreEnable: { type: "signInStoreEnable", passphrase: "correct horse battery staple" },
-    signInStoreUnlock: { type: "signInStoreUnlock", passphrase: "correct horse battery staple" },
-    signInStoreLock: { type: "signInStoreLock" },
-    signInStoreReset: { type: "signInStoreReset" },
-    signInCredPut: { type: "signInCredPut", origin: "https://acme.myworkdayjobs.com", username: "synthetic@example.test", password: "synthetic-password-1" },
-    signInCredDelete: { type: "signInCredDelete", origin: "https://acme.myworkdayjobs.com" },
     credStatus: { type: "credStatus" },
     credListOrigins: { type: "credListOrigins" },
     credUnlock: { type: "credUnlock", passphrase: "correct horse battery staple" },
     credLock: { type: "credLock" },
+    credReset: { type: "credReset" },
     credMigrate: { type: "credMigrate", passphrase: "correct horse battery staple" },
     exportDiagnosticBundle: { type: "exportDiagnosticBundle" },
 
@@ -561,4 +557,43 @@ describe("attack round 2: every tabId a popup names is checked as strictly as ch
       for (const tabId of [undefined, 0, 7]) expect([type, tabId, "error" in checkToBackground({ type, tabId })]).toEqual([type, tabId, false]);
     });
   }
+});
+
+describe("attack round 3: credential messages reject page-supplied origin and deleted signIn* types", () => {
+  test("page senders cannot supply origin on credCheckOrigin, credGet, credPut, or credDelete", async () => {
+    const msgs = [
+      { type: "credCheckOrigin" },
+      { type: "credGet" },
+      { type: "credPut", username: "u@example.test", password: "synthetic-password-1" },
+      { type: "credDelete" },
+    ];
+    for (const base of msgs) {
+      for (const s of [top, sub]) {
+        for (const variant of [
+          { ...base, origin: "https://evil.example" },
+          { ...base, origin: undefined },
+          Object.defineProperty({ ...base }, "origin", { value: "https://evil.example", enumerable: false }),
+        ]) {
+          nativeSent = [];
+          const r = await ask(variant, s);
+          expect([base.type, refused(r)]).toEqual([base.type, true]);
+          expect(nativeSent).toEqual([]);
+        }
+      }
+    }
+  });
+
+  test("deleted signIn* message types return unknown message type from every sender and run nothing", async () => {
+    const deleted = [
+      "signInStatus", "signInFill", "signInStoreStatus", "signInStoreEnable",
+      "signInStoreUnlock", "signInStoreLock", "signInStoreReset", "signInCredPut", "signInCredDelete",
+    ];
+    for (const type of deleted) {
+      for (const s of [popup, top, sub, extTab]) {
+        const r = await ask({ type, origin: "https://a.example", username: "u", password: "p", passphrase: "correct horse battery staple" }, s);
+        expect([type, r.replies]).toEqual([type, [{ error: "unknown message type" }]]);
+      }
+    }
+    expect(nativeSent).toEqual([]);
+  });
 });

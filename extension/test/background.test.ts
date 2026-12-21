@@ -2,7 +2,7 @@
 // every message gets an answer, and one it does not know is an error object, never undefined.
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { MAX_BANK_BYTES } from "../src/bank";
-import { type PolicyKey, SENDER_POLICY, type SenderKind, TO_BACKGROUND, checkToBackground, checkToContent, isPageKind } from "../src/messages";
+import { type PolicyKey, SENDER_POLICY, type SenderKind, TO_BACKGROUND, UNKNOWN_MESSAGE, checkToBackground, checkToContent, isPageKind } from "../src/messages";
 import { MAX_RESUME_BYTES, toBase64 } from "../src/resume";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
@@ -358,23 +358,14 @@ describe("sender policy", () => {
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
-    credGet: {}, credPut: { username: "synthetic@example.test", password: "synthetic-password-123" }, credDelete: {},
-    credStatus: {}, credListOrigins: {}, credUnlock: { passphrase: "correct horse battery staple" }, credLock: {},
+    credCheckOrigin: {}, credGet: {}, credPut: { username: "synthetic@example.test", password: "synthetic-password-123" }, credDelete: {},
+    credStatus: {}, credListOrigins: {}, credUnlock: { passphrase: "correct horse battery staple" }, credLock: {}, credReset: {},
     credMigrate: { passphrase: "correct horse battery staple" },
     exportDiagnosticBundle: {},
     flowStart: { tabId: 1, maxSteps: 5, maxSeconds: 60 },
     flowStatus: { tabId: 1 },
     flowStepChanged: { stepSignature: "step-2" },
     flowStop: { tabId: 1 },
-    signInStatus: {},
-    signInFill: {},
-    signInStoreStatus: {},
-    signInStoreEnable: { passphrase: "correct horse battery staple" },
-    signInStoreUnlock: { passphrase: "correct horse battery staple" },
-    signInStoreLock: {},
-    signInStoreReset: {},
-    signInCredPut: { origin: "https://acme.myworkdayjobs.com", username: "synthetic@example.test", password: "synthetic-password-1" },
-    signInCredDelete: { origin: "https://acme.myworkdayjobs.com" },
 
   };
 
@@ -1400,23 +1391,14 @@ describe("sender context: no page message steers a native call", () => {
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
-    credGet: {}, credPut: { username: "synthetic@example.test", password: "synthetic-password-123" }, credDelete: {},
-    credStatus: {}, credListOrigins: {}, credUnlock: { passphrase: "correct horse battery staple" }, credLock: {},
+    credCheckOrigin: {}, credGet: {}, credPut: { username: "synthetic@example.test", password: "synthetic-password-123" }, credDelete: {},
+    credStatus: {}, credListOrigins: {}, credUnlock: { passphrase: "correct horse battery staple" }, credLock: {}, credReset: {},
     credMigrate: { passphrase: "correct horse battery staple" },
     exportDiagnosticBundle: {},
     flowStart: { tabId: 1, maxSteps: 5, maxSeconds: 60 },
     flowStatus: { tabId: 1 },
     flowStepChanged: { stepSignature: "step-2" },
     flowStop: { tabId: 1 },
-    signInStatus: {},
-    signInFill: {},
-    signInStoreStatus: {},
-    signInStoreEnable: { passphrase: "correct horse battery staple" },
-    signInStoreUnlock: { passphrase: "correct horse battery staple" },
-    signInStoreLock: {},
-    signInStoreReset: {},
-    signInCredPut: { origin: "https://acme.myworkdayjobs.com", username: "synthetic@example.test", password: "synthetic-password-1" },
-    signInCredDelete: { origin: "https://acme.myworkdayjobs.com" },
   };
   const WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
 
@@ -1428,8 +1410,9 @@ describe("sender context: no page message steers a native call", () => {
         const refusal = { error: `${k} is not accepted from ${WORDS[kind]}`, code: "bad_request" };
         if (SENDER_POLICY[k].includes(kind)) {
           expect([k, kind, r]).not.toEqual([k, kind, refusal]);
+          expect([k, kind, r?.error]).not.toEqual([k, kind, UNKNOWN_MESSAGE]);
           // An allowed fillRun leaves a fire-and-forget silent-frame report behind (reportSilentFrames); let it land before the next refusal is measured.
-          await new Promise(res => setTimeout(res, 20));
+          if (k === "fillRun") await new Promise(res => setTimeout(res, 20));
         } else {
           expect([k, kind, r]).toEqual([k, kind, refusal]);
           expect([k, kind, JSON.stringify(local), nativeSent.length, tabSent.length]).toEqual([k, kind, before.local, before.natives, before.tabs]);

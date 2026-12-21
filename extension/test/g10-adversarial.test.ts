@@ -99,13 +99,8 @@ describe("adversarial: sender shapes", () => {
     flowStart: {}, flowStop: {}, flowStatus: {}, flowStepChanged: { stepSignature: "https://a.example/|1/3|2:text:first" },
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
-    signInStatus: {}, signInFill: {},
-    signInStoreStatus: {}, signInStoreEnable: { passphrase: "correct horse battery staple" }, signInStoreUnlock: { passphrase: "correct horse battery staple" },
-    signInStoreLock: {}, signInStoreReset: {},
-    signInCredPut: { origin: "https://acme.myworkdayjobs.com", username: "synthetic@example.test", password: "synthetic-password-1" },
-    signInCredDelete: { origin: "https://acme.myworkdayjobs.com" },
-    credGet: {}, credPut: { username: "synthetic@example.test", password: "synthetic-password-123" }, credDelete: {},
-    credStatus: {}, credListOrigins: {}, credUnlock: { passphrase: "correct horse battery staple" }, credLock: {},
+    credCheckOrigin: {}, credGet: {}, credPut: { username: "synthetic@example.test", password: "synthetic-password-123" }, credDelete: {},
+    credStatus: {}, credListOrigins: {}, credUnlock: { passphrase: "correct horse battery staple" }, credLock: {}, credReset: {},
     credMigrate: { passphrase: "correct horse battery staple" },
   };
 
@@ -181,7 +176,11 @@ describe("adversarial: sender shapes", () => {
     local = { vani: "sentinel" };
     const natives = nativeSent.length;
     const before = JSON.stringify(local);
-    for (const t of ["queryCandidates", "listAnswers", "patchAnswers"]) {
+    for (const t of [
+      "queryCandidates", "listAnswers", "patchAnswers",
+      "signInStatus", "signInFill", "signInStoreStatus", "signInStoreEnable",
+      "signInStoreUnlock", "signInStoreLock", "signInStoreReset", "signInCredPut", "signInCredDelete",
+    ]) {
       for (const sender of [{}, { tab: { id: 5 }, frameId: 0, url: "https://a.example/" }, { tab: { id: 5 }, frameId: 2, url: "https://a.example/" }, { tab: null }]) {
         for (const body of [{}, { query: {}, upsert: [], deleteKeys: ["a"], offset: 0, limit: 5, search: "x", signatures: ["s"] }, { upsert: "x", deleteKeys: 7 }]) {
           expect(await ask({ type: t, ...body }, sender)).toEqual({ async: false, replies: [{ error: "unknown message type" }] });

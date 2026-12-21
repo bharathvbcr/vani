@@ -52,6 +52,13 @@ export interface CredentialMigrationResult {
   origins: string[];
 }
 
+export type CredentialOriginCheck =
+  | { state: "unconfigured" }
+  | { state: "locked" }
+  | { state: "none" }
+  | { state: "ready"; username?: string }
+  | { state: "unreachable" };
+
 export class CredentialOriginError extends Error {
   override name = "CredentialOriginError";
   readonly code = "bad_request";
@@ -146,8 +153,10 @@ export interface CredentialStoreOptions {
 
 export interface CredentialStore {
   status(): Promise<CredentialStoreStatus>;
+  checkOrigin(origin: string): Promise<CredentialOriginCheck>;
   unlock(passphrase: string): Promise<void>;
   lock(): Promise<void>;
+  reset(): Promise<void>;
   put(origin: string, username: string, password: string): Promise<{ origin: string; updatedAt: string }>;
   get(origin: string): Promise<CredentialRecord | null>;
   listOrigins(): Promise<string[]>;
@@ -289,6 +298,41 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
       };
     },
 
+    async checkOrigin(rawOrigin: string): Promise<CredentialOriginCheck> {
+      const origin = normalizeOrigin(rawOrigin);
+      if (!origin) return { state: "none" };
+      let mode: StorageMode;
+      try {
+        mode = await storageMode();
+      } catch {
+        return { state: "unreachable" };
+      }
+      if (mode === "mac-app") {
+        try {
+          const r = await callNative({ op: "credListOrigins" });
+          const origins = Array.isArray(r.origins)
+            ? r.origins.filter((o): o is string => normalizeOrigin(o) !== null)
+            : [];
+          if (!origins.includes(origin)) return { state: "none" };
+          const cached = activeByOrigin.get(origin);
+          return cached ? { state: "ready", username: cached.username } : { state: "ready" };
+        } catch (e) {
+          if (e instanceof BankUnreachableError) return { state: "unreachable" };
+          throw e;
+        }
+      }
+      return serialize(async () => {
+        const raw = (await local.get(CREDENTIALS_KEY))[CREDENTIALS_KEY];
+        if (raw === undefined) return { state: "unconfigured" };
+        const active = await loadSessionKey();
+        if (!active) return { state: "locked" };
+        const map = await loadLocalMap(active);
+        const rec = Object.hasOwn(map, origin) ? map[origin]! : null;
+        if (!rec) return { state: "none" };
+        return { state: "ready", username: rec.username };
+      });
+    },
+
     async unlock(passphrase: string): Promise<void> {
       return serialize(async () => {
         if ((await storageMode()) === "mac-app") {
@@ -320,6 +364,20 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
 
     async lock(): Promise<void> {
       return serialize(() => clearSessionKey());
+    },
+
+    async reset(): Promise<void> {
+      return serialize(async () => {
+        if ((await storageMode()) === "mac-app") {
+          throw new Error("Browser credential reset applies only when credentials are stored in this browser.");
+        }
+        await local.remove(CREDENTIALS_KEY);
+        await clearSessionKey().catch(() => undefined);
+        keyMem = null;
+        keyRevoked = false;
+        activeByOrigin.clear();
+        await local.remove(CREDENTIALS_REVOKED_KEY).catch(() => undefined);
+      });
     },
 
     async put(rawOrigin: string, rawUsername: string, rawPassword: string): Promise<{ origin: string; updatedAt: string }> {

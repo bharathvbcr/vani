@@ -62,6 +62,18 @@ import {
   createFillLeaseStore,
 } from "./filllease";
 import {
+  DEFAULT_STEP_WAIT_MS,
+  FLOW_STORE_KEY,
+  type FlowHaltReason,
+  type FrameStepEvaluation,
+  type MultiStepFlowRecord,
+  aggregateStepEvaluations,
+  combineFrameSignatures,
+  createFlowStore,
+  flowHaltMessage,
+  originOfUrl,
+} from "./multistep";
+import {
   type TabJobEntry,
   originOfURL,
   sanitizeTabJobEntry,
@@ -612,6 +624,195 @@ const submitStore: SubmitStore | undefined = chrome.storage.session
   : undefined;
 
 export const submitTracker = createSubmitTracker({ store: submitStore });
+
+// Per-tab multi-step flow state persisted in chrome.storage.session so SPA transitions,
+// full-page reloads, and MV3 service worker restarts resume safely within tab and origin bounds.
+export const flowStore = createFlowStore({
+  store: chromeSessionBacking<MultiStepFlowRecord>(FLOW_STORE_KEY),
+});
+
+/** Tunable timings for multi-step transition waits and reload resume debounce (overridden in tests). */
+export const multiStepConfig = {
+  stepWaitMs: DEFAULT_STEP_WAIT_MS,
+  resumeDelayMs: 250,
+};
+
+const inFlightFlowSteps = new Map<number, string>();
+const flowTransitionTimers = new Map<number, ReturnType<typeof setTimeout>>();
+const flowResumeTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+function clearFlowTimers(tabId: number): void {
+  const t = flowTransitionTimers.get(tabId);
+  if (t !== undefined) { clearTimeout(t); flowTransitionTimers.delete(tabId); }
+  const r = flowResumeTimers.get(tabId);
+  if (r !== undefined) { clearTimeout(r); flowResumeTimers.delete(tabId); }
+}
+
+async function broadcastFlowSync(tabId: number, msg: Extract<ToContent, { type: "flowSync" }>): Promise<void> {
+  try {
+    const ids = await frameRegistry.list(tabId);
+    const targets = ids.length > 0 ? ids : [0];
+    await fanOut(
+      targets,
+      frameId => chrome.tabs.sendMessage(tabId, msg satisfies ToContent, { frameId }),
+      (x: unknown): x is { ok: boolean } => ACCEPT.flowSync(x),
+      STILL_FILLING_MS,
+    );
+  } catch { /* sync notice never fails a flow */ }
+}
+
+async function haltMultiStepFlow(
+  tabId: number,
+  flowId: string | undefined,
+  reason: FlowHaltReason,
+  detail?: string,
+  stepCount?: number,
+  maxSteps?: number,
+): Promise<void> {
+  clearFlowTimers(tabId);
+  await flowStore.clear(tabId, flowId);
+  await broadcastFlowSync(tabId, {
+    type: "flowSync",
+    active: false,
+    ...(flowId ? { flowId } : {}),
+    reason,
+    detail: flowHaltMessage(reason, detail),
+    ...(stepCount !== undefined ? { stepCount } : {}),
+    ...(maxSteps !== undefined ? { maxSteps } : {}),
+  });
+}
+
+async function evaluateFlowFrames(tabId: number, flowId: string): Promise<FrameStepEvaluation[]> {
+  try {
+    const r = await toFrames<Omit<FrameStepEvaluation, "frameId">>(
+      { type: "flowEvaluate", flowId },
+      { registered: id => frameRegistry.list(id), tabId, timeoutMs: 5_000 },
+    );
+    return r.answered.map(a => ({ frameId: a.frameId, ...a.reply }));
+  } catch {
+    return [];
+  }
+}
+
+function scheduleFlowTransitionTimeout(tabId: number, flowId: string, lastSignature: string): void {
+  const prev = flowTransitionTimers.get(tabId);
+  if (prev !== undefined) clearTimeout(prev);
+  const timer = setTimeout(() => {
+    flowTransitionTimers.delete(tabId);
+    void (async () => {
+      const live = await flowStore.get(tabId);
+      if (!live || live.flowId !== flowId || live.state !== "waiting_transition") return;
+      const evals = await evaluateFlowFrames(tabId, flowId);
+      const nextSig = combineFrameSignatures(evals);
+      if (nextSig && nextSig !== lastSignature) {
+        const resumed = await flowStore.markRunning(tabId, flowId, nextSig);
+        if (resumed) void runMultiStepStep(tabId, flowId);
+        return;
+      }
+      await haltMultiStepFlow(tabId, flowId, "stagnation", undefined, live.stepCount, live.maxSteps);
+    })().catch(() => undefined);
+  }, multiStepConfig.stepWaitMs);
+  flowTransitionTimers.set(tabId, timer);
+}
+
+function scheduleFlowResume(tabId: number, flowId: string): void {
+  const prev = flowResumeTimers.get(tabId);
+  if (prev !== undefined) clearTimeout(prev);
+  const timer = setTimeout(() => {
+    flowResumeTimers.delete(tabId);
+    void (async () => {
+      const live = await flowStore.get(tabId);
+      if (!live || live.flowId !== flowId || live.state !== "waiting_transition") return;
+      clearFlowTimers(tabId);
+      const running = await flowStore.markRunning(tabId, flowId);
+      if (running) void runMultiStepStep(tabId, flowId);
+    })().catch(() => undefined);
+  }, multiStepConfig.resumeDelayMs);
+  flowResumeTimers.set(tabId, timer);
+}
+
+async function runMultiStepStep(tabId: number, flowId: string): Promise<void> {
+  if (inFlightFlowSteps.get(tabId) === flowId) return;
+  inFlightFlowSteps.set(tabId, flowId);
+  try {
+    const flow = await flowStore.get(tabId);
+    if (!flow || flow.flowId !== flowId) return;
+    if (flow.stepCount >= flow.maxSteps) {
+      await haltMultiStepFlow(tabId, flowId, "max_steps", undefined, flow.stepCount, flow.maxSteps);
+      return;
+    }
+    await broadcastFlowSync(tabId, {
+      type: "flowSync",
+      active: true,
+      flowId,
+      state: "running",
+      stepCount: flow.stepCount,
+      maxSteps: flow.maxSteps,
+    });
+
+    // Coordinate with fillLeases via runTabFill so two fills never run concurrently in one tab.
+    const fillRes = await runTabFill(tabId, { type: "fill" });
+    if ("error" in fillRes) {
+      const msg = fillRes.error === FILL_BUSY
+        ? "Stopped: a fill is already running in this tab."
+        : `Stopped: ${fillRes.error}`;
+      await haltMultiStepFlow(tabId, flowId, "fill_error", msg, flow.stepCount, flow.maxSteps);
+      return;
+    }
+
+    const afterFill = await flowStore.get(tabId);
+    if (!afterFill || afterFill.flowId !== flowId) return;
+
+    const evals = await evaluateFlowFrames(tabId, flowId);
+    const decision = aggregateStepEvaluations(evals, {
+      stepCount: afterFill.stepCount,
+      maxSteps: afterFill.maxSteps,
+    });
+    if (decision.action === "halt") {
+      await haltMultiStepFlow(tabId, flowId, decision.reason, decision.detail, afterFill.stepCount, afterFill.maxSteps);
+      return;
+    }
+
+    // Persist waiting_transition strictly before clicking Next so full-page reloads resume reliably.
+    let waiting: MultiStepFlowRecord | null = null;
+    try {
+      waiting = await flowStore.markWaiting(tabId, flowId, decision.signature, true);
+    } catch {
+      await haltMultiStepFlow(tabId, flowId, "fill_error", "Stopped: could not save multi-step state.", afterFill.stepCount, afterFill.maxSteps);
+      return;
+    }
+    if (!waiting) return;
+
+    await broadcastFlowSync(tabId, {
+      type: "flowSync",
+      active: true,
+      flowId,
+      state: "waiting_transition",
+      stepCount: waiting.stepCount,
+      maxSteps: waiting.maxSteps,
+    });
+    scheduleFlowTransitionTimeout(tabId, flowId, decision.signature);
+
+    const adv = await fanOut(
+      [decision.frameId],
+      frameId => chrome.tabs.sendMessage(tabId, {
+        type: "flowAdvance",
+        flowId,
+        expectedLabel: decision.label,
+        lastSignature: decision.signature,
+        timeoutMs: multiStepConfig.stepWaitMs,
+      } satisfies ToContent, { frameId }),
+      (x: unknown): x is { clicked: boolean; reason?: FlowHaltReason; detail?: string } => ACCEPT.flowAdvance(x),
+      5_000,
+    );
+    if (adv.answered.length > 0 && adv.answered[0]!.reply.clicked === false) {
+      const r = adv.answered[0]!.reply;
+      await haltMultiStepFlow(tabId, flowId, r.reason ?? "no_advance_button", r.detail, waiting.stepCount, waiting.maxSteps);
+    }
+  } finally {
+    if (inFlightFlowSteps.get(tabId) === flowId) inFlightFlowSteps.delete(tabId);
+  }
+}
 
 // Single-use, short-lived grants armed by the toolbar popup when starting `crawlToVani` with
 // `saveSearch: true`. Persisted in chrome.storage.session so a multi-page crawl survives the
@@ -1428,6 +1629,23 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
       return undefined;
     }, () => undefined);
     void tabJobResolver.invalidate(tabId, info.url);
+    const nextFlowOrigin = originOfUrl(info.url);
+    if (nextFlowOrigin) {
+      void flowStore.clearIfOriginMismatch(tabId, nextFlowOrigin).then(cleared => {
+        if (cleared) {
+          clearFlowTimers(tabId);
+          void broadcastFlowSync(tabId, {
+            type: "flowSync",
+            active: false,
+            flowId: cleared.flowId,
+            reason: "origin_changed",
+            detail: flowHaltMessage("origin_changed"),
+            stepCount: cleared.stepCount,
+            maxSteps: cleared.maxSteps,
+          });
+        }
+      }, () => undefined);
+    }
   }
   // A top-level navigation ends every document the tab's frames were registered for; the new page registers its own.
   if (info.status === "loading") {
@@ -1466,6 +1684,9 @@ chrome.tabs.onRemoved.addListener(tabId => {
   void submitTracker.clear(tabId);
   void clearTabJobContext(tabId);
   void clearSaveSearchGrant(tabId);
+  clearFlowTimers(tabId);
+  inFlightFlowSteps.delete(tabId);
+  void flowStore.clear(tabId);
 });
 
 /**
@@ -1846,6 +2067,16 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return { ok: true, vault: await vaultStatus() };
     case "credStatus":
       return { ok: true, credentials: await credentials.status() };
+    case "credCheckOrigin": {
+      const origin = credentialOrigin(ctx, {});
+      if (!origin) return { state: "none" };
+      try {
+        return await credentials.checkOrigin(origin);
+      } catch (e) {
+        if (e instanceof BankUnreachableError) return { state: "unreachable" };
+        return credErrorReply(e);
+      }
+    }
     case "credListOrigins":
       try {
         return { ok: true, origins: await credentials.listOrigins() };
@@ -1862,6 +2093,13 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "credLock":
       try {
         await credentials.lock();
+        return { ok: true, credentials: await credentials.status() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "credReset":
+      try {
+        await credentials.reset();
         return { ok: true, credentials: await credentials.status() };
       } catch (e) {
         return credErrorReply(e);
@@ -1981,6 +2219,16 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
           waiter.onFrameReady();
         } else {
           void checkPostRedirectConfirm(ctx.tabId, pending.attemptId).catch(() => undefined);
+        }
+      }
+      // Resume an active multi-step flow after a full-page reload or cross-frame wizard step.
+      const activeFlow = await flowStore.get(ctx.tabId);
+      if (activeFlow) {
+        const topOrigin = ctx.frameId === 0 ? ctx.origin : (originOfUrl(ctx.tabURL) ?? ctx.origin);
+        if (topOrigin && topOrigin !== activeFlow.origin) {
+          void haltMultiStepFlow(ctx.tabId, activeFlow.flowId, "origin_changed", undefined, activeFlow.stepCount, activeFlow.maxSteps);
+        } else if (activeFlow.state === "waiting_transition") {
+          scheduleFlowResume(ctx.tabId, activeFlow.flowId);
         }
       }
       return { ok: true };
@@ -2242,6 +2490,55 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       );
       return { ok };
     }
+    case "flowStart": {
+      const tabId = ctx.tabId;
+      if (tabId === undefined) return { ok: false, error: "no tab" };
+      const origin = originOfUrl(ctx.tabURL) ?? ctx.origin;
+      if (!origin) return { ok: false, error: "no origin" };
+      clearFlowTimers(tabId);
+      const rec = await flowStore.start({
+        tabId,
+        origin,
+        portalId: msg.portalId,
+        maxSteps: msg.maxSteps,
+      });
+      if (!rec) return { ok: false, error: "could not start multi-step flow" };
+      void runMultiStepStep(tabId, rec.flowId).catch(() => undefined);
+      return { ok: true, flow: rec };
+    }
+    case "flowStop": {
+      const tabId = ctx.tabId;
+      if (tabId === undefined) return { ok: false, error: "no tab" };
+      const existing = await flowStore.get(tabId);
+      await haltMultiStepFlow(tabId, msg.flowId ?? existing?.flowId, "user_stopped", undefined, existing?.stepCount, existing?.maxSteps);
+      return { ok: true };
+    }
+    case "flowStatus": {
+      const tabId = ctx.tabId;
+      if (tabId === undefined) return { flow: null };
+      const rec = await flowStore.get(tabId);
+      const topOrigin = originOfUrl(ctx.tabURL) ?? ctx.origin;
+      if (!rec || (topOrigin && rec.origin !== topOrigin)) return { flow: null };
+      return { flow: rec };
+    }
+    case "flowStepChanged": {
+      const tabId = ctx.tabId;
+      if (tabId === undefined) return { ok: false };
+      const rec = await flowStore.get(tabId);
+      if (!rec || rec.state !== "waiting_transition") return { ok: false };
+      if (msg.flowId && rec.flowId !== msg.flowId) return { ok: false };
+      const topOrigin = originOfUrl(ctx.tabURL) ?? ctx.origin;
+      if (topOrigin && rec.origin !== topOrigin) {
+        await haltMultiStepFlow(tabId, rec.flowId, "origin_changed", undefined, rec.stepCount, rec.maxSteps);
+        return { ok: false };
+      }
+      if (msg.stepSignature === rec.lastStepSignature) return { ok: false };
+      clearFlowTimers(tabId);
+      const running = await flowStore.markRunning(tabId, rec.flowId, msg.stepSignature);
+      if (!running) return { ok: false };
+      void runMultiStepStep(tabId, rec.flowId).catch(() => undefined);
+      return { ok: true };
+    }
     case "attachResume": {
       // Only a content script sends this (sender policy), and it acts for its own tab: never the active one,
       // which may be a different page by the time this runs.
@@ -2270,9 +2567,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       };
       return reply;
     }
-    default:
+    default: {
+      const _exhaustive: never = msg;
+      void _exhaustive;
       // Unreachable for a message that passed checkToBackground; kept so a missed case answers, never `undefined`.
       return { error: UNKNOWN_MESSAGE };
+    }
   }
 }
 

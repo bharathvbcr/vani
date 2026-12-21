@@ -112,10 +112,6 @@ export type PageToBackground =
   | { type: "submitUnconfirmed"; attemptId?: string }
   /** Clear an unconfirmed submit lock for the sender's tab (applicant edited a field or navigated), or release a pending lock on pre-click abort. */
   | { type: "submitClear"; abort?: boolean; attemptId?: string }
-  /** Check whether the sender's exact origin has a saved sign-in credential or a locked sign-in store (never returns password). */
-  | { type: "signInStatus" }
-  /** Request sign-in credentials strictly for the browser-verified sender origin on an explicit trusted user click. */
-  | { type: "signInFill" }
   /** Start a background-coordinated multi-step flow on the sender's tab (trusted dock click only). */
   | { type: "flowStart"; portalId?: string; maxSteps?: number }
   /** Cancel the active multi-step flow on the sender's tab. */
@@ -125,6 +121,7 @@ export type PageToBackground =
   /** Notify the background that an SPA wizard step transition completed on the sender's tab. */
   | { type: "flowStepChanged"; flowId?: string; stepSignature: string }
   /** Origin-scoped portal credentials. Pages never name an origin: background derives it exclusively from SenderContext. */
+  | { type: "credCheckOrigin" }
   | { type: "credGet" }
   | { type: "credPut"; username: string; password: string }
   | { type: "credDelete" };
@@ -183,19 +180,12 @@ export type ExtensionToBackground =
   | { type: "vaultDisable"; passphrase: string }
   | { type: "vaultKeepOsDisk" }
   | { type: "vaultReset"; orphanOnly?: boolean }
-  /** Isolated encrypted local sign-in credential store controls (extension popup only). */
-  | { type: "signInStoreStatus" }
-  | { type: "signInStoreEnable"; passphrase: string }
-  | { type: "signInStoreUnlock"; passphrase: string }
-  | { type: "signInStoreLock" }
-  | { type: "signInStoreReset" }
-  | { type: "signInCredPut"; origin: string; username: string; password: string }
-  | { type: "signInCredDelete"; origin: string }
   /** Origin-scoped credential store controls (browser-only AES-GCM vault or macOS Keychain bridge). */
   | { type: "credStatus" }
   | { type: "credListOrigins" }
   | { type: "credUnlock"; passphrase: string }
   | { type: "credLock" }
+  | { type: "credReset" }
   | { type: "credMigrate"; passphrase: string }
   | { type: "credGet"; origin?: string }
   | { type: "credPut"; origin?: string; username: string; password: string }
@@ -369,21 +359,12 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   vaultDisable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
   vaultKeepOsDisk: () => true,
   vaultReset: m => optBool(m.orphanOnly),
-  signInStatus: () => true,
-  signInFill: () => true,
-  signInStoreStatus: () => true,
-  signInStoreEnable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
-  signInStoreUnlock: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
-  signInStoreLock: () => true,
-  signInStoreReset: () => true,
-  signInCredPut: m => typeof m.origin === "string" && m.origin.length > 0 && m.origin.length <= 512
-    && typeof m.username === "string" && m.username.length > 0 && m.username.length <= 320
-    && typeof m.password === "string" && m.password.length > 0 && m.password.length <= 512,
-  signInCredDelete: m => typeof m.origin === "string" && m.origin.length > 0 && m.origin.length <= 512,
   credStatus: () => true,
   credListOrigins: () => true,
+  credCheckOrigin: () => true,
   credUnlock: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
   credLock: () => true,
+  credReset: () => true,
   credMigrate: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
   credGet: m => optOrigin(m.origin),
   credPut: m => optOrigin(m.origin) && typeof m.username === "string" && m.username.length > 0 && m.username.length <= 512 && typeof m.password === "string" && m.password.length > 0 && m.password.length <= 4096,
@@ -568,19 +549,12 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   vaultDisable: POPUP,
   vaultKeepOsDisk: POPUP,
   vaultReset: POPUP,
-  signInStatus: PAGE,
-  signInFill: PAGE,
-  signInStoreStatus: POPUP,
-  signInStoreEnable: POPUP,
-  signInStoreUnlock: POPUP,
-  signInStoreLock: POPUP,
-  signInStoreReset: POPUP,
-  signInCredPut: POPUP,
-  signInCredDelete: POPUP,
   credStatus: POPUP,
   credListOrigins: POPUP,
+  credCheckOrigin: PAGE,
   credUnlock: POPUP,
   credLock: POPUP,
+  credReset: POPUP,
   credMigrate: POPUP,
   credGet: ANY,
   credPut: ANY,
@@ -627,7 +601,7 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
   }
   if (msg.type === "capture" && Object.hasOwn(msg, "host")) return refuse("capture from a page carries no host");
   if (msg.type === "resumePreview" && Object.hasOwn(msg, "key")) return refuse("resumePreview from a page carries no key");
-  if ((msg.type === "credGet" || msg.type === "credPut" || msg.type === "credDelete") && Object.hasOwn(msg, "origin")) return refuse(`${key} from a page carries no origin`);
+  if ((msg.type === "credCheckOrigin" || msg.type === "credGet" || msg.type === "credPut" || msg.type === "credDelete") && Object.hasOwn(msg, "origin")) return refuse(`${key} from a page carries no origin`);
   if (msg.type === "ingestJobs") {
     let pageOrigin: string | null = null;
     try { pageOrigin = new URL(msg.page.url).origin; } catch { /* refused below */ }
