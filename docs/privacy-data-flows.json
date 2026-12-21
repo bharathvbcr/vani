@@ -44,22 +44,15 @@
       "description": "Fetched public job postings, user-entered saved/applied/hidden marks, motivation notes for 'Why this company?' drafts, and per-job resume PDFs.",
       "storageLocation": "Local Vani state directory (~/Library/Application Support/Vani/state) and config (~/Library/Application Support/Vani/config.json)",
       "sharedExternally": "Job descriptions and motivation notes are sent only to the configured AI provider when you run triage, Draft, or Suggest."
-    },
-    {
-      "id": "signin_credentials",
-      "name": "Portal Sign-In Credentials (Opt-In, Isolated)",
-      "description": "Optional user-configured portal email/username and password keyed strictly by exact page origin for one-click sign-in fill. Never auto-captured from web pages, never imported or exported with the answer bank, and never submitted automatically.",
-      "storageLocation": "Isolated AES-256-GCM encrypted entry in chrome.storage.local (key: vaniSigninCreds), unlocked per session via chrome.storage.session (key: vaniSigninSessionKey). Never written to vaniBank or bank.json.",
-      "sharedExternally": "Never sent off-device or to any AI model, fill report, or activity log."
     }
   ],
   "localStoragePaths": [
     {
       "id": "chrome_storage_local",
       "surface": "Browser extension (browser-only installs)",
-      "path": "chrome.storage.local (keys: vaniBank, vaniBankMerged, vaniVaultPref, vaniSigninCreds, vaniSigninRevoked); chrome.storage.session (vaniVaultSessionKey, vaniSigninSessionKey, only while unlocked)",
-      "format": "Plaintext JSON by default for vaniBank, protected at rest by OS disk encryption (e.g. FileVault) and isolated from other browser extensions. Optional browser vault: when you enable it in Settings, vaniBank is stored as AES-256-GCM ciphertext under a key derived from your passphrase (PBKDF2-SHA256, 310,000 iterations). Optional portal sign-in credentials (vaniSigninCreds) are always stored as isolated AES-256-GCM ciphertext under a passphrase-derived key (PBKDF2-SHA256, 310,000 iterations) and never in plaintext or bank.json. Unlocked session keys are held only in chrome.storage.session, which the browser clears when it quits, and never in chrome.storage.local. A forgotten passphrase cannot be recovered; Reset deletes only the encrypted copy.",
-      "retention": "Stored locally in the browser profile until cleared by the user or (for vaniBank only) migrated to the Vani Apply Mac app (upon first successful native-host contact, answers merge into bank.json and are removed from chrome.storage.local; vaniSigninCreds is never migrated to bank.json)."
+      "path": "chrome.storage.local (keys: vaniBank, vaniBankMerged, vaniVaultPref); chrome.storage.session (vaniVaultSessionKey, only while an encrypted vault is unlocked)",
+      "format": "Plaintext JSON by default, protected at rest by OS disk encryption (e.g. FileVault) and isolated from other browser extensions. Optional browser vault: when you enable it in Settings, vaniBank is stored as AES-256-GCM ciphertext under a key derived from your passphrase (PBKDF2-SHA256, 310,000 iterations); the unlocked key is held only in chrome.storage.session, which the browser clears when it quits, and never in chrome.storage.local. A forgotten passphrase cannot be recovered; Reset deletes only the encrypted copy.",
+      "retention": "Stored locally in the browser profile until cleared by the user or migrated to the Vani Apply Mac app (upon first successful native-host contact, answers merge into bank.json and are removed from chrome.storage.local)."
     },
     {
       "id": "app_group_bank",
@@ -91,7 +84,7 @@
     }
   ],
   "secretExclusionRules": [
-    "Passwords and password-typed inputs are never auto-captured from web pages, imported or exported with the answer bank, saved in vaniBank or bank.json, included in fill reports or activity logs, or sent to any model. Optional user-configured portal sign-in credentials are kept only in an isolated AES-256-GCM encrypted local browser store (vaniSigninCreds), keyed by exact page origin, and filled only on an explicit one-click user action without submitting the form.",
+    "Passwords and password-typed inputs are never captured, imported, saved, filled, or sent to any model.",
     "Payment card numbers, CVV/CVC codes, expiry dates, bank account numbers, routing numbers, and IBANs are refused on every write path (capture, put, import, manual add).",
     "Government IDs (Social Security Numbers, tax IDs, passport numbers, driver's license numbers) and dates of birth are refused on every write path.",
     "Security questions, one-time passcodes (OTP/2FA), and CAPTCHAs are never stored or filled.",
@@ -208,7 +201,9 @@
     "https://jobs.ashbyhq.com/*",
     "https://*.myworkdayjobs.com/*",
     "https://*.myworkdaysite.com/*",
-    "https://jobs.smartrecruiters.com/*",
+    "https://*.workday.com/*",
+    "https://*.myworkday.com/*",
+    "https://*.smartrecruiters.com/*",
     "https://apply.workable.com/*",
     "https://*.icims.com/*",
     "https://*.bamboohr.com/*",
@@ -218,7 +213,14 @@
     "https://*.sapsf.com/*",
     "https://*.sapsf.eu/*",
     "https://*.taleo.net/*",
-    "https://*.rippling-ats.com/*"
+    "https://*.oraclecloud.com/*",
+    "https://*.rippling-ats.com/*",
+    "https://ats.rippling.com/*",
+    "https://www.linkedin.com/*",
+    "https://smartapply.indeed.com/*"
+  ],
+  "extensionOptionalHostPermissions": [
+    "https://*/*"
   ],
   "atsAndJobBoardPlatforms": [
     {

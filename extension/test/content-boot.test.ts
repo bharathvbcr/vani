@@ -347,7 +347,8 @@ describe("background bootContent handler", () => {
 });
 
 describe("manifest bootstrap invariants", () => {
-  test("content_scripts uses content-boot.js and host_permissions matches the exact 20 recruiting ATS hosts", () => {
+  test("content_scripts uses content-boot.js and host_permissions matches the canonical ATS hosts", async () => {
+    const { OPTIONAL_HOST_PATTERNS, STATIC_HOST_PATTERNS } = await import("../src/hostregistry");
     const manifest = JSON.parse(readFileSync(join(import.meta.dir, "../static/manifest.json"), "utf8")) as {
       host_permissions: string[];
       optional_host_permissions?: string[];
@@ -358,23 +359,8 @@ describe("manifest bootstrap invariants", () => {
     expect(cs.js).toEqual(["content-boot.js"]);
     expect(cs.run_at).toBe("document_idle");
     expect(cs.all_frames).toBe(true);
-    expect(cs.matches.length).toBe(20); // 18 prior ATS hosts plus dedicated recruiting hosts (*.taleo.net, *.rippling-ats.com)
+    expect(cs.matches).toEqual([...STATIC_HOST_PATTERNS]);
     expect(manifest.host_permissions).toEqual(cs.matches);
-    for (const required of ["https://*.taleo.net/*", "https://*.rippling-ats.com/*"]) {
-      expect(manifest.host_permissions).toContain(required);
-      expect(cs.matches).toContain(required);
-    }
-    expect(manifest.optional_host_permissions).toBeUndefined();
-    for (const disallowed of [
-      "https://*/*",
-      "<all_urls>",
-      "http://*/*",
-      "https://*.myworkday.com/*",
-      "https://*.rippling.com/*",
-      "https://*.oraclecloud.com/*",
-    ]) {
-      expect(manifest.host_permissions).not.toContain(disallowed);
-      expect(cs.matches).not.toContain(disallowed);
-    }
+    expect(manifest.optional_host_permissions).toEqual([...OPTIONAL_HOST_PATTERNS]);
   });
 });

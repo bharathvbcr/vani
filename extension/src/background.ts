@@ -35,6 +35,7 @@ import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimil
 import { createDrafter, draftHelp } from "./draft";
 import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey, postingKey } from "./applied";
 import { classifyHost } from "./jobsites";
+import { reconcileDynamicHostScripts } from "./customhosts";
 import { parseFindRow } from "./jobrow";
 import { createFindCache } from "./jobfind";
 import { checkResumeFile, checkResumeName, legacyResumeInfo, resumeKey, reuseLegacyResume, runResume } from "./resume";
@@ -2334,3 +2335,13 @@ chrome.runtime.onMessage.addListener((raw, sender, sendResponse) => {
 chrome.commands.onCommand.addListener(command => {
   if (command === "fill-form") void fillActiveTab().catch(() => undefined);
 });
+
+// Keep dynamically registered content-boot.js scripts in sync with browser-granted custom origins.
+const syncCustomHostScripts = (): void => {
+  void reconcileDynamicHostScripts().catch(() => undefined);
+};
+syncCustomHostScripts();
+chrome.runtime.onStartup?.addListener(syncCustomHostScripts);
+chrome.runtime.onInstalled?.addListener(syncCustomHostScripts);
+chrome.permissions?.onRemoved?.addListener(syncCustomHostScripts);
+chrome.permissions?.onAdded?.addListener(syncCustomHostScripts);

@@ -19,6 +19,7 @@
 
 import { AGGREGATOR_JOB_SITE_DOMAINS, INDEED_DOMAINS, UNSUPPORTED_SAVE_DOMAINS } from "./aggregator_hosts_gen";
 import { isWorkdaySharedHost } from "./applied";
+import { ATS_HOST_DOMAINS, type AtsHostKind } from "./hostregistry";
 import { DEFAULT_PROFILE, type UserTargetProfile } from "./relevance";
 
 export { INDEED_DOMAINS };
@@ -51,33 +52,13 @@ const MAX_SLUG_CHARS = 100;
 const SITE_DOMAINS: Record<JobSite, readonly string[]> = AGGREGATOR_JOB_SITE_DOMAINS;
 
 export type ClassifiedHost =
-  | "workday"
-  | "greenhouse"
-  | "lever"
-  | "ashby"
-  | "smartrecruiters"
-  | "taleo"
-  | "icims"
-  | "bamboohr"
-  | "rippling"
-  | "successfactors"
+  | AtsHostKind
   | "linkedin"
   | "indeed"
   | "glassdoor"
   | "naukri";
 
-const ATS_DOMAINS: ReadonlyArray<readonly [ClassifiedHost, readonly string[]]> = [
-  ["workday", ["myworkdayjobs.com", "workday.com", "myworkday.com"]],
-  ["greenhouse", ["greenhouse.io"]],
-  ["lever", ["lever.co"]],
-  ["ashby", ["ashbyhq.com"]],
-  ["smartrecruiters", ["smartrecruiters.com"]],
-  ["taleo", ["taleo.net", "oraclecloud.com"]],
-  ["icims", ["icims.com"]],
-  ["bamboohr", ["bamboohr.com"]],
-  ["rippling", ["rippling-ats.com", "rippling.com"]],
-  ["successfactors", ["successfactors.com", "successfactors.eu", "sapsf.com", "sapsf.eu"]],
-];
+const ATS_DOMAINS: ReadonlyArray<readonly [ClassifiedHost, readonly string[]]> = ATS_HOST_DOMAINS;
 
 function normHost(host: string): string {
   return host.trim().toLowerCase().replace(/\.$/, "");
