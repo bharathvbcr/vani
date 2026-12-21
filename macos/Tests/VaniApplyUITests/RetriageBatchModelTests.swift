@@ -262,7 +262,7 @@ final class RetriageBatchModelTests: XCTestCase {
 
         XCTAssertEqual(announcements.count, 3)
         XCTAssertEqual(announcements[0], "Asking Vani what reading 2 roles would cost.")
-        XCTAssertEqual(announcements[1], "Starting Sonnet re-triage for 1 role.")
-        XCTAssertTrue(announcements[2].contains("Sonnet read 1 of 1 role"), announcements[2])
+        XCTAssertEqual(announcements[1], "Asking claude-sonnet-5-5 to re-triage 1 role.")
+        XCTAssertTrue(announcements[2].contains("The triage model read 1 of 1 role"), announcements[2])
     }
 }

@@ -390,7 +390,7 @@ final class RetriageBatchPresentationTests: XCTestCase {
         let spent = planJSON.replacingOccurrences(of: #""cap_reached":false,"postings":3"#, with: #""cap_reached":true,"postings":3"#)
         let b = RetriageBatchPresentation.confirmation(for: try plan(spent), skipRead: false, locale: en)
         XCTAssertFalse(b.canConfirm)
-        XCTAssertEqual(b.blockedReason?.contains("daily cap is spent"), true)
+        XCTAssertEqual(b.blockedReason?.contains("daily language-model cap is spent"), true)
     }
 
     /// The fixture asks gh:a:1 (no reading), gh:a:2 (current) and gh:a:3 (stale): only gh:a:1 needs a

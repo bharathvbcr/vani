@@ -210,14 +210,6 @@ public struct ModelChoices: Decodable, Equatable, Sendable {
             inputNanoUSD = try c.decodeIfPresent(Int64.self, forKey: .inputNanoUSD) ?? 0
             outputNanoUSD = try c.decodeIfPresent(Int64.self, forKey: .outputNanoUSD) ?? 0
             choices = try c.decode([LLMProvider].self, forKey: .choices)
-        }
-
-        public init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            provider = try c.decode(String.self, forKey: .provider)
-            model = try c.decode(String.self, forKey: .model)
-            triageModel = try c.decode(String.self, forKey: .triageModel)
-            choices = try c.decode([LLMProvider].self, forKey: .choices)
             readiness = try c.decodeIfPresent(AIReadiness.self, forKey: .readiness)
         }
     }
