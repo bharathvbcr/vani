@@ -1,13 +1,22 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
+	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 	"github.com/bharathvbcr/decide"
@@ -192,7 +201,8 @@ func TestSlotFilterAsksNothingWhenNoSlotIsKept(t *testing.T) {
 }
 
 // The wiring: promoted slots put a Lappi chain instance first and leave a
-// Lappi shadow on the other slots; the shadow is the second client.
+// Lappi shadow on the other slots; the shadow is the second client. LLM is
+// never appended to the Stage 1 chain even when configured.
 func TestPrimarySlotsWiring(t *testing.T) {
 	clearKeys(t)
 	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
@@ -210,7 +220,7 @@ func TestPrimarySlotsWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt := r.Triager.(*jdtriage.Triager).D.(*decide.Router)
-	if got := strings.Join(rt.Backends(), ","); got != "lappi,llm" || rt.Shadow == nil || rt.Shadow.Name() != "lappi" {
+	if got := strings.Join(rt.Backends(), ","); got != "lappi" || rt.Shadow == nil || rt.Shadow.Name() != "lappi" {
 		t.Fatalf("chain %q shadow %v", got, rt.Shadow)
 	}
 	// Both are filtered: the chain instance reads only promoted slots (and
@@ -221,5 +231,160 @@ func TestPrimarySlotsWiring(t *testing.T) {
 	}
 	if rd := a.Slots[promoted[0]]; rd.Reading != decide.NotAsked {
 		t.Errorf("shadow read the promoted slot: %+v", rd)
+	}
+}
+
+// fakeLappiAgent listens on a short Unix socket and answers each routed Lappi
+// triage slot with its first option (or abstains when abstain[slot] is true).
+func fakeLappiAgent(t *testing.T, abstain map[string]bool) (string, *atomic.Int64) {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "vl-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "l.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	firstOpt := map[string]string{}
+	for _, s := range jdtriage.Slots {
+		firstOpt[s.Name] = s.Options[0].Value
+	}
+	var calls atomic.Int64
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				line, err := bufio.NewReader(conn).ReadBytes('\n')
+				if err != nil {
+					return
+				}
+				var req struct {
+					Slots []struct {
+						Name string `json:"name"`
+					} `json:"slots"`
+				}
+				if json.Unmarshal(line, &req) != nil || len(req.Slots) != 1 {
+					return
+				}
+				calls.Add(1)
+				name := req.Slots[0].Name
+				var out string
+				if abstain[name] {
+					out = `{"status":"ok","schema_version":1,"backend":"qd-metal/test","degraded":false,"slots":{"` + name + `":{"value":null,"conformal_set":null,"score":0.01,"noul":true,"degraded":false}}}`
+				} else {
+					v := firstOpt[name]
+					out = `{"status":"ok","schema_version":1,"backend":"qd-metal/test","degraded":false,"slots":{"` + name + `":{"value":"` + v + `","conformal_set":["` + v + `"],"score":0.9,"noul":false,"degraded":false}}}`
+				}
+				_, _ = conn.Write([]byte(out + "\n"))
+			}()
+		}
+	}()
+	return sock, &calls
+}
+
+// lappiPrimaryConfig returns a valid config whose Stage 1 triage backend is
+// Lappi on sock (no OpenRouter, no LLM).
+func lappiPrimaryConfig(t *testing.T, sock string) config.Config {
+	t.Helper()
+	clearKeys(t)
+	cfg := config.Default()
+	cfg.Decide.OpenRouterModel = ""
+	cfg.LLM = config.LLM{}
+	cfg.Decide.Lappi = &config.Lappi{Socket: sock, Primary: true}
+	cfg.Watchlist = nil
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+// With both decide.openrouter_model and llm.provider configured, retiring
+// OpenRouter on a promoted slot via decide.lappi.primary_slots makes zero
+// llmbackend calls even when Lappi abstains or is down, and DropPolicy.Evaluate
+// returns Unsure (Rule 7).
+func TestPrimarySlotsAbstentionAndOutageLeaveSlotUnsureWithZeroLLMCalls(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		abstain     bool
+		wantReading decide.Reading
+	}{
+		{"lappi abstains", true, decide.Abstained},
+		{"lappi down", false, decide.Unavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := anthropicConfig(t)
+			t.Setenv("OPENROUTER_API_KEY", "test-not-a-real-key")
+			cfg.Decide.OpenRouterModel = "liquid/d1-ultra"
+			promoted := []string{"role_fit"}
+			sock := fakepath.Abs("/tmp/vani-test-no-agent-primary-slots.sock")
+			if tc.abstain {
+				sock, _ = fakeLappiAgent(t, map[string]bool{"role_fit": true})
+			}
+			cfg.Decide.Lappi = &config.Lappi{Socket: sock, PrimarySlots: promoted}
+			cfg.DropRules = []config.DropRule{{Slot: "role_fit", Values: []string{"mismatch_domain"}, MinOpenRouterProb: 0.9}}
+			if err := cfg.Validate(); err != nil {
+				t.Fatal(err)
+			}
+
+			jev := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(jevAt(nil)))
+			}))
+			t.Cleanup(jev.Close)
+			claudeURL, claudeBodies := sseMessages(t, triageReply(nil))
+			t.Setenv("ANTHROPIC_BASE_URL", claudeURL)
+
+			stateDir := t.TempDir()
+			led, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = led.Close() })
+			if err := led.Append(context.Background(), liveEvent("gh:acme:1")); err != nil {
+				t.Fatal(err)
+			}
+			w := &wired{cfg: cfg, stateDir: stateDir, led: led, warn: &bytes.Buffer{}, backendErrs: newBackendErrors()}
+			r, err := w.runner(context.Background(), rewriteDoer{jev})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt := r.Triager.(*jdtriage.Triager).D.(*decide.Router)
+			if got := strings.Join(rt.Backends(), ","); got != "lappi,d1-ultra" {
+				t.Fatalf("Stage 1 chain = %q, want lappi,d1-ultra (no llm)", got)
+			}
+			ans, err := r.Triager.Triage(context.Background(), *liveEvent("gh:acme:1").Posting)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status, reason := r.Policy.Evaluate(ans); status != posting.Unsure {
+				t.Fatalf("DropPolicy.Evaluate = %s (%q), want unsure (Rule 7)", status, reason)
+			}
+			if n := len(*claudeBodies); n != 0 {
+				t.Fatalf("%d llmbackend request(s) made during Triage, want 0", n)
+			}
+			if err := r.Advance(context.Background(), "gh:acme:1"); err != nil {
+				t.Fatal(err)
+			}
+			if n := len(*claudeBodies); n != 0 {
+				t.Fatalf("%d llmbackend request(s) made during Advance, want 0", n)
+			}
+			rec, ok := led.Get("gh:acme:1")
+			if !ok {
+				t.Fatal("missing record")
+			}
+			if rec.Status == posting.Dropped {
+				t.Fatalf("status = %s, must stay kept (Rule 7); annotations = %v", rec.Status, rec.Annotations)
+			}
+			if got := rec.Annotations["triage.role_fit.reading"]; got != string(tc.wantReading) {
+				t.Fatalf("role_fit reading = %q, want %q", got, string(tc.wantReading))
+			}
+		})
 	}
 }

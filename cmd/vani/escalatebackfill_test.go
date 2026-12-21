@@ -460,9 +460,8 @@ func bfWired(t *testing.T, l *ledger.File, mut func(*config.Config)) (*wired, *p
 	}
 	f := &escFake{reply: answerWith(lastOption)}
 	e := escalatorFor(t, f, 0.5, 100)
-	w := &wired{cfg: cfg, stateDir: t.TempDir(), led: l, warn: &strings.Builder{}}
+	w := &wired{cfg: cfg, stateDir: t.TempDir(), led: l, warn: &strings.Builder{}, escalator: e}
 	r := bfRunner(l)
-	r.Triager = &jdtriage.Triager{D: e}
 	return w, r, f, e
 }
 
@@ -588,7 +587,7 @@ func TestEscalateBackfillStageNotRun(t *testing.T) {
 
 	// On, but the run built no escalator (llm disabled): the record says it did not run.
 	w, r, f, _ = bfWired(t, l, nil)
-	r.Triager = &jdtriage.Triager{D: &primaryStub{}}
+	w.escalator = nil
 	w.escalateBackfill(context.Background(), r)
 	if rep := w.runReport().EscalateBackfill; rep == nil || !strings.Contains(rep.Note, "not run") || rep.Slots != 0 || f.calls.Load() != 0 {
 		t.Fatalf("no tier: %+v", rep)
@@ -601,8 +600,10 @@ func TestEscalateBackfillStageNotRun(t *testing.T) {
 		t.Fatalf("no ledger: %+v", rep)
 	}
 	// A nil runner is no tier.
-	if escalatorOf(nil) != nil {
-		t.Fatal("a nil runner has an escalator")
+	w, _, f, _ = bfWired(t, l, nil)
+	w.escalateBackfill(context.Background(), nil)
+	if rep := w.runReport().EscalateBackfill; rep == nil || !strings.Contains(rep.Note, "not run") || f.calls.Load() != 0 {
+		t.Fatalf("nil runner: %+v", rep)
 	}
 }
 

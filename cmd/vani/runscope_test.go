@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/jobview"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
@@ -310,11 +311,10 @@ func pendingKeys(t *testing.T, args ...string) []string {
 // scope, and `runs show` says it.
 func TestScopedRunTriagesOnlyTheScope(t *testing.T) {
 	cfgPath, stateDir := setup(t)
-	if err := config.Save(cfgPath, anthropicConfig(t)); err != nil {
+	sock, calls := fakeLappiAgent(t, nil)
+	if err := config.Save(cfgPath, lappiPrimaryConfig(t, sock)); err != nil {
 		t.Fatal(err)
 	}
-	srvURL, bodies := sseMessages(t, triageReply(nil))
-	t.Setenv("ANTHROPIC_BASE_URL", srvURL)
 	seedScopeLedger(t, stateDir)
 
 	scope := []string{"--company", "acme,initech", "--state", "texas"}
@@ -335,8 +335,8 @@ func TestScopedRunTriagesOnlyTheScope(t *testing.T) {
 	if !slices.Equal(advanced, preview) {
 		t.Errorf("the run advanced %v, the preview listed %v (statuses %v)\nstderr: %s", advanced, preview, st, stderr)
 	}
-	if len(*bodies) != len(preview) {
-		t.Errorf("%d requests reached the model, want %d", len(*bodies), len(preview))
+	if got := calls.Load(); got != int64(len(preview)*len(jdtriage.Families)) {
+		t.Errorf("%d requests reached Lappi, want %d", got, len(preview)*len(jdtriage.Families))
 	}
 	r := lastRecord(t, stateDir)
 	if r.Options == nil || !slices.Equal(r.Options.Companies, []string{"acme", "initech"}) || !slices.Equal(r.Options.States, []string{"TX"}) {
@@ -357,10 +357,10 @@ func TestScopedRunTriagesOnlyTheScope(t *testing.T) {
 		t.Errorf("still awaiting triage: %v", left)
 	}
 	// --remote alone takes the remote one.
-	*bodies = nil
+	calls.Store(0)
 	mustCode(t, 0, "run-once", "--no-digest", "--remote")
-	if st := statuses(t, stateDir); st["gh:globex:1"] == posting.Live || st["gh:acme:2"] != posting.Live || len(*bodies) != 1 {
-		t.Errorf("--remote: statuses %v, %d requests", st, len(*bodies))
+	if st := statuses(t, stateDir); st["gh:globex:1"] == posting.Live || st["gh:acme:2"] != posting.Live || calls.Load() != int64(len(jdtriage.Families)) {
+		t.Errorf("--remote: statuses %v, %d requests", st, calls.Load())
 	}
 }
 
@@ -369,16 +369,15 @@ func TestScopedRunTriagesOnlyTheScope(t *testing.T) {
 // waiting, so a misspelt name does not pass for "nothing to do".
 func TestScopedRunWarnsWhenNothingIsInScope(t *testing.T) {
 	cfgPath, stateDir := setup(t)
-	if err := config.Save(cfgPath, anthropicConfig(t)); err != nil {
+	sock, calls := fakeLappiAgent(t, nil)
+	if err := config.Save(cfgPath, lappiPrimaryConfig(t, sock)); err != nil {
 		t.Fatal(err)
 	}
-	srvURL, bodies := sseMessages(t, triageReply(nil))
-	t.Setenv("ANTHROPIC_BASE_URL", srvURL)
 	seedScopeLedger(t, stateDir)
 
 	_, stderr := mustCode(t, 0, "run-once", "--no-digest", "--company", "Acme Inc")
-	if len(*bodies) != 0 {
-		t.Errorf("%d requests reached the model", len(*bodies))
+	if calls.Load() != 0 {
+		t.Errorf("%d requests reached the model", calls.Load())
 	}
 	if !strings.Contains(stderr, "advance scope (postings at acme inc): no posting waiting") {
 		t.Errorf("no warning for an empty scope:\n%s", stderr)
