@@ -29,7 +29,9 @@
     "https://*.successfactors.com/*",
     "https://*.successfactors.eu/*",
     "https://*.sapsf.com/*",
-    "https://*.sapsf.eu/*"
+    "https://*.sapsf.eu/*",
+    "https://*.taleo.net/*",
+    "https://*.rippling-ats.com/*"
   ],
   "action": {
     "default_popup": "popup.html",
@@ -67,7 +69,9 @@
         "https://*.successfactors.com/*",
         "https://*.successfactors.eu/*",
         "https://*.sapsf.com/*",
-        "https://*.sapsf.eu/*"
+        "https://*.sapsf.eu/*",
+        "https://*.taleo.net/*",
+        "https://*.rippling-ats.com/*"
       ],
       "js": ["content-boot.js"],
       "run_at": "document_idle",

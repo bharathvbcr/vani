@@ -347,9 +347,10 @@ describe("background bootContent handler", () => {
 });
 
 describe("manifest bootstrap invariants", () => {
-  test("content_scripts uses content-boot.js and host_permissions matches the exact ATS hosts", () => {
+  test("content_scripts uses content-boot.js and host_permissions matches the exact 20 recruiting ATS hosts", () => {
     const manifest = JSON.parse(readFileSync(join(import.meta.dir, "../static/manifest.json"), "utf8")) as {
       host_permissions: string[];
+      optional_host_permissions?: string[];
       content_scripts: Array<{ matches: string[]; js: string[]; run_at: string; all_frames: boolean }>;
     };
     expect(manifest.content_scripts.length).toBe(1);
@@ -357,7 +358,23 @@ describe("manifest bootstrap invariants", () => {
     expect(cs.js).toEqual(["content-boot.js"]);
     expect(cs.run_at).toBe("document_idle");
     expect(cs.all_frames).toBe(true);
-    expect(cs.matches.length).toBe(18); // the 12 original ATS hosts plus EU Greenhouse and SuccessFactors (#147)
+    expect(cs.matches.length).toBe(20); // 18 prior ATS hosts plus dedicated recruiting hosts (*.taleo.net, *.rippling-ats.com)
     expect(manifest.host_permissions).toEqual(cs.matches);
+    for (const required of ["https://*.taleo.net/*", "https://*.rippling-ats.com/*"]) {
+      expect(manifest.host_permissions).toContain(required);
+      expect(cs.matches).toContain(required);
+    }
+    expect(manifest.optional_host_permissions).toBeUndefined();
+    for (const disallowed of [
+      "https://*/*",
+      "<all_urls>",
+      "http://*/*",
+      "https://*.myworkday.com/*",
+      "https://*.rippling.com/*",
+      "https://*.oraclecloud.com/*",
+    ]) {
+      expect(manifest.host_permissions).not.toContain(disallowed);
+      expect(cs.matches).not.toContain(disallowed);
+    }
   });
 });

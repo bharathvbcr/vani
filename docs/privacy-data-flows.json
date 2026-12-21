@@ -209,7 +209,9 @@
     "https://*.successfactors.com/*",
     "https://*.successfactors.eu/*",
     "https://*.sapsf.com/*",
-    "https://*.sapsf.eu/*"
+    "https://*.sapsf.eu/*",
+    "https://*.taleo.net/*",
+    "https://*.rippling-ats.com/*"
   ],
   "atsAndJobBoardPlatforms": [
     {
