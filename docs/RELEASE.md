@@ -15,13 +15,45 @@ of the app is not cut until this check is deliberately changed.
 - **No notarization.** Nothing is submitted to Apple and nothing is stapled. Gatekeeper therefore does
   not recognise the app: on first open, right-click `Vani Apply.app`, choose Open, then Open again.
   (Downloads carry a quarantine flag; the right-click Open is what clears it for this app.)
-- **Assets.** `Vani-Apply-vX.Y.Z.zip` (the signed app, made with `ditto`), `vani-vX.Y.Z-darwin-arm64.zip`
-  (the same stamped, signed `vani` binary the app embeds) and `SHA256SUMS`. No SBOM, no workflow, no
-  updater: no client checks for updates, so publishing offers nothing to anyone automatically.
+- **Assets.**
+  - **Automated CI releases (`.goreleaser.yaml` + `.github/workflows/release.yml`):** Tagging `vX.Y.Z`
+    builds and publishes cross-platform CLI archives (`vani-vX.Y.Z-{darwin,linux}-{amd64,arm64}.zip` and
+    `rkb-vX.Y.Z-{darwin,linux}-{amd64,arm64}.zip`, each containing `LICENSE` and `NOTICE`),
+    `dist-chrome-store.zip` (Chrome Web Store bundle), `SHA256SUMS`, Syft SBOMs (`.spdx.json` and
+    `.cdx.json` for every CLI archive), and SLSA build provenance attestations via
+    `actions/attest-build-provenance`. No updater: no client checks for updates automatically.
+  - **Local signed macOS app (`scripts/release.sh`):** Remains local-only on macOS so no Apple signing
+    identities or secrets are needed in GitHub Actions. Produces `Vani-Apply-vX.Y.Z.zip` (the signed app,
+    made with `ditto`), `vani-vX.Y.Z-darwin-arm64.zip` (the same stamped, signed `vani` binary the app
+    embeds), and a local `SHA256SUMS`.
 - **Version.** `vMAJOR.MINOR.PATCH`, equal to `CFBundleShortVersionString` in
-  `macos/Support/App-Info.plist`; `vani version` prints it (`dev` for an unstamped build).
+  `macos/Support/App-Info.plist` (and in agreement with `macos/Support/Extension-Info.plist` and
+  `extension/static/manifest.json`); `vani version` and `rkb version` print it (`dev` for an unstamped
+  build).
 
-## Cut a release
+## Automated CLI & extension releases (GoReleaser)
+
+`.goreleaser.yaml` and `.github/workflows/release.yml` automate cross-platform CLI and Chrome Web Store
+extension releases without requiring Apple signing credentials:
+
+1. **PR validation:** Pull requests touching `.goreleaser.yaml`, `.github/workflows/release.yml`, notice
+   files, or version manifests run `goreleaser check` and verify that the release footer still carries
+   every Required Notice line from `scripts/compliance.sh required-notices`.
+2. **Snapshot dry-run:** Dispatch `.github/workflows/release.yml` manually (`workflow_dispatch`) to run
+   `goreleaser release --snapshot --clean`. This validates version agreement (`extension/test/version-agree.test.ts`),
+   bootstraps sibling checkouts (`scripts/bootstrap.sh --no-build --no-init`), builds
+   `extension/dist-chrome-store.zip`, cross-compiles `vani` and `rkb` (`GOWORK=off`) for `darwin/arm64`,
+   `darwin/amd64`, `linux/amd64`, and `linux/arm64`, verifies stamped `vani version` and `rkb version`
+   outputs on Linux, generates `SHA256SUMS` and Syft SPDX/CycloneDX SBOMs, and runs
+   `scripts/compliance.sh verify-zip` and `verify-store-extension` without publishing.
+3. **Publishing a tag:** Bump the marketing version across `App-Info.plist`, `Extension-Info.plist`, and
+   `extension/static/manifest.json`, merge to `main`, and push an annotated `vX.Y.Z` tag. GitHub Actions
+   runs `goreleaser release --clean` and attaches SLSA build provenance attestations for all archives,
+   `dist-chrome-store.zip`, and `SHA256SUMS`.
+4. **Verifying downloads:** Verify checksums with `shasum -a 256 -c SHA256SUMS` (or `sha256sum -c SHA256SUMS`)
+   and verify SLSA provenance with `gh attestation verify <artifact> --repo bharathvbcr/vani`.
+
+## Cut a local signed macOS app release (`scripts/release.sh`)
 
 1. Bump the marketing version (`App-Info.plist`, `Extension-Info.plist`, `extension/static/manifest.json`)
    and merge to `main`. **Push `main` yourself**: the script requires HEAD to equal `origin/main`.

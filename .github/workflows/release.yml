@@ -1,0 +1,170 @@
+# Declarative cross-platform release pipeline driven by GoReleaser (OSS):
+# - Pull requests touching release config/manifests run `goreleaser check` and verify Required Notice
+#   lines in the release footer to catch config drift before tagging.
+# - `workflow_dispatch` runs `goreleaser release --snapshot --clean` as a full dry-run without publishing.
+# - `vX.Y.Z` tag pushes publish cross-platform `vani` and `rkb` CLI zips, `dist-chrome-store.zip`,
+#   `SHA256SUMS`, Syft SPDX + CycloneDX SBOMs, and SLSA build provenance attestations.
+# Signed macOS app packaging (`Vani-Apply-vX.Y.Z.zip`) remains local via scripts/release.sh.
+name: release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".goreleaser.yaml"
+      - ".github/workflows/release.yml"
+      - "scripts/compliance.sh"
+      - "scripts/bootstrap.sh"
+      - "scripts/deps.lock"
+      - "LICENSE"
+      - "NOTICE"
+      - "macos/Support/App-Info.plist"
+      - "macos/Support/Extension-Info.plist"
+      - "extension/static/manifest.json"
+      - "extension/build.ts"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate .goreleaser.yaml
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: check
+
+      - name: Verify release footer carries Required Notice lines
+        run: |
+          python3 -c '
+          import sys
+          lines = open(".goreleaser.yaml", encoding="utf-8").read().splitlines()
+          out, in_footer = [], False
+          for line in lines:
+              if in_footer:
+                  if line.startswith("    ") or line == "":
+                      out.append(line[4:] if line.startswith("    ") else "")
+                  else:
+                      break
+              elif line.strip() == "footer: |":
+                  in_footer = True
+          if not out:
+              sys.exit("release.footer not found in .goreleaser.yaml")
+          open("/tmp/goreleaser-footer.md", "w", encoding="utf-8").write("\n".join(out) + "\n")
+          '
+          bash scripts/compliance.sh verify-notes /tmp/goreleaser-footer.md
+
+  release:
+    needs: check
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VANI_NO_KEYCHAIN: "1"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - name: Download Syft for SBOM generation
+        id: syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+
+      - name: Add Syft to PATH
+        run: |
+          SYFT_DIR="$(dirname "${{ steps.syft.outputs.cmd }}")"
+          echo "$SYFT_DIR" >> "$GITHUB_PATH"
+          "${{ steps.syft.outputs.cmd }}" version
+
+      - name: Verify tag matches manifest version
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          MANIFEST_VERSION="$(jq -r '.version' extension/static/manifest.json)"
+          if [ "v${MANIFEST_VERSION}" != "${GITHUB_REF_NAME}" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match extension/static/manifest.json version v${MANIFEST_VERSION}" >&2
+            exit 1
+          fi
+          echo "tag ${GITHUB_REF_NAME} matches manifest version v${MANIFEST_VERSION}"
+
+      - name: Run GoReleaser (snapshot dry-run)
+        if: github.event_name == 'workflow_dispatch'
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --snapshot --clean
+
+      - name: Run GoReleaser (tag release)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify CLI archives, store extension, checksums, and SBOMs
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          zips=(dist/*.zip)
+          if [ "${#zips[@]}" -ne 8 ]; then
+            echo "expected 8 CLI zip archives in dist/, found ${#zips[@]}" >&2
+            ls -la dist/ >&2
+            exit 1
+          fi
+          for z in "${zips[@]}"; do
+            bash scripts/compliance.sh verify-zip "$z"
+            for ext in spdx.json cdx.json; do
+              if [ ! -s "${z}.${ext}" ]; then
+                echo "missing or empty SBOM ${z}.${ext}" >&2
+                exit 1
+              fi
+            done
+          done
+          bash scripts/compliance.sh verify-store-extension
+          if [ ! -s dist/SHA256SUMS ]; then
+            echo "missing or empty dist/SHA256SUMS" >&2
+            exit 1
+          fi
+          echo "verified ${#zips[@]} CLI zips, 16 SBOMs, dist-chrome-store.zip, and dist/SHA256SUMS"
+
+      - name: Attest build provenance
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.zip
+            dist/SHA256SUMS
+            extension/dist-chrome-store.zip

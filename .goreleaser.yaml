@@ -1,0 +1,144 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+version: 2
+
+project_name: vani
+
+before:
+  hooks:
+    - bun test extension/test/version-agree.test.ts
+    - scripts/bootstrap.sh --no-build --no-init
+    - bun run extension/build.ts --store
+    - bash scripts/compliance.sh verify-store-extension
+
+builds:
+  - id: vani
+    main: ./cmd/vani
+    binary: vani
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{.Tag}}
+    hooks:
+      post:
+        - >-
+          sh -c 'if [ "{{ .Os }}" = "linux" ] && [ "{{ .Arch }}" = "amd64" ]; then
+          got="$("{{ abs .Path }}" version)";
+          expected="vani {{ .Tag }}";
+          if [ "$got" != "$expected" ]; then
+            echo "vani version mismatch: got \"$got\", want \"$expected\"" >&2;
+            exit 1;
+          fi;
+          echo "verified $got";
+          fi'
+
+  - id: rkb
+    dir: rkb
+    main: .
+    binary: rkb
+    env:
+      - GOWORK=off
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{.Tag}}
+    hooks:
+      post:
+        - >-
+          sh -c 'if [ "{{ .Os }}" = "linux" ] && [ "{{ .Arch }}" = "amd64" ]; then
+          got="$("{{ abs .Path }}" version)";
+          expected="rkb {{ .Tag }}";
+          if [ "$got" != "$expected" ]; then
+            echo "rkb version mismatch: got \"$got\", want \"$expected\"" >&2;
+            exit 1;
+          fi;
+          echo "verified $got";
+          fi'
+
+archives:
+  - id: vani
+    ids:
+      - vani
+    formats:
+      - zip
+    name_template: "vani-v{{ .Version }}-{{ .Os }}-{{ .Arch }}"
+    files:
+      - LICENSE
+      - NOTICE
+
+  - id: rkb
+    ids:
+      - rkb
+    formats:
+      - zip
+    name_template: "rkb-v{{ .Version }}-{{ .Os }}-{{ .Arch }}"
+    files:
+      - LICENSE
+      - NOTICE
+
+checksum:
+  name_template: "SHA256SUMS"
+  algorithm: sha256
+  extra_files:
+    - glob: extension/dist-chrome-store.zip
+
+sboms:
+  - id: spdx
+    artifacts: archive
+    documents:
+      - "{{ .ArtifactName }}.spdx.json"
+    cmd: syft
+    args:
+      - "$artifact"
+      - "--output"
+      - "spdx-json=$document"
+
+  - id: cyclonedx
+    artifacts: archive
+    documents:
+      - "{{ .ArtifactName }}.cdx.json"
+    cmd: syft
+    args:
+      - "$artifact"
+      - "--output"
+      - "cyclonedx-json=$document"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+      - "Merge pull request"
+      - "Merge branch"
+
+release:
+  extra_files:
+    - glob: extension/dist-chrome-store.zip
+  footer: |
+    ## Verification
+
+    Verify archive checksums with `shasum -a 256 -c SHA256SUMS` (macOS) or `sha256sum -c SHA256SUMS` (Linux).
+    Verify SLSA build provenance attestations with `gh attestation verify <artifact> --repo bharathvbcr/vani`.
+
+    ## License and notices
+
+    License: PolyForm Noncommercial License 1.0.0 (<https://polyformproject.org/licenses/noncommercial/1.0.0>)
+
+    Required Notice: Copyright 2026 bharathvbcr (https://github.com/bharathvbcr/vani). Vani is a noncommercial job-listing reader. It is not sold and is not intended to make money. To ask the author to include or exclude a job source, open an issue at https://github.com/bharathvbcr/vani/issues. See NOTICE and docs/LEGAL.md.
+    Required Notice: Copyright 2026 bharathvbcr (https://github.com/bharathvbcr/vani). Vani is a noncommercial job-listing reader. It is not sold and is not intended to make money. To ask the author to include or exclude a job source, open an issue at https://github.com/bharathvbcr/vani/issues. The code license is PolyForm Noncommercial 1.0.0 (LICENSE). The policy is docs/LEGAL.md.
