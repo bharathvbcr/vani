@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { evaluateChangedPaths, PATHS_FILE, REPO_ROOT, WORKFLOW_TARGETS } from "./ci-gate-paths.mjs";
 import { callerJob } from "./ci-gate-verdict.mjs";
@@ -225,6 +226,22 @@ describe("ci-gate verdict", () => {
     for (const input of ["", "not json", "null"]) assert.notEqual(run(input).status, 0, JSON.stringify(input));
   });
 
+  test("the verdict still runs, and fails, when reached through a symlink", () => {
+    const dir = mkdtempSync(join(tmpdir(), "vani-gate-link-"));
+    try {
+      symlinkSync(join(REPO_ROOT, "scripts"), join(dir, "scripts"));
+      const res = spawnSync(process.execPath, [join(dir, "scripts/ci-gate-verdict.mjs")], {
+        encoding: "utf8",
+        timeout: 10_000,
+        env: { PATH: process.env.PATH, NEEDS_JSON: "{}" },
+      });
+      assert.equal(res.status, 1, res.stdout + res.stderr);
+      assert.match(res.stderr, /ci-gate FAILED/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("ci-gate.yml feeds the verdict every needed job, even after a failure", () => {
     const yaml = readFileSync(join(REPO_ROOT, ".github/workflows/ci-gate.yml"), "utf8");
     const gate = yaml.slice(yaml.indexOf("\n  ci-gate:\n"));
@@ -237,6 +254,79 @@ describe("ci-gate verdict", () => {
         `${job} is not conditioned on its own filter output`,
       );
       assert.ok(yaml.includes(`      ${target.key}: \${{ steps.filter.outputs.${target.key} }}\n`), `${target.key} output missing`);
+    }
+  });
+});
+
+describe("changed paths from git", () => {
+  const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+
+  /** A scratch repository holding the real script and path table; `change` is committed on top of `seed`. */
+  function filtered(seed, change, args) {
+    const repo = mkdtempSync(join(tmpdir(), "vani-gate-"));
+    try {
+      const git = (...a) =>
+        execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...a], {
+          encoding: "utf8",
+          env,
+        });
+      const write = (rel, text = `${rel}\n`.repeat(20)) => {
+        mkdirSync(join(repo, dirname(rel)), { recursive: true });
+        writeFileSync(join(repo, rel), text);
+      };
+      mkdirSync(join(repo, "scripts"), { recursive: true });
+      cpSync(join(REPO_ROOT, "scripts/ci-gate-paths.mjs"), join(repo, "scripts/ci-gate-paths.mjs"));
+      mkdirSync(join(repo, ".github"), { recursive: true });
+      cpSync(join(REPO_ROOT, PATHS_FILE), join(repo, PATHS_FILE));
+      git("init", "-q");
+      for (const rel of seed) write(rel);
+      git("add", "-A");
+      git("commit", "-qm", "base");
+      const base = git("rev-parse", "HEAD").trim();
+      change({ git, write });
+      git("add", "-A");
+      git("commit", "-qm", "change", "--allow-empty");
+      const output = join(repo, ".git/gate-output");
+      const res = spawnSync(process.execPath, [join(repo, "scripts/ci-gate-paths.mjs"), ...(args ?? ["--base", base]), "--github-output", output], {
+        encoding: "utf8",
+        env,
+        timeout: 30_000,
+      });
+      if (res.status !== 0) return { status: res.status, stderr: res.stderr };
+      const flags = Object.fromEntries(readFileSync(output, "utf8").trim().split("\n").map(line => line.split("=")));
+      return { status: 0, flags, stdout: res.stdout };
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }
+
+  test("a file renamed out of a watched directory still runs that directory's workflow", () => {
+    const res = filtered(["macos/Sources/A.swift"], ({ git }) => {
+      git("config", "diff.renames", "true");
+      mkdirSync(join(git("rev-parse", "--show-toplevel").trim(), "docs"));
+      git("mv", "macos/Sources/A.swift", "docs/A.swift");
+    });
+    assert.equal(res.flags.macos_swift_ci, "true", res.stdout);
+  });
+
+  test("non-ASCII, spaced, padded and newline file names are matched", () => {
+    for (const name of ["macos/café.swift", "macos/日本 語.swift", "macos/a\nb/c.swift", "macos/tab\there"]) {
+      const res = filtered([], ({ write }) => write(name));
+      assert.equal(res.flags.macos_swift_ci, "true", `${JSON.stringify(name)}: ${res.stdout}`);
+    }
+    // A leading space makes this a different top-level directory, not macos/.
+    assert.equal(filtered([], ({ write }) => write(" macos/a.swift")).flags.macos_swift_ci, "false");
+  });
+
+  test("an empty diff runs nothing", () => {
+    const res = filtered(["README.md"], () => {});
+    assert.deepEqual([...new Set(Object.values(res.flags))], ["false"]);
+  });
+
+  test("an unusable base fails the filter and writes no verdict", () => {
+    for (const args of [["--base", ""], ["--base", "--output=x"], ["--base", "main"], ["--base", "0".repeat(40)], ["--base"], ["--files", "a"]]) {
+      const res = filtered(["README.md"], () => {}, args);
+      assert.notEqual(res.status, 0, JSON.stringify(args));
     }
   });
 });

@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // Decides which reusable CI workflows ci-gate.yml calls for a pull request, by matching the changed
 // paths against .github/ci-paths.json (GitHub `paths` glob syntax).
-import { appendFileSync, readFileSync } from "node:fs";
+//
+// Usage: ci-gate-paths.mjs --base <commit sha> [--github-output <file>]
+import { execFileSync } from "node:child_process";
+import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -44,17 +47,17 @@ export function globToRegExp(pattern) {
     }
   }
   re += "$";
-  return new RegExp(re);
+  // "s": a file name may contain a newline, which `**` must still cross.
+  return new RegExp(re, "s");
 }
 
 /** Evaluate GitHub Actions `paths` patterns (including optional `!` negations) against a repo-relative path. */
 export function matchesWorkflowPaths(relPath, patterns) {
-  const normalized = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
   let matched = false;
   for (const raw of patterns) {
     const negated = raw.startsWith("!");
     const pat = negated ? raw.slice(1) : raw;
-    if (globToRegExp(pat).test(normalized)) {
+    if (globToRegExp(pat).test(relPath)) {
       matched = !negated;
     }
   }
@@ -63,10 +66,6 @@ export function matchesWorkflowPaths(relPath, patterns) {
 
 /** Evaluate a list of changed repo-relative paths and return boolean flags per workflow. */
 export function evaluateChangedPaths(changedFiles, repoRoot = REPO_ROOT) {
-  const normalizedFiles = changedFiles
-    .map(f => f.trim().replace(/\\/g, "/").replace(/^\.\//, ""))
-    .filter(Boolean);
-
   const table = JSON.parse(readFileSync(join(repoRoot, PATHS_FILE), "utf8"));
   const result = {};
   for (const target of WORKFLOW_TARGETS) {
@@ -74,62 +73,55 @@ export function evaluateChangedPaths(changedFiles, repoRoot = REPO_ROOT) {
     if (!Array.isArray(patterns) || patterns.length === 0) {
       throw new Error(`No paths listed for ${target.key} in ${PATHS_FILE}`);
     }
-    result[target.key] = normalizedFiles.some(file => matchesWorkflowPaths(file, patterns));
+    result[target.key] = changedFiles.some(file => matchesWorkflowPaths(file, patterns));
   }
   return result;
 }
 
-async function readStdin() {
-  const chunks = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(chunk);
+/**
+ * Every path that differs between `base` and HEAD, exactly as git stores it. NUL separators keep non-ASCII and
+ * unusual names unquoted; without rename detection a moved file is listed under both its old and new path.
+ */
+export function changedFilesSince(base, repoRoot = REPO_ROOT) {
+  if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(base)) {
+    throw new Error(`--base must be a full commit sha, got '${base}'`);
   }
-  return Buffer.concat(chunks).toString("utf8");
+  const out = execFileSync("git", ["-C", repoRoot, "diff", "--name-only", "-z", "--no-renames", base, "HEAD"], {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: 60_000,
+  });
+  return out.split("\0").filter(Boolean);
 }
 
-async function main() {
+function main() {
+  const options = { "--base": "", "--github-output": "" };
   const args = process.argv.slice(2);
-  let githubOutput = "";
-  let filesFrom = "";
-  const cliFiles = [];
-
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--github-output") {
-      githubOutput = args[i + 1] ?? "";
-      i++;
-    } else if (args[i] === "--files-from") {
-      filesFrom = args[i + 1] ?? "";
-      i++;
-    } else if (args[i] === "--files") {
-      for (let j = i + 1; j < args.length; j++) {
-        cliFiles.push(args[j]);
-      }
-      break;
-    } else {
-      cliFiles.push(args[i]);
+  for (let i = 0; i < args.length; i += 2) {
+    if (!(args[i] in options) || args[i + 1] === undefined) {
+      throw new Error(`unknown or incomplete argument '${args[i]}'`);
     }
+    options[args[i]] = args[i + 1];
   }
 
-  let changedFiles = cliFiles;
-  if (filesFrom) {
-    changedFiles = readFileSync(filesFrom, "utf8").split(/\r?\n/).filter(Boolean);
-  } else if (changedFiles.length === 0 && !process.stdin.isTTY) {
-    const stdin = await readStdin();
-    changedFiles = stdin.split(/\r?\n/).filter(Boolean);
-  }
-
+  const changedFiles = changedFilesSince(options["--base"]);
+  console.log(`Changed paths (${changedFiles.length}):`);
+  for (const file of changedFiles) console.log(`  ${JSON.stringify(file)}`);
   const result = evaluateChangedPaths(changedFiles);
 
-  if (githubOutput) {
+  if (options["--github-output"]) {
     const lines = Object.entries(result)
       .map(([k, v]) => `${k}=${v ? "true" : "false"}`)
       .join("\n");
-    appendFileSync(githubOutput, `${lines}\n`, "utf8");
+    appendFileSync(options["--github-output"], `${lines}\n`, "utf8");
   }
 
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  await main();
+/** True when `url` is the script node was started with, however it was reached (symlinked checkouts included). */
+export const isEntryPoint = url => Boolean(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(url);
+
+if (isEntryPoint(import.meta.url)) {
+  main();
 }

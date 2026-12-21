@@ -3,9 +3,7 @@
 // when the path filter said it must run, and must have been skipped when the filter said it must not.
 // Anything else, including a missing or unknown value, fails.
 import { appendFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { WORKFLOW_TARGETS } from "./ci-gate-paths.mjs";
+import { isEntryPoint, WORKFLOW_TARGETS } from "./ci-gate-paths.mjs";
 
 /** The caller job id in ci-gate.yml for a target's reusable workflow. */
 export const callerJob = target => `call-${target.workflow.split("/").pop().replace(/\.yml$/, "")}`;
@@ -55,6 +53,6 @@ function main() {
   console.log("ci-gate: ok");
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isEntryPoint(import.meta.url)) {
   main();
 }

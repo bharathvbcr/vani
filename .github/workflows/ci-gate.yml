@@ -43,10 +43,7 @@ jobs:
             echo "Could not determine the pull request base SHA" >&2
             exit 1
           fi
-          git cat-file -e "${BASE_SHA}^{commit}"
-          echo "Comparing ${BASE_SHA}..HEAD"
-          git diff --name-only "$BASE_SHA" HEAD | tee /tmp/ci-gate-changed-files.txt
-          node scripts/ci-gate-paths.mjs --github-output "$GITHUB_OUTPUT" < /tmp/ci-gate-changed-files.txt
+          node scripts/ci-gate-paths.mjs --base "$BASE_SHA" --github-output "$GITHUB_OUTPUT"
 
   # Caller ids carry a call- prefix: a skipped caller reports success under its own id, which must never
   # match the name of a check that used to be required (fresh-install, macos-swift-ci, ...).
