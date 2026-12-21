@@ -492,6 +492,7 @@ func TestEscalateBackfillStageAsksOnlyBrowsableUnsureUnescalated(t *testing.T) {
 		"confident": bfSeed(t, l, 8, posting.Explained, bfPrimary(nil), "70"),
 	}
 	done := maps.Clone(unsure)
+	done["triage.role_fit.shadow_model"] = escalatorFor(t, &escFake{}, 0.5, 1).model
 	done["triage.role_fit.shadow_reading"], done["triage.role_fit.shadow_backend"], done["triage.role_fit.shadow"] = "answered", "escalate", "adjacent"
 	not["escalated"] = bfSeed(t, l, 9, posting.Explained, done, "70")
 	// A closed posting the owner marked is still closed: it is not written.

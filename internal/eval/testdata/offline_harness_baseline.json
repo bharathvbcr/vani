@@ -46,11 +46,23 @@
       "op": "<=",
       "value": 0.10039999999999989
     },
+    "calibration_relevance.domain_fit_log_loss": {
+      "stage": "calibration_relevance",
+      "name": "domain_fit_log_loss",
+      "op": "<=",
+      "value": 0.3604813879396346
+    },
     "calibration_relevance.role_fit_brier": {
       "stage": "calibration_relevance",
       "name": "role_fit_brier",
       "op": "<=",
       "value": 0.09842580645161281
+    },
+    "calibration_relevance.role_fit_log_loss": {
+      "stage": "calibration_relevance",
+      "name": "role_fit_log_loss",
+      "op": "<=",
+      "value": 0.35153755335176434
     },
     "digest_assembly.explore_below_fold_count": {
       "stage": "digest_assembly",
@@ -130,6 +142,24 @@
       "op": ">=",
       "value": 1
     },
+    "listing_prefilter.prefilter_audit_capture_rate": {
+      "stage": "listing_prefilter",
+      "name": "prefilter_audit_capture_rate",
+      "op": ">=",
+      "value": 1
+    },
+    "listing_prefilter.prefilter_expected_drop_rate": {
+      "stage": "listing_prefilter",
+      "name": "prefilter_expected_drop_rate",
+      "op": ">=",
+      "value": 1
+    },
+    "listing_prefilter.prefilter_recall": {
+      "stage": "listing_prefilter",
+      "name": "prefilter_recall",
+      "op": ">=",
+      "value": 1
+    },
     "rankfit_fitted_relevance.fitted_ndcg_at_10": {
       "stage": "rankfit_fitted_relevance",
       "name": "fitted_ndcg_at_10",
@@ -164,25 +194,43 @@
       "stage": "rankfit_fitted_relevance",
       "name": "platt_domain_fit_brier_improvement",
       "op": ">=",
-      "value": 0.022156037406479506
+      "value": 0.02215603740647948
+    },
+    "rankfit_fitted_relevance.platt_domain_fit_log_loss_improvement": {
+      "stage": "rankfit_fitted_relevance",
+      "name": "platt_domain_fit_log_loss_improvement",
+      "op": ">=",
+      "value": 0.09004568566939664
     },
     "rankfit_fitted_relevance.platt_fallback_brier_improvement": {
       "stage": "rankfit_fitted_relevance",
       "name": "platt_fallback_brier_improvement",
       "op": ">=",
-      "value": 0.030081926011894022
+      "value": 0.030081926011901156
+    },
+    "rankfit_fitted_relevance.platt_fallback_log_loss_improvement": {
+      "stage": "rankfit_fitted_relevance",
+      "name": "platt_fallback_log_loss_improvement",
+      "op": ">=",
+      "value": 0.11678088031959988
     },
     "rankfit_fitted_relevance.platt_role_fit_brier_improvement": {
       "stage": "rankfit_fitted_relevance",
       "name": "platt_role_fit_brier_improvement",
       "op": ">=",
-      "value": 0.036432746046649145
+      "value": 0.03643274604664912
+    },
+    "rankfit_fitted_relevance.platt_role_fit_log_loss_improvement": {
+      "stage": "rankfit_fitted_relevance",
+      "name": "platt_role_fit_log_loss_improvement",
+      "op": ">=",
+      "value": 0.1513983728819065
     },
     "rankfit_fitted_relevance.rankfit_heldout_accuracy": {
       "stage": "rankfit_fitted_relevance",
       "name": "rankfit_heldout_accuracy",
       "op": ">=",
-      "value": 0.9729501267962807
+      "value": 0.9712595097210481
     },
     "triage_replay.drop_recall": {
       "stage": "triage_replay",

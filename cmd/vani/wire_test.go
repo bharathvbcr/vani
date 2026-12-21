@@ -18,6 +18,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/exefile"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/page"
@@ -187,11 +188,8 @@ func TestPageBrowserInterval(t *testing.T) {
 // A page board whose browser is missing is skipped with a warning, never
 // treated as an empty listing; with no other board, the run fails as unread.
 func TestRunOnceSkipsPageBoardWithoutLightpanda(t *testing.T) {
-	clearKeys(t)
-	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
+	cfg := charConfig(t)
 	t.Setenv("PATH", t.TempDir())
-	cfg := defaultWithLLM()
-	cfg.Decide.OpenRouterModel = ""
 	cfg.Watchlist = []sources.Board{{ATS: posting.Page, Token: "initech-careers", Company: "Initech",
 		URL: "https://careers.initech.example/jobs", LinkPattern: `^https://careers\.initech\.example/jobs/\d+$`}}
 	cfg.AllowedHosts = append(cfg.AllowedHosts, "careers.initech.example")
@@ -230,7 +228,7 @@ func TestLappiShadowThenPrimary(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	router := func(cfg config.Config) *decide.Router {
+	router := func(cfg config.Config) (*pipeline.Runner, *decide.Router) {
 		t.Helper()
 		r, _ := runnerFor(t, cfg, t.TempDir())
 		tr, ok := r.Triager.(*jdtriage.Triager)
@@ -241,17 +239,17 @@ func TestLappiShadowThenPrimary(t *testing.T) {
 		if !ok {
 			t.Fatalf("decider is %T", tr.D)
 		}
-		return rt
+		return r, rt
 	}
-	rt := router(cfg)
-	if got := strings.Join(rt.Backends(), ","); got != "d1-ultra" || rt.Shadow == nil || rt.Shadow.Name() != "lappi" {
-		t.Fatalf("shadow mode: chain %q shadow %v", got, rt.Shadow)
+	r, rt := router(cfg)
+	if got := strings.Join(rt.Backends(), ","); got != "d1-ultra" || wiredShadow(r) == nil || wiredShadow(r).Name() != "lappi" {
+		t.Fatalf("shadow mode: chain %q shadow %v", got, wiredShadow(r))
 	}
 	cfg.Decide.Shadow = ""
 	cfg.Decide.Lappi.Primary = true
-	rt = router(cfg)
-	if got := strings.Join(rt.Backends(), ","); got != "lappi,d1-ultra" || rt.Shadow != nil {
-		t.Fatalf("primary mode: chain %q shadow %v", got, rt.Shadow)
+	r, rt = router(cfg)
+	if got := strings.Join(rt.Backends(), ","); got != "lappi,d1-ultra" || wiredShadow(r) != nil {
+		t.Fatalf("primary mode: chain %q shadow %v", got, wiredShadow(r))
 	}
 }
 
@@ -279,11 +277,11 @@ func TestLocalModelIsAShadowOverLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt := r.Triager.(*jdtriage.Triager).D.(*decide.Router)
-	if got := strings.Join(rt.Backends(), ","); got != "lappi" || rt.Shadow == nil || rt.Shadow.Name() != "local-test-d1-per_slot" {
-		t.Fatalf("chain %q shadow %v", got, rt.Shadow)
+	if got := strings.Join(rt.Backends(), ","); got != "lappi" || wiredShadow(r) == nil || wiredShadow(r).Name() != "local-test-d1-per_slot" {
+		t.Fatalf("chain %q shadow %v", got, wiredShadow(r))
 	}
 	q := jdtriage.Question(posting.Posting{Key: "k", Title: "Engineer", Description: "Fully remote."})
-	a, err := rt.Shadow.Decide(context.Background(), q)
+	a, err := wiredShadow(r).Decide(context.Background(), q)
 	if err != nil || a.Backend != "local-test-d1-per_slot" || a.Slots["work_mode"].Value != "remote" {
 		t.Fatalf("answer %+v err %v", a, err)
 	}
@@ -328,8 +326,8 @@ func TestLocalServerModeUsesTheStartedEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rt := r.Triager.(*jdtriage.Triager).D.(*decide.Router); rt.Shadow != nil {
-		t.Fatalf("shadow %s with no server started", rt.Shadow.Name())
+	if wiredShadow(r) != nil {
+		t.Fatalf("shadow %s with no server started", wiredShadow(r).Name())
 	}
 	if !strings.Contains(warn.String(), "local decision model disabled") {
 		t.Fatalf("warnings: %s", warn.String())
@@ -340,12 +338,11 @@ func TestLocalServerModeUsesTheStartedEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt := r.Triager.(*jdtriage.Triager).D.(*decide.Router)
-	if rt.Shadow == nil || rt.Shadow.Name() != "local-d1-combined" {
-		t.Fatalf("shadow %v", rt.Shadow)
+	if wiredShadow(r) == nil || wiredShadow(r).Name() != "local-d1-combined" {
+		t.Fatalf("shadow %v", wiredShadow(r))
 	}
 	q := jdtriage.Question(posting.Posting{Key: "k", Title: "Engineer", Description: "Fully remote."})
-	if a, err := rt.Shadow.Decide(context.Background(), q); err != nil || a.Slots["work_mode"].Value != "remote" || hits != 1 {
+	if a, err := wiredShadow(r).Decide(context.Background(), q); err != nil || a.Slots["work_mode"].Value != "remote" || hits != 1 {
 		t.Fatalf("answer %+v err %v hits %d", a, err, hits)
 	}
 }

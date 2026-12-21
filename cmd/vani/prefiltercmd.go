@@ -307,18 +307,7 @@ func writePrefilter(w io.Writer, rep prefilterReport, total int, list bool) {
 	}
 	fmt.Fprintf(w, "  read strong_fit or partial_fit (false drops): %d\n", len(rep.Fits))
 	for _, f := range rep.Fits {
-		var sigs []string
-		if f.RoleFit != "" {
-			sigs = append(sigs, f.RoleFit)
-		}
-		if f.DomainFit != "" {
-			sigs = append(sigs, "domain_fit:"+f.DomainFit)
-		}
-		if f.KBMatch != "" {
-			sigs = append(sigs, "kb_match:"+f.KBMatch)
-		}
-		sigs = append(sigs, f.Stage)
-		fmt.Fprintf(w, "    %s  %s [%s] %s\n", f.Key, jobview.CleanText(f.Title, 120, false), strings.Join(sigs, ", "), f.Reason)
+		fmt.Fprintf(w, "    %s  %s [%s, %s] %s\n", f.Key, jobview.CleanText(f.Title, 120, false), prefilterFitLabel(f), f.Stage, f.Reason)
 	}
 	if rep.Read == 0 && len(rep.DomainFit) == 0 && len(rep.KBMatch) == 0 {
 		fmt.Fprintln(w, "  no model reading to compare against: precision is unmeasured, not perfect")
@@ -354,4 +343,23 @@ func writePrefilter(w io.Writer, rep prefilterReport, total int, list bool) {
 			fmt.Fprintf(w, "%s\t%s\t%s (was %s)\n", r.Key, jobview.CleanText(r.Title, 120, false), what, r.Reason)
 		}
 	}
+}
+
+// prefilterFitLabel names the readings behind a false drop: role_fit alone is
+// printed bare, and several are each named by their slot.
+func prefilterFitLabel(f prefilterRow) string {
+	if f.RoleFit != "" && f.DomainFit == "" && f.KBMatch == "" {
+		return f.RoleFit
+	}
+	var parts []string
+	if f.RoleFit != "" {
+		parts = append(parts, "role_fit:"+f.RoleFit)
+	}
+	if f.DomainFit != "" {
+		parts = append(parts, "domain_fit:"+f.DomainFit)
+	}
+	if f.KBMatch != "" {
+		parts = append(parts, "kb_match:"+f.KBMatch)
+	}
+	return strings.Join(parts, ", ")
 }

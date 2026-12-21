@@ -236,8 +236,11 @@ func orderAdvance(todo, all []ledger.Record, rank func(posting.Posting) int, opt
 					return c
 				}
 			}
-			if c := cmp.Compare(y.rank, x.rank); c != 0 {
-				return c
+			// Score already counts the title signals (once).
+			if !set.scoreOrder {
+				if c := cmp.Compare(y.rank, x.rank); c != 0 {
+					return c
+				}
 			}
 		}
 		if c := cmp.Compare(y.score, x.score); c != 0 { // all 0 without scoreOrder
