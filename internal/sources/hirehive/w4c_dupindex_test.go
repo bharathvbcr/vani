@@ -44,7 +44,8 @@ func TestW4cDuplicateKeyPositionCountsSkippedRows(t *testing.T) {
 		if u.Query().Get("page") == "1" {
 			return ok(`{"meta":{"total_items":4,"has_next_page":true},"items":[{"id":"x y","title":"bad"},` + item("job_1") + `,` + item("job_2") + `]}`), true
 		}
-		return ok(`{"meta":{"total_items":4,"has_next_page":false},"items":[` + item("job_2") + `]}`), true
+		conflict := `{"id":"job_2","title":"Different Role","hosted_url":"https://amcsgroup.hirehive.com/job_2","description":{"html":"<p>Body</p>"}}`
+		return ok(`{"meta":{"total_items":4,"has_next_page":false},"items":[` + conflict + `]}`), true
 	})
 	ctx := srcutil.WithBadRowSink(context.Background(), func(sources.Board, int, string) {})
 	_, err := New(d).List(ctx, board())

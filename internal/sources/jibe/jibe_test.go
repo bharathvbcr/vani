@@ -616,3 +616,91 @@ func TestATS(t *testing.T) {
 		t.Fatal("nil doer must error, not panic")
 	}
 }
+
+func TestBoundedDriftAndShortfall(t *testing.T) {
+	tmpl := fixtureJobs(t)[1]
+	mk := func(n int) []map[string]any {
+		rows := make([]map[string]any, n)
+		for i := 0; i < n; i++ {
+			rows[i] = map[string]any{"data": synth(tmpl, fmt.Sprint(30000+i))}
+		}
+		return rows
+	}
+	pageJSON := func(total int, rows []map[string]any) []byte {
+		if rows == nil {
+			rows = []map[string]any{}
+		}
+		raw, err := json.Marshal(map[string]any{"jobs": rows, "totalCount": total, "count": total})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	runPages := func(t *testing.T, fn func(page int) []byte) ([]posting.Posting, error, int) {
+		t.Helper()
+		s := &source{
+			d: srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+				u, _ := url.Parse(r.URL)
+				pg := 1
+				fmt.Sscan(u.Query().Get("page"), &pg)
+				return srctest.Reply{Status: 200, Body: fn(pg)}, true
+			}),
+			now:  func() time.Time { return fixedNow },
+			wait: func(context.Context, time.Duration) error { return nil },
+		}
+		var held int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { held += n })
+		got, err := s.List(ctx, board("x"))
+		return got, err, held
+	}
+
+	all := mk(155)
+
+	t.Run("1-row count increase raises floor and finishes cleanly", func(t *testing.T) {
+		got, err, held := runPages(t, func(pg int) []byte {
+			if pg == 1 {
+				return pageJSON(150, all[:100])
+			}
+			return pageJSON(151, all[100:151])
+		})
+		if err != nil || len(got) != 151 || held != 0 {
+			t.Fatalf("got %d postings, err=%v, held=%d; want 151, nil, 0", len(got), err, held)
+		}
+	})
+
+	t.Run("1-row count decrease with empty final page succeeds and holds shortfall", func(t *testing.T) {
+		got, err, held := runPages(t, func(pg int) []byte {
+			if pg == 1 {
+				return pageJSON(101, all[:100])
+			}
+			return pageJSON(100, nil)
+		})
+		if err != nil || len(got) != 100 || held != 1 {
+			t.Fatalf("got %d postings, err=%v, held=%d; want 100, nil, 1", len(got), err, held)
+		}
+	})
+
+	t.Run("shifted duplicate and zero-growth final page within shortfall succeeds and holds", func(t *testing.T) {
+		got, err, held := runPages(t, func(pg int) []byte {
+			if pg == 1 {
+				return pageJSON(101, all[:100])
+			}
+			return pageJSON(101, all[99:100])
+		})
+		if err != nil || len(got) != 100 || held != 1 {
+			t.Fatalf("got %d postings, err=%v, held=%d; want 100, nil, 1", len(got), err, held)
+		}
+	})
+
+	t.Run("empty final page past shortfall fails with ErrShape", func(t *testing.T) {
+		got, err, _ := runPages(t, func(pg int) []byte {
+			if pg == 1 {
+				return pageJSON(105, all[:100])
+			}
+			return pageJSON(100, nil)
+		})
+		if !errors.Is(err, ErrShape) || len(got) != 0 {
+			t.Fatalf("got %d postings, err=%v; want ErrShape", len(got), err)
+		}
+	})
+}

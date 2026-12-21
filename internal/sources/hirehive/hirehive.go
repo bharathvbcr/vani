@@ -118,10 +118,11 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		return nil, err
 	}
 	out := make([]posting.Posting, 0)
-	type where struct{ page, item int }
+	type where struct{ page, item, at int }
 	keys := map[posting.Key]where{}
 	rows := srcutil.NewRows(ctx, b, 0)
-	firstTotal := -1
+	pager := srcutil.ApproxPager{Limit: srcutil.MaxPostings, HasFinalPage: true}
+	repeats := 0 // rows sent again under a key already read
 	for page := 1; page <= maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -134,11 +135,6 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		if err != nil {
 			return nil, fmt.Errorf("hirehive %q: %w", b.Token, err)
 		}
-		if firstTotal < 0 {
-			firstTotal = total
-		} else if total != firstTotal {
-			return nil, fmt.Errorf("hirehive %q: count changed from %d to %d on page %d", b.Token, firstTotal, total, page)
-		}
 		if err := srcutil.CheckCount(len(items)); err != nil {
 			return nil, fmt.Errorf("hirehive %q: %w", b.Token, err)
 		}
@@ -150,11 +146,13 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		}
 		rows.Add(len(items))
 		now := s.now()
+		added := 0
 		for i, r := range items {
 			if r.Err != nil {
 				if ferr := rows.Bad(r.Err); ferr != nil {
 					return nil, fmt.Errorf("hirehive %q: page %d item %d: %w", b.Token, page, i, ferr)
 				}
+				added++
 				continue
 			}
 			it := r.Value
@@ -163,22 +161,37 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 				if ferr := rows.Bad(err); ferr != nil {
 					return nil, fmt.Errorf("hirehive %q: page %d item %d: %w", b.Token, page, i, ferr)
 				}
+				added++
 				continue
 			}
 			if prev, dup := keys[p.Key]; dup {
-				return nil, fmt.Errorf("hirehive %q: page %d item %d and page %d item %d share key %s", b.Token, prev.page, prev.item, page, i, p.Key)
+				if !rows.CanHold() || !samePosting(out[prev.at], p) || repeats+1 > srcutil.MaxGone(max(total, pager.Target())) {
+					return nil, fmt.Errorf("hirehive %q: page %d item %d and page %d item %d share key %s", b.Token, prev.page, prev.item, page, i, p.Key)
+				}
+				repeats++
+				continue
 			}
-			keys[p.Key] = where{page, i}
+			keys[p.Key] = where{page, i, len(out)}
 			out = append(out, p)
+			added++
 		}
-		if hasNext && len(items) == 0 {
-			return nil, fmt.Errorf("hirehive %q: empty page before the list ended", b.Token)
+		dec, err := pager.Step(srcutil.PageStep{
+			Page:      page,
+			Total:     total,
+			RawRows:   len(items),
+			Added:     added,
+			FinalPage: !hasNext,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("hirehive %q: %w", b.Token, err)
 		}
-		read := len(out) + rows.Skipped() // a skipped row is one the board sent
-		if read > total || (hasNext && read >= total) || (!hasNext && read != total) {
-			return nil, fmt.Errorf("hirehive %q: read %d postings, board says %d (more pages: %v)", b.Token, read, total, hasNext)
-		}
-		if !hasNext {
+		if dec == srcutil.PageDone {
+			if repeats > 0 {
+				rows.Hold(repeats, repeatWhy)
+			}
+			if extra := pager.Tolerated() - repeats; extra > 0 {
+				rows.Hold(extra, shortfallWhy)
+			}
 			if err := rows.Done(); err != nil {
 				return nil, fmt.Errorf("hirehive %q: %w", b.Token, err)
 			}
@@ -190,6 +203,18 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	}
 	return nil, fmt.Errorf("hirehive %q: more than %d pages", b.Token, maxPages)
 }
+
+// samePosting is whether two rows under one key are the same posting sent
+// twice, not two jobs that share a key.
+func samePosting(a, b posting.Posting) bool {
+	return a.Title == b.Title && a.URL == b.URL && a.Location == b.Location && a.Remote == b.Remote && a.PostedAt.Equal(b.PostedAt) && a.Description == b.Description
+}
+
+// repeatWhy is the shortfall's reason when the listing sent a row twice.
+const repeatWhy = "a row was sent twice across pages; the listing may be short by as many and their stored postings are held"
+
+// shortfallWhy is the shortfall's reason when pagination ends short within ApproxShortfall.
+const shortfallWhy = "the listing ended short within the approximate-count allowance; stored postings are held"
 
 func (p pageDoc) checked() (srcutil.DecodedSlice[item], int, bool, error) {
 	if p.Meta == nil || p.Meta.TotalItems == nil || p.Meta.HasNext == nil {
