@@ -161,6 +161,8 @@ describe("CI workflow guardrails", () => {
     for (const wf of [".github/workflows/extension-ci.yml", ".github/workflows/security.yml"]) {
       const yaml = readFileSync(join(REPO_ROOT, wf), "utf8");
       assert.match(yaml, /bun-version-file:\s*\.bun-version/, `${wf} must pin bun-version-file: .bun-version`);
+      // typecheck.sh tolerates a patch difference for local use, so CI has to insist on the exact release itself.
+      assert.match(yaml, /bun-version-file: \.bun-version\n\n      - name: Require the pinned Bun\n        run: test "\$\(bun --version\)" = "\$\(cat \.bun-version\)"\n/, wf);
     }
   });
 
