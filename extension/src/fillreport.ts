@@ -6,7 +6,7 @@ import { bankIdentifyingWords, camelWords, holdsIdentifying, residenceWording } 
 import { personalShape, personalWording } from "./legal";
 import { autocompleteKey } from "./normalize";
 import { NOT_RUN_NOTE } from "./contacts";
-import type { FieldRef } from "./extract";
+import type { FieldRef, FillMatch } from "./extract";
 import { KEPT_NOT, NO_COVER_CHOSEN, NO_PDF, NO_TEXT, PAGE_REFUSED_COVER, PAGE_REFUSED_FILE, TYPE_TO_SEARCH, type FillCalls, type FillOutcome } from "./fill";
 import type { FormAuditReport } from "./formaudit";
 import {
@@ -201,12 +201,14 @@ export function rowsFromFill(pairs: readonly FillPair[], personal: readonly stri
 }
 
 /** One row per entry the form audit found missed. A field Fill wrote (held) that the page marks invalid is a rejected_value. */
-export function rowsFromAudit(refs: readonly FieldRef[], audit: FormAuditReport, personal: readonly string[], opts: { held?: (ref: FieldRef) => boolean } = {}): FillReportRow[] {
+export function rowsFromAudit(refs: readonly FieldRef[], audit: FormAuditReport, personal: readonly string[], opts: { held?: (ref: FieldRef) => boolean; match?: (ref: FieldRef) => FillMatch | undefined } = {}): FillReportRow[] {
   const rows: FillReportRow[] = [];
   for (const m of audit.missed) {
     const ref = refs[m.refIndex];
-    const reason: RowReason = ref && m.reason === "invalid" && opts.held?.(ref) === true ? "rejected_value" : m.reason;
-    rows.push(rowOf(ref, reason, { label: m.label }, personal));
+    const rejected = ref !== undefined && m.reason === "invalid" && opts.held?.(ref) === true;
+    const reason: RowReason = rejected ? "rejected_value" : m.reason;
+    const meta = rejected ? opts.match?.(ref) : undefined;
+    rows.push(rowOf(ref, reason, { label: m.label, ...(meta ?? {}) }, personal));
   }
   return rows;
 }

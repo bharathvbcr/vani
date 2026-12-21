@@ -5,9 +5,9 @@
 // ARIA widgets are driven the way a person would: open, click the option whose
 // text maps to the saved answer, and check the widget now shows it. A widget
 // that cannot be driven is reported "manual", never "filled".
-import { type Answer, type Bank, CHOICE_KINDS, type FieldInfo, type Match } from "./types";
+import { type Answer, type Bank, CHOICE_KINDS, type FieldInfo, type Match, type MatchVia } from "./types";
 import {
-  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, committedWidgetValue, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, hasValueDisplay, iconSignature, isComboPart, isEditableDialogInput, isMultiWidget, ownedListbox, partDisplay, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, shownDigits, widgetValueIcon,
+  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, type FillMatch, WD_DATE_WRAPPER, asFillPass, byFill, committedWidgetValue, fillActing, fillMatch, fillTouching, comboOptions, forgetFill, forgetFills, hasValueDisplay, iconSignature, isComboPart, isEditableDialogInput, isMultiWidget, ownedListbox, partDisplay, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, shownDigits, widgetValueIcon,
 } from "./extract";
 import { comboExpanded, comboWrapperOf } from "./domwidget";
 import { type ChoiceMap, mapChoiceFor, matchField, refusalOf, valueChoice } from "./match";
@@ -2314,6 +2314,10 @@ interface Written {
   review: boolean;
   /** Yellow for an embedding's reading, not for the answer (Match.meaning). */
   meaning?: true;
+  /** How the answer was matched (FillMatch.via), persisted in FillRecord for post-fill reports. */
+  via?: MatchVia;
+  /** Numeric match score when available (FillMatch.score); omitted for contact fills without a score. */
+  score?: number;
   /** The field's value before Fill wrote it. */
   before: string[];
   restore: Restore | null;
@@ -2486,7 +2490,10 @@ function remember(ws: Written[]): void {
     try {
       const now = readRefValue(w.ref);
       const theirs = w.wrote !== undefined && personSince(w.ref, w.wrote.seq) && !sameValues(now, w.wrote.value);
-      w.after = recordFill(w.ref, w.key, w.review, w.meaning === true, theirs && w.wrote ? w.wrote.value : now);
+      const match = w.via !== undefined || w.score !== undefined
+        ? { ...(w.via !== undefined ? { via: w.via } : {}), ...(w.score !== undefined ? { score: w.score } : {}) }
+        : undefined;
+      w.after = recordFill(w.ref, w.key, w.review, w.meaning === true, theirs && w.wrote ? w.wrote.value : now, match);
     } catch { continue; } // an unreadable field is a field never claimed as Vani's own
     // Fill's value replaced whatever draft the field held: it is Fill's now, so the draft tags and the person's edit of the draft
     // go (as Undo does), or readback would judge Fill's value as that draft. Suggest's fillChoice re-tags its own draft after this.
@@ -2514,12 +2521,12 @@ export interface UndoReport {
  * record. The last fill is spent afterwards: a second call undoes nothing. `onRestored` is told each field put back, so
  * a caller that committed that write for saving (Review's Apply) can take the commit back.
  */
-export function undoFill(onRestored?: (ref: FieldRef) => void, onEdited?: (ref: FieldRef) => void): Promise<UndoReport> {
+export function undoFill(onRestored?: (ref: FieldRef, meta?: FillMatch) => void, onEdited?: (ref: FieldRef) => void): Promise<UndoReport> {
   // One pass, as Fill's own: a Workday date goes back by focusing its parts, and those focus moves are not the person's.
   return asFillPass(() => undoPass(onRestored, onEdited));
 }
 
-async function undoPass(onRestored?: (ref: FieldRef) => void, onEdited?: (ref: FieldRef) => void): Promise<UndoReport> {
+async function undoPass(onRestored?: (ref: FieldRef, meta?: FillMatch) => void, onEdited?: (ref: FieldRef) => void): Promise<UndoReport> {
   const todo = lastFill;
   lastFill = [];
   const report: UndoReport = { restored: 0, edited: 0, manual: 0, gone: 0 };
@@ -2566,6 +2573,7 @@ async function undoPass(onRestored?: (ref: FieldRef) => void, onEdited?: (ref: F
     try { back = put !== undefined ? put && displaysAgree(w.ref) : sameValues(readRefValue(w.ref), w.before) && displaysAgree(w.ref); } catch { /* counted below */ }
     // A Workday date Undo could not put back holds a value nobody entered: the tracker is told (not settled). Its Fill record stays.
     if (!back) { report.manual++; if (put !== undefined) putBackDone(w.ref, false); return; }
+    const meta = fillMatch(w.ref.els[0]);
     const target = markTarget(w.ref);
     unmark(target);
     marked.delete(target);
@@ -2576,7 +2584,7 @@ async function undoPass(onRestored?: (ref: FieldRef) => void, onEdited?: (ref: F
     for (const e of w.ref.els) for (const a of ["data-vani-draft", "data-vani-draft-text", DRAFT_VALUE_ATTR, AI_ATTR, ANSWER_OF_ATTR]) e.removeAttribute(a);
     clearDraftUserEdit(w.ref);
     report.restored++;
-    onRestored?.(w.ref);
+    onRestored?.(w.ref, meta);
   }
 }
 
@@ -2618,7 +2626,7 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
     // not already yellow): the answer behind it is not demoted when the fill comes back unchanged (bank.mergeCapture).
     const meaning = m.meaning === true || (r.meaning === true && !m.review);
     mark(ref, review, r.detail ?? `${m.via} ${m.score.toFixed(2)}: ${key}` + (m.note ? `. ${m.note}` : "")); // a part left out for its limit, or why an answer needs a look, says so on the page
-    return { outcome: { label, filled: true, via: m.via, score: m.score, review, key, ...(r.review === true ? { check: true } : {}), ...(r.options !== undefined ? { options: r.options } : {}) }, written: { ref, key, review, ...(meaning ? { meaning: true as const } : {}), before, restore, after: [], seq0, draft0, ...(r.recheck ? { recheck: r.recheck } : {}) } };
+    return { outcome: { label, filled: true, via: m.via, score: m.score, review, key, ...(r.review === true ? { check: true } : {}), ...(r.options !== undefined ? { options: r.options } : {}) }, written: { ref, key, review, ...(meaning ? { meaning: true as const } : {}), via: m.via, score: m.score, before, restore, after: [], seq0, draft0, ...(r.recheck ? { recheck: r.recheck } : {}) } };
   } catch {
     // An exception anywhere in the drive: the field is left as it was, and the report says so (never the page's own message).
     return no({ label, filled: false, reason: "manual", code: "fill_error", key });
@@ -2904,7 +2912,7 @@ async function writeSupplied(ref: FieldRef, text: string, review: boolean, key: 
   mark(ref, review, review ? "a model chose this contact key" : "contact");
   return {
     outcome: { label, filled: true, via: "autocomplete", review, key },
-    written: { ref, key, review, before, restore, after: [], seq0, draft0, ...(kept.recheck ? { recheck: kept.recheck } : {}) },
+    written: { ref, key, review, via: "autocomplete", before, restore, after: [], seq0, draft0, ...(kept.recheck ? { recheck: kept.recheck } : {}) },
   };
 }
 
