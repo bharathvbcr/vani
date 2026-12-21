@@ -154,6 +154,9 @@ type ReplayReworkFile struct {
 	Portals map[string]json.RawMessage `json:"portals"`
 }
 
+// WidgetKindMetrics summarizes fillable, correct, and accuracy counts for one complex widget kind.
+type WidgetKindMetrics = WidgetMetrics
+
 // WidgetMetrics records fillable and correct counts for one complex widget kind.
 type WidgetMetrics struct {
 	Fillable int     `json:"fillable"`
@@ -234,7 +237,8 @@ type StageMetrics struct {
 	ComplexWidgetFillable          int                      `json:"complex_widget_fillable,omitempty"`
 	ComplexWidgetCorrect           int                      `json:"complex_widget_correct,omitempty"`
 	ComplexWidgetAccuracy          float64                  `json:"complex_widget_accuracy,omitempty"`
-	WidgetBreakdown                map[string]WidgetMetrics `json:"widget_breakdown,omitempty"`
+	WidgetBreakdown                map[string]WidgetMetrics     `json:"widget_breakdown,omitempty"`
+	ComplexWidgetsByKind           map[string]WidgetKindMetrics `json:"complex_widgets_by_kind,omitempty"`
 }
 
 // StageAttribution records net lift and wrong-fill deltas across pipeline stages.
