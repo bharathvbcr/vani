@@ -269,7 +269,7 @@ func semanticFailed(s *semanticReport) bool {
 // failOpenUnchecked is a check that did not run. Coverage unknown is not one:
 // the check ran and found no must-haves.
 func failOpenUnchecked(c pipeline.FailOpenCounts) bool {
-	return c.EmptyDescription > 0 || c.TitleUnread > 0 || c.LocationUnreadable > 0 || c.PrescoreFailed > 0 || c.Other > 0
+	return c.EmptyDescription > 0 || c.TitleUnread > 0 || c.LocationUnreadable > 0 || c.PrescoreFailed > 0 || c.LexicalUnscoreable > 0 || c.Other > 0
 }
 
 func failedBoardItems(b *boardsReport) int {
@@ -1048,6 +1048,7 @@ func failOpenSummary(c pipeline.FailOpenCounts) string {
 		{c.LocationUnreadable, "location unreadable"},
 		{c.PrescoreFailed, "prescore failed"},
 		{c.CoverageUnknown, "coverage unknown"},
+		{c.LexicalUnscoreable, "lexical unscoreable"},
 		{c.Other, "other"},
 	})
 }
@@ -1058,6 +1059,7 @@ func failOpenUncheckedSummary(c pipeline.FailOpenCounts) string {
 		{c.TitleUnread, "title unread"},
 		{c.LocationUnreadable, "location unreadable"},
 		{c.PrescoreFailed, "prescore failed"},
+		{c.LexicalUnscoreable, "lexical unscoreable"},
 		{c.Other, "other"},
 	})
 }

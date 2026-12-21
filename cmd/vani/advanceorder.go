@@ -57,6 +57,9 @@ type orderSettings struct {
 	// notesPaused reports whether this run's paid notes are paused now
 	// (withNotesPaused); nil reads as not paused.
 	notesPaused func() bool
+	// lexicalScreened reports whether a waiting posting is lexically screened
+	// below the Stage 1 floor and excluded from starvation promotion.
+	lexicalScreened func(ledger.Record) bool
 }
 
 func settingsOf(opts []orderOption) orderSettings {
@@ -253,7 +256,7 @@ func orderAdvance(todo, all []ledger.Record, rank func(posting.Posting) int, opt
 	slices.SortStableFunc(todo, func(a, b ledger.Record) int {
 		return cmp.Compare(boolInt(pipeline.NotesDeferred(a)), boolInt(pipeline.NotesDeferred(b)))
 	})
-	promoteStarved(todo, set.slots, at, set.notesPaused != nil && set.notesPaused())
+	promoteStarved(todo, set.slots, at, set.notesPaused != nil && set.notesPaused(), set.lexicalScreened)
 	return scores
 }
 
@@ -269,6 +272,12 @@ func withSlots(n int) orderOption {
 // that failed pauses them before the main advance orders.
 func withNotesPaused(paused func() bool) orderOption {
 	return func(s *orderSettings) { s.notesPaused = paused }
+}
+
+// withLexicalScreened tells the starvation guard which waiting postings fall
+// below the Stage 1 lexical floor and must not take starvation slots.
+func withLexicalScreened(screened func(ledger.Record) bool) orderOption {
+	return func(s *orderSettings) { s.lexicalScreened = screened }
 }
 
 func boolInt(b bool) int {

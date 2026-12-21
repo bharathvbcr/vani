@@ -299,9 +299,9 @@ func (r *Runner) gateNotes(ctx context.Context, rec ledger.Record) (handled bool
 	// description has nothing for a note to read: it is explained without
 	// one, with or without a gate, before the gate's relevance, budget or
 	// counters are consulted.
-	if rec.Annotations[AnnTriageSkipped] == CauseEmptyDescription {
-		return true, r.emit(ctx, rec.Key, posting.Explained, "notes skipped: "+CauseEmptyDescription,
-			map[string]string{AnnNotesSkipped: CauseEmptyDescription, AnnNotesDeferred: ""})
+	if skip := rec.Annotations[AnnTriageSkipped]; skip == CauseEmptyDescription || skip == CauseLexicalScreened {
+		return true, r.emit(ctx, rec.Key, posting.Explained, "notes skipped: "+skip,
+			map[string]string{AnnNotesSkipped: skip, AnnNotesDeferred: ""})
 	}
 	if r.Notes == nil {
 		return false, nil

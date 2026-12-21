@@ -271,6 +271,7 @@ func MergeAdvanceReports(drain, main AdvanceReport) AdvanceReport {
 	out.FailOpen.LocationUnreadable += drain.FailOpen.LocationUnreadable
 	out.FailOpen.PrescoreFailed += drain.FailOpen.PrescoreFailed
 	out.FailOpen.CoverageUnknown += drain.FailOpen.CoverageUnknown
+	out.FailOpen.LexicalUnscoreable += drain.FailOpen.LexicalUnscoreable
 	out.FailOpen.Other += drain.FailOpen.Other
 	return out
 }

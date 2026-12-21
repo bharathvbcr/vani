@@ -120,7 +120,7 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy, protec
 		p.AgeNeutral = jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies)
 		slots := withSlots(p.Limit)
 		p.Order = func(todo, all []ledger.Record) {
-			orderAdvance(todo, all, rank, w.advanceOrder(all), inboxUSFirst, slots)
+			orderAdvance(todo, all, rank, append([]orderOption{w.advanceOrder(all), inboxUSFirst, slots}, extra...)...)
 		}
 	}
 	// Counts only. The callback has no posting key; an inbox or rescore with
@@ -405,9 +405,12 @@ func (w *wired) runOnce(ctx context.Context) error {
 			w.refreshLogos(ctx)
 		},
 		// The starvation guard reads whether this run's notes are paused when
-		// it orders, after the pre-advance drain that may pause them.
+		// it orders, after the pre-advance drain that may pause them, and
+		// skips postings below the Stage 1 lexical floor.
 		Plan: func() pipeline.AdvancePlan {
-			return w.advancePlan(kindRun, runner.Policy, protect, withNotesPaused(runner.Notes.Paused))
+			return w.advancePlan(kindRun, runner.Policy, protect,
+				withNotesPaused(runner.Notes.Paused),
+				withLexicalScreened(lexicalStarvationPredicate(runner.Funnel.Lexical, protect)))
 		},
 		Warm: func(ctx context.Context) {
 			progress.notePostLogos(w.noteLive, runProgress{Stage: progressWarm})
@@ -869,7 +872,9 @@ func (w *wired) pollInbox(ctx context.Context) (err error) {
 	defer stop()
 	protect := w.markProtector()
 	runner.Protect = protect
-	_, err = pipeline.Advance(ctx, w.advancePlan(kindInbox, runner.Policy, protect), pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
+	_, err = pipeline.Advance(ctx, w.advancePlan(kindInbox, runner.Policy, protect,
+		withLexicalScreened(lexicalStarvationPredicate(runner.Funnel.Lexical, protect))),
+		pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
 	w.warnShadowNotes(runner)
 	if err != nil {
 		st.Error = err.Error()

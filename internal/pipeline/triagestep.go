@@ -32,6 +32,9 @@ type Funnel struct {
 	// is never a gate: a failed score does not stop triage, and a low or zero
 	// coverage does not drop or skip anything.
 	ScoreFirst bool
+	// Lexical is the optional Stage 1 pure-Go BM25/TF-IDF screening gate run
+	// before paid triage. nil disables lexical screening.
+	Lexical *LexicalGate
 }
 
 // readResult is the outcome of the triage step for one live posting.
@@ -153,12 +156,38 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	}
 
 	var (
+		lexicalHoldout bool
+		lexicalScore   float64
+	)
+	if r.Lexical != nil {
+		dec := r.Lexical.Evaluate(key, p, r.Protect)
+		switch dec.Outcome {
+		case LexicalFailOpen:
+			r.FailOpen.Note(dec.FailOpenCause)
+		case LexicalScreened:
+			return readResult{
+				status:         posting.Unsure,
+				reason:         dec.Reason,
+				semanticUnsure: false,
+				ann: map[string]string{
+					AnnTriageSkipped: CauseLexicalScreened,
+					AnnLexicalScore:  formatLexicalScore(dec.Score),
+					AnnLexicalScreen: "screened",
+				},
+			}, nil
+		case LexicalHoldout:
+			lexicalHoldout = true
+			lexicalScore = dec.Score
+		}
+	}
+
+	var (
 		k      string
 		leader bool
 		ans    decide.Answer
 		ok     bool
 	)
-	if r.Cache != nil && r.ModelID != "" {
+	if r.Cache != nil && r.ModelID != "" && !lexicalHoldout {
 		k = readKey(p, r.ModelID)
 		cached, from, hit, lead, err := r.Cache.lookup(ctx, r.Ledger, key, k, r.ModelID)
 		if err != nil {
@@ -205,6 +234,11 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	ann := triageAnnotations(ans)
 	if r.ModelID != "" {
 		ann[AnnTriageModel] = r.ModelID
+	}
+	if lexicalHoldout {
+		ann[AnnLexicalScore] = formatLexicalScore(lexicalScore)
+		ann[AnnLexicalScreen] = "holdout"
+		ann[AnnLexicalHoldout] = "true"
 	}
 	// The backends (and any in-line shadow) were asked about p itself: bind the
 	// reading to that exact text. A copied reading above is not bound here, and
