@@ -36,11 +36,11 @@ struct SelectionPane: View {
         let reason = jobs.batch.blockedReason(for: picked)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Sonnet re-triage").font(.headline)
+                Text("Manual re-triage").font(.headline)
                 Spacer()
                 Text("manual: you confirm the cost first").font(.caption).foregroundStyle(.secondary)
             }
-            Text("Sonnet reads each role with the same four questions triage asks, a few at a time. You see the total cost first; nothing is spent until you confirm, and you can stop at any point and keep what was read.")
+            Text("The triage model reads each role with the same four questions triage asks, a few at a time. You see the total cost first; nothing is spent until you confirm, and you can stop at any point and keep what was read.")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if jobs.batch.isBusy, case .running = jobs.batch.phase {
@@ -53,7 +53,7 @@ struct SelectionPane: View {
                 .controlSize(.large)
                 .keyboardShortcut(RetriageShortcut.keyboardShortcut)
                 .disabled(reason != nil)
-                .help(reason ?? "Ask Sonnet to read the selected roles again (\(RetriageShortcut.label)). The cost is shown first.")
+                .help(reason ?? "Ask the triage model to read the selected roles again (\(RetriageShortcut.label)). The cost is shown first.")
                 .accessibilityIdentifier("batch.start")
                 if let reason {
                     Text(reason).font(.caption).foregroundStyle(.secondary)
@@ -82,8 +82,8 @@ struct SelectionPane: View {
                             Chip(text: label.text, tone: batchTone(state)).help(label.help)
                         } else if job.isUntriaged {
                             Chip(text: "Not triaged yet", tone: .warning)
-                        } else if job.manualTriage?.current == true {
-                            Chip(text: "Sonnet", tone: .accent)
+                        } else if let m = job.manualTriage, m.current {
+                            Chip(text: "Manual", tone: .accent).help(RetriagePresentation.header(at: m.at, model: m.model))
                         }
                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                     }
@@ -114,7 +114,7 @@ struct SelectionMenu: View {
                 jobs.batch.start(picked)
             }
             .disabled(reason != nil)
-            .help(reason ?? "Ask Sonnet to read these roles again. The cost is shown first.")
+            .help(reason ?? "Ask the triage model to read these roles again. The cost is shown first.")
             Divider()
         }
         Button("Copy \(picked.count) Titles", systemImage: "character.cursor.ibeam") {
@@ -151,7 +151,7 @@ struct RetriageBatchProgress: View {
                     } else {
                         Button("Stop") { b.cancel() }
                             .accessibilityIdentifier("batch.stop")
-                            .help("Stop asking. Readings Sonnet already made are kept; nothing more is spent.")
+                            .help("Stop asking. Readings already made are kept; nothing more is spent.")
                     }
                 }
                 Text(verbatim: RetriageBatchPresentation.progressLine(done: b.kept, failed: b.failedCount, total: total, usd: b.usd))
@@ -186,7 +186,7 @@ struct RetriageBatchBanner: View {
         case .running:
             banner(tone: .accent) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label("Sonnet re-triage", systemImage: "sparkles").font(.subheadline.weight(.semibold))
+                    Label("Manual re-triage", systemImage: "sparkles").font(.subheadline.weight(.semibold))
                     RetriageBatchProgress()
                     Text("The list re-sorts when the batch ends, so rows stay put while you look.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -205,7 +205,7 @@ struct RetriageBatchBanner: View {
                     HStack {
                         if !b.changedKeys.isEmpty {
                             Button("Select \(b.changedKeys.count) Changed") { jobs.selectChanged() }
-                                .help("Select the roles whose fit Sonnet changed, to look them over")
+                                .help("Select the roles whose fit changed, to look them over")
                                 .accessibilityIdentifier("batch.selectChanged")
                         }
                         if !b.retryable.isEmpty {
@@ -320,7 +320,7 @@ struct RetriageBatchConfirmSheet: View {
                     .accessibilityIdentifier("batch.blocked")
             }
         } primaryAction: {
-            Button("Ask Sonnet") { batch.confirm() }
+            Button("Ask \(RetriageWords.displayModel(plan.model))") { batch.confirm() }
                 .keyboardShortcut(.defaultAction)
                 .disabled(!c.canConfirm)
                 .accessibilityIdentifier("batch.confirm")

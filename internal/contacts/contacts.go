@@ -222,11 +222,11 @@ func Choose(ctx context.Context, f Field, store Store, route, claude Asker, hasI
 		return Result{Status: NoneHit, Detail: "none"}
 	case abstain:
 		if claude == nil {
-			return notRun("claude", FailureModel)
+			return notRun("llm", FailureModel)
 		}
 		cd, err := claude.Ask(ctx, q)
 		if err != nil || cd.Reading == decide.Unavailable || cd.Reading == decide.NotAsked {
-			return notRun("claude", FailureModel)
+			return notRun("llm", FailureModel)
 		}
 		switch readingOf(cd, stored) {
 		case useKey:

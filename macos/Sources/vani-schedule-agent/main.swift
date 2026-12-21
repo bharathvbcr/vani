@@ -36,8 +36,8 @@ do {
 
 let supervisor = ScheduleSupervisor(
     attempt: { ScheduleAgent.attempt(settingsDir: storeDir, vaniBinary: vaniBinary) },
-    currentFingerprint: { ScheduleAgent.currentFingerprint(settingsDir: storeDir) },
-    keyMetadata: { Keychain.itemMetadata(service: ScheduleAgent.decisionKeyService(settingsDir: storeDir)) },
+    currentFingerprint: { ScheduleAgent.currentFingerprint(settingsDir: storeDir, vaniBinary: vaniBinary) },
+    keyMetadata: { Keychain.itemMetadata(service: ScheduleAgent.decisionKeyService(settingsDir: storeDir, vaniBinary: vaniBinary)) },
     fallbackLog: ScheduleAgent.logURL(stateDir: VaniProcess.defaultStateDir))
 
 // SIGTERM and SIGINT end the daemon, wait for it, then exit. launchd's ExitTimeOut (60 s in

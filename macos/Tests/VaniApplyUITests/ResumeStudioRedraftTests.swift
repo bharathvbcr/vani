@@ -152,7 +152,7 @@ final class ResumeStudioRedraftTests: StudioFakeCase {
         XCTAssertTrue(e.isRedraftOpen, "a refusal of the redraft itself opens the form again, to be corrected in place")
         guard case let .failed(_, f) = r.resume.phase else { return XCTFail() }
         let text = try XCTUnwrap(ResumeWords.failure(f))
-        XCTAssertEqual(text.costNote, "Opus 5.5 was asked and charged $0.200, but nothing was saved; Vani recorded the attempt.")
+        XCTAssertEqual(text.costNote, "The tailoring model was asked and charged $0.200, but nothing was saved; Vani recorded the attempt.")
         XCTAssertEqual(e.redraftForm.locked, ["Summary", "Projects"])
     }
 

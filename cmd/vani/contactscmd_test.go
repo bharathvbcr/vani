@@ -304,7 +304,7 @@ func TestContactsChooseEmitsFailureScope(t *testing.T) {
 		}
 	})
 
-	t.Run("model_claude", func(t *testing.T) {
+	t.Run("model_llm", func(t *testing.T) {
 		prevCat, prevModels := openCatalog, contactModels
 		openCatalog = func() catalog { return &fakeCatalog{keys: []string{"website"}} }
 		contactModels = func(context.Context, *env) (contacts.Asker, contacts.Asker, error) {
@@ -313,7 +313,7 @@ func TestContactsChooseEmitsFailureScope(t *testing.T) {
 		t.Cleanup(func() { openCatalog, contactModels = prevCat, prevModels })
 		code, out, _ := runContacts(t, `{"op":"choose","label":"Portfolio URL","kind":"text"}`)
 		got := decode(t, out)
-		if code != 0 || got.Status != string(contacts.NotRun) || got.Detail != "claude" || got.FailureScope != string(contacts.FailureModel) {
+		if code != 0 || got.Status != string(contacts.NotRun) || got.Detail != "llm" || got.FailureScope != string(contacts.FailureModel) {
 			t.Fatalf("code=%d got=%+v", code, got)
 		}
 	})

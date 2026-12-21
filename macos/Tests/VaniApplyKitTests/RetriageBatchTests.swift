@@ -275,7 +275,7 @@ final class RetriageBatchClientTests: XCTestCase {
         guard case let .failure(fail) = client(f).run(["gh:a:1"], skipRead: false, onEvent: { _ in }) else { return XCTFail("a paid stop was dropped") }
         XCTAssertEqual(fail.code, "cancelled")
         XCTAssertEqual(fail.cost?.usd, 0.0072)
-        XCTAssertEqual(RetriagePresentation.errorText(for: fail)?.costNote, "Sonnet was asked and charged $0.007 before you stopped it.")
+        XCTAssertEqual(RetriagePresentation.errorText(for: fail)?.costNote, "The triage model was asked and charged $0.007 before you stopped it.")
     }
 
     func testAWholeBatchStoppedWithNoChargeIsAPlainCancel() throws {
@@ -368,16 +368,16 @@ final class RetriageBatchPresentationTests: XCTestCase {
 
     func testTheConfirmationSaysTheCostSkipsAndWhatIsAlreadyRead() throws {
         let c = RetriageBatchPresentation.confirmation(for: try plan(), skipRead: true, locale: en)
-        XCTAssertEqual(c.title, "Ask Sonnet about 2 roles")
+        XCTAssertEqual(c.title, "Ask claude-sonnet-5-5 about 2 roles")
         XCTAssertEqual(c.keys, ["gh:a:1", "gh:a:3"])
         XCTAssertEqual(c.costText, "About $0.008 typically, at most $0.030 · 2,200 input tokens · daily cap $30, $20 left")
-        XCTAssertEqual(c.alreadyReadText, "1 role already has a current Sonnet reading.")
+        XCTAssertEqual(c.alreadyReadText, "1 role already has a current manual reading.")
         XCTAssertEqual(c.skippedLines, ["1 role skipped: not triaged yet", "1 role skipped: no posting text left (the role closed)"])
         XCTAssertTrue(c.canConfirm)
         XCTAssertNil(c.capWarning)
 
         let all = RetriageBatchPresentation.confirmation(for: try plan(), skipRead: false, locale: en)
-        XCTAssertEqual(all.title, "Ask Sonnet about 3 roles")
+        XCTAssertEqual(all.title, "Ask claude-sonnet-5-5 about 3 roles")
         XCTAssertTrue(all.costText.hasPrefix("About $0.012 typically, at most $0.045"))
     }
 
@@ -419,14 +419,14 @@ final class RetriageBatchPresentationTests: XCTestCase {
 
     func testAStopForAFullStoreIsSaidInWords() {
         let s = RetriageBatchSummary(kept: 1, notAsked: 2, stopped: "store_full", message: "raw")
-        XCTAssertTrue(RetriageBatchPresentation.summaryDetails(s).contains { $0.contains("store of Sonnet readings is full") })
+        XCTAssertTrue(RetriageBatchPresentation.summaryDetails(s).contains { $0.contains("store of manual triage readings is full") })
     }
 
     func testNothingLeftToAskIsBlockedAndSaysHow() throws {
         let raw = #"{"batch":true,"items":[{"key":"a","read":"current"},{"key":"b","skip":"untriaged"}],"estimate":{"max_usd":0.01,"typical_usd":0.004},"estimate_unread":{}}"#
         let c = RetriageBatchPresentation.confirmation(for: try plan(raw), skipRead: true, locale: en)
         XCTAssertFalse(c.canConfirm)
-        XCTAssertEqual(c.title, "Nothing to ask Sonnet")
+        XCTAssertEqual(c.title, "Nothing to ask the triage model")
         XCTAssertEqual(c.blockedReason?.contains("Read them again"), true)
         let none = #"{"batch":true,"items":[{"key":"b","skip":"untriaged"}],"estimate":{}}"#
         XCTAssertEqual(RetriageBatchPresentation.confirmation(for: try plan(none), skipRead: true).blockedReason,
@@ -442,8 +442,9 @@ final class RetriageBatchPresentationTests: XCTestCase {
         waiting.untriaged = true
         let s = RetriageBatchPresentation.selection([read, stale, waiting])
         XCTAssertEqual(s, .init(total: 3, untriaged: 1, alreadyRead: 1))
-        XCTAssertEqual(RetriageBatchPresentation.selectionLine(s), "3 roles selected · 1 not triaged · 1 already read by Sonnet")
-        XCTAssertEqual(RetriageBatchPresentation.actionTitle(s), "Re-triage 2 roles with Sonnet…")
+        XCTAssertEqual(RetriageBatchPresentation.selectionLine(s), "3 roles selected · 1 not triaged · 1 already re-triaged")
+        XCTAssertEqual(RetriageBatchPresentation.actionTitle(s), "Re-triage 2 roles…")
+        XCTAssertEqual(RetriageBatchPresentation.actionTitle(s, model: "gemini-4-hydrogen"), "Re-triage 2 roles with gemini-4-hydrogen…")
         XCTAssertNil(RetriageBatchPresentation.blockedReason(s, busy: false))
         XCTAssertNotNil(RetriageBatchPresentation.blockedReason(s, busy: true))
         XCTAssertNotNil(RetriageBatchPresentation.blockedReason(RetriageBatchPresentation.selection([waiting, waiting]), busy: false))
@@ -489,14 +490,15 @@ final class RetriageBatchPresentationTests: XCTestCase {
 
     func testTheSummarySaysWhatChangedFailedAndWhyItStopped() {
         let s = RetriageBatchSummary(kept: 9, failed: 1, notAsked: 2, skipped: 3, changed: 4, usd: 0.04, stopped: "cap_reached")
-        XCTAssertEqual(RetriageBatchPresentation.summaryLine(s), "Sonnet read 9 of 12 roles · role fit changed on 4")
+        XCTAssertEqual(RetriageBatchPresentation.summaryLine(s), "The triage model read 9 of 12 roles · role fit changed on 4")
+        XCTAssertEqual(RetriageBatchPresentation.summaryLine(s, model: "gemini-4-hydrogen"), "gemini-4-hydrogen read 9 of 12 roles · role fit changed on 4")
         let d = RetriageBatchPresentation.summaryDetails(s)
         XCTAssertEqual(d[0], "1 role could not be read; nothing was saved for it.")
-        XCTAssertEqual(d[1], "2 roles not asked: today's Claude spending cap was reached (decide.daily_usd.llm).")
+        XCTAssertEqual(d[1], "2 roles not asked: today's daily language-model cap was reached (decide.daily_usd.llm).")
         XCTAssertEqual(d[2], "3 roles skipped before asking.")
         XCTAssertEqual(d[3], "Charged about $0.040 in all.")
         XCTAssertEqual(d.last, RetriageWords.ruleSeven)
-        XCTAssertEqual(RetriageBatchPresentation.summaryLine(RetriageBatchSummary(kept: 2, changed: 0)), "Sonnet read 2 of 2 roles · no role fit changed")
+        XCTAssertEqual(RetriageBatchPresentation.summaryLine(RetriageBatchSummary(kept: 2, changed: 0)), "The triage model read 2 of 2 roles · no role fit changed")
         XCTAssertEqual(RetriageBatchPresentation.summaryDetails(RetriageBatchSummary(kept: 1))[0], "Vani did not report the cost.")
     }
 

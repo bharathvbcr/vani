@@ -524,16 +524,19 @@ public enum RetriageBatchPresentation {
         return nil
     }
 
-    /// "Re-triage 12 with Sonnet…"
-    public static func actionTitle(_ s: Selection) -> String {
-        "Re-triage \(roles(s.readable)) with Sonnet…"
+    /// "Re-triage 12 roles…" (or with the active model label when provided).
+    public static func actionTitle(_ s: Selection, model: String? = nil) -> String {
+        if let m = model?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
+            return "Re-triage \(roles(s.readable)) with \(m)…"
+        }
+        return "Re-triage \(roles(s.readable))…"
     }
 
-    /// "12 roles selected · 2 not triaged · 3 already read by Sonnet".
+    /// "12 roles selected · 2 not triaged · 3 already re-triaged".
     public static func selectionLine(_ s: Selection) -> String {
         var parts = ["\(roles(s.total)) selected"]
         if s.untriaged > 0 { parts.append("\(s.untriaged) not triaged") }
-        if s.alreadyRead > 0 { parts.append("\(s.alreadyRead) already read by Sonnet") }
+        if s.alreadyRead > 0 { parts.append("\(s.alreadyRead) already re-triaged") }
         return parts.joined(separator: " · ")
     }
 
@@ -544,6 +547,7 @@ public enum RetriageBatchPresentation {
     public static func confirmation(for plan: RetriageBatchPlan, skipRead: Bool, locale: Locale = .current) -> RetriageBatchConfirmation {
         let keys = plan.keysToAsk(skipRead: skipRead)
         let n = keys.count
+        let model = RetriageWords.displayModel(plan.model)
         var parts: [String] = []
         var blocked: String?
         let est = plan.estimate(skipRead: skipRead)
@@ -562,14 +566,14 @@ public enum RetriageBatchPresentation {
 
         var warning: String?
         if n == 0 {
-            blocked = plan.eligible == 0 ? "None of the selected roles can be read." : "Every role that can be read already has a current Sonnet reading. Turn on “Read them again” to ask anyway."
+            blocked = plan.eligible == 0 ? "None of the selected roles can be read." : "Every role that can be read already has a current manual reading. Turn on “Read them again” to ask anyway."
         } else if let e = est {
             if e.capReached {
-                blocked = "Today's daily cap is spent (decide.daily_usd.llm in Vani's config), so Sonnet cannot be asked until it resets."
+                blocked = "Today's daily language-model cap is spent (decide.daily_usd.llm in Vani's config), so \(model) cannot be asked until it resets."
             } else if e.typicalUSD == nil && e.maxUSD == nil {
                 blocked = "Vani did not say what this would cost, so it cannot be confirmed."
             } else if let fit = e.fitAtMax, fit < n {
-                warning = "At their most, only \(fit) of \(n) fit in what is left of today's cap. Typical readings cost far less, but if the cap is reached the batch stops there and keeps what Sonnet already read."
+                warning = "At their most, only \(fit) of \(n) fit in what is left of today's cap. Typical readings cost far less, but if the cap is reached the batch stops there and keeps what \(model) already read."
             }
         } else {
             blocked = "Vani did not say what this would cost, so it cannot be confirmed."
@@ -579,7 +583,7 @@ public enum RetriageBatchPresentation {
             if room == 0 && fresh == n {
                 blocked = RetriageWords.storeFullReason
             } else {
-                let full = "Vani's store of Sonnet readings has room for only \(room) of the \(roles(fresh, locale: locale)) with no reading yet. The batch stops at the first that finds none, without asking or paying for it."
+                let full = "Vani's store of manual triage readings has room for only \(room) of the \(roles(fresh, locale: locale)) with no reading yet. The batch stops at the first that finds none, without asking or paying for it."
                 warning = warning.map { $0 + " " + full } ?? full
             }
         }
@@ -591,9 +595,9 @@ public enum RetriageBatchPresentation {
             if let c = groups[code]?.count, c > 0 { skipped.append("\(roles(c, locale: locale)) skipped: \(words)") }
         }
         let read = plan.alreadyRead > 0
-            ? "\(roles(plan.alreadyRead, locale: locale)) already \(plan.alreadyRead == 1 ? "has" : "have") a current Sonnet reading."
+            ? "\(roles(plan.alreadyRead, locale: locale)) already \(plan.alreadyRead == 1 ? "has" : "have") a current manual reading."
             : nil
-        return RetriageBatchConfirmation(title: n == 0 ? "Nothing to ask Sonnet" : "Ask Sonnet about \(roles(n, locale: locale))",
+        return RetriageBatchConfirmation(title: n == 0 ? "Nothing to ask \(model)" : "Ask \(model) about \(roles(n, locale: locale))",
                                          costText: parts.joined(separator: " · "), capWarning: warning, alreadyReadText: read,
                                          skippedLines: skipped, sentText: RetriageWords.sentLine(model: plan.model),
                                          priceSource: est?.priceSource, canConfirm: blocked == nil, blockedReason: blocked, keys: keys)
@@ -607,10 +611,10 @@ public enum RetriageBatchPresentation {
         return parts.joined(separator: " · ")
     }
 
-    /// The headline of a finished batch: "Sonnet read 11 of 12 roles · role fit changed on 4".
-    public static func summaryLine(_ s: RetriageBatchSummary) -> String {
+    /// The headline of a finished batch: "The triage model read 11 of 12 roles · role fit changed on 4".
+    public static func summaryLine(_ s: RetriageBatchSummary, model: String? = nil) -> String {
         let asked = s.kept + s.failed + s.notAsked
-        var parts = ["Sonnet read \(s.kept) of \(roles(asked))"]
+        var parts = ["\(RetriageWords.sentenceModel(model)) read \(s.kept) of \(roles(asked))"]
         if s.kept > 0 { parts.append(s.changed == 0 ? "no role fit changed" : "role fit changed on \(s.changed)") }
         return parts.joined(separator: " · ")
     }
@@ -630,23 +634,23 @@ public enum RetriageBatchPresentation {
     }
 
     /// Why a batch stopped, in words.
-    static func stopWords(_ code: String, message: String?) -> String? {
+    static func stopWords(_ code: String, message: String?, model: String? = nil) -> String? {
         switch code {
         case "cancelled": return "you stopped it."
-        case "cap_reached": return "today's Claude spending cap was reached (decide.daily_usd.llm)."
-        case "no_key": return "no Anthropic key was available."
-        case "provider": return "Sonnet could not be reached."
+        case "cap_reached": return "today's daily language-model cap was reached (decide.daily_usd.llm)."
+        case "no_key": return "no API key was available."
+        case "provider": return "\(RetriageWords.displayModel(model)) could not be reached."
         default:
-            return RetriagePresentation.errorText(for: RetriageFailure(code: code, message: message ?? ""))?.message
+            return RetriagePresentation.errorText(for: RetriageFailure(code: code, message: message ?? ""), model: model)?.message
         }
     }
 
     /// The row's state as a short label and its tooltip.
     public static func rowLabel(_ state: RetriageRowState) -> (text: String, help: String) {
         switch state {
-        case .queued: ("Sonnet…", "Waiting for Sonnet's reading.")
-        case .done(true): ("Fit changed", "Sonnet's reading changed this role's fit.")
-        case .done(false): ("Sonnet ✓", "Sonnet read this role; its fit did not change.")
+        case .queued: ("Re-triaging…", "Waiting for the triage model's reading.")
+        case .done(true): ("Fit changed", "Manual triage changed this role's fit.")
+        case .done(false): ("Re-triaged ✓", "The triage model read this role; its fit did not change.")
         case let .failed(message): ("Failed", message)
         case .notAsked: ("Not asked", "The batch stopped before this role was asked.")
         }

@@ -188,15 +188,18 @@ public enum ScheduleAgent {
         }
     }
 
-    /// Also the keys the config's providers need (the decision key's item and variable, whether
-    /// the llm is gemini, and whether the watchlist has an Adzuna board) and the canonical Jarvis
+    /// Also the keys the config's providers need (the decision key's item and variable, the
+    /// active llm provider, and whether the watchlist has an Adzuna board) and the canonical Jarvis
     /// state: a daemon holds the keys and `VANI_JARVIS_*` variables it was started with, with
     /// VANI_NO_KEYCHAIN set, so switching a provider or changing `jarvis.json` / `contacts-copied`
     /// must restart it.
-    static func fingerprint(_ settings: DraftSettings, _ paths: Paths,
+    static func fingerprint(_ settings: DraftSettings, _ paths: Paths, vaniBinary: URL? = nil,
                             jarvis: JarvisLocation.State = .absent, contactsCopied: Bool = false) -> String {
-        let route = VaniConfig.decisionKeyRoute(configPath: paths.configPath)
-        let llm = VaniConfig.llmProvider(configPath: paths.configPath) ?? ""
+        let models = vaniBinary.flatMap {
+            try? ModelSwitchClient(vaniBinary: $0, configPath: paths.configPath, stateDir: paths.stateDir).load()
+        }
+        let route = models?.decisionKeyRoute ?? ModelSwitchClient.fallbackDecisionKeyRoute
+        let llm = models?.llm.provider ?? ""
         // Adding the first Adzuna board must restart the daemon too: it is started holding the
         // Adzuna variables only when the watchlist had such a board then.
         let adzuna = VaniConfig.hasAdzunaBoard(configPath: paths.configPath) ? "adzuna" : ""
@@ -206,11 +209,11 @@ public enum ScheduleAgent {
 
     /// The fingerprint of the settings saved now; nil when they cannot be read, so an edit in
     /// progress never stops a daemon that is running.
-    public static func currentFingerprint(settingsDir: URL) -> String? {
+    public static func currentFingerprint(settingsDir: URL, vaniBinary: URL? = nil) -> String? {
         guard let s = try? DraftSettings.load(from: settingsDir).validated() else { return nil }
         let jarvis = JarvisLocation.load(from: settingsDir)
         let contactsCopied = ContactsMarker.exists(in: settingsDir)
-        return fingerprint(s, resolve(s), jarvis: jarvis, contactsCopied: contactsCopied)
+        return fingerprint(s, resolve(s), vaniBinary: vaniBinary, jarvis: jarvis, contactsCopied: contactsCopied)
     }
 
     /// The start of the daemon for the settings saved in `settingsDir`: `vani daemon` with the
@@ -237,16 +240,19 @@ public enum ScheduleAgent {
         case let .refused(reply):
             return .cannotStart(reply.error ?? "vani could not be started", log: log)
         case let .launch(launch):
-            return .start(launch, log: log, fingerprint: fingerprint(settings, paths, jarvis: jarvis, contactsCopied: contactsCopied))
+            return .start(launch, log: log, fingerprint: fingerprint(settings, paths, vaniBinary: vaniBinary, jarvis: jarvis, contactsCopied: contactsCopied))
         }
     }
 
     /// The Keychain item the configured decision provider's key is kept in, for the settings
     /// saved in `settingsDir`: OpenRouter's when they cannot be read, as a launch would then
     /// be refused anyway.
-    public static func decisionKeyService(settingsDir: URL) -> String {
-        guard let s = try? DraftSettings.load(from: settingsDir).validated() else { return Keychain.openRouterService }
-        return VaniConfig.decisionKeyRoute(configPath: resolve(s).configPath).service
+    public static func decisionKeyService(settingsDir: URL, vaniBinary: URL? = nil) -> String {
+        guard let s = try? DraftSettings.load(from: settingsDir).validated(),
+              let vaniBinary else { return ModelSwitchClient.fallbackDecisionKeyRoute.service }
+        let paths = resolve(s)
+        let models = try? ModelSwitchClient(vaniBinary: vaniBinary, configPath: paths.configPath, stateDir: paths.stateDir).load()
+        return (models?.decisionKeyRoute ?? ModelSwitchClient.fallbackDecisionKeyRoute).service
     }
 
     /// What the log says about the key: a fixed phrase, never a value.

@@ -259,7 +259,7 @@ function readFailureScope(value: unknown): FailureScope {
 }
 
 /** Host details that name a model-only failure, for a not_run from a host that sends detail but no failure_scope. */
-const MODEL_ONLY_DETAILS = new Set(["decision", "claude"]);
+const MODEL_ONLY_DETAILS = new Set(["decision", "llm", "claude"]);
 
 function scopeOfDetail(detail: unknown): FailureScope {
   return typeof detail === "string" && MODEL_ONLY_DETAILS.has(detail) ? "model" : "store";

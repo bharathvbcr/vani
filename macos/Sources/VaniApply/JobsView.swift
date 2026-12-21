@@ -1435,7 +1435,7 @@ private struct JobRow: View {
                         let label = RetriageBatchPresentation.rowLabel(state)
                         Chip(text: label.text, tone: batchTone(state)).help(label.help)
                     } else if let m = job.manualTriage, m.current {
-                        Chip(text: "Sonnet", tone: .accent).help(RetriagePresentation.header(at: m.at))
+                        Chip(text: "Manual", tone: .accent).help(RetriagePresentation.header(at: m.at, model: m.model))
                     }
                     ForEach(targetKeywords, id: \.term) { Chip(text: $0.term, tone: .neutral) }
                 }
@@ -1564,11 +1564,11 @@ private struct JobMenu: View {
         // Shows the cost first and spends only on confirmation; not offered for a posting no run has triaged.
         if jobs.retriage.isAvailable {
             let reason = jobs.retriage.blockedReason(for: job)
-            Button(job.manualTriage == nil ? "Re-triage with Sonnet…" : "Re-run with Sonnet…", systemImage: "sparkles") {
+            Button(job.manualTriage == nil ? "Re-triage posting…" : "Re-run manual triage…", systemImage: "sparkles") {
                 jobs.startRetriage(job)
             }
             .disabled(reason != nil)
-            .help(reason ?? "Ask Sonnet to read this posting again. The cost is shown first.")
+            .help(reason ?? "Ask the triage model to read this posting again. The cost is shown first.")
         }
         // Picks this posting's bullets with Opus; the cost is shown first and nothing is spent until confirmed.
         if jobs.resume.isAvailable {
