@@ -33,6 +33,7 @@ func seedMismatchJudgedState(t *testing.T, nWanted, nUnwanted int) string {
 	t.Helper()
 	_, state := setup(t)
 	mustCode(t, 0, "init")
+	writeKBWords(t, state, kbTestOwnWord)
 	l, err := ledger.Open(filepath.Join(state, "ledger"))
 	if err != nil {
 		t.Fatal(err)
@@ -327,6 +328,7 @@ func TestSummaryWhatIfTriageDomainFitParity(t *testing.T) {
 	if err := config.Save(cfgPath, cfg); err != nil {
 		t.Fatal(err)
 	}
+	writeKBWords(t, state, kbTestOwnWord)
 	l, err := ledger.Open(filepath.Join(state, "ledger"))
 	if err != nil {
 		t.Fatal(err)

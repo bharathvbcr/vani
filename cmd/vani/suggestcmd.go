@@ -16,6 +16,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/suggest"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
@@ -82,8 +83,31 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 		return nil, draft.CodeBadRequest, err
 	}
 
-	cfg, err := e.loadPromptConfig(false)
+	cfg, err := e.loadConfig()
 	if err != nil {
+		return nil, codeConfig, err
+	}
+	ctx, cancel := signalContext()
+	defer cancel()
+
+	// One Jarvis read serves the owner identity and the contact matcher below,
+	// and its failure keeps its own code.
+	var jarvisValues map[string]string
+	var ident *ownerIdentity
+	if _, configured := autofillJarvisStore(); configured {
+		jarvisValues, err = loadJarvisContactMap(ctx)
+		if err != nil {
+			return nil, jarvisio.CodeUnavailable, fmt.Errorf("suggest: %w", err)
+		}
+		ident, err = loadOwnerIdentityWithJarvisStrings(cfg, e.stateDir, jarvisContactStrings(jarvisValues))
+	} else {
+		ident, err = loadOwnerIdentity(ctx, cfg, e.stateDir, openCatalog())
+	}
+	if err != nil {
+		return nil, codeConfig, fmt.Errorf("suggest: %w", err)
+	}
+	// Checked on the identity just loaded, not on a second Jarvis read.
+	if err := checkPromptSummaryWithIdentity(cfg, e.stateDir, false, ident); err != nil {
 		return nil, codeConfig, err
 	}
 	draftLLM := cfg.ResolveLLMWorkflow(config.WorkflowDraft)
@@ -91,25 +115,18 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	if !draftLLM.Configured() && !ftLLM.Configured() {
 		return nil, codeConfig, errors.New("suggest: no llm provider is configured")
 	}
-	ctx, cancel := signalContext()
-	defer cancel()
-
-	ident, err := loadOwnerIdentity(ctx, cfg, e.stateDir, openCatalog())
-	if err != nil {
-		return nil, codeConfig, fmt.Errorf("suggest: %w", err)
-	}
 	w := &wired{cfg: cfg, workflow: config.WorkflowDraft, stateDir: e.stateDir, warn: e.stderr, ownerIdent: ident}
 	// One metered provider for triage and drafts when they share a provider.
 	p, err := draftProvider(ctx, w)
 	if err != nil {
 		return nil, codeConfig, err
 	}
-	jarvisMatch, code, err := e.loadIdentifyingMatcher(ctx, cfg, "suggest")
+	jarvisMatch, code, err := e.identifyingMatcherFor(cfg, "suggest", jarvisValues)
 	if err != nil {
 		return nil, code, err
 	}
-	// Owner identity (track words, letterhead, Jarvis catalog via loadOwnerIdentity)
-	// and the Jarvis contact identifying words (loadIdentifyingMatcher) both gate
+	// Owner identity (track words, letterhead, Jarvis catalog)
+	// and the Jarvis contact identifying words (identifyingMatcherFor) both gate
 	// the drafts and the engine: a field either one flags is not sent.
 	hasIdentifying := combineIdentifyingMatchers(jarvisMatch, ident.HasIdentifying)
 	var d pageDrafter

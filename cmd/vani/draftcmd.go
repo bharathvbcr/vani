@@ -117,13 +117,9 @@ func (e *env) draftOnce() (draft.Result, string, error) {
 		return draft.Result{}, code, err
 	}
 
-	cfg, err := e.loadPromptConfig(false)
+	cfg, err := e.loadConfig()
 	if err != nil {
 		return draft.Result{}, codeConfig, err
-	}
-	draftLLM := cfg.ResolveLLMWorkflow(config.WorkflowDraft)
-	if !draftLLM.Configured() {
-		return draft.Result{}, codeConfig, errors.New("draft: no llm provider is configured")
 	}
 	ctx, cancel := signalContext()
 	defer cancel()
@@ -133,6 +129,19 @@ func (e *env) draftOnce() (draft.Result, string, error) {
 		return draft.Result{}, jarvisio.CodeUnavailable, fmt.Errorf("draft: %w", err)
 	}
 	w := &wired{cfg: cfg, workflow: config.WorkflowDraft, stateDir: e.stateDir, warn: e.stderr, jarvisLoaded: true, jarvisStrings: jarvisContactStrings(jarvisValues)}
+	// The summary is checked after the Jarvis read, on the identity built from
+	// it, so an unreadable Jarvis reports its own code and is read once.
+	ident, err := w.ownerIdentity(ctx)
+	if err != nil {
+		return draft.Result{}, codeConfig, fmt.Errorf("draft: %w", err)
+	}
+	if err := checkPromptSummaryWithIdentity(cfg, e.stateDir, false, ident); err != nil {
+		return draft.Result{}, codeConfig, err
+	}
+	draftLLM := cfg.ResolveLLMWorkflow(config.WorkflowDraft)
+	if !draftLLM.Configured() {
+		return draft.Result{}, codeConfig, errors.New("draft: no llm provider is configured")
+	}
 	p, err := draftProvider(ctx, w)
 	if err != nil {
 		return draft.Result{}, codeConfig, err

@@ -18,7 +18,8 @@ import (
 // against the owner's identifying words when it is applied (track.Check), but
 // a summary written straight into the config was not. checkPromptSummary is
 // that check for the effective summary, whichever way it got there, with the
-// same matcher (track.Words.Found), and every place that builds a prompt from
+// same matcher (track.Words.Found), then against the unified owner identity
+// (resume letterhead and Jarvis contacts, ownerident.go), and every place that builds a prompt from
 // the config calls it: wireApp and reloadConfig for the run, the daemon and
 // the other pipeline commands, loadPromptConfig for the commands that talk to
 // a model on their own. It only narrows what is sent: a refusal sends nothing,
@@ -77,8 +78,16 @@ func checkMotivationNotesOwner(ctx context.Context, cfg config.Config, stateDir,
 // prompt. It fails closed: an unreadable identifying-words list, and a missing
 // or term-less one unless allowMissing (--allow-missing-identifying-words, the
 // flag the kb_match path already takes; the built-in list is still applied),
-// refuse as a found term does. An empty summary carries nothing to check.
+// refuse as a found term does. So do a summary naming an owner-identifying
+// term (letterhead, Jarvis) and an owner identity that cannot be read; the
+// flag does not waive either. An empty summary carries nothing to check.
 func checkPromptSummary(cfg config.Config, stateDir string, allowMissing bool) error {
+	return checkPromptSummaryWithIdentity(cfg, stateDir, allowMissing, nil)
+}
+
+// checkPromptSummaryWithIdentity is checkPromptSummary with an owner identity
+// the caller already loaded, so a command reads Jarvis once; nil loads it here.
+func checkPromptSummaryWithIdentity(cfg config.Config, stateDir string, allowMissing bool, ident *ownerIdentity) error {
 	if track.Blank(cfg.TargetSummary) {
 		return nil
 	}
@@ -98,6 +107,17 @@ func checkPromptSummary(cfg config.Config, stateDir string, allowMissing bool) e
 	if n := len(w.Found(cfg.TargetSummary)); n > 0 {
 		return fmt.Errorf("%w: contains %d term(s) from the identifying-words list (the terms are not shown); no model prompt is built from it. Edit target_summary in the config to describe the roles without them, or apply a track whose summary is clean (vani track use)",
 			errTargetSummary, n)
+	}
+	if ident == nil {
+		jctx, cancel, store := resolveOwnerIdentityStore(context.Background())
+		defer cancel()
+		ident, err = loadOwnerIdentity(jctx, cfg, stateDir, store)
+		if err != nil {
+			return fmt.Errorf("%w: owner identity cannot be read (%v), so the summary cannot be checked; no model prompt is built from it until it can be read", errTargetSummary, err)
+		}
+	}
+	if ident.HasIdentifying(cfg.TargetSummary) {
+		return fmt.Errorf("%w: contains an owner-identifying term (the term is not shown); no model prompt is built from it. Edit target_summary in the config to describe the roles without it, or apply a track whose summary is clean (vani track use)", errTargetSummary)
 	}
 	return nil
 }
