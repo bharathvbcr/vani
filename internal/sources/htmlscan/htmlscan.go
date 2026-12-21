@@ -1,14 +1,114 @@
 // Package htmlscan provides linear-time, comment-aware and quote-aware HTML
-// scanning primitives shared by the page and jsonld tokenizers. Page content
-// is untrusted: nothing is executed, work is linear in document length, and
-// unterminated constructs report failure rather than guessing.
+// scanning primitives and a shared streaming walker used by the page, jsonld,
+// site, and resolve tokenizers. Page content is untrusted: nothing is
+// executed, work is linear in document length, and unterminated constructs
+// report failure rather than guessing.
 package htmlscan
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/sources/htmltext"
 )
+
+// Tag describes one start tag visited by Walk.
+type Tag struct {
+	// Name is the lowercase ASCII tag name.
+	Name string
+	// Attrs holds the tag's lowercase-keyed raw (un-unescaped) attributes when
+	// keepAttrs returned true for Name, or nil otherwise.
+	Attrs map[string]string
+	// Start is the byte offset of the tag's opening '<'.
+	Start int
+	// End is the byte offset just past the tag's closing '>'.
+	End int
+	// Body is the rawtext/rcdata content between End and the matching closing
+	// tag for script, style, textarea, and title elements (empty when
+	// self-closed inside <svg> or <math>, or for all other elements).
+	Body string
+	// SelfClosed reports whether the tag ended with "/>" of its own.
+	SelfClosed bool
+}
+
+// Walk scans doc in linear time, calling visit for each start tag in document
+// order. It skips HTML comments via CommentEnd, tracks <svg> and <math>
+// foreign element depth via SelfClosed and EndTagName, parses attributes via
+// ParseAttrs only when keepAttrs is non-nil and keepAttrs(name) returns true,
+// and skips rawtext/rcdata bodies for script, style, textarea, and title
+// elements.
+//
+// When an unterminated comment, tag, or quoted attribute value, or an unclosed
+// rawtext/rcdata element stops the scan early, Walk returns a non-empty
+// truncated message describing where scanning stopped; otherwise it returns "".
+func Walk(doc string, keepAttrs func(name string) bool, visit func(Tag)) (truncated string) {
+	foreign := 0 // open <svg> and <math> elements around the scan point
+	for i := 0; i < len(doc); {
+		j := strings.IndexByte(doc[i:], '<')
+		if j < 0 {
+			break
+		}
+		i += j
+		if strings.HasPrefix(doc[i:], "<!--") {
+			next, ok := CommentEnd(doc, i+4)
+			if !ok {
+				return fmt.Sprintf("unterminated comment at byte %d", i)
+			}
+			i = next
+			continue
+		}
+		if i+1 >= len(doc) || !IsLetter(doc[i+1]) {
+			if foreign > 0 && strings.HasPrefix(doc[i:], "</") {
+				if n := EndTagName(doc, i+2); n == "svg" || n == "math" {
+					foreign--
+				}
+			}
+			i++
+			continue
+		}
+		name, k := TagName(doc, i+1)
+		keep := keepAttrs != nil && keepAttrs(name)
+		attrs, end, ok := ParseAttrs(doc, k, keep)
+		if !ok {
+			return fmt.Sprintf("unterminated <%s> tag at byte %d", name, i)
+		}
+		sc := SelfClosed(doc, k, end)
+		next := end
+		body := ""
+		switch name {
+		case "svg", "math":
+			if !sc {
+				foreign++
+			}
+		case "script", "style", "textarea", "title":
+			if foreign > 0 && sc {
+				// Inside <svg> or <math>, <title/> or <script/> has no body and no
+				// closing tag. In HTML it is a start tag: the element runs to its
+				// closer, and with none the rest of the document is its body.
+				break
+			}
+			closeAt := htmltext.IndexFold(doc[end:], "</"+name)
+			if closeAt < 0 {
+				return fmt.Sprintf("<%s> at byte %d has no closing tag", name, i)
+			}
+			body = doc[end : end+closeAt]
+			// Resume at the closing tag so its own ">" is consumed normally.
+			next = end + closeAt
+		}
+		if visit != nil {
+			visit(Tag{
+				Name:       name,
+				Attrs:      attrs,
+				Start:      i,
+				End:        end,
+				Body:       body,
+				SelfClosed: sc,
+			})
+		}
+		i = next
+	}
+	return ""
+}
 
 // CommentEnd is the offset just past the comment whose text starts at pos
 // (past "<!--"). HTML5 closes a comment at "-->" or "--!>", and the abrupt
