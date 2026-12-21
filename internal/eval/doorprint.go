@@ -1,9 +1,9 @@
 // Package eval's posting-door fingerprints.
 //
 // The file is Lappi's qd-posting-heldout.v1: 8-word grams, 128 MinHash permutations,
-// BLAKE2b. The word class here is ASCII [0-9A-Za-z_], lower-cased, which matches
-// Python \w and str.lower on ASCII job text. Python's Unicode \w tables are not
-// copied into this package. The door in Lappi remains the judge at train time.
+// BLAKE2b. Tokenization and lower-casing use the CPython Unicode 16.0.0 tables in
+// pyunicode.go (matching Lappi-decision's pyunicode.rs), including context-sensitive
+// Greek capital sigma (U+03A3) and unassigned code-point refusal.
 package eval
 
 import (
@@ -11,12 +11,18 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
+	"math/bits"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
+	"github.com/bharathvbcr/Vani/internal/filelock"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -177,32 +183,13 @@ func (k blake2bKeyed) u64BE(msg []byte) uint64 {
 	return binary.BigEndian.Uint64(k.digest(msg))
 }
 
-func asciiWords(text string) []string {
-	lower := strings.ToLower(text)
-	var words []string
-	var b strings.Builder
-	flush := func() {
-		if b.Len() == 0 {
-			return
-		}
-		words = append(words, b.String())
-		b.Reset()
+func wordGrams(text string) ([]uint64, error) {
+	if err := pyCheckAssigned(text); err != nil {
+		return nil, err
 	}
-	for _, r := range lower {
-		if r < 128 && (r == '_' || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')) {
-			b.WriteRune(r)
-		} else {
-			flush()
-		}
-	}
-	flush()
-	return words
-}
-
-func wordGrams(text string) []uint64 {
-	words := asciiWords(text)
+	words := pyWords(pyLower(text))
 	if len(words) < DoorNgramN {
-		return nil
+		return nil, nil
 	}
 	hasher := newBlake2b(nil, 8)
 	out := make([]uint64, 0, len(words)-DoorNgramN+1)
@@ -218,22 +205,38 @@ func wordGrams(text string) []uint64 {
 			n++
 		}
 	}
-	return out[:n]
+	return out[:n], nil
 }
 
-func mersenne() *big.Int {
-	p := new(big.Int).Lsh(big.NewInt(1), 61)
-	return p.Sub(p, big.NewInt(1))
+const mersennePrime = uint64((1 << 61) - 1)
+
+// modMersenne computes (hi*2^64 + lo) mod (2^61 - 1) for a*h + b where
+// a, b < 2^61 - 1 and h < 2^64 (so hi < 2^61 - 1).
+func modMersenne(hi, lo uint64) uint64 {
+	part0 := lo & mersennePrime
+	part1 := ((hi & ((1 << 58) - 1)) << 3) | (lo >> 61)
+	part2 := hi >> 58
+	r := part0 + part1 + part2
+	r = (r & mersennePrime) + (r >> 61)
+	if r >= mersennePrime {
+		r -= mersennePrime
+	}
+	return r
 }
 
-func minhash(seed uint64, grams []uint64) []uint64 {
+type minhashFamily struct {
+	a         [DoorNumPerm]uint64
+	b         [DoorNumPerm]uint64
+	sigHasher blake2bKeyed
+}
+
+func newMinhashFamily(seed uint64) minhashFamily {
 	material := fmt.Sprintf("qd_data.minhash.v1|%d", seed)
 	key := newBlake2b(nil, 32).digest([]byte(material))
 	keyed := newBlake2b(key, 32)
-	p := mersenne()
-	pm1 := new(big.Int).Sub(new(big.Int).Set(p), big.NewInt(1))
-	a := make([]uint64, DoorNumPerm)
-	b := make([]uint64, DoorNumPerm)
+	p := new(big.Int).SetUint64(mersennePrime)
+	pm1 := new(big.Int).SetUint64(mersennePrime - 1)
+	var fam minhashFamily
 	var idx [8]byte
 	for i := 0; i < DoorNumPerm; i++ {
 		binary.BigEndian.PutUint64(idx[:], uint64(i))
@@ -243,10 +246,14 @@ func minhash(seed uint64, grams []uint64) []uint64 {
 		ai := new(big.Int).Mod(hi, pm1)
 		ai.Add(ai, big.NewInt(1))
 		bi := new(big.Int).Mod(lo, p)
-		a[i] = ai.Uint64()
-		b[i] = bi.Uint64()
+		fam.a[i] = ai.Uint64()
+		fam.b[i] = bi.Uint64()
 	}
-	sigHasher := newBlake2b(key, 8)
+	fam.sigHasher = newBlake2b(key, 8)
+	return fam
+}
+
+func (fam *minhashFamily) signature(grams []uint64) []uint64 {
 	sig := make([]uint64, DoorNumPerm)
 	for i := range sig {
 		sig[i] = ^uint64(0)
@@ -254,13 +261,12 @@ func minhash(seed uint64, grams []uint64) []uint64 {
 	var gram [8]byte
 	for _, g := range grams {
 		binary.BigEndian.PutUint64(gram[:], g)
-		h := new(big.Int).SetUint64(sigHasher.u64BE(gram[:]))
+		h := fam.sigHasher.u64BE(gram[:])
 		for i := 0; i < DoorNumPerm; i++ {
-			v := new(big.Int).SetUint64(a[i])
-			v.Mul(v, h)
-			v.Add(v, new(big.Int).SetUint64(b[i]))
-			v.Mod(v, p)
-			if got := v.Uint64(); got < sig[i] {
+			hi, lo := bits.Mul64(fam.a[i], h)
+			lo, carry := bits.Add64(lo, fam.b[i], 0)
+			hi += carry
+			if got := modMersenne(hi, lo); got < sig[i] {
 				sig[i] = got
 			}
 		}
@@ -297,29 +303,39 @@ func doorDigest(seed uint64, entries []doorEntry, sigs [][]uint64) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// ExportDoorFingerprints writes a qd-posting-heldout.v1 document. An empty
-// list, or a posting with no 8-gram, is an error and writes nothing.
-func ExportDoorFingerprints(postings []DoorPosting, seed uint64) ([]byte, error) {
+// ExportDoorFingerprints writes a qd-posting-heldout.v1 document. Postings
+// with fewer than DoorNgramN words are skipped and their keys returned in
+// skipped. An empty list, or zero usable postings remaining, is an error.
+func ExportDoorFingerprints(postings []DoorPosting, seed uint64) ([]byte, []string, error) {
 	if len(postings) == 0 {
-		return nil, fmt.Errorf("eval: no held-out posting to fingerprint")
+		return nil, nil, fmt.Errorf("eval: no held-out posting to fingerprint")
 	}
+	fam := newMinhashFamily(seed)
 	entries := make([]doorEntry, 0, len(postings))
 	sigs := make([][]uint64, 0, len(postings))
+	var skipped []string
 	for _, p := range postings {
 		if strings.TrimSpace(p.Key) == "" {
-			return nil, fmt.Errorf("eval: a held-out posting has an empty key")
+			return nil, skipped, fmt.Errorf("eval: a held-out posting has an empty key")
 		}
-		grams := wordGrams(p.Text)
+		grams, err := wordGrams(p.Text)
+		if err != nil {
+			return nil, skipped, fmt.Errorf("eval: held-out posting %s: %w", p.Key, err)
+		}
 		if len(grams) == 0 {
-			return nil, fmt.Errorf("eval: held-out posting %s has no 8-gram", p.Key)
+			skipped = append(skipped, p.Key)
+			continue
 		}
-		sig := minhash(seed, grams)
+		sig := fam.signature(grams)
 		hexSig := make([]string, len(sig))
 		for i, v := range sig {
 			hexSig[i] = fmt.Sprintf("%016x", v)
 		}
 		entries = append(entries, doorEntry{Key: p.Key, Ngrams: uint64(len(grams)), Signature: hexSig})
 		sigs = append(sigs, sig)
+	}
+	if len(entries) == 0 {
+		return nil, skipped, fmt.Errorf("eval: no held-out posting with at least %d words to fingerprint", DoorNgramN)
 	}
 	doc := doorFile{
 		Format:  DoorFormat,
@@ -331,10 +347,10 @@ func ExportDoorFingerprints(postings []DoorPosting, seed uint64) ([]byte, error)
 	}
 	raw, err := json.Marshal(doc)
 	if err != nil {
-		return nil, err
+		return nil, skipped, err
 	}
 	raw = append(raw, '\n')
-	return raw, nil
+	return raw, skipped, nil
 }
 
 // WriteDoorExport replaces path with a fingerprint document.
@@ -342,15 +358,19 @@ func WriteDoorExport(path string, data []byte) error {
 	return atomicfile.Write(path, data)
 }
 
-// ExportLabelledFingerprints signs the labelled postings' text. Missing text
-// is reported and left out. No usable posting is an error.
-func ExportLabelledFingerprints(s *Store, ledgerText func(posting.Key) (string, bool), seed uint64) ([]byte, []posting.Key, error) {
+// ExportLabelledFingerprints signs the labelled postings' text. Both current
+// ledger text and the original cached snapshot (Entry.TextSHA256) are read;
+// when both exist and differ after normalization, the original snapshot is also
+// signed under "<key>#orig" so PostingDoor::with_entries accepts unique keys.
+// Missing text is reported in missing; postings under DoorNgramN words are
+// reported in skipped. No usable posting is an error.
+func ExportLabelledFingerprints(s *Store, ledgerText func(posting.Key) (string, bool), seed uint64) ([]byte, []posting.Key, []string, error) {
 	all, bad, err := s.Labels()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if bad > 0 {
-		return nil, nil, fmt.Errorf("eval: %d malformed label lines; refusing to export a partial held-out set", bad)
+		return nil, nil, nil, fmt.Errorf("eval: %d malformed label lines; refusing to export a partial held-out set", bad)
 	}
 	keys := make([]posting.Key, 0, len(all))
 	for k := range all {
@@ -360,26 +380,87 @@ func ExportLabelledFingerprints(s *Store, ledgerText func(posting.Key) (string, 
 	var posts []DoorPosting
 	var missing []posting.Key
 	for _, k := range keys {
-		text, ok := "", false
+		curText, curOK := "", false
 		if ledgerText != nil {
-			text, ok = ledgerText(k)
+			curText, curOK = ledgerText(k)
 		}
-		if !ok || strings.TrimSpace(text) == "" {
-			if h := all[k].TextSHA256; h != "" {
-				if t, err := s.Text(h); err == nil {
-					text, ok = t, true
-				}
+		curNorm, curErr := "", ErrEmptyText
+		if curOK {
+			curNorm, curErr = NormalizeText(curText)
+		}
+		hasCur := curOK && curErr == nil
+
+		origText, origOK := "", false
+		if h := all[k].TextSHA256; h != "" {
+			if t, err := s.Text(h); err == nil {
+				origText, origOK = t, true
 			}
 		}
-		if !ok || strings.TrimSpace(text) == "" {
-			missing = append(missing, k)
-			continue
+		origNorm, origErr := "", ErrEmptyText
+		if origOK {
+			origNorm, origErr = NormalizeText(origText)
 		}
-		posts = append(posts, DoorPosting{Key: string(k), Text: text})
+		hasOrig := origOK && origErr == nil
+
+		switch {
+		case hasCur && hasOrig:
+			posts = append(posts, DoorPosting{Key: string(k), Text: curText})
+			if curNorm != origNorm {
+				posts = append(posts, DoorPosting{Key: string(k) + "#orig", Text: origText})
+			}
+		case hasCur:
+			posts = append(posts, DoorPosting{Key: string(k), Text: curText})
+		case hasOrig:
+			posts = append(posts, DoorPosting{Key: string(k), Text: origText})
+		default:
+			missing = append(missing, k)
+		}
 	}
 	if len(posts) == 0 {
-		return nil, missing, fmt.Errorf("eval: no held-out posting text to fingerprint")
+		return nil, missing, nil, fmt.Errorf("eval: no held-out posting text to fingerprint")
 	}
-	raw, err := ExportDoorFingerprints(posts, seed)
-	return raw, missing, err
+	raw, skipped, err := ExportDoorFingerprints(posts, seed)
+	return raw, missing, skipped, err
+}
+
+// ExportLabelledFingerprintsLocked builds the fingerprint export from s and
+// replaces path atomically, serialised on an flock beside the output
+// (<target>.lock) so concurrent label writes never overwrite a newer export
+// with an older snapshot.
+func ExportLabelledFingerprintsLocked(path string, s *Store, ledgerText func(posting.Key) (string, bool), seed uint64) ([]byte, []posting.Key, []string, error) {
+	target, err := atomicfile.ResolveLeaf(path)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("eval: fingerprint export path: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		return nil, nil, nil, fmt.Errorf("eval: fingerprint export dir: %w", err)
+	}
+	f, err := atomicfile.OpenFile(target+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("eval: open fingerprint export lock: %w", err)
+	}
+	defer f.Close()
+	deadline := time.Now().Add(exportLockWait)
+	for {
+		err := filelock.TryLock(f, true)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, filelock.ErrWouldBlock) {
+			return nil, nil, nil, fmt.Errorf("eval: lock fingerprint export: %w", err)
+		}
+		if !time.Now().Before(deadline) {
+			return nil, nil, nil, ErrExportBusy
+		}
+		time.Sleep(lockRetry)
+	}
+	defer func() { _ = filelock.Unlock(f) }()
+	raw, missing, skipped, err := ExportLabelledFingerprints(s, ledgerText, seed)
+	if err != nil {
+		return nil, missing, skipped, err
+	}
+	if err := WriteDoorExport(target, raw); err != nil {
+		return nil, missing, skipped, err
+	}
+	return raw, missing, skipped, nil
 }
