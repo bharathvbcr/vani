@@ -8,8 +8,11 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/digest"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
+	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/samecompany"
 	"github.com/bharathvbcr/Vani/internal/sources"
 )
 
@@ -144,7 +147,7 @@ func TestStage4ExercisesStaleBoardsExpiredAndExplorePools(t *testing.T) {
 		if p := pipeline.BoardPrefix(r.Key); p != "" && opts.StaleBoards[p] {
 			staleCount++
 		}
-		if r.Status == posting.Digested && exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge) {
+		if r.Status == posting.Digested && exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge, opts.AgeNeutral) {
 			expiredDigested++
 		}
 		if r.Status == posting.Dropped {
@@ -212,5 +215,116 @@ func TestProductionParityHalfLifeDefaultsLikeProduction(t *testing.T) {
 	suite.DigestAssembly.HalfLifeDays = 21
 	if rc := buildProductionRankContext(suite, g, stage2FixedNow, &w, parityFaults{}); rc.HalfLifeDays != 21 {
 		t.Fatalf("configured HalfLifeDays = %g, want 21", rc.HalfLifeDays)
+	}
+}
+
+func TestStage4AgeNeutralExemptionConsistentWithDigest(t *testing.T) {
+	now := stage2FixedNow
+	old := now.Add(-90 * 24 * time.Hour)
+	recent := now.Add(-2 * 24 * time.Hour)
+	maxAge := 30 * 24 * time.Hour
+	ageNeutral := jobinsight.AgeNeutralSet([]string{"Google"})
+
+	mk := func(k posting.Key, st posting.Status, company, rank string, posted, seen time.Time) ledger.Record {
+		ann := map[string]string{
+			"triage.role_fit": "strong_fit", "triage.role_fit.reading": "answered", "triage.role_fit.p": "0.9",
+		}
+		if rank != "" {
+			ann[ledger.AnnRank] = rank
+			ann[ledger.AnnCoverage] = rank
+		}
+		return ledger.Record{
+			Key: k, Status: st, FirstSeen: seen, LastEvent: seen,
+			Annotations: ann,
+			Posting: posting.Posting{
+				Key: k, Company: company, Title: "Engineer " + string(k),
+				URL: "https://example.com/" + string(k), PostedAt: posted,
+			},
+		}
+	}
+
+	recs := []ledger.Record{
+		mk("gh:g:top-undated", posting.Digested, "  Google  ", "95", time.Time{}, old),
+		mk("gh:g:fold-undated", posting.Digested, "Google", "70", time.Time{}, old),
+		mk("gh:g:dated", posting.Digested, "Google", "99", old, recent),
+		mk("gh:a:undated", posting.Digested, "Acme", "99", time.Time{}, old),
+		mk("gh:g:drop-undated", posting.Dropped, "Google", "", time.Time{}, old),
+		mk("gh:g:drop-dated", posting.Dropped, "Google", "", old, recent),
+	}
+	recByKey := make(map[posting.Key]ledger.Record, len(recs))
+	for _, r := range recs {
+		recByKey[r.Key] = r
+	}
+	m := map[posting.Key]marks.Mark{}
+	vis := pipeline.VisibilityOptions{Now: now}
+	co := samecompany.NewCompanies(nil)
+	rc := jobinsight.NewRankContext(recs, m, now)
+	rc.AgeNeutral = ageNeutral
+
+	_, _, shown := digest.RenderShown(recs, m, now, digest.Counts{}, digest.Options{
+		TopOpen:          1,
+		ExploreBelowFold: 1,
+		ExploreDropped:   1,
+		TopOpenMaxAge:    maxAge,
+		AgeNeutral:       ageNeutral,
+		Companies:        co,
+	})
+
+	var topOpenShown, exploreShown []digest.Shown
+	topOpenSet := map[posting.Key]bool{}
+	for _, s := range shown {
+		switch s.Section {
+		case digest.SectionTopOpen:
+			topOpenShown = append(topOpenShown, s)
+			topOpenSet[s.Key] = true
+		case digest.SectionExplore:
+			exploreShown = append(exploreShown, s)
+		}
+	}
+	if len(topOpenShown) != 1 || topOpenShown[0].Key != "gh:g:top-undated" {
+		t.Fatalf("topOpenShown = %+v, want [gh:g:top-undated]", topOpenShown)
+	}
+
+	// Stage 4 top_open_expired_count must be 0 for the undated AgeNeutral role.
+	expiredCount := 0
+	for _, s := range topOpenShown {
+		if r, ok := recByKey[s.Key]; ok && exceedsMaxAge(r, now, maxAge, ageNeutral) {
+			expiredCount++
+		}
+	}
+	if expiredCount != 0 {
+		t.Fatalf("top_open_expired_count = %d, want 0", expiredCount)
+	}
+
+	// Stage 4 topOpenPoolOrder must include both undated AgeNeutral digested roles
+	// and exclude dated AgeNeutral and non-neutral undated roles.
+	fitPool, _ := topOpenPoolOrder(recs, m, rc, co, vis, maxAge, ageNeutral, jobinsight.CompareRelevance)
+	fitKeys := make([]posting.Key, len(fitPool))
+	for i, r := range fitPool {
+		fitKeys[i] = r.Key
+	}
+	if !slices.Equal(fitKeys, []posting.Key{"gh:g:top-undated", "gh:g:fold-undated"}) {
+		t.Fatalf("topOpenPoolOrder keys = %v, want [gh:g:top-undated gh:g:fold-undated]", fitKeys)
+	}
+	if ok, total := topOpenFitOrder(topOpenShown, fitKeys[:1]); ok != total || total != 1 {
+		t.Fatalf("topOpenFitOrder = %d/%d, want 1/1", ok, total)
+	}
+
+	// Stage 4 buildAgeDecayedTopOpen must respect the same AgeNeutral exemption.
+	decayed := buildAgeDecayedTopOpen(recs, m, rc, co, 10, vis, maxAge, ageNeutral)
+	if len(decayed) != 2 {
+		t.Fatalf("buildAgeDecayedTopOpen len = %d, want 2", len(decayed))
+	}
+
+	// Stage 4 exploreRowValid must accept both undated AgeNeutral Explore rows.
+	if len(exploreShown) != 2 {
+		t.Fatalf("exploreShown len = %d, want 2 (%+v)", len(exploreShown), exploreShown)
+	}
+	for _, s := range exploreShown {
+		rec, ok := recByKey[s.Key]
+		stratum, valid := exploreRowValid(s, rec, ok, topOpenSet, m, vis, maxAge, ageNeutral)
+		if !valid || stratum == "" {
+			t.Errorf("exploreRowValid(%s, %s) = (%q, %v), want valid", s.Key, s.Source, stratum, valid)
+		}
 	}
 }
