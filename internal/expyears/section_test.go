@@ -73,3 +73,18 @@ func TestRequiredManyFiguresOnOneLongLine(t *testing.T) {
 		t.Errorf("Required = %d", got)
 	}
 }
+
+// A heading the maps do not list still ends an About Us section when it is marked as one, so the
+// asks under it count. A sentence that merely ends the paragraph does not.
+func TestAnUnlistedMarkedHeadingEndsTheCompanyOverview(t *testing.T) {
+	for _, heading := range []string{"What You Will Need:", "## Must haves", "**Your toolkit**", "What you'll need", "What You Will Need", "Job Description"} {
+		if n, ok := Required("About Us\nWe build tools.\n\n" + heading + "\n5+ years of Go."); !ok || n != 5 {
+			t.Errorf("heading %q: Required = %d, %v; want 5, true", heading, n, ok)
+		}
+	}
+	for _, line := range []string{"We build tools.", "Acme Robotics", "#", "**"} {
+		if n, ok := Required("About Us\n" + line + "\n30+ years on the market."); ok {
+			t.Errorf("line %q: Required = %d, true; want company history ignored", line, n)
+		}
+	}
+}

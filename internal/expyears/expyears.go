@@ -219,6 +219,8 @@ var roleHeadings = map[string]bool{
 	"what you'll do": true, "who you are": true,
 	"skills": true, "skills & experience": true, "skills and experience": true,
 	"your background": true, "ideal candidate": true,
+	"what you'll need": true, "what you will need": true, "what you need": true,
+	"job description": true, "position summary": true, "must have": true, "must haves": true,
 }
 
 // maxHeadingBytes bounds a heading line, and the "Heading:" prefix of a line.
@@ -251,7 +253,16 @@ func classifyHeading(line string) (overview, known bool) {
 			return false, true
 		}
 	}
-	return false, false
+	return false, names[0] != "" && markedHeading(line)
+}
+
+// markedHeading reports whether line is written as a heading: a Markdown "#",
+// a whole line in bold, or a trailing colon. An unlisted one ends a company
+// overview, since what follows it is no longer known to be company history.
+func markedHeading(line string) bool {
+	s := strings.TrimSpace(line)
+	return strings.HasPrefix(s, "#") || strings.HasSuffix(s, ":") ||
+		(strings.HasPrefix(s, "**") && strings.HasSuffix(s, "**"))
 }
 
 // sectionTracker reports whether an offset of text sits in a company-overview
