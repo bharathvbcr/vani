@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -394,12 +395,30 @@ type kbmatchAskResult struct {
 	Dropped int `json:"dropped,omitempty"`
 }
 
+// warnProfileIssues surfaces silent profile truncation or invalid stack fields
+// on stderr so knowledge-base data loss is never hidden.
+func warnProfileIssues(w io.Writer, prof semantic.Profile) {
+	if prof.Truncated {
+		fmt.Fprintf(w, "vani: knowledge-base profile exceeded %d chunks (%d dropped); some entries will not be embedded or digested\n",
+			semantic.MaxProfileChunks, prof.DroppedChunks)
+	}
+	if len(prof.SkippedStacks) > 0 {
+		parts := make([]string, 0, len(prof.SkippedStacks))
+		for _, s := range prof.SkippedStacks {
+			parts = append(parts, fmt.Sprintf("%s: %s", s.EntryID, s.Err))
+		}
+		fmt.Fprintf(w, "vani: knowledge-base profile skipped %d invalid stack field(s) (%s)\n",
+			len(prof.SkippedStacks), strings.Join(parts, "; "))
+	}
+}
+
 func (e *env) kbmatchRunBody(jr *kbmatchRunReply, top int, dry bool, backendFlag, modelFlag string, noRetrieve, allowMissing bool) error {
 	cfg, prof, digest, summary, words, err := e.kbmatchSetup(true, allowMissing)
 	jr.IdentifyingWords = words
 	if err != nil {
 		return err
 	}
+	warnProfileIssues(e.stderr, prof)
 	jr.Redactions = digest.Redactions
 	// Every question shares the summary and the digest: a term surviving in
 	// either stops the run here, a dry run included, before anything is asked.
@@ -491,12 +510,6 @@ func (e *env) kbmatchRunBody(jr *kbmatchRunReply, top int, dry bool, backendFlag
 	}
 	inTok := int64(inBytes / kbMatchBytesPerTok)
 	retrieve := !noRetrieve && cfg.SemanticOn()
-	if cfg.KBMatch.RecordReadings && retrieve {
-		// A teacher row's prompt hash describes the full-digest question; a focused
-		// one is a different question. Refuse before asking rather than record rows
-		// that do not say what was asked.
-		return usagef("kbmatch: kbmatch.record_readings keeps full-digest readings only; add --no-retrieve (or turn the setting off)")
-	}
 	jr.Plan = &kbmatchPlanJSON{Candidates: len(cands), Mismatch: mismatch, Thin: thin, Current: current, Backend: backend, Model: model,
 		Retrieve: retrieve, InputTokens: inTok, DailyCapUSD: cfg.Decide.DailyUSD.LLM}
 	if backend == config.KBMatchOpenRouter {
@@ -564,26 +577,35 @@ func (e *env) kbmatchRunBody(jr *kbmatchRunReply, top int, dry bool, backendFlag
 
 // kbmatchRecorder is a decide.Decider that keeps the question and answer of
 // the call in flight, so kbmatchAsk can file the reading as a teacher row. It
-// asks one question at a time (kbmatchAsk is sequential).
+// asks one question at a time (kbmatchAsk is sequential) and selects fullTask
+// or focusedTask based on the layout of the question actually sent.
 type kbmatchRecorder struct {
-	inner    decide.Decider
-	store    *eval.TeacherStore
-	task     eval.TeacherTask
-	model    string
-	p        posting.Posting
-	q        decide.Question
-	a        decide.Answer
-	got      bool
-	recorded int
+	inner       decide.Decider
+	store       *eval.TeacherStore
+	fullTask    eval.TeacherTask
+	focusedTask eval.TeacherTask
+	model       string
+	p           posting.Posting
+	q           decide.Question
+	a           decide.Answer
+	got         bool
+	recorded    int
 }
 
-// newKBMatchRecorder opens the teacher readings log under its run lock for a
-// run whose questions are full-digest ones. release drops the lock.
+// newKBMatchRecorder opens the teacher readings log under its run lock. Both
+// full-digest and compact-plus-focus prompt hashes are prepared so each reading
+// is tagged with the exact layout sent. release drops the lock.
 func newKBMatchRecorder(ctx context.Context, stateDir, summary string, d kbmatch.Digest, model string, inner decide.Decider) (*kbmatchRecorder, func(), error) {
-	task, err := teacherKBMatchTask(summary, d)
+	fullTask, err := teacherKBMatchTask(summary, d, nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("kbmatch: record readings: %w", err)
 	}
+	focusedPrompt, err := teacherKBMatchPromptHash(d, summary, true)
+	if err != nil {
+		return nil, nil, fmt.Errorf("kbmatch: record readings: %w", err)
+	}
+	focusedTask := fullTask
+	focusedTask.Prompt = focusedPrompt
 	path := filepath.Join(stateDir, eval.TeacherFile)
 	unlock, err := eval.LockTeacher(ctx, path, teacherLockWait)
 	if err != nil {
@@ -594,7 +616,7 @@ func newKBMatchRecorder(ctx context.Context, stateDir, summary string, d kbmatch
 		unlock()
 		return nil, nil, fmt.Errorf("kbmatch: record readings: %w", err)
 	}
-	return &kbmatchRecorder{inner: inner, store: store, task: task, model: model}, unlock, nil
+	return &kbmatchRecorder{inner: inner, store: store, fullTask: fullTask, focusedTask: focusedTask, model: model}, unlock, nil
 }
 
 func (r *kbmatchRecorder) Decide(ctx context.Context, q decide.Question) (decide.Answer, error) {
@@ -620,10 +642,14 @@ func (r *kbmatchRecorder) commit() error {
 		return nil
 	}
 	r.got = false
-	if r.store.Has(r.p.Key, r.task.Ident(r.p, r.model)) {
+	task := r.fullTask
+	if kbmatch.IsFocusedQuestion(r.q) {
+		task = r.focusedTask
+	}
+	if r.store.Has(r.p.Key, task.Ident(r.p, r.model)) {
 		return nil
 	}
-	if err := r.store.Append(r.task.Row(r.p, r.model, r.q, r.a, now())); err != nil {
+	if err := r.store.Append(task.Row(r.p, r.model, r.q, r.a, now())); err != nil {
 		return fmt.Errorf("kbmatch: record reading: %w", err)
 	}
 	r.recorded++
@@ -786,10 +812,11 @@ func (e *env) kbmatchStatus(args []string) error {
 func (e *env) kbmatchStatusOf() (kbmatchStatusReply, error) {
 	// Status sends nothing: a missing words file reads with the built-in list,
 	// as a run allowed to proceed without it would.
-	_, _, digest, summary, words, err := e.kbmatchSetup(false, false)
+	_, prof, digest, summary, words, err := e.kbmatchSetup(false, false)
 	if err != nil {
 		return kbmatchStatusReply{}, err
 	}
+	warnProfileIssues(e.stderr, prof)
 	st, err := kbmatch.OpenStore(e.kbmatchPath())
 	if err != nil {
 		return kbmatchStatusReply{}, err

@@ -70,7 +70,7 @@ var flagTable = map[string][]string{
 	"claims add":       {"claim", "found", "source-path", "by", "evidence", "pass"},
 	"claims vm":        {"out", "only", "skip", "append", "python", "force"},
 	"eco":              {"json", "knowledge"},
-	"kbcheck":          {"strict", "knowledge"},
+	"kbcheck":          {"strict", "knowledge", "bank"},
 	"lint":             {"claims", "final", "eco", "sheet", "round"},
 	"review":           {"claims"},
 	"render":           {"claims", "out-dir", "final", "eco"},

@@ -16,6 +16,13 @@ const skillsLabel = "skills"
 // skillsPerChunk groups stack terms into chunks of this many.
 const skillsPerChunk = 12
 
+// SkippedStack records an entry whose Stack field failed kbsync.ParseStack and
+// was omitted from the profile's skills chunks.
+type SkippedStack struct {
+	EntryID string
+	Err     string
+}
+
 // Profile is the owner's knowledge base cut into chunks to embed. It holds
 // only role titles, stack terms and bullet text. Org names, dates, locations
 // and contact or identity fields are never read from the bank.
@@ -26,6 +33,12 @@ type Profile struct {
 	Target string
 	// Truncated is true when the bank held more than MaxProfileChunks chunks.
 	Truncated bool
+	// DroppedChunks is how many unique non-empty chunks were dropped past
+	// MaxProfileChunks. Non-zero iff Truncated is true.
+	DroppedChunks int
+	// SkippedStacks records entries whose Stack field failed kbsync.ParseStack,
+	// in entry-ID order.
+	SkippedStacks []SkippedStack
 	// GenericTarget is true when no target summary was given and Target is
 	// DefaultTarget: the ranking compares postings with a generic persona, not
 	// the owner's roles. The fallback stays (semantic matching is not silently
@@ -68,6 +81,8 @@ func ProfileFromBank(b kbsync.Bank, targetSummary string) (Profile, error) {
 		}
 		if len(p.Chunks) >= MaxProfileChunks {
 			p.Truncated = true
+			p.DroppedChunks++
+			seen[k] = true
 			return
 		}
 		seen[k] = true
@@ -80,6 +95,7 @@ func ProfileFromBank(b kbsync.Bank, targetSummary string) (Profile, error) {
 	for _, id := range ids {
 		terms, err := kbsync.ParseStack(b.Entries[id].Stack)
 		if err != nil {
+			p.SkippedStacks = append(p.SkippedStacks, SkippedStack{EntryID: id, Err: err.Error()})
 			continue // an unreadable stack is skipped, not guessed at
 		}
 		for _, t := range terms {
