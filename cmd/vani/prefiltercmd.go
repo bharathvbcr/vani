@@ -245,11 +245,10 @@ func (e *env) cmdPrefilter(args []string) error {
 	if snap.Torn {
 		fmt.Fprintln(e.stderr, "vani: prefilter: the ledger ends in a torn line; it was left out")
 	}
-	protect := protectMarked(e.stateDir, func(f string, a ...any) { fmt.Fprintf(e.stderr, "vani: prefilter: "+f+"\n", a...) })
-	sc := reopenScope(cfg)
+	sc := reopenScope(cfg, e.stateDir, func(f string, a ...any) { fmt.Fprintf(e.stderr, "vani: prefilter: "+f+"\n", a...) })
 	sc.Defer = sc.Watched // as the run's exclusion pass has it (applyExclusions)
 	kb, _, _ := kbmatchLookupKeyed(cfg, e.stateDir, nil, nil)
-	rep := prefilterOf(snap.Records, p, protect, sc, kb)
+	rep := prefilterOf(snap.Records, p, sc.Protect, sc, kb)
 	jr := rep
 	jr.Fits = nonNil(jr.Fits)
 	if !*list {

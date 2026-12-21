@@ -143,8 +143,8 @@ func TestAdvancePlanTitleDropRespectsProtect(t *testing.T) {
 		if !p.TitleDrop(unmarked) {
 			t.Errorf("kind %d: unmarked excluded posting must be dropped", k)
 		}
-		if !p.TitleDrop(markedTitle) {
-			t.Errorf("kind %d: marked posting matching title rule must still be dropped", k)
+		if p.TitleDrop(markedTitle) {
+			t.Errorf("kind %d: marked posting matching title rule must not be dropped", k)
 		}
 	}
 }

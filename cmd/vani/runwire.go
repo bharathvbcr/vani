@@ -689,7 +689,8 @@ func (w *wired) applyExclusions(ctx context.Context, p pipeline.DropPolicy, prot
 	if perr == nil && len(whole) > 0 {
 		pending.ClearUnwatched(pipeline.WatchedBy(whole))
 	}
-	sc := reopenScope(w.cfg)
+	sc := reopenScope(w.cfg, "", nil)
+	sc.Protect = protect
 	sc.Watched = pipeline.WatchedBy(whole)
 	sc.Defer, sc.Pending = sc.Watched, pending
 	goneBefore := pending.GoneLen()

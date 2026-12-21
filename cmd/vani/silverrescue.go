@@ -123,7 +123,7 @@ func (e *env) silverRescue(cfg config.Config, rule pipeline.SilverRule, dry, res
 		// overwritten.
 		return fmt.Errorf("retriage --silver-drops: %w", err)
 	}
-	sc := reopenScope(cfg)
+	sc := reopenScope(cfg, e.stateDir, func(f string, a ...any) { fmt.Fprintf(e.stderr, "vani: retriage: "+f+"\n", a...) })
 	sc.Defer, sc.Pending = sc.Watched, pending
 	rules := evalDropRules(cfg)
 	protected := func(r ledger.Record) bool {
