@@ -17,6 +17,7 @@ on:
       - "scripts/deps.lock"
       - "extension/package.json"
       - "extension/bun.lock"
+      - ".bun-version"
       - ".github/workflows/security.yml"
   pull_request:
     paths:
@@ -29,7 +30,10 @@ on:
       - "scripts/deps.lock"
       - "extension/package.json"
       - "extension/bun.lock"
+      - ".bun-version"
       - ".github/workflows/security.yml"
+  merge_group:
+  workflow_call:
   schedule:
     - cron: "0 6 * * 1" # Mondays 06:00 UTC
   workflow_dispatch:
@@ -38,11 +42,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: security-${{ github.ref }}
+  group: security-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   govulncheck:
+    if: (github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.workflow == 'ci-gate'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -76,6 +81,7 @@ jobs:
           exit "$status"
 
   bun-audit:
+    if: (github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.workflow == 'ci-gate'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -84,6 +90,8 @@ jobs:
           persist-credentials: false
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
 
       - name: Audit the extension's dependencies
         working-directory: extension

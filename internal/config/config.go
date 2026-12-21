@@ -59,9 +59,9 @@ type Config struct {
 	// Workflows maps optional per-workflow overrides for model, provider, or
 	// credential source to individual workflows (workflows.go). Absent or
 	// empty preserves global decide/llm/kbmatch/autofill defaults.
-	Workflows    map[string]WorkflowModel  `json:"workflows,omitempty"`
-	DevPrism     DevPrism                  `json:"devprism"`
-	DropRules    []DropRule                `json:"drop_rules"`
+	Workflows map[string]WorkflowModel `json:"workflows,omitempty"`
+	DevPrism  DevPrism                 `json:"devprism"`
+	DropRules []DropRule               `json:"drop_rules"`
 	// RankPenalties demote, never drop: a kept posting whose triage slot reads
 	// one of Values ranks lower in Jobs and the digest, in proportion to how
 	// sure the reading is (Rule 7: an ordering preference, not an engine rule).

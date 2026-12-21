@@ -1,0 +1,102 @@
+# Cancels queued and in-progress pull_request workflow runs when a PR is closed or merged,
+# freeing runner capacity immediately without ever cancelling push runs on main.
+name: cancel-closed-pr-runs
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write
+
+jobs:
+  cancel-pr-runs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Cancel queued and in-progress pull_request runs for closed PR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+        run: |
+          node <<'EOF'
+          const apiUrl = process.env.GITHUB_API_URL || "https://api.github.com";
+          const token = process.env.GITHUB_TOKEN;
+          const repo = process.env.REPO;
+          const prNumber = Number(process.env.PR_NUMBER);
+          const headBranch = process.env.HEAD_BRANCH || "";
+          const headSha = process.env.HEAD_SHA || "";
+          const currentRunId = Number(process.env.CURRENT_RUN_ID);
+
+          if (!token || !repo || !Number.isFinite(prNumber)) {
+            console.error("Missing required environment variables for closed-PR run cancellation");
+            process.exit(1);
+          }
+
+          const headers = {
+            Accept: "application/vnd.github+json",
+            Authorization: `Bearer ${token}`,
+            "X-GitHub-Api-Version": "2022-11-28",
+          };
+
+          const activeStatuses = ["queued", "in_progress", "waiting", "pending", "requested"];
+          const toCancel = new Map();
+
+          for (const status of activeStatuses) {
+            for (let page = 1; page <= 10; page++) {
+              const url = `${apiUrl}/repos/${repo}/actions/runs?event=pull_request&status=${status}&per_page=100&page=${page}`;
+              const res = await fetch(url, { headers });
+              if (!res.ok) {
+                const body = await res.text();
+                console.error(`Failed to list runs (${status}, page ${page}): ${res.status} ${body}`);
+                process.exit(1);
+              }
+              const data = await res.json();
+              const runs = Array.isArray(data.workflow_runs) ? data.workflow_runs : [];
+              for (const run of runs) {
+                // Never cancel the cleanup workflow itself and never cancel non-pull_request runs (e.g. push on main).
+                if (run.id === currentRunId) continue;
+                if (run.event !== "pull_request") continue;
+
+                const prs = Array.isArray(run.pull_requests) ? run.pull_requests : [];
+                const matchesPrNumber = prs.some(pr => pr && pr.number === prNumber);
+                const matchesHeadFallback =
+                  prs.length === 0 &&
+                  headSha !== "" &&
+                  headBranch !== "" &&
+                  run.head_sha === headSha &&
+                  run.head_branch === headBranch;
+
+                if (matchesPrNumber || matchesHeadFallback) {
+                  toCancel.set(run.id, run);
+                }
+              }
+              if (runs.length < 100) break;
+            }
+          }
+
+          console.log(`Found ${toCancel.size} active/queued pull_request run(s) for closed PR #${prNumber}.`);
+          let failures = 0;
+          for (const [runId, run] of toCancel.entries()) {
+            const cancelUrl = `${apiUrl}/repos/${repo}/actions/runs/${runId}/cancel`;
+            const res = await fetch(cancelUrl, { method: "POST", headers });
+            if (res.status === 202) {
+              console.log(`Cancelled run ${runId} (${run.name}, status=${run.status}, event=${run.event}).`);
+            } else if (res.status === 409) {
+              console.log(`Run ${runId} (${run.name}) already completed or cancelled (409).`);
+            } else {
+              const body = await res.text();
+              console.error(`Failed to cancel run ${runId} (${run.name}): ${res.status} ${body}`);
+              failures++;
+            }
+          }
+
+          if (failures > 0) {
+            process.exit(1);
+          }
+          EOF

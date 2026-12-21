@@ -26,6 +26,8 @@ on:
       - "internal/eval/testdata/**"
       - "internal/pipeline/testdata/**"
       - ".github/workflows/fresh-install.yml"
+  merge_group:
+  workflow_call:
   schedule:
     - cron: "0 7 * * *"
   workflow_dispatch:
@@ -34,15 +36,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: fresh-install-${{ github.ref }}
+  group: fresh-install-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   fresh-install:
+    if: (github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.workflow == 'ci-gate'
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'merge_group') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
