@@ -300,7 +300,7 @@ func (c *Config) ApplyModelSelection(s ModelSelection) error {
 		next.LLM.OutputNanoUSDPerToken = outPrice
 
 		if raw, ok := next.LookupProvider(p.ID); ok {
-			if host := ProviderHost(raw); host != "" && !slices.Contains(next.AllowedHosts, host) {
+			if host := selectedProviderHost(raw); host != "" && !slices.Contains(next.AllowedHosts, host) {
 				next.AllowedHosts = append(next.AllowedHosts, host)
 			}
 		}

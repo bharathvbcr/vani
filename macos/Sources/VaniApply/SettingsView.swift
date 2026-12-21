@@ -144,7 +144,7 @@ struct SettingsView: View {
                                 systemImage: "exclamationmark.triangle.fill"
                             )
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(.problem)
                             .fixedSize(horizontal: false, vertical: true)
                         } else {
                             Text("\(byteCount) of \(savedNotes.maxBytes) bytes")
@@ -423,7 +423,7 @@ struct SettingsView: View {
                                 )
                                 .font(.caption)
                                 .monospacedDigit()
-                                .foregroundStyle(.red)
+                                .foregroundStyle(.problem)
                             } else {
                                 Text("\(entries.count) of \(cap)").font(.caption).monospacedDigit()
                                     .foregroundStyle(.secondary)

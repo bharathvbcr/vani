@@ -143,7 +143,11 @@ func shadowLLMBodies(t *testing.T, cfg config.Config) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Triager.Triage(context.Background(), *liveEvent("gh:acme:1").Posting); err != nil {
+	sh := wiredShadow(r)
+	if sh == nil {
+		t.Fatal("no llm shadow is wired")
+	}
+	if _, err := sh.Decide(context.Background(), jdtriage.Question(*liveEvent("gh:acme:1").Posting)); err != nil {
 		t.Fatal(err)
 	}
 	return *bodies
@@ -642,18 +646,17 @@ func TestWiredEscalationRunsOnReadCacheHitAfterOutageOrCap(t *testing.T) {
 		t.Cleanup(claudeSrv.Close)
 		t.Setenv("ANTHROPIC_BASE_URL", claudeSrv.URL)
 
-		w := &wired{cfg: cfg, stateDir: t.TempDir(), warn: os.Stderr, backendErrs: newBackendErrors()}
+		l := bfLedger(t)
+		w := &wired{cfg: cfg, stateDir: t.TempDir(), led: l, warn: os.Stderr, backendErrs: newBackendErrors()}
 		r, err := w.runner(context.Background(), rewriteDoer{jev})
 		if err != nil {
 			t.Fatal(err)
 		}
-		l := newEventLedger()
 		for _, k := range []posting.Key{"gh:acme:1", "gh:acme:2"} {
 			if err := l.Append(context.Background(), liveEvent(k)); err != nil {
 				t.Fatal(err)
 			}
 		}
-		r.Ledger = l
 
 		if err := r.Advance(context.Background(), "gh:acme:1"); err != nil {
 			t.Fatal(err)
@@ -665,6 +668,13 @@ func TestWiredEscalationRunsOnReadCacheHitAfterOutageOrCap(t *testing.T) {
 		if got := jevCalls.Load(); got != 1 {
 			t.Fatalf("primary OpenRouter called %d times, want 1 (posting 2 must hit ReadCache)", got)
 		}
+		if got := claudeCalls.Load(); got != 0 {
+			t.Fatalf("Stage 1 sent %d Claude request(s), want 0", got)
+		}
+		// The first request fails, so the first pass leaves a posting pending;
+		// the next pass asks about it again.
+		w.escalateBackfill(context.Background(), r)
+		w.escalateBackfill(context.Background(), r)
 		if got := claudeCalls.Load(); got < 2 {
 			t.Fatalf("escalation Claude called %d times, want >= 2 (posting 2 must still invoke escalation)", got)
 		}
@@ -704,7 +714,7 @@ func TestWiredEscalationRunsOnReadCacheHitAfterOutageOrCap(t *testing.T) {
 		claudeURL, bodies := sseMessages(t, triageReply(map[string]string{"role_fit": "mismatch_domain"}))
 		t.Setenv("ANTHROPIC_BASE_URL", claudeURL)
 
-		l := newEventLedger()
+		l := bfLedger(t)
 		ev0 := liveEvent("gh:acme:0")
 		ev0.Posting.Title = "Different Role"
 		for _, ev := range []ledger.Event{ev0, liveEvent("gh:acme:1"), liveEvent("gh:acme:2")} {
@@ -713,42 +723,48 @@ func TestWiredEscalationRunsOnReadCacheHitAfterOutageOrCap(t *testing.T) {
 			}
 		}
 
-		// Run 1: gh:acme:0 spends the single escalation slot; gh:acme:1 hits cap.
-		w1 := &wired{cfg: cfg, stateDir: t.TempDir(), warn: os.Stderr, backendErrs: newBackendErrors()}
+		// Run 1: one posting spends the single escalation slot; the other hits the cap.
+		w1 := &wired{cfg: cfg, stateDir: t.TempDir(), led: l, warn: os.Stderr, backendErrs: newBackendErrors()}
 		r1, err := w1.runner(context.Background(), rewriteDoer{jev})
 		if err != nil {
 			t.Fatal(err)
 		}
-		r1.Ledger = l
 		if err := r1.Advance(context.Background(), "gh:acme:0"); err != nil {
 			t.Fatal(err)
 		}
 		if err := r1.Advance(context.Background(), "gh:acme:1"); err != nil {
 			t.Fatal(err)
 		}
-		if len(*bodies) != 1 {
-			t.Fatalf("run 1: %d Claude calls, want 1", len(*bodies))
+		escalated := func() int {
+			n := 0
+			for _, rec := range l.All() {
+				if rec.Annotations["triage.role_fit.shadow"] == "mismatch_domain" {
+					n++
+				}
+			}
+			return n
 		}
-		rec1, _ := l.Get("gh:acme:1")
-		if rec1.Annotations["triage.role_fit.shadow"] != "" {
-			t.Fatalf("run 1: gh:acme:1 should have no shadow after cap: %v", rec1.Annotations)
+		w1.escalateBackfill(context.Background(), r1)
+		if len(*bodies) != 1 || escalated() != 1 {
+			t.Fatalf("run 1: %d Claude calls and %d escalated posting(s), want 1 and 1 (max_per_run)", len(*bodies), escalated())
 		}
 
 		// Run 2: fresh runner seeds ReadCache from ledger; gh:acme:2 reuses primary and escalates.
-		w2 := &wired{cfg: cfg, stateDir: t.TempDir(), warn: os.Stderr, backendErrs: newBackendErrors()}
+		cfg.Decide.Escalate = &config.Escalate{Enabled: true}
+		w2 := &wired{cfg: cfg, stateDir: t.TempDir(), led: l, warn: os.Stderr, backendErrs: newBackendErrors()}
 		r2, err := w2.runner(context.Background(), rewriteDoer{jev})
 		if err != nil {
 			t.Fatal(err)
 		}
-		r2.Ledger = l
 		if err := r2.Advance(context.Background(), "gh:acme:2"); err != nil {
 			t.Fatal(err)
 		}
 		if got := jevCalls.Load(); got != 2 {
 			t.Fatalf("primary OpenRouter called %d times, want 2 (gh:acme:2 must hit ReadCache)", got)
 		}
-		if len(*bodies) != 2 {
-			t.Fatalf("run 2: %d total Claude calls, want 2 (gh:acme:2 must invoke escalation)", len(*bodies))
+		w2.escalateBackfill(context.Background(), r2)
+		if len(*bodies) < 2 || escalated() != 3 {
+			t.Fatalf("run 2: %d total Claude calls and %d escalated posting(s), want >= 2 and all 3", len(*bodies), escalated())
 		}
 		rec2, _ := l.Get("gh:acme:2")
 		if rec2.Annotations[pipeline.AnnTriageInheritedFrom] != "gh:acme:1" {

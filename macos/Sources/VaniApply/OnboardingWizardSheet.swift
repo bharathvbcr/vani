@@ -109,7 +109,7 @@ struct OnboardingWizardSheet: View {
             if let notice {
                 Label(notice, systemImage: "checkmark.circle.fill")
                     .font(.caption)
-                    .foregroundStyle(.green)
+                    .foregroundStyle(.healthy)
             }
         } footerLeading: {
             if currentStep.rawValue > 0 {
@@ -326,7 +326,7 @@ struct OnboardingWizardSheet: View {
                                 systemImage: "exclamationmark.triangle.fill"
                             )
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(.problem)
                             .fixedSize(horizontal: false, vertical: true)
                         } else {
                             Text("\(byteCount) of \(maxBytes) bytes")
@@ -367,16 +367,16 @@ struct OnboardingWizardSheet: View {
 
         var foreground: Color {
             switch self {
-            case .ready: .green
-            case .missing: .orange
+            case .ready: .healthy
+            case .missing: .warning
             case .optional: .secondary
             }
         }
 
         var background: Color {
             switch self {
-            case .ready: Color.green.opacity(0.14)
-            case .missing: Color.orange.opacity(0.14)
+            case .ready: SemanticTone.healthy.surfaceFill
+            case .missing: SemanticTone.warning.surfaceFill
             case .optional: Color.secondary.opacity(0.12)
             }
         }
@@ -391,7 +391,7 @@ struct OnboardingWizardSheet: View {
             if let modelsError {
                 Text(modelsError)
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -414,7 +414,7 @@ struct OnboardingWizardSheet: View {
                 }
                 .disabled(modelsLoading)
                 if modelsLoading {
-                    ProgressView().controlSize(.small)
+                    AccessibleSpinner("Checking model status")
                 }
             }
 

@@ -59,7 +59,7 @@ let fakeConfigModelsShell = #"""
 if [ "$1" = "config" ] && [ "$2" = "models" ]; then
   [ -n "$VANI_CONFIG" ] && [ -f "$VANI_CONFIG" ] || exit 1
   [ "$(wc -c < "$VANI_CONFIG")" -le 1048576 ] || exit 1
-  /usr/bin/plutil -lint -s "$VANI_CONFIG" >/dev/null 2>&1 || exit 1
+  /usr/bin/plutil -convert json -o /dev/null "$VANI_CONFIG" >/dev/null 2>&1 || exit 1
   dp=$(/usr/bin/plutil -extract decide.provider raw -o - "$VANI_CONFIG" 2>/dev/null || echo openrouter)
   [ -n "$dp" ] || dp=openrouter
   lp=$(/usr/bin/plutil -extract llm.provider raw -o - "$VANI_CONFIG" 2>/dev/null || echo "")

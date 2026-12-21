@@ -100,7 +100,7 @@ final class RetriageModel {
         guard let client, case let .confirming(key, dry) = phase,
               RetriagePresentation.confirmation(for: dry).canConfirm else { return }
         begin(key: key, phase: .running(key: key, cancelling: false))
-        feedback?.announceStatus("Asking Sonnet to re-triage this posting.")
+        feedback?.announceStatus("Asking \(RetriageWords.displayModel(dry.model)) to re-triage this posting.")
         let c = client(), flag = flag, gen = generation
         Task {
             let result = await BlockingWork.value { c.run(key, cancellation: flag) }
@@ -108,7 +108,7 @@ final class RetriageModel {
             switch result {
             case let .success(r):
                 phase = .succeeded(key: key, result: r, at: Date())
-                feedback?.announceStatus("Sonnet re-triage complete. \(RetriagePresentation.orderNote(before: r.before, after: r.after))")
+                feedback?.announceStatus("Re-triage complete. \(RetriagePresentation.orderNote(before: r.before, after: r.after))")
                 await onManualChange(key)
             case let .failure(f):
                 phase = .failed(key: key, failure: f)
@@ -136,7 +136,7 @@ final class RetriageModel {
         case let .running(key, _):
             flag?.set()
             phase = .running(key: key, cancelling: true)
-            feedback?.announceStatus("Stopping Sonnet re-triage.")
+            feedback?.announceStatus("Stopping re-triage.")
         default:
             break
         }
@@ -160,7 +160,7 @@ final class RetriageModel {
     func clear(_ job: Job) {
         guard let client, !isBusy, !otherBusy() else { return }
         begin(key: job.key, phase: .clearing(key: job.key))
-        feedback?.announceStatus("Clearing Sonnet's reading…")
+        feedback?.announceStatus("Clearing the manual reading…")
         let c = client(), key = job.key, before = job.relevance, flag = flag, gen = generation
         Task {
             let result = await BlockingWork.value { c.clear(key, cancellation: flag) }
@@ -168,7 +168,7 @@ final class RetriageModel {
             switch result {
             case let .success(r):
                 phase = .cleared(key: key, result: r, relevanceBefore: before)
-                feedback?.announceStatus(r.hadManual == false ? "There was no manual reading to clear." : "Sonnet's reading was cleared.")
+                feedback?.announceStatus(r.hadManual == false ? "There was no manual reading to clear." : "The manual reading was cleared.")
                 await onManualChange(key)
             case let .failure(f):
                 phase = .failed(key: key, failure: f)
