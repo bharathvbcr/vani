@@ -36,6 +36,7 @@ import {
 } from "./suggestjob";
 import type { AttachResumeReply, CaptureReply, DraftResponse, FillReply, ScanReply, PageToBackground } from "./messages";
 import { FILL_BUSY, contentListener, fillClaimHeld, fillInvokedByHolder } from "./frames";
+import { type DiagnosticCapturePayload, buildFieldInventory, prestripDocument } from "./diagcapture";
 import { FILLING, NO_FIELDS_TEXT, type OwnFill, createFillPhase, createPanelFill, ownOf, replyOf, stillFilling, totalsOf, totalsText } from "./fillpanel";
 import { unreadSite } from "./jobsites";
 import { getLinkedInDetailReader, isLinkedInJobPage } from "./linkedin-host";
@@ -419,12 +420,16 @@ function personalNow(): string[] {
   return personalValues({ bank: lastBank, contacts: lastContactTexts });
 }
 
+/** In-memory last fill report for the current page URL only; never persisted. */
+let lastFillReport: { href: string; report: FillReport } | null = null;
+
 /** Builds and sends one report. A host the owner turned off sends nothing; a builder that throws or a report that does not validate sends nothing. */
 function sendReport(make: () => FillReport | null): void {
   try {
     if (lastBank && disabledHere(lastBank)) return;
     const report = make();
     if (!report) return;
+    lastFillReport = { href: location.href, report };
     void send({ type: "fillReport", report }).catch(() => undefined);
   } catch { /* a report never changes what the owner did */ }
 }
@@ -3349,6 +3354,19 @@ if (!window.__vaniApply && !coveredByParent()) {
       return true;
     },
     capture: () => capture("saved"),
+    captureDiagnostic: (): DiagnosticCapturePayload => {
+      const s = scanForm(document);
+      const trace = lastFillReport && lastFillReport.href === location.href ? lastFillReport.report : undefined;
+      return {
+        version: 1,
+        portal: portalId(),
+        host: location.hostname.toLowerCase(),
+        captured_at: new Date().toISOString(),
+        html: prestripDocument(document),
+        inventory: buildFieldInventory(s.refs, info => classify(info as FieldInfo)),
+        ...(trace ? { trace } : {}),
+      };
+    },
     clearMarks: () => clearMarks(document),
     appliedShow: window.top === window ? () => flow.resume() : null,
     scrapeJobs: async () => {

@@ -59,6 +59,7 @@ if let i = args.firstIndex(of: "--anthropic-account"), i + 1 < args.count {
     launcher = URL(fileURLWithPath: args[i + 1])
 }
 let keys: DraftRunner.KeySource = args.contains("--no-keychain") ? .noKey : .anthropicAccount(launcher)
+let diagnosticBundle = DraftSettings.diagnosticBundleBackend(loadingFrom: store.directory, vaniBinary: vaniBinary)
 
 // Exit after 60 s with no request, but never while one is being answered: a
 // draft can take up to DraftRunner.timeout.
@@ -108,7 +109,8 @@ while true {
         let contacts = ContactsOp.client(for: store.directory, runner: drafter)
         return NativeProtocol.handle(obj, store: store, source: .chrome, drafter: drafter, agent: XPCAgentClient(), jobs: jobs,
                                      openResume: { NSWorkspace.shared.open($0) }, similar: similar, contacts: contacts,
-                                     credentials: KeychainCredentialStore())
+                                     credentials: KeychainCredentialStore(),
+                                     diagnosticBundle: diagnosticBundle)
     })
     lastActivity.lock(); lastRequest = Date(); busy = false; lastActivity.unlock()
 }

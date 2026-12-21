@@ -262,6 +262,9 @@ public enum AgentConstants {
     /// `vani contacts` on one request (the JSON `vani contacts` reads): Safari's sandboxed appex cannot start vani or
     /// Jarvis. Replies (the op's reply JSON, error). Contact values are never logged.
     func contacts(request: Data, reply: @escaping (Data?, String?) -> Void)
+    /// `vani support bundle --diagnostic-stdin --json`: Safari's sandboxed appex cannot start vani.
+    /// Replies (vani's JSON reply, error).
+    func exportDiagnosticBundle(payload: Data, reply: @escaping (Data?, String?) -> Void)
     /// The app bundle this agent runs from (AgentIdentity.bundlePath), whose `vani` it starts.
     func identity(reply: @escaping (String) -> Void)
 }

@@ -1,6 +1,7 @@
 // Background service worker: the single writer to the answer bank, and the
 // keyboard shortcut. It makes no network requests.
 import { createLock } from "./guards";
+import { chunkDiagnosticPayload } from "./diagcapture";
 import { type Answer, type Bank, emptyBank, ownAnswer } from "./types";
 import { BASICS_HOST, type CaptureResult, MAX_OPTIONS, MAX_VALUE_CHARS, hostDisabled, mergeCapture, mergeCaptureDelta, parseBank } from "./bank";
 import {
@@ -186,6 +187,7 @@ export type NativeOpBudgetKey =
   | "jobStart"
   | "jobResult"
   | "jobsIngest"
+  | "diagnosticBundle"
   | "similar"
   | "contactsShort"
   | "contactsChoose"
@@ -208,6 +210,7 @@ export const NATIVE_OP_BUDGET_MS: Readonly<Record<NativeOpBudgetKey, number>> = 
   jobStart: 15_000,
   jobResult: 15_000,
   jobsIngest: 40_000,
+  diagnosticBundle: 40_000,
   similar: 10_000,
   contactsShort: 15_000,
   contactsChoose: 55_000,
@@ -1844,6 +1847,47 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       } catch (e) {
         return credErrorReply(e);
       }
+    }
+    case "exportDiagnosticBundle": {
+      const tab = ctx.tabId !== undefined
+        ? await namedTab(ctx.tabId)
+        : (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+      let host = "";
+      try {
+        const u = new URL(tab?.url ?? "");
+        if (u.protocol === "http:" || u.protocol === "https:") host = u.hostname.toLowerCase();
+      } catch { /* refused below */ }
+      if (!tab?.id || !host) return { error: "No active web tab to capture.", code: "bad_request" };
+      // Fresh read from the Mac app BEFORE touching any frame DOM.
+      const snap = await loadSnapshot({ fresh: true });
+      if (!snap.native) return { error: "Connect Vani Apply (Mac app) to export a diagnostic bundle.", code: "offline" };
+      const pages = await frameRegistry.pages(tab.id).catch(() => [] as string[]);
+      const hosts = new Set([host]);
+      for (const p of pages) { try { const h = new URL(p).hostname.toLowerCase(); if (h) hosts.add(h); } catch { /* ignore */ } }
+      for (const h of hosts) if (hostDisabled(snap.bank, h)) return { error: `Diagnostic capture is disabled for ${h}.`, code: "disabled" };
+
+      const cap = await toFrames<Record<string, unknown>>(
+        { type: "captureDiagnostic" },
+        { registered: id => frameRegistry.list(id), tabId: tab.id, frameId: 0, timeoutMs: 10_000 },
+      );
+      const ans = cap.answered[0]?.reply;
+      if (!ans || typeof ans.html !== "string" || !Array.isArray(ans.inventory)) {
+        return { error: (typeof ans?.error === "string" && ans.error) || cap.failed[0]?.error || "Could not capture page.", code: "capture" };
+      }
+      let chunks: string[];
+      try { chunks = chunkDiagnosticPayload(JSON.stringify(ans)); } catch (e) {
+        return { error: e instanceof Error ? e.message : String(e), code: "too_large" };
+      }
+      const uploadId = `diag_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      for (let i = 0; i < chunks.length; i++) {
+        const ack = await native({ op: "diagnosticBundleChunk", uploadId, chunkIndex: i, chunkCount: chunks.length, chunk: chunks[i] }, NATIVE_OP_BUDGET_MS.default);
+        if (!ack || typeof ack !== "object" || ("error" in ack && ack.error)) {
+          const rec = ack as { error?: unknown; code?: unknown } | null;
+          return { error: typeof rec?.error === "string" ? rec.error : "Chunk upload failed.", code: typeof rec?.code === "string" ? rec.code : "native" };
+        }
+      }
+      return native({ op: "diagnosticBundleFinish", uploadId, chunkCount: chunks.length }, NATIVE_OP_BUDGET_MS.diagnosticBundle);
+
     }
     case "bootContent": {
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };

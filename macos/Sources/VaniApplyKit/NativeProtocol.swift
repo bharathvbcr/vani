@@ -136,10 +136,11 @@ public enum NativeProtocol {
                               openResume: (@Sendable (URL) -> Bool)? = nil,
                               similar: SimilarBackend? = nil,
                               contacts: ContactsRunning? = nil,
-                              credentials: CredentialStoring? = nil) -> [String: Any] {
+                              credentials: CredentialStoring? = nil,
+                              diagnosticBundle: DiagnosticBundleBackend? = nil) -> [String: Any] {
         switch prepare(request, store: store, source: source, drafter: drafter, agent: agent, jobs: jobs,
                        canOpenResume: openResume != nil, similar: similar, contacts: contacts,
-                       credentials: credentials) {
+                       credentials: credentials, diagnosticBundle: diagnosticBundle) {
         case .reply(let reply):
             return reply
         case .deferredOpen(let prepared):
@@ -157,7 +158,8 @@ public enum NativeProtocol {
                                canOpenResume: Bool = false,
                                similar: SimilarBackend? = nil,
                                contacts: ContactsRunning? = nil,
-                               credentials: CredentialStoring? = nil) -> HandleOutcome {
+                               credentials: CredentialStoring? = nil,
+                               diagnosticBundle: DiagnosticBundleBackend? = nil) -> HandleOutcome {
         if let req = request as? [String: Any], let op = req["op"] as? String {
             switch op {
             case "coverOpen":
@@ -172,7 +174,7 @@ public enum NativeProtocol {
         }
         do {
             return .reply(try dispatch(request, store: store, source: source, drafter: drafter, agent: agent, jobs: jobs,
-                                       similar: similar, contacts: contacts, credentials: credentials))
+                                       similar: similar, contacts: contacts, credentials: credentials, diagnosticBundle: diagnosticBundle))
         } catch {
             return .reply(["error": String(describing: error)])
         }
@@ -181,7 +183,8 @@ public enum NativeProtocol {
     private static func dispatch(_ request: Any, store: BankStore, source: Source, drafter: DraftRunner?,
                                  agent: AgentClient?, jobs: JobsBackend?,
                                  similar: SimilarBackend?, contacts: ContactsRunning?,
-                                 credentials: CredentialStoring?) throws -> [String: Any] {
+                                 credentials: CredentialStoring?,
+                                 diagnosticBundle: DiagnosticBundleBackend?) throws -> [String: Any] {
         guard let req = request as? [String: Any], let op = req["op"] as? String else {
             throw BankError("request is not an object with an op")
         }
@@ -372,6 +375,42 @@ public enum NativeProtocol {
             // Only an event and a count reach the log: never the question or the draft.
             try? store.log(ActivityEntry(source: source, event: .draft, counts: [reply.error == nil ? "drafted" : "failed": 1]))
             return reply.asJSONObject
+        case "diagnosticBundleChunk":
+            guard diagnosticBundle != nil else {
+                return ["error": "diagnostic bundle export is not available here", "code": "unsupported"]
+            }
+            guard let uploadId = DiagnosticBundleStaging.checkedUploadId(req["uploadId"]),
+                  let chunkIndex = BankValidator.strictInt(req["chunkIndex"]),
+                  let chunkCount = BankValidator.strictInt(req["chunkCount"]),
+                  let chunk = req["chunk"] as? String else {
+                return ["error": "diagnosticBundleChunk needs uploadId, chunkIndex, chunkCount, and chunk", "code": "bad_request"]
+            }
+            do {
+                return try DiagnosticBundleStaging.stageChunk(in: store.directory, uploadId: uploadId,
+                                                              chunkIndex: chunkIndex, chunkCount: chunkCount, chunk: chunk)
+            } catch {
+                return ["error": String(describing: error), "code": (error as? BankError)?.code ?? "io"]
+            }
+        case "diagnosticBundleFinish":
+            guard let diagnosticBundle else {
+                return ["error": "diagnostic bundle export is not available here", "code": "unsupported"]
+            }
+            guard let uploadId = DiagnosticBundleStaging.checkedUploadId(req["uploadId"]),
+                  let chunkCount = BankValidator.strictInt(req["chunkCount"]) else {
+                return ["error": "diagnosticBundleFinish needs uploadId and chunkCount", "code": "bad_request"]
+            }
+            do {
+                let bank = try store.read().bank
+                let payload = try DiagnosticBundleStaging.assembleAndClean(in: store.directory, uploadId: uploadId,
+                                                                           chunkCount: chunkCount, bank: bank)
+                let replyData = try diagnosticBundle.exportDiagnosticBundle(payload: payload)
+                guard let reply = try JSONSerialization.jsonObject(with: replyData) as? [String: Any] else {
+                    return ["error": "vani's diagnostic bundle reply was not an object", "code": "diagnostic"]
+                }
+                return reply
+            } catch {
+                return ["error": String(describing: error), "code": (error as? BankError)?.code ?? "diagnostic"]
+            }
         default:
             throw BankError("unknown op \(String(op.prefix(40)))")
         }
