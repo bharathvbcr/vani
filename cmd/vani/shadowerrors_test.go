@@ -34,12 +34,9 @@ func (shadowTestPrimary) Decide(_ context.Context, q decide.Question) (decide.An
 // served by h and puts it behind a router whose chain is the fake primary.
 func shadowRunner(t *testing.T, h http.HandlerFunc, timeoutMS int) (*pipeline.Runner, *decide.Router) {
 	t.Helper()
-	clearKeys(t)
-	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	cfg := defaultWithLLM()
-	cfg.Decide.OpenRouterModel = ""
+	cfg := charConfig(t)
 	cfg.Decide.Local = &config.Local{Endpoint: srv.URL + "/v1/systemone", Model: "test-d1", TimeoutMS: timeoutMS}
 	cfg.Decide.Shadow = "local"
 	w := &wired{cfg: cfg, stateDir: t.TempDir(), warn: &bytes.Buffer{}}

@@ -599,11 +599,27 @@ func (a *retriageAsker) estimate(ctx context.Context, ps []retriagePrompt) *retr
 // money is not hidden. ctx bounds the call.
 func (a *retriageAsker) read(ctx context.Context, p llm.Provider, dir string, r ledger.Record, pr retriagePrompt) (manualtriage.Reading, *retriageCost, *retriageError) {
 	rec := &usageRecorder{Provider: p}
-	lb, err := llmbackend.New(rec, llmbackend.Config{Model: a.model, Name: jobinsight.BackendManual})
+	var backendErr error
+	rt, err := a.w.buildDecisionRouter(ctx, decisionProfile{
+		Name:      "retriage",
+		Tiers:     []decisionTier{tierLLM},
+		Provider:  rec,
+		LLMModel:  a.model,
+		LLMName:   jobinsight.BackendManual,
+		LogErrors: true,
+		OnBackendError: func(_ string, berr error) {
+			if backendErr == nil {
+				backendErr = berr
+			}
+		},
+	})
 	if err != nil {
 		return manualtriage.Reading{}, nil, rtErr(rtConfig, "%v", err)
 	}
-	ans, askErr := lb.Decide(ctx, pr.q)
+	ans, askErr := rt.Decide(ctx, pr.q)
+	if askErr == nil && backendErr != nil {
+		askErr = backendErr
+	}
 	use, stop := rec.snapshot()
 	var cost *retriageCost
 	if use.InputTokens+use.OutputTokens > 0 {

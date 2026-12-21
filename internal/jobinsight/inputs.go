@@ -158,6 +158,11 @@ func (c RankContext) ClosingFor(r ledger.Record) Closing {
 		// Age unknown (or an undated sighting of an age-neutral employer), but
 		// the first sighting bounds it from below (Score).
 		cl.SeenDays, cl.SeenKnown = AgeDays(at, c.Now), true
+	} else if cl.UndatedBoard && !c.FirstCrawl[b].IsZero() {
+		// On a detected undated board, a record missing its own FirstSeen
+		// falls back to the board's first-crawl timestamp so it still ages
+		// monotonically instead of dropping to the no-seen fallback.
+		cl.SeenDays, cl.SeenKnown = AgeDays(c.FirstCrawl[b], c.Now), true
 	}
 	cl.Company = c.Company[companyKey(r.Posting.Company)]
 	switch c.Marks[r.Key] {

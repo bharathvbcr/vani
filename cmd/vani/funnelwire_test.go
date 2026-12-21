@@ -6,13 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -70,6 +74,30 @@ func TestTriageModelIDTracksWhatAReadingDependsOn(t *testing.T) {
 	idV2 := triageModelID(cLocal)
 	if idV1 == idV2 {
 		t.Fatalf("modifying local GGUF checkpoint did not change triageModelID: %s", idV1)
+	}
+}
+
+func TestTriageModelIDUsesEffectiveTriageModel(t *testing.T) {
+	base := config.Default()
+	base.TargetSummary = "ML systems"
+	base.LLM.Provider = "anthropic"
+	base.LLM.Model = "claude-opus-5-5"
+	base.LLM.TriageModel = "claude-haiku-5-5"
+
+	idBase := triageModelID(base)
+
+	// Changing llm.triage_model must change triageModelID.
+	changedTriage := base
+	changedTriage.LLM.TriageModel = "claude-sonnet-5-5"
+	if got := triageModelID(changedTriage); got == idBase {
+		t.Fatalf("triageModelID did not change when llm.triage_model changed: %s", got)
+	}
+
+	// Changing only llm.model with a fixed llm.triage_model must NOT change triageModelID.
+	changedMain := base
+	changedMain.LLM.Model = "claude-sonnet-5-5"
+	if got := triageModelID(changedMain); got != idBase {
+		t.Fatalf("triageModelID changed when only llm.model changed with fixed llm.triage_model: got %s, want %s", got, idBase)
 	}
 }
 
@@ -168,5 +196,213 @@ func TestOrderAdvanceSendsDeferredNotesLast(t *testing.T) {
 	// Deferred notes cost no call but still use a slot; they wait behind work that can advance.
 	if want := "gh:acme:2,gh:acme:4,gh:acme:1,gh:acme:3"; strings.Join(got, ",") != want {
 		t.Fatalf("order %v, want %s", got, want)
+	}
+}
+
+func TestTriageModelIDLappiModelVersion(t *testing.T) {
+	base := config.Default()
+	base.TargetSummary = "ML systems"
+
+	// Empty ModelVersion must stay byte-identical to legacy token format.
+	for _, tc := range []struct {
+		name      string
+		lappi     *config.Lappi
+		wantToken string
+	}{
+		{"shadow", &config.Lappi{}, ";lappi=shadow;"},
+		{"primary", &config.Lappi{Primary: true}, ";lappi=primary;"},
+		{"primary_slots", &config.Lappi{PrimarySlots: []string{"role_fit"}}, ";lappi=slots:role_fit;"},
+	} {
+		cEmpty := base
+		cEmpty.Decide.Lappi = tc.lappi
+		idEmpty := triageModelID(cEmpty)
+		if !strings.Contains(idEmpty, tc.wantToken) {
+			t.Errorf("%s empty model_version: got %q, want %q", tc.name, idEmpty, tc.wantToken)
+		}
+
+		cV1 := base
+		l1 := *tc.lappi
+		l1.ModelVersion = "v1"
+		cV1.Decide.Lappi = &l1
+		idV1 := triageModelID(cV1)
+
+		cV2 := base
+		l2 := *tc.lappi
+		l2.ModelVersion = "v2"
+		cV2.Decide.Lappi = &l2
+		idV2 := triageModelID(cV2)
+
+		if idV1 == idEmpty || idV2 == idEmpty || idV1 == idV2 {
+			t.Errorf("%s model_version did not isolate ids: empty=%q v1=%q v2=%q", tc.name, idEmpty, idV1, idV2)
+		}
+		wantV1 := strings.TrimSuffix(tc.wantToken, ";") + "@v1;"
+		if !strings.Contains(idV1, wantV1) {
+			t.Errorf("%s v1 token: got %q, want %q", tc.name, idV1, wantV1)
+		}
+	}
+}
+
+func TestTriageModelIDTracksEffectiveTriageModelAndEscalation(t *testing.T) {
+	base := config.Default()
+	base.TargetSummary = "ML systems"
+	base.LLM.Provider = "anthropic"
+	base.LLM.Model = "claude-opus-5-5"
+	base.LLM.TriageModel = ""
+
+	idBase := triageModelID(base)
+	if strings.Contains(idBase, ";escalate=") {
+		t.Fatalf("escalation off should not add escalate suffix: %q", idBase)
+	}
+
+	// Escalate struct present with Enabled=false must stay byte-identical to nil.
+	escOff := base
+	escOff.Decide.Escalate = &config.Escalate{Enabled: false}
+	if got := triageModelID(escOff); got != idBase {
+		t.Fatalf("escalate.enabled=false changed id: got %q, want %q", got, idBase)
+	}
+
+	// Setting llm.triage_model changes the id.
+	pinned := base
+	pinned.LLM.TriageModel = "claude-haiku-5-5"
+	idPinned := triageModelID(pinned)
+	if idPinned == idBase {
+		t.Fatalf("setting llm.triage_model did not change id: %q", idPinned)
+	}
+	if !strings.Contains(idPinned, ";llm=anthropic/claude-haiku-5-5;") {
+		t.Fatalf("id %q does not use EffectiveTriageModel", idPinned)
+	}
+
+	// Changing llm.model while llm.triage_model is pinned keeps the id unchanged.
+	modelMoved := pinned
+	modelMoved.LLM.Model = "claude-sonnet-5-5"
+	if got := triageModelID(modelMoved); got != idPinned {
+		t.Fatalf("changing llm.model under pinned triage_model changed id: got %q, want %q", got, idPinned)
+	}
+
+	// Changing llm.triage_model to a different model changes the id.
+	otherTriage := pinned
+	otherTriage.LLM.TriageModel = "claude-sonnet-5-5"
+	if got := triageModelID(otherTriage); got == idPinned {
+		t.Fatalf("changing llm.triage_model did not change id: %q", got)
+	}
+
+	// Enabling decide.escalate changes the id and includes default below_p.
+	escDefault := pinned
+	escDefault.Decide.Escalate = &config.Escalate{Enabled: true}
+	idEscDefault := triageModelID(escDefault)
+	if idEscDefault == idPinned {
+		t.Fatalf("enabling decide.escalate did not change id: %q", idEscDefault)
+	}
+	if !strings.HasSuffix(idEscDefault, ";escalate=0.5") {
+		t.Fatalf("id %q does not end with default escalate suffix", idEscDefault)
+	}
+
+	// Explicit below_p equal to default produces the same id, and max_per_run does not alter it.
+	defP := config.DefaultEscalateBelowP
+	maxRun := 42
+	escExplicitDef := pinned
+	escExplicitDef.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &defP, MaxPerRun: &maxRun}
+	if got := triageModelID(escExplicitDef); got != idEscDefault {
+		t.Fatalf("explicit default below_p / max_per_run changed id: got %q, want %q", got, idEscDefault)
+	}
+
+	// Changing decide.escalate.below_p changes the id.
+	higherP := 0.75
+	escHigher := pinned
+	escHigher.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &higherP}
+	idEscHigher := triageModelID(escHigher)
+	if idEscHigher == idEscDefault {
+		t.Fatalf("changing decide.escalate.below_p did not change id: %q", idEscHigher)
+	}
+	if !strings.HasSuffix(idEscHigher, ";escalate=0.75") {
+		t.Fatalf("id %q does not carry below_p=0.75", idEscHigher)
+	}
+}
+
+func TestRetriagePolicyDropsTracksEffectiveTriageModel(t *testing.T) {
+	ctx := context.Background()
+	l, err := ledger.Open(filepath.Join(t.TempDir(), "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	board := sources.Board{ATS: posting.Greenhouse, Token: "acme"}
+	baseCfg := config.Default()
+	baseCfg.TargetSummary = "ML systems"
+	baseCfg.LLM.Provider = "anthropic"
+	baseCfg.LLM.Model = "claude-opus-5-5"
+	baseCfg.LLM.TriageModel = "claude-haiku-5-5"
+	baseCfg.Watchlist = []sources.Board{board}
+
+	t0 := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	k, err := posting.GreenhouseKey("acme", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := posting.Posting{
+		Key:         k,
+		ATS:         posting.Greenhouse,
+		Company:     "Acme",
+		Title:       "Software Engineer",
+		Location:    "Remote",
+		Description: "Build distributed ML inference systems in Go and Python.",
+	}
+	if _, err := pipeline.Reconcile(ctx, l, board, []posting.Posting{p}, t0); err != nil {
+		t.Fatal(err)
+	}
+	dropAnn := map[string]string{
+		ledger.AnnTriagePrefix + "backend":                                   baseCfg.Decide.OpenRouterModel,
+		ledger.AnnTriagePrefix + "seniority":                                 "staff_plus",
+		ledger.AnnTriagePrefix + "seniority" + ledger.AnnTriageSuffixReading: string(decide.Answered),
+		ledger.AnnTriagePrefix + "seniority" + ledger.AnnTriageSuffixBackend: baseCfg.Decide.OpenRouterModel,
+		ledger.AnnTriagePrefix + "seniority" + ledger.AnnTriageSuffixP:       "0.95",
+		ledger.AnnTriagePrefix + "role_fit":                                  "strong_fit",
+		ledger.AnnTriagePrefix + "role_fit" + ledger.AnnTriageSuffixReading:  string(decide.Answered),
+		ledger.AnnTriagePrefix + "role_fit" + ledger.AnnTriageSuffixBackend:  baseCfg.Decide.OpenRouterModel,
+		ledger.AnnTriagePrefix + "role_fit" + ledger.AnnTriageSuffixP:        "0.95",
+		pipeline.AnnTriageModel:                                              triageModelID(baseCfg),
+	}
+	if err := l.Append(ctx, ledger.Event{
+		V:           ledger.SchemaVersion,
+		At:          t0.Add(time.Minute),
+		Key:         p.Key,
+		Status:      posting.Dropped,
+		Reason:      "seniority=staff_plus",
+		Annotations: dropAnn,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Relaxed policy that no longer drops staff_plus.
+	relaxed := pipeline.DropPolicy{
+		OpenRouter: baseCfg.Decide.OpenRouterModel,
+		Rules: []pipeline.DropRule{
+			{Slot: "seniority", Values: []string{"manager"}, MinOpenRouterProb: 0.9},
+			{Slot: "role_fit", Values: []string{"mismatch_domain"}, MinOpenRouterProb: 0.9},
+		},
+	}
+
+	// Changing llm.triage_model must mark the older drop unjudged (not reopened on stored reading).
+	changedTriage := baseCfg
+	changedTriage.LLM.TriageModel = "claude-sonnet-5-5"
+	got, err := pipeline.RetriagePolicyDrops(ctx, l, t0.Add(time.Hour), relaxed, reopenScope(changedTriage), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Unjudged != 1 || len(got.Model) != 0 {
+		t.Fatalf("changed llm.triage_model: got %+v, want Unjudged=1 Model=0", got)
+	}
+
+	// Changing llm.model while llm.triage_model stays pinned must keep the drop judged.
+	changedMain := baseCfg
+	changedMain.LLM.Model = "claude-sonnet-5-5"
+	got, err = pipeline.RetriagePolicyDrops(ctx, l, t0.Add(time.Hour), relaxed, reopenScope(changedMain), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Unjudged != 0 || !slices.Equal(got.Model, []posting.Key{p.Key}) {
+		t.Fatalf("changed llm.model with pinned triage_model: got %+v, want Unjudged=0 Model=[%s]", got, p.Key)
+
 	}
 }

@@ -500,4 +500,99 @@ func TestNearDupAgencyGuardsApplyAtHighWindowScore(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("650-word shared preamble with 160-word employer tail and 400-word board tail stays open", func(t *testing.T) {
+		preamble := words("acmepreamble", 650)
+		if len(preamble) <= textsim.DefaultMaxBytes {
+			t.Fatalf("preamble len %d must exceed DefaultMaxBytes %d", len(preamble), textsim.DefaultMaxBytes)
+		}
+		empDesc := preamble + words("paymentstail", 160)
+		boardDesc := preamble + words("searchtail", 400)
+
+		l := openLedger(t)
+		emp := ndPut(t, l, boardKey(t, "gh", "100"), "Acme", "Software Engineer", "Austin, TX", empDesc, t0, posting.Digested)
+		board := ndPut(t, l, boardKey(t, "dc", "999"), "Insight Global", "Software Engineer", "Austin, TX", boardDesc, t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 0 || rep.AgencyFolds != 0 || rep.Partial {
+			t.Fatalf("650-word preamble + 160-word tail vs 400-word tail folded: %+v", rep)
+		}
+		wantStatus(t, l, emp, posting.Digested)
+		wantStatus(t, l, board, posting.Digested)
+		wantNoDupAnnotations(t, l, board)
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("650-word extreme preamble with 50-word employer tail and 400-word board tail stays open", func(t *testing.T) {
+		preamble := words("acmepreamble", 650)
+		if len(preamble) <= textsim.DefaultMaxBytes {
+			t.Fatalf("preamble len %d must exceed DefaultMaxBytes %d", len(preamble), textsim.DefaultMaxBytes)
+		}
+		empDesc := preamble + words("paymentstail", 50)
+		boardDesc := preamble + words("searchtail", 400)
+
+		l := openLedger(t)
+		emp := ndPut(t, l, boardKey(t, "gh", "101"), "Acme", "Software Engineer", "Austin, TX", empDesc, t0, posting.Digested)
+		board := ndPut(t, l, boardKey(t, "dc", "1000"), "Insight Global", "Software Engineer", "Austin, TX", boardDesc, t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 0 || rep.AgencyFolds != 0 || rep.Partial {
+			t.Fatalf("extreme >90%% preamble with 50-word tail folded: %+v", rep)
+		}
+		wantStatus(t, l, emp, posting.Digested)
+		wantStatus(t, l, board, posting.Digested)
+		wantNoDupAnnotations(t, l, board)
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("wrapped agency true duplicate with 650-word preamble still folds", func(t *testing.T) {
+		preamble := words("acmepreamble", 650)
+		empDesc := preamble + words("paymentstail", 160)
+		boardDesc := words("recruiterintro", 120) + empDesc + words("recruiterfooter", 80)
+
+		l := openLedger(t)
+		emp := ndPut(t, l, boardKey(t, "gh", "102"), "Acme", "Software Engineer", "Austin, TX", empDesc, t0, posting.Digested)
+		board := ndPut(t, l, boardKey(t, "dc", "1001"), "Insight Global", "Software Engineer", "Austin, TX", boardDesc, t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 1 || rep.AgencyFolds != 1 || rep.TextWidened != 1 || rep.Partial {
+			t.Fatalf("wrapped agency true duplicate >4 KiB report %+v, want Duplicates=1 AgencyFolds=1 TextWidened=1", rep)
+		}
+		wantDuplicate(t, l, board, emp)
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("agencyBodyShareOK enforces tail and reverse guards only past DefaultMaxBytes", func(t *testing.T) {
+		shortJD := words("shortduty", 150)
+		if len(shortJD) > textsim.DefaultMaxBytes {
+			t.Fatalf("shortJD len %d > DefaultMaxBytes", len(shortJD))
+		}
+		empShort := &dupRec{desc: shortJD}
+		boardShort := &dupRec{desc: shortJD}
+		if !agencyBodyShareOK(boardShort, empShort) {
+			t.Fatal("identical short pair rejected by agencyBodyShareOK")
+		}
+		if empShort.fullDone || empShort.agencyTailDone || boardShort.bodyDone {
+			t.Fatalf("short pair incurred extra long-text shingling: emp.fullDone=%v emp.agencyTailDone=%v board.bodyDone=%v",
+				empShort.fullDone, empShort.agencyTailDone, boardShort.bodyDone)
+		}
+
+		// Long employer (>4 KiB) with 650-word shared preamble + 50-word Payments
+		// tail vs board with 650-word shared preamble + 400-word Search tail:
+		// fails reverse body-share guard.
+		preamble := words("acmepreamble", 650)
+		empExtreme := &dupRec{desc: preamble + words("paymentstail", 50)}
+		boardDivergent := &dupRec{desc: preamble + words("searchtail", 400)}
+		if agencyBodyShareOK(boardDivergent, empExtreme) {
+			t.Fatal("extreme preamble with divergent board tail passed agencyBodyShareOK")
+		}
+
+		// Long employer (>4 KiB) with 650-word shared preamble + 250-word Payments
+		// tail vs board with same preamble + 250-word Search tail: fails tail guard.
+		empTailMismatch := &dupRec{desc: preamble + words("paymentstail", 250)}
+		boardTailMismatch := &dupRec{desc: preamble + words("searchtail", 250)}
+		if agencyBodyShareOK(boardTailMismatch, empTailMismatch) {
+			t.Fatal("long employer with mismatched trailing half passed agencyBodyShareOK")
+		}
+	})
 }

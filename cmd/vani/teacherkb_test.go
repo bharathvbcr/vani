@@ -14,8 +14,10 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/kbmatch"
 	"github.com/bharathvbcr/Vani/internal/eval"
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/semantic"
 )
 
 const tkSonnet = "claude-sonnet-5-5"
@@ -179,7 +181,7 @@ func TestTeacherKBMatchSendsTheFullDigestHeadFirstAndStoresItsIdentity(t *testin
 		t.Fatalf("output:\n%s", o)
 	}
 	d, summary := tkDigest(t, e)
-	wantPrompt, perr := teacherKBMatchPromptHash(d, summary)
+	wantPrompt, perr := teacherKBMatchPromptHash(d, summary, false)
 	if perr != nil {
 		t.Fatal(perr)
 	}
@@ -407,5 +409,119 @@ func TestTeacherKeysRefusesUnknownAndDuplicateKeysByName(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(e.state, teacherDrawsDir)); err == nil {
 		t.Fatal("a refused run saved a draw")
+	}
+}
+
+// kbMatchFixtureSHA256 pins teacherKBMatchFixture(). Lappi-decision's
+// crates/qd-prep/src/job_pairs.rs (KB_FIXTURE_SHA256) pins the same hash; a
+// change here is a contract change that needs a retrain and Lappi-decision
+// update.
+const kbMatchFixtureSHA256 = "fad7c2ca8fb437aeaf96a1e432768106dd7e1cb9aba0bf7147cf2b914f40e0b3"
+
+func TestKBMatchFixturePinned(t *testing.T) {
+	if got := teacherKBMatchFixture(); got != kbMatchFixtureSHA256 {
+		t.Fatalf("teacherKBMatchFixture() = %s, pinned %s: a contract change (update Lappi-decision's KB_FIXTURE_SHA256 too)", got, kbMatchFixtureSHA256)
+	}
+	if kbmatch.Prompt == "" || len(jobinsight.KBMatchOrder) != 4 {
+		t.Fatalf("kbmatch fixture not loaded: prompt %q, %d options", kbmatch.Prompt, len(jobinsight.KBMatchOrder))
+	}
+}
+
+func TestTeacherKBMatchUsesRetrievalFocusWhenSemanticOnAndSupportsNoRetrieve(t *testing.T) {
+	e := tkSetup(t)
+	cfg, err := config.Load(e.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Semantic.Snapshot = filepath.Join(e.state, "semantic")
+	if err := config.Save(e.cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	oldFocus := kbmatchFocus
+	t.Cleanup(func() { kbmatchFocus = oldFocus })
+	kbmatchFocus = func(context.Context, config.Config, string, semantic.Profile) (func(context.Context, posting.Posting) ([]kbmatch.Focus, error), func() error, error) {
+		return func(_ context.Context, _ posting.Posting) ([]kbmatch.Focus, error) {
+			return []kbmatch.Focus{
+				{Label: "LLM Inference Runtime", Text: "Cut decode latency with fused attention kernels in Metal"},
+			}, nil
+		}, func() error { return nil }, nil
+	}
+
+	f := &tcFake{}
+	tcUse(t, f)
+	o, _ := mustCode(t, 0, "teacher", "--task", "kb_match", "--of", "d1-ultra", "--budget-usd", "5", "--concurrency", "1")
+	if !strings.Contains(o, "asked 2, stored 2") {
+		t.Fatalf("focused run output:\n%s", o)
+	}
+	d, summary := tkDigest(t, e)
+	wantFocused, err := teacherKBMatchPromptHash(d, summary, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFull, err := teacherKBMatchPromptHash(d, summary, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wantFocused == wantFull {
+		t.Fatalf("focused and full prompt hashes collided: %s", wantFocused)
+	}
+	for _, s := range f.sent {
+		if !strings.Contains(s, "JOB SEEKER'S EXPERIENCE (stack terms and entry titles):") {
+			t.Errorf("focused prompt lacks compact experience heading:\n%s", s)
+		}
+		if !strings.Contains(s, "THE JOB SEEKER'S EXPERIENCE CLOSEST TO THIS POSTING (picked by an embedding model):") {
+			t.Errorf("focused prompt lacks embedding focus heading:\n%s", s)
+		}
+		if !strings.Contains(s, "Cut decode latency with fused attention kernels in Metal") {
+			t.Errorf("focused prompt lacks retrieved focus bullet:\n%s", s)
+		}
+	}
+	rows := tkRows(t, e.state)
+	if len(rows) != 2 {
+		t.Fatalf("got %d rows after focused run, want 2", len(rows))
+	}
+	for _, r := range rows {
+		if r.PromptHash != wantFocused || r.FixtureSHA != kbMatchFixtureSHA256 || r.DigestSHA != d.SHA256 {
+			t.Errorf("focused row identity mismatch: %+v", r)
+		}
+	}
+	rawTeacher, err := os.ReadFile(filepath.Join(e.state, eval.TeacherFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{"Cut decode latency", "LLM Inference Runtime", "fused attention kernels", "serve language models"} {
+		if strings.Contains(string(rawTeacher), leak) {
+			t.Errorf("teacher_readings.jsonl leaked %q", leak)
+		}
+	}
+
+	// --no-retrieve opts into full-digest mode and stores separate rows under the full prompt hash.
+	o, _ = mustCode(t, 0, "teacher", "--task", "kb_match", "--no-retrieve", "--of", "d1-ultra", "--budget-usd", "5", "--concurrency", "1")
+	if !strings.Contains(o, "asked 2, stored 2") {
+		t.Fatalf("full-digest run output:\n%s", o)
+	}
+	rows = tkRows(t, e.state)
+	if len(rows) != 4 {
+		t.Fatalf("got %d rows after full-digest run, want 4 (2 focused + 2 full)", len(rows))
+	}
+	var fullCount, focusedCount int
+	for _, r := range rows {
+		switch r.PromptHash {
+		case wantFocused:
+			focusedCount++
+		case wantFull:
+			fullCount++
+		default:
+			t.Errorf("unexpected prompt hash %q", r.PromptHash)
+		}
+	}
+	if focusedCount != 2 || fullCount != 2 {
+		t.Errorf("counts focused=%d full=%d, want 2 and 2", focusedCount, fullCount)
+	}
+
+	// --no-retrieve is refused on --task jd_triage.
+	if code, _, stderr := do(t, "teacher", "--task", "jd_triage", "--no-retrieve", "--of", "d1-ultra", "--dry-run"); code != 2 || !strings.Contains(stderr, "--no-retrieve") {
+		t.Errorf("--no-retrieve on jd_triage: code %d stderr %s", code, stderr)
 	}
 }

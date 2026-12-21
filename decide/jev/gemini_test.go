@@ -135,15 +135,15 @@ func TestGeminiRefusesBadKeysBeforeNetworkOrBudget(t *testing.T) {
 		}
 		reached++
 		t.Logf("%s reaches the gemini key check", name)
-		sp := &fakeSpend{}
+		sp := &fakeSpend{allowErr: decide.ErrBudget}
 		b, d, _ := newBackend(t, geminiConfig(sp), ok(geminiResp))
 		a, err := b.Decide(context.Background(), q)
-		if err == nil || len(d.reqs) != 0 || len(sp.charged) != 0 {
-			t.Errorf("%s: err=%v reqs=%d", name, err, len(d.reqs))
+		if err != nil || len(d.reqs) != 0 || sp.allowCalls != 0 || len(sp.charged) != 0 {
+			t.Errorf("%s: err=%v reqs=%d allowCalls=%d charged=%v", name, err, len(d.reqs), sp.allowCalls, sp.charged)
 		}
 		for _, rd := range a.Slots {
-			if rd.Reading != decide.Refused {
-				t.Errorf("%s: reading %+v", name, rd)
+			if rd.Reading != decide.Refused || rd.Detail != "unsupported_question" {
+				t.Errorf("%s: reading %+v, want Refused/unsupported_question", name, rd)
 			}
 		}
 	}

@@ -121,6 +121,11 @@ type Answer struct {
 	// example when escalation hit max_per_run and returned an un-escalated
 	// primary answer). Transient in-process signal only; never serialized.
 	Uncacheable bool `json:"-"`
+	// EscalationCapped reports that an escalation wrapper skipped one or more
+	// candidate slots because its per-run cap was exhausted. Informational only:
+	// DropPolicy ignores it, and ReadCache refuses to cache or inherit capped
+	// answers so later runs can escalate matching postings.
+	EscalationCapped bool `json:"escalation_capped,omitempty"`
 }
 
 // Backend is one decision model.

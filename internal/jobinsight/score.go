@@ -307,6 +307,11 @@ type Weights struct {
 	// mismatch_seniority reading removes: gate x (1 - Mismatch*conf). As a
 	// gate, no amount of coverage or similarity rescues a confident mismatch.
 	Mismatch float64
+	// UncalibratedMismatchTemper caps how much strong corroborating non-fit
+	// signals (coverage, semantic similarity, and title signals) can soften an
+	// uncalibrated mismatch gate, in [0, 1]. Zero disables tempering; a
+	// calibrated mismatch reading always takes the full gate.
+	UncalibratedMismatchTemper float64
 	// SpareSeniorityMismatch lists seniority readings (Inputs.Seniority, when
 	// answered) at which a mismatch_seniority role_fit is not a mismatch: the
 	// gate does not apply and the fit part is unknown. The triage rubric
@@ -449,7 +454,7 @@ func DefaultWeights() Weights {
 		// one is unchanged (the part is left out, not filled with a prior).
 		KBMatch:      0.15,
 		UnknownPrior: 0.40, AnsweredConf: 0.70, DisagreeConf: 0.50,
-		PenaltyStrength: 0.80, Mismatch: 0.60, ExcludedTitle: 0.25, UnsureGate: 0.85,
+		PenaltyStrength: 0.80, Mismatch: 0.60, UncalibratedMismatchTemper: 0.27, ExcludedTitle: 0.25, UnsureGate: 0.85,
 		FreshFloor: 0.35, HalfLifeDays: DefaultScoreHalfLifeDays, NeutralFresh: DefaultNeutralFresh,
 		CompanyMinMarks: 0, CompanySmoothing: 8, CompanySpan: 0.10,
 		// Thin evidence shrinks toward the prior hard: a posting known only by its
@@ -470,6 +475,19 @@ const unknownAgeHalfLives = 1.0
 // unknownAgeHalfLives (0.675), while still decaying monotonically as SeenDays
 // grows.
 const undatedBoardHalfLives = 0.75
+
+// undatedBoardNoSeenHalfLives is the conservative assumed age, in half-lives,
+// for a posting on a detected undated board with neither a plausible PostedAt
+// nor a sighting/crawl timestamp: 2^-2.5 puts freshness at 0.35 + 0.65*0.177 =
+// 0.465 at the default floor, strictly between FreshFloor (0.35) and day-0
+// SeenKnown undated-board freshness (0.736).
+const undatedBoardNoSeenHalfLives = 2.5
+
+// mismatchCorroborationFloor is the minimum weighted mean of known non-fit
+// signals (coverage, semantic similarity, title signals) required before an
+// uncalibrated mismatch gate is softened. Below this floor, weak or middling
+// supporting signals leave the full mismatch penalty intact.
+const mismatchCorroborationFloor = 0.52
 
 // finite reports whether v is neither NaN nor infinite.
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
@@ -498,13 +516,17 @@ func (w Weights) conf(slot string, s Slot) float64 {
 // calibrated is s's confidence under its (backend, slot) Calibration, falling
 // back to the backend-level triage Calibration only for known triage slots
 // (jdtriage.IsTriageSlot). At most two map lookups run on the scoring path;
-// KBMatch and other non-triage slots never read triage calibration.
+// KBMatch and other non-triage slots may use an explicit SlotCalibration entry
+// but never inherit triage-wide backend Calibration.
 func (w Weights) calibrated(slot string, s Slot) (float64, bool) {
-	if !s.Answered || s.Backend == "" || !isTriageSlot(slot) {
+	if !s.Answered || s.Backend == "" {
 		return 0, false
 	}
 	if cal, ok := w.SlotCalibration[CalibrationKey{Backend: s.Backend, Slot: slot}]; ok {
 		return cal.Conf(s.P, s.HasP)
+	}
+	if !isTriageSlot(slot) {
+		return 0, false
 	}
 	cal, ok := w.Calibration[s.Backend]
 	if !ok {

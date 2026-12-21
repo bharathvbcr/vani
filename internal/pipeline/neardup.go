@@ -534,7 +534,9 @@ type dupRec struct {
 	fullWords   int      // fullText: the whole text's length in words
 	fullDone    bool
 	body        []uint64 // bodyShingles: non-opening body shingles, sorted
-	bodyDone    bool
+	bodyDone       bool
+	agencyTail     []uint64 // agencyTailShingles: trailing-half shingles for long employer agency guards, sorted
+	agencyTailDone bool
 	relSkipped  bool // relatedMatches: the guard left some of the lookup out
 	relSqWide   bool // relatedScan: a crowded key passed over after a squash hit
 	cutOK       bool // markCutTitles: a cut title the cut-title rule may read as one
@@ -554,6 +556,8 @@ type dupRec struct {
 	srcDescDone bool
 	modes       uint8 // workModes: the title's explicit work-mode bits
 	modesDone   bool
+	fpOnce      sync.Once
+	fp          []uint64 // bottomKFP: sorted bottom-K 5-word shingle hashes, lazily cached
 }
 
 // boardName returns the canonical job-board name for d, using the cached field
@@ -585,47 +589,22 @@ func conflictingModes(a, b *dupRec) bool {
 	return workModesConflict(a.workModes(), b.workModes())
 }
 
+// classifiedReqs returns d's cached provenance-split requisition IDs.
+func (d *dupRec) classifiedReqs() classifiedRequisitions {
+	return classifiedRequisitions{
+		auth:       d.reqsAuth,
+		strong:     d.reqsStrong,
+		link:       d.reqsLink,
+		boardLocal: d.reqsBoard,
+		all:        d.reqs,
+	}
+}
+
 // conflictingLexicalRequisitions reports whether postings a and b carry
-// disjoint comparable requisition IDs that block a lexical Duplicate fold:
-//
-//   - Disjoint strong requisition IDs (reqsStrong: a key's requisition or a
-//     req_id parameter) always conflict across every tier.
-//   - Shared authoritative requisition IDs (reqsAuth) prove the same employer
-//     requisition and never conflict, even when board-local listing IDs differ.
-//   - Disjoint careers-site job numbers (reqsLink) conflict with each other,
-//     never with a strong ID: a careers site's ?job_id= is its own number, not
-//     the requisition a key carries.
-//   - For same-source job-board pairs (both tierJobBoard on the same canonical
-//     job board), disjoint board-local query-parameter IDs (reqsBoard) also
-//     conflict.
-//   - For cross-tier (job board onto employer) and cross-board pairs,
-//     board-local query-parameter IDs are ignored so board-internal job numbers
-//     do not block valid deduplication.
-//
-// This intentionally differs from exact-URL conflict checks in
-// reconcile_identity.go (urlClaim, markURLTwins) and exactIdentityCandidates,
-// which continue to run conflictingRequisitions over the full requisitionIDs
-// union (a.reqs, b.reqs) because two records sharing an exact normalized URL
-// with disjoint job-naming parameters are distinct listings.
+// disjoint comparable requisition IDs via the shared provenance-aware helper
+// conflictingClassifiedRequisitions.
 func conflictingLexicalRequisitions(a, b *dupRec) bool {
-	if conflictingRequisitions(a.reqsStrong, b.reqsStrong) {
-		return true
-	}
-	if sharesRequisition(a.reqsAuth, b.reqsAuth) {
-		return false
-	}
-	// A careers site's job number is weighed only against another link's
-	// job number, never against a key's or req_id requisition.
-	if conflictingRequisitions(a.reqsLink, b.reqsLink) {
-		return true
-	}
-	if a.tier == tierJobBoard && b.tier == tierJobBoard {
-		ba, bb := a.boardName(), b.boardName()
-		if ba != "" && ba == bb && conflictingRequisitions(a.reqsBoard, b.reqsBoard) {
-			return true
-		}
-	}
-	return false
+	return conflictingClassifiedRequisitions(a.classifiedReqs(), a.boardName(), b.classifiedReqs(), b.boardName())
 }
 
 // NearDupDescription returns the canonical description text used for
@@ -657,6 +636,25 @@ func (d *dupRec) place() *placeParse {
 		d.pl = parsePlace(d.rec.Posting)
 	})
 	return d.pl
+}
+
+// bottomKShinglesStream is streamBottomKShingles; tests may swap it to verify
+// zero fingerprinting on uncapped lookups.
+var bottomKShinglesStream = streamBottomKShingles
+
+// bottomKFP returns the record's sorted bottom-K 5-word description shingle
+// hashes, computed once via streamBottomKShingles. Safe for concurrent calls
+// from pre-warm workers and the decide phase.
+func (d *dupRec) bottomKFP() []uint64 {
+	d.fpOnce.Do(func() {
+		var buf [nearDupAgencyFingerprints]uint64
+		got := bottomKShinglesStream(recordATS(d.rec), d.rec.Posting.Description, textsim.DefaultMaxBytes, nearDupAgencyFingerprints, buf[:0])
+		if len(got) > 0 {
+			d.fp = slices.Clone(got)
+			slices.Sort(d.fp)
+		}
+	})
+	return d.fp
 }
 
 // text computes the description side of a record once.
@@ -976,6 +974,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// ones a pass in rank order would reach.
 	d := &nearDup{recs: recs, index: index, roleIndex: roleIndex, normRoleIndex: normRoleIndex, urlIndex: urlIndex, reqIndex: reqIndex, reqWide: reqWide, relIndex: relIndex, agencyIndex: agIndex, opt: opt, policy: policy, now: now, sctx: sctx, pctx: ctx, deadlineAt: deadlineAt, rep: &rep,
 		out:       make([]*nearDupOutcome, len(recs)),
+		visiting:  make([]bool, len(recs)),
 		simBudget: time.Duration(float64(deadline) * NearDupSimilarityShare),
 		openPhase: true,
 		digested:  map[int]digestedCand{}}
@@ -1152,6 +1151,7 @@ type nearDup struct {
 	deadlineAt time.Time
 	rep        *NearDupReport
 	out        []*nearDupOutcome // nil until decided
+	visiting   []bool            // true while decide(i) is on the stack
 	cut        bool              // the deadline stopped the phase
 
 	// The similarity's own budget: time spent in readings, all together.
@@ -1367,6 +1367,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	if d.out[i] != nil {
 		return true
 	}
+	if d.visiting[i] {
+		return true
+	}
 	if d.recs[i].subj == notSubject {
 		// Never demoted nor annotated here, so a survivor in every run: settled
 		// without comparing, whatever the deadline.
@@ -1382,6 +1385,8 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		d.cut = true
 		return false
 	}
+	d.visiting[i] = true
+	defer func() { d.visiting[i] = false }()
 	a := d.recs[i]
 	var dup, shown, sib, cand dupMatch
 	var haveDup, haveShown, haveSib, haveCand bool
@@ -1421,33 +1426,40 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		}
 		return d.expired()
 	}
-	// Exact-identity pass for job-board subjects targeting higher-ranked open
-	// employer survivors: runs before lexical shingling and NearDupMinWords so
-	// short summaries or reworded titles still complete deferred handoffs.
-	if a.tier == tierJobBoard {
+	// Exact-identity pass targeting higher-ranked open employer survivors:
+	// runs before lexical shingling and NearDupMinWords so short summaries or
+	// reworded titles still complete deferred handoffs and exact-URL folds
+	// (including careers-page employers onto ATS employers).
+	if exactURLRankForTier(a.rec.Key, a.tier) > exactURLRankATSEmployer {
 		exactCands, ok := d.exactIdentityCandidates(i, stop)
 		if !ok {
 			d.cut = true
 			return false
 		}
 		for _, m := range exactCands {
+			if d.visiting[m.j] {
+				continue
+			}
 			if !d.decide(m.j, false) {
 				if !newest || d.pctx.Err() != nil || !d.decideLeaf(m.j) {
 					d.cut = true
 					return false
 				}
 			}
-			if d.out[m.j].demoted {
+			if d.out[m.j] == nil || d.out[m.j].demoted {
 				continue
 			}
 			addDup(m)
 		}
 	}
+	var cands []dupMatch   // same-company candidates scored in the main pass
 	var rels []dupMatch    // related-company candidates scored in the main pass
 	var cutPass []dupMatch // pairs that pass by the cut-title rule, judged together below
 	rolePass := false      // a pair onto an employer posting passed with a's own role
 	if (!haveDup || !dup.exact) && a.company != "" && (len(a.title) > 0 || a.role != "") {
-		cands, c, ok := d.candidates(i, stop)
+		var c bool
+		var ok bool
+		cands, c, ok = d.candidates(i, stop)
 		if !ok {
 			d.cut = true
 			return false
@@ -1466,6 +1478,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			} else {
 				tm = cands[n]
 			}
+			if sharesSuperiorExactURL(a, d.recs[tm.j]) || d.visiting[tm.j] {
+				continue
+			}
 			if !d.decide(tm.j, false) {
 				// The deadline cut candidate j. Only the newest posting goes on,
 				// and only when j has nothing of its own to be demoted by: then j
@@ -1477,7 +1492,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					return false
 				}
 			}
-			if d.out[tm.j].demoted {
+			if d.out[tm.j] == nil || d.out[tm.j].demoted {
 				continue
 			}
 			b := d.recs[tm.j]
@@ -1649,22 +1664,127 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	}
 	// Text-first recovery and staffing-agency lookups: when a job-board subject
 	// has no duplicate yet, build the bounded (role, country) rare-shingle index
-	// once. If the related-company lookup was cut by NearDupRelatedMaxNames,
-	// first recover related-company employer postings under standard widenCompany
-	// rules; if still unmatched, search unrelated employer postings for staffing
-	// agency reposts.
+	// once. If the same-company lookup was capped by NearDupMaxCandidates, first
+	// recover same-company employer postings under standard same-company onto
+	// rules; if still unmatched and the related-company lookup was cut by
+	// NearDupRelatedMaxNames or capped by NearDupMaxCandidates, recover
+	// related-company employer postings under standard widenCompany rules; if
+	// still unmatched, search unrelated employer postings for staffing agency
+	// reposts.
 	if !haveDup && a.tier == tierJobBoard && a.role != "" && len(d.agencyIndex.empByRole[a.role]) > 0 {
 		if !d.agencyIndex.ensureRole(a.role, d.recs, stop) {
 			d.cut = true
 			return false
 		}
 		canRetry := len(a.rec.Posting.Description) > textsim.DefaultMaxBytes
+		if capped && a.company != "" {
+			var sameSkip map[int]bool
+			if len(cands) > 0 {
+				sameSkip = make(map[int]bool, len(cands))
+				for _, m := range cands {
+					sameSkip[m.j] = true
+				}
+			}
+			scoreSameCompanyRecovery := func(recCands []dupMatch, recordTried bool) bool {
+				for _, tm := range recCands {
+					if sameSkip[tm.j] {
+						continue
+					}
+					if recordTried {
+						if sameSkip == nil {
+							sameSkip = map[int]bool{}
+						}
+						sameSkip[tm.j] = true
+					}
+					if !d.decide(tm.j, false) {
+						if !newest || d.pctx.Err() != nil || !d.decideLeaf(tm.j) {
+							d.cut = true
+							return false
+						}
+					}
+					if d.out[tm.j].demoted {
+						continue
+					}
+					b := d.recs[tm.j]
+					if a.role != b.role || conflictingModes(a, b) || conflictingLexicalRequisitions(a, b) {
+						continue
+					}
+					samePlace := a.loc == b.loc
+					fit := placeEqual
+					if !samePlace {
+						fit = directionalPlaceFit(a.place(), b.place(), false)
+						if fit == placeConflict {
+							continue
+						}
+					}
+					a.text()
+					b.text()
+					if a.shingle == nil || b.shingle == nil {
+						skipped++
+						continue
+					}
+					compared++
+					m := dupMatch{j: tm.j, score: textsim.Jaccard(a.shingle, b.shingle)}
+					if !samePlace {
+						m.widened = true
+						if placeFitWidens(fit) {
+							m.widen |= widenPlace
+						}
+					}
+					if m.score >= NearDupDuplicate {
+						score, ok := confirmFullText(a, b, m.score, NearDupDuplicate, stop)
+						if !ok {
+							d.cut = true
+							return false
+						}
+						m.score = score
+					}
+					if m.score < NearDupDuplicate {
+						if m.contain = containment(a, b); m.contain >= NearDupDuplicate {
+							m.widen |= widenText
+						} else if samePlace {
+							if m.contain = excerptContainment(a, b); m.contain >= NearDupDuplicate {
+								m.widen |= widenText
+								m.excerpt = true
+							} else if m.contain = twoSidedExactBodyContainment(a, b); m.contain >= NearDupDuplicate {
+								m.widen |= widenText
+								m.twoSided = true
+							} else {
+								continue
+							}
+						} else {
+							continue
+						}
+					}
+					addDup(m)
+				}
+				return true
+			}
+			recCands, ok := sameCompanyAgencyMatches(a, i, d.recs, d.agencyIndex, textsim.DefaultMaxBytes, sameSkip, stop)
+			if !ok {
+				d.cut = true
+				return false
+			}
+			if !scoreSameCompanyRecovery(recCands, canRetry) {
+				return false
+			}
+			if !haveDup && canRetry {
+				recCands, ok := sameCompanyAgencyMatches(a, i, d.recs, d.agencyIndex, NearDupFullTextMaxBytes, sameSkip, stop)
+				if !ok {
+					d.cut = true
+					return false
+				}
+				if !scoreSameCompanyRecovery(recCands, false) {
+					return false
+				}
+			}
+		}
 		// A squash candidate that failed leaves a crowded key's names
 		// unlooked-at (relatedScan's squashWide): recover them as a skip.
 		if relSqWide {
 			relSkipped = true
 		}
-		if relSkipped && a.company != "" {
+		if !haveDup && (relSkipped || relCapped) && a.company != "" {
 			var relSkip map[int]bool
 			if len(rels) > 0 {
 				relSkip = make(map[int]bool, len(rels))
@@ -1805,6 +1925,14 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					// window score (#396).
 					if fit == placeUnnamed || a.place().side.nothing() || b.place().side.nothing() {
 						continue
+					}
+					if m.score >= NearDupDuplicate {
+						score, ok := confirmFullText(a, b, m.score, NearDupDuplicate, stop)
+						if !ok {
+							d.cut = true
+							return false
+						}
+						m.score = score
 					}
 					if m.score < NearDupDuplicate {
 						if m.contain = containment(a, b); m.contain < NearDupDuplicate {
@@ -2102,7 +2230,8 @@ func (d *nearDup) decideLeaf(j int) bool {
 // aborted scanning or description reading.
 func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]dupMatch, bool) {
 	a := d.recs[i]
-	if a.tier != tierJobBoard {
+	subjectRank := exactURLRankForTier(a.rec.Key, a.tier)
+	if subjectRank == exactURLRankATSEmployer {
 		return nil, true
 	}
 	var exactOut, relOut []dupMatch
@@ -2125,48 +2254,49 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]dupMatch, 
 			relOut = append(relOut, m)
 		}
 	}
-	// Exact-URL lookup: a link matches only when a single open employer-tier
-	// record claims it; two of a's links naming different employers name none.
-	urlMatch := -1
-	urlAmbiguous := false
-	for _, u := range a.urls {
-		if stop != nil && stop() {
+	// Exact-URL lookup via the shared three-level exact-URL claimant resolver:
+	// ATS employers outrank careers-page employers even when the careers page
+	// was seen earlier, and country/requisition conflicts and survivorPolicy
+	// protections match Reconcile.
+	if len(a.urls) > 0 {
+		subject := exactURLCandidate{
+			key:        a.rec.Key,
+			status:     a.rec.Status,
+			sourceHost: a.rec.Posting.SourceHost,
+			reqs:       a.reqs,
+			countries:  a.place().side.countries,
+		}
+		claimant, found, ok := resolveExactURLClaimant(
+			subject,
+			a.urls,
+			func(u string, yield func(exactURLCandidate) bool) {
+				for _, j := range d.urlIndex[u] {
+					b := d.recs[j]
+					if !yield(exactURLCandidate{
+						key:        b.rec.Key,
+						status:     b.rec.Status,
+						sourceHost: b.rec.Posting.SourceHost,
+						reqs:       b.reqs,
+						countries:  b.place().side.countries,
+						ref:        j,
+					}) {
+						return
+					}
+				}
+			},
+			d.policy,
+			exactURLResolveOptions{strictlyHigherEmployerOnly: true},
+			stop,
+		)
+		if !ok {
 			return nil, false
 		}
-		claim := -1
-		var claimKey posting.Key
-		n := 0
-		for _, j := range d.urlIndex[u] {
-			b := d.recs[j]
-			if b.tier != tierEmployer {
-				break // recs and urlIndex are sorted by nearDupRank: tierEmployer first
-			}
-			if j >= i || b.rec.Key == a.rec.Key {
-				continue
-			}
-			if n > 0 && b.rec.Key == claimKey {
-				continue
-			}
-			claim, claimKey, n = j, b.rec.Key, n+1
-			if n > 1 {
-				break
-			}
-		}
-		if n != 1 {
-			continue
-		}
-		if urlMatch == -1 {
-			urlMatch = claim
-		} else if d.recs[urlMatch].rec.Key != claimKey {
-			urlAmbiguous = true
-			break
+		if found {
+			addExact(claimant.ref)
 		}
 	}
-	if !urlAmbiguous && urlMatch >= 0 {
-		b := d.recs[urlMatch]
-		if !conflictingRequisitions(a.reqs, b.reqs) && !crossCountryConflict(a.place(), b.place()) {
-			addExact(urlMatch)
-		}
+	if a.tier != tierJobBoard {
+		return exactOut, true
 	}
 	// Shared-requisition lookup: employer postings sharing at least
 	// one requisition ID and matching by FallbackKey, or by the same company

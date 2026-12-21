@@ -19,8 +19,7 @@ import (
 // server: the fake llama-server writes its argv to argsFile.
 func localServerConfig(t *testing.T) (cfg config.Config, argsFile string) {
 	t.Helper()
-	clearKeys(t)
-	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
+	cfg = charConfig(t)
 	t.Setenv("PATH", t.TempDir())
 	argsFile = filepath.Join(t.TempDir(), "args")
 	bin := writeLlamaArgs(t, filepath.Join(t.TempDir(), "llama-server"), true, argsFile)
@@ -28,8 +27,6 @@ func localServerConfig(t *testing.T) (cfg config.Config, argsFile string) {
 	if err := os.WriteFile(model, []byte("GGUF"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg = defaultWithLLM()
-	cfg.Decide.OpenRouterModel = ""
 	cfg.Decide.Local = &config.Local{Model: "test-d1", Server: &config.LocalServer{
 		Binary: bin, ModelPath: model, StartTimeoutMS: 20000}}
 	cfg.Decide.Shadow = "local"

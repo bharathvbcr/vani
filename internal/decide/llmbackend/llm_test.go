@@ -655,3 +655,253 @@ func TestMessagesRendersDomainFitRubricAndKeepsFourSlotByteIdentical(t *testing.
 		t.Fatalf("4-slot Messages not deterministic")
 	}
 }
+
+func TestAllowNoneOptionStripsNoneAndParsesReplies(t *testing.T) {
+	t.Run("multi_key_key_hit_and_caller_unchanged", func(t *testing.T) {
+		p := &fakeProvider{text: `{"key":"website"}`}
+		b, err := New(p, Config{Model: "m", AllowNoneOption: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		origOpts := []string{"email", "website", None}
+		q := decide.Question{
+			Task:    "career.contact_key",
+			Prompt:  "Pick the key.",
+			Context: []byte("Portfolio URL"),
+			Slots:   []decide.Slot{{Name: "key", Options: origOpts}},
+		}
+		a, err := b.Decide(context.Background(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(p.reqs) != 1 {
+			t.Fatalf("reqs = %d, want 1", len(p.reqs))
+		}
+		if got := a.Slots["key"]; got.Reading != decide.Answered || got.Value != "website" {
+			t.Errorf("key = %+v, want answered/website", got)
+		}
+		user := p.reqs[0].Messages[0].Text()
+		if !strings.Contains(user, `["email","website"]`) {
+			t.Errorf("prompt missing stripped options:\n%s", user)
+		}
+		if strings.Contains(user, `"none"`) {
+			t.Errorf("prompt still contains none option:\n%s", user)
+		}
+		if len(q.Slots[0].Options) != 3 || q.Slots[0].Options[2] != None {
+			t.Errorf("caller options mutated: %v", q.Slots[0].Options)
+		}
+	})
+
+	t.Run("multi_key_none_reply_abstains", func(t *testing.T) {
+		p := &fakeProvider{text: `{"key":"none"}`}
+		b, err := New(p, Config{Model: "m", AllowNoneOption: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := decide.Question{
+			Task:    "career.contact_key",
+			Prompt:  "Pick the key.",
+			Context: []byte("Favorite color"),
+			Slots:   []decide.Slot{{Name: "key", Options: []string{"email", "website", None}}},
+		}
+		a, err := b.Decide(context.Background(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := a.Slots["key"]; got.Reading != decide.Abstained || got.Value != "" {
+			t.Errorf("key = %+v, want abstained", got)
+		}
+	})
+
+	t.Run("multi_key_invalid_value_fails", func(t *testing.T) {
+		p := &fakeProvider{text: `{"key":"phone"}`}
+		b, err := New(p, Config{Model: "m", AllowNoneOption: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := decide.Question{
+			Task:    "career.contact_key",
+			Prompt:  "Pick the key.",
+			Context: []byte("Phone number"),
+			Slots:   []decide.Slot{{Name: "key", Options: []string{"email", "website", None}}},
+		}
+		a, err := b.Decide(context.Background(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := a.Slots["key"]; got.Reading != decide.Failed || got.Detail != "invalid_value" {
+			t.Errorf("key = %+v, want failed/invalid_value", got)
+		}
+	})
+
+	t.Run("single_key_catalog_hit_and_none", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			reply   string
+			reading decide.Reading
+			value   string
+		}{
+			{name: "hit", reply: `{"key":"email"}`, reading: decide.Answered, value: "email"},
+			{name: "none", reply: `{"key":"none"}`, reading: decide.Abstained, value: ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				p := &fakeProvider{text: tc.reply}
+				b, err := New(p, Config{Model: "m", AllowNoneOption: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				q := decide.Question{
+					Task:    "career.contact_key",
+					Prompt:  "Pick the key.",
+					Context: []byte("Email"),
+					Slots:   []decide.Slot{{Name: "key", Options: []string{"email", None}}},
+				}
+				a, err := b.Decide(context.Background(), q)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(p.reqs) != 1 {
+					t.Fatalf("reqs = %d, want 1", len(p.reqs))
+				}
+				user := p.reqs[0].Messages[0].Text()
+				if !strings.Contains(user, `["email"]`) || strings.Contains(user, `"none"`) {
+					t.Errorf("unexpected prompt options:\n%s", user)
+				}
+				if got := a.Slots["key"]; got.Reading != tc.reading || got.Value != tc.value {
+					t.Errorf("key = %+v, want %v/%q", got, tc.reading, tc.value)
+				}
+			})
+		}
+	})
+
+	t.Run("default_false_still_refuses_single_key_with_none", func(t *testing.T) {
+		p := &fakeProvider{text: `{"key":"email"}`}
+		b, err := New(p, Config{Model: "m"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := decide.Question{
+			Task:    "career.contact_key",
+			Prompt:  "Pick the key.",
+			Context: []byte("Email"),
+			Slots:   []decide.Slot{{Name: "key", Options: []string{"email", None}}},
+		}
+		a, err := b.Decide(context.Background(), q)
+		if err != nil || len(p.reqs) != 0 {
+			t.Fatalf("err=%v reqs=%d", err, len(p.reqs))
+		}
+		if got := a.Slots["key"]; got.Reading != decide.Refused || got.Detail != "option_none_reserved" {
+			t.Errorf("key = %+v, want refused/option_none_reserved", got)
+		}
+	})
+
+	t.Run("only_none_refused_by_strip_helper", func(t *testing.T) {
+		q := decide.Question{
+			Task:   "t",
+			Prompt: "Pick.",
+			Slots:  []decide.Slot{{Name: "key", Options: []string{None}}},
+		}
+		if _, ok := stripNoneOptions(q, true); ok {
+			t.Fatal("stripNoneOptions accepted a slot with only none")
+		}
+	})
+}
+
+func TestStopRefusalReturnsRefused(t *testing.T) {
+	for name, text := range map[string]string{
+		"empty":     "",
+		"apology":   "I cannot evaluate this posting.",
+		"json-like": `{"mode":"remote","level":"senior"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, _ := New(&fakeProvider{text: text, stop: llm.StopRefusal}, Config{Model: "m", Name: "llm-escalate"})
+			a, err := b.Decide(context.Background(), question())
+			if err != nil {
+				t.Fatalf("err = %v, want nil", err)
+			}
+			if a.Backend != "llm-escalate" {
+				t.Errorf("backend = %q, want llm-escalate", a.Backend)
+			}
+			for _, s := range []string{"mode", "level"} {
+				if rd := a.Slots[s]; rd.Reading != decide.Refused || rd.Detail != "refusal" || rd.Value != "" {
+					t.Errorf("%s = %+v, want Refused/refusal", s, rd)
+				}
+			}
+		})
+	}
+}
+
+func TestReasonThenTrailingFencedJSON(t *testing.T) {
+	read := map[string]string{
+		"json fence":       "The posting is remote and asks for 6+ years.\n\n```json\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```",
+		"bare fence":       "Remote, senior.\n```\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```",
+		"pretty in fence":  "Remote, senior.\n\n```json\n{\n  \"mode\": \"remote\",\n  \"level\": \"senior\"\n}\n```",
+		"CRLF fenced":      "Remote, senior.\r\n\r\n```json\r\n{\"mode\":\"remote\",\"level\":\"senior\"}\r\n```\r\n",
+		"earlier non-json": "Excerpt:\n```\n5+ years Go\n```\nVerdict:\n```json\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```",
+		"uppercase JSON":   "Verdict:\n```JSON\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```",
+	}
+	for name, text := range read {
+		t.Run("accept/"+name, func(t *testing.T) {
+			b, _ := New(&fakeProvider{text: text}, Config{Model: "m"})
+			a, err := b.Decide(context.Background(), question())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a.Slots["mode"].Reading != decide.Answered || a.Slots["mode"].Value != "remote" ||
+				a.Slots["level"].Reading != decide.Answered || a.Slots["level"].Value != "senior" {
+				t.Errorf("%s: %+v", name, a.Slots)
+			}
+		})
+	}
+	reject := map[string]struct {
+		text string
+		want string
+	}{
+		"earlier bare object": {
+			text: "First guess:\n{\"mode\":\"onsite\",\"level\":\"junior\"}\nFinal:\n```json\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```",
+			want: "ambiguous_reply",
+		},
+		"two fenced objects": {
+			text: "First:\n```json\n{\"mode\":\"onsite\",\"level\":\"junior\"}\n```\nFinal:\n```json\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```",
+			want: "ambiguous_reply",
+		},
+		"two objects in one fence": {
+			text: "Final:\n```json\n{\"mode\":\"onsite\",\"level\":\"junior\"}\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```",
+			want: "ambiguous_reply",
+		},
+		"text after closing fence": {
+			text: "Reason.\n```json\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```\nHope this helps.",
+			want: "trailing_data",
+		},
+		"stray closing fence": {
+			text: "Reason.\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```",
+			want: "trailing_data",
+		},
+		"broken json in fence": {
+			text: "Reason.\n```json\n{\"mode\":\"remote\",\"level\":}\n```",
+			want: "unparseable",
+		},
+		"empty fence": {
+			text: "Reason.\n```json\n```",
+			want: "not_json",
+		},
+		"too many candidate lines": {
+			text: "Reason.\n" + strings.Repeat("{x}\n", maxTrailingCandidates) + "```json\n{\"mode\":\"remote\",\"level\":\"senior\"}\n```",
+			want: "ambiguous_reply",
+		},
+	}
+	for name, tc := range reject {
+		t.Run("reject/"+name, func(t *testing.T) {
+			b, _ := New(&fakeProvider{text: tc.text}, Config{Model: "m"})
+			a, err := b.Decide(context.Background(), question())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range []string{"mode", "level"} {
+				if rd := a.Slots[s]; rd.Reading != decide.Failed || rd.Detail != tc.want {
+					t.Errorf("%s: %s = %+v, want Failed/%s", name, s, rd, tc.want)
+				}
+			}
+		})
+	}
+}

@@ -16,7 +16,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/explain"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/decide"
-	"github.com/bharathvbcr/decide/jev"
 )
 
 // reasonsProvider builds the metered provider for a catalog draft. Tests
@@ -221,17 +220,23 @@ func (w *wired) notes(d egress.Doer, capUSD *decide.DailyCap) (pipeline.Explaine
 	if capUSD != nil {
 		spend = capUSD
 	}
-	jb, err := w.decisionBackend(context.Background(), jev.Config{
-		Descriptions: c.Descriptions(),
-		Instructions: jdreasons.Instructions(),
-		Spend:        spend,
-		SpendKey:     openRouterSpendKey,
-	}, notesEndpoint, d)
+	rt, err := w.buildDecisionRouter(context.Background(), decisionProfile{
+		Name:              "reasons",
+		Tiers:             []decisionTier{tierDecision},
+		Descriptions:      c.Descriptions(),
+		Instructions:      jdreasons.Instructions(),
+		Spend:             spend,
+		SpendKey:          openRouterSpendKey,
+		Endpoint:          notesEndpoint,
+		Doer:              d,
+		LogErrors:         true,
+		RecordBackendErrs: true,
+	})
 	if err != nil {
 		msg := fmt.Sprintf("notes paused: %v", err)
 		w.warnf("%s", msg)
 		w.noteExplain(explainPaused, msg)
 		return nil, false
 	}
-	return jdreasons.Picker{D: decide.NewRouter(logErrors(jb, w.warnf, w.backendErrs)), Catalog: *c, TargetSummary: w.cfg.TargetSummary}, false
+	return jdreasons.Picker{D: rt, Catalog: *c, TargetSummary: w.cfg.TargetSummary}, false
 }

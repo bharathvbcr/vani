@@ -84,3 +84,29 @@ They are two hash recipes over the same question, not two questions. The retriag
 On 2026-11-11 the current code with the live target summary gives `c55fc1706e78…` for the first recipe and `b0c029e66b55…` for the second, which reproduces both stored values. So the stored retriage rows were asked the same system prompt, summary and fixture as the teacher's bound rows.
 
 One caveat: the retriage recipe does not cover the user-message template, so that the template was also unchanged when those rows were written is inferred, not proven by their hash. `cmd/vani` `TestRetriageAsksTheQuestionPromptHashFingerprints` pins that the question a manual reading sends is the one `PromptHash` fingerprints.
+
+### Materialized retriage export (`vani export retriage`, `vani-retriage-export.v1`)
+
+The on-disk `retriage/readings.jsonl` store stays at `v: 1` with flat string slots and append-only `op: "set"` / `op: "clear"` lines so running Vani binaries and the 16 MiB store bound remain intact. Before passing manual retriage readings to Lappi-decision's `qd-prep job-pairs --retriage-store`, materialize the folded live state with:
+
+```bash
+vani export retriage [--out PATH] [--json]
+```
+
+By default this writes `<state dir>/export/retriage/readings.jsonl` atomically (without following symlinks). The exporter replays `retriage/readings.jsonl` through `manualtriage.Read` — folding all `set` and `clear` events so cleared keys are completely removed — omits pre-2026-11-11 unbound readings lacking `text_sha256`, `fixture_sha`, or `prompt_hash`, and sorts live rows deterministically by `key` so `retriage_store_sha256` in `Lappi-decision/crates/qd-prep/src/job_pairs.rs` is reproducible.
+
+Each exported JSONL line conforms to `vani-retriage-export.v1` (pinned by the shared schema `internal/manualtriage/testdata/retriage_export.v1.schema.json` and golden fixture `internal/manualtriage/testdata/retriage_export.v1.golden.jsonl`, mirrored in `Lappi-decision/fixtures/`):
+
+| Field | Value |
+|---|---|
+| `schema_version` | `"vani-retriage-export.v1"` |
+| `v` | `1` (matching `eval.TeacherRow.V`) |
+| `key` | posting key, sorted ascending across lines |
+| `text_sha256` | lowercase 64-hex sha256 of the raw description asked about |
+| `model` | model id that answered |
+| `fixture_sha` | `eval.FixtureSHA()` (lowercase 64-hex sha256 of `jdtriage/fixture.json`) |
+| `prompt_hash` | `eval.PromptHash(summary)` (lowercase 64-hex sha256) |
+| `slots` | map of triage slot name to `{"reading": "answered", "value": "<option>"}` (matching `eval.TeacherSlot`) |
+| `at` | UTC RFC3339 timestamp of the reading |
+
+Exported files contain zero `op` (`set`/`clear`) fields, zero flat-string slots, and zero store-internal `text`/`prompt` hashes. `Lappi-decision/crates/qd-prep/src/job_pairs.rs` requires `schema_version == "vani-retriage-export.v1"` for `--retriage-store`, rejects raw unexported `retriage/readings.jsonl` files (`op` lines or flat-string slots) with an actionable error, and excludes `Source::Retriage` from all held-out splits. Historical snapshots that only contain raw `retriage/readings.jsonl` must be materialized with `vani export retriage` before `qd-prep job-pairs` can ingest them.

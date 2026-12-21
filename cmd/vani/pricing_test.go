@@ -11,6 +11,7 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm/anthropic"
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
 	"github.com/bharathvbcr/Manvi/manvi/llm/gemini"
+	"github.com/bharathvbcr/Vani/internal/config"
 )
 
 func noKey() (credentials.Secret, error) { return credentials.Secret{}, errors.New("no key in tests") }
@@ -158,4 +159,112 @@ func TestMeteredChainPricesPerModel(t *testing.T) {
 	if got, ok := bp.PriceOf("claude-opus-5-5"); !ok || got.Input != opusIn {
 		t.Fatalf("chain prices opus at %+v ok=%v", got, ok)
 	}
+}
+
+type tableOnlyProvider struct {
+	llm.Provider
+	name  string
+	table map[string]budget.Prices
+}
+
+func (p tableOnlyProvider) Name() string { return p.name }
+func (p tableOnlyProvider) PriceOf(model string) (budget.Prices, bool) {
+	pr, ok := p.table[model]
+	return pr, ok
+}
+
+// kbmatchPrices, teacherPrices, and resumeProviderPrices all resolve rates
+// through the shared pricing path and agree with pricedProvider.PriceOf across
+// providers, unknown models, and missing prices.
+func TestSharedPricingHelpersAgreeWithPricedProvider(t *testing.T) {
+	t.Run("anthropic_configured_and_table_models", func(t *testing.T) {
+		var cfg config.Config
+		cfg.LLM = config.LLM{
+			Provider:              "anthropic",
+			Model:                 "claude-opus-5-5",
+			InputNanoUSDPerToken:  opusIn,
+			OutputNanoUSDPerToken: opusOut,
+		}
+		pp := newPricedProvider(anthropic.New("", noKey), cfg.LLM.Model, opusIn, opusOut)
+
+		for _, tc := range []struct {
+			model     string
+			wantInSrc string
+		}{
+			{"claude-opus-5-5", "the configured llm prices"},
+			{"claude-haiku-5-5", "Anthropic's published"},
+			{"claude-unknown-9", "the configured llm prices"},
+		} {
+			want, _ := pp.PriceOf(tc.model)
+			tp, tsrc, err := teacherPrices(cfg, tc.model)
+			if err != nil || tp != want {
+				t.Fatalf("teacherPrices(%q) = %+v (%v), want %+v", tc.model, tp, err, want)
+			}
+			kin, kout, ksrc, err := kbmatchPrices(cfg, tc.model)
+			if err != nil || kin != want.Input || kout != want.Output {
+				t.Fatalf("kbmatchPrices(%q) = %d/%d (%v), want %d/%d", tc.model, kin, kout, err, want.Input, want.Output)
+			}
+			rp, rsrc, ok := resumeProviderPrices(pp, cfg, tc.model)
+			if !ok || rp != want {
+				t.Fatalf("resumeProviderPrices(%q) = %+v ok=%v, want %+v", tc.model, rp, ok, want)
+			}
+			for _, label := range []string{tsrc, ksrc, rsrc} {
+				if len(label) < len(tc.wantInSrc) || label[:len(tc.wantInSrc)] != tc.wantInSrc {
+					t.Errorf("model %q: source %q does not start with %q", tc.model, label, tc.wantInSrc)
+				}
+			}
+		}
+	})
+
+	t.Run("gemini_configured_and_default_rates", func(t *testing.T) {
+		var cfg config.Config
+		cfg.LLM = config.LLM{Provider: "gemini", Model: "gemini-4-hydrogen"}
+		in, out, err := cfg.LLM.Prices()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pp := newPricedProvider(gemini.New("", noKey), cfg.LLM.Model, in, out)
+		want, _ := pp.PriceOf(cfg.LLM.Model)
+
+		tp, tsrc, err := teacherPrices(cfg, cfg.LLM.Model)
+		if err != nil || tp != want || tsrc != "the configured llm prices" {
+			t.Fatalf("teacherPrices(gemini) = %+v %q %v, want %+v", tp, tsrc, err, want)
+		}
+		kin, kout, ksrc, err := kbmatchPrices(cfg, cfg.LLM.Model)
+		if err != nil || kin != want.Input || kout != want.Output || ksrc != "the configured llm prices" {
+			t.Fatalf("kbmatchPrices(gemini) = %d/%d %q %v, want %d/%d", kin, kout, ksrc, err, want.Input, want.Output)
+		}
+		rp, rsrc, ok := resumeProviderPrices(pp, cfg, cfg.LLM.Model)
+		if !ok || rp != want || rsrc != "the configured llm prices" {
+			t.Fatalf("resumeProviderPrices(gemini) = %+v %q ok=%v, want %+v", rp, rsrc, ok, want)
+		}
+	})
+
+	t.Run("custom_non_anthropic_pricer_table", func(t *testing.T) {
+		customRate := budget.Prices{Rates: budget.Rates{Input: 300, Output: 1200, CacheWrite: 375, CacheRead: 30}}
+		prov := tableOnlyProvider{
+			name:  "custom",
+			table: map[string]budget.Prices{"custom-mini": customRate},
+		}
+		var cfg config.Config
+		cfg.LLM = config.LLM{Provider: "custom", Model: "custom-large", InputNanoUSDPerToken: 2000, OutputNanoUSDPerToken: 8000}
+		got, provName, fromTable, err := resolvePricesWithProvider(prov, cfg, "custom-mini")
+		if err != nil || !fromTable || provName != "custom" || got != customRate {
+			t.Fatalf("resolvePricesWithProvider = %+v prov=%q fromTable=%v err=%v", got, provName, fromTable, err)
+		}
+	})
+
+	t.Run("missing_prices_fail_closed", func(t *testing.T) {
+		var cfg config.Config
+		cfg.LLM = config.LLM{Provider: "anthropic", Model: "claude-opus-5-5"} // no configured prices
+		if _, _, err := teacherPrices(cfg, "claude-opus-5-5"); err == nil {
+			t.Error("teacherPrices accepted missing configured prices for configured model")
+		}
+		if _, _, _, err := kbmatchPrices(cfg, "claude-opus-5-5"); err == nil {
+			t.Error("kbmatchPrices accepted missing configured prices for configured model")
+		}
+		if _, _, ok := resumeProviderPrices(&draftLLM{}, cfg, "claude-opus-5-5"); ok {
+			t.Error("resumeProviderPrices accepted unpriced provider")
+		}
+	})
 }

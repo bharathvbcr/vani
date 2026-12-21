@@ -42,7 +42,9 @@ func seedDrops(t *testing.T, cfgPath, stateDir string) (model, oldName, title, e
 			"triage.backend": backend, "triage.seniority": "staff_plus", "triage.seniority.reading": "answered",
 			"triage.seniority.backend": backend, "triage.seniority.p": "0.9500",
 			"triage.role_fit": "strong_fit", "triage.role_fit.reading": "answered", "triage.role_fit.backend": backend,
-			"triage.role_fit.p": "0.9100", pipeline.AnnTriageModel: triageModelID(cfg),
+			"triage.role_fit.p": "0.9100",
+			"triage.category":   "ai-engineer", "triage.category.reading": "answered", "triage.category.backend": backend,
+			pipeline.AnnTriageModel: triageModelID(cfg),
 		}
 	}
 	add := func(id string, ann map[string]string) posting.Key {

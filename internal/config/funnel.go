@@ -34,6 +34,14 @@ const (
 	// about $0.05 at the measured rate and $0.09 at twice it. 0.15 leaves
 	// headroom over both.
 	DefaultNotesDailyUSD = 0.15
+	// DefaultLexicalMinScore is the calibrated [0,1] Stage 1 BM25/TF-IDF
+	// lexical screening floor below which non-protected, non-holdout postings
+	// skip paid triage. An explicit 0 disables lexical screening.
+	DefaultLexicalMinScore = 0.15
+	// DefaultLexicalHoldoutPct is the deterministic percentage (0-100) of
+	// lexically screened postings routed to paid triage to audit recall. An
+	// explicit 0 disables holdout sampling.
+	DefaultLexicalHoldoutPct = 5.0
 )
 
 // Funnel tunes the triage funnel's spend. Every field is optional; the zero
@@ -54,6 +62,14 @@ type Funnel struct {
 	// runs before triage, so coverage is known when a posting is triaged;
 	// coverage is never a gate either way.
 	ScoreAfterTriage bool `json:"score_after_triage,omitempty"`
+	// LexicalMinScore is the calibrated [0,1] lexical screening floor below
+	// which non-protected, non-holdout postings skip paid triage. nil means
+	// DefaultLexicalMinScore; an explicit 0 disables lexical screening.
+	LexicalMinScore *float64 `json:"lexical_min_score,omitempty"`
+	// LexicalHoldoutPct is the deterministic percentage (0-100) of below-floor
+	// postings sent to paid triage to audit lexical recall. nil means
+	// DefaultLexicalHoldoutPct; an explicit 0 disables holdout sampling.
+	LexicalHoldoutPct *float64 `json:"lexical_holdout_pct,omitempty"`
 }
 
 // DescriptionMin is MinDescriptionRunes with zero read as the default.
@@ -80,6 +96,22 @@ func (f Funnel) NotesCapUSD() float64 {
 	return *f.NotesDailyUSD
 }
 
+// LexicalFloor is LexicalMinScore with unset read as the default.
+func (f Funnel) LexicalFloor() float64 {
+	if f.LexicalMinScore == nil {
+		return DefaultLexicalMinScore
+	}
+	return *f.LexicalMinScore
+}
+
+// LexicalHoldout is LexicalHoldoutPct with unset read as the default.
+func (f Funnel) LexicalHoldout() float64 {
+	if f.LexicalHoldoutPct == nil {
+		return DefaultLexicalHoldoutPct
+	}
+	return *f.LexicalHoldoutPct
+}
+
 func (f Funnel) validate(add func(string, ...any)) {
 	if f.MinDescriptionRunes < 0 || f.MinDescriptionRunes > MaxMinDescriptionRunes {
 		add("funnel.min_description_runes %d must be within 0..%d (0 means %d)", f.MinDescriptionRunes, MaxMinDescriptionRunes, DefaultMinDescriptionRunes)
@@ -89,5 +121,11 @@ func (f Funnel) validate(add func(string, ...any)) {
 	}
 	if v := f.NotesCapUSD(); math.IsNaN(v) || v <= 0 || v > MaxDailyUSD {
 		add("funnel.notes_daily_usd %v must be above 0 and at most %v", v, MaxDailyUSD)
+	}
+	if v := f.LexicalFloor(); math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+		add("funnel.lexical_min_score %v must be within 0..1", v)
+	}
+	if v := f.LexicalHoldout(); math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100 {
+		add("funnel.lexical_holdout_pct %v must be within 0..100", v)
 	}
 }

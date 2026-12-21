@@ -154,6 +154,9 @@ commands:
                              for an offline clustering experiment (docs/CLUSTER_STUDY.md); reads
                              the ledger and the log without writing the state dir, and refuses an
                              --out inside it
+  export retriage [--json] [--out PATH]
+                             folded live bound manual-retriage readings in teacher-compatible
+                             vani-retriage-export.v1 JSONL format for Lappi's qd-prep job-pairs
   strata compare [--json] --keys FILE [--summary FILE] [--model M] [--resamples N] [--seed N]
                              offline: does clustering those vectors give audit strata with less
                              within-stratum variance of Sonnet's role_fit reading than the

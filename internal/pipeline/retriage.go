@@ -119,6 +119,42 @@ func RetriagePartial(ctx context.Context, l ledger.Ledger, now time.Time, includ
 	})
 }
 
+// HasFailedSlot reports whether r carries any primary slot reading
+// ("triage.<slot>.reading") whose value is "failed". Shadow readings and
+// non-failed readings (including structural "not_asked" skips) are ignored.
+func HasFailedSlot(r ledger.Record) bool {
+	for k, v := range r.Annotations {
+		slot, ok := strings.CutPrefix(k, ledger.AnnTriagePrefix)
+		if !ok {
+			continue
+		}
+		slot, ok = strings.CutSuffix(slot, ledger.AnnTriageSuffixReading)
+		if !ok || slot == "" {
+			continue
+		}
+		if decide.Reading(v) == decide.Failed {
+			return true
+		}
+	}
+	return false
+}
+
+// RetriageFailed returns every record with a failed primary slot reading
+// ("triage.<slot>.reading" == "failed") to Live, so the next run triages it
+// again. By default only undigested pipeline records (Unsure, Triaged, Scored,
+// Explained) are reopened; with includeDigested, Digested records are included
+// too. Dropped, Dead, and Duplicate records are never reopened. It forgets the
+// triage, scoring and explanation annotations while keeping badges and
+// description hash. With dryRun it only reports. Keys are in ledger order.
+func RetriageFailed(ctx context.Context, l ledger.Ledger, now time.Time, includeDigested, dryRun bool) ([]posting.Key, error) {
+	return reopen(ctx, l, now, dryRun, "retriage: failed triage slot reading", func(r ledger.Record) bool {
+		if !retriageable[r.Status] && !(includeDigested && r.Status == posting.Digested) {
+			return false
+		}
+		return HasFailedSlot(r)
+	})
+}
+
 // TitleDropped reports whether r was dropped on its title alone, with no
 // decision backend asked (DropPolicy.EvaluateTitle).
 func TitleDropped(r ledger.Record) bool {
@@ -187,6 +223,10 @@ type ReopenScope struct {
 	// still drop on its value stays dropped and counted. At most
 	// MaxRefreshUnjudged per call.
 	RefreshUnjudged bool
+	// Protect reports whether a key is protected (marked by the owner, or
+	// unreadable marks failing open). Protected keys skip exclusions and title
+	// drops when deciding whether a dropped posting stays dropped.
+	Protect func(posting.Key) bool
 }
 
 // reachable reports whether a reopened k would be in a listing's care: on a
@@ -437,19 +477,21 @@ func planPolicyDrop(l ledger.Ledger, r ledger.Record, p DropPolicy, sc ReopenSco
 	var c dropClass
 	switch {
 	case backend == TitleBackend:
-		// l.All() hands a dropped record back without its body, and a staff
-		// reading is set aside when the description states fewer than staff
-		// years: judged on an empty description it would stay dropped for
-		// ever. Read the body (one bounded read) only when the verdict can
-		// depend on it; one that cannot be read back is not judged.
-		tr := r
-		if r.BodyEvicted && p.titleReadsStaff(r.Posting.Title) {
-			if tr = ledger.Full(l, r); tr.BodyEvicted {
+		if sc.Protect == nil || !sc.Protect(r.Key) {
+			// l.All() hands a dropped record back without its body, and a staff
+			// reading is set aside when the description states fewer than staff
+			// years: judged on an empty description it would stay dropped for
+			// ever. Read the body (one bounded read) only when the verdict can
+			// depend on it; one that cannot be read back is not judged.
+			tr := r
+			if r.BodyEvicted && p.titleReadsStaff(r.Posting.Title) {
+				if tr = ledger.Full(l, r); tr.BodyEvicted {
+					return dropStays
+				}
+			}
+			if _, _, still := p.EvaluateTitle(tr.Posting.Title, tr.Posting.Description); still {
 				return dropStays
 			}
-		}
-		if _, _, still := p.EvaluateTitle(tr.Posting.Title, tr.Posting.Description); still {
-			return dropStays
 		}
 		c = dropTitle
 	case backend == ExcludeBackend || r.Annotations[AnnExcluded] != "":
@@ -503,8 +545,9 @@ func planPolicyDrop(l ledger.Ledger, r ledger.Record, p DropPolicy, sc ReopenSco
 		return dropUnreadable
 	}
 	// A fresh triage applies the exclusions and title rules before any
-	// backend: what they drop now stays dropped, title drops included.
-	if _, _, dropped := p.EvaluatePosting(full.Posting); dropped {
+	// backend: what they drop now stays dropped, title drops included,
+	// unless the key is protected (marked by the owner, or marks unreadable).
+	if _, _, dropped := p.EvaluatePostingProtected(r.Key, full.Posting, sc.Protect); dropped {
 		return dropStays
 	}
 	// Only now, with the rules agreed it may come back, does its board count:

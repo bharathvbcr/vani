@@ -269,7 +269,7 @@ func semanticFailed(s *semanticReport) bool {
 // failOpenUnchecked is a check that did not run. Coverage unknown is not one:
 // the check ran and found no must-haves.
 func failOpenUnchecked(c pipeline.FailOpenCounts) bool {
-	return c.EmptyDescription > 0 || c.TitleUnread > 0 || c.LocationUnreadable > 0 || c.PrescoreFailed > 0 || c.Other > 0
+	return c.EmptyDescription > 0 || c.TitleUnread > 0 || c.LocationUnreadable > 0 || c.PrescoreFailed > 0 || c.LexicalUnscoreable > 0 || c.Other > 0
 }
 
 func failedBoardItems(b *boardsReport) int {
@@ -458,15 +458,19 @@ func (b *reportBuilder) add(s string) {
 // defence for text that is about to be pasted somewhere else: a header or
 // token-looking value, and a key-looking string, are replaced.
 var (
-	secretKV     = regexp.MustCompile(`(?i)\b(authorization|x-api-key|api[-_ ]?key|apikey|access[-_ ]?token|secret|password|passwd)(["']?\s*[:=]\s*["']?)(?:bearer\s+|basic\s+)?[^\s"',;&]+`)
-	secretBearer = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
-	secretKey    = regexp.MustCompile(`\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}`)
+	secretKV        = regexp.MustCompile(`(?i)\b(authorization|x-api-key|api[-_ ]?key|apikey|access[-_ ]?token|secret|password|passwd)(["']?\s*[:=]\s*["']?)(?:bearer\s+|basic\s+)?[^\s"',;&]+`)
+	secretQueryKey  = regexp.MustCompile(`(?i)([?&]key=)[^&\s"']+`)
+	secretBearer    = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
+	secretKey       = regexp.MustCompile(`\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}`)
+	secretGoogleKey = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)
 )
 
 func redactSecrets(s string) string {
 	s = secretKV.ReplaceAllString(s, "${1}${2}[redacted]")
+	s = secretQueryKey.ReplaceAllString(s, "${1}[redacted]")
 	s = secretBearer.ReplaceAllString(s, "${1} [redacted]")
-	return secretKey.ReplaceAllString(s, "[redacted]")
+	s = secretKey.ReplaceAllString(s, "[redacted]")
+	return secretGoogleKey.ReplaceAllString(s, "[redacted]")
 }
 
 // reportLogs are the logs a run may have written, as they exist now. runs/
@@ -1044,6 +1048,7 @@ func failOpenSummary(c pipeline.FailOpenCounts) string {
 		{c.LocationUnreadable, "location unreadable"},
 		{c.PrescoreFailed, "prescore failed"},
 		{c.CoverageUnknown, "coverage unknown"},
+		{c.LexicalUnscoreable, "lexical unscoreable"},
 		{c.Other, "other"},
 	})
 }
@@ -1054,6 +1059,7 @@ func failOpenUncheckedSummary(c pipeline.FailOpenCounts) string {
 		{c.TitleUnread, "title unread"},
 		{c.LocationUnreadable, "location unreadable"},
 		{c.PrescoreFailed, "prescore failed"},
+		{c.LexicalUnscoreable, "lexical unscoreable"},
 		{c.Other, "other"},
 	})
 }
@@ -1061,6 +1067,7 @@ func failOpenUncheckedSummary(c pipeline.FailOpenCounts) string {
 func notesGateSummary(n pipeline.NotesCounts) string {
 	return joinCounts([]countPart{
 		{n.Below, "below the floor"},
+		{n.NoSignals, "no relevance signals"},
 		{n.UnknownRelevance, "relevance unknown"},
 		{n.BudgetSpent, "notes budget spent"},
 		{n.Paused, "notes paused"},

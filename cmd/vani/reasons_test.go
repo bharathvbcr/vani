@@ -21,6 +21,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -296,8 +297,7 @@ func TestRunnerSkipsNotesWithAStaleCatalog(t *testing.T) {
 func TestRunnerPausesNotesWithoutJev(t *testing.T) {
 	cfg := reasonsConfig(t)
 	t.Setenv("OPENROUTER_API_KEY", "")
-	cfg.LLM = testLLM // keep a triage backend so the runner builds
-	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
+	cfg.Decide.Lappi = &config.Lappi{Socket: fakepath.Abs("/tmp/vani-test-no-agent.sock"), Primary: true} // keep a triage backend so the runner builds
 	stateDir := t.TempDir()
 	writeCatalog(t, stateDir, reasonsTarget)
 	r, warn := runnerFor(t, cfg, stateDir)

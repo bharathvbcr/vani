@@ -71,9 +71,9 @@ func baseAdvancePlan(kind advanceKind, limit, workers int, warn func(string, ...
 //	Limit       the tuned cap, else advance_per_run   advance_per_run (a tune is not read)
 //	Workers     the tuned --workers, else advance_concurrency   advance_concurrency
 //	Skip        the tuned --list-only            never
-//	Order       title rank, then the shared      title rank only
-//	            RankContext score order (with
-//	            knowledge-base match when on)
+//	Order       shared RankContext score order   shared RankContext score order
+//	            (with knowledge-base match when  (with knowledge-base match when
+//	            on)                              on)
 //	            US first: the tuned --us-first   US first: advance_us_first
 //	            or advance_us_first
 //	FillFunnel  yes (the run record + warnings)    yes (warnings; it keeps no record)
@@ -102,6 +102,8 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy, protec
 		p.Skip = listOnly
 		vis := w.visibilityOptions(now())
 		p.Visibility = &vis
+		p.MaxAge = w.cfg.DigestTopOpenMaxAge()
+		p.AgeNeutral = jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies)
 		// The semantic order reads the cache the warm before the advance phase
 		// fills, so it is resolved when the phase orders, not when it is planned.
 		slots := withSlots(p.Limit)
@@ -114,9 +116,11 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy, protec
 		// advance_us_first and the shared scoring service order it all the same.
 		vis := w.visibilityOptions(now())
 		p.Visibility = &vis
+		p.MaxAge = w.cfg.DigestTopOpenMaxAge()
+		p.AgeNeutral = jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies)
 		slots := withSlots(p.Limit)
 		p.Order = func(todo, all []ledger.Record) {
-			orderAdvance(todo, all, rank, w.advanceOrderFor(all), inboxUSFirst, slots)
+			orderAdvance(todo, all, rank, append([]orderOption{w.advanceOrderFor(all), inboxUSFirst, slots}, extra...)...)
 		}
 	}
 	// Counts only. The callback has no posting key; an inbox or rescore with
@@ -166,6 +170,8 @@ func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
 		Workers:    workers,
 		Select:     sel,
 		Visibility: &vis,
+		MaxAge:     w.cfg.DigestTopOpenMaxAge(),
+		AgeNeutral: jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies),
 		Order:      w.orderNotesDrain,
 		QuietCap:   true,
 		Warn:       w.warnf,
@@ -255,7 +261,7 @@ func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner)
 	recs := w.led.All()
 	hasDeferred := false
 	for _, r := range recs {
-		if plan.Select(r) && (plan.BypassVisibility || pipeline.IsActiveForSurface(r, vis)) {
+		if plan.Select(r) && (plan.BypassVisibility || (pipeline.IsActiveForSurface(r, vis) && !pipeline.NewRoleTooOld(r, vis.Now, plan.MaxAge, plan.AgeNeutral))) {
 			hasDeferred = true
 			break
 		}
@@ -399,9 +405,12 @@ func (w *wired) runOnce(ctx context.Context) error {
 			w.refreshLogos(ctx)
 		},
 		// The starvation guard reads whether this run's notes are paused when
-		// it orders, after the pre-advance drain that may pause them.
+		// it orders, after the pre-advance drain that may pause them, and
+		// skips postings below the Stage 1 lexical floor.
 		Plan: func() pipeline.AdvancePlan {
-			return w.advancePlan(kindRun, runner.Policy, protect, withNotesPaused(runner.Notes.Paused))
+			return w.advancePlan(kindRun, runner.Policy, protect,
+				withNotesPaused(runner.Notes.Paused),
+				withLexicalScreened(lexicalStarvationPredicate(runner.Funnel.Lexical, protect)))
 		},
 		Warm: func(ctx context.Context) {
 			progress.notePostLogos(w.noteLive, runProgress{Stage: progressWarm})
@@ -686,7 +695,8 @@ func (w *wired) applyExclusions(ctx context.Context, p pipeline.DropPolicy, prot
 	if perr == nil && len(whole) > 0 {
 		pending.ClearUnwatched(pipeline.WatchedBy(whole))
 	}
-	sc := reopenScope(w.cfg)
+	sc := reopenScope(w.cfg, "", nil)
+	sc.Protect = protect
 	sc.Watched = pipeline.WatchedBy(whole)
 	sc.Defer, sc.Pending = sc.Watched, pending
 	goneBefore := pending.GoneLen()
@@ -747,6 +757,10 @@ func (w *wired) startRun(ctx context.Context, advance bool) (*egress.Client, *pi
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("egress: %w", err)
 	}
+	decisionDoer, err := egress.New(decisionEgressConfig(w.cfg.AllowedHosts))
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("decision egress: %w", err)
+	}
 	stop := func() {}
 	if l := w.cfg.Decide.Local; advance && l != nil && l.Server != nil {
 		srv, err := localserver.Start(ctx, localserver.Config{
@@ -764,7 +778,7 @@ func (w *wired) startRun(ctx context.Context, advance bool) (*egress.Client, *pi
 			w.localEndpoint = srv.Endpoint
 		}
 	}
-	runner, err := w.runnerFor(ctx, d, advance)
+	runner, err := w.runnerFor(ctx, decisionDoer, advance)
 	if err != nil {
 		stop()
 		return nil, nil, nil, err
@@ -868,7 +882,9 @@ func (w *wired) pollInbox(ctx context.Context) (err error) {
 	defer stop()
 	protect := w.markProtector()
 	runner.Protect = protect
-	_, err = pipeline.Advance(ctx, w.advancePlan(kindInbox, runner.Policy, protect), pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
+	_, err = pipeline.Advance(ctx, w.advancePlan(kindInbox, runner.Policy, protect,
+		withLexicalScreened(lexicalStarvationPredicate(runner.Funnel.Lexical, protect))),
+		pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
 	if runner.DrainShadow != nil {
 		runner.DrainShadow(ctx)
 	}

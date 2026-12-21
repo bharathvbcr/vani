@@ -18,9 +18,10 @@ import (
 //
 //   - its key, for the ATSes whose key id is the requisition number: Workday
 //     (wd:tenant:site:JR-123), Oracle HCM, Jibe (req_id) and IBM (jobId);
-//   - its link, in a job-naming query parameter (req_id, job_id, jobid, jid) that
-//     the joburl form keeps. gh_jid is left out: it is Greenhouse's own id, which
-//     the Greenhouse record already carries as its key.
+//   - its link, in a job-naming query parameter (req_id, career_job_req_id,
+//     job_id, jobid/jobId, jid) that the joburl form keeps. gh_jid is left
+//     out: it is Greenhouse's own id, which the Greenhouse record already
+//     carries as its key.
 //
 // Two ids match when their letters and digits do, ignoring case, so "JR-123" is
 // "jr123". An id needs at least minReqChars characters and a digit: "1" and
@@ -32,39 +33,56 @@ const minReqChars = 3
 // reqKeyATS are the ATSes whose key ends in the requisition number.
 var reqKeyATS = map[posting.ATS]bool{posting.Workday: true, posting.OracleHCM: true, posting.Jibe: true, posting.IBM: true}
 
-// reqParams are the link parameters that hold a requisition id.
-var reqParams = []string{"req_id", "job_id", "jobid", "jid"}
+// reqParams are the lower-cased link parameters that hold a requisition id,
+// aligned with joburl.IDParams (excluding gh_jid and currentJobId).
+var reqParams = []string{"req_id", "career_job_req_id", "job_id", "jobid", "jid"}
 
 // classifiedRequisitions separates a posting's extracted requisition ids by
 // provenance. Each slice is folded, deduplicated, and sorted (nil when empty):
 //
 //   - auth: authoritative employer requisition ids — employer ATS keys from
-//     reqKeyATS (keyRequisition), explicit req_id query parameters on any host,
-//     and job_id/jobid/jid query parameters on non-aggregator (employer/ATS)
-//     hosts.
-//   - boardLocal: board-local listing ids — job_id, jobid, and jid query
-//     parameters on third-party job-board hosts (posting.IsAggregatorHost).
+//     reqKeyATS (keyRequisition), explicit req_id and career_job_req_id query
+//     parameters on any host, and job_id/jobid/jid query parameters on
+//     non-aggregator (employer/ATS) hosts.
+//   - boardLocal: board-local listing ids — job_id, jobid (including jobId),
+//     and jid query parameters on third-party job-board hosts
+//     (posting.IsAggregatorHost).
 //   - all: union of auth and boardLocal, matching requisitionIDs.
 //
-// auth is further split for lexical folds: strong holds the key's requisition
-// and req_id parameters, the employer's own requisition wherever it is
-// written; link holds job_id/jobid/jid parameters on non-aggregator hosts, a
-// careers site's own job number (keyRequisition), which is compared only with
-// another link's job number, never against a strong id.
+// auth is further split by source strength: strong holds the key's requisition
+// and req_id/career_job_req_id parameters, the employer's own requisition
+// wherever it is written; link holds job_id/jobid/jid parameters on
+// non-aggregator hosts, a careers site's own job number (keyRequisition),
+// which is compared only with another link's job number, never against a
+// strong id.
 //
-// Exact-URL reconciliation (reconcile_identity.go: urlClaim, markURLTwins) and
-// exact-identity lookups (neardup.go: exactIdentityCandidates) intentionally
-// keep using the full union (all): when two records already share an exact
-// normalized URL, any disjoint job-naming query parameter on that URL proves a
-// different listing. Lexical near-duplicate folds in neardup.go instead use
-// conflictingLexicalRequisitions over auth and boardLocal so a job board's own
-// numeric ?job_id= does not block cross-tier deduplication onto an employer.
+// Both exact-URL reconciliation (urlClaim, markURLTwins, sharesIdentity,
+// exactIdentityCandidates) and lexical near-duplicate folds
+// (conflictingLexicalRequisitions) share conflictingClassifiedRequisitions so
+// a job board's own numeric ?job_id= does not block cross-tier deduplication
+// onto an employer while same-board and employer requisition conflicts remain
+// intact.
 type classifiedRequisitions struct {
 	auth       []string
 	strong     []string
 	link       []string
 	boardLocal []string
 	all        []string
+}
+
+// isPlainReqValue reports whether v matches joburl's plain identifier value
+// rule (^[A-Za-z0-9_-]{1,64}$).
+func isPlainReqValue(v string) bool {
+	if len(v) == 0 || len(v) > 64 {
+		return false
+	}
+	for i := range len(v) {
+		c := v[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // classifyRequisitions extracts and classifies the requisition ids a posting
@@ -84,26 +102,33 @@ func classifyRequisitions(key posting.Key, p posting.Posting) classifiedRequisit
 	}
 	for _, raw := range []string{p.URL, p.ApplyURL} {
 		n, err := joburl.Normalize(raw)
-		if err != nil || !strings.Contains(n, "?") {
+		if err != nil || !strings.Contains(raw, "?") {
 			continue
 		}
-		u, err := url.Parse(n)
+		uNorm, err := url.Parse(n)
 		if err != nil {
 			continue
 		}
-		vals, err := url.ParseQuery(u.RawQuery)
+		uRaw, err := url.Parse(strings.TrimSpace(raw))
 		if err != nil {
 			continue
 		}
-		boardHost := posting.IsAggregatorHost(u.Hostname())
-		for _, name := range reqParams {
-			for _, v := range vals[name] {
+		boardHost := posting.IsAggregatorHost(uNorm.Hostname())
+		for k, vs := range uRaw.Query() {
+			name := strings.ToLower(k)
+			if !slices.Contains(reqParams, name) {
+				continue
+			}
+			for _, v := range vs {
+				if !isPlainReqValue(v) {
+					continue
+				}
 				id := foldReq(v)
 				if id == "" {
 					continue
 				}
 				switch {
-				case name == "req_id":
+				case name == "req_id" || name == "career_job_req_id":
 					add(&out.auth, id)
 					add(&out.strong, id)
 				case !boardHost:
@@ -168,11 +193,13 @@ func foldReq(s string) string {
 // sharesIdentity reports whether record in and posting p have a link
 // (urlKeys) or a requisition id in common: the proof a weakly keyed posting
 // and an ATS record of one tuple are one job. The tuple alone is not.
-// Disjoint non-empty requisition ids prove the two postings are different
-// requisitions and prevent a shared URL match.
+// Disjoint comparable requisition ids (conflictingClassifiedRequisitions)
+// prove the two postings are different requisitions and prevent a shared URL
+// match.
 func sharesIdentity(p posting.Posting, in recInfo) bool {
-	pReqs := requisitionIDs(p.Key, p)
-	if conflictingRequisitions(pReqs, in.reqs) {
+	pReqs := classifyRequisitions(p.Key, p)
+	_, pBoard := boardOfPosting(p.Key, p.SourceHost)
+	if conflictingClassifiedRequisitions(pReqs, pBoard, in.reqs, in.board) {
 		return false
 	}
 	for _, u := range urlKeys(p) {
@@ -180,7 +207,7 @@ func sharesIdentity(p posting.Posting, in recInfo) bool {
 			return true
 		}
 	}
-	return sharesRequisition(pReqs, in.reqs)
+	return sharesRequisition(pReqs.all, in.reqs.all)
 }
 
 // atsTwinSharing is the first open ATS-keyed record of tuple (or Duplicate
@@ -232,4 +259,38 @@ func sharesRequisition(a, b []string) bool {
 // requisitions.
 func conflictingRequisitions(a, b []string) bool {
 	return len(a) > 0 && len(b) > 0 && !sharesRequisition(a, b)
+}
+
+// conflictingClassifiedRequisitions reports whether two postings with
+// classified requisition IDs (a, b) and canonical job-board identities
+// (boardA, boardB from boardOfPosting; "" for employer postings) carry
+// disjoint comparable requisition IDs:
+//
+//   - Shared authoritative requisition IDs (auth) prove the same employer
+//     requisition and clear conflicts, even when board-local listing IDs differ.
+//   - Disjoint strong requisition IDs (strong: key requisition, req_id, or
+//     career_job_req_id) always conflict across every tier.
+//   - Disjoint careers-site job numbers (link) conflict with each other, never
+//     with a strong ID: a careers site's ?job_id= is its own number, not the
+//     requisition a key carries.
+//   - For same-source job-board pairs (both non-empty with the same canonical
+//     board name), disjoint board-local query-parameter IDs (boardLocal) also
+//     conflict.
+//   - For cross-tier (job board onto employer) and cross-board pairs,
+//     board-local query-parameter IDs are ignored so board-internal job numbers
+//     do not block deduplication.
+func conflictingClassifiedRequisitions(a classifiedRequisitions, boardA string, b classifiedRequisitions, boardB string) bool {
+	if sharesRequisition(a.auth, b.auth) {
+		return false
+	}
+	if conflictingRequisitions(a.strong, b.strong) {
+		return true
+	}
+	if conflictingRequisitions(a.link, b.link) {
+		return true
+	}
+	if boardA != "" && boardA == boardB && conflictingRequisitions(a.boardLocal, b.boardLocal) {
+		return true
+	}
+	return false
 }

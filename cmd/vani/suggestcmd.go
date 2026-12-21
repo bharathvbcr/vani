@@ -8,19 +8,15 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
-	"github.com/bharathvbcr/Vani/internal/decide/fmbackend"
-	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/suggest"
 	"github.com/bharathvbcr/decide"
-	"github.com/bharathvbcr/decide/jev"
 )
 
 // maxSuggestInput caps the request read from stdin: 60 labels and a posting.
@@ -36,7 +32,7 @@ var suggestDecider = func(w *wired, p llm.Provider) (decide.Decider, error) { re
 var (
 	suggestDecisionEndpoint string
 	suggestDecisionDoer     = func(cfg config.Config) (egress.Doer, error) {
-		return egress.New(egress.Config{AllowedHosts: cfg.AllowedHosts})
+		return egress.New(decisionEgressConfig(cfg.AllowedHosts))
 	}
 )
 
@@ -167,38 +163,19 @@ func (k kbFailedDrafter) Answer(context.Context, draft.AnswerRequest) (draft.Ans
 // when configured, then the LLM. Lappi is not trained on this
 // task and the local model is only ever a shadow, so neither is asked.
 func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
-	ctx := context.Background()
-	ident, err := w.ownerIdentity(ctx)
+	rt, err := w.buildDecisionRouter(context.Background(), decisionProfile{
+		Name:             "suggest",
+		Tiers:            []decisionTier{tierFM, tierDecision, tierLLM},
+		Descriptions:     fieldtriage.Descriptions(),
+		Endpoint:         suggestDecisionEndpoint,
+		DoerFunc:         suggestDecisionDoer,
+		Provider:         p,
+		LLMModel:         w.cfg.LLM.EffectiveTriageModel(),
+		LogErrors:        true,
+		OptionalDecision: true,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("suggest: %w", err)
 	}
-	sc := ident.Scrubber()
-	var backends []decide.Backend
-	backends = append(backends, logErrors(llmbackend.WrapBackendWithScrubber(fmbackend.New(fmbackend.Config{Descriptions: fieldtriage.Descriptions()}), sc, llmbackend.ScrubModeAuto), w.warnf, nil))
-	if w.cfg.DecisionConfigured() {
-		spend, err := decide.NewDailyCap(filepath.Join(w.stateDir, "budget", openRouterBudgetFile), w.cfg.Decide.DailyUSD.OpenRouter)
-		if err != nil {
-			return nil, fmt.Errorf("openrouter budget: %w", err)
-		}
-		d, err := suggestDecisionDoer(w.cfg)
-		if err != nil {
-			return nil, err
-		}
-		jb, err := w.decisionBackend(ctx, jev.Config{
-			Descriptions: fieldtriage.Descriptions(),
-			Spend:        spend,
-			SpendKey:     openRouterSpendKey,
-		}, suggestDecisionEndpoint, d)
-		if err != nil {
-			w.warnf("%s (%s) disabled: %v", w.cfg.Decide.ProviderID(), w.cfg.Decide.DecisionModel(), err)
-		} else {
-			backends = append(backends, logErrors(jb, w.warnf, nil))
-		}
-	}
-	lb, err := llmbackend.New(p, llmbackend.Config{Model: w.cfg.LLM.EffectiveTriageModel()})
-	if err != nil {
-		return nil, fmt.Errorf("llm backend: %w", err)
-	}
-	backends = append(backends, logErrors(llmbackend.WrapBackendWithScrubber(lb, sc, llmbackend.ScrubModeAuto), w.warnf, nil))
-	return decide.NewRouter(backends...), nil
+	return rt, nil
 }

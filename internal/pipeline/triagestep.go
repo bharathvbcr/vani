@@ -47,6 +47,14 @@ type Funnel struct {
 	// ShadowSampler holds the optional asynchronous shadow sampler attached to
 	// this runner (opaque to pipeline; inspected by cmd/vani reporting).
 	ShadowSampler any
+
+	// Lexical is the optional Stage 1 pure-Go BM25/TF-IDF screening gate run
+	// before paid triage. nil disables lexical screening.
+	Lexical *LexicalGate
+	// Escalate, when non-nil, runs the escalation tier against a primary
+	// reading served from Cache. It only ever adds to Answer.Shadow and never
+	// alters primary Slots or DropPolicy verdicts (Rule 7).
+	Escalate func(ctx context.Context, p posting.Posting, ans decide.Answer) decide.Answer
 }
 
 // readResult is the outcome of the triage step for one live posting.
@@ -147,14 +155,17 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	// the backends read the posting as before. When the description is too
 	// short to read, exclusions and non-staff title drops still run, while a
 	// staff_plus title reading abstains so the posting fails open as Unsure.
-	// A protected posting (marked, or marks unreadable) skips exclusions.
+	// A protected posting (marked, or marks unreadable) skips exclusions and
+	// title drops.
 	if r.descriptionTooShort(p) {
-		if why, ok := r.Policy.excluded(p); ok && (r.Protect == nil || !r.Protect(key)) {
-			ans := decide.Answer{Backend: ExcludeBackend}
-			return readResult{ans: ans, status: posting.Dropped, reason: why, ann: triageAnnotations(ans)}, nil
-		}
-		if ans, reason, dropped := r.Policy.EvaluateTitle(p.Title, ""); dropped {
-			return readResult{ans: ans, status: posting.Dropped, reason: reason, ann: triageAnnotations(ans)}, nil
+		if r.Protect == nil || !r.Protect(key) {
+			if why, ok := r.Policy.excluded(p); ok {
+				ans := decide.Answer{Backend: ExcludeBackend}
+				return readResult{ans: ans, status: posting.Dropped, reason: why, ann: triageAnnotations(ans)}, nil
+			}
+			if ans, reason, dropped := r.Policy.EvaluateTitle(p.Title, ""); dropped {
+				return readResult{ans: ans, status: posting.Dropped, reason: reason, ann: triageAnnotations(ans)}, nil
+			}
 		}
 		r.FailOpen.Note(CauseEmptyDescription)
 		reason := "description empty or too short to read; triage skipped, kept unread"
@@ -166,12 +177,38 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	}
 
 	var (
+		lexicalHoldout bool
+		lexicalScore   float64
+	)
+	if r.Lexical != nil {
+		dec := r.Lexical.Evaluate(key, p, r.Protect)
+		switch dec.Outcome {
+		case LexicalFailOpen:
+			r.FailOpen.Note(dec.FailOpenCause)
+		case LexicalScreened:
+			return readResult{
+				status:         posting.Unsure,
+				reason:         dec.Reason,
+				semanticUnsure: false,
+				ann: map[string]string{
+					AnnTriageSkipped: CauseLexicalScreened,
+					AnnLexicalScore:  formatLexicalScore(dec.Score),
+					AnnLexicalScreen: "screened",
+				},
+			}, nil
+		case LexicalHoldout:
+			lexicalHoldout = true
+			lexicalScore = dec.Score
+		}
+	}
+
+	var (
 		k      string
 		leader bool
 		ans    decide.Answer
 		ok     bool
 	)
-	if r.Cache != nil && r.ModelID != "" {
+	if r.Cache != nil && r.ModelID != "" && !lexicalHoldout {
 		k = readKey(p, r.ModelID)
 		cached, from, hit, lead, err := r.Cache.lookup(ctx, r.Ledger, key, k, r.ModelID)
 		if err != nil {
@@ -180,10 +217,14 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 		if hit {
 			// The drop rule runs again on the copied reading under today's
 			// policy (the description guarding a staff_plus reading); an answer it
-			// would now call unsure or partial-outage is asked afresh.
-			if st, reason, _ := r.Policy.evaluate(cached, p.Description); st != posting.Unsure && len(partialOutageSlots(cached)) == 0 {
+			// would now call unsure, partial-outage, failed, or missing a required
+			// ranking slot is asked afresh.
+			if st, reason, _ := r.Policy.evaluate(cached, p.Description); cacheableAnswer(r.Policy, cached, st) {
 				if r.DropShadow != nil {
 					cached = r.DropShadow(ctx, p, cached)
+				}
+				if r.Escalate != nil {
+					cached = r.Escalate(ctx, p, cached)
 				}
 				ann := triageAnnotations(cached)
 				ann[AnnTriageInheritedFrom] = string(from)
@@ -217,13 +258,21 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 		return readResult{}, fmt.Errorf("%w: %s", ErrTriageUnavailable, key)
 	}
 	st, reason, semantic := r.Policy.evaluate(ans, p.Description)
-	ok = st != posting.Unsure && len(partialOutageSlots(ans)) == 0 && !ans.Uncacheable
+	ok = cacheableAnswer(r.Policy, ans, st) && !ans.EscalationCapped && !ans.Uncacheable
 	ann := triageAnnotations(ans)
+	if ans.EscalationCapped {
+		ann[ledger.AnnTriageEscalationCapped] = "true"
+	}
 	if r.ModelID != "" {
 		ann[AnnTriageModel] = r.ModelID
 	}
 	if ans.Uncacheable {
 		ann[ledger.AnnTriageCacheSkip] = "true"
+	}
+	if lexicalHoldout {
+		ann[AnnLexicalScore] = formatLexicalScore(lexicalScore)
+		ann[AnnLexicalScreen] = "holdout"
+		ann[AnnLexicalHoldout] = "true"
 	}
 	// The backends (and any in-line shadow) were asked about p itself: bind the
 	// reading to that exact text. A copied reading above is not bound here, and
@@ -233,6 +282,50 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 		return readResult{ans: ans, status: st, reason: reason, askedBackend: true, ann: ann}, nil
 	}
 	return readResult{ans: ans, status: st, reason: reason, semanticUnsure: semantic, askedBackend: true, ann: ann, pre: pre.wait()}, nil
+}
+
+// hasFailedSlotAnswer reports whether any primary slot in a has a Failed reading.
+func hasFailedSlotAnswer(a decide.Answer) bool {
+	for _, sr := range a.Slots {
+		if sr.Reading == decide.Failed {
+			return true
+		}
+	}
+	return false
+}
+
+// requiredSlotsComplete reports whether every slot in p.RequiredSlots is either
+// Answered or structurally NotAsked in a.
+func (p DropPolicy) requiredSlotsComplete(a decide.Answer) bool {
+	for _, slot := range p.RequiredSlots {
+		if slot == "" {
+			continue
+		}
+		sr, ok := a.Slots[slot]
+		if !ok {
+			return false
+		}
+		if structuralNotAsked(sr) {
+			continue
+		}
+		if sr.Reading != decide.Answered {
+			return false
+		}
+	}
+	return true
+}
+
+// cacheableAnswer reports whether a triage answer is complete enough to cache
+// in memory or inherit from ReadCache: not Unsure, no partial outage, no Failed
+// slot, and every required ranking slot complete (or structurally NotAsked).
+func cacheableAnswer(p DropPolicy, a decide.Answer, st posting.Status) bool {
+	if st == posting.Unsure || len(partialOutageSlots(a)) > 0 {
+		return false
+	}
+	if hasFailedSlotAnswer(a) {
+		return false
+	}
+	return p.requiredSlotsComplete(a)
 }
 
 // preScore runs DevPrism ahead of or concurrently with triage when ScoreFirst

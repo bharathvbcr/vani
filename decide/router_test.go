@@ -660,3 +660,162 @@ func TestRouterConcurrentAuthDisabledBeatsUnservedAndEarlierStructuralSkip(t *te
 		t.Fatalf("concurrent auth-disabled a = %+v, want NotAsked/ReasonAuth", got)
 	}
 }
+
+type wrappingBackend struct {
+	inner Backend
+}
+
+func (w *wrappingBackend) Name() string            { return w.inner.Name() }
+func (w *wrappingBackend) Serves(task string) bool { return w.inner.Serves(task) }
+func (w *wrappingBackend) Decide(ctx context.Context, q Question) (Answer, error) {
+	return w.inner.Decide(ctx, q)
+}
+func (w *wrappingBackend) Unwrap() Backend { return w.inner }
+
+type uncomparableWrappingBackend struct {
+	Backend
+	keep func(string) bool
+}
+
+func (w uncomparableWrappingBackend) Unwrap() Backend { return w.Backend }
+
+type nilUnwrappingBackend struct {
+	name string
+}
+
+func (n *nilUnwrappingBackend) Name() string       { return n.name }
+func (n *nilUnwrappingBackend) Serves(string) bool { return false }
+func (n *nilUnwrappingBackend) Decide(context.Context, Question) (Answer, error) {
+	return Answer{}, nil
+}
+func (n *nilUnwrappingBackend) Unwrap() Backend { return nil }
+
+type selfWrappingBackend struct {
+	name string
+}
+
+func (s *selfWrappingBackend) Name() string                                     { return s.name }
+func (s *selfWrappingBackend) Serves(string) bool                               { return false }
+func (s *selfWrappingBackend) Decide(context.Context, Question) (Answer, error) { return Answer{}, nil }
+func (s *selfWrappingBackend) Unwrap() Backend                                  { return s }
+
+func TestRouterUnwrapsAuthDisabledThroughWrappers(t *testing.T) {
+	earlier := &fakeBackend{name: "lappi", serves: true, fn: func(_ context.Context, q Question) (Answer, error) {
+		m := make(map[string]SlotReading, len(q.Slots))
+		for _, s := range q.Slots {
+			m[s.Name] = SlotReading{Reading: NotAsked, NotAskedReason: ReasonNoRoute, Detail: string(ReasonNoRoute)}
+		}
+		return Answer{Backend: "lappi", Slots: m}, nil
+	}}
+
+	inner := &authDisablingBackend{
+		fakeBackend:  fakeBackend{name: "jev", serves: false},
+		authDisabled: true,
+	}
+
+	t.Run("single wrapper", func(t *testing.T) {
+		ra, err := NewRouter(earlier, &wrappingBackend{inner: inner}).Route(context.Background(), twoSlots())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ra.Slots["a"]; got.Reading != NotAsked || got.NotAskedReason != ReasonAuth || got.Detail != "auth;backend=jev" {
+			t.Fatalf("single wrapper a = %+v, want NotAsked/ReasonAuth", got)
+		}
+	})
+
+	t.Run("nested wrappers including uncomparable structs", func(t *testing.T) {
+		chain := uncomparableWrappingBackend{
+			Backend: uncomparableWrappingBackend{
+				Backend: &wrappingBackend{inner: &wrappingBackend{inner: inner}},
+				keep:    func(string) bool { return true },
+			},
+			keep: func(string) bool { return true },
+		}
+		ra, err := NewRouter(earlier, chain).Route(context.Background(), twoSlots())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ra.Slots["a"]; got.Reading != NotAsked || got.NotAskedReason != ReasonAuth || got.Detail != "auth;backend=jev" {
+			t.Fatalf("nested wrapper a = %+v, want NotAsked/ReasonAuth", got)
+		}
+	})
+
+	t.Run("nil unwrap, self-referential, and excessive depth terminate safely", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			b    Backend
+		}{
+			{"nil unwrap", &nilUnwrappingBackend{name: "nilwrap"}},
+			{"self-referential", &selfWrappingBackend{name: "self"}},
+			{"depth > max", func() Backend {
+				var cur Backend = inner
+				for range maxBackendUnwrapDepth + 2 {
+					cur = &wrappingBackend{inner: cur}
+				}
+				return cur
+			}()},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ra, err := NewRouter(tc.b).Route(context.Background(), twoSlots())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := ra.Slots["a"]; got.Reading != NotAsked || got.NotAskedReason != ReasonNotServed {
+					t.Fatalf("%s: a = %+v, want NotAsked/ReasonNotServed", tc.name, got)
+				}
+			})
+		}
+	})
+}
+
+func TestRouterPreservesRefusedAndAllowsFallback(t *testing.T) {
+	refusing := &fakeBackend{name: "jev", serves: true, fn: func(_ context.Context, q Question) (Answer, error) {
+		m := make(map[string]SlotReading, len(q.Slots))
+		for _, s := range q.Slots {
+			m[s.Name] = SlotReading{Reading: Refused, Detail: "unsupported_question"}
+		}
+		return Answer{Backend: "jev", Slots: m}, nil
+	}}
+
+	// With a fallback backend that answers, routing falls through and takes the answer.
+	fallback := answering("llm", map[string]string{"a": "a1", "b": "b2"})
+	ra, err := NewRouter(refusing, fallback).Route(context.Background(), twoSlots())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ra.Slots["a"].Reading != Answered || ra.Slots["a"].Value != "a1" || ra.SlotBackend["a"] != "llm" {
+		t.Errorf("with fallback a = %+v backend=%q", ra.Slots["a"], ra.SlotBackend["a"])
+	}
+	if ra.Slots["b"].Reading != Answered || ra.Slots["b"].Value != "b2" || ra.SlotBackend["b"] != "llm" {
+		t.Errorf("with fallback b = %+v backend=%q", ra.Slots["b"], ra.SlotBackend["b"])
+	}
+
+	// Alone (no fallback), Refused is preserved and never overwritten with Unavailable.
+	ra, err = NewRouter(refusing).Route(context.Background(), twoSlots())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, slot := range []string{"a", "b"} {
+		if got := ra.Slots[slot]; got.Reading != Refused || got.Detail != "unsupported_question;backend=jev" {
+			t.Errorf("alone %s = %+v, want Refused/unsupported_question;backend=jev", slot, got)
+		}
+	}
+
+	// With a fallback that declines (NotAsked), Refused still stands.
+	declining := &fakeBackend{name: "local", serves: true, fn: func(_ context.Context, q Question) (Answer, error) {
+		m := make(map[string]SlotReading, len(q.Slots))
+		for _, s := range q.Slots {
+			m[s.Name] = SlotReading{Reading: NotAsked, NotAskedReason: ReasonNoRoute, Detail: string(ReasonNoRoute)}
+		}
+		return Answer{Backend: "local", Slots: m}, nil
+	}}
+	ra, err = NewRouter(refusing, declining).Route(context.Background(), twoSlots())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, slot := range []string{"a", "b"} {
+		if got := ra.Slots[slot]; got.Reading != Refused || got.Detail != "unsupported_question;backend=jev" {
+			t.Errorf("with declining fallback %s = %+v, want Refused/unsupported_question;backend=jev", slot, got)
+		}
+	}
+}

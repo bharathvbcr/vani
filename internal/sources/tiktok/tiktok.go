@@ -322,38 +322,33 @@ func (l *lister) page(ctx context.Context, term string, offset int) (count int, 
 	return *ans.Data.Count, ans.Data.JobPostList, nil
 }
 
-// run pages one search term to its count. It refuses what would otherwise
-// leave the board partial or looping: a count over the cap, a count that moves
-// between pages, an id read twice, a short page before the count is reached,
-// and an empty page short of it. A partial listing would age live postings.
+// shortfallWhy is the shortfall's reason when pagination ends within
+// ApproxShortfall or drops shifted cross-page repeats.
+const shortfallWhy = "the listing shifted or ended short within the approximate-count allowance; stored postings are held"
+
+// run pages one search term to its count using srcutil.ApproxPager. It
+// tolerates bounded mid-crawl count drift and cross-page shifted duplicates
+// within ApproxShortfall while failing on oversized boards, same-page duplicate
+// ids, and stalled or truncated feeds.
 func (l *lister) run(ctx context.Context, term string) error {
 	read := map[string]bool{}
-	readCount := 0
-	total := -1
+	pager := srcutil.ApproxPager{Limit: srcutil.MaxPostings}
 	offset := 0
-	for page := 0; page < maxPages; page++ {
+	repeats := 0
+	for page := 1; page <= maxPages; page++ {
 		count, rows, err := l.page(ctx, term, offset)
 		if err != nil {
 			return err
 		}
-		if total < 0 {
-			total = count
-			if err := srcutil.CheckCount(total); err != nil {
-				return fmt.Errorf("%w; narrow it with a search term or a country filter", err)
-			}
-		} else if count != total {
-			return fmt.Errorf("%w: the count moved from %d to %d at offset %d; the board changed while it was read", ErrShape, total, count, offset)
-		}
-		if len(rows) == 0 {
-			if total == 0 && offset == 0 {
-				return nil // a term with no match is a valid empty board
-			}
-			return fmt.Errorf("%w: offset %d answered no rows with %d of %d read", ErrShape, offset, readCount, total)
+		if err := srcutil.CheckCount(count); err != nil {
+			return fmt.Errorf("%w; narrow it with a search term or a country filter", err)
 		}
 		l.bad.Add(len(rows))
+		added := 0
+		pageSeen := make(map[string]bool, len(rows))
 		for i, dr := range rows {
 			if dr.Err != nil {
-				readCount++
+				added++
 				if ferr := l.bad.Bad(fmt.Errorf("decode: %w", dr.Err)); ferr != nil {
 					return fmt.Errorf("offset %d row %d: %w", offset, i, ferr)
 				}
@@ -363,11 +358,16 @@ func (l *lister) run(ctx context.Context, term string) error {
 			if !idRE.MatchString(r.ID) {
 				return fmt.Errorf("%w: offset %d row %d has id %q", ErrShape, offset, i, r.ID)
 			}
+			if pageSeen[r.ID] {
+				return fmt.Errorf("%w: id %s read twice on page %d (offset %d)", ErrShape, r.ID, page, offset)
+			}
+			pageSeen[r.ID] = true
 			if read[r.ID] {
-				return fmt.Errorf("%w: id %s read twice (offset %d); the paging repeated or wrapped", ErrShape, r.ID, offset)
+				repeats++
+				continue // paging shifted under a changing listing
 			}
 			read[r.ID] = true
-			readCount++
+			added++
 			if l.have[r.ID] {
 				continue // already listed by an earlier term
 			}
@@ -385,13 +385,23 @@ func (l *lister) run(ctx context.Context, term string) error {
 			}
 		}
 		offset += len(rows)
-		switch {
-		case readCount > total:
-			return fmt.Errorf("%w: %d rows read but the count is %d", ErrShape, readCount, total)
-		case readCount == total:
+		dec, err := pager.Step(srcutil.PageStep{
+			Page:    page,
+			Total:   count,
+			RawRows: len(rows),
+			Added:   added,
+		})
+		if err != nil {
+			if errors.Is(err, srcutil.ErrTooManyPostings) {
+				return fmt.Errorf("%w; narrow it with a search term or a country filter", err)
+			}
+			return fmt.Errorf("%w: %w", ErrShape, err)
+		}
+		if dec == srcutil.PageDone {
+			if tol := max(repeats, pager.Tolerated()); tol > 0 {
+				l.bad.Hold(tol, shortfallWhy)
+			}
 			return nil
-		case len(rows) < pageSize:
-			return fmt.Errorf("%w: a page of %d rows with %d of %d read", ErrShape, len(rows), readCount, total)
 		}
 	}
 	return fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)

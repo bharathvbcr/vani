@@ -606,6 +606,14 @@ func TestLappiConfigRules(t *testing.T) {
 	ok(c)
 	c.Decide.Lappi = &Lappi{Socket: "/tmp/qd.sock", TimeoutMS: 2000}
 	bad(c, "configured but unused")
+	c.Decide.Lappi = &Lappi{Primary: true, ModelVersion: "v2-20261216"}
+	ok(c)
+	c.Decide.Lappi = &Lappi{Primary: true, ModelVersion: "v2;bad"}
+	bad(c, "decide.lappi.model_version")
+	c.Decide.Lappi = &Lappi{Primary: true, ModelVersion: "v2 bad"}
+	bad(c, "decide.lappi.model_version")
+	c.Decide.Lappi = &Lappi{Primary: true, ModelVersion: strings.Repeat("a", 129)}
+	bad(c, "decide.lappi.model_version")
 }
 
 func TestLocalConfigRules(t *testing.T) {

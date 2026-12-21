@@ -7,18 +7,14 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/contacts"
-	"github.com/bharathvbcr/Vani/internal/decide/fmbackend"
-	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/decide"
-	"github.com/bharathvbcr/decide/jev"
 )
 
 const maxContactsInput = 64 << 10
@@ -44,7 +40,7 @@ var contactModels = func(ctx context.Context, e *env) (route, claude contacts.As
 var (
 	contactsDecisionEndpoint string
 	contactsDecisionDoer     = func(cfg config.Config) (egress.Doer, error) {
-		return egress.New(egress.Config{AllowedHosts: cfg.AllowedHosts})
+		return egress.New(decisionEgressConfig(cfg.AllowedHosts))
 	}
 )
 
@@ -274,47 +270,30 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 		return nil, nil, err
 	}
 	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
-	ident, err := w.ownerIdentity(ctx)
+	desc := map[string]map[string]string{contacts.Slot: contacts.Descriptions}
+	rt, err := w.buildDecisionRouter(ctx, decisionProfile{
+		Name:             "contacts",
+		Tiers:            []decisionTier{tierFM, tierDecision},
+		Descriptions:     desc,
+		Endpoint:         contactsDecisionEndpoint,
+		DoerFunc:         contactsDecisionDoer,
+		Timeout:          30 * time.Second,
+		OptionalDecision: true,
+		WarnPrefix:       "contacts: ",
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	sc := ident.Scrubber()
-	desc := map[string]map[string]string{contacts.Slot: contacts.Descriptions}
-	var backends []decide.Backend
-	backends = append(backends, llmbackend.WrapBackendWithScrubber(fmbackend.New(fmbackend.Config{Descriptions: desc}), sc, llmbackend.ScrubModeAuto))
-	if w.cfg.DecisionConfigured() {
-		spend, err := decide.NewDailyCap(filepath.Join(w.stateDir, "budget", openRouterBudgetFile), w.cfg.Decide.DailyUSD.OpenRouter)
-		if err != nil {
-			// A spend file is not required for the on-device model. Liquid is
-			// left off rather than failing the whole check closed as a pass.
-			w.warnf("contacts: openrouter budget: %v", err)
-		} else {
-			d, err := contactsDecisionDoer(w.cfg)
-			if err != nil {
-				return nil, nil, err
-			}
-			jb, err := w.decisionBackend(ctx, jev.Config{
-				Descriptions: desc,
-				Spend:        spend,
-				SpendKey:     openRouterSpendKey,
-			}, contactsDecisionEndpoint, d)
-			if err != nil {
-				w.warnf("contacts: %s disabled: %v", w.cfg.Decide.ProviderID(), err)
-			} else {
-				backends = append(backends, jb)
-			}
-		}
-	}
-	rt := decide.NewRouter(backends...)
-	rt.Timeout = 30 * time.Second
 	var claude contacts.Asker
-	p, err := w.provider(ctx)
+	claudeRT, err := w.buildDecisionRouter(ctx, decisionProfile{
+		Name:     "contacts-llm",
+		Tiers:    []decisionTier{tierLLM},
+		LLMModel: w.cfg.LLM.EffectiveTriageModel(),
+	})
 	if err != nil {
 		w.warnf("contacts: claude is not available: %v", err)
-	} else if lb, err := llmbackend.New(p, llmbackend.Config{Model: w.cfg.LLM.EffectiveTriageModel()}); err != nil {
-		w.warnf("contacts: claude is not available: %v", err)
 	} else {
-		claude = slotAsker{llmbackend.WrapBackendWithScrubber(lb, sc, llmbackend.ScrubModeAuto)}
+		claude = slotAsker{claudeRT}
 	}
 	return slotAsker{rt}, claude, nil
 }

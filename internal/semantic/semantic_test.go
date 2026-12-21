@@ -225,10 +225,35 @@ func TestProfileBounds(t *testing.T) {
 	if len(p.Chunks) > MaxProfileChunks || !p.Truncated {
 		t.Errorf("%d chunks, truncated=%v", len(p.Chunks), p.Truncated)
 	}
+	if wantDropped := 2002 - MaxProfileChunks; p.DroppedChunks != wantDropped {
+		t.Errorf("DroppedChunks = %d, want %d", p.DroppedChunks, wantDropped)
+	}
 	for _, c := range p.Chunks {
 		if len(c.Text) > MaxProfileChunkBytes || !utf8.ValidString(c.Text) {
 			t.Fatalf("chunk of %d bytes / invalid UTF-8", len(c.Text))
 		}
+	}
+}
+
+func TestProfileReportsSkippedStacks(t *testing.T) {
+	tooLongSkill := strings.Repeat("a", kbsync.MaxSkillNameBytes+5)
+	raw := fmt.Sprintf(`{"entries":{
+		"e1":{"title":"Engineer One","stack":"Go, Rust","bullets":["b1"]},
+		"e2":{"title":"Engineer Two","stack":"%s","bullets":["b2"]}
+	},"bullets":{
+		"b1":{"text":"Built distributed storage systems in Go"},
+		"b2":{"text":"Built low-latency inference pipelines in Rust"}
+	}}`, tooLongSkill)
+	b, err := kbsync.Parse([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := ProfileFromBank(b, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.SkippedStacks) != 1 || p.SkippedStacks[0].EntryID != "e2" || p.SkippedStacks[0].Err == "" {
+		t.Fatalf("SkippedStacks = %+v, want 1 entry for e2", p.SkippedStacks)
 	}
 }
 

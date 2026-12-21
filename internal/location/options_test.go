@@ -353,3 +353,141 @@ func TestPlaceOptionsAustralianWASA(t *testing.T) {
 		})
 	}
 }
+
+func TestPlaceOptionsNLNTSK(t *testing.T) {
+	for _, tc := range []struct {
+		raw           string
+		wantCountries []string
+		wantOpts      int
+	}{
+		// Netherlands NL default
+		{"Amsterdam, NL", []string{"Netherlands"}, 1},
+		{"Amsterdam, NL, Netherlands", []string{"Netherlands"}, 1},
+		{"Rotterdam, NL", []string{"Netherlands"}, 1},
+		{"NL", []string{"Netherlands"}, 1},
+		{"Remote - NL", []string{"Netherlands"}, 1},
+		// Slovakia SK default
+		{"Bratislava, SK", []string{"Slovakia"}, 1},
+		{"SK", []string{"Slovakia"}, 1},
+		{"Remote - SK", []string{"Slovakia"}, 1},
+		// Canadian NL disambiguation
+		{"St. John's, NL", []string{"Canada"}, 1},
+		{"Saint John's, NL", []string{"Canada"}, 1},
+		{"Corner Brook, NL", []string{"Canada"}, 1},
+		{"Mount Pearl, NL", []string{"Canada"}, 1},
+		{"St. John's, NL, CA", []string{"Canada"}, 1},
+		{"Gander, NL, CA", []string{"Canada"}, 1},
+		{"Gander, NL, Canada", []string{"Canada"}, 1},
+		{"Gander, Newfoundland and Labrador, NL", []string{"Canada"}, 1},
+		{"St. John's, NL (HQ)", []string{"Canada"}, 1},
+		{"CA-NL-St. John's", []string{"Canada"}, 1},
+		// Canadian SK disambiguation
+		{"Saskatoon, SK", []string{"Canada"}, 1},
+		{"Regina, SK", []string{"Canada"}, 1},
+		{"Saskatoon, SK, CA", []string{"Canada"}, 1},
+		{"Moose Jaw, SK, CA", []string{"Canada"}, 1},
+		{"Moose Jaw, SK, Canada", []string{"Canada"}, 1},
+		{"Moose Jaw, Saskatchewan, SK", []string{"Canada"}, 1},
+		{"CA-SK-Saskatoon", []string{"Canada"}, 1},
+		// Australian NT disambiguation
+		{"Darwin, NT", []string{"Australia"}, 1},
+		{"Darwin, NT, Australia", []string{"Australia"}, 1},
+		{"Alice Springs, NT", []string{"Australia"}, 1},
+		{"Palmerston, Northern Territory, NT", []string{"Australia"}, 1},
+		{"Darwin, NT (HQ)", []string{"Australia"}, 1},
+		// Canadian NT default
+		{"Yellowknife, NT", []string{"Canada"}, 1},
+		{"Yellowknife, NT, Canada", []string{"Canada"}, 1},
+		{"NT", []string{"Canada"}, 1},
+		// Multi-place span isolation and edge cases
+		{"Yellowknife, NT, Darwin, Australia", []string{"Canada", "Australia"}, 2},
+		{"Darwin, NT, Yellowknife, NT", []string{"Australia", "Canada"}, 2},
+		{"Amsterdam, NL, Toronto, ON", []string{"Netherlands", "Canada"}, 2},
+		{"Amsterdam, NL, Toronto, CA", []string{"Netherlands", "Canada"}, 2},
+		{"NL, SK", []string{"Netherlands", "Slovakia"}, 2},
+		{"Amsterdam, NL (Canada OK)", []string{"Netherlands", "Canada"}, 2},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			loc := Parse(tc.raw, false)
+			if len(loc.Places) != 1 {
+				t.Fatalf("Parse(%q) = %+v, want 1 place", tc.raw, loc.Places)
+			}
+			p := loc.Places[0]
+			if p.State != "" {
+				t.Errorf("Parse(%q).Places[0].State = %q, want empty", tc.raw, p.State)
+			}
+			if PlaceInUS(p) {
+				t.Errorf("PlaceInUS(%+v) = true, want false", p)
+			}
+			opts := PlaceOptions(p)
+			if len(opts) != tc.wantOpts {
+				t.Errorf("PlaceOptions(%+v) = %+v, want %d options", p, opts, tc.wantOpts)
+			}
+			if got := Countries(loc); !slices.Equal(got, tc.wantCountries) {
+				t.Errorf("Countries(Parse(%q)) = %q, want %q", tc.raw, got, tc.wantCountries)
+			}
+		})
+	}
+
+	// Stored Places rebuilt from ledger preserve NL, NT, and SK disambiguation.
+	for _, tc := range []struct {
+		name        string
+		place       Place
+		wantCountry string
+	}{
+		{"stored Amsterdam NL", Place{Area: "Amsterdam", Region: "NL"}, "Netherlands"},
+		{"stored Rotterdam NL", Place{Area: "Rotterdam", Region: "NL"}, "Netherlands"},
+		{"stored Bratislava SK", Place{Area: "Bratislava", Region: "SK"}, "Slovakia"},
+		{"stored St. John's NL", Place{Area: "St. John's", Region: "NL"}, "Canada"},
+		{"stored Gander NL CA", Place{Area: "Gander", Region: "NL, CA"}, "Canada"},
+		{"stored Saskatoon SK", Place{Area: "Saskatoon", Region: "SK"}, "Canada"},
+		{"stored Moose Jaw SK CA", Place{Area: "Moose Jaw", Region: "SK, CA"}, "Canada"},
+		{"stored Darwin NT", Place{Area: "Darwin", Region: "NT"}, "Australia"},
+		{"stored Darwin NT Australia", Place{Area: "Darwin", Region: "NT, Australia"}, "Australia"},
+		{"stored Yellowknife NT", Place{Area: "Yellowknife", Region: "NT"}, "Canada"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := PlaceOptions(tc.place)
+			if len(opts) != 1 || opts[0].Verdict != VerdictNotUS || opts[0].Country != tc.wantCountry || opts[0].State != "" {
+				t.Errorf("PlaceOptions(%+v) = %+v, want single (not US, %q, \"\")", tc.place, opts, tc.wantCountry)
+			}
+		})
+	}
+}
+
+func TestPlaceOptionsMultiOfficeCollisionScope(t *testing.T) {
+	for _, tc := range []struct {
+		raw           string
+		wantInUS      bool
+		wantCountries []string
+	}{
+		{"San Francisco, CA, Toronto, Canada", true, []string{"United States", "Canada"}},
+		{"Toronto, San Francisco, CA", true, []string{"Canada", "United States"}},
+		{"Toronto, ON, San Francisco, CA", true, []string{"Canada", "United States"}},
+		{"Chicago, IL, Tel Aviv, Israel", true, []string{"United States", "Israel"}},
+		{"Denver, CO, Bogota, Colombia", true, []string{"United States", "Colombia"}},
+		{"Indianapolis, IN, Bangalore, India", true, []string{"United States", "India"}},
+		{"Wilmington, DE, Berlin, Germany", true, []string{"United States", "Germany"}},
+		{"San Francisco, CA, US, Toronto, Canada", true, []string{"United States", "Canada"}},
+		// Single-place foreign and country-first forms still resolve to the foreign country.
+		{"Munich, Bavaria, DE", false, []string{"Germany"}},
+		{"Halifax, Nova Scotia, CA", false, []string{"Canada"}},
+		{"Pune, MH, IN", false, []string{"India"}},
+		{"Georgia, Tbilisi", false, []string{"Georgia"}},
+		{"Georgia (Country)", false, []string{"Georgia"}},
+		// Single-place US forms keep their US verdict.
+		{"Ontario, CA", true, []string{"United States"}},
+		{"Downtown, San Jose, CA", true, []string{"United States"}},
+		{"Berlin, DE, USA", true, []string{"United States"}},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			loc := Parse(tc.raw, false)
+			if got := InUS(loc); got != tc.wantInUS {
+				t.Errorf("InUS(Parse(%q)) = %v, want %v (places=%+v)", tc.raw, got, tc.wantInUS, loc.Places)
+			}
+			if got := Countries(loc); !slices.Equal(got, tc.wantCountries) {
+				t.Errorf("Countries(Parse(%q)) = %q, want %q (places=%+v)", tc.raw, got, tc.wantCountries, loc.Places)
+			}
+		})
+	}
+}

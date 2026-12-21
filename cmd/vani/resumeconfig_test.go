@@ -38,7 +38,7 @@ func TestResumeConfigIsBuiltOnceForEveryCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	rc := w.RC
-	if rc.Model != rkbresume.Model || rc.Provider == nil || rc.NoModel != "" || asked != 1 {
+	if rc.Model != resumeLLM.Model || rc.Provider == nil || rc.NoModel != "" || asked != 1 {
 		t.Errorf("with a model: Model %q, provider %v, NoModel %q, asked %d", rc.Model, rc.Provider != nil, rc.NoModel, asked)
 	}
 	if rc.WorkDir != filepath.Join(stateDir, "resumes", ".tmp") || rc.LockDir != stateDir || rc.MaxPDF != maxResumePDF || rc.AllowBase || rc.Runner != rkbresume.Runner(f) {

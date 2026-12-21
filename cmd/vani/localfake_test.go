@@ -151,8 +151,7 @@ func writeLlamaArgs(t *testing.T, p string, ok bool, argsFile string) string {
 // The configured batch and slot settings reach llama-server's command line,
 // next to the Metal-only flags; a model like vllm-d3 cannot answer without them.
 func TestLocalServerGetsBatchAndParallel(t *testing.T) {
-	clearKeys(t)
-	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
+	cfg := charConfig(t)
 	t.Setenv("PATH", t.TempDir())
 	argsFile := filepath.Join(t.TempDir(), "args")
 	bin := writeLlamaArgs(t, filepath.Join(t.TempDir(), "llama-server"), true, argsFile)
@@ -160,8 +159,6 @@ func TestLocalServerGetsBatchAndParallel(t *testing.T) {
 	if err := os.WriteFile(model, []byte("GGUF"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := defaultWithLLM()
-	cfg.Decide.OpenRouterModel = ""
 	cfg.Decide.Local = &config.Local{Model: "test-d3", Server: &config.LocalServer{
 		Binary: bin, ModelPath: model, StartTimeoutMS: 20000, BatchSize: 8192, Parallel: 1}}
 	cfg.Decide.Shadow = "local"
@@ -189,8 +186,7 @@ func TestLocalServerGetsBatchAndParallel(t *testing.T) {
 // One app runs many times under the daemon. A run whose local server fails to
 // start must run without the shadow, never with the last run's stopped server.
 func TestLocalServerEndpointDoesNotOutliveItsRun(t *testing.T) {
-	clearKeys(t)
-	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
+	cfg := charConfig(t)
 	t.Setenv("PATH", t.TempDir()) // no lightpanda: the page board is unreadable
 	bin := writeLlama(t, filepath.Join(t.TempDir(), "llama-server"), true)
 	model := filepath.Join(t.TempDir(), "d1.gguf")
@@ -198,8 +194,6 @@ func TestLocalServerEndpointDoesNotOutliveItsRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := defaultWithLLM()
-	cfg.Decide.OpenRouterModel = ""
 	cfg.Decide.Local = &config.Local{Model: "test-d1", Server: &config.LocalServer{
 		Binary: bin, ModelPath: model, StartTimeoutMS: 20000}}
 	cfg.Decide.Shadow = "local"

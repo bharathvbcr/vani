@@ -31,6 +31,7 @@
 package kbmatch
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding"
@@ -272,12 +273,24 @@ func fitLines(s string, max int) string {
 	return s
 }
 
-// Frame is the question for an empty posting and an empty digest: the frame
-// every question shares (the prompt, the section headings, the options and the
-// target summary), for hashing it. It carries no knowledge-base text. It
-// refuses a Digest DigestOf did not make and a summary the redactor finds a
-// term in, like Prepare.
+// Frame is the question for an empty posting and an empty digest in full-digest
+// mode: the frame every full-digest question shares (the prompt, the section
+// headings, the options and the target summary), for hashing it. It carries no
+// knowledge-base text. It refuses a Digest DigestOf did not make and a summary
+// the redactor finds a term in, like Prepare.
 func (d Digest) Frame(summary string) (decide.Question, error) {
+	return d.frame(summary, false)
+}
+
+// FrameFocused is Frame for the compact-plus-focus retrieval layout: it carries
+// the compact experience and embedding-picked focus headings with no
+// knowledge-base or focus text, so full-digest and compact-plus-focus prompt
+// hashes are distinct.
+func (d Digest) FrameFocused(summary string) (decide.Question, error) {
+	return d.frame(summary, true)
+}
+
+func (d Digest) frame(summary string, focused bool) (decide.Question, error) {
 	if d.r == nil {
 		return decide.Question{}, ErrNoRedactor
 	}
@@ -285,8 +298,23 @@ func (d Digest) Frame(summary string) (decide.Question, error) {
 	if err := checkOwner(summary, empty, nil); err != nil {
 		return decide.Question{}, err
 	}
-	q, _ := question(posting.Posting{}, summary, empty, nil)
+	q, _ := questionMode(posting.Posting{}, summary, empty, nil, focused)
 	return q, nil
+}
+
+const (
+	focusedExperienceHeading = "\n\nJOB SEEKER'S EXPERIENCE (stack terms and entry titles):\n"
+	focusedEvidenceHeading   = "\nTHE JOB SEEKER'S EXPERIENCE CLOSEST TO THIS POSTING (picked by an embedding model):\n"
+	postingHeading           = "\nJOB POSTING:\n"
+)
+
+// IsFocusedQuestion reports whether q carries the compact-plus-focus layout
+// headings in its owner section (before JOB POSTING:, so untrusted posting
+// text cannot spoof it).
+func IsFocusedQuestion(q decide.Question) bool {
+	head, _, _ := bytes.Cut(q.Context, []byte(postingHeading))
+	return bytes.Contains(head, []byte(focusedExperienceHeading)) &&
+		bytes.Contains(head, []byte(focusedEvidenceHeading))
 }
 
 // cutIf is a bullet cut to maxBulletBytes when cut, and the whole bullet otherwise.
@@ -381,8 +409,12 @@ func writeField(w io.Writer, s string) { fmt.Fprintf(w, "%d:%s\x00", len(s), s) 
 // The digest's redactor (DigestOf) also redacts the focus lines, before they are
 // cut. question itself checks nothing: Prepare is what a sender calls.
 func question(p posting.Posting, summary string, d Digest, focus []Focus) (q decide.Question, truncated bool) {
+	return questionMode(p, summary, d, focus, len(focus) > 0 && d.Compact != "")
+}
+
+func questionMode(p posting.Posting, summary string, d Digest, focus []Focus, focused bool) (q decide.Question, truncated bool) {
 	var head strings.Builder
-	owner, _ := ownerHead(summary, d, focus)
+	owner, _ := ownerHeadMode(summary, d, focus, focused)
 	head.WriteString(owner)
 	head.WriteString("\nJOB POSTING:\nTitle: ")
 	title, cutTitle := cutRuneCount(strings.Join(strings.Fields(p.Title), " "), draft.MaxTitleRunes)
@@ -421,20 +453,24 @@ type ownerSections struct {
 // knowledge base: the full digest, or the compact digest and the focus lines),
 // exactly the bytes Question puts before the posting.
 func ownerHead(summary string, d Digest, focus []Focus) (string, ownerSections) {
+	return ownerHeadMode(summary, d, focus, len(focus) > 0 && d.Compact != "")
+}
+
+func ownerHeadMode(summary string, d Digest, focus []Focus, focused bool) (string, ownerSections) {
 	var head strings.Builder
 	var sec ownerSections
 	head.WriteString("JOB SEEKER'S TARGET ROLES:\n")
 	head.WriteString(summary)
 	sec.summary = summary
-	if len(focus) == 0 || d.Compact == "" {
+	if !focused {
 		head.WriteString("\n\nJOB SEEKER'S EXPERIENCE:\n")
 		head.WriteString(d.Text)
 		sec.digest = d.Text
 	} else {
-		head.WriteString("\n\nJOB SEEKER'S EXPERIENCE (stack terms and entry titles):\n")
+		head.WriteString(focusedExperienceHeading)
 		head.WriteString(d.Compact)
 		sec.digest = d.Compact
-		head.WriteString("\nTHE JOB SEEKER'S EXPERIENCE CLOSEST TO THIS POSTING (picked by an embedding model):\n")
+		head.WriteString(focusedEvidenceHeading)
 		var fb strings.Builder
 		for i, f := range focus {
 			if i == MaxFocus {

@@ -17,6 +17,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/contacts"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/jdreasons"
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/kbmatch"
 	"github.com/bharathvbcr/Vani/internal/jobcategory"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
@@ -304,5 +305,34 @@ func TestTriageInstructionsPerProvider(t *testing.T) {
 			t.Errorf("slot %s sent %q", name, qq.Instructions)
 		}
 		asked[qq.Instructions] = true
+	}
+}
+
+func TestTriageInstructionsDrivenByCapabilityFlag(t *testing.T) {
+	if got := triageInstructionsFor(config.DecisionProvider{ID: "custom", CombinedTriagePrompt: true}, false); got != nil {
+		t.Errorf("CombinedTriagePrompt=true: got %v, want nil", got)
+	}
+	if got := triageInstructionsFor(config.DecisionProvider{ID: "custom", CombinedTriagePrompt: true}, true); got != nil {
+		t.Errorf("CombinedTriagePrompt=true with DomainFit: got %v, want nil", got)
+	}
+	perSlot := triageInstructionsFor(config.DecisionProvider{ID: "custom", CombinedTriagePrompt: false}, false)
+	if len(perSlot) == 0 {
+		t.Fatal("CombinedTriagePrompt=false: expected per-slot instructions")
+	}
+	if _, hasDF := perSlot[jdtriage.SlotDomainFit]; hasDF {
+		t.Errorf("DomainFit=false unexpectedly included %q", jdtriage.SlotDomainFit)
+	}
+	perSlotDF := triageInstructionsFor(config.DecisionProvider{ID: "custom", CombinedTriagePrompt: false}, true)
+	if perSlotDF[jdtriage.SlotDomainFit] != jdtriage.DomainFitPrompt {
+		t.Errorf("DomainFit=true missing domain_fit prompt: %v", perSlotDF)
+	}
+	// Verify OpenRouter's table row has CombinedTriagePrompt set and SubQ/Gemini do not.
+	if p, ok := config.LookupDecisionProvider(config.DecisionOpenRouter); !ok || !p.CombinedTriagePrompt {
+		t.Errorf("OpenRouter CombinedTriagePrompt = %v (ok=%v), want true", p.CombinedTriagePrompt, ok)
+	}
+	for _, id := range []string{config.DecisionSubQ, config.DecisionGemini} {
+		if p, ok := config.LookupDecisionProvider(id); !ok || p.CombinedTriagePrompt {
+			t.Errorf("%s CombinedTriagePrompt = %v (ok=%v), want false", id, p.CombinedTriagePrompt, ok)
+		}
 	}
 }

@@ -754,8 +754,7 @@ func (in *insight) enrichUntriaged(j *jobview.Job, r ledger.Record) {
 	if in.drop == nil || (r.BodyEvicted && in.dropReadsText) {
 		return
 	}
-	// Marked postings are never dropped by exclusions (hideExcluded, protectMarked),
-	// though deterministic title rules still run at triage.
+	// Marked postings are never dropped by exclusions or title rules (hideExcluded, protectMarked).
 	var protect func(posting.Key) bool
 	if j.Mark != marks.None {
 		protect = func(posting.Key) bool { return true }

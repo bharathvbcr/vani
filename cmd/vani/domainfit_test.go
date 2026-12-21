@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -59,7 +60,7 @@ func TestTriageModelIDAndWiringIsolateDomainFit(t *testing.T) {
 		t.Fatalf("OpenRouter triageInstructions should stay nil, got %v", instr)
 	}
 
-	scope := reopenScope(on)
+	scope := reopenScope(on, "", nil)
 	if len(scope.Options[jdtriage.SlotDomainFit]) != 4 {
 		t.Fatalf("reopenScope missing domain_fit options: %v", scope.Options)
 	}
@@ -582,5 +583,78 @@ func TestEvalAndAuditorResolveCurrentTeacherReadingsForBothSlotModes(t *testing.
 				t.Fatalf("%s: --teacher-current-only baseline = %v, want scored=2 scored_current_prompt=2", tc.name, b)
 			}
 		})
+	}
+}
+
+func TestLocalBackendNamedSlotParity(t *testing.T) {
+	type wireQuestion struct {
+		Criteria     map[string]string `json:"criteria"`
+		Instructions string            `json:"instructions"`
+	}
+	type wireReq struct {
+		Questions map[string]wireQuestion `json:"questions"`
+	}
+
+	for _, domainFit := range []bool{false, true} {
+		for _, mode := range []string{"combined", "per_slot"} {
+			name := fmt.Sprintf("domain_fit=%v/%s", domainFit, mode)
+			t.Run(name, func(t *testing.T) {
+				var got wireReq
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					answers := map[string]any{}
+					for slot, q := range got.Questions {
+						for opt := range q.Criteria {
+							answers[slot] = map[string]any{
+								"choice":        opt,
+								"confidence":    0.9,
+								"probabilities": map[string]float64{opt: 0.9},
+							}
+							break
+						}
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"answers": answers})
+				}))
+				defer srv.Close()
+
+				decCfg := config.Decide{DomainFit: domainFit}
+				lb, err := localBackendNamed(decCfg, &config.Local{Model: "local-test", Questions: mode}, srv.URL+"/v1/systemone", "local-test")
+				if err != nil {
+					t.Fatalf("localBackendNamed: %v", err)
+				}
+				tr := jdtriage.Triager{D: lb, TargetSummary: "ML systems", ExtraSlots: triageExtraSlots(decCfg)}
+				if _, err := tr.Triage(context.Background(), posting.Posting{
+					Key: "gh:a:1", Title: "ML Engineer", Company: "Acme", Description: "Inference serving.",
+				}); err != nil {
+					t.Fatalf("Triage: %v", err)
+				}
+
+				wantDesc := triageDescriptions(decCfg)
+				wantInstr := triagePerSlotInstructions(decCfg)
+
+				// Category is always present; domain_fit is present iff DomainFit is enabled.
+				if _, ok := got.Questions["category"]; !ok {
+					t.Fatalf("missing category question: %+v", got.Questions)
+				}
+				_, hasDF := got.Questions[jdtriage.SlotDomainFit]
+				if hasDF != domainFit {
+					t.Fatalf("has domain_fit = %v, want %v", hasDF, domainFit)
+				}
+
+				for slot, q := range got.Questions {
+					if !reflect.DeepEqual(q.Criteria, wantDesc[slot]) {
+						t.Errorf("slot %q criteria = %+v, want %+v", slot, q.Criteria, wantDesc[slot])
+					}
+					if mode == "per_slot" {
+						if q.Instructions != wantInstr[slot] {
+							t.Errorf("slot %q per_slot instruction = %q, want %q", slot, q.Instructions, wantInstr[slot])
+						}
+					}
+				}
+			})
+		}
 	}
 }

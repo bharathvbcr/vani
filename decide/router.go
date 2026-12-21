@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -186,6 +187,42 @@ type authDisabler interface {
 	AuthDisabled() bool
 }
 
+type backendUnwrapper interface {
+	Unwrap() Backend
+}
+
+const maxBackendUnwrapDepth = 16
+
+func sameBackend(a, b Backend) bool {
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta == nil || ta != tb || !ta.Comparable() {
+		return false
+	}
+	return a == b
+}
+
+func findAuthDisabler(b Backend) (authDisabler, bool) {
+	cur := b
+	for hops := 0; cur != nil; hops++ {
+		if ad, ok := cur.(authDisabler); ok {
+			return ad, true
+		}
+		if hops >= maxBackendUnwrapDepth {
+			return nil, false
+		}
+		u, ok := cur.(backendUnwrapper)
+		if !ok {
+			return nil, false
+		}
+		next := u.Unwrap()
+		if next == nil || sameBackend(cur, next) {
+			return nil, false
+		}
+		cur = next
+	}
+	return nil, false
+}
+
 // Route is Decide with the per-slot backend map.
 func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 	if err := ValidateQuestion(q); err != nil {
@@ -219,7 +256,7 @@ func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 		unserved := !b.Serves(q.Task)
 		disabled := r.isDisabled(i)
 		if !disabled {
-			if ad, ok := b.(authDisabler); ok && ad.AuthDisabled() {
+			if ad, ok := findAuthDisabler(b); ok && ad.AuthDisabled() {
 				r.disable(i)
 				disabled = true
 			}

@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/bharathvbcr/Vani/internal/expyears"
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/resume"
@@ -600,6 +601,13 @@ type ListedLocationCaps struct {
 // DropPolicy is Rule 7: decisions annotate, this engine rule decides.
 type DropPolicy struct {
 	Rules []DropRule
+	// RequiredSlots names slots that must carry a real answered reading (unless
+	// structurally NotAsked) for a kept posting to be Triaged rather than
+	// Unsure. Missing, Failed, Refused, Abstained, or non-structural outage
+	// readings on a required slot make evaluate return Unsure and keep the
+	// answer out of ReadCache. Empty preserves zero-value DropPolicy{} behavior
+	// where only Rules and unruled Failed/Refused slots trigger Unsure.
+	RequiredSlots []string
 	// OpenRouter names the backend whose probability MinOpenRouterProb is
 	// compared with: the configured OpenRouter decision model
 	// (config.Decide.OpenRouterName). Empty means no backend drops on a
@@ -627,6 +635,13 @@ type DropPolicy struct {
 	// conservatively assumes Exclude reads descriptions whenever Exclude is
 	// non-nil, keeping direct DropPolicy{Exclude: ...} callers safe.
 	ExcludeReadsDescriptions func() bool
+	// Calibration, keyed by backend name, holds optional backend-level Platt
+	// calibration loaded from rankfit. Used as a fallback when SlotCalibration
+	// has no valid entry for (backend, slot).
+	Calibration map[string]jobinsight.Calibration
+	// SlotCalibration, keyed by (backend, slot), holds optional slot-specific
+	// Platt calibration loaded from rankfit. Checked before Calibration.
+	SlotCalibration map[jobinsight.CalibrationKey]jobinsight.Calibration
 }
 
 // TitleBackend is the backend name a title reading is recorded under.
@@ -701,12 +716,14 @@ func (p DropPolicy) EvaluatePosting(post posting.Posting) (a decide.Answer, reas
 
 // EvaluatePostingProtected is EvaluatePosting for an existing ledger record:
 // when protect reports key as protected (marked by the owner, or unreadable
-// marks failing open), exclusions are skipped and EvaluateTitle still runs.
+// marks failing open), both exclusions and title drops are skipped so the
+// posting advances to decision backends.
 func (p DropPolicy) EvaluatePostingProtected(key posting.Key, post posting.Posting, protect func(posting.Key) bool) (a decide.Answer, reason string, dropped bool) {
-	if protect == nil || !protect(key) {
-		if why, ok := p.excluded(post); ok {
-			return decide.Answer{Backend: ExcludeBackend}, why, true
-		}
+	if protect != nil && protect(key) {
+		return decide.Answer{}, "", false
+	}
+	if why, ok := p.excluded(post); ok {
+		return decide.Answer{Backend: ExcludeBackend}, why, true
 	}
 	return p.EvaluateTitle(post.Title, post.Description)
 }
@@ -807,7 +824,12 @@ func (p DropPolicy) EvaluateForDescription(a decide.Answer, description string) 
 // dropped on that slot.
 func (p DropPolicy) evaluate(a decide.Answer, description string) (status posting.Status, reason string, semanticUnsure bool) {
 	var semantic, outage []string
+	var checked map[string]bool
+	if len(p.Rules) > 0 || len(p.RequiredSlots) > 0 {
+		checked = make(map[string]bool, len(p.Rules)+len(p.RequiredSlots))
+	}
 	for _, rule := range p.Rules {
+		checked[rule.Slot] = true
 		sr, ok := a.Slots[rule.Slot]
 		if !ok {
 			semantic = append(semantic, fmt.Sprintf("slot %q missing from answer", rule.Slot))
@@ -830,6 +852,36 @@ func (p DropPolicy) evaluate(a decide.Answer, description string) (status postin
 			return posting.Dropped, fmt.Sprintf("slot %q = %q: %s", rule.Slot, val, why), false
 		}
 	}
+	for _, slot := range p.RequiredSlots {
+		if slot == "" || checked[slot] {
+			continue
+		}
+		checked[slot] = true
+		sr, ok := a.Slots[slot]
+		if !ok {
+			semantic = append(semantic, fmt.Sprintf("slot %q missing from answer", slot))
+			continue
+		}
+		if structuralNotAsked(sr) {
+			continue
+		}
+		if sr.Reading != decide.Answered {
+			msg := fmt.Sprintf("slot %q %s", slot, sr.Reading)
+			if outageReading(sr.Reading) {
+				outage = append(outage, msg)
+			} else {
+				semantic = append(semantic, msg)
+			}
+		}
+	}
+	for slot, sr := range a.Slots {
+		if checked[slot] {
+			continue
+		}
+		if sr.Reading == decide.Failed || sr.Reading == decide.Refused {
+			semantic = append(semantic, fmt.Sprintf("slot %q %s", slot, sr.Reading))
+		}
+	}
 	if len(semantic) > 0 {
 		slices.Sort(semantic)
 		return posting.Unsure, semantic[0], true
@@ -846,18 +898,49 @@ func (p DropPolicy) evaluate(a decide.Answer, description string) (status postin
 	return posting.Triaged, "triaged", false
 }
 
+// fittedConf looks up slot-specific Platt calibration first, falling back to
+// backend-level calibration, and evaluates cal.Conf on raw. Returns (0, false)
+// when no valid calibration entry exists for (backend, slot).
+func (p DropPolicy) fittedConf(backend, slot string, raw float64) (float64, bool) {
+	if cal, ok := p.SlotCalibration[jobinsight.CalibrationKey{Backend: backend, Slot: slot}]; ok && cal.Valid() {
+		return cal.Conf(raw, true)
+	}
+	if cal, ok := p.Calibration[backend]; ok && cal.Valid() {
+		return cal.Conf(raw, true)
+	}
+	return 0, false
+}
+
 // calibrated reports whether the backend's own calibration clears the rule.
 // Only the configured OpenRouter model and Lappi can; an LLM answer carries
-// none and never drops, and neither does any backend not named here.
+// none and never drops, and neither does any backend not named here. When
+// rankfit Platt calibration is configured for (backend, rule.Slot) or backend,
+// cal.Conf is compared against the rule's threshold; otherwise raw scores apply.
 func (p DropPolicy) calibrated(backend string, sr decide.SlotReading, rule DropRule) (string, bool) {
 	switch {
 	case p.OpenRouter != "" && backend == p.OpenRouter:
-		if sr.Jev != nil && rule.MinOpenRouterProb > 0 && sr.Jev.Probability >= rule.MinOpenRouterProb {
-			return fmt.Sprintf("%s p=%.3f >= %.3f", backend, sr.Jev.Probability, rule.MinOpenRouterProb), true
+		if sr.Jev != nil && rule.MinOpenRouterProb > 0 {
+			if c, ok := p.fittedConf(backend, rule.Slot, sr.Jev.Probability); ok {
+				if c >= rule.MinOpenRouterProb {
+					return fmt.Sprintf("%s cal=%.3f (raw p=%.3f) >= %.3f", backend, c, sr.Jev.Probability, rule.MinOpenRouterProb), true
+				}
+				return "", false
+			}
+			if sr.Jev.Probability >= rule.MinOpenRouterProb {
+				return fmt.Sprintf("%s p=%.3f >= %.3f", backend, sr.Jev.Probability, rule.MinOpenRouterProb), true
+			}
 		}
 	case backend == "lappi":
-		if sr.Lappi != nil && rule.MinLappiScore > 0 && sr.Lappi.Score >= rule.MinLappiScore {
-			return fmt.Sprintf("lappi score=%.3f >= %.3f", sr.Lappi.Score, rule.MinLappiScore), true
+		if sr.Lappi != nil && rule.MinLappiScore > 0 {
+			if c, ok := p.fittedConf(backend, rule.Slot, sr.Lappi.Score); ok {
+				if c >= rule.MinLappiScore {
+					return fmt.Sprintf("lappi cal=%.3f (raw score=%.3f) >= %.3f", c, sr.Lappi.Score, rule.MinLappiScore), true
+				}
+				return "", false
+			}
+			if sr.Lappi.Score >= rule.MinLappiScore {
+				return fmt.Sprintf("lappi score=%.3f >= %.3f", sr.Lappi.Score, rule.MinLappiScore), true
+			}
 		}
 	}
 	return "", false

@@ -124,6 +124,49 @@ type Options struct {
 	// the ledger records, marks, and digest date.
 	RankContext *jobinsight.RankContext
 
+	// Semantic returns a role's calibrated 0-1 similarity to the knowledge
+	// base, or false when none is cached for it (the ranker then takes its
+	// prior: unknown is never scored as 0). Nil means no embeddings.
+	Semantic func(r ledger.Record) (float64, bool)
+	// Rules demote a kept role whose triage reading matches one (drop rules
+	// it passed under their threshold, and rank penalties); TitleRank is the
+	// title signals' Rank, nil for none. The same as `vani jobs` applies.
+	Rules     []jobinsight.DropRule
+	TitleRank func(title string) int
+	// Target and Hits are jobinsight.RankContext.Target and Hits: whether a
+	// target summary is configured and the distinct boilerplate-stripped target
+	// terms a posting's title and further body name. Zero values leave the
+	// keyword part unknown (its prior).
+	Target bool
+	Hits   func(r ledger.Record) (title, body int)
+	// BelowStaff is jobinsight.RankContext.BelowStaff: the seniority level r's
+	// stated years imply when a staff reading is contradicted by them, read from
+	// stored job facts when r's body is evicted or expyears.BelowStaff otherwise.
+	BelowStaff func(r ledger.Record) (string, bool)
+	// AgeNeutral is jobinsight.RankContext.AgeNeutral: employers whose undated
+	// postings are not aged.
+	AgeNeutral map[string]bool
+	// KBMatch is jobinsight.RankContext.KBMatch: the language model's read of a
+	// role's work, where it was asked.
+	KBMatch func(r ledger.Record) (jobinsight.Slot, bool)
+
+	// Manual is jobinsight.RankContext.Manual: the owner's current manual
+	// readings, which outrank the primary's and the escalation's.
+	Manual func(r ledger.Record, slot string) (string, bool)
+
+	// EscalateBelowP is jobinsight.RankContext.EscalateBelowP: the escalation
+	// threshold under which a slot is ranked on the escalation tier's reading; 0
+	// ranks on the primary's alone.
+	EscalateBelowP float64
+
+	// HalfLifeDays is jobinsight.RankContext.HalfLifeDays: the age that halves
+	// the freshness bonus, as `vani jobs --half-life`. Outside (0, MaxHalfLifeDays]
+	// means the default.
+	HalfLifeDays float64
+	// Weights is jobinsight.RankContext.Weights: the fitted rank weights, nil
+	// for the hand weights.
+	Weights *jobinsight.Weights
+
 	// Quiet is the marks history the "Quiet since applied" section reads; nil
 	// leaves the section out. It is not a ranking input.
 	Quiet *Quiet
@@ -244,6 +287,11 @@ func newScorer(all []ledger.Record, m map[posting.Key]marks.Mark, now time.Time,
 		rc.Company = c.Company
 		rc.Marks = c.Marks
 		c = rc
+	} else {
+		c.Semantic, c.DropRules, c.TitleRank, c.AgeNeutral, c.KBMatch = o.Semantic, o.Rules, o.TitleRank, o.AgeNeutral, o.KBMatch
+		c.Target, c.Hits = o.Target, o.Hits
+		c.BelowStaff = o.BelowStaff
+		c.HalfLifeDays, c.Weights, c.EscalateBelowP, c.Manual = o.HalfLifeDays, o.Weights, o.EscalateBelowP, o.Manual
 	}
 	return &scorer{c: c, memo: map[posting.Key]jobinsight.Result{}}
 }
@@ -292,6 +340,12 @@ func (o Options) newRolesMaxAge() time.Duration {
 	return o.TopOpenMaxAge
 }
 
+// newRoleTooOld is topOpenTooOld for a new role, except that an undated
+// posting (aged from FirstSeen) from an AgeNeutral employer is never too old.
+func newRoleTooOld(r ledger.Record, now time.Time, maxAge time.Duration, ageNeutral map[string]bool) bool {
+	return pipeline.NewRoleTooOld(r, now, maxAge, ageNeutral)
+}
+
 // formatAgeCap formats a resolved new-roles age cap for the digest footer.
 func formatAgeCap(d time.Duration) string {
 	if d <= 0 {
@@ -310,26 +364,10 @@ func formatAgeCap(d time.Duration) string {
 // topOpenTooOld reports whether r is older than maxAge at now, measured from
 // the date ranking reads (jobinsight.FreshAge: a plausible PostedAt, never
 // later than FirstSeen, else FirstSeen), so a placeholder PostedAt (1970) or a
-// board's refreshed PostedAt on an old repost cannot move a posting's age.
-// Undated postings (aged from FirstSeen) from AgeNeutral employers are exempt.
-// A zero or future reference fails safe and returns false.
-func topOpenTooOld(r ledger.Record, now time.Time, maxAge time.Duration, ageNeutral map[string]bool) bool {
-	if maxAge < 0 || now.IsZero() {
-		return false
-	}
-	if maxAge == 0 {
-		maxAge = DefaultTopOpenMaxAge
-	}
-	// No board first crawl is passed: only the date and source are read here,
-	// not whether the age is known.
-	ref, src, _ := jobinsight.FreshAge(r.Posting.PostedAt, r.FirstSeen, time.Time{}, now)
-	if src == jobinsight.FromSeen && len(ageNeutral) > 0 && ageNeutral[strings.ToLower(strings.TrimSpace(r.Posting.Company))] {
-		return false
-	}
-	if ref.IsZero() || ref.After(now) {
-		return false
-	}
-	return now.Sub(ref) > maxAge
+// board's refreshed PostedAt on an old repost cannot move a posting's age. A
+// zero or future reference fails safe and returns false.
+func topOpenTooOld(r ledger.Record, now time.Time, maxAge time.Duration) bool {
+	return pipeline.PostingTooOld(r, now, maxAge)
 }
 
 // topOpen is up to n roles already digested, still listed, verified active,

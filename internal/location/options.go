@@ -384,7 +384,7 @@ func classifyPart(raw string, first, stated bool) part {
 		return q
 	}
 	dotless := strings.TrimSuffix(t, ".")
-	if canadaProvinces[dotless] {
+	if canadaProvinces[dotless] && isoCountry[dotless] == "" {
 		q.kind, q.country = kindCountry, "Canada"
 		return q
 	}
@@ -839,17 +839,22 @@ func classifyScope(q *part, s string) {
 }
 
 // resolveCollisions turns a state written like a country ("IN", "DE", "CA",
-// "Georgia") or an Australian state code ("WA", "SA") into that country when
-// another part disambiguates it: a listed city ("Pune, MH, IN", "Berlin, DE",
-// "Tbilisi, Georgia", "Perth, WA", "Adelaide, SA"), the word "country"
-// ("Georgia (Country)"), or—for a two-letter colliding code—a non-first part
-// that is a foreign region, Canadian province, or non-note country part for
-// the same country ("Halifax, Nova Scotia, CA", "Halifax, NS, CA (HQ)",
-// "Adelaide, SA, Australia").
+// "Georgia") or an Australian state code ("WA", "SA", "NT") or ISO-colliding
+// Canadian province code ("NL", "SK") into that country when another part
+// disambiguates it: a listed city ("Pune, MH, IN", "Berlin, DE", "Tbilisi,
+// Georgia", "Perth, WA", "Adelaide, SA", "Darwin, NT", "St. John's, NL",
+// "Saskatoon, SK"), the word "country" ("Georgia (Country)"), or—for a
+// two-letter colliding code—a non-first part that is a foreign region,
+// Canadian province, or non-note country part for the same country ("Halifax,
+// Nova Scotia, CA", "Halifax, NS, CA (HQ)", "Adelaide, SA, Australia",
+// "Darwin, NT, Australia", "Gander, NL, CA").
 //
-// The Australian evidence for "SA" and "WA" is read from the place the code
-// belongs to (ownPlaceSpan), not from the whole list: in "Riyadh, SA,
-// Adelaide, Australia" the SA is Riyadh's, and Adelaide is a place of its own.
+// Subdivision and collidingCountry evidence for "SA", "WA", "NT", "NL", "SK",
+// and collidingCountry codes is read from the place the code belongs to
+// (ownPlaceSpan), not from the whole list: in "Riyadh, SA, Adelaide, Australia"
+// the SA is Riyadh's, in "Yellowknife, NT, Darwin, Australia" the NT is
+// Yellowknife's, in "Amsterdam, NL, Toronto, ON" the NL is Amsterdam's, and in
+// "San Francisco, CA, Toronto, Canada" the CA is San Francisco's.
 func resolveCollisions(ps []part) {
 	hasUS := false
 	for _, q := range ps {
@@ -858,23 +863,10 @@ func resolveCollisions(ps []part) {
 			break
 		}
 	}
+	// First pass: resolve US-state collisions (WA and collidingCountry such as
+	// CA) so strings like "St. John's, NL, CA" or "Gander, NL, CA" see "CA" as
+	// "Canada" when the second pass checks NL and SK within ownPlaceSpan.
 	for i := range ps {
-		if ps[i].kind == kindCountry && ps[i].country == "Saudi Arabia" &&
-			strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(ps[i].text), ".")) == "SA" {
-			lo, hi := ownPlaceSpan(ps, i)
-			for j := lo; j < hi; j++ {
-				if j == i {
-					continue
-				}
-				if NormArea(ps[j].text) == "adelaide" ||
-					isCountryRegion(ps[j].text, "Australia") ||
-					ps[j].kind == kindCountry && ps[j].country == "Australia" && !ps[j].note {
-					ps[i].country = "Australia"
-					break
-				}
-			}
-			continue
-		}
 		if ps[i].kind != kindState || ps[i].us {
 			continue
 		}
@@ -899,21 +891,93 @@ func resolveCollisions(ps []part) {
 		if c == "" {
 			continue
 		}
-		for j := range ps {
+		lo, hi := ownPlaceSpan(ps, i)
+		spanHasUS := false
+		for j := lo; j < hi; j++ {
+			if ps[j].kind == kindUS {
+				spanHasUS = true
+				break
+			}
+		}
+		end := hi
+		if ps[lo].kind != kindHead && hi < len(ps) {
+			end = hi + 1
+		}
+		for j := lo; j < end; j++ {
 			if j == i {
 				continue
 			}
 			// "Georgia (Country)": the board says which.
-			if isCountryCity(ps[i].state, ps[i].text, ps[j].text) || ps[i].strong && NormArea(ps[j].text) == "country" {
+			if !afterUSCity && !spanHasUS && isCountryCity(ps[i].state, ps[i].text, ps[j].text) || ps[i].strong && NormArea(ps[j].text) == "country" {
 				ps[i].kind, ps[i].country, ps[i].state = kindCountry, c, ""
 				break
 			}
-			if code && j > 0 && !afterUSCity && (isCountryRegion(ps[j].text, c) || ps[j].kind == kindCountry && ps[j].country == c && !ps[j].note) {
+			if code && j > 0 && !afterUSCity && !spanHasUS && (isCountryRegion(ps[j].text, c) || ps[j].kind == kindCountry && ps[j].country == c && !ps[j].note) {
 				ps[i].kind, ps[i].country, ps[i].state = kindCountry, c, ""
 				break
 			}
 		}
 	}
+	// Second pass: disambiguate non-US two-letter codes whose default country
+	// collides with an Australian or Canadian subdivision (SA, NT, NL, SK).
+	for i := range ps {
+		if ps[i].kind != kindCountry {
+			continue
+		}
+		tok := strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(ps[i].text), "."))
+		switch {
+		case tok == "SA" && ps[i].country == "Saudi Arabia":
+			lo, hi := ownPlaceSpan(ps, i)
+			for j := lo; j < hi; j++ {
+				if j == i {
+					continue
+				}
+				if NormArea(ps[j].text) == "adelaide" ||
+					isCountryRegion(ps[j].text, "Australia") ||
+					ps[j].kind == kindCountry && ps[j].country == "Australia" && !ps[j].note {
+					ps[i].country = "Australia"
+					break
+				}
+			}
+		case tok == "NT" && ps[i].country == "Canada":
+			lo, hi := ownPlaceSpan(ps, i)
+			for j := lo; j < hi; j++ {
+				if j == i {
+					continue
+				}
+				if ntAustraliaCities[NormArea(ps[j].text)] ||
+					isCountryRegion(ps[j].text, "Australia") ||
+					ps[j].kind == kindCountry && ps[j].country == "Australia" && !ps[j].note {
+					ps[i].country = "Australia"
+					break
+				}
+			}
+		case (tok == "NL" && ps[i].country == "Netherlands") || (tok == "SK" && ps[i].country == "Slovakia"):
+			cities := canadaISOProvinceCities[tok]
+			lo, hi := ownPlaceSpan(ps, i)
+			for j := lo; j < hi; j++ {
+				if j == i {
+					continue
+				}
+				// Use foreignRegions rather than isCountryRegion so an ISO
+				// country list like "NL, SK" does not treat the other ISO code
+				// as Canadian province evidence.
+				if cities[NormArea(ps[j].text)] ||
+					foreignRegions[NormArea(ps[j].text)] == "Canada" ||
+					ps[j].kind == kindCountry && ps[j].country == "Canada" && !ps[j].note {
+					ps[i].country = "Canada"
+					break
+				}
+			}
+		}
+	}
+}
+
+var ntAustraliaCities = set("darwin", "alice springs")
+
+var canadaISOProvinceCities = map[string]map[string]bool{
+	"NL": set("st john s", "saint john s", "corner brook", "mount pearl"),
+	"SK": set("saskatoon", "regina"),
 }
 
 // optBuild is an option while its parts are read.

@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/manualtriage"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -172,6 +174,104 @@ func TestExportUsage(t *testing.T) {
 	mustCode(t, 2, "export")
 	mustCode(t, 2, "export", "bogus")
 	mustCode(t, 2, "export", "heldout", "extra")
+	mustCode(t, 2, "export", "retriage", "extra")
+}
+
+func TestExportRetriageWritesFoldedBoundTeacherCompatibleJSONL(t *testing.T) {
+	_, state := setup(t)
+	mustCode(t, 0, "init")
+	rdir := manualtriage.Dir(state)
+	fixtureSHA := strings.Repeat("f", 64)
+	promptHash := strings.Repeat("a", 64)
+	textHash := strings.Repeat("1", 64)
+	promptStore := strings.Repeat("2", 64)
+
+	slots := map[string]string{
+		"role_fit":    "strong_fit",
+		"seniority":   "senior",
+		"sponsorship": "sponsors_visa",
+		"work_mode":   "remote",
+	}
+	if err := manualtriage.Set(rdir, manualtriage.Reading{
+		Key: "gh:acme:1", Slots: slots, Model: "claude-sonnet-5-5", At: jobsT0,
+		Text: textHash, Prompt: promptStore,
+		TextSHA256: eval.HashText("text one"), FixtureSHA: fixtureSHA, PromptHash: promptHash,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manualtriage.Set(rdir, manualtriage.Reading{
+		Key: "gh:acme:cleared", Slots: slots, Model: "claude-sonnet-5-5", At: jobsT0,
+		Text: textHash, Prompt: promptStore,
+		TextSHA256: eval.HashText("cleared"), FixtureSHA: fixtureSHA, PromptHash: promptHash,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manualtriage.Clear(rdir, "gh:acme:cleared", jobsT0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := manualtriage.Set(rdir, manualtriage.Reading{
+		Key: "gh:acme:unbound", Slots: slots, Model: "claude-sonnet-5-5", At: jobsT0,
+		Text: textHash, Prompt: promptStore,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	defOut := filepath.Join(state, "export", "retriage", "readings.jsonl")
+	o, _ := mustCode(t, 0, "export", "retriage")
+	if !strings.Contains(o, "exported 1 bound retriage reading(s) (1 unbound skipped) to "+defOut) {
+		t.Fatalf("stdout %q", o)
+	}
+	b1, err := os.ReadFile(defOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b1), "gh:acme:cleared") || strings.Contains(string(b1), "gh:acme:unbound") {
+		t.Fatalf("cleared or unbound key leaked into export:\n%s", b1)
+	}
+	if strings.Contains(string(b1), `"op"`) {
+		t.Fatalf("event-log op field leaked into export:\n%s", b1)
+	}
+	var row manualtriage.ExportRow
+	dec := json.NewDecoder(bytes.NewReader(b1))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&row); err != nil {
+		t.Fatalf("decode export row: %v\n%s", err, b1)
+	}
+	if row.SchemaVersion != manualtriage.ExportSchemaVersion || row.V != manualtriage.ExportVersion || row.Key != "gh:acme:1" {
+		t.Fatalf("unexpected row: %+v", row)
+	}
+	if row.Slots["role_fit"] != (manualtriage.ExportSlot{Reading: "answered", Value: "strong_fit"}) {
+		t.Fatalf("unexpected role_fit slot: %+v", row.Slots["role_fit"])
+	}
+
+	// Deterministic re-export with --json and custom --out (symlink safe).
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	customOut := filepath.Join(dir, "retriage.jsonl")
+	if err := os.Symlink(victim, customOut); err != nil {
+		t.Fatal(err)
+	}
+	jo, _ := mustCode(t, 0, "export", "retriage", "--json", "--out", customOut)
+	var rep retriageExportReply
+	jdec := json.NewDecoder(strings.NewReader(jo))
+	jdec.DisallowUnknownFields()
+	if err := jdec.Decode(&rep); err != nil || rep.Path != customOut || rep.SchemaVersion != manualtriage.ExportSchemaVersion ||
+		rep.Exported != 1 || rep.SkippedUnbound != 1 || jdec.More() {
+		t.Fatalf("json reply %+v (%v): %s", rep, err, jo)
+	}
+	if vb, _ := os.ReadFile(victim); string(vb) != "keep" {
+		t.Fatalf("export wrote through symlink: %q", vb)
+	}
+	b2, err := os.ReadFile(customOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(b1, b2) {
+		t.Fatalf("re-export bytes differ:\n%s\n%s", b1, b2)
+	}
 }
 
 // The export follows a newly written label through the store hook that every

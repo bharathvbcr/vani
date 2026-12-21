@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -15,13 +14,11 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
-	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/decide"
-	"github.com/bharathvbcr/decide/jev"
 )
 
 const (
@@ -127,20 +124,14 @@ func defaultOpenWhatIfTriager(ctx context.Context, cfg config.Config, stateDir s
 		return nil, errors.New("no decision model is configured (set decide.openrouter_model)")
 	}
 	w := &wired{cfg: cfg, stateDir: stateDir, warn: io.Discard}
-	d, err := egress.New(egress.Config{AllowedHosts: cfg.AllowedHosts})
-	if err != nil {
-		return nil, fmt.Errorf("egress: %w", err)
-	}
-	jb, err := w.decisionBackend(ctx, jev.Config{
+	return w.buildDecisionRouter(ctx, decisionProfile{
+		Name:         "whatif-triage",
+		Tiers:        []decisionTier{tierDecision},
 		Descriptions: jdtriage.Descriptions(),
 		Instructions: triageInstructions(cfg.Decide),
 		Spend:        spend,
 		SpendKey:     openRouterSpendKey,
-	}, "", d)
-	if err != nil {
-		return nil, err
-	}
-	return decide.NewRouter(jb), nil
+	})
 }
 
 // runWhatIfTriage runs an opt-in, strictly bounded triage sample on judged
@@ -169,7 +160,7 @@ func (e *env) runWhatIfTriage(ctx context.Context, cfg config.Config, draft stri
 	if math.IsNaN(dailyCapUSD) || math.IsInf(dailyCapUSD, 0) || dailyCapUSD <= 0 {
 		dailyCapUSD = opts.BudgetUSD
 	}
-	daily, err := decide.NewDailyCap(filepath.Join(e.stateDir, "budget", openRouterBudgetFile), dailyCapUSD)
+	daily, err := sharedDecisionCap(e.stateDir, dailyCapUSD)
 	if err != nil {
 		out.Error = "daily budget: " + err.Error()
 		return out
@@ -218,7 +209,7 @@ func (e *env) runWhatIfTriage(ctx context.Context, cfg config.Config, draft stri
 	}
 	out.Sampled = len(cands)
 
-	triager := jdtriage.Triager{D: decider, TargetSummary: draft}
+	triager := jdtriage.Triager{D: decider, TargetSummary: draft, ExtraSlots: triageExtraSlots(cfg.Decide)}
 	overrides := make(map[posting.Key]decide.Answer, len(cands))
 
 	for _, c := range cands {
@@ -345,6 +336,9 @@ func applyTriageAnswer(in jobinsight.Inputs, ans decide.Answer) jobinsight.Input
 	}
 	if d, ok := ans.Slots["seniority"]; ok {
 		in.Seniority = slotFromReading(d, ans.Backend)
+	}
+	if d, ok := ans.Slots[jdtriage.SlotDomainFit]; ok {
+		in.DomainFit = slotFromReading(d, ans.Backend)
 	}
 	return in
 }

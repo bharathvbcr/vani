@@ -253,7 +253,7 @@ func TestPagingRefusals(t *testing.T) {
 		answer func(b searchBody) srctest.Reply
 		want   string
 	}{
-		"wrapped to page one": {func(b searchBody) srctest.Reply { return ok(answerJSON(250, page(0, 100)...)) }, "read twice"},
+		"wrapped to page one": {func(b searchBody) srctest.Reply { return ok(answerJSON(250, page(0, 100)...)) }, "added nothing"},
 		"repeated id in a page": {func(b searchBody) srctest.Reply {
 			return ok(answerJSON(2, rowJSON("5", "A", "CT_223"), rowJSON("5", "B", "CT_223")))
 		}, "read twice"},
@@ -262,21 +262,21 @@ func TestPagingRefusals(t *testing.T) {
 				return ok(answerJSON(250, page(0, 100)...))
 			}
 			return ok(answerJSON(250, page(100, 150)...))
-		}, "a page of 50 rows"},
+		}, "added nothing"},
 		"empty page before the count": {func(b searchBody) srctest.Reply {
 			if b.Offset == 0 {
 				return ok(answerJSON(250, page(0, 100)...))
 			}
 			return ok(answerJSON(250))
-		}, "no rows with 100 of 250"},
-		"count moves": {func(b searchBody) srctest.Reply {
+		}, "ended with 100 of 250"},
+		"count drops past shortfall": {func(b searchBody) srctest.Reply {
 			if b.Offset == 0 {
 				return ok(answerJSON(250, page(0, 100)...))
 			}
-			return ok(answerJSON(251, page(100, 200)...))
-		}, "count moved from 250 to 251"},
-		"more rows than the count": {func(b searchBody) srctest.Reply { return ok(answerJSON(1, page(0, 3)...)) }, "3 rows read but the count is 1"},
-		"zero count with rows":     {func(b searchBody) srctest.Reply { return ok(answerJSON(0, page(0, 1)...)) }, "1 rows read but the count is 0"},
+			return ok(answerJSON(100))
+		}, "ended with 100 of 250"},
+		"more rows than the count": {func(b searchBody) srctest.Reply { return ok(answerJSON(1, page(0, 3)...)) }, "counts 1 postings and its first page lists 3"},
+		"zero count with rows":     {func(b searchBody) srctest.Reply { return ok(answerJSON(0, page(0, 1)...)) }, "counts 0 postings and its first page lists 1"},
 		"nonnumeric id":            {func(b searchBody) srctest.Reply { return ok(answerJSON(1, rowJSON("12ab", "A", "CT_223"))) }, `id "12ab"`},
 		"path id":                  {func(b searchBody) srctest.Reply { return ok(answerJSON(1, rowJSON("../1", "A", "CT_223"))) }, `id "../1"`},
 		"empty id":                 {func(b searchBody) srctest.Reply { return ok(answerJSON(1, rowJSON("", "A", "CT_223"))) }, `id ""`},
@@ -604,4 +604,75 @@ func TestTitleIsOneLine(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].Title != "Software Engineer & Co" {
 		t.Fatalf("%+v %v", got, err)
 	}
+}
+
+func TestBoundedDriftAndShortfall(t *testing.T) {
+	page := func(from, to int) []string {
+		var rows []string
+		for i := from; i < to; i++ {
+			rows = append(rows, rowJSON(fmt.Sprint(2000+i), "Role", "CT_223"))
+		}
+		return rows
+	}
+
+	t.Run("1-row count increase raises floor and finishes cleanly", func(t *testing.T) {
+		s, _, _ := newSource(t, func(b searchBody) srctest.Reply {
+			switch b.Offset {
+			case 0:
+				return ok(answerJSON(250, page(0, 100)...))
+			case 100:
+				return ok(answerJSON(251, page(100, 200)...))
+			default:
+				return ok(answerJSON(251, page(200, 251)...))
+			}
+		})
+		var held int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { held += n })
+		got, err := s.List(ctx, board)
+		if err != nil || len(got) != 251 || held != 0 {
+			t.Fatalf("got %d postings, err=%v, held=%d; want 251, nil, 0", len(got), err, held)
+		}
+	})
+
+	t.Run("1-row count decrease with empty final page succeeds and holds shortfall", func(t *testing.T) {
+		s, _, _ := newSource(t, func(b searchBody) srctest.Reply {
+			if b.Offset == 0 {
+				return ok(answerJSON(101, page(0, 100)...))
+			}
+			return ok(answerJSON(100))
+		})
+		var held int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { held += n })
+		got, err := s.List(ctx, board)
+		if err != nil || len(got) != 100 || held != 1 {
+			t.Fatalf("got %d postings, err=%v, held=%d; want 100, nil, 1", len(got), err, held)
+		}
+	})
+
+	t.Run("shifted cross-page duplicate and zero-growth final page within shortfall succeeds and holds", func(t *testing.T) {
+		s, _, _ := newSource(t, func(b searchBody) srctest.Reply {
+			if b.Offset == 0 {
+				return ok(answerJSON(101, page(0, 100)...))
+			}
+			return ok(answerJSON(101, page(99, 100)...))
+		})
+		var held int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { held += n })
+		got, err := s.List(ctx, board)
+		if err != nil || len(got) != 100 || held != 1 {
+			t.Fatalf("got %d postings, err=%v, held=%d; want 100, nil, 1", len(got), err, held)
+		}
+	})
+
+	t.Run("shortfall beyond ApproxShortfall fails with ErrShape", func(t *testing.T) {
+		s, _, _ := newSource(t, func(b searchBody) srctest.Reply {
+			if b.Offset == 0 {
+				return ok(answerJSON(105, page(0, 100)...))
+			}
+			return ok(answerJSON(100))
+		})
+		if got, err := s.List(context.Background(), board); !errors.Is(err, ErrShape) || len(got) != 0 {
+			t.Fatalf("got %d postings, err=%v; want ErrShape", len(got), err)
+		}
+	})
 }

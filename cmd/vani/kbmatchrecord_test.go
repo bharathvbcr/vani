@@ -1,15 +1,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json/v2"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/kbmatch"
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/semantic"
 )
 
 // kbmatch.record_readings keeps each full-digest kb_match reading as a teacher
@@ -123,22 +127,104 @@ func TestKBMatchRecordsStructureOnlyTeacherRowsWhenOn(t *testing.T) {
 	}
 }
 
-// A focused question is not the full-digest question a teacher row's prompt
-// hash describes, so recording with retrieval on is refused before anything is
-// asked: a check that could not run must not look like one that passed.
-func TestKBMatchRecordingWithRetrievalIsRefusedBeforeAsking(t *testing.T) {
+// Recording with retrieval active succeeds and tags each row with the
+// compact-plus-focus prompt hash, distinct from the full-digest prompt hash,
+// without leaking posting, digest, or focus bullet text.
+func TestKBMatchRecordingWithRetrievalRecordsCompactPlusFocusRows(t *testing.T) {
 	k := twoPostings(t)
 	k.cfg.KBMatch.RecordReadings = true
 	k.cfg.Semantic.Snapshot = filepath.Join(k.state, "semantic")
 	k.save(t)
-	f := &fakeKB{answer: byTitle(nil)}
+	f := &fakeKB{answer: byTitle(map[string]string{"Inference Engineer": "core", "Marketing Lead": "unrelated"})}
 	useFake(t, f)
-	_, e := mustCode(t, 2, "kbmatch", "run")
-	if !strings.Contains(e, "record_readings") || !strings.Contains(e, "--no-retrieve") {
-		t.Errorf("refusal does not say what to do:\n%s", e)
+	kbmatchFocus = func(context.Context, config.Config, string, semantic.Profile) (func(context.Context, posting.Posting) ([]kbmatch.Focus, error), func() error, error) {
+		return func(_ context.Context, _ posting.Posting) ([]kbmatch.Focus, error) {
+			return []kbmatch.Focus{
+				{Label: "LLM Inference Runtime", Text: "Cut decode latency with fused attention kernels in Metal"},
+			}, nil
+		}, func() error { return nil }, nil
 	}
-	if len(f.contexts) != 0 {
-		t.Error("the model was asked before the refusal")
+
+	mustCode(t, 0, "kbmatch", "run")
+	if len(f.contexts) != 2 {
+		t.Fatalf("asked %d questions, want 2", len(f.contexts))
+	}
+	for _, c := range f.contexts {
+		if !strings.Contains(c, "JOB SEEKER'S EXPERIENCE (stack terms and entry titles):") ||
+			!strings.Contains(c, "THE JOB SEEKER'S EXPERIENCE CLOSEST TO THIS POSTING (picked by an embedding model):") {
+			t.Errorf("question lacks compact-plus-focus headings:\n%s", c)
+		}
+	}
+
+	w, _, err := kbmatchWords(k.cfg, k.state, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, digest, summary, err := kbmatchDigest(k.cfg, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFocused, err := teacherKBMatchPromptHash(digest, summary, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFull, err := teacherKBMatchPromptHash(digest, summary, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wantFocused == wantFull {
+		t.Fatalf("focused and full prompt hashes collided: %s", wantFocused)
+	}
+
+	s := teacherRows(t, k.state)
+	if s.Len() != 2 {
+		t.Fatalf("%d teacher rows, want 2", s.Len())
+	}
+	for _, key := range []string{"gh:a:1", "gh:a:2"} {
+		row, ok := s.Latest(posting.Key(key), kbmatch.Task, "claude-test")
+		if !ok {
+			t.Fatalf("no kb_match row for %s", key)
+		}
+		if row.PromptHash != wantFocused {
+			t.Errorf("row %s prompt hash = %q, want focused %q", key, row.PromptHash, wantFocused)
+		}
+		if row.FixtureSHA != kbMatchFixtureSHA256 {
+			t.Errorf("row %s fixture = %q, want %q", key, row.FixtureSHA, kbMatchFixtureSHA256)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(k.state, eval.TeacherFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{"Inference Engineer", "Marketing Lead", "Cut decode latency", "fused attention kernels", "LLM Inference Runtime"} {
+		if strings.Contains(string(raw), leak) {
+			t.Errorf("teacher_readings.jsonl leaked %q", leak)
+		}
+	}
+}
+
+func TestKBMatchWarnsOnTruncatedProfileAndSkippedStacks(t *testing.T) {
+	k := twoPostings(t)
+	var bl, ids strings.Builder
+	for i := 0; i < semantic.MaxProfileChunks+5; i++ {
+		if i > 0 {
+			bl.WriteString(",")
+			ids.WriteString(",")
+		}
+		fmt.Fprintf(&bl, `"b%d":{"text":"Delivered unique backend service number %d in production"}`, i, i)
+		fmt.Fprintf(&ids, `"b%d"`, i)
+	}
+	badStack := strings.Repeat("x", 70)
+	bigBank := fmt.Sprintf(`{"entries":{"e1":{"title":"Platform Engineer","stack":%q,"bullets":[%s]}},"bullets":{%s}}`, badStack, ids.String(), bl.String())
+	wireEligibleKB(t, &k.cfg, k.bankPath, bigBank)
+	k.save(t)
+	useFake(t, &fakeKB{answer: byTitle(nil)})
+	_, stderr := mustCode(t, 0, "kbmatch", "run", "--dry-run", "--no-retrieve")
+	if !strings.Contains(stderr, "exceeded 512 chunks") {
+		t.Errorf("stderr lacks truncation warning:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "skipped 1 invalid stack field") {
+		t.Errorf("stderr lacks skipped stack warning:\n%s", stderr)
 	}
 }
 

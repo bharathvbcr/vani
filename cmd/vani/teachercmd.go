@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
-	"github.com/bharathvbcr/Manvi/manvi/llm/anthropic"
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
 	"github.com/bharathvbcr/Manvi/manvi/prompt"
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
@@ -88,17 +87,25 @@ func teacherWorstNano(p budget.Prices, q decide.Question) int64 {
 
 // The seams tests replace.
 var (
-	// teacherDecider builds the decider that asks the model.
+	// teacherDecider builds the decider that asks the model through the central
+	// router factory, supporting both LLM reference runs and configured decision
+	// model evaluation runs.
 	teacherDecider = func(ctx context.Context, w *wired, model string) (decide.Decider, error) {
-		p, err := w.provider(ctx)
-		if err != nil {
-			return nil, err
+		if w.cfg.DecisionConfigured() && (model == w.cfg.Decide.DecisionModel() || model == w.cfg.Decide.DecisionName()) {
+			return w.buildDecisionRouter(ctx, decisionProfile{
+				Name:         "teacher-decision",
+				Tiers:        []decisionTier{tierDecision},
+				Descriptions: triageDescriptions(w.cfg.Decide),
+				Instructions: triageInstructions(w.cfg.Decide),
+				LogErrors:    true,
+			})
 		}
-		lb, err := llmbackend.New(p, llmbackend.Config{Model: model})
-		if err != nil {
-			return nil, fmt.Errorf("llm backend: %w", err)
-		}
-		return lb, nil
+		return w.buildDecisionRouter(ctx, decisionProfile{
+			Name:      "teacher",
+			Tiers:     []decisionTier{tierLLM},
+			LLMModel:  model,
+			LogErrors: true,
+		})
 	}
 	// teacherSpent reads the day's committed llm spend (nano-USD) from the
 	// budget ledger at path, which every llm call is metered into: everything
@@ -159,7 +166,8 @@ func (e *env) cmdTeacher(args []string) error {
 	sampleN := fs.Int("sample", 0, "ask about a uniform random sample of this many of the postings (0: no sampling); drawn before --max, deterministic for --seed")
 	seed := fs.Uint64("seed", 0, "the seed of --sample's draw (only with --sample)")
 	readingsOf := fs.String("with-readings-of", "", "keep only postings that already have a current reading by this model (this task, fixture and prompt, and for kb_match this knowledge-base digest), applied before --sample")
-	taskFlag := fs.String("task", teacherTaskJD, fmt.Sprintf("the question asked: %s (the triage question), %s (does the work match your knowledge base; the full digest is sent) or %s (which of two postings of one stratum would you rather apply to; the frozen exemplar titles are sent; silver labels only)", teacherTaskJD, teacherTaskKB, teacherTaskPair))
+	taskFlag := fs.String("task", teacherTaskJD, fmt.Sprintf("the question asked: %s (the triage question), %s (does the work match your knowledge base; uses embedding-picked focus lines when semantic matching is on, or the full digest with --no-retrieve) or %s (which of two postings of one stratum would you rather apply to; the frozen exemplar titles are sent; silver labels only)", teacherTaskJD, teacherTaskKB, teacherTaskPair))
+	noRetrieve := fs.Bool("no-retrieve", false, fmt.Sprintf("with --task %s: do not have the embedding model pick the closest knowledge-base lines; send the full digest", teacherTaskKB))
 	slotsFlag := fs.String("slots", slotsFixture, fmt.Sprintf("with --task %s: slot set to ask: %s (4-slot J1 fixture, default) or %s (adds domain_fit)", teacherTaskJD, slotsFixture, slotsWithDomainFit))
 	pairsN := fs.Int("pairs", defaultTeacherPairs, fmt.Sprintf("with --task %s: the most pairs to ask about this run (1-%d)", teacherTaskPair, eval.MaxPairsPerRun))
 	bothOrders := fs.Bool("both-orders", false, fmt.Sprintf("with --task %s: ask each pair in both orders (doubles the questions; position bias averages out)", teacherTaskPair))
@@ -220,7 +228,7 @@ func (e *env) cmdTeacher(args []string) error {
 	}
 	o := teacherOpts{dry: *dry, budgetUSD: *budgetUSD, model: *modelFlag, of: *of, conc: *conc, maxN: *maxN,
 		sample: sampleSet, sampleN: *sampleN, seed: *seed, readingsOf: *readingsOf, task: *taskFlag, slots: *slotsFlag, keys: *keysFile, drawOut: *drawOut,
-		pairs: *pairsN, bothOrders: *bothOrders, seedSet: seedSet, allowMissingWords: *allowMissing}
+		pairs: *pairsN, bothOrders: *bothOrders, seedSet: seedSet, allowMissingWords: *allowMissing, noRetrieve: *noRetrieve}
 	jr := &teacherReply{DryRun: *dry}
 	run := e.teacherRun
 	if o.task == teacherTaskPair {
@@ -249,6 +257,9 @@ type teacherOpts struct {
 	// allowMissingWords is --allow-missing-identifying-words: the target_summary
 	// check for every task, and the knowledge-base redaction for kb_match.
 	allowMissingWords bool
+	// noRetrieve belongs to --task kb_match: opt into full-digest mode when
+	// semantic matching is enabled.
+	noRetrieve bool
 }
 
 // The --task names.
@@ -287,14 +298,23 @@ func teacherKBMatchFixture() string {
 
 // teacherKBMatchPromptHash fingerprints everything a kb_match question sends
 // apart from the posting and the digest (which a row carries as its own hash):
-// the system prompt and the user message of a full-digest question for an
-// empty posting and an empty digest, so the frame, the section headings, the
-// options and the target summary are all in it, and the summary once more, as
-// eval.PromptHash does.
-func teacherKBMatchPromptHash(d kbmatch.Digest, summary string) (string, error) {
+// the system prompt and the user message of a question frame for an empty
+// posting and an empty digest, so the frame, the section headings, the options
+// and the target summary are all in it, and the summary once more, as
+// eval.PromptHash does. focused selects the compact-plus-focus frame so
+// full-digest and compact-plus-focus rows carry distinct prompt hashes.
+func teacherKBMatchPromptHash(d kbmatch.Digest, summary string, focused bool) (string, error) {
 	// Frame, not a question built from a digest: it carries no knowledge-base text,
 	// and refuses a digest the redactor did not make or a summary holding a term.
-	q, err := d.Frame(summary)
+	var (
+		q   decide.Question
+		err error
+	)
+	if focused {
+		q, err = d.FrameFocused(summary)
+	} else {
+		q, err = d.Frame(summary)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -307,23 +327,36 @@ func teacherKBMatchPromptHash(d kbmatch.Digest, summary string) (string, error) 
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// teacherKBMatchTask is the kb_match question in full-digest mode (`vani
-// kbmatch run --no-retrieve`): the target summary, the whole digest, then the
-// posting, never the compact digest with embedding-picked lines, so every
-// question for one digest shares one head. The model's answer is kept as it
-// is, an abstention included (kbmatch.Judge would turn that into an error).
-func teacherKBMatchTask(summary string, d kbmatch.Digest) (eval.TeacherTask, error) {
-	prompt, err := teacherKBMatchPromptHash(d, summary)
+// teacherKBMatchTask is the kb_match question: when focus is non-nil (and d has
+// a non-empty Compact digest), it retrieves embedding-picked focus lines per
+// posting and tags rows with the compact-plus-focus prompt hash; otherwise it
+// sends the full digest and tags rows with the full-digest prompt hash. The
+// model's answer is kept as it is, an abstention included (kbmatch.Judge would
+// turn that into an error).
+func teacherKBMatchTask(summary string, d kbmatch.Digest, focus func(context.Context, posting.Posting) ([]kbmatch.Focus, error)) (eval.TeacherTask, error) {
+	focused := focus != nil && d.Compact != ""
+	prompt, err := teacherKBMatchPromptHash(d, summary, focused)
 	if err != nil {
 		return eval.TeacherTask{}, err
 	}
 	return eval.TeacherTask{
 		Name: kbmatch.Task, Fixture: teacherKBMatchFixture(), Prompt: prompt, Digest: d.SHA256,
 		Ask: func(ctx context.Context, dc decide.Decider, p posting.Posting) (decide.Answer, error) {
+			var fs []kbmatch.Focus
+			if focused {
+				var ferr error
+				fs, ferr = focus(ctx, p)
+				if ferr != nil {
+					return decide.Answer{}, fmt.Errorf("kbmatch focus: %w", ferr)
+				}
+				if len(fs) == 0 {
+					return decide.Answer{}, errors.New("kbmatch focus: embedding model returned no focus lines")
+				}
+			}
 			// Prepare, the only way to a question: a digest not built through the redactor, or a
 			// term that survived it, is refused here, per posting, as well as once
 			// before the run (teacherRun).
-			q, _, err := kbmatch.Prepare(p, summary, d, nil)
+			q, _, err := kbmatch.Prepare(p, summary, d, fs)
 			if err != nil {
 				return decide.Answer{}, err
 			}
@@ -432,7 +465,10 @@ func (e *env) teacherRun(o teacherOpts, jr *teacherReply) error {
 	if o.slots == slotsWithDomainFit {
 		task = eval.JDTriageTaskWithExtraSlots(summary, jdtriage.DomainFitSlot())
 	}
+	ctx, cancel := signalContext()
+	defer cancel()
 	var digestBytes int
+	var kbFocused bool
 	if o.task == teacherTaskKB {
 		// The knowledge base only through eligibleBank, which fails closed: with
 		// no selections or no rkb there is no digest and nothing is asked, a dry
@@ -445,19 +481,39 @@ func (e *env) teacherRun(o teacherOpts, jr *teacherReply) error {
 		if werr != nil {
 			return fmt.Errorf("teacher: %w", werr)
 		}
-		_, d, s, derr := kbmatchDigest(cfg, w)
+		prof, d, s, derr := kbmatchDigest(cfg, w)
 		if derr != nil {
 			return fmt.Errorf("teacher: %w", derr)
 		}
+		warnProfileIssues(e.stderr, prof)
 		jr.Redactions = &d.Redactions
 		if cerr := kbmatch.CheckOwner(s, d); cerr != nil {
 			return fmt.Errorf("teacher: %w", cerr)
 		}
-		kt, terr := teacherKBMatchTask(s, d)
+		var focus func(context.Context, posting.Posting) ([]kbmatch.Focus, error)
+		if !o.noRetrieve && cfg.SemanticOn() {
+			f, closeFocus, ferr := kbmatchFocus(ctx, cfg, e.stateDir, prof)
+			if ferr != nil {
+				fmt.Fprintf(e.stderr, "vani: the embedding model could not pick evidence (%s); sending the full digest\n", oneLine(ferr.Error(), 600))
+			} else {
+				defer func() {
+					if err := closeFocus(); err != nil {
+						fmt.Fprintf(e.stderr, "vani: teacher: %s\n", closeNote(err))
+					}
+				}()
+				focus = f
+			}
+		}
+		kt, terr := teacherKBMatchTask(s, d, focus)
 		if terr != nil {
 			return fmt.Errorf("teacher: %w", terr)
 		}
-		summary, task, digestBytes = s, kt, len(d.Text)
+		kbFocused = focus != nil && d.Compact != ""
+		digestBytes = len(d.Text)
+		if kbFocused {
+			digestBytes = len(d.Compact)
+		}
+		summary, task = s, kt
 	}
 	var keys []posting.Key
 	if o.keys != "" {
@@ -491,8 +547,6 @@ func (e *env) teacherRun(o teacherOpts, jr *teacherReply) error {
 		keptByKeys = &n
 	}
 
-	ctx, cancel := signalContext()
-	defer cancel()
 	path := filepath.Join(e.stateDir, eval.TeacherFile)
 	if !o.dry {
 		unlock, lerr := eval.LockTeacher(ctx, path, teacherLockWait)
@@ -551,7 +605,7 @@ func (e *env) teacherRun(o teacherOpts, jr *teacherReply) error {
 		toks[i] = teacherMeasure(c, task)
 	}
 	capNano := int64(cfg.Decide.DailyUSD.LLM * 1e9)
-	jr.Plan = e.teacherReport(cfg, model, first, source, prices, sel, already, toks, capNano, o.task, digestBytes)
+	jr.Plan = e.teacherReport(cfg, model, first, source, prices, sel, already, toks, capNano, o.task, digestBytes, kbFocused)
 	jr.Plan.KeptWithReadings, jr.Plan.Sampled, jr.Plan.KeptByKeys = kept, sampled, keptByKeys
 	jr.Plan.Task = o.task
 	if o.task == teacherTaskKB {
@@ -749,26 +803,16 @@ func teacherFileWord(s string) string {
 
 // teacherPrices are the prices the llm provider meters model at: the operator's
 // configured rates for the configured model and the provider's published table
-// (which prices Haiku in two tiers by prompt length) for any other model
-// (newPricedProvider.PriceOf). source says which.
+// for any other model (newPricedProvider.PriceOf). source says which.
 func teacherPrices(cfg config.Config, model string) (budget.Prices, string, error) {
-	if cfg.LLM.Provider == "anthropic" && model != cfg.LLM.Model {
-		if p, ok := anthropic.PriceOf(model); ok && p.Validate() == nil {
-			return p, "Anthropic's published rate table (Manvi llm/anthropic) for " + model, nil
-		}
-	}
-	in, out, err := cfg.LLM.Prices()
+	p, prov, fromTable, err := resolvePrices(cfg, model)
 	if err != nil {
 		return budget.Prices{}, "", err
 	}
-	var table budget.Prices
-	var known bool
-	if cfg.LLM.Provider == "anthropic" {
-		table, known = anthropic.PriceOf(model)
-		known = known && table.Validate() == nil
+	if fromTable {
+		return p, fmt.Sprintf("%s's published rate table (Manvi llm/%s) for %s", providerDisplayName(prov), prov, model), nil
 	}
-	p := configuredPrices(in, out, table, known)
-	return p, "the configured llm prices", p.Validate()
+	return p, "the configured llm prices", nil
 }
 
 // usd formats nano-USD with the four decimals a per-posting price needs.
@@ -803,7 +847,7 @@ func teacherCostOf(p budget.Prices, toks []teacherPrompt) teacherCost {
 	return c
 }
 
-func (e *env) teacherReport(cfg config.Config, model, first, source string, p budget.Prices, sel eval.TeacherSelection, already int, toks []teacherPrompt, capNano int64, task string, digestBytes int) *teacherPlanJSON {
+func (e *env) teacherReport(cfg config.Config, model, first, source string, p budget.Prices, sel eval.TeacherSelection, already int, toks []teacherPrompt, capNano int64, task string, digestBytes int, kbFocused bool) *teacherPlanJSON {
 	plan := &teacherPlanJSON{First: first, Model: model, Provider: cfg.LLM.Provider, Candidates: len(sel.Candidates), NoText: sel.NoText,
 		Inherited: sel.Inherited, Already: already, ToAsk: len(toks), DailyCapUSD: cfg.Decide.DailyUSD.LLM}
 	ident := "this model, fixture and prompt"
@@ -819,7 +863,9 @@ func (e *env) teacherReport(cfg config.Config, model, first, source string, p bu
 	sum, lo, hi, long, typical, worst := c.sum, c.lo, c.hi, c.long, c.typical, c.worst
 	plan.InputTokens = &teacherTokens{Mean: sum / len(toks), Min: lo, Max: hi, Total: sum}
 	plan.PriceSource, plan.TypicalUSD, plan.MaxUSD = source, float64(typical)/1e9, float64(worst)/1e9
-	if task == teacherTaskKB {
+	if task == teacherTaskKB && kbFocused {
+		fmt.Fprintf(e.stdout, "teacher: each question carries the kb_match prompt, your target summary, the compact %d-byte digest of your knowledge base plus up to %d embedding-picked lines (titles, stack terms and bullets, with employers, dates, places and contact details already removed) and one posting, all framed as untrusted content, sent to %s %s\n", digestBytes, kbmatch.MaxFocus, cfg.LLM.Provider, model)
+	} else if task == teacherTaskKB {
 		fmt.Fprintf(e.stdout, "teacher: each question carries the kb_match prompt, your target summary, the full %d-byte digest of your knowledge base (titles, stack terms and bullets, with employers, dates, places and contact details already removed; no embedding-picked lines) and one posting, all framed as untrusted content, sent to %s %s\n", digestBytes, cfg.LLM.Provider, model)
 	} else {
 		fmt.Fprintf(e.stdout, "teacher: each question carries the triage prompt, your target summary and one posting framed as untrusted content, sent to %s %s\n", cfg.LLM.Provider, model)

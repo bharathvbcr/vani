@@ -642,3 +642,133 @@ func TestNoRedirects(t *testing.T) {
 		t.Errorf("redirect target was hit %d times, want 0", targetHits.Load())
 	}
 }
+
+func TestRedirectAuthHeaderStripping(t *testing.T) {
+	type seenHeaders struct {
+		host  string
+		path  string
+		auth  string
+		xAPI  string
+		xGoog string
+		trace string
+	}
+	var mu sync.Mutex
+	var hops []seenHeaders
+	record := func(r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		hops = append(hops, seenHeaders{
+			host:  r.Host,
+			path:  r.URL.Path,
+			auth:  r.Header.Get("Authorization"),
+			xAPI:  r.Header.Get("x-api-key"),
+			xGoog: r.Header.Get("x-goog-api-key"),
+			trace: r.Header.Get("X-Trace-Id"),
+		})
+	}
+	reset := func() {
+		mu.Lock()
+		hops = nil
+		mu.Unlock()
+	}
+
+	srv := okServer(t, func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		switch r.URL.Path {
+		case "/same":
+			http.Redirect(w, r, "https://A.Example.COM/final", http.StatusFound)
+		case "/cross":
+			http.Redirect(w, r, "https://b.example.com/final", http.StatusFound)
+		case "/cross-twice":
+			http.Redirect(w, r, "https://b.example.com/hop2", http.StatusFound)
+		case "/hop2":
+			http.Redirect(w, r, "https://b.example.com/final", http.StatusFound)
+		case "/bounce":
+			http.Redirect(w, r, "https://b.example.com/back", http.StatusFound)
+		case "/back":
+			http.Redirect(w, r, "https://a.example.com/final", http.StatusFound)
+		case "/final":
+			io.WriteString(w, "ok")
+		}
+	})
+	dns := &fakeDNS{answers: map[string][]string{
+		"a.example.com": {publicIP},
+		"b.example.com": {publicIP},
+	}}
+	c, _ := newTestClient(t, Config{
+		AllowedHosts: []string{"*.example.com"},
+		MaxRedirects: 5,
+	}, dns, srv)
+
+	send := func(path string) []seenHeaders {
+		reset()
+		req, err := http.NewRequest(http.MethodGet, "https://a.example.com"+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer synthetic-bearer-token")
+		req.Header.Set("x-api-key", "synthetic-anthropic-key")
+		req.Header.Set("x-goog-api-key", "synthetic-google-key")
+		req.Header.Set("X-Trace-Id", "trace-123")
+		resp, err := c.Do(context.Background(), req)
+		if err != nil {
+			t.Fatalf("%s: Do failed: %v", path, err)
+		}
+		resp.Body.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]seenHeaders(nil), hops...)
+	}
+
+	t.Run("same host preserves auth headers across case and trailing dot", func(t *testing.T) {
+		got := send("/same")
+		if len(got) != 2 {
+			t.Fatalf("hops = %d, want 2: %+v", len(got), got)
+		}
+		final := got[1]
+		if final.auth != "Bearer synthetic-bearer-token" || final.xAPI != "synthetic-anthropic-key" || final.xGoog != "synthetic-google-key" {
+			t.Errorf("same-host redirect stripped auth headers: %+v", final)
+		}
+		if final.trace != "trace-123" {
+			t.Errorf("non-auth header lost: %+v", final)
+		}
+	})
+
+	t.Run("cross host strips auth headers and preserves non-auth headers", func(t *testing.T) {
+		got := send("/cross")
+		if len(got) != 2 {
+			t.Fatalf("hops = %d, want 2: %+v", len(got), got)
+		}
+		final := got[1]
+		if final.auth != "" || final.xAPI != "" || final.xGoog != "" {
+			t.Errorf("cross-host redirect leaked auth headers: %+v", final)
+		}
+		if final.trace != "trace-123" {
+			t.Errorf("non-auth header lost: %+v", final)
+		}
+	})
+
+	t.Run("multi-hop A->B->B stays stripped despite net/http via[0] header copy", func(t *testing.T) {
+		got := send("/cross-twice")
+		if len(got) != 3 {
+			t.Fatalf("hops = %d, want 3: %+v", len(got), got)
+		}
+		for i := 1; i < len(got); i++ {
+			if got[i].auth != "" || got[i].xAPI != "" || got[i].xGoog != "" {
+				t.Errorf("hop %d leaked auth headers: %+v", i, got[i])
+			}
+		}
+	})
+
+	t.Run("multi-hop A->B->A does not re-attach auth headers", func(t *testing.T) {
+		got := send("/bounce")
+		if len(got) != 3 {
+			t.Fatalf("hops = %d, want 3: %+v", len(got), got)
+		}
+		for i := 1; i < len(got); i++ {
+			if got[i].auth != "" || got[i].xAPI != "" || got[i].xGoog != "" {
+				t.Errorf("hop %d leaked auth headers: %+v", i, got[i])
+			}
+		}
+	})
+}
