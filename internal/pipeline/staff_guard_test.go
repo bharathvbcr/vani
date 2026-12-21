@@ -449,3 +449,48 @@ func TestRetriagePolicyDropsStaffDescriptionAwarePlanning(t *testing.T) {
 		t.Fatalf("status = %s, want dropped", s)
 	}
 }
+
+// Plus-sign company-history boilerplate and novel About Us longevity phrases
+// must not cause EvaluateTitle or EvaluateForDescription to drop eligible
+// roles that ask for fewer than StaffMinYears.
+func TestDropPolicyKeepsPlusSignLongevityAndAboutUsPostings(t *testing.T) {
+	p := DropPolicy{
+		OpenRouter: "d1-ultra",
+		Rules: []DropRule{
+			{Slot: "seniority", Values: []string{"staff_plus"}, MinOpenRouterProb: 0.8},
+		},
+		ReadTitle: func(title string) []TitleReading {
+			if title == "Staff Software Engineer" {
+				return []TitleReading{{Slot: "seniority", Value: "staff_plus", Matched: "Staff"}}
+			}
+			return nil
+		},
+	}
+
+	for _, tc := range []struct {
+		name, desc string
+	}{
+		{"flat plus in business", "20+ years in business. 5+ years of Go."},
+		{"flat plus serving", "15+ years serving enterprise teams. 5+ years of Kubernetes."},
+		{"About Us novel phrase", "About Us\n30+ years on the market.\n\nRequirements\n5+ years of Go."},
+		{"About Us leadership plus", "About Us\n20+ years of leadership in AI.\n\nRequirements\n4+ years of software engineering."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, reason, dropped := p.EvaluateTitle("Staff Software Engineer", tc.desc); dropped {
+				t.Fatalf("EvaluateTitle dropped eligible posting (%s): %s", tc.name, reason)
+			}
+			if st, reason := p.EvaluateForDescription(staffAns(0.95), tc.desc); st == posting.Dropped {
+				t.Fatalf("EvaluateForDescription dropped eligible posting (%s): %s", tc.name, reason)
+			}
+		})
+	}
+
+	// About the Role with 8+ years of leadership is still dropped as staff_plus.
+	aboutRole := "About the Role\n8+ years of leadership in engineering teams."
+	if _, _, dropped := p.EvaluateTitle("Staff Software Engineer", aboutRole); !dropped {
+		t.Fatal("EvaluateTitle failed to drop About the Role 8+ years of leadership")
+	}
+	if st, _ := p.EvaluateForDescription(staffAns(0.95), aboutRole); st != posting.Dropped {
+		t.Fatalf("EvaluateForDescription = %s, want dropped for About the Role 8+ years of leadership", st)
+	}
+}

@@ -218,7 +218,7 @@ func TestNewRolesStalenessCapFailSafeAndAgeNeutral(t *testing.T) {
 	m := map[posting.Key]marks.Mark{"gh:a:saved-stale": marks.Saved}
 
 	md, keys, shown := RenderShown(recs, m, now, Counts{}, Options{
-		AgeNeutral: jobinsight.AgeNeutralSet([]string{"Google"}),
+		Rank: jobinsight.RankInputs{AgeNeutral: jobinsight.AgeNeutralSet([]string{"Google"})},
 	})
 
 	wantEligible := []posting.Key{"gh:a:zero", "gh:a:future", "gh:a:epoch", "gh:a:neutral-undated"}

@@ -52,21 +52,34 @@ const (
 var figure = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(\d{1,2})\s*(?:\+|plus\b)?\s*(?:(?:-|–|—|\bto\b)\s*\d{1,2}\s*\+?\s*)?(?:years?|yrs?)\b`)
 
 // before and after mark a figure that is a date or an age, not an ask.
-// longevityBefore and longevityAfter mark company-history boilerplate ("for
-// over 15 years, Acme has...", "25 years of innovation"), which is not an ask
-// either, unless an experience ask shares the figure's clause ("8+ years of
-// leadership experience", "experience for more than 5 years"): askBefore and
-// askAfter. Bare "over" is no longevity cue: "over 5 years of experience" asks.
+// longevityBefore, longevityAfterStrict, and longevityAfterAmbiguous mark
+// company-history boilerplate ("for over 15 years, Acme has...", "25+ years of
+// innovation"), which is not an ask either, unless an experience ask shares
+// the figure's clause ("8+ years of leadership experience", "experience for
+// more than 5 years"): askBefore and askAfter. Bare "over" is no longevity
+// cue: "over 5 years of experience" asks.
 var (
 	before          = regexp.MustCompile(`(?i)\b(?:within|past|last|next|over\s+the|in\s+the|for\s+the)\s*$`)
 	after           = regexp.MustCompile(`(?i)^\s+(?:ago|old)\b`)
 	longevityBefore = regexp.MustCompile(`(?i)\b(?:for\s+over|for\s+more\s+than|for\s+nearly|for\s+almost|celebrating(?:\s+(?:over|more\s+than|nearly|almost))?)\s*$`)
-	longevityAfter  = regexp.MustCompile(`(?i)^\s+(?:in\s+business|serving|helping|strong|of\s+(?:history|innovation|excellence|leadership|pioneering))\b`)
-	askBefore       = regexp.MustCompile(`(?i)\b(?:experience|exp|requires?|required|minimum|at\s+least|must\s+(?:have|possess|bring)|should\s+have|you\s+(?:have|bring|need)|needs?)\b`)
-	askAfter        = regexp.MustCompile(`(?i)\b(?:experience|exp|required|minimum)\b`)
+	// longevityAfterStrict matches unambiguous company-history cues even on "+"
+	// and "plus" figures (unless a range, roleTenure, or askIn overrides).
+	// "in business" only matches at a phrase boundary or before non-discipline
+	// connectors so "5+ years in business analysis" remains a requirement.
+	longevityAfterStrict = regexp.MustCompile(`(?i)^\s+(?:in\s+business(?:\s*$|\s*[.,;:!?\-–—)\n\r]|\s+(?:and|with|for|as|in|across|serving|helping|building|delivering|providing|supporting|creating)\b)|(?:serving|helping|strong|of\s+(?:history|innovation|excellence|pioneering))\b)`)
+	// longevityAfterAmbiguous matches cues that commonly appear in real "+"
+	// requirements ("8+ years of leadership in engineering teams") and therefore
+	// suppress only bare counts outside company-overview sections.
+	longevityAfterAmbiguous = regexp.MustCompile(`(?i)^\s+of\s+leadership\b`)
+	askBefore               = regexp.MustCompile(`(?i)\b(?:experience|exp|requires?|required|minimum|at\s+least|must\s+(?:have|possess|bring)|should\s+have|you\s+(?:have|bring|need)|needs?)\b`)
+	askAfter                = regexp.MustCompile(`(?i)\b(?:experience|exp|required|minimum)\b`)
 	// roleTenure is time spent in a role ("8 years serving as a technical
 	// lead"), which is an ask even where a longevity cue ("serving") matched.
 	roleTenure = regexp.MustCompile(`(?i)^\s+(?:serving|working)\s+as\b`)
+	// rangeTo and plusWord classify figure shapes with whitespace-normalized
+	// matching (handling tabs or newlines around "to").
+	rangeTo  = regexp.MustCompile(`(?i)\bto\b`)
+	plusWord = regexp.MustCompile(`(?i)\bplus\b`)
 	// listTail is the last item of a comma list that runs on to the clause's
 	// end ("leadership, management, or mentoring experience"): a conjunction
 	// and at most four words. Each item before it is at most four words too
@@ -189,6 +202,128 @@ func askIn(text string, start, end int) bool {
 	return bcut || acut || askBefore.MatchString(b) || askAfter.MatchString(a)
 }
 
+// companyOverviewHeadings identify company-history sections where non-range
+// figures without an experience ask describe the employer, not the role.
+// "about the role" and "about this position" are explicitly excluded (and
+// listed in roleOrReqHeadings) so role requirements are never suppressed.
+var companyOverviewHeadings = map[string]bool{
+	"about us":           true,
+	"about the company":  true,
+	"about our company":  true,
+	"who we are":         true,
+	"company overview":   true,
+	"our story":          true,
+	"our company":        true,
+	"company background": true,
+}
+
+// roleOrReqHeadings end any open company-overview section.
+var roleOrReqHeadings = map[string]bool{
+	"requirements":             true,
+	"minimum requirements":     true,
+	"basic requirements":       true,
+	"preferred requirements":   true,
+	"qualifications":           true,
+	"minimum qualifications":   true,
+	"basic qualifications":     true,
+	"preferred qualifications": true,
+	"what you bring":           true,
+	"what you'll bring":        true,
+	"what we're looking for":   true,
+	"what we are looking for":  true,
+	"about the role":           true,
+	"about this role":          true,
+	"about the position":       true,
+	"about this position":      true,
+	"the role":                 true,
+	"role overview":            true,
+	"experience":               true,
+	"required experience":      true,
+	"responsibilities":         true,
+	"key responsibilities":     true,
+	"what you'll do":           true,
+	"who you are":              true,
+	"skills":                   true,
+	"skills & experience":      true,
+	"skills and experience":    true,
+	"your background":          true,
+	"ideal candidate":          true,
+}
+
+const maxHeadingBytes = 80
+
+func cleanHeading(line string) string {
+	s := strings.TrimSpace(line)
+	if len(s) == 0 || len(s) > maxHeadingBytes {
+		return ""
+	}
+	s = strings.TrimLeft(s, "#*_ \t")
+	s = strings.TrimRight(s, "#*_:\t ")
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "\u2019", "'")
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+func classifyHeading(line string) (isOverview, isRoleOrReq bool) {
+	if h := cleanHeading(line); h != "" {
+		if companyOverviewHeadings[h] {
+			return true, false
+		}
+		if roleOrReqHeadings[h] {
+			return false, true
+		}
+	}
+	if colon := strings.IndexByte(line, ':'); colon > 0 && colon <= maxHeadingBytes {
+		if h := cleanHeading(line[:colon]); h != "" {
+			if companyOverviewHeadings[h] {
+				return true, false
+			}
+			if roleOrReqHeadings[h] {
+				return false, true
+			}
+		}
+	}
+	return false, false
+}
+
+// sectionTracker advances monotonically through text in O(len(text)) total
+// across all figures, tracking whether the current offset sits inside a
+// company-overview section.
+type sectionTracker struct {
+	text       string
+	pos        int
+	inOverview bool
+}
+
+func (s *sectionTracker) advanceTo(offset int) bool {
+	for s.pos < offset {
+		nl := strings.IndexByte(s.text[s.pos:], '\n')
+		if nl < 0 || s.pos+nl >= offset {
+			// Still on the figure's own line: check an inline "Heading: ..."
+			// prefix before the figure without consuming the line.
+			prefix := s.text[s.pos:offset]
+			if colon := strings.IndexByte(prefix, ':'); colon > 0 && colon <= maxHeadingBytes {
+				if ov, rr := classifyHeading(prefix[:colon]); ov {
+					return true
+				} else if rr {
+					return false
+				}
+			}
+			return s.inOverview
+		}
+		line := s.text[s.pos : s.pos+nl]
+		if ov, rr := classifyHeading(line); ov {
+			s.inOverview = true
+		} else if rr {
+			s.inOverview = false
+		}
+		s.pos += nl + 1
+	}
+	return s.inOverview
+}
+
 // Required returns the most years of experience text asks for: the largest
 // lower bound among its year figures ("2 to 10+ years" asks for 2). ok is
 // false when it states none.
@@ -196,21 +331,38 @@ func Required(text string) (years int, ok bool) {
 	if len(text) > MaxScanBytes {
 		text = text[:MaxScanBytes]
 	}
+	tracker := sectionTracker{text: text}
 	for _, m := range figure.FindAllStringSubmatchIndex(text, -1) {
 		n, err := strconv.Atoi(text[m[2]:m[3]])
 		if err != nil || n <= 0 || n > maxYears {
 			continue
 		}
+		inOverview := tracker.advanceTo(m[2])
 		prev := text[max(0, m[2]-beforeWindow):m[2]]
 		next := text[m[1]:min(len(text), m[1]+afterWindow)]
 		if before.MatchString(prev) || after.MatchString(next) {
 			continue
 		}
-		// A longevity cue after the figure is company history only for a bare
-		// count: "8+ years of leadership" and "8-10 years serving as a lead"
-		// are requirement shapes, and "serving as" is role tenure.
-		shaped := requirementShape(text[m[2]:m[1]])
-		histAfter := longevityAfter.MatchString(next) && !shaped && !roleTenure.MatchString(next)
+		fig := text[m[2]:m[1]]
+		rng := isRange(fig)
+		plus := isPlus(fig)
+		role := roleTenure.MatchString(next)
+		var histAfter bool
+		if !rng && !role {
+			if inOverview {
+				// Inside a company-overview section, bare and +/plus figures
+				// without an experience ask are company history, even outside
+				// longevityAfterStrict.
+				histAfter = true
+			} else if longevityAfterStrict.MatchString(next) {
+				histAfter = true
+			} else if longevityAfterAmbiguous.MatchString(next) && !plus {
+				// Ambiguous cues ("of leadership") suppress only bare counts
+				// outside company-overview sections so "8+ years of leadership"
+				// remains a requirement.
+				histAfter = true
+			}
+		}
 		if (longevityBefore.MatchString(prev) || histAfter) && !askIn(text, m[2], m[1]) {
 			continue
 		}
@@ -221,12 +373,17 @@ func Required(text string) (years int, ok bool) {
 	return years, ok
 }
 
-// requirementShape reports whether a figure match (from its digits) is a
-// minimum or a range ("8+", "8 plus", "8-10", "8 to 10"), which company
-// history does not state.
-func requirementShape(fig string) bool {
-	f := strings.ToLower(fig)
-	return strings.ContainsAny(f, "+-–—") || strings.Contains(f, "plus") || strings.Contains(f, " to ")
+// isRange reports whether a figure match (from its digits) is a range
+// ("8-10", "8–10", "8—10", "8 to 10", "8\tto\t10"), which company history
+// does not state.
+func isRange(fig string) bool {
+	return strings.ContainsAny(fig, "-–—") || rangeTo.MatchString(fig)
+}
+
+// isPlus reports whether a figure match (from its digits) is a lower-bounded
+// minimum ("8+", "8 plus").
+func isPlus(fig string) bool {
+	return strings.ContainsRune(fig, '+') || plusWord.MatchString(fig)
 }
 
 // BelowStaff reports the seniority text's stated years imply when they are

@@ -363,3 +363,43 @@ func TestVersionProbeExercisesTheStaffLevelRule(t *testing.T) {
 	}
 	t.Fatal("no probe posting reads below staff despite a staff-level figure: Version does not follow expyears' longevity rule")
 }
+
+func TestVersionProbeCoversPlusSignAndSectionAwareExpyears(t *testing.T) {
+	v := vocab(t)
+	var hasFlatPlus, hasSectionOverview bool
+	for _, p := range probe {
+		if strings.Contains(p.Description, "20+ years in business") {
+			hasFlatPlus = true
+			if got := Derive(v, p).StaffLevel; got != expyears.ValueSenior {
+				t.Fatalf("flat plus-sign probe StaffLevel = %q, want %q", got, expyears.ValueSenior)
+			}
+		}
+		if strings.Contains(p.Description, "About Us") && strings.Contains(p.Description, "30+ years on the market") {
+			hasSectionOverview = true
+			if got := Derive(v, p).StaffLevel; got != expyears.ValueSenior {
+				t.Fatalf("section-aware probe StaffLevel = %q, want %q", got, expyears.ValueSenior)
+			}
+		}
+	}
+	if !hasFlatPlus || !hasSectionOverview {
+		t.Fatalf("probe missing required entries: flatPlus=%v sectionOverview=%v", hasFlatPlus, hasSectionOverview)
+	}
+
+	// Verify Version changes when those two probe entries are present vs absent.
+	withNew := Version(v)
+	orig := probe
+	var withoutNew []posting.Posting
+	for _, p := range orig {
+		if strings.Contains(p.Description, "20+ years in business") ||
+			(strings.Contains(p.Description, "About Us") && strings.Contains(p.Description, "30+ years on the market")) {
+			continue
+		}
+		withoutNew = append(withoutNew, p)
+	}
+	probe = withoutNew
+	oldVer := Version(v)
+	probe = orig
+	if withNew == oldVer {
+		t.Fatalf("Version did not change after adding plus-sign and section-aware probe entries: %s", withNew)
+	}
+}

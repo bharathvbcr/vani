@@ -97,6 +97,59 @@ type RankContext struct {
 	BelowStaff func(r ledger.Record) (level string, ok bool)
 }
 
+// RankInputs carries the caller-supplied ranking hooks and settings for a
+// RankContext. Surfaces such as digest.Options hold one RankInputs value
+// instead of duplicating RankContext's optional fields individually, so new
+// ranking hooks stay in sync across Jobs, digest, and pipeline schedulers.
+type RankInputs struct {
+	TitleRank      func(title string) int
+	Target         bool
+	Hits           func(r ledger.Record) (title, body int)
+	Semantic       func(r ledger.Record) (float64, bool)
+	DropRules      []DropRule
+	HalfLifeDays   float64
+	KBMatch        func(r ledger.Record) (Slot, bool)
+	AgeNeutral     map[string]bool
+	Weights        *Weights
+	EscalateBelowP float64
+	Manual         func(r ledger.Record, slot string) (value string, ok bool)
+	BelowStaff     func(r ledger.Record) (level string, ok bool)
+}
+
+// Inputs returns c's caller-supplied ranking inputs.
+func (c RankContext) Inputs() RankInputs {
+	return RankInputs{
+		TitleRank:      c.TitleRank,
+		Target:         c.Target,
+		Hits:           c.Hits,
+		Semantic:       c.Semantic,
+		DropRules:      c.DropRules,
+		HalfLifeDays:   c.HalfLifeDays,
+		KBMatch:        c.KBMatch,
+		AgeNeutral:     c.AgeNeutral,
+		Weights:        c.Weights,
+		EscalateBelowP: c.EscalateBelowP,
+		Manual:         c.Manual,
+		BelowStaff:     c.BelowStaff,
+	}
+}
+
+// ApplyInputs copies in onto c.
+func (c *RankContext) ApplyInputs(in RankInputs) {
+	c.TitleRank = in.TitleRank
+	c.Target = in.Target
+	c.Hits = in.Hits
+	c.Semantic = in.Semantic
+	c.DropRules = in.DropRules
+	c.HalfLifeDays = in.HalfLifeDays
+	c.KBMatch = in.KBMatch
+	c.AgeNeutral = in.AgeNeutral
+	c.Weights = in.Weights
+	c.EscalateBelowP = in.EscalateBelowP
+	c.Manual = in.Manual
+	c.BelowStaff = in.BelowStaff
+}
+
 // belowStaff is c.BelowStaff, or the posting's own description when there is
 // none and it is loaded.
 func (c RankContext) belowStaff(r ledger.Record) (string, bool) {

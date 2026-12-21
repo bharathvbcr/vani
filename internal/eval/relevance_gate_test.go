@@ -469,17 +469,19 @@ func TestDigestRelevanceGate(t *testing.T) {
 
 	defWeights := jobinsight.DefaultWeights()
 	opts := digest.Options{
-		Semantic: func(r ledger.Record) (float64, bool) {
-			if hasSemByKey[r.Key] {
-				return semByKey[r.Key], true
-			}
-			return 0, false
+		Rank: jobinsight.RankInputs{
+			Semantic: func(r ledger.Record) (float64, bool) {
+				if hasSemByKey[r.Key] {
+					return semByKey[r.Key], true
+				}
+				return 0, false
+			},
+			DropRules: fx.DropRules,
+			TitleRank: fx.TitleSignals.Rank,
+			Target:    matcher.HasTarget(),
+			Hits:      matcher.Hits,
+			Weights:   &defWeights,
 		},
-		Rules:          fx.DropRules,
-		TitleRank:      fx.TitleSignals.Rank,
-		Target:         matcher.HasTarget(),
-		Hits:           matcher.Hits,
-		Weights:        &defWeights,
 		NewRolesMaxAge: -time.Second,
 	}
 
@@ -506,12 +508,7 @@ func TestDigestRelevanceGate(t *testing.T) {
 
 		// Verify jobinsight.Score / RankContext.ScoreOf matches Shown scores.
 		rc := jobinsight.NewRankContext(recs, marksMap, fixedNow)
-		rc.Semantic = opts.Semantic
-		rc.DropRules = opts.Rules
-		rc.TitleRank = opts.TitleRank
-		rc.Target = opts.Target
-		rc.Hits = opts.Hits
-		rc.Weights = &defWeights
+		rc.ApplyInputs(opts.Rank)
 
 		recByKey := make(map[posting.Key]ledger.Record, len(recs))
 		for _, r := range recs {

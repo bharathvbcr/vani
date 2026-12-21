@@ -31,7 +31,7 @@ func (s *w4aSeen) kb(r ledger.Record) (jobinsight.Slot, bool) {
 func TestW4aExploreHydratesEvictedPick(t *testing.T) {
 	s := &w4aSeen{texts: map[posting.Key][]string{}}
 	var asked []posting.Key
-	o := Options{Rules: rules, ExploreDropped: 1, KBMatch: s.kb,
+	o := Options{Rank: jobinsight.RankInputs{DropRules: rules, KBMatch: s.kb}, ExploreDropped: 1,
 		Hydrate: func(r ledger.Record) (ledger.Record, bool) {
 			asked = append(asked, r.Key)
 			r.Posting.Description, r.BodyEvicted = "real text", false
@@ -61,7 +61,7 @@ func TestW4aExploreUnreadablePickIsNotScored(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := &w4aSeen{texts: map[posting.Key][]string{}}
-			o := Options{Rules: rules, ExploreDropped: 1, KBMatch: s.kb, Hydrate: hook}
+			o := Options{Rank: jobinsight.RankInputs{DropRules: rules, KBMatch: s.kb}, ExploreDropped: 1, Hydrate: hook}
 			md, _, shown := RenderShown([]ledger.Record{w4aEvicted("gh:d:gone")}, nil, day, Counts{}, o)
 			if len(s.texts) != 0 {
 				t.Fatalf("an unreadable pick was scored: KBMatch saw %v", s.texts)
@@ -85,7 +85,7 @@ func TestW4aExploreHydrationIsBounded(t *testing.T) {
 	}
 	recs = append(recs, dropped("gh:d:resident", "title", "role_fit", "mismatch_domain"))
 	calls := 0
-	o := Options{Rules: rules, ExploreDropped: 1000, Hydrate: func(r ledger.Record) (ledger.Record, bool) {
+	o := Options{Rank: jobinsight.RankInputs{DropRules: rules}, ExploreDropped: 1000, Hydrate: func(r ledger.Record) (ledger.Record, bool) {
 		calls++
 		if !r.BodyEvicted {
 			t.Errorf("hydrate asked about the resident %s", r.Key)
@@ -106,7 +106,7 @@ func TestW4aSavedEvictedRowIsNotScored(t *testing.T) {
 	lost := w4aEvicted("gh:d:lost")
 	kept := dropped("gh:d:kept", "title", "role_fit", "mismatch_domain")
 	m := map[posting.Key]marks.Mark{"gh:d:lost": marks.Saved, "gh:d:kept": marks.Saved}
-	_, _, shown := RenderShown([]ledger.Record{lost, kept}, m, day, Counts{}, Options{Rules: rules})
+	_, _, shown := RenderShown([]ledger.Record{lost, kept}, m, day, Counts{}, Options{Rank: jobinsight.RankInputs{DropRules: rules}})
 	got := map[posting.Key]Shown{}
 	for _, s := range shown {
 		if s.Section == SectionSaved {
@@ -115,6 +115,68 @@ func TestW4aSavedEvictedRowIsNotScored(t *testing.T) {
 	}
 	if len(got) != 2 || !got["gh:d:lost"].NotScored || got["gh:d:kept"].NotScored {
 		t.Fatalf("saved rows: %+v", got)
+	}
+}
+
+// Options.Rank.BelowStaff applies to BodyEvicted Saved roles so a staff_plus
+// role whose stored jobfacts level is "senior" is not penalized relative to
+// an unpenalized peer in Saved order.
+func TestSavedEvictedOrderRespectsRankBelowStaff(t *testing.T) {
+	staffRules := []jobinsight.DropRule{{Slot: "seniority", Values: []string{"staff_plus"}}}
+	evictedStaff := ledger.Record{
+		Key: "gh:a:evicted-staff", Status: posting.Digested, BodyEvicted: true,
+		FirstSeen: day,
+		Posting:   posting.Posting{Key: "gh:a:evicted-staff", Company: "Acme", Title: "Staff Engineer"},
+		Annotations: map[string]string{
+			ledger.AnnRank:             "80",
+			ledger.AnnCoverage:         "80",
+			"triage.role_fit":          "strong_fit",
+			"triage.role_fit.reading":  "answered",
+			"triage.role_fit.p":        "0.90",
+			"triage.seniority":         "staff_plus",
+			"triage.seniority.reading": "answered",
+			"triage.seniority.p":       "0.90",
+		},
+	}
+	peer := ledger.Record{
+		Key: "gh:a:peer", Status: posting.Digested, FirstSeen: day,
+		Posting: posting.Posting{Key: "gh:a:peer", Company: "Beta", Title: "Senior Engineer"},
+		Annotations: map[string]string{
+			ledger.AnnRank:             "65",
+			ledger.AnnCoverage:         "65",
+			"triage.role_fit":          "partial_fit",
+			"triage.role_fit.reading":  "answered",
+			"triage.role_fit.p":        "0.90",
+			"triage.seniority":         "senior",
+			"triage.seniority.reading": "answered",
+			"triage.seniority.p":       "0.90",
+		},
+	}
+	m := map[posting.Key]marks.Mark{evictedStaff.Key: marks.Saved, peer.Key: marks.Saved}
+	recs := []ledger.Record{peer, evictedStaff}
+
+	// Without BelowStaff, the evicted staff_plus role takes the full penalty and falls behind peer.
+	_, _, shownNoHook := RenderShown(recs, m, day, Counts{}, Options{
+		Rank: jobinsight.RankInputs{DropRules: staffRules},
+	})
+	if got := sectionKeys(shownNoHook, SectionSaved); len(got) != 2 || got[0] != string(peer.Key) {
+		t.Fatalf("without BelowStaff saved order = %v, want [%s %s]", got, peer.Key, evictedStaff.Key)
+	}
+
+	// With BelowStaff returning "senior", evictedStaff leads peer.
+	_, _, shownWithHook := RenderShown(recs, m, day, Counts{}, Options{
+		Rank: jobinsight.RankInputs{
+			DropRules: staffRules,
+			BelowStaff: func(r ledger.Record) (string, bool) {
+				if r.Key == evictedStaff.Key {
+					return "senior", true
+				}
+				return "", false
+			},
+		},
+	})
+	if got := sectionKeys(shownWithHook, SectionSaved); len(got) != 2 || got[0] != string(evictedStaff.Key) {
+		t.Fatalf("with BelowStaff saved order = %v, want [%s %s]", got, evictedStaff.Key, peer.Key)
 	}
 }
 

@@ -145,10 +145,55 @@ func TestRequiredLongevityCueYieldsToExperienceAsk(t *testing.T) {
 		{"plus form is a requirement shape", "5+ years of Go; 8+ years of leadership in engineering teams.", 8},
 		{"role tenure is an ask", "5+ years of Go; 8 years serving as a technical lead.", 8},
 		{"range is a requirement shape", "5+ years of Go; 8-10 years serving enterprise teams as a lead.", 8},
+		{"tab-separated range is a requirement shape", "5+ years of Go; 8\tto\t10 years serving enterprise teams as a lead.", 8},
+		{"business analysis is an ask", "5+ years in business analysis", 5},
+		{"business development is an ask", "5+ years in business development and partnerships.", 5},
+		{"leadership ask inside About the Role", "About the Role\n8+ years of leadership in engineering teams.", 8},
+		{"leadership ask inside About This Position", "About Us\n30+ years on the market.\n\nAbout This Position\n8+ years of leadership in engineering teams.", 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got, ok := Required(tc.text); !ok || got != tc.want {
 				t.Errorf("Required(%q) = %d, %v; want %d, true", tc.text, got, ok, tc.want)
+			}
+		})
+	}
+}
+
+func TestBelowStaffPlusSignLongevityAndSections(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, want string
+		ok               bool
+	}{
+		// All 9 plus-sign longevity phrases (8 strict cues flat + of leadership under About Us).
+		{"plus in business", "20+ years in business. 5+ years of Go.", "senior", true},
+		{"plus word in business", "20 plus years in business. 5+ years of Go.", "senior", true},
+		{"plus serving", "15+ years serving enterprise teams. 5+ years working with Kubernetes.", "senior", true},
+		{"plus helping", "12+ years helping customers scale. 4+ years building APIs.", "mid", true},
+		{"plus strong", "18+ years strong! 5 yrs exp in distributed systems.", "senior", true},
+		{"plus of history", "25+ years of history in fintech. 5+ years of Go.", "senior", true},
+		{"plus of innovation", "25+ years of innovation. 5+ years of experience required.", "senior", true},
+		{"plus of excellence", "20+ years of excellence. Minimum 4 years of Go.", "mid", true},
+		{"plus of pioneering", "15+ years of pioneering research. 5+ years leading projects.", "senior", true},
+		{"plus of leadership under About Us", "About Us\n20+ years of leadership in AI.\n\nRequirements\n4+ years of software engineering.", "mid", true},
+		// Novel company-overview phrases outside longevityAfter.
+		{"novel phrase under About Us", "About Us\n30+ years on the market.\n\nQualifications\n5+ years of Go.", "senior", true},
+		{"novel plus word under About the Company", "## About the Company\n25 plus years building cloud platforms.\n\n## What You Bring\n4+ years in backend engineering.", "mid", true},
+		{"novel phrase under Who We Are", "Who We Are:\n30+ years on the market.\n\nWhat We're Looking For:\n5+ years of Go.", "senior", true},
+		{"novel phrase under Company Overview", "**Company Overview**\n20+ years delivering enterprise software.\n\n**Experience**\n5+ years of distributed systems.", "senior", true},
+		{"novel phrase under Our Story", "Our Story\n15+ years transforming healthcare.\n\nAbout the Role\n5+ years of Python.", "senior", true},
+		{"inline colon heading About Us and Requirements", "About Us: 30+ years on the market.\nRequirements: 5+ years of Go.", "senior", true},
+		// Experience ask inside About Us is still respected.
+		{"ask inside About Us kept", "About Us\nWe require 8+ years of experience in distributed systems.", "", false},
+		// About the Role and About This Position never suppress requirements.
+		{"About the Role keeps 8+ years of leadership", "About the Role\n8+ years of leadership in engineering teams.", "", false},
+		{"About This Position keeps 8+ years of leadership", "About Us\n30+ years on the market.\n\nAbout This Position\n8+ years of leadership in engineering teams.", "", false},
+		// Business analysis is a real ask, not company history.
+		{"5+ years in business analysis reads senior", "5+ years in business analysis.", "senior", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := BelowStaff(tc.text)
+			if got != tc.want || ok != tc.ok {
+				t.Fatalf("BelowStaff(%q) = %q, %v; want %q, %v", tc.text, got, ok, tc.want, tc.ok)
 			}
 		})
 	}

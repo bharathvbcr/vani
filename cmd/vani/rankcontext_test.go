@@ -18,6 +18,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/digest"
 	"github.com/bharathvbcr/Vani/internal/feedback"
+	"github.com/bharathvbcr/Vani/internal/jobfacts"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
@@ -159,15 +160,11 @@ func TestSharedRankContextAppliesFittedWeightsCalibrationAndMarks(t *testing.T) 
 		if digWarn != "" {
 			t.Fatalf("digestOptions unexpected warning: %s", digWarn)
 		}
-		if digOpts.Weights == nil || digOpts.Weights.Coverage != 0.70 {
-			t.Fatalf("digestOptions did not carry fitted weights: %+v", digOpts.Weights)
+		if digOpts.Rank.Weights == nil || digOpts.Rank.Weights.Coverage != 0.70 {
+			t.Fatalf("digestOptions did not carry fitted weights: %+v", digOpts.Rank.Weights)
 		}
 		digRC := jobinsight.NewRankContext(recs, nil, now())
-		digRC.Semantic = digOpts.Semantic
-		digRC.DropRules, digRC.TitleRank = digOpts.Rules, digOpts.TitleRank
-		digRC.KBMatch, digRC.AgeNeutral = digOpts.KBMatch, digOpts.AgeNeutral
-		digRC.HalfLifeDays, digRC.Weights = digOpts.HalfLifeDays, digOpts.Weights
-		digRC.EscalateBelowP, digRC.Manual = digOpts.EscalateBelowP, digOpts.Manual
+		digRC.ApplyInputs(digOpts.Rank)
 		for _, r := range recs {
 			wantJobs := in.rc.ScoreOf(r)
 			gotRel, gotOK := relFn(r)
@@ -458,8 +455,8 @@ func TestSharedRankContextAdversarial(t *testing.T) {
 
 		// digestOptions warns on bad weights and falls back to hand defaults (Weights == nil).
 		digOpts, digWarn := digestOptions(cfg, state)
-		if digOpts.Weights != nil || !strings.Contains(digWarn, "rank_weights_file") {
-			t.Errorf("digestOptions fallback: Weights=%v warn=%q", digOpts.Weights, digWarn)
+		if digOpts.Rank.Weights != nil || !strings.Contains(digWarn, "rank_weights_file") {
+			t.Errorf("digestOptions fallback: Weights=%v warn=%q", digOpts.Rank.Weights, digWarn)
 		}
 	})
 
@@ -883,8 +880,8 @@ func TestDigestMatchesJobsInsightWithTargetSummary(t *testing.T) {
 	if err := attachDigestTarget(&digOpts, cfg.TargetSummary, recs, mk); err != nil {
 		t.Fatalf("attachDigestTarget: %v", err)
 	}
-	if !digOpts.Target || digOpts.Hits == nil {
-		t.Fatalf("expected Target=true and non-nil Hits, got Target=%v Hits=%v", digOpts.Target, digOpts.Hits != nil)
+	if !digOpts.Rank.Target || digOpts.Rank.Hits == nil {
+		t.Fatalf("expected Target=true and non-nil Hits, got Target=%v Hits=%v", digOpts.Rank.Target, digOpts.Rank.Hits != nil)
 	}
 	digOpts.ExploreDropped = 1
 	digOpts.Hydrate = func(r ledger.Record) (ledger.Record, bool) {
@@ -960,8 +957,8 @@ func TestDigestMatchesJobsInsightWithTargetSummary(t *testing.T) {
 		if err := attachDigestTarget(&blankOpts, "   ", recs, mk); err != nil {
 			t.Fatalf("attachDigestTarget blank: %v", err)
 		}
-		if blankOpts.Target || blankOpts.Hits != nil {
-			t.Fatalf("blank summary should keep Target=false, Hits=nil; got Target=%v Hits=%v", blankOpts.Target, blankOpts.Hits != nil)
+		if blankOpts.Rank.Target || blankOpts.Rank.Hits != nil {
+			t.Fatalf("blank summary should keep Target=false, Hits=nil; got Target=%v Hits=%v", blankOpts.Rank.Target, blankOpts.Rank.Hits != nil)
 		}
 		_, _, blankShown := digest.RenderShown(recs, mk, now(), digest.Counts{}, blankOpts)
 		for _, s := range blankShown {
@@ -1017,4 +1014,151 @@ func TestDigestMatchesJobsInsightWithTargetSummary(t *testing.T) {
 				rd.Rows[0].Key, rd.Rows[1].Key, rMatch.Key, rPlain.Key)
 		}
 	})
+}
+
+// TestDigestAndJobsShareBelowStaffForEvictedSavedRoles verifies that digest
+// and `vani jobs` share RankContext wiring including jobfacts-backed
+// BelowStaff, producing identical scores and Saved order for BodyEvicted roles
+// (including postings with plus-sign company history and About Us sections).
+func TestDigestAndJobsShareBelowStaffForEvictedSavedRoles(t *testing.T) {
+	fixedNow(t)
+
+	state := t.TempDir()
+	cfg := config.Default()
+	cfg.DropRules = []config.DropRule{
+		{Slot: "seniority", Values: []string{"staff_plus"}},
+	}
+
+	// Open a real ledger on disk so jobFactsBelowStaff and jobsListRead read
+	// the exact same BodyFP and persisted jobfacts store.
+	l, err := ledger.Open(filepath.Join(state, "ledger"))
+	if err != nil {
+		t.Fatalf("ledger.Open: %v", err)
+	}
+	defer l.Close()
+
+	staffPost := posting.Posting{
+		Key:         "gh:acme:staff-evicted",
+		Company:     "Acme",
+		Title:       "Staff Go Engineer",
+		URL:         "https://boards.greenhouse.io/acme/jobs/1",
+		Description: "About Us\n30+ years on the market and 20+ years in business.\n\nRequirements\n5+ years of Go.",
+	}
+	peerPost := posting.Posting{
+		Key:         "gh:beta:peer-evicted",
+		Company:     "Beta",
+		Title:       "Senior Engineer",
+		URL:         "https://boards.greenhouse.io/beta/jobs/2",
+		Description: "Build backend services. 5+ years of Go.",
+	}
+	staffAnn := map[string]string{
+		ledger.AnnRank:             "80",
+		ledger.AnnCoverage:         "80",
+		"triage.role_fit":          "strong_fit",
+		"triage.role_fit.reading":  "answered",
+		"triage.role_fit.p":        "0.90",
+		"triage.role_fit.backend":  "d1-ultra",
+		"triage.seniority":         "staff_plus",
+		"triage.seniority.reading": "answered",
+		"triage.seniority.p":       "0.90",
+		"triage.seniority.backend": "d1-ultra",
+	}
+	peerAnn := map[string]string{
+		ledger.AnnRank:             "65",
+		ledger.AnnCoverage:         "65",
+		"triage.role_fit":          "partial_fit",
+		"triage.role_fit.reading":  "answered",
+		"triage.role_fit.p":        "0.90",
+		"triage.role_fit.backend":  "d1-ultra",
+		"triage.seniority":         "senior",
+		"triage.seniority.reading": "answered",
+		"triage.seniority.p":       "0.90",
+		"triage.seniority.backend": "d1-ultra",
+	}
+	for _, ev := range []ledger.Event{
+		{V: ledger.SchemaVersion, At: now(), Key: staffPost.Key, Status: posting.Live, Posting: &staffPost},
+		{V: ledger.SchemaVersion, At: now().Add(time.Second), Key: staffPost.Key, Status: posting.Digested, Annotations: staffAnn},
+		{V: ledger.SchemaVersion, At: now(), Key: peerPost.Key, Status: posting.Live, Posting: &peerPost},
+		{V: ledger.SchemaVersion, At: now().Add(time.Second), Key: peerPost.Key, Status: posting.Digested, Annotations: peerAnn},
+	} {
+		if err := l.Append(context.Background(), ev); err != nil {
+			t.Fatalf("Append %s: %v", ev.Key, err)
+		}
+	}
+
+	// Populate the jobfacts store from the ledger's Reader (matching `vani jobs`).
+	v, err := jobinsight.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rd, err := ledger.OpenReader(filepath.Join(state, "ledger"), ledger.ReaderOptions{})
+	if err != nil {
+		t.Fatalf("OpenReader: %v", err)
+	}
+	snap := rd.Snapshot()
+	store := jobfacts.Open(filepath.Join(state, "readmodel", "jobfacts"), jobfacts.Version(v))
+	for _, p := range []posting.Posting{staffPost, peerPost} {
+		fp, ok := rd.BodyFP(p.Key)
+		if !ok {
+			t.Fatalf("BodyFP(%s) missing", p.Key)
+		}
+		store.Put(p.Key, jobfacts.InputOf(p, fp), jobfacts.Derive(v, p))
+	}
+	if err := store.Save(); err != nil {
+		t.Fatalf("store.Save: %v", err)
+	}
+	rd.Close()
+
+	// Verify both records in snap are BodyEvicted (lean reader).
+	for _, r := range snap.Records {
+		if !r.BodyEvicted {
+			t.Fatalf("%s unexpectedly resident in lean snapshot", r.Key)
+		}
+	}
+
+	mk := map[posting.Key]marks.Mark{staffPost.Key: marks.Saved, peerPost.Key: marks.Saved}
+	markEntries := map[posting.Key]marks.Entry{
+		staffPost.Key: {Mark: marks.Saved},
+		peerPost.Key:  {Mark: marks.Saved},
+	}
+
+	// 1. `vani jobs` insight via newInsightFor (shares newRankContext's jobFactsBelowStaff).
+	in, err := newInsightFor(cfg, nil, state, jobinsight.DefaultScoreHalfLifeDays, snap, markEntries)
+	if err != nil {
+		t.Fatalf("newInsightFor: %v", err)
+	}
+	// 2. `digestOptions` via newRankContext.
+	digOpts, digWarn := digestOptions(cfg, state)
+	if digWarn != "" {
+		t.Fatalf("digestOptions warning: %s", digWarn)
+	}
+	if digOpts.Rank.BelowStaff == nil {
+		t.Fatal("digestOptions left Rank.BelowStaff nil")
+	}
+
+	digRC := jobinsight.NewRankContext(snap.Records, mk, now())
+	digRC.ApplyInputs(digOpts.Rank)
+
+	for _, r := range snap.Records {
+		gotJobs := in.rc.ScoreOf(r)
+		gotDig := digRC.ScoreOf(r)
+		if gotJobs.Score != gotDig.Score || gotJobs.Relevance != gotDig.Relevance {
+			t.Errorf("%s: jobs=(score=%v rel=%v) != digest=(score=%v rel=%v)",
+				r.Key, gotJobs.Score, gotJobs.Relevance, gotDig.Score, gotDig.Relevance)
+		}
+	}
+
+	// RenderShown Saved order must put evicted staffPost (unpenalized via
+	// jobfacts StaffLevel="senior") ahead of peerPost, matching `vani jobs`.
+	_, _, shown := digest.RenderShown(snap.Records, mk, now(), digest.Counts{}, digOpts)
+	var savedOrder []posting.Key
+	for _, s := range shown {
+		if s.Section == digest.SectionSaved {
+			savedOrder = append(savedOrder, s.Key)
+		}
+	}
+	wantOrder := []posting.Key{staffPost.Key, peerPost.Key}
+	if !slices.Equal(savedOrder, wantOrder) {
+		t.Fatalf("digest Saved order for BodyEvicted roles = %v, want %v", savedOrder, wantOrder)
+	}
 }

@@ -37,8 +37,8 @@ func TestRankEscalateBelowPFollowsTheConfig(t *testing.T) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 		// The digest, the warm/advance order and the Jobs views read the same value.
-		if opts, _ := digestOptions(cfg, t.TempDir()); opts.EscalateBelowP != c.want {
-			t.Errorf("%s: digest options %v, want %v", c.name, opts.EscalateBelowP, c.want)
+		if opts, _ := digestOptions(cfg, t.TempDir()); opts.Rank.EscalateBelowP != c.want {
+			t.Errorf("%s: digest options %v, want %v", c.name, opts.Rank.EscalateBelowP, c.want)
 		}
 		if got := settingsOf(warmOrder(cfg)).escalateBelowP; got != c.want {
 			t.Errorf("%s: warm order %v, want %v", c.name, got, c.want)

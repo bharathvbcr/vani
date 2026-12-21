@@ -33,7 +33,7 @@ func TestDigestHoldsAgeNeutralEmployersFlat(t *testing.T) {
 	if len(tie) != 2 || tie[0] != "aa:acme:1" {
 		t.Fatalf("with no policy the two tie, in key order: got %v", tie)
 	}
-	o := Options{AgeNeutral: jobinsight.AgeNeutralSet([]string{"Google"}), NewRolesMaxAge: -time.Second}
+	o := Options{Rank: jobinsight.RankInputs{AgeNeutral: jobinsight.AgeNeutralSet([]string{"Google"})}, NewRolesMaxAge: -time.Second}
 	_, got := RenderWith(recs, nil, day, Counts{}, o)
 	if len(got) != 2 || got[0] != "zz:google:1" {
 		t.Fatalf("the age-neutral employer should lead: got %v", got)
@@ -41,7 +41,7 @@ func TestDigestHoldsAgeNeutralEmployersFlat(t *testing.T) {
 
 	// Under the default 30-day new-roles cap, the 40-day undated AgeNeutral
 	// posting stays eligible while the non-neutral posting is withheld.
-	_, capped := RenderWith(recs, nil, day, Counts{}, Options{AgeNeutral: jobinsight.AgeNeutralSet([]string{"Google"})})
+	_, capped := RenderWith(recs, nil, day, Counts{}, Options{Rank: jobinsight.RankInputs{AgeNeutral: jobinsight.AgeNeutralSet([]string{"Google"})}})
 	if len(capped) != 1 || capped[0] != "zz:google:1" {
 		t.Fatalf("under default 30d cap, undated AgeNeutral should remain eligible and non-neutral withheld: got %v", capped)
 	}

@@ -35,7 +35,7 @@ func TestRankRulesFromConfig(t *testing.T) {
 	}
 
 	o, _ := digestOptions(cfg, t.TempDir())
-	if len(o.Rules) != 2 || o.TitleRank == nil || o.TitleRank("Sales Engineer") != -1 {
-		t.Fatalf("digest options: %d rules, title rank %v", len(o.Rules), o.TitleRank != nil)
+	if len(o.Rank.DropRules) != 2 || o.Rank.TitleRank == nil || o.Rank.TitleRank("Sales Engineer") != -1 {
+		t.Fatalf("digest options: %d rules, title rank %v", len(o.Rank.DropRules), o.Rank.TitleRank != nil)
 	}
 }

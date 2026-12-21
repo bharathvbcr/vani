@@ -528,13 +528,17 @@ func newInsightWith(cfg config.Config, err error, stateDir string, halfLife floa
 			return in.memo.titleRank(cfg.TitleSignals)
 		}
 	}
+	var belowStaff func(ledger.Record) (string, bool)
+	if in.facts != nil {
+		belowStaff = in.belowStaffOf
+	}
 	built := newRankContext(cfg, stateDir, snap.Records, marked, rankContextOpts{
 		Now:           in.now,
 		HalfLifeDays:  halfLife,
 		ConfigErr:     err,
 		Target:        in.target != nil,
 		Hits:          in.targetHits,
-		BelowStaff:    in.belowStaffOf,
+		BelowStaff:    belowStaff,
 		TitleRankWrap: titleWrap,
 		SemanticLookup: func(cfg config.Config, stateDir string, profile profileFunc) (func(ledger.Record) (float64, bool), string) {
 			return in.attachSemanticLookup(cfg, stateDir, profile)

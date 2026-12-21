@@ -703,6 +703,9 @@ func (e *env) publishDigest(ctx context.Context, app *App, date time.Time, loc *
 	if err := attachDigestTarget(&opts, targetSummary, recs, m); err != nil {
 		return published{}, err
 	}
+	if opts.Rank.BelowStaff == nil && e.stateDir != "" {
+		opts.Rank.BelowStaff = jobFactsBelowStaff(e.stateDir)
+	}
 	opts.Hydrate = func(r ledger.Record) (ledger.Record, bool) {
 		p, ok := storedPosting(app.Ledger, r)
 		if !ok {

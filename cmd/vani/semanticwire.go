@@ -1058,15 +1058,7 @@ func semanticRank(m *semantic.Matcher) func(ledger.Record) (float64, bool) {
 func digestOptions(cfg config.Config, stateDir string) (digest.Options, string) {
 	built := newRankContext(cfg, stateDir, nil, nil, rankContextOpts{IncludeSemantic: true})
 	return digest.Options{
-		Semantic:            built.rc.Semantic,
-		Rules:               built.rc.DropRules,
-		TitleRank:           built.rc.TitleRank,
-		KBMatch:             built.rc.KBMatch,
-		AgeNeutral:          built.rc.AgeNeutral,
-		HalfLifeDays:        built.rc.HalfLifeDays,
-		Weights:             built.rc.Weights,
-		EscalateBelowP:      built.rc.EscalateBelowP,
-		Manual:              built.rc.Manual,
+		Rank:                built.rc.Inputs(),
 		TopOpen:             cfg.DigestTopOpen(),
 		ExploreBelowFold:    cfg.DigestExploreBelowFold(),
 		ExploreDropped:      cfg.DigestExploreDropped(),
@@ -1080,10 +1072,10 @@ func digestOptions(cfg config.Config, stateDir string) (digest.Options, string) 
 
 // attachDigestTarget builds a boilerplate-stripped jobinsight.TargetMatcher
 // over the hydrated ledger records (filtered to jobview.InView("all", ...),
-// matching `vani jobs`) and populates opts.Target and opts.Hits. A blank
-// targetSummary or pre-populated opts.Hits leaves opts unchanged.
+// matching `vani jobs`) and populates opts.Rank.Target and opts.Rank.Hits. A
+// blank targetSummary or pre-populated opts.Rank.Hits leaves opts unchanged.
 func attachDigestTarget(opts *digest.Options, targetSummary string, recs []ledger.Record, m map[posting.Key]marks.Mark) error {
-	if opts.Hits != nil || track.Blank(targetSummary) {
+	if opts.Rank.Hits != nil || track.Blank(targetSummary) {
 		return nil
 	}
 	tm, err := jobinsight.NewTargetMatcher(nil, targetSummary, recs, func(r ledger.Record) bool {
@@ -1092,8 +1084,8 @@ func attachDigestTarget(opts *digest.Options, targetSummary string, recs []ledge
 	if err != nil {
 		return err
 	}
-	opts.Target = tm.HasTarget()
-	opts.Hits = tm.Hits
+	opts.Rank.Target = tm.HasTarget()
+	opts.Rank.Hits = tm.Hits
 	return nil
 }
 

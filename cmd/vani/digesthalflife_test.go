@@ -11,7 +11,7 @@ import (
 // stated at the seam rather than left to the zero value's fallback.
 func TestDigestOptionsCarryTheJobsHalfLife(t *testing.T) {
 	o, _ := digestOptions(config.Config{}, t.TempDir())
-	if o.HalfLifeDays != jobinsight.DefaultScoreHalfLifeDays {
-		t.Fatalf("digest half-life %v, want %v", o.HalfLifeDays, jobinsight.DefaultScoreHalfLifeDays)
+	if o.Rank.HalfLifeDays != jobinsight.DefaultScoreHalfLifeDays {
+		t.Fatalf("digest half-life %v, want %v", o.Rank.HalfLifeDays, jobinsight.DefaultScoreHalfLifeDays)
 	}
 }

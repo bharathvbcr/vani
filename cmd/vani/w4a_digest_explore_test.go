@@ -57,10 +57,15 @@ func w4aPublishExplore(t *testing.T, l *ledger.File, k posting.Key) (seen []stri
 	}
 	_, stateDir := setup(t)
 	e := &env{stateDir: stateDir, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
-	opts := digest.Options{ExploreDropped: 1, KBMatch: func(r ledger.Record) (jobinsight.Slot, bool) {
-		seen = append(seen, r.Posting.Description)
-		return jobinsight.Slot{}, false
-	}}
+	opts := digest.Options{
+		Rank: jobinsight.RankInputs{
+			KBMatch: func(r ledger.Record) (jobinsight.Slot, bool) {
+				seen = append(seen, r.Posting.Description)
+				return jobinsight.Slot{}, false
+			},
+		},
+		ExploreDropped: 1,
+	}
 	pub, err := e.publishDigest(context.Background(), &App{Ledger: l}, time.Date(2026, 10, 18, 16, 0, 0, 0, time.UTC), time.UTC, opts, "")
 	if err != nil || pub.path == "" {
 		t.Fatalf("publish: %v, path %q", err, pub.path)

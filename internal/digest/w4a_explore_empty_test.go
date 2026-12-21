@@ -17,10 +17,16 @@ func TestW4aExploreNeverScoresEvictedEmptyText(t *testing.T) {
 	d.BodyEvicted = true
 	d.Posting.Description = ""
 	var seen []string
-	o := Options{Rules: rules, ExploreDropped: 1, KBMatch: func(r ledger.Record) (jobinsight.Slot, bool) {
-		seen = append(seen, r.Posting.Description)
-		return jobinsight.Slot{}, false
-	}}
+	o := Options{
+		Rank: jobinsight.RankInputs{
+			DropRules: rules,
+			KBMatch: func(r ledger.Record) (jobinsight.Slot, bool) {
+				seen = append(seen, r.Posting.Description)
+				return jobinsight.Slot{}, false
+			},
+		},
+		ExploreDropped: 1,
+	}
 	_, _, shown := RenderShown([]ledger.Record{d}, nil, day, Counts{}, o)
 	if len(sectionKeys(shown, SectionExplore)) != 1 {
 		t.Fatalf("the evicted dropped role was not explored: %+v", shown)

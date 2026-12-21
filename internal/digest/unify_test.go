@@ -112,12 +112,14 @@ func TestDigestManualResolutionRendersEffectiveSlotsAndDropsWhyUnsure(t *testing
 		"seniority":   "senior",
 	}
 	opts := Options{
-		Manual: func(rec ledger.Record, slot string) (string, bool) {
-			if rec.Key != r.Key {
-				return "", false
-			}
-			v, ok := man[slot]
-			return v, ok
+		Rank: jobinsight.RankInputs{
+			Manual: func(rec ledger.Record, slot string) (string, bool) {
+				if rec.Key != r.Key {
+					return "", false
+				}
+				v, ok := man[slot]
+				return v, ok
+			},
 		},
 	}
 	md, _, shown := RenderShown([]ledger.Record{r}, nil, now, Counts{}, opts)
@@ -140,7 +142,9 @@ func TestDigestManualResolutionRendersEffectiveSlotsAndDropsWhyUnsure(t *testing
 
 	// Verify stale manual reading keeps Why unsure and falls back to primary slots.
 	mdStale, _, shownStale := RenderShown([]ledger.Record{r}, nil, now, Counts{}, Options{
-		Manual: func(ledger.Record, string) (string, bool) { return "", false },
+		Rank: jobinsight.RankInputs{
+			Manual: func(ledger.Record, string) (string, bool) { return "", false },
+		},
 	})
 	if !strings.Contains(mdStale, "- Why unsure:") || !strings.Contains(mdStale, "- work_mode: onsite") {
 		t.Errorf("stale manual must keep Why unsure and primary slots:\n%s", mdStale)

@@ -1,10 +1,14 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/expyears"
+	"github.com/bharathvbcr/Vani/internal/jobfacts"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
@@ -70,7 +74,11 @@ func newRankContext(cfg config.Config, stateDir string, all []ledger.Record, mk 
 	}
 	out.rc.HalfLifeDays = halfLife
 	out.rc.Target, out.rc.Hits = opts.Target, opts.Hits
-	out.rc.BelowStaff = opts.BelowStaff
+	if opts.BelowStaff != nil {
+		out.rc.BelowStaff = opts.BelowStaff
+	} else if stateDir != "" {
+		out.rc.BelowStaff = jobFactsBelowStaff(stateDir)
+	}
 
 	if opts.ConfigErr == nil {
 		profile := opts.Profile
@@ -119,6 +127,64 @@ func newRankContext(cfg config.Config, stateDir string, all []ledger.Record, mk 
 	}
 
 	return out
+}
+
+// jobFactsBelowStaff returns a jobinsight.RankContext.BelowStaff lookup backed
+// by the persisted jobfacts store in stateDir. Resident records read their own
+// description directly; evicted records lazily open the jobfacts store and
+// ledger reader once to look up stored StaffLevel by body fingerprint.
+func jobFactsBelowStaff(stateDir string) func(ledger.Record) (string, bool) {
+	if stateDir == "" {
+		return nil
+	}
+	var (
+		once  sync.Once
+		store *jobfacts.Store
+		fps   map[posting.Key][16]byte
+	)
+	load := func() {
+		v, err := jobinsight.Default()
+		if err != nil {
+			return
+		}
+		s := jobfacts.Open(filepath.Join(stateDir, "readmodel", "jobfacts"), jobfacts.Version(v))
+		if s.Len() == 0 {
+			return
+		}
+		rd, err := ledger.OpenReader(filepath.Join(stateDir, "ledger"), ledger.ReaderOptions{
+			Checkpoint: filepath.Join(stateDir, "readmodel", "ledger.ckpt"),
+		})
+		if err != nil {
+			return
+		}
+		defer rd.Close()
+		snap := rd.Snapshot()
+		m := make(map[posting.Key][16]byte, len(snap.Records))
+		for _, rec := range snap.Records {
+			if fp, ok := rd.BodyFP(rec.Key); ok {
+				m[rec.Key] = fp
+			}
+		}
+		store = s
+		fps = m
+	}
+	return func(r ledger.Record) (string, bool) {
+		if !r.BodyEvicted {
+			return expyears.BelowStaff(r.Posting.Description)
+		}
+		once.Do(load)
+		if store == nil {
+			return "", false
+		}
+		fp, ok := fps[r.Key]
+		if !ok {
+			return "", false
+		}
+		if f, ok := store.Get(r.Key, jobfacts.InputOf(r.Posting, fp)); ok {
+			return f.StaffLevel, f.StaffLevel != ""
+		}
+		return "", false
+	}
 }
 
 // readMarksForRanking loads the owner's marks once for a pipeline ranking
