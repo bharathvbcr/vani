@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/eval/scorecard"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -324,6 +325,11 @@ func TestNearDupLedgerReplayEval(t *testing.T) {
 		if err := os.WriteFile(summaryPath, []byte(md), 0o644); err != nil {
 			t.Fatalf("write summary %s: %v", summaryPath, err)
 		}
+	}
+
+	dedupSC := buildDedupScorecard(baseline, res.Metrics)
+	if _, err := scorecard.ExportFromEnv(dedupSC); err != nil {
+		t.Fatalf("scorecard.ExportFromEnv: %v", err)
 	}
 
 	if !diff.Passed {

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/bharathvbcr/Vani/internal/eval/harness"
+	"github.com/bharathvbcr/Vani/internal/eval/scorecard"
 )
 
 const offlineSuitePath = "testdata/offline_suite.json"
@@ -21,6 +22,9 @@ func TestOfflineEvalHarnessGate(t *testing.T) {
 	}
 
 	t.Log("\n" + sc.Markdown())
+	if _, err := scorecard.ExportFromEnv(sc); err != nil {
+		t.Fatalf("scorecard.ExportFromEnv: %v", err)
+	}
 
 	if sc.Wire.ExternalRequests != 0 {
 		t.Errorf("Wire.ExternalRequests = %d, want 0 (must never contact external hosts)", sc.Wire.ExternalRequests)

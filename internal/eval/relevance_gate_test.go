@@ -20,6 +20,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/digest"
 	"github.com/bharathvbcr/Vani/internal/eval"
+	"github.com/bharathvbcr/Vani/internal/eval/scorecard"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
@@ -547,11 +548,22 @@ func TestDigestRelevanceGate(t *testing.T) {
 			t.Fatalf("eval.BuildRelevance judged = %d, want %d", rel.Judged, len(fx.Postings))
 		}
 
+		sc := scorecard.Scorecard{SuiteName: "digest_relevance"}
 		for _, ord := range orderings {
 			m, err := measureOrdering(rel, ord.Name, ord.Keys, grades)
 			if err != nil {
 				t.Fatalf("measureOrdering(%s): %v", ord.Name, err)
 			}
+			sc.Stages = append(sc.Stages, scorecard.StageResult{
+				Name: ord.Name,
+				Metrics: []scorecard.MetricResult{
+					scorecard.NewFloorMetric(ord.Name, "precision_at_5", m.P5, digestRelevanceFloors.P5, ""),
+					scorecard.NewFloorMetric(ord.Name, "precision_at_10", m.P10, digestRelevanceFloors.P10, ""),
+					scorecard.NewFloorMetric(ord.Name, "precision_at_20", m.P20, digestRelevanceFloors.P20, ""),
+					scorecard.NewFloorMetric(ord.Name, "ndcg_at_10", m.NDCG10, digestRelevanceFloors.NDCG10, ""),
+					scorecard.NewFloorMetric(ord.Name, "ndcg_at_20", m.NDCG20, digestRelevanceFloors.NDCG20, ""),
+				},
+			})
 			t.Logf("%-20s P@5=%.3f (floor %.2f) P@10=%.3f (floor %.2f) P@20=%.3f (floor %.2f) NDCG@10=%.4f (floor %.2f) NDCG@20=%.4f (floor %.2f)",
 				ord.Name, m.P5, digestRelevanceFloors.P5, m.P10, digestRelevanceFloors.P10,
 				m.P20, digestRelevanceFloors.P20, m.NDCG10, digestRelevanceFloors.NDCG10,
@@ -559,6 +571,10 @@ func TestDigestRelevanceGate(t *testing.T) {
 			for _, f := range checkRelevanceFloors(ord.Name, m, digestRelevanceFloors) {
 				t.Errorf("FAIL %s", f)
 			}
+		}
+		sc.Finalize()
+		if _, err := scorecard.ExportFromEnv(sc); err != nil {
+			t.Fatalf("scorecard.ExportFromEnv: %v", err)
 		}
 
 		// Verify determinism on repeated RenderShown + BuildRelevance calls.

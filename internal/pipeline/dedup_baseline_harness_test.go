@@ -7,6 +7,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/bharathvbcr/Vani/internal/eval/scorecard"
 )
 
 const (
@@ -588,4 +590,94 @@ func FormatDedupDiffMarkdown(diff DedupBaselineDiff) string {
 		}
 	}
 	return b.String()
+}
+
+// buildDedupScorecard converts dedup replay evaluation metrics into the shared
+// scorecard.Scorecard schema for CI export and base-versus-head diffing.
+func buildDedupScorecard(baseline DedupEvalBaseline, current DedupEvalMetrics) scorecard.Scorecard {
+	tol := baseline.Tolerances
+	baseOverall := baseline.Metrics.Overall
+
+	stages := []scorecard.StageResult{
+		{
+			Name: "overall",
+			Metrics: []scorecard.MetricResult{
+				scorecard.NewFloorMetric("overall", "precision", current.Overall.Precision, baseOverall.Precision-tol.PrecisionDrop, ""),
+				scorecard.NewFloorMetric("overall", "recall", current.Overall.Recall, baseOverall.Recall-tol.RecallDrop, ""),
+				scorecard.NewFloorMetric("overall", "f1", current.Overall.F1, baseOverall.F1-tol.F1Drop, ""),
+				scorecard.NewCeilingMetric("overall", "false_merge_rate", current.Overall.FalseMergeRate, baseOverall.FalseMergeRate+tol.FalseMergeRateIncrease, ""),
+				scorecard.NewFloorMetric("overall", "survivor_accuracy", current.SurvivorAccuracy, baseline.Metrics.SurvivorAccuracy-tol.SurvivorAccuracyDrop, ""),
+				scorecard.NewFloorMetric("overall", "lifecycle_accuracy", current.LifecycleAccuracy, baseline.Metrics.LifecycleAccuracy-tol.LifecycleAccuracyDrop, ""),
+			},
+		},
+	}
+
+	if current.Ingest != nil {
+		var baseIngest DedupStageMetrics
+		if baseline.Metrics.Ingest != nil {
+			baseIngest = *baseline.Metrics.Ingest
+		}
+		stages = append(stages, scorecard.StageResult{
+			Name: "ingest",
+			Metrics: []scorecard.MetricResult{
+				scorecard.NewFloorMetric("ingest", "precision", current.Ingest.Overall.Precision, baseIngest.Overall.Precision-tol.PrecisionDrop, ""),
+				scorecard.NewFloorMetric("ingest", "recall", current.Ingest.Overall.Recall, baseIngest.Overall.Recall-tol.RecallDrop, ""),
+				scorecard.NewFloorMetric("ingest", "f1", current.Ingest.Overall.F1, baseIngest.Overall.F1-tol.F1Drop, ""),
+				scorecard.NewCeilingMetric("ingest", "false_merge_rate", current.Ingest.Overall.FalseMergeRate, baseIngest.Overall.FalseMergeRate+tol.FalseMergeRateIncrease, ""),
+				scorecard.NewFloorMetric("ingest", "survivor_accuracy", current.Ingest.SurvivorAccuracy, baseIngest.SurvivorAccuracy-tol.SurvivorAccuracyDrop, ""),
+			},
+		})
+	}
+
+	if len(current.Categories) > 0 {
+		worstF1 := math.Inf(1)
+		worstF1Cat := ""
+		maxFM := -1.0
+		maxFMCat := ""
+		worstSurv := math.Inf(1)
+		worstSurvCat := ""
+		worstLife := math.Inf(1)
+		worstLifeCat := ""
+
+		cats := make([]string, 0, len(current.Categories))
+		for c := range current.Categories {
+			cats = append(cats, c)
+		}
+		slices.Sort(cats)
+		for _, c := range cats {
+			cm := current.Categories[c]
+			if cm.F1 < worstF1 {
+				worstF1 = cm.F1
+				worstF1Cat = c
+			}
+			if cm.FalseMergeRate > maxFM {
+				maxFM = cm.FalseMergeRate
+				maxFMCat = c
+			}
+			if cm.SurvivorAccuracy < worstSurv {
+				worstSurv = cm.SurvivorAccuracy
+				worstSurvCat = c
+			}
+			if cm.LifecycleAccuracy < worstLife {
+				worstLife = cm.LifecycleAccuracy
+				worstLifeCat = c
+			}
+		}
+		stages = append(stages, scorecard.StageResult{
+			Name: "categories",
+			Metrics: []scorecard.MetricResult{
+				scorecard.NewFloorMetric("categories", "worst_category_f1", worstF1, 1.0-tol.F1Drop, worstF1Cat),
+				scorecard.NewCeilingMetric("categories", "max_category_false_merge_rate", maxFM, tol.FalseMergeRateIncrease, maxFMCat),
+				scorecard.NewFloorMetric("categories", "worst_category_survivor_accuracy", worstSurv, 1.0-tol.SurvivorAccuracyDrop, worstSurvCat),
+				scorecard.NewFloorMetric("categories", "worst_category_lifecycle_accuracy", worstLife, 1.0-tol.LifecycleAccuracyDrop, worstLifeCat),
+			},
+		})
+	}
+
+	sc := scorecard.Scorecard{
+		SuiteName: "dedup_replay",
+		Stages:    stages,
+	}
+	sc.Finalize()
+	return sc
 }

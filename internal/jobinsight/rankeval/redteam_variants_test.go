@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/eval/scorecard"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 )
 
@@ -388,6 +389,7 @@ func TestRedTeamDefaultWeightsGate(t *testing.T) {
 
 	worstName := ""
 	worstVal := math.Inf(1)
+	variantMetrics := make([]scorecard.MetricResult, 0, len(rtVariants))
 	for vi, v := range rtVariants {
 		sc := dc.per[vi]
 		if math.IsNaN(sc) || math.IsInf(sc, 0) {
@@ -397,11 +399,33 @@ func TestRedTeamDefaultWeightsGate(t *testing.T) {
 			worstVal = sc
 			worstName = v.name
 		}
+		variantMetrics = append(variantMetrics, scorecard.NewFloorMetric("variants", v.name, sc, rtDefaultMinWorstNDCG10, ""))
 		t.Logf("  %-24s ndcg@10 = %.4f", v.name, sc)
 	}
 	elapsed := time.Since(start)
 	t.Logf("DEFAULT mean=%.4f (floor=%.4f) worst=%.4f [%s] (floor=%.4f) seeds=%d elapsed=%s",
 		dc.mean, rtDefaultMinMeanNDCG10, dc.min, worstName, rtDefaultMinWorstNDCG10, rtSeeds, elapsed.Round(time.Millisecond))
+
+	sc := scorecard.Scorecard{
+		SuiteName: "redteam_default_weights",
+		Stages: []scorecard.StageResult{
+			{
+				Name: "summary",
+				Metrics: []scorecard.MetricResult{
+					scorecard.NewFloorMetric("summary", "mean_ndcg_at_10", dc.mean, rtDefaultMinMeanNDCG10, ""),
+					scorecard.NewFloorMetric("summary", "worst_ndcg_at_10", dc.min, rtDefaultMinWorstNDCG10, worstName),
+				},
+			},
+			{
+				Name:    "variants",
+				Metrics: variantMetrics,
+			},
+		},
+	}
+	sc.Finalize()
+	if _, err := scorecard.ExportFromEnv(sc); err != nil {
+		t.Fatalf("scorecard.ExportFromEnv: %v", err)
+	}
 
 	if dc.mean < rtDefaultMinMeanNDCG10 {
 		t.Errorf("red-team mean NDCG@10 = %.4f, below floor %.4f (delta %.4f)",

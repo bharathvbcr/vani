@@ -113,3 +113,121 @@ jobs:
         run: |
           grep -h -B 25 -A 5 -E '^\s*--- FAIL|^panic:|WARNING: DATA RACE' tmp/test-runs/latest/go*.log || true
           tail -n 20 tmp/test-runs/latest/go*.log || true
+
+  eval-scorecards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      VANI_NO_KEYCHAIN: "1"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Bootstrap Go workspace siblings
+        run: scripts/bootstrap.sh --no-init --no-build
+
+      - name: Detect ranking changes on pull request
+        id: redteam_scope
+        if: github.event_name == 'pull_request'
+        run: |
+          if git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD" | grep -qE '^(internal/jobinsight/|internal/rankfit/|internal/digest/|internal/eval/|\.github/workflows/go-quality\.yml)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Export offline eval scorecards (head)
+        id: head_eval
+        run: |
+          mkdir -p /tmp/eval-scorecards/head
+          head_rc=0
+          VANI_EVAL_JSON_OUT=/tmp/eval-scorecards/head VANI_EVAL_MD_OUT=/tmp/eval-scorecards/head \
+            go test -count=1 -timeout 5m -run '^(TestOfflineEvalHarnessGate|TestDigestRelevanceGate)$' ./internal/eval || head_rc=1
+          VANI_EVAL_JSON_OUT=/tmp/eval-scorecards/head VANI_EVAL_MD_OUT=/tmp/eval-scorecards/head \
+            go test -count=1 -timeout 5m -run '^TestRedTeamDefaultWeightsGate$' ./internal/jobinsight/rankeval || head_rc=1
+          VANI_EVAL_JSON_OUT=/tmp/eval-scorecards/head VANI_EVAL_MD_OUT=/tmp/eval-scorecards/head \
+            go test -count=1 -timeout 5m -run '^TestNearDupLedgerReplayEval$' ./internal/pipeline || head_rc=1
+          echo "rc=$head_rc" >> "$GITHUB_OUTPUT"
+
+      - name: Export offline eval scorecards (PR base)
+        if: github.event_name == 'pull_request'
+        run: |
+          mkdir -p /tmp/eval-scorecards/base
+          BASE_WT="/tmp/eval-base-worktree"
+          cleanup() {
+            git worktree remove --force "$BASE_WT" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          git worktree add --detach "$BASE_WT" "${{ github.event.pull_request.base.sha }}"
+          cp go.work "$BASE_WT/go.work"
+          (
+            cd "$BASE_WT"
+            VANI_EVAL_JSON_OUT=/tmp/eval-scorecards/base VANI_EVAL_MD_OUT=/tmp/eval-scorecards/base \
+              go test -count=1 -timeout 5m -run '^(TestOfflineEvalHarnessGate|TestDigestRelevanceGate)$' ./internal/eval
+            VANI_EVAL_JSON_OUT=/tmp/eval-scorecards/base VANI_EVAL_MD_OUT=/tmp/eval-scorecards/base \
+              go test -count=1 -timeout 5m -run '^TestRedTeamDefaultWeightsGate$' ./internal/jobinsight/rankeval
+            VANI_EVAL_JSON_OUT=/tmp/eval-scorecards/base VANI_EVAL_MD_OUT=/tmp/eval-scorecards/base \
+              go test -count=1 -timeout 5m -run '^TestNearDupLedgerReplayEval$' ./internal/pipeline
+          )
+
+      - name: Diff PR head vs base scorecards
+        if: github.event_name == 'pull_request'
+        run: |
+          diff_rc=0
+          go run ./cmd/eval-diff \
+            --base /tmp/eval-scorecards/base \
+            --head /tmp/eval-scorecards/head \
+            --base-ref "${{ github.event.pull_request.base.sha }}" \
+            --head-ref "${{ github.event.pull_request.head.sha }}" \
+            --md-out /tmp/eval-scorecards/summary.md \
+            --json-out /tmp/eval-scorecards/diff.json || diff_rc=1
+          if [ "${{ steps.head_eval.outputs.rc }}" != "0" ] || [ "$diff_rc" != "0" ]; then
+            exit 1
+          fi
+
+      - name: Render single-commit scorecards (main / nightly / dispatch)
+        if: github.event_name != 'pull_request'
+        run: |
+          diff_rc=0
+          go run ./cmd/eval-diff \
+            --head /tmp/eval-scorecards/head \
+            --head-ref "${{ github.sha }}" \
+            --md-out /tmp/eval-scorecards/summary.md || diff_rc=1
+          if [ "${{ steps.head_eval.outputs.rc }}" != "0" ] || [ "$diff_rc" != "0" ]; then
+            exit 1
+          fi
+
+      - name: Run TestRedTeamVariants (VANI_RANK_REDTEAM=1)
+        if: github.event_name != 'pull_request' || steps.redteam_scope.outputs.run == 'true'
+        run: |
+          set -o pipefail
+          out=$(VANI_RANK_REDTEAM=1 go test -v -count=1 -timeout 10m -run '^TestRedTeamVariants$' ./internal/jobinsight/rankeval 2>&1)
+          echo "$out"
+          if echo "$out" | grep -q -- '--- SKIP'; then
+            echo "TestRedTeamVariants was unexpectedly skipped" >&2
+            exit 1
+          fi
+
+      - name: Publish offline eval scorecard summary
+        if: always()
+        run: |
+          if [ -f /tmp/eval-scorecards/summary.md ]; then
+            cat /tmp/eval-scorecards/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload offline eval scorecard artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: offline-eval-scorecards
+          path: /tmp/eval-scorecards
+          if-no-files-found: ignore
+          retention-days: 14
