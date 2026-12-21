@@ -24,9 +24,13 @@ type recInfo struct {
 	urls []string
 	// last is the record's last event time (clockEvidence).
 	last time.Time
-	// reqs are the record's requisition ids (requisitionIDs): what a record
-	// under another ATS must share with it to be the same job.
-	reqs []string
+	// reqs are the record's classified requisition ids (classifyRequisitions):
+	// what a record under another ATS must share or not conflict with to be
+	// the same job.
+	reqs classifiedRequisitions
+	// board is the canonical job-board name (boardOfPosting); "" for employer
+	// records.
+	board string
 	// dupOf is the survivor key when status is Duplicate, else "".
 	dupOf posting.Key
 	// sourceHost is Posting.SourceHost for scraped Page postings.
@@ -73,7 +77,8 @@ type ledgerIndex struct {
 }
 
 func infoOf(r ledger.Record) recInfo {
-	in := recInfo{status: r.Status, weak: weakKey(r.Key), firstSeen: r.FirstSeen, urls: urlKeys(r.Posting), last: r.LastEvent, reqs: requisitionIDs(r.Key, r.Posting), sourceHost: r.Posting.SourceHost, countries: postingCountries(r.Posting)}
+	_, board := boardOfPosting(r.Key, r.Posting.SourceHost)
+	in := recInfo{status: r.Status, weak: weakKey(r.Key), firstSeen: r.FirstSeen, urls: urlKeys(r.Posting), last: r.LastEvent, reqs: classifyRequisitions(r.Key, r.Posting), board: board, sourceHost: r.Posting.SourceHost, countries: postingCountries(r.Posting)}
 	if r.Status == posting.Duplicate {
 		in.dupOf = posting.Key(r.Annotations[DuplicateOfKey])
 	}

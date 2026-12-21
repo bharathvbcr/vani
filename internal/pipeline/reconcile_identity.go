@@ -401,10 +401,8 @@ func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posti
 	if found == "" {
 		return "", false
 	}
-	// Exact-URL matching intentionally checks the full requisitionIDs union
-	// rather than provenance-filtered lexical requisitions: on a shared
-	// normalized URL, any disjoint job-naming parameter names a distinct listing.
-	if conflictingRequisitions(requisitionIDs(p.Key, p), idx.info[found].reqs) {
+	_, pBoard := boardOfPosting(p.Key, p.SourceHost)
+	if conflictingClassifiedRequisitions(classifyRequisitions(p.Key, p), pBoard, idx.info[found].reqs, idx.info[found].board) {
 		return "", false
 	}
 	return found, true
@@ -450,7 +448,8 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 	}
 	var cands []posting.Key
 	added := map[posting.Key]bool{}
-	pReqs := requisitionIDs(p.Key, p)
+	pReqs := classifyRequisitions(p.Key, p)
+	_, pBoard := boardOfPosting(p.Key, p.SourceHost)
 	pCountries := postingCountries(p)
 	for _, u := range urlKeys(p) {
 		var urlCands []posting.Key
@@ -471,10 +470,8 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 				break
 			}
 			// A record naming a different requisition is another job at
-			// the same link, as in urlClaim: it is never p's copy. Like
-			// urlClaim, this exact-URL check intentionally compares the full
-			// requisitionIDs union rather than lexical provenance.
-			if conflictingRequisitions(pReqs, in.reqs) {
+			// the same link, as in urlClaim: it is never p's copy.
+			if conflictingClassifiedRequisitions(pReqs, pBoard, in.reqs, in.board) {
 				continue
 			}
 			urlCands = append(urlCands, k)
@@ -527,7 +524,7 @@ func crossCandidates(p posting.Posting, idx *ledgerIndex) []posting.Key {
 	}
 	var out []posting.Key
 	for _, k := range idx.ats[fk] {
-		if k != p.Key && k.ATS() != p.Key.ATS() && !closed(idx.info[k].status) && sharesRequisition(reqs, idx.info[k].reqs) {
+		if k != p.Key && k.ATS() != p.Key.ATS() && !closed(idx.info[k].status) && sharesRequisition(reqs, idx.info[k].reqs.all) {
 			out = append(out, k)
 		}
 	}

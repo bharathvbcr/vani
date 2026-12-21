@@ -587,47 +587,22 @@ func conflictingModes(a, b *dupRec) bool {
 	return workModesConflict(a.workModes(), b.workModes())
 }
 
+// classifiedReqs returns d's cached provenance-split requisition IDs.
+func (d *dupRec) classifiedReqs() classifiedRequisitions {
+	return classifiedRequisitions{
+		auth:       d.reqsAuth,
+		strong:     d.reqsStrong,
+		link:       d.reqsLink,
+		boardLocal: d.reqsBoard,
+		all:        d.reqs,
+	}
+}
+
 // conflictingLexicalRequisitions reports whether postings a and b carry
-// disjoint comparable requisition IDs that block a lexical Duplicate fold:
-//
-//   - Disjoint strong requisition IDs (reqsStrong: a key's requisition or a
-//     req_id parameter) always conflict across every tier.
-//   - Shared authoritative requisition IDs (reqsAuth) prove the same employer
-//     requisition and never conflict, even when board-local listing IDs differ.
-//   - Disjoint careers-site job numbers (reqsLink) conflict with each other,
-//     never with a strong ID: a careers site's ?job_id= is its own number, not
-//     the requisition a key carries.
-//   - For same-source job-board pairs (both tierJobBoard on the same canonical
-//     job board), disjoint board-local query-parameter IDs (reqsBoard) also
-//     conflict.
-//   - For cross-tier (job board onto employer) and cross-board pairs,
-//     board-local query-parameter IDs are ignored so board-internal job numbers
-//     do not block valid deduplication.
-//
-// This intentionally differs from exact-URL conflict checks in
-// reconcile_identity.go (urlClaim, markURLTwins) and exactIdentityCandidates,
-// which continue to run conflictingRequisitions over the full requisitionIDs
-// union (a.reqs, b.reqs) because two records sharing an exact normalized URL
-// with disjoint job-naming parameters are distinct listings.
+// disjoint comparable requisition IDs via the shared provenance-aware helper
+// conflictingClassifiedRequisitions.
 func conflictingLexicalRequisitions(a, b *dupRec) bool {
-	if conflictingRequisitions(a.reqsStrong, b.reqsStrong) {
-		return true
-	}
-	if sharesRequisition(a.reqsAuth, b.reqsAuth) {
-		return false
-	}
-	// A careers site's job number is weighed only against another link's
-	// job number, never against a key's or req_id requisition.
-	if conflictingRequisitions(a.reqsLink, b.reqsLink) {
-		return true
-	}
-	if a.tier == tierJobBoard && b.tier == tierJobBoard {
-		ba, bb := a.boardName(), b.boardName()
-		if ba != "" && ba == bb && conflictingRequisitions(a.reqsBoard, b.reqsBoard) {
-			return true
-		}
-	}
-	return false
+	return conflictingClassifiedRequisitions(a.classifiedReqs(), a.boardName(), b.classifiedReqs(), b.boardName())
 }
 
 // NearDupDescription returns the canonical description text used for
@@ -2293,7 +2268,7 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]dupMatch, 
 	}
 	if !urlAmbiguous && urlMatch >= 0 {
 		b := d.recs[urlMatch]
-		if !conflictingRequisitions(a.reqs, b.reqs) && !crossCountryConflict(a.place(), b.place()) {
+		if !conflictingClassifiedRequisitions(a.classifiedReqs(), a.boardName(), b.classifiedReqs(), b.boardName()) && !crossCountryConflict(a.place(), b.place()) {
 			addExact(urlMatch)
 		}
 	}
