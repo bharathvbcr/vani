@@ -1253,6 +1253,8 @@ export interface PanelOptions {
   onReview: () => void;
   onAdvance?: () => void;
   onUndo: () => void;
+  onFillContinue?: () => void;
+  onStopFlow?: () => void;
   onMinimize?: (minimized: boolean) => void;
   onClose: () => void;
   board?: BoardOptions;
@@ -1280,6 +1282,8 @@ export interface PanelHandle {
   suggest: HTMLButtonElement;
   review: HTMLButtonElement;
   advance: HTMLButtonElement;
+  fillContinue: HTMLButtonElement;
+  stopFlow: HTMLButtonElement;
   undo: HTMLButtonElement;
   minimize: HTMLButtonElement;
   close: HTMLButtonElement;
@@ -1290,6 +1294,7 @@ export interface PanelHandle {
   setAdvance(visible: boolean, label?: string): void;
   setMinimized(min: boolean): void;
   setBusy(busy: boolean): void;
+  setMultiStep(state: { available: boolean; running: boolean }): void;
   setPortal(portal: { text: string; tone?: BadgeTone } | null): void;
 }
 
@@ -1371,13 +1376,23 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   setHidden(advance, true);
   const row2 = make(doc, "div", "row");
   row2.append(suggest, review, advance);
-  body.append(status, row1, row2);
+  const fillContinue = button(doc, "sm primary", "Fill & Continue", o.onFillContinue ?? (() => {}), trusted);
+  fillContinue.setAttribute("title", "Fill this step and advance automatically until a halt condition or final Submit");
+  const stopFlow = button(doc, "sm danger", "Stop", o.onStopFlow ?? (() => {}), trusted);
+  stopFlow.setAttribute("title", "Stop the active multi-step flow immediately");
+  setHidden(fillContinue, true);
+  setHidden(stopFlow, true);
+  const flowRow = make(doc, "div", "row");
+  flowRow.append(fillContinue, stopFlow);
+  setHidden(flowRow, true);
+  body.append(status, row1, flowRow, row2);
 
   const board = o.board ? boardCard(doc, o.board) : null;
   if (board) body.append(board.el);
   el.append(head, body);
 
-  const actionButtons = [fill, quickFill, save, clear, suggest, review, advance];
+  // stopFlow is intentionally omitted from actionButtons so the user can always cancel while busy.
+  const actionButtons = [fill, quickFill, fillContinue, save, clear, suggest, review, advance];
   let minimized = false;
   const setMinimized = (m: boolean): void => {
     minimized = m;
@@ -1412,7 +1427,7 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   });
 
   const handle: PanelHandle = {
-    el, dragHandle, move, fill, quickFill, save, clear, suggest, review, advance, undo, minimize: min, close, board,
+    el, dragHandle, move, fill, quickFill, save, clear, suggest, review, advance, fillContinue, stopFlow, undo, minimize: min, close, board,
     setStatus(m, s) {
       main.textContent = clip(m);
       subText.textContent = clip(s ?? "");
@@ -1428,6 +1443,13 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
         if (busy) b.setAttribute("disabled", "");
         else b.removeAttribute("disabled");
       }
+    },
+    setMultiStep(state) {
+      const showFillContinue = state.available && !state.running;
+      const showStop = state.running;
+      setHidden(fillContinue, !showFillContinue);
+      setHidden(stopFlow, !showStop);
+      setHidden(flowRow, !showFillContinue && !showStop);
     },
     setPortal(p) {
       portalSlot.textContent = "";

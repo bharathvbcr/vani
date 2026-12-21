@@ -96,6 +96,7 @@ describe("adversarial: sender shapes", () => {
     jobRow: { url: own }, jobKey: { url: own }, bootContent: {}, frameReady: {}, resumeGet: { url: own }, resumePreview: {},
     resumeShow: { name: "R.pdf", pdf: pdfOf(32) }, attachResume: { name: "R.pdf", pdf: pdfOf(32), pickedAt: "" },
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
+    flowStart: {}, flowStop: {}, flowStatus: {}, flowStepChanged: { stepSignature: "https://a.example/|1/3|2:text:first" },
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
     signInStatus: {}, signInFill: {},

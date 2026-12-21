@@ -220,6 +220,14 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
     ((r as { ok?: unknown }).ok === true || typeof (r as { error?: unknown }).error === "string"),
   attachResume: isFillReply,
   resumeNoted: r => typeof r === "object" && r !== null && "shown" in r,
+  flowEvaluate: r => typeof r === "object" && r !== null
+    && typeof (r as { missedCount?: unknown }).missedCount === "number"
+    && typeof (r as { fileMissing?: unknown }).fileMissing === "boolean"
+    && typeof (r as { hasFinalSubmit?: unknown }).hasFinalSubmit === "boolean"
+    && typeof (r as { advanceCount?: unknown }).advanceCount === "number"
+    && typeof (r as { stepSignature?: unknown }).stepSignature === "string",
+  flowAdvance: r => typeof r === "object" && r !== null && typeof (r as { clicked?: unknown }).clicked === "boolean",
+  flowSync: r => typeof r === "object" && r !== null && "ok" in r,
 };
 
 export interface ToFramesOptions {
@@ -717,6 +725,12 @@ export interface ContentHandlers {
   fillBusy?(): void;
   /** A press was refused elsewhere while a fill runs: true when this frame is filling and said so. */
   stillFilling?(): boolean;
+  /** Evaluate this frame for a multi-step flow step. */
+  flowEvaluate?(flowId: string): Promise<unknown> | unknown;
+  /** Click the verified non-submit advance control and begin watching for SPA transition. */
+  flowAdvance?(msg: Extract<ToContent, { type: "flowAdvance" }>): Promise<unknown> | unknown;
+  /** Sync multi-step flow status/halt notice to this frame's dock. */
+  flowSync?(msg: Extract<ToContent, { type: "flowSync" }>): void;
 }
 
 type Listener = (msg: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void) => boolean;
@@ -807,6 +821,23 @@ export function contentListener(h: ContentHandlers): Listener {
       if (!name || !h.resumeNoted) { sendResponse({ shown: false }); return false; }
       h.resumeNoted(name);
       sendResponse({ shown: true });
+      return false;
+    }
+    if (msg.type === "flowEvaluate") {
+      void Promise.resolve()
+        .then(() => h.flowEvaluate ? h.flowEvaluate(msg.flowId) : { error: "This frame cannot evaluate multi-step flow." })
+        .then(sendResponse, (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e) }));
+      return true;
+    }
+    if (msg.type === "flowAdvance") {
+      void Promise.resolve()
+        .then(() => h.flowAdvance ? h.flowAdvance(msg) : { clicked: false, reason: "no_advance_button" })
+        .then(sendResponse, (e: unknown) => sendResponse({ clicked: false, error: e instanceof Error ? e.message : String(e) }));
+      return true;
+    }
+    if (msg.type === "flowSync") {
+      try { h.flowSync?.(msg); } catch { /* sync error never fails delivery */ }
+      sendResponse({ ok: true });
       return false;
     }
     if (msg.type === "submitPage") {

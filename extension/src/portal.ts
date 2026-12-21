@@ -301,8 +301,8 @@ export function detectPortal(
       isMultiStep: true,
       stepInfo,
       tips: [
-        "Workday forms are multi-step: Vani adapts and re-checks every page as you click Next.",
-        "Check each section accordion before clicking Continue.",
+        "Workday forms are multi-step: click Fill & Continue to fill and advance automatically until a halt condition or the final Submit step.",
+        "Vani never clicks final Submit automatically; review the final page and submit manually.",
         "Resume and Experience fields often populate automatically on later steps.",
       ],
     };
