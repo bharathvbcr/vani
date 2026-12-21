@@ -45,6 +45,12 @@ import (
 // ingestInput is where `vani jobs ingest` reads its request. Tests replace it.
 var ingestInput io.Reader = os.Stdin
 
+// Test seams for deterministic concurrency verification in ingest.
+var (
+	ingestLoadOwnerIdentity = loadOwnerIdentity
+	ingestBeforeInboxWrite  func()
+)
+
 // Values of the output's "search.status" and "analysis".
 const (
 	searchAdded        = "added"
@@ -136,7 +142,7 @@ func (e *env) ingest() (*ingestJSON, error) {
 		return nil, fmt.Errorf("jobs ingest: read config for owner identity: %w", cfgErr)
 	}
 	identCtx, identCancel, identStore := resolveOwnerIdentityStore(ctx)
-	ident, err := loadOwnerIdentity(identCtx, cfg, e.stateDir, identStore)
+	ident, err := ingestLoadOwnerIdentity(identCtx, cfg, e.stateDir, identStore)
 	identCancel()
 	if err != nil {
 		return nil, fmt.Errorf("jobs ingest: load owner identity: %w", err)
@@ -172,8 +178,36 @@ func (e *env) ingest() (*ingestJSON, error) {
 	token := scrapeToken(host)
 
 	held, heldBy := sources.Board{}, 0
+	var wl []sources.Board
 	if req.SaveSearch {
-		held, heldBy = heldPageBoard(cfg.Watchlist, rawPage, req.Page.URL)
+		wl, err = ingestWatchlist(e.configPath)
+		if err != nil {
+			return nil, fmt.Errorf("jobs ingest: read config for watchlist: %w", err)
+		}
+		held, heldBy = heldPageBoard(wl, rawPage, req.Page.URL)
+	}
+	saveNonHeld := func(curWL []sources.Board) {
+		if searchCut && searchCutChangesBoard(rawPage, req.Page.URL, jobs, company, curWL) {
+			// The scrub dropped a page parameter the selected adapter would
+			// keep, for its value (it named the owner or held a contact). The
+			// search left is not the one the user chose to save, so it is not
+			// scheduled; the jobs still queue. A tracker, credential, or
+			// parameter the adapter ignores does not count.
+			out.Search = ingestSearchJSON{Status: searchInvalid, Reason: "the page's search named the owner or held a contact, and was cut to keep it out of the config; the cut search is not the one chosen, so it is not saved"}
+			return
+		}
+		res, board, err := e.saveSearch(req.Page, jobs, company)
+		if err != nil {
+			// The jobs were validated and queueing needs no config: only the
+			// search failed, and the reply says so.
+			fmt.Fprintf(e.stderr, "vani: search not saved: %v\n", err)
+			res, board = ingestSearchJSON{Status: searchError, Reason: err.Error()}, sources.Board{}
+		}
+		out.Search = res
+		if board.ATS == posting.Page && (res.Status == searchAdded || res.Status == searchExists) &&
+			board.URL != "" && board.URL == scrubPageURL(req.Page.URL) {
+			token = strings.ToLower(board.Token)
+		}
 	}
 	switch {
 	case heldBy > 1:
@@ -192,26 +226,8 @@ func (e *env) ingest() (*ingestJSON, error) {
 		token = strings.ToLower(held.Token)
 		out.Search = ingestSearchJSON{Status: searchExists, ATS: held.ATS, Token: held.Token, Company: held.Company,
 			Reason: "this page is already a saved search; the scrub changed its URL, so its jobs fold under that board and nothing new is saved"}
-	case req.SaveSearch && searchCut:
-		// The scrub dropped a page parameter the saved board would keep, for
-		// its value (it named the owner or held a contact). The search left is
-		// not the one the user chose to save, so it is not scheduled; the jobs
-		// still queue. A tracker or credential the saved URL drops anyway does
-		// not count.
-		out.Search = ingestSearchJSON{Status: searchInvalid, Reason: "the page's search named the owner or held a contact, and was cut to keep it out of the config; the cut search is not the one chosen, so it is not saved"}
 	case req.SaveSearch:
-		res, board, err := e.saveSearch(req.Page, jobs, company)
-		if err != nil {
-			// The jobs were validated and queueing needs no config: only the
-			// search failed, and the reply says so.
-			fmt.Fprintf(e.stderr, "vani: search not saved: %v\n", err)
-			res, board = ingestSearchJSON{Status: searchError, Reason: err.Error()}, sources.Board{}
-		}
-		out.Search = res
-		if board.ATS == posting.Page && (res.Status == searchAdded || res.Status == searchExists) &&
-			board.URL != "" && board.URL == scrubPageURL(req.Page.URL) {
-			token = strings.ToLower(board.Token)
-		}
+		saveNonHeld(wl)
 	}
 	if len(jobs) == 0 {
 		if out.Search.Status != searchAdded {
@@ -223,6 +239,34 @@ func (e *env) ingest() (*ingestJSON, error) {
 			return out, usagef("jobs ingest: %s", out.Error)
 		}
 		return out, nil
+	}
+
+	if ingestBeforeInboxWrite != nil {
+		ingestBeforeInboxWrite()
+	}
+	if heldBy == 1 {
+		freshWL, err := ingestWatchlist(e.configPath)
+		if err != nil {
+			return nil, fmt.Errorf("jobs ingest: re-verify watchlist: %w", err)
+		}
+		curHeld, curBy := heldPageBoard(freshWL, rawPage, req.Page.URL)
+		switch {
+		case curBy > 1:
+			out.Queued = 0
+			out.Search = ingestSearchJSON{Status: searchInvalid, Reason: ingestPageAmbiguousReason}
+			out.Error, out.Code = "page.url "+ingestPageAmbiguousReason, codeUsage
+			return out, usagef("jobs ingest: %s", out.Error)
+		case curBy == 1:
+			held = curHeld
+			token = strings.ToLower(held.Token)
+			out.Search = ingestSearchJSON{Status: searchExists, ATS: held.ATS, Token: held.Token, Company: held.Company,
+				Reason: "this page is already a saved search; the scrub changed its URL, so its jobs fold under that board and nothing new is saved"}
+		default:
+			// The matched board was removed or changed concurrently: do not
+			// bind jobs to a removed board.
+			token = scrapeToken(host)
+			saveNonHeld(freshWL)
+		}
 	}
 
 	sourceHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
@@ -296,12 +340,12 @@ const ingestPageAmbiguousReason = "is more than one saved search once its scrub 
 
 // heldPageBoard looks up, read-only, the saved pg board a Save Search page as
 // sent (raw) is, when its scrubbed URL (scrubbed) would no longer find it. A
-// board is the raw page when it has the page's scheme, host and path, the page
-// holds every query pair of the board's URL, and the page's other pairs are
-// ones a saved board URL drops (trackingParam): the board was saved from this
-// page, under the drop rules of its day. n is how many distinct boards match;
-// n is 0 when none does, or when the scrubbed URL is one of them (the save
-// path finds it as before).
+// board is the raw page when it has the page's scheme, host and escaped path,
+// the page holds every query key of the board's URL with equal ordered values,
+// and the page's other keys are ones a saved board URL drops (trackingParam):
+// the board was saved from this page, under the drop rules of its day. n is how
+// many distinct boards match; n is 0 when none does, or when the single match
+// is already the scrubbed URL (the save path finds it as before).
 func heldPageBoard(wl []sources.Board, raw, scrubbed string) (b sources.Board, n int) {
 	ru, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || ru.Hostname() == "" {
@@ -317,24 +361,24 @@ func heldPageBoard(wl []sources.Board, raw, scrubbed string) (b sources.Board, n
 		if x.ATS != posting.Page || x.URL == "" || !pageIsBoard(ru, rq, x.URL) {
 			continue
 		}
-		if x.URL == sc {
-			return sources.Board{}, 0
-		}
 		if !slices.ContainsFunc(found, func(f sources.Board) bool { return sameBoard(f, x) }) {
 			found = append(found, x)
 		}
 	}
-	if len(found) == 1 {
+	if len(found) > 1 {
+		return sources.Board{}, len(found)
+	}
+	if len(found) == 1 && found[0].URL != sc {
 		return found[0], 1
 	}
-	return sources.Board{}, len(found)
+	return sources.Board{}, 0
 }
 
 // pageIsBoard reports a page (u, its query q) that a saved board URL was
 // scrubbed from (see heldPageBoard).
 func pageIsBoard(u *url.URL, q url.Values, boardURL string) bool {
 	bu, err := url.Parse(boardURL)
-	if err != nil || !strings.EqualFold(bu.Scheme, u.Scheme) || !strings.EqualFold(bu.Host, u.Host) || bu.Path != u.Path {
+	if err != nil || !strings.EqualFold(bu.Scheme, u.Scheme) || !strings.EqualFold(bu.Host, u.Host) || bu.EscapedPath() != u.EscapedPath() {
 		return false
 	}
 	bq, err := url.ParseQuery(bu.RawQuery)
@@ -342,20 +386,50 @@ func pageIsBoard(u *url.URL, q url.Values, boardURL string) bool {
 		return false
 	}
 	for k, vals := range bq {
-		for _, v := range vals {
-			if !slices.Contains(q[k], v) {
-				return false
-			}
+		if !slices.Equal(q[k], vals) {
+			return false
 		}
 	}
-	for k, vals := range q {
-		for _, v := range vals {
-			if !slices.Contains(bq[k], v) && !trackingParam(k) {
-				return false
-			}
+	for k := range q {
+		if _, ok := bq[k]; !ok && !trackingParam(k) {
+			return false
 		}
 	}
 	return true
+}
+
+// searchCutChangesBoard reports whether scrubbing rawPage to cleanPage changed
+// the board that deriveBoard selects for this Save Search request. rawPage is
+// never returned, logged, or saved.
+func searchCutChangesBoard(rawPage, cleanPage string, jobs []inbox.Job, company string, wl []sources.Board) bool {
+	rawURL := scrubPageURL(rawPage)
+	if rawURL == "" {
+		return true
+	}
+	rawBoard, rawRes := deriveBoard(rawURL, jobs, company, wl)
+	cleanBoard, cleanRes := deriveBoard(cleanPage, jobs, company, wl)
+	if rawRes.Status != "" || cleanRes.Status != "" {
+		return rawRes.Status != cleanRes.Status
+	}
+	return !sameDerivedBoard(rawBoard, cleanBoard)
+}
+
+func sameDerivedBoard(a, b sources.Board) bool {
+	if a.ATS != b.ATS || a.Token != b.Token || a.BoardName != b.BoardName ||
+		a.Company != b.Company || a.Region != b.Region || a.Domain != b.Domain ||
+		a.Icon != b.Icon || a.Host != b.Host || a.Search != b.Search ||
+		a.MaxPostings != b.MaxPostings || a.URL != b.URL ||
+		a.LinkPattern != b.LinkPattern || a.NextPattern != b.NextPattern ||
+		a.ScrollSteps != b.ScrollSteps || a.WaitSelector != b.WaitSelector {
+		return false
+	}
+	if !slices.Equal(a.Searches, b.Searches) || !maps.EqualFunc(a.Filters, b.Filters, slices.Equal[[]string]) {
+		return false
+	}
+	if (a.Extract == nil) != (b.Extract == nil) {
+		return false
+	}
+	return a.Extract == nil || *a.Extract == *b.Extract
 }
 
 // ingestURLLeakReason is the rejection of a URL whose host or path names the
@@ -504,6 +578,9 @@ func scrubIngestURL(raw string, ident *ownerIdentity, page bool) ingestURLScrub 
 	}
 	rawLeak := map[string]bool{}
 	for _, p := range pairs {
+		if _, err := url.ParseQuery(p); err != nil {
+			continue
+		}
 		rk, rv, _ := strings.Cut(p, "=")
 		if k, err := url.QueryUnescape(rk); err == nil && (ingestURLPartLeaks(rk, ident) || ingestURLPartLeaks(rv, ident)) {
 			rawLeak[k] = true
@@ -1303,6 +1380,21 @@ func inboxFoldLine(r drainResult) string {
 
 // inboxDrainLimit is how many spooled files one drain takes.
 const inboxDrainLimit = inbox.MaxDrainFiles
+
+// ingestWatchlist reads the current watchlist from configPath. A missing config
+// file (os.ErrNotExist) means an empty watchlist on first run; any other read
+// error is returned so callers fail closed.
+func ingestWatchlist(configPath string) ([]sources.Board, error) {
+	cfg, _, err := readConfig(configPath)
+	switch {
+	case err == nil:
+		return cfg.Watchlist, nil
+	case errors.Is(err, os.ErrNotExist):
+		return nil, nil
+	default:
+		return nil, err
+	}
+}
 
 // ingestLabelDirs is the extra eval label directories a drain outside the
 // daemon reads the owner's work from. No config file is the default config,
