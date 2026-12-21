@@ -49,13 +49,14 @@ import { createRepeatNote } from "./repeatapply";
 import { type ModalController, createModalController } from "./modal";
 import {
   computeTipPosition, fillShortcutLabel,
-  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, badgeClass, clip, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, setHidden, tooltip,
+  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, badgeClass, challengeNoticeCard, clip, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, setHidden, tooltip,
 } from "./pageui";
 import {
   activeIn, focusLanded, hasFocusWithin, observeOverflowTabindex, patchAttr, patchText, reconcileKeyedChildren,
   setButtonHandler, stableElementKey, type OverflowTabindexController,
 } from "./reconcile";
 import { auditForm, jumpToField, pruneUploadedFields, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
+import { challengeHandoffText, createChallengeHandoff, detectChallengeGate } from "./gates";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
 import { parseCoverGet, type CoverFetch } from "./cover";
@@ -260,7 +261,9 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
   lastUnknown = b
     ? s.refs.filter(r => matches.has(r) && matches.get(r) === null && !r.manual)
     : s.refs.filter(r => bucketOf(r.info, r.manual, b, location.hostname).bucket === "unknown");
-  const audit = auditForm(s.refs);
+  const gate = detectChallengeGate(document, s.roots);
+  challengeHandoff.sync(gate, s.roots);
+  const audit = auditForm(s.refs, gate);
   lastAudit = audit;
   const portal = detectPortal(document, location.href);
   lastPortal = portal;
@@ -290,6 +293,7 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
       ...(formNote ? { formNote } : {}),
       portal,
       job,
+      ...(gate ? { challengeGate: gate } : {}),
     },
   };
 }
@@ -562,6 +566,12 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
       toast("Vani is turned off on this site.");
       return { outcomes: [], exit: "disabled", fields: 0 };
     }
+    const preGate = detectChallengeGate(document);
+    if (preGate) {
+      challengeHandoff.sync(preGate, [document]);
+      toast(`Paused: ${preGate.label} detected. Complete verification, then click Resume.`);
+      return { outcomes: [], exit: "paused", fields: 0 };
+    }
     const bk = b;
     clearMarks(document, { forget: false }); // an earlier fill the user has not touched is still Vani's on save
     beginFill(); // the fill before this one can no longer be undone
@@ -583,6 +593,12 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     endScan();
     scanned = first;
     lastStats = statsOf(first);
+    const firstGate = detectChallengeGate(document, first.roots);
+    if (firstGate) {
+      challengeHandoff.sync(firstGate, first.roots);
+      toast(`Paused: ${firstGate.label} detected. Complete verification, then click Resume.`);
+      return { outcomes: [], exit: "paused", fields: 0 };
+    }
     const page = applicationKey(location.href);
     const settled = matchAll(first.refs, bk, location.hostname, prior ? carryMatches(first.refs, prior) : undefined, page);
     // The meaning phase below can take seconds: say what it is about to read, and keep the phase for a second press.
@@ -634,6 +650,11 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
         const s = scanForm(document);
         end();
         roots = s.roots;
+        const roundGate = detectChallengeGate(document, s.roots);
+        if (roundGate) {
+          challengeHandoff.sync(roundGate, s.roots);
+          return [];
+        }
         return s.refs;
       },
       fill: (refs, round) => {
@@ -986,6 +1007,20 @@ function noticeCard(text: string, buttons: readonly NoticeButton[] = []): HTMLEl
   return pageNoticeCard(document, text, buttons);
 }
 
+const challengeHandoff = createChallengeHandoff({
+  detect: roots => detectChallengeGate(document, roots),
+  observe: (roots, onChange) => observeDom(roots)(onChange),
+  showNotice: (gate, onResume) => putNotice("challenge", challengeNoticeCard(document, challengeHandoffText(gate), onResume)),
+  hideNotice: () => putNotice("challenge", null),
+  onCleared: () => {
+    toast("Verification cleared. Resuming.");
+    void scheduleScan();
+  },
+  onStillActive: gate => {
+    toast(`${gate.label} is still active. Complete it manually, then click Resume.`);
+  },
+});
+
 /** Move focus to the first visible, enabled control in the panel when a focused row or card disappears. */
 function restorePanelFocus(...preferred: Array<HTMLElement | null | undefined>): void {
   const collapsed = !!panelH?.el?.hasAttribute("data-min")
@@ -1044,8 +1079,9 @@ function renderMissed(audit: FormAuditReport): void {
     // Page text, unbounded: clipped to MAX_TEXT as pageui's builders (the section this replaced) clip it.
     text: clip(m.description),
     onSelect: () => {
-      const ref = lastRefs[m.refIndex];
+      const ref = m.refIndex >= 0 ? lastRefs[m.refIndex] : undefined;
       if (ref) { jumpToField(ref); toast("Jumped to \"" + preview(m.label) + "\""); }
+      else toast(m.description);
     },
   }));
   if (audit.missedCount > 10) rows.push({ key: "__more__", text: `+${audit.missedCount - 10} more`, more: true });
@@ -3072,7 +3108,8 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     const scan = scanForm(document);
     const scanStats = statsOf(scan);
     const refs = scan.refs;
-    const audit = auditForm(refs);
+    const gate = detectChallengeGate(document, scan.roots);
+    const audit = auditForm(refs, gate);
     const cover = await coverGate(refs);
     const finals = finalLabels(scan.roots);
     const decision = decideSubmit({
@@ -3082,14 +3119,18 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       writes: writesOf(refs),
       cover,
       unconfirmed: submitUnconfirmed,
+      challenge: gate ? gate.description : false,
     });
     if (!decision.click) {
+      if (decision.code === "challenge" && gate) {
+        challengeHandoff.sync(gate, scan.roots);
+      }
       // `noAttempt`: this frame has no submit control and began no attempt, the one reply the background may
       // read as a stale form flag. A "controls" abort after submitBegin never carries it.
       if (decision.code === "controls" && finals.length === 0 && refs.length === 0) {
         return { sent: false, code: "controls", detail: decision.detail, empty: true, noAttempt: true };
       }
-      const withAudit = decision.code === "audit" || decision.code === "readback" || decision.code === "unconfirmed";
+      const withAudit = decision.code === "audit" || decision.code === "readback" || decision.code === "unconfirmed" || decision.code === "challenge";
       reportSubmit(
         { outcome: "blocked", gate: decision.code, controls: finals.length },
         { scan: scanStats, rows: withAudit ? auditRowsFor(refs, audit) : [] },
@@ -3136,7 +3177,8 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     }
     const freshScan = scanForm(document);
     const freshStats = statsOf(freshScan);
-    const freshAudit = auditForm(freshScan.refs);
+    const freshGate = detectChallengeGate(document, freshScan.roots);
+    const freshAudit = auditForm(freshScan.refs, freshGate);
     const freshFinals = finalLabels(freshScan.roots);
     const freshDecision = decideSubmit({
       armed: true,
@@ -3145,10 +3187,14 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       writes: writesOf(freshScan.refs),
       cover,
       unconfirmed: submitUnconfirmed,
+      challenge: freshGate ? freshGate.description : false,
     });
     if (!freshDecision.click) {
       await releasePending();
-      const withAudit = freshDecision.code === "audit" || freshDecision.code === "readback" || freshDecision.code === "unconfirmed";
+      if (freshDecision.code === "challenge" && freshGate) {
+        challengeHandoff.sync(freshGate, freshScan.roots);
+      }
+      const withAudit = freshDecision.code === "audit" || freshDecision.code === "readback" || freshDecision.code === "unconfirmed" || freshDecision.code === "challenge";
       reportSubmit(
         { outcome: "aborted", gate: freshDecision.code, controls: freshFinals.length },
         { scan: freshStats, rows: withAudit ? auditRowsFor(freshScan.refs, freshAudit) : [] },
@@ -3245,6 +3291,7 @@ if (!window.__vaniApply && !coveredByParent()) {
         panelDismissed = false; // a new page: a panel the owner closed may come back
         if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
         clearSubmitUnconfirmed();
+        challengeHandoff.clear();
         resetUploadedFields();
         resumeOffer.resetForRoute(location.href);
       } else if (reason === "hash change") {

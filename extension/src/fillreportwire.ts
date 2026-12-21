@@ -60,7 +60,7 @@ export const ROW_REASONS = [
   // filled, but the driver doubts it (FillOutcome.check)
   "check",
   // what the form audit still found (formaudit.ts MissedReason), at a step or at Submit
-  "empty_required", "invalid", "unattached_file", "manual_action",
+  "empty_required", "invalid", "unattached_file", "manual_action", "challenge_gate",
   // a value Fill wrote and still holds that the page marks invalid
   "rejected_value",
   // Review: a field the provider flagged, or a proposal that was not used; Apply: a proposal that did not take
@@ -89,7 +89,7 @@ export const BANDS = ["high", "mid", "low"] as const;
 export const MEANING_STATES = ["none", "ran", "down", "timeout"] as const;
 export const VIAS: readonly MatchVia[] = ["signature", "autocomplete", "label", "intent", "fuzzy"];
 export const SUBMIT_OUTCOMES = ["confirmed", "blocked", "unconfirmed", "aborted", "error"] as const;
-export const SUBMIT_GATES = ["off", "audit", "controls", "readback", "cover", "unconfirmed", "pending"] as const;
+export const SUBMIT_GATES = ["off", "audit", "controls", "readback", "cover", "unconfirmed", "pending", "challenge"] as const;
 export const CONFIRM_VIAS = ["mutation", "poll", "url", "redirect", "none"] as const;
 
 export type Trigger = typeof TRIGGERS[number];

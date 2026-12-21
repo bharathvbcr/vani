@@ -6182,6 +6182,75 @@
       }
     },
     {
+      "name": "submit blocked by challenge gate with challenge_gate row",
+      "in": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 4,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "challenge_gate",
+            "kind": "",
+            "widget": "",
+            "cls": "secret",
+            "label": "",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0
+          }
+        ],
+        "submit": {
+          "outcome": "blocked",
+          "gate": "challenge",
+          "controls": 1
+        }
+      },
+      "out": {
+        "v": 1,
+        "trigger": "submit",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 4,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "challenge_gate",
+            "kind": "",
+            "widget": "",
+            "cls": "secret",
+            "label": "",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0
+          }
+        ],
+        "submit": {
+          "outcome": "blocked",
+          "gate": "challenge",
+          "controls": 1
+        }
+      }
+    },
+    {
       "name": "submit blocked by pending tab lock",
       "in": {
         "v": 1,
