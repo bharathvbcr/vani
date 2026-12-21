@@ -331,7 +331,8 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
       }
       return [...byOrigin.values()].sort((a, b) => a.origin.localeCompare(b.origin));
     }
-    if (!Array.isArray(r.origins)) return [];
+    // A reply with neither list is a list that failed: reading it as empty would let a migration overwrite entries.
+    if (!Array.isArray(r.origins)) throw new Error("Mac app returned a malformed credential list.");
     return r.origins
       .filter((o): o is string => normalizeOrigin(o) !== null)
       .sort()
@@ -570,60 +571,55 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
           if (typeof passphrase !== "string" || passphrase.length === 0) {
             throw new VaultDecryptionError("Enter your browser credential passphrase to migrate to macOS Keychain.");
           }
-          const migratedRecords: CredentialRecord[] = [];
-          let migratedCurrent = false;
-          let migratedLegacy = false;
+          let currentMap: CredentialMap | null = null;
+          let legacyMap: CredentialMap | null = null;
 
           if (rawCurrent !== undefined) {
             const env = assertEnvelope(rawCurrent);
             const salt = base64ToBytes(env.salt);
             const key = await deriveVaultKey(passphrase, salt, env.iterations);
-            const map = parseCredentialMap(await decryptEnvelope(env, key));
-            for (const origin of Object.keys(map).sort()) {
-              const rec = map[origin]!;
-              await callNative({ op: "credPut", origin: rec.origin, username: rec.username, password: rec.password });
-              migratedRecords.push(rec);
-            }
-            migratedCurrent = true;
+            currentMap = parseCredentialMap(await decryptEnvelope(env, key));
           }
 
           if (rawLegacy !== undefined) {
-            if (!isEncryptedEnvelope(rawLegacy)) {
-              throw new VaultDecryptionError("Legacy sign-in store is not a valid AES-256-GCM envelope.");
-            }
-            let legacyMap: CredentialMap | null = null;
             try {
+              if (!isEncryptedEnvelope(rawLegacy)) {
+                throw new VaultDecryptionError("Legacy sign-in store is not a valid AES-256-GCM envelope.");
+              }
               const salt = base64ToBytes(rawLegacy.salt);
               const key = await deriveVaultKey(passphrase, salt, rawLegacy.iterations);
               legacyMap = parseLegacySignInMap(await decryptEnvelope(rawLegacy, key));
             } catch (e) {
-              if (!migratedCurrent) throw e;
+              if (currentMap === null) throw e;
             }
-            if (legacyMap) {
-              for (const origin of Object.keys(legacyMap).sort()) {
-                const rec = legacyMap[origin]!;
-                await callNative({ op: "credPut", origin: rec.origin, username: rec.username, password: rec.password });
-                migratedRecords.push(rec);
-              }
-              migratedLegacy = true;
+          }
+
+          // What the Keychain holds is the current entry: a browser copy never replaces it, and the
+          // current browser store (first) wins over the legacy one.
+          const held = new Set(parseNativeSummaries(await callNative({ op: "credListOrigins" })).map(item => item.origin));
+          const migratedRecords: CredentialRecord[] = [];
+          for (const map of [currentMap, legacyMap]) {
+            if (!map) continue;
+            for (const origin of Object.keys(map).sort()) {
+              if (held.has(origin)) continue;
+              const rec = map[origin]!;
+              await callNative({ op: "credPut", origin: rec.origin, username: rec.username, password: rec.password });
+              held.add(origin);
+              migratedRecords.push(rec);
             }
           }
 
           // Only remove browser copies after every Keychain write has succeeded.
-          if (migratedCurrent) {
+          if (currentMap) {
             await local.remove(CREDENTIALS_KEY);
             await clearSessionKey().catch(() => undefined);
           }
-          if (migratedLegacy) {
+          if (legacyMap) {
             await clearLegacySignInArtifacts();
           }
           // Restore active secrets for the migrated origins so outbound AI scrubbing stays active.
-          const uniqueOrigins = new Set<string>();
-          for (const rec of migratedRecords) {
-            activeByOrigin.set(rec.origin, rec);
-            uniqueOrigins.add(rec.origin);
-          }
-          const origins = [...uniqueOrigins].sort();
+          for (const rec of migratedRecords) activeByOrigin.set(rec.origin, rec);
+          const origins = migratedRecords.map(rec => rec.origin).sort();
           return { migrated: origins.length, origins };
         }
 

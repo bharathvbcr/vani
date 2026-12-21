@@ -245,6 +245,7 @@ describe("browser-to-Keychain explicit migration", () => {
       nativeCall: async msg => {
         const m = msg as Record<string, unknown>;
         if (m.op === "put" || m.op === "patch") bankWrites++;
+        if (m.op === "credListOrigins") return { origins: [...keychain.keys()] };
         if (m.op === "credPut") {
           keychain.set(String(m.origin), { username: String(m.username), password: String(m.password) });
           return { ok: true, origin: m.origin, updatedAt: "2026-12-16T00:00:00.000Z" };
@@ -291,7 +292,9 @@ describe("browser-to-Keychain explicit migration", () => {
     let mode: "browser" | "mac-app" = "browser";
     const creds = createCredentialStore({
       storageMode: async () => mode,
-      nativeCall: async () => ({ error: "keychain locked", code: "keychain" }),
+      nativeCall: async msg => (msg as { op?: string }).op === "credListOrigins"
+        ? { origins: [] }
+        : { error: "keychain locked", code: "keychain" },
       local,
       session,
       iterations: 1_000,
@@ -376,6 +379,7 @@ describe("browser-to-Keychain explicit migration", () => {
       storageMode: async () => "mac-app",
       nativeCall: async msg => {
         const m = msg as Record<string, unknown>;
+        if (m.op === "credListOrigins") return { origins: [...keychain.keys()] };
         if (m.op === "credPut") {
           keychain.set(String(m.origin), { username: String(m.username), password: String(m.password) });
           return { ok: true, origin: m.origin, updatedAt: "2026-12-20T00:00:00.000Z" };
@@ -540,6 +544,83 @@ describe("sender policy, exact-origin enforcement, and privacy/AI isolation", ()
       expect(wire).not.toContain("alice_workday99");
       expect(wire).toContain("Build systems");
       expect(wire).toContain("Years of experience");
+    }
+  });
+});
+
+/** A Mac-app store over an in-memory Keychain, fed by the two browser stores a migration reads. */
+async function macFixture(opts: {
+  held?: Array<[string, string]>;
+  current?: Array<[string, string]>;
+  legacy?: Array<[string, string]>;
+  legacyPhrase?: string;
+  listReply?: unknown;
+}) {
+  const local = memLocal();
+  const session = memSession();
+  let mode: "browser" | "mac-app" = "browser";
+  const keychain = new Map<string, string>(opts.held ?? []);
+  const ops: string[] = [];
+  const creds = createCredentialStore({
+    storageMode: async () => mode,
+    nativeCall: async msg => {
+      const m = msg as Record<string, unknown>;
+      ops.push(String(m.op));
+      if (m.op === "credListOrigins") return opts.listReply ?? { origins: [...keychain.keys()] };
+      if (m.op === "credPut") {
+        keychain.set(String(m.origin), String(m.password));
+        return { ok: true };
+      }
+      return { error: "unexpected" };
+    },
+    local,
+    session,
+    iterations: 1_000,
+  });
+  if (opts.current) {
+    await creds.unlock(PHRASE);
+    for (const [origin, password] of opts.current) await creds.put(origin, "mango_user", password);
+    await creds.lock();
+  }
+  if (opts.legacy) {
+    const salt = generateSalt();
+    const key = await deriveVaultKey(opts.legacyPhrase ?? PHRASE, salt, 1_000);
+    const entries = Object.fromEntries(opts.legacy.map(([origin, password]) => [origin, { origin, username: "mango_user", password }]));
+    local.data[LEGACY_SIGNIN_CREDS_KEY] = await encryptEnvelopeJson({ v: 1, entries }, key, salt, 1_000);
+  }
+  mode = "mac-app";
+  return { creds, local, keychain, ops };
+}
+
+const ORIGIN_A = "https://a.myworkdayjobs.com";
+const ORIGIN_B = "https://b.myworkdayjobs.com";
+
+describe("Keychain migration never overwrites a newer entry", () => {
+  test("an entry already in the Keychain wins over the browser and legacy copies", async () => {
+    const f = await macFixture({
+      held: [[ORIGIN_A, "held-held-held"]],
+      current: [[ORIGIN_A, PASS_A]],
+      legacy: [[ORIGIN_A, PASS_B], [ORIGIN_B, PASS_B]],
+    });
+    expect(await f.creds.migrate(PHRASE)).toEqual({ migrated: 1, origins: [ORIGIN_B] });
+    expect([...f.keychain]).toEqual([[ORIGIN_A, "held-held-held"], [ORIGIN_B, PASS_B]]);
+    expect(f.local.data[CREDENTIALS_KEY]).toBeUndefined();
+    expect(f.local.data[LEGACY_SIGNIN_CREDS_KEY]).toBeUndefined();
+  });
+
+  test("the current browser copy wins over the legacy one", async () => {
+    const f = await macFixture({ current: [[ORIGIN_A, PASS_A]], legacy: [[ORIGIN_A, PASS_B]] });
+    expect(await f.creds.migrate(PHRASE)).toEqual({ migrated: 1, origins: [ORIGIN_A] });
+    expect(f.keychain.get(ORIGIN_A)).toBe(PASS_A);
+  });
+
+  test("an unreadable Keychain list writes nothing and keeps both browser copies", async () => {
+    for (const listReply of [{ error: "keychain locked", code: "keychain" }, { ok: true }]) {
+      const f = await macFixture({ current: [[ORIGIN_A, PASS_A]], legacy: [[ORIGIN_B, PASS_B]], listReply });
+      await expect(f.creds.migrate(PHRASE)).rejects.toThrow();
+      expect(f.ops).not.toContain("credPut");
+      expect(f.local.data[CREDENTIALS_KEY]).toBeDefined();
+      expect(f.local.data[LEGACY_SIGNIN_CREDS_KEY]).toBeDefined();
     }
   });
 });
