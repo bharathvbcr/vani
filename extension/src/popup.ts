@@ -39,7 +39,7 @@ import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
 import type { VaultStatus } from "./store";
-import type { SignInStoreStatus } from "./signin-store";
+import type { SignInStoreStatus } from "./credentials";
 import { vaultView } from "./vaultview";
 import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
 import { type MutationResult, runMutation } from "./mutation";

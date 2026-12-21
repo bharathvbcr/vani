@@ -3,7 +3,7 @@
 // Mac app Keychain bridge, fail-closed unreachable behavior, explicit migration,
 // and outbound AI request scrubbing.
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { CREDENTIALS_KEY, CREDENTIALS_SESSION_KEY } from "../src/credentials";
+import { CREDENTIALS_KEY, CREDENTIALS_REVOKED_KEY, CREDENTIALS_SESSION_KEY } from "../src/credentials";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
 
@@ -186,5 +186,219 @@ describe("background credential handlers", () => {
     expect(await ask({ type: "credGet" }, greenhouse)).toMatchObject({ code: "unreachable" });
     expect(await ask({ type: "credPut", username: "u@example.test", password: "pw" }, workday)).toMatchObject({ code: "unreachable" });
     expect(local[CREDENTIALS_KEY]).toBeUndefined();
+  });
+
+  test("all nine signIn* handlers work end-to-end in browser mode via vaniCredentials and scrub outbound AI requests", async () => {
+    local = {};
+    session = {};
+    nativeReply = undefined;
+    await ask({ type: "resetHome" }, popup);
+
+    // Unconfigured initial state.
+    expect(await ask({ type: "signInStoreStatus" }, popup)).toEqual({
+      ok: true,
+      signIn: { enabled: false, locked: false, count: 0, origins: [] },
+    });
+    expect(await ask({ type: "signInStatus" }, greenhouse)).toEqual({ state: "unconfigured" });
+    expect(await ask({ type: "signInFill" }, greenhouse)).toEqual({ state: "unconfigured" });
+    // Unlock before enable fails cleanly.
+    expect(await ask({ type: "signInStoreUnlock", passphrase: "correct horse battery staple" }, popup)).toMatchObject({
+      code: "vault_decrypt_failed",
+    });
+
+    // Enable initializes vaniCredentials (never vaniSigninCreds).
+    expect(await ask({ type: "signInStoreEnable", passphrase: "short" }, popup)).toMatchObject({ error: expect.stringMatching(/at least 8/) });
+    expect(await ask({ type: "signInStoreEnable", passphrase: "correct horse battery staple" }, popup)).toEqual({
+      ok: true,
+      signIn: { enabled: true, locked: false, count: 0, origins: [] },
+    });
+    expect(local[CREDENTIALS_KEY]).toBeDefined();
+    expect(local.vaniSigninCreds).toBeUndefined();
+    expect(session[CREDENTIALS_SESSION_KEY]).toBeDefined();
+    expect(session.vaniSigninSessionKey).toBeUndefined();
+    // Enabling again fails cleanly.
+    expect(await ask({ type: "signInStoreEnable", passphrase: "correct horse battery staple" }, popup)).toMatchObject({
+      code: "bad_request",
+    });
+
+    // Put credential via signInCredPut; reply never includes password.
+    const putRes = await ask(
+      {
+        type: "signInCredPut",
+        origin: "https://boards.greenhouse.io",
+        username: "signin.user@example.test",
+        password: "SignInSecret!Password99",
+      },
+      popup,
+    );
+    expect(putRes).toMatchObject({
+      ok: true,
+      signIn: {
+        enabled: true,
+        locked: false,
+        count: 1,
+        origins: [{ origin: "https://boards.greenhouse.io", username: "signin.user@example.test" }],
+      },
+    });
+    expect(JSON.stringify(putRes)).not.toContain("SignInSecret!Password99");
+    expect(local.vaniSigninCreds).toBeUndefined();
+    expect(local.vaniBank).toBeUndefined();
+
+    // signInStatus returns username only (never password) strictly for SenderContext origin.
+    const statusHit = await ask({ type: "signInStatus" }, greenhouse);
+    expect(statusHit).toEqual({ state: "ready", username: "signin.user@example.test" });
+    expect("password" in statusHit).toBe(false);
+    expect(await ask({ type: "signInStatus" }, workday)).toEqual({ state: "none" });
+
+    // signInFill returns username + password on demand strictly for SenderContext origin.
+    expect(await ask({ type: "signInFill" }, greenhouse)).toEqual({
+      state: "ready",
+      username: "signin.user@example.test",
+      password: "SignInSecret!Password99",
+    });
+    expect(await ask({ type: "signInFill" }, workday)).toEqual({ state: "none" });
+
+    // Active credential from signIn* is scrubbed from outbound AI requests (jobStart).
+    nativeReply = m => ({ ok: true, job: "job-1", echo: m });
+    nativeSent = [];
+    await ask(
+      {
+        type: "jobStart",
+        kind: "autofill",
+        request: {
+          question: "Portal note: signin.user@example.test / SignInSecret!Password99",
+          safe: "Keep this text",
+        },
+      },
+      greenhouse,
+    );
+    const jobStartCall = nativeSent.find(m => m.op === "jobStart");
+    expect(jobStartCall).toBeDefined();
+    expect(JSON.stringify(jobStartCall)).not.toContain("SignInSecret!Password99");
+    expect(JSON.stringify(jobStartCall)).not.toContain("signin.user@example.test");
+    expect(JSON.stringify(jobStartCall)).toContain("Keep this text");
+    nativeReply = undefined;
+
+    // Lock clears session key and reports locked to popup and content scripts.
+    expect(await ask({ type: "signInStoreLock" }, popup)).toEqual({
+      ok: true,
+      signIn: { enabled: true, locked: true, count: 0, origins: [] },
+    });
+    expect(session[CREDENTIALS_SESSION_KEY]).toBeUndefined();
+    expect(await ask({ type: "signInStatus" }, greenhouse)).toEqual({ state: "locked" });
+    expect(await ask({ type: "signInFill" }, greenhouse)).toEqual({ state: "locked" });
+
+    // Wrong passphrase fails closed; right passphrase unlocks and restores list.
+    expect(await ask({ type: "signInStoreUnlock", passphrase: "wrong passphrase" }, popup)).toMatchObject({
+      code: "vault_decrypt_failed",
+    });
+    expect(await ask({ type: "signInStoreUnlock", passphrase: "correct horse battery staple" }, popup)).toMatchObject({
+      ok: true,
+      signIn: {
+        enabled: true,
+        locked: false,
+        count: 1,
+        origins: [{ origin: "https://boards.greenhouse.io", username: "signin.user@example.test" }],
+      },
+    });
+
+    // Delete removes the origin.
+    expect(await ask({ type: "signInCredDelete", origin: "https://boards.greenhouse.io" }, popup)).toEqual({
+      ok: true,
+      signIn: { enabled: true, locked: false, count: 0, origins: [] },
+    });
+    expect(await ask({ type: "signInStatus" }, greenhouse)).toEqual({ state: "none" });
+
+    // Reset clears vaniCredentials, vaniCredentialsSessionKey, and vaniCredentialsKeyRevoked.
+    local[CREDENTIALS_REVOKED_KEY] = true;
+    expect(await ask({ type: "signInStoreReset" }, popup)).toEqual({
+      ok: true,
+      signIn: { enabled: false, locked: false, count: 0, origins: [] },
+    });
+    expect(local[CREDENTIALS_KEY]).toBeUndefined();
+    expect(session[CREDENTIALS_SESSION_KEY]).toBeUndefined();
+    expect(local[CREDENTIALS_REVOKED_KEY]).toBeUndefined();
+  });
+
+  test("signIn* handlers in mac-app mode route through Keychain and refuse lock/reset cleanly", async () => {
+    local = {};
+    session = {};
+    const keychain = new Map<string, { origin: string; username: string; password: string; updatedAt: string }>();
+    nativeReply = m => {
+      if (m.op === "ping") return { ok: true, protocol: 1 };
+      if (m.op === "credPut") {
+        const rec = {
+          origin: String(m.origin),
+          username: String(m.username),
+          password: String(m.password),
+          updatedAt: "2026-12-21T00:00:00.000Z",
+        };
+        keychain.set(rec.origin, rec);
+        return { ok: true, origin: rec.origin, updatedAt: rec.updatedAt };
+      }
+      if (m.op === "credGet") {
+        const hit = keychain.get(String(m.origin));
+        return hit ? { found: true, ...hit } : { found: false };
+      }
+      if (m.op === "credListOrigins") return { origins: [...keychain.keys()].sort() };
+      if (m.op === "credDelete") return { ok: true, removed: keychain.delete(String(m.origin)) };
+      return { ok: true };
+    };
+
+    await ask({ type: "resetHome" }, popup);
+
+    // Mac app mode reports enabled: true, locked: false.
+    expect(await ask({ type: "signInStoreStatus" }, popup)).toEqual({
+      ok: true,
+      signIn: { enabled: true, locked: false, count: 0, origins: [] },
+    });
+
+    // Save via signInCredPut writes to Keychain only, never browser storage.
+    const saved = await ask(
+      {
+        type: "signInCredPut",
+        origin: "https://acme.wd5.myworkdayjobs.com",
+        username: "kc.user@example.test",
+        password: "KeychainSecret!42",
+      },
+      popup,
+    );
+    expect(saved).toEqual({
+      ok: true,
+      signIn: {
+        enabled: true,
+        locked: false,
+        count: 1,
+        origins: [{ origin: "https://acme.wd5.myworkdayjobs.com", username: "kc.user@example.test", updatedAt: "2026-12-21T00:00:00.000Z" }],
+      },
+    });
+    expect(local[CREDENTIALS_KEY]).toBeUndefined();
+    expect(local.vaniSigninCreds).toBeUndefined();
+    expect(keychain.get("https://acme.wd5.myworkdayjobs.com")?.password).toBe("KeychainSecret!42");
+
+    // Content script status omits password; fill returns password.
+    expect(await ask({ type: "signInStatus" }, workday)).toEqual({ state: "ready", username: "kc.user@example.test" });
+    expect(await ask({ type: "signInFill" }, workday)).toEqual({
+      state: "ready",
+      username: "kc.user@example.test",
+      password: "KeychainSecret!42",
+    });
+
+    // Lock and reset fail cleanly in mac-app mode without deleting Keychain entries.
+    expect(await ask({ type: "signInStoreLock" }, popup)).toMatchObject({
+      error: expect.stringMatching(/macOS Keychain/),
+      code: "bad_request",
+    });
+    expect(await ask({ type: "signInStoreReset" }, popup)).toMatchObject({
+      error: expect.stringMatching(/macOS Keychain/),
+    });
+    expect(keychain.has("https://acme.wd5.myworkdayjobs.com")).toBe(true);
+
+    // Delete removes from Keychain.
+    expect(await ask({ type: "signInCredDelete", origin: "https://acme.wd5.myworkdayjobs.com" }, popup)).toEqual({
+      ok: true,
+      signIn: { enabled: true, locked: false, count: 0, origins: [] },
+    });
+    expect(keychain.size).toBe(0);
   });
 });

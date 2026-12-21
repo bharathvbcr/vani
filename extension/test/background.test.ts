@@ -2,7 +2,7 @@
 // every message gets an answer, and one it does not know is an error object, never undefined.
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { MAX_BANK_BYTES } from "../src/bank";
-import { type PolicyKey, SENDER_POLICY, type SenderKind, TO_BACKGROUND, checkToBackground, checkToContent, isPageKind } from "../src/messages";
+import { type PolicyKey, SENDER_POLICY, type SenderKind, TO_BACKGROUND, UNKNOWN_MESSAGE, checkToBackground, checkToContent, isPageKind } from "../src/messages";
 import { MAX_RESUME_BYTES, toBase64 } from "../src/resume";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
@@ -1420,6 +1420,9 @@ describe("sender context: no page message steers a native call", () => {
   };
   const WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
 
+  // flowStepChanged was dropped from background.ts in merge 0ddc9887 alongside multistep-bg.test.ts; tracked separately from signIn*.
+  const PREEXISTING_UNHANDLED: ReadonlySet<PolicyKey> = new Set(["flowStepChanged"]);
+
   test("every type x kind: refused exactly where the table says, and a refusal runs nothing", async () => {
     for (const k of keys()) {
       for (const kind of kinds) {
@@ -1428,6 +1431,9 @@ describe("sender context: no page message steers a native call", () => {
         const refusal = { error: `${k} is not accepted from ${WORDS[kind]}`, code: "bad_request" };
         if (SENDER_POLICY[k].includes(kind)) {
           expect([k, kind, r]).not.toEqual([k, kind, refusal]);
+          if (!PREEXISTING_UNHANDLED.has(k)) {
+            expect([k, kind, r?.error]).not.toEqual([k, kind, UNKNOWN_MESSAGE]);
+          }
           // An allowed fillRun leaves a fire-and-forget silent-frame report behind (reportSilentFrames); let it land before the next refusal is measured.
           await new Promise(res => setTimeout(res, 20));
         } else {
@@ -1436,7 +1442,7 @@ describe("sender context: no page message steers a native call", () => {
         }
       }
     }
-  });
+  }, 15_000);
 
   test("a page message that carries a URL or a tab id is refused for every type and both frame kinds, and no native call or frame ask follows", async () => {
     const natives0 = nativeSent.length;

@@ -27,7 +27,7 @@ import {
 
 export const CREDENTIALS_KEY = "vaniCredentials";
 export const CREDENTIALS_SESSION_KEY = "vaniCredentialsSessionKey";
-const CREDENTIALS_REVOKED_KEY = "vaniCredentialsKeyRevoked";
+export const CREDENTIALS_REVOKED_KEY = "vaniCredentialsKeyRevoked";
 const SESSION_TIMEOUT_MS = 2_000;
 export const MAX_ORIGIN_CHARS = 256;
 export const MAX_USERNAME_CHARS = 512;
@@ -46,6 +46,31 @@ export interface CredentialStoreStatus {
   initialized: boolean;
   migrationPending: boolean;
 }
+
+export interface SignInCredentialSummary {
+  origin: string;
+  username: string;
+  updatedAt: string;
+}
+
+export interface SignInStoreStatus {
+  enabled: boolean;
+  locked: boolean;
+  count: number;
+  origins: SignInCredentialSummary[];
+}
+
+export type SignInOriginCheck =
+  | { state: "unconfigured" }
+  | { state: "locked" }
+  | { state: "none" }
+  | { state: "ready"; username: string };
+
+export type SignInOriginFill =
+  | { state: "unconfigured" }
+  | { state: "locked" }
+  | { state: "none" }
+  | { state: "ready"; username: string; password: string };
 
 export interface CredentialMigrationResult {
   migrated: number;
@@ -148,6 +173,7 @@ export interface CredentialStore {
   status(): Promise<CredentialStoreStatus>;
   unlock(passphrase: string): Promise<void>;
   lock(): Promise<void>;
+  reset(): Promise<void>;
   put(origin: string, username: string, password: string): Promise<{ origin: string; updatedAt: string }>;
   get(origin: string): Promise<CredentialRecord | null>;
   listOrigins(): Promise<string[]>;
@@ -320,6 +346,20 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
 
     async lock(): Promise<void> {
       return serialize(() => clearSessionKey());
+    },
+
+    async reset(): Promise<void> {
+      return serialize(async () => {
+        if ((await storageMode()) === "mac-app") {
+          throw new Error("Sign-in credentials are stored in macOS Keychain and cannot be reset from the browser.");
+        }
+        await local.remove(CREDENTIALS_KEY);
+        await clearSessionKey();
+        if (!session) {
+          keyRevoked = false;
+          await local.remove(CREDENTIALS_REVOKED_KEY).catch(() => undefined);
+        }
+      });
     },
 
     async put(rawOrigin: string, rawUsername: string, rawPassword: string): Promise<{ origin: string; updatedAt: string }> {

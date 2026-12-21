@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { exportBank } from "../src/bank";
 import {
   CREDENTIALS_KEY,
+  CREDENTIALS_REVOKED_KEY,
   CREDENTIALS_SESSION_KEY,
   CredentialOriginError,
   createCredentialStore,
@@ -137,6 +138,45 @@ describe("browser-only mandatory AES-256-GCM credential store", () => {
       iterations: 1_000,
     });
     await expect(creds.unlock("correct horse battery staple")).rejects.toBeInstanceOf(VaultDecryptionError);
+  });
+
+  test("reset clears vaniCredentials, vaniCredentialsSessionKey, and vaniCredentialsKeyRevoked in browser mode and fails in mac-app mode", async () => {
+    const local = memLocal({ [CREDENTIALS_REVOKED_KEY]: true });
+    const session = memSession();
+    const creds = createCredentialStore({
+      storageMode: async () => "browser",
+      nativeCall: async () => { throw new Error("should not call native in browser mode"); },
+      local,
+      session,
+      iterations: 1_000,
+    });
+
+    await creds.unlock("correct horse battery staple");
+    await creds.put("https://acme.myworkdayjobs.com", "alice@example.test", "S3cr3t!Pass");
+    expect(local.data[CREDENTIALS_KEY]).toBeDefined();
+    expect(session.data[CREDENTIALS_SESSION_KEY]).toBeDefined();
+    expect(creds.activeSecrets().length).toBe(1);
+
+    // Seed revocation marker too to verify reset clears all three keys.
+    local.data[CREDENTIALS_REVOKED_KEY] = true;
+    await creds.reset();
+    expect(local.data[CREDENTIALS_KEY]).toBeUndefined();
+    expect(session.data[CREDENTIALS_SESSION_KEY]).toBeUndefined();
+    expect(local.data[CREDENTIALS_REVOKED_KEY]).toBeUndefined();
+    expect(creds.activeSecrets()).toEqual([]);
+    expect(await creds.status()).toEqual({ mode: "browser", locked: true, initialized: false, migrationPending: false });
+
+    // In mac-app mode, reset refuses cleanly without touching native storage.
+    let nativeCalls = 0;
+    const macCreds = createCredentialStore({
+      storageMode: async () => "mac-app",
+      nativeCall: async () => { nativeCalls++; return { ok: true }; },
+      local,
+      session,
+      iterations: 1_000,
+    });
+    await expect(macCreds.reset()).rejects.toThrow(/macOS Keychain/);
+    expect(nativeCalls).toBe(0);
   });
 });
 

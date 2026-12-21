@@ -30,7 +30,15 @@ import {
   updateBank,
   vaultStatus,
 } from "./store";
-import { CredentialOriginError, createCredentialStore, normalizeOrigin } from "./credentials";
+import {
+  CredentialOriginError,
+  type SignInCredentialSummary,
+  type SignInOriginCheck,
+  type SignInOriginFill,
+  type SignInStoreStatus,
+  createCredentialStore,
+  normalizeOrigin,
+} from "./credentials";
 import { type AttachResumeReply, type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
 import { bankIdentifyingWords, credentialSecrets, scrub } from "./privacy";
@@ -256,6 +264,50 @@ function credErrorReply(e: unknown): { error: string; code: string } {
 function credentialOrigin(ctx: SenderContext, msg: { origin?: string }): string | null {
   if (isPageKind(ctx.kind)) return normalizeOrigin(ctx.origin);
   return normalizeOrigin(msg.origin);
+}
+
+/** Map CredentialStore status + origins into the SignInStoreStatus shape expected by popup.ts. */
+async function readSignInStatus(): Promise<SignInStoreStatus> {
+  const st = await credentials.status();
+  if (st.mode === "browser") {
+    if (!st.initialized) return { enabled: false, locked: false, count: 0, origins: [] };
+    if (st.locked) return { enabled: true, locked: true, count: 0, origins: [] };
+  }
+  const originList = await credentials.listOrigins();
+  const origins: SignInCredentialSummary[] = [];
+  for (const origin of originList) {
+    const rec = await credentials.get(origin).catch(() => null);
+    origins.push({
+      origin,
+      username: rec?.username ?? "",
+      updatedAt: rec?.updatedAt ?? "",
+    });
+  }
+  return { enabled: true, locked: false, count: origins.length, origins };
+}
+
+/** Origin-scoped sign-in lookup for content scripts: derives origin strictly from SenderContext and omits password unless requested. */
+async function signInOriginLookup(
+  ctx: SenderContext,
+  includePassword: boolean,
+): Promise<SignInOriginCheck | SignInOriginFill | { error: string; code: string }> {
+  const origin = normalizeOrigin(ctx.origin);
+  if (!origin) return { state: "none" };
+  try {
+    const st = await credentials.status();
+    if (st.mode === "browser") {
+      if (!st.initialized) return { state: "unconfigured" };
+      if (st.locked) return { state: "locked" };
+    }
+    const rec = await credentials.get(origin);
+    if (!rec) return { state: "none" };
+    return includePassword
+      ? { state: "ready", username: rec.username, password: rec.password }
+      : { state: "ready", username: rec.username };
+  } catch (e) {
+    if (e instanceof VaultLockedError) return { state: "locked" };
+    return credErrorReply(e);
+  }
 }
 
 const SIMILAR_KEY = "vani.similarCache";
@@ -1903,6 +1955,69 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         return credErrorReply(e);
       }
     }
+    case "signInStatus":
+      return signInOriginLookup(ctx, false);
+    case "signInFill":
+      return signInOriginLookup(ctx, true);
+    case "signInStoreStatus":
+      try {
+        return { ok: true, signIn: await readSignInStatus() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "signInStoreEnable":
+      try {
+        const st = await credentials.status();
+        if (st.mode === "browser" && st.initialized) {
+          return { error: "Sign-in store is already enabled. Unlock it or reset it first.", code: "bad_request" };
+        }
+        await credentials.unlock(msg.passphrase);
+        return { ok: true, signIn: await readSignInStatus() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "signInStoreUnlock":
+      try {
+        const st = await credentials.status();
+        if (st.mode === "browser" && !st.initialized) {
+          return { error: "Sign-in store is not enabled.", code: "vault_decrypt_failed" };
+        }
+        await credentials.unlock(msg.passphrase);
+        return { ok: true, signIn: await readSignInStatus() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "signInStoreLock":
+      try {
+        if ((await credentials.status()).mode === "mac-app") {
+          return { error: "Sign-in credentials are stored in macOS Keychain and cannot be locked from the browser.", code: "bad_request" };
+        }
+        await credentials.lock();
+        return { ok: true, signIn: await readSignInStatus() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "signInStoreReset":
+      try {
+        await credentials.reset();
+        return { ok: true, signIn: await readSignInStatus() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "signInCredPut":
+      try {
+        await credentials.put(msg.origin, msg.username, msg.password);
+        return { ok: true, signIn: await readSignInStatus() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "signInCredDelete":
+      try {
+        await credentials.delete(msg.origin);
+        return { ok: true, signIn: await readSignInStatus() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
     case "exportDiagnosticBundle": {
       const tab = ctx.tabId !== undefined
         ? await namedTab(ctx.tabId)

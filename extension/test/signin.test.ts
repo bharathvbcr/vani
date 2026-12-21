@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { FakeDoc, FakeEl, FakeInput } from "./fakedom";
 import {
-  SIGNIN_CREDS_KEY,
-  SIGNIN_REVOKED_KEY,
-  SIGNIN_SESSION_KEY,
-  type SignInStorageArea,
-  createSignInStore,
+  CREDENTIALS_KEY,
+  CREDENTIALS_REVOKED_KEY,
+  CREDENTIALS_SESSION_KEY,
+  createCredentialStore,
   normalizeOrigin,
-} from "../src/signin-store";
+} from "../src/credentials";
+import type { LocalArea, SessionArea } from "../src/store";
 import { detectLoginForm, fillLoginForm } from "../src/login";
 import { mountUi, signInPill } from "../src/pageui";
 import { checkSender, checkToBackground, senderContext } from "../src/messages";
@@ -17,20 +17,21 @@ import { classify, untouchable } from "../src/classify";
 import { emptyBank } from "../src/types";
 import { buildAutofillRequest } from "../src/autofilljob";
 
-function makeMemArea(opts?: { failRemove?: boolean }): { area: SignInStorageArea; data: Record<string, unknown> } {
+function makeMemArea(opts?: { failRemove?: boolean }): { area: LocalArea & SessionArea; data: Record<string, unknown> } {
   const data: Record<string, unknown> = {};
   return {
     data,
     area: {
-      async get(key: string) {
-        return key in data ? { [key]: data[key] } : {};
+      async get(key: string | string[]) {
+        const keys = Array.isArray(key) ? key : [key];
+        return Object.fromEntries(keys.filter(k => k in data).map(k => [k, data[k]]));
       },
       async set(items: Record<string, unknown>) {
         Object.assign(data, items);
       },
-      async remove(key: string) {
+      async remove(key: string | string[]) {
         if (opts?.failRemove) throw new Error("session remove failed");
-        delete data[key];
+        for (const k of Array.isArray(key) ? key : [key]) delete data[k];
       },
     },
   };
@@ -104,84 +105,97 @@ function makePillDoc(): Document {
 
 describe("isolated encrypted sign-in credential store", () => {
   test("normalizeOrigin keys strictly by exact protocol, host, and port", () => {
-    expect(normalizeOrigin("https://acme.myworkdayjobs.com/en-US/Careers/login")).toBe("https://acme.myworkdayjobs.com");
-    expect(normalizeOrigin("https://acme.myworkdayjobs.com:8443/login")).toBe("https://acme.myworkdayjobs.com:8443");
-    expect(normalizeOrigin("http://localhost:3000/login")).toBe("http://localhost:3000");
+    expect(normalizeOrigin("https://acme.myworkdayjobs.com")).toBe("https://acme.myworkdayjobs.com");
+    expect(normalizeOrigin("https://acme.myworkdayjobs.com:8443")).toBe("https://acme.myworkdayjobs.com:8443");
+    expect(normalizeOrigin("http://localhost:3000")).toBe("http://localhost:3000");
+    expect(normalizeOrigin("https://acme.myworkdayjobs.com/en-US/Careers/login")).toBeNull();
     expect(normalizeOrigin("javascript:alert(1)")).toBeNull();
-    expect(normalizeOrigin("https://user:pass@acme.myworkdayjobs.com/login")).toBeNull();
+    expect(normalizeOrigin("https://user:pass@acme.myworkdayjobs.com")).toBeNull();
     expect(normalizeOrigin("not-a-url")).toBeNull();
   });
 
-  test("encrypts credentials at rest with AES-256-GCM, caches key only in session, and enforces exact origin matching", async () => {
+  test("encrypts credentials at rest in vaniCredentials with AES-256-GCM, caches key only in session, and enforces exact origin matching", async () => {
     const local = makeMemArea();
     const session = makeMemArea();
-    const store = createSignInStore({ local: local.area, session: session.area, iterations: 1_000 });
+    const store = createCredentialStore({
+      storageMode: async () => "browser",
+      nativeCall: async () => { throw new Error("unexpected native call"); },
+      local: local.area,
+      session: session.area,
+      iterations: 1_000,
+    });
 
-    expect(await store.status()).toEqual({ enabled: false, locked: false, count: 0, origins: [] });
-    expect(await store.checkOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "unconfigured" });
+    expect(await store.status()).toEqual({ mode: "browser", locked: true, initialized: false, migrationPending: false });
 
-    await expect(store.enable("short")).rejects.toThrow(/at least 8/);
-    const enabled = await store.enable("correct-horse-battery");
-    expect(enabled).toEqual({ enabled: true, locked: false, count: 0, origins: [] });
+    await expect(store.unlock("short")).rejects.toThrow(/at least 8/);
+    await store.unlock("correct-horse-battery");
+    expect(await store.status()).toEqual({ mode: "browser", locked: false, initialized: true, migrationPending: false });
 
-    const saved = await store.put("https://acme.myworkdayjobs.com/login", "applicant@example.test", "SuperSecret!42");
-    expect(saved.count).toBe(1);
-    expect(saved.origins[0]?.origin).toBe("https://acme.myworkdayjobs.com");
-    expect(saved.origins[0]?.username).toBe("applicant@example.test");
-    expect(JSON.stringify(saved)).not.toContain("SuperSecret!42");
-    expect(isEncryptedBankEnvelope(local.data[SIGNIN_CREDS_KEY])).toBe(true);
+    await store.put("https://acme.myworkdayjobs.com", "applicant@example.test", "SuperSecret!42");
+    expect(await store.listOrigins()).toEqual(["https://acme.myworkdayjobs.com"]);
+    expect(isEncryptedBankEnvelope(local.data[CREDENTIALS_KEY])).toBe(true);
     expect(JSON.stringify(local.data)).not.toContain("SuperSecret!42");
     expect(JSON.stringify(local.data)).not.toContain("applicant@example.test");
     expect(local.data["vaniBank"]).toBeUndefined();
-    expect(session.data[SIGNIN_SESSION_KEY]).toBeDefined();
+    expect(local.data["vaniSigninCreds"]).toBeUndefined();
+    expect(session.data[CREDENTIALS_SESSION_KEY]).toBeDefined();
 
     // Exact origin match only
-    expect(await store.checkOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "ready", username: "applicant@example.test" });
-    expect(await store.getForOrigin("https://acme.myworkdayjobs.com")).toEqual({
-      state: "ready",
+    expect(await store.get("https://acme.myworkdayjobs.com")).toMatchObject({
+      origin: "https://acme.myworkdayjobs.com",
       username: "applicant@example.test",
       password: "SuperSecret!42",
     });
-    expect(await store.getForOrigin("http://acme.myworkdayjobs.com")).toEqual({ state: "none" });
-    expect(await store.getForOrigin("https://acme.myworkdayjobs.com:8443")).toEqual({ state: "none" });
-    expect(await store.getForOrigin("https://other.myworkdayjobs.com")).toEqual({ state: "none" });
+    expect(await store.get("http://acme.myworkdayjobs.com")).toBeNull();
+    expect(await store.get("https://acme.myworkdayjobs.com:8443")).toBeNull();
+    expect(await store.get("https://other.myworkdayjobs.com")).toBeNull();
 
     // Lock clears session key and returns no credential material
-    const locked = await store.lock();
-    expect(locked).toEqual({ enabled: true, locked: true, count: 0, origins: [] });
-    expect(session.data[SIGNIN_SESSION_KEY]).toBeUndefined();
-    expect(await store.checkOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "locked" });
-    expect(await store.getForOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "locked" });
+    await store.lock();
+    expect(await store.status()).toEqual({ mode: "browser", locked: true, initialized: true, migrationPending: false });
+    expect(session.data[CREDENTIALS_SESSION_KEY]).toBeUndefined();
+    await expect(store.get("https://acme.myworkdayjobs.com")).rejects.toBeInstanceOf(VaultLockedError);
     await expect(store.put("https://acme.myworkdayjobs.com", "a@b.test", "pw")).rejects.toBeInstanceOf(VaultLockedError);
 
     // Wrong passphrase fails closed; right passphrase unlocks
     await expect(store.unlock("wrong-passphrase")).rejects.toBeInstanceOf(VaultDecryptionError);
-    const unlocked = await store.unlock("correct-horse-battery");
-    expect(unlocked.locked).toBe(false);
-    expect(unlocked.count).toBe(1);
+    await store.unlock("correct-horse-battery");
+    expect(await store.listOrigins()).toEqual(["https://acme.myworkdayjobs.com"]);
 
     // Delete and reset
-    const afterDel = await store.remove("https://acme.myworkdayjobs.com");
-    expect(afterDel.count).toBe(0);
-    const afterReset = await store.reset();
-    expect(afterReset).toEqual({ enabled: false, locked: false, count: 0, origins: [] });
-    expect(local.data[SIGNIN_CREDS_KEY]).toBeUndefined();
+    expect(await store.delete("https://acme.myworkdayjobs.com")).toEqual({ removed: true });
+    expect(await store.listOrigins()).toEqual([]);
+    await store.reset();
+    expect(await store.status()).toEqual({ mode: "browser", locked: true, initialized: false, migrationPending: false });
+    expect(local.data[CREDENTIALS_KEY]).toBeUndefined();
   });
 
   test("fail-closed revocation prevents a stale session record from unlocking after a failed session remove", async () => {
     const local = makeMemArea();
     const session = makeMemArea({ failRemove: true });
-    const store1 = createSignInStore({ local: local.area, session: session.area, iterations: 1_000 });
-    await store1.enable("correct-horse-battery");
+    const store1 = createCredentialStore({
+      storageMode: async () => "browser",
+      nativeCall: async () => { throw new Error("unexpected native call"); },
+      local: local.area,
+      session: session.area,
+      iterations: 1_000,
+    });
+    await store1.unlock("correct-horse-battery");
     await store1.put("https://acme.myworkdayjobs.com", "applicant@example.test", "Secret!99");
 
-    await expect(store1.lock()).rejects.toThrow(/could not be removed/);
-    expect(local.data[SIGNIN_REVOKED_KEY]).toBe(true);
-    expect(await store1.getForOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "locked" });
+    await expect(store1.lock()).rejects.toThrow(/Could not clear credential session key/);
+    expect(local.data[CREDENTIALS_REVOKED_KEY]).toBe(true);
+    await expect(store1.get("https://acme.myworkdayjobs.com")).rejects.toBeInstanceOf(VaultLockedError);
 
     // Even a fresh service worker instance seeing the stale session key must stay locked
-    const store2 = createSignInStore({ local: local.area, session: session.area, iterations: 1_000 });
-    expect(await store2.getForOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "locked" });
+    const store2 = createCredentialStore({
+      storageMode: async () => "browser",
+      nativeCall: async () => { throw new Error("unexpected native call"); },
+      local: local.area,
+      session: session.area,
+      iterations: 1_000,
+    });
+    await expect(store2.get("https://acme.myworkdayjobs.com")).rejects.toBeInstanceOf(VaultLockedError);
   });
 });
 
