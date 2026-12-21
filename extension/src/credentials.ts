@@ -573,6 +573,7 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
           }
           let currentMap: CredentialMap | null = null;
           let legacyMap: CredentialMap | null = null;
+          let legacyFailure: string | null = null;
 
           if (rawCurrent !== undefined) {
             const env = assertEnvelope(rawCurrent);
@@ -591,6 +592,8 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
               legacyMap = parseLegacySignInMap(await decryptEnvelope(rawLegacy, key));
             } catch (e) {
               if (currentMap === null) throw e;
+              // The current store still moves; the failure is reported once it has, and the legacy data stays.
+              legacyFailure = msgOf(e);
             }
           }
 
@@ -620,6 +623,9 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
           // Restore active secrets for the migrated origins so outbound AI scrubbing stays active.
           for (const rec of migratedRecords) activeByOrigin.set(rec.origin, rec);
           const origins = migratedRecords.map(rec => rec.origin).sort();
+          if (legacyFailure !== null) {
+            throw new VaultDecryptionError(`Moved ${origins.length} saved sign-in(s) to macOS Keychain, but the older sign-in store was not moved (${legacyFailure}). It is kept: retry with its passphrase, or Reset to discard it.`);
+          }
           return { migrated: origins.length, origins };
         }
 

@@ -624,3 +624,29 @@ describe("Keychain migration never overwrites a newer entry", () => {
     }
   });
 });
+
+describe("Keychain migration reports a legacy store it could not decrypt", () => {
+  test("moves the current store, reports the failure, keeps the legacy store, and a retry finishes", async () => {
+    const f = await macFixture({ current: [[ORIGIN_A, PASS_A]], legacy: [[ORIGIN_B, PASS_B]], legacyPhrase: LEGACY_PHRASE });
+    const failure = await f.creds.migrate(PHRASE).then(() => null, (e: unknown) => e as Error);
+    expect(failure).toBeInstanceOf(VaultDecryptionError);
+    expect(failure?.message).toContain("Moved 1 saved sign-in");
+    expect(failure?.message).not.toContain(PASS_A);
+    expect(f.keychain.get(ORIGIN_A)).toBe(PASS_A);
+    expect(f.local.data[CREDENTIALS_KEY]).toBeUndefined();
+    expect(f.local.data[LEGACY_SIGNIN_CREDS_KEY]).toBeDefined();
+    expect(await f.creds.status()).toMatchObject({ migrationPending: true, legacyMigrationPending: true });
+
+    expect(await f.creds.migrate(LEGACY_PHRASE)).toEqual({ migrated: 1, origins: [ORIGIN_B] });
+    expect(f.keychain.get(ORIGIN_B)).toBe(PASS_B);
+    expect(f.local.data[LEGACY_SIGNIN_CREDS_KEY]).toBeUndefined();
+  });
+
+  test("a legacy value that is no envelope is reported the same way, after the current store moved", async () => {
+    const f = await macFixture({ current: [[ORIGIN_A, PASS_A]] });
+    f.local.data[LEGACY_SIGNIN_CREDS_KEY] = { v: 1, entries: {} };
+    await expect(f.creds.migrate(PHRASE)).rejects.toThrow("Moved 1 saved sign-in");
+    expect(f.local.data[CREDENTIALS_KEY]).toBeUndefined();
+    expect(f.local.data[LEGACY_SIGNIN_CREDS_KEY]).toBeDefined();
+  });
+});
