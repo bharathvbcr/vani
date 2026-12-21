@@ -111,6 +111,16 @@ final class ModelSwitchTests: XCTestCase {
                        ["config", "models", "--set", "--llm", "gemini", "--model", "gemini-4-hydrogen"])
         XCTAssertEqual(ModelSelection(decisionProvider: "gemini", llmProvider: "anthropic", model: "claude-opus-5-5", triageModel: "claude-sonnet-5-5").arguments,
                        ["config", "models", "--set", "--decision", "gemini", "--llm", "anthropic", "--model", "claude-opus-5-5", "--triage-model", "claude-sonnet-5-5"])
+        XCTAssertEqual(ModelSelection(workflows: [
+            WorkflowSelection(workflow: "autofill_decision", provider: "subq"),
+            WorkflowSelection(workflow: "resume", provider: "anthropic", model: "claude-opus-5-5"),
+            WorkflowSelection(workflow: "draft", clear: true),
+        ]).arguments, [
+            "config", "models", "--set",
+            "--workflow", "autofill_decision=subq",
+            "--workflow", "resume=anthropic:claude-opus-5-5",
+            "--workflow", "draft=default",
+        ])
         XCTAssertThrowsError(try ModelSwitchClient(vaniBinary: vani).save(ModelSelection()), "an empty selection is not sent")
     }
 
@@ -164,6 +174,19 @@ final class ModelSwitchTests: XCTestCase {
         XCTAssertTrue(Keychain.isAllowedModelKeyService("my-gateway-api-key"))
         XCTAssertFalse(Keychain.isAllowedModelKeyService(Keychain.anthropicService))
         XCTAssertFalse(Keychain.isAllowedModelKeyService("anything-else"))
+    }
+
+    func testDecodesWorkflowsAndIncludesWorkflowLabelsInKeyItems() throws {
+        let json = #"""
+        {"decision":{"provider":"openrouter","model":"liquid/d1.2-ultra","choices":[{"id":"openrouter","label":"Liquid (OpenRouter)","model":"liquid/d1.2-ultra","host":"openrouter.ai","keychain_service":"openrouter-api-key","key_envs":["OPENROUTER_API_KEY"]},{"id":"subq","label":"SubQ Snap","model":"subq-snap-1.2","host":"api.subq.ai","keychain_service":"subq-api-key","key_envs":["SUBQ_API_KEY"]},{"id":"gemini","label":"Gemini Decision (AI Studio)","model":"gemini-decision-1","host":"generativelanguage.googleapis.com","keychain_service":"gemini-api-key","key_envs":["GEMINI_API_KEY","GOOGLE_API_KEY"]}]},"llm":{"provider":"gemini","model":"gemini-4-hydrogen","triage_model":"gemini-4-hydrogen","choices":[{"id":"anthropic","label":"Claude (Manvi)","models":[{"id":"claude-opus-5-5","label":"Claude Opus 5.5","input_nano_usd_per_token":4000,"output_nano_usd_per_token":20000}]},{"id":"gemini","label":"Google AI Studio","keychain_service":"gemini-api-key","key_envs":["GEMINI_API_KEY","GOOGLE_API_KEY"],"models":[{"id":"gemini-4-hydrogen","label":"Gemini 4 Hydrogen","input_nano_usd_per_token":1500,"output_nano_usd_per_token":7500}]}]},"workflows":[{"name":"autofill_decision","label":"Autofill decision","class":"decision","provider":"subq","model":"subq-snap-1.2","inherited":false,"primary":true,"choices":[{"id":"subq","label":"SubQ Snap","model":"subq-snap-1.2","keychain_service":"subq-api-key","key_envs":["SUBQ_API_KEY"]}]},{"name":"resume","label":"Resume tailoring","class":"llm","provider":"anthropic","model":"claude-opus-5-5","inherited":false,"primary":false,"choices":[{"id":"anthropic","label":"Claude (Manvi)","model":"claude-opus-5-5"}]}]}
+        """#
+        let c = try JSONDecoder().decode(ModelChoices.self, from: Data(json.utf8))
+        XCTAssertEqual(c.workflows.count, 2)
+        XCTAssertEqual(c.workflows[0].name, "autofill_decision")
+        XCTAssertTrue(c.workflows[0].primary)
+        XCTAssertFalse(c.workflows[0].inherited)
+        let subqItem = try XCTUnwrap(c.keyItems.first { $0.service == Keychain.subqService })
+        XCTAssertTrue(subqItem.usedBy.contains("Autofill decision"), "workflow label should appear in key item usedBy")
     }
 
     // MARK: pasted keys

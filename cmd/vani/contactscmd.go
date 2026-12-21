@@ -282,7 +282,8 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 	desc := map[string]map[string]string{contacts.Slot: contacts.Descriptions}
 	var backends []decide.Backend
 	backends = append(backends, llmbackend.WrapBackendWithScrubber(fmbackend.New(fmbackend.Config{Descriptions: desc}), sc, llmbackend.ScrubModeAuto))
-	if w.cfg.DecisionConfigured() {
+	cDec := w.cfg.ResolveDecisionWorkflow(config.WorkflowContacts)
+	if cDec.Configured() {
 		spend, err := decide.NewDailyCap(filepath.Join(w.stateDir, "budget", openRouterBudgetFile), w.cfg.Decide.DailyUSD.OpenRouter)
 		if err != nil {
 			// A spend file is not required for the on-device model. The decision
@@ -293,13 +294,13 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 			if err != nil {
 				return nil, nil, err
 			}
-			jb, err := w.decisionBackend(ctx, jev.Config{
+			jb, err := w.decisionBackendFor(ctx, config.WorkflowContacts, jev.Config{
 				Descriptions: desc,
 				Spend:        spend,
 				SpendKey:     openRouterSpendKey,
 			}, contactsDecisionEndpoint, d)
 			if err != nil {
-				w.warnf("contacts: %s disabled: %v", w.cfg.Decide.ProviderID(), err)
+				w.warnf("contacts: %s disabled: %v", cDec.Provider, err)
 			} else {
 				backends = append(backends, jb)
 			}
@@ -308,10 +309,11 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 	rt := decide.NewRouter(backends...)
 	rt.Timeout = 30 * time.Second
 	var claude contacts.Asker
-	p, err := w.provider(ctx)
+	cLLM := w.cfg.ResolveLLMWorkflow(config.WorkflowContacts)
+	p, err := w.providerFor(ctx, config.WorkflowContacts)
 	if err != nil {
 		w.warnf("contacts: llm provider is not available: %v", err)
-	} else if lb, err := llmbackend.New(p, llmbackend.Config{Model: w.cfg.LLM.EffectiveTriageModel()}); err != nil {
+	} else if lb, err := llmbackend.New(p, llmbackend.Config{Model: cLLM.Model}); err != nil {
 		w.warnf("contacts: llm provider is not available: %v", err)
 	} else {
 		claude = slotAsker{llmbackend.WrapBackendWithScrubber(lb, sc, llmbackend.ScrubModeAuto)}

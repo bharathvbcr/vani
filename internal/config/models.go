@@ -143,6 +143,34 @@ func (p LLMProviderChoice) distinctTriagePreset(model string) string {
 	return ""
 }
 
+// LLMModelPrices returns the conservative per-token prices (nano-USD) for a
+// known provider/model pair from the switch's table.
+func LLMModelPrices(providerID, modelID string) (inputNanoUSD, outputNanoUSD int64, ok bool) {
+	p, found := lookupLLMProvider(providerID)
+	if !found {
+		return 0, 0, false
+	}
+	if modelID == "" && len(p.Models) > 0 {
+		return p.Models[0].InputNanoUSD, p.Models[0].OutputNanoUSD, true
+	}
+	if m, found := p.model(modelID); found {
+		return m.InputNanoUSD, m.OutputNanoUSD, true
+	}
+	return 0, 0, false
+}
+
+// WorkflowSelection sets or clears one per-workflow routing entry in
+// Config.Workflows during ApplyModelSelection.
+type WorkflowSelection struct {
+	Workflow        string
+	Provider        string
+	Model           string
+	KeyEnv          string
+	KeychainService string
+	// Clear removes workflows.<Workflow> so it falls back to global defaults.
+	Clear bool
+}
+
 // ModelSelection is what the Mac app's model switch sets (`vani config models
 // --set`). An empty field leaves that part of the config as it is.
 type ModelSelection struct {
@@ -159,6 +187,8 @@ type ModelSelection struct {
 	// (nano-USD) for custom model IDs not listed in the provider's preset table.
 	InputNanoUSD  int64
 	OutputNanoUSD int64
+	// Workflows updates individual entries in Config.Workflows atomically.
+	Workflows []WorkflowSelection
 }
 
 // ErrNoSelection is a ModelSelection that names nothing to change.
@@ -169,114 +199,212 @@ var ErrNoSelection = errors.New("config models: nothing to set")
 // allowed_hosts, so choosing it is one step; its other settings, and the other
 // providers', are kept.
 func (c *Config) ApplyModelSelection(s ModelSelection) error {
-	if s.DecisionProvider == "" && s.LLMProvider == "" {
+	if s.DecisionProvider == "" && s.LLMProvider == "" && len(s.Workflows) == 0 {
 		return ErrNoSelection
+	}
+	next := *c
+	next.AllowedHosts = slices.Clone(c.AllowedHosts)
+	if c.Workflows != nil {
+		next.Workflows = make(map[string]WorkflowModel, len(c.Workflows))
+		for k, v := range c.Workflows {
+			next.Workflows[k] = v
+		}
 	}
 	if s.DecisionProvider != "" {
 		p, ok := c.LookupDecisionProvider(s.DecisionProvider)
 		if !ok {
 			return fmt.Errorf("config models: decision provider %q is not one of %s", s.DecisionProvider, c.decisionIDs())
 		}
-		c.Decide.Provider = p.ID
+		next.Decide.Provider = p.ID
 		if p.ID == DecisionOpenRouter {
 			// The default writes no key, so the file stays readable by an
 			// older vani.
-			c.Decide.Provider = ""
-			if c.Decide.OpenRouterModel == "" {
-				c.Decide.OpenRouterModel = p.DefaultModel
+			next.Decide.Provider = ""
+			if next.Decide.OpenRouterModel == "" {
+				next.Decide.OpenRouterModel = p.DefaultModel
 			}
-			if c.Decide.OpenRouterKeyEnv == "" {
-				c.Decide.OpenRouterKeyEnv = "OPENROUTER_API_KEY"
+			if next.Decide.OpenRouterKeyEnv == "" {
+				next.Decide.OpenRouterKeyEnv = "OPENROUTER_API_KEY"
 			}
 		}
-		if p.Host != "" && !slices.Contains(c.AllowedHosts, p.Host) {
-			c.AllowedHosts = append(c.AllowedHosts, p.Host)
+		if p.Host != "" && !slices.Contains(next.AllowedHosts, p.Host) {
+			next.AllowedHosts = append(next.AllowedHosts, p.Host)
 		}
 	}
 	if s.LLMProvider == "" {
 		if s.Model != "" || s.TriageModel != "" {
 			return errors.New("config models: a model needs its llm provider")
 		}
+	}
+	if s.LLMProvider != "" {
+		p, ok := next.LookupLLMProvider(s.LLMProvider)
+		if !ok {
+			return fmt.Errorf("config models: llm provider %q is not one of %s", s.LLMProvider, next.llmIDs())
+		}
+		if s.Model == "" {
+			return fmt.Errorf("config models: llm provider %q requires a non-empty model id", p.ID)
+		}
+		if err := checkModelID(s.Model); err != nil {
+			return fmt.Errorf("config models: model %q: %w", s.Model, err)
+		}
+		if err := checkModelID(s.TriageModel); err != nil {
+			return fmt.Errorf("config models: triage model %q: %w", s.TriageModel, err)
+		}
+		if directProvider, direct := next.IsDirectFirstPartyProvider(p.ID); direct {
+			if owner := modelFamilyProvider(s.Model); owner != "" && owner != directProvider {
+				return fmt.Errorf("config models: model %q belongs to the %s provider, not %s", s.Model, owner, p.ID)
+			}
+			if owner := modelFamilyProvider(s.TriageModel); owner != "" && owner != directProvider {
+				return fmt.Errorf("config models: triage model %q belongs to the %s provider, not %s", s.TriageModel, owner, p.ID)
+			}
+		}
+	
+		triageModel := s.TriageModel
+		needsDistinctTriage := next.Decide.EscalateEnabled() || (next.Decide.Shadow == "llm" && next.Decide.ShadowOnDropCandidates())
+		if triageModel == "" && needsDistinctTriage {
+			triageModel = p.distinctTriagePreset(s.Model)
+		}
+	
+		// Resolve conservative per-token pricing: explicit selection prices win;
+		// otherwise preset table (higher of draft & triage tiers); otherwise
+		// provider defaults; otherwise preserve existing positive config prices.
+		inPrice, outPrice := s.InputNanoUSD, s.OutputNanoUSD
+		if inPrice < 0 || outPrice < 0 || inPrice > MaxNanoUSDPerToken || outPrice > MaxNanoUSDPerToken {
+			return fmt.Errorf("config models: per-token prices must be within 0..%d nano-USD", MaxNanoUSDPerToken)
+		}
+		mPreset, hasM := p.model(s.Model)
+		tPreset, hasT := p.model(triageModel)
+		if inPrice == 0 {
+			switch {
+			case hasM && hasT:
+				inPrice = max(mPreset.InputNanoUSD, tPreset.InputNanoUSD)
+			case hasM:
+				inPrice = mPreset.InputNanoUSD
+			case hasT:
+				inPrice = tPreset.InputNanoUSD
+			case p.InputNanoUSD > 0:
+				inPrice = p.InputNanoUSD
+			case next.LLM.InputNanoUSDPerToken > 0:
+				inPrice = next.LLM.InputNanoUSDPerToken
+			}
+		}
+		if outPrice == 0 {
+			switch {
+			case hasM && hasT:
+				outPrice = max(mPreset.OutputNanoUSD, tPreset.OutputNanoUSD)
+			case hasM:
+				outPrice = mPreset.OutputNanoUSD
+			case hasT:
+				outPrice = tPreset.OutputNanoUSD
+			case p.OutputNanoUSD > 0:
+				outPrice = p.OutputNanoUSD
+			case next.LLM.OutputNanoUSDPerToken > 0:
+				outPrice = next.LLM.OutputNanoUSDPerToken
+			}
+		}
+	
+		next.LLM.Provider, next.LLM.Model = p.ID, s.Model
+		next.LLM.TriageModel = ""
+		if triageModel != "" && triageModel != s.Model {
+			next.LLM.TriageModel = triageModel
+		}
+		next.LLM.InputNanoUSDPerToken = inPrice
+		next.LLM.OutputNanoUSDPerToken = outPrice
+	
+		if raw, ok := next.LookupProvider(p.ID); ok {
+			if host := ProviderHost(raw); host != "" && !slices.Contains(next.AllowedHosts, host) {
+				next.AllowedHosts = append(next.AllowedHosts, host)
+			}
+		}
+	}
+	for _, ws := range s.Workflows {
+		if err := next.applyWorkflowSelection(ws); err != nil {
+			return err
+		}
+	}
+	*c = next
+	return nil
+}
+
+func (c *Config) applyWorkflowSelection(ws WorkflowSelection) error {
+	spec, ok := LookupWorkflowSpec(ws.Workflow)
+	if !ok {
+		return fmt.Errorf("config models: unknown workflow %q", ws.Workflow)
+	}
+	if ws.Clear {
+		if c.Workflows != nil {
+			delete(c.Workflows, ws.Workflow)
+			if len(c.Workflows) == 0 {
+				c.Workflows = nil
+			}
+		}
 		return nil
 	}
-	p, ok := c.LookupLLMProvider(s.LLMProvider)
-	if !ok {
-		return fmt.Errorf("config models: llm provider %q is not one of %s", s.LLMProvider, c.llmIDs())
+	prov := strings.TrimSpace(ws.Provider)
+	model := strings.TrimSpace(ws.Model)
+	if prov == "" {
+		return fmt.Errorf("config models: workflow %q needs a provider", ws.Workflow)
 	}
-	if s.Model == "" {
-		return fmt.Errorf("config models: llm provider %q requires a non-empty model id", p.ID)
+	kind, canon, valid := classifyWorkflowProvider(spec, prov, model)
+	if !valid {
+		return fmt.Errorf("config models: provider %q is not valid for workflow %s (%s)", prov, ws.Workflow, spec.Class)
 	}
-	if err := checkModelID(s.Model); err != nil {
-		return fmt.Errorf("config models: model %q: %w", s.Model, err)
+	if err := checkModelID(model); err != nil {
+		return fmt.Errorf("config models: workflow %s model %q: %v", ws.Workflow, model, err)
 	}
-	if err := checkModelID(s.TriageModel); err != nil {
-		return fmt.Errorf("config models: triage model %q: %w", s.TriageModel, err)
+	if err := checkEnvVarName(ws.KeyEnv); err != nil {
+		return fmt.Errorf("config models: workflow %s key_env %q: %v", ws.Workflow, ws.KeyEnv, err)
 	}
-	if directProvider, direct := c.IsDirectFirstPartyProvider(p.ID); direct {
-		if owner := modelFamilyProvider(s.Model); owner != "" && owner != directProvider {
-			return fmt.Errorf("config models: model %q belongs to the %s provider, not %s", s.Model, owner, p.ID)
+	if !validKeychainService(ws.KeychainService) {
+		return fmt.Errorf("config models: workflow %s keychain_service %q is not supported", ws.Workflow, ws.KeychainService)
+	}
+	switch kind {
+	case BackendKindDecision:
+		dp, ok := LookupDecisionProvider(canon)
+		if !ok {
+			return fmt.Errorf("config models: workflow %s decision provider %q is unknown", ws.Workflow, prov)
 		}
-		if owner := modelFamilyProvider(s.TriageModel); owner != "" && owner != directProvider {
-			return fmt.Errorf("config models: triage model %q belongs to the %s provider, not %s", s.TriageModel, owner, p.ID)
+		if model == "" {
+			model = dp.DefaultModel
 		}
-	}
-
-	triageModel := s.TriageModel
-	needsDistinctTriage := c.Decide.EscalateEnabled() || (c.Decide.Shadow == "llm" && c.Decide.ShadowOnDropCandidates())
-	if triageModel == "" && needsDistinctTriage {
-		triageModel = p.distinctTriagePreset(s.Model)
-	}
-
-	// Resolve conservative per-token pricing: explicit selection prices win;
-	// otherwise preset table (higher of draft & triage tiers); otherwise
-	// provider defaults; otherwise preserve existing positive config prices.
-	inPrice, outPrice := s.InputNanoUSD, s.OutputNanoUSD
-	if inPrice < 0 || outPrice < 0 || inPrice > MaxNanoUSDPerToken || outPrice > MaxNanoUSDPerToken {
-		return fmt.Errorf("config models: per-token prices must be within 0..%d nano-USD", MaxNanoUSDPerToken)
-	}
-	mPreset, hasM := p.model(s.Model)
-	tPreset, hasT := p.model(triageModel)
-	if inPrice == 0 {
-		switch {
-		case hasM && hasT:
-			inPrice = max(mPreset.InputNanoUSD, tPreset.InputNanoUSD)
-		case hasM:
-			inPrice = mPreset.InputNanoUSD
-		case hasT:
-			inPrice = tPreset.InputNanoUSD
-		case p.InputNanoUSD > 0:
-			inPrice = p.InputNanoUSD
-		case c.LLM.InputNanoUSDPerToken > 0:
-			inPrice = c.LLM.InputNanoUSDPerToken
+		if owner := modelFamilyProvider(model); owner == "anthropic" {
+			return fmt.Errorf("config models: workflow %s model %q belongs to anthropic, not %s", ws.Workflow, model, dp.ID)
 		}
-	}
-	if outPrice == 0 {
-		switch {
-		case hasM && hasT:
-			outPrice = max(mPreset.OutputNanoUSD, tPreset.OutputNanoUSD)
-		case hasM:
-			outPrice = mPreset.OutputNanoUSD
-		case hasT:
-			outPrice = tPreset.OutputNanoUSD
-		case p.OutputNanoUSD > 0:
-			outPrice = p.OutputNanoUSD
-		case c.LLM.OutputNanoUSDPerToken > 0:
-			outPrice = c.LLM.OutputNanoUSDPerToken
+		if !slices.Contains(c.AllowedHosts, dp.Host) {
+			c.AllowedHosts = append(c.AllowedHosts, dp.Host)
+		}
+	case BackendKindLLM:
+		actual := canon
+		if actual == AutofillManvi {
+			actual = c.LLM.Provider
+		}
+		if actual == "" {
+			return fmt.Errorf("config models: workflow %s provider %q needs llm.provider in config", ws.Workflow, prov)
+		}
+		p, ok := lookupLLMProvider(actual)
+		if !ok {
+			return fmt.Errorf("config models: workflow %s llm provider %q is not one of %s", ws.Workflow, actual, llmIDs())
+		}
+		if model == "" {
+			if len(p.Models) > 0 {
+				model = p.Models[0].ID
+			}
+		} else if _, ok := p.model(model); !ok {
+			return fmt.Errorf("config models: workflow %s model %q is not a %s model this switch offers (%s)", ws.Workflow, model, p.ID, modelIDs(p))
+		}
+	case BackendKindCLI:
+		if model != "" && !autofillModelRE.MatchString(model) {
+			return fmt.Errorf("config models: workflow %s model %q is not a valid CLI model id", ws.Workflow, model)
 		}
 	}
-
-	c.LLM.Provider, c.LLM.Model = p.ID, s.Model
-	c.LLM.TriageModel = ""
-	if triageModel != "" && triageModel != s.Model {
-		c.LLM.TriageModel = triageModel
+	if c.Workflows == nil {
+		c.Workflows = map[string]WorkflowModel{}
 	}
-	c.LLM.InputNanoUSDPerToken = inPrice
-	c.LLM.OutputNanoUSDPerToken = outPrice
-
-	if raw, ok := c.LookupProvider(p.ID); ok {
-		if host := ProviderHost(raw); host != "" && !slices.Contains(c.AllowedHosts, host) {
-			c.AllowedHosts = append(c.AllowedHosts, host)
-		}
+	c.Workflows[ws.Workflow] = WorkflowModel{
+		Provider:        prov,
+		Model:           model,
+		KeyEnv:          strings.TrimSpace(ws.KeyEnv),
+		KeychainService: strings.TrimSpace(ws.KeychainService),
 	}
 	return nil
 }

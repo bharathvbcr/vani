@@ -35,6 +35,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -42,7 +43,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/autofill"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/decide"
-	"github.com/bharathvbcr/decide/lappi"
 )
 
 // Provisional task names. A task is asked of Lappi only once it is configured
@@ -103,13 +103,13 @@ type InputResult struct {
 	Candidates []Candidate `json:"-"`
 }
 
-// Backend is the part of *lappi.Backend the asker uses.
+// Backend is the part of a decide.Backend the asker uses.
 type Backend interface {
 	Serves(task string) bool
 	Decide(ctx context.Context, q decide.Question) (decide.Answer, error)
 }
 
-// Asker asks fields of a local backend. A nil Asker is a disabled one.
+// Asker asks fields of a decision backend. A nil Asker is a disabled one.
 type Asker struct {
 	enabled  bool
 	b        Backend
@@ -117,14 +117,24 @@ type Asker struct {
 	rerank   *Rerank
 }
 
-// New returns an Asker. enabled is decide.field_decisions; b may be nil (every
-// question then reads not_asked, no_backend); stateDir holds the event log.
-func New(enabled bool, b *lappi.Backend, stateDir string) *Asker {
+// New returns an Asker backed by any provider-agnostic decide.Backend (such as
+// *lappi.Backend or a scrubbed cloud decision backend). enabled turns on field
+// decisions; b may be nil (every question then reads not_asked, no_backend);
+// stateDir holds the event log.
+func New(enabled bool, b decide.Backend, stateDir string) *Asker {
 	var be Backend
-	if b != nil {
+	if !isNilBackend(b) {
 		be = b
 	}
 	return newAsker(enabled, be, stateDir)
+}
+
+func isNilBackend(b decide.Backend) bool {
+	if b == nil {
+		return true
+	}
+	v := reflect.ValueOf(b)
+	return v.Kind() == reflect.Ptr && v.IsNil()
 }
 
 func newAsker(enabled bool, b Backend, stateDir string) *Asker {

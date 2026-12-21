@@ -15,9 +15,14 @@ import (
 	"github.com/bharathvbcr/Vani/internal/agentcli"
 	"github.com/bharathvbcr/Vani/internal/autofill"
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/decide/fielddecide"
+	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
+	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/jarvisio"
+	"github.com/bharathvbcr/decide"
+	"github.com/bharathvbcr/decide/jev"
 )
 
 // autofillInput is where `vani autofill` reads its request. Tests replace it.
@@ -30,7 +35,22 @@ const autofillMaxTokens = 16000
 var newAgentCLI = func(opt agentcli.Options) (llm.Provider, error) { return agentcli.New(opt) }
 
 // autofillManviProvider is the Manvi provider for the "manvi" choice. Tests replace it.
-var autofillManviProvider = func(ctx context.Context, w *wired) (llm.Provider, error) { return w.provider(ctx) }
+var autofillManviProvider = func(ctx context.Context, w *wired) (llm.Provider, error) {
+	return w.providerFor(ctx, config.WorkflowAutofillReview)
+}
+
+// autofillSpecProvider builds an explicit Manvi provider (anthropic, gemini). Tests replace it.
+var autofillSpecProvider = func(ctx context.Context, w *wired, spec config.ResolvedLLM) (llm.Provider, error) {
+	return w.providerForSpec(ctx, spec)
+}
+
+// Test seams for autofill decision backend calls.
+var (
+	autofillDecisionEndpoint string
+	autofillDecisionDoer     = func(cfg config.Config) (egress.Doer, error) {
+		return egress.New(egress.Config{AllowedHosts: cfg.AllowedHosts})
+	}
+)
 
 // autofillHome is the user's home folder, for "~/" paths and the CLIs. Tests replace it.
 var autofillHome = os.UserHomeDir
@@ -99,9 +119,17 @@ func (e *env) autofillOnce() (autofillReply, string, error) {
 	if err != nil {
 		return autofillReply{}, codeConfig, err
 	}
+	wf := cfg.ResolveWorkflow(config.WorkflowAutofillReview)
 	name := req.Provider
+	reqModel := req.Model
 	if name == "" {
-		name = cfg.Autofill.EffectiveProvider()
+		name = wf.Provider
+		if name == "" {
+			name = cfg.Autofill.EffectiveProvider()
+		}
+		if reqModel == "" && wf.Overridden {
+			reqModel = wf.Model
+		}
 	}
 	ctx, cancel := signalContext()
 	defer cancel()
@@ -114,7 +142,10 @@ func (e *env) autofillOnce() (autofillReply, string, error) {
 	}
 	extraContacts := autofill.ContactAnswers(jarvisValues)
 	jarvisStrings := jarvisContactStrings(jarvisValues)
-	ask, model, code, err := e.autofillAsker(ctx, cfg, name, req.Model, jarvisStrings)
+	if isAutofillDecisionProvider(name) {
+		return e.autofillWithDecision(ctx, cfg, req, name, reqModel, jarvisStrings, extraContacts)
+	}
+	ask, model, code, err := e.autofillAsker(ctx, cfg, name, reqModel, jarvisStrings)
 	out := autofillReply{Provider: name, Model: model}
 	if err != nil {
 		return out, code, err
@@ -127,6 +158,125 @@ func (e *env) autofillOnce() (autofillReply, string, error) {
 		res.Fields = []autofill.Proposal{}
 	}
 	out.Fields, out.Kept, out.Rejected, out.Withheld = &res.Fields, res.Kept, res.Rejected, res.Withheld
+	return out, "", nil
+}
+
+func isAutofillDecisionProvider(name string) bool {
+	switch name {
+	case config.AutofillOpenRouter, config.AutofillSubQ, config.AutofillGeminiDecision:
+		return true
+	}
+	return false
+}
+
+// autofillWithDecision runs form-field decisions through fielddecide backed by
+// a scrubbed cloud decision backend (openrouter, subq, or gemini-decision).
+// Rule 7 holds: abstains and not_asked leave fields untouched; personal values
+// are withheld and never sent.
+func (e *env) autofillWithDecision(ctx context.Context, cfg config.Config, req autofill.Request, name, model string, jarvisStrings []string, extraContacts []autofill.Answer) (autofillReply, string, error) {
+	canon := name
+	if canon == config.AutofillGeminiDecision {
+		canon = config.DecisionGemini
+	}
+	dp, ok := config.LookupDecisionProvider(canon)
+	if !ok {
+		return autofillReply{Provider: name}, draft.CodeBadRequest, fmt.Errorf("autofill: unknown decision provider %q", name)
+	}
+	if model == "" {
+		if rd := cfg.ResolveDecisionWorkflow(config.WorkflowAutofillDecision); rd.Overridden && rd.Provider == canon && rd.Model != "" {
+			model = rd.Model
+		} else {
+			model = dp.DefaultModel
+		}
+	}
+	rd := config.ResolvedDecision{
+		Workflow:        config.WorkflowAutofillReview,
+		Provider:        canon,
+		Model:           model,
+		KeychainService: dp.KeychainService,
+		Source:          "autofill",
+		Overridden:      true,
+	}
+	if canon == config.DecisionOpenRouter {
+		rd.KeyEnv = cfg.Decide.OpenRouterKeyEnv
+	}
+	if wfEntry, has := cfg.Workflows[config.WorkflowAutofillReview]; has {
+		if wfEntry.KeyEnv != "" {
+			rd.KeyEnv = wfEntry.KeyEnv
+		}
+		if wfEntry.KeychainService != "" {
+			rd.KeychainService = wfEntry.KeychainService
+		}
+	}
+	out := autofillReply{Provider: name, Model: model}
+	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, jarvisLoaded: jarvisStrings != nil, jarvisStrings: jarvisStrings}
+	spend, err := decide.NewDailyCap(filepath.Join(w.stateDir, "budget", openRouterBudgetFile), cfg.Decide.DailyUSD.OpenRouter)
+	if err != nil {
+		return out, codeConfig, fmt.Errorf("autofill budget: %w", err)
+	}
+	d, err := autofillDecisionDoer(cfg)
+	if err != nil {
+		return out, codeConfig, err
+	}
+	backend, err := w.decisionBackendSpec(ctx, rd, jev.Config{
+		Spend:    spend,
+		SpendKey: openRouterSpendKey,
+	}, autofillDecisionEndpoint, d)
+	if err != nil {
+		return out, codeConfig, err
+	}
+	asker := fielddecide.New(true, backend, e.stateDir)
+	bank := make([]autofill.Answer, 0, len(req.Bank)+len(extraContacts))
+	bank = append(bank, req.Bank...)
+	bank = append(bank, extraContacts...)
+	proposals := []autofill.Proposal{}
+	kept := 0
+	for _, f := range req.Fields {
+		if f.Fill.State == autofill.StateTyped || f.Fill.State == autofill.StateConfident {
+			kept++
+			continue
+		}
+		switch {
+		case f.IsChoice() && len(f.Options) >= 2 && len(f.Options) <= fielddecide.MaxOptions:
+			prop := asker.Select(ctx, fieldtriage.Field{
+				ID:      f.ID,
+				Label:   f.Label,
+				Kind:    fieldtriage.KindChoice,
+				Options: f.Options,
+			})
+			if prop.Reading == decide.Answered && prop.Index >= 0 && prop.Index < len(f.Options) {
+				proposals = append(proposals, autofill.Proposal{
+					ID:            f.ID,
+					Action:        autofill.ActionSet,
+					OptionIndexes: []int{prop.Index},
+					Confidence:    "medium",
+					Reason:        "selected by decision model",
+				})
+			}
+		case f.Kind == "text" || f.Kind == "textarea":
+			fk := fieldtriage.KindText
+			if f.Kind == "textarea" {
+				fk = fieldtriage.KindLong
+			}
+			inRes := asker.Input(ctx, fieldtriage.Field{
+				ID:    f.ID,
+				Label: f.Label,
+				Kind:  fk,
+			}, bank)
+			if inRes.Reading == decide.Answered && inRes.Index >= 0 && inRes.Index < len(inRes.Candidates) {
+				cand := inRes.Candidates[inRes.Index]
+				proposals = append(proposals, autofill.Proposal{
+					ID:         f.ID,
+					Action:     autofill.ActionSet,
+					Text:       cand.Value,
+					From:       []string{cand.Key},
+					Confidence: "medium",
+					Reason:     "matched saved answer via decision model",
+				})
+			}
+		}
+	}
+	out.Fields, out.Kept = &proposals, kept
 	return out, "", nil
 }
 
@@ -181,11 +331,12 @@ func (e *env) autofillAsker(ctx context.Context, cfg config.Config, name, model 
 		p = llmbackend.WrapScrubbingWithScrubber(p, ident.Scrubber())
 		return turnAsker(p, model, func(ctx context.Context) context.Context { return ctx }), model, "", nil
 	case config.AutofillManvi:
-		if cfg.LLM.Provider == "" || cfg.LLM.Model == "" {
+		rl := cfg.ResolveLLMWorkflow(config.WorkflowAutofillReview)
+		if !rl.Configured() {
 			return nil, "", codeConfig, errors.New("autofill: the manvi provider needs llm.provider and llm.model in the config")
 		}
 		if model == "" {
-			model = cfg.LLM.Model
+			model = rl.Model
 		}
 		if _, err := w.ownerIdentity(ctx); err != nil {
 			return nil, model, codeConfig, err
@@ -195,6 +346,42 @@ func (e *env) autofillAsker(ctx context.Context, cfg config.Config, name, model 
 			return nil, model, codeConfig, err
 		}
 		return turnAsker(p, model, nil), model, "", nil
+	case config.AutofillAnthropic, config.AutofillGemini:
+		rl := cfg.ResolveLLMWorkflow(config.WorkflowAutofillReview)
+		spec := config.ResolvedLLM{
+			Workflow: config.WorkflowAutofillReview,
+			Provider: name,
+			Model:    model,
+		}
+		if spec.Model == "" {
+			if rl.Provider == name && rl.Model != "" {
+				spec.Model = rl.Model
+			} else if cfg.LLM.Provider == name && cfg.LLM.Model != "" {
+				spec.Model = cfg.LLM.Model
+			} else {
+				for _, lp := range config.LLMProviders() {
+					if lp.ID == name && len(lp.Models) > 0 {
+						spec.Model = lp.Models[0].ID
+						break
+					}
+				}
+			}
+		}
+		if rl.Provider == name {
+			spec.KeyEnv = rl.KeyEnv
+			spec.KeychainService = rl.KeychainService
+		}
+		if name == config.AutofillGemini && spec.KeychainService == "" {
+			spec.KeychainService = config.KeychainGemini
+		}
+		if _, err := w.ownerIdentity(ctx); err != nil {
+			return nil, spec.Model, codeConfig, err
+		}
+		p, err := autofillSpecProvider(ctx, w, spec)
+		if err != nil {
+			return nil, spec.Model, codeConfig, err
+		}
+		return turnAsker(p, spec.Model, nil), spec.Model, "", nil
 	}
 	return nil, "", draft.CodeBadRequest, fmt.Errorf("autofill: unknown provider %q (want one of %v)", name, config.AutofillProviders())
 }
@@ -246,25 +433,63 @@ func (e *env) autofillProbe(live bool) error {
 	rows := make([]autofillProbeRow, 0, 3)
 	ctx, cancel := signalContext()
 	defer cancel()
+	defaultProv := ""
+	if cfgErr == nil {
+		defaultProv = cfg.ResolveWorkflow(config.WorkflowAutofillReview).Provider
+		if defaultProv == "" {
+			defaultProv = cfg.Autofill.EffectiveProvider()
+		}
+	}
 	for _, name := range config.AutofillProviders() {
-		row := autofillProbeRow{Name: name, Label: config.AutofillProviderLabel(name), Default: cfgErr == nil && name == cfg.Autofill.EffectiveProvider()}
+		row := autofillProbeRow{Name: name, Label: config.AutofillProviderLabel(name), Default: cfgErr == nil && name == defaultProv}
 		switch name {
 		case config.AutofillManvi:
 			switch {
 			case cfgErr != nil:
 				row.Detail = "the config could not be read: " + oneLine(cfgErr.Error(), 300)
-			case cfg.LLM.Provider == "" || cfg.LLM.Model == "":
+			case !cfg.ResolveLLMWorkflow(config.WorkflowAutofillReview).Configured():
 				row.Detail = "no llm.provider and llm.model in the config"
 			default:
+				rl := cfg.ResolveLLMWorkflow(config.WorkflowAutofillReview)
 				llmR := checkLLMReadiness(ctx, cfg, os.Getenv, keychainExists)
-				row.Model = cfg.LLM.Model
+				row.Model = rl.Model
 				if llmR.Ready {
 					row.Available = true
-					row.Detail = "Manvi " + cfg.LLM.Provider + ", metered by the llm daily cap"
+					row.Detail = "Manvi " + rl.Provider + ", metered by the llm daily cap"
 				} else {
 					row.Available = false
 					row.Detail = llmR.Detail
 				}
+			}
+		case config.AutofillAnthropic, config.AutofillGemini:
+			if cfgErr != nil {
+				row.Detail = "the config could not be read: " + oneLine(cfgErr.Error(), 300)
+				break
+			}
+			rl := cfg.ResolveLLMWorkflow(config.WorkflowAutofillReview)
+			m := ""
+			if rl.Provider == name {
+				m = rl.Model
+			} else if cfg.LLM.Provider == name {
+				m = cfg.LLM.Model
+			} else {
+				for _, lp := range config.LLMProviders() {
+					if lp.ID == name && len(lp.Models) > 0 {
+						m = lp.Models[0].ID
+						break
+					}
+				}
+			}
+			row.Available, row.Model = m != "", m
+			row.Detail = "Manvi " + name + ", metered by the llm daily cap"
+		case config.AutofillOpenRouter, config.AutofillSubQ, config.AutofillGeminiDecision:
+			canon := name
+			if canon == config.AutofillGeminiDecision {
+				canon = config.DecisionGemini
+			}
+			if dp, ok := config.LookupDecisionProvider(canon); ok {
+				row.Available, row.Model = cfgErr == nil, dp.DefaultModel
+				row.Detail = dp.Label + " decision backend, metered by decide.daily_usd.openrouter"
 			}
 		default:
 			explicit, model := cfg.Autofill.ClaudePath, cfg.Autofill.EffectiveClaudeModel()

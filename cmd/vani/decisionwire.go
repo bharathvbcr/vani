@@ -36,16 +36,33 @@ var errNoDecisionKey = errors.New("no API key for the decision model")
 // sends an environment key to openrouter.ai only, and sends no Authorization
 // at all to another host without Config.Key.
 func (w *wired) decisionJev(c jev.Config, endpoint string) (jev.Config, error) {
-	return w.decisionJevCtx(context.Background(), c, endpoint)
+	return w.decisionJevForCtx(context.Background(), config.WorkflowTriage, c, endpoint)
 }
 
 func (w *wired) decisionJevCtx(ctx context.Context, c jev.Config, endpoint string) (jev.Config, error) {
-	d := w.cfg.Decide
-	p, ok := w.cfg.LookupDecisionProvider(d.Provider)
+	return w.decisionJevForCtx(ctx, config.WorkflowTriage, c, endpoint)
+}
+
+// decisionJevFor fills c with the decision model resolved for workflow.
+func (w *wired) decisionJevFor(workflow string, c jev.Config, endpoint string) (jev.Config, error) {
+	return w.decisionJevForCtx(context.Background(), workflow, c, endpoint)
+}
+
+func (w *wired) decisionJevForCtx(ctx context.Context, workflow string, c jev.Config, endpoint string) (jev.Config, error) {
+	rd := w.cfg.ResolveDecisionWorkflow(workflow)
+	return w.decisionJevSpecCtx(ctx, rd, c, endpoint)
+}
+
+func (w *wired) decisionJevSpec(rd config.ResolvedDecision, c jev.Config, endpoint string) (jev.Config, error) {
+	return w.decisionJevSpecCtx(context.Background(), rd, c, endpoint)
+}
+
+func (w *wired) decisionJevSpecCtx(ctx context.Context, rd config.ResolvedDecision, c jev.Config, endpoint string) (jev.Config, error) {
+	p, ok := rd.DecisionProvider()
 	if !ok {
-		return c, fmt.Errorf("decide.provider %q is not a decision provider", d.Provider)
+		return c, fmt.Errorf("workflow %s: provider %q is not a cloud decision provider", rd.Workflow, rd.Provider)
 	}
-	c.Name, c.Model = w.cfg.DecisionName(), w.cfg.DecisionModel()
+	c.Name, c.Model = rd.DecisionName(), rd.Model
 	c.Endpoint = p.Endpoint
 	if endpoint != "" {
 		c.Endpoint = endpoint
@@ -55,12 +72,28 @@ func (w *wired) decisionJevCtx(ctx context.Context, c jev.Config, endpoint strin
 		c.Wire = jev.WireGemini
 	}
 	if p.ID == config.DecisionOpenRouter {
-		c.KeyEnv, c.Getenv = d.OpenRouterKeyEnv, w.openRouterGetenvCtx(ctx)
+		keyEnv := rd.KeyEnv
+		if keyEnv == "" {
+			keyEnv = w.cfg.Decide.OpenRouterKeyEnv
+		}
+		if rd.KeychainService != "" && rd.KeychainService != p.KeychainService {
+			key, _, why := w.decisionKeyForCtx(ctx, rd)
+			if key == "" {
+				return c, fmt.Errorf("%w: workflow %s needs %s or login Keychain item %s (%s)", errNoDecisionKey, rd.Workflow, keyEnv, rd.KeychainService, why)
+			}
+			c.Key = key
+			return c, nil
+		}
+		c.KeyEnv, c.Getenv = keyEnv, w.openRouterGetenvCtx(ctx)
 		return c, nil
 	}
-	key, _, why := w.decisionKeyCtx(ctx)
+	key, _, why := w.decisionKeyForCtx(ctx, rd)
 	if key == "" {
-		msg := fmt.Sprintf("%s is not set", strings.Join(p.KeyEnvs, " or "))
+		envs := p.KeyEnvs
+		if rd.KeyEnv != "" {
+			envs = append([]string{rd.KeyEnv}, envs...)
+		}
+		msg := fmt.Sprintf("%s is not set", strings.Join(envs, " or "))
 		if why != "" {
 			msg += " and " + why
 		}
@@ -73,20 +106,41 @@ func (w *wired) decisionJevCtx(ctx context.Context, c jev.Config, endpoint strin
 // decisionBackend builds the configured cloud decision backend (jev.New) and
 // wraps it with the unified owner-identity transport scrubber in ScrubModeAuto.
 // It fails closed when owner identity cannot be loaded.
+//
+// When c already carries a resolved Model and Endpoint (as prepared by
+// decisionBackendSpec via decisionJevSpec), those values are used directly;
+// otherwise decisionJev fills c for the default triage workflow.
 func (w *wired) decisionBackend(ctx context.Context, c jev.Config, endpoint string, d egress.Doer) (decide.Backend, error) {
 	ident, err := w.ownerIdentity(ctx)
 	if err != nil {
 		return nil, err
 	}
-	jc, err := w.decisionJevCtx(ctx, c, endpoint)
-	if err != nil {
-		return nil, err
+	jc := c
+	if jc.Model == "" || jc.Endpoint == "" {
+		jc, err = w.decisionJevCtx(ctx, c, endpoint)
+		if err != nil {
+			return nil, err
+		}
 	}
 	jb, err := jev.New(jc, d)
 	if err != nil {
 		return nil, err
 	}
 	return llmbackend.WrapBackendWithScrubber(jb, ident.Scrubber(), llmbackend.ScrubModeAuto), nil
+}
+
+// decisionBackendFor builds the scrubbed cloud decision backend for workflow.
+func (w *wired) decisionBackendFor(ctx context.Context, workflow string, c jev.Config, endpoint string, d egress.Doer) (decide.Backend, error) {
+	rd := w.cfg.ResolveDecisionWorkflow(workflow)
+	return w.decisionBackendSpec(ctx, rd, c, endpoint, d)
+}
+
+func (w *wired) decisionBackendSpec(ctx context.Context, rd config.ResolvedDecision, c jev.Config, endpoint string, d egress.Doer) (decide.Backend, error) {
+	jc, err := w.decisionJevSpec(rd, c, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	return w.decisionBackend(ctx, jc, "", d)
 }
 
 // triageExtraSlots returns the additive slots appended to triage questions via
@@ -116,7 +170,11 @@ func triageDescriptions(d config.Decide) map[string]map[string]string {
 // question for SubQ and Gemini, which answer each named question on its own and
 // never show the model the key (Google's docs say so; SubQ's do not say).
 func triageInstructions(d config.Decide) map[string]string {
-	if d.ProviderID() == config.DecisionOpenRouter {
+	return triageInstructionsFor(d.ProviderID(), d)
+}
+
+func triageInstructionsFor(providerID string, d config.Decide) map[string]string {
+	if providerID == config.DecisionOpenRouter {
 		return nil
 	}
 	instr := jobcategory.UnifiedInstructions()
@@ -143,16 +201,40 @@ func (w *wired) decisionKey() (key, from, why string) {
 }
 
 func (w *wired) decisionKeyCtx(ctx context.Context) (key, from, why string) {
-	d := w.cfg.Decide
-	p, ok := w.cfg.LookupDecisionProvider(d.Provider)
-	switch {
-	case !ok:
-		return "", "", ""
-	case p.ID == config.DecisionOpenRouter:
-		if len(p.KeyEnvs) > 0 {
-			return w.modelKey(ctx, p.ID, p.KeyEnvs, p.KeychainService)
-		}
-		return w.openRouterKey(ctx, d.OpenRouterKeyEnv)
+	return w.decisionKeyForCtx(ctx, w.cfg.ResolveDecisionWorkflow(config.WorkflowTriage))
+}
+
+// decisionKeyFor resolves the API key for one workflow's decision backend.
+func (w *wired) decisionKeyFor(rd config.ResolvedDecision) (key, from, why string) {
+	return w.decisionKeyForCtx(context.Background(), rd)
+}
+
+func (w *wired) decisionKeyForCtx(ctx context.Context, rd config.ResolvedDecision) (key, from, why string) {
+	p, ok := rd.DecisionProvider()
+	if !ok {
+		return "", "", "decision provider " + rd.Provider + " is unknown"
 	}
-	return w.modelKey(ctx, p.ID, p.KeyEnvs, p.KeychainService)
+	kc := p.KeychainService
+	if rd.KeychainService != "" {
+		kc = rd.KeychainService
+	}
+	var envs []string
+	if rd.KeyEnv != "" {
+		envs = append(envs, rd.KeyEnv)
+	}
+	if p.ID == config.DecisionOpenRouter {
+		keyEnv := rd.KeyEnv
+		if keyEnv == "" {
+			keyEnv = w.cfg.Decide.OpenRouterKeyEnv
+		}
+		if kc == p.KeychainService {
+			return w.openRouterKey(ctx, keyEnv)
+		}
+		if keyEnv != "" && len(envs) == 0 {
+			envs = append(envs, keyEnv)
+		}
+		return w.modelKey(ctx, p.ID, envs, kc)
+	}
+	envs = append(envs, p.KeyEnvs...)
+	return w.modelKey(ctx, p.ID, envs, kc)
 }

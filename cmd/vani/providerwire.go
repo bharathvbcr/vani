@@ -43,15 +43,48 @@ func (w *wired) budgetLedgerPath() string {
 	return filepath.Join(w.stateDir, "budget", "llm-"+w.day+".json")
 }
 
-// provider builds the configured Manvi adapter from the unified providers
-// registry, metered by a budget ledger that is one file per UTC day, so
-// decide.daily_usd.llm is a daily cap.
+// provider builds the configured global Manvi adapter from the unified
+// providers registry, metered by a budget ledger that is one file per UTC day,
+// so decide.daily_usd.llm is a daily cap.
 func (w *wired) provider(ctx context.Context) (llm.Provider, error) {
 	in, out, err := w.cfg.LLMPrices()
 	if err != nil {
 		return nil, err
 	}
-	name := w.cfg.LLM.Provider
+	spec := config.ResolvedLLM{
+		Workflow:      "llm",
+		Provider:      w.cfg.LLM.Provider,
+		Model:         w.cfg.LLM.Model,
+		InputNanoUSD:  in,
+		OutputNanoUSD: out,
+	}
+	if spec.Provider == "gemini" {
+		spec.KeychainService = config.KeychainGemini
+	}
+	return w.providerForSpec(ctx, spec)
+}
+
+// providerFor builds the Manvi adapter resolved for workflow (e.g. "draft",
+// "resume", "fieldtriage"), metered into the shared daily LLM budget ledger
+// and wrapped with owner-identity PII scrubbing.
+func (w *wired) providerFor(ctx context.Context, workflow string) (llm.Provider, error) {
+	spec := w.cfg.ResolveLLMWorkflow(workflow)
+	if !spec.Configured() {
+		return nil, fmt.Errorf("workflow %s: no llm provider is configured", workflow)
+	}
+	return w.providerForSpec(ctx, spec)
+}
+
+// providerForSpec builds a Manvi adapter for an explicit ResolvedLLM spec,
+// supporting per-workflow key_env and keychain_service overrides, unified
+// custom providers, per-provider pricing, PII scrubbing, and the shared daily
+// budget ledger.
+func (w *wired) providerForSpec(ctx context.Context, spec config.ResolvedLLM) (llm.Provider, error) {
+	in, out, err := spec.Prices()
+	if err != nil {
+		return nil, err
+	}
+	name := spec.Provider
 	pc, ok := w.cfg.LookupProvider(name)
 	if !ok {
 		return nil, fmt.Errorf("unknown provider %q", name)
@@ -64,9 +97,28 @@ func (w *wired) provider(ctx context.Context) (llm.Provider, error) {
 	switch pc.Type {
 	case config.ProviderTypeAnthropic:
 		resolver := credentials.NewResolver()
-		resolve := func() (credentials.Secret, error) { return resolver.Resolve("anthropic") }
-		if _, err := resolve(); err != nil {
-			return nil, err
+		var resolve func() (credentials.Secret, error)
+		if spec.KeyEnv != "" {
+			if v := os.Getenv(spec.KeyEnv); v != "" {
+				resolve = func() (credentials.Secret, error) { return credentials.NewSecret(v, spec.KeyEnv), nil }
+			}
+		}
+		if resolve == nil && spec.KeychainService != "" {
+			var envs []string
+			if spec.KeyEnv != "" {
+				envs = append(envs, spec.KeyEnv)
+			}
+			if key, _, _ := w.modelKey(ctx, name, envs, spec.KeychainService); key != "" {
+				resolve = func() (credentials.Secret, error) {
+					return credentials.NewSecret(key, "login Keychain item "+spec.KeychainService), nil
+				}
+			}
+		}
+		if resolve == nil {
+			resolve = func() (credentials.Secret, error) { return resolver.Resolve("anthropic") }
+			if _, err := resolve(); err != nil {
+				return nil, err
+			}
 		}
 		baseURL := pc.BaseURL
 		if baseURL != "" {
@@ -186,7 +238,11 @@ func (w *wired) provider(ctx context.Context) (llm.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	scrubbed := llmbackend.WrapScrubbingWithScrubber(newPricedProvider(inner, w.cfg.LLM.Model, in, out), ident.Scrubber())
+	pricedModel := spec.Model
+	if !spec.Overridden && w.cfg.LLM.Model != "" {
+		pricedModel = w.cfg.LLM.Model
+	}
+	scrubbed := llmbackend.WrapScrubbingWithScrubber(newPricedProvider(inner, pricedModel, in, out), ident.Scrubber())
 	return &budget.Provider{Inner: scrubbed, Ledger: l}, nil
 }
 

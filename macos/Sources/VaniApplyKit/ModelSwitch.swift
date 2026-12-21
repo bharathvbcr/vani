@@ -66,9 +66,10 @@ public struct ModelChoices: Decodable, Equatable, Sendable {
     public var decision: Decision
     public var llm: LLM
     public var autofill: AIReadiness?
+    public var workflows: [WorkflowStatus]
 
     enum CodingKeys: String, CodingKey {
-        case decision, llm, autofill
+        case decision, llm, autofill, workflows
     }
 
     public init(from decoder: Decoder) throws {
@@ -76,6 +77,79 @@ public struct ModelChoices: Decodable, Equatable, Sendable {
         decision = try c.decode(Decision.self, forKey: .decision)
         llm = try c.decode(LLM.self, forKey: .llm)
         autofill = try c.decodeIfPresent(AIReadiness.self, forKey: .autofill)
+        workflows = try c.decodeIfPresent([WorkflowStatus].self, forKey: .workflows) ?? []
+    }
+
+    public init(decision: Decision, llm: LLM, workflows: [WorkflowStatus] = []) {
+        self.decision = decision
+        self.llm = llm
+        self.workflows = workflows
+    }
+
+    public struct WorkflowStatus: Decodable, Equatable, Sendable, Identifiable {
+        public var workflow: String
+        public var label: String
+        public var workflowClass: String
+        public var primary: Bool
+        public var provider: String
+        public var model: String
+        public var backendKind: String
+        public var source: String
+        public var overridden: Bool
+        public var keyEnv: String
+        public var keychainService: String
+        public var choices: [WorkflowChoice]
+
+        public var id: String { workflow }
+
+        enum CodingKeys: String, CodingKey {
+            case workflow, label, primary, provider, model, source, overridden, choices
+            case workflowClass = "class"
+            case backendKind = "backend_kind"
+            case keyEnv = "key_env"
+            case keychainService = "keychain_service"
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            workflow = try c.decode(String.self, forKey: .workflow)
+            label = try c.decode(String.self, forKey: .label)
+            workflowClass = try c.decode(String.self, forKey: .workflowClass)
+            primary = try c.decodeIfPresent(Bool.self, forKey: .primary) ?? false
+            provider = try c.decodeIfPresent(String.self, forKey: .provider) ?? ""
+            model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+            backendKind = try c.decodeIfPresent(String.self, forKey: .backendKind) ?? ""
+            source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
+            overridden = try c.decodeIfPresent(Bool.self, forKey: .overridden) ?? false
+            keyEnv = try c.decodeIfPresent(String.self, forKey: .keyEnv) ?? ""
+            keychainService = try c.decodeIfPresent(String.self, forKey: .keychainService) ?? ""
+            choices = try c.decodeIfPresent([WorkflowChoice].self, forKey: .choices) ?? []
+        }
+    }
+
+    public struct WorkflowChoice: Decodable, Equatable, Sendable, Identifiable {
+        public var provider: String
+        public var label: String
+        public var defaultModel: String
+        public var models: [String]
+        public var keychainService: String
+
+        public var id: String { provider }
+
+        enum CodingKeys: String, CodingKey {
+            case provider, label, models
+            case defaultModel = "default_model"
+            case keychainService = "keychain_service"
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            provider = try c.decode(String.self, forKey: .provider)
+            label = try c.decode(String.self, forKey: .label)
+            defaultModel = try c.decodeIfPresent(String.self, forKey: .defaultModel) ?? ""
+            models = try c.decodeIfPresent([String].self, forKey: .models) ?? []
+            keychainService = try c.decodeIfPresent(String.self, forKey: .keychainService) ?? ""
+        }
     }
 
     public struct Decision: Decodable, Equatable, Sendable {
@@ -224,6 +298,9 @@ public struct ModelChoices: Decodable, Equatable, Sendable {
         }
         for d in decision.choices { add(d.keychainService, d.label) }
         for l in llm.choices { add(l.keychainService, l.label) }
+        for w in workflows where !w.keychainService.isEmpty {
+            add(w.keychainService, w.label)
+        }
         return out
     }
 
@@ -276,6 +353,32 @@ public struct ModelKeyItem: Equatable, Sendable, Identifiable {
     }
 }
 
+/// One per-workflow model routing change for `vani config models --set --workflow`.
+public struct WorkflowSelection: Equatable, Sendable {
+    public var workflow: String
+    public var provider: String
+    public var model: String
+    public var clear: Bool
+
+    public init(workflow: String, provider: String = "", model: String = "", clear: Bool = false) {
+        self.workflow = workflow
+        self.provider = provider
+        self.model = model
+        self.clear = clear
+    }
+
+    /// The value passed to `--workflow`.
+    public var flagValue: String {
+        if clear || provider.isEmpty {
+            return "\(workflow)=default"
+        }
+        if model.isEmpty {
+            return "\(workflow)=\(provider)"
+        }
+        return "\(workflow)=\(provider):\(model)"
+    }
+}
+
 /// What the switch saves: an empty field leaves that part of the config as it is.
 public struct ModelSelection: Equatable, Sendable {
     public var decisionProvider: String
@@ -284,6 +387,7 @@ public struct ModelSelection: Equatable, Sendable {
     public var triageModel: String
     public var inputNanoUSD: Int64?
     public var outputNanoUSD: Int64?
+    public var workflows: [WorkflowSelection]
 
     public init(
         decisionProvider: String = "",
@@ -291,7 +395,8 @@ public struct ModelSelection: Equatable, Sendable {
         model: String = "",
         triageModel: String = "",
         inputNanoUSD: Int64? = nil,
-        outputNanoUSD: Int64? = nil
+        outputNanoUSD: Int64? = nil,
+        workflows: [WorkflowSelection] = []
     ) {
         self.decisionProvider = decisionProvider
         self.llmProvider = llmProvider
@@ -299,6 +404,11 @@ public struct ModelSelection: Equatable, Sendable {
         self.triageModel = triageModel
         self.inputNanoUSD = inputNanoUSD
         self.outputNanoUSD = outputNanoUSD
+        self.workflows = workflows
+    }
+
+    public var isEmpty: Bool {
+        decisionProvider.isEmpty && llmProvider.isEmpty && workflows.isEmpty
     }
 
     /// `vani config models --set` arguments for this selection.
@@ -310,6 +420,9 @@ public struct ModelSelection: Equatable, Sendable {
             if !triageModel.isEmpty, triageModel != model { args += ["--triage-model", triageModel] }
             if let inputNanoUSD, inputNanoUSD > 0 { args += ["--input-price", String(inputNanoUSD)] }
             if let outputNanoUSD, outputNanoUSD > 0 { args += ["--output-price", String(outputNanoUSD)] }
+        }
+        for w in workflows {
+            args += ["--workflow", w.flagValue]
         }
         return args
     }
@@ -390,8 +503,8 @@ public struct ModelSwitchClient: Sendable {
     /// Saves the selection. Vani validates the whole config before it writes, so a refused
     /// selection leaves the file as it was.
     public func save(_ selection: ModelSelection) throws -> ModelChoices {
-        guard !selection.decisionProvider.isEmpty || !selection.llmProvider.isEmpty else {
-            throw BankError("Choose a decision model or a language model to save")
+        guard !selection.isEmpty else {
+            throw BankError("Choose a decision model, a language model, or a workflow override to save")
         }
         return try call(selection.arguments)
     }

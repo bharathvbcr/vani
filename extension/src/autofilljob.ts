@@ -27,21 +27,54 @@ import { type Answer, type Bank, CHOICE_KINDS, type FieldInfo, type FieldKind, t
 
 // --- the provider -------------------------------------------------------------------------------------
 
-/** "" is Vani's configured default (autofill.provider in Vani's config). */
-export type Provider = "" | "claude-code" | "antigravity" | "manvi";
-export const PROVIDERS: readonly Provider[] = ["", "claude-code", "antigravity", "manvi"];
+/** "" is Vani's configured autofill route (workflows.autofill_review, else autofill.provider). */
+export type Provider =
+  | ""
+  | "claude-code"
+  | "antigravity"
+  | "manvi"
+  | "anthropic"
+  | "gemini"
+  | "subq"
+  | "openrouter"
+  | "gemini-decision";
+export const PROVIDERS: readonly Provider[] = [
+  "",
+  "claude-code",
+  "antigravity",
+  "manvi",
+  "anthropic",
+  "gemini",
+  "subq",
+  "openrouter",
+  "gemini-decision",
+];
 /** The extension-local preference (chrome.storage.local), not the bank's Settings, which the Mac app validates. */
 export const PROVIDER_KEY = "vaniAutofillProvider";
 
 /** The popup's option text for each choice. */
 export const PROVIDER_OPTIONS: Readonly<Record<Provider, string>> = {
-  "": "Vani's default",
+  "": "Vani's configured autofill route",
   "claude-code": "Claude Code (your Claude login)",
   antigravity: "Antigravity (your Google login)",
   manvi: "Manvi (Vani's configured model, metered)",
+  anthropic: "Claude via Manvi (Anthropic, metered)",
+  gemini: "Gemini via Manvi (Google AI Studio, metered)",
+  subq: "SubQ Snap (dedicated decision model, metered)",
+  openrouter: "Liquid via OpenRouter (dedicated decision model, metered)",
+  "gemini-decision": "Gemini Decision (dedicated decision model, metered)",
 };
 
-const NAMES: Readonly<Record<string, string>> = { "claude-code": "Claude Code", antigravity: "Antigravity", manvi: "Manvi" };
+const NAMES: Readonly<Record<string, string>> = {
+  "claude-code": "Claude Code",
+  antigravity: "Antigravity",
+  manvi: "Manvi",
+  anthropic: "Claude (Manvi)",
+  gemini: "Google AI Studio (Gemini)",
+  subq: "SubQ Snap",
+  openrouter: "Liquid (OpenRouter)",
+  "gemini-decision": "Gemini Decision",
+};
 
 /** A stored preference as a provider; anything else (absent, unknown, not a string) is Vani's default. */
 export function parseProvider(x: unknown): Provider {
