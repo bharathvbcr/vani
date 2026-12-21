@@ -291,4 +291,23 @@ describe("resume row View", () => {
     await Promise.all([rowDone, pickDone]);
     expect(picked).toEqual([{ url: JOB_B, tabId: 7 }]);
   });
+
+  test("announces resume status transitions through the shared announcer", async () => {
+    const els = fake();
+    const announced: string[] = [];
+    await resumeRow(JOB_A, els as unknown as ResumeRowEls, async msg => {
+      if (msg.type === "resumeInfo") return info(JOB_A);
+      if (msg.type === "resumePreview") return { ok: true, name: "Resume_Acme.pdf", bytes: 2048 };
+      return {};
+    }, async () => JOB_A, undefined, {
+      announce: msg => { announced.push(msg); },
+    });
+
+    expect(announced).toEqual([]);
+    await els.view.onclick!();
+    expect(announced).toEqual([
+      "Opening in Preview…",
+      "Opened Resume_Acme.pdf in Preview",
+    ]);
+  });
 });

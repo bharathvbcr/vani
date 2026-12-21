@@ -163,6 +163,17 @@
 
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
   html { scroll-padding-top: 68px; }
 
   body {
@@ -610,7 +621,7 @@
         </div>
       </div>
 
-      <div id="resume-banner" class="banner" role="status" aria-live="polite" data-tone="ok" hidden>
+      <div id="resume-banner" class="banner" data-tone="ok" hidden>
         <span id="resume-banner-text"></span>
       </div>
 
@@ -646,7 +657,7 @@
         </div>
       </div>
 
-      <div id="import-banner" class="banner" role="status" aria-live="polite" data-tone="ok" hidden>
+      <div id="import-banner" class="banner" data-tone="ok" hidden>
         <span id="import-banner-text"></span>
       </div>
 
@@ -666,6 +677,8 @@
       </button>
     </section>
   </main>
+
+  <div id="live-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <script src="picker.js"></script>
 </body>

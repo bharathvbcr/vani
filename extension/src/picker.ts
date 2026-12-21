@@ -5,6 +5,7 @@
 import type { ExtensionToBackground } from "./messages";
 import { MAX_RESUME_BYTES, checkResumeName, isPdf, parseResumeInfo, parseResumeOpen, resumeKey, toBase64 } from "./resume";
 import { MAX_BANK_BYTES, parseBank } from "./bank";
+import { announce } from "./announce";
 
 export type PickerMode = "resume" | "import";
 
@@ -158,6 +159,7 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
     textEl.textContent = msg;
     el.dataset.tone = tone;
     el.hidden = !msg;
+    if (msg) announce(msg, doc);
   }
 
   function syncModeUi(): void {

@@ -5,6 +5,7 @@
 import type { ExtensionToBackground } from "./messages";
 import { buildPickerPath } from "./picker";
 import { parseResumeInfo, parseResumeOpen, resumeKey } from "./resume";
+import { announce } from "./announce";
 
 export interface ResumeRowEls {
   row: HTMLElement;
@@ -21,6 +22,8 @@ export interface ResumeRowOptions {
   isCurrent?: () => boolean;
   /** Opens the dedicated picker extension tab for this job posting. Defaults to chrome.tabs.create. */
   openPicker?: (target: { url: string; tabId?: number }) => Promise<void> | void;
+  /** Announces polite status updates through the shared live region. Defaults to announce(). */
+  announce?: (msg: string) => void;
 }
 
 type Send = <T>(msg: ExtensionToBackground) => Promise<T>;
@@ -53,7 +56,8 @@ export async function resumeRow(
   /** The row's latest read: Choose waits for it, or it would open the picker with the key from before the read answered. */
   let showPromise: Promise<void> = Promise.resolve();
 
-  const note = (s: string): void => { els.status.hidden = false; els.status.textContent = s; };
+  const announceMsg = opts?.announce ?? ((s: string) => announce(s));
+  const note = (s: string): void => { els.status.hidden = false; els.status.textContent = s; announceMsg(s); };
   const leg = els.useLegacy;
 
   /** The live tab must still be the posting this row was drawn for. A move or a failed read does not open, choose, or remove. */
@@ -131,12 +135,11 @@ export async function resumeRow(
   els.view.onclick = async () => {
     if (stale()) return;
     els.view.disabled = true;
-    els.status.hidden = false;
     try {
       // View opens the posting this row is showing. A job board can change the posting
       // while the popup stays open; do not open, choose, or remove that other file.
       if (!await stillThisPage("opened")) return;
-      els.status.textContent = "Opening in Preview…";
+      note("Opening in Preview…");
       const key = shownKey ?? resumeKey(pageURL);
       const r = parseResumeOpen(await send<unknown>({
         type: "resumePreview",
@@ -144,7 +147,7 @@ export async function resumeRow(
         ...(boundTab !== undefined ? { tabId: boundTab } : {}),
       }));
       if (stale()) return;
-      if ("ok" in r) els.status.textContent = `Opened ${r.name} in Preview`;
+      if ("ok" in r) note(`Opened ${r.name} in Preview`);
       else if ("found" in r && r.changed) {
         // The background read the tab after we did. If that page is already a different posting, show it.
         if (liveURL) {
@@ -164,15 +167,15 @@ export async function resumeRow(
         els.view.hidden = true;
         els.remove.hidden = true;
         els.name.textContent = "More than one resume is saved on this page.";
-        els.status.textContent = "More than one resume is saved on this page, so none was opened.";
+        note("More than one resume is saved on this page, so none was opened.");
       } else if ("found" in r) {
         els.name.textContent = "none chosen; Fill leaves the resume box empty";
-        els.status.textContent = "No resume is saved for this page";
+        note("No resume is saved for this page");
         els.view.hidden = true;
         els.remove.hidden = true;
-      } else els.status.textContent = `Could not open it: ${r.error}`;
+      } else note(`Could not open it: ${r.error}`);
     } catch (e) {
-      if (!stale()) els.status.textContent = `Could not open it: ${e instanceof Error ? e.message : String(e)}`;
+      if (!stale()) note(`Could not open it: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       if (!stale()) els.view.disabled = false;
     }

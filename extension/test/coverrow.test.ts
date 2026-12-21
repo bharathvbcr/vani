@@ -191,4 +191,23 @@ describe("cover row rendering and View", () => {
     expect(els.name.textContent).toBe("none chosen; Fill leaves cover letter fields empty");
     expect(els.status.textContent).toBe("No cover letter is saved for this page");
   });
+
+  test("announces cover-letter status transitions through the shared announcer", async () => {
+    const els = fake();
+    const announced: string[] = [];
+    await coverRow(JOB_A, els as unknown as CoverRowEls, async msg => {
+      if (msg.type === "coverInfo") return info(JOB_A);
+      if (msg.type === "coverOpen") return { ok: true, name: "Cover_Letter.pdf", bytes: 4096 };
+      return {};
+    }, async () => JOB_A, {
+      announce: msg => { announced.push(msg); },
+    });
+
+    expect(announced).toEqual([]);
+    await els.view.onclick!();
+    expect(announced).toEqual([
+      "Opening in Preview...",
+      "Opened Cover_Letter.pdf in Preview",
+    ]);
+  });
 });
