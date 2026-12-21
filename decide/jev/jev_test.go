@@ -213,6 +213,45 @@ func TestStrictParsing(t *testing.T) {
 	}
 }
 
+func TestMissingProbabilityFailsClosed(t *testing.T) {
+	cases := map[string]string{
+		"no probabilities or confidence": `{"answers":{"mode":{"choice":"remote"},"level":{"choice":"senior","confidence":0.8}}}`,
+		"choice absent from map":         `{"answers":{"mode":{"choice":"remote","probabilities":{"onsite":0.2}},"level":{"choice":"senior","confidence":0.8}}}`,
+		"empty probabilities map":        `{"answers":{"mode":{"choice":"remote","probabilities":{}},"level":{"choice":"senior","confidence":0.8}}}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			b, _, _ := newBackend(t, Config{}, ok(body))
+			a, err := b.Decide(context.Background(), question())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := a.Slots["mode"]; got.Reading != decide.Failed || got.Detail != "missing_probability" || got.Value != "" || got.Jev != nil {
+				t.Errorf("mode = %+v, want Failed/missing_probability", got)
+			}
+			if got := a.Slots["level"]; got.Reading != decide.Answered || got.Value != "senior" || got.Jev == nil || got.Jev.Probability != 0.8 {
+				t.Errorf("level = %+v: sibling slot poisoned", got)
+			}
+		})
+	}
+	// An explicit 0.0 probability (in probabilities or confidence) is still answered.
+	for name, body := range map[string]string{
+		"explicit zero in probabilities": `{"answers":{"mode":{"choice":"remote","probabilities":{"remote":0}},"level":{"choice":"senior","confidence":0.8}}}`,
+		"explicit zero confidence":       `{"answers":{"mode":{"choice":"remote","confidence":0},"level":{"choice":"senior","confidence":0.8}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, _, _ := newBackend(t, Config{}, ok(body))
+			a, err := b.Decide(context.Background(), question())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := a.Slots["mode"]; got.Reading != decide.Answered || got.Value != "remote" || got.Jev == nil || got.Jev.Probability != 0 {
+				t.Errorf("mode = %+v, want Answered with Probability 0", got)
+			}
+		})
+	}
+}
+
 func TestRetries429ThenSucceeds(t *testing.T) {
 	b, d, sleeps := newBackend(t, Config{}, step{status: 429, body: "slow down"}, step{status: 503}, ok(goodResp))
 	a, err := b.Decide(context.Background(), question())
@@ -554,13 +593,17 @@ func TestRouterSkipsJevAfterAuthFailure(t *testing.T) {
 }
 
 type fakeSpend struct {
-	allowErr  error
-	charged   []float64
-	keys      []string
-	chargeErr error
+	allowErr   error
+	allowCalls int
+	charged    []float64
+	keys       []string
+	chargeErr  error
 }
 
-func (f *fakeSpend) Allow(context.Context, string) error { return f.allowErr }
+func (f *fakeSpend) Allow(context.Context, string) error {
+	f.allowCalls++
+	return f.allowErr
+}
 func (f *fakeSpend) Charge(_ context.Context, key string, usd float64) error {
 	f.keys = append(f.keys, key)
 	f.charged = append(f.charged, usd)

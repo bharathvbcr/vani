@@ -767,3 +767,55 @@ func TestRouterUnwrapsAuthDisabledThroughWrappers(t *testing.T) {
 		}
 	})
 }
+
+func TestRouterPreservesRefusedAndAllowsFallback(t *testing.T) {
+	refusing := &fakeBackend{name: "jev", serves: true, fn: func(_ context.Context, q Question) (Answer, error) {
+		m := make(map[string]SlotReading, len(q.Slots))
+		for _, s := range q.Slots {
+			m[s.Name] = SlotReading{Reading: Refused, Detail: "unsupported_question"}
+		}
+		return Answer{Backend: "jev", Slots: m}, nil
+	}}
+
+	// With a fallback backend that answers, routing falls through and takes the answer.
+	fallback := answering("llm", map[string]string{"a": "a1", "b": "b2"})
+	ra, err := NewRouter(refusing, fallback).Route(context.Background(), twoSlots())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ra.Slots["a"].Reading != Answered || ra.Slots["a"].Value != "a1" || ra.SlotBackend["a"] != "llm" {
+		t.Errorf("with fallback a = %+v backend=%q", ra.Slots["a"], ra.SlotBackend["a"])
+	}
+	if ra.Slots["b"].Reading != Answered || ra.Slots["b"].Value != "b2" || ra.SlotBackend["b"] != "llm" {
+		t.Errorf("with fallback b = %+v backend=%q", ra.Slots["b"], ra.SlotBackend["b"])
+	}
+
+	// Alone (no fallback), Refused is preserved and never overwritten with Unavailable.
+	ra, err = NewRouter(refusing).Route(context.Background(), twoSlots())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, slot := range []string{"a", "b"} {
+		if got := ra.Slots[slot]; got.Reading != Refused || got.Detail != "unsupported_question;backend=jev" {
+			t.Errorf("alone %s = %+v, want Refused/unsupported_question;backend=jev", slot, got)
+		}
+	}
+
+	// With a fallback that declines (NotAsked), Refused still stands.
+	declining := &fakeBackend{name: "local", serves: true, fn: func(_ context.Context, q Question) (Answer, error) {
+		m := make(map[string]SlotReading, len(q.Slots))
+		for _, s := range q.Slots {
+			m[s.Name] = SlotReading{Reading: NotAsked, NotAskedReason: ReasonNoRoute, Detail: string(ReasonNoRoute)}
+		}
+		return Answer{Backend: "local", Slots: m}, nil
+	}}
+	ra, err = NewRouter(refusing, declining).Route(context.Background(), twoSlots())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, slot := range []string{"a", "b"} {
+		if got := ra.Slots[slot]; got.Reading != Refused || got.Detail != "unsupported_question;backend=jev" {
+			t.Errorf("with declining fallback %s = %+v, want Refused/unsupported_question;backend=jev", slot, got)
+		}
+	}
+}

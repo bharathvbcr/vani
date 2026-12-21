@@ -242,6 +242,9 @@ func (b *Backend) Decide(ctx context.Context, q decide.Question) (decide.Answer,
 		}
 		return allSlots(b.name, q, decide.SlotReading{Reading: decide.Unavailable, Detail: detail}), err
 	}
+	if reply.Refused() {
+		return allSlots(b.name, q, decide.SlotReading{Reading: decide.Refused, Detail: "refusal"}), nil
+	}
 	ans := parse(b.name, q, reply.Text)
 	if reply.Truncated() {
 		// The reply ran into max_tokens: what failed to parse was cut off, not
@@ -429,10 +432,46 @@ func stripFence(s string) string {
 // decodes up to the end of the reply.
 const maxTrailingCandidates = 16
 
+// stripTrailingFence returns body with a trailing closed Markdown code fence
+// line removed when body ends with a ``` or ```json fence block. Earlier lines
+// (including any earlier JSON objects) are left intact so trailingObject still
+// detects ambiguous_reply.
+func stripTrailingFence(body string) string {
+	lastNL := strings.LastIndexByte(body, '\n')
+	if lastNL < 0 || strings.TrimSpace(body[lastNL+1:]) != "```" {
+		return body
+	}
+	inFence := false
+	jsonFence := false
+	for rest := body[:lastNL]; ; {
+		line, after, hasNL := strings.Cut(rest, "\n")
+		trimmed := strings.TrimSpace(line)
+		if !inFence {
+			if strings.HasPrefix(trimmed, "```") {
+				inFence = true
+				tag := strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
+				jsonFence = tag == "" || strings.EqualFold(tag, "json")
+			}
+		} else if trimmed == "```" {
+			inFence = false
+			jsonFence = false
+		}
+		if !hasNL {
+			break
+		}
+		rest = after
+	}
+	if !inFence || !jsonFence {
+		return body
+	}
+	return body[:lastNL]
+}
+
 // trailingObject finds the answer in a reply that opens with a reason: the
 // JSON object that starts at the beginning of a line and runs exactly to the
-// end of the reply. The object gets the same checks as a bare one; this only
-// skips the reason before it. why, when there is no answer:
+// end of the reply (bare or inside a single trailing Markdown code fence). The
+// object gets the same checks as a bare one; this only skips the reason before
+// it. why, when there is no answer:
 //   - "ambiguous_reply": an earlier line also opens an object that decodes
 //     (two answers; which was meant cannot be told), or there are more
 //     object-opening lines than maxTrailingCandidates, so the earlier ones
@@ -441,6 +480,7 @@ const maxTrailingCandidates = 16
 //   - "unparseable": the last object-opening line does not decode;
 //   - "not_json": no line opens an object (prose, or an object mid-line).
 func trailingObject(body string) (map[string]json.RawMessage, string) {
+	body = stripTrailingFence(body)
 	// decodeFrom decodes one object at the start of s: ok, or trailing when
 	// something follows it.
 	decodeFrom := func(s string) (o map[string]json.RawMessage, ok, trailing bool) {
