@@ -94,7 +94,7 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 		if !rec.Posting.PostedAt.IsZero() {
 			relist.PostedAt = rec.Posting.PostedAt
 		}
-		moved := relist.Location != rec.Posting.Location || relist.Remote != rec.Posting.Remote ||
+		moved := relist.Title != rec.Posting.Title || relist.Location != rec.Posting.Location || relist.Remote != rec.Posting.Remote ||
 			relist.Department != rec.Posting.Department || relist.URL != rec.Posting.URL ||
 			relist.ApplyURL != rec.Posting.ApplyURL || relist.Company != rec.Posting.Company
 
@@ -225,6 +225,16 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 			}
 			refreshOracle()
 			s.Changed++
+		case sameContentInvalidates(rec, relist):
+			ann := oracleForgetMisses(staleAnnotations(rec.Annotations))
+			ann[DescHashKey] = hash
+			ann[DiedFromKey] = ""
+			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: posting.Live, Posting: &relist,
+				Annotations: ann, Reason: "changed"}
+			if err := l.Append(ctx, e); err != nil {
+				return s, err
+			}
+			s.Changed++
 		case rec.Status == posting.Dead:
 			// Same content, listed again: its annotations still hold, so it goes
 			// back to the status it died in (a digested posting is not triaged or
@@ -272,7 +282,6 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 			refreshOracle()
 			s.Redated++
 		case rec.Status != posting.Dropped && moved:
-			relist.Title = rec.Posting.Title
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status, Posting: &relist,
 				Reason: "refreshed"}
 			if err := l.Append(ctx, e); err != nil {
