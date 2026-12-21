@@ -354,12 +354,13 @@ describe("background credential handlers", () => {
     });
 
     // Save via signInCredPut writes to Keychain only, never browser storage.
+    const syntheticKcPw = "synthetic-kc-pw-1";
     const saved = await ask(
       {
         type: "signInCredPut",
         origin: "https://acme.wd5.myworkdayjobs.com",
         username: "kc.user@example.test",
-        password: "KeychainSecret!42",
+        password: syntheticKcPw,
       },
       popup,
     );
@@ -374,14 +375,14 @@ describe("background credential handlers", () => {
     });
     expect(local[CREDENTIALS_KEY]).toBeUndefined();
     expect(local.vaniSigninCreds).toBeUndefined();
-    expect(keychain.get("https://acme.wd5.myworkdayjobs.com")?.password).toBe("KeychainSecret!42");
+    expect(keychain.get("https://acme.wd5.myworkdayjobs.com")?.password).toBe(syntheticKcPw);
 
     // Content script status omits password; fill returns password.
     expect(await ask({ type: "signInStatus" }, workday)).toEqual({ state: "ready", username: "kc.user@example.test" });
     expect(await ask({ type: "signInFill" }, workday)).toEqual({
       state: "ready",
       username: "kc.user@example.test",
-      password: "KeychainSecret!42",
+      password: syntheticKcPw,
     });
 
     // Lock and reset fail cleanly in mac-app mode without deleting Keychain entries.
