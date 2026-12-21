@@ -417,12 +417,12 @@ func TestJobsRetriageBatchDomainFit(t *testing.T) {
 			"triage.domain_fit.backend": "d1-ultra",
 		},
 	})
-	evs := rtBatchEvents(t, rtRun(t, 0, "--batch", "gh:acme:1"))
+	evs := rtBatchEvents(t, rtRun(t, 0, "--batch", "--slots", "with-domain-fit", "gh:acme:1"))
 	sum := evs[len(evs)-1].Summary
 	if sum.Kept != 1 || sum.Changed != 1 {
 		t.Fatalf("summary = %+v, want Kept=1 Changed=1 for domain_fit change", sum)
 	}
-	o, _ := mustCode(t, 0, "jobs", "retriage", "--batch", "gh:acme:1")
+	o, _ := mustCode(t, 0, "jobs", "retriage", "--batch", "--slots", "with-domain-fit", "gh:acme:1")
 	if !strings.Contains(o, "domain_fit strong_fit -> strong_fit") {
 		t.Fatalf("batch text output missing domain_fit:\n%s", o)
 	}

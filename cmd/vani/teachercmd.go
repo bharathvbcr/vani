@@ -160,6 +160,7 @@ func (e *env) cmdTeacher(args []string) error {
 	seed := fs.Uint64("seed", 0, "the seed of --sample's draw (only with --sample)")
 	readingsOf := fs.String("with-readings-of", "", "keep only postings that already have a current reading by this model (this task, fixture and prompt, and for kb_match this knowledge-base digest), applied before --sample")
 	taskFlag := fs.String("task", teacherTaskJD, fmt.Sprintf("the question asked: %s (the triage question), %s (does the work match your knowledge base; the full digest is sent) or %s (which of two postings of one stratum would you rather apply to; the frozen exemplar titles are sent; silver labels only)", teacherTaskJD, teacherTaskKB, teacherTaskPair))
+	slotsFlag := fs.String("slots", slotsFixture, fmt.Sprintf("with --task %s: slot set to ask: %s (4-slot J1 fixture, default) or %s (adds domain_fit)", teacherTaskJD, slotsFixture, slotsWithDomainFit))
 	pairsN := fs.Int("pairs", defaultTeacherPairs, fmt.Sprintf("with --task %s: the most pairs to ask about this run (1-%d)", teacherTaskPair, eval.MaxPairsPerRun))
 	bothOrders := fs.Bool("both-orders", false, fmt.Sprintf("with --task %s: ask each pair in both orders (doubles the questions; position bias averages out)", teacherTaskPair))
 	keysFile := fs.String("keys", "", "ask only about the posting keys this file lists, one per line (an unknown or duplicate key is refused); without --sample they are asked in the file's order")
@@ -188,6 +189,12 @@ func (e *env) cmdTeacher(args []string) error {
 	if err := checkTeacherPairFlags(*taskFlag, given); err != nil {
 		return err
 	}
+	if err := checkSlotsMode("teacher", *slotsFlag); err != nil {
+		return err
+	}
+	if given["slots"] && *taskFlag != teacherTaskJD {
+		return usagef("teacher: --slots applies only to --task %s", teacherTaskJD)
+	}
 	if sampleSet && *sampleN < 1 {
 		return usagef("teacher: --sample must be at least 1")
 	}
@@ -212,7 +219,7 @@ func (e *env) cmdTeacher(args []string) error {
 		return usagef("teacher: --max must not be negative")
 	}
 	o := teacherOpts{dry: *dry, budgetUSD: *budgetUSD, model: *modelFlag, of: *of, conc: *conc, maxN: *maxN,
-		sample: sampleSet, sampleN: *sampleN, seed: *seed, readingsOf: *readingsOf, task: *taskFlag, keys: *keysFile, drawOut: *drawOut,
+		sample: sampleSet, sampleN: *sampleN, seed: *seed, readingsOf: *readingsOf, task: *taskFlag, slots: *slotsFlag, keys: *keysFile, drawOut: *drawOut,
 		pairs: *pairsN, bothOrders: *bothOrders, seedSet: seedSet, allowMissingWords: *allowMissing}
 	jr := &teacherReply{DryRun: *dry}
 	run := e.teacherRun
@@ -228,13 +235,13 @@ func (e *env) cmdTeacher(args []string) error {
 
 // teacherOpts are teacher's checked flags.
 type teacherOpts struct {
-	dry                   bool
-	budgetUSD             float64
-	model, of, readingsOf string
-	task, keys, drawOut   string
-	conc, maxN, sampleN   int
-	sample                bool
-	seed                  uint64
+	dry                        bool
+	budgetUSD                  float64
+	model, of, readingsOf      string
+	task, slots, keys, drawOut string
+	conc, maxN, sampleN        int
+	sample                     bool
+	seed                       uint64
 	// pairs, bothOrders and seedSet belong to --task would_apply_pair.
 	pairs      int
 	bothOrders bool
@@ -250,6 +257,21 @@ const (
 	teacherTaskKB   = "kb_match"
 	teacherTaskPair = "would_apply_pair"
 )
+
+// The --slots modes shared by `vani teacher` and `vani jobs retriage`.
+const (
+	slotsFixture       = "fixture"
+	slotsWithDomainFit = "with-domain-fit"
+)
+
+func checkSlotsMode(cmd, mode string) error {
+	switch mode {
+	case "", slotsFixture, slotsWithDomainFit:
+		return nil
+	default:
+		return usagef("%s: --slots must be %s or %s", cmd, slotsFixture, slotsWithDomainFit)
+	}
+}
 
 // teacherKBMatchFixture identifies the kb_match question's definition, the
 // role the shared fixture's hash plays for jd_triage: the task, the slot, the
@@ -407,7 +429,7 @@ func (e *env) teacherRun(o teacherOpts, jr *teacherReply) error {
 		return err
 	}
 	task := eval.JDTriageTask(summary)
-	if cfg.Decide.DomainFit {
+	if o.slots == slotsWithDomainFit {
 		task = eval.JDTriageTaskWithExtraSlots(summary, jdtriage.DomainFitSlot())
 	}
 	var digestBytes int

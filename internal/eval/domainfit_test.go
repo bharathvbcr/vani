@@ -3,6 +3,10 @@ package eval
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -10,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/decide"
@@ -509,6 +514,29 @@ func TestPromptHashAndTeacherTaskIsolateDomainFit(t *testing.T) {
 		t.Fatalf("expected domain_fit appended in teacher task question, got %+v", cd.q.Slots)
 	}
 
+	// PromptHashWithExtraSlots must equal the exact SHA-256 of llmbackend.Messages(q)
+	// (with context cleared) + summary, with no unsent text appended.
+	sentQ := cd.q
+	sentQ.Context = nil
+	sys, user := llmbackend.Messages(sentQ)
+	h := sha256.New()
+	for _, s := range []string{sys, user, summary} {
+		fmt.Fprintf(h, "%d:", len(s))
+		io.WriteString(h, s)
+	}
+	wantExact := hex.EncodeToString(h.Sum(nil))
+	if dfHash != wantExact {
+		t.Fatalf("PromptHashWithExtraSlots = %q, want exact hash of rendered Messages(q)+summary %q", dfHash, wantExact)
+	}
+	if !strings.Contains(user, jdtriage.DomainFitPrompt) {
+		t.Fatalf("rendered 5-slot user message missing DomainFitPrompt:\n%s", user)
+	}
+	for _, opt := range jdtriage.DomainFitOptions {
+		if !strings.Contains(user, opt.Description) {
+			t.Errorf("rendered 5-slot user message missing option %q description", opt.Value)
+		}
+	}
+
 	// TeacherStore isolates rows by PromptHash so a base-task row does not satisfy a domain_fit task.
 	store, err := OpenTeacherStore(filepath.Join(t.TempDir(), TeacherFile))
 	if err != nil {
@@ -528,5 +556,28 @@ func TestPromptHashAndTeacherTaskIsolateDomainFit(t *testing.T) {
 	}
 	if store.Has(p.Key, task.Ident(p, "claude-haiku")) {
 		t.Fatal("domain_fit task ident must not match a stored row from base task")
+	}
+	if store.Current("claude-haiku", summary).Len() != 1 {
+		t.Fatal("Current(4-slot) should match the 4-slot row")
+	}
+	if store.Current("claude-haiku", summary, jdtriage.DomainFitSlot()).Len() != 0 {
+		t.Fatal("Current(5-slot) must not match a 4-slot row")
+	}
+
+	if err := store.Append(TeacherRow{
+		V: TeacherSchema, Key: p.Key, TextSHA256: HashText(p.Description), Model: "claude-haiku",
+		FixtureSHA: task.Fixture, PromptHash: task.Prompt,
+		Slots: map[string]TeacherSlot{
+			"role_fit":   {Reading: string(decide.Answered), Value: "mismatch_seniority"},
+			"domain_fit": {Reading: string(decide.Answered), Value: "strong_fit"},
+		},
+		At: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if cur5 := store.Current("claude-haiku", summary, jdtriage.DomainFitSlot()); cur5.Len() != 1 {
+		t.Fatalf("Current(5-slot).Len() = %d, want 1", cur5.Len())
+	} else if rd, ok := cur5.Reading(string(p.Key)); !ok || rd["domain_fit"] != "strong_fit" {
+		t.Fatalf("Current(5-slot).Reading = (%v, %v), want domain_fit=strong_fit", rd, ok)
 	}
 }
