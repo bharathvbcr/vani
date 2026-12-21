@@ -2,6 +2,7 @@ package main
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -9,6 +10,22 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/rankfit"
 )
+
+func TestDropPolicyWiresRequiredSlots(t *testing.T) {
+	base := dropPolicy(config.Config{}, "d1-ultra")
+	wantBase := []string{"role_fit", "category"}
+	if !slices.Equal(base.RequiredSlots, wantBase) {
+		t.Fatalf("RequiredSlots (DomainFit=false) = %v, want %v", base.RequiredSlots, wantBase)
+	}
+
+	withDomain := dropPolicy(config.Config{
+		Decide: config.Decide{DomainFit: true},
+	}, "d1-ultra")
+	wantDomain := []string{"role_fit", "category", "domain_fit"}
+	if !slices.Equal(withDomain.RequiredSlots, wantDomain) {
+		t.Fatalf("RequiredSlots (DomainFit=true) = %v, want %v", withDomain.RequiredSlots, wantDomain)
+	}
+}
 
 func TestDropPolicyWiresExcludeReadsDescriptions(t *testing.T) {
 	titleOnly := dropPolicy(config.Config{

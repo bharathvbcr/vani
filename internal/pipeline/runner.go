@@ -556,6 +556,13 @@ type ListedLocationCaps struct {
 // DropPolicy is Rule 7: decisions annotate, this engine rule decides.
 type DropPolicy struct {
 	Rules []DropRule
+	// RequiredSlots names slots that must carry a real answered reading (unless
+	// structurally NotAsked) for a kept posting to be Triaged rather than
+	// Unsure. Missing, Failed, Refused, Abstained, or non-structural outage
+	// readings on a required slot make evaluate return Unsure and keep the
+	// answer out of ReadCache. Empty preserves zero-value DropPolicy{} behavior
+	// where only Rules and unruled Failed/Refused slots trigger Unsure.
+	RequiredSlots []string
 	// OpenRouter names the backend whose probability MinOpenRouterProb is
 	// compared with: the configured OpenRouter decision model
 	// (config.Decide.OpenRouterName). Empty means no backend drops on a
@@ -772,7 +779,12 @@ func (p DropPolicy) EvaluateForDescription(a decide.Answer, description string) 
 // dropped on that slot.
 func (p DropPolicy) evaluate(a decide.Answer, description string) (status posting.Status, reason string, semanticUnsure bool) {
 	var semantic, outage []string
+	var checked map[string]bool
+	if len(p.Rules) > 0 || len(p.RequiredSlots) > 0 {
+		checked = make(map[string]bool, len(p.Rules)+len(p.RequiredSlots))
+	}
 	for _, rule := range p.Rules {
+		checked[rule.Slot] = true
 		sr, ok := a.Slots[rule.Slot]
 		if !ok {
 			semantic = append(semantic, fmt.Sprintf("slot %q missing from answer", rule.Slot))
@@ -793,6 +805,36 @@ func (p DropPolicy) evaluate(a decide.Answer, description string) (status postin
 		}
 		if why, ok := p.calibrated(slotBackend(a, sr), sr, rule); ok {
 			return posting.Dropped, fmt.Sprintf("slot %q = %q: %s", rule.Slot, val, why), false
+		}
+	}
+	for _, slot := range p.RequiredSlots {
+		if slot == "" || checked[slot] {
+			continue
+		}
+		checked[slot] = true
+		sr, ok := a.Slots[slot]
+		if !ok {
+			semantic = append(semantic, fmt.Sprintf("slot %q missing from answer", slot))
+			continue
+		}
+		if structuralNotAsked(sr) {
+			continue
+		}
+		if sr.Reading != decide.Answered {
+			msg := fmt.Sprintf("slot %q %s", slot, sr.Reading)
+			if outageReading(sr.Reading) {
+				outage = append(outage, msg)
+			} else {
+				semantic = append(semantic, msg)
+			}
+		}
+	}
+	for slot, sr := range a.Slots {
+		if checked[slot] {
+			continue
+		}
+		if sr.Reading == decide.Failed || sr.Reading == decide.Refused {
+			semantic = append(semantic, fmt.Sprintf("slot %q %s", slot, sr.Reading))
 		}
 	}
 	if len(semantic) > 0 {
