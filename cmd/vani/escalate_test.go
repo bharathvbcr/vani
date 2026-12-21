@@ -317,6 +317,9 @@ func TestMaxPerRunCountsSlotsAndEscalatesThePrefix(t *testing.T) {
 	if len(a1.Shadow) != 3 || len(a2.Shadow) != 0 {
 		t.Fatalf("shadows %d then %d, want 3 then 0", len(a1.Shadow), len(a2.Shadow))
 	}
+	if !a1.Uncacheable || !a2.Uncacheable {
+		t.Fatalf("cap-exhausted answers must be Uncacheable: a1=%v a2=%v", a1.Uncacheable, a2.Uncacheable)
+	}
 	if _, ok := a1.Shadow["seniority"]; ok { // the fourth slot in fixture order
 		t.Fatalf("escalated past the limit: %+v", a1.Shadow)
 	}

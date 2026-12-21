@@ -12,6 +12,8 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
 	"github.com/bharathvbcr/Manvi/manvi/llm/transport"
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
+	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -599,5 +601,57 @@ func TestReasonThenObjectOnTheLastLineIsRead(t *testing.T) {
 	a, _ = b.Decide(context.Background(), question())
 	if a.Slots["mode"].Detail != "truncated" {
 		t.Errorf("cut-off trailing object = %+v", a.Slots)
+	}
+}
+
+func TestMessagesRendersDomainFitRubricAndKeepsFourSlotByteIdentical(t *testing.T) {
+	p := posting.Posting{
+		Key:         "gh:acme:df",
+		Title:       "Staff ML Systems Engineer",
+		Location:    "Remote",
+		Description: "Build inference runtimes and GPU kernels.",
+	}
+	baseQ := jdtriage.Question(p)
+	baseSys, baseUser := Messages(baseQ)
+
+	// 4-slot prompt must stay byte-identical and never mention domain_fit.
+	if strings.Contains(baseUser, jdtriage.DomainFitPrompt) || strings.Contains(baseUser, jdtriage.SlotDomainFit) {
+		t.Fatalf("4-slot user message unexpectedly contains domain_fit text:\n%s", baseUser)
+	}
+
+	// Direct 5-slot question (without PromptWithExtraSlots) still includes
+	// DomainFitPrompt and all four DomainFitOptions descriptions.
+	directQ := baseQ
+	directQ.Slots = append(append([]decide.Slot(nil), baseQ.Slots...), jdtriage.DomainFitSlot())
+	directSys, directUser := Messages(directQ)
+	if directSys != baseSys {
+		t.Fatalf("system prompt changed for domain_fit")
+	}
+	if n := strings.Count(directUser, jdtriage.DomainFitPrompt); n != 1 {
+		t.Fatalf("direct 5-slot user message has %d copies of DomainFitPrompt, want 1:\n%s", n, directUser)
+	}
+	for _, opt := range jdtriage.DomainFitOptions {
+		if !strings.Contains(directUser, opt.Description) {
+			t.Errorf("direct 5-slot user message missing description for %q:\n%s", opt.Value, directUser)
+		}
+	}
+
+	// Triager-built 5-slot question (with PromptWithExtraSlots) includes
+	// DomainFitPrompt exactly once (no duplication) and all four descriptions.
+	triagerQ := directQ
+	triagerQ.Prompt = jdtriage.PromptWithExtraSlots(jdtriage.DomainFitSlot())
+	_, triagerUser := Messages(triagerQ)
+	if n := strings.Count(triagerUser, jdtriage.DomainFitPrompt); n != 1 {
+		t.Fatalf("triager 5-slot user message has %d copies of DomainFitPrompt, want 1:\n%s", n, triagerUser)
+	}
+	for _, opt := range jdtriage.DomainFitOptions {
+		if !strings.Contains(triagerUser, opt.Description) {
+			t.Errorf("triager 5-slot user message missing description for %q:\n%s", opt.Value, triagerUser)
+		}
+	}
+
+	// Removing domain_fit again restores the exact 4-slot bytes.
+	if againSys, againUser := Messages(jdtriage.Question(p)); againSys != baseSys || againUser != baseUser {
+		t.Fatalf("4-slot Messages not deterministic")
 	}
 }

@@ -210,12 +210,13 @@ func TestPrimarySlotsWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt := r.Triager.(*jdtriage.Triager).D.(*decide.Router)
-	if got := strings.Join(rt.Backends(), ","); got != "lappi,llm" || rt.Shadow == nil || rt.Shadow.Name() != "lappi" {
-		t.Fatalf("chain %q shadow %v", got, rt.Shadow)
+	sh := wiredShadow(r)
+	if got := strings.Join(rt.Backends(), ","); got != "lappi,llm" || sh == nil || sh.Name() != "lappi" {
+		t.Fatalf("chain %q shadow %v", got, sh)
 	}
 	// Both are filtered: the chain instance reads only promoted slots (and
 	// finds no agent), the shadow reads the rest and reports the others not asked.
-	a, err := rt.Shadow.Decide(context.Background(), triageQ())
+	a, err := sh.Decide(context.Background(), triageQ())
 	if err != nil {
 		t.Fatal(err)
 	}

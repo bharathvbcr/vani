@@ -376,10 +376,11 @@ type WindowVerdict struct {
 
 // SlotVerdict is the per-slot promotion decision over the registered windows.
 type SlotVerdict struct {
-	Slot    string          `json:"slot"`
-	Shadow  string          `json:"shadow"`
-	Primary string          `json:"primary"`
-	Windows []WindowVerdict `json:"windows"`
+	Slot        string          `json:"slot"`
+	Shadow      string          `json:"shadow"`
+	ShadowModel string          `json:"shadow_model,omitempty"`
+	Primary     string          `json:"primary"`
+	Windows     []WindowVerdict `json:"windows"`
 	// Promotable is true only when every registered window is closed and says
 	// "promotable" for this row.
 	Promotable bool `json:"promotable"`
@@ -431,7 +432,7 @@ func BuildWindows(recs []ledger.Record, s *Store, names Names) (WindowReport, er
 		Windows: append([]Window(nil), Windows...),
 		Members: map[string]int{}, Tables: map[string][]Promotion{}, Changed: map[string]int{}, Late: late,
 	}
-	type rowKey struct{ slot, shadow, primary string }
+	type rowKey struct{ slot, shadow, shadowModel, primary string }
 	rows := map[rowKey]map[string]Promotion{}
 	for _, w := range Windows {
 		sub := map[posting.Key]Entry{}
@@ -448,7 +449,7 @@ func BuildWindows(recs []ledger.Record, s *Store, names Names) (WindowReport, er
 		ps := buildReport(recs, sub, 0, nil, names).Promotions
 		rep.Tables[w.Name] = ps
 		for _, p := range ps {
-			k := rowKey{p.Slot, p.Shadow, p.Primary}
+			k := rowKey{p.Slot, p.Shadow, p.ShadowModel, p.Primary}
 			if rows[k] == nil {
 				rows[k] = map[string]Promotion{}
 			}
@@ -460,10 +461,10 @@ func BuildWindows(recs []ledger.Record, s *Store, names Names) (WindowReport, er
 		keys = append(keys, k)
 	}
 	slices.SortFunc(keys, func(a, b rowKey) int {
-		return cmp.Or(cmp.Compare(a.slot, b.slot), cmp.Compare(a.shadow, b.shadow), cmp.Compare(a.primary, b.primary))
+		return cmp.Or(cmp.Compare(a.slot, b.slot), cmp.Compare(a.shadow, b.shadow), cmp.Compare(a.shadowModel, b.shadowModel), cmp.Compare(a.primary, b.primary))
 	})
 	for _, k := range keys {
-		sv := SlotVerdict{Slot: k.slot, Shadow: k.shadow, Primary: k.primary, Promotable: true}
+		sv := SlotVerdict{Slot: k.slot, Shadow: k.shadow, ShadowModel: k.shadowModel, Primary: k.primary, Promotable: true}
 		var why []string
 		for _, w := range Windows {
 			wv := WindowVerdict{Window: w.Name, Members: rep.Members[w.Name], Size: w.Size, Closed: rep.Members[w.Name] >= w.Size}

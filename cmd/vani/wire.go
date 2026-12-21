@@ -18,6 +18,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/notify"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
+	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
@@ -383,12 +384,15 @@ func localBackendNamed(l *config.Local, endpoint, name string) (decide.Backend, 
 	if err != nil {
 		return nil, err
 	}
+	desc := jobcategory.UnifiedDescriptions()
+	desc[jdtriage.SlotDomainFit] = jdtriage.DomainFitDescriptions()
 	var instr map[string]string
 	if l.Questions == "per_slot" {
-		instr = make(map[string]string, len(jdtriage.Families))
+		instr = make(map[string]string, len(jdtriage.Families)+1)
 		for _, f := range jdtriage.Families {
 			instr[f.Slot.Name] = f.Question
 		}
+		instr[jdtriage.SlotDomainFit] = jdtriage.DomainFitPrompt
 	}
 	return jev.New(jev.Config{
 		Name:         name,
@@ -397,7 +401,7 @@ func localBackendNamed(l *config.Local, endpoint, name string) (decide.Backend, 
 		Timeout:      timeout,
 		MaxAttempts:  1, // a local server that failed once will fail again this second
 		State:        func(q decide.Question) any { return string(q.Context) },
-		Descriptions: jobcategory.UnifiedDescriptions(),
+		Descriptions: desc,
 		Instructions: instr,
 	}, d)
 }
@@ -572,11 +576,15 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 	}
 	router := decide.NewRouter(backends...)
 	var base decide.Decider = router
+	var ds *dropShadower
+	var asyncShadow decide.Backend
 	if w.cfg.Decide.ShadowOnDropCandidates() {
 		base = w.dropShadowing(router, shadow) // the shadow reads drop candidates, not a sample
-	} else {
-		router.Shadow = shadow
-		gateShadow(router, w.cfg.Decide.ShadowSampleEvery(), shadowInFlight(w.cfg.Decide))
+		ds, _ = base.(*dropShadower)
+	} else if shadow != nil {
+		// Uniform shadow sampling runs asynchronously on a bounded worker queue
+		// so slow postings are never busy-skipped and primary triage never waits.
+		asyncShadow = shadow
 	}
 	triage := w.escalating(base, esc)
 
@@ -585,9 +593,10 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		return nil, err
 	}
 	explainer, skipExplain := w.notes(d, nspend)
+	triager := &jdtriage.Triager{D: triage, TargetSummary: w.cfg.TargetSummary, ExtraSlots: triageExtraSlots(w.cfg.Decide)}
 	r := &pipeline.Runner{
 		Ledger:      w.led,
-		Triager:     &jdtriage.Triager{D: triage, TargetSummary: w.cfg.TargetSummary, ExtraSlots: triageExtraSlots(w.cfg.Decide)},
+		Triager:     triager,
 		Explainer:   explainer,
 		Policy:      dropPolicy(w.cfg, w.openRouterName()),
 		SkipExplain: skipExplain,
@@ -603,6 +612,18 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		return nil, err
 	}
 	r.Funnel = buildFunnel(w.cfg, !r.SkipScoring, nspend, notesRelevance(w.cfg, w.stateDir, w.led.All, w.warnf))
+	if ds != nil {
+		r.Funnel.DropShadow = func(ctx context.Context, p posting.Posting, ans decide.Answer) decide.Answer {
+			q, err := triager.Question(p)
+			if err != nil {
+				return ans
+			}
+			return ds.ShadowAnswer(ctx, q, ans)
+		}
+	}
+	if asyncShadow != nil {
+		attachShadowQueue(r, asyncShadow, w.cfg.Decide.ShadowSampleEvery(), shadowInFlight(w.cfg.Decide), defaultShadowQueueSize, defaultShadowDrainTimeout, w.warnf)
+	}
 	if r.Funnel.Notes != nil {
 		r.Funnel.Notes.OnPause = func(reason string) {
 			w.warnf("%s", reason)

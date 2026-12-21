@@ -218,7 +218,7 @@ func TestNewRolesStalenessCapFailSafeAndAgeNeutral(t *testing.T) {
 	m := map[posting.Key]marks.Mark{"gh:a:saved-stale": marks.Saved}
 
 	md, keys, shown := RenderShown(recs, m, now, Counts{}, Options{
-		AgeNeutral: jobinsight.AgeNeutralSet([]string{"Google"}),
+		RankContext: &jobinsight.RankContext{AgeNeutral: jobinsight.AgeNeutralSet([]string{"Google"})},
 	})
 
 	wantEligible := []posting.Key{"gh:a:zero", "gh:a:future", "gh:a:epoch", "gh:a:neutral-undated"}
@@ -278,5 +278,122 @@ func TestNewRolesStalenessCapInheritsTopOpenMaxAge(t *testing.T) {
 	_, keys, _ = RenderShown(recs, nil, now, Counts{}, Options{TopOpenMaxAge: -time.Second})
 	if len(keys) != 2 {
 		t.Fatalf("keys = %v, want both roles with the inherited cap disabled", keys)
+	}
+}
+
+func TestTopOpenAndExploreAgeNeutralExemption(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	mk := func(key posting.Key, status posting.Status, company, rank string, posted, seen time.Time) ledger.Record {
+		ann := map[string]string{
+			"triage.role_fit": "strong_fit", "triage.role_fit.reading": "answered", "triage.role_fit.p": "0.9",
+		}
+		if rank != "" {
+			ann[ledger.AnnRank] = rank
+			ann[ledger.AnnCoverage] = rank
+		}
+		return ledger.Record{
+			Key: key, Status: status, FirstSeen: seen, LastEvent: seen,
+			Annotations: ann,
+			Posting: posting.Posting{
+				Key: key, Company: company, Title: "Engineer " + string(key),
+				URL: "https://example.com/" + string(key), PostedAt: posted,
+			},
+		}
+	}
+
+	old := now.Add(-90 * 24 * time.Hour)
+	recent := now.Add(-2 * 24 * time.Hour)
+	epoch := time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	recs := []ledger.Record{
+		// Undated AgeNeutral Digested > 30d (trimmed/case-insensitive company) -> eligible for Top open.
+		mk("gh:g:top-undated", posting.Digested, "  Google  ", "95", time.Time{}, old),
+		// Placeholder 1970-01-01 PostedAt on AgeNeutral Digested > 30d -> FromSeen -> eligible (below fold when TopOpen=1).
+		mk("gh:g:fold-epoch", posting.Digested, "Google", "70", epoch, old),
+		// Refreshed PostedAt newer than old FirstSeen on AgeNeutral Digested > 30d -> FromSeen -> eligible (below fold when TopOpen=1).
+		mk("gh:g:fold-repost", posting.Digested, "GOOGLE", "60", recent, old),
+		// Dated AgeNeutral Digested > 30d -> FromPosted -> still expires.
+		mk("gh:g:top-dated", posting.Digested, "Google", "99", old, recent),
+		// Non-neutral undated Digested > 30d -> still expires.
+		mk("gh:a:top-undated", posting.Digested, "Acme", "99", time.Time{}, old),
+		// Undated AgeNeutral Dropped > 30d -> eligible for explore:dropped.
+		mk("gh:g:drop-undated", posting.Dropped, "  Google  ", "", time.Time{}, old),
+		// Dated AgeNeutral Dropped > 30d -> still expires.
+		mk("gh:g:drop-dated", posting.Dropped, "Google", "", old, recent),
+		// Non-neutral undated Dropped > 30d -> still expires.
+		mk("gh:a:drop-undated", posting.Dropped, "Acme", "", time.Time{}, old),
+	}
+
+	ageNeutral := jobinsight.AgeNeutralSet([]string{"Google"})
+
+	// With TopOpen=1, gh:g:top-undated takes Top open, leaving the 2 other exempt
+	// Digested roles for explore:below_fold (p_select = 1/2) and 1 exempt Dropped
+	// role for explore:dropped (p_select = 1).
+	_, _, shown := RenderShown(recs, nil, now, Counts{}, Options{
+		TopOpen:          1,
+		ExploreBelowFold: 1,
+		ExploreDropped:   1,
+		AgeNeutral:       ageNeutral,
+	})
+
+	var topKeys []posting.Key
+	var belowFold, dropped []Shown
+	expiredKeys := map[posting.Key]bool{
+		"gh:g:top-dated":    true,
+		"gh:a:top-undated":  true,
+		"gh:g:drop-dated":   true,
+		"gh:a:drop-undated": true,
+	}
+	for _, s := range shown {
+		if expiredKeys[s.Key] {
+			t.Errorf("expired key %s unexpectedly surfaced in section %q (source %q)", s.Key, s.Section, s.Source)
+		}
+		switch s.Section {
+		case SectionTopOpen:
+			topKeys = append(topKeys, s.Key)
+		case SectionExplore:
+			switch s.Source {
+			case ExploreSourceBelowFold:
+				belowFold = append(belowFold, s)
+			case ExploreSourceDropped:
+				dropped = append(dropped, s)
+			}
+		}
+	}
+	if !slices.Equal(topKeys, []posting.Key{"gh:g:top-undated"}) {
+		t.Fatalf("TopOpen keys = %v, want [gh:g:top-undated]", topKeys)
+	}
+	if len(belowFold) != 1 {
+		t.Fatalf("explore:below_fold count = %d, want 1", len(belowFold))
+	}
+	if belowFold[0].Key != "gh:g:fold-epoch" && belowFold[0].Key != "gh:g:fold-repost" {
+		t.Errorf("explore:below_fold key = %s, want gh:g:fold-epoch or gh:g:fold-repost", belowFold[0].Key)
+	}
+	if belowFold[0].PSelect != 0.5 {
+		t.Errorf("explore:below_fold PSelect = %g, want 0.5 (1 of 2 eligible)", belowFold[0].PSelect)
+	}
+	if len(dropped) != 1 || dropped[0].Key != "gh:g:drop-undated" || dropped[0].PSelect != 1 {
+		t.Fatalf("explore:dropped = %+v, want [gh:g:drop-undated with PSelect=1]", dropped)
+	}
+
+	// With TopOpen=10, all three exempt Digested roles appear in Top open.
+	_, _, shownAll := RenderShown(recs, nil, now, Counts{}, Options{
+		TopOpen:        10,
+		ExploreDropped: 10,
+		AgeNeutral:     ageNeutral,
+	})
+	var allTop []posting.Key
+	for _, s := range shownAll {
+		if s.Section == SectionTopOpen {
+			allTop = append(allTop, s.Key)
+		}
+	}
+	for _, want := range []posting.Key{"gh:g:top-undated", "gh:g:fold-epoch", "gh:g:fold-repost"} {
+		if !slices.Contains(allTop, want) {
+			t.Errorf("TopOpen missing exempt key %s (got %v)", want, allTop)
+		}
+	}
+	if len(allTop) != 3 {
+		t.Errorf("TopOpen len = %d (%v), want 3", len(allTop), allTop)
 	}
 }

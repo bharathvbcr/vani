@@ -58,6 +58,19 @@ func DomainFitSlot() decide.Slot {
 	}
 }
 
+// PromptWithExtraSlots returns Prompt augmented with instructions for any
+// additive extra slots (currently DomainFitPrompt when SlotDomainFit is
+// present). When no extra slot carries an instruction, it returns Prompt
+// byte-for-byte so 4-slot prompts stay unchanged.
+func PromptWithExtraSlots(extra ...decide.Slot) string {
+	for _, s := range extra {
+		if s.Name == SlotDomainFit {
+			return Prompt + " For " + SlotDomainFit + ": " + DomainFitPrompt
+		}
+	}
+	return Prompt
+}
+
 // DomainFitDescriptions returns the option -> description map for domain_fit
 // (for jev.Config.Descriptions).
 func DomainFitDescriptions() map[string]string {

@@ -45,7 +45,7 @@ func TestPrefilterOfProtectsMarkedLivePostings(t *testing.T) {
 	}
 
 	protect := func(k posting.Key) bool { return k == markedLive || k == markedBoth || k == markedKept }
-	rep := prefilterOf(recs, p, protect, pipeline.ReopenScope{})
+	rep := prefilterOf(recs, p, protect, pipeline.ReopenScope{}, nil)
 
 	if rep.Live != 3 {
 		t.Fatalf("rep.Live = %d, want 3", rep.Live)
@@ -82,7 +82,7 @@ func TestPrefilterOfProtectsMarkedLivePostings(t *testing.T) {
 
 	// Fail-open protect (all keys true): only title-rule drop remains for Live postings,
 	// no kept drops, and zero unrecognised location drops.
-	failOpen := prefilterOf(recs, p, func(posting.Key) bool { return true }, pipeline.ReopenScope{})
+	failOpen := prefilterOf(recs, p, func(posting.Key) bool { return true }, pipeline.ReopenScope{}, nil)
 	if failOpen.Dropped != 1 || len(failOpen.Rows) != 1 || failOpen.Rows[0].Key != markedBoth {
 		t.Errorf("fail-open Dropped=%d Rows=%+v, want only markedBoth title drop", failOpen.Dropped, failOpen.Rows)
 	}

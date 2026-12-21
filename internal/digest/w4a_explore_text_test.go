@@ -31,7 +31,7 @@ func (s *w4aSeen) kb(r ledger.Record) (jobinsight.Slot, bool) {
 func TestW4aExploreHydratesEvictedPick(t *testing.T) {
 	s := &w4aSeen{texts: map[posting.Key][]string{}}
 	var asked []posting.Key
-	o := Options{Rules: rules, ExploreDropped: 1, KBMatch: s.kb,
+	o := Options{RankContext: &jobinsight.RankContext{DropRules: rules, KBMatch: s.kb}, ExploreDropped: 1,
 		Hydrate: func(r ledger.Record) (ledger.Record, bool) {
 			asked = append(asked, r.Key)
 			r.Posting.Description, r.BodyEvicted = "real text", false
@@ -61,7 +61,7 @@ func TestW4aExploreUnreadablePickIsNotScored(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := &w4aSeen{texts: map[posting.Key][]string{}}
-			o := Options{Rules: rules, ExploreDropped: 1, KBMatch: s.kb, Hydrate: hook}
+			o := Options{RankContext: &jobinsight.RankContext{DropRules: rules, KBMatch: s.kb}, ExploreDropped: 1, Hydrate: hook}
 			md, _, shown := RenderShown([]ledger.Record{w4aEvicted("gh:d:gone")}, nil, day, Counts{}, o)
 			if len(s.texts) != 0 {
 				t.Fatalf("an unreadable pick was scored: KBMatch saw %v", s.texts)
@@ -85,7 +85,7 @@ func TestW4aExploreHydrationIsBounded(t *testing.T) {
 	}
 	recs = append(recs, dropped("gh:d:resident", "title", "role_fit", "mismatch_domain"))
 	calls := 0
-	o := Options{Rules: rules, ExploreDropped: 1000, Hydrate: func(r ledger.Record) (ledger.Record, bool) {
+	o := Options{RankContext: &jobinsight.RankContext{DropRules: rules}, ExploreDropped: 1000, Hydrate: func(r ledger.Record) (ledger.Record, bool) {
 		calls++
 		if !r.BodyEvicted {
 			t.Errorf("hydrate asked about the resident %s", r.Key)
@@ -106,7 +106,7 @@ func TestW4aSavedEvictedRowIsNotScored(t *testing.T) {
 	lost := w4aEvicted("gh:d:lost")
 	kept := dropped("gh:d:kept", "title", "role_fit", "mismatch_domain")
 	m := map[posting.Key]marks.Mark{"gh:d:lost": marks.Saved, "gh:d:kept": marks.Saved}
-	_, _, shown := RenderShown([]ledger.Record{lost, kept}, m, day, Counts{}, Options{Rules: rules})
+	_, _, shown := RenderShown([]ledger.Record{lost, kept}, m, day, Counts{}, Options{RankContext: &jobinsight.RankContext{DropRules: rules}})
 	got := map[posting.Key]Shown{}
 	for _, s := range shown {
 		if s.Section == SectionSaved {

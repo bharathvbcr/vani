@@ -1,7 +1,10 @@
 package eval
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -173,5 +176,84 @@ func TestUpdateOnNilStore(t *testing.T) {
 	var s *Store
 	if err := s.Update("gh:a:1", func(Entry, bool) (Entry, error) { return Entry{}, nil }); err == nil {
 		t.Fatal("nil store accepted an update")
+	}
+}
+
+func TestFirstLabeledAtPreservedAcrossPutAndUpdate(t *testing.T) {
+	s, _, _ := newStore(t)
+	t1 := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 11, 12, 18, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 11, 14, 9, 0, 0, 0, time.UTC)
+	now := t1
+	s.Now = func() time.Time { return now }
+
+	if err := s.Put(Entry{Key: "gh:a:1", Labels: map[string]string{"work_mode": "remote"}}); err != nil {
+		t.Fatal(err)
+	}
+	now = t2
+	if err := s.Put(wouldApplyEntry("gh:a:1", "yes")); err != nil {
+		t.Fatal(err)
+	}
+	now = t3
+	if err := s.Update("gh:a:1", func(prev Entry, exists bool) (Entry, error) {
+		if !exists {
+			t.Fatal("expected existing entry")
+		}
+		return Merge(prev, Entry{Key: "gh:a:1", Labels: map[string]string{"work_mode": "hybrid"}}), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := os.ReadFile(s.labelsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("got %d lines, want 3", len(lines))
+	}
+	wantLabeled := []time.Time{t1, t2, t3}
+	for i, ln := range lines {
+		var e Entry
+		if err := json.Unmarshal([]byte(ln), &e); err != nil {
+			t.Fatalf("line %d: %v", i, err)
+		}
+		if !e.FirstLabeledAt.Equal(t1) {
+			t.Errorf("line %d: first_labeled_at = %v, want %v", i, e.FirstLabeledAt, t1)
+		}
+		if !e.LabeledAt.Equal(wantLabeled[i]) {
+			t.Errorf("line %d: labeled_at = %v, want %v", i, e.LabeledAt, wantLabeled[i])
+		}
+	}
+}
+
+func TestFirstLabeledAtBackfillsFromLegacyRow(t *testing.T) {
+	s, _, _ := newStore(t)
+	tLegacy := time.Date(2026, 10, 29, 7, 30, 0, 0, time.UTC)
+	tAudit := time.Date(2026, 11, 15, 11, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return tAudit }
+
+	// Write a legacy v1 line with no first_labeled_at field.
+	legacy := `{"v":1,"key":"gh:old:1","labels":{"work_mode":"remote"},"labeled_at":"` + tLegacy.Format(time.RFC3339) + `"}` + "\n"
+	if err := os.WriteFile(s.labelsPath(), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(wouldApplyEntry("gh:old:1", "no")); err != nil {
+		t.Fatal(err)
+	}
+	got := mustLabels(t, s)["gh:old:1"]
+	if !got.FirstLabeledAt.Equal(tLegacy) || !got.LabeledAt.Equal(tAudit) {
+		t.Fatalf("entry = %+v, want first_labeled_at=%v labeled_at=%v", got, tLegacy, tAudit)
+	}
+
+	// Merge directly preserves prev.FirstLabeledAt or falls back to prev.LabeledAt.
+	m1 := Merge(Entry{Key: "k", LabeledAt: tLegacy}, Entry{Key: "k", LabeledAt: tAudit})
+	if !m1.FirstLabeledAt.Equal(tLegacy) {
+		t.Fatalf("Merge fallback: got %v, want %v", m1.FirstLabeledAt, tLegacy)
+	}
+	tEarlier := tLegacy.Add(-24 * time.Hour)
+	m2 := Merge(Entry{Key: "k", LabeledAt: tLegacy, FirstLabeledAt: tEarlier}, Entry{Key: "k", LabeledAt: tAudit})
+	if !m2.FirstLabeledAt.Equal(tEarlier) {
+		t.Fatalf("Merge preserve: got %v, want %v", m2.FirstLabeledAt, tEarlier)
 	}
 }

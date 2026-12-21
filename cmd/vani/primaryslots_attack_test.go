@@ -326,7 +326,8 @@ func TestAttackWiredLappiShadowAndChainBothNamedLappi(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt := r.Triager.(*jdtriage.Triager).D.(*decide.Router)
-	if rt.Shadow == nil {
+	sh := wiredShadow(r)
+	if sh == nil {
 		t.Fatal("no shadow")
 	}
 	if _, err := rt.Route(context.Background(), triageQ()); err != nil {
@@ -337,7 +338,7 @@ func TestAttackWiredLappiShadowAndChainBothNamedLappi(t *testing.T) {
 	for _, n := range rt.Backends() {
 		names[n] = true
 	}
-	names[rt.Shadow.Name()] = true
+	names[sh.Name()] = true
 	if !names["lappi"] {
 		t.Fatalf("names %v", names)
 	}

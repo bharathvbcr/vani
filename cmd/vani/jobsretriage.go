@@ -313,7 +313,11 @@ func (e *env) jobsRetriage(args []string) error {
 	batch := fs.Bool("batch", false, fmt.Sprintf("read every KEY given (at most %d); with --json a run writes one JSON object per line as it goes", maxRetriageBatch))
 	skipRead := fs.Bool("skip-read", false, "with --batch: leave out postings Sonnet already has a current reading of")
 	parallel := fs.Int("parallel", defaultRetriageParallel, fmt.Sprintf("with --batch: postings asked at once (1..%d)", maxRetriageParallel))
+	slotsFlag := fs.String("slots", slotsFixture, fmt.Sprintf("slot set to ask: %s (4-slot J1 fixture, default) or %s (adds domain_fit)", slotsFixture, slotsWithDomainFit))
 	if err := parsePositional(fs, args); err != nil {
+		return err
+	}
+	if err := checkSlotsMode("jobs retriage", *slotsFlag); err != nil {
 		return err
 	}
 	if *batch {
@@ -322,7 +326,7 @@ func (e *env) jobsRetriage(args []string) error {
 		}
 		ctx, cancel := signalContext()
 		defer cancel()
-		return e.jobsRetriageBatch(ctx, fs.Args(), *dry, *skipRead, *parallel, *asJSON)
+		return e.jobsRetriageBatch(ctx, fs.Args(), *dry, *skipRead, *parallel, *asJSON, *slotsFlag)
 	}
 	if *skipRead || *parallel != defaultRetriageParallel {
 		return usagef("jobs retriage: --skip-read and --parallel need --batch")
@@ -335,7 +339,7 @@ func (e *env) jobsRetriage(args []string) error {
 	}
 	ctx, cancel := signalContext()
 	defer cancel()
-	reply, err := e.manualRetriage(ctx, fs.Arg(0), *dry, *clr)
+	reply, err := e.manualRetriage(ctx, fs.Arg(0), *dry, *clr, *slotsFlag)
 	if *asJSON {
 		var v any = reply
 		if err != nil {
@@ -383,7 +387,7 @@ func (e *env) printRetriage(reply any) {
 
 // manualRetriage is the command's work. Its reply is a retriageReply or a
 // retriageClearReply; its error is a *retriageError.
-func (e *env) manualRetriage(ctx context.Context, rawKey string, dry, clr bool) (any, error) {
+func (e *env) manualRetriage(ctx context.Context, rawKey string, dry, clr bool, slots string) (any, error) {
 	k, err := checkJobKey(rawKey)
 	if err != nil {
 		return nil, rtErr(rtBadRequest, "%v", err)
@@ -416,7 +420,7 @@ func (e *env) manualRetriage(ctx context.Context, rawKey string, dry, clr bool) 
 		return retriageClearReply{Key: string(k), Cleared: true, HadManual: had, Relevance: side.Relevance, Priority: side.Priority}, nil
 	}
 
-	ask, err := e.retriageSetup(ctx)
+	ask, err := e.retriageSetup(ctx, slots)
 	if err != nil {
 		return nil, err
 	}
@@ -488,6 +492,7 @@ type retriageAsker struct {
 	w           *wired
 	model       string
 	summary     string
+	slots       string
 	pin, pout   int64
 	priceSource string
 }
@@ -501,7 +506,7 @@ type retriagePrompt struct {
 
 // retriageSetup reads the config a manual reading needs: an llm provider, the
 // triage model, the target summary and that model's prices.
-func (e *env) retriageSetup(ctx context.Context) (*retriageAsker, error) {
+func (e *env) retriageSetup(ctx context.Context, slots string) (*retriageAsker, error) {
 	cfg, err := e.loadPromptConfig(false)
 	if err != nil {
 		return nil, rtErr(rtConfig, "%v", err)
@@ -519,13 +524,14 @@ func (e *env) retriageSetup(ctx context.Context) (*retriageAsker, error) {
 		return nil, rtErr(rtConfig, "%v", err)
 	}
 	return &retriageAsker{cfg: cfg, w: &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}, model: model,
-		summary: summary, pin: pin, pout: pout, priceSource: source}, nil
+		summary: summary, slots: slots, pin: pin, pout: pout, priceSource: source}, nil
 }
 
 // extraSlots returns the additive triage slots a manual retriage asks alongside
-// jdtriage.Slots: domain_fit when enabled, never jobcategory.
+// jdtriage.Slots: domain_fit only when --slots with-domain-fit is selected,
+// never jobcategory.
 func (a *retriageAsker) extraSlots() []decide.Slot {
-	if a.cfg.Decide.DomainFit || a.cfg.Decide.UseDomainFit {
+	if a.slots == slotsWithDomainFit {
 		return []decide.Slot{jdtriage.DomainFitSlot()}
 	}
 	return nil

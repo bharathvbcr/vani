@@ -83,7 +83,7 @@ func TestPlattSamplesCollectsDomainFit(t *testing.T) {
 		"gh:a:3": {Key: "gh:a:3", Labels: map[string]string{jdtriage.SlotDomainFit: "strong_fit"}},
 	}
 
-	got := PlattSamples(recs, labels)
+	got := PlattSamples(recs, labels, eval.Names{})
 	if got.Inherited != 1 {
 		t.Fatalf("Inherited = %d, want 1", got.Inherited)
 	}

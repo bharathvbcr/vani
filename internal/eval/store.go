@@ -7,6 +7,7 @@ package eval
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,15 +38,36 @@ const (
 	maxLabelLine = 64 << 10
 	// MaxTextBytes bounds a cached description.
 	MaxTextBytes = 4 << 20
+
+	// DefaultMaxLabelsBytes bounds labels.jsonl before a write compacts it to
+	// its live entries. If the compacted live entries alone still exceed it,
+	// the write is refused with ErrFull.
+	DefaultMaxLabelsBytes int64 = 4 << 20
+	// DefaultMaxDuplicateLines bounds superseded/tombstone lines in labels.jsonl
+	// before a write compacts the log to its live entries.
+	DefaultMaxDuplicateLines = 256
+
+	opSet   = "set"
+	opClear = "clear"
 )
 
-// Entry is one labels.jsonl line: the human's reading of one posting.
+var (
+	// ErrCorrupt is returned when a write encounters malformed lines in labels.jsonl.
+	ErrCorrupt = errors.New("eval: corrupt labels store")
+	// ErrFull is returned when the live labels alone exceed MaxLabelsBytes.
+	ErrFull = errors.New("eval: labels store is full")
+)
+
+// Entry is one labels.jsonl line: the human's reading of one posting, or an
+// explicit op="clear" tombstone removing that posting's label.
 type Entry struct {
-	V          int               `json:"v"`
-	Key        posting.Key       `json:"key"`
-	Labels     map[string]string `json:"labels"`
-	TextSHA256 string            `json:"text_sha256,omitempty"`
-	LabeledAt  time.Time         `json:"labeled_at"`
+	V              int               `json:"v"`
+	Op             string            `json:"op,omitempty"`
+	Key            posting.Key       `json:"key"`
+	Labels         map[string]string `json:"labels,omitempty"`
+	TextSHA256     string            `json:"text_sha256,omitempty"`
+	LabeledAt      time.Time         `json:"labeled_at"`
+	FirstLabeledAt time.Time         `json:"first_labeled_at,omitzero"`
 	// Source and PSelect belong to a would_apply label (see WouldApply): the
 	// sampling stratum the posting was drawn from ("decile:10",
 	// "dropped:title:role_fit") or SourceManual, and the posting's inclusion
@@ -107,8 +130,26 @@ type Store struct {
 	// AfterWrite, when set, runs after each label is appended, with the
 	// labels lock released. It is how a caller re-exports the held-out keys
 	// whenever a posting is newly labelled, through every write path (label,
-	// audit answer) with one hook. It cannot fail a write that has landed.
+	// audit answer, clear) with one hook. It cannot fail a write that has landed.
 	AfterWrite func()
+	// MaxLabelsBytes overrides DefaultMaxLabelsBytes when > 0.
+	MaxLabelsBytes int64
+	// MaxDuplicateLines overrides DefaultMaxDuplicateLines when > 0.
+	MaxDuplicateLines int
+}
+
+func (s *Store) maxLabelsBytes() int64 {
+	if s.MaxLabelsBytes > 0 {
+		return s.MaxLabelsBytes
+	}
+	return DefaultMaxLabelsBytes
+}
+
+func (s *Store) maxDuplicateLines() int {
+	if s.MaxDuplicateLines > 0 {
+		return s.MaxDuplicateLines
+	}
+	return DefaultMaxDuplicateLines
 }
 
 func (s *Store) now() time.Time {
@@ -208,11 +249,24 @@ func (l Entry) checkSampling() error {
 	return nil
 }
 
-// Validate refuses a label with no key, no slots, an unknown slot, or a value
-// that is neither one of the slot's options nor Skip.
+// Validate refuses a label with no key, an unknown op, no slots (for set), an
+// unknown slot, a value that is neither one of the slot's options nor Skip, or
+// a clear tombstone that carries label payload. An empty Op is treated as "set"
+// for backward compatibility with existing SchemaVersion = 1 lines.
 func (l Entry) Validate() error {
 	if l.Key == "" {
 		return errors.New("eval: label has no key")
+	}
+	switch l.Op {
+	case "", opSet:
+		// Validate set payload below.
+	case opClear:
+		if len(l.Labels) > 0 || l.TextSHA256 != "" || l.Source != "" || l.PSelect != 0 {
+			return errors.New("eval: clear entry must not carry labels, text_sha256, source, or p_select")
+		}
+		return nil
+	default:
+		return fmt.Errorf("eval: unknown op %q", l.Op)
 	}
 	if len(l.Labels) == 0 {
 		return errors.New("eval: label has no slots")
@@ -254,9 +308,12 @@ func validHash(h string) bool {
 }
 
 // Put validates l and appends it as one line, then fsyncs. A zero V and
-// LabeledAt are filled in. If the file ends in a torn line (a crash mid-write)
-// a newline is written first so the new line is never glued onto it.
+// LabeledAt are filled in. Put only writes "set" entries; use Clear to remove
+// a key.
 func (s *Store) Put(l Entry) error {
+	if l.Op == opClear {
+		return errors.New("eval: use Clear to remove a label")
+	}
 	if err := l.Validate(); err != nil { // what the caller gave must stand alone
 		return err
 	}
@@ -306,6 +363,13 @@ func Merge(prev, next Entry) Entry {
 	}
 	if out.TextSHA256 == "" || keptSlots {
 		out.TextSHA256 = prev.TextSHA256
+	}
+	first := prev.FirstLabeledAt
+	if first.IsZero() {
+		first = prev.LabeledAt
+	}
+	if !first.IsZero() {
+		out.FirstLabeledAt = first
 	}
 	return out
 }
@@ -379,9 +443,12 @@ func (s *Store) update(key posting.Key, fn func(prev Entry, exists bool) (Entry,
 		return err
 	}
 	defer unlock()
-	all, _, err := s.Labels()
+	all, totalLines, fileSize, bad, err := s.readLabels()
 	if err != nil {
 		return err
+	}
+	if bad > 0 {
+		return fmt.Errorf("%w: %d malformed line(s) in %s", ErrCorrupt, bad, LabelsFile)
 	}
 	prev, exists := all[key]
 	l, err := fn(prev, exists)
@@ -394,17 +461,139 @@ func (s *Store) update(key posting.Key, fn func(prev Entry, exists bool) (Entry,
 	if l.V == 0 {
 		l.V = SchemaVersion
 	}
+	if l.Op == "" {
+		l.Op = opSet
+	}
 	if l.LabeledAt.IsZero() {
 		l.LabeledAt = s.now().UTC()
+	}
+	if exists {
+		first := prev.FirstLabeledAt
+		if first.IsZero() {
+			first = prev.LabeledAt
+		}
+		if !first.IsZero() {
+			l.FirstLabeledAt = first
+		}
+	}
+	if l.FirstLabeledAt.IsZero() {
+		l.FirstLabeledAt = l.LabeledAt
 	}
 	if err := l.Validate(); err != nil {
 		return err
 	}
+	return s.writeEntryLocked(all, totalLines, fileSize, l)
+}
+
+// Clear appends an op="clear" tombstone for key when key currently has a live
+// label, and reports whether there was one. Clearing a key with no live label
+// writes nothing and returns (false, nil). Like Update, Clear refuses to write
+// if labels.jsonl contains any malformed line.
+func (s *Store) Clear(key posting.Key) (bool, error) {
+	if s == nil {
+		return false, errors.New("eval: no label store")
+	}
+	if key == "" {
+		return false, errors.New("eval: label has no key")
+	}
+	had, err := s.clear(key)
+	if err != nil {
+		return false, err
+	}
+	if had && s.AfterWrite != nil {
+		s.AfterWrite()
+	}
+	return had, nil
+}
+
+func (s *Store) clear(key posting.Key) (bool, error) {
+	unlock, err := s.lockLabels()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	all, totalLines, fileSize, bad, err := s.readLabels()
+	if err != nil {
+		return false, err
+	}
+	if bad > 0 {
+		return false, fmt.Errorf("%w: %d malformed line(s) in %s", ErrCorrupt, bad, LabelsFile)
+	}
+	if _, had := all[key]; !had {
+		return false, nil
+	}
+	l := Entry{
+		V:         SchemaVersion,
+		Op:        opClear,
+		Key:       key,
+		LabeledAt: s.now().UTC(),
+	}
+	if err := l.Validate(); err != nil {
+		return false, err
+	}
+	if err := s.writeEntryLocked(all, totalLines, fileSize, l); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// writeEntryLocked appends l to labels.jsonl or atomically compacts the file
+// to its post-write live entries when size or duplicate-line bounds would be
+// exceeded. Caller must hold s.lockLabels().
+func (s *Store) writeEntryLocked(all map[posting.Key]Entry, totalLines int, fileSize int64, l Entry) error {
 	line, err := json.Marshal(l)
 	if err != nil {
 		return err
 	}
+	nextSize := fileSize + int64(len(line)) + 1
+	nextLines := totalLines + 1
+	if l.Op == opClear {
+		delete(all, l.Key)
+	} else {
+		all[l.Key] = l
+	}
+	maxBytes := s.maxLabelsBytes()
+	maxDup := s.maxDuplicateLines()
+	duplicates := nextLines - len(all)
+	if (maxBytes > 0 && nextSize > maxBytes) || (maxDup > 0 && duplicates > maxDup) {
+		return s.compactLocked(s.labelsPath(), all, maxBytes)
+	}
 	return s.appendJSONLLine(s.labelsPath(), line)
+}
+
+// compactLocked atomically replaces path with one line per live entry, sorted
+// by key. If maxBytes > 0 and the compacted payload still exceeds maxBytes,
+// ErrFull is returned and path is left unchanged.
+func (s *Store) compactLocked(path string, m map[posting.Key]Entry, maxBytes int64) error {
+	keys := make([]posting.Key, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var buf bytes.Buffer
+	for _, k := range keys {
+		e := m[k]
+		e.Key = k
+		if e.V == 0 {
+			e.V = SchemaVersion
+		}
+		if e.Op == "" {
+			e.Op = opSet
+		}
+		line, err := json.Marshal(e)
+		if err != nil {
+			return fmt.Errorf("eval: compact %s: %w", filepath.Base(path), err)
+		}
+		buf.Write(line)
+		buf.WriteByte('\n')
+	}
+	if maxBytes > 0 && int64(buf.Len()) > maxBytes {
+		return fmt.Errorf("%w: compacted %s is %d bytes, max %d", ErrFull, filepath.Base(path), buf.Len(), maxBytes)
+	}
+	if err := atomicfile.Write(path, buf.Bytes()); err != nil {
+		return fmt.Errorf("eval: compact %s: %w", filepath.Base(path), err)
+	}
+	return nil
 }
 
 // appendJSONLLine appends one JSONL line to path under the caller's lock,
@@ -442,41 +631,123 @@ func (s *Store) appendJSONLLine(path string, line []byte) error {
 	return f.Close()
 }
 
-// Labels reads labels.jsonl; the latest line per key wins. Lines that are not
-// valid labels (a torn tail, a hand edit) are skipped and counted, never
-// silently merged. A missing file is an empty set; a missing store is an
-// error, so a report built without one says its labels could not be read
-// rather than showing an empty, valid-looking table.
+// LabelHistory is the folded view of one posting key across every valid line
+// in labels.jsonl: the latest Entry, the earliest effective first-labeled
+// timestamp (FirstLabeledAt when set, else LabeledAt), and every distinct
+// non-empty TextSHA256 seen for the key in sorted order.
+type LabelHistory struct {
+	Latest         Entry
+	FirstLabeledAt time.Time
+	TextSHA256s    []string
+}
+
+// Labels reads labels.jsonl in file order; the latest set line per key wins,
+// an op="clear" tombstone removes the key from the live map, and FirstLabeledAt
+// carries the earliest effective label timestamp across the key's history.
+// Lines that are not valid entries (a torn tail, a hand edit, an unknown op)
+// are skipped and counted, never silently merged. A missing file is an empty
+// set; a missing store is an error, so a report built without one says its
+// labels could not be read rather than showing an empty, valid-looking table.
 func (s *Store) Labels() (map[posting.Key]Entry, int, error) {
+	out, _, _, bad, err := s.readLabels()
+	return out, bad, err
+}
+
+func (s *Store) readLabels() (map[posting.Key]Entry, int, int64, int, error) {
+	hist, totalLines, fileSize, bad, err := s.readLabelHistories()
+	if err != nil {
+		return nil, totalLines, fileSize, bad, err
+	}
+	out := make(map[posting.Key]Entry, len(hist))
+	for k, h := range hist {
+		e := h.Latest
+		if !h.FirstLabeledAt.IsZero() && (e.FirstLabeledAt.IsZero() || h.FirstLabeledAt.Before(e.FirstLabeledAt)) {
+			e.FirstLabeledAt = h.FirstLabeledAt
+		}
+		out[k] = e
+	}
+	return out, totalLines, fileSize, bad, nil
+}
+
+// LabelHistories reads labels.jsonl and folds each key across all valid lines,
+// returning its latest Entry, earliest first-labeled timestamp, and distinct
+// labelled text_sha256 values. Malformed lines are skipped and counted, as in
+// Labels.
+func (s *Store) LabelHistories() (map[posting.Key]LabelHistory, int, error) {
+	out, _, _, bad, err := s.readLabelHistories()
+	return out, bad, err
+}
+
+func (s *Store) readLabelHistories() (map[posting.Key]LabelHistory, int, int64, int, error) {
 	if s == nil {
-		return nil, 0, errors.New("eval: no label store")
+		return nil, 0, 0, 0, errors.New("eval: no label store")
 	}
 	f, err := atomicfile.Open(s.labelsPath())
 	if errors.Is(err, os.ErrNotExist) {
-		return map[posting.Key]Entry{}, 0, nil
+		return map[posting.Key]LabelHistory{}, 0, 0, 0, nil
 	}
 	if err != nil {
-		return nil, 0, fmt.Errorf("eval: open labels: %w", err)
+		return nil, 0, 0, 0, fmt.Errorf("eval: open labels: %w", err)
 	}
 	defer f.Close()
-	out := map[posting.Key]Entry{}
+	var fileSize int64
+	if st, err := f.Stat(); err == nil {
+		fileSize = st.Size()
+	}
+	out := map[posting.Key]LabelHistory{}
+	hashes := map[posting.Key]map[string]struct{}{}
+	totalLines := 0
 	bad := 0
 	br := bufio.NewReaderSize(f, 64<<10)
 	for {
 		line, tooLong, err := readLine(br, maxLabelLine)
 		if len(strings.TrimSpace(line)) > 0 {
+			totalLines++
 			var l Entry
 			if tooLong || json.Unmarshal([]byte(line), &l) != nil || l.V != SchemaVersion || l.Validate() != nil {
 				bad++
+			} else if l.Op == opClear {
+				delete(out, l.Key)
+				delete(hashes, l.Key)
 			} else {
-				out[l.Key] = l
+				h := out[l.Key]
+				h.Latest = l
+				cand := l.FirstLabeledAt
+				if cand.IsZero() {
+					cand = l.LabeledAt
+				}
+				if !cand.IsZero() {
+					cand = cand.UTC()
+					if h.FirstLabeledAt.IsZero() || cand.Before(h.FirstLabeledAt) {
+						h.FirstLabeledAt = cand
+					}
+				}
+				out[l.Key] = h
+				if l.TextSHA256 != "" {
+					set := hashes[l.Key]
+					if set == nil {
+						set = map[string]struct{}{}
+						hashes[l.Key] = set
+					}
+					set[l.TextSHA256] = struct{}{}
+				}
 			}
 		}
 		if err == io.EOF {
-			return out, bad, nil
+			for k, set := range hashes {
+				h := out[k]
+				list := make([]string, 0, len(set))
+				for sha := range set {
+					list = append(list, sha)
+				}
+				slices.Sort(list)
+				h.TextSHA256s = list
+				out[k] = h
+			}
+			return out, totalLines, fileSize, bad, nil
 		}
 		if err != nil {
-			return nil, bad, fmt.Errorf("eval: read labels: %w", err)
+			return nil, totalLines, fileSize, bad, fmt.Errorf("eval: read labels: %w", err)
 		}
 	}
 }

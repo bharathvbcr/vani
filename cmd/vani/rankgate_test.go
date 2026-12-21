@@ -176,7 +176,7 @@ func TestJobsAndDigestSayWhenFittedSharesWereRefused(t *testing.T) {
 	if _, warn := digestOptions(cfg, stateDir); !strings.Contains(warn, "does not pass the gate") {
 		t.Errorf("digest warning %q", warn)
 	}
-	if opts, _ := digestOptions(cfg, stateDir); opts.Weights != nil {
-		t.Errorf("the digest ranks by refused shares: %+v", opts.Weights)
+	if opts, _ := digestOptions(cfg, stateDir); opts.RankContext.Weights != nil {
+		t.Errorf("the digest ranks by refused shares: %+v", opts.RankContext.Weights)
 	}
 }

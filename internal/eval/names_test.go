@@ -216,3 +216,66 @@ func TestLabelShowsMappedPrimaryName(t *testing.T) {
 		t.Fatalf("unconfigured name rewritten: %q", line)
 	}
 }
+
+func TestNamesPrimary(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		openRouter string
+		recorded   string
+		wantName   string
+		wantMapped bool
+	}{
+		{
+			name:       "legacy jev maps to d1-ultra when openrouter configured",
+			openRouter: "d1-3-ultra",
+			recorded:   LegacyOpenRouterName,
+			wantName:   LegacyOpenRouterModel,
+			wantMapped: true,
+		},
+		{
+			name:       "legacy jev maps to d1-ultra when openrouter is d1-ultra",
+			openRouter: LegacyOpenRouterModel,
+			recorded:   LegacyOpenRouterName,
+			wantName:   LegacyOpenRouterModel,
+			wantMapped: true,
+		},
+		{
+			name:       "legacy jev unchanged when openrouter is empty",
+			openRouter: "",
+			recorded:   LegacyOpenRouterName,
+			wantName:   LegacyOpenRouterName,
+			wantMapped: false,
+		},
+		{
+			name:       "legacy jev unchanged when openrouter is jev",
+			openRouter: LegacyOpenRouterName,
+			recorded:   LegacyOpenRouterName,
+			wantName:   LegacyOpenRouterName,
+			wantMapped: false,
+		},
+		{
+			name:       "canonical d1-ultra unchanged",
+			openRouter: "d1-3-ultra",
+			recorded:   LegacyOpenRouterModel,
+			wantName:   LegacyOpenRouterModel,
+			wantMapped: false,
+		},
+		{
+			name:       "other backend unchanged",
+			openRouter: "d1-3-ultra",
+			recorded:   "llm",
+			wantName:   "llm",
+			wantMapped: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, mapped := (Names{OpenRouter: tc.openRouter}).Primary(tc.recorded)
+			if got != tc.wantName || mapped != tc.wantMapped {
+				t.Fatalf("Primary(%q) = (%q, %v), want (%q, %v)", tc.recorded, got, mapped, tc.wantName, tc.wantMapped)
+			}
+		})
+	}
+}
