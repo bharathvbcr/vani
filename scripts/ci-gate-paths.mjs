@@ -21,6 +21,18 @@ export const WORKFLOW_TARGETS = [
   { key: "security", workflow: ".github/workflows/security.yml" },
 ];
 
+/**
+ * The gate itself: a change to any of these calls every workflow, so an edit to the gate is exercised against
+ * all of them. Kept here rather than in the path table so that editing the table cannot drop it.
+ */
+export const GATE_FILES = [
+  ".github/workflows/ci-gate.yml",
+  PATHS_FILE,
+  "scripts/ci-gate-paths.mjs",
+  "scripts/ci-gate-paths.test.mjs",
+  "scripts/ci-gate-verdict.mjs",
+];
+
 /** Compile a GitHub Actions `paths` glob pattern to a RegExp. */
 export function globToRegExp(pattern) {
   let re = "^";
@@ -67,13 +79,14 @@ export function matchesWorkflowPaths(relPath, patterns) {
 /** Evaluate a list of changed repo-relative paths and return boolean flags per workflow. */
 export function evaluateChangedPaths(changedFiles, repoRoot = REPO_ROOT) {
   const table = JSON.parse(readFileSync(join(repoRoot, PATHS_FILE), "utf8"));
+  const gateChanged = changedFiles.some(file => GATE_FILES.includes(file));
   const result = {};
   for (const target of WORKFLOW_TARGETS) {
     const patterns = table[target.key];
     if (!Array.isArray(patterns) || patterns.length === 0) {
       throw new Error(`No paths listed for ${target.key} in ${PATHS_FILE}`);
     }
-    result[target.key] = changedFiles.some(file => matchesWorkflowPaths(file, patterns));
+    result[target.key] = gateChanged || changedFiles.some(file => matchesWorkflowPaths(file, patterns));
   }
   return result;
 }

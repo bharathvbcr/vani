@@ -4,7 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, syml
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
-import { evaluateChangedPaths, PATHS_FILE, REPO_ROOT, WORKFLOW_TARGETS } from "./ci-gate-paths.mjs";
+import { evaluateChangedPaths, GATE_FILES, PATHS_FILE, REPO_ROOT, WORKFLOW_TARGETS } from "./ci-gate-paths.mjs";
 import { callerJob } from "./ci-gate-verdict.mjs";
 
 describe("ci-gate-paths evaluator", () => {
@@ -69,6 +69,25 @@ describe("ci-gate-paths evaluator", () => {
       macos_swift_ci: true,
       security: false,
     });
+  });
+
+  test("a change to the gate alone runs every workflow", () => {
+    const every = Object.fromEntries(WORKFLOW_TARGETS.map(target => [target.key, true]));
+    for (const file of [
+      ".github/workflows/ci-gate.yml",
+      ".github/ci-paths.json",
+      "scripts/ci-gate-paths.mjs",
+      "scripts/ci-gate-paths.test.mjs",
+      "scripts/ci-gate-verdict.mjs",
+    ]) {
+      assert.deepEqual(evaluateChangedPaths([file]), every, file);
+    }
+  });
+
+  test("every gate script and data file is listed as a gate file", () => {
+    const scripts = readdirSync(join(REPO_ROOT, "scripts")).filter(name => name.startsWith("ci-gate"));
+    for (const name of scripts) assert.ok(GATE_FILES.includes(`scripts/${name}`), name);
+    for (const file of GATE_FILES) readFileSync(join(REPO_ROOT, file));
   });
 
   test("empty file list skips all workflows", () => {
